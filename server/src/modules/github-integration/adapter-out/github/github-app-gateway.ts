@@ -446,16 +446,56 @@ export class GitHubAppHttpGateway implements GitHubAppGateway, GitHubActivityGat
   }
 
   /**
-   * Lists the issues and pull requests updated since a time.
+   * Lists the issues and pull requests updated since a time, and names the branch of each listed
+   * pull request that the pulls listing of the same window shows, because the issues API omits it.
    *
    * @param reference - Repository.
    * @param since - Lower bound.
    * @param syncedAt - Read time.
-   * @returns Items, newest first.
+   * @returns Items, least recently updated first.
    */
   async listUpdatedIssues(reference: GitHubRepositoryReference, since: string, syncedAt: string): Promise<GitHubActivityListResult> {
-    return this.listPages(reference, `/issues?state=all&sort=updated&direction=desc&since=${encodeURIComponent(since)}`,
+    const listed = await this.listPages(reference, `/issues?state=all&sort=updated&direction=asc&since=${encodeURIComponent(since)}`,
       (item) => parseGitHubIssue(item, reference, syncedAt))
+    if (!listed.items.some((item) => item.kind === 'pull-request' && item.branch === undefined)) return listed
+    const branches = await this.listPullRequestBranches(reference, since)
+    return {
+      ...listed,
+      items: listed.items.map((item) => {
+        const branch = item.kind === 'pull-request' && item.branch === undefined && item.number !== undefined ? branches.get(item.number) : undefined
+        return branch === undefined ? item : { ...item, branch }
+      }),
+    }
+  }
+
+  /**
+   * Reads the head branches of the pull requests updated since a time, newest first, stopping at
+   * the first one older than the bound or after {@link ACTIVITY_PAGES_MAX} pages (the pulls API has
+   * no `since`).
+   *
+   * @param reference - Repository.
+   * @param since - Lower bound.
+   * @returns Branch by pull request number.
+   */
+  private async listPullRequestBranches(reference: GitHubRepositoryReference, since: string): Promise<Map<number, string>> {
+    const branches = new Map<number, string>()
+    const bound = Date.parse(since)
+    for (let page = 1; page <= ACTIVITY_PAGES_MAX; page += 1) {
+      const response = await this.request(
+        'GET',
+        `${repositoryPath(reference)}/pulls?state=all&sort=updated&direction=desc&per_page=${ACTIVITY_PAGE_SIZE}&page=${page}`,
+        this.installation(reference),
+      )
+      if (!Array.isArray(response.body)) throw unexpected('pull request listing')
+      for (const entry of response.body) {
+        if (!isRecord(entry) || typeof entry.number !== 'number') continue
+        if (typeof entry.updated_at === 'string' && Date.parse(entry.updated_at) < bound) return branches
+        const head = isRecord(entry.head) ? entry.head : {}
+        if (typeof head.ref === 'string' && head.ref.length > 0) branches.set(entry.number, head.ref)
+      }
+      if (response.body.length < ACTIVITY_PAGE_SIZE) return branches
+    }
+    return branches
   }
 
   /**
@@ -465,7 +505,7 @@ export class GitHubAppHttpGateway implements GitHubAppGateway, GitHubActivityGat
    * @param commentType - Which kind.
    * @param since - Lower bound.
    * @param syncedAt - Read time.
-   * @returns Items, newest first.
+   * @returns Items, least recently updated first.
    */
   async listUpdatedComments(
     reference: GitHubRepositoryReference,
@@ -474,7 +514,7 @@ export class GitHubAppHttpGateway implements GitHubAppGateway, GitHubActivityGat
     syncedAt: string,
   ): Promise<GitHubActivityListResult> {
     const collection = commentType === 'comment' ? 'issues' : 'pulls'
-    return this.listPages(reference, `/${collection}/comments?sort=updated&direction=desc&since=${encodeURIComponent(since)}`,
+    return this.listPages(reference, `/${collection}/comments?sort=updated&direction=asc&since=${encodeURIComponent(since)}`,
       (item) => parseGitHubComment(item, commentType, reference, syncedAt))
   }
 

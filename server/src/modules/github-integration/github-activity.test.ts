@@ -86,6 +86,8 @@ class FakeActivityGateway implements GitHubActivityGateway {
   files: GitHubRepositoryFile[] = []
   /** Issues the listing returns. */
   updatedIssues: GitHubActivityRead[] = []
+  /** Whether the issue listing was cut off. */
+  updatedIssuesIncomplete = false
   /** `since` values the listings were called with. */
   readonly since: string[] = []
   /** Paths of the documents read. */
@@ -184,7 +186,7 @@ class FakeActivityGateway implements GitHubActivityGateway {
    */
   async listUpdatedIssues(_reference: unknown, since: string): Promise<{ items: GitHubActivityRead[], incomplete: boolean }> {
     this.since.push(since)
-    return { items: this.updatedIssues, incomplete: false }
+    return { items: this.updatedIssues, incomplete: this.updatedIssuesIncomplete }
   }
 
   /**
@@ -329,6 +331,22 @@ test('compares a repository from 90 days back the first time and from the last r
   expect(gateway.documentReads).toEqual([])
 })
 
+test('continues a cut-off comparison from the last update it reached', async () => {
+  const { store, gateway, dependencies } = await fixtures()
+  gateway.updatedIssues = [read({ updatedAt: '2026-11-20T03:00:00.000Z' })]
+  gateway.updatedIssuesIncomplete = true
+  const now = new Date('2026-11-28T05:00:00Z')
+  await compareGitHubRepository(dependencies, WORKSPACE_ID, link, reference, now)
+  const cursor = (await store.listIngestCursors(WORKSPACE_ID))[0]
+  expect(cursor?.reconciledAt).toBe('2026-11-20T03:00:00.000Z')
+  // The cursor is more than a day old, so the next hourly run continues the comparison.
+  expect(isGitHubComparisonDue(cursor, link, new Date('2026-11-28T06:00:00Z'))).toBe(true)
+  gateway.updatedIssuesIncomplete = false
+  await compareGitHubRepository(dependencies, WORKSPACE_ID, link, reference, new Date('2026-11-28T06:00:00Z'))
+  expect(gateway.since[1]).toBe('2026-11-20T02:00:00.000Z')
+  expect((await store.listIngestCursors(WORKSPACE_ID))[0]?.reconciledAt).toBe('2026-11-28T06:00:00.000Z')
+})
+
 test('keeps the stored branch of a pull request that a listing reads without one', async () => {
   const { store, gateway, dependencies } = await fixtures()
   gateway.issues.set(12, read({ kind: 'pull-request', title: 'Login', branch: 'mk-40-login' }))
@@ -347,6 +365,17 @@ test('removes the copies of an unlinked repository in batches and then its curso
   expect(await purgeUnlinkedGitHubActivity(dependencies, WORKSPACE_ID, new Set())).toBe(1)
   expect(await store.listIngestCursors(WORKSPACE_ID)).toEqual([])
   expect((await store.listActivityByKey(WORKSPACE_ID, 'MK-7', 10)).items).toEqual([])
+})
+
+test('leaves the copies alone when the repository is linked again during a purge', async () => {
+  const { links, store, gateway, dependencies } = await fixtures()
+  gateway.issues.set(12, read())
+  await processGitHubActivityJob(dependencies, WORKSPACE_ID, link, reference, { kind: 'activity-issue', number: 12 }, new Date('2026-11-28T01:00:00Z'))
+  // The purge read the links before the administrator linked the repository again.
+  expect(await purgeUnlinkedGitHubActivity(dependencies, WORKSPACE_ID, new Set())).toBe(1)
+  expect(await store.listIngestCursors(WORKSPACE_ID)).toHaveLength(1)
+  expect((await store.listActivityByKey(WORKSPACE_ID, 'MK-7', 10)).items).toHaveLength(1)
+  expect(await links.getRepositoryLink(WORKSPACE_ID, '42')).not.toBeNull()
 })
 
 test('lists a Work Item key with the items that refer to its issues, for readers of the link', async () => {

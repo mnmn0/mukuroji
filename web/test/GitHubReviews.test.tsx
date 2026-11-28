@@ -146,6 +146,8 @@ test('renders a Work Item\'s GitHub activity with each item\'s kind and place', 
   expect(markup).toContain('acme/app #12')
   expect(markup).toContain('acme/app docs/sign-in.md')
   expect(markup).toContain('ドキュメント')
+  // A comment has no title, so its link falls back to a visible name.
+  expect(markup).toContain('GitHub で開く</a>')
   expect(markup).toContain('一部だけを表示')
   const empty = renderToStaticMarkup(
     <WorkItemGitHubActivityPanel activity={{ items: [] }} formatDateTime={(value) => value} hasLoadError={false} isLoading={false} t={t} onReload={noop} />,

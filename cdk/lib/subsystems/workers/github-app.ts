@@ -167,7 +167,8 @@ export function buildGitHubAppWorkers(
     gitHubAppSecret.grantRead(worker);
     gitHubSyncQueue.grants.sendMessages(worker);
     worker.addToRolePolicy(new iam.PolicyStatement({
-      actions: ['dynamodb:DeleteItem', 'dynamodb:GetItem', 'dynamodb:PutItem', 'dynamodb:Query'],
+      // Activity writes (ADR 0112) are transactions with an UpdateItem cursor mark and a link ConditionCheck.
+      actions: ['dynamodb:ConditionCheckItem', 'dynamodb:DeleteItem', 'dynamodb:GetItem', 'dynamodb:PutItem', 'dynamodb:Query', 'dynamodb:UpdateItem'],
       resources: [planningTable.tableArn],
     }));
     worker.addToRolePolicy(new iam.PolicyStatement({

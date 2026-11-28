@@ -240,3 +240,30 @@ test('follows the pages of open pull requests', async () => {
   expect(result.snapshots.map((snapshot) => snapshot.number)).toEqual([7, 3])
   expect(result.incomplete).toBe(false)
 })
+
+test('lists updated issues oldest first and names listed pull requests\' branches from the pulls listing', async () => {
+  const requested: string[] = []
+  const fetchImplementation: GitHubFetch = async (url) => {
+    if (url.endsWith('/access_tokens')) return json(201, { token: 'ghs_installation', expires_at: '2026-11-28T02:00:00Z' })
+    requested.push(url)
+    if (url.includes('/issues?')) {
+      return json(200, [
+        { number: 3, title: 'Bug', body: '', html_url: 'https://github.com/acme/app/issues/3', state: 'open', updated_at: '2026-11-27T00:00:00Z' },
+        {
+          number: 4, title: 'Fix', body: '', html_url: 'https://github.com/acme/app/pull/4', state: 'open', updated_at: '2026-11-27T01:00:00Z',
+          pull_request: { url: 'https://api.github.com/repos/acme/app/pulls/4' },
+        },
+      ])
+    }
+    return json(200, [
+      { number: 4, updated_at: '2026-11-27T01:00:00Z', head: { ref: 'mk-40-fix' } },
+      { number: 2, updated_at: '2026-11-01T00:00:00Z', head: { ref: 'old' } },
+    ])
+  }
+  const gateway = new GitHubAppHttpGateway(new CachedGitHubAppCredentialSource(async () => secret), fetchImplementation, () => Date.parse('2026-11-28T01:00:00Z'))
+  const listed = await gateway.listUpdatedIssues({ installationId: '7', repositoryId: '42', repository: 'acme/app' }, '2026-11-20T00:00:00.000Z', 'now')
+  expect(listed.items.map((item) => [item.number, item.branch])).toEqual([[3, undefined], [4, 'mk-40-fix']])
+  expect(requested[0]).toContain('direction=asc')
+  expect(requested[1]).toContain('/pulls?state=all&sort=updated&direction=desc')
+  expect(requested).toHaveLength(2)
+})

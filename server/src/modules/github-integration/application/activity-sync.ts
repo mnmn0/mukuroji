@@ -10,6 +10,7 @@ import type { GitHubActivityJobTarget } from '../domain/sync-jobs'
 import type {
   GitHubActivityGateway,
   GitHubActivityItemIdentity,
+  GitHubActivityListResult,
   GitHubActivityStore,
   GitHubIngestCursor,
   GitHubIntegrationStore,
@@ -153,8 +154,30 @@ export async function compareGitHubRepository(
     for (const item of list.items) await writer.write(item, { keepStoredBranch: true })
   }
   await compareDocuments(dependencies, workspaceId, link, reference, writer, syncedAt)
-  await dependencies.store.putIngestCursor(workspaceId, { repositoryId: link.repositoryId, reconciledAt: syncedAt, linkRevision: link.revision })
+  await dependencies.store.putIngestCursor(workspaceId, {
+    repositoryId: link.repositoryId,
+    reconciledAt: comparisonWatermark(lists, syncedAt),
+    linkRevision: link.revision,
+  })
   return writer.result
+}
+
+/**
+ * Decides how far a comparison got: the run time when every listing was complete, otherwise the
+ * last update time a cut-off listing reached, so the next comparison starts from there and reads
+ * the more recent items the listing left out.
+ *
+ * @param lists - Listings of the comparison, least recently updated first.
+ * @param syncedAt - Run time.
+ * @returns The time the next comparison continues from.
+ */
+function comparisonWatermark(lists: readonly GitHubActivityListResult[], syncedAt: string): string {
+  let watermark = syncedAt
+  for (const list of lists) {
+    const last = list.items.at(-1)
+    if (list.incomplete && last !== undefined && Date.parse(last.updatedAt) < Date.parse(watermark)) watermark = new Date(Date.parse(last.updatedAt)).toISOString()
+  }
+  return watermark
 }
 
 /**

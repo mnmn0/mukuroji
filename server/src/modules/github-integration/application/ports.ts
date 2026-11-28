@@ -342,9 +342,9 @@ export type GitHubCommentType = 'comment' | 'review-comment'
 
 /** Items listed by update time. */
 export type GitHubActivityListResult = {
-  /** Items, most recently updated first. */
+  /** Items, least recently updated first. */
   items: GitHubActivityRead[]
-  /** Whether more were updated than one listing returns. */
+  /** Whether more were updated than one listing returns; the ones left out are the most recent. */
   incomplete: boolean
 }
 
@@ -552,7 +552,7 @@ export interface GitHubActivityStore {
   ): Promise<{ items: GitHubStoredActivity[], truncated: boolean }>
   /**
    * Removes an item and its index rows without leaving a tombstone, for a repository that is no
-   * longer linked.
+   * longer linked; does nothing once the repository is linked again.
    *
    * @param workspaceId - Workspace.
    * @param stored - Item as listed.
@@ -573,7 +573,8 @@ export interface GitHubActivityStore {
    */
   putIngestCursor(workspaceId: string, cursor: GitHubIngestCursor): Promise<void>
   /**
-   * Removes a comparison cursor.
+   * Removes the comparison cursor of a repository that is still not linked; does nothing once
+   * the repository is linked again.
    *
    * @param workspaceId - Workspace.
    * @param repositoryId - Repository.

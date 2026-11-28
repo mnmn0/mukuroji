@@ -135,7 +135,8 @@ function ActivityRow({ item, t, formatDateTime }: {
         rel="noopener noreferrer nofollow"
         target="_blank"
       >
-        {item.title}
+        {/* Comments and reviews have no title; the link still needs visible text and a name. */}
+        {item.title.trim() === '' ? t('githubReviews.openOnGitHub') : item.title}
       </a>
       {item.excerpt ? <p className="mt-1 line-clamp-2 break-words text-xs text-[var(--workbench-muted)]">{item.excerpt}</p> : null}
       <p className="mt-1 text-xs text-[var(--workbench-muted)]">

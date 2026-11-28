@@ -275,6 +275,14 @@ describe('optional modules selected through CDK context', () => {
       expect.stringMatching(/^GitHubReconcileFunction/u),
       expect.stringMatching(/^GitHubSyncFunction/u),
     ]);
+    // Activity writes are transactions with an UpdateItem and a ConditionCheck (ADR 0112).
+    template.hasResourceProperties('AWS::IAM::Policy', {
+      PolicyDocument: Match.objectLike({
+        Statement: Match.arrayWith([Match.objectLike({
+          Action: ['dynamodb:ConditionCheckItem', 'dynamodb:DeleteItem', 'dynamodb:GetItem', 'dynamodb:PutItem', 'dynamodb:Query', 'dynamodb:UpdateItem'],
+        })]),
+      }),
+    });
   });
 
   test('turns request email ingestion on', () => {

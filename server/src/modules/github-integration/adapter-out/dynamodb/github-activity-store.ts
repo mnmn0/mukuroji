@@ -1,6 +1,5 @@
 import {
   BatchGetCommand,
-  DeleteCommand,
   GetCommand,
   PutCommand,
   QueryCommand,
@@ -348,7 +347,8 @@ export class DynamoDbGitHubActivityStore implements GitHubActivityStore {
   }
 
   /**
-   * Removes an item and its index rows without a tombstone, unless it changed since it was listed.
+   * Removes an item and its index rows without a tombstone, unless it changed since it was listed
+   * or its repository was linked again.
    *
    * @param workspaceId - Workspace.
    * @param stored - Item as listed.
@@ -356,6 +356,7 @@ export class DynamoDbGitHubActivityStore implements GitHubActivityStore {
   async purgeActivity(workspaceId: string, stored: GitHubStoredActivity): Promise<void> {
     const identity = stored.kind === 'record' ? stored.record : stored.identity
     await this.transact([
+      this.unlinkedCheck(workspaceId, identity.repositoryId),
       {
         Delete: {
           TableName: this.tableName,
@@ -402,10 +403,28 @@ export class DynamoDbGitHubActivityStore implements GitHubActivityStore {
    * @param repositoryId - Repository.
    */
   async deleteIngestCursor(workspaceId: string, repositoryId: string): Promise<void> {
-    await this.client.send(new DeleteCommand({
-      TableName: this.tableName,
-      Key: { workspaceId, recordKey: `${CURSOR_PREFIX}${repositoryId}` },
-    })).catch((error: unknown) => storageFailure(error))
+    await this.transact([
+      this.unlinkedCheck(workspaceId, repositoryId),
+      { Delete: { TableName: this.tableName, Key: { workspaceId, recordKey: `${CURSOR_PREFIX}${repositoryId}` } } },
+    ])
+  }
+
+  /**
+   * Builds the transaction check that a repository has no link, so a purge that read the links
+   * before an administrator linked it again leaves the new copies alone.
+   *
+   * @param workspaceId - Workspace.
+   * @param repositoryId - Repository.
+   * @returns The condition check.
+   */
+  private unlinkedCheck(workspaceId: string, repositoryId: string): TransactItem {
+    return {
+      ConditionCheck: {
+        TableName: this.tableName,
+        Key: { workspaceId, recordKey: createGitHubRepositoryLinkRecordKey(repositoryId) },
+        ConditionExpression: 'attribute_not_exists(recordKey)',
+      },
+    }
   }
 
   /**
@@ -640,13 +659,14 @@ export class InMemoryGitHubActivityStore implements GitHubActivityStore {
   }
 
   /**
-   * Removes an item without a tombstone.
+   * Removes an item without a tombstone, unless its repository was linked again.
    *
    * @param workspaceId - Workspace.
    * @param stored - Item as listed.
    */
   async purgeActivity(workspaceId: string, stored: GitHubStoredActivity): Promise<void> {
     const identity = stored.kind === 'record' ? stored.record : stored.identity
+    if (await this.linkRevision(workspaceId, identity.repositoryId) !== null) return
     const current = await this.getActivity(workspaceId, identity)
     if (!current || currentSyncedAt(current) !== currentSyncedAt(stored)) return
     if (current.kind === 'record') this.removeIndexes(workspaceId, current.record)
@@ -674,12 +694,13 @@ export class InMemoryGitHubActivityStore implements GitHubActivityStore {
   }
 
   /**
-   * Removes a cursor.
+   * Removes a cursor while its repository is not linked.
    *
    * @param workspaceId - Workspace.
    * @param repositoryId - Repository.
    */
   async deleteIngestCursor(workspaceId: string, repositoryId: string): Promise<void> {
+    if (await this.linkRevision(workspaceId, repositoryId) !== null) return
     this.cursors.delete(`${workspaceId}\0${repositoryId}`)
   }
 
