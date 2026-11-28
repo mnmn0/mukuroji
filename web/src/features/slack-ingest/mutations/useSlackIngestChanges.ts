@@ -1,7 +1,7 @@
 import type { SlackChannelSummary, SlackChannelTarget, SlackIngestStatusResponse } from '@mukuroji/contracts'
 import { useMemo, useRef, useState } from 'react'
 import { createMutationRequestRunner, type MutationRequestContext } from '../../../shared/api/mutationHeaders'
-import { SlackIngestApiError, updateSlackChannelTarget, updateSlackIngestSettings } from '../api/slackIngest'
+import { getSlackIngestStatus, SlackIngestApiError, updateSlackChannelTarget, updateSlackIngestSettings } from '../api/slackIngest'
 import { useSlackIngestStatus } from '../queries/useSlackIngestStatus'
 
 /** Slack ingest status with the administrator's changes. */
@@ -22,6 +22,28 @@ export type SlackIngestChanges = {
   saveRetention: (retentionDays: number) => Promise<boolean>
   /** Maps or unmaps a channel, resolving to whether it was saved and the status reloaded. */
   setTarget: (channel: SlackChannelSummary, target: SlackChannelTarget | null) => Promise<boolean>
+}
+
+/**
+ * Loads the status again and stores it in the query cache. SWR's bound `mutate()` resolves even
+ * when revalidation fails, so the load runs here, where its failure can be seen.
+ *
+ * @param load - Status request.
+ * @param store - Writes the loaded status to the cache without loading it again.
+ * @returns Whether the status was loaded.
+ */
+export async function reloadSlackIngestStatus(
+  load: () => Promise<SlackIngestStatusResponse>,
+  store: (status: SlackIngestStatusResponse) => Promise<unknown>,
+): Promise<boolean> {
+  let status: SlackIngestStatusResponse
+  try {
+    status = await load()
+  } catch {
+    return false
+  }
+  await store(status)
+  return true
 }
 
 /**
@@ -46,9 +68,24 @@ export function useSlackIngestChanges(accessToken: string): SlackIngestChanges {
   const requestRunner = useMemo(() => createMutationRequestRunner(), [])
   const [busyOperation, setBusyOperation] = useState<string>()
   const [hasOperationError, setHasOperationError] = useState(false)
+  const [reloadFailed, setReloadFailed] = useState(false)
   // A retention save whose outcome is unknown keeps its revision, so the retry sends the same
   // request with the same idempotency key even after the reload shows the saved revision.
   const pendingRetention = useRef<{ retentionDays: number, revision: number }>(undefined)
+
+  /**
+   * Loads the status again, keeping whether it failed for the panel.
+   *
+   * @returns Whether the status was loaded.
+   */
+  async function reloadStatus(): Promise<boolean> {
+    const reloaded = await reloadSlackIngestStatus(
+      () => getSlackIngestStatus(accessToken),
+      (status) => mutate(status, { revalidate: false }),
+    )
+    setReloadFailed(!reloaded)
+    return reloaded
+  }
 
   /**
    * Runs one change, then reloads the status.
@@ -75,25 +112,17 @@ export function useSlackIngestChanges(accessToken: string): SlackIngestChanges {
       unknown = isRetryable(caught)
       setHasOperationError(true)
     }
-    let reloaded = true
-    try {
-      await mutate()
-    } catch {
-      // The query state shows the failed load as `hasLoadError` or `hasReloadError`.
-      reloaded = false
-    } finally {
-      setBusyOperation(undefined)
-    }
+    const reloaded = await reloadStatus().finally(() => setBusyOperation(undefined))
     return { saved, unknown, reloaded }
   }
 
   return {
     ...(data ? { status: data } : {}),
     hasLoadError: Boolean(error) && !data,
-    hasReloadError: Boolean(error) && Boolean(data),
+    hasReloadError: Boolean(data) && (reloadFailed || Boolean(error)),
     hasOperationError,
     ...(busyOperation ? { busyOperation } : {}),
-    reload: () => void mutate(),
+    reload: () => void reloadStatus(),
     saveRetention: async (retentionDays) => {
       if (!data) return false
       const pending = pendingRetention.current
