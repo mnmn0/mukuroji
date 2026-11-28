@@ -466,6 +466,28 @@ test('a 429 on a later reply page resumes from that page without asking for earl
   expect((await store.getChannel(WS, CHANNEL))?.backfill).toEqual({ status: 'completed', importedCount: 3 })
 })
 
+test('bot replies count toward the thread budget although they are not stored', async () => {
+  const { store, slack, ports } = createWorld()
+  await store.recordMembership(WS, { channelId: CHANNEL, isPrivate: false, membership: 'joined', now: NOW.toISOString() })
+  await store.setChannelTarget(WS, CHANNEL, { kind: 'team', teamId: 'team-a' }, 0, audit)
+  const base = NOW.getTime() / 1000 - 5_000
+  const parent = `${base}.000100`
+  slack.pages.set('', { messages: [{ type: 'message', user: AUTHOR, ts: parent, text: 'MK-1', thread_ts: parent, reply_count: 201 }] })
+  const bots = Array.from({ length: 200 }, (_, index) => ({
+    type: 'message', subtype: 'bot_message', bot_id: 'B012345678', ts: `${base + 1 + index}.000100`, text: 'bot', thread_ts: parent,
+  }))
+  const late = `${base + 300}.000100`
+  slack.threads.set(parent, [
+    { type: 'message', user: AUTHOR, ts: parent, text: 'MK-1', thread_ts: parent },
+    ...bots,
+    { type: 'message', user: AUTHOR, ts: late, text: 'MK-1 after the budget', thread_ts: parent },
+  ])
+  expect(await runSlackIngestJob({ kind: 'backfill', workspaceId: WS, channelId: CHANNEL, mappingRevision: 1 }, ports)).toBe('completed')
+  // The 200 bot replies use the thread's budget, so the reply after them is not read.
+  expect(await store.getMessages(WS, [{ channelId: CHANNEL, ts: late }])).toEqual([])
+  expect((await store.getChannel(WS, CHANNEL))?.backfill).toEqual({ status: 'completed', importedCount: 1 })
+})
+
 test('a thread stopped by a 429 finishes even when its parent has left the history window', async () => {
   const { store, slack, queued, ports } = createWorld()
   await store.recordMembership(WS, { channelId: CHANNEL, isPrivate: false, membership: 'joined', now: NOW.toISOString() })

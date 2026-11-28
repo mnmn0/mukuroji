@@ -379,10 +379,13 @@ async function runBackfillPage(context: JobContext, job: Extract<SlackIngestJob,
       const replies = await context.slack.replies(job.channelId, parentTs, oldest, replyCursor)
       for (const rawReply of replies.messages) {
         if (threadCount >= SLACK_BACKFILL_REPLY_LIMIT || examined >= SLACK_BACKFILL_MESSAGE_LIMIT) break
-        const reply = readSlackMessageContent(job.channelId, rawReply)
-        if (!reply?.threadTs) continue
+        // conversations.replies lists the parent first; it was counted with the history page.
+        if (readRawTs(rawReply) === parentTs) continue
+        // Every reply read counts, including bot and system replies that are not stored.
         threadCount += 1
         examined += 1
+        const reply = readSlackMessageContent(job.channelId, rawReply)
+        if (!reply?.threadTs) continue
         const outcome = await storeMessage(context, reply, job.mappingRevision)
         if (outcome === 'unmapped') return 'unmapped'
         if (outcome === 'written') imported += 1
