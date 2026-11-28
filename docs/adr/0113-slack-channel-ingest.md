@@ -87,6 +87,7 @@ Workspace の export と削除は既存の developer-platform の対象に入る
   対応づけたあとに届いた返信は、親の古さにかかわらず event で取り込む。
 - 掃除（prune）は Slack の credential を使わないので、secret を消したあとも実行する。
   掃除の削除も channel の mapping revision を同じ transaction で確かめ、対応づけし直したあとに読み込んだ発言は消さない。
+  発言 row の削除は読んだ版のままで tombstone でないことも条件にし、読んだあとに届いた削除の tombstone を消さない（条件に外れたらそのページを読み直す）。
   ただし保持日数を短くしたときの掃除は、対応づけし直されても取り消さず、新しい mapping revision でやり直す。
 - 保持日数を短くしたときは、残す発言と key 索引の `expiresAt` も新しい保持日数まで縮める（TTL を延ばす更新はしない）。
 - 管理 API は Enterprise の route permission で `workspace.manage` を求める（private channel 名と対応先を扱うため、`members.read` の既定に落とさない）。

@@ -145,7 +145,15 @@ test('channel cleanup reads consistently and fences every delete on the mapping 
   const items = sent.find((command) => command.name === 'TransactWriteCommand')?.input.TransactItems
   expect(items).toEqual([
     { ConditionCheck: expect.objectContaining({ ConditionExpression: 'mappingRevision = :revision', ExpressionAttributeValues: { ':revision': 4 } }) },
-    { Delete: { TableName: 'dev-platform', Key: { workspaceId: 'w', recordKey: messageRow.recordKey } } },
+    {
+      Delete: {
+        TableName: 'dev-platform',
+        Key: { workspaceId: 'w', recordKey: messageRow.recordKey },
+        ConditionExpression: '#version = :version AND attribute_not_exists(deleted)',
+        ExpressionAttributeNames: { '#version': 'version' },
+        ExpressionAttributeValues: { ':version': messageRow.version },
+      },
+    },
     { Delete: { TableName: 'dev-platform', Key: { workspaceId: 'w', recordKey: 'slack-ingest#key#MK-1#1700000000.000100#C012345678' } } },
     { Delete: { TableName: 'dev-platform', Key: { workspaceId: 'w', recordKey: 'slack-ingest#key#MK-2#1700000000.000100#C012345678' } } },
   ])
@@ -172,6 +180,21 @@ test('channel cleanup keeps tombstones and continues after the last row it read'
   expect(sent[0]?.input.ExclusiveStartKey).toEqual({ workspaceId: 'w', recordKey: 'slack-ingest#message#C012345678#1699999000.000100' })
   const items = sent.find((command) => command.name === 'TransactWriteCommand')?.input.TransactItems
   expect(JSON.stringify(items)).not.toContain(tombstone.recordKey)
+})
+
+test('channel cleanup reads the page again when a message became a tombstone after the query', async () => {
+  const client = {
+    async send(command: { constructor: { name: string }, input: Record<string, unknown> }) {
+      if (command.constructor.name === 'QueryCommand') return { Items: [messageRow] }
+      throw Object.assign(new Error('cancelled'), {
+        name: 'TransactionCanceledException',
+        CancellationReasons: [{ Code: 'None' }, { Code: 'ConditionalCheckFailed' }, { Code: 'None' }, { Code: 'None' }],
+      })
+    },
+  } as unknown as DynamoDBDocumentClient
+  const store = new DynamoDbSlackIngestStore('dev-platform', client)
+  expect(await store.deleteChannelMessages('w', 'C012345678', undefined, 10, 4, '1699999000.000100'))
+    .toEqual({ deleted: 0, done: false, next: '1699999000.000100' })
 })
 
 test('a shorter retention lowers the TTL of a kept message and its key rows only', async () => {

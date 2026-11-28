@@ -157,6 +157,20 @@ function isConditionFailureAt(error: unknown, index: number): boolean {
 }
 
 /**
+ * Tells whether a transaction was cancelled by any failed condition.
+ *
+ * @param error - Thrown error.
+ * @returns Whether some item's condition failed.
+ */
+function isTransactionConditionFailure(error: unknown): boolean {
+  if (typeof error !== 'object' || error === null || !('name' in error)) return false
+  if (error.name !== 'TransactionCanceledException' || !('CancellationReasons' in error)) return false
+  const reasons = error.CancellationReasons
+  return Array.isArray(reasons) && reasons.some((reason: unknown) =>
+    typeof reason === 'object' && reason !== null && 'Code' in reason && reason.Code === 'ConditionalCheckFailed')
+}
+
+/**
  * Reads a string array of Work Item keys from a row.
  *
  * @param value - Stored value.
@@ -939,34 +953,51 @@ export class DynamoDbSlackIngestStore implements SlackIngestStore<MutationAuditC
         ExpressionAttributeValues: { ':revision': mappingRevision },
       },
     }
-    const transactions: Record<string, unknown>[][] = []
-    let pending: Record<string, unknown>[] = []
+    const transactions: { items: TransactItem[], messages: number }[] = []
+    let pending: TransactItem[] = []
+    let pendingMessages = 0
     rows.forEach((row, index) => {
       const ref = refs[index]
       if (!ref) return
-      const keys = [
-        { workspaceId, recordKey: messageKey(ref) },
-        ...row.keys.map((key) => ({ workspaceId, recordKey: keyIndexKey(key, ref) })),
+      // The message delete holds only while the row is the version read and not yet a tombstone,
+      // so a deletion that lands after the query keeps its tombstone.
+      const items: TransactItem[] = [
+        {
+          Delete: {
+            TableName: this.tableName,
+            Key: { workspaceId, recordKey: messageKey(ref) },
+            ConditionExpression: '#version = :version AND attribute_not_exists(deleted)',
+            ExpressionAttributeNames: { '#version': 'version' },
+            ExpressionAttributeValues: { ':version': row.version },
+          },
+        },
+        ...row.keys.map((key) => ({
+          Delete: { TableName: this.tableName, Key: { workspaceId, recordKey: keyIndexKey(key, ref) } },
+        })),
       ]
-      if (pending.length + keys.length > TRANSACTION_DELETE_LIMIT) {
-        transactions.push(pending)
+      if (pending.length + items.length > TRANSACTION_DELETE_LIMIT) {
+        transactions.push({ items: pending, messages: pendingMessages })
         pending = []
+        pendingMessages = 0
       }
-      pending.push(...keys)
+      pending.push(...items)
+      pendingMessages += 1
     })
-    if (pending.length > 0) transactions.push(pending)
-    for (const keys of transactions) {
+    if (pending.length > 0) transactions.push({ items: pending, messages: pendingMessages })
+    let deleted = 0
+    for (const { items, messages } of transactions) {
       try {
-        await this.client.send(new TransactWriteCommand({
-          TransactItems: [fence, ...keys.map((Key) => ({ Delete: { TableName: this.tableName, Key } }))],
-        }))
+        await this.client.send(new TransactWriteCommand({ TransactItems: [fence, ...items] }))
+        deleted += messages
       } catch (error) {
-        if (isConditionFailureAt(error, 0)) return { deleted: 0, done: true, superseded: true }
+        if (isConditionFailureAt(error, 0)) return { deleted, done: true, superseded: true }
+        // A message changed after it was read: read the same page again.
+        if (isTransactionConditionFailure(error)) return { deleted, done: false, ...(afterTs ? { next: afterTs } : {}) }
         throw error
       }
     }
     const done = startKey === undefined
-    return { deleted: rows.length, done, ...(!done && lastTs ? { next: lastTs } : {}) }
+    return { deleted, done, ...(!done && lastTs ? { next: lastTs } : {}) }
   }
 
   /**
