@@ -14,6 +14,7 @@ import type {
   GitHubIngestCursor,
   GitHubIntegrationStore,
   GitHubStoredActivity,
+  GitHubStoredDocumentVersion,
 } from '../../application/ports'
 import {
   githubActivityItemKey,
@@ -185,6 +186,8 @@ export class DynamoDbGitHubActivityStore implements GitHubActivityStore {
    * @param identity - Item.
    * @param syncedAt - Read time that found the item gone.
    * @param linkRevision - Link revision the job read.
+   * @param options - Tombstone details.
+   * @param options.blobSha - Blob of a document that could not be ingested.
    * @returns `deleted`, or `stale` when a later read is stored or the link changed.
    */
   async deleteActivity(
@@ -192,6 +195,7 @@ export class DynamoDbGitHubActivityStore implements GitHubActivityStore {
     identity: GitHubActivityItemIdentity,
     syncedAt: string,
     linkRevision: number,
+    options: { blobSha?: string } = {},
   ): Promise<'deleted' | 'stale'> {
     for (let attempt = 0; attempt < WRITE_ATTEMPTS; attempt += 1) {
       const current = await this.getActivity(workspaceId, identity)
@@ -209,6 +213,7 @@ export class DynamoDbGitHubActivityStore implements GitHubActivityStore {
               itemType: identity.itemType,
               itemId: identity.itemId,
               syncedAt,
+              ...(options.blobSha === undefined ? {} : { blobSha: options.blobSha }),
             },
             ...expectCurrent(current),
           },
@@ -347,6 +352,32 @@ export class DynamoDbGitHubActivityStore implements GitHubActivityStore {
   }
 
   /**
+   * Lists every stored document of a repository with a strongly consistent, projected query.
+   *
+   * @param workspaceId - Workspace.
+   * @param repositoryId - Repository.
+   * @returns The versions.
+   */
+  async listRepositoryDocumentVersions(workspaceId: string, repositoryId: string): Promise<GitHubStoredDocumentVersion[]> {
+    const versions: GitHubStoredDocumentVersion[] = []
+    let startKey: Record<string, unknown> | undefined
+    do {
+      const result = await this.client.send(new QueryCommand({
+        TableName: this.tableName,
+        KeyConditionExpression: 'workspaceId = :workspaceId AND begins_with(recordKey, :prefix)',
+        ExpressionAttributeValues: { ':workspaceId': workspaceId, ':prefix': `${ITEM_PREFIX}${repositoryId}#document#` },
+        ExpressionAttributeNames: { '#path': 'path' },
+        ProjectionExpression: 'entryType, itemId, #path, blobSha',
+        ConsistentRead: true,
+        ...(startKey ? { ExclusiveStartKey: startKey } : {}),
+      })).catch((error: unknown) => storageFailure(error))
+      for (const row of result.Items ?? []) versions.push(parseDocumentVersion(row))
+      startKey = result.LastEvaluatedKey
+    } while (startKey)
+    return versions
+  }
+
+  /**
    * Removes an item and its index rows without a tombstone, unless it changed since it was listed
    * or its repository was linked again.
    *
@@ -469,6 +500,8 @@ export class DynamoDbGitHubActivityStore implements GitHubActivityStore {
         KeyConditionExpression: 'workspaceId = :workspaceId AND begins_with(recordKey, :prefix)',
         ExpressionAttributeValues: { ':workspaceId': workspaceId, ':prefix': prefix },
         ScanIndexForward: forward,
+        // A purge decides from these rows that nothing is left, so it must see recent writes.
+        ConsistentRead: true,
         ...(Number.isFinite(limit) ? { Limit: limit - rows.length } : {}),
         ...(startKey ? { ExclusiveStartKey: startKey } : {}),
       })).catch((error: unknown) => storageFailure(error))
@@ -573,6 +606,8 @@ export class InMemoryGitHubActivityStore implements GitHubActivityStore {
    * @param identity - Item.
    * @param syncedAt - Read time.
    * @param linkRevision - Link revision the job read.
+   * @param options - Tombstone details.
+   * @param options.blobSha - Blob of a document that could not be ingested.
    * @returns `deleted`, or `stale`.
    */
   async deleteActivity(
@@ -580,6 +615,7 @@ export class InMemoryGitHubActivityStore implements GitHubActivityStore {
     identity: GitHubActivityItemIdentity,
     syncedAt: string,
     linkRevision: number,
+    options: { blobSha?: string } = {},
   ): Promise<'deleted' | 'stale'> {
     const current = await this.getActivity(workspaceId, identity)
     if (current && currentSyncedAt(current) >= syncedAt) return 'stale'
@@ -588,7 +624,12 @@ export class InMemoryGitHubActivityStore implements GitHubActivityStore {
     if (!this.cursors.has(cursorKey)) this.cursors.set(cursorKey, { repositoryId: identity.repositoryId })
     if (current?.kind === 'record') this.removeIndexes(workspaceId, current.record)
     const { repositoryId, itemType, itemId } = identity
-    this.items.set(`${workspaceId}\0${githubActivityRecordKey(identity)}`, { kind: 'tombstone', identity: { repositoryId, itemType, itemId }, syncedAt })
+    this.items.set(`${workspaceId}\0${githubActivityRecordKey(identity)}`, {
+      kind: 'tombstone',
+      identity: { repositoryId, itemType, itemId },
+      syncedAt,
+      ...(options.blobSha === undefined ? {} : { blobSha: options.blobSha }),
+    })
     return 'deleted'
   }
 
@@ -656,6 +697,33 @@ export class InMemoryGitHubActivityStore implements GitHubActivityStore {
     const prefix = `${workspaceId}\0${ITEM_PREFIX}${repositoryId}#${options.itemType === undefined ? '' : `${options.itemType}#`}`
     const items = [...this.items].filter(([key]) => key.startsWith(prefix)).sort(([a], [b]) => a.localeCompare(b)).map(([, item]) => structuredClone(item))
     return { items: items.slice(0, options.limit), truncated: items.length > options.limit }
+  }
+
+  /**
+   * Lists every stored document of a repository.
+   *
+   * @param workspaceId - Workspace.
+   * @param repositoryId - Repository.
+   * @returns The versions.
+   */
+  async listRepositoryDocumentVersions(workspaceId: string, repositoryId: string): Promise<GitHubStoredDocumentVersion[]> {
+    const versions: GitHubStoredDocumentVersion[] = []
+    for (const [key, stored] of this.items) {
+      if (!key.startsWith(`${workspaceId}\0`)) continue
+      if (stored.kind === 'record') {
+        const { record } = stored
+        if (record.repositoryId !== repositoryId || record.itemType !== 'document') continue
+        versions.push({
+          itemId: record.itemId,
+          tombstone: false,
+          ...(record.path === undefined ? {} : { path: record.path }),
+          ...(record.blobSha === undefined ? {} : { blobSha: record.blobSha }),
+        })
+      } else if (stored.identity.repositoryId === repositoryId && stored.identity.itemType === 'document') {
+        versions.push({ itemId: stored.identity.itemId, tombstone: true, ...(stored.blobSha === undefined ? {} : { blobSha: stored.blobSha }) })
+      }
+    }
+    return versions
   }
 
   /**
@@ -775,6 +843,28 @@ function indexRow(workspaceId: string, recordKey: string, record: GitHubActivity
 }
 
 /**
+ * Parses a projected document row.
+ *
+ * @param row - Row with `entryType`, `itemId`, `path`, and `blobSha`.
+ * @returns The version.
+ */
+function parseDocumentVersion(row: Record<string, unknown>): GitHubStoredDocumentVersion {
+  const { entryType, itemId, path, blobSha } = row
+  if (
+    (entryType !== ACTIVITY_TYPE && entryType !== TOMBSTONE_TYPE) || typeof itemId !== 'string' ||
+    !optional(path, (value) => typeof value === 'string') || !optional(blobSha, (value) => typeof value === 'string')
+  ) {
+    throw corrupt()
+  }
+  return {
+    itemId,
+    tombstone: entryType === TOMBSTONE_TYPE,
+    ...(typeof path === 'string' && entryType === ACTIVITY_TYPE ? { path } : {}),
+    ...(typeof blobSha === 'string' ? { blobSha } : {}),
+  }
+}
+
+/**
  * Parses a copy or tombstone row.
  *
  * @param row - Stored row.
@@ -791,7 +881,10 @@ function parseStoredRow(row: Record<string, unknown>, workspaceId: string): GitH
   ) {
     throw corrupt()
   }
-  if (row.entryType === TOMBSTONE_TYPE) return { kind: 'tombstone', identity, syncedAt }
+  if (row.entryType === TOMBSTONE_TYPE) {
+    if (!optional(row.blobSha, (value) => typeof value === 'string')) throw corrupt()
+    return { kind: 'tombstone', identity, syncedAt, ...(typeof row.blobSha === 'string' ? { blobSha: row.blobSha } : {}) }
+  }
   if (row.entryType !== ACTIVITY_TYPE) throw corrupt()
   const { repository, kind, title, body, bodyTruncated, url, updatedAt, workItemKeys, references } = row
   if (

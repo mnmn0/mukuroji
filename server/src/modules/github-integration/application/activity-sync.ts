@@ -30,9 +30,6 @@ const COMPARISON_OVERLAP_MILLISECONDS = 60 * 60 * 1000
 /** Most documents one job or comparison reads. */
 const DOCUMENT_READS_MAX = 50
 
-/** Most stored documents one comparison checks against the branch. */
-const STORED_DOCUMENTS_MAX = 1_000
-
 /** Most items of an unlinked repository one reconcile run removes. */
 const PURGE_BATCH = 500
 
@@ -244,22 +241,21 @@ async function compareDocuments(
   const patterns = link.documentPaths ?? GITHUB_DEFAULT_DOCUMENT_PATHS
   const listing = await dependencies.gateway.listFiles(reference, branch)
   const files = listing.files.filter((file) => isGitHubDocumentPath(file.path, patterns))
-  const stored = await dependencies.store.listRepositoryActivity(workspaceId, link.repositoryId, { itemType: 'document', limit: STORED_DOCUMENTS_MAX })
-  const storedByPath = new Map<string, string | undefined>()
-  for (const item of stored.items) {
-    if (item.kind === 'record' && item.record.path !== undefined) storedByPath.set(item.record.path, item.record.blobSha)
-  }
+  const stored = new Map((await dependencies.store.listRepositoryDocumentVersions(workspaceId, link.repositoryId))
+    .map((version) => [version.itemId, version]))
   let reads = 0
   for (const file of files) {
-    if (storedByPath.get(file.path) === file.blobSha || reads >= DOCUMENT_READS_MAX) continue
+    const target = documentIdentity(link, file.path)
+    // A copy or a rejected file's tombstone of the same blob need not be read again.
+    if (stored.get(target.itemId)?.blobSha === file.blobSha || reads >= DOCUMENT_READS_MAX) continue
     reads += 1
-    await writer.apply(documentIdentity(link, file.path), await dependencies.gateway.readDocument(reference, branch, file.path, syncedAt))
+    await writer.apply(target, await dependencies.gateway.readDocument(reference, branch, file.path, syncedAt), { blobSha: file.blobSha })
   }
   // A cut listing cannot prove that a file is gone.
   if (listing.truncated) return
   const present = new Set(files.map((file) => file.path))
-  for (const path of storedByPath.keys()) {
-    if (!present.has(path)) await writer.apply(documentIdentity(link, path), null)
+  for (const version of stored.values()) {
+    if (!version.tombstone && version.path !== undefined && !present.has(version.path)) await writer.apply(documentIdentity(link, version.path), null)
   }
 }
 
@@ -272,8 +268,10 @@ type Writer = {
    *
    * @param target - Item that was read.
    * @param read - What GitHub returned, or `null` when it no longer shows the item.
+   * @param options - Tombstone details.
+   * @param options.blobSha - Blob of a document on the branch, kept on its tombstone when it cannot be ingested.
    */
-  apply(target: GitHubActivityItemIdentity, read: GitHubActivityRead | null): Promise<void>
+  apply(target: GitHubActivityItemIdentity, read: GitHubActivityRead | null, options?: { blobSha?: string }): Promise<void>
   /**
    * Stores a read item.
    *
@@ -318,12 +316,12 @@ async function createWriter(
   return {
     result,
     write,
-    async apply(target, read) {
+    async apply(target, read, options = {}) {
       if (read) {
         await write(read)
         return
       }
-      if (await dependencies.store.deleteActivity(workspaceId, target, syncedAt, link.revision) === 'deleted') result.deleted += 1
+      if (await dependencies.store.deleteActivity(workspaceId, target, syncedAt, link.revision, options) === 'deleted') result.deleted += 1
     },
   }
 }

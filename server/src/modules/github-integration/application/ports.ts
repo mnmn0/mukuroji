@@ -465,7 +465,25 @@ export type GitHubActivityItemIdentity = {
 /** Stored state of one item: its copy, or the tombstone of a deleted one. */
 export type GitHubStoredActivity =
   | { kind: 'record', record: GitHubActivityRecord }
-  | { kind: 'tombstone', identity: GitHubActivityItemIdentity, syncedAt: string }
+  | {
+    kind: 'tombstone'
+    identity: GitHubActivityItemIdentity
+    syncedAt: string
+    /** Blob of a repository document that could not be ingested, so an unchanged file is not read again. */
+    blobSha?: string
+  }
+
+/** Version of one stored repository document, as the daily comparison needs it. */
+export type GitHubStoredDocumentVersion = {
+  /** Item ID of the document. */
+  itemId: string
+  /** Path of a stored copy; absent for a tombstone. */
+  path?: string
+  /** Blob SHA the copy or the tombstone was made from. */
+  blobSha?: string
+  /** Whether the row is a tombstone rather than a copy. */
+  tombstone: boolean
+}
 
 /** Where the daily comparison of one repository stands. */
 export type GitHubIngestCursor = {
@@ -505,9 +523,26 @@ export interface GitHubActivityStore {
    * @param identity - Item.
    * @param syncedAt - Read time that found the item gone.
    * @param linkRevision - Revision of the link the job read.
+   * @param options - Tombstone details.
+   * @param options.blobSha - Blob of a document present on the branch that could not be ingested.
    * @returns `deleted`, or `stale` when a later read is stored or the link changed.
    */
-  deleteActivity(workspaceId: string, identity: GitHubActivityItemIdentity, syncedAt: string, linkRevision: number): Promise<'deleted' | 'stale'>
+  deleteActivity(
+    workspaceId: string,
+    identity: GitHubActivityItemIdentity,
+    syncedAt: string,
+    linkRevision: number,
+    options?: { blobSha?: string },
+  ): Promise<'deleted' | 'stale'>
+  /**
+   * Lists every stored document of a repository, copies and tombstones, with only what the
+   * comparison needs.
+   *
+   * @param workspaceId - Workspace.
+   * @param repositoryId - Repository.
+   * @returns The versions.
+   */
+  listRepositoryDocumentVersions(workspaceId: string, repositoryId: string): Promise<GitHubStoredDocumentVersion[]>
   /**
    * Lists the items that mention a Work Item key, most recently updated first.
    *

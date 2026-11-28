@@ -331,6 +331,21 @@ test('compares a repository from 90 days back the first time and from the last r
   expect(gateway.documentReads).toEqual([])
 })
 
+test('does not read again a document blob that could not be ingested', async () => {
+  const { gateway, dependencies } = await fixtures()
+  // `docs/big.md` is rejected (no read answer), so it leaves a tombstone that remembers its blob.
+  gateway.files = [{ path: 'docs/big.md', blobSha: '3'.repeat(40) }]
+  await compareGitHubRepository(dependencies, WORKSPACE_ID, link, reference, new Date('2026-11-28T05:00:00Z'))
+  expect(gateway.documentReads).toEqual(['docs/big.md'])
+  gateway.documentReads.length = 0
+  await compareGitHubRepository(dependencies, WORKSPACE_ID, link, reference, new Date('2026-11-29T05:00:00Z'))
+  expect(gateway.documentReads).toEqual([])
+  // A changed blob is read again.
+  gateway.files = [{ path: 'docs/big.md', blobSha: '4'.repeat(40) }]
+  await compareGitHubRepository(dependencies, WORKSPACE_ID, link, reference, new Date('2026-11-30T05:00:00Z'))
+  expect(gateway.documentReads).toEqual(['docs/big.md'])
+})
+
 test('continues a cut-off comparison from the last update it reached', async () => {
   const { store, gateway, dependencies } = await fixtures()
   gateway.updatedIssues = [read({ updatedAt: '2026-11-20T03:00:00.000Z' })]
