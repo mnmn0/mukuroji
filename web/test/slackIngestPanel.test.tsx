@@ -45,11 +45,13 @@ function renderChanges(): SlackIngestChanges {
  * Replaces fetch with a server whose status read fails until `statusFails` reaches zero.
  *
  * @param statusFails - Status reads that fail before one succeeds.
+ * @param otherRetention - Retention another administrator saves after the first save.
  * @returns The requests seen, as `METHOD path idempotency-key`.
  */
-function stubServer(statusFails: number): string[] {
+function stubServer(statusFails: number, otherRetention?: number): string[] {
   const requests: string[] = []
   let failures = statusFails
+  let retentionDays = slackIngestStatusFixture.retentionDays
   globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     const method = init?.method ?? 'GET'
     const key = new Headers(init?.headers).get('Idempotency-Key') ?? ''
@@ -59,10 +61,14 @@ function stubServer(statusFails: number): string[] {
         failures -= 1
         return new Response(JSON.stringify({ code: 'Unavailable', message: 'down' }), { status: 503 })
       }
-      return Response.json(slackIngestStatusFixture)
+      return Response.json({ ...slackIngestStatusFixture, retentionDays })
     }
     if (String(input).endsWith('/target')) return Response.json(slackIngestStatusFixture.channels[0])
-    return Response.json({ retentionDays: 30, settingsRevision: 3 })
+    const body: unknown = JSON.parse(String(init?.body))
+    if (typeof body === 'object' && body !== null && 'retentionDays' in body && typeof body.retentionDays === 'number') {
+      retentionDays = otherRetention ?? body.retentionDays
+    }
+    return Response.json({ retentionDays, settingsRevision: 3 })
   }) as typeof fetch
   return requests
 }
@@ -76,6 +82,16 @@ describe('Slack ingest changes after a failed reload', () => {
     expect(await changes.saveRetention(30)).toBe(true)
     expect(requests.filter((request) => request.startsWith('PUT'))).toHaveLength(1)
     expect(requests.filter((request) => request.startsWith('GET'))).toHaveLength(2)
+  })
+
+  test('a retry that finds another administrator\'s retention keeps the draft to save again', async () => {
+    const requests = stubServer(1, 60)
+    const changes = renderChanges()
+    expect(await changes.saveRetention(30)).toBe(false)
+    // The reload shows 60 days, not the 30 entered, so the draft stays.
+    expect(await changes.saveRetention(30)).toBe(false)
+    expect(await changes.saveRetention(30)).toBe(true)
+    expect(requests.filter((request) => request.startsWith('PUT'))).toHaveLength(2)
   })
 
   test('a reload after the failed one ends the reload-only retry, so the next save is sent', async () => {
@@ -126,12 +142,12 @@ describe('Slack ingest status reload', () => {
     expect(await reloadSlackIngestStatus(
       () => Promise.reject(new Error('network down')),
       async (status) => { stored.push(status) },
-    )).toBe(false)
+    )).toBeUndefined()
     expect(stored).toEqual([])
     expect(await reloadSlackIngestStatus(
       async () => slackIngestStatusFixture,
       async (status) => { stored.push(status) },
-    )).toBe(true)
+    )).toEqual(slackIngestStatusFixture)
     expect(stored).toEqual([slackIngestStatusFixture])
   })
 

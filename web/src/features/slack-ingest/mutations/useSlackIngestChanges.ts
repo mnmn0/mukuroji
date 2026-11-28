@@ -30,20 +30,20 @@ export type SlackIngestChanges = {
  *
  * @param load - Status request.
  * @param store - Writes the loaded status to the cache without loading it again.
- * @returns Whether the status was loaded.
+ * @returns The loaded status, or `undefined` when the load failed.
  */
 export async function reloadSlackIngestStatus(
   load: () => Promise<SlackIngestStatusResponse>,
   store: (status: SlackIngestStatusResponse) => Promise<unknown>,
-): Promise<boolean> {
+): Promise<SlackIngestStatusResponse | undefined> {
   let status: SlackIngestStatusResponse
   try {
     status = await load()
   } catch {
-    return false
+    return undefined
   }
   await store(status)
-  return true
+  return status
 }
 
 /**
@@ -77,14 +77,14 @@ export function useSlackIngestChanges(accessToken: string): SlackIngestChanges {
   /**
    * Loads the status again, keeping whether it failed for the panel.
    *
-   * @returns Whether the status was loaded.
+   * @returns The loaded status, or `undefined` when the load failed.
    */
-  async function reloadStatus(): Promise<boolean> {
+  async function reloadStatus(): Promise<SlackIngestStatusResponse | undefined> {
     const reloaded = await reloadSlackIngestStatus(
       () => getSlackIngestStatus(accessToken),
       (status) => mutate(status, { revalidate: false }),
     )
-    setReloadFailed(!reloaded)
+    setReloadFailed(reloaded === undefined)
     // Once a reload shows the current retention, a saved change no longer needs a reload-only
     // retry: the next save is a new change against the revision now shown.
     if (reloaded && pendingRetention.current?.saved) pendingRetention.current = undefined
@@ -117,7 +117,7 @@ export function useSlackIngestChanges(accessToken: string): SlackIngestChanges {
       setHasOperationError(true)
     }
     const reloaded = await reloadStatus().finally(() => setBusyOperation(undefined))
-    return { saved, unknown, reloaded }
+    return { saved, unknown, reloaded: reloaded !== undefined }
   }
 
   return {
@@ -133,8 +133,8 @@ export function useSlackIngestChanges(accessToken: string): SlackIngestChanges {
       if (pending?.saved) {
         setBusyOperation('retention')
         const reloaded = await reloadStatus().finally(() => setBusyOperation(undefined))
-        if (reloaded) pendingRetention.current = undefined
-        return reloaded
+        // Another administrator may have changed it since; then the draft stays to save again.
+        return reloaded?.retentionDays === retentionDays
       }
       const revision = pending?.revision ?? data.settingsRevision
       const result = await run('retention', `${retentionDays}:${revision}`, async (context) => {
