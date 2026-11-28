@@ -5,7 +5,7 @@ import { SlackIngestError, SlackRateLimitedError } from './errors'
 import type { SlackIngestConfig, SlackIngestJob, SlackWebApi } from './application/ports/slack-ingest-ports'
 import { readSlackIngestStatus, updateSlackChannelTarget, updateSlackIngestSettings } from './application/slack-ingest-admin'
 import { receiveSlackEvent } from './application/slack-event-receiver'
-import { runSlackIngestJob, type SlackIngestWorkerPorts } from './application/slack-ingest-worker'
+import { runSlackIngestJob, SLACK_BACKFILL_MESSAGE_LIMIT, type SlackIngestWorkerPorts } from './application/slack-ingest-worker'
 import { listWorkItemSlackMessages } from './application/slack-message-read'
 
 /** Workspace of the tests. */
@@ -311,6 +311,22 @@ test('a Slack 429 queues the same job again after the delay', async () => {
   expect(queued).toEqual([{ job, delaySeconds: 42 }])
 })
 
+test('a backfill stops after examining its message limit, even when nothing new is stored', async () => {
+  const { store, slack, queued, ports } = createWorld()
+  await store.recordMembership(WS, { channelId: CHANNEL, isPrivate: false, membership: 'joined', now: NOW.toISOString() })
+  await store.setChannelTarget(WS, CHANNEL, { kind: 'team', teamId: 'team-a' }, 0, audit)
+  slack.pages.set('', {
+    messages: [1, 2, 3].map((n) => ({ type: 'message', bot_id: 'B1', ts: `${NOW.getTime() / 1000 - n * 60}.000100`, text: 'bot' })),
+    nextCursor: 'next',
+  })
+  const job: SlackIngestJob = {
+    kind: 'backfill', workspaceId: WS, channelId: CHANNEL, mappingRevision: 1, examined: SLACK_BACKFILL_MESSAGE_LIMIT - 2,
+  }
+  expect(await runSlackIngestJob(job, ports)).toBe('completed')
+  expect(queued).toEqual([])
+  expect((await store.getChannel(WS, CHANNEL))?.backfill).toEqual({ status: 'completed', importedCount: 0 })
+})
+
 test('a 429 in the middle of a page resumes after the messages already loaded', async () => {
   const { store, slack, queued, ports } = createWorld()
   await store.recordMembership(WS, { channelId: CHANNEL, isPrivate: false, membership: 'joined', now: NOW.toISOString() })
@@ -329,7 +345,7 @@ test('a 429 in the middle of a page resumes after the messages already loaded', 
   const job: SlackIngestJob = { kind: 'backfill', workspaceId: WS, channelId: CHANNEL, mappingRevision: 1 }
 
   expect(await runSlackIngestJob(job, ports)).toBe('rate-limited')
-  expect(queued).toEqual([{ job: { ...job, resumeBeforeTs: first }, delaySeconds: 30 }])
+  expect(queued).toEqual([{ job: { ...job, resumeBeforeTs: first, examined: 2 }, delaySeconds: 30 }])
   expect((await store.getChannel(WS, CHANNEL))?.backfill).toEqual({ status: 'running', importedCount: 3 })
   const retry = queued.shift()
   if (!retry) throw new Error('retry was not queued')

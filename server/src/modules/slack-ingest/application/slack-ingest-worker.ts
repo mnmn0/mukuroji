@@ -326,14 +326,18 @@ async function runBackfillPage(context: JobContext, job: Extract<SlackIngestJob,
   const oldest = retentionCutoffTs(Math.floor(context.now.getTime() / 1000), settings.retentionDays)
   const previous = channel.backfill?.importedCount ?? 0
   let imported = 0
+  // Every message read counts toward the limit, so already stored or skipped ones also end the load.
+  let examined = job.examined ?? 0
+  let examinedAtCheckpoint = examined
   let loadedBeforeTs = job.resumeBeforeTs
   const page = await context.slack.history(job.channelId, oldest, job.cursor)
   try {
     for (const raw of page.messages) {
-      if (previous + imported >= SLACK_BACKFILL_MESSAGE_LIMIT) break
+      if (examined >= SLACK_BACKFILL_MESSAGE_LIMIT) break
       const rawTs = readRawTs(raw)
       // History lists newest first, so a resumed page skips what the earlier attempt loaded.
       if (rawTs && job.resumeBeforeTs && rawTs >= job.resumeBeforeTs) continue
+      examined += 1
       const message = readSlackMessageContent(job.channelId, raw)
       if (message) {
         const outcome = await storeMessage(context, message, job.mappingRevision)
@@ -345,16 +349,20 @@ async function runBackfillPage(context: JobContext, job: Extract<SlackIngestJob,
         const replies = await context.slack.replies(job.channelId, parentTs, oldest)
         let threadCount = 0
         for (const rawReply of replies.messages) {
-          if (threadCount >= SLACK_BACKFILL_REPLY_LIMIT || previous + imported >= SLACK_BACKFILL_MESSAGE_LIMIT) break
+          if (threadCount >= SLACK_BACKFILL_REPLY_LIMIT || examined >= SLACK_BACKFILL_MESSAGE_LIMIT) break
           const reply = readSlackMessageContent(job.channelId, rawReply)
           if (!reply?.threadTs) continue
           threadCount += 1
+          examined += 1
           const outcome = await storeMessage(context, reply, job.mappingRevision)
           if (outcome === 'unmapped') return 'superseded'
           if (outcome === 'written') imported += 1
         }
       }
-      if (rawTs) loadedBeforeTs = rawTs
+      if (rawTs) {
+        loadedBeforeTs = rawTs
+        examinedAtCheckpoint = examined
+      }
     }
   } catch (error) {
     if (!(error instanceof SlackRateLimitedError)) throw error
@@ -365,13 +373,13 @@ async function runBackfillPage(context: JobContext, job: Extract<SlackIngestJob,
     }, nowIso)
     if (!current) return 'superseded'
     await context.ports.queue.send(
-      { ...job, ...(loadedBeforeTs ? { resumeBeforeTs: loadedBeforeTs } : {}) },
+      { ...job, ...(loadedBeforeTs ? { resumeBeforeTs: loadedBeforeTs } : {}), examined: examinedAtCheckpoint },
       Math.min(MAX_QUEUE_DELAY_SECONDS, Math.max(1, error.retryAfterSeconds)),
     )
     return 'rate-limited'
   }
   const total = previous + imported
-  const more = page.nextCursor !== undefined && total < SLACK_BACKFILL_MESSAGE_LIMIT
+  const more = page.nextCursor !== undefined && examined < SLACK_BACKFILL_MESSAGE_LIMIT
   const current = await store.updateBackfill(context.workspaceId, job.channelId, job.mappingRevision, {
     status: more ? 'running' : 'completed',
     importedCount: total,
@@ -383,6 +391,7 @@ async function runBackfillPage(context: JobContext, job: Extract<SlackIngestJob,
       channelId: job.channelId,
       mappingRevision: job.mappingRevision,
       cursor: page.nextCursor,
+      examined,
     })
   }
   return more ? 'page-loaded' : 'completed'

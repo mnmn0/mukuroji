@@ -105,6 +105,10 @@ export function parseSlackIngestJob(body: string | undefined): SlackIngestJob {
     if (value.resumeBeforeTs !== undefined && !isSlackTs(value.resumeBeforeTs)) {
       throw new TypeError('resumeBeforeTs is invalid.')
     }
+    const examined = value.examined
+    if (examined !== undefined && (typeof examined !== 'number' || !Number.isSafeInteger(examined) || examined < 0)) {
+      throw new TypeError('examined is invalid.')
+    }
     return {
       kind: 'backfill',
       workspaceId,
@@ -112,6 +116,7 @@ export function parseSlackIngestJob(body: string | undefined): SlackIngestJob {
       mappingRevision: value.mappingRevision,
       ...(typeof value.cursor === 'string' ? { cursor: value.cursor } : {}),
       ...(isSlackTs(value.resumeBeforeTs) ? { resumeBeforeTs: value.resumeBeforeTs } : {}),
+      ...(typeof examined === 'number' ? { examined } : {}),
     }
   }
   if (value.kind === 'prune' && (value.mode === 'all' || value.mode === 'expired')) {

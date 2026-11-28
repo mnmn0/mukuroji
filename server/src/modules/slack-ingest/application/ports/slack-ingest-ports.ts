@@ -69,6 +69,11 @@ export type SlackIngestJob =
        * limit resumes where it stopped.
        */
       resumeBeforeTs?: string
+      /**
+       * Slack messages and replies this load has already examined, stored or not. It bounds the
+       * load, so a channel of messages that are already stored or skipped does not read on.
+       */
+      examined?: number
     }
   | {
       /** Delete stored messages of a channel. */

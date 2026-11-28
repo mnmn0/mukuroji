@@ -154,7 +154,7 @@ export function registerSlackIngestRoutes(routeApp: Hono): void {
         throw new SlackIngestError('invalid-input', 'InvalidWorkItem', 'Team ID and Work Item ID are required.')
       }
       const principal = await authenticateWorkspacePrincipal(accessToken, undefined, c)
-      requireWorkspaceBusinessRead(principal)
+      // Guests read like other Work Item viewers: the Work Item and channel target checks decide.
       const { detail } = await loadAuthorizedTeamIssue(principal, teamId, issueId, 'viewer')
       c.header('Cache-Control', 'no-store')
       const key = detail.issue.key

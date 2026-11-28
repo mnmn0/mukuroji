@@ -238,6 +238,10 @@ test('queued jobs are rebuilt from allowlisted fields only', () => {
     kind: 'event', workspaceId: 'w', eventId: 'Ev1',
     event: { kind: 'message-posted', channelKind: 'public', message: { channelId: 'C012345678', ts: '1700000000.000100', userId: 'U012345678', text: 'hi', version: '1700000000.000100' } },
   })
+  expect(parseSlackIngestJob(JSON.stringify({ kind: 'backfill', workspaceId: 'w', channelId: 'C012345678', mappingRevision: 2, examined: 40 })))
+    .toEqual({ kind: 'backfill', workspaceId: 'w', channelId: 'C012345678', mappingRevision: 2, examined: 40 })
+  expect(() => parseSlackIngestJob(JSON.stringify({ kind: 'backfill', workspaceId: 'w', channelId: 'C012345678', mappingRevision: 2, examined: -1 })))
+    .toThrow()
   expect(parseSlackIngestJob(JSON.stringify({ kind: 'prune', workspaceId: 'w', channelId: 'C012345678', mode: 'all', mappingRevision: 2 })))
     .toEqual({ kind: 'prune', workspaceId: 'w', channelId: 'C012345678', mode: 'all', mappingRevision: 2 })
   expect(() => parseSlackIngestJob(JSON.stringify({ kind: 'prune', workspaceId: 'w', channelId: 'bad', mode: 'all', mappingRevision: 2 }))).toThrow(TypeError)

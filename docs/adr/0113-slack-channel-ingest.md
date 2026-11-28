@@ -69,13 +69,15 @@ Workspace の export と削除は既存の developer-platform の対象に入る
   対応づける。channel は bot が招待されたときに一覧に出る。対応づけのない channel の発言は保存しない。
   private channel もこの明示的な対応づけでだけ取り込み、一覧で private と分かるようにする。
 - 発言の閲覧権限は、読むときの channel の対応先に従う。Team なら Team の viewer、Project なら
-  その Project の viewer。対応先を変えると、保存済みの発言もすぐ新しい対応先の権限で読まれる。
+  その Project の viewer。Workspace の guest も、Work Item と対応先の viewer なら読める。対応先を変えると、
+  保存済みの発言もすぐ新しい対応先の権限で読まれる。
 - 対応を外すと、その channel の保存済みの発言と key 索引を worker が消す。bot が channel から外れたときは
   取り込みを止め、保存済みの発言は保持期間まで残す。
 - bot の参加・退出は Slack の `event_ts` を channel row に残し、それより古い event では書き換えない。
   queue で遅れて届いた退出が、新しい参加（とその過去分読み込み）を取り消さない。
 - 対応づけたとき（bot が後から招待されたときも）、保持期間内の過去の発言を 1 channel につき最大 2,000 件まで、
-  thread の返信は 1 thread 200 件まで読み込む。1 job で 1 ページ（200 件）だけ読み、次のページは job を入れ直す。
+  thread の返信は 1 thread 200 件まで読み込む。上限は保存した件数ではなく読んだ件数（保存済み・bot の発言を含む）で数え、
+  job に持ち回る。1 job で 1 ページ（200 件）だけ読み、次のページは job を入れ直す。
   ページの途中で Slack の rate limit に当たったら、読み終えた位置を job に残して同じページを入れ直し、続きから読む。
 - 過去分は保持期間内に親の発言がある thread だけを読む。保持期間より前に始まった thread の返信は過去分では取り込まない
   （親を探すために保持期間より前の履歴を読み続けると、静かな channel でも全履歴を読むことになるため）。
