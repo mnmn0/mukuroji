@@ -88,6 +88,8 @@ export type SlackIngestJob =
       mappingRevision: number
       /** For `expired`, messages up to this `ts` already have the shorter expiry. */
       afterTs?: string
+      /** Deletion continues after this `ts`; tombstones before it are kept. */
+      deleteAfterTs?: string
     }
 
 /** Sends ingest jobs to the worker queue. */
@@ -327,14 +329,17 @@ export interface SlackIngestStore<AuditContext = unknown> {
   /**
    * Deletes up to `limit` stored messages of a channel and their key rows. Every delete is
    * conditional on the channel's mapping revision, so a cleanup job cannot delete messages that
-   * a newer mapping loaded.
+   * a newer mapping loaded. Deletion tombstones stay until their own TTL, so a delayed event
+   * cannot restore a deleted message after the channel is mapped again.
    *
    * @param workspaceId - Workspace ID.
    * @param channelId - Channel ID.
    * @param beforeTs - Deletes only messages older than this timestamp, when given.
-   * @param limit - Most messages to delete in this call.
+   * @param limit - Most rows to read in this call.
    * @param mappingRevision - Channel mapping revision the cleanup belongs to.
-   * @returns How many were deleted, whether none remain, and whether the mapping changed.
+   * @param afterTs - Continues after this timestamp, when given.
+   * @returns How many were deleted, the cursor to continue from, whether none remain, and
+   * whether the mapping changed.
    */
   deleteChannelMessages(
     workspaceId: string,
@@ -342,7 +347,8 @@ export interface SlackIngestStore<AuditContext = unknown> {
     beforeTs: string | undefined,
     limit: number,
     mappingRevision: number,
-  ): Promise<{ deleted: number, done: boolean, superseded?: true }>
+    afterTs?: string,
+  ): Promise<{ deleted: number, done: boolean, next?: string, superseded?: true }>
   /**
    * Shortens the expiry of a channel's remaining messages and their key rows to the retention,
    * so a shorter retention also bounds how long messages newer than its cutoff stay stored.

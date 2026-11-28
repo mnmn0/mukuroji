@@ -71,10 +71,11 @@ Workspace の export と削除は既存の developer-platform の対象に入る
 - 発言の閲覧権限は、読むときの channel の対応先に従う。Team なら Team の viewer、Project なら
   その Project の viewer。Workspace の guest も、Work Item と対応先の viewer なら読める。対応先を変えると、
   保存済みの発言もすぐ新しい対応先の権限で読まれる。
-- 対応を外すと、その channel の保存済みの発言と key 索引を worker が消す。bot が channel から外れたときは
+- 対応を外すと、その channel の保存済みの発言と key 索引を worker が消す（削除の tombstone は TTL まで残し、対応づけし直したあとに届いた古い event でも復活させない）。bot が channel から外れたときは
   取り込みを止め、保存済みの発言は保持期間まで残す。
 - bot の参加・退出は Slack の `event_ts` を channel row に残し、それより古い event では書き換えない。
   queue で遅れて届いた退出が、新しい参加（とその過去分読み込み）を取り消さない。
+  同じ参加 event が再送されても、その対応づけの過去分読み込みが始まっていれば（running・completed）やり直さない。
 - 対応づけたとき（bot が後から招待されたときも）、保持期間内の過去の発言を 1 channel につき最大 2,000 件まで、
   thread の返信は 1 thread 200 件まで読み込む。上限は保存した件数ではなく読んだ件数（保存済み・bot の発言を含む）で数え、
   job に持ち回る。1 job で 1 ページ（200 件）だけ読み、次のページは job を入れ直す。

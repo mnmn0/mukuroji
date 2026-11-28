@@ -151,6 +151,29 @@ test('channel cleanup reads consistently and fences every delete on the mapping 
   ])
 })
 
+test('channel cleanup keeps tombstones and continues after the last row it read', async () => {
+  const tombstone = {
+    workspaceId: 'w', recordKey: 'slack-ingest#message#C012345678#1699999999.000100', channelId: 'C012345678',
+    ts: '1699999999.000100', version: '1699999999.000100', deleted: true, expiresAt: 1800000000,
+  }
+  const sent: SentCommand[] = []
+  const client = {
+    async send(command: { constructor: { name: string }, input: Record<string, unknown> }) {
+      sent.push({ name: command.constructor.name, input: command.input })
+      if (command.constructor.name === 'QueryCommand') {
+        return { Items: [tombstone, messageRow], LastEvaluatedKey: { workspaceId: 'w', recordKey: messageRow.recordKey } }
+      }
+      return {}
+    },
+  } as unknown as DynamoDBDocumentClient
+  const store = new DynamoDbSlackIngestStore('dev-platform', client)
+  expect(await store.deleteChannelMessages('w', 'C012345678', undefined, 2, 4, '1699999000.000100'))
+    .toEqual({ deleted: 1, done: false, next: messageRow.ts })
+  expect(sent[0]?.input.ExclusiveStartKey).toEqual({ workspaceId: 'w', recordKey: 'slack-ingest#message#C012345678#1699999000.000100' })
+  const items = sent.find((command) => command.name === 'TransactWriteCommand')?.input.TransactItems
+  expect(JSON.stringify(items)).not.toContain(tombstone.recordKey)
+})
+
 test('a shorter retention lowers the TTL of a kept message and its key rows only', async () => {
   const sent: SentCommand[] = []
   const client = {

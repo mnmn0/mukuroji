@@ -495,6 +495,45 @@ test('a delayed membership event never undoes a newer join or leave', async () =
   expect(queued).toEqual([])
 })
 
+test('a redelivered join does not restart a load that already ran', async () => {
+  const { store, queued, ports } = createWorld()
+  const admin = { config: ports.config, store, queue: ports.queue }
+  await store.recordMembership(WS, { channelId: CHANNEL, isPrivate: false, membership: 'left', now: NOW.toISOString() })
+  await updateSlackChannelTarget(WS, CHANNEL, { kind: 'team', teamId: 'team-a' }, admin, audit)
+  queued.length = 0
+  const join = {
+    kind: 'event' as const, workspaceId: WS, eventId: 'Ev030001',
+    event: { kind: 'member-joined' as const, channelId: CHANNEL, userId: BOT, eventTs: '1700000400.000100' },
+  }
+  expect(await runSlackIngestJob(join, ports)).toBe('bot-joined')
+  const load = queued.shift()
+  if (!load) throw new Error('backfill was not queued')
+  expect(await runSlackIngestJob(load.job, ports)).toBe('completed')
+  expect(await runSlackIngestJob(join, ports)).toBe('duplicate-join')
+  expect(queued).toEqual([])
+  expect((await store.getChannel(WS, CHANNEL))?.backfill?.status).toBe('completed')
+})
+
+test('unmapping keeps deletion tombstones, so a late event cannot restore a deleted message', async () => {
+  const { store, queued, ports } = createWorld()
+  const admin = { config: ports.config, store, queue: ports.queue }
+  await store.recordMembership(WS, { channelId: CHANNEL, isPrivate: false, membership: 'joined', now: NOW.toISOString() })
+  await updateSlackChannelTarget(WS, CHANNEL, { kind: 'team', teamId: 'team-a' }, admin, audit)
+  await runSlackIngestJob(posted(RECENT_TS, 'MK-1 secret'), ports)
+  await runSlackIngestJob({
+    kind: 'event', workspaceId: WS, eventId: 'Ev030002',
+    event: { kind: 'message-deleted', channelId: CHANNEL, ts: RECENT_TS, eventTs: `${NOW.getTime() / 1000}.000000` },
+  }, ports)
+  queued.length = 0
+  await updateSlackChannelTarget(WS, CHANNEL, null, admin, audit)
+  const purge = queued.find((entry) => entry.job.kind === 'prune')
+  if (!purge) throw new Error('purge was not queued')
+  expect(await runSlackIngestJob(purge.job, ports)).toBe('pruned')
+  await updateSlackChannelTarget(WS, CHANNEL, { kind: 'team', teamId: 'team-a' }, admin, audit)
+  expect(await runSlackIngestJob(posted(RECENT_TS, 'MK-1 secret'), ports)).toBe('skipped')
+  expect(await store.getMessages(WS, [{ channelId: CHANNEL, ts: RECENT_TS }])).toEqual([])
+})
+
 test('a remap restarts a queued retention cleanup against the new mapping', async () => {
   const { store, queued, ports } = createWorld()
   const admin = { config: ports.config, store, queue: ports.queue }

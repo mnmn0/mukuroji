@@ -874,14 +874,15 @@ export class DynamoDbSlackIngestStore implements SlackIngestStore<MutationAuditC
   }
 
   /**
-   * Deletes up to `limit` messages of a channel with their key rows.
+   * Deletes up to `limit` messages of a channel with their key rows, keeping tombstones.
    *
    * @param workspaceId - Workspace ID.
    * @param channelId - Channel ID.
    * @param beforeTs - Deletes only older messages, when given.
-   * @param limit - Most messages.
+   * @param limit - Most rows read.
    * @param mappingRevision - Expected channel mapping revision.
-   * @returns Count, whether none remain, and whether the mapping changed.
+   * @param afterTs - Continues after this timestamp, when given.
+   * @returns Count, cursor, whether none remain, and whether the mapping changed.
    */
   async deleteChannelMessages(
     workspaceId: string,
@@ -889,11 +890,16 @@ export class DynamoDbSlackIngestStore implements SlackIngestStore<MutationAuditC
     beforeTs: string | undefined,
     limit: number,
     mappingRevision: number,
-  ): Promise<{ deleted: number, done: boolean, superseded?: true }> {
+    afterTs?: string,
+  ): Promise<{ deleted: number, done: boolean, next?: string, superseded?: true }> {
     const prefix = messagePrefix(channelId)
     const rows: MessageRow[] = []
     const refs: SlackMessageRef[] = []
-    let startKey: Record<string, unknown> | undefined
+    let examined = 0
+    let lastTs: string | undefined
+    let startKey: Record<string, unknown> | undefined = afterTs
+      ? { workspaceId, recordKey: `${prefix}${afterTs}` }
+      : undefined
     do {
       const response = await this.client.send(new QueryCommand({
         TableName: this.tableName,
@@ -905,18 +911,22 @@ export class DynamoDbSlackIngestStore implements SlackIngestStore<MutationAuditC
           ':start': prefix,
           ...(beforeTs ? { ':end': `${prefix}${beforeTs}` } : {}),
         },
-        Limit: limit - rows.length,
+        Limit: limit - examined,
         // A message written just before the cleanup must be seen, or the job would end early.
         ConsistentRead: true,
         ...(startKey ? { ExclusiveStartKey: startKey } : {}),
       }))
       for (const row of response.Items ?? []) {
+        examined += 1
+        if (isSlackTs(row.ts)) lastTs = row.ts
         const parsed = parseMessageRow(row)
+        // A tombstone keeps rejecting older versions until its TTL, even across a remap.
+        if (!parsed.message || !isSlackTs(row.ts)) continue
         rows.push(parsed)
-        if (isSlackTs(row.ts)) refs.push({ channelId, ts: row.ts })
+        refs.push({ channelId, ts: row.ts })
       }
       startKey = response.LastEvaluatedKey
-    } while (startKey && rows.length < limit)
+    } while (startKey && examined < limit)
 
     // Each transaction holds the mapping fence and whole messages with their key rows.
     const fence: TransactItem = {
@@ -953,7 +963,8 @@ export class DynamoDbSlackIngestStore implements SlackIngestStore<MutationAuditC
         throw error
       }
     }
-    return { deleted: rows.length, done: startKey === undefined && rows.length < limit }
+    const done = startKey === undefined
+    return { deleted: rows.length, done, ...(!done && lastTs ? { next: lastTs } : {}) }
   }
 
   /**

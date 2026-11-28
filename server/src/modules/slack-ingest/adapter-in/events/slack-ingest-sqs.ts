@@ -121,6 +121,7 @@ export function parseSlackIngestJob(body: string | undefined): SlackIngestJob {
   }
   if (value.kind === 'prune' && (value.mode === 'all' || value.mode === 'expired')) {
     if (value.afterTs !== undefined && !isSlackTs(value.afterTs)) throw new TypeError('afterTs is invalid.')
+    if (value.deleteAfterTs !== undefined && !isSlackTs(value.deleteAfterTs)) throw new TypeError('deleteAfterTs is invalid.')
     return {
       kind: 'prune',
       workspaceId,
@@ -128,6 +129,7 @@ export function parseSlackIngestJob(body: string | undefined): SlackIngestJob {
       mode: value.mode,
       mappingRevision: value.mappingRevision,
       ...(isSlackTs(value.afterTs) ? { afterTs: value.afterTs } : {}),
+      ...(isSlackTs(value.deleteAfterTs) ? { deleteAfterTs: value.deleteAfterTs } : {}),
     }
   }
   throw new TypeError('job kind is invalid.')

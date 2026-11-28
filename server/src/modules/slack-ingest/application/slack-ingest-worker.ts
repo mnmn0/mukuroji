@@ -268,9 +268,16 @@ async function applyEvent(context: JobContext, job: Extract<SlackIngestJob, { ki
   if (event.kind === 'member-joined') {
     const installation = await readInstallation(context)
     if (event.userId !== installation.botUserId) return 'ignored-member'
+    const before = await store.getChannel(context.workspaceId, event.channelId)
     const channel = await recordJoinedChannel(context, event.channelId, event.eventTs)
     // A join older than a recorded leave changes nothing.
     if (channel.membership !== 'joined') return 'stale-membership'
+    // A redelivered join does not restart a load that is already running or done. A load still
+    // `pending` may have failed to queue, so the retry queues it again.
+    const loading = before?.membership === 'joined' &&
+      before.mappingRevision === channel.mappingRevision &&
+      (channel.backfill?.status === 'running' || channel.backfill?.status === 'completed')
+    if (loading) return 'duplicate-join'
     if (channel.target) await startBackfill(context, channel)
     return 'bot-joined'
   }
@@ -459,19 +466,21 @@ async function runPrune(
     beforeTs,
     PRUNE_BATCH_LIMIT,
     job.mappingRevision,
+    job.deleteAfterTs,
   )
   if (result.superseded) {
     // A remap does not cancel retention cleanup: start it again against the new mapping.
     if (job.mode === 'expired') {
       const current = await store.getChannel(job.workspaceId, job.channelId)
       if (!current?.target) return 'unmapped'
-      await ports.queue.send({ ...job, mappingRevision: current.mappingRevision })
+      const { deleteAfterTs: _skipped, ...restart } = job
+      await ports.queue.send({ ...restart, mappingRevision: current.mappingRevision })
       return 'prune-restarted'
     }
     return 'superseded'
   }
   if (!result.done) {
-    await ports.queue.send(job)
+    await ports.queue.send({ ...job, ...(result.next ? { deleteAfterTs: result.next } : {}) })
     return 'prune-continues'
   }
   // The messages that stay still carry the expiry of the longer retention; shorten it too.

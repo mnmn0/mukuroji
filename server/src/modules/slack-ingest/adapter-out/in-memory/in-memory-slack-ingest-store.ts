@@ -287,8 +287,10 @@ export class InMemorySlackIngestStore implements SlackIngestStore {
    * @param workspaceId - Workspace ID.
    * @param channelId - Channel ID.
    * @param beforeTs - Cutoff.
-   * @param limit - Most messages.
-   * @returns Count and whether none remain.
+   * @param limit - Most rows read.
+   * @param mappingRevision - Expected mapping revision.
+   * @param afterTs - Cursor.
+   * @returns Count, cursor, and whether none remain.
    */
   async deleteChannelMessages(
     workspaceId: string,
@@ -296,16 +298,26 @@ export class InMemorySlackIngestStore implements SlackIngestStore {
     beforeTs: string | undefined,
     limit: number,
     mappingRevision: number,
-  ): Promise<{ deleted: number, done: boolean, superseded?: true }> {
+    afterTs?: string,
+  ): Promise<{ deleted: number, done: boolean, next?: string, superseded?: true }> {
     if (this.channels.get(`${workspaceId}#${channelId}`)?.mappingRevision !== mappingRevision) {
       return { deleted: 0, done: true, superseded: true }
     }
     const prefix = `${workspaceId}#${channelId}#`
     const keys = [...this.messages.keys()]
       .filter((key) => key.startsWith(prefix) && (beforeTs === undefined || key.slice(prefix.length) <= beforeTs))
+      .filter((key) => afterTs === undefined || key.slice(prefix.length) > afterTs)
       .sort()
-    for (const key of keys.slice(0, limit)) this.messages.delete(key)
-    return { deleted: Math.min(limit, keys.length), done: keys.length < limit }
+    const page = keys.slice(0, limit)
+    let deleted = 0
+    for (const key of page) {
+      // Tombstones stay until their TTL.
+      if (!this.messages.get(key)?.message) continue
+      this.messages.delete(key)
+      deleted += 1
+    }
+    const last = page.at(-1)
+    return keys.length > limit && last ? { deleted, done: false, next: last.slice(prefix.length) } : { deleted, done: true }
   }
 
   /**
