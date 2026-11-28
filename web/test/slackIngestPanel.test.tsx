@@ -78,6 +78,17 @@ describe('Slack ingest changes after a failed reload', () => {
     expect(requests.filter((request) => request.startsWith('GET'))).toHaveLength(2)
   })
 
+  test('a reload after the failed one ends the reload-only retry, so the next save is sent', async () => {
+    const requests = stubServer(1)
+    const changes = renderChanges()
+    expect(await changes.saveRetention(30)).toBe(false)
+    changes.reload()
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    // Another administrator may have changed the retention since, so the save is sent again.
+    expect(await changes.saveRetention(30)).toBe(true)
+    expect(requests.filter((request) => request.startsWith('PUT'))).toHaveLength(2)
+  })
+
   test('a retention save that did not reach the server is sent again with the same key', async () => {
     const requests: string[] = []
     let putFails = 1

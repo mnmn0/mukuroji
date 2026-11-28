@@ -85,6 +85,9 @@ export function useSlackIngestChanges(accessToken: string): SlackIngestChanges {
       (status) => mutate(status, { revalidate: false }),
     )
     setReloadFailed(!reloaded)
+    // Once a reload shows the current retention, a saved change no longer needs a reload-only
+    // retry: the next save is a new change against the revision now shown.
+    if (reloaded && pendingRetention.current?.saved) pendingRetention.current = undefined
     return reloaded
   }
 
