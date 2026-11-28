@@ -157,6 +157,40 @@ function isConditionFailureAt(error: unknown, index: number): boolean {
 }
 
 /**
+ * Lists the transaction items whose condition failed.
+ *
+ * @param error - Thrown error.
+ * @returns Indexes of the failed items, empty when the error is not a cancelled transaction.
+ */
+function failedConditionIndexes(error: unknown): number[] {
+  if (typeof error !== 'object' || error === null || !('name' in error)) return []
+  if (error.name !== 'TransactionCanceledException' || !('CancellationReasons' in error)) return []
+  const reasons = error.CancellationReasons
+  if (!Array.isArray(reasons)) return []
+  return reasons.flatMap((reason: unknown, index) =>
+    typeof reason === 'object' && reason !== null && 'Code' in reason && reason.Code === 'ConditionalCheckFailed' ? [index] : [])
+}
+
+/**
+ * Requires a row to be written by this schema version, so an unknown row fails closed.
+ *
+ * @param row - Stored row.
+ * @throws SlackIngestError `SlackIngestRowInvalid` for another or missing schema version.
+ */
+function requireCurrentSchema(row: Row): void {
+  if (row.schemaVersion !== SCHEMA_VERSION) throw corruptRow()
+}
+
+/**
+ * Waits before retrying unprocessed keys, with full jitter.
+ *
+ * @param attempt - Retry number, from 1.
+ */
+async function backoff(attempt: number): Promise<void> {
+  await new Promise((resolve) => setTimeout(resolve, Math.random() * 25 * 2 ** attempt))
+}
+
+/**
  * Tells whether a transaction was cancelled by any failed condition.
  *
  * @param error - Thrown error.
@@ -191,6 +225,7 @@ function readKeys(value: unknown): string[] {
  * @throws SlackIngestError when the row is malformed.
  */
 function parseChannel(row: Row): SlackChannelRecord {
+  requireCurrentSchema(row)
   const { channelId, name, isPrivate, membership, mappingRevision, membershipEventTs, updatedAt } = row
   if (
     !isSlackChannelId(channelId) ||
@@ -258,6 +293,7 @@ type MessageRow = {
  * @throws SlackIngestError when the row is malformed.
  */
 function parseMessageRow(row: Row): MessageRow {
+  requireCurrentSchema(row)
   const { channelId, ts, version } = row
   if (!isSlackChannelId(channelId) || !isSlackTs(ts) || typeof version !== 'string') throw corruptRow()
   if (row.recordKey !== messageKey({ channelId, ts })) throw corruptRow()
@@ -380,6 +416,7 @@ export class DynamoDbSlackIngestStore implements SlackIngestStore<MutationAuditC
   async getSettings(workspaceId: string): Promise<SlackIngestSettings> {
     const row = await this.getRow(workspaceId, SETTINGS_KEY)
     if (!row) return { retentionDays: SLACK_INGEST_DEFAULT_RETENTION_DAYS, revision: 0 }
+    requireCurrentSchema(row)
     if (!isSlackIngestRetentionDays(row.retentionDays) || typeof row.revision !== 'number') throw corruptRow()
     return { retentionDays: row.retentionDays, revision: row.revision }
   }
@@ -450,6 +487,7 @@ export class DynamoDbSlackIngestStore implements SlackIngestStore<MutationAuditC
   async getInstallation(workspaceId: string): Promise<SlackInstallation | undefined> {
     const row = await this.getRow(workspaceId, INSTALLATION_KEY)
     if (!row) return undefined
+    requireCurrentSchema(row)
     const { teamOrigin, botUserId, checkedAt } = row
     if (typeof teamOrigin !== 'string' || !isSlackUserId(botUserId) || typeof checkedAt !== 'string') throw corruptRow()
     return { teamOrigin, botUserId, checkedAt }
@@ -607,6 +645,9 @@ export class DynamoDbSlackIngestStore implements SlackIngestStore<MutationAuditC
       await this.client.send(new TransactWriteCommand({ TransactItems: items }))
     } catch (error) {
       if (isConditionFailure(error)) {
+        if (!await this.getRow(workspaceId, channelKey(channelId))) {
+          throw new SlackIngestError('not-found', 'SlackChannelNotFound', 'The bot has not joined this channel.')
+        }
         throw new SlackIngestError('conflict', 'SlackChannelMappingConflict', 'The channel changed. Reload and try again.')
       }
       throw error
@@ -717,11 +758,16 @@ export class DynamoDbSlackIngestStore implements SlackIngestStore<MutationAuditC
   }
 
   /**
-   * Writes a message unless a newer version or a deletion is stored.
+   * Writes a message with its key rows unless a newer version or a deletion is stored. The same
+   * transaction checks the channel mapping and the settings, so a remap or a retention change
+   * made after the job read them is never written over.
    *
    * @param workspaceId - Workspace ID.
-   * @param message - Message.
-   * @returns Whether it was written.
+   * @param message - Message, with the expiry computed from the settings read.
+   * @param mappingRevision - Channel mapping revision from the job or the channel row it read.
+   * @param settingsRevision - Settings revision from the settings read the expiry came from.
+   * @returns `written`; `stale` when a newer version or a tombstone is stored; `unmapped` when
+   * the channel is unmapped or remapped; `retention-changed` when the settings changed.
    */
   async putMessage(
     workspaceId: string,
@@ -840,6 +886,7 @@ export class DynamoDbSlackIngestStore implements SlackIngestStore<MutationAuditC
       let keys: Record<string, unknown>[] = batch.map((ref) => ({ workspaceId, recordKey: messageKey(ref) }))
       for (let attempt = 0; keys.length > 0; attempt += 1) {
         if (attempt >= 5) throw new SlackIngestError('unavailable', 'SlackIngestReadUnavailable', 'Stored Slack data is temporarily unavailable.')
+        if (attempt > 0) await backoff(attempt)
         const response = await this.client.send(new BatchGetCommand({
           RequestItems: { [this.tableName]: { Keys: keys, ConsistentRead: true } },
         }))
@@ -867,6 +914,7 @@ export class DynamoDbSlackIngestStore implements SlackIngestStore<MutationAuditC
     limit: number,
   ): Promise<{ refs: SlackMessageRef[], truncated: boolean }> {
     const refs: SlackMessageRef[] = []
+    const nowSeconds = Math.floor(Date.now() / 1000)
     let startKey: Record<string, unknown> | undefined
     do {
       const response = await this.client.send(new QueryCommand({
@@ -879,9 +927,15 @@ export class DynamoDbSlackIngestStore implements SlackIngestStore<MutationAuditC
       }))
       for (const row of response.Items ?? []) {
         const { channelId, ts } = row
-        if (!isSlackChannelId(channelId) || !isSlackTs(ts) || row.recordKey !== keyIndexKey(key, { channelId, ts })) {
+        requireCurrentSchema(row)
+        if (
+          !isSlackChannelId(channelId) || !isSlackTs(ts) || row.recordKey !== keyIndexKey(key, { channelId, ts }) ||
+          typeof row.expiresAt !== 'number'
+        ) {
           throw corruptRow()
         }
+        // A row past its TTL that DynamoDB has not removed yet does not take a place in the page.
+        if (row.expiresAt <= nowSeconds) continue
         refs.push({ channelId, ts })
       }
       startKey = response.LastEvaluatedKey
@@ -1050,16 +1104,23 @@ export class DynamoDbSlackIngestStore implements SlackIngestStore<MutationAuditC
           ExpressionAttributeValues: { ':expiresAt': expiresAt, ...(versioned ? { ':version': message.version } : {}) },
         },
       })
-      try {
-        await this.client.send(new TransactWriteCommand({
-          TransactItems: [
-            shorten(messageKey(message), true),
-            ...parsed.keys.map((key) => shorten(keyIndexKey(key, message), false)),
-          ],
-        }))
-      } catch (error) {
-        // The message changed since it was read; its new write carries its own expiry.
-        if (!isConditionFailure(error)) throw error
+      let items = [
+        shorten(messageKey(message), true),
+        ...parsed.keys.map((key) => shorten(keyIndexKey(key, message), false)),
+      ]
+      for (let attempt = 1; ; attempt += 1) {
+        try {
+          await this.client.send(new TransactWriteCommand({ TransactItems: items }))
+          break
+        } catch (error) {
+          const failed = failedConditionIndexes(error)
+          if (failed.length === 0) throw error
+          // The message changed since it was read; its new write carries its own expiry.
+          if (failed.includes(0)) break
+          // A key row TTL removed first must not keep the message's expiry long: retry without it.
+          if (attempt >= parsed.keys.length + 1) throw error
+          items = items.filter((_item, index) => !failed.includes(index))
+        }
       }
     }
     return response.LastEvaluatedKey && last ? { next: last } : {}
@@ -1078,7 +1139,9 @@ export class DynamoDbSlackIngestStore implements SlackIngestStore<MutationAuditC
       Key: { workspaceId, recordKey: userKey(userId) },
     }))
     const row = response.Item
-    if (!row || typeof row.expiresAt !== 'number' || row.expiresAt <= Math.floor(Date.now() / 1000)) return undefined
+    if (!row) return undefined
+    requireCurrentSchema(row)
+    if (typeof row.expiresAt !== 'number' || row.expiresAt <= Math.floor(Date.now() / 1000)) return undefined
     return typeof row.displayName === 'string' ? row.displayName : null
   }
 

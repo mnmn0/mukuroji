@@ -16,6 +16,19 @@ const HISTORY_PAGE_SIZE = 200
 /** Seconds to wait when Slack answers 429 without `Retry-After`. */
 const DEFAULT_RETRY_AFTER_SECONDS = 30
 
+/** Slack error codes kept in messages; any other code is reported as `unknown_error`. */
+const KNOWN_SLACK_ERRORS = new Set([
+  'account_inactive',
+  'channel_not_found',
+  'invalid_auth',
+  'missing_scope',
+  'not_authed',
+  'not_in_channel',
+  'thread_not_found',
+  'token_revoked',
+  'user_not_found',
+])
+
 /** Fetch function the client uses. */
 export type SlackFetch = (input: string, init: RequestInit) => Promise<Response>
 
@@ -27,6 +40,34 @@ export type SlackFetch = (input: string, init: RequestInit) => Promise<Response>
  */
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+/**
+ * Reads a response body as UTF-8 text, stopping as soon as it passes the byte limit.
+ *
+ * @param response - Response to read.
+ * @param method - Method name, for the error message.
+ * @returns The body text.
+ * @throws SlackIngestError `SlackApiResponseTooLarge` when the body passes the limit.
+ */
+async function readLimitedText(response: Response, method: string): Promise<string> {
+  const tooLarge = () => new SlackIngestError('unavailable', 'SlackApiResponseTooLarge', `Slack ${method} response is too large.`)
+  if (!response.body) return ''
+  const reader = response.body.getReader()
+  const decoder = new TextDecoder()
+  let bytes = 0
+  let text = ''
+  for (;;) {
+    const { done, value } = await reader.read()
+    if (done) break
+    bytes += value.byteLength
+    if (bytes > MAX_RESPONSE_BYTES) {
+      await reader.cancel()
+      throw tooLarge()
+    }
+    text += decoder.decode(value, { stream: true })
+  }
+  return text + decoder.decode()
 }
 
 /** Slack Web API client bound to one bot token. */
@@ -77,10 +118,7 @@ export class FetchSlackWebApi implements SlackWebApi {
     if (Number.isFinite(declared) && declared > MAX_RESPONSE_BYTES) {
       throw new SlackIngestError('unavailable', 'SlackApiResponseTooLarge', `Slack ${method} response is too large.`)
     }
-    const text = await response.text()
-    if (text.length > MAX_RESPONSE_BYTES) {
-      throw new SlackIngestError('unavailable', 'SlackApiResponseTooLarge', `Slack ${method} response is too large.`)
-    }
+    const text = await readLimitedText(response, method)
     let body: unknown
     try {
       body = JSON.parse(text)
@@ -90,7 +128,8 @@ export class FetchSlackWebApi implements SlackWebApi {
     if (!isRecord(body)) throw new SlackIngestError('unavailable', 'SlackApiResponseInvalid', `Slack ${method} response is invalid.`)
     if (body.ok !== true) {
       if (body.error === 'ratelimited') throw new SlackRateLimitedError(DEFAULT_RETRY_AFTER_SECONDS)
-      const code = typeof body.error === 'string' ? body.error.slice(0, 64) : 'unknown_error'
+      // Only known codes reach logs; Slack's text is not trusted.
+      const code = typeof body.error === 'string' && KNOWN_SLACK_ERRORS.has(body.error) ? body.error : 'unknown_error'
       throw new SlackIngestError('unavailable', 'SlackApiError', `Slack ${method} failed: ${code}.`)
     }
     return body
@@ -132,13 +171,17 @@ export class FetchSlackWebApi implements SlackWebApi {
    */
   private async page(method: string, parameters: Record<string, string>): Promise<SlackHistoryPage> {
     const body = await this.call(method, { ...parameters, limit: String(HISTORY_PAGE_SIZE) })
-    const messages = Array.isArray(body.messages) ? body.messages : []
+    const messages: unknown = body.messages
+    if (!Array.isArray(messages)) {
+      throw new SlackIngestError('unavailable', 'SlackApiResponseInvalid', `Slack ${method} response has no messages.`)
+    }
     const metadata = body.response_metadata
     const cursor = isRecord(metadata) && typeof metadata.next_cursor === 'string' && metadata.next_cursor.length > 0 &&
       metadata.next_cursor.length <= 512
       ? metadata.next_cursor
       : undefined
-    return { messages, ...(body.has_more === true && cursor ? { nextCursor: cursor } : {}) }
+    // A non-empty cursor means more results, whatever `has_more` says.
+    return { messages, ...(cursor ? { nextCursor: cursor } : {}) }
   }
 
   /**

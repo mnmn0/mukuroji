@@ -41,8 +41,8 @@ export class InMemorySlackIngestStore implements SlackIngestStore {
   readonly channels = new Map<string, SlackChannelRecord>()
   /** Messages by Workspace, channel, and timestamp. */
   readonly messages = new Map<string, Entry>()
-  /** User names by Workspace and user. */
-  readonly users = new Map<string, string | null>()
+  /** User names by Workspace and user, with their cache expiry in epoch seconds. */
+  readonly users = new Map<string, { name: string | null, expiresAt: number }>()
   /** Audit records of administrator changes. */
   readonly audits: { eventType: string, context: unknown }[] = []
 
@@ -53,6 +53,16 @@ export class InMemorySlackIngestStore implements SlackIngestStore {
    * @returns The settings or the defaults.
    */
   async getSettings(workspaceId: string): Promise<SlackIngestSettings> {
+    return this.readSettings(workspaceId)
+  }
+
+  /**
+   * Reads the settings without yielding, so a caller can check and write in one step.
+   *
+   * @param workspaceId - Workspace ID.
+   * @returns The settings or the defaults.
+   */
+  private readSettings(workspaceId: string): SlackIngestSettings {
     return this.settings.get(workspaceId) ?? { retentionDays: SLACK_INGEST_DEFAULT_RETENTION_DAYS, revision: 0 }
   }
 
@@ -71,7 +81,8 @@ export class InMemorySlackIngestStore implements SlackIngestStore {
     expectedRevision: number,
     audit: SlackIngestAuditInput<unknown>,
   ): Promise<SlackIngestSettings> {
-    const current = await this.getSettings(workspaceId)
+    // Check, save, and audit without yielding, as the DynamoDB transaction does.
+    const current = this.readSettings(workspaceId)
     if (current.revision !== expectedRevision) {
       throw new SlackIngestError('conflict', 'SlackIngestSettingsConflict', 'The settings changed.')
     }
@@ -123,6 +134,7 @@ export class InMemorySlackIngestStore implements SlackIngestStore {
     return [...this.channels.entries()]
       .filter(([key]) => key.startsWith(`${workspaceId}#`))
       .map(([, channel]) => structuredClone(channel))
+      .sort((left, right) => left.channelId.localeCompare(right.channelId))
   }
 
   /**
@@ -212,11 +224,15 @@ export class InMemorySlackIngestStore implements SlackIngestStore {
   }
 
   /**
-   * Writes a message.
+   * Writes a message while the channel mapping and the settings are the ones the job read. The
+   * checks and the write run without yielding, as the DynamoDB transaction does.
    *
    * @param workspaceId - Workspace ID.
    * @param message - Message.
-   * @returns The outcome.
+   * @param mappingRevision - Channel mapping revision from the job or the channel row it read.
+   * @param settingsRevision - Settings revision from the settings read the expiry came from.
+   * @returns `written`; `stale` when a newer version or a tombstone is stored; `unmapped` when
+   * the mapping changed; `retention-changed` when the settings changed.
    */
   async putMessage(
     workspaceId: string,
@@ -226,7 +242,7 @@ export class InMemorySlackIngestStore implements SlackIngestStore {
   ): Promise<SlackMessageWriteOutcome> {
     const channel = this.channels.get(`${workspaceId}#${message.channelId}`)
     if (!channel?.target || channel.mappingRevision !== mappingRevision) return 'unmapped'
-    if ((await this.getSettings(workspaceId)).revision !== settingsRevision) return 'retention-changed'
+    if (this.readSettings(workspaceId).revision !== settingsRevision) return 'retention-changed'
     const key = `${workspaceId}#${refKey(message)}`
     const existing = this.messages.get(key)
     if (existing && (!existing.message || existing.version >= message.version)) return 'stale'
@@ -353,11 +369,12 @@ export class InMemorySlackIngestStore implements SlackIngestStore {
    *
    * @param workspaceId - Workspace ID.
    * @param userId - User ID.
-   * @returns The name.
+   * @returns The name, `null`, or `undefined` when not cached or expired.
    */
   async getUserName(workspaceId: string, userId: string): Promise<string | null | undefined> {
-    const key = `${workspaceId}#${userId}`
-    return this.users.has(key) ? this.users.get(key) : undefined
+    const cached = this.users.get(`${workspaceId}#${userId}`)
+    if (!cached || cached.expiresAt <= Math.floor(Date.now() / 1000)) return undefined
+    return cached.name
   }
 
   /**
@@ -366,8 +383,9 @@ export class InMemorySlackIngestStore implements SlackIngestStore {
    * @param workspaceId - Workspace ID.
    * @param userId - User ID.
    * @param name - Name.
+   * @param expiresAt - Cache expiry in epoch seconds.
    */
-  async putUserName(workspaceId: string, userId: string, name: string | null): Promise<void> {
-    this.users.set(`${workspaceId}#${userId}`, name)
+  async putUserName(workspaceId: string, userId: string, name: string | null, expiresAt: number): Promise<void> {
+    this.users.set(`${workspaceId}#${userId}`, { name, expiresAt })
   }
 }

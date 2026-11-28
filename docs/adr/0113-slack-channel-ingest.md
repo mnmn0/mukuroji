@@ -34,13 +34,19 @@ Slack はどの情報の正本にもしない。決まったことは意思決�
 
 - `POST /api/public/slack/events` を API Lambda に足す。サインインは不要で、Slack の
   `X-Slack-Signature`（`v0:` + timestamp + 生の body の HMAC-SHA256）を signing secret で
-  定数時間比較し、`X-Slack-Request-Timestamp` が 5 分より古いか新しすぎる要求は 401 にする。body は 256 KiB まで。
+  定数時間比較し、`X-Slack-Request-Timestamp` が 5 分より古いか新しすぎる要求は 401 にする。body は UTF-8 で 256 KiB まで。
+  署名を確かめる前に全文を読み込まないよう、上限を超えた時点で読むのをやめて 413 を返す。
 - `url_verification` には challenge を返す。`event_callback` は `team_id`（と設定があれば `api_app_id`）が
   secret と一致するときだけ受け、Workspace が active かを確かめ、正規化した event を SQS
   `SlackIngestQueue` に入れて 200 を返す。Slack は 3 秒以内の応答を求めるので、受け口では Slack API を呼ばない。
   再送（`X-Slack-Retry-Num`）も同じく入れる。worker の書き込みは同じ event を何度処理しても結果が同じになる。
+  job には受けたときの `team_id` を持たせ、worker は今の secret の team と違えば何もしない（app を別の Slack に入れ直したとき）。
+  `app_rate_limited` の通知は 200 で受け、queue には入れない。
+  編集・削除の event には `channel_type` が付かないことがあるので、その 2 つは channel ID だけで受け、保存済みの channel にだけ当てる。
 - worker（`SlackIngestFunction`、SQS、batch 1、partial batch failure）が event・過去分の読み込み・削除の
   3 種類の job を処理する。Slack の 429 は `Retry-After` 秒（最大 900 秒）遅らせて同じ job を入れ直す。
+  thread の返信の途中で当たったときは、その thread と返信ページの cursor を job に残し、読み終えたページは読み直さない。
+  保持日数の変更と書き込みが何度もぶつかったときは job を失敗にして、queue の再試行に任せる。
   5 回失敗した job は DLQ に移り、alarm を出す。
 
 ### 保存 key
@@ -70,7 +76,8 @@ Workspace の export と削除は既存の developer-platform の対象に入る
   対応づける。channel は bot が招待されたときに一覧に出る。対応づけのない channel の発言は保存しない。
   private channel もこの明示的な対応づけでだけ取り込み、一覧で private と分かるようにする。
 - 発言の閲覧権限は、読むときの channel の対応先に従う。Team なら Team の viewer、Project なら
-  その Project の viewer。Workspace の guest も、Work Item と対応先の viewer なら読める。対応先を変えると、
+  その Project の viewer（Enterprise role のときは対応先の Team・Project で `work-items.read` を評価し直す）。
+  Workspace の guest も、Work Item と対応先の viewer なら読める。読む途中で対応先が変わった channel の発言は返さない。対応先を変えると、
   保存済みの発言もすぐ新しい対応先の権限で読まれる。
 - 対応を外すと、その channel の保存済みの発言と key 索引を worker が消す（削除の tombstone は TTL まで残し、対応づけし直したあとに届いた古い event でも復活させない）。bot が channel から外れたときは
   取り込みを止め、保存済みの発言は保持期間まで残す。

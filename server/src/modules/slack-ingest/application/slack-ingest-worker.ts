@@ -12,6 +12,7 @@ import {
 } from '../domain/slack-message'
 import { SlackIngestError, SlackRateLimitedError } from '../errors'
 import type {
+  SlackBackfillThreadCheckpoint,
   SlackChannelRecord,
   SlackIngestConfigSource,
   SlackIngestJob,
@@ -119,6 +120,8 @@ export async function runSlackIngestJob(job: SlackIngestJob, ports: SlackIngestW
   const config = await ports.config.read()
   // The operator removed the app or tied it to another Workspace; queued work for this one ends.
   if (!config || config.workspaceId !== job.workspaceId) return 'not-configured'
+  // An event accepted for the previous Slack team does not write into the new installation.
+  if (job.kind === 'event' && job.teamId !== undefined && job.teamId !== config.teamId) return 'not-configured'
   // A closing or closed Workspace takes no more ingest, including jobs queued before closure.
   if (!await ports.isWorkspaceActive(job.workspaceId)) return 'workspace-inactive'
   const context: JobContext = {
@@ -189,6 +192,7 @@ async function readAuthorName(context: JobContext, userId: string): Promise<stri
  * @param message - Normalized message.
  * @param mappingRevision - Channel mapping revision the job read.
  * @returns The write outcome, or `expired` for a message past the retention.
+ * @throws SlackIngestError `unavailable` when the retention changed on every attempt.
  */
 async function storeMessage(
   context: JobContext,
@@ -209,7 +213,11 @@ async function storeMessage(
       permalink: buildSlackPermalink(installation.teamOrigin, message.channelId, message.ts, message.threadTs),
       expiresAt: messageExpiresAt(message.ts, settings.retentionDays),
     }, mappingRevision, settings.revision)
-    if (outcome !== 'retention-changed' || attempt >= RETENTION_RETRY_ATTEMPTS) return outcome
+    if (outcome !== 'retention-changed') return outcome
+    if (attempt >= RETENTION_RETRY_ATTEMPTS) {
+      // Fail the job so the queue retries it instead of dropping the message.
+      throw new SlackIngestError('unavailable', 'SlackRetentionChanging', 'The retention kept changing while a message was stored.')
+    }
   }
 }
 
@@ -310,9 +318,10 @@ async function applyEvent(context: JobContext, job: Extract<SlackIngestJob, { ki
     return 'deleted'
   }
   const channelId = event.message.channelId
+  // Only a new post records an unseen channel; an edit may lack `channel_type`, so it never does.
   const channel = await store.getChannel(context.workspaceId, channelId)
-    ?? await recordJoinedChannel(context, channelId)
-  if (!channel.target) return 'unmapped'
+    ?? (event.kind === 'message-posted' ? await recordJoinedChannel(context, channelId) : undefined)
+  if (!channel?.target) return 'unmapped'
   const outcome = await storeMessage(context, event.message, channel.mappingRevision)
   return outcome === 'written' ? 'stored' : 'skipped'
 }
@@ -344,6 +353,8 @@ async function runBackfillPage(context: JobContext, job: Extract<SlackIngestJob,
   let examined = job.examined ?? 0
   let examinedAtCheckpoint = examined
   let loadedBeforeTs = job.resumeBeforeTs
+  // Thread being read when a rate limit hit, with the reply page to ask for again.
+  let inThread: SlackBackfillThreadCheckpoint | undefined
   const page = await context.slack.history(job.channelId, oldest, job.cursor)
   try {
     for (const raw of page.messages) {
@@ -351,20 +362,24 @@ async function runBackfillPage(context: JobContext, job: Extract<SlackIngestJob,
       const rawTs = readRawTs(raw)
       // History lists newest first, so a resumed page skips what the earlier attempt loaded.
       if (rawTs && job.resumeBeforeTs && rawTs >= job.resumeBeforeTs) continue
-      examined += 1
-      const message = readSlackMessageContent(job.channelId, raw)
-      if (message) {
-        const outcome = await storeMessage(context, message, job.mappingRevision)
-        if (outcome === 'unmapped') return 'superseded'
-        if (outcome === 'written') imported += 1
+      // The parent of a thread stopped by a rate limit is already stored and counted.
+      const resumed = job.thread && rawTs === job.thread.parentTs ? job.thread : undefined
+      if (!resumed) {
+        examined += 1
+        const message = readSlackMessageContent(job.channelId, raw)
+        if (message) {
+          const outcome = await storeMessage(context, message, job.mappingRevision)
+          if (outcome === 'unmapped') return 'superseded'
+          if (outcome === 'written') imported += 1
+        }
       }
       const parentTs = readThreadParentTs(raw)
       if (parentTs) {
         // Slack may end a page early, so follow the cursor while the thread and load budgets last.
-        // A rate limit retries the whole thread; storing a reply again changes nothing.
-        let threadCount = 0
-        let replyCursor: string | undefined
+        let threadCount = resumed?.count ?? 0
+        let replyCursor = resumed?.cursor
         do {
+          inThread = { parentTs, count: threadCount, examined, ...(replyCursor ? { cursor: replyCursor } : {}) }
           const replies = await context.slack.replies(job.channelId, parentTs, oldest, replyCursor)
           for (const rawReply of replies.messages) {
             if (threadCount >= SLACK_BACKFILL_REPLY_LIMIT || examined >= SLACK_BACKFILL_MESSAGE_LIMIT) break
@@ -378,6 +393,7 @@ async function runBackfillPage(context: JobContext, job: Extract<SlackIngestJob,
           }
           replyCursor = replies.nextCursor
         } while (replyCursor && threadCount < SLACK_BACKFILL_REPLY_LIMIT && examined < SLACK_BACKFILL_MESSAGE_LIMIT)
+        inThread = undefined
       }
       if (rawTs) {
         loadedBeforeTs = rawTs
@@ -386,14 +402,20 @@ async function runBackfillPage(context: JobContext, job: Extract<SlackIngestJob,
     }
   } catch (error) {
     if (!(error instanceof SlackRateLimitedError)) throw error
-    // Keep what this attempt loaded and retry the same page from the first unfinished message.
+    // Keep what this attempt loaded and retry the same page from the first unfinished message,
+    // and inside a thread from the reply page that was refused.
     const current = await store.updateBackfill(context.workspaceId, job.channelId, job.mappingRevision, {
       status: 'running',
       importedCount: previous + imported,
     }, nowIso)
     if (!current) return 'superseded'
+    const { thread: _done, ...rest } = job
     await context.ports.queue.send(
-      { ...job, ...(loadedBeforeTs ? { resumeBeforeTs: loadedBeforeTs } : {}), examined: examinedAtCheckpoint },
+      {
+        ...rest,
+        ...(loadedBeforeTs ? { resumeBeforeTs: loadedBeforeTs } : {}),
+        ...(inThread ? { thread: inThread, examined: inThread.examined } : { examined: examinedAtCheckpoint }),
+      },
       Math.min(MAX_QUEUE_DELAY_SECONDS, Math.max(1, error.retryAfterSeconds)),
     )
     return 'rate-limited'

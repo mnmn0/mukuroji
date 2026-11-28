@@ -21,6 +21,7 @@ const meta = {
 
 export default meta
 
+/** Storybook story type of this file. */
 type Story = StoryObj<typeof meta>
 
 /** Two messages that mention the Work Item, one a thread reply. */

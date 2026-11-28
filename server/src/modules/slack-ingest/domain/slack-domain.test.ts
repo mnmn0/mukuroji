@@ -62,6 +62,18 @@ test('normalizes edits, deletions, tombstones, joins, and leaves', () => {
   expect(readSlackInboundEvent({ type: 'member_joined_channel', channel: 'G012345678', channel_type: 'G', user: 'U0BOT00001' }))
     .toEqual({ kind: 'member-joined', channelId: 'G012345678', userId: 'U0BOT00001', channelKind: 'private' })
   expect(readSlackInboundEvent({ type: 'channel_left', channel: 'C012345678' })).toEqual({ kind: 'bot-left', channelId: 'C012345678' })
+  // Edits and deletions may arrive without `channel_type`.
+  expect(readSlackInboundEvent({
+    type: 'message', subtype: 'message_changed', channel: 'G012345678', event_ts: '1700000500.000000',
+    message: { user: 'U012345678', ts: '1700000000.000100', text: 'new' },
+  })).toMatchObject({ kind: 'message-changed', channelKind: 'private' })
+  expect(readSlackInboundEvent({
+    type: 'message', subtype: 'message_deleted', channel: 'C012345678', deleted_ts: '1700000000.000100', event_ts: '1700000600.000000',
+  })).toMatchObject({ kind: 'message-deleted', channelId: 'C012345678' })
+  expect(readSlackInboundEvent({
+    type: 'message', subtype: 'message_changed', channel: 'G012345678', channel_type: 'mpim', event_ts: '1700000500.000000',
+    message: { user: 'U012345678', ts: '1700000000.000100', text: 'new' },
+  })).toBeUndefined()
   expect(readSlackInboundEvent({ type: 'reaction_added' })).toBeUndefined()
 })
 
@@ -70,7 +82,8 @@ test('parses the Events API envelope', () => {
   expect(parseSlackEnvelope({ type: 'event_callback', team_id: 'T012345678', api_app_id: 'A012345678', event_id: 'Ev012345', event: { type: 'reaction_added' } }))
     .toEqual({ kind: 'event-callback', teamId: 'T012345678', apiAppId: 'A012345678', eventId: 'Ev012345' })
   expect(() => parseSlackEnvelope({ type: 'event_callback', team_id: 'nope', event_id: 'Ev012345' })).toThrow(TypeError)
-  expect(() => parseSlackEnvelope({ type: 'app_rate_limited' })).toThrow(TypeError)
+  expect(parseSlackEnvelope({ type: 'app_rate_limited', team_id: 'T012345678', minute_rate_limited: 1 })).toEqual({ kind: 'app-rate-limited' })
+  expect(() => parseSlackEnvelope({ type: 'block_actions' })).toThrow(TypeError)
 })
 
 test('extracts uppercase Work Item keys once each', () => {

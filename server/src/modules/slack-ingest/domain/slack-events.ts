@@ -94,6 +94,10 @@ export type SlackEnvelope =
       challenge: string
     }
   | {
+      /** Slack's notice that it held back events because the app was rate limited. */
+      kind: 'app-rate-limited'
+    }
+  | {
       /** A delivered event. */
       kind: 'event-callback'
       /** Slack team ID. */
@@ -198,7 +202,12 @@ export function readSlackInboundEvent(value: unknown): SlackInboundEvent | undef
   const channelId = value.channel
   if (value.type === 'message') {
     if (!isSlackChannelId(channelId)) return undefined
-    const channelKind = readChannelKind(value.channel_type)
+    const editOrDelete = value.subtype === 'message_changed' || value.subtype === 'message_deleted'
+    // Slack may leave `channel_type` out of edits and deletions. They only touch channels already
+    // recorded, so the ID prefix is enough there; a direct message keeps being excluded by type.
+    const channelKind = value.channel_type === undefined && editOrDelete
+      ? (channelId.startsWith('G') ? 'private' : 'public')
+      : readChannelKind(value.channel_type)
     if (!channelKind) return undefined
     if (value.subtype === 'message_changed') {
       const changed = value.message
@@ -252,6 +261,7 @@ export function parseSlackEnvelope(value: unknown): SlackEnvelope {
     }
     return { kind: 'url-verification', challenge: value.challenge }
   }
+  if (value.type === 'app_rate_limited') return { kind: 'app-rate-limited' }
   if (value.type === 'event_callback') {
     if (!isSlackTeamOrAppId(value.team_id)) throw new TypeError('Slack team ID is invalid.')
     if (typeof value.event_id !== 'string' || !/^Ev[A-Z0-9]{6,32}$/u.test(value.event_id)) {

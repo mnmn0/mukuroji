@@ -1,5 +1,5 @@
 import type { SlackChannelSummary, SlackChannelTarget, SlackIngestStatusResponse } from '@mukuroji/contracts'
-import { useMemo, useState } from 'react'
+import { useMemo, useRef, useState } from 'react'
 import { createMutationRequestRunner, type MutationRequestContext } from '../../../shared/api/mutationHeaders'
 import { SlackIngestApiError, updateSlackChannelTarget, updateSlackIngestSettings } from '../api/slackIngest'
 import { useSlackIngestStatus } from '../queries/useSlackIngestStatus'
@@ -16,9 +16,9 @@ export type SlackIngestChanges = {
   busyOperation?: string
   /** Loads the status again. */
   reload: () => void
-  /** Saves the retention, resolving to whether the change succeeded. */
+  /** Saves the retention, resolving to whether it was saved and the status reloaded. */
   saveRetention: (retentionDays: number) => Promise<boolean>
-  /** Maps or unmaps a channel, resolving to whether the change succeeded. */
+  /** Maps or unmaps a channel, resolving to whether it was saved and the status reloaded. */
   setTarget: (channel: SlackChannelSummary, target: SlackChannelTarget | null) => Promise<boolean>
 }
 
@@ -44,6 +44,9 @@ export function useSlackIngestChanges(accessToken: string): SlackIngestChanges {
   const requestRunner = useMemo(() => createMutationRequestRunner(), [])
   const [busyOperation, setBusyOperation] = useState<string>()
   const [hasOperationError, setHasOperationError] = useState(false)
+  // A retention save whose outcome is unknown keeps its revision, so the retry sends the same
+  // request with the same idempotency key even after the reload shows the saved revision.
+  const pendingRetention = useRef<{ retentionDays: number, revision: number }>(undefined)
 
   /**
    * Runs one change, then reloads the status.
@@ -51,30 +54,35 @@ export function useSlackIngestChanges(accessToken: string): SlackIngestChanges {
    * @param operationKey - Logical change key.
    * @param fingerprint - Payload fingerprint.
    * @param request - API call.
-   * @returns Whether the change succeeded.
+   * @returns Whether the change was saved, whether its outcome is unknown, and whether the
+   * status was loaded again.
    */
   async function run(
     operationKey: string,
     fingerprint: string,
     request: (context: MutationRequestContext) => Promise<void>,
-  ): Promise<boolean> {
+  ): Promise<{ saved: boolean, unknown: boolean, reloaded: boolean }> {
     setBusyOperation(operationKey)
     setHasOperationError(false)
-    let succeeded = true
+    let saved = true
+    let unknown = false
     try {
       await requestRunner.run(operationKey, fingerprint, request, isRetryable)
-    } catch {
-      succeeded = false
+    } catch (caught) {
+      saved = false
+      unknown = isRetryable(caught)
       setHasOperationError(true)
     }
+    let reloaded = true
     try {
       await mutate()
     } catch {
       // The load error is shown by the query state.
+      reloaded = false
     } finally {
       setBusyOperation(undefined)
     }
-    return succeeded
+    return { saved, unknown, reloaded }
   }
 
   return {
@@ -83,17 +91,22 @@ export function useSlackIngestChanges(accessToken: string): SlackIngestChanges {
     hasOperationError,
     ...(busyOperation ? { busyOperation } : {}),
     reload: () => void mutate(),
-    saveRetention: (retentionDays) => {
-      if (!data) return Promise.resolve(false)
-      const revision = data.settingsRevision
-      return run('retention', `${retentionDays}:${revision}`, async (context) => {
+    saveRetention: async (retentionDays) => {
+      if (!data) return false
+      const pending = pendingRetention.current
+      const revision = pending?.retentionDays === retentionDays ? pending.revision : data.settingsRevision
+      const result = await run('retention', `${retentionDays}:${revision}`, async (context) => {
         await updateSlackIngestSettings(accessToken, retentionDays, revision, context)
       })
+      const unresolved = result.unknown || (result.saved && !result.reloaded)
+      pendingRetention.current = unresolved ? { retentionDays, revision } : undefined
+      return result.saved && result.reloaded
     },
-    setTarget: (channel, target) => {
-      return run(`channel:${channel.channelId}`, JSON.stringify(target), async (context) => {
+    setTarget: async (channel, target) => {
+      const result = await run(`channel:${channel.channelId}`, JSON.stringify(target), async (context) => {
         await updateSlackChannelTarget(accessToken, channel.channelId, target, context)
       })
+      return result.saved && result.reloaded
     },
   }
 }

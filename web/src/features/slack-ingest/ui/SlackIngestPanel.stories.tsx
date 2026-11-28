@@ -21,6 +21,7 @@ const meta = {
 
 export default meta
 
+/** Storybook story type of this file. */
 type Story = StoryObj<typeof meta>
 
 /** The Slack app is set up and three channels are joined, one of them unmapped. */

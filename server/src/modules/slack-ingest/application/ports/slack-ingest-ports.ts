@@ -41,6 +41,18 @@ export type SlackMembershipChange = {
   now: string
 }
 
+/** Where a backfill stopped inside a thread. */
+export type SlackBackfillThreadCheckpoint = {
+  /** Parent message `ts`; the parent itself is already stored. */
+  parentTs: string
+  /** Reply page cursor to ask for again, absent for the first page. */
+  cursor?: string
+  /** Replies of the thread already counted. */
+  count: number
+  /** Messages and replies the load had examined when the refused page was asked for. */
+  examined: number
+}
+
 /** One asynchronous ingest step. */
 export type SlackIngestJob =
   | {
@@ -48,6 +60,8 @@ export type SlackIngestJob =
       kind: 'event'
       /** Workspace ID. */
       workspaceId: string
+      /** Slack team the event came from; absent on jobs queued before it was recorded. */
+      teamId?: string
       /** Slack event ID, for logs. */
       eventId: string
       /** Normalized event. */
@@ -74,6 +88,8 @@ export type SlackIngestJob =
        * load, so a channel of messages that are already stored or skipped does not read on.
        */
       examined?: number
+      /** Thread a rate limit stopped in, so the retry reads on from its refused reply page. */
+      thread?: SlackBackfillThreadCheckpoint
     }
   | {
       /** Delete stored messages of a channel. */

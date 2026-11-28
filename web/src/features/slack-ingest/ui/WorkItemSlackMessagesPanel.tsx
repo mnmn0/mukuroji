@@ -47,13 +47,14 @@ export function WorkItemSlackMessagesPanelContainer({ accessToken, locale, teamI
   )
   const { data, error, mutate } = useWorkItemSlackMessages(accessToken, teamId, workItemId)
   if (!data && !error) return null
-  if (data && data.messages.length === 0) return null
   // A server without the Slack ingest route answers 404; show no panel rather than an error.
   if (!data && error instanceof SlackIngestApiError && error.status === 404) return null
+  // A failed reload shows its error and retry even when earlier messages are loaded.
+  if (!error && data && data.messages.length === 0) return null
   return (
     <WorkItemSlackMessagesPanel
       formatDateTime={(value) => formatter.format(new Date(value))}
-      hasLoadError={Boolean(error) && !data}
+      hasLoadError={Boolean(error)}
       messages={data?.messages ?? []}
       onRetry={() => void mutate()}
       t={t}

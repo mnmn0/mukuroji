@@ -2,8 +2,8 @@ import { parseSlackEnvelope } from '../domain/slack-events'
 import { verifySlackSignature } from '../domain/slack-signature'
 import type { SlackIngestConfigSource, SlackIngestQueue } from './ports/slack-ingest-ports'
 
-/** Largest Events API request body accepted, in UTF-16 code units. */
-export const SLACK_EVENT_BODY_MAX_LENGTH = 262_144
+/** Largest Events API request body accepted, in UTF-8 bytes. */
+export const SLACK_EVENT_BODY_MAX_BYTES = 262_144
 
 /** One received Events API request. */
 export type SlackEventRequest = {
@@ -63,7 +63,7 @@ export async function receiveSlackEvent(
 ): Promise<SlackEventResponse> {
   const config = await ports.config.read()
   if (!config) return { status: 404, body: { code: 'SlackIngestNotConfigured' } }
-  if (request.rawBody.length > SLACK_EVENT_BODY_MAX_LENGTH) {
+  if (new TextEncoder().encode(request.rawBody).byteLength > SLACK_EVENT_BODY_MAX_BYTES) {
     return { status: 413, body: { code: 'SlackEventTooLarge' } }
   }
   const signed = verifySlackSignature(config.signingSecret, request, Math.floor(request.now.getTime() / 1000))
@@ -76,6 +76,11 @@ export async function receiveSlackEvent(
     return { status: 400, body: { code: 'SlackEventInvalid' } }
   }
   if (envelope.kind === 'url-verification') return { status: 200, body: { challenge: envelope.challenge } }
+  // Slack only reports that it dropped events; there is nothing to queue.
+  if (envelope.kind === 'app-rate-limited') {
+    console.warn('Slack held back events because the app was rate limited.')
+    return { status: 200, body: { ok: true } }
+  }
   if (envelope.teamId !== config.teamId || (config.appId !== undefined && envelope.apiAppId !== config.appId)) {
     return { status: 403, body: { code: 'SlackTeamNotAllowed' } }
   }
@@ -84,6 +89,7 @@ export async function receiveSlackEvent(
   await ports.queue.send({
     kind: 'event',
     workspaceId: config.workspaceId,
+    teamId: envelope.teamId,
     eventId: envelope.eventId,
     event: envelope.event,
   })

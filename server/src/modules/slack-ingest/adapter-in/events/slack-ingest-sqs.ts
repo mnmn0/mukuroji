@@ -1,6 +1,7 @@
 import { isSlackChannelId } from '@mukuroji/contracts'
-import { isSlackTs, isSlackUserId, readSlackMessageContent, type SlackInboundEvent } from '../../domain/slack-events'
-import type { SlackIngestJob } from '../../application/ports/slack-ingest-ports'
+import { isSlackTeamOrAppId, isSlackTs, isSlackUserId, readSlackMessageContent, type SlackInboundEvent } from '../../domain/slack-events'
+import { SlackIngestError } from '../../errors'
+import type { SlackBackfillThreadCheckpoint, SlackIngestJob } from '../../application/ports/slack-ingest-ports'
 import { runSlackIngestJob, type SlackIngestWorkerPorts } from '../../application/slack-ingest-worker'
 
 /** One SQS record of the Slack ingest queue. */
@@ -49,6 +50,9 @@ function parseQueuedEvent(value: unknown): SlackInboundEvent {
   if (value.kind === 'message-posted' || value.kind === 'message-changed') {
     const raw = value.message
     if (!isRecord(raw) || !isSlackChannelId(raw.channelId) || !channelKind) throw new TypeError('message is invalid.')
+    // The content reader drops a malformed thread or edit time, so check them before it does.
+    if (raw.threadTs !== undefined && !isSlackTs(raw.threadTs)) throw new TypeError('threadTs is invalid.')
+    if (raw.editedTs !== undefined && !isSlackTs(raw.editedTs)) throw new TypeError('editedTs is invalid.')
     const message = readSlackMessageContent(raw.channelId, {
       ts: raw.ts,
       user: raw.userId,
@@ -79,6 +83,26 @@ function parseQueuedEvent(value: unknown): SlackInboundEvent {
 }
 
 /**
+ * Parses the thread checkpoint of a queued backfill.
+ *
+ * @param value - Untrusted value.
+ * @returns The checkpoint.
+ * @throws TypeError when the checkpoint is malformed.
+ */
+function parseThreadCheckpoint(value: unknown): SlackBackfillThreadCheckpoint {
+  if (!isRecord(value) || !isSlackTs(value.parentTs)) throw new TypeError('thread is invalid.')
+  const { cursor, count, examined } = value
+  if (cursor !== undefined && (typeof cursor !== 'string' || cursor.length === 0 || cursor.length > 512)) {
+    throw new TypeError('thread cursor is invalid.')
+  }
+  if (typeof count !== 'number' || !Number.isSafeInteger(count) || count < 0) throw new TypeError('thread count is invalid.')
+  if (typeof examined !== 'number' || !Number.isSafeInteger(examined) || examined < 0) {
+    throw new TypeError('thread examined is invalid.')
+  }
+  return { parentTs: value.parentTs, count, examined, ...(typeof cursor === 'string' ? { cursor } : {}) }
+}
+
+/**
  * Parses one queued job.
  *
  * @param body - SQS message body.
@@ -93,7 +117,14 @@ export function parseSlackIngestJob(body: string | undefined): SlackIngestJob {
   const workspaceId = value.workspaceId
   if (value.kind === 'event') {
     if (typeof value.eventId !== 'string' || value.eventId.length > 64) throw new TypeError('eventId is invalid.')
-    return { kind: 'event', workspaceId, eventId: value.eventId, event: parseQueuedEvent(value.event) }
+    if (value.teamId !== undefined && !isSlackTeamOrAppId(value.teamId)) throw new TypeError('teamId is invalid.')
+    return {
+      kind: 'event',
+      workspaceId,
+      ...(typeof value.teamId === 'string' ? { teamId: value.teamId } : {}),
+      eventId: value.eventId,
+      event: parseQueuedEvent(value.event),
+    }
   }
   if (!isSlackChannelId(value.channelId) || typeof value.mappingRevision !== 'number' || !Number.isSafeInteger(value.mappingRevision)) {
     throw new TypeError('job channel is invalid.')
@@ -109,6 +140,7 @@ export function parseSlackIngestJob(body: string | undefined): SlackIngestJob {
     if (examined !== undefined && (typeof examined !== 'number' || !Number.isSafeInteger(examined) || examined < 0)) {
       throw new TypeError('examined is invalid.')
     }
+    const thread = value.thread === undefined ? undefined : parseThreadCheckpoint(value.thread)
     return {
       kind: 'backfill',
       workspaceId,
@@ -116,6 +148,7 @@ export function parseSlackIngestJob(body: string | undefined): SlackIngestJob {
       mappingRevision: value.mappingRevision,
       ...(typeof value.cursor === 'string' ? { cursor: value.cursor } : {}),
       ...(isSlackTs(value.resumeBeforeTs) ? { resumeBeforeTs: value.resumeBeforeTs } : {}),
+      ...(thread ? { thread } : {}),
       ...(typeof examined === 'number' ? { examined } : {}),
     }
   }
@@ -156,7 +189,10 @@ export async function processSlackIngestBatch(
     } catch (error) {
       console.error('Slack ingest job failed.', {
         messageId: record.messageId,
-        error: error instanceof Error ? { name: error.name, message: error.message } : 'unknown',
+        // Messages can carry input text, so only the error class and stable code are logged.
+        error: error instanceof SlackIngestError
+          ? { name: error.name, code: error.code }
+          : error instanceof Error ? { name: error.name } : 'unknown',
       })
       failures.push({ itemIdentifier: record.messageId ?? '' })
     }

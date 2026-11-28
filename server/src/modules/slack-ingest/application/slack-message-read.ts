@@ -82,6 +82,12 @@ export async function listWorkItemSlackMessages(
     // The index can lag an edit that removed the key; the stored message decides.
     .filter((message) => message.keys.includes(key))
     .sort((left, right) => right.ts.localeCompare(left.ts))
+  // A remap during the read hands the messages to another Team or Project, so a channel whose
+  // mapping changed after the check above is left out rather than shown under the old check.
+  for (const [channelId, checked] of readable) {
+    const current = await ports.store.getChannel(workspaceId, channelId)
+    if (!current?.target || current.mappingRevision !== checked.mappingRevision) readable.delete(channelId)
+  }
   const views: SlackMessageView[] = []
   for (const message of messages.slice(0, SLACK_WORK_ITEM_MESSAGE_LIMIT)) {
     const channel = readable.get(message.channelId)

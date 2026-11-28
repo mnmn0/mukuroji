@@ -4,7 +4,8 @@ import { InMemorySlackIngestStore } from './adapter-out/in-memory/in-memory-slac
 import { SlackIngestError, SlackRateLimitedError } from './errors'
 import type { SlackIngestConfig, SlackIngestJob, SlackWebApi } from './application/ports/slack-ingest-ports'
 import { readSlackIngestStatus, updateSlackChannelTarget, updateSlackIngestSettings } from './application/slack-ingest-admin'
-import { receiveSlackEvent } from './application/slack-event-receiver'
+import { receiveSlackEvent, SLACK_EVENT_BODY_MAX_BYTES } from './application/slack-event-receiver'
+import { readSlackEventBody } from './adapter-in/http/slack-event-body'
 import { runSlackIngestJob, SLACK_BACKFILL_MESSAGE_LIMIT, type SlackIngestWorkerPorts } from './application/slack-ingest-worker'
 import { listWorkItemSlackMessages } from './application/slack-message-read'
 
@@ -46,7 +47,7 @@ class FakeSlack implements SlackWebApi {
   replyCursors = new Map<string, string>()
   /** Error thrown by the next history call. */
   historyError: Error | undefined
-  /** Error thrown by the next replies call of a thread. */
+  /** Error thrown by the next replies call of a thread (`<threadTs>` or `<threadTs>#<cursor>`). */
   repliesErrors = new Map<string, Error>()
 
   /**
@@ -98,9 +99,10 @@ class FakeSlack implements SlackWebApi {
    */
   async replies(_channelId: string, threadTs: string, _oldest?: string, cursor?: string) {
     this.calls.push('conversations.replies')
-    const error = this.repliesErrors.get(threadTs)
+    const errorKey = cursor ? `${threadTs}#${cursor}` : threadTs
+    const error = this.repliesErrors.get(errorKey)
     if (error) {
-      this.repliesErrors.delete(threadTs)
+      this.repliesErrors.delete(errorKey)
       throw error
     }
     if (cursor) return this.replyPages.get(`${threadTs}#${cursor}`) ?? { messages: [] }
@@ -204,6 +206,7 @@ test('the receiver answers not configured, rejects bad signatures and other team
   expect(queued).toEqual([{
     kind: 'event',
     workspaceId: WS,
+    teamId: 'T012345678',
     eventId: 'Ev012345',
     event: {
       kind: 'message-posted',
@@ -212,6 +215,39 @@ test('the receiver answers not configured, rejects bad signatures and other team
     },
   }])
   expect((await receiveSlackEvent(request('not json'), ports)).status).toBe(400)
+  expect(await receiveSlackEvent(request('{"type":"app_rate_limited","team_id":"T012345678"}'), ports))
+    .toEqual({ status: 200, body: { ok: true } })
+  expect(queued).toHaveLength(1)
+})
+
+test('the receiver limits the body in UTF-8 bytes, and the route reader stops at the limit', async () => {
+  const ports = {
+    config: { read: async (): Promise<SlackIngestConfig | undefined> => config },
+    queue: { send: async () => {} },
+    assertWorkspaceActive: async () => {},
+  }
+  const timestamp = String(Math.floor(NOW.getTime() / 1000))
+  const padded = (padding: string) => `{"type":"url_verification","challenge":"xyz","padding":"${padding}"}`
+  const prefixBytes = new TextEncoder().encode(padded('')).byteLength
+  const ascii = padded('a'.repeat(SLACK_EVENT_BODY_MAX_BYTES - prefixBytes))
+  const request = (body: string) => ({ rawBody: body, timestamp, signature: sign(timestamp, body), now: NOW })
+  expect((await receiveSlackEvent(request(ascii), ports)).status).toBe(200)
+  // Fewer characters than the limit, but more bytes.
+  const japanese = padded('あ'.repeat(90_000))
+  expect(japanese.length).toBeLessThan(SLACK_EVENT_BODY_MAX_BYTES)
+  expect(await receiveSlackEvent(request(japanese), ports)).toEqual({ status: 413, body: { code: 'SlackEventTooLarge' } })
+  const streamed = new Request('https://example.test/', { method: 'POST', body: japanese })
+  expect(await readSlackEventBody(streamed)).toEqual({ kind: 'too-large' })
+  expect(await readSlackEventBody(new Request('https://example.test/', { method: 'POST', body: ascii })))
+    .toEqual({ kind: 'body', text: ascii })
+})
+
+test('an event accepted for another Slack team does not write after the app is reinstalled', async () => {
+  const { store, ports } = createWorld()
+  const job = posted(RECENT_TS, 'MK-1 hello')
+  if (job.kind !== 'event') throw new Error('expected an event job')
+  expect(await runSlackIngestJob({ ...job, teamId: 'T999999999' }, ports)).toBe('not-configured')
+  expect(await store.getMessages(WS, [{ channelId: CHANNEL, ts: RECENT_TS }])).toEqual([])
 })
 
 test('messages of an unmapped channel are not stored, and the channel appears for mapping', async () => {
@@ -355,7 +391,7 @@ test('a 429 in the middle of a page resumes after the messages already loaded', 
   const job: SlackIngestJob = { kind: 'backfill', workspaceId: WS, channelId: CHANNEL, mappingRevision: 1 }
 
   expect(await runSlackIngestJob(job, ports)).toBe('rate-limited')
-  expect(queued).toEqual([{ job: { ...job, resumeBeforeTs: first, examined: 2 }, delaySeconds: 30 }])
+  expect(queued).toEqual([{ job: { ...job, resumeBeforeTs: first, examined: 3, thread: { parentTs: second, count: 0, examined: 3 } }, delaySeconds: 30 }])
   expect((await store.getChannel(WS, CHANNEL))?.backfill).toEqual({ status: 'running', importedCount: 3 })
   const retry = queued.shift()
   if (!retry) throw new Error('retry was not queued')
@@ -364,6 +400,30 @@ test('a 429 in the middle of a page resumes after the messages already loaded', 
   // The retry asks only for the unfinished thread.
   expect(slack.calls.filter((call) => call === 'conversations.replies')).toHaveLength(1)
   expect((await store.getChannel(WS, CHANNEL))?.backfill).toEqual({ status: 'completed', importedCount: 4 })
+})
+
+test('a 429 on a later reply page resumes from that page without asking for earlier ones', async () => {
+  const { store, slack, queued, ports } = createWorld()
+  await store.recordMembership(WS, { channelId: CHANNEL, isPrivate: false, membership: 'joined', now: NOW.toISOString() })
+  await store.setChannelTarget(WS, CHANNEL, { kind: 'team', teamId: 'team-a' }, 0, audit)
+  const parent = `${NOW.getTime() / 1000 - 600}.000100`
+  slack.pages.set('', { messages: [{ type: 'message', user: AUTHOR, ts: parent, text: 'MK-1', thread_ts: parent, reply_count: 2 }] })
+  slack.threads.set(parent, [{ type: 'message', user: AUTHOR, ts: `${NOW.getTime() / 1000 - 500}.000100`, text: 'r1', thread_ts: parent }])
+  slack.replyCursors.set(parent, 'p2')
+  slack.replyPages.set(`${parent}#p2`, {
+    messages: [{ type: 'message', user: AUTHOR, ts: `${NOW.getTime() / 1000 - 400}.000100`, text: 'r2', thread_ts: parent }],
+  })
+  slack.repliesErrors.set(`${parent}#p2`, new SlackRateLimitedError(5))
+  const job: SlackIngestJob = { kind: 'backfill', workspaceId: WS, channelId: CHANNEL, mappingRevision: 1 }
+
+  expect(await runSlackIngestJob(job, ports)).toBe('rate-limited')
+  const retry = queued.shift()
+  expect(retry?.job).toEqual({ ...job, examined: 2, thread: { parentTs: parent, cursor: 'p2', count: 1, examined: 2 } })
+  if (!retry) throw new Error('retry was not queued')
+  slack.calls.length = 0
+  expect(await runSlackIngestJob(retry.job, ports)).toBe('completed')
+  expect(slack.calls.filter((call) => call === 'conversations.replies')).toHaveLength(1)
+  expect((await store.getChannel(WS, CHANNEL))?.backfill).toEqual({ status: 'completed', importedCount: 3 })
 })
 
 test('a message write after an unmap is fenced out, and cleanup runs without the Slack app', async () => {
@@ -645,6 +705,10 @@ test('a Work Item lists only messages in channels the caller can read, newest fi
       channelId, ts, userId: AUTHOR, text: 'MK-9', version: ts, keys: ['MK-9'], permalink: 'https://example.slack.com/x', expiresAt: 9_999_999_999,
     }, 1, 0)
   }
+  // The store answers oldest first, so only the read's own sort gives newest first.
+  const readMessages = store.getMessages.bind(store)
+  store.getMessages = async (workspaceId, refs) =>
+    (await readMessages(workspaceId, refs)).sort((left, right) => left.ts.localeCompare(right.ts))
   const result = await listWorkItemSlackMessages(WS, 'MK-9', {
     store,
     canReadTarget: async (target) => target.teamId === 'team-a',
@@ -668,4 +732,23 @@ test('a Work Item lists only messages in channels the caller can read, newest fi
   }
   const stale = await listWorkItemSlackMessages(WS, 'MK-9', { store, canReadTarget: async () => true, now: () => NOW })
   expect(stale.messages.map((message) => message.ts)).not.toContain(edited)
+})
+
+test('a channel remapped while its messages are read is left out of the list', async () => {
+  const { store } = createWorld()
+  await store.recordMembership(WS, { channelId: CHANNEL, isPrivate: false, membership: 'joined', now: NOW.toISOString() })
+  await store.setChannelTarget(WS, CHANNEL, { kind: 'team', teamId: 'team-a' }, 0, audit)
+  await store.putMessage(WS, {
+    channelId: CHANNEL, ts: RECENT_TS, userId: AUTHOR, text: 'MK-9', version: RECENT_TS, keys: ['MK-9'], permalink: 'https://example.slack.com/x', expiresAt: 9_999_999_999,
+  }, 1, 0)
+  const result = await listWorkItemSlackMessages(WS, 'MK-9', {
+    store,
+    canReadTarget: async (target) => {
+      // An administrator moves the channel to a Team the caller cannot read, after the check.
+      await store.setChannelTarget(WS, CHANNEL, { kind: 'team', teamId: 'team-b' }, 1, audit)
+      return target.teamId === 'team-a'
+    },
+    now: () => NOW,
+  })
+  expect(result.messages).toEqual([])
 })

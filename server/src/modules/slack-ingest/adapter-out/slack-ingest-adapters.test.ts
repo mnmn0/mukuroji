@@ -1,6 +1,7 @@
 import type { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb'
 import type { SecretsManagerClient } from '@aws-sdk/client-secrets-manager'
 import { expect, test } from 'bun:test'
+import { createMutationAuditContext } from '../../audit'
 import { parseSlackIngestJob } from '../adapter-in/events/slack-ingest-sqs'
 import { DynamoDbSlackIngestStore } from './dynamodb/slack-ingest-store'
 import { parseSlackIngestSecret, SecretsManagerSlackIngestConfigSource } from './secrets-manager/secrets-manager-slack-ingest-config'
@@ -46,6 +47,7 @@ function createClient(rows: Record<string, Record<string, unknown>>, fail?: Erro
 
 /** A stored message row. */
 const messageRow = {
+  schemaVersion: 1,
   workspaceId: 'w',
   recordKey: 'slack-ingest#message#C012345678#1700000000.000100',
   channelId: 'C012345678',
@@ -100,7 +102,7 @@ test('an older version or a tombstone is not written', async () => {
   const { client, sent } = createClient({
     [messageRow.recordKey]: { ...messageRow, version: '1700000500.000000' },
     'slack-ingest#message#C012345678#1700000001.000100': {
-      workspaceId: 'w', recordKey: 'slack-ingest#message#C012345678#1700000001.000100', channelId: 'C012345678',
+      schemaVersion: 1, workspaceId: 'w', recordKey: 'slack-ingest#message#C012345678#1700000001.000100', channelId: 'C012345678',
       ts: '1700000001.000100', version: '1700000600.000000', deleted: true, expiresAt: 1700100000,
     },
   })
@@ -161,7 +163,7 @@ test('channel cleanup reads consistently and fences every delete on the mapping 
 
 test('channel cleanup keeps tombstones and continues after the last row it read', async () => {
   const tombstone = {
-    workspaceId: 'w', recordKey: 'slack-ingest#message#C012345678#1699999999.000100', channelId: 'C012345678',
+    schemaVersion: 1, workspaceId: 'w', recordKey: 'slack-ingest#message#C012345678#1699999999.000100', channelId: 'C012345678',
     ts: '1699999999.000100', version: '1699999999.000100', deleted: true, expiresAt: 1800000000,
   }
   const sent: SentCommand[] = []
@@ -221,9 +223,52 @@ test('a shorter retention lowers the TTL of a kept message and its key rows only
   expect(updates[1]).toMatchObject({ ConditionExpression: 'attribute_exists(recordKey)' })
 })
 
+test('a key row removed by TTL first does not stop the message expiry from shortening', async () => {
+  const transactions: unknown[][] = []
+  const client = {
+    async send(command: { constructor: { name: string }, input: Record<string, unknown> }) {
+      if (command.constructor.name === 'QueryCommand') return { Items: [messageRow] }
+      const items = Reflect.get(command.input, 'TransactItems')
+      transactions.push(Array.isArray(items) ? items : [])
+      if (transactions.length === 1) {
+        throw Object.assign(new Error('cancelled'), {
+          name: 'TransactionCanceledException',
+          CancellationReasons: [{ Code: 'None' }, { Code: 'ConditionalCheckFailed' }, { Code: 'None' }],
+        })
+      }
+      return {}
+    },
+  } as unknown as DynamoDBDocumentClient
+  const store = new DynamoDbSlackIngestStore('dev-platform', client)
+  expect(await store.shortenChannelExpiry('w', 'C012345678', undefined, 7, 1000)).toEqual({})
+  expect(transactions.map((items) => items.length)).toEqual([3, 2])
+  expect(JSON.stringify(transactions[1])).not.toContain('MK-1#')
+})
+
+test('key index rows past their TTL do not fill the page, and unknown schema rows fail closed', async () => {
+  const indexRow = (ts: string, expiresAt: number) => ({
+    schemaVersion: 1, workspaceId: 'w', recordKey: `slack-ingest#key#MK-1#${ts}#C012345678`, channelId: 'C012345678', ts, expiresAt,
+  })
+  let rows: Record<string, unknown>[] = [indexRow('1700000003.000100', 1), indexRow('1700000002.000100', 9_999_999_999)]
+  const client = {
+    async send(command: { constructor: { name: string } }) {
+      if (command.constructor.name === 'QueryCommand') return { Items: rows }
+      return { Item: { ...messageRow, recordKey: 'slack-ingest#settings', retentionDays: 30, revision: 1, schemaVersion: 2 } }
+    },
+  } as unknown as DynamoDBDocumentClient
+  const store = new DynamoDbSlackIngestStore('dev-platform', client)
+  expect(await store.listMessageRefsByKey('w', 'MK-1', 1)).toEqual({
+    refs: [{ channelId: 'C012345678', ts: '1700000002.000100' }],
+    truncated: false,
+  })
+  rows = [{ ...indexRow('1700000002.000100', 9_999_999_999), schemaVersion: 2 }]
+  await expect(store.listMessageRefsByKey('w', 'MK-1', 1)).rejects.toMatchObject({ code: 'SlackIngestRowInvalid' })
+  await expect(store.getSettings('w')).rejects.toMatchObject({ code: 'SlackIngestRowInvalid' })
+})
+
 test('a membership change is conditional on its event timestamp, and an older one keeps the row', async () => {
   const channelRow = {
-    workspaceId: 'w', recordKey: 'slack-ingest#channel#C012345678', channelId: 'C012345678',
+    schemaVersion: 1, workspaceId: 'w', recordKey: 'slack-ingest#channel#C012345678', channelId: 'C012345678',
     isPrivate: false, membership: 'joined', mappingRevision: 1, updatedAt: '2026-11-28T00:00:00.000Z',
   }
   const sent: SentCommand[] = []
@@ -258,12 +303,22 @@ test('a mapping change is conditional on the mapping revision and is audited', a
     name: 'TransactionCanceledException',
     CancellationReasons: [{ Code: 'ConditionalCheckFailed' }],
   })
-  const { client, sent } = createClient({}, conditionFailure)
+  const channelRow = {
+    schemaVersion: 1, workspaceId: 'w', recordKey: 'slack-ingest#channel#C012345678', channelId: 'C012345678',
+    isPrivate: false, membership: 'joined', mappingRevision: 4, updatedAt: '2026-11-28T00:00:00.000Z',
+  }
+  const { client, sent } = createClient({ [channelRow.recordKey]: channelRow }, conditionFailure)
   const store = new DynamoDbSlackIngestStore('dev-platform', client)
   await expect(store.setChannelTarget('w', 'C012345678', { kind: 'team', teamId: 'team-a' }, 3, {
     context: undefined as never,
     now: '2026-11-28T00:00:00.000Z',
   })).rejects.toMatchObject({ code: 'SlackChannelMappingConflict' })
+  // A channel never recorded is not found, not a conflict.
+  const missing = createClient({}, conditionFailure)
+  await expect(new DynamoDbSlackIngestStore('dev-platform', missing.client).setChannelTarget('w', 'C012345678', undefined, 0, {
+    context: undefined as never,
+    now: '2026-11-28T00:00:00.000Z',
+  })).rejects.toMatchObject({ code: 'SlackChannelNotFound' })
   const update = sent.find((command) => command.name === 'TransactWriteCommand')?.input.TransactItems
   expect(update).toEqual([{
     Update: expect.objectContaining({
@@ -271,6 +326,28 @@ test('a mapping change is conditional on the mapping revision and is audited', a
       ExpressionAttributeValues: expect.objectContaining({ ':expected': 3, ':next': 4, ':target': { kind: 'team', teamId: 'team-a' } }),
     }),
   }])
+})
+
+test('a mapping change writes the channel and its audit event in one transaction', async () => {
+  const channelRow = {
+    schemaVersion: 1, workspaceId: 'w', recordKey: 'slack-ingest#channel#C012345678', channelId: 'C012345678',
+    isPrivate: false, membership: 'joined', mappingRevision: 1, updatedAt: '2026-11-28T00:00:00.000Z',
+  }
+  const { client, sent } = createClient({ [channelRow.recordKey]: channelRow })
+  const store = new DynamoDbSlackIngestStore('dev-platform', client, 'audit-table')
+  const context = createMutationAuditContext({
+    workspaceId: 'w',
+    actor: { id: 'u', kind: 'user', displayName: 'U' },
+    idempotencyKey: 'key',
+    request: { method: 'PUT', path: '/x', body: {} },
+    source: { kind: 'api' },
+  })
+  await store.setChannelTarget('w', 'C012345678', { kind: 'team', teamId: 'team-a' }, 1, { context, now: '2026-11-28T00:00:00.000Z' })
+  const items = sent.find((command) => command.name === 'TransactWriteCommand')?.input.TransactItems
+  expect(items).toEqual([
+    { Update: expect.objectContaining({ TableName: 'dev-platform', Key: { workspaceId: 'w', recordKey: channelRow.recordKey } }) },
+    { Put: expect.objectContaining({ TableName: 'audit-table' }) },
+  ])
 })
 
 test('queued jobs are rebuilt from allowlisted fields only', () => {
@@ -292,6 +369,18 @@ test('queued jobs are rebuilt from allowlisted fields only', () => {
     .toEqual({ kind: 'prune', workspaceId: 'w', channelId: 'C012345678', mode: 'all', mappingRevision: 2 })
   expect(() => parseSlackIngestJob(JSON.stringify({ kind: 'prune', workspaceId: 'w', channelId: 'bad', mode: 'all', mappingRevision: 2 }))).toThrow(TypeError)
   expect(() => parseSlackIngestJob('not json')).toThrow()
+  const thread = { parentTs: '1700000000.000100', cursor: 'p2', count: 3, examined: 9 }
+  expect(parseSlackIngestJob(JSON.stringify({ kind: 'backfill', workspaceId: 'w', channelId: 'C012345678', mappingRevision: 2, thread })))
+    .toEqual({ kind: 'backfill', workspaceId: 'w', channelId: 'C012345678', mappingRevision: 2, thread })
+  const edited = (editedTs: unknown) => JSON.stringify({
+    kind: 'event', workspaceId: 'w', eventId: 'Ev1',
+    event: {
+      kind: 'message-changed', channelKind: 'public',
+      message: { channelId: 'C012345678', ts: '1700000000.000100', userId: 'U012345678', text: 'hi', editedTs },
+    },
+  })
+  expect(() => parseSlackIngestJob(edited(1700000000))).toThrow(TypeError)
+  expect(parseSlackIngestJob(edited('1700000100.000100'))).toMatchObject({ event: { message: { version: '1700000100.000100' } } })
 })
 
 test('the secret must hold every field in its expected shape', () => {
@@ -316,6 +405,23 @@ test('a missing secret means not configured, and reads are cached', async () => 
   expect(calls).toBe(1)
 })
 
+test('a Secrets Manager failure becomes a fixed unavailable error, and parallel reads share one call', async () => {
+  const denied = Object.assign(new Error('arn:aws:secretsmanager:secret detail'), { name: 'AccessDeniedException' })
+  const failing = { async send() { throw denied } } as unknown as SecretsManagerClient
+  const error = await new SecretsManagerSlackIngestConfigSource(failing, 'mukuroji/slack-ingest', () => 1_000).read()
+    .catch((caught: unknown) => caught)
+  expect(error).toMatchObject({ code: 'SlackIngestSecretUnavailable' })
+  expect(String(Reflect.get(Object(error), 'message'))).not.toContain('arn:')
+  let calls = 0
+  const secret = { signingSecret: '0123456789abcdef0123456789abcdef', botToken: 'xoxb-123-456-abcdef', teamId: 'T012345678', workspaceId: 'ws-1' }
+  const client = { async send() { calls += 1; return { SecretString: JSON.stringify(secret) } } } as unknown as SecretsManagerClient
+  const source = new SecretsManagerSlackIngestConfigSource(client, 'mukuroji/slack-ingest', () => 1_000)
+  const [first, second] = await Promise.all([source.read(), source.read()])
+  expect(first).toEqual(secret)
+  expect(second).toEqual(secret)
+  expect(calls).toBe(1)
+})
+
 test('the Web API client posts to slack.com with the bot token and maps 429', async () => {
   const requests: { url: string, init: RequestInit }[] = []
   const responses = [
@@ -337,4 +443,24 @@ test('the Web API client posts to slack.com with the bot token and maps 429', as
   expect(limited).toBeInstanceOf(SlackRateLimitedError)
   expect(limited).toMatchObject({ retryAfterSeconds: 7 })
   await expect(api.conversationInfo('C012345678')).rejects.toMatchObject({ code: 'SlackApiError' })
+})
+
+test('the Web API client follows a cursor without has_more, rejects a page without messages, and hides unknown errors', async () => {
+  const responses = [
+    new Response(JSON.stringify({ ok: true, messages: [], response_metadata: { next_cursor: 'next' } })),
+    new Response(JSON.stringify({ ok: true, messages: {} })),
+    new Response(JSON.stringify({ ok: false, error: 'secret <token> text' })),
+    new Response('x'.repeat(5 * 1024 * 1024 + 1)),
+  ]
+  const api = new FetchSlackWebApi('xoxb-1-2-token', async () => {
+    const response = responses.shift()
+    if (!response) throw new Error('no response')
+    return response
+  })
+  expect(await api.replies('C012345678', '1700000000.000100', '1700000000.000000')).toEqual({ messages: [], nextCursor: 'next' })
+  await expect(api.history('C012345678', '1700000000.000000')).rejects.toMatchObject({ code: 'SlackApiResponseInvalid' })
+  const unknown = await api.authTest().catch((error: unknown) => error)
+  expect(unknown).toMatchObject({ code: 'SlackApiError' })
+  expect(String(Reflect.get(Object(unknown), 'message'))).not.toContain('secret')
+  await expect(api.authTest()).rejects.toMatchObject({ code: 'SlackApiResponseTooLarge' })
 })

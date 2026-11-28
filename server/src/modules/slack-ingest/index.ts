@@ -5,7 +5,7 @@
 export { SlackIngestError, SlackRateLimitedError, type SlackIngestErrorCategory } from './errors'
 export {
   receiveSlackEvent,
-  SLACK_EVENT_BODY_MAX_LENGTH,
+  SLACK_EVENT_BODY_MAX_BYTES,
   type SlackEventRequest,
   type SlackEventResponse,
   type SlackEventReceiverPorts,
@@ -30,6 +30,7 @@ export {
   type SlackIngestBatchResponse,
   type SlackIngestSqsEvent,
 } from './adapter-in/events/slack-ingest-sqs'
+export { readSlackEventBody, type SlackEventBodyRead } from './adapter-in/http/slack-event-body'
 export { DynamoDbSlackIngestStore } from './adapter-out/dynamodb/slack-ingest-store'
 export { FetchSlackWebApi } from './adapter-out/slack/slack-web-api'
 export { SqsSlackIngestQueue } from './adapter-out/sqs/sqs-slack-ingest-queue'

@@ -5,9 +5,9 @@ import {
   type SlackChannelTarget,
 } from '@mukuroji/contracts'
 import type { Context, Hono } from 'hono'
-import { ProjectDataError } from '../../modules/directory'
 import {
   listWorkItemSlackMessages,
+  readSlackEventBody,
   readSlackIngestStatus,
   receiveSlackEvent,
   SlackIngestError,
@@ -18,9 +18,7 @@ import {
 import { developerPlatformDependencies, workspaceDependencies } from '../shared/app-dependencies'
 import { readBearerAccessToken, readJson } from '../shared/http'
 import {
-  canAccessAssignedProject,
   createApiMutationContext,
-  requireTeamPermission,
   requireWorkspaceAdministration,
   requireWorkspaceBusinessRead,
   requireWorkspaceBusinessWrite,
@@ -28,6 +26,7 @@ import {
   type WorkspacePrincipal,
 } from '../shared/project-access'
 import { authenticateWorkspacePrincipal } from '../shared/request-authorization'
+import { canReadSlackChannelTarget } from '../shared/slack-channel-target-access'
 import { loadAuthorizedTeamIssue } from '../shared/work-item-access'
 import { enforceActiveTenantForWorkspace } from '../shared/workspace-access'
 
@@ -56,8 +55,10 @@ export function registerSlackIngestRoutes(routeApp: Hono): void {
     c.header('Cache-Control', 'no-store')
     try {
       const deps = developerPlatformDependencies.slackIngest
+      const body = await readSlackEventBody(c.req.raw)
+      if (body.kind === 'too-large') return c.json({ code: 'SlackEventTooLarge' }, 413)
       const response = await receiveSlackEvent({
-        rawBody: await c.req.text(),
+        rawBody: body.text,
         timestamp: c.req.header('X-Slack-Request-Timestamp'),
         signature: c.req.header('X-Slack-Signature'),
         now: new Date(),
@@ -161,7 +162,7 @@ export function registerSlackIngestRoutes(routeApp: Hono): void {
       if (!key) return c.json({ messages: [], truncated: false })
       return c.json(await listWorkItemSlackMessages(principal.directoryId, key, {
         store: developerPlatformDependencies.slackIngest.store,
-        canReadTarget: (target) => canReadTarget(principal, target),
+        canReadTarget: (target) => canReadSlackChannelTarget(principal, target),
         now: () => new Date(),
       }))
     } catch (error) {
@@ -199,23 +200,6 @@ async function requireTargetExists(principal: WorkspacePrincipal, target: SlackC
   const exists = team !== undefined &&
     (target.kind === 'team' || team.projects.some((project) => project.id === target.projectId))
   if (!exists) throw new SlackIngestError('invalid-input', 'SlackChannelTargetNotFound', 'The Team or Project does not exist.')
-}
-
-/**
- * Reports whether the caller is at least a viewer of a channel's Team or Project.
- *
- * @param principal - Caller.
- * @param target - Channel target.
- * @returns Whether the caller may read the channel.
- */
-async function canReadTarget(principal: WorkspacePrincipal, target: SlackChannelTarget): Promise<boolean> {
-  try {
-    const context = await requireTeamPermission(principal, target.teamId, 'viewer')
-    return target.kind === 'team' || canAccessAssignedProject(principal, context, target.projectId, 'viewer')
-  } catch (error) {
-    if (error instanceof ProjectDataError && (error.status === 403 || error.status === 404)) return false
-    throw error
-  }
 }
 
 /**

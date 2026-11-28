@@ -74,6 +74,8 @@ export class SecretsManagerSlackIngestConfigSource implements SlackIngestConfigS
   private readonly nowMs: () => number
   /** Last read value and when it was read. */
   private cached: { value: SlackIngestConfig | undefined, readAt: number } | undefined
+  /** Read in progress, shared so an older read never overwrites a newer cache. */
+  private pending: Promise<SlackIngestConfig | undefined> | undefined
 
   /**
    * Creates the source.
@@ -92,18 +94,37 @@ export class SecretsManagerSlackIngestConfigSource implements SlackIngestConfigS
    * Reads the settings.
    *
    * @returns The settings, or `undefined` when the secret does not exist.
-   * @throws SlackIngestError when the secret exists but is malformed.
+   * @throws SlackIngestError `not-configured` when the secret is malformed, or `unavailable`
+   * when Secrets Manager cannot be read.
    */
   async read(): Promise<SlackIngestConfig | undefined> {
     const now = this.nowMs()
     if (this.cached && now - this.cached.readAt < CACHE_MS) return this.cached.value
+    this.pending ??= this.fetch(now).finally(() => {
+      this.pending = undefined
+    })
+    return await this.pending
+  }
+
+  /**
+   * Reads the secret once and caches it.
+   *
+   * @param now - Time the read started.
+   * @returns The settings, or `undefined` when the secret does not exist.
+   * @throws SlackIngestError when the secret is malformed or cannot be read.
+   */
+  private async fetch(now: number): Promise<SlackIngestConfig | undefined> {
     let value: SlackIngestConfig | undefined
     try {
       const response = await this.client.send(new GetSecretValueCommand({ SecretId: this.secretId }))
       if (typeof response.SecretString !== 'string') throw invalidSecret()
       value = parseSlackIngestSecret(response.SecretString)
     } catch (error) {
-      if (!isNamedError(error, 'ResourceNotFoundException')) throw error
+      if (error instanceof SlackIngestError) throw error
+      if (!isNamedError(error, 'ResourceNotFoundException')) {
+        // The SDK error can name the account or the secret ARN, so only a fixed message leaves here.
+        throw new SlackIngestError('unavailable', 'SlackIngestSecretUnavailable', 'The Slack app secret cannot be read now.')
+      }
       value = undefined
     }
     this.cached = { value, readAt: now }
