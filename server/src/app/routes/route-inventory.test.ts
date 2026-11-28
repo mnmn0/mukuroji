@@ -9,8 +9,8 @@ test('preserves the complete HTTP method and canonical path inventory', () => {
     .map(({ method, path }) => `${method} ${path}`)
     .sort()
 
-  expect(inventory).toHaveLength(700)
-  expect(new Set(inventory).size).toBe(696)
+  expect(inventory).toHaveLength(710)
+  expect(new Set(inventory).size).toBe(706)
   expect(inventory).toContain('POST /api/client-errors')
   expect(inventory).toContain('GET /api/customers/project-links')
   expect(inventory).toContain('GET /api/v1/projects/:projectId/charter')
@@ -48,6 +48,7 @@ test('preserves the complete HTTP method and canonical path inventory', () => {
   expect(inventory).toContain('GET /api/planning/updates/template')
   expect(inventory).toContain('PATCH /api/teams/:teamId/workload/profiles/:memberId/time-off/:timeOffId')
   expect(inventory).toContain('GET /api/workspace/time-entry-categories')
+  expect(inventory).toContain('GET /api/workspace/work-phases')
   expect(inventory).toContain('PATCH /api/teams/:teamId/workload/requests/:requestId')
   expect(inventory).toContain('GET /api/workload')
   expect(inventory).toContain('GET /api/time-tracking/my-timesheet')
@@ -256,7 +257,13 @@ test('preserves the complete HTTP method and canonical path inventory', () => {
   // Attachment refs for coding agents (#409).
   expect(inventory).toContain('GET /api/v1/work-items/:workItemId/attachments')
   expect(inventory).toContain('GET /api/v1/work-items/:workItemId/attachments/:fileId/download')
+  // GitHub App webhook and the pull request review inbox (#775, ADR 0079).
+  expect(inventory).toContain('POST /api/integrations/github/webhook')
+  expect(inventory).toContain('GET /api/me/pull-requests')
+  expect(inventory).toContain('PUT /api/me/github-login')
+  expect(inventory).toContain('PUT /api/workspace/github/repositories/:repositoryId')
+  expect(inventory).toContain('DELETE /api/workspace/github/logins/:login')
   expect(createHash('sha256').update(inventory.join('\n')).digest('hex')).toBe(
-    'f9f2e8f8ed9837af94ba026f1e74ec77acea40ef84f8d933b62e750affb64e04',
+    '65599406be4dfb369f2cbf1e15ccf3349fb361b80e0d243968b82de1d1509efe',
   )
 })

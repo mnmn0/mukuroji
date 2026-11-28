@@ -25,6 +25,7 @@ import { codingAgentGuideMessages } from './coding-agent-guide'
 import { agentConnectionMessages } from './agent-connection'
 import { calendarFeedsMessages } from './calendar-feeds'
 import { slackIngestMessages } from './slack-ingest'
+import { githubReviewsMessages } from './github-reviews'
 import { connectorOAuthMessages } from './connector-oauth'
 import { connectorCatalogMessages } from './connector-catalog'
 import { developerPlatformMessages } from './developer-platform'
@@ -79,6 +80,7 @@ export const enMessages = defineMessages({
   ...agentConnectionMessages,
   ...calendarFeedsMessages,
   ...slackIngestMessages,
+  ...githubReviewsMessages,
   ...connectorOAuthMessages,
   ...connectorCatalogMessages,
   ...developerPlatformMessages,
