@@ -70,8 +70,9 @@ export function useSlackIngestChanges(accessToken: string): SlackIngestChanges {
   const [hasOperationError, setHasOperationError] = useState(false)
   const [reloadFailed, setReloadFailed] = useState(false)
   // A retention save whose outcome is unknown keeps its revision, so the retry sends the same
-  // request with the same idempotency key even after the reload shows the saved revision.
-  const pendingRetention = useRef<{ retentionDays: number, revision: number }>(undefined)
+  // request with the same idempotency key even after the reload shows the saved revision. A save
+  // that succeeded but could not reload is not sent again; the retry only reloads.
+  const pendingRetention = useRef<{ retentionDays: number, revision: number, saved: boolean }>(undefined)
 
   /**
    * Loads the status again, keeping whether it failed for the panel.
@@ -125,13 +126,19 @@ export function useSlackIngestChanges(accessToken: string): SlackIngestChanges {
     reload: () => void reloadStatus(),
     saveRetention: async (retentionDays) => {
       if (!data) return false
-      const pending = pendingRetention.current
-      const revision = pending?.retentionDays === retentionDays ? pending.revision : data.settingsRevision
+      const pending = pendingRetention.current?.retentionDays === retentionDays ? pendingRetention.current : undefined
+      if (pending?.saved) {
+        setBusyOperation('retention')
+        const reloaded = await reloadStatus().finally(() => setBusyOperation(undefined))
+        if (reloaded) pendingRetention.current = undefined
+        return reloaded
+      }
+      const revision = pending?.revision ?? data.settingsRevision
       const result = await run('retention', `${retentionDays}:${revision}`, async (context) => {
         await updateSlackIngestSettings(accessToken, retentionDays, revision, context)
       })
       const unresolved = result.unknown || (result.saved && !result.reloaded)
-      pendingRetention.current = unresolved ? { retentionDays, revision } : undefined
+      pendingRetention.current = unresolved ? { retentionDays, revision, saved: result.saved } : undefined
       return result.saved && result.reloaded
     },
     setTarget: async (channel, target) => {
