@@ -1,3 +1,5 @@
+import { DynamoDBClient } from '@aws-sdk/client-dynamodb'
+import { DynamoDBDocumentClient, GetCommand } from '@aws-sdk/lib-dynamodb'
 import { expect, test } from 'bun:test'
 import {
   extractGitHubActivityReferences,
@@ -14,10 +16,11 @@ import type {
   GitHubActivityGateway,
   GitHubAppGateway,
   GitHubCommentType,
+  GitHubDocumentReadResult,
   GitHubRepositoryFile,
   GitHubRepositoryLinkRecord,
 } from './application/ports'
-import { InMemoryGitHubActivityStore } from './adapter-out/dynamodb/github-activity-store'
+import { DynamoDbGitHubActivityStore, InMemoryGitHubActivityStore } from './adapter-out/dynamodb/github-activity-store'
 import { InMemoryGitHubIntegrationStore } from './adapter-out/dynamodb/github-integration-store'
 import { InMemoryGitHubNotificationSink } from './adapter-out/dynamodb/github-notification-sink'
 import { InMemoryGitHubSyncQueue } from './adapter-out/sqs/github-sync-queue'
@@ -84,6 +87,8 @@ class FakeActivityGateway implements GitHubActivityGateway {
   documents = new Map<string, GitHubActivityRead | null>()
   /** Files of the default branch. */
   files: GitHubRepositoryFile[] = []
+  /** Blob read and rejected, by path. */
+  rejectedBlobs = new Map<string, string>()
   /** Issues the listing returns. */
   updatedIssues: GitHubActivityRead[] = []
   /** Whether the issue listing was cut off. */
@@ -163,9 +168,12 @@ class FakeActivityGateway implements GitHubActivityGateway {
    * @param path - Path.
    * @returns The set answer.
    */
-  async readDocument(_reference: unknown, _branch: string, path: string): Promise<GitHubActivityRead | null> {
+  async readDocument(_reference: unknown, _branch: string, path: string): Promise<GitHubDocumentReadResult> {
     this.documentReads.push(path)
-    return this.documents.get(path) ?? null
+    const document = this.documents.get(path)
+    if (document) return { kind: 'document', read: document }
+    const rejected = this.rejectedBlobs.get(path)
+    return rejected === undefined ? { kind: 'gone' } : { kind: 'rejected', blobSha: rejected }
   }
 
   /**
@@ -333,8 +341,9 @@ test('compares a repository from 90 days back the first time and from the last r
 
 test('does not read again a document blob that could not be ingested', async () => {
   const { gateway, dependencies } = await fixtures()
-  // `docs/big.md` is rejected (no read answer), so it leaves a tombstone that remembers its blob.
+  // `docs/big.md` is read and rejected, so it leaves a tombstone that remembers its blob.
   gateway.files = [{ path: 'docs/big.md', blobSha: '3'.repeat(40) }]
+  gateway.rejectedBlobs.set('docs/big.md', '3'.repeat(40))
   await compareGitHubRepository(dependencies, WORKSPACE_ID, link, reference, new Date('2026-11-28T05:00:00Z'))
   expect(gateway.documentReads).toEqual(['docs/big.md'])
   gateway.documentReads.length = 0
@@ -342,7 +351,12 @@ test('does not read again a document blob that could not be ingested', async () 
   expect(gateway.documentReads).toEqual([])
   // A changed blob is read again.
   gateway.files = [{ path: 'docs/big.md', blobSha: '4'.repeat(40) }]
+  gateway.rejectedBlobs.clear()
   await compareGitHubRepository(dependencies, WORKSPACE_ID, link, reference, new Date('2026-11-30T05:00:00Z'))
+  expect(gateway.documentReads).toEqual(['docs/big.md'])
+  // That file was gone by the time it was read, so no blob is remembered and it is read again.
+  gateway.documentReads.length = 0
+  await compareGitHubRepository(dependencies, WORKSPACE_ID, link, reference, new Date('2026-12-01T05:00:00Z'))
   expect(gateway.documentReads).toEqual(['docs/big.md'])
 })
 
@@ -458,4 +472,23 @@ test('parses REST issues, pull requests, comments, reviews, check suites, and do
     .toMatchObject({ title: 'Spec', text: '# Spec\nMK-1', blobSha: 'c'.repeat(40), itemId: githubDocumentItemId('docs/a.md') })
   expect(parseGitHubDocument({ type: 'file', encoding: 'base64', content: Buffer.from([0xff, 0xfe]).toString('base64'), size: 2, sha: 'c'.repeat(40), html_url: 'https://github.com/x' }, 'docs/a.md', reference, syncedAt))
     .toBeNull()
+})
+
+test('fails a write that loses every race so the job runs again', async () => {
+  const client = DynamoDBDocumentClient.from(new DynamoDBClient({}))
+  Object.defineProperty(client, 'send', {
+    configurable: true,
+    value: async (command: unknown): Promise<unknown> => {
+      if (command instanceof GetCommand) return {}
+      throw Object.assign(new Error('Transaction cancelled'), {
+        name: 'TransactionCanceledException',
+        CancellationReasons: [{ Code: 'ConditionalCheckFailed' }, { Code: 'None' }],
+      })
+    },
+  })
+  const store = new DynamoDbGitHubActivityStore('planning-table', client)
+  const record = toGitHubActivityRecord(read(), new Map())
+  await expect(store.putActivity(WORKSPACE_ID, record, 1)).rejects.toMatchObject({ code: 'GitHubActivityWriteContended', retryable: true })
+  await expect(store.deleteActivity(WORKSPACE_ID, record, '2026-11-28T02:00:00.000Z', 1))
+    .rejects.toMatchObject({ code: 'GitHubActivityWriteContended', retryable: true })
 })

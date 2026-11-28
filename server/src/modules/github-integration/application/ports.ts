@@ -420,9 +420,9 @@ export interface GitHubActivityGateway {
    * @param branch - Branch.
    * @param path - File path.
    * @param syncedAt - Read time.
-   * @returns The document, or `null` when the file is gone, too large, or not text.
+   * @returns The document, or whether the file is gone or was read and rejected.
    */
-  readDocument(reference: GitHubRepositoryReference, branch: string, path: string, syncedAt: string): Promise<GitHubActivityRead | null>
+  readDocument(reference: GitHubRepositoryReference, branch: string, path: string, syncedAt: string): Promise<GitHubDocumentReadResult>
   /**
    * Lists the files of a branch.
    *
@@ -472,6 +472,15 @@ export type GitHubStoredActivity =
     /** Blob of a repository document that could not be ingested, so an unchanged file is not read again. */
     blobSha?: string
   }
+
+/** Outcome of reading one repository document. */
+export type GitHubDocumentReadResult =
+  /** A text file within the size bound. */
+  | { kind: 'document', read: GitHubActivityRead }
+  /** The file is not on the branch. */
+  | { kind: 'gone' }
+  /** The file was read but is too large or not text; `blobSha` names the blob that was read. */
+  | { kind: 'rejected', blobSha?: string }
 
 /** Version of one stored repository document, as the daily comparison needs it. */
 export type GitHubStoredDocumentVersion = {

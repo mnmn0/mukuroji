@@ -176,7 +176,8 @@ export class DynamoDbGitHubActivityStore implements GitHubActivityStore {
       // The link changed: the job read a link that no longer stands, so nothing is written.
       if (outcome[1] === 'ConditionalCheckFailed') return 'stale'
     }
-    return 'stale'
+    // Each race was won by another write; the loop's next read shows whether this one is obsolete.
+    throw writeContended()
   }
 
   /**
@@ -229,7 +230,7 @@ export class DynamoDbGitHubActivityStore implements GitHubActivityStore {
       // The link changed: a tombstone from a job that read the old link is not written.
       if (outcome[1] === 'ConditionalCheckFailed') return 'stale'
     }
-    return 'stale'
+    throw writeContended()
   }
 
   /**
@@ -862,6 +863,16 @@ function parseDocumentVersion(row: Record<string, unknown>): GitHubStoredDocumen
     ...(typeof path === 'string' && entryType === ACTIVITY_TYPE ? { path } : {}),
     ...(typeof blobSha === 'string' ? { blobSha } : {}),
   }
+}
+
+/**
+ * Builds the retryable error of a write that lost every race, so the job runs again instead of
+ * being acknowledged without knowing whether its read was the newest.
+ *
+ * @returns The error.
+ */
+function writeContended(): GitHubIntegrationError {
+  return new GitHubIntegrationError('unavailable', 'GitHubActivityWriteContended', 'Concurrent writes kept replacing a GitHub activity copy.')
 }
 
 /**

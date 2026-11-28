@@ -12,6 +12,7 @@ import type {
   GitHubActivityItemIdentity,
   GitHubActivityListResult,
   GitHubActivityStore,
+  GitHubDocumentReadResult,
   GitHubIngestCursor,
   GitHubIntegrationStore,
   GitHubRepositoryLinkRecord,
@@ -105,7 +106,7 @@ export async function processGitHubActivityJob(
       if (job.defaultBranch) {
         const patterns = link.documentPaths ?? GITHUB_DEFAULT_DOCUMENT_PATHS
         for (const path of job.paths.filter((candidate) => isGitHubDocumentPath(candidate, patterns)).slice(0, DOCUMENT_READS_MAX)) {
-          await writer.apply(documentIdentity(link, path), await dependencies.gateway.readDocument(reference, job.branch, path, syncedAt))
+          await applyDocument(writer, documentIdentity(link, path), await dependencies.gateway.readDocument(reference, job.branch, path, syncedAt))
         }
       }
       break
@@ -249,7 +250,7 @@ async function compareDocuments(
     // A copy or a rejected file's tombstone of the same blob need not be read again.
     if (stored.get(target.itemId)?.blobSha === file.blobSha || reads >= DOCUMENT_READS_MAX) continue
     reads += 1
-    await writer.apply(target, await dependencies.gateway.readDocument(reference, branch, file.path, syncedAt), { blobSha: file.blobSha })
+    await applyDocument(writer, target, await dependencies.gateway.readDocument(reference, branch, file.path, syncedAt))
   }
   // A cut listing cannot prove that a file is gone.
   if (listing.truncated) return
@@ -257,6 +258,20 @@ async function compareDocuments(
   for (const version of stored.values()) {
     if (!version.tombstone && version.path !== undefined && !present.has(version.path)) await writer.apply(documentIdentity(link, version.path), null)
   }
+}
+
+/**
+ * Stores a document read: its copy, or a tombstone that remembers a rejected blob so the same
+ * blob is not read again. A file gone between the tree listing and the read remembers no blob,
+ * so it is read again once it comes back.
+ *
+ * @param writer - Writer of this run.
+ * @param target - Document that was read.
+ * @param result - Outcome of the read.
+ */
+async function applyDocument(writer: Writer, target: GitHubActivityItemIdentity, result: GitHubDocumentReadResult): Promise<void> {
+  if (result.kind === 'document') await writer.apply(target, result.read)
+  else await writer.apply(target, null, result.kind === 'rejected' && result.blobSha !== undefined ? { blobSha: result.blobSha } : {})
 }
 
 /** Writes the copies of one run and counts them. */

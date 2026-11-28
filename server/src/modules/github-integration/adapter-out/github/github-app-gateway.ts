@@ -22,6 +22,7 @@ import type {
   GitHubAppCredentialSource,
   GitHubAppCredentials,
   GitHubAppGateway,
+  GitHubDocumentReadResult,
   GitHubCommentType,
   GitHubRepositoryFile,
   GitHubInstallationRepository,
@@ -414,7 +415,7 @@ export class GitHubAppHttpGateway implements GitHubAppGateway, GitHubActivityGat
    * @param syncedAt - Read time.
    * @returns The document, or `null` when the file is gone, too large, or not UTF-8 text.
    */
-  async readDocument(reference: GitHubRepositoryReference, branch: string, path: string, syncedAt: string): Promise<GitHubActivityRead | null> {
+  async readDocument(reference: GitHubRepositoryReference, branch: string, path: string, syncedAt: string): Promise<GitHubDocumentReadResult> {
     const encodedPath = path.split('/').map(encodeURIComponent).join('/')
     const response = await this.request(
       'GET',
@@ -424,7 +425,11 @@ export class GitHubAppHttpGateway implements GitHubAppGateway, GitHubActivityGat
       undefined,
       'manual',
     )
-    return response.status === 200 ? parseGitHubDocument(response.body, path, reference, syncedAt) : null
+    if (response.status !== 200) return { kind: 'gone' }
+    const read = parseGitHubDocument(response.body, path, reference, syncedAt)
+    if (read) return { kind: 'document', read }
+    const blobSha = isRecord(response.body) && typeof response.body.sha === 'string' ? response.body.sha : undefined
+    return blobSha === undefined ? { kind: 'rejected' } : { kind: 'rejected', blobSha }
   }
 
   /**
