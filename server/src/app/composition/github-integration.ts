@@ -179,6 +179,11 @@ function createSecretLoader(environment: Readonly<Record<string, string | undefi
 
 /** Queue of a runtime without the GitHub sync queue; sending fails as not configured. */
 const unavailableQueue: GitHubSyncQueue = {
+  /**
+   * Rejects every job because this runtime has no GitHub sync queue.
+   *
+   * @returns Never resolves; always rejects with a `not-configured` error.
+   */
   async send() {
     throw new GitHubIntegrationError('not-configured', 'GitHubSyncQueueNotConfigured', 'The GitHub sync queue is not configured.')
   },

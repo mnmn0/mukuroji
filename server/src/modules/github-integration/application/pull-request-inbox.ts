@@ -152,6 +152,7 @@ export async function deleteGitHubLoginHolder<AuditContext>(
   login: string,
   context: { auditContext?: AuditContext, now: string },
 ): Promise<void> {
+  /** Builds the error for a login that no member has registered. */
   const notFound = () => new GitHubIntegrationError('not-found', 'GitHubLoginNotFound', 'No member has registered this GitHub login.')
   const memberKey = await store.findMemberByLogin(workspaceId, login)
   if (!memberKey) throw notFound()

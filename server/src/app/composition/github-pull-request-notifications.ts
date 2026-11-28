@@ -13,10 +13,22 @@ export function createGitHubPullRequestNotificationRevalidator(
   reader: Pick<DynamoDbGitHubNotificationReader, 'readLink' | 'readSnapshot' | 'linkTeamCondition'>,
 ): GitHubPullRequestNotificationRevalidator {
   return {
+    /**
+     * Rereads the repository link and builds a write condition when it still names the Team.
+     *
+     * @param target - Workspace, repository, and Team the notification was published for.
+     * @returns Condition that the link still names the Team, or `undefined` when it does not.
+     */
     async readLinkCondition({ workspaceId, repositoryId, teamId }) {
       const link = await reader.readLink(workspaceId, repositoryId)
       return link?.teamId === teamId ? reader.linkTeamCondition(workspaceId, repositoryId, teamId) : undefined
     },
+    /**
+     * Rereads the stored snapshot of the pull request.
+     *
+     * @param target - Workspace, repository, and pull request number.
+     * @returns The stored snapshot, or `undefined` when none is stored.
+     */
     async readSnapshot({ workspaceId, repositoryId, number }) {
       return await reader.readSnapshot(workspaceId, repositoryId, number) ?? undefined
     },
