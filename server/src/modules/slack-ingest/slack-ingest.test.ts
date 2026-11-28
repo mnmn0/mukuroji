@@ -514,6 +514,45 @@ test('a redelivered join does not restart a load that already ran', async () => 
   expect((await store.getChannel(WS, CHANNEL))?.backfill?.status).toBe('completed')
 })
 
+test('a rejoin that arrives before the earlier leave loads the messages missed while out', async () => {
+  const { store, queued, ports } = createWorld()
+  const admin = { config: ports.config, store, queue: ports.queue }
+  await store.recordMembership(WS, { channelId: CHANNEL, isPrivate: false, membership: 'left', now: NOW.toISOString() })
+  await updateSlackChannelTarget(WS, CHANNEL, { kind: 'team', teamId: 'team-a' }, admin, audit)
+  queued.length = 0
+  const joined = (eventId: string, eventTs: string) => ({
+    kind: 'event' as const, workspaceId: WS, eventId,
+    event: { kind: 'member-joined' as const, channelId: CHANNEL, userId: BOT, eventTs },
+  })
+  expect(await runSlackIngestJob(joined('Ev040001', '1700000100.000100'), ports)).toBe('bot-joined')
+  const load = queued.shift()
+  if (!load) throw new Error('backfill was not queued')
+  expect(await runSlackIngestJob(load.job, ports)).toBe('completed')
+  expect(await runSlackIngestJob(joined('Ev040003', '1700000300.000100'), ports)).toBe('bot-joined')
+  expect(queued.map((entry) => entry.job.kind)).toEqual(['backfill'])
+  expect(await runSlackIngestJob({
+    kind: 'event', workspaceId: WS, eventId: 'Ev040002',
+    event: { kind: 'bot-left', channelId: CHANNEL, eventTs: '1700000200.000100' },
+  }, ports)).toBe('bot-left')
+  expect((await store.getChannel(WS, CHANNEL))?.membership).toBe('joined')
+})
+
+test('a deletion after unmapping removes the message before cleanup runs', async () => {
+  const { store, queued, ports } = createWorld()
+  const admin = { config: ports.config, store, queue: ports.queue }
+  await store.recordMembership(WS, { channelId: CHANNEL, isPrivate: false, membership: 'joined', now: NOW.toISOString() })
+  await updateSlackChannelTarget(WS, CHANNEL, { kind: 'team', teamId: 'team-a' }, admin, audit)
+  await runSlackIngestJob(posted(RECENT_TS, 'MK-1 secret'), ports)
+  queued.length = 0
+  await updateSlackChannelTarget(WS, CHANNEL, null, admin, audit)
+  expect(await runSlackIngestJob({
+    kind: 'event', workspaceId: WS, eventId: 'Ev040004',
+    event: { kind: 'message-deleted', channelId: CHANNEL, ts: RECENT_TS, eventTs: `${NOW.getTime() / 1000}.000000` },
+  }, ports)).toBe('deleted')
+  expect(await store.getMessages(WS, [{ channelId: CHANNEL, ts: RECENT_TS }])).toEqual([])
+  expect((await store.listMessageRefsByKey(WS, 'MK-1', 10)).refs).toEqual([])
+})
+
 test('unmapping keeps deletion tombstones, so a late event cannot restore a deleted message', async () => {
   const { store, queued, ports } = createWorld()
   const admin = { config: ports.config, store, queue: ports.queue }

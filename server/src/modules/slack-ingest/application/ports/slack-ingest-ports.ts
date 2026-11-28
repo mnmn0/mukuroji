@@ -142,6 +142,8 @@ export type SlackChannelRecord = {
     /** Messages and replies loaded so far. */
     importedCount: number
   }
+  /** Slack `event_ts` of the last join or leave recorded, when the event carried one. */
+  membershipEventTs?: string
   /** ISO 8601 time the row last changed. */
   updatedAt: string
 }

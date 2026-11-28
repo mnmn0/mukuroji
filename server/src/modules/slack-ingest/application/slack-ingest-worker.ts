@@ -269,15 +269,19 @@ async function applyEvent(context: JobContext, job: Extract<SlackIngestJob, { ki
     const installation = await readInstallation(context)
     if (event.userId !== installation.botUserId) return 'ignored-member'
     const before = await store.getChannel(context.workspaceId, event.channelId)
+    if (event.eventTs && before?.membershipEventTs && event.eventTs < before.membershipEventTs) return 'stale-membership'
+    // A redelivered join does not restart a load that is already running or done. A load still
+    // `pending` may have failed to queue, so the retry queues it again. A later rejoin has a newer
+    // event timestamp and loads the messages posted while the bot was out.
+    const redelivered = event.eventTs && before?.membershipEventTs
+      ? event.eventTs === before.membershipEventTs
+      : before?.membership === 'joined'
+    const loading = redelivered && before?.membership === 'joined' &&
+      (before.backfill?.status === 'running' || before.backfill?.status === 'completed')
+    if (loading) return 'duplicate-join'
     const channel = await recordJoinedChannel(context, event.channelId, event.eventTs)
     // A join older than a recorded leave changes nothing.
     if (channel.membership !== 'joined') return 'stale-membership'
-    // A redelivered join does not restart a load that is already running or done. A load still
-    // `pending` may have failed to queue, so the retry queues it again.
-    const loading = before?.membership === 'joined' &&
-      before.mappingRevision === channel.mappingRevision &&
-      (channel.backfill?.status === 'running' || channel.backfill?.status === 'completed')
-    if (loading) return 'duplicate-join'
     if (channel.target) await startBackfill(context, channel)
     return 'bot-joined'
   }
@@ -293,19 +297,22 @@ async function applyEvent(context: JobContext, job: Extract<SlackIngestJob, { ki
     })
     return 'bot-left'
   }
-  const channelId = event.kind === 'message-deleted' ? event.channelId : event.message.channelId
-  const channel = await store.getChannel(context.workspaceId, channelId)
-    ?? await recordJoinedChannel(context, channelId)
-  if (!channel.target) return 'unmapped'
   if (event.kind === 'message-deleted') {
+    // A deletion applies even after the channel was unmapped, while cleanup has not yet removed
+    // the messages kept under the earlier mapping. A channel never seen has nothing stored.
+    if (!await store.getChannel(context.workspaceId, event.channelId)) return 'unmapped'
     await store.deleteMessage(
       context.workspaceId,
-      { channelId, ts: event.ts },
+      { channelId: event.channelId, ts: event.ts },
       event.eventTs,
       Math.floor(context.now.getTime() / 1000) + TOMBSTONE_SECONDS,
     )
     return 'deleted'
   }
+  const channelId = event.message.channelId
+  const channel = await store.getChannel(context.workspaceId, channelId)
+    ?? await recordJoinedChannel(context, channelId)
+  if (!channel.target) return 'unmapped'
   const outcome = await storeMessage(context, event.message, channel.mappingRevision)
   return outcome === 'written' ? 'stored' : 'skipped'
 }

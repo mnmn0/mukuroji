@@ -177,9 +177,10 @@ function readKeys(value: unknown): string[] {
  * @throws SlackIngestError when the row is malformed.
  */
 function parseChannel(row: Row): SlackChannelRecord {
-  const { channelId, name, isPrivate, membership, mappingRevision, updatedAt } = row
+  const { channelId, name, isPrivate, membership, mappingRevision, membershipEventTs, updatedAt } = row
   if (
     !isSlackChannelId(channelId) ||
+    (membershipEventTs !== undefined && typeof membershipEventTs !== 'string') ||
     row.recordKey !== channelKey(channelId) ||
     (name !== undefined && typeof name !== 'string') ||
     typeof isPrivate !== 'boolean' ||
@@ -204,6 +205,7 @@ function parseChannel(row: Row): SlackChannelRecord {
     ...(target ? { target } : {}),
     mappingRevision,
     ...(backfill ? { backfill } : {}),
+    ...(typeof membershipEventTs === 'string' ? { membershipEventTs } : {}),
     updatedAt,
   }
 }

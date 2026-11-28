@@ -59,6 +59,7 @@ Workspace の export と削除は既存の developer-platform の対象に入る
 
 - 編集は版（`edited.ts`、なければ `ts`）が新しいときだけ上書きする条件付き書き込みにし、順不同に届いても戻らない。
 - 削除は本文を消した tombstone に置き換え（15 日で TTL。queue の DLQ 保持 14 日より長くし、DLQ から戻した古い job でも復活させない）、後から古い版が届いても復活させない。key 索引も消す。
+  対応を外した直後、掃除が終わる前に届いた削除 event も適用する。
 - 発言の書き込みは、job が読んだ channel の mapping revision と対応先がまだ残っていることを同じ transaction で確かめる。対応づけの解除・変更のあとに終わる古い job は、消した発言を書き戻さない。
 - bot の発言（`bot_id` 付き、`bot_message`）と参加・退出などの system message は保存しない。
   Mukuroji 自身の通知を写し直さないため。
@@ -75,7 +76,8 @@ Workspace の export と削除は既存の developer-platform の対象に入る
   取り込みを止め、保存済みの発言は保持期間まで残す。
 - bot の参加・退出は Slack の `event_ts` を channel row に残し、それより古い event では書き換えない。
   queue で遅れて届いた退出が、新しい参加（とその過去分読み込み）を取り消さない。
-  同じ参加 event が再送されても、その対応づけの過去分読み込みが始まっていれば（running・completed）やり直さない。
+  同じ参加 event（同じ `event_ts`）が再送されても、過去分読み込みが始まっていれば（running・completed）やり直さない。
+  `event_ts` が新しい参加は抜けていた間の発言を読むため、退出が先に届いていなくても読み込み直す。
 - 対応づけたとき（bot が後から招待されたときも）、保持期間内の過去の発言を 1 channel につき最大 2,000 件まで、
   thread の返信は 1 thread 200 件まで読み込む。上限は保存した件数ではなく読んだ件数（保存済み・bot の発言を含む）で数え、
   job に持ち回る。1 job で 1 ページ（200 件）だけ読み、次のページは job を入れ直す。

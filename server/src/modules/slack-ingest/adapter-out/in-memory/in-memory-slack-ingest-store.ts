@@ -39,8 +39,6 @@ export class InMemorySlackIngestStore implements SlackIngestStore {
   readonly installations = new Map<string, SlackInstallation>()
   /** Channels by Workspace and channel. */
   readonly channels = new Map<string, SlackChannelRecord>()
-  /** Event timestamp of each channel's last membership change. */
-  private readonly membershipEventTs = new Map<string, string>()
   /** Messages by Workspace, channel, and timestamp. */
   readonly messages = new Map<string, Entry>()
   /** User names by Workspace and user. */
@@ -140,9 +138,8 @@ export class InMemorySlackIngestStore implements SlackIngestStore {
   ): Promise<SlackChannelRecord> {
     const key = `${workspaceId}#${channel.channelId}`
     const existing = this.channels.get(key)
-    const lastEventTs = this.membershipEventTs.get(key)
+    const lastEventTs = existing?.membershipEventTs
     if (existing && channel.eventTs && lastEventTs && lastEventTs > channel.eventTs) return structuredClone(existing)
-    if (channel.eventTs) this.membershipEventTs.set(key, channel.eventTs)
     const record: SlackChannelRecord = {
       ...existing,
       channelId: channel.channelId,
@@ -150,6 +147,7 @@ export class InMemorySlackIngestStore implements SlackIngestStore {
       isPrivate: channel.isPrivate,
       membership: channel.membership,
       mappingRevision: existing?.mappingRevision ?? 0,
+      ...(channel.eventTs ? { membershipEventTs: channel.eventTs } : {}),
       updatedAt: channel.now,
     }
     this.channels.set(`${workspaceId}#${channel.channelId}`, record)
