@@ -96,6 +96,10 @@ export type SlackEnvelope =
   | {
       /** Slack's notice that it held back events because the app was rate limited. */
       kind: 'app-rate-limited'
+      /** Slack team ID, when given. */
+      teamId?: string
+      /** Slack app ID, when given. */
+      apiAppId?: string
     }
   | {
       /** A delivered event. */
@@ -261,7 +265,13 @@ export function parseSlackEnvelope(value: unknown): SlackEnvelope {
     }
     return { kind: 'url-verification', challenge: value.challenge }
   }
-  if (value.type === 'app_rate_limited') return { kind: 'app-rate-limited' }
+  if (value.type === 'app_rate_limited') {
+    return {
+      kind: 'app-rate-limited',
+      ...(isSlackTeamOrAppId(value.team_id) ? { teamId: value.team_id } : {}),
+      ...(isSlackTeamOrAppId(value.api_app_id) ? { apiAppId: value.api_app_id } : {}),
+    }
+  }
   if (value.type === 'event_callback') {
     if (!isSlackTeamOrAppId(value.team_id)) throw new TypeError('Slack team ID is invalid.')
     if (typeof value.event_id !== 'string' || !/^Ev[A-Z0-9]{6,32}$/u.test(value.event_id)) {

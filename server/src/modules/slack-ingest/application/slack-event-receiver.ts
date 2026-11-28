@@ -76,9 +76,12 @@ export async function receiveSlackEvent(
     return { status: 400, body: { code: 'SlackEventInvalid' } }
   }
   if (envelope.kind === 'url-verification') return { status: 200, body: { challenge: envelope.challenge } }
-  // Slack only reports that it dropped events; there is nothing to queue.
+  // Slack only reports that it dropped events; there is nothing to queue. Only a notice for the
+  // configured team and app concerns this Workspace.
   if (envelope.kind === 'app-rate-limited') {
-    console.warn('Slack held back events because the app was rate limited.')
+    if (envelope.teamId === config.teamId && (config.appId === undefined || envelope.apiAppId === config.appId)) {
+      console.warn('Slack held back events because the app was rate limited.')
+    }
     return { status: 200, body: { ok: true } }
   }
   if (envelope.teamId !== config.teamId || (config.appId !== undefined && envelope.apiAppId !== config.appId)) {

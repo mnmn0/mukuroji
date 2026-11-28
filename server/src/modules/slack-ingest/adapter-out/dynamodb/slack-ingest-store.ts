@@ -922,7 +922,7 @@ export class DynamoDbSlackIngestStore implements SlackIngestStore<MutationAuditC
         KeyConditionExpression: 'workspaceId = :workspaceId AND begins_with(recordKey, :prefix)',
         ExpressionAttributeValues: { ':workspaceId': workspaceId, ':prefix': keyIndexPrefix(key) },
         ScanIndexForward: false,
-        Limit: limit + 1 - refs.length,
+        Limit: limit + 1,
         ...(startKey ? { ExclusiveStartKey: startKey } : {}),
       }))
       for (const row of response.Items ?? []) {

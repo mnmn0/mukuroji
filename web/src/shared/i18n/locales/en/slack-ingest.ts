@@ -6,6 +6,7 @@ export const slackIngestMessages = {
   'slackIngest.description': 'Copies messages from channels the Slack app was invited to. Only people who can read the mapped Team or Project see them. Slack is never the source of truth.',
   'slackIngest.loading': 'Loading Slack ingest settings…',
   'slackIngest.loadError': 'Slack ingest settings could not be loaded.',
+  'slackIngest.reloadError': 'The latest settings could not be loaded, so this view may be out of date.',
   'slackIngest.retry': 'Retry',
   'slackIngest.save': 'Save',
   'slackIngest.operationError': 'The change could not be saved. Try again later.',

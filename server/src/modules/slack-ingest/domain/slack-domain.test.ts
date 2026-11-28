@@ -82,7 +82,8 @@ test('parses the Events API envelope', () => {
   expect(parseSlackEnvelope({ type: 'event_callback', team_id: 'T012345678', api_app_id: 'A012345678', event_id: 'Ev012345', event: { type: 'reaction_added' } }))
     .toEqual({ kind: 'event-callback', teamId: 'T012345678', apiAppId: 'A012345678', eventId: 'Ev012345' })
   expect(() => parseSlackEnvelope({ type: 'event_callback', team_id: 'nope', event_id: 'Ev012345' })).toThrow(TypeError)
-  expect(parseSlackEnvelope({ type: 'app_rate_limited', team_id: 'T012345678', minute_rate_limited: 1 })).toEqual({ kind: 'app-rate-limited' })
+  expect(parseSlackEnvelope({ type: 'app_rate_limited', team_id: 'T012345678', api_app_id: 'A012345678', minute_rate_limited: 1 }))
+    .toEqual({ kind: 'app-rate-limited', teamId: 'T012345678', apiAppId: 'A012345678' })
   expect(() => parseSlackEnvelope({ type: 'block_actions' })).toThrow(TypeError)
 })
 

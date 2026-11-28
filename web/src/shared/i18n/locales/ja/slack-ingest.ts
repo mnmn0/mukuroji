@@ -4,6 +4,7 @@ export const slackIngestMessages = {
   'slackIngest.description': 'Slack app を招待した channel の発言を、対応づけた Team・Project の人だけが読める写しとして取り込みます。Slack はどの情報の正本にもしません。',
   'slackIngest.loading': 'Slack の取り込み設定を読み込んでいます…',
   'slackIngest.loadError': 'Slack の取り込み設定を読み込めませんでした。',
+  'slackIngest.reloadError': '最新の設定を読み込めなかったため、表示が古い可能性があります。',
   'slackIngest.retry': '再読み込み',
   'slackIngest.save': '保存',
   'slackIngest.operationError': '変更を保存できませんでした。時間をおいてもう一度お試しください。',

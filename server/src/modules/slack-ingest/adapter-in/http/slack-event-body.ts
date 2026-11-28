@@ -12,6 +12,10 @@ export type SlackEventBodyRead =
       /** The body passed the byte limit and was not read further. */
       kind: 'too-large'
     }
+  | {
+      /** The body is not valid UTF-8, so no text equals the signed bytes. */
+      kind: 'invalid-encoding'
+    }
 
 /**
  * Reads an Events API body without reading past {@link SLACK_EVENT_BODY_MAX_BYTES}, so an
@@ -29,7 +33,9 @@ export async function readSlackEventBody(
   if (Number.isFinite(declared) && declared > maximumBytes) return { kind: 'too-large' }
   if (!request.body) return { kind: 'body', text: '' }
   const reader = request.body.getReader()
-  const decoder = new TextDecoder()
+  // A strict decoder that keeps a leading BOM yields text whose UTF-8 bytes equal the received
+  // ones, so the signature checked over the text is the signature over the bytes.
+  const decoder = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true })
   let total = 0
   let text = ''
   try {
@@ -38,13 +44,19 @@ export async function readSlackEventBody(
       if (done) break
       total += value.byteLength
       if (total > maximumBytes) {
-        await reader.cancel()
+        // The body is too large either way, so a failed cancel does not change the answer.
+        await reader.cancel().catch(() => undefined)
         return { kind: 'too-large' }
       }
       text += decoder.decode(value, { stream: true })
     }
+    text += decoder.decode()
+  } catch (error) {
+    // The strict decoder throws TypeError on bytes that are not UTF-8.
+    if (error instanceof TypeError) return { kind: 'invalid-encoding' }
+    throw error
   } finally {
     reader.releaseLock()
   }
-  return { kind: 'body', text: text + decoder.decode() }
+  return { kind: 'body', text }
 }

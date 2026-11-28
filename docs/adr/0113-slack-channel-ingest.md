@@ -36,12 +36,13 @@ Slack はどの情報の正本にもしない。決まったことは意思決�
   `X-Slack-Signature`（`v0:` + timestamp + 生の body の HMAC-SHA256）を signing secret で
   定数時間比較し、`X-Slack-Request-Timestamp` が 5 分より古いか新しすぎる要求は 401 にする。body は UTF-8 で 256 KiB まで。
   署名を確かめる前に全文を読み込まないよう、上限を超えた時点で読むのをやめて 413 を返す。
+  UTF-8 として正しくない body は置き換えずに 400 にし、先頭の BOM も残して、受けたバイト列のまま署名を確かめる。
 - `url_verification` には challenge を返す。`event_callback` は `team_id`（と設定があれば `api_app_id`）が
   secret と一致するときだけ受け、Workspace が active かを確かめ、正規化した event を SQS
   `SlackIngestQueue` に入れて 200 を返す。Slack は 3 秒以内の応答を求めるので、受け口では Slack API を呼ばない。
   再送（`X-Slack-Retry-Num`）も同じく入れる。worker の書き込みは同じ event を何度処理しても結果が同じになる。
   job には受けたときの `team_id` を持たせ、worker は今の secret の team と違えば何もしない（app を別の Slack に入れ直したとき）。
-  `app_rate_limited` の通知は 200 で受け、queue には入れない。
+  `app_rate_limited` の通知は 200 で受け、queue には入れない（設定の team・app の通知だけを警告に出す）。
   編集・削除の event には `channel_type` が付かないことがあるので、その 2 つは channel ID だけで受け、保存済みの channel にだけ当てる。
 - worker（`SlackIngestFunction`、SQS、batch 1、partial batch failure）が event・過去分の読み込み・削除の
   3 種類の job を処理する。Slack の 429 は `Retry-After` 秒（最大 900 秒）遅らせて同じ job を入れ直す。
@@ -89,6 +90,7 @@ Workspace の export と削除は既存の developer-platform の対象に入る
   thread の返信は 1 thread 200 件まで読み込む。上限は保存した件数ではなく読んだ件数（保存済み・bot の発言を含む）で数え、
   job に持ち回る。1 job で 1 ページ（200 件）だけ読み、次のページは job を入れ直す。
   ページの途中で Slack の rate limit に当たったら、読み終えた位置を job に残して同じページを入れ直し、続きから読む。
+  途中の thread は、待つ間に親が保持期間から外れても、残った返信を先に読み終える。
 - 過去分は保持期間内に親の発言がある thread だけを読む。保持期間より前に始まった thread の返信は過去分では取り込まない
   （親を探すために保持期間より前の履歴を読み続けると、静かな channel でも全履歴を読むことになるため）。
   対応づけたあとに届いた返信は、親の古さにかかわらず event で取り込む。

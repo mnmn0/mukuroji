@@ -141,6 +141,8 @@ export function parseSlackIngestJob(body: string | undefined): SlackIngestJob {
       throw new TypeError('examined is invalid.')
     }
     const thread = value.thread === undefined ? undefined : parseThreadCheckpoint(value.thread)
+    // The load count has one source: a thread checkpoint carries the same total as the job.
+    if (thread && examined !== thread.examined) throw new TypeError('examined does not match the thread checkpoint.')
     return {
       kind: 'backfill',
       workspaceId,

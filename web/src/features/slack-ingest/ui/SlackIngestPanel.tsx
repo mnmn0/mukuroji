@@ -31,6 +31,8 @@ export type SlackIngestPanelProps = {
   status?: SlackIngestStatusResponse
   /** Whether the status failed to load. */
   hasLoadError: boolean
+  /** Whether the status shown is out of date because loading it again failed. */
+  hasReloadError?: boolean
   /** Whether the last change failed. */
   hasOperationError: boolean
   /** Key of the running change, such as `retention` or `channel:<id>`. */
@@ -86,6 +88,7 @@ function decodeTarget(value: string): SlackChannelTarget | null {
 export function SlackIngestPanel({
   status,
   hasLoadError,
+  hasReloadError = false,
   hasOperationError,
   busyOperation,
   teams,
@@ -132,6 +135,14 @@ export function SlackIngestPanel({
           <p className="px-5 py-3 text-sm font-semibold text-[var(--workbench-danger)]" role="alert">
             {t('slackIngest.operationError')}
           </p>
+        ) : null}
+        {hasReloadError ? (
+          <div className="flex flex-wrap items-center justify-between gap-3 px-5 py-4" role="alert">
+            <span className="text-sm font-semibold text-[var(--workbench-danger)]">{t('slackIngest.reloadError')}</span>
+            <button className="workbench-button-secondary min-h-10 px-4" onClick={onReload} type="button">
+              {t('slackIngest.retry')}
+            </button>
+          </div>
         ) : null}
         {hasLoadError ? (
           <div className="flex flex-wrap items-center justify-between gap-3 px-5 py-4" role="alert">

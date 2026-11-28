@@ -10,6 +10,8 @@ export type SlackIngestChanges = {
   status?: SlackIngestStatusResponse
   /** Whether the status failed to load. */
   hasLoadError: boolean
+  /** Whether the status shown is out of date because loading it again failed. */
+  hasReloadError: boolean
   /** Whether the last change failed. */
   hasOperationError: boolean
   /** Key of the running change. */
@@ -77,7 +79,7 @@ export function useSlackIngestChanges(accessToken: string): SlackIngestChanges {
     try {
       await mutate()
     } catch {
-      // The load error is shown by the query state.
+      // The query state shows the failed load as `hasLoadError` or `hasReloadError`.
       reloaded = false
     } finally {
       setBusyOperation(undefined)
@@ -88,6 +90,7 @@ export function useSlackIngestChanges(accessToken: string): SlackIngestChanges {
   return {
     ...(data ? { status: data } : {}),
     hasLoadError: Boolean(error) && !data,
+    hasReloadError: Boolean(error) && Boolean(data),
     hasOperationError,
     ...(busyOperation ? { busyOperation } : {}),
     reload: () => void mutate(),

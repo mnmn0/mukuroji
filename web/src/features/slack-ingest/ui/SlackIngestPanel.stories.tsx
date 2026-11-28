@@ -39,3 +39,8 @@ export const NotConfigured: Story = {
 export const LoadError: Story = {
   args: { status: undefined, hasLoadError: true },
 }
+
+/** A change was saved, but loading the status again failed. */
+export const ReloadError: Story = {
+  args: { hasReloadError: true },
+}

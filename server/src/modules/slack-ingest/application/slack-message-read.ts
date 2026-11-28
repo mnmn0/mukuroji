@@ -88,10 +88,14 @@ export async function listWorkItemSlackMessages(
     const current = await ports.store.getChannel(workspaceId, channelId)
     if (!current?.target || current.mappingRevision !== checked.mappingRevision) readable.delete(channelId)
   }
+  // Drop the remapped channels before the display limit, so they do not take readable places.
   const views: SlackMessageView[] = []
-  for (const message of messages.slice(0, SLACK_WORK_ITEM_MESSAGE_LIMIT)) {
+  for (const message of messages) {
     const channel = readable.get(message.channelId)
     if (channel) views.push(toMessageView(message, channel))
   }
-  return { messages: views, truncated: truncated || messages.length > SLACK_WORK_ITEM_MESSAGE_LIMIT }
+  return {
+    messages: views.slice(0, SLACK_WORK_ITEM_MESSAGE_LIMIT),
+    truncated: truncated || views.length > SLACK_WORK_ITEM_MESSAGE_LIMIT,
+  }
 }

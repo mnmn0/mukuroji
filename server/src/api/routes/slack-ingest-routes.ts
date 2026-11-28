@@ -57,6 +57,7 @@ export function registerSlackIngestRoutes(routeApp: Hono): void {
       const deps = developerPlatformDependencies.slackIngest
       const body = await readSlackEventBody(c.req.raw)
       if (body.kind === 'too-large') return c.json({ code: 'SlackEventTooLarge' }, 413)
+      if (body.kind === 'invalid-encoding') return c.json({ code: 'SlackEventInvalid' }, 400)
       const response = await receiveSlackEvent({
         rawBody: body.text,
         timestamp: c.req.header('X-Slack-Request-Timestamp'),

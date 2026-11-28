@@ -26,6 +26,7 @@ export function SlackIngestPanelContainer({ accessToken, locale, teams }: SlackI
     <SlackIngestPanel
       {...(changes.busyOperation ? { busyOperation: changes.busyOperation } : {})}
       hasLoadError={changes.hasLoadError}
+      hasReloadError={changes.hasReloadError}
       hasOperationError={changes.hasOperationError}
       onReload={changes.reload}
       onSaveRetention={changes.saveRetention}

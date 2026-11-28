@@ -370,8 +370,11 @@ test('queued jobs are rebuilt from allowlisted fields only', () => {
   expect(() => parseSlackIngestJob(JSON.stringify({ kind: 'prune', workspaceId: 'w', channelId: 'bad', mode: 'all', mappingRevision: 2 }))).toThrow(TypeError)
   expect(() => parseSlackIngestJob('not json')).toThrow()
   const thread = { parentTs: '1700000000.000100', cursor: 'p2', count: 3, examined: 9 }
-  expect(parseSlackIngestJob(JSON.stringify({ kind: 'backfill', workspaceId: 'w', channelId: 'C012345678', mappingRevision: 2, thread })))
-    .toEqual({ kind: 'backfill', workspaceId: 'w', channelId: 'C012345678', mappingRevision: 2, thread })
+  expect(parseSlackIngestJob(JSON.stringify({ kind: 'backfill', workspaceId: 'w', channelId: 'C012345678', mappingRevision: 2, examined: 9, thread })))
+    .toEqual({ kind: 'backfill', workspaceId: 'w', channelId: 'C012345678', mappingRevision: 2, examined: 9, thread })
+  // A thread checkpoint whose total the job does not carry would restart the load count.
+  expect(() => parseSlackIngestJob(JSON.stringify({ kind: 'backfill', workspaceId: 'w', channelId: 'C012345678', mappingRevision: 2, thread })))
+    .toThrow(TypeError)
   const edited = (editedTs: unknown) => JSON.stringify({
     kind: 'event', workspaceId: 'w', eventId: 'Ev1',
     event: {

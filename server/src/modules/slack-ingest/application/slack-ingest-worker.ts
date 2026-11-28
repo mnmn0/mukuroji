@@ -356,45 +356,59 @@ async function runBackfillPage(context: JobContext, job: Extract<SlackIngestJob,
   // Thread being read when a rate limit hit, with the reply page to ask for again.
   let inThread: SlackBackfillThreadCheckpoint | undefined
   const page = await context.slack.history(job.channelId, oldest, job.cursor)
+  /**
+   * Reads the replies of one thread, following the reply cursor while the thread and load
+   * budgets last, since Slack may end a page early.
+   *
+   * @param parentTs - `ts` of the thread's parent.
+   * @param startCount - Replies of this thread already read.
+   * @param startCursor - Reply page to start from.
+   * @returns `unmapped` when the channel's mapping changed during the load.
+   */
+  const loadReplies = async (parentTs: string, startCount: number, startCursor?: string): Promise<'done' | 'unmapped'> => {
+    let threadCount = startCount
+    let replyCursor = startCursor
+    do {
+      inThread = { parentTs, count: threadCount, examined, ...(replyCursor ? { cursor: replyCursor } : {}) }
+      const replies = await context.slack.replies(job.channelId, parentTs, oldest, replyCursor)
+      for (const rawReply of replies.messages) {
+        if (threadCount >= SLACK_BACKFILL_REPLY_LIMIT || examined >= SLACK_BACKFILL_MESSAGE_LIMIT) break
+        const reply = readSlackMessageContent(job.channelId, rawReply)
+        if (!reply?.threadTs) continue
+        threadCount += 1
+        examined += 1
+        const outcome = await storeMessage(context, reply, job.mappingRevision)
+        if (outcome === 'unmapped') return 'unmapped'
+        if (outcome === 'written') imported += 1
+      }
+      replyCursor = replies.nextCursor
+    } while (replyCursor && threadCount < SLACK_BACKFILL_REPLY_LIMIT && examined < SLACK_BACKFILL_MESSAGE_LIMIT)
+    inThread = undefined
+    return 'done'
+  }
   try {
+    // Finish the thread a rate limit stopped first. Its parent is already stored and counted, and
+    // may have left the history window if the retention cutoff moved while the job waited.
+    if (job.thread && examined < SLACK_BACKFILL_MESSAGE_LIMIT) {
+      if (await loadReplies(job.thread.parentTs, job.thread.count, job.thread.cursor) === 'unmapped') return 'superseded'
+      loadedBeforeTs = job.thread.parentTs
+      examinedAtCheckpoint = examined
+    }
+    // History lists newest first, so a resumed page skips what the earlier attempts loaded.
+    const resumeBeforeTs = job.thread?.parentTs ?? job.resumeBeforeTs
     for (const raw of page.messages) {
       if (examined >= SLACK_BACKFILL_MESSAGE_LIMIT) break
       const rawTs = readRawTs(raw)
-      // History lists newest first, so a resumed page skips what the earlier attempt loaded.
-      if (rawTs && job.resumeBeforeTs && rawTs >= job.resumeBeforeTs) continue
-      // The parent of a thread stopped by a rate limit is already stored and counted.
-      const resumed = job.thread && rawTs === job.thread.parentTs ? job.thread : undefined
-      if (!resumed) {
-        examined += 1
-        const message = readSlackMessageContent(job.channelId, raw)
-        if (message) {
-          const outcome = await storeMessage(context, message, job.mappingRevision)
-          if (outcome === 'unmapped') return 'superseded'
-          if (outcome === 'written') imported += 1
-        }
+      if (rawTs && resumeBeforeTs && rawTs >= resumeBeforeTs) continue
+      examined += 1
+      const message = readSlackMessageContent(job.channelId, raw)
+      if (message) {
+        const outcome = await storeMessage(context, message, job.mappingRevision)
+        if (outcome === 'unmapped') return 'superseded'
+        if (outcome === 'written') imported += 1
       }
       const parentTs = readThreadParentTs(raw)
-      if (parentTs) {
-        // Slack may end a page early, so follow the cursor while the thread and load budgets last.
-        let threadCount = resumed?.count ?? 0
-        let replyCursor = resumed?.cursor
-        do {
-          inThread = { parentTs, count: threadCount, examined, ...(replyCursor ? { cursor: replyCursor } : {}) }
-          const replies = await context.slack.replies(job.channelId, parentTs, oldest, replyCursor)
-          for (const rawReply of replies.messages) {
-            if (threadCount >= SLACK_BACKFILL_REPLY_LIMIT || examined >= SLACK_BACKFILL_MESSAGE_LIMIT) break
-            const reply = readSlackMessageContent(job.channelId, rawReply)
-            if (!reply?.threadTs) continue
-            threadCount += 1
-            examined += 1
-            const outcome = await storeMessage(context, reply, job.mappingRevision)
-            if (outcome === 'unmapped') return 'superseded'
-            if (outcome === 'written') imported += 1
-          }
-          replyCursor = replies.nextCursor
-        } while (replyCursor && threadCount < SLACK_BACKFILL_REPLY_LIMIT && examined < SLACK_BACKFILL_MESSAGE_LIMIT)
-        inThread = undefined
-      }
+      if (parentTs && await loadReplies(parentTs, 0) === 'unmapped') return 'superseded'
       if (rawTs) {
         loadedBeforeTs = rawTs
         examinedAtCheckpoint = examined
