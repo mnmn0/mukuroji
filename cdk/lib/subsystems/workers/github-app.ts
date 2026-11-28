@@ -117,10 +117,11 @@ export function buildGitHubAppWorkers(
     tracing: lambda.Tracing.ACTIVE,
     depsLockFilePath,
     projectRoot,
-    // A repository job reads up to 10 pages of 10 seconds each; two of them fit with margin.
+    // A repository comparison (ADR 0112) reads up to 3,000 items and 50 documents; the queue's
+    // six-minute visibility timeout stays longer than this.
     timeout: cdk.Duration.minutes(5),
     memorySize: 512,
-    description: 'Reads GitHub pull requests named by App webhooks and stores their review inbox snapshots.',
+    description: 'Reads GitHub pull requests and activity named by App webhooks and stores their snapshots and copies.',
     logGroup: syncLogGroup,
     bundling,
     environment: { ...environment, MUKUROJI_RUNTIME_ROLE: 'github-sync' },

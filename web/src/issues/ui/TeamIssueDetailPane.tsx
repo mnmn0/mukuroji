@@ -38,6 +38,7 @@ import { type ProjectDirectoryTeam, type ProjectMember } from '../../projects/ap
 import type { WorkspaceMember } from '../../workspace/api'
 import { WorkItemExternalLinksPanelContainer } from '../../work-items/ui/WorkItemExternalLinksPanel'
 import { WorkItemWebLinksPanelContainer } from '../../work-items/ui/WorkItemWebLinksPanel'
+import { WorkItemGitHubActivityPanelContainer } from '../../features/github-reviews/ui/WorkItemGitHubActivityPanel'
 import { useAgentRunReportCommentDetails } from '../../work-items/ui/useAgentRunReportCommentDetails'
 import { WorkItemAgentRunsPanelContainer } from '../../work-items/ui/WorkItemAgentRunsPanel'
 import { TaskHandoffPanel } from '../../work-items/ui/TaskHandoffPanel'
@@ -1213,6 +1214,14 @@ function IssueDetailContent({
                 key={`${issue.teamId}:${issue.id}:web-links`}
                 accessToken={accessToken}
                 canManage={!isIssueReadOnly && !isAiSummaryOperationPending}
+                locale={locale}
+                teamId={issue.teamId}
+                workItemId={issue.id}
+              />
+            ) : null}
+            {accessToken && issue.teamId && hasWorkItemDetailPanel('team', 'github-activity') ? (
+              <WorkItemGitHubActivityPanelContainer
+                accessToken={accessToken}
                 locale={locale}
                 teamId={issue.teamId}
                 workItemId={issue.id}

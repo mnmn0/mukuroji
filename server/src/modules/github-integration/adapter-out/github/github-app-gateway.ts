@@ -5,10 +5,25 @@ import {
   type GitHubPullRequestSnapshot,
 } from '../../domain/pull-request-snapshot'
 import { GITHUB_SYNC_JOB_MAX_NUMBERS } from '../../domain/sync-jobs'
+import type { GitHubActivityRead } from '../../domain/activity'
+import {
+  parseGitHubCheckSuite,
+  parseGitHubComment,
+  parseGitHubCommit,
+  parseGitHubDocument,
+  parseGitHubIssue,
+  parseGitHubPullRequest,
+  parseGitHubReview,
+  parseGitHubTree,
+} from './github-activity-parsers'
 import type {
+  GitHubActivityGateway,
+  GitHubActivityListResult,
   GitHubAppCredentialSource,
   GitHubAppCredentials,
   GitHubAppGateway,
+  GitHubCommentType,
+  GitHubRepositoryFile,
   GitHubInstallationRepository,
   GitHubOpenPullRequestReadResult,
   GitHubPullRequestReadResult,
@@ -37,6 +52,15 @@ const OPEN_PULL_REQUESTS_PAGE_SIZE = 50
 
 /** Most pages of open pull requests one read follows; 500 pull requests in all. */
 const OPEN_PULL_REQUESTS_PAGES_MAX = 10
+
+/** Statuses that mean an item is gone or moved away: transferred, deleted, or not readable. */
+const GONE_STATUSES: readonly number[] = [301, 404, 410]
+
+/** Items per page of the REST listings the ingest compares. */
+const ACTIVITY_PAGE_SIZE = 100
+
+/** Pages of each REST listing one comparison reads: 1,000 items. */
+const ACTIVITY_PAGES_MAX = 10
 
 /** Repository ID: a positive decimal integer. */
 const NUMERIC_ID_PATTERN = /^[1-9][0-9]{0,19}$/u
@@ -82,7 +106,7 @@ type GitHubResponse = {
  * read at most 4 MiB. Tokens stay in memory for their lifetime minus five minutes and are never
  * logged.
  */
-export class GitHubAppHttpGateway implements GitHubAppGateway {
+export class GitHubAppHttpGateway implements GitHubAppGateway, GitHubActivityGateway {
   /** App credentials. */
   private readonly credentials: GitHubAppCredentialSource
 
@@ -275,6 +299,223 @@ export class GitHubAppHttpGateway implements GitHubAppGateway {
   }
 
   /**
+   * Reads a repository's default branch.
+   *
+   * @param reference - Repository.
+   * @returns The branch, or `null` when the installation cannot read the repository.
+   */
+  async readDefaultBranch(reference: GitHubRepositoryReference): Promise<string | null> {
+    if (!NUMERIC_ID_PATTERN.test(reference.repositoryId)) throw unexpected('repository ID')
+    const response = await this.request('GET', `/repositories/${reference.repositoryId}`, this.installation(reference), [403, 404])
+    if (response.status !== 200) return null
+    const branch = isRecord(response.body) ? response.body.default_branch : undefined
+    if (typeof branch !== 'string' || branch.length === 0) throw unexpected('default branch')
+    return branch
+  }
+
+  /**
+   * Reads an issue or pull request; a pull request is read again from the pulls API for its branch.
+   *
+   * @param reference - Repository.
+   * @param number - Number.
+   * @param syncedAt - Read time.
+   * @returns The item, or `null` when it is gone or was transferred.
+   */
+  async readIssue(reference: GitHubRepositoryReference, number: number, syncedAt: string): Promise<GitHubActivityRead | null> {
+    const response = await this.request('GET', `${repositoryPath(reference)}/issues/${number}`, this.installation(reference), GONE_STATUSES, undefined, 'manual')
+    if (response.status !== 200) return null
+    if (!isRecord(response.body) || !isRecord(response.body.pull_request)) return parseGitHubIssue(response.body, reference, syncedAt)
+    const pull = await this.request('GET', `${repositoryPath(reference)}/pulls/${number}`, this.installation(reference), GONE_STATUSES, undefined, 'manual')
+    return pull.status === 200 ? parseGitHubPullRequest(pull.body, reference, syncedAt) : null
+  }
+
+  /**
+   * Reads an issue comment or a pull request review comment.
+   *
+   * @param reference - Repository.
+   * @param commentType - Which kind.
+   * @param commentId - Comment ID.
+   * @param syncedAt - Read time.
+   * @returns The item, or `null` when it is gone.
+   */
+  async readComment(
+    reference: GitHubRepositoryReference,
+    commentType: GitHubCommentType,
+    commentId: string,
+    syncedAt: string,
+  ): Promise<GitHubActivityRead | null> {
+    if (!NUMERIC_ID_PATTERN.test(commentId)) throw unexpected('comment ID')
+    const collection = commentType === 'comment' ? 'issues' : 'pulls'
+    const response = await this.request('GET', `${repositoryPath(reference)}/${collection}/comments/${commentId}`, this.installation(reference), GONE_STATUSES, undefined, 'manual')
+    return response.status === 200 ? parseGitHubComment(response.body, commentType, reference, syncedAt) : null
+  }
+
+  /**
+   * Reads a pull request review.
+   *
+   * @param reference - Repository.
+   * @param number - Pull request number.
+   * @param reviewId - Review ID.
+   * @param syncedAt - Read time.
+   * @returns The item, or `null` when it is gone.
+   */
+  async readReview(reference: GitHubRepositoryReference, number: number, reviewId: string, syncedAt: string): Promise<GitHubActivityRead | null> {
+    if (!NUMERIC_ID_PATTERN.test(reviewId)) throw unexpected('review ID')
+    const response = await this.request('GET', `${repositoryPath(reference)}/pulls/${number}/reviews/${reviewId}`, this.installation(reference), GONE_STATUSES, undefined, 'manual')
+    return response.status === 200 ? parseGitHubReview(response.body, number, reference, syncedAt) : null
+  }
+
+  /**
+   * Reads a check suite.
+   *
+   * @param reference - Repository.
+   * @param checkSuiteId - Check suite ID.
+   * @param syncedAt - Read time.
+   * @returns The item, or `null` when it is gone.
+   */
+  async readCheckSuite(reference: GitHubRepositoryReference, checkSuiteId: string, syncedAt: string): Promise<GitHubActivityRead | null> {
+    if (!NUMERIC_ID_PATTERN.test(checkSuiteId)) throw unexpected('check suite ID')
+    const response = await this.request('GET', `${repositoryPath(reference)}/check-suites/${checkSuiteId}`, this.installation(reference), GONE_STATUSES, undefined, 'manual')
+    return response.status === 200 ? parseGitHubCheckSuite(response.body, reference, syncedAt) : null
+  }
+
+  /**
+   * Reads commits by SHA with one GraphQL request.
+   *
+   * @param reference - Repository.
+   * @param branch - Branch they were pushed to.
+   * @param shas - At most 20 SHAs.
+   * @param syncedAt - Read time.
+   * @returns The commits GitHub returned.
+   */
+  async readCommits(reference: GitHubRepositoryReference, branch: string, shas: readonly string[], syncedAt: string): Promise<GitHubActivityRead[]> {
+    if (shas.length === 0) return []
+    if (shas.length > GITHUB_SYNC_JOB_MAX_NUMBERS) throw unexpected('commit count')
+    const fields = shas.map((_, index) => `c${index}: object(oid: $c${index}) { ... on Commit { oid message url committedDate author { user { login } } } }`)
+    const variables = shas.map((_, index) => `$c${index}: GitObjectID!`)
+    const data = await this.graphql(
+      reference,
+      `query($owner: String!, $name: String!, ${variables.join(', ')}) { repository(owner: $owner, name: $name) { ${fields.join(' ')} } }`,
+      { ...splitRepository(reference.repository), ...Object.fromEntries(shas.map((sha, index) => [`c${index}`, sha])) },
+      true,
+    )
+    const repository = requireRecord(data.repository, 'repository')
+    return shas
+      .map((_, index) => parseGitHubCommit(repository[`c${index}`], branch, reference, syncedAt))
+      .filter((commit) => commit !== undefined)
+  }
+
+  /**
+   * Reads a document file of a branch.
+   *
+   * @param reference - Repository.
+   * @param branch - Branch.
+   * @param path - File path.
+   * @param syncedAt - Read time.
+   * @returns The document, or `null` when the file is gone, too large, or not UTF-8 text.
+   */
+  async readDocument(reference: GitHubRepositoryReference, branch: string, path: string, syncedAt: string): Promise<GitHubActivityRead | null> {
+    const encodedPath = path.split('/').map(encodeURIComponent).join('/')
+    const response = await this.request(
+      'GET',
+      `${repositoryPath(reference)}/contents/${encodedPath}?ref=${encodeURIComponent(branch)}`,
+      this.installation(reference),
+      GONE_STATUSES,
+      undefined,
+      'manual',
+    )
+    return response.status === 200 ? parseGitHubDocument(response.body, path, reference, syncedAt) : null
+  }
+
+  /**
+   * Lists the blob files of a branch with one recursive tree read.
+   *
+   * @param reference - Repository.
+   * @param branch - Branch.
+   * @returns Files, and whether GitHub cut the tree.
+   */
+  async listFiles(reference: GitHubRepositoryReference, branch: string): Promise<{ files: GitHubRepositoryFile[], truncated: boolean }> {
+    const response = await this.request(
+      'GET',
+      `${repositoryPath(reference)}/git/trees/${encodeURIComponent(branch)}?recursive=1`,
+      this.installation(reference),
+      [404, 409],
+    )
+    // An empty repository has no tree.
+    return response.status === 200 ? parseGitHubTree(response.body) : { files: [], truncated: false }
+  }
+
+  /**
+   * Lists the issues and pull requests updated since a time.
+   *
+   * @param reference - Repository.
+   * @param since - Lower bound.
+   * @param syncedAt - Read time.
+   * @returns Items, newest first.
+   */
+  async listUpdatedIssues(reference: GitHubRepositoryReference, since: string, syncedAt: string): Promise<GitHubActivityListResult> {
+    return this.listPages(reference, `/issues?state=all&sort=updated&direction=desc&since=${encodeURIComponent(since)}`,
+      (item) => parseGitHubIssue(item, reference, syncedAt))
+  }
+
+  /**
+   * Lists the comments of one kind updated since a time.
+   *
+   * @param reference - Repository.
+   * @param commentType - Which kind.
+   * @param since - Lower bound.
+   * @param syncedAt - Read time.
+   * @returns Items, newest first.
+   */
+  async listUpdatedComments(
+    reference: GitHubRepositoryReference,
+    commentType: GitHubCommentType,
+    since: string,
+    syncedAt: string,
+  ): Promise<GitHubActivityListResult> {
+    const collection = commentType === 'comment' ? 'issues' : 'pulls'
+    return this.listPages(reference, `/${collection}/comments?sort=updated&direction=desc&since=${encodeURIComponent(since)}`,
+      (item) => parseGitHubComment(item, commentType, reference, syncedAt))
+  }
+
+  /**
+   * Reads up to {@link ACTIVITY_PAGES_MAX} pages of a REST listing of the repository.
+   *
+   * @param reference - Repository.
+   * @param pathAndQuery - Path under the repository and its query.
+   * @param parse - Parser of one entry.
+   * @returns Items, and whether more pages exist.
+   */
+  private async listPages(
+    reference: GitHubRepositoryReference,
+    pathAndQuery: string,
+    parse: (item: unknown) => GitHubActivityRead,
+  ): Promise<GitHubActivityListResult> {
+    const items: GitHubActivityRead[] = []
+    for (let page = 1; page <= ACTIVITY_PAGES_MAX; page += 1) {
+      const response = await this.request(
+        'GET',
+        `${repositoryPath(reference)}${pathAndQuery}&per_page=${ACTIVITY_PAGE_SIZE}&page=${page}`,
+        this.installation(reference),
+      )
+      if (!Array.isArray(response.body)) throw unexpected('listing')
+      items.push(...response.body.map(parse))
+      if (response.body.length < ACTIVITY_PAGE_SIZE) return { items, incomplete: false }
+    }
+    return { items, incomplete: true }
+  }
+
+  /**
+   * Builds the installation authorization of a repository read.
+   *
+   * @param reference - Repository.
+   * @returns The authorization.
+   */
+  private installation(reference: GitHubRepositoryReference): { kind: 'installation', installationId: string } {
+    return { kind: 'installation', installationId: reference.installationId }
+  }
+
+  /**
    * Sends one GraphQL query with an installation token.
    *
    * @param reference - Repository whose installation authorizes the query.
@@ -314,6 +555,8 @@ export class GitHubAppHttpGateway implements GitHubAppGateway {
    * @param auth - App JWT or installation token.
    * @param allowedStatuses - Non-2xx statuses returned instead of thrown.
    * @param body - JSON body.
+   * @param redirect - `manual` returns a redirect as its status (a transferred issue answers 301)
+   *   instead of failing; redirects are never followed.
    * @returns Status and parsed body.
    */
   private async request(
@@ -322,6 +565,7 @@ export class GitHubAppHttpGateway implements GitHubAppGateway {
     auth: { kind: 'app', credentials: GitHubAppCredentials } | { kind: 'installation', installationId: string },
     allowedStatuses: readonly number[] = [],
     body?: unknown,
+    redirect: 'error' | 'manual' = 'error',
   ): Promise<GitHubResponse> {
     const authorization = auth.kind === 'app'
       ? `Bearer ${createGitHubAppJwt(auth.credentials, this.now())}`
@@ -330,7 +574,7 @@ export class GitHubAppHttpGateway implements GitHubAppGateway {
     try {
       response = await this.fetch(`${GITHUB_API_ORIGIN}${path}`, {
         method,
-        redirect: 'error',
+        redirect,
         signal: AbortSignal.timeout(REQUEST_TIMEOUT_MILLISECONDS),
         headers: {
           Accept: 'application/vnd.github+json',
@@ -484,6 +728,17 @@ function parseRepository(value: unknown, installationId: string): GitHubInstalla
   const repositoryId = readNumericId(value.id)
   if (!repositoryId || typeof value.full_name !== 'string' || !REPOSITORY_NAME_PATTERN.test(value.full_name)) return undefined
   return { installationId, repositoryId, repository: value.full_name, private: value.private === true }
+}
+
+/**
+ * Builds the REST path of a repository.
+ *
+ * @param reference - Repository with a validated `owner/repo`.
+ * @returns `/repos/<owner>/<repo>`.
+ */
+function repositoryPath(reference: GitHubRepositoryReference): string {
+  const { owner, name } = splitRepository(reference.repository)
+  return `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(name)}`
 }
 
 /**

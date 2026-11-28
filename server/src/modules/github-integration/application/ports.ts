@@ -1,3 +1,4 @@
+import type { GitHubActivityItemType, GitHubActivityRead, GitHubActivityRecord } from '../domain/activity'
 import type { GitHubPullRequestSnapshot } from '../domain/pull-request-snapshot'
 import type { GitHubPullRequestNotification } from '../domain/pull-request-notifications'
 import type { GitHubSyncJob } from '../domain/sync-jobs'
@@ -108,6 +109,10 @@ export interface GitHubAppGateway {
 export type GitHubRepositoryLinkRecord = GitHubInstallationRepository & {
   /** Linked Team. */
   teamId: string
+  /** Project of the Team whose viewers read the ingested activity; absent for every Team viewer. */
+  projectId?: string
+  /** Document path patterns ingested from the default branch; absent for the defaults. */
+  documentPaths?: string[]
   /** Revision, starting at 1. */
   revision: number
   /** When the link last changed. */
@@ -330,4 +335,248 @@ export interface GitHubPullRequestNotificationSink {
    * @param delivery - Notification and its recipient.
    */
   publish(delivery: GitHubPullRequestNotificationDelivery): Promise<void>
+}
+
+/** Kind of comment read by ID. */
+export type GitHubCommentType = 'comment' | 'review-comment'
+
+/** Items listed by update time. */
+export type GitHubActivityListResult = {
+  /** Items, most recently updated first. */
+  items: GitHubActivityRead[]
+  /** Whether more were updated than one listing returns. */
+  incomplete: boolean
+}
+
+/** File of the default branch that may be a document. */
+export type GitHubRepositoryFile = {
+  /** Path relative to the repository root. */
+  path: string
+  /** Git blob SHA. */
+  blobSha: string
+}
+
+/** Reads the GitHub items ingested as read-only copies (ADR 0112). */
+export interface GitHubActivityGateway {
+  /**
+   * Reads the default branch of a repository.
+   *
+   * @param reference - Repository.
+   * @returns The branch, or `null` when the installation cannot read the repository.
+   */
+  readDefaultBranch(reference: GitHubRepositoryReference): Promise<string | null>
+  /**
+   * Reads an issue or pull request by number.
+   *
+   * @param reference - Repository.
+   * @param number - Number.
+   * @param syncedAt - Read time.
+   * @returns The item, or `null` when GitHub no longer shows it here.
+   */
+  readIssue(reference: GitHubRepositoryReference, number: number, syncedAt: string): Promise<GitHubActivityRead | null>
+  /**
+   * Reads an issue comment or a pull request review comment by ID.
+   *
+   * @param reference - Repository.
+   * @param commentType - Which kind of comment.
+   * @param commentId - Comment ID.
+   * @param syncedAt - Read time.
+   * @returns The item, or `null` when GitHub no longer shows it.
+   */
+  readComment(reference: GitHubRepositoryReference, commentType: GitHubCommentType, commentId: string, syncedAt: string): Promise<GitHubActivityRead | null>
+  /**
+   * Reads a pull request review by ID.
+   *
+   * @param reference - Repository.
+   * @param number - Pull request number.
+   * @param reviewId - Review ID.
+   * @param syncedAt - Read time.
+   * @returns The item, or `null` when GitHub no longer shows it.
+   */
+  readReview(reference: GitHubRepositoryReference, number: number, reviewId: string, syncedAt: string): Promise<GitHubActivityRead | null>
+  /**
+   * Reads a check suite by ID.
+   *
+   * @param reference - Repository.
+   * @param checkSuiteId - Check suite ID.
+   * @param syncedAt - Read time.
+   * @returns The item, or `null` when GitHub no longer shows it.
+   */
+  readCheckSuite(reference: GitHubRepositoryReference, checkSuiteId: string, syncedAt: string): Promise<GitHubActivityRead | null>
+  /**
+   * Reads commits by SHA with one request.
+   *
+   * @param reference - Repository.
+   * @param branch - Branch the commits were pushed to.
+   * @param shas - At most 20 SHAs.
+   * @param syncedAt - Read time.
+   * @returns The commits GitHub returned.
+   */
+  readCommits(reference: GitHubRepositoryReference, branch: string, shas: readonly string[], syncedAt: string): Promise<GitHubActivityRead[]>
+  /**
+   * Reads a document file of a branch.
+   *
+   * @param reference - Repository.
+   * @param branch - Branch.
+   * @param path - File path.
+   * @param syncedAt - Read time.
+   * @returns The document, or `null` when the file is gone, too large, or not text.
+   */
+  readDocument(reference: GitHubRepositoryReference, branch: string, path: string, syncedAt: string): Promise<GitHubActivityRead | null>
+  /**
+   * Lists the files of a branch.
+   *
+   * @param reference - Repository.
+   * @param branch - Branch.
+   * @returns Blob files, and whether GitHub cut the listing.
+   */
+  listFiles(reference: GitHubRepositoryReference, branch: string): Promise<{ files: GitHubRepositoryFile[], truncated: boolean }>
+  /**
+   * Lists the issues and pull requests updated since a time.
+   *
+   * @param reference - Repository.
+   * @param since - Lower bound of the update time.
+   * @param syncedAt - Read time.
+   * @returns The items.
+   */
+  listUpdatedIssues(reference: GitHubRepositoryReference, since: string, syncedAt: string): Promise<GitHubActivityListResult>
+  /**
+   * Lists the comments of one kind updated since a time.
+   *
+   * @param reference - Repository.
+   * @param commentType - Which kind of comment.
+   * @param since - Lower bound of the update time.
+   * @param syncedAt - Read time.
+   * @returns The items.
+   */
+  listUpdatedComments(reference: GitHubRepositoryReference, commentType: GitHubCommentType, since: string, syncedAt: string): Promise<GitHubActivityListResult>
+}
+
+/** Identity of one stored item. */
+export type GitHubActivityItemIdentity = {
+  /** Repository ID. */
+  repositoryId: string
+  /** Stored type. */
+  itemType: GitHubActivityItemType
+  /** ID within the type. */
+  itemId: string
+}
+
+/** Stored state of one item: its copy, or the tombstone of a deleted one. */
+export type GitHubStoredActivity =
+  | { kind: 'record', record: GitHubActivityRecord }
+  | { kind: 'tombstone', identity: GitHubActivityItemIdentity, syncedAt: string }
+
+/** Where the daily comparison of one repository stands. */
+export type GitHubIngestCursor = {
+  /** Repository ID. */
+  repositoryId: string
+  /** When the last comparison started; the next one reads changes from an hour before it. Absent before the first. */
+  reconciledAt?: string
+  /** Link revision the last comparison read; a changed link is compared from the start again. */
+  linkRevision?: number
+}
+
+/** Persistence of the ingested copies and their indexes (ADR 0112). */
+export interface GitHubActivityStore {
+  /**
+   * Reads one item with a consistent read.
+   *
+   * @param workspaceId - Workspace.
+   * @param identity - Item.
+   * @returns The copy or tombstone, or `null`.
+   */
+  getActivity(workspaceId: string, identity: GitHubActivityItemIdentity): Promise<GitHubStoredActivity | null>
+  /**
+   * Writes a copy and its index rows unless a later read is stored, while the repository is still
+   * linked at the given revision.
+   *
+   * @param workspaceId - Workspace.
+   * @param record - Copy.
+   * @param linkRevision - Revision of the link the job read.
+   * @returns `written`, or `stale` when a later read is stored or the link changed.
+   */
+  putActivity(workspaceId: string, record: GitHubActivityRecord, linkRevision: number): Promise<'written' | 'stale'>
+  /**
+   * Replaces an item with a tombstone, removing its index rows, unless a later read is stored or
+   * the repository's link no longer has the revision the job read.
+   *
+   * @param workspaceId - Workspace.
+   * @param identity - Item.
+   * @param syncedAt - Read time that found the item gone.
+   * @param linkRevision - Revision of the link the job read.
+   * @returns `deleted`, or `stale` when a later read is stored or the link changed.
+   */
+  deleteActivity(workspaceId: string, identity: GitHubActivityItemIdentity, syncedAt: string, linkRevision: number): Promise<'deleted' | 'stale'>
+  /**
+   * Lists the items that mention a Work Item key, most recently updated first.
+   *
+   * @param workspaceId - Workspace.
+   * @param workItemKey - Canonical key.
+   * @param limit - Most index rows read.
+   * @returns Item identities, and whether more exist.
+   */
+  listActivityByKey(workspaceId: string, workItemKey: string, limit: number): Promise<{ items: GitHubActivityItemIdentity[], truncated: boolean }>
+  /**
+   * Lists the items that refer to an issue or pull request, most recently updated first.
+   *
+   * @param workspaceId - Workspace.
+   * @param repositoryId - Repository of the issue.
+   * @param number - Issue or pull request number.
+   * @param limit - Most index rows read.
+   * @returns Item identities, and whether more exist.
+   */
+  listActivityByReference(workspaceId: string, repositoryId: string, number: number, limit: number): Promise<{ items: GitHubActivityItemIdentity[], truncated: boolean }>
+  /**
+   * Reads stored copies; tombstones and missing items are left out.
+   *
+   * @param workspaceId - Workspace.
+   * @param identities - Items, at most 100.
+   * @returns The copies.
+   */
+  getActivities(workspaceId: string, identities: readonly GitHubActivityItemIdentity[]): Promise<GitHubActivityRecord[]>
+  /**
+   * Lists stored items of a repository, optionally of one type.
+   *
+   * @param workspaceId - Workspace.
+   * @param repositoryId - Repository.
+   * @param options - Type filter and the most items read.
+   * @param options.itemType - Only this type.
+   * @param options.limit - Most items read.
+   * @returns The copies and tombstones, and whether more exist.
+   */
+  listRepositoryActivity(
+    workspaceId: string,
+    repositoryId: string,
+    options: { itemType?: GitHubActivityItemType, limit: number },
+  ): Promise<{ items: GitHubStoredActivity[], truncated: boolean }>
+  /**
+   * Removes an item and its index rows without leaving a tombstone, for a repository that is no
+   * longer linked.
+   *
+   * @param workspaceId - Workspace.
+   * @param stored - Item as listed.
+   */
+  purgeActivity(workspaceId: string, stored: GitHubStoredActivity): Promise<void>
+  /**
+   * Lists the comparison cursors of a Workspace: one per repository with ingested items.
+   *
+   * @param workspaceId - Workspace.
+   * @returns The cursors.
+   */
+  listIngestCursors(workspaceId: string): Promise<GitHubIngestCursor[]>
+  /**
+   * Saves a comparison cursor.
+   *
+   * @param workspaceId - Workspace.
+   * @param cursor - Cursor.
+   */
+  putIngestCursor(workspaceId: string, cursor: GitHubIngestCursor): Promise<void>
+  /**
+   * Removes a comparison cursor.
+   *
+   * @param workspaceId - Workspace.
+   * @param repositoryId - Repository.
+   */
+  deleteIngestCursor(workspaceId: string, repositoryId: string): Promise<void>
 }

@@ -1,0 +1,921 @@
+import {
+  BatchGetCommand,
+  DeleteCommand,
+  GetCommand,
+  PutCommand,
+  QueryCommand,
+  TransactWriteCommand,
+  type DynamoDBDocumentClient,
+  type TransactWriteCommandInput,
+} from '@aws-sdk/lib-dynamodb'
+import { GITHUB_ACTIVITY_KINDS, GITHUB_REPOSITORY_ID_PATTERN, type GitHubActivityKind } from '@mukuroji/contracts'
+import type {
+  GitHubActivityItemIdentity,
+  GitHubActivityStore,
+  GitHubIngestCursor,
+  GitHubIntegrationStore,
+  GitHubStoredActivity,
+} from '../../application/ports'
+import {
+  githubActivityItemKey,
+  type GitHubActivityItemType,
+  type GitHubActivityRecord,
+  type GitHubIssueReference,
+} from '../../domain/activity'
+import { GitHubIntegrationError } from '../../domain/github-integration-error'
+import { createGitHubRepositoryLinkRecordKey, GITHUB_REPOSITORY_LINK_ENTRY_TYPE } from '../../domain/notification-scope'
+
+/** Entry type of a stored copy. */
+const ACTIVITY_TYPE = 'github-activity'
+
+/** Entry type of the tombstone of a deleted item. */
+const TOMBSTONE_TYPE = 'github-activity-tombstone'
+
+/** Entry type of a Work Item key index row. */
+const KEY_INDEX_TYPE = 'github-activity-key'
+
+/** Entry type of an issue reference index row. */
+const REFERENCE_INDEX_TYPE = 'github-activity-reference'
+
+/** Entry type of a comparison cursor. */
+const CURSOR_TYPE = 'github-ingest-cursor'
+
+/** Schema version of the rows this store writes. */
+const SCHEMA_VERSION = 1
+
+/** Prefix of stored copies and tombstones. */
+const ITEM_PREFIX = 'GITHUB_ITEM#'
+
+/** Prefix of Work Item key index rows. */
+const KEY_PREFIX = 'GITHUB_KEY#'
+
+/** Prefix of issue reference index rows. */
+const REFERENCE_PREFIX = 'GITHUB_REF#'
+
+/** Prefix of comparison cursors. */
+const CURSOR_PREFIX = 'GITHUB_INGEST#'
+
+/** Stored item types. */
+const ITEM_TYPES: readonly GitHubActivityItemType[] = ['issue', 'comment', 'review', 'review-comment', 'check-suite', 'commit', 'document']
+
+/** Item IDs: decimal numbers, or lowercase hexadecimal SHAs and path hashes. */
+const ITEM_ID_PATTERN = /^(?:[1-9][0-9]{0,19}|[0-9a-f]{40}|[0-9a-f]{64})$/u
+
+/** Attempts a write makes when a concurrent write of the same item wins a race. */
+const WRITE_ATTEMPTS = 3
+
+/** Transaction item of a DynamoDB write. */
+type TransactItem = NonNullable<TransactWriteCommandInput['TransactItems']>[number]
+
+/**
+ * Builds the record key of a stored item.
+ *
+ * @param identity - Item.
+ * @returns The record key.
+ */
+export function githubActivityRecordKey(identity: GitHubActivityItemIdentity): string {
+  return `${ITEM_PREFIX}${identity.repositoryId}#${githubActivityItemKey(identity.itemType, identity.itemId)}`
+}
+
+/**
+ * Builds the record keys of the index rows of a copy.
+ *
+ * @param record - Copy.
+ * @returns Key index and reference index record keys.
+ */
+export function githubActivityIndexKeys(record: GitHubActivityRecord): string[] {
+  const suffix = `${record.updatedAt}#${record.repositoryId}#${githubActivityItemKey(record.itemType, record.itemId)}`
+  return [
+    ...record.workItemKeys.map((key) => `${KEY_PREFIX}${key}#${suffix}`),
+    ...record.references.map((reference) => `${referencePrefix(reference.repositoryId, reference.number)}${suffix}`),
+  ]
+}
+
+/**
+ * Builds the query prefix of the items that refer to an issue.
+ *
+ * @param repositoryId - Repository of the issue.
+ * @param number - Issue number.
+ * @returns The prefix.
+ */
+function referencePrefix(repositoryId: string, number: number): string {
+  return `${REFERENCE_PREFIX}${repositoryId}#${String(number).padStart(10, '0')}#`
+}
+
+/**
+ * Stores the ingested GitHub copies, their Work Item key and issue reference indexes, and the
+ * comparison cursors in the Workspace partition of the Planning table (ADR 0112).
+ */
+export class DynamoDbGitHubActivityStore implements GitHubActivityStore {
+  /** Planning table. */
+  private readonly tableName: string
+
+  /** Document client. */
+  private readonly client: DynamoDBDocumentClient
+
+  /**
+   * Creates the store.
+   *
+   * @param tableName - Planning table.
+   * @param client - Document client.
+   */
+  constructor(tableName: string, client: DynamoDBDocumentClient) {
+    this.tableName = tableName
+    this.client = client
+  }
+
+  /**
+   * Reads one item with a consistent read.
+   *
+   * @param workspaceId - Workspace.
+   * @param identity - Item.
+   * @returns The copy or tombstone, or `null`.
+   */
+  async getActivity(workspaceId: string, identity: GitHubActivityItemIdentity): Promise<GitHubStoredActivity | null> {
+    const result = await this.client.send(new GetCommand({
+      TableName: this.tableName,
+      Key: { workspaceId, recordKey: githubActivityRecordKey(identity) },
+      ConsistentRead: true,
+    })).catch((error: unknown) => storageFailure(error))
+    return result.Item ? parseStoredRow(result.Item, workspaceId) : null
+  }
+
+  /**
+   * Writes a copy and its index rows unless a later read is stored, while the link is unchanged.
+   *
+   * @param workspaceId - Workspace.
+   * @param record - Copy.
+   * @param linkRevision - Revision of the link the job read.
+   * @returns `written`, or `stale`.
+   */
+  async putActivity(workspaceId: string, record: GitHubActivityRecord, linkRevision: number): Promise<'written' | 'stale'> {
+    for (let attempt = 0; attempt < WRITE_ATTEMPTS; attempt += 1) {
+      const current = await this.getActivity(workspaceId, record)
+      if (current && currentSyncedAt(current) >= record.syncedAt) return 'stale'
+      const oldKeys = current?.kind === 'record' ? githubActivityIndexKeys(current.record) : []
+      const newKeys = githubActivityIndexKeys(record)
+      const items: TransactItem[] = [
+        {
+          Put: {
+            TableName: this.tableName,
+            Item: { workspaceId, recordKey: githubActivityRecordKey(record), entryType: ACTIVITY_TYPE, schemaVersion: SCHEMA_VERSION, ...record },
+            ...expectCurrent(current),
+          },
+        },
+        this.linkCheck(workspaceId, record.repositoryId, linkRevision),
+        ...oldKeys.filter((key) => !newKeys.includes(key)).map((key) => ({
+          Delete: { TableName: this.tableName, Key: { workspaceId, recordKey: key } },
+        })),
+        ...newKeys.filter((key) => !oldKeys.includes(key)).map((key) => ({
+          Put: { TableName: this.tableName, Item: indexRow(workspaceId, key, record) },
+        })),
+        this.cursorMark(workspaceId, record.repositoryId),
+      ]
+      const outcome = await this.transact(items)
+      if (outcome === 'written') return 'written'
+      // The link changed: the job read a link that no longer stands, so nothing is written.
+      if (outcome[1] === 'ConditionalCheckFailed') return 'stale'
+    }
+    return 'stale'
+  }
+
+  /**
+   * Replaces an item with a tombstone and removes its index rows, unless a later read is stored.
+   *
+   * @param workspaceId - Workspace.
+   * @param identity - Item.
+   * @param syncedAt - Read time that found the item gone.
+   * @param linkRevision - Link revision the job read.
+   * @returns `deleted`, or `stale` when a later read is stored or the link changed.
+   */
+  async deleteActivity(
+    workspaceId: string,
+    identity: GitHubActivityItemIdentity,
+    syncedAt: string,
+    linkRevision: number,
+  ): Promise<'deleted' | 'stale'> {
+    for (let attempt = 0; attempt < WRITE_ATTEMPTS; attempt += 1) {
+      const current = await this.getActivity(workspaceId, identity)
+      if (current && currentSyncedAt(current) >= syncedAt) return 'stale'
+      const items: TransactItem[] = [
+        {
+          Put: {
+            TableName: this.tableName,
+            Item: {
+              workspaceId,
+              recordKey: githubActivityRecordKey(identity),
+              entryType: TOMBSTONE_TYPE,
+              schemaVersion: SCHEMA_VERSION,
+              repositoryId: identity.repositoryId,
+              itemType: identity.itemType,
+              itemId: identity.itemId,
+              syncedAt,
+            },
+            ...expectCurrent(current),
+          },
+        },
+        this.linkCheck(workspaceId, identity.repositoryId, linkRevision),
+        this.cursorMark(workspaceId, identity.repositoryId),
+        ...(current?.kind === 'record' ? githubActivityIndexKeys(current.record) : []).map((key) => ({
+          Delete: { TableName: this.tableName, Key: { workspaceId, recordKey: key } },
+        })),
+      ]
+      const outcome = await this.transact(items)
+      if (outcome === 'written') return 'deleted'
+      // The link changed: a tombstone from a job that read the old link is not written.
+      if (outcome[1] === 'ConditionalCheckFailed') return 'stale'
+    }
+    return 'stale'
+  }
+
+  /**
+   * Builds the transaction check that the repository's link still has the revision a job read.
+   *
+   * @param workspaceId - Workspace.
+   * @param repositoryId - Repository.
+   * @param linkRevision - Link revision the job read.
+   * @returns The condition check, always the second item of a write transaction.
+   */
+  private linkCheck(workspaceId: string, repositoryId: string, linkRevision: number): TransactItem {
+    return {
+      ConditionCheck: {
+        TableName: this.tableName,
+        Key: { workspaceId, recordKey: createGitHubRepositoryLinkRecordKey(repositoryId) },
+        ConditionExpression: 'entryType = :linkType AND #revision = :revision',
+        ExpressionAttributeNames: { '#revision': 'revision' },
+        ExpressionAttributeValues: { ':linkType': GITHUB_REPOSITORY_LINK_ENTRY_TYPE, ':revision': linkRevision },
+      },
+    }
+  }
+
+  /**
+   * Builds the update that marks a repository as holding copies or tombstones, so the reconcile
+   * finds them after an unlink.
+   *
+   * @param workspaceId - Workspace.
+   * @param repositoryId - Repository.
+   * @returns The cursor update.
+   */
+  private cursorMark(workspaceId: string, repositoryId: string): TransactItem {
+    return {
+      Update: {
+        TableName: this.tableName,
+        Key: { workspaceId, recordKey: `${CURSOR_PREFIX}${repositoryId}` },
+        UpdateExpression: 'SET entryType = :cursorType, schemaVersion = :schemaVersion, repositoryId = :repositoryId',
+        ExpressionAttributeValues: { ':cursorType': CURSOR_TYPE, ':schemaVersion': SCHEMA_VERSION, ':repositoryId': repositoryId },
+      },
+    }
+  }
+
+  /**
+   * Lists the items that mention a Work Item key.
+   *
+   * @param workspaceId - Workspace.
+   * @param workItemKey - Canonical key.
+   * @param limit - Most index rows read.
+   * @returns Identities, newest first.
+   */
+  async listActivityByKey(workspaceId: string, workItemKey: string, limit: number): Promise<{ items: GitHubActivityItemIdentity[], truncated: boolean }> {
+    return this.listIndex(workspaceId, `${KEY_PREFIX}${workItemKey}#`, KEY_INDEX_TYPE, limit)
+  }
+
+  /**
+   * Lists the items that refer to an issue or pull request.
+   *
+   * @param workspaceId - Workspace.
+   * @param repositoryId - Repository of the issue.
+   * @param number - Number.
+   * @param limit - Most index rows read.
+   * @returns Identities, newest first.
+   */
+  async listActivityByReference(
+    workspaceId: string,
+    repositoryId: string,
+    number: number,
+    limit: number,
+  ): Promise<{ items: GitHubActivityItemIdentity[], truncated: boolean }> {
+    return this.listIndex(workspaceId, referencePrefix(repositoryId, number), REFERENCE_INDEX_TYPE, limit)
+  }
+
+  /**
+   * Reads stored copies, leaving out tombstones and missing items.
+   *
+   * @param workspaceId - Workspace.
+   * @param identities - At most 100 items.
+   * @returns The copies.
+   */
+  async getActivities(workspaceId: string, identities: readonly GitHubActivityItemIdentity[]): Promise<GitHubActivityRecord[]> {
+    if (identities.length === 0) return []
+    let keys: Record<string, unknown>[] = [...new Set(identities.map(githubActivityRecordKey))]
+      .map((recordKey) => ({ workspaceId, recordKey }))
+    const records: GitHubActivityRecord[] = []
+    for (let attempt = 0; keys.length > 0 && attempt < 5; attempt += 1) {
+      const result = await this.client.send(new BatchGetCommand({ RequestItems: { [this.tableName]: { Keys: keys } } }))
+        .catch((error: unknown) => storageFailure(error))
+      for (const row of result.Responses?.[this.tableName] ?? []) {
+        const stored = parseStoredRow(row, workspaceId)
+        if (stored.kind === 'record') records.push(stored.record)
+      }
+      keys = result.UnprocessedKeys?.[this.tableName]?.Keys ?? []
+    }
+    if (keys.length > 0) {
+      throw new GitHubIntegrationError('unavailable', 'GitHubIntegrationStorageFailure', 'GitHub activity reads were throttled.')
+    }
+    return records
+  }
+
+  /**
+   * Lists stored items of a repository.
+   *
+   * @param workspaceId - Workspace.
+   * @param repositoryId - Repository.
+   * @param options - Type filter and bound.
+   * @param options.itemType - Only this type.
+   * @param options.limit - Most items read.
+   * @returns Items, and whether more exist.
+   */
+  async listRepositoryActivity(
+    workspaceId: string,
+    repositoryId: string,
+    options: { itemType?: GitHubActivityItemType, limit: number },
+  ): Promise<{ items: GitHubStoredActivity[], truncated: boolean }> {
+    const prefix = `${ITEM_PREFIX}${repositoryId}#${options.itemType === undefined ? '' : `${options.itemType}#`}`
+    const rows = await this.query(workspaceId, prefix, options.limit + 1, true)
+    return {
+      items: rows.slice(0, options.limit).map((row) => parseStoredRow(row, workspaceId)),
+      truncated: rows.length > options.limit,
+    }
+  }
+
+  /**
+   * Removes an item and its index rows without a tombstone, unless it changed since it was listed.
+   *
+   * @param workspaceId - Workspace.
+   * @param stored - Item as listed.
+   */
+  async purgeActivity(workspaceId: string, stored: GitHubStoredActivity): Promise<void> {
+    const identity = stored.kind === 'record' ? stored.record : stored.identity
+    await this.transact([
+      {
+        Delete: {
+          TableName: this.tableName,
+          Key: { workspaceId, recordKey: githubActivityRecordKey(identity) },
+          ConditionExpression: '#syncedAt = :syncedAt',
+          ExpressionAttributeNames: { '#syncedAt': 'syncedAt' },
+          ExpressionAttributeValues: { ':syncedAt': currentSyncedAt(stored) },
+        },
+      },
+      ...(stored.kind === 'record' ? githubActivityIndexKeys(stored.record) : []).map((key) => ({
+        Delete: { TableName: this.tableName, Key: { workspaceId, recordKey: key } },
+      })),
+    ])
+  }
+
+  /**
+   * Lists the comparison cursors.
+   *
+   * @param workspaceId - Workspace.
+   * @returns The cursors.
+   */
+  async listIngestCursors(workspaceId: string): Promise<GitHubIngestCursor[]> {
+    const rows = await this.query(workspaceId, CURSOR_PREFIX, Number.POSITIVE_INFINITY, true)
+    return rows.map((row) => parseCursorRow(row, workspaceId))
+  }
+
+  /**
+   * Saves a comparison cursor.
+   *
+   * @param workspaceId - Workspace.
+   * @param cursor - Cursor.
+   */
+  async putIngestCursor(workspaceId: string, cursor: GitHubIngestCursor): Promise<void> {
+    await this.client.send(new PutCommand({
+      TableName: this.tableName,
+      Item: { workspaceId, recordKey: `${CURSOR_PREFIX}${cursor.repositoryId}`, entryType: CURSOR_TYPE, schemaVersion: SCHEMA_VERSION, ...cursor },
+    })).catch((error: unknown) => storageFailure(error))
+  }
+
+  /**
+   * Removes a comparison cursor.
+   *
+   * @param workspaceId - Workspace.
+   * @param repositoryId - Repository.
+   */
+  async deleteIngestCursor(workspaceId: string, repositoryId: string): Promise<void> {
+    await this.client.send(new DeleteCommand({
+      TableName: this.tableName,
+      Key: { workspaceId, recordKey: `${CURSOR_PREFIX}${repositoryId}` },
+    })).catch((error: unknown) => storageFailure(error))
+  }
+
+  /**
+   * Reads index rows under a prefix, newest first.
+   *
+   * @param workspaceId - Workspace.
+   * @param prefix - Index prefix.
+   * @param entryType - Expected entry type.
+   * @param limit - Most rows read.
+   * @returns Identities and whether more exist.
+   */
+  private async listIndex(
+    workspaceId: string,
+    prefix: string,
+    entryType: string,
+    limit: number,
+  ): Promise<{ items: GitHubActivityItemIdentity[], truncated: boolean }> {
+    const rows = await this.query(workspaceId, prefix, limit + 1, false)
+    const items = rows.slice(0, limit).map((row) => {
+      const identity = readIdentity(row)
+      if (row.entryType !== entryType || !identity) throw corrupt()
+      return identity
+    })
+    return { items, truncated: rows.length > limit }
+  }
+
+  /**
+   * Queries rows under a prefix of the Workspace partition.
+   *
+   * @param workspaceId - Workspace.
+   * @param prefix - Record key prefix.
+   * @param limit - Most rows read.
+   * @param forward - Whether to read in ascending key order.
+   * @returns The rows.
+   */
+  private async query(workspaceId: string, prefix: string, limit: number, forward: boolean): Promise<Record<string, unknown>[]> {
+    const rows: Record<string, unknown>[] = []
+    let startKey: Record<string, unknown> | undefined
+    do {
+      const result = await this.client.send(new QueryCommand({
+        TableName: this.tableName,
+        KeyConditionExpression: 'workspaceId = :workspaceId AND begins_with(recordKey, :prefix)',
+        ExpressionAttributeValues: { ':workspaceId': workspaceId, ':prefix': prefix },
+        ScanIndexForward: forward,
+        ...(Number.isFinite(limit) ? { Limit: limit - rows.length } : {}),
+        ...(startKey ? { ExclusiveStartKey: startKey } : {}),
+      })).catch((error: unknown) => storageFailure(error))
+      rows.push(...(result.Items ?? []))
+      startKey = result.LastEvaluatedKey
+    } while (startKey && rows.length < limit)
+    return rows
+  }
+
+  /**
+   * Runs a transaction.
+   *
+   * @param items - Transaction items.
+   * @returns `written`, or the cancellation reason codes when a condition failed.
+   */
+  private async transact(items: TransactItem[]): Promise<'written' | (string | undefined)[]> {
+    try {
+      await this.client.send(new TransactWriteCommand({ TransactItems: items }))
+      return 'written'
+    } catch (error) {
+      const codes = readCancellationCodes(error)
+      if (codes?.includes('ConditionalCheckFailed') && codes.every((code) => code === 'None' || code === 'ConditionalCheckFailed')) {
+        return codes
+      }
+      return storageFailure(error)
+    }
+  }
+}
+
+/**
+ * Keeps the same rows in memory, for tests and local runs.
+ */
+export class InMemoryGitHubActivityStore implements GitHubActivityStore {
+  /** Copies and tombstones by Workspace and record key. */
+  readonly items = new Map<string, GitHubStoredActivity>()
+
+  /** Index rows by Workspace and record key. */
+  readonly indexes = new Map<string, GitHubActivityItemIdentity>()
+
+  /** Cursors by Workspace and repository. */
+  readonly cursors = new Map<string, GitHubIngestCursor>()
+
+  /** Reads the current link revision; a write fails while it differs. */
+  private readonly linkRevision: (workspaceId: string, repositoryId: string) => Promise<number | null>
+
+  /**
+   * Creates the store.
+   *
+   * @param linkRevision - Current link revision lookup, which mirrors the DynamoDB link check.
+   */
+  constructor(linkRevision: (workspaceId: string, repositoryId: string) => Promise<number | null>) {
+    this.linkRevision = linkRevision
+  }
+
+  /**
+   * Creates a store whose link check reads the links of another store.
+   *
+   * @param links - Store holding the repository links.
+   * @returns The store.
+   */
+  static forLinks(links: Pick<GitHubIntegrationStore, 'getRepositoryLink'>): InMemoryGitHubActivityStore {
+    return new InMemoryGitHubActivityStore(async (workspaceId, repositoryId) => (await links.getRepositoryLink(workspaceId, repositoryId))?.revision ?? null)
+  }
+
+  /**
+   * Reads one item.
+   *
+   * @param workspaceId - Workspace.
+   * @param identity - Item.
+   * @returns The stored item, or `null`.
+   */
+  async getActivity(workspaceId: string, identity: GitHubActivityItemIdentity): Promise<GitHubStoredActivity | null> {
+    return structuredClone(this.items.get(`${workspaceId}\0${githubActivityRecordKey(identity)}`) ?? null)
+  }
+
+  /**
+   * Writes a copy.
+   *
+   * @param workspaceId - Workspace.
+   * @param record - Copy.
+   * @param linkRevision - Link revision the job read.
+   * @returns `written`, or `stale`.
+   */
+  async putActivity(workspaceId: string, record: GitHubActivityRecord, linkRevision: number): Promise<'written' | 'stale'> {
+    const current = await this.getActivity(workspaceId, record)
+    if (current && currentSyncedAt(current) >= record.syncedAt) return 'stale'
+    if (await this.linkRevision(workspaceId, record.repositoryId) !== linkRevision) return 'stale'
+    if (current?.kind === 'record') this.removeIndexes(workspaceId, current.record)
+    this.items.set(`${workspaceId}\0${githubActivityRecordKey(record)}`, { kind: 'record', record: structuredClone(record) })
+    for (const key of githubActivityIndexKeys(record)) {
+      this.indexes.set(`${workspaceId}\0${key}`, { repositoryId: record.repositoryId, itemType: record.itemType, itemId: record.itemId })
+    }
+    const cursorKey = `${workspaceId}\0${record.repositoryId}`
+    if (!this.cursors.has(cursorKey)) this.cursors.set(cursorKey, { repositoryId: record.repositoryId })
+    return 'written'
+  }
+
+  /**
+   * Replaces an item with a tombstone.
+   *
+   * @param workspaceId - Workspace.
+   * @param identity - Item.
+   * @param syncedAt - Read time.
+   * @param linkRevision - Link revision the job read.
+   * @returns `deleted`, or `stale`.
+   */
+  async deleteActivity(
+    workspaceId: string,
+    identity: GitHubActivityItemIdentity,
+    syncedAt: string,
+    linkRevision: number,
+  ): Promise<'deleted' | 'stale'> {
+    const current = await this.getActivity(workspaceId, identity)
+    if (current && currentSyncedAt(current) >= syncedAt) return 'stale'
+    if (await this.linkRevision(workspaceId, identity.repositoryId) !== linkRevision) return 'stale'
+    const cursorKey = `${workspaceId}\0${identity.repositoryId}`
+    if (!this.cursors.has(cursorKey)) this.cursors.set(cursorKey, { repositoryId: identity.repositoryId })
+    if (current?.kind === 'record') this.removeIndexes(workspaceId, current.record)
+    const { repositoryId, itemType, itemId } = identity
+    this.items.set(`${workspaceId}\0${githubActivityRecordKey(identity)}`, { kind: 'tombstone', identity: { repositoryId, itemType, itemId }, syncedAt })
+    return 'deleted'
+  }
+
+  /**
+   * Lists items by Work Item key.
+   *
+   * @param workspaceId - Workspace.
+   * @param workItemKey - Key.
+   * @param limit - Bound.
+   * @returns Identities, newest first.
+   */
+  async listActivityByKey(workspaceId: string, workItemKey: string, limit: number): Promise<{ items: GitHubActivityItemIdentity[], truncated: boolean }> {
+    return this.listIndex(workspaceId, `${KEY_PREFIX}${workItemKey}#`, limit)
+  }
+
+  /**
+   * Lists items by issue reference.
+   *
+   * @param workspaceId - Workspace.
+   * @param repositoryId - Repository.
+   * @param number - Number.
+   * @param limit - Bound.
+   * @returns Identities, newest first.
+   */
+  async listActivityByReference(
+    workspaceId: string,
+    repositoryId: string,
+    number: number,
+    limit: number,
+  ): Promise<{ items: GitHubActivityItemIdentity[], truncated: boolean }> {
+    return this.listIndex(workspaceId, referencePrefix(repositoryId, number), limit)
+  }
+
+  /**
+   * Reads copies.
+   *
+   * @param workspaceId - Workspace.
+   * @param identities - Items.
+   * @returns The copies.
+   */
+  async getActivities(workspaceId: string, identities: readonly GitHubActivityItemIdentity[]): Promise<GitHubActivityRecord[]> {
+    const records: GitHubActivityRecord[] = []
+    for (const key of new Set(identities.map(githubActivityRecordKey))) {
+      const stored = this.items.get(`${workspaceId}\0${key}`)
+      if (stored?.kind === 'record') records.push(structuredClone(stored.record))
+    }
+    return records
+  }
+
+  /**
+   * Lists a repository's items.
+   *
+   * @param workspaceId - Workspace.
+   * @param repositoryId - Repository.
+   * @param options - Filter and bound.
+   * @param options.itemType - Only this type.
+   * @param options.limit - Bound.
+   * @returns Items.
+   */
+  async listRepositoryActivity(
+    workspaceId: string,
+    repositoryId: string,
+    options: { itemType?: GitHubActivityItemType, limit: number },
+  ): Promise<{ items: GitHubStoredActivity[], truncated: boolean }> {
+    const prefix = `${workspaceId}\0${ITEM_PREFIX}${repositoryId}#${options.itemType === undefined ? '' : `${options.itemType}#`}`
+    const items = [...this.items].filter(([key]) => key.startsWith(prefix)).sort(([a], [b]) => a.localeCompare(b)).map(([, item]) => structuredClone(item))
+    return { items: items.slice(0, options.limit), truncated: items.length > options.limit }
+  }
+
+  /**
+   * Removes an item without a tombstone.
+   *
+   * @param workspaceId - Workspace.
+   * @param stored - Item as listed.
+   */
+  async purgeActivity(workspaceId: string, stored: GitHubStoredActivity): Promise<void> {
+    const identity = stored.kind === 'record' ? stored.record : stored.identity
+    const current = await this.getActivity(workspaceId, identity)
+    if (!current || currentSyncedAt(current) !== currentSyncedAt(stored)) return
+    if (current.kind === 'record') this.removeIndexes(workspaceId, current.record)
+    this.items.delete(`${workspaceId}\0${githubActivityRecordKey(identity)}`)
+  }
+
+  /**
+   * Lists cursors.
+   *
+   * @param workspaceId - Workspace.
+   * @returns Cursors.
+   */
+  async listIngestCursors(workspaceId: string): Promise<GitHubIngestCursor[]> {
+    return [...this.cursors].filter(([key]) => key.startsWith(`${workspaceId}\0`)).map(([, cursor]) => ({ ...cursor }))
+  }
+
+  /**
+   * Saves a cursor.
+   *
+   * @param workspaceId - Workspace.
+   * @param cursor - Cursor.
+   */
+  async putIngestCursor(workspaceId: string, cursor: GitHubIngestCursor): Promise<void> {
+    this.cursors.set(`${workspaceId}\0${cursor.repositoryId}`, { ...cursor })
+  }
+
+  /**
+   * Removes a cursor.
+   *
+   * @param workspaceId - Workspace.
+   * @param repositoryId - Repository.
+   */
+  async deleteIngestCursor(workspaceId: string, repositoryId: string): Promise<void> {
+    this.cursors.delete(`${workspaceId}\0${repositoryId}`)
+  }
+
+  /**
+   * Removes the index rows of a copy.
+   *
+   * @param workspaceId - Workspace.
+   * @param record - Copy.
+   */
+  private removeIndexes(workspaceId: string, record: GitHubActivityRecord): void {
+    for (const key of githubActivityIndexKeys(record)) this.indexes.delete(`${workspaceId}\0${key}`)
+  }
+
+  /**
+   * Reads index rows under a prefix, newest first.
+   *
+   * @param workspaceId - Workspace.
+   * @param prefix - Index prefix.
+   * @param limit - Bound.
+   * @returns Identities.
+   */
+  private listIndex(workspaceId: string, prefix: string, limit: number): { items: GitHubActivityItemIdentity[], truncated: boolean } {
+    const full = `${workspaceId}\0${prefix}`
+    const items = [...this.indexes].filter(([key]) => key.startsWith(full)).sort(([a], [b]) => b.localeCompare(a)).map(([, identity]) => ({ ...identity }))
+    return { items: items.slice(0, limit), truncated: items.length > limit }
+  }
+}
+
+/**
+ * Reads the read time of a stored item.
+ *
+ * @param stored - Copy or tombstone.
+ * @returns Its `syncedAt`.
+ */
+function currentSyncedAt(stored: GitHubStoredActivity): string {
+  return stored.kind === 'record' ? stored.record.syncedAt : stored.syncedAt
+}
+
+/**
+ * Builds the write condition that the stored item is still the one read.
+ *
+ * @param current - Item read before the write.
+ * @returns The condition.
+ */
+function expectCurrent(current: GitHubStoredActivity | null): Pick<NonNullable<TransactItem['Put']>, 'ConditionExpression' | 'ExpressionAttributeNames' | 'ExpressionAttributeValues'> {
+  if (!current) return { ConditionExpression: 'attribute_not_exists(recordKey)' }
+  return {
+    ConditionExpression: '#syncedAt = :currentSyncedAt',
+    ExpressionAttributeNames: { '#syncedAt': 'syncedAt' },
+    ExpressionAttributeValues: { ':currentSyncedAt': currentSyncedAt(current) },
+  }
+}
+
+/**
+ * Builds an index row.
+ *
+ * @param workspaceId - Workspace.
+ * @param recordKey - Index record key.
+ * @param record - Copy it points to.
+ * @returns The row.
+ */
+function indexRow(workspaceId: string, recordKey: string, record: GitHubActivityRecord): Record<string, unknown> {
+  return {
+    workspaceId,
+    recordKey,
+    entryType: recordKey.startsWith(KEY_PREFIX) ? KEY_INDEX_TYPE : REFERENCE_INDEX_TYPE,
+    schemaVersion: SCHEMA_VERSION,
+    repositoryId: record.repositoryId,
+    itemType: record.itemType,
+    itemId: record.itemId,
+  }
+}
+
+/**
+ * Parses a copy or tombstone row.
+ *
+ * @param row - Stored row.
+ * @param workspaceId - Partition it was read from.
+ * @returns The stored item.
+ * @throws GitHubIntegrationError `GitHubIntegrationCorrupt` for a malformed row.
+ */
+function parseStoredRow(row: Record<string, unknown>, workspaceId: string): GitHubStoredActivity {
+  const identity = readIdentity(row)
+  const { syncedAt } = row
+  if (
+    row.workspaceId !== workspaceId || row.schemaVersion !== SCHEMA_VERSION ||
+    !identity || typeof syncedAt !== 'string' || row.recordKey !== githubActivityRecordKey(identity)
+  ) {
+    throw corrupt()
+  }
+  if (row.entryType === TOMBSTONE_TYPE) return { kind: 'tombstone', identity, syncedAt }
+  if (row.entryType !== ACTIVITY_TYPE) throw corrupt()
+  const { repository, kind, title, body, bodyTruncated, url, updatedAt, workItemKeys, references } = row
+  if (
+    typeof repository !== 'string' || !isActivityKind(kind) || typeof title !== 'string' || typeof body !== 'string' ||
+    typeof bodyTruncated !== 'boolean' || typeof url !== 'string' || typeof updatedAt !== 'string' ||
+    !Array.isArray(workItemKeys) || !workItemKeys.every((key) => typeof key === 'string') ||
+    !Array.isArray(references) || !references.every(isReference) ||
+    !optional(row.number, (value) => typeof value === 'number' && Number.isSafeInteger(value) && value > 0) ||
+    !['authorLogin', 'state', 'branch', 'path', 'blobSha', 'createdAt'].every((field) => optional(row[field], (value) => typeof value === 'string'))
+  ) {
+    throw corrupt()
+  }
+  const record: GitHubActivityRecord = {
+    ...identity,
+    repository,
+    kind,
+    title,
+    body,
+    bodyTruncated,
+    url,
+    updatedAt,
+    workItemKeys: workItemKeys.filter((key) => typeof key === 'string'),
+    references: references.filter(isReference).map(({ repositoryId: id, number }) => ({ repositoryId: id, number })),
+    syncedAt,
+  }
+  if (typeof row.number === 'number') record.number = row.number
+  if (typeof row.authorLogin === 'string') record.authorLogin = row.authorLogin
+  if (typeof row.state === 'string') record.state = row.state
+  if (typeof row.branch === 'string') record.branch = row.branch
+  if (typeof row.path === 'string') record.path = row.path
+  if (typeof row.blobSha === 'string') record.blobSha = row.blobSha
+  if (typeof row.createdAt === 'string') record.createdAt = row.createdAt
+  return { kind: 'record', record }
+}
+
+/**
+ * Parses a cursor row.
+ *
+ * @param row - Stored row.
+ * @param workspaceId - Partition.
+ * @returns The cursor.
+ */
+function parseCursorRow(row: Record<string, unknown>, workspaceId: string): GitHubIngestCursor {
+  const { repositoryId } = row
+  if (
+    row.workspaceId !== workspaceId || row.entryType !== CURSOR_TYPE ||
+    typeof repositoryId !== 'string' || !GITHUB_REPOSITORY_ID_PATTERN.test(repositoryId) ||
+    row.recordKey !== `${CURSOR_PREFIX}${repositoryId}` ||
+    !optional(row.reconciledAt, (value) => typeof value === 'string') ||
+    !optional(row.linkRevision, (value) => typeof value === 'number' && Number.isSafeInteger(value))
+  ) {
+    throw corrupt()
+  }
+  return {
+    repositoryId,
+    ...(typeof row.reconciledAt === 'string' ? { reconciledAt: row.reconciledAt } : {}),
+    ...(typeof row.linkRevision === 'number' ? { linkRevision: row.linkRevision } : {}),
+  }
+}
+
+/**
+ * Reads the identity fields of a row.
+ *
+ * @param row - Stored row.
+ * @returns The identity, or `undefined` when a field is malformed.
+ */
+function readIdentity(row: Record<string, unknown>): GitHubActivityItemIdentity | undefined {
+  const { repositoryId, itemType, itemId } = row
+  const type = ITEM_TYPES.find((candidate) => candidate === itemType)
+  if (
+    typeof repositoryId !== 'string' || !GITHUB_REPOSITORY_ID_PATTERN.test(repositoryId) ||
+    type === undefined || typeof itemId !== 'string' || !ITEM_ID_PATTERN.test(itemId)
+  ) {
+    return undefined
+  }
+  return { repositoryId, itemType: type, itemId }
+}
+
+/**
+ * Checks a stored activity kind.
+ *
+ * @param value - Candidate.
+ * @returns Whether it is a kind.
+ */
+function isActivityKind(value: unknown): value is GitHubActivityKind {
+  return GITHUB_ACTIVITY_KINDS.some((kind) => kind === value)
+}
+
+/**
+ * Checks a stored issue reference.
+ *
+ * @param value - Candidate.
+ * @returns Whether it is a reference.
+ */
+function isReference(value: unknown): value is GitHubIssueReference {
+  return typeof value === 'object' && value !== null && 'repositoryId' in value && 'number' in value &&
+    typeof value.repositoryId === 'string' && GITHUB_REPOSITORY_ID_PATTERN.test(value.repositoryId) &&
+    typeof value.number === 'number' && Number.isSafeInteger(value.number) && value.number > 0
+}
+
+/**
+ * Checks an optional field.
+ *
+ * @param value - Field value.
+ * @param check - Check of a present value.
+ * @returns True when absent or valid.
+ */
+function optional(value: unknown, check: (value: unknown) => boolean): boolean {
+  return value === undefined || check(value)
+}
+
+/**
+ * Reads the cancellation reason codes of a cancelled transaction.
+ *
+ * @param error - Thrown error.
+ * @returns The codes, or `undefined` for another error.
+ */
+function readCancellationCodes(error: unknown): (string | undefined)[] | undefined {
+  if (
+    typeof error !== 'object' || error === null ||
+    !('name' in error) || error.name !== 'TransactionCanceledException' ||
+    !('CancellationReasons' in error) || !Array.isArray(error.CancellationReasons)
+  ) {
+    return undefined
+  }
+  return error.CancellationReasons.map((reason: unknown) =>
+    typeof reason === 'object' && reason !== null && 'Code' in reason && typeof reason.Code === 'string' ? reason.Code : undefined)
+}
+
+/**
+ * Builds the error of a malformed stored row.
+ *
+ * @returns The error.
+ */
+function corrupt(): GitHubIntegrationError {
+  return new GitHubIntegrationError('unavailable', 'GitHubIntegrationCorrupt', 'GitHub integration data is unavailable.', { retryable: false })
+}
+
+/**
+ * Maps a storage failure to an `unavailable` error.
+ *
+ * @param error - Thrown error.
+ * @returns Never.
+ */
+function storageFailure(error: unknown): never {
+  if (error instanceof GitHubIntegrationError) throw error
+  throw new GitHubIntegrationError('unavailable', 'GitHubIntegrationStorageFailure', 'GitHub integration storage request failed.', { cause: error })
+}

@@ -1,4 +1,5 @@
 import type {
+  GitHubActivityResponse,
   GitHubPullRequestInboxResponse,
   GitHubPullRequestSummary,
   GitHubRepositoryLinkListResponse,
@@ -6,7 +7,7 @@ import type {
 
 /** Teams of the fixtures. */
 export const githubReviewTeamsFixture = [
-  { id: 'core-team', name: 'Core' },
+  { id: 'core-team', name: 'Core', projects: [{ id: 'refero', name: 'Refero' }] },
   { id: 'web-team', name: 'Web' },
 ] as const
 
@@ -96,7 +97,17 @@ export const createdInboxFixture: GitHubPullRequestInboxResponse = {
 export const repositoryLinksFixture: GitHubRepositoryLinkListResponse = {
   configured: true,
   repositories: [
-    { repositoryId: '42', repository: 'acme/app', installationId: '7', private: true, teamId: 'core-team', revision: 1, linkedAt: '2026-11-27T00:00:00.000Z' },
+    { repositoryId: '42', repository: 'acme/app', installationId: '7', private: true, teamId: 'core-team', projectId: 'refero', documentPaths: ['docs/**'], revision: 1, linkedAt: '2026-11-27T00:00:00.000Z' },
     { repositoryId: '43', repository: 'acme/web', installationId: '7', private: false },
   ],
+}
+
+/** GitHub activity of a Work Item: a pull request, a comment, and a document. */
+export const workItemGitHubActivityFixture: GitHubActivityResponse = {
+  items: [
+    { repositoryId: '42', repository: 'acme/app', kind: 'pull-request', number: 12, title: 'CORE-7 Fix sign-in', excerpt: 'Closes #9', authorLogin: 'alice', url: 'https://github.com/acme/app/pull/12', state: 'open', branch: 'core-7-sign-in', updatedAt: '2026-11-27T10:00:00.000Z' },
+    { repositoryId: '42', repository: 'acme/app', kind: 'comment', number: 9, title: 'Sign-in fails', excerpt: 'Tracked in CORE-7', authorLogin: 'bob', url: 'https://github.com/acme/app/issues/9#issuecomment-1', updatedAt: '2026-11-27T09:00:00.000Z' },
+    { repositoryId: '42', repository: 'acme/app', kind: 'document', title: 'Sign-in design', excerpt: 'CORE-7 describes the flow.', url: 'https://github.com/acme/app/blob/main/docs/sign-in.md', path: 'docs/sign-in.md', updatedAt: '2026-11-26T09:00:00.000Z' },
+  ],
+  truncated: true,
 }

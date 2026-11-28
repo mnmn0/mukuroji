@@ -8,6 +8,8 @@ import { DynamoDbTenantAdministrationClient, TenantAdministrationError } from '.
 import {
   CachedGitHubAppCredentialSource,
   createGitHubReconcileHandler,
+  DynamoDbGitHubActivityStore,
+  InMemoryGitHubActivityStore,
   createGitHubSyncQueueHandler,
   DynamoDbGitHubIntegrationStore,
   DynamoDbGitHubNotificationSink,
@@ -17,6 +19,8 @@ import {
   InMemoryGitHubNotificationSink,
   InMemoryGitHubSyncQueue,
   SqsGitHubSyncQueue,
+  type GitHubActivityGateway,
+  type GitHubActivityStore,
   type GitHubAppCredentialSource,
   type GitHubAppGateway,
   type GitHubIntegrationStore,
@@ -36,6 +40,13 @@ export type GitHubIntegrationDependencies = {
   gateway: GitHubAppGateway
   /** Sync job queue. */
   queue: GitHubSyncQueue
+  /** Ingested copies of GitHub items and the GitHub reads behind them (ADR 0112). */
+  activity: {
+    /** Copies and indexes. */
+    store: GitHubActivityStore
+    /** GitHub reads. */
+    gateway: GitHubActivityGateway
+  }
 }
 
 /** Secrets Manager ARN of a full secret, as the stack passes it. */
@@ -55,17 +66,21 @@ export function createProductionGitHubIntegrationDependencies(): GitHubIntegrati
   const { environment } = loadServerConfig()
   const credentials = new CachedGitHubAppCredentialSource(createSecretLoader(environment))
   const queueUrl = environment.GITHUB_SYNC_QUEUE_URL?.trim()
+  const tableName = environment.PLANNING_TABLE_NAME ?? 'mukuroji-planning-local'
+  const client = createDynamoDbDocumentClient()
+  const gateway = new GitHubAppHttpGateway(credentials)
   return {
     workspaceId: environment.MUKUROJI_WORKSPACE_DIRECTORY_ID?.trim() || undefined,
     store: new DynamoDbGitHubIntegrationStore(
-      environment.PLANNING_TABLE_NAME ?? 'mukuroji-planning-local',
-      createDynamoDbDocumentClient(),
+      tableName,
+      client,
       getConfiguredAuditTableName(),
       environment.MUKUROJI_WORKSPACE_AUDIT_PSEUDONYM_KEY || undefined,
     ),
     credentials,
-    gateway: new GitHubAppHttpGateway(credentials),
+    gateway,
     queue: queueUrl ? new SqsGitHubSyncQueue(createSqsClient(), queueUrl) : unavailableQueue,
+    activity: { store: new DynamoDbGitHubActivityStore(tableName, client), gateway },
   }
 }
 
@@ -76,12 +91,18 @@ export function createProductionGitHubIntegrationDependencies(): GitHubIntegrati
  */
 export function createTestGitHubIntegrationDependencies(): GitHubIntegrationDependencies {
   const credentials = new CachedGitHubAppCredentialSource(async () => undefined)
+  const store = new InMemoryGitHubIntegrationStore()
+  const gateway = new GitHubAppHttpGateway(credentials)
   return {
     workspaceId: undefined,
-    store: new InMemoryGitHubIntegrationStore(),
+    store,
     credentials,
-    gateway: new GitHubAppHttpGateway(credentials),
+    gateway,
     queue: new InMemoryGitHubSyncQueue(),
+    activity: {
+      store: InMemoryGitHubActivityStore.forLinks(store),
+      gateway,
+    },
   }
 }
 
@@ -146,6 +167,7 @@ export function createGitHubSyncWorkerHandlers(
     gateway: dependencies.gateway,
     queue: dependencies.queue,
     notifications,
+    activity: dependencies.activity,
     workspaceId,
     now: () => new Date(),
     log: (message: string, details: Record<string, unknown>) => console.info(JSON.stringify({ message, ...details })),

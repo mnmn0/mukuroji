@@ -175,22 +175,52 @@ test('verifies the webhook signature with the current or the previous secret onl
   expect(verifyGitHubWebhookSignature([''], body, signGitHubWebhookBody('', body))).toBe(false)
 })
 
-test('turns each supported webhook event into a sync job of identifiers only', () => {
-  const repository = { installation: { id: 7 }, repository: { id: 42, full_name: 'acme/app' } }
+test('turns each supported webhook event into sync jobs of identifiers only', () => {
+  const repository = { installation: { id: 7 }, repository: { id: 42, full_name: 'acme/app', default_branch: 'main' } }
+  const kinds = (eventName: string, payload: Record<string, unknown>) => {
+    const result = interpretGitHubWebhook(eventName, { ...repository, ...payload })
+    return result.kind === 'jobs' ? result.jobs.map(({ installationId: _i, repositoryId: _r, repository: _n, attempt: _a, ...target }) => target) : result
+  }
   expect(interpretGitHubWebhook('pull_request', { ...repository, action: 'opened', number: 5, pull_request: { number: 5 } }))
-    .toEqual({ kind: 'job', job: { installationId: '7', repositoryId: '42', repository: 'acme/app', attempt: 0, kind: 'pull-requests', numbers: [5] } })
-  expect(interpretGitHubWebhook('check_run', { ...repository, check_run: { head_sha: 'b'.repeat(40), pull_requests: [{ number: 5 }, { number: 5 }, { number: 6 }] } }))
-    .toMatchObject({ job: { kind: 'pull-requests', numbers: [5, 6] } })
+    .toEqual({
+      kind: 'jobs',
+      jobs: [
+        { installationId: '7', repositoryId: '42', repository: 'acme/app', attempt: 0, kind: 'pull-requests', numbers: [5] },
+        { installationId: '7', repositoryId: '42', repository: 'acme/app', attempt: 0, kind: 'activity-issue', number: 5 },
+      ],
+    })
+  expect(kinds('check_run', { check_run: { head_sha: 'b'.repeat(40), pull_requests: [{ number: 5 }, { number: 5 }, { number: 6 }] } }))
+    .toEqual([{ kind: 'pull-requests', numbers: [5, 6] }])
   // A pull request from a fork has an empty list, so the head commit is looked up instead.
-  expect(interpretGitHubWebhook('check_suite', { ...repository, check_suite: { head_sha: 'b'.repeat(40), pull_requests: [] } }))
-    .toMatchObject({ job: { kind: 'commit', sha: 'b'.repeat(40) } })
-  expect(interpretGitHubWebhook('status', { ...repository, sha: 'c'.repeat(40), state: 'failure' }))
-    .toMatchObject({ job: { kind: 'commit', sha: 'c'.repeat(40) } })
-  expect(interpretGitHubWebhook('push', { ...repository, ref: 'refs/heads/main' }))
-    .toMatchObject({ job: { kind: 'base-branch', branch: 'main' } })
-  expect(interpretGitHubWebhook('push', { ...repository, ref: 'refs/tags/v1' })).toEqual({ kind: 'ignored' })
-  expect(interpretGitHubWebhook('push', { ...repository, ref: 'refs/heads/main', deleted: true })).toEqual({ kind: 'ignored' })
-  expect(interpretGitHubWebhook('issues', { ...repository, issue: { number: 1 } })).toEqual({ kind: 'ignored' })
+  expect(kinds('check_suite', { check_suite: { id: 99, head_sha: 'b'.repeat(40), pull_requests: [] } }))
+    .toEqual([{ kind: 'commit', sha: 'b'.repeat(40) }, { kind: 'activity-check-suite', checkSuiteId: '99' }])
+  expect(kinds('status', { sha: 'c'.repeat(40), state: 'failure' })).toEqual([{ kind: 'commit', sha: 'c'.repeat(40) }])
+  expect(kinds('push', { ref: 'refs/heads/main' })).toEqual([{ kind: 'base-branch', branch: 'main' }])
+  expect(kinds('push', {
+    ref: 'refs/heads/main',
+    commits: [
+      { id: 'a'.repeat(40), added: ['docs/adr/0001.md', 'src/app.ts'], modified: ['README.md'], removed: ['../x.md'] },
+      { id: 'd'.repeat(40), removed: ['docs/old.txt'] },
+    ],
+  })).toEqual([
+    { kind: 'base-branch', branch: 'main' },
+    { kind: 'activity-push', branch: 'main', defaultBranch: true, shas: ['a'.repeat(40), 'd'.repeat(40)], paths: ['docs/adr/0001.md', 'README.md', 'docs/old.txt'] },
+  ])
+  // Documents are read from the default branch only; other branches contribute their commits.
+  expect(kinds('push', { ref: 'refs/heads/mk-12-fix', commits: [{ id: 'a'.repeat(40), added: ['docs/a.md'] }] }))
+    .toEqual([
+      { kind: 'base-branch', branch: 'mk-12-fix' },
+      { kind: 'activity-push', branch: 'mk-12-fix', defaultBranch: false, shas: ['a'.repeat(40)], paths: [] },
+    ])
+  expect(kinds('push', { ref: 'refs/tags/v1' })).toEqual({ kind: 'ignored' })
+  expect(kinds('push', { ref: 'refs/heads/main', deleted: true })).toEqual({ kind: 'ignored' })
+  expect(kinds('issues', { action: 'edited', issue: { number: 1 } })).toEqual([{ kind: 'activity-issue', number: 1 }])
+  expect(kinds('issue_comment', { comment: { id: 31 }, issue: { number: 1 } }))
+    .toEqual([{ kind: 'activity-comment', commentType: 'comment', commentId: '31' }])
+  expect(kinds('pull_request_review', { pull_request: { number: 5 }, review: { id: 77 } }))
+    .toEqual([{ kind: 'pull-requests', numbers: [5] }, { kind: 'activity-review', number: 5, reviewId: '77' }])
+  expect(kinds('pull_request_review_comment', { pull_request: { number: 5 }, comment: { id: 78 } }))
+    .toEqual([{ kind: 'pull-requests', numbers: [5] }, { kind: 'activity-comment', commentType: 'review-comment', commentId: '78' }])
   expect(interpretGitHubWebhook('pull_request', { repository: { id: 42, full_name: 'acme/app' }, number: 5 })).toEqual({ kind: 'ignored' })
   expect(interpretGitHubWebhook('ping', {})).toEqual({ kind: 'ping' })
 })
@@ -203,6 +233,13 @@ test('rejects a queue message that is not a sync job', () => {
   expect(() => parseGitHubSyncJob({ ...job, repository: 'acme/app/../x' })).toThrow(TypeError)
   expect(() => parseGitHubSyncJob({ ...job, attempt: 9 })).toThrow(TypeError)
   expect(() => parseGitHubSyncJob({ ...job, kind: 'delete-everything' })).toThrow(TypeError)
+  const base = { installationId: '7', repositoryId: '42', repository: 'acme/app', attempt: 0 }
+  const push: GitHubSyncJob = { ...base, kind: 'activity-push', branch: 'main', defaultBranch: true, shas: ['a'.repeat(40)], paths: ['docs/a.md'] }
+  expect(parseGitHubSyncJob(push)).toEqual(push)
+  expect(() => parseGitHubSyncJob({ ...push, paths: ['../secret.md'] })).toThrow(TypeError)
+  expect(() => parseGitHubSyncJob({ ...push, shas: ['not-a-sha'] })).toThrow(TypeError)
+  expect(() => parseGitHubSyncJob({ ...base, kind: 'activity-comment', commentType: 'comment', commentId: '0' })).toThrow(TypeError)
+  expect(parseGitHubSyncJob({ ...base, kind: 'activity-review', number: 5, reviewId: '9' })).toMatchObject({ reviewId: '9' })
 })
 
 test('reads the checks, reviews, and conflict state of a GraphQL pull request', () => {
@@ -268,7 +305,10 @@ test('accepts only signed webhooks and queues their job', async () => {
   expect(await receiveGitHubWebhook({ credentials, queue }, { ...delivery, signature: 'sha256=' + '0'.repeat(64) })).toEqual({ kind: 'unauthorized' })
   expect(queue.sent).toEqual([])
   expect(await receiveGitHubWebhook({ credentials, queue }, delivery)).toEqual({ kind: 'accepted' })
-  expect(queue.sent).toEqual([{ job: { installationId: '7', repositoryId: '42', repository: 'acme/app', attempt: 0, kind: 'pull-requests', numbers: [5] }, delaySeconds: 0 }])
+  expect(queue.sent).toEqual([
+    { job: { installationId: '7', repositoryId: '42', repository: 'acme/app', attempt: 0, kind: 'pull-requests', numbers: [5] }, delaySeconds: 0 },
+    { job: { installationId: '7', repositoryId: '42', repository: 'acme/app', attempt: 0, kind: 'activity-issue', number: 5 }, delaySeconds: 0 },
+  ])
   const invalid = new TextEncoder().encode('{')
   expect(await receiveGitHubWebhook({ credentials, queue }, { eventName: 'pull_request', signature: signGitHubWebhookBody(WEBHOOK_SECRET, invalid), rawBody: invalid }))
     .toEqual({ kind: 'invalid' })
@@ -422,7 +462,7 @@ test('links only repositories the App can read to an existing Team', async () =>
   const queue = new InMemoryGitHubSyncQueue()
   const { gateway } = fakeGateway([])
   const dependencies = { store, credentials, gateway, queue }
-  const context = { teamExists: async (teamId: string) => teamId === 'core-team', now: '2026-11-28T00:00:00.000Z' }
+  const context = { targetExists: async (teamId: string) => teamId === 'core-team', now: '2026-11-28T00:00:00.000Z' }
   await expect(saveGitHubRepositoryLink(dependencies, WORKSPACE_ID, '43', { teamId: 'core-team' }, context))
     .rejects.toMatchObject({ code: 'GitHubRepositoryNotFound' })
   await expect(saveGitHubRepositoryLink(dependencies, WORKSPACE_ID, '42', { teamId: 'other' }, context))
@@ -431,13 +471,13 @@ test('links only repositories the App can read to an existing Team', async () =>
     .rejects.toMatchObject({ code: 'GitHubAppNotConfigured' })
   expect(await saveGitHubRepositoryLink(dependencies, WORKSPACE_ID, '42', { teamId: 'core-team' }, context))
     .toMatchObject({ repositoryId: '42', teamId: 'core-team', revision: 1 })
-  expect(queue.sent.map((sent) => sent.job.kind)).toEqual(['repository'])
+  expect(queue.sent.map((sent) => sent.job.kind)).toEqual(['repository', 'activity-repository'])
   // Retrying the same save, as after a queue failure, queues the first sync again without a conflict.
   expect(await saveGitHubRepositoryLink(dependencies, WORKSPACE_ID, '42', { teamId: 'core-team' }, context))
     .toMatchObject({ revision: 1 })
-  expect(queue.sent.map((sent) => sent.job.kind)).toEqual(['repository', 'repository'])
+  expect(queue.sent.map((sent) => sent.job.kind)).toEqual(['repository', 'activity-repository', 'repository', 'activity-repository'])
   // A save made from an older revision for another Team still conflicts.
-  const contextWithSecond = { ...context, teamExists: async (teamId: string) => teamId === 'core-team' || teamId === 'web-team' }
+  const contextWithSecond = { ...context, targetExists: async (teamId: string) => teamId === 'core-team' || teamId === 'web-team' }
   await expect(saveGitHubRepositoryLink(dependencies, WORKSPACE_ID, '42', { teamId: 'web-team' }, contextWithSecond))
     .rejects.toMatchObject({ code: 'GitHubRepositoryLinkConflict' })
   expect(await saveGitHubRepositoryLink(dependencies, WORKSPACE_ID, '42', { teamId: 'core-team', expectedRevision: 1 }, context))

@@ -1,8 +1,14 @@
-import type { GitHubRepositoryLink, GitHubRepositoryLinkListResponse } from '@mukuroji/contracts'
+import {
+  GITHUB_DEFAULT_DOCUMENT_PATHS,
+  GITHUB_DOCUMENT_PATHS_MAX,
+  isGitHubDocumentPathPattern,
+  type GitHubRepositoryLink,
+  type GitHubRepositoryLinkListResponse,
+} from '@mukuroji/contracts'
 import { useState } from 'react'
 import type { MessageKey } from '../../../shared/i18n/i18n'
 import { SectionHeader } from '../../../shared/ui/WorkbenchPrimitives'
-import type { GitHubSettingsOperationError } from '../mutations/useGitHubSettings'
+import type { GitHubRepositoryLinkInput, GitHubSettingsOperationError } from '../mutations/useGitHubSettings'
 
 /** Team an administrator can link a repository to. */
 export type GitHubRepositoryTeamOption = {
@@ -10,6 +16,26 @@ export type GitHubRepositoryTeamOption = {
   id: string
   /** Team name. */
   name: string
+  /** Projects of the Team that can narrow who reads a repository's activity. */
+  projects?: readonly GitHubRepositoryProjectOption[]
+}
+
+/** Project of a Team that a repository link can name. */
+export type GitHubRepositoryProjectOption = {
+  /** Project ID. */
+  id: string
+  /** Project name. */
+  name: string
+}
+
+/** Unsaved choices for one repository. */
+type LinkDraft = {
+  /** Chosen Team, or empty for none. */
+  teamId: string
+  /** Chosen Project, or empty for the whole Team. */
+  projectId: string
+  /** Document path patterns as typed, separated by commas or line breaks. */
+  documentPaths: string
 }
 
 /** Inputs of the GitHub repository link settings. */
@@ -28,8 +54,8 @@ export type GitHubRepositoryLinksPanelProps = {
   teams: readonly GitHubRepositoryTeamOption[]
   /** Localized message resolver. */
   t: (key: MessageKey) => string
-  /** Links a repository to a Team. */
-  onLink: (repository: GitHubRepositoryLink, teamId: string) => void
+  /** Links a repository to a Team, with its reader Project and document paths. */
+  onLink: (repository: GitHubRepositoryLink, input: GitHubRepositoryLinkInput) => void
   /** Removes a repository's link. */
   onUnlink: (repository: GitHubRepositoryLink) => void
   /** Loads the listing again. */
@@ -63,7 +89,7 @@ export function GitHubRepositoryLinksPanel({
   onUnlink,
   onReload,
 }: GitHubRepositoryLinksPanelProps) {
-  const [selected, setSelected] = useState<Record<string, string>>({})
+  const [drafts, setDrafts] = useState<Record<string, LinkDraft>>({})
   const busy = busyOperation !== undefined
 
   return (
@@ -98,60 +124,114 @@ export function GitHubRepositoryLinksPanel({
             ) : null}
             <ul className="divide-y divide-[var(--workbench-border)]">
               {listing.repositories.map((repository) => {
-                const choice = selected[repository.repositoryId] ?? repository.teamId ?? ''
-                const unchanged = choice === (repository.teamId ?? '')
+                const saved = savedDraft(repository)
+                const draft = drafts[repository.repositoryId] ?? saved
+                const documentPaths = splitDocumentPaths(draft.documentPaths)
+                const pathsValid = documentPaths.length <= GITHUB_DOCUMENT_PATHS_MAX && documentPaths.every(isGitHubDocumentPathPattern)
+                const unchanged = draft.teamId === saved.teamId && draft.projectId === saved.projectId &&
+                  documentPaths.join('\n') === splitDocumentPaths(saved.documentPaths).join('\n')
+                const projects = teams.find((team) => team.id === draft.teamId)?.projects ?? []
+                /**
+                 * Replaces part of this repository's unsaved choices.
+                 *
+                 * @param change - Fields to replace.
+                 */
+                const update = (change: Partial<LinkDraft>) =>
+                  setDrafts((current) => ({ ...current, [repository.repositoryId]: { ...draft, ...change } }))
+                const idPrefix = `github-repository-${repository.repositoryId}`
                 return (
                   <li
-                    className="flex min-w-0 flex-wrap items-center justify-between gap-3 px-5 py-4"
+                    className="flex min-w-0 flex-col gap-3 px-5 py-4"
                     data-testid="github-repository-link"
                     key={repository.repositoryId}
                   >
-                    <div className="min-w-0">
-                      <p className="break-all font-mono text-sm font-semibold text-[var(--workbench-text)]">{repository.repository}</p>
-                      <p className="text-xs font-medium text-[var(--workbench-muted)]">
-                        {repository.private ? t('githubReviews.links.private') : null}
-                      </p>
-                    </div>
-                    <div className="flex flex-wrap items-center gap-2">
-                      <label className="sr-only" htmlFor={`github-repository-team-${repository.repositoryId}`}>
-                        {`${t('githubReviews.links.team')}: ${repository.repository}`}
-                      </label>
-                      <select
-                        className="workbench-input min-h-10 px-3"
-                        disabled={busy}
-                        id={`github-repository-team-${repository.repositoryId}`}
-                        onChange={(event) => {
-                          const teamId = event.currentTarget.value
-                          setSelected((current) => ({ ...current, [repository.repositoryId]: teamId }))
-                        }}
-                        value={choice}
-                      >
-                        <option value="">{t('githubReviews.links.unlinked')}</option>
-                        {teams.map((team) => <option key={team.id} value={team.id}>{team.name}</option>)}
-                      </select>
-                      <button
-                        className="workbench-button-primary min-h-10 px-4"
-                        disabled={busy || unchanged || choice === ''}
-                        onClick={() => onLink(repository, choice)}
-                        type="button"
-                      >
-                        {t('githubReviews.links.save')}
-                      </button>
-                      {repository.teamId ? (
-                        <button
-                          className="workbench-button-secondary min-h-10 px-4"
+                    <div className="flex min-w-0 flex-wrap items-center justify-between gap-3">
+                      <div className="min-w-0">
+                        <p className="break-all font-mono text-sm font-semibold text-[var(--workbench-text)]">{repository.repository}</p>
+                        <p className="text-xs font-medium text-[var(--workbench-muted)]">
+                          {repository.private ? t('githubReviews.links.private') : null}
+                        </p>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <label className="sr-only" htmlFor={`${idPrefix}-team`}>
+                          {`${t('githubReviews.links.team')}: ${repository.repository}`}
+                        </label>
+                        <select
+                          className="workbench-input min-h-10 px-3"
                           disabled={busy}
-                          onClick={() => {
-                            // Forget the pending choice so the row shows the stored Team until the unlink succeeds.
-                            setSelected((current) => Object.fromEntries(Object.entries(current).filter(([id]) => id !== repository.repositoryId)))
-                            onUnlink(repository)
-                          }}
+                          id={`${idPrefix}-team`}
+                          onChange={(event) => update({ teamId: event.currentTarget.value, projectId: '' })}
+                          value={draft.teamId}
+                        >
+                          <option value="">{t('githubReviews.links.unlinked')}</option>
+                          {teams.map((team) => <option key={team.id} value={team.id}>{team.name}</option>)}
+                        </select>
+                        <button
+                          className="workbench-button-primary min-h-10 px-4"
+                          disabled={busy || unchanged || draft.teamId === '' || !pathsValid}
+                          onClick={() => onLink(repository, {
+                            teamId: draft.teamId,
+                            ...(draft.projectId === '' ? {} : { projectId: draft.projectId }),
+                            documentPaths,
+                          })}
                           type="button"
                         >
-                          {t('githubReviews.links.unlink')}
+                          {t('githubReviews.links.save')}
                         </button>
-                      ) : null}
+                        {repository.teamId ? (
+                          <button
+                            className="workbench-button-secondary min-h-10 px-4"
+                            disabled={busy}
+                            onClick={() => {
+                              // Forget the pending choices so the row shows the stored link until the unlink succeeds.
+                              setDrafts((current) => Object.fromEntries(Object.entries(current).filter(([id]) => id !== repository.repositoryId)))
+                              onUnlink(repository)
+                            }}
+                            type="button"
+                          >
+                            {t('githubReviews.links.unlink')}
+                          </button>
+                        ) : null}
+                      </div>
                     </div>
+                    {draft.teamId === '' ? null : (
+                      <div className="grid min-w-0 gap-3 sm:grid-cols-2">
+                        <label className="flex min-w-0 flex-col gap-1 text-xs font-semibold text-[var(--workbench-muted)]" htmlFor={`${idPrefix}-project`}>
+                          {t('githubReviews.links.project')}
+                          <select
+                            className="workbench-input min-h-10 px-3"
+                            disabled={busy}
+                            id={`${idPrefix}-project`}
+                            onChange={(event) => update({ projectId: event.currentTarget.value })}
+                            value={draft.projectId}
+                          >
+                            <option value="">{t('githubReviews.links.wholeTeam')}</option>
+                            {projects.map((project) => <option key={project.id} value={project.id}>{project.name}</option>)}
+                            {draft.projectId !== '' && !projects.some((project) => project.id === draft.projectId) ? (
+                              <option value={draft.projectId}>{draft.projectId}</option>
+                            ) : null}
+                          </select>
+                        </label>
+                        <label className="flex min-w-0 flex-col gap-1 text-xs font-semibold text-[var(--workbench-muted)]" htmlFor={`${idPrefix}-paths`}>
+                          {t('githubReviews.links.documentPaths')}
+                          <input
+                            aria-describedby={`${idPrefix}-paths-help`}
+                            aria-invalid={!pathsValid}
+                            className="workbench-input min-h-10 px-3 font-mono"
+                            disabled={busy}
+                            id={`${idPrefix}-paths`}
+                            onChange={(event) => update({ documentPaths: event.currentTarget.value })}
+                            value={draft.documentPaths}
+                          />
+                          <span
+                            className={pathsValid ? 'font-medium' : 'font-semibold text-[var(--workbench-danger)]'}
+                            id={`${idPrefix}-paths-help`}
+                          >
+                            {t(pathsValid ? 'githubReviews.links.documentPathsHelp' : 'githubReviews.links.documentPathsInvalid')}
+                          </span>
+                        </label>
+                      </div>
+                    )}
                   </li>
                 )
               })}
@@ -161,4 +241,28 @@ export function GitHubRepositoryLinksPanel({
       </div>
     </section>
   )
+}
+
+/**
+ * Builds the choices a repository's saved link stands for.
+ *
+ * @param repository - Repository and its link.
+ * @returns The saved Team, Project, and document paths as the form shows them.
+ */
+function savedDraft(repository: GitHubRepositoryLink): LinkDraft {
+  return {
+    teamId: repository.teamId ?? '',
+    projectId: repository.projectId ?? '',
+    documentPaths: (repository.documentPaths ?? GITHUB_DEFAULT_DOCUMENT_PATHS).join(', '),
+  }
+}
+
+/**
+ * Splits typed document path patterns, dropping blanks and repeats.
+ *
+ * @param value - Patterns separated by commas or line breaks.
+ * @returns The patterns in typed order.
+ */
+function splitDocumentPaths(value: string): string[] {
+  return [...new Set(value.split(/[,\n]/u).map((pattern) => pattern.trim()).filter((pattern) => pattern.length > 0))]
 }

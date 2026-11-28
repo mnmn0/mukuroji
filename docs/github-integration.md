@@ -1,7 +1,10 @@
-# GitHub 連携（pull request のレビュー inbox）
+# GitHub 連携（pull request のレビュー inbox と GitHub の活動の取り込み）
 
 GitHub App の webhook を合図に pull request の今の状態を読み直し、自分が作った pull request と
 レビューを頼まれた pull request を一覧にします。設計の判断は [ADR 0079](adr/0079-github-app-pull-request-review-inbox.md) にあります。
+
+同じ webhook で issue・pull request・コメント・レビュー・CI・commit・repository の文書も読み直して写しを保存し、
+Work Item のキーを書いたものをその Work Item に出します（[ADR 0112](adr/0112-github-activity-ingest.md)）。
 
 GitHub App を作って secret を入れるまでは何も動きません。webhook は `404` を返し、毎時の reconcile は何もしません。
 
@@ -18,9 +21,11 @@ deploy する人（Shinji）が1回だけ行います。
 2. **GitHub App を作る**：GitHub の Settings → Developer settings → GitHub Apps → New GitHub App。
    - Homepage URL：アプリの origin
    - Webhook：Active にし、URL は手順 1 の `GitHubAppWebhookUrl`。Secret は 20 文字以上の乱数（例：`openssl rand -hex 32`）
-   - Repository permissions（すべて Read-only）：Pull requests、Checks、Commit statuses、Contents、Metadata
+   - Repository permissions（すべて Read-only）：Pull requests、Issues、Checks、Commit statuses、Contents、Metadata
    - Subscribe to events：Pull request、Pull request review、Pull request review comment、Pull request review thread、
-     Check run、Check suite、Status、Push
+     Check run、Check suite、Status、Push、Issues、Issue comment
+   - すでに App を作ってある場合は、Issues の権限と Issues・Issue comment の event を足し、install 先の画面で権限の変更を承認します。
+     承認するまで issue とコメントは取り込まれません（pull request・レビュー・CI・commit・文書は取り込まれます）。
    - Where can this GitHub App be installed?：Only on this account
 3. **秘密鍵を作る**：App の画面の「Generate a private key」で PEM をダウンロードします（RSA 鍵）。
 4. **App を install する**：App の「Install App」から、使う repository を選んで install します。
@@ -39,7 +44,8 @@ deploy する人（Shinji）が1回だけ行います。
    あわせて App の Install App 画面で、install 先がこの Workspace の組織だけであることを確かめます。
 7. **repository を Team に link する**：Workspace 管理者が **設定** → **Workspace 管理** → **GitHub リポジトリ** で
    Team を選びます（API は `PUT /api/workspace/github/repositories/:repositoryId`、body `{"teamId": "..."}`）。
-   link した repository の open な pull request はすぐに読み込まれます。
+   任意で `projectId`（活動を読める Project）と `documentPaths`（取り込む文書の path。省略すると `docs/**` と `*.md`、空の配列で取り込まない）も送れます。
+   link した repository の open な pull request はすぐに読み込まれ、90 日以内に更新された issue・コメントと文書も次の job で読み込まれます。
 8. **member が GitHub login を登録する**：各 member が **設定** → **個人** → **GitHub** で登録します
    （API は `PUT /api/me/github-login`、body `{"githubLogin": "..."}`）。
 
@@ -75,6 +81,27 @@ deploy する人（Shinji）が1回だけ行います。
 - 5 回失敗した job（再試行で直らない失敗も含む）、job として読めない message、再試行を使い切った reconcile は `GitHubSyncDlq` に入り、alarm が鳴ります。
   queue の最古の job が 15 分を超えたときも alarm が鳴ります。
 
+## GitHub の活動の取り込み
+
+worker は次の job で GitHub の今の状態を REST / GraphQL で読み直し、写しを保存します。`syncedAt` が保存済みより新しいときだけ上書きし、
+読み直しが `404`・`410`・`301` なら本文のない tombstone に置き換えます。
+
+| event | 読み直すもの |
+| --- | --- |
+| `issues`・`pull_request` | その issue・pull request |
+| `issue_comment`・`pull_request_review_comment` | そのコメント |
+| `pull_request_review` | そのレビュー |
+| `check_suite` | その check suite |
+| `push` | push された commit（20 個まで）。default branch なら、文書の path に合う file（50 個まで） |
+
+- 題名・本文・branch 名・commit message から Work Item のキー（大文字の `MK-123` の形。branch 名は小文字でも可）と、
+  link 済み repository への `owner/repo#番号`・`#番号` を合わせて 20 個まで拾います。commit はキーか参照を含むものだけを保存します。
+- 本文は 8,000 文字、文書は 32,000 文字で切ります。文書は `.md`・`.mdx`・`.markdown`・`.txt`・`.adoc`・`.rst` の 1 MiB までの UTF-8 の file だけです。
+- 毎時の reconcile が、repository ごとに 24 時間に 1 回、前回の照合の 1 時間前から後に更新された issue・pull request・コメントを
+  1,000 件まで読み、default branch の tree と保存済みの文書を比べて 50 file まで読み直します。link した直後と link 先を変えた後は、
+  90 日前から読みます。レビューと check suite は一覧で照合できないので、webhook を取りこぼすと次の event まで古いままです。
+- link を外した repository の写しと索引は、毎時の reconcile が 1 回 500 行ずつ消します。
+
 ## 受信箱の通知
 
 worker は snapshot を書く前に、保存済みの snapshot と比べて次の通知を audit event として書きます。
@@ -106,6 +133,7 @@ collaboration projection がそれを受信箱の通知にし、届ける時点�
 | PUT | `/api/workspace/github/repositories/:repositoryId` | Workspace 管理 | Team に link（`expectedRevision` で競合を検出） |
 | DELETE | `/api/workspace/github/repositories/:repositoryId?expectedRevision=` | Workspace 管理 | link を外す |
 | DELETE | `/api/workspace/github/logins/:login` | Workspace 管理 | 他人が登録した login を外す |
+| GET | `/api/teams/:teamId/issues/:issueId/github-activity` | Work Item の閲覧 | Work Item のキーを書いた GitHub の活動 |
 
 - inbox は、閲覧者が読める Team に link された repository の pull request だけを返します。
   `created` は自分が作ったもの、`to-review` は他人が作った open なもののうち、自分がレビューを頼まれたか、すでにレビューしたものです。
@@ -116,6 +144,9 @@ collaboration projection がそれを受信箱の通知にし、届ける時点�
 - App が未設定のとき、inbox は `configured: false` を返し、link の変更は `409` です。
 - link の保存で最初の同期 job を queue に積めなかったときは `503` です。同じ request をもう一度送ると、link はそのままで job だけを積み直します。
 - Enterprise の Team 単位の role で Team を読める member にも、その Team に link された repository の pull request が出ます。
+- `github-activity` は Work Item の今のキーで key 索引を最大 200 件読み、その中の issue・pull request を参照した写しを 1 段だけ足して、
+  閲覧者が読める link 先（Project を指定した link はその Project の viewer、なければ Team の viewer）のものを新しい順に 50 件返します。
+  それより多いときは `truncated: true` が付きます。
 
 ## 保存する行
 
@@ -128,6 +159,12 @@ Planning table の Workspace の pk の下に置きます（新しい table は�
 | `GITHUB_LOGIN#<小文字の login>` | login の持ち主（重複登録の防止） |
 | `GITHUB_MEMBER#<member>` | member の login |
 | `GITHUB_PULL_REQUEST#<repositoryId>#<番号>` | pull request の snapshot |
+| `GITHUB_ITEM#<repositoryId>#<種類>#<ID>` | GitHub の活動の写し（種類は `issue`・`comment`・`review`・`review-comment`・`check-suite`・`commit`・`document`） |
+| `GITHUB_KEY#<Work Item key>#<更新時刻>#<repositoryId>#<種類>#<ID>` | 写しを Work Item key から引く索引 |
+| `GITHUB_REF#<repositoryId>#<番号>#<更新時刻>#<repositoryId>#<種類>#<ID>` | issue・pull request を参照した写しを引く索引 |
+| `GITHUB_INGEST#<repositoryId>` | 毎日の照合の位置と、照合したときの link の revision |
+
+写しと索引と照合の位置は、link の revision を確かめる条件と同じ transaction で書きます。link を変えた後に読んだ古い job は書きません。
 
 link と login の変更は audit event（`workspace.github_repository_linked` / `_unlinked`、`member.github_login_saved` / `_removed`）を
 同じ transaction で書きます。login の event は login そのものを書かず、member の audit pseudonym だけで対象を示します。

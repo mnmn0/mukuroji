@@ -1,11 +1,19 @@
 import { afterEach, expect, test } from 'bun:test'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { MemoryRouter } from 'react-router'
+import { listWorkItemGitHubActivity } from '../src/features/github-reviews/api/githubActivity'
 import { readPullRequestInbox, saveGitHubRepositoryLink } from '../src/features/github-reviews/api/githubReviews'
-import { createdInboxFixture, githubReviewTeamsFixture, repositoryLinksFixture, toReviewInboxFixture } from '../src/features/github-reviews/fixtures'
+import {
+  createdInboxFixture,
+  githubReviewTeamsFixture,
+  repositoryLinksFixture,
+  toReviewInboxFixture,
+  workItemGitHubActivityFixture,
+} from '../src/features/github-reviews/fixtures'
 import { GitHubLoginPanel } from '../src/features/github-reviews/ui/GitHubLoginPanel'
 import { GitHubRepositoryLinksPanel } from '../src/features/github-reviews/ui/GitHubRepositoryLinksPanel'
 import { PullRequestInbox, type PullRequestInboxProps } from '../src/features/github-reviews/ui/PullRequestInbox'
+import { WorkItemGitHubActivityPanel } from '../src/features/github-reviews/ui/WorkItemGitHubActivityPanel'
 import { createTranslator } from '../src/shared/i18n/i18n'
 
 const originalFetch = globalThis.fetch
@@ -112,4 +120,35 @@ test('renders the GitHub settings panels', () => {
   expect(links).toContain('acme/app')
   expect(links).toContain('紐付けを外す')
   expect(links).toContain('非公開')
+  expect(links).toContain('Refero')
+  expect(links).toContain('value="docs/**"')
+})
+
+test('reads a Work Item\'s GitHub activity and drops items that do not link to GitHub', async () => {
+  const requests: string[] = []
+  const body = { ...workItemGitHubActivityFixture, items: [...workItemGitHubActivityFixture.items, { ...workItemGitHubActivityFixture.items[0], url: 'https://evil.example/x' }] }
+  globalThis.fetch = Object.assign(async (input: string | URL | Request) => {
+    requests.push(String(input))
+    return new Response(JSON.stringify(body), { status: 200 })
+  }, { preconnect: originalFetch.preconnect })
+  const activity = await listWorkItemGitHubActivity('token', 'core-team', 'onboarding-friction')
+  expect(requests[0]).toContain('/teams/core-team/issues/onboarding-friction/github-activity')
+  expect(activity.items.map((item) => item.url)).toEqual(workItemGitHubActivityFixture.items.map((item) => item.url))
+  expect(activity.truncated).toBe(true)
+})
+
+test('renders a Work Item\'s GitHub activity with each item\'s kind and place', () => {
+  const t = createTranslator('ja')
+  const markup = renderToStaticMarkup(
+    <WorkItemGitHubActivityPanel activity={workItemGitHubActivityFixture} formatDateTime={(value) => value.slice(0, 10)} hasLoadError={false} isLoading={false} t={t} onReload={noop} />,
+  )
+  expect(markup).toContain('CORE-7 Fix sign-in')
+  expect(markup).toContain('acme/app #12')
+  expect(markup).toContain('acme/app docs/sign-in.md')
+  expect(markup).toContain('ドキュメント')
+  expect(markup).toContain('一部だけを表示')
+  const empty = renderToStaticMarkup(
+    <WorkItemGitHubActivityPanel activity={{ items: [] }} formatDateTime={(value) => value} hasLoadError={false} isLoading={false} t={t} onReload={noop} />,
+  )
+  expect(empty).toContain('このキーを含む GitHub の活動はまだありません')
 })

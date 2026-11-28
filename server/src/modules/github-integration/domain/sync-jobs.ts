@@ -18,6 +18,18 @@ const INSTALLATION_ID_PATTERN = /^[1-9][0-9]{0,19}$/u
 /** Branch names longer than this are not synchronized. */
 const BRANCH_NAME_MAX_LENGTH = 255
 
+/** Most commits one push job reads (ADR 0112). */
+export const GITHUB_PUSH_JOB_MAX_COMMITS = 20
+
+/** Most changed files one push job reads (ADR 0112). */
+export const GITHUB_PUSH_JOB_MAX_PATHS = 50
+
+/** Longest file path a push job carries. */
+const FILE_PATH_MAX_LENGTH = 1_024
+
+/** File extensions a push job considers as possible documents; the worker applies the link's patterns. */
+const DOCUMENT_EXTENSION_PATTERN = /\.(?:md|mdx|markdown|txt|adoc|rst)$/iu
+
 /** Repository a sync job reads, as the signed webhook named it. */
 export type GitHubSyncJobRepository = {
   /** GitHub App installation the delivery came from. */
@@ -58,64 +70,206 @@ export type GitHubSyncJob = GitHubSyncJobRepository & {
     /** Read every open pull request; queued when an administrator links the repository. */
     kind: 'repository'
   }
+  | GitHubActivityJobTarget
 )
+
+/** What an ingest job reads (ADR 0112). */
+export type GitHubActivityJobTarget =
+  | {
+    /** Read an issue or pull request. */
+    kind: 'activity-issue'
+    /** Number. */
+    number: number
+  }
+  | {
+    /** Read an issue comment or a pull request review comment. */
+    kind: 'activity-comment'
+    /** Which kind of comment. */
+    commentType: 'comment' | 'review-comment'
+    /** Comment ID. */
+    commentId: string
+  }
+  | {
+    /** Read a pull request review. */
+    kind: 'activity-review'
+    /** Pull request number. */
+    number: number
+    /** Review ID. */
+    reviewId: string
+  }
+  | {
+    /** Read a check suite. */
+    kind: 'activity-check-suite'
+    /** Check suite ID. */
+    checkSuiteId: string
+  }
+  | {
+    /** Read pushed commits and, on the default branch, the changed documents. */
+    kind: 'activity-push'
+    /** Branch without `refs/heads/`. */
+    branch: string
+    /** Whether the branch is the repository's default branch. */
+    defaultBranch: boolean
+    /** Commits, newest last. */
+    shas: string[]
+    /** Changed files that may be documents. */
+    paths: string[]
+  }
+  | {
+    /** Compare the repository's items now; queued when an administrator links the repository. */
+    kind: 'activity-repository'
+  }
 
 /** Result of reading one webhook delivery. */
 export type GitHubWebhookInterpretation =
-  | { kind: 'job', job: GitHubSyncJob }
+  | { kind: 'jobs', jobs: GitHubSyncJob[] }
   | { kind: 'ping' }
   | { kind: 'ignored' }
 
 /**
- * Turns a signature-verified webhook delivery into a sync job (ADR 0079).
+ * Turns a signature-verified webhook delivery into sync jobs (ADR 0079, ADR 0112).
  *
- * `pull_request`, `pull_request_review`, `check_suite`, `check_run`, `status`, and `push` are
- * read; every other event, and a delivery without an installation or repository, is ignored.
+ * Pull request, review, check, status, and push events are read for the snapshots (ADR 0079);
+ * issue, comment, review, check suite, and push events are also read for the ingested copies
+ * (ADR 0112). Every other event, and a delivery without an installation or repository, is ignored.
  *
  * @param eventName - `X-GitHub-Event` header.
  * @param payload - Parsed JSON body.
- * @returns The job, a ping, or ignored.
+ * @returns The jobs, a ping, or ignored.
  */
 export function interpretGitHubWebhook(eventName: string, payload: unknown): GitHubWebhookInterpretation {
   if (eventName === 'ping') return { kind: 'ping' }
   if (!isRecord(payload)) return { kind: 'ignored' }
   const repository = readRepository(payload)
   if (!repository) return { kind: 'ignored' }
+  const targets = interpretTargets(eventName, payload)
+  if (targets.length === 0) return { kind: 'ignored' }
+  return { kind: 'jobs', jobs: targets.map((target) => ({ ...repository, attempt: 0, ...target })) }
+}
+
+/** What one job reads, without the repository and the attempt. */
+type GitHubSyncJobTarget = DistributiveOmit<GitHubSyncJob, keyof GitHubSyncJobRepository | 'attempt'>
+
+/** `Omit` applied to each member of a union. */
+type DistributiveOmit<T, K extends PropertyKey> = T extends unknown ? Omit<T, K> : never
+
+/**
+ * Lists the jobs one delivery implies: the pull request snapshot reads of ADR 0079 and the ingest
+ * reads of ADR 0112.
+ *
+ * @param eventName - `X-GitHub-Event` header.
+ * @param payload - Webhook body.
+ * @returns The job targets; empty for an event that is not read.
+ */
+function interpretTargets(eventName: string, payload: Record<string, unknown>): GitHubSyncJobTarget[] {
+  const pullRequestNumber = readNumber(isRecord(payload.pull_request) ? payload.pull_request.number : payload.number)
   switch (eventName) {
     case 'pull_request':
-    case 'pull_request_review':
-    case 'pull_request_review_comment':
-    case 'pull_request_review_thread': {
-      const number = readNumber(isRecord(payload.pull_request) ? payload.pull_request.number : payload.number)
-      return number === undefined ? { kind: 'ignored' } : job(repository, { kind: 'pull-requests', numbers: [number] })
+      return pullRequestNumber === undefined
+        ? []
+        : [{ kind: 'pull-requests', numbers: [pullRequestNumber] }, { kind: 'activity-issue', number: pullRequestNumber }]
+    case 'pull_request_review': {
+      if (pullRequestNumber === undefined) return []
+      const reviewId = readId(isRecord(payload.review) ? payload.review.id : undefined)
+      return [
+        { kind: 'pull-requests', numbers: [pullRequestNumber] },
+        ...(reviewId === undefined ? [] : [{ kind: 'activity-review' as const, number: pullRequestNumber, reviewId }]),
+      ]
+    }
+    case 'pull_request_review_comment': {
+      if (pullRequestNumber === undefined) return []
+      const commentId = readId(isRecord(payload.comment) ? payload.comment.id : undefined)
+      return [
+        { kind: 'pull-requests', numbers: [pullRequestNumber] },
+        ...(commentId === undefined ? [] : [{ kind: 'activity-comment' as const, commentType: 'review-comment' as const, commentId }]),
+      ]
+    }
+    case 'pull_request_review_thread':
+      return pullRequestNumber === undefined ? [] : [{ kind: 'pull-requests', numbers: [pullRequestNumber] }]
+    case 'issues': {
+      const number = readNumber(isRecord(payload.issue) ? payload.issue.number : undefined)
+      return number === undefined ? [] : [{ kind: 'activity-issue', number }]
+    }
+    case 'issue_comment': {
+      const commentId = readId(isRecord(payload.comment) ? payload.comment.id : undefined)
+      return commentId === undefined ? [] : [{ kind: 'activity-comment', commentType: 'comment', commentId }]
     }
     case 'check_suite':
     case 'check_run': {
       const subject = eventName === 'check_suite' ? payload.check_suite : payload.check_run
-      if (!isRecord(subject)) return { kind: 'ignored' }
+      if (!isRecord(subject)) return []
+      const checkSuiteId = eventName === 'check_suite' ? readId(subject.id) : undefined
+      const activity = checkSuiteId === undefined ? [] : [{ kind: 'activity-check-suite' as const, checkSuiteId }]
       const numbers = readPullRequestNumbers(subject.pull_requests)
-      if (numbers.length > 0) return job(repository, { kind: 'pull-requests', numbers })
+      if (numbers.length > 0) return [{ kind: 'pull-requests', numbers }, ...activity]
       // GitHub leaves the list empty for a pull request from a fork, so the commit is looked up.
       const sha = readSha(subject.head_sha)
-      return sha === undefined ? { kind: 'ignored' } : job(repository, { kind: 'commit', sha })
+      return [...(sha === undefined ? [] : [{ kind: 'commit' as const, sha }]), ...activity]
     }
     case 'status': {
       const sha = readSha(payload.sha)
-      return sha === undefined ? { kind: 'ignored' } : job(repository, { kind: 'commit', sha })
+      return sha === undefined ? [] : [{ kind: 'commit', sha }]
     }
     case 'push': {
       if (payload.deleted === true || typeof payload.ref !== 'string' || !payload.ref.startsWith('refs/heads/')) {
-        return { kind: 'ignored' }
+        return []
       }
       const branch = payload.ref.slice('refs/heads/'.length)
-      if (!isBranchName(branch)) return { kind: 'ignored' }
-      // A push to a head branch also sends `pull_request` `synchronize`, so the push itself only
+      if (!isBranchName(branch)) return []
+      const defaultBranch = isRecord(payload.repository) && payload.repository.default_branch === branch
+      const { shas, paths } = readPushedCommits(payload.commits)
+      // A push to a head branch also sends `pull_request` `synchronize`, so the snapshot read only
       // matters for pull requests that target the branch: their conflict state may have changed.
-      return job(repository, { kind: 'base-branch', branch })
+      return [
+        { kind: 'base-branch', branch },
+        ...(shas.length === 0 && paths.length === 0
+          ? []
+          : [{ kind: 'activity-push' as const, branch, defaultBranch, shas, paths: defaultBranch ? paths : [] }]),
+      ]
     }
     default:
-      return { kind: 'ignored' }
+      return []
   }
+}
+
+/**
+ * Reads the commits and the changed possible documents of a push.
+ *
+ * @param value - `commits` array of the push payload.
+ * @returns The last {@link GITHUB_PUSH_JOB_MAX_COMMITS} SHAs and up to {@link GITHUB_PUSH_JOB_MAX_PATHS} paths.
+ */
+function readPushedCommits(value: unknown): { shas: string[], paths: string[] } {
+  if (!Array.isArray(value)) return { shas: [], paths: [] }
+  const shas: string[] = []
+  const paths = new Set<string>()
+  for (const commit of value) {
+    if (!isRecord(commit)) continue
+    const sha = readSha(commit.id)
+    if (sha !== undefined && !shas.includes(sha)) shas.push(sha)
+    for (const field of [commit.added, commit.modified, commit.removed]) {
+      if (!Array.isArray(field)) continue
+      for (const path of field) {
+        if (paths.size < GITHUB_PUSH_JOB_MAX_PATHS && isDocumentCandidate(path)) paths.add(path)
+      }
+    }
+  }
+  return { shas: shas.slice(-GITHUB_PUSH_JOB_MAX_COMMITS), paths: [...paths] }
+}
+
+/**
+ * Checks whether a pushed path may be a document: a bounded relative path with a text extension.
+ *
+ * @param value - Candidate path.
+ * @returns True when the worker should consider it.
+ */
+function isDocumentCandidate(value: unknown): value is string {
+  return typeof value === 'string' &&
+    value.length > 0 &&
+    value.length <= FILE_PATH_MAX_LENGTH &&
+    !value.startsWith('/') &&
+    !/\p{Cc}/u.test(value) &&
+    !value.split('/').some((segment) => segment === '' || segment === '.' || segment === '..') &&
+    DOCUMENT_EXTENSION_PATTERN.test(value)
 }
 
 /**
@@ -159,23 +313,63 @@ export function parseGitHubSyncJob(value: unknown): GitHubSyncJob {
     }
     case 'repository':
       return { ...base, kind: 'repository' }
+    case 'activity-issue': {
+      const number = readNumber(value.number)
+      if (number === undefined) throw new TypeError('GitHub sync job number is invalid.')
+      return { ...base, kind: 'activity-issue', number }
+    }
+    case 'activity-comment': {
+      if ((value.commentType !== 'comment' && value.commentType !== 'review-comment') || !isIdString(value.commentId)) {
+        throw new TypeError('GitHub sync job comment is invalid.')
+      }
+      return { ...base, kind: 'activity-comment', commentType: value.commentType, commentId: value.commentId }
+    }
+    case 'activity-review': {
+      const number = readNumber(value.number)
+      if (number === undefined || !isIdString(value.reviewId)) throw new TypeError('GitHub sync job review is invalid.')
+      return { ...base, kind: 'activity-review', number, reviewId: value.reviewId }
+    }
+    case 'activity-check-suite': {
+      if (!isIdString(value.checkSuiteId)) throw new TypeError('GitHub sync job check suite is invalid.')
+      return { ...base, kind: 'activity-check-suite', checkSuiteId: value.checkSuiteId }
+    }
+    case 'activity-push': {
+      const { branch, defaultBranch, shas, paths } = value
+      if (
+        typeof branch !== 'string' || !isBranchName(branch) || typeof defaultBranch !== 'boolean' ||
+        !Array.isArray(shas) || shas.length > GITHUB_PUSH_JOB_MAX_COMMITS ||
+        !Array.isArray(paths) || paths.length > GITHUB_PUSH_JOB_MAX_PATHS
+      ) {
+        throw new TypeError('GitHub sync job push is invalid.')
+      }
+      const commits = shas.map(readSha)
+      if (commits.some((sha) => sha === undefined) || !paths.every(isDocumentCandidate)) {
+        throw new TypeError('GitHub sync job push is invalid.')
+      }
+      return {
+        ...base,
+        kind: 'activity-push',
+        branch,
+        defaultBranch,
+        shas: commits.filter((sha) => sha !== undefined),
+        paths: paths.filter(isDocumentCandidate),
+      }
+    }
+    case 'activity-repository':
+      return { ...base, kind: 'activity-repository' }
     default:
       throw new TypeError('GitHub sync job kind is invalid.')
   }
 }
 
 /**
- * Builds a first-attempt job.
+ * Checks a GitHub numeric ID carried as a decimal string.
  *
- * @param repository - Repository of the delivery.
- * @param target - What to read.
- * @returns The interpretation carrying the job.
+ * @param value - Candidate.
+ * @returns True for a positive decimal ID.
  */
-function job(
-  repository: GitHubSyncJobRepository,
-  target: { kind: 'pull-requests', numbers: number[] } | { kind: 'commit', sha: string } | { kind: 'base-branch', branch: string },
-): GitHubWebhookInterpretation {
-  return { kind: 'job', job: { ...repository, attempt: 0, ...target } }
+function isIdString(value: unknown): value is string {
+  return typeof value === 'string' && INSTALLATION_ID_PATTERN.test(value)
 }
 
 /**

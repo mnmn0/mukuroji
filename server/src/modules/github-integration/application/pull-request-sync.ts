@@ -3,8 +3,16 @@ import {
   GITHUB_SYNC_JOB_MAX_ATTEMPTS,
   GITHUB_SYNC_JOB_MAX_NUMBERS,
   interpretGitHubWebhook,
+  type GitHubActivityJobTarget,
   type GitHubSyncJob,
 } from '../domain/sync-jobs'
+import {
+  compareGitHubRepository,
+  isGitHubComparisonDue,
+  processGitHubActivityJob,
+  purgeUnlinkedGitHubActivity,
+  type GitHubActivityDependencies,
+} from './activity-sync'
 import { isExpiredPullRequestSnapshot } from '../domain/pull-request-inbox'
 import { carryLastKnownMergeable, detectPullRequestNotifications } from '../domain/pull-request-notifications'
 import type { GitHubPullRequestSnapshot } from '../domain/pull-request-snapshot'
@@ -81,7 +89,8 @@ export async function receiveGitHubWebhook(
   const interpretation = interpretGitHubWebhook(eventName, payload)
   if (interpretation.kind === 'ping') return { kind: 'pong' }
   if (interpretation.kind === 'ignored') return { kind: 'ignored' }
-  await dependencies.queue.send(interpretation.job)
+  // A failed send answers 503 and GitHub delivers again; every job is safe to run twice.
+  for (const job of interpretation.jobs) await dependencies.queue.send(job)
   return { kind: 'accepted' }
 }
 
@@ -95,6 +104,11 @@ export type GitHubSyncDependencies = {
   queue: GitHubSyncQueue
   /** Inbox notifications of pull request changes. */
   notifications: GitHubPullRequestNotificationSink
+  /**
+   * Ingested copies (ADR 0112); absent where only the pull request snapshots run, in which case
+   * ingest jobs are acknowledged without reading.
+   */
+  activity?: Omit<GitHubActivityDependencies, 'links'>
 }
 
 /** Outcome of one sync job. */
@@ -139,6 +153,11 @@ export async function processGitHubSyncJob(
     // The signed delivery names the repository as it is now, which survives a rename.
     repository: job.repository,
   }
+  if (isActivityJob(job)) {
+    if (!dependencies.activity) return { skipped: true, written: 0, deleted: 0, requeued: false }
+    const result = await processGitHubActivityJob({ links: dependencies.store, ...dependencies.activity }, workspaceId, link, reference, job, now)
+    return { skipped: false, ...result, requeued: false }
+  }
   const syncedAt = now.toISOString()
   let snapshots: GitHubPullRequestSnapshot[]
   let missing: number[] = []
@@ -163,6 +182,16 @@ export async function processGitHubSyncJob(
   const result = await storeSnapshots(dependencies, workspaceId, link, snapshots, missing, syncedAt, job.kind !== 'repository')
   const requeued = await queueMergeableRetries(dependencies, reference, unresolvedNumbers(snapshots), job.attempt + 1)
   return { skipped: false, ...result, requeued }
+}
+
+/**
+ * Checks whether a job reads ingested copies rather than pull request snapshots.
+ *
+ * @param job - Job.
+ * @returns True for an ingest job.
+ */
+function isActivityJob(job: GitHubSyncJob): job is GitHubSyncJob & GitHubActivityJobTarget {
+  return job.kind.startsWith('activity-')
 }
 
 /**
@@ -209,9 +238,9 @@ export type GitHubReconcileResult = {
   repositories: number
   /** Linked repositories whose read failed; the next run tries them again. */
   failedRepositories: number
-  /** Snapshots written. */
+  /** Snapshots and ingested copies written. */
   written: number
-  /** Snapshots deleted: unlinked, expired, or no longer shown by GitHub. */
+  /** Snapshots and ingested copies deleted: unlinked, expired, or no longer shown by GitHub. */
   deleted: number
 }
 
@@ -253,6 +282,8 @@ export async function reconcileGitHubPullRequests(
   const syncedAt = now.toISOString()
   let written = 0
   let failedRepositories = 0
+  const cursors = new Map((dependencies.activity ? await dependencies.activity.store.listIngestCursors(workspaceId) : [])
+    .map((cursor) => [cursor.repositoryId, cursor]))
   for (const link of links) {
     try {
       const name = await dependencies.gateway.readRepositoryName(link)
@@ -285,10 +316,19 @@ export async function reconcileGitHubPullRequests(
       }
       // A conflict state GitHub is still computing is reread shortly, as a webhook sync does.
       await queueMergeableRetries(dependencies, reference, unresolved, 1)
+      if (dependencies.activity && isGitHubComparisonDue(cursors.get(link.repositoryId), link, now)) {
+        // The ingested copies are compared once a day, not every hour (ADR 0112).
+        const compared = await compareGitHubRepository({ links: dependencies.store, ...dependencies.activity }, workspaceId, link, reference, now)
+        written += compared.written
+        deleted += compared.deleted
+      }
     } catch (error) {
       failedRepositories += 1
       onRepositoryError(link, error)
     }
+  }
+  if (dependencies.activity) {
+    deleted += await purgeUnlinkedGitHubActivity(dependencies.activity, workspaceId, new Set(linked.keys()))
   }
   return { repositories: links.length, failedRepositories, written, deleted }
 }

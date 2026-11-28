@@ -1,0 +1,108 @@
+# 0112. GitHub の issue・pull request・コメント・レビュー・CI・commit・repo の文書を読み取り専用の写しとして Planning table に置き、Work Item key で引く
+
+- 状態: 提案
+- 日付: 2026-11-28
+- 関連: Issue #827、ADR 0079（GitHub App と pull request の snapshot）、ADR 0113（Slack の取り込み）、
+  [docs/github-integration.md](../github-integration.md)
+
+## 背景
+
+Mukuroji に「GitHub のことを聞けば答えが返る」ようにするには（#829）、GitHub の issue・pull request・
+レビュー・CI・repo の設計書を Mukuroji の中に読み取り専用の写しとして持ち、Work Item から引ける必要がある。
+GitHub は開発の正本（SSoT）で、Mukuroji は写しと索引だけを持つ。#775（ADR 0079）で GitHub App・webhook の受け口・
+SQS worker・repository の link ができたので、それを使う。これまでの GitHub connector は利用者の OAuth で、
+Work Item に link した issue の title・説明・open/closed だけを同期していた。
+
+## 決定
+
+### 受け取る event と job
+
+- ADR 0079 の GitHub App に、Repository permission の **Issues（Read-only）** と、event の **Issues**・
+  **Issue comment** を足す。Contents・Checks・Pull requests は ADR 0079 で付けた Read-only のまま使う。
+- 1 つの webhook から、ADR 0079 の pull request の job に加えて、写しを読み直す job を積む。
+  job は ID だけを持ち、worker が GitHub の REST API で今の状態を読み直す（payload は信用しない）。
+
+  | event | 積む job |
+  | --- | --- |
+  | `issues`、`pull_request` | issue・pull request を番号で読む |
+  | `issue_comment` | issue / pull request のコメントを ID で読む |
+  | `pull_request_review` | レビューを ID で読む |
+  | `pull_request_review_comment` | レビューコメントを ID で読む |
+  | `check_suite` | check suite を ID で読む |
+  | `push` | push された範囲の commit を読み、default branch なら文書を読む |
+
+- 読み直して GitHub が `404`・`410` を返したら、消された（または読めなくなった）ものとして写しを消す。
+
+### 保存 key
+
+ADR 0079 と同じく Planning table の Workspace の partition に置く。新しい table は作らない。
+
+| row | `recordKey` | 中身 |
+| --- | --- | --- |
+| 写し | `GITHUB_ITEM#<repositoryId>#<種類>#<ID>` | 種類、親の番号、題名、本文、作成者の login、状態、元 URL、GitHub の作成・更新時刻、拾った key と参照、`syncedAt` |
+| key 索引 | `GITHUB_KEY#<Work Item key>#<更新時刻>#<写しの key>` | 写しを Work Item key から新しい順に引く |
+| 参照索引 | `GITHUB_REF#<repositoryId>#<番号>#<更新時刻>#<写しの key>` | `owner/repo#番号` で issue・pull request を参照した写しを引く |
+| 照合の位置 | `GITHUB_INGEST#<repositoryId>` | 最後に照合した時刻と、初回の取り込みが済んだか |
+
+- 種類は `issue`（pull request も含む。番号が ID）、`comment`、`review`、`review-comment`、`check-suite`、
+  `commit`（SHA が ID）、`document`（path の SHA-256 が ID）。
+- 本文は 8,000 文字まで、文書は 32,000 文字まで。それより長い分は切り、切ったことを残す。
+- 書き込みは読み直した時刻（`syncedAt`）が保存済みより新しいときだけ上書きする条件付き書き込みにする。
+  順序が入れ替わった job や重複した webhook は、古い読みで新しい写しを戻さない。索引の追加・削除は写しと同じ transaction に入れる。
+- 消すときは本文を持たない tombstone に置き換え、消す前に読んだ古い job が写しを戻さないようにする。
+  Planning table には TTL がないので tombstone は残し、link を外したときの片付けで写しと一緒に消す。
+- commit は Work Item key か issue・pull request の参照を含むものだけを保存する。何も指さない commit は画面に出ないので、
+  行を増やさない。
+
+### Work Item との紐付け
+
+- 題名・本文・branch 名・commit message から Work Item key（`MK-123` の形。`parseWorkItemKey` と同じ）と
+  `owner/repo#番号`（同じ repository なら `#番号` も）を、合わせて 20 個まで拾う。保存時に Work Item は引かず、
+  読むときに Work Item の今の key で key 索引を引く。
+- `GET /api/teams/:teamId/issues/:issueId/github-activity` は Work Item の viewer が呼べる。key 索引から最大 200 件を読み、
+  その中の issue・pull request を参照した写しを参照索引から 1 段だけ足す（PR の本文に `MK-123` がなくても、
+  `Closes #12` の #12 に `MK-123` があれば出る）。呼び出した人が読める link 先の写しだけを、新しい順に 50 件返す。
+
+### link と閲覧権限
+
+- ADR 0079 の repository の link に、任意で **Project**（link 先 Team の Project）と **文書の path**（glob 10 個まで、
+  既定は `docs/**` と `*.md`）を足す。対応のない repository は取り込まない。
+- 写しの閲覧権限は、読むときの link 先に従う。Project があればその Project の viewer、なければ Team の viewer。
+  link 先を変えると、保存済みの写しもすぐ新しい link 先の権限で読まれる。Reviews の一覧（ADR 0079）は Team のままとする。
+- link を外した repository の写しと索引は、毎時の reconcile が 1 回 500 行ずつ消す。
+
+### 文書
+
+- default branch への push のうち、文書の path に合い、拡張子が `.md`・`.mdx`・`.markdown`・`.txt`・`.adoc`・`.rst` の
+  file だけを、default branch の今の内容で読む（1 MiB まで）。題名は最初の見出し、なければ file 名。
+  消された file の写しは消す。1 回の push で読むのは 50 file までで、残りは毎日の照合で読む。
+
+### 取りこぼしの照合
+
+- 常時 poll はしない。ADR 0079 の毎時の reconcile が、repository ごとに前回の照合から 24 時間たったときだけ照合する。
+  - 前回の照合の 1 時間前から後に更新された issue・pull request・issue コメント・レビューコメントを、それぞれ 1,000 件まで読む。
+  - default branch の tree を読み、文書の path に合う file のうち、保存済みの blob SHA と違うものを 50 file まで読み、
+    tree にない file の写しを消す。
+- link した直後は、90 日以内に更新された issue・pull request・コメントと、文書をすべて同じ上限で読む。
+- レビューと check suite は一覧で照合できないので、webhook を取りこぼしたら次の event まで写しが古い。
+  消された issue コメントも、照合では見つからない。
+
+## 検討した選択肢
+
+- **webhook の payload をそのまま保存する。** API 呼び出しは減るが、順序の入れ替わりと編集・削除の追従が弱い。
+  ADR 0079 と同じく読み直す。commit は変わらないので、push の payload にある SHA（20 個まで）を GraphQL で 1 回読む。
+- **GitHub connector（利用者の OAuth）で読む。** 退職・権限変更の扱いが重く、webhook の受け口もない。App にそろえた。
+- **全文検索の索引（OpenSearch Serverless など）に入れる。** 常時課金がある。検索と回答は #829 で
+  Workspace 検索の拡張から始める。
+- **専用の table を作る。** export と整合性検査に table を足す必要がある。ADR 0079 と同じ Planning table に prefix を分けた。
+
+## 結果
+
+- Shinji が GitHub App に Issues の権限と event を足すまで、issue とコメントは取り込まれない
+  （手順は [docs/github-integration.md](../github-integration.md)）。pull request・レビュー・CI・commit・文書は、
+  ADR 0079 の権限のままで取り込める。
+- Work Item の画面で、key を書いた GitHub の issue・pull request・コメント・レビュー・CI・commit・文書が見られる。
+- 費用は webhook 1 件につき Lambda と REST API 数回、毎時の reconcile に 1 日 1 回の照合が加わる。
+- link した直後の照合は 3,000 件と 50 file まで読むので、`GitHubSyncFunction` の timeout を 1 分から 5 分にする
+  （queue の visibility timeout 6 分より短い）。
+- 「聞く」画面と AI の回答（#829）、GitHub connector で link した issue の写しとの統合、文書の全文検索は後続とする。
