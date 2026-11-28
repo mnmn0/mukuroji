@@ -83,6 +83,8 @@ type JobContext = {
   ports: SlackIngestWorkerPorts
   /** Slack client. */
   slack: SlackWebApi
+  /** Slack team the secret configures. */
+  teamId: string
   /** Now. */
   now: Date
   /** Lazily checked installation. */
@@ -128,6 +130,7 @@ export async function runSlackIngestJob(job: SlackIngestJob, ports: SlackIngestW
     workspaceId: job.workspaceId,
     ports,
     slack: ports.createSlackWebApi(config.botToken),
+    teamId: config.teamId,
     now: ports.now(),
   }
   try {
@@ -143,7 +146,8 @@ export async function runSlackIngestJob(job: SlackIngestJob, ports: SlackIngestW
 }
 
 /**
- * Reads the installation, calling `auth.test` when it is missing or a day old.
+ * Reads the installation, calling `auth.test` when it is missing, a day old, or checked for
+ * another Slack team than the secret now configures.
  *
  * @param context - Job context.
  * @returns The installation.
@@ -152,14 +156,16 @@ export async function runSlackIngestJob(job: SlackIngestJob, ports: SlackIngestW
 async function readInstallation(context: JobContext): Promise<SlackInstallation> {
   if (context.installation) return context.installation
   const stored = await context.ports.store.getInstallation(context.workspaceId)
-  if (stored && context.now.getTime() - Date.parse(stored.checkedAt) < INSTALLATION_MAX_AGE_MS) {
+  // An app installed again in another team has another bot and team URL.
+  const sameTeam = stored?.teamId === context.teamId
+  if (stored && sameTeam && context.now.getTime() - Date.parse(stored.checkedAt) < INSTALLATION_MAX_AGE_MS) {
     context.installation = stored
     return stored
   }
   const result = await context.slack.authTest()
   const teamOrigin = readSlackTeamOrigin(result.url)
   if (!teamOrigin) throw new SlackIngestError('unavailable', 'SlackTeamUrlInvalid', 'Slack returned an unexpected team URL.')
-  const installation = { teamOrigin, botUserId: result.userId, checkedAt: context.now.toISOString() }
+  const installation = { teamId: context.teamId, teamOrigin, botUserId: result.userId, checkedAt: context.now.toISOString() }
   await context.ports.store.putInstallation(context.workspaceId, installation)
   context.installation = installation
   return installation

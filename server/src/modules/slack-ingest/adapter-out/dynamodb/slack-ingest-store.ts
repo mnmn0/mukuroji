@@ -17,7 +17,7 @@ import {
   type SlackChannelTarget,
 } from '@mukuroji/contracts'
 import { createMutationAuditEventPut, type MutationAuditContext } from '../../../audit'
-import { isSlackTs, isSlackUserId } from '../../domain/slack-events'
+import { isSlackTeamOrAppId, isSlackTs, isSlackUserId } from '../../domain/slack-events'
 import { messageExpiresAt } from '../../domain/slack-message'
 import { SlackIngestError } from '../../errors'
 import type {
@@ -488,9 +488,10 @@ export class DynamoDbSlackIngestStore implements SlackIngestStore<MutationAuditC
     const row = await this.getRow(workspaceId, INSTALLATION_KEY)
     if (!row) return undefined
     requireCurrentSchema(row)
-    const { teamOrigin, botUserId, checkedAt } = row
+    const { teamId, teamOrigin, botUserId, checkedAt } = row
     if (typeof teamOrigin !== 'string' || !isSlackUserId(botUserId) || typeof checkedAt !== 'string') throw corruptRow()
-    return { teamOrigin, botUserId, checkedAt }
+    if (teamId !== undefined && !isSlackTeamOrAppId(teamId)) throw corruptRow()
+    return { ...(typeof teamId === 'string' ? { teamId } : {}), teamOrigin, botUserId, checkedAt }
   }
 
   /**

@@ -129,6 +129,8 @@ export type SlackIngestSettings = {
 
 /** What the worker learned from `auth.test`. */
 export type SlackInstallation = {
+  /** Slack team the installation was checked for; rows saved before it was kept have none. */
+  teamId?: string
   /** Team origin such as `https://example.slack.com`. */
   teamOrigin: string
   /** Bot user ID. */

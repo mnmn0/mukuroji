@@ -373,6 +373,20 @@ test('the bot joining a mapped channel loads earlier messages page by page with 
   expect(slack.calls.filter((call) => call === 'auth.test')).toHaveLength(1)
 })
 
+test('an installation checked for another Slack team is checked again before it is used', async () => {
+  const { store, slack, ports } = createWorld()
+  // The app was installed in another team earlier today, with another bot and team URL.
+  await store.putInstallation(WS, {
+    teamId: 'T999999999', teamOrigin: 'https://old.slack.com', botUserId: 'U0OLDBOT01', checkedAt: NOW.toISOString(),
+  })
+  expect(await runSlackIngestJob({
+    kind: 'event', workspaceId: WS, eventId: 'Ev012350',
+    event: { kind: 'member-joined', channelId: CHANNEL, userId: BOT },
+  }, ports)).toBe('bot-joined')
+  expect(slack.calls.filter((call) => call === 'auth.test')).toHaveLength(1)
+  expect((await store.getInstallation(WS))?.teamId).toBe(config.teamId)
+})
+
 test('a Slack 429 queues the same job again after the delay', async () => {
   const { store, slack, queued, ports } = createWorld()
   await store.recordMembership(WS, { channelId: CHANNEL, isPrivate: false, membership: 'joined', now: NOW.toISOString() })
