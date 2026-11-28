@@ -426,9 +426,10 @@ export interface SlackWebApi {
    * @param channelId - Channel ID.
    * @param threadTs - Parent timestamp.
    * @param oldest - Oldest timestamp to include.
-   * @returns One page; the parent is included.
+   * @param cursor - Page cursor.
+   * @returns One page; the first page includes the parent.
    */
-  replies(channelId: string, threadTs: string, oldest: string): Promise<SlackHistoryPage>
+  replies(channelId: string, threadTs: string, oldest: string, cursor?: string): Promise<SlackHistoryPage>
   /**
    * Calls `users.info`.
    *

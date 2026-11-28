@@ -40,6 +40,10 @@ class FakeSlack implements SlackWebApi {
   pages = new Map<string, { messages: unknown[], nextCursor?: string }>()
   /** Replies by thread timestamp. */
   threads = new Map<string, unknown[]>()
+  /** Later reply pages by thread timestamp and cursor (`<threadTs>#<cursor>`). */
+  replyPages = new Map<string, { messages: unknown[], nextCursor?: string }>()
+  /** Cursor returned with a thread's first replies page. */
+  replyCursors = new Map<string, string>()
   /** Error thrown by the next history call. */
   historyError: Error | undefined
   /** Error thrown by the next replies call of a thread. */
@@ -88,16 +92,20 @@ class FakeSlack implements SlackWebApi {
    *
    * @param _channelId - Channel.
    * @param threadTs - Thread.
+   * @param _oldest - Oldest timestamp.
+   * @param cursor - Page cursor.
    * @returns The replies.
    */
-  async replies(_channelId: string, threadTs: string) {
+  async replies(_channelId: string, threadTs: string, _oldest?: string, cursor?: string) {
     this.calls.push('conversations.replies')
     const error = this.repliesErrors.get(threadTs)
     if (error) {
       this.repliesErrors.delete(threadTs)
       throw error
     }
-    return { messages: this.threads.get(threadTs) ?? [] }
+    if (cursor) return this.replyPages.get(`${threadTs}#${cursor}`) ?? { messages: [] }
+    const nextCursor = this.replyCursors.get(threadTs)
+    return { messages: this.threads.get(threadTs) ?? [], ...(nextCursor ? { nextCursor } : {}) }
   }
 
   /**
@@ -269,10 +277,12 @@ test('the bot joining a mapped channel loads earlier messages page by page with 
     nextCursor: 'next',
   })
   slack.pages.set('next', { messages: [{ type: 'message', user: AUTHOR, ts: RECENT_TS, text: 'older' }] })
-  slack.threads.set(parent, [
-    { type: 'message', user: AUTHOR, ts: parent, text: 'MK-3 parent', thread_ts: parent },
-    { type: 'message', user: AUTHOR, ts: `${NOW.getTime() / 1000 - 7_000}.000100`, text: 'reply MK-3', thread_ts: parent },
-  ])
+  // Slack ends the first replies page early; the reply on the next page is still loaded.
+  slack.threads.set(parent, [{ type: 'message', user: AUTHOR, ts: parent, text: 'MK-3 parent', thread_ts: parent }])
+  slack.replyCursors.set(parent, 'r2')
+  slack.replyPages.set(`${parent}#r2`, {
+    messages: [{ type: 'message', user: AUTHOR, ts: `${NOW.getTime() / 1000 - 7_000}.000100`, text: 'reply MK-3', thread_ts: parent }],
+  })
 
   expect(await runSlackIngestJob({
     kind: 'event', workspaceId: WS, eventId: 'Ev012348',

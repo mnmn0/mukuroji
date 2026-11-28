@@ -159,10 +159,11 @@ export class FetchSlackWebApi implements SlackWebApi {
    * @param channelId - Channel ID.
    * @param threadTs - Parent timestamp.
    * @param oldest - Oldest timestamp.
+   * @param cursor - Page cursor.
    * @returns One page.
    */
-  async replies(channelId: string, threadTs: string, oldest: string): Promise<SlackHistoryPage> {
-    return await this.page('conversations.replies', { channel: channelId, ts: threadTs, oldest })
+  async replies(channelId: string, threadTs: string, oldest: string, cursor?: string): Promise<SlackHistoryPage> {
+    return await this.page('conversations.replies', { channel: channelId, ts: threadTs, oldest, ...(cursor ? { cursor } : {}) })
   }
 
   /**
