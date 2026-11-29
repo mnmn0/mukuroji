@@ -1,12 +1,14 @@
 import { describe, expect, test } from 'bun:test'
 import type { PutRecordBatchCommand } from '@aws-sdk/client-firehose'
 import { createActiveAgentRun, finishAgentRun } from './domain/agent-run'
+import { parseAgentTelemetryLogs } from './domain/agent-run-usage'
 import {
   AGENT_ANALYTICS_MAX_RECORDS_PER_BATCH,
   agentAnalyticsMemberKey,
   agentAnalyticsWorkspaceKey,
   batchAgentAnalyticsRecords,
   buildAgentAnalyticsRunStartRow,
+  buildAgentAnalyticsEventRows,
   buildAgentAnalyticsRunStateRow,
   deriveAgentAnalyticsBatchId,
   packAgentAnalyticsRecords,
@@ -48,6 +50,50 @@ function run(runId: string, workItemId = 'task-1') {
 }
 
 describe('analytics rows', () => {
+  test('keep an event ID when a retry finds an earlier event past the age limit', () => {
+    const day = 86_400_000
+    const start = Date.parse('2026-11-01T00:00:00.000Z')
+    /**
+     * Builds one tool result log record.
+     *
+     * @param atMs - Event time.
+     * @returns OTLP `LogRecord`.
+     */
+    const record = (atMs: number) => ({
+      timeUnixNano: `${BigInt(atMs) * 1_000_000n}`,
+      body: { stringValue: 'claude_code.tool_result' },
+      attributes: [
+        { key: 'session.id', value: { stringValue: 'session-1' } },
+        { key: 'tool_name', value: { stringValue: 'Bash' } },
+        { key: 'success', value: { stringValue: 'true' } },
+        { key: 'duration_ms', value: { stringValue: '10' } },
+      ],
+    })
+    const body = { resourceLogs: [{ scopeLogs: [{ logRecords: [record(start), record(start + 2 * day)] }] }] }
+    /**
+     * Parses the export at a receive time and builds its rows.
+     *
+     * @param receivedAt - Receive time.
+     * @returns Event rows.
+     */
+    const rowsAt = (receivedAt: Date) => {
+      const parsed = parseAgentTelemetryLogs(body, receivedAt)
+      return buildAgentAnalyticsEventRows({
+        workspaceId: 'workspace-1',
+        memberKey: 'member',
+        batchId: deriveAgentAnalyticsBatchId('member', parsed.wellFormedAnalyticsEvents),
+        receivedAt,
+        events: parsed.analyticsEvents,
+      })
+    }
+    const first = rowsAt(new Date(start + 3 * day))
+    // Eight days on, the first event is past the seven-day limit and only the second is accepted.
+    const retry = rowsAt(new Date(start + 8 * day))
+    expect(first).toHaveLength(2)
+    expect(retry).toHaveLength(1)
+    expect(retry[0]?.event_id).toBe(first[1]?.event_id)
+  })
+
   test('give exports that differ only in usage values different batch IDs', () => {
     const request = {
       name: 'api_request' as const,

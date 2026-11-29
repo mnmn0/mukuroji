@@ -147,7 +147,7 @@ async function writeAnalyticsEvents(
       workspaceId: directoryId,
       memberKey: memberPseudonym,
       // The same export gives the same event IDs, so Athena can drop a retried export's copies.
-      batchId: deriveAgentAnalyticsBatchId(memberKey, parsed.analyticsEvents),
+      batchId: deriveAgentAnalyticsBatchId(memberKey, parsed.wellFormedAnalyticsEvents),
       receivedAt,
       events: parsed.analyticsEvents,
     }))

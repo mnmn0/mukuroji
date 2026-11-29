@@ -50,6 +50,17 @@ export type AgentAnalyticsEvent = {
   decidedByPerson?: boolean
 }
 
+/** An accepted analytics event with its place among the export's well-formed events. */
+export type PositionedAgentAnalyticsEvent = {
+  /**
+   * Index among the export's well-formed events, inside the time window or not, so an event keeps
+   * its ID when a retry finds an earlier event past the age limit.
+   */
+  position: number
+  /** The event. */
+  event: AgentAnalyticsEvent
+}
+
 /** Analytics event names by activity kind. */
 const analyticsEventNames: Readonly<Record<AgentActivityEventKind, AgentAnalyticsEventName>> = {
   request: 'api_request',
@@ -277,7 +288,8 @@ export function agentAnalyticsMemberKey(pseudonymKey: string, workspaceId: strin
  * token count, never share one.
  *
  * @param memberKey - Member that sent the export.
- * @param events - Accepted events in export order.
+ * @param events - Well-formed events in export order, inside the time window or not, so a retry
+ *   after an event passed the age limit keeps the ID.
  * @returns Lowercase hexadecimal SHA-256 digest.
  */
 export function deriveAgentAnalyticsBatchId(memberKey: string, events: readonly AgentAnalyticsEvent[]): string {
@@ -314,7 +326,7 @@ export function deriveAgentAnalyticsBatchId(memberKey: string, events: readonly 
  * @param input.memberKey - Pseudonym of the member that sent the export.
  * @param input.batchId - Stable ID of the export.
  * @param input.receivedAt - Receive time.
- * @param input.events - Accepted events in export order.
+ * @param input.events - Accepted events in export order, with their places among the well-formed ones.
  * @returns One row per event.
  */
 export function buildAgentAnalyticsEventRows(input: {
@@ -322,13 +334,13 @@ export function buildAgentAnalyticsEventRows(input: {
   memberKey: string
   batchId: string
   receivedAt: Date
-  events: readonly AgentAnalyticsEvent[]
+  events: readonly PositionedAgentAnalyticsEvent[]
 }): AgentAnalyticsEventRow[] {
   const workspaceKey = agentAnalyticsWorkspaceKey(input.workspaceId)
   const receivedAtMs = input.receivedAt.getTime()
-  return input.events.map((event, index) => compact({
+  return input.events.map(({ position, event }) => compact({
     workspace_key: workspaceKey,
-    event_id: `${input.batchId.slice(0, 32)}-${index}`,
+    event_id: `${input.batchId.slice(0, 32)}-${position}`,
     batch_id: input.batchId,
     received_at_ms: receivedAtMs,
     occurred_at_ms: event.occurredAtMs,
