@@ -1051,6 +1051,8 @@ export class DynamoDbSlackIngestStore implements SlackIngestStore<MutationAuditC
           ':to': `${prefix}~`,
         },
         ScanIndexForward: false,
+        // An edit or delete committed just before the question must not show its old text.
+        ConsistentRead: true,
         Limit: limit,
         ...(startKey ? { ExclusiveStartKey: startKey } : {}),
       }))

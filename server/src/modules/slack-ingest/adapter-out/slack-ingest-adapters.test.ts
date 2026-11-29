@@ -564,6 +564,7 @@ test('recent channel messages are read newest first from the retention bound, sk
       ':to': 'slack-ingest#message#C012345678#~',
     },
     ScanIndexForward: false,
+    ConsistentRead: true,
     Limit: 5,
   })
   expect(sent[1]?.input).toMatchObject({ ExclusiveStartKey: { recordKey: 'next' } })

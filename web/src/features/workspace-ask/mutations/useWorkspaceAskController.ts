@@ -31,6 +31,8 @@ export type WorkspaceAskController = {
   search: (question: string) => void
   /** Asks the AI to answer the last looked-up question from its sources. */
   answer: () => void
+  /** Drops the lookup and answer of a question the member has since edited. */
+  clear: () => void
   /** AI generation state of the answer. */
   ai: AiAssistanceController
 }
@@ -86,6 +88,16 @@ export function useWorkspaceAskController({
     )
   }, [accessToken, onAuthenticatedApiError, reset])
 
+  const clear = useCallback(() => {
+    abortRef.current?.abort()
+    abortRef.current = undefined
+    reset()
+    setIsSearching(false)
+    setHasSearchError(false)
+    setCandidates(undefined)
+    setAskedQuestion('')
+  }, [reset])
+
   const answer = useCallback(() => {
     if (!candidates || candidates.candidates.length === 0) return
     void generate({
@@ -102,6 +114,7 @@ export function useWorkspaceAskController({
     hasSearchError,
     search,
     answer,
+    clear,
     ai,
   }
 }

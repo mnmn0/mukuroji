@@ -113,6 +113,7 @@ export function AskWorkspaceView({
           maxLength={AI_ASK_MAX_QUESTION_LENGTH}
           onChange={(event) => onQuestionChange(event.target.value)}
           placeholder={t('workspaceAsk.question.placeholder')}
+          readOnly={isAnswering || isDecisionPending || isFeedbackPending}
           value={question}
         />
         <p className="text-app-caption text-[var(--workbench-muted)]" id={hintId}>

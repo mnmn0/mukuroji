@@ -1,0 +1,120 @@
+import { expect, test } from 'bun:test'
+import type { WorkspaceAskCandidate, WorkspaceSearchResult } from '@mukuroji/contracts'
+import { findWorkspaceAskCandidates } from './find-workspace-ask-candidates'
+import type { WorkspaceAskPorts } from './ports/workspace-ask-ports'
+
+/**
+ * Builds a Work Item candidate.
+ *
+ * @param workItemId - Work Item ID.
+ * @param occurredAt - Last update.
+ * @returns The candidate.
+ */
+function workItem(workItemId: string, occurredAt = '2026-11-01T00:00:00.000Z'): WorkspaceAskCandidate {
+  return {
+    source: { type: 'work-item', teamId: 'team-1', workItemId, expectedRevision: 1 },
+    title: workItemId,
+    href: `/teams/team-1/issues?issueId=${workItemId}`,
+    occurredAt,
+  }
+}
+
+/**
+ * Builds a Slack candidate.
+ *
+ * @param ts - Message timestamp.
+ * @param occurredAt - Posting time.
+ * @returns The candidate.
+ */
+function slack(ts: string, occurredAt: string): WorkspaceAskCandidate {
+  return {
+    source: { type: 'slack-message', channelId: 'C012345678', ts, expectedRevision: 1 },
+    title: '#dev',
+    href: '/teams/team-1/overview',
+    occurredAt,
+  }
+}
+
+/**
+ * Builds a search hit for a Work Item.
+ *
+ * @param workItemId - Work Item ID.
+ * @returns The search result.
+ */
+function hit(workItemId: string): WorkspaceSearchResult {
+  return {
+    entityType: 'work-item',
+    id: `team/team-1/issue/${workItemId}`,
+    teamId: 'team-1',
+    title: workItemId,
+    url: '/x',
+    updatedAt: '2026-11-01T00:00:00.000Z',
+    highlights: [],
+  }
+}
+
+/**
+ * Builds ports whose search answers each term with fixed hits.
+ *
+ * @param overrides - Ports exercised by the test.
+ * @returns Ports and the searched terms.
+ */
+function createPorts(overrides: Partial<WorkspaceAskPorts> = {}) {
+  const searched: string[] = []
+  const ports: WorkspaceAskPorts = {
+    resolveWorkItemKey: async () => undefined,
+    readWorkItem: async (_teamId, workItemId) => workItem(workItemId),
+    listKeySlackMessages: async () => [],
+    async searchWorkspace(term) {
+      searched.push(term)
+      return term === 'ログイン画面'
+        ? [{ identity: 'a', result: hit('wi-a') }, { identity: 'b', result: hit('wi-b') }]
+        : [{ identity: 'b', result: hit('wi-b') }]
+    },
+    readSearchHit: async ({ result }) => workItem(result.title),
+    searchSlack: async () => [],
+    ...overrides,
+  }
+  return { ports, searched }
+}
+
+test('ranks sources by matched terms, then recency, and puts a named Work Item first', async () => {
+  const { ports, searched } = createPorts({
+    resolveWorkItemKey: async (key) => key === 'MK-1' ? { key: 'MK-1', teamId: 'team-1', workItemId: 'wi-key' } : undefined,
+    listKeySlackMessages: async () => [slack('1700000000.000100', '2026-11-02T00:00:00.000Z')],
+    searchSlack: async () => [{ candidate: slack('1700000001.000100', '2026-11-28T00:00:00.000Z'), score: 1 }],
+  })
+  const result = await findWorkspaceAskCandidates('MK-1 のログイン画面 不具合', ports)
+  expect(result.workItemKey).toBe('MK-1')
+  expect(searched.length).toBeGreaterThan(1)
+  expect(result.candidates.map((candidate) => candidate.title === '#dev'
+    ? `slack:${candidate.source.type === 'slack-message' ? candidate.source.ts : ''}`
+    : candidate.title)).toEqual([
+    'wi-key',
+    'slack:1700000000.000100',
+    // wi-b matched every term; wi-a and the Slack match one each, the newer Slack message first.
+    'wi-b',
+    'slack:1700000001.000100',
+    'wi-a',
+  ])
+})
+
+test('drops sources the caller cannot read and duplicates', async () => {
+  const { ports } = createPorts({
+    resolveWorkItemKey: async () => ({ key: 'MK-1', teamId: 'team-1', workItemId: 'wi-b' }),
+    readSearchHit: async ({ result }) => result.title === 'wi-a' ? undefined : workItem(result.title),
+  })
+  const result = await findWorkspaceAskCandidates('MK-1 ログイン', ports)
+  expect(result.candidates.map((candidate) => candidate.title)).toEqual(['wi-b'])
+})
+
+test('a hidden Work Item key brings no key sources', async () => {
+  const { ports } = createPorts({
+    resolveWorkItemKey: async () => ({ key: 'MK-1', teamId: 'team-1', workItemId: 'wi-x' }),
+    readWorkItem: async () => undefined,
+    listKeySlackMessages: async () => { throw new Error('Slack must not be read for a hidden Work Item.') },
+    searchWorkspace: async () => [],
+  })
+  const result = await findWorkspaceAskCandidates('MK-1', ports)
+  expect(result).toEqual({ schemaVersion: 1, terms: [], candidates: [] })
+})

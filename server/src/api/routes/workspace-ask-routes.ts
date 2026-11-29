@@ -1,14 +1,9 @@
 import {
-  extractWorkspaceAskTerms,
-  findWorkspaceAskWorkItemKey,
   parseWorkspaceAskCandidatesRequest,
-  WORKSPACE_ASK_MAX_CANDIDATES,
-  WORKSPACE_ASK_SCHEMA_VERSION,
   type SlackChannelTarget,
   type SlackMessageView,
   type WorkspaceAskCandidate,
   type WorkspaceAskCandidatesRequest,
-  type WorkspaceAskCandidatesResponse,
   type WorkspaceSearchResult,
 } from '@mukuroji/contracts'
 import type { Hono } from 'hono'
@@ -21,6 +16,7 @@ import {
   type SlackMessageReadPorts,
 } from '../../modules/slack-ingest'
 import { isTeamIssueNotFoundError } from '../../modules/work-items'
+import { findWorkspaceAskCandidates, type WorkspaceAskPorts } from '../../modules/workspace-ask'
 import { developerPlatformDependencies, workItemDependencies } from '../shared/app-dependencies'
 import type { PublicAskService } from '../../modules/developer-platform/public-api'
 import { resolveDeveloperCredentialPrincipal } from '../shared/developer-platform-access'
@@ -37,31 +33,11 @@ import { canReadSlackChannelTarget } from '../shared/slack-channel-target-access
 import { loadAuthorizedTeamIssue } from '../shared/work-item-access'
 import { searchWorkspaceForPrincipal } from './search-routes'
 
-/** Search terms looked up in Workspace search, one search each; the longest terms are kept. */
-const WORKSPACE_SEARCH_TERM_LIMIT = 4
-
-/** Workspace search results read for each term. */
-const WORKSPACE_SEARCH_RESULTS_PER_TERM = 10
-
-/** Slack messages that mention a named Work Item key, newest first. */
-const KEY_SLACK_MESSAGE_LIMIT = 5
-
-/** Slack messages matched by search terms. */
-const TERM_SLACK_MESSAGE_LIMIT = 8
-
 /** Longest excerpt returned with a candidate, in characters. */
 const EXCERPT_LIMIT = 500
 
 /** Entity types of Workspace search that a question may cite. */
 const ASKABLE_ENTITY_TYPES = ['work-item', 'comment', 'document'] as const
-
-/** One candidate with the evidence used to order it. */
-type ScoredCandidate = {
-  /** The candidate. */
-  candidate: WorkspaceAskCandidate
-  /** Search terms the source matched. */
-  score: number
-}
 
 /**
  * Cuts text to the excerpt length.
@@ -73,22 +49,6 @@ function toExcerpt(value: string | undefined): string | undefined {
   const trimmed = value?.trim()
   if (!trimmed) return undefined
   return trimmed.length > EXCERPT_LIMIT ? `${trimmed.slice(0, EXCERPT_LIMIT)}…` : trimmed
-}
-
-/**
- * Builds the identity used to drop a source found twice.
- *
- * @param candidate - Candidate.
- * @returns Identity string.
- */
-function candidateIdentity(candidate: WorkspaceAskCandidate): string {
-  const { source } = candidate
-  if (source.type === 'work-item') return `work-item:${source.teamId}:${source.workItemId}`
-  if (source.type === 'work-item-comment') {
-    return `comment:${source.teamId}:${source.workItemId}:${source.commentId}`
-  }
-  if (source.type === 'document') return `document:${source.documentId}`
-  return `slack:${source.channelId}:${source.ts}`
 }
 
 /**
@@ -231,109 +191,51 @@ async function readSearchResultCandidate(
 }
 
 /**
- * Finds the sources a question may be answered from, limited to what the caller can read now
- * (ADR 0124). A Work Item key in the question brings that Work Item and the Slack messages that
- * mention it first; the question's terms then search Work Items, comments, Documents, and Slack.
- * Nothing is sent to an AI provider here.
+ * Builds the question reads for a caller, each evaluated with the caller's current permissions
+ * (ADR 0124).
  *
  * @param principal - Caller.
- * @param question - Question in the caller's words.
- * @returns Candidates, best first.
+ * @returns Ports of the question use case.
  */
-export async function findWorkspaceAskCandidates(
-  principal: WorkspacePrincipal,
-  question: string,
-): Promise<WorkspaceAskCandidatesResponse> {
-  const terms = extractWorkspaceAskTerms(question)
-  const key = findWorkspaceAskWorkItemKey(question)
+function createWorkspaceAskPorts(principal: WorkspacePrincipal): WorkspaceAskPorts {
   const slackPorts = createSlackReadPorts(principal)
-  const first: WorkspaceAskCandidate[] = []
-  let workItemKey: string | undefined
-  if (key) {
-    const location = await resolveReadableWorkItemKey(principal, key)
-    const workItem = location
-      ? await readWorkItemCandidate(principal, location.teamId, location.workItemId)
-      : undefined
-    if (location && workItem) {
-      workItemKey = location.key
-      first.push(workItem)
-      const mentions = await listWorkItemSlackMessages(principal.directoryId, location.key, slackPorts)
+  let searchContext: ReturnType<typeof createWorkspaceSearchContext> | undefined
+  const documentAccess = () => {
+    searchContext ??= createWorkspaceSearchContext(principal)
+    return searchContext
+  }
+  return {
+    resolveWorkItemKey: async (key) => await resolveReadableWorkItemKey(principal, key),
+    readWorkItem: async (teamId, workItemId) => await readWorkItemCandidate(principal, teamId, workItemId),
+    async listKeySlackMessages(key, limit) {
+      const mentions = await listWorkItemSlackMessages(principal.directoryId, key, slackPorts)
       const channels = new Map<string, { mappingRevision: number, target: SlackChannelTarget } | undefined>()
-      for (const message of mentions.messages.slice(0, KEY_SLACK_MESSAGE_LIMIT)) {
+      const candidates: WorkspaceAskCandidate[] = []
+      for (const message of mentions.messages.slice(0, limit)) {
         if (!channels.has(message.channelId)) {
           channels.set(message.channelId, await readReadableChannel(principal.directoryId, message.channelId, slackPorts))
         }
         const channel = channels.get(message.channelId)
-        if (!channel) continue
-        first.push(toSlackCandidate(message, channel.mappingRevision, channel.target))
+        if (channel) candidates.push(toSlackCandidate(message, channel.mappingRevision, channel.target))
       }
-    }
-  }
-
-  const scored: ScoredCandidate[] = []
-  if (terms.length > 0) {
-    const hits = new Map<string, { result: WorkspaceSearchResult, score: number }>()
-    for (const term of terms.slice(0, WORKSPACE_SEARCH_TERM_LIMIT)) {
+      return candidates
+    },
+    async searchWorkspace(term, limit) {
       const page = await searchWorkspaceForPrincipal(
         principal,
         { keyword: term, entityTypes: [...ASKABLE_ENTITY_TYPES] },
-        { limit: WORKSPACE_SEARCH_RESULTS_PER_TERM },
+        { limit },
       )
-      for (const result of page.results) {
-        const identity = `${result.entityType}:${result.id}`
-        const hit = hits.get(identity)
-        if (hit) hit.score += 1
-        else hits.set(identity, { result, score: 1 })
-      }
-    }
-    let searchContext: ReturnType<typeof createWorkspaceSearchContext> | undefined
-    const documentAccess = () => {
-      searchContext ??= createWorkspaceSearchContext(principal)
-      return searchContext
-    }
-    const ranked = [...hits.values()]
-      .sort((left, right) => right.score - left.score)
-      .slice(0, WORKSPACE_ASK_MAX_CANDIDATES)
-    for (const { result, score } of ranked) {
-      const candidate = await readSearchResultCandidate(principal, result, documentAccess)
-      if (candidate) scored.push({ candidate, score })
-    }
-    const slackMatches = await searchSlackMessages(
-      principal.directoryId,
-      terms,
-      TERM_SLACK_MESSAGE_LIMIT,
-      slackPorts,
-    )
-    for (const match of slackMatches) {
-      scored.push({
+      return page.results.map((result) => ({ identity: JSON.stringify([result.entityType, result.id]), result }))
+    },
+    readSearchHit: async (hit) => await readSearchResultCandidate(principal, hit.result, documentAccess),
+    async searchSlack(terms, limit) {
+      const matches = await searchSlackMessages(principal.directoryId, terms, limit, slackPorts)
+      return matches.map((match) => ({
         candidate: toSlackCandidate(match.message, match.mappingRevision, match.target),
         score: match.score,
-      })
-    }
-  }
-
-  const ordered = [
-    ...first,
-    ...scored
-      .sort((left, right) =>
-        right.score - left.score ||
-        (right.candidate.occurredAt ?? '').localeCompare(left.candidate.occurredAt ?? ''))
-      .map(({ candidate }) => candidate),
-  ]
-  const seen = new Set<string>()
-  const candidates: WorkspaceAskCandidate[] = []
-  for (const candidate of ordered) {
-    const identity = candidateIdentity(candidate)
-    if (seen.has(identity)) continue
-    seen.add(identity)
-    candidates.push(candidate)
-    if (candidates.length >= WORKSPACE_ASK_MAX_CANDIDATES) break
-  }
-  return {
-    schemaVersion: WORKSPACE_ASK_SCHEMA_VERSION,
-    ...(workItemKey ? { workItemKey } : {}),
-    terms,
-    candidates,
+      }))
+    },
   }
 }
 
@@ -378,7 +280,7 @@ export function createCanonicalPublicAskService(): PublicAskService {
         alternativePermissions: ['documents.read', 'documents.write', 'documents.manage'],
         evaluateProjectScopes: true,
       })
-      return await findWorkspaceAskCandidates(principal, question)
+      return await findWorkspaceAskCandidates(question, createWorkspaceAskPorts(principal))
     },
   }
 }
@@ -406,7 +308,7 @@ export function registerWorkspaceAskRoutes(routeApp: Hono): void {
       const principal = await authenticateWorkspacePrincipal(accessToken, undefined, c)
       requireWorkspaceBusinessRead(principal)
       c.header('Cache-Control', 'private, no-store')
-      return c.json(await findWorkspaceAskCandidates(principal, request.question))
+      return c.json(await findWorkspaceAskCandidates(request.question, createWorkspaceAskPorts(principal)))
     } catch (error) {
       return toWorkspaceSearchErrorResponse(c, error)
     }

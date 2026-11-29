@@ -48,7 +48,11 @@ export function AskWorkspaceContainer({ accessToken, locale, onAuthenticatedApiE
       onCancelAnswer={ai.cancelGeneration}
       onDecide={ai.decide}
       onFeedback={ai.sendFeedback}
-      onQuestionChange={setQuestion}
+      onQuestionChange={(next) => {
+        setQuestion(next)
+        // A lookup or answer belongs to the question it was made for; editing it drops both.
+        if (controller.candidates || controller.isSearching || controller.hasSearchError) controller.clear()
+      }}
       onSearch={() => controller.search(question)}
       question={question}
       t={t}

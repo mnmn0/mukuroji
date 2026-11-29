@@ -66,6 +66,12 @@ const MIN_TERM_LENGTH = 2
 /** Most search terms kept from a question. */
 export const WORKSPACE_ASK_MAX_TERMS = 6
 
+/**
+ * Longest search term in characters. Longer runs are cut, which keeps every term well inside the
+ * Workspace search keyword limit while still matching as a substring.
+ */
+export const WORKSPACE_ASK_MAX_TERM_LENGTH = 64
+
 /** Key-shaped words in a question, in either case, not inside a longer word. */
 const QUESTION_KEY_PATTERN = /(?<![A-Za-z0-9_-])[A-Za-z][A-Za-z0-9]{1,9}-[1-9][0-9]{0,8}(?![A-Za-z0-9_])/gu
 
@@ -99,7 +105,7 @@ export function extractWorkspaceAskTerms(question: string): string[] {
     .replace(QUESTION_KEY_PATTERN, ' ')
     .toLocaleLowerCase()
     .split(/[\s\p{P}\p{S}\p{Script=Hiragana}]+/u)
-    .map((piece) => piece.trim())
+    .map((piece) => [...piece.trim()].slice(0, WORKSPACE_ASK_MAX_TERM_LENGTH).join(''))
     .filter((piece) => [...piece].length >= MIN_TERM_LENGTH)
   const distinct = [...new Set(pieces)]
   return distinct
