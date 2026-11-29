@@ -31,7 +31,7 @@ error の本文、生の session ID・instance ID・member ID・Workspace ID は
 | `agent_runs` | Run の開始時（`record_kind = 'started'`）と日次（`'daily'`） | `run_id`、`recorded_at_ms`、`team_id`、`work_item_id`、`instance_hash`、`runtime`、`started_at_ms`、`member_key`・`project_id`・`work_item_type_id`・`planned_effort_minutes`・`size_band`・`priority`・`compare_fields_json`（`started` だけ）、`state`・`outcome`・`finished_at_ms`（`daily` だけ） |
 | `agent_work_items` | 日次の Work Item の値 | `team_id`、`work_item_id`、`exported_at_ms`、`status_category`、`project_id`、`work_item_type_id`、`planned_effort_minutes`、`size_band`、`remaining_effort_minutes`、`priority`、`actual_start_date`、`actual_end_date`、`archived` |
 
-- `workspace_key` は Workspace ID の SHA-256（小文字 16 進）、`dt` は S3 の object ごとの日付（UTC、`yyyy-MM-dd`）で、どちらも partition です。`dt` は object の中で一番早く受けた行の受信日なので、UTC 0 時の少し後に受けた行は前日の `dt` に入ることがあります。期間で絞るときは、`dt` を前日から読み、`received_at_ms` で期間を絞ってください（下の例のとおり）。
+- `workspace_key` は Workspace ID の SHA-256（小文字 16 進）、`dt` は S3 の object ごとの日付（UTC、`yyyy-MM-dd`）で、どちらも partition です。`dt` は Firehose が object の中で一番早く受け取った record の日付です。UTC 0 時の少し後に受けた行は前日の `dt` に入ることがあり、0 時の直前に受けた行は Firehose に届くのが 0 時を過ぎて翌日の `dt` に入ることがあります。期間で絞るときは、`dt` を前日から翌日まで読み、`received_at_ms` で期間を絞ってください（下の例のとおり）。
 - `member_key` は member ID の HMAC（`MUKUROJI_WORKSPACE_AUDIT_PSEUDONYM_KEY`）で、同じ環境の同じ人なら同じ値になります。
 - `size_band` は `up-to-2h`・`up-to-1d`・`up-to-3d`・`over-3d`・`none`（見積もりなし）。
 - `compare_fields_json` は Run 開始時の選択式・複数選択・数値・はい/いいえの custom field の値で、field ID を key にした JSON です。
@@ -57,8 +57,8 @@ WITH events AS (
   SELECT * FROM (
     SELECT e.*, row_number() OVER (PARTITION BY event_id ORDER BY received_at_ms) AS n
     FROM agent_events e
-    -- dt は object の日付なので前日から読み、受信時刻で期間を絞る。
-    WHERE workspace_key = '<key>' AND dt BETWEEN '2026-11-30' AND '2026-12-31'
+    -- dt は object の日付なので前日から翌日まで読み、受信時刻で期間を絞る。
+    WHERE workspace_key = '<key>' AND dt BETWEEN '2026-11-30' AND '2027-01-01'
       AND received_at_ms >= to_unixtime(from_iso8601_timestamp('2026-12-01T00:00:00Z')) * 1000
       AND received_at_ms < to_unixtime(from_iso8601_timestamp('2027-01-01T00:00:00Z')) * 1000
   ) WHERE n = 1

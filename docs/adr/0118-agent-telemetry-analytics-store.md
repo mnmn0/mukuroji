@@ -94,9 +94,10 @@ ADR 0117 で、tool・待ち時間・model ごとの時間を DynamoDB に足し
 - 分析者は Athena の workgroup で SQL を書く。例は [`docs/agent-telemetry-analytics.md`](../agent-telemetry-analytics.md)。
 - Firehose の buffer（15 分・64 MB）と dynamic partitioning のため、event が Athena で見えるまで最大 22.5 分ほどかかる。Run と Work Item の終わりの値は
   1 日以内に届く。
-- `dt` は object ごとの日付（object の中で一番早く受けた行の受信日、Firehose の `!{timestamp}`）で、行ごとの受信日ではない。
-  UTC 0 時の少し後に受けた行は前日の `dt` に入りうるので、期間で絞る query は `dt` を前日から読み、`received_at_ms` で絞る。
-  行ごとの日付にする（`received_at_ms` から partition key を作る）と JQ の処理時間の課金が増え、得るものは前日 1 partition 分の
+- `dt` は object ごとの日付（Firehose が object の中で一番早く受け取った record の日付、`!{timestamp}`）で、行ごとの受信日ではない。
+  UTC 0 時の少し後に受けた行は前日の `dt` に、0 時の直前に受けて 0 時を過ぎてから Firehose に届いた行は翌日の `dt` に入りうるので、
+  期間で絞る query は `dt` を前日から翌日まで読み、`received_at_ms` で絞る。
+  行ごとの日付にする（`received_at_ms` から partition key を作る）と JQ の処理時間の課金が増え、得るものは前日と翌日の 2 partition 分の
   scan を省くことだけなので、object ごとの日付のままにする。日をまたぐ Run は 2 日分の partition を読む。
 - Athena workgroup と Glue database の名前は stack 名から作る。stack 名がすでに小文字と数字だけならそのまま使い、それ以外は
   小文字にして `_` に置き換え、64 文字までに縮め、元の stack 名の hash 8 文字を足す（stack 名は大文字と小文字を区別し、`_` を
