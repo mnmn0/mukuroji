@@ -8603,7 +8603,7 @@ test.describe('authenticated task page', () => {
   test('A→B→A の同一本文は新しいスコープで再送できる', async ({ page }) => {
     await page.goto('/projects/refero/issues?teamId=core-team&issueId=wireframe')
     await expect(page.getByTestId('task-detail-pane')).toContainText('新しいランディングページのワイヤーフレーム作成')
-    await page.getByRole('tab', { name: /会話/ }).click()
+    await page.getByRole('tab', { name: /タイムライン/ }).click()
     let postCount = 0
     let releasePosts: (() => void) | undefined
     let firstPostArrived: (() => void) | undefined
@@ -8778,7 +8778,7 @@ test.describe('authenticated task page', () => {
     }
     page.on('dialog', unexpectedDialogHandler)
     await panel.getByRole('tab', { name: /判断/ }).click()
-    await panel.getByRole('tab', { name: /会話/ }).click()
+    await panel.getByRole('tab', { name: /タイムライン/ }).click()
     await expect(body).toHaveValue('移動確認まで保持するコメント下書き')
     expect(unexpectedDialogMessage).toBeUndefined()
     page.off('dialog', unexpectedDialogHandler)
@@ -9653,11 +9653,6 @@ test.describe('authenticated task page', () => {
     await expect(
       page.getByTestId('comment-thread-comment-2').getByText('プロジェクト側で着手します。'),
     ).toBeVisible()
-    const collaborationPanel = page.getByTestId('issue-collaboration-panel')
-    await collaborationPanel.getByRole('tab', { name: '活動' }).click()
-    await expect(collaborationPanel.getByRole('tabpanel', { name: '活動' })).toContainText(
-      'Demo User がコメントしました。',
-    )
     expect(requestCounts.issueComments).toBe(1)
 
     await page.goto('/projects/refero/issues?teamId=core-team')
@@ -9685,8 +9680,8 @@ test.describe('authenticated task page', () => {
       await dialog.dismiss()
     }
     page.on('dialog', unexpectedTabDialogHandler)
-    await panel.getByRole('tab', { name: /活動/ }).click()
-    await panel.getByRole('tab', { name: /会話/ }).click()
+    await panel.getByRole('tab', { name: /判断/ }).click()
+    await panel.getByRole('tab', { name: /タイムライン/ }).click()
     await expect(body).toHaveValue('Team Issue で遷移前まで保持する下書き')
     expect(unexpectedTabDialog).toBe(0)
     page.off('dialog', unexpectedTabDialogHandler)
@@ -9747,7 +9742,7 @@ test.describe('authenticated task page', () => {
       return undefined
     })
     await page.goto('/teams/core-team/issues?issueId=seo-research')
-    await page.getByRole('tab', { name: /会話/ }).click()
+    await page.getByRole('tab', { name: /タイムライン/ }).click()
     let unexpectedDialogCount = 0
     /** Records an unexpected discard prompt during a canonical Team Issue retry. */
     const unexpectedDialogHandler = async (dialog: Dialog) => {
@@ -9810,7 +9805,7 @@ test.describe('authenticated task page', () => {
     })
 
     await page.goto('/teams/core-team/issues?issueId=wireframe')
-    await page.getByRole('tab', { name: /会話/ }).click()
+    await page.getByRole('tab', { name: /タイムライン/ }).click()
     const detailPane = page.getByTestId('team-issue-detail-pane')
     const body = page.locator('textarea[name="body"]')
     const typeSelect = detailPane.getByRole('combobox', { name: 'Work Item Type' })
@@ -9889,7 +9884,7 @@ test.describe('authenticated task page', () => {
     })
 
     await page.goto('/teams/core-team/issues?issueId=seo-research')
-    await page.getByRole('tab', { name: /会話/ }).click()
+    await page.getByRole('tab', { name: /タイムライン/ }).click()
     await page.getByTestId('team-issue-row-actions-seo-research').click()
     await page.getByTestId('team-issue-action-context-menu')
       .getByRole('menuitem', { name: /Work Item を編集/u }).click()
@@ -9934,7 +9929,7 @@ test.describe('authenticated task page', () => {
     })
 
     await page.goto('/teams/core-team/issues?issueId=seo-research')
-    await page.getByRole('tab', { name: /会話/ }).click()
+    await page.getByRole('tab', { name: /タイムライン/ }).click()
     let unexpectedDialogCount = 0
     /** Records an unexpected discard prompt during a canonical Team Issue relation retry. */
     const unexpectedDialogHandler = async (dialog: Dialog) => {
@@ -11897,7 +11892,7 @@ test.describe('authenticated task page', () => {
     }])
 
     // The log link hides the detail pane like the permissions tab, so an unsent comment asks first.
-    await panel.getByRole('tab', { name: /会話/ }).click()
+    await panel.getByRole('tab', { name: /タイムライン/ }).click()
     await page.locator('textarea[name="body"]').fill('登録簿へ移る前のコメント下書き')
     await panel.getByRole('tab', { name: /判断/ }).click()
     const declined = new Promise<void>((resolve) => {
@@ -11911,7 +11906,7 @@ test.describe('authenticated task page', () => {
     await expect(page).not.toHaveURL(/tab=permissions/)
     await expect(panel).toBeVisible()
     // Declining keeps the unsent comment.
-    await panel.getByRole('tab', { name: /会話/ }).click()
+    await panel.getByRole('tab', { name: /タイムライン/ }).click()
     await expect(page.locator('textarea[name="body"]')).toHaveValue('登録簿へ移る前のコメント下書き')
     await panel.getByRole('tab', { name: /判断/ }).click()
     const accepted = new Promise<void>((resolve) => {
@@ -12196,7 +12191,7 @@ test.describe('authenticated task page', () => {
 
     await page.goto('/projects/refero/issues?teamId=core-team&issueId=wireframe')
     const panel = page.getByTestId('issue-collaboration-panel')
-    const conversationTab = panel.getByRole('tab', { name: /会話/ })
+    const conversationTab = panel.getByRole('tab', { name: /タイムライン/ })
     const briefTab = panel.getByRole('tab', { name: /Brief/ })
     const decisionsTab = panel.getByRole('tab', { name: /判断/ })
     const sourcesTab = panel.getByRole('tab', { name: /情報源/ })
@@ -12206,7 +12201,7 @@ test.describe('authenticated task page', () => {
 
     await expect(conversationTab).toHaveAttribute('aria-selected', 'true')
     await expect(
-      collaborationTablist.getByRole('tab', { name: '会話 1' }),
+      collaborationTablist.getByRole('tab', { name: 'タイムライン 1' }),
     ).toHaveAttribute('aria-selected', 'true')
     await expect(
       collaborationTablist.getByRole('tab', { name: '判断 1' }),
@@ -12215,7 +12210,7 @@ test.describe('authenticated task page', () => {
       'aria-controls',
     )
     if (!collaborationPanelId) {
-      throw new Error('Conversation tab did not expose its collaboration panel ID.')
+      throw new Error('Timeline tab did not expose its collaboration panel ID.')
     }
     await expect(panel.getByRole('tabpanel')).toHaveAttribute(
       'id',

@@ -196,7 +196,6 @@ export const workItemsMessages = {
   'tasks.detail.readOnlyPermission': 'You do not have permission to edit this task. Ask a Workspace owner or admin for access.',
   'tasks.comment.readOnly': 'Comments cannot be added because this task\'s details could not be loaded.',
   'tasks.comment.readOnlyPermission': 'You do not have permission to comment on this task. Ask a Workspace owner or admin for access.',
-  'tasks.detail.activityEmpty': 'No activity yet.',
   'tasks.detail.unassigned': 'Unassigned',
   'tasks.viewSettings': 'View settings',
   'taskViews.builtIn': 'Built-in view',

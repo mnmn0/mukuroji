@@ -1,0 +1,150 @@
+import type { TeamIssueActivityEvent } from '../api'
+import type { IssueActivityGroup } from './activityGroups'
+import { isSystemActivityEvent } from './activityGroups'
+
+/** A comment thread placed on the Work Item timeline by its root comment's time. */
+export type WorkItemTimelineThread<Thread> = {
+  /** Entry discriminator. */
+  kind: 'thread'
+  /** Stable key of the entry. */
+  key: string
+  /** The thread as the conversation renders it. */
+  thread: Thread
+}
+
+/** Activity rows placed on the Work Item timeline: one event, or consecutive system changes. */
+export type WorkItemTimelineActivity = {
+  /** Entry discriminator. */
+  kind: 'activity'
+  /** Stable key of the entry. */
+  key: string
+  /** The event or the group of system events. */
+  group: IssueActivityGroup
+}
+
+/** One row of the Work Item timeline. */
+export type WorkItemTimelineEntry<Thread> = WorkItemTimelineThread<Thread> | WorkItemTimelineActivity
+
+/** Which source the timeline reads next to show older rows. */
+export type WorkItemTimelineSource = 'comments' | 'activity'
+
+/** Inputs of {@link createWorkItemTimeline}. */
+export type WorkItemTimelineInput<Thread> = {
+  /** Comment threads, newest first. */
+  threads: readonly Thread[]
+  /** Reads the time a thread is placed at (its root comment's creation time). */
+  readThreadTime: (thread: Thread) => string
+  /** Reads the stable key of a thread. */
+  readThreadKey: (thread: Thread) => string
+  /** Loaded activity events, newest first. */
+  activity: readonly TeamIssueActivityEvent[]
+  /** Whether older comment threads remain unread. */
+  hasMoreComments: boolean
+  /** Whether older activity events remain unread. */
+  hasMoreActivity: boolean
+  /** Activity event a link points at; it is shown even when it is older than the other source's rows. */
+  pinnedActivityEventId?: string
+}
+
+/** The Work Item timeline and how to continue it. */
+export type WorkItemTimeline<Thread> = {
+  /** Rows, newest first. */
+  entries: WorkItemTimelineEntry<Thread>[]
+  /** Source to read next for older rows; absent when both sources are read in full. */
+  nextSource?: WorkItemTimelineSource
+}
+
+/** One source row before system changes are folded. */
+type TimelineRow<Thread> = {
+  /** Time the row is placed at. */
+  at: string
+  /** Thread row, when the row is a thread. */
+  thread?: WorkItemTimelineThread<Thread>
+  /** Activity event, when the row is an event. */
+  event?: TeamIssueActivityEvent
+}
+
+/**
+ * Builds one newest-first timeline of comment threads and activity.
+ *
+ * Activity about comments is left out, because the threads already show it. Both sources are read
+ * in pages, so a row is shown only while it is newer than the oldest loaded row of every source that
+ * still has older pages. That keeps the order true: no thread can later appear above an activity row
+ * that is already shown. Consecutive system changes fold into one group.
+ *
+ * @param input - Threads, activity, and how far each was read.
+ * @returns Rows to show and the source to read next.
+ */
+export function createWorkItemTimeline<Thread>(input: WorkItemTimelineInput<Thread>): WorkItemTimeline<Thread> {
+  const events = input.activity.filter((event) => !event.eventType.startsWith('comment.'))
+  const commentCutoff = input.hasMoreComments ? readOldest(input.threads.map(input.readThreadTime)) : undefined
+  const activityCutoff = input.hasMoreActivity ? readOldest(input.activity.map((event) => event.occurredAt)) : undefined
+  const pinned = input.pinnedActivityEventId
+    ? input.activity.find((event) => event.eventId === input.pinnedActivityEventId)?.occurredAt
+    : undefined
+  let cutoff = readNewest([commentCutoff, activityCutoff])
+  if (cutoff !== undefined && pinned !== undefined && pinned < cutoff) cutoff = pinned
+
+  const rows: TimelineRow<Thread>[] = [
+    ...input.threads.map((thread): TimelineRow<Thread> => ({
+      at: input.readThreadTime(thread),
+      thread: { kind: 'thread', key: `thread:${input.readThreadKey(thread)}`, thread },
+    })),
+    ...events.map((event): TimelineRow<Thread> => ({ at: event.occurredAt, event })),
+  ]
+  const visible = rows
+    .filter((row) => cutoff === undefined || row.at >= cutoff)
+    .sort((left, right) => right.at.localeCompare(left.at))
+
+  const entries: WorkItemTimelineEntry<Thread>[] = []
+  for (const row of visible) {
+    if (row.thread) {
+      entries.push(row.thread)
+      continue
+    }
+    const entry = row.event
+    if (!entry) continue
+    const previous = entries.at(-1)
+    if (isSystemActivityEvent(entry) && previous?.kind === 'activity' && isSystemGroup(previous.group)) {
+      const events = previous.group.kind === 'event' ? [previous.group.event] : previous.group.events
+      previous.group = { kind: 'system-group', id: `system-${events[0]?.eventId ?? entry.eventId}`, events: [...events, entry] }
+      continue
+    }
+    entries.push({ kind: 'activity', key: `activity:${entry.eventId}`, group: { kind: 'event', event: entry } })
+  }
+
+  const nextSource = commentCutoff !== undefined && (activityCutoff === undefined || commentCutoff >= activityCutoff)
+    ? 'comments'
+    : activityCutoff !== undefined ? 'activity' : undefined
+  return nextSource ? { entries, nextSource } : { entries }
+}
+
+/**
+ * Says whether a timeline activity row holds only system changes, so a following system change can join it.
+ *
+ * @param group - Activity row.
+ * @returns Whether the row is a system event or a group of them.
+ */
+function isSystemGroup(group: IssueActivityGroup): boolean {
+  return group.kind === 'system-group' || isSystemActivityEvent(group.event)
+}
+
+/**
+ * Picks the oldest ISO timestamp.
+ *
+ * @param values - ISO timestamps.
+ * @returns The oldest one, or undefined when there is none.
+ */
+function readOldest(values: readonly string[]): string | undefined {
+  return values.reduce<string | undefined>((oldest, value) => (oldest === undefined || value < oldest ? value : oldest), undefined)
+}
+
+/**
+ * Picks the newest of the defined ISO timestamps.
+ *
+ * @param values - ISO timestamps, some undefined.
+ * @returns The newest one, or undefined when none is defined.
+ */
+function readNewest(values: readonly (string | undefined)[]): string | undefined {
+  return values.reduce<string | undefined>((newest, value) => (value !== undefined && (newest === undefined || value > newest) ? value : newest), undefined)
+}

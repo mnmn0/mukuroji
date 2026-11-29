@@ -7,7 +7,6 @@ export const issueCollaborationTabs = [
   'conversation',
   'brief',
   'decisions',
-  'activity',
   'sources',
 ] as const
 
@@ -97,7 +96,6 @@ export function resolveIssueCollaborationTab(input: {
 
   if (input.focusedContextItemId) return 'decisions'
   if (input.focusedSourceId) return 'sources'
-  if (input.focusedActivityEventId) return 'activity'
   return 'conversation'
 }
 
@@ -158,10 +156,9 @@ export function getIssueCollaborationSearchParamsToClear(
   tab: IssueCollaborationTab,
 ): IssueCollaborationTargetSearchParam[] {
   const keys: IssueCollaborationTargetSearchParam[] = []
-  if (tab !== 'conversation') keys.push('commentId', 'rootCommentId')
+  if (tab !== 'conversation') keys.push('commentId', 'rootCommentId', 'activityEventId')
   if (tab !== 'decisions') keys.push('contextItemId')
   if (tab !== 'sources') keys.push('sourceId', 'sourceKind')
-  if (tab !== 'activity') keys.push('activityEventId')
   return keys
 }
 

@@ -5,7 +5,6 @@ import { createAiAssistantSessionKey } from '../src/features/ai-assistance/model
 import {
   IssueCollaborationPanel,
 } from '../src/issues/ui/IssueCollaborationPanel'
-import { IssueActivityTab } from '../src/issues/ui/IssueActivityTab'
 import { mergeIssueComments } from '../src/issues/mutations/useIssueCollaboration'
 import {
   acceptedResolutionHistoryFixtures,
@@ -164,9 +163,51 @@ describe('IssueCollaborationPanel', () => {
     expect(html).not.toContain('AI draft')
   })
 
+  test('places activity between threads on one timeline and leaves out activity about comments', () => {
+    const html = renderToStaticMarkup(
+      <IssueCollaborationPanel
+        controller={{
+          ...issueCollaborationControllerFixture,
+          activity: [
+            {
+              eventId: 'event-updated',
+              eventType: 'work-item.updated',
+              occurredAt: '2026-06-08T01:10:00.000Z',
+              actorUserId: 'demo@example.com',
+            },
+            {
+              eventId: 'event-commented',
+              eventType: 'comment.created',
+              occurredAt: '2026-06-08T01:00:00.000Z',
+              actorUserId: 'demo@example.com',
+            },
+            {
+              eventId: 'event-created',
+              eventType: 'work-item.created',
+              occurredAt: '2026-06-08T00:30:00.000Z',
+              actorUserId: 'demo@example.com',
+            },
+          ],
+          hasMore: false,
+        }}
+        locale="ja"
+        members={collaborationWorkspaceMemberFixtures}
+      />,
+    )
+
+    const newer = html.indexOf('id="activity-event-updated"')
+    const thread = html.indexOf('data-testid="comment-thread-comment-1"')
+    const older = html.indexOf('id="activity-event-created"')
+    expect(newer).toBeGreaterThan(-1)
+    expect(thread).toBeGreaterThan(newer)
+    expect(older).toBeGreaterThan(thread)
+    expect(html).not.toContain('id="activity-event-commented"')
+    expect(html).toContain('>タイムライン<')
+  })
+
   test('localizes curated context activity event families', () => {
     const html = renderToStaticMarkup(
-      <IssueActivityTab
+      <IssueCollaborationPanel
         controller={{
           ...issueCollaborationControllerFixture,
           activity: [
@@ -195,7 +236,7 @@ describe('IssueCollaborationPanel', () => {
 
   test('labels archive and restore updates in the activity', () => {
     const html = renderToStaticMarkup(
-      <IssueActivityTab
+      <IssueCollaborationPanel
         controller={{
           ...issueCollaborationControllerFixture,
           activity: [
@@ -246,7 +287,7 @@ describe('IssueCollaborationPanel', () => {
       'work-item.sibling-order-changed',
     ]
     const html = renderToStaticMarkup(
-      <IssueActivityTab
+      <IssueCollaborationPanel
         controller={{
           ...issueCollaborationControllerFixture,
           activity: eventTypes.map((eventType, index) => ({
@@ -279,7 +320,7 @@ describe('IssueCollaborationPanel', () => {
 
   test('links the relation endpoints the server resolved for the viewer', () => {
     const html = renderToStaticMarkup(
-      <IssueActivityTab
+      <IssueCollaborationPanel
         controller={{
           ...issueCollaborationControllerFixture,
           activity: [{
@@ -548,7 +589,7 @@ describe('IssueCollaborationPanel', () => {
           })),
         }}
         currentMemberKey="demo@example.com"
-        defaultTab="activity"
+        defaultTab="conversation"
         locale="en"
         members={collaborationWorkspaceMemberFixtures}
       />,
@@ -772,7 +813,7 @@ describe('IssueCollaborationPanel', () => {
       <IssueCollaborationPanel
         controller={controller}
         currentMemberKey="demo@example.com"
-        defaultTab="activity"
+        defaultTab="conversation"
         locale="en"
         members={collaborationWorkspaceMemberFixtures}
       />,
