@@ -523,6 +523,20 @@ test('the Web API client reads user identities, permalinks, and opens modals for
   expect(JSON.parse(opened.get('view') ?? '{}')).toMatchObject({ type: 'modal' })
 })
 
+test('the channel mapping fence holds only while the channel keeps its mapping revision and the bot', () => {
+  const { client } = createClient({})
+  const store = new DynamoDbSlackIngestStore('dev-table', client)
+  expect(store.channelMappingFence('w', 'C012345678', 3)).toEqual({
+    ConditionCheck: {
+      TableName: 'dev-table',
+      Key: { workspaceId: 'w', recordKey: 'slack-ingest#channel#C012345678' },
+      ConditionExpression: 'mappingRevision = :revision AND membership = :joined AND attribute_exists(#target)',
+      ExpressionAttributeNames: { '#target': 'target' },
+      ExpressionAttributeValues: { ':revision': 3, ':joined': 'joined' },
+    },
+  })
+})
+
 test('a load advance is conditional on its step, and a stored advance is read back', async () => {
   const channelRow = {
     schemaVersion: 1, workspaceId: 'w', recordKey: 'slack-ingest#channel#C012345678', channelId: 'C012345678',

@@ -28,7 +28,9 @@ member に対応づけることが要る。費用は「なるべく安く」が�
   最初の空でない行、内容は発言の本文で埋めておく（意思決定ログが受け付けない制御文字は除く）。`private_metadata` に
   channel、発言の `ts`、開いた時点の対応先 Team と Project を入れる。
 - 送信（`view_submission`）では、入力の長さを確かめて誤りを入力欄の下に出し、channel row を読み直して、対応先が
-  モーダルを開いたときの Project と同じであることを確かめる（変わっていれば記録しない）。発言の permalink を
+  モーダルを開いたときの Project と同じであることを確かめる（変わっていれば記録しない）。読んだ channel row の
+  mapping revision と bot の参加を、決定を書く transaction の条件にも入れ、確かめたあと記録までの間に対応づけの変更・解除や
+  bot の退出があったときも記録しない。発言の permalink を
   `chat.getPermalink` で読み（発言が消えていれば記録しない）、決定を記録してモーダルを結果の表示に置き換える。
 - 決めた日時は発言の `ts`、出典はその発言の permalink（表示名「Slack の発言」）、状態は有効、記録元は `slack` にする。
   記録元は server が付け、Slack の入力からは受けない（ADR 0114 のとおり HTTP の body の `slack` は断る）。
@@ -43,7 +45,7 @@ member に対応づけることが要る。費用は「なるべく安く」が�
     管理するメールアドレスなので使わない）。
   - 無効化されていない、bot・Slackbot ではない。
   - Slack がメールアドレスを確認済み（`is_email_confirmed` が `true`。値がないときも確認済みとはみなさない）。
-- そのために bot scope `users:read.email` を足す。Slack 利用者と member の対応表は保存しない（メールアドレスを
+- そのために bot scope `users:read.email` を足す（shortcut を出すための `commands` も足す）。Slack 利用者と member の対応表は保存しない（メールアドレスを
   変えたときにずれる表を持たず、毎回 Slack と Workspace の今の状態で決める）。
 - 記録は、対応づけた member の今の Workspace membership と Enterprise RBAC（`projects.write` を Project で）を、
   その member 自身の API credential と同じ方法で解決した principal で行う。そのうえで意思決定ログの画面からの記録と
@@ -67,7 +69,7 @@ member に対応づけることが要る。費用は「なるべく安く」が�
 
 ## 結果
 
-- Slack app の設定（Interactivity の Request URL、shortcut、`users:read.email`）を足すまで、shortcut は出ない。手順は
+- Slack app の設定（Interactivity の Request URL、shortcut、`commands`・`users:read.email`）を足すまで、shortcut は出ない。手順は
   `docs/guide/admin.md` に書いた。使い方は `docs/guide/pm.md` に書いた。
 - Project に対応づけた channel でだけ使える。Team に対応づけた channel から Project を選んで記録すること、
   決めた人・関連 Work Item をモーダルで選ぶことは、必要になったら後から足す。

@@ -321,7 +321,13 @@ function toPrefill(text: string, maxLength: number): string {
   // Slack escapes these three characters in message text; the form shows what the author typed.
   const unescaped = text.replaceAll('&lt;', '<').replaceAll('&gt;', '>').replaceAll('&amp;', '&')
   const cleaned = unescaped.replace(DISALLOWED_CONTROL_CHARACTERS, '').trim()
-  return Array.from(cleaned).slice(0, maxLength).join('').trim()
+  // The decision log counts UTF-16 code units, so the cut does too, without splitting a character.
+  let prefill = ''
+  for (const character of cleaned) {
+    if (prefill.length + character.length > maxLength) break
+    prefill += character
+  }
+  return prefill.trim()
 }
 
 /**

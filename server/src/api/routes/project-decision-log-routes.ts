@@ -149,6 +149,8 @@ export type ProjectDecisionRecordingOptions = {
   origin?: ProjectDecisionOrigin
   /** Idempotency key that replaces the request header. */
   idempotencyKey?: string
+  /** Extra commit-time fences of the caller's source, such as the Slack channel mapping. */
+  additionalCallerAuthorization?: readonly ProjectDecisionLogCallerAuthorizationCheck[]
 }
 
 /**
@@ -186,7 +188,10 @@ export async function recordProjectDecisionEntry(
     body,
     {
       now: new Date().toISOString(),
-      callerAuthorization: await createCallerAuthorization(principal, teamId, projectId),
+      callerAuthorization: [
+        ...await createCallerAuthorization(principal, teamId, projectId),
+        ...options.additionalCallerAuthorization ?? [],
+      ],
       auditContext,
       entryId: createEntryId(teamId, projectId, auditContext.actor.id, auditContext.idempotencyKeyHash),
       creationFingerprint: auditContext.requestFingerprint,

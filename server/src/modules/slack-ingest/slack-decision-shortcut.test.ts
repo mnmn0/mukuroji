@@ -261,6 +261,7 @@ test('records the submission as the member with the same email, linking the mess
     memberKey: 'hanako@example.com',
     teamId: 't-1',
     projectId: 'p-1',
+    channel: { channelId: CHANNEL, mappingRevision: 1 },
     body: {
       entry: {
         title: '金曜にリリース',
@@ -320,6 +321,9 @@ test('tells the user when the message was deleted or the log refused the decisio
 
   const reused = createWorld(mappedChannel, { status: 'refused', reason: 'conflict' })
   expect(JSON.stringify(await receiveSlackInteraction(signed(submission()), reused.ports))).toContain('すでに別の内容で記録')
+
+  const fenced = createWorld(mappedChannel, { status: 'refused', reason: 'changed' })
+  expect(JSON.stringify(await receiveSlackInteraction(signed(submission()), fenced.ports))).toContain('対応先か権限が変わった')
 })
 
 test('keeps the form open after a temporary failure so the same modal can be sent again', async () => {
@@ -356,12 +360,19 @@ test('builds prefills without control characters and within the input limits', (
   const [title, content] = view.blocks
   expect(title?.type === 'input' ? title.element.initial_value : undefined).toBe('あ'.repeat(200))
   const contentPrefill = content?.type === 'input' ? content.element.initial_value ?? '' : ''
-  expect(Array.from(contentPrefill)).toHaveLength(2_000)
+  expect(contentPrefill).toHaveLength(2_000)
   expect(contentPrefill).not.toContain('\u0007')
   const escaped = buildSlackDecisionFormModal(
     { channelId: CHANNEL, messageTs: MESSAGE_TS, teamId: 't-1', projectId: 'p-1' },
     'A &lt; B &amp;&amp; C &gt; D &amp;lt;',
   )
+  // Emoji count twice toward the decision log's limits, and the cut never splits one.
+  const emoji = buildSlackDecisionFormModal(
+    { channelId: CHANNEL, messageTs: MESSAGE_TS, teamId: 't-1', projectId: 'p-1' },
+    `${'a'.repeat(199)}😀😀`,
+  )
+  const [emojiTitle] = emoji.blocks
+  expect(emojiTitle?.type === 'input' ? emojiTitle.element.initial_value : undefined).toBe('a'.repeat(199))
   const [escapedTitle] = escaped.blocks
   expect(escapedTitle?.type === 'input' ? escapedTitle.element.initial_value : undefined).toBe('A < B && C > D &lt;')
   expect(slackTsToIsoTime('1764300000.999999')).toBe('2025-11-28T03:20:00.999Z')

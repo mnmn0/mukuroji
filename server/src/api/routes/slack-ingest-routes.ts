@@ -236,13 +236,25 @@ async function recordSlackDecision(c: Context, request: SlackDecisionRecordReque
     await recordProjectDecisionEntry(c, principal, request.teamId, request.projectId, async () => request.body, {
       origin: 'slack',
       idempotencyKey: request.idempotencyKey,
+      // A remap, unmap, or bot leave after the shortcut read the channel cancels the record.
+      additionalCallerAuthorization: [
+        developerPlatformDependencies.slackIngest.createChannelMappingFence(
+          request.workspaceId,
+          request.channel.channelId,
+          request.channel.mappingRevision,
+        ),
+      ],
     })
     return { status: 'recorded' }
   } catch (error) {
     const status = readErrorStatus(error)
     if (status === 401 || status === 403 || status === 404) return { status: 'refused', reason: 'forbidden' }
     if (status === 400) return { status: 'refused', reason: 'invalid' }
-    if (status === 409) return { status: 'refused', reason: 'conflict' }
+    if (status === 409) {
+      // Only a reused key means this modal already recorded other content; any other conflict is a
+      // fence, such as the channel mapping or the member's access, that changed before the commit.
+      return { status: 'refused', reason: readErrorCode(error) === 'ProjectDecisionEntryIdempotencyConflict' ? 'conflict' : 'changed' }
+    }
     if (status === 413) return { status: 'refused', reason: 'full' }
     if (status !== undefined && status >= 500) {
       console.warn('Slack decision could not be recorded.', { status })
@@ -250,6 +262,17 @@ async function recordSlackDecision(c: Context, request: SlackDecisionRecordReque
     }
     throw error
   }
+}
+
+/**
+ * Reads the stable code an access or decision log error carries.
+ *
+ * @param error - Thrown value.
+ * @returns The code, or `undefined` for an error without one.
+ */
+function readErrorCode(error: unknown): string | undefined {
+  if (typeof error !== 'object' || error === null || !('code' in error)) return undefined
+  return typeof error.code === 'string' ? error.code : undefined
 }
 
 /**

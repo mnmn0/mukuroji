@@ -76,6 +76,13 @@ export type SlackDecisionRecordRequest = {
   teamId: string
   /** Project whose log records the decision. */
   projectId: string
+  /** Channel whose mapping chose the Project, as read before recording. */
+  channel: {
+    /** Channel ID. */
+    channelId: string
+    /** Mapping revision that was read; the record commits only while it is unchanged. */
+    mappingRevision: number
+  }
   /** Request body for the decision log, under `entry`, without an origin. */
   body: {
     /** Decision fields. */
@@ -113,7 +120,7 @@ export type SlackDecisionRecordResult =
       /** The decision log refused the request. */
       status: 'refused'
       /** Why. */
-      reason: 'forbidden' | 'invalid' | 'full' | 'conflict' | 'unavailable'
+      reason: 'forbidden' | 'invalid' | 'full' | 'conflict' | 'changed' | 'unavailable'
     }
 
 /** Ports of the decision shortcut. */
@@ -153,6 +160,7 @@ const NOTICES = {
   invalid: '入力が決定として保存できない形でした。内容を確かめて、もう一度ショートカットを実行してください。',
   full: 'この Project の意思決定ログは上限（100 件）に達しているため、記録できません。',
   conflict: 'このフォームからは、すでに別の内容で記録しています。Mukuroji の意思決定ログで確かめて、直すときは Mukuroji で編集してください。',
+  changed: '記録の途中で channel の対応先か権限が変わったため、記録しませんでした。発言からもう一度ショートカットを実行してください。',
   unavailable: '一時的に記録できませんでした。しばらくしてから、もう一度「記録」を押してください。',
   messageNotFound: '元の発言が見つからないため、記録できませんでした。',
   recorded: 'Mukuroji の Project の意思決定ログに記録しました。',
@@ -207,11 +215,12 @@ export async function receiveSlackInteraction(
  * Reads the Project a channel is mapped to while the bot is in the channel.
  *
  * @param channel - Channel row.
- * @returns The Team and Project, or `undefined` when the channel is not mapped to a Project.
+ * @returns The Team, Project, and mapping revision, or `undefined` when the channel is not mapped to a Project.
  */
-function readProjectTarget(channel: SlackChannelRecord | undefined): { teamId: string, projectId: string } | undefined {
+function readProjectTarget(channel: SlackChannelRecord | undefined):
+  { teamId: string, projectId: string, mappingRevision: number } | undefined {
   if (!channel || channel.membership !== 'joined' || channel.target?.kind !== 'project') return undefined
-  return { teamId: channel.target.teamId, projectId: channel.target.projectId }
+  return { teamId: channel.target.teamId, projectId: channel.target.projectId, mappingRevision: channel.mappingRevision }
 }
 
 /**
@@ -228,7 +237,10 @@ async function openDecisionModal(
 ): Promise<void> {
   const target = readProjectTarget(await ports.store.getChannel(config.workspaceId, shortcut.channelId))
   const view = target
-    ? buildSlackDecisionFormModal({ channelId: shortcut.channelId, messageTs: shortcut.messageTs, ...target }, shortcut.text)
+    ? buildSlackDecisionFormModal(
+        { channelId: shortcut.channelId, messageTs: shortcut.messageTs, teamId: target.teamId, projectId: target.projectId },
+        shortcut.text,
+      )
     : buildSlackDecisionNoticeModal(NOTICES.channelNotMapped)
   await ports.createSlackWebApi(config.botToken).openView(shortcut.triggerId, view)
 }
@@ -312,7 +324,9 @@ async function submitDecision(
     workspaceId: config.workspaceId,
     slackUserId: submission.userId,
     memberKey,
-    ...target,
+    teamId: target.teamId,
+    projectId: target.projectId,
+    channel: { channelId: metadata.channelId, mappingRevision: target.mappingRevision },
     body: {
       entry: {
         title,

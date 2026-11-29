@@ -5,6 +5,7 @@ import { createApiTestHarness } from '../../../../api/test-support/api-test-harn
 import type { SlackChannelRecord, SlackIngestConfig, SlackUserIdentity, SlackWebApi } from '../../application/ports/slack-ingest-ports'
 import { encodeSlackDecisionModalMetadata, type SlackModalView } from '../../domain/slack-decision-modal'
 import { InMemorySlackIngestStore } from '../../adapter-out/in-memory/in-memory-slack-ingest-store'
+import { ProjectDataError } from '../../../directory'
 
 const {
   app,
@@ -130,9 +131,35 @@ function useSlack(projectId: string): FakeSlack {
       store,
       queue: { send: async () => {} },
       createSlackWebApi: () => slack,
+      createChannelMappingFence: (workspaceId, channelId, mappingRevision) => ({
+        ConditionCheck: {
+          TableName: 'developer-platform',
+          Key: { workspaceId, recordKey: `slack-ingest#channel#${channelId}` },
+          ConditionExpression: 'mappingRevision = :revision',
+          ExpressionAttributeValues: { ':revision': mappingRevision },
+        },
+      }),
     },
   })
   return slack
+}
+
+/**
+ * Wraps the decision store so a test sees the fences of each creation and can fail one.
+ *
+ * @param failWith - Error the creation throws instead of storing, when given.
+ * @returns The fences passed to each creation.
+ */
+function watchDecisionCreates(failWith?: Error): unknown[][] {
+  const fences: unknown[][] = []
+  const store = getTestAppDependencies().workItems.projectDecisionLogs
+  const create = store.create.bind(store)
+  store.create = async (input) => {
+    fences.push([...input.callerAuthorization])
+    if (failWith) throw failWith
+    return await create(input)
+  }
+  return fences
 }
 
 /**
@@ -218,6 +245,7 @@ test('records a Slack decision once as the member with the same email', async ()
   configureFakeProjectClients(true)
   const projectId = await readProjectId()
   useSlack(projectId)
+  const fences = watchDecisionCreates()
 
   const first = await interact(submission(projectId))
   expect(first.status).toBe(200)
@@ -235,6 +263,23 @@ test('records a Slack decision once as the member with the same email', async ()
     decidedAt: '2025-11-28T03:20:00.123Z',
     sources: [{ url: `https://example.slack.com/archives/${CHANNEL}/p1764300000123456`, label: 'Slack の発言' }],
   })
+  // The record commits only while the channel keeps the mapping the shortcut read.
+  expect(fences[0]).toContainEqual(expect.objectContaining({
+    ConditionCheck: expect.objectContaining({
+      Key: { workspaceId: WORKSPACE, recordKey: `slack-ingest#channel#${CHANNEL}` },
+      ExpressionAttributeValues: { ':revision': 1 },
+    }),
+  }))
+})
+
+test('tells the user when the channel or access changed before the record committed', async () => {
+  configureFakeProjectClients(true)
+  const projectId = await readProjectId()
+  useSlack(projectId)
+  watchDecisionCreates(new ProjectDataError(409, 'ProjectDecisionEntryConflict', 'changed'))
+
+  const response = await interact(submission(projectId))
+  expect(JSON.stringify(await response.json())).toContain('対応先か権限が変わった')
 })
 
 test('does not record for a Slack user whose email is not an active member', async () => {

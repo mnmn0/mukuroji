@@ -489,9 +489,10 @@ Slack からの request は受け付けません。
 
 1. [Slack API の Your Apps](https://api.slack.com/apps) で **Create New App** → **From scratch** を選び、
    取り込む Slack workspace に app を作ります。他の workspace へ配布しない社内用の app にします。
-2. **OAuth & Permissions** の **Bot Token Scopes** に、次の6つだけを追加します。
-   `channels:history`、`groups:history`、`channels:read`、`groups:read`、`users:read`、`users:read.email`
-   （`users:read.email` は、下の「決定として記録」で Slack の利用者を Mukuroji のメンバーに対応づけるために使います）
+2. **OAuth & Permissions** の **Bot Token Scopes** に、次の7つだけを追加します。
+   `channels:history`、`groups:history`、`channels:read`、`groups:read`、`users:read`、`users:read.email`、`commands`
+   （`commands` は手順 5 のショートカット「決定として記録」を出すため、`users:read.email` はそのとき Slack の利用者を
+   Mukuroji のメンバーに対応づけるために使います）
 3. **Event Subscriptions** を有効にし、**Request URL** に `https://<Mukuroji の domain>/api/public/slack/events` を入れます。
    URL の確認は、手順 7 の secret を登録したあとで通ります。先に secret を登録してから URL を入れるか、
    登録後に **Retry** を押してください。
@@ -520,7 +521,7 @@ Slack からの request は受け付けません。
    secret は月 $0.40 かかります。値を変えたときは、5 分以内に反映されます。
 8. Mukuroji の設定画面を開き直し、「Slack app と接続しています」と出ることを確かめます。
 
-すでに app を作ってある場合は、手順 2 の `users:read.email` と手順 5 を足し、Slack の案内に従って app を install し直してください
+すでに app を作ってある場合は、手順 2 の `users:read.email`・`commands` と手順 5 を足し、Slack の案内に従って app を install し直してください
 （scope を足すと install し直すまで反映されません。install し直して **Bot User OAuth Token** が変わったときは、secret の `botToken` も更新します）。
 
 secret を消すと、Slack からの request を断り、取り込みも止まります。取り込み済みの発言は保持日数まで残りますが、
