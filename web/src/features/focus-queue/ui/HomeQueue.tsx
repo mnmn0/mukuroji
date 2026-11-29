@@ -85,24 +85,28 @@ export type HomeQueueProps = {
 export function HomeQueue(props: HomeQueueProps) {
   const { hasError = false, isLoading = false, locale, queue, response, t } = props
   if (isLoading && !response) return <HomeQueueLoading t={t} />
-  if (hasError && !response) {
-    return (
-      <div className="grid min-h-48 place-items-center gap-3 px-5 py-10 text-center" role="alert">
-        <p className="text-app-body font-semibold text-[var(--workbench-text)]">{t('workspace.focus.loadError')}</p>
-        <button className="workbench-button-secondary min-h-[44px] px-4" onClick={props.onRetry} type="button">
-          {t('workspace.focus.retry')}
-        </button>
-      </div>
-    )
-  }
+  // Pull requests and the footer load on their own, so a failed Focus request only replaces its own groups.
+  const hasFocusLoadError = hasError && !response
   const hasUpdates = Boolean(response?.updateReviews?.length || response?.updateDeadlines?.length)
   const hasProjectLog = Boolean(response?.projectLogEntries?.length || response?.projectLogIncomplete)
-  const isEmpty = queue.attention.length === 0 && queue.mine.length === 0 &&
+  const isEmpty = !hasFocusLoadError && queue.attention.length === 0 && queue.mine.length === 0 &&
     queue.waitingOnOthers.length === 0 && queue.snoozed.length === 0 && !hasUpdates && !hasProjectLog
 
   return (
     <div className="mx-auto grid w-full max-w-[880px] gap-6" data-testid="home-queue">
       <HomeFeedback {...props} />
+      {hasFocusLoadError ? (
+        <div
+          className="grid place-items-center gap-3 rounded-lg border border-[var(--workbench-border)] bg-[var(--workbench-surface)] px-5 py-8 text-center"
+          data-testid="home-focus-error"
+          role="alert"
+        >
+          <p className="text-app-body font-semibold text-[var(--workbench-text)]">{t('workspace.focus.loadError')}</p>
+          <button className="workbench-button-secondary min-h-[44px] px-4" onClick={props.onRetry} type="button">
+            {t('workspace.focus.retry')}
+          </button>
+        </div>
+      ) : null}
       {isEmpty ? (
         <p className="rounded-lg border border-[var(--workbench-border)] bg-[var(--workbench-surface)] px-5 py-10 text-center text-app-body text-[var(--workbench-muted)]">
           {t('workspace.home.empty')}

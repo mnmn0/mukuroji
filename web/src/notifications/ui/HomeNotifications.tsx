@@ -34,9 +34,20 @@ export function HomeNotifications({ controller, locale, onOpenPath, t }: HomeNot
   const notifications = controller.notifications.filter((notification) => notification.state === 'unread')
   if (controller.hasLoadError && notifications.length === 0) {
     return (
-      <p className="text-app-meta text-[var(--workbench-muted)]" data-testid="home-notifications-error" role="status">
-        {t('workspace.inbox.loadError')}
-      </p>
+      <div
+        className="flex flex-wrap items-center justify-between gap-2 text-app-meta text-[var(--workbench-muted)]"
+        data-testid="home-notifications-error"
+        role="status"
+      >
+        <span>{t('workspace.inbox.loadError')}</span>
+        <button
+          className="min-h-[44px] rounded-md px-3 font-semibold text-[var(--workbench-primary-text)] hover:bg-[var(--workbench-surface-muted)]"
+          onClick={() => void controller.refresh()}
+          type="button"
+        >
+          {t('workspace.inbox.retry')}
+        </button>
+      </div>
     )
   }
   if (notifications.length === 0) return null

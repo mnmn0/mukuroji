@@ -289,6 +289,16 @@ describe('Home queue view', () => {
     const failed = renderHome(null, { hasError: true })
     expect(failed).toContain('role="alert"')
     expect(failed).toContain('Reload')
+    expect(failed).not.toContain('Nothing to work on')
+
+    const failedWithOthers = renderHome(null, {
+      footer: <p data-testid="home-footer-probe">footer</p>,
+      hasError: true,
+      queue: createHomeQueue(undefined, { toReview: [createPullRequest()] }, () => true),
+    })
+    expect(failedWithOthers).toContain('data-testid="home-focus-error"')
+    expect(failedWithOthers).toContain('data-testid="home-group-attention"')
+    expect(failedWithOthers).toContain('data-testid="home-footer-probe"')
 
     const empty: FocusQueueResponse = {
       ...focusQueueResponseFixture,
