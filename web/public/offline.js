@@ -3,7 +3,7 @@
 // Keep the storage key, the accepted values, and the theme colors in sync with
 // src/shared/lib/preferences/theme.ts and theme-bootstrap.js.
 ;(function () {
-  var themeColors = { dark: '#0e1412', light: '#f7f9f8' }
+  var themeColors = { dark: '#141a17', light: '#f8f5ee' }
   var preference = 'light'
   try {
     var savedPreference = window.localStorage.getItem('mukuroji.theme')

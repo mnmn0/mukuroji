@@ -67,8 +67,8 @@ function themeColors() {
 function installBrowserStubs(storage: Map<string, string>, failStorage = false) {
   const root = { dataset: {} as Record<string, string> }
   themeColorMetas = [
-    new ThemeColorMetaStub('(prefers-color-scheme: light)', '#f7f9f8'),
-    new ThemeColorMetaStub('(prefers-color-scheme: dark)', '#0e1412'),
+    new ThemeColorMetaStub('(prefers-color-scheme: light)', '#f8f5ee'),
+    new ThemeColorMetaStub('(prefers-color-scheme: dark)', '#141a17'),
   ]
   Object.assign(globalThis, {
     window: {
@@ -131,13 +131,13 @@ describe('theme preference', () => {
 
   test('points the theme-color metas at the applied theme canvas', () => {
     applyThemePreference('dark')
-    expect(themeColors()).toEqual(['#0e1412', '#0e1412'])
+    expect(themeColors()).toEqual(['#141a17', '#141a17'])
 
     applyThemePreference('light')
-    expect(themeColors()).toEqual(['#f7f9f8', '#f7f9f8'])
+    expect(themeColors()).toEqual(['#f8f5ee', '#f8f5ee'])
 
     setThemePreference('system')
-    expect(themeColors()).toEqual(['#f7f9f8', '#0e1412'])
+    expect(themeColors()).toEqual(['#f8f5ee', '#141a17'])
   })
 
   test('still applies the theme when storage is blocked', () => {
@@ -187,8 +187,8 @@ describe('theme bootstrap script', () => {
 
   test('declares a theme-color meta for each color scheme before the bootstrap runs', () => {
     const head = indexHtml.slice(0, indexHtml.indexOf('</head>'))
-    const lightMeta = '<meta name="theme-color" media="(prefers-color-scheme: light)" content="#f7f9f8" />'
-    const darkMeta = '<meta name="theme-color" media="(prefers-color-scheme: dark)" content="#0e1412" />'
+    const lightMeta = '<meta name="theme-color" media="(prefers-color-scheme: light)" content="#f8f5ee" />'
+    const darkMeta = '<meta name="theme-color" media="(prefers-color-scheme: dark)" content="#141a17" />'
     const bootstrap = head.indexOf('<script src="/theme-bootstrap.js"></script>')
     expect(head.indexOf(lightMeta)).toBeGreaterThan(-1)
     expect(head.indexOf(lightMeta)).toBeLessThan(bootstrap)
@@ -212,11 +212,11 @@ describe('theme bootstrap script', () => {
   test('keeps the theme-color light for the default theme', () => {
     installBrowserStubs(new Map())
     new Function(source)()
-    expect(themeColors()).toEqual(['#f7f9f8', '#f7f9f8'])
+    expect(themeColors()).toEqual(['#f8f5ee', '#f8f5ee'])
 
     installBrowserStubs(new Map(), true)
     new Function(source)()
-    expect(themeColors()).toEqual(['#f7f9f8', '#f7f9f8'])
+    expect(themeColors()).toEqual(['#f8f5ee', '#f8f5ee'])
   })
 
   test('leaves the root untouched for unknown values and blocked storage', () => {
@@ -238,7 +238,7 @@ describe('offline page theme', () => {
   test('loads its precached script in the head so the theme applies before paint', () => {
     const head = offlineHtml.slice(0, offlineHtml.indexOf('</head>'))
     expect(head).toContain('<script src="/offline.js"></script>')
-    expect(head).toContain('media="(prefers-color-scheme: dark)" content="#0e1412"')
+    expect(head).toContain('media="(prefers-color-scheme: dark)" content="#141a17"')
     expect(offlineHtml.toLowerCase()).not.toContain('<script>')
   })
 
@@ -255,13 +255,13 @@ describe('offline page theme', () => {
     const blockedRoot = installBrowserStubs(new Map(), true)
     expect(() => new Function(offlineScript)()).not.toThrow()
     expect(blockedRoot.dataset.theme).toBeUndefined()
-    expect(themeColors()).toEqual(['#f7f9f8', '#f7f9f8'])
+    expect(themeColors()).toEqual(['#f8f5ee', '#f8f5ee'])
   })
 
   test('defines a dark palette for explicit dark and a dark system preference', () => {
-    expect(offlineCss).toMatch(/:root\[data-theme="dark"\] \{[^}]*color-scheme: dark;[^}]*--offline-canvas: #0e1412;/u)
+    expect(offlineCss).toMatch(/:root\[data-theme="dark"\] \{[^}]*color-scheme: dark;[^}]*--offline-canvas: #141a17;/u)
     expect(offlineCss).toMatch(
-      /@media \(prefers-color-scheme: dark\) \{\s*:root\[data-theme="system"\] \{[^}]*--offline-canvas: #0e1412;/u,
+      /@media \(prefers-color-scheme: dark\) \{\s*:root\[data-theme="system"\] \{[^}]*--offline-canvas: #141a17;/u,
     )
     expect(offlineCss).toContain('background: var(--offline-canvas)')
     expect(offlineCss).not.toMatch(/body \{[^}]*background: #/u)

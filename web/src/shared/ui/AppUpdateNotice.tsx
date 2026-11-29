@@ -31,7 +31,7 @@ export function AppUpdateNotice({
   return (
     <div
       role="status"
-      className="fixed inset-x-0 bottom-0 z-50 px-4 pb-[max(1rem,env(safe-area-inset-bottom))] sm:inset-x-auto sm:right-4 sm:bottom-4 sm:max-w-md sm:p-0"
+      className="fixed inset-x-0 bottom-[var(--workbench-bottom-bar,0px)] z-50 px-4 pb-[max(1rem,env(safe-area-inset-bottom))] sm:inset-x-auto sm:right-4 sm:bottom-[calc(var(--workbench-bottom-bar,0px)_+_1rem)] sm:max-w-md sm:p-0"
     >
       <div className="workbench-panel flex flex-col gap-3 p-4 shadow-lg sm:flex-row sm:items-center">
         <p className="m-0 flex-1 text-sm leading-6">{message}</p>

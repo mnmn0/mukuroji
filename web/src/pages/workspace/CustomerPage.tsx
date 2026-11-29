@@ -15,7 +15,6 @@ import {
   createProjectSearchPath,
   createTeamIssuesPath,
 } from '../../shared/routing/paths'
-import { MobileSidebarButton, useWorkspaceSidebarController } from '../../shared/ui/sidebar'
 import { WorkspaceRouteContent } from '../../workspace/ui/WorkspaceRoute'
 import { useWorkspaceRouteContext } from '../../workspace/ui/WorkspaceRouteProvider'
 
@@ -28,7 +27,6 @@ export function CustomerPage() {
   const navigate = useNavigate()
   const { customerId } = useParams()
   const [searchParams, setSearchParams] = useSearchParams()
-  const { openMobileSidebar } = useWorkspaceSidebarController()
   const t = useMemo(() => createTranslator(workspace.locale), [workspace.locale])
   const rawFilters = useMemo(() => readCustomerFilters(searchParams), [searchParams])
   const filters = useMemo(
@@ -164,7 +162,6 @@ export function CustomerPage() {
     <>
       <header className="workbench-header flex-none px-[clamp(20px,3vw,34px)] py-4">
         <div className="flex min-w-0 items-start gap-3">
-          <MobileSidebarButton label={t('sidebar.mobileOpen')} onClick={openMobileSidebar} />
           <div className="min-w-0">
             <p className="workbench-eyebrow">{t('customers.eyebrow')}</p>
             <h1 className="workbench-title mt-2 text-page-title">{t('customers.title')}</h1>

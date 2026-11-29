@@ -88,7 +88,7 @@ export function ConnectivityNotice({
   return (
     <p
       ref={noticeRef}
-      className="workbench-panel fixed inset-x-4 bottom-[max(1rem,env(safe-area-inset-bottom))] z-50 m-0 px-4 py-2 text-sm leading-6 shadow-lg sm:left-auto sm:max-w-md"
+      className="workbench-panel fixed inset-x-4 bottom-[max(calc(var(--workbench-bottom-bar,0px)_+_1rem),env(safe-area-inset-bottom))] z-50 m-0 px-4 py-2 text-sm leading-6 shadow-lg sm:left-auto sm:max-w-md"
       data-testid="connectivity-notice"
     >
       {offlineMessage}

@@ -31,7 +31,6 @@ import {
   type AuthSession,
 } from '../../auth/session'
 import {
-  MobileSidebarButton,
 } from '../../shared/ui/sidebar'
 import {
   createTranslator,
@@ -85,7 +84,6 @@ import { useActiveDirectoryMembers } from '../../projects/queries/useProjectMemb
 import {
   createTeamIssuesPath,
 } from '../../shared/routing/paths'
-import { useWorkspaceSidebarController } from '../../shared/ui/sidebar'
 import {
   resolveConfigurationCustomFields,
   resolveWorkItemTypes,
@@ -120,7 +118,6 @@ export function ReportsPage() {
   const [mutationErrorMessage, setMutationErrorMessage] = useState<string>()
   const [noticeMessage, setNoticeMessage] = useState<string>()
   const t = useMemo(() => createTranslator(locale), [locale])
-  const { openMobileSidebar } = useWorkspaceSidebarController()
   const accessToken = session?.accessToken
 
   const {
@@ -834,10 +831,6 @@ export function ReportsPage() {
   return (
     <div className="relative min-h-0 min-w-0 flex-1">
         <div className="absolute left-4 top-4 z-30 min-[981px]:hidden">
-          <MobileSidebarButton
-            label={t('sidebar.mobileOpen')}
-            onClick={openMobileSidebar}
-          />
         </div>
         <AnalyticsWorkbench
           key={`${selectedReport?.id ?? 'ad-hoc'}:${selectedReport?.revision ?? 0}`}

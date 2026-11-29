@@ -22,7 +22,7 @@ export function NotFoundPage({ initialLocale }: NotFoundPageProps = {}) {
     <PublicPageShell initialLocale={initialLocale} titleKey="public.notFound.title">
       {({ t }) => (
         <div className="mx-auto grid min-h-[calc(100svh-230px)] w-full max-w-[1120px] items-center gap-10 px-5 py-14 sm:px-8 lg:grid-cols-[0.82fr_1.18fr] lg:gap-16 lg:py-20">
-          <div aria-hidden="true" className="relative select-none overflow-hidden rounded-lg border border-[var(--workbench-border)] bg-[var(--workbench-sidebar)] px-7 py-12 text-center sm:px-10 sm:py-16">
+          <div aria-hidden="true" className="relative select-none overflow-hidden rounded-lg border border-[var(--workbench-border)] bg-[var(--workbench-ink-surface)] px-7 py-12 text-center sm:px-10 sm:py-16">
             <div className="absolute inset-x-0 top-0 h-1 bg-tone-91d8ce" />
             <span className="block font-mono text-[clamp(5rem,17vw,10rem)] font-bold leading-none tracking-[-0.08em] text-white">
               404

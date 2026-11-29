@@ -332,7 +332,6 @@ test('guarded Workspace mutation MFA failure clears the session and replaces his
   await expect(
     page.getByRole('heading', { level: 1, name: 'ダッシュボード' }),
   ).toBeVisible()
-  await page.getByRole('button', { name: 'その他', exact: true }).click()
   await page.getByRole('button', { name: '新規登録' }).click()
   await page.getByRole('button', { name: 'チーム', exact: true }).click()
   await page.getByLabel('チーム名').fill('セッション検証チーム')

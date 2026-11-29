@@ -143,7 +143,7 @@ export const English: Story = {
 /** Counts retain a quiet, readable treatment alongside the active destination. */
 export const UnreadInbox: Story = {
   args: {
-    activeNavId: 'inbox',
+    activeNavId: 'home',
     inboxCount: 128,
   },
 }

@@ -323,8 +323,6 @@ export const WithoutCommandMenu: Story = {
     const canvas = within(canvasElement)
 
     expect(canvas.queryByTestId('sidebar-search-trigger')).toBeNull()
-    await userEvent.click(canvas.getByRole('button', { name: 'サイドバーを開く' }))
-    expect(canvas.queryByTestId('sidebar-search-trigger')).toBeNull()
   },
 }
 

@@ -78,7 +78,7 @@ describe('ConnectivityNotice', () => {
     const markup = renderToStaticMarkup(<ConnectivityNotice connectivity={fixedConnectivity(false)} />)
     // It shares the update notice's bottom-right slot, clear of the headers and the sidebar's
     // bottom-left navigation, and does not pass taps through.
-    expect(markup).toContain('bottom-[max(1rem,env(safe-area-inset-bottom))]')
+    expect(markup).toContain('bottom-[max(calc(var(--workbench-bottom-bar,0px)_+_1rem),env(safe-area-inset-bottom))]')
     expect(markup).toContain('sm:left-auto')
     expect(markup).not.toContain('top-0')
     expect(markup).not.toMatch(/(^|\s)left-4(\s|")/)

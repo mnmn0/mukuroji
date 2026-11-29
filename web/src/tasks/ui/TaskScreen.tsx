@@ -73,7 +73,6 @@ import {
 } from '../../shared/i18n/i18n'
 import type { WorkspaceMember } from '../../workspace/api'
 import { useModalFocus } from '../../shared/ui/useModalFocus'
-import { useWorkspaceSidebarController } from '../../shared/ui/sidebar'
 import type { WorkItemDefinitionFilter } from '../../work-items/model/workItemFilters'
 import { WorkItemConfigurationApiError } from '../../work-items/api'
 import { resolveWorkItemPersonOptions } from '../../work-items/model/workItemDisplay'
@@ -749,7 +748,6 @@ export function TaskScreen({
   workspaceMembers = emptyWorkspaceMembers,
 }: TaskScreenProps) {
   const t = useMemo(() => createTranslator(locale), [locale])
-  const { openMobileSidebar } = useWorkspaceSidebarController()
   const [localActiveTab, setLocalActiveTab] = useState<TaskTab>(initialTab)
   // A link that asks for a tab while the screen stays mounted, such as one from a Work Item to its
   // Project log, switches to it once per change of the requested tab. Losing the request, which
@@ -3582,7 +3580,6 @@ export function TaskScreen({
               dismissCreateTaskEditor()
             }
           } : undefined}
-          onMobileSidebarOpen={openMobileSidebar}
           onOpenProjectOverview={onOpenProjectOverview}
           onProjectQuickAccessToggle={onProjectQuickAccessToggle}
           onTabChange={(nextActiveTab) => {

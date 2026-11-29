@@ -1,9 +1,28 @@
-import type { SidebarNavId, SidebarTeamViewId } from '../ui/sidebar'
+import type { SidebarTeamViewId } from '../ui/sidebar'
+
+/** Workspace pages that have one fixed URL, including those reached only from search or links. */
+export type WorkspacePageId =
+  | 'home'
+  | 'focus'
+  | 'updates'
+  | 'my-tasks'
+  | 'work-items'
+  | 'inbox'
+  | 'reviews'
+  | 'requests'
+  | 'customers'
+  | 'collections'
+  | 'documents'
+  | 'dashboard'
+  | 'planning'
+  | 'reports'
+  | 'help'
+  | 'settings'
 
 /**
- * サイドバーの固定ナビゲーション ID から遷移先 URL を解決する map です。
+ * Fixed Workspace page URLs. The sidebar's destinations are a subset of these pages.
  */
-export const workspaceNavPaths: Record<SidebarNavId, string> = {
+export const workspaceNavPaths: Record<WorkspacePageId, string> = {
   home: '/home',
   focus: '/focus',
   updates: '/updates',

@@ -2802,7 +2802,7 @@ async function mockAnalyticsReportsPage(
 }
 
 /**
- * Opens the Team or Project registration panel from the sidebar's More menu.
+ * Opens the Team or Project registration panel from the sidebar's Projects heading.
  *
  * @param page - Playwright page containing the authenticated Workspace shell.
  * @param mode - Registration form to display.
@@ -2812,7 +2812,6 @@ async function openSidebarCreatePanel(
   page: Page,
   mode: 'team' | 'project' = 'team',
 ) {
-  await page.getByRole('button', { name: 'その他', exact: true }).click()
   await page.getByRole('button', { name: '新規登録' }).click()
   await page.getByRole('button', {
     name: mode === 'team' ? 'チーム' : 'プロジェクト',
@@ -3855,10 +3854,7 @@ test.describe('authenticated task page', () => {
     })
     const requestCounts = getMockRequestCounts(page)
 
-    await page.goto('/dashboard')
-    const sidebar = page.locator('aside[aria-label="メインサイドバー"]:visible')
-    await sidebar.getByRole('button', { name: 'フォーカス', exact: true }).click()
-    await expect(page).toHaveURL('/focus')
+    await page.goto('/focus')
 
     const queuePanel = page.getByRole('tabpanel', { name: /いま/ })
     const orderedRows = queuePanel.locator('[data-testid^="focus-item-"]')
@@ -4487,7 +4483,7 @@ test.describe('authenticated task page', () => {
     await expect(page.getByTestId('project-overview-name')).toHaveText('Refero')
     await expect(page.getByTestId('project-overview-members')).toBeVisible()
     await expect(page.getByTestId('project-overview-agent-runs')).toHaveCount(0)
-    await expect(page.getByLabel('メインサイドバー').getByRole('button', { name: 'Factory board', exact: true }))
+    await expect(page.getByLabel('メインサイドバー').getByRole('button', { name: 'エージェント', exact: true }))
       .toHaveCount(0)
 
     await page.goto('/teams/core-team/factory')
@@ -9783,7 +9779,7 @@ test.describe('authenticated task page', () => {
     await page.setViewportSize({ width: 390, height: 844 })
     await page.goto('/dashboard')
 
-    await page.getByRole('button', { name: 'サイドバーを開く' }).click()
+    await page.getByRole('navigation', { name: '下のタブ' }).getByRole('button', { name: 'メニュー' }).click()
 
     const drawer = page.getByRole('dialog', { name: 'モバイルサイドバー' })
     const sidebar = page.locator('aside[aria-label="メインサイドバー"]:visible')
@@ -9883,7 +9879,7 @@ test.describe('authenticated task page', () => {
     await page.goto('/dashboard')
     const requestCounts = getMockRequestCounts(page)
 
-    await page.getByRole('button', { name: 'Issues' }).first().click()
+    await page.getByLabel('メインサイドバー').getByRole('button', { name: 'タスク', exact: true }).first().click()
 
     await expect(page).toHaveURL('/teams/core-team/issues')
     await expect(page.getByTestId('team-issues-heading')).toHaveText('コアチーム')
@@ -10802,14 +10798,11 @@ test.describe('authenticated task page', () => {
     await expect(secondPanel.getByText('別の操作で状態が変わりました。最新の表示を確認してください。')).toHaveCount(0)
   })
 
-  test('サイドバーからマイタスクへ移動するとタスクをカンバンで表示する', async ({ page }) => {
+  test('マイタスクはタスクをカンバンで表示する', async ({ page }) => {
     await mockCurrentUser(page, 'sato@example.com', '佐藤 花子')
-    await page.goto('/dashboard')
+    await page.goto('/my-tasks')
     const requestCounts = getMockRequestCounts(page)
 
-    await page.getByRole('button', { name: 'マイタスク', exact: true }).click()
-
-    await expect(page).toHaveURL('/my-tasks')
     await expect(page.getByTestId('my-tasks-kanban')).toBeVisible()
     await expect(page.getByTestId('my-tasks-column-core-team-default-todo')).toContainText('未着手')
     await expect(page.getByTestId('my-tasks-column-core-team-default-in-progress')).toContainText('進行中')
@@ -11316,7 +11309,7 @@ test.describe('authenticated task page', () => {
 
     expect(requestCounts.projectCreates).toBe(1)
 
-    await page.getByRole('button', { name: 'プロジェクト 4', exact: true }).click()
+    await page.getByLabel('メインサイドバー').getByRole('button', { name: '一覧', exact: true }).click()
     await page.getByRole('button', { name: '新規プロジェクトを開く' }).click()
     // Opening a Project from outside its Work Item list starts at its overview (#341).
     await expect(page).toHaveURL('/projects/new-project/overview?teamId=core-team')
@@ -11360,7 +11353,7 @@ test.describe('authenticated task page', () => {
 
     await page.getByRole('button', { name: 'コアチーム', exact: true }).click()
     await page.getByRole('button', { name: 'デザインチーム', exact: true }).click()
-    await page.getByRole('button', { name: 'その他', exact: true }).click()
+    await page.getByRole('button', { name: 'デザインチーム', exact: true }).click()
     await page.getByRole('button', { name: 'デザインチーム をアーカイブ' }).click()
     await page.getByRole('button', { name: 'アーカイブ', exact: true }).click()
 
@@ -12341,10 +12334,10 @@ test.describe('authenticated task page', () => {
     await homeSidebar.getByRole('button', { name: 'サイドバーを折りたたむ' }).click()
     await expect(homeSidebar).toHaveAttribute('data-collapsed', 'true')
 
-    await homeSidebar.getByRole('button', { name: 'マイタスク', exact: true }).click()
-    await expect(page).toHaveURL('/my-tasks')
+    await homeSidebar.getByRole('button', { name: 'ヘルプ', exact: true }).click()
+    await expect(page).toHaveURL('/help')
 
-    const myTasksSidebar = await expectWorkspaceRouteShell(page, 'マイタスク')
+    const myTasksSidebar = await expectWorkspaceRouteShell(page, 'ヘルプ')
 
     await expect(myTasksSidebar).toHaveAttribute('data-collapsed', 'true')
     await myTasksSidebar.getByRole('button', { name: 'サイドバーを展開する' }).click()
@@ -12372,13 +12365,7 @@ test.describe('authenticated task page', () => {
     })
 
     await page.goto('/teams/design-team/overview')
-    const sidebar = await expectWorkspaceRouteShell(page, 'デザインチーム の概要')
-
-    await expect(
-      sidebar
-        .getByTestId('sidebar-team-design-team')
-        .getByRole('button', { name: 'チーム概要', exact: true }),
-    ).toHaveAttribute('aria-current', 'page')
+    await expectWorkspaceRouteShell(page, 'デザインチーム の概要')
 
     await expect(page.getByTestId('team-overview-projects').locator('p').last()).toHaveText('2')
     await expect(page.getByTestId('team-overview-open-tasks').locator('p').last()).toHaveText('0')
@@ -12444,7 +12431,7 @@ test.describe('authenticated task page', () => {
     await expect(
       sidebar
         .getByRole('navigation', { name: 'グローバルナビゲーション' })
-        .getByRole('button', { name: /^受信箱/ }),
+        .getByRole('button', { name: /^ホーム/ }),
     ).toHaveAttribute('aria-current', 'page')
 
     await expect(page.getByTestId('notification-inbox')).toBeVisible()
@@ -13424,8 +13411,7 @@ test.describe('authenticated task page', () => {
 
     await expect(page.locator('html')).toHaveAttribute('data-font-size', 'comfortable')
     await expect.poll(() => page.evaluate(() => getComputedStyle(document.documentElement).fontSize)).toBe('16px')
-    await page.getByRole('button', { name: 'マイタスク', exact: true }).click()
-    await expect(page).toHaveURL('/my-tasks')
+    await page.goto('/my-tasks')
     await expect(page.getByTestId('my-tasks-kanban')).toBeVisible()
   })
 
@@ -14065,7 +14051,7 @@ test.describe('authenticated task page', () => {
     page.once('dialog', async (dialog) => {
       await dialog.accept()
     })
-    await page.getByLabel('メインサイドバー').getByRole('button', { name: 'ホーム', exact: true }).click()
+    await page.getByLabel('メインサイドバー').getByRole('button', { name: /^ホーム/ }).click()
     await expect(page).toHaveURL('/home')
     await page.getByRole('button', { name: 'ログアウト', exact: true }).click()
     await expect(page).toHaveURL('/')
@@ -14075,7 +14061,7 @@ test.describe('authenticated task page', () => {
     await page.getByLabel('パスワード', { exact: true }).fill('NextUser123!')
     await page.getByRole('button', { name: 'ログイン', exact: true }).click()
     await expect(page).toHaveURL('/dashboard')
-    await expect(page.getByRole('button', { name: 'ホーム', exact: true })).toBeVisible()
+    await expect(page.getByLabel('メインサイドバー').getByRole('button', { name: /^ホーム/ })).toBeVisible()
     await page.getByLabel('メインサイドバー').getByRole('button', { name: 'Refero', exact: true }).click()
     // Opening a Project from outside its Work Item list starts at its overview (#341).
     await expect(page).toHaveURL('/projects/refero/overview?teamId=core-team')
@@ -14175,7 +14161,7 @@ test.describe('authenticated task page', () => {
       page.once('dialog', async (dialog) => {
         await dialog.accept()
       })
-      await page.getByLabel('メインサイドバー').getByRole('button', { name: 'ホーム', exact: true }).click()
+      await page.getByLabel('メインサイドバー').getByRole('button', { name: /^ホーム/ }).click()
       await expect(page).toHaveURL('/home')
       await page.getByRole('button', { name: 'ログアウト', exact: true }).click()
       await expect(page).toHaveURL('/')
@@ -15822,10 +15808,7 @@ test.describe('authenticated task page', () => {
     await createTaskForm.getByRole('button', { name: 'キャンセル', exact: true }).click()
     await expect(page.getByTestId('create-task-form')).toHaveCount(0)
     expect(dialogCount).toBe(1)
-    await page.getByLabel('メインサイドバー').getByRole('button', {
-      name: 'ホーム',
-      exact: true,
-    }).click()
+    await page.getByLabel('メインサイドバー').getByRole('button', { name: /^ホーム/ }).click()
     await expect(page).toHaveURL('/home')
     expect(dialogCount).toBe(1)
     expect(requestCounts.issueCreates).toBe(0)
