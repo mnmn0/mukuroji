@@ -264,9 +264,17 @@ async function recordJoinedChannel(context: JobContext, channelId: string, event
  * @param context - Job context.
  * @param channel - Mapped channel the bot is in.
  * @param load - Join event that starts the load, which fences pages of earlier loads.
+ * @param joinEventTs - Timestamp of that join, when Slack sent one; the load starts only while
+ * it is the last membership change recorded.
+ * @returns Whether the load started.
  */
-async function startBackfill(context: JobContext, channel: SlackChannelRecord, load: string): Promise<void> {
-  await context.ports.store.updateBackfill(
+async function startBackfill(
+  context: JobContext,
+  channel: SlackChannelRecord,
+  load: string,
+  joinEventTs?: string,
+): Promise<boolean> {
+  const started = await context.ports.store.updateBackfill(
     context.workspaceId,
     channel.channelId,
     channel.mappingRevision,
@@ -274,8 +282,9 @@ async function startBackfill(context: JobContext, channel: SlackChannelRecord, l
     context.now.toISOString(),
     // A new load starts from step 0 under its own ID, so pages still queued from an earlier load
     // of the same mapping, such as a rate-limited retry from before a leave, stop.
-    { next: { step: 0, load } },
+    { next: { step: 0, load }, ...(joinEventTs ? { joinEventTs } : {}) },
   )
+  if (!started) return false
   await context.ports.queue.send({
     kind: 'backfill',
     workspaceId: context.workspaceId,
@@ -283,6 +292,7 @@ async function startBackfill(context: JobContext, channel: SlackChannelRecord, l
     mappingRevision: channel.mappingRevision,
     load,
   })
+  return true
 }
 
 /**
@@ -312,7 +322,9 @@ async function applyEvent(context: JobContext, job: Extract<SlackIngestJob, { ki
     const channel = await recordJoinedChannel(context, event.channelId, event.eventTs)
     // A join older than a recorded leave changes nothing.
     if (channel.membership !== 'joined') return 'stale-membership'
-    if (channel.target) await startBackfill(context, channel, job.eventId)
+    // A newer join or leave recorded while this one was read leaves the load to that event.
+    if (event.eventTs && channel.membershipEventTs !== event.eventTs) return 'stale-membership'
+    if (channel.target && !await startBackfill(context, channel, job.eventId, event.eventTs)) return 'stale-membership'
     return 'bot-joined'
   }
   if (event.kind === 'bot-left') {

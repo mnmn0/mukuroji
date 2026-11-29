@@ -331,7 +331,8 @@ export interface SlackIngestStore<AuditContext = unknown> {
    * @param now - ISO 8601 time.
    * @param progress - Advance to save, written only while the stored step and load are
    * `expected` (a missing advance counts as step 0 of the mapping's load); without `expected` it
-   * is written as is.
+   * is written as is. With `joinEventTs` it is written only while that join is the last
+   * membership change recorded, so a load started by an older join does not replace a newer one.
    * @returns Whether the mapping, and the step when given, were still current.
    */
   updateBackfill(
@@ -340,7 +341,7 @@ export interface SlackIngestStore<AuditContext = unknown> {
     mappingRevision: number,
     backfill: NonNullable<SlackChannelRecord['backfill']>,
     now: string,
-    progress?: { expected?: SlackBackfillProgressRef, next: SlackBackfillProgress },
+    progress?: { expected?: SlackBackfillProgressRef, joinEventTs?: string, next: SlackBackfillProgress },
   ): Promise<boolean>
   /**
    * Writes a message unless a newer version or a deletion is stored, and replaces its key rows.

@@ -1001,3 +1001,28 @@ test('a rate-limited page from before a leave and rejoin does not advance the re
   expect(await runSlackIngestJob(rejoin, ports)).toBe('completed')
   expect((await store.getChannel(WS, CHANNEL))?.backfill).toEqual({ status: 'completed', importedCount: 1 })
 })
+
+test('an older join that finishes after a newer one does not replace the newer load', async () => {
+  const { store, slack, queued, ports } = createWorld()
+  await store.recordMembership(WS, { channelId: CHANNEL, isPrivate: false, membership: 'left', eventTs: '1700000000.000001', now: NOW.toISOString() })
+  await store.setChannelTarget(WS, CHANNEL, { kind: 'team', teamId: 'team-a' }, 0, audit)
+  const join = (eventId: string, eventTs: string): SlackIngestJob => ({
+    kind: 'event', workspaceId: WS, eventId,
+    event: { kind: 'member-joined', channelId: CHANNEL, userId: BOT, eventTs },
+  })
+  // While the older join reads the channel, a newer join is recorded and starts its load.
+  const original = slack.conversationInfo.bind(slack)
+  let newer: Promise<string> | undefined
+  slack.conversationInfo = async () => {
+    slack.conversationInfo = original
+    newer = runSlackIngestJob(join('Ev012391', '1700000000.000003'), ports)
+    await newer
+    return await original()
+  }
+  expect(await runSlackIngestJob(join('Ev012390', '1700000000.000002'), ports)).toBe('stale-membership')
+  expect(await newer).toBe('bot-joined')
+  expect(queued.map((entry) => entry.job)).toEqual([
+    { kind: 'backfill', workspaceId: WS, channelId: CHANNEL, mappingRevision: 1, load: 'Ev012391' },
+  ])
+  expect((await store.getChannel(WS, CHANNEL))?.backfillProgress).toEqual({ step: 0, load: 'Ev012391' })
+})

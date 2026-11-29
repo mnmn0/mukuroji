@@ -728,10 +728,12 @@ export class DynamoDbSlackIngestStore implements SlackIngestStore<MutationAuditC
     mappingRevision: number,
     backfill: NonNullable<SlackChannelRecord['backfill']>,
     now: string,
-    progress?: { expected?: SlackBackfillProgressRef, next: SlackBackfillProgress },
+    progress?: { expected?: SlackBackfillProgressRef, joinEventTs?: string, next: SlackBackfillProgress },
   ): Promise<boolean> {
     const expected = progress?.expected
-    const stepCondition = expected ? ` AND ${progressCondition(expected)}` : ''
+    const joinTs = progress?.joinEventTs
+    const stepCondition = (expected ? ` AND ${progressCondition(expected)}` : '') +
+      (joinTs === undefined ? '' : ' AND membershipEventTs = :joinEventTs')
     try {
       await this.client.send(new UpdateCommand({
         TableName: this.tableName,
@@ -751,6 +753,7 @@ export class DynamoDbSlackIngestStore implements SlackIngestStore<MutationAuditC
           ...(progress ? { ':progress': progress.next } : {}),
           ...(expected ? { ':expectedStep': expected.step } : {}),
           ...(expected?.load === undefined ? {} : { ':expectedLoad': expected.load }),
+          ...(joinTs === undefined ? {} : { ':joinEventTs': joinTs }),
         },
       }))
       return true
