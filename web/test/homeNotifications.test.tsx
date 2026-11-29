@@ -69,6 +69,13 @@ describe('Home notifications', () => {
     expect(html).toContain('>12</span>')
   })
 
+  test('says when marking a notification read failed', () => {
+    expect(renderNotifications()).not.toContain('data-testid="home-notifications-mutation-error"')
+    const html = renderNotifications({ hasMutationError: true })
+    expect(html).toContain('data-testid="home-notifications-mutation-error"')
+    expect(html).toContain('Could not update the notification')
+  })
+
   test('is left out when nothing is unread, and says so when loading failed', () => {
     const read = notificationFixtures.filter((notification) => notification.state === 'read')
     expect(renderNotifications({ notifications: read, unreadCount: 0 })).toBe('')

@@ -99,6 +99,8 @@ export function HomePage() {
         configurationQuery.error,
         ...(configurationResult?.errors ?? []),
         ...(notifications.sessionErrors ?? []),
+        toReview.error,
+        created.error,
       ]}
     >
       <div className="grid gap-4 px-[clamp(16px,3vw,32px)] py-4">
@@ -108,6 +110,25 @@ export function HomePage() {
           t={t}
           testId="home-configuration-error"
         />
+        {toReview.error || created.error ? (
+          <div
+            className="mx-auto flex w-full max-w-[880px] flex-wrap items-center justify-between gap-3 rounded-lg border border-[var(--workbench-danger-border)] bg-[var(--workbench-danger-surface)] px-4 py-2 text-app-meta text-[var(--workbench-danger)]"
+            data-testid="home-pull-requests-error"
+            role="alert"
+          >
+            <span>{t('githubReviews.loadError')}</span>
+            <button
+              className="min-h-[44px] px-3 font-semibold"
+              onClick={() => {
+                if (toReview.error) void toReview.mutate()
+                if (created.error) void created.mutate()
+              }}
+              type="button"
+            >
+              {t('githubReviews.retry')}
+            </button>
+          </div>
+        ) : null}
         <HomeQueue
           describeWorkItem={describeWorkItem}
           footer={(

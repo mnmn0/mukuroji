@@ -22,7 +22,8 @@ export type HomeNotificationsProps = {
 
 /**
  * The notifications group at the bottom of Home: unread notifications, newest first.
- * Opening one marks it read. The group is left out while nothing is unread.
+ * Opening one marks it read, and moves to what it is about only once that is saved. While more
+ * pages remain after expanding, a button loads the next one. The group is left out while nothing is unread.
  *
  * @param props - Unread notifications and their actions.
  * @returns The group, or nothing.
@@ -60,6 +61,15 @@ export function HomeNotifications({ controller, locale, onOpenPath, t }: HomeNot
           {t('workspace.inbox.markAllRead')}
         </button>
       </div>
+      {controller.hasMutationError ? (
+        <p
+          className="rounded-lg border border-[var(--workbench-danger-border)] bg-[var(--workbench-danger-surface)] px-4 py-2 text-app-meta text-[var(--workbench-danger)]"
+          data-testid="home-notifications-mutation-error"
+          role="alert"
+        >
+          {t('workspace.inbox.mutationError')}
+        </p>
+      ) : null}
       <div className="overflow-hidden rounded-lg border border-[var(--workbench-border)] bg-[var(--workbench-surface)]">
         <ul className="divide-y divide-[var(--workbench-border)]">
           {shown.map((notification) => (
@@ -70,8 +80,8 @@ export function HomeNotifications({ controller, locale, onOpenPath, t }: HomeNot
               notification={notification}
               onOpen={() => {
                 const path = resolveNotificationPath(notification)
-                void controller.markRead(notification).then(() => {
-                  if (path) onOpenPath(path)
+                void controller.markRead(notification).then((saved) => {
+                  if (saved && path) onOpenPath(path)
                 })
               }}
               t={t}
@@ -88,6 +98,16 @@ export function HomeNotifications({ controller, locale, onOpenPath, t }: HomeNot
             type="button"
           >
             {t('workspace.home.notifications.showMore').replace('{count}', String(hiddenCount))}
+          </button>
+        ) : null}
+        {expanded && controller.hasMore ? (
+          <button
+            className="block min-h-[44px] w-full border-t border-[var(--workbench-border)] px-4 text-left text-app-meta font-semibold text-[var(--workbench-primary-text)] hover:bg-[var(--workbench-surface-muted)] disabled:opacity-50"
+            disabled={controller.isLoadingMore}
+            onClick={() => void controller.loadMore()}
+            type="button"
+          >
+            {t('workspace.inbox.loadMore')}
           </button>
         ) : null}
       </div>
