@@ -22,7 +22,7 @@ Project の manager はその Project の AI コストの合計を予算レポ�
    - Team manager（ADR 0087 と同じく Team の全 active Project の manager。Enterprise では `teams.manage` を持つ人）：
      その Team のすべての Run。
    - Project manager：Run の Work Item が**今**その Project にある Run（Analytics と予算レポートと同じく今の state で寄せる）。
-   - それ以外の Team のメンバー：自分の agent が走らせた Run（`assigneeUserId` が本人）。
+   - Team のだれでも：自分の agent が走らせた Run（`assigneeUserId` が本人）。Project manager にも、管理する Project の外の自分の Run について当てはまる。
    トークン数は今どおり Work Item を見られる人に返す。
 2. **判定は 1 か所**：`server/src/api/shared/agent-run-cost-access.ts` の `readAgentRunCostAccess` が Team ごとの判定を作り、
    Work Item の Run 一覧、Factory board の集計、Analytics の `agent-cost` が同じ判定を使う。合計（Run 一覧の total、

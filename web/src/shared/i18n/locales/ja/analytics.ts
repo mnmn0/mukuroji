@@ -168,7 +168,7 @@ export const analyticsMessages = {
   'analytics.metric.agentTokens': 'エージェントのトークン',
   'analytics.metricDescription.agentTokens': '期間中に終わった Agent Run が使ったトークン数（入力・出力・prompt cache の合計）です。OpenTelemetry で届いた値を Run ごとに足します。',
   'analytics.metric.agentCost': 'エージェントの推定費用',
-  'analytics.metricDescription.agentCost': '期間中に終わった Agent Run の推定費用（USD）です。coding agent の見積もりで、請求額とは一致しません。自分が manager の Team・Project の Run と、自分の Run だけを数えます。',
+  'analytics.metricDescription.agentCost': '期間中に終わった Agent Run の推定費用（USD）です。coding agent の見積もりで、請求額とは一致しません。Workspace 管理者はすべての Run を、それ以外の人は自分が manager の Team・Project の Run と自分の Run だけを数えます。',
   'analytics.builder.customField': 'カスタムフィールド',
   'analytics.milestoneTrend.daysSuffix': ' 日',
   'analytics.milestoneTrend.milestone': 'Milestone',

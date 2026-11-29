@@ -395,13 +395,13 @@ Factory board の上部に、期間内に終わった Run の集計を出す。d
 - token / 費用は agent の自己申告ではなく OpenTelemetry で受け取る（[ADR 0061](adr/0061-agent-token-usage-over-otlp.md)、
   #729）。Run と Work Item の合計は Web の Run 一覧で返す。期間サマリーは `usage` に、期間内に終わった Run
   （新しい順に最大 300 件、超えたら `runsHasMore`）の合計、Project 別の合計、トークンの多い Work Item 上位 10 件を
-  返す。推定費用は費用を見られる Run だけに入れる（[ADR 0111](adr/0111-agent-run-cost-visibility.md)）。Analytics の report では `agent-tokens` / `agent-cost` metric として
+  返す。推定費用は費用を見られる Run だけに入れ、合計・Project 別・Work Item 別の費用は含まれるすべての Run の費用を見られるときだけ返す（[ADR 0111](adr/0111-agent-run-cost-visibility.md)）。Analytics の report では `agent-tokens` / `agent-cost` metric として
   widget・snapshot・export に使える（[ADR 0108](adr/0108-analytics-agent-usage-metrics.md)、[docs/analytics.md](analytics.md)）。
 - 同じ Run の tool・待ち時間を `activity` に返す（[ADR 0117](adr/0117-agent-run-time-breakdown-and-peer-comparison.md)、
   #834）: model の応答時間、tool の回数・時間・失敗の合計、時間の長い tool 上位 10 件、承認待ちと指示待ち、
   model と tool の時間が「作業時間 + 待ち時間」に占める割合（`agentWorkShare`）。
 - `comparison` は同じ Run を Work Item ごとにまとめ、種類 × 規模（見積もりの段階、`compareFieldId` を付けると
-  その custom field の値）の group ごとに所要分・トークン・推定費用（manager のみ）の中央値と model ごとの中央値を返す。
+  その custom field の値）の group ごとに所要分・トークン・推定費用（評価したすべての Run の費用を見られるときだけ）の中央値と model ごとの中央値を返す。
   3 件以上の group で所要分かトークンが中央値の 2 倍以上の Work Item を、比率の大きい順に最大 20 件返す。
   値のない Work Item は `none` の group にし、`unsizedWorkItems` で件数を返す。
 - 工程別の usage（`usage.phases`、[ADR 0115](adr/0115-work-phases.md)）は、Run の開始時に保存した Work Item のステータス

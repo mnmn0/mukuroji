@@ -217,7 +217,10 @@ export type AgentModelUsage = {
   requestCount: number
   /** Milliseconds the model requests took. */
   aiDurationMs: number
-  /** Estimated cost in millionths of US dollars; only Team managers receive it. */
+  /**
+   * Estimated cost in millionths of US dollars; present under the same rule as
+   * {@link AgentRunUsage.estimatedCostMicroUsd} (ADR 0111).
+   */
   estimatedCostMicroUsd?: number
 }
 

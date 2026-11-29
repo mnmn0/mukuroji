@@ -255,7 +255,7 @@ evidence、定期配信の hash に含まれます。
 
 推定費用は閲覧者が費用を見られる Run だけを数え（[ADR 0111](adr/0111-agent-run-cost-visibility.md)：Workspace 管理者は
 すべて、Team manager（Team の全 active Project の manager）は Team の Run、Project manager は今その Project にある
-Work Item の Run、それ以外は本人の agent の Run）、見られない Run は件数を warning で返します（数えられる Run の
+Work Item の Run、だれでも本人の agent の Run。範囲は重ねて当てはめます）、見られない Run は件数を warning で返します（数えられる Run の
 ない group の値は `null`）。費用が届いていない Run は 0 として数え、usage の読み取りが上限で止まった Run は合計が
 下限であることを warning で返します。`agent-cost` を含む snapshot の permission scope hash には、Work Item の
 Team ごとに費用を見られる範囲の key（`team:`・`project:`・`member:`、Team 全体を見られない人には管理する Project に

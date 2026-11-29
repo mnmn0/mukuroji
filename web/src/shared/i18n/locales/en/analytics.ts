@@ -168,7 +168,7 @@ export const analyticsMessages = {
   'analytics.metric.agentTokens': 'Agent tokens',
   'analytics.metricDescription.agentTokens': 'Tokens (input, output, and prompt cache) used by the Agent Runs that finished in the period, added up from the OpenTelemetry usage of each run.',
   'analytics.metric.agentCost': 'Agent estimated cost',
-  'analytics.metricDescription.agentCost': "Estimated cost in USD of the Agent Runs that finished in the period. It is the coding agent's estimate, not your bill, and counts only runs whose cost you may see: those of Teams and Projects you manage, and your own.",
+  'analytics.metricDescription.agentCost': "Estimated cost in USD of the Agent Runs that finished in the period. It is the coding agent's estimate, not your bill, and counts only runs whose cost you may see: every run if you administer the Workspace, those of Teams and Projects you manage, and your own.",
   'analytics.builder.customField': 'Custom field',
   'analytics.milestoneTrend.daysSuffix': ' days',
   'analytics.milestoneTrend.milestone': 'Milestone',

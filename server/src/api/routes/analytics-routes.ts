@@ -842,6 +842,7 @@ async function executeNormalizedAnalyticsQuery(
         authorized.workItems,
         normalizedQuery.filter.period,
         analyticsQueryReadsAgentCost(normalizedQuery),
+        normalizedQuery.asOf,
       )
     : undefined
   const earnedValue = analyticsQueryReadsEarnedValue(normalizedQuery)
@@ -917,6 +918,7 @@ async function executeAnalyticsEvidenceQuery(
         authorized.workItems,
         normalizedEvidence.filter.period,
         normalizedEvidence.metric === 'agent-cost',
+        normalizedEvidence.asOf,
       )
     : undefined
   return queryAnalyticsEvidence({
@@ -1337,7 +1339,7 @@ async function readCurrentAnalyticsPermissionScopeHash(
     readsPlanningGroups
       ? (await readAuthorizedAnalyticsPlanningGroups(principal, current.workItems)).entityScopeKeys
       : undefined,
-    readsAgentCost ? (await readAnalyticsAgentCostAccess(principal, current.workItems)).scopeKeys : undefined,
+    readsAgentCost ? (await readAnalyticsAgentCostAccess(principal, current.workItems, normalized.asOf)).scopeKeys : undefined,
     earnedValueProjectKeys,
   )
 }

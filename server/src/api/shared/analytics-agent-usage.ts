@@ -109,6 +109,7 @@ async function collectTeamFinishedRuns(
  *   see is read among their Teams, the same set the snapshot permission check reads again.
  * @param period - Normalized query period; its end is already capped at the as-of time.
  * @param includeCost - Whether the query has an `agent-cost` widget.
+ * @param asOf - As-of time of the query, which bounds the Work Items of the cost scope keys.
  * @returns The usage, or undefined when the deployment has no Software factory.
  * @throws AnalyticsError with `413` when the period holds more than
  *   {@link MAX_ANALYTICS_AGENT_USAGE_RUNS} finished runs of the authorized Work Items.
@@ -119,6 +120,7 @@ export async function readAuthorizedAnalyticsAgentUsage(
   scopeWorkItems: readonly CanonicalWorkItem[],
   period: { from: string; to: string },
   includeCost: boolean,
+  asOf: string,
 ): Promise<AnalyticsAgentUsage | undefined> {
   if (!isSoftwareFactoryDeployed()) return undefined
   const workItemIdsByTeam = new Map<string, Set<string>>()
@@ -135,7 +137,7 @@ export async function readAuthorizedAnalyticsAgentUsage(
   for (const [teamId, workItemIds] of teams) {
     await collectTeamFinishedRuns(principal.directoryId, teamId, workItemIds, since, until, references, budget)
   }
-  const costAccess = includeCost ? await readAnalyticsAgentCostAccess(principal, scopeWorkItems) : undefined
+  const costAccess = includeCost ? await readAnalyticsAgentCostAccess(principal, scopeWorkItems, asOf) : undefined
   const projectIds = new Map(workItems.map((item) => [`${item.teamId}\0${item.id}`, item.assignedProjectId]))
   const usages = await mapInOrderWithConcurrency(references, AGENT_USAGE_READ_CONCURRENCY, async ({ teamId, entry }) => {
     const run = await workItemDependencies.agentRuns.getRun(principal.directoryId, teamId, entry.runId)
@@ -186,12 +188,15 @@ export type AnalyticsAgentCostAccess = {
  *
  * @param principal - Viewer.
  * @param workItems - Currently authorized Work Items of the query scope.
+ * @param asOf - As-of time of the query; like the scope hash's Work Item keys, only Work Items created
+ *   by then add a key.
  * @returns The decision of each Team and the keys of the whole scope, including the Work Items now
  *   in a Project the viewer manages without managing the Team.
  */
 export async function readAnalyticsAgentCostAccess(
   principal: WorkspacePrincipal,
   workItems: readonly CanonicalWorkItem[],
+  asOf: string,
 ): Promise<AnalyticsAgentCostAccess> {
   const teamIds = [...new Set(workItems.map((item) => item.teamId))].sort()
   const decisions = await mapInOrderWithConcurrency(teamIds, AGENT_USAGE_READ_CONCURRENCY, async (teamId) => {
@@ -201,9 +206,12 @@ export async function readAnalyticsAgentCostAccess(
   const teams = new Map(decisions)
   // A Project manager's view depends on which Work Items are in the managed Projects now, so moving
   // a Work Item out of them must change the snapshot scope too.
+  const asOfMs = Date.parse(asOf)
   const managedWorkItemKeys = workItems.flatMap((item) => {
     const access = teams.get(item.teamId)
-    return access !== undefined && !access.coversTeam && access.managesProject(item.assignedProjectId)
+    const createdAt = Date.parse(item.createdAt)
+    return Number.isFinite(createdAt) && createdAt <= asOfMs &&
+        access !== undefined && !access.coversTeam && access.managesProject(item.assignedProjectId)
       ? [`work-item:${item.teamId}\0${item.id}`]
       : []
   })
