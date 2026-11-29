@@ -109,6 +109,7 @@ export function createSidebarLabels(locale: Locale): SidebarLabels {
     'my-tasks': 'sidebar.nav.myTasks',
     'work-items': 'sidebar.nav.workItems',
     inbox: 'sidebar.nav.inbox',
+    reviews: 'sidebar.nav.reviews',
     requests: 'sidebar.nav.requests',
     customers: 'sidebar.nav.customers',
     collections: 'sidebar.nav.collections',
@@ -196,6 +197,7 @@ export function createSidebarLabels(locale: Locale): SidebarLabels {
     triage: t('sidebar.triage'),
     factoryBoard: t('sidebar.factoryBoard'),
     timeTracking: t('sidebar.timeTracking'),
+    decisionLog: t('sidebar.decisionLog'),
     issues: t('sidebar.issues'),
     members: t('sidebar.members'),
     projectCount: (count) =>
@@ -210,6 +212,7 @@ export function createSidebarLabels(locale: Locale): SidebarLabels {
       'my-tasks': t(navKeyMap['my-tasks']),
       'work-items': t(navKeyMap['work-items']),
       inbox: t(navKeyMap.inbox),
+      reviews: t(navKeyMap.reviews),
       requests: t(navKeyMap.requests),
       customers: t(navKeyMap.customers),
       collections: t(navKeyMap.collections),

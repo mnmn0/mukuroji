@@ -98,6 +98,12 @@ const updatesRouteMetadata: WorkspaceRouteMetadata = {
   titleKey: 'updates.title',
   descriptionKey: 'updates.description',
 }
+const reviewsRouteMetadata: WorkspaceRouteMetadata = {
+  activeNavId: 'reviews',
+  eyebrowKey: 'workspace.home.eyebrow',
+  titleKey: 'githubReviews.title',
+  descriptionKey: 'githubReviews.description',
+}
 const myTasksRouteMetadata: WorkspaceRouteMetadata = {
   activeNavId: 'my-tasks',
   eyebrowKey: 'workspace.myTasks.eyebrow',
@@ -274,6 +280,12 @@ const teamTimeTrackingRouteMetadata: WorkspaceRouteMetadata = {
   eyebrowKey: 'timeTracking.page.eyebrow',
   titleKey: 'timeTracking.page.title',
   descriptionKey: 'timeTracking.page.description',
+}
+const teamDecisionLogRouteMetadata: WorkspaceRouteMetadata = {
+  activeTeamViewId: 'decisions',
+  eyebrowKey: 'projects.decisionLog.team.eyebrow',
+  titleKey: 'projects.decisionLog.team.title',
+  descriptionKey: 'projects.decisionLog.team.description',
 }
 const projectIssuesRouteMetadata: WorkspaceRouteMetadata = {
   customHeader: true,
@@ -780,6 +792,8 @@ function resolveWorkspaceRouteMetadata(
     return workItemsRouteMetadata
   }
 
+  if (matchPath('/reviews', pathname)) return reviewsRouteMetadata
+
   if (matchPath('/inbox', pathname)) {
     return inboxRouteMetadata
   }
@@ -898,6 +912,15 @@ function resolveWorkspaceRouteMetadata(
     return {
       ...teamFactoryBoardRouteMetadata,
       activeTeamId: decodeWorkspaceRouteParameter(teamFactoryBoardMatch.params.teamId),
+    }
+  }
+
+  const teamDecisionLogMatch = matchPath('/teams/:teamId/decisions', pathname)
+
+  if (teamDecisionLogMatch?.params.teamId) {
+    return {
+      ...teamDecisionLogRouteMetadata,
+      activeTeamId: decodeWorkspaceRouteParameter(teamDecisionLogMatch.params.teamId),
     }
   }
 

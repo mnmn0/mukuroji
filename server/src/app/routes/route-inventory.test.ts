@@ -9,8 +9,8 @@ test('preserves the complete HTTP method and canonical path inventory', () => {
     .map(({ method, path }) => `${method} ${path}`)
     .sort()
 
-  expect(inventory).toHaveLength(691)
-  expect(new Set(inventory).size).toBe(687)
+  expect(inventory).toHaveLength(710)
+  expect(new Set(inventory).size).toBe(706)
   expect(inventory).toContain('POST /api/client-errors')
   expect(inventory).toContain('GET /api/customers/project-links')
   expect(inventory).toContain('GET /api/v1/projects/:projectId/charter')
@@ -48,6 +48,7 @@ test('preserves the complete HTTP method and canonical path inventory', () => {
   expect(inventory).toContain('GET /api/planning/updates/template')
   expect(inventory).toContain('PATCH /api/teams/:teamId/workload/profiles/:memberId/time-off/:timeOffId')
   expect(inventory).toContain('GET /api/workspace/time-entry-categories')
+  expect(inventory).toContain('GET /api/workspace/work-phases')
   expect(inventory).toContain('PATCH /api/teams/:teamId/workload/requests/:requestId')
   expect(inventory).toContain('GET /api/workload')
   expect(inventory).toContain('GET /api/time-tracking/my-timesheet')
@@ -62,6 +63,10 @@ test('preserves the complete HTTP method and canonical path inventory', () => {
   expect(inventory).toContain('GET /api/teams/:teamId/projects/:projectId/raid-log')
   expect(inventory).toContain('POST /api/teams/:teamId/projects/:projectId/raid-log/entries')
   expect(inventory).toContain('PUT /api/teams/:teamId/projects/:projectId/raid-log/entries/:entryId')
+  expect(inventory).toContain('GET /api/teams/:teamId/decision-log')
+  expect(inventory).toContain('GET /api/teams/:teamId/projects/:projectId/decision-log')
+  expect(inventory).toContain('POST /api/teams/:teamId/projects/:projectId/decision-log/entries')
+  expect(inventory).toContain('PUT /api/teams/:teamId/projects/:projectId/decision-log/entries/:entryId')
   expect(inventory).toContain('POST /api/teams/:teamId/projects/:projectId/status-report/pdf')
   expect(inventory).toContain('GET /api/teams/:teamId/projects/:projectId/status-shares')
   expect(inventory).toContain('POST /api/teams/:teamId/projects/:projectId/status-shares')
@@ -243,10 +248,22 @@ test('preserves the complete HTTP method and canonical path inventory', () => {
   expect(inventory).toContain('PUT /api/notification-preferences/slack-destination')
   expect(inventory).toContain('POST /api/teams/:teamId/notification-channel/test')
   expect(inventory).toContain('DELETE /api/teams/:teamId/projects/:projectId/notification-channel')
+  // Slack channel ingest (#828, ADR 0113): Slack's signed request URL, administration, and Work Item reads.
+  expect(inventory).toContain('POST /api/public/slack/events')
+  expect(inventory).toContain('GET /api/workspace/slack-ingest')
+  expect(inventory).toContain('PUT /api/workspace/slack-ingest/settings')
+  expect(inventory).toContain('PUT /api/workspace/slack-ingest/channels/:channelId/target')
+  expect(inventory).toContain('GET /api/teams/:teamId/issues/:issueId/slack-messages')
   // Attachment refs for coding agents (#409).
   expect(inventory).toContain('GET /api/v1/work-items/:workItemId/attachments')
   expect(inventory).toContain('GET /api/v1/work-items/:workItemId/attachments/:fileId/download')
+  // GitHub App webhook and the pull request review inbox (#775, ADR 0079).
+  expect(inventory).toContain('POST /api/integrations/github/webhook')
+  expect(inventory).toContain('GET /api/me/pull-requests')
+  expect(inventory).toContain('PUT /api/me/github-login')
+  expect(inventory).toContain('PUT /api/workspace/github/repositories/:repositoryId')
+  expect(inventory).toContain('DELETE /api/workspace/github/logins/:login')
   expect(createHash('sha256').update(inventory.join('\n')).digest('hex')).toBe(
-    'ccfa50380b28c7f91436aab436ff8651a16a60a29a626f2df9f8070feb6b0430',
+    '65599406be4dfb369f2cbf1e15ccf3349fb361b80e0d243968b82de1d1509efe',
   )
 })

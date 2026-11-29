@@ -15,6 +15,7 @@ import { requestsMessages } from './requests'
 import { publicMessages } from './public'
 import { securityMessages } from './security'
 import { projectsMessages } from './projects'
+import { decisionLogMessages } from './decision-log'
 import { capacityPlanningMessages } from './capacity-planning'
 import { triageMessages } from './triage'
 import { aiAssistanceMessages } from './ai-assistance'
@@ -23,6 +24,8 @@ import { codingAgentMessages } from './coding-agent'
 import { codingAgentGuideMessages } from './coding-agent-guide'
 import { agentConnectionMessages } from './agent-connection'
 import { calendarFeedsMessages } from './calendar-feeds'
+import { slackIngestMessages } from './slack-ingest'
+import { githubReviewsMessages } from './github-reviews'
 import { connectorOAuthMessages } from './connector-oauth'
 import { connectorCatalogMessages } from './connector-catalog'
 import { developerPlatformMessages } from './developer-platform'
@@ -67,6 +70,7 @@ export const enMessages = defineMessages({
   ...publicMessages,
   ...securityMessages,
   ...projectsMessages,
+  ...decisionLogMessages,
   ...capacityPlanningMessages,
   ...triageMessages,
   ...aiAssistanceMessages,
@@ -75,6 +79,8 @@ export const enMessages = defineMessages({
   ...codingAgentGuideMessages,
   ...agentConnectionMessages,
   ...calendarFeedsMessages,
+  ...slackIngestMessages,
+  ...githubReviewsMessages,
   ...connectorOAuthMessages,
   ...connectorCatalogMessages,
   ...developerPlatformMessages,

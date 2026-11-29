@@ -314,8 +314,13 @@ const enterpriseRoutePermissionRules = [
     pathPattern: '/api/workspace/work-calendar/*',
     permission: 'workspace.manage',
   },
+  // Slack channel ingest settings name private channels and decide who reads them (ADR 0113).
+  { method: '*', pathPattern: '/api/workspace/slack-ingest', permission: 'workspace.manage' },
+  { method: '*', pathPattern: '/api/workspace/slack-ingest/*', permission: 'workspace.manage' },
   // Workspace agent defaults are Workspace administration.
   { method: '*', pathPattern: '/api/workspace/agent-defaults', permission: 'workspace.manage' },
+  // Linking GitHub repositories and removing members' GitHub logins is Workspace administration.
+  { method: '*', pathPattern: '/api/workspace/github/*', permission: 'workspace.manage' },
   { method: 'GET', pathPattern: '/api/workspace/*', permission: 'members.read' },
   { method: '*', pathPattern: '/api/workspace/*', permission: 'members.manage' },
   // Closing or reopening a month for every Team is Workspace administration (ADR 0076).
@@ -707,6 +712,23 @@ const enterpriseRoutePermissionRules = [
     pathPattern: '/api/teams/:teamId/projects/:projectId/raid-log*',
     permission: 'projects.write',
   },
+  // The decision log is read and changed like the risk log (ADR 0114).
+  {
+    method: 'GET',
+    pathPattern: '/api/teams/:teamId/projects/:projectId/decision-log*',
+    permission: 'projects.read',
+  },
+  {
+    method: '*',
+    pathPattern: '/api/teams/:teamId/projects/:projectId/decision-log*',
+    permission: 'projects.write',
+  },
+  // The Team decision log lists only the Projects the caller may read, checked per Project.
+  {
+    method: 'GET',
+    pathPattern: '/api/teams/:teamId/decision-log',
+    permission: 'projects.read',
+  },
   // Saving a Team's portfolio snapshot captures every Project of the Team, so it needs the Team
   // manage permission; reading the portfolio falls through to `teams.read` below.
   {
@@ -882,6 +904,17 @@ const enterpriseRoutePermissionRules = [
   {
     method: '*',
     pathPattern: '/api/me/preferences',
+    permission: 'workspace.read',
+  },
+  // A member's own GitHub login and review inbox; the inbox re-checks Team read access (ADR 0079).
+  {
+    method: '*',
+    pathPattern: '/api/me/github-login',
+    permission: 'workspace.read',
+  },
+  {
+    method: 'GET',
+    pathPattern: '/api/me/pull-requests',
     permission: 'workspace.read',
   },
   // A member's own calendar feeds; each feed read re-checks `work-items.read` for its owner.
@@ -1848,6 +1881,8 @@ function shouldEvaluateEnterpriseProjectScopes(
     return /^\/api\/collections\/(?:candidates|[^/]+\/items)(?:\/|$)/u.test(path)
   }
   if (/^\/api\/(?:workload|time-tracking\/my-timesheet)(?:\/|$)/u.test(path)) return true
+  // The review inbox lists pull requests of every Team the caller can read, Enterprise grants included.
+  if (path === '/api/me/pull-requests') return true
   return /^\/api\/(?:analytics|approvals|bulk-operations|document-backlinks|documents|focus|notifications|planning|projects|realtime\/tickets|task-views|teams|work-item-configuration|work-items)(?:\/|$)/u
     .test(path)
 }

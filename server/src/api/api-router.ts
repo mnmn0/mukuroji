@@ -21,6 +21,7 @@ import { registerWorkItemsRoutes } from './routes/work-items-routes'
 import { registerProjectCharterRoutes } from './routes/project-charter-routes'
 import { registerWorkItemWebLinkRoutes } from './routes/work-item-web-link-routes'
 import { registerProjectRaidLogRoutes } from './routes/project-raid-log-routes'
+import { registerProjectDecisionLogRoutes } from './routes/project-decision-log-routes'
 import { registerPortfolioRoutes } from './routes/portfolio-routes'
 import { registerProjectStatusReportRoutes } from './routes/project-status-report-routes'
 import { registerWeeklyReportRoutes } from './routes/weekly-report-routes'
@@ -44,6 +45,8 @@ import { registerRealtimeRoutes } from './routes/realtime-routes'
 import { registerFilesRoutes } from './routes/files-routes'
 import { registerPublicApiRoutes } from './routes/public-api-routes'
 import { registerCalendarFeedRoutes } from './routes/calendar-feed-routes'
+import { registerSlackIngestRoutes } from './routes/slack-ingest-routes'
+import { registerGitHubIntegrationRoutes } from './routes/github-integration-routes'
 
 export type {
   AppDependencies,
@@ -192,6 +195,7 @@ registerWorkItemKeyPrefixRoutes(routeApp)
 registerWorkItemWebLinkRoutes(routeApp)
 registerProjectCharterRoutes(routeApp)
 registerProjectRaidLogRoutes(routeApp)
+registerProjectDecisionLogRoutes(routeApp)
 registerPortfolioRoutes(routeApp)
 registerProjectStatusReportRoutes(routeApp)
 registerWeeklyReportRoutes(routeApp)
@@ -215,3 +219,5 @@ registerRealtimeRoutes(routeApp)
 registerFilesRoutes(routeApp)
 registerPublicApiRoutes(routeApp)
 registerCalendarFeedRoutes(routeApp)
+registerSlackIngestRoutes(routeApp)
+registerGitHubIntegrationRoutes(routeApp)

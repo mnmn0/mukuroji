@@ -154,6 +154,11 @@ export async function readAuthorizedAnalyticsAgentUsage(
       ...(usage.estimatedCostMicroUsd === undefined ? {} : { estimatedCostMicroUsd: usage.estimatedCostMicroUsd }),
       costVisible,
       hasMore: usage.hasMore,
+      byModel: usage.byModel.map((model) => ({
+        model: model.model,
+        tokens: model.inputTokens + model.outputTokens + model.cacheReadTokens + model.cacheCreationTokens,
+        ...(model.estimatedCostMicroUsd === undefined ? {} : { estimatedCostMicroUsd: model.estimatedCostMicroUsd }),
+      })),
     }
     return { key: `${teamId}\0${run.workItemId}`, usageRun }
   })

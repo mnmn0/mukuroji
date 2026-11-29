@@ -87,6 +87,10 @@ export const appRoutes: RouteObject[] = [
                     lazy: lazyPage(async () => (await import('../pages/workspace/WorkItemsPage')).WorkItemsPage),
                   },
                   {
+                    path: '/reviews',
+                    lazy: lazyPage(async () => (await import('../pages/workspace/ReviewsPage')).ReviewsPage),
+                  },
+                  {
                     path: '/inbox',
                     lazy: lazyPage(async () => (await import('../pages/workspace/InboxPage')).InboxPage),
                   },
@@ -145,6 +149,10 @@ export const appRoutes: RouteObject[] = [
                   {
                     path: '/teams/:teamId/factory/history',
                     lazy: lazyPage(async () => (await import('../pages/workspace/TeamRunHistoryPage')).TeamRunHistoryPage),
+                  },
+                  {
+                    path: '/teams/:teamId/decisions',
+                    lazy: lazyPage(async () => (await import('../pages/workspace/TeamDecisionLogPage')).TeamDecisionLogPage),
                   },
                   {
                     path: '/teams/:teamId/timesheet',
