@@ -926,3 +926,25 @@ test('a thread parent read with the last place of the budget does not ask for it
   }, ports)).toBe('completed')
   expect(slack.calls).not.toContain('conversations.replies')
 })
+
+test('a bot token changed within the same team is checked again before it is used', async () => {
+  const { store, slack, ports } = createWorld()
+  const event: SlackIngestJob = {
+    kind: 'event', workspaceId: WS, eventId: 'Ev012370',
+    event: { kind: 'member-joined', channelId: CHANNEL, userId: BOT },
+  }
+  expect(await runSlackIngestJob(event, ports)).toBe('bot-joined')
+  const saved = await store.getInstallation(WS)
+  expect(saved?.tokenFingerprint).toMatch(/^[A-Za-z0-9_-]{22}$/)
+  expect(JSON.stringify(saved)).not.toContain(config.botToken)
+  expect(slack.calls.filter((call) => call === 'auth.test')).toHaveLength(1)
+  // The same token reuses the checked installation.
+  expect(await runSlackIngestJob({ ...event, eventId: 'Ev012371' }, ports)).toBe('bot-joined')
+  expect(slack.calls.filter((call) => call === 'auth.test')).toHaveLength(1)
+  // A new token of another team in the secret, with the team ID left unchanged, is refused.
+  slack.teamId = 'T999999999'
+  const rotated = { ...ports, config: { read: async () => ({ ...config, botToken: 'xoxb-9999999999-rotated' }) } }
+  await expect(runSlackIngestJob({ ...event, eventId: 'Ev012372' }, rotated)).rejects.toMatchObject({ code: 'SlackTeamMismatch' })
+  expect(slack.calls.filter((call) => call === 'auth.test')).toHaveLength(2)
+  expect((await store.getInstallation(WS))?.tokenFingerprint).toBe(saved?.tokenFingerprint)
+})

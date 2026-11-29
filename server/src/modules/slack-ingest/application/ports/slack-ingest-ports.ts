@@ -131,6 +131,11 @@ export type SlackIngestSettings = {
 export type SlackInstallation = {
   /** Slack team the installation was checked for; rows saved before it was kept have none. */
   teamId?: string
+  /**
+   * Fingerprint of the bot token the installation was checked with, so a changed token is
+   * checked again; rows saved before it was kept have none.
+   */
+  tokenFingerprint?: string
   /** Team origin such as `https://example.slack.com`. */
   teamOrigin: string
   /** Bot user ID. */

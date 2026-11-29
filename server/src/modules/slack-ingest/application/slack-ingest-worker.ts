@@ -10,6 +10,7 @@ import {
   readSlackTeamOrigin,
   retentionCutoffTs,
 } from '../domain/slack-message'
+import { slackTokenFingerprint } from '../domain/slack-token-fingerprint'
 import { SlackIngestError, SlackRateLimitedError } from '../errors'
 import type {
   SlackBackfillThreadCheckpoint,
@@ -86,6 +87,8 @@ type JobContext = {
   slack: SlackWebApi
   /** Slack team the secret configures. */
   teamId: string
+  /** Fingerprint of the bot token the secret configures. */
+  tokenFingerprint: string
   /** Now. */
   now: Date
   /** Lazily checked installation. */
@@ -132,6 +135,7 @@ export async function runSlackIngestJob(job: SlackIngestJob, ports: SlackIngestW
     ports,
     slack: ports.createSlackWebApi(config.botToken),
     teamId: config.teamId,
+    tokenFingerprint: slackTokenFingerprint(config.botToken),
     now: ports.now(),
   }
   try {
@@ -148,7 +152,7 @@ export async function runSlackIngestJob(job: SlackIngestJob, ports: SlackIngestW
 
 /**
  * Reads the installation, calling `auth.test` when it is missing, a day old, or checked for
- * another Slack team than the secret now configures.
+ * another Slack team or bot token than the secret now configures.
  *
  * @param context - Job context.
  * @returns The installation.
@@ -158,9 +162,10 @@ export async function runSlackIngestJob(job: SlackIngestJob, ports: SlackIngestW
 async function readInstallation(context: JobContext): Promise<SlackInstallation> {
   if (context.installation) return context.installation
   const stored = await context.ports.store.getInstallation(context.workspaceId)
-  // An app installed again in another team has another bot and team URL.
-  const sameTeam = stored?.teamId === context.teamId
-  if (stored && sameTeam && context.now.getTime() - Date.parse(stored.checkedAt) < INSTALLATION_MAX_AGE_MS) {
+  // An app installed again in another team has another bot and team URL, and a new token is
+  // checked before it is used even when the team stays the same.
+  const sameToken = stored?.teamId === context.teamId && stored.tokenFingerprint === context.tokenFingerprint
+  if (stored && sameToken && context.now.getTime() - Date.parse(stored.checkedAt) < INSTALLATION_MAX_AGE_MS) {
     context.installation = stored
     return stored
   }
@@ -171,7 +176,7 @@ async function readInstallation(context: JobContext): Promise<SlackInstallation>
   }
   const teamOrigin = readSlackTeamOrigin(result.url)
   if (!teamOrigin) throw new SlackIngestError('unavailable', 'SlackTeamUrlInvalid', 'Slack returned an unexpected team URL.')
-  const installation = { teamId: context.teamId, teamOrigin, botUserId: result.userId, checkedAt: context.now.toISOString() }
+  const installation = { teamId: context.teamId, tokenFingerprint: context.tokenFingerprint, teamOrigin, botUserId: result.userId, checkedAt: context.now.toISOString() }
   await context.ports.store.putInstallation(context.workspaceId, installation)
   context.installation = installation
   return installation
