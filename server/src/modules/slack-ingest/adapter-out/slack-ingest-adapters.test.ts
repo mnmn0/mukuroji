@@ -537,3 +537,34 @@ test('a load advance is conditional on its step, and a stored advance is read ba
   const corrupt = createClient({ [channelRow.recordKey]: { ...channelRow, backfillProgress: { step: -1 } } })
   await expect(new DynamoDbSlackIngestStore('dev-platform', corrupt.client).getChannel('w', 'C012345678')).rejects.toThrow()
 })
+
+test('recent channel messages are read newest first from the retention bound, skipping tombstones and expired rows', async () => {
+  const row = (ts: string, extra: Record<string, unknown> = {}) => ({
+    ...messageRow, recordKey: `slack-ingest#message#C012345678#${ts}`, ts, version: ts, ...extra,
+  })
+  const pages = [
+    { Items: [row('1700000003.000100'), row('1700000002.000100', { deleted: true })], LastEvaluatedKey: { recordKey: 'next' } },
+    { Items: [row('1700000001.000100', { expiresAt: 1 }), row('1700000000.000100')] },
+  ]
+  const sent: SentCommand[] = []
+  const client = {
+    async send(command: { constructor: { name: string }, input: Record<string, unknown> }) {
+      sent.push({ name: command.constructor.name, input: command.input })
+      return pages.shift() ?? { Items: [] }
+    },
+  } as unknown as DynamoDBDocumentClient
+  const store = new DynamoDbSlackIngestStore('dev-platform', client)
+  const messages = await store.listRecentChannelMessages('w', 'C012345678', '1699990000.000000', 5)
+  expect(messages.map((message) => message.ts)).toEqual(['1700000003.000100', '1700000000.000100'])
+  expect(sent[0]?.input).toMatchObject({
+    KeyConditionExpression: 'workspaceId = :workspaceId AND recordKey BETWEEN :from AND :to',
+    ExpressionAttributeValues: {
+      ':workspaceId': 'w',
+      ':from': 'slack-ingest#message#C012345678#1699990000.000000',
+      ':to': 'slack-ingest#message#C012345678#~',
+    },
+    ScanIndexForward: false,
+    Limit: 5,
+  })
+  expect(sent[1]?.input).toMatchObject({ ExclusiveStartKey: { recordKey: 'next' } })
+})

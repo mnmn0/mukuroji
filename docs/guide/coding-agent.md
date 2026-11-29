@@ -80,6 +80,9 @@ Workspace profile は `1.0.0` より後に公開される `mcp.mjs` から使え
 「Project の Document を一覧して」「`ABC-123` の設計メモをページにして」と頼むと、`list_documents`・`get_document`・
 `save_document` で Document を Markdown で読み書きし、作ったページを Work Item に link します。既存のページの本文を
 書き換えさせると、段落に付いたコメントは位置を失うので、書き換えは頼んだときだけにしてください。
+「`ABC-123` について Slack で何が話されたか調べて」「ログイン画面の不具合について分かっていることを教えて」と頼むと、
+`search_sources` で Work Item・コメント・Document・取り込んだ Slack の発言から根拠を集めます。Mukuroji の AI は呼ばず、
+答えは agent 自身がまとめます。
 読むだけにしたい場合は `MUKUROJI_MCP_READ_ONLY=true` を足します。
 読み書きできる範囲は token の持ち主が Web で扱える範囲と同じです。Software factory が off の環境では、
 **agent を接続** の設定例がはじめからこの profile になります。

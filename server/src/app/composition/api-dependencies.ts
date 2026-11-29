@@ -1215,7 +1215,7 @@ function createProductionAiAssistanceRuntime(
     enabled: true,
     allowedModelIds: configuredDefaultModelId === undefined ? allowedModelIds : bedrockModelIds,
     defaultModelId,
-    enabledTasks: ['triage', 'summary', 'search', 'planning'],
+    enabledTasks: ['triage', 'summary', 'search', 'planning', 'ask'],
     retentionDays: DEFAULT_AI_ASSISTANCE_RETENTION_DAYS,
     revision: 0,
     updatedAt: '1970-01-01T00:00:00.000Z',

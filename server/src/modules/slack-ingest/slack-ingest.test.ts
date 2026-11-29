@@ -7,7 +7,7 @@ import { readSlackIngestStatus, updateSlackChannelTarget, updateSlackIngestSetti
 import { receiveSlackEvent, SLACK_EVENT_BODY_MAX_BYTES } from './application/slack-event-receiver'
 import { readSlackEventBody } from './adapter-in/http/slack-event-body'
 import { runSlackIngestJob, SLACK_BACKFILL_MESSAGE_LIMIT, type SlackIngestWorkerPorts } from './application/slack-ingest-worker'
-import { listWorkItemSlackMessages } from './application/slack-message-read'
+import { listWorkItemSlackMessages, readSlackMessageSource, searchSlackMessages } from './application/slack-message-read'
 
 /** Workspace of the tests. */
 const WS = 'workspace-1'
@@ -1051,4 +1051,57 @@ test('a redelivered join keeps its own load once that load has advanced', async 
   expect((await store.getChannel(WS, CHANNEL))?.backfillProgress).toMatchObject({ step: 1, load: 'Ev012395' })
   expect((await store.getChannel(WS, CHANNEL))?.backfill).toEqual({ status: 'running', importedCount: 1 })
   expect(queued.map((entry) => entry.job)).toEqual([{ ...first, cursor: 'p2', examined: 1, step: 1 }])
+})
+
+test('a question finds messages with its terms only in channels the caller can read', async () => {
+  const { store } = createWorld()
+  const visible = 'C0VISIBLE1'
+  const hidden = 'C0HIDDEN01'
+  for (const [channelId, teamId] of [[visible, 'team-a'], [hidden, 'team-b']] as const) {
+    await store.recordMembership(WS, { channelId, name: channelId.toLowerCase(), isPrivate: false, membership: 'joined', now: NOW.toISOString() })
+    await store.setChannelTarget(WS, channelId, { kind: 'team', teamId }, 0, audit)
+  }
+  const older = `${NOW.getTime() / 1000 - 7_200}.000000`
+  const stale = `${NOW.getTime() / 1000 - 400 * 86_400}.000000`
+  for (const [channelId, ts, text] of [
+    [visible, older, 'ログイン画面のリリースは明日'],
+    [visible, RECENT_TS, 'Login fix merged'],
+    [visible, stale, 'ログイン 古い発言'],
+    [hidden, RECENT_TS, 'ログイン 別 Team'],
+  ] as const) {
+    await store.putMessage(WS, {
+      channelId, ts, userId: AUTHOR, text, version: ts, keys: [], permalink: 'https://example.slack.com/x', expiresAt: 9_999_999_999,
+    }, 1, 0)
+  }
+  const ports = { store, canReadTarget: async (target: { teamId: string }) => target.teamId === 'team-a', now: () => NOW }
+  const matches = await searchSlackMessages(WS, ['ログイン', 'リリース', 'login'], 8, ports)
+  expect(matches.map((match) => [match.message.ts, match.score])).toEqual([[older, 2], [RECENT_TS, 1]])
+  expect(matches[0]).toMatchObject({ mappingRevision: 1, target: { kind: 'team', teamId: 'team-a' } })
+  expect(await searchSlackMessages(WS, [], 8, ports)).toEqual([])
+
+  const read = await readSlackMessageSource(WS, visible, older, ports)
+  expect(read).toMatchObject({ version: older, mappingRevision: 1, message: { text: 'ログイン画面のリリースは明日' } })
+  expect(await readSlackMessageSource(WS, hidden, RECENT_TS, ports)).toBeUndefined()
+  expect(await readSlackMessageSource(WS, visible, stale, ports)).toBeUndefined()
+})
+
+test('a channel remapped while a question reads it is left out of the matches', async () => {
+  const { store } = createWorld()
+  await store.recordMembership(WS, { channelId: CHANNEL, isPrivate: false, membership: 'joined', now: NOW.toISOString() })
+  await store.setChannelTarget(WS, CHANNEL, { kind: 'team', teamId: 'team-a' }, 0, audit)
+  await store.putMessage(WS, {
+    channelId: CHANNEL, ts: RECENT_TS, userId: AUTHOR, text: 'deploy done', version: RECENT_TS, keys: [], permalink: 'https://example.slack.com/x', expiresAt: 9_999_999_999,
+  }, 1, 0)
+  const listRecent = store.listRecentChannelMessages.bind(store)
+  store.listRecentChannelMessages = async (...args) => {
+    const page = await listRecent(...args)
+    await store.setChannelTarget(WS, CHANNEL, { kind: 'team', teamId: 'team-b' }, 1, audit)
+    return page
+  }
+  const matches = await searchSlackMessages(WS, ['deploy'], 8, {
+    store,
+    canReadTarget: async () => true,
+    now: () => NOW,
+  })
+  expect(matches).toEqual([])
 })

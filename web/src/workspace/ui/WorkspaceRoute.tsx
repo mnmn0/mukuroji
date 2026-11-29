@@ -104,6 +104,12 @@ const reviewsRouteMetadata: WorkspaceRouteMetadata = {
   titleKey: 'githubReviews.title',
   descriptionKey: 'githubReviews.description',
 }
+const askRouteMetadata: WorkspaceRouteMetadata = {
+  activeNavId: 'ask',
+  eyebrowKey: 'workspace.home.eyebrow',
+  titleKey: 'workspaceAsk.title',
+  descriptionKey: 'workspaceAsk.description',
+}
 const myTasksRouteMetadata: WorkspaceRouteMetadata = {
   activeNavId: 'my-tasks',
   eyebrowKey: 'workspace.myTasks.eyebrow',
@@ -793,6 +799,8 @@ function resolveWorkspaceRouteMetadata(
   }
 
   if (matchPath('/reviews', pathname)) return reviewsRouteMetadata
+
+  if (matchPath('/ask', pathname)) return askRouteMetadata
 
   if (matchPath('/inbox', pathname)) {
     return inboxRouteMetadata

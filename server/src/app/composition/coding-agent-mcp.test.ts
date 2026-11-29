@@ -56,7 +56,7 @@ function startFakeApi() {
     // Liveness is public, so the MCP must read it without the API credential.
     if (new URL(request.url).pathname === '/api/health') {
       if (request.headers.get('Authorization') !== null) return Response.json({}, { status: 400 })
-      return Response.json({ ok: true, status: 'alive', codingAgentMcp: { apiRevision: 8, minimumApiRevision: 1 } })
+      return Response.json({ ok: true, status: 'alive', codingAgentMcp: { apiRevision: 9, minimumApiRevision: 1 } })
     }
     if (request.headers.get('Authorization') !== 'Bearer isolated-test-token') return Response.json({}, { status: 401 })
     const url = new URL(request.url)
@@ -263,7 +263,7 @@ test('real stdio clients discover tools and run the task lifecycle with an Agent
     expect((await client.listTools()).tools).toHaveLength(22)
     expect((await call(client, 'get_configuration')).content).toMatchObject({ data: {
       runtime: 'claude-code', agentSettings: { leaseMinutes: 30, readyStatusIds: [] }, brief: 'Run bun test.',
-      mcp: { version: CODING_AGENT_MCP_VERSION, apiRevision: 8, serverCompatibility: { status: 'compatible', server: { apiRevision: 8, minimumApiRevision: 1 } } },
+      mcp: { version: CODING_AGENT_MCP_VERSION, apiRevision: 9, serverCompatibility: { status: 'compatible', server: { apiRevision: 9, minimumApiRevision: 1 } } },
     } })
     expect(client.getServerVersion()).toMatchObject({ name: 'mukuroji-tasks', version: CODING_AGENT_MCP_VERSION })
     expect((await call(client, 'get_next_task')).content).toMatchObject({ data: { action: 'start', task: { id: 'task' }, ownRuns: [] } })
@@ -478,7 +478,7 @@ test('reuses a known server compatibility and retries an unknown one', async () 
     healthRequests += 1
     // The first read fails as a transient outage would; later reads report the range.
     return healthRequests === 1 ? Response.json({}, { status: 503 })
-      : Response.json({ ok: true, status: 'alive', codingAgentMcp: { apiRevision: 8, minimumApiRevision: 1 } })
+      : Response.json({ ok: true, status: 'alive', codingAgentMcp: { apiRevision: 9, minimumApiRevision: 1 } })
   } })
   try {
     const factory = composeCodingAgentMcp({ MUKUROJI_MCP_URL: `http://127.0.0.1:${api.port}`, MUKUROJI_MCP_TOKEN: 'isolated-test-token',
@@ -551,7 +551,7 @@ function startFakeWorkspaceApi() {
     updatedAt: '2026-09-01T00:00:00.000Z', format: 'markdown', content: '# Spec\n\nShip it.\n' }
   const api = Bun.serve({ hostname: '127.0.0.1', port: 0, async fetch(request) {
     const url = new URL(request.url)
-    if (url.pathname === '/api/health') return Response.json({ ok: true, codingAgentMcp: { apiRevision: 8, minimumApiRevision: 1 } })
+    if (url.pathname === '/api/health') return Response.json({ ok: true, codingAgentMcp: { apiRevision: 9, minimumApiRevision: 1 } })
     if (request.headers.get('Authorization') !== 'Bearer isolated-test-token') return Response.json({}, { status: 401 })
     requests.push(`${url.pathname}${url.search}`)
     const teamId = url.searchParams.get('teamId')
@@ -575,6 +575,12 @@ function startFakeWorkspaceApi() {
       }
       if (request.method === 'POST' && url.pathname === '/api/v1/work-items/task/subtask-batches' && teamId === 'team') {
         return Response.json({ schemaVersion: 1, teamId: 'team', workItemId: 'task', subtaskCount: 1 }, { status: 201 })
+      }
+      if (request.method === 'POST' && url.pathname === '/api/v1/ask/candidates') {
+        return Response.json({ schemaVersion: 1, workItemKey: 'ABC-7', terms: ['import'], candidates: [
+          { source: { type: 'work-item', teamId: 'team', workItemId: 'task', expectedRevision: 2 }, title: 'ABC-7 Track imports', href: '/teams/team/issues?issueId=task' },
+          { source: { type: 'slack-message', channelId: 'C012345678', ts: '1764400000.000100', expectedRevision: 1 }, title: '#wbs', excerpt: 'Imports ship Friday', href: '/projects/project/overview', externalUrl: 'https://example.slack.com/archives/C012345678/p1764400000000100' },
+        ] })
       }
       if (request.method === 'POST' && url.pathname === '/api/v1/documents') {
         return Response.json({ id: 'doc-new', kind: 'page', title: 'Plan', scope: { type: 'project', projectId: 'project' }, revision: 1 }, { status: 201 })
@@ -669,8 +675,12 @@ test('the workspace profile reads Teams, members, statuses, and Work Items by ke
     expect(tools).toEqual([
       'create_subtasks', 'delete_attachment', 'get_document', 'get_issue', 'get_project', 'get_status_updates', 'list_attachments', 'list_comments', 'list_cycles',
       'list_documents', 'list_issue_statuses', 'list_issues', 'list_milestones', 'list_planning_entities', 'list_projects', 'list_relations', 'list_teams', 'list_users',
-      'save_attachment', 'save_comment', 'save_document', 'save_issue', 'save_milestone', 'save_relation', 'save_status_update', 'whoami',
+      'save_attachment', 'save_comment', 'save_document', 'save_issue', 'save_milestone', 'save_relation', 'save_status_update', 'search_sources', 'whoami',
     ])
+    expect((await call(client, 'search_sources', { question: 'When do ABC-7 imports ship?' })).content).toMatchObject({
+      data: { workItemKey: 'ABC-7', candidates: [{ source: { type: 'work-item' } }, { source: { type: 'slack-message' }, externalUrl: 'https://example.slack.com/archives/C012345678/p1764400000000100' }] },
+    })
+    expect(fake.writes).toContainEqual(expect.objectContaining({ method: 'POST', path: '/api/v1/ask/candidates', key: null, body: { question: 'When do ABC-7 imports ship?' } }))
 
     expect((await call(client, 'list_projects', { teamId: 'team' })).content).toEqual({
       data: [{ id: 'project', name: 'WBS', lifecycleState: 'active', code: 'WBS', teamId: 'team', teamName: 'Platform' }],
@@ -928,6 +938,7 @@ test('the read-only workspace profile leaves out the write tools', async () => {
     expect(tools).not.toContain('save_attachment')
     expect(tools).not.toContain('delete_attachment')
     expect(tools).toContain('list_attachments')
+    expect(tools).toContain('search_sources')
     expect(tools).not.toContain('save_milestone')
     expect(tools).not.toContain('save_status_update')
     expect(tools).not.toContain('save_document')

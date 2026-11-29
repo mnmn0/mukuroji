@@ -188,7 +188,7 @@ const generationAttemptAuditSchema = z.object({
 })
 
 const generationAttemptSchema = z.object({
-  task: z.enum(['triage', 'summary', 'search', 'planning']),
+  task: z.enum(['triage', 'summary', 'search', 'planning', 'ask']),
   modelId: z.string().min(1).max(256),
   promptVersion: z.string().min(1).max(256),
   traceId: z.string().min(1).max(256),
@@ -3329,7 +3329,7 @@ const monthlyUsageItemSchema = z.object({
   recordKey: z.string().startsWith(MONTHLY_USAGE_RECORD_PREFIX),
   recordType: z.literal('ai-assistance-monthly-usage'),
   scope: z.enum(['workspace', 'task', 'member']),
-  task: z.enum(['triage', 'summary', 'search', 'planning']).optional(),
+  task: z.enum(['triage', 'summary', 'search', 'planning', 'ask']).optional(),
   memberId: z.string().min(1).optional(),
   month: z.string(),
   generationCount: z.number().int().min(0),

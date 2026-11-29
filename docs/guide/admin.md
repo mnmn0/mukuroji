@@ -550,6 +550,10 @@ Slack 側で channel に入っているかどうかは見ません。対応先�
 model は、運用者が設定した Amazon Bedrock の model に加えて、Claude API（`claude-sonnet-5-5`、`claude-opus-5-5`、
 `claude-haiku-5-5`）と OpenAI（`gpt-6.2-sol`）から選べます。この環境で使える model は「許可する model ID」の下に表示されます。
 
+使える workflow の **質問への回答** を有効にすると、メンバーが **聞く** 画面で AI に答えを作らせられます
+（[メンバーガイド](member.md#mukuroji-に質問する)）。この workflow は後から加わったため、すでに保存した policy では
+無効のままです。使う場合は有効にして保存してください。
+
 - Claude API と OpenAI を使うには、同じ画面の **外部 AI の API キー** に、提供元の管理画面で発行したキーを
   provider ごとに1つ **登録** します。キーは Workspace の全員で共有し、token 料金はその提供元のアカウントにかかります。
 - キーは暗号化して保存し、登録後は末尾4文字だけが表示されます。キーをもう一度見ることはできません。

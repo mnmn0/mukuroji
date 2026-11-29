@@ -13,7 +13,7 @@ import {
   type ArchiveImpactState,
 } from '../archive-impact'
 import { BrandMark } from '../BrandMark'
-import { CheckIcon, HandoffIcon, FormIcon } from '../icons'
+import { ChatIcon, CheckIcon, HandoffIcon, FormIcon } from '../icons'
 
 /**
  * サイドバー内の SVG アイコンに渡す共通 props です。
@@ -93,6 +93,7 @@ export type SidebarNavId =
   | 'work-items'
   | 'inbox'
   | 'reviews'
+  | 'ask'
   | 'requests'
   | 'customers'
   | 'collections'
@@ -612,6 +613,11 @@ function ReviewsSidebarIcon({ className }: SidebarIconProps) {
   return <CheckIcon className={className} />
 }
 
+/** Marks the question screen with the shared chat outline. */
+function AskSidebarIcon({ className }: SidebarIconProps) {
+  return <ChatIcon className={className} />
+}
+
 const primaryNavItems: MainNavItem[] = [
   { id: 'home', icon: HomeIcon },
   { id: 'focus', icon: FocusIcon },
@@ -620,6 +626,7 @@ const primaryNavItems: MainNavItem[] = [
   { id: 'work-items', icon: ListIcon },
   { id: 'inbox', icon: BellIcon },
   { id: 'reviews', icon: ReviewsSidebarIcon },
+  { id: 'ask', icon: AskSidebarIcon },
 ]
 
 const secondaryNavItems: MainNavItem[] = [
@@ -726,6 +733,7 @@ const defaultLabels: SidebarLabels = {
     'work-items': 'Work Item 一覧',
     inbox: '受信箱',
     reviews: 'レビュー',
+    ask: '聞く',
     requests: 'リクエスト',
     customers: '顧客',
     collections: 'コレクション',

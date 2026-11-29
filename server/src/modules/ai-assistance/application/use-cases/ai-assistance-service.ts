@@ -1593,7 +1593,8 @@ function validateResolvedContext(
   for (const citation of context.citations) {
     if (
       citationIds.has(citation.id) ||
-      !isSafeApplicationHref(citation.href)
+      !isSafeApplicationHref(citation.href) ||
+      (citation.externalUrl !== undefined && !isSafeExternalSourceUrl(citation.externalUrl))
     ) {
       throw new AiAssistanceError(
         'validation',
@@ -1724,6 +1725,13 @@ function validateDraftForRequest(
       'The model returned a draft for a different task.',
     )
   }
+  if (draft.kind === 'ask' && (draft.found ? draft.answer.length === 0 : draft.answer.length > 0)) {
+    throw new AiAssistanceError(
+      'upstream',
+      'InvalidAiAssistanceOutput',
+      'The model returned an answer whose statements do not match whether it was found.',
+    )
+  }
   if (request.task !== 'planning' || draft.kind !== 'planning') return
 
   const hasWorkItemDraft = draft.title !== undefined ||
@@ -1805,6 +1813,7 @@ function validateDraftReferences(
 /** Collects all model-generated citation identifiers from a task draft. */
 function collectDraftCitationIds(draft: AiAssistanceDraft): string[] {
   if (draft.kind === 'search') return []
+  if (draft.kind === 'ask') return draft.answer.flatMap((item) => item.citationIds)
   if (draft.kind === 'summary') {
     return [
       ...draft.overview.citationIds,
@@ -2403,6 +2412,26 @@ function createEndpointKey(endpoint: WorkItemDependencyEndpoint): string {
 /** Returns whether a citation link is a safe application-relative path. */
 function isSafeApplicationHref(value: string): boolean {
   return value.startsWith('/') && !value.startsWith('//') && !value.includes('\\')
+}
+
+/** Hosts whose links a citation may carry as its original location (ADR 0124). */
+const EXTERNAL_SOURCE_HOST_SUFFIXES = ['.slack.com'] as const
+
+/**
+ * Accepts only an https link to a known external source host, such as a Slack permalink.
+ *
+ * @param value - Server-built external link.
+ * @returns Whether the link may be shown beside a citation.
+ */
+function isSafeExternalSourceUrl(value: string): boolean {
+  try {
+    const url = new URL(value)
+    return url.protocol === 'https:' && url.username === '' && url.password === '' &&
+      url.port === '' &&
+      EXTERNAL_SOURCE_HOST_SUFFIXES.some((suffix) => url.hostname.endsWith(suffix))
+  } catch {
+    return false
+  }
 }
 
 /** Maps an authorization recheck result to a stable application error. */

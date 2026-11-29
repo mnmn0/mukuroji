@@ -1,0 +1,105 @@
+import { describe, expect, test } from 'bun:test'
+import { renderToStaticMarkup } from 'react-dom/server'
+import { MemoryRouter } from 'react-router'
+import { isAiAssistanceGeneration } from '../src/features/ai-assistance/model/aiGenerationValidation'
+import { parseWorkspaceAskCandidatesResponse, WorkspaceAskApiError } from '../src/features/workspace-ask/api/askCandidates'
+import {
+  workspaceAskCandidatesFixture,
+  workspaceAskEmptyCandidatesFixture,
+  workspaceAskGenerationFixture,
+  workspaceAskNotFoundGenerationFixture,
+} from '../src/features/workspace-ask/fixtures'
+import { AskWorkspaceView } from '../src/features/workspace-ask/ui/AskWorkspaceView'
+import { createTranslator } from '../src/shared/i18n/i18n'
+
+const t = createTranslator('en')
+
+/** Renders the view with no-op handlers. */
+function render(props: Partial<Parameters<typeof AskWorkspaceView>[0]> = {}) {
+  return renderToStaticMarkup(
+    <MemoryRouter>
+      <AskWorkspaceView
+      locale="en"
+      onAnswer={() => undefined}
+      onQuestionChange={() => undefined}
+      onSearch={() => undefined}
+      question="When does MK-12 ship?"
+      t={t}
+      {...props}
+      />
+    </MemoryRouter>,
+  )
+}
+
+describe('parseWorkspaceAskCandidatesResponse', () => {
+  test('keeps valid candidates', () => {
+    expect(parseWorkspaceAskCandidatesResponse(workspaceAskCandidatesFixture)).toEqual(workspaceAskCandidatesFixture)
+  })
+
+  test('rejects a link that leaves the app', () => {
+    const [first] = workspaceAskCandidatesFixture.candidates
+    expect(() => parseWorkspaceAskCandidatesResponse({
+      ...workspaceAskCandidatesFixture,
+      candidates: [{ ...first, href: 'https://attacker.example/' }],
+    })).toThrow(WorkspaceAskApiError)
+  })
+
+  test('rejects an external link to a host other than Slack', () => {
+    const [, slack] = workspaceAskCandidatesFixture.candidates
+    expect(() => parseWorkspaceAskCandidatesResponse({
+      ...workspaceAskCandidatesFixture,
+      candidates: [{ ...slack, externalUrl: 'https://example.com/archives/C1/p1' }],
+    })).toThrow(WorkspaceAskApiError)
+  })
+
+  test('rejects an unknown source type', () => {
+    const [first] = workspaceAskCandidatesFixture.candidates
+    expect(() => parseWorkspaceAskCandidatesResponse({
+      ...workspaceAskCandidatesFixture,
+      candidates: [{ ...first, source: { type: 'project', projectId: 'p', expectedRevision: 1 } }],
+    })).toThrow(WorkspaceAskApiError)
+  })
+})
+
+describe('ask generations', () => {
+  test('accepts found and not-found answers', () => {
+    expect(isAiAssistanceGeneration(workspaceAskGenerationFixture)).toBe(true)
+    expect(isAiAssistanceGeneration(workspaceAskNotFoundGenerationFixture)).toBe(true)
+  })
+
+  test('rejects a not-found answer that still has statements', () => {
+    expect(isAiAssistanceGeneration({
+      ...workspaceAskGenerationFixture,
+      content: {
+        ...workspaceAskGenerationFixture.content,
+        draft: { ...workspaceAskGenerationFixture.content.draft, found: false },
+      },
+    })).toBe(false)
+  })
+})
+
+describe('AskWorkspaceView', () => {
+  test('lists the sources with a Slack link and offers the AI answer', () => {
+    const html = render({ candidates: workspaceAskCandidatesFixture })
+    expect(html).toContain('MK-12 ログイン画面の不具合を直す')
+    expect(html).toContain('https://example.slack.com/archives/C0123456789/p1764374400000100')
+    expect(html).toContain(t('workspaceAsk.answer'))
+  })
+
+  test('does not offer the AI when nothing was found', () => {
+    const html = render({ candidates: workspaceAskEmptyCandidatesFixture })
+    expect(html).toContain(t('workspaceAsk.candidates.empty'))
+    expect(html).not.toContain(t('workspaceAsk.answer'))
+  })
+
+  test('shows cited answer statements', () => {
+    const html = render({ candidates: workspaceAskCandidatesFixture, generation: workspaceAskGenerationFixture })
+    expect(html).toContain('MK-12 は明日のリリースに入る予定です。')
+    expect(html).toContain(t('ai.review.openSlack'))
+  })
+
+  test('says when the sources do not answer the question', () => {
+    const html = render({ candidates: workspaceAskCandidatesFixture, generation: workspaceAskNotFoundGenerationFixture })
+    expect(html).toContain(t('workspaceAsk.answer.notFound'))
+  })
+})

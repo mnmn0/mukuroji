@@ -77,6 +77,7 @@ import { PLANNING_STORAGE_SCHEMA_VERSION, PlanningError } from '../../modules/pl
 import { DocumentError, type DocumentAccessContext } from '../../modules/documents'
 import { canManageAiAssistanceWorkspace } from '../shared/ai-assistance-access'
 import {
+  developerPlatformDependencies,
   requireAppDependencies,
   workItemDependencies,
   workspaceDependencies,
@@ -104,6 +105,9 @@ import {
   toTriageErrorResponse,
 } from '../shared/request-intake-access'
 import { getEnv } from '../shared/runtime-config'
+import { canReadSlackChannelTarget } from '../shared/slack-channel-target-access'
+import { readSlackMessageSource } from '../../modules/slack-ingest'
+import { createWorkItemCollaborationEntityKey } from '../../modules/collaboration/collaboration'
 import {
   createWorkspaceSearchContext,
   isWorkspaceSearchAuthorizationCurrent,
@@ -1317,7 +1321,7 @@ async function createAiAssistanceResolverState(
     workItemEndpoints: [],
     triageRoutingTuples,
   }
-  const directoryPrompt = task === 'summary'
+  const directoryPrompt = task === 'summary' || task === 'ask'
     ? undefined
     : boundAiPromptPart({
         ...(task === 'planning'
@@ -1851,7 +1855,7 @@ function getAiAssistanceRequestSources(
   request: ResolveAiAssistanceContextInput['request'],
 ): AiAssistanceSource[] {
   if (request.task === 'search') return []
-  if (request.task === 'summary') return [...request.sources]
+  if (request.task === 'summary' || request.task === 'ask') return [...request.sources]
   return [request.source]
 }
 
@@ -1897,6 +1901,12 @@ async function resolveAiAssistanceSource(
       citationId,
       documentCommentLimit,
     )
+  }
+  if (source.type === 'slack-message') {
+    return await resolveAiSlackMessageSource(principal, source, state, citationId)
+  }
+  if (source.type === 'work-item-comment') {
+    return await resolveAiWorkItemCommentSource(principal, source, state, citationId)
   }
   return await resolveAiPlanningTargetSource(principal, source, state, citationId)
 }
@@ -2452,6 +2462,199 @@ async function resolveAiWorkItemSource(
         revision: detail.issue.revision,
       },
     },
+  }
+}
+
+/**
+ * Resolves one Work Item comment for a question (ADR 0124). The caller must still be a viewer of
+ * the Work Item, and the commit fences the Work Item revision and the comment version, so a move,
+ * an edit, or a delete withholds the answer.
+ *
+ * @param principal - Current authenticated Workspace principal.
+ * @param source - Validated comment reference.
+ * @param state - Shared current directory and authorization state.
+ * @param citationId - Generation-local server-owned citation identifier.
+ * @returns Bounded source prompt, citation, and revision fences.
+ */
+async function resolveAiWorkItemCommentSource(
+  principal: WorkspacePrincipal,
+  source: Extract<AiAssistanceSource, { type: 'work-item-comment' }>,
+  state: AiAssistanceResolverState,
+  citationId: string,
+): Promise<ResolvedAiPromptSource> {
+  const { detail } = await loadAuthorizedTeamIssue(
+    principal,
+    source.teamId,
+    source.workItemId,
+    'viewer',
+    { consistentIssueRead: true, includeEvents: false },
+  )
+  const comment = await workItemDependencies.collaboration.getCommentSnapshot({
+    entityKey: createWorkItemCollaborationEntityKey(principal.directoryId, source.teamId, source.workItemId),
+    commentId: source.commentId,
+  })
+  if (
+    detail.issue.teamId !== source.teamId ||
+    detail.issue.id !== source.workItemId ||
+    comment === undefined ||
+    comment.deletedAt !== undefined
+  ) {
+    throw new AiAssistanceError(
+      'not-found',
+      'AiAssistanceGenerationNotFound',
+      'The selected AI source was not found.',
+    )
+  }
+  requireAiAssistanceSourceRevision(comment.version, source.expectedRevision)
+  const current = await loadAuthorizedTeamIssue(
+    principal,
+    source.teamId,
+    source.workItemId,
+    'viewer',
+    { consistentIssueRead: true, includeEvents: false },
+  )
+  if (current.detail.issue.revision !== detail.issue.revision) {
+    throw aiAssistanceAuthorizationChangedError()
+  }
+  const prompt = boundAiPromptPart({
+    sourceType: source.type,
+    workItem: { id: detail.issue.id, teamId: detail.issue.teamId, title: detail.issue.title },
+    createdAt: comment.createdAt,
+    ...(comment.editedAt ? { editedAt: comment.editedAt } : {}),
+    body: comment.bodyMarkdown,
+  }, AI_ASSISTANCE_SOURCE_PROMPT_CHARACTER_LIMIT, state.privacyAliases)
+  return {
+    prompt,
+    citation: {
+      id: citationId,
+      sourceType: source.type,
+      label: truncateAiAssistanceText(detail.issue.title, 500, state.privacyAliases),
+      href: `/teams/${encodeURIComponent(source.teamId)}/issues?issueId=${encodeURIComponent(source.workItemId)}`,
+      excerpt: truncateAiAssistanceText(comment.bodyMarkdown, 2_000, state.privacyAliases),
+      capturedRevision: comment.version,
+    },
+    fence: {
+      type: source.type,
+      teamId: source.teamId,
+      sourceId: source.workItemId,
+      commentId: source.commentId,
+      revision: detail.issue.revision,
+      commentVersion: comment.version,
+      projectId: detail.issue.assignedProjectId,
+    },
+    relationIds: [],
+    workItemEndpoints: [],
+    workflowStatusIds: [],
+    configurationTeamIds: [source.teamId],
+    authorizationCondition: {
+      kind: 'source',
+      tableName: getTeamIssuesTableName(),
+      key: {
+        directoryTeamId: `${principal.directoryId}#team#${source.teamId}`,
+        issueId: source.workItemId,
+      },
+      expectedAttributes: { revision: detail.issue.revision },
+    },
+    authorizationConditions: [{
+      kind: 'source',
+      tableName: getEnv('COLLABORATION_TABLE_NAME') ?? 'mukuroji-collaboration-local',
+      key: {
+        entityKey: createWorkItemCollaborationEntityKey(principal.directoryId, source.teamId, source.workItemId),
+        recordKey: `COMMENT#${source.commentId}`,
+      },
+      expectedAttributes: { version: comment.version },
+      expectedAbsentAttributes: ['deletedAt'],
+    }],
+  }
+}
+
+/**
+ * Resolves one ingested Slack message for a question (ADR 0113, 0124). The message is read only
+ * while its channel stays mapped to a Team or Project the caller can read, and the commit fences
+ * both the channel mapping and the message version, so a remap, an edit, or a delete withholds
+ * the answer.
+ *
+ * @param principal - Current authenticated Workspace principal.
+ * @param source - Validated Slack message reference.
+ * @param state - Shared current directory and authorization state.
+ * @param citationId - Generation-local server-owned citation identifier.
+ * @returns Bounded source prompt, citation, and revision fences.
+ */
+async function resolveAiSlackMessageSource(
+  principal: WorkspacePrincipal,
+  source: Extract<AiAssistanceSource, { type: 'slack-message' }>,
+  state: AiAssistanceResolverState,
+  citationId: string,
+): Promise<ResolvedAiPromptSource> {
+  const read = await readSlackMessageSource(principal.directoryId, source.channelId, source.ts, {
+    store: developerPlatformDependencies.slackIngest.store,
+    canReadTarget: (target) => canReadSlackChannelTarget(principal, target),
+    now: () => new Date(),
+  })
+  if (read === undefined) {
+    throw new AiAssistanceError(
+      'not-found',
+      'AiAssistanceGenerationNotFound',
+      'The selected AI source was not found.',
+    )
+  }
+  requireAiAssistanceSourceRevision(read.mappingRevision, source.expectedRevision)
+  const channelLabel = read.message.channelName ? `#${read.message.channelName}` : 'Slack'
+  const prompt = boundAiPromptPart({
+    sourceType: source.type,
+    channel: channelLabel,
+    postedAt: read.message.postedAt,
+    ...(read.message.threadTs ? { threadTs: read.message.threadTs } : {}),
+    text: read.message.text,
+  }, AI_ASSISTANCE_SOURCE_PROMPT_CHARACTER_LIMIT, state.privacyAliases)
+  const tableName = getEnv('DEVELOPER_PLATFORM_TABLE_NAME') ?? 'mukuroji-developer-platform-local'
+  return {
+    prompt,
+    citation: {
+      id: citationId,
+      sourceType: source.type,
+      label: truncateAiAssistanceText(
+        `${channelLabel} ${read.message.postedAt.slice(0, 10)}`,
+        500,
+        state.privacyAliases,
+      ),
+      href: read.target.kind === 'team'
+        ? `/teams/${encodeURIComponent(read.target.teamId)}/overview`
+        : `/projects/${encodeURIComponent(read.target.projectId)}/overview`,
+      externalUrl: read.message.permalink,
+      excerpt: truncateAiAssistanceText(read.message.text, 2_000, state.privacyAliases),
+      capturedRevision: read.mappingRevision,
+    },
+    fence: {
+      type: source.type,
+      channelId: source.channelId,
+      ts: source.ts,
+      version: read.version,
+      mappingRevision: read.mappingRevision,
+      target: read.target,
+    },
+    relationIds: [],
+    workItemEndpoints: [],
+    workflowStatusIds: [],
+    authorizationCondition: {
+      kind: 'source',
+      tableName,
+      key: {
+        workspaceId: principal.directoryId,
+        recordKey: `slack-ingest#channel#${source.channelId}`,
+      },
+      expectedAttributes: { mappingRevision: read.mappingRevision },
+    },
+    authorizationConditions: [{
+      kind: 'source',
+      tableName,
+      key: {
+        workspaceId: principal.directoryId,
+        recordKey: `slack-ingest#message#${source.channelId}#${source.ts}`,
+      },
+      expectedAttributes: { version: read.version },
+      expectedAbsentAttributes: ['deleted'],
+    }],
   }
 }
 

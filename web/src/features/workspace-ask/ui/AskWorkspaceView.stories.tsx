@@ -1,0 +1,55 @@
+import type { Meta, StoryObj } from '@storybook/react-vite'
+import { MemoryRouter } from 'react-router'
+import { fn } from 'storybook/test'
+import { createTranslator } from '../../../shared/i18n/i18n'
+import {
+  workspaceAskCandidatesFixture,
+  workspaceAskEmptyCandidatesFixture,
+  workspaceAskGenerationFixture,
+  workspaceAskNotFoundGenerationFixture,
+} from '../fixtures'
+import { AskWorkspaceView } from './AskWorkspaceView'
+
+const meta = {
+  title: 'Workspace/AskWorkspaceView',
+  component: AskWorkspaceView,
+  decorators: [(Story) => <MemoryRouter><Story /></MemoryRouter>],
+  args: {
+    question: 'MK-12 はいつリリースされる？',
+    locale: 'ja',
+    t: createTranslator('ja'),
+    onQuestionChange: fn(),
+    onSearch: fn(),
+    onAnswer: fn(),
+    onCancelAnswer: fn(),
+    onDecide: fn(),
+    onFeedback: fn(),
+  },
+} satisfies Meta<typeof AskWorkspaceView>
+
+export default meta
+
+/** Story type for the question screen. */
+type Story = StoryObj<typeof meta>
+
+/** Before the first lookup. */
+export const Empty: Story = { args: { question: '' } }
+
+/** Sources found and ready to be answered. */
+export const Candidates: Story = { args: { candidates: workspaceAskCandidatesFixture } }
+
+/** Nothing the member can read matched. */
+export const NoCandidates: Story = { args: { candidates: workspaceAskEmptyCandidatesFixture } }
+
+/** An answer cited to a Work Item and a Slack message. */
+export const Answered: Story = {
+  args: { candidates: workspaceAskCandidatesFixture, generation: workspaceAskGenerationFixture },
+}
+
+/** The AI found no answer in the sources. */
+export const NotFound: Story = {
+  args: { candidates: workspaceAskCandidatesFixture, generation: workspaceAskNotFoundGenerationFixture },
+}
+
+/** The source lookup failed. */
+export const SearchError: Story = { args: { hasSearchError: true } }

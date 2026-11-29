@@ -394,6 +394,21 @@ export interface SlackIngestStore<AuditContext = unknown> {
     limit: number,
   ): Promise<{ refs: SlackMessageRef[], truncated: boolean }>
   /**
+   * Lists a channel's newest stored messages, leaving out tombstones and rows past their TTL.
+   *
+   * @param workspaceId - Workspace ID.
+   * @param channelId - Channel ID.
+   * @param oldestTs - Leaves out messages older than this timestamp.
+   * @param limit - Most messages to return.
+   * @returns Messages newest first.
+   */
+  listRecentChannelMessages(
+    workspaceId: string,
+    channelId: string,
+    oldestTs: string,
+    limit: number,
+  ): Promise<StoredSlackMessage[]>
+  /**
    * Deletes up to `limit` stored messages of a channel and their key rows. Every delete is
    * conditional on the channel's mapping revision, so a cleanup job cannot delete messages that
    * a newer mapping loaded. Deletion tombstones stay until their own TTL, so a delayed event

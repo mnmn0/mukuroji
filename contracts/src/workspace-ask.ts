@@ -1,0 +1,110 @@
+import { AI_ASK_MAX_QUESTION_LENGTH, type AiAskSource } from './ai-assistance'
+import { parseWorkItemKey } from './work-items'
+
+/** Current schema version of the question candidate response (ADR 0124). */
+export const WORKSPACE_ASK_SCHEMA_VERSION = 1
+
+/** Most candidates one candidate search returns. */
+export const WORKSPACE_ASK_MAX_CANDIDATES = 12
+
+/** Request of `POST /api/ask/candidates` and `POST /api/v1/ask/candidates`. */
+export type WorkspaceAskCandidatesRequest = {
+  /** Question in the caller's words, at most {@link AI_ASK_MAX_QUESTION_LENGTH} characters. */
+  question: string
+}
+
+/**
+ * Validates a candidate search request.
+ *
+ * @param value - Untrusted request body.
+ * @returns The request with the question trimmed.
+ * @throws TypeError When the question is missing, blank, or too long.
+ */
+export function parseWorkspaceAskCandidatesRequest(value: unknown): WorkspaceAskCandidatesRequest {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    throw new TypeError('The request must be an object.')
+  }
+  const question = 'question' in value ? value.question : undefined
+  if (typeof question !== 'string' || !question.trim()) throw new TypeError('A question is required.')
+  if (question.length > AI_ASK_MAX_QUESTION_LENGTH) {
+    throw new TypeError(`A question can be at most ${AI_ASK_MAX_QUESTION_LENGTH} characters.`)
+  }
+  return { question: question.trim() }
+}
+
+/** One permission-filtered source found for a question. */
+export type WorkspaceAskCandidate = {
+  /** Source reference that a question generation may cite. */
+  source: AiAskSource
+  /** Short label: a Work Item or Document title, or a Slack channel and author. */
+  title: string
+  /** Bounded excerpt of the matching text. */
+  excerpt?: string
+  /** Application-relative location in Mukuroji. */
+  href: string
+  /** Original location outside Mukuroji, such as a Slack permalink. */
+  externalUrl?: string
+  /** ISO 8601 time the source was posted or last updated, when known. */
+  occurredAt?: string
+}
+
+/** Response of `GET /api/ask/candidates` and `GET /api/v1/ask/candidates`. */
+export type WorkspaceAskCandidatesResponse = {
+  /** Public schema version. */
+  schemaVersion: typeof WORKSPACE_ASK_SCHEMA_VERSION
+  /** Work Item key found in the question, when it named one the caller can read. */
+  workItemKey?: string
+  /** Search terms taken from the question. */
+  terms: string[]
+  /** Candidates, best match first; a named Work Item and its Slack mentions come first. */
+  candidates: WorkspaceAskCandidate[]
+}
+
+/** Shortest search term kept from a question, in characters. */
+const MIN_TERM_LENGTH = 2
+
+/** Most search terms kept from a question. */
+export const WORKSPACE_ASK_MAX_TERMS = 6
+
+/** Key-shaped words in a question, in either case, not inside a longer word. */
+const QUESTION_KEY_PATTERN = /(?<![A-Za-z0-9_-])[A-Za-z][A-Za-z0-9]{1,9}-[1-9][0-9]{0,8}(?![A-Za-z0-9_])/gu
+
+/**
+ * Finds the first Work Item key written in a question. Unlike Slack messages, a question may
+ * spell the key in lower case, since the caller typed it to look the Work Item up.
+ *
+ * @param question - Question in the operator's words.
+ * @returns The canonical key, or undefined when the question names none.
+ */
+export function findWorkspaceAskWorkItemKey(question: string): string | undefined {
+  for (const match of question.normalize('NFKC').matchAll(QUESTION_KEY_PATTERN)) {
+    const key = parseWorkItemKey(match[0])?.key
+    if (key) return key
+  }
+  return undefined
+}
+
+/**
+ * Takes search terms from a natural-language question without a tokenizer: words split on
+ * spaces and punctuation, and Japanese split at hiragana, which mostly marks particles and
+ * endings. Work Item keys are left out, since the key lookup finds them. Longer terms come
+ * first, since they narrow the search most.
+ *
+ * @param question - Question in the operator's words.
+ * @returns Distinct lower-case terms, at most {@link WORKSPACE_ASK_MAX_TERMS}.
+ */
+export function extractWorkspaceAskTerms(question: string): string[] {
+  const pieces = question
+    .normalize('NFKC')
+    .replace(QUESTION_KEY_PATTERN, ' ')
+    .toLocaleLowerCase()
+    .split(/[\s\p{P}\p{S}\p{Script=Hiragana}]+/u)
+    .map((piece) => piece.trim())
+    .filter((piece) => [...piece].length >= MIN_TERM_LENGTH)
+  const distinct = [...new Set(pieces)]
+  return distinct
+    .map((term, index) => ({ term, index }))
+    .sort((left, right) => [...right.term].length - [...left.term].length || left.index - right.index)
+    .slice(0, WORKSPACE_ASK_MAX_TERMS)
+    .map(({ term }) => term)
+}
