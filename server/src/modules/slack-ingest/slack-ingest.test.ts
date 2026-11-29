@@ -1026,3 +1026,29 @@ test('an older join that finishes after a newer one does not replace the newer l
   ])
   expect((await store.getChannel(WS, CHANNEL))?.backfillProgress).toEqual({ step: 0, load: 'Ev012391' })
 })
+
+test('a redelivered join keeps its own load once that load has advanced', async () => {
+  const { store, slack, queued, ports } = createWorld()
+  await store.recordMembership(WS, { channelId: CHANNEL, isPrivate: false, membership: 'left', eventTs: '1700000000.000001', now: NOW.toISOString() })
+  await store.setChannelTarget(WS, CHANNEL, { kind: 'team', teamId: 'team-a' }, 0, audit)
+  const base = NOW.getTime() / 1000 - 5_000
+  slack.pages.set('', { messages: [{ type: 'message', user: AUTHOR, ts: `${base + 2}.000100`, text: 'MK-1' }], nextCursor: 'p2' })
+  const join: SlackIngestJob = {
+    kind: 'event', workspaceId: WS, eventId: 'Ev012395',
+    event: { kind: 'member-joined', channelId: CHANNEL, userId: BOT, eventTs: '1700000000.000002' },
+  }
+  expect(await runSlackIngestJob(join, ports)).toBe('bot-joined')
+  const first = queued.shift()?.job
+  if (first?.kind !== 'backfill') throw new Error('first page was not queued')
+  // The redelivered join reads the load as pending, and the first page runs while it waits on Slack.
+  const original = slack.conversationInfo.bind(slack)
+  slack.conversationInfo = async () => {
+    slack.conversationInfo = original
+    expect(await runSlackIngestJob(first, ports)).toBe('page-loaded')
+    return await original()
+  }
+  expect(await runSlackIngestJob(join, ports)).toBe('duplicate-join')
+  expect((await store.getChannel(WS, CHANNEL))?.backfillProgress).toMatchObject({ step: 1, load: 'Ev012395' })
+  expect((await store.getChannel(WS, CHANNEL))?.backfill).toEqual({ status: 'running', importedCount: 1 })
+  expect(queued.map((entry) => entry.job)).toEqual([{ ...first, cursor: 'p2', examined: 1, step: 1 }])
+})

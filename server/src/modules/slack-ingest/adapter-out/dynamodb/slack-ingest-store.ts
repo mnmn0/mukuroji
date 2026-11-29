@@ -728,12 +728,14 @@ export class DynamoDbSlackIngestStore implements SlackIngestStore<MutationAuditC
     mappingRevision: number,
     backfill: NonNullable<SlackChannelRecord['backfill']>,
     now: string,
-    progress?: { expected?: SlackBackfillProgressRef, joinEventTs?: string, next: SlackBackfillProgress },
+    progress?: { expected?: SlackBackfillProgressRef, joinEventTs?: string, newLoad?: boolean, next: SlackBackfillProgress },
   ): Promise<boolean> {
     const expected = progress?.expected
     const joinTs = progress?.joinEventTs
+    const newLoad = progress?.newLoad === true && progress.next.load !== undefined ? progress.next.load : undefined
     const stepCondition = (expected ? ` AND ${progressCondition(expected)}` : '') +
-      (joinTs === undefined ? '' : ' AND membershipEventTs = :joinEventTs')
+      (joinTs === undefined ? '' : ' AND membershipEventTs = :joinEventTs') +
+      (newLoad ? ' AND (attribute_not_exists(backfillProgress.#load) OR backfillProgress.#load <> :newLoad)' : '')
     try {
       await this.client.send(new UpdateCommand({
         TableName: this.tableName,
@@ -744,7 +746,8 @@ export class DynamoDbSlackIngestStore implements SlackIngestStore<MutationAuditC
         ConditionExpression: `attribute_exists(#target) AND mappingRevision = :revision${stepCondition}`,
         ExpressionAttributeNames: {
           '#target': 'target',
-          ...(expected ? { '#step': 'step', '#load': 'load' } : {}),
+          ...(expected ? { '#step': 'step' } : {}),
+          ...(expected || newLoad ? { '#load': 'load' } : {}),
         },
         ExpressionAttributeValues: {
           ':backfill': backfill,
@@ -754,6 +757,7 @@ export class DynamoDbSlackIngestStore implements SlackIngestStore<MutationAuditC
           ...(expected ? { ':expectedStep': expected.step } : {}),
           ...(expected?.load === undefined ? {} : { ':expectedLoad': expected.load }),
           ...(joinTs === undefined ? {} : { ':joinEventTs': joinTs }),
+          ...(newLoad === undefined ? {} : { ':newLoad': newLoad }),
         },
       }))
       return true

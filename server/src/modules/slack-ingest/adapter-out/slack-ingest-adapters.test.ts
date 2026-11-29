@@ -525,12 +525,13 @@ test('a load advance is conditional on its step, and a stored advance is read ba
   // Starting a load writes step 0 without a step condition.
   expect(updates[3]?.ConditionExpression).toBe('attribute_exists(#target) AND mappingRevision = :revision')
   await store.updateBackfill('w', 'C012345678', 1, { status: 'pending', importedCount: 0 }, 'now', {
-    next: { step: 0, load: 'Ev012346' }, joinEventTs: '1700000000.000300',
+    next: { step: 0, load: 'Ev012346' }, joinEventTs: '1700000000.000300', newLoad: true,
   })
   // A load a join starts is written only while that join is the last membership change.
   expect(sent.filter((command) => command.name === 'UpdateCommand').at(-1)?.input).toMatchObject({
-    ConditionExpression: 'attribute_exists(#target) AND mappingRevision = :revision AND membershipEventTs = :joinEventTs',
-    ExpressionAttributeValues: { ':joinEventTs': '1700000000.000300' },
+    ConditionExpression: 'attribute_exists(#target) AND mappingRevision = :revision AND membershipEventTs = :joinEventTs'
+      + ' AND (attribute_not_exists(backfillProgress.#load) OR backfillProgress.#load <> :newLoad)',
+    ExpressionAttributeValues: { ':joinEventTs': '1700000000.000300', ':newLoad': 'Ev012346' },
   })
 
   const corrupt = createClient({ [channelRow.recordKey]: { ...channelRow, backfillProgress: { step: -1 } } })

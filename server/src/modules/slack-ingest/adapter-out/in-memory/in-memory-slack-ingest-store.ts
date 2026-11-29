@@ -219,11 +219,12 @@ export class InMemorySlackIngestStore implements SlackIngestStore {
     mappingRevision: number,
     backfill: NonNullable<SlackChannelRecord['backfill']>,
     now: string,
-    progress?: { expected?: SlackBackfillProgressRef, joinEventTs?: string, next: SlackBackfillProgress },
+    progress?: { expected?: SlackBackfillProgressRef, joinEventTs?: string, newLoad?: boolean, next: SlackBackfillProgress },
   ): Promise<boolean> {
     const existing = this.channels.get(`${workspaceId}#${channelId}`)
     if (!existing?.target || existing.mappingRevision !== mappingRevision) return false
     if (progress?.joinEventTs !== undefined && existing.membershipEventTs !== progress.joinEventTs) return false
+    if (progress?.newLoad && existing.backfillProgress?.load === progress.next.load) return false
     const expected = progress?.expected
     if (expected && ((existing.backfillProgress?.step ?? 0) !== expected.step || existing.backfillProgress?.load !== expected.load)) {
       return false
