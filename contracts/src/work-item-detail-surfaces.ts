@@ -14,6 +14,7 @@ export type WorkItemDetailPanel =
   | 'external-links'
   | 'web-links'
   | 'github-activity'
+  | 'slack-messages'
   | 'related-documents'
   | 'relations'
   | 'dependencies'
@@ -44,6 +45,7 @@ const SHARED_WORK_ITEM_DETAIL_PANELS: readonly WorkItemDetailPanel[] = [
   'external-links',
   'web-links',
   'github-activity',
+  'slack-messages',
   'related-documents',
   'relations',
   'dependencies',

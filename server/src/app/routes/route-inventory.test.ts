@@ -9,8 +9,8 @@ test('preserves the complete HTTP method and canonical path inventory', () => {
     .map(({ method, path }) => `${method} ${path}`)
     .sort()
 
-  expect(inventory).toHaveLength(706)
-  expect(new Set(inventory).size).toBe(702)
+  expect(inventory).toHaveLength(711)
+  expect(new Set(inventory).size).toBe(707)
   expect(inventory).toContain('POST /api/client-errors')
   expect(inventory).toContain('GET /api/customers/project-links')
   expect(inventory).toContain('GET /api/v1/projects/:projectId/charter')
@@ -248,6 +248,12 @@ test('preserves the complete HTTP method and canonical path inventory', () => {
   expect(inventory).toContain('PUT /api/notification-preferences/slack-destination')
   expect(inventory).toContain('POST /api/teams/:teamId/notification-channel/test')
   expect(inventory).toContain('DELETE /api/teams/:teamId/projects/:projectId/notification-channel')
+  // Slack channel ingest (#828, ADR 0113): Slack's signed request URL, administration, and Work Item reads.
+  expect(inventory).toContain('POST /api/public/slack/events')
+  expect(inventory).toContain('GET /api/workspace/slack-ingest')
+  expect(inventory).toContain('PUT /api/workspace/slack-ingest/settings')
+  expect(inventory).toContain('PUT /api/workspace/slack-ingest/channels/:channelId/target')
+  expect(inventory).toContain('GET /api/teams/:teamId/issues/:issueId/slack-messages')
   // Attachment refs for coding agents (#409).
   expect(inventory).toContain('GET /api/v1/work-items/:workItemId/attachments')
   expect(inventory).toContain('GET /api/v1/work-items/:workItemId/attachments/:fileId/download')
@@ -259,6 +265,6 @@ test('preserves the complete HTTP method and canonical path inventory', () => {
   expect(inventory).toContain('DELETE /api/workspace/github/logins/:login')
   expect(inventory).toContain('GET /api/teams/:teamId/issues/:issueId/github-activity')
   expect(createHash('sha256').update(inventory.join('\n')).digest('hex')).toBe(
-    '18845a889d272dc62610a29a64a5082bd3790ae07d80d3c4be98c759a2aee2ab',
+    '70e907e7e9d2176a71c299fe8e47366b581acf98082fc32cecbeb0c4e8dfcabb',
   )
 })
