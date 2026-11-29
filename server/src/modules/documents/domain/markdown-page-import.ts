@@ -691,34 +691,105 @@ const LIST_INTERRUPTING_BLOCK_START = new RegExp(
  */
 function endsInList(section: string): boolean {
   let inList = false
+  // Column where the open list item's content starts; a line indented this far is inside it.
+  let contentColumn = 0
+  // Whether the previous line is paragraph text, which only some list items may interrupt.
+  let paragraphOpen = false
   let fence: string | undefined
   let container: FenceContainer = { quoted: false, column: 0 }
-  const lines = section.split('\n')
-  for (const line of lines) {
+  for (const line of section.split('\n')) {
     // Fences are tracked as the blank-line split tracks them, indented openers and closers included.
     if (fence !== undefined && leavesFenceContainer(line, container)) fence = undefined
     if (fence !== undefined) {
-      if (closesNestedFence(line, fence, container)) fence = undefined
+      if (closesNestedFence(line, fence, container)) {
+        fence = undefined
+        paragraphOpen = false
+      }
       continue
     }
-    const indented = /^[ \t]/u.test(line)
+    const indent = leadingColumns(line)
+    const insideItem: boolean = inList && indent >= contentColumn
+    const content = line.trimStart()
+    const marker: ListMarker | undefined = indent < 4 && !insideItem ? readListMarker(content) : undefined
+    const startsItem: boolean = marker !== undefined && (inList || !paragraphOpen || marker.canInterruptParagraph)
     const open = readFenceOpening(fenceContent(line))
     if (open !== undefined) {
       fence = open
       container = readFenceContainer(line)
-      // An indented fence belongs to the open list item. An unindented one starts a list item when
-      // a list marker opens its line, and ends the list otherwise.
-      if (!indented) inList = LIST_ITEM_START.test(line)
+      paragraphOpen = false
+      // A fence inside the open item, or indented as code, leaves the list as it is. Any other fence
+      // starts a list item when a list marker opens its line, and ends the list otherwise.
+      if (insideItem || indent >= 4) continue
+      inList = startsItem
+      if (marker !== undefined) contentColumn = indent + marker.contentOffset
       continue
     }
-    if (indented) continue
-    if (LIST_INTERRUPTING_BLOCK_START.test(line) || THEMATIC_BREAK.test(line)) {
+    // A line inside the item, or indented as code, cannot end the list: it is item content, lazy
+    // continuation text, or code.
+    if (insideItem || indent >= 4) {
+      paragraphOpen = true
+      continue
+    }
+    if (LIST_INTERRUPTING_BLOCK_START.test(content) || THEMATIC_BREAK.test(content)) {
       inList = false
-    } else if (LIST_ITEM_START.test(line)) {
+      paragraphOpen = false
+    } else if (startsItem && marker !== undefined) {
       inList = true
+      contentColumn = indent + marker.contentOffset
+      paragraphOpen = true
+    } else {
+      paragraphOpen = true
     }
   }
   return inList
+}
+
+/** A list marker that opens a line, as CommonMark reads it. */
+interface ListMarker {
+  /** Columns from the marker's first character to the item's content. */
+  contentOffset: number
+  /** Whether this item may interrupt a paragraph: it has content and, if ordered, starts at 1. */
+  canInterruptParagraph: boolean
+}
+
+/** List marker with the spaces after it and the rest of the line. */
+const LIST_MARKER = /^(?:[*+-]|(\d{1,9})[.)])([ \t]+)(.*)$/u
+
+/**
+ * Reads the list marker that opens a line's content, if any.
+ *
+ * @param content - Line content with its indentation removed.
+ * @returns The marker, or undefined when the content does not start a list item.
+ */
+function readListMarker(content: string): ListMarker | undefined {
+  const match = LIST_MARKER.exec(content)
+  if (match === null) return undefined
+  const start = match[1]
+  const markerWidth = content.length - (match[2] ?? '').length - (match[3] ?? '').length
+  const spaces = leadingColumns(match[2] ?? '', markerWidth) - markerWidth
+  const empty = (match[3] ?? '').trim() === ''
+  return {
+    // Five or more spaces after the marker make indented code, whose content starts one column in.
+    contentOffset: markerWidth + (spaces > 4 || empty ? 1 : spaces),
+    canInterruptParagraph: !empty && (start === undefined || Number(start) === 1),
+  }
+}
+
+/**
+ * Counts the columns of a line's leading spaces and tabs, a tab moving to the next multiple of 4.
+ *
+ * @param line - Source line.
+ * @param startColumn - Column the line starts at.
+ * @returns The column of the line's first other character.
+ */
+function leadingColumns(line: string, startColumn = 0): number {
+  let column = startColumn
+  for (const character of line) {
+    if (character === ' ') column += 1
+    else if (character === '\t') column += 4 - (column % 4)
+    else break
+  }
+  return column
 }
 
 /**

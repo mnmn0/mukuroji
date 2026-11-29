@@ -351,6 +351,27 @@ describe('convertMarkdownToPageBlocks', () => {
     }
   })
 
+  test('starts a list after paragraph text only where the item may interrupt it', () => {
+    const item = 'x'.repeat(30_000)
+    // An ordered item that does not start at 1 continues the paragraph, so the list after it is separate.
+    expect(convertMarkdownToPageBlocks(`Intro\n2. ${item}\n\n1. ${item}`, (prefix) => prefix).ok).toBe(true)
+    // A list that starts at 1 interrupts the paragraph and continues across the blank line.
+    expect(convertMarkdownToPageBlocks(`Intro\n1. ${item}\n\n1. ${item}`, (prefix) => prefix))
+      .toEqual({ ok: false, code: 'block-too-long' })
+    // At the start of a section, any number starts a list.
+    expect(convertMarkdownToPageBlocks(`2. ${item}\n\n3. ${item}`, (prefix) => prefix))
+      .toEqual({ ok: false, code: 'block-too-long' })
+  })
+
+  test('ends the list at a quote indented less than the item content, and keeps one inside it', () => {
+    const item = 'x'.repeat(30_000)
+    expect(convertMarkdownToPageBlocks(`Intro\n1. ${item}\n > quote\n\n1. ${item}`, (prefix) => prefix).ok).toBe(true)
+    expect(convertMarkdownToPageBlocks(`1. ${item}\n   > quote\n\n1. ${item}`, (prefix) => prefix))
+      .toEqual({ ok: false, code: 'block-too-long' })
+    // A fence indented less than the item content is outside the item too.
+    expect(convertMarkdownToPageBlocks(`1. ${item}\n \`\`\`\n x\n \`\`\`\n\n1. ${item}`, (prefix) => prefix).ok).toBe(true)
+  })
+
   test('reads a long invalid table delimiter row in linear time', () => {
     const row = `| ---${' '.repeat(64_000)}x`
     const started = performance.now()
