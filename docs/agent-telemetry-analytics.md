@@ -37,7 +37,7 @@ error の本文、生の session ID・instance ID・member ID・Workspace ID は
 - `compare_fields_json` は Run 開始時の選択式・複数選択・数値・はい/いいえの custom field の値で、field ID を key にした JSON です。
 - 再送された export は同じ `event_id` で二重に入ることがあります。集計では `event_id` で 1 件にします。
 - Run と Work Item は日ごとに新しい行が増えます。最新の値は `recorded_at_ms`・`exported_at_ms` の一番新しい行です。
-- event が Athena で見えるまで最大 22.5 分ほど（Firehose の buffer 15 分の 1.5 倍）、Work Item の完了は 1 日以内に届きます。Run の終了は、開始日（UTC）から 30 日以内に終わった Run なら 1 日以内に届きます。開始から 30 日を超えて終わった Run の終了は反映されず、最後に書き出した状態のまま残ります。
+- event が Athena で見えるまで最大 22.5 分ほど（Firehose の buffer 15 分の 1.5 倍）です。日次の書き出し（UTC 0 時）は、開始日（UTC）が当日から 30 日前までの Run と、その Work Item の今の値を書きます。そのため、Run の終了や Work Item の完了は、Run の開始日の 30 日後の書き出しまでに起きたものなら 1 日以内に届きます。それより後の変更は反映されず、最後に書き出した値のまま残ります（開始から 30 日以内の終了でも、開始日の 30 日後の書き出しの後なら反映されません）。
 
 ## query を書く
 
