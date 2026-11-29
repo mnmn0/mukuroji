@@ -323,6 +323,8 @@ describe('convertMarkdownToPageBlocks', () => {
       .toEqual({ ok: false, code: 'block-too-long' })
     expect(convertMarkdownToPageBlocks(`1. lead\n  ~~~\nx\n~~~\n1. ${item}\n\n1. ${item}`, (prefix) => prefix))
       .toEqual({ ok: false, code: 'block-too-long' })
+    expect(convertMarkdownToPageBlocks(`1. ${item}\n\n1. \`\`\`text\n   ${item}\n   \`\`\`\n\n1. last`, (prefix) => prefix))
+      .toEqual({ ok: false, code: 'block-too-long' })
   })
 
   test('ends the list at a table, so the item after it starts a new section', () => {

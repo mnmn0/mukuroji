@@ -700,8 +700,9 @@ function endsInList(section: string): boolean {
     if (open !== undefined) {
       fence = open
       container = readFenceContainer(line)
-      // An indented fence belongs to the open list item; an unindented one ends the list.
-      if (!indented) inList = false
+      // An indented fence belongs to the open list item. An unindented one starts a list item when
+      // a list marker opens its line, and ends the list otherwise.
+      if (!indented) inList = LIST_ITEM_START.test(line)
       continue
     }
     if (indented) continue
