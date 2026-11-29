@@ -112,3 +112,28 @@ describe('Work Item timeline', () => {
       : entry.key)).toEqual(['group:2', 'thread:c1', 's3', 'human'])
   })
 })
+
+describe('Work Item timeline paging edges', () => {
+  test('shows a linked thread even when it is older than the loaded activity', () => {
+    const timeline = build({
+      activity: [event('a', 40)],
+      hasMoreActivity: true,
+      hasMoreComments: false,
+      pinnedThreadKey: 'c1',
+      threads: [{ id: 'c1', at: at(10) }],
+    })
+
+    expect(timeline.entries.map((entry) => entry.key)).toEqual(['activity:a', 'thread:c1'])
+  })
+
+  test('reads comments first while none is loaded yet', () => {
+    const timeline = build({
+      activity: [event('a', 40)],
+      hasMoreActivity: true,
+      hasMoreComments: true,
+      threads: [],
+    })
+
+    expect(timeline.nextSource).toBe('comments')
+  })
+})

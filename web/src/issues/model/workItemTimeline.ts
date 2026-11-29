@@ -44,6 +44,8 @@ export type WorkItemTimelineInput<Thread> = {
   hasMoreActivity: boolean
   /** Activity event a link points at; it is shown even when it is older than the other source's rows. */
   pinnedActivityEventId?: string
+  /** Key of the thread a link points at; it is shown even when it is older than the other source's rows. */
+  pinnedThreadKey?: string
 }
 
 /** The Work Item timeline and how to continue it. */
@@ -79,9 +81,14 @@ export function createWorkItemTimeline<Thread>(input: WorkItemTimelineInput<Thre
   const events = input.activity.filter((event) => !event.eventType.startsWith('comment.'))
   const commentCutoff = input.hasMoreComments ? readOldest(input.threads.map(input.readThreadTime)) : undefined
   const activityCutoff = input.hasMoreActivity ? readOldest(input.activity.map((event) => event.occurredAt)) : undefined
-  const pinned = input.pinnedActivityEventId
+  const pinnedActivity = input.pinnedActivityEventId
     ? input.activity.find((event) => event.eventId === input.pinnedActivityEventId)?.occurredAt
     : undefined
+  const pinnedThread = input.pinnedThreadKey
+    ? input.threads.find((thread) => input.readThreadKey(thread) === input.pinnedThreadKey)
+    : undefined
+  const pinned = readOldest([pinnedActivity, pinnedThread && input.readThreadTime(pinnedThread)]
+    .filter((value): value is string => value !== undefined))
   let cutoff = readNewest([commentCutoff, activityCutoff])
   if (cutoff !== undefined && pinned !== undefined && pinned < cutoff) cutoff = pinned
 
@@ -113,9 +120,10 @@ export function createWorkItemTimeline<Thread>(input: WorkItemTimelineInput<Thre
     entries.push({ kind: 'activity', key: `activity:${entry.eventId}`, group: { kind: 'event', event: entry } })
   }
 
-  const nextSource = commentCutoff !== undefined && (activityCutoff === undefined || commentCutoff >= activityCutoff)
+  // A source that has older pages but no loaded row yet is read first, since its rows may be the newest.
+  const nextSource = input.hasMoreComments && (commentCutoff === undefined || activityCutoff === undefined || commentCutoff >= activityCutoff)
     ? 'comments'
-    : activityCutoff !== undefined ? 'activity' : undefined
+    : input.hasMoreActivity ? 'activity' : undefined
   return nextSource ? { entries, nextSource } : { entries }
 }
 

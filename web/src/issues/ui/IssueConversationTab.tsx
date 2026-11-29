@@ -245,18 +245,6 @@ export function IssueConversationTab({
   const [deepLinkExhausted, setDeepLinkExhausted] = useState(false)
   const resolutionReturnFocusRef = useRef<HTMLElement | undefined>(undefined)
   const threads = useMemo(() => createCommentThreads(controller.comments), [controller.comments])
-  const activityDeepLink = useActivityDeepLink(controller, activityTimeline?.focusedActivityEventId)
-  const showsActivity = activityTimeline !== undefined
-  const pinnedActivityEventId = activityTimeline?.focusedActivityEventId
-  const timeline = useMemo(() => createWorkItemTimeline({
-    activity: showsActivity ? controller.activity : [],
-    hasMoreActivity: showsActivity ? controller.hasMoreActivity : false,
-    hasMoreComments: controller.hasMore,
-    readThreadKey: (thread: CommentThread) => thread.root.id,
-    readThreadTime: (thread: CommentThread) => thread.root.createdAt,
-    threads,
-    ...(pinnedActivityEventId ? { pinnedActivityEventId } : {}),
-  }), [controller.activity, controller.hasMore, controller.hasMoreActivity, pinnedActivityEventId, showsActivity, threads])
   const uniquePresence = useMemo(
     () => Array.from(new Map(controller.presence.map((presence) => [presence.memberKey, presence])).values()),
     [controller.presence],
@@ -279,6 +267,25 @@ export function IssueConversationTab({
     : undefined
   const resolutionSourceAuthorMemberKey = resolutionEditor?.sourceComment.authorMemberKey
   const focusedCommentTargetId = activeResolutionSourceTarget?.commentId ?? focusedCommentId
+  const activityDeepLink = useActivityDeepLink(controller, activityTimeline?.focusedActivityEventId)
+  const showsActivity = activityTimeline !== undefined
+  const pinnedActivityEventId = activityTimeline?.focusedActivityEventId
+  const focusedThreadKey = useMemo(() => {
+    if (!focusedCommentTargetId) return undefined
+    return threads.find((thread) =>
+      thread.root.id === focusedCommentTargetId || thread.replies.some((reply) => reply.id === focusedCommentTargetId),
+    )?.root.id
+  }, [focusedCommentTargetId, threads])
+  const timeline = useMemo(() => createWorkItemTimeline({
+    activity: showsActivity ? controller.activity : [],
+    hasMoreActivity: showsActivity ? controller.hasMoreActivity : false,
+    hasMoreComments: controller.hasMore,
+    readThreadKey: (thread: CommentThread) => thread.root.id,
+    readThreadTime: (thread: CommentThread) => thread.root.createdAt,
+    threads,
+    ...(pinnedActivityEventId ? { pinnedActivityEventId } : {}),
+    ...(focusedThreadKey ? { pinnedThreadKey: focusedThreadKey } : {}),
+  }), [controller.activity, controller.hasMore, controller.hasMoreActivity, focusedThreadKey, pinnedActivityEventId, showsActivity, threads])
   const focusedRootTargetId = activeResolutionSourceTarget?.rootCommentId ?? focusedRootCommentId
   const retainedReplyDraft = replyDraft && !isReplyDraftWritable(replyDraft, controller, readOnlyMessage)
     ? replyDraft
