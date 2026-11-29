@@ -99,8 +99,26 @@ describe('Focus queue projection', () => {
         [dependency],
       ),
     })
-    expect(findOptionalFocusItem(unblockedQueue, successor.id)).toBeUndefined()
+    expect(findOptionalFocusItem(unblockedQueue, successor.id)?.signals ?? []).toEqual([])
     expect(unblockedQueue.metrics.blocked).toBe(0)
+  })
+
+  test('lists open owned and contributed Work Items without a signal in Next for Home', () => {
+    const owned = createWorkItem('owned-quiet')
+    const contributed = withContributors(createWorkItem('contributed-quiet', 'other-member'), [
+      { assignmentId: 'assignment-1', memberUserId: 'viewer', status: 'planned' },
+    ])
+    const unrelated = createWorkItem('unrelated-quiet', 'other-member')
+    const queue = projectQueue({ workItems: [owned, contributed, unrelated] })
+
+    for (const workItemId of [owned.id, contributed.id]) {
+      const item = findFocusItem(queue, workItemId)
+      expect(item.section).toBe('next')
+      expect(item.signals).toEqual([])
+    }
+    expect(findFocusItem(queue, owned.id).involvement).toBe('owner')
+    expect(findFocusItem(queue, contributed.id).involvement).toBe('contributor')
+    expect(findOptionalFocusItem(queue, unrelated.id)).toBeUndefined()
   })
 
   test('keeps review and mention actions available when a Work Item is blocked', () => {
@@ -218,7 +236,7 @@ describe('Focus queue projection', () => {
 
     const queue = projectQueue({ workItems: [predecessor, successor] })
 
-    expect(findOptionalFocusItem(queue, successor.id)).toBeUndefined()
+    expect(findOptionalFocusItem(queue, successor.id)?.signals ?? []).toEqual([])
   })
 
   test('deduplicates mention events and ranks overdue reviews transparently', () => {
@@ -674,7 +692,7 @@ describe('Focus queue projection', () => {
     const queue = projectQueue({ workItems: [request, task], teamPolicies: [teamPolicy] })
 
     expect(findFocusItem(queue, request.id).signals.map((signal) => signal.type)).toEqual(['sla'])
-    expect(findOptionalFocusItem(queue, task.id)).toBeUndefined()
+    expect(findOptionalFocusItem(queue, task.id)?.signals ?? []).toEqual([])
     expect(queue.effectivePolicies[0]?.settings).toMatchObject({
       slaEnabled: true,
       slaAnchor: 'created',
@@ -690,7 +708,7 @@ describe('Focus queue projection', () => {
         { slaAnchor: 'created', slaWorkItemTypeIds: ['default'] },
       )],
     })
-    expect(findOptionalFocusItem(defaultTypeQueue, request.id)).toBeUndefined()
+    expect(findOptionalFocusItem(defaultTypeQueue, request.id)?.signals ?? []).toEqual([])
     expect(findFocusItem(defaultTypeQueue, task.id).signals.map((signal) => signal.type))
       .toEqual(['sla'])
 
@@ -703,8 +721,8 @@ describe('Focus queue projection', () => {
         { slaAnchor: 'created', slaEnabled: false },
       )],
     })
-    expect(findOptionalFocusItem(disabledQueue, request.id)).toBeUndefined()
-    expect(findOptionalFocusItem(disabledQueue, task.id)).toBeUndefined()
+    expect(findOptionalFocusItem(disabledQueue, request.id)?.signals ?? []).toEqual([])
+    expect(findOptionalFocusItem(disabledQueue, task.id)?.signals ?? []).toEqual([])
   })
 
   test('shows health update deadlines that are near or past to the update owner only', () => {
@@ -1447,7 +1465,7 @@ describe('Focus queue projection', () => {
       expect(item.rank.score).toBe(60)
       expect(item.section).toBe('next')
       // Two days behind is under the default three-day threshold.
-      expect(findOptionalFocusItem(queue, 'slightly-late')).toBeUndefined()
+      expect(findOptionalFocusItem(queue, 'slightly-late')?.signals ?? []).toEqual([])
     })
 
     test('uses the Team threshold and the slipped weight', () => {
@@ -1508,7 +1526,7 @@ describe('Focus queue projection', () => {
         scheduleBaselines: ['moved', 'done', 'someone-else', 'contributor']
           .map((id) => createBaseline(id, '2026-08-10')),
       })
-      expect(findOptionalFocusItem(queue, 'moved')).toBeUndefined()
+      expect(findOptionalFocusItem(queue, 'moved')?.signals ?? []).toEqual([])
       expect(findOptionalFocusItem(queue, 'done')?.signals ?? []).toEqual([])
       expect(findOptionalFocusItem(queue, 'someone-else')).toBeUndefined()
       expect(findFocusItem(queue, 'contributor').signals.map((signal) => signal.type)).toEqual(['slipped'])

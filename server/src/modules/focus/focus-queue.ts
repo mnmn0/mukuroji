@@ -1030,10 +1030,12 @@ function projectFocusItem(
   )
   const signals = projectedSignals.map((projected) => projected.signal)
   if (terminal && !isWithinDoneRetention(workItem.updatedAt, context.now)) return undefined
+  // Home lists every open Work Item the viewer owns or contributes to, so those stay in the
+  // queue without a signal (ranked in Next). Other Work Items need a review request or mention.
   const directlyRelevant = involvement !== 'related' || signals.some((signal) =>
     signal.type === 'review-request' || signal.type === 'mention'
   )
-  if (!directlyRelevant || (!terminal && signals.length === 0)) return undefined
+  if (!directlyRelevant) return undefined
 
   const canWrite = input.canWriteByWorkItemKey[key] === true
   const canApprove = input.canApproveByWorkItemKey[key] === true
