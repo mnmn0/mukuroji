@@ -229,3 +229,73 @@ function createPullRequestRow(
     reason,
   }
 }
+
+/** The member's own tasks split by when they are due. */
+export type HomeTaskBuckets = {
+  /** Tasks due today or already late. */
+  today: HomeFocusRow[]
+  /** Tasks due later this week. */
+  week: HomeFocusRow[]
+  /** Tasks due after this week, or with no due date. */
+  later: HomeFocusRow[]
+  /** Planned effort of the tasks due by the end of this week, in minutes. */
+  weekEstimateMinutes: number
+}
+
+/**
+ * Splits the member's tasks into "due today", "this week", and "later on", keeping their order.
+ *
+ * The week ends on Sunday. Dates are local calendar dates in `YYYY-MM-DD` form, so they compare as
+ * strings.
+ *
+ * @param rows - The member's tasks in server order.
+ * @param today - Today's local date.
+ * @returns The buckets and the planned effort due this week.
+ */
+export function splitHomeTasksByDue(rows: readonly HomeFocusRow[], today: string): HomeTaskBuckets {
+  const weekEnd = getWeekEndDate(today)
+  const buckets: HomeTaskBuckets = { today: [], week: [], later: [], weekEstimateMinutes: 0 }
+  for (const row of rows) {
+    const due = row.item.workItem.dueDate
+    const bucket = due && due <= today ? buckets.today : due && due <= weekEnd ? buckets.week : buckets.later
+    bucket.push(row)
+    if (bucket !== buckets.later) buckets.weekEstimateMinutes += row.item.workItem.schedule.plannedEffortMinutes ?? 0
+  }
+  return buckets
+}
+
+/**
+ * Counts whole days from one local date to another.
+ *
+ * @param from - Earlier local date.
+ * @param to - Later local date.
+ * @returns Days between them; negative when `to` is earlier.
+ */
+export function countCalendarDays(from: string, to: string): number {
+  return Math.round((Date.parse(`${to}T00:00:00Z`) - Date.parse(`${from}T00:00:00Z`)) / 86_400_000)
+}
+
+/**
+ * Formats a date as a local `YYYY-MM-DD` calendar date.
+ *
+ * @param date - Instant to format.
+ * @returns The local date.
+ */
+export function formatLocalCalendarDate(date: Date): string {
+  const month = String(date.getMonth() + 1).padStart(2, '0')
+  const day = String(date.getDate()).padStart(2, '0')
+  return `${date.getFullYear()}-${month}-${day}`
+}
+
+/**
+ * Finds the Sunday that ends the week of a date.
+ *
+ * @param date - Local date in `YYYY-MM-DD` form.
+ * @returns The Sunday on or after it.
+ */
+function getWeekEndDate(date: string): string {
+  const day = new Date(`${date}T00:00:00Z`)
+  const daysToSunday = (7 - day.getUTCDay()) % 7
+  day.setUTCDate(day.getUTCDate() + daysToSunday)
+  return day.toISOString().slice(0, 10)
+}

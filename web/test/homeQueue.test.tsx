@@ -8,6 +8,7 @@ import {
   createHomeFocusRow,
   createHomePullRequestRows,
   createHomeQueue,
+  splitHomeTasksByDue,
 } from '../src/features/focus-queue/model/homeQueue'
 import { HomeQueue, type HomeQueueProps } from '../src/features/focus-queue/ui/HomeQueue'
 import { createTranslator } from '../src/shared/i18n/i18n'
@@ -184,6 +185,66 @@ describe('Home queue model', () => {
       ],
     })
     expect(rows.map((row) => row.pullRequest.number)).toEqual([1])
+  })
+})
+
+/**
+ * Copies a fixture Focus item with another due date and estimate.
+ *
+ * @param id - New item and Work Item ID.
+ * @param dueDate - Due date, or an empty string.
+ * @param plannedEffortMinutes - Estimate in minutes.
+ * @returns The item.
+ */
+function createDueItem(id: string, dueDate: string, plannedEffortMinutes?: number): FocusItem {
+  const base = itemsOf('next')[0] ?? itemsOf('now')[0]
+  if (!base) throw new Error('Expected a fixture item.')
+  return {
+    ...base,
+    id,
+    section: 'next',
+    workItem: {
+      ...base.workItem,
+      id,
+      dueDate,
+      schedule: plannedEffortMinutes === undefined
+        ? { mode: 'unscheduled', calendarPolicy: base.workItem.schedule.calendarPolicy }
+        : { mode: 'unscheduled', calendarPolicy: base.workItem.schedule.calendarPolicy, plannedEffortMinutes },
+    },
+  }
+}
+
+describe('Home tasks by due date', () => {
+  // 2026-11-27 is a Friday, so the week ends on Sunday 2026-11-29.
+  const rows = [
+    createDueItem('late', '2026-11-25', 120),
+    createDueItem('today', '2026-11-27', 30),
+    createDueItem('sunday', '2026-11-29', 240),
+    createDueItem('next-week', '2026-11-30', 60),
+    createDueItem('no-due', ''),
+  ].map((item) => createHomeFocusRow(item, true))
+
+  test('splits tasks into due today, this week, and later on, and sums this week\'s estimate', () => {
+    const buckets = splitHomeTasksByDue(rows, '2026-11-27')
+    expect(buckets.today.map((row) => row.id)).toEqual(['late', 'today'])
+    expect(buckets.week.map((row) => row.id)).toEqual(['sunday'])
+    expect(buckets.later.map((row) => row.id)).toEqual(['next-week', 'no-due'])
+    expect(buckets.weekEstimateMinutes).toBe(390)
+  })
+
+  test('shows the buckets with due labels and estimates', () => {
+    const html = renderHome(focusQueueResponseFixture, {
+      queue: { attention: [], mine: rows, waitingOnOthers: [], snoozed: [] },
+      today: '2026-11-27',
+    })
+    expect(html).toContain('data-testid="home-mine-today"')
+    expect(html).toContain('data-testid="home-mine-week"')
+    expect(html).toContain('data-testid="home-mine-later"')
+    expect(html).toContain('2 days late')
+    expect(html).toContain('Due today')
+    expect(html).toContain('Due 11/30')
+    expect(html).toContain('4 h estimated')
+    expect(html).toContain('6.5 h estimated this week')
   })
 })
 

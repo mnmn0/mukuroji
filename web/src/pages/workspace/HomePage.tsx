@@ -6,6 +6,10 @@ import { resolveFocusSnoozeUntil } from '../../features/focus-queue/model/focusQ
 import { useFocusQueueActions } from '../../features/focus-queue/mutations/useFocusQueueActions'
 import { useFocusQueue } from '../../features/focus-queue/queries/useFocusQueue'
 import { HomeQueue } from '../../features/focus-queue/ui/HomeQueue'
+import { createHomeAgentRuns } from '../../features/factory-board/model/homeAgentRuns'
+import { useHomeAgentRunBoards } from '../../features/factory-board/queries/useHomeAgentRuns'
+import { HomeAgentRuns } from '../../features/factory-board/ui/HomeAgentRuns'
+import { createTeamIssuesPath } from '../../shared/routing/paths'
 import { useNotificationInbox } from '../../notifications/mutations/useNotifications'
 import { HomeNotifications } from '../../notifications/ui/HomeNotifications'
 import { usePullRequestInboxQuery } from '../../features/github-reviews/queries/useGitHubReviewsQueries'
@@ -43,6 +47,16 @@ export function HomePage() {
     )).sort(),
     [focusQuery.data],
   )
+  const agentBoards = useHomeAgentRunBoards(
+    workspace.accessToken,
+    teamIds,
+    workspace.canLoadWorkspaceData && workspace.softwareFactoryEnabled,
+  )
+  const agentRuns = useMemo(
+    () => createHomeAgentRuns(agentBoards.data?.boards ?? [], workspace.userIdentityAliases),
+    [agentBoards.data, workspace.userIdentityAliases],
+  )
+  const agentBoardsReadAt = agentBoards.data?.boards[0]?.board.generatedAt
   const configurationQuery = useTeamWorkItemConfigurations(
     workspace.accessToken,
     'focus',
@@ -100,6 +114,7 @@ export function HomePage() {
         configurationQuery.error,
         ...(configurationResult?.errors ?? []),
         ...(notifications.sessionErrors ?? []),
+        agentBoards.data?.error,
         toReview.error,
         created.error,
       ]}
@@ -140,6 +155,17 @@ export function HomePage() {
           </p>
         ) : null}
         <HomeQueue
+          afterMine={(
+            <HomeAgentRuns
+              hasLoadError={Boolean(agentBoards.error) || (agentBoards.data?.failedTeamIds.length ?? 0) > 0}
+              incomplete={agentBoards.data?.incomplete === true}
+              now={agentBoardsReadAt ? new Date(agentBoardsReadAt) : new Date()}
+              onOpenRun={(run) => navigate(createTeamIssuesPath(run.teamId, run.workItem.id))}
+              onRetry={() => void agentBoards.mutate()}
+              runs={agentRuns}
+              t={t}
+            />
+          )}
           describeWorkItem={describeWorkItem}
           footer={(
             <HomeNotifications

@@ -243,6 +243,9 @@
   --workbench-sidebar-muted: #5f676c;
   --workbench-sidebar-active: #f6e3c0;
   --workbench-primary-text: #a85c1c;
+  /* Agents only, so their work reads apart from what waits on people. */
+  --workbench-agent: #4d91fd;
+  --workbench-agent-text: #1d5fc9;
   --workbench-primary-text-hover: #7a4700;
   --workbench-primary-surface: #fbf0da;
   --workbench-primary-border: #f0d49a;
@@ -305,6 +308,8 @@
   --workbench-primary: #de963c;
   --workbench-primary-hover: #eaa956;
   --workbench-primary-text: #f0b56a;
+  --workbench-agent: #4d91fd;
+  --workbench-agent-text: #8cb8ff;
   --workbench-primary-text-hover: #f6ca8f;
   --workbench-focus: #7aa7ff;
   --workbench-warning: #f0b56a;
@@ -560,6 +565,8 @@
     --workbench-primary: #de963c;
     --workbench-primary-hover: #eaa956;
     --workbench-primary-text: #f0b56a;
+    --workbench-agent: #4d91fd;
+    --workbench-agent-text: #8cb8ff;
     --workbench-primary-text-hover: #f6ca8f;
     --workbench-focus: #7aa7ff;
     --workbench-warning: #f0b56a;

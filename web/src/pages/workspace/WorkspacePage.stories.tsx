@@ -1,3 +1,6 @@
+import { factoryBoardFixture, factoryBoardFixtureNow } from '../../features/factory-board/fixtures'
+import { createHomeAgentRuns } from '../../features/factory-board/model/homeAgentRuns'
+import { HomeAgentRuns } from '../../features/factory-board/ui/HomeAgentRuns'
 import type { Meta, StoryObj } from '@storybook/react-vite'
 import {
   type CanonicalWorkItem,
@@ -263,6 +266,17 @@ function WorkspaceRouteStoryHarness({
 function HomeQueueStory() {
   return (
     <HomeQueue
+      afterMine={(
+        <HomeAgentRuns
+          hasLoadError={false}
+          incomplete={false}
+          now={new Date(factoryBoardFixtureNow)}
+          onOpenRun={() => undefined}
+          onRetry={() => undefined}
+          runs={createHomeAgentRuns([{ teamId: 'core', board: factoryBoardFixture }], ['sato@example.com', 'tanaka@example.com'])}
+          t={t}
+        />
+      )}
       describeWorkItem={() => 'コアチーム'}
       footer={(
         <HomeNotifications
@@ -291,6 +305,7 @@ function HomeQueueStory() {
       resolveLaterUntil={() => '2026-11-30T00:00:00.000Z'}
       response={focusQueueResponseFixture}
       t={t}
+      today="2026-08-12"
     />
   )
 }
