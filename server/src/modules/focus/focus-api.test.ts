@@ -856,6 +856,40 @@ test('bounds watcher point reads to the accessible Focus item window', async () 
   expect(watcherReads).toBe(200)
 })
 
+test('spends the watcher read budget in queue order and reports later items as not watched', async () => {
+  configureFocusSources('member', undefined, 450)
+  configureFakeAuthenticatedUser({
+    email: 'sato@example.com',
+    'custom:directory_id': 'user#demo@example.com',
+  })
+  let watcherReads = 0
+  setTestAppDependencies({
+    collaboration: createCollaborationStub({
+      async getMemberWatcherState() {
+        watcherReads += 1
+        return createWatcherState(true)
+      },
+    }),
+  })
+
+  const response = await focusRequest('/api/focus')
+
+  expect(response.status).toBe(200)
+  const body: unknown = await response.json()
+  if (!isRecord(body) || !Array.isArray(body.sections)) {
+    throw new Error('Expected Focus sections.')
+  }
+  const watchingInQueueOrder = body.sections.flatMap((section) =>
+    isRecord(section) && Array.isArray(section.items)
+      ? section.items.map((item) => isRecord(item) && item.watching === true)
+      : []
+  )
+  expect(watchingInQueueOrder).toHaveLength(450)
+  expect(watcherReads).toBe(400)
+  expect(watchingInQueueOrder.slice(0, 400).every(Boolean)).toBe(true)
+  expect(watchingInQueueOrder.slice(400).some(Boolean)).toBe(false)
+})
+
 test('lists health update deadlines the viewer owns in Projects readable by ACL', async () => {
   // No Work Items: the Project ACL alone authorizes the update target.
   configureFocusSources('member', undefined, 0)

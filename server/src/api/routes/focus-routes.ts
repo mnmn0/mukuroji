@@ -2609,6 +2609,8 @@ function requireFocusWorkItemWatchPermission(
 /**
  * Reads watcher state only for Work Items that survived Focus relevance projection.
  *
+ * Items are read in queue order up to {@link FOCUS_WATCHER_READ_LIMIT}; later items report false.
+ *
  * @param principal - Current authenticated Workspace principal.
  * @param items - Current projected Focus items.
  * @returns Watch state keyed by Team-qualified Work Item identity.
@@ -2624,9 +2626,9 @@ async function readFocusWatchingByWorkItemKey(
     ]),
   )
   const watching: Record<string, boolean> = {}
-  const entries = [...uniqueItems.entries()].sort(([left], [right]) =>
-    left.localeCompare(right)
-  )
+  // Spend the read budget in queue order, so signal-free Work Items ranked low in Next cannot
+  // push out the watcher state of the items ranked above them.
+  const entries = [...uniqueItems.entries()]
   for (const [key] of entries.slice(FOCUS_WATCHER_READ_LIMIT)) {
     watching[key] = false
   }
