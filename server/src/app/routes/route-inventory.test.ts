@@ -9,8 +9,8 @@ test('preserves the complete HTTP method and canonical path inventory', () => {
     .map(({ method, path }) => `${method} ${path}`)
     .sort()
 
-  expect(inventory).toHaveLength(699)
-  expect(new Set(inventory).size).toBe(695)
+  expect(inventory).toHaveLength(713)
+  expect(new Set(inventory).size).toBe(709)
   expect(inventory).toContain('POST /api/client-errors')
   expect(inventory).toContain('GET /api/customers/project-links')
   expect(inventory).toContain('GET /api/v1/projects/:projectId/charter')
@@ -251,10 +251,22 @@ test('preserves the complete HTTP method and canonical path inventory', () => {
   expect(inventory).toContain('PUT /api/notification-preferences/slack-destination')
   expect(inventory).toContain('POST /api/teams/:teamId/notification-channel/test')
   expect(inventory).toContain('DELETE /api/teams/:teamId/projects/:projectId/notification-channel')
+  // Slack channel ingest (#828, ADR 0113): Slack's signed request URL, administration, and Work Item reads.
+  expect(inventory).toContain('POST /api/public/slack/events')
+  expect(inventory).toContain('GET /api/workspace/slack-ingest')
+  expect(inventory).toContain('PUT /api/workspace/slack-ingest/settings')
+  expect(inventory).toContain('PUT /api/workspace/slack-ingest/channels/:channelId/target')
+  expect(inventory).toContain('GET /api/teams/:teamId/issues/:issueId/slack-messages')
   // Attachment refs for coding agents (#409).
   expect(inventory).toContain('GET /api/v1/work-items/:workItemId/attachments')
   expect(inventory).toContain('GET /api/v1/work-items/:workItemId/attachments/:fileId/download')
+  // GitHub App webhook and the pull request review inbox (#775, ADR 0079).
+  expect(inventory).toContain('POST /api/integrations/github/webhook')
+  expect(inventory).toContain('GET /api/me/pull-requests')
+  expect(inventory).toContain('PUT /api/me/github-login')
+  expect(inventory).toContain('PUT /api/workspace/github/repositories/:repositoryId')
+  expect(inventory).toContain('DELETE /api/workspace/github/logins/:login')
   expect(createHash('sha256').update(inventory.join('\n')).digest('hex')).toBe(
-    '476ecfaaa9208adcf13a855131c299a8f11319a30fb8ce5742d7e5f188f54444',
+    'dd1563445106a6cf196ea4b543f7b64b76083e6dfaaf245648a0256413cc4e1e',
   )
 })
