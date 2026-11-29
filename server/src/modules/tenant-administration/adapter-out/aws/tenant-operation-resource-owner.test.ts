@@ -15,6 +15,7 @@ import {
 import {
   TENANT_OPERATION_EXECUTION_JOB_VERSION,
   type TenantOperationExecutionJob,
+  type TenantOperationResourceOwnerResult,
 } from '../../application/tenant-operation-resource-owner'
 import {
   AwsTenantOperationResourceOwner,
@@ -88,6 +89,46 @@ function createOperation(workspaceId = 'workspace/one'): TenantOperation {
     lastEvidenceReference: `evidence:sha256:${'1'.padStart(64, '0')}`,
     revision: 4,
   }
+}
+
+/** Query-result boundary row held by {@link createBoundaryDocumentClient}. */
+type BoundaryRow = {
+  /** Epoch milliseconds of the boundary, when the row exists. */
+  notBeforeMs?: number
+}
+
+/**
+ * Creates a document client that keeps one closure query-result boundary row: it answers GetItem
+ * from the row and applies the conditional PutItem that only moves the boundary later.
+ *
+ * @param row - Row the client reads and writes.
+ * @returns Document client.
+ */
+function createBoundaryDocumentClient(row: BoundaryRow): DynamoDBDocumentClient {
+  return DynamoDBDocumentClient.from(new DynamoDBClient({
+    credentials: testCredentials,
+    region: 'ap-northeast-1',
+    requestHandler: {
+      async handle(request: unknown) {
+        const target = readHttpHeader(request, 'x-amz-target')
+        const body = readJsonRequestBody(request)
+        let payload: unknown = {}
+        if (target === 'DynamoDB_20120810.GetItem') {
+          payload = row.notBeforeMs === undefined ? {} : { Item: { notBeforeMs: { N: String(row.notBeforeMs) } } }
+        } else if (target === 'DynamoDB_20120810.PutItem' && isRecord(body) && isRecord(body.Item) && isRecord(body.Item.notBeforeMs)) {
+          const next = Number(body.Item.notBeforeMs.N)
+          if (row.notBeforeMs !== undefined && row.notBeforeMs >= next) {
+            payload = { __type: 'com.amazonaws.dynamodb.v20120810#ConditionalCheckFailedException', message: 'later' }
+            return { response: { body: new TextEncoder().encode(JSON.stringify(payload)), headers: {}, statusCode: 400 } }
+          }
+          row.notBeforeMs = next
+        } else {
+          throw new Error(`Unexpected DynamoDB request ${String(target)}.`)
+        }
+        return { response: { body: new TextEncoder().encode(JSON.stringify(payload)), headers: {}, statusCode: 200 } }
+      },
+    },
+  }))
 }
 
 /** Creates a bounded data-deletion job at one resource target. */
@@ -898,10 +939,8 @@ describe('AwsTenantOperationResourceOwner', () => {
         },
       },
     })
-    const documentClient = DynamoDBDocumentClient.from(new DynamoDBClient({
-      credentials: testCredentials,
-      region: 'ap-northeast-1',
-    }))
+    const boundary: BoundaryRow = {}
+    const documentClient = createBoundaryDocumentClient(boundary)
     const cognitoClient = new CognitoIdentityProviderClient({
       credentials: testCredentials,
       region: 'ap-northeast-1',
@@ -924,7 +963,8 @@ describe('AwsTenantOperationResourceOwner', () => {
       let job = createDataJob(targetIndex, workspaceId)
       if (targetIndex === 33) {
         // A query that read the Workspace's rows before their deletion may still write its result,
-        // so the query results wait 35 minutes, longer than the Athena DML query timeout.
+        // so the query results wait 35 minutes, longer than the Athena DML query timeout. The first
+        // job sets the boundary because no analytics object was deleted.
         for (const elapsedMinutes of [0, 20, 34]) {
           now = Date.parse('2026-08-03T00:00:00.000Z') + elapsedMinutes * 60_000
           const waiting = await owner.execute(job, createOperation(workspaceId))
@@ -934,16 +974,156 @@ describe('AwsTenantOperationResourceOwner', () => {
           job = waiting.nextJob
         }
         expect(listedPrefixes).toEqual([])
+        expect(boundary.notBeforeMs).toBe(Date.parse('2026-08-03T00:35:00.000Z'))
         now = Date.parse('2026-08-03T00:35:00.000Z')
       }
       await owner.execute(job, createOperation(workspaceId))
       expect(listedPrefixes).toEqual([prefix])
+      // The delivery errors are not read by Athena, so deleting them leaves the boundary alone.
+      if (targetIndex === 32) expect(boundary.notBeforeMs).toBeUndefined()
       expect(deletionBodies).toHaveLength(1)
       expect(deletionBodies[0]).toContain(errorObjectKey)
     } finally {
       documentClient.destroy()
       s3Client.destroy()
       cognitoClient.destroy()
+    }
+  })
+
+  test('moves the query-result boundary when it deletes a Workspace analytics table object', async () => {
+    const workspaceId = 'workspace-1'
+    const s3Client = new S3Client({
+      credentials: testCredentials,
+      region: 'ap-northeast-1',
+      requestHandler: {
+        async handle(request: unknown) {
+          const listedPrefix = readHttpQueryValue(request, 'prefix')
+          if (!listedPrefix) {
+            return createS3XmlResponse('<DeleteResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/"/>')
+          }
+          return createS3XmlResponse(
+            `<ListVersionsResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/">` +
+            `<Name>agent-analytics</Name><Prefix>${listedPrefix}</Prefix>` +
+            `<MaxKeys>20</MaxKeys><IsTruncated>false</IsTruncated>` +
+            `<Version><Key>${listedPrefix}dt=2026-08-01/part-1.parquet</Key><VersionId>version-1</VersionId>` +
+            '<IsLatest>true</IsLatest><Size>7</Size></Version></ListVersionsResult>',
+          )
+        },
+      },
+    })
+    // A repair pass that finds a late object moves an earlier boundary later.
+    const boundary: BoundaryRow = { notBeforeMs: Date.parse('2026-08-02T00:00:00.000Z') }
+    const documentClient = createBoundaryDocumentClient(boundary)
+    const cognitoClient = new CognitoIdentityProviderClient({ credentials: testCredentials, region: 'ap-northeast-1' })
+    const owner = new AwsTenantOperationResourceOwner({
+      owner: 'data',
+      documentClient,
+      s3Client,
+      cognitoClient,
+      secretsManagerClient: inertSecretsManagerClient,
+      config: { ...createConfig(), agentAnalyticsBucketName: 'agent-analytics' },
+      pseudonymKey: testPseudonymKey,
+      clock: () => new Date('2026-08-03T00:00:00.000Z'),
+    })
+
+    try {
+      // Index 31 is the Work Item table of the analytics store.
+      const result = await owner.execute(createDataJob(31, workspaceId), createOperation(workspaceId))
+      expect(result).toMatchObject({ status: 'continuing', nextJob: { cursor: { targetIndex: 32 } } })
+      expect(boundary.notBeforeMs).toBe(Date.parse('2026-08-03T00:35:00.000Z'))
+    } finally {
+      documentClient.destroy()
+      s3Client.destroy()
+      cognitoClient.destroy()
+    }
+  })
+
+  test.each<[string, string, TenantOperationResourceOwnerResult['status']]>([
+    ['a result newer than the boundary', '2026-08-03T00:36:00.000Z', 'completed'],
+    ['a result from before the boundary', '2026-08-03T00:20:00.000Z', 'repair'],
+  ])('verifies the shared query results with %s', async (_label, resultModifiedAt, expected) => {
+    const workspaceId = 'workspace-1'
+    const secretsManagerClient = new SecretsManagerClient({
+      credentials: testCredentials,
+      region: 'ap-northeast-1',
+      requestHandler: {
+        async handle() {
+          return { response: { body: new TextEncoder().encode('{"SecretList":[]}'), headers: {}, statusCode: 200 } }
+        },
+      },
+    })
+    const s3Client = new S3Client({
+      credentials: testCredentials,
+      region: 'ap-northeast-1',
+      requestHandler: {
+        async handle(request: unknown) {
+          const listedPrefix = readHttpQueryValue(request, 'prefix') ?? ''
+          // Another Workspace's query wrote a result after the deletion; every other namespace is empty.
+          const version = listedPrefix === 'athena-results/'
+            ? `<Version><Key>athena-results/query-2.csv</Key><VersionId>version-1</VersionId>` +
+              `<IsLatest>true</IsLatest><LastModified>${resultModifiedAt}</LastModified><Size>7</Size></Version>`
+            : ''
+          return createS3XmlResponse(
+            `<ListVersionsResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/">` +
+            `<Name>bucket</Name><Prefix>${listedPrefix}</Prefix>` +
+            `<MaxKeys>1</MaxKeys><IsTruncated>false</IsTruncated>${version}</ListVersionsResult>`,
+          )
+        },
+      },
+    })
+    const boundary: BoundaryRow = { notBeforeMs: Date.parse('2026-08-03T00:35:00.000Z') }
+    const evidenceWrites: unknown[] = []
+    const documentClient = DynamoDBDocumentClient.from(new DynamoDBClient({
+      credentials: testCredentials,
+      region: 'ap-northeast-1',
+      requestHandler: {
+        async handle(request: unknown) {
+          const body = readJsonRequestBody(request)
+          const recordKey = isRecord(body) && isRecord(body.Key) && isRecord(body.Key.recordKey) ? body.Key.recordKey.S : undefined
+          if (typeof recordKey === 'string' && recordKey.startsWith('CLOSURE_QUERY_RESULT_BOUNDARY#')) {
+            const payload = { Item: { notBeforeMs: { N: String(boundary.notBeforeMs) } } }
+            return { response: { body: new TextEncoder().encode(JSON.stringify(payload)), headers: {}, statusCode: 200 } }
+          }
+          // The evidence record of the completed verification.
+          evidenceWrites.push(body)
+          return { response: { body: new TextEncoder().encode('{}'), headers: {}, statusCode: 200 } }
+        },
+      },
+    }))
+    const cognitoClient = new CognitoIdentityProviderClient({ credentials: testCredentials, region: 'ap-northeast-1' })
+    const owner = new AwsTenantOperationResourceOwner({
+      owner: 'verification',
+      documentClient,
+      s3Client,
+      cognitoClient,
+      secretsManagerClient,
+      config: { ...createConfig(), agentAnalyticsBucketName: 'agent-analytics' },
+      pseudonymKey: testPseudonymKey,
+      clock: () => new Date('2026-08-03T01:00:00.000Z'),
+    })
+    const operation: TenantOperation = {
+      ...createOperation(workspaceId),
+      currentStep: 'verify',
+      completedSteps: ['export', 'revoke-access', 'anonymize-members', 'delete-data', 'delete-secrets'],
+      revision: 6,
+    }
+    const job: TenantOperationExecutionJob = {
+      version: TENANT_OPERATION_EXECUTION_JOB_VERSION,
+      workspaceId,
+      operationId: operation.operationId,
+      step: 'verify',
+      cursor: { targetIndex: 27, processedCount: 25 },
+    }
+
+    try {
+      const result = await owner.execute(job, operation)
+      expect(result.status).toBe(expected)
+      if (expected === 'repair') expect(result).toEqual({ status: 'repair', step: 'delete-data' })
+    } finally {
+      documentClient.destroy()
+      s3Client.destroy()
+      cognitoClient.destroy()
+      secretsManagerClient.destroy()
     }
   })
 

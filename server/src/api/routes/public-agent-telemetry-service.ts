@@ -21,6 +21,7 @@ import {
 import { workItemDependencies } from '../shared/app-dependencies'
 import { resolveDeveloperCredentialPrincipal } from '../shared/developer-platform-access'
 import { requireWorkspaceBusinessRead } from '../shared/project-access'
+import { waitForAnalyticsWrite } from './analytics-write-deadline'
 
 /** Times one export measures its waits again after another export moved a cursor, before it fails for a resend. */
 const cursorClaimAttempts = 3
@@ -124,8 +125,9 @@ async function recordActivity(
 
 /**
  * Writes the export's allowlisted events to the S3 analytics store (ADR 0118). The write comes after
- * the DynamoDB totals and does not fail the export: the screens read the totals, and a client retry
- * would only add the same events again. A failure is logged.
+ * the DynamoDB totals and neither fails nor holds the export: the screens read the totals, and a
+ * client retry would only add the same events again. A failure, or a write still running at the
+ * deadline, is logged.
  *
  * @param directoryId - Workspace ID.
  * @param memberKey - Member that sent the export.
@@ -142,16 +144,16 @@ async function writeAnalyticsEvents(
   if (!sink.enabled || parsed.analyticsEvents.length === 0) return
   const memberPseudonym = sink.memberPseudonym(directoryId, memberKey)
   if (memberPseudonym === undefined) return
-  try {
-    await sink.putEvents(buildAgentAnalyticsEventRows({
+  await waitForAnalyticsWrite(
+    () => sink.putEvents(buildAgentAnalyticsEventRows({
       workspaceId: directoryId,
       memberKey: memberPseudonym,
       // The same export gives the same event IDs, so Athena can drop a retried export's copies.
       batchId: deriveAgentAnalyticsBatchId(memberPseudonym, parsed.wellFormedAnalyticsEvents),
       receivedAt,
       events: parsed.analyticsEvents,
-    }))
-  } catch (error) {
-    console.error('Agent telemetry analytics events could not be written.', error instanceof Error ? error.name : 'UnknownError')
-  }
+    })),
+    'Agent telemetry analytics events could not be written.',
+    {},
+  )
 }

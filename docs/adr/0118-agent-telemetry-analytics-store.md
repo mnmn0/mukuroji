@@ -76,10 +76,12 @@ ADR 0117 で、tool・待ち時間・model ごとの時間を DynamoDB に足し
   閉鎖を終えるまで 1 日余りかかるが、閉鎖はまれな操作で、analytics を有効にした環境だけなので、閉鎖後の掃除の仕組みを
   別に持たないことを選ぶ。
 - **閉鎖中の Athena query**：閉鎖の削除中に対象 Workspace の行を読んだ query は、検証の後に結果を `athena-results/` に
-  書きうる。workgroup は全 Workspace の分析者が共有するので、閉鎖のために止めたり無効にしたりはしない。代わりに、削除は
-  analytics の table（`workspace_key` の object）と失敗 record を消した後、`athena-results/` に着いたところで 35 分待ってから
-  消す。Athena の DML query は既定で 30 分で打ち切られるので、待ち終えた時点で、table を消す前に始まった query はすべて
-  終わって結果を書いている。待った後に始まる query は対象 Workspace の行を読めない。この保証は DML query timeout が
+  書きうる。workgroup は全 Workspace の分析者が共有するので、閉鎖のために止めたり無効にしたりはしない。代わりに閉鎖ごとに
+  境界の時刻を tenant administration table（閉鎖でも消さない）に持つ。削除は対象 Workspace の analytics object を消す
+  直前に境界を「今から 35 分後」まで進め（後ろへは戻さない）、`athena-results/` は境界を過ぎてから消す。Athena の DML query は
+  既定で 30 分で打ち切られるので、対象の行を読めた query は境界より前に結果を書き終えている。検証は `athena-results/` の
+  うち境界より前に書かれた object だけを残りとみなし、境界より後の結果（他の Workspace の query）では閉鎖を止めない。
+  やり直しの削除は境界を保つので、待ち直しは対象の object が見つかったときだけになる。この保証は DML query timeout が
   30 分のままであることに依存するので、account の service quota でこれを上げないこととし、運用の注意に書く。
 
 ## 検討した選択肢

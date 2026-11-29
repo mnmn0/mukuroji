@@ -3643,6 +3643,30 @@ describe('Agent telemetry usage', () => {
     expect(usage.buckets.size).toBe(1)
   })
 
+  test('returns a telemetry export whose analytics write does not answer within the deadline', async () => {
+    configureUnstartedAssignedWorkItem({ statusCategory: 'started' })
+    /** Analytics sink whose event writes never finish, like a Firehose endpoint that stops answering. */
+    class StalledEventSink extends InMemoryAgentTelemetryAnalyticsSink {
+      /**
+       * Never resolves.
+       *
+       * @returns A promise that stays pending.
+       */
+      override putEvents(): Promise<void> {
+        return new Promise<void>(() => undefined)
+      }
+    }
+    const usage = new InMemoryAgentRunUsageStore()
+    setTestAppDependencies({ agentRunUsage: usage, agentTelemetryAnalytics: new StalledEventSink() })
+    const telemetry = createCanonicalPublicAgentTelemetryService()
+    const startedAt = Date.now()
+    const body = usageExport(new Date(Date.now() - 20_000), 'laptop')
+    expect(await runWithTestAppDependencies(() => telemetry.ingestLogs(credential, body))).toEqual({ rejectedRecords: 0, duplicate: false })
+    // The totals are kept and the export returns after the analytics deadline.
+    expect(Date.now() - startedAt).toBeLessThan(8_000)
+    expect(usage.buckets.size).toBe(1)
+  }, 15_000)
+
   test('attributes tool time and estimated waits to the run, across exports of the same session', async () => {
     const { store } = configureUnstartedAssignedWorkItem({ statusCategory: 'started' })
     const held = createHeldRun('task-1', 'laptop')
