@@ -2,6 +2,7 @@ import { messageExpiresAt } from '../../domain/slack-message'
 import { SLACK_INGEST_DEFAULT_RETENTION_DAYS, type SlackChannelTarget } from '@mukuroji/contracts'
 import { SlackIngestError } from '../../errors'
 import type {
+  SlackBackfillProgress,
   SlackChannelRecord,
   SlackIngestAuditInput,
   SlackIngestSettings,
@@ -188,7 +189,7 @@ export class InMemorySlackIngestStore implements SlackIngestStore {
     if (existing.mappingRevision !== expectedRevision) {
       throw new SlackIngestError('conflict', 'SlackChannelMappingConflict', 'The channel changed.')
     }
-    const { target: _previousTarget, backfill: _previousBackfill, ...rest } = existing
+    const { target: _previousTarget, backfill: _previousBackfill, backfillProgress: _previousProgress, ...rest } = existing
     const record: SlackChannelRecord = {
       ...rest,
       ...(target ? { target, backfill: { status: 'pending', importedCount: 0 } } : {}),
@@ -208,7 +209,8 @@ export class InMemorySlackIngestStore implements SlackIngestStore {
    * @param mappingRevision - Mapping revision.
    * @param backfill - Load state.
    * @param now - Time.
-   * @returns Whether the mapping was current.
+   * @param progress - Advance, conditional on `expectedStep` when given.
+   * @returns Whether the mapping, and the step when given, were current.
    */
   async updateBackfill(
     workspaceId: string,
@@ -216,10 +218,17 @@ export class InMemorySlackIngestStore implements SlackIngestStore {
     mappingRevision: number,
     backfill: NonNullable<SlackChannelRecord['backfill']>,
     now: string,
+    progress?: { expectedStep?: number, next: SlackBackfillProgress },
   ): Promise<boolean> {
     const existing = this.channels.get(`${workspaceId}#${channelId}`)
     if (!existing?.target || existing.mappingRevision !== mappingRevision) return false
-    this.channels.set(`${workspaceId}#${channelId}`, { ...existing, backfill: { ...backfill }, updatedAt: now })
+    if (progress?.expectedStep !== undefined && (existing.backfillProgress?.step ?? 0) !== progress.expectedStep) return false
+    this.channels.set(`${workspaceId}#${channelId}`, {
+      ...existing,
+      backfill: { ...backfill },
+      ...(progress ? { backfillProgress: structuredClone(progress.next) } : {}),
+      updatedAt: now,
+    })
     return true
   }
 

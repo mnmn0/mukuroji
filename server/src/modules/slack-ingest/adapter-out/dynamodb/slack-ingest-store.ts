@@ -22,6 +22,7 @@ import { isSlackTokenFingerprint } from '../../domain/slack-token-fingerprint'
 import { messageExpiresAt } from '../../domain/slack-message'
 import { SlackIngestError } from '../../errors'
 import type {
+  SlackBackfillProgress,
   SlackChannelRecord,
   SlackIngestAuditInput,
   SlackIngestSettings,
@@ -247,6 +248,7 @@ function parseChannel(row: Row): SlackChannelRecord {
     throw corruptRow()
   }
   const backfill = readBackfill(row.backfill)
+  const backfillProgress = readBackfillProgress(row.backfillProgress)
   return {
     channelId,
     ...(typeof name === 'string' ? { name } : {}),
@@ -255,6 +257,7 @@ function parseChannel(row: Row): SlackChannelRecord {
     ...(target ? { target } : {}),
     mappingRevision,
     ...(backfill ? { backfill } : {}),
+    ...(backfillProgress ? { backfillProgress } : {}),
     ...(typeof membershipEventTs === 'string' ? { membershipEventTs } : {}),
     updatedAt,
   }
@@ -274,6 +277,29 @@ function readBackfill(value: unknown): SlackChannelRecord['backfill'] {
   const importedCount = Reflect.get(value, 'importedCount')
   if (!status || typeof importedCount !== 'number') throw corruptRow()
   return { status, importedCount }
+}
+
+/**
+ * Parses a stored load advance.
+ *
+ * @param value - Stored value.
+ * @returns The advance, when present.
+ * @throws SlackIngestError when the value is malformed.
+ */
+function readBackfillProgress(value: unknown): SlackBackfillProgress | undefined {
+  if (value === undefined) return undefined
+  if (typeof value !== 'object' || value === null) throw corruptRow()
+  const step = Reflect.get(value, 'step')
+  const continuation: unknown = Reflect.get(value, 'continuation')
+  if (typeof step !== 'number' || !Number.isSafeInteger(step) || step < 0) throw corruptRow()
+  if (continuation === undefined) return { step }
+  if (typeof continuation !== 'object' || continuation === null) throw corruptRow()
+  const cursor = Reflect.get(continuation, 'cursor')
+  const examined = Reflect.get(continuation, 'examined')
+  if (typeof cursor !== 'string' || typeof examined !== 'number' || !Number.isSafeInteger(examined) || examined < 0) {
+    throw corruptRow()
+  }
+  return { step, continuation: { cursor, examined } }
 }
 
 /** A message row, which may be a deletion tombstone. */
@@ -636,8 +662,8 @@ export class DynamoDbSlackIngestStore implements SlackIngestStore<MutationAuditC
           TableName: this.tableName,
           Key: { workspaceId, recordKey: channelKey(channelId) },
           UpdateExpression: target
-            ? 'SET #target = :target, mappingRevision = :next, backfill = :backfill, updatedAt = :now'
-            : 'SET mappingRevision = :next, updatedAt = :now REMOVE #target, backfill',
+            ? 'SET #target = :target, mappingRevision = :next, backfill = :backfill, updatedAt = :now REMOVE backfillProgress'
+            : 'SET mappingRevision = :next, updatedAt = :now REMOVE #target, backfill, backfillProgress',
           ConditionExpression: 'attribute_exists(recordKey) AND mappingRevision = :expected',
           ExpressionAttributeNames: { '#target': 'target' },
           ExpressionAttributeValues: {
@@ -674,7 +700,8 @@ export class DynamoDbSlackIngestStore implements SlackIngestStore<MutationAuditC
    * @param mappingRevision - Mapping revision.
    * @param backfill - New load state.
    * @param now - ISO 8601 time.
-   * @returns Whether the mapping was current.
+   * @param progress - Advance, conditional on `expectedStep` when given.
+   * @returns Whether the mapping, and the step when given, were current.
    */
   async updateBackfill(
     workspaceId: string,
@@ -682,15 +709,31 @@ export class DynamoDbSlackIngestStore implements SlackIngestStore<MutationAuditC
     mappingRevision: number,
     backfill: NonNullable<SlackChannelRecord['backfill']>,
     now: string,
+    progress?: { expectedStep?: number, next: SlackBackfillProgress },
   ): Promise<boolean> {
+    const expected = progress?.expectedStep
+    // A load that has not advanced has no progress attribute, which counts as step 0.
+    const stepCondition = expected === undefined
+      ? ''
+      : expected === 0
+        ? ' AND (attribute_not_exists(backfillProgress) OR backfillProgress.#step = :expectedStep)'
+        : ' AND backfillProgress.#step = :expectedStep'
     try {
       await this.client.send(new UpdateCommand({
         TableName: this.tableName,
         Key: { workspaceId, recordKey: channelKey(channelId) },
-        UpdateExpression: 'SET backfill = :backfill, updatedAt = :now',
-        ConditionExpression: 'attribute_exists(#target) AND mappingRevision = :revision',
-        ExpressionAttributeNames: { '#target': 'target' },
-        ExpressionAttributeValues: { ':backfill': backfill, ':now': now, ':revision': mappingRevision },
+        UpdateExpression: progress
+          ? 'SET backfill = :backfill, backfillProgress = :progress, updatedAt = :now'
+          : 'SET backfill = :backfill, updatedAt = :now',
+        ConditionExpression: `attribute_exists(#target) AND mappingRevision = :revision${stepCondition}`,
+        ExpressionAttributeNames: { '#target': 'target', ...(expected === undefined ? {} : { '#step': 'step' }) },
+        ExpressionAttributeValues: {
+          ':backfill': backfill,
+          ':now': now,
+          ':revision': mappingRevision,
+          ...(progress ? { ':progress': progress.next } : {}),
+          ...(expected === undefined ? {} : { ':expectedStep': expected }),
+        },
       }))
       return true
     } catch (error) {

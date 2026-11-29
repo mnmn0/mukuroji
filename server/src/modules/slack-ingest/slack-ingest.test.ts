@@ -910,7 +910,8 @@ test('a deleted thread ends only that thread, and a repeated replies cursor stop
   slack.pages.set('', { messages: [{ type: 'message', user: AUTHOR, ts: loop, text: 'MK-1 loop', thread_ts: loop, reply_count: 2 }] })
   slack.replyCursors.set(loop, 'same')
   slack.replyPages.set(`${loop}#same`, { messages: [], nextCursor: 'same' })
-  await expect(runSlackIngestJob({ kind: 'backfill', workspaceId: WS, channelId: CHANNEL, mappingRevision: 1 }, ports))
+  // The first load advanced to step 1, so a page of the same load carries that step.
+  await expect(runSlackIngestJob({ kind: 'backfill', workspaceId: WS, channelId: CHANNEL, mappingRevision: 1, step: 1 }, ports))
     .rejects.toMatchObject({ code: 'SlackCursorRepeated' })
   expect((await store.getChannel(WS, CHANNEL))?.backfill).toEqual({ status: 'running', importedCount: 3 })
 })
@@ -947,4 +948,31 @@ test('a bot token changed within the same team is checked again before it is use
   await expect(runSlackIngestJob({ ...event, eventId: 'Ev012372' }, rotated)).rejects.toMatchObject({ code: 'SlackTeamMismatch' })
   expect(slack.calls.filter((call) => call === 'auth.test')).toHaveLength(2)
   expect((await store.getInstallation(WS))?.tokenFingerprint).toBe(saved?.tokenFingerprint)
+})
+
+test('a backfill page delivered again does not fork the load, and resends a lost next page', async () => {
+  const { store, slack, queued, ports } = createWorld()
+  await store.recordMembership(WS, { channelId: CHANNEL, isPrivate: false, membership: 'joined', now: NOW.toISOString() })
+  await store.setChannelTarget(WS, CHANNEL, { kind: 'team', teamId: 'team-a' }, 0, audit)
+  const base = NOW.getTime() / 1000 - 5_000
+  slack.pages.set('', { messages: [{ type: 'message', user: AUTHOR, ts: `${base + 2}.000100`, text: 'MK-1 new' }], nextCursor: 'p2' })
+  slack.pages.set('p2', { messages: [{ type: 'message', user: AUTHOR, ts: `${base + 1}.000100`, text: 'MK-1 old' }] })
+  const first: SlackIngestJob = { kind: 'backfill', workspaceId: WS, channelId: CHANNEL, mappingRevision: 1 }
+
+  // The first delivery advances the load and queues the next page once.
+  expect(await runSlackIngestJob(first, ports)).toBe('page-loaded')
+  expect(queued.map((entry) => entry.job)).toEqual([{ ...first, cursor: 'p2', examined: 1, step: 1 }])
+  // The same page delivered again, as when its acknowledgement was lost, sends the next page
+  // again instead of loading the page a second time.
+  expect(await runSlackIngestJob(first, ports)).toBe('continuation-resent')
+  expect(queued).toHaveLength(2)
+  expect(queued[1]?.job).toEqual(queued[0]?.job)
+  const next = queued[0]?.job
+  if (!next) throw new Error('next page was not queued')
+  // Only one of the two copies of the next page completes the load.
+  expect(await runSlackIngestJob(next, ports)).toBe('completed')
+  expect(await runSlackIngestJob(next, ports)).toBe('duplicate')
+  expect(await runSlackIngestJob(first, ports)).toBe('duplicate')
+  expect(queued).toHaveLength(2)
+  expect((await store.getChannel(WS, CHANNEL))?.backfill).toEqual({ status: 'completed', importedCount: 2 })
 })

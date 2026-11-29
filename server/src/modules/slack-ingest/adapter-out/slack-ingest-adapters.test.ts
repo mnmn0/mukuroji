@@ -363,6 +363,10 @@ test('queued jobs are rebuilt from allowlisted fields only', () => {
   })
   expect(parseSlackIngestJob(JSON.stringify({ kind: 'backfill', workspaceId: 'w', channelId: 'C012345678', mappingRevision: 2, examined: 40 })))
     .toEqual({ kind: 'backfill', workspaceId: 'w', channelId: 'C012345678', mappingRevision: 2, examined: 40 })
+  expect(parseSlackIngestJob(JSON.stringify({ kind: 'backfill', workspaceId: 'w', channelId: 'C012345678', mappingRevision: 2, step: 3 })))
+    .toEqual({ kind: 'backfill', workspaceId: 'w', channelId: 'C012345678', mappingRevision: 2, step: 3 })
+  expect(() => parseSlackIngestJob(JSON.stringify({ kind: 'backfill', workspaceId: 'w', channelId: 'C012345678', mappingRevision: 2, step: 1.5 })))
+    .toThrow('step is invalid.')
   expect(() => parseSlackIngestJob(JSON.stringify({ kind: 'backfill', workspaceId: 'w', channelId: 'C012345678', mappingRevision: 2, examined: -1 })))
     .toThrow()
   expect(parseSlackIngestJob(JSON.stringify({ kind: 'prune', workspaceId: 'w', channelId: 'C012345678', mode: 'all', mappingRevision: 2 })))
@@ -482,4 +486,36 @@ test('the Web API client reads the team ID from auth.test and tells a missing th
   expect(await api.authTest()).toEqual({ url: 'https://example.slack.com/', userId: 'U012345678', teamId: 'T012345678' })
   await expect(api.authTest()).rejects.toMatchObject({ code: 'SlackApiResponseInvalid' })
   await expect(api.replies('C012345678', '1700000000.000100', '1700000000.000000')).rejects.toMatchObject({ code: 'SlackThreadNotFound' })
+})
+
+test('a load advance is conditional on its step, and a stored advance is read back', async () => {
+  const channelRow = {
+    schemaVersion: 1, workspaceId: 'w', recordKey: 'slack-ingest#channel#C012345678', channelId: 'C012345678',
+    isPrivate: false, membership: 'joined', target: { kind: 'team', teamId: 'team-a' }, mappingRevision: 1,
+    backfill: { status: 'running', importedCount: 3 },
+    backfillProgress: { step: 2, continuation: { cursor: 'p3', examined: 40 } },
+    updatedAt: '2026-11-29T00:00:00.000Z',
+  }
+  const { client, sent } = createClient({ [channelRow.recordKey]: channelRow })
+  const store = new DynamoDbSlackIngestStore('dev-platform', client)
+  expect((await store.getChannel('w', 'C012345678'))?.backfillProgress).toEqual({ step: 2, continuation: { cursor: 'p3', examined: 40 } })
+
+  await store.updateBackfill('w', 'C012345678', 1, { status: 'running', importedCount: 4 }, 'now', {
+    expectedStep: 2, next: { step: 3, continuation: { cursor: 'p4', examined: 80 } },
+  })
+  await store.updateBackfill('w', 'C012345678', 1, { status: 'running', importedCount: 4 }, 'now', { expectedStep: 0, next: { step: 1 } })
+  await store.updateBackfill('w', 'C012345678', 1, { status: 'pending', importedCount: 0 }, 'now', { next: { step: 0 } })
+  const updates = sent.filter((command) => command.name === 'UpdateCommand').map((command) => command.input)
+  expect(updates[0]).toMatchObject({
+    UpdateExpression: 'SET backfill = :backfill, backfillProgress = :progress, updatedAt = :now',
+    ConditionExpression: 'attribute_exists(#target) AND mappingRevision = :revision AND backfillProgress.#step = :expectedStep',
+    ExpressionAttributeValues: { ':expectedStep': 2, ':progress': { step: 3, continuation: { cursor: 'p4', examined: 80 } } },
+  })
+  // A load that has not advanced has no progress attribute yet.
+  expect(updates[1]?.ConditionExpression).toContain('attribute_not_exists(backfillProgress) OR backfillProgress.#step = :expectedStep')
+  // Starting a load writes step 0 without a step condition.
+  expect(updates[2]?.ConditionExpression).toBe('attribute_exists(#target) AND mappingRevision = :revision')
+
+  const corrupt = createClient({ [channelRow.recordKey]: { ...channelRow, backfillProgress: { step: -1 } } })
+  await expect(new DynamoDbSlackIngestStore('dev-platform', corrupt.client).getChannel('w', 'C012345678')).rejects.toThrow()
 })

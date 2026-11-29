@@ -90,6 +90,8 @@ export type SlackIngestJob =
       examined?: number
       /** Thread a rate limit stopped in, so the retry reads on from its refused reply page. */
       thread?: SlackBackfillThreadCheckpoint
+      /** Pages the load had advanced when this page was queued; missing for the first page. */
+      step?: number
     }
   | {
       /** Delete stored messages of a channel. */
@@ -165,10 +167,28 @@ export type SlackChannelRecord = {
     /** Messages and replies loaded so far. */
     importedCount: number
   }
+  /**
+   * Pages the current load has advanced and the page queued next, so a redelivered page is
+   * recognised and does not fork the load; a load that has not advanced has none.
+   */
+  backfillProgress?: SlackBackfillProgress
   /** Slack `event_ts` of the last join or leave recorded, when the event carried one. */
   membershipEventTs?: string
   /** ISO 8601 time the row last changed. */
   updatedAt: string
+}
+
+/** Advance of a channel's earlier-message load. */
+export type SlackBackfillProgress = {
+  /** Pages the load has advanced; the page a job loads carries the same number. */
+  step: number
+  /** Next page queued when the step advanced, to send again if that send was lost. */
+  continuation?: {
+    /** Slack history cursor of the page. */
+    cursor: string
+    /** Messages examined before that page. */
+    examined: number
+  }
 }
 
 /** One stored message. */
@@ -294,7 +314,9 @@ export interface SlackIngestStore<AuditContext = unknown> {
    * @param mappingRevision - Mapping the load belongs to.
    * @param backfill - New load state.
    * @param now - ISO 8601 time.
-   * @returns Whether the mapping was still current.
+   * @param progress - Advance to save, written only while the stored step is `expectedStep`
+   * (a missing advance counts as step 0); without `expectedStep` it is written as is.
+   * @returns Whether the mapping, and the step when given, were still current.
    */
   updateBackfill(
     workspaceId: string,
@@ -302,6 +324,7 @@ export interface SlackIngestStore<AuditContext = unknown> {
     mappingRevision: number,
     backfill: NonNullable<SlackChannelRecord['backfill']>,
     now: string,
+    progress?: { expectedStep?: number, next: SlackBackfillProgress },
   ): Promise<boolean>
   /**
    * Writes a message unless a newer version or a deletion is stored, and replaces its key rows.

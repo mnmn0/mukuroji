@@ -47,6 +47,8 @@ Slack はどの情報の正本にもしない。決まったことは意思決�
 - worker（`SlackIngestFunction`、SQS、batch 1、partial batch failure）が event・過去分の読み込み・削除の
   3 種類の job を処理する。Slack の 429 は `Retry-After` 秒（最大 900 秒）遅らせて同じ job を入れ直す。
   thread の返信の途中で当たったときは、その thread と返信ページの cursor を job に残し、読み終えたページは読み直さない。
+  過去分の読み込みは channel row に進んだページ数（step）と次のページを残し、step を条件付きで進めてから次のページを送る。
+  同じページが再配送されたときは読み直さず、送り損ねた次のページだけを送り直すので、読み込みが二重に分かれない。
   429 以外で job が失敗したときも、それまでに保存した件数は残す。親を読んだ後に消えた thread（`thread_not_found`）は
   その thread だけを終えて警告ログに残し、同じ cursor が返ったときは読み込みを止める。
   保持日数の変更と書き込みが何度もぶつかったときは job を失敗にして、queue の再試行に任せる。

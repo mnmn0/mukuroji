@@ -271,6 +271,8 @@ async function startBackfill(context: JobContext, channel: SlackChannelRecord): 
     channel.mappingRevision,
     { status: 'pending', importedCount: 0 },
     context.now.toISOString(),
+    // A new load starts from step 0, so pages still queued from an earlier load stop.
+    { next: { step: 0 } },
   )
   await context.ports.queue.send({
     kind: 'backfill',
@@ -354,12 +356,33 @@ async function runBackfillPage(context: JobContext, job: Extract<SlackIngestJob,
   const { store } = context.ports
   const channel = await store.getChannel(context.workspaceId, job.channelId)
   if (!channel?.target || channel.mappingRevision !== job.mappingRevision) return 'superseded'
+  const step = job.step ?? 0
+  const stored = channel.backfillProgress ?? { step: 0 }
+  if (stored.step !== step) {
+    // The page was delivered again after it advanced the load. If the send of the next page was
+    // what failed, send it again; a duplicate of that page then stops at its own advance.
+    if (stored.step === step + 1 && stored.continuation && channel.backfill?.status === 'running') {
+      await context.ports.queue.send({
+        kind: 'backfill',
+        workspaceId: job.workspaceId,
+        channelId: job.channelId,
+        mappingRevision: job.mappingRevision,
+        cursor: stored.continuation.cursor,
+        examined: stored.continuation.examined,
+        step: stored.step,
+      })
+      return 'continuation-resent'
+    }
+    return 'duplicate'
+  }
+  // Writes during the page keep the step, so they fail once another delivery advanced it.
+  const sameStep = { expectedStep: step, next: stored }
   const nowIso = context.now.toISOString()
   if (channel.membership !== 'joined') {
     await store.updateBackfill(context.workspaceId, job.channelId, job.mappingRevision, {
       status: 'failed',
       importedCount: channel.backfill?.importedCount ?? 0,
-    }, nowIso)
+    }, nowIso, sameStep)
     return 'not-member'
   }
   const settings = await readSettings(context)
@@ -459,7 +482,7 @@ async function runBackfillPage(context: JobContext, job: Extract<SlackIngestJob,
         await store.updateBackfill(context.workspaceId, job.channelId, job.mappingRevision, {
           status: 'running',
           importedCount: previous + imported,
-        }, nowIso)
+        }, nowIso, sameStep)
       }
       throw error
     }
@@ -468,7 +491,7 @@ async function runBackfillPage(context: JobContext, job: Extract<SlackIngestJob,
     const current = await store.updateBackfill(context.workspaceId, job.channelId, job.mappingRevision, {
       status: 'running',
       importedCount: previous + imported,
-    }, nowIso)
+    }, nowIso, sameStep)
     if (!current) return 'superseded'
     const { thread: _done, ...rest } = job
     await context.ports.queue.send(
@@ -483,18 +506,23 @@ async function runBackfillPage(context: JobContext, job: Extract<SlackIngestJob,
   }
   const total = previous + imported
   const more = page.nextCursor !== undefined && examined < SLACK_BACKFILL_MESSAGE_LIMIT
+  // The advance is saved before the next page is sent, so only one delivery of this page sends it,
+  // and a delivery after a lost send finds the continuation to send again.
+  const continuation = more && page.nextCursor ? { cursor: page.nextCursor, examined } : undefined
   const current = await store.updateBackfill(context.workspaceId, job.channelId, job.mappingRevision, {
     status: more ? 'running' : 'completed',
     importedCount: total,
-  }, nowIso)
-  if (current && more && page.nextCursor) {
+  }, nowIso, { expectedStep: step, next: { step: step + 1, ...(continuation ? { continuation } : {}) } })
+  if (!current) return 'duplicate'
+  if (continuation) {
     await context.ports.queue.send({
       kind: 'backfill',
       workspaceId: job.workspaceId,
       channelId: job.channelId,
       mappingRevision: job.mappingRevision,
-      cursor: page.nextCursor,
-      examined,
+      cursor: continuation.cursor,
+      examined: continuation.examined,
+      step: step + 1,
     })
   }
   return more ? 'page-loaded' : 'completed'
