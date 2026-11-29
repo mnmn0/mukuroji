@@ -501,20 +501,29 @@ test('a load advance is conditional on its step, and a stored advance is read ba
   expect((await store.getChannel('w', 'C012345678'))?.backfillProgress).toEqual({ step: 2, continuation: { cursor: 'p3', examined: 40 } })
 
   await store.updateBackfill('w', 'C012345678', 1, { status: 'running', importedCount: 4 }, 'now', {
-    expectedStep: 2, next: { step: 3, continuation: { cursor: 'p4', examined: 80 } },
+    expected: { step: 2 }, next: { step: 3, continuation: { cursor: 'p4', examined: 80 } },
   })
-  await store.updateBackfill('w', 'C012345678', 1, { status: 'running', importedCount: 4 }, 'now', { expectedStep: 0, next: { step: 1 } })
+  await store.updateBackfill('w', 'C012345678', 1, { status: 'running', importedCount: 4 }, 'now', { expected: { step: 0 }, next: { step: 1 } })
+  await store.updateBackfill('w', 'C012345678', 1, { status: 'running', importedCount: 4 }, 'now', {
+    expected: { step: 0, load: 'Ev012345' }, next: { step: 1, load: 'Ev012345' },
+  })
   await store.updateBackfill('w', 'C012345678', 1, { status: 'pending', importedCount: 0 }, 'now', { next: { step: 0 } })
   const updates = sent.filter((command) => command.name === 'UpdateCommand').map((command) => command.input)
   expect(updates[0]).toMatchObject({
     UpdateExpression: 'SET backfill = :backfill, backfillProgress = :progress, updatedAt = :now',
-    ConditionExpression: 'attribute_exists(#target) AND mappingRevision = :revision AND backfillProgress.#step = :expectedStep',
+    ConditionExpression: 'attribute_exists(#target) AND mappingRevision = :revision AND '
+      + '(backfillProgress.#step = :expectedStep AND attribute_not_exists(backfillProgress.#load))',
     ExpressionAttributeValues: { ':expectedStep': 2, ':progress': { step: 3, continuation: { cursor: 'p4', examined: 80 } } },
   })
   // A load that has not advanced has no progress attribute yet.
-  expect(updates[1]?.ConditionExpression).toContain('attribute_not_exists(backfillProgress) OR backfillProgress.#step = :expectedStep')
+  expect(updates[1]?.ConditionExpression).toContain('(attribute_not_exists(backfillProgress) OR (backfillProgress.#step = :expectedStep')
+  // A load a join started is matched by its ID too.
+  expect(updates[2]).toMatchObject({
+    ConditionExpression: expect.stringContaining('backfillProgress.#load = :expectedLoad'),
+    ExpressionAttributeValues: { ':expectedLoad': 'Ev012345' },
+  })
   // Starting a load writes step 0 without a step condition.
-  expect(updates[2]?.ConditionExpression).toBe('attribute_exists(#target) AND mappingRevision = :revision')
+  expect(updates[3]?.ConditionExpression).toBe('attribute_exists(#target) AND mappingRevision = :revision')
 
   const corrupt = createClient({ [channelRow.recordKey]: { ...channelRow, backfillProgress: { step: -1 } } })
   await expect(new DynamoDbSlackIngestStore('dev-platform', corrupt.client).getChannel('w', 'C012345678')).rejects.toThrow()

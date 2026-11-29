@@ -354,7 +354,7 @@ test('the bot joining a mapped channel loads earlier messages page by page with 
   }, ports)).toBe('bot-joined')
   expect((await store.getChannel(WS, CHANNEL))?.membership).toBe('joined')
   const first = queued.shift()
-  expect(first?.job).toEqual({ kind: 'backfill', workspaceId: WS, channelId: CHANNEL, mappingRevision: 1 })
+  expect(first?.job).toEqual({ kind: 'backfill', workspaceId: WS, channelId: CHANNEL, mappingRevision: 1, load: 'Ev012348' })
   if (!first) throw new Error('backfill was not queued')
 
   expect(await runSlackIngestJob(first.job, ports)).toBe('page-loaded')
@@ -975,4 +975,29 @@ test('a backfill page delivered again does not fork the load, and resends a lost
   expect(await runSlackIngestJob(first, ports)).toBe('duplicate')
   expect(queued).toHaveLength(2)
   expect((await store.getChannel(WS, CHANNEL))?.backfill).toEqual({ status: 'completed', importedCount: 2 })
+})
+
+test('a rate-limited page from before a leave and rejoin does not advance the rejoin load', async () => {
+  const { store, slack, queued, ports } = createWorld()
+  await store.recordMembership(WS, { channelId: CHANNEL, isPrivate: false, membership: 'joined', eventTs: '1700000000.000001', now: NOW.toISOString() })
+  await store.setChannelTarget(WS, CHANNEL, { kind: 'team', teamId: 'team-a' }, 0, audit)
+  const base = NOW.getTime() / 1000 - 5_000
+  slack.pages.set('', { messages: [{ type: 'message', user: AUTHOR, ts: `${base + 1}.000100`, text: 'MK-1' }] })
+  // The mapping's first page is refused, so its retry waits in the queue.
+  slack.historyError = new SlackRateLimitedError(30)
+  expect(await runSlackIngestJob({ kind: 'backfill', workspaceId: WS, channelId: CHANNEL, mappingRevision: 1 }, ports)).toBe('rate-limited')
+  const staleRetry = queued.shift()?.job
+  if (!staleRetry) throw new Error('retry was not queued')
+  // The bot leaves and joins again, which starts a new load under the same mapping.
+  await store.recordMembership(WS, { channelId: CHANNEL, isPrivate: false, membership: 'left', eventTs: '1700000000.000002', now: NOW.toISOString() })
+  expect(await runSlackIngestJob({
+    kind: 'event', workspaceId: WS, eventId: 'Ev012380',
+    event: { kind: 'member-joined', channelId: CHANNEL, userId: BOT, eventTs: '1700000000.000003' },
+  }, ports)).toBe('bot-joined')
+  const rejoin = queued.shift()?.job
+  expect(rejoin).toMatchObject({ kind: 'backfill', load: 'Ev012380' })
+  if (!rejoin) throw new Error('rejoin load was not queued')
+  expect(await runSlackIngestJob(staleRetry, ports)).toBe('superseded')
+  expect(await runSlackIngestJob(rejoin, ports)).toBe('completed')
+  expect((await store.getChannel(WS, CHANNEL))?.backfill).toEqual({ status: 'completed', importedCount: 1 })
 })

@@ -3,6 +3,7 @@ import { SLACK_INGEST_DEFAULT_RETENTION_DAYS, type SlackChannelTarget } from '@m
 import { SlackIngestError } from '../../errors'
 import type {
   SlackBackfillProgress,
+  SlackBackfillProgressRef,
   SlackChannelRecord,
   SlackIngestAuditInput,
   SlackIngestSettings,
@@ -209,7 +210,7 @@ export class InMemorySlackIngestStore implements SlackIngestStore {
    * @param mappingRevision - Mapping revision.
    * @param backfill - Load state.
    * @param now - Time.
-   * @param progress - Advance, conditional on `expectedStep` when given.
+   * @param progress - Advance, conditional on `expected` when given.
    * @returns Whether the mapping, and the step when given, were current.
    */
   async updateBackfill(
@@ -218,11 +219,14 @@ export class InMemorySlackIngestStore implements SlackIngestStore {
     mappingRevision: number,
     backfill: NonNullable<SlackChannelRecord['backfill']>,
     now: string,
-    progress?: { expectedStep?: number, next: SlackBackfillProgress },
+    progress?: { expected?: SlackBackfillProgressRef, next: SlackBackfillProgress },
   ): Promise<boolean> {
     const existing = this.channels.get(`${workspaceId}#${channelId}`)
     if (!existing?.target || existing.mappingRevision !== mappingRevision) return false
-    if (progress?.expectedStep !== undefined && (existing.backfillProgress?.step ?? 0) !== progress.expectedStep) return false
+    const expected = progress?.expected
+    if (expected && ((existing.backfillProgress?.step ?? 0) !== expected.step || existing.backfillProgress?.load !== expected.load)) {
+      return false
+    }
     this.channels.set(`${workspaceId}#${channelId}`, {
       ...existing,
       backfill: { ...backfill },

@@ -144,6 +144,9 @@ export function parseSlackIngestJob(body: string | undefined): SlackIngestJob {
     if (step !== undefined && (typeof step !== 'number' || !Number.isSafeInteger(step) || step < 0)) {
       throw new TypeError('step is invalid.')
     }
+    if (value.load !== undefined && (typeof value.load !== 'string' || value.load.length === 0 || value.load.length > 128)) {
+      throw new TypeError('load is invalid.')
+    }
     const thread = value.thread === undefined ? undefined : parseThreadCheckpoint(value.thread)
     // The load count has one source: a thread checkpoint carries the same total as the job.
     if (thread && examined !== thread.examined) throw new TypeError('examined does not match the thread checkpoint.')
@@ -157,6 +160,7 @@ export function parseSlackIngestJob(body: string | undefined): SlackIngestJob {
       ...(thread ? { thread } : {}),
       ...(typeof examined === 'number' ? { examined } : {}),
       ...(typeof step === 'number' ? { step } : {}),
+      ...(typeof value.load === 'string' ? { load: value.load } : {}),
     }
   }
   if (value.kind === 'prune' && (value.mode === 'all' || value.mode === 'expired')) {

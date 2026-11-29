@@ -92,6 +92,8 @@ export type SlackIngestJob =
       thread?: SlackBackfillThreadCheckpoint
       /** Pages the load had advanced when this page was queued; missing for the first page. */
       step?: number
+      /** Join event that started the load, when a join started it. */
+      load?: string
     }
   | {
       /** Delete stored messages of a channel. */
@@ -178,10 +180,23 @@ export type SlackChannelRecord = {
   updatedAt: string
 }
 
+/** Step and load a page belongs to. */
+export type SlackBackfillProgressRef = {
+  /** Pages the load had advanced. */
+  step: number
+  /** Join event that started the load, when a join started it. */
+  load?: string
+}
+
 /** Advance of a channel's earlier-message load. */
 export type SlackBackfillProgress = {
   /** Pages the load has advanced; the page a job loads carries the same number. */
   step: number
+  /**
+   * Join event that started the load, so pages of a load from before a leave and rejoin stop;
+   * a load started by a mapping change has none, since its mapping revision fences it.
+   */
+  load?: string
   /** Next page queued when the step advanced, to send again if that send was lost. */
   continuation?: {
     /** Slack history cursor of the page. */
@@ -314,8 +329,9 @@ export interface SlackIngestStore<AuditContext = unknown> {
    * @param mappingRevision - Mapping the load belongs to.
    * @param backfill - New load state.
    * @param now - ISO 8601 time.
-   * @param progress - Advance to save, written only while the stored step is `expectedStep`
-   * (a missing advance counts as step 0); without `expectedStep` it is written as is.
+   * @param progress - Advance to save, written only while the stored step and load are
+   * `expected` (a missing advance counts as step 0 of the mapping's load); without `expected` it
+   * is written as is.
    * @returns Whether the mapping, and the step when given, were still current.
    */
   updateBackfill(
@@ -324,7 +340,7 @@ export interface SlackIngestStore<AuditContext = unknown> {
     mappingRevision: number,
     backfill: NonNullable<SlackChannelRecord['backfill']>,
     now: string,
-    progress?: { expectedStep?: number, next: SlackBackfillProgress },
+    progress?: { expected?: SlackBackfillProgressRef, next: SlackBackfillProgress },
   ): Promise<boolean>
   /**
    * Writes a message unless a newer version or a deletion is stored, and replaces its key rows.

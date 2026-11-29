@@ -23,6 +23,7 @@ import { messageExpiresAt } from '../../domain/slack-message'
 import { SlackIngestError } from '../../errors'
 import type {
   SlackBackfillProgress,
+  SlackBackfillProgressRef,
   SlackChannelRecord,
   SlackIngestAuditInput,
   SlackIngestSettings,
@@ -290,16 +291,34 @@ function readBackfillProgress(value: unknown): SlackBackfillProgress | undefined
   if (value === undefined) return undefined
   if (typeof value !== 'object' || value === null) throw corruptRow()
   const step = Reflect.get(value, 'step')
+  const load = Reflect.get(value, 'load')
   const continuation: unknown = Reflect.get(value, 'continuation')
   if (typeof step !== 'number' || !Number.isSafeInteger(step) || step < 0) throw corruptRow()
-  if (continuation === undefined) return { step }
+  if (load !== undefined && typeof load !== 'string') throw corruptRow()
+  const base = { step, ...(typeof load === 'string' ? { load } : {}) }
+  if (continuation === undefined) return base
   if (typeof continuation !== 'object' || continuation === null) throw corruptRow()
   const cursor = Reflect.get(continuation, 'cursor')
   const examined = Reflect.get(continuation, 'examined')
   if (typeof cursor !== 'string' || typeof examined !== 'number' || !Number.isSafeInteger(examined) || examined < 0) {
     throw corruptRow()
   }
-  return { step, continuation: { cursor, examined } }
+  return { ...base, continuation: { cursor, examined } }
+}
+
+/**
+ * Builds the condition that the stored load advance is the one a page belongs to.
+ *
+ * @param expected - Step and load of the page.
+ * @returns The condition expression, using `#step`, `#load`, `:expectedStep` and `:expectedLoad`.
+ */
+function progressCondition(expected: SlackBackfillProgressRef): string {
+  if (expected.load !== undefined) {
+    return '(backfillProgress.#step = :expectedStep AND backfillProgress.#load = :expectedLoad)'
+  }
+  const same = '(backfillProgress.#step = :expectedStep AND attribute_not_exists(backfillProgress.#load))'
+  // The mapping's load has no progress attribute until it advances, which counts as step 0.
+  return expected.step === 0 ? `(attribute_not_exists(backfillProgress) OR ${same})` : same
 }
 
 /** A message row, which may be a deletion tombstone. */
@@ -700,7 +719,7 @@ export class DynamoDbSlackIngestStore implements SlackIngestStore<MutationAuditC
    * @param mappingRevision - Mapping revision.
    * @param backfill - New load state.
    * @param now - ISO 8601 time.
-   * @param progress - Advance, conditional on `expectedStep` when given.
+   * @param progress - Advance, conditional on `expected` when given.
    * @returns Whether the mapping, and the step when given, were current.
    */
   async updateBackfill(
@@ -709,15 +728,10 @@ export class DynamoDbSlackIngestStore implements SlackIngestStore<MutationAuditC
     mappingRevision: number,
     backfill: NonNullable<SlackChannelRecord['backfill']>,
     now: string,
-    progress?: { expectedStep?: number, next: SlackBackfillProgress },
+    progress?: { expected?: SlackBackfillProgressRef, next: SlackBackfillProgress },
   ): Promise<boolean> {
-    const expected = progress?.expectedStep
-    // A load that has not advanced has no progress attribute, which counts as step 0.
-    const stepCondition = expected === undefined
-      ? ''
-      : expected === 0
-        ? ' AND (attribute_not_exists(backfillProgress) OR backfillProgress.#step = :expectedStep)'
-        : ' AND backfillProgress.#step = :expectedStep'
+    const expected = progress?.expected
+    const stepCondition = expected ? ` AND ${progressCondition(expected)}` : ''
     try {
       await this.client.send(new UpdateCommand({
         TableName: this.tableName,
@@ -726,13 +740,17 @@ export class DynamoDbSlackIngestStore implements SlackIngestStore<MutationAuditC
           ? 'SET backfill = :backfill, backfillProgress = :progress, updatedAt = :now'
           : 'SET backfill = :backfill, updatedAt = :now',
         ConditionExpression: `attribute_exists(#target) AND mappingRevision = :revision${stepCondition}`,
-        ExpressionAttributeNames: { '#target': 'target', ...(expected === undefined ? {} : { '#step': 'step' }) },
+        ExpressionAttributeNames: {
+          '#target': 'target',
+          ...(expected ? { '#step': 'step', '#load': 'load' } : {}),
+        },
         ExpressionAttributeValues: {
           ':backfill': backfill,
           ':now': now,
           ':revision': mappingRevision,
           ...(progress ? { ':progress': progress.next } : {}),
-          ...(expected === undefined ? {} : { ':expectedStep': expected }),
+          ...(expected ? { ':expectedStep': expected.step } : {}),
+          ...(expected?.load === undefined ? {} : { ':expectedLoad': expected.load }),
         },
       }))
       return true

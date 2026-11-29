@@ -263,22 +263,25 @@ async function recordJoinedChannel(context: JobContext, channelId: string, event
  *
  * @param context - Job context.
  * @param channel - Mapped channel the bot is in.
+ * @param load - Join event that starts the load, which fences pages of earlier loads.
  */
-async function startBackfill(context: JobContext, channel: SlackChannelRecord): Promise<void> {
+async function startBackfill(context: JobContext, channel: SlackChannelRecord, load: string): Promise<void> {
   await context.ports.store.updateBackfill(
     context.workspaceId,
     channel.channelId,
     channel.mappingRevision,
     { status: 'pending', importedCount: 0 },
     context.now.toISOString(),
-    // A new load starts from step 0, so pages still queued from an earlier load stop.
-    { next: { step: 0 } },
+    // A new load starts from step 0 under its own ID, so pages still queued from an earlier load
+    // of the same mapping, such as a rate-limited retry from before a leave, stop.
+    { next: { step: 0, load } },
   )
   await context.ports.queue.send({
     kind: 'backfill',
     workspaceId: context.workspaceId,
     channelId: channel.channelId,
     mappingRevision: channel.mappingRevision,
+    load,
   })
 }
 
@@ -309,7 +312,7 @@ async function applyEvent(context: JobContext, job: Extract<SlackIngestJob, { ki
     const channel = await recordJoinedChannel(context, event.channelId, event.eventTs)
     // A join older than a recorded leave changes nothing.
     if (channel.membership !== 'joined') return 'stale-membership'
-    if (channel.target) await startBackfill(context, channel)
+    if (channel.target) await startBackfill(context, channel, job.eventId)
     return 'bot-joined'
   }
   if (event.kind === 'bot-left') {
@@ -358,6 +361,9 @@ async function runBackfillPage(context: JobContext, job: Extract<SlackIngestJob,
   if (!channel?.target || channel.mappingRevision !== job.mappingRevision) return 'superseded'
   const step = job.step ?? 0
   const stored = channel.backfillProgress ?? { step: 0 }
+  // A page of an earlier load under the same mapping, from before a leave and rejoin, stops.
+  if (stored.load !== job.load) return 'superseded'
+  const loadRef = job.load === undefined ? {} : { load: job.load }
   if (stored.step !== step) {
     // The page was delivered again after it advanced the load. If the send of the next page was
     // what failed, send it again; a duplicate of that page then stops at its own advance.
@@ -370,13 +376,14 @@ async function runBackfillPage(context: JobContext, job: Extract<SlackIngestJob,
         cursor: stored.continuation.cursor,
         examined: stored.continuation.examined,
         step: stored.step,
+        ...loadRef,
       })
       return 'continuation-resent'
     }
     return 'duplicate'
   }
   // Writes during the page keep the step, so they fail once another delivery advanced it.
-  const sameStep = { expectedStep: step, next: stored }
+  const sameStep = { expected: { step, ...loadRef }, next: stored }
   const nowIso = context.now.toISOString()
   if (channel.membership !== 'joined') {
     await store.updateBackfill(context.workspaceId, job.channelId, job.mappingRevision, {
@@ -512,7 +519,7 @@ async function runBackfillPage(context: JobContext, job: Extract<SlackIngestJob,
   const current = await store.updateBackfill(context.workspaceId, job.channelId, job.mappingRevision, {
     status: more ? 'running' : 'completed',
     importedCount: total,
-  }, nowIso, { expectedStep: step, next: { step: step + 1, ...(continuation ? { continuation } : {}) } })
+  }, nowIso, { expected: { step, ...loadRef }, next: { step: step + 1, ...loadRef, ...(continuation ? { continuation } : {}) } })
   if (!current) return 'duplicate'
   if (continuation) {
     await context.ports.queue.send({
@@ -523,6 +530,7 @@ async function runBackfillPage(context: JobContext, job: Extract<SlackIngestJob,
       cursor: continuation.cursor,
       examined: continuation.examined,
       step: step + 1,
+      ...loadRef,
     })
   }
   return more ? 'page-loaded' : 'completed'
