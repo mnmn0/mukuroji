@@ -19,6 +19,7 @@ import type {
   GitHubDocumentReadResult,
   GitHubRepositoryFile,
   GitHubRepositoryLinkRecord,
+  GitHubRepositoryReference,
 } from './application/ports'
 import { DynamoDbGitHubActivityStore, InMemoryGitHubActivityStore } from './adapter-out/dynamodb/github-activity-store'
 import { InMemoryGitHubIntegrationStore } from './adapter-out/dynamodb/github-integration-store'
@@ -97,6 +98,8 @@ class FakeActivityGateway implements GitHubActivityGateway {
   readonly since: string[] = []
   /** Paths of the documents read. */
   readonly documentReads: string[] = []
+  /** Repository names the issue reads used. */
+  readonly repositories: string[] = []
 
   /**
    * Reads the default branch.
@@ -110,11 +113,12 @@ class FakeActivityGateway implements GitHubActivityGateway {
   /**
    * Reads an issue.
    *
-   * @param _reference - Repository.
+   * @param reference - Repository.
    * @param number - Number.
    * @returns The set answer.
    */
-  async readIssue(_reference: unknown, number: number): Promise<GitHubActivityRead | null> {
+  async readIssue(reference: GitHubRepositoryReference, number: number): Promise<GitHubActivityRead | null> {
+    this.repositories.push(reference.repository)
     return this.issues.get(number) ?? null
   }
 
@@ -429,9 +433,10 @@ test('lists a Work Item key with the items that refer to its issues, for readers
 test('runs ingest jobs through the sync worker and compares once a day in the reconcile', async () => {
   const { links, store, gateway } = await fixtures()
   gateway.issues.set(12, read())
+  let currentName: string | null = 'acme/app'
   const snapshots: GitHubAppGateway = {
     async listRepositories() { return { repositories: [], incomplete: false } },
-    async readRepositoryName() { return 'acme/app' },
+    async readRepositoryName() { return currentName },
     async readPullRequests() { return { snapshots: [], missing: [] } },
     async readCommitPullRequests() { return [] },
     async readOpenPullRequests() { return { snapshots: [], incomplete: false } },
@@ -443,7 +448,14 @@ test('runs ingest jobs through the sync worker and compares once a day in the re
   expect(await processGitHubSyncJob({ store: links, gateway: snapshots, queue, notifications }, WORKSPACE_ID, job, new Date()))
     .toMatchObject({ skipped: true })
   const dependencies = { store: links, gateway: snapshots, queue, notifications, activity: { store, gateway } }
-  expect(await processGitHubSyncJob(dependencies, WORKSPACE_ID, job, new Date('2026-11-28T01:00:00Z'))).toMatchObject({ skipped: false, written: 1 })
+  // The job names the repository as it was queued; it is read under its current name.
+  expect(await processGitHubSyncJob(dependencies, WORKSPACE_ID, { ...job, repository: 'acme/old-name' }, new Date('2026-11-28T01:00:00Z')))
+    .toMatchObject({ skipped: false, written: 1 })
+  expect(gateway.repositories).toEqual(['acme/app'])
+  // A repository the installation can no longer read is skipped.
+  currentName = null
+  expect(await processGitHubSyncJob(dependencies, WORKSPACE_ID, job, new Date('2026-11-28T01:30:00Z'))).toMatchObject({ skipped: true })
+  currentName = 'acme/app'
   gateway.updatedIssues = [read({ itemId: '13', number: 13, title: 'MK-9', syncedAt: '2026-11-28T05:00:00.000Z' })]
   await reconcileGitHubPullRequests(dependencies, WORKSPACE_ID, new Date('2026-11-28T05:00:00Z'), () => undefined)
   expect(gateway.since).toHaveLength(1)

@@ -100,6 +100,7 @@ worker は次の job で GitHub の今の状態を REST / GraphQL で読み直�
 - 毎時の reconcile が、repository ごとに 24 時間に 1 回、前回の照合の 1 時間前から後に更新された issue・pull request・コメントを
   1,000 件まで読み、default branch の tree と保存済みの文書を比べて 50 file まで読み直します。link した直後と link 先を変えた後は、
   90 日前から読みます。レビューと check suite は一覧で照合できないので、webhook を取りこぼすと次の event まで古いままです。
+  tree が大きすぎて読めない（4 MiB を超える）repository は文書の照合を飛ばし、文書は push の webhook だけで更新します。
 - link を外した repository の写しと索引は、毎時の reconcile が 1 回 500 行ずつ消します。
 
 ## 受信箱の通知

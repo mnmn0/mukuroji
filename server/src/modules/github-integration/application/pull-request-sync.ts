@@ -155,7 +155,18 @@ export async function processGitHubSyncJob(
   }
   if (isActivityJob(job)) {
     if (!dependencies.activity) return { skipped: true, written: 0, deleted: 0, requeued: false }
-    const result = await processGitHubActivityJob({ links: dependencies.store, ...dependencies.activity }, workspaceId, link, reference, job, now)
+    // Activity parsers stamp what they read with this link's repository ID, so the name is read
+    // again through the immutable ID: a queued name may since belong to another repository.
+    const current = await dependencies.gateway.readRepositoryName(reference)
+    if (current === null) return { skipped: true, written: 0, deleted: 0, requeued: false }
+    const result = await processGitHubActivityJob(
+      { links: dependencies.store, ...dependencies.activity },
+      workspaceId,
+      link,
+      { ...reference, repository: current },
+      job,
+      now,
+    )
     return { skipped: false, ...result, requeued: false }
   }
   const syncedAt = now.toISOString()

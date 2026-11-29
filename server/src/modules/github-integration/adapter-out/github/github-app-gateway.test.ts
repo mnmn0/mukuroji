@@ -267,3 +267,11 @@ test('lists updated issues oldest first and names listed pull requests\' branche
   expect(requested[1]).toContain('/pulls?state=all&sort=updated&direction=desc')
   expect(requested).toHaveLength(2)
 })
+
+test('reports a tree too large to read as cut instead of failing the comparison', async () => {
+  const fetchImplementation: GitHubFetch = async (url) => url.endsWith('/access_tokens')
+    ? json(201, { token: 'ghs_installation', expires_at: '2026-11-28T02:00:00Z' })
+    : new Response('x'.repeat(4 * 1024 * 1024 + 1), { status: 200, headers: { 'Content-Type': 'application/json' } })
+  const gateway = new GitHubAppHttpGateway(new CachedGitHubAppCredentialSource(async () => secret), fetchImplementation, () => Date.parse('2026-11-28T01:00:00Z'))
+  expect(await gateway.listFiles({ installationId: '7', repositoryId: '42', repository: 'acme/app' }, 'main')).toEqual({ files: [], truncated: true })
+})

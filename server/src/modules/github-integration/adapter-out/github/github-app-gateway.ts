@@ -437,7 +437,7 @@ export class GitHubAppHttpGateway implements GitHubAppGateway, GitHubActivityGat
    *
    * @param reference - Repository.
    * @param branch - Branch.
-   * @returns Files, and whether GitHub cut the tree.
+   * @returns Files, and whether the tree was cut, by GitHub or because it is too large to read.
    */
   async listFiles(reference: GitHubRepositoryReference, branch: string): Promise<{ files: GitHubRepositoryFile[], truncated: boolean }> {
     const response = await this.request(
@@ -445,7 +445,13 @@ export class GitHubAppHttpGateway implements GitHubAppGateway, GitHubActivityGat
       `${repositoryPath(reference)}/git/trees/${encodeURIComponent(branch)}?recursive=1`,
       this.installation(reference),
       [404, 409],
-    )
+    ).catch((error: unknown) => {
+      // A tree too large to read is reported as cut, so the rest of the comparison still finishes
+      // and documents keep following push webhooks; retrying the same read would never succeed.
+      if (error instanceof GitHubIntegrationError && error.code === 'GitHubResponseTooLarge') return null
+      throw error
+    })
+    if (response === null) return { files: [], truncated: true }
     // An empty repository has no tree.
     return response.status === 200 ? parseGitHubTree(response.body) : { files: [], truncated: false }
   }
