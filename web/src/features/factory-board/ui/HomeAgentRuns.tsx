@@ -31,14 +31,14 @@ export type HomeAgentRunsProps = {
 /**
  * The "agents at work" group of Home: active agent runs on Work Items the member is responsible
  * for. Runs waiting for a decision and stalled runs come first. The group is left out while no run
- * is active and nothing failed to load.
+ * is active, nothing failed to load, and every board was read in full.
  *
  * @param props - Runs, load state, and the open action.
  * @returns The group, or nothing.
  */
 export function HomeAgentRuns({ hasLoadError, incomplete, now, onOpenRun, onRetry, runs, t }: HomeAgentRunsProps) {
   const titleId = useId()
-  if (runs.length === 0 && !hasLoadError) return null
+  if (runs.length === 0 && !hasLoadError && !incomplete) return null
   return (
     <section aria-labelledby={titleId} className="grid gap-2" data-testid="home-group-agents">
       <h2 className="flex items-center gap-2 text-app-body font-semibold text-[var(--workbench-text)]" id={titleId}>

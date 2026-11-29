@@ -62,5 +62,6 @@ describe('Home agents at work', () => {
     expect(failed).toContain('data-testid="home-agents-error"')
     expect(failed).toContain('Reload')
     expect(renderAgents({ incomplete: true })).toContain('data-testid="home-agents-incomplete"')
+    expect(renderAgents({ runs: [], incomplete: true })).toContain('data-testid="home-agents-incomplete"')
   })
 })
