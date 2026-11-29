@@ -327,19 +327,27 @@ describe('convertMarkdownToPageBlocks', () => {
       .toEqual({ ok: false, code: 'block-too-long' })
   })
 
-  test('ends the list at a table, so the item after it starts a new section', () => {
+  test('keeps a long list whole across lines the renderer reads as lazy text of the item', () => {
     const item = 'x'.repeat(30_000)
-    const result = convertMarkdownToPageBlocks(`1. ${item}\n| a | b |\n| --- | --- |\n| 1 | 2 |\n\n1. ${item}`, (prefix) => prefix)
-    expect(result.ok).toBe(true)
-    if (!result.ok) return
-    expect(result.blocks.map((block) => block.type)).toEqual(['paragraph', 'paragraph'])
-  })
-
-  test('keeps a long list whole across text that only looks like a table, a thematic break or HTML', () => {
-    const item = 'x'.repeat(30_000)
-    for (const line of ['| a | b |\n| --- |', '*-*', '<3']) {
+    for (const line of [
+      '| a | b |\n| --- | --- |\n| 1 | 2 |',
+      '| a | b |\n    | --- | --- |',
+      '| a | b |\n| --- |',
+      '*-*',
+      '<3',
+      '<span>x</span>',
+      '[mukuroji-block-boundary]: #',
+    ]) {
       expect(convertMarkdownToPageBlocks(`1. ${item}\n${line}\n\n1. ${item}`, (prefix) => prefix))
         .toEqual({ ok: false, code: 'block-too-long' })
+    }
+  })
+
+  test('ends the list at a line that interrupts the item, so the item after it starts a new section', () => {
+    const item = 'x'.repeat(30_000)
+    for (const line of ['***', '# Heading', '> quote', '<!-- note -->']) {
+      const result = convertMarkdownToPageBlocks(`1. ${item}\n${line}\n\n1. ${item}`, (prefix) => prefix)
+      expect(result.ok).toBe(true)
     }
   })
 

@@ -668,58 +668,19 @@ function joinListSections(sections: readonly string[]): string[] {
 }
 
 /**
- * Unindented line that starts a heading or a block quote. Thematic breaks and HTML blocks are
- * matched with `THEMATIC_BREAK` and `HTML_BLOCK_START`, so text such as `*-*` or `<3` stays in the
- * list item.
+ * Unindented line that can interrupt a list item's paragraph and so ends the list: a heading, a
+ * block quote, or an HTML block of CommonMark types 1 to 6. A thematic break is matched with
+ * `THEMATIC_BREAK`. Other lines, such as table rows, `*-*`, `<3`, `<span>` or a reference
+ * definition, are lazy continuation text of the list item, as the renderer reads them.
  */
-const OTHER_BLOCK_START = /^(?:#{1,6}(?:[ \t]|$)|>)/u
-
-/** One cell of a GFM table delimiter row, such as `---` or `:-:`, after trimming. */
-const TABLE_DELIMITER_CELL = /^:?-+:?$/u
-
-/**
- * Splits one GFM table row into its cells, as Markdown renders it, dropping the optional leading and trailing pipes. An
- * escaped pipe (`\|`) stays inside its cell. The scan is linear in the line length.
- *
- * @param line - One line of Markdown.
- * @returns The trimmed cells of the row.
- */
-function splitGfmTableRow(line: string): string[] {
-  const cells: string[] = []
-  let cell = ''
-  for (let index = 0; index < line.length; index += 1) {
-    const character = line.charAt(index)
-    if (character === '\\' && index + 1 < line.length) {
-      cell += character + line.charAt(index + 1)
-      index += 1
-    } else if (character === '|') {
-      cells.push(cell.trim())
-      cell = ''
-    } else {
-      cell += character
-    }
-  }
-  cells.push(cell.trim())
-  const trimmed = line.trim()
-  if (trimmed.startsWith('|')) cells.shift()
-  if (trimmed.length > 1 && trimmed.endsWith('|') && !trimmed.endsWith('\\|')) cells.pop()
-  return cells
-}
-
-/**
- * Tells whether a header line and the line after it open a GFM table: the second line is a
- * delimiter row, such as `| --- | :-: |`, with as many cells as the header. Any other line that
- * starts with `|` continues the list item as text.
- *
- * @param header - The line that may be a table header.
- * @param delimiter - The line after it, if any.
- * @returns Whether the two lines start a table.
- */
-function startsTable(header: string, delimiter: string | undefined): boolean {
-  if (!header.startsWith('|') || delimiter === undefined || !delimiter.includes('-')) return false
-  const cells = splitGfmTableRow(delimiter)
-  return cells.every((cell) => TABLE_DELIMITER_CELL.test(cell)) && cells.length === splitGfmTableRow(header).length
-}
+const LIST_INTERRUPTING_BLOCK_START = new RegExp(
+  '^(?:#{1,6}(?:[ \\t]|$)|>|<(?:script|pre|style|textarea)(?:[\\s>]|$)|<!--|<\\?|<![A-Za-z]|<!\\[CDATA\\[|'
+    + '</?(?:address|article|aside|base|basefont|blockquote|body|caption|center|col|colgroup|dd|details|dialog|dir|div|dl|dt|'
+    + 'fieldset|figcaption|figure|footer|form|frame|frameset|h[1-6]|head|header|hr|html|iframe|legend|li|link|main|menu|'
+    + 'menuitem|nav|noframes|ol|optgroup|option|p|param|search|section|summary|table|tbody|td|tfoot|th|thead|title|tr|track|ul)'
+    + '(?:[ \\t>]|/>|$))',
+  'iu',
+)
 
 /**
  * Tells whether a section, which holds no blank line outside fenced code, ends inside a list: its
@@ -733,7 +694,7 @@ function endsInList(section: string): boolean {
   let fence: string | undefined
   let container: FenceContainer = { quoted: false, column: 0 }
   const lines = section.split('\n')
-  for (const [index, line] of lines.entries()) {
+  for (const line of lines) {
     // Fences are tracked as the blank-line split tracks them, indented openers and closers included.
     if (fence !== undefined && leavesFenceContainer(line, container)) fence = undefined
     if (fence !== undefined) {
@@ -751,8 +712,7 @@ function endsInList(section: string): boolean {
       continue
     }
     if (indented) continue
-    if (startsTable(line, lines[index + 1]) || OTHER_BLOCK_START.test(line) || THEMATIC_BREAK.test(line)
-      || HTML_BLOCK_START.test(line) || isBlockBoundary(line)) {
+    if (LIST_INTERRUPTING_BLOCK_START.test(line) || THEMATIC_BREAK.test(line)) {
       inList = false
     } else if (LIST_ITEM_START.test(line)) {
       inList = true
