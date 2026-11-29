@@ -867,8 +867,8 @@ describe('AwsTenantOperationResourceOwner', () => {
   })
 
   test.each([
-    [24, 'agent-analytics-errors/', 'agent-analytics-errors/events/processing-failed/dt=2026-08-01/part-1'],
-    [25, 'athena-results/', 'athena-results/query-1.csv'],
+    [32, 'agent-analytics-errors/', 'agent-analytics-errors/events/processing-failed/dt=2026-08-01/part-1'],
+    [33, 'athena-results/', 'athena-results/query-1.csv'],
   ])('deletes the shared analytics prefix at index %i on closure', async (targetIndex, prefix, errorObjectKey) => {
     const workspaceId = 'workspace-1'
     const listedPrefixes: string[] = []
@@ -915,8 +915,9 @@ describe('AwsTenantOperationResourceOwner', () => {
     })
 
     try {
-      // Regular files start at index 17; the three analytics tables follow the audit exports
-      // (17-20 and 21-23), then the delivery errors (24) and the Athena query results (25).
+      // The analytics namespaces come after the four file namespaces (17-20) and the eight trailing
+      // tables (21-28), so enabling analytics moves no persisted index: the three tables are 29-31,
+      // then the delivery errors (32) and the Athena query results (33).
       await owner.execute(createDataJob(targetIndex, workspaceId), createOperation(workspaceId))
       expect(listedPrefixes).toEqual([prefix])
       expect(deletionBodies).toHaveLength(1)

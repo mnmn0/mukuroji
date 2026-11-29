@@ -287,7 +287,8 @@ export function agentAnalyticsMemberKey(pseudonymKey: string, workspaceId: strin
  * export gets the same event IDs while exports that differ in any value, such as the model or a
  * token count, never share one.
  *
- * @param memberKey - Member that sent the export.
+ * @param memberKey - Pseudonym of the member that sent the export, never the raw member key: the
+ *   stored rows give every other input, so a raw key could be guessed from the batch ID.
  * @param events - Well-formed events in export order, inside the time window or not, so a retry
  *   after an event passed the age limit keeps the ID.
  * @returns Lowercase hexadecimal SHA-256 digest.

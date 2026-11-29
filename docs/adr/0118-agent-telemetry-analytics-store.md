@@ -51,7 +51,7 @@ ADR 0117 で、tool・待ち時間・model ごとの時間を DynamoDB に足し
 - **書き込み**：
   - 受け口は usage・activity の保存（ADR 0061・0117）が終わってから、受けた export を毎回送る（usage の合計は request の所要時間などを見ないので、違う export を再送と見分けられない。本当の再送は同じ `event_id` になり Athena で除く）。1 回の export の行を
     改行区切りの JSON 1 record（最大 900 KiB、500 行まで。de-aggregation の上限）にまとめ、Firehose の record de-aggregation で行に戻す。Firehose は record ごとに
-    5 KB 単位で課金するので、行ごとに送るより安い。`event_id` は export の ID（保存する全項目の hash。model や token 数だけが違う export は別の ID になる）と順番から作り（どちらも受信時の期限で落とす前の export 全体で数え、期限を過ぎた event がある再送でも残りの event の ID は変わらない）、再送された export を Athena で
+    5 KB 単位で課金するので、行ごとに送るより安い。`event_id` は export の ID（`member_key` と保存する全項目の hash。生の member ID は入れない。model や token 数だけが違う export は別の ID になる）と順番から作り（どちらも受信時の期限で落とす前の export 全体で数え、期限を過ぎた event がある再送でも残りの event の ID は変わらない）、再送された export を Athena で
     除ける。
   - 送信の失敗は log に残して捨て、API の応答は変えない（best-effort）。Firehose が断った record は 2 回まで送り直す。
   - Run の開始時は、その Run の ID を Agent Runs table の global partition `agent-analytics-watch#<UTC 日付>` に置く
@@ -64,7 +64,8 @@ ADR 0117 で、tool・待ち時間・model ごとの時間を DynamoDB に足し
   Firehose が変換できなかった record は Workspace で分けられない共有の `agent-analytics-errors/` に入り、どの Workspace の行も
   含みうるので、閉鎖ではこの prefix を全部消し、エクスポートには入れない（失敗 object は 30 日で消える調査用の写しで、失っても
   data は欠けない）。Athena の query 結果（`athena-results/`、7 日で消える）も同じ理由で、閉鎖では全部消し、エクスポートに
-  入れない。analytics bucket がある環境では、閉鎖の最初のエクスポートを要求から 30 分待つ。Firehose は最大 900 秒
+  入れない。これらの namespace はエクスポートと削除で後ろの table の後に回り、analytics を有効にしても実行中の操作の
+  cursor の位置はずれない。analytics bucket がある環境では、閉鎖の最初のエクスポートを要求から 30 分待つ。Firehose は最大 900 秒
   buffer し、その 1.5 倍まで遅れて届け、dynamic partitioning を 300 秒送り直すので、閉鎖前に受けた record は 27.5 分以内に S3 に
   届く。
 

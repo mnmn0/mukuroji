@@ -571,8 +571,36 @@ export class AwsTenantOperationResourceOwner implements TenantOperationResourceO
     ]
   }
 
-  /** Returns every file namespace used by tenant-owned object storage. */
+  /**
+   * Returns every file namespace used by tenant-owned object storage.
+   *
+   * @param workspaceId - Workspace ID.
+   * @returns The indexed namespaces followed by the agent analytics ones.
+   */
   private fileNamespaces(workspaceId: string): TenantFileNamespace[] {
+    return [...this.indexedFileNamespaces(workspaceId), ...this.lateFileNamespaces(workspaceId)]
+  }
+
+  /**
+   * Returns the agent analytics namespaces (ADR 0118). Export and data deletion visit them after the
+   * trailing tables, so enabling analytics does not move the target indexes that a persisted cursor
+   * of a running operation already holds.
+   *
+   * @param workspaceId - Workspace ID.
+   * @returns Namespaces, or none without the analytics bucket.
+   */
+  private lateFileNamespaces(workspaceId: string): TenantFileNamespace[] {
+    return agentAnalyticsNamespaces(this.config.agentAnalyticsBucketName, workspaceId)
+  }
+
+  /**
+   * Returns the file namespaces that export and data deletion visit between the tables and the
+   * trailing tables.
+   *
+   * @param workspaceId - Workspace ID.
+   * @returns Namespaces in cursor order.
+   */
+  private indexedFileNamespaces(workspaceId: string): TenantFileNamespace[] {
     const requestIntakeWorkspaceDigest = createHash('sha256')
       .update(workspaceId)
       .digest('hex')
@@ -608,7 +636,6 @@ export class AwsTenantOperationResourceOwner implements TenantOperationResourceO
         // request fingerprint and the index markers are bookkeeping, so neither is exported.
         exportsObject: isAuditExportPartKey,
       },
-      ...agentAnalyticsNamespaces(this.config.agentAnalyticsBucketName, workspaceId),
     ]
   }
 
@@ -777,7 +804,8 @@ export class AwsTenantOperationResourceOwner implements TenantOperationResourceO
     | { processedCount: number, snapshotRunId: string }
   > {
     const targets = this.exportTargets()
-    const fileNamespaces = this.fileNamespaces(operation.workspaceId)
+    const fileNamespaces = this.indexedFileNamespaces(operation.workspaceId)
+    const lateNamespaces = this.lateFileNamespaces(operation.workspaceId)
     const trailing = this.trailingTargets()
     const cursor: TenantOperationExecutionCursor =
       job.cursor?.snapshotRunId !== undefined
@@ -847,13 +875,16 @@ export class AwsTenantOperationResourceOwner implements TenantOperationResourceO
       }
     }
     const namespaceIndex = cursor.targetIndex - targets.length
-    if (namespaceIndex > fileNamespaces.length + trailing.length) {
+    const completionIndex = fileNamespaces.length + trailing.length + lateNamespaces.length
+    if (namespaceIndex > completionIndex) {
       return { status: 'failed', failureCode: 'EXPORT_FILE_CURSOR_INVALID' }
     }
-    if (namespaceIndex === fileNamespaces.length + trailing.length) {
+    if (namespaceIndex === completionIndex) {
       return { processedCount: cursor.processedCount, snapshotRunId }
     }
-    const namespace = fileNamespaces[namespaceIndex]
+    const namespace = namespaceIndex < fileNamespaces.length
+      ? fileNamespaces[namespaceIndex]
+      : lateNamespaces[namespaceIndex - fileNamespaces.length - trailing.length]
     if (!namespace) {
       return { status: 'failed', failureCode: 'EXPORT_FILE_NAMESPACE_INVALID' }
     }
@@ -1281,10 +1312,11 @@ export class AwsTenantOperationResourceOwner implements TenantOperationResourceO
     operation: TenantOperation,
   ): Promise<TenantOperationResourceOwnerResult> {
     const targets = this.dataDeletionTargets()
-    const fileNamespaces = this.fileNamespaces(operation.workspaceId)
+    const indexedNamespaces = this.indexedFileNamespaces(operation.workspaceId)
+    const lateNamespaces = this.lateFileNamespaces(operation.workspaceId)
     const trailing = this.trailingTargets()
     const cursor = job.cursor ?? { targetIndex: 0, processedCount: 0 }
-    const trailingTarget = trailing[cursor.targetIndex - targets.length - fileNamespaces.length]
+    const trailingTarget = trailing[cursor.targetIndex - targets.length - indexedNamespaces.length]
     if (cursor.targetIndex < targets.length || trailingTarget) {
       const target = targets[cursor.targetIndex] ?? trailingTarget
       if (!target) return { status: 'failed', failureCode: 'DATA_TARGET_INVALID' }
@@ -1310,8 +1342,12 @@ export class AwsTenantOperationResourceOwner implements TenantOperationResourceO
       }
     }
     const namespaceIndex = cursor.targetIndex - targets.length
-    if (namespaceIndex < fileNamespaces.length) {
-      const namespace = fileNamespaces[namespaceIndex]
+    const lateIndex = namespaceIndex - indexedNamespaces.length - trailing.length
+    const completionIndex = indexedNamespaces.length + trailing.length + lateNamespaces.length
+    if (namespaceIndex < indexedNamespaces.length || (lateIndex >= 0 && lateIndex < lateNamespaces.length)) {
+      const namespace = namespaceIndex < indexedNamespaces.length
+        ? indexedNamespaces[namespaceIndex]
+        : lateNamespaces[lateIndex]
       if (!namespace) {
         return { status: 'failed', failureCode: 'DATA_FILE_NAMESPACE_INVALID' }
       }
@@ -1382,10 +1418,10 @@ export class AwsTenantOperationResourceOwner implements TenantOperationResourceO
         }),
       }
     }
-    if (namespaceIndex === fileNamespaces.length + trailing.length) {
+    if (namespaceIndex === completionIndex) {
       return await this.completeWithEvidence(job, {
         deletedResources: cursor.processedCount,
-        fileNamespaces: fileNamespaces.map((namespace) => namespace.id),
+        fileNamespaces: [...indexedNamespaces, ...lateNamespaces].map((namespace) => namespace.id),
       }, operation.revision)
     }
     return { status: 'failed', failureCode: 'DATA_DELETION_CURSOR_INVALID' }
