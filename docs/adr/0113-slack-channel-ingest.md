@@ -47,6 +47,8 @@ Slack はどの情報の正本にもしない。決まったことは意思決�
 - worker（`SlackIngestFunction`、SQS、batch 1、partial batch failure）が event・過去分の読み込み・削除の
   3 種類の job を処理する。Slack の 429 は `Retry-After` 秒（最大 900 秒）遅らせて同じ job を入れ直す。
   thread の返信の途中で当たったときは、その thread と返信ページの cursor を job に残し、読み終えたページは読み直さない。
+  429 以外で job が失敗したときも、それまでに保存した件数は残す。親を読んだ後に消えた thread（`thread_not_found`）は
+  その thread だけを終え、同じ cursor が返ったときは読み込みを止める。
   保持日数の変更と書き込みが何度もぶつかったときは job を失敗にして、queue の再試行に任せる。
   5 回失敗した job は DLQ に移り、alarm を出す。
 
@@ -58,7 +60,7 @@ Workspace の export と削除は既存の developer-platform の対象に入る
 | row | `recordKey` | 中身 |
 | --- | --- | --- |
 | 設定 | `slack-ingest#settings` | 保持日数、revision |
-| 接続 | `slack-ingest#installation` | 確認した Slack team の ID と URL、bot user ID、確認時刻（team が secret と違えば確認し直す） |
+| 接続 | `slack-ingest#installation` | 確認した Slack team の ID と URL、bot user ID、確認時刻（team が secret と違えば確認し直し、`auth.test` の team が secret と違う token は使わない） |
 | channel | `slack-ingest#channel#<channelId>` | 名前、private か、bot が参加中か、対応先、対応の revision、過去分読み込みの状態 |
 | 発言 | `slack-ingest#message#<channelId>#<ts>` | thread の `ts`、発言者 ID と表示名、本文（最大 8,000 文字）、Work Item key、permalink、版、`expiresAt` |
 | key 索引 | `slack-ingest#key#<Work Item key>#<ts>#<channelId>` | 発言を Work Item key から新しい順に引く。`expiresAt` は発言と同じ |

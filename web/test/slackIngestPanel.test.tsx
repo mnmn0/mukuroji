@@ -151,6 +151,16 @@ describe('Slack ingest status reload', () => {
     expect(stored).toEqual([slackIngestStatusFixture])
   })
 
+  test('does not store a response that a later reload overtook', async () => {
+    const stored: unknown[] = []
+    expect(await reloadSlackIngestStatus(
+      async () => slackIngestStatusFixture,
+      async (status) => { stored.push(status) },
+      () => false,
+    )).toEqual(slackIngestStatusFixture)
+    expect(stored).toEqual([])
+  })
+
   test('shows that the status may be out of date with a retry', () => {
     const html = renderToStaticMarkup(
       <SlackIngestPanel

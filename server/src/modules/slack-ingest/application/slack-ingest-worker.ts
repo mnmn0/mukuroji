@@ -14,6 +14,7 @@ import { SlackIngestError, SlackRateLimitedError } from '../errors'
 import type {
   SlackBackfillThreadCheckpoint,
   SlackChannelRecord,
+  SlackHistoryPage,
   SlackIngestConfigSource,
   SlackIngestJob,
   SlackIngestQueue,
@@ -151,7 +152,8 @@ export async function runSlackIngestJob(job: SlackIngestJob, ports: SlackIngestW
  *
  * @param context - Job context.
  * @returns The installation.
- * @throws SlackIngestError `unavailable` when Slack returns a team URL that is not Slack's.
+ * @throws SlackIngestError `unavailable` when Slack returns a team URL that is not Slack's, or
+ * the bot token belongs to another team than the configured one.
  */
 async function readInstallation(context: JobContext): Promise<SlackInstallation> {
   if (context.installation) return context.installation
@@ -163,6 +165,10 @@ async function readInstallation(context: JobContext): Promise<SlackInstallation>
     return stored
   }
   const result = await context.slack.authTest()
+  // A token from another team would store that team's bot and URL under the configured team.
+  if (result.teamId !== context.teamId) {
+    throw new SlackIngestError('unavailable', 'SlackTeamMismatch', 'The Slack bot token belongs to another team.')
+  }
   const teamOrigin = readSlackTeamOrigin(result.url)
   if (!teamOrigin) throw new SlackIngestError('unavailable', 'SlackTeamUrlInvalid', 'Slack returned an unexpected team URL.')
   const installation = { teamId: context.teamId, teamOrigin, botUserId: result.userId, checkedAt: context.now.toISOString() }
@@ -376,7 +382,14 @@ async function runBackfillPage(context: JobContext, job: Extract<SlackIngestJob,
     let replyCursor = startCursor
     do {
       inThread = { parentTs, count: threadCount, examined, ...(replyCursor ? { cursor: replyCursor } : {}) }
-      const replies = await context.slack.replies(job.channelId, parentTs, oldest, replyCursor)
+      let replies: SlackHistoryPage
+      try {
+        replies = await context.slack.replies(job.channelId, parentTs, oldest, replyCursor)
+      } catch (error) {
+        // A thread deleted after its parent was listed ends that thread only.
+        if (error instanceof SlackIngestError && error.code === 'SlackThreadNotFound') break
+        throw error
+      }
       for (const rawReply of replies.messages) {
         if (threadCount >= SLACK_BACKFILL_REPLY_LIMIT || examined >= SLACK_BACKFILL_MESSAGE_LIMIT) break
         // conversations.replies lists the parent first; it was counted with the history page.
@@ -389,6 +402,10 @@ async function runBackfillPage(context: JobContext, job: Extract<SlackIngestJob,
         const outcome = await storeMessage(context, reply, job.mappingRevision)
         if (outcome === 'unmapped') return 'unmapped'
         if (outcome === 'written') imported += 1
+      }
+      // A cursor Slack hands back unchanged would read the same page forever.
+      if (replies.nextCursor !== undefined && replies.nextCursor === replyCursor) {
+        throw new SlackIngestError('unavailable', 'SlackCursorRepeated', 'Slack returned the same replies cursor again.')
       }
       replyCursor = replies.nextCursor
     } while (replyCursor && threadCount < SLACK_BACKFILL_REPLY_LIMIT && examined < SLACK_BACKFILL_MESSAGE_LIMIT)
@@ -417,14 +434,26 @@ async function runBackfillPage(context: JobContext, job: Extract<SlackIngestJob,
         if (outcome === 'written') imported += 1
       }
       const parentTs = readThreadParentTs(raw)
-      if (parentTs && await loadReplies(parentTs, 0) === 'unmapped') return 'superseded'
+      // A parent read with the last place of the budget leaves its replies unread.
+      if (parentTs && examined < SLACK_BACKFILL_MESSAGE_LIMIT && await loadReplies(parentTs, 0) === 'unmapped') {
+        return 'superseded'
+      }
       if (rawTs) {
         loadedBeforeTs = rawTs
         examinedAtCheckpoint = examined
       }
     }
   } catch (error) {
-    if (!(error instanceof SlackRateLimitedError)) throw error
+    if (!(error instanceof SlackRateLimitedError)) {
+      // Keep the count of what this attempt stored before the job fails and is retried.
+      if (imported > 0) {
+        await store.updateBackfill(context.workspaceId, job.channelId, job.mappingRevision, {
+          status: 'running',
+          importedCount: previous + imported,
+        }, nowIso)
+      }
+      throw error
+    }
     // Keep what this attempt loaded and retry the same page from the first unfinished message,
     // and inside a thread from the reply page that was refused.
     const current = await store.updateBackfill(context.workspaceId, job.channelId, job.mappingRevision, {

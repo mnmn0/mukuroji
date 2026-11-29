@@ -128,6 +128,10 @@ export class FetchSlackWebApi implements SlackWebApi {
     if (!isRecord(body)) throw new SlackIngestError('unavailable', 'SlackApiResponseInvalid', `Slack ${method} response is invalid.`)
     if (body.ok !== true) {
       if (body.error === 'ratelimited') throw new SlackRateLimitedError(DEFAULT_RETRY_AFTER_SECONDS)
+      // A thread deleted after its parent was listed ends that thread, not the whole load.
+      if (body.error === 'thread_not_found') {
+        throw new SlackIngestError('not-found', 'SlackThreadNotFound', `Slack ${method} failed: thread_not_found.`)
+      }
       // Only known codes reach logs; Slack's text is not trusted.
       const code = typeof body.error === 'string' && KNOWN_SLACK_ERRORS.has(body.error) ? body.error : 'unknown_error'
       throw new SlackIngestError('unavailable', 'SlackApiError', `Slack ${method} failed: ${code}.`)
@@ -138,14 +142,14 @@ export class FetchSlackWebApi implements SlackWebApi {
   /**
    * Calls `auth.test`.
    *
-   * @returns Team URL and bot user ID.
+   * @returns Team URL, team ID and bot user ID.
    */
-  async authTest(): Promise<{ url: string, userId: string }> {
+  async authTest(): Promise<{ url: string, userId: string, teamId: string }> {
     const body = await this.call('auth.test', {})
-    if (typeof body.url !== 'string' || typeof body.user_id !== 'string') {
+    if (typeof body.url !== 'string' || typeof body.user_id !== 'string' || typeof body.team_id !== 'string') {
       throw new SlackIngestError('unavailable', 'SlackApiResponseInvalid', 'Slack auth.test response is invalid.')
     }
-    return { url: body.url, userId: body.user_id }
+    return { url: body.url, userId: body.user_id, teamId: body.team_id }
   }
 
   /**

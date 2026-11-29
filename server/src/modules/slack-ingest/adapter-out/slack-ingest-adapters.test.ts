@@ -467,3 +467,19 @@ test('the Web API client follows a cursor without has_more, rejects a page witho
   expect(String(Reflect.get(Object(unknown), 'message'))).not.toContain('secret')
   await expect(api.authTest()).rejects.toMatchObject({ code: 'SlackApiResponseTooLarge' })
 })
+
+test('the Web API client reads the team ID from auth.test and tells a missing thread apart', async () => {
+  const responses = [
+    new Response(JSON.stringify({ ok: true, url: 'https://example.slack.com/', user_id: 'U012345678', team_id: 'T012345678' })),
+    new Response(JSON.stringify({ ok: true, url: 'https://example.slack.com/', user_id: 'U012345678' })),
+    new Response(JSON.stringify({ ok: false, error: 'thread_not_found' })),
+  ]
+  const api = new FetchSlackWebApi('xoxb-1-2-token', async () => {
+    const response = responses.shift()
+    if (!response) throw new Error('no response')
+    return response
+  })
+  expect(await api.authTest()).toEqual({ url: 'https://example.slack.com/', userId: 'U012345678', teamId: 'T012345678' })
+  await expect(api.authTest()).rejects.toMatchObject({ code: 'SlackApiResponseInvalid' })
+  await expect(api.replies('C012345678', '1700000000.000100', '1700000000.000000')).rejects.toMatchObject({ code: 'SlackThreadNotFound' })
+})

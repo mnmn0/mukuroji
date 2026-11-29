@@ -419,9 +419,9 @@ export interface SlackWebApi {
   /**
    * Calls `auth.test`.
    *
-   * @returns Team URL and bot user ID.
+   * @returns Team URL, team ID and bot user ID.
    */
-  authTest(): Promise<{ url: string, userId: string }>
+  authTest(): Promise<{ url: string, userId: string, teamId: string }>
   /**
    * Calls `conversations.info`.
    *

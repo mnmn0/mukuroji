@@ -47,6 +47,8 @@ class FakeSlack implements SlackWebApi {
   replyCursors = new Map<string, string>()
   /** Error thrown by the next history call. */
   historyError: Error | undefined
+  /** Team ID `auth.test` reports for the bot token. */
+  teamId = 'T012345678'
   /** Error thrown by the next replies call of a thread (`<threadTs>` or `<threadTs>#<cursor>`). */
   repliesErrors = new Map<string, Error>()
 
@@ -57,7 +59,7 @@ class FakeSlack implements SlackWebApi {
    */
   async authTest() {
     this.calls.push('auth.test')
-    return { url: 'https://example.slack.com/', userId: BOT }
+    return { url: 'https://example.slack.com/', userId: BOT, teamId: this.teamId }
   }
 
   /**
@@ -868,4 +870,53 @@ test('a remapped channel does not take places in the list from readable messages
   expect(result.messages).toHaveLength(50)
   expect(result.messages.every((view) => view.channelId === other)).toBe(true)
   expect(result.truncated).toBe(false)
+})
+
+test('a bot token from another team is refused and its installation is not saved', async () => {
+  const { store, slack, ports } = createWorld()
+  slack.teamId = 'T999999999'
+  await expect(runSlackIngestJob({
+    kind: 'event', workspaceId: WS, eventId: 'Ev012360',
+    event: { kind: 'member-joined', channelId: CHANNEL, userId: BOT },
+  }, ports)).rejects.toMatchObject({ code: 'SlackTeamMismatch' })
+  expect(await store.getInstallation(WS)).toBeUndefined()
+})
+
+test('a deleted thread ends only that thread, and a repeated replies cursor stops the load', async () => {
+  const { store, slack, ports } = createWorld()
+  await store.recordMembership(WS, { channelId: CHANNEL, isPrivate: false, membership: 'joined', now: NOW.toISOString() })
+  await store.setChannelTarget(WS, CHANNEL, { kind: 'team', teamId: 'team-a' }, 0, audit)
+  const base = NOW.getTime() / 1000 - 5_000
+  const gone = `${base + 2}.000100`
+  const older = `${base + 1}.000100`
+  slack.pages.set('', {
+    messages: [
+      { type: 'message', user: AUTHOR, ts: gone, text: 'MK-1', thread_ts: gone, reply_count: 1 },
+      { type: 'message', user: AUTHOR, ts: older, text: 'MK-1 older' },
+    ],
+  })
+  slack.repliesErrors.set(gone, new SlackIngestError('not-found', 'SlackThreadNotFound', 'gone'))
+  expect(await runSlackIngestJob({ kind: 'backfill', workspaceId: WS, channelId: CHANNEL, mappingRevision: 1 }, ports)).toBe('completed')
+  expect((await store.getChannel(WS, CHANNEL))?.backfill).toEqual({ status: 'completed', importedCount: 2 })
+
+  // A cursor handed back unchanged fails the job, keeping the count of what it stored.
+  const loop = `${base + 3}.000100`
+  slack.pages.set('', { messages: [{ type: 'message', user: AUTHOR, ts: loop, text: 'MK-1 loop', thread_ts: loop, reply_count: 2 }] })
+  slack.replyCursors.set(loop, 'same')
+  slack.replyPages.set(`${loop}#same`, { messages: [], nextCursor: 'same' })
+  await expect(runSlackIngestJob({ kind: 'backfill', workspaceId: WS, channelId: CHANNEL, mappingRevision: 1 }, ports))
+    .rejects.toMatchObject({ code: 'SlackCursorRepeated' })
+  expect((await store.getChannel(WS, CHANNEL))?.backfill).toEqual({ status: 'running', importedCount: 3 })
+})
+
+test('a thread parent read with the last place of the budget does not ask for its replies', async () => {
+  const { store, slack, ports } = createWorld()
+  await store.recordMembership(WS, { channelId: CHANNEL, isPrivate: false, membership: 'joined', now: NOW.toISOString() })
+  await store.setChannelTarget(WS, CHANNEL, { kind: 'team', teamId: 'team-a' }, 0, audit)
+  const parent = `${NOW.getTime() / 1000 - 600}.000100`
+  slack.pages.set('', { messages: [{ type: 'message', user: AUTHOR, ts: parent, text: 'MK-1', thread_ts: parent, reply_count: 1 }] })
+  expect(await runSlackIngestJob({
+    kind: 'backfill', workspaceId: WS, channelId: CHANNEL, mappingRevision: 1, examined: SLACK_BACKFILL_MESSAGE_LIMIT - 1,
+  }, ports)).toBe('completed')
+  expect(slack.calls).not.toContain('conversations.replies')
 })

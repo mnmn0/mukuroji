@@ -30,11 +30,14 @@ export type SlackIngestChanges = {
  *
  * @param load - Status request.
  * @param store - Writes the loaded status to the cache without loading it again.
+ * @param isLatest - Whether no later reload started; an older response is not stored over a
+ * newer one. Defaults to always latest.
  * @returns The loaded status, or `undefined` when the load failed.
  */
 export async function reloadSlackIngestStatus(
   load: () => Promise<SlackIngestStatusResponse>,
   store: (status: SlackIngestStatusResponse) => Promise<unknown>,
+  isLatest: () => boolean = () => true,
 ): Promise<SlackIngestStatusResponse | undefined> {
   let status: SlackIngestStatusResponse
   try {
@@ -42,7 +45,7 @@ export async function reloadSlackIngestStatus(
   } catch {
     return undefined
   }
-  await store(status)
+  if (isLatest()) await store(status)
   return status
 }
 
@@ -73,6 +76,9 @@ export function useSlackIngestChanges(accessToken: string): SlackIngestChanges {
   // request with the same idempotency key even after the reload shows the saved revision. A save
   // that succeeded but could not reload is not sent again; the retry only reloads.
   const pendingRetention = useRef<{ retentionDays: number, revision: number, saved: boolean }>(undefined)
+  // Reloads can overlap (a retry click during a save's reload), and only the latest one may
+  // update the cache and the reload error.
+  const reloadGeneration = useRef(0)
 
   /**
    * Loads the status again, keeping whether it failed for the panel.
@@ -80,10 +86,15 @@ export function useSlackIngestChanges(accessToken: string): SlackIngestChanges {
    * @returns The loaded status, or `undefined` when the load failed.
    */
   async function reloadStatus(): Promise<SlackIngestStatusResponse | undefined> {
+    reloadGeneration.current += 1
+    const generation = reloadGeneration.current
+    const isLatest = () => generation === reloadGeneration.current
     const reloaded = await reloadSlackIngestStatus(
       () => getSlackIngestStatus(accessToken),
       (status) => mutate(status, { revalidate: false }),
+      isLatest,
     )
+    if (!isLatest()) return reloaded
     setReloadFailed(reloaded === undefined)
     // Once a reload shows the current retention, a saved change no longer needs a reload-only
     // retry: the next save is a new change against the revision now shown.
