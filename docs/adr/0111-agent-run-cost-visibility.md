@@ -26,7 +26,7 @@ Project の manager はその Project の AI コストの合計を予算レポ�
    トークン数は今どおり Work Item を見られる人に返す。
 2. **判定は 1 か所**：`server/src/api/shared/agent-run-cost-access.ts` の `readAgentRunCostAccess` が Team ごとの判定を作り、
    Work Item の Run 一覧、Factory board の集計、Analytics の `agent-cost` が同じ判定を使う。合計（Run 一覧の total、
-   Factory board の Project 行・Work Item 行・total）は今どおり、含まれる Run の費用が全部見えるときだけ費用を出す。
+   Factory board の Project 行・Work Item 行・total）と、工程別の合計・同じ種類の Work Item の比較（ADR 0117）の中央値は、含まれる Run の費用が全部見えるときだけ費用を出す。
 3. **Analytics の snapshot**：`agent-cost` を含む snapshot の permission scope hash には、ADR 0108 の「manager である
    Team の ID」に代えて、判定の範囲を表す key（`team:<teamId>`、`project:<teamId>\0<projectId>`、
    `member:<teamId>\0<userKey>`）を並べて加える。Team 全体を見られない人には、今その人が管理する Project にある

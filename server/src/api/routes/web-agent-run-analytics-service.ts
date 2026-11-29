@@ -423,6 +423,9 @@ async function readPeriodUsage(
     })
     entries.set(workItemId, entry)
   })
+  // A group's median cost would reveal the runs whose cost the viewer may not see, so it is shown only
+  // when every evaluated run's cost is visible (ADR 0111).
+  const includeCost = evaluated.every(({ run, workItem }) => costAccess.allows(run, workItem.projectId))
   const comparison = compareFactoryWorkItems(period.comparisonAxis, [...entries.values()], includeCost)
   return {
     ...(usage === undefined ? {} : { usage }),

@@ -211,9 +211,9 @@ describe('Agent usage metrics', () => {
             { model: 'claude-haiku-5-5', tokens: 300, estimatedCostMicroUsd: 20_000 },
           ],
         }]],
-        ['ops\0item-2', [{ ...createRun('run-3', '2026-01-04T12:00:00.000Z', 2_000), byModel: [{ model: 'claude-haiku-5-5', tokens: 2_000 }] }]],
+        ['ops\0item-2', [{ ...createRun('run-3', '2026-01-04T12:00:00.000Z', 2_000, undefined, false, false), byModel: [{ model: 'claude-haiku-5-5', tokens: 2_000 }] }]],
       ]),
-      costTeamIds: ['core'],
+      costScopeKeys: ['team:core'],
     }
     const snapshot = createAnalyticsSnapshot({
       workItems,
