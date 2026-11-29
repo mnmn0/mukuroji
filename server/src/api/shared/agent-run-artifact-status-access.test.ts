@@ -155,6 +155,29 @@ test('starts each refresh at a different reference, so slow ones at the front ca
   expect(verified).toBeTrue()
 })
 
+test('moves each reference on through the accounts once per round, whichever refreshes start it', async () => {
+  const urls = Array.from({ length: 3 }, (_, index) => `https://github.com/org/r${index}/pull/1`)
+  const leading: Array<[string, number | undefined]> = []
+  const deps = {
+    ...dependencies([report(1, urls)], (_workspaceId, reference, round) => {
+      // Every check runs past the budget, so every reference stays stale.
+      leading.push([reference.repository, round])
+      return new Promise<never>(() => {})
+    }),
+    refreshBudgetMs: 5,
+  }
+  const start = new Date('2026-11-26T01:00:00.000Z').getTime()
+  for (let refresh = 0; refresh < 6; refresh += 1) {
+    const before = leading.length
+    await readWorkItemArtifactStatuses(target, deps, new Date(start + refresh * ARTIFACT_STATUS_REFRESH_INTERVAL_MS))
+    leading.splice(before + 1)
+  }
+  expect(leading).toEqual([
+    ['org/r0', 1], ['org/r1', 1], ['org/r2', 1],
+    ['org/r0', 2], ['org/r1', 2], ['org/r2', 2],
+  ])
+})
+
 test('keeps a verified status through a short provider outage', async () => {
   let available = true
   const deps = dependencies([report(1, ['https://github.com/org/repo/pull/1'])], async () => available

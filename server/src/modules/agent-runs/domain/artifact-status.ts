@@ -167,9 +167,10 @@ export type PullRequestStatusReadResult =
 
 /**
  * Reads one pull request through the connector of its provider. It never throws: a provider
- * failure is an unverified result, so one artifact never hides the others. `refresh` is the Work
- * Item's refresh sequence, which tells a reader with more accounts than one read tries where to
- * continue, so each refresh tries accounts the one before did not.
+ * failure is an unverified result, so one artifact never hides the others. `refresh` counts the
+ * rounds of the Work Item's refreshes in which this artifact led a refresh, from 1. It tells a
+ * reader with more accounts than one read tries where to continue, so each round tries accounts the
+ * one before did not, whichever other refreshes also read the artifact.
  */
 export type PullRequestStatusReader = (
   workspaceId: string,

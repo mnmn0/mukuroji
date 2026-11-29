@@ -92,9 +92,13 @@ export async function readWorkItemArtifactStatuses(
     ? await dependencies.statuses.claimRefresh(target.directoryId, target.teamId, target.workItemId, now, ARTIFACT_STATUS_REFRESH_INTERVAL_MS)
     : undefined
   if (refresh !== undefined) {
+    // Each stale reference leads one refresh in every round, and a leading check always starts, so
+    // the reader moves on through the accounts once per round for every reference, whichever
+    // refreshes start the references behind it.
+    const round = Math.floor((refresh - 1) / stale.length) + 1
     const refreshed = await refreshWithinBudget(
       rotateForRefresh(stale, refresh),
-      (reference) => checkReference(target.directoryId, reference, stored.get(reference.url), dependencies.reader, refresh, now),
+      (reference) => checkReference(target.directoryId, reference, stored.get(reference.url), dependencies.reader, round, now),
       dependencies.refreshBudgetMs ?? ARTIFACT_STATUS_REFRESH_BUDGET_MS,
     )
     await dependencies.statuses.saveStatuses(target.directoryId, target.teamId, target.workItemId, refreshed)
@@ -218,7 +222,8 @@ function needsRefresh(status: AgentRunArtifactStatus | undefined, now: Date): bo
  * @param reference - Pull request reference the Team's allowlist permits.
  * @param previous - Stored status, if any.
  * @param reader - Provider reader.
- * @param refresh - The Work Item's refresh sequence, passed on to the reader.
+ * @param round - Round of the Work Item's refreshes in which every stale reference led once,
+ * passed on to the reader.
  * @param now - Check time.
  * @returns The status to store.
  */
@@ -227,10 +232,10 @@ async function checkReference(
   reference: PullRequestArtifactReference,
   previous: AgentRunArtifactStatus | undefined,
   reader: PullRequestStatusReader,
-  refresh: number,
+  round: number,
   now: Date,
 ): Promise<AgentRunArtifactStatus> {
-  const result = await reader(workspaceId, reference, refresh)
+  const result = await reader(workspaceId, reference, round)
   if (result.kind === 'unverified') {
     // A history too long to judge is not an outage, so the earlier result would stay forever.
     if (result.reason === 'unavailable' && result.lasting !== true && previous?.verification === 'verified') return previous
@@ -285,8 +290,8 @@ export type PullRequestReaderConnectors = {
  * Each connected GitHub installation is tried in turn until one can read the pull request, so the
  * result never shows a repository that none of the Workspace's accounts can read.
  *
- * When the Workspace has more accounts than one read tries, the Work Item's refresh sequence picks
- * where among them a read starts: each refresh continues after the accounts the one before tried,
+ * When the Workspace has more accounts than one read tries, the refresh round picks where among
+ * them a read starts: each round continues after the accounts the one before tried,
  * so every account is tried within a bounded number of refreshes, whatever the timing. A read
  * without a sequence starts at a random account. An unread pull request is reported as
  * `unavailable` rather than `not-accessible`, since an untried account might read it.
@@ -382,7 +387,7 @@ function orderInstallationsForRepository(
  * account is eventually the first one tried and a slow account cannot keep the accounts behind it
  * out of every refresh's time budget.
  *
- * @param refresh - Work Item refresh sequence, from 1.
+ * @param refresh - Refresh round of the pull request, from 1.
  * @param size - Number of other accounts.
  * @param window - Accounts one read tries after the owners.
  * @returns Start position, reduced modulo `size` by the caller.
