@@ -348,7 +348,7 @@ export function WorkspaceRouteProvider() {
   const homeFocusError = homeFocusQuery.error
   const refreshHomeBadgeCount = homeFocusQuery.mutate
   const homeBadgeCount = loadedHomeBadgeCount ?? 0
-  // Mirror the unread Inbox count on the installed app icon. Keep the existing badge while
+  // Mirror the Home badge count on the installed app icon. Keep the existing badge while
   // the count is loading or failed, and clear it only for a loaded zero or a signed-out session.
   const badgeAction = resolveAppBadgeAction(Boolean(accessToken), loadedHomeBadgeCount)
   const badgeCount = badgeAction.kind === 'show' ? badgeAction.count : undefined
