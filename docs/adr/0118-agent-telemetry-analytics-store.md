@@ -81,7 +81,9 @@ ADR 0117 で、tool・待ち時間・model ごとの時間を DynamoDB に足し
   直前に境界を「今から 35 分後」まで進め（後ろへは戻さない）、`athena-results/` は境界を過ぎてから消す。Athena の DML query は
   既定で 30 分で打ち切られるので、対象の行を読めた query は境界より前に結果を書き終えている。検証は `athena-results/` の
   うち境界より前に書かれた object だけを残りとみなし、境界より後の結果（他の Workspace の query）では閉鎖を止めない。
-  やり直しの削除は境界を保つので、待ち直しは対象の object が見つかったときだけになる。この保証は DML query timeout が
+  やり直しの削除は境界を保つので、待ち直しは対象の object が見つかったときだけになる。`agent-analytics-errors/` も同じく
+  共有なので、検証は閉鎖の待機（要求から 24 時間 30 分）が終わる前に書かれた object だけを残りとみなす。待機の後は閉鎖する
+  Workspace の record は送られず、Firehose の送り直しも終わっているので、それより後の失敗 object は他の Workspace のもの。この保証は DML query timeout が
   30 分のままであることに依存するので、account の service quota でこれを上げないこととし、運用の注意に書く。
 
 ## 検討した選択肢

@@ -1038,10 +1038,13 @@ describe('AwsTenantOperationResourceOwner', () => {
     }
   })
 
-  test.each<[string, string, TenantOperationResourceOwnerResult['status']]>([
-    ['a result newer than the boundary', '2026-08-03T00:36:00.000Z', 'completed'],
-    ['a result from before the boundary', '2026-08-03T00:20:00.000Z', 'repair'],
-  ])('verifies the shared query results with %s', async (_label, resultModifiedAt, expected) => {
+  test.each<[string, string, string, TenantOperationResourceOwnerResult['status']]>([
+    ['a query result newer than the boundary', 'athena-results/', '2026-08-03T00:36:00.000Z', 'completed'],
+    ['a query result from before the boundary', 'athena-results/', '2026-08-03T00:20:00.000Z', 'repair'],
+    // The closure was requested at 2026-08-02T00:00Z, so its quiescence ended at 2026-08-03T00:30Z.
+    ['a delivery error after the quiescence', 'agent-analytics-errors/', '2026-08-03T00:40:00.000Z', 'completed'],
+    ['a delivery error from before the quiescence ended', 'agent-analytics-errors/', '2026-08-02T12:00:00.000Z', 'repair'],
+  ])('verifies the shared analytics prefixes with %s', async (_label, sharedPrefix, resultModifiedAt, expected) => {
     const workspaceId = 'workspace-1'
     const secretsManagerClient = new SecretsManagerClient({
       credentials: testCredentials,
@@ -1058,9 +1061,9 @@ describe('AwsTenantOperationResourceOwner', () => {
       requestHandler: {
         async handle(request: unknown) {
           const listedPrefix = readHttpQueryValue(request, 'prefix') ?? ''
-          // Another Workspace's query wrote a result after the deletion; every other namespace is empty.
-          const version = listedPrefix === 'athena-results/'
-            ? `<Version><Key>athena-results/query-2.csv</Key><VersionId>version-1</VersionId>` +
+          // Another Workspace wrote an object after the deletion; every other namespace is empty.
+          const version = listedPrefix === sharedPrefix
+            ? `<Version><Key>${sharedPrefix}object-2</Key><VersionId>version-1</VersionId>` +
               `<IsLatest>true</IsLatest><LastModified>${resultModifiedAt}</LastModified><Size>7</Size></Version>`
             : ''
           return createS3XmlResponse(

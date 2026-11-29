@@ -19,7 +19,7 @@ off のときは API も job も何も送りません。
 
 on の環境では、Workspace の閉鎖は分析ストアの `workspace_key` の object と共有の `agent-analytics-errors/`・`athena-results/` も消します。
 Firehose は S3 への配信に失敗すると最大 24 時間送り直すので、閉鎖のエクスポートは要求から 24 時間 30 分たってから始まります。
-削除では、対象 Workspace の object を消す前に始まった query が結果を書き終えるよう、`athena-results/` を消す前に最後の削除から 35 分待ちます。その後に他の Workspace の query が書いた結果は閉鎖を止めません。これは Athena の DML query timeout（既定 30 分）に頼っているので、account の service quota でこの値を上げないでください。
+削除では、対象 Workspace の object を消す前に始まった query が結果を書き終えるよう、`athena-results/` を消す前に最後の削除から 35 分待ちます。その後に他の Workspace の query が書いた結果や、待機の後に書かれた失敗 object は閉鎖を止めません。これは Athena の DML query timeout（既定 30 分）に頼っているので、account の service quota でこの値を上げないでください。
 
 ## 保存するもの・しないもの
 

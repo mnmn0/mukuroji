@@ -275,6 +275,11 @@ type TenantFileNamespace = {
    * deletion waits until the boundary, and verification flags only objects older than it.
    */
   readonly queryResultRole?: 'queried' | 'results'
+  /**
+   * Shared prefix that Firehose writes for every Workspace. Verification flags only objects from
+   * before the closure quiescence ended, because the closing Workspace sends nothing after it.
+   */
+  readonly verifiedAfterQuiescence?: true
 }
 
 /** Every resource cursor accepted by a lifecycle resource owner. */
@@ -1569,7 +1574,7 @@ export class AwsTenantOperationResourceOwner implements TenantOperationResourceO
     const secretTargets = this.secretDeletionTargets()
     // Trailing tables follow the secret tables. Every earlier index keeps its meaning; only the
     // final namespace check moves after them. Its only continuation position is the version
-    // marker of the shared query results.
+    // marker of a shared analytics prefix.
     const targets = [
       ...dataTargets,
       ...secretTargets,
@@ -1639,20 +1644,31 @@ export class AwsTenantOperationResourceOwner implements TenantOperationResourceO
       }
     }
     const fileNamespaces = this.fileNamespaces(operation.workspaceId)
-    for (const namespace of fileNamespaces) {
-      if (namespace.queryResultRole === 'results') {
-        const queryResults = await this.readQueryResultsBeforeBoundary(
-          job,
+    const resume = this.decodeVersionPosition(job, cursor.position)
+    // A stored marker belongs to the shared namespace whose prefix it starts with; the shared
+    // namespaces before that one were already found clear.
+    const resumeIndex = resume?.keyMarker === undefined
+      ? -1
+      : fileNamespaces.findIndex((namespace) => isPagedSharedNamespace(namespace) && resume.keyMarker?.startsWith(namespace.prefix))
+    for (const [index, namespace] of fileNamespaces.entries()) {
+      if (isPagedSharedNamespace(namespace)) {
+        if (index < resumeIndex) continue
+        const boundary = namespace.queryResultRole === 'results'
+          ? await this.readQueryResultBoundary(job)
+          : this.readClosureQuiescenceEnd(operation)
+        if (boundary === undefined) return { status: 'repair', step: 'delete-data' }
+        const shared = await this.readSharedObjectsBeforeBoundary(
           namespace,
-          this.decodeVersionPosition(job, cursor.position),
+          index === resumeIndex ? resume : undefined,
+          boundary,
         )
-        if (queryResults === 'repair') return { status: 'repair', step: 'delete-data' }
-        if (queryResults !== 'clear') {
+        if (shared === 'repair') return { status: 'repair', step: 'delete-data' }
+        if (shared !== 'clear') {
           return {
             status: 'continuing',
             nextJob: createContinuation(job, {
               targetIndex: cursor.targetIndex,
-              position: this.encodeCursor(job, queryResults),
+              position: this.encodeCursor(job, shared),
               processedCount: cursor.processedCount + 1,
             }),
           }
@@ -1808,6 +1824,25 @@ export class AwsTenantOperationResourceOwner implements TenantOperationResourceO
   }
 
   /**
+   * Returns when the closure quiescence ended: after it, Firehose writes nothing more for the
+   * closing Workspace, including delivery errors.
+   *
+   * @param operation - Durable closure operation.
+   * @returns Epoch milliseconds.
+   */
+  private readClosureQuiescenceEnd(operation: TenantOperation): number {
+    const requestedAt = Date.parse(operation.requestedAt)
+    if (!Number.isFinite(requestedAt)) {
+      throw new TenantAdministrationError(
+        503,
+        'TenantClosureQuiescenceClockInvalid',
+        'Tenant closure quiescence timestamp is invalid.',
+      )
+    }
+    return requestedAt + AGENT_ANALYTICS_CLOSURE_QUIESCENCE_SECONDS * 1_000
+  }
+
+  /**
    * Reads the closure's query-result boundary: epoch milliseconds after which a result in the shared
    * query-result prefix cannot hold the closing Workspace's rows.
    *
@@ -1876,25 +1911,24 @@ export class AwsTenantOperationResourceOwner implements TenantOperationResourceO
   }
 
   /**
-   * Reads one page of the shared query results and tells whether it holds an object older than the
-   * closure's boundary, which may copy the closing Workspace's rows. Newer results belong to queries
-   * that started after the Workspace's objects were gone, so other Workspaces' use of Athena cannot
-   * hold the closure. A long listing continues in the next job from the returned marker; objects
-   * written after that are newer than the boundary, so resuming is safe.
+   * Reads one page of a shared analytics prefix and tells whether it holds an object from before the
+   * given boundary, which may copy the closing Workspace's rows. Later objects come from other
+   * Workspaces (query results of queries that started after the Workspace's objects were gone, or
+   * delivery errors after the closure quiescence), so their use of analytics cannot hold the
+   * closure. A long listing continues in the next job from the returned marker; objects written
+   * after that are later than the boundary, so resuming is safe.
    *
-   * @param job - Current verification queue job.
-   * @param namespace - Shared query-result namespace.
+   * @param namespace - Shared namespace.
    * @param start - Version marker to continue from, or undefined for the first page.
-   * @returns `repair` when deletion must run again, `clear` when no older object remains, or the
+   * @param boundary - Epoch milliseconds after which an object cannot hold the Workspace's rows.
+   * @returns `repair` when deletion must run again, `clear` when no earlier object remains, or the
    *   marker of the next page.
    */
-  private async readQueryResultsBeforeBoundary(
-    job: TenantOperationExecutionJob,
+  private async readSharedObjectsBeforeBoundary(
     namespace: TenantFileNamespace,
     start: VersionCursor | undefined,
+    boundary: number,
   ): Promise<'repair' | 'clear' | VersionCursor> {
-    const boundary = await this.readQueryResultBoundary(job)
-    if (boundary === undefined) return 'repair'
     const response = await this.s3Client.send(new ListObjectVersionsCommand({
       Bucket: namespace.bucketName,
       Prefix: namespace.prefix,
@@ -2734,6 +2768,17 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
+/**
+ * Tells whether verification pages a shared analytics prefix and compares its objects to a
+ * boundary instead of requiring it to be empty.
+ *
+ * @param namespace - File namespace.
+ * @returns True for the shared delivery errors and query results.
+ */
+function isPagedSharedNamespace(namespace: TenantFileNamespace): boolean {
+  return namespace.queryResultRole === 'results' || namespace.verifiedAfterQuiescence === true
+}
+
 /** Tables of the agent telemetry analytics store, each under its own prefix (ADR 0118). */
 const AGENT_ANALYTICS_TABLE_PREFIXES = ['events', 'runs', 'work-items'] as const
 
@@ -2765,6 +2810,7 @@ function agentAnalyticsNamespaces(bucketName: string | undefined, workspaceId: s
       prefix: 'agent-analytics-errors/',
       exportDirectory: 'agent-analytics-errors',
       skippedByExport: true,
+      verifiedAfterQuiescence: true,
     },
     {
       // Athena writes each query's result under one shared prefix, so a result can copy any
