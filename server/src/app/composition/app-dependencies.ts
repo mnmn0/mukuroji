@@ -74,6 +74,7 @@ import type { ProjectRaidLogStore } from '../../modules/project-raid-log'
 import type { ProjectDecisionLogStore } from '../../modules/project-decision-log'
 import type { ProjectExpenseStore } from '../../modules/project-budget'
 import type { CalendarFeedStore } from '../../modules/calendar-feeds'
+import type { SlackIngestDependencies } from './slack-ingest'
 import type { MutationAuditContext } from '../../modules/audit'
 import type { ProjectStatusShareStore } from '../../modules/project-status-shares'
 import type { WeeklyReportStore } from '../../modules/weekly-reports'
@@ -106,6 +107,7 @@ import type {
   RuntimeControlProvider,
 } from '../../infrastructure/runtime/runtime-control'
 import type { AuditExportService } from '../../modules/audit/audit-export'
+import type { GitHubIntegrationDependencies } from './github-integration'
 
 /** DynamoDB transaction item shared only by adapters assembled at the API composition boundary. */
 type AutomationCompositionTransactionItem =
@@ -243,6 +245,8 @@ export interface WorkItemDependencies {
   projectExpenses: ProjectExpenseStore
   /** Provides members' signed calendar feeds and their token lookup rows. */
   calendarFeeds: CalendarFeedStore<MutationAuditContext, AutomationCompositionTransactionItem>
+  /** Provides the GitHub App integration behind the pull request review inbox (ADR 0079). */
+  githubIntegration: GitHubIntegrationDependencies
   /** Provides each Project's read-only status report share links. */
   projectStatusShares: ProjectStatusShareStore
   /** Provides members' saved and submitted weekly reports. */
@@ -319,6 +323,8 @@ export interface DeveloperPlatformDependencies {
   workItemImportQueue: WorkItemImportQueue
   /** Enqueues Public API replays on the durable Webhook delivery queue. */
   queueWebhookDelivery: NonNullable<PublicApiDependencies['queueWebhookDelivery']>
+  /** Provides the Slack channel ingest settings, rows, and worker queue (ADR 0113). */
+  slackIngest: SlackIngestDependencies
 }
 
 /** Provides dependencies required by time-tracking routes. */
