@@ -150,3 +150,27 @@ test('skips a retired webhook version that another run deferred after the due in
     secrets: [{ workspaceId: 'workspace-1', secretVersion: row.secretVersion, attempts: 1 }],
   })
 })
+
+test('sets aside a retired webhook row whose IDs are blank instead of failing the whole run', async () => {
+  const key = { recipientKey: 'workspace-1#!channel-secret-cleanup', notificationKey: 'SECRET#team#core#00000000-0000-4000-8000-000000000001' }
+  const row = {
+    ...key, itemType: 'channel-secret-cleanup', workspaceId: 'workspace-1', scope: 'team', teamId: '  ',
+    secretVersion: '00000000-0000-4000-8000-000000000001', attempts: 1,
+    slackQueueShard: 'channel-secret-cleanup', slackNextAttemptAt: now.toISOString(),
+  }
+  const updates: unknown[] = []
+  const client = {
+    async send(command: unknown): Promise<Record<string, unknown>> {
+      if (command instanceof QueryCommand) return { Items: [key] }
+      if (command instanceof GetCommand) return { Item: row }
+      if (command instanceof UpdateCommand) {
+        updates.push(command.input.Key)
+        return {}
+      }
+      throw new Error('Unexpected command')
+    },
+  }
+  const store = new DynamoDbChannelPostStore(client, 'NotificationsTable')
+  await expect(store.listDueRetiredSecrets(now, 20)).resolves.toEqual({ secrets: [], invalidCount: 1 })
+  expect(updates).toEqual([key])
+})

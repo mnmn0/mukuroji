@@ -317,6 +317,19 @@ describe('convertMarkdownToPageBlocks', () => {
       .toEqual({ ok: false, code: 'block-too-long' })
   })
 
+  test('keeps a long list whole across a pipe continuation line or a fence indented differently at each end', () => {
+    const item = 'x'.repeat(30_000)
+    expect(convertMarkdownToPageBlocks(`1. ${item}\n| continuation\n\n1. ${item}`, (prefix) => prefix))
+      .toEqual({ ok: false, code: 'block-too-long' })
+    expect(convertMarkdownToPageBlocks(`1. lead\n  ~~~\nx\n~~~\n1. ${item}\n\n1. ${item}`, (prefix) => prefix))
+      .toEqual({ ok: false, code: 'block-too-long' })
+  })
+
+  test('ends the list at a table, so the item after it starts a new section', () => {
+    const blocks = convert('1. item\n| a | b |\n| --- | --- |\n| 1 | 2 |\n\n1. next').blocks
+    expect(JSON.stringify(blocks)).toContain('| --- | --- |')
+  })
+
   test('keeps a first heading when backticks inside pre open no fence', () => {
     const result = convertMarkdownToPageBlocks('# Page\n\n<pre>\n```\n</pre>\n\n# Other', (prefix) => prefix)
     expect(result.ok).toBe(true)

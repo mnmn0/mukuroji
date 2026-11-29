@@ -668,7 +668,13 @@ function joinListSections(sections: readonly string[]): string[] {
 }
 
 /** Unindented line that starts a block other than a list item or paragraph text. */
-const OTHER_BLOCK_START = /^(?:#{1,6}(?:[ \t]|$)|>|<|(?:[*_-][ \t]*){3,}$|\|)/u
+const OTHER_BLOCK_START = /^(?:#{1,6}(?:[ \t]|$)|>|<|(?:[*_-][ \t]*){3,}$)/u
+
+/**
+ * GFM table delimiter row, such as `| --- | :-: |`. A line that starts with `|` begins a table only
+ * when such a row follows it; otherwise it continues the list item as text.
+ */
+const TABLE_DELIMITER_ROW = /^\|?[ \t]*:?-+:?[ \t]*(?:\|[ \t]*:?-+:?[ \t]*)*\|?[ \t]*$/u
 
 /**
  * Tells whether a section, which holds no blank line outside fenced code, ends inside a list: its
@@ -680,17 +686,27 @@ const OTHER_BLOCK_START = /^(?:#{1,6}(?:[ \t]|$)|>|<|(?:[*_-][ \t]*){3,}$|\|)/u
 function endsInList(section: string): boolean {
   let inList = false
   let fence: string | undefined
-  for (const line of section.split('\n')) {
+  let container: FenceContainer = { quoted: false, column: 0 }
+  const lines = section.split('\n')
+  for (const [index, line] of lines.entries()) {
+    // Fences are tracked as the blank-line split tracks them, indented openers and closers included.
+    if (fence !== undefined && leavesFenceContainer(line, container)) fence = undefined
     if (fence !== undefined) {
-      if (closesFence(line, fence)) fence = undefined
+      if (closesNestedFence(line, fence, container)) fence = undefined
       continue
     }
-    if (/^[ \t]/u.test(line)) continue
-    const open = readFenceOpening(line)
+    const indented = /^[ \t]/u.test(line)
+    const open = readFenceOpening(fenceContent(line))
     if (open !== undefined) {
       fence = open
-      inList = false
-    } else if (OTHER_BLOCK_START.test(line) || isBlockBoundary(line)) {
+      container = readFenceContainer(line)
+      // An indented fence belongs to the open list item; an unindented one ends the list.
+      if (!indented) inList = false
+      continue
+    }
+    if (indented) continue
+    const startsTable = line.startsWith('|') && TABLE_DELIMITER_ROW.test(lines[index + 1] ?? '')
+    if (startsTable || OTHER_BLOCK_START.test(line) || isBlockBoundary(line)) {
       inList = false
     } else if (LIST_ITEM_START.test(line)) {
       inList = true

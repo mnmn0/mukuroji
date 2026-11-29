@@ -590,12 +590,16 @@ function retiredSecretKey(workspaceId: string, target: ChannelDestinationTarget,
  */
 function parseRetiredSecretRow(row: Record<string, unknown>): RetiredChannelSecret | undefined {
   const { workspaceId, scope, teamId, projectId, secretVersion, attempts, itemType } = row
-  if (itemType !== retiredSecretItemType || typeof workspaceId !== 'string' || typeof teamId !== 'string' || teamId === '') return undefined
+  // Blank IDs would make the key builder throw, so the row is reported as unreadable instead.
+  if (
+    itemType !== retiredSecretItemType || typeof workspaceId !== 'string' || workspaceId.trim() === '' ||
+    typeof teamId !== 'string' || teamId.trim() === ''
+  ) return undefined
   if (typeof secretVersion !== 'string' || !isChannelDestinationSecretVersion(secretVersion)) return undefined
   if (typeof attempts !== 'number' || !Number.isSafeInteger(attempts) || attempts < 0) return undefined
   let target: ChannelDestinationTarget
   if (scope === 'team') target = { scope, teamId }
-  else if (scope === 'project' && typeof projectId === 'string' && projectId !== '') target = { scope, teamId, projectId }
+  else if (scope === 'project' && typeof projectId === 'string' && projectId.trim() !== '') target = { scope, teamId, projectId }
   else return undefined
   const key = retiredSecretKey(workspaceId, target, secretVersion)
   if (row.recipientKey !== key.recipientKey || row.notificationKey !== key.notificationKey) return undefined
