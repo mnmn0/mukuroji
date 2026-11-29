@@ -386,8 +386,12 @@ async function runBackfillPage(context: JobContext, job: Extract<SlackIngestJob,
       try {
         replies = await context.slack.replies(job.channelId, parentTs, oldest, replyCursor)
       } catch (error) {
-        // A thread deleted after its parent was listed ends that thread only.
-        if (error instanceof SlackIngestError && error.code === 'SlackThreadNotFound') break
+        // A thread deleted after its parent was listed ends that thread only, and is logged so a
+        // completed load that skipped it can be told apart.
+        if (error instanceof SlackIngestError && error.code === 'SlackThreadNotFound') {
+          console.warn('Slack thread was not found during backfill; its replies were skipped.', { channelId: job.channelId, parentTs })
+          break
+        }
         throw error
       }
       for (const rawReply of replies.messages) {

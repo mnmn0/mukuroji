@@ -896,7 +896,13 @@ test('a deleted thread ends only that thread, and a repeated replies cursor stop
     ],
   })
   slack.repliesErrors.set(gone, new SlackIngestError('not-found', 'SlackThreadNotFound', 'gone'))
-  expect(await runSlackIngestJob({ kind: 'backfill', workspaceId: WS, channelId: CHANNEL, mappingRevision: 1 }, ports)).toBe('completed')
+  const warn = spyOn(console, 'warn').mockImplementation(() => undefined)
+  try {
+    expect(await runSlackIngestJob({ kind: 'backfill', workspaceId: WS, channelId: CHANNEL, mappingRevision: 1 }, ports)).toBe('completed')
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('was not found'), { channelId: CHANNEL, parentTs: gone })
+  } finally {
+    warn.mockRestore()
+  }
   expect((await store.getChannel(WS, CHANNEL))?.backfill).toEqual({ status: 'completed', importedCount: 2 })
 
   // A cursor handed back unchanged fails the job, keeping the count of what it stored.
