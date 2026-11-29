@@ -262,36 +262,36 @@ function WorkspaceRouteStoryHarness({
  */
 function HomeQueueStory() {
   return (
-    <div className="grid gap-4">
-      <HomeQueue
-        describeWorkItem={() => 'コアチーム'}
-        isActionPending={() => false}
-        locale="ja"
-        onComplete={() => Promise.resolve()}
-        onDismissMutationError={() => undefined}
-        onDismissSnoozeFeedback={() => undefined}
-        onOpenItem={() => undefined}
-        onOpenPath={() => undefined}
-        onRetry={() => undefined}
-        onSnooze={() => Promise.resolve()}
-        onUndoSnooze={() => Promise.resolve()}
-        onUpdatePolicy={() => Promise.resolve()}
-        queue={createHomeQueue(
-          focusQueueResponseFixture,
-          { toReview: toReviewInboxFixture.items, created: createdInboxFixture.items },
-          () => true,
-        )}
-        resolveLaterUntil={() => '2026-11-30T00:00:00.000Z'}
-        response={focusQueueResponseFixture}
-        t={t}
-      />
-      <HomeNotifications
-        controller={notificationInboxControllerFixture}
-        locale="ja"
-        onOpenPath={() => undefined}
-        t={t}
-      />
-    </div>
+    <HomeQueue
+      describeWorkItem={() => 'コアチーム'}
+      footer={(
+        <HomeNotifications
+          controller={notificationInboxControllerFixture}
+          locale="ja"
+          onOpenPath={() => undefined}
+          t={t}
+        />
+      )}
+      isActionPending={() => false}
+      locale="ja"
+      onComplete={() => Promise.resolve()}
+      onDismissMutationError={() => undefined}
+      onDismissSnoozeFeedback={() => undefined}
+      onOpenItem={() => undefined}
+      onOpenPath={() => undefined}
+      onRetry={() => undefined}
+      onSnooze={() => Promise.resolve()}
+      onUndoSnooze={() => Promise.resolve()}
+      onUpdatePolicy={() => Promise.resolve()}
+      queue={createHomeQueue(
+        focusQueueResponseFixture,
+        { toReview: toReviewInboxFixture.items, created: createdInboxFixture.items },
+        () => true,
+      )}
+      resolveLaterUntil={() => '2026-11-30T00:00:00.000Z'}
+      response={focusQueueResponseFixture}
+      t={t}
+    />
   )
 }
 

@@ -71,6 +71,8 @@ export type HomeQueueProps = {
   resolveLaterUntil: () => string
   /** Localized message resolver. */
   t: (key: MessageKey) => string
+  /** Group the page adds below the Work Items, such as unread notifications. */
+  footer?: ReactNode
 }
 
 /**
@@ -150,6 +152,7 @@ export function HomeQueue(props: HomeQueueProps) {
           </div>
         </details>
       ) : null}
+      {props.footer}
       {response ? <HomePolicySettings {...props} response={response} /> : null}
     </div>
   )

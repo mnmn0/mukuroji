@@ -110,6 +110,14 @@ export function HomePage() {
         />
         <HomeQueue
           describeWorkItem={describeWorkItem}
+          footer={(
+            <HomeNotifications
+              controller={notifications}
+              locale={workspace.locale}
+              onOpenPath={(path) => navigate(path)}
+              t={t}
+            />
+          )}
           hasError={Boolean(focusQuery.error)}
           isActionPending={mutations.isPending}
           isLoading={focusQuery.isLoading}
@@ -133,12 +141,6 @@ export function HomePage() {
           snoozeFeedback={mutations.snoozeFeedback}
           t={t}
           {...(focusQuery.data ? { response: focusQuery.data } : {})}
-        />
-        <HomeNotifications
-          controller={notifications}
-          locale={workspace.locale}
-          onOpenPath={(path) => navigate(path)}
-          t={t}
         />
       </div>
     </WorkspaceRouteContent>
