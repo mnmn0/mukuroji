@@ -458,7 +458,7 @@ Phase / Milestone を持つテンプレートを適用するときは、Phase �
   影響を確認してから変えてください。
   自分のカレンダーに表示するだけなら、各メンバーがカレンダーフィードを使えます（[メンバー向けガイド](member.md)）。
 - **GitHub リポジトリ**: GitHub App が読める repository を Team に紐付けます（owner / admin）。紐付けた repository の
-  pull request は、その Team を見られるメンバーの **レビュー** 画面と受信箱に出ます（[メンバー向けガイド](member.md)）。
+  pull request は、その Team を見られるメンバーの **ホーム** に出ます（[メンバー向けガイド](member.md)）。
   紐付けを外すと、その repository の pull request はすぐ表示されなくなります。GitHub App の作成と secret の登録は
   運用者が行います（手順は [`docs/github-integration.md`](../github-integration.md)）。設定前は「GitHub App がまだ
   設定されていません」と表示されます。メンバーが誤った GitHub のユーザー名を登録したときは、

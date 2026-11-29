@@ -4,8 +4,6 @@ import { expect, test } from '@playwright/test'
  * Stories whose rendering is deterministic: no play function, no live data, and no timers.
  */
 const visualStoryIds = [
-  'application-pages-workspaceroutes--my-tasks-route',
-  'application-pages-workspaceroutes--inbox-route',
   'application-pages-workspaceroutes--settings-route',
   'application-pages-reportspage--overview',
   'application-pages-planningpage--timeline',

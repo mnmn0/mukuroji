@@ -44,7 +44,7 @@ const meta = {
     labels: createSidebarLabels('ja'),
     defaultActiveTeamId: 'johns-first-team',
     defaultActiveProjectId: 'refero',
-    inboxCount: 3,
+    homeBadge: 3,
     isMobileOpen: false,
     mobileCloseLabel: 'サイドバーを閉じる',
     mobileDialogLabel: 'モバイルサイドバー',

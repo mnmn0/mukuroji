@@ -33,16 +33,27 @@ export function resolveFocusQueueResponse(
   return authorizationFailed ? undefined : response
 }
 
+/** Options of {@link useFocusQueue}. */
+export type UseFocusQueueOptions = {
+  /**
+   * Whether this caller polls the queue. The shell reads the same cached snapshot for the Home
+   * badge without polling, so only the page that lists the queue keeps it fresh.
+   */
+  poll?: boolean
+}
+
 /**
  * Loads and refreshes the caller's permission-filtered Focus queue.
  *
  * @param accessToken - Session bearer token.
  * @param enabled - Whether the current route may load Workspace data.
+ * @param options - Whether this caller polls the queue; it does by default.
  * @returns Focus data, loading state, error, key, and cache mutator.
  */
 export function useFocusQueue(
   accessToken: string | undefined,
   enabled: boolean,
+  { poll = true }: UseFocusQueueOptions = {},
 ) {
   const key = createFocusQueueKey(accessToken, enabled)
   const query = useSWR(
@@ -50,7 +61,7 @@ export function useFocusQueue(
     ([, token]) => getFocusQueue(token),
     {
       dedupingInterval: 2_000,
-      refreshInterval: focusQueueRefreshInterval,
+      refreshInterval: poll ? focusQueueRefreshInterval : 0,
       refreshWhenHidden: false,
       refreshWhenOffline: false,
       revalidateOnFocus: true,

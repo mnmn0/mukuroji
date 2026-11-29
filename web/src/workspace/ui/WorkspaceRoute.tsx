@@ -76,31 +76,15 @@ const homeRouteMetadata: WorkspaceRouteMetadata = {
   activeNavId: 'home',
   titleKey: 'workspace.home.title',
 }
-const focusRouteMetadata: WorkspaceRouteMetadata = {
-  activeNavId: 'home',
-  titleKey: 'workspace.focus.title',
-}
 const updatesRouteMetadata: WorkspaceRouteMetadata = {
   activeNavId: 'home',
   titleKey: 'updates.title',
-}
-const reviewsRouteMetadata: WorkspaceRouteMetadata = {
-  activeNavId: 'home',
-  titleKey: 'githubReviews.title',
-}
-const myTasksRouteMetadata: WorkspaceRouteMetadata = {
-  activeNavId: 'home',
-  titleKey: 'workspace.myTasks.title',
 }
 const workspaceWorkloadRouteMetadata: WorkspaceRouteMetadata = {
   titleKey: 'workspaceWorkload.title',
 }
 const workItemsRouteMetadata: WorkspaceRouteMetadata = {
   titleKey: 'workItems.crossProject.title',
-}
-const inboxRouteMetadata: WorkspaceRouteMetadata = {
-  activeNavId: 'home',
-  titleKey: 'workspace.inbox.title',
 }
 const helpRouteMetadata: WorkspaceRouteMetadata = {
   activeNavId: 'help',
@@ -438,7 +422,7 @@ function WorkspaceRouteShell({
             ? activeProjectTeamId ?? null
             : undefined}
           closeMobileOnSelect={metadata?.closeMobileOnSelect}
-          inboxCount={workspace.inboxCount}
+          homeBadge={workspace.homeBadgeCount}
           isAllProjectsActive={location.pathname === createProjectsPath()}
           isQuickAccessSaving={
             workspace.isQuickAccessLoading || workspace.isQuickAccessSaving
@@ -550,7 +534,7 @@ function WorkspaceRouteShell({
         )}
         <MobileTabBar
           activeTab={isMobileSidebarOpen ? 'menu' : resolveMobileTab(location.pathname, metadata)}
-          homeBadge={workspace.inboxCount}
+          homeBadge={workspace.homeBadgeCount}
           labels={mobileTabLabels}
           onSelect={(tab) => {
             closeMobileSidebar()
@@ -687,14 +671,7 @@ function resolveWorkspaceRouteMetadata(
     return homeRouteMetadata
   }
 
-  if (matchPath('/focus', pathname)) {
-    return focusRouteMetadata
-  }
   if (matchPath('/updates', pathname)) return updatesRouteMetadata
-
-  if (matchPath('/my-tasks', pathname)) {
-    return myTasksRouteMetadata
-  }
 
   if (matchPath('/workload', pathname)) return workspaceWorkloadRouteMetadata
 
@@ -702,11 +679,6 @@ function resolveWorkspaceRouteMetadata(
     return workItemsRouteMetadata
   }
 
-  if (matchPath('/reviews', pathname)) return reviewsRouteMetadata
-
-  if (matchPath('/inbox', pathname)) {
-    return inboxRouteMetadata
-  }
 
   if (matchPath('/help', pathname)) {
     return helpRouteMetadata

@@ -1,0 +1,158 @@
+import { useId, useState } from 'react'
+import type { Locale, MessageKey } from '../../shared/i18n/i18n'
+import type { InboxNotification } from '../api'
+import { resolveNotificationPath } from '../model/paths'
+import { resolveNotificationEventKey, resolveNotificationSummary } from '../model/notificationLabels'
+import type { NotificationInboxController } from '../mutations/useNotifications'
+
+/** Number of unread notifications Home shows before "show more". */
+const collapsedNotificationCount = 3
+
+/** Props of {@link HomeNotifications}. */
+export type HomeNotificationsProps = {
+  /** Unread notifications and the actions on them. */
+  controller: NotificationInboxController
+  /** Reader's language. */
+  locale: Locale
+  /** Opens an application path. */
+  onOpenPath: (path: string) => void
+  /** Localized message resolver. */
+  t: (key: MessageKey) => string
+}
+
+/**
+ * The notifications group at the bottom of Home: unread notifications, newest first.
+ * Opening one marks it read. The group is left out while nothing is unread.
+ *
+ * @param props - Unread notifications and their actions.
+ * @returns The group, or nothing.
+ */
+export function HomeNotifications({ controller, locale, onOpenPath, t }: HomeNotificationsProps) {
+  const titleId = useId()
+  const [expanded, setExpanded] = useState(false)
+  const notifications = controller.notifications.filter((notification) => notification.state === 'unread')
+  if (controller.hasLoadError && notifications.length === 0) {
+    return (
+      <p className="text-app-meta text-[var(--workbench-muted)]" data-testid="home-notifications-error" role="status">
+        {t('workspace.inbox.loadError')}
+      </p>
+    )
+  }
+  if (notifications.length === 0) return null
+  const shown = expanded ? notifications : notifications.slice(0, collapsedNotificationCount)
+  const hiddenCount = Math.max(controller.unreadCount, notifications.length) - shown.length
+
+  return (
+    <section aria-labelledby={titleId} className="grid gap-2" data-testid="home-group-notifications">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h2 className="flex items-center gap-2 text-app-body font-semibold text-[var(--workbench-text)]" id={titleId}>
+          {t('workspace.home.group.notifications')}
+          <span className="text-app-meta font-semibold tabular-nums text-[var(--workbench-muted)]">
+            {Math.max(controller.unreadCount, notifications.length)}
+          </span>
+        </h2>
+        <button
+          className="min-h-[44px] rounded-md px-3 text-app-meta font-semibold text-[var(--workbench-muted)] hover:bg-[var(--workbench-surface-muted)] disabled:opacity-50"
+          disabled={controller.pendingNotificationId !== undefined}
+          onClick={() => void controller.markAllRead()}
+          type="button"
+        >
+          {t('workspace.inbox.markAllRead')}
+        </button>
+      </div>
+      <div className="overflow-hidden rounded-lg border border-[var(--workbench-border)] bg-[var(--workbench-surface)]">
+        <ul className="divide-y divide-[var(--workbench-border)]">
+          {shown.map((notification) => (
+            <HomeNotificationRow
+              key={notification.id}
+              disabled={controller.pendingNotificationId === notification.id}
+              locale={locale}
+              notification={notification}
+              onOpen={() => {
+                const path = resolveNotificationPath(notification)
+                void controller.markRead(notification).then(() => {
+                  if (path) onOpenPath(path)
+                })
+              }}
+              t={t}
+            />
+          ))}
+        </ul>
+        {hiddenCount > 0 && !expanded ? (
+          <button
+            className="block min-h-[44px] w-full border-t border-[var(--workbench-border)] px-4 text-left text-app-meta font-semibold text-[var(--workbench-primary-text)] hover:bg-[var(--workbench-surface-muted)]"
+            onClick={() => {
+              setExpanded(true)
+              if (controller.hasMore) void controller.loadMore()
+            }}
+            type="button"
+          >
+            {t('workspace.home.notifications.showMore').replace('{count}', String(hiddenCount))}
+          </button>
+        ) : null}
+      </div>
+    </section>
+  )
+}
+
+/**
+ * One unread notification: what happened and where.
+ *
+ * @param props - Notification, its open action, and labels.
+ * @returns The list item.
+ */
+function HomeNotificationRow({ disabled, locale, notification, onOpen, t }: {
+  /** Whether the row's update is in flight. */
+  disabled: boolean
+  /** Reader's language. */
+  locale: Locale
+  /** Notification shown in the row. */
+  notification: InboxNotification
+  /** Marks the notification read and opens what it is about. */
+  onOpen: () => void
+  /** Localized message resolver. */
+  t: (key: MessageKey) => string
+}) {
+  const eventLabel = t(resolveNotificationEventKey(notification.eventType))
+  const title = [notification.workItemKey, notification.title?.trim()].filter(Boolean).join(' ') || eventLabel
+  const summary = resolveNotificationSummary(notification, eventLabel, t, locale)
+  return (
+    <li data-testid={`home-notification-${notification.id.replaceAll(/[^a-z0-9-]+/gi, '-').toLowerCase()}`}>
+      <button
+        className="grid w-full gap-0.5 px-4 py-3 text-left hover:bg-[var(--workbench-surface-muted)] disabled:opacity-60"
+        disabled={disabled}
+        onClick={onOpen}
+        type="button"
+      >
+        <span className="flex flex-wrap items-center gap-x-2 text-app-caption">
+          <span className="font-semibold text-[var(--workbench-primary-text)]">{eventLabel}</span>
+          <time className="text-[var(--workbench-muted)]" dateTime={notification.occurredAt}>
+            {formatNotificationTime(notification.occurredAt, locale)}
+          </time>
+        </span>
+        <span className="truncate text-app-body font-semibold text-[var(--workbench-text)]">{title}</span>
+        {summary && summary !== title ? (
+          <span className="truncate text-app-caption text-[var(--workbench-muted)]">{summary}</span>
+        ) : null}
+      </button>
+    </li>
+  )
+}
+
+/**
+ * Formats when a notification arrived, as month, day, and time.
+ *
+ * @param value - ISO timestamp.
+ * @param locale - Reader's language.
+ * @returns Short local time, or the raw value when it is not a date.
+ */
+function formatNotificationTime(value: string, locale: Locale): string {
+  const date = new Date(value)
+  if (Number.isNaN(date.getTime())) return value
+  return new Intl.DateTimeFormat(locale === 'ja' ? 'ja-JP' : 'en-US', {
+    month: 'short',
+    day: 'numeric',
+    hour: '2-digit',
+    minute: '2-digit',
+  }).format(date)
+}

@@ -429,9 +429,9 @@ export type SidebarProps = {
   /** Whether an uncontrolled sidebar should select its first Project initially. */
   autoSelectInitialProject?: boolean
   /**
-   * 受信箱の未読件数です。
+   * ホームに出す対応待ちの件数です。
    */
-  inboxCount?: number
+  homeBadge?: number
   /**
    * サイドバーに表示するチーム一覧です。
    */
@@ -667,7 +667,7 @@ const defaultLabels: SidebarLabels = {
   issues: 'タスク',
   members: 'メンバー',
   projectGroup: 'プロジェクト',
-  unreadCount: (count) => `${count}件の未読`,
+  unreadCount: (count) => `対応待ち ${count}件`,
   nav: {
     home: 'ホーム',
     reports: '分析',
@@ -752,7 +752,7 @@ export function Sidebar({
   defaultCreatePanelOpen = false,
   defaultQuickAccessManagerOpen = false,
   autoSelectInitialProject = true,
-  inboxCount = 0,
+  homeBadge = 0,
   teams,
   quickAccessProjects = [],
   isQuickAccessSaving = false,
@@ -1032,7 +1032,7 @@ export function Sidebar({
             <SidebarGroupHeading collapsed={isCollapsed} label={resolvedLabels.groupMine} />
             <NavButton
               active={activeNavId === 'home'}
-              badge={inboxCount}
+              badge={homeBadge}
               collapsed={isCollapsed}
               icon={HomeIcon}
               label={resolvedLabels.nav.home}

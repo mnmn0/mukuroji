@@ -69,15 +69,7 @@ export const appRoutes: RouteObject[] = [
                     path: '/home',
                     lazy: lazyPage(async () => (await import('../pages/workspace/HomePage')).HomePage),
                   },
-                  {
-                    path: '/focus',
-                    lazy: lazyPage(async () => (await import('../pages/workspace/FocusPage')).FocusPage),
-                  },
                   { path: '/updates', lazy: lazyPage(async () => (await import('../pages/workspace/UpdateFeedPage')).UpdateFeedPage) },
-                  {
-                    path: '/my-tasks',
-                    lazy: lazyPage(async () => (await import('../pages/workspace/MyTasksPage')).MyTasksPage),
-                  },
                   {
                     path: '/workload',
                     lazy: lazyPage(async () => (await import('../pages/workspace/WorkspaceWorkloadPage')).WorkspaceWorkloadPage),
@@ -85,14 +77,6 @@ export const appRoutes: RouteObject[] = [
                   {
                     path: '/work-items',
                     lazy: lazyPage(async () => (await import('../pages/workspace/WorkItemsPage')).WorkItemsPage),
-                  },
-                  {
-                    path: '/reviews',
-                    lazy: lazyPage(async () => (await import('../pages/workspace/ReviewsPage')).ReviewsPage),
-                  },
-                  {
-                    path: '/inbox',
-                    lazy: lazyPage(async () => (await import('../pages/workspace/InboxPage')).InboxPage),
                   },
                   {
                     path: '/help',

@@ -86,7 +86,7 @@ const meta = {
     labels: createSidebarLabels('ja'),
     defaultActiveTeamId: 'johns-first-team',
     defaultActiveProjectId: 'refero',
-    inboxCount: 3,
+    homeBadge: 3,
     onArchiveProject: async () => undefined,
     onArchiveTeam: async () => undefined,
     onCreateProject: async () => undefined,
@@ -144,7 +144,7 @@ export const English: Story = {
 export const UnreadInbox: Story = {
   args: {
     activeNavId: 'home',
-    inboxCount: 128,
+    homeBadge: 128,
   },
 }
 

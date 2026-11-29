@@ -1,11 +1,9 @@
 import { afterEach, expect, test } from 'bun:test'
 import { renderToStaticMarkup } from 'react-dom/server'
-import { MemoryRouter } from 'react-router'
 import { readPullRequestInbox, saveGitHubRepositoryLink } from '../src/features/github-reviews/api/githubReviews'
-import { createdInboxFixture, githubReviewTeamsFixture, repositoryLinksFixture, toReviewInboxFixture } from '../src/features/github-reviews/fixtures'
+import { githubReviewTeamsFixture, repositoryLinksFixture, toReviewInboxFixture } from '../src/features/github-reviews/fixtures'
 import { GitHubLoginPanel } from '../src/features/github-reviews/ui/GitHubLoginPanel'
 import { GitHubRepositoryLinksPanel } from '../src/features/github-reviews/ui/GitHubRepositoryLinksPanel'
-import { PullRequestInbox, type PullRequestInboxProps } from '../src/features/github-reviews/ui/PullRequestInbox'
 import { createTranslator } from '../src/shared/i18n/i18n'
 
 const originalFetch = globalThis.fetch
@@ -16,63 +14,6 @@ afterEach(() => {
 
 /** Callback that ignores its call. */
 const noop = () => undefined
-
-/**
- * Renders the inbox with stubbed callbacks.
- *
- * @param overrides - Props to replace.
- * @returns Static markup.
- */
-function renderInbox(overrides: Partial<PullRequestInboxProps> = {}): string {
-  const names = new Map<string, string>(githubReviewTeamsFixture.map((team) => [team.id, team.name]))
-  return renderToStaticMarkup(
-    <MemoryRouter>
-      <PullRequestInbox
-        formatDateTime={(value) => value.slice(0, 10)}
-        hasLoadError={false}
-        inbox={toReviewInboxFixture}
-        isLoading={false}
-        loginSettingsPath="/settings/personal#settings-github"
-        t={createTranslator('ja')}
-        teamName={(teamId) => names.get(teamId)}
-        view="to-review"
-        onReload={noop}
-        onViewChange={noop}
-        {...overrides}
-      />
-    </MemoryRouter>,
-  )
-}
-
-test('groups pull requests by section and shows failed checks and conflicts', () => {
-  const html = renderInbox()
-  expect(html.indexOf('pull-request-section-ready-to-merge')).toBeLessThan(html.indexOf('pull-request-section-open'))
-  expect(html).toContain('acme/web#31')
-  expect(html).toContain('unit-tests, lint')
-  expect(html).toContain('conflict あり')
-  expect(html).toContain('https://github.com/acme/app/pull/12')
-  expect(html).toContain('Web')
-  expect(html).not.toContain('pull-request-section-merged')
-})
-
-test('shows the merged section and the draft badge of the member\'s own pull requests', () => {
-  const html = renderInbox({ view: 'created', inbox: createdInboxFixture })
-  expect(html).toContain('pull-request-section-merged')
-  expect(html).toContain('Draft')
-  expect(html).toContain('CI 実行中')
-})
-
-test('asks for a GitHub login and explains a missing App', () => {
-  expect(renderInbox({ inbox: { configured: true, view: 'to-review', items: [] } })).toContain('/settings/personal#settings-github')
-  expect(renderInbox({ inbox: { configured: false, view: 'to-review', items: [] } })).toContain('GitHub 連携はまだ設定されていません')
-  expect(renderInbox({ inbox: { ...toReviewInboxFixture, items: [] } })).toContain('レビューを頼まれている pull request はありません')
-})
-
-test('warns that an empty inbox may be partial when the listing stopped early', () => {
-  const html = renderInbox({ inbox: { ...toReviewInboxFixture, items: [], incomplete: true } })
-  expect(html).toContain('件数が多いため、一部の pull request を表示していません。')
-  expect(html).toContain('レビューを頼まれている pull request はありません')
-})
 
 test('reads the inbox and rejects a pull request link outside GitHub', async () => {
   const requests: string[] = []

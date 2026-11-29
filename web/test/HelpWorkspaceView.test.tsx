@@ -57,16 +57,16 @@ describe('Help feature guides', () => {
     const html = renderHelp(locale)
     expect(html).toContain('id="feature-guides"')
     expect(html).toContain(t('workspace.help.featureGuidesTitle'))
-    for (const route of ['/projects', '/planning', '/updates', '/reports', '/my-tasks', '/focus', '/inbox', '/settings']) {
+    for (const route of ['/projects', '/planning', '/updates', '/reports', '/home', '/settings']) {
       expect(html).toContain(`href="${route}"`)
     }
-    expect(html).toContain(t('workspace.help.featureFocusDescription'))
+    expect(html).toContain(t('workspace.help.featureHomeDescription'))
   })
 
   test('links every feature to an existing heading of the user guide', () => {
     const html = renderHelp('ja')
     const links = [...html.matchAll(/href="https:\/\/github\.com\/mnmn0\/mukuroji\/blob\/main\/docs\/guide\/([^"#]+)#([^"]+)"/g)]
-    expect(links.length).toBe(8)
+    expect(links.length).toBe(6)
     for (const [, fileName, anchor] of links) {
       if (fileName === undefined || anchor === undefined) throw new Error('Unexpected guide link shape')
       expect(readGuideAnchors(fileName)).toContain(anchor)

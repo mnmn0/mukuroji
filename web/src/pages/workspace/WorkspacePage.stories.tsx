@@ -1,22 +1,16 @@
 import type { Meta, StoryObj } from '@storybook/react-vite'
 import {
-  createDefaultDueDateWorkItemSchedule,
   type CanonicalWorkItem,
   type PlanningUpdateTargetSummary,
 } from '@mukuroji/contracts'
 import { useState, type ReactElement } from 'react'
 import { MemoryRouter, Outlet, Route, Routes } from 'react-router'
-import { expect, fn, userEvent, within } from 'storybook/test'
+import { expect, userEvent, within } from 'storybook/test'
 import {
   WorkspaceCommandMenuContext,
   type WorkspaceCommandMenuContextValue,
 } from '../../commands/ui/WorkspaceCommandMenuContext'
 import { focusQueueResponseFixture } from '../../features/focus-queue/fixtures'
-import {
-  notificationInboxControllerFixture,
-  reportDeliveryNotificationFixture,
-} from '../../notifications/fixtures'
-import { WorkspaceInboxView } from '../../notifications/ui/WorkspaceInboxView'
 import { projectDirectoryFixtures } from '../../projects/fixtures'
 import type { TeamProjectMemberAccess } from '../../projects/model/teamInsights'
 import { TeamMembersView } from '../../projects/ui/TeamMembersView'
@@ -26,21 +20,15 @@ import { createWorkspaceSecurityScopeOptions } from '../../security/model/worksp
 import { EnterpriseSecurityPanel } from '../../security/ui/EnterpriseSecurityPanel'
 import { createTranslator } from '../../shared/i18n/i18n'
 import { referoTaskFixtures } from '../../tasks/fixtures'
-import { getCurrentTaskMonth } from '../../tasks/model/taskScheduleWindow'
-import { startWorkItemListScheduleChange } from '../../task-views/model/workItemListScheduleChange'
 import { inheritedWorkItemConfigurationFixture } from '../../work-items/fixtures'
-import { createTaskViewItemKey } from '../../task-views/model/taskViewSelection'
-import {
-  createWorkspaceTaskKey,
-  type WorkspaceSummary,
-} from '../../work-items/model/workspaceWorkItems'
-import { createWorkspaceTaskTestId } from '../../work-items/ui/WorkspaceWorkItemPrimitives'
+import type { WorkspaceSummary } from '../../work-items/model/workspaceWorkItems'
 import { DashboardWorkspaceView } from '../../workspace/ui/DashboardWorkspaceView'
 import { HelpWorkspaceView } from '../../workspace/ui/HelpWorkspaceView'
-import { HomeWorkspaceView } from '../../workspace/ui/HomeWorkspaceView'
-import { MyTasksQuickCreate } from '../../workspace/ui/MyTasksQuickCreate'
-import { MyTasksWorkspaceView } from '../../workspace/ui/MyTasksWorkspaceView'
-import type { TaskViewPresentationSettings } from '../../task-views/model/taskViewPresentation'
+import { createHomeQueue } from '../../features/focus-queue/model/homeQueue'
+import { createdInboxFixture, toReviewInboxFixture } from '../../features/github-reviews/fixtures'
+import { notificationInboxControllerFixture } from '../../notifications/fixtures'
+import { HomeNotifications } from '../../notifications/ui/HomeNotifications'
+import { HomeQueue } from '../../features/focus-queue/ui/HomeQueue'
 import {
   WorkspaceRoute,
   WorkspaceRouteContent,
@@ -65,21 +53,11 @@ const storyWorkItemSummary = createWorkItemSummaryFromWorkItems(
   storyTasks,
   new Date('2026-06-10T00:00:00.000Z'),
 )
-const onOpenMyTaskAction = fn()
-const onOpenMyTaskActionMenu = fn()
 
 const storySummary: WorkspaceSummary = {
   blocked: 2,
   projects: 5,
   tasks: storyTasks.length,
-}
-
-const emptyHomeFocusQueue = {
-  ...focusQueueResponseFixture,
-  sections: focusQueueResponseFixture.sections.map((group) => ({
-    ...group,
-    items: group.section === 'now' || group.section === 'next' ? [] : group.items,
-  })),
 }
 
 const storyPlanningUpdateTargets: PlanningUpdateTargetSummary[] = [{
@@ -179,7 +157,7 @@ const storyWorkspaceRouteContext: WorkspaceRouteContextValue = {
   themePreference: 'light',
   guardEnterpriseSession: (request) => request,
   hasQuickAccessLoadError: false,
-  inboxCount: 3,
+  homeBadgeCount: 3,
   isProjectQuickAccess: () => false,
   isLoading: false,
   isQuickAccessLoading: false,
@@ -278,6 +256,46 @@ function WorkspaceRouteStoryHarness({
 }
 
 /**
+ * Renders Home from the Focus fixture with no-op row actions.
+ *
+ * @returns The Home column.
+ */
+function HomeQueueStory() {
+  return (
+    <div className="grid gap-4">
+      <HomeQueue
+        describeWorkItem={() => 'コアチーム'}
+        isActionPending={() => false}
+        locale="ja"
+        onComplete={() => Promise.resolve()}
+        onDismissMutationError={() => undefined}
+        onDismissSnoozeFeedback={() => undefined}
+        onOpenItem={() => undefined}
+        onOpenPath={() => undefined}
+        onRetry={() => undefined}
+        onSnooze={() => Promise.resolve()}
+        onUndoSnooze={() => Promise.resolve()}
+        onUpdatePolicy={() => Promise.resolve()}
+        queue={createHomeQueue(
+          focusQueueResponseFixture,
+          { toReview: toReviewInboxFixture.items, created: createdInboxFixture.items },
+          () => true,
+        )}
+        resolveLaterUntil={() => '2026-11-30T00:00:00.000Z'}
+        response={focusQueueResponseFixture}
+        t={t}
+      />
+      <HomeNotifications
+        controller={notificationInboxControllerFixture}
+        locale="ja"
+        onOpenPath={() => undefined}
+        t={t}
+      />
+    </div>
+  )
+}
+
+/**
  * Renders the shared Home shell with a retryable common-data error boundary.
  *
  * @returns An interactive shell story whose retry action restores route content.
@@ -303,13 +321,7 @@ function WorkspaceCommonErrorShellStory() {
     <WorkspaceRouteStoryHarness context={context} path="/home">
       <WorkspaceRouteContent>
         <div className="grid gap-5 px-[clamp(20px,3vw,34px)] py-5">
-          <HomeWorkspaceView
-            focusQueue={focusQueueResponseFixture}
-            summary={storySummary}
-            t={t}
-            teams={projectDirectoryFixtures}
-            workItemConfigurationsByTeam={storyWorkItemConfigurations}
-          />
+          <HomeQueueStory />
         </div>
       </WorkspaceRouteContent>
     </WorkspaceRouteStoryHarness>
@@ -347,34 +359,7 @@ export const HomeRoute: Story = {
     <WorkspaceRouteStoryHarness context={storyWorkspaceRouteContext} path="/home">
       <WorkspaceRouteContent>
         <div className="px-[clamp(20px,3vw,34px)] py-5">
-          <HomeWorkspaceView
-            focusQueue={focusQueueResponseFixture}
-            onOpenTask={onOpenMyTaskAction}
-            summary={storySummary}
-            t={t}
-            teams={projectDirectoryFixtures}
-            workItemConfigurationsByTeam={storyWorkItemConfigurations}
-          />
-        </div>
-      </WorkspaceRouteContent>
-    </WorkspaceRouteStoryHarness>
-  ),
-}
-
-/** English labels and long task titles in the complete Home shell. */
-export const HomeRouteEnglish: Story = {
-  render: () => (
-    <WorkspaceRouteStoryHarness context={{ ...storyWorkspaceRouteContext, locale: 'en' }} path="/home">
-      <WorkspaceRouteContent>
-        <div className="px-[clamp(20px,3vw,34px)] py-5">
-          <HomeWorkspaceView
-            focusQueue={focusQueueResponseFixture}
-            onOpenTask={onOpenMyTaskAction}
-            summary={storySummary}
-            t={englishTranslator}
-            teams={projectDirectoryFixtures}
-            workItemConfigurationsByTeam={storyWorkItemConfigurations}
-          />
+          <HomeQueueStory />
         </div>
       </WorkspaceRouteContent>
     </WorkspaceRouteStoryHarness>
@@ -393,446 +378,6 @@ export const HomeRouteLoading: Story = {
     <WorkspaceRouteStoryHarness context={storyWorkspaceRouteContext} path="/home">
       <WorkspaceRouteContent isLoading><span /></WorkspaceRouteContent>
     </WorkspaceRouteStoryHarness>
-  ),
-}
-
-/** The `/home` route when Focus metrics and previews cannot be loaded. */
-export const HomeRouteFocusUnavailable: Story = {
-  render: () => (
-    <HomeWorkspaceView
-      isFocusUnavailable
-      summary={{ ...storySummary, blocked: 0 }}
-      t={t}
-      teams={projectDirectoryFixtures}
-      workItemConfigurationsByTeam={storyWorkItemConfigurations}
-    />
-  ),
-}
-
-/** The `/home` route with open Work Items but no actionable Now or Next preview. */
-export const HomeRouteEmptyFocusWithOpenTasks: Story = {
-  render: () => (
-    <HomeWorkspaceView
-      focusQueue={emptyHomeFocusQueue}
-      summary={{ ...storySummary, blocked: 0, tasks: 3 }}
-      t={t}
-      teams={projectDirectoryFixtures}
-      workItemConfigurationsByTeam={storyWorkItemConfigurations}
-    />
-  ),
-}
-
-/** The `/my-tasks` route with Team-scoped workflow columns. */
-export const MyTasksRoute: Story = {
-  render: () => (
-    <WorkspaceRouteStoryHarness context={storyWorkspaceRouteContext} path="/my-tasks">
-      <WorkspaceRouteContent>
-        <div className="px-[clamp(20px,3vw,34px)] py-5">
-          <MyTasksWorkspaceView
-            configurationFailedTeamIds={[]}
-            configurationsByTeam={storyWorkItemConfigurations}
-            onMoveTaskStatus={async () => undefined}
-            onOpenTask={onOpenMyTaskAction}
-            t={t}
-            tasks={storyTasks}
-            teams={projectDirectoryFixtures}
-          />
-        </div>
-      </WorkspaceRouteContent>
-    </WorkspaceRouteStoryHarness>
-  ),
-}
-
-/** The personal board reflects shared keyboard focus/selection and keeps click Open actionable. */
-export const MyTasksFocusedSelection: Story = {
-  render: () => {
-    const firstTask = storyTasks[0]
-    if (!firstTask) throw new Error('Expected a personal-task story fixture.')
-    const firstTaskKey = createTaskViewItemKey(firstTask.teamId, firstTask.id)
-    return (
-      <MyTasksWorkspaceView
-        configurationFailedTeamIds={[]}
-        configurationsByTeam={storyWorkItemConfigurations}
-        focusedTaskKey={firstTaskKey}
-        onOpenTask={onOpenMyTaskAction}
-        onTaskActionMenuOpen={onOpenMyTaskActionMenu}
-        selectedTaskKeys={[firstTaskKey]}
-        t={t}
-        tasks={storyTasks}
-        teams={projectDirectoryFixtures}
-      />
-    )
-  },
-  play: async ({ canvasElement }) => {
-    const canvas = within(canvasElement)
-    const card = canvas.getByTestId('my-tasks-card-refero-wireframe')
-    const openButton = canvas.getByTestId('my-tasks-card-refero-wireframe-open')
-    const actionButton = canvas.getByTestId('my-tasks-card-refero-wireframe-actions')
-    onOpenMyTaskAction.mockClear()
-    onOpenMyTaskActionMenu.mockClear()
-
-    await expect(card).toHaveAttribute('data-task-view-focused', 'true')
-    await expect(card).toHaveAttribute('data-task-view-selected', 'true')
-    await expect(card).toHaveAttribute('aria-current', 'true')
-    await userEvent.click(openButton)
-    await expect(onOpenMyTaskAction).toHaveBeenCalledTimes(1)
-    await userEvent.click(actionButton)
-    await expect(onOpenMyTaskActionMenu).toHaveBeenCalledTimes(1)
-  },
-}
-
-/** The `/my-tasks` route with compact cards and priority subgroups from a saved view. */
-export const MyTasksSavedViewPresentation: Story = {
-  render: () => (
-    <MyTasksWorkspaceView
-      configurationFailedTeamIds={[]}
-      configurationsByTeam={storyWorkItemConfigurations}
-      presentation={{
-        columns: [{ field: 'title' }, { field: 'project' }, { field: 'team' }],
-        density: 'compact',
-        display: {
-          showArchived: false,
-          showAssigneeAvatars: true,
-          showCompleted: true,
-          showEmptyGroups: false,
-          showSubtasks: true,
-          wrapTitles: true,
-        },
-        groupBy: 'status',
-        subgroupBy: 'priority',
-      }}
-      t={t}
-      tasks={storyTasks}
-      teams={projectDirectoryFixtures}
-    />
-  ),
-}
-
-/** The `/my-tasks` route where the viewer contributes to one Work Item owned by someone else. */
-export const MyTasksContributorWork: Story = {
-  render: () => (
-    <MyTasksWorkspaceView
-      configurationFailedTeamIds={[]}
-      configurationsByTeam={storyWorkItemConfigurations}
-      contributorTaskKeys={new Set([createWorkspaceTaskKey(storyTasks[1])])}
-      t={t}
-      tasks={storyTasks.slice(0, 2)}
-      teams={projectDirectoryFixtures}
-    />
-  ),
-  play: async ({ canvasElement }) => {
-    const canvas = within(canvasElement)
-    const contributedTestId = `my-tasks-card-${createWorkspaceTaskTestId(storyTasks[1])}`
-
-    await expect(canvas.getByTestId(`${contributedTestId}-involvement`)).toHaveTextContent('参加')
-    await expect(canvas.getAllByText('参加')).toHaveLength(1)
-  },
-}
-
-/** The `/my-tasks` route after a workflow mutation fails. */
-export const MyTasksMoveError: Story = {
-  render: () => (
-    <MyTasksWorkspaceView
-      configurationFailedTeamIds={[]}
-      configurationsByTeam={storyWorkItemConfigurations}
-      onMoveTaskStatus={async () => undefined}
-      t={t}
-      taskMoveErrorMessage="タスクの状態を更新できませんでした。"
-      tasks={storyTasks}
-      teams={projectDirectoryFixtures}
-    />
-  ),
-}
-
-/** The `/my-tasks` route as a monthly calendar; the Work Items are due in the current month. */
-export const MyTasksCalendar: Story = {
-  render: () => {
-    const month = getCurrentTaskMonth()
-    const tasks = storyTasks.map((task, index) => {
-      const dueDate = `${month}-${String(3 + index * 4).padStart(2, '0')}`
-      return { ...task, dueDate, schedule: createDefaultDueDateWorkItemSchedule(dueDate) }
-    })
-    return (
-      <MyTasksWorkspaceView
-        configurationFailedTeamIds={[]}
-        configurationsByTeam={storyWorkItemConfigurations}
-        onOpenTask={onOpenMyTaskAction}
-        onViewModeChange={() => undefined}
-        t={t}
-        tasks={tasks}
-        teams={projectDirectoryFixtures}
-        viewMode="calendar"
-      />
-    )
-  },
-  play: async ({ canvasElement }) => {
-    const canvas = within(canvasElement)
-
-    await expect(canvas.getByTestId('my-tasks-view-calendar')).toHaveAttribute('aria-pressed', 'true')
-    await expect(canvas.getByTestId('task-calendar-month-navigation')).toBeVisible()
-  },
-}
-
-/** Presentation of the My Tasks table stories: due-date order with Project and Team columns. */
-const myTasksTablePresentation = {
-  columns: [
-    { field: 'title' },
-    { field: 'status' },
-    { field: 'dueDate' },
-    { field: 'priority' },
-    { field: 'project' },
-    { field: 'team' },
-  ],
-  density: 'comfortable',
-  display: {
-    showArchived: false,
-    showAssigneeAvatars: true,
-    showCompleted: true,
-    showEmptyGroups: true,
-    showSubtasks: true,
-    wrapTitles: false,
-  },
-} satisfies TaskViewPresentationSettings
-
-/**
- * Renders the My Tasks table with Work Items due in the current month, in due-date order.
- *
- * @returns The My Tasks table story content.
- */
-function MyTasksTableStory() {
-  const month = getCurrentTaskMonth()
-  const tasks = storyTasks.map((task, index) => {
-    const dueDate = `${month}-${String(3 + index * 4).padStart(2, '0')}`
-    return { ...task, dueDate, schedule: createDefaultDueDateWorkItemSchedule(dueDate) }
-  })
-  return (
-    <MyTasksWorkspaceView
-      configurationFailedTeamIds={[]}
-      configurationsByTeam={storyWorkItemConfigurations}
-      onOpenTask={onOpenMyTaskAction}
-      onTaskActionMenuOpen={onOpenMyTaskActionMenu}
-      onViewModeChange={() => undefined}
-      presentation={myTasksTablePresentation}
-      t={t}
-      tasks={tasks}
-      teams={projectDirectoryFixtures}
-      viewMode="table"
-    />
-  )
-}
-
-/** The `/my-tasks` route as a due-date ordered table across Teams and Projects. */
-export const MyTasksTable: Story = {
-  render: () => <MyTasksTableStory />,
-  play: async ({ canvasElement }) => {
-    const canvas = within(canvasElement)
-    onOpenMyTaskAction.mockClear()
-    onOpenMyTaskActionMenu.mockClear()
-
-    await expect(canvas.getByTestId('my-tasks-view-table')).toHaveAttribute('aria-pressed', 'true')
-    await userEvent.click(canvas.getByTestId('my-tasks-table-open-refero-wireframe'))
-    await expect(onOpenMyTaskAction).toHaveBeenCalledTimes(1)
-    await userEvent.click(canvas.getByTestId('my-tasks-table-actions-refero-wireframe'))
-    await expect(onOpenMyTaskActionMenu).toHaveBeenCalledTimes(1)
-  },
-}
-
-/** The My Tasks table on a 390px-wide viewport, scrolling sideways inside the table. */
-export const MyTasksTableMobile: Story = {
-  render: () => <MyTasksTableStory />,
-  globals: { viewport: { value: 'mobile1', isRotated: false } },
-}
-
-const onUpdateMyTaskPriority = fn(async () => undefined)
-
-/**
- * Renders the My Tasks table with writable rows whose due date and priority change in place.
- *
- * @returns The editable My Tasks table story content.
- */
-function MyTasksEditableTableStory() {
-  const month = getCurrentTaskMonth()
-  const [tasks, setTasks] = useState<CanonicalWorkItem[]>(() => storyTasks.map((task, index) => {
-    const dueDate = `${month}-${String(3 + index * 4).padStart(2, '0')}`
-    return { ...task, dueDate, schedule: createDefaultDueDateWorkItemSchedule(dueDate) }
-  }))
-  return (
-    <MyTasksWorkspaceView
-      canEditTask={() => true}
-      configurationFailedTeamIds={[]}
-      configurationsByTeam={storyWorkItemConfigurations}
-      onOpenTask={onOpenMyTaskAction}
-      onRequestScheduleChange={(task, operation) => startWorkItemListScheduleChange(
-        'my-tasks',
-        task,
-        operation,
-        {
-          confirm: async (target, _operation, preview) => {
-            const after = preview.impacts.find((impact) => impact.kind === 'direct')?.after ?? target.schedule
-            const next = { ...target, revision: target.revision + 1, schedule: after }
-            setTasks((current) => current.map((candidate) =>
-              candidate.teamId === next.teamId && candidate.id === next.id ? next : candidate
-            ))
-            return next
-          },
-          preview: async (target, scheduleOperation) => {
-            const after = scheduleOperation.type === 'replace' ? scheduleOperation.schedule : target.schedule
-            return {
-              affectedMilestoneIds: [],
-              affectedProjects: [],
-              conflicts: [],
-              evaluatedRevisions: [{
-                expectedRevision: target.revision,
-                teamId: target.teamId,
-                workItemId: target.id,
-              }],
-              expectedRevision: target.revision,
-              impacts: [{
-                after,
-                before: target.schedule,
-                dateDeltaDays: 0,
-                expectedRevision: target.revision,
-                kind: 'direct',
-                teamId: target.teamId,
-                workItemId: target.id,
-              }],
-              planningRevision: 1,
-              relationGraphRevision: 1,
-              requiresConfirmation: true,
-              warnings: [],
-            }
-          },
-        },
-        true,
-        t('tasks.action.permission'),
-      )}
-      onUpdatePriority={async (task, priority) => {
-        await onUpdateMyTaskPriority()
-        setTasks((current) => current.map((candidate) =>
-          candidate.teamId === task.teamId && candidate.id === task.id ? { ...candidate, priority } : candidate
-        ))
-      }}
-      onViewModeChange={() => undefined}
-      presentation={myTasksTablePresentation}
-      t={t}
-      tasks={tasks}
-      teams={projectDirectoryFixtures}
-      viewMode="table"
-    />
-  )
-}
-
-/** The My Tasks table with due dates confirmed in a schedule preview and priorities changed in place. */
-export const MyTasksTableEditable: Story = {
-  render: () => <MyTasksEditableTableStory />,
-  play: async ({ canvasElement }) => {
-    const canvas = within(canvasElement)
-    onUpdateMyTaskPriority.mockClear()
-    const testId = `refero-${storyTasks[0]?.id ?? ''}`
-
-    await userEvent.click(canvas.getByTestId(`my-tasks-table-priority-edit-${testId}`))
-    await userEvent.selectOptions(canvas.getByTestId(`my-tasks-table-priority-edit-${testId}-input`), 'low')
-    await expect(onUpdateMyTaskPriority).toHaveBeenCalledTimes(1)
-
-    await userEvent.click(canvas.getByTestId(`my-tasks-table-due-edit-${testId}`))
-    const input = canvas.getByTestId(`my-tasks-table-due-edit-${testId}-input`)
-    await userEvent.clear(input)
-    await userEvent.type(input, '2030-01-15{Enter}')
-    const dialog = await within(canvasElement.ownerDocument.body).findByRole('dialog')
-    await userEvent.click(within(dialog).getByRole('button', { name: t('bulk.apply') }))
-    await expect(canvas.getByTestId(`my-tasks-table-due-edit-${testId}`)).toHaveTextContent('2030-01-15')
-  },
-}
-
-/** The editable My Tasks table on a 390px-wide viewport. */
-export const MyTasksTableEditableMobile: Story = {
-  render: () => <MyTasksEditableTableStory />,
-  globals: { viewport: { value: 'mobile1', isRotated: false } },
-}
-
-const onQuickCreateMyTask = fn(async () => undefined)
-const quickCreateStoryDestinations = projectDirectoryFixtures.slice(0, 1).flatMap((team) => [
-  { key: team.id, label: team.name, teamId: team.id },
-  ...team.projects.slice(0, 2).map((project) => ({
-    key: `${team.id}/${project.id}`,
-    label: `${team.name} / ${project.name}`,
-    projectId: project.id,
-    teamId: team.id,
-  })),
-])
-
-/** The My Tasks quick create form, which adds a Work Item assigned to the person. */
-export const MyTasksQuickCreateForm: Story = {
-  render: () => (
-    <MyTasksQuickCreate destinations={quickCreateStoryDestinations} onCreate={onQuickCreateMyTask} t={t} />
-  ),
-  play: async ({ canvasElement }) => {
-    const canvas = within(canvasElement)
-    onQuickCreateMyTask.mockClear()
-    const title = canvas.getByRole('textbox', { name: t('workspace.myTasks.quickCreate.title') })
-    await userEvent.type(title, 'Story task{Enter}')
-    await expect(onQuickCreateMyTask).toHaveBeenCalledTimes(1)
-    await expect(title).toHaveValue('')
-  },
-}
-
-/** The My Tasks quick create form on a 390px-wide viewport. */
-export const MyTasksQuickCreateFormMobile: Story = {
-  render: () => (
-    <MyTasksQuickCreate destinations={quickCreateStoryDestinations} onCreate={onQuickCreateMyTask} t={t} />
-  ),
-  globals: { viewport: { value: 'mobile1', isRotated: false } },
-}
-
-/** The `/inbox` route with attention Work Items and durable notifications. */
-export const InboxRoute: Story = {
-  render: () => (
-    <WorkspaceInboxView
-      locale="ja"
-      notificationInbox={notificationInboxControllerFixture}
-      t={t}
-    />
-  ),
-}
-
-/** The `/inbox` route with a scheduled Analytics report delivery for its recipient. */
-export const InboxWithReportDelivery: Story = {
-  render: () => (
-    <WorkspaceInboxView
-      locale="ja"
-      notificationInbox={{
-        ...notificationInboxControllerFixture,
-        availableEventTypes: [reportDeliveryNotificationFixture.eventType],
-        hasMore: false,
-        notifications: [reportDeliveryNotificationFixture],
-        unreadCount: 1,
-      }}
-      t={t}
-    />
-  ),
-  play: async ({ canvasElement }) => {
-    const canvas = within(canvasElement)
-
-    await expect(canvas.getByText('週次ポートフォリオ')).toBeVisible()
-    await expect(canvas.getAllByText(t('workspace.inbox.event.reportDelivered')).length).toBeGreaterThan(0)
-    await expect(canvas.getByText(t('workspace.inbox.reason.reportRecipient'))).toBeVisible()
-    await expect(canvas.getByText(t('workspace.inbox.summary.reportDelivered'))).toBeVisible()
-  },
-}
-
-/** The `/inbox` route when the notification stream is empty. */
-export const InboxWithoutNotifications: Story = {
-  render: () => (
-    <WorkspaceInboxView
-      locale="ja"
-      notificationInbox={{
-        ...notificationInboxControllerFixture,
-        hasMore: false,
-        notifications: [],
-        unreadCount: 0,
-      }}
-      t={t}
-    />
   ),
 }
 

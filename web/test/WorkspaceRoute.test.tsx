@@ -22,7 +22,7 @@ const routeContext: WorkspaceRouteContextValue = {
   themePreference: 'light',
   guardEnterpriseSession: (request) => request,
   hasQuickAccessLoadError: false,
-  inboxCount: 0,
+  homeBadgeCount: 0,
   isProjectQuickAccess: () => false,
   isLoading: false,
   isQuickAccessLoading: false,
