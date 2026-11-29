@@ -907,7 +907,7 @@ function SearchToolbar({
           aria-pressed={inputMode === 'keyword'}
           className={`min-h-[44px] rounded-md px-4 text-app-caption font-semibold transition ${
             inputMode === 'keyword'
-              ? 'bg-[var(--workbench-primary)] text-white'
+              ? 'bg-[var(--workbench-primary)] text-[var(--workbench-on-primary)]'
               : 'text-[var(--workbench-muted)] hover:bg-[var(--workbench-surface-muted)]'
           }`}
           disabled={isAiOperationPending}
@@ -920,7 +920,7 @@ function SearchToolbar({
           aria-pressed={inputMode === 'plain-language'}
           className={`min-h-[44px] rounded-md px-4 text-app-caption font-semibold transition ${
             inputMode === 'plain-language'
-              ? 'bg-[var(--workbench-primary)] text-white'
+              ? 'bg-[var(--workbench-primary)] text-[var(--workbench-on-primary)]'
               : 'text-[var(--workbench-muted)] hover:bg-[var(--workbench-surface-muted)]'
           }`}
           disabled={isAiOperationPending}
@@ -1119,7 +1119,7 @@ function SearchToolbar({
               aria-pressed={getSearchLayoutMode(routeState.layout) === mode}
               className={`min-h-8 rounded-md px-3 text-xs font-semibold transition ${
                 getSearchLayoutMode(routeState.layout) === mode
-                  ? 'bg-[var(--workbench-primary)] text-white'
+                  ? 'bg-[var(--workbench-primary)] text-[var(--workbench-on-primary)]'
                   : 'text-[var(--workbench-muted)] hover:bg-[var(--workbench-surface-muted)]'
               }`}
               key={mode}

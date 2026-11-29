@@ -541,8 +541,9 @@ function WorkspaceRouteShell({
             if (tab === 'home') {
               workspace.onSelectNav('home')
             } else if (tab === 'tasks') {
-              const team = activeTeam ?? workspace.teams[0]
-              if (team) workspace.onSelectTeamView(team.id, 'issues')
+              // On a Project screen the Project's Team wins over the first-Team fallback of activeTeam.
+              const teamId = metadata?.activeTeamId ?? activeProjectTeamId ?? activeTeam?.id ?? workspace.teams[0]?.id
+              if (teamId) workspace.onSelectTeamView(teamId, 'issues')
             } else if (tab === 'projects') {
               navigate(createProjectsPath())
             } else if (tab === 'search') {

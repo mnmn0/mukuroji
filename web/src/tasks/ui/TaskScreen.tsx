@@ -4258,7 +4258,7 @@ function TaskScheduleUpdatePreview({
             {t('tasks.create.cancel')}
           </button>
           <button
-            className="rounded-lg bg-[var(--workbench-primary)] px-4 py-2 text-sm font-semibold text-white disabled:opacity-60"
+            className="rounded-lg bg-[var(--workbench-primary)] px-4 py-2 text-sm font-semibold text-[var(--workbench-on-primary)] disabled:opacity-60"
             data-testid="task-schedule-update-confirm"
             disabled={isApplying || pending.preview.conflicts.length > 0}
             onClick={onConfirm}

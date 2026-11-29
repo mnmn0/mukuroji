@@ -344,7 +344,7 @@ export function RequestFormBuilder({
             {model.locales.map((candidate) => (
               <button
                 aria-pressed={editingLocale === candidate}
-                className={`min-h-9 px-4 text-sm font-semibold ${editingLocale === candidate ? 'bg-[var(--workbench-primary)] text-white' : 'text-[var(--workbench-text)]'}`}
+                className={`min-h-9 px-4 text-sm font-semibold ${editingLocale === candidate ? 'bg-[var(--workbench-primary)] text-[var(--workbench-on-primary)]' : 'text-[var(--workbench-text)]'}`}
                 key={candidate}
                 onClick={() => setEditingLocale(candidate)}
                 type="button"

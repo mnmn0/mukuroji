@@ -234,6 +234,8 @@ export function WorkspaceCommandMenu({
     { id: 'nav-my-requests', label: t('requests.mine.title'), path: '/my-requests' },
     { id: 'nav-customers', label: t('sidebar.nav.customers'), path: '/customers' },
     { id: 'nav-documents', label: t('sidebar.nav.documents'), path: '/documents' },
+    { id: 'nav-collections', label: t('sidebar.nav.collections'), path: '/collections' },
+    { id: 'nav-updates', label: t('sidebar.nav.updates'), path: '/updates' },
     { id: 'nav-search', label: t('search.title'), path: '/search' },
     { id: 'nav-dashboard', label: t('sidebar.nav.dashboard'), path: '/dashboard' },
     { id: 'nav-planning', label: t('sidebar.nav.planning'), path: '/planning/timeline' },

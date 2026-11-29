@@ -88,7 +88,7 @@ export function SettingsSectionNav({ current, panels = [], t }: SettingsSectionN
               aria-current={selected ? 'page' : undefined}
               className={`inline-flex min-h-10 items-center rounded-lg border px-4 text-sm font-semibold transition-colors duration-150 focus-visible:outline-2 focus-visible:outline-offset-2 ${
                 selected
-                  ? 'border-[var(--workbench-primary)] bg-[var(--workbench-primary)] text-white'
+                  ? 'border-[var(--workbench-primary)] bg-[var(--workbench-primary)] text-[var(--workbench-on-primary)]'
                   : 'border-[var(--workbench-border-strong)] bg-surface text-[var(--workbench-text)] hover:bg-[var(--workbench-surface-muted)] hover:text-[var(--workbench-primary-text)]'
               }`}
               data-testid={`settings-section-${section}`}
