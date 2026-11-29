@@ -109,6 +109,19 @@ ORDER BY tokens DESC
 LIMIT 50;
 ```
 
+### 何回目の Run か（手戻り）
+
+Run の行は通し番号を持ちません。Work Item ごとに開始時刻の順で数えます。開始が同じ時刻なら `run_id` の順です。
+
+```sql
+SELECT run_id, team_id, work_item_id, started_at_ms,
+       row_number() OVER (PARTITION BY team_id, work_item_id ORDER BY started_at_ms, run_id) AS run_number
+FROM runs;
+```
+
+Mukuroji の Work Item には実績工数の項目がありません。「最終的な実績」は `agent_work_items` の実績の開始日と終了日、
+残りの見積もり（`remaining_effort_minutes`）と、上の query で event から足した時間で比べます。
+
 ### 同じ種類・規模なのに時間がかかったタスク
 
 ```sql

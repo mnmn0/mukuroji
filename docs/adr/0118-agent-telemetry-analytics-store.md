@@ -47,7 +47,12 @@ ADR 0117 で、tool・待ち時間・model ごとの時間を DynamoDB に足し
   `HMAC-SHA256("agent-analytics-member\0<workspace>\0<member>")` の先頭 32 桁を `member_key` にする。key がない環境（scheduled-jobs Lambda を含む）では
   member の列を空にする。日次の行には member の列がなく、`started` 行で結ぶ。
 - **Run への割り当て**：受信時には割り当てない。Athena で `member_key`・`instance_hash` と Run の開始〜終了の時刻で
-  `agent_events` と `agent_runs` を結ぶ。ADR 0061 と同じ規則を SQL で書ける。
+  `agent_events` と `agent_runs` を結ぶ。ADR 0061 と同じ規則を SQL で書ける。event の行は Run・Work Item・Project の ID を
+  持たず、この join で得る。結び付きは受信時と同じ規則なので、結果は Run ごとの集計（ADR 0117）と一致する。
+- **何回目の Run か**：`started` 行に通し番号を持たない。開始時に同じ Work Item の Run を数えると、並んだ開始で番号が
+  重なる。Athena で Work Item ごとに `started_at_ms`・`run_id` の順に数えれば一意に決まる（例は利用ガイド）。
+- **実績工数**：Work Item に実績工数の項目がないので書き出さない。`agent_work_items` の実績の開始・終了日と残りの見積もり、
+  event から足した時間で実績と比べる。
 - **書き込み**：
   - 受け口は usage・activity の保存（ADR 0061・0117）が終わってから、受けた export を毎回送る（usage の合計は request の所要時間などを見ないので、違う export を再送と見分けられない。本当の再送は同じ `event_id` になり Athena で除く）。1 回の export の行を
     改行区切りの JSON 1 record（最大 900 KiB、500 行まで。de-aggregation の上限）にまとめ、Firehose の record de-aggregation で行に戻す。Firehose は record ごとに
@@ -83,7 +88,9 @@ ADR 0117 で、tool・待ち時間・model ごとの時間を DynamoDB に足し
   うち境界より前に書かれた object だけを残りとみなし、境界より後の結果（他の Workspace の query）では閉鎖を止めない。
   やり直しの削除は境界を保つので、待ち直しは対象の object が見つかったときだけになる。`agent-analytics-errors/` も同じく
   共有なので、検証は閉鎖の待機（要求から 24 時間 30 分）が終わる前に書かれた object だけを残りとみなす。待機の後は閉鎖する
-  Workspace の record は送られず、Firehose の送り直しも終わっているので、それより後の失敗 object は他の Workspace のもの。この保証は DML query timeout が
+  Workspace の record は送られず、Firehose の送り直しも終わっているので、それより後の失敗 object は他の Workspace のもの。
+  API が Firehose に送る書き込みは 4 秒で打ち切り、そのとき送信中の request も取り消して以後は送らない。応答の後に実行環境が
+  止まって後で再開しても、閉鎖を要求した後に遅れて届く record はない。この保証は DML query timeout が
   30 分のままであることに依存するので、account の service quota でこれを上げないこととし、運用の注意に書く。
 
 ## 検討した選択肢

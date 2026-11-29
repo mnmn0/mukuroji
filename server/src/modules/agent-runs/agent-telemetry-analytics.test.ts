@@ -201,6 +201,32 @@ describe('Firehose analytics sink', () => {
     expect(sent).toEqual([2, 1, 1])
   })
 
+  test('stops a write when its signal is aborted, cancelling the request in flight', async () => {
+    const sent: number[] = []
+    const client = {
+      /**
+       * Holds the batch until the request is aborted.
+       * @param command - Batch.
+       * @param options - Request options with the abort signal.
+       * @returns Never resolves; rejects when aborted.
+       */
+      send(command: PutRecordBatchCommand, options?: { abortSignal?: AbortSignal }) {
+        sent.push(command.input.Records?.length ?? 0)
+        return new Promise<{ FailedPutCount?: number }>((_, reject) => {
+          options?.abortSignal?.addEventListener('abort', () => reject(new Error('aborted')))
+        })
+      },
+    }
+    const sink = new FirehoseAgentTelemetryAnalyticsSink(client, { events: 'e', runs: 'r', workItems: 'w' }, undefined)
+    const controller = new AbortController()
+    const write = sink.putRuns([buildAgentAnalyticsRunStateRow(run('run_1'), startedAt)], controller.signal)
+    controller.abort()
+    await expect(write).rejects.toThrow()
+    // An already aborted write sends nothing.
+    await expect(sink.putRuns([buildAgentAnalyticsRunStateRow(run('run_2'), startedAt)], controller.signal)).rejects.toThrow()
+    expect(sent).toEqual([1])
+  })
+
   test('is created only when every stream is configured', () => {
     expect(createAgentTelemetryAnalyticsSink({}).enabled).toBe(false)
     expect(createAgentTelemetryAnalyticsSink({ AGENT_ANALYTICS_EVENTS_STREAM_NAME: 'e', AGENT_ANALYTICS_RUNS_STREAM_NAME: 'r' }).enabled).toBe(false)

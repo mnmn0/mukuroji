@@ -23,18 +23,21 @@ export interface AgentTelemetryAnalyticsSink {
   /**
    * Writes telemetry event rows.
    * @param rows - Event rows.
+   * @param signal - Stops the write, including a request in flight, when aborted.
    */
-  putEvents(rows: readonly AgentAnalyticsEventRow[]): Promise<void>
+  putEvents(rows: readonly AgentAnalyticsEventRow[], signal?: AbortSignal): Promise<void>
   /**
    * Writes run rows.
    * @param rows - Run rows.
+   * @param signal - Stops the write, including a request in flight, when aborted.
    */
-  putRuns(rows: readonly AgentAnalyticsRunRow[]): Promise<void>
+  putRuns(rows: readonly AgentAnalyticsRunRow[], signal?: AbortSignal): Promise<void>
   /**
    * Writes Work Item rows.
    * @param rows - Work Item rows.
+   * @param signal - Stops the write, including a request in flight, when aborted.
    */
-  putWorkItems(rows: readonly AgentAnalyticsWorkItemRow[]): Promise<void>
+  putWorkItems(rows: readonly AgentAnalyticsWorkItemRow[], signal?: AbortSignal): Promise<void>
 }
 
 /** Firehose delivery stream of each analytics table. */
@@ -49,8 +52,8 @@ export type AgentTelemetryAnalyticsStreams = {
 
 /** Firehose client operations the sink uses. */
 export type AgentTelemetryAnalyticsFirehoseClient = {
-  /** Sends one batch. */
-  send(command: PutRecordBatchCommand): Promise<{
+  /** Sends one batch; an aborted signal stops the request. */
+  send(command: PutRecordBatchCommand, options?: { abortSignal?: AbortSignal }): Promise<{
     /** Records Firehose did not accept. */
     FailedPutCount?: number
     /** Per-record results in request order. */
@@ -102,33 +105,36 @@ export class FirehoseAgentTelemetryAnalyticsSink implements AgentTelemetryAnalyt
   }
 
   /** @inheritdoc */
-  async putEvents(rows: readonly AgentAnalyticsEventRow[]): Promise<void> {
-    await this.#put(this.#streams.events, rows)
+  async putEvents(rows: readonly AgentAnalyticsEventRow[], signal?: AbortSignal): Promise<void> {
+    await this.#put(this.#streams.events, rows, signal)
   }
 
   /** @inheritdoc */
-  async putRuns(rows: readonly AgentAnalyticsRunRow[]): Promise<void> {
-    await this.#put(this.#streams.runs, rows)
+  async putRuns(rows: readonly AgentAnalyticsRunRow[], signal?: AbortSignal): Promise<void> {
+    await this.#put(this.#streams.runs, rows, signal)
   }
 
   /** @inheritdoc */
-  async putWorkItems(rows: readonly AgentAnalyticsWorkItemRow[]): Promise<void> {
-    await this.#put(this.#streams.workItems, rows)
+  async putWorkItems(rows: readonly AgentAnalyticsWorkItemRow[], signal?: AbortSignal): Promise<void> {
+    await this.#put(this.#streams.workItems, rows, signal)
   }
 
   /**
    * Packs rows into records and sends them, sending refused records again.
    * @param stream - Delivery stream name.
    * @param rows - Rows to send.
+   * @param signal - Stops the write before the next request and aborts a request in flight.
    */
-  async #put(stream: string, rows: readonly object[]): Promise<void> {
+  async #put(stream: string, rows: readonly object[], signal: AbortSignal | undefined): Promise<void> {
     for (const batch of batchAgentAnalyticsRecords(packAgentAnalyticsRecords(rows))) {
       let pending = batch
       for (let attempt = 0; pending.length > 0; attempt += 1) {
+        // A stopped write sends nothing later, so a frozen runtime cannot deliver it after closure.
+        signal?.throwIfAborted()
         const result = await this.#client.send(new PutRecordBatchCommand({
           DeliveryStreamName: stream,
           Records: pending.map((Data) => ({ Data })),
-        }))
+        }), signal === undefined ? undefined : { abortSignal: signal })
         if ((result.FailedPutCount ?? 0) === 0) break
         const responses = result.RequestResponses ?? []
         const refused = pending.filter((_, index) => responses[index]?.ErrorCode !== undefined)

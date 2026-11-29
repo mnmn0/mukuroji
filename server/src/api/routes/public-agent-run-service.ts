@@ -436,11 +436,11 @@ async function recordAnalyticsRunStart(
   if (!sink.enabled) return
   const memberKey = sink.memberPseudonym(run.directoryId, run.assigneeUserId)
   if (memberKey === undefined) return
-  await waitForAnalyticsWrite(async () => {
+  await waitForAnalyticsWrite(async (signal) => {
     const definitions = customFields ??
       (await workItemDependencies.workItemConfigurations.getTeamConfiguration(run.directoryId, run.teamId)).configuration.customFields
     await Promise.all([
-      sink.putRuns([buildAgentAnalyticsRunStartRow(run, workItem, definitions, memberKey, now)]),
+      sink.putRuns([buildAgentAnalyticsRunStartRow(run, workItem, definitions, memberKey, now)], signal),
       workItemDependencies.agentRunUsage.watchRunForAnalytics({ directoryId: run.directoryId, teamId: run.teamId, runId: run.runId }, now),
     ])
   }, 'Agent Run analytics snapshot could not be written.', { correlationId: correlationId ?? null })

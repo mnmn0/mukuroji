@@ -148,14 +148,14 @@ async function writeAnalyticsEvents(
   const memberPseudonym = sink.memberPseudonym(directoryId, memberKey)
   if (memberPseudonym === undefined) return
   await waitForAnalyticsWrite(
-    () => sink.putEvents(buildAgentAnalyticsEventRows({
+    (signal) => sink.putEvents(buildAgentAnalyticsEventRows({
       workspaceId: directoryId,
       memberKey: memberPseudonym,
       // The same export gives the same event IDs, so Athena can drop a retried export's copies.
       batchId: deriveAgentAnalyticsBatchId(memberPseudonym, parsed.wellFormedAnalyticsEvents),
       receivedAt,
       events: parsed.analyticsEvents,
-    })),
+    }), signal),
     'Agent telemetry analytics events could not be written.',
     { requestId: context?.requestId ?? null, correlationId: context?.correlationId ?? null },
   )
