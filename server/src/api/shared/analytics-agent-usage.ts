@@ -189,7 +189,7 @@ export type AnalyticsAgentCostAccess = {
  * @param principal - Viewer.
  * @param workItems - Currently authorized Work Items of the query scope.
  * @param asOf - As-of time of the query; like the scope hash's Work Item keys, only Work Items created
- *   by then add a key.
+ *   by then add their Team and their key.
  * @returns The decision of each Team and the keys of the whole scope, including the Work Items now
  *   in a Project the viewer manages without managing the Team.
  */
@@ -198,7 +198,14 @@ export async function readAnalyticsAgentCostAccess(
   workItems: readonly CanonicalWorkItem[],
   asOf: string,
 ): Promise<AnalyticsAgentCostAccess> {
-  const teamIds = [...new Set(workItems.map((item) => item.teamId))].sort()
+  // Like the scope hash's Work Item keys, only Work Items created by the as-of time count, so a later
+  // Work Item does not change a stored snapshot's scope.
+  const asOfMs = Date.parse(asOf)
+  const scoped = workItems.filter((item) => {
+    const createdAt = Date.parse(item.createdAt)
+    return Number.isFinite(createdAt) && createdAt <= asOfMs
+  })
+  const teamIds = [...new Set(scoped.map((item) => item.teamId))].sort()
   const decisions = await mapInOrderWithConcurrency(teamIds, AGENT_USAGE_READ_CONCURRENCY, async (teamId) => {
     const decision: [string, AgentRunCostAccess] = [teamId, await readAgentRunCostAccess(principal, teamId)]
     return decision
@@ -206,12 +213,9 @@ export async function readAnalyticsAgentCostAccess(
   const teams = new Map(decisions)
   // A Project manager's view depends on which Work Items are in the managed Projects now, so moving
   // a Work Item out of them must change the snapshot scope too.
-  const asOfMs = Date.parse(asOf)
-  const managedWorkItemKeys = workItems.flatMap((item) => {
+  const managedWorkItemKeys = scoped.flatMap((item) => {
     const access = teams.get(item.teamId)
-    const createdAt = Date.parse(item.createdAt)
-    return Number.isFinite(createdAt) && createdAt <= asOfMs &&
-        access !== undefined && !access.coversTeam && access.managesProject(item.assignedProjectId)
+    return access !== undefined && !access.coversTeam && access.managesProject(item.assignedProjectId)
       ? [`work-item:${item.teamId}\0${item.id}`]
       : []
   })
