@@ -275,6 +275,49 @@ describe('daily analytics export paging', () => {
     expect(new Set(sink.runs.map((row) => row.run_id)).size).toBe(1_203)
     expect(sink.workItems).toHaveLength(1)
   })
+
+  test('write nothing more for a Workspace whose closure starts during the export', async () => {
+    const usage = new InMemoryAgentRunUsageStore()
+    const sink = new InMemoryAgentTelemetryAnalyticsSink()
+    const ids = Array.from({ length: 600 }, (_, index) => `run_${String(index).padStart(4, '0')}`)
+    for (const runId of ids) await usage.watchRunForAnalytics({ directoryId: 'w', teamId: 'core', runId }, startedAt)
+    let checks = 0
+    const result = await runAgentAnalyticsDailyExport({
+      usage,
+      readRun: async (_directoryId, _teamId, runId) => run(runId),
+      readWorkItem: async () => ({ statusCategory: 'started' }),
+      // Active for the first page's read and flush, closing from then on.
+      isWorkspaceActive: async () => {
+        checks += 1
+        return checks <= 2
+      },
+      sink,
+      now: new Date('2026-11-28T00:00:00.000Z'),
+    })
+    expect(result).toEqual({ runs: 500, workItems: 1, skipped: 100 })
+    expect(sink.runs).toHaveLength(500)
+  })
+
+  test('drop a page read before a closure that starts just before the flush', async () => {
+    const usage = new InMemoryAgentRunUsageStore()
+    const sink = new InMemoryAgentTelemetryAnalyticsSink()
+    await usage.watchRunForAnalytics({ directoryId: 'w', teamId: 'core', runId: 'run_0001' }, startedAt)
+    let checks = 0
+    const result = await runAgentAnalyticsDailyExport({
+      usage,
+      readRun: async (_directoryId, _teamId, runId) => run(runId),
+      readWorkItem: async () => ({ statusCategory: 'started' }),
+      isWorkspaceActive: async () => {
+        checks += 1
+        return checks === 1
+      },
+      sink,
+      now: new Date('2026-11-28T00:00:00.000Z'),
+    })
+    expect(result).toEqual({ runs: 0, workItems: 0, skipped: 1 })
+    expect(sink.runs).toHaveLength(0)
+    expect(sink.workItems).toHaveLength(0)
+  })
 })
 
 describe('DynamoDB analytics watches', () => {

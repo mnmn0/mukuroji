@@ -58,8 +58,12 @@ WITH events AS (
   ) WHERE n = 1
 ),
 started AS (
-  SELECT * FROM agent_runs
-  WHERE workspace_key = '<key>' AND record_kind = 'started' AND dt BETWEEN '2026-11-01' AND '2026-12-31'
+  -- Firehose は送り直した record を二重に残すことがあるので、開始の行は Run ごとに 1 行にする。
+  SELECT * FROM (
+    SELECT r.*, row_number() OVER (PARTITION BY run_id ORDER BY recorded_at_ms) AS n
+    FROM agent_runs r
+    WHERE workspace_key = '<key>' AND record_kind = 'started' AND dt BETWEEN '2026-11-01' AND '2026-12-31'
+  ) WHERE n = 1
 ),
 latest AS (
   SELECT * FROM (
@@ -71,7 +75,9 @@ latest AS (
 runs AS (
   SELECT s.run_id, s.team_id, s.work_item_id, s.member_key, s.instance_hash, s.runtime,
          s.work_item_type_id, s.size_band, s.compare_fields_json,
-         s.started_at_ms, coalesce(l.finished_at_ms, s.started_at_ms + 86400000) AS until_ms, l.outcome
+         s.started_at_ms, l.finished_at_ms,
+         -- 終わっていない Run は、画面と同じく今まで続いているとみなす。
+         coalesce(l.finished_at_ms, CAST(to_unixtime(current_timestamp) * 1000 AS bigint)) AS until_ms, l.outcome
   FROM started s LEFT JOIN latest l ON l.run_id = s.run_id
 )
 SELECT ... -- 下の例の本体
@@ -103,7 +109,8 @@ WITH per_item AS (
   SELECT r.work_item_type_id, r.size_band, r.work_item_id,
          sum(r.until_ms - r.started_at_ms) / 60000.0 AS run_minutes
   FROM runs r
-  WHERE r.size_band <> 'none'
+  -- 比べる所要時間があるのは終わった Run だけ。
+  WHERE r.size_band <> 'none' AND r.finished_at_ms IS NOT NULL
   GROUP BY 1, 2, 3
 ),
 groups AS (

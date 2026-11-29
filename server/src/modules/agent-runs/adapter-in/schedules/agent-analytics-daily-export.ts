@@ -56,7 +56,6 @@ export async function runAgentAnalyticsDailyExport(
 ): Promise<AgentAnalyticsDailyExportResult> {
   const result: AgentAnalyticsDailyExportResult = { runs: 0, workItems: 0, skipped: 0 }
   if (!dependencies.sink.enabled) return result
-  const activeWorkspaces = new Map<string, Promise<boolean>>()
   const writtenWorkItems = new Set<string>()
   const today = Date.UTC(dependencies.now.getUTCFullYear(), dependencies.now.getUTCMonth(), dependencies.now.getUTCDate())
   // Every page of every day is read and written before the next, so no noted run is left out and
@@ -66,7 +65,7 @@ export async function runAgentAnalyticsDailyExport(
     let cursor: string | undefined
     do {
       const page = await dependencies.usage.listAnalyticsWatches(day, cursor, watchPageSize)
-      await exportWatchPage(dependencies, page.watches, activeWorkspaces, writtenWorkItems, result)
+      await exportWatchPage(dependencies, page.watches, writtenWorkItems, result)
       cursor = page.nextCursor
     } while (cursor !== undefined)
   }
@@ -75,24 +74,26 @@ export async function runAgentAnalyticsDailyExport(
 
 /**
  * Reads one page of noted runs and writes their state and their Work Items' values. A Work Item
- * already written by an earlier page of this export is not written again.
+ * already written by an earlier page of this export is not written again. Workspace availability is
+ * read again for every page and once more just before the page is written, so a Workspace whose
+ * closure began during the export gets no rows after that (ADR 0118: the closure waits for
+ * Firehose to deliver what it accepted before).
  *
  * @param dependencies - Stores, sink, and export time.
  * @param watches - Noted runs of the page.
- * @param activeWorkspaces - Workspace availability read so far.
  * @param writtenWorkItems - Work Items written so far, by key.
  * @param result - Counts to add to.
  */
 async function exportWatchPage(
   dependencies: AgentAnalyticsDailyExportDependencies,
   watches: readonly AgentAnalyticsWatch[],
-  activeWorkspaces: Map<string, Promise<boolean>>,
   writtenWorkItems: Set<string>,
   result: AgentAnalyticsDailyExportResult,
 ): Promise<void> {
+  const activeWorkspaces = new Map<string, Promise<boolean>>()
   const workItemReads = new Map<string, Promise<AgentAnalyticsWorkItem | undefined>>()
-  const runRows: AgentAnalyticsRunRow[] = []
-  const workItemRows = new Map<string, AgentAnalyticsWorkItemRow>()
+  const runRows: Array<{ directoryId: string, row: AgentAnalyticsRunRow }> = []
+  const workItemRows = new Map<string, { directoryId: string, row: AgentAnalyticsWorkItemRow }>()
   for (let start = 0; start < watches.length; start += readConcurrency) {
     await Promise.all(watches.slice(start, start + readConcurrency).map(async (watch) => {
       const active = activeWorkspaces.get(watch.directoryId) ?? dependencies.isWorkspaceActive(watch.directoryId)
@@ -114,15 +115,26 @@ async function exportWatchPage(
         result.skipped += 1
         return
       }
-      runRows.push(buildAgentAnalyticsRunStateRow(run, dependencies.now))
+      runRows.push({ directoryId: run.directoryId, row: buildAgentAnalyticsRunStateRow(run, dependencies.now) })
       if (!writtenWorkItems.has(key)) {
-        workItemRows.set(key, buildAgentAnalyticsWorkItemRow(run.directoryId, run.teamId, run.workItemId, workItem, dependencies.now))
+        workItemRows.set(key, {
+          directoryId: run.directoryId,
+          row: buildAgentAnalyticsWorkItemRow(run.directoryId, run.teamId, run.workItemId, workItem, dependencies.now),
+        })
       }
     }))
   }
-  if (runRows.length > 0) await dependencies.sink.putRuns(runRows)
-  if (workItemRows.size > 0) await dependencies.sink.putWorkItems([...workItemRows.values()])
-  for (const key of workItemRows.keys()) writtenWorkItems.add(key)
-  result.runs += runRows.length
-  result.workItems += workItemRows.size
+  // Reading the page can take a while; a Workspace that started closing meanwhile gets nothing.
+  const stillActive = new Map<string, boolean>()
+  for (const directoryId of new Set(runRows.map((entry) => entry.directoryId))) {
+    stillActive.set(directoryId, await dependencies.isWorkspaceActive(directoryId))
+  }
+  const runs = runRows.filter((entry) => stillActive.get(entry.directoryId) === true).map((entry) => entry.row)
+  const workItems = [...workItemRows].filter(([, entry]) => stillActive.get(entry.directoryId) === true)
+  result.skipped += runRows.length - runs.length
+  if (runs.length > 0) await dependencies.sink.putRuns(runs)
+  if (workItems.length > 0) await dependencies.sink.putWorkItems(workItems.map(([, entry]) => entry.row))
+  for (const [key] of workItems) writtenWorkItems.add(key)
+  result.runs += runs.length
+  result.workItems += workItems.length
 }

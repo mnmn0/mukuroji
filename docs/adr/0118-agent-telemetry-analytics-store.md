@@ -56,7 +56,7 @@ ADR 0117 で、tool・待ち時間・model ごとの時間を DynamoDB に足し
   - 送信の失敗は log に残して捨て、API の応答は変えない（best-effort）。Firehose が断った record は 2 回まで送り直す。
   - Run の開始時は、その Run の ID を Agent Runs table の global partition `agent-analytics-watch#<UTC 日付>` に置く
     （ID だけ、TTL 32 日）。日次の job（scheduled-jobs Lambda、UTC 0 時、`agent-run-triage` の停止 scope を共有）が過去 30 日分の
-    ID を読み、閉鎖中・閉鎖済みの Workspace を除いて、Run と Work Item の今の値を書く。上限を置かず、500 件ずつの page を読むたびに書き出すので、メモリは 1 page 分で済み、記録した Run を取りこぼさない。
+    ID を読み、閉鎖中・閉鎖済みの Workspace を除いて（page ごとに読み直し、書く直前にもう一度確かめる）、Run と Work Item の今の値を書く。上限を置かず、500 件ずつの page を読むたびに書き出すので、メモリは 1 page 分で済み、記録した Run を取りこぼさない。
 - **保持と workgroup**：data は 400 日（ADR 0061 の usage と同じ）、Firehose の失敗 object は 30 日、Athena の結果は 7 日で消える。
   workgroup は query ごとの scan 上限 1 GiB を強制し、結果を SSE-S3 で暗号化する。
 - **Workspace の閉鎖とエクスポート**：analytics bucket を tenant lifecycle の file namespace に 3 つ（table ごとの
