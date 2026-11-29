@@ -49,7 +49,7 @@ ADR 0117 で、tool・待ち時間・model ごとの時間を DynamoDB に足し
 - **Run への割り当て**：受信時には割り当てない。Athena で `member_key`・`instance_hash` と Run の開始〜終了の時刻で
   `agent_events` と `agent_runs` を結ぶ。ADR 0061 と同じ規則を SQL で書ける。
 - **書き込み**：
-  - 受け口は usage・activity の保存（ADR 0061・0117）が終わってから、重複でない export だけを送る。1 回の export の行を
+  - 受け口は usage・activity の保存（ADR 0061・0117）が終わってから、受けた export を毎回送る（usage の合計は request の所要時間などを見ないので、違う export を再送と見分けられない。本当の再送は同じ `event_id` になり Athena で除く）。1 回の export の行を
     改行区切りの JSON 1 record（最大 900 KiB、500 行まで。de-aggregation の上限）にまとめ、Firehose の record de-aggregation で行に戻す。Firehose は record ごとに
     5 KB 単位で課金するので、行ごとに送るより安い。`event_id` は export の ID（保存する全項目の hash。model や token 数だけが違う export は別の ID になる）と順番から作り、再送された export を Athena で
     除ける。

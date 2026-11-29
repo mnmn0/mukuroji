@@ -3661,8 +3661,14 @@ describe('Agent telemetry usage', () => {
     })
     expect(JSON.stringify([...usage.activity.values(), ...usage.sessionCursors.keys()])).not.toContain('secret')
     expect(JSON.stringify([...usage.sessionCursors.keys()])).not.toContain('session-1')
-    // The analytics store keeps each event once, with allowlisted values only (ADR 0118).
-    expect(analytics.events.map((row) => row.event_name)).toEqual(['api_request', 'tool_decision', 'tool_result', 'tool_result', 'user_prompt'])
+    // The analytics store gets every export, with allowlisted values only (ADR 0118). The retry repeats
+    // the first export's event IDs, so Athena keeps each event once.
+    expect(analytics.events.map((row) => row.event_name)).toEqual([
+      'api_request', 'tool_decision', 'tool_result', 'tool_result',
+      'api_request', 'tool_decision', 'tool_result', 'tool_result',
+      'user_prompt',
+    ])
+    expect(analytics.events.slice(4, 8).map((row) => row.event_id)).toEqual(analytics.events.slice(0, 4).map((row) => row.event_id))
     expect(analytics.events[0]).toMatchObject({
       model: 'claude-sonnet-5-5', input_tokens: 10, duration_ms: 4_000, instance_hash: held.instanceIdHash,
       session_hash: expect.stringMatching(/^[0-9a-f]{32}$/u), member_key: expect.stringMatching(/^[0-9a-f]{32}$/u),

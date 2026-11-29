@@ -66,8 +66,10 @@ export function createCanonicalPublicAgentTelemetryService(now: () => Date = () 
       const activityResult = await recordActivity(principal.directoryId, principal.userKey, parsed, receivedAt)
       const results = [usageResult, activityResult].filter((result) => result !== undefined)
       const duplicate = results.length > 0 && results.every((result) => result === 'duplicate')
-      // A retried export whose totals were all saved before was written to the analytics store then.
-      if (!duplicate) await writeAnalyticsEvents(principal.directoryId, principal.userKey, parsed, receivedAt)
+      // Every export goes to the analytics store, even one whose totals were saved before: the totals
+      // ignore values such as a request's duration, so two different exports can look like a retry
+      // there. A real retry gets the same event IDs, and Athena drops its copies.
+      await writeAnalyticsEvents(principal.directoryId, principal.userKey, parsed, receivedAt)
       return { rejectedRecords: parsed.rejectedRecords, duplicate }
     },
   }
