@@ -16,6 +16,7 @@ import {
 import type { AuthenticatedDeveloperCredential } from '../../modules/developer-platform/application/ports'
 import {
   PublicApiServiceError,
+  type PublicAgentTelemetryRequestContext,
   type PublicAgentTelemetryService,
 } from '../../modules/developer-platform/public-api'
 import { workItemDependencies } from '../shared/app-dependencies'
@@ -37,7 +38,7 @@ const cursorClaimAttempts = 3
 export function createCanonicalPublicAgentTelemetryService(now: () => Date = () => new Date()): PublicAgentTelemetryService {
   return {
     /** Adds one export's usage to the credential owner's totals. */
-    async ingestLogs(credential: AuthenticatedDeveloperCredential, body: unknown) {
+    async ingestLogs(credential: AuthenticatedDeveloperCredential, body: unknown, context?: PublicAgentTelemetryRequestContext) {
       const principal = await resolveDeveloperCredentialPrincipal(credential, { permission: 'workspace.read' })
       // The usage is the owner's own, so a non-guest member is enough: write grants scoped to a Team or
       // Project do not show on this Workspace-level principal. The credential still needs
@@ -70,7 +71,7 @@ export function createCanonicalPublicAgentTelemetryService(now: () => Date = () 
       // Every export goes to the analytics store, even one whose totals were saved before: the totals
       // ignore values such as a request's duration, so two different exports can look like a retry
       // there. A real retry gets the same event IDs, and Athena drops its copies.
-      await writeAnalyticsEvents(principal.directoryId, principal.userKey, parsed, receivedAt)
+      await writeAnalyticsEvents(principal.directoryId, principal.userKey, parsed, receivedAt, context)
       return { rejectedRecords: parsed.rejectedRecords, duplicate }
     },
   }
@@ -133,12 +134,14 @@ async function recordActivity(
  * @param memberKey - Member that sent the export.
  * @param parsed - Parsed export.
  * @param receivedAt - Receive time.
+ * @param context - Request and correlation IDs, logged with a failure.
  */
 async function writeAnalyticsEvents(
   directoryId: string,
   memberKey: string,
   parsed: ParsedAgentTelemetry,
   receivedAt: Date,
+  context: PublicAgentTelemetryRequestContext | undefined,
 ): Promise<void> {
   const sink = workItemDependencies.agentTelemetryAnalytics
   if (!sink.enabled || parsed.analyticsEvents.length === 0) return
@@ -154,6 +157,6 @@ async function writeAnalyticsEvents(
       events: parsed.analyticsEvents,
     })),
     'Agent telemetry analytics events could not be written.',
-    {},
+    { requestId: context?.requestId ?? null, correlationId: context?.correlationId ?? null },
   )
 }

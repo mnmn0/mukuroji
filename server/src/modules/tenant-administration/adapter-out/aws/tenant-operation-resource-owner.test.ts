@@ -1127,6 +1127,103 @@ describe('AwsTenantOperationResourceOwner', () => {
     }
   })
 
+  test('continues verifying a long listing of the shared query results in the next job', async () => {
+    const resultModifiedAt = '2026-08-03T00:36:00.000Z'
+    const workspaceId = 'workspace-1'
+    const secretsManagerClient = new SecretsManagerClient({
+      credentials: testCredentials,
+      region: 'ap-northeast-1',
+      requestHandler: {
+        async handle() {
+          return { response: { body: new TextEncoder().encode('{"SecretList":[]}'), headers: {}, statusCode: 200 } }
+        },
+      },
+    })
+    const queryResultPages: string[] = []
+    const s3Client = new S3Client({
+      credentials: testCredentials,
+      region: 'ap-northeast-1',
+      requestHandler: {
+        async handle(request: unknown) {
+          const listedPrefix = readHttpQueryValue(request, 'prefix') ?? ''
+          const keyMarker = readHttpQueryValue(request, 'key-marker')
+          if (listedPrefix === 'athena-results/') queryResultPages.push(keyMarker ?? '')
+          // The first page of newer results is truncated; the second, read from its marker, ends.
+          const firstPage = listedPrefix === 'athena-results/' && !keyMarker
+          const version = listedPrefix === 'athena-results/'
+            ? `<Version><Key>athena-results/query-${firstPage ? 1 : 2}.csv</Key><VersionId>version-1</VersionId>` +
+              `<IsLatest>true</IsLatest><LastModified>${resultModifiedAt}</LastModified><Size>7</Size></Version>`
+            : ''
+          return createS3XmlResponse(
+            `<ListVersionsResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/">` +
+            `<Name>bucket</Name><Prefix>${listedPrefix}</Prefix>` +
+            `<MaxKeys>1</MaxKeys><IsTruncated>${firstPage}</IsTruncated>` +
+            `${firstPage ? '<NextKeyMarker>athena-results/query-1.csv</NextKeyMarker><NextVersionIdMarker>version-1</NextVersionIdMarker>' : ''}` +
+            `${version}</ListVersionsResult>`,
+          )
+        },
+      },
+    })
+    const boundary: BoundaryRow = { notBeforeMs: Date.parse('2026-08-03T00:35:00.000Z') }
+    const evidenceWrites: unknown[] = []
+    const documentClient = DynamoDBDocumentClient.from(new DynamoDBClient({
+      credentials: testCredentials,
+      region: 'ap-northeast-1',
+      requestHandler: {
+        async handle(request: unknown) {
+          const body = readJsonRequestBody(request)
+          const recordKey = isRecord(body) && isRecord(body.Key) && isRecord(body.Key.recordKey) ? body.Key.recordKey.S : undefined
+          if (typeof recordKey === 'string' && recordKey.startsWith('CLOSURE_QUERY_RESULT_BOUNDARY#')) {
+            const payload = { Item: { notBeforeMs: { N: String(boundary.notBeforeMs) } } }
+            return { response: { body: new TextEncoder().encode(JSON.stringify(payload)), headers: {}, statusCode: 200 } }
+          }
+          // The evidence record of the completed verification.
+          evidenceWrites.push(body)
+          return { response: { body: new TextEncoder().encode('{}'), headers: {}, statusCode: 200 } }
+        },
+      },
+    }))
+    const cognitoClient = new CognitoIdentityProviderClient({ credentials: testCredentials, region: 'ap-northeast-1' })
+    const owner = new AwsTenantOperationResourceOwner({
+      owner: 'verification',
+      documentClient,
+      s3Client,
+      cognitoClient,
+      secretsManagerClient,
+      config: { ...createConfig(), agentAnalyticsBucketName: 'agent-analytics' },
+      pseudonymKey: testPseudonymKey,
+      clock: () => new Date('2026-08-03T01:00:00.000Z'),
+    })
+    const operation: TenantOperation = {
+      ...createOperation(workspaceId),
+      currentStep: 'verify',
+      completedSteps: ['export', 'revoke-access', 'anonymize-members', 'delete-data', 'delete-secrets'],
+      revision: 6,
+    }
+    const job: TenantOperationExecutionJob = {
+      version: TENANT_OPERATION_EXECUTION_JOB_VERSION,
+      workspaceId,
+      operationId: operation.operationId,
+      step: 'verify',
+      cursor: { targetIndex: 27, processedCount: 25 },
+    }
+
+    try {
+      const first = await owner.execute(job, operation)
+      if (first.status !== 'continuing') throw new Error('Expected a continuation.')
+      expect(first.nextJob.cursor?.targetIndex).toBe(27)
+      expect(first.nextJob.cursor?.position).toEqual(expect.any(String))
+      const second = await owner.execute(first.nextJob, operation)
+      expect(second.status).toBe('completed')
+      expect(queryResultPages).toEqual(['', 'athena-results/query-1.csv'])
+    } finally {
+      documentClient.destroy()
+      s3Client.destroy()
+      cognitoClient.destroy()
+      secretsManagerClient.destroy()
+    }
+  })
+
   test.each([37, 38])('skips the shared analytics namespace at export index %i without listing it', async (targetIndex) => {
     const s3Requests: unknown[] = []
     const s3Client = new S3Client({

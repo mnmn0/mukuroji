@@ -81,8 +81,6 @@ const AGENT_ANALYTICS_QUERY_RESULT_SETTLE_SECONDS = 35 * 60
 /** Prefix of the tenant administration row that holds a closure's query-result boundary. */
 const QUERY_RESULT_BOUNDARY_RECORD_PREFIX = 'CLOSURE_QUERY_RESULT_BOUNDARY#'
 
-/** Version pages a verification job reads of the shared query results before it stops. */
-const QUERY_RESULT_VERIFICATION_PAGE_LIMIT = 20
 const TENANT_CURSOR_IV_BYTES = 12
 const TENANT_CURSOR_AUTH_TAG_BYTES = 16
 
@@ -1570,7 +1568,8 @@ export class AwsTenantOperationResourceOwner implements TenantOperationResourceO
     const dataTargets = this.dataDeletionTargets()
     const secretTargets = this.secretDeletionTargets()
     // Trailing tables follow the secret tables. Every earlier index keeps its meaning; only the
-    // final namespace check, which carries no continuation position, moves after them.
+    // final namespace check moves after them. Its only continuation position is the version
+    // marker of the shared query results.
     const targets = [
       ...dataTargets,
       ...secretTargets,
@@ -1642,7 +1641,22 @@ export class AwsTenantOperationResourceOwner implements TenantOperationResourceO
     const fileNamespaces = this.fileNamespaces(operation.workspaceId)
     for (const namespace of fileNamespaces) {
       if (namespace.queryResultRole === 'results') {
-        if (await this.hasQueryResultsBeforeBoundary(job, namespace)) return { status: 'repair', step: 'delete-data' }
+        const queryResults = await this.readQueryResultsBeforeBoundary(
+          job,
+          namespace,
+          this.decodeVersionPosition(job, cursor.position),
+        )
+        if (queryResults === 'repair') return { status: 'repair', step: 'delete-data' }
+        if (queryResults !== 'clear') {
+          return {
+            status: 'continuing',
+            nextJob: createContinuation(job, {
+              targetIndex: cursor.targetIndex,
+              position: this.encodeCursor(job, queryResults),
+              processedCount: cursor.processedCount + 1,
+            }),
+          }
+        }
         continue
       }
       const files = await this.s3Client.send(new ListObjectVersionsCommand({
@@ -1862,41 +1876,49 @@ export class AwsTenantOperationResourceOwner implements TenantOperationResourceO
   }
 
   /**
-   * Tells whether the shared query results still hold an object older than the closure's boundary,
-   * which may copy the closing Workspace's rows. Newer results belong to queries that started after
-   * the Workspace's objects were gone, so other Workspaces' use of Athena cannot hold the closure.
+   * Reads one page of the shared query results and tells whether it holds an object older than the
+   * closure's boundary, which may copy the closing Workspace's rows. Newer results belong to queries
+   * that started after the Workspace's objects were gone, so other Workspaces' use of Athena cannot
+   * hold the closure. A long listing continues in the next job from the returned marker; objects
+   * written after that are newer than the boundary, so resuming is safe.
    *
    * @param job - Current verification queue job.
    * @param namespace - Shared query-result namespace.
-   * @returns True when deletion must run again.
+   * @param start - Version marker to continue from, or undefined for the first page.
+   * @returns `repair` when deletion must run again, `clear` when no older object remains, or the
+   *   marker of the next page.
    */
-  private async hasQueryResultsBeforeBoundary(
+  private async readQueryResultsBeforeBoundary(
     job: TenantOperationExecutionJob,
     namespace: TenantFileNamespace,
-  ): Promise<boolean> {
+    start: VersionCursor | undefined,
+  ): Promise<'repair' | 'clear' | VersionCursor> {
     const boundary = await this.readQueryResultBoundary(job)
-    if (boundary === undefined) return true
-    let keyMarker: string | undefined
-    let versionIdMarker: string | undefined
-    for (let page = 0; page < QUERY_RESULT_VERIFICATION_PAGE_LIMIT; page += 1) {
-      const response = await this.s3Client.send(new ListObjectVersionsCommand({
-        Bucket: namespace.bucketName,
-        Prefix: namespace.prefix,
-        KeyMarker: keyMarker,
-        VersionIdMarker: versionIdMarker,
-      }))
-      for (const version of [...(response.Versions ?? []), ...(response.DeleteMarkers ?? [])]) {
-        requireTenantFileKey(namespace, version.Key)
-        const modified = version.LastModified?.getTime()
-        if (modified === undefined || !(modified > boundary)) return true
-      }
-      if (!response.IsTruncated) return false
-      if (!response.NextKeyMarker) return true
-      keyMarker = response.NextKeyMarker
-      versionIdMarker = response.NextVersionIdMarker
+    if (boundary === undefined) return 'repair'
+    const response = await this.s3Client.send(new ListObjectVersionsCommand({
+      Bucket: namespace.bucketName,
+      Prefix: namespace.prefix,
+      KeyMarker: start?.keyMarker,
+      VersionIdMarker: start?.versionIdMarker,
+    }))
+    for (const version of [...(response.Versions ?? []), ...(response.DeleteMarkers ?? [])]) {
+      requireTenantFileKey(namespace, version.Key)
+      const modified = version.LastModified?.getTime()
+      if (modified === undefined || !(modified > boundary)) return 'repair'
     }
-    // Too many results to read in one job: deletion clears them and verification runs again.
-    return true
+    if (!response.IsTruncated) return 'clear'
+    if (!response.NextKeyMarker) {
+      throw new TenantAdministrationError(
+        503,
+        'TenantFilePaginationInvalid',
+        'Tenant file version pagination did not provide a key marker.',
+      )
+    }
+    return {
+      kind: 'versions',
+      keyMarker: response.NextKeyMarker,
+      ...(response.NextVersionIdMarker ? { versionIdMarker: response.NextVersionIdMarker } : {}),
+    }
   }
 
   /** Decodes a Secrets Manager continuation token for the current job scope. */
