@@ -16,6 +16,7 @@ import {
   type SlackIngestQueue,
   type SlackIngestSqsEvent,
   type SlackIngestStore,
+  type SlackWebApi,
 } from '../../modules/slack-ingest'
 
 /** Ports shared by the Slack ingest routes. */
@@ -26,6 +27,13 @@ export type SlackIngestDependencies = {
   store: SlackIngestStore
   /** Worker queue. */
   queue: SlackIngestQueue
+  /**
+   * Creates a Web API client for the decision shortcut.
+   *
+   * @param botToken - Bot token from the settings.
+   * @returns The client.
+   */
+  createSlackWebApi(botToken: string): SlackWebApi
 }
 
 /** Queue used where no Slack ingest queue is deployed; the routes answer before reaching it. */
@@ -60,6 +68,7 @@ export function createProductionSlackIngestDependencies(
       getConfiguredAuditTableName(),
     ),
     queue: queueUrl ? new SqsSlackIngestQueue(createSqsClient(), queueUrl) : unavailableQueue,
+    createSlackWebApi: (botToken) => new FetchSlackWebApi(botToken),
   }
 }
 

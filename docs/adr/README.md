@@ -137,3 +137,4 @@
 | [0115](0115-work-phases.md) | 工程を Workspace の tenant profile で定義し、作業区分・ワークフローステータス・Agent Run を工程に対応づける | 提案 |
 | [0117](0117-agent-run-time-breakdown-and-peer-comparison.md) | coding agent の所要時間を同じ OTLP logs から tool・待ち時間別に足し込み、同じ種類・規模のタスク同士で比べる | 提案 |
 | [0119](0119-agent-cost-in-project-budgets.md) | coding agent の推定費用は USD のまま Project 予算レポートに出し、USD の予算だけ実績・閾値通知・EVM に足すかを Workspace 設定で選ぶ | 提案 |
+| [0125](0125-slack-decision-shortcut.md) | Slack の message shortcut「決定として記録」は interactivity の受け口で受け、Slack 利用者をメールアドレスで member に対応づけて、その member の権限で意思決定ログに記録する | 提案 |

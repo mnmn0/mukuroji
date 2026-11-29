@@ -9,8 +9,8 @@ test('preserves the complete HTTP method and canonical path inventory', () => {
     .map(({ method, path }) => `${method} ${path}`)
     .sort()
 
-  expect(inventory).toHaveLength(710)
-  expect(new Set(inventory).size).toBe(706)
+  expect(inventory).toHaveLength(711)
+  expect(new Set(inventory).size).toBe(707)
   expect(inventory).toContain('POST /api/client-errors')
   expect(inventory).toContain('GET /api/customers/project-links')
   expect(inventory).toContain('GET /api/v1/projects/:projectId/charter')
@@ -250,6 +250,7 @@ test('preserves the complete HTTP method and canonical path inventory', () => {
   expect(inventory).toContain('DELETE /api/teams/:teamId/projects/:projectId/notification-channel')
   // Slack channel ingest (#828, ADR 0113): Slack's signed request URL, administration, and Work Item reads.
   expect(inventory).toContain('POST /api/public/slack/events')
+  expect(inventory).toContain('POST /api/public/slack/interactions')
   expect(inventory).toContain('GET /api/workspace/slack-ingest')
   expect(inventory).toContain('PUT /api/workspace/slack-ingest/settings')
   expect(inventory).toContain('PUT /api/workspace/slack-ingest/channels/:channelId/target')
@@ -264,6 +265,6 @@ test('preserves the complete HTTP method and canonical path inventory', () => {
   expect(inventory).toContain('PUT /api/workspace/github/repositories/:repositoryId')
   expect(inventory).toContain('DELETE /api/workspace/github/logins/:login')
   expect(createHash('sha256').update(inventory.join('\n')).digest('hex')).toBe(
-    '65599406be4dfb369f2cbf1e15ccf3349fb361b80e0d243968b82de1d1509efe',
+    '32433819b6a781b7d91ff48fe6928cf477d0d216ec385c52df092ac53cfb0bb8',
   )
 })

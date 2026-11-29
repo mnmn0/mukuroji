@@ -1,5 +1,6 @@
 import { SlackIngestError, SlackRateLimitedError } from '../../errors'
-import type { SlackHistoryPage, SlackWebApi } from '../../application/ports/slack-ingest-ports'
+import type { SlackHistoryPage, SlackUserIdentity, SlackWebApi } from '../../application/ports/slack-ingest-ports'
+import type { SlackModalView } from '../../domain/slack-decision-modal'
 
 /** Slack Web API origin; no other host is called. */
 const SLACK_API_ORIGIN = 'https://slack.com/api/'
@@ -20,7 +21,10 @@ const DEFAULT_RETRY_AFTER_SECONDS = 30
 const KNOWN_SLACK_ERRORS = new Set([
   'account_inactive',
   'channel_not_found',
+  'expired_trigger_id',
   'invalid_auth',
+  'invalid_trigger_id',
+  'message_not_found',
   'missing_scope',
   'not_authed',
   'not_in_channel',
@@ -132,6 +136,10 @@ export class FetchSlackWebApi implements SlackWebApi {
       if (body.error === 'thread_not_found') {
         throw new SlackIngestError('not-found', 'SlackThreadNotFound', `Slack ${method} failed: thread_not_found.`)
       }
+      // A message deleted before its decision modal was submitted cannot be linked as the source.
+      if (body.error === 'message_not_found') {
+        throw new SlackIngestError('not-found', 'SlackMessageNotFound', `Slack ${method} failed: message_not_found.`)
+      }
       // Only known codes reach logs; Slack's text is not trusted.
       const code = typeof body.error === 'string' && KNOWN_SLACK_ERRORS.has(body.error) ? body.error : 'unknown_error'
       throw new SlackIngestError('unavailable', 'SlackApiError', `Slack ${method} failed: ${code}.`)
@@ -228,5 +236,54 @@ export class FetchSlackWebApi implements SlackWebApi {
       if (typeof candidate === 'string' && candidate.trim().length > 0) return candidate.trim().slice(0, 120)
     }
     return null
+  }
+
+  /**
+   * Calls `users.info` for the fields that tie a Slack user to a Mukuroji member.
+   *
+   * @param userId - User ID.
+   * @returns The user's team, state, and email; the email needs the `users:read.email` scope.
+   */
+  async userIdentity(userId: string): Promise<SlackUserIdentity> {
+    const body = await this.call('users.info', { user: userId })
+    const user = body.user
+    if (!isRecord(user) || typeof user.team_id !== 'string') {
+      throw new SlackIngestError('unavailable', 'SlackApiResponseInvalid', 'Slack users.info response is invalid.')
+    }
+    const profile = isRecord(user.profile) ? user.profile : {}
+    const email = typeof profile.email === 'string' && profile.email.length <= 254 ? profile.email : undefined
+    return {
+      teamId: user.team_id,
+      deleted: user.deleted === true,
+      bot: user.is_bot === true || user.id === 'USLACKBOT',
+      // Slack leaves the flag out for some users; only an explicit `false` counts as unconfirmed.
+      emailConfirmed: user.is_email_confirmed !== false,
+      ...(email ? { email } : {}),
+    }
+  }
+
+  /**
+   * Calls `chat.getPermalink`.
+   *
+   * @param channelId - Channel ID.
+   * @param messageTs - Message timestamp.
+   * @returns The message's permalink.
+   */
+  async permalink(channelId: string, messageTs: string): Promise<string> {
+    const body = await this.call('chat.getPermalink', { channel: channelId, message_ts: messageTs })
+    if (typeof body.permalink !== 'string' || !body.permalink.startsWith('https://') || body.permalink.length > 1_000) {
+      throw new SlackIngestError('unavailable', 'SlackApiResponseInvalid', 'Slack chat.getPermalink response is invalid.')
+    }
+    return body.permalink
+  }
+
+  /**
+   * Calls `views.open`.
+   *
+   * @param triggerId - Trigger ID of the interaction, valid for three seconds.
+   * @param view - Modal to open.
+   */
+  async openView(triggerId: string, view: SlackModalView): Promise<void> {
+    await this.call('views.open', { trigger_id: triggerId, view: JSON.stringify(view) })
   }
 }

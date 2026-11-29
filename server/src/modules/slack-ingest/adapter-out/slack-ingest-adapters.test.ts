@@ -488,6 +488,41 @@ test('the Web API client reads the team ID from auth.test and tells a missing th
   await expect(api.replies('C012345678', '1700000000.000100', '1700000000.000000')).rejects.toMatchObject({ code: 'SlackThreadNotFound' })
 })
 
+test('the Web API client reads user identities, permalinks, and opens modals for the decision shortcut', async () => {
+  const requests: Array<{ url: string, body: string }> = []
+  const responses = [
+    new Response(JSON.stringify({
+      ok: true,
+      user: { id: 'U012345678', team_id: 'T012345678', is_email_confirmed: true, profile: { email: 'hanako@example.com' } },
+    })),
+    new Response(JSON.stringify({ ok: true, user: { id: 'USLACKBOT', team_id: 'T012345678', profile: {} } })),
+    new Response(JSON.stringify({ ok: true, user: { id: 'U012345678', profile: {} } })),
+    new Response(JSON.stringify({ ok: true, permalink: 'https://example.slack.com/archives/C012345678/p1700000000000100' })),
+    new Response(JSON.stringify({ ok: true, permalink: 'javascript:alert(1)' })),
+    new Response(JSON.stringify({ ok: false, error: 'message_not_found' })),
+    new Response(JSON.stringify({ ok: true, view: { id: 'V0123456789' } })),
+  ]
+  const api = new FetchSlackWebApi('xoxb-1-2-token', async (url, init) => {
+    requests.push({ url, body: typeof init.body === 'string' ? init.body : '' })
+    const response = responses.shift()
+    if (!response) throw new Error('no response')
+    return response
+  })
+  expect(await api.userIdentity('U012345678')).toEqual({
+    teamId: 'T012345678', deleted: false, bot: false, emailConfirmed: true, email: 'hanako@example.com',
+  })
+  expect(await api.userIdentity('USLACKBOT')).toEqual({ teamId: 'T012345678', deleted: false, bot: true, emailConfirmed: true })
+  await expect(api.userIdentity('U012345678')).rejects.toMatchObject({ code: 'SlackApiResponseInvalid' })
+  expect(await api.permalink('C012345678', '1700000000.000100')).toBe('https://example.slack.com/archives/C012345678/p1700000000000100')
+  await expect(api.permalink('C012345678', '1700000000.000100')).rejects.toMatchObject({ code: 'SlackApiResponseInvalid' })
+  await expect(api.permalink('C012345678', '1700000000.000100')).rejects.toMatchObject({ code: 'SlackMessageNotFound' })
+  await api.openView('12345.98765.abcd', { type: 'modal', title: { type: 'plain_text', text: 't' }, close: { type: 'plain_text', text: 'c' }, blocks: [] })
+  const opened = new URLSearchParams(requests.at(-1)?.body)
+  expect(requests.at(-1)?.url).toBe('https://slack.com/api/views.open')
+  expect(opened.get('trigger_id')).toBe('12345.98765.abcd')
+  expect(JSON.parse(opened.get('view') ?? '{}')).toMatchObject({ type: 'modal' })
+})
+
 test('a load advance is conditional on its step, and a stored advance is read back', async () => {
   const channelRow = {
     schemaVersion: 1, workspaceId: 'w', recordKey: 'slack-ingest#channel#C012345678', channelId: 'C012345678',
