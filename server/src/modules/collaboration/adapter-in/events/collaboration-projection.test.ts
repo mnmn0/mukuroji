@@ -3701,7 +3701,7 @@ describe('collaboration projection pure helpers', () => {
         entityType: { S: 'github-pull-request' }, entityId: { S: '42#7' },
         occurredAt: { S: '2026-11-28T00:00:00.000Z' }, outboxStatus: { S: 'pending' },
         metadata: { M: {
-          actorMemberKey: { S: 'system' }, teamId: { S: 'core' }, deepLink: { S: '/reviews' },
+          actorMemberKey: { S: 'system' }, teamId: { S: 'core' }, deepLink: { S: '/home' },
           notificationTitle: { S: 'acme/app#7 Review me' },
           githubPullRequestSyncedAt: { S: '2026-11-28T00:00:00.000Z' }, githubRecipientLogin: { S: 'bob' },
           notificationCandidates: { L: [{ M: { memberKey: { S: 'bob@example.com' }, reason: { S: 'review-requested' } } }] },

@@ -91,7 +91,7 @@ collaboration projection がそれを受信箱の通知にし、届ける時点�
   通知しません（link した直後にすべての open な pull request が届かないようにするため）。
 - event の ID は「比べた snapshot・変化の種類・受け手」から決まるので、再試行や重複した webhook で二重に届きません。
 - audit log の summary には pull request の題名を書きません（題名は権限を確かめる通知の側だけに入ります）。
-- 通知の deep link は `/reviews` です。
+- 通知の deep link は `/home`（ホーム）です（#851）。
 - 受信箱に入れるときと、メール・Slack・push で送る直前に、repository が今も同じ Team に link されているかを確かめます。
   link を外したり別の Team に移したりした後は、前の Team の人には届きません。
 - 受信箱に入れるとき、その通知を見つけた読み取りより新しい snapshot が保存済みで、その snapshot がもう同じ変化（レビュー依頼・同じ commit の CI 失敗・同じ commit の conflict）を示していなければ、通知は捨てます（重なった同期の古い読み取りが、もう解消した失敗やコンフリクトを知らせないようにするため）。

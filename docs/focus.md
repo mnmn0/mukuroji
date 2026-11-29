@@ -115,4 +115,4 @@ Focus は部分的な queue を正常応答として隠しません。Team parti
 
 Focus は、既存の Work Item aggregate readに加え、Planning と approval は各 source の `planning.read` / `files.read`、mention は notification visibility filterを通過した情報だけから組み立てます。source 権限がなければその signal 自体を省き、識別子や期限も返しません。GET と mutation のたびに現在権限と Work Item revision を再評価するため、Project 移動、membership 無効化、permission loss 後の item や signal は返しません。watch は Focus read 権限だけでは実行できず、Workspaceが書き込み可能で、対象 Work Item の現在の `work-items.write` も必要です。
 
-Inbox は immutable event の履歴として read/archive/snooze を保持します。Inbox の状態変更は Focus signal を解消しません。同じ notification event は `eventId` で Focus signal と関連付け、Inbox から該当 Work Item の Focus item、Focus から認可済み source へ相互に遷移できます。
+Inbox は immutable event の履歴として read/archive/snooze を保持します。Inbox の状態変更は Focus signal を解消しません。同じ notification event は `eventId` で Focus signal と関連付けます。mention の signal の `source.deepLink` は通知に保存された link を使わず、Work Item の path に通知の `commentId`（と `rootCommentId`）を付けて組み立て直し、対象のコメントを開きます（#851）。

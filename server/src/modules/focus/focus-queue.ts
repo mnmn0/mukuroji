@@ -1702,7 +1702,7 @@ function createMentionSignals(
       eventId: notification.eventId,
       occurredAt: notification.occurredAt,
       evaluatedAt: context.evaluatedAt,
-      deepLink: createInboxEventDeepLink(notification.eventId, notification.state),
+      deepLink: createMentionDeepLink(workItem, notification),
       resolutionCondition: 'source-removed',
     })]
   })
@@ -2266,20 +2266,26 @@ function createCausalSourceId(sourceId: string, occurredAt: string): string {
 }
 
 /**
- * Creates the Inbox event path used to correlate a mention with its immutable notification.
+ * Creates the Work Item path that opens the comment carrying a mention.
  *
- * @param eventId - Durable notification event identifier.
- * @param state - Current Inbox presentation state used to select the matching timeline.
- * @returns Safe application-relative Inbox path.
+ * The notification's stored deep link is not reused: only the Team, Work Item, and comment
+ * identifiers are taken from trusted fields and encoded again.
+ *
+ * @param workItem - Mentioned canonical Work Item.
+ * @param notification - Permission-filtered mention notification.
+ * @returns Safe application-relative Work Item path.
  */
-function createInboxEventDeepLink(
-  eventId: string,
-  state: NotificationItem['state'],
+function createMentionDeepLink(
+  workItem: CanonicalWorkItem,
+  notification: NotificationItem,
 ): string {
-  const eventSelection = `eventId=${encodeURIComponent(eventId)}`
-  return state === 'archived' || state === 'snoozed'
-    ? `/inbox?${eventSelection}&filter=${state}`
-    : `/inbox?${eventSelection}`
+  const workItemPath = createWorkItemDeepLink(workItem)
+  if (!notification.commentId) return workItemPath
+  const search = new URLSearchParams({
+    commentId: notification.commentId,
+    ...(notification.rootCommentId ? { rootCommentId: notification.rootCommentId } : {}),
+  })
+  return `${workItemPath}&${search.toString()}`
 }
 
 /**

@@ -306,6 +306,7 @@ describe('Focus queue projection', () => {
     const workItem = createWorkItem('archived-mention', 'other-member')
     const archivedNotification: NotificationItem = {
       ...createMentionNotification(workItem, 'archived-notification'),
+      commentId: 'comment 1',
       deepLink: '/\\evil.example/hidden-source',
       state: 'archived',
     }
@@ -319,7 +320,7 @@ describe('Focus queue projection', () => {
     expect(item.signals[0]?.source.eventId).toBe(archivedNotification.eventId)
     expect(item.signals[0]?.permission.canOpenSource).toBe(true)
     expect(item.signals[0]?.source.deepLink).toBe(
-      '/inbox?eventId=mention-event-1&filter=archived',
+      '/teams/team-a/issues?issueId=archived-mention&commentId=comment+1',
     )
     expect(item.signals[0]?.resolution.condition).toBe('source-removed')
   })
