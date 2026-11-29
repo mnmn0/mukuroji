@@ -256,8 +256,8 @@ export class FetchSlackWebApi implements SlackWebApi {
       teamId: user.team_id,
       deleted: user.deleted === true,
       bot: user.is_bot === true || user.id === 'USLACKBOT',
-      // Slack leaves the flag out for some users; only an explicit `false` counts as unconfirmed.
-      emailConfirmed: user.is_email_confirmed !== false,
+      // The email decides who records the decision, so only Slack's explicit confirmation counts.
+      emailConfirmed: user.is_email_confirmed === true,
       ...(email ? { email } : {}),
     }
   }

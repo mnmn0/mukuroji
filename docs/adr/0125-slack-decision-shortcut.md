@@ -42,13 +42,14 @@ member に対応づけることが要る。費用は「なるべく安く」が�
   - 利用者の team が secret の team と同じ（Slack Connect で共有した channel の他社の利用者は、その会社が
     管理するメールアドレスなので使わない）。
   - 無効化されていない、bot・Slackbot ではない。
-  - Slack がメールアドレスを確認済み（`is_email_confirmed` が `false` でない）。
+  - Slack がメールアドレスを確認済み（`is_email_confirmed` が `true`。値がないときも確認済みとはみなさない）。
 - そのために bot scope `users:read.email` を足す。Slack 利用者と member の対応表は保存しない（メールアドレスを
   変えたときにずれる表を持たず、毎回 Slack と Workspace の今の状態で決める）。
 - 記録は、対応づけた member の今の Workspace membership と Enterprise RBAC（`projects.write` を Project で）を、
   その member 自身の API credential と同じ方法で解決した principal で行う。そのうえで意思決定ログの画面からの記録と
   同じ確認（書き込める Workspace session、Project を読めること、Project の member 以上）を通す。active な member が
-  いない、権限が足りない、Project の決定が上限、などはモーダルに理由を出す。監査 event の actor はその member で、
+  いない、権限が足りない、Project の決定が上限、などはモーダルに理由を出す。一時的な失敗（同時の追加と競合した 503 など）は
+  フォームを開いたまま誤りとして出し、同じモーダルで送り直せるようにする。監査 event の actor はその member で、
   記録した人もその member になる。
 
 ## 検討した選択肢

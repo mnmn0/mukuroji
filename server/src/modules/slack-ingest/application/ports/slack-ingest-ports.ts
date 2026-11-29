@@ -470,7 +470,7 @@ export type SlackUserIdentity = {
   deleted: boolean
   /** Whether the user is a bot or Slackbot. */
   bot: boolean
-  /** Whether Slack confirmed the email; `true` when Slack leaves the flag out. */
+  /** Whether Slack confirmed the email; `false` when Slack leaves the flag out. */
   emailConfirmed: boolean
   /** Profile email, present when the app has `users:read.email`. */
   email?: string

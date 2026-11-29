@@ -317,6 +317,20 @@ test('tells the user when the message was deleted or the log refused the decisio
 
   const refused = createWorld(mappedChannel, { status: 'refused', reason: 'forbidden' })
   expect(JSON.stringify(await receiveSlackInteraction(signed(submission()), refused.ports))).toContain('権限がありません')
+
+  const reused = createWorld(mappedChannel, { status: 'refused', reason: 'conflict' })
+  expect(JSON.stringify(await receiveSlackInteraction(signed(submission()), reused.ports))).toContain('すでに別の内容で記録')
+})
+
+test('keeps the form open after a temporary failure so the same modal can be sent again', async () => {
+  const { ports } = createWorld(mappedChannel, { status: 'refused', reason: 'unavailable' })
+  expect(await receiveSlackInteraction(signed(submission()), ports)).toEqual({
+    status: 200,
+    body: {
+      response_action: 'errors',
+      errors: { title: '一時的に記録できませんでした。しばらくしてから、もう一度「記録」を押してください。' },
+    },
+  })
 })
 
 test('refuses modal metadata the shortcut did not write', async () => {

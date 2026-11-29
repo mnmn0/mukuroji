@@ -152,7 +152,7 @@ const NOTICES = {
   forbidden: 'この Project に決定を記録する権限がありません。Project のメンバーに依頼してください。',
   invalid: '入力が決定として保存できない形でした。内容を確かめて、もう一度ショートカットを実行してください。',
   full: 'この Project の意思決定ログは上限（100 件）に達しているため、記録できません。',
-  conflict: '同時に別の記録が行われたため、記録できませんでした。もう一度「記録」を押してください。',
+  conflict: 'このフォームからは、すでに別の内容で記録しています。Mukuroji の意思決定ログで確かめて、直すときは Mukuroji で編集してください。',
   unavailable: '一時的に記録できませんでした。しばらくしてから、もう一度「記録」を押してください。',
   messageNotFound: '元の発言が見つからないため、記録できませんでした。',
   recorded: 'Mukuroji の Project の意思決定ログに記録しました。',
@@ -325,5 +325,11 @@ async function submitDecision(
     },
     idempotencyKey: `slack-view:${submission.viewId}`,
   })
-  return notice(result.status === 'recorded' ? NOTICES.recorded : NOTICES[result.reason])
+  if (result.status === 'recorded') return notice(NOTICES.recorded)
+  // A temporary failure keeps the form open, so pressing 記録 again retries the same modal,
+  // which records at most once because the idempotency key comes from the view.
+  if (result.reason === 'unavailable') {
+    return { response_action: 'errors', errors: { [SLACK_DECISION_BLOCKS.title]: NOTICES.unavailable } }
+  }
+  return notice(NOTICES[result.reason])
 }

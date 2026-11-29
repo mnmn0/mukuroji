@@ -511,7 +511,7 @@ test('the Web API client reads user identities, permalinks, and opens modals for
   expect(await api.userIdentity('U012345678')).toEqual({
     teamId: 'T012345678', deleted: false, bot: false, emailConfirmed: true, email: 'hanako@example.com',
   })
-  expect(await api.userIdentity('USLACKBOT')).toEqual({ teamId: 'T012345678', deleted: false, bot: true, emailConfirmed: true })
+  expect(await api.userIdentity('USLACKBOT')).toEqual({ teamId: 'T012345678', deleted: false, bot: true, emailConfirmed: false })
   await expect(api.userIdentity('U012345678')).rejects.toMatchObject({ code: 'SlackApiResponseInvalid' })
   expect(await api.permalink('C012345678', '1700000000.000100')).toBe('https://example.slack.com/archives/C012345678/p1700000000000100')
   await expect(api.permalink('C012345678', '1700000000.000100')).rejects.toMatchObject({ code: 'SlackApiResponseInvalid' })
