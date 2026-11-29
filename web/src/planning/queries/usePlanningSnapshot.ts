@@ -1,3 +1,4 @@
+import { useCallback } from 'react'
 import useSWR, { type KeyedMutator } from 'swr'
 import type { PlanningReadScope, PlanningSnapshot } from '@mukuroji/contracts'
 import { getPlanningSnapshot } from '../api/snapshot'
@@ -40,9 +41,18 @@ export function usePlanningSnapshot(
    * @param options - SWR mutate options, or whether to revalidate.
    * @returns The cached snapshot after the update.
    */
-  const mutate: KeyedMutator<PlanningSnapshot> = (data, options) => data === undefined || typeof data === 'function' || data instanceof Promise
-    ? query.mutate(data, options)
-    : query.mutate((current) => keepViewerTeamGrants(data, current), options)
+  const { mutate: mutateQuery } = query
+  // Stable like SWR's own mutate, so callers can keep it in hook dependencies.
+  const mutate = useCallback<KeyedMutator<PlanningSnapshot>>(
+    (data, options) => {
+      // SWR only revalidates when called without data; an explicit undefined would clear the cache.
+      if (data === undefined) return options === undefined ? mutateQuery() : mutateQuery(data, options)
+      return typeof data === 'function' || data instanceof Promise
+        ? mutateQuery(data, options)
+        : mutateQuery((current) => keepViewerTeamGrants(data, current), options)
+    },
+    [mutateQuery],
+  )
 
   return {
     ...query,
