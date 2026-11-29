@@ -2,6 +2,7 @@ import { fromMarkdown } from 'mdast-util-from-markdown'
 import { gfmFromMarkdown } from 'mdast-util-gfm'
 import { gfm } from 'micromark-extension-gfm'
 import type {
+  MarkdownBlockFinder,
   MarkdownHtmlFinder,
   MarkdownInspector,
   MarkdownOpenBlock,
@@ -446,9 +447,29 @@ function summarizeTopLevelBlocks(text: string, shift: number): string[] {
   })
 }
 
+/**
+ * Finds the source ranges of the top-level blocks of Markdown, parsed with the CommonMark and GFM
+ * grammar (micromark) that the web app renders paragraphs with.
+ *
+ * @param text - Markdown text.
+ * @returns The source range of each top-level block, in source order.
+ * @throws TypeError when the parser returns a top-level block without a source position.
+ */
+const findMarkdownBlocks: MarkdownBlockFinder = (text) => {
+  const root = parseMarkdown(text)
+  const children: unknown[] = isMarkdownNodeRecord(root) && Array.isArray(root.children) ? root.children : []
+  return children.map((child) => {
+    const start = isMarkdownNodeRecord(child) ? readMarkdownOffset(child.position, 'start') : undefined
+    const end = isMarkdownNodeRecord(child) ? readMarkdownOffset(child.position, 'end') : undefined
+    if (start === undefined || end === undefined) throw new TypeError('Markdown block has no source position.')
+    return { start, end }
+  })
+}
+
 /** Reads export Markdown with the grammar the web app renders it with. */
 export const markdownInspector: MarkdownInspector = {
   findHtml: findMarkdownHtmlRanges,
+  findBlocks: findMarkdownBlocks,
   findOpenBlock: findMarkdownOpenBlock,
   localizeReferences: localizeMarkdownReferences,
   keepsBlocksApart: keepsMarkdownBlocksApart,

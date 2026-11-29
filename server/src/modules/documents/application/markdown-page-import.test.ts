@@ -1,7 +1,19 @@
 import { describe, expect, test } from 'bun:test'
 import type { DocumentBlock } from '@mukuroji/contracts'
-import { convertMarkdownToPageBlocks, MARKDOWN_PAGE_IMPORT_MAX_LENGTH } from './markdown-page-import'
-import { DOCUMENT_MAX_TEXT_LENGTH } from './document-limits'
+import { convertMarkdownToPageBlocks as convertWithFinder, MARKDOWN_PAGE_IMPORT_MAX_LENGTH } from '../domain/markdown-page-import'
+import { DOCUMENT_MAX_TEXT_LENGTH } from '../domain/document-limits'
+import { markdownInspector } from './markdown-inspector'
+
+/**
+ * Converts Markdown into page blocks with the app's Markdown grammar, as the page write does.
+ *
+ * @param source - Markdown text.
+ * @param createId - Returns a fresh ID with the given prefix.
+ * @returns The page body, or why the Markdown cannot become a page.
+ */
+function convertMarkdownToPageBlocks(source: string, createId: (prefix: string) => string): ReturnType<typeof convertWithFinder> {
+  return convertWithFinder(source, createId, markdownInspector.findBlocks)
+}
 
 /**
  * Converts Markdown with sequential IDs, failing the test when the conversion is refused.
@@ -370,6 +382,37 @@ describe('convertMarkdownToPageBlocks', () => {
       .toEqual({ ok: false, code: 'block-too-long' })
     // A fence indented less than the item content is outside the item too.
     expect(convertMarkdownToPageBlocks(`1. ${item}\n \`\`\`\n x\n \`\`\`\n\n1. ${item}`, (prefix) => prefix).ok).toBe(true)
+  })
+
+  test('splits a long list from the next only where the renderer ends it', () => {
+    const item = 'x'.repeat(30_000)
+    // Text after a closed fence in the item is a paragraph after the list, not lazy text of it.
+    expect(convertMarkdownToPageBlocks(`Intro\n1. ${item}\n   ~~~\n   code\n   ~~~\noutside\n\n1. ${item}`, (prefix) => prefix).ok)
+      .toBe(true)
+    // A different delimiter or bullet starts a new list.
+    expect(convertMarkdownToPageBlocks(`Intro\n1. ${item}\n\n1) ${item}`, (prefix) => prefix).ok).toBe(true)
+    expect(convertMarkdownToPageBlocks(`- ${item}\n\n* ${item}`, (prefix) => prefix).ok).toBe(true)
+    // A list item inside an HTML comment is not a list.
+    expect(convertMarkdownToPageBlocks(`<!--\n1. ${item}\n-->\n\n1. ${item}`, (prefix) => prefix).ok).toBe(true)
+    // An empty item holds no paragraph, so the text after it is outside the list.
+    expect(convertMarkdownToPageBlocks(`-\n${item}\n\n- ${item}`, (prefix) => prefix).ok).toBe(true)
+    // The same kind of list continues across the blank line, so it stays whole.
+    expect(convertMarkdownToPageBlocks(`- ${item}\n\n- ${item}`, (prefix) => prefix))
+      .toEqual({ ok: false, code: 'block-too-long' })
+  })
+
+  test('splits long Markdown into parts that each render as they do in the whole text', () => {
+    const item = 'x'.repeat(20_000)
+    const source = [`1. ${item}`, `   continued`, '', `   ~~~`, '', '   code', '   ~~~', '', 'between', '', `- ${item}`, '', `    code ${item}`, '', `2. ${item}`].join('\n')
+    const result = convertMarkdownToPageBlocks(source, (prefix) => prefix)
+    expect(result.ok).toBe(true)
+    if (!result.ok) return
+    const texts = result.blocks.map((block) => (block.type === 'paragraph' ? block.text : ''))
+    expect(texts.length).toBeGreaterThan(1)
+    // No line is lost or changed, and every part is one or more whole top-level blocks.
+    expect(texts.join('\n\n')).toBe(source)
+    const whole = markdownInspector.findBlocks(source).length
+    expect(texts.reduce((count, text) => count + markdownInspector.findBlocks(text).length, 0)).toBe(whole)
   })
 
   test('reads a long invalid table delimiter row in linear time', () => {
