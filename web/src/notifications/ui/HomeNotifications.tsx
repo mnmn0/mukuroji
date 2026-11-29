@@ -23,7 +23,8 @@ export type HomeNotificationsProps = {
 /**
  * The notifications group at the bottom of Home: unread notifications, newest first.
  * Opening one marks it read, and moves to what it is about only once that is saved. While more
- * pages remain after expanding, a button loads the next one. The group is left out while nothing is unread.
+ * pages remain after expanding, or when the loaded pages hold no unread notification, a button loads
+ * the next one. The group is left out while nothing is unread and no page remains.
  *
  * @param props - Unread notifications and their actions.
  * @returns The group, or nothing.
@@ -50,7 +51,7 @@ export function HomeNotifications({ controller, locale, onOpenPath, t }: HomeNot
       </div>
     )
   }
-  if (notifications.length === 0) return null
+  if (notifications.length === 0 && !controller.hasMore) return null
   const shown = expanded ? notifications : notifications.slice(0, collapsedNotificationCount)
   const hiddenCount = Math.max(controller.unreadCount, notifications.length) - shown.length
 
@@ -99,7 +100,7 @@ export function HomeNotifications({ controller, locale, onOpenPath, t }: HomeNot
             />
           ))}
         </ul>
-        {hiddenCount > 0 && !expanded ? (
+        {hiddenCount > 0 && !expanded && shown.length > 0 ? (
           <button
             className="block min-h-[44px] w-full border-t border-[var(--workbench-border)] px-4 text-left text-app-meta font-semibold text-[var(--workbench-primary-text)] hover:bg-[var(--workbench-surface-muted)]"
             onClick={() => {
@@ -111,7 +112,7 @@ export function HomeNotifications({ controller, locale, onOpenPath, t }: HomeNot
             {t('workspace.home.notifications.showMore').replace('{count}', String(hiddenCount))}
           </button>
         ) : null}
-        {expanded && controller.hasMore ? (
+        {(expanded || shown.length === 0) && controller.hasMore ? (
           <button
             className="block min-h-[44px] w-full border-t border-[var(--workbench-border)] px-4 text-left text-app-meta font-semibold text-[var(--workbench-primary-text)] hover:bg-[var(--workbench-surface-muted)] disabled:opacity-50"
             disabled={controller.isLoadingMore}

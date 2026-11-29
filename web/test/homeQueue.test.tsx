@@ -174,6 +174,17 @@ describe('Home queue model', () => {
       [7, 'ready-to-merge'],
     ])
   })
+
+  test('keeps only reviews still requested from the member once their login is known', () => {
+    const rows = createHomePullRequestRows({
+      githubLogin: 'Octo',
+      toReview: [
+        createPullRequest({ number: 1, requestedReviewerLogins: ['octo'] }),
+        createPullRequest({ number: 2, requestedReviewerLogins: [] }),
+      ],
+    })
+    expect(rows.map((row) => row.pullRequest.number)).toEqual([1])
+  })
 })
 
 describe('Home queue view', () => {

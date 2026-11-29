@@ -66,6 +66,8 @@ export type HomePullRequestInputs = {
   toReview?: readonly GitHubPullRequestSummary[]
   /** Pull requests the member opened. */
   created?: readonly GitHubPullRequestSummary[]
+  /** The member's GitHub login, used to keep only reviews still requested from them. */
+  githubLogin?: string
 }
 
 /**
@@ -140,15 +142,19 @@ export function createHomeFocusRow(item: FocusItem, hasCompletedStatus: boolean)
 /**
  * Picks the open pull requests that wait on the member and says why.
  *
- * Review requests come first. The member's own pull requests are listed only when they can act:
+ * Review requests still asked of the member come first. The member's own pull requests are listed only when they can act:
  * a requested change, a failed check, a conflict, or a pull request ready to merge. Drafts are left out.
  *
  * @param pullRequests - The member's pull request inbox tabs.
  * @returns Pull request rows, newest update first within each tab.
  */
 export function createHomePullRequestRows(pullRequests: HomePullRequestInputs): HomePullRequestRow[] {
+  const login = pullRequests.githubLogin?.toLowerCase()
   const toReview = (pullRequests.toReview ?? [])
     .filter((pullRequest) => pullRequest.state === 'open' && !pullRequest.draft)
+    // The to-review tab also keeps pull requests the member already reviewed; those wait on the author.
+    .filter((pullRequest) => login === undefined ||
+      pullRequest.requestedReviewerLogins.some((reviewer) => reviewer.toLowerCase() === login))
     .map((pullRequest): HomePullRequestRow => createPullRequestRow(pullRequest, 'review-requested'))
   const created = (pullRequests.created ?? []).flatMap((pullRequest): HomePullRequestRow[] => {
     if (pullRequest.state !== 'open' || pullRequest.draft) return []

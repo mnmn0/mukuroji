@@ -70,6 +70,7 @@ export function HomePage() {
     {
       ...(toReview.data?.configured ? { toReview: toReview.data.items } : {}),
       ...(created.data?.configured ? { created: created.data.items } : {}),
+      ...(toReview.data?.githubLogin ? { githubLogin: toReview.data.githubLogin } : {}),
     },
     (item) => resolveCompletedStatusId(item) !== undefined,
   )
@@ -128,6 +129,15 @@ export function HomePage() {
               {t('githubReviews.retry')}
             </button>
           </div>
+        ) : null}
+        {toReview.data?.incomplete || created.data?.incomplete ? (
+          <p
+            className="mx-auto w-full max-w-[880px] rounded-lg border border-[var(--workbench-border)] bg-[var(--workbench-surface)] px-4 py-2 text-app-meta text-[var(--workbench-muted)]"
+            data-testid="home-pull-requests-incomplete"
+            role="status"
+          >
+            {t('githubReviews.incomplete')}
+          </p>
         ) : null}
         <HomeQueue
           describeWorkItem={describeWorkItem}

@@ -78,7 +78,10 @@ describe('Home notifications', () => {
 
   test('is left out when nothing is unread, and says so when loading failed', () => {
     const read = notificationFixtures.filter((notification) => notification.state === 'read')
-    expect(renderNotifications({ notifications: read, unreadCount: 0 })).toBe('')
+    expect(renderNotifications({ notifications: read, unreadCount: 0, hasMore: false })).toBe('')
+    const nextPageOnly = renderNotifications({ notifications: [], unreadCount: 0, hasMore: true })
+    expect(nextPageOnly).toContain('data-testid="home-group-notifications"')
+    expect(nextPageOnly).toContain('Load earlier notifications')
     const failed = renderNotifications({ notifications: [], hasLoadError: true })
     expect(failed).toContain('data-testid="home-notifications-error"')
     expect(failed).toContain('Reload')
