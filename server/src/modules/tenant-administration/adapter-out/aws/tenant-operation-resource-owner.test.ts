@@ -838,8 +838,9 @@ describe('AwsTenantOperationResourceOwner', () => {
       secretsManagerClient: inertSecretsManagerClient,
       config: { ...createConfig(), agentAnalyticsBucketName: 'agent-analytics' },
       pseudonymKey: testPseudonymKey,
-      // 20 minutes after the request: past the 16-minute barrier, inside the 30-minute one.
-      clock: () => new Date('2026-08-02T00:20:00.000Z'),
+      // 24 hours 20 minutes after the request: past the 16-minute barrier, inside the
+      // 24.5-hour one that outlasts Firehose's S3 delivery retries.
+      clock: () => new Date('2026-08-03T00:20:00.000Z'),
     })
     const operation: TenantOperation = {
       ...createOperation(),
@@ -922,6 +923,63 @@ describe('AwsTenantOperationResourceOwner', () => {
       expect(listedPrefixes).toEqual([prefix])
       expect(deletionBodies).toHaveLength(1)
       expect(deletionBodies[0]).toContain(errorObjectKey)
+    } finally {
+      documentClient.destroy()
+      s3Client.destroy()
+      cognitoClient.destroy()
+    }
+  })
+
+  test.each([37, 38])('skips the shared analytics namespace at export index %i without listing it', async (targetIndex) => {
+    const s3Requests: unknown[] = []
+    const s3Client = new S3Client({
+      credentials: testCredentials,
+      region: 'ap-northeast-1',
+      requestHandler: {
+        async handle(request: unknown) {
+          s3Requests.push(request)
+          return createS3XmlResponse('<ListBucketResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/"/>')
+        },
+      },
+    })
+    const documentClient = DynamoDBDocumentClient.from(new DynamoDBClient({
+      credentials: testCredentials,
+      region: 'ap-northeast-1',
+    }))
+    const cognitoClient = new CognitoIdentityProviderClient({
+      credentials: testCredentials,
+      region: 'ap-northeast-1',
+    })
+    const owner = new AwsTenantOperationResourceOwner({
+      owner: 'export',
+      documentClient,
+      s3Client,
+      cognitoClient,
+      secretsManagerClient: inertSecretsManagerClient,
+      config: { ...createConfig(), agentAnalyticsBucketName: 'agent-analytics' },
+      pseudonymKey: testPseudonymKey,
+    })
+    const operation: TenantOperation = {
+      ...createOperation('workspace-1'),
+      kind: 'export',
+      currentStep: 'snapshot',
+      completedSteps: [],
+      exportFormat: 'jsonl',
+      revision: 1,
+    }
+    const job: TenantOperationExecutionJob = {
+      version: TENANT_OPERATION_EXECUTION_JOB_VERSION,
+      workspaceId: 'workspace-1',
+      operationId: 'operation-1',
+      step: 'snapshot',
+      // 22 export tables, 4 file namespaces, 8 trailing tables, and the 3 analytics tables come first.
+      cursor: { targetIndex, phase: 'snapshot', processedCount: 0, snapshotRunId: 'a'.repeat(32) },
+    }
+
+    try {
+      const result = await owner.execute(job, operation)
+      expect(s3Requests).toEqual([])
+      expect(result).toMatchObject({ status: 'continuing', nextJob: { cursor: { targetIndex: targetIndex + 1 } } })
     } finally {
       documentClient.destroy()
       s3Client.destroy()

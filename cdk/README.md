@@ -193,7 +193,7 @@ aws ce update-cost-allocation-tags-status \
 | `mukuroji:requestEmail` | +$1 / 月 | secret 2 個、alarm 2 個。 |
 | `mukuroji:tenantLifecycle` | +$0〜2 / 月 | Lambda 6 個と queue 6 個。待機中の queue polling が SQS の無料枠を超えた分です。 |
 | `mukuroji:softwareFactory` | ほぼ $0 | 毎分の Agent Run triage job。opt-in した Team がなければ AgentRuns table の index を読むだけです。 |
-| `mukuroji:agentAnalytics` | 利用量に比例（50 人で月 $1 前後） | Firehose は受けた量 1 GB あたり約 $0.09（Direct PUT・Parquet 変換・dynamic partitioning）、Athena は scan 1 TB あたり $5。待機中は S3 の保存分だけです。 |
+| `mukuroji:agentAnalytics` | 利用量に比例（50 人で月 $1 前後） | Firehose は受けた量 1 GB あたり約 $0.09（Direct PUT・Parquet 変換・dynamic partitioning）に加え、dynamic partitioning で S3 に届けた object 1,000 個あたり約 $0.005 と、JQ で partition key を読む処理時間 1 時間あたり約 $0.07 がかかります。Athena は scan 1 TB あたり $5。月 $1 前後は、50 人・1 日 8 時間の利用で月 9 GB 前後の JSON を受け、stream 3 本 × Workspace 数の partition に 15 分ごとに届ける（1 Workspace なら月 9,000 object 前後）前提です。Workspace が多いと object の数に比例して増えます。待機中は S3 の保存分だけです。 |
 | AI（Bedrock の parameter 設定、または `AiExternalProviders` が空でない。既定は有効） | +$1 / 月と利用量に比例 | AI の alarm 10 個（$1）。Bedrock と外部 provider で共有し、両方を使っても増えません。token 料金の上限は Workspace の AI 設定で決めます。 |
 | AI（Claude API・OpenAI のキー登録） | 利用量に比例 | token 料金は各提供元へ直接かかります。AWS 側はキー復号の KMS request（1万回あたり約 $0.03）だけです。 |
 | `LambdaTracingMode=Active`（X-Ray） | 利用量に比例 | 月 10 万 trace まで無料、超えた分は $5 / 100 万 trace。sampling は 1 秒あたり 1 request と残りの 5% で、毎分の job だけで月約 4.3 万 trace、50 人で月約 70 万 trace（約 $3）です。 |

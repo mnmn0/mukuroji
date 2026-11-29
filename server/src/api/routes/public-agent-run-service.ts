@@ -421,12 +421,14 @@ async function readAssignedProjectId(
  * @param customFields - Custom field definitions of the Work Item's configuration; read from the
  *   Team's configuration when the caller has not read them.
  * @param now - Start time.
+ * @param correlationId - Correlation ID of the start request, logged with a failure.
  */
 async function recordAnalyticsRunStart(
   run: StoredAgentRun,
   workItem: AgentAnalyticsWorkItem,
   customFields: readonly CustomFieldDefinition[] | undefined,
   now: Date,
+  correlationId: string | undefined,
 ): Promise<void> {
   const sink = workItemDependencies.agentTelemetryAnalytics
   if (!sink.enabled) return
@@ -440,7 +442,10 @@ async function recordAnalyticsRunStart(
       workItemDependencies.agentRunUsage.watchRunForAnalytics({ directoryId: run.directoryId, teamId: run.teamId, runId: run.runId }, now),
     ])
   } catch (error) {
-    console.error('Agent Run analytics snapshot could not be written.', error instanceof Error ? error.name : 'UnknownError')
+    console.error('Agent Run analytics snapshot could not be written.', {
+      correlationId: correlationId ?? null,
+      error: error instanceof Error ? error.name : 'UnknownError',
+    })
   }
 }
 
@@ -581,7 +586,7 @@ export function createCanonicalPublicAgentRunService(): PublicAgentRunService {
         },
       )
       if (!started) throw new Error('The Agent Run start transaction committed without a run.')
-      if (snapshot) await recordAnalyticsRunStart(started, snapshot.workItem, snapshot.customFields, startedAt)
+      if (snapshot) await recordAnalyticsRunStart(started, snapshot.workItem, snapshot.customFields, startedAt, context.correlationId)
       return { run: toAgentRun(started, startedAt), workItem: projectPublicWorkItem(issue) }
     },
 
@@ -973,7 +978,7 @@ export function createCanonicalPublicAgentRunService(): PublicAgentRunService {
         if (await hasAuthorizationChanged(current, authorizationSnapshot)) throw createWorkItemAuthorizationChangedError()
         throw error
       }
-      await recordAnalyticsRunStart(successor, detail.issue, undefined, now)
+      await recordAnalyticsRunStart(successor, detail.issue, undefined, now, context.correlationId)
       return response
     },
 
@@ -1104,7 +1109,7 @@ export function createCanonicalPublicAgentRunService(): PublicAgentRunService {
         if (await hasAuthorizationChanged(current, authorizationSnapshot)) throw createWorkItemAuthorizationChangedError()
         throw error
       }
-      await recordAnalyticsRunStart(run, detail.issue, undefined, now)
+      await recordAnalyticsRunStart(run, detail.issue, undefined, now, context.correlationId)
       return response
     },
 

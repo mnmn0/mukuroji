@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import * as cdk from 'aws-cdk-lib';
 import * as athena from 'aws-cdk-lib/aws-athena';
 import * as glue from 'aws-cdk-lib/aws-glue';
@@ -23,8 +24,12 @@ type AnalyticsColumn = Readonly<{
 
 /** One table of the analytics store: its Glue schema and the Firehose stream that fills it. */
 type AnalyticsTableSpec = Readonly<{
-  /** PascalCase construct ID prefix. */
-  readonly id: string;
+  /** Construct ID of the Glue table. */
+  readonly tableConstructId: string;
+  /** Construct ID of the delivery log stream. */
+  readonly logStreamConstructId: string;
+  /** Construct ID of the delivery stream. */
+  readonly streamConstructId: string;
   /** Glue table name. */
   readonly tableName: string;
   /** S3 prefix below `agent-analytics/`. */
@@ -36,7 +41,9 @@ type AnalyticsTableSpec = Readonly<{
 /** Tables of the analytics store; the columns match `server/src/modules/agent-runs/domain/agent-telemetry-analytics.ts`. */
 const analyticsTables: readonly AnalyticsTableSpec[] = [
   {
-    id: 'Events',
+    tableConstructId: 'AgentAnalyticsEventsTable',
+    logStreamConstructId: 'AgentAnalyticsEventsDeliveryLogStream',
+    streamConstructId: 'AgentAnalyticsEventsStream',
     tableName: 'agent_events',
     prefix: 'events',
     columns: [
@@ -63,7 +70,9 @@ const analyticsTables: readonly AnalyticsTableSpec[] = [
     ],
   },
   {
-    id: 'Runs',
+    tableConstructId: 'AgentAnalyticsRunsTable',
+    logStreamConstructId: 'AgentAnalyticsRunsDeliveryLogStream',
+    streamConstructId: 'AgentAnalyticsRunsStream',
     tableName: 'agent_runs',
     prefix: 'runs',
     columns: [
@@ -89,7 +98,9 @@ const analyticsTables: readonly AnalyticsTableSpec[] = [
     ],
   },
   {
-    id: 'WorkItems',
+    tableConstructId: 'AgentAnalyticsWorkItemsTable',
+    logStreamConstructId: 'AgentAnalyticsWorkItemsDeliveryLogStream',
+    streamConstructId: 'AgentAnalyticsWorkItemsStream',
     tableName: 'agent_work_items',
     prefix: 'work-items',
     columns: [
@@ -188,18 +199,18 @@ export function buildAgentAnalytics(scope: cdk.Stack): AgentAnalyticsResources {
   const streams: firehose.CfnDeliveryStream[] = [];
   const tableArns: string[] = [];
   for (const spec of analyticsTables) {
-    const table = new glue.CfnTable(scope, `AgentAnalytics${spec.id}Table`, {
+    const table = new glue.CfnTable(scope, spec.tableConstructId, {
       catalogId: scope.account,
       databaseName,
       tableInput: buildTableInput(bucket, spec),
     });
     table.addDependency(database);
     tableArns.push(cdk.Stack.of(scope).formatArn({ service: 'glue', resource: 'table', resourceName: `${databaseName}/${spec.tableName}` }));
-    const logStream = new logs.LogStream(scope, `AgentAnalytics${spec.id}DeliveryLogStream`, {
+    const logStream = new logs.LogStream(scope, spec.logStreamConstructId, {
       logGroup: deliveryLogGroup,
       removalPolicy: cdk.RemovalPolicy.RETAIN,
     });
-    const stream = new firehose.CfnDeliveryStream(scope, `AgentAnalytics${spec.id}Stream`, {
+    const stream = new firehose.CfnDeliveryStream(scope, spec.streamConstructId, {
       deliveryStreamType: 'DirectPut',
       deliveryStreamEncryptionConfigurationInput: { keyType: 'AWS_OWNED_CMK' },
       extendedS3DestinationConfiguration: {
@@ -264,7 +275,7 @@ export function buildAgentAnalytics(scope: cdk.Stack): AgentAnalyticsResources {
   if (!eventsStream || !runsStream || !workItemsStream) throw new Error('Agent analytics streams were not created.');
 
   const workGroup = new athena.CfnWorkGroup(scope, 'AgentAnalyticsWorkGroup', {
-    name: `${databaseName.replace(/_/gu, '-')}`,
+    name: databaseName.replace(/_/gu, '-'),
     description: 'Queries the agent telemetry analytics store, with a scan limit per query (ADR 0118).',
     recursiveDeleteOption: false,
     state: 'ENABLED',
@@ -344,15 +355,25 @@ function buildTableInput(bucket: s3.IBucket, spec: AnalyticsTableSpec): glue.Cfn
   };
 }
 
+/** Longest stack-derived part of the database name, so the Athena workgroup name stays within 128. */
+const ANALYTICS_NAME_STACK_PART_MAX_LENGTH = 64;
+
 /**
- * Names the Glue database after the stack, so two stacks in one account keep apart.
+ * Names the Glue database after the stack, so two stacks in one account keep apart. A stack name
+ * that is already lowercase letters and digits is used as is. Any other name is normalized and
+ * shortened, then gets a hash of the original name: stack names are case sensitive and cannot
+ * contain underscores, so `Analytics` and `analytics` stay apart, and a hashed name never equals
+ * an unhashed one.
  *
  * @param scope - Stack.
- * @returns Lowercase name of letters, digits, and underscores.
+ * @returns Lowercase name of letters, digits, and underscores, at most 89 characters.
  */
 function analyticsDatabaseName(scope: cdk.Stack): string {
   const stackName = cdk.Token.isUnresolved(scope.stackName) ? 'mukuroji' : scope.stackName;
-  return `${stackName.toLowerCase().replace(/[^a-z0-9]+/gu, '_')}_agent_analytics`;
+  const normalized = stackName.toLowerCase().replace(/[^a-z0-9]+/gu, '_').slice(0, ANALYTICS_NAME_STACK_PART_MAX_LENGTH);
+  if (normalized === stackName) return `${normalized}_agent_analytics`;
+  const hash = createHash('sha256').update(stackName).digest('hex').slice(0, 8);
+  return `${normalized}_${hash}_agent_analytics`;
 }
 
 /**

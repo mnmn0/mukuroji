@@ -62,12 +62,19 @@ ADR 0117 で、tool・待ち時間・model ごとの時間を DynamoDB に足し
 - **Workspace の閉鎖とエクスポート**：analytics bucket を tenant lifecycle の file namespace に 3 つ（table ごとの
   `workspace_key=<hash>/`）加え、エクスポートでは読み、閉鎖では消し、検証では残っていないことを確かめる。
   Firehose が変換できなかった record は Workspace で分けられない共有の `agent-analytics-errors/` に入り、どの Workspace の行も
-  含みうるので、閉鎖ではこの prefix を全部消し、エクスポートには入れない（失敗 object は 30 日で消える調査用の写しで、失っても
-  data は欠けない）。Athena の query 結果（`athena-results/`、7 日で消える）も同じ理由で、閉鎖では全部消し、エクスポートに
+  含みうるので、閉鎖ではこの prefix を全部消し、エクスポートには入れない。閉鎖する Workspace の失敗 record にはその Workspace の
+  data が入りうるので、消さずには済まない。代わりに、他の Workspace の失敗 record の写しも消え、分析 store からは戻せない。
+  失敗 record は分析 table に入らなかった行で、元の telemetry は usage・activity（ADR 0061・0117）として DynamoDB に残るが、
+  そこにない項目（tool 名や event ごとの所要時間など）は失敗 record の写しにしかない。失敗 object は 30 日で消える調査用の
+  写しなので、失うのは閉鎖時に残っていた 30 日以内の失敗分の調査材料だけで、この trade-off を採る。Athena の query 結果（`athena-results/`、7 日で消える）も同じ理由で、閉鎖では全部消し、エクスポートに
   入れない。これらの namespace はエクスポートと削除で後ろの table の後に回り、analytics を有効にしても実行中の操作の
-  cursor の位置はずれない。analytics bucket がある環境では、閉鎖の最初のエクスポートを要求から 30 分待つ。Firehose は最大 900 秒
-  buffer し、その 1.5 倍まで遅れて届け、dynamic partitioning を 300 秒送り直すので、閉鎖前に受けた record は 27.5 分以内に S3 に
-  届く。
+  cursor の位置はずれない。analytics bucket がある環境では、閉鎖の最初のエクスポートを要求から 24 時間 30 分待つ。
+  Firehose は通常、最大 900 秒 buffer し、その 1.5 倍まで遅れて届け、dynamic partitioning を 300 秒送り直すので、27.5 分以内に
+  S3 に届く。ただし S3 への配信が失敗すると、Direct PUT の stream は最大 24 時間送り直すので、閉鎖の後に object が作られうる。
+  閉鎖の後に object が残らないよう、待つ時間をこの再試行の上限より長くし、待ち終えてからエクスポート・削除・検証をする。
+  閉鎖を要求した時点で Workspace は使えなくなり、新しい record は送られないので、待つ間に増えるのは送り直しの分だけになる。
+  閉鎖を終えるまで 1 日余りかかるが、閉鎖はまれな操作で、analytics を有効にした環境だけなので、閉鎖後の掃除の仕組みを
+  別に持たないことを選ぶ。
 
 ## 検討した選択肢
 
@@ -85,7 +92,15 @@ ADR 0117 で、tool・待ち時間・model ごとの時間を DynamoDB に足し
 - 50 人・1 日 8 時間の利用で月 9 GB 前後の JSON を受けると見込み、Firehose・S3・Athena を合わせて月 $1 前後。待機中は
   S3 の保存分だけになる。
 - 分析者は Athena の workgroup で SQL を書く。例は [`docs/agent-telemetry-analytics.md`](../agent-telemetry-analytics.md)。
-- Firehose の buffer（15 分・64 MB）のため、event が Athena で見えるまで最大 15 分ほどかかる。Run と Work Item の終わりの値は
+- Firehose の buffer（15 分・64 MB）と dynamic partitioning のため、event が Athena で見えるまで最大 22.5 分ほどかかる。Run と Work Item の終わりの値は
   1 日以内に届く。
-- `dt` は受信日なので、日をまたぐ Run は 2 日分の partition を読む。
+- `dt` は object ごとの日付（object の中で一番早く受けた行の受信日、Firehose の `!{timestamp}`）で、行ごとの受信日ではない。
+  UTC 0 時の少し後に受けた行は前日の `dt` に入りうるので、期間で絞る query は `dt` を前日から読み、`received_at_ms` で絞る。
+  行ごとの日付にする（`received_at_ms` から partition key を作る）と JQ の処理時間の課金が増え、得るものは前日 1 partition 分の
+  scan を省くことだけなので、object ごとの日付のままにする。日をまたぐ Run は 2 日分の partition を読む。
+- Athena workgroup と Glue database の名前は stack 名から作る。stack 名がすでに小文字と数字だけならそのまま使い、それ以外は
+  小文字にして `_` に置き換え、64 文字までに縮め、元の stack 名の hash 8 文字を足す（stack 名は大文字と小文字を区別し、`_` を
+  含められないので、`Analytics` と `analytics` は別の名前になり、hash を足した名前が足していない名前と重なることもない）。
+  workgroup の名前は最長 89 文字で、Athena の上限 128 文字に収まる。
+- analytics を有効にした環境では、Workspace の閉鎖が終わるまで 1 日余りかかる。
 - 更新した文書：`docs/agent-telemetry-analytics.md`、`docs/guide/coding-agent.md`、`cdk/README.md`。

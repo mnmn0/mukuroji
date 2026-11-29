@@ -38,7 +38,7 @@ export type AgentAnalyticsDailyExportResult = {
   runs: number
   /** Work Item rows written. */
   workItems: number
-  /** Runs skipped because the run, its Work Item, or its Workspace is gone. */
+  /** Runs skipped because the run or its Workspace is gone. */
   skipped: number
 }
 
@@ -107,16 +107,13 @@ async function exportWatchPage(
         result.skipped += 1
         return
       }
+      // The run's state is written even when its Work Item is gone, so a finished run does not stay active.
+      runRows.push({ directoryId: run.directoryId, row: buildAgentAnalyticsRunStateRow(run, dependencies.now) })
       const key = `${run.directoryId}#${run.teamId}#${run.workItemId}`
       const read = workItemReads.get(key) ?? dependencies.readWorkItem(run.directoryId, run.teamId, run.workItemId)
       workItemReads.set(key, read)
       const workItem = await read
-      if (workItem === undefined) {
-        result.skipped += 1
-        return
-      }
-      runRows.push({ directoryId: run.directoryId, row: buildAgentAnalyticsRunStateRow(run, dependencies.now) })
-      if (!writtenWorkItems.has(key)) {
+      if (workItem !== undefined && !writtenWorkItems.has(key)) {
         workItemRows.set(key, {
           directoryId: run.directoryId,
           row: buildAgentAnalyticsWorkItemRow(run.directoryId, run.teamId, run.workItemId, workItem, dependencies.now),

@@ -217,7 +217,7 @@ describe('Firehose analytics sink', () => {
 })
 
 describe('daily analytics export', () => {
-  test('writes the state of noted runs and their Work Items, skipping closed Workspaces and missing rows', async () => {
+  test('writes the state of noted runs and their Work Items, skipping closed Workspaces and missing runs', async () => {
     const usage = new InMemoryAgentRunUsageStore()
     const sink = new InMemoryAgentTelemetryAnalyticsSink()
     const runs = new Map([
@@ -245,11 +245,13 @@ describe('daily analytics export', () => {
       sink,
       now: new Date('2026-11-28T00:00:00.000Z'),
     })
-    expect(result).toEqual({ runs: 2, workItems: 1, skipped: 3 })
+    // A run whose Work Item is gone still gets its state; only the Work Item row is left out.
+    expect(result).toEqual({ runs: 3, workItems: 1, skipped: 2 })
     expect(read.sort()).toEqual(['run_1', 'run_2', 'run_3', 'run_missing'])
     expect(sink.runs.map((row) => [row.run_id, row.state, row.outcome])).toEqual(expect.arrayContaining([
       ['run_1', 'finished', 'completed'],
       ['run_2', 'active', undefined],
+      ['run_3', 'active', undefined],
     ]))
     expect(sink.workItems).toEqual([expect.objectContaining({
       work_item_id: 'task-1', status_category: 'completed', size_band: 'up-to-3d', actual_end_date: '2026-11-21', archived: false,

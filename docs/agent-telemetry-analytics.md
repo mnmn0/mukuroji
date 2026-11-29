@@ -11,11 +11,14 @@ CDK context `mukuroji:agentAnalytics=true` で deploy します。`mukuroji:soft
 （[`cdk/README.md`](../cdk/README.md#optional-modules)）。作られるもの：
 
 - S3 bucket `AgentAnalyticsBucket`（非公開、SSE-S3、data は 400 日、Firehose の失敗分は 30 日、Athena の結果は 7 日で削除）
-- Glue database `<stack 名>_agent_analytics`（例：`mukuroji_agent_analytics`）と table `agent_events`・`agent_runs`・`agent_work_items`
-- Firehose stream 3 本（Direct PUT、15 分か 64 MB ごとに Parquet で書く）
-- Athena workgroup `<stack 名>-agent-analytics`（例：`mukuroji-agent-analytics`）。query ごとに 1 GiB を超える scan は止まります
+- Glue database `<stack 名>_agent_analytics`。stack 名に大文字や `-` があるときは、小文字にして `_` に置き換え、元の名前の SHA-256 の先頭 8 文字を足した `<変換した名前>_<hash>_agent_analytics` です（既定の stack `Mukuroji` では `mukuroji_e071bebf_agent_analytics`）。table は `agent_events`・`agent_runs`・`agent_work_items`
+- Firehose stream 3 本（Direct PUT、15 分か 64 MB ごとに Parquet で書く。dynamic partitioning のため、その 1.5 倍まで遅れることがあります）
+- Athena workgroup は Glue database の名前の `_` を `-` にしたもの（既定の stack では `mukuroji-e071bebf-agent-analytics`）。query ごとに 1 GiB を超える scan は止まります
 
 off のときは API も job も何も送りません。
+
+on の環境では、Workspace の閉鎖は分析ストアの `workspace_key` の object と共有の `agent-analytics-errors/`・`athena-results/` も消します。
+Firehose は S3 への配信に失敗すると最大 24 時間送り直すので、閉鎖のエクスポートは要求から 24 時間 30 分たってから始まります。
 
 ## 保存するもの・しないもの
 
@@ -28,13 +31,13 @@ error の本文、生の session ID・instance ID・member ID・Workspace ID は
 | `agent_runs` | Run の開始時（`record_kind = 'started'`）と日次（`'daily'`） | `run_id`、`recorded_at_ms`、`team_id`、`work_item_id`、`instance_hash`、`runtime`、`started_at_ms`、`member_key`・`project_id`・`work_item_type_id`・`planned_effort_minutes`・`size_band`・`priority`・`compare_fields_json`（`started` だけ）、`state`・`outcome`・`finished_at_ms`（`daily` だけ） |
 | `agent_work_items` | 日次の Work Item の値 | `team_id`、`work_item_id`、`exported_at_ms`、`status_category`、`project_id`、`work_item_type_id`、`planned_effort_minutes`、`size_band`、`remaining_effort_minutes`、`priority`、`actual_start_date`、`actual_end_date`、`archived` |
 
-- `workspace_key` は Workspace ID の SHA-256（小文字 16 進）、`dt` は受信日（UTC、`yyyy-MM-dd`）で、どちらも partition です。
+- `workspace_key` は Workspace ID の SHA-256（小文字 16 進）、`dt` は S3 の object ごとの日付（UTC、`yyyy-MM-dd`）で、どちらも partition です。`dt` は object の中で一番早く受けた行の受信日なので、UTC 0 時の少し後に受けた行は前日の `dt` に入ることがあります。期間で絞るときは、`dt` を前日から読み、`received_at_ms` で期間を絞ってください（下の例のとおり）。
 - `member_key` は member ID の HMAC（`MUKUROJI_WORKSPACE_AUDIT_PSEUDONYM_KEY`）で、同じ環境の同じ人なら同じ値になります。
 - `size_band` は `up-to-2h`・`up-to-1d`・`up-to-3d`・`over-3d`・`none`（見積もりなし）。
 - `compare_fields_json` は Run 開始時の選択式・複数選択・数値・はい/いいえの custom field の値で、field ID を key にした JSON です。
 - 再送された export は同じ `event_id` で二重に入ることがあります。集計では `event_id` で 1 件にします。
 - Run と Work Item は日ごとに新しい行が増えます。最新の値は `recorded_at_ms`・`exported_at_ms` の一番新しい行です。
-- event が Athena で見えるまで最大 15 分、Run の終了や Work Item の完了は 1 日以内に届きます。
+- event が Athena で見えるまで最大 22.5 分ほど（Firehose の buffer 15 分の 1.5 倍）、Work Item の完了は 1 日以内に届きます。Run の終了は、開始日（UTC）から 30 日以内に終わった Run なら 1 日以内に届きます。開始から 30 日を超えて終わった Run の終了は反映されず、最後に書き出した状態のまま残ります。
 
 ## query を書く
 
@@ -54,7 +57,10 @@ WITH events AS (
   SELECT * FROM (
     SELECT e.*, row_number() OVER (PARTITION BY event_id ORDER BY received_at_ms) AS n
     FROM agent_events e
-    WHERE workspace_key = '<key>' AND dt BETWEEN '2026-12-01' AND '2026-12-31'
+    -- dt は object の日付なので前日から読み、受信時刻で期間を絞る。
+    WHERE workspace_key = '<key>' AND dt BETWEEN '2026-11-30' AND '2026-12-31'
+      AND received_at_ms >= to_unixtime(from_iso8601_timestamp('2026-12-01T00:00:00Z')) * 1000
+      AND received_at_ms < to_unixtime(from_iso8601_timestamp('2027-01-01T00:00:00Z')) * 1000
   ) WHERE n = 1
 ),
 started AS (
@@ -83,7 +89,7 @@ runs AS (
 SELECT ... -- 下の例の本体
 ```
 
-以下の例は、この `events`・`runs` を前に置いた形で書きます。event は「同じ人・同じ instance で、Run の開始から終了までに
+以下の例は、この `WITH` の後の `SELECT ...` を置き換えて使います。CTE を足す例は、新しい `WITH` を書かずに、`runs AS (...)` の後にカンマで続けます。event は「同じ人・同じ instance で、Run の開始から終了までに
 起きたもの」をその Run に割り当てます（画面の集計と同じ規則です）。
 
 ### Work Item ごとの時間とトークン
@@ -105,7 +111,8 @@ LIMIT 50;
 ### 同じ種類・規模なのに時間がかかったタスク
 
 ```sql
-WITH per_item AS (
+-- 上の WITH の続き（runs AS (...) の後）に書く。
+, per_item AS (
   SELECT r.work_item_type_id, r.size_band, r.work_item_id,
          sum(r.until_ms - r.started_at_ms) / 60000.0 AS run_minutes
   FROM runs r

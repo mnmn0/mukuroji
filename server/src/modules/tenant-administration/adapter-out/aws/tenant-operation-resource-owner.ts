@@ -63,11 +63,13 @@ const DELETE_BATCH_SIZE = 25
 const IDENTITY_PAGE_SIZE = 10
 const TENANT_CLOSURE_QUIESCENCE_SECONDS = 16 * 60
 /**
- * Quiescence of a deployment with the agent analytics store (ADR 0118). Firehose buffers up to 900
- * seconds, may deliver up to 1.5 times later, and retries dynamic partitioning for 300 seconds, so
- * records accepted before closure reach S3 within 27.5 minutes.
+ * Quiescence of a deployment with the agent analytics store (ADR 0118). Firehose normally delivers
+ * within 27.5 minutes (a 900-second buffer, up to 1.5 times later, and 300 seconds of dynamic
+ * partitioning retries), but a Direct PUT stream retries a failed S3 delivery for up to 24 hours.
+ * Waiting past that retry window keeps an object of the closed Workspace from appearing after the
+ * deletion and its verification.
  */
-const AGENT_ANALYTICS_CLOSURE_QUIESCENCE_SECONDS = 30 * 60
+const AGENT_ANALYTICS_CLOSURE_QUIESCENCE_SECONDS = (24 * 60 + 30) * 60
 const TENANT_CURSOR_IV_BYTES = 12
 const TENANT_CURSOR_AUTH_TAG_BYTES = 16
 
@@ -251,6 +253,11 @@ type TenantFileNamespace = {
    * object. Closure deletion and verification always cover the whole namespace.
    */
   readonly exportsObject?: (relativeKey: string) => boolean
+  /**
+   * When true, an export skips the namespace without listing it. Closure deletion and
+   * verification still cover it.
+   */
+  readonly skippedByExport?: true
 }
 
 /** Every resource cursor accepted by a lifecycle resource owner. */
@@ -887,6 +894,18 @@ export class AwsTenantOperationResourceOwner implements TenantOperationResourceO
       : lateNamespaces[namespaceIndex - fileNamespaces.length - trailing.length]
     if (!namespace) {
       return { status: 'failed', failureCode: 'EXPORT_FILE_NAMESPACE_INVALID' }
+    }
+    if (namespace.skippedByExport) {
+      // A shared namespace holds every Workspace's objects; listing it would only cost pages.
+      return {
+        status: 'continuing',
+        nextJob: createContinuation(job, {
+          targetIndex: cursor.targetIndex + 1,
+          phase: 'snapshot',
+          processedCount: cursor.processedCount,
+          snapshotRunId,
+        }),
+      }
     }
     const objectCursor = this.decodeObjectPosition(job, cursor.position)
     const response = await this.s3Client.send(new ListObjectsV2Command({
@@ -2554,7 +2573,7 @@ function agentAnalyticsNamespaces(bucketName: string | undefined, workspaceId: s
       bucketName,
       prefix: 'agent-analytics-errors/',
       exportDirectory: 'agent-analytics-errors',
-      exportsObject: () => false,
+      skippedByExport: true,
     },
     {
       // Athena writes each query's result under one shared prefix, so a result can copy any
@@ -2563,7 +2582,7 @@ function agentAnalyticsNamespaces(bucketName: string | undefined, workspaceId: s
       bucketName,
       prefix: 'athena-results/',
       exportDirectory: 'agent-analytics-query-results',
-      exportsObject: () => false,
+      skippedByExport: true,
     },
   ]
 }

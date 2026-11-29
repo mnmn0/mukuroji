@@ -5,6 +5,7 @@ import { Match, Template } from 'aws-cdk-lib/assertions';
 import { AwsSolutionsChecks } from 'cdk-nag';
 import { acknowledgeKnownNagFindings } from '../lib/acknowledge-nag-findings';
 import {
+  AGENT_ANALYTICS_CONTEXT_KEY,
   CONNECTORS_CONTEXT_KEY,
   DEMO_DATA_CONTEXT_KEY,
   GITHUB_APP_CONTEXT_KEY,
@@ -232,6 +233,18 @@ describe('optional modules selected through CDK context', () => {
 
     expect(template.toJSON().Parameters.RestoreDrillCleanupApproverRoleArn).toBeDefined();
     template.hasOutput('RestoreDrillStateMachineArn', {});
+  });
+
+  test('names the analytics database and workgroup apart for stack names that differ only in case', () => {
+    const { template } = synthesizeDefaultStack({ [AGENT_ANALYTICS_CONTEXT_KEY]: 'true', [SOFTWARE_FACTORY_CONTEXT_KEY]: 'true' });
+    const databases = Object.values(template.findResources('AWS::Glue::Database'))
+      .map((resource) => readField(readField(readField(resource, 'Properties'), 'DatabaseInput'), 'Name'));
+    const workGroups = Object.values(template.findResources('AWS::Athena::WorkGroup'))
+      .map((resource) => readField(readField(resource, 'Properties'), 'Name'));
+    // `OptionalModules` is not all lowercase, so its name carries a hash of the stack name.
+    expect(databases).toEqual([expect.stringMatching(/^optionalmodules_[0-9a-f]{8}_agent_analytics$/u)]);
+    expect(workGroups).toEqual([String(databases[0]).replace(/_/gu, '-')]);
+    expect(String(workGroups[0]).length).toBeLessThanOrEqual(128);
   });
 
   test('turns the connector workers on', () => {
