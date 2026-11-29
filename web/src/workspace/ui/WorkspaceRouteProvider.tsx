@@ -35,7 +35,6 @@ import { useCurrentUser } from '../../auth/queries/useCurrentUser'
 import { clearAuthSession, getAuthSession, hasStoredAuthSession, type AuthSession } from '../../auth/session'
 import type { InboxNotification } from '../../notifications/api'
 import { resolveNotificationPath } from '../../notifications/model/paths'
-import { signOutWithPushCleanup } from '../../notifications/mutations/usePushDevice'
 import { usePushDeviceRefresh } from '../../notifications/queries/usePushDeviceStatus'
 import { useNotificationUnreadCount } from '../../notifications/queries/useNotificationUnreadCount'
 import {
@@ -516,11 +515,10 @@ export function WorkspaceRouteProvider() {
   usePushDeviceRefresh(user ? session?.accessToken : undefined)
 
   /** Clears the current session and replaces browser history with the public entry route. */
+  // Leaving through the router lets the current screen's leave guard save or keep its draft first.
   const handleLogout = useCallback(() => {
-    void signOutWithPushCleanup(session?.accessToken).then(() => {
-      navigate('/', { replace: true })
-    })
-  }, [navigate, session?.accessToken])
+    navigate('/logout')
+  }, [navigate])
 
   /** Applies the navigation and storage policy of a resolved enterprise session action. */
   const handleSessionErrorAction = useCallback((action: EnterpriseSessionErrorAction) => {

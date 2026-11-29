@@ -41,6 +41,10 @@ export const appRoutes: RouteObject[] = [
         element: <LoginPage />,
       },
       {
+        path: '/logout',
+        lazy: lazyPage(async () => (await import('../pages/auth/LogoutPage')).LogoutPage),
+      },
+      {
         path: '/auth/sso/callback',
         lazy: lazyPage(async () => (await import('../pages/auth/EnterpriseSsoCallbackPage')).EnterpriseSsoCallbackPage),
       },

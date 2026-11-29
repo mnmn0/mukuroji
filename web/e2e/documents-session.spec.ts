@@ -126,6 +126,35 @@ test.describe('Document editing across an ended session', () => {
     expect(JSON.stringify(state.savedBatches[0]?.operations)).toContain('Edited while the session ended.')
   })
 
+  test('saves unsaved edits before the sidebar logout signs out', async ({ page }) => {
+    const state = await mockDocuments(page)
+    await page.goto(`/documents/${documentRecordFixture.id}`)
+    // The save is held, so a sign-out that does not wait for it would clear the session meanwhile.
+    let releaseSave: () => void = () => undefined
+    const saveHeld = new Promise<void>((resolve) => {
+      releaseSave = resolve
+    })
+    let saveRequested = false
+    await page.route((url) => url.pathname === `/api/documents/${documentRecordFixture.id}/operations`, async (route) => {
+      saveRequested = true
+      await saveHeld
+      await route.fallback()
+    })
+    await page.getByLabel('Text', { exact: true }).fill('Edited right before logging out.')
+    await page.getByLabel('Main sidebar').getByRole('button', { name: 'Log out', exact: true }).click()
+
+    await expect.poll(() => saveRequested).toBe(true)
+    // Longer than the sign-out's wait for push cleanup, after which it would clear the session.
+    await page.waitForTimeout(3_500)
+    await expect(page).toHaveURL(`/documents/${documentRecordFixture.id}`)
+    expect(await page.evaluate(() => localStorage.getItem('mukuroji.auth'))).not.toBeNull()
+
+    releaseSave()
+    await expect(page).toHaveURL('/')
+    expect(state.savedBatches).toHaveLength(1)
+    expect(JSON.stringify(state.savedBatches[0]?.operations)).toContain('Edited right before logging out.')
+  })
+
   test('asks before overwriting a Document that changed while the session was over', async ({ page }) => {
     const state = await mockDocuments(page)
     await page.goto(`/documents/${documentRecordFixture.id}`)
