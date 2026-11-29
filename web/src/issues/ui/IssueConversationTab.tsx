@@ -271,12 +271,16 @@ export function IssueConversationTab({
   const activityDeepLink = useActivityDeepLink(controller, activityTimeline?.focusedActivityEventId)
   const showsActivity = activityTimeline !== undefined
   const pinnedActivityEventId = activityTimeline?.focusedActivityEventId
-  const focusedThreadKey = useMemo(() => {
-    if (!focusedCommentTargetId) return undefined
-    return threads.find((thread) =>
-      thread.root.id === focusedCommentTargetId || thread.replies.some((reply) => reply.id === focusedCommentTargetId),
-    )?.root.id
-  }, [focusedCommentTargetId, threads])
+  const resolutionRootId = resolutionEditor?.rootComment.id
+  const pinnedThreadKeys = useMemo(() => {
+    // The linked thread and threads with an open editor stay on screen while older pages are unread.
+    const commentIds = [focusedCommentTargetId, replyingToId, editingId, resolutionRootId]
+      .filter((id): id is string => id !== undefined)
+    if (commentIds.length === 0) return []
+    return threads
+      .filter((thread) => commentIds.some((id) => thread.root.id === id || thread.replies.some((reply) => reply.id === id)))
+      .map((thread) => thread.root.id)
+  }, [editingId, focusedCommentTargetId, replyingToId, resolutionRootId, threads])
   const timeline = useMemo(() => createWorkItemTimeline({
     activity: showsActivity ? controller.activity : [],
     hasMoreActivity: showsActivity ? controller.hasMoreActivity : false,
@@ -285,8 +289,8 @@ export function IssueConversationTab({
     readThreadTime: (thread: CommentThread) => thread.root.createdAt,
     threads,
     ...(pinnedActivityEventId ? { pinnedActivityEventId } : {}),
-    ...(focusedThreadKey ? { pinnedThreadKey: focusedThreadKey } : {}),
-  }), [controller.activity, controller.hasMore, controller.hasMoreActivity, focusedThreadKey, pinnedActivityEventId, showsActivity, threads])
+    pinnedThreadKeys,
+  }), [controller.activity, controller.hasMore, controller.hasMoreActivity, pinnedActivityEventId, pinnedThreadKeys, showsActivity, threads])
   const focusedRootTargetId = activeResolutionSourceTarget?.rootCommentId ?? focusedRootCommentId
   const retainedReplyDraft = replyDraft && !isReplyDraftWritable(replyDraft, controller, readOnlyMessage)
     ? replyDraft

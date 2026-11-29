@@ -119,7 +119,7 @@ describe('Work Item timeline paging edges', () => {
       activity: [event('a', 40)],
       hasMoreActivity: true,
       hasMoreComments: false,
-      pinnedThreadKey: 'c1',
+      pinnedThreadKeys: ['c1'],
       threads: [{ id: 'c1', at: at(10) }],
     })
 
@@ -135,5 +135,17 @@ describe('Work Item timeline paging edges', () => {
     })
 
     expect(timeline.nextSource).toBe('comments')
+  })
+
+  test('keeps every pinned thread, such as one with an open editor, on screen', () => {
+    const timeline = build({
+      activity: [event('a', 40)],
+      hasMoreActivity: true,
+      hasMoreComments: false,
+      pinnedThreadKeys: ['c1', 'c2'],
+      threads: [{ id: 'c2', at: at(20) }, { id: 'c1', at: at(10) }, { id: 'c0', at: at(5) }],
+    })
+
+    expect(timeline.entries.map((entry) => entry.key)).toEqual(['activity:a', 'thread:c2', 'thread:c1'])
   })
 })

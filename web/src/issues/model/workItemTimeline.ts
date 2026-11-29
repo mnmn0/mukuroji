@@ -44,8 +44,11 @@ export type WorkItemTimelineInput<Thread> = {
   hasMoreActivity: boolean
   /** Activity event a link points at; it is shown even when it is older than the other source's rows. */
   pinnedActivityEventId?: string
-  /** Key of the thread a link points at; it is shown even when it is older than the other source's rows. */
-  pinnedThreadKey?: string
+  /**
+   * Keys of threads that must stay on screen even when they are older than the other source's rows:
+   * the thread a link points at, and threads with an open reply, edit, or resolution editor.
+   */
+  pinnedThreadKeys?: readonly string[]
 }
 
 /** The Work Item timeline and how to continue it. */
@@ -84,10 +87,11 @@ export function createWorkItemTimeline<Thread>(input: WorkItemTimelineInput<Thre
   const pinnedActivity = input.pinnedActivityEventId
     ? input.activity.find((event) => event.eventId === input.pinnedActivityEventId)?.occurredAt
     : undefined
-  const pinnedThread = input.pinnedThreadKey
-    ? input.threads.find((thread) => input.readThreadKey(thread) === input.pinnedThreadKey)
-    : undefined
-  const pinned = readOldest([pinnedActivity, pinnedThread && input.readThreadTime(pinnedThread)]
+  const pinnedThreadKeys = new Set(input.pinnedThreadKeys ?? [])
+  const pinnedThreadTimes = input.threads
+    .filter((thread) => pinnedThreadKeys.has(input.readThreadKey(thread)))
+    .map(input.readThreadTime)
+  const pinned = readOldest([pinnedActivity, ...pinnedThreadTimes]
     .filter((value): value is string => value !== undefined))
   let cutoff = readNewest([commentCutoff, activityCutoff])
   if (cutoff !== undefined && pinned !== undefined && pinned < cutoff) cutoff = pinned
