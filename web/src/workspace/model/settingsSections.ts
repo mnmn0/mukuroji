@@ -62,6 +62,7 @@ export type SettingsPanelId =
   | 'directory'
   | 'time-periods'
   | 'developer-platform'
+  | 'slack-ingest'
   | 'automation'
   | 'audit-log'
   | 'team-profile'
@@ -70,6 +71,8 @@ export type SettingsPanelId =
   | 'work-item-key-prefix'
   | 'team-automation'
   | 'agent-settings'
+  | 'github'
+  | 'github-repositories'
 
 /**
  * Builds the element ID, and URL fragment without `#`, of a settings panel.

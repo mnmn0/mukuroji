@@ -151,6 +151,9 @@ export const workItemDependencies: WorkItemDependencies = {
   get calendarFeeds() {
     return requireAppDependencies().workItems.calendarFeeds
   },
+  get githubIntegration() {
+    return requireAppDependencies().workItems.githubIntegration
+  },
   get projectStatusShares() {
     return requireAppDependencies().workItems.projectStatusShares
   },
@@ -236,6 +239,9 @@ export const developerPlatformDependencies: DeveloperPlatformDependencies = {
   },
   get idempotency() {
     return requireAppDependencies().developerPlatform.idempotency
+  },
+  get slackIngest() {
+    return requireAppDependencies().developerPlatform.slackIngest
   },
   get rateLimits() {
     return requireAppDependencies().developerPlatform.rateLimits

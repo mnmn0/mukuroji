@@ -52,6 +52,8 @@ test('shared server handler is bundled as a Lambda asset with production environ
     'AI_ASSISTANCE_WORKSPACE_GENERATIONS_PER_MINUTE',
     'AI_ASSISTANCE_WORKSPACE_TOKENS_PER_MINUTE',
     'AI_ASSISTANCE_WORST_CASE_TOKENS_PER_GENERATION',
+    'GITHUB_APP_SECRET_ARN',
+    'GITHUB_SYNC_QUEUE_URL',
     'MUKUROJI_API_RUNTIME_CONFIG_REVISION',
     'MUKUROJI_API_RUNTIME_CONFIG_SECRET_ARN',
     'MUKUROJI_APPLICATION_COMMIT_SHA',
@@ -1085,6 +1087,8 @@ test('API IAM is limited to the data tables and configured Cognito user pool', (
   expect(planningStatements).toContain(transactionConditionCheckStatement);
   expect(developerPlatformDataStatement).toEqual({
     Action: [
+      // A Work Item's Slack panel reads the messages that mention its key in one batch.
+      'dynamodb:BatchGetItem',
       'dynamodb:ConditionCheckItem',
       'dynamodb:DeleteItem',
       'dynamodb:GetItem',
@@ -1139,6 +1143,9 @@ test('API IAM is limited to the data tables and configured Cognito user pool', (
     Resource: [
       {
         'Fn::GetAtt': ['AuditExportQueueD1DB7896', 'Arn'],
+      },
+      {
+        'Fn::GetAtt': ['SlackIngestQueue0C5702B8', 'Arn'],
       },
       {
         'Fn::GetAtt': ['WebhookDeliveryQueue2A244492', 'Arn'],
