@@ -328,8 +328,27 @@ describe('convertMarkdownToPageBlocks', () => {
   })
 
   test('ends the list at a table, so the item after it starts a new section', () => {
-    const blocks = convert('1. item\n| a | b |\n| --- | --- |\n| 1 | 2 |\n\n1. next').blocks
-    expect(JSON.stringify(blocks)).toContain('| --- | --- |')
+    const item = 'x'.repeat(30_000)
+    const result = convertMarkdownToPageBlocks(`1. ${item}\n| a | b |\n| --- | --- |\n| 1 | 2 |\n\n1. ${item}`, (prefix) => prefix)
+    expect(result.ok).toBe(true)
+    if (!result.ok) return
+    expect(result.blocks.map((block) => block.type)).toEqual(['paragraph', 'paragraph'])
+  })
+
+  test('keeps a long list whole across text that only looks like a table, a thematic break or HTML', () => {
+    const item = 'x'.repeat(30_000)
+    for (const line of ['| a | b |\n| --- |', '*-*', '<3']) {
+      expect(convertMarkdownToPageBlocks(`1. ${item}\n${line}\n\n1. ${item}`, (prefix) => prefix))
+        .toEqual({ ok: false, code: 'block-too-long' })
+    }
+  })
+
+  test('reads a long invalid table delimiter row in linear time', () => {
+    const row = `| ---${' '.repeat(64_000)}x`
+    const started = performance.now()
+    expect(convertMarkdownToPageBlocks(`1. start\n| head |\n${row}\n\n1. last`, (prefix) => prefix))
+      .toEqual({ ok: false, code: 'block-too-long' })
+    expect(performance.now() - started).toBeLessThan(1_000)
   })
 
   test('keeps a first heading when backticks inside pre open no fence', () => {

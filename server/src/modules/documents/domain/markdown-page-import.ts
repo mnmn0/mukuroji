@@ -667,14 +667,59 @@ function joinListSections(sections: readonly string[]): string[] {
   return joined
 }
 
-/** Unindented line that starts a block other than a list item or paragraph text. */
-const OTHER_BLOCK_START = /^(?:#{1,6}(?:[ \t]|$)|>|<|(?:[*_-][ \t]*){3,}$)/u
+/**
+ * Unindented line that starts a heading or a block quote. Thematic breaks and HTML blocks are
+ * matched with `THEMATIC_BREAK` and `HTML_BLOCK_START`, so text such as `*-*` or `<3` stays in the
+ * list item.
+ */
+const OTHER_BLOCK_START = /^(?:#{1,6}(?:[ \t]|$)|>)/u
+
+/** One cell of a GFM table delimiter row, such as `---` or `:-:`, after trimming. */
+const TABLE_DELIMITER_CELL = /^:?-+:?$/u
 
 /**
- * GFM table delimiter row, such as `| --- | :-: |`. A line that starts with `|` begins a table only
- * when such a row follows it; otherwise it continues the list item as text.
+ * Splits one GFM table row into its cells, as Markdown renders it, dropping the optional leading and trailing pipes. An
+ * escaped pipe (`\|`) stays inside its cell. The scan is linear in the line length.
+ *
+ * @param line - One line of Markdown.
+ * @returns The trimmed cells of the row.
  */
-const TABLE_DELIMITER_ROW = /^\|?[ \t]*:?-+:?[ \t]*(?:\|[ \t]*:?-+:?[ \t]*)*\|?[ \t]*$/u
+function splitGfmTableRow(line: string): string[] {
+  const cells: string[] = []
+  let cell = ''
+  for (let index = 0; index < line.length; index += 1) {
+    const character = line.charAt(index)
+    if (character === '\\' && index + 1 < line.length) {
+      cell += character + line.charAt(index + 1)
+      index += 1
+    } else if (character === '|') {
+      cells.push(cell.trim())
+      cell = ''
+    } else {
+      cell += character
+    }
+  }
+  cells.push(cell.trim())
+  const trimmed = line.trim()
+  if (trimmed.startsWith('|')) cells.shift()
+  if (trimmed.length > 1 && trimmed.endsWith('|') && !trimmed.endsWith('\\|')) cells.pop()
+  return cells
+}
+
+/**
+ * Tells whether a header line and the line after it open a GFM table: the second line is a
+ * delimiter row, such as `| --- | :-: |`, with as many cells as the header. Any other line that
+ * starts with `|` continues the list item as text.
+ *
+ * @param header - The line that may be a table header.
+ * @param delimiter - The line after it, if any.
+ * @returns Whether the two lines start a table.
+ */
+function startsTable(header: string, delimiter: string | undefined): boolean {
+  if (!header.startsWith('|') || delimiter === undefined || !delimiter.includes('-')) return false
+  const cells = splitGfmTableRow(delimiter)
+  return cells.every((cell) => TABLE_DELIMITER_CELL.test(cell)) && cells.length === splitGfmTableRow(header).length
+}
 
 /**
  * Tells whether a section, which holds no blank line outside fenced code, ends inside a list: its
@@ -706,8 +751,8 @@ function endsInList(section: string): boolean {
       continue
     }
     if (indented) continue
-    const startsTable = line.startsWith('|') && TABLE_DELIMITER_ROW.test(lines[index + 1] ?? '')
-    if (startsTable || OTHER_BLOCK_START.test(line) || isBlockBoundary(line)) {
+    if (startsTable(line, lines[index + 1]) || OTHER_BLOCK_START.test(line) || THEMATIC_BREAK.test(line)
+      || HTML_BLOCK_START.test(line) || isBlockBoundary(line)) {
       inList = false
     } else if (LIST_ITEM_START.test(line)) {
       inList = true
