@@ -19,6 +19,7 @@ off のときは API も job も何も送りません。
 
 on の環境では、Workspace の閉鎖は分析ストアの `workspace_key` の object と共有の `agent-analytics-errors/`・`athena-results/` も消します。
 Firehose は S3 への配信に失敗すると最大 24 時間送り直すので、閉鎖のエクスポートは要求から 24 時間 30 分たってから始まります。
+削除では、閉鎖前に始まった query が結果を書き終えるよう、`athena-results/` を消す前に 35 分待ちます。これは Athena の DML query timeout（既定 30 分）に頼っているので、account の service quota でこの値を上げないでください。
 
 ## 保存するもの・しないもの
 
@@ -37,7 +38,7 @@ error の本文、生の session ID・instance ID・member ID・Workspace ID は
 - `compare_fields_json` は Run 開始時の選択式・複数選択・数値・はい/いいえの custom field の値で、field ID を key にした JSON です。
 - 再送された export は同じ `event_id` で二重に入ることがあります。集計では `event_id` で 1 件にします。
 - Run と Work Item は日ごとに新しい行が増えます。最新の値は `recorded_at_ms`・`exported_at_ms` の一番新しい行です。
-- event が Athena で見えるまで最大 22.5 分ほど（Firehose の buffer 15 分の 1.5 倍）です。日次の書き出し（UTC 0 時）は、開始日（UTC）が当日から 30 日前までの Run と、その Work Item の今の値を書きます。そのため、Run の終了は、開始日の 30 日後の書き出しまでに起きたものなら 1 日以内に届きます。それより後の終了は反映されず、最後に書き出した状態のまま残ります（開始から 30 日以内の終了でも、開始日の 30 日後の書き出しの後なら反映されません）。Work Item の値は、その Work Item にこの範囲の Run が 1 つでもあるあいだ毎日書き出され、なくなった後の変更は反映されません。
+- event が Athena で見えるまで最大 22.5 分ほど（Firehose の buffer 15 分の 1.5 倍）です。日次の書き出し（UTC 0 時）は、開始日（UTC）が当日から 30 日前までの Run と、その Work Item の今の値を書きます。そのため、Run の終了は、開始日の 30 日後の書き出しまでに起きたものなら、次の日次の書き出し（最大で約 24 時間後）と Firehose の buffer（最大 22.5 分ほど）を待って届きます。合わせて 24 時間を少し超えることがあります。それより後の終了は反映されず、最後に書き出した状態のまま残ります（開始から 30 日以内の終了でも、開始日の 30 日後の書き出しの後なら反映されません）。Work Item の値は、その Work Item にこの範囲の Run が 1 つでもあるあいだ毎日書き出され、なくなった後の変更は反映されません。
 
 ## query を書く
 

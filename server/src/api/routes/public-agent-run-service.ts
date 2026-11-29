@@ -412,9 +412,16 @@ async function readAssignedProjectId(
 }
 
 /**
+ * Milliseconds a start waits for its analytics write, well under the 20-second API function
+ * timeout. A write that takes longer is logged and left unfinished, and the start returns.
+ */
+const analyticsRunStartDeadlineMs = 4_000
+
+/**
  * Records the start snapshot of a run in the S3 analytics store and notes the run for the daily
- * export (ADR 0118). Neither write fails the start, which has already committed; a failure is logged
- * and the run is then missing from the analytics store.
+ * export (ADR 0118). Neither write fails or holds the start, which has already committed: a failure,
+ * or a write that does not finish within the deadline, is logged and the run may then be missing
+ * from the analytics store.
  *
  * @param run - Started run.
  * @param workItem - Work Item as the start read it.
@@ -434,18 +441,35 @@ async function recordAnalyticsRunStart(
   if (!sink.enabled) return
   const memberKey = sink.memberPseudonym(run.directoryId, run.assigneeUserId)
   if (memberKey === undefined) return
-  try {
+  const write = (async (): Promise<'written' | 'failed'> => {
     const definitions = customFields ??
       (await workItemDependencies.workItemConfigurations.getTeamConfiguration(run.directoryId, run.teamId)).configuration.customFields
     await Promise.all([
       sink.putRuns([buildAgentAnalyticsRunStartRow(run, workItem, definitions, memberKey, now)]),
       workItemDependencies.agentRunUsage.watchRunForAnalytics({ directoryId: run.directoryId, teamId: run.teamId, runId: run.runId }, now),
     ])
-  } catch (error) {
+    return 'written'
+  })().catch((error: unknown): 'failed' => {
     console.error('Agent Run analytics snapshot could not be written.', {
       correlationId: correlationId ?? null,
       error: error instanceof Error ? error.name : 'UnknownError',
     })
+    return 'failed'
+  })
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const deadline = new Promise<'timed-out'>((resolve) => {
+    timer = setTimeout(() => resolve('timed-out'), analyticsRunStartDeadlineMs)
+  })
+  try {
+    // The SDK retries a request that times out, so only this deadline bounds the whole write.
+    if (await Promise.race([write, deadline]) === 'timed-out') {
+      console.error('Agent Run analytics snapshot was not written within the deadline.', {
+        correlationId: correlationId ?? null,
+        deadlineMilliseconds: analyticsRunStartDeadlineMs,
+      })
+    }
+  } finally {
+    clearTimeout(timer)
   }
 }
 

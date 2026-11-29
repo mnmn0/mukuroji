@@ -235,6 +235,47 @@ describe('public Agent Run service', () => {
     expect(other instanceof Error ? other.message : '').toContain('Claude Code (claude-code)')
   })
 
+  test('returns a start whose analytics write does not answer within the deadline', async () => {
+    const { store } = configureUnstartedAssignedWorkItem()
+    /** Analytics sink whose run writes never finish, like a Firehose endpoint that stops answering. */
+    class StalledAnalyticsSink extends InMemoryAgentTelemetryAnalyticsSink {
+      /**
+       * Never resolves.
+       *
+       * @returns A promise that stays pending.
+       */
+      override putRuns(): Promise<void> {
+        return new Promise<void>(() => undefined)
+      }
+    }
+    setTestAppDependencies({
+      agentTelemetryAnalytics: new StalledAnalyticsSink(),
+      agentRunUsage: new InMemoryAgentRunUsageStore(),
+      transactions: {
+        /**
+         * Returns a receipt write for the transaction.
+         *
+         * @returns The receipt write.
+         */
+        async prepareIdempotencyCompletionTransactWrite() {
+          return { transactWriteItem: { Put: { TableName: 'DeveloperPlatformTable', Item: { receipt: true } } } }
+        },
+      },
+    })
+    const service = createCanonicalPublicAgentRunService()
+    const startedAt = Date.now()
+    const started = await runWithTestAppDependencies(() => service.start(
+      credential, 'core-team', 'task-1',
+      readStartAgentRunRequest({ expectedRevision: 1, workflowStatusId: 'in-progress', runtime: 'claude-code', agentName: 'Claude Code', instanceId: 'laptop-1' }),
+      { requestId: 'start-stalled', idempotencyKey: 'start-stalled' },
+      { credentialId: 'agent-key', idempotencyKey: 'start-stalled', requestFingerprint: 'fp', reservationId: 'reservation' },
+    ))
+    // The start returns after the analytics deadline, well before the 20-second function timeout.
+    expect(Date.now() - startedAt).toBeLessThan(8_000)
+    expect(started.run.state).toBe('active')
+    expect(store.state.claims.get(`${workspaceId}|core-team|task-1`)?.runId).toBe(started.run.runId)
+  }, 15_000)
+
   test('rejects starts by another member, from a started status, or into a non-started status', async () => {
     const service = createCanonicalPublicAgentRunService()
     /**

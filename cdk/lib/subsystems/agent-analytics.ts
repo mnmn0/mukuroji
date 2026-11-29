@@ -368,7 +368,7 @@ const ANALYTICS_NAME_STACK_PART_MAX_LENGTH = 64;
  * @param scope - Stack.
  * @returns Lowercase name of letters, digits, and underscores, at most 89 characters.
  */
-function analyticsDatabaseName(scope: cdk.Stack): string {
+export function analyticsDatabaseName(scope: cdk.Stack): string {
   const stackName = cdk.Token.isUnresolved(scope.stackName) ? 'mukuroji' : scope.stackName;
   const normalized = stackName.toLowerCase().replace(/[^a-z0-9]+/gu, '_').slice(0, ANALYTICS_NAME_STACK_PART_MAX_LENGTH);
   if (normalized === stackName) return `${normalized}_agent_analytics`;

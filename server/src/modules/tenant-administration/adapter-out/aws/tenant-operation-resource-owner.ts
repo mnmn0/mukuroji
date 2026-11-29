@@ -70,6 +70,13 @@ const TENANT_CLOSURE_QUIESCENCE_SECONDS = 16 * 60
  * deletion and its verification.
  */
 const AGENT_ANALYTICS_CLOSURE_QUIESCENCE_SECONDS = (24 * 60 + 30) * 60
+
+/**
+ * Seconds closure deletion waits before it deletes the shared Athena query results (ADR 0118):
+ * longer than the 30-minute Athena DML query timeout, so a query that read the Workspace's rows
+ * before they were deleted has written its result by then and the deletion removes it.
+ */
+const AGENT_ANALYTICS_QUERY_RESULT_SETTLE_SECONDS = 35 * 60
 const TENANT_CURSOR_IV_BYTES = 12
 const TENANT_CURSOR_AUTH_TAG_BYTES = 16
 
@@ -222,6 +229,14 @@ type VersionCursor = {
   readonly versionIdMarker?: string
 }
 
+/** Wait before a namespace is deleted, carried between queue jobs. */
+type SettleCursor = {
+  /** Cursor discriminator. */
+  readonly kind: 'settle'
+  /** Epoch milliseconds from which the namespace may be deleted. */
+  readonly notBeforeMs: number
+}
+
 /** Opaque Secrets Manager pagination state carried between queue jobs. */
 type SecretsCursor = {
   /** Cursor discriminator. */
@@ -258,10 +273,15 @@ type TenantFileNamespace = {
    * verification still cover it.
    */
   readonly skippedByExport?: true
+  /**
+   * Seconds closure deletion waits, from reaching the namespace, before it lists and deletes it.
+   * Omitted means no wait.
+   */
+  readonly deletionSettleSeconds?: number
 }
 
 /** Every resource cursor accepted by a lifecycle resource owner. */
-type ResourceCursor = DynamoCursor | ObjectCursor | VersionCursor | SecretsCursor
+type ResourceCursor = DynamoCursor | ObjectCursor | VersionCursor | SettleCursor | SecretsCursor
 
 /** One normalized bounded DynamoDB page. */
 type DynamoPage = {
@@ -1370,6 +1390,8 @@ export class AwsTenantOperationResourceOwner implements TenantOperationResourceO
       if (!namespace) {
         return { status: 'failed', failureCode: 'DATA_FILE_NAMESPACE_INVALID' }
       }
+      const settleDelay = this.readDeletionSettleDelay(job, namespace, cursor)
+      if (settleDelay) return settleDelay
       const versionCursor = this.decodeVersionPosition(job, cursor.position)
       const response = await this.s3Client.send(new ListObjectVersionsCommand({
         Bucket: namespace.bucketName,
@@ -1729,6 +1751,48 @@ export class AwsTenantOperationResourceOwner implements TenantOperationResourceO
   ): VersionCursor | undefined {
     const cursor = this.decodeCursor(job, value)
     return cursor?.kind === 'versions' ? cursor : undefined
+  }
+
+  /**
+   * Holds the deletion of a namespace that has a settle wait until the wait has passed. The first
+   * job at the namespace starts the wait; later jobs keep it until its end, then list from the start.
+   *
+   * @param job - Current data deletion queue job.
+   * @param namespace - Namespace the cursor points at.
+   * @param cursor - Current cursor.
+   * @returns The delayed continuation, or undefined when the namespace may be deleted now.
+   */
+  private readDeletionSettleDelay(
+    job: TenantOperationExecutionJob,
+    namespace: TenantFileNamespace,
+    cursor: TenantOperationExecutionCursor,
+  ): TenantOperationResourceOwnerResult | undefined {
+    if (namespace.deletionSettleSeconds === undefined) return undefined
+    const decoded = this.decodeCursor(job, cursor.position)
+    // A version cursor means the wait already passed and the deletion is paging.
+    if (decoded?.kind === 'versions') return undefined
+    const now = this.clock().getTime()
+    if (!Number.isFinite(now)) {
+      throw new TenantAdministrationError(
+        503,
+        'TenantClosureQuiescenceClockInvalid',
+        'Tenant closure quiescence timestamp is invalid.',
+      )
+    }
+    const notBeforeMs = decoded?.kind === 'settle'
+      ? decoded.notBeforeMs
+      : now + namespace.deletionSettleSeconds * 1_000
+    const remainingMilliseconds = notBeforeMs - now
+    if (remainingMilliseconds <= 0) return undefined
+    return {
+      status: 'continuing',
+      nextJob: createContinuation(job, {
+        targetIndex: cursor.targetIndex,
+        position: this.encodeCursor(job, { kind: 'settle', notBeforeMs }),
+        processedCount: cursor.processedCount,
+      }),
+      delaySeconds: Math.min(900, Math.max(1, Math.ceil(remainingMilliseconds / 1_000))),
+    }
   }
 
   /** Decodes a Secrets Manager continuation token for the current job scope. */
@@ -2308,6 +2372,9 @@ function readResourceCursor(value: unknown): ResourceCursor {
         : {}),
     }
   }
+  if (value.kind === 'settle' && typeof value.notBeforeMs === 'number' && Number.isFinite(value.notBeforeMs)) {
+    return { kind: 'settle', notBeforeMs: value.notBeforeMs }
+  }
   if (
     value.kind === 'secrets' &&
     (value.nextToken === undefined || typeof value.nextToken === 'string')
@@ -2583,6 +2650,9 @@ function agentAnalyticsNamespaces(bucketName: string | undefined, workspaceId: s
       prefix: 'athena-results/',
       exportDirectory: 'agent-analytics-query-results',
       skippedByExport: true,
+      // A query that read the Workspace's rows before their deletion can finish and write its
+      // result later, so deletion waits out the longest query before it deletes this prefix.
+      deletionSettleSeconds: AGENT_ANALYTICS_QUERY_RESULT_SETTLE_SECONDS,
     },
   ]
 }

@@ -872,6 +872,7 @@ describe('AwsTenantOperationResourceOwner', () => {
     [33, 'athena-results/', 'athena-results/query-1.csv'],
   ])('deletes the shared analytics prefix at index %i on closure', async (targetIndex, prefix, errorObjectKey) => {
     const workspaceId = 'workspace-1'
+    let now = Date.parse('2026-08-03T00:00:00.000Z')
     const listedPrefixes: string[] = []
     const deletionBodies: string[] = []
     const s3Client = new S3Client({
@@ -913,13 +914,29 @@ describe('AwsTenantOperationResourceOwner', () => {
       secretsManagerClient: inertSecretsManagerClient,
       config: { ...createConfig(), agentAnalyticsBucketName: 'agent-analytics' },
       pseudonymKey: testPseudonymKey,
+      clock: () => new Date(now),
     })
 
     try {
       // The analytics namespaces come after the four file namespaces (17-20) and the eight trailing
       // tables (21-28), so enabling analytics moves no persisted index: the three tables are 29-31,
       // then the delivery errors (32) and the Athena query results (33).
-      await owner.execute(createDataJob(targetIndex, workspaceId), createOperation(workspaceId))
+      let job = createDataJob(targetIndex, workspaceId)
+      if (targetIndex === 33) {
+        // A query that read the Workspace's rows before their deletion may still write its result,
+        // so the query results wait 35 minutes, longer than the Athena DML query timeout.
+        for (const elapsedMinutes of [0, 20, 34]) {
+          now = Date.parse('2026-08-03T00:00:00.000Z') + elapsedMinutes * 60_000
+          const waiting = await owner.execute(job, createOperation(workspaceId))
+          if (waiting.status !== 'continuing') throw new Error('Expected a delayed continuation.')
+          expect(waiting.delaySeconds).toBe(Math.min(900, (35 - elapsedMinutes) * 60))
+          expect(waiting.nextJob.cursor?.targetIndex).toBe(33)
+          job = waiting.nextJob
+        }
+        expect(listedPrefixes).toEqual([])
+        now = Date.parse('2026-08-03T00:35:00.000Z')
+      }
+      await owner.execute(job, createOperation(workspaceId))
       expect(listedPrefixes).toEqual([prefix])
       expect(deletionBodies).toHaveLength(1)
       expect(deletionBodies[0]).toContain(errorObjectKey)

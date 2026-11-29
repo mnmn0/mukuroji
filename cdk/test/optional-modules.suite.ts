@@ -4,6 +4,7 @@ import * as cdk from 'aws-cdk-lib';
 import { Match, Template } from 'aws-cdk-lib/assertions';
 import { AwsSolutionsChecks } from 'cdk-nag';
 import { acknowledgeKnownNagFindings } from '../lib/acknowledge-nag-findings';
+import { analyticsDatabaseName } from '../lib/subsystems/agent-analytics';
 import {
   AGENT_ANALYTICS_CONTEXT_KEY,
   CONNECTORS_CONTEXT_KEY,
@@ -245,6 +246,24 @@ describe('optional modules selected through CDK context', () => {
     expect(databases).toEqual([expect.stringMatching(/^optionalmodules_[0-9a-f]{8}_agent_analytics$/u)]);
     expect(workGroups).toEqual([String(databases[0]).replace(/_/gu, '-')]);
     expect(String(workGroups[0]).length).toBeLessThanOrEqual(128);
+  });
+
+  test('keeps long stack names within the Athena limit and case pairs apart', () => {
+    /**
+     * Returns the analytics database name of a stack in its own app.
+     *
+     * @param stackName - Stack name.
+     * @returns Database name.
+     */
+    const nameOf = (stackName: string) => analyticsDatabaseName(new cdk.Stack(new cdk.App(), stackName));
+    // The longest stack name CloudFormation allows is shortened, and gets the hash.
+    const longest = nameOf('a'.repeat(128));
+    expect(longest).toMatch(/^a{64}_[0-9a-f]{8}_agent_analytics$/u);
+    expect(longest.replace(/_/gu, '-').length).toBeLessThanOrEqual(128);
+    // A lowercase name is used as is; the same name in other case gets a hash and stays apart.
+    expect(nameOf('analytics')).toBe('analytics_agent_analytics');
+    expect(nameOf('Analytics')).toMatch(/^analytics_[0-9a-f]{8}_agent_analytics$/u);
+    expect(nameOf('ANALYTICS')).not.toBe(nameOf('Analytics'));
   });
 
   test('turns the connector workers on', () => {

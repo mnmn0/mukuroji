@@ -75,6 +75,12 @@ ADR 0117 で、tool・待ち時間・model ごとの時間を DynamoDB に足し
   閉鎖を要求した時点で Workspace は使えなくなり、新しい record は送られないので、待つ間に増えるのは送り直しの分だけになる。
   閉鎖を終えるまで 1 日余りかかるが、閉鎖はまれな操作で、analytics を有効にした環境だけなので、閉鎖後の掃除の仕組みを
   別に持たないことを選ぶ。
+- **閉鎖中の Athena query**：閉鎖の削除中に対象 Workspace の行を読んだ query は、検証の後に結果を `athena-results/` に
+  書きうる。workgroup は全 Workspace の分析者が共有するので、閉鎖のために止めたり無効にしたりはしない。代わりに、削除は
+  analytics の table（`workspace_key` の object）と失敗 record を消した後、`athena-results/` に着いたところで 35 分待ってから
+  消す。Athena の DML query は既定で 30 分で打ち切られるので、待ち終えた時点で、table を消す前に始まった query はすべて
+  終わって結果を書いている。待った後に始まる query は対象 Workspace の行を読めない。この保証は DML query timeout が
+  30 分のままであることに依存するので、account の service quota でこれを上げないこととし、運用の注意に書く。
 
 ## 検討した選択肢
 
@@ -85,7 +91,7 @@ ADR 0117 で、tool・待ち時間・model ごとの時間を DynamoDB に足し
 - Run を受信時に割り当てて event に `run_id` を付ける：受信ごとに Run の読み取りが要り、後から Run の範囲が変わると
   直せない。Athena の join にした。
 - Work Item の変更を都度書き出す：Work Item の更新経路すべてに手を入れることになる。日次の書き出しで、開始後の完了や
-  見積もりの変更は1日以内に届く。
+  見積もりの変更は次の書き出し（最大で約 24 時間後）と Firehose の buffer を待って届く。
 
 ## 結果
 
@@ -93,7 +99,7 @@ ADR 0117 で、tool・待ち時間・model ごとの時間を DynamoDB に足し
   S3 の保存分だけになる。
 - 分析者は Athena の workgroup で SQL を書く。例は [`docs/agent-telemetry-analytics.md`](../agent-telemetry-analytics.md)。
 - Firehose の buffer（15 分・64 MB）と dynamic partitioning のため、event が Athena で見えるまで最大 22.5 分ほどかかる。Run と Work Item の終わりの値は
-  1 日以内に届く。
+  次の日次の書き出し（最大で約 24 時間後）に Firehose の buffer（最大 22.5 分ほど）を足した時間で届き、24 時間を少し超えることがある。
 - `dt` は object ごとの日付（Firehose が object の中で一番早く受け取った record の日付、`!{timestamp}`）で、行ごとの受信日ではない。
   UTC 0 時の少し後に受けた行は前日の `dt` に、0 時の直前に受けて 0 時を過ぎてから Firehose に届いた行は翌日の `dt` に入りうるので、
   期間で絞る query は `dt` を前日から翌日まで読み、`received_at_ms` で絞る。
