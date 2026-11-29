@@ -25,7 +25,8 @@ export function useActivityDeepLink(
 ): ActivityDeepLinkState {
   const focusActivity = controller.activity
   const focusHasMoreActivity = controller.hasMoreActivity
-  const focusIsActivityLoading = controller.isActivityLoading
+  // The timeline renders nothing until both comments and activity have loaded, so activity links wait for both.
+  const focusIsActivityLoading = controller.isActivityLoading || controller.isLoading
   const focusIsLoadingMoreActivity = controller.isLoadingMoreActivity
   const focusLoadMoreActivity = controller.loadMoreActivity
   const handledFocusTargetRef = useRef<string | undefined>(undefined)

@@ -256,7 +256,8 @@ export function IssueConversationTab({
   const focusComments = controller.comments
   const focusHasLoadError = controller.hasLoadError
   const focusHasMore = controller.hasMore
-  const focusIsLoading = controller.isLoading
+  // The timeline renders nothing until both comments and activity have loaded, so comment links wait for both.
+  const focusIsLoading = controller.isLoading || (activityTimeline !== undefined && controller.isActivityLoading)
   const focusIsLoadingMore = controller.isLoadingMore
   const focusLoadMore = controller.loadMore
   const focusLoadMoreReplies = controller.loadMoreReplies
