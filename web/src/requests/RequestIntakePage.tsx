@@ -623,7 +623,7 @@ function TabButton({
   return (
     <button
       aria-selected={active}
-      className={`min-h-10 rounded-lg px-4 text-sm font-semibold ${active ? 'bg-[var(--workbench-primary)] text-white' : 'text-[var(--workbench-muted)] hover:bg-[var(--workbench-surface-muted)]'}`}
+      className={`min-h-10 rounded-lg px-4 text-sm font-semibold ${active ? 'bg-[var(--workbench-primary)] text-[var(--workbench-on-primary)]' : 'text-[var(--workbench-muted)] hover:bg-[var(--workbench-surface-muted)]'}`}
       onClick={onClick}
       role="tab"
       type="button"

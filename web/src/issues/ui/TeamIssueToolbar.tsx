@@ -120,7 +120,7 @@ export function IssueToolbar({
             aria-controls={issueViewPanelId}
             aria-pressed={viewMode === mode}
             className={`px-3.5 text-sm font-semibold transition ${
-              viewMode === mode ? 'bg-[var(--workbench-primary)] text-white' : 'text-[var(--workbench-text)] hover:bg-[var(--workbench-surface-muted)]'
+              viewMode === mode ? 'bg-[var(--workbench-primary)] text-[var(--workbench-on-primary)]' : 'text-[var(--workbench-text)] hover:bg-[var(--workbench-surface-muted)]'
             }`}
             key={mode}
             onClick={() => onViewModeChange(mode)}

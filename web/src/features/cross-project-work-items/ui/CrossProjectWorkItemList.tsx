@@ -235,7 +235,7 @@ export function CrossProjectWorkItemList({
               aria-pressed={state.layout === layout}
               className={`px-3.5 text-sm font-semibold transition ${
                 state.layout === layout
-                  ? 'bg-[var(--workbench-primary)] text-white'
+                  ? 'bg-[var(--workbench-primary)] text-[var(--workbench-on-primary)]'
                   : 'text-[var(--workbench-text)] hover:bg-[var(--workbench-surface-muted)]'
               }`}
               data-testid={`cross-project-work-items-layout-${layout}`}

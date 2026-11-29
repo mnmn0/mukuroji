@@ -1930,7 +1930,7 @@ function GanttSchedulePreview({
             {t('tasks.create.cancel')}
           </button>
           <button
-            className="rounded-md bg-[var(--workbench-primary)] px-4 py-2 text-sm font-semibold text-white disabled:opacity-60"
+            className="rounded-md bg-[var(--workbench-primary)] px-4 py-2 text-sm font-semibold text-[var(--workbench-on-primary)] disabled:opacity-60"
             data-modal-initial-focus
             disabled={isApplying || pending.controller.preview.conflicts.length > 0}
             onClick={onConfirm}
