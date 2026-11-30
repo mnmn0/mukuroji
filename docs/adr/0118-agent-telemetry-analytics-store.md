@@ -77,7 +77,8 @@ ADR 0117 で、tool・待ち時間・model ごとの時間を DynamoDB に足し
   Firehose は通常、最大 900 秒 buffer し、その 1.5 倍まで遅れて届け、dynamic partitioning を 300 秒送り直すので、27.5 分以内に
   S3 に届く。ただし S3 への配信が失敗すると、Direct PUT の stream は最大 24 時間送り直すので、閉鎖の後に object が作られうる。
   閉鎖の後に object が残らないよう、待つ時間をこの再試行の上限より長くし、待ち終えてからエクスポート・削除・検証をする。
-  閉鎖を要求した時点で Workspace は使えなくなり、新しい record は送られないので、待つ間に増えるのは送り直しの分だけになる。
+  閉鎖を要求した時点で Workspace は使えなくなり、新しい request は認可されない。待つ間に増えるのは、要求の前に始まった処理が
+  送る record（下の「閉鎖中の Athena query」の項で上限を見積もる）と送り直しの分だけになる。
   閉鎖を終えるまで 1 日余りかかるが、閉鎖はまれな操作で、analytics を有効にした環境だけなので、閉鎖後の掃除の仕組みを
   別に持たないことを選ぶ。
 - **閉鎖中の Athena query**：閉鎖の削除中に対象 Workspace の行を読んだ query は、検証の後に結果を `athena-results/` に
@@ -90,7 +91,7 @@ ADR 0117 で、tool・待ち時間・model ごとの時間を DynamoDB に足し
   共有なので、検証は閉鎖の待機（要求から 25 時間）が終わる前に書かれた object だけを残りとみなす。待機の後は閉鎖する
   Workspace の record は送られず、Firehose の送り直しも終わっているので、それより後の失敗 object は他の Workspace のもの。
   API が Firehose に送る書き込みは 4 秒で打ち切り、そのとき送信中の request も取り消して以後は送らない。応答の後に実行環境が
-  止まって後で再開しても、新しい record は送られない。取り消しは Firehose がすでに受け付けた record を取り消さない。
+  止まって後で再開しても、その request からは以後送られない。取り消しは Firehose がすでに受け付けた record を取り消さない。
   閉鎖の要求の後も Firehose に record を受け付けさせうる送り手は2つある。閉鎖の要求の直前に認可された API request は、
   usage・activity の保存の後に書き込みを始め、API の Lambda は 20 秒で打ち切られる。日次エクスポートは Workspace が
   使えることを確かめてから送るが、確かめた直後に閉鎖が始まることがあり、scheduled jobs の Lambda は 15 分で打ち切られる。
@@ -98,9 +99,10 @@ ADR 0117 で、tool・待ち時間・model ごとの時間を DynamoDB に足し
   接続が閉じてから何分も後に受け付けることはないと仮定する。Firehose は受け付けた record を上に書いた 27.5 分以内で
   buffer・送り直しし、S3 への配信の失敗は最大 24 時間送り直し、それでも届かない data は捨てる（24 時間以内に届く保証は
   なく、捨てられた record は object を作らない）。したがって閉鎖する Workspace の record は、要求から 24 時間 42.5 分
-  以内に S3 に届くか、捨てられるかのどちらかになる。待機は 25 時間で、受け付けの遅れに 17.5 分の余裕を残す。
-  エクスポート・削除・検証は待機の後に始まるので、届いた record を取りこぼさない。Lambda の timeout を延ばすときは、
-  この待機も見直す。`athena-results/` の扱いは DML query timeout が
+  以内に S3 に届くか、捨てられるかのどちらかになると見積もる。待機は 25 時間で、受け付けの遅れに 17.5 分の余裕を残す。
+  この上限は AWS が保証する値ではなく、受け付けの遅れと配信の再試行についての仮定に基づく。仮定が外れると、待機の後に
+  閉鎖した Workspace の object が analytics bucket に残りうる（残余リスク）。閉鎖の後に掃除し直す仕組みは持たず、
+  実 AWS での配信の確認を初回 deploy の確認項目（#636）に入れる。Lambda の timeout を延ばすときは、この待機も見直す。`athena-results/` の扱いは DML query timeout が
   30 分のままであることに依存するので、account の service quota でこれを上げないこととし、運用の注意に書く。
 
 ## 検討した選択肢
@@ -131,4 +133,6 @@ ADR 0117 で、tool・待ち時間・model ごとの時間を DynamoDB に足し
   含められないので、`Analytics` と `analytics` は別の名前になり、hash を足した名前が足していない名前と重なることもない）。
   workgroup の名前は最長 89 文字で、Athena の上限 128 文字に収まる。
 - analytics を有効にした環境では、Workspace の閉鎖が終わるまで 1 日余りかかる。
+- 閉鎖の待機の後に Firehose が閉鎖した Workspace の object を作らないことは、AWS が上限を示していない受け付けの遅れについての
+  仮定に基づく。外れた場合は analytics bucket に object が残りうるので、実 AWS での確認を #636 の確認項目に入れる。
 - 更新した文書：`docs/agent-telemetry-analytics.md`、`docs/guide/coding-agent.md`、`cdk/README.md`。
