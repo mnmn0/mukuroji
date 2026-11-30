@@ -158,6 +158,7 @@ export function buildScheduledJobsWorker(
     depsLockFilePath,
     projectRoot,
     // Each job had five minutes; a job may take up to three tries in one invocation.
+    // ADR 0118's 25-hour closure wait assumes this timeout; revisit it when raising the timeout.
     timeout: cdk.Duration.minutes(15),
     memorySize: 1024,
     logGroup: new logs.LogGroup(scope, 'ScheduledJobsLogGroup', {

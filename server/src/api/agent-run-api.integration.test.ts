@@ -6,6 +6,7 @@ import { createCanonicalPublicAgentRunService, createCanonicalPublicWorkItemServ
 import {
   InMemoryAgentRunStore,
   InMemoryAgentRunUsageStore,
+  InMemoryAgentTelemetryAnalyticsSink,
   InMemoryTransactionCanceledError,
   createActiveAgentRun,
   createAgentRunCommitConflictError,
@@ -195,6 +196,9 @@ describe('public Agent Run service', () => {
         },
       },
     })
+    const analytics = new InMemoryAgentTelemetryAnalyticsSink()
+    const usage = new InMemoryAgentRunUsageStore()
+    setTestAppDependencies({ agentTelemetryAnalytics: analytics, agentRunUsage: usage })
     const service = createCanonicalPublicAgentRunService()
     const started = await runWithTestAppDependencies(() => service.start(
       credential, 'core-team', 'task-1',
@@ -210,6 +214,13 @@ describe('public Agent Run service', () => {
     expect(started.workItem).toMatchObject({ id: 'task-1' })
     expect(observed[0]?.length).toBeGreaterThanOrEqual(2)
     expect(store.state.claims.get(`${workspaceId}|core-team|task-1`)?.runId).toBe(started.run.runId)
+    // The analytics store gets the start snapshot under a member pseudonym, and the daily export a note.
+    expect(analytics.runs).toEqual([expect.objectContaining({
+      run_id: started.run.runId, record_kind: 'started', team_id: 'core-team', work_item_id: 'task-1',
+      runtime: 'claude-code', size_band: expect.any(String), member_key: expect.stringMatching(/^[0-9a-f]{32}$/u),
+    })])
+    expect(JSON.stringify(analytics.runs)).not.toContain('demo@example.com')
+    expect([...usage.analyticsWatches.values()].flat()).toEqual([{ directoryId: workspaceId, teamId: 'core-team', runId: started.run.runId }])
     // A replay must return the 201 start response, not the bare Work Item.
     expect(receipts).toHaveLength(1)
     expect(receipts[0]).toMatchObject({ status: 201, body: { run: started.run, workItem: { id: 'task-1', revision: 2 } } })
@@ -223,6 +234,47 @@ describe('public Agent Run service', () => {
     expect(other).toMatchObject({ category: 'conflict', reason: 'agent_run_conflict' })
     expect(other instanceof Error ? other.message : '').toContain('Claude Code (claude-code)')
   })
+
+  test('returns a start whose analytics write does not answer within the deadline', async () => {
+    const { store } = configureUnstartedAssignedWorkItem()
+    /** Analytics sink whose run writes never finish, like a Firehose endpoint that stops answering. */
+    class StalledAnalyticsSink extends InMemoryAgentTelemetryAnalyticsSink {
+      /**
+       * Never resolves.
+       *
+       * @returns A promise that stays pending.
+       */
+      override putRuns(): Promise<void> {
+        return new Promise<void>(() => undefined)
+      }
+    }
+    setTestAppDependencies({
+      agentTelemetryAnalytics: new StalledAnalyticsSink(),
+      agentRunUsage: new InMemoryAgentRunUsageStore(),
+      transactions: {
+        /**
+         * Returns a receipt write for the transaction.
+         *
+         * @returns The receipt write.
+         */
+        async prepareIdempotencyCompletionTransactWrite() {
+          return { transactWriteItem: { Put: { TableName: 'DeveloperPlatformTable', Item: { receipt: true } } } }
+        },
+      },
+    })
+    const service = createCanonicalPublicAgentRunService()
+    const startedAt = Date.now()
+    const started = await runWithTestAppDependencies(() => service.start(
+      credential, 'core-team', 'task-1',
+      readStartAgentRunRequest({ expectedRevision: 1, workflowStatusId: 'in-progress', runtime: 'claude-code', agentName: 'Claude Code', instanceId: 'laptop-1' }),
+      { requestId: 'start-stalled', idempotencyKey: 'start-stalled' },
+      { credentialId: 'agent-key', idempotencyKey: 'start-stalled', requestFingerprint: 'fp', reservationId: 'reservation' },
+    ))
+    // The start returns after the analytics deadline, well before the 20-second function timeout.
+    expect(Date.now() - startedAt).toBeLessThan(8_000)
+    expect(started.run.state).toBe('active')
+    expect(store.state.claims.get(`${workspaceId}|core-team|task-1`)?.runId).toBe(started.run.runId)
+  }, 15_000)
 
   test('rejects starts by another member, from a started status, or into a non-started status', async () => {
     const service = createCanonicalPublicAgentRunService()
@@ -3591,12 +3643,37 @@ describe('Agent telemetry usage', () => {
     expect(usage.buckets.size).toBe(1)
   })
 
+  test('returns a telemetry export whose analytics write does not answer within the deadline', async () => {
+    configureUnstartedAssignedWorkItem({ statusCategory: 'started' })
+    /** Analytics sink whose event writes never finish, like a Firehose endpoint that stops answering. */
+    class StalledEventSink extends InMemoryAgentTelemetryAnalyticsSink {
+      /**
+       * Never resolves.
+       *
+       * @returns A promise that stays pending.
+       */
+      override putEvents(): Promise<void> {
+        return new Promise<void>(() => undefined)
+      }
+    }
+    const usage = new InMemoryAgentRunUsageStore()
+    setTestAppDependencies({ agentRunUsage: usage, agentTelemetryAnalytics: new StalledEventSink() })
+    const telemetry = createCanonicalPublicAgentTelemetryService()
+    const startedAt = Date.now()
+    const body = usageExport(new Date(Date.now() - 20_000), 'laptop')
+    expect(await runWithTestAppDependencies(() => telemetry.ingestLogs(credential, body))).toEqual({ rejectedRecords: 0, duplicate: false })
+    // The totals are kept and the export returns after the analytics deadline.
+    expect(Date.now() - startedAt).toBeLessThan(8_000)
+    expect(usage.buckets.size).toBe(1)
+  }, 15_000)
+
   test('attributes tool time and estimated waits to the run, across exports of the same session', async () => {
     const { store } = configureUnstartedAssignedWorkItem({ statusCategory: 'started' })
     const held = createHeldRun('task-1', 'laptop')
     store.seed(held)
     const usage = new InMemoryAgentRunUsageStore()
-    setTestAppDependencies({ agentRunUsage: usage })
+    const analytics = new InMemoryAgentTelemetryAnalyticsSink()
+    setTestAppDependencies({ agentRunUsage: usage, agentTelemetryAnalytics: analytics })
     const telemetry = createCanonicalPublicAgentTelemetryService()
     // The run started just now, so the session runs ahead of it within the accepted clock skew.
     const start = Date.now() + 10_000
@@ -3663,6 +3740,23 @@ describe('Agent telemetry usage', () => {
     })
     expect(JSON.stringify([...usage.activity.values(), ...usage.sessionCursors.keys()])).not.toContain('secret')
     expect(JSON.stringify([...usage.sessionCursors.keys()])).not.toContain('session-1')
+    // The analytics store gets every export, with allowlisted values only (ADR 0118). The retry repeats
+    // the first export's event IDs, so Athena keeps each event once.
+    expect(analytics.events.map((row) => row.event_name)).toEqual([
+      'api_request', 'tool_decision', 'tool_result', 'tool_result',
+      'api_request', 'tool_decision', 'tool_result', 'tool_result',
+      'user_prompt',
+    ])
+    expect(analytics.events.slice(4, 8).map((row) => row.event_id)).toEqual(analytics.events.slice(0, 4).map((row) => row.event_id))
+    expect(analytics.events[0]).toMatchObject({
+      model: 'claude-sonnet-5-5', input_tokens: 10, duration_ms: 4_000, instance_hash: held.instanceIdHash,
+      session_hash: expect.stringMatching(/^[0-9a-f]{32}$/u), member_key: expect.stringMatching(/^[0-9a-f]{32}$/u),
+    })
+    expect(analytics.events[1]).toMatchObject({ decided_by_person: true })
+    expect(analytics.events[3]).toMatchObject({ tool_kind: 'mcp', tool_name: 'github/get_issue', success: false, duration_ms: 500 })
+    expect(new Set(analytics.events.map((row) => row.event_id)).size).toBe(5)
+    const stored = JSON.stringify(analytics.events)
+    for (const forbidden of ['secret', 'session-1', 'demo@example.com', workspaceId]) expect(stored).not.toContain(forbidden)
 
     // A run with more tools than one run lists still adds every tool to the Work Item total.
     const many = exportOf(Array.from({ length: 31 }, (_, index) =>
