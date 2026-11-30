@@ -79,6 +79,9 @@ if [ "${CODEX_VALIDATE:-0}" = "1" ]; then
   bun run cdk:test
 fi
 
-bash scripts/setup-pstack.sh
+# pstack is optional tooling; a failed install must not stop the cloud session from starting.
+if ! bash scripts/setup-pstack.sh; then
+  log "pstack setup failed; continuing without pstack."
+fi
 
 log "Setup complete."

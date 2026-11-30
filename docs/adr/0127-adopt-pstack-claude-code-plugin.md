@@ -26,9 +26,11 @@ cloud のセッションは workspace の信頼を保存しないため、Claude
 - `.claude/settings.json` の `extraKnownMarketplaces` で marketplace を `cursor/plugins` の commit SHA に固定し、
   `enabledPlugins` で `pstack@cursor-plugins` を有効にする。版の更新は SHA を変える PR で行う。
 - cloud の setup script（`scripts/codex-setup.sh`）から `scripts/setup-pstack.sh` を呼び、固定した SHA の
-  marketplace を登録して pstack を user scope に導入する。
+  marketplace を登録して pstack を user scope に導入する。導入済みの版が固定した SHA と違えば入れ替える。
+  pstack の導入に失敗しても setup 全体は失敗させない。
 - この段階では `AGENTS.md`、push 前レビュー、PR bot レビューの手順は変えない。食い違う場合は `AGENTS.md` を優先する。
   push 前レビューと `AGENTS.md` の置き換えは、進行中の PR が merge された後に別の ADR で決める。
+  この優先順位は Claude Code が常に読む `CLAUDE.md` にも書く。
 - `.claude/settings.json` と `scripts/setup-pstack.sh` は agent に読み込ませる内容を決めるため、trust root に加える。
 
 ## 検討した選択肢
@@ -51,4 +53,5 @@ cloud のセッションは workspace の信頼を保存しないため、Claude
 - Cursor だけの機能（Automations、Bugbot、cloud agent）を使う手順は、Claude Code では飛ばされる。
 - `review-skill.yml` の trust root に `.claude/**` と `scripts/setup-pstack.sh` を加える変更は maintainer が手で
   反映する。反映までは、これらを変える PR で maintainer が差分を直接確認する。
-- 更新した文書: `docs/coding-agents.md`。
+- cloud 環境は setup script の結果を cache するため、SHA を変えても cache を作り直すまで古い版が使われる。
+- 更新した文書: `docs/coding-agents.md`、`CLAUDE.md`。

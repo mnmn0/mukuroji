@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
-# Registers the pinned cursor-plugins marketplace from .claude/settings.json and installs pstack
-# for Claude Code. Cloud containers start with an empty ~/.claude, so the setup script runs this
-# on every new session. Installs at user scope because cloud sessions do not persist workspace
-# trust, and Claude Code loads project-scope plugins only in a trusted workspace.
-# Does nothing when the claude CLI is absent (Codex, Kiro).
+# Registers the cursor-plugins marketplace pinned in .claude/settings.json and installs pstack
+# for Claude Code at that commit. Cloud environments run this from the setup script and cache
+# the result, so a pin change reaches cloud sessions only after the environment cache is rebuilt.
+# Installs at user scope because cloud sessions do not persist workspace trust, and Claude Code
+# loads project-scope plugins only in a trusted workspace.
+# Does nothing when the claude CLI is absent.
 set -euo pipefail
 
 log() {
@@ -27,10 +28,54 @@ if [ "$repo" != "cursor/plugins" ] || [ -z "$ref" ]; then
   exit 1
 fi
 
+plugins_dir="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/plugins"
+
+# Prints the commit SHA that the installed pstack was built from, or nothing.
+installed_sha() {
+  [ -f "$plugins_dir/installed_plugins.json" ] || return 0
+  awk '
+    /"pstack@cursor-plugins"/ { in_pstack = 1 }
+    in_pstack && match($0, /"gitCommitSha"[[:space:]]*:[[:space:]]*"[0-9a-f]+"/) {
+      value = substr($0, RSTART, RLENGTH)
+      sub(/.*"gitCommitSha"[[:space:]]*:[[:space:]]*"/, "", value)
+      sub(/"$/, "", value)
+      print value
+      exit
+    }
+  ' "$plugins_dir/installed_plugins.json"
+}
+
+# Run the plugin commands outside the repository so they never rewrite .claude/settings.json.
+cd "$HOME"
+
+current="$(installed_sha)"
+if [ "$current" = "$ref" ]; then
+  log "pstack is already installed at ${ref}."
+  exit 0
+fi
+
+# Re-adding a known marketplace keeps its old ref, so drop it before pinning the new commit.
+if [ -n "$current" ] || grep -q '"cursor-plugins"' "$plugins_dir/known_marketplaces.json" 2>/dev/null; then
+  log "Replacing cursor-plugins at ${current:-unknown commit}..."
+  claude plugin marketplace remove cursor-plugins --scope user || log "No user-scope cursor-plugins to remove."
+fi
+
 log "Adding marketplace ${repo}@${ref}..."
 claude plugin marketplace add "${repo}#${ref}"
 
 log "Installing pstack@cursor-plugins..."
 claude plugin install pstack@cursor-plugins --scope user
 
-log "pstack is ready."
+current="$(installed_sha)"
+if [ "$current" != "$ref" ]; then
+  # An earlier install stays on its old commit until it is updated from the re-pinned marketplace.
+  log "Updating pstack from ${current:-unknown commit}..."
+  claude plugin update pstack@cursor-plugins --scope user
+  current="$(installed_sha)"
+fi
+if [ "$current" != "$ref" ]; then
+  log "pstack was installed at ${current:-unknown commit}, expected ${ref}."
+  exit 1
+fi
+
+log "pstack is ready at ${ref}."

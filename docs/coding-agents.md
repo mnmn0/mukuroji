@@ -84,7 +84,10 @@ Claude Code では、作業の進め方の土台に [pstack](https://github.com/
   を有効にします。版を上げるときは、この SHA を変える PR を出します。
 - `scripts/codex-setup.sh` は最後に `scripts/setup-pstack.sh` を呼び、固定した marketplace を登録して pstack を
   user scope に導入します。cloud のセッションは workspace の信頼を保存しないため、project scope の plugin は
-  読み込まれません。`claude` コマンドがない環境（Codex、Kiro）では何もしません。
+  読み込まれません。導入済みの pstack が固定した SHA と違う場合は、marketplace を登録し直して入れ替えます。
+  `claude` コマンドがない環境では何もしません。pstack の導入に失敗しても setup 全体は止めず、log に残します。
+- cloud 環境は setup script の結果を cache します。SHA を変える PR を merge した後は、cloud 環境の cache を
+  作り直すまで（環境設定の setup script を保存し直すか、cache の期限が切れるまで）古い版が使われます。
 - ローカルの Claude Code では、リポジトリを信頼すると `.claude/settings.json` から導入を案内されます。
   `bash scripts/setup-pstack.sh` でも導入できます。
 
