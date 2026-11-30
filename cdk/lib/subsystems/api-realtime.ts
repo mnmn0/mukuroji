@@ -72,6 +72,8 @@ export interface ApiTransportsAndRealtimeInput {
    * these origins are accepted even when `ApiAllowedOrigins` lists only local origins.
    */
   readonly webBrowserOrigins: string;
+  /** Agent analytics stream names (ADR 0118), when the deployment has the analytics store. */
+  readonly agentAnalyticsStreamEnvironment?: Readonly<Record<string, string>>;
 }
 
 /**
@@ -408,6 +410,13 @@ function bindApiRuntimeConfiguration(
       ENTERPRISE_SSO_STATE_SECRET: enterpriseSsoStateSecret.valueAsString,
       REQUEST_TOKEN_HASH_SECRET: requestTokenHashSecret.valueAsString,
       MUKUROJI_EDGE_ORIGIN_SECRET: edgeOriginSecret.valueAsString,
+      // Blank without the analytics store: the API then writes no analytics rows (ADR 0118).
+      AGENT_ANALYTICS_EVENTS_STREAM_NAME:
+        input.agentAnalyticsStreamEnvironment?.AGENT_ANALYTICS_EVENTS_STREAM_NAME ?? '',
+      AGENT_ANALYTICS_RUNS_STREAM_NAME:
+        input.agentAnalyticsStreamEnvironment?.AGENT_ANALYTICS_RUNS_STREAM_NAME ?? '',
+      AGENT_ANALYTICS_WORK_ITEMS_STREAM_NAME:
+        input.agentAnalyticsStreamEnvironment?.AGENT_ANALYTICS_WORK_ITEMS_STREAM_NAME ?? '',
     },
     {
       DOCUMENT_PUBLIC_SHARE_TOKEN_SECRET:
@@ -512,6 +521,7 @@ export function buildApiRuntime(
       })}-api`,
       depsLockFilePath,
       projectRoot,
+      // ADR 0118's 25-hour closure wait assumes this timeout; revisit it when raising the timeout.
       timeout: cdk.Duration.seconds(20),
       memorySize: 512,
       description: 'Bundled shared Hono handler for the mukuroji Function URL and HTTP API.',

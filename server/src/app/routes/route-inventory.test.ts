@@ -9,8 +9,8 @@ test('preserves the complete HTTP method and canonical path inventory', () => {
     .map(({ method, path }) => `${method} ${path}`)
     .sort()
 
-  expect(inventory).toHaveLength(711)
-  expect(new Set(inventory).size).toBe(707)
+  expect(inventory).toHaveLength(714)
+  expect(new Set(inventory).size).toBe(710)
   expect(inventory).toContain('POST /api/client-errors')
   expect(inventory).toContain('GET /api/customers/project-links')
   expect(inventory).toContain('GET /api/v1/projects/:projectId/charter')
@@ -49,6 +49,9 @@ test('preserves the complete HTTP method and canonical path inventory', () => {
   expect(inventory).toContain('PATCH /api/teams/:teamId/workload/profiles/:memberId/time-off/:timeOffId')
   expect(inventory).toContain('GET /api/workspace/time-entry-categories')
   expect(inventory).toContain('GET /api/workspace/work-phases')
+  expect(inventory).toContain('GET /api/workspace/investment-categories')
+  expect(inventory).toContain('GET /api/teams/:teamId/investment-assignments')
+  expect(inventory).toContain('PUT /api/teams/:teamId/investment-assignments')
   expect(inventory).toContain('PATCH /api/teams/:teamId/workload/requests/:requestId')
   expect(inventory).toContain('GET /api/workload')
   expect(inventory).toContain('GET /api/time-tracking/my-timesheet')
@@ -265,6 +268,6 @@ test('preserves the complete HTTP method and canonical path inventory', () => {
   expect(inventory).toContain('PUT /api/workspace/github/repositories/:repositoryId')
   expect(inventory).toContain('DELETE /api/workspace/github/logins/:login')
   expect(createHash('sha256').update(inventory.join('\n')).digest('hex')).toBe(
-    '32433819b6a781b7d91ff48fe6928cf477d0d216ec385c52df092ac53cfb0bb8',
+    'f1fec93713f7a6a8bb35e041323e02ac811b44c7c9a202123c6fc72437176aef',
   )
 })

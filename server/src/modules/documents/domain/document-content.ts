@@ -1818,6 +1818,16 @@ export type MarkdownSourceRange = {
  */
 export type MarkdownHtmlFinder = (text: string) => readonly MarkdownSourceRange[]
 
+/**
+ * Finds the top-level blocks of Markdown text with the CommonMark and GFM grammar the app renders
+ * paragraphs with: paragraphs, lists, quotes, code, HTML blocks, and the rest.
+ *
+ * @param text - Markdown text.
+ * @returns The source range of each top-level block, in source order, or `undefined` when the text
+ *   holds more list items and table rows than the parser reads quickly; such text stays whole.
+ */
+export type MarkdownBlockFinder = (text: string) => readonly MarkdownSourceRange[] | undefined
+
 /** How a Markdown text affects the Markdown that follows it after a blank line. */
 export type MarkdownOpenBlock = {
   /** Fence line that closes a fenced code block left open at the end of the text. */
@@ -1828,6 +1838,8 @@ export type MarkdownOpenBlock = {
 export type MarkdownInspector = {
   /** Finds the raw HTML ranges in Markdown. */
   findHtml: MarkdownHtmlFinder
+  /** Finds the top-level blocks of Markdown. */
+  findBlocks: MarkdownBlockFinder
   /**
    * Tells whether Markdown would absorb what follows it after a blank line.
    *

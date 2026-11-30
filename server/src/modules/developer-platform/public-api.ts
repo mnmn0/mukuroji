@@ -1075,15 +1075,28 @@ export type PublicAgentTelemetryIngestResult = {
   duplicate: boolean
 }
 
+/** IDs that tie a telemetry export's logs to its request. */
+export type PublicAgentTelemetryRequestContext = {
+  /** Request ID the API assigned. */
+  requestId?: string
+  /** Correlation ID the caller sent. */
+  correlationId?: string
+}
+
 /** Receiver of coding agent OpenTelemetry usage, attributed to the credential owner. */
 export interface PublicAgentTelemetryService {
   /**
    * Adds the model request usage of one OTLP/HTTP JSON logs export to the credential owner's totals.
    * @param credential - Authenticated developer credential.
    * @param body - Parsed `ExportLogsServiceRequest`.
+   * @param context - Request and correlation IDs, logged with a failed analytics write.
    * @returns How many usage records were refused and whether the export was a retry.
    */
-  ingestLogs(credential: AuthenticatedDeveloperCredential, body: unknown): Promise<PublicAgentTelemetryIngestResult>
+  ingestLogs(
+    credential: AuthenticatedDeveloperCredential,
+    body: unknown,
+    context?: PublicAgentTelemetryRequestContext,
+  ): Promise<PublicAgentTelemetryIngestResult>
 }
 
 /** Public Agent Run API and the canonical Work Item and run persistence behind it. */
@@ -1131,17 +1144,24 @@ export interface PublicAgentRunService {
     limit: number,
   ): Promise<PublicAgentRunPage>
   /**
-   * Lists the newest `blocker` and `handoff` reports of a Work Item with the answers people recorded.
+   * Lists a Work Item's `blocker` and `handoff` reports with the answers people recorded, newest first.
    * @param credential - Authenticated developer credential.
    * @param teamId - Team that owns the Work Item.
    * @param workItemId - Work Item.
-   * @returns Questions, newest first.
+   * @param continuation - Internal continuation from the signed cursor.
+   * @param limit - Most questions to return.
+   * @returns One page of questions; a page can be empty and still continue.
    */
   listWorkItemQuestions?(
     credential: AuthenticatedDeveloperCredential,
     teamId: string,
     workItemId: string,
-  ): Promise<WorkItemAgentRunQuestionsResponse>
+    continuation: string | undefined,
+    limit: number,
+  ): Promise<Omit<WorkItemAgentRunQuestionsResponse, 'nextCursor'> & {
+    /** Internal continuation wrapped by the public API's signed cursor. */
+    nextContinuation?: string
+  }>
   /**
    * Lists a Team's runs the caller can see.
    * @param credential - Authenticated developer credential.
@@ -2335,11 +2355,15 @@ export function createPublicApiRouter(dependencies: PublicApiDependencies) {
     if (!agentRuns.listWorkItemQuestions) {
       throw new PublicApiServiceError(503, 'temporarily_unavailable', 'Agent Run questions are not configured.', true)
     }
-    const questions = await agentRuns.listWorkItemQuestions(
-      credential,
-      readRequiredQuery(c.req.query('teamId'), 'teamId'),
-      readRouteId(c.req.param('workItemId'), 'Work Item ID'),
-    )
+    const listQuestions = agentRuns.listWorkItemQuestions.bind(agentRuns)
+    const teamId = readRequiredQuery(c.req.query('teamId'), 'teamId')
+    const workItemId = readRouteId(c.req.param('workItemId'), 'Work Item ID')
+    const questions = await createOrderedSignedContinuationPage(c, dependencies, {
+      workspaceId: credential.workspaceId,
+      actorId: `credential:${credential.credentialId}`,
+      resource: `/v1/work-items/${encodeURIComponent(workItemId)}/agent-run-questions`,
+      filters: { teamId },
+    }, (continuation, limit) => listQuestions(credential, teamId, workItemId, continuation, limit))
     c.header('Cache-Control', 'private, no-store')
     return c.json(questions)
   })
@@ -2400,7 +2424,11 @@ export function createPublicApiRouter(dependencies: PublicApiDependencies) {
       throw new PublicApiServiceError(415, 'invalid_request', 'Set OTEL_EXPORTER_OTLP_PROTOCOL=http/json; only OTLP/HTTP JSON is accepted.')
     }
     const telemetry = requireAgentTelemetryService(dependencies)
-    const result = await telemetry.ingestLogs(credential, await readJson(c))
+    const correlationId = c.req.header('X-Correlation-Id')?.trim()
+    const result = await telemetry.ingestLogs(credential, await readJson(c), {
+      requestId: c.get('requestId'),
+      ...(correlationId ? { correlationId } : {}),
+    })
     // OTLP partial success: the exporter must not retry refused records.
     return c.json(result.rejectedRecords === 0
       ? {}
