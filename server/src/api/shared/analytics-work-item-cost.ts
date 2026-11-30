@@ -60,9 +60,27 @@ function createEmptyCost(): AnalyticsWorkItemCost {
 }
 
 /**
+ * Reads the minutes of a time entry worked by the as-of time. An entry that runs past it counts only
+ * up to it, rounded up to a minute like the time tracking duration.
+ *
+ * @param entry - Time entry.
+ * @param entry.startAt - Start instant, ISO 8601.
+ * @param entry.endAt - End instant, ISO 8601.
+ * @param entry.durationMinutes - Recorded duration in minutes.
+ * @param asOf - As-of time in epoch milliseconds.
+ * @returns Minutes worked by the as-of time.
+ */
+function clipEntryMinutesAt(entry: { startAt: string; endAt: string; durationMinutes: number }, asOf: number): number {
+  const start = Date.parse(entry.startAt)
+  const end = Date.parse(entry.endAt)
+  if (!(end > asOf)) return entry.durationMinutes
+  return asOf > start ? Math.ceil((asOf - start) / 60_000) : 0
+}
+
+/**
  * Adds the billable cost of a Team's time entries to the completed Work Items they were recorded on.
  * Entries are read from the earliest creation of those Work Items to the as-of time, and an entry
- * counts when it started by then (ADR 0126, the same cost as the budget actuals of ADR 0054).
+ * counts for the part worked by then (ADR 0126, the same cost as the budget actuals of ADR 0054).
  *
  * @param directoryId - Workspace ID.
  * @param teamId - Team ID.
@@ -97,11 +115,13 @@ async function addTeamLaborCosts(
   }
   for (const entry of entries) {
     if (entry.workItemId === undefined || !ids.has(entry.workItemId) || Date.parse(entry.startAt) > asOfMs) continue
-    if (!entry.billable || entry.hourlyRateMinor === undefined || entry.durationMinutes === 0) continue
+    if (!entry.billable || entry.hourlyRateMinor === undefined) continue
+    const minutes = clipEntryMinutesAt(entry, asOfMs)
+    if (minutes === 0) continue
     const key = `${teamId}\0${entry.workItemId}`
     const cost = costs.get(key) ?? createEmptyCost()
     if (entry.currency === currency) {
-      cost.laborCostMinor += Math.round((entry.durationMinutes / 60) * entry.hourlyRateMinor)
+      cost.laborCostMinor += Math.round((minutes / 60) * entry.hourlyRateMinor)
     } else {
       cost.otherCurrencyEntries += 1
     }

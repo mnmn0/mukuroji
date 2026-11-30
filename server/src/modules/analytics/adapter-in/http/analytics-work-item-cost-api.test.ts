@@ -217,6 +217,14 @@ test('reads the labor cost from time entries and the AI cost from Agent Runs of 
   })
 })
 
+test('counts only the part of a time entry worked by the as-of time', async () => {
+  await configure('manager')
+  const items = [completedWorkItem('onboarding-friction')]
+  // The 2-hour entry started at 2026-06-10T00:00Z, so 30 minutes were worked by this as-of time.
+  const costs = await runWithTestAppDependencies(() => readAuthorizedAnalyticsWorkItemCosts(administrator, items, items, '2026-06-10T00:30:00.000Z'))
+  expect(costs.workItems.get('core-team\0onboarding-friction')?.laborCostMinor).toBe(2_500)
+})
+
 test('counts time entries in another currency without adding them', async () => {
   await configure('manager', 'USD')
   const items = [completedWorkItem('onboarding-friction')]

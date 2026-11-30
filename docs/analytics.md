@@ -294,7 +294,8 @@ Software factory のない環境と定期配信の runner では、agent-tokens 
 - `work-item-unit-cost`（unit `money`）：Work Item に付けた工数 entry の原価（billable で単価のある entry の
   時間 × 単価。予算実績と同じ数え方）を Workspace の既定通貨（tenant profile の `defaultCurrency`）で足します。
   通貨が USD の Workspace では、その Work Item の Agent Run の推定費用を cent に丸めて足します。widget result の
-  `currency` が通貨で、値は minor unit ではなく通貨の単位（円、ドル）です。別の通貨の entry は件数を warning で返します。
+  `currency` が通貨で、値は minor unit ではなく通貨の単位（円、ドル）です。CSV の metric 名と PDF の単位にも通貨を書きます。
+  `asOf` をまたぐ entry は `asOf` までの分だけ数えます。別の通貨の entry は件数を warning で返します。
 - `work-item-agent-cost`（unit `usd`）：その Work Item の `asOf` までに終わった Agent Run の推定費用。Run は新しい順に
   100 件まで読み、それより多いか usage を読み切れなかった Work Item は下限として warning で返します。
 

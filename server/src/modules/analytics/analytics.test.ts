@@ -562,6 +562,8 @@ describe('Analytics metric engine', () => {
       ['idle', 0],
     ]))
     expect(yen.widgets[2]?.warnings).toContain('1 Work Item(s) had more Agent Runs or usage than one read returns, so their AI cost is a lower bound.')
+    // The CSV export names the currency of the money values.
+    expect(createAnalyticsCsv(yen)).toContain('mean,work-item-unit-cost,Work Item unit cost (JPY),3333.333')
 
     // A USD Workspace adds the AI cost in cents.
     const dollars = createTestAnalyticsSnapshot({ workItems, events, query: createQuery(widgets), workItemCosts: costs('USD') })

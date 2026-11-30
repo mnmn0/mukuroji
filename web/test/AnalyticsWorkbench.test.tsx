@@ -26,6 +26,45 @@ const baseProps = {
 }
 
 describe('AnalyticsWorkbench', () => {
+  test('shows the scorecard template, the Work Item cost aggregation, and money in the Workspace currency', () => {
+    const [base] = analyticsSnapshotFixture.widgets
+    if (base === undefined) throw new Error('Snapshot fixture has no widget.')
+    const markup = renderToStaticMarkup(
+      <AnalyticsWorkbench
+        {...baseProps}
+        builder
+        onStartTemplate={() => undefined}
+        snapshot={{
+          ...analyticsSnapshotFixture,
+          widgets: [{
+            ...base,
+            widgetId: 'unit-cost',
+            metric: 'work-item-unit-cost',
+            definition: { ...base.definition, key: 'work-item-unit-cost', label: 'Work Item unit cost', unit: 'money' },
+            value: 48_000,
+            sampleSize: 12,
+            series: [],
+            groups: [],
+            rows: [],
+            warnings: [],
+            currency: 'JPY',
+          }],
+        }}
+        widgets={[{ id: 'unit-cost', type: 'metric', title: 'Unit cost', metric: 'work-item-unit-cost', aggregation: 'median' }]}
+      />,
+    )
+    expect(markup).toContain('value="template:ai-scorecard"')
+    expect(markup).toContain('data-testid="analytics-widget-aggregation"')
+    expect(markup).toContain('¥48,000')
+  })
+
+  test('offers the scorecard on the empty state', () => {
+    const markup = renderToStaticMarkup(
+      <AnalyticsWorkbench {...baseProps} onStartTemplate={() => undefined} reports={[]} selectedReportId={undefined} snapshot={undefined} widgets={[]} />,
+    )
+    expect(markup).toContain('data-testid="analytics-start-scorecard"')
+  })
+
   test('preserves typed custom-field values while editing filter drafts', () => {
     expect(parseAnalyticsCustomFieldDraftValue('12.5', 'greater-than')).toBe(12.5)
     expect(parseAnalyticsCustomFieldDraftValue('invalid', 'less-than')).toBeUndefined()

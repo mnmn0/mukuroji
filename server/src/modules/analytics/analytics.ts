@@ -1645,9 +1645,12 @@ export function createAnalyticsCsv(
   for (const widget of normalized.widgets) {
     // Effort-weighted throughput and velocity count hours, not the metric's usual unit, so their label
     // names the unit to keep them apart from count-weighted rows of the same metric.
-    const metricLabel = widget.definition.unit === ANALYTICS_METRIC_DEFINITIONS[widget.metric].unit
-      ? messages.metricLabels[widget.metric]
-      : `${messages.metricLabels[widget.metric]} (${messages.unitLabels[widget.definition.unit]})`
+    // A money value names the Workspace currency it is in (ADR 0126).
+    const metricLabel = widget.definition.unit === 'money'
+      ? `${messages.metricLabels[widget.metric]}${widget.currency === undefined ? '' : ` (${widget.currency})`}`
+      : widget.definition.unit === ANALYTICS_METRIC_DEFINITIONS[widget.metric].unit
+        ? messages.metricLabels[widget.metric]
+        : `${messages.metricLabels[widget.metric]} (${messages.unitLabels[widget.definition.unit]})`
     rows.push([
       widget.widgetId,
       widget.metric,
