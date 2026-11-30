@@ -421,6 +421,11 @@ describe('convertMarkdownToPageBlocks', () => {
       .toEqual({ ok: false, code: 'block-too-long' })
     expect(convertMarkdownToPageBlocks(`|a|\n|-|\n${'|*x*|\n'.repeat(15_000)}`, (prefix) => prefix))
       .toEqual({ ok: false, code: 'block-too-long' })
+    // One line quoted thousands of levels deep is over the budget; shallow quotes still split.
+    expect(convertMarkdownToPageBlocks(`${'>'.repeat(60_000)} x`, (prefix) => prefix)).toEqual({ ok: false, code: 'block-too-long' })
+    const quoted = `${'> quoted line\n'.repeat(2_000)}`
+    const shallow = convertMarkdownToPageBlocks(`${quoted}\n${quoted}\n${quoted}`, (prefix) => prefix)
+    expect(shallow.ok && shallow.blocks.length).toBeGreaterThan(1)
     expect(performance.now() - started).toBeLessThan(5_000)
   })
 

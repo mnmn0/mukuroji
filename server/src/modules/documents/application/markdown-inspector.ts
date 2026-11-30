@@ -466,7 +466,8 @@ const BLOCKS_ONLY = {
 }
 
 /**
- * Most list item lines, list continuation indentation, and table rows the block parse takes on.
+ * Most list item lines, list continuation indentation, quote nesting, and table rows the block
+ * parse takes on.
  * The parser's time grows faster than linearly with them (about a second at this load); a text
  * with more is not read, so it stays whole.
  */
@@ -475,12 +476,22 @@ const BLOCK_PARSE_MAX_LOAD = 10_000
 /** Weight of a line that may be a table row, whose cost grows faster than a list item's. */
 const TABLE_ROW_LOAD = 5
 
+/** Quote markers on one line that count as one unit of load. */
+const QUOTES_PER_LOAD = 10
+
+/**
+ * Square of a line's quote depth that counts as one more unit of load: the parser copies its
+ * container stack for each nested quote, so one deeply quoted line costs the square of its depth.
+ */
+const QUOTE_DEPTH_SQUARE_PER_LOAD = 2_500
+
 /** List marker at the start of a line's content, with the space after it. */
 const LOAD_LIST_MARKER = /^(?:[*+-]|\d{1,9}[.)])[ \t]/u
 
 /**
  * Estimates in one linear pass how much nesting the parser has to track: each list marker, each
- * two columns of indentation that may continue a list item, and each line that may be a table row.
+ * two columns of indentation that may continue a list item, the quote depth of each line, and each
+ * line that may be a table row.
  *
  * @param text - Markdown text.
  * @returns The load, compared with `BLOCK_PARSE_MAX_LOAD`.
@@ -490,9 +501,11 @@ function estimateBlockParseLoad(text: string): number {
   for (const line of text.split('\n')) {
     let position = 0
     let indent = 0
+    let quotes = 0
     for (;;) {
       while (line[position] === ' ' || line[position] === '\t' || line[position] === '>') {
-        if (line[position] !== '>') indent += line[position] === '\t' ? 4 : 1
+        if (line[position] === '>') quotes += 1
+        else indent += line[position] === '\t' ? 4 : 1
         position += 1
       }
       const marker = LOAD_LIST_MARKER.exec(line.slice(position, position + 11))
@@ -501,6 +514,7 @@ function estimateBlockParseLoad(text: string): number {
       position += marker[0].length
     }
     load += Math.floor(indent / 2) + (line.includes('|') ? TABLE_ROW_LOAD : 0)
+    load += Math.floor(quotes / QUOTES_PER_LOAD) + Math.floor((quotes * quotes) / QUOTE_DEPTH_SQUARE_PER_LOAD)
   }
   return load
 }
