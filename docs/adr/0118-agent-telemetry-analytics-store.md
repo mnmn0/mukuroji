@@ -49,10 +49,15 @@ ADR 0117 で、tool・待ち時間・model ごとの時間を DynamoDB に足し
 - **Run への割り当て**：受信時には割り当てない。Athena で `member_key`・`instance_hash` と Run の開始〜終了の時刻で
   `agent_events` と `agent_runs` を結ぶ。ADR 0061 と同じ規則を SQL で書ける。event の行は Run・Work Item・Project の ID を
   持たず、この join で得る。結び付きは受信時と同じ規則なので、結果は Run ごとの集計（ADR 0117）と一致する。
+  同じ member・instance の Run が時間で重なるときは、ADR 0061 と同じく、その間の event を重なるどの Run にも結ぶ
+  （一意には決めない）。同時に動かす session は instance ID を分ける運用とし、重なりは `run_id` ごとの件数で見つけられる。
+  #838 は event の行に Run・Work Item・Project の ID を持たせることを挙げていたが、受信時の割り当ては後から Run の範囲が
+  変わると直せない（下の「検討した選択肢」）ので、join で得ることに変えた。
 - **何回目の Run か**：`started` 行に通し番号を持たない。開始時に同じ Work Item の Run を数えると、並んだ開始で番号が
   重なる。Athena で Work Item ごとに `started_at_ms`・`run_id` の順に数えれば一意に決まる（例は利用ガイド）。
-- **実績工数**：Work Item に実績工数の項目がないので書き出さない。`agent_work_items` の実績の開始・終了日と残りの見積もり、
-  event から足した時間で実績と比べる。
+- **実績工数**：Work Item に実績工数の項目がないので書き出さない（#838 が挙げた実績工数の列は作らない）。代わりに、実績は
+  `agent_work_items` の実績の開始・終了日と、Run に結んだ event の所要時間（`api_request` と tool の `duration_ms`）の合計で
+  表し、見積もり（`planned_effort_minutes`）と比べる。Work Item に実績工数の項目ができたら、その列を足す。
 - **書き込み**：
   - 受け口は usage・activity の保存（ADR 0061・0117）が終わってから、受けた export を毎回送る（usage の合計は request の所要時間などを見ないので、違う export を再送と見分けられない。本当の再送は同じ `event_id` になり Athena で除く）。1 回の export の行を
     改行区切りの JSON 1 record（最大 900 KiB、500 行まで。de-aggregation の上限）にまとめ、Firehose の record de-aggregation で行に戻す。Firehose は record ごとに

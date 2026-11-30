@@ -439,10 +439,13 @@ async function recordAnalyticsRunStart(
   await waitForAnalyticsWrite(async (signal) => {
     const definitions = customFields ??
       (await workItemDependencies.workItemConfigurations.getTeamConfiguration(run.directoryId, run.teamId)).configuration.customFields
-    await Promise.all([
+    // Both settle before a failure is raised, so the deadline can still abort a write in flight.
+    const [write, watch] = await Promise.allSettled([
       sink.putRuns([buildAgentAnalyticsRunStartRow(run, workItem, definitions, memberKey, now)], signal),
       workItemDependencies.agentRunUsage.watchRunForAnalytics({ directoryId: run.directoryId, teamId: run.teamId, runId: run.runId }, now),
     ])
+    if (write.status === 'rejected') throw write.reason
+    if (watch.status === 'rejected') throw watch.reason
   }, 'Agent Run analytics snapshot could not be written.', { correlationId: correlationId ?? null })
 }
 
