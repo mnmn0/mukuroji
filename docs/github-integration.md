@@ -97,10 +97,10 @@ worker は次の job で GitHub の今の状態を REST / GraphQL で読み直�
 | `issue_comment`・`pull_request_review_comment` | そのコメント |
 | `pull_request_review` | そのレビュー |
 | `check_suite` | その check suite |
-| `push` | push された commit（20 個ずつ、2,048 個まで）。default branch なら、変わった file のうち文書の拡張子のもの 500 個までを 50 個ずつの job に分け、各 job が文書の path に合うものを読む |
+| `push` | push された commit（20 個ずつ、2,048 個まで）。default branch なら、変わった file のうち文書の拡張子のもの 500 個まで（消された file を先に）を 50 個ずつの job に分け、各 job が文書の path に合うものを読む |
 
 - 題名・本文・branch 名・commit message から Work Item のキー（大文字の `MK-123` の形。branch 名は小文字でも可で、
-  `fix-mk-123-login` のように `-` や `/` でつないだ中からも拾います。文書の写しが持つ既定ブランチ名からは拾いません）と、
+  `fix-mk-123-login` のように `-` や `/` でつないだ中からも拾います。`fix-mk-123login` のように英数字が続くものは拾いません。文書の写しが持つ既定ブランチ名からは拾いません）と、
   link 済み repository への `owner/repo#番号`・`#番号` を合わせて 20 個まで拾います。link 後に改名された repository も、今の名前で参照を拾います。commit はキーか参照を含むものだけを保存します。
 - 本文は 8,000 文字、文書は 32,000 文字で切ります。文書は `.md`・`.mdx`・`.markdown`・`.txt`・`.adoc`・`.rst` の 1 MiB までの UTF-8 の file だけです。
 - 毎時の reconcile が、repository ごとに 24 時間に 1 回、issue・pull request の一覧、issue コメントの一覧、レビューコメントの一覧を
@@ -108,7 +108,7 @@ worker は次の job で GitHub の今の状態を REST / GraphQL で読み直�
   一覧ごとに読んだ位置を cursor に持ちます。link した直後と link 先を変えた後、まだ一度も読めていない一覧は 90 日前から読みます。
   1,000 件で読み切れなかった一覧は、読めた最後の更新時刻の 1 秒前から（1 時間は重ねずに）次の毎時の reconcile で続きを読みます。
   1 秒の中で 1,000 件を超えたときは、その一覧だけ読んだ最後の page から（1 page 重ねて）続きを読みます。ほかの一覧は自分の位置から読みます。
-  2 分の時間切れで同じ秒の途中に止まったときも、書けた所の page から（1 page 重ねて）続きを読みます。
+  2 分の時間切れで同じ秒の途中に止まったときは、止まった項目の少し前（書けた件数の半分まで、最大 10 件）から続きを読みます。
   保存済みのコメントは 1 回 50 件ずつ GitHub に聞き直し、消されたものの写しを消します。同じ照合で一覧から保存したコメントが、
   聞き直したときに消えていたら、その場で写しを消します。レビューと check suite は一覧で照合できないので、webhook を取りこぼすと次の event まで古いままです。
 - GitHub が一覧を断ったとき（Issues の権限を承認する前など）、その一覧は前の位置のまま残し、文書とほかの一覧の照合は続けます。

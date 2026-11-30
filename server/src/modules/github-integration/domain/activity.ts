@@ -28,7 +28,7 @@ const KEY_CANDIDATE_PATTERN = /(?<![A-Za-z0-9_-])[A-Z][A-Z0-9]{1,9}-[1-9][0-9]{0
  * Candidate Work Item keys in a branch name, where words are joined by `-`, `_`, `/`, or `.`:
  * `fix-mk-123-login` and `feature/mk-123-login` both name `MK-123`. Read from the uppercased name.
  */
-const BRANCH_KEY_CANDIDATE_PATTERN = /(?<![A-Z0-9])[A-Z][A-Z0-9]{1,9}-[1-9][0-9]{0,8}(?![0-9])/gu
+const BRANCH_KEY_CANDIDATE_PATTERN = /(?<![A-Z0-9])[A-Z][A-Z0-9]{1,9}-[1-9][0-9]{0,8}(?![A-Z0-9])/gu
 
 /** `owner/repo#123` or `#123`, not inside a longer word. */
 const ISSUE_REFERENCE_PATTERN =

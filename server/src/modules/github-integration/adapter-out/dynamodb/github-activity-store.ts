@@ -428,9 +428,7 @@ export class DynamoDbGitHubActivityStore implements GitHubActivityStore {
         Delete: {
           TableName: this.tableName,
           Key: { workspaceId, recordKey: githubActivityRecordKey(identity) },
-          ConditionExpression: '#syncedAt = :syncedAt',
-          ExpressionAttributeNames: { '#syncedAt': 'syncedAt' },
-          ExpressionAttributeValues: { ':syncedAt': currentSyncedAt(stored) },
+          ...expectCurrent(stored),
         },
       },
       ...(stored.kind === 'record' ? githubActivityIndexKeys(stored.record) : []).map((key) => ({
@@ -949,10 +947,12 @@ function supersedesDeletion(current: GitHubStoredActivity, syncedAt: string): bo
  */
 function expectCurrent(current: GitHubStoredActivity | null): Pick<NonNullable<TransactItem['Put']>, 'ConditionExpression' | 'ExpressionAttributeNames' | 'ExpressionAttributeValues'> {
   if (!current) return { ConditionExpression: 'attribute_not_exists(recordKey)' }
+  // The kind is compared too: a tombstone may carry the same time as the copy it replaced, and a
+  // write that read the copy must not pass over that tombstone.
   return {
-    ConditionExpression: '#syncedAt = :currentSyncedAt',
+    ConditionExpression: '#syncedAt = :currentSyncedAt AND entryType = :currentEntryType',
     ExpressionAttributeNames: { '#syncedAt': 'syncedAt' },
-    ExpressionAttributeValues: { ':currentSyncedAt': currentSyncedAt(current) },
+    ExpressionAttributeValues: { ':currentSyncedAt': currentSyncedAt(current), ':currentEntryType': current.kind === 'record' ? ACTIVITY_TYPE : TOMBSTONE_TYPE },
   }
 }
 
@@ -1133,7 +1133,8 @@ function isListingPositions(value: unknown): value is Record<string, Record<stri
     'readAt' in position && isUtcTime(position.readAt) &&
     (!('continueFrom' in position) || isUtcTime(position.continueFrom)) &&
     (!('startFrom' in position) || isUtcTime(position.startFrom)) &&
-    (!('continuePage' in position) || (typeof position.continuePage === 'number' && Number.isSafeInteger(position.continuePage) && position.continuePage > 1)))
+    (!('continuePage' in position) || (typeof position.continuePage === 'number' && Number.isSafeInteger(position.continuePage) && position.continuePage >= 1)) &&
+    (!('continueSkip' in position) || (typeof position.continueSkip === 'number' && Number.isSafeInteger(position.continueSkip) && position.continueSkip >= 0)))
 }
 
 /**
@@ -1151,6 +1152,7 @@ function readListingPositions(value: Record<string, Record<string, unknown>>): P
       readAt: position.readAt,
       ...(typeof position.continueFrom === 'string' ? { continueFrom: position.continueFrom } : {}),
       ...(typeof position.continuePage === 'number' ? { continuePage: position.continuePage } : {}),
+      ...(typeof position.continueSkip === 'number' ? { continueSkip: position.continueSkip } : {}),
       ...(typeof position.startFrom === 'string' ? { startFrom: position.startFrom } : {}),
     }
   }

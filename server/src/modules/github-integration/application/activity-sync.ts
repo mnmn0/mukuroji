@@ -11,7 +11,6 @@ import type { GitHubActivityJobTarget } from '../domain/sync-jobs'
 import type {
   GitHubActivityGateway,
   GitHubActivityItemIdentity,
-  GitHubActivityListResult,
   GitHubActivityStore,
   GitHubComparisonListing,
   GitHubDocumentReadResult,
@@ -36,6 +35,9 @@ const COMMENT_RECHECK_MAX = 50
 
 /** How far before the last update it reached a cut-off comparison resumes, so updates at the same second are kept. */
 const CONTINUATION_TIE_MILLISECONDS = 1000
+
+/** Items a read cut by time inside one second goes back over when it continues. */
+const CONTINUATION_OVERLAP_ITEMS = 10
 
 /** Most documents one job or comparison reads. */
 const DOCUMENT_READS_MAX = 50
@@ -248,54 +250,66 @@ async function compareListing(
 ): Promise<GitHubListingPosition | undefined> {
   const since = listingStart(previous, now)
   const continuing = previous?.continueFrom !== undefined
-  // A page continuation reads the page before it again: removals in that second since the last
-  // read shift later items to earlier pages, and one page of overlap keeps them in view.
-  const firstPage = continuing ? Math.max(1, (previous.continuePage ?? 1) - 1) : 1
+  // A read that stopped inside a page continues at the item it names. A page continuation reads the
+  // page before it again: removals in that second since the last read shift later items to earlier
+  // pages, and one page of overlap keeps them in view.
+  const skip = continuing ? previous.continueSkip ?? 0 : 0
+  const firstPage = !continuing ? 1 : previous.continueSkip !== undefined ? previous.continuePage ?? 1 : Math.max(1, (previous.continuePage ?? 1) - 1)
   const readAt = clock.readTime()
   // Reading pages stops once half the run's time is gone, so the pages read are left time to write.
   const options = { continueWhile: () => clock.canRead() }
   const list = listing === 'issue'
     ? await dependencies.gateway.listUpdatedIssues(reference, since, readAt, firstPage, options)
     : await dependencies.gateway.listUpdatedComments(reference, listing, since, readAt, firstPage, options)
+  const items = list.items.slice(skip)
   let written = 0
-  for (const item of list.items) {
+  for (const item of items) {
     if (clock.spent()) break
     await writer.write(item, { keepStoredBranch: true })
     written += 1
   }
-  const cutByTime = written < list.items.length
-  const reached = cutByTime ? list.items[written - 1] : list.items.at(-1)
+  const cutByTime = written < items.length
+  const reached = cutByTime ? items[written - 1] : items.at(-1)
   // Nothing was written: the listing stays where it stood, or, the first time, keeps the start of
   // its window so the next read does not count 90 days from a later run.
   if (cutByTime && reached === undefined) return previous ?? { readAt, startFrom: since }
   const continueFrom = (list.incomplete || cutByTime) && reached !== undefined ? new Date(Date.parse(reached.updatedAt)).toISOString() : undefined
   // A cut-off read that stopped in the same second as the last one cannot move forward by time, as
   // more updates share that second than one read returns: the next one reads the same window from
-  // the page after the ones read so far.
+  // the page after the ones read so far, or from the item a read cut by time stopped at.
   const stalled = continuing && continueFrom !== undefined && continueFrom === previous.continueFrom
-  const continuePage = !stalled ? undefined : cutByTime ? pageReached(list, firstPage, written, previous.continuePage) : list.nextPage
+  const resume = !stalled ? {} : cutByTime ? itemReached(list.pageSize, firstPage, skip, written, previous) : { continuePage: list.nextPage }
   return {
     readAt,
     ...(continueFrom === undefined ? {} : { continueFrom }),
-    ...(continuePage === undefined ? {} : { continuePage }),
+    ...(resume.continuePage === undefined ? {} : { continuePage: resume.continuePage }),
+    ...(resume.continueSkip === undefined ? {} : { continueSkip: resume.continueSkip }),
   }
 }
 
 /**
- * Finds the page a read cut by time stopped in, so the next read of the same second starts there
- * rather than at the pages already written. That read goes back one page as every continuation
- * does, so it moves on as long as one run writes more than a page.
+ * Finds the item a read cut by time stopped at, so the next read of the same second starts there
+ * rather than writing the same items again. It goes back a few items, at most half of what this
+ * read wrote, so items shifted forward by removals in that second stay in view and every run that
+ * writes something moves on.
  *
- * @param list - The listing read.
+ * @param pageSize - Entries per page of the listing, if known.
  * @param firstPage - Page the read started at.
+ * @param skip - Items of that page the read passed over.
  * @param written - Items written before time ran out.
- * @param previousPage - Page the read continued from, if any.
- * @returns The page holding the first item not written, never before the page continued from.
+ * @param previous - Where the listing stood.
+ * @returns The page and the items of it to pass over next time.
  */
-function pageReached(list: GitHubActivityListResult, firstPage: number, written: number, previousPage: number | undefined): number | undefined {
-  if (list.pageSize === undefined) return previousPage
-  const page = Math.max(firstPage + Math.floor(written / list.pageSize), previousPage ?? 1)
-  return page > 1 ? page : undefined
+function itemReached(
+  pageSize: number | undefined,
+  firstPage: number,
+  skip: number,
+  written: number,
+  previous: GitHubListingPosition,
+): Pick<GitHubListingPosition, 'continuePage' | 'continueSkip'> {
+  if (pageSize === undefined) return previous.continuePage === undefined ? {} : { continuePage: previous.continuePage }
+  const from = (firstPage - 1) * pageSize + skip + written - Math.min(CONTINUATION_OVERLAP_ITEMS, Math.floor(written / 2))
+  return { continuePage: Math.floor(from / pageSize) + 1, continueSkip: from % pageSize }
 }
 
 /**

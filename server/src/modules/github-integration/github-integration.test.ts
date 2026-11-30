@@ -213,7 +213,7 @@ test('turns each supported webhook event into sync jobs of identifiers only', ()
     ],
   })).toEqual([
     { kind: 'base-branch', branch: 'main' },
-    { kind: 'activity-push', branch: 'main', defaultBranch: true, shas: ['a'.repeat(40), 'd'.repeat(40)], paths: ['docs/adr/0001.md', 'README.md', 'docs/old.txt'] },
+    { kind: 'activity-push', branch: 'main', defaultBranch: true, shas: ['a'.repeat(40), 'd'.repeat(40)], paths: ['docs/old.txt', 'docs/adr/0001.md', 'README.md'] },
   ])
   // Documents are read from the default branch only; other branches contribute their commits.
   expect(kinds('push', { ref: 'refs/heads/mk-12-fix', commits: [{ id: 'a'.repeat(40), added: ['docs/a.md'] }] }))
@@ -228,6 +228,14 @@ test('turns each supported webhook event into sync jobs of identifiers only', ()
   expect(Array.isArray(documentJobs)
     ? documentJobs.map((job) => (job.kind === 'activity-push' ? [job.shas.length, job.paths.length] : job.kind))
     : documentJobs).toEqual(['base-branch', [1, 50], [0, 10]])
+  // Past 500 paths, the removed ones are kept first: a cut tree cannot show a removal later.
+  const crowded = kinds('push', {
+    ref: 'refs/heads/main',
+    commits: [{ id: 'a'.repeat(40), added: Array.from({ length: 600 }, (_, index) => `src/f${index}.md`) }, { id: 'd'.repeat(40), removed: ['docs/old.md'] }],
+  })
+  const crowdedPaths = Array.isArray(crowded) ? crowded.flatMap((job) => (job.kind === 'activity-push' ? job.paths : [])) : []
+  expect(crowdedPaths).toHaveLength(500)
+  expect(crowdedPaths[0]).toBe('docs/old.md')
   expect(kinds('push', { ref: 'refs/tags/v1' })).toEqual({ kind: 'ignored' })
   expect(kinds('push', { ref: 'refs/heads/main', deleted: true })).toEqual({ kind: 'ignored' })
   expect(kinds('issues', { action: 'edited', issue: { number: 1 } })).toEqual([{ kind: 'activity-issue', number: 1 }])

@@ -806,6 +806,40 @@ test('writes nothing once the tenant began closing', async () => {
   expect(transactions.every((command) => command instanceof TransactWriteCommand && command.input.TransactItems?.[2] === tenantCheck)).toBe(true)
 })
 
+test('writes a copy again over a tombstone of the same time that landed after the copy was read', async () => {
+  const client = DynamoDBDocumentClient.from(new DynamoDBClient({}))
+  const stored = toGitHubActivityRecord(read({ text: 'MK-7', syncedAt: '2026-11-28T02:00:00.000Z' }), new Map())
+  const recordKey = 'GITHUB_ITEM#42#issue#12'
+  let row: Record<string, unknown> = { workspaceId: WORKSPACE_ID, recordKey, entryType: 'github-activity', schemaVersion: 1, ...stored }
+  const transactions: TransactWriteCommand[] = []
+  Object.defineProperty(client, 'send', {
+    configurable: true,
+    value: async (command: unknown): Promise<unknown> => {
+      if (command instanceof GetCommand) return { Item: structuredClone(row) }
+      if (!(command instanceof TransactWriteCommand)) throw new Error('unexpected command')
+      transactions.push(command)
+      if (transactions.length === 1) {
+        // Another run stores a tombstone of the copy's time between this write's read and its transaction.
+        row = { workspaceId: WORKSPACE_ID, recordKey, entryType: 'github-activity-tombstone', schemaVersion: 1, repositoryId: '42', itemType: 'issue', itemId: '12', syncedAt: stored.syncedAt }
+      }
+      const put = command.input.TransactItems?.[0]?.Put
+      const values = put?.ExpressionAttributeValues ?? {}
+      if (values[':currentEntryType'] !== row.entryType || values[':currentSyncedAt'] !== row.syncedAt) {
+        throw Object.assign(new Error('Transaction cancelled'), { name: 'TransactionCanceledException', CancellationReasons: [{ Code: 'ConditionalCheckFailed' }, { Code: 'None' }] })
+      }
+      return {}
+    },
+  })
+  const store = new DynamoDbGitHubActivityStore('planning-table', client)
+  const newer = toGitHubActivityRecord(read({ text: 'MK-7', syncedAt: '2026-11-28T03:00:00.000Z' }), new Map())
+  expect(await store.putActivity(WORKSPACE_ID, newer, 1)).toBe('written')
+  // The first transaction expected the copy and failed; the second read the tombstone, whose index
+  // rows are gone, so it puts the copy's index rows back.
+  expect(transactions).toHaveLength(2)
+  const indexPuts = (transactions[1]?.input.TransactItems ?? []).flatMap((item) => (item.Put && String(item.Put.Item?.recordKey).startsWith('GITHUB_KEY#') ? [item.Put] : []))
+  expect(indexPuts).toHaveLength(1)
+})
+
 test('fails a write that loses every race so the job runs again', async () => {
   const client = DynamoDBDocumentClient.from(new DynamoDBClient({}))
   Object.defineProperty(client, 'send', {
@@ -830,6 +864,8 @@ test('reads Work Item keys from branch names joined by hyphens or slashes, but n
   expect(keys('fix-mk-123-login')).toEqual(['MK-123'])
   expect(keys('feature/mk-123-login')).toEqual(['MK-123'])
   expect(keys('mk-123')).toEqual(['MK-123'])
+  // A key runs up to a separator: `mk-123login` is not `MK-123`.
+  expect(keys('fix-mk-123login')).toEqual([])
   // The default branch a document was read from says nothing about which Work Item it is for.
   const document = read({ itemType: 'document', itemId: githubDocumentItemId('docs/a.md'), kind: 'document', title: 'A', text: '', path: 'docs/a.md', branch: 'mk-1-dev' })
   expect(toGitHubActivityRecord(document, new Map()).workItemKeys).toEqual([])
@@ -903,7 +939,7 @@ test('reads the other repositories\' names again for a later write after a faile
   expect(stored?.kind === 'record' ? stored.record.references : []).toEqual([{ repositoryId: '43', number: 5 }])
 })
 
-test('moves through a second with more updates than one run writes, page by page', async () => {
+test('moves through a second with more updates than one run writes, item by item', async () => {
   const { store, gateway, dependencies } = await fixtures()
   let time = Date.parse('2026-11-28T05:00:00Z')
   gateway.issuePageSize = 2
@@ -911,22 +947,22 @@ test('moves through a second with more updates than one run writes, page by page
     itemId: String(index + 1), number: index + 1, url: `https://github.com/acme/app/issues/${index + 1}`, updatedAt: '2026-11-20T03:00:00.000Z',
   }))
   const writes: string[] = []
-  // Each write takes 25 seconds, so a run writes five before its two minutes run out.
+  // Each write takes 41 seconds, so a run writes three before its two minutes run out.
   const put = store.putActivity.bind(store)
   store.putActivity = async (workspaceId, record, linkRevision) => {
-    time += 25_000
+    time += 41_000
     writes.push(record.itemId)
     return put(workspaceId, record, linkRevision)
   }
   const timed = { ...dependencies, clock: () => new Date(time) }
-  for (let run = 0; run < 4; run += 1) {
+  for (let run = 0; run < 8 && (await store.listIngestCursors(WORKSPACE_ID))[0]?.listings?.issue?.continueFrom !== undefined || run === 0; run += 1) {
     await compareGitHubRepository(timed, WORKSPACE_ID, link, reference, new Date(time))
     time += 60 * 60 * 1000
   }
-  // The second run cannot move past the second by time, so later runs go on by page, reading the
-  // page before the one they stopped in again.
-  expect(gateway.firstPages).toEqual([1, 1, 2, 3])
-  expect(new Set(writes)).toEqual(new Set(['1', '2', '3', '4', '5', '6', '7', '8', '9']))
+  // The second run cannot move past the second by time, so later runs continue at the item they
+  // stopped at, going back one item (half of the three they wrote, rounded down).
+  expect(writes).toEqual(['1', '2', '3', '1', '2', '3', '3', '4', '5', '5', '6', '7', '7', '8', '9'])
+  expect(gateway.firstPages).toEqual([1, 1, 2, 3, 4])
   expect((await store.listIngestCursors(WORKSPACE_ID))[0]?.listings?.issue?.continueFrom).toBeUndefined()
 })
 

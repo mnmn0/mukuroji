@@ -274,7 +274,7 @@ function interpretTargets(eventName: string, payload: Record<string, unknown>): 
  *
  * @param value - `commits` array of the push payload.
  * @returns Up to {@link GITHUB_PUSH_MAX_COMMITS} SHAs, the most recent ones, and up to
- *   {@link GITHUB_PUSH_MAX_PATHS} paths.
+ *   {@link GITHUB_PUSH_MAX_PATHS} paths, removed ones first.
  */
 function readPushedCommits(value: unknown): { shas: string[], paths: string[] } {
   if (!Array.isArray(value)) return { shas: [], paths: [] }
@@ -284,9 +284,14 @@ function readPushedCommits(value: unknown): { shas: string[], paths: string[] } 
     if (!isRecord(commit)) continue
     const sha = readSha(commit.id)
     if (sha !== undefined && !shas.includes(sha)) shas.push(sha)
-    for (const field of [commit.added, commit.modified, commit.removed]) {
-      if (!Array.isArray(field)) continue
-      for (const path of field) {
+  }
+  // Removed paths come first: a comparison finds an added or changed document again from the tree,
+  // but cannot find a removal when GitHub cuts the tree of a large repository.
+  for (const field of ['removed', 'added', 'modified'] as const) {
+    for (const commit of value) {
+      const listed = isRecord(commit) ? commit[field] : undefined
+      if (!Array.isArray(listed)) continue
+      for (const path of listed) {
         if (paths.size < GITHUB_PUSH_MAX_PATHS && isDocumentCandidate(path)) paths.add(path)
       }
     }

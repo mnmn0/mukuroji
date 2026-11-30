@@ -593,6 +593,11 @@ export type GitHubListingPosition = {
    */
   continuePage?: number
   /**
+   * Items at the start of `continuePage` the next read passes over, when a read cut by time stopped
+   * inside that page. The next read then starts at `continuePage` itself rather than the page before.
+   */
+  continueSkip?: number
+  /**
    * Start of the window of a listing whose first read failed or ran out of time before writing
    * anything. The next read starts here rather than 90 days before its own run, so no day of the
    * first window is dropped. Absent once a read of the listing completes or moves on.
