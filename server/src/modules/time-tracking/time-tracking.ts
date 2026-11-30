@@ -402,6 +402,14 @@ export type TimeTrackingEstimateSource = {
   listPlannedEffort(workspaceId: string, teamId: string): Promise<ReadonlyMap<string, number>>
 }
 
+/** Workspace investment categories read for a write, with the check that keeps them current. */
+export type GuardedInvestmentCategorySettings = {
+  /** Investment categories observed before the write. */
+  settings: WorkspaceInvestmentCategorySettings
+  /** Condition check that fails the write when the observed categories have changed since. */
+  conditionCheck: TimeTrackingAuthorizationConditionCheck
+}
+
 /**
  * Read port for the work categories a Workspace offers.
  *
@@ -431,6 +439,14 @@ export type TimeTrackingCategorySource = {
    * @returns The stored categories, or the defaults when the Workspace has not saved any.
    */
   readInvestmentCategories?(workspaceId: string): Promise<WorkspaceInvestmentCategorySettings>
+  /**
+   * Reads the Workspace investment categories together with a condition check that fails the
+   * assignment write when the categories change before it commits (ADR 0116).
+   *
+   * @param workspaceId - Workspace identifier.
+   * @returns The categories and the condition check that fences the observed profile revision.
+   */
+  readInvestmentCategoriesForWrite?(workspaceId: string): Promise<GuardedInvestmentCategorySettings>
   /**
    * Reads the Workspace time zone, which decides the local dates the daily total is counted on.
    *
@@ -964,6 +980,7 @@ export interface TimeTrackingRepository {
     expectedRevision: number,
     auditPut?: AuditTransactWriteItem,
     idempotencyPut?: AuditTransactWriteItem,
+    conditionChecks?: readonly TimeTrackingAuthorizationConditionCheck[],
   ): Promise<void>
   /** Reads a Team's time entry policy, or undefined while the Team uses the defaults. */
   getEntryPolicy(workspaceId: string, teamId: string): Promise<StoredTeamTimeEntryPolicy | undefined>
@@ -2303,10 +2320,11 @@ export class TimeTrackingService {
       throw new TimeTrackingError(400, 'InvalidInvestmentAssignments', 'Investment category assignments are invalid or too many.')
     }
     const expectedRevision = requireInteger(input.expectedRevision, 'Assignment revision', 0, Number.MAX_SAFE_INTEGER)
-    const [current, settings] = await Promise.all([
+    const [current, guarded] = await Promise.all([
       this.repository.getInvestmentAssignments(workspaceId, teamId),
-      this.readInvestmentCategorySettings(workspaceId),
+      this.readInvestmentCategorySettingsForWrite(workspaceId),
     ])
+    const { settings } = guarded
     if ((current?.revision ?? 0) !== expectedRevision) {
       throw new TimeTrackingError(409, 'InvestmentAssignmentsRevisionConflict', 'The investment categories were changed by another request.')
     }
@@ -2350,7 +2368,13 @@ export class TimeTrackingService {
       occurredAt: saved.updatedAt,
     })
     const idempotencyPut = completion ? await completion(saved) : undefined
-    await this.repository.saveInvestmentAssignments(saved, expectedRevision, auditPut, idempotencyPut)
+    await this.repository.saveInvestmentAssignments(
+      saved,
+      expectedRevision,
+      auditPut,
+      idempotencyPut,
+      guarded.conditionCheck ? [guarded.conditionCheck] : [],
+    )
     return saved
   }
 
@@ -2362,6 +2386,19 @@ export class TimeTrackingService {
    */
   private async readInvestmentCategorySettings(workspaceId: string): Promise<WorkspaceInvestmentCategorySettings> {
     return await this.categories?.readInvestmentCategories?.(workspaceId) ?? DEFAULT_WORKSPACE_INVESTMENT_CATEGORY_SETTINGS
+  }
+
+  /**
+   * Reads the Workspace investment categories for an assignment write.
+   *
+   * @param workspaceId - Workspace identifier.
+   * @returns The categories, and the condition check that fences them when the source has one.
+   */
+  private async readInvestmentCategorySettingsForWrite(
+    workspaceId: string,
+  ): Promise<{ settings: WorkspaceInvestmentCategorySettings; conditionCheck?: TimeTrackingAuthorizationConditionCheck }> {
+    const guarded = await this.categories?.readInvestmentCategoriesForWrite?.(workspaceId)
+    return guarded ?? { settings: await this.readInvestmentCategorySettings(workspaceId) }
   }
 
   /**
@@ -2926,6 +2963,7 @@ export class InMemoryTimeTrackingRepository implements TimeTrackingRepository {
     expectedRevision: number,
     _auditPut?: AuditTransactWriteItem,
     _idempotencyPut?: AuditTransactWriteItem,
+    _conditionChecks?: readonly TimeTrackingAuthorizationConditionCheck[],
   ): Promise<void> {
     const key = `${assignments.workspaceId}\0${assignments.teamId}`
     if ((this.investmentAssignments.get(key)?.revision ?? 0) !== expectedRevision) {
@@ -3656,12 +3694,16 @@ export class DynamoDbTimeTrackingRepository implements TimeTrackingRepository {
     return assignments
   }
 
-  /** Saves a Team's investment category assignments with optimistic concurrency, its audit event, and receipt. */
+  /**
+   * Saves a Team's investment category assignments with optimistic concurrency, its audit event,
+   * receipt, and the condition checks that keep the validated categories current.
+   */
   async saveInvestmentAssignments(
     assignments: StoredTeamInvestmentAssignments,
     expectedRevision: number,
     auditPut?: AuditTransactWriteItem,
     idempotencyPut?: AuditTransactWriteItem,
+    conditionChecks: readonly TimeTrackingAuthorizationConditionCheck[] = [],
   ): Promise<void> {
     const put = {
       Put: {
@@ -3676,9 +3718,14 @@ export class DynamoDbTimeTrackingRepository implements TimeTrackingRepository {
       },
     }
     try {
-      if (auditPut || idempotencyPut) {
+      if (auditPut || idempotencyPut || conditionChecks.length > 0) {
         await this.documentClient.send(new TransactWriteCommand({
-          TransactItems: [put, ...(auditPut ? [auditPut] : []), ...(idempotencyPut ? [idempotencyPut] : [])],
+          TransactItems: [
+            put,
+            ...(auditPut ? [auditPut] : []),
+            ...(idempotencyPut ? [idempotencyPut] : []),
+            ...conditionChecks,
+          ],
         }))
       } else {
         await this.documentClient.send(new PutCommand(put.Put))

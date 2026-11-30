@@ -29,6 +29,8 @@
   `GET` / `PUT /api/teams/:teamId/investment-assignments`。行は Team のすべての Project と Work Item の ID を含むので、
   読み書きとも Team 全体の manager だけ（それ以外は `403 InvestmentAssignmentsDenied`）。保存は全体の置き換えで、`expectedRevision` の楽観排他。監査 event `investment-assignments.updated` には
   変わった項目だけを残す。新しく割り当てる区分は使用中のものに限り、使用停止の区分は今その項目に付いている場合だけそのまま残せる。
+  検証に使った tenant profile の `revision` を同じ transaction の condition check で確かめ、保存の途中で区分が変わったら
+  `409 InvestmentAssignmentsRevisionConflict` で拒否する（使用停止になった区分が新しく付くのを防ぐ）。
   1 行が DynamoDB の上限に近づかないよう、Project は 200 件、Work Item は 800 件までにする。
 - 工数の区分は読むときに決める。entry の Work Item に割り当てがあればそれ、なければ entry の Project の割り当て、
   どちらもなければ `unclassified`。割り当てを直すと過去の工数もその区分に数え直される（ADR 0115 の工程と同じ考え方）。

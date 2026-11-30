@@ -828,6 +828,53 @@ describe('TimeTrackingService', () => {
     })).rejects.toMatchObject({ code: 'InvestmentAssignmentsRevisionConflict' })
   })
 
+  test('passes the category check to the investment assignment write', async () => {
+    const profileCheck = {
+      ConditionCheck: {
+        TableName: 'tenant-administration-table',
+        Key: { workspaceId: 'workspace-1', recordKey: 'PROFILE' },
+        ConditionExpression: 'attribute_not_exists(recordKey)',
+      },
+    }
+    const received: unknown[] = []
+    /** In-memory repository that records the condition checks each assignment write carries. */
+    class RecordingRepository extends InMemoryTimeTrackingRepository {
+      /** Records the checks, then saves like the in-memory repository. */
+      override async saveInvestmentAssignments(
+        ...args: Parameters<InMemoryTimeTrackingRepository['saveInvestmentAssignments']>
+      ): Promise<void> {
+        received.push(args[4])
+        await super.saveInvestmentAssignments(...args)
+      }
+    }
+    const service = new TimeTrackingService(new RecordingRepository(), {
+      now: () => new Date('2026-08-03T09:00:00.000Z'),
+      categories: {
+        readCategories: async () => ({ categories: [] }),
+        readInvestmentCategoriesForWrite: async () => ({
+          settings: { categories: [{ key: 'operations', group: 'opex', active: true }], personMonthHours: 160 },
+          conditionCheck: profileCheck,
+        }),
+      },
+    })
+    await service.saveInvestmentAssignments({
+      workspaceId: 'workspace-1',
+      teamId: 'team-1',
+      assignments: { projects: { alpha: 'operations' }, workItems: {} },
+      expectedRevision: 0,
+      actorUserId: 'manager-1',
+    })
+    expect(received).toEqual([[profileCheck]])
+    // The categories the check fences are the ones the write was validated against.
+    await expect(service.saveInvestmentAssignments({
+      workspaceId: 'workspace-1',
+      teamId: 'team-1',
+      assignments: { projects: { alpha: 'maintenance' }, workItems: {} },
+      expectedRevision: 1,
+      actorUserId: 'manager-1',
+    })).rejects.toMatchObject({ code: 'InvalidInvestmentCategory' })
+  })
+
   test('keeps a category the Workspace retired after the entry was recorded', async () => {
     let active = true
     let id = 0

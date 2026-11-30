@@ -1875,6 +1875,33 @@ function createPutTransactionItem<T extends object>(
 }
 
 /**
+ * Creates a condition check that fails another module's write when the tenant profile has changed
+ * since it was read, such as a Team investment assignment validated against the profile's
+ * investment categories (ADR 0116).
+ *
+ * @param tableName - Tenant administration table name.
+ * @param workspaceId - Canonical Workspace identifier.
+ * @param observedRevision - Profile revision that was read, or undefined when no profile existed.
+ * @returns One DynamoDB transaction condition check.
+ */
+export function createTenantProfileRevisionConditionCheck(
+  tableName: string,
+  workspaceId: string,
+  observedRevision: number | undefined,
+): TenantTransactionItem {
+  if (observedRevision === undefined) {
+    return {
+      ConditionCheck: {
+        TableName: tableName,
+        Key: { workspaceId, recordKey: PROFILE_RECORD_KEY },
+        ConditionExpression: 'attribute_not_exists(recordKey)',
+      },
+    }
+  }
+  return createRevisionConditionCheck(tableName, workspaceId, PROFILE_RECORD_KEY, observedRevision)
+}
+
+/**
  * Creates a revision condition that serializes related aggregate mutations.
  *
  * @param tableName - Tenant administration table name.

@@ -21,7 +21,10 @@ import type {
   TenantAdministrationAuditWriter,
 } from '../../application/ports/tenant-administration-port'
 import { createDynamoDbTenantAdministrationAuditWriter } from '../audit/tenant-administration-audit-writer'
-import { DynamoDbTenantAdministrationClient } from './tenant-administration-client'
+import {
+  DynamoDbTenantAdministrationClient,
+  createTenantProfileRevisionConditionCheck,
+} from './tenant-administration-client'
 
 type CapturedCommand = {
   /** Command input inspected by the test transport. */
@@ -126,6 +129,24 @@ function createAuditWriter(): TenantAdministrationAuditWriter<TestTransactionIte
 }
 
 describe('DynamoDbTenantAdministrationClient', () => {
+  test('fences another write on the profile revision it read, or on a missing profile', () => {
+    expect(createTenantProfileRevisionConditionCheck('tenant-table', 'workspace-1', 4)).toEqual({
+      ConditionCheck: {
+        TableName: 'tenant-table',
+        Key: { workspaceId: 'workspace-1', recordKey: 'PROFILE' },
+        ConditionExpression: 'revision = :expectedRevision',
+        ExpressionAttributeValues: { ':expectedRevision': 4 },
+      },
+    })
+    expect(createTenantProfileRevisionConditionCheck('tenant-table', 'workspace-1', undefined)).toEqual({
+      ConditionCheck: {
+        TableName: 'tenant-table',
+        Key: { workspaceId: 'workspace-1', recordKey: 'PROFILE' },
+        ConditionExpression: 'attribute_not_exists(recordKey)',
+      },
+    })
+  })
+
   test('returns the data-plane governance controls with the tenant aggregate', async () => {
     const items = createAggregateItems()
     const client = new DynamoDbTenantAdministrationClient(

@@ -234,6 +234,7 @@ import {
   DynamoDbWorkCalendarStore,
   InMemoryWorkCalendarStore,
   createProductionTenantExportDownloadClient,
+  createTenantProfileRevisionConditionCheck,
   type TenantLifecycleEnforcement,
 } from '../../modules/tenant-administration'
 import { loadServerDynamoDbResourceConfig } from '../../infrastructure/config/server-resource-config'
@@ -2004,6 +2005,18 @@ export function createProductionAppDependencies(): AppDependencies {
       readInvestmentCategories: async (workspaceId) =>
         (await workspace.tenantAdministration.getProfile(workspaceId))?.investmentCategories ??
           DEFAULT_WORKSPACE_INVESTMENT_CATEGORY_SETTINGS,
+      // The check fails the assignment write when the profile changes before it commits (ADR 0116).
+      readInvestmentCategoriesForWrite: async (workspaceId) => {
+        const profile = await workspace.tenantAdministration.getProfile(workspaceId)
+        return {
+          settings: profile?.investmentCategories ?? DEFAULT_WORKSPACE_INVESTMENT_CATEGORY_SETTINGS,
+          conditionCheck: createTenantProfileRevisionConditionCheck(
+            loadServerDynamoDbResourceConfig().tenantAdministrationTableName,
+            workspaceId,
+            profile?.revision,
+          ),
+        }
+      },
       readTimeZone: async (workspaceId) =>
         (await workspace.tenantAdministration.getProfile(workspaceId))?.calendar?.timeZone ??
           DEFAULT_WORKSPACE_TIME_ZONE,
