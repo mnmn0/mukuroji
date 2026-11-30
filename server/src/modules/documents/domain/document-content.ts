@@ -1823,9 +1823,10 @@ export type MarkdownHtmlFinder = (text: string) => readonly MarkdownSourceRange[
  * paragraphs with: paragraphs, lists, quotes, code, HTML blocks, and the rest.
  *
  * @param text - Markdown text.
- * @returns The source range of each top-level block, in source order.
+ * @returns The source range of each top-level block, in source order, or `undefined` when the text
+ *   holds more list items and table rows than the parser reads quickly; such text stays whole.
  */
-export type MarkdownBlockFinder = (text: string) => readonly MarkdownSourceRange[]
+export type MarkdownBlockFinder = (text: string) => readonly MarkdownSourceRange[] | undefined
 
 /** How a Markdown text affects the Markdown that follows it after a blank line. */
 export type MarkdownOpenBlock = {
@@ -1839,14 +1840,6 @@ export type MarkdownInspector = {
   findHtml: MarkdownHtmlFinder
   /** Finds the top-level blocks of Markdown. */
   findBlocks: MarkdownBlockFinder
-  /**
-   * Tells whether Markdown holds a link reference or footnote definition at any depth, such as
-   * inside nested lists or quotes.
-   *
-   * @param text - Markdown text.
-   * @returns Whether the parsed text has a definition.
-   */
-  definesReferences: (text: string) => boolean
   /**
    * Tells whether Markdown would absorb what follows it after a blank line.
    *

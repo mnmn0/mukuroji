@@ -12,7 +12,7 @@ import { markdownInspector } from './markdown-inspector'
  * @returns The page body, or why the Markdown cannot become a page.
  */
 function convertMarkdownToPageBlocks(source: string, createId: (prefix: string) => string): ReturnType<typeof convertWithFinder> {
-  return convertWithFinder(source, createId, markdownInspector)
+  return convertWithFinder(source, createId, markdownInspector.findBlocks)
 }
 
 /**
@@ -412,6 +412,18 @@ describe('convertMarkdownToPageBlocks', () => {
     })
   })
 
+  test('reads long paragraphs the parser is slow on quickly, and refuses what it does not read', () => {
+    const started = performance.now()
+    // Emphasis delimiters are inline and not read when splitting, so this splits at its blank line.
+    expect(convertMarkdownToPageBlocks(`${'*a* '.repeat(10_000)}\n\n${'*a* '.repeat(10_000)}`, (prefix) => prefix).ok).toBe(true)
+    // Deeply nested lists and very many list items or table rows are over the parse budget.
+    expect(convertMarkdownToPageBlocks(`${'- '.repeat(8)}x\n`.repeat(10_000), (prefix) => prefix))
+      .toEqual({ ok: false, code: 'block-too-long' })
+    expect(convertMarkdownToPageBlocks(`|a|\n|-|\n${'|*x*|\n'.repeat(15_000)}`, (prefix) => prefix))
+      .toEqual({ ok: false, code: 'block-too-long' })
+    expect(performance.now() - started).toBeLessThan(5_000)
+  })
+
   test('splits long Markdown into parts that each render as they do in the whole text', () => {
     const item = 'x'.repeat(20_000)
     const source = [`1. ${item}`, `   continued`, '', `   ~~~`, '', '   code', '   ~~~', '', 'between', '', `- ${item}`, '', `    code ${item}`, '', `2. ${item}`].join('\n')
@@ -422,8 +434,8 @@ describe('convertMarkdownToPageBlocks', () => {
     expect(texts.length).toBeGreaterThan(1)
     // No line is lost or changed, and every part is one or more whole top-level blocks.
     expect(texts.join('\n\n')).toBe(source)
-    const whole = markdownInspector.findBlocks(source).length
-    expect(texts.reduce((count, text) => count + markdownInspector.findBlocks(text).length, 0)).toBe(whole)
+    const whole = markdownInspector.findBlocks(source)?.length
+    expect(texts.reduce((count, text) => count + (markdownInspector.findBlocks(text)?.length ?? 0), 0)).toBe(whole ?? -1)
   })
 
   test('reads a long invalid table delimiter row in linear time', () => {

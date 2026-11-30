@@ -39,7 +39,10 @@ const findMarkdownHtmlRanges: MarkdownHtmlFinder = (text) => {
       ranges.push(...splitHtmlNodeLines(text, start, end, typeof node.value === 'string' ? node.value : ''))
       continue
     }
-    if (Array.isArray(node.children)) pending.push(...node.children)
+    // One push per child: spreading a node with very many children would overflow the call stack.
+    if (Array.isArray(node.children)) {
+      for (const child of node.children) pending.push(child)
+    }
   }
   return ranges.sort((left, right) => left.start - right.start)
 }
@@ -448,15 +451,75 @@ function summarizeTopLevelBlocks(text: string, shift: number): string[] {
 }
 
 /**
- * Finds the source ranges of the top-level blocks of Markdown, parsed with the CommonMark and GFM
- * grammar (micromark) that the web app renders paragraphs with.
+ * Turns off the inline constructs, which only shape text inside blocks: block structure, reference
+ * definitions, and tables are read without them, and a paragraph full of emphasis delimiters is
+ * read in linear time.
+ */
+const BLOCKS_ONLY = {
+  disable: {
+    null: [
+      'attention', 'autolink', 'characterEscape', 'characterReference', 'codeText', 'hardBreakEscape', 'htmlText',
+      'labelStartImage', 'labelStartLink', 'labelEnd', 'emailAutolink', 'gfmFootnoteCall', 'gfmPotentialFootnoteCall',
+      'protocolAutolink', 'strikethrough', 'wwwAutolink', 'tasklistCheck',
+    ],
+  },
+}
+
+/**
+ * Most list item lines, list continuation indentation, and table rows the block parse takes on.
+ * The parser's time grows faster than linearly with them (about a second at this load); a text
+ * with more is not read, so it stays whole.
+ */
+const BLOCK_PARSE_MAX_LOAD = 10_000
+
+/** Weight of a line that may be a table row, whose cost grows faster than a list item's. */
+const TABLE_ROW_LOAD = 5
+
+/** List marker at the start of a line's content, with the space after it. */
+const LOAD_LIST_MARKER = /^(?:[*+-]|\d{1,9}[.)])[ \t]/u
+
+/**
+ * Estimates in one linear pass how much nesting the parser has to track: each list marker, each
+ * two columns of indentation that may continue a list item, and each line that may be a table row.
  *
  * @param text - Markdown text.
- * @returns The source range of each top-level block, in source order.
+ * @returns The load, compared with `BLOCK_PARSE_MAX_LOAD`.
+ */
+function estimateBlockParseLoad(text: string): number {
+  let load = 0
+  for (const line of text.split('\n')) {
+    let position = 0
+    let indent = 0
+    for (;;) {
+      while (line[position] === ' ' || line[position] === '\t' || line[position] === '>') {
+        if (line[position] !== '>') indent += line[position] === '\t' ? 4 : 1
+        position += 1
+      }
+      const marker = LOAD_LIST_MARKER.exec(line.slice(position, position + 11))
+      if (marker === null) break
+      load += 1
+      position += marker[0].length
+    }
+    load += Math.floor(indent / 2) + (line.includes('|') ? TABLE_ROW_LOAD : 0)
+  }
+  return load
+}
+
+/**
+ * Finds the source ranges of the top-level blocks of Markdown, parsed with the CommonMark and GFM
+ * grammar (micromark) that the web app renders paragraphs with. Only block constructs are read.
+ *
+ * @param text - Markdown text.
+ * @returns The source range of each top-level block, in source order, or `undefined` when the text
+ *   is over `BLOCK_PARSE_MAX_LOAD`.
  * @throws TypeError when the parser returns a top-level block without a source position.
  */
 const findMarkdownBlocks: MarkdownBlockFinder = (text) => {
-  const root = parseMarkdown(text)
+  if (estimateBlockParseLoad(text) > BLOCK_PARSE_MAX_LOAD) return undefined
+  const root: unknown = fromMarkdown(text, {
+    extensions: [gfm(), BLOCKS_ONLY],
+    mdastExtensions: [gfmFromMarkdown()],
+  })
   const children: unknown[] = isMarkdownNodeRecord(root) && Array.isArray(root.children) ? root.children : []
   return children.map((child) => {
     const start = isMarkdownNodeRecord(child) ? readMarkdownOffset(child.position, 'start') : undefined
@@ -466,29 +529,10 @@ const findMarkdownBlocks: MarkdownBlockFinder = (text) => {
   })
 }
 
-/**
- * Tells whether Markdown holds a link reference or footnote definition at any depth, parsed with
- * the CommonMark and GFM grammar (micromark) that the web app renders paragraphs with.
- *
- * @param text - Markdown text.
- * @returns Whether the parsed text has a definition.
- */
-function definesMarkdownReferences(text: string): boolean {
-  const pending: unknown[] = [parseMarkdown(text)]
-  while (pending.length > 0) {
-    const node = pending.pop()
-    if (!isMarkdownNodeRecord(node)) continue
-    if (node.type === 'definition' || node.type === 'footnoteDefinition') return true
-    if (Array.isArray(node.children)) pending.push(...node.children)
-  }
-  return false
-}
-
 /** Reads export Markdown with the grammar the web app renders it with. */
 export const markdownInspector: MarkdownInspector = {
   findHtml: findMarkdownHtmlRanges,
   findBlocks: findMarkdownBlocks,
-  definesReferences: definesMarkdownReferences,
   findOpenBlock: findMarkdownOpenBlock,
   localizeReferences: localizeMarkdownReferences,
   keepsBlocksApart: keepsMarkdownBlocksApart,
