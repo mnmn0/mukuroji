@@ -285,6 +285,32 @@ Run は agent-tokens と同じく index から読み（同じ上限と `413`）�
 費用を含まないので permission scope hash は変わりません。`model` での group は `AnalyticsGroupByInvalid` です。
 Software factory のない環境と定期配信の runner では、agent-tokens と同じ warning だけを返します。
 
+### Work Item 単価・Work Item あたりの AI コスト
+
+[ADR 0126](adr/0126-ai-driven-development-scorecard.md)。期間中に実効完了した Work Item（throughput と同じ集合）ごとに
+`asOf` までの費用を出し、widget の `aggregation`（`mean` が既定、`median`）で 1 つの値にします。`aggregation` は
+この 2 つの metric だけが受け付け、他の metric では `AnalyticsWidgetInvalid` です。
+
+- `work-item-unit-cost`（unit `money`）：Work Item に付けた工数 entry の原価（billable で単価のある entry の
+  時間 × 単価。予算実績と同じ数え方）を Workspace の既定通貨（tenant profile の `defaultCurrency`）で足します。
+  通貨が USD の Workspace では、その Work Item の Agent Run の推定費用を cent に丸めて足します。widget result の
+  `currency` が通貨で、値は minor unit ではなく通貨の単位（円、ドル）です。別の通貨の entry は件数を warning で返します。
+- `work-item-agent-cost`（unit `usd`）：その Work Item の `asOf` までに終わった Agent Run の推定費用。Run は新しい順に
+  100 件まで読み、それより多いか usage を読み切れなかった Work Item は下限として warning で返します。
+
+費用を見られるのは Workspace 管理者と、Team 全体を管理する Team manager だけで、それ以外の Team の Work Item は数えず
+件数を warning で返します。snapshot の permission scope hash には `agent-cost` と同じ費用の scope key を加えます
+（一覧・export の再検証も同じ）。工数 entry は管理する Team ごとに、完了した Work Item のうち最も古い作成日時から
+`asOf` までを 10,000 件まで、完了した Work Item は 200 件まで読み、超えたら `413`（`AnalyticsWorkItemCostLimitExceeded`）です。
+定期配信の runner は読まず、widget は warning だけを返します。Software factory のない環境では AI コストを 0 とします。
+
+### 定型（AI 駆動開発スコアカード）
+
+Web のレポート画面で「定型から始める」から「AI 駆動開発スコアカード」を選ぶと、Flow（`lead-time`・`cycle-time`）、
+Quality（`agent-rework-rate`・`agent-run-failure-rate`）、Autonomy（`agent-intervention-rate`・`agent-autonomy-rate` と
+その週ごとの推移）、Economics（`agent-cost`・`work-item-unit-cost` の平均と中央値・`work-item-agent-cost`）の widget を
+並べた ad-hoc report が始まります。定型は Web の既定値で、保存すると通常の report になります。
+
 ### Time in status
 
 [ADR 0115](adr/0115-work-phases.md)。`status-time` は、Work Item の履歴（`workflowStatusId` と `statusCategory` の変更）から

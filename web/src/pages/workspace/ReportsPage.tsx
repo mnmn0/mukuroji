@@ -59,6 +59,7 @@ import {
 } from '../../analytics/queries/useAnalyticsSnapshots'
 import { shouldClearAnalyticsAuthSession } from '../../analytics/model/authError'
 import {
+  createAnalyticsTemplateWidgets,
   createDefaultAnalyticsWidgets,
   getDefaultAnalyticsTimeZone,
 } from '../../analytics/model/defaults'
@@ -993,6 +994,19 @@ export function ReportsPage() {
               reportId: undefined,
               timezone: initialTimeZone,
             }, createDefaultAnalyticsWidgets(locale), 'ad-hoc')
+          }}
+          onStartTemplate={(template) => {
+            setHasStartedAdHoc(true)
+            refreshQuery({
+              asOf: undefined,
+              builder: false,
+              filter: initialFilter,
+              forecastBaseline: undefined,
+              forecastWeighting: undefined,
+              reportId: undefined,
+              snapshotId: undefined,
+              timezone: initialTimeZone,
+            }, createAnalyticsTemplateWidgets(template, locale), 'ad-hoc')
           }}
           onTimeZoneChange={(timezone) =>
             refreshQuery({ timezone })}

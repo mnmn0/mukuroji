@@ -10,6 +10,7 @@ import {
 import {
   ANALYTICS_SCHEMA_VERSION,
   DEFAULT_WORK_ITEM_TYPE_ID,
+  agentCostMicroUsdToCents,
   analyticsEpochDayToDate,
   createSearchWorkItemTypeKey,
   deriveWorkItemRemainingEffortMinutes,
@@ -20,6 +21,7 @@ import {
   resolveAnalyticsGroupLabel,
   resolveWorkspaceCalendarPeriod,
   toWorkspaceLocalDate,
+  type AnalyticsAggregation,
   type AnalyticsCustomFieldFilter,
   type AnalyticsDateRange,
   type AnalyticsEvidenceInput,
@@ -80,7 +82,7 @@ import {
 } from './analytics-milestone-trend'
 import {
   ANALYTICS_AGENT_USAGE_UNAVAILABLE_WARNING,
-  analyticsQueryReadsAgentCost,
+  analyticsQueryReadsCostScope,
   isAnalyticsAgentOutcomeMetric,
   isAnalyticsAgentTelemetryMetric,
   isAnalyticsAgentUsageMetric,
@@ -89,6 +91,12 @@ import {
   type AnalyticsAgentUsage,
   type AnalyticsAgentUsageRun,
 } from './analytics-agent-usage'
+import {
+  ANALYTICS_WORK_ITEM_COST_UNAVAILABLE_WARNING,
+  isAnalyticsWorkItemCostMetric,
+  type AnalyticsWorkItemCostMetric,
+  type AnalyticsWorkItemCosts,
+} from './analytics-work-item-cost'
 import {
   ANALYTICS_EARNED_VALUE_UNAVAILABLE_WARNING,
   analyticsQueryReadsEarnedValue,
@@ -193,6 +201,8 @@ const ANALYTICS_EXPORT_MESSAGES = Object.freeze({
       'agent-rework-rate': 'Agent rework rate',
       'agent-intervention-rate': 'Agent intervention rate',
       'agent-autonomy-rate': 'Agent autonomous completion rate',
+      'work-item-unit-cost': 'Work Item unit cost',
+      'work-item-agent-cost': 'Work Item AI cost',
       'evm-spi': 'Schedule performance index (SPI)',
       'evm-cpi': 'Cost performance index (CPI)',
       'evm-eac': 'Estimate at completion (EAC)',
@@ -206,6 +216,7 @@ const ANALYTICS_EXPORT_MESSAGES = Object.freeze({
       percent: '%',
       tokens: 'tokens',
       usd: 'USD',
+      money: '',
       index: '',
     }),
     riskLabels: Object.freeze({
@@ -310,6 +321,8 @@ const ANALYTICS_EXPORT_MESSAGES = Object.freeze({
       'agent-rework-rate': 'Agent rework rate',
       'agent-intervention-rate': 'Agent intervention rate',
       'agent-autonomy-rate': 'Agent autonomous completion rate',
+      'work-item-unit-cost': 'Work Item unit cost',
+      'work-item-agent-cost': 'Work Item AI cost',
       'evm-spi': 'スケジュール効率指数（SPI）',
       'evm-cpi': 'コスト効率指数（CPI）',
       'evm-eac': '完了時総見積（EAC）',
@@ -323,6 +336,7 @@ const ANALYTICS_EXPORT_MESSAGES = Object.freeze({
       percent: '%',
       tokens: 'トークン',
       usd: 'USD',
+      money: '',
       index: '',
     }),
     riskLabels: Object.freeze({
@@ -471,6 +485,12 @@ export type AnalyticsEngineInput = {
    */
   agentUsage?: AnalyticsAgentUsage
   /**
+   * Costs of the Work Items completed in the query period, read for the Teams whose costs the viewer
+   * may see (ADR 0126). Work Item cost widget を含む query で渡します。省略時、その widget は warning
+   * だけを返します。
+   */
+  workItemCosts?: AnalyticsWorkItemCosts
+  /**
    * Earned value of the Projects in the query scope that the viewer manages (ADR 0110).
    * Earned value widget を含む query で渡します。省略時、その widget は warning だけを返します。
    */
@@ -522,6 +542,8 @@ export type AnalyticsEvidenceEngineInput = {
   authorizedProjectIds: ReadonlySet<string>
   /** Agent Run usage for an `agent-tokens` / `agent-cost` drill-down; without it those metrics have no evidence. */
   agentUsage?: AnalyticsAgentUsage
+  /** Work Item costs for a Work Item cost drill-down; without them those metrics have no evidence. */
+  workItemCosts?: AnalyticsWorkItemCosts
   /** Scope-bound cursor を含む evidence query です。 */
   evidence: AnalyticsEvidenceInput
 }
@@ -867,6 +889,22 @@ export const ANALYTICS_METRIC_DEFINITIONS: Readonly<Record<
     description:
       'Percentage of the Agent Runs that finished in the period that completed without a person: the run finished as completed, reported no blocker or handoff, and did not resume a paused run. Completed runs whose reports were not all read are left out.',
   }),
+  'work-item-unit-cost': Object.freeze({
+    key: 'work-item-unit-cost',
+    version: 1,
+    label: 'Work Item unit cost',
+    unit: 'money',
+    description:
+      'Averages, or with the median aggregation takes the median of, what each Work Item effectively completed in the period cost through the as-of time: the billable cost of its time entries in the Workspace currency, plus the estimated cost of its Agent Runs when that currency is USD. Only Work Items of Teams whose costs the viewer may see (Workspace administrators and Team managers) count.',
+  }),
+  'work-item-agent-cost': Object.freeze({
+    key: 'work-item-agent-cost',
+    version: 1,
+    label: 'Work Item AI cost',
+    unit: 'usd',
+    description:
+      'Averages, or with the median aggregation takes the median of, the estimated cost in US dollars of the Agent Runs of each Work Item effectively completed in the period, through the as-of time. Only Work Items of Teams whose costs the viewer may see (Workspace administrators and Team managers) count.',
+  }),
   'evm-spi': Object.freeze({
     key: 'evm-spi',
     version: 1,
@@ -1009,6 +1047,8 @@ type NormalizedAnalyticsQuery = {
   asOf: number
   /** Authorized Agent Run usage the `agent-tokens` / `agent-cost` metrics add up. */
   agentUsage?: AnalyticsAgentUsage
+  /** Costs of the completed Work Items that the Work Item cost metrics summarize (ADR 0126). */
+  workItemCosts?: AnalyticsWorkItemCosts
   /** Workflow statuses that name and phase the `status-time` groups. */
   workflowStatuses?: AnalyticsWorkflowStatusCatalog
 }
@@ -1314,8 +1354,9 @@ export function normalizeAnalyticsEvidenceInput(
  * @returns Query の `asOf` に固定した snapshot です。
  */
 export function createAnalyticsSnapshot(input: AnalyticsEngineInput): AnalyticsSnapshot {
+  const withUsage = withAnalyticsAgentUsage(normalizeAnalyticsQuery(input.query), input.agentUsage)
   const normalized = withAnalyticsWorkflowStatuses(
-    withAnalyticsAgentUsage(normalizeAnalyticsQuery(input.query), input.agentUsage),
+    input.workItemCosts === undefined ? withUsage : { ...withUsage, workItemCosts: input.workItemCosts },
     input.workflowStatuses,
   )
   const authorizedProjectIds = normalizeAuthorizedProjectIds(input.authorizedProjectIds)
@@ -1346,6 +1387,12 @@ export function createAnalyticsSnapshot(input: AnalyticsEngineInput): AnalyticsS
             widget,
             input.planningGroups === undefined && analyticsWidgetReadsPlanningGroups(widget),
           )
+      : input.workItemCosts === undefined && isAnalyticsWorkItemCostMetric(widget.metric)
+        ? createAgentUsageUnavailableWidgetResult(
+            widget,
+            input.planningGroups === undefined && analyticsWidgetReadsPlanningGroups(widget),
+            ANALYTICS_WORK_ITEM_COST_UNAVAILABLE_WARNING,
+          )
         : input.planningGroups === undefined && analyticsWidgetReadsPlanningGroups(widget)
           ? createPlanningGroupsUnavailableWidgetResult(widget)
           : createWidgetResult(
@@ -1368,6 +1415,7 @@ export function createAnalyticsSnapshot(input: AnalyticsEngineInput): AnalyticsS
         normalized.asOf,
         widget.slaTargetHours,
         widget.weighting,
+        widget.aggregation,
       ).evidence
     ),
   ).length
@@ -1382,8 +1430,9 @@ export function createAnalyticsSnapshot(input: AnalyticsEngineInput): AnalyticsS
     input.planningGroups !== undefined && analyticsQueryReadsPlanningGroups(normalized.query)
       ? input.planningGroups.entityScopeKeys
       : undefined,
-    input.agentUsage !== undefined && analyticsQueryReadsAgentCost(normalized.query)
-      ? input.agentUsage.costScopeKeys ?? []
+    analyticsQueryReadsCostScope(normalized.query) &&
+      (input.agentUsage !== undefined || input.workItemCosts !== undefined)
+      ? input.agentUsage?.costScopeKeys ?? input.workItemCosts?.costScopeKeys ?? []
       : undefined,
     input.earnedValue !== undefined && analyticsQueryReadsEarnedValue(normalized.query)
       ? input.earnedValue.managedProjectKeys
@@ -1431,7 +1480,8 @@ export function queryAnalyticsEvidence(
     asOf: evidence.asOf,
     timeZone: evidence.timeZone,
   }
-  const normalized = withAnalyticsAgentUsage(normalizeAnalyticsQuery(query), input.agentUsage)
+  const withUsage = withAnalyticsAgentUsage(normalizeAnalyticsQuery(query), input.agentUsage)
+  const normalized = input.workItemCosts === undefined ? withUsage : { ...withUsage, workItemCosts: input.workItemCosts }
   const authorizedProjectIds = normalizeAuthorizedProjectIds(input.authorizedProjectIds)
   const eventsByWorkItem = indexAuthorizedEvents(input.workItems, input.events)
   const facts = createFilteredFacts(
@@ -1465,7 +1515,11 @@ export function queryAnalyticsEvidence(
       authorizedProjectIds,
       undefined,
       undefined,
-      evidence.metric === 'agent-cost' ? input.agentUsage?.costScopeKeys ?? [] : undefined,
+      evidence.metric === 'agent-cost'
+        ? input.agentUsage?.costScopeKeys ?? []
+        : isAnalyticsWorkItemCostMetric(evidence.metric)
+          ? input.workItemCosts?.costScopeKeys ?? []
+          : undefined,
     ),
   })
   const offset = evidence.cursor
@@ -1928,7 +1982,8 @@ function createAnalyticsPdfLines(
   ]
   for (const widget of snapshot.widgets) {
     const definition = widgetsById.get(widget.widgetId)
-    const unit = messages.unitLabels[widget.definition.unit]
+    // A money value is in the Workspace currency the result names (ADR 0126).
+    const unit = widget.definition.unit === 'money' ? widget.currency ?? '' : messages.unitLabels[widget.definition.unit]
     const metricLabel = messages.metricLabels[widget.metric]
     const title = definition?.title.trim()
     const name = title && title !== metricLabel ? `${title} (${metricLabel})` : metricLabel
@@ -2516,6 +2571,7 @@ function normalizeWidgets(value: unknown): AnalyticsWidget[] {
       ? undefined
       : readPositiveNumber(candidate.slaTargetHours, 'Analytics SLA target hours')
     const weighting = readWidgetWeighting(candidate.weighting, metric)
+    const aggregation = readWidgetAggregation(candidate.aggregation, metric)
     return {
       id,
       type,
@@ -2526,8 +2582,27 @@ function normalizeWidgets(value: unknown): AnalyticsWidget[] {
       ...(groupBy === undefined ? {} : { groupBy }),
       ...(slaTargetHours === undefined ? {} : { slaTargetHours }),
       ...(weighting === undefined ? {} : { weighting }),
+      ...(aggregation === undefined ? {} : { aggregation }),
     }
   })
+}
+
+/**
+ * Reads the optional aggregation of a widget, which only the Work Item cost metrics accept (ADR 0126).
+ *
+ * @param value - Untrusted aggregation.
+ * @param metric - Metric of the widget.
+ * @returns The aggregation, or `undefined` when omitted.
+ */
+function readWidgetAggregation(value: unknown, metric: AnalyticsMetricKey): AnalyticsAggregation | undefined {
+  if (value === undefined) return undefined
+  if (value !== 'mean' && value !== 'median') {
+    throw invalid('AnalyticsWidgetInvalid', 'Analytics widget aggregation must be mean or median.')
+  }
+  if (!isAnalyticsWorkItemCostMetric(metric)) {
+    throw invalid('AnalyticsWidgetInvalid', 'Only Work Item cost widgets accept an aggregation.')
+  }
+  return value
 }
 
 /**
@@ -2694,6 +2769,42 @@ export function selectAnalyticsWorkItemsMatchingFilter(input: {
   return input.workItems.filter((item) => {
     const fact = createFact(item, eventsByWorkItem.get(workItemKey(item.teamId, item.id)) ?? [], asOf)
     return fact !== undefined &&
+      (fact.state.assignedProjectId === undefined || authorizedProjectIds.has(fact.state.assignedProjectId)) &&
+      matchesAnalyticsFilter(fact.state, input.filter, asOf)
+  })
+}
+
+/**
+ * Selects the authorized Work Items that match a query filter and whose latest effective completion
+ * falls in the query period, the Work Items whose costs the Work Item cost metrics summarize (ADR 0126).
+ *
+ * @param input - Authorized Work Items, their events, readable Projects, the normalized filter, and
+ *   the as-of time.
+ * @returns The Work Items completed in the period, in input order.
+ */
+export function selectAnalyticsWorkItemsCompletedInPeriod(input: {
+  /** Authorized canonical Work Items. */
+  workItems: readonly CanonicalWorkItem[]
+  /** Events of those Work Items. */
+  events: readonly AnalyticsHistoryEvent[]
+  /** Project IDs the viewer may read. */
+  authorizedProjectIds: ReadonlySet<string>
+  /** Normalized query filter. */
+  filter: AnalyticsFilter
+  /** As-of instant, ISO 8601. */
+  asOf: string
+}): CanonicalWorkItem[] {
+  const asOf = Date.parse(input.asOf)
+  const from = Date.parse(input.filter.period.from)
+  const to = Math.min(Date.parse(input.filter.period.to), asOf)
+  const authorizedProjectIds = normalizeAuthorizedProjectIds(input.authorizedProjectIds)
+  const eventsByWorkItem = indexAuthorizedEvents(input.workItems, input.events)
+  return input.workItems.filter((item) => {
+    const fact = createFact(item, eventsByWorkItem.get(workItemKey(item.teamId, item.id)) ?? [], asOf)
+    return fact !== undefined &&
+      fact.completionAt !== undefined &&
+      fact.completionAt >= from &&
+      fact.completionAt <= to &&
       (fact.state.assignedProjectId === undefined || authorizedProjectIds.has(fact.state.assignedProjectId)) &&
       matchesAnalyticsFilter(fact.state, input.filter, asOf)
   })
@@ -3130,11 +3241,13 @@ function withAnalyticsAgentUsage(
  * @param widget - `agent-tokens` or `agent-cost` widget.
  * @param planningGroupsUnavailable - Whether the widget groups by Cycle or Milestone and the run
  *   could not read them either.
+ * @param warning - Warning that tells what the run could not read.
  * @returns A result with no value and the unavailable warnings.
  */
 function createAgentUsageUnavailableWidgetResult(
   widget: AnalyticsWidget,
   planningGroupsUnavailable: boolean,
+  warning = ANALYTICS_AGENT_USAGE_UNAVAILABLE_WARNING,
 ): AnalyticsWidgetResult {
   return {
     widgetId: widget.id,
@@ -3146,7 +3259,7 @@ function createAgentUsageUnavailableWidgetResult(
     groups: [],
     rows: [],
     warnings: [
-      ANALYTICS_AGENT_USAGE_UNAVAILABLE_WARNING,
+      warning,
       ...(planningGroupsUnavailable ? [ANALYTICS_PLANNING_GROUPS_UNAVAILABLE_WARNING] : []),
     ],
   }
@@ -3208,6 +3321,84 @@ function calculateAgentUsageMetric(
         : [`${truncated} Agent Run(s) had more usage than one read returns, so the total is a lower bound.`]),
     ],
   }
+}
+
+/**
+ * Summarizes what each Work Item effectively completed between two instants cost (ADR 0126). Work
+ * Items of Teams whose costs the viewer may not see are left out and counted in a warning.
+ *
+ * @param metric - Work Item cost metric.
+ * @param facts - Filtered Work Item facts of the group or bucket.
+ * @param costs - Costs the API read; without them nothing counts.
+ * @param from - First completion instant counted, inclusive.
+ * @param to - Last completion instant counted, inclusive.
+ * @param aggregation - Mean or median of the Work Items' costs.
+ * @returns Value in the Workspace currency or US dollars, evidence per Work Item, and warnings.
+ */
+function calculateWorkItemCostMetric(
+  metric: AnalyticsWorkItemCostMetric,
+  facts: readonly AnalyticsWorkItemFact[],
+  costs: AnalyticsWorkItemCosts | undefined,
+  from: number,
+  to: number,
+  aggregation: AnalyticsAggregation,
+): MetricComputation {
+  const completed = facts.filter((fact) => fact.completionAt !== undefined && fact.completionAt >= from && fact.completionAt <= to)
+  const visible = completed.filter((fact) => costs?.managedTeamIds.has(fact.state.teamId) === true)
+  const hidden = completed.length - visible.length
+  const includeAgentCost = metric === 'work-item-agent-cost' || costs?.currency === 'USD'
+  let otherCurrencyEntries = 0
+  let lowerBound = 0
+  const samples = visible.map((fact) => {
+    const cost = costs?.workItems.get(workItemKey(fact.state.teamId, fact.state.id))
+    otherCurrencyEntries += metric === 'work-item-unit-cost' ? cost?.otherCurrencyEntries ?? 0 : 0
+    if (includeAgentCost && cost?.agentCostLowerBound === true) lowerBound += 1
+    const agentMicroUsd = cost?.agentCostMicroUsd ?? 0
+    const value = metric === 'work-item-agent-cost'
+      ? agentMicroUsd / 1_000_000
+      : ((cost?.laborCostMinor ?? 0) + (includeAgentCost ? agentCostMicroUsdToCents(agentMicroUsd) : 0)) /
+        10 ** (costs?.currencyFractionDigits ?? 2)
+    return { fact, value: roundMetric(value) }
+  })
+  const values = samples.map((sample) => sample.value)
+  const summary = values.length === 0
+    ? null
+    : aggregation === 'median'
+      ? roundMetric(medianOf(values))
+      : roundMetric(values.reduce((sum, value) => sum + value, 0) / values.length)
+  return {
+    // Costs the viewer may not see at all are unknown, not zero.
+    value: summary,
+    sampleSize: samples.length,
+    evidence: samples.map(({ fact, value }) => createFactEvidence(fact, metric, fact.completionAt ?? to, value)),
+    warnings: [
+      ...(completed.length === 0 ? ['No Work Items were completed in this period.'] : []),
+      ...(hidden === 0 ? [] : [`${hidden} Work Item(s) of Teams whose costs you may not see were left out.`]),
+      ...(otherCurrencyEntries === 0
+        ? []
+        : [`${otherCurrencyEntries} time entr(ies) recorded in another currency were left out.`]),
+      ...(metric === 'work-item-unit-cost' && costs !== undefined && costs.currency !== 'USD' && costs.agentCostRead
+        ? ['The AI cost is in US dollars and is not added to this currency; see the Work Item AI cost.']
+        : []),
+      ...(lowerBound === 0
+        ? []
+        : [`${lowerBound} Work Item(s) had more Agent Runs or usage than one read returns, so their AI cost is a lower bound.`]),
+    ],
+  }
+}
+
+/**
+ * Takes the median of a non-empty list of numbers.
+ *
+ * @param values - Values in any order.
+ * @returns The median.
+ */
+function medianOf(values: readonly number[]): number {
+  const sorted = [...values].sort((left, right) => left - right)
+  const middle = Math.floor(sorted.length / 2)
+  return sorted.length % 2 === 1
+    ? sorted[middle] ?? 0
+    : ((sorted[middle - 1] ?? 0) + (sorted[middle] ?? 0)) / 2
 }
 
 /** Warning of an Agent Run outcome widget whose period has no finished run. */
@@ -3467,6 +3658,7 @@ function createWidgetResult(
     normalized.asOf,
     widget.slaTargetHours,
     widget.weighting,
+    widget.aggregation,
   )
   const calendarGroup = widget.groupBy === undefined ||
     widget.groupBy.dimension === 'day' ||
@@ -3520,6 +3712,9 @@ function createWidgetResult(
     warnings: statusCatalogMissing
       ? [...total.warnings, ANALYTICS_WORKFLOW_STATUSES_UNAVAILABLE_WARNING]
       : total.warnings,
+    ...(widget.metric === 'work-item-unit-cost' && normalized.workItemCosts !== undefined
+      ? { currency: normalized.workItemCosts.currency }
+      : {}),
   }
 }
 
@@ -3581,6 +3776,7 @@ function createMetricSeries(
       periodTo: normalized.periodTo,
       asOf: evaluationAt,
       ...(normalized.agentUsage === undefined ? {} : { agentUsage: normalized.agentUsage }),
+      ...(normalized.workItemCosts === undefined ? {} : { workItemCosts: normalized.workItemCosts }),
     }
     const bucketFacts = sharedFacts ?? createFilteredFacts(
       workItems,
@@ -3597,6 +3793,7 @@ function createMetricSeries(
       evaluationAt,
       widget.slaTargetHours,
       widget.weighting,
+      widget.aggregation,
     )
     const segments = createSeriesSegments(widget, bucketFacts, evaluationAt)
     return {
@@ -3676,6 +3873,7 @@ function createMetricGroups(
         periodTo: normalized.periodTo,
         asOf: evaluationAt,
         ...(normalized.agentUsage === undefined ? {} : { agentUsage: normalized.agentUsage }),
+        ...(normalized.workItemCosts === undefined ? {} : { workItemCosts: normalized.workItemCosts }),
       }
       const metricFacts = isAnalyticsStateMetric(widget.metric)
         ? createFilteredFacts(
@@ -3694,6 +3892,7 @@ function createMetricGroups(
         evaluationAt,
         widget.slaTargetHours,
         widget.weighting,
+        widget.aggregation,
       )
       const label = localDateAt(bucket.from, normalized.query.timeZone)
       return {
@@ -3730,6 +3929,7 @@ function createMetricGroups(
         normalized.asOf,
         widget.slaTargetHours,
         widget.weighting,
+        widget.aggregation,
       )
       return {
         key,
@@ -3786,6 +3986,7 @@ function createModelGroups(
       normalized.asOf,
       widget.slaTargetHours,
       widget.weighting,
+      widget.aggregation,
     )
     return { key: model, label: model, value: result.value, sampleSize: result.sampleSize }
   })
@@ -3948,6 +4149,7 @@ function calculateMetric(
   evaluationAt: number,
   slaTargetHours = DEFAULT_SLA_TARGET_HOURS,
   weighting: AnalyticsWeighting = 'count',
+  aggregation: AnalyticsAggregation = 'mean',
 ): MetricComputation {
   if (metric === 'milestone-trend') {
     // Milestones are Planning entities, not Work Items, so they add no Work Item evidence.
@@ -3956,6 +4158,9 @@ function calculateMetric(
   if (isAnalyticsEarnedValueMetric(metric)) {
     // Earned value is measured per Project, not per Work Item, so it adds no Work Item evidence.
     return { value: null, sampleSize: 0, evidence: [], warnings: [] }
+  }
+  if (isAnalyticsWorkItemCostMetric(metric)) {
+    return calculateWorkItemCostMetric(metric, facts, normalized.workItemCosts, from, Math.min(to, evaluationAt), aggregation)
   }
   if (isAnalyticsAgentOutcomeMetric(metric)) {
     return calculateAgentOutcomeMetric(metric, facts, normalized.agentUsage, from, Math.min(to, evaluationAt))
@@ -7020,6 +7225,8 @@ function readMetricKey(value: unknown): AnalyticsMetricKey {
     value === 'agent-rework-rate' ||
     value === 'agent-intervention-rate' ||
     value === 'agent-autonomy-rate' ||
+    value === 'work-item-unit-cost' ||
+    value === 'work-item-agent-cost' ||
     value === 'evm-spi' ||
     value === 'evm-cpi' ||
     value === 'evm-eac' ||

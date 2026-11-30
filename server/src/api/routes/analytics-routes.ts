@@ -53,6 +53,7 @@ import {
   normalizeAnalyticsExportLocale,
   normalizeAnalyticsQueryInput,
   queryAnalyticsEvidence,
+  selectAnalyticsWorkItemsCompletedInPeriod,
   selectAnalyticsWorkItemsMatchingFilter,
   resolveAnalyticsReportFilterPeriod,
   selectAnalyticsWorkItemsRequiringHistory,
@@ -100,6 +101,8 @@ import {
   readAnalyticsAgentCostAccess,
   readAuthorizedAnalyticsAgentUsage,
 } from '../shared/analytics-agent-usage'
+import { readAuthorizedAnalyticsWorkItemCosts } from '../shared/analytics-work-item-cost'
+import { analyticsQueryReadsWorkItemCosts } from '../../modules/analytics/analytics-work-item-cost'
 import {
   readAnalyticsEarnedValueProjects,
   readAuthorizedAnalyticsEarnedValue,
@@ -851,6 +854,14 @@ async function executeNormalizedAnalyticsQuery(
         normalizedQuery.asOf,
       )
     : undefined
+  const workItemCosts = analyticsQueryReadsWorkItemCosts(normalizedQuery)
+    ? await readAuthorizedAnalyticsWorkItemCosts(
+        principal,
+        selectAnalyticsWorkItemsCompletedInPeriod({ ...authorized, filter: normalizedQuery.filter, asOf: normalizedQuery.asOf }),
+        authorized.workItems,
+        normalizedQuery.asOf,
+      )
+    : undefined
   const earnedValue = analyticsQueryReadsEarnedValue(normalizedQuery)
     ? await readAuthorizedAnalyticsEarnedValue(
         principal,
@@ -873,6 +884,7 @@ async function executeNormalizedAnalyticsQuery(
       ...(milestones === undefined ? {} : { milestones }),
       ...(planningGroups === undefined ? {} : { planningGroups }),
       ...(agentUsage === undefined ? {} : { agentUsage }),
+      ...(workItemCosts === undefined ? {} : { workItemCosts }),
       ...(earnedValue === undefined ? {} : { earnedValue }),
       ...(workflowStatuses === undefined ? {} : { workflowStatuses }),
       query: normalizedQuery,
@@ -932,9 +944,18 @@ async function executeAnalyticsEvidenceQuery(
         normalizedEvidence.asOf,
       )
     : undefined
+  const workItemCosts = analyticsQueryReadsWorkItemCosts(evidenceQuery)
+    ? await readAuthorizedAnalyticsWorkItemCosts(
+        principal,
+        selectAnalyticsWorkItemsCompletedInPeriod({ ...authorized, filter: normalizedEvidence.filter, asOf: normalizedEvidence.asOf }),
+        authorized.workItems,
+        normalizedEvidence.asOf,
+      )
+    : undefined
   return queryAnalyticsEvidence({
     ...authorized,
     ...(agentUsage === undefined ? {} : { agentUsage }),
+    ...(workItemCosts === undefined ? {} : { workItemCosts }),
     evidence: normalizedEvidence,
   })
 }

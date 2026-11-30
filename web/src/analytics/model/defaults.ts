@@ -28,6 +28,8 @@ const metricLabelKeys: Readonly<Record<AnalyticsMetricKey, MessageKey>> = {
   'agent-rework-rate': 'analytics.metric.agentReworkRate',
   'agent-intervention-rate': 'analytics.metric.agentInterventionRate',
   'agent-autonomy-rate': 'analytics.metric.agentAutonomyRate',
+  'work-item-unit-cost': 'analytics.metric.workItemUnitCost',
+  'work-item-agent-cost': 'analytics.metric.workItemAgentCost',
   'evm-spi': 'analytics.metric.evmSpi',
   'evm-cpi': 'analytics.metric.evmCpi',
   'evm-eac': 'analytics.metric.evmEac',
@@ -102,6 +104,89 @@ export function createDefaultAnalyticsWidgets(
       type: 'table',
     },
   ]
+}
+
+/** Report templates a new ad-hoc report can start from. */
+export const ANALYTICS_REPORT_TEMPLATES = ['ai-scorecard'] as const
+
+/** Key of a report template. */
+export type AnalyticsReportTemplate = (typeof ANALYTICS_REPORT_TEMPLATES)[number]
+
+/** Translation keys of the report template names. */
+export const analyticsReportTemplateLabelKeys: Readonly<Record<AnalyticsReportTemplate, MessageKey>> = {
+  'ai-scorecard': 'analytics.template.aiScorecard',
+}
+
+/**
+ * Checks whether a value names a report template.
+ *
+ * @param value - Untrusted value, such as a select option.
+ * @returns Whether the value is a report template key.
+ */
+export function isAnalyticsReportTemplate(value: unknown): value is AnalyticsReportTemplate {
+  return ANALYTICS_REPORT_TEMPLATES.some((template) => template === value)
+}
+
+/**
+ * Creates the widgets of the AI-driven development scorecard (ADR 0126): Flow, Quality, Autonomy,
+ * and Economics, each with the metrics that observe it.
+ *
+ * @param locale - Widget title の翻訳に使う表示 locale です。
+ * @returns A new widget array the builder may change.
+ */
+export function createAnalyticsScorecardWidgets(locale: Locale = 'en'): AnalyticsWidget[] {
+  const t = createTranslator(locale)
+  /**
+   * Creates one small metric widget titled with its observation area.
+   *
+   * @param area - Translation key of the observation area.
+   * @param metric - Metric of the widget.
+   * @param extra - Other widget fields.
+   * @returns The widget.
+   */
+  const card = (area: MessageKey, metric: AnalyticsMetricKey, extra: Partial<AnalyticsWidget> = {}): AnalyticsWidget => ({
+    id: `scorecard-${metric}${extra.aggregation === 'median' ? '-median' : ''}`,
+    metric,
+    size: 'small',
+    title: `${t(area)} · ${extra.title ?? t(metricLabelKeys[metric])}`,
+    type: 'metric',
+    ...(extra.aggregation === undefined ? {} : { aggregation: extra.aggregation }),
+  })
+  return [
+    card('analytics.scorecard.flow', 'lead-time'),
+    card('analytics.scorecard.flow', 'cycle-time'),
+    card('analytics.scorecard.quality', 'agent-rework-rate'),
+    card('analytics.scorecard.quality', 'agent-run-failure-rate'),
+    card('analytics.scorecard.autonomy', 'agent-intervention-rate'),
+    card('analytics.scorecard.autonomy', 'agent-autonomy-rate'),
+    card('analytics.scorecard.economics', 'agent-cost'),
+    card('analytics.scorecard.economics', 'work-item-unit-cost'),
+    card('analytics.scorecard.economics', 'work-item-unit-cost', {
+      aggregation: 'median',
+      title: t('analytics.scorecard.unitCostMedian'),
+    }),
+    card('analytics.scorecard.economics', 'work-item-agent-cost'),
+    {
+      groupBy: { dimension: 'week' },
+      id: 'scorecard-autonomy-trend',
+      metric: 'agent-autonomy-rate',
+      size: 'large',
+      title: `${t('analytics.scorecard.autonomy')} · ${t('analytics.scorecard.autonomyTrend')}`,
+      type: 'chart',
+      visualization: 'line',
+    },
+  ]
+}
+
+/**
+ * Creates the widgets of a report template.
+ *
+ * @param template - Template key.
+ * @param locale - Widget title の翻訳に使う表示 locale です。
+ * @returns A new widget array the builder may change.
+ */
+export function createAnalyticsTemplateWidgets(template: AnalyticsReportTemplate, locale: Locale = 'en'): AnalyticsWidget[] {
+  return template === 'ai-scorecard' ? createAnalyticsScorecardWidgets(locale) : createDefaultAnalyticsWidgets(locale)
 }
 
 /**

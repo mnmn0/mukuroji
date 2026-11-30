@@ -23,6 +23,8 @@ export type AnalyticsMetricKey =
   | 'agent-rework-rate'
   | 'agent-intervention-rate'
   | 'agent-autonomy-rate'
+  | 'work-item-unit-cost'
+  | 'work-item-agent-cost'
   | 'evm-spi'
   | 'evm-cpi'
   | 'evm-eac'
@@ -37,6 +39,12 @@ export type AnalyticsMetricKey =
  *   uses the recorded remaining effort, otherwise the estimate.
  */
 export type AnalyticsWeighting = 'count' | 'effort'
+
+/**
+ * How a per-Work Item cost metric (`work-item-unit-cost`, `work-item-agent-cost`) summarizes the
+ * completed Work Items: their `mean` (the default) or their `median` (ADR 0126).
+ */
+export type AnalyticsAggregation = 'mean' | 'median'
 
 /** Analytics query が扱う inclusive な UTC instant range です。 */
 export type AnalyticsDateRange = {
@@ -179,6 +187,8 @@ export type AnalyticsWidget = {
   slaTargetHours?: number
   /** Throughput、velocity、remaining scope の重み付けです。省略時は `count` です。 */
   weighting?: AnalyticsWeighting
+  /** Work Item 単価の metric の集計方法です。省略時は `mean` です。他の metric では指定できません。 */
+  aggregation?: AnalyticsAggregation
 }
 
 /** 保存済み report の定期 snapshot 配信設定です。 */
@@ -323,7 +333,7 @@ export type AnalyticsMetricDefinition = {
   /** Metric の表示名です。 */
   label: string
   /** Metric value の単位です。 */
-  unit: 'count' | 'hours' | 'items-per-week' | 'hours-per-week' | 'percent' | 'tokens' | 'usd' | 'index'
+  unit: 'count' | 'hours' | 'items-per-week' | 'hours-per-week' | 'percent' | 'tokens' | 'usd' | 'index' | 'money'
   /** Metric 算出規則の短い説明です。 */
   description: string
 }
@@ -435,6 +445,11 @@ export type AnalyticsWidgetResult = {
   rows: AnalyticsTableRow[]
   /** 履歴不足などの非致命的な注意事項です。 */
   warnings: string[]
+  /**
+   * ISO 4217 currency of the values when the definition's unit is `money`: the Workspace's default
+   * currency (ADR 0126). Absent for other units and when the currency could not be read.
+   */
+  currency?: string
 }
 
 /**

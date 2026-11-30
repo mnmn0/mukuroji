@@ -16,6 +16,7 @@ import {
   DEFAULT_WORK_ITEM_TYPE_ID,
   type AnalyticsQueryInput,
   type AnalyticsSnapshotRecord,
+  type AnalyticsWidget,
   type CanonicalWorkItem,
   type CreateAnalyticsReportInput,
   createSearchWorkItemTypeKey,
@@ -54,6 +55,7 @@ import {
   type AuditFieldChange,
 } from '../audit/audit'
 import { analyticsPdfFont } from './analytics-pdf-font'
+import { ANALYTICS_WORK_ITEM_COST_UNAVAILABLE_WARNING, type AnalyticsWorkItemCosts } from './analytics-work-item-cost'
 
 const period = {
   from: '2026-01-01T00:00:00.000Z',
@@ -507,6 +509,82 @@ function createDynamoDocumentClient() {
 }
 
 describe('Analytics metric engine', () => {
+  test('summarizes the cost of each completed Work Item of the managed Teams (ADR 0126)', () => {
+    const completion = (item: CanonicalWorkItem, at: string) => createAuditEvent(
+      `done-${item.id}`,
+      item,
+      at,
+      [{ field: 'statusCategory', before: 'started', after: 'completed' }],
+    )
+    const cheap = createWorkItem('cheap')
+    const pricey = createWorkItem('pricey')
+    const idle = createWorkItem('idle')
+    const other = createWorkItem('other', { teamId: 'other-team' })
+    const open = createWorkItem('open', { statusCategory: 'started', workflowStatusId: 'status-started' })
+    const workItems = [cheap, pricey, idle, other, open]
+    const events = [
+      completion(cheap, '2026-01-02T00:00:00.000Z'),
+      completion(pricey, '2026-01-03T00:00:00.000Z'),
+      completion(idle, '2026-01-04T00:00:00.000Z'),
+      completion(other, '2026-01-04T00:00:00.000Z'),
+    ]
+    const widgets: AnalyticsWidget[] = [
+      { id: 'mean', title: 'Mean', type: 'metric', metric: 'work-item-unit-cost' },
+      { id: 'median', title: 'Median', type: 'table', metric: 'work-item-unit-cost', aggregation: 'median' },
+      { id: 'ai', title: 'AI', type: 'metric', metric: 'work-item-agent-cost' },
+    ]
+    const costs = (currency: string): AnalyticsWorkItemCosts => ({
+      currency,
+      currencyFractionDigits: currency === 'JPY' ? 0 : 2,
+      managedTeamIds: new Set(['core']),
+      workItems: new Map([
+        ['core\0cheap', { laborCostMinor: 1_000, otherCurrencyEntries: 1, agentCostMicroUsd: 0, agentCostLowerBound: false }],
+        ['core\0pricey', { laborCostMinor: 9_000, otherCurrencyEntries: 0, agentCostMicroUsd: 3_000_000, agentCostLowerBound: true }],
+      ]),
+      agentCostRead: true,
+      costScopeKeys: ['team:core'],
+    })
+    const yen = createTestAnalyticsSnapshot({ workItems, events, query: createQuery(widgets), workItemCosts: costs('JPY') })
+    expect(yen.widgets.map((widget) => [widget.value, widget.sampleSize, widget.currency ?? null])).toEqual([
+      // 1,000 + 9,000 + 0 yen over three Work Items; the AI cost is not added to yen.
+      [3_333.333, 3, 'JPY'],
+      [1_000, 3, 'JPY'],
+      [1, 3, null],
+    ])
+    expect(yen.widgets[0]?.warnings).toEqual([
+      '1 Work Item(s) of Teams whose costs you may not see were left out.',
+      '1 time entr(ies) recorded in another currency were left out.',
+      'The AI cost is in US dollars and is not added to this currency; see the Work Item AI cost.',
+    ])
+    expect(yen.widgets[1]?.rows.map((row) => [row.values.workItemId, row.values.value])).toEqual(expect.arrayContaining([
+      ['cheap', 1_000],
+      ['pricey', 9_000],
+      ['idle', 0],
+    ]))
+    expect(yen.widgets[2]?.warnings).toContain('1 Work Item(s) had more Agent Runs or usage than one read returns, so their AI cost is a lower bound.')
+
+    // A USD Workspace adds the AI cost in cents.
+    const dollars = createTestAnalyticsSnapshot({ workItems, events, query: createQuery(widgets), workItemCosts: costs('USD') })
+    expect(dollars.widgets[0]?.value).toBe(roundTo((10 + 90 + 3) / 3))
+    // The cost scope keys enter the permission scope.
+    expect(dollars.permissionScopeHash).not.toBe(
+      createTestAnalyticsSnapshot({ workItems, events, query: createQuery(widgets), workItemCosts: { ...costs('USD'), costScopeKeys: [] } }).permissionScopeHash,
+    )
+
+    const unavailable = createTestAnalyticsSnapshot({ workItems, events, query: createQuery(widgets) })
+    expect(unavailable.widgets.map((widget) => widget.warnings)).toEqual([
+      [ANALYTICS_WORK_ITEM_COST_UNAVAILABLE_WARNING],
+      [ANALYTICS_WORK_ITEM_COST_UNAVAILABLE_WARNING],
+      [ANALYTICS_WORK_ITEM_COST_UNAVAILABLE_WARNING],
+    ])
+  })
+
+  test('accepts an aggregation only on Work Item cost widgets', () => {
+    expect(() => normalizeAnalyticsQueryInput(createQuery([
+      { id: 'cycle', title: 'Cycle', type: 'metric', metric: 'cycle-time', aggregation: 'median' },
+    ]))).toThrow('Only Work Item cost widgets accept an aggregation.')
+  })
+
   test('computes all metrics from deterministic reopen/recomplete facts', () => {
     const completed = createWorkItem('completed', { assignedProjectId: 'project-2' })
     const active = createWorkItem('active', {
@@ -581,6 +659,9 @@ describe('Analytics metric engine', () => {
       'agent-rework-rate': null,
       'agent-intervention-rate': null,
       'agent-autonomy-rate': null,
+      // Work Item costs are read by the API for the Teams the viewer manages; without them the widgets warn.
+      'work-item-unit-cost': null,
+      'work-item-agent-cost': null,
       // Earned value is read by the API per Project; without it the widgets carry only a warning.
       'evm-spi': null,
       'evm-cpi': null,
@@ -3449,3 +3530,13 @@ describe('Analytics Workspace calendar', () => {
     ).period.from).toBe('2026-03-28T22:00:00.000Z')
   })
 })
+
+/**
+ * Rounds a value to three decimals like the Analytics engine.
+ *
+ * @param value - Value.
+ * @returns Rounded value.
+ */
+function roundTo(value: number) {
+  return Math.round((value + Number.EPSILON) * 1_000) / 1_000
+}

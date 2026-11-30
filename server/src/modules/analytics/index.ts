@@ -46,6 +46,15 @@ export {
   type AnalyticsAgentUsage,
   type AnalyticsAgentUsageRun,
 } from './analytics-agent-usage'
+/** Costs of completed Work Items read by the Work Item cost metrics (ADR 0126). */
+export {
+  ANALYTICS_WORK_ITEM_COST_UNAVAILABLE_WARNING,
+  MAX_ANALYTICS_WORK_ITEM_COST_ENTRIES,
+  MAX_ANALYTICS_WORK_ITEM_COST_WORK_ITEMS,
+  analyticsQueryReadsWorkItemCosts,
+  type AnalyticsWorkItemCost,
+  type AnalyticsWorkItemCosts,
+} from './analytics-work-item-cost'
 /** Earned value read by the `evm-spi`, `evm-cpi`, and `evm-eac` metrics (ADR 0110). */
 export {
   ANALYTICS_EARNED_VALUE_MAX_AS_OF_AGE_MS,

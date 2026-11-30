@@ -4,6 +4,7 @@ import type {
   AnalyticsSnapshot,
   AnalyticsWidget,
 } from '@mukuroji/contracts'
+import { ANALYTICS_WORK_ITEM_COST_UNAVAILABLE_WARNING, isAnalyticsWorkItemCostMetric } from './analytics-work-item-cost'
 
 /**
  * Telemetry usage of one Agent Run that finished on an authorized Work Item (ADR 0061), as the
@@ -180,6 +181,17 @@ export function analyticsQueryReadsAgentCost(query: { widgets: readonly Pick<Ana
 }
 
 /**
+ * Returns whether a query has a widget whose result depends on whose cost the viewer may see:
+ * `agent-cost` (ADR 0111) or a Work Item cost metric (ADR 0126). Its snapshot fixes those keys.
+ *
+ * @param query - Normalized query.
+ * @returns Whether the snapshot permission scope must include the cost scope keys.
+ */
+export function analyticsQueryReadsCostScope(query: { widgets: readonly Pick<AnalyticsWidget, 'metric'>[] }) {
+  return query.widgets.some((widget) => widget.metric === 'agent-cost' || isAnalyticsWorkItemCostMetric(widget.metric))
+}
+
+/**
  * Returns whether a stored snapshot fixed the Teams whose cost the viewer could see, so its
  * permission check must read them again. A scheduled delivery cannot read Agent Run usage, so its
  * cost widgets carry only the unavailable warning and its hash leaves the Teams out.
@@ -189,7 +201,7 @@ export function analyticsQueryReadsAgentCost(query: { widgets: readonly Pick<Ana
  */
 export function analyticsSnapshotReadAgentCost(snapshot: Pick<AnalyticsSnapshot, 'widgets'>) {
   return snapshot.widgets.some((widget) =>
-    widget.metric === 'agent-cost' &&
-    !widget.warnings.includes(ANALYTICS_AGENT_USAGE_UNAVAILABLE_WARNING)
+    (widget.metric === 'agent-cost' && !widget.warnings.includes(ANALYTICS_AGENT_USAGE_UNAVAILABLE_WARNING)) ||
+    (isAnalyticsWorkItemCostMetric(widget.metric) && !widget.warnings.includes(ANALYTICS_WORK_ITEM_COST_UNAVAILABLE_WARNING))
   )
 }
