@@ -66,6 +66,12 @@ const COMMENT_GONE_STATUSES: readonly number[] = [404, 410]
 /** Items per page of the REST listings the ingest compares. */
 const ACTIVITY_PAGE_SIZE = 100
 
+/**
+ * Next smaller page size for a listing page too large to read, each one dividing the one before
+ * it so the smaller pages cover exactly the entries of the larger one; one entry always fits.
+ */
+const SMALLER_ACTIVITY_PAGE_SIZES: ReadonlyMap<number, number> = new Map([[100, 20], [20, 4], [4, 1]])
+
 /** Pages of each REST listing one comparison reads: 1,000 items. */
 const ACTIVITY_PAGES_MAX = 10
 
@@ -562,16 +568,41 @@ export class GitHubAppHttpGateway implements GitHubAppGateway, GitHubActivityGat
     if (!Number.isSafeInteger(firstPage) || firstPage < 1) throw unexpected('listing page')
     const items: GitHubActivityRead[] = []
     for (let page = firstPage; page < firstPage + ACTIVITY_PAGES_MAX; page += 1) {
-      const response = await this.request(
-        'GET',
-        `${repositoryPath(reference)}${pathAndQuery}&per_page=${ACTIVITY_PAGE_SIZE}&page=${page}`,
-        this.installation(reference),
-      )
-      if (!Array.isArray(response.body)) throw unexpected('listing')
-      items.push(...response.body.map(parse))
-      if (response.body.length < ACTIVITY_PAGE_SIZE) return { items, incomplete: false }
+      const entries = await this.readListingPage(reference, pathAndQuery, page, ACTIVITY_PAGE_SIZE)
+      items.push(...entries.map(parse))
+      if (entries.length < ACTIVITY_PAGE_SIZE) return { items, incomplete: false }
     }
     return { items, incomplete: true, nextPage: firstPage + ACTIVITY_PAGES_MAX }
+  }
+
+  /**
+   * Reads one page of a REST listing. A page too large to read is read again as the smaller pages
+   * that cover the same entries, so long bodies never stop a listing and its page numbers stay the
+   * ones the cursor names.
+   *
+   * @param reference - Repository.
+   * @param pathAndQuery - Path under the repository and its query.
+   * @param page - Page number at this page size.
+   * @param size - Entries per page.
+   * @returns The page's raw entries.
+   */
+  private async readListingPage(reference: GitHubRepositoryReference, pathAndQuery: string, page: number, size: number): Promise<unknown[]> {
+    try {
+      const response = await this.request('GET', `${repositoryPath(reference)}${pathAndQuery}&per_page=${size}&page=${page}`, this.installation(reference))
+      if (!Array.isArray(response.body)) throw unexpected('listing')
+      return response.body
+    } catch (error) {
+      const smaller = SMALLER_ACTIVITY_PAGE_SIZES.get(size)
+      if (!(error instanceof GitHubIntegrationError) || error.code !== 'GitHubResponseTooLarge' || smaller === undefined) throw error
+      const parts = size / smaller
+      const entries: unknown[] = []
+      for (let part = (page - 1) * parts + 1; part <= page * parts; part += 1) {
+        const read = await this.readListingPage(reference, pathAndQuery, part, smaller)
+        entries.push(...read)
+        if (read.length < smaller) break
+      }
+      return entries
+    }
   }
 
   /**

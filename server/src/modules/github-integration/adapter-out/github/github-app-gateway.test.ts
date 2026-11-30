@@ -322,3 +322,26 @@ test('reads a comment GitHub answers 404 or 410 as gone, and fails a redirected 
   status = 301
   await expect(gateway.readComment(repository, 'comment', '5', 'now')).rejects.toMatchObject({ code: 'GitHubRequestRejected', retryable: true })
 })
+
+test('reads a listing page too large to read as the smaller pages that cover it', async () => {
+  const requested: string[] = []
+  const comment = (id: number, body: string) => ({
+    id, body, html_url: `https://github.com/acme/app/issues/1#issuecomment-${id}`,
+    issue_url: 'https://api.github.com/repos/acme/app/issues/1', updated_at: '2026-11-27T00:00:00Z', user: { login: 'alice' },
+  })
+  const fetchImplementation: GitHubFetch = async (url) => {
+    if (url.endsWith('/access_tokens')) return json(201, { token: 'ghs_installation', expires_at: '2026-11-28T02:00:00Z' })
+    requested.push(url)
+    const size = Number(new URL(url).searchParams.get('per_page'))
+    const page = Number(new URL(url).searchParams.get('page'))
+    // Page 1 at 100 entries holds 30 comments, too large together; 20 at a time fit.
+    if (size === 100) return json(200, Array.from({ length: 30 }, (_, index) => comment(index + 1, 'x'.repeat(200_000))))
+    const ids = Array.from({ length: size }, (_, index) => (page - 1) * size + index + 1).filter((id) => id <= 30)
+    return json(200, ids.map((id) => comment(id, 'short')))
+  }
+  const gateway = new GitHubAppHttpGateway(new CachedGitHubAppCredentialSource(async () => secret), fetchImplementation, () => Date.parse('2026-11-28T01:00:00Z'))
+  const listed = await gateway.listUpdatedComments({ installationId: '7', repositoryId: '42', repository: 'acme/app' }, 'comment', '2026-11-20T00:00:00.000Z', 'now')
+  expect(listed.items.map((item) => item.itemId)).toEqual(Array.from({ length: 30 }, (_, index) => String(index + 1)))
+  expect(listed.incomplete).toBe(false)
+  expect(requested.map((url) => new URL(url).searchParams.get('per_page'))).toEqual(['100', '20', '20'])
+})
