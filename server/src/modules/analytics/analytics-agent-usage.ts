@@ -1,4 +1,9 @@
-import type { AnalyticsMetricKey, AnalyticsQueryInput, AnalyticsSnapshot, AnalyticsWidget } from '@mukuroji/contracts'
+import type {
+  AgentRunOutcome,
+  AnalyticsMetricKey,
+  AnalyticsSnapshot,
+  AnalyticsWidget,
+} from '@mukuroji/contracts'
 
 /**
  * Telemetry usage of one Agent Run that finished on an authorized Work Item (ADR 0061), as the
@@ -37,10 +42,46 @@ export type AnalyticsAgentUsageModel = {
   estimatedCostMicroUsd?: number
 }
 
+/** Metric keys that rate the outcomes of the Agent Runs that finished in the period (ADR 0126). */
+export type AnalyticsAgentOutcomeMetric =
+  | 'agent-run-failure-rate'
+  | 'agent-rework-rate'
+  | 'agent-intervention-rate'
+  | 'agent-autonomy-rate'
+
+/**
+ * Outcome of one Agent Run that finished on an authorized Work Item, as the Agent Run outcome
+ * metrics read it (ADR 0126). Unlike {@link AnalyticsAgentUsageRun}, a run without telemetry counts.
+ */
+export type AnalyticsAgentRunOutcome = {
+  /** Agent Run ID. */
+  runId: string
+  /** Finish instant of the run in epoch milliseconds; the metrics count a run in the bucket it finished in. */
+  finishedAt: number
+  /** Reason the run finished. */
+  outcome: AgentRunOutcome
+  /**
+   * Whether the run was rework: the Work Item's previous run had finished as `failed` or `completed`.
+   * Undefined when the previous run was not read because the Work Item has too many runs.
+   */
+  rework?: boolean
+  /**
+   * Whether the run completed on its own: it finished as `completed`, asked a person nothing (no
+   * `blocker` or `handoff` report), and did not resume a paused run. Undefined when a completed
+   * run's reports were not all read.
+   */
+  autonomous?: boolean
+}
+
 /** Agent Run usage the API read for one Analytics run, under the viewer's current access. */
 export type AnalyticsAgentUsage = {
   /** Runs that finished in the query period, keyed by Team-qualified Work Item key (`teamId\0workItemId`). */
   runs: ReadonlyMap<string, readonly AnalyticsAgentUsageRun[]>
+  /**
+   * Outcomes of every run that finished in the query period, keyed like `runs`. Set only when the
+   * query has an Agent Run outcome widget.
+   */
+  outcomes?: ReadonlyMap<string, readonly AnalyticsAgentRunOutcome[]>
   /**
    * Keys of whose estimated cost the viewer may see (managed Teams and Projects, and their own runs),
    * sorted. Set only when the query has an `agent-cost` widget; the snapshot permission scope fixes it.
@@ -59,23 +100,72 @@ export const ANALYTICS_AGENT_USAGE_UNAVAILABLE_WARNING =
 export const MAX_ANALYTICS_AGENT_USAGE_RUNS = 500
 
 /**
- * Returns whether a metric adds up Agent Run telemetry usage.
+ * Returns whether a metric adds up Agent Run telemetry usage, the only metrics that group by model.
  *
  * @param metric - Metric key.
  * @returns Whether the metric is `agent-tokens` or `agent-cost`.
  */
-export function isAnalyticsAgentUsageMetric(metric: AnalyticsMetricKey): metric is 'agent-tokens' | 'agent-cost' {
+export function isAnalyticsAgentTelemetryMetric(metric: AnalyticsMetricKey): metric is 'agent-tokens' | 'agent-cost' {
   return metric === 'agent-tokens' || metric === 'agent-cost'
 }
 
 /**
- * Returns whether a query has a widget that reads Agent Run usage.
+ * Returns whether a metric rates the outcomes of finished Agent Runs (ADR 0126).
+ *
+ * @param metric - Metric key.
+ * @returns Whether the metric is one of {@link AnalyticsAgentOutcomeMetric}.
+ */
+export function isAnalyticsAgentOutcomeMetric(metric: AnalyticsMetricKey): metric is AnalyticsAgentOutcomeMetric {
+  return metric === 'agent-run-failure-rate' ||
+    metric === 'agent-rework-rate' ||
+    metric === 'agent-intervention-rate' ||
+    metric === 'agent-autonomy-rate'
+}
+
+/**
+ * Returns whether a metric reads the Agent Runs that finished in the period: their telemetry usage
+ * or their outcomes. A run that cannot read Agent Runs, such as a scheduled delivery, leaves these
+ * widgets with only a warning.
+ *
+ * @param metric - Metric key.
+ * @returns Whether the metric reads Agent Runs.
+ */
+export function isAnalyticsAgentUsageMetric(
+  metric: AnalyticsMetricKey,
+): metric is 'agent-tokens' | 'agent-cost' | AnalyticsAgentOutcomeMetric {
+  return isAnalyticsAgentTelemetryMetric(metric) || isAnalyticsAgentOutcomeMetric(metric)
+}
+
+/**
+ * Returns whether a query has a widget that reads Agent Runs.
  *
  * @param query - Normalized query.
  * @returns Whether the API must read Agent Run usage before computing the snapshot.
  */
-export function analyticsQueryReadsAgentUsage(query: Pick<AnalyticsQueryInput, 'widgets'>) {
+export function analyticsQueryReadsAgentUsage(query: { widgets: readonly Pick<AnalyticsWidget, 'metric'>[] }) {
   return query.widgets.some((widget) => isAnalyticsAgentUsageMetric(widget.metric))
+}
+
+/**
+ * Returns whether a query has an `agent-tokens` or `agent-cost` widget, which reads each run's
+ * telemetry usage.
+ *
+ * @param query - Normalized query.
+ * @returns Whether the API must read Agent Run telemetry usage.
+ */
+export function analyticsQueryReadsAgentTelemetry(query: { widgets: readonly Pick<AnalyticsWidget, 'metric'>[] }) {
+  return query.widgets.some((widget) => isAnalyticsAgentTelemetryMetric(widget.metric))
+}
+
+/**
+ * Returns whether a query has an Agent Run outcome widget, which needs every finished run of the
+ * period and the run history of their Work Items.
+ *
+ * @param query - Normalized query.
+ * @returns Whether the API must read Agent Run outcomes.
+ */
+export function analyticsQueryReadsAgentOutcomes(query: { widgets: readonly Pick<AnalyticsWidget, 'metric'>[] }) {
+  return query.widgets.some((widget) => isAnalyticsAgentOutcomeMetric(widget.metric))
 }
 
 /**
@@ -85,7 +175,7 @@ export function analyticsQueryReadsAgentUsage(query: Pick<AnalyticsQueryInput, '
  * @param query - Normalized query.
  * @returns Whether the API must read the viewer's managed Teams.
  */
-export function analyticsQueryReadsAgentCost(query: Pick<AnalyticsQueryInput, 'widgets'>) {
+export function analyticsQueryReadsAgentCost(query: { widgets: readonly Pick<AnalyticsWidget, 'metric'>[] }) {
   return query.widgets.some((widget: Pick<AnalyticsWidget, 'metric'>) => widget.metric === 'agent-cost')
 }
 

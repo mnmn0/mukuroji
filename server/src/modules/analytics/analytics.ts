@@ -81,7 +81,11 @@ import {
 import {
   ANALYTICS_AGENT_USAGE_UNAVAILABLE_WARNING,
   analyticsQueryReadsAgentCost,
+  isAnalyticsAgentOutcomeMetric,
+  isAnalyticsAgentTelemetryMetric,
   isAnalyticsAgentUsageMetric,
+  type AnalyticsAgentOutcomeMetric,
+  type AnalyticsAgentRunOutcome,
   type AnalyticsAgentUsage,
   type AnalyticsAgentUsageRun,
 } from './analytics-agent-usage'
@@ -185,6 +189,10 @@ const ANALYTICS_EXPORT_MESSAGES = Object.freeze({
       'milestone-trend': 'Milestone trend',
       'agent-tokens': 'Agent tokens',
       'agent-cost': 'Agent estimated cost',
+      'agent-run-failure-rate': 'Agent Run failure rate',
+      'agent-rework-rate': 'Agent rework rate',
+      'agent-intervention-rate': 'Agent intervention rate',
+      'agent-autonomy-rate': 'Agent autonomous completion rate',
       'evm-spi': 'Schedule performance index (SPI)',
       'evm-cpi': 'Cost performance index (CPI)',
       'evm-eac': 'Estimate at completion (EAC)',
@@ -297,6 +305,11 @@ const ANALYTICS_EXPORT_MESSAGES = Object.freeze({
       'milestone-trend': 'Milestone trend',
       'agent-tokens': 'エージェントのトークン',
       'agent-cost': 'エージェントの推定費用',
+      // The embedded Japanese PDF font subset lacks most glyphs of these labels, so they stay in Latin script.
+      'agent-run-failure-rate': 'Agent Run failure rate',
+      'agent-rework-rate': 'Agent rework rate',
+      'agent-intervention-rate': 'Agent intervention rate',
+      'agent-autonomy-rate': 'Agent autonomous completion rate',
       'evm-spi': 'スケジュール効率指数（SPI）',
       'evm-cpi': 'コスト効率指数（CPI）',
       'evm-eac': '完了時総見積（EAC）',
@@ -821,6 +834,38 @@ export const ANALYTICS_METRIC_DEFINITIONS: Readonly<Record<
     unit: 'usd',
     description:
       'Adds up the estimated cost in US dollars that the agent runtime reported for the Agent Runs that finished in the period, counting only runs whose cost the viewer may see: every run for a Workspace administrator or Team manager, the runs of a Project for its manager, and the viewer\'s own runs.',
+  }),
+  'agent-run-failure-rate': Object.freeze({
+    key: 'agent-run-failure-rate',
+    version: 1,
+    label: 'Agent Run failure rate',
+    unit: 'percent',
+    description:
+      'Percentage of the Agent Runs that finished in the period as failed, among the runs that did not stop as paused. A paused run hands the Work Item to a person on purpose and is neither a success nor a failure.',
+  }),
+  'agent-rework-rate': Object.freeze({
+    key: 'agent-rework-rate',
+    version: 1,
+    label: 'Agent rework rate',
+    unit: 'percent',
+    description:
+      'Percentage of the Agent Runs that finished in the period that were rework: the previous run of the Work Item had finished as failed or completed. Runs whose previous run was not read are left out.',
+  }),
+  'agent-intervention-rate': Object.freeze({
+    key: 'agent-intervention-rate',
+    version: 1,
+    label: 'Agent intervention rate',
+    unit: 'percent',
+    description:
+      'Percentage of the Agent Runs that finished in the period that a person released or another agent instance took over.',
+  }),
+  'agent-autonomy-rate': Object.freeze({
+    key: 'agent-autonomy-rate',
+    version: 1,
+    label: 'Agent autonomous completion rate',
+    unit: 'percent',
+    description:
+      'Percentage of the Agent Runs that finished in the period that completed without a person: the run finished as completed, reported no blocker or handoff, and did not resume a paused run. Completed runs whose reports were not all read are left out.',
   }),
   'evm-spi': Object.freeze({
     key: 'evm-spi',
@@ -2461,7 +2506,7 @@ function normalizeWidgets(value: unknown): AnalyticsWidget[] {
         'Only time in status widgets group by work phase.',
       )
     }
-    if (groupBy?.dimension === 'model' && !isAnalyticsAgentUsageMetric(metric)) {
+    if (groupBy?.dimension === 'model' && !isAnalyticsAgentTelemetryMetric(metric)) {
       throw invalid(
         'AnalyticsGroupByInvalid',
         'Only Agent tokens and Agent estimated cost widgets group by model.',
@@ -3165,6 +3210,70 @@ function calculateAgentUsageMetric(
   }
 }
 
+/** Warning of an Agent Run outcome widget whose period has no finished run. */
+const ANALYTICS_AGENT_OUTCOME_NO_RUNS_WARNING = 'No Agent Runs finished in this period.'
+
+/**
+ * Decides how one finished run counts toward an Agent Run outcome metric (ADR 0126).
+ *
+ * @param metric - Outcome metric.
+ * @param run - Finished run.
+ * @returns `true` for the numerator, `false` for the denominator only, or `undefined` when the run
+ *   is left out: a paused run for the failure rate, and a run whose rework or autonomy is unknown.
+ */
+function classifyAgentRunOutcome(metric: AnalyticsAgentOutcomeMetric, run: AnalyticsAgentRunOutcome): boolean | undefined {
+  if (metric === 'agent-run-failure-rate') return run.outcome === 'paused' ? undefined : run.outcome === 'failed'
+  if (metric === 'agent-rework-rate') return run.rework
+  if (metric === 'agent-intervention-rate') return run.outcome === 'released' || run.outcome === 'superseded'
+  return run.outcome === 'completed' ? run.autonomous : false
+}
+
+/**
+ * Rates the outcomes of the Agent Runs that finished between two instants on the given Work Items
+ * (ADR 0126). Each counted run adds one evidence item whose value is 1 when it is in the
+ * numerator and 0 otherwise.
+ *
+ * @param metric - Outcome metric.
+ * @param facts - Filtered Work Item facts of the group or bucket.
+ * @param agentUsage - Authorized Agent Run usage with outcomes; without outcomes nothing counts.
+ * @param from - First finish instant counted, inclusive.
+ * @param to - Last finish instant counted, inclusive.
+ * @returns Percentage, the number of runs counted, evidence, and warnings.
+ */
+function calculateAgentOutcomeMetric(
+  metric: AnalyticsAgentOutcomeMetric,
+  facts: readonly AnalyticsWorkItemFact[],
+  agentUsage: AnalyticsAgentUsage | undefined,
+  from: number,
+  to: number,
+): MetricComputation {
+  const samples = facts.flatMap((fact) =>
+    (agentUsage?.outcomes?.get(workItemKey(fact.state.teamId, fact.state.id)) ?? [])
+      .filter((run) => run.finishedAt >= from && run.finishedAt <= to)
+      .map((run) => ({ fact, run, counted: classifyAgentRunOutcome(metric, run) }))
+  )
+  const counted = samples.flatMap((sample) => sample.counted === undefined ? [] : [{ ...sample, counted: sample.counted }])
+  const unknown = samples.filter((sample) =>
+    sample.counted === undefined && !(metric === 'agent-run-failure-rate' && sample.run.outcome === 'paused')
+  ).length
+  const hits = counted.filter((sample) => sample.counted).length
+  return {
+    value: counted.length === 0 ? null : roundMetric((hits / counted.length) * 100),
+    sampleSize: counted.length,
+    evidence: counted.map(({ fact, run, counted: hit }) => {
+      const item = createFactEvidence(fact, metric, run.finishedAt, hit ? 1 : 0)
+      // Runs of one Work Item can finish at the same instant, so the run tells their evidence apart.
+      return { ...item, id: hashCanonical({ metric, teamId: fact.state.teamId, workItemId: fact.state.id, runId: run.runId }) }
+    }),
+    warnings: [
+      ...(samples.length === 0 ? [ANALYTICS_AGENT_OUTCOME_NO_RUNS_WARNING] : []),
+      ...(unknown === 0
+        ? []
+        : [`${unknown} Agent Run(s) were left out because their Work Item has more runs or reports than one read returns.`]),
+    ],
+  }
+}
+
 /**
  * Status stretches already built per fact. A fact never changes after it is built and carries its
  * own `stateAsOf`, so buckets that share a fact reuse one walk of its history.
@@ -3848,7 +3957,10 @@ function calculateMetric(
     // Earned value is measured per Project, not per Work Item, so it adds no Work Item evidence.
     return { value: null, sampleSize: 0, evidence: [], warnings: [] }
   }
-  if (isAnalyticsAgentUsageMetric(metric)) {
+  if (isAnalyticsAgentOutcomeMetric(metric)) {
+    return calculateAgentOutcomeMetric(metric, facts, normalized.agentUsage, from, Math.min(to, evaluationAt))
+  }
+  if (isAnalyticsAgentTelemetryMetric(metric)) {
     return calculateAgentUsageMetric(metric, facts, normalized.agentUsage, from, Math.min(to, evaluationAt))
   }
   if (metric === 'status-time') {
@@ -6904,6 +7016,10 @@ function readMetricKey(value: unknown): AnalyticsMetricKey {
     value === 'milestone-trend' ||
     value === 'agent-tokens' ||
     value === 'agent-cost' ||
+    value === 'agent-run-failure-rate' ||
+    value === 'agent-rework-rate' ||
+    value === 'agent-intervention-rate' ||
+    value === 'agent-autonomy-rate' ||
     value === 'evm-spi' ||
     value === 'evm-cpi' ||
     value === 'evm-eac' ||

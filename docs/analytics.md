@@ -267,6 +267,24 @@ warning だけを返します（hash にも Team を加えません）。
 Run のトークン・推定費用を request の model ごとに分け、model ごとの group にします。1 つの Run が複数の model を
 使った場合は、それぞれの group に 1 Run として数えます。他の metric で `model` を指定すると `AnalyticsGroupByInvalid` です。
 
+### Agent Run の結果（失敗率・手戻り率・介入率・自律完遂率）
+
+[ADR 0126](adr/0126-ai-driven-development-scorecard.md)。期間中に終わった Agent Run を分母にした割合（%）です。
+Run は agent-tokens と同じく index から読み（同じ上限と `413`）、telemetry のない Run も数えます。
+
+| metric | 分子 | 分母 |
+| --- | --- | --- |
+| `agent-run-failure-rate` | `failed` | `paused` 以外の Run |
+| `agent-rework-rate` | 同じ Work Item の直前の Run が `failed` か `completed` | 直前の Run が分かる Run |
+| `agent-intervention-rate` | `released` と `superseded` | すべての Run |
+| `agent-autonomy-rate` | `completed` で、`blocker`・`handoff` の報告がなく、`resumedFromRunId` がない | 自律かどうか分かる Run |
+
+手戻りと自律を決めるため、Run のある Work Item ごとに Run 一覧（新しい順に 100 件）と、完了 Run に報告があれば
+報告一覧（新しい順に 300 件）を読みます。読んだ範囲より古い直前の Run と、読み切れなかった報告は「不明」として
+分母から外し、件数を warning で返します。Evidence と table は Run ごとに 1 行で、値は分子なら 1、そうでなければ 0 です。
+費用を含まないので permission scope hash は変わりません。`model` での group は `AnalyticsGroupByInvalid` です。
+Software factory のない環境と定期配信の runner では、agent-tokens と同じ warning だけを返します。
+
 ### Time in status
 
 [ADR 0115](adr/0115-work-phases.md)。`status-time` は、Work Item の履歴（`workflowStatusId` と `statusCategory` の変更）から

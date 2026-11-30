@@ -348,6 +348,10 @@ const metricKeys = [
   'milestone-trend',
   'agent-tokens',
   'agent-cost',
+  'agent-run-failure-rate',
+  'agent-rework-rate',
+  'agent-intervention-rate',
+  'agent-autonomy-rate',
   'evm-spi',
   'evm-cpi',
   'evm-eac',
@@ -388,6 +392,10 @@ const metricLabelKeys: Record<AnalyticsMetricKey, MessageKey> = {
   'milestone-trend': 'analytics.metric.milestoneTrend',
   'agent-tokens': 'analytics.metric.agentTokens',
   'agent-cost': 'analytics.metric.agentCost',
+  'agent-run-failure-rate': 'analytics.metric.agentRunFailureRate',
+  'agent-rework-rate': 'analytics.metric.agentReworkRate',
+  'agent-intervention-rate': 'analytics.metric.agentInterventionRate',
+  'agent-autonomy-rate': 'analytics.metric.agentAutonomyRate',
   'evm-spi': 'analytics.metric.evmSpi',
   'evm-cpi': 'analytics.metric.evmCpi',
   'evm-eac': 'analytics.metric.evmEac',
@@ -408,6 +416,10 @@ const metricDescriptionKeys: Record<AnalyticsMetricKey, MessageKey> = {
   'milestone-trend': 'analytics.metricDescription.milestoneTrend',
   'agent-tokens': 'analytics.metricDescription.agentTokens',
   'agent-cost': 'analytics.metricDescription.agentCost',
+  'agent-run-failure-rate': 'analytics.metricDescription.agentRunFailureRate',
+  'agent-rework-rate': 'analytics.metricDescription.agentReworkRate',
+  'agent-intervention-rate': 'analytics.metricDescription.agentInterventionRate',
+  'agent-autonomy-rate': 'analytics.metricDescription.agentAutonomyRate',
   'evm-spi': 'analytics.metricDescription.evmSpi',
   'evm-cpi': 'analytics.metricDescription.evmCpi',
   'evm-eac': 'analytics.metricDescription.evmEac',
@@ -3441,6 +3453,9 @@ function formatAnalyticsWarning(
   if (warning === 'No Agent Runs with usage finished in this period.') {
     return t('analytics.warning.noAgentUsage')
   }
+  if (warning === 'No Agent Runs finished in this period.') {
+    return t('analytics.warning.noAgentRuns')
+  }
   if (warning === 'Earned value is not available for this run.') {
     return t('analytics.warning.earnedValueUnavailable')
   }
@@ -3454,6 +3469,7 @@ function formatAnalyticsWarning(
     [/^(\d+) Agent Run\(s\) whose cost you may not see were left out of the estimated cost\.$/u, 'analytics.warning.agentCostHidden'],
     [/^(\d+) Agent Run\(s\) reported no estimated cost and counted as zero\.$/u, 'analytics.warning.agentCostMissing'],
     [/^(\d+) Agent Run\(s\) had more usage than one read returns, so the total is a lower bound\.$/u, 'analytics.warning.agentUsageTruncated'],
+    [/^(\d+) Agent Run\(s\) were left out because their Work Item has more runs or reports than one read returns\.$/u, 'analytics.warning.agentOutcomeUnknown'],
     [/^(\d+) Project\(s\) you do not manage were left out of the earned value\.$/u, 'analytics.warning.earnedValueUnmanaged'],
     [/^(\d+) Project\(s\) have no baseline with planned effort and were left out\.$/u, 'analytics.warning.earnedValueWithoutBaseline'],
   ] as const satisfies readonly (readonly [RegExp, MessageKey])[]

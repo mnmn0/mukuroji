@@ -30,13 +30,19 @@ export {
   type AnalyticsWorkflowStatusCatalog,
   type AnalyticsWorkflowStatusEntry,
 } from './analytics-status-time'
-/** Agent Run telemetry usage read by the `agent-tokens` and `agent-cost` metrics (ADR 0061). */
+/**
+ * Agent Run telemetry usage read by the `agent-tokens` and `agent-cost` metrics (ADR 0061), and the
+ * run outcomes read by the Agent Run outcome metrics (ADR 0126).
+ */
 export {
   ANALYTICS_AGENT_USAGE_UNAVAILABLE_WARNING,
   MAX_ANALYTICS_AGENT_USAGE_RUNS,
   analyticsQueryReadsAgentCost,
+  analyticsQueryReadsAgentOutcomes,
+  analyticsQueryReadsAgentTelemetry,
   analyticsQueryReadsAgentUsage,
   analyticsSnapshotReadAgentCost,
+  type AnalyticsAgentRunOutcome,
   type AnalyticsAgentUsage,
   type AnalyticsAgentUsageRun,
 } from './analytics-agent-usage'

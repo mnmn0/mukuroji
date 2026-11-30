@@ -577,6 +577,10 @@ describe('Analytics metric engine', () => {
       'milestone-trend': null,
       'agent-tokens': null,
       'agent-cost': null,
+      'agent-run-failure-rate': null,
+      'agent-rework-rate': null,
+      'agent-intervention-rate': null,
+      'agent-autonomy-rate': null,
       // Earned value is read by the API per Project; without it the widgets carry only a warning.
       'evm-spi': null,
       'evm-cpi': null,

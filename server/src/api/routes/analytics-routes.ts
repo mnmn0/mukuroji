@@ -63,6 +63,8 @@ import { createAnalyticsMilestoneScopeKey } from '../../modules/analytics/analyt
 import type { AnalyticsWorkflowStatusCatalog } from '../../modules/analytics/analytics-status-time'
 import {
   analyticsQueryReadsAgentCost,
+  analyticsQueryReadsAgentOutcomes,
+  analyticsQueryReadsAgentTelemetry,
   analyticsQueryReadsAgentUsage,
   analyticsSnapshotReadAgentCost,
 } from '../../modules/analytics/analytics-agent-usage'
@@ -841,7 +843,11 @@ async function executeNormalizedAnalyticsQuery(
         selectAnalyticsWorkItemsMatchingFilter({ ...authorized, filter: normalizedQuery.filter, asOf: normalizedQuery.asOf }),
         authorized.workItems,
         normalizedQuery.filter.period,
-        analyticsQueryReadsAgentCost(normalizedQuery),
+        {
+          usage: analyticsQueryReadsAgentTelemetry(normalizedQuery),
+          cost: analyticsQueryReadsAgentCost(normalizedQuery),
+          outcomes: analyticsQueryReadsAgentOutcomes(normalizedQuery),
+        },
         normalizedQuery.asOf,
       )
     : undefined
@@ -911,13 +917,18 @@ async function executeAnalyticsEvidenceQuery(
     normalizedEvidence.filter,
     normalizedEvidence.asOf,
   )
-  const agentUsage = normalizedEvidence.metric === 'agent-tokens' || normalizedEvidence.metric === 'agent-cost'
+  const evidenceQuery = { widgets: [{ metric: normalizedEvidence.metric }] }
+  const agentUsage = analyticsQueryReadsAgentUsage(evidenceQuery)
     ? await readAuthorizedAnalyticsAgentUsage(
         principal,
         selectAnalyticsWorkItemsMatchingFilter({ ...authorized, filter: normalizedEvidence.filter, asOf: normalizedEvidence.asOf }),
         authorized.workItems,
         normalizedEvidence.filter.period,
-        normalizedEvidence.metric === 'agent-cost',
+        {
+          usage: analyticsQueryReadsAgentTelemetry(evidenceQuery),
+          cost: analyticsQueryReadsAgentCost(evidenceQuery),
+          outcomes: analyticsQueryReadsAgentOutcomes(evidenceQuery),
+        },
         normalizedEvidence.asOf,
       )
     : undefined
