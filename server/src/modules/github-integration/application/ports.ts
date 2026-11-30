@@ -363,6 +363,14 @@ export type GitHubRepositoryFile = {
   blobSha: string
 }
 
+/** What a comparison read of one pull request's reviews and check suites. */
+export type GitHubPullRequestActivityRead = {
+  /** The reviews, then the check suites read. */
+  items: GitHubActivityRead[]
+  /** Why the check suites could not be read after the reviews, if they could not. */
+  failure?: unknown
+}
+
 /** Reads the GitHub items ingested as read-only copies (ADR 0112). */
 export interface GitHubActivityGateway {
   /**
@@ -432,9 +440,10 @@ export interface GitHubActivityGateway {
    * @param reference - Repository.
    * @param number - Pull request number.
    * @param syncedAt - Read time.
-   * @returns The reviews and check suites, or none when GitHub no longer shows the pull request.
+   * @returns The reviews and check suites read, none when GitHub no longer shows the pull request,
+   *   and the failure of the check suite read, which leaves the reviews to be stored.
    */
-  listPullRequestActivity(reference: GitHubRepositoryReference, number: number, syncedAt: string): Promise<GitHubActivityRead[]>
+  listPullRequestActivity(reference: GitHubRepositoryReference, number: number, syncedAt: string): Promise<GitHubPullRequestActivityRead>
   /**
    * Reads commits by SHA with one request.
    *

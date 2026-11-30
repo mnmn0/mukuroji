@@ -234,6 +234,8 @@ export function parseGitHubDocument(
   reference: GitHubRepositoryReference,
   syncedAt: string,
 ): GitHubActivityRead | null {
+  // A directory at the path answers with the array of its entries: the file is gone.
+  if (Array.isArray(value)) return null
   const file = requireRecord(value, 'contents')
   if (
     file.type !== 'file' || file.encoding !== 'base64' || typeof file.content !== 'string' ||

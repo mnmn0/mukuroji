@@ -97,7 +97,7 @@ worker は次の job で GitHub の今の状態を REST / GraphQL で読み直�
 | `issue_comment`・`pull_request_review_comment` | そのコメント |
 | `pull_request_review` | そのレビュー |
 | `check_suite` | その check suite |
-| `push` | push された commit（20 個ずつ、2,048 個まで）。default branch なら、変わった file のうち文書の拡張子のもの 500 個まで（消された file を先に）を 10 個ずつの job に分け、各 job が文書の path に合うものを読む |
+| `push` | push された commit（20 個ずつ、2,048 個まで）。default branch なら、変わった file のうち文書の拡張子のもの 500 個まで（消された file を先に。path が長いときは合計 512 KiB まで）を 10 個ずつの job に分け、各 job が文書の path に合うものを読む |
 
 - 題名・本文・branch 名・commit message から Work Item のキー（大文字の `MK-123` の形。branch 名は小文字でも可で、
   `fix-mk-123-login` のように `-` や `/` でつないだ中からも拾います。`fix-mk-123login` のように英数字が続くものは拾いません。文書の写しが持つ既定ブランチ名からは拾いません）と、
@@ -114,14 +114,14 @@ worker は次の job で GitHub の今の状態を REST / GraphQL で読み直�
   保存済みの issue とコメント、終わっていない check suite は 1 回 50 件ずつ GitHub に聞き直し、消されたものの写しを消し、変わったものを書き直します
   （pull request は消されないので、終わった check suite は再要求されない限り変わらないので聞き直しません）。1 件の聞き直しが失敗しても残りは聞き続けます。同じ照合で一覧から保存したコメントが、
   聞き直したときに消えていたら、その場で写しを消します。
-  一覧で読んだ pull request は、そのレビュー（300 件まで）と head commit の check suite も読み直します。読めなかった pull request は
-  50 件まで覚えておき、次の照合で先に読み直します。レビューと check suite は
+  一覧で読んだ pull request は、そのレビュー（300 件まで）と head commit の check suite（300 件まで）も読み直します。check suite が読めなくても、
+  読めたレビューは保存します。読めなかった pull request は 50 件まで覚えておき、次の照合で先に読み直します。レビューと check suite は
   それ自体の一覧がないので、webhook を取りこぼし、pull request も更新されなければ、次の event まで古いままです。
 - GitHub が一覧を断ったとき（Issues の権限を承認する前など）、その一覧は前の位置のまま残し、文書とほかの一覧の照合は続けます。
   cursor を保存した後に照合を失敗として報告し、次の照合でその一覧を前の位置から読みます。まだ一度も読めていない一覧は、
   最初の照合で読むはずだった 90 日前から読みます（時間切れで読めなかった一覧も同じです）。
 - 文書は 3 つの一覧より先に照合し、照合の時間の半分（1 分）まで読みます。読み残した文書（50 file を超えて変わっていた分も）は次の毎時の reconcile で続けて読みます。
-  途中の file の読み取りに失敗したときは、それまでに読めた文書を書いてから照合を失敗にします。
+  途中の file の読み取りに失敗したときは、それまでに読めた文書を書き、tree から消えた文書の写しを消してから照合を失敗にします。
 - 1 回の照合は 2 分で区切ります。読んだ所までを cursor に保存し、続きは次の毎時の reconcile で読みます（切れた一覧がなく、
   文書やコメントの聞き直しが残っただけでも次の毎時に続けます）。一覧は 1 分を過ぎたら次の page を読まずにそこで切り、読んだ分を書きます。毎時の reconcile は
   始めてから 2 分を過ぎたら新しい照合を始めず、残りの repository は次の回に回します（Lambda の 5 分の timeout に収めるため）。
@@ -129,10 +129,14 @@ worker は次の job で GitHub の今の状態を REST / GraphQL で読み直�
 - 文書は、blob SHA が同じでも既定ブランチが変わっていれば読み直し、link を今の branch に向けます。文書の path の指定から外れた文書の写しは、
   tree が切れていても消します。tree から消えた文書は、tree が切れていないときだけ消します。
   tree が大きすぎて読めない（4 MiB を超える）repository は、tree にないことによる削除を飛ばし、文書は push の webhook で更新します。
+  tree が切れる repository では、1 回の push で変わった文書の拡張子の file が上の上限（500 個、または path の合計 512 KiB）を超えると、
+  上限から外れた file の追加・変更・削除は、切れた tree に載っていない限り照合でも反映されず、写しは古いままになります。
+  直すには、その file を後の push でもう一度変更（消えた file は同じ path で追加して消し直す）し、上限に収まる push に含めてください。
   GitHub の tree の応答に一覧か `truncated` がない、または path か SHA のない file があるときは、file がないとは見なさず照合を失敗にします。
   文書は読み終えてから既定ブランチをもう一度確かめ、変わっていたらその回の文書は書きません（push の job も同じ）。
   文書の写しを消す処理も 2 分で止め、残りは次の毎時の reconcile で消します。
 - 照合の cursor も、写しと同じく Workspace が閉鎖を始めていたら保存しません。
+- commit は push の webhook だけで読みます。push の webhook を取りこぼした commit は、照合でも補われず、Work Item に表示されません。
 - link を外した repository の写しと索引は、毎時の reconcile が 1 回 500 行ずつ消します。
 - 閉じた Workspace には写しを書きません。
 

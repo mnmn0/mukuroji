@@ -38,6 +38,12 @@ export const GITHUB_PUSH_JOB_MAX_PATHS = 10
  */
 const GITHUB_PUSH_MAX_PATHS = 500
 
+/**
+ * Most bytes the changed files of one push take as JSON: the push's jobs go to the queue as one
+ * fan-out message, which SQS caps at 1 MiB, beside up to 2,048 commit SHAs.
+ */
+const GITHUB_PUSH_MAX_PATH_BYTES = 512 * 1_024
+
 /** Longest file path a push job carries. */
 const FILE_PATH_MAX_LENGTH = 1_024
 
@@ -251,7 +257,7 @@ function interpretTargets(eventName: string, payload: Record<string, unknown>): 
       const defaultBranch = isRecord(payload.repository) && payload.repository.default_branch === branch
       const { shas, paths } = readPushedCommits(payload.commits)
       // Every pushed commit is read: commits are not listed by the daily comparison, so the push is
-      // split into jobs of at most 20 commits and 50 changed possible documents each.
+      // split into jobs of at most 20 commits and 10 changed possible documents each.
       const documentPaths = defaultBranch ? paths : []
       const pushJobs: GitHubSyncJobWork[] = []
       for (let part = 0; part === 0 || part * GITHUB_PUSH_JOB_MAX_COMMITS < shas.length || part * GITHUB_PUSH_JOB_MAX_PATHS < documentPaths.length; part += 1) {
@@ -275,12 +281,14 @@ function interpretTargets(eventName: string, payload: Record<string, unknown>): 
  *
  * @param value - `commits` array of the push payload.
  * @returns Up to {@link GITHUB_PUSH_MAX_COMMITS} SHAs, the most recent ones, and up to
- *   {@link GITHUB_PUSH_MAX_PATHS} paths, removed ones first.
+ *   {@link GITHUB_PUSH_MAX_PATHS} paths of at most {@link GITHUB_PUSH_MAX_PATH_BYTES} bytes in all,
+ *   removed ones first.
  */
 function readPushedCommits(value: unknown): { shas: string[], paths: string[] } {
   if (!Array.isArray(value)) return { shas: [], paths: [] }
   const shas: string[] = []
   const paths = new Set<string>()
+  let pathBytes = 0
   for (const commit of value) {
     if (!isRecord(commit)) continue
     const sha = readSha(commit.id)
@@ -293,7 +301,12 @@ function readPushedCommits(value: unknown): { shas: string[], paths: string[] } 
       const listed = isRecord(commit) ? commit[field] : undefined
       if (!Array.isArray(listed)) continue
       for (const path of listed) {
-        if (paths.size < GITHUB_PUSH_MAX_PATHS && isDocumentCandidate(path)) paths.add(path)
+        if (paths.size >= GITHUB_PUSH_MAX_PATHS || !isDocumentCandidate(path) || paths.has(path)) continue
+        // Long paths stop the list before the count does, so the fan-out message stays within SQS's cap.
+        const bytes = new TextEncoder().encode(JSON.stringify(path)).length
+        if (pathBytes + bytes > GITHUB_PUSH_MAX_PATH_BYTES) continue
+        pathBytes += bytes
+        paths.add(path)
       }
     }
   }

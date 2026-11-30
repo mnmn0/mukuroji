@@ -381,7 +381,10 @@ async function readPullRequestActivity(
   failures: unknown[],
 ): Promise<void> {
   try {
-    for (const extra of await dependencies.gateway.listPullRequestActivity(reference, number, clock.readTime())) await writer.write(extra)
+    const read = await dependencies.gateway.listPullRequestActivity(reference, number, clock.readTime())
+    // The reviews are stored even when the check suites could not be read after them.
+    for (const extra of read.items) await writer.write(extra)
+    if (read.failure !== undefined) throw read.failure
     retries.delete(number)
   } catch (error) {
     retries.add(number)
@@ -589,7 +592,7 @@ export async function purgeUnlinkedGitHubActivity(
  * @param writer - Writer of this run.
  * @param clock - Clock of this run.
  * @returns Whether documents were left unread or copies left to remove for lack of time.
- * @throws The first document read that failed, after the others are written.
+ * @throws The first document read that failed, after the others and the removals are written.
  */
 async function compareDocuments(
   dependencies: GitHubActivityDependencies,
@@ -630,18 +633,23 @@ async function compareDocuments(
   // next comparison, at the next hourly reconcile, reads them from the new branch.
   if (reads === null) return changed.length > 0
   for (const document of reads.documents) await applyDocument(writer, document.target, document.result, document.syncedAt)
-  if (reads.error !== undefined) throw reads.error
   // Documents past the read cap are left too, so the next hourly reconcile goes on with them.
-  const left = reads.documents.length < outdated.length
-  // A cut listing cannot prove that a file is gone.
-  if (listing.truncated) return left
-  const present = new Set(files.map((file) => file.path))
-  for (const version of stored.values()) {
-    if (clock.spent()) return true
-    if (version.tombstone || version.path === undefined || present.has(version.path) || !isGitHubDocumentPath(version.path, patterns)) continue
-    // The tombstone carries the time of the tree read, so a push read after it still wins.
-    await writer.apply(documentIdentity(link, version.path), null, listedAt)
+  let left = reads.documents.length < outdated.length
+  // A cut listing cannot prove that a file is gone. A failed read of another document does not
+  // keep the copies of files the full tree shows gone: they are removed before it is reported.
+  if (!listing.truncated) {
+    const present = new Set(files.map((file) => file.path))
+    for (const version of stored.values()) {
+      if (clock.spent()) {
+        left = true
+        break
+      }
+      if (version.tombstone || version.path === undefined || present.has(version.path) || !isGitHubDocumentPath(version.path, patterns)) continue
+      // The tombstone carries the time of the tree read, so a push read after it still wins.
+      await writer.apply(documentIdentity(link, version.path), null, listedAt)
+    }
   }
+  if (reads.error !== undefined) throw reads.error
   return left
 }
 

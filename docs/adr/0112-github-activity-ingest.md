@@ -36,6 +36,11 @@ Work Item に link した issue の title・説明・open/closed だけを同期
 - 読み直して GitHub が `404`・`410` を返したら、消された（または読めなくなった）ものとして写しを消す。
   `301` は issue の移管と repository の改名のどちらでも返るので、repository の今の名前を読み直し、読んだときの名前と同じ
   （移管）なら写しを消し、違う（改名）か名前を読めない（`403`・`404`）なら消さずに失敗にして、後で読み直す。
+- job は始めに repository の名前を変わらない ID で読み直し、その名前で読む。読む間に改名され、古い名前を別の repository が
+  使い始めると、その名前の項目が `200` で返ることがある。pull request は応答の `base.repo.id` が link の repository ID と
+  違えば書かずに失敗にし、次の試行で名前を読み直す。issue の応答には repository ID がないので確かめられず、
+  1 つの job の間に改名と古い名前の再利用が両方起きたときは、別の repository の issue を写すことがある（既知の制約。
+  次の照合の聞き直しは今の名前で読むので、その番号の issue に書き直される）。
 
 ### 保存 key
 
@@ -99,6 +104,8 @@ ADR 0079 と同じく Planning table の Workspace の partition に置く。新
   webhook の受け口は link の path を知らないので、500 個は path に合わない file も数える。tree が切れる repository で
   1 回の push で変わった file が 500 個を超えると、その後ろの文書の追加・変更・削除は、切れた tree に載っていない限り
   照合でも反映されず、後の push でその file が 500 個の中に入るまで写しは古いままになる。回復を保証しない既知の制約とする。
+  push の job は 1 つの SQS message（1 MiB まで）でまとめて積むので、変わった file の path は JSON で合計 512 KiB までにし、
+  長い path が多い push は 500 個より手前で切る（切れた分は上と同じ既知の制約）。
   処理する時点で GitHub に今の default branch を聞き、push 先がもう default branch でなければ文書は読まない。
 
 ### 取りこぼしの照合
@@ -135,8 +142,9 @@ ADR 0079 と同じく Planning table の Workspace の partition に置く。新
     1 件の聞き直しが失敗しても残りは聞き続け、cursor を保存した後で最初の失敗を報告する。
     どこまで聞いたかは cursor に残し、次の照合で続きから聞く。種類の途中や種類の前で時間切れになったときも、
     聞き終えた所（種類だけのときはその種類の先頭）を残す。
-  - 一覧で pull request を書いたときは、その pull request のレビュー（3 page、300 件まで）と head commit の check suite も
-    読んで書く。レビューと check suite には更新の一覧がないので、webhook を取りこぼしても、pull request が更新されれば
+  - 一覧で pull request を書いたときは、その pull request のレビュー（3 page、300 件まで）と head commit の check suite
+    （3 page、300 件まで）も読んで書く。GitHub はどちらも古い順にしか返さないので、それを超えた分は webhook を取りこぼすと
+    補われない（既知の制約）。check suite が読めなかったときも、読めたレビューは書いてから、その pull request を読み直しに残す。レビューと check suite には更新の一覧がないので、webhook を取りこぼしても、pull request が更新されれば
     その日の照合で写しが追いつく。GitHub はレビューの投稿と commit の push で pull request の更新時刻を進めるので、
     新しいレビューと新しい head commit の check suite は、その pull request が一覧に出ることで照合の対象になる。
     check suite の完了は pull request の更新時刻を進めないので、終わっていない check suite の聞き直しで補う。
@@ -150,7 +158,8 @@ ADR 0079 と同じく Planning table の Workspace の partition に置く。新
     default branch の tree を読み、文書の path に合う file のうち、保存済みの blob SHA か branch が違うものを 50 file まで、
     照合の時間の半分（1 分）までに読む。読み残したとき（50 file を超えて変わっていたときや、読む途中で既定ブランチが
     変わったときも）は cursor に `unfinished` を残し、次の毎時に続ける。
-    途中の file の読み取りが失敗したときは、それまでに読めた文書を書いてから照合を失敗にする。
+    途中の file の読み取りが失敗したときは、それまでに読めた文書を書き、tree にない file の写しを消してから照合を失敗にする。
+    path が file からディレクトリに変わったとき（contents API が配列で答える）は、file が消えたものとして写しを消す。
     文書の path に合わなくなった写しは tree が切れていても消し、tree にない file の写しは tree が切れていないときだけ消す。
     tree の応答に一覧か `truncated` がない、または blob に path か SHA がなければ、その file がないとは見なさず照合を失敗にする。
   - 文書は読み終えてから default branch をもう一度読み、変わっていたら読んだ文書も tree にないことによる削除も書かない
@@ -169,6 +178,10 @@ ADR 0079 と同じく Planning table の Workspace の partition に置く。新
 - link した直後は、90 日以内に更新された issue・pull request・コメントと、文書をすべて同じ上限で読む。
 - レビューと check suite は一覧で照合できないので、webhook を取りこぼしたうえで pull request も更新されないと、
   次の event まで写しが古い（終わっていない check suite は聞き直しで追いつく）。
+- commit には更新の一覧がなく、毎日の照合は commit を読まない。push の webhook を取りこぼすと、その push の commit の写しは
+  作られず、後から補う手段もない（#827 の「取りこぼしは日次照合で補う」の例外として認める既知の制約。commit は変わらないので
+  届いた push で読めば足り、取りこぼしを補うには branch ごとに commit の履歴を毎日読む必要があり、API 呼び出しが branch と
+  commit の数だけ増えるため）。
 - 毎時の reconcile は、照合の位置を読めなくても pull request の snapshot の読み直しは続け、照合と後始末だけを飛ばして最後に失敗を返す。
 - link を外した repository の後始末は、一覧を読んだ後に照合が位置を書き換えていたら（cursor の書き込み回数 `marks` が違えば）
   位置を消さない。

@@ -1025,7 +1025,8 @@ function parseStoredRow(row: Record<string, unknown>, workspaceId: string): GitH
   const { syncedAt } = row
   if (
     row.workspaceId !== workspaceId || row.schemaVersion !== SCHEMA_VERSION ||
-    !identity || typeof syncedAt !== 'string' || row.recordKey !== githubActivityRecordKey(identity)
+    // Writes compare read times as strings, which orders only canonical UTC times.
+    !identity || !isUtcTime(syncedAt) || row.recordKey !== githubActivityRecordKey(identity)
   ) {
     throw corrupt()
   }

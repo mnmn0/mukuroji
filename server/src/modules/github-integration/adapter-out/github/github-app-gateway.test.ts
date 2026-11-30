@@ -379,7 +379,7 @@ test('reads a pull request named by a pull request delivery from the pulls API a
     requested.push(new URL(url).pathname)
     return json(200, {
       number: 5, title: 'Login MK-1', body: '', html_url: 'https://github.com/acme/app/pull/5', state: 'open', merged_at: null,
-      head: { ref: 'mk-1-login' }, updated_at: '2026-11-27T00:00:00Z', user: { login: 'alice' },
+      head: { ref: 'mk-1-login' }, base: { repo: { id: 42 } }, updated_at: '2026-11-27T00:00:00Z', user: { login: 'alice' },
     })
   }
   const gateway = new GitHubAppHttpGateway(new CachedGitHubAppCredentialSource(async () => secret), fetchImplementation, () => Date.parse('2026-11-28T01:00:00Z'))
@@ -471,6 +471,8 @@ test('reads a pull request\'s reviews and its head commit\'s check suites, and n
   const requested: string[] = []
   const head = 'a'.repeat(40)
   let pullStatus = 200
+  let suitesStatus = 200
+  let baseRepositoryId = 42
   const fetchImplementation: GitHubFetch = async (url) => {
     if (url.endsWith('/access_tokens')) return json(201, { token: 'ghs_installation', expires_at: '2026-11-28T02:00:00Z' })
     requested.push(new URL(url).pathname)
@@ -478,21 +480,54 @@ test('reads a pull request\'s reviews and its head commit\'s check suites, and n
       return json(200, [{ id: 7, body: 'MK-7', state: 'APPROVED', html_url: 'https://github.com/acme/app/pull/12#pullrequestreview-7', submitted_at: '2026-11-27T00:00:00Z', user: { login: 'alice' } }])
     }
     if (url.includes('/check-suites')) {
+      if (suitesStatus !== 200) return json(suitesStatus, { message: 'Bad Gateway' })
       return json(200, { check_suites: [{ id: 9, status: 'in_progress', head_sha: head, app: { name: 'CI' }, updated_at: '2026-11-27T00:00:00Z' }] })
     }
-    return json(pullStatus, pullStatus === 200 ? { number: 12, head: { sha: head } } : { message: 'Not Found' })
+    return json(pullStatus, pullStatus === 200 ? { number: 12, head: { sha: head }, base: { repo: { id: baseRepositoryId } } } : { message: 'Not Found' })
   }
   const gateway = new GitHubAppHttpGateway(new CachedGitHubAppCredentialSource(async () => secret), fetchImplementation, () => Date.parse('2026-11-28T01:00:00Z'))
   const repository = { installationId: '7', repositoryId: '42', repository: 'acme/app' }
-  const items = await gateway.listPullRequestActivity(repository, 12, '2026-11-28T01:00:00.000Z')
+  const { items, failure } = await gateway.listPullRequestActivity(repository, 12, '2026-11-28T01:00:00.000Z')
   expect(items.map((item) => [item.itemType, item.itemId])).toEqual([['review', '7'], ['check-suite', '9']])
+  expect(failure).toBeUndefined()
   expect(requested).toEqual([
     '/repos/acme/app/pulls/12',
     '/repos/acme/app/pulls/12/reviews',
     `/repos/acme/app/commits/${head}/check-suites`,
   ])
+  // A check suite read that fails leaves the reviews read before it, with the failure beside them.
+  suitesStatus = 502
+  const partial = await gateway.listPullRequestActivity(repository, 12, '2026-11-28T01:00:00.000Z')
+  expect(partial.items.map((item) => [item.itemType, item.itemId])).toEqual([['review', '7']])
+  expect(partial.failure).toBeInstanceOf(Error)
+  suitesStatus = 200
+  // A name that now names another repository fails the read, to be retried with the name read again.
+  baseRepositoryId = 43
+  await expect(gateway.listPullRequestActivity(repository, 12, '2026-11-28T01:00:00.000Z')).rejects.toMatchObject({ code: 'GitHubRepositoryRenamed', retryable: true })
+  baseRepositoryId = 42
   pullStatus = 404
   requested.length = 0
-  expect(await gateway.listPullRequestActivity(repository, 12, '2026-11-28T01:00:00.000Z')).toEqual([])
+  expect(await gateway.listPullRequestActivity(repository, 12, '2026-11-28T01:00:00.000Z')).toEqual({ items: [] })
   expect(requested).toEqual(['/repos/acme/app/pulls/12'])
+})
+
+test('reads the later pages of a head commit\'s check suites', async () => {
+  const head = 'a'.repeat(40)
+  const pages: string[] = []
+  const suite = (id: number) => ({ id, status: 'completed', conclusion: 'success', head_sha: head, app: { name: 'CI' }, updated_at: '2026-11-27T00:00:00Z' })
+  const fetchImplementation: GitHubFetch = async (url) => {
+    if (url.endsWith('/access_tokens')) return json(201, { token: 'ghs_installation', expires_at: '2026-11-28T02:00:00Z' })
+    if (url.includes('/reviews')) return json(200, [])
+    if (url.includes('/check-suites')) {
+      const page = new URL(url).searchParams.get('page') ?? ''
+      pages.push(page)
+      return json(200, { check_suites: page === '1' ? Array.from({ length: 100 }, (_, index) => suite(index + 1)) : [suite(101)] })
+    }
+    return json(200, { number: 12, head: { sha: head }, base: { repo: { id: 42 } } })
+  }
+  const gateway = new GitHubAppHttpGateway(new CachedGitHubAppCredentialSource(async () => secret), fetchImplementation, () => Date.parse('2026-11-28T01:00:00Z'))
+  const { items } = await gateway.listPullRequestActivity({ installationId: '7', repositoryId: '42', repository: 'acme/app' }, 12, '2026-11-28T01:00:00.000Z')
+  expect(items).toHaveLength(101)
+  expect(items.at(-1)?.itemId).toBe('101')
+  expect(pages).toEqual(['1', '2'])
 })

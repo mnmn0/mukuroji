@@ -28,6 +28,7 @@ import type {
   GitHubRepositoryFile,
   GitHubInstallationRepository,
   GitHubOpenPullRequestReadResult,
+  GitHubPullRequestActivityRead,
   GitHubPullRequestReadResult,
   GitHubRepositoryReference,
 } from '../../application/ports'
@@ -83,6 +84,9 @@ const ACTIVITY_PAGES_MAX = 10
 
 /** Pages of reviews a comparison reads for one pull request. */
 const PULL_REQUEST_REVIEW_PAGES_MAX = 3
+
+/** Pages of check suites a comparison reads for one pull request's head commit. */
+const CHECK_SUITE_PAGES_MAX = 3
 
 /** A commit SHA: SHA-1, or SHA-256 in repositories that use it. */
 const COMMIT_SHA_PATTERN = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/u
@@ -365,7 +369,9 @@ export class GitHubAppHttpGateway implements GitHubAppGateway, GitHubActivityGat
       if (!isRecord(response.body) || !isRecord(response.body.pull_request)) return parseGitHubIssue(response.body, reference, syncedAt)
     }
     const pull = await this.readItem(reference, `${repositoryPath(reference)}/pulls/${number}`)
-    return pull.status === 200 ? parseGitHubPullRequest(pull.body, reference, syncedAt) : null
+    if (pull.status !== 200) return null
+    requireSameRepository(pull.body, reference)
+    return parseGitHubPullRequest(pull.body, reference, syncedAt)
   }
 
   /**
@@ -447,30 +453,44 @@ export class GitHubAppHttpGateway implements GitHubAppGateway, GitHubActivityGat
 
   /**
    * Reads the reviews of a pull request, up to {@link PULL_REQUEST_REVIEW_PAGES_MAX} pages, and the
-   * check suites of its head commit.
+   * check suites of its head commit, up to {@link CHECK_SUITE_PAGES_MAX} pages. A failed check suite
+   * read is returned beside the reviews, so they are stored all the same.
    *
    * @param reference - Repository.
    * @param number - Pull request number.
    * @param syncedAt - Read time.
-   * @returns The reviews and check suites, or none when the pull request is gone.
+   * @returns The reviews and check suites, or none when the pull request is gone, and the check
+   *   suite read's failure.
    */
-  async listPullRequestActivity(reference: GitHubRepositoryReference, number: number, syncedAt: string): Promise<GitHubActivityRead[]> {
+  async listPullRequestActivity(reference: GitHubRepositoryReference, number: number, syncedAt: string): Promise<GitHubPullRequestActivityRead> {
     if (!Number.isSafeInteger(number) || number < 1) throw unexpected('pull request number')
     const pull = await this.readItem(reference, `${repositoryPath(reference)}/pulls/${number}`)
-    if (pull.status !== 200) return []
+    if (pull.status !== 200) return { items: [] }
+    requireSameRepository(pull.body, reference)
+    const head = isRecord(pull.body) && isRecord(pull.body.head) ? pull.body.head.sha : undefined
+    if (typeof head !== 'string' || !COMMIT_SHA_PATTERN.test(head)) throw unexpected('pull request head')
     const items: GitHubActivityRead[] = []
     for (let page = 1; page <= PULL_REQUEST_REVIEW_PAGES_MAX; page += 1) {
       const entries = await this.readListingPage(reference, `/pulls/${number}/reviews?`, page, ACTIVITY_PAGE_SIZE)
       items.push(...entries.map((entry) => parseGitHubReview(entry, number, reference, syncedAt)))
       if (entries.length < ACTIVITY_PAGE_SIZE) break
     }
-    const head = isRecord(pull.body) && isRecord(pull.body.head) ? pull.body.head.sha : undefined
-    if (typeof head !== 'string' || !COMMIT_SHA_PATTERN.test(head)) throw unexpected('pull request head')
-    const suites = await this.request('GET', `${repositoryPath(reference)}/commits/${head}/check-suites?per_page=${ACTIVITY_PAGE_SIZE}`, this.installation(reference))
-    if (!isRecord(suites.body) || !Array.isArray(suites.body.check_suites)) throw unexpected('check suites')
-    const entries: unknown[] = suites.body.check_suites
-    items.push(...entries.map((entry) => parseGitHubCheckSuite(entry, reference, syncedAt)))
-    return items
+    try {
+      for (let page = 1; page <= CHECK_SUITE_PAGES_MAX; page += 1) {
+        const suites = await this.request(
+          'GET',
+          `${repositoryPath(reference)}/commits/${head}/check-suites?per_page=${ACTIVITY_PAGE_SIZE}&page=${page}`,
+          this.installation(reference),
+        )
+        if (!isRecord(suites.body) || !Array.isArray(suites.body.check_suites)) throw unexpected('check suites')
+        const entries: unknown[] = suites.body.check_suites
+        items.push(...entries.map((entry) => parseGitHubCheckSuite(entry, reference, syncedAt)))
+        if (entries.length < ACTIVITY_PAGE_SIZE) break
+      }
+    } catch (failure) {
+      return { items, failure }
+    }
+    return { items }
   }
 
   /**
@@ -924,6 +944,26 @@ function parseRepository(value: unknown, installationId: string): GitHubInstalla
   const repositoryId = readNumericId(value.id)
   if (!repositoryId || typeof value.full_name !== 'string' || !REPOSITORY_NAME_PATTERN.test(value.full_name)) return undefined
   return { installationId, repositoryId, repository: value.full_name, private: value.private === true }
+}
+
+/**
+ * Confirms that a pull request read by the repository's name belongs to the linked repository: a
+ * name the job read through the repository ID can be given to another repository by a rename
+ * before the read, and a copy stamped with the link's ID must not hold that repository's item.
+ *
+ * @param value - Pull request object.
+ * @param reference - Repository the read used.
+ * @throws GitHubIntegrationError A retryable `GitHubRepositoryRenamed` when the base repository is
+ *   another one, so the job reads the name again.
+ */
+function requireSameRepository(value: unknown, reference: GitHubRepositoryReference): void {
+  const base = isRecord(value) && isRecord(value.base) && isRecord(value.base.repo) ? value.base.repo.id : undefined
+  if (typeof base !== 'number' || !Number.isSafeInteger(base)) throw unexpected('pull request base repository')
+  if (String(base) !== reference.repositoryId) {
+    throw new GitHubIntegrationError('unavailable', 'GitHubRepositoryRenamed', 'The GitHub repository name now names another repository.', {
+      retryable: true,
+    })
+  }
 }
 
 /**

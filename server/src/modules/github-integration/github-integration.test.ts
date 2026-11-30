@@ -237,6 +237,19 @@ test('turns each supported webhook event into sync jobs of identifiers only', ()
   const crowdedPaths = Array.isArray(crowded) ? crowded.flatMap((job) => (job.kind === 'activity-push' ? job.paths : [])) : []
   expect(crowdedPaths).toHaveLength(500)
   expect(crowdedPaths[0]).toBe('docs/old.md')
+  // Long paths stop the list before 500 do: the push's jobs travel as one message, which SQS caps at 1 MiB.
+  const longPaths = Array.from({ length: 500 }, (_, index) => `${`${'文'.repeat(80)}/`.repeat(9)}f${index}.md`)
+  const largest = interpretGitHubWebhook('push', {
+    ...repository,
+    ref: 'refs/heads/main',
+    commits: Array.from({ length: 2_048 }, (_, index) => ({ id: index.toString(16).padStart(64, '0'), added: index === 0 ? longPaths : [] })),
+  })
+  const largestPaths = largest.kind === 'jobs'
+    ? largest.jobs.flatMap((job) => (job.kind === 'fan-out' ? job.jobs.flatMap((part) => (part.kind === 'activity-push' ? part.paths : [])) : []))
+    : []
+  expect(largestPaths.length).toBeGreaterThan(200)
+  expect(largestPaths.length).toBeLessThan(500)
+  expect(new TextEncoder().encode(JSON.stringify(largest.kind === 'jobs' ? largest.jobs[0] : null)).length).toBeLessThan(1_048_576)
   expect(kinds('push', { ref: 'refs/tags/v1' })).toEqual({ kind: 'ignored' })
   expect(kinds('push', { ref: 'refs/heads/main', deleted: true })).toEqual({ kind: 'ignored' })
   expect(kinds('issues', { action: 'edited', issue: { number: 1 } })).toEqual([{ kind: 'activity-issue', number: 1 }])
