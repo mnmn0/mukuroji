@@ -328,8 +328,9 @@ function listingItemKey(item: GitHubActivityRead): string {
 /**
  * Finds where the next read of the same second starts: the page holding a point a few items before
  * the last item written, at most half of what this read wrote back, and that item, which the next
- * read passes over the items up to. A listing without a known page size continues by page. Starting a little early keeps that item in view when removals
- * in that second shift it to an earlier page, and every read that writes something moves on.
+ * read passes over the items up to. Starting a little early keeps that item in view when removals
+ * in that second shift it to an earlier page, and every read that writes something moves on. A
+ * listing without a known page size continues by page.
  *
  * @param list - The read, with its page size and the page after it, if known.
  * @param firstPage - Page the read started at.
