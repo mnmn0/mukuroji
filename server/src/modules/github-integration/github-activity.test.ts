@@ -1040,7 +1040,7 @@ test('moves on when each run reads only one page of a second with more updates t
     time += 60 * 60 * 1000
   }
   // Each run after the second starts at the page it last wrote to and passes over what it wrote, so
-  // every page is read at most twice and the listing moves on.
+  // the listing moves on, though a page may be read a few times.
   expect(gateway.firstPages).toEqual([1, 1, 1, 2, 2, 3])
   expect((await store.listIngestCursors(WORKSPACE_ID))[0]?.listings?.issue?.continueFrom).toBeUndefined()
 })
