@@ -395,13 +395,14 @@ test('continues a cut-off comparison from the last update it reached', async () 
   expect(cursor).toMatchObject({ reconciledAt: '2026-11-20T03:00:00.000Z', continueFrom: '2026-11-20T03:00:00.000Z' })
   // The cursor is more than a day old, so the next hourly run continues the comparison.
   expect(isGitHubComparisonDue(cursor, link, new Date('2026-11-28T06:00:00Z'))).toBe(true)
-  // A cut-off page that fits inside the hour of overlap still moves the next run forward.
+  // A cut-off page that fits inside the hour of overlap still moves the next run forward; it resumes a
+  // second early, as `since` is exclusive and items left at the same second must be read.
   gateway.updatedIssues = [read({ updatedAt: '2026-11-20T03:00:00.000Z' }), read({ itemId: '13', number: 13, updatedAt: '2026-11-20T03:30:00.000Z' })]
   await compareGitHubRepository(dependencies, WORKSPACE_ID, link, reference, new Date('2026-11-28T06:00:00Z'))
-  expect(gateway.since[1]).toBe('2026-11-20T03:00:00.000Z')
+  expect(gateway.since[1]).toBe('2026-11-20T02:59:59.000Z')
   gateway.updatedIssuesIncomplete = false
   await compareGitHubRepository(dependencies, WORKSPACE_ID, link, reference, new Date('2026-11-28T07:00:00Z'))
-  expect(gateway.since[2]).toBe('2026-11-20T03:30:00.000Z')
+  expect(gateway.since[2]).toBe('2026-11-20T03:29:59.000Z')
   expect((await store.listIngestCursors(WORKSPACE_ID))[0]).toEqual({ repositoryId: '42', reconciledAt: '2026-11-28T07:00:00.000Z', linkRevision: 1 })
   // A complete comparison is read again from an hour before it.
   await compareGitHubRepository(dependencies, WORKSPACE_ID, link, reference, new Date('2026-11-29T07:00:00Z'))

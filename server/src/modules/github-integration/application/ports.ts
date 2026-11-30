@@ -510,8 +510,9 @@ export type GitHubIngestCursor = {
   /** Link revision the last comparison read; a changed link is compared from the start again. */
   linkRevision?: number
   /**
-   * Update time a cut-off listing of the last comparison reached. The next comparison reads from
-   * exactly this time, without the hour of overlap, so it moves past a page that fits in that hour.
+   * Update time a cut-off listing of the last comparison reached. The next comparison reads from one
+   * second before it, without the hour of overlap, so it moves past a page that fits in that hour
+   * and still reads the items updated in the same second.
    * Absent when every listing was complete.
    */
   continueFrom?: string

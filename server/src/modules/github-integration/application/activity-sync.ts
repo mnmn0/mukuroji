@@ -29,6 +29,9 @@ const COMPARISON_INTERVAL_HOURS = 24
 /** Overlap of a comparison with the previous one, which covers clock skew and late writes. */
 const COMPARISON_OVERLAP_MILLISECONDS = 60 * 60 * 1000
 
+/** How far before the last update it reached a cut-off comparison resumes, so updates at the same second are kept. */
+const CONTINUATION_TIE_MILLISECONDS = 1000
+
 /** Most documents one job or comparison reads. */
 const DOCUMENT_READS_MAX = 50
 
@@ -164,7 +167,7 @@ export async function compareGitHubRepository(
 }
 
 /**
- * Decides where a comparison starts reading: exactly where a cut-off comparison stopped, an hour
+ * Decides where a comparison starts reading: a second before where a cut-off comparison stopped, an hour
  * before the last complete comparison, or 90 days back the first time or after the link changed.
  *
  * @param cursor - Saved cursor, if any.
@@ -176,7 +179,9 @@ function comparisonStart(cursor: GitHubIngestCursor | undefined, link: GitHubRep
   if (cursor?.reconciledAt === undefined || cursor.linkRevision !== link.revision) {
     return new Date(now.getTime() - INITIAL_COMPARISON_DAYS * 24 * 60 * 60 * 1000).toISOString()
   }
-  if (cursor.continueFrom !== undefined) return cursor.continueFrom
+  // `since` returns updates strictly after it, at whole seconds, so a cut-off comparison resumes one
+  // second early: the items left at the last second it reached are read again rather than skipped.
+  if (cursor.continueFrom !== undefined) return new Date(Date.parse(cursor.continueFrom) - CONTINUATION_TIE_MILLISECONDS).toISOString()
   return new Date(Date.parse(cursor.reconciledAt) - COMPARISON_OVERLAP_MILLISECONDS).toISOString()
 }
 
