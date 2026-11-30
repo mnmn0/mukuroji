@@ -78,6 +78,7 @@ ADR 0079 と同じく Planning table の Workspace の partition に置く。新
 - default branch への push のうち、文書の path に合い、拡張子が `.md`・`.mdx`・`.markdown`・`.txt`・`.adoc`・`.rst` の
   file だけを、default branch の今の内容で読む（1 MiB まで）。題名は最初の見出し、なければ file 名。
   消された file の写しは消す。1 回の push で読むのは 50 file までで、残りは毎日の照合で読む。
+  処理する時点で GitHub に今の default branch を聞き、push 先がもう default branch でなければ文書は読まない。
 
 ### 取りこぼしの照合
 

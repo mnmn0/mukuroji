@@ -104,7 +104,9 @@ export async function processGitHubActivityJob(
           await writer.write(commit, { onlyWithReferences: true })
         }
       }
-      if (job.defaultBranch) {
+      // The delivery named the default branch as it was then; a queued job for a branch that is no
+      // longer the default would overwrite the copies of the current one, which share their paths.
+      if (job.defaultBranch && await dependencies.gateway.readDefaultBranch(reference) === job.branch) {
         const patterns = link.documentPaths ?? GITHUB_DEFAULT_DOCUMENT_PATHS
         for (const path of job.paths.filter((candidate) => isGitHubDocumentPath(candidate, patterns)).slice(0, DOCUMENT_READS_MAX)) {
           await applyDocument(writer, documentIdentity(link, path), await dependencies.gateway.readDocument(reference, job.branch, path, syncedAt))
@@ -352,7 +354,8 @@ async function createWriter(
     currentNamesRead = true
     for (const entry of links) {
       if (entry.repositoryId === reference.repositoryId) continue
-      const name = await dependencies.gateway.readRepositoryName(entry).catch(() => null)
+      // A failed read fails the run so the job is retried; only an unreadable repository is skipped.
+      const name = await dependencies.gateway.readRepositoryName(entry)
       if (name !== null) repositoryIdsByName.set(name.toLowerCase(), entry.repositoryId)
     }
   }

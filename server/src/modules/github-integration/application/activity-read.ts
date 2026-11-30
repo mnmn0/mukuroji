@@ -50,9 +50,10 @@ export async function listWorkItemGitHubActivity(
   const direct = await dependencies.store.listActivityByKey(workspaceId, workItemKey, KEY_INDEX_READ_MAX)
   let truncated = direct.truncated
   const records = await readRecords(dependencies.store, workspaceId, direct.items)
-  const followed = records
-    .filter((record) => record.itemType === 'issue' && record.number !== undefined)
-    .slice(0, FOLLOWED_ISSUES_MAX)
+  const issues = records.filter((record) => record.itemType === 'issue' && record.number !== undefined)
+  // Items that refer only to the issues past the budget are left out, so the list says it is cut.
+  if (issues.length > FOLLOWED_ISSUES_MAX) truncated = true
+  const followed = issues.slice(0, FOLLOWED_ISSUES_MAX)
   const referring: GitHubActivityItemIdentity[] = []
   for (const issue of followed) {
     if (issue.number === undefined) continue

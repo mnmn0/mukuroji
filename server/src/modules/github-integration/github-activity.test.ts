@@ -104,6 +104,10 @@ class FakeActivityGateway implements GitHubActivityGateway {
   names = new Map<string, string | null>()
   /** Repository IDs whose names were read. */
   readonly nameReads: string[] = []
+  /** Whether name reads fail as GitHub being unavailable would. */
+  nameReadsFail = false
+  /** Current default branch. */
+  defaultBranch = 'main'
 
   /**
    * Reads the current name of a repository.
@@ -113,6 +117,7 @@ class FakeActivityGateway implements GitHubActivityGateway {
    */
   async readRepositoryName(reference: GitHubRepositoryReference): Promise<string | null> {
     this.nameReads.push(reference.repositoryId)
+    if (this.nameReadsFail) throw new Error('GitHub is unavailable.')
     const name = this.names.get(reference.repositoryId)
     return name === undefined ? reference.repository : name
   }
@@ -120,10 +125,10 @@ class FakeActivityGateway implements GitHubActivityGateway {
   /**
    * Reads the default branch.
    *
-   * @returns `main`.
+   * @returns The set branch.
    */
   async readDefaultBranch(): Promise<string | null> {
-    return 'main'
+    return this.defaultBranch
   }
 
   /**
@@ -436,6 +441,30 @@ test('resolves references by the current names of renamed repositories', async (
   expect(gateway.nameReads).toEqual([])
 })
 
+test('fails a run whose repository name read fails so the job is retried', async () => {
+  const { links, gateway, dependencies } = await fixtures()
+  await links.saveRepositoryLink({ workspaceId: WORKSPACE_ID, record: { ...link, repositoryId: '43', repository: 'acme/old-lib' } })
+  gateway.nameReadsFail = true
+  const sha = 'e'.repeat(40)
+  gateway.commits.set(sha, read({ itemType: 'commit', itemId: sha, kind: 'commit', title: 'Fix acme/lib#5', text: '', branch: 'main' }))
+  await expect(processGitHubActivityJob(dependencies, WORKSPACE_ID, link, reference, {
+    kind: 'activity-push', branch: 'main', defaultBranch: true, shas: [sha], paths: [],
+  }, new Date('2026-11-28T01:00:00Z'))).rejects.toThrow('GitHub is unavailable.')
+})
+
+test('skips the documents of a queued push to a branch that is no longer the default', async () => {
+  const { gateway, dependencies } = await fixtures()
+  gateway.defaultBranch = 'trunk'
+  gateway.documents.set('docs/login.md', read({
+    itemType: 'document', itemId: githubDocumentItemId('docs/login.md'), kind: 'document', title: 'Login', text: 'MK-3', path: 'docs/login.md',
+  }))
+  const result = await processGitHubActivityJob(dependencies, WORKSPACE_ID, link, reference, {
+    kind: 'activity-push', branch: 'main', defaultBranch: true, shas: [], paths: ['docs/login.md'],
+  }, new Date('2026-11-28T01:00:00Z'))
+  expect(result.written).toBe(0)
+  expect(gateway.documentReads).toEqual([])
+})
+
 test('keeps the stored branch of a pull request that a listing reads without one', async () => {
   const { store, gateway, dependencies } = await fixtures()
   gateway.issues.set(12, read({ kind: 'pull-request', title: 'Login', branch: 'mk-40-login' }))
@@ -484,6 +513,17 @@ test('lists a Work Item key with the items that refer to its issues, for readers
   // An unlinked repository's copies are hidden at once, before the reconcile removes them.
   await links.deleteRepositoryLink({ workspaceId: WORKSPACE_ID, record: link, now: 'now' })
   expect((await listWorkItemGitHubActivity({ links, store }, WORKSPACE_ID, 'MK-7', { canReadLink: async () => true })).items).toEqual([])
+})
+
+test('says the list is cut when more issues mention the key than are followed', async () => {
+  const { links, store, dependencies, gateway } = await fixtures()
+  for (let number = 1; number <= 11; number += 1) {
+    gateway.issues.set(number, read({ itemId: String(number), number, url: `https://github.com/acme/app/issues/${number}` }))
+    await processGitHubActivityJob(dependencies, WORKSPACE_ID, link, reference, { kind: 'activity-issue', number }, new Date('2026-11-28T01:00:00Z'))
+  }
+  const listed = await listWorkItemGitHubActivity({ links, store }, WORKSPACE_ID, 'MK-7', { canReadLink: async () => true })
+  expect(listed.items).toHaveLength(11)
+  expect(listed.truncated).toBe(true)
 })
 
 test('runs ingest jobs through the sync worker and compares once a day in the reconcile', async () => {
