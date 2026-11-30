@@ -1249,6 +1249,22 @@ test('writes the documents read before one read fails, then reports the failure'
   expect((await store.getActivity(WORKSPACE_ID, { repositoryId: '42', itemType: 'document', itemId: githubDocumentItemId('docs/a.md') }))?.kind).toBe('record')
 })
 
+test('continues at the next hourly run when more documents changed than one run reads', async () => {
+  const { store, gateway, dependencies } = await fixtures()
+  gateway.files = Array.from({ length: 51 }, (_, index) => ({ path: `docs/${index}.md`, blobSha: String(index % 10).repeat(40) }))
+  // Each is read and rejected, so its blob is remembered and it is not read again.
+  for (const file of gateway.files) gateway.rejectedBlobs.set(file.path, file.blobSha)
+  await compareGitHubRepository(dependencies, WORKSPACE_ID, link, reference, new Date('2026-11-28T05:00:00Z'))
+  expect(gateway.documentReads).toHaveLength(50)
+  const cursor = (await store.listIngestCursors(WORKSPACE_ID))[0]
+  expect(cursor?.unfinished).toBe(true)
+  // The next run reads the one left and finishes.
+  gateway.documentReads.length = 0
+  await compareGitHubRepository(dependencies, WORKSPACE_ID, link, reference, new Date('2026-11-28T06:00:00Z'))
+  expect(gateway.documentReads).toEqual(['docs/50.md'])
+  expect((await store.listIngestCursors(WORKSPACE_ID))[0]?.unfinished).toBeUndefined()
+})
+
 test('continues at the next hourly run when documents were left unread', async () => {
   const { store, gateway, dependencies } = await fixtures()
   gateway.files = ['a', 'b', 'c'].map((name, index) => ({ path: `docs/${name}.md`, blobSha: String(index + 1).repeat(40) }))

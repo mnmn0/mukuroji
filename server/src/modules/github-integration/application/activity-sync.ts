@@ -619,18 +619,20 @@ async function compareDocuments(
   // A copy of the same blob from the same branch, or a rejected blob's tombstone (whose content is
   // what made it rejected on any branch), need not be read again. A copy from a branch that is no
   // longer the default is read again, so its link names the current branch.
-  const changed = files.filter((file) => {
+  const outdated = files.filter((file) => {
     const version = stored.get(documentIdentity(link, file.path).itemId)
     return !(version?.blobSha === file.blobSha && (version.tombstone || version.branch === branch))
-  }).slice(0, DOCUMENT_READS_MAX).map((file) => file.path)
+  })
+  const changed = outdated.slice(0, DOCUMENT_READS_MAX).map((file) => file.path)
   const reads = await readDocuments(dependencies, link, reference, branch, changed, clock, () => clock.canRead())
   // The default branch changed while the documents were read: what was read belongs to a branch
   // that is no longer the default, so none of it is written, and neither is any removal. The
-  // next comparison reads them from the new branch.
-  if (reads === null) return false
+  // next comparison, at the next hourly reconcile, reads them from the new branch.
+  if (reads === null) return changed.length > 0
   for (const document of reads.documents) await applyDocument(writer, document.target, document.result, document.syncedAt)
   if (reads.error !== undefined) throw reads.error
-  const left = reads.documents.length < changed.length
+  // Documents past the read cap are left too, so the next hourly reconcile goes on with them.
+  const left = reads.documents.length < outdated.length
   // A cut listing cannot prove that a file is gone.
   if (listing.truncated) return left
   const present = new Set(files.map((file) => file.path))
