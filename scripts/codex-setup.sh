@@ -79,4 +79,6 @@ if [ "${CODEX_VALIDATE:-0}" = "1" ]; then
   bun run cdk:test
 fi
 
+bash scripts/setup-pstack.sh
+
 log "Setup complete."

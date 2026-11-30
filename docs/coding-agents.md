@@ -74,7 +74,29 @@ Kiro はワークスペースの `.kiro/steering/mukuroji.md` を常に読み込
 `.codex/skills/mukuroji-review`、ref `main`）でも導入できます。`check codex` で同じ照合が
 できます。
 
-## 3. Mukuroji の MCP server に接続する
+## 3. pstack（Claude Code）
+
+Claude Code では、作業の進め方の土台に [pstack](https://github.com/cursor/plugins/tree/main/pstack)
+を使います（[ADR 0127](adr/0127-adopt-pstack-claude-code-plugin.md)）。入手元は Cursor の公式リポジトリ
+`cursor/plugins` の marketplace だけで、コミュニティ版の port は使いません。
+
+- `.claude/settings.json` が marketplace を `cursor/plugins` の commit SHA に固定し、`pstack@cursor-plugins`
+  を有効にします。版を上げるときは、この SHA を変える PR を出します。
+- `scripts/codex-setup.sh` は最後に `scripts/setup-pstack.sh` を呼び、固定した marketplace を登録して pstack を
+  user scope に導入します。cloud のセッションは workspace の信頼を保存しないため、project scope の plugin は
+  読み込まれません。`claude` コマンドがない環境（Codex、Kiro）では何もしません。
+- ローカルの Claude Code では、リポジトリを信頼すると `.claude/settings.json` から導入を案内されます。
+  `bash scripts/setup-pstack.sh` でも導入できます。
+
+pstack の Skill はほとんどが利用者の呼び出し専用（`disable-model-invocation`）です。`/pstack:poteto-mode` の
+ように入力して使います。slash command を入力できない場面では、plugin の
+`skills/<name>/SKILL.md`（導入先は `~/.claude/plugins/cache/cursor-plugins/pstack/<version>/`）を読んで従います。
+Cursor の名前は plugin 同梱の `docs/harness/claude-code.md` で Claude Code の名前に読み替えます。
+
+今の段階では `AGENTS.md` の規則、push 前レビュー（`mukuroji-review`）、PR の流れは変えません。pstack と
+`AGENTS.md` が食い違う場合は `AGENTS.md` に従います。
+
+## 4. Mukuroji の MCP server に接続する
 
 タスクの取得・着手・進捗報告を agent から行う場合の設定です。詳細と各環境変数の意味は
 [Coding Agent MCP](coding-agent-mcp.md) にあります。
@@ -85,19 +107,22 @@ Claude Code では `.mcp.json.example` を `.mcp.json` にコピーし、Claude 
 Codex と Kiro の設定例は [Coding Agent MCP](coding-agent-mcp.md#クライアント別の設定例) を
 参照してください。
 
-## 4. 自動化しないもの
+## 5. 自動化しないもの
 
 - **Claude Code の SessionStart hook**: setup は使いません。cloud 環境は環境設定の setup script
   （`bash scripts/codex-setup.sh`）で依存を入れ、review Skill は上の `install` / `check` を手で実行します。
   hook は branch 上の `.claude/settings.json` で書き換えられるため、trusted な `origin/main` から Skill を
   導入するという前提を hook に置かないためです。
+- **pstack 以外の plugin・Skill の `.claude/` への配置**: `.claude/settings.json` には pstack の marketplace と
+  有効化だけを書きます。review Skill の導入と照合は上の手順のままです。
 - **review Skill の repository 内への配置**（`.claude/skills` や `.kiro/skills`）: 作業 branch が reviewer
   instructions を書き換えられないよう、Skill の source は `.codex/skills/mukuroji-review` の 1 か所に保ち、
   各 agent へは personal scope に導入します。
 
-## 5. trust root
+## 6. trust root
 
-`CLAUDE.md`、`.kiro/steering/mukuroji.md`、`scripts/sync-review-skill.sh` は、`AGENTS.md` と同じく
+`CLAUDE.md`、`.kiro/steering/mukuroji.md`、`scripts/sync-review-skill.sh`、`.claude/settings.json`、
+`scripts/setup-pstack.sh` は、`AGENTS.md` と同じく
 agent の規則やレビュー手順を決めるため、`review-skill.yml` の trust root（変更に maintainer の
 `review-ok:<head SHA>` label が要る path）の対象です。workflow への追加は maintainer が手で反映するため、
 反映されるまではこれらを変える PR で maintainer が差分を直接確認します。
