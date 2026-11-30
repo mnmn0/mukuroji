@@ -158,13 +158,22 @@ export type PullRequestStatusReadResult =
       kind: 'unverified'
       /** Why it could not be read. */
       reason: Exclude<AgentRunArtifactUnverifiedReason, 'repository-not-allowed'>
+      /**
+       * True when the read failed for a reason that does not pass like an outage, such as a check run
+       * history too long to judge, so an earlier verified status must not be shown in its place.
+       */
+      lasting?: true
     }
 
 /**
  * Reads one pull request through the connector of its provider. It never throws: a provider
- * failure is an unverified result, so one artifact never hides the others.
+ * failure is an unverified result, so one artifact never hides the others. `refresh` counts the
+ * rounds of the Work Item's refreshes in which this artifact led a refresh, from 1. It tells a
+ * reader with more accounts than one read tries where to continue, so each round tries accounts the
+ * one before did not, whichever other refreshes also read the artifact.
  */
 export type PullRequestStatusReader = (
   workspaceId: string,
   reference: PullRequestArtifactReference,
+  refresh?: number,
 ) => Promise<PullRequestStatusReadResult>

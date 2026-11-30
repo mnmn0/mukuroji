@@ -15,6 +15,7 @@ import {
  */
 const plainMarkdownInspector: MarkdownInspector = {
   findHtml: () => [],
+  findBlocks: () => [],
   findOpenBlock: () => undefined,
   localizeReferences: (text) => text,
   keepsBlocksApart: () => true,
@@ -134,6 +135,7 @@ test('parses only the parts that can join a neighbour, within a budget for the p
   }
   const inspector: MarkdownInspector = {
     findHtml: (text) => (record(text) ? [] : []),
+    findBlocks: (text) => (record(text) ? [] : []),
     findOpenBlock: (text) => (record(text) ? undefined : undefined),
     localizeReferences: (text) => (record(text) ? text : text),
     keepsBlocksApart: (previous, next) => record(previous) && record(next),
