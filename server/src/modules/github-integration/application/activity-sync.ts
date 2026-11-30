@@ -7,6 +7,7 @@ import {
   toGitHubActivityRecord,
   type GitHubActivityItemType,
   type GitHubActivityRead,
+  type GitHubActivityRecord,
 } from '../domain/activity'
 import type { GitHubActivityJobTarget } from '../domain/sync-jobs'
 import type {
@@ -19,6 +20,7 @@ import type {
   GitHubIngestCursor,
   GitHubIntegrationStore,
   GitHubListingPosition,
+  GitHubRecheckPosition,
   GitHubRepositoryLinkRecord,
   GitHubRepositoryReference,
 } from './ports'
@@ -36,16 +38,13 @@ const COMPARISON_OVERLAP_MILLISECONDS = 60 * 60 * 1000
 const RECHECK_MAX = 50
 
 /** Stored types a recheck reads again, in the order a pass goes through them. */
-const RECHECK_TYPES = ['issue', 'comment', 'review-comment'] as const
+const RECHECK_TYPES = ['issue', 'comment', 'review-comment', 'check-suite'] as const
+
+/** Check suite states GitHub can still change: a suite in one of them is read again by a recheck. */
+const UNFINISHED_CHECK_SUITE_STATES: ReadonlySet<string> = new Set(['queued', 'in_progress', 'requested', 'waiting', 'pending'])
 
 /** How far before the last update it reached a cut-off comparison resumes, so updates at the same second are kept. */
 const CONTINUATION_TIE_MILLISECONDS = 1000
-
-/**
- * Most items a read cut by time inside one second goes back over when it continues: one page, so
- * as many deletions in that second as half of what a run writes, up to a page, miss nothing.
- */
-const CONTINUATION_OVERLAP_ITEMS = 100
 
 /** Most documents one job or comparison reads. */
 const DOCUMENT_READS_MAX = 50
@@ -149,7 +148,8 @@ export async function processGitHubActivityJob(
         const paths = job.paths.filter((candidate) => isGitHubDocumentPath(candidate, patterns)).slice(0, DOCUMENT_READS_MAX)
         // A push names at most a bounded number of documents, so all of them are read whatever the time.
         const reads = await readDocuments(dependencies, link, reference, job.branch, paths, clock, () => true)
-        for (const document of reads ?? []) await applyDocument(writer, document.target, document.result, document.syncedAt)
+        for (const document of reads?.documents ?? []) await applyDocument(writer, document.target, document.result, document.syncedAt)
+        if (reads?.error !== undefined) throw reads.error
       }
       break
     }
@@ -187,6 +187,14 @@ export async function compareGitHubRepository(
   const sameLink = cursor?.linkRevision === link.revision
   const writer = await createWriter(dependencies, workspaceId, link, reference)
   const failures: unknown[] = []
+  // The documents go first, with up to half the run's time to read, so the listings, which keep
+  // their own positions, cannot leave them unread run after run.
+  let documentsLeft = false
+  try {
+    documentsLeft = await compareDocuments(dependencies, workspaceId, link, reference, writer, clock)
+  } catch (error) {
+    failures.push(error)
+  }
   const listings: Partial<Record<GitHubComparisonListing, GitHubListingPosition>> = {}
   for (const listing of COMPARISON_LISTINGS) {
     const previous = sameLink ? cursor?.listings?.[listing] : undefined
@@ -205,20 +213,13 @@ export async function compareGitHubRepository(
       listings[listing] = previous ?? { readAt: clock.startedAt, startFrom: listingStart(undefined, now) }
     }
   }
-  if (!clock.spent()) {
-    try {
-      await compareDocuments(dependencies, workspaceId, link, reference, writer, clock)
-    } catch (error) {
-      failures.push(error)
-    }
-  }
   let recheckAfter = sameLink ? cursor?.recheckAfter : undefined
-  if (!clock.spent()) {
-    try {
-      recheckAfter = await recheckItems(dependencies, workspaceId, link, reference, writer, recheckAfter, clock)
-    } catch (error) {
-      failures.push(error)
-    }
+  try {
+    const recheck = await recheckItems(dependencies, workspaceId, link, reference, writer, recheckAfter, clock)
+    recheckAfter = recheck.next
+    if (recheck.error !== undefined) failures.push(recheck.error)
+  } catch (error) {
+    failures.push(error)
   }
   const saved = await dependencies.store.putIngestCursor(workspaceId, {
     repositoryId: link.repositoryId,
@@ -226,8 +227,9 @@ export async function compareGitHubRepository(
     linkRevision: link.revision,
     listings,
     ...(recheckAfter === undefined ? {} : { recheckAfter }),
-    // A run that ran out of time continues at the next hourly reconcile rather than a day later.
-    ...(clock.spent() ? { unfinished: true } : {}),
+    // A run that ran out of time, or left documents unread, continues at the next hourly reconcile
+    // rather than a day later.
+    ...(clock.spent() || documentsLeft ? { unfinished: true } : {}),
   })
   // A closing tenant takes no more writes; the failures no longer matter to it.
   if (saved === 'written' && failures.length > 0) throw failures[0]
@@ -258,15 +260,22 @@ async function compareListing(
 ): Promise<GitHubListingPosition | undefined> {
   const since = listingStart(previous, now)
   const continuing = previous?.continueFrom !== undefined
-  // A read that stopped inside a second continues at a page that starts before the last item it
-  // wrote, and passes over the items up to that item. A page continuation without that item reads
-  // the page before it again: removals in that second since the last read shift later items to
-  // earlier pages, and one page of overlap keeps them in view.
+  // A read that stopped inside a second continues at the page holding the first item it did not
+  // reach, reading the page before it again: removals in that second since the last read shift
+  // later items to earlier pages, and one page of overlap keeps them in view. It passes over the
+  // items up to the last one written, when that one is still in view.
   const after = continuing ? previous.continueAfter : undefined
-  const firstPage = !continuing ? 1 : after !== undefined ? previous.continuePage ?? 1 : Math.max(1, (previous.continuePage ?? 1) - 1)
+  const firstPage = !continuing ? 1 : Math.max(1, (previous.continuePage ?? 1) - 1)
   const readAt = clock.readTime()
   // Reading pages stops once half the run's time is gone, so the pages read are left time to write.
-  const options = { continueWhile: () => clock.canRead() }
+  // A continuation reads at least the page after the overlap, so a run that reads little still moves on.
+  let pagesAsked = 0
+  const options = {
+    continueWhile: () => {
+      pagesAsked += 1
+      return (after !== undefined && pagesAsked === 1) || clock.canRead()
+    },
+  }
   const list = listing === 'issue'
     ? await dependencies.gateway.listUpdatedIssues(reference, since, readAt, firstPage, options)
     : await dependencies.gateway.listUpdatedComments(reference, listing, since, readAt, firstPage, options)
@@ -283,6 +292,11 @@ async function compareListing(
   for (const item of items) {
     if (clock.spent()) break
     await writer.write(item, { keepStoredBranch: true })
+    // Reviews and check suites have no update listing; a pull request that changed is read for its
+    // own, so those whose webhook was missed are stored too.
+    if (item.kind === 'pull-request' && item.number !== undefined) {
+      for (const extra of await dependencies.gateway.listPullRequestActivity(reference, item.number, clock.readTime())) await writer.write(extra)
+    }
     written += 1
   }
   const cutByTime = written < items.length
@@ -326,17 +340,15 @@ function listingItemKey(item: GitHubActivityRead): string {
 }
 
 /**
- * Finds where the next read of the same second starts: the page holding a point a few items before
- * the last item written, at most half of what this read wrote back, and that item, which the next
- * read passes over the items up to. Starting a little early keeps that item in view when removals
- * in that second shift it to an earlier page, and every read that writes something moves on. A
- * listing without a known page size continues by page.
+ * Finds where the next read of the same second starts: the page holding the first item after the
+ * last one reached, which the next read starts one page before, and that last item, which it
+ * passes over the items up to. A listing without a known page size continues by page.
  *
  * @param list - The read, with its page size and the page after it, if known.
  * @param firstPage - Page the read started at.
  * @param skip - Items of the read it passed over.
  * @param written - Items written.
- * @param reached - Last item written.
+ * @param reached - Last item reached.
  * @param previous - Where the listing stood.
  * @returns The page and the item to continue after next time.
  */
@@ -349,20 +361,23 @@ function itemReached(
   previous: GitHubListingPosition,
 ): Pick<GitHubListingPosition, 'continuePage' | 'continueAfter'> {
   // Without a page size, the read cannot place the item: it continues at the page after the ones
-  // read, which the next read starts one page before, or where it stood when time ran out first.
+  // read, or where it stood when time ran out first.
   if (list.pageSize === undefined) {
     const page = written < list.items.length - skip ? previous.continuePage : list.nextPage
     return page === undefined ? {} : { continuePage: page }
   }
-  const from = (firstPage - 1) * list.pageSize + skip + written - Math.min(CONTINUATION_OVERLAP_ITEMS, Math.floor(written / 2))
-  return { continuePage: Math.floor(from / list.pageSize) + 1, continueAfter: listingItemKey(reached) }
+  const next = (firstPage - 1) * list.pageSize + skip + written
+  return { continuePage: Math.floor(next / list.pageSize) + 1, continueAfter: listingItemKey(reached) }
 }
 
 /**
- * Reads a bounded batch of stored issues and comments again, continuing where the last comparison
- * stopped, so an item deleted while its webhook was missed gets a tombstone: the update listings
- * never show a deleted item. Only an item GitHub answers as gone is replaced; one still there is
- * refreshed. Pull requests are passed over, as GitHub does not delete them.
+ * Reads a bounded batch of stored issues, comments and unfinished check suites again, continuing
+ * where the last comparison stopped, so an item deleted while its webhook was missed gets a
+ * tombstone (the update listings never show a deleted item), and a check suite whose completion
+ * was missed gets its result. Only an item GitHub answers as gone is replaced; one still there is
+ * refreshed. Pull requests are passed over, as GitHub does not delete them, and so are check suites
+ * that have finished. An item GitHub fails to answer is left as it is and the recheck moves on;
+ * the next pass reads it again, and the failure is reported once the comparison is saved.
  *
  * @param dependencies - Store and gateway.
  * @param workspaceId - Workspace.
@@ -371,7 +386,8 @@ function itemReached(
  * @param writer - Writer of this run.
  * @param start - Where the last recheck stopped, if it did not finish a pass.
  * @param clock - Clock of this run, which times each read and ends the recheck when the run is out of time.
- * @returns Where the next recheck continues, or `undefined` after a full pass.
+ * @returns Where the next recheck continues (`undefined` after a full pass), and the first read
+ *   that failed, if any.
  */
 async function recheckItems(
   dependencies: GitHubActivityDependencies,
@@ -379,45 +395,75 @@ async function recheckItems(
   link: GitHubRepositoryLinkRecord,
   reference: GitHubRepositoryReference,
   writer: Writer,
-  start: GitHubIngestCursor['recheckAfter'],
+  start: GitHubRecheckPosition | undefined,
   clock: RunClock,
-): Promise<GitHubIngestCursor['recheckAfter']> {
+): Promise<{ next: GitHubRecheckPosition | undefined, error?: unknown }> {
   let budget = RECHECK_MAX
+  let error: unknown
+  /**
+   * Builds the result of a recheck that stops here.
+   *
+   * @param next - Where the next recheck continues.
+   * @returns The result.
+   */
+  const stop = (next: GitHubRecheckPosition | undefined) => error === undefined ? { next } : { next, error }
   const types = RECHECK_TYPES.slice(start === undefined ? 0 : RECHECK_TYPES.indexOf(start.itemType))
   for (const itemType of types) {
+    const from = start?.itemType === itemType ? start.itemId : undefined
+    // Out of time before this type: the next recheck starts it, after what this one finished.
+    if (clock.spent()) return stop(from === undefined ? { itemType } : { itemType, itemId: from })
     const page = await dependencies.store.listRepositoryActivity(workspaceId, link.repositoryId, {
       itemType,
-      ...(start?.itemType === itemType ? { afterItemId: start.itemId } : {}),
+      ...(from === undefined ? {} : { afterItemId: from }),
       limit: budget,
     })
     let checked = 0
     for (const stored of page.items) {
       if (clock.spent()) break
       checked += 1
-      // A tombstone is already as far as a recheck goes, and a pull request is never deleted.
-      if (stored.kind !== 'record' || stored.record.kind === 'pull-request') continue
+      if (stored.kind !== 'record' || !needsRecheck(stored.record)) continue
       // Each read is timed when it starts, so a deletion it finds replaces a copy this same run
       // wrote from an earlier listing read.
       const syncedAt = clock.readTime()
       const record = stored.record
-      const read = itemType === 'issue'
-        ? await dependencies.gateway.readIssue(reference, Number(record.itemId), syncedAt)
-        : await dependencies.gateway.readComment(reference, itemType, record.itemId, syncedAt)
-      await writer.apply(record, read, syncedAt)
+      try {
+        const read = itemType === 'issue'
+          ? await dependencies.gateway.readIssue(reference, Number(record.itemId), syncedAt)
+          : itemType === 'check-suite'
+            ? await dependencies.gateway.readCheckSuite(reference, record.itemId, syncedAt)
+            : await dependencies.gateway.readComment(reference, itemType, record.itemId, syncedAt)
+        await writer.apply(record, read, syncedAt)
+      } catch (failure) {
+        error ??= failure
+      }
     }
     budget -= checked
     const last = page.items[checked - 1]
+    const lastId = last === undefined ? from : last.kind === 'record' ? last.record.itemId : last.identity.itemId
     if (checked < page.items.length) {
-      // Out of time: the next recheck continues after the last item read, or where this one started.
-      return last === undefined ? start : { itemType, itemId: last.kind === 'record' ? last.record.itemId : last.identity.itemId }
+      // Out of time: the next recheck continues after the last item read, or at the start of the
+      // type when none of it was read.
+      return stop(lastId === undefined ? { itemType } : { itemType, itemId: lastId })
     }
     // A run that used its budget continues after the last item it read, even at the end of a
     // type: the next run then finds nothing more of it and moves on.
-    if ((page.truncated || budget <= 0) && last !== undefined) {
-      return { itemType, itemId: last.kind === 'record' ? last.record.itemId : last.identity.itemId }
-    }
+    if ((page.truncated || budget <= 0) && lastId !== undefined) return stop({ itemType, itemId: lastId })
   }
-  return undefined
+  return stop(undefined)
+}
+
+/**
+ * Reports whether a recheck reads a stored item again: an issue or comment, which can be deleted,
+ * or a check suite GitHub can still change. A pull request is never deleted, and a finished check
+ * suite does not change.
+ *
+ * @param record - Stored copy.
+ * @returns Whether to read it again.
+ */
+function needsRecheck(record: GitHubActivityRecord): boolean {
+  if (record.kind === 'pull-request') return false
+  if (record.itemType === 'check-suite') return record.state === undefined || UNFINISHED_CHECK_SUITE_STATES.has(record.state)
+  return true
 }
 
 /**
@@ -492,6 +538,8 @@ export async function purgeUnlinkedGitHubActivity(
  * @param reference - Repository.
  * @param writer - Writer of this run.
  * @param clock - Clock of this run.
+ * @returns Whether documents were left unread or copies left to remove for lack of time.
+ * @throws The first document read that failed, after the others are written.
  */
 async function compareDocuments(
   dependencies: GitHubActivityDependencies,
@@ -500,9 +548,9 @@ async function compareDocuments(
   reference: GitHubRepositoryReference,
   writer: Writer,
   clock: RunClock,
-): Promise<void> {
+): Promise<boolean> {
   const branch = await dependencies.gateway.readDefaultBranch(reference)
-  if (branch === null) return
+  if (branch === null) return false
   const patterns = link.documentPaths ?? GITHUB_DEFAULT_DOCUMENT_PATHS
   const listedAt = clock.readTime()
   const listing = await dependencies.gateway.listFiles(reference, branch)
@@ -514,7 +562,7 @@ async function compareDocuments(
   // Each removal stops once the run is out of time; the copies left are found again by the next
   // comparison, which the unfinished run makes due at the next hourly reconcile.
   for (const version of stored.values()) {
-    if (clock.spent()) return
+    if (clock.spent()) return true
     if (version.tombstone || version.path === undefined || isGitHubDocumentPath(version.path, patterns)) continue
     await writer.apply(documentIdentity(link, version.path), null, clock.readTime())
   }
@@ -527,18 +575,22 @@ async function compareDocuments(
   }).slice(0, DOCUMENT_READS_MAX).map((file) => file.path)
   const reads = await readDocuments(dependencies, link, reference, branch, changed, clock, () => clock.canRead())
   // The default branch changed while the documents were read: what was read belongs to a branch
-  // that is no longer the default, so none of it is written, and neither is any removal.
-  if (reads === null) return
-  for (const document of reads) await applyDocument(writer, document.target, document.result, document.syncedAt)
+  // that is no longer the default, so none of it is written, and neither is any removal. The
+  // next comparison reads them from the new branch.
+  if (reads === null) return false
+  for (const document of reads.documents) await applyDocument(writer, document.target, document.result, document.syncedAt)
+  if (reads.error !== undefined) throw reads.error
+  const left = reads.documents.length < changed.length
   // A cut listing cannot prove that a file is gone.
-  if (listing.truncated) return
+  if (listing.truncated) return left
   const present = new Set(files.map((file) => file.path))
   for (const version of stored.values()) {
-    if (clock.spent()) return
+    if (clock.spent()) return true
     if (version.tombstone || version.path === undefined || present.has(version.path) || !isGitHubDocumentPath(version.path, patterns)) continue
     // The tombstone carries the time of the tree read, so a push read after it still wins.
     await writer.apply(documentIdentity(link, version.path), null, listedAt)
   }
+  return left
 }
 
 /** A document read, held until the branch it was read from is confirmed as the default. */
@@ -565,7 +617,8 @@ type DocumentRead = {
  * @param clock - Clock of this run, which times each read.
  * @param continueWhile - Whether to read the next document; a comparison stops once half its time
  * is gone, so what was read is left time to write.
- * @returns The reads, or `null` when the branch is no longer the default.
+ * @returns The reads that succeeded and the first that failed, which stops the reads; or `null`
+ *   when the branch is no longer the default.
  */
 async function readDocuments(
   dependencies: GitHubActivityDependencies,
@@ -575,14 +628,22 @@ async function readDocuments(
   paths: readonly string[],
   clock: RunClock,
   continueWhile: () => boolean,
-): Promise<DocumentRead[] | null> {
-  const reads: DocumentRead[] = []
+): Promise<{ documents: DocumentRead[], error?: unknown } | null> {
+  const documents: DocumentRead[] = []
+  let error: unknown
   for (const path of paths) {
     if (!continueWhile()) break
     const syncedAt = clock.readTime()
-    reads.push({ target: documentIdentity(link, path), result: await dependencies.gateway.readDocument(reference, branch, path, syncedAt), syncedAt })
+    try {
+      documents.push({ target: documentIdentity(link, path), result: await dependencies.gateway.readDocument(reference, branch, path, syncedAt), syncedAt })
+    } catch (failure) {
+      // The documents read before still count; the failure is reported once they are written.
+      error = failure
+      break
+    }
   }
-  return await dependencies.gateway.readDefaultBranch(reference) === branch ? reads : null
+  if (await dependencies.gateway.readDefaultBranch(reference) !== branch) return null
+  return error === undefined ? { documents } : { documents, error }
 }
 
 /**
@@ -628,13 +689,28 @@ function createRunClock(now: Date, clock: (() => Date) | undefined): RunClock {
   let last = startedAt - 1
   return {
     startedAt: new Date(startedAt).toISOString(),
+    /**
+     * Gives the time a read starts, later than every time given before in this run.
+     *
+     * @returns The read time as a UTC ISO string.
+     */
     readTime() {
       last = Math.max(clock ? clock().getTime() : last + 1, last + 1)
       return new Date(last).toISOString()
     },
+    /**
+     * Reports whether the run's time budget is used up.
+     *
+     * @returns Whether the run should stop writing.
+     */
     spent() {
       return clock !== undefined && clock().getTime() - startedAt >= GITHUB_COMPARISON_BUDGET_MILLISECONDS
     },
+    /**
+     * Reports whether less than half the run's time budget is used, so a new read leaves time to write.
+     *
+     * @returns Whether the run may start another read.
+     */
     canRead() {
       return clock === undefined || clock().getTime() - startedAt < GITHUB_COMPARISON_BUDGET_MILLISECONDS / 2
     },
@@ -724,6 +800,14 @@ async function createWriter(
   return {
     result,
     write,
+    /**
+     * Stores a read item, or a tombstone when the read found nothing.
+     *
+     * @param target - Item that was read.
+     * @param read - What GitHub returned, or `null` when it no longer shows the item.
+     * @param syncedAt - When the read started, which a tombstone keeps.
+     * @param options - Tombstone details.
+     */
     async apply(target, read, syncedAt, options = {}) {
       if (read) {
         await write(read)

@@ -426,6 +426,16 @@ export interface GitHubActivityGateway {
    */
   readCheckSuite(reference: GitHubRepositoryReference, checkSuiteId: string, syncedAt: string): Promise<GitHubActivityRead | null>
   /**
+   * Reads the reviews of a pull request and the check suites of its head commit, which no update
+   * listing shows, so a comparison can store the ones whose webhook was missed.
+   *
+   * @param reference - Repository.
+   * @param number - Pull request number.
+   * @param syncedAt - Read time.
+   * @returns The reviews and check suites, or none when GitHub no longer shows the pull request.
+   */
+  listPullRequestActivity(reference: GitHubRepositoryReference, number: number, syncedAt: string): Promise<GitHubActivityRead[]>
+  /**
    * Reads commits by SHA with one request.
    *
    * @param reference - Repository.
@@ -607,6 +617,14 @@ export type GitHubListingPosition = {
   startFrom?: string
 }
 
+/** Where the recheck of stored issues, comments and unfinished check suites continues. */
+export type GitHubRecheckPosition = {
+  /** Stored type the recheck continues in. */
+  itemType: 'issue' | 'comment' | 'review-comment' | 'check-suite'
+  /** Last item ID of that type it checked; absent when it continues at the start of the type. */
+  itemId?: string
+}
+
 /** Where the daily comparison of one repository stands. */
 export type GitHubIngestCursor = {
   /** Repository ID. */
@@ -621,11 +639,8 @@ export type GitHubIngestCursor = {
    * A listing without a position reads the last 90 days.
    */
   listings?: Partial<Record<GitHubComparisonListing, GitHubListingPosition>>
-  /**
-   * Where the recheck of stored issues and comments continues: the item type and the last item ID
-   * it checked. Absent before the first recheck and after a full pass.
-   */
-  recheckAfter?: { itemType: 'issue' | 'comment' | 'review-comment', itemId: string }
+  /** Where the recheck of stored items continues. Absent before the first recheck and after a full pass. */
+  recheckAfter?: GitHubRecheckPosition
   /**
    * Whether the last comparison ran out of time before it finished, so the next hourly reconcile
    * continues it rather than waiting a day. Absent after a comparison that finished.

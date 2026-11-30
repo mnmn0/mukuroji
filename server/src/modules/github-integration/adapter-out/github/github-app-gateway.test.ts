@@ -362,8 +362,13 @@ test('fails a tree answer without its entries or cut flag instead of reading it 
   await expect(gateway.listFiles(repository, 'main')).rejects.toThrow()
   body = { tree: ['docs/a.md'], truncated: false }
   await expect(gateway.listFiles(repository, 'main')).rejects.toThrow()
-  // Entries other than blobs, such as directories, are passed over.
-  body = { tree: [{ type: 'tree', path: 'docs' }, { type: 'blob', path: 'docs/b.md', sha: 'b' }], truncated: false }
+  // An entry without a type, or of an unknown one, fails the answer too.
+  body = { tree: [{ path: 'docs/a.md', sha: 'a' }], truncated: false }
+  await expect(gateway.listFiles(repository, 'main')).rejects.toThrow()
+  body = { tree: [{ type: 'symlink', path: 'docs/a.md', sha: 'a' }], truncated: false }
+  await expect(gateway.listFiles(repository, 'main')).rejects.toThrow()
+  // Directories and submodules are passed over.
+  body = { tree: [{ type: 'tree', path: 'docs' }, { type: 'commit', path: 'vendor/lib', sha: 'c' }, { type: 'blob', path: 'docs/b.md', sha: 'b' }], truncated: false }
   expect(await gateway.listFiles(repository, 'main')).toEqual({ files: [{ path: 'docs/b.md', blobSha: 'b' }], truncated: false })
 })
 
@@ -460,4 +465,34 @@ test('reads a listing page too large to read as the smaller pages that cover it'
   expect(listed.items.every((item) => item.text.length === 150_000)).toBe(true)
   expect(listed.incomplete).toBe(false)
   expect(requested.map((url) => new URL(url).searchParams.get('per_page'))).toEqual(['100', '20', '20'])
+})
+
+test('reads a pull request\'s reviews and its head commit\'s check suites, and nothing for a pull request gone', async () => {
+  const requested: string[] = []
+  const head = 'a'.repeat(40)
+  let pullStatus = 200
+  const fetchImplementation: GitHubFetch = async (url) => {
+    if (url.endsWith('/access_tokens')) return json(201, { token: 'ghs_installation', expires_at: '2026-11-28T02:00:00Z' })
+    requested.push(new URL(url).pathname)
+    if (url.includes('/reviews')) {
+      return json(200, [{ id: 7, body: 'MK-7', state: 'APPROVED', html_url: 'https://github.com/acme/app/pull/12#pullrequestreview-7', submitted_at: '2026-11-27T00:00:00Z', user: { login: 'alice' } }])
+    }
+    if (url.includes('/check-suites')) {
+      return json(200, { check_suites: [{ id: 9, status: 'in_progress', head_sha: head, app: { name: 'CI' }, updated_at: '2026-11-27T00:00:00Z' }] })
+    }
+    return json(pullStatus, pullStatus === 200 ? { number: 12, head: { sha: head } } : { message: 'Not Found' })
+  }
+  const gateway = new GitHubAppHttpGateway(new CachedGitHubAppCredentialSource(async () => secret), fetchImplementation, () => Date.parse('2026-11-28T01:00:00Z'))
+  const repository = { installationId: '7', repositoryId: '42', repository: 'acme/app' }
+  const items = await gateway.listPullRequestActivity(repository, 12, '2026-11-28T01:00:00.000Z')
+  expect(items.map((item) => [item.itemType, item.itemId])).toEqual([['review', '7'], ['check-suite', '9']])
+  expect(requested).toEqual([
+    '/repos/acme/app/pulls/12',
+    '/repos/acme/app/pulls/12/reviews',
+    `/repos/acme/app/commits/${head}/check-suites`,
+  ])
+  pullStatus = 404
+  requested.length = 0
+  expect(await gateway.listPullRequestActivity(repository, 12, '2026-11-28T01:00:00.000Z')).toEqual([])
+  expect(requested).toEqual(['/repos/acme/app/pulls/12'])
 })

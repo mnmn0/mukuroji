@@ -81,6 +81,12 @@ const SMALLER_ACTIVITY_PAGE_SIZES: ReadonlyMap<number, number> = new Map([[100, 
 /** Pages of each REST listing one comparison reads: 1,000 items. */
 const ACTIVITY_PAGES_MAX = 10
 
+/** Pages of reviews a comparison reads for one pull request. */
+const PULL_REQUEST_REVIEW_PAGES_MAX = 3
+
+/** A commit SHA: SHA-1, or SHA-256 in repositories that use it. */
+const COMMIT_SHA_PATTERN = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/u
+
 /** Pull requests whose branches one GraphQL request reads. */
 const BRANCH_READ_BATCH = 100
 
@@ -437,6 +443,34 @@ export class GitHubAppHttpGateway implements GitHubAppGateway, GitHubActivityGat
     if (!NUMERIC_ID_PATTERN.test(checkSuiteId)) throw unexpected('check suite ID')
     const response = await this.readItem(reference, `${repositoryPath(reference)}/check-suites/${checkSuiteId}`)
     return response.status === 200 ? parseGitHubCheckSuite(response.body, reference, syncedAt) : null
+  }
+
+  /**
+   * Reads the reviews of a pull request, up to {@link PULL_REQUEST_REVIEW_PAGES_MAX} pages, and the
+   * check suites of its head commit.
+   *
+   * @param reference - Repository.
+   * @param number - Pull request number.
+   * @param syncedAt - Read time.
+   * @returns The reviews and check suites, or none when the pull request is gone.
+   */
+  async listPullRequestActivity(reference: GitHubRepositoryReference, number: number, syncedAt: string): Promise<GitHubActivityRead[]> {
+    if (!Number.isSafeInteger(number) || number < 1) throw unexpected('pull request number')
+    const pull = await this.readItem(reference, `${repositoryPath(reference)}/pulls/${number}`)
+    if (pull.status !== 200) return []
+    const items: GitHubActivityRead[] = []
+    for (let page = 1; page <= PULL_REQUEST_REVIEW_PAGES_MAX; page += 1) {
+      const entries = await this.readListingPage(reference, `/pulls/${number}/reviews?`, page, ACTIVITY_PAGE_SIZE)
+      items.push(...entries.map((entry) => parseGitHubReview(entry, number, reference, syncedAt)))
+      if (entries.length < ACTIVITY_PAGE_SIZE) break
+    }
+    const head = isRecord(pull.body) && isRecord(pull.body.head) ? pull.body.head.sha : undefined
+    if (typeof head !== 'string' || !COMMIT_SHA_PATTERN.test(head)) throw unexpected('pull request head')
+    const suites = await this.request('GET', `${repositoryPath(reference)}/commits/${head}/check-suites?per_page=${ACTIVITY_PAGE_SIZE}`, this.installation(reference))
+    if (!isRecord(suites.body) || !Array.isArray(suites.body.check_suites)) throw unexpected('check suites')
+    const entries: unknown[] = suites.body.check_suites
+    items.push(...entries.map((entry) => parseGitHubCheckSuite(entry, reference, syncedAt)))
+    return items
   }
 
   /**

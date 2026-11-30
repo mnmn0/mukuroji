@@ -18,6 +18,7 @@ import type {
   GitHubAppGateway,
   GitHubCommentType,
   GitHubDocumentReadResult,
+  GitHubListingOptions,
   GitHubRepositoryFile,
   GitHubRepositoryLinkRecord,
   GitHubRepositoryReference,
@@ -121,10 +122,14 @@ class FakeActivityGateway implements GitHubActivityGateway {
   readonly commentFirstPages: number[] = []
   /** `since` values the issue comment listings were called with. */
   readonly commentSince: string[] = []
-  /** Pages one listing of updated issues returns before it stops, when set; all of them otherwise. */
+  /** Most pages one paged listing of updated issues reads; when set, the listing reads page by page. */
   issuePagesPerRead: number | undefined = undefined
   /** Entries per page of the issue listing; when set, a listing starts at its first page's items. */
   issuePageSize: number | undefined = undefined
+  /** Reviews and check suites of each pull request, by number. */
+  pullRequestActivity = new Map<number, GitHubActivityRead[]>()
+  /** Check suites read again by ID, or `null` when gone. */
+  checkSuites = new Map<string, GitHubActivityRead | null>()
   /** Options the issue reads were called with. */
   readonly issueReadOptions: ({ pullRequest?: boolean } | undefined)[] = []
 
@@ -194,10 +199,23 @@ class FakeActivityGateway implements GitHubActivityGateway {
   /**
    * Reads a check suite.
    *
-   * @returns Nothing.
+   * @param _reference - Repository.
+   * @param checkSuiteId - Check suite ID.
+   * @returns The set check suite, or nothing.
    */
-  async readCheckSuite(): Promise<GitHubActivityRead | null> {
-    return null
+  async readCheckSuite(_reference: unknown, checkSuiteId: string): Promise<GitHubActivityRead | null> {
+    return this.checkSuites.get(checkSuiteId) ?? null
+  }
+
+  /**
+   * Lists the reviews and check suites of a pull request.
+   *
+   * @param _reference - Repository.
+   * @param number - Pull request number.
+   * @returns The set items.
+   */
+  async listPullRequestActivity(_reference: unknown, number: number): Promise<GitHubActivityRead[]> {
+    return this.pullRequestActivity.get(number) ?? []
   }
 
   /**
@@ -246,19 +264,28 @@ class FakeActivityGateway implements GitHubActivityGateway {
    * @param since - Lower bound.
    * @param _syncedAt - Read time.
    * @param firstPage - Page to start at.
+   * @param options - Listing limits, which a paged listing asks before each page after the first.
    * @returns The set issues, with the page that continues them when cut off.
    */
-  async listUpdatedIssues(_reference: unknown, since: string, _syncedAt: string, firstPage = 1): Promise<GitHubActivityListResult> {
+  async listUpdatedIssues(
+    _reference: unknown,
+    since: string,
+    _syncedAt: string,
+    firstPage = 1,
+    options: GitHubListingOptions = {},
+  ): Promise<GitHubActivityListResult> {
     this.since.push(since)
     this.firstPages.push(firstPage)
     const size = this.issuePageSize
     const pages = this.issuePagesPerRead
     if (size !== undefined && pages !== undefined) {
-      // The read stops after its pages, as the gateway does once the run's reading time is gone.
-      const start = (firstPage - 1) * size
-      const end = start + pages * size
+      // Pages are read one at a time, as the gateway does, until the caller is short of time or
+      // the set number of pages is read.
+      let page = firstPage
+      while ((page - firstPage + 1) < pages && page * size < this.updatedIssues.length && options.continueWhile?.() !== false) page += 1
+      const end = page * size
       const cut = end < this.updatedIssues.length
-      return { items: this.updatedIssues.slice(start, end), incomplete: cut, ...(cut ? { nextPage: firstPage + pages } : {}), pageSize: size }
+      return { items: this.updatedIssues.slice((firstPage - 1) * size, end), incomplete: cut, ...(cut ? { nextPage: page + 1 } : {}), pageSize: size }
     }
     return {
       items: size === undefined ? this.updatedIssues : this.updatedIssues.slice((firstPage - 1) * size),
@@ -420,7 +447,7 @@ test('compares a repository from 90 days back the first time and from the last r
   expect(gateway.since[0]).toBe('2026-08-30T05:00:00.000Z')
   const cursor = (await store.listIngestCursors(WORKSPACE_ID))[0]
   expect(cursor).toMatchObject({ repositoryId: '42', reconciledAt: now.toISOString(), linkRevision: 1 })
-  expect(cursor?.listings?.issue).toEqual({ readAt: now.toISOString() })
+  expect(cursor?.listings?.issue).toEqual({ readAt: '2026-11-28T05:00:00.002Z' })
   expect(isGitHubComparisonDue(cursor, link, new Date('2026-11-29T04:00:00Z'))).toBe(false)
   expect(isGitHubComparisonDue(cursor, link, new Date('2026-11-29T05:00:00Z'))).toBe(true)
   expect(isGitHubComparisonDue(cursor, { ...link, revision: 2 }, now)).toBe(true)
@@ -429,7 +456,7 @@ test('compares a repository from 90 days back the first time and from the last r
   gateway.files = []
   const later = new Date('2026-11-29T05:00:00Z')
   expect(await compareGitHubRepository(dependencies, WORKSPACE_ID, link, reference, later)).toMatchObject({ deleted: 1 })
-  expect(gateway.since[1]).toBe('2026-11-28T04:00:00.000Z')
+  expect(gateway.since[1]).toBe('2026-11-28T04:00:00.002Z')
   expect(gateway.documentReads).toEqual([])
 })
 
@@ -477,7 +504,7 @@ test('continues a cut-off comparison from the last update it reached', async () 
   expect(completed?.listings?.issue?.continueFrom).toBeUndefined()
   // A complete comparison is read again from an hour before it.
   await compareGitHubRepository(dependencies, WORKSPACE_ID, link, reference, new Date('2026-11-29T07:00:00Z'))
-  expect(gateway.since[3]).toBe('2026-11-28T06:00:00.000Z')
+  expect(gateway.since[3]).toBe('2026-11-28T06:00:00.001Z')
 })
 
 test('reads on by page when a cut-off comparison cannot move past the second it stopped in', async () => {
@@ -925,7 +952,7 @@ test('keeps each listing at its own position, so a stalled issue listing does no
   expect(gateway.firstPages).toEqual([1, 1, 10])
   // The comment listing was complete each time, so it reads its own window from page 1.
   expect(gateway.commentFirstPages).toEqual([1, 1, 1])
-  expect((await store.listIngestCursors(WORKSPACE_ID))[0]?.listings?.comment).toEqual({ readAt: '2026-11-28T07:00:00.001Z' })
+  expect((await store.listIngestCursors(WORKSPACE_ID))[0]?.listings?.comment).toEqual({ readAt: '2026-11-28T07:00:00.002Z' })
 })
 
 test('compares documents and the other listings when GitHub refuses one listing, then reports it', async () => {
@@ -939,24 +966,25 @@ test('compares documents and the other listings when GitHub refuses one listing,
     .rejects.toThrow('Resource not accessible by integration')
   expect(gateway.documentReads).toEqual(['docs/a.md'])
   const cursor = (await store.listIngestCursors(WORKSPACE_ID))[0]
-  expect(cursor?.listings?.issue).toEqual({ readAt: '2026-11-28T05:00:00.000Z' })
+  expect(cursor?.listings?.issue).toEqual({ readAt: '2026-11-28T05:00:00.002Z' })
   // The refused first listing keeps the start of its window, so a day later it still reads from there.
   expect(cursor?.listings?.comment).toEqual({ readAt: '2026-11-28T05:00:00.000Z', startFrom: '2026-08-30T05:00:00.000Z' })
   gateway.commentListingError = null
   await compareGitHubRepository(dependencies, WORKSPACE_ID, link, reference, new Date('2026-11-29T05:00:00Z'))
   expect(gateway.commentSince).toEqual(['2026-08-30T05:00:00.000Z', '2026-08-30T05:00:00.000Z'])
-  expect((await store.listIngestCursors(WORKSPACE_ID))[0]?.listings?.comment).toEqual({ readAt: '2026-11-29T05:00:00.001Z' })
+  expect((await store.listIngestCursors(WORKSPACE_ID))[0]?.listings?.comment).toEqual({ readAt: '2026-11-29T05:00:00.002Z' })
 })
 
 test('reads the other repositories\' names again for a later write after a failed name read', async () => {
   const { links, store, gateway, dependencies } = await fixtures()
   await links.saveRepositoryLink({ workspaceId: WORKSPACE_ID, record: { ...link, repositoryId: '43', repository: 'acme/lib' } })
   gateway.updatedIssues = [read({ text: 'See acme/lib#5' })]
+  gateway.issues.set(12, read({ text: 'See acme/lib#5' }))
   gateway.files = [{ path: 'docs/a.md', blobSha: '1'.repeat(40) }]
   gateway.documents.set('docs/a.md', read({
     itemType: 'document', itemId: githubDocumentItemId('docs/a.md'), kind: 'document', title: 'A', text: 'MK-5 acme/lib#5', path: 'docs/a.md', blobSha: '1'.repeat(40),
   }))
-  // The first name read fails while the issue listing is written; the comparison goes on.
+  // The first name read fails while the document is written; the comparison goes on.
   let reads = 0
   const readName = gateway.readRepositoryName.bind(gateway)
   gateway.readRepositoryName = async (target) => {
@@ -965,8 +993,8 @@ test('reads the other repositories\' names again for a later write after a faile
     return readName(target)
   }
   await expect(compareGitHubRepository(dependencies, WORKSPACE_ID, link, reference, new Date('2026-11-28T05:00:00Z'))).rejects.toThrow('GitHub is unavailable.')
-  // The document written later still links its reference, as the names were read again.
-  const stored = await store.getActivity(WORKSPACE_ID, { repositoryId: '42', itemType: 'document', itemId: githubDocumentItemId('docs/a.md') })
+  // The issue written later still links its reference, as the names were read again.
+  const stored = await store.getActivity(WORKSPACE_ID, { repositoryId: '42', itemType: 'issue', itemId: '12' })
   expect(stored?.kind === 'record' ? stored.record.references : []).toEqual([{ repositoryId: '43', number: 5 }])
 })
 
@@ -993,7 +1021,7 @@ test('moves through a second with more updates than one run writes, item by item
   // The second run cannot move past the second by time, so later runs continue after the last item
   // they wrote, starting at a page a little before it.
   expect(writes).toEqual(['1', '2', '3', '1', '2', '3', '4', '5', '6', '7', '8', '9'])
-  expect(gateway.firstPages).toEqual([1, 1, 2, 3])
+  expect(gateway.firstPages).toEqual([1, 1, 1, 3])
   expect((await store.listIngestCursors(WORKSPACE_ID))[0]?.listings?.issue?.continueFrom).toBeUndefined()
 })
 
@@ -1022,26 +1050,34 @@ test('does not pass over an unread item when the last item written moves out of 
       gateway.updatedIssues = [...gateway.updatedIssues.filter((item) => item !== edited), { ...edited, updatedAt: '2026-11-28T06:30:00.000Z' }]
     }
   }
-  // Issue 4, which took the place of issue 3, is still written.
-  expect(writes).toEqual(['1', '2', '3', '1', '2', '3', '4', '5', '6', '7', '8', '9', '3'])
+  // Issue 3, the item to continue after, is gone from its second, so the next run writes that page
+  // again rather than guess its place; issue 4, which took the place of issue 3, is still written.
+  expect(writes).toEqual(['1', '2', '3', '1', '2', '3', '1', '2', '4', '5', '6', '7', '8', '9', '3'])
   expect((await store.listIngestCursors(WORKSPACE_ID))[0]?.listings?.issue?.continueFrom).toBeUndefined()
 })
 
 test('moves on when each run reads only one page of a second with more updates than that', async () => {
   const { store, gateway, dependencies } = await fixtures()
   gateway.issuePageSize = 2
-  gateway.issuePagesPerRead = 1
+  gateway.issuePagesPerRead = 10
   gateway.updatedIssues = Array.from({ length: 5 }, (_, index) => read({
     itemId: String(index + 1), number: index + 1, url: `https://github.com/acme/app/issues/${index + 1}`, updatedAt: '2026-11-20T03:00:00.000Z',
   }))
   let time = Date.parse('2026-11-28T05:00:00Z')
   for (let run = 0; run < 8 && (await store.listIngestCursors(WORKSPACE_ID))[0]?.listings?.issue?.continueFrom !== undefined || run === 0; run += 1) {
-    await compareGitHubRepository(dependencies, WORKSPACE_ID, link, reference, new Date(time))
+    // Past half its time once it starts, so a run reads only what it must.
+    let started = false
+    const clock = () => {
+      const at = started ? time + 61_000 : time
+      started = true
+      return new Date(at)
+    }
+    await compareGitHubRepository({ ...dependencies, clock }, WORKSPACE_ID, link, reference, new Date(time))
     time += 60 * 60 * 1000
   }
-  // Each run after the second starts at the page it last wrote to and passes over what it wrote, so
-  // the listing moves on, though a page may be read a few times.
-  expect(gateway.firstPages).toEqual([1, 1, 1, 2, 2, 3])
+  // A first read and a stalled one read one page each; a continuation reads the page before the
+  // first item it did not reach and that page, so every run after the second moves on a page.
+  expect(gateway.firstPages).toEqual([1, 1, 1, 2])
   expect((await store.listIngestCursors(WORKSPACE_ID))[0]?.listings?.issue?.continueFrom).toBeUndefined()
 })
 
@@ -1072,9 +1108,9 @@ test('saves where a comparison stopped when it runs out of time and continues th
     return put(workspaceId, record, linkRevision)
   }
   const result = await compareGitHubRepository({ ...dependencies, clock: () => new Date(time) }, WORKSPACE_ID, link, reference, new Date(time))
+  // The documents are compared first, so the document and one issue are written.
   expect(result.written).toBe(2)
-  // The documents wait for a run with time left.
-  expect(gateway.documentReads).toEqual([])
+  expect(gateway.documentReads).toEqual(['docs/a.md'])
   const cursor = (await store.listIngestCursors(WORKSPACE_ID))[0]
   expect(cursor?.listings?.issue?.continueFrom).toBe('2026-11-20T03:20:00.000Z')
   expect(cursor?.unfinished).toBe(true)
@@ -1100,6 +1136,110 @@ test('removes a comment found gone later in the same comparison that listed it',
   const result = await compareGitHubRepository(dependencies, WORKSPACE_ID, link, reference, new Date('2026-11-28T05:00:00Z'))
   expect(result).toMatchObject({ written: 1, deleted: 1 })
   expect((await store.getActivity(WORKSPACE_ID, { repositoryId: '42', itemType: 'comment', itemId: '5' }))?.kind).toBe('tombstone')
+})
+
+test('stores the reviews and check suites of a pull request a comparison lists, and rechecks unfinished suites', async () => {
+  const { store, gateway, dependencies } = await fixtures()
+  gateway.updatedIssues = [read({ kind: 'pull-request', branch: undefined })]
+  const suite = read({ itemType: 'check-suite', itemId: '9', kind: 'check-suite', title: 'CI', text: '', url: 'https://github.com/acme/app', state: 'in_progress' })
+  gateway.pullRequestActivity.set(12, [
+    read({ itemType: 'review', itemId: '7', kind: 'review', title: '', text: 'MK-7', url: 'https://github.com/acme/app/pull/12#pullrequestreview-7', state: 'approved' }),
+    suite,
+  ])
+  // The suite finished after the pull request was read; the recheck of the same run reads that.
+  gateway.checkSuites.set('9', { ...suite, state: 'success', syncedAt: '2026-11-28T05:30:00.000Z' })
+  await compareGitHubRepository(dependencies, WORKSPACE_ID, link, reference, new Date('2026-11-28T05:00:00Z'))
+  const review = await store.getActivity(WORKSPACE_ID, { repositoryId: '42', itemType: 'review', itemId: '7' })
+  expect(review?.kind === 'record' ? review.record.state : undefined).toBe('approved')
+  const stored = await store.getActivity(WORKSPACE_ID, { repositoryId: '42', itemType: 'check-suite', itemId: '9' })
+  expect(stored?.kind === 'record' ? stored.record.state : undefined).toBe('success')
+  // A finished suite does not change, so it is not read again.
+  gateway.updatedIssues = []
+  gateway.checkSuites.set('9', { ...suite, state: 'failure', syncedAt: '2026-11-29T05:30:00.000Z' })
+  await compareGitHubRepository(dependencies, WORKSPACE_ID, link, reference, new Date('2026-11-29T05:00:00Z'))
+  const kept = await store.getActivity(WORKSPACE_ID, { repositoryId: '42', itemType: 'check-suite', itemId: '9' })
+  expect(kept?.kind === 'record' ? kept.record.state : undefined).toBe('success')
+})
+
+test('rechecks the other stored issues when one read fails, then reports the failure', async () => {
+  const { store, gateway, dependencies } = await fixtures()
+  gateway.updatedIssues = [read(), read({ itemId: '13', number: 13, url: 'https://github.com/acme/app/issues/13' })]
+  gateway.issues.set(12, read())
+  gateway.issues.set(13, read({ itemId: '13', number: 13, url: 'https://github.com/acme/app/issues/13' }))
+  await compareGitHubRepository(dependencies, WORKSPACE_ID, link, reference, new Date('2026-11-28T05:00:00Z'))
+  // Issue 12 cannot be read; issue 13 was deleted while its webhook was missed.
+  gateway.updatedIssues = []
+  gateway.issues.set(13, null)
+  const readIssue = gateway.readIssue.bind(gateway)
+  gateway.readIssue = async (target, number, syncedAt, options) => {
+    if (number === 12) throw new Error('GitHub is unavailable.')
+    return readIssue(target, number, syncedAt, options)
+  }
+  await expect(compareGitHubRepository(dependencies, WORKSPACE_ID, link, reference, new Date('2026-11-29T05:00:00Z'))).rejects.toThrow('GitHub is unavailable.')
+  expect((await store.getActivity(WORKSPACE_ID, { repositoryId: '42', itemType: 'issue', itemId: '12' }))?.kind).toBe('record')
+  expect((await store.getActivity(WORKSPACE_ID, { repositoryId: '42', itemType: 'issue', itemId: '13' }))?.kind).toBe('tombstone')
+})
+
+test('keeps the recheck\'s place when a run runs out of time before a type', async () => {
+  const { store, gateway, dependencies } = await fixtures()
+  gateway.updatedIssues = [read()]
+  gateway.issues.set(12, read())
+  const comment = read({ itemType: 'comment', itemId: '5', kind: 'comment', title: '', text: 'MK-7', url: 'https://github.com/acme/app/issues/12#issuecomment-5' })
+  gateway.updatedComments = [comment]
+  gateway.comments.set('5', comment)
+  await compareGitHubRepository(dependencies, WORKSPACE_ID, link, reference, new Date('2026-11-28T05:00:00Z'))
+  expect((await store.getActivity(WORKSPACE_ID, { repositoryId: '42', itemType: 'comment', itemId: '5' }))?.kind).toBe('record')
+  gateway.updatedIssues = []
+  gateway.updatedComments = []
+  // Reading the issue again takes the rest of the run, so the comments are not started.
+  let time = Date.parse('2026-11-29T05:00:00Z')
+  const readIssue = gateway.readIssue.bind(gateway)
+  gateway.readIssue = async (target, number, syncedAt, options) => {
+    time += 121_000
+    return readIssue(target, number, syncedAt, options)
+  }
+  gateway.comments.set('5', null)
+  await compareGitHubRepository({ ...dependencies, clock: () => new Date(time) }, WORKSPACE_ID, link, reference, new Date(time))
+  const cursor = (await store.listIngestCursors(WORKSPACE_ID))[0]
+  expect(cursor?.recheckAfter).toEqual({ itemType: 'comment' })
+  expect(cursor?.unfinished).toBe(true)
+  expect((await store.getActivity(WORKSPACE_ID, { repositoryId: '42', itemType: 'comment', itemId: '5' }))?.kind).toBe('record')
+  // The next run starts with the comments and finishes the pass.
+  await compareGitHubRepository(dependencies, WORKSPACE_ID, link, reference, new Date('2026-11-29T06:00:00Z'))
+  expect((await store.getActivity(WORKSPACE_ID, { repositoryId: '42', itemType: 'comment', itemId: '5' }))?.kind).toBe('tombstone')
+  expect((await store.listIngestCursors(WORKSPACE_ID))[0]?.recheckAfter).toBeUndefined()
+})
+
+test('writes the documents read before one read fails, then reports the failure', async () => {
+  const { store, gateway, dependencies } = await fixtures()
+  gateway.files = [{ path: 'docs/a.md', blobSha: '1'.repeat(40) }, { path: 'docs/b.md', blobSha: '2'.repeat(40) }]
+  gateway.documents.set('docs/a.md', read({
+    itemType: 'document', itemId: githubDocumentItemId('docs/a.md'), kind: 'document', title: 'A', text: 'MK-5', path: 'docs/a.md', blobSha: '1'.repeat(40),
+  }))
+  const readDocument = gateway.readDocument.bind(gateway)
+  gateway.readDocument = async (target, branch, path, syncedAt) => {
+    if (path === 'docs/b.md') throw new Error('GitHub is unavailable.')
+    return readDocument(target, branch, path, syncedAt)
+  }
+  await expect(compareGitHubRepository(dependencies, WORKSPACE_ID, link, reference, new Date('2026-11-28T05:00:00Z'))).rejects.toThrow('GitHub is unavailable.')
+  expect((await store.getActivity(WORKSPACE_ID, { repositoryId: '42', itemType: 'document', itemId: githubDocumentItemId('docs/a.md') }))?.kind).toBe('record')
+})
+
+test('continues at the next hourly run when documents were left unread', async () => {
+  const { store, gateway, dependencies } = await fixtures()
+  gateway.files = ['a', 'b', 'c'].map((name, index) => ({ path: `docs/${name}.md`, blobSha: String(index + 1).repeat(40) }))
+  // Each read takes a minute, so a run reads one document before half its time is gone.
+  let time = Date.parse('2026-11-28T05:00:00Z')
+  const readDocument = gateway.readDocument.bind(gateway)
+  gateway.readDocument = async (target, branch, path, syncedAt) => {
+    time += 61_000
+    return readDocument(target, branch, path, syncedAt)
+  }
+  await compareGitHubRepository({ ...dependencies, clock: () => new Date(time) }, WORKSPACE_ID, link, reference, new Date(time))
+  expect(gateway.documentReads).toEqual(['docs/a.md'])
+  const cursor = (await store.listIngestCursors(WORKSPACE_ID))[0]
+  expect(cursor?.unfinished).toBe(true)
+  expect(isGitHubComparisonDue(cursor, link, new Date(time + 60 * 60 * 1000))).toBe(true)
 })
 
 test('removes the documents the patterns no longer match even when the tree listing is cut', async () => {
@@ -1334,11 +1474,28 @@ test('fails closed on a cursor whose times are not the UTC times the store write
   }
   row = valid
   expect((await store.listIngestCursors(WORKSPACE_ID))[0]?.listings?.issue?.continueFrom).toBe('2026-11-20T03:00:00.000Z')
+  // A recheck that stopped before a type keeps only the type.
+  row = {
+    ...valid,
+    listings: { issue: { readAt: '2026-11-28T05:00:00.000Z', continueFrom: '2026-11-20T03:00:00.000Z', continuePage: 2, continueAfter: 'issue#5' } },
+    recheckAfter: { itemType: 'check-suite' },
+  }
+  expect((await store.listIngestCursors(WORKSPACE_ID))[0]).toMatchObject({
+    listings: { issue: { continueAfter: 'issue#5', continuePage: 2 } },
+    recheckAfter: { itemType: 'check-suite' },
+  })
   for (const broken of [
     { ...valid, reconciledAt: 'invalid' },
     { ...valid, listings: { issue: { readAt: 'invalid' } } },
     { ...valid, listings: { issue: { readAt: '2026-11-28T05:00:00.000Z', continueFrom: '2026-11-20' } } },
     { ...valid, listings: { other: { readAt: '2026-11-28T05:00:00.000Z' } } },
+    // An item to continue after must belong to its own listing, be a whole key, and come with the
+    // second and the page it continues in.
+    { ...valid, listings: { issue: { readAt: '2026-11-28T05:00:00.000Z', continueFrom: '2026-11-20T03:00:00.000Z', continuePage: 2, continueAfter: 'comment#5' } } },
+    { ...valid, listings: { issue: { readAt: '2026-11-28T05:00:00.000Z', continueFrom: '2026-11-20T03:00:00.000Z', continuePage: 2, continueAfter: 'issue#05' } } },
+    { ...valid, listings: { issue: { readAt: '2026-11-28T05:00:00.000Z', continueFrom: '2026-11-20T03:00:00.000Z', continueAfter: 'issue#5' } } },
+    { ...valid, listings: { issue: { readAt: '2026-11-28T05:00:00.000Z', continuePage: 2, continueAfter: 'issue#5' } } },
+    { ...valid, recheckAfter: { itemType: 'review' } },
   ]) {
     row = broken
     await expect(store.listIngestCursors(WORKSPACE_ID)).rejects.toThrow()

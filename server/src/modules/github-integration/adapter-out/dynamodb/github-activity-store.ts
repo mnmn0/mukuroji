@@ -15,6 +15,7 @@ import type {
   GitHubIngestCursor,
   GitHubIntegrationStore,
   GitHubListingPosition,
+  GitHubRecheckPosition,
   GitHubStoredActivity,
   GitHubStoredDocumentVersion,
 } from '../../application/ports'
@@ -1097,7 +1098,9 @@ function parseCursorRow(row: Record<string, unknown>, workspaceId: string): GitH
     ...(isListingPositions(row.listings) ? { listings: readListingPositions(row.listings) } : {}),
     ...(typeof row.marks === 'number' ? { marks: row.marks } : {}),
     ...(typeof row.generation === 'string' ? { generation: row.generation } : {}),
-    ...(isRecheckPosition(row.recheckAfter) ? { recheckAfter: { itemType: row.recheckAfter.itemType, itemId: row.recheckAfter.itemId } } : {}),
+    ...(isRecheckPosition(row.recheckAfter)
+      ? { recheckAfter: { itemType: row.recheckAfter.itemType, ...(row.recheckAfter.itemId === undefined ? {} : { itemId: row.recheckAfter.itemId }) } }
+      : {}),
     ...(row.unfinished === true ? { unfinished: true } : {}),
   }
 }
@@ -1118,9 +1121,6 @@ function isUtcTime(value: unknown): value is string {
 /** Listings a cursor keeps positions for. */
 const COMPARISON_LISTING_NAMES: readonly GitHubComparisonListing[] = ['issue', 'comment', 'review-comment']
 
-/** Longest stored item identity a listing continues after: the longest type, `#`, and a 64-character ID. */
-const CONTINUE_AFTER_MAX_LENGTH = 100
-
 /**
  * Reports whether a stored value holds listing positions: a map whose keys are listing names and
  * whose values have a read time and, optionally, a continuation time, a page past the first and the
@@ -1138,7 +1138,12 @@ function isListingPositions(value: unknown): value is Record<string, Record<stri
     (!('continueFrom' in position) || isUtcTime(position.continueFrom)) &&
     (!('startFrom' in position) || isUtcTime(position.startFrom)) &&
     (!('continuePage' in position) || (typeof position.continuePage === 'number' && Number.isSafeInteger(position.continuePage) && position.continuePage >= 1)) &&
-    (!('continueAfter' in position) || (typeof position.continueAfter === 'string' && position.continueAfter.length > 0 && position.continueAfter.length <= CONTINUE_AFTER_MAX_LENGTH)))
+    (!('continueAfter' in position) || (
+      typeof position.continueAfter === 'string' && position.continueAfter.startsWith(`${name}#`) &&
+      /^[a-z-]+#[1-9][0-9]{0,19}$/u.test(position.continueAfter) &&
+      // An item to continue after belongs to a continuation inside one second, which names the page.
+      'continueFrom' in position && 'continuePage' in position
+    )))
 }
 
 /**
@@ -1167,12 +1172,12 @@ function readListingPositions(value: Record<string, Record<string, unknown>>): P
  * Reports whether a stored value is where a recheck of issues and comments continues.
  *
  * @param value - Stored value.
- * @returns Whether it names a rechecked type and a numeric item ID.
+ * @returns Whether it names a rechecked type and, when it has one, a numeric item ID.
  */
-function isRecheckPosition(value: unknown): value is { itemType: 'issue' | 'comment' | 'review-comment', itemId: string } {
-  return typeof value === 'object' && value !== null && 'itemType' in value && 'itemId' in value &&
-    (value.itemType === 'issue' || value.itemType === 'comment' || value.itemType === 'review-comment') &&
-    typeof value.itemId === 'string' && /^[1-9][0-9]{0,19}$/u.test(value.itemId)
+function isRecheckPosition(value: unknown): value is GitHubRecheckPosition {
+  return typeof value === 'object' && value !== null && 'itemType' in value &&
+    (value.itemType === 'issue' || value.itemType === 'comment' || value.itemType === 'review-comment' || value.itemType === 'check-suite') &&
+    (!('itemId' in value) || (typeof value.itemId === 'string' && /^[1-9][0-9]{0,19}$/u.test(value.itemId)))
 }
 
 /**
