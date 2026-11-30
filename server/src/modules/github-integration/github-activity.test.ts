@@ -9,7 +9,13 @@ import {
   toGitHubActivityRecord,
   type GitHubActivityRead,
 } from './domain/activity'
-import { compareGitHubRepository, isGitHubComparisonDue, processGitHubActivityJob, purgeUnlinkedGitHubActivity } from './application/activity-sync'
+import {
+  compareGitHubRepository,
+  GITHUB_COMPARISON_BUDGET_MILLISECONDS,
+  isGitHubComparisonDue,
+  processGitHubActivityJob,
+  purgeUnlinkedGitHubActivity,
+} from './application/activity-sync'
 import { listWorkItemGitHubActivity } from './application/activity-read'
 import { processGitHubSyncJob, reconcileGitHubPullRequests } from './application/pull-request-sync'
 import type {
@@ -209,14 +215,15 @@ class FakeActivityGateway implements GitHubActivityGateway {
   }
 
   /**
-   * Lists the reviews and check suites of a pull request.
+   * Lists the reviews and check suites of a pull request, stamped with the read time as GitHub reads are.
    *
    * @param _reference - Repository.
    * @param number - Pull request number.
-   * @returns The set items.
+   * @param syncedAt - Read time.
+   * @returns Copies of the set items.
    */
-  async listPullRequestActivity(_reference: unknown, number: number): Promise<GitHubPullRequestActivityRead> {
-    return { items: this.pullRequestActivity.get(number) ?? [] }
+  async listPullRequestActivity(_reference: unknown, number: number, syncedAt: string): Promise<GitHubPullRequestActivityRead> {
+    return { items: (this.pullRequestActivity.get(number) ?? []).map((item) => ({ ...item, syncedAt })) }
   }
 
   /**
@@ -1211,10 +1218,60 @@ test('goes on with a listing when a pull request\'s reviews cannot be read, then
   gateway.updatedIssues = []
   gateway.issues.set(12, read({ kind: 'pull-request', branch: undefined }))
   const review = read({ itemType: 'review', itemId: '7', kind: 'review', title: '', text: 'MK-7', url: 'https://github.com/acme/app/pull/12#pullrequestreview-7' })
-  gateway.listPullRequestActivity = async () => ({ items: [review] })
+  gateway.listPullRequestActivity = async (_reference, _number, syncedAt) => ({ items: [{ ...review, syncedAt }] })
   await compareGitHubRepository(dependencies, WORKSPACE_ID, link, reference, new Date('2026-11-29T05:00:00Z'))
   expect((await store.getActivity(WORKSPACE_ID, { repositoryId: '42', itemType: 'review', itemId: '7' }))?.kind).toBe('record')
   expect((await store.listIngestCursors(WORKSPACE_ID))[0]?.pullRequestRetries).toBeUndefined()
+})
+
+test('stops a listing before a pull request whose reviews cannot be kept once 50 are waiting', async () => {
+  const { store, gateway, dependencies } = await fixtures()
+  /**
+   * Builds the listed pull request at a position, each a minute after the one before.
+   *
+   * @param index - Position in the listing.
+   * @returns The pull request.
+   */
+  const pullRequest = (index: number): GitHubActivityRead => read({
+    kind: 'pull-request',
+    branch: undefined,
+    itemId: String(100 + index),
+    number: 100 + index,
+    url: `https://github.com/acme/app/pull/${100 + index}`,
+    updatedAt: new Date(Date.parse('2026-11-28T00:00:00Z') + index * 60_000).toISOString(),
+  })
+  gateway.updatedIssues = Array.from({ length: 52 }, (_, index) => pullRequest(index))
+  for (const item of gateway.updatedIssues) if (item.number !== undefined) gateway.issues.set(item.number, item)
+  gateway.listPullRequestActivity = async () => { throw new Error('GitHub is unavailable.') }
+  await expect(compareGitHubRepository(dependencies, WORKSPACE_ID, link, reference, new Date('2026-11-28T05:00:00Z'))).rejects.toThrow('GitHub is unavailable.')
+  const cursor = (await store.listIngestCursors(WORKSPACE_ID))[0]
+  expect(cursor?.pullRequestRetries).toEqual(Array.from({ length: 50 }, (_, index) => 100 + index))
+  // The listing stops after the 50th, so the next comparison lists the 51st and 52nd again.
+  expect(cursor?.listings?.issue).toMatchObject({ continueFrom: pullRequest(49).updatedAt })
+  // Once GitHub answers, the waiting pull requests and the rest of the listing are read.
+  gateway.listPullRequestActivity = async () => ({ items: [] })
+  await compareGitHubRepository(dependencies, WORKSPACE_ID, link, reference, new Date('2026-11-29T05:00:00Z'))
+  const next = (await store.listIngestCursors(WORKSPACE_ID))[0]
+  expect(next?.pullRequestRetries).toBeUndefined()
+  expect(next?.listings?.issue?.continueFrom).toBeUndefined()
+})
+
+test('keeps a pull request for the next comparison when the time runs out while its reviews are written', async () => {
+  const { store, gateway, dependencies } = await fixtures()
+  let time = Date.parse('2026-11-28T05:00:00Z')
+  gateway.updatedIssues = [read({ kind: 'pull-request', branch: undefined })]
+  gateway.issues.set(12, read({ kind: 'pull-request', branch: undefined }))
+  const review = read({ itemType: 'review', itemId: '7', kind: 'review', title: '', text: 'MK-7', url: 'https://github.com/acme/app/pull/12#pullrequestreview-7' })
+  gateway.listPullRequestActivity = async (_reference, _number, syncedAt) => {
+    // The reviews take the rest of the run's time to read.
+    time += GITHUB_COMPARISON_BUDGET_MILLISECONDS
+    return { items: [{ ...review, syncedAt }] }
+  }
+  await compareGitHubRepository({ ...dependencies, clock: () => new Date(time) }, WORKSPACE_ID, link, reference, new Date(time))
+  expect(await store.getActivity(WORKSPACE_ID, { repositoryId: '42', itemType: 'review', itemId: '7' })).toBeNull()
+  const cursor = (await store.listIngestCursors(WORKSPACE_ID))[0]
+  expect(cursor?.pullRequestRetries).toEqual([12])
+  expect(cursor?.unfinished).toBe(true)
 })
 
 test('writes nothing a listing read once the repository\'s name names another repository', async () => {
@@ -1237,7 +1294,7 @@ test('stores a pull request\'s reviews when its check suites cannot be read, and
   gateway.updatedIssues = [read({ kind: 'pull-request', branch: undefined })]
   gateway.issues.set(12, read({ kind: 'pull-request', branch: undefined }))
   const review = read({ itemType: 'review', itemId: '7', kind: 'review', title: '', text: 'MK-7', url: 'https://github.com/acme/app/pull/12#pullrequestreview-7' })
-  gateway.listPullRequestActivity = async () => ({ items: [review], failure: new Error('Check suites are unavailable.') })
+  gateway.listPullRequestActivity = async (_reference, _number, syncedAt) => ({ items: [{ ...review, syncedAt }], failure: new Error('Check suites are unavailable.') })
   await expect(compareGitHubRepository(dependencies, WORKSPACE_ID, link, reference, new Date('2026-11-28T05:00:00Z'))).rejects.toThrow('Check suites are unavailable.')
   expect((await store.getActivity(WORKSPACE_ID, { repositoryId: '42', itemType: 'review', itemId: '7' }))?.kind).toBe('record')
   expect((await store.listIngestCursors(WORKSPACE_ID))[0]?.pullRequestRetries).toEqual([12])

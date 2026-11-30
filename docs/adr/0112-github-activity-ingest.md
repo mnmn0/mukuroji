@@ -156,8 +156,10 @@ ADR 0079 と同じく Planning table の Workspace の partition に置く。新
     pull request の更新まで古い結果のままになる（既知の制約。終わった check suite まで毎日聞き直すと API 呼び出しが写しの数だけ増えるため）。
     読めなかった pull request があっても一覧は先へ進め、その番号を cursor に 50 件まで残して
     次の照合が一覧より先に読み直し、cursor を保存した後で失敗を報告する（1 つの pull request で一覧が止まり続けず、
-    一覧にもう出ない pull request のレビューも GitHub が答えれば読まれるように）。50 件を超えた分は、その pull request が
-    次に更新されるまで補われない（既知の制約）。
+    一覧にもう出ない pull request のレビューも GitHub が答えれば読まれるように）。50 件がすでに残っているときに読めなかった
+    pull request は残せないので、一覧をその pull request の手前で止め、次の照合がそこから一覧を読み直す（読めない pull request が
+    50 件を超えても、GitHub が答えれば読み残しなく補われる）。pull request のレビューと check suite を書く途中で照合の時間が尽きたときも、
+    書くのを止めてその pull request を同じく残し、次の照合が最初から読み直す（1 件分は 600 件までなので、1 回の照合の時間に収まる）。
   - 文書は 3 つの一覧より先に照合する（一覧が毎回時間を使い切って文書が読まれないままになるのを防ぐ）。
     default branch の tree を読み、文書の path に合う file のうち、保存済みの blob SHA か branch が違うものを 50 file まで、
     照合の時間の半分（1 分）までに読む。読み残したとき（50 file を超えて変わっていたときや、読む途中で既定ブランチが

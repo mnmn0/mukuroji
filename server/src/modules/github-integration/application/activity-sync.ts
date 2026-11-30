@@ -318,21 +318,23 @@ async function compareListing(
     await writer.write(item, { keepStoredBranch: true })
     // Reviews and check suites have no update listing; a pull request that changed is read for its
     // own, so those whose webhook was missed are stored too.
-    if (item.kind === 'pull-request' && item.number !== undefined) {
-      await readPullRequestActivity(dependencies, reference, writer, clock, item.number, retries, failures)
-    }
+    // A pull request whose reviews cannot be kept for the next comparison, because the retries are
+    // full or the time ran out without room to keep it, cuts the listing before it, so the next
+    // comparison lists it again rather than leaving its reviews unread.
+    if (item.kind === 'pull-request' && item.number !== undefined
+      && !await readPullRequestActivity(dependencies, reference, writer, clock, item.number, retries, failures)) break
     written += 1
   }
-  const cutByTime = written < items.length
+  const cut = written < items.length
   // A read whose pages hold nothing after the item it continues after has still reached that item.
-  const reached = cutByTime ? items[written - 1] : items.at(-1) ?? list.items[skip - 1]
+  const reached = cut ? items[written - 1] : items.at(-1) ?? list.items[skip - 1]
   // Nothing was written: the listing stays where it stood, or, the first time, keeps the start of
   // its window so the next read does not count 90 days from a later run.
-  if (cutByTime && reached === undefined) return previous ?? { readAt, startFrom: since }
-  const continueFrom = (list.incomplete || cutByTime) && reached !== undefined ? updateSecond(reached) : undefined
+  if (cut && reached === undefined) return previous ?? { readAt, startFrom: since }
+  const continueFrom = (list.incomplete || cut) && reached !== undefined ? updateSecond(reached) : undefined
   // A cut-off read that stopped in the same second as the last one cannot move forward by time, as
   // more updates share that second than one read returns: the next one reads the same window from
-  // the item this read reached, whether the pages or the time ran out.
+  // the item this read reached, whether the pages or the time ran out or a pull request could not be kept.
   const stalled = continuing && continueFrom !== undefined && continueFrom === previous.continueFrom
   const resume = !stalled || reached === undefined ? {} : itemReached(list, firstPage, skip, written, reached, previous)
   return {
@@ -384,6 +386,8 @@ async function confirmRepositoryName(dependencies: GitHubActivityDependencies, r
  * Reads and writes the reviews and check suites of one pull request. One that cannot be read is
  * kept for the next comparison and reported, without holding a listing back, so a single pull
  * request cannot stall a listing run after run, and its reviews are still read once GitHub answers.
+ * Writing stops when the comparison runs out of time; the pull request is then kept the same way and
+ * read again from its first item, which takes far less than a whole run.
  *
  * @param dependencies - Gateway.
  * @param reference - Repository.
@@ -392,6 +396,8 @@ async function confirmRepositoryName(dependencies: GitHubActivityDependencies, r
  * @param number - Pull request number.
  * @param retries - Pull requests to read again next time; this one is added on failure and removed on success.
  * @param failures - Failures of this run.
+ * @returns Whether the pull request was read, or kept for the next comparison; `false` when it was
+ *   neither, because the retries already hold {@link PULL_REQUEST_RETRIES_MAX} other pull requests.
  */
 async function readPullRequestActivity(
   dependencies: GitHubActivityDependencies,
@@ -401,17 +407,34 @@ async function readPullRequestActivity(
   number: number,
   retries: Set<number>,
   failures: unknown[],
-): Promise<void> {
+): Promise<boolean> {
   try {
     const read = await dependencies.gateway.listPullRequestActivity(reference, number, clock.readTime())
     // The reviews are stored even when the check suites could not be read after them.
-    for (const extra of read.items) await writer.write(extra)
+    for (const extra of read.items) {
+      if (clock.spent()) return keepForRetry(retries, number)
+      await writer.write(extra)
+    }
     if (read.failure !== undefined) throw read.failure
     retries.delete(number)
+    return true
   } catch (error) {
-    retries.add(number)
     failures.push(error)
+    return keepForRetry(retries, number)
   }
+}
+
+/**
+ * Keeps a pull request to read again at the next comparison, while the retries have room.
+ *
+ * @param retries - Pull requests to read again next time.
+ * @param number - Pull request number.
+ * @returns Whether it is kept.
+ */
+function keepForRetry(retries: Set<number>, number: number): boolean {
+  if (!retries.has(number) && retries.size >= PULL_REQUEST_RETRIES_MAX) return false
+  retries.add(number)
+  return true
 }
 
 /**
