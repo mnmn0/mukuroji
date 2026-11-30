@@ -1161,6 +1161,20 @@ test('stores the reviews and check suites of a pull request a comparison lists, 
   expect(kept?.kind === 'record' ? kept.record.state : undefined).toBe('success')
 })
 
+test('goes on with a listing when a pull request\'s reviews cannot be read, then reports the failure', async () => {
+  const { store, gateway, dependencies } = await fixtures()
+  gateway.updatedIssues = [
+    read({ kind: 'pull-request', branch: undefined }),
+    read({ itemId: '13', number: 13, url: 'https://github.com/acme/app/issues/13', updatedAt: '2026-11-28T03:00:00.000Z' }),
+  ]
+  gateway.issues.set(13, read({ itemId: '13', number: 13, url: 'https://github.com/acme/app/issues/13', updatedAt: '2026-11-28T03:00:00.000Z' }))
+  gateway.listPullRequestActivity = async () => { throw new Error('GitHub is unavailable.') }
+  await expect(compareGitHubRepository(dependencies, WORKSPACE_ID, link, reference, new Date('2026-11-28T05:00:00Z'))).rejects.toThrow('GitHub is unavailable.')
+  // The issue after the pull request is still written, and the listing moves on.
+  expect((await store.getActivity(WORKSPACE_ID, { repositoryId: '42', itemType: 'issue', itemId: '13' }))?.kind).toBe('record')
+  expect((await store.listIngestCursors(WORKSPACE_ID))[0]?.listings?.issue).toEqual({ readAt: '2026-11-28T05:00:00.001Z' })
+})
+
 test('rechecks the other stored issues when one read fails, then reports the failure', async () => {
   const { store, gateway, dependencies } = await fixtures()
   gateway.updatedIssues = [read(), read({ itemId: '13', number: 13, url: 'https://github.com/acme/app/issues/13' })]

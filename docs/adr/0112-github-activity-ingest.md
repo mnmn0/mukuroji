@@ -136,7 +136,8 @@ ADR 0079 と同じく Planning table の Workspace の partition に置く。新
     聞き終えた所（種類だけのときはその種類の先頭）を残す。
   - 一覧で pull request を書いたときは、その pull request のレビュー（3 page、300 件まで）と head commit の check suite も
     読んで書く。レビューと check suite には更新の一覧がないので、webhook を取りこぼしても、pull request が更新されれば
-    その日の照合で写しが追いつく。
+    その日の照合で写しが追いつく。読めなかった pull request があっても一覧は先へ進め、cursor を保存した後で失敗を報告する
+    （1 つの pull request で一覧が止まり続けないように）。
   - 文書は 3 つの一覧より先に照合する（一覧が毎回時間を使い切って文書が読まれないままになるのを防ぐ）。
     default branch の tree を読み、文書の path に合う file のうち、保存済みの blob SHA か branch が違うものを 50 file まで、
     照合の時間の半分（1 分）までに読む。読み残したときは cursor に `unfinished` を残し、次の毎時に続ける。

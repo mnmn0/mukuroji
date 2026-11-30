@@ -204,7 +204,7 @@ export async function compareGitHubRepository(
       continue
     }
     try {
-      const position = await compareListing(dependencies, reference, writer, clock, listing, previous, now)
+      const position = await compareListing(dependencies, reference, writer, clock, listing, previous, now, failures)
       if (position) listings[listing] = position
     } catch (error) {
       // The listing keeps where it stood, so its window is read again once GitHub answers. A first
@@ -247,6 +247,8 @@ export async function compareGitHubRepository(
  * @param listing - Which listing.
  * @param previous - Where the listing stood, if it was read before under the current link.
  * @param now - Run time, which the first read counts 90 days back from.
+ * @param failures - Failures of this run, which a pull request's reviews or check suites that cannot
+ *   be read are added to without stopping the listing.
  * @returns Where the listing stands now, or `undefined` when it has no position yet.
  */
 async function compareListing(
@@ -257,6 +259,7 @@ async function compareListing(
   listing: GitHubComparisonListing,
   previous: GitHubListingPosition | undefined,
   now: Date,
+  failures: unknown[],
 ): Promise<GitHubListingPosition | undefined> {
   const since = listingStart(previous, now)
   const continuing = previous?.continueFrom !== undefined
@@ -293,9 +296,14 @@ async function compareListing(
     if (clock.spent()) break
     await writer.write(item, { keepStoredBranch: true })
     // Reviews and check suites have no update listing; a pull request that changed is read for its
-    // own, so those whose webhook was missed are stored too.
+    // own, so those whose webhook was missed are stored too. One that cannot be read is reported
+    // without holding the listing back, so a single pull request cannot stall it run after run.
     if (item.kind === 'pull-request' && item.number !== undefined) {
-      for (const extra of await dependencies.gateway.listPullRequestActivity(reference, item.number, clock.readTime())) await writer.write(extra)
+      try {
+        for (const extra of await dependencies.gateway.listPullRequestActivity(reference, item.number, clock.readTime())) await writer.write(extra)
+      } catch (error) {
+        failures.push(error)
+      }
     }
     written += 1
   }
