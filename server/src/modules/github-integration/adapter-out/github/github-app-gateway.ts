@@ -63,6 +63,9 @@ const ACTIVITY_PAGE_SIZE = 100
 /** Pages of each REST listing one comparison reads: 1,000 items. */
 const ACTIVITY_PAGES_MAX = 10
 
+/** Pull requests whose branches one GraphQL request reads. */
+const BRANCH_READ_BATCH = 100
+
 /** Repository ID: a positive decimal integer. */
 const NUMERIC_ID_PATTERN = /^[1-9][0-9]{0,19}$/u
 
@@ -458,7 +461,7 @@ export class GitHubAppHttpGateway implements GitHubAppGateway, GitHubActivityGat
 
   /**
    * Lists the issues and pull requests updated since a time, and names the branch of each listed
-   * pull request that the pulls listing of the same window shows, because the issues API omits it.
+   * pull request by reading those pull requests by number, because the issues API omits it.
    *
    * @param reference - Repository.
    * @param since - Lower bound.
@@ -468,8 +471,9 @@ export class GitHubAppHttpGateway implements GitHubAppGateway, GitHubActivityGat
   async listUpdatedIssues(reference: GitHubRepositoryReference, since: string, syncedAt: string): Promise<GitHubActivityListResult> {
     const listed = await this.listPages(reference, `/issues?state=all&sort=updated&direction=asc&since=${encodeURIComponent(since)}`,
       (item) => parseGitHubIssue(item, reference, syncedAt))
-    if (!listed.items.some((item) => item.kind === 'pull-request' && item.branch === undefined)) return listed
-    const branches = await this.listPullRequestBranches(reference, since)
+    const numbers = listed.items.flatMap((item) => (item.kind === 'pull-request' && item.branch === undefined && item.number !== undefined ? [item.number] : []))
+    if (numbers.length === 0) return listed
+    const branches = await this.readPullRequestBranches(reference, numbers)
     return {
       ...listed,
       items: listed.items.map((item) => {
@@ -480,31 +484,31 @@ export class GitHubAppHttpGateway implements GitHubAppGateway, GitHubActivityGat
   }
 
   /**
-   * Reads the head branches of the pull requests updated since a time, newest first, stopping at
-   * the first one older than the bound or after {@link ACTIVITY_PAGES_MAX} pages (the pulls API has
-   * no `since`).
+   * Reads the head branches of pull requests by number, {@link BRANCH_READ_BATCH} per GraphQL
+   * request, so every pull request a listing returned gets its branch whatever the window holds.
    *
    * @param reference - Repository.
-   * @param since - Lower bound.
-   * @returns Branch by pull request number.
+   * @param numbers - Pull request numbers.
+   * @returns Branch by pull request number; a pull request GitHub no longer shows is left out.
    */
-  private async listPullRequestBranches(reference: GitHubRepositoryReference, since: string): Promise<Map<number, string>> {
+  private async readPullRequestBranches(reference: GitHubRepositoryReference, numbers: readonly number[]): Promise<Map<number, string>> {
     const branches = new Map<number, string>()
-    const bound = Date.parse(since)
-    for (let page = 1; page <= ACTIVITY_PAGES_MAX; page += 1) {
-      const response = await this.request(
-        'GET',
-        `${repositoryPath(reference)}/pulls?state=all&sort=updated&direction=desc&per_page=${ACTIVITY_PAGE_SIZE}&page=${page}`,
-        this.installation(reference),
+    const unique = [...new Set(numbers)].filter((number) => Number.isSafeInteger(number) && number > 0)
+    for (let index = 0; index < unique.length; index += BRANCH_READ_BATCH) {
+      const batch = unique.slice(index, index + BRANCH_READ_BATCH)
+      // The numbers are validated integers, so they are written into the query as aliases' arguments.
+      const fields = batch.map((number, position) => `pr${position}: pullRequest(number: ${number}) { headRefName }`).join('\n')
+      const data = await this.graphql(
+        reference,
+        `query($owner: String!, $name: String!) { repository(owner: $owner, name: $name) { ${fields} } }`,
+        splitRepository(reference.repository),
+        true,
       )
-      if (!Array.isArray(response.body)) throw unexpected('pull request listing')
-      for (const entry of response.body) {
-        if (!isRecord(entry) || typeof entry.number !== 'number') continue
-        if (typeof entry.updated_at === 'string' && Date.parse(entry.updated_at) < bound) return branches
-        const head = isRecord(entry.head) ? entry.head : {}
-        if (typeof head.ref === 'string' && head.ref.length > 0) branches.set(entry.number, head.ref)
-      }
-      if (response.body.length < ACTIVITY_PAGE_SIZE) return branches
+      const repository = requireRecord(data.repository, 'repository')
+      batch.forEach((number, position) => {
+        const node = repository[`pr${position}`]
+        if (isRecord(node) && typeof node.headRefName === 'string' && node.headRefName.length > 0) branches.set(number, node.headRefName)
+      })
     }
     return branches
   }

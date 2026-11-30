@@ -241,9 +241,10 @@ test('follows the pages of open pull requests', async () => {
   expect(result.incomplete).toBe(false)
 })
 
-test('lists updated issues oldest first and names listed pull requests\' branches from the pulls listing', async () => {
+test('lists updated issues oldest first and names listed pull requests\' branches by number', async () => {
   const requested: string[] = []
-  const fetchImplementation: GitHubFetch = async (url) => {
+  const queries: string[] = []
+  const fetchImplementation: GitHubFetch = async (url, init) => {
     if (url.endsWith('/access_tokens')) return json(201, { token: 'ghs_installation', expires_at: '2026-11-28T02:00:00Z' })
     requested.push(url)
     if (url.includes('/issues?')) {
@@ -255,16 +256,16 @@ test('lists updated issues oldest first and names listed pull requests\' branche
         },
       ])
     }
-    return json(200, [
-      { number: 4, updated_at: '2026-11-27T01:00:00Z', head: { ref: 'mk-40-fix' } },
-      { number: 2, updated_at: '2026-11-01T00:00:00Z', head: { ref: 'old' } },
-    ])
+    const body: unknown = JSON.parse(typeof init.body === 'string' ? init.body : '{}')
+    if (typeof body === 'object' && body !== null && 'query' in body && typeof body.query === 'string') queries.push(body.query)
+    return json(200, { data: { repository: { pr0: { headRefName: 'mk-40-fix' } } } })
   }
   const gateway = new GitHubAppHttpGateway(new CachedGitHubAppCredentialSource(async () => secret), fetchImplementation, () => Date.parse('2026-11-28T01:00:00Z'))
   const listed = await gateway.listUpdatedIssues({ installationId: '7', repositoryId: '42', repository: 'acme/app' }, '2026-11-20T00:00:00.000Z', 'now')
   expect(listed.items.map((item) => [item.number, item.branch])).toEqual([[3, undefined], [4, 'mk-40-fix']])
   expect(requested[0]).toContain('direction=asc')
-  expect(requested[1]).toContain('/pulls?state=all&sort=updated&direction=desc')
+  expect(requested[1]).toContain('/graphql')
+  expect(queries[0]).toContain('pr0: pullRequest(number: 4) { headRefName }')
   expect(requested).toHaveLength(2)
 })
 
