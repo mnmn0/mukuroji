@@ -166,6 +166,22 @@ export function extractGitHubActivityReferences(input: {
 }
 
 /**
+ * Lists the repositories that `owner/repo#123` references in texts name, lowercased.
+ *
+ * @param texts - Texts to scan.
+ * @returns Distinct repository names.
+ */
+export function qualifiedGitHubRepositoryNames(texts: readonly string[]): string[] {
+  const names = new Set<string>()
+  for (const text of texts) {
+    for (const match of text.matchAll(ISSUE_REFERENCE_PATTERN)) {
+      if (match[1] !== undefined) names.add(match[1].toLowerCase())
+    }
+  }
+  return [...names]
+}
+
+/**
  * Turns an item read from GitHub into its stored copy: cuts the text and reads its references.
  *
  * @param read - Item as read.

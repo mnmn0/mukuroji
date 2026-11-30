@@ -100,6 +100,22 @@ class FakeActivityGateway implements GitHubActivityGateway {
   readonly documentReads: string[] = []
   /** Repository names the issue reads used. */
   readonly repositories: string[] = []
+  /** Current repository names by repository ID; a missing ID keeps the name it was asked with. */
+  names = new Map<string, string | null>()
+  /** Repository IDs whose names were read. */
+  readonly nameReads: string[] = []
+
+  /**
+   * Reads the current name of a repository.
+   *
+   * @param reference - Repository.
+   * @returns The set name, or the name it was asked with.
+   */
+  async readRepositoryName(reference: GitHubRepositoryReference): Promise<string | null> {
+    this.nameReads.push(reference.repositoryId)
+    const name = this.names.get(reference.repositoryId)
+    return name === undefined ? reference.repository : name
+  }
 
   /**
    * Reads the default branch.
@@ -371,13 +387,53 @@ test('continues a cut-off comparison from the last update it reached', async () 
   const now = new Date('2026-11-28T05:00:00Z')
   await compareGitHubRepository(dependencies, WORKSPACE_ID, link, reference, now)
   const cursor = (await store.listIngestCursors(WORKSPACE_ID))[0]
-  expect(cursor?.reconciledAt).toBe('2026-11-20T03:00:00.000Z')
+  expect(cursor).toMatchObject({ reconciledAt: '2026-11-20T03:00:00.000Z', continueFrom: '2026-11-20T03:00:00.000Z' })
   // The cursor is more than a day old, so the next hourly run continues the comparison.
   expect(isGitHubComparisonDue(cursor, link, new Date('2026-11-28T06:00:00Z'))).toBe(true)
-  gateway.updatedIssuesIncomplete = false
+  // A cut-off page that fits inside the hour of overlap still moves the next run forward.
+  gateway.updatedIssues = [read({ updatedAt: '2026-11-20T03:00:00.000Z' }), read({ itemId: '13', number: 13, updatedAt: '2026-11-20T03:30:00.000Z' })]
   await compareGitHubRepository(dependencies, WORKSPACE_ID, link, reference, new Date('2026-11-28T06:00:00Z'))
-  expect(gateway.since[1]).toBe('2026-11-20T02:00:00.000Z')
-  expect((await store.listIngestCursors(WORKSPACE_ID))[0]?.reconciledAt).toBe('2026-11-28T06:00:00.000Z')
+  expect(gateway.since[1]).toBe('2026-11-20T03:00:00.000Z')
+  gateway.updatedIssuesIncomplete = false
+  await compareGitHubRepository(dependencies, WORKSPACE_ID, link, reference, new Date('2026-11-28T07:00:00Z'))
+  expect(gateway.since[2]).toBe('2026-11-20T03:30:00.000Z')
+  expect((await store.listIngestCursors(WORKSPACE_ID))[0]).toEqual({ repositoryId: '42', reconciledAt: '2026-11-28T07:00:00.000Z', linkRevision: 1 })
+  // A complete comparison is read again from an hour before it.
+  await compareGitHubRepository(dependencies, WORKSPACE_ID, link, reference, new Date('2026-11-29T07:00:00Z'))
+  expect(gateway.since[3]).toBe('2026-11-28T06:00:00.000Z')
+})
+
+test('resolves references by the current names of renamed repositories', async () => {
+  const { links, store, gateway, dependencies } = await fixtures()
+  await links.saveRepositoryLink({
+    workspaceId: WORKSPACE_ID,
+    record: { ...link, repositoryId: '43', repository: 'acme/old-lib' },
+  })
+  // The run's repository was saved as `acme/old-app`; the run knows it as `acme/app`.
+  const renamed = { ...link, repository: 'acme/old-app' }
+  gateway.names.set('43', 'acme/lib')
+  const sha = 'c'.repeat(40)
+  gateway.commits.set(sha, read({
+    itemType: 'commit', itemId: sha, kind: 'commit', title: 'Fix acme/lib#5 and acme/app#7', text: 'Fix acme/lib#5 and acme/app#7', branch: 'main',
+  }))
+  const result = await processGitHubActivityJob(dependencies, WORKSPACE_ID, renamed, reference, {
+    kind: 'activity-push', branch: 'main', defaultBranch: true, shas: [sha], paths: [],
+  }, new Date('2026-11-28T01:00:00Z'))
+  expect(result.written).toBe(1)
+  expect(gateway.nameReads).toEqual(['43'])
+  const stored = await store.getActivity(WORKSPACE_ID, { repositoryId: '42', itemType: 'commit', itemId: sha })
+  expect(stored?.kind === 'record' ? stored.record.references : []).toEqual([
+    { repositoryId: '43', number: 5 },
+    { repositoryId: '42', number: 7 },
+  ])
+  // Names the links already know need no reads.
+  gateway.nameReads.length = 0
+  const plain = 'd'.repeat(40)
+  gateway.commits.set(plain, read({ itemType: 'commit', itemId: plain, kind: 'commit', title: 'See acme/app#7', text: '', branch: 'main' }))
+  await processGitHubActivityJob(dependencies, WORKSPACE_ID, renamed, reference, {
+    kind: 'activity-push', branch: 'main', defaultBranch: true, shas: [plain], paths: [],
+  }, new Date('2026-11-28T01:00:00Z'))
+  expect(gateway.nameReads).toEqual([])
 })
 
 test('keeps the stored branch of a pull request that a listing reads without one', async () => {

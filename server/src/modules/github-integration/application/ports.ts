@@ -359,6 +359,13 @@ export type GitHubRepositoryFile = {
 /** Reads the GitHub items ingested as read-only copies (ADR 0112). */
 export interface GitHubActivityGateway {
   /**
+   * Reads the current name of a repository.
+   *
+   * @param reference - Installation and repository ID; the name is ignored.
+   * @returns `owner/repo`, or `null` when the installation cannot read the repository any more.
+   */
+  readRepositoryName(reference: GitHubRepositoryReference): Promise<string | null>
+  /**
    * Reads the default branch of a repository.
    *
    * @param reference - Repository.
@@ -502,6 +509,12 @@ export type GitHubIngestCursor = {
   reconciledAt?: string
   /** Link revision the last comparison read; a changed link is compared from the start again. */
   linkRevision?: number
+  /**
+   * Update time a cut-off listing of the last comparison reached. The next comparison reads from
+   * exactly this time, without the hour of overlap, so it moves past a page that fits in that hour.
+   * Absent when every listing was complete.
+   */
+  continueFrom?: string
 }
 
 /** Persistence of the ingested copies and their indexes (ADR 0112). */

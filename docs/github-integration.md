@@ -95,11 +95,11 @@ worker は次の job で GitHub の今の状態を REST / GraphQL で読み直�
 | `push` | push された commit（20 個まで）。default branch なら、文書の path に合う file（50 個まで） |
 
 - 題名・本文・branch 名・commit message から Work Item のキー（大文字の `MK-123` の形。branch 名は小文字でも可）と、
-  link 済み repository への `owner/repo#番号`・`#番号` を合わせて 20 個まで拾います。commit はキーか参照を含むものだけを保存します。
+  link 済み repository への `owner/repo#番号`・`#番号` を合わせて 20 個まで拾います。link 後に改名された repository も、今の名前で参照を拾います。commit はキーか参照を含むものだけを保存します。
 - 本文は 8,000 文字、文書は 32,000 文字で切ります。文書は `.md`・`.mdx`・`.markdown`・`.txt`・`.adoc`・`.rst` の 1 MiB までの UTF-8 の file だけです。
 - 毎時の reconcile が、repository ごとに 24 時間に 1 回、前回の照合の 1 時間前から後に更新された issue・pull request・コメントを
   1,000 件まで読み、default branch の tree と保存済みの文書を比べて 50 file まで読み直します。link した直後と link 先を変えた後は、
-  90 日前から読みます。レビューと check suite は一覧で照合できないので、webhook を取りこぼすと次の event まで古いままです。
+  90 日前から読みます。1,000 件で読み切れなかったときは、読めた最後の更新時刻から重ねずに続きを読みます。レビューと check suite は一覧で照合できないので、webhook を取りこぼすと次の event まで古いままです。
   tree が大きすぎて読めない（4 MiB を超える）repository は文書の照合を飛ばし、文書は push の webhook だけで更新します。
 - link を外した repository の写しと索引は、毎時の reconcile が 1 回 500 行ずつ消します。
 

@@ -2,6 +2,7 @@ import { GITHUB_DEFAULT_DOCUMENT_PATHS } from '@mukuroji/contracts'
 import {
   githubDocumentItemId,
   isGitHubDocumentPath,
+  qualifiedGitHubRepositoryNames,
   toGitHubActivityRecord,
   type GitHubActivityItemType,
   type GitHubActivityRead,
@@ -73,7 +74,7 @@ export async function processGitHubActivityJob(
   now: Date,
 ): Promise<GitHubActivityResult> {
   const syncedAt = now.toISOString()
-  const writer = await createWriter(dependencies, workspaceId, link, syncedAt)
+  const writer = await createWriter(dependencies, workspaceId, link, reference, syncedAt)
   switch (job.kind) {
     case 'activity-issue':
       await writer.apply(identity(link, 'issue', String(job.number)), await dependencies.gateway.readIssue(reference, job.number, syncedAt))
@@ -139,10 +140,8 @@ export async function compareGitHubRepository(
 ): Promise<GitHubActivityResult> {
   const syncedAt = now.toISOString()
   const cursor = (await dependencies.store.listIngestCursors(workspaceId)).find((entry) => entry.repositoryId === link.repositoryId)
-  const since = cursor?.reconciledAt !== undefined && cursor.linkRevision === link.revision
-    ? new Date(Date.parse(cursor.reconciledAt) - COMPARISON_OVERLAP_MILLISECONDS).toISOString()
-    : new Date(now.getTime() - INITIAL_COMPARISON_DAYS * 24 * 60 * 60 * 1000).toISOString()
-  const writer = await createWriter(dependencies, workspaceId, link, syncedAt)
+  const since = comparisonStart(cursor, link, now)
+  const writer = await createWriter(dependencies, workspaceId, link, reference, syncedAt)
   const lists = [
     await dependencies.gateway.listUpdatedIssues(reference, since, syncedAt),
     await dependencies.gateway.listUpdatedComments(reference, 'comment', since, syncedAt),
@@ -152,30 +151,50 @@ export async function compareGitHubRepository(
     for (const item of list.items) await writer.write(item, { keepStoredBranch: true })
   }
   await compareDocuments(dependencies, workspaceId, link, reference, writer, syncedAt)
+  const continueFrom = continuationPoint(lists)
   await dependencies.store.putIngestCursor(workspaceId, {
     repositoryId: link.repositoryId,
-    reconciledAt: comparisonWatermark(lists, syncedAt),
+    reconciledAt: continueFrom ?? syncedAt,
     linkRevision: link.revision,
+    ...(continueFrom === undefined ? {} : { continueFrom }),
   })
   return writer.result
 }
 
 /**
- * Decides how far a comparison got: the run time when every listing was complete, otherwise the
- * last update time a cut-off listing reached, so the next comparison starts from there and reads
- * the more recent items the listing left out.
+ * Decides where a comparison starts reading: exactly where a cut-off comparison stopped, an hour
+ * before the last complete comparison, or 90 days back the first time or after the link changed.
+ *
+ * @param cursor - Saved cursor, if any.
+ * @param link - Current link.
+ * @param now - Run time.
+ * @returns The `since` time of the listings.
+ */
+function comparisonStart(cursor: GitHubIngestCursor | undefined, link: GitHubRepositoryLinkRecord, now: Date): string {
+  if (cursor?.reconciledAt === undefined || cursor.linkRevision !== link.revision) {
+    return new Date(now.getTime() - INITIAL_COMPARISON_DAYS * 24 * 60 * 60 * 1000).toISOString()
+  }
+  if (cursor.continueFrom !== undefined) return cursor.continueFrom
+  return new Date(Date.parse(cursor.reconciledAt) - COMPARISON_OVERLAP_MILLISECONDS).toISOString()
+}
+
+/**
+ * Finds how far a cut-off comparison got: the earliest last update time among the listings that
+ * were cut off, so the next comparison starts from there and reads the more recent items they left
+ * out.
  *
  * @param lists - Listings of the comparison, least recently updated first.
- * @param syncedAt - Run time.
- * @returns The time the next comparison continues from.
+ * @returns The time to continue from, or `undefined` when every listing was complete.
  */
-function comparisonWatermark(lists: readonly GitHubActivityListResult[], syncedAt: string): string {
-  let watermark = syncedAt
+function continuationPoint(lists: readonly GitHubActivityListResult[]): string | undefined {
+  let point: number | undefined
   for (const list of lists) {
     const last = list.items.at(-1)
-    if (list.incomplete && last !== undefined && Date.parse(last.updatedAt) < Date.parse(watermark)) watermark = new Date(Date.parse(last.updatedAt)).toISOString()
+    if (!list.incomplete || last === undefined) continue
+    const reached = Date.parse(last.updatedAt)
+    if (point === undefined || reached < point) point = reached
   }
-  return watermark
+  return point === undefined ? undefined : new Date(point).toISOString()
 }
 
 /**
@@ -301,11 +320,14 @@ type Writer = {
 
 /**
  * Creates the writer of one run, which resolves `owner/repo#123` references against the linked
- * repositories once.
+ * repositories. Links keep the name they were saved with, so the run's repository is also known by
+ * its current name, and the current names of the other linked repositories are read once, the first
+ * time a reference names a repository the links do not.
  *
- * @param dependencies - Store and links.
+ * @param dependencies - Store, links and gateway.
  * @param workspaceId - Workspace.
  * @param link - Link the run was checked against.
+ * @param reference - The run's repository with its current name.
  * @param syncedAt - Read time.
  * @returns The writer.
  */
@@ -313,10 +335,27 @@ async function createWriter(
   dependencies: GitHubActivityDependencies,
   workspaceId: string,
   link: GitHubRepositoryLinkRecord,
+  reference: GitHubRepositoryReference,
   syncedAt: string,
 ): Promise<Writer> {
   const links = await dependencies.links.listRepositoryLinks(workspaceId)
   const repositoryIdsByName = new Map(links.map((entry) => [entry.repository.toLowerCase(), entry.repositoryId]))
+  repositoryIdsByName.set(reference.repository.toLowerCase(), reference.repositoryId)
+  let currentNamesRead = false
+  /**
+   * Adds the current names of the other linked repositories when a text names one the map lacks.
+   *
+   * @param texts - Texts of the item about to be written.
+   */
+  const learnCurrentNames = async (texts: readonly string[]): Promise<void> => {
+    if (currentNamesRead || qualifiedGitHubRepositoryNames(texts).every((name) => repositoryIdsByName.has(name))) return
+    currentNamesRead = true
+    for (const entry of links) {
+      if (entry.repositoryId === reference.repositoryId) continue
+      const name = await dependencies.gateway.readRepositoryName(entry).catch(() => null)
+      if (name !== null) repositoryIdsByName.set(name.toLowerCase(), entry.repositoryId)
+    }
+  }
   const result: GitHubActivityResult = { written: 0, deleted: 0 }
   const write: Writer['write'] = async (read, options = {}) => {
     let source = read
@@ -324,6 +363,7 @@ async function createWriter(
       const stored = await dependencies.store.getActivity(workspaceId, read)
       if (stored?.kind === 'record' && stored.record.branch !== undefined) source = { ...read, branch: stored.record.branch }
     }
+    await learnCurrentNames([source.title, source.text])
     const record = toGitHubActivityRecord(source, repositoryIdsByName)
     if (options.onlyWithReferences && record.workItemKeys.length === 0 && record.references.length === 0) return
     if (await dependencies.store.putActivity(workspaceId, record, link.revision) === 'written') result.written += 1

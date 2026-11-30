@@ -945,7 +945,8 @@ function parseCursorRow(row: Record<string, unknown>, workspaceId: string): GitH
     typeof repositoryId !== 'string' || !GITHUB_REPOSITORY_ID_PATTERN.test(repositoryId) ||
     row.recordKey !== `${CURSOR_PREFIX}${repositoryId}` ||
     !optional(row.reconciledAt, (value) => typeof value === 'string') ||
-    !optional(row.linkRevision, (value) => typeof value === 'number' && Number.isSafeInteger(value))
+    !optional(row.linkRevision, (value) => typeof value === 'number' && Number.isSafeInteger(value)) ||
+    !optional(row.continueFrom, (value) => typeof value === 'string')
   ) {
     throw corrupt()
   }
@@ -953,6 +954,7 @@ function parseCursorRow(row: Record<string, unknown>, workspaceId: string): GitH
     repositoryId,
     ...(typeof row.reconciledAt === 'string' ? { reconciledAt: row.reconciledAt } : {}),
     ...(typeof row.linkRevision === 'number' ? { linkRevision: row.linkRevision } : {}),
+    ...(typeof row.continueFrom === 'string' ? { continueFrom: row.continueFrom } : {}),
   }
 }
 

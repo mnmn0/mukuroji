@@ -59,6 +59,8 @@ ADR 0079 と同じく Planning table の Workspace の partition に置く。新
 - 題名・本文・branch 名・commit message から Work Item key（`MK-123` の形。`parseWorkItemKey` と同じ）と
   `owner/repo#番号`（同じ repository なら `#番号` も）を、合わせて 20 個まで拾う。保存時に Work Item は引かず、
   読むときに Work Item の今の key で key 索引を引く。
+- link は保存したときの repository 名を持つので、`owner/repo` は実行中の repository の今の名前でも照らし、link にない名前が
+  出たときだけ、その実行で 1 回、他の link 先の今の名前を GitHub から読む。
 - `GET /api/teams/:teamId/issues/:issueId/github-activity` は Work Item の viewer が呼べる。key 索引から最大 200 件を読み、
   その中の issue・pull request を参照した写しを参照索引から 1 段だけ足す（PR の本文に `MK-123` がなくても、
   `Closes #12` の #12 に `MK-123` があれば出る）。呼び出した人が読める link 先の写しだけを、新しい順に 50 件返す。
@@ -81,6 +83,8 @@ ADR 0079 と同じく Planning table の Workspace の partition に置く。新
 
 - 常時 poll はしない。ADR 0079 の毎時の reconcile が、repository ごとに前回の照合から 24 時間たったときだけ照合する。
   - 前回の照合の 1 時間前から後に更新された issue・pull request・issue コメント・レビューコメントを、それぞれ 1,000 件まで読む。
+  - 1,000 件で切れた一覧があれば、cursor に読めた最後の更新時刻を残し、次の照合はその時刻から 1 時間重ねずに読む。
+    重ねると、1 時間に 1,000 件を超えて更新された repository で同じ page を読み続けてしまう。
   - default branch の tree を読み、文書の path に合う file のうち、保存済みの blob SHA と違うものを 50 file まで読み、
     tree にない file の写しを消す。
 - link した直後は、90 日以内に更新された issue・pull request・コメントと、文書をすべて同じ上限で読む。
