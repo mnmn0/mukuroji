@@ -137,6 +137,7 @@
 | [0114](0114-project-decision-log.md) | 意思決定ログを Planning table の1決定1行で持ち、Team の一覧は読み取り時に Project をまたいで集める | 提案 |
 | [0115](0115-work-phases.md) | 工程を Workspace の tenant profile で定義し、作業区分・ワークフローステータス・Agent Run を工程に対応づける | 提案 |
 | [0117](0117-agent-run-time-breakdown-and-peer-comparison.md) | coding agent の所要時間を同じ OTLP logs から tool・待ち時間別に足し込み、同じ種類・規模のタスク同士で比べる | 提案 |
+| [0118](0118-agent-telemetry-analytics-store.md) | coding agent の telemetry event を S3 に Parquet で残し、Athena で後から自由に集計する | 提案 |
 | [0119](0119-agent-cost-in-project-budgets.md) | coding agent の推定費用は USD のまま Project 予算レポートに出し、USD の予算だけ実績・閾値通知・EVM に足すかを Workspace 設定で選ぶ | 提案 |
 | [0120](0120-artifact-status-refresh-sequence-and-stale-authorization.md) | pull request の照会は refresh の連番で接続を順に試し、古い credential の 401 で再認証にしない | 提案 |
 | [0121](0121-retry-retired-channel-webhook-deletion.md) | 削除・差し替えた channel 投稿先の古い Webhook secret の削除を再試行する | 提案 |
