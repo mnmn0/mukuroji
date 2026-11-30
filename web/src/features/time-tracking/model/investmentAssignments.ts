@@ -75,3 +75,29 @@ export function listInvestmentCategoryChoices(
   }
   return choices
 }
+
+/** Unsaved edits of a Team's assignments, with the saved revision they were made from. */
+export type InvestmentAssignmentsDraft = {
+  /** Revision of the saved assignments the edits started from. */
+  revision: number
+  /** Edited assignments. */
+  value: TeamInvestmentAssignments
+}
+
+/**
+ * Returns the draft the editor shows, and a draft that a newer save left behind.
+ *
+ * A draft made from an older revision is not shown as current, because saving it would replace the
+ * newer assignments, but it is kept so the editor can offer to reapply or discard it.
+ *
+ * @param draft - Unsaved edits, if any.
+ * @param savedRevision - Revision of the saved assignments, or undefined while they load.
+ * @returns The current draft and the stale draft; at most one is set.
+ */
+export function splitInvestmentAssignmentsDraft(
+  draft: InvestmentAssignmentsDraft | undefined,
+  savedRevision: number | undefined,
+): { current?: TeamInvestmentAssignments; stale?: TeamInvestmentAssignments } {
+  if (!draft || savedRevision === undefined) return {}
+  return draft.revision === savedRevision ? { current: draft.value } : { stale: draft.value }
+}

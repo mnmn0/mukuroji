@@ -6,6 +6,8 @@ import {
   listInvestmentCategoryChoices,
   setProjectInvestmentCategory,
   setWorkItemInvestmentCategory,
+  splitInvestmentAssignmentsDraft,
+  type InvestmentAssignmentsDraft,
 } from '../model/investmentAssignments'
 import { describeTimeTrackingFailure, interpolate, type TimeTrackingTranslator } from './timeTrackingText'
 
@@ -107,15 +109,15 @@ export function InvestmentAssignmentsPanel({
 }: InvestmentAssignmentsPanelProps) {
   const id = useId()
   const saved = view?.assignments
-  const [draft, setDraft] = useState<{ revision: number; value: TeamInvestmentAssignments }>()
+  const [draft, setDraft] = useState<InvestmentAssignmentsDraft>()
   const [newWorkItemId, setNewWorkItemId] = useState('')
   const [newCategory, setNewCategory] = useState('')
   const [isSaving, setIsSaving] = useState(false)
   const [message, setMessage] = useState<{ tone: 'error' | 'status'; text: string }>()
-  // A newer saved list replaces a draft made from an older one.
-  const current = saved && draft?.revision === saved.revision
-    ? draft.value
-    : saved ? { projects: saved.projects, workItems: saved.workItems } : undefined
+  // A newer saved list is shown in place of a draft made from an older one, but the draft is kept
+  // until the manager reapplies or discards it, so a revision conflict never drops edits silently.
+  const { current: currentDraft, stale: staleDraft } = splitInvestmentAssignmentsDraft(draft, saved?.revision)
+  const current = currentDraft ?? (saved ? { projects: saved.projects, workItems: saved.workItems } : undefined)
   const projectRows = withStoredIds(projects, Object.keys(saved?.projects ?? {}))
   const workItemNames = new Map(withStoredIds(workItems, Object.keys(saved?.workItems ?? {})).map((row) => [row.id, row.name]))
   const overrideIds = current ? Object.keys(current.workItems) : []
@@ -176,6 +178,34 @@ export function InvestmentAssignmentsPanel({
         </div>
       ) : null}
       {isLoading ? <p className="text-sm font-medium text-[var(--workbench-muted)]" role="status">{t('timeTracking.loading')}</p> : null}
+
+      {staleDraft && saved && !isLoading && !hasLoadError ? (
+        <div className="flex flex-wrap items-center gap-3 rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-sm font-semibold text-[var(--workbench-text)]" data-testid="investment-assignments-stale-draft" role="alert">
+          <span>{t('timeTracking.investment.staleDraft')}</span>
+          <button
+            className="workbench-button-secondary min-h-8 px-3"
+            disabled={isSaving}
+            onClick={() => {
+              setMessage(undefined)
+              setDraft({ revision: saved.revision, value: staleDraft })
+            }}
+            type="button"
+          >
+            {t('timeTracking.investment.reapplyDraft')}
+          </button>
+          <button
+            className="workbench-button-secondary min-h-8 px-3"
+            disabled={isSaving}
+            onClick={() => {
+              setMessage(undefined)
+              setDraft(undefined)
+            }}
+            type="button"
+          >
+            {t('timeTracking.investment.discardDraft')}
+          </button>
+        </div>
+      ) : null}
 
       {current && settings && saved && !isLoading && !hasLoadError ? (
         <form className="grid min-w-0 gap-4" onSubmit={(event) => { void submit(event) }}>

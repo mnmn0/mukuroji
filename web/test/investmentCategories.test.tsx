@@ -7,6 +7,7 @@ import {
   listInvestmentCategoryChoices,
   setProjectInvestmentCategory,
   setWorkItemInvestmentCategory,
+  splitInvestmentAssignmentsDraft,
 } from '../src/features/time-tracking/model/investmentAssignments'
 import { timeReportFixtureInvestmentSummary, timeReportFixtureRange } from '../src/features/time-tracking/reportFixtures'
 import { InvestmentAssignmentsPanel } from '../src/features/time-tracking/ui/InvestmentAssignmentsPanel'
@@ -172,4 +173,15 @@ test('lists Project defaults and Work Item overrides for managers', () => {
   expect(markup).toContain('Fix login')
   expect(markup).toContain('Add export')
   expect(markup).toContain(en('timeTracking.investment.add'))
+})
+
+test('keeps edits made from an older revision apart instead of dropping them', () => {
+  const value = { projects: { atlas: 'operations' }, workItems: {} }
+  expect(splitInvestmentAssignmentsDraft({ revision: 2, value }, 2)).toEqual({ current: value })
+  // Another manager saved revision 3 first: the edits are no longer current, but they are kept.
+  expect(splitInvestmentAssignmentsDraft({ revision: 2, value }, 3)).toEqual({ stale: value })
+  expect(splitInvestmentAssignmentsDraft(undefined, 3)).toEqual({})
+  expect(splitInvestmentAssignmentsDraft({ revision: 2, value }, undefined)).toEqual({})
+  expect(en('timeTracking.investment.reapplyDraft')).not.toBe('timeTracking.investment.reapplyDraft')
+  expect(ja('timeTracking.investment.discardDraft')).not.toBe('timeTracking.investment.discardDraft')
 })
