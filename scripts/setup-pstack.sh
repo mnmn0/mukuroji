@@ -30,14 +30,21 @@ fi
 
 plugins_dir="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/plugins"
 
-# Prints the commit SHA that the installed pstack was built from, or nothing.
+# Prints the commit SHA of the user-scope pstack install, or nothing.
 installed_sha() {
   [ -f "$plugins_dir/installed_plugins.json" ] || return 0
   awk '
-    /"pstack@cursor-plugins"/ { in_pstack = 1 }
-    in_pstack && match($0, /"gitCommitSha"[[:space:]]*:[[:space:]]*"[0-9a-f]+"/) {
+    /"pstack@cursor-plugins"/ { in_pstack = 1; next }
+    !in_pstack { next }
+    /^[[:space:]]*\]/ { exit }
+    match($0, /"scope"[[:space:]]*:[[:space:]]*"[a-z]+"/) {
+      scope = substr($0, RSTART, RLENGTH)
+      sub(/.*:[[:space:]]*"/, "", scope)
+      sub(/"$/, "", scope)
+    }
+    scope == "user" && match($0, /"gitCommitSha"[[:space:]]*:[[:space:]]*"[0-9a-f]+"/) {
       value = substr($0, RSTART, RLENGTH)
-      sub(/.*"gitCommitSha"[[:space:]]*:[[:space:]]*"/, "", value)
+      sub(/.*:[[:space:]]*"/, "", value)
       sub(/"$/, "", value)
       print value
       exit
