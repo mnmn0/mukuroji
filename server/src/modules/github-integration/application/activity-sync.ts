@@ -505,7 +505,7 @@ async function recheckItems(
 /**
  * Reports whether a recheck reads a stored item again: an issue or comment, which can be deleted,
  * or a check suite GitHub can still change. A pull request is never deleted, and a finished check
- * suite does not change.
+ * suite changes only when it is rerequested, which its webhooks report.
  *
  * @param record - Stored copy.
  * @returns Whether to read it again.

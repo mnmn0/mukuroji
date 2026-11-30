@@ -130,7 +130,7 @@ ADR 0079 と同じく Planning table の Workspace の partition に置く。新
   - 保存済みの issue、issue コメント、レビューコメント、終わっていない check suite（`queued`・`in_progress`・`requested`・
     `waiting`・`pending`）を 1 回 50 件まで GitHub に聞き直し、消されたものの写しを消し、変わったものを書き直す
     （一覧には消された項目が出ないので、webhook を取りこぼした削除はここで見つける）。pull request は GitHub が消さないので、
-    終わった check suite は変わらないので聞き直さない。
+    終わった check suite は再要求されない限り変わらないので聞き直さない（再要求は下の既知の制約）。
     コメントの `301` は repository の移動なので消さず、照合を失敗にして次の回に今の名前で聞き直す。
     1 件の聞き直しが失敗しても残りは聞き続け、cursor を保存した後で最初の失敗を報告する。
     どこまで聞いたかは cursor に残し、次の照合で続きから聞く。種類の途中や種類の前で時間切れになったときも、
