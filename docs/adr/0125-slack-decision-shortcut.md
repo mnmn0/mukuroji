@@ -52,7 +52,7 @@ member に対応づけることが要る。費用は「なるべく安く」が�
 - 記録は、対応づけた member の今の Workspace membership と Enterprise RBAC（`projects.write` を Project で）を、
   その member 自身の API credential と同じ方法で解決した principal で行う。そのうえで意思決定ログの画面からの記録と
   同じ確認（書き込める Workspace session、Project を読めること、Project の member 以上）を通す。active な member が
-  いない、権限が足りない、Project の決定が上限、などはモーダルに理由を出す。一時的な失敗（同時の追加と競合した 503 など）は
+  いない、権限が足りない、Project の決定が上限、などはモーダルに理由を出す。一時的な失敗（同時の追加と競合した 503、`users.info`・`chat.getPermalink` の失敗など）は
   フォームを開いたまま誤りとして出し、同じモーダルで送り直せるようにする。監査 event の actor はその member で、
   記録した人もその member になる。
 

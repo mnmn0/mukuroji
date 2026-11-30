@@ -337,6 +337,17 @@ test('keeps the form open after a temporary failure so the same modal can be sen
   })
 })
 
+test('keeps the form open when Slack fails for a while, after telling about a removed mapping first', async () => {
+  const flaky = createWorld()
+  flaky.slack.permalinkError = new Error('Slack is down')
+  expect(JSON.stringify(await receiveSlackInteraction(signed(submission()), flaky.ports))).toContain('"response_action":"errors"')
+  expect(flaky.recorded).toHaveLength(0)
+
+  const unmapped = createWorld(null)
+  unmapped.slack.permalinkError = new Error('Slack is down')
+  expect(JSON.stringify(await receiveSlackInteraction(signed(submission()), unmapped.ports))).toContain('"response_action":"update"')
+})
+
 test('refuses modal metadata the shortcut did not write', async () => {
   const { recorded, ports } = createWorld()
   const response = await receiveSlackInteraction(signed(submission(undefined, '{"channelId":"C012345678"}')), ports)

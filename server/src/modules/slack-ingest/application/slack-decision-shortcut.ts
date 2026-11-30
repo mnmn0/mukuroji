@@ -319,21 +319,27 @@ async function submitDecision(
   ports: SlackDecisionShortcutPorts,
 ): Promise<SlackViewResponse> {
   const notice = (message: string): SlackViewResponse => ({ response_action: 'update', view: buildSlackDecisionNoticeModal(message) })
+  const retryable: SlackViewResponse = { response_action: 'errors', errors: { [SLACK_DECISION_BLOCKS.title]: NOTICES.unavailable } }
   const metadata = decodeSlackDecisionModalMetadata(submission.privateMetadata)
   if (!metadata) return notice(NOTICES.invalid)
   const fields = readSubmittedFields(submission.values)
   if (!fields.ok) return { response_action: 'errors', errors: fields.errors }
   // Slack gives the submission 3 seconds, so the three reads run together rather than in turn.
   const slack = ports.createSlackWebApi(config.botToken)
-  const [channel, memberKey, permalink] = await Promise.all([
+  const [channel, member, message] = await Promise.allSettled([
     ports.store.getChannel(config.workspaceId, metadata.channelId),
     resolveMemberKey(slack, submission.userId, config),
     readPermalink(slack, metadata.channelId, metadata.messageTs),
   ])
-  const target = readProjectTarget(channel)
+  if (channel.status === 'rejected') throw channel.reason
+  const target = readProjectTarget(channel.value)
   if (!target) return notice(NOTICES.channelNotMapped)
   if (target.teamId !== metadata.teamId || target.projectId !== metadata.projectId) return notice(NOTICES.mappingChanged)
+  // A Slack read that failed for a while keeps the form open, as a failed record does.
+  if (member.status === 'rejected' || message.status === 'rejected') return retryable
+  const memberKey = member.value
   if (!memberKey) return notice(NOTICES.memberNotFound)
+  const permalink = message.value
   if (permalink === null) return notice(NOTICES.messageNotFound)
   const { title, content, rationale } = fields
   const result = await ports.recordDecision({
@@ -358,8 +364,6 @@ async function submitDecision(
   if (result.status === 'recorded') return notice(NOTICES.recorded)
   // A temporary failure keeps the form open, so pressing 記録 again retries the same modal,
   // which records at most once because the idempotency key comes from the view.
-  if (result.reason === 'unavailable') {
-    return { response_action: 'errors', errors: { [SLACK_DECISION_BLOCKS.title]: NOTICES.unavailable } }
-  }
+  if (result.reason === 'unavailable') return retryable
   return notice(NOTICES[result.reason])
 }
