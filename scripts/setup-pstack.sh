@@ -62,7 +62,14 @@ if [ "$current" = "$ref" ]; then
 fi
 
 # Re-adding a known marketplace keeps its old ref, so drop it before pinning the new commit.
+# Removing it also uninstalls every plugin from it, so stop when any plugin besides pstack uses it.
 if [ -n "$current" ] || grep -q '"cursor-plugins"' "$plugins_dir/known_marketplaces.json" 2>/dev/null; then
+  others="$(grep -o '"[^"]*@cursor-plugins"' "$plugins_dir/installed_plugins.json" 2>/dev/null \
+    | tr -d '"' | grep -vx 'pstack@cursor-plugins' | sort -u | tr '\n' ' ' || true)"
+  if [ -n "$others" ]; then
+    log "cursor-plugins also provides ${others}; not replacing it. Re-pin it to ${ref} by hand."
+    exit 1
+  fi
   log "Replacing cursor-plugins at ${current:-unknown commit}..."
   claude plugin marketplace remove cursor-plugins --scope user || log "No user-scope cursor-plugins to remove."
 fi
