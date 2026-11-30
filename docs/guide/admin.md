@@ -500,7 +500,8 @@ Slack からの request は受け付けません。
    `message.channels`、`message.groups`、`member_joined_channel`、`channel_left`、`group_left`
 5. **Interactivity & Shortcuts** を有効にし、**Request URL** に `https://<Mukuroji の domain>/api/public/slack/interactions` を入れます。
    同じ画面の **Shortcuts** で **Create New Shortcut** → **On messages** を選び、名前を「決定として記録」、
-   **Callback ID** を `record_decision` にして保存します（[ADR 0125](../adr/0125-slack-decision-shortcut.md)）。
+   **Callback ID** を `record_decision` にして **Create** を押します（[ADR 0125](../adr/0125-slack-decision-shortcut.md)）。
+   続けて同じ画面の **Save Changes** を押し、Request URL とショートカットを保存します。
 6. **Install App** で workspace に install し、**Bot User OAuth Token**（`xoxb-` で始まる）を控えます。
    **Basic Information** の **Signing Secret**、**App ID**、Slack workspace の team ID（`T` で始まる）も控えます。
 7. Mukuroji を deploy した AWS アカウント・region の Secrets Manager に、名前 `mukuroji/slack-ingest` の secret を作り、

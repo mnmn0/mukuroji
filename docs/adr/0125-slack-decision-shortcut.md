@@ -36,6 +36,8 @@ member に対応づけることが要る。費用は「なるべく安く」が�
   記録元は server が付け、Slack の入力からは受けない（ADR 0114 のとおり HTTP の body の `slack` は断る）。
 - Idempotency key は `slack-view:<view ID>` にする。view ID は開いたモーダルごとに 1 つなので、応答が 3 秒を過ぎて
   Slack がエラーを出したあとに同じモーダルで「記録」を押し直しても、決定は 1 件のままになる。
+  送信も 3 秒以内に応答する必要があるので、channel row・`users.info`・`chat.getPermalink` の 3 つは並行して読み、
+  そのあとの記録は DynamoDB の transaction 1 回にとどめる。
 
 ### Slack 利用者と member の対応づけ
 

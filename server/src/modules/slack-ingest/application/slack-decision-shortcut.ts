@@ -289,6 +289,23 @@ async function resolveMemberKey(slack: SlackWebApi, userId: string, config: Slac
 }
 
 /**
+ * Reads the permalink of the message the modal was opened on.
+ *
+ * @param slack - Slack Web API.
+ * @param channelId - Channel of the message.
+ * @param messageTs - Message timestamp.
+ * @returns The permalink, or null when the message no longer exists.
+ */
+async function readPermalink(slack: SlackWebApi, channelId: string, messageTs: string): Promise<string | null> {
+  try {
+    return await slack.permalink(channelId, messageTs)
+  } catch (error) {
+    if (error instanceof SlackIngestError && error.code === 'SlackMessageNotFound') return null
+    throw error
+  }
+}
+
+/**
  * Records the submitted modal as a decision.
  *
  * @param submission - Submitted modal.
@@ -306,19 +323,18 @@ async function submitDecision(
   if (!metadata) return notice(NOTICES.invalid)
   const fields = readSubmittedFields(submission.values)
   if (!fields.ok) return { response_action: 'errors', errors: fields.errors }
-  const target = readProjectTarget(await ports.store.getChannel(config.workspaceId, metadata.channelId))
+  // Slack gives the submission 3 seconds, so the three reads run together rather than in turn.
+  const slack = ports.createSlackWebApi(config.botToken)
+  const [channel, memberKey, permalink] = await Promise.all([
+    ports.store.getChannel(config.workspaceId, metadata.channelId),
+    resolveMemberKey(slack, submission.userId, config),
+    readPermalink(slack, metadata.channelId, metadata.messageTs),
+  ])
+  const target = readProjectTarget(channel)
   if (!target) return notice(NOTICES.channelNotMapped)
   if (target.teamId !== metadata.teamId || target.projectId !== metadata.projectId) return notice(NOTICES.mappingChanged)
-  const slack = ports.createSlackWebApi(config.botToken)
-  const memberKey = await resolveMemberKey(slack, submission.userId, config)
   if (!memberKey) return notice(NOTICES.memberNotFound)
-  let permalink: string
-  try {
-    permalink = await slack.permalink(metadata.channelId, metadata.messageTs)
-  } catch (error) {
-    if (error instanceof SlackIngestError && error.code === 'SlackMessageNotFound') return notice(NOTICES.messageNotFound)
-    throw error
-  }
+  if (permalink === null) return notice(NOTICES.messageNotFound)
   const { title, content, rationale } = fields
   const result = await ports.recordDecision({
     workspaceId: config.workspaceId,
