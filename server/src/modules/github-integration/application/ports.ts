@@ -369,6 +369,8 @@ export type GitHubPullRequestActivityRead = {
   items: GitHubActivityRead[]
   /** Why the check suites could not be read after the reviews, if they could not. */
   failure?: unknown
+  /** Head commit the check suites were listed for; absent when the pull request was not found. */
+  head?: string
 }
 
 /** Reads the GitHub items ingested as read-only copies (ADR 0112). */
@@ -640,6 +642,8 @@ export type GitHubPullRequestResume = {
   number: number
   /** How many of its listed reviews and check suites, in the order GitHub lists them, were written. */
   from: number
+  /** Head commit the check suites were listed for; a new head lists other suites, read from the start. */
+  head: string
 }
 
 /** Where the daily comparison of one repository stands. */
@@ -664,11 +668,17 @@ export type GitHubIngestCursor = {
    */
   pullRequestRetries?: number[]
   /**
-   * Where the reviews and check suites of a pull request in `pullRequestRetries` continue, when
-   * the last comparison ran out of time while writing them, so the next one does not write the
-   * same first items again. Absent when no writing was cut off.
+   * Where the reviews and check suites of pull requests in `pullRequestRetries` continue, when a
+   * comparison stopped partway through writing them, so the next one does not write the same
+   * first items again. At most one per pull request; absent when none stopped partway.
    */
-  pullRequestResume?: GitHubPullRequestResume
+  pullRequestResume?: GitHubPullRequestResume[]
+  /**
+   * Count of the comparisons that saved this cursor. A comparison saves only while the count is
+   * what it read, so an older comparison that ends later does not overwrite a newer one's progress.
+   * Set by the store; ignored when saved.
+   */
+  progress?: number
   /**
    * Whether the last comparison ran out of time before it finished, so the next hourly reconcile
    * continues it rather than waiting a day. Absent after a comparison that finished.
@@ -796,13 +806,17 @@ export interface GitHubActivityStore {
    */
   listIngestCursors(workspaceId: string): Promise<GitHubIngestCursor[]>
   /**
-   * Saves a comparison cursor while the tenant still takes writes.
+   * Saves a comparison cursor while the tenant still takes writes and no other comparison saved
+   * one since this one read it.
    *
    * @param workspaceId - Workspace.
    * @param cursor - Cursor.
-   * @returns `written`, or `stale` when the tenant began closing and nothing was saved.
+   * @param expectedProgress - `progress` of the cursor the comparison started from; absent when
+   *   it started without one.
+   * @returns `written`; `stale` when the tenant began closing; or `conflict` when another
+   *   comparison saved the cursor first. Nothing is saved unless `written`.
    */
-  putIngestCursor(workspaceId: string, cursor: GitHubIngestCursor): Promise<'written' | 'stale'>
+  putIngestCursor(workspaceId: string, cursor: GitHubIngestCursor, expectedProgress?: number): Promise<'written' | 'stale' | 'conflict'>
   /**
    * Removes the comparison cursor of a repository that is still not linked; does nothing once
    * the repository is linked again or anything touched the cursor since it was listed.

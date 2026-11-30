@@ -40,6 +40,9 @@ import {
 /** Workspace of the tests. */
 const WORKSPACE_ID = 'workspace-1'
 
+/** Head commit of every pull request the fake gateway lists. */
+const HEAD_SHA = 'a'.repeat(40)
+
 /** Link of the test repository. */
 const link: GitHubRepositoryLinkRecord = {
   installationId: '7',
@@ -217,7 +220,7 @@ class FakeActivityGateway implements GitHubActivityGateway {
    * @returns Copies of the set items.
    */
   async listPullRequestActivity(_reference: unknown, number: number, syncedAt: string): Promise<GitHubPullRequestActivityRead> {
-    return { items: (this.pullRequestActivity.get(number) ?? []).map((item) => ({ ...item, syncedAt })) }
+    return { items: (this.pullRequestActivity.get(number) ?? []).map((item) => ({ ...item, syncedAt })), head: HEAD_SHA }
   }
 
   /**
@@ -1275,7 +1278,7 @@ test('continues writing a pull request\'s reviews where the time ran out, run af
   await compareGitHubRepository(timed, WORKSPACE_ID, link, reference, new Date(time))
   expect(writes).toEqual(['issue#12', 'review#1', 'review#2'])
   const cursor = (await store.listIngestCursors(WORKSPACE_ID))[0]
-  expect(cursor).toMatchObject({ pullRequestRetries: [12], pullRequestResume: { number: 12, from: 2 }, unfinished: true })
+  expect(cursor).toMatchObject({ pullRequestRetries: [12], pullRequestResume: [{ number: 12, from: 2, head: HEAD_SHA }], unfinished: true })
   // The next run writes from the third review on, not the first ones again.
   time += 60 * 60 * 1000
   await compareGitHubRepository(timed, WORKSPACE_ID, link, reference, new Date(time))
@@ -1285,89 +1288,137 @@ test('continues writing a pull request\'s reviews where the time ran out, run af
   expect(next?.pullRequestResume).toBeUndefined()
 })
 
-test('continues the pull request whose writing was cut off before the others waiting', async () => {
-  const { store, gateway, dependencies } = await fixtures()
-  let time = Date.parse('2026-11-28T05:00:00Z')
-  /**
-   * Builds the reviews of a pull request.
-   *
-   * @param number - Pull request number.
-   * @returns Five reviews.
-   */
-  const reviews = (number: number): GitHubActivityRead[] => Array.from({ length: 5 }, (_, index) => read({
+/**
+ * Builds the reviews of a pull request.
+ *
+ * @param number - Pull request number.
+ * @returns Five reviews.
+ */
+function reviewsOf(number: number): GitHubActivityRead[] {
+  return Array.from({ length: 5 }, (_, index) => read({
     itemType: 'review', itemId: `${number}${index + 1}`, kind: 'review', title: '', text: 'MK-7', url: `https://github.com/acme/app/pull/${number}#pullrequestreview-${number}${index + 1}`,
   }))
-  gateway.pullRequestActivity.set(12, reviews(12))
-  gateway.pullRequestActivity.set(13, reviews(13))
-  // Pull request 13 was cut off after two reviews, and 12 waits before it.
-  await store.putIngestCursor(WORKSPACE_ID, {
-    repositoryId: '42', reconciledAt: '2026-11-27T05:00:00.000Z', linkRevision: link.revision,
-    pullRequestRetries: [12, 13], pullRequestResume: { number: 13, from: 2 }, unfinished: true,
-  })
-  // Each write takes 50 seconds, so a run's two minutes hold three writes.
+}
+
+/**
+ * Makes each copy write take 50 seconds, so a run's two minutes hold three writes, and records the
+ * IDs written.
+ *
+ * @param store - Store whose writes are timed.
+ * @param advance - Moves the test clock on.
+ * @returns The IDs written, in order.
+ */
+function timeWrites(store: InMemoryGitHubActivityStore, advance: (milliseconds: number) => void): string[] {
   const writes: string[] = []
   const put = store.putActivity.bind(store)
   store.putActivity = async (workspaceId, record, linkRevision) => {
-    time += 50_000
+    advance(50_000)
     writes.push(record.itemId)
     return put(workspaceId, record, linkRevision)
   }
+  return writes
+}
+
+test('keeps where each waiting pull request stopped, so each continues from its own position', async () => {
+  const { store, gateway, dependencies } = await fixtures()
+  let time = Date.parse('2026-11-28T05:00:00Z')
+  gateway.pullRequestActivity.set(12, reviewsOf(12))
+  gateway.pullRequestActivity.set(13, reviewsOf(13))
+  // Pull request 13 was cut off after two reviews, and 12 waits before it.
+  await store.putIngestCursor(WORKSPACE_ID, {
+    repositoryId: '42', reconciledAt: '2026-11-27T05:00:00.000Z', linkRevision: link.revision,
+    pullRequestRetries: [12, 13], pullRequestResume: [{ number: 13, from: 2, head: HEAD_SHA }], unfinished: true,
+  })
+  const writes = timeWrites(store, (milliseconds) => { time += milliseconds })
   const timed = { ...dependencies, clock: () => new Date(time) }
-  for (let run = 0; run < 4 && (run === 0 || (await store.listIngestCursors(WORKSPACE_ID))[0]?.pullRequestRetries !== undefined); run += 1) {
-    await compareGitHubRepository(timed, WORKSPACE_ID, link, reference, new Date(time))
+  await compareGitHubRepository(timed, WORKSPACE_ID, link, reference, new Date(time))
+  // 12 ran out of time after three reviews; both keep their own positions.
+  expect((await store.listIngestCursors(WORKSPACE_ID))[0]?.pullRequestResume).toEqual([
+    { number: 12, from: 3, head: HEAD_SHA },
+    { number: 13, from: 2, head: HEAD_SHA },
+  ])
+  for (let run = 0; run < 4 && (await store.listIngestCursors(WORKSPACE_ID))[0]?.pullRequestRetries !== undefined; run += 1) {
     time += 60 * 60 * 1000
+    await compareGitHubRepository(timed, WORKSPACE_ID, link, reference, new Date(time))
   }
-  // 13 continues from its third review; 12 is then written once, carried over the time it ran out in.
-  expect(writes).toEqual(['133', '134', '135', '121', '122', '123', '124', '125'])
+  // Every review is written once.
+  expect(writes).toEqual(['121', '122', '123', '124', '125', '133', '134', '135'])
   expect((await store.listIngestCursors(WORKSPACE_ID))[0]?.pullRequestResume).toBeUndefined()
 })
 
-test('keeps a pull request\'s resume position when its read fails and another runs out of time', async () => {
+test('keeps the positions of a pull request whose read fails and of another that runs out of time', async () => {
   const { store, gateway, dependencies } = await fixtures()
   let time = Date.parse('2026-11-28T05:00:00Z')
-  /**
-   * Builds the reviews of a pull request.
-   *
-   * @param number - Pull request number.
-   * @returns Five reviews.
-   */
-  const reviews = (number: number): GitHubActivityRead[] => Array.from({ length: 5 }, (_, index) => read({
-    itemType: 'review', itemId: `${number}${index + 1}`, kind: 'review', title: '', text: 'MK-7', url: `https://github.com/acme/app/pull/${number}#pullrequestreview-${number}${index + 1}`,
-  }))
-  gateway.pullRequestActivity.set(12, reviews(12))
-  gateway.pullRequestActivity.set(13, reviews(13))
+  gateway.pullRequestActivity.set(12, reviewsOf(12))
+  gateway.pullRequestActivity.set(13, reviewsOf(13))
   await store.putIngestCursor(WORKSPACE_ID, {
     repositoryId: '42', reconciledAt: '2026-11-27T05:00:00.000Z', linkRevision: link.revision,
-    pullRequestRetries: [12, 13], pullRequestResume: { number: 13, from: 2 }, unfinished: true,
+    pullRequestRetries: [13, 12], pullRequestResume: [{ number: 13, from: 2, head: HEAD_SHA }], unfinished: true,
   })
-  // GitHub fails the first read of 13.
-  let failing = true
+  // GitHub fails the first two reads of 13.
+  let failing = 2
   const listPullRequestActivity = gateway.listPullRequestActivity.bind(gateway)
   gateway.listPullRequestActivity = async (repository, number, syncedAt) => {
-    if (number === 13 && failing) {
-      failing = false
+    if (number === 13 && failing > 0) {
+      failing -= 1
       throw new Error('GitHub is unavailable.')
     }
     return listPullRequestActivity(repository, number, syncedAt)
   }
-  const writes: string[] = []
-  const put = store.putActivity.bind(store)
-  store.putActivity = async (workspaceId, record, linkRevision) => {
-    time += 50_000
-    writes.push(record.itemId)
-    return put(workspaceId, record, linkRevision)
-  }
+  const writes = timeWrites(store, (milliseconds) => { time += milliseconds })
   const timed = { ...dependencies, clock: () => new Date(time) }
   await expect(compareGitHubRepository(timed, WORKSPACE_ID, link, reference, new Date(time))).rejects.toThrow('GitHub is unavailable.')
-  // 12 ran out of time after the failed read of 13, and 13 keeps its place.
-  expect((await store.listIngestCursors(WORKSPACE_ID))[0]?.pullRequestResume).toEqual({ number: 13, from: 2 })
-  for (let run = 0; run < 5 && (await store.listIngestCursors(WORKSPACE_ID))[0]?.pullRequestRetries !== undefined; run += 1) {
+  // 13 keeps its place, and 12, cut off after three reviews, keeps its own.
+  expect((await store.listIngestCursors(WORKSPACE_ID))[0]?.pullRequestResume).toEqual([
+    { number: 13, from: 2, head: HEAD_SHA },
+    { number: 12, from: 3, head: HEAD_SHA },
+  ])
+  time += 60 * 60 * 1000
+  await expect(compareGitHubRepository(timed, WORKSPACE_ID, link, reference, new Date(time))).rejects.toThrow('GitHub is unavailable.')
+  for (let run = 0; run < 4 && (await store.listIngestCursors(WORKSPACE_ID))[0]?.pullRequestRetries !== undefined; run += 1) {
     time += 60 * 60 * 1000
     await compareGitHubRepository(timed, WORKSPACE_ID, link, reference, new Date(time))
   }
-  expect(writes.filter((id) => id.startsWith('13'))).toEqual(['133', '134', '135'])
-  expect(new Set(writes)).toEqual(new Set(['121', '122', '123', '124', '125', '133', '134', '135']))
+  // 12 went on while 13 kept failing, and each review is written once.
+  expect(writes).toEqual(['121', '122', '123', '124', '125', '133', '134', '135'])
   expect((await store.listIngestCursors(WORKSPACE_ID))[0]?.pullRequestRetries).toBeUndefined()
+})
+
+test('reads a waiting pull request from its first item once its head changed', async () => {
+  const { store, gateway, dependencies } = await fixtures()
+  gateway.pullRequestActivity.set(12, reviewsOf(12))
+  await store.putIngestCursor(WORKSPACE_ID, {
+    repositoryId: '42', reconciledAt: '2026-11-27T05:00:00.000Z', linkRevision: link.revision,
+    pullRequestRetries: [12], pullRequestResume: [{ number: 12, from: 3, head: 'b'.repeat(40) }],
+  })
+  const writes = timeWrites(store, () => {})
+  await compareGitHubRepository(dependencies, WORKSPACE_ID, link, reference, new Date('2026-11-28T05:00:00Z'))
+  // The position was for another head, whose check suites are not the ones listed now.
+  expect(writes).toEqual(['121', '122', '123', '124', '125'])
+  expect((await store.listIngestCursors(WORKSPACE_ID))[0]?.pullRequestResume).toBeUndefined()
+})
+
+test('does not overwrite the cursor another comparison saved after this one read it', async () => {
+  const { store, gateway, dependencies } = await fixtures()
+  gateway.updatedIssues = [read({ kind: 'pull-request', branch: undefined })]
+  gateway.issues.set(12, read({ kind: 'pull-request', branch: undefined }))
+  gateway.listPullRequestActivity = async () => { throw new Error('GitHub is unavailable.') }
+  // Another comparison saves the cursor while this one runs.
+  const listIngestCursors = store.listIngestCursors.bind(store)
+  let other = true
+  store.listIngestCursors = async (workspaceId) => {
+    const cursors = await listIngestCursors(workspaceId)
+    if (other) {
+      other = false
+      await store.putIngestCursor(workspaceId, {
+        repositoryId: '42', reconciledAt: '2026-11-28T05:30:00.000Z', linkRevision: link.revision, pullRequestRetries: [99],
+      })
+    }
+    return cursors
+  }
+  await expect(compareGitHubRepository(dependencies, WORKSPACE_ID, link, reference, new Date('2026-11-28T05:00:00Z'))).rejects.toThrow('GitHub is unavailable.')
+  // The other comparison's progress stays.
+  expect((await listIngestCursors(WORKSPACE_ID))[0]).toMatchObject({ reconciledAt: '2026-11-28T05:30:00.000Z', pullRequestRetries: [99], progress: 1 })
 })
 
 test('writes nothing a listing read once the repository\'s name names another repository', async () => {
@@ -1467,6 +1518,35 @@ test('writes the documents read before one read fails, then reports the failure'
   expect((await store.getActivity(WORKSPACE_ID, { repositoryId: '42', itemType: 'document', itemId: githubDocumentItemId('docs/a.md') }))?.kind).toBe('record')
   // The full tree shows docs/old.md gone, so its copy is removed before the failure is reported.
   expect((await store.getActivity(WORKSPACE_ID, { repositoryId: '42', itemType: 'document', itemId: githubDocumentItemId('docs/old.md') }))?.kind).toBe('tombstone')
+})
+
+test('reads the documents after one that fails, and reports the failure once they are written', async () => {
+  const { store, gateway, dependencies } = await fixtures()
+  gateway.files = [{ path: 'docs/a.md', blobSha: '1'.repeat(40) }, { path: 'docs/b.md', blobSha: '2'.repeat(40) }]
+  gateway.documents.set('docs/b.md', read({
+    itemType: 'document', itemId: githubDocumentItemId('docs/b.md'), kind: 'document', title: 'B', text: 'MK-5', path: 'docs/b.md', blobSha: '2'.repeat(40),
+  }))
+  const readDocument = gateway.readDocument.bind(gateway)
+  gateway.readDocument = async (target, branch, path, syncedAt) => {
+    if (path === 'docs/a.md') throw new Error('GitHub is unavailable.')
+    return readDocument(target, branch, path, syncedAt)
+  }
+  await expect(compareGitHubRepository(dependencies, WORKSPACE_ID, link, reference, new Date('2026-11-28T05:00:00Z'))).rejects.toThrow('GitHub is unavailable.')
+  expect((await store.getActivity(WORKSPACE_ID, { repositoryId: '42', itemType: 'document', itemId: githubDocumentItemId('docs/b.md') }))?.kind).toBe('record')
+})
+
+test('continues at the next hourly run when the default branch changes while it has no changed documents', async () => {
+  const { store, gateway, dependencies } = await fixtures()
+  gateway.files = []
+  // The default branch moves to trunk once the comparison has listed main's tree.
+  const listFiles = gateway.listFiles.bind(gateway)
+  gateway.listFiles = async (...args) => {
+    const listing = await listFiles(...args)
+    gateway.defaultBranch = 'trunk'
+    return listing
+  }
+  await compareGitHubRepository(dependencies, WORKSPACE_ID, link, reference, new Date('2026-11-28T05:00:00Z'))
+  expect((await store.listIngestCursors(WORKSPACE_ID))[0]?.unfinished).toBe(true)
 })
 
 test('continues at the next hourly run when more documents changed than one run reads', async () => {
@@ -1685,6 +1765,64 @@ test('saves a comparison cursor only while the tenant takes writes', async () =>
   expect(transaction instanceof TransactWriteCommand && transaction.input.TransactItems?.[1] === tenantCheck).toBe(true)
 })
 
+test('saves a comparison cursor only while no other comparison saved it since it was read', async () => {
+  const client = DynamoDBDocumentClient.from(new DynamoDBClient({}))
+  const transactions: TransactWriteCommand[] = []
+  Object.defineProperty(client, 'send', {
+    configurable: true,
+    value: async (command: unknown): Promise<unknown> => {
+      if (command instanceof TransactWriteCommand) transactions.push(command)
+      throw Object.assign(new Error('Transaction cancelled'), {
+        name: 'TransactionCanceledException',
+        CancellationReasons: [{ Code: 'ConditionalCheckFailed' }],
+      })
+    },
+  })
+  const store = new DynamoDbGitHubActivityStore('planning-table', client)
+  const cursor = { repositoryId: '42', reconciledAt: '2026-11-28T05:00:00.000Z', linkRevision: 1, listings: {} }
+  expect(await store.putIngestCursor(WORKSPACE_ID, cursor, 3)).toBe('conflict')
+  expect(await store.putIngestCursor(WORKSPACE_ID, cursor)).toBe('conflict')
+  const [withProgress, withoutProgress] = transactions.map((transaction) => transaction.input.TransactItems?.[0]?.Update)
+  expect(withProgress?.ConditionExpression).toBe('#progress = :progress')
+  expect(withProgress?.ExpressionAttributeValues).toMatchObject({ ':progress': 3, ':nextProgress': 4 })
+  expect(withoutProgress?.ConditionExpression).toBe('attribute_not_exists(#progress)')
+  expect(withoutProgress?.ExpressionAttributeValues).toMatchObject({ ':nextProgress': 1 })
+})
+
+test('reads copies on while a batch read returns part of them, and gives up after answers that return none', async () => {
+  const client = DynamoDBDocumentClient.from(new DynamoDBClient({}))
+  const row = (itemId: string): Record<string, unknown> => ({
+    workspaceId: WORKSPACE_ID, recordKey: `GITHUB_ITEM#42#issue#${itemId}`, entryType: 'github-activity', schemaVersion: 1,
+    repositoryId: '42', itemType: 'issue', itemId, repository: 'acme/app', kind: 'issue', title: 'T', body: '', bodyTruncated: false,
+    url: 'https://github.com/acme/app/issues/1', updatedAt: '2026-11-28T01:00:00.000Z', syncedAt: '2026-11-28T01:00:00.000Z',
+    workItemKeys: [], references: [],
+  })
+  let answer: (keys: Record<string, unknown>[]) => unknown = () => ({})
+  let calls = 0
+  Object.defineProperty(client, 'send', {
+    configurable: true,
+    value: async (command: unknown): Promise<unknown> => {
+      if (!(command instanceof BatchGetCommand)) throw new Error('unexpected command')
+      calls += 1
+      return answer(command.input.RequestItems?.['planning-table']?.Keys ?? [])
+    },
+  })
+  const store = new DynamoDbGitHubActivityStore('planning-table', client)
+  const identities = Array.from({ length: 8 }, (_, index) => ({ repositoryId: '42', itemType: 'issue' as const, itemId: String(index + 1) }))
+  // Each answer reaches its size limit after one row and returns the rest as unprocessed.
+  answer = (keys) => ({
+    Responses: { 'planning-table': [row(String(keys[0]?.recordKey).split('#').at(-1) ?? '')] },
+    UnprocessedKeys: keys.length > 1 ? { 'planning-table': { Keys: keys.slice(1) } } : {},
+  })
+  expect(await store.getActivities(WORKSPACE_ID, identities)).toHaveLength(8)
+  expect(calls).toBe(8)
+  // Answers that return nothing, as when throttled, end the read after five.
+  calls = 0
+  answer = (keys) => ({ Responses: { 'planning-table': [] }, UnprocessedKeys: { 'planning-table': { Keys: keys } } })
+  await expect(store.getActivities(WORKSPACE_ID, identities)).rejects.toMatchObject({ code: 'GitHubIntegrationStorageFailure' })
+  expect(calls).toBe(5)
+})
+
 test('fails closed on document and index rows of another schema version, and reads copies consistently', async () => {
   const client = DynamoDBDocumentClient.from(new DynamoDBClient({}))
   let rows: Record<string, unknown>[] = []
@@ -1738,6 +1876,31 @@ test('fails closed on a copy or tombstone whose read time is not a UTC time the 
   }
 })
 
+test('fails closed on a copy whose update time is not a UTC time the store writes', async () => {
+  const client = DynamoDBDocumentClient.from(new DynamoDBClient({}))
+  const copy = {
+    workspaceId: WORKSPACE_ID, recordKey: 'GITHUB_ITEM#42#issue#12', entryType: 'github-activity', schemaVersion: 1,
+    repositoryId: '42', itemType: 'issue', itemId: '12', repository: 'acme/app', kind: 'issue', title: 'T', body: '', bodyTruncated: false,
+    url: 'https://github.com/acme/app/issues/12', syncedAt: '2026-11-28T02:00:00.000Z', workItemKeys: [], references: [],
+  }
+  let row: Record<string, unknown> = { ...copy, updatedAt: '2026-11-28T01:00:00.000Z' }
+  Object.defineProperty(client, 'send', {
+    configurable: true,
+    value: async (command: unknown): Promise<unknown> => {
+      if (command instanceof GetCommand) return { Item: structuredClone(row) }
+      throw new Error('unexpected command')
+    },
+  })
+  const store = new DynamoDbGitHubActivityStore('planning-table', client)
+  const target = { repositoryId: '42', itemType: 'issue' as const, itemId: '12' }
+  expect((await store.getActivity(WORKSPACE_ID, target))?.kind).toBe('record')
+  // The update time is part of the index keys a later write removes.
+  for (const updatedAt of ['invalid', '2026-11-28T01:00:00Z']) {
+    row = { ...copy, updatedAt }
+    await expect(store.getActivity(WORKSPACE_ID, target)).rejects.toMatchObject({ code: 'GitHubIntegrationCorrupt' })
+  }
+})
+
 test('fails closed on a cursor whose times are not the UTC times the store writes', async () => {
   const client = DynamoDBDocumentClient.from(new DynamoDBClient({}))
   let row: Record<string, unknown> = {}
@@ -1761,11 +1924,13 @@ test('fails closed on a cursor whose times are not the UTC times the store write
     listings: { issue: { readAt: '2026-11-28T05:00:00.000Z', continueFrom: '2026-11-20T03:00:00.000Z', continuePage: 2, continueAfter: 'issue#5' } },
     recheckAfter: { itemType: 'check-suite' },
     pullRequestRetries: [12],
-    pullRequestResume: { number: 12, from: 3 },
+    pullRequestResume: [{ number: 12, from: 3, head: HEAD_SHA }],
+    progress: 4,
   }
   expect((await store.listIngestCursors(WORKSPACE_ID))[0]).toMatchObject({
     pullRequestRetries: [12],
-    pullRequestResume: { number: 12, from: 3 },
+    pullRequestResume: [{ number: 12, from: 3, head: HEAD_SHA }],
+    progress: 4,
     listings: { issue: { continueAfter: 'issue#5', continuePage: 2 } },
     recheckAfter: { itemType: 'check-suite' },
   })
@@ -1784,9 +1949,14 @@ test('fails closed on a cursor whose times are not the UTC times the store write
     { ...valid, pullRequestRetries: [] },
     { ...valid, pullRequestRetries: [0] },
     { ...valid, pullRequestRetries: ['12'] },
-    { ...valid, pullRequestResume: { number: 12, from: 0 } },
-    { ...valid, pullRequestResume: { number: '12', from: 3 } },
-    { ...valid, pullRequestResume: { number: 12 } },
+    { ...valid, pullRequestResume: [] },
+    { ...valid, pullRequestResume: { number: 12, from: 3, head: HEAD_SHA } },
+    { ...valid, pullRequestResume: [{ number: 12, from: 0, head: HEAD_SHA }] },
+    { ...valid, pullRequestResume: [{ number: '12', from: 3, head: HEAD_SHA }] },
+    { ...valid, pullRequestResume: [{ number: 12, from: 3 }] },
+    { ...valid, pullRequestResume: [{ number: 12, from: 3, head: 'main' }] },
+    { ...valid, pullRequestResume: [{ number: 12, from: 3, head: HEAD_SHA }, { number: 12, from: 4, head: HEAD_SHA }] },
+    { ...valid, progress: 0 },
   ]) {
     row = broken
     await expect(store.listIngestCursors(WORKSPACE_ID)).rejects.toThrow()

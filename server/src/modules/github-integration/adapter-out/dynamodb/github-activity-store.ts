@@ -29,6 +29,12 @@ import {
 import { GitHubIntegrationError } from '../../domain/github-integration-error'
 import { createGitHubRepositoryLinkRecordKey, GITHUB_REPOSITORY_LINK_ENTRY_TYPE } from '../../domain/notification-scope'
 
+/** Answers in a row that return no rows before a batch read of copies gives up. */
+const BATCH_GET_IDLE_ATTEMPTS = 5
+
+/** First wait after a batch read that returned no rows; it doubles with each such answer. */
+const BATCH_GET_BACKOFF_MILLISECONDS = 50
+
 /** Entry type of a stored copy. */
 const ACTIVITY_TYPE = 'github-activity'
 
@@ -345,15 +351,25 @@ export class DynamoDbGitHubActivityStore implements GitHubActivityStore {
     let keys: Record<string, unknown>[] = [...new Set(identities.map(githubActivityRecordKey))]
       .map((recordKey) => ({ workspaceId, recordKey }))
     const records: GitHubActivityRecord[] = []
-    for (let attempt = 0; keys.length > 0 && attempt < 5; attempt += 1) {
+    // A response that reached its size limit returns some rows and the rest as unprocessed, so it
+    // is read on as long as rows come back; only answers that return none (throttling) count
+    // toward the attempts, with a growing wait between them.
+    for (let idle = 0; keys.length > 0 && idle < BATCH_GET_IDLE_ATTEMPTS;) {
       // Consistent reads, so the key check of an index hit sees every update committed before it.
       const result = await this.client.send(new BatchGetCommand({ RequestItems: { [this.tableName]: { Keys: keys, ConsistentRead: true } } }))
         .catch((error: unknown) => storageFailure(error))
-      for (const row of result.Responses?.[this.tableName] ?? []) {
+      const rows = result.Responses?.[this.tableName] ?? []
+      for (const row of rows) {
         const stored = parseStoredRow(row, workspaceId)
         if (stored.kind === 'record') records.push(stored.record)
       }
       keys = result.UnprocessedKeys?.[this.tableName]?.Keys ?? []
+      if (rows.length > 0) {
+        idle = 0
+      } else if (keys.length > 0) {
+        idle += 1
+        if (idle < BATCH_GET_IDLE_ATTEMPTS) await new Promise((resolve) => setTimeout(resolve, BATCH_GET_BACKOFF_MILLISECONDS * 2 ** (idle - 1)))
+      }
     }
     if (keys.length > 0) {
       throw new GitHubIntegrationError('unavailable', 'GitHubIntegrationStorageFailure', 'GitHub activity reads were throttled.')
@@ -457,10 +473,15 @@ export class DynamoDbGitHubActivityStore implements GitHubActivityStore {
    *
    * @param workspaceId - Workspace.
    * @param cursor - Cursor.
-   * @returns `written`, or `stale` when the tenant began closing.
+   * @param expectedProgress - Progress of the cursor the comparison started from.
+   * @returns `written`; `stale` when the tenant began closing; `conflict` when another comparison
+   *   saved the cursor first.
    */
-  async putIngestCursor(workspaceId: string, cursor: GitHubIngestCursor): Promise<'written' | 'stale'> {
-    const set = ['entryType = :cursorType', 'schemaVersion = :schemaVersion', 'repositoryId = :repositoryId', 'generation = if_not_exists(generation, :generation)']
+  async putIngestCursor(workspaceId: string, cursor: GitHubIngestCursor, expectedProgress?: number): Promise<'written' | 'stale' | 'conflict'> {
+    const set = [
+      'entryType = :cursorType', 'schemaVersion = :schemaVersion', 'repositoryId = :repositoryId',
+      'generation = if_not_exists(generation, :generation)', '#progress = :nextProgress',
+    ]
     const remove: string[] = []
     const values: Record<string, unknown> = {
       ':cursorType': CURSOR_TYPE,
@@ -468,6 +489,8 @@ export class DynamoDbGitHubActivityStore implements GitHubActivityStore {
       ':repositoryId': cursor.repositoryId,
       ':generation': randomUUID(),
       ':one': 1,
+      ':nextProgress': (expectedProgress ?? 0) + 1,
+      ...(expectedProgress === undefined ? {} : { ':progress': expectedProgress }),
     }
     for (const field of ['reconciledAt', 'linkRevision', 'listings', 'recheckAfter', 'pullRequestRetries', 'pullRequestResume', 'unfinished'] as const) {
       const value = cursor[field]
@@ -485,6 +508,9 @@ export class DynamoDbGitHubActivityStore implements GitHubActivityStore {
           TableName: this.tableName,
           Key: { workspaceId, recordKey: `${CURSOR_PREFIX}${cursor.repositoryId}` },
           UpdateExpression: `SET ${set.join(', ')}${remove.length > 0 ? ` REMOVE ${remove.join(', ')}` : ''} ADD marks :one`,
+          // Another comparison that saved since this one read the cursor keeps its progress.
+          ConditionExpression: expectedProgress === undefined ? 'attribute_not_exists(#progress)' : '#progress = :progress',
+          ExpressionAttributeNames: { '#progress': 'progress' },
           ExpressionAttributeValues: values,
         },
       },
@@ -492,6 +518,7 @@ export class DynamoDbGitHubActivityStore implements GitHubActivityStore {
     ])
     if (outcome === 'written') return 'written'
     if (this.activeTenantCheck && outcome[1] === 'ConditionalCheckFailed') return 'stale'
+    if (outcome[0] === 'ConditionalCheckFailed') return 'conflict'
     throw new GitHubIntegrationError('unavailable', 'GitHubIntegrationStorageFailure', 'The GitHub comparison cursor could not be saved.')
   }
 
@@ -855,13 +882,20 @@ export class InMemoryGitHubActivityStore implements GitHubActivityStore {
    *
    * @param workspaceId - Workspace.
    * @param cursor - Cursor.
-   * @returns `written`.
+   * @param expectedProgress - Progress of the cursor the comparison started from.
+   * @returns `written`, or `conflict` when another comparison saved the cursor first.
    */
-  async putIngestCursor(workspaceId: string, cursor: GitHubIngestCursor): Promise<'written' | 'stale'> {
+  async putIngestCursor(workspaceId: string, cursor: GitHubIngestCursor, expectedProgress?: number): Promise<'written' | 'stale' | 'conflict'> {
     const key = `${workspaceId}\0${cursor.repositoryId}`
-    const { marks: _marks, generation: _generation, ...fields } = cursor
+    const { marks: _marks, generation: _generation, progress: _progress, ...fields } = cursor
     const current = this.cursors.get(key)
-    this.cursors.set(key, { ...structuredClone(fields), generation: current?.generation ?? randomUUID(), marks: (current?.marks ?? 0) + 1 })
+    if (current?.progress !== expectedProgress) return 'conflict'
+    this.cursors.set(key, {
+      ...structuredClone(fields),
+      generation: current?.generation ?? randomUUID(),
+      marks: (current?.marks ?? 0) + 1,
+      progress: (expectedProgress ?? 0) + 1,
+    })
     return 'written'
   }
 
@@ -1039,7 +1073,8 @@ function parseStoredRow(row: Record<string, unknown>, workspaceId: string): GitH
   const { repository, kind, title, body, bodyTruncated, url, updatedAt, workItemKeys, references } = row
   if (
     typeof repository !== 'string' || !isActivityKind(kind) || typeof title !== 'string' || typeof body !== 'string' ||
-    typeof bodyTruncated !== 'boolean' || typeof url !== 'string' || typeof updatedAt !== 'string' ||
+    // The update time is part of the index keys the next write removes, so it must be the form they were written in.
+    typeof bodyTruncated !== 'boolean' || typeof url !== 'string' || !isUtcTime(updatedAt) ||
     !Array.isArray(workItemKeys) || !workItemKeys.every((key) => typeof key === 'string') ||
     !Array.isArray(references) || !references.every(isReference) ||
     !optional(row.number, (value) => typeof value === 'number' && Number.isSafeInteger(value) && value > 0) ||
@@ -1090,7 +1125,8 @@ function parseCursorRow(row: Record<string, unknown>, workspaceId: string): GitH
     !optional(row.generation, (value) => typeof value === 'string' && value.length > 0) ||
     !optional(row.recheckAfter, isRecheckPosition) ||
     !optional(row.pullRequestRetries, isPullRequestRetries) ||
-    !optional(row.pullRequestResume, isPullRequestResume) ||
+    !optional(row.pullRequestResume, isPullRequestResumes) ||
+    !optional(row.progress, (value) => typeof value === 'number' && Number.isSafeInteger(value) && value > 0) ||
     !optional(row.unfinished, (value) => value === true)
   ) {
     throw corrupt()
@@ -1106,7 +1142,10 @@ function parseCursorRow(row: Record<string, unknown>, workspaceId: string): GitH
       ? { recheckAfter: { itemType: row.recheckAfter.itemType, ...(row.recheckAfter.itemId === undefined ? {} : { itemId: row.recheckAfter.itemId }) } }
       : {}),
     ...(isPullRequestRetries(row.pullRequestRetries) ? { pullRequestRetries: [...row.pullRequestRetries] } : {}),
-    ...(isPullRequestResume(row.pullRequestResume) ? { pullRequestResume: { number: row.pullRequestResume.number, from: row.pullRequestResume.from } } : {}),
+    ...(isPullRequestResumes(row.pullRequestResume)
+      ? { pullRequestResume: row.pullRequestResume.map(({ number, from, head }) => ({ number, from, head })) }
+      : {}),
+    ...(typeof row.progress === 'number' ? { progress: row.progress } : {}),
     ...(row.unfinished === true ? { unfinished: true } : {}),
   }
 }
@@ -1124,15 +1163,28 @@ function isPullRequestRetries(value: unknown): value is number[] {
 
 /**
  * Reports whether a stored value is where writing a pull request's reviews continues: a pull
- * request number and a positive count of items written.
+ * request number, a positive count of items written, and the head commit they were listed for.
  *
  * @param value - Stored value.
  * @returns Whether it is valid.
  */
 function isPullRequestResume(value: unknown): value is GitHubPullRequestResume {
-  return typeof value === 'object' && value !== null && 'number' in value && 'from' in value &&
+  return typeof value === 'object' && value !== null && 'number' in value && 'from' in value && 'head' in value &&
     typeof value.number === 'number' && Number.isSafeInteger(value.number) && value.number > 0 &&
-    typeof value.from === 'number' && Number.isSafeInteger(value.from) && value.from > 0
+    typeof value.from === 'number' && Number.isSafeInteger(value.from) && value.from > 0 &&
+    typeof value.head === 'string' && /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/u.test(value.head)
+}
+
+/**
+ * Reports whether a stored value lists where writing pull requests' reviews continues: 1 to 50
+ * positions, one per pull request.
+ *
+ * @param value - Stored value.
+ * @returns Whether it is valid.
+ */
+function isPullRequestResumes(value: unknown): value is GitHubPullRequestResume[] {
+  return Array.isArray(value) && value.length > 0 && value.length <= 50 && value.every(isPullRequestResume) &&
+    new Set(value.map((entry: GitHubPullRequestResume) => entry.number)).size === value.length
 }
 
 /**

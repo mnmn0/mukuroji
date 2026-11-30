@@ -21,7 +21,6 @@ import type {
   GitHubIngestCursor,
   GitHubIntegrationStore,
   GitHubListingPosition,
-  GitHubPullRequestResume,
   GitHubRecheckPosition,
   GitHubRepositoryLinkRecord,
   GitHubRepositoryReference,
@@ -203,21 +202,16 @@ export async function compareGitHubRepository(
   // Pull requests whose reviews or check suites the last comparison could not read are read again
   // first: the listings may not show them again until they next change.
   const retries = new Set<number>()
-  const resume: PullRequestResumeHolder = {}
-  const previousResume = sameLink ? cursor?.pullRequestResume : undefined
-  // The pull request whose writing was cut off goes first, so it moves on before another one can
-  // run out of time and take the one place a resume position is kept in.
-  const waiting = sameLink ? cursor?.pullRequestRetries ?? [] : []
-  const ordered = previousResume === undefined || !waiting.includes(previousResume.number)
-    ? waiting
-    : [previousResume.number, ...waiting.filter((number) => number !== previousResume.number)]
-  for (const number of ordered) {
-    const from = previousResume?.number === number ? previousResume.from : 0
+  const positions: PullRequestPositions = {
+    previous: new Map((sameLink ? cursor?.pullRequestResume ?? [] : []).map(({ number, from, head }) => [number, { from, head }])),
+    next: new Map(),
+  }
+  for (const number of sameLink ? cursor?.pullRequestRetries ?? [] : []) {
     if (clock.spent()) {
-      keepWithPosition(retries, resume, number, from)
+      keepWithPosition(retries, positions, number, 0, undefined)
       continue
     }
-    await readPullRequestActivity(dependencies, reference, writer, clock, number, retries, failures, resume, from)
+    await readPullRequestActivity(dependencies, reference, writer, clock, number, retries, failures, positions)
   }
   const listings: Partial<Record<GitHubComparisonListing, GitHubListingPosition>> = {}
   for (const listing of COMPARISON_LISTINGS) {
@@ -228,7 +222,7 @@ export async function compareGitHubRepository(
       continue
     }
     try {
-      const position = await compareListing(dependencies, reference, writer, clock, listing, previous, now, retries, failures, resume)
+      const position = await compareListing(dependencies, reference, writer, clock, listing, previous, now, retries, failures, positions)
       if (position) listings[listing] = position
     } catch (error) {
       // The listing keeps where it stood, so its window is read again once GitHub answers. A first
@@ -245,20 +239,27 @@ export async function compareGitHubRepository(
   } catch (error) {
     failures.push(error)
   }
+  const keptRetries = [...retries].slice(0, PULL_REQUEST_RETRIES_MAX)
+  const keptPositions = keptRetries.flatMap((number) => {
+    const position = positions.next.get(number)
+    return position === undefined ? [] : [{ number, ...position }]
+  })
+  // Saved only while no other comparison saved the cursor since this one read it, so an older
+  // comparison that ends later does not take back a newer one's progress.
   const saved = await dependencies.store.putIngestCursor(workspaceId, {
     repositoryId: link.repositoryId,
     reconciledAt: clock.startedAt,
     linkRevision: link.revision,
     listings,
     ...(recheckAfter === undefined ? {} : { recheckAfter }),
-    ...(retries.size === 0 ? {} : { pullRequestRetries: [...retries].slice(0, PULL_REQUEST_RETRIES_MAX) }),
-    ...(resume.next === undefined || !retries.has(resume.next.number) ? {} : { pullRequestResume: resume.next }),
+    ...(keptRetries.length === 0 ? {} : { pullRequestRetries: keptRetries }),
+    ...(keptPositions.length === 0 ? {} : { pullRequestResume: keptPositions }),
     // A run that ran out of time, or left documents unread, continues at the next hourly reconcile
     // rather than a day later.
     ...(clock.spent() || documentsLeft ? { unfinished: true } : {}),
-  })
+  }, cursor?.progress)
   // A closing tenant takes no more writes; the failures no longer matter to it.
-  if (saved === 'written' && failures.length > 0) throw failures[0]
+  if (saved !== 'stale' && failures.length > 0) throw failures[0]
   return writer.result
 }
 
@@ -276,7 +277,7 @@ export async function compareGitHubRepository(
  * @param retries - Pull requests whose reviews or check suites could not be read, for the next comparison.
  * @param failures - Failures of this run, which a pull request's reviews or check suites that cannot
  *   be read are added to without stopping the listing.
- * @param pullRequestResume - Where writing a pull request's reviews stopped when the time ran out.
+ * @param positions - Where writing each pull request's reviews stopped.
  * @returns Where the listing stands now, or `undefined` when it has no position yet.
  */
 async function compareListing(
@@ -289,7 +290,7 @@ async function compareListing(
   now: Date,
   retries: Set<number>,
   failures: unknown[],
-  pullRequestResume: PullRequestResumeHolder,
+  positions: PullRequestPositions,
 ): Promise<GitHubListingPosition | undefined> {
   const since = listingStart(previous, now)
   const continuing = previous?.continueFrom !== undefined
@@ -335,7 +336,7 @@ async function compareListing(
     // full or the time ran out without room to keep it, cuts the listing before it, so the next
     // comparison lists it again rather than leaving its reviews unread.
     if (item.kind === 'pull-request' && item.number !== undefined
-      && !await readPullRequestActivity(dependencies, reference, writer, clock, item.number, retries, failures, pullRequestResume, 0)) break
+      && !await readPullRequestActivity(dependencies, reference, writer, clock, item.number, retries, failures, positions)) break
     written += 1
   }
   const cut = written < items.length
@@ -402,6 +403,7 @@ async function confirmRepositoryName(dependencies: GitHubActivityDependencies, r
  * Writing stops when the comparison runs out of time; the pull request is then kept the same way,
  * with how many of its items were written, and the next comparison writes from there, so a pull
  * request with many reviews moves on run after run rather than writing the same first ones again.
+ * Each pull request keeps its own position, so one that keeps failing does not hold back another.
  *
  * @param dependencies - Gateway.
  * @param reference - Repository.
@@ -410,12 +412,7 @@ async function confirmRepositoryName(dependencies: GitHubActivityDependencies, r
  * @param number - Pull request number.
  * @param retries - Pull requests to read again next time; this one is added on failure and removed on success.
  * @param failures - Failures of this run.
- * @param resume - Set to where writing stopped when the time runs out or the read fails, unless
- *   another pull request already holds it.
- * @param from - How many of the listed items an earlier comparison already wrote. GitHub lists
- *   reviews and check suites oldest first, so new ones come after them; a new review before the
- *   check suites moves them one place later, and the review then left out also moves the pull
- *   request's update time, so the listing reads it again.
+ * @param positions - Where earlier comparisons stopped writing, and where this one stops.
  * @returns Whether the pull request was read, or kept for the next comparison; `false` when it was
  *   neither, because the retries already hold {@link PULL_REQUEST_RETRIES_MAX} other pull requests.
  */
@@ -427,49 +424,66 @@ async function readPullRequestActivity(
   number: number,
   retries: Set<number>,
   failures: unknown[],
-  resume: PullRequestResumeHolder,
-  from: number,
+  positions: PullRequestPositions,
 ): Promise<boolean> {
-  let written = from
+  let written = 0
+  let head: string | undefined
   try {
     const read = await dependencies.gateway.listPullRequestActivity(reference, number, clock.readTime())
+    head = read.head
+    // GitHub lists reviews and check suites oldest first, so new ones come after those written. A
+    // position counts only for the head it was written on: a new head lists other check suites.
+    const previous = positions.previous.get(number)
+    written = previous !== undefined && previous.head === head ? previous.from : 0
     // The reviews are stored even when the check suites could not be read after them.
     for (; written < read.items.length; written += 1) {
-      if (clock.spent()) return keepWithPosition(retries, resume, number, written)
+      if (clock.spent()) return keepWithPosition(retries, positions, number, written, head)
       await writer.write(read.items[written])
     }
     if (read.failure !== undefined) throw read.failure
     retries.delete(number)
+    positions.next.delete(number)
     return true
   } catch (error) {
     failures.push(error)
-    // A read that fails keeps the position it started from, or reached, so the pull request does
-    // not write its first items again once GitHub answers.
-    return keepWithPosition(retries, resume, number, written)
+    return keepWithPosition(retries, positions, number, written, head)
   }
 }
 
 /**
- * Keeps a pull request to read again, with how many of its items were written when some were. The
- * one resume position of a run goes to the first pull request that needs it; the comparison reads
- * that one first next time, so it is not taken from it before it finishes.
+ * Keeps a pull request to read again, with where writing its items continues: how many were
+ * written on the head that was read, or, when nothing was read, the position it had.
  *
  * @param retries - Pull requests to read again next time.
- * @param resume - Where writing a pull request's items continues.
+ * @param positions - Where writing each pull request's items continues.
  * @param number - Pull request number.
  * @param written - How many of its listed items were written.
+ * @param head - Head commit that was read; absent when the read failed before listing.
  * @returns Whether it is kept.
  */
-function keepWithPosition(retries: Set<number>, resume: PullRequestResumeHolder, number: number, written: number): boolean {
+function keepWithPosition(retries: Set<number>, positions: PullRequestPositions, number: number, written: number, head: string | undefined): boolean {
   if (!keepForRetry(retries, number)) return false
-  if (written > 0 && resume.next === undefined) resume.next = { number, from: written }
+  const previous = positions.previous.get(number)
+  if (head !== undefined && written > 0) positions.next.set(number, { from: written, head })
+  else if (head === undefined && previous !== undefined) positions.next.set(number, previous)
+  else positions.next.delete(number)
   return true
 }
 
-/** Where writing the reviews and check suites of a pull request stopped in this run. */
-type PullRequestResumeHolder = {
-  /** The pull request and how many of its items were written; absent while none was cut off. */
-  next?: GitHubPullRequestResume
+/** Where writing a pull request's reviews and check suites continues. */
+type PullRequestPosition = {
+  /** How many of its listed items were written. */
+  from: number
+  /** Head commit they were listed for. */
+  head: string
+}
+
+/** Where writing pull requests' items stopped, by pull request number. */
+type PullRequestPositions = {
+  /** Positions the last comparison saved. */
+  previous: ReadonlyMap<number, PullRequestPosition>
+  /** Positions this comparison saves. */
+  next: Map<number, PullRequestPosition>
 }
 
 /**
@@ -724,7 +738,7 @@ async function compareDocuments(
   // The default branch changed while the documents were read: what was read belongs to a branch
   // that is no longer the default, so none of it is written, and neither is any removal. The
   // next comparison, at the next hourly reconcile, reads them from the new branch.
-  if (reads === null) return changed.length > 0
+  if (reads === null) return true
   for (const document of reads.documents) await applyDocument(writer, document.target, document.result, document.syncedAt)
   // Documents past the read cap are left too, so the next hourly reconcile goes on with them.
   let left = reads.documents.length < outdated.length
@@ -770,8 +784,8 @@ type DocumentRead = {
  * @param clock - Clock of this run, which times each read.
  * @param continueWhile - Whether to read the next document; a comparison stops once half its time
  * is gone, so what was read is left time to write.
- * @returns The reads that succeeded and the first that failed, which stops the reads; or `null`
- *   when the branch is no longer the default.
+ * @returns The reads that succeeded and the first that failed; or `null` when the branch is no
+ *   longer the default.
  */
 async function readDocuments(
   dependencies: GitHubActivityDependencies,
@@ -790,9 +804,9 @@ async function readDocuments(
     try {
       documents.push({ target: documentIdentity(link, path), result: await dependencies.gateway.readDocument(reference, branch, path, syncedAt), syncedAt })
     } catch (failure) {
-      // The documents read before still count; the failure is reported once they are written.
-      error = failure
-      break
+      // The other documents are still read, so one that keeps failing does not hold back the ones
+      // after it; the first failure is reported once they are written.
+      if (error === undefined) error = failure
     }
   }
   if (await dependencies.gateway.readDefaultBranch(reference) !== branch) return null

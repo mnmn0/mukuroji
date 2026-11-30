@@ -69,7 +69,9 @@ ADR 0079 と同じく Planning table の Workspace の partition に置く。新
   次の event か毎日の照合で直るものとする。ただし同じミリ秒の写しと削除では削除を残す（GitHub は消した項目を再び見せないので、
   消えていると読んだ方が後の読みである）。書き込みの条件は時刻と行の種類（写しか tombstone か）の両方を比べ、
   同じ時刻の tombstone が間に入った書き込みは読み直してやり直す。
-  順序が入れ替わった job や重複した webhook は、古い読みで新しい写しを戻さない。索引の追加・削除は写しと同じ transaction に入れる。
+  順序が入れ替わった job や重複した webhook は、読みが重ならない限り、古い読みで新しい写しを戻さない（先に始めた一覧が後ろの page で
+  編集後の内容を読み、後に始めた個別の読み直しが編集前の内容を読んだときは、古い内容が後の時刻を持つので新しい写しを上書きしうる。
+  上の「時刻が重なる 2 つの読み直し」と同じく、次の event か毎日の照合で直る）。索引の追加・削除は写しと同じ transaction に入れる。
 - 消すときは本文を持たない tombstone に置き換え、消す前に読んだ古い job が写しを戻さないようにする。
   Planning table には TTL がないので tombstone は残し、link を外したときの片付けで写しと一緒に消す。
 - commit は Work Item key か issue・pull request の参照を含むものだけを保存する。何も指さない commit は画面に出ないので、
@@ -160,15 +162,18 @@ ADR 0079 と同じく Planning table の Workspace の partition に置く。新
     pull request は残せないので、一覧をその pull request の手前で止め、次の照合がそこから一覧を読み直す（読めない pull request が
     50 件を超えても、GitHub が答えれば読み残しなく補われる）。pull request のレビューと check suite を書く途中で照合の時間が尽きたときも、
     書くのを止めてその pull request を同じく残し、書き終えた件数も cursor に残して、次の照合がその続きから書く（同じ先頭を
-    毎回書き直して止まらないように）。続きの位置は 1 つだけ持つので、次の照合は続きのある pull request を読み直しの先頭に置き、
-    それが書き終わるまでほかの pull request の位置で上書きしない（読み直しが失敗しても位置はそのまま残す）。GitHub はレビューも check suite も古い順に返すので、新しいものは後ろに加わる。check suite より前に
+    毎回書き直して止まらないように）。続きの位置は pull request ごとに、書いたときの head commit と一緒に残す（読み直しが失敗しても
+    位置はそのまま残し、ほかの pull request の位置で上書きしない）。head が変わった pull request は check suite の一覧が変わるので
+    最初から書く。GitHub はレビューも check suite も古い順に返すので、新しいものは後ろに加わる。check suite より前に
     新しいレビューが加わると、続きの位置が 1 つずれてそのレビューが書かれないが、レビューの投稿は pull request の更新時刻を進めるので、
     一覧がその pull request を読み直して補う。
   - 文書は 3 つの一覧より先に照合する（一覧が毎回時間を使い切って文書が読まれないままになるのを防ぐ）。
     default branch の tree を読み、文書の path に合う file のうち、保存済みの blob SHA か branch が違うものを 50 file まで、
     照合の時間の半分（1 分）までに読む。読み残したとき（50 file を超えて変わっていたときや、読む途中で既定ブランチが
     変わったときも）は cursor に `unfinished` を残し、次の毎時に続ける。
-    途中の file の読み取りが失敗したときは、それまでに読めた文書を書き、tree にない file の写しを消してから照合を失敗にする。
+    途中の file の読み取りが失敗しても残りの file は読み続け（失敗し続ける 1 つの file が後ろの file を止めないように）、読めた文書を書き、
+    tree にない file の写しを消してから最初の失敗で照合を失敗にする。読む途中で既定ブランチが変わったときは、変わっていた file が
+    なくても `unfinished` を残し、次の毎時に新しい branch の文書を読む。
     path が file からディレクトリに変わったとき（contents API が配列で答える）は、file が消えたものとして写しを消す。
     文書の path に合わなくなった写しは tree が切れていても消し、tree にない file の写しは tree が切れていないときだけ消す。
     tree の応答に一覧か `truncated` がない、または blob に path か SHA がなければ、その file がないとは見なさず照合を失敗にする。
@@ -178,6 +183,9 @@ ADR 0079 と同じく Planning table の Workspace の partition に置く。新
     写しの branch が今の default branch と違うので、その後の照合が読み直して直す（1 回 50 file までなので、その分遅れることがある。
     tree が切れていてその file が載っていないときは、次にその file が push されるまで直らない。既知の制約）。
   - 文書の写しを消すループも、時間切れになったらそこで止め、残りは次の照合（`unfinished` で次の毎時）が消す。
+  - cursor は保存した回数（`progress`）を持ち、照合は読んだときと同じ回数のときだけ保存する。毎時の reconcile と queue の照合が
+    重なったとき、後に終わった古い照合が、先に保存した照合の読み直し待ちや一覧の位置を消さないため。保存できなかった照合の
+    進み具合は捨て、次の照合が保存された cursor から続ける。
   - 1 回の照合は 2 分で区切り、読んだ所までを cursor に残して、続きを次の毎時の reconcile に回す（時間切れの照合は cursor に
     `unfinished` を残し、切れた一覧がなくても次の毎時に続ける）。一覧の page は（pull request の branch の読み取りも page ごとに行い）1 分を過ぎたら次を読まずにそこで切り、
     読んだ page を書く時間を残す。毎時の reconcile は

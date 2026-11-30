@@ -488,9 +488,9 @@ export class GitHubAppHttpGateway implements GitHubAppGateway, GitHubActivityGat
         if (entries.length < ACTIVITY_PAGE_SIZE) break
       }
     } catch (failure) {
-      return { items, failure }
+      return { items, failure, head }
     }
-    return { items }
+    return { items, head }
   }
 
   /**
