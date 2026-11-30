@@ -1398,6 +1398,25 @@ test('reads a waiting pull request from its first item once its head changed', a
   expect((await store.listIngestCursors(WORKSPACE_ID))[0]?.pullRequestResume).toBeUndefined()
 })
 
+test('reads a listed pull request from its first item, so a review added before the position is written', async () => {
+  const { store, gateway, dependencies } = await fixtures()
+  // Three items were written; a review added since sits before them in the list.
+  const added = read({ itemType: 'review', itemId: '120', kind: 'review', title: '', text: 'MK-7', url: 'https://github.com/acme/app/pull/12#pullrequestreview-120' })
+  const [first, ...rest] = reviewsOf(12)
+  gateway.pullRequestActivity.set(12, [first, added, ...rest])
+  gateway.updatedIssues = [read({ kind: 'pull-request', branch: undefined })]
+  gateway.issues.set(12, read({ kind: 'pull-request', branch: undefined }))
+  await store.putIngestCursor(WORKSPACE_ID, {
+    repositoryId: '42', reconciledAt: '2026-11-27T05:00:00.000Z', linkRevision: link.revision,
+    pullRequestRetries: [12], pullRequestResume: [{ number: 12, from: 3, head: HEAD_SHA }],
+  })
+  const writes = timeWrites(store, () => {})
+  await compareGitHubRepository(dependencies, WORKSPACE_ID, link, reference, new Date('2026-11-28T05:00:00Z'))
+  // The waiting read continues from its position and misses the review; the listing writes it.
+  expect(writes.filter((itemId) => itemId === '120')).toEqual(['120'])
+  expect((await store.listIngestCursors(WORKSPACE_ID))[0]?.pullRequestRetries).toBeUndefined()
+})
+
 test('does not overwrite the cursor another comparison saved after this one read it', async () => {
   const { store, gateway, dependencies } = await fixtures()
   gateway.updatedIssues = [read({ kind: 'pull-request', branch: undefined })]
