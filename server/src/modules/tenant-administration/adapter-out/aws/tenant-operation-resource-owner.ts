@@ -65,11 +65,13 @@ const TENANT_CLOSURE_QUIESCENCE_SECONDS = 16 * 60
 /**
  * Quiescence of a deployment with the agent analytics store (ADR 0118). Firehose normally delivers
  * within 27.5 minutes (a 900-second buffer, up to 1.5 times later, and 300 seconds of dynamic
- * partitioning retries), but a Direct PUT stream retries a failed S3 delivery for up to 24 hours.
- * Waiting past that retry window keeps an object of the closed Workspace from appearing after the
- * deletion and its verification.
+ * partitioning retries), but a Direct PUT stream retries a failed S3 delivery for up to 24 hours
+ * and then drops the data. A sender that was running when the closure was requested can still hand
+ * Firehose records for up to 15 minutes (the scheduled jobs' Lambda timeout; the API stops after
+ * 20 seconds), so the last record lands or is dropped within 24 hours 42.5 minutes. Waiting 25 hours
+ * keeps an object of the closed Workspace from appearing after the deletion and its verification.
  */
-const AGENT_ANALYTICS_CLOSURE_QUIESCENCE_SECONDS = (24 * 60 + 30) * 60
+const AGENT_ANALYTICS_CLOSURE_QUIESCENCE_SECONDS = 25 * 60 * 60
 
 /**
  * Seconds from the last deletion of a Workspace's analytics objects to the query-result boundary

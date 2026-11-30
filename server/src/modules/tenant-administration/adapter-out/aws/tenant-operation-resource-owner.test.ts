@@ -879,9 +879,9 @@ describe('AwsTenantOperationResourceOwner', () => {
       secretsManagerClient: inertSecretsManagerClient,
       config: { ...createConfig(), agentAnalyticsBucketName: 'agent-analytics' },
       pseudonymKey: testPseudonymKey,
-      // 24 hours 20 minutes after the request: past the 16-minute barrier, inside the
-      // 24.5-hour one that outlasts Firehose's S3 delivery retries.
-      clock: () => new Date('2026-08-03T00:20:00.000Z'),
+      // 24 hours 50 minutes after the request: past the 16-minute barrier, inside the
+      // 25-hour one that outlasts Firehose's S3 delivery retries.
+      clock: () => new Date('2026-08-03T00:50:00.000Z'),
     })
     const operation: TenantOperation = {
       ...createOperation(),
@@ -1041,8 +1041,8 @@ describe('AwsTenantOperationResourceOwner', () => {
   test.each<[string, string, string, TenantOperationResourceOwnerResult['status']]>([
     ['a query result newer than the boundary', 'athena-results/', '2026-08-03T00:36:00.000Z', 'completed'],
     ['a query result from before the boundary', 'athena-results/', '2026-08-03T00:20:00.000Z', 'repair'],
-    // The closure was requested at 2026-08-02T00:00Z, so its quiescence ended at 2026-08-03T00:30Z.
-    ['a delivery error after the quiescence', 'agent-analytics-errors/', '2026-08-03T00:40:00.000Z', 'completed'],
+    // The closure was requested at 2026-08-02T00:00Z, so its quiescence ended at 2026-08-03T01:00Z.
+    ['a delivery error after the quiescence', 'agent-analytics-errors/', '2026-08-03T01:10:00.000Z', 'completed'],
     ['a delivery error from before the quiescence ended', 'agent-analytics-errors/', '2026-08-02T12:00:00.000Z', 'repair'],
   ])('verifies the shared analytics prefixes with %s', async (_label, sharedPrefix, resultModifiedAt, expected) => {
     const workspaceId = 'workspace-1'

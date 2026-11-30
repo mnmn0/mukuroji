@@ -521,6 +521,7 @@ export function buildApiRuntime(
       })}-api`,
       depsLockFilePath,
       projectRoot,
+      // ADR 0118's 25-hour closure wait assumes this timeout; revisit it when raising the timeout.
       timeout: cdk.Duration.seconds(20),
       memorySize: 512,
       description: 'Bundled shared Hono handler for the mukuroji Function URL and HTTP API.',

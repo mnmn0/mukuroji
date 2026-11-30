@@ -73,7 +73,7 @@ ADR 0117 で、tool・待ち時間・model ごとの時間を DynamoDB に足し
   そこにない項目（tool 名や event ごとの所要時間など）は失敗 record の写しにしかない。失敗 object は 30 日で消える調査用の
   写しなので、失うのは閉鎖時に残っていた 30 日以内の失敗分の調査材料だけで、この trade-off を採る。Athena の query 結果（`athena-results/`、7 日で消える）も同じ理由で、閉鎖では全部消し、エクスポートに
   入れない。これらの namespace はエクスポートと削除で後ろの table の後に回り、analytics を有効にしても実行中の操作の
-  cursor の位置はずれない。analytics bucket がある環境では、閉鎖の最初のエクスポートを要求から 24 時間 30 分待つ。
+  cursor の位置はずれない。analytics bucket がある環境では、閉鎖の最初のエクスポートを要求から 25 時間待つ。
   Firehose は通常、最大 900 秒 buffer し、その 1.5 倍まで遅れて届け、dynamic partitioning を 300 秒送り直すので、27.5 分以内に
   S3 に届く。ただし S3 への配信が失敗すると、Direct PUT の stream は最大 24 時間送り直すので、閉鎖の後に object が作られうる。
   閉鎖の後に object が残らないよう、待つ時間をこの再試行の上限より長くし、待ち終えてからエクスポート・削除・検証をする。
@@ -87,16 +87,20 @@ ADR 0117 で、tool・待ち時間・model ごとの時間を DynamoDB に足し
   既定で 30 分で打ち切られるので、対象の行を読めた query は境界より前に結果を書き終えている。検証は `athena-results/` の
   うち境界より前に書かれた object だけを残りとみなし、境界より後の結果（他の Workspace の query）では閉鎖を止めない。
   やり直しの削除は境界を保つので、待ち直しは対象の object が見つかったときだけになる。`agent-analytics-errors/` も同じく
-  共有なので、検証は閉鎖の待機（要求から 24 時間 30 分）が終わる前に書かれた object だけを残りとみなす。待機の後は閉鎖する
+  共有なので、検証は閉鎖の待機（要求から 25 時間）が終わる前に書かれた object だけを残りとみなす。待機の後は閉鎖する
   Workspace の record は送られず、Firehose の送り直しも終わっているので、それより後の失敗 object は他の Workspace のもの。
   API が Firehose に送る書き込みは 4 秒で打ち切り、そのとき送信中の request も取り消して以後は送らない。応答の後に実行環境が
   止まって後で再開しても、新しい record は送られない。取り消しは Firehose がすでに受け付けた record を取り消さない。
-  閉鎖の要求の直前に認可された API request は、usage・activity の保存の後に書き込みを始めるので、閉鎖の要求の後に
-  Firehose に record を受け付けさせうる。それでも API の Lambda は 20 秒で打ち切られるので、受け付けは要求から 20 秒以内に
-  終わる（Lambda の timeout を 24 時間 30 分の待機より十分短く保つ）。Firehose は受け付けた record を上に書いた 27.5 分以内で buffer・
-  送り直しし、S3 への配信の失敗は最大 24 時間送り直し、それでも届かない data は捨てる。したがって閉鎖する Workspace の
-  record は、要求から 24 時間 27 分 50 秒以内に S3 に届くか、届かずに失われるかのどちらかで、24 時間 30 分の待機の後に届くことはない。エクスポート・削除・検証は
-  待機の後に始まるので、届いた record を取りこぼさない。この保証は DML query timeout が
+  閉鎖の要求の後も Firehose に record を受け付けさせうる送り手は2つある。閉鎖の要求の直前に認可された API request は、
+  usage・activity の保存の後に書き込みを始め、API の Lambda は 20 秒で打ち切られる。日次エクスポートは Workspace が
+  使えることを確かめてから送るが、確かめた直後に閉鎖が始まることがあり、scheduled jobs の Lambda は 15 分で打ち切られる。
+  送り手が止まった後に Firehose が request を受け付けるまでの上限は AWS の文書にないが、PutRecordBatch は同期の API で、
+  接続が閉じてから何分も後に受け付けることはないと仮定する。Firehose は受け付けた record を上に書いた 27.5 分以内で
+  buffer・送り直しし、S3 への配信の失敗は最大 24 時間送り直し、それでも届かない data は捨てる（24 時間以内に届く保証は
+  なく、捨てられた record は object を作らない）。したがって閉鎖する Workspace の record は、要求から 24 時間 42.5 分
+  以内に S3 に届くか、捨てられるかのどちらかになる。待機は 25 時間で、受け付けの遅れに 17.5 分の余裕を残す。
+  エクスポート・削除・検証は待機の後に始まるので、届いた record を取りこぼさない。Lambda の timeout を延ばすときは、
+  この待機も見直す。`athena-results/` の扱いは DML query timeout が
   30 分のままであることに依存するので、account の service quota でこれを上げないこととし、運用の注意に書く。
 
 ## 検討した選択肢
