@@ -460,9 +460,18 @@ export interface GitHubActivityGateway {
    * @param since - Lower bound of the update time.
    * @param syncedAt - Read time.
    * @param firstPage - Page to start at; a later page continues a listing that was cut off.
+   * @param options - Listing limits.
+   * @param options.continueWhile - Asked before each page after the first; `false` ends the listing
+   *   there as cut off, so a caller short of time is not handed more pages than it can write.
    * @returns The items.
    */
-  listUpdatedIssues(reference: GitHubRepositoryReference, since: string, syncedAt: string, firstPage?: number): Promise<GitHubActivityListResult>
+  listUpdatedIssues(
+    reference: GitHubRepositoryReference,
+    since: string,
+    syncedAt: string,
+    firstPage?: number,
+    options?: GitHubListingOptions,
+  ): Promise<GitHubActivityListResult>
   /**
    * Lists the comments of one kind updated since a time.
    *
@@ -471,6 +480,7 @@ export interface GitHubActivityGateway {
    * @param since - Lower bound of the update time.
    * @param syncedAt - Read time.
    * @param firstPage - Page to start at; a later page continues a listing that was cut off.
+   * @param options - Listing limits, as for {@link GitHubActivityGateway.listUpdatedIssues}.
    * @returns The items.
    */
   listUpdatedComments(
@@ -479,7 +489,17 @@ export interface GitHubActivityGateway {
     since: string,
     syncedAt: string,
     firstPage?: number,
+    options?: GitHubListingOptions,
   ): Promise<GitHubActivityListResult>
+}
+
+/** Limits of one update listing. */
+export type GitHubListingOptions = {
+  /**
+   * Asked before each page after the first; `false` ends the listing there as cut off, with the
+   * page it stopped at as the one that continues it.
+   */
+  continueWhile?: () => boolean
 }
 
 /** Identity of one stored item. */
@@ -599,6 +619,11 @@ export type GitHubIngestCursor = {
    * checked. Absent before the first recheck and after a full pass.
    */
   recheckAfter?: { itemType: 'comment' | 'review-comment', itemId: string }
+  /**
+   * Whether the last comparison ran out of time before it finished, so the next hourly reconcile
+   * continues it rather than waiting a day. Absent after a comparison that finished.
+   */
+  unfinished?: boolean
   /**
    * Count of the writes that touched the cursor or its repository's copies. A purge removes the
    * cursor only while the count is what it listed, so copies written in between are found again.

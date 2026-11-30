@@ -216,6 +216,8 @@ export async function compareGitHubRepository(
     linkRevision: link.revision,
     listings,
     ...(recheckAfter === undefined ? {} : { recheckAfter }),
+    // A run that ran out of time continues at the next hourly reconcile rather than a day later.
+    ...(clock.spent() ? { unfinished: true } : {}),
   })
   // A closing tenant takes no more writes; the failures no longer matter to it.
   if (saved === 'written' && failures.length > 0) throw failures[0]
@@ -250,9 +252,11 @@ async function compareListing(
   // read shift later items to earlier pages, and one page of overlap keeps them in view.
   const firstPage = continuing ? Math.max(1, (previous.continuePage ?? 1) - 1) : 1
   const readAt = clock.readTime()
+  // Reading pages stops once half the run's time is gone, so the pages read are left time to write.
+  const options = { continueWhile: () => clock.canRead() }
   const list = listing === 'issue'
-    ? await dependencies.gateway.listUpdatedIssues(reference, since, readAt, firstPage)
-    : await dependencies.gateway.listUpdatedComments(reference, listing, since, readAt, firstPage)
+    ? await dependencies.gateway.listUpdatedIssues(reference, since, readAt, firstPage, options)
+    : await dependencies.gateway.listUpdatedComments(reference, listing, since, readAt, firstPage, options)
   let written = 0
   for (const item of list.items) {
     if (clock.spent()) break
@@ -381,7 +385,7 @@ export function isGitHubComparisonDue(cursor: GitHubIngestCursor | undefined, li
   if (cursor?.reconciledAt === undefined || cursor.linkRevision !== link.revision) return true
   // A comparison that was cut off continues at the next hourly run; a listing GitHub refused waits
   // for the next daily comparison, as asking every hour would not make GitHub answer sooner.
-  if (COMPARISON_LISTINGS.some((listing) => cursor.listings?.[listing]?.continueFrom !== undefined)) return true
+  if (cursor.unfinished === true || COMPARISON_LISTINGS.some((listing) => cursor.listings?.[listing]?.continueFrom !== undefined)) return true
   return now.getTime() - Date.parse(cursor.reconciledAt) >= COMPARISON_INTERVAL_HOURS * 60 * 60 * 1000
 }
 
@@ -495,6 +499,8 @@ type RunClock = {
   readTime(): string
   /** Tells whether the run used its time budget and should save where it stands. */
   spent(): boolean
+  /** Tells whether a listing may read another page: true until half the budget is used. */
+  canRead(): boolean
 }
 
 /**
@@ -516,6 +522,9 @@ function createRunClock(now: Date, clock: (() => Date) | undefined): RunClock {
     },
     spent() {
       return clock !== undefined && clock().getTime() - startedAt >= GITHUB_COMPARISON_BUDGET_MILLISECONDS
+    },
+    canRead() {
+      return clock === undefined || clock().getTime() - startedAt < GITHUB_COMPARISON_BUDGET_MILLISECONDS / 2
     },
   }
 }
@@ -575,14 +584,18 @@ async function createWriter(
    */
   const learnCurrentNames = async (texts: readonly string[]): Promise<void> => {
     if (currentNamesRead || qualifiedGitHubRepositoryNames(texts).every((name) => repositoryIdsByName.has(name))) return
-    currentNamesRead = true
+    const learned = new Map<string, string>()
     for (const entry of await dependencies.links.listRepositoryLinks(workspaceId)) {
       if (entry.repositoryId === reference.repositoryId) continue
-      // A failed read fails the run so the job is retried; a repository the installation cannot
+      // A failed read fails the write so the job is retried; a repository the installation cannot
       // read any more is left out, so references to it are not linked.
       const name = await dependencies.gateway.readRepositoryName(entry)
-      if (name !== null) repositoryIdsByName.set(name.toLowerCase(), entry.repositoryId)
+      if (name !== null) learned.set(name.toLowerCase(), entry.repositoryId)
     }
+    // The names count as read only once every read succeeded: a comparison goes on after a failed
+    // listing with this writer, and its later writes must not keep references with names missing.
+    for (const [name, repositoryId] of learned) repositoryIdsByName.set(name, repositoryId)
+    currentNamesRead = true
   }
   const result: GitHubActivityResult = { written: 0, deleted: 0 }
   const write: Writer['write'] = async (read, options = {}) => {

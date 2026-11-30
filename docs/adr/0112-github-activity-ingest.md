@@ -118,7 +118,9 @@ ADR 0079 と同じく Planning table の Workspace の partition に置く。新
   - default branch の tree を読み、文書の path に合う file のうち、保存済みの blob SHA か branch が違うものを 50 file まで読む。
     文書の path に合わなくなった写しは tree が切れていても消し、tree にない file の写しは tree が切れていないときだけ消す。
     tree の応答に一覧か `truncated` がなければ、空の tree とは見なさず照合を失敗にする。
-  - 1 回の照合は 2 分で区切り、読んだ所までを cursor に残して、続きを次の毎時の reconcile に回す。毎時の reconcile は
+  - 1 回の照合は 2 分で区切り、読んだ所までを cursor に残して、続きを次の毎時の reconcile に回す（時間切れの照合は cursor に
+    `unfinished` を残し、切れた一覧がなくても次の毎時に続ける）。一覧の page は 1 分を過ぎたら次を読まずにそこで切り、
+    読んだ page を書く時間を残す。毎時の reconcile は
     始めてから 2 分を過ぎたら新しい照合を始めない。queue の job は 2 件ずつ処理されるので、2 件とも照合でも 5 分に収まる。
   - cursor の保存も、写しと同じく Workspace が閉鎖を始めていないことを同じ transaction で確かめる。
 - link した直後は、90 日以内に更新された issue・pull request・コメントと、文書をすべて同じ上限で読む。

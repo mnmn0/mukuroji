@@ -469,7 +469,7 @@ export class DynamoDbGitHubActivityStore implements GitHubActivityStore {
       ':generation': randomUUID(),
       ':one': 1,
     }
-    for (const field of ['reconciledAt', 'linkRevision', 'listings', 'recheckAfter'] as const) {
+    for (const field of ['reconciledAt', 'linkRevision', 'listings', 'recheckAfter', 'unfinished'] as const) {
       const value = cursor[field]
       if (value === undefined) {
         remove.push(field)
@@ -1085,7 +1085,8 @@ function parseCursorRow(row: Record<string, unknown>, workspaceId: string): GitH
     !optional(row.listings, isListingPositions) ||
     !optional(row.marks, (value) => typeof value === 'number' && Number.isSafeInteger(value) && value > 0) ||
     !optional(row.generation, (value) => typeof value === 'string' && value.length > 0) ||
-    !optional(row.recheckAfter, isRecheckPosition)
+    !optional(row.recheckAfter, isRecheckPosition) ||
+    !optional(row.unfinished, (value) => value === true)
   ) {
     throw corrupt()
   }
@@ -1097,6 +1098,7 @@ function parseCursorRow(row: Record<string, unknown>, workspaceId: string): GitH
     ...(typeof row.marks === 'number' ? { marks: row.marks } : {}),
     ...(typeof row.generation === 'string' ? { generation: row.generation } : {}),
     ...(isRecheckPosition(row.recheckAfter) ? { recheckAfter: { itemType: row.recheckAfter.itemType, itemId: row.recheckAfter.itemId } } : {}),
+    ...(row.unfinished === true ? { unfinished: true } : {}),
   }
 }
 

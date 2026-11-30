@@ -288,6 +288,27 @@ test('continues a cut-off comment listing from the page it names', async () => {
   expect(requested.at(-1)).toContain('&page=20')
 })
 
+test('ends a comment listing at the page where its caller runs short of time', async () => {
+  const requested: string[] = []
+  const fetchImplementation: GitHubFetch = async (url) => {
+    if (url.endsWith('/access_tokens')) return json(201, { token: 'ghs_installation', expires_at: '2026-11-28T02:00:00Z' })
+    requested.push(url)
+    return json(200, Array.from({ length: 100 }, (_, index) => ({
+      id: index + 1, body: '', html_url: `https://github.com/acme/app/issues/1#issuecomment-${index + 1}`,
+      issue_url: 'https://api.github.com/repos/acme/app/issues/1', updated_at: '2026-11-27T00:00:00Z', user: { login: 'alice' },
+    })))
+  }
+  const gateway = new GitHubAppHttpGateway(new CachedGitHubAppCredentialSource(async () => secret), fetchImplementation, () => Date.parse('2026-11-28T01:00:00Z'))
+  let pagesLeft = 2
+  const listed = await gateway.listUpdatedComments({ installationId: '7', repositoryId: '42', repository: 'acme/app' }, 'comment', '2026-11-20T00:00:00.000Z', 'now', 3, {
+    continueWhile: () => (pagesLeft -= 1) > 0,
+  })
+  // The first page is always read; the caller lets one more through and stops the third.
+  expect(requested).toHaveLength(2)
+  expect(listed).toMatchObject({ incomplete: true, nextPage: 5, pageSize: 100 })
+  expect(listed.items).toHaveLength(200)
+})
+
 test('reports the tree of a branch GitHub no longer finds as cut, and an empty repository as empty', async () => {
   let status = 404
   const fetchImplementation: GitHubFetch = async (url) => url.endsWith('/access_tokens')

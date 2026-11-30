@@ -881,6 +881,28 @@ test('compares documents and the other listings when GitHub refuses one listing,
   expect((await store.listIngestCursors(WORKSPACE_ID))[0]?.listings?.comment).toEqual({ readAt: '2026-11-29T05:00:00.001Z' })
 })
 
+test('reads the other repositories\' names again for a later write after a failed name read', async () => {
+  const { links, store, gateway, dependencies } = await fixtures()
+  await links.saveRepositoryLink({ workspaceId: WORKSPACE_ID, record: { ...link, repositoryId: '43', repository: 'acme/lib' } })
+  gateway.updatedIssues = [read({ text: 'See acme/lib#5' })]
+  gateway.files = [{ path: 'docs/a.md', blobSha: '1'.repeat(40) }]
+  gateway.documents.set('docs/a.md', read({
+    itemType: 'document', itemId: githubDocumentItemId('docs/a.md'), kind: 'document', title: 'A', text: 'MK-5 acme/lib#5', path: 'docs/a.md', blobSha: '1'.repeat(40),
+  }))
+  // The first name read fails while the issue listing is written; the comparison goes on.
+  let reads = 0
+  const readName = gateway.readRepositoryName.bind(gateway)
+  gateway.readRepositoryName = async (target) => {
+    reads += 1
+    if (reads === 1) throw new Error('GitHub is unavailable.')
+    return readName(target)
+  }
+  await expect(compareGitHubRepository(dependencies, WORKSPACE_ID, link, reference, new Date('2026-11-28T05:00:00Z'))).rejects.toThrow('GitHub is unavailable.')
+  // The document written later still links its reference, as the names were read again.
+  const stored = await store.getActivity(WORKSPACE_ID, { repositoryId: '42', itemType: 'document', itemId: githubDocumentItemId('docs/a.md') })
+  expect(stored?.kind === 'record' ? stored.record.references : []).toEqual([{ repositoryId: '43', number: 5 }])
+})
+
 test('moves through a second with more updates than one run writes, page by page', async () => {
   const { store, gateway, dependencies } = await fixtures()
   let time = Date.parse('2026-11-28T05:00:00Z')
@@ -940,9 +962,19 @@ test('saves where a comparison stopped when it runs out of time and continues th
   expect(gateway.documentReads).toEqual([])
   const cursor = (await store.listIngestCursors(WORKSPACE_ID))[0]
   expect(cursor?.listings?.issue?.continueFrom).toBe('2026-11-20T03:20:00.000Z')
+  expect(cursor?.unfinished).toBe(true)
+  // The comment listings never started; the first of them keeps the start of its 90-day window.
+  expect(cursor?.listings?.comment?.startFrom).toBe('2026-08-30T05:00:00.000Z')
   expect(isGitHubComparisonDue(cursor, link, new Date(time + 60 * 60 * 1000))).toBe(true)
   await compareGitHubRepository(dependencies, WORKSPACE_ID, link, reference, new Date(time + 60 * 60 * 1000))
   expect(gateway.since.at(-1)).toBe('2026-11-20T03:19:59.000Z')
+  expect((await store.listIngestCursors(WORKSPACE_ID))[0]?.unfinished).toBeUndefined()
+})
+
+test('continues an unfinished comparison at the next hourly run even when no listing was cut', () => {
+  const cursor = { repositoryId: '42', reconciledAt: '2026-11-28T05:00:00.000Z', linkRevision: 1, listings: { issue: { readAt: '2026-11-28T05:00:00.000Z' } } }
+  expect(isGitHubComparisonDue(cursor, link, new Date('2026-11-28T06:00:00Z'))).toBe(false)
+  expect(isGitHubComparisonDue({ ...cursor, unfinished: true }, link, new Date('2026-11-28T06:00:00Z'))).toBe(true)
 })
 
 test('removes a comment found gone later in the same comparison that listed it', async () => {

@@ -19,6 +19,7 @@ import {
 import type {
   GitHubActivityGateway,
   GitHubActivityListResult,
+  GitHubListingOptions,
   GitHubAppCredentialSource,
   GitHubAppCredentials,
   GitHubAppGateway,
@@ -512,11 +513,18 @@ export class GitHubAppHttpGateway implements GitHubAppGateway, GitHubActivityGat
    * @param since - Lower bound.
    * @param syncedAt - Read time.
    * @param firstPage - Page to start at.
+   * @param options - Listing limits.
    * @returns Items, least recently updated first.
    */
-  async listUpdatedIssues(reference: GitHubRepositoryReference, since: string, syncedAt: string, firstPage = 1): Promise<GitHubActivityListResult> {
+  async listUpdatedIssues(
+    reference: GitHubRepositoryReference,
+    since: string,
+    syncedAt: string,
+    firstPage = 1,
+    options: GitHubListingOptions = {},
+  ): Promise<GitHubActivityListResult> {
     const listed = await this.listPages(reference, `/issues?state=all&sort=updated&direction=asc&since=${encodeURIComponent(since)}`,
-      (item) => parseGitHubIssue(item, reference, syncedAt), firstPage)
+      (item) => parseGitHubIssue(item, reference, syncedAt), firstPage, options)
     const numbers = listed.items.flatMap((item) => (item.kind === 'pull-request' && item.branch === undefined && item.number !== undefined ? [item.number] : []))
     if (numbers.length === 0) return listed
     const branches = await this.readPullRequestBranches(reference, numbers)
@@ -567,6 +575,7 @@ export class GitHubAppHttpGateway implements GitHubAppGateway, GitHubActivityGat
    * @param since - Lower bound.
    * @param syncedAt - Read time.
    * @param firstPage - Page to start at.
+   * @param options - Listing limits.
    * @returns Items, least recently updated first.
    */
   async listUpdatedComments(
@@ -575,10 +584,11 @@ export class GitHubAppHttpGateway implements GitHubAppGateway, GitHubActivityGat
     since: string,
     syncedAt: string,
     firstPage = 1,
+    options: GitHubListingOptions = {},
   ): Promise<GitHubActivityListResult> {
     const collection = commentType === 'comment' ? 'issues' : 'pulls'
     return this.listPages(reference, `/${collection}/comments?sort=updated&direction=asc&since=${encodeURIComponent(since)}`,
-      (item) => parseGitHubComment(item, commentType, reference, syncedAt), firstPage)
+      (item) => parseGitHubComment(item, commentType, reference, syncedAt), firstPage, options)
   }
 
   /**
@@ -588,6 +598,7 @@ export class GitHubAppHttpGateway implements GitHubAppGateway, GitHubActivityGat
    * @param pathAndQuery - Path under the repository and its query.
    * @param parse - Parser of one entry.
    * @param firstPage - Page to start at.
+   * @param options - Listing limits; `continueWhile` can end the listing before a later page.
    * @returns Items, whether more pages exist, the page that continues the listing, and the page size.
    */
   private async listPages(
@@ -595,10 +606,13 @@ export class GitHubAppHttpGateway implements GitHubAppGateway, GitHubActivityGat
     pathAndQuery: string,
     parse: (item: unknown) => GitHubActivityRead,
     firstPage: number,
+    options: GitHubListingOptions,
   ): Promise<GitHubActivityListResult> {
     if (!Number.isSafeInteger(firstPage) || firstPage < 1) throw unexpected('listing page')
     const items: GitHubActivityRead[] = []
     for (let page = firstPage; page < firstPage + ACTIVITY_PAGES_MAX; page += 1) {
+      // A caller short of time ends the listing here, cut off at this page.
+      if (page > firstPage && options.continueWhile?.() === false) return { items, incomplete: true, nextPage: page, pageSize: ACTIVITY_PAGE_SIZE }
       const entries = await this.readListingPage(reference, pathAndQuery, page, ACTIVITY_PAGE_SIZE)
       items.push(...entries.map(parse))
       if (entries.length < ACTIVITY_PAGE_SIZE) return { items, incomplete: false, pageSize: ACTIVITY_PAGE_SIZE }
