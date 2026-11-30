@@ -95,10 +95,10 @@ ADR 0079 と同じく Planning table の Workspace の partition に置く。新
   file だけを、default branch の今の内容で読む（1 MiB まで）。題名は最初の見出し、なければ file 名。
   消された file の写しは消す。webhook は link の文書の path を知らないので、文書の拡張子を持つ変わった file を 500 個まで、
   50 個ずつの job に分けて積み、各 job が link の path に合うものを読む。500 個には消された file を先に入れる
-  （追加・変更は毎日の照合が tree から見つけ直せるが、tree が切れる大きな repository では削除を見つけられない）。
-  それを超えた分は毎日の照合で読む。webhook の受け口は link の path を知らないので、500 個は path に合わない file も数える。
-  そのため tree が切れる repository では、1 回の push で変わった file が 500 個を超えると、その後ろの文書の追加・変更・削除は、
-  切れた tree に現れない限り写しに反映されない（次にその file が push で変わったときに直る）。既知の制約とする。
+  （tree が切れていなければ、追加・変更・削除とも毎日の照合が tree から見つけ直すが、切れた tree にないことは削除の根拠にならない）。
+  webhook の受け口は link の path を知らないので、500 個は path に合わない file も数える。tree が切れる repository で
+  1 回の push で変わった file が 500 個を超えると、その後ろの文書の追加・変更・削除は、切れた tree に載っていない限り
+  照合でも反映されず、後の push でその file が 500 個の中に入るまで写しは古いままになる。回復を保証しない既知の制約とする。
   処理する時点で GitHub に今の default branch を聞き、push 先がもう default branch でなければ文書は読まない。
 
 ### 取りこぼしの照合
