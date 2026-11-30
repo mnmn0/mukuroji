@@ -176,7 +176,8 @@ export function buildGitHubAppWorkers(
       resources: [auditEventsTable.tableArn],
     }));
     worker.addToRolePolicy(new iam.PolicyStatement({
-      actions: ['dynamodb:GetItem'],
+      // Activity writes also check, in the same transaction, that the tenant is not closing.
+      actions: ['dynamodb:ConditionCheckItem', 'dynamodb:GetItem'],
       resources: [tenantAdministrationTable.tableArn],
     }));
   }

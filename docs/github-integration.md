@@ -92,16 +92,17 @@ worker は次の job で GitHub の今の状態を REST / GraphQL で読み直�
 | `issue_comment`・`pull_request_review_comment` | そのコメント |
 | `pull_request_review` | そのレビュー |
 | `check_suite` | その check suite |
-| `push` | push された commit（20 個まで）。default branch なら、文書の path に合う file（50 個まで） |
+| `push` | push された commit（20 個ずつ、2,048 個まで）。default branch なら、文書の path に合う file（50 個まで） |
 
 - 題名・本文・branch 名・commit message から Work Item のキー（大文字の `MK-123` の形。branch 名は小文字でも可）と、
   link 済み repository への `owner/repo#番号`・`#番号` を合わせて 20 個まで拾います。link 後に改名された repository も、今の名前で参照を拾います。commit はキーか参照を含むものだけを保存します。
 - 本文は 8,000 文字、文書は 32,000 文字で切ります。文書は `.md`・`.mdx`・`.markdown`・`.txt`・`.adoc`・`.rst` の 1 MiB までの UTF-8 の file だけです。
 - 毎時の reconcile が、repository ごとに 24 時間に 1 回、前回の照合の 1 時間前から後に更新された issue・pull request・コメントを
   1,000 件まで読み、default branch の tree と保存済みの文書を比べて 50 file まで読み直します。link した直後と link 先を変えた後は、
-  90 日前から読みます。1,000 件で読み切れなかったときは、読めた最後の更新時刻の 1 秒前から（1 時間は重ねずに）続きを読みます。レビューと check suite は一覧で照合できないので、webhook を取りこぼすと次の event まで古いままです。
+  90 日前から読みます。1,000 件で読み切れなかったときは、読めた最後の更新時刻の 1 秒前から（1 時間は重ねずに）続きを読みます。1 秒の中で 1,000 件を超えたときは、次の page 番号から続きを読みます。保存済みのコメントは 1 回 50 件ずつ GitHub に聞き直し、消されたものの写しを消します。レビューと check suite は一覧で照合できないので、webhook を取りこぼすと次の event まで古いままです。
   tree が大きすぎて読めない（4 MiB を超える）repository は文書の照合を飛ばし、文書は push の webhook だけで更新します。
 - link を外した repository の写しと索引は、毎時の reconcile が 1 回 500 行ずつ消します。
+- 閉じた Workspace には写しを書きません。
 
 ## 受信箱の通知
 
@@ -147,7 +148,7 @@ collaboration projection がそれを受信箱の通知にし、届ける時点�
 - Enterprise の Team 単位の role で Team を読める member にも、その Team に link された repository の pull request が出ます。
 - `github-activity` は Work Item の今のキーで key 索引を最大 200 件読み、その中の issue・pull request を参照した写しを 1 段だけ足して、
   閲覧者が読める link 先（Project を指定した link はその Project の viewer、なければ Team の viewer）のものを新しい順に 50 件返します。
-  それより多いときは `truncated: true` が付きます。
+  それより多いときは `truncated: true` が付きます。Workspace の guest は、ほかの業務データと同じく `403` です。
 
 ## 保存する行
 

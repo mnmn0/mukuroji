@@ -455,8 +455,10 @@ export class GitHubAppHttpGateway implements GitHubAppGateway, GitHubActivityGat
       throw error
     })
     if (response === null) return { files: [], truncated: true }
-    // An empty repository has no tree.
-    return response.status === 200 ? parseGitHubTree(response.body) : { files: [], truncated: false }
+    if (response.status === 200) return parseGitHubTree(response.body)
+    // An empty repository has no tree (409). A missing branch (404) was renamed or removed after
+    // it was read, so the listing says nothing about the documents and is reported as cut.
+    return { files: [], truncated: response.status === 404 }
   }
 
   /**
@@ -466,11 +468,12 @@ export class GitHubAppHttpGateway implements GitHubAppGateway, GitHubActivityGat
    * @param reference - Repository.
    * @param since - Lower bound.
    * @param syncedAt - Read time.
+   * @param firstPage - Page to start at.
    * @returns Items, least recently updated first.
    */
-  async listUpdatedIssues(reference: GitHubRepositoryReference, since: string, syncedAt: string): Promise<GitHubActivityListResult> {
+  async listUpdatedIssues(reference: GitHubRepositoryReference, since: string, syncedAt: string, firstPage = 1): Promise<GitHubActivityListResult> {
     const listed = await this.listPages(reference, `/issues?state=all&sort=updated&direction=asc&since=${encodeURIComponent(since)}`,
-      (item) => parseGitHubIssue(item, reference, syncedAt))
+      (item) => parseGitHubIssue(item, reference, syncedAt), firstPage)
     const numbers = listed.items.flatMap((item) => (item.kind === 'pull-request' && item.branch === undefined && item.number !== undefined ? [item.number] : []))
     if (numbers.length === 0) return listed
     const branches = await this.readPullRequestBranches(reference, numbers)
@@ -520,6 +523,7 @@ export class GitHubAppHttpGateway implements GitHubAppGateway, GitHubActivityGat
    * @param commentType - Which kind.
    * @param since - Lower bound.
    * @param syncedAt - Read time.
+   * @param firstPage - Page to start at.
    * @returns Items, least recently updated first.
    */
   async listUpdatedComments(
@@ -527,10 +531,11 @@ export class GitHubAppHttpGateway implements GitHubAppGateway, GitHubActivityGat
     commentType: GitHubCommentType,
     since: string,
     syncedAt: string,
+    firstPage = 1,
   ): Promise<GitHubActivityListResult> {
     const collection = commentType === 'comment' ? 'issues' : 'pulls'
     return this.listPages(reference, `/${collection}/comments?sort=updated&direction=asc&since=${encodeURIComponent(since)}`,
-      (item) => parseGitHubComment(item, commentType, reference, syncedAt))
+      (item) => parseGitHubComment(item, commentType, reference, syncedAt), firstPage)
   }
 
   /**
@@ -539,15 +544,18 @@ export class GitHubAppHttpGateway implements GitHubAppGateway, GitHubActivityGat
    * @param reference - Repository.
    * @param pathAndQuery - Path under the repository and its query.
    * @param parse - Parser of one entry.
-   * @returns Items, and whether more pages exist.
+   * @param firstPage - Page to start at.
+   * @returns Items, whether more pages exist, and the page that continues the listing.
    */
   private async listPages(
     reference: GitHubRepositoryReference,
     pathAndQuery: string,
     parse: (item: unknown) => GitHubActivityRead,
+    firstPage: number,
   ): Promise<GitHubActivityListResult> {
+    if (!Number.isSafeInteger(firstPage) || firstPage < 1) throw unexpected('listing page')
     const items: GitHubActivityRead[] = []
-    for (let page = 1; page <= ACTIVITY_PAGES_MAX; page += 1) {
+    for (let page = firstPage; page < firstPage + ACTIVITY_PAGES_MAX; page += 1) {
       const response = await this.request(
         'GET',
         `${repositoryPath(reference)}${pathAndQuery}&per_page=${ACTIVITY_PAGE_SIZE}&page=${page}`,
@@ -557,7 +565,7 @@ export class GitHubAppHttpGateway implements GitHubAppGateway, GitHubActivityGat
       items.push(...response.body.map(parse))
       if (response.body.length < ACTIVITY_PAGE_SIZE) return { items, incomplete: false }
     }
-    return { items, incomplete: true }
+    return { items, incomplete: true, nextPage: firstPage + ACTIVITY_PAGES_MAX }
   }
 
   /**

@@ -264,9 +264,40 @@ test('lists updated issues oldest first and names listed pull requests\' branche
   const listed = await gateway.listUpdatedIssues({ installationId: '7', repositoryId: '42', repository: 'acme/app' }, '2026-11-20T00:00:00.000Z', 'now')
   expect(listed.items.map((item) => [item.number, item.branch])).toEqual([[3, undefined], [4, 'mk-40-fix']])
   expect(requested[0]).toContain('direction=asc')
+  expect(requested[0]).toContain('&page=1')
   expect(requested[1]).toContain('/graphql')
   expect(queries[0]).toContain('pr0: pullRequest(number: 4) { headRefName }')
   expect(requested).toHaveLength(2)
+})
+
+test('continues a cut-off comment listing from the page it names', async () => {
+  const requested: string[] = []
+  const fetchImplementation: GitHubFetch = async (url) => {
+    if (url.endsWith('/access_tokens')) return json(201, { token: 'ghs_installation', expires_at: '2026-11-28T02:00:00Z' })
+    requested.push(url)
+    return json(200, Array.from({ length: 100 }, (_, index) => ({
+      id: index + 1, body: '', html_url: `https://github.com/acme/app/issues/1#issuecomment-${index + 1}`,
+      issue_url: 'https://api.github.com/repos/acme/app/issues/1', updated_at: '2026-11-27T00:00:00Z', user: { login: 'alice' },
+    })))
+  }
+  const gateway = new GitHubAppHttpGateway(new CachedGitHubAppCredentialSource(async () => secret), fetchImplementation, () => Date.parse('2026-11-28T01:00:00Z'))
+  const listed = await gateway.listUpdatedComments({ installationId: '7', repositoryId: '42', repository: 'acme/app' }, 'comment', '2026-11-20T00:00:00.000Z', 'now', 11)
+  expect(listed.incomplete).toBe(true)
+  expect(listed.nextPage).toBe(21)
+  expect(requested[0]).toContain('&page=11')
+  expect(requested.at(-1)).toContain('&page=20')
+})
+
+test('reports the tree of a branch GitHub no longer finds as cut, and an empty repository as empty', async () => {
+  let status = 404
+  const fetchImplementation: GitHubFetch = async (url) => url.endsWith('/access_tokens')
+    ? json(201, { token: 'ghs_installation', expires_at: '2026-11-28T02:00:00Z' })
+    : json(status, { message: 'x' })
+  const gateway = new GitHubAppHttpGateway(new CachedGitHubAppCredentialSource(async () => secret), fetchImplementation, () => Date.parse('2026-11-28T01:00:00Z'))
+  const repository = { installationId: '7', repositoryId: '42', repository: 'acme/app' }
+  expect(await gateway.listFiles(repository, 'main')).toEqual({ files: [], truncated: true })
+  status = 409
+  expect(await gateway.listFiles(repository, 'main')).toEqual({ files: [], truncated: false })
 })
 
 test('reports a tree too large to read as cut instead of failing the comparison', async () => {

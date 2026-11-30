@@ -1,5 +1,5 @@
 import { DynamoDBClient } from '@aws-sdk/client-dynamodb'
-import { DynamoDBDocumentClient, GetCommand } from '@aws-sdk/lib-dynamodb'
+import { DynamoDBDocumentClient, GetCommand, TransactWriteCommand } from '@aws-sdk/lib-dynamodb'
 import { expect, test } from 'bun:test'
 import {
   extractGitHubActivityReferences,
@@ -14,6 +14,7 @@ import { listWorkItemGitHubActivity } from './application/activity-read'
 import { processGitHubSyncJob, reconcileGitHubPullRequests } from './application/pull-request-sync'
 import type {
   GitHubActivityGateway,
+  GitHubActivityListResult,
   GitHubAppGateway,
   GitHubCommentType,
   GitHubDocumentReadResult,
@@ -96,6 +97,8 @@ class FakeActivityGateway implements GitHubActivityGateway {
   updatedIssuesIncomplete = false
   /** `since` values the listings were called with. */
   readonly since: string[] = []
+  /** First pages the issue listings were called with. */
+  readonly firstPages: number[] = []
   /** Paths of the documents read. */
   readonly documentReads: string[] = []
   /** Repository names the issue reads used. */
@@ -215,11 +218,18 @@ class FakeActivityGateway implements GitHubActivityGateway {
    *
    * @param _reference - Repository.
    * @param since - Lower bound.
-   * @returns The set issues.
+   * @param _syncedAt - Read time.
+   * @param firstPage - Page to start at.
+   * @returns The set issues, with the page that continues them when cut off.
    */
-  async listUpdatedIssues(_reference: unknown, since: string): Promise<{ items: GitHubActivityRead[], incomplete: boolean }> {
+  async listUpdatedIssues(_reference: unknown, since: string, _syncedAt: string, firstPage = 1): Promise<GitHubActivityListResult> {
     this.since.push(since)
-    return { items: this.updatedIssues, incomplete: this.updatedIssuesIncomplete }
+    this.firstPages.push(firstPage)
+    return {
+      items: this.updatedIssues,
+      incomplete: this.updatedIssuesIncomplete,
+      ...(this.updatedIssuesIncomplete ? { nextPage: firstPage + 10 } : {}),
+    }
   }
 
   /**
@@ -275,12 +285,19 @@ test('matches document paths by segment-aware patterns and text extensions', () 
   expect(readGitHubDocumentTitle('docs/a.md', 'no heading')).toBe('a.md')
 })
 
-test('cuts long text and keeps a pull request from referring to itself', () => {
+test('cuts long text, reads references past the cut, and keeps a pull request from referring to itself', () => {
   const record = toGitHubActivityRecord(read({ text: `${'x'.repeat(8_100)} #12 MK-9` }), new Map())
   expect(record.body).toHaveLength(8_000)
   expect(record.bodyTruncated).toBe(true)
-  expect(record.workItemKeys).toEqual(['MK-7'])
+  expect(record.workItemKeys).toEqual(['MK-7', 'MK-9'])
   expect(toGitHubActivityRecord(read({ text: 'Closes #12 and #3' }), new Map()).references).toEqual([{ repositoryId: '42', number: 3 }])
+})
+
+test('counts keys and issue references in the order they appear', () => {
+  const keys = Array.from({ length: 20 }, (_, index) => `MK-${index + 1}`).join(' ')
+  const record = toGitHubActivityRecord(read({ title: '', text: `#4 ${keys}` }), new Map())
+  expect(record.references).toEqual([{ repositoryId: '42', number: 4 }])
+  expect(record.workItemKeys).toEqual(Array.from({ length: 19 }, (_, index) => `MK-${index + 1}`))
 })
 
 test('stores an issue, follows its edits, and replaces it with a tombstone once deleted', async () => {
@@ -351,7 +368,8 @@ test('compares a repository from 90 days back the first time and from the last r
   await compareGitHubRepository(dependencies, WORKSPACE_ID, link, reference, now)
   expect(gateway.since[0]).toBe('2026-08-30T05:00:00.000Z')
   const cursor = (await store.listIngestCursors(WORKSPACE_ID))[0]
-  expect(cursor).toEqual({ repositoryId: '42', reconciledAt: now.toISOString(), linkRevision: 1 })
+  expect(cursor).toMatchObject({ repositoryId: '42', reconciledAt: now.toISOString(), linkRevision: 1 })
+  expect(cursor?.continueFrom).toBeUndefined()
   expect(isGitHubComparisonDue(cursor, link, new Date('2026-11-29T04:00:00Z'))).toBe(false)
   expect(isGitHubComparisonDue(cursor, link, new Date('2026-11-29T05:00:00Z'))).toBe(true)
   expect(isGitHubComparisonDue(cursor, { ...link, revision: 2 }, now)).toBe(true)
@@ -403,10 +421,51 @@ test('continues a cut-off comparison from the last update it reached', async () 
   gateway.updatedIssuesIncomplete = false
   await compareGitHubRepository(dependencies, WORKSPACE_ID, link, reference, new Date('2026-11-28T07:00:00Z'))
   expect(gateway.since[2]).toBe('2026-11-20T03:29:59.000Z')
-  expect((await store.listIngestCursors(WORKSPACE_ID))[0]).toEqual({ repositoryId: '42', reconciledAt: '2026-11-28T07:00:00.000Z', linkRevision: 1 })
+  const completed = (await store.listIngestCursors(WORKSPACE_ID))[0]
+  expect(completed).toMatchObject({ repositoryId: '42', reconciledAt: '2026-11-28T07:00:00.000Z', linkRevision: 1 })
+  expect(completed?.continueFrom).toBeUndefined()
   // A complete comparison is read again from an hour before it.
   await compareGitHubRepository(dependencies, WORKSPACE_ID, link, reference, new Date('2026-11-29T07:00:00Z'))
   expect(gateway.since[3]).toBe('2026-11-28T06:00:00.000Z')
+})
+
+test('reads on by page when a cut-off comparison cannot move past the second it stopped in', async () => {
+  const { store, gateway, dependencies } = await fixtures()
+  gateway.updatedIssues = [read({ updatedAt: '2026-11-20T03:00:00.000Z' })]
+  gateway.updatedIssuesIncomplete = true
+  await compareGitHubRepository(dependencies, WORKSPACE_ID, link, reference, new Date('2026-11-28T05:00:00Z'))
+  // The next comparison stops in the same second again, so the one after it starts at page 11.
+  await compareGitHubRepository(dependencies, WORKSPACE_ID, link, reference, new Date('2026-11-28T06:00:00Z'))
+  expect((await store.listIngestCursors(WORKSPACE_ID))[0]).toMatchObject({ continueFrom: '2026-11-20T03:00:00.000Z', continuePage: 11 })
+  await compareGitHubRepository(dependencies, WORKSPACE_ID, link, reference, new Date('2026-11-28T07:00:00Z'))
+  expect(gateway.firstPages).toEqual([1, 1, 11])
+  expect(gateway.since.slice(1)).toEqual(['2026-11-20T02:59:59.000Z', '2026-11-20T02:59:59.000Z'])
+  // Once it moves past that second, it reads from page 1 again.
+  gateway.updatedIssues = [read({ updatedAt: '2026-11-20T04:00:00.000Z' })]
+  await compareGitHubRepository(dependencies, WORKSPACE_ID, link, reference, new Date('2026-11-28T08:00:00Z'))
+  const moved = (await store.listIngestCursors(WORKSPACE_ID))[0]
+  expect(moved).toMatchObject({ continueFrom: '2026-11-20T04:00:00.000Z' })
+  expect(moved?.continuePage).toBeUndefined()
+})
+
+test('rechecks stored comments in batches and replaces the ones GitHub answers as gone', async () => {
+  const { store, gateway, dependencies } = await fixtures()
+  for (let id = 1; id <= 60; id += 1) {
+    gateway.comments.set(String(id), read({ itemType: 'comment', itemId: String(id), kind: 'comment', title: '', text: 'MK-7', url: `https://github.com/acme/app/issues/12#issuecomment-${id}` }))
+    await processGitHubActivityJob(dependencies, WORKSPACE_ID, link, reference, { kind: 'activity-comment', commentType: 'comment', commentId: String(id) }, new Date('2026-11-28T01:00:00Z'))
+  }
+  // Comment 1 was deleted while its webhook was missed; the update listings never show it.
+  gateway.comments.set('1', null)
+  const first = await compareGitHubRepository(dependencies, WORKSPACE_ID, link, reference, new Date('2026-11-28T05:00:00Z'))
+  expect(first.deleted).toBe(1)
+  expect((await store.getActivity(WORKSPACE_ID, { repositoryId: '42', itemType: 'comment', itemId: '1' }))?.kind).toBe('tombstone')
+  const cursor = (await store.listIngestCursors(WORKSPACE_ID))[0]
+  expect(cursor?.recheckAfter?.itemType).toBe('comment')
+  // The next comparison continues after the 50 comments the first one read, and finishes the pass.
+  gateway.comments.set('9', null)
+  const second = await compareGitHubRepository(dependencies, WORKSPACE_ID, link, reference, new Date('2026-11-29T05:00:00Z'))
+  expect(second.deleted).toBe(1)
+  expect((await store.listIngestCursors(WORKSPACE_ID))[0]?.recheckAfter).toBeUndefined()
 })
 
 test('resolves references by the current names of renamed repositories', async () => {
@@ -440,6 +499,12 @@ test('resolves references by the current names of renamed repositories', async (
     kind: 'activity-push', branch: 'main', defaultBranch: true, shas: [plain], paths: [],
   }, new Date('2026-11-28T01:00:00Z'))
   expect(gateway.nameReads).toEqual([])
+  // A saved name GitHub no longer uses for the repository links nothing.
+  const stale = 'f'.repeat(40)
+  gateway.commits.set(stale, read({ itemType: 'commit', itemId: stale, kind: 'commit', title: 'See acme/old-lib#9', text: '', branch: 'main' }))
+  expect((await processGitHubActivityJob(dependencies, WORKSPACE_ID, renamed, reference, {
+    kind: 'activity-push', branch: 'main', defaultBranch: true, shas: [stale], paths: [],
+  }, new Date('2026-11-28T01:00:00Z'))).written).toBe(0)
 })
 
 test('fails a run whose repository name read fails so the job is retried', async () => {
@@ -486,12 +551,32 @@ test('removes the copies of an unlinked repository in batches and then its curso
   expect((await store.listActivityByKey(WORKSPACE_ID, 'MK-7', 10)).items).toEqual([])
 })
 
+test('keeps the cursor when a copy is written after the purge listed it', async () => {
+  const { links, store, gateway, dependencies } = await fixtures()
+  gateway.issues.set(12, read())
+  await processGitHubActivityJob(dependencies, WORKSPACE_ID, link, reference, { kind: 'activity-issue', number: 12 }, new Date('2026-11-28T01:00:00Z'))
+  await links.deleteRepositoryLink({ workspaceId: WORKSPACE_ID, record: link, now: 'now' })
+  const listed = (await store.listIngestCursors(WORKSPACE_ID))[0]
+  if (!listed) throw new Error('cursor expected')
+  // The repository is linked again and a copy is written before the purge removes the cursor.
+  await links.saveRepositoryLink({ workspaceId: WORKSPACE_ID, record: { ...link, revision: 2 } })
+  gateway.issues.set(13, read({ itemId: '13', number: 13 }))
+  await processGitHubActivityJob(dependencies, WORKSPACE_ID, { ...link, revision: 2 }, reference, { kind: 'activity-issue', number: 13 }, new Date('2026-11-28T02:00:00Z'))
+  await links.deleteRepositoryLink({ workspaceId: WORKSPACE_ID, record: { ...link, revision: 2 }, now: 'now' })
+  await store.deleteIngestCursor(WORKSPACE_ID, listed)
+  expect(await store.listIngestCursors(WORKSPACE_ID)).toHaveLength(1)
+  // The next purge finds the copy through the cursor and removes both.
+  expect(await purgeUnlinkedGitHubActivity(dependencies, WORKSPACE_ID, new Set())).toBe(2)
+  expect(await store.listIngestCursors(WORKSPACE_ID)).toEqual([])
+})
+
 test('leaves the copies alone when the repository is linked again during a purge', async () => {
   const { links, store, gateway, dependencies } = await fixtures()
   gateway.issues.set(12, read())
   await processGitHubActivityJob(dependencies, WORKSPACE_ID, link, reference, { kind: 'activity-issue', number: 12 }, new Date('2026-11-28T01:00:00Z'))
-  // The purge read the links before the administrator linked the repository again.
-  expect(await purgeUnlinkedGitHubActivity(dependencies, WORKSPACE_ID, new Set())).toBe(1)
+  // The purge read the links before the administrator linked the repository again, so it removes
+  // nothing and counts nothing.
+  expect(await purgeUnlinkedGitHubActivity(dependencies, WORKSPACE_ID, new Set())).toBe(0)
   expect(await store.listIngestCursors(WORKSPACE_ID)).toHaveLength(1)
   expect((await store.listActivityByKey(WORKSPACE_ID, 'MK-7', 10)).items).toHaveLength(1)
   expect(await links.getRepositoryLink(WORKSPACE_ID, '42')).not.toBeNull()
@@ -525,6 +610,41 @@ test('says the list is cut when more issues mention the key than are followed', 
   const listed = await listWorkItemGitHubActivity({ links, store }, WORKSPACE_ID, 'MK-7', { canReadLink: async () => true })
   expect(listed.items).toHaveLength(11)
   expect(listed.truncated).toBe(true)
+})
+
+test('shows only copies that still mention the key or refer to a followed issue', async () => {
+  const { links, store, gateway, dependencies } = await fixtures()
+  gateway.issues.set(12, read())
+  await processGitHubActivityJob(dependencies, WORKSPACE_ID, link, reference, { kind: 'activity-issue', number: 12 }, new Date('2026-11-28T01:00:00Z'))
+  // The copy changed after its index row was read, so the row is left behind.
+  const reader = { canReadLink: async () => true }
+  const listByKey = store.listActivityByKey.bind(store)
+  store.listActivityByKey = async (workspaceId, key, limit) => {
+    const page = await listByKey(workspaceId, key, limit)
+    gateway.issues.set(12, read({ title: 'Renamed', syncedAt: '2026-11-28T02:00:00.000Z' }))
+    await processGitHubActivityJob(dependencies, WORKSPACE_ID, link, reference, { kind: 'activity-issue', number: 12 }, new Date('2026-11-28T02:00:00Z'))
+    return page
+  }
+  expect((await listWorkItemGitHubActivity({ links, store }, WORKSPACE_ID, 'MK-7', reader)).items).toEqual([])
+})
+
+test('reconciles pull requests even when the ingest cursors cannot be read, then reports the failure', async () => {
+  const { links, store, gateway } = await fixtures()
+  let openReads = 0
+  const snapshots: GitHubAppGateway = {
+    async listRepositories() { return { repositories: [], incomplete: false } },
+    async readRepositoryName() { return 'acme/app' },
+    async readPullRequests() { return { snapshots: [], missing: [] } },
+    async readCommitPullRequests() { return [] },
+    async readOpenPullRequests() { openReads += 1; return { snapshots: [], incomplete: false } },
+  }
+  store.listIngestCursors = async () => { throw new Error('corrupt cursor') }
+  const dependencies = {
+    store: links, gateway: snapshots, queue: new InMemoryGitHubSyncQueue(), notifications: new InMemoryGitHubNotificationSink(), activity: { store, gateway },
+  }
+  await expect(reconcileGitHubPullRequests(dependencies, WORKSPACE_ID, new Date('2026-11-28T05:00:00Z'), () => undefined)).rejects.toThrow('corrupt cursor')
+  expect(openReads).toBe(1)
+  expect(gateway.since).toEqual([])
 })
 
 test('runs ingest jobs through the sync worker and compares once a day in the reconcile', async () => {
@@ -581,6 +701,29 @@ test('parses REST issues, pull requests, comments, reviews, check suites, and do
     .toMatchObject({ title: 'Spec', text: '# Spec\nMK-1', blobSha: 'c'.repeat(40), itemId: githubDocumentItemId('docs/a.md') })
   expect(parseGitHubDocument({ type: 'file', encoding: 'base64', content: Buffer.from([0xff, 0xfe]).toString('base64'), size: 2, sha: 'c'.repeat(40), html_url: 'https://github.com/x' }, 'docs/a.md', reference, syncedAt))
     .toBeNull()
+})
+
+test('writes nothing once the tenant began closing', async () => {
+  const client = DynamoDBDocumentClient.from(new DynamoDBClient({}))
+  const transactions: unknown[] = []
+  Object.defineProperty(client, 'send', {
+    configurable: true,
+    value: async (command: unknown): Promise<unknown> => {
+      if (command instanceof GetCommand) return {}
+      transactions.push(command)
+      throw Object.assign(new Error('Transaction cancelled'), {
+        name: 'TransactionCanceledException',
+        CancellationReasons: [{ Code: 'None' }, { Code: 'None' }, { Code: 'ConditionalCheckFailed' }],
+      })
+    },
+  })
+  const tenantCheck = { ConditionCheck: { TableName: 'tenant-table', Key: { workspaceId: WORKSPACE_ID, recordKey: 'PROFILE' }, ConditionExpression: 'lifecycleStatus = :active' } }
+  const store = new DynamoDbGitHubActivityStore('planning-table', client, () => tenantCheck)
+  const record = toGitHubActivityRecord(read(), new Map())
+  expect(await store.putActivity(WORKSPACE_ID, record, 1)).toBe('stale')
+  expect(await store.deleteActivity(WORKSPACE_ID, record, '2026-11-28T02:00:00.000Z', 1)).toBe('stale')
+  expect(transactions).toHaveLength(2)
+  expect(transactions.every((command) => command instanceof TransactWriteCommand && command.input.TransactItems?.[2] === tenantCheck)).toBe(true)
 })
 
 test('fails a write that loses every race so the job runs again', async () => {

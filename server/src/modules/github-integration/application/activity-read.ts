@@ -49,7 +49,10 @@ export async function listWorkItemGitHubActivity(
 ): Promise<GitHubActivityResponse> {
   const direct = await dependencies.store.listActivityByKey(workspaceId, workItemKey, KEY_INDEX_READ_MAX)
   let truncated = direct.truncated
-  const records = await readRecords(dependencies.store, workspaceId, direct.items)
+  // An index row can outlive a change of its copy between the two reads, so each copy is checked
+  // against what it was listed for.
+  const records = (await readRecords(dependencies.store, workspaceId, direct.items))
+    .filter((record) => record.workItemKeys.includes(workItemKey))
   const issues = records.filter((record) => record.itemType === 'issue' && record.number !== undefined)
   // Items that refer only to the issues past the budget are left out, so the list says it is cut.
   if (issues.length > FOLLOWED_ISSUES_MAX) truncated = true
@@ -62,7 +65,9 @@ export async function listWorkItemGitHubActivity(
     truncated ||= page.truncated
   }
   const seen = new Set(records.map(recordKey))
-  const added = await readRecords(dependencies.store, workspaceId, referring.filter((identity) => !seen.has(recordKey(identity))))
+  const added = (await readRecords(dependencies.store, workspaceId, referring.filter((identity) => !seen.has(recordKey(identity)))))
+    .filter((record) => record.references.some((reference) =>
+      followed.some((issue) => issue.repositoryId === reference.repositoryId && issue.number === reference.number)))
   const links = new Map((await dependencies.links.listRepositoryLinks(workspaceId)).map((link) => [link.repositoryId, link]))
   const readable = new Map<string, boolean>()
   const visible: GitHubActivityRecord[] = []

@@ -144,22 +144,35 @@ export function extractGitHubActivityReferences(input: {
   if (input.branch) {
     for (const match of input.branch.toUpperCase().matchAll(KEY_CANDIDATE_PATTERN)) addKey(match[0])
   }
+  /**
+   * Adds an issue reference unless it is the item itself, a repeat, or past the limit.
+   *
+   * @param match - `owner/repo#123` or `#123` match.
+   */
+  const addReference = (match: RegExpMatchArray) => {
+    const name = match[1]
+    const repositoryId = name === undefined ? input.repositoryId : input.repositoryIdsByName.get(name.toLowerCase())
+    const number = Number(match[2])
+    if (
+      repositoryId === undefined ||
+      !Number.isSafeInteger(number) ||
+      (repositoryId === input.repositoryId && number === input.number) ||
+      references.some((reference) => reference.repositoryId === repositoryId && reference.number === number) ||
+      full()
+    ) {
+      return
+    }
+    references.push({ repositoryId, number })
+  }
   for (const text of input.texts) {
-    for (const match of text.matchAll(KEY_CANDIDATE_PATTERN)) addKey(match[0])
-    for (const match of text.matchAll(ISSUE_REFERENCE_PATTERN)) {
-      const name = match[1]
-      const repositoryId = name === undefined ? input.repositoryId : input.repositoryIdsByName.get(name.toLowerCase())
-      const number = Number(match[2])
-      if (
-        repositoryId === undefined ||
-        !Number.isSafeInteger(number) ||
-        (repositoryId === input.repositoryId && number === input.number) ||
-        references.some((reference) => reference.repositoryId === repositoryId && reference.number === number) ||
-        full()
-      ) {
-        continue
-      }
-      references.push({ repositoryId, number })
+    // Keys and references count towards one limit in the order they appear in the text.
+    const matches = [
+      ...[...text.matchAll(KEY_CANDIDATE_PATTERN)].map((match) => ({ match, key: true })),
+      ...[...text.matchAll(ISSUE_REFERENCE_PATTERN)].map((match) => ({ match, key: false })),
+    ].sort((a, b) => (a.match.index ?? 0) - (b.match.index ?? 0))
+    for (const { match, key } of matches) {
+      if (key) addKey(match[0])
+      else addReference(match)
     }
   }
   return { workItemKeys, references }
@@ -182,7 +195,8 @@ export function qualifiedGitHubRepositoryNames(texts: readonly string[]): string
 }
 
 /**
- * Turns an item read from GitHub into its stored copy: cuts the text and reads its references.
+ * Turns an item read from GitHub into its stored copy: reads its references from the whole text
+ * and cuts the text it keeps.
  *
  * @param read - Item as read.
  * @param repositoryIdsByName - Linked repository IDs by lowercase `owner/repo`.
@@ -195,8 +209,9 @@ export function toGitHubActivityRecord(
   const { text, ...rest } = read
   const limit = read.itemType === 'document' ? GITHUB_DOCUMENT_BODY_MAX_LENGTH : GITHUB_ACTIVITY_BODY_MAX_LENGTH
   const body = text.length > limit ? text.slice(0, limit) : text
+  // References are read from the whole text, so one past the stored length still links the item.
   const { workItemKeys, references } = extractGitHubActivityReferences({
-    texts: [read.title, body],
+    texts: [read.title, text],
     ...(read.branch === undefined ? {} : { branch: read.branch }),
     repositoryId: read.repositoryId,
     repositoryIdsByName,

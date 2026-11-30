@@ -37,19 +37,22 @@ export async function listWorkItemGitHubActivity(
   }
   if (!isRecord(body) || !Array.isArray(body.items)) throw invalidResponse()
   return {
-    items: body.items.flatMap(parseItem),
+    items: body.items.map(parseItem),
     ...(body.truncated === true ? { truncated: true } : {}),
   }
 }
 
 /**
- * Validates one listed item, skipping one this screen cannot show.
+ * Validates one listed item. An item that breaks the contract fails the whole response rather
+ * than disappearing, so the panel never shows a broken listing as one with fewer or no items, and
+ * a link that does not lead to GitHub is never shown.
  *
  * @param value - Raw item.
- * @returns The item, or nothing.
+ * @returns The item.
+ * @throws GitHubReviewsApiError when the item does not match the contract.
  */
-function parseItem(value: unknown): GitHubActivityItem[] {
-  if (!isRecord(value)) return []
+function parseItem(value: unknown): GitHubActivityItem {
+  if (!isRecord(value)) throw invalidResponse()
   const kind = GITHUB_ACTIVITY_KINDS.find((candidate) => candidate === value.kind)
   if (
     !kind ||
@@ -61,9 +64,9 @@ function parseItem(value: unknown): GitHubActivityItem[] {
     !value.url.startsWith('https://github.com/') ||
     typeof value.updatedAt !== 'string'
   ) {
-    return []
+    throw invalidResponse()
   }
-  return [{
+  return {
     repositoryId: value.repositoryId,
     repository: value.repository,
     kind,
@@ -76,7 +79,7 @@ function parseItem(value: unknown): GitHubActivityItem[] {
     ...(typeof value.branch === 'string' ? { branch: value.branch } : {}),
     ...(typeof value.path === 'string' ? { path: value.path } : {}),
     updatedAt: value.updatedAt,
-  }]
+  }
 }
 
 /**

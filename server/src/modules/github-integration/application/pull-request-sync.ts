@@ -19,6 +19,7 @@ import type { GitHubPullRequestSnapshot } from '../domain/pull-request-snapshot'
 import type {
   GitHubAppCredentialSource,
   GitHubAppGateway,
+  GitHubIngestCursor,
   GitHubIntegrationStore,
   GitHubPullRequestNotificationSink,
   GitHubRepositoryLinkRecord,
@@ -89,7 +90,9 @@ export async function receiveGitHubWebhook(
   const interpretation = interpretGitHubWebhook(eventName, payload)
   if (interpretation.kind === 'ping') return { kind: 'pong' }
   if (interpretation.kind === 'ignored') return { kind: 'ignored' }
-  // A failed send answers 503 and GitHub delivers again; every job is safe to run twice.
+  // A delivery is one message (several jobs travel as one fan-out job), so a failed send answers
+  // 503 with nothing queued: GitHub records the failed delivery, and redelivering it queues it
+  // whole. Every job is safe to run twice.
   for (const job of interpretation.jobs) await dependencies.queue.send(job)
   return { kind: 'accepted' }
 }
@@ -143,6 +146,13 @@ export async function processGitHubSyncJob(
   job: GitHubSyncJob,
   now: Date,
 ): Promise<GitHubSyncJobResult> {
+  if (job.kind === 'fan-out') {
+    // Each part checks the link itself. A failed send fails this job, and its retry queues every
+    // part again, which is harmless as each job is safe to run twice.
+    const { jobs, kind: _kind, ...repository } = job
+    for (const work of jobs) await dependencies.queue.send({ ...repository, attempt: 0, ...work })
+    return { skipped: false, written: 0, deleted: 0, requeued: false }
+  }
   const link = await dependencies.store.getRepositoryLink(workspaceId, job.repositoryId)
   if (!link || link.installationId !== job.installationId) {
     return { skipped: true, written: 0, deleted: 0, requeued: false }
@@ -267,6 +277,7 @@ export type GitHubReconcileResult = {
  * @param now - Run time.
  * @param onRepositoryError - Called with each repository failure, for logging.
  * @returns What the run did.
+ * @throws The error of reading the ingest cursors, after the pull request snapshots are reconciled.
  */
 export async function reconcileGitHubPullRequests(
   dependencies: GitHubSyncDependencies,
@@ -293,8 +304,17 @@ export async function reconcileGitHubPullRequests(
   const syncedAt = now.toISOString()
   let written = 0
   let failedRepositories = 0
-  const cursors = new Map((dependencies.activity ? await dependencies.activity.store.listIngestCursors(workspaceId) : [])
-    .map((cursor) => [cursor.repositoryId, cursor]))
+  // A cursor that cannot be read stops the ingest comparisons and purge only; the pull request
+  // snapshots below do not depend on it, and the error is raised once they are done.
+  let cursors: Map<string, GitHubIngestCursor> | null = null
+  let activityError: unknown = null
+  if (dependencies.activity) {
+    try {
+      cursors = new Map((await dependencies.activity.store.listIngestCursors(workspaceId)).map((cursor) => [cursor.repositoryId, cursor]))
+    } catch (error) {
+      activityError = error
+    }
+  }
   for (const link of links) {
     try {
       const name = await dependencies.gateway.readRepositoryName(link)
@@ -327,7 +347,7 @@ export async function reconcileGitHubPullRequests(
       }
       // A conflict state GitHub is still computing is reread shortly, as a webhook sync does.
       await queueMergeableRetries(dependencies, reference, unresolved, 1)
-      if (dependencies.activity && isGitHubComparisonDue(cursors.get(link.repositoryId), link, now)) {
+      if (dependencies.activity && cursors && isGitHubComparisonDue(cursors.get(link.repositoryId), link, now)) {
         // The ingested copies are compared once a day, not every hour (ADR 0112).
         const compared = await compareGitHubRepository({ links: dependencies.store, ...dependencies.activity }, workspaceId, link, reference, now)
         written += compared.written
@@ -338,9 +358,10 @@ export async function reconcileGitHubPullRequests(
       onRepositoryError(link, error)
     }
   }
-  if (dependencies.activity) {
+  if (dependencies.activity && cursors) {
     deleted += await purgeUnlinkedGitHubActivity(dependencies.activity, workspaceId, new Set(linked.keys()))
   }
+  if (activityError !== null) throw activityError
   return { repositories: links.length, failedRepositories, written, deleted }
 }
 

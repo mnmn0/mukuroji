@@ -123,10 +123,10 @@ test('refuses an unsigned webhook and queues a signed one', async () => {
   expect((await deliver('pull_request', body, 'sha256=' + '0'.repeat(64))).status).toBe(401)
   expect((await deliver('ping', '{}')).status).toBe(200)
   expect((await deliver('pull_request', body)).status).toBe(202)
-  expect(integration.queue.sent.map((sent) => sent.job)).toEqual([
-    { installationId: '7', repositoryId: '42', repository: 'acme/app', attempt: 0, kind: 'pull-requests', numbers: [5] },
-    { installationId: '7', repositoryId: '42', repository: 'acme/app', attempt: 0, kind: 'activity-issue', number: 5 },
-  ])
+  expect(integration.queue.sent.map((sent) => sent.job)).toEqual([{
+    installationId: '7', repositoryId: '42', repository: 'acme/app', attempt: 0, kind: 'fan-out',
+    jobs: [{ kind: 'pull-requests', numbers: [5] }, { kind: 'activity-issue', number: 5 }],
+  }])
 })
 
 test('lets an administrator link a repository and a member read their review inbox', async () => {

@@ -29,6 +29,9 @@ const COMPARISON_INTERVAL_HOURS = 24
 /** Overlap of a comparison with the previous one, which covers clock skew and late writes. */
 const COMPARISON_OVERLAP_MILLISECONDS = 60 * 60 * 1000
 
+/** Most stored comments one comparison reads again to find comments deleted without a webhook. */
+const COMMENT_RECHECK_MAX = 50
+
 /** How far before the last update it reached a cut-off comparison resumes, so updates at the same second are kept. */
 const CONTINUATION_TIE_MILLISECONDS = 1000
 
@@ -118,8 +121,7 @@ export async function processGitHubActivityJob(
       break
     }
     case 'activity-repository':
-      await compareGitHubRepository(dependencies, workspaceId, link, reference, now)
-      break
+      return compareGitHubRepository(dependencies, workspaceId, link, reference, now)
   }
   return writer.result
 }
@@ -146,24 +148,83 @@ export async function compareGitHubRepository(
   const syncedAt = now.toISOString()
   const cursor = (await dependencies.store.listIngestCursors(workspaceId)).find((entry) => entry.repositoryId === link.repositoryId)
   const since = comparisonStart(cursor, link, now)
+  const continuing = cursor?.continueFrom !== undefined && cursor.linkRevision === link.revision
+  const firstPage = continuing ? cursor.continuePage ?? 1 : 1
   const writer = await createWriter(dependencies, workspaceId, link, reference, syncedAt)
   const lists = [
-    await dependencies.gateway.listUpdatedIssues(reference, since, syncedAt),
-    await dependencies.gateway.listUpdatedComments(reference, 'comment', since, syncedAt),
-    await dependencies.gateway.listUpdatedComments(reference, 'review-comment', since, syncedAt),
+    await dependencies.gateway.listUpdatedIssues(reference, since, syncedAt, firstPage),
+    await dependencies.gateway.listUpdatedComments(reference, 'comment', since, syncedAt, firstPage),
+    await dependencies.gateway.listUpdatedComments(reference, 'review-comment', since, syncedAt, firstPage),
   ]
   for (const list of lists) {
     for (const item of list.items) await writer.write(item, { keepStoredBranch: true })
   }
   await compareDocuments(dependencies, workspaceId, link, reference, writer, syncedAt)
+  const recheckAfter = await recheckComments(dependencies, workspaceId, link, reference, writer,
+    cursor?.linkRevision === link.revision ? cursor.recheckAfter : undefined, syncedAt)
   const continueFrom = continuationPoint(lists)
+  // A cut-off comparison that stopped in the same second as the last one cannot move forward by
+  // time, as more updates share that second than one comparison reads: the next one reads the same
+  // window from the page after the ones read so far.
+  const stalled = continuing && continueFrom !== undefined && continueFrom === cursor?.continueFrom
+  const nextPages = lists.flatMap((list) => (list.incomplete && list.nextPage !== undefined ? [list.nextPage] : []))
+  const continuePage = stalled && nextPages.length > 0 ? Math.min(...nextPages) : undefined
   await dependencies.store.putIngestCursor(workspaceId, {
     repositoryId: link.repositoryId,
     reconciledAt: continueFrom ?? syncedAt,
     linkRevision: link.revision,
     ...(continueFrom === undefined ? {} : { continueFrom }),
+    ...(continuePage === undefined ? {} : { continuePage }),
+    ...(recheckAfter === undefined ? {} : { recheckAfter }),
   })
   return writer.result
+}
+
+/**
+ * Reads a bounded batch of stored comments again, continuing where the last comparison stopped, so
+ * a comment deleted while its webhook was missed gets a tombstone: the update listings never show a
+ * deleted comment. Only a comment GitHub answers as gone is replaced; one still there is refreshed.
+ *
+ * @param dependencies - Store and gateway.
+ * @param workspaceId - Workspace.
+ * @param link - Current link.
+ * @param reference - Repository.
+ * @param writer - Writer of this run.
+ * @param start - Where the last recheck stopped, if it did not finish a pass.
+ * @param syncedAt - Read time.
+ * @returns Where the next recheck continues, or `undefined` after a full pass.
+ */
+async function recheckComments(
+  dependencies: GitHubActivityDependencies,
+  workspaceId: string,
+  link: GitHubRepositoryLinkRecord,
+  reference: GitHubRepositoryReference,
+  writer: Writer,
+  start: GitHubIngestCursor['recheckAfter'],
+  syncedAt: string,
+): Promise<GitHubIngestCursor['recheckAfter']> {
+  let budget = COMMENT_RECHECK_MAX
+  const types = start?.itemType === 'review-comment' ? (['review-comment'] as const) : (['comment', 'review-comment'] as const)
+  for (const itemType of types) {
+    const page = await dependencies.store.listRepositoryActivity(workspaceId, link.repositoryId, {
+      itemType,
+      ...(start?.itemType === itemType ? { afterItemId: start.itemId } : {}),
+      limit: budget,
+    })
+    for (const stored of page.items) {
+      // A tombstone is already as far as a recheck goes.
+      if (stored.kind !== 'record') continue
+      await writer.apply(stored.record, await dependencies.gateway.readComment(reference, itemType, stored.record.itemId, syncedAt))
+    }
+    budget -= page.items.length
+    const last = page.items.at(-1)
+    // A run that used its budget continues after the last comment it read, even at the end of a
+    // type: the next run then finds nothing more of it and moves on.
+    if ((page.truncated || budget <= 0) && last !== undefined) {
+      return { itemType, itemId: last.kind === 'record' ? last.record.itemId : last.identity.itemId }
+    }
+  }
+  return undefined
 }
 
 /**
@@ -236,10 +297,11 @@ export async function purgeUnlinkedGitHubActivity(
     if (linkedRepositoryIds.has(cursor.repositoryId) || removed >= PURGE_BATCH) continue
     const page = await dependencies.store.listRepositoryActivity(workspaceId, cursor.repositoryId, { limit: PURGE_BATCH - removed })
     for (const stored of page.items) {
-      await dependencies.store.purgeActivity(workspaceId, stored)
-      removed += 1
+      if (await dependencies.store.purgeActivity(workspaceId, stored) === 'purged') removed += 1
     }
-    if (!page.truncated) await dependencies.store.deleteIngestCursor(workspaceId, cursor.repositoryId)
+    // The cursor goes only while it is as listed: a copy written after the listing counts on it, so
+    // the next reconcile lists the repository again.
+    if (!page.truncated) await dependencies.store.deleteIngestCursor(workspaceId, cursor)
   }
   return removed
 }
@@ -326,10 +388,9 @@ type Writer = {
 }
 
 /**
- * Creates the writer of one run, which resolves `owner/repo#123` references against the linked
- * repositories. Links keep the name they were saved with, so the run's repository is also known by
- * its current name, and the current names of the other linked repositories are read once, the first
- * time a reference names a repository the links do not.
+ * Creates the writer of one run, which resolves `owner/repo#123` references against the current
+ * names of the linked repositories: the run's own is known, and the others are read once, the first
+ * time a reference names another repository.
  *
  * @param dependencies - Store, links and gateway.
  * @param workspaceId - Workspace.
@@ -345,21 +406,23 @@ async function createWriter(
   reference: GitHubRepositoryReference,
   syncedAt: string,
 ): Promise<Writer> {
-  const links = await dependencies.links.listRepositoryLinks(workspaceId)
-  const repositoryIdsByName = new Map(links.map((entry) => [entry.repository.toLowerCase(), entry.repositoryId]))
-  repositoryIdsByName.set(reference.repository.toLowerCase(), reference.repositoryId)
+  // Names are resolved only by what GitHub calls each repository now: a saved name may since belong
+  // to another repository, so it never decides where a reference points.
+  const repositoryIdsByName = new Map([[reference.repository.toLowerCase(), reference.repositoryId]])
   let currentNamesRead = false
   /**
-   * Adds the current names of the other linked repositories when a text names one the map lacks.
+   * Reads the current names of the other linked repositories, once, when a text names a
+   * repository other than the run's own.
    *
    * @param texts - Texts of the item about to be written.
    */
   const learnCurrentNames = async (texts: readonly string[]): Promise<void> => {
     if (currentNamesRead || qualifiedGitHubRepositoryNames(texts).every((name) => repositoryIdsByName.has(name))) return
     currentNamesRead = true
-    for (const entry of links) {
+    for (const entry of await dependencies.links.listRepositoryLinks(workspaceId)) {
       if (entry.repositoryId === reference.repositoryId) continue
-      // A failed read fails the run so the job is retried; only an unreadable repository is skipped.
+      // A failed read fails the run so the job is retried; a repository the installation cannot
+      // read any more is left out, so references to it are not linked.
       const name = await dependencies.gateway.readRepositoryName(entry)
       if (name !== null) repositoryIdsByName.set(name.toLowerCase(), entry.repositoryId)
     }

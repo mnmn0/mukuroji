@@ -21,6 +21,12 @@ const BRANCH_NAME_MAX_LENGTH = 255
 /** Most commits one push job reads (ADR 0112). */
 export const GITHUB_PUSH_JOB_MAX_COMMITS = 20
 
+/** Most commits read from one push: GitHub sends at most 2,048 in a push delivery. */
+const GITHUB_PUSH_MAX_COMMITS = 2_048
+
+/** Most jobs one fan-out job queues: the jobs of a push with the most commits, and a few more. */
+const GITHUB_FAN_OUT_MAX_JOBS = 110
+
 /** Most changed files one push job reads (ADR 0112). */
 export const GITHUB_PUSH_JOB_MAX_PATHS = 50
 
@@ -48,6 +54,21 @@ export type GitHubSyncJob = GitHubSyncJobRepository & {
   /** Retry count of a job requeued while the merge conflict state was still being computed. */
   attempt: number
 } & (
+  | GitHubSyncJobWork
+  | {
+    /**
+     * Queue these jobs of the same repository one by one. A delivery that implies several jobs is
+     * accepted as this one message, so a failed send never leaves part of it queued; the worker
+     * queues the parts and is retried until all of them are.
+     */
+    kind: 'fan-out'
+    /** Jobs to queue, each without the repository and the attempt. */
+    jobs: GitHubSyncJobWork[]
+  }
+)
+
+/** What one job reads, without the repository and the attempt. */
+export type GitHubSyncJobWork =
   | {
     /** Read the named pull requests. */
     kind: 'pull-requests'
@@ -71,7 +92,6 @@ export type GitHubSyncJob = GitHubSyncJobRepository & {
     kind: 'repository'
   }
   | GitHubActivityJobTarget
-)
 
 /** What an ingest job reads (ADR 0112). */
 export type GitHubActivityJobTarget =
@@ -143,15 +163,14 @@ export function interpretGitHubWebhook(eventName: string, payload: unknown): Git
   const repository = readRepository(payload)
   if (!repository) return { kind: 'ignored' }
   const targets = interpretTargets(eventName, payload)
-  if (targets.length === 0) return { kind: 'ignored' }
-  return { kind: 'jobs', jobs: targets.map((target) => ({ ...repository, attempt: 0, ...target })) }
+  const [first] = targets
+  if (first === undefined) return { kind: 'ignored' }
+  // Several jobs travel as one message, so the delivery is either queued whole or not at all.
+  const job: GitHubSyncJob = targets.length === 1
+    ? { ...repository, attempt: 0, ...first }
+    : { ...repository, attempt: 0, kind: 'fan-out', jobs: targets }
+  return { kind: 'jobs', jobs: [job] }
 }
-
-/** What one job reads, without the repository and the attempt. */
-type GitHubSyncJobTarget = DistributiveOmit<GitHubSyncJob, keyof GitHubSyncJobRepository | 'attempt'>
-
-/** `Omit` applied to each member of a union. */
-type DistributiveOmit<T, K extends PropertyKey> = T extends unknown ? Omit<T, K> : never
 
 /**
  * Lists the jobs one delivery implies: the pull request snapshot reads of ADR 0079 and the ingest
@@ -161,7 +180,7 @@ type DistributiveOmit<T, K extends PropertyKey> = T extends unknown ? Omit<T, K>
  * @param payload - Webhook body.
  * @returns The job targets; empty for an event that is not read.
  */
-function interpretTargets(eventName: string, payload: Record<string, unknown>): GitHubSyncJobTarget[] {
+function interpretTargets(eventName: string, payload: Record<string, unknown>): GitHubSyncJobWork[] {
   const pullRequestNumber = readNumber(isRecord(payload.pull_request) ? payload.pull_request.number : payload.number)
   switch (eventName) {
     case 'pull_request':
@@ -218,14 +237,19 @@ function interpretTargets(eventName: string, payload: Record<string, unknown>): 
       if (!isBranchName(branch)) return []
       const defaultBranch = isRecord(payload.repository) && payload.repository.default_branch === branch
       const { shas, paths } = readPushedCommits(payload.commits)
+      // Every pushed commit is read: commits are not listed by the daily comparison, so the push is
+      // split into jobs of at most 20 commits, and the first carries the changed documents.
+      const pushJobs: GitHubSyncJobWork[] = []
+      for (let index = 0; index === 0 || index < shas.length; index += GITHUB_PUSH_JOB_MAX_COMMITS) {
+        const chunk = shas.slice(index, index + GITHUB_PUSH_JOB_MAX_COMMITS)
+        const chunkPaths = index === 0 && defaultBranch ? paths : []
+        if (chunk.length > 0 || chunkPaths.length > 0) {
+          pushJobs.push({ kind: 'activity-push', branch, defaultBranch, shas: chunk, paths: chunkPaths })
+        }
+      }
       // A push to a head branch also sends `pull_request` `synchronize`, so the snapshot read only
       // matters for pull requests that target the branch: their conflict state may have changed.
-      return [
-        { kind: 'base-branch', branch },
-        ...(shas.length === 0 && paths.length === 0
-          ? []
-          : [{ kind: 'activity-push' as const, branch, defaultBranch, shas, paths: defaultBranch ? paths : [] }]),
-      ]
+      return [{ kind: 'base-branch', branch }, ...pushJobs]
     }
     default:
       return []
@@ -236,7 +260,8 @@ function interpretTargets(eventName: string, payload: Record<string, unknown>): 
  * Reads the commits and the changed possible documents of a push.
  *
  * @param value - `commits` array of the push payload.
- * @returns The last {@link GITHUB_PUSH_JOB_MAX_COMMITS} SHAs and up to {@link GITHUB_PUSH_JOB_MAX_PATHS} paths.
+ * @returns Up to {@link GITHUB_PUSH_MAX_COMMITS} SHAs, the most recent ones, and up to
+ *   {@link GITHUB_PUSH_JOB_MAX_PATHS} paths.
  */
 function readPushedCommits(value: unknown): { shas: string[], paths: string[] } {
   if (!Array.isArray(value)) return { shas: [], paths: [] }
@@ -253,7 +278,7 @@ function readPushedCommits(value: unknown): { shas: string[], paths: string[] } 
       }
     }
   }
-  return { shas: shas.slice(-GITHUB_PUSH_JOB_MAX_COMMITS), paths: [...paths] }
+  return { shas: shas.slice(-GITHUB_PUSH_MAX_COMMITS), paths: [...paths] }
 }
 
 /**
@@ -357,6 +382,18 @@ export function parseGitHubSyncJob(value: unknown): GitHubSyncJob {
     }
     case 'activity-repository':
       return { ...base, kind: 'activity-repository' }
+    case 'fan-out': {
+      if (!Array.isArray(value.jobs) || value.jobs.length === 0 || value.jobs.length > GITHUB_FAN_OUT_MAX_JOBS) {
+        throw new TypeError('GitHub sync job fan-out is invalid.')
+      }
+      const jobs = value.jobs.map((entry: unknown): GitHubSyncJobWork => {
+        if (!isRecord(entry) || entry.kind === 'fan-out') throw new TypeError('GitHub sync job fan-out is invalid.')
+        const { installationId: _installation, repositoryId: _repository, repository: _name, attempt: _attempt, ...work } = parseGitHubSyncJob({ ...entry, ...base })
+        if (work.kind === 'fan-out') throw new TypeError('GitHub sync job fan-out is invalid.')
+        return work
+      })
+      return { ...base, kind: 'fan-out', jobs }
+    }
     default:
       throw new TypeError('GitHub sync job kind is invalid.')
   }

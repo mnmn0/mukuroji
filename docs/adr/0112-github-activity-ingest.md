@@ -61,7 +61,8 @@ ADR 0079 と同じく Planning table の Workspace の partition に置く。新
   読むときに Work Item の今の key で key 索引を引く。
 - link は保存したときの repository 名を持つので、`owner/repo` は実行中の repository の今の名前でも照らし、link にない名前が
   出たときだけ、その実行で 1 回、他の link 先の今の名前を GitHub から読む。
-- `GET /api/teams/:teamId/issues/:issueId/github-activity` は Work Item の viewer が呼べる。key 索引から最大 200 件を読み、
+- `GET /api/teams/:teamId/issues/:issueId/github-activity` は Work Item の viewer が呼べる。ただし Workspace の guest は、
+  ほかの業務データの読み取りと同じく呼べない（private repository の本文やコメントを含むため）。key 索引から最大 200 件を読み、
   その中の issue・pull request を参照した写しを参照索引から 1 段だけ足す（PR の本文に `MK-123` がなくても、
   `Closes #12` の #12 に `MK-123` があれば出る）。呼び出した人が読める link 先の写しだけを、新しい順に 50 件返す。
 
@@ -87,16 +88,25 @@ ADR 0079 と同じく Planning table の Workspace の partition に置く。新
   - 1,000 件で切れた一覧があれば、cursor に読めた最後の更新時刻を残し、次の照合はその 1 秒前から 1 時間重ねずに読む。
     `since` はその時刻より後の更新だけを秒単位で返すので、1 秒前から読んで同じ秒に更新された残りを落とさない。
     重ねると、1 時間に 1,000 件を超えて更新された repository で同じ page を読み続けてしまう。
+  - 1 秒の中に 1,000 件を超える更新があって続きの時刻が進まないときは、cursor に次の page 番号も残し、
+    次の照合は同じ時刻からその page を読む。
+  - 保存済みの issue コメントとレビューコメントを 1 回 50 件まで GitHub に聞き直し、もうないものの写しを消す。
+    どこまで聞いたかは cursor に残し、次の照合で続きから聞く。
   - default branch の tree を読み、文書の path に合う file のうち、保存済みの blob SHA と違うものを 50 file まで読み、
     tree にない file の写しを消す。
 - link した直後は、90 日以内に更新された issue・pull request・コメントと、文書をすべて同じ上限で読む。
 - レビューと check suite は一覧で照合できないので、webhook を取りこぼしたら次の event まで写しが古い。
-  消された issue コメントも、照合では見つからない。
+- 毎時の reconcile は、照合の位置を読めなくても pull request の snapshot の読み直しは続け、照合と後始末だけを飛ばして最後に失敗を返す。
+- link を外した repository の後始末は、一覧を読んだ後に照合が位置を書き換えていたら（cursor の書き込み回数 `marks` が違えば）
+  位置を消さない。
+- 写しと索引を書く transaction には、Workspace が閉じられていないことの確認も入れる。閉じた Workspace には書かない。
 
 ## 検討した選択肢
 
 - **webhook の payload をそのまま保存する。** API 呼び出しは減るが、順序の入れ替わりと編集・削除の追従が弱い。
-  ADR 0079 と同じく読み直す。commit は変わらないので、push の payload にある SHA（20 個まで）を GraphQL で 1 回読む。
+  ADR 0079 と同じく読み直す。commit は変わらないので、push の payload にある SHA を 20 個ずつ GraphQL で読む
+  （1 回の push で 2,048 個まで）。1 つの webhook から複数の job ができるときは、まとめて 1 つの SQS message にし、
+  worker がそれを個々の job に分けて送り直す。途中で送信に失敗しても、webhook の再送で全部を送り直せる。
 - **GitHub connector（利用者の OAuth）で読む。** 退職・権限変更の扱いが重く、webhook の受け口もない。App にそろえた。
 - **全文検索の索引（OpenSearch Serverless など）に入れる。** 常時課金がある。検索と回答は #829 で
   Workspace 検索の拡張から始める。

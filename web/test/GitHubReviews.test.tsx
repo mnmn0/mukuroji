@@ -124,9 +124,9 @@ test('renders the GitHub settings panels', () => {
   expect(links).toContain('value="docs/**"')
 })
 
-test('reads a Work Item\'s GitHub activity and drops items that do not link to GitHub', async () => {
+test('reads a Work Item\'s GitHub activity and rejects a response with an item that does not link to GitHub', async () => {
   const requests: string[] = []
-  const body = { ...workItemGitHubActivityFixture, items: [...workItemGitHubActivityFixture.items, { ...workItemGitHubActivityFixture.items[0], url: 'https://evil.example/x' }] }
+  let body: unknown = workItemGitHubActivityFixture
   globalThis.fetch = Object.assign(async (input: string | URL | Request) => {
     requests.push(String(input))
     return new Response(JSON.stringify(body), { status: 200 })
@@ -135,6 +135,8 @@ test('reads a Work Item\'s GitHub activity and drops items that do not link to G
   expect(requests[0]).toContain('/teams/core-team/issues/onboarding-friction/github-activity')
   expect(activity.items.map((item) => item.url)).toEqual(workItemGitHubActivityFixture.items.map((item) => item.url))
   expect(activity.truncated).toBe(true)
+  body = { ...workItemGitHubActivityFixture, items: [...workItemGitHubActivityFixture.items, { ...workItemGitHubActivityFixture.items[0], url: 'https://evil.example/x' }] }
+  await expect(listWorkItemGitHubActivity('token', 'core-team', 'onboarding-friction')).rejects.toThrow()
 })
 
 test('renders a Work Item\'s GitHub activity with each item\'s kind and place', () => {
@@ -153,4 +155,10 @@ test('renders a Work Item\'s GitHub activity with each item\'s kind and place', 
     <WorkItemGitHubActivityPanel activity={{ items: [] }} formatDateTime={(value) => value} hasLoadError={false} isLoading={false} t={t} onReload={noop} />,
   )
   expect(empty).toContain('このキーを含む GitHub の活動はまだありません')
+  expect(empty).not.toContain('一部だけを表示')
+  const emptyTruncated = renderToStaticMarkup(
+    <WorkItemGitHubActivityPanel activity={{ items: [], truncated: true }} formatDateTime={(value) => value} hasLoadError={false} isLoading={false} t={t} onReload={noop} />,
+  )
+  expect(emptyTruncated).toContain('このキーを含む GitHub の活動はまだありません')
+  expect(emptyTruncated).toContain('一部だけを表示')
 })

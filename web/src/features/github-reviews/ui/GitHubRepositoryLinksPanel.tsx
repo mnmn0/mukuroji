@@ -36,6 +36,8 @@ type LinkDraft = {
   projectId: string
   /** Document path patterns as typed, separated by commas or line breaks. */
   documentPaths: string
+  /** Revision of the saved link the draft started from, or `undefined` when the repository was unlinked. */
+  baseRevision?: number
 }
 
 /** Inputs of the GitHub repository link settings. */
@@ -125,11 +127,16 @@ export function GitHubRepositoryLinksPanel({
             <ul className="divide-y divide-[var(--workbench-border)]">
               {listing.repositories.map((repository) => {
                 const saved = savedDraft(repository)
-                const draft = drafts[repository.repositoryId] ?? saved
-                const documentPaths = splitDocumentPaths(draft.documentPaths)
+                const pending = drafts[repository.repositoryId]
+                // A draft made from an older saved link is dropped, so another administrator's change is never overwritten unseen.
+                const draft = pending !== undefined && pending.baseRevision === repository.revision ? pending : saved
+                // Unchanged text keeps the saved patterns as stored, since a pattern may itself contain a comma.
+                const documentPaths = draft.documentPaths === saved.documentPaths
+                  ? [...(repository.documentPaths ?? GITHUB_DEFAULT_DOCUMENT_PATHS)]
+                  : splitDocumentPaths(draft.documentPaths)
                 const pathsValid = documentPaths.length <= GITHUB_DOCUMENT_PATHS_MAX && documentPaths.every(isGitHubDocumentPathPattern)
                 const unchanged = draft.teamId === saved.teamId && draft.projectId === saved.projectId &&
-                  documentPaths.join('\n') === splitDocumentPaths(saved.documentPaths).join('\n')
+                  draft.documentPaths === saved.documentPaths
                 const projects = teams.find((team) => team.id === draft.teamId)?.projects ?? []
                 /**
                  * Replaces part of this repository's unsaved choices.
@@ -254,6 +261,7 @@ function savedDraft(repository: GitHubRepositoryLink): LinkDraft {
     teamId: repository.teamId ?? '',
     projectId: repository.projectId ?? '',
     documentPaths: (repository.documentPaths ?? GITHUB_DEFAULT_DOCUMENT_PATHS).join(', '),
+    ...(repository.revision === undefined ? {} : { baseRevision: repository.revision }),
   }
 }
 

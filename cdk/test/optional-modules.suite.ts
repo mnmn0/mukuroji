@@ -315,6 +315,12 @@ describe('optional modules selected through CDK context', () => {
         })]),
       }),
     });
+    // ...and with a check that the tenant is not closing.
+    template.hasResourceProperties('AWS::IAM::Policy', {
+      PolicyDocument: Match.objectLike({
+        Statement: Match.arrayWith([Match.objectLike({ Action: ['dynamodb:ConditionCheckItem', 'dynamodb:GetItem'] })]),
+      }),
+    });
   });
 
   test('turns request email ingestion on', () => {

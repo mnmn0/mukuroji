@@ -88,7 +88,13 @@ export function WorkItemGitHubActivityPanel({ activity, isLoading, hasLoadError,
       ) : isLoading || !activity ? (
         <p className="mt-4 text-sm text-[var(--workbench-muted)]" role="status">{t('githubActivity.loading')}</p>
       ) : activity.items.length === 0 ? (
-        <p className="mt-4 text-sm text-[var(--workbench-muted)]">{t('githubActivity.empty')}</p>
+        <>
+          <p className="mt-4 text-sm text-[var(--workbench-muted)]">{t('githubActivity.empty')}</p>
+          {/* Nothing the member may read can still come with a cut listing. */}
+          {activity.truncated ? (
+            <p className="mt-3 text-xs font-medium text-[var(--workbench-muted)]" role="status">{t('githubActivity.truncated')}</p>
+          ) : null}
+        </>
       ) : (
         <>
           <ul className="mt-4 grid gap-2">

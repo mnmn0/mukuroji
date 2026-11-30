@@ -80,8 +80,21 @@ export function createProductionGitHubIntegrationDependencies(): GitHubIntegrati
     credentials,
     gateway,
     queue: queueUrl ? new SqsGitHubSyncQueue(createSqsClient(), queueUrl) : unavailableQueue,
-    activity: { store: new DynamoDbGitHubActivityStore(tableName, client), gateway },
+    activity: { store: new DynamoDbGitHubActivityStore(tableName, client, createActiveTenantWriteCheck()), gateway },
   }
+}
+
+/**
+ * Creates the check that the tenant is not closing, which every ingested copy write carries, so a
+ * job that read GitHub before a closure began writes nothing after it (ADR 0112).
+ *
+ * @returns The check builder, or `undefined` where no tenant table is configured (local runs).
+ */
+function createActiveTenantWriteCheck(): ConstructorParameters<typeof DynamoDbGitHubActivityStore>[2] {
+  const tableName = loadServerConfig().environment.TENANT_ADMINISTRATION_TABLE_NAME?.trim()
+  if (!tableName) return undefined
+  const tenant = new DynamoDbTenantAdministrationClient(tableName, createDynamoDbDocumentClient())
+  return (workspaceId) => tenant.createActiveWriteCondition(workspaceId)
 }
 
 /**

@@ -346,6 +346,8 @@ export type GitHubActivityListResult = {
   items: GitHubActivityRead[]
   /** Whether more were updated than one listing returns; the ones left out are the most recent. */
   incomplete: boolean
+  /** Page a listing that continues this one starts at, when it was cut off. */
+  nextPage?: number
 }
 
 /** File of the default branch that may be a document. */
@@ -444,9 +446,10 @@ export interface GitHubActivityGateway {
    * @param reference - Repository.
    * @param since - Lower bound of the update time.
    * @param syncedAt - Read time.
+   * @param firstPage - Page to start at; a later page continues a listing that was cut off.
    * @returns The items.
    */
-  listUpdatedIssues(reference: GitHubRepositoryReference, since: string, syncedAt: string): Promise<GitHubActivityListResult>
+  listUpdatedIssues(reference: GitHubRepositoryReference, since: string, syncedAt: string, firstPage?: number): Promise<GitHubActivityListResult>
   /**
    * Lists the comments of one kind updated since a time.
    *
@@ -454,9 +457,16 @@ export interface GitHubActivityGateway {
    * @param commentType - Which kind of comment.
    * @param since - Lower bound of the update time.
    * @param syncedAt - Read time.
+   * @param firstPage - Page to start at; a later page continues a listing that was cut off.
    * @returns The items.
    */
-  listUpdatedComments(reference: GitHubRepositoryReference, commentType: GitHubCommentType, since: string, syncedAt: string): Promise<GitHubActivityListResult>
+  listUpdatedComments(
+    reference: GitHubRepositoryReference,
+    commentType: GitHubCommentType,
+    since: string,
+    syncedAt: string,
+    firstPage?: number,
+  ): Promise<GitHubActivityListResult>
 }
 
 /** Identity of one stored item. */
@@ -516,6 +526,22 @@ export type GitHubIngestCursor = {
    * Absent when every listing was complete.
    */
   continueFrom?: string
+  /**
+   * Page the next comparison starts its listings at, when a cut-off comparison could not move past
+   * the second it stopped in (more updates in that second than one comparison reads). Absent
+   * otherwise, which is page 1.
+   */
+  continuePage?: number
+  /**
+   * Where the recheck of stored comments continues: the comment type and the last item ID it
+   * checked. Absent before the first recheck and after a full pass.
+   */
+  recheckAfter?: { itemType: 'comment' | 'review-comment', itemId: string }
+  /**
+   * Count of the writes that touched the cursor or its repository's copies. A purge removes the
+   * cursor only while the count is what it listed, so copies written in between are found again.
+   */
+  marks?: number
 }
 
 /** Persistence of the ingested copies and their indexes (ADR 0112). */
@@ -598,15 +624,16 @@ export interface GitHubActivityStore {
    *
    * @param workspaceId - Workspace.
    * @param repositoryId - Repository.
-   * @param options - Type filter and the most items read.
+   * @param options - Type filter, where to start, and the most items read.
    * @param options.itemType - Only this type.
+   * @param options.afterItemId - With `itemType`, start after this item ID, as a previous page ended.
    * @param options.limit - Most items read.
-   * @returns The copies and tombstones, and whether more exist.
+   * @returns The copies and tombstones in item order, and whether more exist.
    */
   listRepositoryActivity(
     workspaceId: string,
     repositoryId: string,
-    options: { itemType?: GitHubActivityItemType, limit: number },
+    options: { itemType?: GitHubActivityItemType, afterItemId?: string, limit: number },
   ): Promise<{ items: GitHubStoredActivity[], truncated: boolean }>
   /**
    * Removes an item and its index rows without leaving a tombstone, for a repository that is no
@@ -614,8 +641,9 @@ export interface GitHubActivityStore {
    *
    * @param workspaceId - Workspace.
    * @param stored - Item as listed.
+   * @returns `purged`, or `skipped` when the item changed or the repository was linked again.
    */
-  purgeActivity(workspaceId: string, stored: GitHubStoredActivity): Promise<void>
+  purgeActivity(workspaceId: string, stored: GitHubStoredActivity): Promise<'purged' | 'skipped'>
   /**
    * Lists the comparison cursors of a Workspace: one per repository with ingested items.
    *
@@ -632,10 +660,10 @@ export interface GitHubActivityStore {
   putIngestCursor(workspaceId: string, cursor: GitHubIngestCursor): Promise<void>
   /**
    * Removes the comparison cursor of a repository that is still not linked; does nothing once
-   * the repository is linked again.
+   * the repository is linked again or anything touched the cursor since it was listed.
    *
    * @param workspaceId - Workspace.
-   * @param repositoryId - Repository.
+   * @param cursor - Cursor as listed.
    */
-  deleteIngestCursor(workspaceId: string, repositoryId: string): Promise<void>
+  deleteIngestCursor(workspaceId: string, cursor: GitHubIngestCursor): Promise<void>
 }

@@ -179,16 +179,25 @@ test('turns each supported webhook event into sync jobs of identifiers only', ()
   const repository = { installation: { id: 7 }, repository: { id: 42, full_name: 'acme/app', default_branch: 'main' } }
   const kinds = (eventName: string, payload: Record<string, unknown>) => {
     const result = interpretGitHubWebhook(eventName, { ...repository, ...payload })
-    return result.kind === 'jobs' ? result.jobs.map(({ installationId: _i, repositoryId: _r, repository: _n, attempt: _a, ...target }) => target) : result
+    // A delivery is one job; several travel as one fan-out job, listed here by their parts.
+    return result.kind === 'jobs'
+      ? result.jobs.flatMap(({ installationId: _i, repositoryId: _r, repository: _n, attempt: _a, ...target }) => (target.kind === 'fan-out' ? target.jobs : [target]))
+      : result
   }
   expect(interpretGitHubWebhook('pull_request', { ...repository, action: 'opened', number: 5, pull_request: { number: 5 } }))
     .toEqual({
       kind: 'jobs',
-      jobs: [
-        { installationId: '7', repositoryId: '42', repository: 'acme/app', attempt: 0, kind: 'pull-requests', numbers: [5] },
-        { installationId: '7', repositoryId: '42', repository: 'acme/app', attempt: 0, kind: 'activity-issue', number: 5 },
-      ],
+      jobs: [{
+        installationId: '7', repositoryId: '42', repository: 'acme/app', attempt: 0, kind: 'fan-out',
+        jobs: [{ kind: 'pull-requests', numbers: [5] }, { kind: 'activity-issue', number: 5 }],
+      }],
     })
+  expect(interpretGitHubWebhook('issues', { ...repository, action: 'edited', issue: { number: 1 } }))
+    .toEqual({ kind: 'jobs', jobs: [{ installationId: '7', repositoryId: '42', repository: 'acme/app', attempt: 0, kind: 'activity-issue', number: 1 }] })
+  // A push of more than 20 commits is split into jobs of 20, and every commit is read.
+  const many = Array.from({ length: 45 }, (_, index) => ({ id: index.toString(16).padStart(40, '0') }))
+  const split = kinds('push', { ref: 'refs/heads/main', commits: many })
+  expect(Array.isArray(split) ? split.map((job) => (job.kind === 'activity-push' ? job.shas.length : 0)) : split).toEqual([0, 20, 20, 5])
   expect(kinds('check_run', { check_run: { head_sha: 'b'.repeat(40), pull_requests: [{ number: 5 }, { number: 5 }, { number: 6 }] } }))
     .toEqual([{ kind: 'pull-requests', numbers: [5, 6] }])
   // A pull request from a fork has an empty list, so the head commit is looked up instead.
@@ -305,10 +314,26 @@ test('accepts only signed webhooks and queues their job', async () => {
   expect(await receiveGitHubWebhook({ credentials, queue }, { ...delivery, signature: 'sha256=' + '0'.repeat(64) })).toEqual({ kind: 'unauthorized' })
   expect(queue.sent).toEqual([])
   expect(await receiveGitHubWebhook({ credentials, queue }, delivery)).toEqual({ kind: 'accepted' })
-  expect(queue.sent).toEqual([
-    { job: { installationId: '7', repositoryId: '42', repository: 'acme/app', attempt: 0, kind: 'pull-requests', numbers: [5] }, delaySeconds: 0 },
-    { job: { installationId: '7', repositoryId: '42', repository: 'acme/app', attempt: 0, kind: 'activity-issue', number: 5 }, delaySeconds: 0 },
+  // Both jobs of the delivery travel as one message, so a failed send queues neither.
+  expect(queue.sent).toEqual([{
+    job: {
+      installationId: '7', repositoryId: '42', repository: 'acme/app', attempt: 0, kind: 'fan-out',
+      jobs: [{ kind: 'pull-requests', numbers: [5] }, { kind: 'activity-issue', number: 5 }],
+    },
+    delaySeconds: 0,
+  }])
+  // The worker queues the parts; a link is not needed for that, each part checks it.
+  const fanOut = queue.sent[0]?.job
+  if (fanOut === undefined) throw new Error('job expected')
+  expect(parseGitHubSyncJob(JSON.parse(JSON.stringify(fanOut)))).toEqual(fanOut)
+  queue.sent.length = 0
+  expect(await processGitHubSyncJob({ store: new InMemoryGitHubIntegrationStore(), gateway: fakeGateway([]).gateway, queue, notifications: new InMemoryGitHubNotificationSink() }, WORKSPACE_ID, fanOut, new Date()))
+    .toMatchObject({ skipped: false })
+  expect(queue.sent.map((sent) => sent.job)).toEqual([
+    { installationId: '7', repositoryId: '42', repository: 'acme/app', attempt: 0, kind: 'pull-requests', numbers: [5] },
+    { installationId: '7', repositoryId: '42', repository: 'acme/app', attempt: 0, kind: 'activity-issue', number: 5 },
   ])
+  expect(() => parseGitHubSyncJob({ ...fanOut, jobs: [{ kind: 'fan-out', jobs: [] }] })).toThrow(TypeError)
   const invalid = new TextEncoder().encode('{')
   expect(await receiveGitHubWebhook({ credentials, queue }, { eventName: 'pull_request', signature: signGitHubWebhookBody(WEBHOOK_SECRET, invalid), rawBody: invalid }))
     .toEqual({ kind: 'invalid' })

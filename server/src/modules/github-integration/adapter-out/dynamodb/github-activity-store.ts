@@ -1,7 +1,7 @@
 import {
   BatchGetCommand,
   GetCommand,
-  PutCommand,
+  UpdateCommand,
   QueryCommand,
   TransactWriteCommand,
   type DynamoDBDocumentClient,
@@ -113,15 +113,31 @@ export class DynamoDbGitHubActivityStore implements GitHubActivityStore {
   /** Document client. */
   private readonly client: DynamoDBDocumentClient
 
+  /** Builds the check that the tenant is not closing, added to every copy and tombstone write. */
+  private readonly activeTenantCheck: ((workspaceId: string) => TransactItem) | undefined
+
   /**
    * Creates the store.
    *
    * @param tableName - Planning table.
    * @param client - Document client.
+   * @param activeTenantCheck - Builds the tenant lifecycle check of a write, so a job that read
+   *   GitHub before a closure began writes nothing after it; absent where no tenant lifecycle runs.
    */
-  constructor(tableName: string, client: DynamoDBDocumentClient) {
+  constructor(tableName: string, client: DynamoDBDocumentClient, activeTenantCheck?: (workspaceId: string) => TransactItem) {
     this.tableName = tableName
     this.client = client
+    this.activeTenantCheck = activeTenantCheck
+  }
+
+  /**
+   * Builds the tenant lifecycle check of a write, when this deployment has one.
+   *
+   * @param workspaceId - Workspace.
+   * @returns The check, or nothing.
+   */
+  private tenantChecks(workspaceId: string): TransactItem[] {
+    return this.activeTenantCheck ? [this.activeTenantCheck(workspaceId)] : []
   }
 
   /**
@@ -163,6 +179,7 @@ export class DynamoDbGitHubActivityStore implements GitHubActivityStore {
           },
         },
         this.linkCheck(workspaceId, record.repositoryId, linkRevision),
+        ...this.tenantChecks(workspaceId),
         ...oldKeys.filter((key) => !newKeys.includes(key)).map((key) => ({
           Delete: { TableName: this.tableName, Key: { workspaceId, recordKey: key } },
         })),
@@ -175,6 +192,8 @@ export class DynamoDbGitHubActivityStore implements GitHubActivityStore {
       if (outcome === 'written') return 'written'
       // The link changed: the job read a link that no longer stands, so nothing is written.
       if (outcome[1] === 'ConditionalCheckFailed') return 'stale'
+      // The tenant began closing after the job started: nothing more is written for it.
+      if (this.activeTenantCheck && outcome[2] === 'ConditionalCheckFailed') return 'stale'
     }
     // Each race was won by another write; the loop's next read shows whether this one is obsolete.
     throw writeContended()
@@ -220,6 +239,7 @@ export class DynamoDbGitHubActivityStore implements GitHubActivityStore {
           },
         },
         this.linkCheck(workspaceId, identity.repositoryId, linkRevision),
+        ...this.tenantChecks(workspaceId),
         this.cursorMark(workspaceId, identity.repositoryId),
         ...(current?.kind === 'record' ? githubActivityIndexKeys(current.record) : []).map((key) => ({
           Delete: { TableName: this.tableName, Key: { workspaceId, recordKey: key } },
@@ -229,6 +249,8 @@ export class DynamoDbGitHubActivityStore implements GitHubActivityStore {
       if (outcome === 'written') return 'deleted'
       // The link changed: a tombstone from a job that read the old link is not written.
       if (outcome[1] === 'ConditionalCheckFailed') return 'stale'
+      // The tenant began closing after the job started: nothing more is written for it.
+      if (this.activeTenantCheck && outcome[2] === 'ConditionalCheckFailed') return 'stale'
     }
     throw writeContended()
   }
@@ -255,7 +277,8 @@ export class DynamoDbGitHubActivityStore implements GitHubActivityStore {
 
   /**
    * Builds the update that marks a repository as holding copies or tombstones, so the reconcile
-   * finds them after an unlink.
+   * finds them after an unlink, and counts the write so a purge that listed the cursor before it
+   * keeps the cursor.
    *
    * @param workspaceId - Workspace.
    * @param repositoryId - Repository.
@@ -266,8 +289,8 @@ export class DynamoDbGitHubActivityStore implements GitHubActivityStore {
       Update: {
         TableName: this.tableName,
         Key: { workspaceId, recordKey: `${CURSOR_PREFIX}${repositoryId}` },
-        UpdateExpression: 'SET entryType = :cursorType, schemaVersion = :schemaVersion, repositoryId = :repositoryId',
-        ExpressionAttributeValues: { ':cursorType': CURSOR_TYPE, ':schemaVersion': SCHEMA_VERSION, ':repositoryId': repositoryId },
+        UpdateExpression: 'SET entryType = :cursorType, schemaVersion = :schemaVersion, repositoryId = :repositoryId ADD marks :one',
+        ExpressionAttributeValues: { ':cursorType': CURSOR_TYPE, ':schemaVersion': SCHEMA_VERSION, ':repositoryId': repositoryId, ':one': 1 },
       },
     }
   }
@@ -334,18 +357,22 @@ export class DynamoDbGitHubActivityStore implements GitHubActivityStore {
    *
    * @param workspaceId - Workspace.
    * @param repositoryId - Repository.
-   * @param options - Type filter and bound.
+   * @param options - Type filter, start, and bound.
    * @param options.itemType - Only this type.
+   * @param options.afterItemId - With `itemType`, the item ID to start after.
    * @param options.limit - Most items read.
    * @returns Items, and whether more exist.
    */
   async listRepositoryActivity(
     workspaceId: string,
     repositoryId: string,
-    options: { itemType?: GitHubActivityItemType, limit: number },
+    options: { itemType?: GitHubActivityItemType, afterItemId?: string, limit: number },
   ): Promise<{ items: GitHubStoredActivity[], truncated: boolean }> {
     const prefix = `${ITEM_PREFIX}${repositoryId}#${options.itemType === undefined ? '' : `${options.itemType}#`}`
-    const rows = await this.query(workspaceId, prefix, options.limit + 1, true)
+    const after = options.itemType === undefined || options.afterItemId === undefined
+      ? undefined
+      : { workspaceId, recordKey: githubActivityRecordKey({ repositoryId, itemType: options.itemType, itemId: options.afterItemId }) }
+    const rows = await this.query(workspaceId, prefix, options.limit + 1, true, after)
     return {
       items: rows.slice(0, options.limit).map((row) => parseStoredRow(row, workspaceId)),
       truncated: rows.length > options.limit,
@@ -384,10 +411,11 @@ export class DynamoDbGitHubActivityStore implements GitHubActivityStore {
    *
    * @param workspaceId - Workspace.
    * @param stored - Item as listed.
+   * @returns `purged`, or `skipped`.
    */
-  async purgeActivity(workspaceId: string, stored: GitHubStoredActivity): Promise<void> {
+  async purgeActivity(workspaceId: string, stored: GitHubStoredActivity): Promise<'purged' | 'skipped'> {
     const identity = stored.kind === 'record' ? stored.record : stored.identity
-    await this.transact([
+    const outcome = await this.transact([
       this.unlinkedCheck(workspaceId, identity.repositoryId),
       {
         Delete: {
@@ -402,6 +430,7 @@ export class DynamoDbGitHubActivityStore implements GitHubActivityStore {
         Delete: { TableName: this.tableName, Key: { workspaceId, recordKey: key } },
       })),
     ])
+    return outcome === 'written' ? 'purged' : 'skipped'
   }
 
   /**
@@ -422,22 +451,51 @@ export class DynamoDbGitHubActivityStore implements GitHubActivityStore {
    * @param cursor - Cursor.
    */
   async putIngestCursor(workspaceId: string, cursor: GitHubIngestCursor): Promise<void> {
-    await this.client.send(new PutCommand({
+    const set = ['entryType = :cursorType', 'schemaVersion = :schemaVersion', 'repositoryId = :repositoryId']
+    const remove: string[] = []
+    const values: Record<string, unknown> = {
+      ':cursorType': CURSOR_TYPE,
+      ':schemaVersion': SCHEMA_VERSION,
+      ':repositoryId': cursor.repositoryId,
+      ':one': 1,
+    }
+    for (const field of ['reconciledAt', 'linkRevision', 'continueFrom', 'continuePage', 'recheckAfter'] as const) {
+      const value = cursor[field]
+      if (value === undefined) {
+        remove.push(field)
+      } else {
+        set.push(`${field} = :${field}`)
+        values[`:${field}`] = value
+      }
+    }
+    // An update keeps the count of writes, which a purge compares, and adds this one.
+    await this.client.send(new UpdateCommand({
       TableName: this.tableName,
-      Item: { workspaceId, recordKey: `${CURSOR_PREFIX}${cursor.repositoryId}`, entryType: CURSOR_TYPE, schemaVersion: SCHEMA_VERSION, ...cursor },
+      Key: { workspaceId, recordKey: `${CURSOR_PREFIX}${cursor.repositoryId}` },
+      UpdateExpression: `SET ${set.join(', ')}${remove.length > 0 ? ` REMOVE ${remove.join(', ')}` : ''} ADD marks :one`,
+      ExpressionAttributeValues: values,
     })).catch((error: unknown) => storageFailure(error))
   }
 
   /**
-   * Removes a comparison cursor.
+   * Removes a comparison cursor while its repository is unlinked and nothing touched it since it
+   * was listed.
    *
    * @param workspaceId - Workspace.
-   * @param repositoryId - Repository.
+   * @param cursor - Cursor as listed.
    */
-  async deleteIngestCursor(workspaceId: string, repositoryId: string): Promise<void> {
+  async deleteIngestCursor(workspaceId: string, cursor: GitHubIngestCursor): Promise<void> {
     await this.transact([
-      this.unlinkedCheck(workspaceId, repositoryId),
-      { Delete: { TableName: this.tableName, Key: { workspaceId, recordKey: `${CURSOR_PREFIX}${repositoryId}` } } },
+      this.unlinkedCheck(workspaceId, cursor.repositoryId),
+      {
+        Delete: {
+          TableName: this.tableName,
+          Key: { workspaceId, recordKey: `${CURSOR_PREFIX}${cursor.repositoryId}` },
+          ...(cursor.marks === undefined
+            ? { ConditionExpression: 'attribute_not_exists(marks)' }
+            : { ConditionExpression: 'marks = :marks', ExpressionAttributeValues: { ':marks': cursor.marks } }),
+        },
+      },
     ])
   }
 
@@ -490,11 +548,18 @@ export class DynamoDbGitHubActivityStore implements GitHubActivityStore {
    * @param prefix - Record key prefix.
    * @param limit - Most rows read.
    * @param forward - Whether to read in ascending key order.
+   * @param after - Key to start after.
    * @returns The rows.
    */
-  private async query(workspaceId: string, prefix: string, limit: number, forward: boolean): Promise<Record<string, unknown>[]> {
+  private async query(
+    workspaceId: string,
+    prefix: string,
+    limit: number,
+    forward: boolean,
+    after?: Record<string, unknown>,
+  ): Promise<Record<string, unknown>[]> {
     const rows: Record<string, unknown>[] = []
-    let startKey: Record<string, unknown> | undefined
+    let startKey: Record<string, unknown> | undefined = after
     do {
       const result = await this.client.send(new QueryCommand({
         TableName: this.tableName,
@@ -595,8 +660,7 @@ export class InMemoryGitHubActivityStore implements GitHubActivityStore {
     for (const key of githubActivityIndexKeys(record)) {
       this.indexes.set(`${workspaceId}\0${key}`, { repositoryId: record.repositoryId, itemType: record.itemType, itemId: record.itemId })
     }
-    const cursorKey = `${workspaceId}\0${record.repositoryId}`
-    if (!this.cursors.has(cursorKey)) this.cursors.set(cursorKey, { repositoryId: record.repositoryId })
+    this.markCursor(workspaceId, record.repositoryId)
     return 'written'
   }
 
@@ -621,8 +685,7 @@ export class InMemoryGitHubActivityStore implements GitHubActivityStore {
     const current = await this.getActivity(workspaceId, identity)
     if (current && currentSyncedAt(current) >= syncedAt) return 'stale'
     if (await this.linkRevision(workspaceId, identity.repositoryId) !== linkRevision) return 'stale'
-    const cursorKey = `${workspaceId}\0${identity.repositoryId}`
-    if (!this.cursors.has(cursorKey)) this.cursors.set(cursorKey, { repositoryId: identity.repositoryId })
+    this.markCursor(workspaceId, identity.repositoryId)
     if (current?.kind === 'record') this.removeIndexes(workspaceId, current.record)
     const { repositoryId, itemType, itemId } = identity
     this.items.set(`${workspaceId}\0${githubActivityRecordKey(identity)}`, {
@@ -685,18 +748,26 @@ export class InMemoryGitHubActivityStore implements GitHubActivityStore {
    *
    * @param workspaceId - Workspace.
    * @param repositoryId - Repository.
-   * @param options - Filter and bound.
+   * @param options - Filter, start, and bound.
    * @param options.itemType - Only this type.
+   * @param options.afterItemId - With `itemType`, the item ID to start after.
    * @param options.limit - Bound.
    * @returns Items.
    */
   async listRepositoryActivity(
     workspaceId: string,
     repositoryId: string,
-    options: { itemType?: GitHubActivityItemType, limit: number },
+    options: { itemType?: GitHubActivityItemType, afterItemId?: string, limit: number },
   ): Promise<{ items: GitHubStoredActivity[], truncated: boolean }> {
     const prefix = `${workspaceId}\0${ITEM_PREFIX}${repositoryId}#${options.itemType === undefined ? '' : `${options.itemType}#`}`
-    const items = [...this.items].filter(([key]) => key.startsWith(prefix)).sort(([a], [b]) => a.localeCompare(b)).map(([, item]) => structuredClone(item))
+    const after = options.itemType === undefined || options.afterItemId === undefined
+      ? undefined
+      : `${workspaceId}\0${githubActivityRecordKey({ repositoryId, itemType: options.itemType, itemId: options.afterItemId })}`
+    // Keys compare by UTF-16 code units, as DynamoDB orders the ASCII record keys.
+    const items = [...this.items]
+      .filter(([key]) => key.startsWith(prefix) && (after === undefined || key > after))
+      .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+      .map(([, item]) => structuredClone(item))
     return { items: items.slice(0, options.limit), truncated: items.length > options.limit }
   }
 
@@ -732,14 +803,16 @@ export class InMemoryGitHubActivityStore implements GitHubActivityStore {
    *
    * @param workspaceId - Workspace.
    * @param stored - Item as listed.
+   * @returns `purged`, or `skipped`.
    */
-  async purgeActivity(workspaceId: string, stored: GitHubStoredActivity): Promise<void> {
+  async purgeActivity(workspaceId: string, stored: GitHubStoredActivity): Promise<'purged' | 'skipped'> {
     const identity = stored.kind === 'record' ? stored.record : stored.identity
-    if (await this.linkRevision(workspaceId, identity.repositoryId) !== null) return
+    if (await this.linkRevision(workspaceId, identity.repositoryId) !== null) return 'skipped'
     const current = await this.getActivity(workspaceId, identity)
-    if (!current || currentSyncedAt(current) !== currentSyncedAt(stored)) return
+    if (!current || currentSyncedAt(current) !== currentSyncedAt(stored)) return 'skipped'
     if (current.kind === 'record') this.removeIndexes(workspaceId, current.record)
     this.items.delete(`${workspaceId}\0${githubActivityRecordKey(identity)}`)
+    return 'purged'
   }
 
   /**
@@ -759,18 +832,34 @@ export class InMemoryGitHubActivityStore implements GitHubActivityStore {
    * @param cursor - Cursor.
    */
   async putIngestCursor(workspaceId: string, cursor: GitHubIngestCursor): Promise<void> {
-    this.cursors.set(`${workspaceId}\0${cursor.repositoryId}`, { ...cursor })
+    const key = `${workspaceId}\0${cursor.repositoryId}`
+    const { marks: _ignored, ...fields } = cursor
+    this.cursors.set(key, { ...fields, marks: (this.cursors.get(key)?.marks ?? 0) + 1 })
   }
 
   /**
-   * Removes a cursor while its repository is not linked.
+   * Marks a repository as holding copies, counting the write as the store's update does.
    *
    * @param workspaceId - Workspace.
    * @param repositoryId - Repository.
    */
-  async deleteIngestCursor(workspaceId: string, repositoryId: string): Promise<void> {
-    if (await this.linkRevision(workspaceId, repositoryId) !== null) return
-    this.cursors.delete(`${workspaceId}\0${repositoryId}`)
+  private markCursor(workspaceId: string, repositoryId: string): void {
+    const key = `${workspaceId}\0${repositoryId}`
+    const current = this.cursors.get(key) ?? { repositoryId }
+    this.cursors.set(key, { ...current, marks: (current.marks ?? 0) + 1 })
+  }
+
+  /**
+   * Removes a cursor while its repository is not linked and nothing touched it since it was listed.
+   *
+   * @param workspaceId - Workspace.
+   * @param cursor - Cursor as listed.
+   */
+  async deleteIngestCursor(workspaceId: string, cursor: GitHubIngestCursor): Promise<void> {
+    if (await this.linkRevision(workspaceId, cursor.repositoryId) !== null) return
+    const key = `${workspaceId}\0${cursor.repositoryId}`
+    if (this.cursors.get(key)?.marks !== cursor.marks) return
+    this.cursors.delete(key)
   }
 
   /**
@@ -941,12 +1030,15 @@ function parseStoredRow(row: Record<string, unknown>, workspaceId: string): GitH
 function parseCursorRow(row: Record<string, unknown>, workspaceId: string): GitHubIngestCursor {
   const { repositoryId } = row
   if (
-    row.workspaceId !== workspaceId || row.entryType !== CURSOR_TYPE ||
+    row.workspaceId !== workspaceId || row.entryType !== CURSOR_TYPE || row.schemaVersion !== SCHEMA_VERSION ||
     typeof repositoryId !== 'string' || !GITHUB_REPOSITORY_ID_PATTERN.test(repositoryId) ||
     row.recordKey !== `${CURSOR_PREFIX}${repositoryId}` ||
     !optional(row.reconciledAt, (value) => typeof value === 'string') ||
     !optional(row.linkRevision, (value) => typeof value === 'number' && Number.isSafeInteger(value)) ||
-    !optional(row.continueFrom, (value) => typeof value === 'string')
+    !optional(row.continueFrom, (value) => typeof value === 'string') ||
+    !optional(row.continuePage, (value) => typeof value === 'number' && Number.isSafeInteger(value) && value > 1) ||
+    !optional(row.marks, (value) => typeof value === 'number' && Number.isSafeInteger(value) && value > 0) ||
+    !optional(row.recheckAfter, isRecheckPosition)
   ) {
     throw corrupt()
   }
@@ -955,7 +1047,22 @@ function parseCursorRow(row: Record<string, unknown>, workspaceId: string): GitH
     ...(typeof row.reconciledAt === 'string' ? { reconciledAt: row.reconciledAt } : {}),
     ...(typeof row.linkRevision === 'number' ? { linkRevision: row.linkRevision } : {}),
     ...(typeof row.continueFrom === 'string' ? { continueFrom: row.continueFrom } : {}),
+    ...(typeof row.continuePage === 'number' ? { continuePage: row.continuePage } : {}),
+    ...(typeof row.marks === 'number' ? { marks: row.marks } : {}),
+    ...(isRecheckPosition(row.recheckAfter) ? { recheckAfter: { itemType: row.recheckAfter.itemType, itemId: row.recheckAfter.itemId } } : {}),
   }
+}
+
+/**
+ * Reports whether a stored value is where a comment recheck continues.
+ *
+ * @param value - Stored value.
+ * @returns Whether it names a comment type and a numeric comment ID.
+ */
+function isRecheckPosition(value: unknown): value is { itemType: 'comment' | 'review-comment', itemId: string } {
+  return typeof value === 'object' && value !== null && 'itemType' in value && 'itemId' in value &&
+    (value.itemType === 'comment' || value.itemType === 'review-comment') &&
+    typeof value.itemId === 'string' && /^[1-9][0-9]{0,19}$/u.test(value.itemId)
 }
 
 /**
