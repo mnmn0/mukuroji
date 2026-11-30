@@ -42,6 +42,7 @@ export const Saved: Story = {
     const canvas = within(canvasElement)
     await userEvent.selectOptions(canvas.getByLabelText('Refero 区分'), 'operations')
     await userEvent.selectOptions(canvas.getByRole('combobox', { name: 'タスク' }), 'wi-export')
+    await expect(canvas.getByRole('button', { name: '区分を追加' })).toBeEnabled()
     await userEvent.click(canvas.getByRole('button', { name: '区分を追加' }))
     await userEvent.click(canvas.getByRole('button', { name: '区分を保存' }))
     await expect(args.onSave).toHaveBeenCalledWith({
@@ -49,6 +50,21 @@ export const Saved: Story = {
       workItems: { 'wi-login': 'maintenance', 'wi-export': 'new-development' },
       expectedRevision: 3,
     })
+  },
+}
+
+/** Every category is retired, so a chosen task still cannot get an override. */
+export const NoActiveCategory: Story = {
+  args: {
+    settings: {
+      ...DEFAULT_WORKSPACE_INVESTMENT_CATEGORY_SETTINGS,
+      categories: DEFAULT_WORKSPACE_INVESTMENT_CATEGORY_SETTINGS.categories.map((category) => ({ ...category, active: false })),
+    },
+  },
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement)
+    await userEvent.selectOptions(canvas.getByRole('combobox', { name: 'タスク' }), 'wi-export')
+    await expect(canvas.getByRole('button', { name: '区分を追加' })).toBeDisabled()
   },
 }
 

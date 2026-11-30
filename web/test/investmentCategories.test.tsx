@@ -4,7 +4,9 @@ import { DEFAULT_WORKSPACE_INVESTMENT_CATEGORY_SETTINGS, type WorkspaceInvestmen
 import { getTeamInvestmentAssignments, saveTeamInvestmentAssignments } from '../src/features/time-tracking/api/investmentAssignments'
 import { downloadTimeTrackingCsv, getTimeTrackingSummary } from '../src/features/time-tracking/api/timeReport'
 import {
+  canAddWorkItemOverride,
   listInvestmentCategoryChoices,
+  resolveNewOverrideCategoryKey,
   setProjectInvestmentCategory,
   setWorkItemInvestmentCategory,
   isInvestmentAssignmentsEditorLocked,
@@ -214,16 +216,25 @@ test('offers no override to add while the Workspace has no active category', () 
     ...settings,
     categories: settings.categories.map((category) => ({ ...category, active: false })),
   }
-  const markup = renderToStaticMarkup(
-    <InvestmentAssignmentsPanel
-      onRetry={noop}
-      onSave={async () => undefined}
-      projects={[]}
-      settings={retired}
-      t={en}
-      view={{ canEdit: true, assignments: { teamId: 'core', revision: 1, projects: {}, workItems: {} } }}
-      workItems={[{ id: 'wi-1', name: 'Fix login' }]}
-    />,
-  )
-  expect(markup).toMatch(new RegExp(`<button[^>]*disabled=""[^>]*>${en('timeTracking.investment.add')}</button>`))
+  const oneActive: WorkspaceInvestmentCategorySettings = {
+    ...settings,
+    categories: settings.categories.map((category, index) => ({ ...category, active: index === 1 })),
+  }
+  // A Work Item is chosen in both cases, so only the category decides.
+  expect(canAddWorkItemOverride(false, 'wi-1', resolveNewOverrideCategoryKey(retired, ''))).toBe(false)
+  expect(canAddWorkItemOverride(false, 'wi-1', resolveNewOverrideCategoryKey(retired, 'new-development'))).toBe(false)
+  expect(canAddWorkItemOverride(false, 'wi-1', resolveNewOverrideCategoryKey(oneActive, ''))).toBe(true)
+  expect(canAddWorkItemOverride(false, '', resolveNewOverrideCategoryKey(oneActive, ''))).toBe(false)
+  expect(canAddWorkItemOverride(true, 'wi-1', resolveNewOverrideCategoryKey(oneActive, ''))).toBe(false)
+})
+
+test('falls back from a retired chosen category to the first active one', () => {
+  const firstRetired: WorkspaceInvestmentCategorySettings = {
+    ...settings,
+    categories: settings.categories.map((category, index) => ({ ...category, active: index !== 0 })),
+  }
+  // The first category is retired; the second is the first active one.
+  expect(resolveNewOverrideCategoryKey(firstRetired, 'maintenance')).toBe('maintenance')
+  expect(resolveNewOverrideCategoryKey(firstRetired, 'new-development')).toBe('enhancement')
+  expect(resolveNewOverrideCategoryKey(undefined, 'new-development')).toBe('')
 })

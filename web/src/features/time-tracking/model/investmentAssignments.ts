@@ -164,3 +164,33 @@ export function isInvestmentAssignmentsEditorLocked(
 ): boolean {
   return isSaving || staleDraft !== undefined
 }
+
+/**
+ * Returns the category a new Work Item override gets.
+ *
+ * A chosen category the Workspace has since retired falls back to the first active one, so a
+ * retired category is never newly assigned.
+ *
+ * @param settings - Workspace investment category settings, if loaded.
+ * @param chosen - Category key the manager chose, or an empty string.
+ * @returns The chosen key while it is active, else the first active key, else an empty string.
+ */
+export function resolveNewOverrideCategoryKey(
+  settings: WorkspaceInvestmentCategorySettings | undefined,
+  chosen: string,
+): string {
+  const active = settings?.categories.filter((category) => category.active) ?? []
+  return active.some((category) => category.key === chosen) ? chosen : active[0]?.key ?? ''
+}
+
+/**
+ * Returns whether a Work Item override can be added.
+ *
+ * @param isLocked - Whether the editor refuses edits.
+ * @param workItemId - Chosen Work Item ID, or an empty string.
+ * @param categoryKey - Resolved category key, or an empty string when no category is active.
+ * @returns Whether the add button is enabled.
+ */
+export function canAddWorkItemOverride(isLocked: boolean, workItemId: string, categoryKey: string): boolean {
+  return !isLocked && workItemId !== '' && categoryKey !== ''
+}
