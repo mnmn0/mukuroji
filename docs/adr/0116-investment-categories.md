@@ -46,7 +46,7 @@
   区分は工数の集計のためだけの情報なので、工数の側に Team ごとの割り当て表を持たせた。
 - 作業区分（ADR 0047）に Capex・Opex を持たせる: 同じ作業区分でも投資区分は Project によって違うので表せない。
 - Analytics の metric にする: Analytics の fact は Work Item の状態で、工数 entry を持たない。今回は工数の集計に入れ、
-  Analytics への取り込みは工数を Analytics の fact に入れるときに扱う。
+  Analytics への取り込みは #859 で扱う（2026-11-30 Shinji の判断で #836 から分けた）。
 
 ## 結果
 
