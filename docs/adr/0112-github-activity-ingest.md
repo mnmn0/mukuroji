@@ -1,6 +1,6 @@
 # 0112. GitHub の issue・pull request・コメント・レビュー・CI・commit・repo の文書を読み取り専用の写しとして Planning table に置き、Work Item key で引く
 
-- 状態: 提案
+- 状態: 採用
 - 日付: 2026-11-28
 - 関連: Issue #827、ADR 0079（GitHub App と pull request の snapshot）、ADR 0113（Slack の取り込み）、
   [docs/github-integration.md](../github-integration.md)
