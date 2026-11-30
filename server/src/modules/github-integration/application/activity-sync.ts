@@ -9,6 +9,7 @@ import {
   type GitHubActivityRead,
   type GitHubActivityRecord,
 } from '../domain/activity'
+import { GitHubIntegrationError } from '../domain/github-integration-error'
 import type { GitHubActivityJobTarget } from '../domain/sync-jobs'
 import type {
   GitHubActivityGateway,
@@ -302,6 +303,10 @@ async function compareListing(
   // out of the second and shifts the rest forward, so a count would pass over an unread item. The
   // item counts only while it is still in that second; edited, it is listed later and passes over
   // nothing. When it is not in the pages read, nothing is passed over and the pages are written again.
+  // The listing was read by the repository's name, and listed issues carry no repository ID: the
+  // name is read again through the ID before anything is written, so a rename that gave the name to
+  // another repository during the read writes none of its items under this link.
+  await confirmRepositoryName(dependencies, reference)
   const reachedIndex = after === undefined
     ? -1
     : list.items.findIndex((item) => listingItemKey(item) === after && updateSecond(item) === previous?.continueFrom)
@@ -356,6 +361,23 @@ function updateSecond(item: GitHubActivityRead): string {
  */
 function listingItemKey(item: GitHubActivityRead): string {
   return githubActivityItemKey(item.itemType, item.itemId)
+}
+
+/**
+ * Confirms that the repository's name still names the linked repository, read through its ID.
+ *
+ * @param dependencies - Gateway.
+ * @param reference - Repository, with the name the reads used.
+ * @throws GitHubIntegrationError A retryable `GitHubRepositoryRenamed` when the name changed or the
+ *   repository cannot be read, so the listing keeps its position and is read again.
+ */
+async function confirmRepositoryName(dependencies: GitHubActivityDependencies, reference: GitHubRepositoryReference): Promise<void> {
+  const name = await dependencies.gateway.readRepositoryName(reference)
+  if (name === null || name.toLowerCase() !== reference.repository.toLowerCase()) {
+    throw new GitHubIntegrationError('unavailable', 'GitHubRepositoryRenamed', 'The GitHub repository was renamed during the comparison.', {
+      retryable: true,
+    })
+  }
 }
 
 /**

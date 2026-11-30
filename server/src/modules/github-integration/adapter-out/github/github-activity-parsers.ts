@@ -234,9 +234,17 @@ export function parseGitHubDocument(
   reference: GitHubRepositoryReference,
   syncedAt: string,
 ): GitHubActivityRead | null {
-  // A directory at the path answers with the array of its entries: the file is gone.
-  if (Array.isArray(value)) return null
+  // A directory at the path answers with the array of its entries: the file is gone. An array that
+  // is not a listing of entries is a malformed answer, which fails rather than removes the copy.
+  if (Array.isArray(value)) {
+    const entries: unknown[] = value
+    if (!entries.every((entry) => isRecord(entry) && typeof entry.type === 'string' && typeof entry.path === 'string')) throw unexpected('contents')
+    return null
+  }
   const file = requireRecord(value, 'contents')
+  // Every contents object names its type and blob; without them the answer is malformed, not a
+  // file that cannot be stored.
+  if (typeof file.type !== 'string' || typeof file.sha !== 'string') throw unexpected('contents')
   if (
     file.type !== 'file' || file.encoding !== 'base64' || typeof file.content !== 'string' ||
     typeof file.size !== 'number' || file.size > GITHUB_DOCUMENT_MAX_BYTES || typeof file.sha !== 'string'

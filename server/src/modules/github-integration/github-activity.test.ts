@@ -842,7 +842,11 @@ test('parses REST issues, pull requests, comments, reviews, check suites, and do
   expect(parseGitHubDocument({ type: 'file', encoding: 'base64', content, size: 11, sha: 'c'.repeat(40), html_url: 'https://github.com/acme/app/blob/main/docs/a.md' }, 'docs/a.md', 'main', reference, syncedAt))
     .toMatchObject({ title: 'Spec', text: '# Spec\nMK-1', blobSha: 'c'.repeat(40), itemId: githubDocumentItemId('docs/a.md') })
   // A directory at the path answers with its entries: the file is gone, not a malformed answer.
-  expect(parseGitHubDocument([{ type: 'file', name: 'b.md' }], 'docs/a.md', 'main', reference, syncedAt)).toBeNull()
+  expect(parseGitHubDocument([{ type: 'file', name: 'b.md', path: 'docs/a.md/b.md' }], 'docs/a.md', 'main', reference, syncedAt)).toBeNull()
+  expect(parseGitHubDocument([], 'docs/a.md', 'main', reference, syncedAt)).toBeNull()
+  // A malformed answer fails, so it does not remove the copy.
+  expect(() => parseGitHubDocument([null], 'docs/a.md', 'main', reference, syncedAt)).toThrow()
+  expect(() => parseGitHubDocument({}, 'docs/a.md', 'main', reference, syncedAt)).toThrow()
   expect(parseGitHubDocument({ type: 'file', encoding: 'base64', content: Buffer.from([0xff, 0xfe]).toString('base64'), size: 2, sha: 'c'.repeat(40), html_url: 'https://github.com/x' }, 'docs/a.md', 'main', reference, syncedAt))
     .toBeNull()
 })
@@ -1205,6 +1209,21 @@ test('goes on with a listing when a pull request\'s reviews cannot be read, then
   await compareGitHubRepository(dependencies, WORKSPACE_ID, link, reference, new Date('2026-11-29T05:00:00Z'))
   expect((await store.getActivity(WORKSPACE_ID, { repositoryId: '42', itemType: 'review', itemId: '7' }))?.kind).toBe('record')
   expect((await store.listIngestCursors(WORKSPACE_ID))[0]?.pullRequestRetries).toBeUndefined()
+})
+
+test('writes nothing a listing read once the repository\'s name names another repository', async () => {
+  const { store, gateway, dependencies } = await fixtures()
+  gateway.updatedIssues = [read({ kind: 'pull-request', title: 'Another repository', branch: undefined })]
+  // The repository is renamed while the listing is read, and another repository takes its old name.
+  const listUpdatedIssues = gateway.listUpdatedIssues.bind(gateway)
+  gateway.listUpdatedIssues = async (...args) => {
+    gateway.names.set('42', 'acme/renamed')
+    return listUpdatedIssues(...args)
+  }
+  await expect(compareGitHubRepository(dependencies, WORKSPACE_ID, link, reference, new Date('2026-11-28T05:00:00Z'))).rejects.toMatchObject({ code: 'GitHubRepositoryRenamed', retryable: true })
+  expect(await store.getActivity(WORKSPACE_ID, { repositoryId: '42', itemType: 'issue', itemId: '12' })).toBeNull()
+  // The listing keeps the start of its window, so the next comparison reads it with the new name.
+  expect((await store.listIngestCursors(WORKSPACE_ID))[0]?.listings?.issue).toMatchObject({ startFrom: '2026-08-30T05:00:00.000Z' })
 })
 
 test('stores a pull request\'s reviews when its check suites cannot be read, and reads it again next time', async () => {
