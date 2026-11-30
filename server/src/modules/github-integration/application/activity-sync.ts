@@ -214,8 +214,7 @@ export async function compareGitHubRepository(
   for (const number of ordered) {
     const from = previousResume?.number === number ? previousResume.from : 0
     if (clock.spent()) {
-      retries.add(number)
-      if (from > 0 && resume.next === undefined) resume.next = { number, from }
+      keepWithPosition(retries, resume, number, from)
       continue
     }
     await readPullRequestActivity(dependencies, reference, writer, clock, number, retries, failures, resume, from)
@@ -411,7 +410,8 @@ async function confirmRepositoryName(dependencies: GitHubActivityDependencies, r
  * @param number - Pull request number.
  * @param retries - Pull requests to read again next time; this one is added on failure and removed on success.
  * @param failures - Failures of this run.
- * @param resume - Set to where writing stopped when the time runs out.
+ * @param resume - Set to where writing stopped when the time runs out or the read fails, unless
+ *   another pull request already holds it.
  * @param from - How many of the listed items an earlier comparison already wrote. GitHub lists
  *   reviews and check suites oldest first, so new ones come after them; a new review before the
  *   check suites moves them one place later, and the review then left out also moves the pull
@@ -430,24 +430,40 @@ async function readPullRequestActivity(
   resume: PullRequestResumeHolder,
   from: number,
 ): Promise<boolean> {
+  let written = from
   try {
     const read = await dependencies.gateway.listPullRequestActivity(reference, number, clock.readTime())
     // The reviews are stored even when the check suites could not be read after them.
-    for (let index = from; index < read.items.length; index += 1) {
-      if (clock.spent()) {
-        if (!keepForRetry(retries, number)) return false
-        if (index > 0) resume.next = { number, from: index }
-        return true
-      }
-      await writer.write(read.items[index])
+    for (; written < read.items.length; written += 1) {
+      if (clock.spent()) return keepWithPosition(retries, resume, number, written)
+      await writer.write(read.items[written])
     }
     if (read.failure !== undefined) throw read.failure
     retries.delete(number)
     return true
   } catch (error) {
     failures.push(error)
-    return keepForRetry(retries, number)
+    // A read that fails keeps the position it started from, or reached, so the pull request does
+    // not write its first items again once GitHub answers.
+    return keepWithPosition(retries, resume, number, written)
   }
+}
+
+/**
+ * Keeps a pull request to read again, with how many of its items were written when some were. The
+ * one resume position of a run goes to the first pull request that needs it; the comparison reads
+ * that one first next time, so it is not taken from it before it finishes.
+ *
+ * @param retries - Pull requests to read again next time.
+ * @param resume - Where writing a pull request's items continues.
+ * @param number - Pull request number.
+ * @param written - How many of its listed items were written.
+ * @returns Whether it is kept.
+ */
+function keepWithPosition(retries: Set<number>, resume: PullRequestResumeHolder, number: number, written: number): boolean {
+  if (!keepForRetry(retries, number)) return false
+  if (written > 0 && resume.next === undefined) resume.next = { number, from: written }
+  return true
 }
 
 /** Where writing the reviews and check suites of a pull request stopped in this run. */
