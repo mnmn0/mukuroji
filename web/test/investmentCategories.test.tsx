@@ -7,6 +7,7 @@ import {
   listInvestmentCategoryChoices,
   setProjectInvestmentCategory,
   setWorkItemInvestmentCategory,
+  isInvestmentAssignmentsEditorLocked,
   splitInvestmentAssignmentsDraft,
 } from '../src/features/time-tracking/model/investmentAssignments'
 import { timeReportFixtureInvestmentSummary, timeReportFixtureRange } from '../src/features/time-tracking/reportFixtures'
@@ -182,6 +183,10 @@ test('keeps edits made from an older revision apart instead of dropping them', (
   expect(splitInvestmentAssignmentsDraft({ revision: 2, value }, 3)).toEqual({ stale: value })
   expect(splitInvestmentAssignmentsDraft(undefined, 3)).toEqual({})
   expect(splitInvestmentAssignmentsDraft({ revision: 2, value }, undefined)).toEqual({})
+  // Until the manager reapplies or discards the kept edits, editing and saving are refused.
+  expect(isInvestmentAssignmentsEditorLocked(false, value)).toBe(true)
+  expect(isInvestmentAssignmentsEditorLocked(true, undefined)).toBe(true)
+  expect(isInvestmentAssignmentsEditorLocked(false, undefined)).toBe(false)
   expect(en('timeTracking.investment.reapplyDraft')).not.toBe('timeTracking.investment.reapplyDraft')
   expect(ja('timeTracking.investment.discardDraft')).not.toBe('timeTracking.investment.discardDraft')
 })

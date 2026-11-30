@@ -101,3 +101,20 @@ export function splitInvestmentAssignmentsDraft(
   if (!draft || savedRevision === undefined) return {}
   return draft.revision === savedRevision ? { current: draft.value } : { stale: draft.value }
 }
+
+/**
+ * Returns whether the assignment editor must refuse edits and saves.
+ *
+ * While a stale draft waits to be reapplied or discarded, an edit or save would start from the
+ * newer list and replace the kept edits, so both wait for that choice.
+ *
+ * @param isSaving - Whether a save is in flight.
+ * @param staleDraft - Edits a newer save left behind, if any.
+ * @returns Whether the editor's fields and save button are disabled.
+ */
+export function isInvestmentAssignmentsEditorLocked(
+  isSaving: boolean,
+  staleDraft: TeamInvestmentAssignments | undefined,
+): boolean {
+  return isSaving || staleDraft !== undefined
+}

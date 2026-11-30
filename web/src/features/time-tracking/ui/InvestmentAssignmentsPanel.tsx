@@ -6,6 +6,7 @@ import {
   listInvestmentCategoryChoices,
   setProjectInvestmentCategory,
   setWorkItemInvestmentCategory,
+  isInvestmentAssignmentsEditorLocked,
   splitInvestmentAssignmentsDraft,
   type InvestmentAssignmentsDraft,
 } from '../model/investmentAssignments'
@@ -118,6 +119,8 @@ export function InvestmentAssignmentsPanel({
   // until the manager reapplies or discards it, so a revision conflict never drops edits silently.
   const { current: currentDraft, stale: staleDraft } = splitInvestmentAssignmentsDraft(draft, saved?.revision)
   const current = currentDraft ?? (saved ? { projects: saved.projects, workItems: saved.workItems } : undefined)
+  // Editing or saving the newer list would replace the kept edits, so both wait for that choice.
+  const isLocked = isInvestmentAssignmentsEditorLocked(isSaving, staleDraft)
   const projectRows = withStoredIds(projects, Object.keys(saved?.projects ?? {}))
   const workItemNames = new Map(withStoredIds(workItems, Object.keys(saved?.workItems ?? {})).map((row) => [row.id, row.name]))
   const overrideIds = current ? Object.keys(current.workItems) : []
@@ -130,7 +133,7 @@ export function InvestmentAssignmentsPanel({
    * @param update - Changes the copy of the current draft.
    */
   const edit = (update: (value: TeamInvestmentAssignments) => TeamInvestmentAssignments) => {
-    if (!saved || !current) return
+    if (!saved || !current || staleDraft) return
     setMessage(undefined)
     setDraft({ revision: saved.revision, value: update(current) })
   }
@@ -150,7 +153,7 @@ export function InvestmentAssignmentsPanel({
    */
   const submit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault()
-    if (isSaving || !saved || !current) return
+    if (isLocked || !saved || !current) return
     setIsSaving(true)
     setMessage(undefined)
     try {
@@ -220,7 +223,7 @@ export function InvestmentAssignmentsPanel({
                     <span className="min-w-32 break-words text-sm font-medium text-[var(--workbench-text)]">{row.name}</span>
                     <CategorySelect
                       allowsEmpty
-                      disabled={isSaving}
+                      disabled={isLocked}
                       label={`${row.name} ${t('timeTracking.investment.category')}`}
                       onChange={(key) => edit((value) => setProjectInvestmentCategory(value, row.id, key))}
                       savedKey={saved.projects[row.id]}
@@ -247,7 +250,7 @@ export function InvestmentAssignmentsPanel({
                       <span className="min-w-32 break-words text-sm font-medium text-[var(--workbench-text)]">{name}</span>
                       <CategorySelect
                         allowsEmpty={false}
-                        disabled={isSaving}
+                        disabled={isLocked}
                         label={`${name} ${t('timeTracking.investment.category')}`}
                         onChange={(key) => edit((value) => setWorkItemInvestmentCategory(value, workItemId, key))}
                         savedKey={saved.workItems[workItemId]}
@@ -258,7 +261,7 @@ export function InvestmentAssignmentsPanel({
                       <button
                         aria-label={interpolate(t('timeTracking.investment.removeFor'), { name })}
                         className="workbench-button-secondary min-h-8 px-3"
-                        disabled={isSaving}
+                        disabled={isLocked}
                         onClick={() => edit((value) => setWorkItemInvestmentCategory(value, workItemId, ''))}
                         type="button"
                       >
@@ -275,7 +278,7 @@ export function InvestmentAssignmentsPanel({
                   {t('timeTracking.investment.addWorkItem')}
                   <select
                     className="workbench-input min-h-9 max-w-80 px-2"
-                    disabled={isSaving}
+                    disabled={isLocked}
                     onChange={(event) => setNewWorkItemId(event.target.value)}
                     value={newWorkItemId}
                   >
@@ -287,7 +290,7 @@ export function InvestmentAssignmentsPanel({
                   {t('timeTracking.investment.category')}
                   <CategorySelect
                     allowsEmpty={false}
-                    disabled={isSaving}
+                    disabled={isLocked}
                     label={t('timeTracking.investment.category')}
                     onChange={setNewCategory}
                     savedKey={undefined}
@@ -298,7 +301,7 @@ export function InvestmentAssignmentsPanel({
                 </label>
                 <button
                   className="workbench-button-secondary min-h-9 px-3"
-                  disabled={isSaving || newWorkItemId === ''}
+                  disabled={isLocked || newWorkItemId === ''}
                   onClick={addOverride}
                   type="button"
                 >
@@ -313,7 +316,7 @@ export function InvestmentAssignmentsPanel({
           </div>
           {message?.tone === 'error' ? <p className="text-sm font-semibold text-fg-red-700" role="alert">{message.text}</p> : null}
           <div>
-            <button className="workbench-button-primary min-h-9 px-3" disabled={isSaving} type="submit">{t('timeTracking.investment.save')}</button>
+            <button className="workbench-button-primary min-h-9 px-3" disabled={isLocked} type="submit">{t('timeTracking.investment.save')}</button>
           </div>
         </form>
       ) : null}
