@@ -183,7 +183,7 @@ export const timeTrackingMessages = {
   'timeTracking.investment.save': 'Save categories',
   'timeTracking.investment.saved': 'The investment categories were saved.',
   'timeTracking.investment.retired': '{name} (retired)',
-  'timeTracking.investment.staleDraft': 'Someone saved the categories while you were editing. The list shows what they saved. Your edits are kept: reapply them on top, or discard them.',
+  'timeTracking.investment.staleDraft': 'Someone saved the categories while you were editing. The list shows what they saved. Your edits are kept: reapply only the items you changed on top of theirs, or discard them.',
   'timeTracking.investment.reapplyDraft': 'Reapply my edits',
   'timeTracking.investment.discardDraft': 'Discard my edits',
   'timeTracking.rateCard.title': 'Rate card',

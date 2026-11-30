@@ -183,7 +183,7 @@ export const timeTrackingMessages = {
   'timeTracking.investment.save': '区分を保存',
   'timeTracking.investment.saved': '投資区分を保存しました。',
   'timeTracking.investment.retired': '{name}（使用停止）',
-  'timeTracking.investment.staleDraft': '編集中に別の人が区分を保存しました。一覧はその保存内容です。あなたの編集は残してあるので、上から適用し直すか破棄してください。',
+  'timeTracking.investment.staleDraft': '編集中に別の人が区分を保存しました。一覧はその保存内容です。あなたの編集は残してあります。自分が変えた項目だけをその上に適用し直すか、破棄してください。',
   'timeTracking.investment.reapplyDraft': '自分の編集を適用し直す',
   'timeTracking.investment.discardDraft': '自分の編集を破棄する',
   'timeTracking.rateCard.title': '単価表',

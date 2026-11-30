@@ -8,6 +8,7 @@ import {
   setProjectInvestmentCategory,
   setWorkItemInvestmentCategory,
   isInvestmentAssignmentsEditorLocked,
+  rebaseInvestmentAssignmentsDraft,
   splitInvestmentAssignmentsDraft,
 } from '../src/features/time-tracking/model/investmentAssignments'
 import { timeReportFixtureInvestmentSummary, timeReportFixtureRange } from '../src/features/time-tracking/reportFixtures'
@@ -178,15 +179,32 @@ test('lists Project defaults and Work Item overrides for managers', () => {
 
 test('keeps edits made from an older revision apart instead of dropping them', () => {
   const value = { projects: { atlas: 'operations' }, workItems: {} }
-  expect(splitInvestmentAssignmentsDraft({ revision: 2, value }, 2)).toEqual({ current: value })
+  const draft = { revision: 2, base: { projects: {}, workItems: {} }, value }
+  expect(splitInvestmentAssignmentsDraft(draft, 2)).toEqual({ current: value })
   // Another manager saved revision 3 first: the edits are no longer current, but they are kept.
-  expect(splitInvestmentAssignmentsDraft({ revision: 2, value }, 3)).toEqual({ stale: value })
+  expect(splitInvestmentAssignmentsDraft(draft, 3)).toEqual({ stale: draft })
   expect(splitInvestmentAssignmentsDraft(undefined, 3)).toEqual({})
-  expect(splitInvestmentAssignmentsDraft({ revision: 2, value }, undefined)).toEqual({})
+  expect(splitInvestmentAssignmentsDraft(draft, undefined)).toEqual({})
   // Until the manager reapplies or discards the kept edits, editing and saving are refused.
-  expect(isInvestmentAssignmentsEditorLocked(false, value)).toBe(true)
+  expect(isInvestmentAssignmentsEditorLocked(false, draft)).toBe(true)
   expect(isInvestmentAssignmentsEditorLocked(true, undefined)).toBe(true)
   expect(isInvestmentAssignmentsEditorLocked(false, undefined)).toBe(false)
   expect(en('timeTracking.investment.reapplyDraft')).not.toBe('timeTracking.investment.reapplyDraft')
   expect(ja('timeTracking.investment.discardDraft')).not.toBe('timeTracking.investment.discardDraft')
+})
+
+test('reapplies only the edited items on top of another manager\'s save', () => {
+  const draft = {
+    revision: 2,
+    base: { projects: { atlas: 'new-development', beta: 'operations' }, workItems: { 'wi-1': 'maintenance' } },
+    // This manager set Refero, cleared Beta, and left Atlas and the Work Item alone.
+    value: { projects: { atlas: 'new-development', refero: 'operations' }, workItems: { 'wi-1': 'maintenance' } },
+  }
+  // Another manager changed Atlas and Beta, and added a Work Item override.
+  const latest = { projects: { atlas: 'maintenance', beta: 'new-development' }, workItems: { 'wi-1': 'maintenance', 'wi-2': 'operations' } }
+  expect(rebaseInvestmentAssignmentsDraft(draft, latest)).toEqual({
+    // Atlas keeps their change; Beta takes this manager's clear, because both changed it.
+    projects: { atlas: 'maintenance', refero: 'operations' },
+    workItems: { 'wi-1': 'maintenance', 'wi-2': 'operations' },
+  })
 })

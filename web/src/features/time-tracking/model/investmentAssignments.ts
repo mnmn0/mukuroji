@@ -76,10 +76,12 @@ export function listInvestmentCategoryChoices(
   return choices
 }
 
-/** Unsaved edits of a Team's assignments, with the saved revision they were made from. */
+/** Unsaved edits of a Team's assignments, with the saved assignments they were made from. */
 export type InvestmentAssignmentsDraft = {
   /** Revision of the saved assignments the edits started from. */
   revision: number
+  /** Saved assignments the edits started from, so only the edited items are reapplied. */
+  base: TeamInvestmentAssignments
   /** Edited assignments. */
   value: TeamInvestmentAssignments
 }
@@ -97,9 +99,53 @@ export type InvestmentAssignmentsDraft = {
 export function splitInvestmentAssignmentsDraft(
   draft: InvestmentAssignmentsDraft | undefined,
   savedRevision: number | undefined,
-): { current?: TeamInvestmentAssignments; stale?: TeamInvestmentAssignments } {
+): { current?: TeamInvestmentAssignments; stale?: InvestmentAssignmentsDraft } {
   if (!draft || savedRevision === undefined) return {}
-  return draft.revision === savedRevision ? { current: draft.value } : { stale: draft.value }
+  return draft.revision === savedRevision ? { current: draft.value } : { stale: draft }
+}
+
+/**
+ * Reapplies a stale draft's edits on top of newer saved assignments.
+ *
+ * Only the items the manager changed from the draft's base are taken from the draft, including
+ * items they cleared; every other item keeps the newer saved value, so another manager's changes to
+ * other items survive. Where both changed the same item, the manager's edit wins, because they chose
+ * to reapply it.
+ *
+ * @param draft - Stale draft with the assignments it started from.
+ * @param latest - Newer saved assignments.
+ * @returns Assignments to edit and save at the newer revision.
+ */
+export function rebaseInvestmentAssignmentsDraft(
+  draft: InvestmentAssignmentsDraft,
+  latest: TeamInvestmentAssignments,
+): TeamInvestmentAssignments {
+  return {
+    projects: rebaseCategories(draft.base.projects, draft.value.projects, latest.projects),
+    workItems: rebaseCategories(draft.base.workItems, draft.value.workItems, latest.workItems),
+  }
+}
+
+/**
+ * Applies the items a draft map changed from its base onto a newer map.
+ *
+ * @param base - Map the edits started from.
+ * @param edited - Edited map.
+ * @param latest - Newer saved map.
+ * @returns The newer map with the edited items applied.
+ */
+function rebaseCategories(
+  base: Readonly<Record<string, string>>,
+  edited: Readonly<Record<string, string>>,
+  latest: Readonly<Record<string, string>>,
+): Record<string, string> {
+  let result: Readonly<Record<string, string>> = latest
+  for (const id of new Set([...Object.keys(base), ...Object.keys(edited)])) {
+    const before = Object.hasOwn(base, id) ? base[id] : undefined
+    const after = Object.hasOwn(edited, id) ? edited[id] : undefined
+    if (before !== after) result = setCategory(result, id, after ?? '')
+  }
+  return { ...result }
 }
 
 /**
@@ -114,7 +160,7 @@ export function splitInvestmentAssignmentsDraft(
  */
 export function isInvestmentAssignmentsEditorLocked(
   isSaving: boolean,
-  staleDraft: TeamInvestmentAssignments | undefined,
+  staleDraft: InvestmentAssignmentsDraft | undefined,
 ): boolean {
   return isSaving || staleDraft !== undefined
 }

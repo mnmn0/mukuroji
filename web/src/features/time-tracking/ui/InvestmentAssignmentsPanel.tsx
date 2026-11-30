@@ -7,6 +7,7 @@ import {
   setProjectInvestmentCategory,
   setWorkItemInvestmentCategory,
   isInvestmentAssignmentsEditorLocked,
+  rebaseInvestmentAssignmentsDraft,
   splitInvestmentAssignmentsDraft,
   type InvestmentAssignmentsDraft,
 } from '../model/investmentAssignments'
@@ -135,7 +136,11 @@ export function InvestmentAssignmentsPanel({
   const edit = (update: (value: TeamInvestmentAssignments) => TeamInvestmentAssignments) => {
     if (!saved || !current || staleDraft) return
     setMessage(undefined)
-    setDraft({ revision: saved.revision, value: update(current) })
+    setDraft({
+      revision: saved.revision,
+      base: currentDraft && draft ? draft.base : { projects: saved.projects, workItems: saved.workItems },
+      value: update(current),
+    })
   }
 
   /** Adds the chosen Work Item override. */
@@ -190,7 +195,8 @@ export function InvestmentAssignmentsPanel({
             disabled={isSaving}
             onClick={() => {
               setMessage(undefined)
-              setDraft({ revision: saved.revision, value: staleDraft })
+              const latest = { projects: saved.projects, workItems: saved.workItems }
+              setDraft({ revision: saved.revision, base: latest, value: rebaseInvestmentAssignmentsDraft(staleDraft, latest) })
             }}
             type="button"
           >
