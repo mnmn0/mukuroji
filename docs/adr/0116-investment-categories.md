@@ -26,7 +26,7 @@
 - 全メンバーが区分を読めるよう、認証だけの `GET /api/workspace/investment-categories` を足す。
 - 割り当ては Team ごとの 1 行とし、工数の table に `TIME_INVESTMENT#<teamId>` として
   `{ projects: Record<Project ID, 区分 key>, workItems: Record<Work Item ID, 区分 key> }` を保存する。
-  `GET` / `PUT /api/teams/:teamId/investment-assignments`。行は Team のすべての Project と Work Item の ID を含むので、
+  `GET` / `PUT /api/teams/:teamId/investment-assignments`。行は Team の中で区分を割り当てた Project と Work Item の ID だけを持ち（割り当てのない ID は持たず、その工数は `unclassified`）、Team 全体の Project と Work Item に及ぶので、
   読み書きとも Team 全体の manager だけ（それ以外は `403 InvestmentAssignmentsDenied`）。保存は全体の置き換えで、`expectedRevision` の楽観排他。監査 event `investment-assignments.updated` には
   変わった項目だけを残す。新しく割り当てる区分は使用中のものに限り、使用停止の区分は今その項目に付いている場合だけそのまま残せる。
   検証に使った tenant profile の `revision` を同じ transaction の condition check で確かめ、保存の途中で区分が変わったら

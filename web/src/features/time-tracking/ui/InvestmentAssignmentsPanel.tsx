@@ -127,6 +127,10 @@ export function InvestmentAssignmentsPanel({
   const overrideIds = current ? Object.keys(current.workItems) : []
   const addableWorkItems = workItems.filter((item) => !current || !Object.hasOwn(current.workItems, item.id))
   const firstActiveKey = settings?.categories.find((category) => category.active)?.key ?? ''
+  // A chosen category that the Workspace has since retired falls back to the first active one.
+  const newCategoryKey = settings?.categories.some((category) => category.active && category.key === newCategory)
+    ? newCategory
+    : firstActiveKey
 
   /**
    * Replaces the draft with an edited copy.
@@ -145,9 +149,8 @@ export function InvestmentAssignmentsPanel({
 
   /** Adds the chosen Work Item override. */
   const addOverride = () => {
-    const categoryKey = newCategory || firstActiveKey
-    if (newWorkItemId === '' || categoryKey === '') return
-    edit((value) => setWorkItemInvestmentCategory(value, newWorkItemId, categoryKey))
+    if (newWorkItemId === '' || newCategoryKey === '') return
+    edit((value) => setWorkItemInvestmentCategory(value, newWorkItemId, newCategoryKey))
     setNewWorkItemId('')
   }
 
@@ -302,12 +305,12 @@ export function InvestmentAssignmentsPanel({
                     savedKey={undefined}
                     settings={settings}
                     t={t}
-                    value={newCategory || firstActiveKey}
+                    value={newCategoryKey}
                   />
                 </label>
                 <button
                   className="workbench-button-secondary min-h-9 px-3"
-                  disabled={isLocked || newWorkItemId === ''}
+                  disabled={isLocked || newWorkItemId === '' || newCategoryKey === ''}
                   onClick={addOverride}
                   type="button"
                 >

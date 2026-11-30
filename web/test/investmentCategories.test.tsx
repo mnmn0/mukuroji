@@ -208,3 +208,22 @@ test('reapplies only the edited items on top of another manager\'s save', () => 
     workItems: { 'wi-1': 'maintenance', 'wi-2': 'operations' },
   })
 })
+
+test('offers no override to add while the Workspace has no active category', () => {
+  const retired: WorkspaceInvestmentCategorySettings = {
+    ...settings,
+    categories: settings.categories.map((category) => ({ ...category, active: false })),
+  }
+  const markup = renderToStaticMarkup(
+    <InvestmentAssignmentsPanel
+      onRetry={noop}
+      onSave={async () => undefined}
+      projects={[]}
+      settings={retired}
+      t={en}
+      view={{ canEdit: true, assignments: { teamId: 'core', revision: 1, projects: {}, workItems: {} } }}
+      workItems={[{ id: 'wi-1', name: 'Fix login' }]}
+    />,
+  )
+  expect(markup).toMatch(new RegExp(`<button[^>]*disabled=""[^>]*>${en('timeTracking.investment.add')}</button>`))
+})
