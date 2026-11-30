@@ -114,7 +114,8 @@ worker は次の job で GitHub の今の状態を REST / GraphQL で読み直�
   保存済みの issue とコメント、終わっていない check suite は 1 回 50 件ずつ GitHub に聞き直し、消されたものの写しを消し、変わったものを書き直します
   （pull request は消されないので、終わった check suite は変わらないので聞き直しません）。1 件の聞き直しが失敗しても残りは聞き続けます。同じ照合で一覧から保存したコメントが、
   聞き直したときに消えていたら、その場で写しを消します。
-  一覧で読んだ pull request は、そのレビュー（300 件まで）と head commit の check suite も読み直します。レビューと check suite は
+  一覧で読んだ pull request は、そのレビュー（300 件まで）と head commit の check suite も読み直します。読めなかった pull request は
+  50 件まで覚えておき、次の照合で先に読み直します。レビューと check suite は
   それ自体の一覧がないので、webhook を取りこぼし、pull request も更新されなければ、次の event まで古いままです。
 - GitHub が一覧を断ったとき（Issues の権限を承認する前など）、その一覧は前の位置のまま残し、文書とほかの一覧の照合は続けます。
   cursor を保存した後に照合を失敗として報告し、次の照合でその一覧を前の位置から読みます。まだ一度も読めていない一覧は、

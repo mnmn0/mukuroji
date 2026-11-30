@@ -46,6 +46,9 @@ const UNFINISHED_CHECK_SUITE_STATES: ReadonlySet<string> = new Set(['queued', 'i
 /** How far before the last update it reached a cut-off comparison resumes, so updates at the same second are kept. */
 const CONTINUATION_TIE_MILLISECONDS = 1000
 
+/** Most pull requests a cursor keeps to read their reviews and check suites again. */
+const PULL_REQUEST_RETRIES_MAX = 50
+
 /** Most documents one job or comparison reads. */
 const DOCUMENT_READS_MAX = 50
 
@@ -195,6 +198,16 @@ export async function compareGitHubRepository(
   } catch (error) {
     failures.push(error)
   }
+  // Pull requests whose reviews or check suites the last comparison could not read are read again
+  // first: the listings may not show them again until they next change.
+  const retries = new Set<number>()
+  for (const number of sameLink ? cursor?.pullRequestRetries ?? [] : []) {
+    if (clock.spent()) {
+      retries.add(number)
+      continue
+    }
+    await readPullRequestActivity(dependencies, reference, writer, clock, number, retries, failures)
+  }
   const listings: Partial<Record<GitHubComparisonListing, GitHubListingPosition>> = {}
   for (const listing of COMPARISON_LISTINGS) {
     const previous = sameLink ? cursor?.listings?.[listing] : undefined
@@ -204,7 +217,7 @@ export async function compareGitHubRepository(
       continue
     }
     try {
-      const position = await compareListing(dependencies, reference, writer, clock, listing, previous, now, failures)
+      const position = await compareListing(dependencies, reference, writer, clock, listing, previous, now, retries, failures)
       if (position) listings[listing] = position
     } catch (error) {
       // The listing keeps where it stood, so its window is read again once GitHub answers. A first
@@ -227,6 +240,7 @@ export async function compareGitHubRepository(
     linkRevision: link.revision,
     listings,
     ...(recheckAfter === undefined ? {} : { recheckAfter }),
+    ...(retries.size === 0 ? {} : { pullRequestRetries: [...retries].slice(0, PULL_REQUEST_RETRIES_MAX) }),
     // A run that ran out of time, or left documents unread, continues at the next hourly reconcile
     // rather than a day later.
     ...(clock.spent() || documentsLeft ? { unfinished: true } : {}),
@@ -247,6 +261,7 @@ export async function compareGitHubRepository(
  * @param listing - Which listing.
  * @param previous - Where the listing stood, if it was read before under the current link.
  * @param now - Run time, which the first read counts 90 days back from.
+ * @param retries - Pull requests whose reviews or check suites could not be read, for the next comparison.
  * @param failures - Failures of this run, which a pull request's reviews or check suites that cannot
  *   be read are added to without stopping the listing.
  * @returns Where the listing stands now, or `undefined` when it has no position yet.
@@ -259,6 +274,7 @@ async function compareListing(
   listing: GitHubComparisonListing,
   previous: GitHubListingPosition | undefined,
   now: Date,
+  retries: Set<number>,
   failures: unknown[],
 ): Promise<GitHubListingPosition | undefined> {
   const since = listingStart(previous, now)
@@ -296,14 +312,9 @@ async function compareListing(
     if (clock.spent()) break
     await writer.write(item, { keepStoredBranch: true })
     // Reviews and check suites have no update listing; a pull request that changed is read for its
-    // own, so those whose webhook was missed are stored too. One that cannot be read is reported
-    // without holding the listing back, so a single pull request cannot stall it run after run.
+    // own, so those whose webhook was missed are stored too.
     if (item.kind === 'pull-request' && item.number !== undefined) {
-      try {
-        for (const extra of await dependencies.gateway.listPullRequestActivity(reference, item.number, clock.readTime())) await writer.write(extra)
-      } catch (error) {
-        failures.push(error)
-      }
+      await readPullRequestActivity(dependencies, reference, writer, clock, item.number, retries, failures)
     }
     written += 1
   }
@@ -345,6 +356,37 @@ function updateSecond(item: GitHubActivityRead): string {
  */
 function listingItemKey(item: GitHubActivityRead): string {
   return githubActivityItemKey(item.itemType, item.itemId)
+}
+
+/**
+ * Reads and writes the reviews and check suites of one pull request. One that cannot be read is
+ * kept for the next comparison and reported, without holding a listing back, so a single pull
+ * request cannot stall a listing run after run, and its reviews are still read once GitHub answers.
+ *
+ * @param dependencies - Gateway.
+ * @param reference - Repository.
+ * @param writer - Writer of this run.
+ * @param clock - Clock of this run.
+ * @param number - Pull request number.
+ * @param retries - Pull requests to read again next time; this one is added on failure and removed on success.
+ * @param failures - Failures of this run.
+ */
+async function readPullRequestActivity(
+  dependencies: GitHubActivityDependencies,
+  reference: GitHubRepositoryReference,
+  writer: Writer,
+  clock: RunClock,
+  number: number,
+  retries: Set<number>,
+  failures: unknown[],
+): Promise<void> {
+  try {
+    for (const extra of await dependencies.gateway.listPullRequestActivity(reference, number, clock.readTime())) await writer.write(extra)
+    retries.delete(number)
+  } catch (error) {
+    retries.add(number)
+    failures.push(error)
+  }
 }
 
 /**

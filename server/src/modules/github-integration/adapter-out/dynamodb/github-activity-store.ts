@@ -468,7 +468,7 @@ export class DynamoDbGitHubActivityStore implements GitHubActivityStore {
       ':generation': randomUUID(),
       ':one': 1,
     }
-    for (const field of ['reconciledAt', 'linkRevision', 'listings', 'recheckAfter', 'unfinished'] as const) {
+    for (const field of ['reconciledAt', 'linkRevision', 'listings', 'recheckAfter', 'pullRequestRetries', 'unfinished'] as const) {
       const value = cursor[field]
       if (value === undefined) {
         remove.push(field)
@@ -1087,6 +1087,7 @@ function parseCursorRow(row: Record<string, unknown>, workspaceId: string): GitH
     !optional(row.marks, (value) => typeof value === 'number' && Number.isSafeInteger(value) && value > 0) ||
     !optional(row.generation, (value) => typeof value === 'string' && value.length > 0) ||
     !optional(row.recheckAfter, isRecheckPosition) ||
+    !optional(row.pullRequestRetries, isPullRequestRetries) ||
     !optional(row.unfinished, (value) => value === true)
   ) {
     throw corrupt()
@@ -1101,8 +1102,20 @@ function parseCursorRow(row: Record<string, unknown>, workspaceId: string): GitH
     ...(isRecheckPosition(row.recheckAfter)
       ? { recheckAfter: { itemType: row.recheckAfter.itemType, ...(row.recheckAfter.itemId === undefined ? {} : { itemId: row.recheckAfter.itemId }) } }
       : {}),
+    ...(isPullRequestRetries(row.pullRequestRetries) ? { pullRequestRetries: [...row.pullRequestRetries] } : {}),
     ...(row.unfinished === true ? { unfinished: true } : {}),
   }
+}
+
+/**
+ * Reports whether a stored value lists pull requests to read again: 1 to 50 pull request numbers.
+ *
+ * @param value - Stored value.
+ * @returns Whether it is valid.
+ */
+function isPullRequestRetries(value: unknown): value is number[] {
+  return Array.isArray(value) && value.length > 0 && value.length <= 50 &&
+    value.every((number: unknown) => typeof number === 'number' && Number.isSafeInteger(number) && number > 0)
 }
 
 /**

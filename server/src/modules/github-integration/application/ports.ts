@@ -642,6 +642,11 @@ export type GitHubIngestCursor = {
   /** Where the recheck of stored items continues. Absent before the first recheck and after a full pass. */
   recheckAfter?: GitHubRecheckPosition
   /**
+   * Pull requests whose reviews or check suites a comparison could not read, which the next
+   * comparison reads again first. At most 50; absent when none failed.
+   */
+  pullRequestRetries?: number[]
+  /**
    * Whether the last comparison ran out of time before it finished, so the next hourly reconcile
    * continues it rather than waiting a day. Absent after a comparison that finished.
    */

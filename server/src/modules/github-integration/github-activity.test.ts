@@ -1172,7 +1172,17 @@ test('goes on with a listing when a pull request\'s reviews cannot be read, then
   await expect(compareGitHubRepository(dependencies, WORKSPACE_ID, link, reference, new Date('2026-11-28T05:00:00Z'))).rejects.toThrow('GitHub is unavailable.')
   // The issue after the pull request is still written, and the listing moves on.
   expect((await store.getActivity(WORKSPACE_ID, { repositoryId: '42', itemType: 'issue', itemId: '13' }))?.kind).toBe('record')
-  expect((await store.listIngestCursors(WORKSPACE_ID))[0]?.listings?.issue).toEqual({ readAt: '2026-11-28T05:00:00.001Z' })
+  const cursor = (await store.listIngestCursors(WORKSPACE_ID))[0]
+  expect(cursor?.listings?.issue).toEqual({ readAt: '2026-11-28T05:00:00.001Z' })
+  // The pull request is kept, and the next comparison reads its reviews though the listing no longer shows it.
+  expect(cursor?.pullRequestRetries).toEqual([12])
+  gateway.updatedIssues = []
+  gateway.issues.set(12, read({ kind: 'pull-request', branch: undefined }))
+  const review = read({ itemType: 'review', itemId: '7', kind: 'review', title: '', text: 'MK-7', url: 'https://github.com/acme/app/pull/12#pullrequestreview-7' })
+  gateway.listPullRequestActivity = async () => [review]
+  await compareGitHubRepository(dependencies, WORKSPACE_ID, link, reference, new Date('2026-11-29T05:00:00Z'))
+  expect((await store.getActivity(WORKSPACE_ID, { repositoryId: '42', itemType: 'review', itemId: '7' }))?.kind).toBe('record')
+  expect((await store.listIngestCursors(WORKSPACE_ID))[0]?.pullRequestRetries).toBeUndefined()
 })
 
 test('rechecks the other stored issues when one read fails, then reports the failure', async () => {
@@ -1493,8 +1503,10 @@ test('fails closed on a cursor whose times are not the UTC times the store write
     ...valid,
     listings: { issue: { readAt: '2026-11-28T05:00:00.000Z', continueFrom: '2026-11-20T03:00:00.000Z', continuePage: 2, continueAfter: 'issue#5' } },
     recheckAfter: { itemType: 'check-suite' },
+    pullRequestRetries: [12],
   }
   expect((await store.listIngestCursors(WORKSPACE_ID))[0]).toMatchObject({
+    pullRequestRetries: [12],
     listings: { issue: { continueAfter: 'issue#5', continuePage: 2 } },
     recheckAfter: { itemType: 'check-suite' },
   })
@@ -1510,6 +1522,9 @@ test('fails closed on a cursor whose times are not the UTC times the store write
     { ...valid, listings: { issue: { readAt: '2026-11-28T05:00:00.000Z', continueFrom: '2026-11-20T03:00:00.000Z', continueAfter: 'issue#5' } } },
     { ...valid, listings: { issue: { readAt: '2026-11-28T05:00:00.000Z', continuePage: 2, continueAfter: 'issue#5' } } },
     { ...valid, recheckAfter: { itemType: 'review' } },
+    { ...valid, pullRequestRetries: [] },
+    { ...valid, pullRequestRetries: [0] },
+    { ...valid, pullRequestRetries: ['12'] },
   ]) {
     row = broken
     await expect(store.listIngestCursors(WORKSPACE_ID)).rejects.toThrow()
