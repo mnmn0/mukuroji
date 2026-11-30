@@ -12,7 +12,7 @@ import { markdownInspector } from './markdown-inspector'
  * @returns The page body, or why the Markdown cannot become a page.
  */
 function convertMarkdownToPageBlocks(source: string, createId: (prefix: string) => string): ReturnType<typeof convertWithFinder> {
-  return convertWithFinder(source, createId, markdownInspector.findBlocks)
+  return convertWithFinder(source, createId, markdownInspector)
 }
 
 /**
@@ -399,6 +399,17 @@ describe('convertMarkdownToPageBlocks', () => {
     // The same kind of list continues across the blank line, so it stays whole.
     expect(convertMarkdownToPageBlocks(`- ${item}\n\n- ${item}`, (prefix) => prefix))
       .toEqual({ ok: false, code: 'block-too-long' })
+  })
+
+  test('keeps Markdown whole when a reference definition sits in a nested list', () => {
+    const item = 'x'.repeat(30_000)
+    // Split apart, the reference in the second list would lose the definition in the first.
+    expect(convertMarkdownToPageBlocks(`- - [r]: /target\n    ${item}\n\n* [r] ${item}`, (prefix) => prefix))
+      .toEqual({ ok: false, code: 'block-too-long' })
+    expect(convertMarkdownToPageBlocks(`- > - [^n]: note\n\n# Title\n\nText[^n]`, (prefix) => prefix)).toMatchObject({
+      ok: true,
+      blocks: [{ type: 'paragraph' }],
+    })
   })
 
   test('splits long Markdown into parts that each render as they do in the whole text', () => {

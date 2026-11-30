@@ -1840,6 +1840,14 @@ export type MarkdownInspector = {
   /** Finds the top-level blocks of Markdown. */
   findBlocks: MarkdownBlockFinder
   /**
+   * Tells whether Markdown holds a link reference or footnote definition at any depth, such as
+   * inside nested lists or quotes.
+   *
+   * @param text - Markdown text.
+   * @returns Whether the parsed text has a definition.
+   */
+  definesReferences: (text: string) => boolean
+  /**
    * Tells whether Markdown would absorb what follows it after a blank line.
    *
    * @param text - Markdown text.

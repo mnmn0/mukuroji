@@ -466,10 +466,29 @@ const findMarkdownBlocks: MarkdownBlockFinder = (text) => {
   })
 }
 
+/**
+ * Tells whether Markdown holds a link reference or footnote definition at any depth, parsed with
+ * the CommonMark and GFM grammar (micromark) that the web app renders paragraphs with.
+ *
+ * @param text - Markdown text.
+ * @returns Whether the parsed text has a definition.
+ */
+function definesMarkdownReferences(text: string): boolean {
+  const pending: unknown[] = [parseMarkdown(text)]
+  while (pending.length > 0) {
+    const node = pending.pop()
+    if (!isMarkdownNodeRecord(node)) continue
+    if (node.type === 'definition' || node.type === 'footnoteDefinition') return true
+    if (Array.isArray(node.children)) pending.push(...node.children)
+  }
+  return false
+}
+
 /** Reads export Markdown with the grammar the web app renders it with. */
 export const markdownInspector: MarkdownInspector = {
   findHtml: findMarkdownHtmlRanges,
   findBlocks: findMarkdownBlocks,
+  definesReferences: definesMarkdownReferences,
   findOpenBlock: findMarkdownOpenBlock,
   localizeReferences: localizeMarkdownReferences,
   keepsBlocksApart: keepsMarkdownBlocksApart,

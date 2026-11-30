@@ -9,7 +9,12 @@ import {
   DOCUMENT_MAX_TABLE_ROWS,
   DOCUMENT_MAX_TEXT_LENGTH,
 } from './document-limits'
-import { MARKDOWN_BLOCK_BOUNDARY, type MarkdownBlockFinder, type MarkdownSourceRange } from './document-content'
+import {
+  MARKDOWN_BLOCK_BOUNDARY,
+  type MarkdownBlockFinder,
+  type MarkdownInspector,
+  type MarkdownSourceRange,
+} from './document-content'
 
 /** Most characters of Markdown one page write accepts. */
 export const MARKDOWN_PAGE_IMPORT_MAX_LENGTH = 300_000
@@ -144,14 +149,14 @@ function parseAtxHeading(line: string): { level: number, text: string } | undefi
  *
  * @param source - Markdown text.
  * @param createId - Returns a fresh ID with the given prefix.
- * @param findBlocks - Finds top-level Markdown blocks with the grammar the page renders with, so
- *   long paragraph Markdown is split only between blocks.
+ * @param markdown - Reads Markdown with the grammar the page renders with: finds definitions at
+ *   any depth, and the top-level blocks long paragraph Markdown is split between.
  * @returns The page body, or why the Markdown cannot become a page.
  */
 export function convertMarkdownToPageBlocks(
   source: string,
   createId: (prefix: string) => string,
-  findBlocks: MarkdownBlockFinder,
+  markdown: Pick<MarkdownInspector, 'findBlocks' | 'definesReferences'>,
 ): MarkdownPageImportResult {
   if (source.length > MARKDOWN_PAGE_IMPORT_MAX_LENGTH) return { ok: false, code: 'too-large' }
   const lines = source.replace(/^\uFEFF/u, '').split(/\r\n?|\n/u)
@@ -164,8 +169,13 @@ export function convertMarkdownToPageBlocks(
   // keeps its definition. A raw HTML block is shown literally up to its end, so Markdown with one
   // stays whole too and nothing inside it becomes a native block.
   // A definition or HTML block may sit inside a list item or quote, so container markers are
-  // removed first; a false match only keeps more Markdown together.
-  const keepsWhole = linesOutsideFences(bodyText).some((line) => {
+  // removed first; a false match only keeps more Markdown together. The parser also finds a
+  // definition nested deeper than the markers removed here; the block boundary lines an export
+  // writes are definitions too, so they are left out.
+  const definesReferences = markdown.definesReferences(
+    bodyText.split('\n').filter((line) => !isBlockBoundary(line)).join('\n'),
+  )
+  const keepsWhole = definesReferences || linesOutsideFences(bodyText).some((line) => {
     if (isBlockBoundary(line)) return false
     const content = stripContainerMarkers(line)
     return REFERENCE_DEFINITION.test(content) || REFERENCE_LABEL_START.test(content) || HTML_BLOCK_START.test(content)
@@ -188,7 +198,7 @@ export function convertMarkdownToPageBlocks(
     }
   }
   if (keepsWhole) return whole()
-  const scanned = scanBlocks(bodyLines, createId, findBlocks)
+  const scanned = scanBlocks(bodyLines, createId, markdown.findBlocks)
   if (!scanned.ok) return scanned.code === 'keep-whole' ? whole() : { ok: false, code: scanned.code }
   const body = scanned.blocks
   const leadingTitle = title?.text

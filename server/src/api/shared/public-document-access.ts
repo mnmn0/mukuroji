@@ -307,7 +307,7 @@ function readMarkdownPageBlocks(content: string): { blocks: DocumentBlock[], lea
   const converted = convertMarkdownToPageBlocks(
     content,
     (prefix) => `${prefix}-${randomUUID()}`,
-    markdownInspector.findBlocks,
+    markdownInspector,
   )
   if (converted.ok) {
     return {
