@@ -1065,7 +1065,7 @@ function parseCursorRow(row: Record<string, unknown>, workspaceId: string): GitH
     row.workspaceId !== workspaceId || row.entryType !== CURSOR_TYPE || row.schemaVersion !== SCHEMA_VERSION ||
     typeof repositoryId !== 'string' || !GITHUB_REPOSITORY_ID_PATTERN.test(repositoryId) ||
     row.recordKey !== `${CURSOR_PREFIX}${repositoryId}` ||
-    !optional(row.reconciledAt, (value) => typeof value === 'string') ||
+    !optional(row.reconciledAt, isUtcTime) ||
     !optional(row.linkRevision, (value) => typeof value === 'number' && Number.isSafeInteger(value)) ||
     !optional(row.listings, isListingPositions) ||
     !optional(row.marks, (value) => typeof value === 'number' && Number.isSafeInteger(value) && value > 0) ||
@@ -1085,6 +1085,19 @@ function parseCursorRow(row: Record<string, unknown>, workspaceId: string): GitH
   }
 }
 
+/**
+ * Reports whether a stored value is a time in the UTC form the store writes, so a broken time
+ * fails the read instead of turning the due check or the next window into `NaN`.
+ *
+ * @param value - Stored value.
+ * @returns Whether it is a `toISOString()` time.
+ */
+function isUtcTime(value: unknown): value is string {
+  if (typeof value !== 'string') return false
+  const time = Date.parse(value)
+  return Number.isFinite(time) && new Date(time).toISOString() === value
+}
+
 /** Listings a cursor keeps positions for. */
 const COMPARISON_LISTING_NAMES: readonly GitHubComparisonListing[] = ['issue', 'comment', 'review-comment']
 
@@ -1100,8 +1113,8 @@ function isListingPositions(value: unknown): value is Record<string, Record<stri
   return Object.entries(value).every(([name, position]: [string, unknown]) =>
     COMPARISON_LISTING_NAMES.some((listing) => listing === name) &&
     typeof position === 'object' && position !== null && !Array.isArray(position) &&
-    'readAt' in position && typeof position.readAt === 'string' &&
-    (!('continueFrom' in position) || typeof position.continueFrom === 'string') &&
+    'readAt' in position && isUtcTime(position.readAt) &&
+    (!('continueFrom' in position) || isUtcTime(position.continueFrom)) &&
     (!('continuePage' in position) || (typeof position.continuePage === 'number' && Number.isSafeInteger(position.continuePage) && position.continuePage > 1)))
 }
 

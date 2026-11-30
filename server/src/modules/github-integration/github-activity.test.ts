@@ -1031,3 +1031,31 @@ test('fails closed on document and index rows of another schema version, and rea
   await store.getActivities(WORKSPACE_ID, [{ repositoryId: '42', itemType: 'issue', itemId: '12' }])
   expect(batches[0]?.input.RequestItems?.['planning-table']?.ConsistentRead).toBe(true)
 })
+
+test('fails closed on a cursor whose times are not the UTC times the store writes', async () => {
+  const client = DynamoDBDocumentClient.from(new DynamoDBClient({}))
+  let row: Record<string, unknown> = {}
+  Object.defineProperty(client, 'send', {
+    configurable: true,
+    value: async (command: unknown): Promise<unknown> => {
+      if (command instanceof QueryCommand) return { Items: [row] }
+      throw new Error('unexpected command')
+    },
+  })
+  const store = new DynamoDbGitHubActivityStore('planning-table', client)
+  const valid = {
+    workspaceId: WORKSPACE_ID, recordKey: 'GITHUB_INGEST#42', entryType: 'github-ingest-cursor', schemaVersion: 1, repositoryId: '42',
+    reconciledAt: '2026-11-28T05:00:00.000Z', linkRevision: 1, listings: { issue: { readAt: '2026-11-28T05:00:00.000Z', continueFrom: '2026-11-20T03:00:00.000Z' } },
+  }
+  row = valid
+  expect((await store.listIngestCursors(WORKSPACE_ID))[0]?.listings?.issue?.continueFrom).toBe('2026-11-20T03:00:00.000Z')
+  for (const broken of [
+    { ...valid, reconciledAt: 'invalid' },
+    { ...valid, listings: { issue: { readAt: 'invalid' } } },
+    { ...valid, listings: { issue: { readAt: '2026-11-28T05:00:00.000Z', continueFrom: '2026-11-20' } } },
+    { ...valid, listings: { other: { readAt: '2026-11-28T05:00:00.000Z' } } },
+  ]) {
+    row = broken
+    await expect(store.listIngestCursors(WORKSPACE_ID)).rejects.toThrow()
+  }
+})
