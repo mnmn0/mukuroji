@@ -139,7 +139,10 @@ ADR 0079 と同じく Planning table の Workspace の partition に置く。新
     読んで書く。レビューと check suite には更新の一覧がないので、webhook を取りこぼしても、pull request が更新されれば
     その日の照合で写しが追いつく。GitHub はレビューの投稿と commit の push で pull request の更新時刻を進めるので、
     新しいレビューと新しい head commit の check suite は、その pull request が一覧に出ることで照合の対象になる。
-    check suite の完了は pull request の更新時刻を進めないので、終わっていない check suite の聞き直しで補う。読めなかった pull request があっても一覧は先へ進め、その番号を cursor に 50 件まで残して
+    check suite の完了は pull request の更新時刻を進めないので、終わっていない check suite の聞き直しで補う。
+    終わった check suite が push なしで再要求され、その再要求と完了の webhook をどちらも取りこぼしたときは、写しは次の event か
+    pull request の更新まで古い結果のままになる（既知の制約。終わった check suite まで毎日聞き直すと API 呼び出しが写しの数だけ増えるため）。
+    読めなかった pull request があっても一覧は先へ進め、その番号を cursor に 50 件まで残して
     次の照合が一覧より先に読み直し、cursor を保存した後で失敗を報告する（1 つの pull request で一覧が止まり続けず、
     一覧にもう出ない pull request のレビューも GitHub が答えれば読まれるように）。50 件を超えた分は、その pull request が
     次に更新されるまで補われない（既知の制約）。
