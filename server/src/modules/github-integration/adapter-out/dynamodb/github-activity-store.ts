@@ -15,6 +15,7 @@ import type {
   GitHubIngestCursor,
   GitHubIntegrationStore,
   GitHubListingPosition,
+  GitHubPullRequestResume,
   GitHubRecheckPosition,
   GitHubStoredActivity,
   GitHubStoredDocumentVersion,
@@ -468,7 +469,7 @@ export class DynamoDbGitHubActivityStore implements GitHubActivityStore {
       ':generation': randomUUID(),
       ':one': 1,
     }
-    for (const field of ['reconciledAt', 'linkRevision', 'listings', 'recheckAfter', 'pullRequestRetries', 'unfinished'] as const) {
+    for (const field of ['reconciledAt', 'linkRevision', 'listings', 'recheckAfter', 'pullRequestRetries', 'pullRequestResume', 'unfinished'] as const) {
       const value = cursor[field]
       if (value === undefined) {
         remove.push(field)
@@ -1089,6 +1090,7 @@ function parseCursorRow(row: Record<string, unknown>, workspaceId: string): GitH
     !optional(row.generation, (value) => typeof value === 'string' && value.length > 0) ||
     !optional(row.recheckAfter, isRecheckPosition) ||
     !optional(row.pullRequestRetries, isPullRequestRetries) ||
+    !optional(row.pullRequestResume, isPullRequestResume) ||
     !optional(row.unfinished, (value) => value === true)
   ) {
     throw corrupt()
@@ -1104,6 +1106,7 @@ function parseCursorRow(row: Record<string, unknown>, workspaceId: string): GitH
       ? { recheckAfter: { itemType: row.recheckAfter.itemType, ...(row.recheckAfter.itemId === undefined ? {} : { itemId: row.recheckAfter.itemId }) } }
       : {}),
     ...(isPullRequestRetries(row.pullRequestRetries) ? { pullRequestRetries: [...row.pullRequestRetries] } : {}),
+    ...(isPullRequestResume(row.pullRequestResume) ? { pullRequestResume: { number: row.pullRequestResume.number, from: row.pullRequestResume.from } } : {}),
     ...(row.unfinished === true ? { unfinished: true } : {}),
   }
 }
@@ -1117,6 +1120,19 @@ function parseCursorRow(row: Record<string, unknown>, workspaceId: string): GitH
 function isPullRequestRetries(value: unknown): value is number[] {
   return Array.isArray(value) && value.length > 0 && value.length <= 50 &&
     value.every((number: unknown) => typeof number === 'number' && Number.isSafeInteger(number) && number > 0)
+}
+
+/**
+ * Reports whether a stored value is where writing a pull request's reviews continues: a pull
+ * request number and a positive count of items written.
+ *
+ * @param value - Stored value.
+ * @returns Whether it is valid.
+ */
+function isPullRequestResume(value: unknown): value is GitHubPullRequestResume {
+  return typeof value === 'object' && value !== null && 'number' in value && 'from' in value &&
+    typeof value.number === 'number' && Number.isSafeInteger(value.number) && value.number > 0 &&
+    typeof value.from === 'number' && Number.isSafeInteger(value.from) && value.from > 0
 }
 
 /**

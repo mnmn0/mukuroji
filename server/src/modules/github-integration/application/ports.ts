@@ -634,6 +634,14 @@ export type GitHubRecheckPosition = {
   itemId?: string
 }
 
+/** Where writing the reviews and check suites of one pull request continues. */
+export type GitHubPullRequestResume = {
+  /** Pull request number. */
+  number: number
+  /** How many of its listed reviews and check suites, in the order GitHub lists them, were written. */
+  from: number
+}
+
 /** Where the daily comparison of one repository stands. */
 export type GitHubIngestCursor = {
   /** Repository ID. */
@@ -655,6 +663,12 @@ export type GitHubIngestCursor = {
    * comparison reads again first. At most 50; absent when none failed.
    */
   pullRequestRetries?: number[]
+  /**
+   * Where the reviews and check suites of a pull request in `pullRequestRetries` continue, when
+   * the last comparison ran out of time while writing them, so the next one does not write the
+   * same first items again. Absent when no writing was cut off.
+   */
+  pullRequestResume?: GitHubPullRequestResume
   /**
    * Whether the last comparison ran out of time before it finished, so the next hourly reconcile
    * continues it rather than waiting a day. Absent after a comparison that finished.

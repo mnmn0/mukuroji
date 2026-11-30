@@ -9,13 +9,7 @@ import {
   toGitHubActivityRecord,
   type GitHubActivityRead,
 } from './domain/activity'
-import {
-  compareGitHubRepository,
-  GITHUB_COMPARISON_BUDGET_MILLISECONDS,
-  isGitHubComparisonDue,
-  processGitHubActivityJob,
-  purgeUnlinkedGitHubActivity,
-} from './application/activity-sync'
+import { compareGitHubRepository, isGitHubComparisonDue, processGitHubActivityJob, purgeUnlinkedGitHubActivity } from './application/activity-sync'
 import { listWorkItemGitHubActivity } from './application/activity-read'
 import { processGitHubSyncJob, reconcileGitHubPullRequests } from './application/pull-request-sync'
 import type {
@@ -1249,29 +1243,46 @@ test('stops a listing before a pull request whose reviews cannot be kept once 50
   // The listing stops after the 50th, so the next comparison lists the 51st and 52nd again.
   expect(cursor?.listings?.issue).toMatchObject({ continueFrom: pullRequest(49).updatedAt })
   // Once GitHub answers, the waiting pull requests and the rest of the listing are read.
-  gateway.listPullRequestActivity = async () => ({ items: [] })
+  const reads: number[] = []
+  gateway.listPullRequestActivity = async (_reference, number) => {
+    reads.push(number)
+    return { items: [] }
+  }
   await compareGitHubRepository(dependencies, WORKSPACE_ID, link, reference, new Date('2026-11-29T05:00:00Z'))
+  expect(reads).toEqual(expect.arrayContaining([150, 151]))
   const next = (await store.listIngestCursors(WORKSPACE_ID))[0]
   expect(next?.pullRequestRetries).toBeUndefined()
   expect(next?.listings?.issue?.continueFrom).toBeUndefined()
 })
 
-test('keeps a pull request for the next comparison when the time runs out while its reviews are written', async () => {
+test('continues writing a pull request\'s reviews where the time ran out, run after run', async () => {
   const { store, gateway, dependencies } = await fixtures()
   let time = Date.parse('2026-11-28T05:00:00Z')
   gateway.updatedIssues = [read({ kind: 'pull-request', branch: undefined })]
   gateway.issues.set(12, read({ kind: 'pull-request', branch: undefined }))
-  const review = read({ itemType: 'review', itemId: '7', kind: 'review', title: '', text: 'MK-7', url: 'https://github.com/acme/app/pull/12#pullrequestreview-7' })
-  gateway.listPullRequestActivity = async (_reference, _number, syncedAt) => {
-    // The reviews take the rest of the run's time to read.
-    time += GITHUB_COMPARISON_BUDGET_MILLISECONDS
-    return { items: [{ ...review, syncedAt }] }
+  gateway.pullRequestActivity.set(12, Array.from({ length: 5 }, (_, index) => read({
+    itemType: 'review', itemId: String(index + 1), kind: 'review', title: '', text: 'MK-7', url: `https://github.com/acme/app/pull/12#pullrequestreview-${index + 1}`,
+  })))
+  // Each write takes 50 seconds, so a run's two minutes hold three writes.
+  const writes: string[] = []
+  const put = store.putActivity.bind(store)
+  store.putActivity = async (workspaceId, record, linkRevision) => {
+    time += 50_000
+    writes.push(`${record.itemType}#${record.itemId}`)
+    return put(workspaceId, record, linkRevision)
   }
-  await compareGitHubRepository({ ...dependencies, clock: () => new Date(time) }, WORKSPACE_ID, link, reference, new Date(time))
-  expect(await store.getActivity(WORKSPACE_ID, { repositoryId: '42', itemType: 'review', itemId: '7' })).toBeNull()
+  const timed = { ...dependencies, clock: () => new Date(time) }
+  await compareGitHubRepository(timed, WORKSPACE_ID, link, reference, new Date(time))
+  expect(writes).toEqual(['issue#12', 'review#1', 'review#2'])
   const cursor = (await store.listIngestCursors(WORKSPACE_ID))[0]
-  expect(cursor?.pullRequestRetries).toEqual([12])
-  expect(cursor?.unfinished).toBe(true)
+  expect(cursor).toMatchObject({ pullRequestRetries: [12], pullRequestResume: { number: 12, from: 2 }, unfinished: true })
+  // The next run writes from the third review on, not the first ones again.
+  time += 60 * 60 * 1000
+  await compareGitHubRepository(timed, WORKSPACE_ID, link, reference, new Date(time))
+  expect(writes).toEqual(['issue#12', 'review#1', 'review#2', 'review#3', 'review#4', 'review#5'])
+  const next = (await store.listIngestCursors(WORKSPACE_ID))[0]
+  expect(next?.pullRequestRetries).toBeUndefined()
+  expect(next?.pullRequestResume).toBeUndefined()
 })
 
 test('writes nothing a listing read once the repository\'s name names another repository', async () => {
@@ -1665,9 +1676,11 @@ test('fails closed on a cursor whose times are not the UTC times the store write
     listings: { issue: { readAt: '2026-11-28T05:00:00.000Z', continueFrom: '2026-11-20T03:00:00.000Z', continuePage: 2, continueAfter: 'issue#5' } },
     recheckAfter: { itemType: 'check-suite' },
     pullRequestRetries: [12],
+    pullRequestResume: { number: 12, from: 3 },
   }
   expect((await store.listIngestCursors(WORKSPACE_ID))[0]).toMatchObject({
     pullRequestRetries: [12],
+    pullRequestResume: { number: 12, from: 3 },
     listings: { issue: { continueAfter: 'issue#5', continuePage: 2 } },
     recheckAfter: { itemType: 'check-suite' },
   })
@@ -1686,6 +1699,9 @@ test('fails closed on a cursor whose times are not the UTC times the store write
     { ...valid, pullRequestRetries: [] },
     { ...valid, pullRequestRetries: [0] },
     { ...valid, pullRequestRetries: ['12'] },
+    { ...valid, pullRequestResume: { number: 12, from: 0 } },
+    { ...valid, pullRequestResume: { number: '12', from: 3 } },
+    { ...valid, pullRequestResume: { number: 12 } },
   ]) {
     row = broken
     await expect(store.listIngestCursors(WORKSPACE_ID)).rejects.toThrow()
