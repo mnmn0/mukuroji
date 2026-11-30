@@ -656,8 +656,15 @@ test('stores one copy when an activity job runs twice, as after a fan-out retry'
   gateway.issues.set(12, read())
   const job = { kind: 'activity-issue' as const, number: 12 }
   expect(await processGitHubActivityJob(dependencies, WORKSPACE_ID, link, reference, job, new Date('2026-11-28T01:00:00Z'))).toMatchObject({ written: 1 })
-  expect(await processGitHubActivityJob(dependencies, WORKSPACE_ID, link, reference, job, new Date('2026-11-28T01:00:01Z'))).toMatchObject({ written: 0, deleted: 0 })
-  expect((await store.listActivityByKey(WORKSPACE_ID, 'MK-7', 10)).items).toHaveLength(1)
+  // The second run reads the issue anew, as GitHub stamps each read with its own time, and rewrites
+  // the copy in place: one copy, one index row per key, and the newer read kept.
+  gateway.issues.set(12, read({ syncedAt: '2026-11-28T01:00:01.000Z' }))
+  expect(await processGitHubActivityJob(dependencies, WORKSPACE_ID, link, reference, job, new Date('2026-11-28T01:00:01Z'))).toMatchObject({ written: 1, deleted: 0 })
+  const listed = (await store.listActivityByKey(WORKSPACE_ID, 'MK-7', 10)).items
+  expect(listed).toHaveLength(1)
+  const stored = await store.getActivity(WORKSPACE_ID, { repositoryId: '42', itemType: 'issue', itemId: '12' })
+  expect(stored?.kind === 'record' ? stored.record.syncedAt : undefined).toBe('2026-11-28T01:00:01.000Z')
+  expect((await store.listRepositoryActivity(WORKSPACE_ID, '42', { limit: 10 })).items).toHaveLength(1)
 })
 
 test('reconciles pull requests even when the ingest cursors cannot be read, then reports the failure', async () => {

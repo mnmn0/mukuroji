@@ -610,12 +610,15 @@ test('sends pull request notifications to registered members before storing the 
   const notifications = new InMemoryGitHubNotificationSink()
   await store.saveRepositoryLink({ workspaceId: WORKSPACE_ID, record: link })
   await store.saveMemberLogin({ workspaceId: WORKSPACE_ID, memberKey: 'bob@example.com', login: 'bob', now: 'now' })
-  const { gateway } = fakeGateway([], new Map([[5, snapshot({}, 'ignored')]]))
+  const byNumber = new Map([[5, snapshot({}, 'ignored')]])
+  const { gateway } = fakeGateway([], byNumber)
   const job = { installationId: '7', repositoryId: '42', repository: 'acme/app', attempt: 0, kind: 'pull-requests' as const, numbers: [5] }
   await processGitHubSyncJob({ store, gateway, queue: new InMemoryGitHubSyncQueue(), notifications }, WORKSPACE_ID, job, new Date('2026-11-28T02:00:00Z'))
   // Alice has no registered login, so only Bob is told.
   expect(notifications.published.map((item) => [item.kind, item.memberKey, item.teamId])).toEqual([['review-requested', 'bob@example.com', 'core-team']])
-  // The same job run again, as after a fan-out retry, finds the stored snapshot and notifies no one.
+  // The same job run again, as after a fan-out retry, reads the pull request anew with a later read
+  // time, finds no change from the stored snapshot, and notifies no one.
+  byNumber.set(5, snapshot({}, '2026-11-28T02:01:00.000Z'))
   expect(await processGitHubSyncJob({ store, gateway, queue: new InMemoryGitHubSyncQueue(), notifications }, WORKSPACE_ID, job, new Date('2026-11-28T02:01:00Z')))
     .toMatchObject({ skipped: false })
   expect(notifications.published).toHaveLength(1)
