@@ -485,23 +485,35 @@ const QUOTES_PER_LOAD = 10
  */
 const QUOTE_DEPTH_SQUARE_PER_LOAD = 2_500
 
+/**
+ * Weight of a lazy continuation line: one that continues a paragraph in a quote or list item
+ * without its quote markers or indentation. The parser retries the containers on each such line,
+ * so its time grows faster than linearly with them.
+ */
+const LAZY_LINE_LOAD = 3
+
 /** List marker at the start of a line's content, with the space after it. */
 const LOAD_LIST_MARKER = /^(?:[*+-]|\d{1,9}[.)])[ \t]/u
 
 /**
  * Estimates in one linear pass how much nesting the parser has to track: each list marker, each
  * two columns of indentation that may continue a list item, the quote depth of each line, and each
- * line that may be a table row.
+ * line that may be a table row. A line without quote markers that continues a quoted paragraph
+ * keeps the quotes open, so it counts at the depth it carries on; such a lazy continuation line, in
+ * a quote or a list item, also counts on its own.
  *
  * @param text - Markdown text.
  * @returns The load, compared with `BLOCK_PARSE_MAX_LOAD`.
  */
 function estimateBlockParseLoad(text: string): number {
   let load = 0
+  let openQuotes = 0
+  let openList = false
   for (const line of text.split('\n')) {
     let position = 0
     let indent = 0
     let quotes = 0
+    let markers = 0
     for (;;) {
       while (line[position] === ' ' || line[position] === '\t' || line[position] === '>') {
         if (line[position] === '>') quotes += 1
@@ -510,11 +522,18 @@ function estimateBlockParseLoad(text: string): number {
       }
       const marker = LOAD_LIST_MARKER.exec(line.slice(position, position + 11))
       if (marker === null) break
-      load += 1
+      markers += 1
       position += marker[0].length
     }
-    load += Math.floor(indent / 2) + (line.includes('|') ? TABLE_ROW_LOAD : 0)
-    load += Math.floor(quotes / QUOTES_PER_LOAD) + Math.floor((quotes * quotes) / QUOTE_DEPTH_SQUARE_PER_LOAD)
+    load += markers + Math.floor(indent / 2) + (line.includes('|') ? TABLE_ROW_LOAD : 0)
+    // A blank line ends the paragraph that kept deeper quotes open; any other line may continue it.
+    const blank = line.slice(position).trim() === ''
+    const depth = blank ? quotes : Math.max(quotes, openQuotes)
+    const lazyInList = openList && quotes === 0 && markers === 0 && indent < 2
+    if (!blank && (quotes < openQuotes || lazyInList)) load += LAZY_LINE_LOAD
+    openQuotes = blank ? 0 : depth
+    openList = !blank && (openList || markers > 0)
+    load += Math.floor(depth / QUOTES_PER_LOAD) + Math.floor((depth * depth) / QUOTE_DEPTH_SQUARE_PER_LOAD)
   }
   return load
 }
