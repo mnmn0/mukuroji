@@ -333,6 +333,28 @@ test('accepts only signed webhooks and queues their job', async () => {
     { installationId: '7', repositoryId: '42', repository: 'acme/app', attempt: 0, kind: 'pull-requests', numbers: [5] },
     { installationId: '7', repositoryId: '42', repository: 'acme/app', attempt: 0, kind: 'activity-issue', number: 5 },
   ])
+  // A part that fails to send fails the fan-out job, and its retry queues every part again.
+  queue.sent.length = 0
+  let failNext = 2
+  const flaky = {
+    /**
+     * Fails the second send once, then queues as usual.
+     *
+     * @param job - Job to queue.
+     * @param delaySeconds - Delay before delivery.
+     */
+    send: async (job: GitHubSyncJob, delaySeconds?: number) => {
+      failNext -= 1
+      if (failNext === 0) throw new Error('send failed')
+      await queue.send(job, delaySeconds)
+    },
+  }
+  const fanOutDependencies = { store: new InMemoryGitHubIntegrationStore(), gateway: fakeGateway([]).gateway, queue: flaky, notifications: new InMemoryGitHubNotificationSink() }
+  await expect(processGitHubSyncJob(fanOutDependencies, WORKSPACE_ID, fanOut, new Date())).rejects.toThrow('send failed')
+  expect(queue.sent.map((sent) => sent.job.kind)).toEqual(['pull-requests'])
+  expect(await processGitHubSyncJob(fanOutDependencies, WORKSPACE_ID, fanOut, new Date())).toMatchObject({ skipped: false })
+  // The part sent before the failure is queued again; each part is safe to run twice.
+  expect(queue.sent.map((sent) => sent.job.kind)).toEqual(['pull-requests', 'pull-requests', 'activity-issue'])
   expect(() => parseGitHubSyncJob({ ...fanOut, jobs: [{ kind: 'fan-out', jobs: [] }] })).toThrow(TypeError)
   const invalid = new TextEncoder().encode('{')
   expect(await receiveGitHubWebhook({ credentials, queue }, { eventName: 'pull_request', signature: signGitHubWebhookBody(WEBHOOK_SECRET, invalid), rawBody: invalid }))
