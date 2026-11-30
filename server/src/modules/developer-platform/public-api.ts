@@ -1075,15 +1075,28 @@ export type PublicAgentTelemetryIngestResult = {
   duplicate: boolean
 }
 
+/** IDs that tie a telemetry export's logs to its request. */
+export type PublicAgentTelemetryRequestContext = {
+  /** Request ID the API assigned. */
+  requestId?: string
+  /** Correlation ID the caller sent. */
+  correlationId?: string
+}
+
 /** Receiver of coding agent OpenTelemetry usage, attributed to the credential owner. */
 export interface PublicAgentTelemetryService {
   /**
    * Adds the model request usage of one OTLP/HTTP JSON logs export to the credential owner's totals.
    * @param credential - Authenticated developer credential.
    * @param body - Parsed `ExportLogsServiceRequest`.
+   * @param context - Request and correlation IDs, logged with a failed analytics write.
    * @returns How many usage records were refused and whether the export was a retry.
    */
-  ingestLogs(credential: AuthenticatedDeveloperCredential, body: unknown): Promise<PublicAgentTelemetryIngestResult>
+  ingestLogs(
+    credential: AuthenticatedDeveloperCredential,
+    body: unknown,
+    context?: PublicAgentTelemetryRequestContext,
+  ): Promise<PublicAgentTelemetryIngestResult>
 }
 
 /** Public Agent Run API and the canonical Work Item and run persistence behind it. */
@@ -2400,7 +2413,11 @@ export function createPublicApiRouter(dependencies: PublicApiDependencies) {
       throw new PublicApiServiceError(415, 'invalid_request', 'Set OTEL_EXPORTER_OTLP_PROTOCOL=http/json; only OTLP/HTTP JSON is accepted.')
     }
     const telemetry = requireAgentTelemetryService(dependencies)
-    const result = await telemetry.ingestLogs(credential, await readJson(c))
+    const correlationId = c.req.header('X-Correlation-Id')?.trim()
+    const result = await telemetry.ingestLogs(credential, await readJson(c), {
+      requestId: c.get('requestId'),
+      ...(correlationId ? { correlationId } : {}),
+    })
     // OTLP partial success: the exporter must not retry refused records.
     return c.json(result.rejectedRecords === 0
       ? {}
