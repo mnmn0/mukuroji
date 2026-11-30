@@ -333,13 +333,13 @@ export type AnalyticsWorkItemTypeOption = {
   label: string
 }
 
+/** Prefix of the report selector options that start a template instead of opening a saved report. */
+const templateOptionPrefix = 'template:'
+
 /**
  * Theme-aware chart colors. The variables are defined for the light and dark themes in
  * `index.css`, so the grid stays secondary to the data series on either surface.
  */
-/** Prefix of the report selector options that start a template instead of opening a saved report. */
-const templateOptionPrefix = 'template:'
-
 const analyticsChartColors = {
   grid: 'var(--workbench-chart-grid)',
   missing: 'var(--workbench-chart-missing)',

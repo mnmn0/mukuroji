@@ -301,7 +301,8 @@ Software factory のない環境と定期配信の runner では、agent-tokens 
 費用を見られるのは Workspace 管理者と、Team 全体を管理する Team manager だけで、それ以外の Team の Work Item は数えず
 件数を warning で返します。snapshot の permission scope hash には `agent-cost` と同じ費用の scope key を加えます
 （一覧・export の再検証も同じ）。工数 entry は管理する Team ごとに、完了した Work Item のうち最も古い作成日時から
-`asOf` までを 10,000 件まで、完了した Work Item は 200 件まで読み、超えたら `413`（`AnalyticsWorkItemCostLimitExceeded`）です。
+`asOf` までを 10,000 件まで、完了した Work Item は 200 件まで、その Work Item の終わった Agent Run は合計 500 件まで読み、
+超えたら `413`（`AnalyticsWorkItemCostLimitExceeded`）です。
 定期配信の runner は読まず、widget は warning だけを返します。Software factory のない環境では AI コストを 0 とします。
 
 ### 定型（AI 駆動開発スコアカード）

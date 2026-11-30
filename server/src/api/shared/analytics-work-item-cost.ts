@@ -3,9 +3,10 @@ import {
   FACTORY_ANALYTICS_MAX_RUNS_PER_WORK_ITEM,
   type CanonicalWorkItem,
 } from '@mukuroji/contracts'
-import { createAgentRunIntegrityError } from '../../modules/agent-runs'
+import { createAgentRunIntegrityError, type StoredAgentRun } from '../../modules/agent-runs'
 import {
   AnalyticsError,
+  MAX_ANALYTICS_AGENT_USAGE_RUNS,
   MAX_ANALYTICS_WORK_ITEM_COST_ENTRIES,
   MAX_ANALYTICS_WORK_ITEM_COST_WORK_ITEMS,
   type AnalyticsWorkItemCost,
@@ -18,7 +19,7 @@ import { readAnalyticsAgentCostAccess } from './analytics-agent-usage'
 import { requireAppDependencies, workItemDependencies, workspaceDependencies } from './app-dependencies'
 import type { WorkspacePrincipal } from './project-access'
 
-/** Concurrent Work Item reads while the AI cost is assembled. */
+/** Concurrent Work Item and run reads while the AI cost is assembled. */
 const WORK_ITEM_COST_READ_CONCURRENCY = 10
 
 /**
@@ -108,21 +109,26 @@ async function addTeamLaborCosts(
   }
 }
 
+/** Agent Runs of one completed Work Item that finished by the as-of time, as far as they were read. */
+type WorkItemFinishedRuns = {
+  /** Completed Work Item. */
+  item: CanonicalWorkItem
+  /** Runs that finished by the as-of time, newest first. */
+  finished: StoredAgentRun[]
+  /** Whether the Work Item has more runs than one read returns. */
+  hasMore: boolean
+}
+
 /**
- * Adds the estimated cost of the Agent Runs that finished by the as-of time to one Work Item. The
- * newest runs are read up to the Factory analytics bound; more runs make the cost a lower bound.
+ * Lists the Agent Runs of one Work Item that finished by the as-of time. The newest runs are read
+ * up to the Factory analytics bound; more runs make its AI cost a lower bound.
  *
  * @param directoryId - Workspace ID.
  * @param item - Completed Work Item.
- * @param asOf - As-of time of the query.
- * @param costs - Costs keyed by Team-qualified Work Item key; updated in place.
+ * @param asOf - As-of time of the query in epoch milliseconds.
+ * @returns The finished runs.
  */
-async function addWorkItemAgentCost(
-  directoryId: string,
-  item: CanonicalWorkItem,
-  asOf: number,
-  costs: Map<string, AnalyticsWorkItemCost>,
-) {
+async function listWorkItemFinishedRuns(directoryId: string, item: CanonicalWorkItem, asOf: number): Promise<WorkItemFinishedRuns> {
   const page = await workItemDependencies.agentRuns.listWorkItemRuns(
     directoryId,
     item.teamId,
@@ -134,18 +140,50 @@ async function addWorkItemAgentCost(
   const finished = page.runs.filter((run) =>
     run.state === 'finished' && run.finishedAt !== undefined && Date.parse(run.finishedAt) <= asOf
   )
-  if (finished.length === 0 && page.nextCursor === undefined) return
-  const key = `${item.teamId}\0${item.id}`
-  const cost = costs.get(key) ?? createEmptyCost()
-  if (page.nextCursor !== undefined) cost.agentCostLowerBound = true
-  const usages = await mapInOrderWithConcurrency(finished, WORK_ITEM_COST_READ_CONCURRENCY, (run) =>
+  return { item, finished, hasMore: page.nextCursor !== undefined }
+}
+
+/**
+ * Adds the estimated cost of the Agent Runs that finished by the as-of time to the completed Work
+ * Items. At most {@link MAX_ANALYTICS_AGENT_USAGE_RUNS} runs are read in one query, the same bound as
+ * `agent-tokens` and `agent-cost`.
+ *
+ * @param directoryId - Workspace ID.
+ * @param items - Completed Work Items of the managed Teams.
+ * @param asOf - As-of time of the query in epoch milliseconds.
+ * @param costs - Costs keyed by Team-qualified Work Item key; updated in place.
+ * @throws AnalyticsError with `413` when the Work Items have more finished runs than one query reads.
+ */
+async function addAgentCosts(
+  directoryId: string,
+  items: readonly CanonicalWorkItem[],
+  asOf: number,
+  costs: Map<string, AnalyticsWorkItemCost>,
+) {
+  const listed = await mapInOrderWithConcurrency(items, WORK_ITEM_COST_READ_CONCURRENCY, (item) =>
+    listWorkItemFinishedRuns(directoryId, item, asOf))
+  const runCount = listed.reduce((count, { finished }) => count + finished.length, 0)
+  if (runCount > MAX_ANALYTICS_AGENT_USAGE_RUNS) {
+    throw createWorkItemCostLimitExceededError(`more than ${MAX_ANALYTICS_AGENT_USAGE_RUNS} finished Agent Runs`)
+  }
+  const references = listed.flatMap(({ item, finished }) => finished.map((run) => ({ item, run })))
+  const usages = await mapInOrderWithConcurrency(references, WORK_ITEM_COST_READ_CONCURRENCY, ({ run }) =>
     readAgentRunUsage(directoryId, run, true))
-  for (const usage of usages) {
-    if (usage === undefined) continue
+  for (const { item, finished, hasMore } of listed) {
+    if (finished.length === 0 && !hasMore) continue
+    const key = `${item.teamId}\0${item.id}`
+    const cost = costs.get(key) ?? createEmptyCost()
+    if (hasMore) cost.agentCostLowerBound = true
+    costs.set(key, cost)
+  }
+  references.forEach(({ item }, index) => {
+    const usage = usages[index]
+    if (usage === undefined) return
+    const cost = costs.get(`${item.teamId}\0${item.id}`)
+    if (cost === undefined) return
     cost.agentCostMicroUsd += usage.estimatedCostMicroUsd ?? 0
     if (usage.hasMore) cost.agentCostLowerBound = true
-  }
-  costs.set(key, cost)
+  })
 }
 
 /**
@@ -160,8 +198,9 @@ async function addWorkItemAgentCost(
  * @param asOf - As-of time of the query.
  * @returns The costs.
  * @throws AnalyticsError with `413` when the managed Teams completed more than
- *   {@link MAX_ANALYTICS_WORK_ITEM_COST_WORK_ITEMS} Work Items, or a Team has more time entries than
- *   {@link MAX_ANALYTICS_WORK_ITEM_COST_ENTRIES}.
+ *   {@link MAX_ANALYTICS_WORK_ITEM_COST_WORK_ITEMS} Work Items, a Team has more time entries than
+ *   {@link MAX_ANALYTICS_WORK_ITEM_COST_ENTRIES}, or the Work Items have more finished runs than
+ *   {@link MAX_ANALYTICS_AGENT_USAGE_RUNS}.
  */
 export async function readAuthorizedAnalyticsWorkItemCosts(
   principal: WorkspacePrincipal,
@@ -185,9 +224,7 @@ export async function readAuthorizedAnalyticsWorkItemCosts(
   }
   const agentCostRead = isSoftwareFactoryDeployed()
   if (agentCostRead) {
-    const asOfMs = Date.parse(asOf)
-    await mapInOrderWithConcurrency(counted, WORK_ITEM_COST_READ_CONCURRENCY, (item) =>
-      addWorkItemAgentCost(principal.directoryId, item, asOfMs, costs))
+    await addAgentCosts(principal.directoryId, counted, Date.parse(asOf), costs)
   }
   return {
     currency,

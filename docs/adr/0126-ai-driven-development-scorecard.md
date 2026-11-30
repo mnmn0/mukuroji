@@ -64,5 +64,6 @@ AI コストは USD のまま扱い、為替は持たない（ADR 0119）。
 - Analytics に Run の結果の metric 4 つと Work Item 単価の metric 2 つ、スコアカードの定型が増える。
 - Run の結果の metric を含む query は、Run のある Work Item ごとに Run 一覧と（完了 Run に報告があれば）報告一覧を
   読む。上限は 500 Run なので、読み取りは最大で Work Item 500 件分の Query と Run 500 件の GetItem 程度である。
-- Work Item 単価を含む query は、管理する Team の工数 entry と、完了した Work Item の Agent Run・usage を読む。
+- Work Item 単価を含む query は、管理する Team の工数 entry と、完了した Work Item の Agent Run・usage を読む。上限は
+  完了 Work Item 200 件、Team ごとの工数 entry 10,000 件、終わった Run 合計 500 件で、超えたら `413` である。
 - 更新した文書：`docs/analytics.md`、`docs/guide/pm.md`、`docs/guide/coding-agent.md`。

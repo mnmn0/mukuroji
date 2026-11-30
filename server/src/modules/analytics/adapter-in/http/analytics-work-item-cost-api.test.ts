@@ -66,6 +66,7 @@ function createQuery(widgets: AnalyticsWidget[]): AnalyticsQueryInput {
  *
  * @param role - Team role of the viewer.
  * @param currency - Currency of the time entries.
+ * @returns The Agent Run store.
  */
 async function configure(role: 'manager' | 'member', currency = 'JPY') {
   configureFakeProjectClients(true, { teamIssueCount: 2, role, workspaceRole: 'member' })
@@ -136,6 +137,7 @@ async function configure(role: 'manager' | 'member', currency = 'JPY') {
     requestCount: 1,
     durationMs: 0,
   }])
+  return runs
 }
 
 /**
@@ -229,6 +231,30 @@ test('leaves the AI cost out where the Software factory is not deployed', async 
   const costs = await runWithTestAppDependencies(() => readAuthorizedAnalyticsWorkItemCosts(administrator, items, items, '2026-08-01T00:00:00.000Z'))
   expect(costs.agentCostRead).toBe(false)
   expect(costs.workItems.get('core-team\0work-item-1')?.agentCostMicroUsd).toBe(0)
+})
+
+test('rejects a cost scope with more finished Agent Runs than one query reads', async () => {
+  const runs = await configure('manager')
+  const items = Array.from({ length: 6 }, (_, index) => completedWorkItem(`bulk-${index}`))
+  const startedAt = new Date('2026-06-20T00:00:00.000Z')
+  for (const item of items) {
+    for (let index = 0; index < 90; index += 1) {
+      const run = createActiveAgentRun({
+        directoryId: workspaceId,
+        teamId: 'core-team',
+        workItemId: item.id,
+        assigneeUserId: memberKey,
+        start: readStartAgentRunRequest({ expectedRevision: 1, workflowStatusId: 'in-progress', runtime: 'claude-code', agentName: 'Claude Code', instanceId: 'laptop' }),
+        credentialId: 'agent-key',
+        startRevision: 2,
+        leaseMinutes: 30,
+        now: new Date(startedAt.getTime() + index * 60_000),
+      })
+      runs.seed(finishAgentRun(run, 'completed', 'agent', new Date(startedAt.getTime() + index * 60_000 + 1_000)))
+    }
+  }
+  const read = runWithTestAppDependencies(() => readAuthorizedAnalyticsWorkItemCosts(administrator, items, items, '2026-08-01T00:00:00.000Z'))
+  await expect(read).rejects.toMatchObject({ status: 413, code: 'AnalyticsWorkItemCostLimitExceeded' })
 })
 
 test('returns the cost widgets of a query, in the Workspace currency', async () => {
