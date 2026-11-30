@@ -847,6 +847,12 @@ test('parses REST issues, pull requests, comments, reviews, check suites, and do
   // A malformed answer fails, so it does not remove the copy.
   expect(() => parseGitHubDocument([null], 'docs/a.md', 'main', reference, syncedAt)).toThrow()
   expect(() => parseGitHubDocument({}, 'docs/a.md', 'main', reference, syncedAt)).toThrow()
+  expect(() => parseGitHubDocument({ type: 'file', sha: 'c'.repeat(40) }, 'docs/a.md', 'main', reference, syncedAt)).toThrow()
+  expect(() => parseGitHubDocument({ type: 'file', sha: 'c'.repeat(40), size: 2, encoding: 'base64' }, 'docs/a.md', 'main', reference, syncedAt)).toThrow()
+  // A file too large for the contents API, a symlink and a file past the size bound are rejected, not malformed.
+  expect(parseGitHubDocument({ type: 'file', sha: 'c'.repeat(40), size: 2_000_000, encoding: 'none', content: '' }, 'docs/a.md', 'main', reference, syncedAt)).toBeNull()
+  expect(parseGitHubDocument({ type: 'symlink', sha: 'c'.repeat(40), target: 'b.md' }, 'docs/a.md', 'main', reference, syncedAt)).toBeNull()
+  expect(parseGitHubDocument({ type: 'file', sha: 'c'.repeat(40), size: 2_000_000, encoding: 'base64', content: '' }, 'docs/a.md', 'main', reference, syncedAt)).toBeNull()
   expect(parseGitHubDocument({ type: 'file', encoding: 'base64', content: Buffer.from([0xff, 0xfe]).toString('base64'), size: 2, sha: 'c'.repeat(40), html_url: 'https://github.com/x' }, 'docs/a.md', 'main', reference, syncedAt))
     .toBeNull()
 })

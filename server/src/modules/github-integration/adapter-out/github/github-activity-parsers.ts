@@ -245,12 +245,14 @@ export function parseGitHubDocument(
   // Every contents object names its type and blob; without them the answer is malformed, not a
   // file that cannot be stored.
   if (typeof file.type !== 'string' || typeof file.sha !== 'string') throw unexpected('contents')
-  if (
-    file.type !== 'file' || file.encoding !== 'base64' || typeof file.content !== 'string' ||
-    typeof file.size !== 'number' || file.size > GITHUB_DOCUMENT_MAX_BYTES || typeof file.sha !== 'string'
-  ) {
-    return null
+  // A symlink or submodule is not a file to store.
+  if (file.type !== 'file') return null
+  // A file always names its size and encoding, and a base64 one carries its content; a file too
+  // large for the contents API answers with the encoding `none` and no content.
+  if (typeof file.size !== 'number' || typeof file.encoding !== 'string' || (file.encoding === 'base64' && typeof file.content !== 'string')) {
+    throw unexpected('contents file')
   }
+  if (file.encoding !== 'base64' || typeof file.content !== 'string' || file.size > GITHUB_DOCUMENT_MAX_BYTES) return null
   let text: string
   try {
     text = new TextDecoder('utf-8', { fatal: true }).decode(Buffer.from(file.content, 'base64'))
