@@ -30,6 +30,13 @@ const GITHUB_FAN_OUT_MAX_JOBS = 110
 /** Most changed files one push job reads (ADR 0112). */
 export const GITHUB_PUSH_JOB_MAX_PATHS = 50
 
+/**
+ * Most changed files read from one push, split into jobs of {@link GITHUB_PUSH_JOB_MAX_PATHS}: the
+ * webhook does not know the link's patterns, so it carries every possible document up to this
+ * bound and the worker filters them. Ten jobs fit in a fan-out beside the commit jobs.
+ */
+const GITHUB_PUSH_MAX_PATHS = 500
+
 /** Longest file path a push job carries. */
 const FILE_PATH_MAX_LENGTH = 1_024
 
@@ -100,6 +107,11 @@ export type GitHubActivityJobTarget =
     kind: 'activity-issue'
     /** Number. */
     number: number
+    /**
+     * Set when a `pull_request` delivery named the number, so it is read from the pulls API alone
+     * and needs no Issues permission.
+     */
+    pullRequest?: true
   }
   | {
     /** Read an issue comment or a pull request review comment. */
@@ -186,7 +198,7 @@ function interpretTargets(eventName: string, payload: Record<string, unknown>): 
     case 'pull_request':
       return pullRequestNumber === undefined
         ? []
-        : [{ kind: 'pull-requests', numbers: [pullRequestNumber] }, { kind: 'activity-issue', number: pullRequestNumber }]
+        : [{ kind: 'pull-requests', numbers: [pullRequestNumber] }, { kind: 'activity-issue', number: pullRequestNumber, pullRequest: true }]
     case 'pull_request_review': {
       if (pullRequestNumber === undefined) return []
       const reviewId = readId(isRecord(payload.review) ? payload.review.id : undefined)
@@ -238,11 +250,12 @@ function interpretTargets(eventName: string, payload: Record<string, unknown>): 
       const defaultBranch = isRecord(payload.repository) && payload.repository.default_branch === branch
       const { shas, paths } = readPushedCommits(payload.commits)
       // Every pushed commit is read: commits are not listed by the daily comparison, so the push is
-      // split into jobs of at most 20 commits, and the first carries the changed documents.
+      // split into jobs of at most 20 commits and 50 changed possible documents each.
+      const documentPaths = defaultBranch ? paths : []
       const pushJobs: GitHubSyncJobWork[] = []
-      for (let index = 0; index === 0 || index < shas.length; index += GITHUB_PUSH_JOB_MAX_COMMITS) {
-        const chunk = shas.slice(index, index + GITHUB_PUSH_JOB_MAX_COMMITS)
-        const chunkPaths = index === 0 && defaultBranch ? paths : []
+      for (let part = 0; part === 0 || part * GITHUB_PUSH_JOB_MAX_COMMITS < shas.length || part * GITHUB_PUSH_JOB_MAX_PATHS < documentPaths.length; part += 1) {
+        const chunk = shas.slice(part * GITHUB_PUSH_JOB_MAX_COMMITS, (part + 1) * GITHUB_PUSH_JOB_MAX_COMMITS)
+        const chunkPaths = documentPaths.slice(part * GITHUB_PUSH_JOB_MAX_PATHS, (part + 1) * GITHUB_PUSH_JOB_MAX_PATHS)
         if (chunk.length > 0 || chunkPaths.length > 0) {
           pushJobs.push({ kind: 'activity-push', branch, defaultBranch, shas: chunk, paths: chunkPaths })
         }
@@ -261,7 +274,7 @@ function interpretTargets(eventName: string, payload: Record<string, unknown>): 
  *
  * @param value - `commits` array of the push payload.
  * @returns Up to {@link GITHUB_PUSH_MAX_COMMITS} SHAs, the most recent ones, and up to
- *   {@link GITHUB_PUSH_JOB_MAX_PATHS} paths.
+ *   {@link GITHUB_PUSH_MAX_PATHS} paths.
  */
 function readPushedCommits(value: unknown): { shas: string[], paths: string[] } {
   if (!Array.isArray(value)) return { shas: [], paths: [] }
@@ -274,7 +287,7 @@ function readPushedCommits(value: unknown): { shas: string[], paths: string[] } 
     for (const field of [commit.added, commit.modified, commit.removed]) {
       if (!Array.isArray(field)) continue
       for (const path of field) {
-        if (paths.size < GITHUB_PUSH_JOB_MAX_PATHS && isDocumentCandidate(path)) paths.add(path)
+        if (paths.size < GITHUB_PUSH_MAX_PATHS && isDocumentCandidate(path)) paths.add(path)
       }
     }
   }
@@ -340,8 +353,10 @@ export function parseGitHubSyncJob(value: unknown): GitHubSyncJob {
       return { ...base, kind: 'repository' }
     case 'activity-issue': {
       const number = readNumber(value.number)
-      if (number === undefined) throw new TypeError('GitHub sync job number is invalid.')
-      return { ...base, kind: 'activity-issue', number }
+      if (number === undefined || (value.pullRequest !== undefined && value.pullRequest !== true)) {
+        throw new TypeError('GitHub sync job number is invalid.')
+      }
+      return { ...base, kind: 'activity-issue', number, ...(value.pullRequest === true ? { pullRequest: true as const } : {}) }
     }
     case 'activity-comment': {
       if ((value.commentType !== 'comment' && value.commentType !== 'review-comment') || !isIdString(value.commentId)) {

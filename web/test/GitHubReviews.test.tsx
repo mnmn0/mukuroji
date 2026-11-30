@@ -10,7 +10,7 @@ import {
   toReviewInboxFixture,
   workItemGitHubActivityFixture,
 } from '../src/features/github-reviews/fixtures'
-import { keepCurrentLinkDrafts } from '../src/features/github-reviews/model/linkDrafts'
+import { formatDocumentPaths, keepCurrentLinkDrafts, splitDocumentPaths } from '../src/features/github-reviews/model/linkDrafts'
 import { GitHubLoginPanel } from '../src/features/github-reviews/ui/GitHubLoginPanel'
 import { GitHubRepositoryLinksPanel } from '../src/features/github-reviews/ui/GitHubRepositoryLinksPanel'
 import { PullRequestInbox, type PullRequestInboxProps } from '../src/features/github-reviews/ui/PullRequestInbox'
@@ -122,7 +122,7 @@ test('renders the GitHub settings panels', () => {
   expect(links).toContain('紐付けを外す')
   expect(links).toContain('非公開')
   expect(links).toContain('Refero')
-  expect(links).toContain('value="docs/**"')
+  expect(links).toContain('>docs/**</textarea>')
 })
 
 test('reads a Work Item\'s GitHub activity and rejects a response with an item that does not link to GitHub', async () => {
@@ -178,4 +178,13 @@ test('drops a repository link draft once another administrator links or unlinks 
   const linkedDraft = { '43': { ...draft, baseRevision: 1 } }
   expect(keepCurrentLinkDrafts(linkedDraft, [{ ...unlinked, teamId: 'core-team', revision: 2 }])).toEqual({})
   expect(keepCurrentLinkDrafts(linkedDraft, [])).toEqual({})
+})
+
+test('edits document path patterns one per line, so a saved pattern with a comma stays whole', () => {
+  const saved = ['docs/a, b.md', 'guides/**']
+  const text = formatDocumentPaths(saved)
+  expect(splitDocumentPaths(text)).toEqual(saved)
+  // An added pattern keeps the saved ones as they were.
+  expect(splitDocumentPaths(`${text}\ndocs/new.md`)).toEqual(['docs/a, b.md', 'guides/**', 'docs/new.md'])
+  expect(splitDocumentPaths(' docs/**\r\n\n docs/** \n*.md')).toEqual(['docs/**', '*.md'])
 })

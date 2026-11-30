@@ -46,6 +46,8 @@ export type GitHubIntegrationDependencies = {
     store: GitHubActivityStore
     /** GitHub reads. */
     gateway: GitHubActivityGateway
+    /** Current time, which times each GitHub read and bounds each comparison; absent in tests. */
+    clock?: () => Date
   }
 }
 
@@ -80,7 +82,7 @@ export function createProductionGitHubIntegrationDependencies(): GitHubIntegrati
     credentials,
     gateway,
     queue: queueUrl ? new SqsGitHubSyncQueue(createSqsClient(), queueUrl) : unavailableQueue,
-    activity: { store: new DynamoDbGitHubActivityStore(tableName, client, createActiveTenantWriteCheck()), gateway },
+    activity: { store: new DynamoDbGitHubActivityStore(tableName, client, createActiveTenantWriteCheck()), gateway, clock: () => new Date() },
   }
 }
 

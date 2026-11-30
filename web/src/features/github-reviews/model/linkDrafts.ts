@@ -6,7 +6,7 @@ export type LinkDraft = {
   teamId: string
   /** Chosen Project, or empty for the whole Team. */
   projectId: string
-  /** Document path patterns as typed, separated by commas or line breaks. */
+  /** Document path patterns as typed, one per line, so a pattern may hold a comma. */
   documentPaths: string
   /** Revision of the saved link the draft started from, or `undefined` when the repository was unlinked. */
   baseRevision?: number
@@ -28,4 +28,25 @@ export function keepCurrentLinkDrafts(
   const kept = Object.entries(drafts).filter(([repositoryId, draft]) =>
     revisions.has(repositoryId) && revisions.get(repositoryId) === draft.baseRevision)
   return kept.length === Object.keys(drafts).length ? drafts : Object.fromEntries(kept)
+}
+
+/**
+ * Shows saved document path patterns for editing, one per line.
+ *
+ * @param patterns - Saved patterns.
+ * @returns The text the form edits.
+ */
+export function formatDocumentPaths(patterns: readonly string[]): string {
+  return patterns.join('\n')
+}
+
+/**
+ * Splits typed document path patterns, one per line, dropping blanks and repeats. Commas are part
+ * of a pattern, so a saved pattern with a comma reads back as itself.
+ *
+ * @param value - Patterns, one per line.
+ * @returns The patterns in typed order.
+ */
+export function splitDocumentPaths(value: string): string[] {
+  return [...new Set(value.split(/\r?\n/u).map((pattern) => pattern.trim()).filter((pattern) => pattern.length > 0))]
 }

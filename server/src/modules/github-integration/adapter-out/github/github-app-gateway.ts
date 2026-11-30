@@ -54,7 +54,12 @@ const OPEN_PULL_REQUESTS_PAGE_SIZE = 50
 /** Most pages of open pull requests one read follows; 500 pull requests in all. */
 const OPEN_PULL_REQUESTS_PAGES_MAX = 10
 
-/** Statuses that mean an item is gone or moved away: transferred, deleted, or not readable. */
+/**
+ * Statuses that mean an item is gone or moved away: deleted, not readable, or (301) transferred
+ * to another repository. A 301 also answers a read under a repository's old name, so
+ * {@link GitHubAppHttpGateway.readItem} counts it as gone only while the repository keeps the name
+ * the read used; after a rename the read fails to be retried under the new name.
+ */
 const GONE_STATUSES: readonly number[] = [301, 404, 410]
 
 /**
@@ -330,19 +335,52 @@ export class GitHubAppHttpGateway implements GitHubAppGateway, GitHubActivityGat
   }
 
   /**
-   * Reads an issue or pull request; a pull request is read again from the pulls API for its branch.
+   * Reads an issue or pull request. A number known to be a pull request is read from the pulls API
+   * alone, which the Pull requests permission covers; any other number is read from the issues API
+   * and, when it is a pull request, again from the pulls API for its branch.
    *
    * @param reference - Repository.
    * @param number - Number.
    * @param syncedAt - Read time.
+   * @param options - What the delivery said the number is.
+   * @param options.pullRequest - Whether the number is known to be a pull request.
    * @returns The item, or `null` when it is gone or was transferred.
    */
-  async readIssue(reference: GitHubRepositoryReference, number: number, syncedAt: string): Promise<GitHubActivityRead | null> {
-    const response = await this.request('GET', `${repositoryPath(reference)}/issues/${number}`, this.installation(reference), GONE_STATUSES, undefined, 'manual')
-    if (response.status !== 200) return null
-    if (!isRecord(response.body) || !isRecord(response.body.pull_request)) return parseGitHubIssue(response.body, reference, syncedAt)
-    const pull = await this.request('GET', `${repositoryPath(reference)}/pulls/${number}`, this.installation(reference), GONE_STATUSES, undefined, 'manual')
+  async readIssue(
+    reference: GitHubRepositoryReference,
+    number: number,
+    syncedAt: string,
+    options: { pullRequest?: boolean } = {},
+  ): Promise<GitHubActivityRead | null> {
+    if (!options.pullRequest) {
+      const response = await this.readItem(reference, `${repositoryPath(reference)}/issues/${number}`)
+      if (response.status !== 200) return null
+      if (!isRecord(response.body) || !isRecord(response.body.pull_request)) return parseGitHubIssue(response.body, reference, syncedAt)
+    }
+    const pull = await this.readItem(reference, `${repositoryPath(reference)}/pulls/${number}`)
     return pull.status === 200 ? parseGitHubPullRequest(pull.body, reference, syncedAt) : null
+  }
+
+  /**
+   * Reads one item of a repository, answering a gone item with its status. A 301 counts as gone
+   * (the item was transferred) only while the repository still has the name the read used: when
+   * the repository was renamed in between, the read fails to be retried under the new name, so a
+   * rename never removes a copy.
+   *
+   * @param reference - Repository, with the name the read uses.
+   * @param path - Path and query of the item.
+   * @returns Status and parsed body.
+   */
+  private async readItem(reference: GitHubRepositoryReference, path: string): Promise<GitHubResponse> {
+    const response = await this.request('GET', path, this.installation(reference), GONE_STATUSES, undefined, 'manual')
+    if (response.status !== 301) return response
+    const name = await this.readRepositoryName(reference)
+    if (name !== null && name.toLowerCase() !== reference.repository.toLowerCase()) {
+      throw new GitHubIntegrationError('unavailable', 'GitHubRepositoryRenamed', 'The GitHub repository was renamed during the read.', {
+        retryable: true,
+      })
+    }
+    return response
   }
 
   /**
@@ -377,7 +415,7 @@ export class GitHubAppHttpGateway implements GitHubAppGateway, GitHubActivityGat
    */
   async readReview(reference: GitHubRepositoryReference, number: number, reviewId: string, syncedAt: string): Promise<GitHubActivityRead | null> {
     if (!NUMERIC_ID_PATTERN.test(reviewId)) throw unexpected('review ID')
-    const response = await this.request('GET', `${repositoryPath(reference)}/pulls/${number}/reviews/${reviewId}`, this.installation(reference), GONE_STATUSES, undefined, 'manual')
+    const response = await this.readItem(reference, `${repositoryPath(reference)}/pulls/${number}/reviews/${reviewId}`)
     return response.status === 200 ? parseGitHubReview(response.body, number, reference, syncedAt) : null
   }
 
@@ -391,7 +429,7 @@ export class GitHubAppHttpGateway implements GitHubAppGateway, GitHubActivityGat
    */
   async readCheckSuite(reference: GitHubRepositoryReference, checkSuiteId: string, syncedAt: string): Promise<GitHubActivityRead | null> {
     if (!NUMERIC_ID_PATTERN.test(checkSuiteId)) throw unexpected('check suite ID')
-    const response = await this.request('GET', `${repositoryPath(reference)}/check-suites/${checkSuiteId}`, this.installation(reference), GONE_STATUSES, undefined, 'manual')
+    const response = await this.readItem(reference, `${repositoryPath(reference)}/check-suites/${checkSuiteId}`)
     return response.status === 200 ? parseGitHubCheckSuite(response.body, reference, syncedAt) : null
   }
 
@@ -432,16 +470,9 @@ export class GitHubAppHttpGateway implements GitHubAppGateway, GitHubActivityGat
    */
   async readDocument(reference: GitHubRepositoryReference, branch: string, path: string, syncedAt: string): Promise<GitHubDocumentReadResult> {
     const encodedPath = path.split('/').map(encodeURIComponent).join('/')
-    const response = await this.request(
-      'GET',
-      `${repositoryPath(reference)}/contents/${encodedPath}?ref=${encodeURIComponent(branch)}`,
-      this.installation(reference),
-      GONE_STATUSES,
-      undefined,
-      'manual',
-    )
+    const response = await this.readItem(reference, `${repositoryPath(reference)}/contents/${encodedPath}?ref=${encodeURIComponent(branch)}`)
     if (response.status !== 200) return { kind: 'gone' }
-    const read = parseGitHubDocument(response.body, path, reference, syncedAt)
+    const read = parseGitHubDocument(response.body, path, branch, reference, syncedAt)
     if (read) return { kind: 'document', read }
     const blobSha = isRecord(response.body) && typeof response.body.sha === 'string' ? response.body.sha : undefined
     return blobSha === undefined ? { kind: 'rejected' } : { kind: 'rejected', blobSha }

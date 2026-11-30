@@ -83,24 +83,41 @@ deploy する人（Shinji）が1回だけ行います。
 
 ## GitHub の活動の取り込み
 
-worker は次の job で GitHub の今の状態を REST / GraphQL で読み直し、写しを保存します。`syncedAt` が保存済みより新しいときだけ上書きし、
-読み直しが `404`・`410`・`301` なら本文のない tombstone に置き換えます（コメントは `404`・`410` のときだけ。コメントの `301` は repository の移動なので、失敗として後で今の名前で読み直します）。
+worker は次の job で GitHub の今の状態を REST / GraphQL で読み直し、写しを保存します。`syncedAt` は job の開始時刻ではなく、
+その読み直しを始めた時刻です（1 回の実行の中では必ず前より後の時刻）。保存済みより新しいときだけ上書きし、
+読み直しが `404`・`410`・`301` なら本文のない tombstone に置き換えます。`301` は、読み直した時点の repository 名が今も同じとき
+（issue が別の repository へ移されたとき）だけ tombstone にし、repository が改名されていたら失敗として後で今の名前で読み直します。
+コメントは `404`・`410` のときだけで、コメントの `301` は repository の移動として同じく読み直します。
+時刻が重なる 2 つの読み直しは、どちらが新しい内容を見たかを区別できません。その場合は次の event か毎日の照合で直ります。
 
 | event | 読み直すもの |
 | --- | --- |
-| `issues`・`pull_request` | その issue・pull request |
+| `issues`・`pull_request` | その issue・pull request（`pull_request` は pulls API だけで読むので、Issues の権限がなくても取り込めます） |
 | `issue_comment`・`pull_request_review_comment` | そのコメント |
 | `pull_request_review` | そのレビュー |
 | `check_suite` | その check suite |
-| `push` | push された commit（20 個ずつ、2,048 個まで）。default branch なら、文書の path に合う file（50 個まで） |
+| `push` | push された commit（20 個ずつ、2,048 個まで）。default branch なら、変わった file のうち文書の拡張子のもの 500 個までを 50 個ずつの job に分け、各 job が文書の path に合うものを読む |
 
-- 題名・本文・branch 名・commit message から Work Item のキー（大文字の `MK-123` の形。branch 名は小文字でも可）と、
+- 題名・本文・branch 名・commit message から Work Item のキー（大文字の `MK-123` の形。branch 名は小文字でも可で、
+  `fix-mk-123-login` のように `-` や `/` でつないだ中からも拾います。文書の写しが持つ既定ブランチ名からは拾いません）と、
   link 済み repository への `owner/repo#番号`・`#番号` を合わせて 20 個まで拾います。link 後に改名された repository も、今の名前で参照を拾います。commit はキーか参照を含むものだけを保存します。
 - 本文は 8,000 文字、文書は 32,000 文字で切ります。文書は `.md`・`.mdx`・`.markdown`・`.txt`・`.adoc`・`.rst` の 1 MiB までの UTF-8 の file だけです。
-- 毎時の reconcile が、repository ごとに 24 時間に 1 回、前回の照合の 1 時間前から後に更新された issue・pull request・コメントを
-  1,000 件まで読み、default branch の tree と保存済みの文書を比べて 50 file まで読み直します。link した直後と link 先を変えた後は、
-  90 日前から読みます。1,000 件で読み切れなかったときは、読めた最後の更新時刻の 1 秒前から（1 時間は重ねずに）続きを読みます。1 秒の中で 1,000 件を超えたときは、読んだ最後の page から（1 page 重ねて）続きを読みます。保存済みのコメントは 1 回 50 件ずつ GitHub に聞き直し、消されたものの写しを消します。レビューと check suite は一覧で照合できないので、webhook を取りこぼすと次の event まで古いままです。
-  tree が大きすぎて読めない（4 MiB を超える）repository は文書の照合を飛ばし、文書は push の webhook だけで更新します。
+- 毎時の reconcile が、repository ごとに 24 時間に 1 回、issue・pull request の一覧、issue コメントの一覧、レビューコメントの一覧を
+  それぞれ前回読んだ時刻の 1 時間前から 1,000 件まで読み、default branch の tree と保存済みの文書を比べて 50 file まで読み直します。
+  一覧ごとに読んだ位置を cursor に持ちます。link した直後と link 先を変えた後、まだ一度も読めていない一覧は 90 日前から読みます。
+  1,000 件で読み切れなかった一覧は、読めた最後の更新時刻の 1 秒前から（1 時間は重ねずに）次の毎時の reconcile で続きを読みます。
+  1 秒の中で 1,000 件を超えたときは、その一覧だけ読んだ最後の page から（1 page 重ねて）続きを読みます。ほかの一覧は自分の位置から読みます。
+  保存済みのコメントは 1 回 50 件ずつ GitHub に聞き直し、消されたものの写しを消します。同じ照合で一覧から保存したコメントが、
+  聞き直したときに消えていたら、その場で写しを消します。レビューと check suite は一覧で照合できないので、webhook を取りこぼすと次の event まで古いままです。
+- GitHub が一覧を断ったとき（Issues の権限を承認する前など）、その一覧は前の位置のまま残し、文書とほかの一覧の照合は続けます。
+  cursor を保存した後に照合を失敗として報告し、次の照合でその一覧を前の位置から読みます。
+- 1 回の照合は 2 分で区切ります。読んだ所までを cursor に保存し、続きは次の毎時の reconcile で読みます。毎時の reconcile は
+  始めてから 2 分を過ぎたら新しい照合を始めず、残りの repository は次の回に回します（Lambda の 5 分の timeout に収めるため）。
+- 文書は、blob SHA が同じでも既定ブランチが変わっていれば読み直し、link を今の branch に向けます。文書の path の指定から外れた文書の写しは、
+  tree が切れていても消します。tree から消えた文書は、tree が切れていないときだけ消します。
+  tree が大きすぎて読めない（4 MiB を超える）repository は、tree にないことによる削除を飛ばし、文書は push の webhook で更新します。
+  GitHub の tree の応答に一覧か `truncated` がないときは、空の tree とは見なさず照合を失敗にします。
+- 照合の cursor も、写しと同じく Workspace が閉鎖を始めていたら保存しません。
 - link を外した repository の写しと索引は、毎時の reconcile が 1 回 500 行ずつ消します。
 - 閉じた Workspace には写しを書きません。
 
@@ -146,9 +163,13 @@ collaboration projection がそれを受信箱の通知にし、届ける時点�
 - App が未設定のとき、inbox は `configured: false` を返し、link の変更は `409` です。
 - link の保存で最初の同期 job を queue に積めなかったときは `503` です。同じ request をもう一度送ると、link はそのままで job だけを積み直します。
 - Enterprise の Team 単位の role で Team を読める member にも、その Team に link された repository の pull request が出ます。
-- `github-activity` は Work Item の今のキーで key 索引を最大 200 件読み、その中の issue・pull request を参照した写しを 1 段だけ足して、
-  閲覧者が読める link 先（Project を指定した link はその Project の viewer、なければ Team の viewer）のものを新しい順に 50 件返します。
-  それより多いときは `truncated: true` が付きます。Workspace の guest は、ほかの業務データと同じく `403` です。
+- `github-activity` は Work Item の今のキーで key 索引を最大 200 件読み、閲覧者が読める link 先（Project を指定した link は
+  その Project の viewer、なければ Team の viewer）のものに絞ります。その中の issue・pull request を最大 10 件たどり、
+  それぞれを参照した写しを 20 件まで 1 段だけ足して（足す写しも同じく閲覧者が読める link 先のものだけ）、新しい順に 50 件返します。
+  読めない repository の issue はたどりません。
+- 結果が部分的なときは `truncated: true` が付きます。返す件数が 50 件を超えたときのほか、key 索引が 200 件を超えたとき、
+  たどる issue・pull request が 10 件を超えたとき、1 件の参照索引が 20 件を超えたときも付くので、返す件数が 50 件以下でも
+  `truncated: true` のことがあります。Workspace の guest は、ほかの業務データと同じく `403` です。
 
 ## 保存する行
 

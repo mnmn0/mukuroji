@@ -9,7 +9,7 @@ import { useState } from 'react'
 import type { MessageKey } from '../../../shared/i18n/i18n'
 import { SectionHeader } from '../../../shared/ui/WorkbenchPrimitives'
 import type { GitHubRepositoryLinkInput, GitHubSettingsOperationError } from '../mutations/useGitHubSettings'
-import { keepCurrentLinkDrafts, type LinkDraft } from '../model/linkDrafts'
+import { formatDocumentPaths, keepCurrentLinkDrafts, splitDocumentPaths, type LinkDraft } from '../model/linkDrafts'
 
 /** Team an administrator can link a repository to. */
 export type GitHubRepositoryTeamOption = {
@@ -217,13 +217,14 @@ export function GitHubRepositoryLinksPanel({
                         </label>
                         <label className="flex min-w-0 flex-col gap-1 text-xs font-semibold text-[var(--workbench-muted)]" htmlFor={`${idPrefix}-paths`}>
                           {t('githubReviews.links.documentPaths')}
-                          <input
+                          <textarea
                             aria-describedby={`${idPrefix}-paths-help`}
                             aria-invalid={!pathsValid}
-                            className="workbench-input min-h-10 px-3 font-mono"
+                            className="workbench-input min-h-20 px-3 py-2 font-mono"
                             disabled={busy}
                             id={`${idPrefix}-paths`}
                             onChange={(event) => update({ documentPaths: event.currentTarget.value })}
+                            rows={3}
                             value={draft.documentPaths}
                           />
                           <span
@@ -256,17 +257,7 @@ function savedDraft(repository: GitHubRepositoryLink): LinkDraft {
   return {
     teamId: repository.teamId ?? '',
     projectId: repository.projectId ?? '',
-    documentPaths: (repository.documentPaths ?? GITHUB_DEFAULT_DOCUMENT_PATHS).join(', '),
+    documentPaths: formatDocumentPaths(repository.documentPaths ?? GITHUB_DEFAULT_DOCUMENT_PATHS),
     ...(repository.revision === undefined ? {} : { baseRevision: repository.revision }),
   }
-}
-
-/**
- * Splits typed document path patterns, dropping blanks and repeats.
- *
- * @param value - Patterns separated by commas or line breaks.
- * @returns The patterns in typed order.
- */
-function splitDocumentPaths(value: string): string[] {
-  return [...new Set(value.split(/[,\n]/u).map((pattern) => pattern.trim()).filter((pattern) => pattern.length > 0))]
 }

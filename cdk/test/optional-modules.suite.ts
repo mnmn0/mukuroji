@@ -307,20 +307,34 @@ describe('optional modules selected through CDK context', () => {
       expect.stringMatching(/^GitHubReconcileFunction/u),
       expect.stringMatching(/^GitHubSyncFunction/u),
     ]);
-    // Activity writes are transactions with an UpdateItem and a ConditionCheck (ADR 0112).
-    template.hasResourceProperties('AWS::IAM::Policy', {
-      PolicyDocument: Match.objectLike({
-        Statement: Match.arrayWith([Match.objectLike({
+    // Each worker role may write the ingested copies of the Planning table in transactions with an
+    // UpdateItem and a ConditionCheck (ADR 0112), and check the tenant table in the same transaction.
+    const policies = Object.values(template.findResources('AWS::IAM::Policy'));
+    const functions = Object.entries(template.findResources('AWS::Lambda::Function'));
+    for (const prefix of ['GitHubSyncFunction', 'GitHubReconcileFunction']) {
+      const roleAttribute = readField(readField(functions.find(([logicalId]) => logicalId.startsWith(prefix))?.[1], 'Properties'), 'Role');
+      const roleLogicalId = readField(roleAttribute, 'Fn::GetAtt');
+      expect(Array.isArray(roleLogicalId)).toBe(true);
+      const roleId = Array.isArray(roleLogicalId) ? roleLogicalId[0] : undefined;
+      const statements = policies
+        .filter((policy) => {
+          const roles = readField(readField(policy, 'Properties'), 'Roles');
+          return Array.isArray(roles) && roles.some((role) => readField(role, 'Ref') === roleId);
+        })
+        .flatMap(readStatementList);
+      expect(statements).toEqual(expect.arrayContaining([
+        expect.objectContaining({
           Action: ['dynamodb:ConditionCheckItem', 'dynamodb:DeleteItem', 'dynamodb:GetItem', 'dynamodb:PutItem', 'dynamodb:Query', 'dynamodb:UpdateItem'],
-        })]),
-      }),
-    });
-    // ...and with a check that the tenant is not closing.
-    template.hasResourceProperties('AWS::IAM::Policy', {
-      PolicyDocument: Match.objectLike({
-        Statement: Match.arrayWith([Match.objectLike({ Action: ['dynamodb:ConditionCheckItem', 'dynamodb:GetItem'] })]),
-      }),
-    });
+          Effect: 'Allow',
+          Resource: { 'Fn::GetAtt': ['PlanningTable2A0D4CC5', 'Arn'] },
+        }),
+        expect.objectContaining({
+          Action: ['dynamodb:ConditionCheckItem', 'dynamodb:GetItem'],
+          Effect: 'Allow',
+          Resource: { 'Fn::GetAtt': ['TenantAdministrationTable621D59EB', 'Arn'] },
+        }),
+      ]));
+    }
   });
 
   test('turns request email ingestion on', () => {

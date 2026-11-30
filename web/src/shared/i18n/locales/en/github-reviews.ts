@@ -54,7 +54,7 @@ export const githubReviewsMessages = {
   'githubReviews.links.project': 'Who reads the activity',
   'githubReviews.links.wholeTeam': 'Whole Team',
   'githubReviews.links.documentPaths': 'Documents to ingest',
-  'githubReviews.links.documentPathsHelp': 'Path patterns of default-branch files, separated by commas, up to 10. Leave empty to ingest none.',
+  'githubReviews.links.documentPathsHelp': 'Path patterns of default-branch files, one per line, up to 10. Leave empty to ingest none.',
   'githubReviews.links.documentPathsInvalid': 'A pattern is invalid. Use up to 10 relative paths such as docs/** or *.md.',
   'githubActivity.title': 'GitHub',
   'githubActivity.description': 'GitHub issues, pull requests, comments, reviews, checks, commits, and documents that mention this Work Item key.',

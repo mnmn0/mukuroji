@@ -125,7 +125,7 @@ test('refuses an unsigned webhook and queues a signed one', async () => {
   expect((await deliver('pull_request', body)).status).toBe(202)
   expect(integration.queue.sent.map((sent) => sent.job)).toEqual([{
     installationId: '7', repositoryId: '42', repository: 'acme/app', attempt: 0, kind: 'fan-out',
-    jobs: [{ kind: 'pull-requests', numbers: [5] }, { kind: 'activity-issue', number: 5 }],
+    jobs: [{ kind: 'pull-requests', numbers: [5] }, { kind: 'activity-issue', number: 5, pullRequest: true }],
   }])
 })
 

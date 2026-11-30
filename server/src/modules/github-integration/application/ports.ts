@@ -380,9 +380,17 @@ export interface GitHubActivityGateway {
    * @param reference - Repository.
    * @param number - Number.
    * @param syncedAt - Read time.
+   * @param options - What the delivery said the number is.
+   * @param options.pullRequest - Whether the number is known to be a pull request, which is then
+   *   read with the Pull requests permission alone.
    * @returns The item, or `null` when GitHub no longer shows it here.
    */
-  readIssue(reference: GitHubRepositoryReference, number: number, syncedAt: string): Promise<GitHubActivityRead | null>
+  readIssue(
+    reference: GitHubRepositoryReference,
+    number: number,
+    syncedAt: string,
+    options?: { pullRequest?: boolean },
+  ): Promise<GitHubActivityRead | null>
   /**
    * Reads an issue comment or a pull request review comment by ID.
    *
@@ -481,10 +489,21 @@ export type GitHubActivityItemIdentity = {
 
 /** Stored state of one item: its copy, or the tombstone of a deleted one. */
 export type GitHubStoredActivity =
-  | { kind: 'record', record: GitHubActivityRecord }
   | {
+    /** The item is stored as a copy. */
+    kind: 'record'
+    /** The copy, whose `syncedAt` orders it against other reads of the item. */
+    record: GitHubActivityRecord
+  }
+  | {
+    /** The item was found gone, or is a document that could not be ingested. */
     kind: 'tombstone'
+    /** Which item the tombstone stands for. */
     identity: GitHubActivityItemIdentity
+    /**
+     * When the read that found the item gone or rejected started; a later write replaces the
+     * tombstone only with a read that started after it.
+     */
     syncedAt: string
     /** Blob of a repository document that could not be ingested, so an unchanged file is not read again. */
     blobSha?: string
@@ -492,12 +511,26 @@ export type GitHubStoredActivity =
 
 /** Outcome of reading one repository document. */
 export type GitHubDocumentReadResult =
-  /** A text file within the size bound. */
-  | { kind: 'document', read: GitHubActivityRead }
-  /** The file is not on the branch. */
-  | { kind: 'gone' }
-  /** The file was read but is too large or not text; `blobSha` names the blob that was read. */
-  | { kind: 'rejected', blobSha?: string }
+  | {
+    /** A text file within the size bound. */
+    kind: 'document'
+    /** The document as read. */
+    read: GitHubActivityRead
+  }
+  | {
+    /** The file is not on the branch. */
+    kind: 'gone'
+  }
+  | {
+    /** The file was read but is too large or not text. */
+    kind: 'rejected'
+    /**
+     * Blob that was read, kept on the tombstone so the same blob is not read again. Absent when
+     * GitHub's answer named no blob (a directory or a submodule at the path), which is then read
+     * again by the next comparison.
+     */
+    blobSha?: string
+  }
 
 /** Version of one stored repository document, as the daily comparison needs it. */
 export type GitHubStoredDocumentVersion = {
@@ -507,31 +540,46 @@ export type GitHubStoredDocumentVersion = {
   path?: string
   /** Blob SHA the copy or the tombstone was made from. */
   blobSha?: string
+  /** Branch a copy was read from; a copy of another branch is read again even when the blob matches. */
+  branch?: string
   /** Whether the row is a tombstone rather than a copy. */
   tombstone: boolean
+}
+
+/** Names of the listings a comparison reads. */
+export type GitHubComparisonListing = 'issue' | 'comment' | 'review-comment'
+
+/** Where one listing of the daily comparison stands. */
+export type GitHubListingPosition = {
+  /** When the last read of the listing started; the next one reads changes from an hour before it. */
+  readAt: string
+  /**
+   * Update time a cut-off read of the listing reached. The next read starts one second before it,
+   * without the hour of overlap, so it moves past a page that fits in that hour and still reads the
+   * items updated in the same second. Absent when the last read was complete.
+   */
+  continueFrom?: string
+  /**
+   * Page the next read starts at, when a cut-off read could not move past the second it stopped
+   * in (more updates in that second than one read returns). Absent otherwise, which is page 1.
+   */
+  continuePage?: number
 }
 
 /** Where the daily comparison of one repository stands. */
 export type GitHubIngestCursor = {
   /** Repository ID. */
   repositoryId: string
-  /** When the last comparison started; the next one reads changes from an hour before it. Absent before the first. */
+  /** When the last comparison started; the next one is due a day later. Absent before the first. */
   reconciledAt?: string
   /** Link revision the last comparison read; a changed link is compared from the start again. */
   linkRevision?: number
   /**
-   * Update time a cut-off listing of the last comparison reached. The next comparison reads from one
-   * second before it, without the hour of overlap, so it moves past a page that fits in that hour
-   * and still reads the items updated in the same second.
-   * Absent when every listing was complete.
+   * Where each listing stands. Each keeps its own position, so a listing that was cut off resumes
+   * without the others skipping pages, and one that failed is read again from where it stood.
+   * A listing without a position reads the last 90 days.
    */
-  continueFrom?: string
-  /**
-   * Page the next comparison starts its listings at, when a cut-off comparison could not move past
-   * the second it stopped in (more updates in that second than one comparison reads). Absent
-   * otherwise, which is page 1.
-   */
-  continuePage?: number
+  listings?: Partial<Record<GitHubComparisonListing, GitHubListingPosition>>
   /**
    * Where the recheck of stored comments continues: the comment type and the last item ID it
    * checked. Absent before the first recheck and after a full pass.
@@ -657,12 +705,13 @@ export interface GitHubActivityStore {
    */
   listIngestCursors(workspaceId: string): Promise<GitHubIngestCursor[]>
   /**
-   * Saves a comparison cursor.
+   * Saves a comparison cursor while the tenant still takes writes.
    *
    * @param workspaceId - Workspace.
    * @param cursor - Cursor.
+   * @returns `written`, or `stale` when the tenant began closing and nothing was saved.
    */
-  putIngestCursor(workspaceId: string, cursor: GitHubIngestCursor): Promise<void>
+  putIngestCursor(workspaceId: string, cursor: GitHubIngestCursor): Promise<'written' | 'stale'>
   /**
    * Removes the comparison cursor of a repository that is still not linked; does nothing once
    * the repository is linked again or anything touched the cursor since it was listed.

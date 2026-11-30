@@ -49,10 +49,33 @@ export async function listWorkItemGitHubActivity(
 ): Promise<GitHubActivityResponse> {
   const direct = await dependencies.store.listActivityByKey(workspaceId, workItemKey, KEY_INDEX_READ_MAX)
   let truncated = direct.truncated
+  const links = new Map((await dependencies.links.listRepositoryLinks(workspaceId)).map((link) => [link.repositoryId, link]))
+  const readable = new Map<string, boolean>()
+  /**
+   * Keeps the copies the caller may read under their repository's current link.
+   *
+   * @param records - Copies.
+   * @returns The readable ones, in order.
+   */
+  const keepReadable = async (records: readonly GitHubActivityRecord[]): Promise<GitHubActivityRecord[]> => {
+    const kept: GitHubActivityRecord[] = []
+    for (const record of records) {
+      const link = links.get(record.repositoryId)
+      if (!link) continue
+      let allowed = readable.get(link.repositoryId)
+      if (allowed === undefined) {
+        allowed = await reader.canReadLink(link)
+        readable.set(link.repositoryId, allowed)
+      }
+      if (allowed) kept.push(record)
+    }
+    return kept
+  }
   // An index row can outlive a change of its copy between the two reads, so each copy is checked
-  // against what it was listed for.
-  const records = (await readRecords(dependencies.store, workspaceId, direct.items))
-    .filter((record) => record.workItemKeys.includes(workItemKey))
+  // against what it was listed for. Only issues the caller may read are followed: following one
+  // they may not read would show which readable items refer to it.
+  const records = await keepReadable((await readRecords(dependencies.store, workspaceId, direct.items))
+    .filter((record) => record.workItemKeys.includes(workItemKey)))
   const issues = records.filter((record) => record.itemType === 'issue' && record.number !== undefined)
   // Items that refer only to the issues past the budget are left out, so the list says it is cut.
   if (issues.length > FOLLOWED_ISSUES_MAX) truncated = true
@@ -65,22 +88,10 @@ export async function listWorkItemGitHubActivity(
     truncated ||= page.truncated
   }
   const seen = new Set(records.map(recordKey))
-  const added = (await readRecords(dependencies.store, workspaceId, referring.filter((identity) => !seen.has(recordKey(identity)))))
+  const added = await keepReadable((await readRecords(dependencies.store, workspaceId, referring.filter((identity) => !seen.has(recordKey(identity)))))
     .filter((record) => record.references.some((reference) =>
-      followed.some((issue) => issue.repositoryId === reference.repositoryId && issue.number === reference.number)))
-  const links = new Map((await dependencies.links.listRepositoryLinks(workspaceId)).map((link) => [link.repositoryId, link]))
-  const readable = new Map<string, boolean>()
-  const visible: GitHubActivityRecord[] = []
-  for (const record of [...records, ...added]) {
-    const link = links.get(record.repositoryId)
-    if (!link) continue
-    let allowed = readable.get(link.repositoryId)
-    if (allowed === undefined) {
-      allowed = await reader.canReadLink(link)
-      readable.set(link.repositoryId, allowed)
-    }
-    if (allowed) visible.push(record)
-  }
+      followed.some((issue) => issue.repositoryId === reference.repositoryId && issue.number === reference.number))))
+  const visible = [...records, ...added]
   visible.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt) || recordKey(a).localeCompare(recordKey(b)))
   if (visible.length > GITHUB_ACTIVITY_LIST_LIMIT) truncated = true
   return {

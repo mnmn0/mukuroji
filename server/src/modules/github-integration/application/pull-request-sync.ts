@@ -97,6 +97,13 @@ export async function receiveGitHubWebhook(
   return { kind: 'accepted' }
 }
 
+/**
+ * Time into the hourly reconcile after which it starts no more comparisons: one started just
+ * before it, with its own two-minute budget and the purge after it, still ends within the
+ * five-minute Lambda timeout.
+ */
+const RECONCILE_COMPARISON_START_MILLISECONDS = 120_000
+
 /** Dependencies of the sync worker and the reconcile. */
 export type GitHubSyncDependencies = {
   /** Repository links and snapshots. */
@@ -302,6 +309,8 @@ export async function reconcileGitHubPullRequests(
     }
   }
   const syncedAt = now.toISOString()
+  const clock = dependencies.activity?.clock
+  const reconcileStartedAt = clock?.().getTime()
   let written = 0
   let failedRepositories = 0
   // A cursor that cannot be read stops the ingest comparisons and purge only; the pull request
@@ -316,6 +325,8 @@ export async function reconcileGitHubPullRequests(
     }
   }
   for (const link of links) {
+    let reference: GitHubRepositoryReference | null = null
+    let failed = false
     try {
       const name = await dependencies.gateway.readRepositoryName(link)
       if (name === null) {
@@ -325,7 +336,7 @@ export async function reconcileGitHubPullRequests(
         onRepositoryError(link, new Error('The GitHub App can no longer read the repository.'))
         continue
       }
-      const reference = { installationId: link.installationId, repositoryId: link.repositoryId, repository: name }
+      reference = { installationId: link.installationId, repositoryId: link.repositoryId, repository: name }
       const open = await dependencies.gateway.readOpenPullRequests(reference, {}, syncedAt)
       const openNumbers = new Set(open.snapshots.map((snapshot) => snapshot.number))
       const result = await storeSnapshots(dependencies, workspaceId, link, open.snapshots, [], syncedAt, false)
@@ -347,16 +358,28 @@ export async function reconcileGitHubPullRequests(
       }
       // A conflict state GitHub is still computing is reread shortly, as a webhook sync does.
       await queueMergeableRetries(dependencies, reference, unresolved, 1)
-      if (dependencies.activity && cursors && isGitHubComparisonDue(cursors.get(link.repositoryId), link, now)) {
+    } catch (error) {
+      failed = true
+      onRepositoryError(link, error)
+    }
+    // The comparison has its own error boundary: a failed pull request read or requeue does not
+    // keep the ingested copies of the repository from being compared.
+    // No comparison starts late in the run, so one that uses its whole budget still ends within the
+    // Lambda timeout; the repositories left stay due and are compared by the next hourly run.
+    const late = clock !== undefined && reconcileStartedAt !== undefined &&
+      clock().getTime() - reconcileStartedAt >= RECONCILE_COMPARISON_START_MILLISECONDS
+    if (reference && !late && dependencies.activity && cursors && isGitHubComparisonDue(cursors.get(link.repositoryId), link, now)) {
+      try {
         // The ingested copies are compared once a day, not every hour (ADR 0112).
         const compared = await compareGitHubRepository({ links: dependencies.store, ...dependencies.activity }, workspaceId, link, reference, now)
         written += compared.written
         deleted += compared.deleted
+      } catch (error) {
+        failed = true
+        onRepositoryError(link, error)
       }
-    } catch (error) {
-      failedRepositories += 1
-      onRepositoryError(link, error)
     }
+    if (failed) failedRepositories += 1
   }
   if (dependencies.activity && cursors) {
     deleted += await purgeUnlinkedGitHubActivity(dependencies.activity, workspaceId, new Set(linked.keys()))

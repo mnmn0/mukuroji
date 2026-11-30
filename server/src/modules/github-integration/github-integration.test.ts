@@ -189,7 +189,7 @@ test('turns each supported webhook event into sync jobs of identifiers only', ()
       kind: 'jobs',
       jobs: [{
         installationId: '7', repositoryId: '42', repository: 'acme/app', attempt: 0, kind: 'fan-out',
-        jobs: [{ kind: 'pull-requests', numbers: [5] }, { kind: 'activity-issue', number: 5 }],
+        jobs: [{ kind: 'pull-requests', numbers: [5] }, { kind: 'activity-issue', number: 5, pullRequest: true }],
       }],
     })
   expect(interpretGitHubWebhook('issues', { ...repository, action: 'edited', issue: { number: 1 } }))
@@ -221,6 +221,13 @@ test('turns each supported webhook event into sync jobs of identifiers only', ()
       { kind: 'base-branch', branch: 'mk-12-fix' },
       { kind: 'activity-push', branch: 'mk-12-fix', defaultBranch: false, shas: ['a'.repeat(40)], paths: [] },
     ])
+  // The changed documents are split into jobs of 50 as well, since the link's patterns are applied
+  // by the worker: 50 files outside the documents do not crowd out the ones after them.
+  const manyPaths = Array.from({ length: 60 }, (_, index) => `src/f${index}.md`)
+  const documentJobs = kinds('push', { ref: 'refs/heads/main', commits: [{ id: 'a'.repeat(40), added: manyPaths }] })
+  expect(Array.isArray(documentJobs)
+    ? documentJobs.map((job) => (job.kind === 'activity-push' ? [job.shas.length, job.paths.length] : job.kind))
+    : documentJobs).toEqual(['base-branch', [1, 50], [0, 10]])
   expect(kinds('push', { ref: 'refs/tags/v1' })).toEqual({ kind: 'ignored' })
   expect(kinds('push', { ref: 'refs/heads/main', deleted: true })).toEqual({ kind: 'ignored' })
   expect(kinds('issues', { action: 'edited', issue: { number: 1 } })).toEqual([{ kind: 'activity-issue', number: 1 }])
@@ -318,7 +325,7 @@ test('accepts only signed webhooks and queues their job', async () => {
   expect(queue.sent).toEqual([{
     job: {
       installationId: '7', repositoryId: '42', repository: 'acme/app', attempt: 0, kind: 'fan-out',
-      jobs: [{ kind: 'pull-requests', numbers: [5] }, { kind: 'activity-issue', number: 5 }],
+      jobs: [{ kind: 'pull-requests', numbers: [5] }, { kind: 'activity-issue', number: 5, pullRequest: true }],
     },
     delaySeconds: 0,
   }])
@@ -331,7 +338,7 @@ test('accepts only signed webhooks and queues their job', async () => {
     .toMatchObject({ skipped: false })
   expect(queue.sent.map((sent) => sent.job)).toEqual([
     { installationId: '7', repositoryId: '42', repository: 'acme/app', attempt: 0, kind: 'pull-requests', numbers: [5] },
-    { installationId: '7', repositoryId: '42', repository: 'acme/app', attempt: 0, kind: 'activity-issue', number: 5 },
+    { installationId: '7', repositoryId: '42', repository: 'acme/app', attempt: 0, kind: 'activity-issue', number: 5, pullRequest: true },
   ])
   // A part that fails to send fails the fan-out job, and its retry queues every part again.
   queue.sent.length = 0
@@ -610,7 +617,7 @@ test('sends pull request notifications to registered members before storing the 
   const notifications = new InMemoryGitHubNotificationSink()
   await store.saveRepositoryLink({ workspaceId: WORKSPACE_ID, record: link })
   await store.saveMemberLogin({ workspaceId: WORKSPACE_ID, memberKey: 'bob@example.com', login: 'bob', now: 'now' })
-  const byNumber = new Map([[5, snapshot({}, 'ignored')]])
+  const byNumber = new Map([[5, snapshot({}, '2026-11-28T02:00:00.000Z')]])
   const { gateway } = fakeGateway([], byNumber)
   const job = { installationId: '7', repositoryId: '42', repository: 'acme/app', attempt: 0, kind: 'pull-requests' as const, numbers: [5] }
   await processGitHubSyncJob({ store, gateway, queue: new InMemoryGitHubSyncQueue(), notifications }, WORKSPACE_ID, job, new Date('2026-11-28T02:00:00Z'))
@@ -622,7 +629,8 @@ test('sends pull request notifications to registered members before storing the 
   expect(await processGitHubSyncJob({ store, gateway, queue: new InMemoryGitHubSyncQueue(), notifications }, WORKSPACE_ID, job, new Date('2026-11-28T02:01:00Z')))
     .toMatchObject({ skipped: false })
   expect(notifications.published).toHaveLength(1)
-  expect((await store.listPullRequestSnapshots(WORKSPACE_ID)).snapshots).toHaveLength(1)
+  // The rerun reached the comparison and stored its newer read.
+  expect((await store.listPullRequestSnapshots(WORKSPACE_ID)).snapshots.map((stored) => stored.syncedAt)).toEqual(['2026-11-28T02:01:00.000Z'])
   // Linking a repository reads every open pull request without notifying.
   const linked = new InMemoryGitHubNotificationSink()
   const fresh = new InMemoryGitHubIntegrationStore()

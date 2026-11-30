@@ -52,7 +52,7 @@ export const githubReviewsMessages = {
   'githubReviews.links.project': '活動を読める範囲',
   'githubReviews.links.wholeTeam': 'Team 全員',
   'githubReviews.links.documentPaths': '取り込むドキュメント',
-  'githubReviews.links.documentPathsHelp': '既定ブランチのファイルをパターンで指定します。カンマ区切り、最大10件、空にすると取り込みません。',
+  'githubReviews.links.documentPathsHelp': '既定ブランチのファイルをパターンで指定します。1行に1つ、最大10件、空にすると取り込みません。',
   'githubReviews.links.documentPathsInvalid': 'パターンが正しくありません。docs/** や *.md のような相対パスを、最大10件まで指定してください。',
   'githubActivity.title': 'GitHub',
   'githubActivity.description': 'この Work Item のキーを含む GitHub の issue、pull request、コメント、レビュー、チェック、コミット、ドキュメントです。',

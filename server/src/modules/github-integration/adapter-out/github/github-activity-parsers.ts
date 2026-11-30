@@ -222,11 +222,18 @@ export function parseGitHubCommit(value: unknown, branch: string, reference: Git
  *
  * @param value - Contents object.
  * @param path - Requested path.
+ * @param branch - Default branch the file was read from.
  * @param reference - Repository.
  * @param syncedAt - Read time.
  * @returns The item, or `null` when the path is not a text file within the size bound.
  */
-export function parseGitHubDocument(value: unknown, path: string, reference: GitHubRepositoryReference, syncedAt: string): GitHubActivityRead | null {
+export function parseGitHubDocument(
+  value: unknown,
+  path: string,
+  branch: string,
+  reference: GitHubRepositoryReference,
+  syncedAt: string,
+): GitHubActivityRead | null {
   const file = requireRecord(value, 'contents')
   if (
     file.type !== 'file' || file.encoding !== 'base64' || typeof file.content !== 'string' ||
@@ -249,6 +256,8 @@ export function parseGitHubDocument(value: unknown, path: string, reference: Git
     title: readTitle(readGitHubDocumentTitle(path, text)),
     text,
     url: readUrl(file.html_url),
+    // The link names this branch, so a copy is read again once the default branch changes.
+    branch,
     path,
     blobSha: file.sha,
     // The contents API has no change time, so the read time orders documents.
@@ -265,14 +274,17 @@ export function parseGitHubDocument(value: unknown, path: string, reference: Git
  */
 export function parseGitHubTree(value: unknown): { files: GitHubRepositoryFile[], truncated: boolean } {
   const tree = requireRecord(value, 'tree')
-  const entries = Array.isArray(tree.tree) ? tree.tree : []
+  // A comparison removes the documents a complete tree lacks, so a body without the entry list or
+  // the cut flag fails the read instead of passing for an empty, complete tree.
+  if (!Array.isArray(tree.tree) || typeof tree.truncated !== 'boolean') throw unexpected('tree')
+  const entries: unknown[] = tree.tree
   const files: GitHubRepositoryFile[] = []
   for (const entry of entries) {
     if (isRecord(entry) && entry.type === 'blob' && typeof entry.path === 'string' && typeof entry.sha === 'string') {
       files.push({ path: entry.path, blobSha: entry.sha })
     }
   }
-  return { files, truncated: tree.truncated === true }
+  return { files, truncated: tree.truncated }
 }
 
 /**

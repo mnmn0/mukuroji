@@ -1,5 +1,5 @@
 import { DynamoDBClient } from '@aws-sdk/client-dynamodb'
-import { DynamoDBDocumentClient, GetCommand, TransactWriteCommand } from '@aws-sdk/lib-dynamodb'
+import { BatchGetCommand, DynamoDBDocumentClient, GetCommand, QueryCommand, TransactWriteCommand } from '@aws-sdk/lib-dynamodb'
 import { expect, test } from 'bun:test'
 import {
   extractGitHubActivityReferences,
@@ -111,6 +111,16 @@ class FakeActivityGateway implements GitHubActivityGateway {
   nameReadsFail = false
   /** Current default branch. */
   defaultBranch = 'main'
+  /** Whether the tree listing was cut. */
+  filesTruncated = false
+  /** Issue comments the listing returns, stamped with the listing's read time as GitHub reads are. */
+  updatedComments: GitHubActivityRead[] = []
+  /** Error the issue comment listing fails with, as without the Issues permission. */
+  commentListingError: Error | null = null
+  /** First pages the issue comment listings were called with. */
+  readonly commentFirstPages: number[] = []
+  /** Options the issue reads were called with. */
+  readonly issueReadOptions: ({ pullRequest?: boolean } | undefined)[] = []
 
   /**
    * Reads the current name of a repository.
@@ -139,10 +149,18 @@ class FakeActivityGateway implements GitHubActivityGateway {
    *
    * @param reference - Repository.
    * @param number - Number.
+   * @param _syncedAt - Read time.
+   * @param options - What the delivery said the number is.
    * @returns The set answer.
    */
-  async readIssue(reference: GitHubRepositoryReference, number: number): Promise<GitHubActivityRead | null> {
+  async readIssue(
+    reference: GitHubRepositoryReference,
+    number: number,
+    _syncedAt: string,
+    options?: { pullRequest?: boolean },
+  ): Promise<GitHubActivityRead | null> {
     this.repositories.push(reference.repository)
+    this.issueReadOptions.push(options)
     return this.issues.get(number) ?? null
   }
 
@@ -192,14 +210,16 @@ class FakeActivityGateway implements GitHubActivityGateway {
    * Reads a document.
    *
    * @param _reference - Repository.
-   * @param _branch - Branch.
+   * @param branch - Branch.
    * @param path - Path.
+   * @param syncedAt - Read time.
    * @returns The set answer.
    */
-  async readDocument(_reference: unknown, _branch: string, path: string): Promise<GitHubDocumentReadResult> {
+  async readDocument(_reference: unknown, branch: string, path: string, syncedAt: string): Promise<GitHubDocumentReadResult> {
     this.documentReads.push(path)
     const document = this.documents.get(path)
-    if (document) return { kind: 'document', read: document }
+    // The read names its branch and is timed by the read, as the REST parser does.
+    if (document) return { kind: 'document', read: { ...document, branch, updatedAt: syncedAt, syncedAt } }
     const rejected = this.rejectedBlobs.get(path)
     return rejected === undefined ? { kind: 'gone' } : { kind: 'rejected', blobSha: rejected }
   }
@@ -210,7 +230,7 @@ class FakeActivityGateway implements GitHubActivityGateway {
    * @returns The set files.
    */
   async listFiles(): Promise<{ files: GitHubRepositoryFile[], truncated: boolean }> {
-    return { files: this.files, truncated: false }
+    return { files: this.files, truncated: this.filesTruncated }
   }
 
   /**
@@ -233,12 +253,26 @@ class FakeActivityGateway implements GitHubActivityGateway {
   }
 
   /**
-   * Lists updated comments.
+   * Lists updated comments: the set issue comments, and no review comments.
    *
-   * @returns Nothing.
+   * @param _reference - Repository.
+   * @param commentType - Kind.
+   * @param _since - Lower bound.
+   * @param syncedAt - Read time.
+   * @param firstPage - Page to start at.
+   * @returns The set comments.
    */
-  async listUpdatedComments(): Promise<{ items: GitHubActivityRead[], incomplete: boolean }> {
-    return { items: [], incomplete: false }
+  async listUpdatedComments(
+    _reference: unknown,
+    commentType: GitHubCommentType,
+    _since: string,
+    syncedAt: string,
+    firstPage = 1,
+  ): Promise<{ items: GitHubActivityRead[], incomplete: boolean }> {
+    if (commentType === 'review-comment') return { items: [], incomplete: false }
+    this.commentFirstPages.push(firstPage)
+    if (this.commentListingError) throw this.commentListingError
+    return { items: this.updatedComments.map((comment) => ({ ...comment, syncedAt })), incomplete: false }
   }
 }
 
@@ -369,7 +403,7 @@ test('compares a repository from 90 days back the first time and from the last r
   expect(gateway.since[0]).toBe('2026-08-30T05:00:00.000Z')
   const cursor = (await store.listIngestCursors(WORKSPACE_ID))[0]
   expect(cursor).toMatchObject({ repositoryId: '42', reconciledAt: now.toISOString(), linkRevision: 1 })
-  expect(cursor?.continueFrom).toBeUndefined()
+  expect(cursor?.listings?.issue).toEqual({ readAt: now.toISOString() })
   expect(isGitHubComparisonDue(cursor, link, new Date('2026-11-29T04:00:00Z'))).toBe(false)
   expect(isGitHubComparisonDue(cursor, link, new Date('2026-11-29T05:00:00Z'))).toBe(true)
   expect(isGitHubComparisonDue(cursor, { ...link, revision: 2 }, now)).toBe(true)
@@ -410,8 +444,8 @@ test('continues a cut-off comparison from the last update it reached', async () 
   const now = new Date('2026-11-28T05:00:00Z')
   await compareGitHubRepository(dependencies, WORKSPACE_ID, link, reference, now)
   const cursor = (await store.listIngestCursors(WORKSPACE_ID))[0]
-  expect(cursor).toMatchObject({ reconciledAt: '2026-11-20T03:00:00.000Z', continueFrom: '2026-11-20T03:00:00.000Z' })
-  // The cursor is more than a day old, so the next hourly run continues the comparison.
+  expect(cursor).toMatchObject({ reconciledAt: now.toISOString(), listings: { issue: { continueFrom: '2026-11-20T03:00:00.000Z' } } })
+  // The comparison was cut off, so the next hourly run continues it.
   expect(isGitHubComparisonDue(cursor, link, new Date('2026-11-28T06:00:00Z'))).toBe(true)
   // A cut-off page that fits inside the hour of overlap still moves the next run forward; it resumes a
   // second early, as `since` is exclusive and items left at the same second must be read.
@@ -423,7 +457,7 @@ test('continues a cut-off comparison from the last update it reached', async () 
   expect(gateway.since[2]).toBe('2026-11-20T03:29:59.000Z')
   const completed = (await store.listIngestCursors(WORKSPACE_ID))[0]
   expect(completed).toMatchObject({ repositoryId: '42', reconciledAt: '2026-11-28T07:00:00.000Z', linkRevision: 1 })
-  expect(completed?.continueFrom).toBeUndefined()
+  expect(completed?.listings?.issue?.continueFrom).toBeUndefined()
   // A complete comparison is read again from an hour before it.
   await compareGitHubRepository(dependencies, WORKSPACE_ID, link, reference, new Date('2026-11-29T07:00:00Z'))
   expect(gateway.since[3]).toBe('2026-11-28T06:00:00.000Z')
@@ -437,14 +471,14 @@ test('reads on by page when a cut-off comparison cannot move past the second it 
   // The next comparison stops in the same second again, so the one after it reads on from page 11,
   // starting one page early so items that removals moved back to page 10 are still read.
   await compareGitHubRepository(dependencies, WORKSPACE_ID, link, reference, new Date('2026-11-28T06:00:00Z'))
-  expect((await store.listIngestCursors(WORKSPACE_ID))[0]).toMatchObject({ continueFrom: '2026-11-20T03:00:00.000Z', continuePage: 11 })
+  expect((await store.listIngestCursors(WORKSPACE_ID))[0]?.listings?.issue).toMatchObject({ continueFrom: '2026-11-20T03:00:00.000Z', continuePage: 11 })
   await compareGitHubRepository(dependencies, WORKSPACE_ID, link, reference, new Date('2026-11-28T07:00:00Z'))
   expect(gateway.firstPages).toEqual([1, 1, 10])
   expect(gateway.since.slice(1)).toEqual(['2026-11-20T02:59:59.000Z', '2026-11-20T02:59:59.000Z'])
   // Once it moves past that second, it reads from page 1 again.
   gateway.updatedIssues = [read({ updatedAt: '2026-11-20T04:00:00.000Z' })]
   await compareGitHubRepository(dependencies, WORKSPACE_ID, link, reference, new Date('2026-11-28T08:00:00Z'))
-  const moved = (await store.listIngestCursors(WORKSPACE_ID))[0]
+  const moved = (await store.listIngestCursors(WORKSPACE_ID))[0]?.listings?.issue
   expect(moved).toMatchObject({ continueFrom: '2026-11-20T04:00:00.000Z' })
   expect(moved?.continuePage).toBeUndefined()
 })
@@ -736,9 +770,9 @@ test('parses REST issues, pull requests, comments, reviews, check suites, and do
   expect(parseGitHubCheckSuite({ id: 3, app: { name: 'GitHub Actions' }, conclusion: 'failure', head_branch: 'mk-1-x', head_sha: 'a'.repeat(40), pull_requests: [{ number: 12 }], updated_at: '2026-11-02T00:00:00Z' }, reference, syncedAt))
     .toMatchObject({ title: 'GitHub Actions', state: 'failure', number: 12, url: `https://github.com/acme/app/commit/${'a'.repeat(40)}/checks?check_suite_id=3` })
   const content = Buffer.from('# Spec\nMK-1').toString('base64')
-  expect(parseGitHubDocument({ type: 'file', encoding: 'base64', content, size: 11, sha: 'c'.repeat(40), html_url: 'https://github.com/acme/app/blob/main/docs/a.md' }, 'docs/a.md', reference, syncedAt))
+  expect(parseGitHubDocument({ type: 'file', encoding: 'base64', content, size: 11, sha: 'c'.repeat(40), html_url: 'https://github.com/acme/app/blob/main/docs/a.md' }, 'docs/a.md', 'main', reference, syncedAt))
     .toMatchObject({ title: 'Spec', text: '# Spec\nMK-1', blobSha: 'c'.repeat(40), itemId: githubDocumentItemId('docs/a.md') })
-  expect(parseGitHubDocument({ type: 'file', encoding: 'base64', content: Buffer.from([0xff, 0xfe]).toString('base64'), size: 2, sha: 'c'.repeat(40), html_url: 'https://github.com/x' }, 'docs/a.md', reference, syncedAt))
+  expect(parseGitHubDocument({ type: 'file', encoding: 'base64', content: Buffer.from([0xff, 0xfe]).toString('base64'), size: 2, sha: 'c'.repeat(40), html_url: 'https://github.com/x' }, 'docs/a.md', 'main', reference, syncedAt))
     .toBeNull()
 })
 
@@ -782,4 +816,218 @@ test('fails a write that loses every race so the job runs again', async () => {
   await expect(store.putActivity(WORKSPACE_ID, record, 1)).rejects.toMatchObject({ code: 'GitHubActivityWriteContended', retryable: true })
   await expect(store.deleteActivity(WORKSPACE_ID, record, '2026-11-28T02:00:00.000Z', 1))
     .rejects.toMatchObject({ code: 'GitHubActivityWriteContended', retryable: true })
+})
+
+test('reads Work Item keys from branch names joined by hyphens or slashes, but not from a document\'s branch', () => {
+  const keys = (branch: string) => extractGitHubActivityReferences({ texts: [], branch, repositoryId: '42', repositoryIdsByName: new Map() }).workItemKeys
+  expect(keys('fix-mk-123-login')).toEqual(['MK-123'])
+  expect(keys('feature/mk-123-login')).toEqual(['MK-123'])
+  expect(keys('mk-123')).toEqual(['MK-123'])
+  // The default branch a document was read from says nothing about which Work Item it is for.
+  const document = read({ itemType: 'document', itemId: githubDocumentItemId('docs/a.md'), kind: 'document', title: 'A', text: '', path: 'docs/a.md', branch: 'mk-1-dev' })
+  expect(toGitHubActivityRecord(document, new Map()).workItemKeys).toEqual([])
+})
+
+test('matches patterns with several double-star segments and stars in one segment quickly', () => {
+  expect(isGitHubDocumentPath('docs/a/b/c/spec.md', ['docs/**/b/**/*.md'])).toBe(true)
+  expect(isGitHubDocumentPath('docs/a-b-c.md', ['docs/a*b*c.md'])).toBe(true)
+  expect(isGitHubDocumentPath('docs/a-c-b.md', ['docs/a*b*c.md'])).toBe(false)
+  expect(isGitHubDocumentPath('docs/abc.md', ['docs/abc*.md'])).toBe(true)
+  expect(isGitHubDocumentPath('docs/ab.md', ['docs/a*b*b.md'])).toBe(false)
+  const deep = `${Array.from({ length: 60 }, () => 'aaaa').join('/')}/b.md`
+  const pattern = `${Array.from({ length: 10 }, () => '**').join('/')}/a*a*a*a*a*c.md`
+  const started = performance.now()
+  expect(isGitHubDocumentPath(deep, [pattern])).toBe(false)
+  expect(performance.now() - started).toBeLessThan(1_000)
+})
+
+test('keeps each listing at its own position, so a stalled issue listing does not skip comments', async () => {
+  const { store, gateway, dependencies } = await fixtures()
+  gateway.updatedIssues = [read({ updatedAt: '2026-11-20T03:00:00.000Z' })]
+  gateway.updatedIssuesIncomplete = true
+  await compareGitHubRepository(dependencies, WORKSPACE_ID, link, reference, new Date('2026-11-28T05:00:00Z'))
+  await compareGitHubRepository(dependencies, WORKSPACE_ID, link, reference, new Date('2026-11-28T06:00:00Z'))
+  await compareGitHubRepository(dependencies, WORKSPACE_ID, link, reference, new Date('2026-11-28T07:00:00Z'))
+  expect(gateway.firstPages).toEqual([1, 1, 10])
+  // The comment listing was complete each time, so it reads its own window from page 1.
+  expect(gateway.commentFirstPages).toEqual([1, 1, 1])
+  expect((await store.listIngestCursors(WORKSPACE_ID))[0]?.listings?.comment).toEqual({ readAt: '2026-11-28T07:00:00.001Z' })
+})
+
+test('compares documents and the other listings when GitHub refuses one listing, then reports it', async () => {
+  const { store, gateway, dependencies } = await fixtures()
+  gateway.files = [{ path: 'docs/a.md', blobSha: '1'.repeat(40) }]
+  gateway.documents.set('docs/a.md', read({
+    itemType: 'document', itemId: githubDocumentItemId('docs/a.md'), kind: 'document', title: 'A', text: 'MK-5', path: 'docs/a.md', blobSha: '1'.repeat(40),
+  }))
+  gateway.commentListingError = new Error('Resource not accessible by integration')
+  await expect(compareGitHubRepository(dependencies, WORKSPACE_ID, link, reference, new Date('2026-11-28T05:00:00Z')))
+    .rejects.toThrow('Resource not accessible by integration')
+  expect(gateway.documentReads).toEqual(['docs/a.md'])
+  const cursor = (await store.listIngestCursors(WORKSPACE_ID))[0]
+  expect(cursor?.listings?.issue).toEqual({ readAt: '2026-11-28T05:00:00.000Z' })
+  // The refused listing has no position, so once GitHub answers it reads its whole window.
+  expect(cursor?.listings?.comment).toBeUndefined()
+  gateway.commentListingError = null
+  await compareGitHubRepository(dependencies, WORKSPACE_ID, link, reference, new Date('2026-11-29T05:00:00Z'))
+  expect((await store.listIngestCursors(WORKSPACE_ID))[0]?.listings?.comment).toBeDefined()
+})
+
+test('saves where a comparison stopped when it runs out of time and continues there', async () => {
+  const { store, gateway, dependencies } = await fixtures()
+  let time = Date.parse('2026-11-28T05:00:00Z')
+  gateway.updatedIssues = [10, 20, 30].map((minute, index) => read({
+    itemId: String(index + 1), number: index + 1, url: `https://github.com/acme/app/issues/${index + 1}`, updatedAt: `2026-11-20T03:${minute}:00.000Z`,
+  }))
+  gateway.files = [{ path: 'docs/a.md', blobSha: '1'.repeat(40) }]
+  // Each write takes a minute, so the budget runs out after two.
+  const put = store.putActivity.bind(store)
+  store.putActivity = async (workspaceId, record, linkRevision) => {
+    time += 61_000
+    return put(workspaceId, record, linkRevision)
+  }
+  const result = await compareGitHubRepository({ ...dependencies, clock: () => new Date(time) }, WORKSPACE_ID, link, reference, new Date(time))
+  expect(result.written).toBe(2)
+  // The documents wait for a run with time left.
+  expect(gateway.documentReads).toEqual([])
+  const cursor = (await store.listIngestCursors(WORKSPACE_ID))[0]
+  expect(cursor?.listings?.issue?.continueFrom).toBe('2026-11-20T03:20:00.000Z')
+  expect(isGitHubComparisonDue(cursor, link, new Date(time + 60 * 60 * 1000))).toBe(true)
+  await compareGitHubRepository(dependencies, WORKSPACE_ID, link, reference, new Date(time + 60 * 60 * 1000))
+  expect(gateway.since.at(-1)).toBe('2026-11-20T03:19:59.000Z')
+})
+
+test('removes a comment found gone later in the same comparison that listed it', async () => {
+  const { store, gateway, dependencies } = await fixtures()
+  gateway.updatedComments = [read({ itemType: 'comment', itemId: '5', kind: 'comment', title: '', text: 'MK-7', url: 'https://github.com/acme/app/issues/12#issuecomment-5' })]
+  // Deleted after the listing read it and before the recheck asked for it.
+  gateway.comments.set('5', null)
+  const result = await compareGitHubRepository(dependencies, WORKSPACE_ID, link, reference, new Date('2026-11-28T05:00:00Z'))
+  expect(result).toMatchObject({ written: 1, deleted: 1 })
+  expect((await store.getActivity(WORKSPACE_ID, { repositoryId: '42', itemType: 'comment', itemId: '5' }))?.kind).toBe('tombstone')
+})
+
+test('removes the documents the patterns no longer match even when the tree listing is cut', async () => {
+  const { store, gateway, dependencies } = await fixtures()
+  gateway.files = [{ path: 'docs/legacy.md', blobSha: '1'.repeat(40) }]
+  gateway.documents.set('docs/legacy.md', read({
+    itemType: 'document', itemId: githubDocumentItemId('docs/legacy.md'), kind: 'document', title: 'Legacy', text: 'MK-5', path: 'docs/legacy.md', blobSha: '1'.repeat(40),
+  }))
+  await compareGitHubRepository(dependencies, WORKSPACE_ID, link, reference, new Date('2026-11-28T05:00:00Z'))
+  gateway.filesTruncated = true
+  await compareGitHubRepository(dependencies, WORKSPACE_ID, { ...link, documentPaths: ['guides/**'] }, reference, new Date('2026-11-29T05:00:00Z'))
+  expect((await store.getActivity(WORKSPACE_ID, { repositoryId: '42', itemType: 'document', itemId: githubDocumentItemId('docs/legacy.md') }))?.kind).toBe('tombstone')
+})
+
+test('reads a document again once the default branch changes, even when its blob is the same', async () => {
+  const { gateway, dependencies } = await fixtures()
+  gateway.files = [{ path: 'docs/a.md', blobSha: '1'.repeat(40) }]
+  gateway.documents.set('docs/a.md', read({
+    itemType: 'document', itemId: githubDocumentItemId('docs/a.md'), kind: 'document', title: 'A', text: 'MK-5', path: 'docs/a.md', blobSha: '1'.repeat(40),
+  }))
+  await compareGitHubRepository(dependencies, WORKSPACE_ID, link, reference, new Date('2026-11-28T05:00:00Z'))
+  gateway.defaultBranch = 'trunk'
+  await compareGitHubRepository(dependencies, WORKSPACE_ID, link, reference, new Date('2026-11-29T05:00:00Z'))
+  await compareGitHubRepository(dependencies, WORKSPACE_ID, link, reference, new Date('2026-11-30T05:00:00Z'))
+  expect(gateway.documentReads).toEqual(['docs/a.md', 'docs/a.md'])
+})
+
+test('compares the ingested copies even when the pull request reads of the repository fail', async () => {
+  const { links, store, gateway } = await fixtures()
+  const snapshots: GitHubAppGateway = {
+    async listRepositories() { return { repositories: [], incomplete: false } },
+    async readRepositoryName() { return 'acme/app' },
+    async readPullRequests() { return { snapshots: [], missing: [] } },
+    async readCommitPullRequests() { return [] },
+    async readOpenPullRequests() { throw new Error('GitHub answered 502.') },
+  }
+  const errors: unknown[] = []
+  const dependencies = {
+    store: links, gateway: snapshots, queue: new InMemoryGitHubSyncQueue(), notifications: new InMemoryGitHubNotificationSink(), activity: { store, gateway },
+  }
+  const result = await reconcileGitHubPullRequests(dependencies, WORKSPACE_ID, new Date('2026-11-28T05:00:00Z'), (_link, error) => errors.push(error))
+  expect(result.failedRepositories).toBe(1)
+  expect(errors).toHaveLength(1)
+  expect(gateway.since).toHaveLength(1)
+})
+
+test('reads a pull request named by its delivery with the pull request hint', async () => {
+  const { gateway, dependencies } = await fixtures()
+  gateway.issues.set(5, read({ itemId: '5', number: 5, kind: 'pull-request', url: 'https://github.com/acme/app/pull/5' }))
+  await processGitHubActivityJob(dependencies, WORKSPACE_ID, link, reference, { kind: 'activity-issue', number: 5, pullRequest: true }, new Date('2026-11-28T01:00:00Z'))
+  await processGitHubActivityJob(dependencies, WORKSPACE_ID, link, reference, { kind: 'activity-issue', number: 5 }, new Date('2026-11-28T02:00:00Z'))
+  expect(gateway.issueReadOptions).toEqual([{ pullRequest: true }, { pullRequest: false }])
+})
+
+test('does not follow an issue the reader cannot read to the readable items that refer to it', async () => {
+  const { links, store, gateway, dependencies } = await fixtures()
+  const web = { ...link, repositoryId: '43', repository: 'acme/web', teamId: 'web-team' }
+  await links.saveRepositoryLink({ workspaceId: WORKSPACE_ID, record: web })
+  gateway.names.set('43', 'acme/web')
+  const webReference = { installationId: '7', repositoryId: '43', repository: 'acme/web' }
+  gateway.issues.set(5, read({ repositoryId: '43', repository: 'acme/web', itemId: '5', number: 5, url: 'https://github.com/acme/web/issues/5' }))
+  await processGitHubActivityJob(dependencies, WORKSPACE_ID, web, webReference, { kind: 'activity-issue', number: 5 }, new Date('2026-11-28T01:00:00Z'))
+  // A readable comment refers to the unreadable issue without naming the key.
+  gateway.comments.set('8', read({
+    itemType: 'comment', itemId: '8', kind: 'comment', title: '', text: 'See acme/web#5', url: 'https://github.com/acme/app/issues/1#issuecomment-8',
+    syncedAt: '2026-11-28T02:00:00.000Z',
+  }))
+  await processGitHubActivityJob(dependencies, WORKSPACE_ID, link, reference, { kind: 'activity-comment', commentType: 'comment', commentId: '8' }, new Date('2026-11-28T02:00:00Z'))
+  const reader = { canReadLink: async (candidate: GitHubRepositoryLinkRecord) => candidate.repositoryId === '42' }
+  expect((await listWorkItemGitHubActivity({ links, store }, WORKSPACE_ID, 'MK-7', reader)).items).toEqual([])
+  // A reader of both repositories sees the issue and the comment.
+  expect((await listWorkItemGitHubActivity({ links, store }, WORKSPACE_ID, 'MK-7', { canReadLink: async () => true })).items).toHaveLength(2)
+})
+
+test('saves a comparison cursor only while the tenant takes writes', async () => {
+  const client = DynamoDBDocumentClient.from(new DynamoDBClient({}))
+  const transactions: unknown[] = []
+  Object.defineProperty(client, 'send', {
+    configurable: true,
+    value: async (command: unknown): Promise<unknown> => {
+      transactions.push(command)
+      throw Object.assign(new Error('Transaction cancelled'), {
+        name: 'TransactionCanceledException',
+        CancellationReasons: [{ Code: 'None' }, { Code: 'ConditionalCheckFailed' }],
+      })
+    },
+  })
+  const tenantCheck = { ConditionCheck: { TableName: 'tenant-table', Key: { workspaceId: WORKSPACE_ID, recordKey: 'PROFILE' }, ConditionExpression: 'lifecycleStatus = :active' } }
+  const store = new DynamoDbGitHubActivityStore('planning-table', client, () => tenantCheck)
+  expect(await store.putIngestCursor(WORKSPACE_ID, { repositoryId: '42', reconciledAt: '2026-11-28T05:00:00.000Z', linkRevision: 1, listings: {} })).toBe('stale')
+  expect(transactions).toHaveLength(1)
+  const [transaction] = transactions
+  expect(transaction instanceof TransactWriteCommand && transaction.input.TransactItems?.[1] === tenantCheck).toBe(true)
+})
+
+test('fails closed on document and index rows of another schema version, and reads copies consistently', async () => {
+  const client = DynamoDBDocumentClient.from(new DynamoDBClient({}))
+  let rows: Record<string, unknown>[] = []
+  const batches: BatchGetCommand[] = []
+  Object.defineProperty(client, 'send', {
+    configurable: true,
+    value: async (command: unknown): Promise<unknown> => {
+      if (command instanceof BatchGetCommand) {
+        batches.push(command)
+        return { Responses: { 'planning-table': [] } }
+      }
+      if (command instanceof QueryCommand) return { Items: rows }
+      throw new Error('unexpected command')
+    },
+  })
+  const store = new DynamoDbGitHubActivityStore('planning-table', client)
+  const documentRow = { entryType: 'github-activity', schemaVersion: 1, itemId: githubDocumentItemId('docs/a.md'), path: 'docs/a.md', blobSha: '1'.repeat(40), branch: 'main' }
+  rows = [documentRow]
+  expect(await store.listRepositoryDocumentVersions(WORKSPACE_ID, '42')).toEqual([
+    { itemId: githubDocumentItemId('docs/a.md'), tombstone: false, path: 'docs/a.md', blobSha: '1'.repeat(40), branch: 'main' },
+  ])
+  rows = [{ ...documentRow, schemaVersion: 2 }]
+  await expect(store.listRepositoryDocumentVersions(WORKSPACE_ID, '42')).rejects.toThrow()
+  const indexRow = { workspaceId: WORKSPACE_ID, recordKey: 'GITHUB_KEY#MK-7#x', entryType: 'github-activity-key', schemaVersion: 1, repositoryId: '42', itemType: 'issue', itemId: '12' }
+  rows = [indexRow]
+  expect((await store.listActivityByKey(WORKSPACE_ID, 'MK-7', 10)).items).toEqual([{ repositoryId: '42', itemType: 'issue', itemId: '12' }])
+  rows = [{ ...indexRow, schemaVersion: 2 }]
+  await expect(store.listActivityByKey(WORKSPACE_ID, 'MK-7', 10)).rejects.toThrow()
+  await store.getActivities(WORKSPACE_ID, [{ repositoryId: '42', itemType: 'issue', itemId: '12' }])
+  expect(batches[0]?.input.RequestItems?.['planning-table']?.ConsistentRead).toBe(true)
 })

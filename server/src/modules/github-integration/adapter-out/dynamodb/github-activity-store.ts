@@ -2,7 +2,6 @@ import { randomUUID } from 'node:crypto'
 import {
   BatchGetCommand,
   GetCommand,
-  UpdateCommand,
   QueryCommand,
   TransactWriteCommand,
   type DynamoDBDocumentClient,
@@ -12,8 +11,10 @@ import { GITHUB_ACTIVITY_KINDS, GITHUB_REPOSITORY_ID_PATTERN, type GitHubActivit
 import type {
   GitHubActivityItemIdentity,
   GitHubActivityStore,
+  GitHubComparisonListing,
   GitHubIngestCursor,
   GitHubIntegrationStore,
+  GitHubListingPosition,
   GitHubStoredActivity,
   GitHubStoredDocumentVersion,
 } from '../../application/ports'
@@ -343,7 +344,8 @@ export class DynamoDbGitHubActivityStore implements GitHubActivityStore {
       .map((recordKey) => ({ workspaceId, recordKey }))
     const records: GitHubActivityRecord[] = []
     for (let attempt = 0; keys.length > 0 && attempt < 5; attempt += 1) {
-      const result = await this.client.send(new BatchGetCommand({ RequestItems: { [this.tableName]: { Keys: keys } } }))
+      // Consistent reads, so the key check of an index hit sees every update committed before it.
+      const result = await this.client.send(new BatchGetCommand({ RequestItems: { [this.tableName]: { Keys: keys, ConsistentRead: true } } }))
         .catch((error: unknown) => storageFailure(error))
       for (const row of result.Responses?.[this.tableName] ?? []) {
         const stored = parseStoredRow(row, workspaceId)
@@ -400,7 +402,7 @@ export class DynamoDbGitHubActivityStore implements GitHubActivityStore {
         KeyConditionExpression: 'workspaceId = :workspaceId AND begins_with(recordKey, :prefix)',
         ExpressionAttributeValues: { ':workspaceId': workspaceId, ':prefix': `${ITEM_PREFIX}${repositoryId}#document#` },
         ExpressionAttributeNames: { '#path': 'path' },
-        ProjectionExpression: 'entryType, itemId, #path, blobSha',
+        ProjectionExpression: 'entryType, schemaVersion, itemId, #path, blobSha, branch',
         ConsistentRead: true,
         ...(startKey ? { ExclusiveStartKey: startKey } : {}),
       })).catch((error: unknown) => storageFailure(error))
@@ -450,12 +452,14 @@ export class DynamoDbGitHubActivityStore implements GitHubActivityStore {
   }
 
   /**
-   * Saves a comparison cursor.
+   * Saves a comparison cursor in a transaction with the tenant check, so a comparison that ran
+   * into a tenant closure records no progress.
    *
    * @param workspaceId - Workspace.
    * @param cursor - Cursor.
+   * @returns `written`, or `stale` when the tenant began closing.
    */
-  async putIngestCursor(workspaceId: string, cursor: GitHubIngestCursor): Promise<void> {
+  async putIngestCursor(workspaceId: string, cursor: GitHubIngestCursor): Promise<'written' | 'stale'> {
     const set = ['entryType = :cursorType', 'schemaVersion = :schemaVersion', 'repositoryId = :repositoryId', 'generation = if_not_exists(generation, :generation)']
     const remove: string[] = []
     const values: Record<string, unknown> = {
@@ -465,7 +469,7 @@ export class DynamoDbGitHubActivityStore implements GitHubActivityStore {
       ':generation': randomUUID(),
       ':one': 1,
     }
-    for (const field of ['reconciledAt', 'linkRevision', 'continueFrom', 'continuePage', 'recheckAfter'] as const) {
+    for (const field of ['reconciledAt', 'linkRevision', 'listings', 'recheckAfter'] as const) {
       const value = cursor[field]
       if (value === undefined) {
         remove.push(field)
@@ -475,12 +479,20 @@ export class DynamoDbGitHubActivityStore implements GitHubActivityStore {
       }
     }
     // An update keeps the count of writes, which a purge compares, and adds this one.
-    await this.client.send(new UpdateCommand({
-      TableName: this.tableName,
-      Key: { workspaceId, recordKey: `${CURSOR_PREFIX}${cursor.repositoryId}` },
-      UpdateExpression: `SET ${set.join(', ')}${remove.length > 0 ? ` REMOVE ${remove.join(', ')}` : ''} ADD marks :one`,
-      ExpressionAttributeValues: values,
-    })).catch((error: unknown) => storageFailure(error))
+    const outcome = await this.transact([
+      {
+        Update: {
+          TableName: this.tableName,
+          Key: { workspaceId, recordKey: `${CURSOR_PREFIX}${cursor.repositoryId}` },
+          UpdateExpression: `SET ${set.join(', ')}${remove.length > 0 ? ` REMOVE ${remove.join(', ')}` : ''} ADD marks :one`,
+          ExpressionAttributeValues: values,
+        },
+      },
+      ...this.tenantChecks(workspaceId),
+    ])
+    if (outcome === 'written') return 'written'
+    if (this.activeTenantCheck && outcome[1] === 'ConditionalCheckFailed') return 'stale'
+    throw new GitHubIntegrationError('unavailable', 'GitHubIntegrationStorageFailure', 'The GitHub comparison cursor could not be saved.')
   }
 
   /**
@@ -544,7 +556,7 @@ export class DynamoDbGitHubActivityStore implements GitHubActivityStore {
     const rows = await this.query(workspaceId, prefix, limit + 1, false)
     const items = rows.slice(0, limit).map((row) => {
       const identity = readIdentity(row)
-      if (row.entryType !== entryType || !identity) throw corrupt()
+      if (row.entryType !== entryType || row.schemaVersion !== SCHEMA_VERSION || !identity) throw corrupt()
       return identity
     })
     return { items, truncated: rows.length > limit }
@@ -661,9 +673,11 @@ export class InMemoryGitHubActivityStore implements GitHubActivityStore {
    * @returns `written`, or `stale`.
    */
   async putActivity(workspaceId: string, record: GitHubActivityRecord, linkRevision: number): Promise<'written' | 'stale'> {
-    const current = await this.getActivity(workspaceId, record)
-    if (current && currentSyncedAt(current) >= record.syncedAt) return 'stale'
     if (await this.linkRevision(workspaceId, record.repositoryId) !== linkRevision) return 'stale'
+    // From here to the write nothing awaits, so the compare and the index update act on one state,
+    // as the DynamoDB transaction does.
+    const current = this.items.get(`${workspaceId}\0${githubActivityRecordKey(record)}`)
+    if (current && currentSyncedAt(current) >= record.syncedAt) return 'stale'
     if (current?.kind === 'record') this.removeIndexes(workspaceId, current.record)
     this.items.set(`${workspaceId}\0${githubActivityRecordKey(record)}`, { kind: 'record', record: structuredClone(record) })
     for (const key of githubActivityIndexKeys(record)) {
@@ -691,9 +705,10 @@ export class InMemoryGitHubActivityStore implements GitHubActivityStore {
     linkRevision: number,
     options: { blobSha?: string } = {},
   ): Promise<'deleted' | 'stale'> {
-    const current = await this.getActivity(workspaceId, identity)
-    if (current && currentSyncedAt(current) >= syncedAt) return 'stale'
     if (await this.linkRevision(workspaceId, identity.repositoryId) !== linkRevision) return 'stale'
+    // From here to the write nothing awaits, as in putActivity.
+    const current = this.items.get(`${workspaceId}\0${githubActivityRecordKey(identity)}`)
+    if (current && currentSyncedAt(current) >= syncedAt) return 'stale'
     this.markCursor(workspaceId, identity.repositoryId)
     if (current?.kind === 'record') this.removeIndexes(workspaceId, current.record)
     const { repositoryId, itemType, itemId } = identity
@@ -799,6 +814,7 @@ export class InMemoryGitHubActivityStore implements GitHubActivityStore {
           tombstone: false,
           ...(record.path === undefined ? {} : { path: record.path }),
           ...(record.blobSha === undefined ? {} : { blobSha: record.blobSha }),
+          ...(record.branch === undefined ? {} : { branch: record.branch }),
         })
       } else if (stored.identity.repositoryId === repositoryId && stored.identity.itemType === 'document') {
         versions.push({ itemId: stored.identity.itemId, tombstone: true, ...(stored.blobSha === undefined ? {} : { blobSha: stored.blobSha }) })
@@ -839,12 +855,14 @@ export class InMemoryGitHubActivityStore implements GitHubActivityStore {
    *
    * @param workspaceId - Workspace.
    * @param cursor - Cursor.
+   * @returns `written`.
    */
-  async putIngestCursor(workspaceId: string, cursor: GitHubIngestCursor): Promise<void> {
+  async putIngestCursor(workspaceId: string, cursor: GitHubIngestCursor): Promise<'written' | 'stale'> {
     const key = `${workspaceId}\0${cursor.repositoryId}`
     const { marks: _marks, generation: _generation, ...fields } = cursor
     const current = this.cursors.get(key)
-    this.cursors.set(key, { ...fields, generation: current?.generation ?? randomUUID(), marks: (current?.marks ?? 0) + 1 })
+    this.cursors.set(key, { ...structuredClone(fields), generation: current?.generation ?? randomUUID(), marks: (current?.marks ?? 0) + 1 })
+    return 'written'
   }
 
   /**
@@ -946,14 +964,16 @@ function indexRow(workspaceId: string, recordKey: string, record: GitHubActivity
 /**
  * Parses a projected document row.
  *
- * @param row - Row with `entryType`, `itemId`, `path`, and `blobSha`.
+ * @param row - Row with `entryType`, `schemaVersion`, `itemId`, `path`, `blobSha`, and `branch`.
  * @returns The version.
  */
 function parseDocumentVersion(row: Record<string, unknown>): GitHubStoredDocumentVersion {
-  const { entryType, itemId, path, blobSha } = row
+  const { entryType, itemId, path, blobSha, branch } = row
+  // A row of another schema version is not trusted to describe the file, even when its blob matches.
   if (
-    (entryType !== ACTIVITY_TYPE && entryType !== TOMBSTONE_TYPE) || typeof itemId !== 'string' ||
-    !optional(path, (value) => typeof value === 'string') || !optional(blobSha, (value) => typeof value === 'string')
+    (entryType !== ACTIVITY_TYPE && entryType !== TOMBSTONE_TYPE) || row.schemaVersion !== SCHEMA_VERSION || typeof itemId !== 'string' ||
+    !optional(path, (value) => typeof value === 'string') || !optional(blobSha, (value) => typeof value === 'string') ||
+    !optional(branch, (value) => typeof value === 'string')
   ) {
     throw corrupt()
   }
@@ -962,6 +982,7 @@ function parseDocumentVersion(row: Record<string, unknown>): GitHubStoredDocumen
     tombstone: entryType === TOMBSTONE_TYPE,
     ...(typeof path === 'string' && entryType === ACTIVITY_TYPE ? { path } : {}),
     ...(typeof blobSha === 'string' ? { blobSha } : {}),
+    ...(typeof branch === 'string' && entryType === ACTIVITY_TYPE ? { branch } : {}),
   }
 }
 
@@ -1046,8 +1067,7 @@ function parseCursorRow(row: Record<string, unknown>, workspaceId: string): GitH
     row.recordKey !== `${CURSOR_PREFIX}${repositoryId}` ||
     !optional(row.reconciledAt, (value) => typeof value === 'string') ||
     !optional(row.linkRevision, (value) => typeof value === 'number' && Number.isSafeInteger(value)) ||
-    !optional(row.continueFrom, (value) => typeof value === 'string') ||
-    !optional(row.continuePage, (value) => typeof value === 'number' && Number.isSafeInteger(value) && value > 1) ||
+    !optional(row.listings, isListingPositions) ||
     !optional(row.marks, (value) => typeof value === 'number' && Number.isSafeInteger(value) && value > 0) ||
     !optional(row.generation, (value) => typeof value === 'string' && value.length > 0) ||
     !optional(row.recheckAfter, isRecheckPosition)
@@ -1058,12 +1078,51 @@ function parseCursorRow(row: Record<string, unknown>, workspaceId: string): GitH
     repositoryId,
     ...(typeof row.reconciledAt === 'string' ? { reconciledAt: row.reconciledAt } : {}),
     ...(typeof row.linkRevision === 'number' ? { linkRevision: row.linkRevision } : {}),
-    ...(typeof row.continueFrom === 'string' ? { continueFrom: row.continueFrom } : {}),
-    ...(typeof row.continuePage === 'number' ? { continuePage: row.continuePage } : {}),
+    ...(isListingPositions(row.listings) ? { listings: readListingPositions(row.listings) } : {}),
     ...(typeof row.marks === 'number' ? { marks: row.marks } : {}),
     ...(typeof row.generation === 'string' ? { generation: row.generation } : {}),
     ...(isRecheckPosition(row.recheckAfter) ? { recheckAfter: { itemType: row.recheckAfter.itemType, itemId: row.recheckAfter.itemId } } : {}),
   }
+}
+
+/** Listings a cursor keeps positions for. */
+const COMPARISON_LISTING_NAMES: readonly GitHubComparisonListing[] = ['issue', 'comment', 'review-comment']
+
+/**
+ * Reports whether a stored value holds listing positions: a map whose keys are listing names and
+ * whose values have a read time and, optionally, a continuation time and a page past the first.
+ *
+ * @param value - Stored value.
+ * @returns Whether it is valid.
+ */
+function isListingPositions(value: unknown): value is Record<string, Record<string, unknown>> {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false
+  return Object.entries(value).every(([name, position]: [string, unknown]) =>
+    COMPARISON_LISTING_NAMES.some((listing) => listing === name) &&
+    typeof position === 'object' && position !== null && !Array.isArray(position) &&
+    'readAt' in position && typeof position.readAt === 'string' &&
+    (!('continueFrom' in position) || typeof position.continueFrom === 'string') &&
+    (!('continuePage' in position) || (typeof position.continuePage === 'number' && Number.isSafeInteger(position.continuePage) && position.continuePage > 1)))
+}
+
+/**
+ * Copies validated listing positions into their typed shape.
+ *
+ * @param value - Positions that passed {@link isListingPositions}.
+ * @returns The positions.
+ */
+function readListingPositions(value: Record<string, Record<string, unknown>>): Partial<Record<GitHubComparisonListing, GitHubListingPosition>> {
+  const positions: Partial<Record<GitHubComparisonListing, GitHubListingPosition>> = {}
+  for (const listing of COMPARISON_LISTING_NAMES) {
+    const position = value[listing]
+    if (position === undefined || typeof position.readAt !== 'string') continue
+    positions[listing] = {
+      readAt: position.readAt,
+      ...(typeof position.continueFrom === 'string' ? { continueFrom: position.continueFrom } : {}),
+      ...(typeof position.continuePage === 'number' ? { continuePage: position.continuePage } : {}),
+    }
+  }
+  return positions
 }
 
 /**

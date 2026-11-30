@@ -24,6 +24,12 @@ const DOCUMENT_EXTENSIONS = ['.md', '.mdx', '.markdown', '.txt', '.adoc', '.rst'
 /** Candidate Work Item keys written in uppercase, not inside a longer word. */
 const KEY_CANDIDATE_PATTERN = /(?<![A-Za-z0-9_-])[A-Z][A-Z0-9]{1,9}-[1-9][0-9]{0,8}(?![A-Za-z0-9_])/gu
 
+/**
+ * Candidate Work Item keys in a branch name, where words are joined by `-`, `_`, `/`, or `.`:
+ * `fix-mk-123-login` and `feature/mk-123-login` both name `MK-123`. Read from the uppercased name.
+ */
+const BRANCH_KEY_CANDIDATE_PATTERN = /(?<![A-Z0-9])[A-Z][A-Z0-9]{1,9}-[1-9][0-9]{0,8}(?![0-9])/gu
+
 /** `owner/repo#123` or `#123`, not inside a longer word. */
 const ISSUE_REFERENCE_PATTERN =
   /(?<![A-Za-z0-9_/#-])(?:([A-Za-z0-9](?:[A-Za-z0-9-]{0,38})\/[A-Za-z0-9._-]{1,100}))?#([1-9][0-9]{0,9})(?![A-Za-z0-9_])/gu
@@ -65,7 +71,7 @@ export type GitHubActivityRecord = {
   url: string
   /** State GitHub reports. */
   state?: string
-  /** Branch of a pull request, check suite, or commit. */
+  /** Branch of a pull request, check suite, or commit, or the default branch a document was read from. */
   branch?: string
   /** Path of a repository document. */
   path?: string
@@ -142,7 +148,7 @@ export function extractGitHubActivityReferences(input: {
     if (key && !workItemKeys.includes(key) && !full()) workItemKeys.push(key)
   }
   if (input.branch) {
-    for (const match of input.branch.toUpperCase().matchAll(KEY_CANDIDATE_PATTERN)) addKey(match[0])
+    for (const match of input.branch.toUpperCase().matchAll(BRANCH_KEY_CANDIDATE_PATTERN)) addKey(match[0])
   }
   /**
    * Adds an issue reference unless it is the item itself, a repeat, or past the limit.
@@ -212,7 +218,8 @@ export function toGitHubActivityRecord(
   // References are read from the whole text, so one past the stored length still links the item.
   const { workItemKeys, references } = extractGitHubActivityReferences({
     texts: [read.title, text],
-    ...(read.branch === undefined ? {} : { branch: read.branch }),
+    // A document's branch is the default branch it was read from, which names no Work Item.
+    ...(read.branch === undefined || read.itemType === 'document' ? {} : { branch: read.branch }),
     repositoryId: read.repositoryId,
     repositoryIdsByName,
     ...(read.number === undefined || read.itemType !== 'issue' ? {} : { number: read.number }),
@@ -263,35 +270,66 @@ export function isGitHubDocumentPath(path: string, patterns: readonly string[]):
 }
 
 /**
- * Matches path segments against pattern segments.
+ * Matches path segments against pattern segments. Each pair of positions is decided once, so
+ * patterns with several `**` segments take time proportional to the product of the two lengths.
  *
  * @param pattern - Pattern segments.
  * @param path - Path segments.
  * @returns Whether the whole path matches.
  */
 function matchSegments(pattern: readonly string[], path: readonly string[]): boolean {
-  if (pattern.length === 0) return path.length === 0
-  const [head, ...rest] = pattern
-  if (head === '**') {
-    for (let skip = 0; skip <= path.length; skip += 1) {
-      if (matchSegments(rest, path.slice(skip))) return true
+  const decided = new Map<number, boolean>()
+  /**
+   * Matches the pattern from one position against the path from another.
+   *
+   * @param patternIndex - Position in the pattern.
+   * @param pathIndex - Position in the path.
+   * @returns Whether the rest matches.
+   */
+  const match = (patternIndex: number, pathIndex: number): boolean => {
+    const memoKey = patternIndex * (path.length + 1) + pathIndex
+    const known = decided.get(memoKey)
+    if (known !== undefined) return known
+    let result: boolean
+    const head = pattern[patternIndex]
+    if (head === undefined) {
+      result = pathIndex === path.length
+    } else if (head === '**') {
+      // `**` takes no segment, or one more segment and stays.
+      result = match(patternIndex + 1, pathIndex) || (pathIndex < path.length && match(patternIndex, pathIndex + 1))
+    } else {
+      const segment = path[pathIndex]
+      result = segment !== undefined && matchSegment(head, segment) && match(patternIndex + 1, pathIndex + 1)
     }
-    return false
+    decided.set(memoKey, result)
+    return result
   }
-  const [segment, ...remaining] = path
-  return segment !== undefined && head !== undefined && matchSegment(head, segment) && matchSegments(rest, remaining)
+  return match(0, 0)
 }
 
 /**
- * Matches one path segment against a pattern segment with `*` wildcards.
+ * Matches one path segment against a pattern segment with `*` wildcards, without a regular
+ * expression: the literal parts are found in order, each at its first place after the one before,
+ * which is enough because a `*` between them takes whatever lies in between.
  *
  * @param pattern - Pattern segment.
  * @param segment - Path segment.
  * @returns Whether the segment matches.
  */
 function matchSegment(pattern: string, segment: string): boolean {
-  const source = pattern.split('*').map((part) => part.replace(/[.+^${}()|[\]\\]/gu, '\\$&')).join('[^/]*')
-  return new RegExp(`^${source}$`, 'u').test(segment)
+  const parts = pattern.split('*')
+  const first = parts[0] ?? ''
+  if (parts.length === 1) return segment === first
+  const last = parts.at(-1) ?? ''
+  if (first.length + last.length > segment.length || !segment.startsWith(first) || !segment.endsWith(last)) return false
+  let position = first.length
+  const end = segment.length - last.length
+  for (const part of parts.slice(1, -1)) {
+    const found = segment.indexOf(part, position)
+    if (found === -1 || found + part.length > end) return false
+    position = found + part.length
+  }
+  return true
 }
 
 /**

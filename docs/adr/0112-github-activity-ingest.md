@@ -31,7 +31,11 @@ Work Item に link した issue の title・説明・open/closed だけを同期
   | `check_suite` | check suite を ID で読む |
   | `push` | push された範囲の commit を読み、default branch なら文書を読む |
 
+- `pull_request` の job は pull request だと分かっているので pulls API だけで読み、Issues の権限に頼らない。
+  `issues` の job は issues API で読み、pull request なら pulls API で branch を読み足す。
 - 読み直して GitHub が `404`・`410` を返したら、消された（または読めなくなった）ものとして写しを消す。
+  `301` は issue の移管と repository の改名のどちらでも返るので、repository の今の名前を読み直し、読んだときの名前と同じ
+  （移管）なら写しを消し、違う（改名）なら消さずに失敗にして、今の名前で読み直す。
 
 ### 保存 key
 
@@ -42,12 +46,18 @@ ADR 0079 と同じく Planning table の Workspace の partition に置く。新
 | 写し | `GITHUB_ITEM#<repositoryId>#<種類>#<ID>` | 種類、親の番号、題名、本文、作成者の login、状態、元 URL、GitHub の作成・更新時刻、拾った key と参照、`syncedAt` |
 | key 索引 | `GITHUB_KEY#<Work Item key>#<更新時刻>#<写しの key>` | 写しを Work Item key から新しい順に引く |
 | 参照索引 | `GITHUB_REF#<repositoryId>#<番号>#<更新時刻>#<写しの key>` | `owner/repo#番号` で issue・pull request を参照した写しを引く |
-| 照合の位置 | `GITHUB_INGEST#<repositoryId>` | 最後に照合した時刻と、初回の取り込みが済んだか |
+| 照合の位置 | `GITHUB_INGEST#<repositoryId>` | 最後に照合した時刻、一覧ごとの読んだ位置、コメントの聞き直しの位置 |
 
 - 種類は `issue`（pull request も含む。番号が ID）、`comment`、`review`、`review-comment`、`check-suite`、
   `commit`（SHA が ID）、`document`（path の SHA-256 が ID）。
 - 本文は 8,000 文字まで、文書は 32,000 文字まで。それより長い分は切り、切ったことを残す。
 - 書き込みは読み直した時刻（`syncedAt`）が保存済みより新しいときだけ上書きする条件付き書き込みにする。
+  `syncedAt` は job の開始時刻ではなく、その読み直しを始めた時刻とする。job が始まってから読むまでに間があっても、
+  後で始まった job が先に読んだ古い内容で上書きしない。1 回の実行の中では読むたびに必ず前より後の時刻にするので、
+  照合の一覧で保存したコメントを、同じ照合の聞き直しで消えていると分かったときに消せる。
+  一覧の複数 page をまとめて読むときは、読み始めた時刻をすべての項目に使う（読み終えた時刻にすると、その間に webhook が
+  読んだ新しい内容を古い page の内容で上書きしうる）。時刻が重なる 2 つの読み直しは、どちらが新しい内容を見たかを区別できないので、
+  次の event か毎日の照合で直るものとする。
   順序が入れ替わった job や重複した webhook は、古い読みで新しい写しを戻さない。索引の追加・削除は写しと同じ transaction に入れる。
 - 消すときは本文を持たない tombstone に置き換え、消す前に読んだ古い job が写しを戻さないようにする。
   Planning table には TTL がないので tombstone は残し、link を外したときの片付けで写しと一緒に消す。
@@ -56,7 +66,8 @@ ADR 0079 と同じく Planning table の Workspace の partition に置く。新
 
 ### Work Item との紐付け
 
-- 題名・本文・branch 名・commit message から Work Item key（`MK-123` の形。`parseWorkItemKey` と同じ）と
+- 題名・本文・branch 名・commit message から Work Item key（`MK-123` の形。`parseWorkItemKey` と同じ。branch 名は
+  大文字にしてから、`fix-mk-123-login` のように `-`・`/`・`_` でつないだ中からも拾う。文書の写しが持つ既定ブランチ名からは拾わない）と
   `owner/repo#番号`（同じ repository なら `#番号` も）を、合わせて 20 個まで拾う。保存時に Work Item は引かず、
   読むときに Work Item の今の key で key 索引を引く。
 - link は保存したときの repository 名を持つので、`owner/repo` は実行中の repository の今の名前でも照らし、link にない名前が
@@ -64,7 +75,9 @@ ADR 0079 と同じく Planning table の Workspace の partition に置く。新
 - `GET /api/teams/:teamId/issues/:issueId/github-activity` は Work Item の viewer が呼べる。ただし Workspace の guest は、
   ほかの業務データの読み取りと同じく呼べない（private repository の本文やコメントを含むため）。key 索引から最大 200 件を読み、
   その中の issue・pull request を参照した写しを参照索引から 1 段だけ足す（PR の本文に `MK-123` がなくても、
-  `Closes #12` の #12 に `MK-123` があれば出る）。呼び出した人が読める link 先の写しだけを、新しい順に 50 件返す。
+  `Closes #12` の #12 に `MK-123` があれば出る）。たどるのは呼び出した人が読める link 先の issue・pull request だけにする
+  （読めない issue をたどると、読める写しのどれがそれを参照しているかが分かってしまう）。呼び出した人が読める link 先の写しだけを、
+  新しい順に 50 件返す。索引や参照の上限で読み残したときも、50 件以下で `truncated` を付ける。
 
 ### link と閲覧権限
 
@@ -78,13 +91,18 @@ ADR 0079 と同じく Planning table の Workspace の partition に置く。新
 
 - default branch への push のうち、文書の path に合い、拡張子が `.md`・`.mdx`・`.markdown`・`.txt`・`.adoc`・`.rst` の
   file だけを、default branch の今の内容で読む（1 MiB まで）。題名は最初の見出し、なければ file 名。
-  消された file の写しは消す。1 回の push で読むのは 50 file までで、残りは毎日の照合で読む。
+  消された file の写しは消す。webhook は link の文書の path を知らないので、文書の拡張子を持つ変わった file を 500 個まで、
+  50 個ずつの job に分けて積み、各 job が link の path に合うものを読む。それを超えた分は毎日の照合で読む。
   処理する時点で GitHub に今の default branch を聞き、push 先がもう default branch でなければ文書は読まない。
 
 ### 取りこぼしの照合
 
-- 常時 poll はしない。ADR 0079 の毎時の reconcile が、repository ごとに前回の照合から 24 時間たったときだけ照合する。
-  - 前回の照合の 1 時間前から後に更新された issue・pull request・issue コメント・レビューコメントを、それぞれ 1,000 件まで読む。
+- 常時 poll はしない。ADR 0079 の毎時の reconcile が、repository ごとに前回の照合から 24 時間たったとき、または前回の照合で
+  切れた一覧があるときだけ照合する。
+  - issue・pull request、issue コメント、レビューコメントの 3 つの一覧を、それぞれ前回読んだ時刻の 1 時間前から 1,000 件まで読む。
+    読んだ位置は一覧ごとに cursor に残す（1 つの一覧が切れても、ほかの一覧はその page 番号で読み飛ばさない）。
+  - GitHub が一覧を断ったとき（Issues の権限を承認する前など）は、その一覧の位置を変えずに残し、文書とほかの一覧の照合を続け、
+    cursor を保存した後で照合を失敗として報告する。
   - 1,000 件で切れた一覧があれば、cursor に読めた最後の更新時刻を残し、次の照合はその 1 秒前から 1 時間重ねずに読む。
     `since` はその時刻より後の更新だけを秒単位で返すので、1 秒前から読んで同じ秒に更新された残りを落とさない。
     重ねると、1 時間に 1,000 件を超えて更新された repository で同じ page を読み続けてしまう。
@@ -93,8 +111,12 @@ ADR 0079 と同じく Planning table の Workspace の partition に置く。新
   - 保存済みの issue コメントとレビューコメントを 1 回 50 件まで GitHub に聞き直し、`404`・`410` を返したものの写しを消す。
     `301` は repository の移動なので消さず、照合を失敗にして次の回に今の名前で聞き直す。
     どこまで聞いたかは cursor に残し、次の照合で続きから聞く。
-  - default branch の tree を読み、文書の path に合う file のうち、保存済みの blob SHA と違うものを 50 file まで読み、
-    tree にない file の写しを消す。
+  - default branch の tree を読み、文書の path に合う file のうち、保存済みの blob SHA か branch が違うものを 50 file まで読む。
+    文書の path に合わなくなった写しは tree が切れていても消し、tree にない file の写しは tree が切れていないときだけ消す。
+    tree の応答に一覧か `truncated` がなければ、空の tree とは見なさず照合を失敗にする。
+  - 1 回の照合は 2 分で区切り、読んだ所までを cursor に残して、続きを次の毎時の reconcile に回す。毎時の reconcile は
+    始めてから 2 分を過ぎたら新しい照合を始めない。queue の job は 2 件ずつ処理されるので、2 件とも照合でも 5 分に収まる。
+  - cursor の保存も、写しと同じく Workspace が閉鎖を始めていないことを同じ transaction で確かめる。
 - link した直後は、90 日以内に更新された issue・pull request・コメントと、文書をすべて同じ上限で読む。
 - レビューと check suite は一覧で照合できないので、webhook を取りこぼしたら次の event まで写しが古い。
 - 毎時の reconcile は、照合の位置を読めなくても pull request の snapshot の読み直しは続け、照合と後始末だけを飛ばして最後に失敗を返す。
@@ -121,5 +143,5 @@ ADR 0079 と同じく Planning table の Workspace の partition に置く。新
 - Work Item の画面で、key を書いた GitHub の issue・pull request・コメント・レビュー・CI・commit・文書が見られる。
 - 費用は webhook 1 件につき Lambda と REST API 数回、毎時の reconcile に 1 日 1 回の照合が加わる。
 - link した直後の照合は 3,000 件と 50 file まで読むので、`GitHubSyncFunction` の timeout を 1 分から 5 分にする
-  （queue の visibility timeout 6 分より短い）。
+  （queue の visibility timeout 6 分より短い）。それでも読み切れない分は、2 分の区切りで cursor に残して次の回に読む。
 - 「聞く」画面と AI の回答（#829）、GitHub connector で link した issue の写しとの統合、文書の全文検索は後続とする。

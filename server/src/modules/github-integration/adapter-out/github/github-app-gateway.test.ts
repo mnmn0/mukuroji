@@ -300,6 +300,60 @@ test('reports the tree of a branch GitHub no longer finds as cut, and an empty r
   expect(await gateway.listFiles(repository, 'main')).toEqual({ files: [], truncated: false })
 })
 
+test('fails a tree answer without its entries or cut flag instead of reading it as an empty branch', async () => {
+  let body: unknown = {}
+  const fetchImplementation: GitHubFetch = async (url) => url.endsWith('/access_tokens')
+    ? json(201, { token: 'ghs_installation', expires_at: '2026-11-28T02:00:00Z' })
+    : json(200, body)
+  const gateway = new GitHubAppHttpGateway(new CachedGitHubAppCredentialSource(async () => secret), fetchImplementation, () => Date.parse('2026-11-28T01:00:00Z'))
+  const repository = { installationId: '7', repositoryId: '42', repository: 'acme/app' }
+  await expect(gateway.listFiles(repository, 'main')).rejects.toThrow()
+  body = { tree: [] }
+  await expect(gateway.listFiles(repository, 'main')).rejects.toThrow()
+  // A complete empty tree is still a valid answer.
+  body = { tree: [], truncated: false }
+  expect(await gateway.listFiles(repository, 'main')).toEqual({ files: [], truncated: false })
+})
+
+test('reads a pull request named by a pull request delivery from the pulls API alone', async () => {
+  const requested: string[] = []
+  const fetchImplementation: GitHubFetch = async (url) => {
+    if (url.endsWith('/access_tokens')) return json(201, { token: 'ghs_installation', expires_at: '2026-11-28T02:00:00Z' })
+    requested.push(new URL(url).pathname)
+    return json(200, {
+      number: 5, title: 'Login MK-1', body: '', html_url: 'https://github.com/acme/app/pull/5', state: 'open', merged_at: null,
+      head: { ref: 'mk-1-login' }, updated_at: '2026-11-27T00:00:00Z', user: { login: 'alice' },
+    })
+  }
+  const gateway = new GitHubAppHttpGateway(new CachedGitHubAppCredentialSource(async () => secret), fetchImplementation, () => Date.parse('2026-11-28T01:00:00Z'))
+  const read = await gateway.readIssue({ installationId: '7', repositoryId: '42', repository: 'acme/app' }, 5, 'now', { pullRequest: true })
+  expect(read).toMatchObject({ kind: 'pull-request', branch: 'mk-1-login' })
+  // The issues API, which needs the Issues permission, is not asked.
+  expect(requested).toEqual(['/repos/acme/app/pulls/5'])
+})
+
+test('reads an item redirected away as transferred, but retries one whose repository was renamed', async () => {
+  let currentName = 'acme/app'
+  const fetchImplementation: GitHubFetch = async (url) => {
+    if (url.endsWith('/access_tokens')) return json(201, { token: 'ghs_installation', expires_at: '2026-11-28T02:00:00Z' })
+    if (new URL(url).pathname === '/repositories/42') {
+      return json(200, { id: 42, full_name: currentName, private: true, owner: { login: currentName.split('/')[0] } })
+    }
+    return json(301, { message: 'Moved Permanently' })
+  }
+  const gateway = new GitHubAppHttpGateway(new CachedGitHubAppCredentialSource(async () => secret), fetchImplementation, () => Date.parse('2026-11-28T01:00:00Z'))
+  const repository = { installationId: '7', repositoryId: '42', repository: 'acme/app' }
+  // The repository keeps its name, so the redirect moved the issue itself.
+  expect(await gateway.readIssue(repository, 5, 'now')).toBeNull()
+  expect(await gateway.readDocument(repository, 'main', 'docs/a.md', 'now')).toEqual({ kind: 'gone' })
+  // The repository was renamed after the read took its name: nothing is removed, and the read is retried.
+  currentName = 'acme/renamed'
+  await expect(gateway.readIssue(repository, 5, 'now')).rejects.toMatchObject({ code: 'GitHubRepositoryRenamed', retryable: true })
+  await expect(gateway.readReview(repository, 5, '9', 'now')).rejects.toMatchObject({ code: 'GitHubRepositoryRenamed', retryable: true })
+  await expect(gateway.readCheckSuite(repository, '3', 'now')).rejects.toMatchObject({ code: 'GitHubRepositoryRenamed', retryable: true })
+  await expect(gateway.readDocument(repository, 'main', 'docs/a.md', 'now')).rejects.toMatchObject({ code: 'GitHubRepositoryRenamed', retryable: true })
+})
+
 test('reports a tree too large to read as cut instead of failing the comparison', async () => {
   const fetchImplementation: GitHubFetch = async (url) => url.endsWith('/access_tokens')
     ? json(201, { token: 'ghs_installation', expires_at: '2026-11-28T02:00:00Z' })
@@ -329,19 +383,20 @@ test('reads a listing page too large to read as the smaller pages that cover it'
     id, body, html_url: `https://github.com/acme/app/issues/1#issuecomment-${id}`,
     issue_url: 'https://api.github.com/repos/acme/app/issues/1', updated_at: '2026-11-27T00:00:00Z', user: { login: 'alice' },
   })
+  // The same 30 comments at every page size: all of them are too large together, 20 at a time fit.
+  const comments = Array.from({ length: 30 }, (_, index) => comment(index + 1, 'x'.repeat(150_000)))
   const fetchImplementation: GitHubFetch = async (url) => {
     if (url.endsWith('/access_tokens')) return json(201, { token: 'ghs_installation', expires_at: '2026-11-28T02:00:00Z' })
     requested.push(url)
     const size = Number(new URL(url).searchParams.get('per_page'))
     const page = Number(new URL(url).searchParams.get('page'))
-    // Page 1 at 100 entries holds 30 comments, too large together; 20 at a time fit.
-    if (size === 100) return json(200, Array.from({ length: 30 }, (_, index) => comment(index + 1, 'x'.repeat(200_000))))
-    const ids = Array.from({ length: size }, (_, index) => (page - 1) * size + index + 1).filter((id) => id <= 30)
-    return json(200, ids.map((id) => comment(id, 'short')))
+    return json(200, comments.slice((page - 1) * size, page * size))
   }
   const gateway = new GitHubAppHttpGateway(new CachedGitHubAppCredentialSource(async () => secret), fetchImplementation, () => Date.parse('2026-11-28T01:00:00Z'))
   const listed = await gateway.listUpdatedComments({ installationId: '7', repositoryId: '42', repository: 'acme/app' }, 'comment', '2026-11-20T00:00:00.000Z', 'now')
   expect(listed.items.map((item) => item.itemId)).toEqual(Array.from({ length: 30 }, (_, index) => String(index + 1)))
+  // The smaller pages carry the same comments, bodies included.
+  expect(listed.items.every((item) => item.text.length === 150_000)).toBe(true)
   expect(listed.incomplete).toBe(false)
   expect(requested.map((url) => new URL(url).searchParams.get('per_page'))).toEqual(['100', '20', '20'])
 })
