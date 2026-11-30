@@ -1762,7 +1762,9 @@ test('saves a comparison cursor only while the tenant takes writes', async () =>
   expect(await store.putIngestCursor(WORKSPACE_ID, { repositoryId: '42', reconciledAt: '2026-11-28T05:00:00.000Z', linkRevision: 1, listings: {} })).toBe('stale')
   expect(transactions).toHaveLength(1)
   const [transaction] = transactions
-  expect(transaction instanceof TransactWriteCommand && transaction.input.TransactItems?.[1] === tenantCheck).toBe(true)
+  // The link check comes before the tenant check.
+  expect(transaction instanceof TransactWriteCommand && transaction.input.TransactItems?.[1]?.ConditionCheck?.ConditionExpression).toBe('entryType = :linkType AND #revision = :revision')
+  expect(transaction instanceof TransactWriteCommand && transaction.input.TransactItems?.[2] === tenantCheck).toBe(true)
 })
 
 test('saves a comparison cursor only while no other comparison saved it since it was read', async () => {
@@ -1780,13 +1782,31 @@ test('saves a comparison cursor only while no other comparison saved it since it
   })
   const store = new DynamoDbGitHubActivityStore('planning-table', client)
   const cursor = { repositoryId: '42', reconciledAt: '2026-11-28T05:00:00.000Z', linkRevision: 1, listings: {} }
-  expect(await store.putIngestCursor(WORKSPACE_ID, cursor, 3)).toBe('conflict')
+  expect(await store.putIngestCursor(WORKSPACE_ID, cursor, { ...cursor, progress: 3, generation: 'g1' })).toBe('conflict')
   expect(await store.putIngestCursor(WORKSPACE_ID, cursor)).toBe('conflict')
   const [withProgress, withoutProgress] = transactions.map((transaction) => transaction.input.TransactItems?.[0]?.Update)
-  expect(withProgress?.ConditionExpression).toBe('#progress = :progress')
-  expect(withProgress?.ExpressionAttributeValues).toMatchObject({ ':progress': 3, ':nextProgress': 4 })
+  expect(withProgress?.ConditionExpression).toBe('#progress = :progress AND generation = :expectedGeneration')
+  expect(withProgress?.ExpressionAttributeValues).toMatchObject({ ':progress': 3, ':expectedGeneration': 'g1', ':nextProgress': 4 })
   expect(withoutProgress?.ConditionExpression).toBe('attribute_not_exists(#progress)')
   expect(withoutProgress?.ExpressionAttributeValues).toMatchObject({ ':nextProgress': 1 })
+})
+
+test('saves no cursor of a comparison whose link changed or whose cursor was made anew since it read it', async () => {
+  let revision: number | null = 1
+  const store = new InMemoryGitHubActivityStore(async () => revision)
+  const cursor = { repositoryId: '42', reconciledAt: '2026-11-28T05:00:00.000Z', linkRevision: 1, listings: {} }
+  expect(await store.putIngestCursor(WORKSPACE_ID, cursor)).toBe('written')
+  const read = (await store.listIngestCursors(WORKSPACE_ID))[0]
+  // The repository is unlinked, its cursor removed, and linked again; a new comparison saves first.
+  store.cursors.clear()
+  revision = 2
+  expect(await store.putIngestCursor(WORKSPACE_ID, { ...cursor, linkRevision: 2, pullRequestRetries: [99] })).toBe('written')
+  // The older comparison read the same progress, but its link and its cursor are gone.
+  expect(await store.putIngestCursor(WORKSPACE_ID, cursor, read)).toBe('stale')
+  revision = 1
+  expect(await store.putIngestCursor(WORKSPACE_ID, cursor, read)).toBe('conflict')
+  revision = 2
+  expect((await store.listIngestCursors(WORKSPACE_ID))[0]).toMatchObject({ linkRevision: 2, pullRequestRetries: [99], progress: 1 })
 })
 
 test('reads copies on while a batch read returns part of them, and gives up after answers that return none', async () => {

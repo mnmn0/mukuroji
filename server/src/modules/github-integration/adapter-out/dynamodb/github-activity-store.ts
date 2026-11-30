@@ -468,16 +468,18 @@ export class DynamoDbGitHubActivityStore implements GitHubActivityStore {
   }
 
   /**
-   * Saves a comparison cursor in a transaction with the tenant check, so a comparison that ran
-   * into a tenant closure records no progress.
+   * Saves a comparison cursor in a transaction with the link and tenant checks, so a comparison
+   * that ran into an unlink, a new link, or a tenant closure records no progress.
    *
    * @param workspaceId - Workspace.
    * @param cursor - Cursor.
-   * @param expectedProgress - Progress of the cursor the comparison started from.
-   * @returns `written`; `stale` when the tenant began closing; `conflict` when another comparison
-   *   saved the cursor first.
+   * @param expected - Cursor the comparison started from.
+   * @returns `written`; `stale` when the tenant began closing or the link changed; `conflict`
+   *   when another comparison saved or recreated the cursor first.
    */
-  async putIngestCursor(workspaceId: string, cursor: GitHubIngestCursor, expectedProgress?: number): Promise<'written' | 'stale' | 'conflict'> {
+  async putIngestCursor(workspaceId: string, cursor: GitHubIngestCursor, expected?: GitHubIngestCursor): Promise<'written' | 'stale' | 'conflict'> {
+    const expectedProgress = expected?.progress
+    const expectedGeneration = expected?.generation
     const set = [
       'entryType = :cursorType', 'schemaVersion = :schemaVersion', 'repositoryId = :repositoryId',
       'generation = if_not_exists(generation, :generation)', '#progress = :nextProgress',
@@ -491,7 +493,9 @@ export class DynamoDbGitHubActivityStore implements GitHubActivityStore {
       ':one': 1,
       ':nextProgress': (expectedProgress ?? 0) + 1,
       ...(expectedProgress === undefined ? {} : { ':progress': expectedProgress }),
+      ...(expectedGeneration === undefined ? {} : { ':expectedGeneration': expectedGeneration }),
     }
+    const linkChecks = cursor.linkRevision === undefined ? [] : [this.linkCheck(workspaceId, cursor.repositoryId, cursor.linkRevision)]
     for (const field of ['reconciledAt', 'linkRevision', 'listings', 'recheckAfter', 'pullRequestRetries', 'pullRequestResume', 'unfinished'] as const) {
       const value = cursor[field]
       if (value === undefined) {
@@ -508,16 +512,21 @@ export class DynamoDbGitHubActivityStore implements GitHubActivityStore {
           TableName: this.tableName,
           Key: { workspaceId, recordKey: `${CURSOR_PREFIX}${cursor.repositoryId}` },
           UpdateExpression: `SET ${set.join(', ')}${remove.length > 0 ? ` REMOVE ${remove.join(', ')}` : ''} ADD marks :one`,
-          // Another comparison that saved since this one read the cursor keeps its progress.
-          ConditionExpression: expectedProgress === undefined ? 'attribute_not_exists(#progress)' : '#progress = :progress',
+          // Another comparison that saved since this one read the cursor keeps its progress, and a
+          // cursor removed and made anew after an unlink has another generation.
+          ConditionExpression: [
+            expectedProgress === undefined ? 'attribute_not_exists(#progress)' : '#progress = :progress',
+            ...(expectedGeneration === undefined ? [] : ['generation = :expectedGeneration']),
+          ].join(' AND '),
           ExpressionAttributeNames: { '#progress': 'progress' },
           ExpressionAttributeValues: values,
         },
       },
+      ...linkChecks,
       ...this.tenantChecks(workspaceId),
     ])
     if (outcome === 'written') return 'written'
-    if (this.activeTenantCheck && outcome[1] === 'ConditionalCheckFailed') return 'stale'
+    if (outcome.slice(1).includes('ConditionalCheckFailed')) return 'stale'
     if (outcome[0] === 'ConditionalCheckFailed') return 'conflict'
     throw new GitHubIntegrationError('unavailable', 'GitHubIntegrationStorageFailure', 'The GitHub comparison cursor could not be saved.')
   }
@@ -882,19 +891,22 @@ export class InMemoryGitHubActivityStore implements GitHubActivityStore {
    *
    * @param workspaceId - Workspace.
    * @param cursor - Cursor.
-   * @param expectedProgress - Progress of the cursor the comparison started from.
-   * @returns `written`, or `conflict` when another comparison saved the cursor first.
+   * @param expected - Cursor the comparison started from.
+   * @returns `written`; `stale` when the link changed; or `conflict` when another comparison saved
+   *   or recreated the cursor first.
    */
-  async putIngestCursor(workspaceId: string, cursor: GitHubIngestCursor, expectedProgress?: number): Promise<'written' | 'stale' | 'conflict'> {
+  async putIngestCursor(workspaceId: string, cursor: GitHubIngestCursor, expected?: GitHubIngestCursor): Promise<'written' | 'stale' | 'conflict'> {
     const key = `${workspaceId}\0${cursor.repositoryId}`
     const { marks: _marks, generation: _generation, progress: _progress, ...fields } = cursor
+    if (cursor.linkRevision !== undefined && await this.linkRevision(workspaceId, cursor.repositoryId) !== cursor.linkRevision) return 'stale'
     const current = this.cursors.get(key)
-    if (current?.progress !== expectedProgress) return 'conflict'
+    if (current?.progress !== expected?.progress) return 'conflict'
+    if (expected?.generation !== undefined && current?.generation !== expected.generation) return 'conflict'
     this.cursors.set(key, {
       ...structuredClone(fields),
       generation: current?.generation ?? randomUUID(),
       marks: (current?.marks ?? 0) + 1,
-      progress: (expectedProgress ?? 0) + 1,
+      progress: (expected?.progress ?? 0) + 1,
     })
     return 'written'
   }

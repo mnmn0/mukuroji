@@ -806,17 +806,19 @@ export interface GitHubActivityStore {
    */
   listIngestCursors(workspaceId: string): Promise<GitHubIngestCursor[]>
   /**
-   * Saves a comparison cursor while the tenant still takes writes and no other comparison saved
-   * one since this one read it.
+   * Saves a comparison cursor while the tenant still takes writes, the repository's link still
+   * has the cursor's `linkRevision`, and no other comparison saved or recreated the cursor since
+   * this one read it.
    *
    * @param workspaceId - Workspace.
    * @param cursor - Cursor.
-   * @param expectedProgress - `progress` of the cursor the comparison started from; absent when
-   *   it started without one.
-   * @returns `written`; `stale` when the tenant began closing; or `conflict` when another
-   *   comparison saved the cursor first. Nothing is saved unless `written`.
+   * @param expected - Cursor the comparison started from, whose `progress` and `generation` must
+   *   still hold; absent when it started without one.
+   * @returns `written`; `stale` when the tenant began closing or the link changed; or `conflict`
+   *   when another comparison saved or recreated the cursor first. Nothing is saved unless
+   *   `written`.
    */
-  putIngestCursor(workspaceId: string, cursor: GitHubIngestCursor, expectedProgress?: number): Promise<'written' | 'stale' | 'conflict'>
+  putIngestCursor(workspaceId: string, cursor: GitHubIngestCursor, expected?: GitHubIngestCursor): Promise<'written' | 'stale' | 'conflict'>
   /**
    * Removes the comparison cursor of a repository that is still not linked; does nothing once
    * the repository is linked again or anything touched the cursor since it was listed.

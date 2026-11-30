@@ -244,8 +244,9 @@ export async function compareGitHubRepository(
     const position = positions.next.get(number)
     return position === undefined ? [] : [{ number, ...position }]
   })
-  // Saved only while no other comparison saved the cursor since this one read it, so an older
-  // comparison that ends later does not take back a newer one's progress.
+  // Saved only while the link is unchanged and no other comparison saved or recreated the cursor
+  // since this one read it, so an older comparison that ends later does not take back a newer
+  // one's progress.
   const saved = await dependencies.store.putIngestCursor(workspaceId, {
     repositoryId: link.repositoryId,
     reconciledAt: clock.startedAt,
@@ -257,7 +258,7 @@ export async function compareGitHubRepository(
     // A run that ran out of time, or left documents unread, continues at the next hourly reconcile
     // rather than a day later.
     ...(clock.spent() || documentsLeft ? { unfinished: true } : {}),
-  }, cursor?.progress)
+  }, cursor)
   // A closing tenant takes no more writes; the failures no longer matter to it.
   if (saved !== 'stale' && failures.length > 0) throw failures[0]
   return writer.result
