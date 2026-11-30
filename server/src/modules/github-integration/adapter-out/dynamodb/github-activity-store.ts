@@ -221,7 +221,7 @@ export class DynamoDbGitHubActivityStore implements GitHubActivityStore {
   ): Promise<'deleted' | 'stale'> {
     for (let attempt = 0; attempt < WRITE_ATTEMPTS; attempt += 1) {
       const current = await this.getActivity(workspaceId, identity)
-      if (current && currentSyncedAt(current) >= syncedAt) return 'stale'
+      if (current && supersedesDeletion(current, syncedAt)) return 'stale'
       const items: TransactItem[] = [
         {
           Put: {
@@ -708,7 +708,7 @@ export class InMemoryGitHubActivityStore implements GitHubActivityStore {
     if (await this.linkRevision(workspaceId, identity.repositoryId) !== linkRevision) return 'stale'
     // From here to the write nothing awaits, as in putActivity.
     const current = this.items.get(`${workspaceId}\0${githubActivityRecordKey(identity)}`)
-    if (current && currentSyncedAt(current) >= syncedAt) return 'stale'
+    if (current && supersedesDeletion(current, syncedAt)) return 'stale'
     this.markCursor(workspaceId, identity.repositoryId)
     if (current?.kind === 'record') this.removeIndexes(workspaceId, current.record)
     const { repositoryId, itemType, itemId } = identity
@@ -927,6 +927,21 @@ function currentSyncedAt(stored: GitHubStoredActivity): string {
 }
 
 /**
+ * Decides whether a stored item stands against a read that found the item gone. A later read
+ * stands, and so does a tombstone of the same time. A copy read in the same millisecond as the
+ * deletion does not: GitHub never shows a deleted item again, so of two reads that cannot be
+ * ordered, the one that found it gone is the later.
+ *
+ * @param current - Stored copy or tombstone.
+ * @param syncedAt - Time of the read that found the item gone.
+ * @returns Whether the deletion is not written.
+ */
+function supersedesDeletion(current: GitHubStoredActivity, syncedAt: string): boolean {
+  const stored = currentSyncedAt(current)
+  return current.kind === 'record' ? stored > syncedAt : stored >= syncedAt
+}
+
+/**
  * Builds the write condition that the stored item is still the one read.
  *
  * @param current - Item read before the write.
@@ -1115,6 +1130,7 @@ function isListingPositions(value: unknown): value is Record<string, Record<stri
     typeof position === 'object' && position !== null && !Array.isArray(position) &&
     'readAt' in position && isUtcTime(position.readAt) &&
     (!('continueFrom' in position) || isUtcTime(position.continueFrom)) &&
+    (!('startFrom' in position) || isUtcTime(position.startFrom)) &&
     (!('continuePage' in position) || (typeof position.continuePage === 'number' && Number.isSafeInteger(position.continuePage) && position.continuePage > 1)))
 }
 
@@ -1133,6 +1149,7 @@ function readListingPositions(value: Record<string, Record<string, unknown>>): P
       readAt: position.readAt,
       ...(typeof position.continueFrom === 'string' ? { continueFrom: position.continueFrom } : {}),
       ...(typeof position.continuePage === 'number' ? { continuePage: position.continuePage } : {}),
+      ...(typeof position.startFrom === 'string' ? { startFrom: position.startFrom } : {}),
     }
   }
   return positions

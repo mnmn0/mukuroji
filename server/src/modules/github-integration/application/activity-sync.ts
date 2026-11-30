@@ -11,6 +11,7 @@ import type { GitHubActivityJobTarget } from '../domain/sync-jobs'
 import type {
   GitHubActivityGateway,
   GitHubActivityItemIdentity,
+  GitHubActivityListResult,
   GitHubActivityStore,
   GitHubComparisonListing,
   GitHubDocumentReadResult,
@@ -180,17 +181,18 @@ export async function compareGitHubRepository(
   for (const listing of COMPARISON_LISTINGS) {
     const previous = sameLink ? cursor?.listings?.[listing] : undefined
     if (clock.spent()) {
-      // Out of time: the listing keeps where it stood.
-      if (previous) listings[listing] = previous
+      // Out of time: the listing keeps where it stood, or the start of its first window.
+      listings[listing] = previous ?? { readAt: clock.startedAt, startFrom: listingStart(undefined, now) }
       continue
     }
     try {
       const position = await compareListing(dependencies, reference, writer, clock, listing, previous, now)
       if (position) listings[listing] = position
     } catch (error) {
-      // The listing keeps where it stood, so its window is read again once GitHub answers.
+      // The listing keeps where it stood, so its window is read again once GitHub answers. A first
+      // read keeps the start of its window, so the next one does not count 90 days from a later run.
       failures.push(error)
-      if (previous) listings[listing] = previous
+      listings[listing] = previous ?? { readAt: clock.startedAt, startFrom: listingStart(undefined, now) }
     }
   }
   if (!clock.spent()) {
@@ -259,19 +261,37 @@ async function compareListing(
   }
   const cutByTime = written < list.items.length
   const reached = cutByTime ? list.items[written - 1] : list.items.at(-1)
-  if (cutByTime && reached === undefined) return previous
+  // Nothing was written: the listing stays where it stood, or, the first time, keeps the start of
+  // its window so the next read does not count 90 days from a later run.
+  if (cutByTime && reached === undefined) return previous ?? { readAt, startFrom: since }
   const continueFrom = (list.incomplete || cutByTime) && reached !== undefined ? new Date(Date.parse(reached.updatedAt)).toISOString() : undefined
   // A cut-off read that stopped in the same second as the last one cannot move forward by time, as
   // more updates share that second than one read returns: the next one reads the same window from
-  // the page after the ones read so far. A read cut by time keeps the page it had, as it may have
-  // stopped before the end of a page.
+  // the page after the ones read so far.
   const stalled = continuing && continueFrom !== undefined && continueFrom === previous.continueFrom
-  const continuePage = !stalled ? undefined : cutByTime ? previous.continuePage : list.nextPage
+  const continuePage = !stalled ? undefined : cutByTime ? pageReached(list, firstPage, written, previous.continuePage) : list.nextPage
   return {
     readAt,
     ...(continueFrom === undefined ? {} : { continueFrom }),
     ...(continuePage === undefined ? {} : { continuePage }),
   }
+}
+
+/**
+ * Finds the page a read cut by time stopped in, so the next read of the same second starts there
+ * rather than at the pages already written. That read goes back one page as every continuation
+ * does, so it moves on as long as one run writes more than a page.
+ *
+ * @param list - The listing read.
+ * @param firstPage - Page the read started at.
+ * @param written - Items written before time ran out.
+ * @param previousPage - Page the read continued from, if any.
+ * @returns The page holding the first item not written, never before the page continued from.
+ */
+function pageReached(list: GitHubActivityListResult, firstPage: number, written: number, previousPage: number | undefined): number | undefined {
+  if (list.pageSize === undefined) return previousPage
+  const page = Math.max(firstPage + Math.floor(written / list.pageSize), previousPage ?? 1)
+  return page > 1 ? page : undefined
 }
 
 /**
@@ -332,8 +352,9 @@ async function recheckComments(
 }
 
 /**
- * Decides where a listing starts reading: a second before where a cut-off read stopped, an hour
- * before the last complete read, or 90 days back the first time or after the link changed.
+ * Decides where a listing starts reading: a second before where a cut-off read stopped, where a
+ * first read that wrote nothing would have started, an hour before the last complete read, or 90
+ * days back the first time or after the link changed.
  *
  * @param position - Where the listing stood, if it was read before under the current link.
  * @param now - Run time.
@@ -344,6 +365,7 @@ function listingStart(position: GitHubListingPosition | undefined, now: Date): s
   // `since` returns updates strictly after it, at whole seconds, so a cut-off read resumes one
   // second early: the items left at the last second it reached are read again rather than skipped.
   if (position.continueFrom !== undefined) return new Date(Date.parse(position.continueFrom) - CONTINUATION_TIE_MILLISECONDS).toISOString()
+  if (position.startFrom !== undefined) return position.startFrom
   return new Date(Date.parse(position.readAt) - COMPARISON_OVERLAP_MILLISECONDS).toISOString()
 }
 

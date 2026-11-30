@@ -348,6 +348,11 @@ export type GitHubActivityListResult = {
   incomplete: boolean
   /** Page a listing that continues this one starts at, when it was cut off. */
   nextPage?: number
+  /**
+   * Entries per page of the listing, every page before the last one being full, so the item at
+   * index `i` came from page `firstPage + floor(i / pageSize)`. Absent when the pages are unknown.
+   */
+  pageSize?: number
 }
 
 /** File of the default branch that may be a document. */
@@ -551,7 +556,10 @@ export type GitHubComparisonListing = 'issue' | 'comment' | 'review-comment'
 
 /** Where one listing of the daily comparison stands. */
 export type GitHubListingPosition = {
-  /** When the last read of the listing started; the next one reads changes from an hour before it. */
+  /**
+   * When the last read of the listing started; the next one reads changes from an hour before it,
+   * unless `continueFrom` or `startFrom` says where to start.
+   */
   readAt: string
   /**
    * Update time a cut-off read of the listing reached. The next read starts one second before it,
@@ -564,6 +572,12 @@ export type GitHubListingPosition = {
    * in (more updates in that second than one read returns). Absent otherwise, which is page 1.
    */
   continuePage?: number
+  /**
+   * Start of the window of a listing whose first read failed or ran out of time before writing
+   * anything. The next read starts here rather than 90 days before its own run, so no day of the
+   * first window is dropped. Absent once a read of the listing completes or moves on.
+   */
+  startFrom?: string
 }
 
 /** Where the daily comparison of one repository stands. */
@@ -627,7 +641,9 @@ export interface GitHubActivityStore {
    * @param linkRevision - Revision of the link the job read.
    * @param options - Tombstone details.
    * @param options.blobSha - Blob of a document present on the branch that could not be ingested.
-   * @returns `deleted`, or `stale` when a later read is stored or the link changed.
+   * @returns `deleted`, or `stale` when a later read or a tombstone of the same time is stored, or
+   *   the link changed. A copy read in the same millisecond gives way, as GitHub never shows a
+   *   deleted item again.
    */
   deleteActivity(
     workspaceId: string,

@@ -588,7 +588,7 @@ export class GitHubAppHttpGateway implements GitHubAppGateway, GitHubActivityGat
    * @param pathAndQuery - Path under the repository and its query.
    * @param parse - Parser of one entry.
    * @param firstPage - Page to start at.
-   * @returns Items, whether more pages exist, and the page that continues the listing.
+   * @returns Items, whether more pages exist, the page that continues the listing, and the page size.
    */
   private async listPages(
     reference: GitHubRepositoryReference,
@@ -601,9 +601,9 @@ export class GitHubAppHttpGateway implements GitHubAppGateway, GitHubActivityGat
     for (let page = firstPage; page < firstPage + ACTIVITY_PAGES_MAX; page += 1) {
       const entries = await this.readListingPage(reference, pathAndQuery, page, ACTIVITY_PAGE_SIZE)
       items.push(...entries.map(parse))
-      if (entries.length < ACTIVITY_PAGE_SIZE) return { items, incomplete: false }
+      if (entries.length < ACTIVITY_PAGE_SIZE) return { items, incomplete: false, pageSize: ACTIVITY_PAGE_SIZE }
     }
-    return { items, incomplete: true, nextPage: firstPage + ACTIVITY_PAGES_MAX }
+    return { items, incomplete: true, nextPage: firstPage + ACTIVITY_PAGES_MAX, pageSize: ACTIVITY_PAGE_SIZE }
   }
 
   /**

@@ -119,6 +119,10 @@ class FakeActivityGateway implements GitHubActivityGateway {
   commentListingError: Error | null = null
   /** First pages the issue comment listings were called with. */
   readonly commentFirstPages: number[] = []
+  /** `since` values the issue comment listings were called with. */
+  readonly commentSince: string[] = []
+  /** Entries per page of the issue listing; when set, a listing starts at its first page's items. */
+  issuePageSize: number | undefined = undefined
   /** Options the issue reads were called with. */
   readonly issueReadOptions: ({ pullRequest?: boolean } | undefined)[] = []
 
@@ -245,10 +249,12 @@ class FakeActivityGateway implements GitHubActivityGateway {
   async listUpdatedIssues(_reference: unknown, since: string, _syncedAt: string, firstPage = 1): Promise<GitHubActivityListResult> {
     this.since.push(since)
     this.firstPages.push(firstPage)
+    const size = this.issuePageSize
     return {
-      items: this.updatedIssues,
+      items: size === undefined ? this.updatedIssues : this.updatedIssues.slice((firstPage - 1) * size),
       incomplete: this.updatedIssuesIncomplete,
       ...(this.updatedIssuesIncomplete ? { nextPage: firstPage + 10 } : {}),
+      ...(size === undefined ? {} : { pageSize: size }),
     }
   }
 
@@ -257,7 +263,7 @@ class FakeActivityGateway implements GitHubActivityGateway {
    *
    * @param _reference - Repository.
    * @param commentType - Kind.
-   * @param _since - Lower bound.
+   * @param since - Lower bound.
    * @param syncedAt - Read time.
    * @param firstPage - Page to start at.
    * @returns The set comments.
@@ -265,12 +271,13 @@ class FakeActivityGateway implements GitHubActivityGateway {
   async listUpdatedComments(
     _reference: unknown,
     commentType: GitHubCommentType,
-    _since: string,
+    since: string,
     syncedAt: string,
     firstPage = 1,
   ): Promise<{ items: GitHubActivityRead[], incomplete: boolean }> {
     if (commentType === 'review-comment') return { items: [], incomplete: false }
     this.commentFirstPages.push(firstPage)
+    this.commentSince.push(since)
     if (this.commentListingError) throw this.commentListingError
     return { items: this.updatedComments.map((comment) => ({ ...comment, syncedAt })), incomplete: false }
   }
@@ -866,11 +873,52 @@ test('compares documents and the other listings when GitHub refuses one listing,
   expect(gateway.documentReads).toEqual(['docs/a.md'])
   const cursor = (await store.listIngestCursors(WORKSPACE_ID))[0]
   expect(cursor?.listings?.issue).toEqual({ readAt: '2026-11-28T05:00:00.000Z' })
-  // The refused listing has no position, so once GitHub answers it reads its whole window.
-  expect(cursor?.listings?.comment).toBeUndefined()
+  // The refused first listing keeps the start of its window, so a day later it still reads from there.
+  expect(cursor?.listings?.comment).toEqual({ readAt: '2026-11-28T05:00:00.000Z', startFrom: '2026-08-30T05:00:00.000Z' })
   gateway.commentListingError = null
   await compareGitHubRepository(dependencies, WORKSPACE_ID, link, reference, new Date('2026-11-29T05:00:00Z'))
-  expect((await store.listIngestCursors(WORKSPACE_ID))[0]?.listings?.comment).toBeDefined()
+  expect(gateway.commentSince).toEqual(['2026-08-30T05:00:00.000Z', '2026-08-30T05:00:00.000Z'])
+  expect((await store.listIngestCursors(WORKSPACE_ID))[0]?.listings?.comment).toEqual({ readAt: '2026-11-29T05:00:00.001Z' })
+})
+
+test('moves through a second with more updates than one run writes, page by page', async () => {
+  const { store, gateway, dependencies } = await fixtures()
+  let time = Date.parse('2026-11-28T05:00:00Z')
+  gateway.issuePageSize = 2
+  gateway.updatedIssues = Array.from({ length: 9 }, (_, index) => read({
+    itemId: String(index + 1), number: index + 1, url: `https://github.com/acme/app/issues/${index + 1}`, updatedAt: '2026-11-20T03:00:00.000Z',
+  }))
+  const writes: string[] = []
+  // Each write takes 25 seconds, so a run writes five before its two minutes run out.
+  const put = store.putActivity.bind(store)
+  store.putActivity = async (workspaceId, record, linkRevision) => {
+    time += 25_000
+    writes.push(record.itemId)
+    return put(workspaceId, record, linkRevision)
+  }
+  const timed = { ...dependencies, clock: () => new Date(time) }
+  for (let run = 0; run < 4; run += 1) {
+    await compareGitHubRepository(timed, WORKSPACE_ID, link, reference, new Date(time))
+    time += 60 * 60 * 1000
+  }
+  // The second run cannot move past the second by time, so later runs go on by page, reading the
+  // page before the one they stopped in again.
+  expect(gateway.firstPages).toEqual([1, 1, 2, 3])
+  expect(new Set(writes)).toEqual(new Set(['1', '2', '3', '4', '5', '6', '7', '8', '9']))
+  expect((await store.listIngestCursors(WORKSPACE_ID))[0]?.listings?.issue?.continueFrom).toBeUndefined()
+})
+
+test('writes a tombstone over a copy read in the same millisecond, and keeps it against that copy', async () => {
+  const { store } = await fixtures()
+  const syncedAt = '2026-11-28T05:00:00.000Z'
+  const copy = toGitHubActivityRecord(read({ itemType: 'comment', itemId: '5', kind: 'comment', title: '', text: 'MK-7', url: 'https://github.com/acme/app/issues/12#issuecomment-5', syncedAt }), new Map())
+  const target = { repositoryId: '42', itemType: 'comment' as const, itemId: '5' }
+  expect(await store.putActivity(WORKSPACE_ID, copy, 1)).toBe('written')
+  // Two runs read the comment in the same millisecond, one before and one after it was deleted.
+  expect(await store.deleteActivity(WORKSPACE_ID, target, syncedAt, 1)).toBe('deleted')
+  expect(await store.putActivity(WORKSPACE_ID, copy, 1)).toBe('stale')
+  expect(await store.deleteActivity(WORKSPACE_ID, target, syncedAt, 1)).toBe('stale')
+  expect((await store.getActivity(WORKSPACE_ID, target))?.kind).toBe('tombstone')
 })
 
 test('saves where a comparison stopped when it runs out of time and continues there', async () => {
