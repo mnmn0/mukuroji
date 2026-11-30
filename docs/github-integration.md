@@ -136,7 +136,7 @@ worker は次の job で GitHub の今の状態を REST / GraphQL で読み直�
   文書は読み終えてから既定ブランチをもう一度確かめ、変わっていたらその回の文書は書きません（push の job も同じ）。
   文書の写しを消す処理も 2 分で止め、残りは次の毎時の reconcile で消します。
 - 照合の cursor も、写しと同じく Workspace が閉鎖を始めていたら保存しません。
-- commit は push の webhook だけで読みます。push の webhook を取りこぼした commit は、照合でも補われず、Work Item に表示されません。
+- commit は push の webhook だけで読みます。push の webhook を取りこぼした commit は照合では補われず、Work Item に表示されません。GitHub App の Advanced 設定の Recent Deliveries からその push の配信を再送すると、commit を読み直して補えます。
 - link を外した repository の写しと索引は、毎時の reconcile が 1 回 500 行ずつ消します。
 - 閉じた Workspace には写しを書きません。
 

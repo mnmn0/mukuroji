@@ -179,7 +179,7 @@ ADR 0079 と同じく Planning table の Workspace の partition に置く。新
 - レビューと check suite は一覧で照合できないので、webhook を取りこぼしたうえで pull request も更新されないと、
   次の event まで写しが古い（終わっていない check suite は聞き直しで追いつく）。
 - commit には更新の一覧がなく、毎日の照合は commit を読まない。push の webhook を取りこぼすと、その push の commit の写しは
-  作られず、後から補う手段もない（#827 の「取りこぼしは日次照合で補う」の例外として認める既知の制約。commit は変わらないので
+  作られず、日次照合では補えない。GitHub App の設定画面からその push の配信を再送すれば、同じ SHA を読み直して補える（#827 の「取りこぼしは日次照合で補う」の例外として認める既知の制約。commit は変わらないので
   届いた push で読めば足り、取りこぼしを補うには branch ごとに commit の履歴を毎日読む必要があり、API 呼び出しが branch と
   commit の数だけ増えるため）。
 - 毎時の reconcile は、照合の位置を読めなくても pull request の snapshot の読み直しは続け、照合と後始末だけを飛ばして最後に失敗を返す。
