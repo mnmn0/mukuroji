@@ -270,6 +270,29 @@ test('lists updated issues oldest first and names listed pull requests\' branche
   expect(requested).toHaveLength(2)
 })
 
+test('reads each issue page\'s branches with the page, so a caller short of time stops after one', async () => {
+  const requested: string[] = []
+  const fetchImplementation: GitHubFetch = async (url) => {
+    if (url.endsWith('/access_tokens')) return json(201, { token: 'ghs_installation', expires_at: '2026-11-28T02:00:00Z' })
+    requested.push(url)
+    if (url.includes('/issues?')) {
+      return json(200, Array.from({ length: 100 }, (_, index) => ({
+        number: index + 1, title: 'Fix', body: '', html_url: `https://github.com/acme/app/pull/${index + 1}`, state: 'open', updated_at: '2026-11-27T00:00:00Z',
+        pull_request: { url: `https://api.github.com/repos/acme/app/pulls/${index + 1}` },
+      })))
+    }
+    return json(200, { data: { repository: { pr0: { headRefName: 'mk-40-fix' } } } })
+  }
+  const gateway = new GitHubAppHttpGateway(new CachedGitHubAppCredentialSource(async () => secret), fetchImplementation, () => Date.parse('2026-11-28T01:00:00Z'))
+  const listed = await gateway.listUpdatedIssues({ installationId: '7', repositoryId: '42', repository: 'acme/app' }, '2026-11-20T00:00:00.000Z', 'now', 1, {
+    continueWhile: () => false,
+  })
+  // One listing page and its one branch read; the next page is left for the next run.
+  expect(requested.map((url) => (url.includes('/graphql') ? 'graphql' : 'page'))).toEqual(['page', 'graphql'])
+  expect(listed).toMatchObject({ incomplete: true, nextPage: 2 })
+  expect(listed.items[0]?.branch).toBe('mk-40-fix')
+})
+
 test('continues a cut-off comment listing from the page it names', async () => {
   const requested: string[] = []
   const fetchImplementation: GitHubFetch = async (url) => {

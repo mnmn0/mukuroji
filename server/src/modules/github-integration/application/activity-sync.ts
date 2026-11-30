@@ -36,8 +36,11 @@ const COMMENT_RECHECK_MAX = 50
 /** How far before the last update it reached a cut-off comparison resumes, so updates at the same second are kept. */
 const CONTINUATION_TIE_MILLISECONDS = 1000
 
-/** Items a read cut by time inside one second goes back over when it continues. */
-const CONTINUATION_OVERLAP_ITEMS = 10
+/**
+ * Most items a read cut by time inside one second goes back over when it continues: one page, so
+ * as many deletions in that second as half of what a run writes, up to a page, miss nothing.
+ */
+const CONTINUATION_OVERLAP_ITEMS = 100
 
 /** Most documents one job or comparison reads. */
 const DOCUMENT_READS_MAX = 50

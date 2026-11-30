@@ -523,18 +523,27 @@ export class GitHubAppHttpGateway implements GitHubAppGateway, GitHubActivityGat
     firstPage = 1,
     options: GitHubListingOptions = {},
   ): Promise<GitHubActivityListResult> {
-    const listed = await this.listPages(reference, `/issues?state=all&sort=updated&direction=asc&since=${encodeURIComponent(since)}`,
-      (item) => parseGitHubIssue(item, reference, syncedAt), firstPage, options)
-    const numbers = listed.items.flatMap((item) => (item.kind === 'pull-request' && item.branch === undefined && item.number !== undefined ? [item.number] : []))
-    if (numbers.length === 0) return listed
+    // Each page's branches are read with the page, so a caller short of time stops after a whole
+    // page rather than after every page has waited for its branches.
+    return this.listPages(reference, `/issues?state=all&sort=updated&direction=asc&since=${encodeURIComponent(since)}`,
+      (item) => parseGitHubIssue(item, reference, syncedAt), firstPage, options, (items) => this.addPullRequestBranches(reference, items))
+  }
+
+  /**
+   * Names the branch of each listed pull request by reading those pull requests by number.
+   *
+   * @param reference - Repository.
+   * @param items - Items of one listing page.
+   * @returns The items, pull requests with their branches.
+   */
+  private async addPullRequestBranches(reference: GitHubRepositoryReference, items: GitHubActivityRead[]): Promise<GitHubActivityRead[]> {
+    const numbers = items.flatMap((item) => (item.kind === 'pull-request' && item.branch === undefined && item.number !== undefined ? [item.number] : []))
+    if (numbers.length === 0) return items
     const branches = await this.readPullRequestBranches(reference, numbers)
-    return {
-      ...listed,
-      items: listed.items.map((item) => {
-        const branch = item.kind === 'pull-request' && item.branch === undefined && item.number !== undefined ? branches.get(item.number) : undefined
-        return branch === undefined ? item : { ...item, branch }
-      }),
-    }
+    return items.map((item) => {
+      const branch = item.kind === 'pull-request' && item.branch === undefined && item.number !== undefined ? branches.get(item.number) : undefined
+      return branch === undefined ? item : { ...item, branch }
+    })
   }
 
   /**
@@ -599,6 +608,7 @@ export class GitHubAppHttpGateway implements GitHubAppGateway, GitHubActivityGat
    * @param parse - Parser of one entry.
    * @param firstPage - Page to start at.
    * @param options - Listing limits; `continueWhile` can end the listing before a later page.
+   * @param complete - Fills in what one page's items lack, read with that page.
    * @returns Items, whether more pages exist, the page that continues the listing, and the page size.
    */
   private async listPages(
@@ -607,6 +617,7 @@ export class GitHubAppHttpGateway implements GitHubAppGateway, GitHubActivityGat
     parse: (item: unknown) => GitHubActivityRead,
     firstPage: number,
     options: GitHubListingOptions,
+    complete: (items: GitHubActivityRead[]) => Promise<GitHubActivityRead[]> = async (items) => items,
   ): Promise<GitHubActivityListResult> {
     if (!Number.isSafeInteger(firstPage) || firstPage < 1) throw unexpected('listing page')
     const items: GitHubActivityRead[] = []
@@ -614,7 +625,7 @@ export class GitHubAppHttpGateway implements GitHubAppGateway, GitHubActivityGat
       // A caller short of time ends the listing here, cut off at this page.
       if (page > firstPage && options.continueWhile?.() === false) return { items, incomplete: true, nextPage: page, pageSize: ACTIVITY_PAGE_SIZE }
       const entries = await this.readListingPage(reference, pathAndQuery, page, ACTIVITY_PAGE_SIZE)
-      items.push(...entries.map(parse))
+      items.push(...await complete(entries.map(parse)))
       if (entries.length < ACTIVITY_PAGE_SIZE) return { items, incomplete: false, pageSize: ACTIVITY_PAGE_SIZE }
     }
     return { items, incomplete: true, nextPage: firstPage + ACTIVITY_PAGES_MAX, pageSize: ACTIVITY_PAGE_SIZE }
