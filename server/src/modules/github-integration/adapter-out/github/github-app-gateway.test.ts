@@ -357,6 +357,14 @@ test('fails a tree answer without its entries or cut flag instead of reading it 
   // A complete empty tree is still a valid answer.
   body = { tree: [], truncated: false }
   expect(await gateway.listFiles(repository, 'main')).toEqual({ files: [], truncated: false })
+  // A blob without its hash would read as a removed document, so the whole answer fails.
+  body = { tree: [{ type: 'blob', path: 'docs/a.md' }, { type: 'blob', path: 'docs/b.md', sha: 'b' }], truncated: false }
+  await expect(gateway.listFiles(repository, 'main')).rejects.toThrow()
+  body = { tree: ['docs/a.md'], truncated: false }
+  await expect(gateway.listFiles(repository, 'main')).rejects.toThrow()
+  // Entries other than blobs, such as directories, are passed over.
+  body = { tree: [{ type: 'tree', path: 'docs' }, { type: 'blob', path: 'docs/b.md', sha: 'b' }], truncated: false }
+  expect(await gateway.listFiles(repository, 'main')).toEqual({ files: [{ path: 'docs/b.md', blobSha: 'b' }], truncated: false })
 })
 
 test('reads a pull request named by a pull request delivery from the pulls API alone', async () => {
@@ -378,9 +386,11 @@ test('reads a pull request named by a pull request delivery from the pulls API a
 
 test('reads an item redirected away as transferred, but retries one whose repository was renamed', async () => {
   let currentName = 'acme/app'
+  let nameStatus = 200
   const fetchImplementation: GitHubFetch = async (url) => {
     if (url.endsWith('/access_tokens')) return json(201, { token: 'ghs_installation', expires_at: '2026-11-28T02:00:00Z' })
     if (new URL(url).pathname === '/repositories/42') {
+      if (nameStatus !== 200) return json(nameStatus, { message: 'Not Found' })
       return json(200, { id: 42, full_name: currentName, private: true, owner: { login: currentName.split('/')[0] } })
     }
     return json(301, { message: 'Moved Permanently' })
@@ -396,6 +406,13 @@ test('reads an item redirected away as transferred, but retries one whose reposi
   await expect(gateway.readReview(repository, 5, '9', 'now')).rejects.toMatchObject({ code: 'GitHubRepositoryRenamed', retryable: true })
   await expect(gateway.readCheckSuite(repository, '3', 'now')).rejects.toMatchObject({ code: 'GitHubRepositoryRenamed', retryable: true })
   await expect(gateway.readDocument(repository, 'main', 'docs/a.md', 'now')).rejects.toMatchObject({ code: 'GitHubRepositoryRenamed', retryable: true })
+  // The repository's name cannot be read: whether the item moved is unknown, so the read is retried.
+  currentName = 'acme/app'
+  for (const status of [403, 404]) {
+    nameStatus = status
+    await expect(gateway.readIssue(repository, 5, 'now')).rejects.toMatchObject({ code: 'GitHubRepositoryUnreadable', retryable: true })
+    await expect(gateway.readDocument(repository, 'main', 'docs/a.md', 'now')).rejects.toMatchObject({ code: 'GitHubRepositoryUnreadable', retryable: true })
+  }
 })
 
 test('reports a tree too large to read as cut instead of failing the comparison', async () => {

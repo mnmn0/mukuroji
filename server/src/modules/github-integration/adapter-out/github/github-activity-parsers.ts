@@ -280,9 +280,11 @@ export function parseGitHubTree(value: unknown): { files: GitHubRepositoryFile[]
   const entries: unknown[] = tree.tree
   const files: GitHubRepositoryFile[] = []
   for (const entry of entries) {
-    if (isRecord(entry) && entry.type === 'blob' && typeof entry.path === 'string' && typeof entry.sha === 'string') {
-      files.push({ path: entry.path, blobSha: entry.sha })
-    }
+    if (!isRecord(entry)) throw unexpected('tree entry')
+    if (entry.type !== 'blob') continue
+    // Dropping a blob that lacks its path or hash would read as a removed document, so it fails the read.
+    if (typeof entry.path !== 'string' || typeof entry.sha !== 'string') throw unexpected('tree entry')
+    files.push({ path: entry.path, blobSha: entry.sha })
   }
   return { files, truncated: tree.truncated }
 }

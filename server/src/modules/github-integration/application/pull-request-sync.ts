@@ -324,8 +324,10 @@ export async function reconcileGitHubPullRequests(
       activityError = error
     }
   }
-  for (const link of links) {
-    let reference: GitHubRepositoryReference | null = null
+  // The repositories whose comparison has waited longest go first, so one passed over late in a
+  // run is compared early in the next, whatever the repositories before it cost.
+  for (const link of cursors ? byComparisonWait(links, cursors, now) : links) {
+    let reference: GitHubRepositoryReference
     let failed = false
     try {
       const name = await dependencies.gateway.readRepositoryName(link)
@@ -337,6 +339,30 @@ export async function reconcileGitHubPullRequests(
         continue
       }
       reference = { installationId: link.installationId, repositoryId: link.repositoryId, repository: name }
+    } catch (error) {
+      failedRepositories += 1
+      onRepositoryError(link, error)
+      continue
+    }
+    // The comparison goes before the pull request reads, which have no time bound, and has its own
+    // error boundary: a failed pull request read or requeue does not keep the ingested copies of
+    // the repository from being compared. No comparison starts late in the run, so one that uses
+    // its whole budget still ends within the Lambda timeout; the repositories left stay due and,
+    // having waited longest, go first in the next hourly run.
+    const late = clock !== undefined && reconcileStartedAt !== undefined &&
+      clock().getTime() - reconcileStartedAt >= RECONCILE_COMPARISON_START_MILLISECONDS
+    if (!late && dependencies.activity && cursors && isGitHubComparisonDue(cursors.get(link.repositoryId), link, now)) {
+      try {
+        // The ingested copies are compared once a day, not every hour (ADR 0112).
+        const compared = await compareGitHubRepository({ links: dependencies.store, ...dependencies.activity }, workspaceId, link, reference, now)
+        written += compared.written
+        deleted += compared.deleted
+      } catch (error) {
+        failed = true
+        onRepositoryError(link, error)
+      }
+    }
+    try {
       const open = await dependencies.gateway.readOpenPullRequests(reference, {}, syncedAt)
       const openNumbers = new Set(open.snapshots.map((snapshot) => snapshot.number))
       const result = await storeSnapshots(dependencies, workspaceId, link, open.snapshots, [], syncedAt, false)
@@ -361,23 +387,6 @@ export async function reconcileGitHubPullRequests(
     } catch (error) {
       failed = true
       onRepositoryError(link, error)
-    }
-    // The comparison has its own error boundary: a failed pull request read or requeue does not
-    // keep the ingested copies of the repository from being compared.
-    // No comparison starts late in the run, so one that uses its whole budget still ends within the
-    // Lambda timeout; the repositories left stay due and are compared by the next hourly run.
-    const late = clock !== undefined && reconcileStartedAt !== undefined &&
-      clock().getTime() - reconcileStartedAt >= RECONCILE_COMPARISON_START_MILLISECONDS
-    if (reference && !late && dependencies.activity && cursors && isGitHubComparisonDue(cursors.get(link.repositoryId), link, now)) {
-      try {
-        // The ingested copies are compared once a day, not every hour (ADR 0112).
-        const compared = await compareGitHubRepository({ links: dependencies.store, ...dependencies.activity }, workspaceId, link, reference, now)
-        written += compared.written
-        deleted += compared.deleted
-      } catch (error) {
-        failed = true
-        onRepositoryError(link, error)
-      }
     }
     if (failed) failedRepositories += 1
   }
@@ -432,4 +441,33 @@ async function storeSnapshots(
     if (await store.deletePullRequestSnapshot(workspaceId, link.repositoryId, number, { readAt }) === 'deleted') deleted += 1
   }
   return { written, deleted }
+}
+
+/**
+ * Orders repositories for a reconcile: those due a comparison first, the one compared longest ago
+ * (or never) first among them, then the rest in their listed order.
+ *
+ * @param links - Linked repositories.
+ * @param cursors - Ingest cursors by repository ID.
+ * @param now - Run time.
+ * @returns The repositories in the order to reconcile them.
+ */
+function byComparisonWait(
+  links: readonly GitHubRepositoryLinkRecord[],
+  cursors: ReadonlyMap<string, GitHubIngestCursor>,
+  now: Date,
+): GitHubRepositoryLinkRecord[] {
+  const waits = new Map(links.map((link) => {
+    const cursor = cursors.get(link.repositoryId)
+    if (!isGitHubComparisonDue(cursor, link, now)) return [link.repositoryId, Number.POSITIVE_INFINITY]
+    // A link compared under an older revision starts over, so it waits as one never compared.
+    const reconciledAt = cursor?.linkRevision === link.revision ? cursor.reconciledAt : undefined
+    return [link.repositoryId, reconciledAt === undefined ? Number.NEGATIVE_INFINITY : Date.parse(reconciledAt)]
+  }))
+  // The sort is stable, so repositories with the same wait keep their listed order.
+  return [...links].sort((left, right) => {
+    const leftWait = waits.get(left.repositoryId) ?? Number.POSITIVE_INFINITY
+    const rightWait = waits.get(right.repositoryId) ?? Number.POSITIVE_INFINITY
+    return leftWait === rightWait ? 0 : leftWait < rightWait ? -1 : 1
+  })
 }

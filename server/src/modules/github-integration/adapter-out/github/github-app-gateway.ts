@@ -364,9 +364,9 @@ export class GitHubAppHttpGateway implements GitHubAppGateway, GitHubActivityGat
 
   /**
    * Reads one item of a repository, answering a gone item with its status. A 301 counts as gone
-   * (the item was transferred) only while the repository still has the name the read used: when
-   * the repository was renamed in between, the read fails to be retried under the new name, so a
-   * rename never removes a copy.
+   * (the item was transferred) only once the repository is read again with the name the read used:
+   * when the repository was renamed in between, or its name cannot be read, the read fails to be
+   * retried, so neither a rename nor an unreadable repository removes a copy.
    *
    * @param reference - Repository, with the name the read uses.
    * @param path - Path and query of the item.
@@ -376,7 +376,12 @@ export class GitHubAppHttpGateway implements GitHubAppGateway, GitHubActivityGat
     const response = await this.request('GET', path, this.installation(reference), GONE_STATUSES, undefined, 'manual')
     if (response.status !== 301) return response
     const name = await this.readRepositoryName(reference)
-    if (name !== null && name.toLowerCase() !== reference.repository.toLowerCase()) {
+    if (name === null) {
+      throw new GitHubIntegrationError('unavailable', 'GitHubRepositoryUnreadable', 'The GitHub repository could not be read to confirm a moved item.', {
+        retryable: true,
+      })
+    }
+    if (name.toLowerCase() !== reference.repository.toLowerCase()) {
       throw new GitHubIntegrationError('unavailable', 'GitHubRepositoryRenamed', 'The GitHub repository was renamed during the read.', {
         retryable: true,
       })

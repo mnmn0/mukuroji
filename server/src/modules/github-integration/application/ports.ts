@@ -593,10 +593,12 @@ export type GitHubListingPosition = {
    */
   continuePage?: number
   /**
-   * Items at the start of `continuePage` the next read passes over, when a read cut by time stopped
-   * inside that page. The next read then starts at `continuePage` itself rather than the page before.
+   * Stored identity (`<type>#<id>`) of the last item written by a read that could not move past
+   * its second. The next read starts at `continuePage` itself and passes over the items up to this
+   * one; when the item is no longer there (it was edited or removed), it passes over nothing.
+   * Absent with a bare `continuePage`, which the next read starts one page before.
    */
-  continueSkip?: number
+  continueAfter?: string
   /**
    * Start of the window of a listing whose first read failed or ran out of time before writing
    * anything. The next read starts here rather than 90 days before its own run, so no day of the
@@ -620,10 +622,10 @@ export type GitHubIngestCursor = {
    */
   listings?: Partial<Record<GitHubComparisonListing, GitHubListingPosition>>
   /**
-   * Where the recheck of stored comments continues: the comment type and the last item ID it
-   * checked. Absent before the first recheck and after a full pass.
+   * Where the recheck of stored issues and comments continues: the item type and the last item ID
+   * it checked. Absent before the first recheck and after a full pass.
    */
-  recheckAfter?: { itemType: 'comment' | 'review-comment', itemId: string }
+  recheckAfter?: { itemType: 'issue' | 'comment' | 'review-comment', itemId: string }
   /**
    * Whether the last comparison ran out of time before it finished, so the next hourly reconcile
    * continues it rather than waiting a day. Absent after a comparison that finished.
