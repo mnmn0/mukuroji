@@ -221,13 +221,14 @@ test('turns each supported webhook event into sync jobs of identifiers only', ()
       { kind: 'base-branch', branch: 'mk-12-fix' },
       { kind: 'activity-push', branch: 'mk-12-fix', defaultBranch: false, shas: ['a'.repeat(40)], paths: [] },
     ])
-  // The changed documents are split into jobs of 50 as well, since the link's patterns are applied
-  // by the worker: 50 files outside the documents do not crowd out the ones after them.
-  const manyPaths = Array.from({ length: 60 }, (_, index) => `src/f${index}.md`)
+  // The changed documents are split into jobs of 10, few enough to read within the worker's
+  // timeout, since the link's patterns are applied by the worker: 10 files outside the documents
+  // do not crowd out the ones after them.
+  const manyPaths = Array.from({ length: 25 }, (_, index) => `src/f${index}.md`)
   const documentJobs = kinds('push', { ref: 'refs/heads/main', commits: [{ id: 'a'.repeat(40), added: manyPaths }] })
   expect(Array.isArray(documentJobs)
     ? documentJobs.map((job) => (job.kind === 'activity-push' ? [job.shas.length, job.paths.length] : job.kind))
-    : documentJobs).toEqual(['base-branch', [1, 50], [0, 10]])
+    : documentJobs).toEqual(['base-branch', [1, 10], [0, 10], [0, 5]])
   // Past 500 paths, the removed ones are kept first: a cut tree cannot show a removal later.
   const crowded = kinds('push', {
     ref: 'refs/heads/main',

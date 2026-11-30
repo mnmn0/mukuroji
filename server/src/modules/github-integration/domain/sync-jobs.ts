@@ -27,13 +27,14 @@ const GITHUB_PUSH_MAX_COMMITS = 2_048
 /** Most jobs one fan-out job queues: the jobs of a push with the most commits, and a few more. */
 const GITHUB_FAN_OUT_MAX_JOBS = 110
 
-/** Most changed files one push job reads (ADR 0112). */
-export const GITHUB_PUSH_JOB_MAX_PATHS = 50
+/** Most changed files one push job reads (ADR 0112): few enough to read within the worker's timeout, two jobs to a batch. */
+export const GITHUB_PUSH_JOB_MAX_PATHS = 10
 
 /**
  * Most changed files read from one push, split into jobs of {@link GITHUB_PUSH_JOB_MAX_PATHS}: the
  * webhook does not know the link's patterns, so it carries every possible document up to this
- * bound and the worker filters them. Ten jobs fit in a fan-out beside the commit jobs.
+ * bound and the worker filters them. Fifty jobs fit in a fan-out beside the commit jobs, as the
+ * commit and path parts share jobs.
  */
 const GITHUB_PUSH_MAX_PATHS = 500
 

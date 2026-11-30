@@ -97,7 +97,7 @@ worker は次の job で GitHub の今の状態を REST / GraphQL で読み直�
 | `issue_comment`・`pull_request_review_comment` | そのコメント |
 | `pull_request_review` | そのレビュー |
 | `check_suite` | その check suite |
-| `push` | push された commit（20 個ずつ、2,048 個まで）。default branch なら、変わった file のうち文書の拡張子のもの 500 個まで（消された file を先に）を 50 個ずつの job に分け、各 job が文書の path に合うものを読む |
+| `push` | push された commit（20 個ずつ、2,048 個まで）。default branch なら、変わった file のうち文書の拡張子のもの 500 個まで（消された file を先に）を 10 個ずつの job に分け、各 job が文書の path に合うものを読む |
 
 - 題名・本文・branch 名・commit message から Work Item のキー（大文字の `MK-123` の形。branch 名は小文字でも可で、
   `fix-mk-123-login` のように `-` や `/` でつないだ中からも拾います。`fix-mk-123login` のように英数字が続くものは拾いません。文書の写しが持つ既定ブランチ名からは拾いません）と、

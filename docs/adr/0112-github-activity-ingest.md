@@ -94,7 +94,7 @@ ADR 0079 と同じく Planning table の Workspace の partition に置く。新
 - default branch への push のうち、文書の path に合い、拡張子が `.md`・`.mdx`・`.markdown`・`.txt`・`.adoc`・`.rst` の
   file だけを、default branch の今の内容で読む（1 MiB まで）。題名は最初の見出し、なければ file 名。
   消された file の写しは消す。webhook は link の文書の path を知らないので、文書の拡張子を持つ変わった file を 500 個まで、
-  50 個ずつの job に分けて積み、各 job が link の path に合うものを読む。500 個には消された file を先に入れる
+  各 job が worker の制限時間内に読み終わるよう 10 個ずつの job に分けて積み、各 job が link の path に合うものを読む。500 個には消された file を先に入れる
   （tree が切れていなければ、追加・変更・削除とも毎日の照合が tree から見つけ直すが、切れた tree にないことは削除の根拠にならない）。
   webhook の受け口は link の path を知らないので、500 個は path に合わない file も数える。tree が切れる repository で
   1 回の push で変わった file が 500 個を超えると、その後ろの文書の追加・変更・削除は、切れた tree に載っていない限り
