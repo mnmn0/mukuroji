@@ -307,3 +307,18 @@ test('reports a tree too large to read as cut instead of failing the comparison'
   const gateway = new GitHubAppHttpGateway(new CachedGitHubAppCredentialSource(async () => secret), fetchImplementation, () => Date.parse('2026-11-28T01:00:00Z'))
   expect(await gateway.listFiles({ installationId: '7', repositoryId: '42', repository: 'acme/app' }, 'main')).toEqual({ files: [], truncated: true })
 })
+
+test('reads a comment GitHub answers 404 or 410 as gone, and fails a redirected one to be retried', async () => {
+  let status = 404
+  const fetchImplementation: GitHubFetch = async (url) => url.endsWith('/access_tokens')
+    ? json(201, { token: 'ghs_installation', expires_at: '2026-11-28T02:00:00Z' })
+    : json(status, { message: 'x' })
+  const gateway = new GitHubAppHttpGateway(new CachedGitHubAppCredentialSource(async () => secret), fetchImplementation, () => Date.parse('2026-11-28T01:00:00Z'))
+  const repository = { installationId: '7', repositoryId: '42', repository: 'acme/app' }
+  expect(await gateway.readComment(repository, 'comment', '5', 'now')).toBeNull()
+  status = 410
+  expect(await gateway.readComment(repository, 'review-comment', '5', 'now')).toBeNull()
+  // A redirect says the repository moved, not that the comment is gone.
+  status = 301
+  await expect(gateway.readComment(repository, 'comment', '5', 'now')).rejects.toMatchObject({ code: 'GitHubRequestRejected', retryable: true })
+})

@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import {
   BatchGetCommand,
   GetCommand,
@@ -289,8 +290,12 @@ export class DynamoDbGitHubActivityStore implements GitHubActivityStore {
       Update: {
         TableName: this.tableName,
         Key: { workspaceId, recordKey: `${CURSOR_PREFIX}${repositoryId}` },
-        UpdateExpression: 'SET entryType = :cursorType, schemaVersion = :schemaVersion, repositoryId = :repositoryId ADD marks :one',
-        ExpressionAttributeValues: { ':cursorType': CURSOR_TYPE, ':schemaVersion': SCHEMA_VERSION, ':repositoryId': repositoryId, ':one': 1 },
+        // A cursor made anew gets a new generation, so a count that restarts after a purge never
+        // matches one an older purge listed.
+        UpdateExpression: 'SET entryType = :cursorType, schemaVersion = :schemaVersion, repositoryId = :repositoryId, generation = if_not_exists(generation, :generation) ADD marks :one',
+        ExpressionAttributeValues: {
+          ':cursorType': CURSOR_TYPE, ':schemaVersion': SCHEMA_VERSION, ':repositoryId': repositoryId, ':generation': randomUUID(), ':one': 1,
+        },
       },
     }
   }
@@ -451,12 +456,13 @@ export class DynamoDbGitHubActivityStore implements GitHubActivityStore {
    * @param cursor - Cursor.
    */
   async putIngestCursor(workspaceId: string, cursor: GitHubIngestCursor): Promise<void> {
-    const set = ['entryType = :cursorType', 'schemaVersion = :schemaVersion', 'repositoryId = :repositoryId']
+    const set = ['entryType = :cursorType', 'schemaVersion = :schemaVersion', 'repositoryId = :repositoryId', 'generation = if_not_exists(generation, :generation)']
     const remove: string[] = []
     const values: Record<string, unknown> = {
       ':cursorType': CURSOR_TYPE,
       ':schemaVersion': SCHEMA_VERSION,
       ':repositoryId': cursor.repositoryId,
+      ':generation': randomUUID(),
       ':one': 1,
     }
     for (const field of ['reconciledAt', 'linkRevision', 'continueFrom', 'continuePage', 'recheckAfter'] as const) {
@@ -491,9 +497,12 @@ export class DynamoDbGitHubActivityStore implements GitHubActivityStore {
         Delete: {
           TableName: this.tableName,
           Key: { workspaceId, recordKey: `${CURSOR_PREFIX}${cursor.repositoryId}` },
-          ...(cursor.marks === undefined
+          ...(cursor.marks === undefined || cursor.generation === undefined
             ? { ConditionExpression: 'attribute_not_exists(marks)' }
-            : { ConditionExpression: 'marks = :marks', ExpressionAttributeValues: { ':marks': cursor.marks } }),
+            : {
+                ConditionExpression: 'marks = :marks AND generation = :generation',
+                ExpressionAttributeValues: { ':marks': cursor.marks, ':generation': cursor.generation },
+              }),
         },
       },
     ])
@@ -833,8 +842,9 @@ export class InMemoryGitHubActivityStore implements GitHubActivityStore {
    */
   async putIngestCursor(workspaceId: string, cursor: GitHubIngestCursor): Promise<void> {
     const key = `${workspaceId}\0${cursor.repositoryId}`
-    const { marks: _ignored, ...fields } = cursor
-    this.cursors.set(key, { ...fields, marks: (this.cursors.get(key)?.marks ?? 0) + 1 })
+    const { marks: _marks, generation: _generation, ...fields } = cursor
+    const current = this.cursors.get(key)
+    this.cursors.set(key, { ...fields, generation: current?.generation ?? randomUUID(), marks: (current?.marks ?? 0) + 1 })
   }
 
   /**
@@ -846,7 +856,7 @@ export class InMemoryGitHubActivityStore implements GitHubActivityStore {
   private markCursor(workspaceId: string, repositoryId: string): void {
     const key = `${workspaceId}\0${repositoryId}`
     const current = this.cursors.get(key) ?? { repositoryId }
-    this.cursors.set(key, { ...current, marks: (current.marks ?? 0) + 1 })
+    this.cursors.set(key, { ...current, generation: current.generation ?? randomUUID(), marks: (current.marks ?? 0) + 1 })
   }
 
   /**
@@ -858,7 +868,8 @@ export class InMemoryGitHubActivityStore implements GitHubActivityStore {
   async deleteIngestCursor(workspaceId: string, cursor: GitHubIngestCursor): Promise<void> {
     if (await this.linkRevision(workspaceId, cursor.repositoryId) !== null) return
     const key = `${workspaceId}\0${cursor.repositoryId}`
-    if (this.cursors.get(key)?.marks !== cursor.marks) return
+    const current = this.cursors.get(key)
+    if (current?.marks !== cursor.marks || current?.generation !== cursor.generation) return
     this.cursors.delete(key)
   }
 
@@ -1038,6 +1049,7 @@ function parseCursorRow(row: Record<string, unknown>, workspaceId: string): GitH
     !optional(row.continueFrom, (value) => typeof value === 'string') ||
     !optional(row.continuePage, (value) => typeof value === 'number' && Number.isSafeInteger(value) && value > 1) ||
     !optional(row.marks, (value) => typeof value === 'number' && Number.isSafeInteger(value) && value > 0) ||
+    !optional(row.generation, (value) => typeof value === 'string' && value.length > 0) ||
     !optional(row.recheckAfter, isRecheckPosition)
   ) {
     throw corrupt()
@@ -1049,6 +1061,7 @@ function parseCursorRow(row: Record<string, unknown>, workspaceId: string): GitH
     ...(typeof row.continueFrom === 'string' ? { continueFrom: row.continueFrom } : {}),
     ...(typeof row.continuePage === 'number' ? { continuePage: row.continuePage } : {}),
     ...(typeof row.marks === 'number' ? { marks: row.marks } : {}),
+    ...(typeof row.generation === 'string' ? { generation: row.generation } : {}),
     ...(isRecheckPosition(row.recheckAfter) ? { recheckAfter: { itemType: row.recheckAfter.itemType, itemId: row.recheckAfter.itemId } } : {}),
   }
 }

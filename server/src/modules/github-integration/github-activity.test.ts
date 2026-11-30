@@ -434,11 +434,12 @@ test('reads on by page when a cut-off comparison cannot move past the second it 
   gateway.updatedIssues = [read({ updatedAt: '2026-11-20T03:00:00.000Z' })]
   gateway.updatedIssuesIncomplete = true
   await compareGitHubRepository(dependencies, WORKSPACE_ID, link, reference, new Date('2026-11-28T05:00:00Z'))
-  // The next comparison stops in the same second again, so the one after it starts at page 11.
+  // The next comparison stops in the same second again, so the one after it reads on from page 11,
+  // starting one page early so items that removals moved back to page 10 are still read.
   await compareGitHubRepository(dependencies, WORKSPACE_ID, link, reference, new Date('2026-11-28T06:00:00Z'))
   expect((await store.listIngestCursors(WORKSPACE_ID))[0]).toMatchObject({ continueFrom: '2026-11-20T03:00:00.000Z', continuePage: 11 })
   await compareGitHubRepository(dependencies, WORKSPACE_ID, link, reference, new Date('2026-11-28T07:00:00Z'))
-  expect(gateway.firstPages).toEqual([1, 1, 11])
+  expect(gateway.firstPages).toEqual([1, 1, 10])
   expect(gateway.since.slice(1)).toEqual(['2026-11-20T02:59:59.000Z', '2026-11-20T02:59:59.000Z'])
   // Once it moves past that second, it reads from page 1 again.
   gateway.updatedIssues = [read({ updatedAt: '2026-11-20T04:00:00.000Z' })]
@@ -567,6 +568,28 @@ test('keeps the cursor when a copy is written after the purge listed it', async 
   expect(await store.listIngestCursors(WORKSPACE_ID)).toHaveLength(1)
   // The next purge finds the copy through the cursor and removes both.
   expect(await purgeUnlinkedGitHubActivity(dependencies, WORKSPACE_ID, new Set())).toBe(2)
+  expect(await store.listIngestCursors(WORKSPACE_ID)).toEqual([])
+})
+
+test('keeps a cursor made again after another purge removed the one a slower purge listed', async () => {
+  const { links, store, gateway, dependencies } = await fixtures()
+  gateway.issues.set(12, read())
+  await processGitHubActivityJob(dependencies, WORKSPACE_ID, link, reference, { kind: 'activity-issue', number: 12 }, new Date('2026-11-28T01:00:00Z'))
+  await links.deleteRepositoryLink({ workspaceId: WORKSPACE_ID, record: link, now: 'now' })
+  // A slow purge lists the cursor; a faster one removes the copy and the cursor first.
+  const listed = (await store.listIngestCursors(WORKSPACE_ID))[0]
+  if (!listed) throw new Error('cursor expected')
+  expect(await purgeUnlinkedGitHubActivity(dependencies, WORKSPACE_ID, new Set())).toBe(1)
+  // The repository is linked again, and one copy makes the cursor anew with the same count.
+  await links.saveRepositoryLink({ workspaceId: WORKSPACE_ID, record: { ...link, revision: 2 } })
+  await processGitHubActivityJob(dependencies, WORKSPACE_ID, { ...link, revision: 2 }, reference, { kind: 'activity-issue', number: 12 }, new Date('2026-11-28T02:00:00Z'))
+  await links.deleteRepositoryLink({ workspaceId: WORKSPACE_ID, record: { ...link, revision: 2 }, now: 'now' })
+  const remade = (await store.listIngestCursors(WORKSPACE_ID))[0]
+  expect(remade?.marks).toBe(listed.marks)
+  // The slow purge's generation is gone, so it leaves the new cursor for the next purge.
+  await store.deleteIngestCursor(WORKSPACE_ID, listed)
+  expect(await store.listIngestCursors(WORKSPACE_ID)).toHaveLength(1)
+  expect(await purgeUnlinkedGitHubActivity(dependencies, WORKSPACE_ID, new Set())).toBe(1)
   expect(await store.listIngestCursors(WORKSPACE_ID)).toEqual([])
 })
 

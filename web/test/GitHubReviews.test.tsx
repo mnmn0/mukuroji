@@ -10,6 +10,7 @@ import {
   toReviewInboxFixture,
   workItemGitHubActivityFixture,
 } from '../src/features/github-reviews/fixtures'
+import { keepCurrentLinkDrafts } from '../src/features/github-reviews/model/linkDrafts'
 import { GitHubLoginPanel } from '../src/features/github-reviews/ui/GitHubLoginPanel'
 import { GitHubRepositoryLinksPanel } from '../src/features/github-reviews/ui/GitHubRepositoryLinksPanel'
 import { PullRequestInbox, type PullRequestInboxProps } from '../src/features/github-reviews/ui/PullRequestInbox'
@@ -161,4 +162,20 @@ test('renders a Work Item\'s GitHub activity with each item\'s kind and place', 
   )
   expect(emptyTruncated).toContain('このキーを含む GitHub の活動はまだありません')
   expect(emptyTruncated).toContain('一部だけを表示')
+})
+
+test('drops a repository link draft once another administrator links or unlinks the repository', () => {
+  const unlinked = { repositoryId: '43', repository: 'acme/lib', installationId: '7', private: false }
+  const draft = { teamId: 'core-team', projectId: '', documentPaths: 'docs/**' }
+  const drafts = { '43': draft }
+  // The listing still shows what the draft began from, so the draft stays as it is.
+  expect(keepCurrentLinkDrafts(drafts, [unlinked])).toBe(drafts)
+  // Another administrator links it: the draft is forgotten, so a later unlink cannot revive it.
+  const afterLink = keepCurrentLinkDrafts(drafts, [{ ...unlinked, teamId: 'core-team', revision: 1 }])
+  expect(afterLink).toEqual({})
+  expect(keepCurrentLinkDrafts(afterLink, [unlinked])).toEqual({})
+  // A draft from a saved link goes once the link's revision moves on.
+  const linkedDraft = { '43': { ...draft, baseRevision: 1 } }
+  expect(keepCurrentLinkDrafts(linkedDraft, [{ ...unlinked, teamId: 'core-team', revision: 2 }])).toEqual({})
+  expect(keepCurrentLinkDrafts(linkedDraft, [])).toEqual({})
 })

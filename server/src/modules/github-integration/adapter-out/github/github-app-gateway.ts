@@ -57,6 +57,12 @@ const OPEN_PULL_REQUESTS_PAGES_MAX = 10
 /** Statuses that mean an item is gone or moved away: transferred, deleted, or not readable. */
 const GONE_STATUSES: readonly number[] = [301, 404, 410]
 
+/**
+ * Statuses that mean a comment is gone. A comment is never transferred alone, so a redirect only
+ * says its repository moved, and the read fails to be retried under the repository's current name.
+ */
+const COMMENT_GONE_STATUSES: readonly number[] = [404, 410]
+
 /** Items per page of the REST listings the ingest compares. */
 const ACTIVITY_PAGE_SIZE = 100
 
@@ -350,7 +356,7 @@ export class GitHubAppHttpGateway implements GitHubAppGateway, GitHubActivityGat
   ): Promise<GitHubActivityRead | null> {
     if (!NUMERIC_ID_PATTERN.test(commentId)) throw unexpected('comment ID')
     const collection = commentType === 'comment' ? 'issues' : 'pulls'
-    const response = await this.request('GET', `${repositoryPath(reference)}/${collection}/comments/${commentId}`, this.installation(reference), GONE_STATUSES, undefined, 'manual')
+    const response = await this.request('GET', `${repositoryPath(reference)}/${collection}/comments/${commentId}`, this.installation(reference), COMMENT_GONE_STATUSES, undefined, 'manual')
     return response.status === 200 ? parseGitHubComment(response.body, commentType, reference, syncedAt) : null
   }
 
@@ -660,7 +666,8 @@ export class GitHubAppHttpGateway implements GitHubAppGateway, GitHubActivityGat
     }
     if (!response.ok && !allowedStatuses.includes(response.status)) {
       throw new GitHubIntegrationError('unavailable', 'GitHubRequestRejected', `GitHub answered ${response.status}.`, {
-        retryable: response.status === 429 || response.status >= 500 || response.status === 401,
+        // A redirect not taken as an answer means the repository moved; a later read uses its new name.
+        retryable: response.status === 429 || response.status >= 500 || response.status === 401 || response.status === 301,
       })
     }
     if (text.length === 0) return { status: response.status, body: undefined }

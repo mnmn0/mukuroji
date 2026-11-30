@@ -149,7 +149,9 @@ export async function compareGitHubRepository(
   const cursor = (await dependencies.store.listIngestCursors(workspaceId)).find((entry) => entry.repositoryId === link.repositoryId)
   const since = comparisonStart(cursor, link, now)
   const continuing = cursor?.continueFrom !== undefined && cursor.linkRevision === link.revision
-  const firstPage = continuing ? cursor.continuePage ?? 1 : 1
+  // A page continuation reads the page before it again: removals in that second since the last
+  // comparison shift later items to earlier pages, and one page of overlap keeps them in view.
+  const firstPage = continuing ? Math.max(1, (cursor.continuePage ?? 1) - 1) : 1
   const writer = await createWriter(dependencies, workspaceId, link, reference, syncedAt)
   const lists = [
     await dependencies.gateway.listUpdatedIssues(reference, since, syncedAt, firstPage),

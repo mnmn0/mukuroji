@@ -542,6 +542,11 @@ export type GitHubIngestCursor = {
    * cursor only while the count is what it listed, so copies written in between are found again.
    */
   marks?: number
+  /**
+   * Generation of the cursor row, new each time the row is made, so a purge that listed an earlier
+   * row never removes one made after it even when their counts match.
+   */
+  generation?: string
 }
 
 /** Persistence of the ingested copies and their indexes (ADR 0112). */

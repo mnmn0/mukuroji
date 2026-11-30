@@ -9,6 +9,7 @@ import { useState } from 'react'
 import type { MessageKey } from '../../../shared/i18n/i18n'
 import { SectionHeader } from '../../../shared/ui/WorkbenchPrimitives'
 import type { GitHubRepositoryLinkInput, GitHubSettingsOperationError } from '../mutations/useGitHubSettings'
+import { keepCurrentLinkDrafts, type LinkDraft } from '../model/linkDrafts'
 
 /** Team an administrator can link a repository to. */
 export type GitHubRepositoryTeamOption = {
@@ -26,18 +27,6 @@ export type GitHubRepositoryProjectOption = {
   id: string
   /** Project name. */
   name: string
-}
-
-/** Unsaved choices for one repository. */
-type LinkDraft = {
-  /** Chosen Team, or empty for none. */
-  teamId: string
-  /** Chosen Project, or empty for the whole Team. */
-  projectId: string
-  /** Document path patterns as typed, separated by commas or line breaks. */
-  documentPaths: string
-  /** Revision of the saved link the draft started from, or `undefined` when the repository was unlinked. */
-  baseRevision?: number
 }
 
 /** Inputs of the GitHub repository link settings. */
@@ -91,7 +80,14 @@ export function GitHubRepositoryLinksPanel({
   onUnlink,
   onReload,
 }: GitHubRepositoryLinksPanelProps) {
-  const [drafts, setDrafts] = useState<Record<string, LinkDraft>>({})
+  const [drafts, setDrafts] = useState<Readonly<Record<string, LinkDraft>>>({})
+  const repositories = listing?.repositories
+  const [prunedFor, setPrunedFor] = useState(repositories)
+  if (repositories !== prunedFor) {
+    // Each new listing forgets the drafts its rows' links outdate, so a later listing cannot revive them.
+    setPrunedFor(repositories)
+    if (repositories) setDrafts(keepCurrentLinkDrafts(drafts, repositories))
+  }
   const busy = busyOperation !== undefined
 
   return (
