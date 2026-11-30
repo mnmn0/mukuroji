@@ -160,7 +160,8 @@ ADR 0079 と同じく Planning table の Workspace の partition に置く。新
     pull request は残せないので、一覧をその pull request の手前で止め、次の照合がそこから一覧を読み直す（読めない pull request が
     50 件を超えても、GitHub が答えれば読み残しなく補われる）。pull request のレビューと check suite を書く途中で照合の時間が尽きたときも、
     書くのを止めてその pull request を同じく残し、書き終えた件数も cursor に残して、次の照合がその続きから書く（同じ先頭を
-    毎回書き直して止まらないように）。GitHub はレビューも check suite も古い順に返すので、新しいものは後ろに加わる。check suite より前に
+    毎回書き直して止まらないように）。続きの位置は 1 つだけ持つので、次の照合は続きのある pull request を読み直しの先頭に置き、
+    それが書き終わるまでほかの pull request の位置で上書きしない。GitHub はレビューも check suite も古い順に返すので、新しいものは後ろに加わる。check suite より前に
     新しいレビューが加わると、続きの位置が 1 つずれてそのレビューが書かれないが、レビューの投稿は pull request の更新時刻を進めるので、
     一覧がその pull request を読み直して補う。
   - 文書は 3 つの一覧より先に照合する（一覧が毎回時間を使い切って文書が読まれないままになるのを防ぐ）。

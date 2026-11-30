@@ -205,11 +205,17 @@ export async function compareGitHubRepository(
   const retries = new Set<number>()
   const resume: PullRequestResumeHolder = {}
   const previousResume = sameLink ? cursor?.pullRequestResume : undefined
-  for (const number of sameLink ? cursor?.pullRequestRetries ?? [] : []) {
+  // The pull request whose writing was cut off goes first, so it moves on before another one can
+  // run out of time and take the one place a resume position is kept in.
+  const waiting = sameLink ? cursor?.pullRequestRetries ?? [] : []
+  const ordered = previousResume === undefined || !waiting.includes(previousResume.number)
+    ? waiting
+    : [previousResume.number, ...waiting.filter((number) => number !== previousResume.number)]
+  for (const number of ordered) {
     const from = previousResume?.number === number ? previousResume.from : 0
     if (clock.spent()) {
       retries.add(number)
-      if (from > 0) resume.next = { number, from }
+      if (from > 0 && resume.next === undefined) resume.next = { number, from }
       continue
     }
     await readPullRequestActivity(dependencies, reference, writer, clock, number, retries, failures, resume, from)

@@ -1285,6 +1285,43 @@ test('continues writing a pull request\'s reviews where the time ran out, run af
   expect(next?.pullRequestResume).toBeUndefined()
 })
 
+test('continues the pull request whose writing was cut off before the others waiting', async () => {
+  const { store, gateway, dependencies } = await fixtures()
+  let time = Date.parse('2026-11-28T05:00:00Z')
+  /**
+   * Builds the reviews of a pull request.
+   *
+   * @param number - Pull request number.
+   * @returns Five reviews.
+   */
+  const reviews = (number: number): GitHubActivityRead[] => Array.from({ length: 5 }, (_, index) => read({
+    itemType: 'review', itemId: `${number}${index + 1}`, kind: 'review', title: '', text: 'MK-7', url: `https://github.com/acme/app/pull/${number}#pullrequestreview-${number}${index + 1}`,
+  }))
+  gateway.pullRequestActivity.set(12, reviews(12))
+  gateway.pullRequestActivity.set(13, reviews(13))
+  // Pull request 13 was cut off after two reviews, and 12 waits before it.
+  await store.putIngestCursor(WORKSPACE_ID, {
+    repositoryId: '42', reconciledAt: '2026-11-27T05:00:00.000Z', linkRevision: link.revision,
+    pullRequestRetries: [12, 13], pullRequestResume: { number: 13, from: 2 }, unfinished: true,
+  })
+  // Each write takes 50 seconds, so a run's two minutes hold three writes.
+  const writes: string[] = []
+  const put = store.putActivity.bind(store)
+  store.putActivity = async (workspaceId, record, linkRevision) => {
+    time += 50_000
+    writes.push(record.itemId)
+    return put(workspaceId, record, linkRevision)
+  }
+  const timed = { ...dependencies, clock: () => new Date(time) }
+  for (let run = 0; run < 4 && (run === 0 || (await store.listIngestCursors(WORKSPACE_ID))[0]?.pullRequestRetries !== undefined); run += 1) {
+    await compareGitHubRepository(timed, WORKSPACE_ID, link, reference, new Date(time))
+    time += 60 * 60 * 1000
+  }
+  // 13 continues from its third review; 12 is then written once, carried over the time it ran out in.
+  expect(writes).toEqual(['133', '134', '135', '121', '122', '123', '124', '125'])
+  expect((await store.listIngestCursors(WORKSPACE_ID))[0]?.pullRequestResume).toBeUndefined()
+})
+
 test('writes nothing a listing read once the repository\'s name names another repository', async () => {
   const { store, gateway, dependencies } = await fixtures()
   gateway.updatedIssues = [read({ kind: 'pull-request', title: 'Another repository', branch: undefined })]
