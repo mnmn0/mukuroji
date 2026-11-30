@@ -651,6 +651,15 @@ test('shows only copies that still mention the key or refer to a followed issue'
   expect((await listWorkItemGitHubActivity({ links, store }, WORKSPACE_ID, 'MK-7', reader)).items).toEqual([])
 })
 
+test('stores one copy when an activity job runs twice, as after a fan-out retry', async () => {
+  const { store, gateway, dependencies } = await fixtures()
+  gateway.issues.set(12, read())
+  const job = { kind: 'activity-issue' as const, number: 12 }
+  expect(await processGitHubActivityJob(dependencies, WORKSPACE_ID, link, reference, job, new Date('2026-11-28T01:00:00Z'))).toMatchObject({ written: 1 })
+  expect(await processGitHubActivityJob(dependencies, WORKSPACE_ID, link, reference, job, new Date('2026-11-28T01:00:01Z'))).toMatchObject({ written: 0, deleted: 0 })
+  expect((await store.listActivityByKey(WORKSPACE_ID, 'MK-7', 10)).items).toHaveLength(1)
+})
+
 test('reconciles pull requests even when the ingest cursors cannot be read, then reports the failure', async () => {
   const { links, store, gateway } = await fixtures()
   let openReads = 0

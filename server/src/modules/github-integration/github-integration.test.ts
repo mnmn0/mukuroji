@@ -615,6 +615,11 @@ test('sends pull request notifications to registered members before storing the 
   await processGitHubSyncJob({ store, gateway, queue: new InMemoryGitHubSyncQueue(), notifications }, WORKSPACE_ID, job, new Date('2026-11-28T02:00:00Z'))
   // Alice has no registered login, so only Bob is told.
   expect(notifications.published.map((item) => [item.kind, item.memberKey, item.teamId])).toEqual([['review-requested', 'bob@example.com', 'core-team']])
+  // The same job run again, as after a fan-out retry, finds the stored snapshot and notifies no one.
+  expect(await processGitHubSyncJob({ store, gateway, queue: new InMemoryGitHubSyncQueue(), notifications }, WORKSPACE_ID, job, new Date('2026-11-28T02:01:00Z')))
+    .toMatchObject({ skipped: false })
+  expect(notifications.published).toHaveLength(1)
+  expect((await store.listPullRequestSnapshots(WORKSPACE_ID)).snapshots).toHaveLength(1)
   // Linking a repository reads every open pull request without notifying.
   const linked = new InMemoryGitHubNotificationSink()
   const fresh = new InMemoryGitHubIntegrationStore()
