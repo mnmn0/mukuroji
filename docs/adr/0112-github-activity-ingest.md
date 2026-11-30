@@ -133,7 +133,8 @@ ADR 0079 と同じく Planning table の Workspace の partition に置く。新
   - 文書は読み終えてから default branch をもう一度読み、変わっていたら読んだ文書も tree にないことによる削除も書かない
     （push の job も同じ）。古い branch の読みが、新しい branch から別の job が保存した同じ path の写しを、後の時刻で上書きしないため。
     読み直してから書き終えるまでの間に default branch が変わり、その間に別の job が新しい branch の写しを書いた場合は防げないが、
-    次の照合が branch の違いから読み直して直す。
+    写しの branch が今の default branch と違うので、その後の照合が読み直して直す（1 回 50 file までなので、その分遅れることがある。
+    tree が切れていてその file が載っていないときは、次にその file が push されるまで直らない。既知の制約）。
   - 文書の写しを消すループも、時間切れになったらそこで止め、残りは次の照合（`unfinished` で次の毎時）が消す。
   - 1 回の照合は 2 分で区切り、読んだ所までを cursor に残して、続きを次の毎時の reconcile に回す（時間切れの照合は cursor に
     `unfinished` を残し、切れた一覧がなくても次の毎時に続ける）。一覧の page は（pull request の branch の読み取りも page ごとに行い）1 分を過ぎたら次を読まずにそこで切り、
