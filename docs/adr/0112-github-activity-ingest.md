@@ -190,8 +190,9 @@ ADR 0079 と同じく Planning table の Workspace の partition に置く。新
   - シンボリックリンク（tree の mode が `120000`）は path が文書の指定に合っても文書にしない。contents API はリンク先が同じ
     repository の通常の file なら、その file を返すので、指定に合わない file の本文が写しに入り、GitHub の権限を持たない閲覧者にも
     見えてしまうため。tree からは除いて、その path に写しがあれば消す。push の job も同じ branch の tree を読み、通常の file でない
-    path は読まずに写しを消す（tree が切れていて確かめられないときは名前どおりに読む）。contents API の応答の path が読んだ path と
-    違うとき（リンク先の file が返ったとき）も文書にせず、その blob は覚えない。
+    path は読まずに写しを消す。contents API はリンクの path のままリンク先の本文を返すので、見分けられるのは tree の mode だけである。
+    tree が切れているときは、tree に通常の file として載っている path だけを読み、載っていない path は読まずに写しもそのまま残す
+    （リンクか消えたのかを見分けられないため。その path は tree が切れなくなるか照合で直るまで更新されない。既知の制約）。
   - 文書は読み終えてから default branch をもう一度読み、変わっていたら読んだ文書も tree にないことによる削除も書かない
     （push の job も同じ）。古い branch の読みが、新しい branch から別の job が保存した同じ path の写しを、後の時刻で上書きしないため。
     読み直してから書き終えるまでの間に default branch が変わり、その間に別の job が新しい branch の写しを書いた場合は防げないが、

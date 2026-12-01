@@ -894,11 +894,8 @@ test('parses REST issues, pull requests, comments, reviews, check suites, and do
   expect(parseGitHubCheckSuite({ id: 3, app: { name: 'GitHub Actions' }, conclusion: 'failure', head_branch: 'mk-1-x', head_sha: 'a'.repeat(40), pull_requests: [{ number: 12 }], updated_at: '2026-11-02T00:00:00Z' }, reference, syncedAt))
     .toMatchObject({ title: 'GitHub Actions', state: 'failure', number: 12, url: `https://github.com/acme/app/commit/${'a'.repeat(40)}/checks?check_suite_id=3` })
   const content = Buffer.from('# Spec\nMK-1').toString('base64')
-  expect(parseGitHubDocument({ type: 'file', path: 'docs/a.md', encoding: 'base64', content, size: 11, sha: 'c'.repeat(40), html_url: 'https://github.com/acme/app/blob/main/docs/a.md' }, 'docs/a.md', 'main', reference, syncedAt))
+  expect(parseGitHubDocument({ type: 'file', encoding: 'base64', content, size: 11, sha: 'c'.repeat(40), html_url: 'https://github.com/acme/app/blob/main/docs/a.md' }, 'docs/a.md', 'main', reference, syncedAt))
     .toMatchObject({ title: 'Spec', text: '# Spec\nMK-1', blobSha: 'c'.repeat(40), itemId: githubDocumentItemId('docs/a.md') })
-  // A symbolic link to a file answers with that file under its own path, which is not stored as the link's document.
-  expect(parseGitHubDocument({ type: 'file', path: 'secret/notes.txt', encoding: 'base64', content, size: 11, sha: 'c'.repeat(40), html_url: 'https://github.com/acme/app/blob/main/secret/notes.txt' }, 'docs/a.md', 'main', reference, syncedAt))
-    .toBeNull()
   // A directory at the path answers with its entries: the file is gone, not a malformed answer.
   expect(parseGitHubDocument([{ type: 'file', name: 'b.md', path: 'docs/a.md/b.md' }], 'docs/a.md', 'main', reference, syncedAt)).toBeNull()
   expect(parseGitHubDocument([], 'docs/a.md', 'main', reference, syncedAt)).toBeNull()
@@ -1784,6 +1781,14 @@ test('reads no pushed path that is not a regular file of the tree, and removes i
   expect(await processGitHubActivityJob(dependencies, WORKSPACE_ID, link, reference, push, new Date('2026-11-28T02:00:00Z')))
     .toEqual({ written: 0, deleted: 1 })
   expect(gateway.documentReads).toEqual([])
+  // A cut tree cannot tell a link from a file it does not list: such a path is neither read nor removed.
+  gateway.filesTruncated = true
+  expect(await processGitHubActivityJob(dependencies, WORKSPACE_ID, link, reference, push, new Date('2026-11-28T03:00:00Z')))
+    .toEqual({ written: 0, deleted: 0 })
+  expect(gateway.documentReads).toEqual([])
+  gateway.files = [{ path: 'docs/a.md', blobSha: '1'.repeat(40) }]
+  expect(await processGitHubActivityJob(dependencies, WORKSPACE_ID, link, reference, push, new Date('2026-11-28T04:00:00Z')))
+    .toEqual({ written: 1, deleted: 0 })
 })
 
 test('continues at the next hourly run when documents were left unread', async () => {

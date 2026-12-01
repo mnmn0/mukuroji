@@ -160,18 +160,19 @@ export async function processGitHubActivityJob(
       // longer the default would overwrite the copies of the current one, which share their paths.
       if (job.defaultBranch && candidates.length > 0 && await gateway.readDefaultBranch(reference) === job.branch) {
         // Only regular files of the branch's tree are read: the contents API answers for a symbolic
-        // link with the file it points to, which the patterns may not match. A cut tree cannot tell,
-        // and the paths are read as named, where the contents path check still turns such a link away.
+        // link with the file it points to, under the link's own path, so only the tree's mode tells
+        // them apart. A cut tree reads only the regular files it lists; the others are left as they
+        // are, since it cannot tell whether they are links or gone.
         const listedAt = clock.readTime()
         const tree = await gateway.listFiles(reference, job.branch)
-        const files = tree.truncated ? undefined : new Set(tree.files.map((file) => file.path))
-        const paths = files === undefined ? candidates : candidates.filter((candidate) => files.has(candidate))
+        const files = new Set(tree.files.map((file) => file.path))
+        const paths = candidates.filter((candidate) => files.has(candidate))
         // A push names at most a bounded number of documents, so all of them are read whatever the time.
         const reads = await readDocuments(dependencies, link, reference, job.branch, paths, clock, () => true, DOCUMENT_READS_MAX)
         for (const document of reads?.documents ?? []) await applyDocument(writer, document.target, document.result, document.syncedAt)
         // A path that is no regular file of the tree has no document: a copy stored under it goes,
         // with the time of the tree read. Nothing goes when the branch stopped being the default.
-        if (reads !== null && files !== undefined) {
+        if (reads !== null && !tree.truncated) {
           for (const candidate of candidates) {
             if (!files.has(candidate)) await writer.apply(documentIdentity(link, candidate), null, listedAt)
           }

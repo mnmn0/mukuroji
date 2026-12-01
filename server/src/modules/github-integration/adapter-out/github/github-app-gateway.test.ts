@@ -412,20 +412,6 @@ test('fails a tree answer without its entries or cut flag instead of reading it 
   })
 })
 
-test('rejects the file a symbolic link points to without remembering its blob as the link\'s', async () => {
-  const content = Buffer.from('# Notes').toString('base64')
-  let body: unknown = { type: 'file', path: 'secret/notes.md', sha: 's'.repeat(40), size: 7, encoding: 'base64', content }
-  const fetchImplementation: GitHubFetch = async (url) => url.endsWith('/access_tokens')
-    ? json(201, { token: 'ghs_installation', expires_at: '2026-11-28T02:00:00Z' })
-    : json(200, body)
-  const gateway = new GitHubAppHttpGateway(new CachedGitHubAppCredentialSource(async () => secret), fetchImplementation, () => Date.parse('2026-11-28T01:00:00Z'))
-  const repository = { installationId: '7', repositoryId: '42', repository: 'acme/app' }
-  expect(await gateway.readDocument(repository, 'main', 'docs/a.md', '2026-11-28T01:00:00.000Z')).toEqual({ kind: 'rejected' })
-  // The file itself, under its own path, is read.
-  body = { type: 'file', path: 'docs/a.md', sha: 'a'.repeat(40), size: 7, encoding: 'base64', content, html_url: 'https://github.com/acme/app/blob/main/docs/a.md' }
-  expect(await gateway.readDocument(repository, 'main', 'docs/a.md', '2026-11-28T01:00:00.000Z')).toMatchObject({ kind: 'document' })
-})
-
 test('reads a pull request named by a pull request delivery from the pulls API alone', async () => {
   const requested: string[] = []
   const fetchImplementation: GitHubFetch = async (url) => {

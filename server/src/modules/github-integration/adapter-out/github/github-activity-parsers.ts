@@ -252,9 +252,6 @@ export function parseGitHubDocument(
   if (typeof file.size !== 'number' || typeof file.encoding !== 'string' || (file.encoding === 'base64' && typeof file.content !== 'string')) {
     throw unexpected('contents file')
   }
-  // Nor is the file a symbolic link points to, which the contents API answers with under its own
-  // path: the patterns matched the link's name, not the file's.
-  if (file.path !== path) return null
   if (file.encoding !== 'base64' || typeof file.content !== 'string' || file.size > GITHUB_DOCUMENT_MAX_BYTES) return null
   let text: string
   try {
