@@ -1031,7 +1031,8 @@ function projectFocusItem(
   const signals = projectedSignals.map((projected) => projected.signal)
   if (terminal && !isWithinDoneRetention(workItem.updatedAt, context.now)) return undefined
   // Home lists every open Work Item the viewer owns or contributes to, so those stay in the
-  // queue without a signal (ranked in Next). Other Work Items need a review request or mention.
+  // queue without a signal (in Next, or Waiting when the viewer cannot act on it). Other Work
+  // Items need a review request or mention.
   const directlyRelevant = involvement !== 'related' || signals.some((signal) =>
     signal.type === 'review-request' || signal.type === 'mention'
   )
@@ -2163,6 +2164,9 @@ function selectFocusSection(
   if (terminal) return 'done'
   if (snoozed) return 'snoozed'
   if (!actionability.actionable) return 'waiting'
+  // A Work Item kept only because the viewer owns or contributes to it has nothing urgent, so it
+  // stays in Next even when the Now threshold is 0.
+  if (signals.length === 0) return 'next'
   if (
     score >= nowThreshold ||
     signals.some((signal) => signal.type === 'overdue' || signal.type === 'review-request')

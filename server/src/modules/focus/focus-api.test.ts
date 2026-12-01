@@ -890,6 +890,38 @@ test('spends the watcher read budget in queue order and reports later items as n
   expect(watchingInQueueOrder.slice(400).some(Boolean)).toBe(false)
 })
 
+test('watches an item placed after the watcher read budget', async () => {
+  const { watcherMutations } = configureFocusSources('member', undefined, 450)
+  configureFakeAuthenticatedUser({
+    email: 'sato@example.com',
+    'custom:directory_id': 'user#demo@example.com',
+  })
+  const queueResponse = await focusRequest('/api/focus')
+  const queue: unknown = await queueResponse.json()
+  if (!isRecord(queue) || !Array.isArray(queue.sections)) {
+    throw new Error('Expected Focus sections.')
+  }
+  const items = queue.sections.flatMap((section) =>
+    isRecord(section) && Array.isArray(section.items) ? section.items.filter(isRecord) : []
+  )
+  expect(items).toHaveLength(450)
+  const last = items.at(-1)
+  if (last === undefined || !isRecord(last.workItem)) throw new Error('Expected the last Focus item.')
+  const teamId = last.workItem.teamId
+  const workItemId = last.workItem.id
+  if (typeof teamId !== 'string' || typeof workItemId !== 'string') throw new Error('Expected Work Item ids.')
+
+  const response = await focusRequest(
+    `/api/focus/items/${teamId}/${workItemId}/watch`,
+    'PUT',
+    { expectedVersion: readNumberProperty(last, 'version'), watching: true },
+  )
+
+  expect(response.status).toBe(200)
+  expect(await response.json()).toMatchObject({ item: { watching: true } })
+  expect(watcherMutations).toEqual(['subscribe'])
+})
+
 test('lists health update deadlines the viewer owns in Projects readable by ACL', async () => {
   // No Work Items: the Project ACL alone authorizes the update target.
   configureFocusSources('member', undefined, 0)

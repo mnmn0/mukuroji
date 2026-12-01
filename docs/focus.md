@@ -79,7 +79,7 @@ response の `metrics.blocked` は個人 queue への採否とは分け、現在
 順位は effective policy の weight による contribution の合計です。tie は score 降順、最短期限、古い発生時刻、Team ID / Work Item ID の順で決定し、同じ snapshot では常に同じ順になります。policy は product default、Team override、personal override の順で疎な override を合成し、response に base / Team / resolved settings、weight、contribution、fingerprint、provenance を含めます。個人 policy は本人、Team policy は現在その Team を管理できる利用者だけが version 付きで更新します。
 
 - `Now`: 閾値以上で、現在実行できる作業
-- `Next`: Now の閾値未満の作業。`owner` と `contributor` の未完了の Work Item は signal がなくてもここに入る（Home が自分のタスクを Focus だけで出すため、#851）。`related` は review request か mention があるときだけ入る
+- `Next`: Now の閾値未満の作業。`owner` と `contributor` の未完了の Work Item は signal がなくても残り（Home が自分のタスクを Focus だけで出すため、#851）、操作できればここに、できなければ `Waiting` に入る。signal がない項目は閾値が 0 でも `Now` には入らない。`related` は review request か mention があるときだけ入る
 - `Waiting`: blocker や外部の判断待ちだけで、現在の利用者が進められない作業
 - `Snoozed`: 現在の cause fingerprint に対する snooze 期限内の作業
 - `Done`: 完了・キャンセル状態で、canonical最終更新から30日以内の短期表示

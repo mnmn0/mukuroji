@@ -99,7 +99,7 @@ describe('Focus queue projection', () => {
         [dependency],
       ),
     })
-    expect(findOptionalFocusItem(unblockedQueue, successor.id)?.signals ?? []).toEqual([])
+    expect(findFocusItem(unblockedQueue, successor.id).signals).toEqual([])
     expect(unblockedQueue.metrics.blocked).toBe(0)
   })
 
@@ -119,6 +119,16 @@ describe('Focus queue projection', () => {
     expect(findFocusItem(queue, owned.id).involvement).toBe('owner')
     expect(findFocusItem(queue, contributed.id).involvement).toBe('contributor')
     expect(findOptionalFocusItem(queue, unrelated.id)).toBeUndefined()
+  })
+
+  test('keeps a Work Item without a signal in Next when the Now threshold is 0', () => {
+    const owned = createWorkItem('owned-quiet')
+    const userPolicy = createPolicy('user-policy', { type: 'user' }, 1, { nowScoreThreshold: 0 })
+    const queue = projectQueue({ workItems: [owned], userPolicy })
+
+    const item = findFocusItem(queue, owned.id)
+    expect(item.signals).toEqual([])
+    expect(item.section).toBe('next')
   })
 
   test('keeps review and mention actions available when a Work Item is blocked', () => {
@@ -236,7 +246,7 @@ describe('Focus queue projection', () => {
 
     const queue = projectQueue({ workItems: [predecessor, successor] })
 
-    expect(findOptionalFocusItem(queue, successor.id)?.signals ?? []).toEqual([])
+    expect(findFocusItem(queue, successor.id).signals).toEqual([])
   })
 
   test('deduplicates mention events and ranks overdue reviews transparently', () => {
@@ -693,7 +703,7 @@ describe('Focus queue projection', () => {
     const queue = projectQueue({ workItems: [request, task], teamPolicies: [teamPolicy] })
 
     expect(findFocusItem(queue, request.id).signals.map((signal) => signal.type)).toEqual(['sla'])
-    expect(findOptionalFocusItem(queue, task.id)?.signals ?? []).toEqual([])
+    expect(findFocusItem(queue, task.id).signals).toEqual([])
     expect(queue.effectivePolicies[0]?.settings).toMatchObject({
       slaEnabled: true,
       slaAnchor: 'created',
@@ -709,7 +719,7 @@ describe('Focus queue projection', () => {
         { slaAnchor: 'created', slaWorkItemTypeIds: ['default'] },
       )],
     })
-    expect(findOptionalFocusItem(defaultTypeQueue, request.id)?.signals ?? []).toEqual([])
+    expect(findFocusItem(defaultTypeQueue, request.id).signals).toEqual([])
     expect(findFocusItem(defaultTypeQueue, task.id).signals.map((signal) => signal.type))
       .toEqual(['sla'])
 
@@ -722,8 +732,8 @@ describe('Focus queue projection', () => {
         { slaAnchor: 'created', slaEnabled: false },
       )],
     })
-    expect(findOptionalFocusItem(disabledQueue, request.id)?.signals ?? []).toEqual([])
-    expect(findOptionalFocusItem(disabledQueue, task.id)?.signals ?? []).toEqual([])
+    expect(findFocusItem(disabledQueue, request.id).signals).toEqual([])
+    expect(findFocusItem(disabledQueue, task.id).signals).toEqual([])
   })
 
   test('shows health update deadlines that are near or past to the update owner only', () => {
@@ -1466,7 +1476,7 @@ describe('Focus queue projection', () => {
       expect(item.rank.score).toBe(60)
       expect(item.section).toBe('next')
       // Two days behind is under the default three-day threshold.
-      expect(findOptionalFocusItem(queue, 'slightly-late')?.signals ?? []).toEqual([])
+      expect(findFocusItem(queue, 'slightly-late').signals).toEqual([])
     })
 
     test('uses the Team threshold and the slipped weight', () => {
@@ -1527,8 +1537,8 @@ describe('Focus queue projection', () => {
         scheduleBaselines: ['moved', 'done', 'someone-else', 'contributor']
           .map((id) => createBaseline(id, '2026-08-10')),
       })
-      expect(findOptionalFocusItem(queue, 'moved')?.signals ?? []).toEqual([])
-      expect(findOptionalFocusItem(queue, 'done')?.signals ?? []).toEqual([])
+      expect(findFocusItem(queue, 'moved').signals).toEqual([])
+      expect(findFocusItem(queue, 'done').signals).toEqual([])
       expect(findOptionalFocusItem(queue, 'someone-else')).toBeUndefined()
       expect(findFocusItem(queue, 'contributor').signals.map((signal) => signal.type)).toEqual(['slipped'])
       expect(focusQueueUsesScheduleBaseline(contributor, 'VIEWER')).toBe(true)

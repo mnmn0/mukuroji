@@ -1521,11 +1521,14 @@ function toFocusErrorResponse(context: Context, error: unknown): Response {
  *
  * @param principal - Current authenticated Workspace principal.
  * @param now - Stable evaluation clock shared by the complete projection.
+ * @param watcherPriorityKey - Team-qualified Work Item key whose watcher state is always read,
+ *   even past the watcher read limit; a watch change passes its target so it sees the stored state.
  * @returns A deterministic queue containing only currently authorized sources.
  */
 async function readFocusQueue(
   principal: WorkspacePrincipal,
   now: Date,
+  watcherPriorityKey?: string,
 ): Promise<FocusQueueResponse> {
   const notificationsPromise = readFocusNotifications(principal, now)
   const {
@@ -1636,6 +1639,7 @@ async function readFocusQueue(
   const watchingByWorkItemKey = await readFocusWatchingByWorkItemKey(
     principal,
     candidateItems,
+    watcherPriorityKey,
   )
   return createFocusQueue({ ...baseInput, watchingByWorkItemKey })
 }
@@ -2610,14 +2614,17 @@ function requireFocusWorkItemWatchPermission(
  * Reads watcher state only for Work Items that survived Focus relevance projection.
  *
  * Items are read in queue order up to {@link FOCUS_WATCHER_READ_LIMIT}; later items report false.
+ * The priority item is read first, so a watch change always sees its target's stored state.
  *
  * @param principal - Current authenticated Workspace principal.
  * @param items - Current projected Focus items.
+ * @param priorityKey - Team-qualified Work Item key to read before the others, when given.
  * @returns Watch state keyed by Team-qualified Work Item identity.
  */
 async function readFocusWatchingByWorkItemKey(
   principal: WorkspacePrincipal,
   items: readonly FocusItem[],
+  priorityKey?: string,
 ): Promise<Record<string, boolean>> {
   const uniqueItems = new Map(
     items.map((item) => [
@@ -2629,6 +2636,10 @@ async function readFocusWatchingByWorkItemKey(
   // Spend the read budget in queue order, so signal-free Work Items ranked low in Next cannot
   // push out the watcher state of the items ranked above them.
   const entries = [...uniqueItems.entries()]
+  const priorityIndex = priorityKey === undefined
+    ? -1
+    : entries.findIndex(([key]) => key === priorityKey)
+  if (priorityIndex > 0) entries.unshift(...entries.splice(priorityIndex, 1))
   for (const [key] of entries.slice(FOCUS_WATCHER_READ_LIMIT)) {
     watching[key] = false
   }
@@ -3315,7 +3326,8 @@ export function registerFocusRoutes(routeApp: Hono): void {
       const workItemId = readFocusRouteId(c.req.param('workItemId'), 'Focus Work Item ID')
       const input = readFocusWatchInput(await readJson<unknown>(c.req))
       const now = new Date()
-      const queue = await readFocusQueue(principal, now)
+      const watcherKey = createFocusWorkItemKey(teamId, workItemId)
+      const queue = await readFocusQueue(principal, now, watcherKey)
       const current = requireFocusItem(
         queue,
         teamId,
@@ -3425,7 +3437,7 @@ export function registerFocusRoutes(routeApp: Hono): void {
         const observedWatching = watch.subscribed
         requireFocusWatchPostcondition(observedWatching, input.watching)
         const item = requireUpdatedFocusItem(
-          await readFocusQueue(principal, now),
+          await readFocusQueue(principal, now, watcherKey),
           teamId,
           workItemId,
         )
