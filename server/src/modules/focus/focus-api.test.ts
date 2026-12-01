@@ -2444,7 +2444,27 @@ test('recovers a committed snooze on a watched item that the snooze moved past t
   const retry = await focusRequest(path, 'PUT', input, 'focus-snooze-past-read-limit')
   expect(retry.status).toBe(200)
   expect(retry.headers.get('Idempotency-Replayed')).toBe('true')
-  expect(await retry.json()).toMatchObject({ item: { snoozedUntil: input.snoozedUntil } })
+  expect(await retry.json()).toMatchObject({
+    item: { snoozedUntil: input.snoozedUntil, watching: true },
+  })
+
+  // A snooze that succeeds at once also reports the stored watch state, not the placeholder.
+  const nextQueue: unknown = await (await focusRequest('/api/focus')).json()
+  if (!isRecord(nextQueue) || !Array.isArray(nextQueue.sections)) throw new Error('Expected Focus sections.')
+  const second = nextQueue.sections.flatMap((section) =>
+    isRecord(section) && Array.isArray(section.items) ? section.items.filter(isRecord) : []
+  )[0]
+  if (second === undefined || !isRecord(second.workItem)) throw new Error('Expected the next Focus item.')
+  const secondSnooze = await focusRequest(
+    `/api/focus/items/${String(second.workItem.teamId)}/${String(second.workItem.id)}/snooze`,
+    'PUT',
+    { expectedVersion: readNumberProperty(second, 'version'), snoozedUntil: input.snoozedUntil },
+    'focus-snooze-past-read-limit-second',
+  )
+  expect(secondSnooze.status).toBe(200)
+  expect(await secondSnooze.json()).toMatchObject({
+    item: { snoozedUntil: input.snoozedUntil, watching: true },
+  })
   // Several reads of a 450-item queue take longer than the default 5 seconds.
 }, 30_000)
 

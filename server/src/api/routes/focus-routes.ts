@@ -2718,6 +2718,26 @@ async function readFocusStoredWatching(
 }
 
 /**
+ * Shows the stored watcher state on an item whose watch state the queue did not read.
+ *
+ * The version is left as is, because the queue already leaves unread watch state out of it.
+ *
+ * @param item - Focus item from the queue.
+ * @param watchingByWorkItemKey - Watcher states the queue read.
+ * @param key - Team-qualified Work Item key of the item.
+ * @param storedWatching - Stored watcher state of the item.
+ * @returns The item, with the stored watcher state when the queue did not read it.
+ */
+function withStoredFocusWatching(
+  item: FocusItem,
+  watchingByWorkItemKey: Readonly<Record<string, boolean>>,
+  key: string,
+  storedWatching: boolean,
+): FocusItem {
+  return Object.hasOwn(watchingByWorkItemKey, key) ? item : { ...item, watching: storedWatching }
+}
+
+/**
  * Requires a watcher mutation or bounded re-read to match the requested Focus state.
  *
  * @param actual - Watcher state observed after the write or bounded re-read.
@@ -3248,12 +3268,17 @@ export function registerFocusRoutes(routeApp: Hono): void {
       const workItemId = readFocusRouteId(c.req.param('workItemId'), 'Focus Work Item ID')
       const now = new Date()
       const input = readFocusSnoozeInput(await readJson<unknown>(c.req), now)
-      const queue = await readFocusQueue(principal, now)
-      const current = requireFocusItem(
+      const { queue, watchingByWorkItemKey } = await readFocusQueueWithWatchers(principal, now)
+      const watcherKey = createFocusWorkItemKey(teamId, workItemId)
+      const queued = requireFocusItem(
         queue,
         teamId,
         workItemId,
       )
+      // A snooze can move a watched item past the watcher read limit, where the queue only shows a
+      // placeholder, so responses, receipts, and recovery use the stored watcher state.
+      const storedWatching = await readFocusStoredWatching(principal, queued)
+      const current = withStoredFocusWatching(queued, watchingByWorkItemKey, watcherKey, storedWatching)
       requireFocusItemCapability(current.capabilities.snooze, 'snooze')
       await reauthorizeFocusItem(principal, current)
       const operation = 'snooze'
@@ -3292,7 +3317,7 @@ export function registerFocusRoutes(routeApp: Hono): void {
           targetIdentity,
           current,
           requireFocusEffectivePolicyFingerprint(queue, current),
-          await readFocusStoredWatching(principal, current),
+          storedWatching,
         )
         const causeFingerprint = createFocusCauseFingerprint(current.signals)
         const state = await workItemDependencies.focusState.getState({
@@ -3332,10 +3357,12 @@ export function registerFocusRoutes(routeApp: Hono): void {
           now,
           mutationIdentity,
         })
-        const item = requireUpdatedFocusItem(
-          await readFocusQueue(principal, now),
-          teamId,
-          workItemId,
+        const reread = await readFocusQueueWithWatchers(principal, now)
+        const item = withStoredFocusWatching(
+          requireUpdatedFocusItem(reread.queue, teamId, workItemId),
+          reread.watchingByWorkItemKey,
+          watcherKey,
+          storedWatching,
         )
         requireFocusSnoozePostcondition(item, causeFingerprint, input.snoozedUntil)
         const response = { item } satisfies UpdateFocusSnoozeResponse
