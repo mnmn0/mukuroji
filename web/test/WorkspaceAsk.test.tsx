@@ -60,6 +60,36 @@ describe('parseWorkspaceAskCandidatesResponse', () => {
       .toThrow(WorkspaceAskApiError)
   })
 
+  test('keeps a GitHub source and rejects a malformed one', () => {
+    const github = workspaceAskCandidatesFixture.candidates[2]
+    expect(github?.source.type).toBe('github-activity')
+    expect(() => parseWorkspaceAskCandidatesResponse({
+      ...workspaceAskCandidatesFixture,
+      candidates: [{ ...github, source: { ...github?.source, itemId: '../x' } }],
+    })).toThrow(WorkspaceAskApiError)
+    expect(() => parseWorkspaceAskCandidatesResponse({
+      ...workspaceAskCandidatesFixture,
+      candidates: [{ ...github, externalUrl: 'https://github.com.attacker.example/x' }],
+    })).toThrow(WorkspaceAskApiError)
+  })
+
+  test('rejects a timeline event with an unreadable time or a link that leaves the app', () => {
+    const { timeline } = workspaceAskCandidatesFixture
+    const [first] = timeline.events
+    expect(() => parseWorkspaceAskCandidatesResponse({
+      ...workspaceAskCandidatesFixture,
+      timeline: { ...timeline, events: [{ ...first, at: 'yesterday' }] },
+    })).toThrow(WorkspaceAskApiError)
+    expect(() => parseWorkspaceAskCandidatesResponse({
+      ...workspaceAskCandidatesFixture,
+      timeline: { ...timeline, events: [{ ...first, href: 'https://attacker.example/' }] },
+    })).toThrow(WorkspaceAskApiError)
+    expect(() => parseWorkspaceAskCandidatesResponse({
+      ...workspaceAskCandidatesFixture,
+      timeline: { ...timeline, agentRuns: { count: -1 } },
+    })).toThrow(WorkspaceAskApiError)
+  })
+
   test('rejects an unknown source type', () => {
     const [first] = workspaceAskCandidatesFixture.candidates
     expect(() => parseWorkspaceAskCandidatesResponse({
@@ -92,6 +122,25 @@ describe('AskWorkspaceView', () => {
     expect(html).toContain('MK-12 ログイン画面の不具合を直す')
     expect(html).toContain('https://example.slack.com/archives/C0123456789/p1764374400000100')
     expect(html).toContain(t('workspaceAsk.answer'))
+  })
+
+  test('shows the named Work Item timeline with its recorded time, AI cost, and GitHub link', () => {
+    const html = render({ candidates: workspaceAskCandidatesFixture })
+    expect(html).toContain('What happened on MK-12')
+    expect(html).toContain('4 h 30 min in 4 entries')
+    expect(html).toContain('$0.84')
+    expect(html).toContain('https://github.com/acme/app/pull/128')
+    expect(html).toContain(t('workspaceAsk.candidates.openGitHub'))
+  })
+
+  test('says when the AI cost of the runs is hidden', () => {
+    const html = render({
+      candidates: {
+        ...workspaceAskCandidatesFixture,
+        timeline: { ...workspaceAskCandidatesFixture.timeline, agentRuns: { count: 2, costPartial: true } },
+      },
+    })
+    expect(html).toContain(t('workspaceAsk.timeline.costHidden'))
   })
 
   test('lists the sources without the AI answer while the Workspace AI gate is off', () => {

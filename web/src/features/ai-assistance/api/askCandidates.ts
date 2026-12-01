@@ -152,7 +152,7 @@ function parseTimeline(value: unknown): WorkspaceAskTimeline {
 function parseTimelineEvent(value: unknown): WorkspaceAskTimelineEvent {
   if (
     !isRecord(value) ||
-    typeof value.at !== 'string' ||
+    !isTimestamp(value.at) ||
     !isTimelineEventKind(value.kind) ||
     typeof value.title !== 'string' ||
     typeof value.href !== 'string' ||
@@ -177,7 +177,7 @@ function parseTimelineEvent(value: unknown): WorkspaceAskTimelineEvent {
  * @returns The effort.
  */
 function parseEffort(value: unknown): WorkspaceAskTimelineEffort {
-  if (!isRecord(value) || !isCount(value.recordedMinutes) || !isCount(value.entryCount) || typeof value.since !== 'string') {
+  if (!isRecord(value) || !isCount(value.recordedMinutes) || !isCount(value.entryCount) || !isTimestamp(value.since)) {
     throw new WorkspaceAskApiError(200, 'The question response was malformed.')
   }
   return { recordedMinutes: value.recordedMinutes, entryCount: value.entryCount, since: value.since }
@@ -191,6 +191,16 @@ function parseEffort(value: unknown): WorkspaceAskTimelineEffort {
  */
 function isTimelineEventKind(value: unknown): value is WorkspaceAskTimelineEventKind {
   return WORKSPACE_ASK_TIMELINE_EVENT_KINDS.some((kind) => kind === value)
+}
+
+/**
+ * Reports whether a value is a time the screen can format.
+ *
+ * @param value - Unknown value.
+ * @returns Whether it is a parseable timestamp.
+ */
+function isTimestamp(value: unknown): value is string {
+  return typeof value === 'string' && !Number.isNaN(Date.parse(value))
 }
 
 /**
