@@ -1,5 +1,6 @@
 import {
   isWorkspaceAskExternalUrl,
+  type SearchEntityType,
   parseWorkspaceAskCandidatesRequest,
   type SlackChannelTarget,
   type SlackMessageView,
@@ -17,10 +18,11 @@ import {
   type SlackMessageReadPorts,
 } from '../../modules/slack-ingest'
 import { isTeamIssueNotFoundError } from '../../modules/work-items'
-import { findWorkspaceAskCandidates, type WorkspaceAskPorts } from '../../modules/workspace-ask'
+import { WorkspaceAccessError } from '../../modules/workspace-access/workspace-access'
+import { findWorkspaceAskCandidates, type WorkspaceAskPorts, type WorkspaceAskSearchHit } from '../../modules/workspace-ask'
 import { developerPlatformDependencies, workItemDependencies } from '../shared/app-dependencies'
-import type { PublicAskService } from '../../modules/developer-platform/public-api'
-import { resolveDeveloperCredentialPrincipal } from '../shared/developer-platform-access'
+import { PublicApiServiceError, type PublicAskService } from '../../modules/developer-platform/public-api'
+import { resolveWorkspaceMemberPrincipal } from '../shared/developer-platform-access'
 import { readBearerAccessToken, readJson } from '../shared/http'
 import { requireWorkspaceBusinessRead, type WorkspacePrincipal } from '../shared/project-access'
 import { authenticateWorkspacePrincipal } from '../shared/request-authorization'
@@ -192,29 +194,59 @@ async function readSearchResultCandidate(
 }
 
 /**
+ * The caller's principal for each kind of question source. Each kind is authorized with its own
+ * permission, so a role that grants only Documents never reads a Work Item and the reverse
+ * (ADR 0124). A kind the caller cannot read is left out.
+ */
+type WorkspaceAskAccess = {
+  /** Principal authorized for Work Items, their comments, and the Slack channels mapped to them. */
+  workItems?: WorkspacePrincipal
+  /** Principal authorized for Documents. */
+  documents?: WorkspacePrincipal
+}
+
+/** Search entity types each kind of access may return. */
+const WORK_ITEM_ENTITY_TYPES = ['work-item', 'comment'] as const
+/** Search entity types that Document access may return. */
+const DOCUMENT_ENTITY_TYPES = ['document'] as const
+
+/**
  * Builds the question reads for a caller, each evaluated with the caller's current permissions
- * (ADR 0124).
+ * for that kind of source (ADR 0124).
  *
- * @param principal - Caller.
+ * @param access - Caller's principal for each kind of source.
  * @returns Ports of the question use case.
  */
-function createWorkspaceAskPorts(principal: WorkspacePrincipal): WorkspaceAskPorts {
-  const slackPorts = createSlackReadPorts(principal)
+function createWorkspaceAskPorts(access: WorkspaceAskAccess): WorkspaceAskPorts {
+  const workItemPrincipal = access.workItems
+  const documentPrincipal = access.documents
+  const slackPorts = workItemPrincipal ? createSlackReadPorts(workItemPrincipal) : undefined
   let searchContext: ReturnType<typeof createWorkspaceSearchContext> | undefined
-  const documentAccess = () => {
+  const documentAccess = (principal: WorkspacePrincipal) => () => {
     searchContext ??= createWorkspaceSearchContext(principal)
     return searchContext
   }
+  // One search covers both kinds when the same principal reads both.
+  const searches: Array<{ principal: WorkspacePrincipal, entityTypes: SearchEntityType[] }> =
+    workItemPrincipal && workItemPrincipal === documentPrincipal
+      ? [{ principal: workItemPrincipal, entityTypes: [...ASKABLE_ENTITY_TYPES] }]
+      : [
+          ...(workItemPrincipal ? [{ principal: workItemPrincipal, entityTypes: [...WORK_ITEM_ENTITY_TYPES] }] : []),
+          ...(documentPrincipal ? [{ principal: documentPrincipal, entityTypes: [...DOCUMENT_ENTITY_TYPES] }] : []),
+        ]
   return {
-    resolveWorkItemKey: async (key) => await resolveReadableWorkItemKey(principal, key),
-    readWorkItem: async (teamId, workItemId) => await readWorkItemCandidate(principal, teamId, workItemId),
+    resolveWorkItemKey: async (key) =>
+      workItemPrincipal ? await resolveReadableWorkItemKey(workItemPrincipal, key) : undefined,
+    readWorkItem: async (teamId, workItemId) =>
+      workItemPrincipal ? await readWorkItemCandidate(workItemPrincipal, teamId, workItemId) : undefined,
     async listKeySlackMessages(key, limit) {
-      const mentions = await listWorkItemSlackMessages(principal.directoryId, key, slackPorts)
+      if (!workItemPrincipal || !slackPorts) return []
+      const mentions = await listWorkItemSlackMessages(workItemPrincipal.directoryId, key, slackPorts)
       const channels = new Map<string, { mappingRevision: number, target: SlackChannelTarget } | undefined>()
       const candidates: WorkspaceAskCandidate[] = []
       for (const message of mentions.messages.slice(0, limit)) {
         if (!channels.has(message.channelId)) {
-          channels.set(message.channelId, await readReadableChannel(principal.directoryId, message.channelId, slackPorts))
+          channels.set(message.channelId, await readReadableChannel(workItemPrincipal.directoryId, message.channelId, slackPorts))
         }
         const channel = channels.get(message.channelId)
         if (channel) candidates.push(toSlackCandidate(message, channel.mappingRevision, channel.target))
@@ -222,22 +254,93 @@ function createWorkspaceAskPorts(principal: WorkspacePrincipal): WorkspaceAskPor
       return candidates
     },
     async searchWorkspace(term, limit) {
-      const page = await searchWorkspaceForPrincipal(
-        principal,
-        { keyword: term, entityTypes: [...ASKABLE_ENTITY_TYPES] },
-        { limit },
-      )
-      return page.results.map((result) => ({ identity: JSON.stringify([result.entityType, result.id]), result }))
+      const hits: WorkspaceAskSearchHit[] = []
+      for (const search of searches) {
+        const page = await searchWorkspaceForPrincipal(
+          search.principal,
+          { keyword: term, entityTypes: search.entityTypes },
+          { limit },
+        )
+        for (const result of page.results) {
+          hits.push({ identity: JSON.stringify([result.entityType, result.id]), result })
+        }
+      }
+      return hits
     },
-    readSearchHit: async (hit) => await readSearchResultCandidate(principal, hit.result, documentAccess),
+    async readSearchHit(hit) {
+      const principal = hit.result.entityType === 'document' ? documentPrincipal : workItemPrincipal
+      if (!principal) return undefined
+      return await readSearchResultCandidate(principal, hit.result, documentAccess(principal))
+    },
     async searchSlack(terms, limit) {
-      const matches = await searchSlackMessages(principal.directoryId, terms, limit, slackPorts)
+      if (!workItemPrincipal || !slackPorts) return []
+      const matches = await searchSlackMessages(workItemPrincipal.directoryId, terms, limit, slackPorts)
       return matches.map((match) => ({
         candidate: toSlackCandidate(match.message, match.mappingRevision, match.target),
         score: match.score,
       }))
     },
   }
+}
+
+/**
+ * Reports whether an error only means the caller lacks one permission, so the question goes on
+ * with the other kinds of sources.
+ *
+ * @param error - Error from resolving a principal.
+ * @returns Whether the permission is denied.
+ */
+function isPermissionDenied(error: unknown): boolean {
+  return (error instanceof WorkspaceAccessError || error instanceof PublicApiServiceError) && error.status === 403
+}
+
+/**
+ * Resolves the member's principal for each kind of source with that kind's own permission,
+ * evaluating Team and Project scoped Enterprise grants.
+ *
+ * @param workspaceId - Workspace ID.
+ * @param memberUserId - Member's user key.
+ * @returns Principal per kind; fails with the first denial when the member can read neither.
+ */
+async function resolveWorkspaceAskAccess(workspaceId: string, memberUserId: string): Promise<WorkspaceAskAccess> {
+  const resolve = async (permission: 'work-items.read' | 'documents.read') => {
+    try {
+      return {
+        principal: await resolveWorkspaceMemberPrincipal(workspaceId, memberUserId, {
+          permission,
+          ...(permission === 'documents.read' ? { alternativePermissions: ['documents.write', 'documents.manage'] } : {}),
+          evaluateProjectScopes: true,
+        }),
+      }
+    } catch (error) {
+      if (isPermissionDenied(error)) return { error }
+      throw error
+    }
+  }
+  const [workItems, documents] = await Promise.all([resolve('work-items.read'), resolve('documents.read')])
+  if (!workItems.principal && !documents.principal) throw workItems.error
+  return {
+    ...(workItems.principal ? { workItems: workItems.principal } : {}),
+    ...(documents.principal ? { documents: documents.principal } : {}),
+  }
+}
+
+/**
+ * Resolves a signed-in member's access per kind of source. A member without Enterprise roles
+ * reads with their Workspace and Project roles, the same for every kind; a member with Enterprise
+ * roles has each kind evaluated with its own permission and scoped grants.
+ *
+ * @param principal - Authenticated member.
+ * @returns Principal per kind.
+ */
+async function resolveSignedInWorkspaceAskAccess(principal: WorkspacePrincipal): Promise<WorkspaceAskAccess> {
+  if (principal.isSystemAdmin ||
+    principal.enterpriseAuthorizationEvaluation === undefined ||
+    principal.principalKind === 'service-account' ||
+    principal.principalKind === 'break-glass') {
+    return { workItems: principal, documents: principal }
+  }
+  return await resolveWorkspaceAskAccess(principal.directoryId, principal.userKey)
 }
 
 /**
@@ -277,12 +380,8 @@ function toSlackCandidate(
 export function createCanonicalPublicAskService(): PublicAskService {
   return {
     async findCandidates(credential, question) {
-      const principal = await resolveDeveloperCredentialPrincipal(credential, {
-        permission: 'work-items.read',
-        alternativePermissions: ['documents.read', 'documents.write', 'documents.manage'],
-        evaluateProjectScopes: true,
-      })
-      return await findWorkspaceAskCandidates(question, createWorkspaceAskPorts(principal))
+      const access = await resolveWorkspaceAskAccess(credential.workspaceId, credential.subjectUserId)
+      return await findWorkspaceAskCandidates(question, createWorkspaceAskPorts(access))
     },
   }
 }
@@ -310,7 +409,8 @@ export function registerWorkspaceAskRoutes(routeApp: Hono): void {
       const principal = await authenticateWorkspacePrincipal(accessToken, undefined, c)
       requireWorkspaceBusinessRead(principal)
       c.header('Cache-Control', 'private, no-store')
-      return c.json(await findWorkspaceAskCandidates(request.question, createWorkspaceAskPorts(principal)))
+      const access = await resolveSignedInWorkspaceAskAccess(principal)
+      return c.json(await findWorkspaceAskCandidates(request.question, createWorkspaceAskPorts(access)))
     } catch (error) {
       return toWorkspaceSearchErrorResponse(c, error)
     }

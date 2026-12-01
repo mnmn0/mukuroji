@@ -48,6 +48,10 @@ AI の費用は既存の月次上限（ADR 0101）に入る。
 
 - 候補も回答も、質問した人の現在の権限で読む。Slack の発言は channel の対応先（Team / Project）の
   viewer 以上だけが読める（`canReadSlackChannelTarget`、ADR 0113 と同じ）。
+- 根拠の種類ごとに、その種類の権限で読む。Enterprise の role を持つ member と Public API の
+  credential は、Work Item・コメント・Slack を `work-items.read`、Document を `documents.read`
+  （`documents.write`・`documents.manage` でも可）で Team / Project 単位の付与まで評価した principal で
+  読む。Document だけの role で Work Item は読めず、その逆もない。どちらも読めないときだけ 403 にする。
 - 保存時の ConditionCheck:
   - Work Item: 既存どおり Work Item の `revision`。
   - コメント: 親 Work Item の `revision` と、コメント row の `version`、`deletedAt` がないこと。
@@ -55,7 +59,8 @@ AI の費用は既存の月次上限（ADR 0101）に入る。
     channel の付け替え・発言の編集・削除で、生成中の回答は保存されない。
 - Slack の発言の引用は、アプリ内の link を channel の対応先の Team / Project の概要にし、Slack の
   permalink は別の `externalUrl` に持つ。`externalUrl` は https・認証情報と port なし・
-  `*.slack.com` の host だけを受け、Server と Web の両方で検査する。
+  `*.slack.com` の host だけを受け、候補を返す Server・回答の検証・MCP・Web が contracts の同じ関数
+  （`isWorkspaceAskExternalUrl`）で検査する。条件に合わない permalink は候補から外す。
 
 ### MCP
 

@@ -1,6 +1,10 @@
 import { afterEach, expect, test } from 'bun:test'
+import type { EnterprisePermissionId, EnterpriseRoleAssignment } from '@mukuroji/contracts'
+import type { AuthenticatedDeveloperCredential } from '../modules/developer-platform/application/ports'
+import { InMemoryEnterpriseIdentityClient } from '../modules/enterprise-identity/enterprise-identity'
 import { InMemorySlackIngestStore } from '../modules/slack-ingest/adapter-out/in-memory/in-memory-slack-ingest-store'
 import type { WorkspaceSearchClient, WorkspaceSearchQueryInput } from '../modules/workspace-search/workspace-search'
+import { createCanonicalPublicAskService } from './routes/workspace-ask-routes'
 import { createApiTestHarness } from './test-support/api-test-harness'
 
 const {
@@ -8,6 +12,7 @@ const {
   configureFakeProjectClients,
   getTestAppDependencies,
   resetTestApp,
+  runWithTestAppDependencies,
   setTestAppDependencies,
 } = createApiTestHarness()
 
@@ -147,4 +152,102 @@ test('drops a stored permalink that is not a Slack link', async () => {
     candidates: [expect.objectContaining({ source: expect.objectContaining({ type: 'slack-message', channelId: 'C0VISIBLE1' }) })],
   })
   expect(JSON.stringify(body)).not.toContain('attacker')
+})
+
+/**
+ * Creates an Enterprise identity whose only grant is one custom role at the refero Project.
+ *
+ * @param permissions - Permissions of the role.
+ * @returns Enterprise identity client.
+ */
+async function createProjectRoleIdentity(permissions: EnterprisePermissionId[]) {
+  const identity = new InMemoryEnterpriseIdentityClient()
+  const now = '2026-11-29T00:00:00.000Z'
+  await identity.putCustomRole({
+    workspaceId: WORKSPACE_ID, roleId: 'custom:reader', name: 'reader', permissions,
+    guestAssignable: false, revision: 1, createdAt: now, updatedAt: now,
+  })
+  return new Proxy(identity, {
+    get(target, property) {
+      if (property === 'getSnapshot') {
+        return async (workspaceId: string) => {
+          const snapshot = await target.getSnapshot(workspaceId)
+          const assignment: EnterpriseRoleAssignment = {
+            workspaceId: WORKSPACE_ID,
+            assignmentId: 'reader-assignment',
+            principalKind: 'member',
+            principalId: 'demo@example.com',
+            roleId: 'custom:reader',
+            scope: { workspaceId: WORKSPACE_ID, kind: 'project', targetId: 'refero' },
+            source: 'direct',
+          }
+          return { ...snapshot, roleAssignments: [assignment] }
+        }
+      }
+      const value = Reflect.get(target, property, target)
+      return typeof value === 'function' ? value.bind(target) : value
+    },
+  })
+}
+
+test('a Document-only role never reads Work Items through the Public API', async () => {
+  configureFakeProjectClients(true, {
+    directoryId: WORKSPACE_ID,
+    projectAccesses: [{ projectId: 'refero', role: 'viewer' }],
+    role: 'viewer',
+    workspaceRole: 'member',
+  })
+  const credential: AuthenticatedDeveloperCredential = {
+    kind: 'api-key', workspaceId: WORKSPACE_ID, credentialId: 'agent-key', subjectUserId: 'demo@example.com', scopes: ['work-items:read'],
+  }
+  /**
+   * Asks through the Public API with one Project-scoped role.
+   *
+   * @param permissions - Permissions of the role.
+   * @returns Candidate source types.
+   */
+  const askWith = async (permissions: EnterprisePermissionId[]) => {
+    setTestAppDependencies({
+      enterpriseIdentity: await createProjectRoleIdentity(permissions),
+      workspaceSearch: createSearch([{ entityType: 'work-item', id: 'team/core-team/issue/task-1', teamId: 'core-team', title: 'Login fix' }], []),
+      slackIngest: { ...getTestAppDependencies().developerPlatform.slackIngest, store: new InMemorySlackIngestStore() },
+    })
+    const result = await runWithTestAppDependencies(() => createCanonicalPublicAskService().findCandidates(credential, 'ログイン画面'))
+    return result.candidates.map((candidate) => candidate.source.type)
+  }
+
+  expect(await askWith(['documents.read'])).toEqual([])
+  expect(await askWith(['work-items.read'])).toEqual(['work-item'])
+})
+
+test('the Web route reads Work Items through a Project-scoped Enterprise role', async () => {
+  configureFakeProjectClients(true, {
+    directoryId: WORKSPACE_ID,
+    projectAccesses: [{ projectId: 'refero', role: 'viewer' }],
+    role: 'viewer',
+    workspaceRole: 'member',
+  })
+  /**
+   * Asks through the Web route with one Project-scoped role.
+   *
+   * @param permissions - Permissions of the role.
+   * @returns Candidate source types.
+   */
+  const askWith = async (permissions: EnterprisePermissionId[]) => {
+    setTestAppDependencies({
+      enterpriseIdentity: await createProjectRoleIdentity(permissions),
+      workspaceSearch: createSearch([{ entityType: 'work-item', id: 'team/core-team/issue/task-1', teamId: 'core-team', title: 'Login fix' }], []),
+      slackIngest: { ...getTestAppDependencies().developerPlatform.slackIngest, store: new InMemorySlackIngestStore() },
+    })
+    const response = await ask('ログイン画面')
+    expect(response.status).toBe(200)
+    const body: unknown = await response.json()
+    const candidates = typeof body === 'object' && body !== null && 'candidates' in body && Array.isArray(body.candidates)
+      ? body.candidates
+      : []
+    return candidates.map((candidate: unknown) => JSON.stringify(candidate).includes('"type":"work-item"') ? 'work-item' : 'other')
+  }
+
+  expect(await askWith(['work-items.read'])).toEqual(['work-item'])
+  expect(await askWith(['documents.read'])).toEqual([])
 })
