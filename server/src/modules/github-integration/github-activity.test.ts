@@ -1554,6 +1554,21 @@ test('reads the documents after one that fails, and reports the failure once the
   expect((await store.getActivity(WORKSPACE_ID, { repositoryId: '42', itemType: 'document', itemId: githubDocumentItemId('docs/b.md') }))?.kind).toBe('record')
 })
 
+test('reads the documents after fifty that keep failing', async () => {
+  const { store, gateway, dependencies } = await fixtures()
+  gateway.files = Array.from({ length: 51 }, (_, index) => ({ path: `docs/${index}.md`, blobSha: String(index % 10).repeat(40) }))
+  gateway.documents.set('docs/50.md', read({
+    itemType: 'document', itemId: githubDocumentItemId('docs/50.md'), kind: 'document', title: 'L', text: 'MK-5', path: 'docs/50.md', blobSha: '0'.repeat(40),
+  }))
+  const readDocument = gateway.readDocument.bind(gateway)
+  gateway.readDocument = async (target, branch, path, syncedAt) => {
+    if (path !== 'docs/50.md') throw new Error('GitHub is unavailable.')
+    return readDocument(target, branch, path, syncedAt)
+  }
+  await expect(compareGitHubRepository(dependencies, WORKSPACE_ID, link, reference, new Date('2026-11-28T05:00:00Z'))).rejects.toThrow('GitHub is unavailable.')
+  expect((await store.getActivity(WORKSPACE_ID, { repositoryId: '42', itemType: 'document', itemId: githubDocumentItemId('docs/50.md') }))?.kind).toBe('record')
+})
+
 test('keeps the documents left unread after a failed read for the next hourly run, and reports the failure', async () => {
   const { store, gateway, dependencies } = await fixtures()
   gateway.files = [{ path: 'docs/a.md', blobSha: '1'.repeat(40) }, { path: 'docs/b.md', blobSha: '2'.repeat(40) }]

@@ -53,6 +53,12 @@ const PULL_REQUEST_RETRIES_MAX = 50
 /** Most documents one job or comparison reads. */
 const DOCUMENT_READS_MAX = 50
 
+/**
+ * Most document reads, failed ones included, one comparison makes, so documents that keep
+ * failing do not take every read from the ones listed after them.
+ */
+const DOCUMENT_READ_ATTEMPTS_MAX = DOCUMENT_READS_MAX * 2
+
 /** Most items of an unlinked repository one reconcile run removes. */
 const PURGE_BATCH = 500
 
@@ -151,7 +157,7 @@ export async function processGitHubActivityJob(
         const patterns = link.documentPaths ?? GITHUB_DEFAULT_DOCUMENT_PATHS
         const paths = job.paths.filter((candidate) => isGitHubDocumentPath(candidate, patterns)).slice(0, DOCUMENT_READS_MAX)
         // A push names at most a bounded number of documents, so all of them are read whatever the time.
-        const reads = await readDocuments(dependencies, link, reference, job.branch, paths, clock, () => true)
+        const reads = await readDocuments(dependencies, link, reference, job.branch, paths, clock, () => true, DOCUMENT_READS_MAX)
         for (const document of reads?.documents ?? []) await applyDocument(writer, document.target, document.result, document.syncedAt)
         if (reads?.error !== undefined) throw reads.error
       }
@@ -752,8 +758,10 @@ async function compareDocuments(
     const version = stored.get(documentIdentity(link, file.path).itemId)
     return !(version?.blobSha === file.blobSha && (version.tombstone || version.branch === branch))
   })
-  const changed = outdated.slice(0, DOCUMENT_READS_MAX).map((file) => file.path)
-  const reads = await readDocuments(dependencies, link, reference, branch, changed, clock, () => clock.canRead())
+  // Failed reads do not count toward the read cap, so documents that keep failing at the head of
+  // the list do not keep the ones after them unread.
+  const changed = outdated.slice(0, DOCUMENT_READ_ATTEMPTS_MAX).map((file) => file.path)
+  const reads = await readDocuments(dependencies, link, reference, branch, changed, clock, () => clock.canRead(), DOCUMENT_READS_MAX)
   // The default branch changed while the documents were read: what was read belongs to a branch
   // that is no longer the default, so none of it is written, and neither is any removal. The
   // next comparison, at the next hourly reconcile, reads them from the new branch.
@@ -803,6 +811,7 @@ type DocumentRead = {
  * @param clock - Clock of this run, which times each read.
  * @param continueWhile - Whether to read the next document; a comparison stops once half its time
  * is gone, so what was read is left time to write.
+ * @param readsMax - Most documents to read; failed reads do not count.
  * @returns The reads that succeeded and the first that failed; or `null` when the branch is no
  *   longer the default.
  */
@@ -814,11 +823,12 @@ async function readDocuments(
   paths: readonly string[],
   clock: RunClock,
   continueWhile: () => boolean,
+  readsMax: number,
 ): Promise<{ documents: DocumentRead[], error?: unknown } | null> {
   const documents: DocumentRead[] = []
   let error: unknown
   for (const path of paths) {
-    if (!continueWhile()) break
+    if (documents.length >= readsMax || !continueWhile()) break
     const syncedAt = clock.readTime()
     try {
       documents.push({ target: documentIdentity(link, path), result: await dependencies.gateway.readDocument(reference, branch, path, syncedAt), syncedAt })

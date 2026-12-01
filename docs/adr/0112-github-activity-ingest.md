@@ -170,7 +170,8 @@ ADR 0079 と同じく Planning table の Workspace の partition に置く。新
     一覧がその pull request を読み直して補う。続きの位置を使うのは読み直し待ちの pull request を読むときだけで、一覧に出た
     pull request は位置を使わず最初から書く（一覧に出たのは位置を残した後に更新されたからで、位置がずれている場合がある）。
   - 文書は 3 つの一覧より先に照合する（一覧が毎回時間を使い切って文書が読まれないままになるのを防ぐ）。
-    default branch の tree を読み、文書の path に合う file のうち、保存済みの blob SHA か branch が違うものを 50 file まで、
+    default branch の tree を読み、文書の path に合う file のうち、保存済みの blob SHA か branch が違うものを 50 file まで
+    （読めなかった file は数えず、失敗を含めて 100 回まで。読み続けて失敗する file が先頭にあっても後ろの file を読む）、
     照合の時間の半分（1 分）までに読む。読み残したとき（50 file を超えて変わっていたときや、読む途中で既定ブランチが
     変わったときも）は cursor に `unfinished` を残し、次の毎時に続ける。
     途中の file の読み取りが失敗しても残りの file は読み続け（失敗し続ける 1 つの file が後ろの file を止めないように）、読めた文書を書き、
