@@ -2408,6 +2408,46 @@ test('recovers a committed snooze when receipt completion failed', async () => {
   })).snoozes).toHaveLength(1)
 })
 
+test('recovers a committed snooze on a watched item that the snooze moved past the watcher read budget', async () => {
+  const { developerPlatform } = configureFocusSources('member', undefined, 450)
+  configureFakeAuthenticatedUser({
+    email: 'sato@example.com',
+    'custom:directory_id': 'user#demo@example.com',
+  })
+  const focusState = new InMemoryFocusStateClient()
+  setTestAppDependencies({
+    focusState,
+    idempotency: createSingleCompletionFailure(developerPlatform.idempotency),
+    collaboration: createCollaborationStub({
+      async getMemberWatcherState() {
+        return createWatcherState(true)
+      },
+    }),
+  })
+  const queue: unknown = await (await focusRequest('/api/focus')).json()
+  if (!isRecord(queue) || !Array.isArray(queue.sections)) throw new Error('Expected Focus sections.')
+  const first = queue.sections.flatMap((section) =>
+    isRecord(section) && Array.isArray(section.items) ? section.items.filter(isRecord) : []
+  )[0]
+  if (first === undefined || !isRecord(first.workItem)) throw new Error('Expected the first Focus item.')
+  expect(first.watching).toBe(true)
+  const path = `/api/focus/items/${String(first.workItem.teamId)}/${String(first.workItem.id)}/snooze`
+  const input = {
+    expectedVersion: readNumberProperty(first, 'version'),
+    snoozedUntil: createFocusSnoozeTime(5),
+  }
+
+  // The snooze moves the item to Snoozed, behind the 449 other items, so its watch state is no
+  // longer read. Recovery must still match the identity the first attempt stored.
+  const failed = await focusRequest(path, 'PUT', input, 'focus-snooze-past-read-limit')
+  expect(failed.status).toBe(503)
+  const retry = await focusRequest(path, 'PUT', input, 'focus-snooze-past-read-limit')
+  expect(retry.status).toBe(200)
+  expect(retry.headers.get('Idempotency-Replayed')).toBe('true')
+  expect(await retry.json()).toMatchObject({ item: { snoozedUntil: input.snoozedUntil } })
+  // Several reads of a 450-item queue take longer than the default 5 seconds.
+}, 30_000)
+
 test('rejects a snooze wake time beyond the bounded retention window', async () => {
   configureFocusSources()
   const currentResponse = await focusRequest('/api/focus')

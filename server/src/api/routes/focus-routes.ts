@@ -861,6 +861,8 @@ function createFocusMutationRecoveryIdentity(
  * @param targetIdentity - Opaque Work Item target identity.
  * @param item - Current permission-filtered Focus item.
  * @param effectivePolicyFingerprint - Current effective policy fingerprint.
+ * @param storedWatching - Stored watcher state of the item. A snooze uses it instead of
+ *   `item.watching`, which is only a placeholder once the item falls past the watcher read limit.
  * @returns Lowercase SHA-256 mutation identity.
  */
 function createFocusItemMutationRecoveryIdentity(
@@ -869,6 +871,7 @@ function createFocusItemMutationRecoveryIdentity(
   targetIdentity: string,
   item: FocusItem,
   effectivePolicyFingerprint: string,
+  storedWatching: boolean,
 ): string {
   const signals = item.signals.map((signal) => ({
     ...signal,
@@ -882,7 +885,7 @@ function createFocusItemMutationRecoveryIdentity(
     },
   }))
   const operationStableEvidence = operation === 'snooze'
-    ? { watching: item.watching }
+    ? { watching: storedWatching }
     : {
         section: item.section,
         snoozeRevision: item.snoozeRevision,
@@ -2687,6 +2690,34 @@ async function readFocusWatchingByWorkItemKey(
 }
 
 /**
+ * Reads the viewer's stored watcher state for one Focus item, whatever its place in the queue.
+ *
+ * @param principal - Current authenticated Workspace principal.
+ * @param item - Focus item whose Work Item is read.
+ * @returns Whether the viewer watches the Work Item.
+ */
+async function readFocusStoredWatching(
+  principal: WorkspacePrincipal,
+  item: FocusItem,
+): Promise<boolean> {
+  const state = await workItemDependencies.collaboration.getMemberWatcherState({
+    entityKey: createWorkItemCollaborationEntityKey(
+      principal.directoryId,
+      item.workItem.teamId,
+      item.workItem.id,
+    ),
+    memberKey: principal.userKey,
+    projectEntityKey: item.workItem.assignedProjectId
+      ? createProjectCollaborationEntityKey(
+          principal.directoryId,
+          item.workItem.assignedProjectId,
+        )
+      : undefined,
+  })
+  return state.subscribed
+}
+
+/**
  * Requires a watcher mutation or bounded re-read to match the requested Focus state.
  *
  * @param actual - Watcher state observed after the write or bounded re-read.
@@ -3261,6 +3292,7 @@ export function registerFocusRoutes(routeApp: Hono): void {
           targetIdentity,
           current,
           requireFocusEffectivePolicyFingerprint(queue, current),
+          await readFocusStoredWatching(principal, current),
         )
         const causeFingerprint = createFocusCauseFingerprint(current.signals)
         const state = await workItemDependencies.focusState.getState({
@@ -3388,11 +3420,7 @@ export function registerFocusRoutes(routeApp: Hono): void {
           ? current
           : {
               ...current,
-              watching: (await workItemDependencies.collaboration.getMemberWatcherState({
-                entityKey,
-                memberKey: principal.userKey,
-                projectEntityKey,
-              })).subscribed,
+              watching: await readFocusStoredWatching(principal, current),
             }
         const item = replayFocusItemMutation(replayed, operation, outcome)
         c.header('Idempotency-Replayed', 'true')
@@ -3410,6 +3438,8 @@ export function registerFocusRoutes(routeApp: Hono): void {
           targetIdentity,
           current,
           requireFocusEffectivePolicyFingerprint(queue, current),
+          // A watch change leaves the watch state out of its identity.
+          current.watching,
         )
         const storedWatcher = await workItemDependencies.collaboration
           .getMemberWatcherState({
