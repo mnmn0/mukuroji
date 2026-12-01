@@ -282,6 +282,17 @@ test('tells the user when the channel or access changed before the record commit
   expect(JSON.stringify(await response.json())).toContain('対応先か権限が変わった')
 })
 
+test('keeps the form open when the record fails without an HTTP status', async () => {
+  configureFakeProjectClients(true)
+  const projectId = await readProjectId()
+  useSlack(projectId)
+  watchDecisionCreates(new Error('connection reset'))
+
+  const response = await interact(submission(projectId))
+  expect(response.status).toBe(200)
+  expect(await response.json()).toMatchObject({ response_action: 'errors' })
+})
+
 test('does not record for a Slack user whose email is not an active member', async () => {
   configureFakeProjectClients(true, { inactiveWorkspaceMemberKeys: ['former@example.com'] })
   const projectId = await readProjectId()

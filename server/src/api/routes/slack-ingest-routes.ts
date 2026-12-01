@@ -256,11 +256,13 @@ async function recordSlackDecision(c: Context, request: SlackDecisionRecordReque
       return { status: 'refused', reason: readErrorCode(error) === 'ProjectDecisionEntryIdempotencyConflict' ? 'conflict' : 'changed' }
     }
     if (status === 413) return { status: 'refused', reason: 'full' }
-    if (status !== undefined && status >= 500) {
-      console.warn('Slack decision could not be recorded.', { status })
-      return { status: 'refused', reason: 'unavailable' }
-    }
-    throw error
+    // A 5xx or an error without a status, such as a dropped DynamoDB call, keeps the form open: the
+    // same modal sends the same idempotency key, so a record that did commit is not repeated.
+    console.warn('Slack decision could not be recorded.', {
+      status,
+      error: error instanceof Error ? { name: error.name, message: error.message } : 'unknown',
+    })
+    return { status: 'refused', reason: 'unavailable' }
   }
 }
 
