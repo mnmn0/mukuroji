@@ -11,6 +11,7 @@ export const workspaceNavPaths: Record<SidebarNavId, string> = {
   'work-items': '/work-items',
   inbox: '/inbox',
   reviews: '/reviews',
+  ask: '/ask',
   requests: '/requests',
   customers: '/customers',
   collections: '/collections',

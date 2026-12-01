@@ -133,6 +133,7 @@
 | [0109](0109-work-item-web-links-in-planning-table.md) | Work Item の URL リンクを Planning table の 1 row に置き、Public API と MCP から work-items scope で読み書きする | 提案 |
 | [0110](0110-analytics-earned-value-metrics.md) | Analytics の EVM（SPI / CPI / EAC）は query のたびに管理する Project の予算レポートの値を読み、その Project の集合を snapshot の scope に固定する | 提案 |
 | [0111](0111-agent-run-cost-visibility.md) | coding agent の推定費用は Workspace 管理者・Team manager・Project manager・Run の本人に、それぞれの範囲で見せる | 提案 |
+| [0112](0112-github-activity-ingest.md) | GitHub の issue・pull request・コメント・レビュー・CI・commit・repo の文書を読み取り専用の写しとして Planning table に置き、Work Item key で引く | 採用 |
 | [0113](0113-slack-channel-ingest.md) | Slack の channel の発言を社内 Slack app の Events API で受け、Team / Project に対応づけて保存する | 提案 |
 | [0114](0114-project-decision-log.md) | 意思決定ログを Planning table の1決定1行で持ち、Team の一覧は読み取り時に Project をまたいで集める | 提案 |
 | [0115](0115-work-phases.md) | 工程を Workspace の tenant profile で定義し、作業区分・ワークフローステータス・Agent Run を工程に対応づける | 提案 |
@@ -144,5 +145,7 @@
 | [0121](0121-retry-retired-channel-webhook-deletion.md) | 削除・差し替えた channel 投稿先の古い Webhook secret の削除を再試行する | 提案 |
 | [0122](0122-charter-owner-sync-use-case-and-streamed-project-customer-links.md) | Charter owner の同期を Planning の use case に置き、Project ごとの顧客リンクは件数上限なしで数える | 提案 |
 | [0123](0123-team-update-target-direct-planning-grants.md) | Team の近況では Team に付与された Planning の権限を member の操作に使い、Web にもその付与を渡す | 提案 |
+| [0124](0124-workspace-ask-lexical-sources.md) | 質問への回答は常設の index を持たず、読める根拠を既存の検索と Slack の写しから都度集めて AI に渡す | 提案 |
+| [0125](0125-slack-decision-shortcut.md) | Slack の message shortcut「決定として記録」は interactivity の受け口で受け、Slack 利用者をメールアドレスで member に対応づけて、その member の権限で意思決定ログに記録する | 提案 |
 | [0126](0126-ai-driven-development-scorecard.md) | AI 駆動開発スコアカードを Analytics の metric と定型で作り、Run の結果は Agent Run から読み、Work Item 単価は Team manager にだけ出す | 提案 |
 | [0127](0127-adopt-pstack-claude-code-plugin.md) | Claude Code の作業の土台に Cursor 公式の pstack plugin を commit 固定で採用する | 提案 |

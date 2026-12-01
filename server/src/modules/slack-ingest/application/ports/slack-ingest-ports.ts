@@ -1,5 +1,6 @@
 import type { SlackChannelBackfillStatus, SlackChannelTarget } from '@mukuroji/contracts'
 import type { SlackInboundEvent, SlackMessageContent } from '../../domain/slack-events'
+import type { SlackModalView } from '../../domain/slack-decision-modal'
 
 /** Deployment settings of the Slack app, read from the operator's secret. */
 export type SlackIngestConfig = {
@@ -394,6 +395,21 @@ export interface SlackIngestStore<AuditContext = unknown> {
     limit: number,
   ): Promise<{ refs: SlackMessageRef[], truncated: boolean }>
   /**
+   * Lists a channel's newest stored messages, leaving out tombstones and rows past their TTL.
+   *
+   * @param workspaceId - Workspace ID.
+   * @param channelId - Channel ID.
+   * @param oldestTs - Leaves out messages older than this timestamp.
+   * @param limit - Most messages to return.
+   * @returns Messages newest first.
+   */
+  listRecentChannelMessages(
+    workspaceId: string,
+    channelId: string,
+    oldestTs: string,
+    limit: number,
+  ): Promise<StoredSlackMessage[]>
+  /**
    * Deletes up to `limit` stored messages of a channel and their key rows. Every delete is
    * conditional on the channel's mapping revision, so a cleanup job cannot delete messages that
    * a newer mapping loaded. Deletion tombstones stay until their own TTL, so a delayed event
@@ -461,7 +477,21 @@ export type SlackHistoryPage = {
   nextCursor?: string
 }
 
-/** Slack Web API calls the worker makes with the bot token. */
+/** Fields of a Slack user that tie it to a Mukuroji member (ADR 0125). */
+export type SlackUserIdentity = {
+  /** Slack team the user belongs to; a Slack Connect user has another team's ID. */
+  teamId: string
+  /** Whether the user was deactivated. */
+  deleted: boolean
+  /** Whether the user is a bot or Slackbot. */
+  bot: boolean
+  /** Whether Slack confirmed the email; `false` when Slack leaves the flag out. */
+  emailConfirmed: boolean
+  /** Profile email, present when the app has `users:read.email`. */
+  email?: string
+}
+
+/** Slack Web API calls the worker and the shortcut make with the bot token. */
 export interface SlackWebApi {
   /**
    * Calls `auth.test`.
@@ -502,4 +532,26 @@ export interface SlackWebApi {
    * @returns Display name, or `null` when the user has none.
    */
   userName(userId: string): Promise<string | null>
+  /**
+   * Calls `users.info` for the member mapping of the decision shortcut.
+   *
+   * @param userId - User ID.
+   * @returns Team, state, and email of the user.
+   */
+  userIdentity(userId: string): Promise<SlackUserIdentity>
+  /**
+   * Calls `chat.getPermalink`.
+   *
+   * @param channelId - Channel ID.
+   * @param messageTs - Message timestamp.
+   * @returns The message's permalink.
+   */
+  permalink(channelId: string, messageTs: string): Promise<string>
+  /**
+   * Calls `views.open`.
+   *
+   * @param triggerId - Trigger ID of the interaction.
+   * @param view - Modal to open.
+   */
+  openView(triggerId: string, view: SlackModalView): Promise<void>
 }

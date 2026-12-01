@@ -176,6 +176,10 @@ export type GitHubRepositoryLink = {
   private: boolean
   /** Linked Team; absent while the repository is not linked and therefore not synchronized. */
   teamId?: string
+  /** Project of the Team that narrows who reads the repository's ingested activity (ADR 0112). */
+  projectId?: string
+  /** Path patterns of the repository documents ingested from the default branch (ADR 0112). */
+  documentPaths?: string[]
   /** Revision of the link, used as the expected revision of the next change. */
   revision?: number
   /** When the link last changed. */
@@ -196,8 +200,41 @@ export type GitHubRepositoryLinkListResponse = {
 export type SaveGitHubRepositoryLinkRequest = {
   /** Team the repository's pull requests belong to. */
   teamId: string
+  /**
+   * Project of that Team whose viewers read the ingested activity; absent to let every Team
+   * viewer read it (ADR 0112).
+   */
+  projectId?: string
+  /**
+   * Path patterns of the documents to ingest from the default branch; absent for
+   * {@link GITHUB_DEFAULT_DOCUMENT_PATHS}, empty for none.
+   */
+  documentPaths?: string[]
   /** Revision of the current link, or absent to create one. */
   expectedRevision?: number
+}
+
+/** Document path patterns a repository link uses unless an administrator sets others (ADR 0112). */
+export const GITHUB_DEFAULT_DOCUMENT_PATHS: readonly string[] = ['docs/**', '*.md']
+
+/** Most document path patterns one repository link holds. */
+export const GITHUB_DOCUMENT_PATHS_MAX = 10
+
+/** Longest document path pattern. */
+const GITHUB_DOCUMENT_PATH_MAX_LENGTH = 200
+
+/**
+ * Checks that a value is a document path pattern: a relative path whose segments are names, `*`
+ * wildcards within a segment, or a whole `**` segment that matches any depth.
+ *
+ * @param value - Untrusted value.
+ * @returns True for a valid pattern.
+ */
+export function isGitHubDocumentPathPattern(value: unknown): value is string {
+  if (typeof value !== 'string' || value.length === 0 || value.length > GITHUB_DOCUMENT_PATH_MAX_LENGTH) return false
+  if (value.startsWith('/') || value.endsWith('/') || /[\p{Cc}\\?[\]{}!]/u.test(value)) return false
+  return value.split('/').every((segment) =>
+    segment.length > 0 && segment !== '.' && segment !== '..' && (segment === '**' || !segment.includes('**')))
 }
 
 /**
@@ -250,12 +287,21 @@ export function parseSaveGitHubLoginRequest(body: unknown): SaveGitHubLoginReque
  */
 export function parseSaveGitHubRepositoryLinkRequest(body: unknown): SaveGitHubRepositoryLinkRequest {
   if (!isRecord(body)) throw new TypeError('Request body must be an object.')
-  requireOnlyKeys(body, ['teamId', 'expectedRevision'])
-  const teamId = typeof body.teamId === 'string' ? body.teamId.trim() : ''
-  if (teamId.length === 0 || teamId.length > GITHUB_TEAM_ID_MAX_LENGTH || /\p{Cc}/u.test(teamId)) {
-    throw new TypeError('teamId must be a Team ID.')
+  requireOnlyKeys(body, ['teamId', 'projectId', 'documentPaths', 'expectedRevision'])
+  const teamId = readDirectoryId(body.teamId, 'teamId')
+  const request: SaveGitHubRepositoryLinkRequest = { teamId }
+  if (body.projectId !== undefined) request.projectId = readDirectoryId(body.projectId, 'projectId')
+  if (body.documentPaths !== undefined) {
+    if (
+      !Array.isArray(body.documentPaths) ||
+      body.documentPaths.length > GITHUB_DOCUMENT_PATHS_MAX ||
+      !body.documentPaths.every(isGitHubDocumentPathPattern)
+    ) {
+      throw new TypeError(`documentPaths must be at most ${GITHUB_DOCUMENT_PATHS_MAX} path patterns.`)
+    }
+    request.documentPaths = [...new Set<string>(body.documentPaths)]
   }
-  if (body.expectedRevision === undefined) return { teamId }
+  if (body.expectedRevision === undefined) return request
   if (
     typeof body.expectedRevision !== 'number' ||
     !Number.isSafeInteger(body.expectedRevision) ||
@@ -263,7 +309,23 @@ export function parseSaveGitHubRepositoryLinkRequest(body: unknown): SaveGitHubR
   ) {
     throw new TypeError('expectedRevision must be a positive integer.')
   }
-  return { teamId, expectedRevision: body.expectedRevision }
+  return { ...request, expectedRevision: body.expectedRevision }
+}
+
+/**
+ * Reads a Team or Project ID of a repository link request.
+ *
+ * @param value - Untrusted value.
+ * @param field - Field name for the error message.
+ * @returns The trimmed ID.
+ * @throws TypeError when the value is not an ID.
+ */
+function readDirectoryId(value: unknown, field: string): string {
+  const id = typeof value === 'string' ? value.trim() : ''
+  if (id.length === 0 || id.length > GITHUB_TEAM_ID_MAX_LENGTH || /\p{Cc}/u.test(id)) {
+    throw new TypeError(`${field} must be an ID.`)
+  }
+  return id
 }
 
 /** Facts {@link classifyGitHubPullRequestSection} reads. */

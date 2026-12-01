@@ -12,6 +12,8 @@ import type {
   GitHubAppCredentialSource,
   GitHubAppGateway,
   GitHubIntegrationStore,
+  GitHubRepositoryLinkRecord,
+  GitHubRepositoryReference,
   GitHubSyncQueue,
 } from './ports'
 
@@ -227,11 +229,15 @@ export async function saveGitHubRepositoryLink<AuditContext>(
   workspaceId: string,
   repositoryId: string,
   request: SaveGitHubRepositoryLinkRequest,
-  context: { teamExists: (teamId: string) => Promise<boolean>, auditContext?: AuditContext, now: string },
+  context: {
+    targetExists: (teamId: string, projectId: string | undefined) => Promise<boolean>
+    auditContext?: AuditContext
+    now: string
+  },
 ): Promise<GitHubRepositoryLink> {
   if (!await dependencies.credentials.read()) throw notConfigured()
-  if (!await context.teamExists(request.teamId)) {
-    throw new GitHubIntegrationError('not-found', 'GitHubLinkTeamNotFound', 'The Team does not exist.')
+  if (!await context.targetExists(request.teamId, request.projectId)) {
+    throw new GitHubIntegrationError('not-found', 'GitHubLinkTeamNotFound', 'The Team or Project does not exist.')
   }
   const available = await dependencies.gateway.listRepositories()
   const repository = available.repositories.find((candidate) => candidate.repositoryId === repositoryId)
@@ -242,17 +248,19 @@ export async function saveGitHubRepositoryLink<AuditContext>(
   // A removed link keeps its last revision, so a link made again continues past it.
   const base = current?.revision ?? await dependencies.store.getLastRepositoryLinkRevision(workspaceId, repositoryId)
   const retried = request.expectedRevision === undefined || current?.revision === request.expectedRevision + 1
-  if (current && current.teamId === request.teamId && retried) {
+  if (current && retried && linkMatches(current, request)) {
     // A retry of a save whose link was written but whose first sync job was not queued: queue it
     // again instead of failing on the revision the first attempt already advanced. The link
     // already says what the request asks, so nothing is written.
-    await dependencies.queue.send({ ...repository, attempt: 0, kind: 'repository' })
+    await queueLinkJobs(dependencies.queue, repository)
     return toLinkView(current)
   }
   if (current?.revision !== request.expectedRevision) throw linkConflict()
-  const record = {
+  const record: GitHubRepositoryLinkRecord = {
     ...repository,
     teamId: request.teamId,
+    ...(request.projectId === undefined ? {} : { projectId: request.projectId }),
+    ...(request.documentPaths === undefined ? {} : { documentPaths: request.documentPaths }),
     revision: base + 1,
     linkedAt: context.now,
   }
@@ -262,8 +270,33 @@ export async function saveGitHubRepositoryLink<AuditContext>(
     ...(current ? { expectedRevision: current.revision } : {}),
     ...(context.auditContext === undefined ? {} : { auditContext: context.auditContext }),
   })
-  await dependencies.queue.send({ ...repository, attempt: 0, kind: 'repository' })
+  await queueLinkJobs(dependencies.queue, repository)
   return toLinkView(record)
+}
+
+/**
+ * Queues the first reads of a linked repository: its open pull requests (ADR 0079) and its
+ * ingested items (ADR 0112).
+ *
+ * @param queue - Sync queue.
+ * @param repository - Linked repository.
+ */
+async function queueLinkJobs(queue: GitHubSyncQueue, repository: GitHubRepositoryReference): Promise<void> {
+  const reference = { installationId: repository.installationId, repositoryId: repository.repositoryId, repository: repository.repository }
+  await queue.send({ ...reference, attempt: 0, kind: 'repository' })
+  await queue.send({ ...reference, attempt: 0, kind: 'activity-repository' })
+}
+
+/**
+ * Checks whether a stored link already says what a save request asks.
+ *
+ * @param link - Stored link.
+ * @param request - Save request.
+ * @returns Whether the Team, Project, and document paths are the same.
+ */
+function linkMatches(link: GitHubRepositoryLinkRecord, request: SaveGitHubRepositoryLinkRequest): boolean {
+  const samePaths = (link.documentPaths ?? null)?.join('\n') === (request.documentPaths ?? null)?.join('\n')
+  return link.teamId === request.teamId && link.projectId === request.projectId && samePaths
 }
 
 /**
@@ -302,6 +335,8 @@ function toLinkView(link: {
   installationId: string
   private: boolean
   teamId: string
+  projectId?: string
+  documentPaths?: string[]
   revision: number
   linkedAt: string
 }): GitHubRepositoryLink {
@@ -311,6 +346,8 @@ function toLinkView(link: {
     installationId: link.installationId,
     private: link.private,
     teamId: link.teamId,
+    ...(link.projectId === undefined ? {} : { projectId: link.projectId }),
+    ...(link.documentPaths === undefined ? {} : { documentPaths: link.documentPaths }),
     revision: link.revision,
     linkedAt: link.linkedAt,
   }

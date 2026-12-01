@@ -1,5 +1,7 @@
 import { createHash, createHmac, timingSafeEqual } from 'node:crypto'
 import {
+  parseWorkspaceAskCandidatesRequest,
+  type WorkspaceAskCandidatesResponse,
   type ExternalWorkItemLink,
   isWorkItemProgressPercent,
   measureWorkItemImportContentBytes,
@@ -960,6 +962,22 @@ export interface PublicPlanningService {
   ): Promise<PublicPlanningStatusUpdateMutation>
 }
 
+/** Finds the sources a question may be answered from, as the credential owner (ADR 0124). */
+export interface PublicAskService {
+  /**
+   * Finds the sources the credential owner can read that may answer a question. No AI provider
+   * is called; the calling agent writes the answer itself.
+   *
+   * @param credential - Authenticated developer credential whose owner's permissions are evaluated.
+   * @param question - Validated question.
+   * @returns Candidates, best first.
+   */
+  findCandidates(
+    credential: AuthenticatedDeveloperCredential,
+    question: string,
+  ): Promise<WorkspaceAskCandidatesResponse>
+}
+
 export interface PublicDocumentService {
   /**
    * Lists one page of Documents linked to a Work Item that the credential owner can view.
@@ -1491,6 +1509,8 @@ export type PublicApiDependencies = {
   agentTelemetry?: PublicAgentTelemetryService
   /** Read-only Document adapter; Document routes report unavailable when it is not configured. */
   documents?: PublicDocumentService
+  /** Question source search; the route reports unavailable when it is not configured. */
+  ask?: PublicAskService
   /** Work Item relation adapter; relation routes report unavailable when it is not configured. */
   workItemRelations?: PublicWorkItemRelationService
   /** Web link adapter; web link routes report unavailable when it is not configured. */
@@ -1892,6 +1912,22 @@ export function createPublicApiRouter(dependencies: PublicApiDependencies) {
     )
     c.header('Cache-Control', 'private, no-store')
     return c.json(document)
+  })
+
+  router.post('/v1/ask/candidates', async (c) => {
+    const credential = await authenticatePublicRequest(c, dependencies, ['work-items:read'])
+    if (!dependencies.ask) {
+      throw new PublicApiServiceError(503, 'temporarily_unavailable', 'Questions are not configured.', true)
+    }
+    let question: string
+    try {
+      question = parseWorkspaceAskCandidatesRequest(await readJson(c)).question
+    } catch (error) {
+      if (error instanceof TypeError) throw new PublicApiServiceError(400, 'invalid_request', error.message)
+      throw error
+    }
+    c.header('Cache-Control', 'private, no-store')
+    return c.json(await dependencies.ask.findCandidates(credential, question))
   })
 
   router.get('/v1/documents', async (c) => {
