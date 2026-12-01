@@ -1,4 +1,6 @@
-import type { ReactNode } from 'react'
+import { useLayoutEffect, type ReactNode } from 'react'
+import { Link } from 'react-router'
+import { notifyBottomBarChange } from '../../lib/pwa/connectivity'
 
 /** Destinations of the bottom tab bar shown at phone width. */
 export type MobileTabId = 'home' | 'tasks' | 'projects' | 'search' | 'menu'
@@ -19,7 +21,12 @@ export type MobileTabBarProps = {
   homeBadge?: number
   /** Visible and accessible text. */
   labels: MobileTabBarLabels
-  /** Opens the destination of one tab. */
+  /**
+   * Page each navigation tab links to. A tab with a path renders as a link, so it can be opened in
+   * a new tab or copied; a tab without one renders as a button that runs {@link MobileTabBarProps.onSelect}.
+   */
+  links?: Partial<Record<MobileTabId, string>>
+  /** Runs when a tab is chosen; for a link tab it runs before the link navigates. */
   onSelect: (tab: MobileTabId) => void
 }
 
@@ -30,10 +37,15 @@ const tabOrder: MobileTabId[] = ['home', 'tasks', 'projects', 'search', 'menu']
  * Bottom tab bar that replaces the sidebar at phone and tablet width. The Menu tab opens the
  * full sidebar as a drawer, so every sidebar destination stays reachable.
  *
- * @param props - Current tab, Home badge, labels, and selection callback.
+ * @param props - Current tab, Home badge, labels, link targets, and selection callback.
  * @returns The tab bar, hidden above 980px.
  */
-export function MobileTabBar({ activeTab, homeBadge, labels, onSelect }: MobileTabBarProps) {
+export function MobileTabBar({ activeTab, homeBadge, labels, links, onSelect }: MobileTabBarProps) {
+  // The bar reserves bottom space through CSS; tell the offline notice to measure its offset again.
+  useLayoutEffect(() => {
+    notifyBottomBarChange()
+    return () => notifyBottomBarChange()
+  }, [])
   return (
     <nav
       aria-label={labels.ariaLabel}
@@ -42,14 +54,9 @@ export function MobileTabBar({ activeTab, homeBadge, labels, onSelect }: MobileT
     >
       {tabOrder.map((tab) => {
         const active = tab === activeTab
-        return (
-          <button
-            aria-current={active ? 'page' : undefined}
-            className={`flex h-[60px] min-w-0 flex-col items-center justify-center gap-[3px] text-[11px] leading-tight ${active ? 'font-semibold text-[var(--workbench-primary-text)]' : 'text-[var(--workbench-muted-soft)]'}`}
-            key={tab}
-            onClick={() => onSelect(tab)}
-            type="button"
-          >
+        const className = `flex h-[60px] min-w-0 flex-col items-center justify-center gap-[3px] text-[11px] leading-tight no-underline ${active ? 'font-semibold text-[var(--workbench-primary-text)]' : 'text-[var(--workbench-muted-soft)]'}`
+        const content = (
+          <>
             <span className="relative flex">
               {tabIcons[tab]}
               {tab === 'home' && homeBadge ? (
@@ -63,6 +70,28 @@ export function MobileTabBar({ activeTab, homeBadge, labels, onSelect }: MobileT
             </span>
             <span className="max-w-full truncate">{labels.tabs[tab]}</span>
             {tab === 'home' && homeBadge ? <span className="sr-only">{homeBadge}</span> : null}
+          </>
+        )
+        const href = links?.[tab]
+        return href ? (
+          <Link
+            aria-current={active ? 'page' : undefined}
+            className={className}
+            key={tab}
+            onClick={() => onSelect(tab)}
+            to={href}
+          >
+            {content}
+          </Link>
+        ) : (
+          <button
+            aria-current={active ? 'page' : undefined}
+            className={className}
+            key={tab}
+            onClick={() => onSelect(tab)}
+            type="button"
+          >
+            {content}
           </button>
         )
       })}

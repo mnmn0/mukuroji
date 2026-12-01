@@ -2,8 +2,10 @@ import { describe, expect, test } from 'bun:test'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { ConnectivityNotice } from '../src/app/pwa/ConnectivityNotice'
 import {
+  bottomBarChangeEvent,
   bottomNoticeOffsetProperty,
   createConnectivityStore,
+  notifyBottomBarChange,
   publishBottomNoticeOffset,
   resolveConnectivityAnnouncement,
   type ConnectivityStore,
@@ -106,5 +108,18 @@ describe('publishBottomNoticeOffset', () => {
     expect(properties.get(bottomNoticeOffsetProperty)).toBe('49px')
     publishBottomNoticeOffset(style, undefined)
     expect(properties.has(bottomNoticeOffsetProperty)).toBe(false)
+  })
+})
+
+describe('notifyBottomBarChange', () => {
+  test('fires the bottom bar change event the offline notice listens for', () => {
+    const fired: string[] = []
+    notifyBottomBarChange({
+      dispatchEvent: (event: Event) => {
+        fired.push(event.type)
+        return true
+      },
+    })
+    expect(fired).toEqual([bottomBarChangeEvent])
   })
 })
