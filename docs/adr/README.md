@@ -145,3 +145,4 @@
 | [0122](0122-charter-owner-sync-use-case-and-streamed-project-customer-links.md) | Charter owner の同期を Planning の use case に置き、Project ごとの顧客リンクは件数上限なしで数える | 提案 |
 | [0123](0123-team-update-target-direct-planning-grants.md) | Team の近況では Team に付与された Planning の権限を member の操作に使い、Web にもその付与を渡す | 提案 |
 | [0126](0126-ai-driven-development-scorecard.md) | AI 駆動開発スコアカードを Analytics の metric と定型で作り、Run の結果は Agent Run から読み、Work Item 単価は Team manager にだけ出す | 提案 |
+| [0127](0127-adopt-pstack-claude-code-plugin.md) | Claude Code の作業の土台に Cursor 公式の pstack plugin を commit 固定で採用する | 提案 |
