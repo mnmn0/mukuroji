@@ -2050,6 +2050,72 @@ describe('AI assistance API composition', () => {
     expect(response.status).toBe(201)
   })
 
+  test('answers a question from a Work Item readable only through a Project-scoped Enterprise role', async () => {
+    configureFakeProjectClients(true, {
+      projectAccesses: [{ projectId: 'refero', role: 'viewer' }],
+      role: 'viewer',
+      workspaceRole: 'member',
+    })
+    const workspaceId = 'user#demo@example.com'
+    const identity = new InMemoryEnterpriseIdentityClient()
+    for (const [roleId, permissions] of [
+      ['custom:ask-workspace-reader', ['workspace.read']],
+      ['custom:ask-work-item-reader', ['work-items.read']],
+    ] as const) {
+      await identity.putCustomRole({
+        workspaceId, roleId, name: roleId, permissions: [...permissions],
+        guestAssignable: false, revision: 1, createdAt: NOW, updatedAt: NOW,
+      })
+    }
+    const readSnapshot = identity.getSnapshot.bind(identity)
+    identity.getSnapshot = async (currentWorkspaceId) => ({
+      ...await readSnapshot(currentWorkspaceId),
+      roleAssignments: [{
+        workspaceId,
+        assignmentId: 'ask-workspace-reader-assignment',
+        principalKind: 'member',
+        principalId: 'demo@example.com',
+        roleId: 'custom:ask-workspace-reader',
+        scope: { workspaceId, kind: 'workspace' },
+        source: 'direct',
+      }, {
+        workspaceId,
+        assignmentId: 'ask-work-item-reader-assignment',
+        principalKind: 'member',
+        principalId: 'demo@example.com',
+        roleId: 'custom:ask-work-item-reader',
+        scope: { workspaceId, kind: 'project', targetId: 'refero' },
+        source: 'direct',
+      }],
+    })
+    let resolvedWorkItem = false
+    setTestAppDependencies({
+      enterpriseIdentity: identity,
+      aiAssistanceService: createAiService({
+        async generate(actor, request, authorization) {
+          const resolved = await authorization.resolveContext({ actor, request })
+          resolvedWorkItem = resolved.citations.some((citation) => citation.sourceType === 'work-item')
+          return createWithheldGeneration(request.task, 'source-changed')
+        },
+      }),
+    })
+    const issue = createBulkRecoveryIssue()
+
+    const response = await app.request('/api/ai-assistance/generations', {
+      method: 'POST',
+      headers: createAiHeaders(),
+      body: JSON.stringify({
+        task: 'ask',
+        locale: 'ja',
+        question: 'この Work Item の状況は?',
+        sources: [{ type: 'work-item', teamId: issue.teamId, workItemId: issue.id, expectedRevision: issue.revision }],
+      }),
+    })
+
+    expect(response.status).toBe(201)
+    expect(resolvedWorkItem).toBe(true)
+  })
+
   test('keeps a source-only member alias grounded after Summary omits the directory', async () => {
     configureFakeProjectClients(true, {
       projectAccesses: [{ projectId: 'refero', role: 'viewer' }],

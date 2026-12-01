@@ -99,6 +99,7 @@ import {
   toProjectDataErrorResponse,
   type WorkspacePrincipal,
 } from '../shared/project-access'
+import { resolveSignedInWorkspaceAskAccess } from '../shared/workspace-ask-access'
 import { authenticateWorkspacePrincipal } from '../shared/request-authorization'
 import {
   toRequestIntakeErrorResponse,
@@ -734,8 +735,15 @@ async function resolveAiAssistanceContext(
           ),
         ),
       )
+  // A question reads each kind of source with the member's access for that kind, including Team
+  // and Project scoped Enterprise grants, as the candidate lookup did (ADR 0124).
+  const askAccess = input.request.task === 'ask'
+    ? await resolveSignedInWorkspaceAskAccess(principal)
+    : undefined
+  const workItemPrincipal = askAccess?.workItems ?? principal
+  const documentPrincipal = askAccess?.documents ?? principal
   const state = await createAiAssistanceResolverState(
-    principal,
+    workItemPrincipal,
     sources.some((source) => source.type === 'document'),
     input.request.task,
     input.request.locale,
@@ -743,6 +751,10 @@ async function resolveAiAssistanceContext(
       ? input.request.source.teamId
       : undefined,
   )
+  const documentState = documentPrincipal === workItemPrincipal ||
+      !sources.some((source) => source.type === 'document')
+    ? state
+    : await createAiAssistanceResolverState(documentPrincipal, true, input.request.task, input.request.locale)
   const resolvedSources: ResolvedAiPromptSource[] = []
   for (
     let offset = 0;
@@ -755,9 +767,9 @@ async function resolveAiAssistanceContext(
     )
     resolvedSources.push(...await Promise.all(batch.map((source, index) =>
       resolveAiAssistanceSource(
-        principal,
+        source.type === 'document' ? documentPrincipal : workItemPrincipal,
         source,
-        state,
+        source.type === 'document' ? documentState : state,
         context,
         `source-${offset + index + 1}`,
         documentCommentLimit,

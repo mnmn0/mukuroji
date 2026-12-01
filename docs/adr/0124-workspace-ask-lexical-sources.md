@@ -51,7 +51,8 @@ AI の費用は既存の月次上限（ADR 0101）に入る。
 - 根拠の種類ごとに、その種類の権限で読む。Enterprise の role を持つ member と Public API の
   credential は、Work Item・コメント・Slack を `work-items.read`、Document を `documents.read`
   （`documents.write`・`documents.manage` でも可）で Team / Project 単位の付与まで評価した principal で
-  読む。Document だけの role で Work Item は読めず、その逆もない。どちらも読めないときだけ 403 にする。
+  読む。候補の検索と回答の生成（`task: 'ask'`）の両方がこの principal を使う。Document だけの role で
+  Work Item は読めず、その逆もない。どちらも読めないときだけ 403 にする。
 - 保存時の ConditionCheck:
   - Work Item: 既存どおり Work Item の `revision`。
   - コメント: 親 Work Item の `revision` と、コメント row の `version`、`deletedAt` がないこと。
