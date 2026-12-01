@@ -604,9 +604,11 @@ export class GitHubAppHttpGateway implements GitHubAppGateway, GitHubActivityGat
     })
     if (response === null) return { files: [], truncated: true }
     if (response.status === 200) return parseGitHubTree(response.body)
-    // An empty repository has no tree (409). A missing branch (404) was renamed or removed after
-    // it was read, so the listing says nothing about the documents and is reported as cut.
-    return { files: [], truncated: response.status === 404 }
+    // A missing branch (404) was renamed or removed after it was read. GitHub answers 409 for an
+    // empty repository but also for one it cannot serve for now, and the two cannot be told apart,
+    // so neither listing says anything about the documents: both are reported as cut, which
+    // removes no copy.
+    return { files: [], truncated: true }
   }
 
   /**
@@ -669,8 +671,9 @@ export class GitHubAppHttpGateway implements GitHubAppGateway, GitHubActivityGat
    *
    * @param reference - Repository.
    * @param treeish - Branch or tree SHA, encoded for the URL.
-   * @returns The level; an empty one for an empty repository; or `null` when the level is too large
-   *   to read or gone (a branch renamed or removed after it was read).
+   * @returns The level; or `null` when the level is too large to read, gone (a branch renamed or
+   *   removed after it was read), or refused with 409, which GitHub answers both for an empty
+   *   repository and for one it cannot serve for now.
    */
   private async readTreeLevel(reference: GitHubRepositoryReference, treeish: string): Promise<TreeLevel | null> {
     const response = await this.request('GET', `${repositoryPath(reference)}/git/trees/${treeish}`, this.installation(reference), [404, 409])
@@ -678,8 +681,7 @@ export class GitHubAppHttpGateway implements GitHubAppGateway, GitHubActivityGat
         if (error instanceof GitHubIntegrationError && error.code === 'GitHubResponseTooLarge') return null
         throw error
       })
-    if (response === null || response.status === 404) return null
-    if (response.status === 409) return { entries: new Map(), truncated: false }
+    if (response === null || response.status !== 200) return null
     return parseGitHubTreeLevel(response.body)
   }
 

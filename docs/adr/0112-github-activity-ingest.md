@@ -186,6 +186,8 @@ ADR 0079 と同じく Planning table の Workspace の partition に置く。新
     なくても `unfinished` を残し、次の毎時に新しい branch の文書を読む。
     文書の path に合わなくなった写しは tree が切れていても消し、tree にない file の写しは tree が切れていないときだけ消す。
     tree の応答に一覧か `truncated` がない、または blob に path・SHA・mode がなければ、その file がないとは見なさず照合を失敗にする。
+    GitHub が tree を 409 で断ったときも（空の repository だけでなく、一時的に使えない repository にも返るため見分けられない）、
+    照合は切れた tree として扱い、push の job はその path を確かめられなかったものとして扱う。どちらも写しを消さない。
   - 文書の本文は path ではなく、tree がその path に載せている blob を SHA で読む（Git database API の blobs）。tree を読んでから
     本文を読むまでに branch へ push があっても、tree で見た内容だけを写す。写しの時刻は blob を読んだ時刻ではなく tree を読んだ時刻にし、
     後の tree から別の job が保存した写しを古い blob で上書きしない。blob が大きすぎて読めないときは、大きすぎる blob として

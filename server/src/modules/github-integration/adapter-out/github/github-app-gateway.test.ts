@@ -355,7 +355,7 @@ test('ends a comment listing at the page where its caller runs short of time', a
   expect(listed.items).toHaveLength(200)
 })
 
-test('reports the tree of a branch GitHub no longer finds as cut, and an empty repository as empty', async () => {
+test('reports the tree of a branch GitHub no longer finds, or one GitHub refuses with 409, as cut', async () => {
   let status = 404
   const fetchImplementation: GitHubFetch = async (url) => url.endsWith('/access_tokens')
     ? json(201, { token: 'ghs_installation', expires_at: '2026-11-28T02:00:00Z' })
@@ -363,8 +363,9 @@ test('reports the tree of a branch GitHub no longer finds as cut, and an empty r
   const gateway = new GitHubAppHttpGateway(new CachedGitHubAppCredentialSource(async () => secret), fetchImplementation, () => Date.parse('2026-11-28T01:00:00Z'))
   const repository = { installationId: '7', repositoryId: '42', repository: 'acme/app' }
   expect(await gateway.listFiles(repository, 'main')).toEqual({ files: [], truncated: true })
+  // 409 is an empty repository or one GitHub cannot serve for now; neither may remove a copy.
   status = 409
-  expect(await gateway.listFiles(repository, 'main')).toEqual({ files: [], truncated: false })
+  expect(await gateway.listFiles(repository, 'main')).toEqual({ files: [], truncated: true })
 })
 
 test('fails a tree answer without its entries or cut flag instead of reading it as an empty branch', async () => {
@@ -530,7 +531,7 @@ test('looks up pushed paths through the directories on their way, in one tree, w
   })
   // Each level is read once.
   expect(requested).toEqual(['/repos/acme/app/git/trees/release%2F1', `/repos/acme/app/git/trees/${'d'.repeat(40)}`, `/repos/acme/app/git/trees/${'b'.repeat(40)}`])
-  // A branch GitHub no longer finds answers for nothing; an empty repository has no files.
+  // A branch GitHub no longer finds answers for nothing.
   expect(await gateway.findFiles(repository, 'gone', ['docs/a.md'])).toEqual({ files: [], unconfirmed: ['docs/a.md'] })
   levels.set('/repos/acme/app/git/trees/main', { tree: [{ type: 'blob', path: 'a.md', sha: 'a'.repeat(40) }], truncated: false })
   // An entry without its mode fails the lookup rather than reading as an absent file.
@@ -546,13 +547,13 @@ test('answers for no path when a tree level is too large to read', async () => {
     .toEqual({ files: [], unconfirmed: ['docs/a.md'] })
 })
 
-test('answers for an empty repository that it has no files', async () => {
+test('answers for no path when GitHub refuses the tree with 409, which an unavailable repository also gets', async () => {
   const fetchImplementation: GitHubFetch = async (url) => url.endsWith('/access_tokens')
     ? json(201, { token: 'ghs_installation', expires_at: '2026-11-28T02:00:00Z' })
     : json(409, { message: 'Git Repository is empty.' })
   const gateway = new GitHubAppHttpGateway(new CachedGitHubAppCredentialSource(async () => secret), fetchImplementation, () => Date.parse('2026-11-28T01:00:00Z'))
   expect(await gateway.findFiles({ installationId: '7', repositoryId: '42', repository: 'acme/app' }, 'main', ['docs/a.md']))
-    .toEqual({ files: [], unconfirmed: [] })
+    .toEqual({ files: [], unconfirmed: ['docs/a.md'] })
 })
 
 test('reports a tree too large to read as cut instead of failing the comparison', async () => {
