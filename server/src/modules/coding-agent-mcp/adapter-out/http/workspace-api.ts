@@ -4,6 +4,8 @@ import {
   GITHUB_ACTIVITY_ITEM_TYPES,
   GITHUB_REPOSITORY_ID_PATTERN,
   isCanonicalWorkItemKey,
+  WORKSPACE_ASK_TIMELINE_EVENT_KINDS,
+  WORKSPACE_ASK_TIMELINE_MAX_EVENTS,
   PUBLIC_PLANNING_ENTITY_TYPES,
   PUBLIC_WORK_ITEM_RELATION_TYPES,
   type PublicCredentialOwner,
@@ -188,6 +190,26 @@ const askCandidatesSchema: z.ZodType<WorkspaceAskCandidatesResponse> = z.object(
     occurredAt: z.string().optional(),
   })).max(12),
   incomplete: z.literal(true).optional(),
+  timeline: z.object({
+    events: z.array(z.object({
+      at: z.string(),
+      kind: z.enum(WORKSPACE_ASK_TIMELINE_EVENT_KINDS),
+      title: z.string(),
+      href: z.string().startsWith('/'),
+      externalUrl: z.string().refine(isWorkspaceAskExternalUrl).optional(),
+    })).max(WORKSPACE_ASK_TIMELINE_MAX_EVENTS),
+    effort: z.object({
+      recordedMinutes: z.number().int().min(0),
+      entryCount: z.number().int().min(0),
+      since: z.string(),
+    }).optional(),
+    agentRuns: z.object({
+      count: z.number().int().min(0),
+      estimatedCostUsd: z.number().min(0).optional(),
+      costPartial: z.literal(true).optional(),
+    }),
+    incomplete: z.literal(true).optional(),
+  }).optional(),
 })
 
 /** Trusted operator configuration of a Workspace connection, which fixes no Team. */

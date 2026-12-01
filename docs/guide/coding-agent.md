@@ -82,7 +82,7 @@ Workspace profile は `1.0.0` より後に公開される `mcp.mjs` から使え
 書き換えさせると、段落に付いたコメントは位置を失うので、書き換えは頼んだときだけにしてください。
 「`ABC-123` について Slack で何が話されたか調べて」「ログイン画面の不具合について分かっていることを教えて」と頼むと、
 `search_sources` で Work Item・コメント・Document・取り込んだ Slack の発言と GitHub の pull request・CI の結果から
-根拠を集めます。Mukuroji の AI は呼ばず、
+根拠を集めます。Work Item key を書けば、その Work Item の流れ・工数・AI の費用も返ります。Mukuroji の AI は呼ばず、
 答えは agent 自身がまとめます。
 読むだけにしたい場合は `MUKUROJI_MCP_READ_ONLY=true` を足します。
 読み書きできる範囲は token の持ち主が Web で扱える範囲と同じです。Software factory が off の環境では、

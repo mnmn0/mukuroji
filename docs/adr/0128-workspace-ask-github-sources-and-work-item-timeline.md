@@ -1,4 +1,4 @@
-# 0128. 質問の根拠に GitHub の写しを Work Item key 経由で加え、link と写しの版で固定する
+# 0128. 質問の根拠に GitHub の写しを Work Item key 経由で加えて link と写しの版で固定し、key の流れは読み取りの上限つきで返す
 
 - 状態: 提案
 - 日付: 2026-12-01
@@ -46,9 +46,26 @@ link を付け替える・外すと、保存済みの写しにもすぐ効く（
   - 写しの row の `entryType`（`github-activity`。tombstone になれば外れる）と `syncedAt`。
   link の付け替え・削除、写しの更新・削除で、生成中の回答は保存されない。
 
+### Work Item key の流れ（timeline）
+
+- 質問に読める Work Item key があれば、候補の応答に `timeline` を付ける。AI には渡さず、候補の検索と同じく
+  AI の費用はかからない。
+  - 出来事: Work Item の作成と最終更新、key に触れた Slack の発言（新しい順に最大 10 件）と GitHub の item
+    （Work Item の GitHub 欄と同じ範囲）、Agent Run の開始（新しい順に最大 20 件）。古い順に並べ、新しい 30 件を残す。
+  - 工数: Work Item の作成か 365 日前の新しい方から今までの Team の時間記録を読み、その Work Item の分を数える。
+    Work Item の工数の集計（時間レポートの Work Item 別）と同じく全員の記録を数えるが、読めるのは呼び出した人が
+    viewer 以上の Project の記録と、Project のない記録だけ。Team の時間記録を読めなければ工数は返さない。
+    個々の記録（誰がいつ）は返さず、合計の分と件数だけを返す。
+  - AI の費用: 数えた Agent Run の推定費用（`estimatedCostMicroUsd`）を US ドルで足す。足すのは ADR 0111 で
+    費用を見てよい Run（Workspace 管理者、Team か Work Item の Project の manager、自分の agent の Run）だけで、
+    見られない Run や集計中の利用があれば `costPartial: true` を付ける。
+  - 上限で Run・GitHub の item・出来事を切ったときは `incomplete: true` を付け、合計は下限と示す。
+- Workspace の AI 支援（要約・質問への回答など）の費用は Work Item ごとに持たないので、流れの AI の費用は
+  Agent Run だけ。
+
 ### MCP
 
-- `search_sources` の結果に `github-activity` の source が加わる。`search_sources` はまだ release していないので、
+- `search_sources` の結果に `github-activity` の source と `timeline` が加わる。`search_sources` はまだ release していないので、
   MCP API revision は上げない。
 
 ### 費用
@@ -56,6 +73,8 @@ link を付け替える・外すと、保存済みの写しにもすぐ効く（
 - 新しい table・GSI・常設の基盤は作らない。GitHub の読み取りは、Work Item key 1 つにつき Work Item の GitHub 欄
   1 回分（key index の Query 1 回、follow する issue ごとの参照 index の Query、写しの BatchGet）で、質問 1 回で
   最大 4 key。AI の費用は ADR 0124 と同じく task `ask` の生成として月次上限（ADR 0101）に入る。
+- 流れは key 1 つにつき、Work Item の読み直し 1 回、Agent Run の Query 1 回と費用を見てよい Run ごとの
+  利用量の Query（最大 20 回）、時間記録の date index の Query（Team の 365 日分まで。時間レポートと同じ読み方）。
 
 ## 検討した選択肢
 
@@ -69,6 +88,9 @@ link を付け替える・外すと、保存済みの写しにもすぐ効く（
 ## 結果
 
 - GitHub の pull request・CI の結果を根拠に、link と写しの版で固定した回答を返せる。
+- Work Item key を書けば、AI を呼ばずに流れ・工数・AI の費用が分かる。
+- 工数は Team の 1 年分の時間記録を読むので、記録の多い Team では質問が遅くなる。Work Item ごとの工数の
+  集計 row が要ると分かったら新しい ADR で検討する。
 - key に触れていない GitHub の item が見つからないことは受け入れる。key を書かない pull request の質問が多いと
   分かったら、選択肢 B を新しい ADR で検討する。
 - 更新した文書: `docs/guide/member.md`、`docs/guide/coding-agent.md`、`docs/coding-agent-mcp.md`、

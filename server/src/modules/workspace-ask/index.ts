@@ -5,4 +5,5 @@ export type {
   WorkspaceAskPorts,
   WorkspaceAskScoredCandidate,
   WorkspaceAskSearchHit,
+  WorkspaceAskWorkItemHistory,
 } from './application/ports/workspace-ask-ports'

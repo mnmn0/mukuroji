@@ -39,6 +39,28 @@ export const workspaceAskCandidatesFixture = {
       href: '/documents/doc-release',
     },
   ],
+  timeline: {
+    events: [
+      { at: '2026-11-20T01:00:00.000Z', kind: 'work-item-created', title: 'MK-12 ログイン画面の不具合を直す', href: '/teams/core-team/issues/wi-12' },
+      { at: '2026-11-27T05:00:00.000Z', kind: 'agent-run', title: 'Claude Code', href: '/teams/core-team/issues/wi-12' },
+      {
+        at: '2026-11-28T09:00:00.000Z',
+        kind: 'github-activity',
+        title: 'acme/app#128 MK-12 Safari のログインボタンを直す',
+        href: '/teams/core-team/overview',
+        externalUrl: 'https://github.com/acme/app/pull/128',
+      },
+      {
+        at: '2026-11-29T00:00:00.000Z',
+        kind: 'slack-message',
+        title: '#dev 2026-11-29',
+        href: '/teams/core-team/overview',
+        externalUrl: 'https://example.slack.com/archives/C0123456789/p1764374400000100',
+      },
+    ],
+    effort: { recordedMinutes: 270, entryCount: 4, since: '2026-11-20T01:00:00.000Z' },
+    agentRuns: { count: 1, estimatedCostUsd: 0.84 },
+  },
 } satisfies WorkspaceAskCandidatesResponse
 
 /** Sources lookup that found nothing the member can read. */

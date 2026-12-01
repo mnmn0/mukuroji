@@ -4,10 +4,16 @@ import {
   GITHUB_REPOSITORY_ID_PATTERN,
   WORKSPACE_ASK_MAX_CANDIDATES,
   WORKSPACE_ASK_SCHEMA_VERSION,
+  WORKSPACE_ASK_TIMELINE_EVENT_KINDS,
+  WORKSPACE_ASK_TIMELINE_MAX_EVENTS,
   type AiAskSource,
   type GitHubActivityItemType,
   type WorkspaceAskCandidate,
   type WorkspaceAskCandidatesResponse,
+  type WorkspaceAskTimeline,
+  type WorkspaceAskTimelineEffort,
+  type WorkspaceAskTimelineEvent,
+  type WorkspaceAskTimelineEventKind,
 } from '@mukuroji/contracts'
 import { resolveApiBaseUrl } from '../../../shared/api/apiBaseUrl'
 import { isRecord } from '../../../shared/api/jsonValidation'
@@ -99,7 +105,112 @@ export function parseWorkspaceAskCandidatesResponse(value: unknown): WorkspaceAs
     terms,
     candidates: value.candidates.map(parseCandidate),
     ...(value.incomplete === true ? { incomplete: true as const } : {}),
+    ...(value.timeline === undefined ? {} : { timeline: parseTimeline(value.timeline) }),
   }
+}
+
+/**
+ * Validates a Work Item timeline.
+ *
+ * @param value - Raw timeline.
+ * @returns The timeline.
+ */
+function parseTimeline(value: unknown): WorkspaceAskTimeline {
+  if (
+    !isRecord(value) ||
+    !Array.isArray(value.events) ||
+    value.events.length > WORKSPACE_ASK_TIMELINE_MAX_EVENTS ||
+    !isRecord(value.agentRuns) ||
+    !isCount(value.agentRuns.count) ||
+    (value.agentRuns.estimatedCostUsd !== undefined && !isAmount(value.agentRuns.estimatedCostUsd)) ||
+    (value.agentRuns.costPartial !== undefined && value.agentRuns.costPartial !== true) ||
+    (value.incomplete !== undefined && value.incomplete !== true)
+  ) {
+    throw new WorkspaceAskApiError(200, 'The question response was malformed.')
+  }
+  const { agentRuns } = value
+  const count = agentRuns.count
+  if (!isCount(count)) throw new WorkspaceAskApiError(200, 'The question response was malformed.')
+  return {
+    events: value.events.map(parseTimelineEvent),
+    ...(value.effort === undefined ? {} : { effort: parseEffort(value.effort) }),
+    agentRuns: {
+      count,
+      ...(isAmount(agentRuns.estimatedCostUsd) ? { estimatedCostUsd: agentRuns.estimatedCostUsd } : {}),
+      ...(agentRuns.costPartial === true ? { costPartial: true as const } : {}),
+    },
+    ...(value.incomplete === true ? { incomplete: true as const } : {}),
+  }
+}
+
+/**
+ * Validates one timeline event, keeping only links inside Mukuroji or to a known source host.
+ *
+ * @param value - Raw event.
+ * @returns The event.
+ */
+function parseTimelineEvent(value: unknown): WorkspaceAskTimelineEvent {
+  if (
+    !isRecord(value) ||
+    typeof value.at !== 'string' ||
+    !isTimelineEventKind(value.kind) ||
+    typeof value.title !== 'string' ||
+    typeof value.href !== 'string' ||
+    !isSafeApplicationPath(value.href) ||
+    (value.externalUrl !== undefined && !isExternalSourceUrl(value.externalUrl))
+  ) {
+    throw new WorkspaceAskApiError(200, 'The question response was malformed.')
+  }
+  return {
+    at: value.at,
+    kind: value.kind,
+    title: value.title,
+    href: value.href,
+    ...(typeof value.externalUrl === 'string' ? { externalUrl: value.externalUrl } : {}),
+  }
+}
+
+/**
+ * Validates recorded time.
+ *
+ * @param value - Raw effort.
+ * @returns The effort.
+ */
+function parseEffort(value: unknown): WorkspaceAskTimelineEffort {
+  if (!isRecord(value) || !isCount(value.recordedMinutes) || !isCount(value.entryCount) || typeof value.since !== 'string') {
+    throw new WorkspaceAskApiError(200, 'The question response was malformed.')
+  }
+  return { recordedMinutes: value.recordedMinutes, entryCount: value.entryCount, since: value.since }
+}
+
+/**
+ * Reports whether a value is a timeline event kind.
+ *
+ * @param value - Unknown value.
+ * @returns Whether it is a kind.
+ */
+function isTimelineEventKind(value: unknown): value is WorkspaceAskTimelineEventKind {
+  return WORKSPACE_ASK_TIMELINE_EVENT_KINDS.some((kind) => kind === value)
+}
+
+/**
+ * Reports whether a value is a non-negative integer count.
+ *
+ * @param value - Unknown value.
+ * @returns Whether it is a count.
+ */
+function isCount(value: unknown): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0
+}
+
+/**
+ * Reports whether a value is a finite non-negative amount.
+ *
+ * @param value - Unknown value.
+ * @returns Whether it is an amount.
+ */
+function isAmount(value: unknown): value is number {
+  return typeof value === 'number' && Number.isFinite(value) && value >= 0
 }
 
 /**

@@ -87,6 +87,72 @@ export type WorkspaceAskCandidatesResponse = {
    * specific terms narrow the search.
    */
   incomplete?: true
+  /** What happened around the named Work Item, present with {@link WorkspaceAskCandidatesResponse.workItemKey}. */
+  timeline?: WorkspaceAskTimeline
+}
+
+/** Most events one Work Item timeline returns; the newest are kept. */
+export const WORKSPACE_ASK_TIMELINE_MAX_EVENTS = 30
+
+/** Kinds of events in a Work Item timeline. */
+export const WORKSPACE_ASK_TIMELINE_EVENT_KINDS = [
+  'work-item-created',
+  'work-item-updated',
+  'github-activity',
+  'slack-message',
+  'agent-run',
+] as const
+
+/** Kind of one Work Item timeline event. */
+export type WorkspaceAskTimelineEventKind = (typeof WORKSPACE_ASK_TIMELINE_EVENT_KINDS)[number]
+
+/** One dated event around a Work Item (ADR 0128). */
+export type WorkspaceAskTimelineEvent = {
+  /** ISO 8601 time of the event. */
+  at: string
+  /** What happened. */
+  kind: WorkspaceAskTimelineEventKind
+  /** Short label: the Work Item, a GitHub item, a Slack channel, or an agent. */
+  title: string
+  /** Application-relative location in Mukuroji. */
+  href: string
+  /** Original location outside Mukuroji: a Slack permalink or a GitHub link. */
+  externalUrl?: string
+}
+
+/** Time recorded on a Work Item by every member, in the Projects the caller can read. */
+export type WorkspaceAskTimelineEffort = {
+  /** Minutes recorded. */
+  recordedMinutes: number
+  /** Time entries counted. */
+  entryCount: number
+  /** Start of the period read: the Work Item's creation, or the read limit when it is older. */
+  since: string
+}
+
+/** Agent Runs of a Work Item and the AI cost the caller may see. */
+export type WorkspaceAskTimelineAgentRuns = {
+  /** Runs counted, newest first up to the read limit. */
+  count: number
+  /**
+   * Estimated AI cost in US dollars of the counted runs whose cost the caller may see (ADR 0111);
+   * absent when the caller may see none.
+   */
+  estimatedCostUsd?: number
+  /** Present when the cost leaves out runs the caller may not see or usage still arriving. */
+  costPartial?: true
+}
+
+/** Work Item timeline returned with candidates when the question names a key (ADR 0128). */
+export type WorkspaceAskTimeline = {
+  /** Events oldest first, at most {@link WORKSPACE_ASK_TIMELINE_MAX_EVENTS}. */
+  events: WorkspaceAskTimelineEvent[]
+  /** Recorded time; absent when the caller cannot read the Team's time records. */
+  effort?: WorkspaceAskTimelineEffort
+  /** Agent Runs and their AI cost. */
+  agentRuns: WorkspaceAskTimelineAgentRuns
+  /** Present when a read limit cut events, time entries, or runs, so totals are a lower bound. */
+  incomplete?: true
 }
 
 /** Shortest search term kept from a question, in characters. */

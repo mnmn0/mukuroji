@@ -94,6 +94,7 @@ function createPorts(overrides: Partial<WorkspaceAskPorts> = {}) {
     readSearchHit: async ({ result }) => workItem(result.title),
     searchSlack: async () => [],
     listWorkItemGitHubActivity: async () => ({ candidates: [], incomplete: false }),
+    readWorkItemHistory: async () => ({ events: [], agentRuns: { count: 0 }, incomplete: false }),
     ...overrides,
   }
   return { ports, searched }
@@ -246,4 +247,74 @@ test('compares the GitHub items of the best-matched Work Items with the terms', 
     'wi-a',
   ])
   expect(result.incomplete).toBeUndefined()
+})
+
+test('builds a named Work Item timeline oldest first from its history and the key mentions', async () => {
+  const { ports } = createPorts({
+    resolveWorkItemKey: async () => ({ key: 'MK-1', teamId: 'team-1', workItemId: 'wi-key' }),
+    searchWorkspace: async () => ({ hits: [], incomplete: false }),
+    listKeySlackMessages: async (_key, limit) => {
+      expect(limit).toBe(10)
+      return [slack('1700000000.000100', '2026-11-03T00:00:00.000Z')]
+    },
+    listWorkItemGitHubActivity: async () => ({
+      candidates: [{ candidate: github('11', '2026-11-05T00:00:00.000Z'), score: 0 }],
+      incomplete: false,
+    }),
+    readWorkItemHistory: async () => ({
+      events: [
+        { at: '2026-11-06T00:00:00.000Z', kind: 'agent-run', title: 'Claude Code', href: '/teams/team-1/issues?issueId=wi-key' },
+        { at: '2026-11-01T00:00:00.000Z', kind: 'work-item-created', title: 'MK-1 Login', href: '/teams/team-1/issues?issueId=wi-key' },
+      ],
+      effort: { recordedMinutes: 90, entryCount: 2, since: '2026-11-01T00:00:00.000Z' },
+      agentRuns: { count: 1, estimatedCostUsd: 0.42 },
+      incomplete: false,
+    }),
+  })
+  const result = await findWorkspaceAskCandidates('MK-1', ports)
+  expect(result.timeline).toEqual({
+    events: [
+      { at: '2026-11-01T00:00:00.000Z', kind: 'work-item-created', title: 'MK-1 Login', href: '/teams/team-1/issues?issueId=wi-key' },
+      { at: '2026-11-03T00:00:00.000Z', kind: 'slack-message', title: '#dev', href: '/teams/team-1/overview' },
+      {
+        at: '2026-11-05T00:00:00.000Z',
+        kind: 'github-activity',
+        title: 'acme/app#11',
+        href: '/teams/team-1/overview',
+        externalUrl: 'https://github.com/acme/app/pull/11',
+      },
+      { at: '2026-11-06T00:00:00.000Z', kind: 'agent-run', title: 'Claude Code', href: '/teams/team-1/issues?issueId=wi-key' },
+    ],
+    effort: { recordedMinutes: 90, entryCount: 2, since: '2026-11-01T00:00:00.000Z' },
+    agentRuns: { count: 1, estimatedCostUsd: 0.42 },
+  })
+})
+
+test('keeps the newest timeline events and says the timeline was cut', async () => {
+  const { ports } = createPorts({
+    resolveWorkItemKey: async () => ({ key: 'MK-1', teamId: 'team-1', workItemId: 'wi-key' }),
+    searchWorkspace: async () => ({ hits: [], incomplete: false }),
+    readWorkItemHistory: async () => ({
+      events: Array.from({ length: 35 }, (_, index) => ({
+        at: `2026-11-01T00:00:${String(index).padStart(2, '0')}.000Z`,
+        kind: 'agent-run' as const,
+        title: `run-${index}`,
+        href: '/x',
+      })),
+      agentRuns: { count: 35 },
+      incomplete: false,
+    }),
+  })
+  const result = await findWorkspaceAskCandidates('MK-1', ports)
+  expect(result.timeline?.events).toHaveLength(30)
+  expect(result.timeline?.events[0]?.title).toBe('run-5')
+  expect(result.timeline?.incomplete).toBe(true)
+})
+
+test('a question without a readable key has no timeline', async () => {
+  const { ports } = createPorts({
+    readWorkItemHistory: async () => { throw new Error('No history is read without a key.') },
+  })
+  const result = await findWorkspaceAskCandidates('ログイン画面', ports)
+  expect(result.timeline).toBeUndefined()
 })

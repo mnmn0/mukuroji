@@ -504,3 +504,55 @@ test('finds the GitHub pull requests of a named key only in repositories linked 
   expect(text).toContain('acme/app44#11')
   expect(text).not.toContain('attacker')
 })
+
+test('returns the timeline of a named key with every member\'s recorded time', async () => {
+  configureFakeProjectClients(true, {
+    directoryId: WORKSPACE_ID,
+    workItemKeyLocations: { 'CORE-7': { key: 'CORE-7', teamId: 'core-team', workItemId: 'onboarding-friction' } },
+    detailKeys: { 'onboarding-friction': 'CORE-7' },
+  })
+  const store = new InMemoryGitHubIntegrationStore()
+  const activity = InMemoryGitHubActivityStore.forLinks(store)
+  await seedGitHub(store, activity, '42', 'core-team', 9, 'Fix CORE-7 login')
+  const integration = getTestAppDependencies().workItems.githubIntegration
+  const slackIngest = getTestAppDependencies().developerPlatform.slackIngest
+  setTestAppDependencies({
+    workspaceSearch: createSearch([], []),
+    slackIngest: { ...slackIngest, store: new InMemorySlackIngestStore() },
+    githubIntegration: { ...integration, store, activity: { ...integration.activity, store: activity } },
+  })
+  const startAt = new Date(Date.now() - 2 * 3_600_000).toISOString()
+  const endAt = new Date(Date.now() - 3_600_000).toISOString()
+  const recorded = await app.request('/api/teams/core-team/time-entries', {
+    method: 'POST',
+    headers: { Authorization: 'Bearer test-token', 'Content-Type': 'application/json' },
+    body: JSON.stringify({ workItemId: 'onboarding-friction', startAt, endAt, billable: false, currency: 'USD' }),
+  })
+  expect(recorded.status).toBe(201)
+
+  const response = await ask('CORE-7 の状況は?')
+  expect(response.status).toBe(200)
+  const body: unknown = await response.json()
+  const text = JSON.stringify(body)
+  expect(body).toMatchObject({
+    workItemKey: 'CORE-7',
+    timeline: {
+      effort: { recordedMinutes: 60, entryCount: 1 },
+      agentRuns: { count: 0 },
+    },
+  })
+  expect(text).toContain('"kind":"work-item-created"')
+  expect(text).toContain('"kind":"github-activity"')
+})
+
+test('a question without a key returns no timeline', async () => {
+  configureFakeProjectClients(true)
+  const slackIngest = getTestAppDependencies().developerPlatform.slackIngest
+  setTestAppDependencies({
+    workspaceSearch: createSearch([], []),
+    slackIngest: { ...slackIngest, store: new InMemorySlackIngestStore() },
+  })
+  const response = await ask('ログインの状況は?')
+  const body: unknown = await response.json()
+  expect(JSON.stringify(body)).not.toContain('timeline')
+})

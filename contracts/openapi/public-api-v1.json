@@ -3037,6 +3037,9 @@
             "maxItems": 6,
             "type": "array"
           },
+          "timeline": {
+            "$ref": "#/components/schemas/PublicAskTimeline"
+          },
           "workItemKey": {
             "pattern": "^[A-Z][A-Z0-9]{1,9}-[1-9][0-9]{0,8}$",
             "type": "string"
@@ -3208,6 +3211,109 @@
             "type": "object"
           }
         ]
+      },
+      "PublicAskTimeline": {
+        "description": "What happened around the Work Item the question named: its creation and last update, the Slack messages and GitHub items that mention its key, and its Agent Runs, with the time members recorded on it and the AI cost the credential owner may see. Present only with workItemKey. Properties may be added later, so clients must ignore those they do not know.",
+        "properties": {
+          "agentRuns": {
+            "properties": {
+              "costPartial": {
+                "const": true,
+                "description": "Present when the cost leaves out runs whose cost the owner may not see, or usage still arriving.",
+                "type": "boolean"
+              },
+              "count": {
+                "description": "Runs counted, newest first up to the read limit.",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "estimatedCostUsd": {
+                "description": "Estimated AI cost in US dollars of the counted runs whose cost the owner may see; absent when the owner may see none.",
+                "minimum": 0,
+                "type": "number"
+              }
+            },
+            "required": [
+              "count"
+            ],
+            "type": "object"
+          },
+          "effort": {
+            "description": "Time every member recorded on the Work Item in the Projects the owner can read; absent when the owner cannot read the Team's time records.",
+            "properties": {
+              "entryCount": {
+                "minimum": 0,
+                "type": "integer"
+              },
+              "recordedMinutes": {
+                "minimum": 0,
+                "type": "integer"
+              },
+              "since": {
+                "description": "Start of the period read: the Work Item's creation, or 365 days ago when it is older.",
+                "format": "date-time",
+                "type": "string"
+              }
+            },
+            "required": [
+              "recordedMinutes",
+              "entryCount",
+              "since"
+            ],
+            "type": "object"
+          },
+          "events": {
+            "description": "Events oldest first; the newest 30 are kept.",
+            "items": {
+              "properties": {
+                "at": {
+                  "format": "date-time",
+                  "type": "string"
+                },
+                "externalUrl": {
+                  "description": "Original location outside Mukuroji: a Slack permalink or a GitHub link.",
+                  "type": "string"
+                },
+                "href": {
+                  "description": "Application-relative location in Mukuroji.",
+                  "type": "string"
+                },
+                "kind": {
+                  "enum": [
+                    "work-item-created",
+                    "work-item-updated",
+                    "github-activity",
+                    "slack-message",
+                    "agent-run"
+                  ],
+                  "type": "string"
+                },
+                "title": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "at",
+                "kind",
+                "title",
+                "href"
+              ],
+              "type": "object"
+            },
+            "maxItems": 30,
+            "type": "array"
+          },
+          "incomplete": {
+            "const": true,
+            "description": "Present when a read limit cut events, time entries, or runs, so totals are a lower bound.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "events",
+          "agentRuns"
+        ],
+        "type": "object"
       },
       "PublicCredentialOwner": {
         "description": "Workspace member that owns the credential. Properties may be added later, so clients must ignore those they do not know.",

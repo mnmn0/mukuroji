@@ -6,6 +6,8 @@ import {
   type SlackMessageView,
   type WorkspaceAskCandidate,
   type WorkspaceAskCandidatesRequest,
+  type WorkspaceAskTimelineEffort,
+  type WorkspaceAskTimelineEvent,
   type WorkspaceSearchResult,
 } from '@mukuroji/contracts'
 import type { Hono } from 'hono'
@@ -19,8 +21,15 @@ import {
 } from '../../modules/slack-ingest'
 import { listReadableWorkItemGitHubActivity, type GitHubActivityRecord } from '../../modules/github-integration'
 import { isTeamIssueNotFoundError } from '../../modules/work-items'
-import { findWorkspaceAskCandidates, type WorkspaceAskPorts, type WorkspaceAskSearchHit } from '../../modules/workspace-ask'
-import { developerPlatformDependencies, workItemDependencies } from '../shared/app-dependencies'
+import {
+  findWorkspaceAskCandidates,
+  type WorkspaceAskPorts,
+  type WorkspaceAskSearchHit,
+  type WorkspaceAskWorkItemHistory,
+} from '../../modules/workspace-ask'
+import { readAgentRunCostAccess } from '../shared/agent-run-cost-access'
+import { readAgentRunUsage } from '../shared/agent-run-usage-access'
+import { developerPlatformDependencies, requireAppDependencies, workItemDependencies } from '../shared/app-dependencies'
 import type { PublicAskService } from '../../modules/developer-platform/public-api'
 import {
   resolveSignedInWorkspaceAskAccess,
@@ -28,7 +37,8 @@ import {
   type WorkspaceAskAccess,
 } from '../shared/workspace-ask-access'
 import { readBearerAccessToken, readJson } from '../shared/http'
-import { requireWorkspaceBusinessRead, type WorkspacePrincipal } from '../shared/project-access'
+import { requireTeamPermission, requireWorkspaceBusinessRead, type WorkspacePrincipal } from '../shared/project-access'
+import { projectAccessAllows } from '../shared/workspace-access'
 import { authenticateWorkspacePrincipal } from '../shared/request-authorization'
 import { resolveReadableWorkItemKey } from '../shared/project-directory-visibility'
 import {
@@ -321,6 +331,126 @@ function createWorkspaceAskPorts(access: WorkspaceAskAccess): WorkspaceAskPorts 
         incomplete: truncated,
       }
     },
+    readWorkItemHistory: async (teamId, workItemId) =>
+      workItemPrincipal ? await readWorkItemHistory(workItemPrincipal, teamId, workItemId) : undefined,
+  }
+}
+
+/** Newest Agent Runs of a Work Item read for its timeline. */
+const TIMELINE_AGENT_RUN_LIMIT = 20
+
+/** Oldest time records read for a Work Item timeline, in days before now. */
+const TIMELINE_EFFORT_DAYS = 365
+
+/**
+ * Reads a Work Item's creation, last update, recorded time, and Agent Runs for its timeline
+ * (ADR 0128). Every member's time counts, as in the Work Item's time report, but only in the
+ * Projects the caller can read; the AI cost counts only the runs whose cost the caller may see
+ * (ADR 0111).
+ *
+ * @param principal - Caller.
+ * @param teamId - Team ID.
+ * @param workItemId - Work Item ID.
+ * @returns The history, or undefined when the caller cannot read the Work Item.
+ */
+async function readWorkItemHistory(
+  principal: WorkspacePrincipal,
+  teamId: string,
+  workItemId: string,
+): Promise<WorkspaceAskWorkItemHistory | undefined> {
+  let detail: Awaited<ReturnType<typeof loadAuthorizedTeamIssue>>['detail']
+  try {
+    detail = (await loadAuthorizedTeamIssue(principal, teamId, workItemId, 'viewer')).detail
+  } catch (error) {
+    if (isHiddenSourceError(error)) return undefined
+    throw error
+  }
+  const { issue } = detail
+  const href = `/teams/${encodeURIComponent(teamId)}/issues?issueId=${encodeURIComponent(workItemId)}`
+  const title = issue.key ? `${issue.key} ${issue.title}` : issue.title
+  const events: WorkspaceAskTimelineEvent[] = [{ at: issue.createdAt, kind: 'work-item-created', title, href }]
+  if (issue.updatedAt !== issue.createdAt) events.push({ at: issue.updatedAt, kind: 'work-item-updated', title, href })
+
+  const page = await workItemDependencies.agentRuns.listWorkItemRuns(principal.directoryId, teamId, workItemId, undefined, TIMELINE_AGENT_RUN_LIMIT)
+  const costAccess = await readAgentRunCostAccess(principal, teamId)
+  let costMicroUsd = 0
+  let costSeen = false
+  let costPartial = false
+  for (const run of page.runs) {
+    events.push({ at: run.startedAt, kind: 'agent-run', title: run.agentName, href })
+    const allowed = costAccess.allows(run, issue.assignedProjectId)
+    if (!allowed) {
+      costPartial = true
+      continue
+    }
+    const usage = await readAgentRunUsage(principal.directoryId, run, true)
+    if (usage?.hasMore) costPartial = true
+    if (usage?.estimatedCostMicroUsd !== undefined) {
+      costMicroUsd += usage.estimatedCostMicroUsd
+      costSeen = true
+    }
+  }
+  const effort = await readWorkItemEffort(principal, teamId, workItemId, issue.createdAt)
+  return {
+    events,
+    ...(effort ? { effort: effort.effort } : {}),
+    agentRuns: {
+      count: page.runs.length,
+      ...(costSeen ? { estimatedCostUsd: costMicroUsd / 1_000_000 } : {}),
+      ...(costPartial ? { costPartial: true as const } : {}),
+    },
+    incomplete: page.nextCursor !== undefined,
+  }
+}
+
+/**
+ * Totals the time every member recorded on a Work Item since its creation, at most
+ * {@link TIMELINE_EFFORT_DAYS} days back, in the Projects the caller can read and outside Projects.
+ *
+ * @param principal - Caller.
+ * @param teamId - Team ID.
+ * @param workItemId - Work Item ID.
+ * @param createdAt - Work Item creation time.
+ * @returns The total, or undefined when the caller cannot read the Team's time records.
+ */
+async function readWorkItemEffort(
+  principal: WorkspacePrincipal,
+  teamId: string,
+  workItemId: string,
+  createdAt: string,
+): Promise<{ effort: WorkspaceAskTimelineEffort } | undefined> {
+  try {
+    const context = await requireTeamPermission(principal, teamId, 'viewer')
+    const projectIds = principal.isSystemAdmin
+      ? undefined
+      : new Set((context.projectAccesses ?? [])
+        .filter((access) => projectAccessAllows(access, 'viewer'))
+        .map((access) => access.projectId))
+    const now = new Date()
+    const earliest = new Date(now.getTime() - TIMELINE_EFFORT_DAYS * 86_400_000).toISOString()
+    const since = createdAt > earliest ? createdAt : earliest
+    if (Date.parse(since) >= now.getTime()) {
+      return { effort: { recordedMinutes: 0, entryCount: 0, since } }
+    }
+    const entries = await requireAppDependencies().timeTracking.timeTrackingService.listAllEntries({
+      workspaceId: principal.directoryId,
+      teamId,
+      from: since,
+      to: now.toISOString(),
+      ...(projectIds ? { projectIds } : {}),
+      includeUnassigned: true,
+    })
+    const matching = entries.filter((entry) => entry.workItemId === workItemId)
+    return {
+      effort: {
+        recordedMinutes: matching.reduce((total, entry) => total + entry.durationMinutes, 0),
+        entryCount: matching.length,
+        since,
+      },
+    }
+  } catch (error) {
+    if (error instanceof ProjectDataError && (error.status === 403 || error.status === 404)) return undefined
+    throw error
   }
 }
 

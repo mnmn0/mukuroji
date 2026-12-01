@@ -6,6 +6,8 @@ import {
   type CreateAiAssistanceFeedbackRequest,
   type WorkspaceAskCandidate,
   type WorkspaceAskCandidatesResponse,
+  type WorkspaceAskTimeline,
+  type WorkspaceAskTimelineEventKind,
 } from '@mukuroji/contracts'
 import { useId, type FormEvent } from 'react'
 import { Link } from 'react-router'
@@ -197,6 +199,10 @@ export function AskWorkspaceView({
         </section>
       ) : null}
 
+      {candidates?.timeline && candidates.workItemKey ? (
+        <AskTimeline locale={locale} t={t} timeline={candidates.timeline} workItemKey={candidates.workItemKey} />
+      ) : null}
+
       {candidates && candidates.candidates.length > 0 && (generation || isAnswering || answerError) ? (
         <section className="grid gap-3 border-t border-[var(--workbench-border)] pt-4">
           <h2 className="text-app-body font-semibold text-[var(--workbench-text)]">{t('workspaceAsk.answer.title')}</h2>
@@ -264,6 +270,104 @@ function AskCandidateRow({ candidate, t }: AskCandidateRowProps) {
       ) : null}
     </li>
   )
+}
+
+/** Props of a named Work Item's timeline. */
+type AskTimelineProps = {
+  /** Timeline returned with the candidates. */
+  timeline: WorkspaceAskTimeline
+  /** Work Item key the question named. */
+  workItemKey: string
+  /** Locale used for dates and amounts. */
+  locale: Locale
+  /** Localized message resolver. */
+  t: (key: MessageKey) => string
+}
+
+/**
+ * Renders what happened around a named Work Item, oldest first, with its recorded time and the AI
+ * cost of its Agent Runs (ADR 0128). Nothing here goes to the AI.
+ */
+function AskTimeline({ timeline, workItemKey, locale, t }: AskTimelineProps) {
+  const titleId = useId()
+  const dateTime = new Intl.DateTimeFormat(locale, { dateStyle: 'medium', timeStyle: 'short' })
+  const date = new Intl.DateTimeFormat(locale, { dateStyle: 'medium' })
+  const usd = new Intl.NumberFormat(locale, { style: 'currency', currency: 'USD', maximumFractionDigits: 2 })
+  const { effort, agentRuns } = timeline
+  return (
+    <section aria-labelledby={titleId} className="grid gap-3 border-t border-[var(--workbench-border)] pt-4">
+      <h2 className="text-app-body font-semibold text-[var(--workbench-text)]" id={titleId}>
+        {t('workspaceAsk.timeline.title').replace('{key}', workItemKey)}
+      </h2>
+      <dl className="grid gap-1 text-app-caption text-[var(--workbench-text)] sm:grid-cols-[auto_1fr] sm:gap-x-4">
+        <dt className="font-semibold text-[var(--workbench-muted)]">{t('workspaceAsk.timeline.effort')}</dt>
+        <dd>
+          {effort
+            ? t('workspaceAsk.timeline.effortValue')
+              .replace('{duration}', formatMinutes(effort.recordedMinutes, t))
+              .replace('{count}', String(effort.entryCount))
+              .replace('{since}', date.format(new Date(effort.since)))
+            : t('workspaceAsk.timeline.effortHidden')}
+        </dd>
+        <dt className="font-semibold text-[var(--workbench-muted)]">{t('workspaceAsk.timeline.aiCost')}</dt>
+        <dd>
+          {t('workspaceAsk.timeline.agentRuns').replace('{count}', String(agentRuns.count))}
+          {' '}
+          {agentRuns.estimatedCostUsd === undefined
+            ? (agentRuns.count > 0 ? t('workspaceAsk.timeline.costHidden') : '')
+            : usd.format(agentRuns.estimatedCostUsd)}
+          {agentRuns.costPartial && agentRuns.estimatedCostUsd !== undefined ? ` ${t('workspaceAsk.timeline.costPartial')}` : ''}
+        </dd>
+      </dl>
+      {timeline.incomplete ? (
+        <p className="text-app-caption text-[var(--workbench-muted)]" role="note">{t('workspaceAsk.timeline.incomplete')}</p>
+      ) : null}
+      <ol className="grid gap-2 border-l border-[var(--workbench-border)] pl-4">
+        {timeline.events.map((event, index) => (
+          <li className="grid gap-0.5" key={`${event.at}:${event.kind}:${index}`}>
+            <p className="text-[11px] text-[var(--workbench-muted)]">
+              <time dateTime={event.at}>{dateTime.format(new Date(event.at))}</time>
+              {' · '}
+              {t(timelineKindKey(event.kind))}
+            </p>
+            <Link className="inline-flex min-h-[44px] items-center font-semibold text-[var(--workbench-primary-text)] underline-offset-2 hover:underline" to={event.href}>
+              <span className="min-w-0 break-words">{event.title}</span>
+            </Link>
+            {event.externalUrl ? (
+              <a className="inline-flex min-h-[44px] items-center gap-1 text-app-caption font-semibold text-[var(--workbench-primary-text)] underline-offset-2 hover:underline" href={event.externalUrl} rel="noreferrer noopener" target="_blank">
+                <span>{t(event.kind === 'github-activity' ? 'workspaceAsk.candidates.openGitHub' : 'workspaceAsk.candidates.openSlack')}</span>
+                <ExternalLinkIcon className="h-3.5 w-3.5 fill-none stroke-current stroke-2" />
+              </a>
+            ) : null}
+          </li>
+        ))}
+      </ol>
+    </section>
+  )
+}
+
+/**
+ * Formats minutes as hours and minutes.
+ *
+ * @param minutes - Recorded minutes.
+ * @param t - Localized message resolver.
+ * @returns Localized duration.
+ */
+function formatMinutes(minutes: number, t: (key: MessageKey) => string): string {
+  return t('workspaceAsk.timeline.duration')
+    .replace('{hours}', String(Math.floor(minutes / 60)))
+    .replace('{minutes}', String(minutes % 60))
+}
+
+/** Returns the message key naming a timeline event kind. */
+function timelineKindKey(kind: WorkspaceAskTimelineEventKind): MessageKey {
+  switch (kind) {
+    case 'work-item-created': return 'workspaceAsk.timeline.kind.work-item-created'
+    case 'work-item-updated': return 'workspaceAsk.timeline.kind.work-item-updated'
+    case 'github-activity': return 'workspaceAsk.timeline.kind.github-activity'
+    case 'slack-message': return 'workspaceAsk.timeline.kind.slack-message'
+    case 'agent-run': return 'workspaceAsk.timeline.kind.agent-run'
+  }
 }
 
 /** Props of the grounded answer. */

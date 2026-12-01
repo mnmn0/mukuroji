@@ -1,4 +1,10 @@
-import type { WorkspaceAskCandidate, WorkspaceSearchResult } from '@mukuroji/contracts'
+import type {
+  WorkspaceAskCandidate,
+  WorkspaceAskTimelineAgentRuns,
+  WorkspaceAskTimelineEffort,
+  WorkspaceAskTimelineEvent,
+  WorkspaceSearchResult,
+} from '@mukuroji/contracts'
 
 /** A Work Item key the caller can read, with its current location. */
 export type WorkspaceAskKeyLocation = {
@@ -39,6 +45,18 @@ export type WorkspaceAskGitHubPage = {
   /** Items the caller can read, newest first, with the number of question terms each contains. */
   candidates: WorkspaceAskScoredCandidate[]
   /** Whether the key's items went past what one question reads. */
+  incomplete: boolean
+}
+
+/** The parts of a Work Item timeline read from the Work Item, its time records, and its Agent Runs. */
+export type WorkspaceAskWorkItemHistory = {
+  /** Creation, last update, and Agent Run events, in any order. */
+  events: WorkspaceAskTimelineEvent[]
+  /** Recorded time; absent when the caller cannot read the Team's time records. */
+  effort?: WorkspaceAskTimelineEffort
+  /** Agent Runs and the AI cost the caller may see. */
+  agentRuns: WorkspaceAskTimelineAgentRuns
+  /** Whether a read limit cut time entries or runs. */
   incomplete: boolean
 }
 
@@ -104,4 +122,13 @@ export type WorkspaceAskPorts = {
    * @returns Items newest first, at most the listing limit, and whether more exist.
    */
   listWorkItemGitHubActivity(teamId: string, workItemId: string, terms: readonly string[]): Promise<WorkspaceAskGitHubPage>
+  /**
+   * Reads a Work Item's creation and last update, the time every member recorded on it in the
+   * Projects the caller can read, and its Agent Runs with the AI cost the caller may see (ADR 0128).
+   *
+   * @param teamId - Team of a Work Item the caller can read.
+   * @param workItemId - Work Item ID.
+   * @returns The history, or undefined when the caller can no longer read the Work Item.
+   */
+  readWorkItemHistory(teamId: string, workItemId: string): Promise<WorkspaceAskWorkItemHistory | undefined>
 }

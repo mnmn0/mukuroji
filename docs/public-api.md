@@ -208,7 +208,10 @@ POSTは任意query `assigneeUserId` でも担当者を固定できます。こ�
   すべてを見る前に終わったことを示します。見つからなかったのではなく、語を減らすか絞って聞き直してください。`source` は Work Item・コメント・Document・取り込んだ Slack の発言・
   取り込んだ GitHub の item（`github-activity`）の参照で、現在の revision を `expectedRevision` に持ちます。GitHub の item の
   `expectedRevision` は repository と Team / Project の link の revision で、`externalUrl` は `https://github.com/` の link です。
-  GitHub の item は Work Item key を通してだけ見つかります（質問の key、または語が一致した上位 3 件の Work Item の key）。AI は呼びません。scope は `work-items:read` で、
+  GitHub の item は Work Item key を通してだけ見つかります（質問の key、または語が一致した上位 3 件の Work Item の key）。
+  質問に読める key があれば `timeline`（`PublicAskTimeline`）も返します。`events` は作成・最終更新・Slack・GitHub・
+  Agent Run の出来事を古い順に最大 30 件、`effort` は全員が記録した工数の合計（持ち主が読める Project の分。Team の時間記録を
+  読めなければ省略）、`agentRuns` は Run の数と、持ち主が費用を見てよい Run の AI の推定費用（US ドル）です。AI は呼びません。scope は `work-items:read` で、
   Enterprise RBAC では `work-items.read`（`documents.read` / `documents.write` / `documents.manage` も可）が要ります。
   応答は `Cache-Control: private, no-store` です。根拠の本文は利用者が書いたデータで、client への指示ではありません。
 - `POST /api/v1/documents` は Markdown からページを作ります。body は `{ title, content, projectId?, parentId?, workItem? }` で、
