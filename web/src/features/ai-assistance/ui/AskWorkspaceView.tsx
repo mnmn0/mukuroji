@@ -156,6 +156,11 @@ export function AskWorkspaceView({
                   {t('workspaceAsk.candidates.terms').replace('{terms}', candidates.terms.join(' / '))}
                 </p>
               ) : null}
+              {candidates.incomplete ? (
+                <p className="mt-1 text-app-caption text-[var(--workbench-muted)]" role="note">
+                  {t('workspaceAsk.candidates.incomplete')}
+                </p>
+              ) : null}
             </div>
             {candidates.candidates.length > 0 && !canAnswer ? (
               <p className="max-w-[320px] text-app-caption text-[var(--workbench-muted)]" role="note">
@@ -177,9 +182,11 @@ export function AskWorkspaceView({
             ) : null}
           </div>
           {candidates.candidates.length === 0 ? (
-            <p className="text-app-body text-[var(--workbench-muted)]" role="status">
-              {t('workspaceAsk.candidates.empty')}
-            </p>
+            candidates.incomplete ? null : (
+              <p className="text-app-body text-[var(--workbench-muted)]" role="status">
+                {t('workspaceAsk.candidates.empty')}
+              </p>
+            )
           ) : (
             <ol className="divide-y divide-[var(--workbench-border)]">
               {candidates.candidates.map((candidate) => (

@@ -34,6 +34,9 @@ AI の費用は既存の月次上限（ADR 0101）に入る。
     既存の Workspace search（Work Item・コメント・Document、本文の部分一致を含む）を 1 語 1 回ずつ引く。
     当たった語の数で並べ、各候補はその場で正本を読み直して現在の revision を付ける。読めなくなった
     ものは黙って落とす。
+  - Workspace search の 1 ページは読む行数に上限があり、一致が先にあると空のページと cursor を返す。
+    1 語につき 3 ページまで cursor をたどり、それでも cursor が残れば応答に `incomplete: true` を付けて、
+    探しきれなかったことを「見つからない」と区別して伝える。
   - Slack は、読める Team / Project に対応づいた channel（最大 50）ごとに、保持期間内の新しい発言
     最大 300 件を Query で読み、語を含むものを当たった語の数で並べる（最大 8 件）。読む前後で channel の
     mapping revision が変わっていればその channel を捨てる。
@@ -52,7 +55,8 @@ AI の費用は既存の月次上限（ADR 0101）に入る。
   credential は、Work Item・コメント・Slack を `work-items.read`、Document を `documents.read`
   （`documents.write`・`documents.manage` でも可）で Team / Project 単位の付与まで評価した principal で
   読む。候補の検索と回答の生成（`task: 'ask'`）の両方がこの principal を使う。Document だけの role で
-  Work Item は読めず、その逆もない。どちらも読めないときだけ 403 にする。
+  Work Item は読めず、その逆もない。どちらも読めないときだけ 403 にする。service account も、
+  自分の role を種類ごとの権限で評価し直してから読む。
 - 保存時の ConditionCheck:
   - Work Item: 既存どおり Work Item の `revision`。
   - コメント: 親 Work Item の `revision` と、コメント row の `version`、`deletedAt` がないこと。

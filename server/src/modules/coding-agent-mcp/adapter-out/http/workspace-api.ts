@@ -177,6 +177,7 @@ const askCandidatesSchema: z.ZodType<WorkspaceAskCandidatesResponse> = z.object(
     externalUrl: z.string().refine(isWorkspaceAskExternalUrl).optional(),
     occurredAt: z.string().optional(),
   })).max(12),
+  incomplete: z.literal(true).optional(),
 })
 
 /** Trusted operator configuration of a Workspace connection, which fixes no Team. */

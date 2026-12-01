@@ -72,10 +72,13 @@ export async function findWorkspaceAskCandidates(
   }
 
   const scored: WorkspaceAskScoredCandidate[] = []
+  let incomplete = false
   if (terms.length > 0) {
     const hits = new Map<string, { hit: WorkspaceAskSearchHit, score: number }>()
     for (const term of terms.slice(0, WORKSPACE_SEARCH_TERM_LIMIT)) {
-      for (const hit of await ports.searchWorkspace(term, WORKSPACE_SEARCH_RESULTS_PER_TERM)) {
+      const page = await ports.searchWorkspace(term, WORKSPACE_SEARCH_RESULTS_PER_TERM)
+      if (page.incomplete) incomplete = true
+      for (const hit of page.hits) {
         const counted = hits.get(hit.identity)
         if (counted) counted.score += 1
         else hits.set(hit.identity, { hit, score: 1 })
@@ -117,5 +120,6 @@ export async function findWorkspaceAskCandidates(
     ...(workItemKey ? { workItemKey } : {}),
     terms,
     candidates,
+    ...(incomplete ? { incomplete: true as const } : {}),
   }
 }

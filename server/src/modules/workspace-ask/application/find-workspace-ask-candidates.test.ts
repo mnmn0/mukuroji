@@ -67,9 +67,12 @@ function createPorts(overrides: Partial<WorkspaceAskPorts> = {}) {
     listKeySlackMessages: async () => [],
     async searchWorkspace(term) {
       searched.push(term)
-      return term === 'ログイン画面'
-        ? [{ identity: 'a', result: hit('wi-a') }, { identity: 'b', result: hit('wi-b') }]
-        : [{ identity: 'b', result: hit('wi-b') }]
+      return {
+        hits: term === 'ログイン画面'
+          ? [{ identity: 'a', result: hit('wi-a') }, { identity: 'b', result: hit('wi-b') }]
+          : [{ identity: 'b', result: hit('wi-b') }],
+        incomplete: false,
+      }
     },
     readSearchHit: async ({ result }) => workItem(result.title),
     searchSlack: async () => [],
@@ -113,7 +116,7 @@ test('a hidden Work Item key brings no key sources', async () => {
     resolveWorkItemKey: async () => ({ key: 'MK-1', teamId: 'team-1', workItemId: 'wi-x' }),
     readWorkItem: async () => undefined,
     listKeySlackMessages: async () => { throw new Error('Slack must not be read for a hidden Work Item.') },
-    searchWorkspace: async () => [],
+    searchWorkspace: async () => ({ hits: [], incomplete: false }),
   })
   const result = await findWorkspaceAskCandidates('MK-1', ports)
   expect(result).toEqual({ schemaVersion: 1, terms: [], candidates: [] })
@@ -125,7 +128,7 @@ test('breaks a tie on matched terms by recency across every search hit', async (
     result: hit(`${prefix}-${index}`),
   }))
   const { ports } = createPorts({
-    searchWorkspace: async (term) => term === 'alpha' ? hits('old') : hits('new'),
+    searchWorkspace: async (term) => ({ hits: term === 'alpha' ? hits('old') : hits('new'), incomplete: false }),
     readSearchHit: async ({ result }) => workItem(
       result.title,
       result.title.startsWith('new') ? '2026-11-28T00:00:00.000Z' : '2026-10-01T00:00:00.000Z',
@@ -134,4 +137,14 @@ test('breaks a tie on matched terms by recency across every search hit', async (
   const result = await findWorkspaceAskCandidates('alpha beta', ports)
   expect(result.terms).toEqual(expect.arrayContaining(['alpha', 'beta']))
   expect(result.candidates.slice(0, 10).every((candidate) => candidate.title.startsWith('new'))).toBe(true)
+})
+
+test('says the search stopped early when a term search hit its read limit', async () => {
+  const { ports } = createPorts({
+    searchWorkspace: async (term) => ({ hits: [], incomplete: term === 'beta' }),
+  })
+  const stopped = await findWorkspaceAskCandidates('alpha beta', ports)
+  expect(stopped.incomplete).toBe(true)
+  const finished = await findWorkspaceAskCandidates('alpha', ports)
+  expect(finished).not.toHaveProperty('incomplete')
 })

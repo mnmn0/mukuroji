@@ -44,6 +44,11 @@ export const AnswerUnavailable: Story = { args: { candidates: workspaceAskCandid
 /** Nothing the member can read matched. */
 export const NoCandidates: Story = { args: { candidates: workspaceAskEmptyCandidatesFixture } }
 
+/** The search stopped at its read limit before it looked at everything. */
+export const SearchStoppedEarly: Story = {
+  args: { candidates: { ...workspaceAskEmptyCandidatesFixture, incomplete: true } },
+}
+
 /** An answer cited to a Work Item and a Slack message. */
 export const Answered: Story = {
   args: { candidates: workspaceAskCandidatesFixture, generation: workspaceAskGenerationFixture },

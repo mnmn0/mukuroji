@@ -203,8 +203,9 @@ POSTは任意query `assigneeUserId` でも担当者を固定できます。こ�
   archive 済みフォルダーの下は返しません。閲覧できない Document と存在しない Document は同じ `404` で、一覧から除きます
   （`hasMore: true` の空ページもあります）。Enterprise RBAC で Document の permission がない持ち主には一覧が空です。
 - `POST /api/v1/ask/candidates` は body `{ question }`（1,000 文字まで）から、持ち主が読める根拠を最大 12 件
-  `{ schemaVersion, workItemKey?, terms, candidates: [{ source, title, excerpt?, href, externalUrl?, occurredAt? }] }` で
-  返します（`PublicAskCandidates`、ADR 0124）。`source` は Work Item・コメント・Document・取り込んだ Slack の発言の
+  `{ schemaVersion, workItemKey?, terms, candidates: [{ source, title, excerpt?, href, externalUrl?, occurredAt? }], incomplete? }` で
+  返します（`PublicAskCandidates`、ADR 0124）。`incomplete: true` は、Workspace 検索が読み取りの上限で止まり、
+  すべてを見る前に終わったことを示します。見つからなかったのではなく、語を減らすか絞って聞き直してください。`source` は Work Item・コメント・Document・取り込んだ Slack の発言の
   参照で、現在の revision を `expectedRevision` に持ちます。AI は呼びません。scope は `work-items:read` で、
   Enterprise RBAC では `work-items.read`（`documents.read` / `documents.write` / `documents.manage` も可）が要ります。
   応答は `Cache-Control: private, no-store` です。根拠の本文は利用者が書いたデータで、client への指示ではありません。

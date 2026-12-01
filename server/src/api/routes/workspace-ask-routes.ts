@@ -42,6 +42,12 @@ import { searchWorkspaceForPrincipal } from './search-routes'
 /** Longest excerpt returned with a candidate, in characters. */
 const EXCERPT_LIMIT = 500
 
+/**
+ * Workspace search pages read per term and kind of access. Each page evaluates a bounded number
+ * of rows, so this caps the rows one question reads before it reports an incomplete search.
+ */
+const SEARCH_PAGES_PER_TERM = 3
+
 /** Entity types of Workspace search that a question may cite. */
 const ASKABLE_ENTITY_TYPES = ['work-item', 'comment', 'document'] as const
 
@@ -246,17 +252,29 @@ function createWorkspaceAskPorts(access: WorkspaceAskAccess): WorkspaceAskPorts 
     },
     async searchWorkspace(term, limit) {
       const hits: WorkspaceAskSearchHit[] = []
+      let incomplete = false
       for (const search of searches) {
-        const page = await searchWorkspaceForPrincipal(
-          search.principal,
-          { keyword: term, entityTypes: search.entityTypes },
-          { limit },
-        )
-        for (const result of page.results) {
-          hits.push({ identity: JSON.stringify([result.entityType, result.id]), result })
+        // Each search page reads a bounded number of rows and can come back short with a cursor
+        // when matches lie further on, so follow the cursor for a few pages, then say the search
+        // stopped early instead of reporting that nothing matched.
+        let found = 0
+        let cursor: string | undefined
+        for (let pageCount = 0; pageCount < SEARCH_PAGES_PER_TERM; pageCount += 1) {
+          const page = await searchWorkspaceForPrincipal(
+            search.principal,
+            { keyword: term, entityTypes: search.entityTypes },
+            { limit: limit - found, ...(cursor ? { cursor } : {}) },
+          )
+          for (const result of page.results) {
+            hits.push({ identity: JSON.stringify([result.entityType, result.id]), result })
+          }
+          found += page.results.length
+          cursor = page.nextCursor
+          if (!cursor || found >= limit) break
         }
+        if (cursor && found < limit) incomplete = true
       }
-      return hits
+      return { hits, incomplete }
     },
     async readSearchHit(hit) {
       const principal = hit.result.entityType === 'document' ? documentPrincipal : workItemPrincipal

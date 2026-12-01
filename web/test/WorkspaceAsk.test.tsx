@@ -52,6 +52,13 @@ describe('parseWorkspaceAskCandidatesResponse', () => {
     })).toThrow(WorkspaceAskApiError)
   })
 
+  test('keeps the flag of a search that stopped early and rejects any other value', () => {
+    expect(parseWorkspaceAskCandidatesResponse({ ...workspaceAskEmptyCandidatesFixture, incomplete: true }))
+      .toMatchObject({ incomplete: true })
+    expect(() => parseWorkspaceAskCandidatesResponse({ ...workspaceAskEmptyCandidatesFixture, incomplete: false }))
+      .toThrow(WorkspaceAskApiError)
+  })
+
   test('rejects an unknown source type', () => {
     const [first] = workspaceAskCandidatesFixture.candidates
     expect(() => parseWorkspaceAskCandidatesResponse({
@@ -97,6 +104,12 @@ describe('AskWorkspaceView', () => {
     const html = render({ candidates: workspaceAskEmptyCandidatesFixture })
     expect(html).toContain(t('workspaceAsk.candidates.empty'))
     expect(html).not.toContain(t('workspaceAsk.answer'))
+  })
+
+  test('says the search stopped early instead of saying nothing was found', () => {
+    const html = render({ candidates: { ...workspaceAskEmptyCandidatesFixture, incomplete: true } })
+    expect(html).toContain(t('workspaceAsk.candidates.incomplete'))
+    expect(html).not.toContain(t('workspaceAsk.candidates.empty'))
   })
 
   test('shows cited answer statements', () => {

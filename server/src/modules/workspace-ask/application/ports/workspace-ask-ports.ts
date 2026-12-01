@@ -18,6 +18,14 @@ export type WorkspaceAskSearchHit = {
   result: WorkspaceSearchResult
 }
 
+/** Hits for one search term. */
+export type WorkspaceAskSearchPage = {
+  /** Hits the caller can read. */
+  hits: WorkspaceAskSearchHit[]
+  /** Whether the search stopped at its read limit before it looked at every source. */
+  incomplete: boolean
+}
+
 /** A Slack message candidate with the number of question terms it contains. */
 export type WorkspaceAskScoredCandidate = {
   /** The candidate. */
@@ -59,9 +67,9 @@ export type WorkspaceAskPorts = {
    *
    * @param term - Search term.
    * @param limit - Most hits.
-   * @returns Hits the caller can read.
+   * @returns Hits the caller can read, and whether the search stopped at its read limit.
    */
-  searchWorkspace(term: string, limit: number): Promise<WorkspaceAskSearchHit[]>
+  searchWorkspace(term: string, limit: number): Promise<WorkspaceAskSearchPage>
   /**
    * Reads the source of a search hit at its current revision.
    *

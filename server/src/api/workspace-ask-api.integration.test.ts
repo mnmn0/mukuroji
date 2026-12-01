@@ -14,6 +14,7 @@ const {
   resetTestApp,
   runWithTestAppDependencies,
   setTestAppDependencies,
+  withTestEnvironment,
 } = createApiTestHarness()
 
 afterEach(() => {
@@ -250,4 +251,102 @@ test('the Web route reads Work Items through a Project-scoped Enterprise role', 
 
   expect(await askWith(['work-items.read'])).toEqual(['work-item'])
   expect(await askWith(['documents.read'])).toEqual([])
+})
+
+test('a service account reads only the source kinds its own role grants', async () => {
+  configureFakeProjectClients(true, { directoryId: WORKSPACE_ID })
+  /**
+   * Asks through the Web route with a service account holding the given permissions.
+   *
+   * @param permissions - Permissions of the account's Workspace role.
+   * @returns The response.
+   */
+  const askWith = async (permissions: EnterprisePermissionId[]) => {
+    const identity = new InMemoryEnterpriseIdentityClient()
+    const now = new Date().toISOString()
+    const accountId = `reader-${permissions.join('-').replaceAll('.', '-')}`
+    await identity.putCustomRole({
+      workspaceId: WORKSPACE_ID, roleId: 'custom:service-reader', name: 'service reader',
+      permissions: ['service-accounts.use', ...permissions], guestAssignable: false, revision: 1, createdAt: now, updatedAt: now,
+    })
+    const issued = await identity.createServiceAccountWithToken({
+      workspaceId: WORKSPACE_ID,
+      accountId,
+      displayName: 'Reader',
+      permissions: ['service-accounts.use', ...permissions],
+      roleId: 'custom:service-reader',
+      scope: { workspaceId: WORKSPACE_ID, kind: 'workspace' },
+      credentialLifetimeDays: 30,
+      allowedSourceCidrs: [],
+      status: 'active',
+      credentialGeneration: 0,
+      revision: 1,
+      createdAt: now,
+      updatedAt: now,
+    }, `create-${accountId}`, `create-${accountId}-fingerprint`)
+    setTestAppDependencies({
+      enterpriseIdentity: identity,
+      workspaceSearch: createSearch([{ entityType: 'work-item', id: 'team/core-team/issue/task-1', teamId: 'core-team', title: 'Login fix' }], []),
+      slackIngest: { ...getTestAppDependencies().developerPlatform.slackIngest, store: new InMemorySlackIngestStore() },
+    })
+    return await app.request('/api/ask/candidates', {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${issued.token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ question: 'ログイン画面' }),
+    })
+  }
+
+  await withTestEnvironment({ MUKUROJI_WORKSPACE_DIRECTORY_ID: WORKSPACE_ID }, async () => {
+    const teamsOnly = await askWith(['workspace.read', 'teams.read'])
+    expect(teamsOnly.status).toBe(403)
+    const reader = await askWith(['workspace.read', 'teams.read', 'work-items.read'])
+    expect(reader.status).toBe(200)
+    expect(JSON.stringify(await reader.json())).toContain('"type":"work-item"')
+  })
+})
+
+test('follows a search continuation and reports a search that stopped early', async () => {
+  configureFakeProjectClients(true)
+  const existing = getTestAppDependencies().workItems.workspaceSearch
+  /**
+   * Replaces Workspace search with pages that match only after some empty pages.
+   *
+   * @param emptyPages - Empty pages, each with a cursor, before the page with a match.
+   * @returns Cursors the route sent.
+   */
+  const useSearch = (emptyPages: number) => {
+    const cursors: (string | undefined)[] = []
+    setTestAppDependencies({
+      workspaceSearch: {
+        ...existing,
+        async search(input: WorkspaceSearchQueryInput) {
+          cursors.push(input.cursor)
+          const index = input.cursor === undefined ? 0 : Number(input.cursor)
+          if (index < emptyPages) return { schemaVersion: 1, results: [], nextCursor: String(index + 1) }
+          return {
+            schemaVersion: 1,
+            results: [{
+              entityType: 'work-item', id: 'team/core-team/issue/work-item-1', teamId: 'core-team', title: 'Login fix',
+              url: '/teams/core-team/issues?issueId=x', highlights: [], updatedAt: '2026-11-28T00:00:00.000Z',
+            }],
+          }
+        },
+      },
+      slackIngest: { ...getTestAppDependencies().developerPlatform.slackIngest, store: new InMemorySlackIngestStore() },
+    })
+    return cursors
+  }
+
+  const cursors = useSearch(1)
+  const found = await ask('ログイン画面')
+  expect(found.status).toBe(200)
+  const foundBody: unknown = await found.json()
+  expect(JSON.stringify(foundBody)).toContain('"type":"work-item"')
+  expect(foundBody).not.toHaveProperty('incomplete')
+  expect(cursors).toContain('1')
+
+  useSearch(10)
+  const stopped = await ask('ログイン画面')
+  expect(stopped.status).toBe(200)
+  expect(await stopped.json()).toMatchObject({ candidates: [], incomplete: true })
 })

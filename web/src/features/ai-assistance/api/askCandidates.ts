@@ -83,7 +83,8 @@ export function parseWorkspaceAskCandidatesResponse(value: unknown): WorkspaceAs
     !value.terms.every((term) => typeof term === 'string') ||
     !Array.isArray(value.candidates) ||
     value.candidates.length > WORKSPACE_ASK_MAX_CANDIDATES ||
-    (value.workItemKey !== undefined && typeof value.workItemKey !== 'string')
+    (value.workItemKey !== undefined && typeof value.workItemKey !== 'string') ||
+    (value.incomplete !== undefined && value.incomplete !== true)
   ) {
     throw new WorkspaceAskApiError(200, 'The question response was malformed.')
   }
@@ -93,6 +94,7 @@ export function parseWorkspaceAskCandidatesResponse(value: unknown): WorkspaceAs
     ...(typeof value.workItemKey === 'string' ? { workItemKey: value.workItemKey } : {}),
     terms,
     candidates: value.candidates.map(parseCandidate),
+    ...(value.incomplete === true ? { incomplete: true as const } : {}),
   }
 }
 

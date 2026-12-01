@@ -1,7 +1,15 @@
+import type { EnterprisePermissionId } from '@mukuroji/contracts'
 import { PublicApiServiceError } from '../../modules/developer-platform/public-api'
 import { WorkspaceAccessError } from '../../modules/workspace-access/workspace-access'
 import { resolveWorkspaceMemberPrincipal } from './developer-platform-access'
 import type { WorkspacePrincipal } from './project-access'
+import { evaluateEnterpriseRequestAccess } from './request-authorization'
+
+/** Permission that lets a caller read each kind of question source, then its alternatives. */
+const SOURCE_PERMISSIONS = {
+  workItems: ['work-items.read'],
+  documents: ['documents.read', 'documents.write', 'documents.manage'],
+} as const
 
 /**
  * The caller's principal for each kind of question source. Each kind is authorized with its own
@@ -68,9 +76,57 @@ export async function resolveWorkspaceAskAccess(workspaceId: string, memberUserI
 export async function resolveSignedInWorkspaceAskAccess(principal: WorkspacePrincipal): Promise<WorkspaceAskAccess> {
   if (principal.isSystemAdmin ||
     principal.enterpriseAuthorizationEvaluation === undefined ||
-    principal.principalKind === 'service-account' ||
     principal.principalKind === 'break-glass') {
     return { workItems: principal, documents: principal }
   }
+  if (principal.principalKind === 'service-account') {
+    const [workItems, documents] = await Promise.all([
+      rescopeServiceAccountPrincipal(principal, SOURCE_PERMISSIONS.workItems),
+      rescopeServiceAccountPrincipal(principal, SOURCE_PERMISSIONS.documents),
+    ])
+    if (!workItems && !documents) {
+      throw new WorkspaceAccessError(403, 'WorkspacePermissionDenied', 'Service account cannot read Work Items or Documents.')
+    }
+    return {
+      ...(workItems ? { workItems } : {}),
+      ...(documents ? { documents } : {}),
+    }
+  }
   return await resolveWorkspaceAskAccess(principal.directoryId, principal.userKey)
+}
+
+/**
+ * Evaluates a service account's own roles for one kind of source, the way its request was
+ * evaluated for the route, so a role without that kind's permission reads none of it.
+ *
+ * @param principal - Authenticated service account with its Enterprise evaluation.
+ * @param permissions - The kind's permission followed by its alternatives.
+ * @returns The account's principal scoped to that permission, or undefined when it has none.
+ */
+async function rescopeServiceAccountPrincipal(
+  principal: WorkspacePrincipal,
+  permissions: readonly EnterprisePermissionId[],
+): Promise<WorkspacePrincipal | undefined> {
+  const evaluation = principal.enterpriseAuthorizationEvaluation
+  if (evaluation === undefined) return undefined
+  const access = await evaluateEnterpriseRequestAccess({
+    workspaceId: principal.directoryId,
+    resource: { workspaceId: principal.directoryId, kind: 'workspace' },
+    evaluateProjectScopes: true,
+    requiredPermissions: permissions,
+    ...evaluation,
+  })
+  if (!access.allowed) return undefined
+  return {
+    ...principal,
+    enterprisePermissions: access.permissions,
+    enterpriseAuthorizationResource: access.resource,
+    enterpriseGrantedRoutePermission: access.grantedRoutePermission,
+    enterpriseGrantedRoutePermissions: access.grantedRoutePermissions,
+    enterpriseRouteAuthorizedAtResource: access.authorizedAtResource,
+    enterpriseProjectAccesses: access.projectAccesses,
+    enterpriseProjectScopeAccesses: access.projectScopeAccesses,
+    enterpriseAuthorizedTeamIds: access.authorizedTeamIds,
+    enterpriseTeamAccesses: access.teamAccesses,
+  }
 }
