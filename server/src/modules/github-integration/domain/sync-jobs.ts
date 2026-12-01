@@ -161,9 +161,20 @@ export type GitHubActivityJobTarget =
 
 /** Result of reading one webhook delivery. */
 export type GitHubWebhookInterpretation =
-  | { kind: 'jobs', jobs: GitHubSyncJob[] }
-  | { kind: 'ping' }
-  | { kind: 'ignored' }
+  | {
+    /** The delivery is handled by queuing jobs. */
+    kind: 'jobs'
+    /** Jobs to queue, in order. */
+    jobs: GitHubSyncJob[]
+  }
+  | {
+    /** GitHub's test delivery sent when the webhook is set up. */
+    kind: 'ping'
+  }
+  | {
+    /** A delivery that needs no work. */
+    kind: 'ignored'
+  }
 
 /**
  * Turns a signature-verified webhook delivery into sync jobs (ADR 0079, ADR 0112).

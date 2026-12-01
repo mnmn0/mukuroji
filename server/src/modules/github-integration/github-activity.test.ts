@@ -646,6 +646,19 @@ test('looks up only the names referenced, however many repositories are linked',
   expect(stored?.kind === 'record' ? stored.record.references : []).toEqual([{ repositoryId: '50', number: 5 }])
 })
 
+test('stops looking up a name at the run\'s bound, however many installations hold links', async () => {
+  const { links, gateway, dependencies } = await fixtures()
+  for (let id = 43; id < 68; id += 1) {
+    await links.saveRepositoryLink({ workspaceId: WORKSPACE_ID, record: { ...link, installationId: String(id), repositoryId: String(id), repository: `acme/repo-${id}` } })
+  }
+  const sha = 'b'.repeat(40)
+  gateway.commits.set(sha, read({ itemType: 'commit', itemId: sha, kind: 'commit', title: 'Fix acme/unknown#5', text: '', branch: 'main' }))
+  await processGitHubActivityJob(dependencies, WORKSPACE_ID, link, reference, {
+    kind: 'activity-push', branch: 'main', defaultBranch: true, shas: [sha], paths: [],
+  }, new Date('2026-11-28T01:00:00Z'))
+  expect(gateway.nameLookups).toHaveLength(20)
+})
+
 test('fails a run whose repository name read fails so the job is retried', async () => {
   const { links, gateway, dependencies } = await fixtures()
   await links.saveRepositoryLink({ workspaceId: WORKSPACE_ID, record: { ...link, repositoryId: '43', repository: 'acme/old-lib' } })

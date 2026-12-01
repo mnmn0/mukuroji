@@ -790,6 +790,14 @@ async function compareDocuments(
   return left
 }
 
+/** Documents read from one branch, held until it is confirmed as the default. */
+type DocumentReads = {
+  /** The reads that succeeded. */
+  documents: DocumentRead[]
+  /** The first read that failed, reported once the others are written. */
+  error?: unknown
+}
+
 /** A document read, held until the branch it was read from is confirmed as the default. */
 type DocumentRead = {
   /** Document. */
@@ -827,7 +835,7 @@ async function readDocuments(
   clock: RunClock,
   continueWhile: () => boolean,
   readsMax: number,
-): Promise<{ documents: DocumentRead[], error?: unknown } | null> {
+): Promise<DocumentReads | null> {
   const documents: DocumentRead[] = []
   let error: unknown
   for (const path of paths) {
@@ -990,6 +998,8 @@ async function createWriter(
       // A run looks up a bounded number of names; a reference past them is kept unlinked.
       if (lookups >= REPOSITORY_NAME_LOOKUPS_MAX) return
       for (const [installationId, ids] of linked) {
+        // The bound counts each request, so many installations cannot take a run past it.
+        if (lookups >= REPOSITORY_NAME_LOOKUPS_MAX) return
         lookups += 1
         // A failed read fails the write so the job is retried, and the name is looked up again.
         const repositoryId = await dependencies.gateway.readRepositoryIdByName(installationId, name)
