@@ -203,7 +203,7 @@ export type CreateFocusQueueInput = {
   canWatchByWorkItemKey: Readonly<Record<string, boolean>>
   /**
    * Canonical watcher state keyed by `teamId`, a NUL separator, and Work Item ID.
-   * Missing entries are treated as not watched.
+   * Missing entries were not read: they show as not watched and leave watch state out of the version.
    */
   watchingByWorkItemKey: Readonly<Record<string, boolean>>
 }
@@ -1066,7 +1066,8 @@ function projectFocusItem(
     rank.score,
     policy.settings.nowScoreThreshold,
   )
-  const watching = input.watchingByWorkItemKey[key] === true
+  const watcherState = input.watchingByWorkItemKey[key]
+  const watching = watcherState === true
   const snoozeRevision = snooze?.version ?? 0
   const version = createFocusItemVersion({
     actionability,
@@ -1077,7 +1078,7 @@ function projectFocusItem(
     section,
     signals,
     snooze,
-    watching,
+    watching: watcherState ?? null,
     workItem,
   })
   const item: FocusItem = {
@@ -1120,8 +1121,8 @@ type CreateFocusItemVersionInput = {
   signals: readonly FocusSignal[]
   /** Current durable snooze or tombstone. */
   snooze: FocusSnoozeRecord | undefined
-  /** Current watcher state. */
-  watching: boolean
+  /** Current watcher state, or null when it was not read. */
+  watching: boolean | null
   /** Current canonical Work Item snapshot. */
   workItem: CanonicalWorkItem
 }

@@ -109,7 +109,7 @@ Focus は部分的な queue を正常応答として隠しません。Team parti
 - mention notification: state filterごとに50件 × 4 page、過去90日、全体200件、Work Itemごと10件
 - recipient snooze/tombstone: 250件 × 4 page、全体1,000件
 
-上限到達時に continuation が残る場合、または cursor が進まない場合は `503` とし、欠けた source で順位や件数を確定しません。watch state は16件ずつの bounded batch で読みます。
+上限到達時に continuation が残る場合、または cursor が進まない場合は `503` とし、欠けた source で順位や件数を確定しません。watch state は queue の順に先頭400件まで、16件ずつの bounded batch で読みます。それより後の項目は watch していないと表示し、`version` には watch state を含めません。watch の変更はこうした項目でも正本の watch state で判定するので、GET が返した `version` のまま登録も解除もできます。
 
 ## 権限と Inbox の分離
 

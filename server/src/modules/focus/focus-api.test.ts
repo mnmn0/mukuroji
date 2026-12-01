@@ -918,9 +918,26 @@ test('watches an item placed after the watcher read budget', async () => {
   )
 
   expect(response.status).toBe(200)
-  expect(await response.json()).toMatchObject({ item: { watching: true } })
+  const watched: unknown = await response.json()
+  expect(watched).toMatchObject({ item: { watching: true } })
   expect(watcherMutations).toEqual(['subscribe'])
-})
+
+  // The queue does not read watch state this far down, so its version leaves watch state out and
+  // the version a later GET returns still unwatches the item.
+  const afterWatch = readFocusItem(await (await focusRequest('/api/focus')).json(), workItemId)
+  if (!isRecord(watched) || !isRecord(watched.item)) throw new Error('Expected the watched item.')
+  expect(readNumberProperty(afterWatch, 'version')).toBe(readNumberProperty(watched.item, 'version'))
+  const unwatch = await focusRequest(
+    `/api/focus/items/${teamId}/${workItemId}/watch`,
+    'PUT',
+    { expectedVersion: readNumberProperty(afterWatch, 'version'), watching: false },
+  )
+
+  expect(unwatch.status).toBe(200)
+  expect(await unwatch.json()).toMatchObject({ item: { watching: false } })
+  expect(watcherMutations).toEqual(['subscribe', 'unsubscribe'])
+  // Six reads of a 450-item queue take longer than the default 5 seconds.
+}, 30_000)
 
 test('lists health update deadlines the viewer owns in Projects readable by ACL', async () => {
   // No Work Items: the Project ACL alone authorizes the update target.
