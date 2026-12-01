@@ -605,6 +605,7 @@ test('a load advance is conditional on its step, and a stored advance is read ba
 })
 
 test('recent channel messages are read newest first from the retention bound, skipping tombstones and expired rows', async () => {
+  /** Builds a stored message row at the timestamp, with optional overrides. */
   const row = (ts: string, extra: Record<string, unknown> = {}) => ({
     ...messageRow,
     recordKey: `slack-ingest#message#C012345678#${ts}`,
@@ -647,6 +648,7 @@ test('the in-memory store also skips expired rows when listing recent channel me
   await store.recordMembership('w', { channelId: 'C012345678', name: 'release', isPrivate: false, membership: 'joined', now })
   await store.setChannelTarget('w', 'C012345678', { kind: 'team', teamId: 'core-team' }, 0, { context: { actor: 'admin' }, now })
   const live = Math.floor(Date.now() / 1000) + 86_400
+  /** Stores a message at the timestamp that expires at the given TTL. */
   const put = (ts: string, expiresAt: number) => store.putMessage('w', {
     channelId: 'C012345678', ts, userId: 'U012345678', text: ts, version: ts, keys: [], expiresAt,
     permalink: `https://example.slack.com/archives/C012345678/p${ts.replace('.', '')}`,

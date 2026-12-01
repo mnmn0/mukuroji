@@ -123,6 +123,7 @@ test('a hidden Work Item key brings no key sources', async () => {
 })
 
 test('breaks a tie on matched terms by recency across every search hit', async () => {
+  /** Builds ten search hits named with the prefix. */
   const hits = (prefix: string) => Array.from({ length: 10 }, (_, index) => ({
     identity: `${prefix}-${index}`,
     result: hit(`${prefix}-${index}`),

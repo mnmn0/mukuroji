@@ -43,6 +43,12 @@ function isPermissionDenied(error: unknown): boolean {
  * @returns Principal per kind; fails with the first denial when the member can read neither.
  */
 export async function resolveWorkspaceAskAccess(workspaceId: string, memberUserId: string): Promise<WorkspaceAskAccess> {
+  /**
+   * Resolves the member's principal for one source kind, keeping a denial as a value.
+   *
+   * @param permission - Permission the kind needs.
+   * @returns The principal, or the error that denied it.
+   */
   const resolve = async (permission: 'work-items.read' | 'documents.read') => {
     try {
       return {

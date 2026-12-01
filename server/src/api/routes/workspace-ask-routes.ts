@@ -219,6 +219,12 @@ function createWorkspaceAskPorts(access: WorkspaceAskAccess): WorkspaceAskPorts 
   const documentPrincipal = access.documents
   const slackPorts = workItemPrincipal ? createSlackReadPorts(workItemPrincipal) : undefined
   let searchContext: ReturnType<typeof createWorkspaceSearchContext> | undefined
+  /**
+   * Builds the lazy Document access context a search hit is read with, created once per request.
+   *
+   * @param principal - Principal the Document is read as.
+   * @returns A function that returns the shared search context.
+   */
   const documentAccess = (principal: WorkspacePrincipal) => () => {
     searchContext ??= createWorkspaceSearchContext(principal)
     return searchContext
