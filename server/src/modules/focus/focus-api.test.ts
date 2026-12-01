@@ -2455,16 +2455,18 @@ test('recovers a committed snooze on a watched item that the snooze moved past t
     isRecord(section) && Array.isArray(section.items) ? section.items.filter(isRecord) : []
   )[0]
   if (second === undefined || !isRecord(second.workItem)) throw new Error('Expected the next Focus item.')
-  const secondSnooze = await focusRequest(
-    `/api/focus/items/${String(second.workItem.teamId)}/${String(second.workItem.id)}/snooze`,
-    'PUT',
-    { expectedVersion: readNumberProperty(second, 'version'), snoozedUntil: input.snoozedUntil },
-    'focus-snooze-past-read-limit-second',
-  )
+  const secondPath = `/api/focus/items/${String(second.workItem.teamId)}/${String(second.workItem.id)}/snooze`
+  const secondInput = { expectedVersion: readNumberProperty(second, 'version'), snoozedUntil: input.snoozedUntil }
+  const secondSnooze = await focusRequest(secondPath, 'PUT', secondInput, 'focus-snooze-past-read-limit-second')
   expect(secondSnooze.status).toBe(200)
-  expect(await secondSnooze.json()).toMatchObject({
-    item: { snoozedUntil: input.snoozedUntil, watching: true },
-  })
+  const secondBody: unknown = await secondSnooze.json()
+  expect(secondBody).toMatchObject({ item: { snoozedUntil: input.snoozedUntil, watching: true } })
+
+  // Replaying the stored receipt returns the same response.
+  const secondReplay = await focusRequest(secondPath, 'PUT', secondInput, 'focus-snooze-past-read-limit-second')
+  expect(secondReplay.status).toBe(200)
+  expect(secondReplay.headers.get('Idempotency-Replayed')).toBe('true')
+  expect(await secondReplay.json()).toEqual(secondBody)
   // Several reads of a 450-item queue take longer than the default 5 seconds.
 }, 30_000)
 
