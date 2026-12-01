@@ -412,6 +412,26 @@ test('fails a tree answer without its entries or cut flag instead of reading it 
   })
 })
 
+test('reads a document from the blob the tree lists, not from its path on the branch', async () => {
+  const requested: string[] = []
+  const content = Buffer.from('# Spec').toString('base64')
+  let blob: unknown = { sha: 'a'.repeat(40), size: 6, encoding: 'base64', content }
+  const fetchImplementation: GitHubFetch = async (url) => {
+    if (url.endsWith('/access_tokens')) return json(201, { token: 'ghs_installation', expires_at: '2026-11-28T02:00:00Z' })
+    requested.push(new URL(url).pathname)
+    return json(200, blob)
+  }
+  const gateway = new GitHubAppHttpGateway(new CachedGitHubAppCredentialSource(async () => secret), fetchImplementation, () => Date.parse('2026-11-28T01:00:00Z'))
+  const repository = { installationId: '7', repositoryId: '42', repository: 'acme/app' }
+  expect(await gateway.readDocument(repository, 'main', 'docs/a.md', '2026-11-28T01:00:00.000Z', 'a'.repeat(40)))
+    .toMatchObject({ kind: 'document', read: { path: 'docs/a.md', blobSha: 'a'.repeat(40), url: 'https://github.com/acme/app/blob/main/docs/a.md' } })
+  expect(requested).toEqual([`/repos/acme/app/git/blobs/${'a'.repeat(40)}`])
+  // A blob too large to read is remembered as rejected, so it is not read again.
+  blob = { sha: 'a'.repeat(40), size: 5_000_000, encoding: 'base64', content: 'A'.repeat(5 * 1024 * 1024) }
+  expect(await gateway.readDocument(repository, 'main', 'docs/a.md', '2026-11-28T01:00:00.000Z', 'a'.repeat(40)))
+    .toEqual({ kind: 'rejected', blobSha: 'a'.repeat(40) })
+})
+
 test('reads a pull request named by a pull request delivery from the pulls API alone', async () => {
   const requested: string[] = []
   const fetchImplementation: GitHubFetch = async (url) => {
@@ -444,19 +464,19 @@ test('reads an item redirected away as transferred, but retries one whose reposi
   const repository = { installationId: '7', repositoryId: '42', repository: 'acme/app' }
   // The repository keeps its name, so the redirect moved the issue itself.
   expect(await gateway.readIssue(repository, 5, 'now')).toBeNull()
-  expect(await gateway.readDocument(repository, 'main', 'docs/a.md', 'now')).toEqual({ kind: 'gone' })
+  expect(await gateway.readDocument(repository, 'main', 'docs/a.md', 'now', 'a'.repeat(40))).toEqual({ kind: 'gone' })
   // The repository was renamed after the read took its name: nothing is removed, and the read is retried.
   currentName = 'acme/renamed'
   await expect(gateway.readIssue(repository, 5, 'now')).rejects.toMatchObject({ code: 'GitHubRepositoryRenamed', retryable: true })
   await expect(gateway.readReview(repository, 5, '9', 'now')).rejects.toMatchObject({ code: 'GitHubRepositoryRenamed', retryable: true })
   await expect(gateway.readCheckSuite(repository, '3', 'now')).rejects.toMatchObject({ code: 'GitHubRepositoryRenamed', retryable: true })
-  await expect(gateway.readDocument(repository, 'main', 'docs/a.md', 'now')).rejects.toMatchObject({ code: 'GitHubRepositoryRenamed', retryable: true })
+  await expect(gateway.readDocument(repository, 'main', 'docs/a.md', 'now', 'a'.repeat(40))).rejects.toMatchObject({ code: 'GitHubRepositoryRenamed', retryable: true })
   // The repository's name cannot be read: whether the item moved is unknown, so the read is retried.
   currentName = 'acme/app'
   for (const status of [403, 404]) {
     nameStatus = status
     await expect(gateway.readIssue(repository, 5, 'now')).rejects.toMatchObject({ code: 'GitHubRepositoryUnreadable', retryable: true })
-    await expect(gateway.readDocument(repository, 'main', 'docs/a.md', 'now')).rejects.toMatchObject({ code: 'GitHubRepositoryUnreadable', retryable: true })
+    await expect(gateway.readDocument(repository, 'main', 'docs/a.md', 'now', 'a'.repeat(40))).rejects.toMatchObject({ code: 'GitHubRepositoryUnreadable', retryable: true })
   }
 })
 

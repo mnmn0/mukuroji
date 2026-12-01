@@ -22,6 +22,7 @@ import type {
   GitHubIntegrationStore,
   GitHubListingPosition,
   GitHubRecheckPosition,
+  GitHubRepositoryFile,
   GitHubRepositoryLinkRecord,
   GitHubRepositoryReference,
 } from './ports'
@@ -159,16 +160,16 @@ export async function processGitHubActivityJob(
       // The delivery named the default branch as it was then; a queued job for a branch that is no
       // longer the default would overwrite the copies of the current one, which share their paths.
       if (job.defaultBranch && candidates.length > 0 && await gateway.readDefaultBranch(reference) === job.branch) {
-        // Only regular files of the branch's tree are read: the contents API answers for a symbolic
-        // link with the file it points to, under the link's own path, so only the tree's mode tells
-        // them apart. A cut tree reads only the regular files it lists; the others are left as they
-        // are, since it cannot tell whether they are links or gone.
+        // Only regular files of the branch's tree are read, each from the blob the tree lists: a
+        // symbolic link is no document, and only the tree's mode tells it from a file. A cut tree
+        // reads only the regular files it lists; the others are left as they are, since it cannot
+        // tell whether they are links or gone.
         const listedAt = clock.readTime()
         const tree = await gateway.listFiles(reference, job.branch)
-        const files = new Set(tree.files.map((file) => file.path))
-        const paths = candidates.filter((candidate) => files.has(candidate))
+        const files = new Map(tree.files.map((file) => [file.path, file]))
+        const listed = candidates.flatMap((candidate) => files.get(candidate) ?? [])
         // A push names at most a bounded number of documents, so all of them are read whatever the time.
-        const reads = await readDocuments(dependencies, link, reference, job.branch, paths, clock, () => true, DOCUMENT_READS_MAX)
+        const reads = await readDocuments(dependencies, link, reference, job.branch, listed, clock, () => true, DOCUMENT_READS_MAX)
         for (const document of reads?.documents ?? []) await applyDocument(writer, document.target, document.result, document.syncedAt)
         // A path that is no regular file of the tree has no document: a copy stored under it goes,
         // with the time of the tree read. Nothing goes when the branch stopped being the default.
@@ -796,9 +797,9 @@ async function compareDocuments(
   // Reads go on after the last document the last comparison tried, and come round to the start
   // after the last path, so documents that keep failing, or keep timing out until the reads stop,
   // do not keep the ones after them unread. Failed reads do not count toward the read cap either.
-  const paths = outdated.map((file) => file.path).sort((left, right) => (left < right ? -1 : left > right ? 1 : 0))
-  const start = after === undefined ? 0 : Math.max(0, paths.findIndex((path) => path > after))
-  const changed = [...paths.slice(start), ...paths.slice(0, start)].slice(0, DOCUMENT_READ_ATTEMPTS_MAX)
+  const sorted = [...outdated].sort((left, right) => (left.path < right.path ? -1 : left.path > right.path ? 1 : 0))
+  const start = after === undefined ? 0 : Math.max(0, sorted.findIndex((file) => file.path > after))
+  const changed = [...sorted.slice(start), ...sorted.slice(0, start)].slice(0, DOCUMENT_READ_ATTEMPTS_MAX)
   const reads = await readDocuments(dependencies, link, reference, branch, changed, clock, () => clock.canRead(), DOCUMENT_READS_MAX)
   // The default branch changed while the documents were read: what was read belongs to a branch
   // that is no longer the default, so none of it is written, and neither is any removal. The
@@ -824,7 +825,7 @@ async function compareDocuments(
   if (reads.error !== undefined) failures.push(reads.error)
   if (!left) return { left: false }
   const tried = changed[reads.tried - 1]
-  return tried === undefined ? kept : { left: true, after: tried }
+  return tried === undefined ? kept : { left: true, after: tried.path }
 }
 
 /** What a comparison of documents left for the next one. */
@@ -865,7 +866,7 @@ type DocumentRead = {
  * @param link - Current link.
  * @param reference - Repository.
  * @param branch - Branch read as the default.
- * @param paths - Paths to read.
+ * @param files - Files of the branch's tree to read, each from the blob the tree lists.
  * @param clock - Clock of this run, which times each read.
  * @param continueWhile - Whether to read the next document; a comparison stops once half its time
  * is gone, so what was read is left time to write.
@@ -880,7 +881,7 @@ async function readDocuments(
   link: GitHubRepositoryLinkRecord,
   reference: GitHubRepositoryReference,
   branch: string,
-  paths: readonly string[],
+  files: readonly GitHubRepositoryFile[],
   clock: RunClock,
   continueWhile: () => boolean,
   readsMax: number,
@@ -888,12 +889,13 @@ async function readDocuments(
   const documents: DocumentRead[] = []
   let error: unknown
   let tried = 0
-  for (const path of paths) {
+  for (const file of files) {
     if (documents.length >= readsMax || !continueWhile()) break
     tried += 1
     const syncedAt = clock.readTime()
     try {
-      documents.push({ target: documentIdentity(link, path), result: await dependencies.gateway.readDocument(reference, branch, path, syncedAt), syncedAt })
+      const result = await dependencies.gateway.readDocument(reference, branch, file.path, syncedAt, file.blobSha)
+      documents.push({ target: documentIdentity(link, file.path), result, syncedAt })
     } catch (failure) {
       // The other documents are still read, so one that keeps failing does not hold back the ones
       // after it; the first failure is reported once they are written.

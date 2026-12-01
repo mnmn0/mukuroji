@@ -10,7 +10,7 @@ import {
   parseGitHubCheckSuite,
   parseGitHubComment,
   parseGitHubCommit,
-  parseGitHubDocument,
+  parseGitHubBlobDocument,
   parseGitHubIssue,
   parseGitHubPullRequest,
   parseGitHubReview,
@@ -542,22 +542,34 @@ export class GitHubAppHttpGateway implements GitHubAppGateway, GitHubActivityGat
   }
 
   /**
-   * Reads a document file of a branch.
+   * Reads a document file of a branch from the blob its tree lists.
    *
    * @param reference - Repository.
-   * @param branch - Branch.
+   * @param branch - Branch the tree was read from, which the document's link names.
    * @param path - File path.
    * @param syncedAt - Read time.
-   * @returns The document, or `null` when the file is gone, too large, or not UTF-8 text.
+   * @param blobSha - Blob SHA the tree lists at the path.
+   * @returns The document, or whether the blob is gone or was read and rejected as too large or not UTF-8 text.
    */
-  async readDocument(reference: GitHubRepositoryReference, branch: string, path: string, syncedAt: string): Promise<GitHubDocumentReadResult> {
-    const encodedPath = path.split('/').map(encodeURIComponent).join('/')
-    const response = await this.readItem(reference, `${repositoryPath(reference)}/contents/${encodedPath}?ref=${encodeURIComponent(branch)}`)
+  async readDocument(
+    reference: GitHubRepositoryReference,
+    branch: string,
+    path: string,
+    syncedAt: string,
+    blobSha: string,
+  ): Promise<GitHubDocumentReadResult> {
+    // The blob the tree listed is read, not the path on the branch: a push in between, or a file
+    // replaced by a symbolic link, whose path the contents API answers with the target's body,
+    // cannot put other content under the path.
+    const response = await this.readItem(reference, `${repositoryPath(reference)}/git/blobs/${encodeURIComponent(blobSha)}`).catch((error: unknown) => {
+      // A blob too large to read is past the size bound; it is remembered, so it is not read again.
+      if (error instanceof GitHubIntegrationError && error.code === 'GitHubResponseTooLarge') return null
+      throw error
+    })
+    if (response === null) return { kind: 'rejected', blobSha }
     if (response.status !== 200) return { kind: 'gone' }
-    const read = parseGitHubDocument(response.body, path, branch, reference, syncedAt)
-    if (read) return { kind: 'document', read }
-    const blobSha = isRecord(response.body) && typeof response.body.sha === 'string' ? response.body.sha : undefined
-    return blobSha === undefined ? { kind: 'rejected' } : { kind: 'rejected', blobSha }
+    const read = parseGitHubBlobDocument(response.body, path, blobSha, branch, reference, syncedAt)
+    return read ? { kind: 'document', read } : { kind: 'rejected', blobSha }
   }
 
   /**

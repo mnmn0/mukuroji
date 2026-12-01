@@ -218,47 +218,41 @@ export function parseGitHubCommit(value: unknown, branch: string, reference: Git
 }
 
 /**
- * Parses a document file from the REST contents API.
+ * Parses a document from the Git blob a branch's tree lists at its path. The blob is the exact
+ * content the tree showed, so a later push to the branch, or a regular file replaced by a symbolic
+ * link, cannot put other content under the path.
  *
- * @param value - Contents object.
- * @param path - Requested path.
- * @param branch - Default branch the file was read from.
+ * @param value - Blob object from the Git database API.
+ * @param path - Path the tree lists the blob at.
+ * @param blobSha - Blob SHA the tree lists.
+ * @param branch - Default branch the tree was read from.
  * @param reference - Repository.
  * @param syncedAt - Read time.
- * @returns The item, or `null` when the path is not a text file within the size bound.
+ * @returns The item, or `null` when the blob is not a text file within the size bound.
  */
-export function parseGitHubDocument(
+export function parseGitHubBlobDocument(
   value: unknown,
   path: string,
+  blobSha: string,
   branch: string,
   reference: GitHubRepositoryReference,
   syncedAt: string,
 ): GitHubActivityRead | null {
-  // A directory at the path answers with the array of its entries: the file is gone. An array that
-  // is not a listing of entries is a malformed answer, which fails rather than removes the copy.
-  if (Array.isArray(value)) {
-    const entries: unknown[] = value
-    if (!entries.every((entry) => isRecord(entry) && typeof entry.type === 'string' && typeof entry.path === 'string')) throw unexpected('contents')
-    return null
+  const blob = requireRecord(value, 'blob')
+  // A blob names its hash, size, and encoding, and carries its content; without them, or for
+  // another hash, the answer is malformed, not a file that cannot be stored.
+  if (blob.sha !== blobSha || typeof blob.size !== 'number' || typeof blob.encoding !== 'string' || typeof blob.content !== 'string') {
+    throw unexpected('blob')
   }
-  const file = requireRecord(value, 'contents')
-  // Every contents object names its type and blob; without them the answer is malformed, not a
-  // file that cannot be stored.
-  if (typeof file.type !== 'string' || typeof file.sha !== 'string') throw unexpected('contents')
-  // A symlink or submodule is not a file to store.
-  if (file.type !== 'file') return null
-  // A file always names its size and encoding, and a base64 one carries its content; a file too
-  // large for the contents API answers with the encoding `none` and no content.
-  if (typeof file.size !== 'number' || typeof file.encoding !== 'string' || (file.encoding === 'base64' && typeof file.content !== 'string')) {
-    throw unexpected('contents file')
-  }
-  if (file.encoding !== 'base64' || typeof file.content !== 'string' || file.size > GITHUB_DOCUMENT_MAX_BYTES) return null
+  if (blob.encoding !== 'base64' || blob.size > GITHUB_DOCUMENT_MAX_BYTES) return null
   let text: string
   try {
-    text = new TextDecoder('utf-8', { fatal: true }).decode(Buffer.from(file.content, 'base64'))
+    text = new TextDecoder('utf-8', { fatal: true }).decode(Buffer.from(blob.content, 'base64'))
   } catch {
     return null
   }
+  const [encodedRepository, encodedBranch, encodedPath] = [reference.repository, branch, path]
+    .map((value) => value.split('/').map(encodeURIComponent).join('/'))
   return {
     repositoryId: reference.repositoryId,
     repository: reference.repository,
@@ -267,12 +261,12 @@ export function parseGitHubDocument(
     kind: 'document',
     title: readTitle(readGitHubDocumentTitle(path, text)),
     text,
-    url: readUrl(file.html_url),
+    url: `https://github.com/${encodedRepository}/blob/${encodedBranch}/${encodedPath}`,
     // The link names this branch, so a copy is read again once the default branch changes.
     branch,
     path,
-    blobSha: file.sha,
-    // The contents API has no change time, so the read time orders documents.
+    blobSha,
+    // A blob has no change time, so the read time orders documents.
     updatedAt: syncedAt,
     syncedAt,
   }

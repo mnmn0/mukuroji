@@ -32,7 +32,7 @@ import { InMemoryGitHubSyncQueue } from './adapter-out/sqs/github-sync-queue'
 import {
   parseGitHubCheckSuite,
   parseGitHubComment,
-  parseGitHubDocument,
+  parseGitHubBlobDocument,
   parseGitHubIssue,
   parseGitHubPullRequest,
   parseGitHubReview,
@@ -894,21 +894,18 @@ test('parses REST issues, pull requests, comments, reviews, check suites, and do
   expect(parseGitHubCheckSuite({ id: 3, app: { name: 'GitHub Actions' }, conclusion: 'failure', head_branch: 'mk-1-x', head_sha: 'a'.repeat(40), pull_requests: [{ number: 12 }], updated_at: '2026-11-02T00:00:00Z' }, reference, syncedAt))
     .toMatchObject({ title: 'GitHub Actions', state: 'failure', number: 12, url: `https://github.com/acme/app/commit/${'a'.repeat(40)}/checks?check_suite_id=3` })
   const content = Buffer.from('# Spec\nMK-1').toString('base64')
-  expect(parseGitHubDocument({ type: 'file', encoding: 'base64', content, size: 11, sha: 'c'.repeat(40), html_url: 'https://github.com/acme/app/blob/main/docs/a.md' }, 'docs/a.md', 'main', reference, syncedAt))
-    .toMatchObject({ title: 'Spec', text: '# Spec\nMK-1', blobSha: 'c'.repeat(40), itemId: githubDocumentItemId('docs/a.md') })
-  // A directory at the path answers with its entries: the file is gone, not a malformed answer.
-  expect(parseGitHubDocument([{ type: 'file', name: 'b.md', path: 'docs/a.md/b.md' }], 'docs/a.md', 'main', reference, syncedAt)).toBeNull()
-  expect(parseGitHubDocument([], 'docs/a.md', 'main', reference, syncedAt)).toBeNull()
-  // A malformed answer fails, so it does not remove the copy.
-  expect(() => parseGitHubDocument([null], 'docs/a.md', 'main', reference, syncedAt)).toThrow()
-  expect(() => parseGitHubDocument({}, 'docs/a.md', 'main', reference, syncedAt)).toThrow()
-  expect(() => parseGitHubDocument({ type: 'file', sha: 'c'.repeat(40) }, 'docs/a.md', 'main', reference, syncedAt)).toThrow()
-  expect(() => parseGitHubDocument({ type: 'file', sha: 'c'.repeat(40), size: 2, encoding: 'base64' }, 'docs/a.md', 'main', reference, syncedAt)).toThrow()
-  // A file too large for the contents API, a symlink and a file past the size bound are rejected, not malformed.
-  expect(parseGitHubDocument({ type: 'file', sha: 'c'.repeat(40), size: 2_000_000, encoding: 'none', content: '' }, 'docs/a.md', 'main', reference, syncedAt)).toBeNull()
-  expect(parseGitHubDocument({ type: 'symlink', sha: 'c'.repeat(40), target: 'b.md' }, 'docs/a.md', 'main', reference, syncedAt)).toBeNull()
-  expect(parseGitHubDocument({ type: 'file', sha: 'c'.repeat(40), size: 2_000_000, encoding: 'base64', content: '' }, 'docs/a.md', 'main', reference, syncedAt)).toBeNull()
-  expect(parseGitHubDocument({ type: 'file', encoding: 'base64', content: Buffer.from([0xff, 0xfe]).toString('base64'), size: 2, sha: 'c'.repeat(40), html_url: 'https://github.com/x' }, 'docs/a.md', 'main', reference, syncedAt))
+  const sha = 'c'.repeat(40)
+  expect(parseGitHubBlobDocument({ sha, size: 11, encoding: 'base64', content }, 'docs/a b.md', sha, 'main', reference, syncedAt))
+    .toMatchObject({ title: 'Spec', text: '# Spec\nMK-1', blobSha: sha, itemId: githubDocumentItemId('docs/a b.md'), url: 'https://github.com/acme/app/blob/main/docs/a%20b.md' })
+  // A malformed answer, or one for another blob, fails, so it does not remove the copy.
+  expect(() => parseGitHubBlobDocument(null, 'docs/a.md', sha, 'main', reference, syncedAt)).toThrow()
+  expect(() => parseGitHubBlobDocument({}, 'docs/a.md', sha, 'main', reference, syncedAt)).toThrow()
+  expect(() => parseGitHubBlobDocument({ sha: 'd'.repeat(40), size: 11, encoding: 'base64', content }, 'docs/a.md', sha, 'main', reference, syncedAt)).toThrow()
+  expect(() => parseGitHubBlobDocument({ sha, size: 2, encoding: 'base64' }, 'docs/a.md', sha, 'main', reference, syncedAt)).toThrow()
+  // A blob past the size bound, in another encoding, or not UTF-8 text is rejected, not malformed.
+  expect(parseGitHubBlobDocument({ sha, size: 2_000_000, encoding: 'base64', content: '' }, 'docs/a.md', sha, 'main', reference, syncedAt)).toBeNull()
+  expect(parseGitHubBlobDocument({ sha, size: 2, encoding: 'utf-8', content: 'hi' }, 'docs/a.md', sha, 'main', reference, syncedAt)).toBeNull()
+  expect(parseGitHubBlobDocument({ sha, size: 2, encoding: 'base64', content: Buffer.from([0xff, 0xfe]).toString('base64') }, 'docs/a.md', sha, 'main', reference, syncedAt))
     .toBeNull()
 })
 

@@ -469,12 +469,14 @@ export interface GitHubActivityGateway {
    * Reads a document file of a branch.
    *
    * @param reference - Repository.
-   * @param branch - Branch.
+   * @param branch - Branch the tree was read from, which the document's link names.
    * @param path - File path.
    * @param syncedAt - Read time.
-   * @returns The document, or whether the file is gone or was read and rejected.
+   * @param blobSha - Blob SHA the branch's tree lists at the path; the blob is read, not the path,
+   *   so the content is the one the tree showed.
+   * @returns The document, or whether the blob is gone or was read and rejected.
    */
-  readDocument(reference: GitHubRepositoryReference, branch: string, path: string, syncedAt: string): Promise<GitHubDocumentReadResult>
+  readDocument(reference: GitHubRepositoryReference, branch: string, path: string, syncedAt: string, blobSha: string): Promise<GitHubDocumentReadResult>
   /**
    * Lists the files of a branch.
    *
@@ -573,11 +575,11 @@ export type GitHubDocumentReadResult =
     read: GitHubActivityRead
   }
   | {
-    /** The file is not on the branch. */
+    /** GitHub no longer has the blob the tree listed. */
     kind: 'gone'
   }
   | {
-    /** The file was read but is too large or not text. */
+    /** The blob was read, or found too large to read, and is too large or not text. */
     kind: 'rejected'
     /**
      * Blob that was read, kept on the tombstone so the same blob is not read again. Absent when

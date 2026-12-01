@@ -184,14 +184,15 @@ ADR 0079 と同じく Planning table の Workspace の partition に置く。新
     途中の file の読み取りが失敗しても残りの file は読み続け（失敗し続ける 1 つの file が後ろの file を止めないように）、読めた文書を書き、
     tree にない file の写しを消してから最初の失敗で照合を失敗にする。読む途中で既定ブランチが変わったときは、変わっていた file が
     なくても `unfinished` を残し、次の毎時に新しい branch の文書を読む。
-    path が file からディレクトリに変わったとき（contents API が配列で答える）は、file が消えたものとして写しを消す。
     文書の path に合わなくなった写しは tree が切れていても消し、tree にない file の写しは tree が切れていないときだけ消す。
     tree の応答に一覧か `truncated` がない、または blob に path・SHA・mode がなければ、その file がないとは見なさず照合を失敗にする。
+  - 文書の本文は path ではなく、tree がその path に載せている blob を SHA で読む（Git database API の blobs）。tree を読んでから
+    本文を読むまでに branch へ push があっても、tree で見た内容だけを写す。blob が大きすぎて読めないときは、大きすぎる blob として
+    覚えて読み直さない。
   - シンボリックリンク（tree の mode が `120000`）は path が文書の指定に合っても文書にしない。contents API はリンク先が同じ
-    repository の通常の file なら、その file を返すので、指定に合わない file の本文が写しに入り、GitHub の権限を持たない閲覧者にも
-    見えてしまうため。tree からは除いて、その path に写しがあれば消す。push の job も同じ branch の tree を読み、通常の file でない
-    path は読まずに写しを消す。contents API はリンクの path のままリンク先の本文を返すので、見分けられるのは tree の mode だけである。
-    tree が切れているときは、tree に通常の file として載っている path だけを読み、載っていない path は読まずに写しもそのまま残す
+    repository の通常の file なら、リンクの path のままその file の本文を返すので、指定に合わない file の本文が写しに入り、GitHub の
+    権限を持たない閲覧者にも見えてしまうため。見分けられるのは tree の mode だけなので、tree からは除いて、その path に写しがあれば
+    消す。push の job も同じ branch の tree を読み、通常の file でない path は読まずに写しを消す。tree が切れているときは、tree に通常の file として載っている path だけを読み、載っていない path は読まずに写しもそのまま残す
     （リンクか消えたのかを見分けられないため。その path は tree が切れなくなるか照合で直るまで更新されない。既知の制約）。
   - 文書は読み終えてから default branch をもう一度読み、変わっていたら読んだ文書も tree にないことによる削除も書かない
     （push の job も同じ）。古い branch の読みが、新しい branch から別の job が保存した同じ path の写しを、後の時刻で上書きしないため。
