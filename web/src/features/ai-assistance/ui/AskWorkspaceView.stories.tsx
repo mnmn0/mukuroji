@@ -10,6 +10,7 @@ import {
 } from '../workspaceAskFixtures'
 import { AskWorkspaceView } from './AskWorkspaceView'
 
+/** Storybook metadata for the question screen, with Japanese copy and no-op callbacks. */
 const meta = {
   title: 'Workspace/AskWorkspaceView',
   component: AskWorkspaceView,
