@@ -1,6 +1,7 @@
 import {
   readSearchWorkItemStatusKey,
   readSearchWorkItemTypeKey,
+  isWorkspaceAskExternalUrl,
 } from '@mukuroji/contracts'
 import type {
   AiAssistanceCitation,
@@ -824,14 +825,7 @@ function isCitation(value: unknown): value is AiAssistanceCitation {
  * @returns Whether the link may be opened beside a citation.
  */
 export function isExternalSourceUrl(value: unknown): value is string {
-  if (typeof value !== 'string' || value.length > aiAssistanceCitationHrefMaximumLength) return false
-  try {
-    const url = new URL(value)
-    return url.protocol === 'https:' && url.username === '' && url.password === '' && url.port === '' &&
-      url.hostname.endsWith('.slack.com')
-  } catch {
-    return false
-  }
+  return isWorkspaceAskExternalUrl(value) && value.length <= aiAssistanceCitationHrefMaximumLength
 }
 
 /** Validates a bounded application-relative citation destination. */

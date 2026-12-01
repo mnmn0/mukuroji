@@ -48,6 +48,28 @@ export type WorkspaceAskCandidate = {
   occurredAt?: string
 }
 
+/** Longest original source link a candidate or citation may carry. */
+export const WORKSPACE_ASK_MAX_EXTERNAL_URL_LENGTH = 2_000
+
+/**
+ * Accepts only the original location of a known external source: an https Slack link with no
+ * user name, password, or port. Every producer and consumer of `externalUrl` applies it, so a
+ * candidate or citation never points an agent or member anywhere else (ADR 0124).
+ *
+ * @param value - Link to check.
+ * @returns Whether the link may be shown or followed as a source's original location.
+ */
+export function isWorkspaceAskExternalUrl(value: unknown): value is string {
+  if (typeof value !== 'string' || value.length > WORKSPACE_ASK_MAX_EXTERNAL_URL_LENGTH) return false
+  try {
+    const url = new URL(value)
+    return url.protocol === 'https:' && url.username === '' && url.password === '' && url.port === '' &&
+      url.hostname.toLowerCase().endsWith('.slack.com')
+  } catch {
+    return false
+  }
+}
+
 /** Response of `GET /api/ask/candidates` and `GET /api/v1/ask/candidates`. */
 export type WorkspaceAskCandidatesResponse = {
   /** Public schema version. */

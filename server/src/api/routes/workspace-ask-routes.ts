@@ -1,4 +1,5 @@
 import {
+  isWorkspaceAskExternalUrl,
   parseWorkspaceAskCandidatesRequest,
   type SlackChannelTarget,
   type SlackMessageView,
@@ -261,7 +262,8 @@ function toSlackCandidate(
     href: target.kind === 'team'
       ? `/teams/${encodeURIComponent(target.teamId)}/overview`
       : `/projects/${encodeURIComponent(target.projectId)}/overview`,
-    externalUrl: message.permalink,
+    // A stored permalink is shown and handed to agents only when it is a real Slack link.
+    ...(isWorkspaceAskExternalUrl(message.permalink) ? { externalUrl: message.permalink } : {}),
     occurredAt: message.postedAt,
   }
 }

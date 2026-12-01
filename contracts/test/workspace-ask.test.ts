@@ -2,6 +2,7 @@ import { describe, expect, it } from 'bun:test'
 import {
   extractWorkspaceAskTerms,
   findWorkspaceAskWorkItemKey,
+  isWorkspaceAskExternalUrl,
   WORKSPACE_ASK_MAX_TERM_LENGTH,
   WORKSPACE_ASK_MAX_TERMS,
 } from '../src/workspace-ask'
@@ -40,5 +41,27 @@ describe('extractWorkspaceAskTerms length', () => {
   it('cuts a very long run to the term length limit', () => {
     const [term] = extractWorkspaceAskTerms('x'.repeat(900))
     expect(term).toHaveLength(WORKSPACE_ASK_MAX_TERM_LENGTH)
+  })
+})
+
+describe('isWorkspaceAskExternalUrl', () => {
+  it('accepts an https Slack permalink', () => {
+    expect(isWorkspaceAskExternalUrl('https://example.slack.com/archives/C0123456789/p1764374400000100')).toBe(true)
+    expect(isWorkspaceAskExternalUrl('https://Example.Slack.com/archives/C1/p1')).toBe(true)
+  })
+
+  it('rejects other hosts, schemes, credentials, ports, and non-strings', () => {
+    for (const value of [
+      'https://slack.com.attacker.example/x',
+      'https://attackerslack.com/x',
+      'http://example.slack.com/x',
+      'https://user@example.slack.com/x',
+      'https://example.slack.com:8443/x',
+      'javascript:alert(1)',
+      `https://example.slack.com/${'x'.repeat(2_000)}`,
+      42,
+    ]) {
+      expect(isWorkspaceAskExternalUrl(value)).toBe(false)
+    }
   })
 })

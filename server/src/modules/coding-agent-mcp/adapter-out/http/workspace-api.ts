@@ -26,6 +26,7 @@ import {
   type PublicWorkItemPlanning,
   type PlanningUpdateTarget,
   type WorkspaceAskCandidatesResponse,
+  isWorkspaceAskExternalUrl,
 } from '@mukuroji/contracts'
 import { AgentTaskError, type AgentTask } from '../../application/work-item-api'
 import type { WorkspaceApi } from '../../application/workspace-api'
@@ -173,7 +174,7 @@ const askCandidatesSchema: z.ZodType<WorkspaceAskCandidatesResponse> = z.object(
     title: z.string(),
     excerpt: z.string().optional(),
     href: z.string().startsWith('/'),
-    externalUrl: z.url({ protocol: /^https$/u }).optional(),
+    externalUrl: z.string().refine(isWorkspaceAskExternalUrl).optional(),
     occurredAt: z.string().optional(),
   })).max(12),
 })

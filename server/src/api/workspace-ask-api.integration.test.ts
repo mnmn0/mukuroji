@@ -68,13 +68,20 @@ function createSearch(results: { entityType: 'work-item', id: string, teamId: st
  * @param channelId - Channel ID.
  * @param teamId - Team the channel is mapped to.
  * @param text - Message text.
+ * @param permalink - Stored permalink, a Slack link unless a test overrides it.
  */
-async function seedSlack(store: InMemorySlackIngestStore, channelId: string, teamId: string, text: string): Promise<void> {
+async function seedSlack(
+  store: InMemorySlackIngestStore,
+  channelId: string,
+  teamId: string,
+  text: string,
+  permalink = `https://example.slack.com/archives/${channelId}/p1`,
+): Promise<void> {
   const ts = `${Math.floor(Date.now() / 1000) - 3_600}.000100`
   await store.recordMembership(WORKSPACE_ID, { channelId, name: channelId.toLowerCase(), isPrivate: false, membership: 'joined', now: audit.now })
   await store.setChannelTarget(WORKSPACE_ID, channelId, { kind: 'team', teamId }, 0, audit)
   await store.putMessage(WORKSPACE_ID, {
-    channelId, ts, userId: 'U012345678', text, version: ts, keys: [], permalink: `https://example.slack.com/archives/${channelId}/p1`, expiresAt: 9_999_999_999,
+    channelId, ts, userId: 'U012345678', text, version: ts, keys: [], permalink, expiresAt: 9_999_999_999,
   }, 1, 0)
 }
 
@@ -124,4 +131,20 @@ test('finds Work Items through search and Slack messages only in readable channe
   })
   // The channel mapped to a Team the caller cannot read is left out.
   expect(JSON.stringify(body)).not.toContain('C0HIDDEN01')
+})
+
+test('drops a stored permalink that is not a Slack link', async () => {
+  configureFakeProjectClients(true)
+  const store = new InMemorySlackIngestStore()
+  await seedSlack(store, 'C0VISIBLE1', 'core-team', 'ログイン画面の修正', 'https://slack.com.attacker.example/archives/C0VISIBLE1/p1')
+  const slackIngest = getTestAppDependencies().developerPlatform.slackIngest
+  setTestAppDependencies({ workspaceSearch: createSearch([], []), slackIngest: { ...slackIngest, store } })
+
+  const response = await ask('ログイン画面')
+  expect(response.status).toBe(200)
+  const body: unknown = await response.json()
+  expect(body).toMatchObject({
+    candidates: [expect.objectContaining({ source: expect.objectContaining({ type: 'slack-message', channelId: 'C0VISIBLE1' }) })],
+  })
+  expect(JSON.stringify(body)).not.toContain('attacker')
 })
