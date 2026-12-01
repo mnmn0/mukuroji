@@ -1166,14 +1166,15 @@ function parseCursorRow(row: Record<string, unknown>, workspaceId: string): GitH
 }
 
 /**
- * Reports whether a stored value is a repository file path where document reads continue: 1 to
- * 4,096 characters, as Git allows.
+ * Reports whether a stored value is a repository file path where document reads continue: any
+ * non-empty string. Git sets no length on a path, and the document copies keep theirs unbounded
+ * too, so any path a comparison saves is read back rather than failing every later comparison.
  *
  * @param value - Stored value.
  * @returns Whether it is valid.
  */
 function isDocumentPath(value: unknown): value is string {
-  return typeof value === 'string' && value.length > 0 && value.length <= 4_096
+  return typeof value === 'string' && value.length > 0
 }
 
 /**

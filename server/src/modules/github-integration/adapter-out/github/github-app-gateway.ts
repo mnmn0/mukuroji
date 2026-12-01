@@ -15,6 +15,8 @@ import {
   parseGitHubPullRequest,
   parseGitHubReview,
   parseGitHubTree,
+  parseGitHubTreeLevel,
+  type GitHubTreeEntry,
 } from './github-activity-parsers'
 import type {
   GitHubActivityGateway,
@@ -25,6 +27,7 @@ import type {
   GitHubAppGateway,
   GitHubDocumentReadResult,
   GitHubCommentType,
+  GitHubFileLookup,
   GitHubRepositoryFile,
   GitHubInstallationRepository,
   GitHubOpenPullRequestReadResult,
@@ -33,6 +36,14 @@ import type {
   GitHubRepositoryReference,
 } from '../../application/ports'
 import { GITHUB_PULL_REQUEST_ACTIVITY_KIND_MAX } from '../../application/ports'
+
+/** One level of a Git tree, keyed by entry name. */
+type TreeLevel = {
+  /** Entries by name. */
+  entries: Map<string, GitHubTreeEntry>
+  /** Whether GitHub cut the level. */
+  truncated: boolean
+}
 
 /** The only host the gateway calls. */
 const GITHUB_API_ORIGIN = 'https://api.github.com'
@@ -596,6 +607,80 @@ export class GitHubAppHttpGateway implements GitHubAppGateway, GitHubActivityGat
     // An empty repository has no tree (409). A missing branch (404) was renamed or removed after
     // it was read, so the listing says nothing about the documents and is reported as cut.
     return { files: [], truncated: response.status === 404 }
+  }
+
+  /**
+   * Looks up paths in one tree of a branch: reads the branch's root level, then, by SHA, only the
+   * directories on the paths' way, so every level comes from the same tree and a repository whose
+   * recursive tree is cut still answers for the paths.
+   *
+   * @param reference - Repository.
+   * @param branch - Branch.
+   * @param paths - Paths to look up.
+   * @returns Regular files with their blobs, and the paths a cut, too large, or gone level could not answer for.
+   */
+  async findFiles(reference: GitHubRepositoryReference, branch: string, paths: readonly string[]): Promise<GitHubFileLookup> {
+    const levels = new Map<string, Promise<TreeLevel | null>>()
+    /**
+     * Reads one tree level once per lookup.
+     *
+     * @param treeish - Branch or tree SHA, encoded for the URL.
+     * @returns The level, or `null` when it cannot answer.
+     */
+    const level = (treeish: string): Promise<TreeLevel | null> => {
+      const known = levels.get(treeish)
+      if (known !== undefined) return known
+      const read = this.readTreeLevel(reference, treeish)
+      levels.set(treeish, read)
+      return read
+    }
+    /**
+     * Follows one path down the tree.
+     *
+     * @param path - Path.
+     * @returns The file; `absent` when the path is no regular file of the tree; or `unknown`.
+     */
+    const lookup = async (path: string): Promise<GitHubRepositoryFile | 'absent' | 'unknown'> => {
+      const names = path.split('/')
+      let current = await level(encodeURIComponent(branch))
+      for (const [index, name] of names.entries()) {
+        if (current === null) return 'unknown'
+        const entry = current.entries.get(name)
+        // A name a cut level lacks may still be there; one a complete level lacks is not.
+        if (entry === undefined) return current.truncated ? 'unknown' : 'absent'
+        if (index === names.length - 1) return entry.kind === 'file' ? { path, blobSha: entry.sha } : 'absent'
+        if (entry.kind !== 'directory') return 'absent'
+        current = await level(encodeURIComponent(entry.sha))
+      }
+      return 'absent'
+    }
+    const files: GitHubRepositoryFile[] = []
+    const unconfirmed: string[] = []
+    for (const path of paths) {
+      const found = await lookup(path)
+      if (found === 'unknown') unconfirmed.push(path)
+      else if (found !== 'absent') files.push(found)
+    }
+    return { files, unconfirmed }
+  }
+
+  /**
+   * Reads one level of a tree.
+   *
+   * @param reference - Repository.
+   * @param treeish - Branch or tree SHA, encoded for the URL.
+   * @returns The level; an empty one for an empty repository; or `null` when the level is too large
+   *   to read or gone (a branch renamed or removed after it was read).
+   */
+  private async readTreeLevel(reference: GitHubRepositoryReference, treeish: string): Promise<TreeLevel | null> {
+    const response = await this.request('GET', `${repositoryPath(reference)}/git/trees/${treeish}`, this.installation(reference), [404, 409])
+      .catch((error: unknown) => {
+        if (error instanceof GitHubIntegrationError && error.code === 'GitHubResponseTooLarge') return null
+        throw error
+      })
+    if (response === null || response.status === 404) return null
+    if (response.status === 409) return { entries: new Map(), truncated: false }
+    return parseGitHubTreeLevel(response.body)
   }
 
   /**

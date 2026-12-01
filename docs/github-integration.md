@@ -133,12 +133,16 @@ worker は次の job で GitHub の今の状態を REST / GraphQL で読み直�
 - 文書は、blob SHA が同じでも既定ブランチが変わっていれば読み直し、link を今の branch に向けます。文書の path の指定から外れた文書の写しは、
   tree が切れていても消します。tree から消えた文書は、tree が切れていないときだけ消します。
   tree が大きすぎて読めない（4 MiB を超える）repository は、tree にないことによる削除を飛ばし、文書は push の webhook で更新します。
+  push の job は repository 全体の tree ではなく、push された path が通るディレクトリだけを（同じ tree から SHA で）読むので、
+  全体の tree が切れる repository でもその file を確かめて読み、通常の file でなくなった path の写しを消します。途中のディレクトリの
+  一覧が切れている、または大きすぎて読めないときは、その path は読まず写しもそのまま残します。
   tree が切れる repository では、1 回の push で変わった文書の拡張子の file が上の上限（500 個、または path の合計 512 KiB）を超えると、
   上限から外れた file の追加・変更・削除は、切れた tree に載っていない限り照合でも反映されず、写しは古いままになります。
   直すには、その file を後の push でもう一度変更（消えた file は同じ path で追加して消し直す）し、上限に収まる push に含めてください。
   GitHub の tree の応答に一覧か `truncated` がない、または path か SHA のない file があるときは、file がないとは見なさず照合を失敗にします。
   文書は読み終えてから既定ブランチをもう一度確かめ、変わっていたらその回の文書は書きません（push の job も同じ）。
-  文書の写しを消す処理も 2 分で止め、残りは次の毎時の reconcile で消します。
+  文書の写しを消す処理も 2 分で止め、残りは次の毎時の reconcile で消します。tree の取得に時間がかかっても、照合は文書を 1 件は読み、
+  写しを 1 件は消してから止まるので、毎回同じ所で止まり続けることはありません。
 - 照合の cursor も、写しと同じく Workspace が閉鎖を始めていたら保存しません。
 - commit は push の webhook だけで読みます。push の webhook を取りこぼした commit は照合では補われず、Work Item に表示されません。GitHub App の Advanced 設定の Recent Deliveries からその push の配信を再送すると、配信に載っている commit（2,048 個まで）を、再送の受け取りと読み直しの job が成功すれば補えます。配信に載っていない commit は再送しても補えません。
 - link を外した repository の写しと索引は、毎時の reconcile が 1 回 500 行ずつ消します。

@@ -241,13 +241,20 @@ export function parseGitHubBlobDocument(
   const blob = requireRecord(value, 'blob')
   // A blob names its hash, size, and encoding, and carries its content; without them, or for
   // another hash, the answer is malformed, not a file that cannot be stored.
-  if (blob.sha !== blobSha || typeof blob.size !== 'number' || typeof blob.encoding !== 'string' || typeof blob.content !== 'string') {
+  if (
+    blob.sha !== blobSha || typeof blob.size !== 'number' || !Number.isSafeInteger(blob.size) || blob.size < 0 ||
+    typeof blob.encoding !== 'string' || typeof blob.content !== 'string'
+  ) {
     throw unexpected('blob')
   }
   if (blob.encoding !== 'base64' || blob.size > GITHUB_DOCUMENT_MAX_BYTES) return null
+  const bytes = Buffer.from(blob.content, 'base64')
+  // Content shorter or longer than the size the blob names is a cut or broken answer, not the
+  // file: stored, it would replace the copy and its Work Item keys with the wrong text.
+  if (bytes.length !== blob.size) throw unexpected('blob')
   let text: string
   try {
-    text = new TextDecoder('utf-8', { fatal: true }).decode(Buffer.from(blob.content, 'base64'))
+    text = new TextDecoder('utf-8', { fatal: true }).decode(bytes)
   } catch {
     return null
   }
@@ -307,6 +314,54 @@ export function parseGitHubTree(value: unknown): { files: GitHubRepositoryFile[]
     files.push({ path: entry.path, blobSha: entry.sha })
   }
   return { files, truncated: tree.truncated }
+}
+
+/** Entry of one level of a Git tree, as a lookup of a path sees it. */
+export type GitHubTreeEntry =
+  | {
+    /** A regular file, executable or not. */
+    kind: 'file'
+    /** Blob SHA. */
+    sha: string
+  }
+  | {
+    /** A directory. */
+    kind: 'directory'
+    /** Tree SHA. */
+    sha: string
+  }
+  | {
+    /** A symbolic link or a submodule, which holds no document. */
+    kind: 'other'
+  }
+
+/**
+ * Parses one level of a Git tree (read without `recursive`), keyed by entry name.
+ *
+ * @param value - Tree object.
+ * @returns The entries, and whether GitHub cut the level.
+ */
+export function parseGitHubTreeLevel(value: unknown): { entries: Map<string, GitHubTreeEntry>, truncated: boolean } {
+  const tree = requireRecord(value, 'tree')
+  // A lookup takes a name the level lacks as an absent file, so a body without the entry list or
+  // the cut flag fails the read instead of passing for an empty, complete level.
+  if (!Array.isArray(tree.tree) || typeof tree.truncated !== 'boolean') throw unexpected('tree')
+  const items: unknown[] = tree.tree
+  const entries = new Map<string, GitHubTreeEntry>()
+  for (const item of items) {
+    if (!isRecord(item) || typeof item.path !== 'string' || typeof item.mode !== 'string') throw unexpected('tree entry')
+    if (item.type === 'commit' || (item.type === 'blob' && item.mode === GIT_SYMLINK_MODE)) {
+      entries.set(item.path, { kind: 'other' })
+      continue
+    }
+    if (typeof item.sha !== 'string') throw unexpected('tree entry')
+    // An entry of another or no type, or a blob of another mode, cannot be told apart from a file,
+    // so it fails the read rather than reading as a removed document.
+    if (item.type === 'tree') entries.set(item.path, { kind: 'directory', sha: item.sha })
+    else if (item.type === 'blob' && GIT_FILE_MODE.test(item.mode)) entries.set(item.path, { kind: 'file', sha: item.sha })
+    else throw unexpected('tree entry')
+  }
+  return { entries, truncated: tree.truncated }
 }
 
 /**

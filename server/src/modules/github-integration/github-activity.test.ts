@@ -21,6 +21,7 @@ import type {
   GitHubDocumentReadResult,
   GitHubListingOptions,
   GitHubPullRequestActivityRead,
+  GitHubFileLookup,
   GitHubRepositoryFile,
   GitHubRepositoryLinkRecord,
   GitHubRepositoryReference,
@@ -97,6 +98,8 @@ class FakeActivityGateway implements GitHubActivityGateway {
   blobDocuments = new Map<string, GitHubActivityRead>()
   /** Files of the default branch. */
   files: GitHubRepositoryFile[] = []
+  /** Paths each lookup was called with. */
+  readonly lookups: string[][] = []
   /** Blob read and rejected, by path. */
   rejectedBlobs = new Map<string, string>()
   /** Issues the listing returns. */
@@ -285,6 +288,23 @@ class FakeActivityGateway implements GitHubActivityGateway {
    */
   async listFiles(): Promise<{ files: GitHubRepositoryFile[], truncated: boolean }> {
     return { files: this.files, truncated: this.filesTruncated }
+  }
+
+  /**
+   * Looks up paths among the set files; a cut listing cannot answer for the paths it lacks.
+   *
+   * @param _reference - Repository.
+   * @param _branch - Branch.
+   * @param paths - Paths.
+   * @returns The files found, and the paths a cut listing lacks.
+   */
+  async findFiles(_reference: GitHubRepositoryReference, _branch: string, paths: readonly string[]): Promise<GitHubFileLookup> {
+    this.lookups.push([...paths])
+    const files = new Map(this.files.map((file) => [file.path, file]))
+    return {
+      files: paths.flatMap((path) => files.get(path) ?? []),
+      unconfirmed: this.filesTruncated ? paths.filter((path) => !files.has(path)) : [],
+    }
   }
 
   /**
@@ -1845,9 +1865,38 @@ test('reads no pushed path that is not a regular file of the tree, and removes i
   expect(await processGitHubActivityJob(dependencies, WORKSPACE_ID, link, reference, push, new Date('2026-11-28T03:00:00Z')))
     .toEqual({ written: 0, deleted: 0 })
   expect(gateway.documentReads).toEqual([])
+  // The pushed paths are looked up on their own, so a whole tree cut for its size still finds them.
   gateway.files = [{ path: 'docs/a.md', blobSha: '1'.repeat(40) }]
   expect(await processGitHubActivityJob(dependencies, WORKSPACE_ID, link, reference, push, new Date('2026-11-28T04:00:00Z')))
     .toEqual({ written: 1, deleted: 0 })
+  expect(gateway.lookups.at(-1)).toEqual(['docs/a.md'])
+})
+
+test('tries one document and removes one copy even when listing the tree took the comparison\'s time', async () => {
+  const { store, gateway, dependencies } = await fixtures()
+  const doc = (path: string, blobSha: string, text: string) => read({
+    itemType: 'document', itemId: githubDocumentItemId(path), kind: 'document', title: path, text,
+    path, blobSha, url: `https://github.com/acme/app/blob/main/${path}`,
+  })
+  gateway.blobDocuments.set('1'.repeat(40), doc('docs/a.md', '1'.repeat(40), 'old MK-1'))
+  gateway.blobDocuments.set('2'.repeat(40), doc('docs/b.md', '2'.repeat(40), 'MK-2'))
+  gateway.blobDocuments.set('3'.repeat(40), doc('docs/a.md', '3'.repeat(40), 'new MK-3'))
+  gateway.files = [{ path: 'docs/a.md', blobSha: '1'.repeat(40) }, { path: 'docs/b.md', blobSha: '2'.repeat(40) }]
+  await compareGitHubRepository(dependencies, WORKSPACE_ID, link, reference, new Date('2026-11-28T05:00:00Z'))
+  // `docs/a.md` changed and `docs/b.md` is gone; listing the tree takes the whole run's time.
+  gateway.files = [{ path: 'docs/a.md', blobSha: '3'.repeat(40) }]
+  let time = Date.parse('2026-11-29T05:00:00Z')
+  const listFiles = gateway.listFiles.bind(gateway)
+  gateway.listFiles = async () => {
+    time += 121_000
+    return listFiles()
+  }
+  gateway.documentReads.length = 0
+  await compareGitHubRepository({ ...dependencies, clock: () => new Date(time) }, WORKSPACE_ID, link, reference, new Date(time))
+  expect(gateway.documentReads).toEqual(['docs/a.md'])
+  const changed = await store.getActivity(WORKSPACE_ID, { repositoryId: '42', itemType: 'document', itemId: githubDocumentItemId('docs/a.md') })
+  expect(changed?.kind === 'record' ? changed.record.body : undefined).toBe('new MK-3')
+  expect((await store.getActivity(WORKSPACE_ID, { repositoryId: '42', itemType: 'document', itemId: githubDocumentItemId('docs/b.md') }))?.kind).toBe('tombstone')
 })
 
 test('continues at the next hourly run when documents were left unread', async () => {
@@ -2242,6 +2291,9 @@ test('fails closed on a cursor whose times are not the UTC times the store write
     listings: { issue: { continueAfter: 'issue#5', continuePage: 2 } },
     recheckAfter: { itemType: 'check-suite' },
   })
+  // Git sets no length on a path, so a long one is read back.
+  row = { ...valid, documentsAfter: `docs/${'a'.repeat(5_000)}.md` }
+  expect((await store.listIngestCursors(WORKSPACE_ID))[0]?.documentsAfter).toBe(`docs/${'a'.repeat(5_000)}.md`)
   for (const broken of [
     { ...valid, reconciledAt: 'invalid' },
     { ...valid, listings: { issue: { readAt: 'invalid' } } },
@@ -2266,7 +2318,6 @@ test('fails closed on a cursor whose times are not the UTC times the store write
     { ...valid, pullRequestResume: [{ number: 12, from: 3, head: 'main' }] },
     { ...valid, pullRequestResume: [{ number: 12, from: 3, head: HEAD_SHA }, { number: 12, from: 4, head: HEAD_SHA }] },
     { ...valid, documentsAfter: '' },
-    { ...valid, documentsAfter: 'a'.repeat(4_097) },
     { ...valid, documentsAfter: 12 },
     { ...valid, progress: 0 },
   ]) {

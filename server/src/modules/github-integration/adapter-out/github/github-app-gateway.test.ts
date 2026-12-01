@@ -426,6 +426,17 @@ test('reads a document from the blob the tree lists, not from its path on the br
   expect(await gateway.readDocument(repository, 'main', 'docs/a.md', '2026-11-28T01:00:00.000Z', 'a'.repeat(40)))
     .toMatchObject({ kind: 'document', read: { path: 'docs/a.md', blobSha: 'a'.repeat(40), url: 'https://github.com/acme/app/blob/main/docs/a.md' } })
   expect(requested).toEqual([`/repos/acme/app/git/blobs/${'a'.repeat(40)}`])
+  // Content of another length than the size the blob names is a broken answer, not the file.
+  blob = { sha: 'a'.repeat(40), size: 4, encoding: 'base64', content: '' }
+  await expect(gateway.readDocument(repository, 'main', 'docs/a.md', '2026-11-28T01:00:00.000Z', 'a'.repeat(40))).rejects.toThrow()
+  blob = { sha: 'a'.repeat(40), size: -1, encoding: 'base64', content: '' }
+  await expect(gateway.readDocument(repository, 'main', 'docs/a.md', '2026-11-28T01:00:00.000Z', 'a'.repeat(40))).rejects.toThrow()
+  blob = { sha: 'a'.repeat(40), size: 1.5, encoding: 'base64', content: '' }
+  await expect(gateway.readDocument(repository, 'main', 'docs/a.md', '2026-11-28T01:00:00.000Z', 'a'.repeat(40))).rejects.toThrow()
+  // An empty file is still a document.
+  blob = { sha: 'a'.repeat(40), size: 0, encoding: 'base64', content: '' }
+  expect(await gateway.readDocument(repository, 'main', 'docs/a.md', '2026-11-28T01:00:00.000Z', 'a'.repeat(40)))
+    .toMatchObject({ kind: 'document', read: { text: '' } })
   // A blob too large to read is remembered as rejected, so it is not read again.
   blob = { sha: 'a'.repeat(40), size: 5_000_000, encoding: 'base64', content: 'A'.repeat(5 * 1024 * 1024) }
   expect(await gateway.readDocument(repository, 'main', 'docs/a.md', '2026-11-28T01:00:00.000Z', 'a'.repeat(40)))
@@ -478,6 +489,70 @@ test('reads an item redirected away as transferred, but retries one whose reposi
     await expect(gateway.readIssue(repository, 5, 'now')).rejects.toMatchObject({ code: 'GitHubRepositoryUnreadable', retryable: true })
     await expect(gateway.readDocument(repository, 'main', 'docs/a.md', 'now', 'a'.repeat(40))).rejects.toMatchObject({ code: 'GitHubRepositoryUnreadable', retryable: true })
   }
+})
+
+test('looks up pushed paths through the directories on their way, in one tree, when the whole tree is cut', async () => {
+  const requested: string[] = []
+  const levels = new Map<string, unknown>([
+    // The root level names the branch; the levels under it are read by SHA, so all come from one tree.
+    ['/repos/acme/app/git/trees/release%2F1', {
+      tree: [
+        { type: 'tree', path: 'docs', sha: 'd'.repeat(40), mode: '040000' },
+        { type: 'blob', path: 'README.md', sha: 'r'.repeat(40), mode: '100644' },
+        { type: 'blob', path: 'link.md', sha: 'l'.repeat(40), mode: '120000' },
+        { type: 'commit', path: 'vendor', sha: 'v'.repeat(40), mode: '160000' },
+      ],
+      truncated: false,
+    }],
+    [`/repos/acme/app/git/trees/${'d'.repeat(40)}`, {
+      tree: [
+        { type: 'blob', path: 'a.md', sha: 'a'.repeat(40), mode: '100644' },
+        { type: 'tree', path: 'big', sha: 'b'.repeat(40), mode: '040000' },
+      ],
+      truncated: false,
+    }],
+    // A cut level cannot tell a name it lacks from one that is gone.
+    [`/repos/acme/app/git/trees/${'b'.repeat(40)}`, { tree: [{ type: 'blob', path: 'x.md', sha: 'x'.repeat(40), mode: '100755' }], truncated: true }],
+  ])
+  const fetchImplementation: GitHubFetch = async (url) => {
+    if (url.endsWith('/access_tokens')) return json(201, { token: 'ghs_installation', expires_at: '2026-11-28T02:00:00Z' })
+    const path = new URL(url).pathname
+    requested.push(path)
+    return json(levels.has(path) ? 200 : 404, levels.get(path) ?? { message: 'x' })
+  }
+  const gateway = new GitHubAppHttpGateway(new CachedGitHubAppCredentialSource(async () => secret), fetchImplementation, () => Date.parse('2026-11-28T01:00:00Z'))
+  const repository = { installationId: '7', repositoryId: '42', repository: 'acme/app' }
+  expect(await gateway.findFiles(repository, 'release/1', [
+    'README.md', 'docs/a.md', 'docs/b.md', 'link.md', 'vendor/x.md', 'docs/big/x.md', 'docs/big/y.md', 'README.md/x.md', 'docs',
+  ])).toEqual({
+    files: [{ path: 'README.md', blobSha: 'r'.repeat(40) }, { path: 'docs/a.md', blobSha: 'a'.repeat(40) }, { path: 'docs/big/x.md', blobSha: 'x'.repeat(40) }],
+    unconfirmed: ['docs/big/y.md'],
+  })
+  // Each level is read once.
+  expect(requested).toEqual(['/repos/acme/app/git/trees/release%2F1', `/repos/acme/app/git/trees/${'d'.repeat(40)}`, `/repos/acme/app/git/trees/${'b'.repeat(40)}`])
+  // A branch GitHub no longer finds answers for nothing; an empty repository has no files.
+  expect(await gateway.findFiles(repository, 'gone', ['docs/a.md'])).toEqual({ files: [], unconfirmed: ['docs/a.md'] })
+  levels.set('/repos/acme/app/git/trees/main', { tree: [{ type: 'blob', path: 'a.md', sha: 'a'.repeat(40) }], truncated: false })
+  // An entry without its mode fails the lookup rather than reading as an absent file.
+  await expect(gateway.findFiles(repository, 'main', ['a.md'])).rejects.toThrow()
+})
+
+test('answers for no path when a tree level is too large to read', async () => {
+  const fetchImplementation: GitHubFetch = async (url) => url.endsWith('/access_tokens')
+    ? json(201, { token: 'ghs_installation', expires_at: '2026-11-28T02:00:00Z' })
+    : new Response('x'.repeat(4 * 1024 * 1024 + 1), { status: 200, headers: { 'Content-Type': 'application/json' } })
+  const gateway = new GitHubAppHttpGateway(new CachedGitHubAppCredentialSource(async () => secret), fetchImplementation, () => Date.parse('2026-11-28T01:00:00Z'))
+  expect(await gateway.findFiles({ installationId: '7', repositoryId: '42', repository: 'acme/app' }, 'main', ['docs/a.md']))
+    .toEqual({ files: [], unconfirmed: ['docs/a.md'] })
+})
+
+test('answers for an empty repository that it has no files', async () => {
+  const fetchImplementation: GitHubFetch = async (url) => url.endsWith('/access_tokens')
+    ? json(201, { token: 'ghs_installation', expires_at: '2026-11-28T02:00:00Z' })
+    : json(409, { message: 'Git Repository is empty.' })
+  const gateway = new GitHubAppHttpGateway(new CachedGitHubAppCredentialSource(async () => secret), fetchImplementation, () => Date.parse('2026-11-28T01:00:00Z'))
+  expect(await gateway.findFiles({ installationId: '7', repositoryId: '42', repository: 'acme/app' }, 'main', ['docs/a.md']))
+    .toEqual({ files: [], unconfirmed: [] })
 })
 
 test('reports a tree too large to read as cut instead of failing the comparison', async () => {

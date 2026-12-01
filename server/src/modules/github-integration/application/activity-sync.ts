@@ -161,21 +161,22 @@ export async function processGitHubActivityJob(
       // longer the default would overwrite the copies of the current one, which share their paths.
       if (job.defaultBranch && candidates.length > 0 && await gateway.readDefaultBranch(reference) === job.branch) {
         // Only regular files of the branch's tree are read, each from the blob the tree lists: a
-        // symbolic link is no document, and only the tree's mode tells it from a file. A cut tree
-        // reads only the regular files it lists; the others are left as they are, since it cannot
-        // tell whether they are links or gone.
+        // symbolic link is no document, and only the tree's mode tells it from a file. The paths
+        // are looked up through the directories on their way rather than in the whole tree, which
+        // GitHub cuts for a large repository; a path a cut directory cannot answer for is left as
+        // it is, since it cannot tell whether it is a link or gone.
         const listedAt = clock.readTime()
-        const tree = await gateway.listFiles(reference, job.branch)
-        const files = new Map(tree.files.map((file) => [file.path, file]))
-        const listed = candidates.flatMap((candidate) => files.get(candidate) ?? [])
+        const lookup = await gateway.findFiles(reference, job.branch, candidates)
+        const files = new Set(lookup.files.map((file) => file.path))
+        const unconfirmed = new Set(lookup.unconfirmed)
         // A push names at most a bounded number of documents, so all of them are read whatever the time.
-        const reads = await readDocuments(dependencies, link, reference, job.branch, listed, listedAt, () => true, DOCUMENT_READS_MAX)
+        const reads = await readDocuments(dependencies, link, reference, job.branch, lookup.files, listedAt, () => true, DOCUMENT_READS_MAX)
         for (const document of reads?.documents ?? []) await applyDocument(writer, document.target, document.result, document.syncedAt)
         // A path that is no regular file of the tree has no document: a copy stored under it goes,
         // with the time of the tree read. Nothing goes when the branch stopped being the default.
-        if (reads !== null && !tree.truncated) {
+        if (reads !== null) {
           for (const candidate of candidates) {
-            if (!files.has(candidate)) await writer.apply(documentIdentity(link, candidate), null, listedAt)
+            if (!files.has(candidate) && !unconfirmed.has(candidate)) await writer.apply(documentIdentity(link, candidate), null, listedAt)
           }
         }
         if (reads?.error !== undefined) throw reads.error
@@ -782,10 +783,14 @@ async function compareDocuments(
   // alone decide it.
   // Each removal stops once the run is out of time; the copies left are found again by the next
   // comparison, which the unfinished run makes due at the next hourly reconcile.
+  // At least one copy goes whatever the time, so a comparison whose tree read took its time still
+  // moves on.
+  let unmatchedRemoved = 0
   for (const version of stored.values()) {
-    if (clock.spent()) return kept
     if (version.tombstone || version.path === undefined || isGitHubDocumentPath(version.path, patterns)) continue
+    if (unmatchedRemoved > 0 && clock.spent()) return kept
     await writer.apply(documentIdentity(link, version.path), null, clock.readTime())
+    unmatchedRemoved += 1
   }
   // A copy of the same blob from the same branch, or a rejected blob's tombstone (whose content is
   // what made it rejected on any branch), need not be read again. A copy from a branch that is no
@@ -812,12 +817,15 @@ async function compareDocuments(
   // keep the copies of files the full tree shows gone: they are removed before it is reported.
   if (!listing.truncated) {
     const present = new Set(files.map((file) => file.path))
+    // At least one copy goes whatever the time, as above.
+    let goneRemoved = 0
     for (const version of stored.values()) {
-      if (clock.spent()) {
+      if (version.tombstone || version.path === undefined || present.has(version.path) || !isGitHubDocumentPath(version.path, patterns)) continue
+      if (goneRemoved > 0 && clock.spent()) {
         left = true
         break
       }
-      if (version.tombstone || version.path === undefined || present.has(version.path) || !isGitHubDocumentPath(version.path, patterns)) continue
+      goneRemoved += 1
       // The tombstone carries the time of the tree read, so a push read after it still wins.
       await writer.apply(documentIdentity(link, version.path), null, listedAt)
     }
@@ -892,7 +900,9 @@ async function readDocuments(
   let error: unknown
   let tried = 0
   for (const file of files) {
-    if (documents.length >= readsMax || !continueWhile()) break
+    // The first file is tried whatever the time, so a comparison whose tree read took its reading
+    // time still moves on by one document, and the next one continues after it.
+    if (documents.length >= readsMax || (tried > 0 && !continueWhile())) break
     tried += 1
     const syncedAt = listedAt
     try {

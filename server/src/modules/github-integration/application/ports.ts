@@ -363,6 +363,14 @@ export type GitHubRepositoryFile = {
   blobSha: string
 }
 
+/** What a lookup of paths in a branch's tree found. */
+export type GitHubFileLookup = {
+  /** The paths that are regular files, with their blobs. */
+  files: GitHubRepositoryFile[]
+  /** The paths the tree could not answer for; whether they are files is unknown. */
+  unconfirmed: string[]
+}
+
 /** What a comparison read of one pull request's reviews and check suites. */
 export type GitHubPullRequestActivityRead = {
   /** The reviews, then the check suites read. */
@@ -485,6 +493,18 @@ export interface GitHubActivityGateway {
    * @returns Blob files, and whether GitHub cut the listing.
    */
   listFiles(reference: GitHubRepositoryReference, branch: string): Promise<{ files: GitHubRepositoryFile[], truncated: boolean }>
+  /**
+   * Looks up paths in one tree of a branch, reading only the directories on their way, so a
+   * repository whose whole tree GitHub cuts still answers for them.
+   *
+   * @param reference - Repository.
+   * @param branch - Branch.
+   * @param paths - Paths to look up.
+   * @returns The paths that are regular files, with their blobs; and the paths the tree could not
+   *   answer for (a cut or too large directory, or a branch gone). The other paths are known to be
+   *   no regular file of the tree.
+   */
+  findFiles(reference: GitHubRepositoryReference, branch: string, paths: readonly string[]): Promise<GitHubFileLookup>
   /**
    * Lists the issues and pull requests updated since a time.
    *
