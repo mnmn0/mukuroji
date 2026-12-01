@@ -24,6 +24,10 @@ Mukuroji が配布する coding agent MCP（`mcp.mjs`）と、MCP が使う serv
 
 ### Added
 
+- Workspace profile に `search_sources`（質問の答えになりそうな Work Item・コメント・Document・取り込んだ Slack の発言を、読めるものだけ抜粋と link つきで返す。
+  質問に Work Item key があればその Work Item と、key に触れた Slack の発言が先に来る。AI は呼ばない。
+  検索が読み取りや件数の上限で止まったときは `incomplete: true` を返す）を追加しました（#829、ADR 0124）。
+- server API: `POST /api/v1/ask/candidates`（scope `work-items:read`、body は `question` 1〜1,000 文字）を追加しました（#829、ADR 0124）。
 - `list_task_questions` を追加しました。`get_task` の `questions` より古い blocker・handoff の質問と回答を `nextCursor` でさかのぼれます。
   `GET /api/v1/work-items/{workItemId}/agent-run-questions` は `cursor` と `limit`（20 まで）を受け取り、続きがあれば `nextCursor` を返します（#808 の CodeRabbit 指摘）。
 - Workspace profile の `list_issues` で `teamId` を省くと、読める Team を順に 1 Team ずつ読みます。`nextCursor` が次の Team へ進み、
@@ -150,6 +154,8 @@ Mukuroji が配布する coding agent MCP（`mcp.mjs`）と、MCP が使う serv
 - MCP API revision を 8 に上げました。server は revision 1〜8 を受け付けます。revision 7 以前の server に接続した新しい MCP は
   server が古いと警告し、`list_issues` の `query`・`teamId` の省略、`get_project`、`save_issue` の `customFields`、
   `list_attachments`・`save_attachment`・`delete_attachment` は使えません。`query` を知らない server は語を無視して全件を返すためです（#705）。
+- MCP API revision を 9 に上げました。server は revision 1〜9 を受け付けます。revision 8 以前の server に接続した新しい MCP は
+  server が古いと警告し、`search_sources` は使えません（#829）。
 - server API: Software factory が off の deploy でも、本人用 token の確認・発行・再発行
   （`/api/developer/me/agent-connection`、`POST /api/developer/me/api-keys`、`.../rotate`）と、管理者による本人用 token の
   rotate を `503` で断らないようにしました。Web の「agent を接続」は off では Workspace profile の設定例を出します。

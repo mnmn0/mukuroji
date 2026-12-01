@@ -45,7 +45,7 @@ function createPolicy(): AiAssistancePolicy {
     enabled: true,
     allowedModelIds: ['model-1'],
     defaultModelId: 'model-1',
-    enabledTasks: ['triage', 'summary', 'search', 'planning'],
+    enabledTasks: ['triage', 'summary', 'search', 'planning', 'ask'],
     retentionDays: 30,
     revision: 0,
     updatedAt: '1970-01-01T00:00:00.000Z',
@@ -151,6 +151,8 @@ type HarnessConfiguration = {
   customFieldDefinitions?: readonly AiAssistanceCustomFieldDefinition[]
   /** Optional citation label used to exercise disclosure-time bounds. */
   citationLabel?: string
+  /** Optional link to the source outside Mukuroji. */
+  citationExternalUrl?: string
   /** Optional citation excerpt used to exercise disclosure-time bounds. */
   citationExcerpt?: string
   /** Optional strict model draft used to exercise task-specific output validation. */
@@ -697,6 +699,7 @@ function createHarness(configuration: HarnessConfiguration = {}) {
           href: '/teams/team-1/work-items/work-item-1',
           excerpt: configuration.citationExcerpt ?? 'Bearer abc.def.ghi',
           capturedRevision: 2,
+          ...(configuration.citationExternalUrl === undefined ? {} : { externalUrl: configuration.citationExternalUrl }),
         }],
         authorizationToken: 'authorization-snapshot-1',
         privateMemberIdentifiers: configuration.privateMemberIdentifiers ?? [{
@@ -3692,3 +3695,63 @@ function neverStore(): AiAssistanceStore {
     async putFeedback() { throw new Error('Feedback is not expected.') },
   }
 }
+
+/** Creates a valid question request over one Slack message. */
+function createAskRequest(): GenerateAiAssistanceRequest {
+  return {
+    task: 'ask',
+    locale: 'ja',
+    question: 'MK-12 はいつリリース？',
+    sources: [{ type: 'slack-message', channelId: 'C0123456789', ts: '1764374400.000100', expectedRevision: 2 }],
+  }
+}
+
+describe('questions answered from sources (#829)', () => {
+  test('stores a cited answer with the Slack link of its source', async () => {
+    const harness = createHarness({
+      citationExternalUrl: 'https://example.slack.com/archives/C0123456789/p1764374400000100',
+      outputDraft: {
+        kind: 'ask',
+        found: true,
+        answer: [{ id: 'answer-1', text: '明日リリースします。', confidence: 'medium', citationIds: ['S1'] }],
+      },
+    })
+    const generation = await harness.service.generate(createActor(), createAskRequest(), harness.authorization, 'request-ask-1')
+    expect(generation.task).toBe('ask')
+    expect(generation.content).toMatchObject({
+      availability: 'available',
+      draft: { kind: 'ask', found: true, answer: [{ text: '明日リリースします。' }] },
+      citations: [{ externalUrl: 'https://example.slack.com/archives/C0123456789/p1764374400000100' }],
+    })
+    expect(harness.gatewayInputs[0]?.task).toBe('ask')
+  })
+
+  test('keeps a not-found answer with no statements', async () => {
+    const harness = createHarness({ outputDraft: { kind: 'ask', found: false, answer: [] } })
+    const generation = await harness.service.generate(createActor(), createAskRequest(), harness.authorization, 'request-ask-2')
+    expect(generation.content).toMatchObject({ availability: 'available', draft: { kind: 'ask', found: false, answer: [] } })
+  })
+
+  test('rejects an answer whose statements do not match whether it was found', async () => {
+    for (const draft of [
+      { kind: 'ask' as const, found: false, answer: [{ id: 'answer-1', text: 'guess', confidence: 'low' as const, citationIds: ['S1'] }] },
+      { kind: 'ask' as const, found: true, answer: [] },
+    ]) {
+      const harness = createHarness({ outputDraft: draft })
+      await expect(harness.service.generate(createActor(), createAskRequest(), harness.authorization, 'request-ask-3'))
+        .rejects.toBeInstanceOf(AiAssistanceError)
+      expect(harness.storedGeneration()).toBeUndefined()
+    }
+  })
+
+  test('refuses a source link outside the known source hosts', async () => {
+    for (const externalUrl of ['https://slack.com.attacker.example/x', 'http://example.slack.com/x', 'https://user@example.slack.com/x']) {
+      const harness = createHarness({
+        citationExternalUrl: externalUrl,
+        outputDraft: { kind: 'ask', found: false, answer: [] },
+      })
+      await expect(harness.service.generate(createActor(), createAskRequest(), harness.authorization, 'request-ask-4'))
+        .rejects.toMatchObject({ code: 'AiAssistanceCitationInvalid' })
+    }
+  })
+})

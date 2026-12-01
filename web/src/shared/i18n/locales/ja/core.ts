@@ -17,5 +17,6 @@ export const coreMessages = {
   'sidebar.nav.focus': 'フォーカス',
   'sidebar.nav.updates': 'アップデート',
   'sidebar.nav.reviews': 'レビュー',
+  'sidebar.nav.ask': '聞く',
 } as const
 // Update Feed navigation is separate from the event Inbox.
