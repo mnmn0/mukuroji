@@ -22,7 +22,7 @@ import {
 } from '../../modules/analytics'
 import { isSoftwareFactoryDeployed } from '../../infrastructure/config/software-factory'
 import { mapInOrderWithConcurrency } from './agent-run-access'
-import { readAgentRunCostAccess, type AgentRunCostAccess } from './agent-run-cost-access'
+import { readAgentRunCostAccess, readManagesWholeTeam, type AgentRunCostAccess } from './agent-run-cost-access'
 import { readAgentRunUsage } from './agent-run-usage-access'
 import { workItemDependencies } from './app-dependencies'
 import type { WorkspacePrincipal } from './project-access'
@@ -289,6 +289,8 @@ async function readAnalyticsAgentRunOutcomes(
 export type AnalyticsAgentCostAccess = {
   /** Decision of each Team of the scope. */
   teams: ReadonlyMap<string, AgentRunCostAccess>
+  /** Teams the viewer manages as a whole, whose Work Item unit costs they may see (ADR 0126). */
+  wholeTeamIds: ReadonlySet<string>
   /** Scope keys of every Team, sorted, for the snapshot permission scope. */
   scopeKeys: string[]
 }
@@ -318,10 +320,15 @@ export async function readAnalyticsAgentCostAccess(
   })
   const teamIds = [...new Set(scoped.map((item) => item.teamId))].sort()
   const decisions = await mapInOrderWithConcurrency(teamIds, AGENT_USAGE_READ_CONCURRENCY, async (teamId) => {
-    const decision: [string, AgentRunCostAccess] = [teamId, await readAgentRunCostAccess(principal, teamId)]
+    const decision: [string, AgentRunCostAccess, boolean] = [
+      teamId,
+      await readAgentRunCostAccess(principal, teamId),
+      await readManagesWholeTeam(principal, teamId),
+    ]
     return decision
   })
-  const teams = new Map(decisions)
+  const teams = new Map(decisions.map(([teamId, access]) => [teamId, access]))
+  const wholeTeamIds = new Set(decisions.flatMap(([teamId, , wholeTeam]) => wholeTeam ? [teamId] : []))
   // A Project manager's view depends on which Work Items are in the managed Projects now, so moving
   // a Work Item out of them must change the snapshot scope too.
   const managedWorkItemKeys = scoped.flatMap((item) => {
@@ -332,6 +339,12 @@ export async function readAnalyticsAgentCostAccess(
   })
   return {
     teams,
-    scopeKeys: [...decisions.flatMap(([, access]) => access.scopeKeys), ...managedWorkItemKeys].sort(),
+    wholeTeamIds,
+    // The whole-Team keys bind a Work Item cost snapshot to the Teams whose costs it shows.
+    scopeKeys: [
+      ...decisions.flatMap(([, access]) => access.scopeKeys),
+      ...[...wholeTeamIds].map((teamId) => `whole-team:${teamId}`),
+      ...managedWorkItemKeys,
+    ].sort(),
   }
 }

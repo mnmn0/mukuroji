@@ -895,7 +895,7 @@ export const ANALYTICS_METRIC_DEFINITIONS: Readonly<Record<
     label: 'Work Item unit cost',
     unit: 'money',
     description:
-      'Averages, or with the median aggregation takes the median of, what each Work Item effectively completed in the period cost through the as-of time: the billable cost of its time entries in the Workspace currency, plus the estimated cost of its Agent Runs when that currency is USD. Only Work Items of Teams whose costs the viewer may see (Workspace administrators and Team managers) count.',
+      'Averages, or with the median aggregation takes the median of, what each Work Item effectively completed in the period cost through the as-of time: the billable cost of its time entries in the Workspace currency, plus the estimated cost of its Agent Runs when that currency is USD. Only Work Items of Teams the viewer manages as a whole, the same access as the rate card, count.',
   }),
   'work-item-agent-cost': Object.freeze({
     key: 'work-item-agent-cost',
@@ -903,7 +903,7 @@ export const ANALYTICS_METRIC_DEFINITIONS: Readonly<Record<
     label: 'Work Item AI cost',
     unit: 'usd',
     description:
-      'Averages, or with the median aggregation takes the median of, the estimated cost in US dollars of the Agent Runs of each Work Item effectively completed in the period, through the as-of time. Only Work Items of Teams whose costs the viewer may see (Workspace administrators and Team managers) count.',
+      'Averages, or with the median aggregation takes the median of, the estimated cost in US dollars of the Agent Runs of each Work Item effectively completed in the period, through the as-of time. Only Work Items of Teams the viewer manages as a whole, the same access as the rate card, count.',
   }),
   'evm-spi': Object.freeze({
     key: 'evm-spi',

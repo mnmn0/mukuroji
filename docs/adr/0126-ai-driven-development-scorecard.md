@@ -41,8 +41,9 @@ AI コストは USD のまま扱い、為替は持たない（ADR 0119）。
      数えず件数を warning で返す。
    - `work-item-agent-cost`：AI コスト。その Work Item の Agent Run の推定費用（USD）。通貨が USD でない Workspace
      ではこの widget を並べて見る。
-   費用は Team の単価表と同じく Team 全体を管理する人（Workspace 管理者と Team manager）だけに出す。それ以外の
-   Team の Work Item は数えず件数を warning で返し、snapshot の permission scope に管理する Team の key を入れる。
+   費用は Team の単価表（ADR 0054）と同じく Team 全体を管理する人（システム管理者と、Team に直接付与された
+   manager）だけに出す。Team の全 Project を管理するだけの人は含めない。それ以外の Team の Work Item は数えず
+   件数を warning で返し、snapshot の permission scope に Team 全体を管理する Team の key（`whole-team:`）を入れる。
 3. **スコアカードは Analytics の定型（widget の組）にする**。新しいレポートを定型「AI 駆動開発スコアカード」から作ると、
    Flow（lead-time・cycle-time）、Quality（手戻り率・Run の失敗率）、Autonomy（人の介入率・自律完遂率）、
    Economics（agent-cost・Work Item 単価・Work Item あたりの AI コスト）の widget が並ぶ。定型は Web の既定値で、

@@ -258,7 +258,8 @@ evidence、定期配信の hash に含まれます。
 Work Item の Run、だれでも本人の agent の Run。範囲は重ねて当てはめます）、見られない Run は件数を warning で返します（数えられる Run の
 ない group の値は `null`）。費用が届いていない Run は 0 として数え、usage の読み取りが上限で止まった Run は合計が
 下限であることを warning で返します。`agent-cost` を含む snapshot の permission scope hash には、Work Item の
-Team ごとに費用を見られる範囲の key（`team:`・`project:`・`member:`、Team 全体を見られない人には管理する Project に
+Team ごとに費用を見られる範囲の key（`team:`・`project:`・`member:`、Team 全体を管理する人には `whole-team:`、
+Team 全体を見られない人には管理する Project に
 今ある Work Item の `work-item:`）を加え、一覧・export の再検証でも同じ規則で比べます。`agent-cost` のない query の
 hash は変わりません。Software factory を deploy していない環境と定期配信の runner は usage を読まず、widget は
 warning だけを返します（hash にも Team を加えません）。
@@ -299,7 +300,8 @@ Software factory のない環境と定期配信の runner では、agent-tokens 
 - `work-item-agent-cost`（unit `usd`）：その Work Item の `asOf` までに終わった Agent Run の推定費用。Run は新しい順に
   100 件まで読み、それより多いか usage を読み切れなかった Work Item は下限として warning で返します。
 
-費用を見られるのは Workspace 管理者と、Team 全体を管理する Team manager だけで、それ以外の Team の Work Item は数えず
+費用を見られるのは単価表と同じく Team 全体を管理する人（システム管理者と、Team に直接付与された manager）だけで、
+Team の全 Project を管理するだけの人は含めません。それ以外の Team の Work Item は数えず
 件数を warning で返します。snapshot の permission scope hash には `agent-cost` と同じ費用の scope key を加えます
 （一覧・export の再検証も同じ）。工数 entry は管理する Team ごとに、完了した Work Item のうち最も古い作成日時から
 `asOf` までを 10,000 件まで、完了した Work Item は 200 件まで、その Work Item の終わった Agent Run は合計 500 件まで読み、

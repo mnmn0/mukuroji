@@ -211,6 +211,7 @@ test('reads the labor cost from time entries and the AI cost from Agent Runs of 
   const costs = await runWithTestAppDependencies(() => readAuthorizedAnalyticsWorkItemCosts(administrator, items, items, '2026-08-01T00:00:00.000Z'))
   expect(costs).toMatchObject({ currency: 'JPY', currencyFractionDigits: 0, agentCostRead: true })
   expect([...costs.managedTeamIds]).toEqual(['core-team'])
+  expect(costs.costScopeKeys).toContain('whole-team:core-team')
   expect(Object.fromEntries(costs.workItems)).toEqual({
     'core-team\0onboarding-friction': { laborCostMinor: 10_000, otherCurrencyEntries: 0, agentCostMicroUsd: 0, agentCostLowerBound: false },
     'core-team\0work-item-1': { laborCostMinor: 4_000, otherCurrencyEntries: 0, agentCostMicroUsd: 2_500_000, agentCostLowerBound: false },
@@ -273,6 +274,23 @@ test('returns the cost widgets of a query, in the Workspace currency', async () 
     ['work-item-unit-cost', 'JPY', false],
     ['work-item-agent-cost', null, false],
   ])
+})
+
+test('leaves out the costs of a Team whose every Project the viewer manages without managing the Team', async () => {
+  await configure('manager')
+  const projectManager: WorkspacePrincipal = {
+    ...administrator,
+    isSystemAdmin: false,
+    workspaceRole: 'member',
+    ...(administrator.workspaceMember === undefined ? {} : { workspaceMember: { ...administrator.workspaceMember, role: 'member' } }),
+  }
+  const items = [completedWorkItem('onboarding-friction'), completedWorkItem('work-item-1')]
+  const costs = await runWithTestAppDependencies(() => readAuthorizedAnalyticsWorkItemCosts(projectManager, items, items, '2026-08-01T00:00:00.000Z'))
+  // Every Project's Agent Run cost is visible to them (ADR 0111), but the labor cost is not (ADR 0126).
+  expect([...costs.managedTeamIds]).toEqual([])
+  expect(costs.workItems.size).toBe(0)
+  expect(costs.costScopeKeys).toContain('team:core-team')
+  expect(costs.costScopeKeys).not.toContain('whole-team:core-team')
 })
 
 test('rejects an aggregation on another metric', async () => {

@@ -208,9 +208,9 @@ async function addAgentCosts(
 
 /**
  * Reads what each Work Item completed in the query period cost, for the Teams whose costs the viewer
- * may see: a Workspace administrator sees every Team, a Team manager their Team (ADR 0126). The
- * labor cost comes from the Teams' time entries, and the AI cost from the Work Items' Agent Runs
- * where the Software factory is deployed.
+ * may see: those they manage as a whole, like the rate card (ADR 0054, ADR 0126). Managing every
+ * Project of a Team is not enough. The labor cost comes from the Teams' time entries, and the AI
+ * cost from the Work Items' Agent Runs where the Software factory is deployed.
  *
  * @param principal - Viewer whose access already bounded `completed`.
  * @param completed - Authorized Work Items effectively completed in the query period.
@@ -229,7 +229,7 @@ export async function readAuthorizedAnalyticsWorkItemCosts(
   asOf: string,
 ): Promise<AnalyticsWorkItemCosts> {
   const access = await readAnalyticsAgentCostAccess(principal, scopeWorkItems, asOf)
-  const managedTeamIds = new Set([...access.teams].flatMap(([teamId, decision]) => decision.coversTeam ? [teamId] : []))
+  const managedTeamIds = access.wholeTeamIds
   const counted = completed.filter((item) => managedTeamIds.has(item.teamId))
   if (counted.length > MAX_ANALYTICS_WORK_ITEM_COST_WORK_ITEMS) {
     throw createWorkItemCostLimitExceededError(`more than ${MAX_ANALYTICS_WORK_ITEM_COST_WORK_ITEMS} completed Work Items`)
