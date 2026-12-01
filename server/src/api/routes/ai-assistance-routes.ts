@@ -740,6 +740,19 @@ async function resolveAiAssistanceContext(
   const askAccess = input.request.task === 'ask'
     ? await resolveSignedInWorkspaceAskAccess(principal)
     : undefined
+  // A kind the member cannot read through its own permission is refused, never read through the
+  // route principal, which may hold broader Team access.
+  if (askAccess && sources.some((source) =>
+    source.type === 'document'
+      ? askAccess.documents === undefined
+      : askAccess.workItems === undefined
+  )) {
+    throw new AiAssistanceError(
+      'authorization',
+      'AiAssistanceDisabled',
+      'The selected AI source is not available.',
+    )
+  }
   const workItemPrincipal = askAccess?.workItems ?? principal
   const documentPrincipal = askAccess?.documents ?? principal
   const state = await createAiAssistanceResolverState(
@@ -754,7 +767,12 @@ async function resolveAiAssistanceContext(
   const documentState = documentPrincipal === workItemPrincipal ||
       !sources.some((source) => source.type === 'document')
     ? state
-    : await createAiAssistanceResolverState(documentPrincipal, true, input.request.task, input.request.locale)
+    : {
+        ...await createAiAssistanceResolverState(documentPrincipal, true, input.request.task, input.request.locale),
+        // One request-wide alias map, so Document prompts and citations name members the same way.
+        privateMemberIdentifiers: state.privateMemberIdentifiers,
+        privacyAliases: state.privacyAliases,
+      }
   const resolvedSources: ResolvedAiPromptSource[] = []
   for (
     let offset = 0;

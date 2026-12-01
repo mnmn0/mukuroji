@@ -4,7 +4,7 @@ import type { Locale } from '../../../shared/i18n/i18n'
 import {
   useAiAssistanceController,
   type AiAssistanceController,
-} from '../../ai-assistance/mutations/useAiAssistanceController'
+} from './useAiAssistanceController'
 import { findWorkspaceAskCandidates, WorkspaceAskApiError } from '../api/askCandidates'
 
 /** Inputs of the question controller. */

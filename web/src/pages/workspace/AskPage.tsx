@@ -1,4 +1,4 @@
-import { AskWorkspaceContainer } from '../../features/workspace-ask/ui/AskWorkspaceContainer'
+import { AskWorkspaceContainer } from '../../features/ai-assistance/ui/AskWorkspaceContainer'
 import { WorkspaceRouteContent } from '../../workspace/ui/WorkspaceRoute'
 import { useWorkspaceRouteContext } from '../../workspace/ui/WorkspaceRouteProvider'
 

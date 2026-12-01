@@ -8,7 +8,7 @@ import {
 import { resolveApiBaseUrl } from '../../../shared/api/apiBaseUrl'
 import { isRecord } from '../../../shared/api/jsonValidation'
 import { isSafeApplicationPath } from '../../../shared/routing/applicationPath'
-import { isExternalSourceUrl } from '../../ai-assistance/model/aiGenerationValidation'
+import { isExternalSourceUrl } from '../model/aiGenerationValidation'
 
 /** Base URL of the Workspace API. */
 const askApiBaseUrl = resolveApiBaseUrl('workspaceWithoutProjects')

@@ -7,7 +7,7 @@ import {
   workspaceAskEmptyCandidatesFixture,
   workspaceAskGenerationFixture,
   workspaceAskNotFoundGenerationFixture,
-} from '../fixtures'
+} from '../workspaceAskFixtures'
 import { AskWorkspaceView } from './AskWorkspaceView'
 
 const meta = {

@@ -10,6 +10,7 @@ import {
   type AiAssistanceTask,
   type DocumentComment,
   type DocumentDetail,
+  type EnterprisePermissionId,
   type GenerateAiAssistanceRequest,
   type RequestSubmission,
   type TriageEntry,
@@ -618,6 +619,47 @@ function createPiiRequestSubmission(): RequestSubmission {
 afterEach(() => {
   resetTestApp()
 })
+
+/** One custom role granted to the test member for question answering tests. */
+type AskRoleGrant = {
+  /** Permissions of the role. */
+  permissions: EnterprisePermissionId[]
+  /** Where the role is granted: the Workspace, or the refero Project. */
+  scope: 'workspace' | 'project'
+}
+
+/**
+ * Creates an Enterprise identity whose only grants are the given custom roles.
+ *
+ * @param grants - Roles and where each is granted.
+ * @returns In-memory Enterprise identity client for the authenticated test member.
+ */
+async function createAskRoleIdentity(grants: readonly AskRoleGrant[]): Promise<InMemoryEnterpriseIdentityClient> {
+  const workspaceId = 'user#demo@example.com'
+  const identity = new InMemoryEnterpriseIdentityClient()
+  for (const [index, grant] of grants.entries()) {
+    await identity.putCustomRole({
+      workspaceId, roleId: `custom:ask-role-${index}`, name: `ask-role-${index}`, permissions: grant.permissions,
+      guestAssignable: false, revision: 1, createdAt: NOW, updatedAt: NOW,
+    })
+  }
+  const readSnapshot = identity.getSnapshot.bind(identity)
+  identity.getSnapshot = async (currentWorkspaceId) => ({
+    ...await readSnapshot(currentWorkspaceId),
+    roleAssignments: grants.map((grant, index) => ({
+      workspaceId,
+      assignmentId: `ask-role-${index}-assignment`,
+      principalKind: 'member' as const,
+      principalId: 'demo@example.com',
+      roleId: `custom:ask-role-${index}` as const,
+      scope: grant.scope === 'workspace'
+        ? { workspaceId, kind: 'workspace' as const }
+        : { workspaceId, kind: 'project' as const, targetId: 'refero' },
+      source: 'direct' as const,
+    })),
+  })
+  return identity
+}
 
 describe('AI assistance API composition', () => {
   test('returns 401 without reaching the AI service', async () => {
@@ -2056,38 +2098,10 @@ describe('AI assistance API composition', () => {
       role: 'viewer',
       workspaceRole: 'member',
     })
-    const workspaceId = 'user#demo@example.com'
-    const identity = new InMemoryEnterpriseIdentityClient()
-    for (const [roleId, permissions] of [
-      ['custom:ask-workspace-reader', ['workspace.read']],
-      ['custom:ask-work-item-reader', ['work-items.read']],
-    ] as const) {
-      await identity.putCustomRole({
-        workspaceId, roleId, name: roleId, permissions: [...permissions],
-        guestAssignable: false, revision: 1, createdAt: NOW, updatedAt: NOW,
-      })
-    }
-    const readSnapshot = identity.getSnapshot.bind(identity)
-    identity.getSnapshot = async (currentWorkspaceId) => ({
-      ...await readSnapshot(currentWorkspaceId),
-      roleAssignments: [{
-        workspaceId,
-        assignmentId: 'ask-workspace-reader-assignment',
-        principalKind: 'member',
-        principalId: 'demo@example.com',
-        roleId: 'custom:ask-workspace-reader',
-        scope: { workspaceId, kind: 'workspace' },
-        source: 'direct',
-      }, {
-        workspaceId,
-        assignmentId: 'ask-work-item-reader-assignment',
-        principalKind: 'member',
-        principalId: 'demo@example.com',
-        roleId: 'custom:ask-work-item-reader',
-        scope: { workspaceId, kind: 'project', targetId: 'refero' },
-        source: 'direct',
-      }],
-    })
+    const identity = await createAskRoleIdentity([
+      { permissions: ['workspace.read'], scope: 'workspace' },
+      { permissions: ['work-items.read'], scope: 'project' },
+    ])
     let resolvedWorkItem = false
     setTestAppDependencies({
       enterpriseIdentity: identity,
@@ -2114,6 +2128,45 @@ describe('AI assistance API composition', () => {
 
     expect(response.status).toBe(201)
     expect(resolvedWorkItem).toBe(true)
+  })
+
+  test('refuses a Work Item source in a question when the member lacks work-items.read', async () => {
+    configureFakeProjectClients(true, {
+      projectAccesses: [{ projectId: 'refero', role: 'viewer' }],
+      role: 'viewer',
+      workspaceRole: 'member',
+    })
+    let resolveError: unknown
+    setTestAppDependencies({
+      enterpriseIdentity: await createAskRoleIdentity([
+        { permissions: ['workspace.read', 'teams.read', 'documents.read'], scope: 'workspace' },
+      ]),
+      aiAssistanceService: createAiService({
+        async generate(actor, request, authorization) {
+          try {
+            await authorization.resolveContext({ actor, request })
+          } catch (error) {
+            resolveError = error
+          }
+          return createWithheldGeneration(request.task, 'source-changed')
+        },
+      }),
+    })
+    const issue = createBulkRecoveryIssue()
+
+    await app.request('/api/ai-assistance/generations', {
+      method: 'POST',
+      headers: createAiHeaders(),
+      body: JSON.stringify({
+        task: 'ask',
+        locale: 'ja',
+        question: 'この Work Item の状況は?',
+        sources: [{ type: 'work-item', teamId: issue.teamId, workItemId: issue.id, expectedRevision: issue.revision }],
+      }),
+    })
+
+    expect(resolveError).toBeInstanceOf(AiAssistanceError)
+    expect(resolveError).toMatchObject({ code: 'AiAssistanceDisabled' })
   })
 
   test('keeps a source-only member alias grounded after Summary omits the directory', async () => {

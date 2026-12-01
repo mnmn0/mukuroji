@@ -2,14 +2,14 @@ import { describe, expect, test } from 'bun:test'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { MemoryRouter } from 'react-router'
 import { isAiAssistanceGeneration } from '../src/features/ai-assistance/model/aiGenerationValidation'
-import { parseWorkspaceAskCandidatesResponse, WorkspaceAskApiError } from '../src/features/workspace-ask/api/askCandidates'
+import { parseWorkspaceAskCandidatesResponse, WorkspaceAskApiError } from '../src/features/ai-assistance/api/askCandidates'
 import {
   workspaceAskCandidatesFixture,
   workspaceAskEmptyCandidatesFixture,
   workspaceAskGenerationFixture,
   workspaceAskNotFoundGenerationFixture,
-} from '../src/features/workspace-ask/fixtures'
-import { AskWorkspaceView } from '../src/features/workspace-ask/ui/AskWorkspaceView'
+} from '../src/features/ai-assistance/workspaceAskFixtures'
+import { AskWorkspaceView } from '../src/features/ai-assistance/ui/AskWorkspaceView'
 import { createTranslator } from '../src/shared/i18n/i18n'
 
 const t = createTranslator('en')

@@ -11,11 +11,11 @@ import { useId, type FormEvent } from 'react'
 import { Link } from 'react-router'
 import type { Locale, MessageKey } from '../../../shared/i18n/i18n'
 import { ExternalLinkIcon } from '../../../shared/ui/icons'
-import { hasValidAiEvidenceReferences } from '../../ai-assistance/model/aiEvidenceValidation'
-import { isReviewableAiAssistanceGeneration } from '../../ai-assistance/model/aiGenerationValidation'
-import type { AiAssistanceControllerError } from '../../ai-assistance/mutations/useAiAssistanceController'
-import { AiAssistanceReview } from '../../ai-assistance/ui/AiAssistanceReview'
-import { AiDraftEvidenceMeta } from '../../ai-assistance/ui/AiDraftEvidence'
+import { hasValidAiEvidenceReferences } from '../model/aiEvidenceValidation'
+import { isReviewableAiAssistanceGeneration } from '../model/aiGenerationValidation'
+import type { AiAssistanceControllerError } from '../mutations/useAiAssistanceController'
+import { AiAssistanceReview } from './AiAssistanceReview'
+import { AiDraftEvidenceMeta } from './AiDraftEvidence'
 
 /** Props of the pure question screen (#829, ADR 0124). */
 export type AskWorkspaceViewProps = {
