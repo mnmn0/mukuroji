@@ -33,6 +33,8 @@ export type AskWorkspaceViewProps = {
   candidates?: WorkspaceAskCandidatesResponse
   /** Whether the session can call the API. */
   canSearch?: boolean
+  /** Whether the AI answer is available: the Workspace AI gate for the `ask` task is on. */
+  canAnswer?: boolean
   /** Asks the AI to answer from the found sources. */
   onAnswer: () => void
   /** Cancels an answer being generated. */
@@ -68,6 +70,7 @@ export type AskWorkspaceViewProps = {
 export function AskWorkspaceView({
   answerError,
   canSearch = true,
+  canAnswer = true,
   candidates,
   feedbackRating,
   generation,
@@ -154,7 +157,12 @@ export function AskWorkspaceView({
                 </p>
               ) : null}
             </div>
-            {candidates.candidates.length > 0 ? (
+            {candidates.candidates.length > 0 && !canAnswer ? (
+              <p className="max-w-[320px] text-app-caption text-[var(--workbench-muted)]" role="note">
+                {t('workspaceAsk.answer.unavailable')}
+              </p>
+            ) : null}
+            {candidates.candidates.length > 0 && canAnswer ? (
               <div className="grid justify-items-end gap-1">
                 <button
                   className="workbench-button-primary min-h-[44px] px-4 disabled:cursor-not-allowed disabled:opacity-50"

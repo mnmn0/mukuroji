@@ -14,6 +14,7 @@ export function AskPage() {
       <div className="px-[clamp(20px,3vw,34px)] py-5">
         <AskWorkspaceContainer
           accessToken={workspace.canLoadWorkspaceData ? workspace.accessToken : undefined}
+          answerEnabled={workspace.isAiAssistanceTaskEnabled?.('ask') ?? false}
           locale={workspace.locale}
           onAuthenticatedApiError={(error) => {
             const action = workspace.resolveSessionErrors([error])

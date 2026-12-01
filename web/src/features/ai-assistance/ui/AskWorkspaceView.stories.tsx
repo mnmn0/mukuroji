@@ -38,6 +38,9 @@ export const Empty: Story = { args: { question: '' } }
 /** Sources found and ready to be answered. */
 export const Candidates: Story = { args: { candidates: workspaceAskCandidatesFixture } }
 
+/** Sources found while the Workspace AI gate for questions is off: no answer button. */
+export const AnswerUnavailable: Story = { args: { candidates: workspaceAskCandidatesFixture, canAnswer: false } }
+
 /** Nothing the member can read matched. */
 export const NoCandidates: Story = { args: { candidates: workspaceAskEmptyCandidatesFixture } }
 

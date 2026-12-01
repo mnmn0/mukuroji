@@ -21,6 +21,7 @@ export const workspaceAskMessages = {
   'workspaceAsk.answerCancel': '中止',
   'workspaceAsk.answer.title': '答え',
   'workspaceAsk.answer.notFound': '見つかった根拠からは答えられませんでした。',
+  'workspaceAsk.answer.unavailable': 'この Workspace では AI で答える機能が使えません。見つかった根拠は開いて読めます。',
   'workspaceAsk.answer.cost': 'AI の利用は Workspace の月次上限に含まれます。',
   'workspaceAsk.error.search': '根拠を探せませんでした。時間をおいてもう一度試してください。',
 } as const

@@ -23,6 +23,7 @@ export const workspaceAskMessages = {
   'workspaceAsk.answerCancel': 'Cancel',
   'workspaceAsk.answer.title': 'Answer',
   'workspaceAsk.answer.notFound': 'The sources found do not answer this question.',
+  'workspaceAsk.answer.unavailable': 'AI answers are turned off in this Workspace. You can still open and read the sources found.',
   'workspaceAsk.answer.cost': 'AI use counts toward the Workspace monthly limit.',
   'workspaceAsk.error.search': 'Sources could not be searched. Try again later.',
 } as const satisfies Record<keyof typeof japaneseWorkspaceAskMessages, string>

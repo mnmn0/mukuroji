@@ -86,6 +86,13 @@ describe('AskWorkspaceView', () => {
     expect(html).toContain(t('workspaceAsk.answer'))
   })
 
+  test('lists the sources without the AI answer while the Workspace AI gate is off', () => {
+    const html = render({ candidates: workspaceAskCandidatesFixture, canAnswer: false })
+    expect(html).toContain('MK-12 ログイン画面の不具合を直す')
+    expect(html).toContain(t('workspaceAsk.answer.unavailable'))
+    expect(html).not.toContain(`>${t('workspaceAsk.answer')}<`)
+  })
+
   test('does not offer the AI when nothing was found', () => {
     const html = render({ candidates: workspaceAskEmptyCandidatesFixture })
     expect(html).toContain(t('workspaceAsk.candidates.empty'))

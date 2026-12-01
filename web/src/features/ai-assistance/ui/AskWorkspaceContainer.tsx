@@ -9,6 +9,8 @@ export type AskWorkspaceContainerProps = {
   accessToken: string | undefined
   /** Locale of the screen. */
   locale: Locale
+  /** Whether the Workspace AI gate allows the `ask` task; the source lookup works either way. */
+  answerEnabled: boolean
   /** Reports authentication failures to the Workspace session guard. */
   onAuthenticatedApiError?: (error: unknown) => void
 }
@@ -17,12 +19,13 @@ export type AskWorkspaceContainerProps = {
  * Connects the question screen to the question controller.
  *
  * The AI is called only when the member presses the answer button and at least one source was
- * found, so a question without sources costs nothing.
+ * found, so a question without sources costs nothing. The answer also follows the Workspace AI
+ * gate for the `ask` task (build switch, policy, and the member's preference).
  *
- * @param props - Session, locale, and the authentication failure handler.
+ * @param props - Session, locale, AI gate, and the authentication failure handler.
  * @returns The question screen.
  */
-export function AskWorkspaceContainer({ accessToken, locale, onAuthenticatedApiError }: AskWorkspaceContainerProps) {
+export function AskWorkspaceContainer({ accessToken, answerEnabled, locale, onAuthenticatedApiError }: AskWorkspaceContainerProps) {
   const t = useMemo(() => createTranslator(locale), [locale])
   const [question, setQuestion] = useState('')
   const controller = useWorkspaceAskController({
@@ -36,6 +39,7 @@ export function AskWorkspaceContainer({ accessToken, locale, onAuthenticatedApiE
   return (
     <AskWorkspaceView
       answerError={ai.error}
+      canAnswer={answerEnabled}
       canSearch={Boolean(accessToken)}
       feedbackRating={ai.feedbackRating}
       hasSearchError={controller.hasSearchError}
@@ -44,7 +48,10 @@ export function AskWorkspaceContainer({ accessToken, locale, onAuthenticatedApiE
       isFeedbackPending={ai.isFeedbackPending}
       isSearching={controller.isSearching}
       locale={locale}
-      onAnswer={controller.answer}
+      onAnswer={() => {
+        // The button is hidden while the gate is off; this guard keeps a stale click from calling the AI.
+        if (answerEnabled) controller.answer()
+      }}
       onCancelAnswer={ai.cancelGeneration}
       onDecide={ai.decide}
       onFeedback={ai.sendFeedback}
