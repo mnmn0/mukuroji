@@ -232,6 +232,18 @@ GitHub の表示は数秒から数分遅れることがあり、取りこぼし�
 - 自分の pull request の CI が失敗したとき（同じ commit で失敗が続く間は 1 回だけ）
 - 自分の pull request に conflict が出たとき
 
+### Work Item に GitHub の活動を表示する
+
+Work Item のキー（例: `MK-123`）を、紐付けた repository の issue・pull request・コメント・レビュー・commit message・
+branch 名・ドキュメントに書くと、その Work Item の **ファイル** タブの **GitHub** 欄に出ます。
+
+- 新しいものから 50 件まで出ます。各行を押すと GitHub で開きます。
+- pull request の本文にキーがなくても、`Closes #12` のように参照した issue にキーがあれば、その pull request も出ます。
+- ドキュメントは、管理者が指定した path（既定は `docs/**` と `*.md`）のうち、既定ブランチにある Markdown やテキストのファイルです。
+- 出るのは、自分が見られる Team（管理者が Project を指定した repository は、その Project）のものだけです。
+- Work Item のキーを変えると、新しいキーを書いたものが出ます。前のキーを書いたものは出なくなります。
+- GitHub の表示は数秒から数分遅れることがあります。取りこぼしは 1 日 1 回直ります。
+
 ## Mukuroji に質問する
 
 サイドバーの **聞く**（`/ask`）で、Work Item・コメント・Document・取り込んだ Slack の発言について質問できます。
