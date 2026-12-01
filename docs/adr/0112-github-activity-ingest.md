@@ -199,7 +199,9 @@ ADR 0079 と同じく Planning table の Workspace の partition に置く。新
     消す。push の job は repository 全体の tree ではなく、push された path が通るディレクトリだけを読む（branch で根の一覧を読み、
     その下は SHA で読むので、すべて同じ tree から見る）。GitHub は大きな repository の再帰 tree を切り、4 MiB を超える tree は
     読めないため、全体の tree では push された file を確かめられないことがある。通常の file でない path は読まずに写しを消す。
-    途中のディレクトリの一覧が切れている、または大きすぎて読めないときは、その path は読まず写しもそのまま残す
+    1 つの job が読む tree の階層は根を含めて 5 つまでにし（多くのディレクトリにまたがる push でも、job の GitHub 読み取りを
+    再帰 tree 1 回と blob を読んでいたころと同じくらいに収め、worker の時間内に終えるため）、それを超えるディレクトリの path は
+    確かめられなかったものとして扱う。途中のディレクトリの一覧が切れている、または大きすぎて読めないときも、その path は読まず写しもそのまま残す
     （リンクか消えたのかを見分けられないため。その path は照合か push がその path を tree で確かめられるまで更新されない。既知の制約）。
   - 文書は読み終えてから default branch をもう一度読み、変わっていたら読んだ文書も tree にないことによる削除も書かない
     （push の job も同じ）。古い branch の読みが、新しい branch から別の job が保存した同じ path の写しを、後の時刻で上書きしないため。

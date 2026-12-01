@@ -45,6 +45,13 @@ type TreeLevel = {
   truncated: boolean
 }
 
+/**
+ * Most tree levels one lookup of pushed paths reads (ADR 0112): the root and the directories of a
+ * typical push, while a push job's reads stay about as many as one recursive tree read and its
+ * blobs took.
+ */
+const GITHUB_TREE_LEVEL_READS_MAX = 5
+
 /** The only host the gateway calls. */
 const GITHUB_API_ORIGIN = 'https://api.github.com'
 
@@ -614,7 +621,8 @@ export class GitHubAppHttpGateway implements GitHubAppGateway, GitHubActivityGat
   /**
    * Looks up paths in one tree of a branch: reads the branch's root level, then, by SHA, only the
    * directories on the paths' way, so every level comes from the same tree and a repository whose
-   * recursive tree is cut still answers for the paths.
+   * recursive tree is cut still answers for the paths. At most {@link GITHUB_TREE_LEVEL_READS_MAX}
+   * levels are read; paths under the others are unconfirmed.
    *
    * @param reference - Repository.
    * @param branch - Branch.
@@ -632,6 +640,9 @@ export class GitHubAppHttpGateway implements GitHubAppGateway, GitHubActivityGat
     const level = (treeish: string): Promise<TreeLevel | null> => {
       const known = levels.get(treeish)
       if (known !== undefined) return known
+      // Past the bound, a level is not read and answers for nothing, so a push of documents in
+      // many directories stays within the worker's time; the paths it leaves are unconfirmed.
+      if (levels.size >= GITHUB_TREE_LEVEL_READS_MAX) return Promise.resolve(null)
       const read = this.readTreeLevel(reference, treeish)
       levels.set(treeish, read)
       return read

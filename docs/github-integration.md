@@ -134,8 +134,9 @@ worker は次の job で GitHub の今の状態を REST / GraphQL で読み直�
   tree が切れていても消します。tree から消えた文書は、tree が切れていないときだけ消します。
   tree が大きすぎて読めない（4 MiB を超える）repository は、tree にないことによる削除を飛ばし、文書は push の webhook で更新します。
   push の job は repository 全体の tree ではなく、push された path が通るディレクトリだけを（同じ tree から SHA で）読むので、
-  全体の tree が切れる repository でもその file を確かめて読み、通常の file でなくなった path の写しを消します。途中のディレクトリの
-  一覧が切れている、または大きすぎて読めないときは、その path は読まず写しもそのまま残します。
+  全体の tree が切れる repository でもその file を確かめて読み、通常の file でなくなった path の写しを消します。1 つの job が読む
+  ディレクトリは根を含めて 5 つまでで、それを超えるディレクトリの file と、途中のディレクトリの一覧が切れている、または大きすぎて
+  読めない file は、読まず写しもそのまま残します（tree が切れない repository では照合が直します）。
   tree が切れる repository では、1 回の push で変わった文書の拡張子の file が上の上限（500 個、または path の合計 512 KiB）を超えると、
   上限から外れた file の追加・変更・削除は、切れた tree に載っていない限り照合でも反映されず、写しは古いままになります。
   直すには、その file を後の push でもう一度変更（消えた file は同じ path で追加して消し直す）し、上限に収まる push に含めてください。

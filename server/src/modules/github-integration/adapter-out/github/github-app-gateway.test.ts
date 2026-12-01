@@ -538,6 +538,26 @@ test('looks up pushed paths through the directories on their way, in one tree, w
   await expect(gateway.findFiles(repository, 'main', ['a.md'])).rejects.toThrow()
 })
 
+test('reads at most five tree levels for one lookup and leaves the paths under the others unconfirmed', async () => {
+  const requested: string[] = []
+  const directories = ['a', 'b', 'c', 'd', 'e', 'f']
+  const sha = (name: string) => name.repeat(40)
+  const fetchImplementation: GitHubFetch = async (url) => {
+    if (url.endsWith('/access_tokens')) return json(201, { token: 'ghs_installation', expires_at: '2026-11-28T02:00:00Z' })
+    const path = new URL(url).pathname
+    requested.push(path)
+    if (path.endsWith('/git/trees/main')) {
+      return json(200, { tree: directories.map((name) => ({ type: 'tree', path: name, sha: sha(name), mode: '040000' })), truncated: false })
+    }
+    return json(200, { tree: [{ type: 'blob', path: 'x.md', sha: 'f'.repeat(40), mode: '100644' }], truncated: false })
+  }
+  const gateway = new GitHubAppHttpGateway(new CachedGitHubAppCredentialSource(async () => secret), fetchImplementation, () => Date.parse('2026-11-28T01:00:00Z'))
+  const lookup = await gateway.findFiles({ installationId: '7', repositoryId: '42', repository: 'acme/app' }, 'main', directories.map((name) => `${name}/x.md`))
+  expect(requested).toHaveLength(5)
+  expect(lookup.files.map((file) => file.path)).toEqual(['a/x.md', 'b/x.md', 'c/x.md', 'd/x.md'])
+  expect(lookup.unconfirmed).toEqual(['e/x.md', 'f/x.md'])
+})
+
 test('answers for no path when a tree level is too large to read', async () => {
   const fetchImplementation: GitHubFetch = async (url) => url.endsWith('/access_tokens')
     ? json(201, { token: 'ghs_installation', expires_at: '2026-11-28T02:00:00Z' })
