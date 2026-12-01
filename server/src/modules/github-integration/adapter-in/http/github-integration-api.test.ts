@@ -1,9 +1,12 @@
-import type { GitHubPullRequestInboxResponse, GitHubRepositoryLinkListResponse } from '@mukuroji/contracts'
+import type { GitHubActivityResponse, GitHubPullRequestInboxResponse, GitHubRepositoryLinkListResponse } from '@mukuroji/contracts'
 import { afterEach, expect, test } from 'bun:test'
 import { createApiTestHarness } from '../../../../api/test-support/api-test-harness'
 import type { GitHubAppCredentialSource, GitHubAppGateway } from '../../application/ports'
+import { InMemoryGitHubActivityStore } from '../../adapter-out/dynamodb/github-activity-store'
 import { InMemoryGitHubIntegrationStore } from '../../adapter-out/dynamodb/github-integration-store'
+import { GitHubAppHttpGateway } from '../../adapter-out/github/github-app-gateway'
 import { InMemoryGitHubSyncQueue } from '../../adapter-out/sqs/github-sync-queue'
+import { toGitHubActivityRecord } from '../../domain/activity'
 import { parseGitHubPullRequestNode } from '../../domain/pull-request-snapshot'
 import { signGitHubWebhookBody } from '../../domain/webhook-signature'
 
@@ -23,9 +26,13 @@ const WEBHOOK_SECRET = 'webhook-secret-of-at-least-20-characters'
  * Installs in-memory GitHub adapters, with or without a configured App.
  *
  * @param configured - Whether the App is configured.
- * @returns The in-memory store and queue.
+ * @returns The in-memory stores and queue.
  */
-function installGitHub(configured: boolean): { store: InMemoryGitHubIntegrationStore, queue: InMemoryGitHubSyncQueue } {
+function installGitHub(configured: boolean): {
+  store: InMemoryGitHubIntegrationStore
+  queue: InMemoryGitHubSyncQueue
+  activity: InMemoryGitHubActivityStore
+} {
   const credentials: GitHubAppCredentialSource = {
     async read() {
       return configured ? { appId: '1', privateKey: 'unused', webhookSecrets: [WEBHOOK_SECRET] } : null
@@ -50,8 +57,18 @@ function installGitHub(configured: boolean): { store: InMemoryGitHubIntegrationS
   }
   const store = new InMemoryGitHubIntegrationStore()
   const queue = new InMemoryGitHubSyncQueue()
-  setTestAppDependencies({ githubIntegration: { workspaceId: WORKSPACE_ID, store, credentials, gateway, queue } })
-  return { store, queue }
+  const activity = InMemoryGitHubActivityStore.forLinks(store)
+  setTestAppDependencies({
+    githubIntegration: {
+      workspaceId: WORKSPACE_ID,
+      store,
+      credentials,
+      gateway,
+      queue,
+      activity: { store: activity, gateway: new GitHubAppHttpGateway(credentials) },
+    },
+  })
+  return { store, queue, activity }
 }
 
 /**
@@ -106,9 +123,10 @@ test('refuses an unsigned webhook and queues a signed one', async () => {
   expect((await deliver('pull_request', body, 'sha256=' + '0'.repeat(64))).status).toBe(401)
   expect((await deliver('ping', '{}')).status).toBe(200)
   expect((await deliver('pull_request', body)).status).toBe(202)
-  expect(integration.queue.sent.map((sent) => sent.job)).toEqual([
-    { installationId: '7', repositoryId: '42', repository: 'acme/app', attempt: 0, kind: 'pull-requests', numbers: [5] },
-  ])
+  expect(integration.queue.sent.map((sent) => sent.job)).toEqual([{
+    installationId: '7', repositoryId: '42', repository: 'acme/app', attempt: 0, kind: 'fan-out',
+    jobs: [{ kind: 'pull-requests', numbers: [5] }, { kind: 'activity-issue', number: 5, pullRequest: true }],
+  }])
 })
 
 test('lets an administrator link a repository and a member read their review inbox', async () => {
@@ -170,4 +188,41 @@ test('keeps repository links to Workspace administrators', async () => {
   installGitHub(true)
   expect((await request('/api/workspace/github/repositories')).status).toBe(403)
   expect((await request('/api/workspace/github/repositories/42', 'PUT', { teamId: 'core-team' })).status).toBe(403)
+})
+
+test('lists the GitHub activity that mentions a Work Item key while its repository stays linked', async () => {
+  configureFakeProjectClients(true, {
+    workspaceRole: 'owner',
+    projectAccesses: [{ projectId: 'refero', role: 'viewer' }],
+    detailKeys: { 'onboarding-friction': 'CORE-7' },
+  })
+  const integration = installGitHub(true)
+  expect((await request('/api/workspace/github/repositories/42', 'PUT', { teamId: 'core-team' })).status).toBe(200)
+  const key = 'CORE-7'
+  const now = new Date().toISOString()
+  const written = await integration.activity.putActivity(WORKSPACE_ID, toGitHubActivityRecord({
+    repositoryId: '42',
+    repository: 'acme/app',
+    itemType: 'issue',
+    itemId: '9',
+    kind: 'issue',
+    number: 9,
+    title: `Fix ${key}`,
+    text: 'Details',
+    url: 'https://github.com/acme/app/issues/9',
+    state: 'open',
+    updatedAt: now,
+    syncedAt: now,
+  }, new Map()), 1)
+  expect(written).toBe('written')
+
+  const listed = await request('/api/teams/core-team/issues/onboarding-friction/github-activity')
+  expect(listed.status).toBe(200)
+  expect(await listed.json() as GitHubActivityResponse).toMatchObject({
+    items: [{ repositoryId: '42', kind: 'issue', number: 9, title: `Fix ${key}` }],
+  })
+
+  expect((await request('/api/workspace/github/repositories/42?expectedRevision=1', 'DELETE')).status).toBe(204)
+  const afterUnlink = await request('/api/teams/core-team/issues/onboarding-friction/github-activity')
+  expect(await afterUnlink.json() as GitHubActivityResponse).toEqual({ items: [] })
 })

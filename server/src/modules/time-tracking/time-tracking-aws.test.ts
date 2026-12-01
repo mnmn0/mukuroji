@@ -328,6 +328,47 @@ describe('DynamoDbTimeTrackingRepository', () => {
       .rejects.toMatchObject({ code: 'TimePeriodAlreadyClosed' })
   })
 
+  test('fences an investment assignment write with the tenant profile check', async () => {
+    const profileCheck = {
+      ConditionCheck: {
+        TableName: 'tenant-administration-table',
+        Key: { workspaceId: 'workspace-1', recordKey: 'PROFILE' },
+        ConditionExpression: 'revision = :expectedRevision',
+        ExpressionAttributeValues: { ':expectedRevision': 4 },
+      },
+    }
+    const assignments = {
+      schemaVersion: 1 as const,
+      workspaceId: 'workspace-1',
+      teamId: 'team-1',
+      projects: { alpha: 'new-development' },
+      workItems: {},
+      revision: 1,
+      updatedBy: 'manager-1',
+      updatedAt: '2026-08-03T09:00:00.000Z',
+    }
+    const commands: CommandWithInput[] = []
+    const repository = new DynamoDbTimeTrackingRepository('analytics-table', createDocumentClient([{}], commands))
+    await repository.saveInvestmentAssignments(assignments, 0, undefined, undefined, [profileCheck])
+    const items = commands[0]?.input.TransactItems
+    expect(Array.isArray(items) ? items.at(-1) : undefined).toEqual(profileCheck)
+
+    // A category change that commits first cancels the write instead of saving a retired category.
+    const client = DynamoDBDocumentClient.from(new DynamoDBClient({}))
+    Object.defineProperty(client, 'send', {
+      configurable: true,
+      value: async (): Promise<unknown> => {
+        throw Object.assign(new Error('Transaction cancelled'), {
+          name: 'TransactionCanceledException',
+          CancellationReasons: [{ Code: 'None' }, { Code: 'ConditionalCheckFailed' }],
+        })
+      },
+    })
+    await expect(new DynamoDbTimeTrackingRepository('analytics-table', client)
+      .saveInvestmentAssignments(assignments, 0, undefined, undefined, [profileCheck]))
+      .rejects.toMatchObject({ status: 409, code: 'InvestmentAssignmentsRevisionConflict' })
+  })
+
   test('keys a budget per period under its scope and lists only that scope', async () => {
     const budget: TimeBudget = {
       schemaVersion: 1,

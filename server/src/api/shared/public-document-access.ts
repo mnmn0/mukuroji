@@ -304,7 +304,11 @@ function rethrowDocumentFailure(error: unknown): never {
  * @throws PublicApiServiceError 422 when the Markdown does not fit in one page.
  */
 function readMarkdownPageBlocks(content: string): { blocks: DocumentBlock[], leadingTitle?: string } {
-  const converted = convertMarkdownToPageBlocks(content, (prefix) => `${prefix}-${randomUUID()}`)
+  const converted = convertMarkdownToPageBlocks(
+    content,
+    (prefix) => `${prefix}-${randomUUID()}`,
+    markdownInspector.findBlocks,
+  )
   if (converted.ok) {
     return {
       blocks: converted.blocks,

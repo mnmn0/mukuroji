@@ -128,8 +128,10 @@ export async function listGitHubRepositoryLinks(accessToken: string): Promise<Gi
  *
  * @param accessToken - Access token of a Workspace administrator.
  * @param repositoryId - Numeric repository ID.
- * @param input - Team and the revision the administrator saw.
+ * @param input - Team, reader Project, document paths, and the revision the administrator saw.
  * @param input.teamId - Team to link to.
+ * @param input.projectId - Project whose viewers read the ingested activity, or absent for the whole Team.
+ * @param input.documentPaths - Path patterns of the documents to ingest.
  * @param input.expectedRevision - Revision of the current link, when one exists.
  * @param context - Mutation context shared with retries.
  * @returns The saved link.
@@ -137,7 +139,7 @@ export async function listGitHubRepositoryLinks(accessToken: string): Promise<Gi
 export async function saveGitHubRepositoryLink(
   accessToken: string,
   repositoryId: string,
-  input: { teamId: string, expectedRevision?: number },
+  input: { teamId: string, projectId?: string, documentPaths?: string[], expectedRevision?: number },
   context: MutationRequestContext,
 ): Promise<GitHubRepositoryLink> {
   return parseRepositoryLink(await requestJson(`/workspace/github/repositories/${encodeURIComponent(repositoryId)}`, accessToken, {
@@ -242,6 +244,8 @@ function parseRepositoryLink(value: unknown): GitHubRepositoryLink {
     installationId: value.installationId,
     private: value.private,
     ...(typeof value.teamId === 'string' ? { teamId: value.teamId } : {}),
+    ...(typeof value.projectId === 'string' ? { projectId: value.projectId } : {}),
+    ...(Array.isArray(value.documentPaths) ? { documentPaths: readStrings(value.documentPaths) } : {}),
     ...(typeof value.revision === 'number' ? { revision: value.revision } : {}),
     ...(typeof value.linkedAt === 'string' ? { linkedAt: value.linkedAt } : {}),
   }

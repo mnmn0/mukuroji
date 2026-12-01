@@ -1,0 +1,134 @@
+import { GITHUB_ACTIVITY_LIST_LIMIT, type GitHubActivityResponse } from '@mukuroji/contracts'
+import { githubActivityItemKey, toGitHubActivityItem, type GitHubActivityRecord } from '../domain/activity'
+import type { GitHubActivityItemIdentity, GitHubActivityStore, GitHubIntegrationStore, GitHubRepositoryLinkRecord } from './ports'
+
+/** Most key index rows one listing reads. */
+const KEY_INDEX_READ_MAX = 200
+
+/** Most issues and pull requests whose referring items one listing follows. */
+const FOLLOWED_ISSUES_MAX = 10
+
+/** Most reference index rows read for one followed issue. */
+const REFERENCE_INDEX_READ_MAX = 20
+
+/** Most copies one batch read asks for. */
+const BATCH_READ_MAX = 100
+
+/** Who reads, and what they may read. */
+export type GitHubActivityReader = {
+  /**
+   * Reports whether the caller may read a repository's copies under its current link.
+   *
+   * @param link - Current link: its Team, and its Project when it names one.
+   * @returns Whether the caller is a viewer of that Team or Project.
+   */
+  canReadLink(link: GitHubRepositoryLinkRecord): Promise<boolean>
+}
+
+/**
+ * Lists the ingested GitHub items that mention a Work Item key, and the items that refer to the
+ * issues and pull requests among them (ADR 0112).
+ *
+ * The key index is read at the Work Item's current key. Each item is shown only while its
+ * repository is linked and the caller may read the link's Team or Project, so a link change applies
+ * at once to copies stored before it.
+ *
+ * @param dependencies - Links and copies.
+ * @param dependencies.links - Repository links.
+ * @param dependencies.store - Copies and indexes.
+ * @param workspaceId - Workspace.
+ * @param workItemKey - The Work Item's current key.
+ * @param reader - Caller's read check.
+ * @returns Items the caller may read, newest first.
+ */
+export async function listWorkItemGitHubActivity(
+  dependencies: { links: GitHubIntegrationStore, store: GitHubActivityStore },
+  workspaceId: string,
+  workItemKey: string,
+  reader: GitHubActivityReader,
+): Promise<GitHubActivityResponse> {
+  const direct = await dependencies.store.listActivityByKey(workspaceId, workItemKey, KEY_INDEX_READ_MAX)
+  let truncated = direct.truncated
+  const links = new Map((await dependencies.links.listRepositoryLinks(workspaceId)).map((link) => [link.repositoryId, link]))
+  const readable = new Map<string, boolean>()
+  /**
+   * Keeps the copies the caller may read under their repository's current link.
+   *
+   * @param records - Copies.
+   * @returns The readable ones, in order.
+   */
+  const keepReadable = async (records: readonly GitHubActivityRecord[]): Promise<GitHubActivityRecord[]> => {
+    const kept: GitHubActivityRecord[] = []
+    for (const record of records) {
+      const link = links.get(record.repositoryId)
+      if (!link) continue
+      let allowed = readable.get(link.repositoryId)
+      if (allowed === undefined) {
+        allowed = await reader.canReadLink(link)
+        readable.set(link.repositoryId, allowed)
+      }
+      if (allowed) kept.push(record)
+    }
+    return kept
+  }
+  // An index row can outlive a change of its copy between the two reads, so each copy is checked
+  // against what it was listed for. Only issues the caller may read are followed: following one
+  // they may not read would show which readable items refer to it.
+  const records = await keepReadable((await readRecords(dependencies.store, workspaceId, direct.items))
+    .filter((record) => record.workItemKeys.includes(workItemKey)))
+  const issues = records.filter((record) => record.itemType === 'issue' && record.number !== undefined)
+  // Items that refer only to the issues past the budget are left out, so the list says it is cut.
+  if (issues.length > FOLLOWED_ISSUES_MAX) truncated = true
+  const followed = issues.slice(0, FOLLOWED_ISSUES_MAX)
+  const referring: GitHubActivityItemIdentity[] = []
+  for (const issue of followed) {
+    if (issue.number === undefined) continue
+    const page = await dependencies.store.listActivityByReference(workspaceId, issue.repositoryId, issue.number, REFERENCE_INDEX_READ_MAX)
+    referring.push(...page.items)
+    truncated ||= page.truncated
+  }
+  const seen = new Set(records.map(recordKey))
+  const added = await keepReadable((await readRecords(dependencies.store, workspaceId, referring.filter((identity) => !seen.has(recordKey(identity)))))
+    .filter((record) => record.references.some((reference) =>
+      followed.some((issue) => issue.repositoryId === reference.repositoryId && issue.number === reference.number))))
+  const visible = [...records, ...added]
+  visible.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt) || recordKey(a).localeCompare(recordKey(b)))
+  if (visible.length > GITHUB_ACTIVITY_LIST_LIMIT) truncated = true
+  return {
+    items: visible.slice(0, GITHUB_ACTIVITY_LIST_LIMIT).map(toGitHubActivityItem),
+    ...(truncated ? { truncated: true } : {}),
+  }
+}
+
+/**
+ * Reads copies in batches, keeping the order of the identities.
+ *
+ * @param store - Copies.
+ * @param workspaceId - Workspace.
+ * @param identities - Items.
+ * @returns The copies that exist.
+ */
+async function readRecords(
+  store: GitHubActivityStore,
+  workspaceId: string,
+  identities: readonly GitHubActivityItemIdentity[],
+): Promise<GitHubActivityRecord[]> {
+  const unique = [...new Map(identities.map((identity) => [recordKey(identity), identity])).values()]
+  const byKey = new Map<string, GitHubActivityRecord>()
+  for (let index = 0; index < unique.length; index += BATCH_READ_MAX) {
+    for (const record of await store.getActivities(workspaceId, unique.slice(index, index + BATCH_READ_MAX))) {
+      byKey.set(recordKey(record), record)
+    }
+  }
+  return unique.map((identity) => byKey.get(recordKey(identity))).filter((record) => record !== undefined)
+}
+
+/**
+ * Builds a key that identifies an item across repositories.
+ *
+ * @param identity - Item.
+ * @returns `<repository>#<type>#<id>`.
+ */
+function recordKey(identity: GitHubActivityItemIdentity): string {
+  return `${identity.repositoryId}#${githubActivityItemKey(identity.itemType, identity.itemId)}`
+}

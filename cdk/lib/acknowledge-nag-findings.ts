@@ -104,6 +104,29 @@ const iam5FindingScopePaths = new Map<string, readonly string[]>([
     ],
   ],
   [
+    'AwsSolutions-IAM5[Resource::<AgentAnalyticsBucket4C688700.Arn>/agent-analytics/*]',
+    [
+      'AgentAnalyticsDeliveryRole/DefaultPolicy/Resource',
+      'TenantExportCapabilityFunction/ServiceRole/DefaultPolicy/Resource',
+      'TenantDataCapabilityFunction/ServiceRole/DefaultPolicy/Resource',
+    ],
+  ],
+  [
+    'AwsSolutions-IAM5[Resource::<AgentAnalyticsBucket4C688700.Arn>/agent-analytics-errors/*]',
+    [
+      'AgentAnalyticsDeliveryRole/DefaultPolicy/Resource',
+      'TenantExportCapabilityFunction/ServiceRole/DefaultPolicy/Resource',
+      'TenantDataCapabilityFunction/ServiceRole/DefaultPolicy/Resource',
+    ],
+  ],
+  [
+    'AwsSolutions-IAM5[Resource::<AgentAnalyticsBucket4C688700.Arn>/athena-results/*]',
+    [
+      'TenantExportCapabilityFunction/ServiceRole/DefaultPolicy/Resource',
+      'TenantDataCapabilityFunction/ServiceRole/DefaultPolicy/Resource',
+    ],
+  ],
+  [
     'AwsSolutions-IAM5[Resource::<TenantExportBucket06599E71.Arn>/tenant-exports/*]',
     [
       'ApiFunction/ServiceRole/DefaultPolicy/Resource',
@@ -472,6 +495,9 @@ const acknowledgedFindings = [
   ...[
     'AwsSolutions-IAM5[Resource::arn:<AWS::Partition>:events:<AWS::Region>:<AWS::AccountId>:rule/DO-NOT-DELETE-AmazonGuardDutyMalwareProtectionS3*]',
     'AwsSolutions-IAM5[Resource::<FileBucketCDFCD6DE.Arn>/workspaces/*]',
+    'AwsSolutions-IAM5[Resource::<AgentAnalyticsBucket4C688700.Arn>/agent-analytics/*]',
+    'AwsSolutions-IAM5[Resource::<AgentAnalyticsBucket4C688700.Arn>/agent-analytics-errors/*]',
+    'AwsSolutions-IAM5[Resource::<AgentAnalyticsBucket4C688700.Arn>/athena-results/*]',
     'AwsSolutions-IAM5[Resource::<TenantExportBucket06599E71.Arn>/tenant-exports/*]',
     'AwsSolutions-IAM5[Resource::<AuditExportBucketC2429A66.Arn>/audit-exports/*]',
     'AwsSolutions-IAM5[Resource::<AuditEventsTable0723963E.Arn>/index/*]',
