@@ -1789,11 +1789,18 @@ test('writes none of the documents read while the repository\'s name went to ano
 })
 
 test('reads each document from the blob the tree listed, even when the branch changes after the tree read', async () => {
-  const { gateway, dependencies } = await fixtures()
-  gateway.documents.set('docs/a.md', read({
-    itemType: 'document', itemId: githubDocumentItemId('docs/a.md'), kind: 'document', title: 'A', text: 'MK-1',
-    path: 'docs/a.md', blobSha: '1'.repeat(40), url: 'https://github.com/acme/app/blob/main/docs/a.md',
-  }))
+  const { store, gateway, dependencies } = await fixtures()
+  const doc = (blobSha: string, text: string) => read({
+    itemType: 'document', itemId: githubDocumentItemId('docs/a.md'), kind: 'document', title: 'A', text,
+    path: 'docs/a.md', blobSha, url: 'https://github.com/acme/app/blob/main/docs/a.md',
+  })
+  // The blob the tree lists and what the path shows later hold different text.
+  gateway.blobDocuments.set('1'.repeat(40), doc('1'.repeat(40), 'listed MK-1'))
+  gateway.documents.set('docs/a.md', doc('9'.repeat(40), 'later MK-9'))
+  const body = async () => {
+    const stored = await store.getActivity(WORKSPACE_ID, { repositoryId: '42', itemType: 'document', itemId: githubDocumentItemId('docs/a.md') })
+    return stored?.kind === 'record' ? stored.record.body : undefined
+  }
   // Once the tree is read, a push replaces the file with a symbolic link of another blob.
   const listFiles = gateway.listFiles.bind(gateway)
   gateway.listFiles = async () => {
@@ -1801,14 +1808,23 @@ test('reads each document from the blob the tree listed, even when the branch ch
     gateway.files = [{ path: 'docs/a.md', blobSha: '9'.repeat(40) }]
     return listing
   }
+  const findFiles = gateway.findFiles.bind(gateway)
+  gateway.findFiles = async (...args) => {
+    const lookup = await findFiles(...args)
+    gateway.files = [{ path: 'docs/a.md', blobSha: '9'.repeat(40) }]
+    return lookup
+  }
   gateway.files = [{ path: 'docs/a.md', blobSha: '1'.repeat(40) }]
   await compareGitHubRepository(dependencies, WORKSPACE_ID, link, reference, new Date('2026-11-28T05:00:00Z'))
-  gateway.files = [{ path: 'docs/a.md', blobSha: '1'.repeat(40) }]
+  expect(await body()).toBe('listed MK-1')
+  gateway.blobDocuments.set('2'.repeat(40), doc('2'.repeat(40), 'pushed MK-2'))
+  gateway.files = [{ path: 'docs/a.md', blobSha: '2'.repeat(40) }]
   await processGitHubActivityJob(dependencies, WORKSPACE_ID, link, reference, {
     kind: 'activity-push', branch: 'main', defaultBranch: true, shas: [], paths: ['docs/a.md'],
   }, new Date('2026-11-28T06:00:00Z'))
-  // The comparison and the push both read the blob the tree listed, not what the branch shows later.
-  expect(gateway.documentBlobs).toEqual(['1'.repeat(40), '1'.repeat(40)])
+  // The comparison and the push both read and store the blob the tree listed, not what the branch shows later.
+  expect(gateway.documentBlobs).toEqual(['1'.repeat(40), '2'.repeat(40)])
+  expect(await body()).toBe('pushed MK-2')
 })
 
 test('keeps a document a later push stored over the older blob a comparison listed before it', async () => {
