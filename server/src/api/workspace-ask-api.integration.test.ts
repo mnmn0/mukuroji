@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from 'bun:test'
-import type { EnterprisePermissionId, EnterpriseRoleAssignment } from '@mukuroji/contracts'
+import type { EnterprisePermissionId, EnterpriseRoleAssignment, WorkspaceSearchResult } from '@mukuroji/contracts'
 import type { AuthenticatedDeveloperCredential } from '../modules/developer-platform/application/ports'
 import { InMemoryEnterpriseIdentityClient } from '../modules/enterprise-identity/enterprise-identity'
 import { InMemorySlackIngestStore } from '../modules/slack-ingest/adapter-out/in-memory/in-memory-slack-ingest-store'
@@ -389,11 +389,10 @@ test('reports a search that reached its result limit with matches left as stoppe
       ...existing,
       async search(input: WorkspaceSearchQueryInput) {
         const limit = input.limit ?? 10
-        const entityType: 'work-item' = 'work-item'
         return {
           schemaVersion: 1,
-          results: Array.from({ length: limit }, (_, index) => ({
-            entityType,
+          results: Array.from({ length: limit }, (_, index): WorkspaceSearchResult => ({
+            entityType: 'work-item',
             id: `team/core-team/issue/work-item-${index + 1}`,
             teamId: 'core-team',
             title: `Login fix ${index + 1}`,
