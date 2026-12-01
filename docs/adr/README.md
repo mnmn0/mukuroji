@@ -133,6 +133,7 @@
 | [0109](0109-work-item-web-links-in-planning-table.md) | Work Item の URL リンクを Planning table の 1 row に置き、Public API と MCP から work-items scope で読み書きする | 提案 |
 | [0110](0110-analytics-earned-value-metrics.md) | Analytics の EVM（SPI / CPI / EAC）は query のたびに管理する Project の予算レポートの値を読み、その Project の集合を snapshot の scope に固定する | 提案 |
 | [0111](0111-agent-run-cost-visibility.md) | coding agent の推定費用は Workspace 管理者・Team manager・Project manager・Run の本人に、それぞれの範囲で見せる | 提案 |
+| [0112](0112-github-activity-ingest.md) | GitHub の issue・pull request・コメント・レビュー・CI・commit・repo の文書を読み取り専用の写しとして Planning table に置き、Work Item key で引く | 採用 |
 | [0113](0113-slack-channel-ingest.md) | Slack の channel の発言を社内 Slack app の Events API で受け、Team / Project に対応づけて保存する | 提案 |
 | [0114](0114-project-decision-log.md) | 意思決定ログを Planning table の1決定1行で持ち、Team の一覧は読み取り時に Project をまたいで集める | 提案 |
 | [0115](0115-work-phases.md) | 工程を Workspace の tenant profile で定義し、作業区分・ワークフローステータス・Agent Run を工程に対応づける | 提案 |

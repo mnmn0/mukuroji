@@ -13,6 +13,7 @@ import {
   deleteGitHubRepositoryLink,
   GitHubIntegrationError,
   listGitHubRepositoryLinks,
+  listWorkItemGitHubActivity,
   readGitHubLogin,
   readGitHubPullRequestInbox,
   readGitHubWebhookBody,
@@ -21,16 +22,21 @@ import {
   saveGitHubRepositoryLink,
   type GitHubIntegrationErrorCategory,
 } from '../../modules/github-integration'
+import { ProjectDataError } from '../../modules/directory'
 import { workItemDependencies, workspaceDependencies } from '../shared/app-dependencies'
 import { readBearerAccessToken, readJson } from '../shared/http'
 import {
+  canAccessAssignedProject,
   createApiMutationContext,
   listPermittedTeams,
+  requireTeamPermission,
   requireWorkspaceAdministration,
+  requireWorkspaceBusinessRead,
   toProjectDataErrorResponse,
   type WorkspacePrincipal,
 } from '../shared/project-access'
 import { authenticateWorkspacePrincipal } from '../shared/request-authorization'
+import { loadAuthorizedTeamIssue } from '../shared/work-item-access'
 import { enforceActiveTenantForWorkspace } from '../shared/workspace-access'
 
 /** HTTP status of each GitHub integration error category. */
@@ -156,12 +162,38 @@ export function registerGitHubIntegrationRoutes(routeApp: Hono): void {
       const body = await readJson<unknown>(c.req)
       const request = parseInput(() => parseSaveGitHubRepositoryLinkRequest(body))
       const link = await saveGitHubRepositoryLink(workItemDependencies.githubIntegration, principal.directoryId, repositoryId, request, {
-        teamExists: async (teamId) => (await workspaceDependencies.projectDirectory.getProjectDirectory(principal.directoryId, 'ja'))
-          .teams.some((team) => team.id === teamId),
+        targetExists: async (teamId, projectId) => {
+          const directory = await workspaceDependencies.projectDirectory.getProjectDirectory(principal.directoryId, 'ja')
+          const team = directory.teams.find((candidate) => candidate.id === teamId)
+          return team !== undefined && (projectId === undefined || team.projects.some((project) => project.id === projectId))
+        },
         auditContext: createApiMutationContext(c, principal, { repositoryId, ...request }),
         now: new Date().toISOString(),
       })
       return c.json(link)
+    })
+  })
+
+  /** Lists the ingested GitHub activity that mentions a Work Item's key (ADR 0112). */
+  routeApp.get('/api/teams/:teamId/issues/:issueId/github-activity', async (c) => {
+    return withPrincipal(c, async (principal) => {
+      requireWorkspaceBusinessRead(principal)
+      const teamId = c.req.param('teamId')
+      const issueId = c.req.param('issueId')
+      if (!teamId || !issueId) {
+        throw new GitHubIntegrationError('invalid-input', 'InvalidWorkItem', 'Team ID and Work Item ID are required.')
+      }
+      const { detail } = await loadAuthorizedTeamIssue(principal, teamId, issueId, 'viewer')
+      c.header('Cache-Control', 'no-store')
+      const key = detail.issue.key
+      if (!key) return c.json({ items: [] })
+      const integration = workItemDependencies.githubIntegration
+      return c.json(await listWorkItemGitHubActivity(
+        { links: integration.store, store: integration.activity.store },
+        principal.directoryId,
+        key,
+        { canReadLink: (link) => canReadLink(principal, link) },
+      ))
     })
   })
 
@@ -219,6 +251,26 @@ async function withPrincipal(c: Context, handler: (principal: WorkspacePrincipal
       return c.json({ code: error.code, message: error.message }, status)
     }
     return toProjectDataErrorResponse(c, error)
+  }
+}
+
+/**
+ * Reports whether the caller is a viewer of a repository link's Team, and of its Project when the
+ * link names one.
+ *
+ * @param principal - Caller.
+ * @param link - Current link.
+ * @param link.teamId - Linked Team.
+ * @param link.projectId - Linked Project, if any.
+ * @returns Whether the caller may read the repository's ingested activity.
+ */
+async function canReadLink(principal: WorkspacePrincipal, link: { teamId: string, projectId?: string }): Promise<boolean> {
+  try {
+    const context = await requireTeamPermission(principal, link.teamId, 'viewer')
+    return link.projectId === undefined || canAccessAssignedProject(principal, context, link.projectId, 'viewer')
+  } catch (error) {
+    if (error instanceof ProjectDataError && (error.status === 403 || error.status === 404)) return false
+    throw error
   }
 }
 

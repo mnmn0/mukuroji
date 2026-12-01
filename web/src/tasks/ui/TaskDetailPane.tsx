@@ -112,6 +112,7 @@ import { TaskPriorityBadge } from './TaskViewPrimitives'
 import { TaskHandoffPanel } from '../../work-items/ui/TaskHandoffPanel'
 import { WorkItemExternalLinksPanelContainer } from '../../work-items/ui/WorkItemExternalLinksPanel'
 import { WorkItemWebLinksPanelContainer } from '../../work-items/ui/WorkItemWebLinksPanel'
+import { WorkItemGitHubActivityPanelContainer } from '../../features/github-reviews/ui/WorkItemGitHubActivityPanel'
 import { WorkItemKeyActions } from '../../issues/ui/WorkItemKeyActions'
 import { TaskActualDatesPanel } from './TaskActualDatesPanel'
 import { TaskScheduleBaselinePanel } from './TaskScheduleBaselinePanel'
@@ -1526,6 +1527,14 @@ export function TaskDetailPane({
                 key={`${task.teamId}:${task.id}:web-links`}
                 accessToken={accessToken}
                 canManage={!isReadOnly && !isWorkItemMutationPending}
+                locale={locale}
+                teamId={task.teamId}
+                workItemId={task.id}
+              />
+            ) : null}
+            {accessToken && task.teamId && hasWorkItemDetailPanel('project', 'github-activity') ? (
+              <WorkItemGitHubActivityPanelContainer
+                accessToken={accessToken}
                 locale={locale}
                 teamId={task.teamId}
                 workItemId={task.id}

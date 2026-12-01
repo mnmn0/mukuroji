@@ -1,4 +1,7 @@
-/** GitHub App integration: webhook receipt, pull request snapshots, and the review inbox (ADR 0079). */
+/**
+ * GitHub App integration: webhook receipt, pull request snapshots, and the review inbox (ADR 0079),
+ * and the read-only copies of GitHub activity linked to Work Items (ADR 0112).
+ */
 export { GitHubIntegrationError, type GitHubIntegrationErrorCategory } from './domain/github-integration-error'
 export {
   createGitHubPullRequestRecordKey,
@@ -9,6 +12,8 @@ export {
 } from './domain/notification-scope'
 export type { GitHubPullRequestSnapshot } from './domain/pull-request-snapshot'
 export type {
+  GitHubActivityGateway,
+  GitHubActivityStore,
   GitHubAppCredentialSource,
   GitHubAppGateway,
   GitHubIntegrationStore,
@@ -29,6 +34,7 @@ export {
   saveGitHubLogin,
   saveGitHubRepositoryLink,
 } from './application/pull-request-inbox'
+export { listWorkItemGitHubActivity } from './application/activity-read'
 export { readGitHubWebhookBody } from './adapter-in/http/webhook-body'
 export {
   createGitHubReconcileHandler,
@@ -40,6 +46,10 @@ export {
   InMemoryGitHubIntegrationStore,
 } from './adapter-out/dynamodb/github-integration-store'
 export { DynamoDbGitHubNotificationReader } from './adapter-out/dynamodb/github-notification-reader'
+export {
+  DynamoDbGitHubActivityStore,
+  InMemoryGitHubActivityStore,
+} from './adapter-out/dynamodb/github-activity-store'
 export {
   DynamoDbGitHubNotificationSink,
   InMemoryGitHubNotificationSink,
