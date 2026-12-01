@@ -1,5 +1,8 @@
 import { z } from 'zod'
 import {
+  GITHUB_ACTIVITY_ITEM_ID_PATTERN,
+  GITHUB_ACTIVITY_ITEM_TYPES,
+  GITHUB_REPOSITORY_ID_PATTERN,
   isCanonicalWorkItemKey,
   PUBLIC_PLANNING_ENTITY_TYPES,
   PUBLIC_WORK_ITEM_RELATION_TYPES,
@@ -164,6 +167,13 @@ const askSourceSchema = z.discriminatedUnion('type', [
   }),
   z.object({ type: z.literal('document'), documentId: identifier, expectedRevision: z.number().int().min(0) }),
   z.object({ type: z.literal('slack-message'), channelId: identifier, ts: z.string(), expectedRevision: z.number().int().min(0) }),
+  z.object({
+    type: z.literal('github-activity'),
+    repositoryId: z.string().regex(GITHUB_REPOSITORY_ID_PATTERN),
+    itemType: z.enum(GITHUB_ACTIVITY_ITEM_TYPES),
+    itemId: z.string().regex(GITHUB_ACTIVITY_ITEM_ID_PATTERN),
+    expectedRevision: z.number().int().min(0),
+  }),
 ])
 const askCandidatesSchema: z.ZodType<WorkspaceAskCandidatesResponse> = z.object({
   schemaVersion: z.literal(1),

@@ -26,12 +26,20 @@ export type WorkspaceAskSearchPage = {
   incomplete: boolean
 }
 
-/** A Slack message candidate with the number of question terms it contains. */
+/** A Slack message or GitHub item candidate with the number of question terms it contains. */
 export type WorkspaceAskScoredCandidate = {
   /** The candidate. */
   candidate: WorkspaceAskCandidate
   /** Question terms the source matched. */
   score: number
+}
+
+/** GitHub items found through one Work Item's key. */
+export type WorkspaceAskGitHubPage = {
+  /** Items the caller can read, newest first, with the number of question terms each contains. */
+  candidates: WorkspaceAskScoredCandidate[]
+  /** Whether the key's items went past what one question reads. */
+  incomplete: boolean
 }
 
 /**
@@ -85,4 +93,15 @@ export type WorkspaceAskPorts = {
    * @returns Matches with the number of terms each contains.
    */
   searchSlack(terms: readonly string[], limit: number): Promise<WorkspaceAskScoredCandidate[]>
+  /**
+   * Lists the ingested GitHub items that mention a Work Item's current key, and the items that
+   * refer to the issues and pull requests among them, in repositories linked to a Team or Project
+   * the caller can read (ADR 0112, 0128).
+   *
+   * @param teamId - Team of a Work Item the caller can read.
+   * @param workItemId - Work Item ID.
+   * @param terms - Normalized question terms each item is scored on; empty scores every item 0.
+   * @returns Items newest first, at most the listing limit, and whether more exist.
+   */
+  listWorkItemGitHubActivity(teamId: string, workItemId: string, terms: readonly string[]): Promise<WorkspaceAskGitHubPage>
 }

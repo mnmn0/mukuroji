@@ -1,7 +1,11 @@
 import {
+  GITHUB_ACTIVITY_ITEM_ID_PATTERN,
+  GITHUB_ACTIVITY_ITEM_TYPES,
+  GITHUB_REPOSITORY_ID_PATTERN,
   WORKSPACE_ASK_MAX_CANDIDATES,
   WORKSPACE_ASK_SCHEMA_VERSION,
   type AiAskSource,
+  type GitHubActivityItemType,
   type WorkspaceAskCandidate,
   type WorkspaceAskCandidatesResponse,
 } from '@mukuroji/contracts'
@@ -158,7 +162,30 @@ function parseSource(value: unknown): AiAskSource {
   if (value.type === 'slack-message' && typeof value.channelId === 'string' && typeof value.ts === 'string') {
     return { type: 'slack-message', channelId: value.channelId, ts: value.ts, expectedRevision }
   }
+  if (
+    value.type === 'github-activity' && typeof value.repositoryId === 'string' &&
+    GITHUB_REPOSITORY_ID_PATTERN.test(value.repositoryId) && isGitHubActivityItemType(value.itemType) &&
+    typeof value.itemId === 'string' && GITHUB_ACTIVITY_ITEM_ID_PATTERN.test(value.itemId)
+  ) {
+    return {
+      type: 'github-activity',
+      repositoryId: value.repositoryId,
+      itemType: value.itemType,
+      itemId: value.itemId,
+      expectedRevision,
+    }
+  }
   throw new WorkspaceAskApiError(200, 'The question response was malformed.')
+}
+
+/**
+ * Reports whether a value is a stored GitHub item type.
+ *
+ * @param value - Unknown value.
+ * @returns Whether it is an item type.
+ */
+function isGitHubActivityItemType(value: unknown): value is GitHubActivityItemType {
+  return GITHUB_ACTIVITY_ITEM_TYPES.some((type) => type === value)
 }
 
 /**

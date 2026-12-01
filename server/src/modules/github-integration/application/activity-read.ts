@@ -25,6 +25,14 @@ export type GitHubActivityReader = {
   canReadLink(link: GitHubRepositoryLinkRecord): Promise<boolean>
 }
 
+/** One copy the caller may read, with the repository link it is read under. */
+export type ReadableGitHubActivity = {
+  /** The copy. */
+  record: GitHubActivityRecord
+  /** The repository's current link. */
+  link: GitHubRepositoryLinkRecord
+}
+
 /**
  * Lists the ingested GitHub items that mention a Work Item key, and the items that refer to the
  * issues and pull requests among them (ADR 0112).
@@ -47,6 +55,31 @@ export async function listWorkItemGitHubActivity(
   workItemKey: string,
   reader: GitHubActivityReader,
 ): Promise<GitHubActivityResponse> {
+  const { items, truncated } = await listReadableWorkItemGitHubActivity(dependencies, workspaceId, workItemKey, reader)
+  return {
+    items: items.map(({ record }) => toGitHubActivityItem(record)),
+    ...(truncated ? { truncated: true } : {}),
+  }
+}
+
+/**
+ * Lists the copies {@link listWorkItemGitHubActivity} shows, each with the link it is read under,
+ * so a caller can cite one and later check that the link has not changed (ADR 0128).
+ *
+ * @param dependencies - Links and copies.
+ * @param dependencies.links - Repository links.
+ * @param dependencies.store - Copies and indexes.
+ * @param workspaceId - Workspace.
+ * @param workItemKey - The Work Item's current key.
+ * @param reader - Caller's read check.
+ * @returns Copies the caller may read, newest first, at most the listing limit, and whether more exist.
+ */
+export async function listReadableWorkItemGitHubActivity(
+  dependencies: { links: GitHubIntegrationStore, store: GitHubActivityStore },
+  workspaceId: string,
+  workItemKey: string,
+  reader: GitHubActivityReader,
+): Promise<{ items: ReadableGitHubActivity[], truncated: boolean }> {
   const direct = await dependencies.store.listActivityByKey(workspaceId, workItemKey, KEY_INDEX_READ_MAX)
   let truncated = direct.truncated
   const links = new Map((await dependencies.links.listRepositoryLinks(workspaceId)).map((link) => [link.repositoryId, link]))
@@ -55,10 +88,10 @@ export async function listWorkItemGitHubActivity(
    * Keeps the copies the caller may read under their repository's current link.
    *
    * @param records - Copies.
-   * @returns The readable ones, in order.
+   * @returns The readable ones with their links, in order.
    */
-  const keepReadable = async (records: readonly GitHubActivityRecord[]): Promise<GitHubActivityRecord[]> => {
-    const kept: GitHubActivityRecord[] = []
+  const keepReadable = async (records: readonly GitHubActivityRecord[]): Promise<ReadableGitHubActivity[]> => {
+    const kept: ReadableGitHubActivity[] = []
     for (const record of records) {
       const link = links.get(record.repositoryId)
       if (!link) continue
@@ -67,7 +100,7 @@ export async function listWorkItemGitHubActivity(
         allowed = await reader.canReadLink(link)
         readable.set(link.repositoryId, allowed)
       }
-      if (allowed) kept.push(record)
+      if (allowed) kept.push({ record, link })
     }
     return kept
   }
@@ -76,7 +109,7 @@ export async function listWorkItemGitHubActivity(
   // they may not read would show which readable items refer to it.
   const records = await keepReadable((await readRecords(dependencies.store, workspaceId, direct.items))
     .filter((record) => record.workItemKeys.includes(workItemKey)))
-  const issues = records.filter((record) => record.itemType === 'issue' && record.number !== undefined)
+  const issues = records.map(({ record }) => record).filter((record) => record.itemType === 'issue' && record.number !== undefined)
   // Items that refer only to the issues past the budget are left out, so the list says it is cut.
   if (issues.length > FOLLOWED_ISSUES_MAX) truncated = true
   const followed = issues.slice(0, FOLLOWED_ISSUES_MAX)
@@ -87,17 +120,40 @@ export async function listWorkItemGitHubActivity(
     referring.push(...page.items)
     truncated ||= page.truncated
   }
-  const seen = new Set(records.map(recordKey))
+  const seen = new Set(records.map(({ record }) => recordKey(record)))
   const added = await keepReadable((await readRecords(dependencies.store, workspaceId, referring.filter((identity) => !seen.has(recordKey(identity)))))
     .filter((record) => record.references.some((reference) =>
       followed.some((issue) => issue.repositoryId === reference.repositoryId && issue.number === reference.number))))
   const visible = [...records, ...added]
-  visible.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt) || recordKey(a).localeCompare(recordKey(b)))
+  visible.sort((a, b) => b.record.updatedAt.localeCompare(a.record.updatedAt) || recordKey(a.record).localeCompare(recordKey(b.record)))
   if (visible.length > GITHUB_ACTIVITY_LIST_LIMIT) truncated = true
-  return {
-    items: visible.slice(0, GITHUB_ACTIVITY_LIST_LIMIT).map(toGitHubActivityItem),
-    ...(truncated ? { truncated: true } : {}),
-  }
+  return { items: visible.slice(0, GITHUB_ACTIVITY_LIST_LIMIT), truncated }
+}
+
+/**
+ * Reads one ingested copy again for a question that cites it (ADR 0128). The copy is returned only
+ * while its repository is linked and the caller may read the link's Team or Project.
+ *
+ * @param dependencies - Links and copies.
+ * @param dependencies.links - Repository links.
+ * @param dependencies.store - Copies.
+ * @param workspaceId - Workspace.
+ * @param identity - Item.
+ * @param reader - Caller's read check.
+ * @returns The copy with its link; `hidden` when the caller may not read the link's Team or
+ *   Project; `undefined` when the repository is no longer linked or the item is gone.
+ */
+export async function readGitHubActivitySource(
+  dependencies: { links: GitHubIntegrationStore, store: GitHubActivityStore },
+  workspaceId: string,
+  identity: GitHubActivityItemIdentity,
+  reader: GitHubActivityReader,
+): Promise<ReadableGitHubActivity | 'hidden' | undefined> {
+  const link = await dependencies.links.getRepositoryLink(workspaceId, identity.repositoryId)
+  if (!link) return undefined
+  if (!await reader.canReadLink(link)) return 'hidden'
+  const stored = await dependencies.store.getActivity(workspaceId, identity)
+  return stored?.kind === 'record' ? { record: stored.record, link } : undefined
 }
 
 /**

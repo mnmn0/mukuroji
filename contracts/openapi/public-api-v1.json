@@ -2985,7 +2985,7 @@
             "type": "string"
           },
           "externalUrl": {
-            "description": "Original location outside Mukuroji, such as a Slack permalink.",
+            "description": "Original location outside Mukuroji: a Slack permalink or a GitHub link.",
             "format": "uri",
             "type": "string"
           },
@@ -3162,6 +3162,47 @@
               "type",
               "channelId",
               "ts",
+              "expectedRevision"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "expectedRevision": {
+                "description": "Revision of the repository's link to a Team or Project when the item was found.",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "itemId": {
+                "description": "Number, comment or review ID, check suite ID, commit SHA, or document path hash.",
+                "type": "string"
+              },
+              "itemType": {
+                "enum": [
+                  "issue",
+                  "comment",
+                  "review",
+                  "review-comment",
+                  "check-suite",
+                  "commit",
+                  "document"
+                ],
+                "type": "string"
+              },
+              "repositoryId": {
+                "description": "GitHub repository ID.",
+                "type": "string"
+              },
+              "type": {
+                "const": "github-activity",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "repositoryId",
+              "itemType",
+              "itemId",
               "expectedRevision"
             ],
             "type": "object"
@@ -12332,7 +12373,7 @@
     },
     "/api/v1/ask/candidates": {
       "post": {
-        "description": "Finds the Work Items, Work Item comments, Documents, and ingested Slack messages that may answer a question, limited to what the credential owner can read now. A Work Item key in the question brings that Work Item and the Slack messages that mention it first. No AI provider is called and nothing is stored; the calling agent writes the answer itself and should link each statement to a candidate's href or externalUrl.",
+        "description": "Finds the Work Items, Work Item comments, Documents, ingested Slack messages, and ingested GitHub items that may answer a question, limited to what the credential owner can read now. A Work Item key in the question brings that Work Item and the Slack messages and GitHub items that mention it first; GitHub items are reached only through Work Item keys. No AI provider is called and nothing is stored; the calling agent writes the answer itself and should link each statement to a candidate's href or externalUrl.",
         "operationId": "findPublicAskCandidates",
         "requestBody": {
           "content": {
@@ -17904,7 +17945,7 @@
       "name": "Planning"
     },
     {
-      "description": "Sources for questions about Work Items, Documents, and ingested Slack",
+      "description": "Sources for questions about Work Items, Documents, and ingested Slack and GitHub",
       "name": "Questions"
     }
   ]

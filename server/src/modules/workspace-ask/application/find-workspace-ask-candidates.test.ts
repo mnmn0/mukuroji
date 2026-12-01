@@ -36,6 +36,23 @@ function slack(ts: string, occurredAt: string): WorkspaceAskCandidate {
 }
 
 /**
+ * Builds a GitHub item candidate.
+ *
+ * @param itemId - Pull request number.
+ * @param occurredAt - Last update.
+ * @returns The candidate.
+ */
+function github(itemId: string, occurredAt: string): WorkspaceAskCandidate {
+  return {
+    source: { type: 'github-activity', repositoryId: '1', itemType: 'issue', itemId, expectedRevision: 2 },
+    title: `acme/app#${itemId}`,
+    href: '/teams/team-1/overview',
+    externalUrl: `https://github.com/acme/app/pull/${itemId}`,
+    occurredAt,
+  }
+}
+
+/**
  * Builds a search hit for a Work Item.
  *
  * @param workItemId - Work Item ID.
@@ -76,6 +93,7 @@ function createPorts(overrides: Partial<WorkspaceAskPorts> = {}) {
     },
     readSearchHit: async ({ result }) => workItem(result.title),
     searchSlack: async () => [],
+    listWorkItemGitHubActivity: async () => ({ candidates: [], incomplete: false }),
     ...overrides,
   }
   return { ports, searched }
@@ -168,4 +186,64 @@ test('scores Slack on the same terms that Workspace search used', async () => {
   await findWorkspaceAskCandidates('ログイン 画面 不具合 リリース 手順 確認', ports)
   expect(searched.length).toBe(4)
   expect(slackTerms).toEqual(searched)
+})
+
+test('brings the GitHub items of a named key after its Slack messages, best matched first', async () => {
+  const asked: Array<{ workItemId: string, terms: readonly string[] }> = []
+  const { ports } = createPorts({
+    resolveWorkItemKey: async () => ({ key: 'MK-1', teamId: 'team-1', workItemId: 'wi-key' }),
+    searchWorkspace: async () => ({ hits: [], incomplete: false }),
+    async listWorkItemGitHubActivity(_teamId, workItemId, terms) {
+      asked.push({ workItemId, terms })
+      return {
+        candidates: [
+          { candidate: github('11', '2026-11-30T00:00:00.000Z'), score: 0 },
+          { candidate: github('12', '2026-11-01T00:00:00.000Z'), score: 1 },
+          { candidate: github('13', '2026-11-29T00:00:00.000Z'), score: 0 },
+          { candidate: github('14', '2026-11-28T00:00:00.000Z'), score: 0 },
+          { candidate: github('15', '2026-11-27T00:00:00.000Z'), score: 0 },
+        ],
+        incomplete: true,
+      }
+    },
+  })
+  const result = await findWorkspaceAskCandidates('MK-1 のデプロイ', ports)
+  expect(asked).toEqual([{ workItemId: 'wi-key', terms: ['デプロイ'] }])
+  expect(result.candidates.map((candidate) => candidate.title)).toEqual([
+    'wi-key',
+    'acme/app#12',
+    'acme/app#11',
+    'acme/app#13',
+    'acme/app#14',
+  ])
+  expect(result.incomplete).toBe(true)
+})
+
+test('compares the GitHub items of the best-matched Work Items with the terms', async () => {
+  const asked: string[] = []
+  const { ports } = createPorts({
+    async listWorkItemGitHubActivity(_teamId, workItemId) {
+      asked.push(workItemId)
+      return {
+        candidates: workItemId === 'wi-b'
+          ? [
+              { candidate: github('21', '2026-11-30T00:00:00.000Z'), score: 0 },
+              { candidate: github('22', '2026-11-20T00:00:00.000Z'), score: 2 },
+            ]
+          : [{ candidate: github('31', '2026-11-30T00:00:00.000Z'), score: 1 }],
+        incomplete: false,
+      }
+    },
+  })
+  const result = await findWorkspaceAskCandidates('ログイン画面 不具合', ports)
+  // wi-b matched both terms, so it is followed first; wi-a matched one.
+  expect(asked).toEqual(['wi-b', 'wi-a'])
+  // An item that contains no term is left out.
+  expect(result.candidates.map((candidate) => candidate.title)).toEqual([
+    'acme/app#22',
+    'wi-b',
+    'acme/app#31',
+    'wi-a',
+  ])
+  expect(result.incomplete).toBeUndefined()
 })

@@ -3,6 +3,7 @@ import type { TransactWriteCommandInput } from '@aws-sdk/lib-dynamodb'
 import {
   createSearchWorkItemTypeKey,
   DEFAULT_WORK_ITEM_TYPE_ID,
+  isWorkspaceAskExternalUrl,
   readSearchWorkItemTypeKey,
   WORK_ITEM_CONFIGURATION_SCHEMA_VERSION,
   type AiAssistanceCitation,
@@ -106,8 +107,16 @@ import {
   toTriageErrorResponse,
 } from '../shared/request-intake-access'
 import { getEnv } from '../shared/runtime-config'
+import { canReadGitHubRepositoryLink } from '../shared/github-repository-link-access'
 import { canReadSlackChannelTarget } from '../shared/slack-channel-target-access'
 import { readSlackMessageSource } from '../../modules/slack-ingest'
+import {
+  createGitHubRepositoryLinkRecordKey,
+  GITHUB_ACTIVITY_ENTRY_TYPE,
+  GITHUB_REPOSITORY_LINK_ENTRY_TYPE,
+  githubActivityRecordKey,
+  readGitHubActivitySource,
+} from '../../modules/github-integration'
 import { createWorkItemCollaborationEntityKey } from '../../modules/collaboration/collaboration'
 import {
   createWorkspaceSearchContext,
@@ -1952,6 +1961,9 @@ async function resolveAiAssistanceSource(
   if (source.type === 'work-item-comment') {
     return await resolveAiWorkItemCommentSource(principal, source, state, citationId)
   }
+  if (source.type === 'github-activity') {
+    return await resolveAiGitHubActivitySource(principal, source, state, citationId)
+  }
   return await resolveAiPlanningTargetSource(principal, source, state, citationId)
 }
 
@@ -2712,6 +2724,129 @@ async function resolveAiSlackMessageSource(
       expectedAbsentAttributes: ['deleted'],
     }],
   }
+}
+
+/**
+ * Resolves one ingested GitHub item for a question (ADR 0112, 0128). The copy is read only while
+ * its repository stays linked to a Team or Project the caller can read, and the commit fences the
+ * link revision and the copy's read time, so a relink, an unlink, a newer copy, or a deletion
+ * withholds the answer.
+ *
+ * @param principal - Current authenticated Workspace principal.
+ * @param source - Validated GitHub item reference.
+ * @param state - Shared current directory and authorization state.
+ * @param citationId - Generation-local server-owned citation identifier.
+ * @returns Bounded source prompt, citation, and revision fences.
+ */
+async function resolveAiGitHubActivitySource(
+  principal: WorkspacePrincipal,
+  source: Extract<AiAssistanceSource, { type: 'github-activity' }>,
+  state: AiAssistanceResolverState,
+  citationId: string,
+): Promise<ResolvedAiPromptSource> {
+  const integration = workItemDependencies.githubIntegration
+  const identity = { repositoryId: source.repositoryId, itemType: source.itemType, itemId: source.itemId }
+  const read = await readGitHubActivitySource(
+    { links: integration.store, store: integration.activity.store },
+    principal.directoryId,
+    identity,
+    { canReadLink: (link) => canReadGitHubRepositoryLink(principal, link) },
+  )
+  if (read === 'hidden') throw new AiAssistanceHiddenSourceError()
+  if (read === undefined) {
+    throw new AiAssistanceError(
+      'not-found',
+      'AiAssistanceGenerationNotFound',
+      'The selected AI source was not found.',
+    )
+  }
+  requireAiAssistanceSourceRevision(read.link.revision, source.expectedRevision)
+  const { record, link } = read
+  const label = createGitHubActivityCitationLabel(record)
+  const prompt = boundAiPromptPart({
+    sourceType: source.type,
+    repository: record.repository,
+    kind: record.kind,
+    ...(record.number !== undefined ? { number: record.number } : {}),
+    title: record.title,
+    ...(record.state ? { state: record.state } : {}),
+    ...(record.branch ? { branch: record.branch } : {}),
+    ...(record.authorLogin ? { author: record.authorLogin } : {}),
+    updatedAt: record.updatedAt,
+    text: record.body,
+  }, AI_ASSISTANCE_SOURCE_PROMPT_CHARACTER_LIMIT, state.privacyAliases)
+  const tableName = getEnv('PLANNING_TABLE_NAME') ?? 'mukuroji-planning-local'
+  return {
+    prompt,
+    citation: {
+      id: citationId,
+      sourceType: source.type,
+      label: truncateAiAssistanceText(label, 500, state.privacyAliases),
+      href: link.projectId === undefined
+        ? `/teams/${encodeURIComponent(link.teamId)}/overview`
+        : `/projects/${encodeURIComponent(link.projectId)}/overview`,
+      ...(isWorkspaceAskExternalUrl(record.url) ? { externalUrl: record.url } : {}),
+      excerpt: truncateAiAssistanceText(record.body || record.title, 2_000, state.privacyAliases),
+      capturedRevision: link.revision,
+    },
+    fence: {
+      type: source.type,
+      repositoryId: source.repositoryId,
+      itemType: source.itemType,
+      itemId: source.itemId,
+      syncedAt: record.syncedAt,
+      linkRevision: link.revision,
+      teamId: link.teamId,
+      ...(link.projectId === undefined ? {} : { projectId: link.projectId }),
+    },
+    relationIds: [],
+    workItemEndpoints: [],
+    workflowStatusIds: [],
+    authorizationCondition: {
+      kind: 'source',
+      tableName,
+      key: {
+        workspaceId: principal.directoryId,
+        recordKey: createGitHubRepositoryLinkRecordKey(source.repositoryId),
+      },
+      expectedAttributes: { entryType: GITHUB_REPOSITORY_LINK_ENTRY_TYPE, revision: link.revision },
+    },
+    authorizationConditions: [{
+      kind: 'source',
+      tableName,
+      key: {
+        workspaceId: principal.directoryId,
+        recordKey: githubActivityRecordKey(identity),
+      },
+      expectedAttributes: { entryType: GITHUB_ACTIVITY_ENTRY_TYPE, syncedAt: record.syncedAt },
+    }],
+  }
+}
+
+/**
+ * Builds the label a GitHub item is cited by: its repository, its number or short SHA, and title.
+ *
+ * @param record - Ingested copy.
+ * @param record.repository - `owner/repo`.
+ * @param record.itemType - Stored type.
+ * @param record.itemId - Item ID within the type.
+ * @param record.number - Issue or pull request number, if any.
+ * @param record.title - Title.
+ * @returns Citation label.
+ */
+function createGitHubActivityCitationLabel(record: {
+  repository: string,
+  itemType: string,
+  itemId: string,
+  number?: number,
+  title: string,
+}): string {
+  const reference = record.itemType === 'commit'
+    ? `${record.repository}@${record.itemId.slice(0, 7)}`
+    : record.number !== undefined
+      ? `${record.repository}#${record.number}`
+      : record.repository
+  return `${reference} ${record.title}`
 }
 
 /** Resolves one Document through its canonical ACL and authorization revisions. */

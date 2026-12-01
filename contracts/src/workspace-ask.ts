@@ -36,13 +36,13 @@ export function parseWorkspaceAskCandidatesRequest(value: unknown): WorkspaceAsk
 export type WorkspaceAskCandidate = {
   /** Source reference that a question generation may cite. */
   source: AiAskSource
-  /** Short label: a Work Item or Document title, or a Slack channel and author. */
+  /** Short label: a Work Item or Document title, a Slack channel and date, or a GitHub item. */
   title: string
   /** Bounded excerpt of the matching text. */
   excerpt?: string
   /** Application-relative location in Mukuroji. */
   href: string
-  /** Original location outside Mukuroji, such as a Slack permalink. */
+  /** Original location outside Mukuroji, such as a Slack permalink or a GitHub link. */
   externalUrl?: string
   /** ISO 8601 time the source was posted or last updated, when known. */
   occurredAt?: string
@@ -52,9 +52,9 @@ export type WorkspaceAskCandidate = {
 export const WORKSPACE_ASK_MAX_EXTERNAL_URL_LENGTH = 2_000
 
 /**
- * Accepts only the original location of a known external source: an https Slack link with no
- * user name, password, or port. Every producer and consumer of `externalUrl` applies it, so a
- * candidate or citation never points an agent or member anywhere else (ADR 0124).
+ * Accepts only the original location of a known external source: an https Slack or GitHub link
+ * with no user name, password, or port. Every producer and consumer of `externalUrl` applies it,
+ * so a candidate or citation never points an agent or member anywhere else (ADR 0124, 0128).
  *
  * @param value - Link to check.
  * @returns Whether the link may be shown or followed as a source's original location.
@@ -63,8 +63,9 @@ export function isWorkspaceAskExternalUrl(value: unknown): value is string {
   if (typeof value !== 'string' || value.length > WORKSPACE_ASK_MAX_EXTERNAL_URL_LENGTH) return false
   try {
     const url = new URL(value)
+    const hostname = url.hostname.toLowerCase()
     return url.protocol === 'https:' && url.username === '' && url.password === '' && url.port === '' &&
-      url.hostname.toLowerCase().endsWith('.slack.com')
+      (hostname.endsWith('.slack.com') || hostname === 'github.com')
   } catch {
     return false
   }

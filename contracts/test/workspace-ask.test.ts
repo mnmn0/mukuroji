@@ -50,6 +50,11 @@ describe('isWorkspaceAskExternalUrl', () => {
     expect(isWorkspaceAskExternalUrl('https://Example.Slack.com/archives/C1/p1')).toBe(true)
   })
 
+  it('accepts an https GitHub link', () => {
+    expect(isWorkspaceAskExternalUrl('https://github.com/acme/app/pull/12')).toBe(true)
+    expect(isWorkspaceAskExternalUrl('https://GitHub.com/acme/app/issues/3#issuecomment-1')).toBe(true)
+  })
+
   it('rejects other hosts, schemes, credentials, ports, and non-strings', () => {
     for (const value of [
       'https://slack.com.attacker.example/x',
@@ -57,6 +62,10 @@ describe('isWorkspaceAskExternalUrl', () => {
       'http://example.slack.com/x',
       'https://user@example.slack.com/x',
       'https://example.slack.com:8443/x',
+      'https://gist.github.com/x',
+      'https://github.com.attacker.example/x',
+      'http://github.com/acme/app',
+      'https://user@github.com/acme/app',
       'javascript:alert(1)',
       `https://example.slack.com/${'x'.repeat(2_000)}`,
       42,

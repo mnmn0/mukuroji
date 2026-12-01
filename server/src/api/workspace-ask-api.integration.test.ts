@@ -2,6 +2,8 @@ import { afterEach, expect, test } from 'bun:test'
 import type { EnterprisePermissionId, EnterpriseRoleAssignment, WorkspaceSearchResult } from '@mukuroji/contracts'
 import type { AuthenticatedDeveloperCredential } from '../modules/developer-platform/application/ports'
 import { InMemoryEnterpriseIdentityClient } from '../modules/enterprise-identity/enterprise-identity'
+import { InMemoryGitHubActivityStore, InMemoryGitHubIntegrationStore } from '../modules/github-integration'
+import { toGitHubActivityRecord } from '../modules/github-integration/domain/activity'
 import { InMemorySlackIngestStore } from '../modules/slack-ingest/adapter-out/in-memory/in-memory-slack-ingest-store'
 import type { WorkspaceSearchClient, WorkspaceSearchQueryInput } from '../modules/workspace-search/workspace-search'
 import { createCanonicalPublicAskService } from './routes/workspace-ask-routes'
@@ -410,4 +412,95 @@ test('reports a search that reached its result limit with matches left as stoppe
   const response = await ask('ログイン画面')
   expect(response.status).toBe(200)
   expect(await response.json()).toMatchObject({ incomplete: true })
+})
+
+/**
+ * Stores a repository linked to a Team with one pull request that mentions a key.
+ *
+ * @param store - Repository links.
+ * @param activity - Ingested copies.
+ * @param repositoryId - Repository ID.
+ * @param teamId - Linked Team.
+ * @param number - Pull request number.
+ * @param title - Pull request title.
+ * @param url - Stored GitHub link.
+ */
+async function seedGitHub(
+  store: InMemoryGitHubIntegrationStore,
+  activity: InMemoryGitHubActivityStore,
+  repositoryId: string,
+  teamId: string,
+  number: number,
+  title: string,
+  url = `https://github.com/acme/app${repositoryId}/pull/${number}`,
+): Promise<void> {
+  const now = new Date().toISOString()
+  await store.saveRepositoryLink({
+    workspaceId: WORKSPACE_ID,
+    record: {
+      installationId: '7',
+      repositoryId,
+      repository: `acme/app${repositoryId}`,
+      private: true,
+      teamId,
+      revision: 1,
+      linkedAt: now,
+    },
+  })
+  await activity.putActivity(WORKSPACE_ID, toGitHubActivityRecord({
+    repositoryId,
+    repository: `acme/app${repositoryId}`,
+    itemType: 'issue',
+    itemId: String(number),
+    kind: 'pull-request',
+    number,
+    title,
+    text: 'Fixes the frozen login screen.',
+    url,
+    state: 'open',
+    updatedAt: now,
+    syncedAt: now,
+  }, new Map()), 1)
+}
+
+test('finds the GitHub pull requests of a named key only in repositories linked to a readable Team', async () => {
+  configureFakeProjectClients(true, {
+    directoryId: WORKSPACE_ID,
+    workItemKeyLocations: { 'CORE-7': { key: 'CORE-7', teamId: 'core-team', workItemId: 'onboarding-friction' } },
+    detailKeys: { 'onboarding-friction': 'CORE-7' },
+  })
+  const store = new InMemoryGitHubIntegrationStore()
+  const activity = InMemoryGitHubActivityStore.forLinks(store)
+  await seedGitHub(store, activity, '42', 'core-team', 9, 'Fix CORE-7 login')
+  await seedGitHub(store, activity, '43', 'other-team', 10, 'CORE-7 in a hidden repository')
+  await seedGitHub(store, activity, '44', 'core-team', 11, 'CORE-7 with a strange link', 'https://github.com.attacker.example/x')
+  const integration = getTestAppDependencies().workItems.githubIntegration
+  const slackIngest = getTestAppDependencies().developerPlatform.slackIngest
+  setTestAppDependencies({
+    workspaceSearch: createSearch([], []),
+    slackIngest: { ...slackIngest, store: new InMemorySlackIngestStore() },
+    githubIntegration: { ...integration, store, activity: { ...integration.activity, store: activity } },
+  })
+
+  const response = await ask('CORE-7 のログインはどうなった?')
+  expect(response.status).toBe(200)
+  const body: unknown = await response.json()
+  // Bun's asymmetric matchers rewrite the matched value, so serialize it first.
+  const text = JSON.stringify(body)
+  expect(body).toMatchObject({
+    workItemKey: 'CORE-7',
+    candidates: expect.arrayContaining([
+      expect.objectContaining({
+        source: { type: 'github-activity', repositoryId: '42', itemType: 'issue', itemId: '9', expectedRevision: 1 },
+        title: 'acme/app42#9 Fix CORE-7 login',
+        href: '/teams/core-team/overview',
+        externalUrl: 'https://github.com/acme/app42/pull/9',
+      }),
+    ]),
+  })
+  // The repository linked to a Team the caller cannot read is left out.
+  expect(text).not.toContain('hidden repository')
+  // A stored link that is not a GitHub link is never shown.
+  expect(text).toContain('acme/app44#11')
+  expect(text).not.toContain('attacker')
 })

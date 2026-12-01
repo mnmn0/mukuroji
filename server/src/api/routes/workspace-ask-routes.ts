@@ -17,6 +17,7 @@ import {
   searchSlackMessages,
   type SlackMessageReadPorts,
 } from '../../modules/slack-ingest'
+import { listReadableWorkItemGitHubActivity, type GitHubActivityRecord } from '../../modules/github-integration'
 import { isTeamIssueNotFoundError } from '../../modules/work-items'
 import { findWorkspaceAskCandidates, type WorkspaceAskPorts, type WorkspaceAskSearchHit } from '../../modules/workspace-ask'
 import { developerPlatformDependencies, workItemDependencies } from '../shared/app-dependencies'
@@ -35,6 +36,7 @@ import {
   parseSearchWorkItemEntityIdForTeam,
   toWorkspaceSearchErrorResponse,
 } from '../shared/search-access'
+import { canReadGitHubRepositoryLink } from '../shared/github-repository-link-access'
 import { canReadSlackChannelTarget } from '../shared/slack-channel-target-access'
 import { loadAuthorizedTeamIssue } from '../shared/work-item-access'
 import { createDocumentWorkspaceSearchBody } from '../../modules/workspace-search'
@@ -297,7 +299,101 @@ function createWorkspaceAskPorts(access: WorkspaceAskAccess): WorkspaceAskPorts 
         score: match.score,
       }))
     },
+    async listWorkItemGitHubActivity(teamId, workItemId, terms) {
+      if (!workItemPrincipal) return { candidates: [], incomplete: false }
+      const key = await readWorkItemKey(workItemPrincipal, teamId, workItemId)
+      if (!key) return { candidates: [], incomplete: false }
+      const integration = workItemDependencies.githubIntegration
+      const { items, truncated } = await listReadableWorkItemGitHubActivity(
+        { links: integration.store, store: integration.activity.store },
+        workItemPrincipal.directoryId,
+        key,
+        { canReadLink: (link) => canReadGitHubRepositoryLink(workItemPrincipal, link) },
+      )
+      return {
+        candidates: items.map(({ record, link }) => {
+          const text = normalizeSearchText(`${record.title}\n${record.body}`)
+          return {
+            candidate: toGitHubCandidate(record, link),
+            score: terms.filter((term) => text.includes(term)).length,
+          }
+        }),
+        incomplete: truncated,
+      }
+    },
   }
+}
+
+/**
+ * Reads a Work Item's current key with the caller's permission.
+ *
+ * @param principal - Caller.
+ * @param teamId - Team ID.
+ * @param workItemId - Work Item ID.
+ * @returns The key, or undefined when the Work Item has none or the caller cannot read it.
+ */
+async function readWorkItemKey(principal: WorkspacePrincipal, teamId: string, workItemId: string): Promise<string | undefined> {
+  try {
+    const { detail } = await loadAuthorizedTeamIssue(principal, teamId, workItemId, 'viewer')
+    return detail.issue.key
+  } catch (error) {
+    if (isHiddenSourceError(error)) return undefined
+    throw error
+  }
+}
+
+/**
+ * Normalizes text the same way the question terms are, so the comparison ignores case and
+ * full-width forms.
+ *
+ * @param value - Text.
+ * @returns Normalized text.
+ */
+function normalizeSearchText(value: string): string {
+  return value.normalize('NFKC').toLocaleLowerCase()
+}
+
+/**
+ * Builds a GitHub item candidate.
+ *
+ * @param record - Ingested copy the caller may read.
+ * @param link - Repository link it was read under; its revision grounds the answer.
+ * @returns The candidate.
+ */
+function toGitHubCandidate(record: GitHubActivityRecord, link: GitHubRepositoryLinkView): WorkspaceAskCandidate {
+  const reference = record.itemType === 'commit'
+    ? `${record.repository}@${record.itemId.slice(0, 7)}`
+    : record.number !== undefined
+      ? `${record.repository}#${record.number}`
+      : record.repository
+  const excerpt = toExcerpt(record.body) ?? toExcerpt(record.title)
+  return {
+    source: {
+      type: 'github-activity',
+      repositoryId: record.repositoryId,
+      itemType: record.itemType,
+      itemId: record.itemId,
+      expectedRevision: link.revision,
+    },
+    title: `${reference} ${record.title}`,
+    ...(excerpt ? { excerpt } : {}),
+    href: link.projectId === undefined
+      ? `/teams/${encodeURIComponent(link.teamId)}/overview`
+      : `/projects/${encodeURIComponent(link.projectId)}/overview`,
+    // A stored link is shown and handed to agents only when it is a real GitHub link.
+    ...(isWorkspaceAskExternalUrl(record.url) ? { externalUrl: record.url } : {}),
+    occurredAt: record.updatedAt,
+  }
+}
+
+/** The parts of a repository link a GitHub candidate is built from. */
+type GitHubRepositoryLinkView = {
+  /** Link revision. */
+  revision: number
+  /** Linked Team. */
+  teamId: string
+  /** Linked Project, if any. */
+  projectId?: string
 }
 
 /**

@@ -258,7 +258,7 @@ function AskCandidateRow({ candidate, t }: AskCandidateRowProps) {
       ) : null}
       {candidate.externalUrl ? (
         <a className="inline-flex min-h-[44px] items-center gap-1 text-app-caption font-semibold text-[var(--workbench-primary-text)] underline-offset-2 hover:underline" href={candidate.externalUrl} rel="noreferrer noopener" target="_blank">
-          <span>{t('workspaceAsk.candidates.openSlack')}</span>
+          <span>{t(candidate.source.type === 'github-activity' ? 'workspaceAsk.candidates.openGitHub' : 'workspaceAsk.candidates.openSlack')}</span>
           <ExternalLinkIcon className="h-3.5 w-3.5 fill-none stroke-current stroke-2" />
         </a>
       ) : null}
@@ -317,6 +317,7 @@ function sourceLabelKey(type: WorkspaceAskCandidate['source']['type']): MessageK
     case 'work-item-comment': return 'workspaceAsk.source.work-item-comment'
     case 'document': return 'workspaceAsk.source.document'
     case 'slack-message': return 'workspaceAsk.source.slack-message'
+    case 'github-activity': return 'workspaceAsk.source.github-activity'
   }
 }
 
@@ -328,5 +329,6 @@ function candidateKey(candidate: WorkspaceAskCandidate): string {
     case 'work-item-comment': return `comment:${source.teamId}:${source.workItemId}:${source.commentId}`
     case 'document': return `document:${source.documentId}`
     case 'slack-message': return `slack:${source.channelId}:${source.ts}`
+    case 'github-activity': return `github:${source.repositoryId}:${source.itemType}:${source.itemId}`
   }
 }

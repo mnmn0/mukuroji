@@ -103,11 +103,13 @@ request の再送で安全に replay できます。
 
 ### Ask workflow (#829)
 
-Task `ask` は `{ question, sources }` を受け、sources（`work-item`・`work-item-comment`・`document`・`slack-message`、
-最大12件）だけから答える。Sourceは他のtaskと同じresolverで解決し直し、コメントは親Work Itemの`revision`と
+Task `ask` は `{ question, sources }` を受け、sources（`work-item`・`work-item-comment`・`document`・`slack-message`・
+`github-activity`、最大12件）だけから答える。Sourceは他のtaskと同じresolverで解決し直し、コメントは親Work Itemの`revision`と
 コメントrowの`version`（`deletedAt`なし）、Slackはchannel rowの`mappingRevision`と発言rowの`version`（`deleted`なし）を
-commit時のConditionCheckに入れる。SlackのcitationはTeam / Project概要をアプリ内`href`にし、permalinkを`externalUrl`
-（https、`*.slack.com`、認証情報とportなし）に持つ。Modelは根拠が答えにならなければ`found: false`と空の`answer`を返し、
+commit時のConditionCheckに入れる。GitHubはrepository link rowの`entryType`と`revision`、写しrowの`entryType`
+（`github-activity`、tombstoneにならないこと）と`syncedAt`を入れ、link先のTeam / Projectを読めなくなった再認可は
+`permission-changed`になる（ADR 0128）。SlackとGitHubのcitationはTeam / Project概要をアプリ内`href`にし、元の場所を
+`externalUrl`（https、`*.slack.com`か`github.com`、認証情報とportなし）に持つ。Modelは根拠が答えにならなければ`found: false`と空の`answer`を返し、
 `found`と`answer`の有無が食い違う出力は`InvalidAiAssistanceOutput`で捨てる。保存済みWorkspace policyは`ask`を
 含まないため、管理者が有効にするまで生成は`AiAssistanceTaskDisabled`になる。根拠の集め方とcostはADR 0124。
 
