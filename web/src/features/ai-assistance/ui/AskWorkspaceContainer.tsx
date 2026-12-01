@@ -1,6 +1,8 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { createTranslator, type Locale } from '../../../shared/i18n/i18n'
+import { announce } from '../../../shared/lib/liveAnnouncements'
 import { useWorkspaceAskController } from '../mutations/useWorkspaceAskController'
+import { workspaceAskSearchAnnouncement } from '../model/workspaceAskAnnouncement'
 import { AskWorkspaceView } from './AskWorkspaceView'
 
 /** Inputs of the question screen container. */
@@ -34,7 +36,15 @@ export function AskWorkspaceContainer({ accessToken, answerEnabled, locale, onAu
     locale,
     onAuthenticatedApiError,
   })
-  const { ai } = controller
+  const { ai, candidates } = controller
+
+  // Each lookup result is a new object, so a repeated empty or stopped search is announced again
+  // through the live region that already exists, rather than from text inserted with the list.
+  useEffect(() => {
+    if (!candidates) return
+    const message = workspaceAskSearchAnnouncement(candidates, t)
+    if (message) announce(message, 'polite', Date.now(), candidates)
+  }, [candidates, t])
 
   return (
     <AskWorkspaceView

@@ -182,9 +182,9 @@ export function AskWorkspaceView({
             ) : null}
           </div>
           {candidates.candidates.length === 0 ? (
-            // With nothing found, a search that stopped early is announced in place of the empty
-            // message, since the note above is not a live region.
-            <p className="text-app-body text-[var(--workbench-muted)]" role="status">
+            // Screen readers hear this through the app's persistent live region
+            // (see model/workspaceAskAnnouncement), not from this newly inserted paragraph.
+            <p className="text-app-body text-[var(--workbench-muted)]">
               {t(candidates.incomplete ? 'workspaceAsk.candidates.incomplete' : 'workspaceAsk.candidates.empty')}
             </p>
           ) : (

@@ -9,6 +9,7 @@ import {
   workspaceAskGenerationFixture,
   workspaceAskNotFoundGenerationFixture,
 } from '../src/features/ai-assistance/workspaceAskFixtures'
+import { workspaceAskSearchAnnouncement } from '../src/features/ai-assistance/model/workspaceAskAnnouncement'
 import { AskWorkspaceView } from '../src/features/ai-assistance/ui/AskWorkspaceView'
 import { createTranslator } from '../src/shared/i18n/i18n'
 
@@ -110,14 +111,24 @@ describe('AskWorkspaceView', () => {
     const html = render({ candidates: { ...workspaceAskEmptyCandidatesFixture, incomplete: true } })
     expect(html).toContain(t('workspaceAsk.candidates.incomplete'))
     expect(html).not.toContain(t('workspaceAsk.candidates.empty'))
-    // The note is announced once, as the live status, when nothing was found.
+    // Shown once; it is announced through the app's live region, not from this inserted text.
     expect(html.split(t('workspaceAsk.candidates.incomplete'))).toHaveLength(2)
-    expect(html).toMatch(new RegExp(`role="status"[^>]*>${escapeRegExp(t('workspaceAsk.candidates.incomplete'))}<`))
+    expect(html).not.toContain('role="status"')
   })
 
   test('keeps the stopped-search note beside the candidates it did find', () => {
     const html = render({ candidates: { ...workspaceAskCandidatesFixture, incomplete: true } })
     expect(html).toMatch(new RegExp(`role="note"[^>]*>${escapeRegExp(t('workspaceAsk.candidates.incomplete'))}<`))
+  })
+
+  test('announces an empty or stopped lookup, and stays quiet when sources were found', () => {
+    expect(workspaceAskSearchAnnouncement(workspaceAskEmptyCandidatesFixture, t))
+      .toBe(t('workspaceAsk.candidates.empty'))
+    expect(workspaceAskSearchAnnouncement({ ...workspaceAskEmptyCandidatesFixture, incomplete: true }, t))
+      .toBe(t('workspaceAsk.candidates.incomplete'))
+    expect(workspaceAskSearchAnnouncement({ ...workspaceAskCandidatesFixture, incomplete: true }, t))
+      .toBe(t('workspaceAsk.candidates.incomplete'))
+    expect(workspaceAskSearchAnnouncement(workspaceAskCandidatesFixture, t)).toBeUndefined()
   })
 
   test('shows cited answer statements', () => {
