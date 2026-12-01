@@ -107,6 +107,8 @@ class FakeActivityGateway implements GitHubActivityGateway {
   readonly firstPages: number[] = []
   /** Paths of the documents read. */
   readonly documentReads: string[] = []
+  /** Blob SHAs the documents were read from, in the order read. */
+  readonly documentBlobs: (string | undefined)[] = []
   /** Repository names the issue reads used. */
   readonly repositories: string[] = []
   /** Current repository names by repository ID; a missing ID keeps the name it was asked with. */
@@ -261,10 +263,12 @@ class FakeActivityGateway implements GitHubActivityGateway {
    * @param branch - Branch.
    * @param path - Path.
    * @param syncedAt - Read time.
+   * @param blobSha - Blob the tree listed, recorded.
    * @returns The set answer.
    */
-  async readDocument(_reference: unknown, branch: string, path: string, syncedAt: string): Promise<GitHubDocumentReadResult> {
+  async readDocument(_reference: unknown, branch: string, path: string, syncedAt: string, blobSha?: string): Promise<GitHubDocumentReadResult> {
     this.documentReads.push(path)
+    this.documentBlobs.push(blobSha)
     const document = this.documents.get(path)
     // The read names its branch and is timed by the read, as the REST parser does.
     if (document) return { kind: 'document', read: { ...document, branch, updatedAt: syncedAt, syncedAt } }
@@ -1760,6 +1764,29 @@ test('writes none of the documents read while the repository\'s name went to ano
   await expect(compareGitHubRepository(dependencies, WORKSPACE_ID, link, reference, new Date('2026-11-28T05:00:00Z'))).rejects.toThrow()
   expect(await store.getActivity(WORKSPACE_ID, { repositoryId: '42', itemType: 'document', itemId: githubDocumentItemId('docs/a.md') })).toBeNull()
   expect((await store.listIngestCursors(WORKSPACE_ID))[0]?.unfinished).toBe(true)
+})
+
+test('reads each document from the blob the tree listed, even when the branch changes after the tree read', async () => {
+  const { gateway, dependencies } = await fixtures()
+  gateway.documents.set('docs/a.md', read({
+    itemType: 'document', itemId: githubDocumentItemId('docs/a.md'), kind: 'document', title: 'A', text: 'MK-1',
+    path: 'docs/a.md', blobSha: '1'.repeat(40), url: 'https://github.com/acme/app/blob/main/docs/a.md',
+  }))
+  // Once the tree is read, a push replaces the file with a symbolic link of another blob.
+  const listFiles = gateway.listFiles.bind(gateway)
+  gateway.listFiles = async () => {
+    const listing = await listFiles()
+    gateway.files = [{ path: 'docs/a.md', blobSha: '9'.repeat(40) }]
+    return listing
+  }
+  gateway.files = [{ path: 'docs/a.md', blobSha: '1'.repeat(40) }]
+  await compareGitHubRepository(dependencies, WORKSPACE_ID, link, reference, new Date('2026-11-28T05:00:00Z'))
+  gateway.files = [{ path: 'docs/a.md', blobSha: '1'.repeat(40) }]
+  await processGitHubActivityJob(dependencies, WORKSPACE_ID, link, reference, {
+    kind: 'activity-push', branch: 'main', defaultBranch: true, shas: [], paths: ['docs/a.md'],
+  }, new Date('2026-11-28T06:00:00Z'))
+  // The comparison and the push both read the blob the tree listed, not what the branch shows later.
+  expect(gateway.documentBlobs).toEqual(['1'.repeat(40), '1'.repeat(40)])
 })
 
 test('reads no pushed path that is not a regular file of the tree, and removes its copy', async () => {
