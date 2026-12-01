@@ -911,15 +911,29 @@ test('watches an item placed after the watcher read budget', async () => {
   const workItemId = last.workItem.id
   if (typeof teamId !== 'string' || typeof workItemId !== 'string') throw new Error('Expected Work Item ids.')
 
+  const watchInput = { expectedVersion: readNumberProperty(last, 'version'), watching: true }
   const response = await focusRequest(
     `/api/focus/items/${teamId}/${workItemId}/watch`,
     'PUT',
-    { expectedVersion: readNumberProperty(last, 'version'), watching: true },
+    watchInput,
+    'focus-watch-past-read-limit',
   )
 
   expect(response.status).toBe(200)
   const watched: unknown = await response.json()
   expect(watched).toMatchObject({ item: { watching: true } })
+  expect(watcherMutations).toEqual(['subscribe'])
+
+  // A retry with the same key replays the stored result although the queue does not read this item.
+  const retry = await focusRequest(
+    `/api/focus/items/${teamId}/${workItemId}/watch`,
+    'PUT',
+    watchInput,
+    'focus-watch-past-read-limit',
+  )
+  expect(retry.status).toBe(200)
+  expect(retry.headers.get('Idempotency-Replayed')).toBe('true')
+  expect(await retry.json()).toEqual(watched)
   expect(watcherMutations).toEqual(['subscribe'])
 
   // The queue does not read watch state this far down, so its version leaves watch state out and
@@ -936,7 +950,7 @@ test('watches an item placed after the watcher read budget', async () => {
   expect(unwatch.status).toBe(200)
   expect(await unwatch.json()).toMatchObject({ item: { watching: false } })
   expect(watcherMutations).toEqual(['subscribe', 'unsubscribe'])
-  // Six reads of a 450-item queue take longer than the default 5 seconds.
+  // Several reads of a 450-item queue take longer than the default 5 seconds.
 }, 30_000)
 
 test('lists health update deadlines the viewer owns in Projects readable by ACL', async () => {

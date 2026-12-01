@@ -3360,6 +3360,17 @@ export function registerFocusRoutes(routeApp: Hono): void {
         createFocusItemMutationPath(teamId, workItemId, operation),
         input,
       )
+      const entityKey = createWorkItemCollaborationEntityKey(
+        principal.directoryId,
+        teamId,
+        workItemId,
+      )
+      const projectEntityKey = detail.issue.assignedProjectId
+        ? createProjectCollaborationEntityKey(
+            principal.directoryId,
+            detail.issue.assignedProjectId,
+          )
+        : undefined
       const reservation = await reserveFocusMutation(reservationRequest)
       if (reservation.status === 'in-progress') {
         throw focusIdempotencyInProgress()
@@ -3371,7 +3382,19 @@ export function registerFocusRoutes(routeApp: Hono): void {
           operation,
           targetIdentity,
         )
-        const item = replayFocusItemMutation(current, operation, outcome)
+        // The receipt stores the watch state the change wrote, so an unread item is compared with
+        // the stored watcher state rather than the queue's not-watched placeholder.
+        const replayed = watcherRead
+          ? current
+          : {
+              ...current,
+              watching: (await workItemDependencies.collaboration.getMemberWatcherState({
+                entityKey,
+                memberKey: principal.userKey,
+                projectEntityKey,
+              })).subscribed,
+            }
+        const item = replayFocusItemMutation(replayed, operation, outcome)
         c.header('Idempotency-Replayed', 'true')
         return c.json({ item } satisfies UpdateFocusWatchResponse)
       }
@@ -3381,17 +3404,6 @@ export function registerFocusRoutes(routeApp: Hono): void {
         reservation.reservationId,
       )
       try {
-        const entityKey = createWorkItemCollaborationEntityKey(
-          principal.directoryId,
-          teamId,
-          workItemId,
-        )
-        const projectEntityKey = detail.issue.assignedProjectId
-          ? createProjectCollaborationEntityKey(
-              principal.directoryId,
-              detail.issue.assignedProjectId,
-            )
-          : undefined
         const mutationIdentity = createFocusItemMutationRecoveryIdentity(
           reservationRequest,
           operation,
