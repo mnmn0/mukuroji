@@ -668,7 +668,7 @@ test('sends pull request notifications to registered members before storing the 
     summary: 'A GitHub pull request notification was sent.',
     metadata: {
       teamId: 'core-team',
-      deepLink: '/reviews',
+      deepLink: '/home',
       notificationCandidates: [{ memberKey: 'bob@example.com', reason: 'review-requested' }],
       notificationMessage: { code: 'github.review-requested', params: { repository: 'acme/app', number: 5 } },
     },
