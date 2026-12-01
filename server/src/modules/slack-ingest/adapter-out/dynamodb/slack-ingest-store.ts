@@ -454,6 +454,29 @@ export class DynamoDbSlackIngestStore implements SlackIngestStore<MutationAuditC
   }
 
   /**
+   * Builds the condition that a channel is still joined with the mapping a reader saw, for a write
+   * in another table that depends on that mapping, such as a decision recorded from the channel.
+   * Every map, unmap, or remap advances the mapping revision, so an unchanged revision means an
+   * unchanged target.
+   *
+   * @param workspaceId - Workspace ID.
+   * @param channelId - Channel ID.
+   * @param mappingRevision - Mapping revision the reader saw.
+   * @returns The transaction item.
+   */
+  channelMappingFence(workspaceId: string, channelId: string, mappingRevision: number): TransactItem {
+    return {
+      ConditionCheck: {
+        TableName: this.tableName,
+        Key: { workspaceId, recordKey: channelKey(channelId) },
+        ConditionExpression: 'mappingRevision = :revision AND membership = :joined AND attribute_exists(#target)',
+        ExpressionAttributeNames: { '#target': 'target' },
+        ExpressionAttributeValues: { ':revision': mappingRevision, ':joined': 'joined' },
+      },
+    }
+  }
+
+  /**
    * Reads the Workspace settings.
    *
    * @param workspaceId - Workspace ID.

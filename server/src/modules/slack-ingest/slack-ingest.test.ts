@@ -121,6 +121,29 @@ class FakeSlack implements SlackWebApi {
     this.calls.push('users.info')
     return 'Hanako'
   }
+
+  /**
+   * The worker never maps users; the decision shortcut tests use their own fake.
+   *
+   * @returns Never.
+   */
+  async userIdentity(): Promise<never> {
+    throw new Error('The worker does not read user identities.')
+  }
+
+  /**
+   * The worker never reads permalinks.
+   *
+   * @returns Never.
+   */
+  async permalink(): Promise<never> {
+    throw new Error('The worker does not read permalinks.')
+  }
+
+  /** The worker never opens modals. */
+  async openView(): Promise<never> {
+    throw new Error('The worker does not open modals.')
+  }
 }
 
 /**

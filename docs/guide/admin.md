@@ -489,16 +489,22 @@ Slack からの request は受け付けません。
 
 1. [Slack API の Your Apps](https://api.slack.com/apps) で **Create New App** → **From scratch** を選び、
    取り込む Slack workspace に app を作ります。他の workspace へ配布しない社内用の app にします。
-2. **OAuth & Permissions** の **Bot Token Scopes** に、次の5つだけを追加します。
-   `channels:history`、`groups:history`、`channels:read`、`groups:read`、`users:read`
+2. **OAuth & Permissions** の **Bot Token Scopes** に、次の7つだけを追加します。
+   `channels:history`、`groups:history`、`channels:read`、`groups:read`、`users:read`、`users:read.email`、`commands`
+   （`commands` は手順 5 のショートカット「決定として記録」を出すため、`users:read.email` はそのとき Slack の利用者を
+   Mukuroji のメンバーに対応づけるために使います）
 3. **Event Subscriptions** を有効にし、**Request URL** に `https://<Mukuroji の domain>/api/public/slack/events` を入れます。
-   URL の確認は、手順 6 の secret を登録したあとで通ります。先に secret を登録してから URL を入れるか、
+   URL の確認は、手順 7 の secret を登録したあとで通ります。先に secret を登録してから URL を入れるか、
    登録後に **Retry** を押してください。
 4. 同じ画面の **Subscribe to bot events** に、次の5つを追加して保存します。
    `message.channels`、`message.groups`、`member_joined_channel`、`channel_left`、`group_left`
-5. **Install App** で workspace に install し、**Bot User OAuth Token**（`xoxb-` で始まる）を控えます。
+5. **Interactivity & Shortcuts** を有効にし、**Request URL** に `https://<Mukuroji の domain>/api/public/slack/interactions` を入れます。
+   同じ画面の **Shortcuts** で **Create New Shortcut** → **On messages** を選び、名前を「決定として記録」、
+   **Callback ID** を `record_decision` にして **Create** を押します（[ADR 0125](../adr/0125-slack-decision-shortcut.md)）。
+   続けて同じ画面の **Save Changes** を押し、Request URL とショートカットを保存します。
+6. **Install App** で workspace に install し、**Bot User OAuth Token**（`xoxb-` で始まる）を控えます。
    **Basic Information** の **Signing Secret**、**App ID**、Slack workspace の team ID（`T` で始まる）も控えます。
-6. Mukuroji を deploy した AWS アカウント・region の Secrets Manager に、名前 `mukuroji/slack-ingest` の secret を作り、
+7. Mukuroji を deploy した AWS アカウント・region の Secrets Manager に、名前 `mukuroji/slack-ingest` の secret を作り、
    次の JSON を保存します。`workspaceId` は、Mukuroji の **設定** → **Workspace 管理** → **Slack の取り込み** に
    表示される Workspace ID です。
 
@@ -514,7 +520,10 @@ Slack からの request は受け付けません。
 
    `appId` は省略できますが、入れると別の app から届いた request を断ります。
    secret は月 $0.40 かかります。値を変えたときは、5 分以内に反映されます。
-7. Mukuroji の設定画面を開き直し、「Slack app と接続しています」と出ることを確かめます。
+8. Mukuroji の設定画面を開き直し、「Slack app と接続しています」と出ることを確かめます。
+
+すでに app を作ってある場合は、手順 2 の `users:read.email`・`commands` と手順 5 を足し、Slack の案内に従って app を install し直してください
+（scope を足すと install し直すまで反映されません。install し直して **Bot User OAuth Token** が変わったときは、secret の `botToken` も更新します）。
 
 secret を消すと、Slack からの request を断り、取り込みも止まります。取り込み済みの発言は保持日数まで残りますが、
 channel の対応づけの解除や保持日数の短縮による削除は、secret がなくても行います。
@@ -527,6 +536,8 @@ channel の対応づけの解除や保持日数の短縮による削除は、sec
 3. 対応づけると、保持日数の範囲の過去の発言（読むのは最大 2,000 件で、すでに保存済みの発言や bot の発言も数えます。thread の返信は1つの thread につき 200 件まで）も読み込みます。
    保持日数より前に始まった thread の返信は、過去分としては読み込みません（対応づけたあとの返信は取り込みます）。
    進み具合は一覧に出ます。
+
+Project に対応づけた channel では、発言の **決定として記録** で Project の意思決定ログに記録できます（使い方は [PM ガイド](pm.md)）。
 
 取り込んだ発言を読めるのは、対応先の Team を見られる人（Project のときは、その Project を見られる人）だけです。
 Slack 側で channel に入っているかどうかは見ません。対応先を選ぶときは、その channel の発言を見せてよい範囲かを確かめてください。
