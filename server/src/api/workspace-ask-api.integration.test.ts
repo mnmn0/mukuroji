@@ -122,6 +122,7 @@ test('finds Work Items through search and Slack messages only in readable channe
   expect(response.status).toBe(200)
   expect(response.headers.get('Cache-Control')).toBe('private, no-store')
   const body: unknown = await response.json()
+  const text = JSON.stringify(body)
   expect(keywords.length).toBeGreaterThan(0)
   expect(body).toMatchObject({
     schemaVersion: 1,
@@ -136,7 +137,7 @@ test('finds Work Items through search and Slack messages only in readable channe
     ]),
   })
   // The channel mapped to a Team the caller cannot read is left out.
-  expect(JSON.stringify(body)).not.toContain('C0HIDDEN01')
+  expect(text).not.toContain('C0HIDDEN01')
 })
 
 test('drops a stored permalink that is not a Slack link', async () => {
@@ -149,10 +150,11 @@ test('drops a stored permalink that is not a Slack link', async () => {
   const response = await ask('ログイン画面')
   expect(response.status).toBe(200)
   const body: unknown = await response.json()
+  const text = JSON.stringify(body)
   expect(body).toMatchObject({
     candidates: [expect.objectContaining({ source: expect.objectContaining({ type: 'slack-message', channelId: 'C0VISIBLE1' }) })],
   })
-  expect(JSON.stringify(body)).not.toContain('attacker')
+  expect(text).not.toContain('attacker')
 })
 
 /**
@@ -349,4 +351,32 @@ test('follows a search continuation and reports a search that stopped early', as
   const stopped = await ask('ログイン画面')
   expect(stopped.status).toBe(200)
   expect(await stopped.json()).toMatchObject({ candidates: [], incomplete: true })
+})
+
+test('shows the excerpt of the canonical read, not the search index body', async () => {
+  configureFakeProjectClients(true)
+  const keywords: string[] = []
+  const slackIngest = getTestAppDependencies().developerPlatform.slackIngest
+  setTestAppDependencies({
+    workspaceSearch: createSearch([{
+      entityType: 'work-item',
+      id: 'team/core-team/issue/work-item-1',
+      teamId: 'core-team',
+      title: 'Login fix',
+      body: '索引に残った古い本文',
+    }], keywords),
+    slackIngest: { ...slackIngest, store: new InMemorySlackIngestStore() },
+  })
+
+  const response = await ask('ログイン画面')
+  expect(response.status).toBe(200)
+  const body: unknown = await response.json()
+  // Serialize before matching: Bun's asymmetric matchers can leave the matched value unusable.
+  const text = JSON.stringify(body)
+  expect(body).toMatchObject({
+    candidates: expect.arrayContaining([
+      expect.objectContaining({ source: expect.objectContaining({ type: 'work-item', workItemId: 'work-item-1' }) }),
+    ]),
+  })
+  expect(text).not.toContain('索引に残った古い本文')
 })

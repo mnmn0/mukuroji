@@ -156,3 +156,16 @@ test('says the search stopped early when a term search hit its read limit', asyn
   const finished = await findWorkspaceAskCandidates('alpha', ports)
   expect(finished).not.toHaveProperty('incomplete')
 })
+
+test('scores Slack on the same terms that Workspace search used', async () => {
+  let slackTerms: readonly string[] = []
+  const { ports, searched } = createPorts({
+    async searchSlack(terms) {
+      slackTerms = terms
+      return []
+    },
+  })
+  await findWorkspaceAskCandidates('ログイン 画面 不具合 リリース 手順 確認', ports)
+  expect(searched.length).toBe(4)
+  expect(slackTerms).toEqual(searched)
+})

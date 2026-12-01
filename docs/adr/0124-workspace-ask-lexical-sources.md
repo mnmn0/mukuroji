@@ -32,13 +32,14 @@ AI の費用は既存の月次上限（ADR 0101）に入る。
     Slack の発言（ADR 0113 の key index）を新しい順に最大 5 件続ける。
   - 質問を語に分け（空白・記号・ひらがなで区切り、2 文字以上、長い順に最大 6 語）、長い 4 語で
     既存の Workspace search（Work Item・コメント・Document、本文の部分一致を含む）を 1 語 1 回ずつ引く。
-    当たった語の数で並べ、各候補はその場で正本を読み直して現在の revision を付ける。読めなくなった
-    ものは黙って落とす。
+    当たった語の数で並べ、各候補はその場で正本を読み直して現在の revision を付ける。抜粋も索引の本文では
+    なく同じ正本から作る。読めなくなったものは黙って落とす。
   - Workspace search の 1 ページは読む行数に上限があり、一致が先にあると空のページと cursor を返す。
     1 語につき 3 ページまで cursor をたどり、それでも cursor が残れば応答に `incomplete: true` を付けて、
     探しきれなかったことを「見つからない」と区別して伝える。
   - Slack は、読める Team / Project に対応づいた channel（最大 50）ごとに、保持期間内の新しい発言
-    最大 300 件を Query で読み、語を含むものを当たった語の数で並べる（最大 8 件）。読む前後で channel の
+    最大 300 件を Query で読み、Workspace search と同じ長い 4 語を含むものを当たった語の数で並べる
+    （最大 8 件）。読む前後で channel の
     mapping revision が変わっていればその channel を捨てる。
 - 回答は既存の AI assistance に新しい task `ask` を足し、`{ question, sources }` で生成する。sources は
   候補の参照（`work-item`・`work-item-comment`・`document`・`slack-message`）で、最大 12 件。

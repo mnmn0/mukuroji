@@ -37,6 +37,7 @@ import {
 } from '../shared/search-access'
 import { canReadSlackChannelTarget } from '../shared/slack-channel-target-access'
 import { loadAuthorizedTeamIssue } from '../shared/work-item-access'
+import { createDocumentWorkspaceSearchBody } from '../../modules/workspace-search'
 import { searchWorkspaceForPrincipal } from './search-routes'
 
 /** Longest excerpt returned with a candidate, in characters. */
@@ -115,19 +116,19 @@ async function readReadableChannel(
  * @param principal - Caller.
  * @param teamId - Team ID.
  * @param workItemId - Work Item ID.
- * @param excerpt - Matching text from search, when found by search.
  * @returns The candidate, or undefined when the caller cannot read the Work Item.
  */
 async function readWorkItemCandidate(
   principal: WorkspacePrincipal,
   teamId: string,
   workItemId: string,
-  excerpt?: string,
 ): Promise<WorkspaceAskCandidate | undefined> {
   try {
     const { detail } = await loadAuthorizedTeamIssue(principal, teamId, workItemId, 'viewer')
     const title = detail.issue.key ? `${detail.issue.key} ${detail.issue.title}` : detail.issue.title
-    const shownExcerpt = toExcerpt(excerpt ?? detail.issue.description)
+    // The excerpt comes from the same read as the revision, never from the search index, so the
+    // shown text and the revision that grounds an answer describe one snapshot.
+    const shownExcerpt = toExcerpt(detail.issue.description)
     return {
       source: { type: 'work-item', teamId, workItemId, expectedRevision: detail.issue.revision },
       title,
@@ -156,7 +157,7 @@ async function readSearchResultCandidate(
 ): Promise<WorkspaceAskCandidate | undefined> {
   if (result.entityType === 'work-item') {
     const parsed = parseSearchWorkItemEntityIdForTeam(result.id, result.teamId)
-    return parsed ? await readWorkItemCandidate(principal, parsed.teamId, parsed.issueId, result.body) : undefined
+    return parsed ? await readWorkItemCandidate(principal, parsed.teamId, parsed.issueId) : undefined
   }
   if (result.entityType === 'comment') {
     const match = result.id.match(/^team\/([^/]+)\/issue\/([^/]+)\/comment\/([^/]+)$/u)
@@ -186,7 +187,7 @@ async function readSearchResultCandidate(
         documentId: result.id,
         access,
       })
-      const excerpt = toExcerpt(result.body)
+      const excerpt = toExcerpt(createDocumentWorkspaceSearchBody(document))
       return {
         source: { type: 'document', documentId: document.id, expectedRevision: document.revision },
         title: document.title,

@@ -75,7 +75,10 @@ export async function findWorkspaceAskCandidates(
   let incomplete = false
   if (terms.length > 0) {
     const hits = new Map<string, { hit: WorkspaceAskSearchHit, score: number }>()
-    for (const term of terms.slice(0, WORKSPACE_SEARCH_TERM_LIMIT)) {
+    // Workspace and Slack are scored on the same terms, so a matched-term count means the same
+    // thing for every kind of source.
+    const searchedTerms = terms.slice(0, WORKSPACE_SEARCH_TERM_LIMIT)
+    for (const term of searchedTerms) {
       const page = await ports.searchWorkspace(term, WORKSPACE_SEARCH_RESULTS_PER_TERM)
       if (page.incomplete) incomplete = true
       for (const hit of page.hits) {
@@ -96,7 +99,7 @@ export async function findWorkspaceAskCandidates(
         if (candidate && score !== undefined) scored.push({ candidate, score })
       })
     }
-    scored.push(...await ports.searchSlack(terms, TERM_SLACK_MESSAGE_LIMIT))
+    scored.push(...await ports.searchSlack(searchedTerms, TERM_SLACK_MESSAGE_LIMIT))
   }
 
   const ordered = [
