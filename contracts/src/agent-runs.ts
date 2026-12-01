@@ -180,8 +180,9 @@ export type AgentRunUsage = {
   /** Model requests the totals cover. */
   requestCount: number
   /**
-   * Estimated cost in millionths of US dollars, as the agent runtime estimated it. Only Team managers
-   * receive it.
+   * Estimated cost in millionths of US dollars, as the agent runtime estimated it. Only viewers who may
+   * see the run's cost receive it (ADR 0111): Workspace administrators, managers of the Team or of the
+   * Work Item's Project, and the member whose agent ran.
    */
   estimatedCostMicroUsd?: number
   /** Models that served the requests, sorted. */
@@ -216,7 +217,10 @@ export type AgentModelUsage = {
   requestCount: number
   /** Milliseconds the model requests took. */
   aiDurationMs: number
-  /** Estimated cost in millionths of US dollars; only Team managers receive it. */
+  /**
+   * Estimated cost in millionths of US dollars; present under the same rule as
+   * {@link AgentRunUsage.estimatedCostMicroUsd} (ADR 0111).
+   */
   estimatedCostMicroUsd?: number
 }
 
@@ -556,12 +560,14 @@ export type AnswerAgentRunReportResponse = {
 /** Most questions one Work Item question list returns. */
 export const AGENT_RUN_QUESTIONS_MAX_ITEMS = 20
 
-/** The newest `blocker` and `handoff` reports of a Work Item, with their answers. */
+/** One page of a Work Item's `blocker` and `handoff` reports, newest first, with their answers. */
 export type WorkItemAgentRunQuestionsResponse = {
   /** Questions, newest first. */
   items: AgentRunReport[]
-  /** True when older questions exist. */
+  /** True when older questions may exist; follow `nextCursor` to read them, even when `items` is empty. */
   hasMore: boolean
+  /** Opaque cursor of the next page, present exactly when `hasMore` is true. */
+  nextCursor?: string
 }
 
 /** Request body that saves a structured report and its comment for an agent's own run. */
@@ -784,7 +790,10 @@ export type WorkItemAgentRunsResponse = {
   items: AgentRunView[]
   /** Whether older runs exist beyond the returned ones. */
   hasMore: boolean
-  /** Usage of the returned runs added together; absent when none of them has usage. */
+  /**
+   * Usage of the returned runs added together; absent when none of them has usage. It carries the
+   * estimated cost only when every run with usage does (ADR 0111).
+   */
   usageTotal?: AgentRunUsage
   /** Activity of the returned runs added together; absent when none of them has activity. */
   activityTotal?: AgentRunActivity
@@ -1067,10 +1076,13 @@ export type FactoryAnalyticsPhaseUsage = {
 
 /**
  * Telemetry usage of the runs that finished in the period, on Work Items the viewer can see. The
- * estimated cost is included only for Team managers.
+ * estimated cost is included only for the runs whose cost the viewer may see (ADR 0111).
  */
 export type FactoryAnalyticsUsage = {
-  /** Usage of every evaluated run. */
+  /**
+   * Usage of every evaluated run. A total, Project, or Work Item carries the estimated cost only when
+   * the viewer may see the cost of every run in it (ADR 0111).
+   */
   total: AgentRunUsage
   /** Usage per Project, most tokens first. */
   projects: FactoryAnalyticsProjectUsage[]

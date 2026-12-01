@@ -53,12 +53,12 @@ import type { FileProofingClient } from '../../modules/files/file-proofing'
 import type { FocusStateClient } from '../../modules/focus'
 import type { PushSubscriptionStore } from '../../modules/notifications/application/push-subscriptions'
 import type { TeamReminderSettingsStore } from '../../modules/notifications/application/ports/reminder-settings-reader'
-import type { ChannelDestinationStore } from '../../modules/notifications/application/ports/channel-posts'
+import type { ChannelDestinationStore, RetiredChannelSecretStore } from '../../modules/notifications/application/ports/channel-posts'
 import type {
   NotificationDestinationSecrets,
   NotificationDestinationTestSender,
 } from '../../modules/notifications/application/notification-destinations'
-import type { AgentRunArtifactStatusStore, AgentRunStore, AgentRunUsageStore } from '../../modules/agent-runs'
+import type { AgentRunArtifactStatusStore, AgentRunStore, AgentRunUsageStore, AgentTelemetryAnalyticsSink } from '../../modules/agent-runs'
 import type { NotificationClient } from '../../modules/notifications/notifications'
 import type { PlanningClient } from '../../modules/planning/planning'
 import type { CycleScheduleBaselineStore } from '../../modules/planning'
@@ -208,7 +208,7 @@ export interface WorkItemDependencies {
   /** Provides Team notification reminder settings persistence. */
   teamReminderSettings: TeamReminderSettingsStore
   /** Provides Team and Project chat channel destination settings persistence. */
-  channelDestinations: ChannelDestinationStore
+  channelDestinations: ChannelDestinationStore & Pick<RetiredChannelSecretStore, 'forgetRetiredSecret'>
   /** Keeps Slack webhook URLs of personal and channel destinations in Secrets Manager. */
   notificationDestinationSecrets: NotificationDestinationSecrets
   /** Sends the fixed test message to a registered Slack webhook. */
@@ -217,6 +217,8 @@ export interface WorkItemDependencies {
   agentRuns: AgentRunStore
   /** Provides agent telemetry usage persistence, attributed to Agent Runs when read. */
   agentRunUsage: AgentRunUsageStore
+  /** Writes allowlisted agent telemetry, run snapshots, and Work Item values to the S3 analytics store (ADR 0118). */
+  agentTelemetryAnalytics: AgentTelemetryAnalyticsSink
   /** Provides the stored verification of pull requests reported by Agent Runs (ADR 0103). */
   agentRunArtifactStatuses: AgentRunArtifactStatusStore
   /** Provides Focus policy and recipient snooze persistence. */

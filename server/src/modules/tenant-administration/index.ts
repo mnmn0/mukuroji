@@ -34,7 +34,10 @@ export type {
   TenantAuditRetentionProcessor,
   TenantLifecycleEnforcement,
 } from './application/ports/tenant-administration-port'
-export { DynamoDbTenantAdministrationClient } from './adapter-out/dynamodb/tenant-administration-client'
+export {
+  DynamoDbTenantAdministrationClient,
+  createTenantProfileRevisionConditionCheck,
+} from './adapter-out/dynamodb/tenant-administration-client'
 export {
   createProductionTenantExportDownloadClient,
   S3TenantExportDownloadClient,
