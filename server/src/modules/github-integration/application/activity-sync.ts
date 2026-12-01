@@ -154,14 +154,28 @@ export async function processGitHubActivityJob(
           await writer.write(commit, { onlyWithReferences: true })
         }
       }
+      const patterns = link.documentPaths ?? GITHUB_DEFAULT_DOCUMENT_PATHS
+      const candidates = job.paths.filter((candidate) => isGitHubDocumentPath(candidate, patterns)).slice(0, DOCUMENT_READS_MAX)
       // The delivery named the default branch as it was then; a queued job for a branch that is no
       // longer the default would overwrite the copies of the current one, which share their paths.
-      if (job.defaultBranch && await gateway.readDefaultBranch(reference) === job.branch) {
-        const patterns = link.documentPaths ?? GITHUB_DEFAULT_DOCUMENT_PATHS
-        const paths = job.paths.filter((candidate) => isGitHubDocumentPath(candidate, patterns)).slice(0, DOCUMENT_READS_MAX)
+      if (job.defaultBranch && candidates.length > 0 && await gateway.readDefaultBranch(reference) === job.branch) {
+        // Only regular files of the branch's tree are read: the contents API answers for a symbolic
+        // link with the file it points to, which the patterns may not match. A cut tree cannot tell,
+        // and the paths are read as named, where the contents path check still turns such a link away.
+        const listedAt = clock.readTime()
+        const tree = await gateway.listFiles(reference, job.branch)
+        const files = tree.truncated ? undefined : new Set(tree.files.map((file) => file.path))
+        const paths = files === undefined ? candidates : candidates.filter((candidate) => files.has(candidate))
         // A push names at most a bounded number of documents, so all of them are read whatever the time.
         const reads = await readDocuments(dependencies, link, reference, job.branch, paths, clock, () => true, DOCUMENT_READS_MAX)
         for (const document of reads?.documents ?? []) await applyDocument(writer, document.target, document.result, document.syncedAt)
+        // A path that is no regular file of the tree has no document: a copy stored under it goes,
+        // with the time of the tree read. Nothing goes when the branch stopped being the default.
+        if (reads !== null && files !== undefined) {
+          for (const candidate of candidates) {
+            if (!files.has(candidate)) await writer.apply(documentIdentity(link, candidate), null, listedAt)
+          }
+        }
         if (reads?.error !== undefined) throw reads.error
       }
       break
@@ -203,9 +217,14 @@ export async function compareGitHubRepository(
   // The documents go first, with up to half the run's time to read, so the listings, which keep
   // their own positions, cannot leave them unread run after run.
   let documentsLeft = false
+  let documentsAfter = sameLink ? cursor?.documentsAfter : undefined
   try {
-    documentsLeft = await compareDocuments(dependencies, workspaceId, link, reference, writer, clock, failures)
+    const documents = await compareDocuments(dependencies, workspaceId, link, reference, writer, clock, failures, documentsAfter)
+    documentsLeft = documents.left
+    documentsAfter = documents.after
   } catch (error) {
+    // Documents that could not be compared are compared again at the next hourly reconcile.
+    documentsLeft = true
     failures.push(error)
   }
   // Pull requests whose reviews or check suites the last comparison could not read are read again
@@ -264,6 +283,7 @@ export async function compareGitHubRepository(
     ...(recheckAfter === undefined ? {} : { recheckAfter }),
     ...(keptRetries.length === 0 ? {} : { pullRequestRetries: keptRetries }),
     ...(keptPositions.length === 0 ? {} : { pullRequestResume: keptPositions }),
+    ...(documentsLeft && documentsAfter !== undefined ? { documentsAfter } : {}),
     // A run that ran out of time, or left documents unread, continues at the next hourly reconcile
     // rather than a day later.
     ...(clock.spent() || documentsLeft ? { unfinished: true } : {}),
@@ -312,7 +332,8 @@ async function compareListing(
   const firstPage = !continuing ? 1 : Math.max(1, (previous.continuePage ?? 1) - 1)
   const readAt = clock.readTime()
   // Reading pages stops once half the run's time is gone, so the pages read are left time to write.
-  // A continuation reads at least the page after the overlap, so a run that reads little still moves on.
+  // A continuation reads at least the page after the overlap, and writes at least the first item it
+  // did not reach even past the run's time, so a run that reads little still moves on.
   let pagesAsked = 0
   const options = {
     continueWhile: () => {
@@ -338,7 +359,9 @@ async function compareListing(
   const items = list.items.slice(skip)
   let written = 0
   for (const item of items) {
-    if (clock.spent()) break
+    // The forced page may use the run's time up; the one item past it keeps the next run from
+    // reading the same pages again, so the overrun is bounded by one item.
+    if (clock.spent() && (after === undefined || written > 0)) break
     await writer.write(item, { keepStoredBranch: true })
     // Reviews and check suites have no update listing; a pull request that changed is read for its
     // own, so those whose webhook was missed are stored too.
@@ -448,6 +471,10 @@ async function readPullRequestActivity(
   const previous = resume ? positions.previous.get(number) : undefined
   try {
     const read = await dependencies.gateway.listPullRequestActivity(reference, number, clock.readTime())
+    // The reviews and check suites were read by the repository's name after the pull request
+    // confirmed its ID: the name is read again through the ID before any of them is written, so a
+    // rename that gave the name to another repository during the read writes none of its items.
+    await confirmRepositoryName(dependencies, reference)
     head = read.head
     // GitHub lists reviews and check suites oldest first, so new ones of each come after those
     // written. A position counts only for the head it was written on: a new head lists other check
@@ -726,7 +753,9 @@ export async function purgeUnlinkedGitHubActivity(
  * @param clock - Clock of this run.
  * @param failures - Failures of this run; the first document read that failed is added after the
  *   others and the removals are written, so the cursor still records the documents left.
- * @returns Whether documents were left unread or copies left to remove for lack of time.
+ * @param after - Path of the last document the last comparison tried, whose successors are tried first.
+ * @returns Whether documents were left unread or copies left to remove for lack of time, and the
+ *   path of the last document tried, where the next comparison continues.
  */
 async function compareDocuments(
   dependencies: GitHubActivityDependencies,
@@ -736,9 +765,11 @@ async function compareDocuments(
   writer: Writer,
   clock: RunClock,
   failures: unknown[],
-): Promise<boolean> {
+  after: string | undefined,
+): Promise<DocumentComparison> {
+  const kept = after === undefined ? { left: true } : { left: true, after }
   const branch = await dependencies.gateway.readDefaultBranch(reference)
-  if (branch === null) return false
+  if (branch === null) return { left: false }
   const patterns = link.documentPaths ?? GITHUB_DEFAULT_DOCUMENT_PATHS
   const listedAt = clock.readTime()
   const listing = await dependencies.gateway.listFiles(reference, branch)
@@ -750,7 +781,7 @@ async function compareDocuments(
   // Each removal stops once the run is out of time; the copies left are found again by the next
   // comparison, which the unfinished run makes due at the next hourly reconcile.
   for (const version of stored.values()) {
-    if (clock.spent()) return true
+    if (clock.spent()) return kept
     if (version.tombstone || version.path === undefined || isGitHubDocumentPath(version.path, patterns)) continue
     await writer.apply(documentIdentity(link, version.path), null, clock.readTime())
   }
@@ -761,14 +792,17 @@ async function compareDocuments(
     const version = stored.get(documentIdentity(link, file.path).itemId)
     return !(version?.blobSha === file.blobSha && (version.tombstone || version.branch === branch))
   })
-  // Failed reads do not count toward the read cap, so documents that keep failing at the head of
-  // the list do not keep the ones after them unread.
-  const changed = outdated.slice(0, DOCUMENT_READ_ATTEMPTS_MAX).map((file) => file.path)
+  // Reads go on after the last document the last comparison tried, and come round to the start
+  // after the last path, so documents that keep failing, or keep timing out until the reads stop,
+  // do not keep the ones after them unread. Failed reads do not count toward the read cap either.
+  const paths = outdated.map((file) => file.path).sort((left, right) => (left < right ? -1 : left > right ? 1 : 0))
+  const start = after === undefined ? 0 : Math.max(0, paths.findIndex((path) => path > after))
+  const changed = [...paths.slice(start), ...paths.slice(0, start)].slice(0, DOCUMENT_READ_ATTEMPTS_MAX)
   const reads = await readDocuments(dependencies, link, reference, branch, changed, clock, () => clock.canRead(), DOCUMENT_READS_MAX)
   // The default branch changed while the documents were read: what was read belongs to a branch
   // that is no longer the default, so none of it is written, and neither is any removal. The
   // next comparison, at the next hourly reconcile, reads them from the new branch.
-  if (reads === null) return true
+  if (reads === null) return kept
   for (const document of reads.documents) await applyDocument(writer, document.target, document.result, document.syncedAt)
   // Documents past the read cap are left too, so the next hourly reconcile goes on with them.
   let left = reads.documents.length < outdated.length
@@ -787,7 +821,17 @@ async function compareDocuments(
     }
   }
   if (reads.error !== undefined) failures.push(reads.error)
-  return left
+  if (!left) return { left: false }
+  const tried = changed[reads.tried - 1]
+  return tried === undefined ? kept : { left: true, after: tried }
+}
+
+/** What a comparison of documents left for the next one. */
+type DocumentComparison = {
+  /** Whether documents were left unread or copies left to remove for lack of time. */
+  left: boolean
+  /** Path of the last document tried, after which the next comparison continues; absent to start at the first. */
+  after?: string
 }
 
 /** Documents read from one branch, held until it is confirmed as the default. */
@@ -796,6 +840,8 @@ type DocumentReads = {
   documents: DocumentRead[]
   /** The first read that failed, reported once the others are written. */
   error?: unknown
+  /** How many of the paths were tried, read or failed, from the first. */
+  tried: number
 }
 
 /** A document read, held until the branch it was read from is confirmed as the default. */
@@ -823,8 +869,10 @@ type DocumentRead = {
  * @param continueWhile - Whether to read the next document; a comparison stops once half its time
  * is gone, so what was read is left time to write.
  * @param readsMax - Most documents to read; failed reads do not count.
- * @returns The reads that succeeded and the first that failed; or `null` when the branch is no
- *   longer the default.
+ * @returns The reads that succeeded, the first that failed, and how many paths were tried; or
+ *   `null` when the branch is no longer the default.
+ * @throws GitHubIntegrationError A retryable `GitHubRepositoryRenamed` when the repository's name
+ *   no longer names the linked repository.
  */
 async function readDocuments(
   dependencies: GitHubActivityDependencies,
@@ -838,8 +886,10 @@ async function readDocuments(
 ): Promise<DocumentReads | null> {
   const documents: DocumentRead[] = []
   let error: unknown
+  let tried = 0
   for (const path of paths) {
     if (documents.length >= readsMax || !continueWhile()) break
+    tried += 1
     const syncedAt = clock.readTime()
     try {
       documents.push({ target: documentIdentity(link, path), result: await dependencies.gateway.readDocument(reference, branch, path, syncedAt), syncedAt })
@@ -850,7 +900,11 @@ async function readDocuments(
     }
   }
   if (await dependencies.gateway.readDefaultBranch(reference) !== branch) return null
-  return error === undefined ? { documents } : { documents, error }
+  // The documents and the branch were read by the repository's name: the name is read again
+  // through the ID before any of them is written, so a rename that gave the name to another
+  // repository, with a branch of the same name, during the reads writes none of its documents.
+  await confirmRepositoryName(dependencies, reference)
+  return error === undefined ? { documents, tried } : { documents, error, tried }
 }
 
 /**

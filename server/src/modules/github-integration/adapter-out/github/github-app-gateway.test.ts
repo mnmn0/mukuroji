@@ -381,7 +381,12 @@ test('fails a tree answer without its entries or cut flag instead of reading it 
   body = { tree: [], truncated: false }
   expect(await gateway.listFiles(repository, 'main')).toEqual({ files: [], truncated: false })
   // A blob without its hash would read as a removed document, so the whole answer fails.
-  body = { tree: [{ type: 'blob', path: 'docs/a.md' }, { type: 'blob', path: 'docs/b.md', sha: 'b' }], truncated: false }
+  body = { tree: [{ type: 'blob', path: 'docs/a.md', mode: '100644' }, { type: 'blob', path: 'docs/b.md', sha: 'b', mode: '100644' }], truncated: false }
+  await expect(gateway.listFiles(repository, 'main')).rejects.toThrow()
+  // So does a blob without its mode, or with one that is neither a file nor a symbolic link.
+  body = { tree: [{ type: 'blob', path: 'docs/a.md', sha: 'a' }], truncated: false }
+  await expect(gateway.listFiles(repository, 'main')).rejects.toThrow()
+  body = { tree: [{ type: 'blob', path: 'docs/a.md', sha: 'a', mode: '160000' }], truncated: false }
   await expect(gateway.listFiles(repository, 'main')).rejects.toThrow()
   body = { tree: ['docs/a.md'], truncated: false }
   await expect(gateway.listFiles(repository, 'main')).rejects.toThrow()
@@ -390,9 +395,35 @@ test('fails a tree answer without its entries or cut flag instead of reading it 
   await expect(gateway.listFiles(repository, 'main')).rejects.toThrow()
   body = { tree: [{ type: 'symlink', path: 'docs/a.md', sha: 'a' }], truncated: false }
   await expect(gateway.listFiles(repository, 'main')).rejects.toThrow()
-  // Directories and submodules are passed over.
-  body = { tree: [{ type: 'tree', path: 'docs' }, { type: 'commit', path: 'vendor/lib', sha: 'c' }, { type: 'blob', path: 'docs/b.md', sha: 'b' }], truncated: false }
-  expect(await gateway.listFiles(repository, 'main')).toEqual({ files: [{ path: 'docs/b.md', blobSha: 'b' }], truncated: false })
+  // Directories, submodules, and symbolic links are passed over; executable files are files.
+  body = {
+    tree: [
+      { type: 'tree', path: 'docs' },
+      { type: 'commit', path: 'vendor/lib', sha: 'c' },
+      { type: 'blob', path: 'docs/link.md', sha: 'l', mode: '120000' },
+      { type: 'blob', path: 'docs/b.md', sha: 'b', mode: '100644' },
+      { type: 'blob', path: 'docs/run.md', sha: 'r', mode: '100755' },
+    ],
+    truncated: false,
+  }
+  expect(await gateway.listFiles(repository, 'main')).toEqual({
+    files: [{ path: 'docs/b.md', blobSha: 'b' }, { path: 'docs/run.md', blobSha: 'r' }],
+    truncated: false,
+  })
+})
+
+test('rejects the file a symbolic link points to without remembering its blob as the link\'s', async () => {
+  const content = Buffer.from('# Notes').toString('base64')
+  let body: unknown = { type: 'file', path: 'secret/notes.md', sha: 's'.repeat(40), size: 7, encoding: 'base64', content }
+  const fetchImplementation: GitHubFetch = async (url) => url.endsWith('/access_tokens')
+    ? json(201, { token: 'ghs_installation', expires_at: '2026-11-28T02:00:00Z' })
+    : json(200, body)
+  const gateway = new GitHubAppHttpGateway(new CachedGitHubAppCredentialSource(async () => secret), fetchImplementation, () => Date.parse('2026-11-28T01:00:00Z'))
+  const repository = { installationId: '7', repositoryId: '42', repository: 'acme/app' }
+  expect(await gateway.readDocument(repository, 'main', 'docs/a.md', '2026-11-28T01:00:00.000Z')).toEqual({ kind: 'rejected' })
+  // The file itself, under its own path, is read.
+  body = { type: 'file', path: 'docs/a.md', sha: 'a'.repeat(40), size: 7, encoding: 'base64', content, html_url: 'https://github.com/acme/app/blob/main/docs/a.md' }
+  expect(await gateway.readDocument(repository, 'main', 'docs/a.md', '2026-11-28T01:00:00.000Z')).toMatchObject({ kind: 'document' })
 })
 
 test('reads a pull request named by a pull request delivery from the pulls API alone', async () => {

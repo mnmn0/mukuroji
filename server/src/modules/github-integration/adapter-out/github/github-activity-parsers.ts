@@ -252,6 +252,9 @@ export function parseGitHubDocument(
   if (typeof file.size !== 'number' || typeof file.encoding !== 'string' || (file.encoding === 'base64' && typeof file.content !== 'string')) {
     throw unexpected('contents file')
   }
+  // Nor is the file a symbolic link points to, which the contents API answers with under its own
+  // path: the patterns matched the link's name, not the file's.
+  if (file.path !== path) return null
   if (file.encoding !== 'base64' || typeof file.content !== 'string' || file.size > GITHUB_DOCUMENT_MAX_BYTES) return null
   let text: string
   try {
@@ -278,8 +281,14 @@ export function parseGitHubDocument(
   }
 }
 
+/** Git mode of a symbolic link. */
+const GIT_SYMLINK_MODE = '120000'
+
+/** Git modes of a regular file, executable or not. */
+const GIT_FILE_MODE = /^100[0-7]{3}$/u
+
 /**
- * Parses the blob files of a recursive Git tree.
+ * Parses the regular files of a recursive Git tree, leaving out symbolic links.
  *
  * @param value - Tree object.
  * @returns The files and whether GitHub cut the tree.
@@ -297,8 +306,13 @@ export function parseGitHubTree(value: unknown): { files: GitHubRepositoryFile[]
     // apart from a file, so it fails the read rather than reading as a removed document.
     if (entry.type === 'tree' || entry.type === 'commit') continue
     if (entry.type !== 'blob') throw unexpected('tree entry')
-    // Dropping a blob that lacks its path or hash would read as a removed document, so it fails the read.
-    if (typeof entry.path !== 'string' || typeof entry.sha !== 'string') throw unexpected('tree entry')
+    // Dropping a blob that lacks its path, hash, or mode would read as a removed document, so it fails the read.
+    if (typeof entry.path !== 'string' || typeof entry.sha !== 'string' || typeof entry.mode !== 'string') throw unexpected('tree entry')
+    // A symbolic link is no document, even when its name matches the patterns: the contents API
+    // answers for it with the file it points to, which the patterns may not match. Left out, its
+    // path reads as absent, so a copy stored under it is removed.
+    if (entry.mode === GIT_SYMLINK_MODE) continue
+    if (!GIT_FILE_MODE.test(entry.mode)) throw unexpected('tree entry')
     files.push({ path: entry.path, blobSha: entry.sha })
   }
   return { files, truncated: tree.truncated }

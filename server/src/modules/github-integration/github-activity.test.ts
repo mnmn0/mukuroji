@@ -11,6 +11,7 @@ import {
 } from './domain/activity'
 import { compareGitHubRepository, isGitHubComparisonDue, processGitHubActivityJob, purgeUnlinkedGitHubActivity } from './application/activity-sync'
 import { listWorkItemGitHubActivity } from './application/activity-read'
+import type { GitHubActivityJobTarget } from './domain/sync-jobs'
 import { processGitHubSyncJob, reconcileGitHubPullRequests } from './application/pull-request-sync'
 import type {
   GitHubActivityGateway,
@@ -447,6 +448,7 @@ test('keeps pushed commits that link somewhere and the default branch documents 
     path: 'docs/login.md', blobSha: 'f'.repeat(40), url: 'https://github.com/acme/app/blob/main/docs/login.md',
   })
   gateway.documents.set('docs/login.md', doc)
+  gateway.files = [{ path: 'docs/login.md', blobSha: 'f'.repeat(40) }]
   const result = await processGitHubActivityJob(dependencies, WORKSPACE_ID, link, reference, {
     kind: 'activity-push', branch: 'main', defaultBranch: true, shas: [linked, plain], paths: ['docs/login.md', 'notes/todo.md'],
   }, new Date('2026-11-28T01:00:00Z'))
@@ -892,8 +894,11 @@ test('parses REST issues, pull requests, comments, reviews, check suites, and do
   expect(parseGitHubCheckSuite({ id: 3, app: { name: 'GitHub Actions' }, conclusion: 'failure', head_branch: 'mk-1-x', head_sha: 'a'.repeat(40), pull_requests: [{ number: 12 }], updated_at: '2026-11-02T00:00:00Z' }, reference, syncedAt))
     .toMatchObject({ title: 'GitHub Actions', state: 'failure', number: 12, url: `https://github.com/acme/app/commit/${'a'.repeat(40)}/checks?check_suite_id=3` })
   const content = Buffer.from('# Spec\nMK-1').toString('base64')
-  expect(parseGitHubDocument({ type: 'file', encoding: 'base64', content, size: 11, sha: 'c'.repeat(40), html_url: 'https://github.com/acme/app/blob/main/docs/a.md' }, 'docs/a.md', 'main', reference, syncedAt))
+  expect(parseGitHubDocument({ type: 'file', path: 'docs/a.md', encoding: 'base64', content, size: 11, sha: 'c'.repeat(40), html_url: 'https://github.com/acme/app/blob/main/docs/a.md' }, 'docs/a.md', 'main', reference, syncedAt))
     .toMatchObject({ title: 'Spec', text: '# Spec\nMK-1', blobSha: 'c'.repeat(40), itemId: githubDocumentItemId('docs/a.md') })
+  // A symbolic link to a file answers with that file under its own path, which is not stored as the link's document.
+  expect(parseGitHubDocument({ type: 'file', path: 'secret/notes.txt', encoding: 'base64', content, size: 11, sha: 'c'.repeat(40), html_url: 'https://github.com/acme/app/blob/main/secret/notes.txt' }, 'docs/a.md', 'main', reference, syncedAt))
+    .toBeNull()
   // A directory at the path answers with its entries: the file is gone, not a malformed answer.
   expect(parseGitHubDocument([{ type: 'file', name: 'b.md', path: 'docs/a.md/b.md' }], 'docs/a.md', 'main', reference, syncedAt)).toBeNull()
   expect(parseGitHubDocument([], 'docs/a.md', 'main', reference, syncedAt)).toBeNull()
@@ -1130,6 +1135,41 @@ test('does not pass over an unread item when the last item written moves out of 
   expect((await store.listIngestCursors(WORKSPACE_ID))[0]?.listings?.issue?.continueFrom).toBeUndefined()
 })
 
+test('writes one item past the time a continuation\'s forced page used up, so the next run moves on', async () => {
+  const { store, gateway, dependencies } = await fixtures()
+  gateway.issuePageSize = 2
+  gateway.issuePagesPerRead = 10
+  gateway.updatedIssues = Array.from({ length: 5 }, (_, index) => read({
+    itemId: String(index + 1), number: index + 1, url: `https://github.com/acme/app/issues/${index + 1}`, updatedAt: '2026-11-20T03:00:00.000Z',
+  }))
+  let time = Date.parse('2026-11-28T05:00:00Z')
+  // Past half its time once it starts, so a run reads only what it must.
+  let started = false
+  const clock = () => {
+    const at = started ? time + 61_000 : time
+    started = true
+    return new Date(at)
+  }
+  // A first read and a stalled one read one page each.
+  for (let run = 0; run < 2; run += 1) {
+    await compareGitHubRepository({ ...dependencies, clock }, WORKSPACE_ID, link, reference, new Date(time))
+    time += 60 * 60 * 1000
+    started = false
+  }
+  // The next run continues; its forced page uses the rest of its time.
+  const listUpdatedIssues = gateway.listUpdatedIssues.bind(gateway)
+  gateway.listUpdatedIssues = async (...args) => {
+    const listed = await listUpdatedIssues(...args)
+    time += 120_000
+    return listed
+  }
+  const before = (await store.listIngestCursors(WORKSPACE_ID))[0]?.listings?.issue
+  await compareGitHubRepository({ ...dependencies, clock }, WORKSPACE_ID, link, reference, new Date(time))
+  const after = (await store.listIngestCursors(WORKSPACE_ID))[0]?.listings?.issue
+  expect(before?.continueAfter).toBe('issue#2')
+  expect(after?.continueAfter).toBe('issue#3')
+})
+
 test('moves on when each run reads only one page of a second with more updates than that', async () => {
   const { store, gateway, dependencies } = await fixtures()
   gateway.issuePageSize = 2
@@ -1245,6 +1285,25 @@ test('stores the reviews and check suites of a pull request a comparison lists, 
   await compareGitHubRepository(dependencies, WORKSPACE_ID, link, reference, new Date('2026-11-29T05:00:00Z'))
   const kept = await store.getActivity(WORKSPACE_ID, { repositoryId: '42', itemType: 'check-suite', itemId: '9' })
   expect(kept?.kind === 'record' ? kept.record.state : undefined).toBe('success')
+})
+
+test('writes none of a pull request\'s reviews read while its repository\'s name went to another one', async () => {
+  const { store, gateway, dependencies } = await fixtures()
+  gateway.updatedIssues = [read({ kind: 'pull-request', branch: undefined })]
+  gateway.pullRequestActivity.set(12, [
+    read({ itemType: 'review', itemId: '7', kind: 'review', title: '', text: 'MK-7', url: 'https://github.com/acme/app/pull/12#pullrequestreview-7', state: 'approved' }),
+  ])
+  // The repository is renamed after the listing confirmed its name, while the reviews are read.
+  const listPullRequestActivity = gateway.listPullRequestActivity.bind(gateway)
+  gateway.listPullRequestActivity = async (...args) => {
+    const activity = await listPullRequestActivity(...args)
+    gateway.names.set('42', 'acme/renamed')
+    return activity
+  }
+  await expect(compareGitHubRepository(dependencies, WORKSPACE_ID, link, reference, new Date('2026-11-28T05:00:00Z'))).rejects.toThrow()
+  expect(await store.getActivity(WORKSPACE_ID, { repositoryId: '42', itemType: 'review', itemId: '7' })).toBeNull()
+  // The pull request is kept, so its reviews are read again once the name is confirmed.
+  expect((await store.listIngestCursors(WORKSPACE_ID))[0]?.pullRequestRetries).toEqual([12])
 })
 
 test('goes on with a listing when a pull request\'s reviews cannot be read, then reports the failure', async () => {
@@ -1655,11 +1714,76 @@ test('continues at the next hourly run when more documents changed than one run 
   expect(gateway.documentReads).toHaveLength(50)
   const cursor = (await store.listIngestCursors(WORKSPACE_ID))[0]
   expect(cursor?.unfinished).toBe(true)
-  // The next run reads the one left and finishes.
+  // The next run reads the one left, the last by path, and finishes.
   gateway.documentReads.length = 0
   await compareGitHubRepository(dependencies, WORKSPACE_ID, link, reference, new Date('2026-11-28T06:00:00Z'))
-  expect(gateway.documentReads).toEqual(['docs/50.md'])
+  expect(gateway.documentReads).toEqual(['docs/9.md'])
   expect((await store.listIngestCursors(WORKSPACE_ID))[0]?.unfinished).toBeUndefined()
+})
+
+test('tries the documents after the last one tried, so documents that keep timing out do not hold back the rest', async () => {
+  const { store, gateway, dependencies } = await fixtures()
+  gateway.files = ['a', 'b', 'c'].map((name, index) => ({ path: `docs/${name}.md`, blobSha: String(index + 1).repeat(40) }))
+  for (const file of gateway.files) gateway.rejectedBlobs.set(file.path, file.blobSha)
+  // Each read takes a minute, so a run tries one document; the first always times out.
+  let time = Date.parse('2026-11-28T05:00:00Z')
+  const readDocument = gateway.readDocument.bind(gateway)
+  gateway.readDocument = async (target, branch, path, syncedAt) => {
+    time += 61_000
+    if (path === 'docs/a.md') {
+      gateway.documentReads.push(path)
+      throw new Error('GitHub timed out.')
+    }
+    return readDocument(target, branch, path, syncedAt)
+  }
+  const run = async () => {
+    gateway.documentReads.length = 0
+    await compareGitHubRepository({ ...dependencies, clock: () => new Date(time) }, WORKSPACE_ID, link, reference, new Date(time)).catch(() => undefined)
+    time += 60 * 60 * 1000
+    return [...gateway.documentReads]
+  }
+  expect(await run()).toEqual(['docs/a.md'])
+  expect((await store.listIngestCursors(WORKSPACE_ID))[0]?.documentsAfter).toBe('docs/a.md')
+  expect(await run()).toEqual(['docs/b.md'])
+  expect(await run()).toEqual(['docs/c.md'])
+  // Past the last path, the reads come round to the one that failed.
+  expect(await run()).toEqual(['docs/a.md'])
+})
+
+test('writes none of the documents read while the repository\'s name went to another one', async () => {
+  const { store, gateway, dependencies } = await fixtures()
+  gateway.files = [{ path: 'docs/a.md', blobSha: '1'.repeat(40) }]
+  gateway.documents.set('docs/a.md', read({
+    itemType: 'document', itemId: githubDocumentItemId('docs/a.md'), kind: 'document', title: 'A', text: 'MK-1',
+    path: 'docs/a.md', blobSha: '1'.repeat(40), url: 'https://github.com/acme/app/blob/main/docs/a.md',
+  }))
+  // Another repository takes the name, with a branch of the same name, while the document is read.
+  const readDocument = gateway.readDocument.bind(gateway)
+  gateway.readDocument = async (...args) => {
+    gateway.names.set('42', 'acme/renamed')
+    return readDocument(...args)
+  }
+  await expect(compareGitHubRepository(dependencies, WORKSPACE_ID, link, reference, new Date('2026-11-28T05:00:00Z'))).rejects.toThrow()
+  expect(await store.getActivity(WORKSPACE_ID, { repositoryId: '42', itemType: 'document', itemId: githubDocumentItemId('docs/a.md') })).toBeNull()
+  expect((await store.listIngestCursors(WORKSPACE_ID))[0]?.unfinished).toBe(true)
+})
+
+test('reads no pushed path that is not a regular file of the tree, and removes its copy', async () => {
+  const { gateway, dependencies } = await fixtures()
+  gateway.documents.set('docs/a.md', read({
+    itemType: 'document', itemId: githubDocumentItemId('docs/a.md'), kind: 'document', title: 'A', text: 'MK-1',
+    path: 'docs/a.md', blobSha: '1'.repeat(40), url: 'https://github.com/acme/app/blob/main/docs/a.md',
+  }))
+  gateway.files = [{ path: 'docs/a.md', blobSha: '1'.repeat(40) }]
+  const push: GitHubActivityJobTarget = { kind: 'activity-push', branch: 'main', defaultBranch: true, shas: [], paths: ['docs/a.md'] }
+  expect(await processGitHubActivityJob(dependencies, WORKSPACE_ID, link, reference, push, new Date('2026-11-28T01:00:00Z')))
+    .toEqual({ written: 1, deleted: 0 })
+  // The path became a symbolic link, which the tree leaves out: it is not read, and its copy goes.
+  gateway.files = []
+  gateway.documentReads.length = 0
+  expect(await processGitHubActivityJob(dependencies, WORKSPACE_ID, link, reference, push, new Date('2026-11-28T02:00:00Z')))
+    .toEqual({ written: 0, deleted: 1 })
+  expect(gateway.documentReads).toEqual([])
 })
 
 test('continues at the next hourly run when documents were left unread', async () => {
@@ -2043,11 +2167,13 @@ test('fails closed on a cursor whose times are not the UTC times the store write
     recheckAfter: { itemType: 'check-suite' },
     pullRequestRetries: [12],
     pullRequestResume: [{ number: 12, from: 3, head: HEAD_SHA }],
+    documentsAfter: 'docs/a.md',
     progress: 4,
   }
   expect((await store.listIngestCursors(WORKSPACE_ID))[0]).toMatchObject({
     pullRequestRetries: [12],
     pullRequestResume: [{ number: 12, from: 3, head: HEAD_SHA }],
+    documentsAfter: 'docs/a.md',
     progress: 4,
     listings: { issue: { continueAfter: 'issue#5', continuePage: 2 } },
     recheckAfter: { itemType: 'check-suite' },
@@ -2075,6 +2201,9 @@ test('fails closed on a cursor whose times are not the UTC times the store write
     { ...valid, pullRequestResume: [{ number: 12, from: 3 }] },
     { ...valid, pullRequestResume: [{ number: 12, from: 3, head: 'main' }] },
     { ...valid, pullRequestResume: [{ number: 12, from: 3, head: HEAD_SHA }, { number: 12, from: 4, head: HEAD_SHA }] },
+    { ...valid, documentsAfter: '' },
+    { ...valid, documentsAfter: 'a'.repeat(4_097) },
+    { ...valid, documentsAfter: 12 },
     { ...valid, progress: 0 },
   ]) {
     row = broken

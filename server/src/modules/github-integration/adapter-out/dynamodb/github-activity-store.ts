@@ -497,7 +497,7 @@ export class DynamoDbGitHubActivityStore implements GitHubActivityStore {
       ...(expectedGeneration === undefined ? {} : { ':expectedGeneration': expectedGeneration }),
     }
     const linkChecks = cursor.linkRevision === undefined ? [] : [this.linkCheck(workspaceId, cursor.repositoryId, cursor.linkRevision)]
-    for (const field of ['reconciledAt', 'linkRevision', 'listings', 'recheckAfter', 'pullRequestRetries', 'pullRequestResume', 'unfinished'] as const) {
+    for (const field of ['reconciledAt', 'linkRevision', 'listings', 'recheckAfter', 'pullRequestRetries', 'pullRequestResume', 'documentsAfter', 'unfinished'] as const) {
       const value = cursor[field]
       if (value === undefined) {
         remove.push(field)
@@ -1140,6 +1140,7 @@ function parseCursorRow(row: Record<string, unknown>, workspaceId: string): GitH
     !optional(row.pullRequestRetries, isPullRequestRetries) ||
     !optional(row.pullRequestResume, isPullRequestResumes) ||
     !optional(row.progress, (value) => typeof value === 'number' && Number.isSafeInteger(value) && value > 0) ||
+    !optional(row.documentsAfter, isDocumentPath) ||
     !optional(row.unfinished, (value) => value === true)
   ) {
     throw corrupt()
@@ -1159,8 +1160,20 @@ function parseCursorRow(row: Record<string, unknown>, workspaceId: string): GitH
       ? { pullRequestResume: row.pullRequestResume.map(({ number, from, head }) => ({ number, from, head })) }
       : {}),
     ...(typeof row.progress === 'number' ? { progress: row.progress } : {}),
+    ...(typeof row.documentsAfter === 'string' ? { documentsAfter: row.documentsAfter } : {}),
     ...(row.unfinished === true ? { unfinished: true } : {}),
   }
+}
+
+/**
+ * Reports whether a stored value is a repository file path where document reads continue: 1 to
+ * 4,096 characters, as Git allows.
+ *
+ * @param value - Stored value.
+ * @returns Whether it is valid.
+ */
+function isDocumentPath(value: unknown): value is string {
+  return typeof value === 'string' && value.length > 0 && value.length <= 4_096
 }
 
 /**

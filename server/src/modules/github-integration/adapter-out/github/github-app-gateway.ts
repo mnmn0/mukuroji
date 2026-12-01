@@ -556,7 +556,10 @@ export class GitHubAppHttpGateway implements GitHubAppGateway, GitHubActivityGat
     if (response.status !== 200) return { kind: 'gone' }
     const read = parseGitHubDocument(response.body, path, branch, reference, syncedAt)
     if (read) return { kind: 'document', read }
-    const blobSha = isRecord(response.body) && typeof response.body.sha === 'string' ? response.body.sha : undefined
+    // The file a symbolic link points to answers under its own path; its blob is not the link's,
+    // so it is not remembered as the rejected blob of this path.
+    const linked = isRecord(response.body) && response.body.type === 'file' && response.body.path !== path
+    const blobSha = !linked && isRecord(response.body) && typeof response.body.sha === 'string' ? response.body.sha : undefined
     return blobSha === undefined ? { kind: 'rejected' } : { kind: 'rejected', blobSha }
   }
 

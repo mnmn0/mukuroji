@@ -689,6 +689,12 @@ export type GitHubIngestCursor = {
    */
   pullRequestResume?: GitHubPullRequestResume[]
   /**
+   * Path of the last document the last comparison tried to read, when documents were left unread.
+   * The next comparison tries the documents after it first, so documents that keep failing at
+   * the head of the tree do not keep the ones after them unread. Absent when none were left.
+   */
+  documentsAfter?: string
+  /**
    * Count of the comparisons that saved this cursor. A comparison saves only while the count is
    * what it read, so an older comparison that ends later does not overwrite a newer one's progress.
    * Set by the store; ignored when saved.
