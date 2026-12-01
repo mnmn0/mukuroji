@@ -293,6 +293,28 @@ test('keeps the form open when the record fails without an HTTP status', async (
   expect(await response.json()).toMatchObject({ response_action: 'errors' })
 })
 
+test('records once when the first record committed but its answer was lost', async () => {
+  configureFakeProjectClients(true)
+  const projectId = await readProjectId()
+  useSlack(projectId)
+  const store = getTestAppDependencies().workItems.projectDecisionLogs
+  const create = store.create.bind(store)
+  let lost = false
+  store.create = async (input) => {
+    const created = await create(input)
+    if (!lost) {
+      lost = true
+      throw new Error('connection reset after commit')
+    }
+    return created
+  }
+
+  expect(await (await interact(submission(projectId))).json()).toMatchObject({ response_action: 'errors' })
+  // Pressing 記録 again on the same modal sends the same idempotency key.
+  expect(JSON.stringify(await (await interact(submission(projectId))).json())).toContain('記録しました')
+  expect((await readLog(projectId)).entries).toHaveLength(1)
+})
+
 test('does not record for a Slack user whose email is not an active member', async () => {
   configureFakeProjectClients(true, { inactiveWorkspaceMemberKeys: ['former@example.com'] })
   const projectId = await readProjectId()
