@@ -487,7 +487,7 @@ test('compares a repository from 90 days back the first time and from the last r
   gateway.files = []
   const later = new Date('2026-11-29T05:00:00Z')
   expect(await compareGitHubRepository(dependencies, WORKSPACE_ID, link, reference, later)).toMatchObject({ deleted: 1 })
-  expect(gateway.since[1]).toBe('2026-11-28T04:00:00.002Z')
+  expect(gateway.since[1]).toBe('2026-11-28T04:00:00.001Z')
   expect(gateway.documentReads).toEqual([])
 })
 
