@@ -110,6 +110,14 @@ describe('AskWorkspaceView', () => {
     const html = render({ candidates: { ...workspaceAskEmptyCandidatesFixture, incomplete: true } })
     expect(html).toContain(t('workspaceAsk.candidates.incomplete'))
     expect(html).not.toContain(t('workspaceAsk.candidates.empty'))
+    // The note is announced once, as the live status, when nothing was found.
+    expect(html.split(t('workspaceAsk.candidates.incomplete'))).toHaveLength(2)
+    expect(html).toMatch(new RegExp(`role="status"[^>]*>${escapeRegExp(t('workspaceAsk.candidates.incomplete'))}<`))
+  })
+
+  test('keeps the stopped-search note beside the candidates it did find', () => {
+    const html = render({ candidates: { ...workspaceAskCandidatesFixture, incomplete: true } })
+    expect(html).toMatch(new RegExp(`role="note"[^>]*>${escapeRegExp(t('workspaceAsk.candidates.incomplete'))}<`))
   })
 
   test('shows cited answer statements', () => {
@@ -123,3 +131,13 @@ describe('AskWorkspaceView', () => {
     expect(html).toContain(t('workspaceAsk.answer.notFound'))
   })
 })
+
+/**
+ * Escapes text for use inside a regular expression.
+ *
+ * @param text - Literal text.
+ * @returns The text with regular-expression syntax escaped.
+ */
+function escapeRegExp(text: string): string {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+}

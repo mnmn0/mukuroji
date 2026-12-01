@@ -1335,7 +1335,8 @@ describe('DynamoDbAiAssistanceStore', () => {
     }])
     try {
       await expect(harness.store.startGenerationAttempt(createAttemptStart(audit)))
-        .rejects.toThrow()
+        .rejects.toMatchObject({ code: 'InvalidAiAssistanceRecord' })
+      expect(harness.commands.filter((command) => command.name !== 'GetCommand')).toHaveLength(0)
     } finally {
       harness.restore()
     }

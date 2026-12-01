@@ -84,8 +84,9 @@ export async function findWorkspaceAskCandidates(
         else hits.set(hit.identity, { hit, score: 1 })
       }
     }
-    // Read every hit (at most WORKSPACE_SEARCH_TERM_LIMIT × WORKSPACE_SEARCH_RESULTS_PER_TERM)
-    // before ranking, so a tie on matched terms is broken by recency rather than by search order.
+    // Read every hit (at most WORKSPACE_SEARCH_TERM_LIMIT × WORKSPACE_SEARCH_RESULTS_PER_TERM for
+    // each kind the caller reads with its own permission) before ranking, so a tie on matched
+    // terms is broken by recency rather than by search order.
     const counted = [...hits.values()]
     for (let offset = 0; offset < counted.length; offset += SEARCH_HIT_READ_CONCURRENCY) {
       const batch = counted.slice(offset, offset + SEARCH_HIT_READ_CONCURRENCY)

@@ -75,9 +75,11 @@ AI の費用は既存の月次上限（ADR 0101）に入る。
 
 ### 費用
 
-- 新しい table・GSI・常設の基盤は作らない。1 回の質問の読み取りは、Workspace search 最大 4 回、
-  候補の読み直し最大 12 件、Slack の channel ごとの Query（300 件・数百 KB 程度）で、on-demand の
-  DynamoDB で 1 回あたり 1 円に届かない。
+- 新しい table・GSI・常設の基盤は作らない。1 回の質問の読み取りは、Workspace search が語 4 つ ×
+  最大 3 ページ（Work Item と Document を別の権限で読むときは種類ごとに行うので倍）、検索で当たった
+  候補の読み直しが最大 40 件（同じく別の権限なら最大 80 件）、Slack の channel ごとの Query（300 件・
+  数百 KB 程度）で、on-demand の DynamoDB で 1 回あたり 1 円に届かない。返す候補は最大 12 件で、
+  読み直しの上限とは別。
 - AI の費用は task `ask` の生成として既存の月次 counter と上限（ADR 0101）に入り、上限に届けば断られる。
 
 ### その 2 に回すもの

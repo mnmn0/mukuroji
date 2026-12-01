@@ -156,7 +156,7 @@ export function AskWorkspaceView({
                   {t('workspaceAsk.candidates.terms').replace('{terms}', candidates.terms.join(' / '))}
                 </p>
               ) : null}
-              {candidates.incomplete ? (
+              {candidates.incomplete && candidates.candidates.length > 0 ? (
                 <p className="mt-1 text-app-caption text-[var(--workbench-muted)]" role="note">
                   {t('workspaceAsk.candidates.incomplete')}
                 </p>
@@ -182,11 +182,11 @@ export function AskWorkspaceView({
             ) : null}
           </div>
           {candidates.candidates.length === 0 ? (
-            candidates.incomplete ? null : (
-              <p className="text-app-body text-[var(--workbench-muted)]" role="status">
-                {t('workspaceAsk.candidates.empty')}
-              </p>
-            )
+            // With nothing found, a search that stopped early is announced in place of the empty
+            // message, since the note above is not a live region.
+            <p className="text-app-body text-[var(--workbench-muted)]" role="status">
+              {t(candidates.incomplete ? 'workspaceAsk.candidates.incomplete' : 'workspaceAsk.candidates.empty')}
+            </p>
           ) : (
             <ol className="divide-y divide-[var(--workbench-border)]">
               {candidates.candidates.map((candidate) => (

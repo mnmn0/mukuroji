@@ -114,6 +114,22 @@ test('an older version or a tombstone is not written', async () => {
   expect(sent.some((command) => command.name === 'TransactWriteCommand')).toBe(false)
 })
 
+test('a deleted message becomes a tombstone that a question source fence rejects', async () => {
+  const { client, sent } = createClient({ [messageRow.recordKey]: messageRow })
+  const store = new DynamoDbSlackIngestStore('dev-platform', client)
+  await store.deleteMessage('w', { channelId: messageRow.channelId, ts: messageRow.ts }, '1700000900.000000', 1700100000)
+  const transaction = sent.find((command) => command.name === 'TransactWriteCommand')
+  const items = transaction?.input.TransactItems
+  const put: unknown = Array.isArray(items) ? Reflect.get(items[0], 'Put') : undefined
+  // A saved answer fences on `attribute_not_exists(deleted)`, so the tombstone must carry it.
+  expect(put).toMatchObject({
+    Item: { recordKey: messageRow.recordKey, version: '1700000900.000000', deleted: true },
+    ConditionExpression: '#version = :previousVersion',
+    ExpressionAttributeValues: { ':previousVersion': messageRow.version },
+  })
+  expect(put).not.toHaveProperty('Item.text')
+})
+
 test('a message write fenced out by a mapping change reports unmapped', async () => {
   const fenced = Object.assign(new Error('cancelled'), {
     name: 'TransactionCanceledException',

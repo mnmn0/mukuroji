@@ -2223,6 +2223,60 @@ describe('AI assistance API composition', () => {
     expect(reason).toBe('source-changed')
   })
 
+  test('reports a question answer whose Slack channel the member can no longer read as a permission change', async () => {
+    configureFakeProjectClients(true)
+    const workspaceId = 'user#demo@example.com'
+    const channelId = 'C0ASKSRC02'
+    const ts = `${Math.floor(Date.now() / 1000) - 3_600}.000100`
+    const now = new Date().toISOString()
+    const store = new InMemorySlackIngestStore()
+    await store.recordMembership(workspaceId, { channelId, name: 'release', isPrivate: false, membership: 'joined', now })
+    await store.setChannelTarget(workspaceId, channelId, { kind: 'team', teamId: 'core-team' }, 0, { context: { actor: 'admin' }, now })
+    await store.putMessage(workspaceId, {
+      channelId,
+      ts,
+      userId: 'U012345678',
+      text: 'QA found a blocker.',
+      version: ts,
+      keys: [],
+      permalink: `https://example.slack.com/archives/${channelId}/p1`,
+      expiresAt: Math.floor(Date.now() / 1000) + 86_400,
+    }, 1, 0)
+    let reason: string | undefined
+    const slackIngest = getTestAppDependencies().developerPlatform.slackIngest
+    setTestAppDependencies({
+      slackIngest: { ...slackIngest, store },
+      aiAssistanceService: createAiService({
+        async generate(actor, request, authorization) {
+          const resolved = await authorization.resolveContext({ actor, request })
+          // The channel now belongs to a Team the member cannot read.
+          await store.setChannelTarget(workspaceId, channelId, { kind: 'team', teamId: 'hidden-team' }, 1, { context: { actor: 'admin' }, now })
+          const current = await authorization.isAuthorizationCurrent({
+            actor,
+            request,
+            authorizationToken: resolved.authorizationToken,
+          })
+          reason = current.current ? undefined : current.reason
+          return createWithheldGeneration(request.task, 'permission-changed')
+        },
+      }),
+    })
+
+    const response = await app.request('/api/ai-assistance/generations', {
+      method: 'POST',
+      headers: { ...createAiHeaders(), 'Idempotency-Key': 'ai-ask-hidden-slack' },
+      body: JSON.stringify({
+        task: 'ask',
+        locale: 'en',
+        question: 'Why was the release delayed?',
+        sources: [{ type: 'slack-message', channelId, ts, expectedRevision: 1 }],
+      }),
+    })
+
+    expect(response.status).toBe(201)
+    expect(reason).toBe('permission-changed')
+  })
+
   test('refuses a Work Item source in a question when the member lacks work-items.read', async () => {
     configureFakeProjectClients(true, {
       projectAccesses: [{ projectId: 'refero', role: 'viewer' }],

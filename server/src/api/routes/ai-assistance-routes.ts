@@ -2646,6 +2646,7 @@ async function resolveAiSlackMessageSource(
     canReadTarget: (target) => canReadSlackChannelTarget(principal, target),
     now: () => new Date(),
   })
+  if (read === 'hidden') throw new AiAssistanceHiddenSourceError()
   if (read === undefined) {
     throw new AiAssistanceError(
       'not-found',
@@ -3154,6 +3155,18 @@ function requireAiAssistanceActorMatchesPrincipal(
   throw aiAssistanceAuthorizationChangedError()
 }
 
+/**
+ * A source the caller can no longer read. It answers exactly like a missing source, so a caller
+ * cannot tell a hidden source from one that does not exist, while re-authorization of a stored
+ * answer still reports the cause as a permission change rather than a changed source.
+ */
+class AiAssistanceHiddenSourceError extends AiAssistanceError {
+  /** Creates the error with the same category, code and message as a missing source. */
+  constructor() {
+    super('not-found', 'AiAssistanceGenerationNotFound', 'The selected AI source was not found.')
+  }
+}
+
 /** Creates the stable authorization-changed error used by resolver races. */
 function aiAssistanceAuthorizationChangedError(): AiAssistanceError {
   return new AiAssistanceError(
@@ -3170,6 +3183,7 @@ function aiAssistanceAuthorizationChangedError(): AiAssistanceError {
  * @returns Whether generated content must be withheld as a permission change.
  */
 function isAiAssistancePermissionLoss(error: unknown): boolean {
+  if (error instanceof AiAssistanceHiddenSourceError) return true
   if (
     error instanceof AiAssistanceError &&
     (

@@ -129,14 +129,21 @@ test('breaks a tie on matched terms by recency across every search hit', async (
   }))
   const { ports } = createPorts({
     searchWorkspace: async (term) => ({ hits: term === 'alpha' ? hits('old') : hits('new'), incomplete: false }),
-    readSearchHit: async ({ result }) => workItem(
-      result.title,
-      result.title.startsWith('new') ? '2026-11-28T00:00:00.000Z' : '2026-10-01T00:00:00.000Z',
-    ),
+    // Within each group, a lower index is more recent.
+    readSearchHit: async ({ result }) => {
+      const index = Number(result.title.split('-')[1])
+      const second = String(59 - index).padStart(2, '0')
+      return workItem(
+        result.title,
+        result.title.startsWith('new') ? `2026-11-28T00:00:${second}.000Z` : `2026-10-01T00:00:${second}.000Z`,
+      )
+    },
   })
   const result = await findWorkspaceAskCandidates('alpha beta', ports)
   expect(result.terms).toEqual(expect.arrayContaining(['alpha', 'beta']))
-  expect(result.candidates.slice(0, 10).every((candidate) => candidate.title.startsWith('new'))).toBe(true)
+  expect(result.candidates).toHaveLength(12)
+  expect(result.candidates.slice(0, 10).map((candidate) => candidate.title))
+    .toEqual(Array.from({ length: 10 }, (_, index) => `new-${index}`))
 })
 
 test('says the search stopped early when a term search hit its read limit', async () => {

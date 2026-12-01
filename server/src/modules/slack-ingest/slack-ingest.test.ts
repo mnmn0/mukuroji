@@ -1104,7 +1104,7 @@ test('a question finds messages with its terms only in channels the caller can r
 
   const read = await readSlackMessageSource(WS, visible, older, ports)
   expect(read).toMatchObject({ version: older, mappingRevision: 1, message: { text: 'ログイン画面のリリースは明日' } })
-  expect(await readSlackMessageSource(WS, hidden, RECENT_TS, ports)).toBeUndefined()
+  expect(await readSlackMessageSource(WS, hidden, RECENT_TS, ports)).toBe('hidden')
   expect(await readSlackMessageSource(WS, visible, stale, ports)).toBeUndefined()
 })
 

@@ -202,16 +202,18 @@ export type SlackMessageSourceRead = SlackMessageMatch & {
  * @param channelId - Channel ID.
  * @param ts - Message timestamp.
  * @param ports - Ports.
- * @returns The message, or undefined when it is missing or hidden from the caller.
+ * @returns The message; `'hidden'` when the channel is mapped to a Team or Project the caller
+ * cannot read; or undefined when the message, its mapping, or its retention is gone.
  */
 export async function readSlackMessageSource(
   workspaceId: string,
   channelId: string,
   ts: string,
   ports: SlackMessageReadPorts,
-): Promise<SlackMessageSourceRead | undefined> {
+): Promise<SlackMessageSourceRead | 'hidden' | undefined> {
   const channel = await ports.store.getChannel(workspaceId, channelId)
-  if (!channel?.target || !await ports.canReadTarget(channel.target)) return undefined
+  if (!channel?.target) return undefined
+  if (!await ports.canReadTarget(channel.target)) return 'hidden'
   const settings = await ports.store.getSettings(workspaceId)
   const cutoff = retentionCutoffTs(Math.floor(ports.now().getTime() / 1000), settings.retentionDays)
   if (ts < cutoff) return undefined
