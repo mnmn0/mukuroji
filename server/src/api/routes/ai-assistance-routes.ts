@@ -791,6 +791,7 @@ async function resolveAiAssistanceContext(
         context,
         `source-${offset + index + 1}`,
         documentCommentLimit,
+        input.request.task,
       )
     )))
   }
@@ -1102,9 +1103,14 @@ async function isAiAssistanceAuthorizationCurrent(
     if (isAiAssistancePermissionLoss(error)) {
       return { current: false, reason: 'permission-changed' }
     }
+    // A source that existed at generation but is gone now (a deleted Slack message or
+    // comment) withholds the answer the same way as a changed source.
     if (
       error instanceof AiAssistanceError &&
-      error.code === 'AiAssistanceSourceChanged'
+      (
+        error.code === 'AiAssistanceSourceChanged' ||
+        error.code === 'AiAssistanceGenerationNotFound'
+      )
     ) {
       return { current: false, reason: 'source-changed' }
     }
@@ -1898,6 +1904,7 @@ function getAiAssistanceRequestSources(
  * @param context - Current request context used by canonical authorization helpers.
  * @param citationId - Generation-local server-owned citation identifier.
  * @param documentCommentLimit - Per-document comment bound sized for the commit transaction.
+ * @param task - Requested workflow; `ask` keeps the prompt to the selected sources only.
  * @returns Bounded source prompt, citation, and revision fence.
  */
 async function resolveAiAssistanceSource(
@@ -1907,6 +1914,7 @@ async function resolveAiAssistanceSource(
   context: Context,
   citationId: string,
   documentCommentLimit: number,
+  task: ResolveAiAssistanceContextInput['request']['task'],
 ): Promise<ResolvedAiPromptSource> {
   if (source.type === 'triage-entry') {
     return await resolveAiTriageSource(principal, source, state, context, citationId)
@@ -1921,7 +1929,13 @@ async function resolveAiAssistanceSource(
     )
   }
   if (source.type === 'work-item') {
-    return await resolveAiWorkItemSource(principal, source, state, citationId)
+    return await resolveAiWorkItemSource(
+      principal,
+      source,
+      state,
+      citationId,
+      task !== 'ask',
+    )
   }
   if (source.type === 'document') {
     return await resolveAiDocumentSource(
@@ -2300,12 +2314,23 @@ async function resolveAiRequestSubmissionSource(
   }
 }
 
-/** Resolves one revisioned Work Item with Planning and configuration context. */
+/**
+ * Resolves one revisioned Work Item with Planning and configuration context.
+ *
+ * @param principal - Current authenticated Workspace principal.
+ * @param source - Validated Work Item source reference.
+ * @param state - Shared current directory and document authorization state.
+ * @param citationId - Generation-local server-owned citation identifier.
+ * @param includeDependencyCandidates - Whether other Work Items may be offered as dependency
+ * candidates; false for `ask`, whose answer must rest on the selected sources alone.
+ * @returns Bounded source prompt, citation, and revision fence.
+ */
 async function resolveAiWorkItemSource(
   principal: WorkspacePrincipal,
   source: Extract<AiAssistanceSource, { type: 'work-item' }>,
   state: AiAssistanceResolverState,
   citationId: string,
+  includeDependencyCandidates: boolean,
 ): Promise<ResolvedAiPromptSource> {
   const { detail } = await loadAuthorizedTeamIssue(
     principal,
@@ -2335,7 +2360,7 @@ async function resolveAiWorkItemSource(
     createWorkItemDependencyKey(dependency.predecessor) === sourceKey ||
     createWorkItemDependencyKey(dependency.successor) === sourceKey
   )
-  const dependencyCandidates = planning.workItems
+  const dependencyCandidates = !includeDependencyCandidates ? [] : planning.workItems
     .filter((workItem) => createWorkItemDependencyKey({
       teamId: workItem.teamId,
       workItemId: workItem.id,

@@ -18,6 +18,9 @@ const WORKSPACE_SEARCH_TERM_LIMIT = 4
 /** Workspace search results read for each term. */
 const WORKSPACE_SEARCH_RESULTS_PER_TERM = 10
 
+/** Search hits read at the same time when turning hits into candidates. */
+const SEARCH_HIT_READ_CONCURRENCY = 10
+
 /** Slack messages that mention a named Work Item key, newest first. */
 const KEY_SLACK_MESSAGE_LIMIT = 5
 
@@ -78,12 +81,16 @@ export async function findWorkspaceAskCandidates(
         else hits.set(hit.identity, { hit, score: 1 })
       }
     }
-    const ranked = [...hits.values()]
-      .sort((left, right) => right.score - left.score)
-      .slice(0, WORKSPACE_ASK_MAX_CANDIDATES)
-    for (const { hit, score } of ranked) {
-      const candidate = await ports.readSearchHit(hit)
-      if (candidate) scored.push({ candidate, score })
+    // Read every hit (at most WORKSPACE_SEARCH_TERM_LIMIT × WORKSPACE_SEARCH_RESULTS_PER_TERM)
+    // before ranking, so a tie on matched terms is broken by recency rather than by search order.
+    const counted = [...hits.values()]
+    for (let offset = 0; offset < counted.length; offset += SEARCH_HIT_READ_CONCURRENCY) {
+      const batch = counted.slice(offset, offset + SEARCH_HIT_READ_CONCURRENCY)
+      const candidates = await Promise.all(batch.map(({ hit }) => ports.readSearchHit(hit)))
+      candidates.forEach((candidate, index) => {
+        const score = batch[index]?.score
+        if (candidate && score !== undefined) scored.push({ candidate, score })
+      })
     }
     scored.push(...await ports.searchSlack(terms, TERM_SLACK_MESSAGE_LIMIT))
   }

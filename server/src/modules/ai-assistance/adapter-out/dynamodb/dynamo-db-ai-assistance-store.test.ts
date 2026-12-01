@@ -1271,6 +1271,76 @@ describe('DynamoDbAiAssistanceStore', () => {
     }
   })
 
+  test('stores ask audits that cite Work Item comments and Slack messages', async () => {
+    const audit = createAttemptAudit({
+      request: {
+        task: 'ask',
+        locale: 'ja',
+        question: 'Why was the release delayed?',
+        sources: [{
+          type: 'work-item-comment',
+          teamId: 'team-1',
+          workItemId: 'work-item-1',
+          commentId: 'comment-1',
+          expectedRevision: 1,
+        }, {
+          type: 'slack-message',
+          channelId: 'C012345678',
+          ts: '1700000000.000100',
+          expectedRevision: 1,
+        }],
+      },
+      citations: [{
+        id: 'S1',
+        sourceType: 'work-item-comment',
+        label: 'Comment on Work Item',
+        href: '/teams/team-1/work-items/work-item-1',
+        excerpt: 'The release waits for QA.',
+        capturedRevision: 1,
+      }, {
+        id: 'S2',
+        sourceType: 'slack-message',
+        label: '#release',
+        href: '/ask',
+        externalUrl: 'https://example.slack.com/archives/C012345678/p1700000000000100',
+        excerpt: 'QA found a blocker.',
+        capturedRevision: 1,
+      }],
+    })
+    const harness = createHarness([{
+      Item: createPendingReceipt('generation-2', Date.parse('2026-08-25T00:01:30.000Z')),
+    }, {}])
+    try {
+      await harness.store.startGenerationAttempt(createAttemptStart(audit))
+      const startedValues = readRecord(harness.commands[1]?.input.ExpressionAttributeValues)
+      expect(readRecord(readRecord(startedValues[':attempt']).audit).citations).toEqual(audit.citations)
+    } finally {
+      harness.restore()
+    }
+  })
+
+  test('rejects an audit citation whose external link is not a Slack link', async () => {
+    const audit = createAttemptAudit({
+      citations: [{
+        id: 'S1',
+        sourceType: 'slack-message',
+        label: '#release',
+        href: '/ask',
+        externalUrl: 'https://attacker.example/archives/C012345678',
+        capturedRevision: 1,
+      }],
+    })
+    const harness = createHarness([{
+      Item: createPendingReceipt('generation-2', Date.parse('2026-08-25T00:01:30.000Z')),
+    }])
+    try {
+      await expect(harness.store.startGenerationAttempt(createAttemptStart(audit)))
+        .rejects.toThrow()
+    } finally {
+      harness.restore()
+    }
+  })
+
   test('rejects a response-loss start replay with a different audit envelope', async () => {
     const receipt = {
       ...createPendingReceipt(

@@ -24,6 +24,7 @@ import { AiAssistanceError } from '../modules/ai-assistance'
 import { InMemoryPlanningClient } from '../modules/planning/planning'
 import type { TriageCompositionClient } from '../app/composition/app-dependencies'
 import { InMemoryEnterpriseIdentityClient } from '../modules/enterprise-identity/enterprise-identity'
+import { InMemorySlackIngestStore } from '../modules/slack-ingest/adapter-out/in-memory/in-memory-slack-ingest-store'
 import type { RequestIntakeClient } from '../modules/request-intake'
 import type { TeamIssueResponseItem } from '../modules/work-items'
 import type { WorkspaceMember } from '../modules/workspace-access'
@@ -2128,6 +2129,98 @@ describe('AI assistance API composition', () => {
 
     expect(response.status).toBe(201)
     expect(resolvedWorkItem).toBe(true)
+  })
+
+  test('keeps other Work Items out of a question prompt while Planning still offers them', async () => {
+    configureFakeProjectClients(true, {
+      teamIssueCount: 2,
+      projectAccesses: [{ projectId: 'refero', role: 'viewer' }],
+      role: 'viewer',
+      workspaceRole: 'member',
+    })
+    const prompts = new Map<string, string>()
+    setTestAppDependencies({
+      aiAssistanceService: createAiService({
+        async generate(actor, request, authorization) {
+          const resolved = await authorization.resolveContext({ actor, request })
+          prompts.set(request.task, resolved.promptContext)
+          return createWithheldGeneration(request.task, 'source-changed')
+        },
+      }),
+    })
+    const issue = createBulkRecoveryIssue()
+    const source = { type: 'work-item', teamId: issue.teamId, workItemId: issue.id, expectedRevision: issue.revision }
+
+    const askResponse = await app.request('/api/ai-assistance/generations', {
+      method: 'POST',
+      headers: { ...createAiHeaders(), 'Idempotency-Key': 'ai-ask-selected-only' },
+      body: JSON.stringify({ task: 'ask', locale: 'ja', question: 'この Work Item の状況は?', sources: [source] }),
+    })
+    const planningResponse = await app.request('/api/ai-assistance/generations', {
+      method: 'POST',
+      headers: { ...createAiHeaders(), 'Idempotency-Key': 'ai-planning-candidates' },
+      body: JSON.stringify({ task: 'planning', locale: 'ja', source }),
+    })
+
+    expect(askResponse.status).toBe(201)
+    expect(planningResponse.status).toBe(201)
+    expect(prompts.get('planning')).toContain('Work Item 1')
+    expect(prompts.get('ask')).toContain(issue.id)
+    expect(prompts.get('ask')).not.toContain('Work Item 1')
+    expect(prompts.get('ask')).not.toContain('work-item-1')
+  })
+
+  test('withholds a question answer after its Slack source is deleted', async () => {
+    configureFakeProjectClients(true)
+    const workspaceId = 'user#demo@example.com'
+    const channelId = 'C0ASKSRC01'
+    const ts = `${Math.floor(Date.now() / 1000) - 3_600}.000100`
+    const now = new Date().toISOString()
+    const store = new InMemorySlackIngestStore()
+    await store.recordMembership(workspaceId, { channelId, name: 'release', isPrivate: false, membership: 'joined', now })
+    await store.setChannelTarget(workspaceId, channelId, { kind: 'team', teamId: 'core-team' }, 0, { context: { actor: 'admin' }, now })
+    await store.putMessage(workspaceId, {
+      channelId,
+      ts,
+      userId: 'U012345678',
+      text: 'QA found a blocker.',
+      version: ts,
+      keys: [],
+      permalink: `https://example.slack.com/archives/${channelId}/p1`,
+      expiresAt: Math.floor(Date.now() / 1000) + 86_400,
+    }, 1, 0)
+    let reason: string | undefined
+    const slackIngest = getTestAppDependencies().developerPlatform.slackIngest
+    setTestAppDependencies({
+      slackIngest: { ...slackIngest, store },
+      aiAssistanceService: createAiService({
+        async generate(actor, request, authorization) {
+          const resolved = await authorization.resolveContext({ actor, request })
+          await store.deleteMessage(workspaceId, { channelId, ts }, `${Number(ts) + 1}`)
+          const current = await authorization.isAuthorizationCurrent({
+            actor,
+            request,
+            authorizationToken: resolved.authorizationToken,
+          })
+          reason = current.current ? undefined : current.reason
+          return createWithheldGeneration(request.task, 'source-changed')
+        },
+      }),
+    })
+
+    const response = await app.request('/api/ai-assistance/generations', {
+      method: 'POST',
+      headers: { ...createAiHeaders(), 'Idempotency-Key': 'ai-ask-deleted-slack' },
+      body: JSON.stringify({
+        task: 'ask',
+        locale: 'en',
+        question: 'Why was the release delayed?',
+        sources: [{ type: 'slack-message', channelId, ts, expectedRevision: 1 }],
+      }),
+    })
+
+    expect(response.status).toBe(201)
+    expect(reason).toBe('source-changed')
   })
 
   test('refuses a Work Item source in a question when the member lacks work-items.read', async () => {

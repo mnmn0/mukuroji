@@ -615,7 +615,7 @@ function ReviewsSidebarIcon({ className }: SidebarIconProps) {
 
 /** Marks the question screen with the shared chat outline. */
 function AskSidebarIcon({ className }: SidebarIconProps) {
-  return <ChatIcon className={className} />
+  return <ChatIcon className={`${className ?? ''} fill-none stroke-current stroke-[1.8]`} />
 }
 
 const primaryNavItems: MainNavItem[] = [

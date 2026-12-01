@@ -118,3 +118,20 @@ test('a hidden Work Item key brings no key sources', async () => {
   const result = await findWorkspaceAskCandidates('MK-1', ports)
   expect(result).toEqual({ schemaVersion: 1, terms: [], candidates: [] })
 })
+
+test('breaks a tie on matched terms by recency across every search hit', async () => {
+  const hits = (prefix: string) => Array.from({ length: 10 }, (_, index) => ({
+    identity: `${prefix}-${index}`,
+    result: hit(`${prefix}-${index}`),
+  }))
+  const { ports } = createPorts({
+    searchWorkspace: async (term) => term === 'alpha' ? hits('old') : hits('new'),
+    readSearchHit: async ({ result }) => workItem(
+      result.title,
+      result.title.startsWith('new') ? '2026-11-28T00:00:00.000Z' : '2026-10-01T00:00:00.000Z',
+    ),
+  })
+  const result = await findWorkspaceAskCandidates('alpha beta', ports)
+  expect(result.terms).toEqual(expect.arrayContaining(['alpha', 'beta']))
+  expect(result.candidates.slice(0, 10).every((candidate) => candidate.title.startsWith('new'))).toBe(true)
+})

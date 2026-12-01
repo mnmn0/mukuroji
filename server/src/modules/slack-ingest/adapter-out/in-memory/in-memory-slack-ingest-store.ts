@@ -325,10 +325,12 @@ export class InMemorySlackIngestStore implements SlackIngestStore {
     oldestTs: string,
     limit: number,
   ): Promise<StoredSlackMessage[]> {
+    // Match DynamoDB, which drops rows past their TTL before DynamoDB deletes them.
+    const nowSeconds = Math.floor(Date.now() / 1000)
     return [...this.messages.entries()]
       .flatMap(([entryKey, entry]) =>
         entryKey.startsWith(`${workspaceId}#`) && entry.message?.channelId === channelId &&
-          entry.message.ts >= oldestTs
+          entry.message.ts >= oldestTs && entry.message.expiresAt > nowSeconds
           ? [structuredClone(entry.message)]
           : [])
       .sort((left, right) => right.ts.localeCompare(left.ts))

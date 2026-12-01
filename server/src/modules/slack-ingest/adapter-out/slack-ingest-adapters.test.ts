@@ -4,6 +4,7 @@ import { expect, test } from 'bun:test'
 import { createMutationAuditContext } from '../../audit'
 import { parseSlackIngestJob } from '../adapter-in/events/slack-ingest-sqs'
 import { DynamoDbSlackIngestStore } from './dynamodb/slack-ingest-store'
+import { InMemorySlackIngestStore } from './in-memory/in-memory-slack-ingest-store'
 import { parseSlackIngestSecret, SecretsManagerSlackIngestConfigSource } from './secrets-manager/secrets-manager-slack-ingest-config'
 import { FetchSlackWebApi } from './slack/slack-web-api'
 import { SlackRateLimitedError } from '../errors'
@@ -589,7 +590,12 @@ test('a load advance is conditional on its step, and a stored advance is read ba
 
 test('recent channel messages are read newest first from the retention bound, skipping tombstones and expired rows', async () => {
   const row = (ts: string, extra: Record<string, unknown> = {}) => ({
-    ...messageRow, recordKey: `slack-ingest#message#C012345678#${ts}`, ts, version: ts, ...extra,
+    ...messageRow,
+    recordKey: `slack-ingest#message#C012345678#${ts}`,
+    ts,
+    version: ts,
+    expiresAt: Math.floor(Date.now() / 1000) + 86_400,
+    ...extra,
   })
   const pages = [
     { Items: [row('1700000003.000100'), row('1700000002.000100', { deleted: true })], LastEvaluatedKey: { recordKey: 'next' } },
@@ -617,4 +623,21 @@ test('recent channel messages are read newest first from the retention bound, sk
     Limit: 5,
   })
   expect(sent[1]?.input).toMatchObject({ ExclusiveStartKey: { recordKey: 'next' } })
+})
+
+test('the in-memory store also skips expired rows when listing recent channel messages', async () => {
+  const store = new InMemorySlackIngestStore()
+  const now = new Date().toISOString()
+  await store.recordMembership('w', { channelId: 'C012345678', name: 'release', isPrivate: false, membership: 'joined', now })
+  await store.setChannelTarget('w', 'C012345678', { kind: 'team', teamId: 'core-team' }, 0, { context: { actor: 'admin' }, now })
+  const live = Math.floor(Date.now() / 1000) + 86_400
+  const put = (ts: string, expiresAt: number) => store.putMessage('w', {
+    channelId: 'C012345678', ts, userId: 'U012345678', text: ts, version: ts, keys: [], expiresAt,
+    permalink: `https://example.slack.com/archives/C012345678/p${ts.replace('.', '')}`,
+  }, 1, 0)
+  await put('1700000002.000100', live)
+  await put('1700000001.000100', 1)
+  await put('1700000000.000100', live)
+  const messages = await store.listRecentChannelMessages('w', 'C012345678', '1699990000.000000', 5)
+  expect(messages.map((message) => message.ts)).toEqual(['1700000002.000100', '1700000000.000100'])
 })
