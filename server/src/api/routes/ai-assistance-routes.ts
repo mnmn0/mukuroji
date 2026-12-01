@@ -2771,7 +2771,6 @@ async function resolveAiGitHubActivitySource(
     title: record.title,
     ...(record.state ? { state: record.state } : {}),
     ...(record.branch ? { branch: record.branch } : {}),
-    ...(record.authorLogin ? { author: record.authorLogin } : {}),
     updatedAt: record.updatedAt,
     text: record.body,
   }, AI_ASSISTANCE_SOURCE_PROMPT_CHARACTER_LIMIT, state.privacyAliases)
