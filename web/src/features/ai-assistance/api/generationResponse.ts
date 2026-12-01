@@ -126,6 +126,9 @@ function hasKnownDraftFields(draft: AiAssistanceDraft): boolean {
         draft.decisions.every(hasKnownBriefItemFields) &&
         draft.actions.every(hasKnownBriefItemFields) &&
         draft.risks.every(hasKnownBriefItemFields)
+    case 'ask':
+      return hasOnlyKnownKeys(draft, ['kind', 'found', 'answer']) &&
+        draft.answer.every(hasKnownBriefItemFields)
     case 'search':
       return hasOnlyKnownKeys(draft, ['kind', 'interpretation', 'filters', 'report', 'caveats']) &&
         hasKnownSearchFilterFields(draft.filters) &&
@@ -197,6 +200,7 @@ function hasKnownCitationFields(citation: AiAssistanceCitation): boolean {
     'sourceType',
     'label',
     'href',
+    'externalUrl',
     'excerpt',
     'capturedRevision',
   ])

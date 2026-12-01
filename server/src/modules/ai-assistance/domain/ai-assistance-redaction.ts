@@ -322,6 +322,9 @@ export function redactGenerateAiAssistanceRequest(
   if (request.task === 'search') {
     return { ...request, query: redactAliasedAiAssistanceText(request.query, aliases) }
   }
+  if (request.task === 'ask') {
+    return { ...request, question: redactAliasedAiAssistanceText(request.question, aliases) }
+  }
   if (request.task === 'summary') {
     return {
       ...request,
@@ -420,6 +423,16 @@ export function redactAiAssistanceDraft(
       risks: draft.risks.map((item, index) => ({
         ...item,
         id: `summary-risk-${index + 1}`,
+        text: redactAliasedAiAssistanceText(item.text, aliases),
+      })),
+    }
+  }
+  if (draft.kind === 'ask') {
+    return {
+      ...draft,
+      answer: draft.answer.map((item, index) => ({
+        ...item,
+        id: `ask-answer-${index + 1}`,
         text: redactAliasedAiAssistanceText(item.text, aliases),
       })),
     }

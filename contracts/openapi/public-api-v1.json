@@ -2978,6 +2978,196 @@
         ],
         "type": "object"
       },
+      "PublicAskCandidate": {
+        "description": "One source the credential owner can read. Properties may be added later, so clients must ignore those they do not know.",
+        "properties": {
+          "excerpt": {
+            "type": "string"
+          },
+          "externalUrl": {
+            "description": "Original location outside Mukuroji, such as a Slack permalink.",
+            "format": "uri",
+            "type": "string"
+          },
+          "href": {
+            "description": "Application-relative location in Mukuroji.",
+            "type": "string"
+          },
+          "occurredAt": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "source": {
+            "$ref": "#/components/schemas/PublicAskSource"
+          },
+          "title": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "source",
+          "title",
+          "href"
+        ],
+        "type": "object"
+      },
+      "PublicAskCandidates": {
+        "description": "Sources for a question. Properties may be added later, so clients must ignore those they do not know.",
+        "properties": {
+          "candidates": {
+            "items": {
+              "$ref": "#/components/schemas/PublicAskCandidate"
+            },
+            "maxItems": 12,
+            "type": "array"
+          },
+          "incomplete": {
+            "const": true,
+            "description": "Present when Workspace search stopped at its read or result limit before it looked at every Work Item, comment, and Document, so a matching source may exist that is not listed.",
+            "type": "boolean"
+          },
+          "schemaVersion": {
+            "const": 1,
+            "type": "integer"
+          },
+          "terms": {
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 6,
+            "type": "array"
+          },
+          "workItemKey": {
+            "pattern": "^[A-Z][A-Z0-9]{1,9}-[1-9][0-9]{0,8}$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "schemaVersion",
+          "terms",
+          "candidates"
+        ],
+        "type": "object"
+      },
+      "PublicAskCandidatesInput": {
+        "additionalProperties": false,
+        "properties": {
+          "question": {
+            "maxLength": 1000,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "question"
+        ],
+        "type": "object"
+      },
+      "PublicAskSource": {
+        "description": "Source reference. Properties may be added later, so clients must ignore those they do not know.",
+        "oneOf": [
+          {
+            "properties": {
+              "expectedRevision": {
+                "minimum": 0,
+                "type": "integer"
+              },
+              "teamId": {
+                "type": "string"
+              },
+              "type": {
+                "const": "work-item",
+                "type": "string"
+              },
+              "workItemId": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "teamId",
+              "workItemId",
+              "expectedRevision"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "commentId": {
+                "type": "string"
+              },
+              "expectedRevision": {
+                "minimum": 0,
+                "type": "integer"
+              },
+              "teamId": {
+                "type": "string"
+              },
+              "type": {
+                "const": "work-item-comment",
+                "type": "string"
+              },
+              "workItemId": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "teamId",
+              "workItemId",
+              "commentId",
+              "expectedRevision"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "documentId": {
+                "type": "string"
+              },
+              "expectedRevision": {
+                "minimum": 0,
+                "type": "integer"
+              },
+              "type": {
+                "const": "document",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "documentId",
+              "expectedRevision"
+            ],
+            "type": "object"
+          },
+          {
+            "properties": {
+              "channelId": {
+                "type": "string"
+              },
+              "expectedRevision": {
+                "minimum": 0,
+                "type": "integer"
+              },
+              "ts": {
+                "type": "string"
+              },
+              "type": {
+                "const": "slack-message",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "channelId",
+              "ts",
+              "expectedRevision"
+            ],
+            "type": "object"
+          }
+        ]
+      },
       "PublicCredentialOwner": {
         "description": "Workspace member that owns the credential. Properties may be added later, so clients must ignore those they do not know.",
         "properties": {
@@ -12140,6 +12330,77 @@
         ]
       }
     },
+    "/api/v1/ask/candidates": {
+      "post": {
+        "description": "Finds the Work Items, Work Item comments, Documents, and ingested Slack messages that may answer a question, limited to what the credential owner can read now. A Work Item key in the question brings that Work Item and the Slack messages that mention it first. No AI provider is called and nothing is stored; the calling agent writes the answer itself and should link each statement to a candidate's href or externalUrl.",
+        "operationId": "findPublicAskCandidates",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PublicAskCandidatesInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PublicAskCandidates"
+                }
+              }
+            },
+            "description": "Candidates, best match first",
+            "headers": {
+              "RateLimit-Limit": {
+                "$ref": "#/components/headers/RateLimitLimit"
+              },
+              "RateLimit-Remaining": {
+                "$ref": "#/components/headers/RateLimitRemaining"
+              },
+              "RateLimit-Reset": {
+                "$ref": "#/components/headers/RateLimitReset"
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadRequest"
+          },
+          "401": {
+            "$ref": "#/components/responses/Unauthorized"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "429": {
+            "$ref": "#/components/responses/TooManyRequests"
+          },
+          "500": {
+            "$ref": "#/components/responses/InternalServerError"
+          },
+          "503": {
+            "$ref": "#/components/responses/ServiceUnavailable"
+          }
+        },
+        "security": [
+          {
+            "ApiKeyAuth": []
+          },
+          {
+            "OAuth2": [
+              "work-items:read"
+            ]
+          }
+        ],
+        "summary": "Find sources for a question",
+        "tags": [
+          "Questions"
+        ]
+      }
+    },
     "/api/v1/documents": {
       "get": {
         "description": "Lists the Workspace's Documents that the credential owner can view, in every scope or in one Project. Archived Documents and Documents under an archived folder are left out. A page can be empty while hasMore is true; follow nextCursor. An owner whose Enterprise role grants no Document permission gets an empty list. Permissions are evaluated on every request.",
@@ -17641,6 +17902,10 @@
     {
       "description": "Milestones, Cycles, and health updates",
       "name": "Planning"
+    },
+    {
+      "description": "Sources for questions about Work Items, Documents, and ingested Slack",
+      "name": "Questions"
     }
   ]
 }

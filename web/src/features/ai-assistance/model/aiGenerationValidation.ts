@@ -1,6 +1,7 @@
 import {
   readSearchWorkItemStatusKey,
   readSearchWorkItemTypeKey,
+  isWorkspaceAskExternalUrl,
 } from '@mukuroji/contracts'
 import type {
   AiAssistanceCitation,
@@ -24,6 +25,8 @@ const sourceTypeValues = [
   'work-item',
   'document',
   'planning-target',
+  'slack-message',
+  'work-item-comment',
 ] as const satisfies readonly AiAssistanceSource['type'][]
 const entityTypeValues = [
   'work-item',
@@ -50,6 +53,7 @@ const aiAssistanceTaskValues = [
   'summary',
   'search',
   'planning',
+  'ask',
 ] as const satisfies readonly AiAssistanceTask[]
 const searchDateFieldValues = [
   'createdAt',
@@ -70,6 +74,9 @@ const aiAssistanceCitationMaximumCount = 100
 const aiAssistanceCitationReferencesMaximumCount = 20
 /** Maximum length of one generation-local citation identifier. */
 const aiAssistanceCitationIdentifierMaximumLength = 256
+/** Maximum number of statements in one answer to a question. */
+const aiAssistanceAskStatementsMaximumCount = 30
+
 /** Maximum number of summary items in one category. */
 const aiAssistanceSummaryItemsMaximumCount = 100
 /** Maximum UTF-8 size of one Summary draft before the review UI renders it. */
@@ -268,6 +275,13 @@ function isAiAssistanceDraft(value: unknown): value is AiAssistanceDraft {
         ...value.actions,
         ...value.risks,
       ])
+    case 'ask':
+      if (
+        typeof value.found !== 'boolean' ||
+        !isBriefItemArray(value.answer, aiAssistanceAskStatementsMaximumCount) ||
+        (value.found ? value.answer.length === 0 : value.answer.length > 0)
+      ) return false
+      return isSummaryDraftWithinBudget(value) && hasUniqueBriefItemIds(value.answer)
     case 'search':
       return isBoundedNonEmptyTrimmedString(
           value.interpretation,
@@ -348,6 +362,9 @@ function hasGroundedDraftReferences(
 ): boolean {
   const citationIds = new Set(citations.map((citation) => citation.id))
   if (draft.kind === 'search') return citations.length === 0
+  if (draft.kind === 'ask') {
+    return draft.answer.every((item) => hasKnownCitationIds(item.citationIds, citationIds))
+  }
   if (draft.kind === 'summary') {
     return [
       draft.overview,
@@ -796,7 +813,19 @@ function isCitation(value: unknown): value is AiAssistanceCitation {
     isBoundedNonEmptyTrimmedString(value.label, aiAssistanceCitationLabelMaximumLength) &&
     isBoundedSafeApplicationPath(value.href, aiAssistanceCitationHrefMaximumLength) &&
     isOptionalBoundedString(value.excerpt, aiAssistanceCitationExcerptMaximumLength) &&
+    (value.externalUrl === undefined || isExternalSourceUrl(value.externalUrl)) &&
     isNonNegativeInteger(value.capturedRevision)
+}
+
+/**
+ * Validates the original location of an external source, such as a Slack permalink: an https
+ * link to a known source host, so a citation cannot point anywhere else.
+ *
+ * @param value - Unknown link from the server.
+ * @returns Whether the link may be opened beside a citation.
+ */
+export function isExternalSourceUrl(value: unknown): value is string {
+  return isWorkspaceAskExternalUrl(value) && value.length <= aiAssistanceCitationHrefMaximumLength
 }
 
 /** Validates a bounded application-relative citation destination. */
@@ -881,8 +910,8 @@ function isPriority(value: unknown): boolean {
 /**
  * Validates one supported AI assistance workflow discriminator.
  *
- * The allowlist is intentionally limited to triage, summary, search, and
- * planning so a model cannot select an unimplemented workflow.
+ * The allowlist is intentionally limited to triage, summary, search, planning,
+ * and ask so a model cannot select an unimplemented workflow.
  *
  * @param value - Unknown task discriminator from model output.
  * @returns Whether the value belongs to the supported task allowlist.

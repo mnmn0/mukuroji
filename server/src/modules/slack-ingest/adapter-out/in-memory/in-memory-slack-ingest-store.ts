@@ -311,6 +311,33 @@ export class InMemorySlackIngestStore implements SlackIngestStore {
   }
 
   /**
+   * Lists a channel's newest messages.
+   *
+   * @param workspaceId - Workspace ID.
+   * @param channelId - Channel ID.
+   * @param oldestTs - Oldest timestamp kept.
+   * @param limit - Most messages.
+   * @returns Messages newest first.
+   */
+  async listRecentChannelMessages(
+    workspaceId: string,
+    channelId: string,
+    oldestTs: string,
+    limit: number,
+  ): Promise<StoredSlackMessage[]> {
+    // Match DynamoDB, which drops rows past their TTL before DynamoDB deletes them.
+    const nowSeconds = Math.floor(Date.now() / 1000)
+    return [...this.messages.entries()]
+      .flatMap(([entryKey, entry]) =>
+        entryKey.startsWith(`${workspaceId}#`) && entry.message?.channelId === channelId &&
+          entry.message.ts >= oldestTs && entry.message.expiresAt > nowSeconds
+          ? [structuredClone(entry.message)]
+          : [])
+      .sort((left, right) => right.ts.localeCompare(left.ts))
+      .slice(0, limit)
+  }
+
+  /**
    * Deletes channel messages.
    *
    * @param workspaceId - Workspace ID.

@@ -18,6 +18,7 @@ import {
   type PublicWorkItemRelationMutation,
   type PublicWorkItemRelationType,
   type PublicWorkItemWebLink,
+  type WorkspaceAskCandidatesResponse,
   type PublicWorkItemWebLinkList,
   type PublicWorkItemWebLinkMutation,
   type TeamIssueCommentResponseItem,
@@ -322,6 +323,13 @@ export interface WorkspaceApi {
    * @returns The Document content.
    */
   getDocument(documentId: string): Promise<PublicDocumentContent>
+  /**
+   * Finds the Work Items, comments, Documents, and Slack messages the owner can read that may
+   * answer a question; no AI provider is called (ADR 0124).
+   * @param question - Question in the user's words.
+   * @returns Candidates, best first.
+   */
+  findAskCandidates(question: string): Promise<WorkspaceAskCandidatesResponse>
   /**
    * Creates a page from Markdown.
    * @param input - Title, Markdown body, destination, and Work Item link.
@@ -722,6 +730,12 @@ export function createWorkspaceIssues(api: WorkspaceApi) {
      * @returns The Document content.
      */
     getDocument: (documentId: string) => api.getDocument(documentId),
+    /**
+     * Finds the sources that may answer a question.
+     * @param question - Question in the user's words.
+     * @returns Candidates, best first.
+     */
+    searchSources: (question: string) => api.findAskCandidates(question),
     /**
      * Creates a page from Markdown when no `id` is given, otherwise updates the named Document.
      * @param input - Fields to save.
