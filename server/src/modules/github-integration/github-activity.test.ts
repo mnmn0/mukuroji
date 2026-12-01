@@ -93,6 +93,8 @@ class FakeActivityGateway implements GitHubActivityGateway {
   commits = new Map<string, GitHubActivityRead>()
   /** Documents by path. */
   documents = new Map<string, GitHubActivityRead | null>()
+  /** Documents by blob SHA, read before those by path. */
+  blobDocuments = new Map<string, GitHubActivityRead>()
   /** Files of the default branch. */
   files: GitHubRepositoryFile[] = []
   /** Blob read and rejected, by path. */
@@ -269,7 +271,7 @@ class FakeActivityGateway implements GitHubActivityGateway {
   async readDocument(_reference: unknown, branch: string, path: string, syncedAt: string, blobSha?: string): Promise<GitHubDocumentReadResult> {
     this.documentReads.push(path)
     this.documentBlobs.push(blobSha)
-    const document = this.documents.get(path)
+    const document = (blobSha === undefined ? undefined : this.blobDocuments.get(blobSha)) ?? this.documents.get(path)
     // The read names its branch and is timed by the read, as the REST parser does.
     if (document) return { kind: 'document', read: { ...document, branch, updatedAt: syncedAt, syncedAt } }
     const rejected = this.rejectedBlobs.get(path)
@@ -476,7 +478,7 @@ test('compares a repository from 90 days back the first time and from the last r
   expect(gateway.since[0]).toBe('2026-08-30T05:00:00.000Z')
   const cursor = (await store.listIngestCursors(WORKSPACE_ID))[0]
   expect(cursor).toMatchObject({ repositoryId: '42', reconciledAt: now.toISOString(), linkRevision: 1 })
-  expect(cursor?.listings?.issue).toEqual({ readAt: '2026-11-28T05:00:00.002Z' })
+  expect(cursor?.listings?.issue).toEqual({ readAt: '2026-11-28T05:00:00.001Z' })
   expect(isGitHubComparisonDue(cursor, link, new Date('2026-11-29T04:00:00Z'))).toBe(false)
   expect(isGitHubComparisonDue(cursor, link, new Date('2026-11-29T05:00:00Z'))).toBe(true)
   expect(isGitHubComparisonDue(cursor, { ...link, revision: 2 }, now)).toBe(true)
@@ -1042,7 +1044,7 @@ test('compares documents and the other listings when GitHub refuses one listing,
     .rejects.toThrow('Resource not accessible by integration')
   expect(gateway.documentReads).toEqual(['docs/a.md'])
   const cursor = (await store.listIngestCursors(WORKSPACE_ID))[0]
-  expect(cursor?.listings?.issue).toEqual({ readAt: '2026-11-28T05:00:00.002Z' })
+  expect(cursor?.listings?.issue).toEqual({ readAt: '2026-11-28T05:00:00.001Z' })
   // The refused first listing keeps the start of its window, so a day later it still reads from there.
   expect(cursor?.listings?.comment).toEqual({ readAt: '2026-11-28T05:00:00.000Z', startFrom: '2026-08-30T05:00:00.000Z' })
   gateway.commentListingError = null
@@ -1787,6 +1789,39 @@ test('reads each document from the blob the tree listed, even when the branch ch
   }, new Date('2026-11-28T06:00:00Z'))
   // The comparison and the push both read the blob the tree listed, not what the branch shows later.
   expect(gateway.documentBlobs).toEqual(['1'.repeat(40), '1'.repeat(40)])
+})
+
+test('keeps a document a later push stored over the older blob a comparison listed before it', async () => {
+  const { store, gateway, dependencies } = await fixtures()
+  const doc = (blobSha: string, text: string) => read({
+    itemType: 'document', itemId: githubDocumentItemId('docs/a.md'), kind: 'document', title: 'A', text,
+    path: 'docs/a.md', blobSha, url: 'https://github.com/acme/app/blob/main/docs/a.md',
+  })
+  gateway.blobDocuments.set('1'.repeat(40), doc('1'.repeat(40), 'old MK-1'))
+  gateway.blobDocuments.set('2'.repeat(40), doc('2'.repeat(40), 'new MK-2'))
+  let time = Date.parse('2026-11-28T05:00:00Z')
+  const clock = () => new Date(time)
+  // After the comparison lists the old blob, a push of the new one is stored before the comparison reads.
+  const listFiles = gateway.listFiles.bind(gateway)
+  let pushed = false
+  gateway.listFiles = async () => {
+    const listing = await listFiles()
+    if (!pushed) {
+      pushed = true
+      time = Date.parse('2026-11-28T05:00:10Z')
+      gateway.files = [{ path: 'docs/a.md', blobSha: '2'.repeat(40) }]
+      await processGitHubActivityJob({ ...dependencies, clock }, WORKSPACE_ID, link, reference, {
+        kind: 'activity-push', branch: 'main', defaultBranch: true, shas: [], paths: ['docs/a.md'],
+      }, new Date(time))
+      time = Date.parse('2026-11-28T05:00:20Z')
+    }
+    return listing
+  }
+  gateway.files = [{ path: 'docs/a.md', blobSha: '1'.repeat(40) }]
+  await compareGitHubRepository({ ...dependencies, clock }, WORKSPACE_ID, link, reference, new Date('2026-11-28T05:00:00Z'))
+  const stored = await store.getActivity(WORKSPACE_ID, { repositoryId: '42', itemType: 'document', itemId: githubDocumentItemId('docs/a.md') })
+  // The comparison's copy is as of its tree read, older than the push's, so the push's copy stays.
+  expect(stored?.kind === 'record' ? stored.record.body : undefined).toBe('new MK-2')
 })
 
 test('reads no pushed path that is not a regular file of the tree, and removes its copy', async () => {

@@ -187,7 +187,8 @@ ADR 0079 と同じく Planning table の Workspace の partition に置く。新
     文書の path に合わなくなった写しは tree が切れていても消し、tree にない file の写しは tree が切れていないときだけ消す。
     tree の応答に一覧か `truncated` がない、または blob に path・SHA・mode がなければ、その file がないとは見なさず照合を失敗にする。
   - 文書の本文は path ではなく、tree がその path に載せている blob を SHA で読む（Git database API の blobs）。tree を読んでから
-    本文を読むまでに branch へ push があっても、tree で見た内容だけを写す。blob が大きすぎて読めないときは、大きすぎる blob として
+    本文を読むまでに branch へ push があっても、tree で見た内容だけを写す。写しの時刻は blob を読んだ時刻ではなく tree を読んだ時刻にし、
+    後の tree から別の job が保存した写しを古い blob で上書きしない。blob が大きすぎて読めないときは、大きすぎる blob として
     覚えて読み直さない。
   - シンボリックリンク（tree の mode が `120000`）は path が文書の指定に合っても文書にしない。contents API はリンク先が同じ
     repository の通常の file なら、リンクの path のままその file の本文を返すので、指定に合わない file の本文が写しに入り、GitHub の
