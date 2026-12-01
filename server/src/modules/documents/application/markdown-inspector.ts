@@ -2,6 +2,7 @@ import { fromMarkdown } from 'mdast-util-from-markdown'
 import { gfmFromMarkdown } from 'mdast-util-gfm'
 import { gfm } from 'micromark-extension-gfm'
 import type {
+  MarkdownBlockFinder,
   MarkdownHtmlFinder,
   MarkdownInspector,
   MarkdownOpenBlock,
@@ -38,7 +39,10 @@ const findMarkdownHtmlRanges: MarkdownHtmlFinder = (text) => {
       ranges.push(...splitHtmlNodeLines(text, start, end, typeof node.value === 'string' ? node.value : ''))
       continue
     }
-    if (Array.isArray(node.children)) pending.push(...node.children)
+    // One push per child: spreading a node with very many children would overflow the call stack.
+    if (Array.isArray(node.children)) {
+      for (const child of node.children) pending.push(child)
+    }
   }
   return ranges.sort((left, right) => left.start - right.start)
 }
@@ -446,9 +450,122 @@ function summarizeTopLevelBlocks(text: string, shift: number): string[] {
   })
 }
 
+/**
+ * Turns off the inline constructs, which only shape text inside blocks: block structure, reference
+ * definitions, and tables are read without them, and a paragraph full of emphasis delimiters is
+ * read in linear time.
+ */
+const BLOCKS_ONLY = {
+  disable: {
+    null: [
+      'attention', 'autolink', 'characterEscape', 'characterReference', 'codeText', 'hardBreakEscape', 'htmlText',
+      'labelStartImage', 'labelStartLink', 'labelEnd', 'emailAutolink', 'gfmFootnoteCall', 'gfmPotentialFootnoteCall',
+      'protocolAutolink', 'strikethrough', 'wwwAutolink', 'tasklistCheck',
+    ],
+  },
+}
+
+/**
+ * Most list item lines, list continuation indentation, quote nesting, and table rows the block
+ * parse takes on.
+ * The parser's time grows faster than linearly with them (about a second at this load); a text
+ * with more is not read, so it stays whole.
+ */
+const BLOCK_PARSE_MAX_LOAD = 10_000
+
+/** Weight of a line that may be a table row, whose cost grows faster than a list item's. */
+const TABLE_ROW_LOAD = 5
+
+/** Quote markers on one line that count as one unit of load. */
+const QUOTES_PER_LOAD = 10
+
+/**
+ * Square of a line's quote depth that counts as one more unit of load: the parser copies its
+ * container stack for each nested quote, so one deeply quoted line costs the square of its depth.
+ */
+const QUOTE_DEPTH_SQUARE_PER_LOAD = 2_500
+
+/**
+ * Weight of a lazy continuation line: one that continues a paragraph in a quote or list item
+ * without its quote markers or indentation. The parser retries the containers on each such line,
+ * so its time grows faster than linearly with them.
+ */
+const LAZY_LINE_LOAD = 3
+
+/** List marker at the start of a line's content, with the space after it. */
+const LOAD_LIST_MARKER = /^(?:[*+-]|\d{1,9}[.)])[ \t]/u
+
+/**
+ * Estimates in one linear pass how much nesting the parser has to track: each list marker, each
+ * two columns of indentation that may continue a list item, the quote depth of each line, and each
+ * line that may be a table row. A line without quote markers that continues a quoted paragraph
+ * keeps the quotes open, so it counts at the depth it carries on; such a lazy continuation line, in
+ * a quote or a list item, also counts on its own.
+ *
+ * @param text - Markdown text.
+ * @returns The load, compared with `BLOCK_PARSE_MAX_LOAD`.
+ */
+function estimateBlockParseLoad(text: string): number {
+  let load = 0
+  let openQuotes = 0
+  let openList = false
+  for (const line of text.split('\n')) {
+    let position = 0
+    let indent = 0
+    let quotes = 0
+    let markers = 0
+    for (;;) {
+      while (line[position] === ' ' || line[position] === '\t' || line[position] === '>') {
+        if (line[position] === '>') quotes += 1
+        else indent += line[position] === '\t' ? 4 : 1
+        position += 1
+      }
+      const marker = LOAD_LIST_MARKER.exec(line.slice(position, position + 11))
+      if (marker === null) break
+      markers += 1
+      position += marker[0].length
+    }
+    load += markers + Math.floor(indent / 2) + (line.includes('|') ? TABLE_ROW_LOAD : 0)
+    // A blank line ends the paragraph that kept deeper quotes open; any other line may continue it.
+    const blank = line.slice(position).trim() === ''
+    const depth = blank ? quotes : Math.max(quotes, openQuotes)
+    const lazyInList = openList && quotes === 0 && markers === 0 && indent < 2
+    if (!blank && (quotes < openQuotes || lazyInList)) load += LAZY_LINE_LOAD
+    openQuotes = blank ? 0 : depth
+    openList = !blank && (openList || markers > 0)
+    load += Math.floor(depth / QUOTES_PER_LOAD) + Math.floor((depth * depth) / QUOTE_DEPTH_SQUARE_PER_LOAD)
+  }
+  return load
+}
+
+/**
+ * Finds the source ranges of the top-level blocks of Markdown, parsed with the CommonMark and GFM
+ * grammar (micromark) that the web app renders paragraphs with. Only block constructs are read.
+ *
+ * @param text - Markdown text.
+ * @returns The source range of each top-level block, in source order, or `undefined` when the text
+ *   is over `BLOCK_PARSE_MAX_LOAD`.
+ * @throws TypeError when the parser returns a top-level block without a source position.
+ */
+const findMarkdownBlocks: MarkdownBlockFinder = (text) => {
+  if (estimateBlockParseLoad(text) > BLOCK_PARSE_MAX_LOAD) return undefined
+  const root: unknown = fromMarkdown(text, {
+    extensions: [gfm(), BLOCKS_ONLY],
+    mdastExtensions: [gfmFromMarkdown()],
+  })
+  const children: unknown[] = isMarkdownNodeRecord(root) && Array.isArray(root.children) ? root.children : []
+  return children.map((child) => {
+    const start = isMarkdownNodeRecord(child) ? readMarkdownOffset(child.position, 'start') : undefined
+    const end = isMarkdownNodeRecord(child) ? readMarkdownOffset(child.position, 'end') : undefined
+    if (start === undefined || end === undefined) throw new TypeError('Markdown block has no source position.')
+    return { start, end }
+  })
+}
+
 /** Reads export Markdown with the grammar the web app renders it with. */
 export const markdownInspector: MarkdownInspector = {
   findHtml: findMarkdownHtmlRanges,
+  findBlocks: findMarkdownBlocks,
   findOpenBlock: findMarkdownOpenBlock,
   localizeReferences: localizeMarkdownReferences,
   keepsBlocksApart: keepsMarkdownBlocksApart,

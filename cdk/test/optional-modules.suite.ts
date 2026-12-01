@@ -4,7 +4,9 @@ import * as cdk from 'aws-cdk-lib';
 import { Match, Template } from 'aws-cdk-lib/assertions';
 import { AwsSolutionsChecks } from 'cdk-nag';
 import { acknowledgeKnownNagFindings } from '../lib/acknowledge-nag-findings';
+import { analyticsDatabaseName } from '../lib/subsystems/agent-analytics';
 import {
+  AGENT_ANALYTICS_CONTEXT_KEY,
   CONNECTORS_CONTEXT_KEY,
   DEMO_DATA_CONTEXT_KEY,
   GITHUB_APP_CONTEXT_KEY,
@@ -234,6 +236,36 @@ describe('optional modules selected through CDK context', () => {
     template.hasOutput('RestoreDrillStateMachineArn', {});
   });
 
+  test('names the analytics database and workgroup apart for stack names that differ only in case', () => {
+    const { template } = synthesizeDefaultStack({ [AGENT_ANALYTICS_CONTEXT_KEY]: 'true', [SOFTWARE_FACTORY_CONTEXT_KEY]: 'true' });
+    const databases = Object.values(template.findResources('AWS::Glue::Database'))
+      .map((resource) => readField(readField(readField(resource, 'Properties'), 'DatabaseInput'), 'Name'));
+    const workGroups = Object.values(template.findResources('AWS::Athena::WorkGroup'))
+      .map((resource) => readField(readField(resource, 'Properties'), 'Name'));
+    // `OptionalModules` is not all lowercase, so its name carries a hash of the stack name.
+    expect(databases).toEqual([expect.stringMatching(/^optionalmodules_[0-9a-f]{8}_agent_analytics$/u)]);
+    expect(workGroups).toEqual([String(databases[0]).replace(/_/gu, '-')]);
+    expect(String(workGroups[0]).length).toBeLessThanOrEqual(128);
+  });
+
+  test('keeps long stack names within the Athena limit and case pairs apart', () => {
+    /**
+     * Returns the analytics database name of a stack in its own app.
+     *
+     * @param stackName - Stack name.
+     * @returns Database name.
+     */
+    const nameOf = (stackName: string) => analyticsDatabaseName(new cdk.Stack(new cdk.App(), stackName));
+    // The longest stack name CloudFormation allows is shortened, and gets the hash.
+    const longest = nameOf('a'.repeat(128));
+    expect(longest).toMatch(/^a{64}_[0-9a-f]{8}_agent_analytics$/u);
+    expect(longest.replace(/_/gu, '-').length).toBeLessThanOrEqual(128);
+    // A lowercase name is used as is; the same name in other case gets a hash and stays apart.
+    expect(nameOf('analytics')).toBe('analytics_agent_analytics');
+    expect(nameOf('Analytics')).toMatch(/^analytics_[0-9a-f]{8}_agent_analytics$/u);
+    expect(nameOf('ANALYTICS')).not.toBe(nameOf('Analytics'));
+  });
+
   test('turns the connector workers on', () => {
     const { template } = synthesizeDefaultStack({ [CONNECTORS_CONTEXT_KEY]: true });
 
@@ -275,6 +307,34 @@ describe('optional modules selected through CDK context', () => {
       expect.stringMatching(/^GitHubReconcileFunction/u),
       expect.stringMatching(/^GitHubSyncFunction/u),
     ]);
+    // Each worker role may write the ingested copies of the Planning table in transactions with an
+    // UpdateItem and a ConditionCheck (ADR 0112), and check the tenant table in the same transaction.
+    const policies = Object.values(template.findResources('AWS::IAM::Policy'));
+    const functions = Object.entries(template.findResources('AWS::Lambda::Function'));
+    for (const prefix of ['GitHubSyncFunction', 'GitHubReconcileFunction']) {
+      const roleAttribute = readField(readField(functions.find(([logicalId]) => logicalId.startsWith(prefix))?.[1], 'Properties'), 'Role');
+      const roleLogicalId = readField(roleAttribute, 'Fn::GetAtt');
+      expect(Array.isArray(roleLogicalId)).toBe(true);
+      const roleId = Array.isArray(roleLogicalId) ? roleLogicalId[0] : undefined;
+      const statements = policies
+        .filter((policy) => {
+          const roles = readField(readField(policy, 'Properties'), 'Roles');
+          return Array.isArray(roles) && roles.some((role) => readField(role, 'Ref') === roleId);
+        })
+        .flatMap(readStatementList);
+      expect(statements).toEqual(expect.arrayContaining([
+        expect.objectContaining({
+          Action: ['dynamodb:ConditionCheckItem', 'dynamodb:DeleteItem', 'dynamodb:GetItem', 'dynamodb:PutItem', 'dynamodb:Query', 'dynamodb:UpdateItem'],
+          Effect: 'Allow',
+          Resource: { 'Fn::GetAtt': ['PlanningTable2A0D4CC5', 'Arn'] },
+        }),
+        expect.objectContaining({
+          Action: ['dynamodb:ConditionCheckItem', 'dynamodb:GetItem'],
+          Effect: 'Allow',
+          Resource: { 'Fn::GetAtt': ['TenantAdministrationTable621D59EB', 'Arn'] },
+        }),
+      ]));
+    }
   });
 
   test('turns request email ingestion on', () => {

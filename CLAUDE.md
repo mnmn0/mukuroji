@@ -14,3 +14,6 @@ Claude Code はこのファイルを読みます。リポジトリの規則は `
   実行して一致を確かめる。一致しない場合はレビューを失敗扱いにして push しない。
 - `AGENTS.md` の「手作業の編集は `apply_patch` を使う」は、Claude Code では Edit / Write
   ツールで代える。
+- pstack（[docs/coding-agents.md](docs/coding-agents.md)）の Skill・playbook と `AGENTS.md` が食い違う場合は
+  `AGENTS.md` に従う。特に push 前レビュー、PR bot レビュー、merge の条件は pstack の
+  opening a PR・shipping・babysit の手順より `AGENTS.md` を優先する。

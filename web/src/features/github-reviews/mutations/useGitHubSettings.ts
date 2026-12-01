@@ -10,6 +10,16 @@ import {
 } from '../api/githubReviews'
 import { useGitHubLoginQuery, useGitHubRepositoryLinksQuery } from '../queries/useGitHubReviewsQueries'
 
+/** Settings an administrator saves for one repository link. */
+export type GitHubRepositoryLinkInput = {
+  /** Team to link to. */
+  teamId: string
+  /** Project of that Team whose viewers read the ingested activity, or absent for every Team viewer. */
+  projectId?: string
+  /** Path patterns of the documents ingested from the default branch. */
+  documentPaths: string[]
+}
+
 /** Failure of the last GitHub settings operation, in the form the panels show. */
 export type GitHubSettingsOperationError = 'login-taken' | 'conflict' | 'not-configured' | 'failed'
 
@@ -119,8 +129,8 @@ export function useGitHubRepositoryLinks(accessToken: string) {
     busyOperation,
     operationError,
     reload: () => mutate(),
-    link: (repository: GitHubRepositoryLink, teamId: string) => {
-      const input = { teamId, ...(repository.revision === undefined ? {} : { expectedRevision: repository.revision }) }
+    link: (repository: GitHubRepositoryLink, link: GitHubRepositoryLinkInput) => {
+      const input = { ...link, ...(repository.revision === undefined ? {} : { expectedRevision: repository.revision }) }
       return run(`link:${repository.repositoryId}`, JSON.stringify(input), (context) =>
         saveGitHubRepositoryLink(accessToken, repository.repositoryId, input, context))
     },

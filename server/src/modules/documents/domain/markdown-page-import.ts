@@ -9,7 +9,7 @@ import {
   DOCUMENT_MAX_TABLE_ROWS,
   DOCUMENT_MAX_TEXT_LENGTH,
 } from './document-limits'
-import { MARKDOWN_BLOCK_BOUNDARY } from './document-content'
+import { MARKDOWN_BLOCK_BOUNDARY, type MarkdownBlockFinder, type MarkdownSourceRange } from './document-content'
 
 /** Most characters of Markdown one page write accepts. */
 export const MARKDOWN_PAGE_IMPORT_MAX_LENGTH = 300_000
@@ -144,11 +144,14 @@ function parseAtxHeading(line: string): { level: number, text: string } | undefi
  *
  * @param source - Markdown text.
  * @param createId - Returns a fresh ID with the given prefix.
+ * @param findBlocks - Finds top-level Markdown blocks with the grammar the page renders with, so
+ *   long paragraph Markdown is split only between blocks.
  * @returns The page body, or why the Markdown cannot become a page.
  */
 export function convertMarkdownToPageBlocks(
   source: string,
   createId: (prefix: string) => string,
+  findBlocks: MarkdownBlockFinder,
 ): MarkdownPageImportResult {
   if (source.length > MARKDOWN_PAGE_IMPORT_MAX_LENGTH) return { ok: false, code: 'too-large' }
   const lines = source.replace(/^\uFEFF/u, '').split(/\r\n?|\n/u)
@@ -161,17 +164,17 @@ export function convertMarkdownToPageBlocks(
   // keeps its definition. A raw HTML block is shown literally up to its end, so Markdown with one
   // stays whole too and nothing inside it becomes a native block.
   // A definition or HTML block may sit inside a list item or quote, so container markers are
-  // removed first; a false match only keeps more Markdown together.
+  // removed first, at every nesting depth; a false match only keeps more Markdown together.
   const keepsWhole = linesOutsideFences(bodyText).some((line) => {
     if (isBlockBoundary(line)) return false
-    const content = stripContainerMarkers(line)
+    const content = stripNestedContainerMarkers(line)
     return REFERENCE_DEFINITION.test(content) || REFERENCE_LABEL_START.test(content) || HTML_BLOCK_START.test(content)
   }) || (
     // A code span may run across lines, and a `<!--` inside it opens no comment. When a line leaves
     // a backtick run unclosed, definitions are also looked for with comment delimiters read as text.
     hasUnclosedBacktickRun(bodyText) && linesOutsideFences(bodyText, false, true).some((line) => {
       if (isBlockBoundary(line)) return false
-      const content = stripContainerMarkers(line)
+      const content = stripNestedContainerMarkers(line)
       return REFERENCE_DEFINITION.test(content) || REFERENCE_LABEL_START.test(content)
     })
   )
@@ -185,7 +188,7 @@ export function convertMarkdownToPageBlocks(
     }
   }
   if (keepsWhole) return whole()
-  const scanned = scanBlocks(bodyLines, createId)
+  const scanned = scanBlocks(bodyLines, createId, findBlocks)
   if (!scanned.ok) return scanned.code === 'keep-whole' ? whole() : { ok: false, code: scanned.code }
   const body = scanned.blocks
   const leadingTitle = title?.text
@@ -277,11 +280,13 @@ function toHeadingLevel(level: number): 1 | 2 | 3 {
  *
  * @param lines - Source lines without line terminators.
  * @param createId - ID factory.
+ * @param findBlocks - Finds top-level Markdown blocks, where long paragraph Markdown may split.
  * @returns Scanned blocks, or a paragraph too long for one block.
  */
 function scanBlocks(
   lines: readonly string[],
   createId: (prefix: string) => string,
+  findBlocks: MarkdownBlockFinder,
 ): { ok: true, blocks: ScannedBlock[] } | { ok: false, code: 'block-too-long' | 'keep-whole' } {
   const blocks: ScannedBlock[] = []
   /** Lines of the paragraph Markdown that is still open. */
@@ -296,7 +301,7 @@ function scanBlocks(
   const flushParagraph = () => {
     paragraph = trimBlankLines(paragraph)
     if (paragraph.length > 0) {
-      for (const text of splitLongParagraph(paragraph.join('\n'))) {
+      for (const text of splitLongParagraph(paragraph.join('\n'), findBlocks)) {
         if (text.length > DOCUMENT_MAX_TEXT_LENGTH) tooLong = true
         blocks.push({ id: createId('paragraph'), type: 'paragraph', text })
       }
@@ -618,17 +623,21 @@ function closesFence(line: string, marker: string): boolean {
 }
 
 /**
- * Splits paragraph Markdown longer than one block holds at blank lines outside code fences. A part
- * that still does not fit is left whole, so the caller refuses it.
+ * Splits paragraph Markdown longer than one block holds at blank lines between its top-level
+ * blocks. A part that still does not fit is left whole, so the caller refuses it.
  *
  * @param text - Paragraph Markdown.
+ * @param findBlocks - Finds the top-level blocks of Markdown.
  * @returns Parts of at most one block's length where blank lines allow it.
  */
-function splitLongParagraph(text: string): string[] {
+function splitLongParagraph(text: string, findBlocks: MarkdownBlockFinder): string[] {
   if (text.length <= DOCUMENT_MAX_TEXT_LENGTH) return [text]
   const parts: string[] = []
   let current = ''
-  for (const section of joinListSections(splitAtBlankLinesOutsideFences(text))) {
+  const blocks = findBlocks(text)
+  // Text the parser cannot read quickly is not split, so it is refused as too long.
+  if (blocks === undefined) return [text]
+  for (const section of splitBetweenBlocks(text, blocks)) {
     const joined = current === '' ? section : `${current}\n\n${section}`
     if (joined.length <= DOCUMENT_MAX_TEXT_LENGTH) {
       current = joined
@@ -641,27 +650,43 @@ function splitLongParagraph(text: string): string[] {
   return parts
 }
 
-/** List item marker at the start of a section. */
-const LIST_ITEM_START = /^(?:[*+-]|\d{1,9}[.)])[ \t]/u
+/**
+ * Splits Markdown into sections at blank lines that lie between two of its top-level blocks, as
+ * the renderer parses them. A list, a fenced or indented code block, an HTML block, or anything
+ * else that runs across a blank line is never split, so each section renders on its own as it
+ * does in the whole text. Sections are whole lines, so indentation is kept.
+ *
+ * @param text - Markdown with no leading or trailing blank line.
+ * @param blocks - Source ranges of the text's top-level blocks, in source order.
+ * @returns Sections in order, without the blank lines between them.
+ */
+function splitBetweenBlocks(text: string, blocks: readonly MarkdownSourceRange[]): string[] {
+  const sections: string[] = []
+  let sectionStart = 0
+  // End of the last line of the open section's blocks.
+  let sectionEnd = 0
+  for (const block of blocks) {
+    const start = text.lastIndexOf('\n', block.start - 1) + 1
+    const nextLineBreak = text.indexOf('\n', Math.max(block.end - 1, start))
+    const end = nextLineBreak === -1 ? text.length : nextLineBreak
+    if (sectionEnd > sectionStart && isBlankLineGap(text.slice(sectionEnd, start))) {
+      sections.push(text.slice(sectionStart, sectionEnd))
+      sectionStart = start
+    }
+    sectionEnd = Math.max(sectionEnd, end)
+  }
+  sections.push(text.slice(sectionStart))
+  return sections
+}
 
 /**
- * Joins sections that are items of one list, so a split never makes two lists that number or
- * space their items differently from the one written.
+ * Tells whether the text between two blocks is one or more blank lines, and nothing else.
  *
- * @param sections - Sections split at blank lines.
- * @returns Sections with each list in one piece.
+ * @param gap - Text from the end of one block's last line to the start of the next block's line.
+ * @returns Whether the blocks are separated by a blank line.
  */
-function joinListSections(sections: readonly string[]): string[] {
-  const joined: string[] = []
-  let previousIsList = false
-  for (const section of sections) {
-    const isList = LIST_ITEM_START.test(section)
-    const previous = joined.at(-1)
-    if (isList && previousIsList && previous !== undefined) joined[joined.length - 1] = `${previous}\n\n${section}`
-    else joined.push(section)
-    previousIsList = isList
-  }
-  return joined
+function isBlankLineGap(gap: string): boolean {
+  return gap.trim() === '' && gap.split('\n').length > 2
 }
 
 /**
@@ -838,6 +863,27 @@ function findBacktickRun(line: string, from: number, length: number): number {
   return -1
 }
 
+/** List marker at the start of a line's content, with the space after it. */
+const NESTED_LIST_MARKER = /^(?:[*+-]|\d{1,9}[.)])[ \t]/u
+
+/**
+ * Removes every quote and list marker in front of a line, however deeply the containers nest, in
+ * one linear pass. A line that is not in a container is only trimmed at the start.
+ *
+ * @param line - Source line.
+ * @returns The line's content after its container markers.
+ */
+function stripNestedContainerMarkers(line: string): string {
+  let position = 0
+  for (;;) {
+    while (line[position] === ' ' || line[position] === '\t' || line[position] === '>') position += 1
+    // A marker is at most nine digits and its delimiter, then a space, so a short slice is enough.
+    const marker = NESTED_LIST_MARKER.exec(line.slice(position, position + 11))
+    if (marker === null) return line.slice(position)
+    position += marker[0].length
+  }
+}
+
 /**
  * Removes the indentation, quote markers, and list marker in front of a line's content.
  *
@@ -858,52 +904,6 @@ function stripContainerMarkers(line: string): string {
 function fenceContent(line: string): string {
   if (/^(?: {4}|\t)/u.test(line)) return line
   return stripContainerMarkers(line)
-}
-
-/**
- * Splits paragraph Markdown into sections at blank lines that are outside fenced code, including
- * fences nested in lists or quotes, and that are followed by an unindented line, so no section
- * starts inside a code block or a list item.
- *
- * @param text - Paragraph Markdown.
- * @returns Sections in order, without the blank lines between them.
- */
-function splitAtBlankLinesOutsideFences(text: string): string[] {
-  const sections: string[] = []
-  let lines: string[] = []
-  let fence: string | undefined
-  let container: FenceContainer = { quoted: false, column: 0 }
-  let comment = false
-  for (const line of text.split('\n')) {
-    if (!comment && fence !== undefined && leavesFenceContainer(line, container)) fence = undefined
-    if (comment) {
-      comment = opensHtmlComment(line, true)
-    } else if (fence !== undefined) {
-      if (closesNestedFence(line, fence, container)) fence = undefined
-    } else if (line.trim() === '') {
-      if (lines.length > 0) sections.push(lines.join('\n'))
-      lines = []
-      continue
-    } else {
-      const open = readFenceOpening(fenceContent(line))
-      if (open !== undefined) {
-        fence = open
-        container = readFenceContainer(line)
-      } else {
-        comment = opensHtmlComment(line, false)
-      }
-    }
-    lines.push(line)
-  }
-  if (lines.length > 0) sections.push(lines.join('\n'))
-  // An indented section continues the list item or code before it, so it is never split off.
-  const merged: string[] = []
-  for (const section of sections) {
-    const previous = merged.at(-1)
-    if (previous !== undefined && /^[ \t]/u.test(section)) merged[merged.length - 1] = `${previous}\n\n${section}`
-    else merged.push(section)
-  }
-  return merged
 }
 
 /**

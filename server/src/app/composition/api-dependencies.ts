@@ -8,6 +8,7 @@ import type {
   WorkItemRelationMutationResponse,
   WorkItemRelationType,
 } from '@mukuroji/contracts'
+import { createAgentTelemetryAnalyticsSink } from './agent-telemetry-analytics'
 import {
   createProductionGitHubIntegrationDependencies,
   createTestGitHubIntegrationDependencies,
@@ -42,6 +43,7 @@ import {
   DEFAULT_WORKSPACE_FILE_TYPE_SETTINGS,
   DEFAULT_WORKSPACE_TIME_ENTRY_CATEGORY_SETTINGS,
   DEFAULT_WORKSPACE_WORK_PHASE_SETTINGS,
+  DEFAULT_WORKSPACE_INVESTMENT_CATEGORY_SETTINGS,
   DEFAULT_WORKSPACE_CALENDAR_SETTINGS,
   DEFAULT_WORKSPACE_TIME_ZONE,
   listJapanesePublicHolidays,
@@ -174,6 +176,7 @@ import {
   InMemoryAgentRunArtifactStatusStore,
   InMemoryAgentRunStore,
   InMemoryAgentRunUsageStore,
+  disabledAgentTelemetryAnalyticsSink,
 } from '../../modules/agent-runs'
 import { DynamoDbNotificationsClient } from '../../modules/notifications/notifications'
 import {
@@ -231,6 +234,7 @@ import {
   DynamoDbWorkCalendarStore,
   InMemoryWorkCalendarStore,
   createProductionTenantExportDownloadClient,
+  createTenantProfileRevisionConditionCheck,
   type TenantLifecycleEnforcement,
 } from '../../modules/tenant-administration'
 import { loadServerDynamoDbResourceConfig } from '../../infrastructure/config/server-resource-config'
@@ -744,6 +748,7 @@ export function createProductionWorkItemDependencies(
       createDynamoDbDocumentClient(),
       loadServerConfig().environment.AGENT_RUNS_TABLE_NAME ?? 'mukuroji-agent-runs-local',
     ),
+    agentTelemetryAnalytics: createAgentTelemetryAnalyticsSink(loadServerConfig().environment),
     agentRunArtifactStatuses: new DynamoDbAgentRunArtifactStatusStore(
       createDynamoDbDocumentClient(),
       loadServerConfig().environment.AGENT_RUNS_TABLE_NAME ?? 'mukuroji-agent-runs-local',
@@ -1997,6 +2002,21 @@ export function createProductionAppDependencies(): AppDependencies {
       readWorkPhases: async (workspaceId) =>
         (await workspace.tenantAdministration.getProfile(workspaceId))?.workPhases ??
           DEFAULT_WORKSPACE_WORK_PHASE_SETTINGS,
+      readInvestmentCategories: async (workspaceId) =>
+        (await workspace.tenantAdministration.getProfile(workspaceId))?.investmentCategories ??
+          DEFAULT_WORKSPACE_INVESTMENT_CATEGORY_SETTINGS,
+      // The check fails the assignment write when the profile changes before it commits (ADR 0116).
+      readInvestmentCategoriesForWrite: async (workspaceId) => {
+        const profile = await workspace.tenantAdministration.getProfile(workspaceId)
+        return {
+          settings: profile?.investmentCategories ?? DEFAULT_WORKSPACE_INVESTMENT_CATEGORY_SETTINGS,
+          conditionCheck: createTenantProfileRevisionConditionCheck(
+            loadServerDynamoDbResourceConfig().tenantAdministrationTableName,
+            workspaceId,
+            profile?.revision,
+          ),
+        }
+      },
       readTimeZone: async (workspaceId) =>
         (await workspace.tenantAdministration.getProfile(workspaceId))?.calendar?.timeZone ??
           DEFAULT_WORKSPACE_TIME_ZONE,
@@ -2131,6 +2151,7 @@ export function createTestAppDependencies(): AppDependencies {
       analytics: new InMemoryAnalyticsRepository(),
       agentRuns: new InMemoryAgentRunStore(),
       agentRunUsage: new InMemoryAgentRunUsageStore(),
+      agentTelemetryAnalytics: disabledAgentTelemetryAnalyticsSink,
       agentRunArtifactStatuses: new InMemoryAgentRunArtifactStatusStore(),
       requestIntake,
     },
@@ -2245,6 +2266,7 @@ export function overrideAppDependencies(
         : {}),
       ...(overrides.agentRuns ? { agentRuns: overrides.agentRuns } : {}),
       ...(overrides.agentRunUsage ? { agentRunUsage: overrides.agentRunUsage } : {}),
+      ...(overrides.agentTelemetryAnalytics ? { agentTelemetryAnalytics: overrides.agentTelemetryAnalytics } : {}),
       ...(overrides.agentRunArtifactStatuses ? { agentRunArtifactStatuses: overrides.agentRunArtifactStatuses } : {}),
       ...(overrides.focusState ? { focusState: overrides.focusState } : {}),
       ...(overrides.workspaceSearch
