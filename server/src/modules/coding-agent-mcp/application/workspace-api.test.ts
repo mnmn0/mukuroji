@@ -54,6 +54,7 @@ function apiWithFailingKeyRead() {
     listDocuments: unexpected,
     workItemDocuments: unexpected,
     getDocument: unexpected,
+    findAskCandidates: unexpected,
     createDocument: unexpected,
     updateDocument: unexpected,
   }

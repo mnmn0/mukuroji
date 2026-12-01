@@ -27,6 +27,7 @@ const taskLabelKeys: Record<AiAssistanceTask, MessageKey> = {
   search: 'ai.settings.policy.task.search',
   summary: 'ai.settings.policy.task.summary',
   triage: 'ai.settings.policy.task.triage',
+  ask: 'ai.settings.policy.task.ask',
 }
 
 /**

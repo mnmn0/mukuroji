@@ -952,6 +952,12 @@ const enterpriseRoutePermissionRules = [
     pathPattern: '/api/ai-assistance/generations*',
     permission: 'workspace.read',
   },
+  // Finding sources for a question only reads; each source is checked again at its own scope.
+  {
+    method: 'POST',
+    pathPattern: '/api/ask/candidates',
+    permission: 'workspace.read',
+  },
   {
     method: 'GET',
     pathPattern: '/api/ai-assistance*',

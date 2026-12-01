@@ -21,6 +21,7 @@ import {
   type AiAssistancePreference,
   type DecideAiAssistanceGenerationRequest,
   type GenerateAiAssistanceRequest,
+  isWorkspaceAskExternalUrl,
 } from '@mukuroji/contracts'
 import { z } from 'zod'
 import {
@@ -156,9 +157,12 @@ const generationAttemptAuditCitationSchema = z.object({
     'work-item',
     'document',
     'planning-target',
+    'slack-message',
+    'work-item-comment',
   ]),
   label: z.string().trim().min(1).max(500),
   href: z.string().trim().min(1).max(2_000).refine(isSafeApplicationHref),
+  externalUrl: z.string().refine(isWorkspaceAskExternalUrl).optional(),
   excerpt: z.string().trim().max(2_000).optional(),
   capturedRevision: z.number().int().min(0),
 }).strict()
@@ -188,7 +192,7 @@ const generationAttemptAuditSchema = z.object({
 })
 
 const generationAttemptSchema = z.object({
-  task: z.enum(['triage', 'summary', 'search', 'planning']),
+  task: z.enum(['triage', 'summary', 'search', 'planning', 'ask']),
   modelId: z.string().min(1).max(256),
   promptVersion: z.string().min(1).max(256),
   traceId: z.string().min(1).max(256),
@@ -3329,7 +3333,7 @@ const monthlyUsageItemSchema = z.object({
   recordKey: z.string().startsWith(MONTHLY_USAGE_RECORD_PREFIX),
   recordType: z.literal('ai-assistance-monthly-usage'),
   scope: z.enum(['workspace', 'task', 'member']),
-  task: z.enum(['triage', 'summary', 'search', 'planning']).optional(),
+  task: z.enum(['triage', 'summary', 'search', 'planning', 'ask']).optional(),
   memberId: z.string().min(1).optional(),
   month: z.string(),
   generationCount: z.number().int().min(0),

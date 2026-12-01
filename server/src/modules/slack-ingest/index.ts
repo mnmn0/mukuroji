@@ -24,7 +24,14 @@ export {
   type SlackInteractionRequest,
   type SlackInteractionResponse,
 } from './application/slack-decision-shortcut'
-export { listWorkItemSlackMessages, type SlackMessageReadPorts } from './application/slack-message-read'
+export {
+  listWorkItemSlackMessages,
+  readSlackMessageSource,
+  searchSlackMessages,
+  type SlackMessageMatch,
+  type SlackMessageReadPorts,
+  type SlackMessageSourceRead,
+} from './application/slack-message-read'
 export { runSlackIngestJob, type SlackIngestWorkerPorts } from './application/slack-ingest-worker'
 export type {
   SlackIngestConfig,

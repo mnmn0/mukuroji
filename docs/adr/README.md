@@ -145,5 +145,6 @@
 | [0121](0121-retry-retired-channel-webhook-deletion.md) | 削除・差し替えた channel 投稿先の古い Webhook secret の削除を再試行する | 提案 |
 | [0122](0122-charter-owner-sync-use-case-and-streamed-project-customer-links.md) | Charter owner の同期を Planning の use case に置き、Project ごとの顧客リンクは件数上限なしで数える | 提案 |
 | [0123](0123-team-update-target-direct-planning-grants.md) | Team の近況では Team に付与された Planning の権限を member の操作に使い、Web にもその付与を渡す | 提案 |
+| [0124](0124-workspace-ask-lexical-sources.md) | 質問への回答は常設の index を持たず、読める根拠を既存の検索と Slack の写しから都度集めて AI に渡す | 提案 |
 | [0125](0125-slack-decision-shortcut.md) | Slack の message shortcut「決定として記録」は interactivity の受け口で受け、Slack 利用者をメールアドレスで member に対応づけて、その member の権限で意思決定ログに記録する | 提案 |
 | [0127](0127-adopt-pstack-claude-code-plugin.md) | Claude Code の作業の土台に Cursor 公式の pstack plugin を commit 固定で採用する | 提案 |

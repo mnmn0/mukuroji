@@ -9,8 +9,8 @@ test('preserves the complete HTTP method and canonical path inventory', () => {
     .map(({ method, path }) => `${method} ${path}`)
     .sort()
 
-  expect(inventory).toHaveLength(715)
-  expect(new Set(inventory).size).toBe(711)
+  expect(inventory).toHaveLength(717)
+  expect(new Set(inventory).size).toBe(713)
   expect(inventory).toContain('POST /api/client-errors')
   expect(inventory).toContain('GET /api/customers/project-links')
   expect(inventory).toContain('GET /api/v1/projects/:projectId/charter')
@@ -258,6 +258,9 @@ test('preserves the complete HTTP method and canonical path inventory', () => {
   expect(inventory).toContain('PUT /api/workspace/slack-ingest/settings')
   expect(inventory).toContain('PUT /api/workspace/slack-ingest/channels/:channelId/target')
   expect(inventory).toContain('GET /api/teams/:teamId/issues/:issueId/slack-messages')
+  // Questions (#829, ADR 0124): source candidates for the Web and for coding agents.
+  expect(inventory).toContain('POST /api/ask/candidates')
+  expect(inventory).toContain('POST /api/v1/ask/candidates')
   // Attachment refs for coding agents (#409).
   expect(inventory).toContain('GET /api/v1/work-items/:workItemId/attachments')
   expect(inventory).toContain('GET /api/v1/work-items/:workItemId/attachments/:fileId/download')
@@ -269,6 +272,6 @@ test('preserves the complete HTTP method and canonical path inventory', () => {
   expect(inventory).toContain('DELETE /api/workspace/github/logins/:login')
   expect(inventory).toContain('GET /api/teams/:teamId/issues/:issueId/github-activity')
   expect(createHash('sha256').update(inventory.join('\n')).digest('hex')).toBe(
-    'df48cc193071ed0b494806f3b17ad68efc9ac7c93519c1a382be6f9806bfd4a4',
+    'deaa76eb4e11b2d280b07e94b6fa38aceb6d9ea363c6fad86a8edac953ce49a1',
   )
 })

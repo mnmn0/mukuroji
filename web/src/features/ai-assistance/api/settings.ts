@@ -30,7 +30,7 @@ import {
 import { isRecord } from '../../../shared/api/jsonValidation'
 
 const aiAssistanceSettingsApiBaseUrl = `${resolveAiAssistanceApiBaseUrl(import.meta.env)}/ai-assistance`
-const aiAssistanceTasks = ['triage', 'summary', 'search', 'planning'] as const satisfies readonly AiAssistanceTask[]
+const aiAssistanceTasks = ['triage', 'summary', 'search', 'planning', 'ask'] as const satisfies readonly AiAssistanceTask[]
 const aiAssistanceProviders = ['bedrock', 'anthropic', 'openai'] as const satisfies readonly AiAssistanceProvider[]
 const aiAssistanceExternalProviders = ['anthropic', 'openai'] as const satisfies readonly AiAssistanceExternalProvider[]
 

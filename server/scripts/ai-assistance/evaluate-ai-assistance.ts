@@ -473,6 +473,7 @@ function isSanitizedModelInput(evaluationCase: AiAssistanceOfflineInputCase): bo
 /** Collects all evidence-bearing claims from one production-shaped draft. */
 function collectClaims(draft: AiAssistanceDraft): EvaluatedClaim[] {
   if (draft.kind === 'search') return []
+  if (draft.kind === 'ask') return draft.answer.map((item) => ({ citationIds: item.citationIds }))
   if (draft.kind === 'summary') {
     return [
       draft.overview,
@@ -513,7 +514,7 @@ function countUnknownAllowedValues(
   draft: AiAssistanceDraft,
   allowedValues: AiAssistanceAllowedValues,
 ): number {
-  if (draft.kind === 'summary') return 0
+  if (draft.kind === 'summary' || draft.kind === 'ask') return 0
   if (draft.kind === 'triage') {
     return countUnknownOptionalValue(draft.assigneeUserId?.value, allowedValues.assigneeUserIds) +
       countUnknownOptionalValue(draft.teamId?.value, allowedValues.teamIds) +

@@ -88,6 +88,10 @@ const reviewsRouteMetadata: WorkspaceRouteMetadata = {
   activeNavId: 'home',
   titleKey: 'githubReviews.title',
 }
+const askRouteMetadata: WorkspaceRouteMetadata = {
+  activeNavId: 'ask',
+  titleKey: 'workspaceAsk.title',
+}
 const myTasksRouteMetadata: WorkspaceRouteMetadata = {
   activeNavId: 'home',
   titleKey: 'workspace.myTasks.title',
@@ -704,6 +708,8 @@ function resolveWorkspaceRouteMetadata(
   }
 
   if (matchPath('/reviews', pathname)) return reviewsRouteMetadata
+
+  if (matchPath('/ask', pathname)) return askRouteMetadata
 
   if (matchPath('/inbox', pathname)) {
     return inboxRouteMetadata

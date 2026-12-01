@@ -10,6 +10,7 @@ import {
   type AiAssistanceTask,
   type DocumentComment,
   type DocumentDetail,
+  type EnterprisePermissionId,
   type GenerateAiAssistanceRequest,
   type RequestSubmission,
   type TriageEntry,
@@ -23,6 +24,7 @@ import { AiAssistanceError } from '../modules/ai-assistance'
 import { InMemoryPlanningClient } from '../modules/planning/planning'
 import type { TriageCompositionClient } from '../app/composition/app-dependencies'
 import { InMemoryEnterpriseIdentityClient } from '../modules/enterprise-identity/enterprise-identity'
+import { InMemorySlackIngestStore } from '../modules/slack-ingest/adapter-out/in-memory/in-memory-slack-ingest-store'
 import type { RequestIntakeClient } from '../modules/request-intake'
 import type { TeamIssueResponseItem } from '../modules/work-items'
 import type { WorkspaceMember } from '../modules/workspace-access'
@@ -618,6 +620,47 @@ function createPiiRequestSubmission(): RequestSubmission {
 afterEach(() => {
   resetTestApp()
 })
+
+/** One custom role granted to the test member for question answering tests. */
+type AskRoleGrant = {
+  /** Permissions of the role. */
+  permissions: EnterprisePermissionId[]
+  /** Where the role is granted: the Workspace, or the refero Project. */
+  scope: 'workspace' | 'project'
+}
+
+/**
+ * Creates an Enterprise identity whose only grants are the given custom roles.
+ *
+ * @param grants - Roles and where each is granted.
+ * @returns In-memory Enterprise identity client for the authenticated test member.
+ */
+async function createAskRoleIdentity(grants: readonly AskRoleGrant[]): Promise<InMemoryEnterpriseIdentityClient> {
+  const workspaceId = 'user#demo@example.com'
+  const identity = new InMemoryEnterpriseIdentityClient()
+  for (const [index, grant] of grants.entries()) {
+    await identity.putCustomRole({
+      workspaceId, roleId: `custom:ask-role-${index}`, name: `ask-role-${index}`, permissions: grant.permissions,
+      guestAssignable: false, revision: 1, createdAt: NOW, updatedAt: NOW,
+    })
+  }
+  const readSnapshot = identity.getSnapshot.bind(identity)
+  identity.getSnapshot = async (currentWorkspaceId) => ({
+    ...await readSnapshot(currentWorkspaceId),
+    roleAssignments: grants.map((grant, index) => ({
+      workspaceId,
+      assignmentId: `ask-role-${index}-assignment`,
+      principalKind: 'member' as const,
+      principalId: 'demo@example.com',
+      roleId: `custom:ask-role-${index}` as const,
+      scope: grant.scope === 'workspace'
+        ? { workspaceId, kind: 'workspace' as const }
+        : { workspaceId, kind: 'project' as const, targetId: 'refero' },
+      source: 'direct' as const,
+    })),
+  })
+  return identity
+}
 
 describe('AI assistance API composition', () => {
   test('returns 401 without reaching the AI service', async () => {
@@ -2048,6 +2091,229 @@ describe('AI assistance API composition', () => {
     })
 
     expect(response.status).toBe(201)
+  })
+
+  test('answers a question from a Work Item readable only through a Project-scoped Enterprise role', async () => {
+    configureFakeProjectClients(true, {
+      projectAccesses: [{ projectId: 'refero', role: 'viewer' }],
+      role: 'viewer',
+      workspaceRole: 'member',
+    })
+    const identity = await createAskRoleIdentity([
+      { permissions: ['workspace.read'], scope: 'workspace' },
+      { permissions: ['work-items.read'], scope: 'project' },
+    ])
+    let resolvedWorkItem = false
+    setTestAppDependencies({
+      enterpriseIdentity: identity,
+      aiAssistanceService: createAiService({
+        async generate(actor, request, authorization) {
+          const resolved = await authorization.resolveContext({ actor, request })
+          resolvedWorkItem = resolved.citations.some((citation) => citation.sourceType === 'work-item')
+          return createWithheldGeneration(request.task, 'source-changed')
+        },
+      }),
+    })
+    const issue = createBulkRecoveryIssue()
+
+    const response = await app.request('/api/ai-assistance/generations', {
+      method: 'POST',
+      headers: createAiHeaders(),
+      body: JSON.stringify({
+        task: 'ask',
+        locale: 'ja',
+        question: 'この Work Item の状況は?',
+        sources: [{ type: 'work-item', teamId: issue.teamId, workItemId: issue.id, expectedRevision: issue.revision }],
+      }),
+    })
+
+    expect(response.status).toBe(201)
+    expect(resolvedWorkItem).toBe(true)
+  })
+
+  test('keeps other Work Items out of a question prompt while Planning still offers them', async () => {
+    configureFakeProjectClients(true, {
+      teamIssueCount: 2,
+      projectAccesses: [{ projectId: 'refero', role: 'viewer' }],
+      role: 'viewer',
+      workspaceRole: 'member',
+    })
+    const prompts = new Map<string, string>()
+    setTestAppDependencies({
+      aiAssistanceService: createAiService({
+        async generate(actor, request, authorization) {
+          const resolved = await authorization.resolveContext({ actor, request })
+          prompts.set(request.task, resolved.promptContext)
+          return createWithheldGeneration(request.task, 'source-changed')
+        },
+      }),
+    })
+    const issue = createBulkRecoveryIssue()
+    const source = { type: 'work-item', teamId: issue.teamId, workItemId: issue.id, expectedRevision: issue.revision }
+
+    const askResponse = await app.request('/api/ai-assistance/generations', {
+      method: 'POST',
+      headers: { ...createAiHeaders(), 'Idempotency-Key': 'ai-ask-selected-only' },
+      body: JSON.stringify({ task: 'ask', locale: 'ja', question: 'この Work Item の状況は?', sources: [source] }),
+    })
+    const planningResponse = await app.request('/api/ai-assistance/generations', {
+      method: 'POST',
+      headers: { ...createAiHeaders(), 'Idempotency-Key': 'ai-planning-candidates' },
+      body: JSON.stringify({ task: 'planning', locale: 'ja', source }),
+    })
+
+    expect(askResponse.status).toBe(201)
+    expect(planningResponse.status).toBe(201)
+    expect(prompts.get('planning')).toContain('Work Item 1')
+    expect(prompts.get('ask')).toContain(issue.id)
+    expect(prompts.get('ask')).not.toContain('Work Item 1')
+    expect(prompts.get('ask')).not.toContain('work-item-1')
+  })
+
+  test('withholds a question answer after its Slack source is deleted', async () => {
+    configureFakeProjectClients(true)
+    const workspaceId = 'user#demo@example.com'
+    const channelId = 'C0ASKSRC01'
+    const ts = `${Math.floor(Date.now() / 1000) - 3_600}.000100`
+    const now = new Date().toISOString()
+    const store = new InMemorySlackIngestStore()
+    await store.recordMembership(workspaceId, { channelId, name: 'release', isPrivate: false, membership: 'joined', now })
+    await store.setChannelTarget(workspaceId, channelId, { kind: 'team', teamId: 'core-team' }, 0, { context: { actor: 'admin' }, now })
+    await store.putMessage(workspaceId, {
+      channelId,
+      ts,
+      userId: 'U012345678',
+      text: 'QA found a blocker.',
+      version: ts,
+      keys: [],
+      permalink: `https://example.slack.com/archives/${channelId}/p1`,
+      expiresAt: Math.floor(Date.now() / 1000) + 86_400,
+    }, 1, 0)
+    let reason: string | undefined
+    const slackIngest = getTestAppDependencies().developerPlatform.slackIngest
+    setTestAppDependencies({
+      slackIngest: { ...slackIngest, store },
+      aiAssistanceService: createAiService({
+        async generate(actor, request, authorization) {
+          const resolved = await authorization.resolveContext({ actor, request })
+          await store.deleteMessage(workspaceId, { channelId, ts }, `${Number(ts) + 1}`)
+          const current = await authorization.isAuthorizationCurrent({
+            actor,
+            request,
+            authorizationToken: resolved.authorizationToken,
+          })
+          reason = current.current ? undefined : current.reason
+          return createWithheldGeneration(request.task, 'source-changed')
+        },
+      }),
+    })
+
+    const response = await app.request('/api/ai-assistance/generations', {
+      method: 'POST',
+      headers: { ...createAiHeaders(), 'Idempotency-Key': 'ai-ask-deleted-slack' },
+      body: JSON.stringify({
+        task: 'ask',
+        locale: 'en',
+        question: 'Why was the release delayed?',
+        sources: [{ type: 'slack-message', channelId, ts, expectedRevision: 1 }],
+      }),
+    })
+
+    expect(response.status).toBe(201)
+    expect(reason).toBe('source-changed')
+  })
+
+  test('reports a question answer whose Slack channel the member can no longer read as a permission change', async () => {
+    configureFakeProjectClients(true)
+    const workspaceId = 'user#demo@example.com'
+    const channelId = 'C0ASKSRC02'
+    const ts = `${Math.floor(Date.now() / 1000) - 3_600}.000100`
+    const now = new Date().toISOString()
+    const store = new InMemorySlackIngestStore()
+    await store.recordMembership(workspaceId, { channelId, name: 'release', isPrivate: false, membership: 'joined', now })
+    await store.setChannelTarget(workspaceId, channelId, { kind: 'team', teamId: 'core-team' }, 0, { context: { actor: 'admin' }, now })
+    await store.putMessage(workspaceId, {
+      channelId,
+      ts,
+      userId: 'U012345678',
+      text: 'QA found a blocker.',
+      version: ts,
+      keys: [],
+      permalink: `https://example.slack.com/archives/${channelId}/p1`,
+      expiresAt: Math.floor(Date.now() / 1000) + 86_400,
+    }, 1, 0)
+    let reason: string | undefined
+    const slackIngest = getTestAppDependencies().developerPlatform.slackIngest
+    setTestAppDependencies({
+      slackIngest: { ...slackIngest, store },
+      aiAssistanceService: createAiService({
+        async generate(actor, request, authorization) {
+          const resolved = await authorization.resolveContext({ actor, request })
+          // The channel now belongs to a Team the member cannot read.
+          await store.setChannelTarget(workspaceId, channelId, { kind: 'team', teamId: 'hidden-team' }, 1, { context: { actor: 'admin' }, now })
+          const current = await authorization.isAuthorizationCurrent({
+            actor,
+            request,
+            authorizationToken: resolved.authorizationToken,
+          })
+          reason = current.current ? undefined : current.reason
+          return createWithheldGeneration(request.task, 'permission-changed')
+        },
+      }),
+    })
+
+    const response = await app.request('/api/ai-assistance/generations', {
+      method: 'POST',
+      headers: { ...createAiHeaders(), 'Idempotency-Key': 'ai-ask-hidden-slack' },
+      body: JSON.stringify({
+        task: 'ask',
+        locale: 'en',
+        question: 'Why was the release delayed?',
+        sources: [{ type: 'slack-message', channelId, ts, expectedRevision: 1 }],
+      }),
+    })
+
+    expect(response.status).toBe(201)
+    expect(reason).toBe('permission-changed')
+  })
+
+  test('refuses a Work Item source in a question when the member lacks work-items.read', async () => {
+    configureFakeProjectClients(true, {
+      projectAccesses: [{ projectId: 'refero', role: 'viewer' }],
+      role: 'viewer',
+      workspaceRole: 'member',
+    })
+    let resolveError: unknown
+    setTestAppDependencies({
+      enterpriseIdentity: await createAskRoleIdentity([
+        { permissions: ['workspace.read', 'teams.read', 'documents.read'], scope: 'workspace' },
+      ]),
+      aiAssistanceService: createAiService({
+        async generate(actor, request, authorization) {
+          try {
+            await authorization.resolveContext({ actor, request })
+          } catch (error) {
+            resolveError = error
+          }
+          return createWithheldGeneration(request.task, 'source-changed')
+        },
+      }),
+    })
+    const issue = createBulkRecoveryIssue()
+
+    await app.request('/api/ai-assistance/generations', {
+      method: 'POST',
+      headers: createAiHeaders(),
+      body: JSON.stringify({
+        task: 'ask',
+        locale: 'ja',
+        question: 'この Work Item の状況は?',
+        sources: [{ type: 'work-item', teamId: issue.teamId, workItemId: issue.id, expectedRevision: issue.revision }],
+      }),
+    })
+
+    expect(resolveError).toBeInstanceOf(AiAssistanceError)
+    expect(resolveError).toMatchObject({ code: 'AiAssistanceDisabled' })
   })
 
   test('keeps a source-only member alias grounded after Summary omits the directory', async () => {

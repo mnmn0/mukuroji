@@ -17,5 +17,6 @@ export const coreMessages = {
   'sidebar.nav.focus': 'Focus',
   'sidebar.nav.updates': 'Updates',
   'sidebar.nav.reviews': 'Reviews',
+  'sidebar.nav.ask': 'Ask',
 } as const
 // Update Feed navigation is separate from the event Inbox.
