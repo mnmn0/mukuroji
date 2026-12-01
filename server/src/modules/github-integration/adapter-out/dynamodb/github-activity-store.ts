@@ -20,6 +20,7 @@ import type {
   GitHubStoredActivity,
   GitHubStoredDocumentVersion,
 } from '../../application/ports'
+import { GITHUB_PULL_REQUEST_ACTIVITY_KIND_MAX } from '../../application/ports'
 import {
   githubActivityItemKey,
   type GitHubActivityItemType,
@@ -1184,6 +1185,8 @@ function isPullRequestResume(value: unknown): value is GitHubPullRequestResume {
   return typeof value === 'object' && value !== null && 'number' in value && 'from' in value && 'head' in value &&
     typeof value.number === 'number' && Number.isSafeInteger(value.number) && value.number > 0 &&
     typeof value.from === 'number' && Number.isSafeInteger(value.from) && value.from > 0 &&
+    // A position at or past every item the gateway lists would skip them all.
+    value.from < GITHUB_PULL_REQUEST_ACTIVITY_KIND_MAX * 2 &&
     typeof value.head === 'string' && /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/u.test(value.head)
 }
 

@@ -32,6 +32,7 @@ import type {
   GitHubPullRequestReadResult,
   GitHubRepositoryReference,
 } from '../../application/ports'
+import { GITHUB_PULL_REQUEST_ACTIVITY_KIND_MAX } from '../../application/ports'
 
 /** The only host the gateway calls. */
 const GITHUB_API_ORIGIN = 'https://api.github.com'
@@ -83,10 +84,10 @@ const SMALLER_ACTIVITY_PAGE_SIZES: ReadonlyMap<number, number> = new Map([[100, 
 const ACTIVITY_PAGES_MAX = 10
 
 /** Pages of reviews a comparison reads for one pull request. */
-const PULL_REQUEST_REVIEW_PAGES_MAX = 3
+const PULL_REQUEST_REVIEW_PAGES_MAX = GITHUB_PULL_REQUEST_ACTIVITY_KIND_MAX / ACTIVITY_PAGE_SIZE
 
 /** Pages of check suites a comparison reads for one pull request's head commit. */
-const CHECK_SUITE_PAGES_MAX = 3
+const CHECK_SUITE_PAGES_MAX = GITHUB_PULL_REQUEST_ACTIVITY_KIND_MAX / ACTIVITY_PAGE_SIZE
 
 /** A commit SHA: SHA-1, or SHA-256 in repositories that use it. */
 const COMMIT_SHA_PATTERN = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/u

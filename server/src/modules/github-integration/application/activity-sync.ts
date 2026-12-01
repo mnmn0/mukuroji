@@ -195,7 +195,7 @@ export async function compareGitHubRepository(
   // their own positions, cannot leave them unread run after run.
   let documentsLeft = false
   try {
-    documentsLeft = await compareDocuments(dependencies, workspaceId, link, reference, writer, clock)
+    documentsLeft = await compareDocuments(dependencies, workspaceId, link, reference, writer, clock, failures)
   } catch (error) {
     failures.push(error)
   }
@@ -715,8 +715,9 @@ export async function purgeUnlinkedGitHubActivity(
  * @param reference - Repository.
  * @param writer - Writer of this run.
  * @param clock - Clock of this run.
+ * @param failures - Failures of this run; the first document read that failed is added after the
+ *   others and the removals are written, so the cursor still records the documents left.
  * @returns Whether documents were left unread or copies left to remove for lack of time.
- * @throws The first document read that failed, after the others and the removals are written.
  */
 async function compareDocuments(
   dependencies: GitHubActivityDependencies,
@@ -725,6 +726,7 @@ async function compareDocuments(
   reference: GitHubRepositoryReference,
   writer: Writer,
   clock: RunClock,
+  failures: unknown[],
 ): Promise<boolean> {
   const branch = await dependencies.gateway.readDefaultBranch(reference)
   if (branch === null) return false
@@ -773,7 +775,7 @@ async function compareDocuments(
       await writer.apply(documentIdentity(link, version.path), null, listedAt)
     }
   }
-  if (reads.error !== undefined) throw reads.error
+  if (reads.error !== undefined) failures.push(reads.error)
   return left
 }
 

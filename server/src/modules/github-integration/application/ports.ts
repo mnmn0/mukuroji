@@ -636,6 +636,12 @@ export type GitHubRecheckPosition = {
   itemId?: string
 }
 
+/**
+ * Most reviews, and most check suites, a comparison reads for one pull request: the gateway reads
+ * up to this many of each, so a saved position past both together cannot have been written.
+ */
+export const GITHUB_PULL_REQUEST_ACTIVITY_KIND_MAX = 300
+
 /** Where writing the reviews and check suites of one pull request continues. */
 export type GitHubPullRequestResume = {
   /** Pull request number. */

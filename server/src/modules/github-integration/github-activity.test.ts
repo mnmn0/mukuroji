@@ -1554,6 +1554,19 @@ test('reads the documents after one that fails, and reports the failure once the
   expect((await store.getActivity(WORKSPACE_ID, { repositoryId: '42', itemType: 'document', itemId: githubDocumentItemId('docs/b.md') }))?.kind).toBe('record')
 })
 
+test('keeps the documents left unread after a failed read for the next hourly run, and reports the failure', async () => {
+  const { store, gateway, dependencies } = await fixtures()
+  gateway.files = [{ path: 'docs/a.md', blobSha: '1'.repeat(40) }, { path: 'docs/b.md', blobSha: '2'.repeat(40) }]
+  // The failed read takes past half the run's time, so b is left unread.
+  let time = Date.parse('2026-11-28T05:00:00Z')
+  gateway.readDocument = async () => {
+    time += 61_000
+    throw new Error('GitHub is unavailable.')
+  }
+  await expect(compareGitHubRepository({ ...dependencies, clock: () => new Date(time) }, WORKSPACE_ID, link, reference, new Date(time))).rejects.toThrow('GitHub is unavailable.')
+  expect((await store.listIngestCursors(WORKSPACE_ID))[0]?.unfinished).toBe(true)
+})
+
 test('continues at the next hourly run when the default branch changes while it has no changed documents', async () => {
   const { store, gateway, dependencies } = await fixtures()
   gateway.files = []
@@ -1772,7 +1785,8 @@ test('saves a comparison cursor only while the tenant takes writes', async () =>
       transactions.push(command)
       throw Object.assign(new Error('Transaction cancelled'), {
         name: 'TransactionCanceledException',
-        CancellationReasons: [{ Code: 'None' }, { Code: 'ConditionalCheckFailed' }],
+        // Only the tenant check fails.
+        CancellationReasons: [{ Code: 'None' }, { Code: 'None' }, { Code: 'ConditionalCheckFailed' }],
       })
     },
   })
@@ -1991,6 +2005,7 @@ test('fails closed on a cursor whose times are not the UTC times the store write
     { ...valid, pullRequestResume: [] },
     { ...valid, pullRequestResume: { number: 12, from: 3, head: HEAD_SHA } },
     { ...valid, pullRequestResume: [{ number: 12, from: 0, head: HEAD_SHA }] },
+    { ...valid, pullRequestResume: [{ number: 12, from: 600, head: HEAD_SHA }] },
     { ...valid, pullRequestResume: [{ number: '12', from: 3, head: HEAD_SHA }] },
     { ...valid, pullRequestResume: [{ number: 12, from: 3 }] },
     { ...valid, pullRequestResume: [{ number: 12, from: 3, head: 'main' }] },
