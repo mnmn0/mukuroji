@@ -145,6 +145,29 @@ test('retries a rate limited 403 but treats a plain 403 as a repository the inst
   await expect(gateway.readRepositoryName(reference)).rejects.toMatchObject({ code: 'GitHubRateLimited', retryable: true })
 })
 
+test('looks up a repository by its current name without following a rename', async () => {
+  let answer: Response = json(200, { id: 43, full_name: 'Acme/Lib', private: false })
+  const requests: { url: string, redirect: RequestRedirect | undefined }[] = []
+  const fetchImplementation: GitHubFetch = async (url, init) => {
+    if (url.endsWith('/access_tokens')) return json(201, { token: 'ghs_installation', expires_at: '2026-11-28T02:00:00Z' })
+    requests.push({ url, redirect: init?.redirect })
+    return answer
+  }
+  const gateway = new GitHubAppHttpGateway(new CachedGitHubAppCredentialSource(async () => secret), fetchImplementation, () => Date.parse('2026-11-28T01:00:00Z'))
+  expect(await gateway.readRepositoryIdByName('7', 'acme/lib')).toBe('43')
+  expect(requests).toEqual([{ url: 'https://api.github.com/repos/acme/lib', redirect: 'manual' }])
+  // A renamed repository's old name redirects, and the name it redirects from does not count.
+  answer = new Response(null, { status: 301, headers: { location: 'https://api.github.com/repositories/43' } })
+  expect(await gateway.readRepositoryIdByName('7', 'acme/old-lib')).toBeNull()
+  answer = json(404, { message: 'Not Found' })
+  expect(await gateway.readRepositoryIdByName('7', 'acme/gone')).toBeNull()
+  answer = json(200, { id: 44, full_name: 'acme/other', private: false })
+  expect(await gateway.readRepositoryIdByName('7', 'acme/lib')).toBeNull()
+  // A name GitHub would not accept is not asked for.
+  expect(await gateway.readRepositoryIdByName('7', '../x')).toBeNull()
+  expect(requests).toHaveLength(4)
+})
+
 test('classifies a response body that fails while it is read', async () => {
   const fetchImplementation: GitHubFetch = async (url) => url.endsWith('/access_tokens')
     ? json(201, { token: 'ghs_installation', expires_at: '2026-11-28T02:00:00Z' })

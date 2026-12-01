@@ -383,6 +383,15 @@ export interface GitHubActivityGateway {
    */
   readRepositoryName(reference: GitHubRepositoryReference): Promise<string | null>
   /**
+   * Reads which repository is called `owner/repo` now, through one installation.
+   *
+   * @param installationId - Installation to read through.
+   * @param repository - `owner/repo`, in any case.
+   * @returns The repository ID, or `null` when no repository the installation can read has that
+   *   name now (a renamed repository's old name included).
+   */
+  readRepositoryIdByName(installationId: string, repository: string): Promise<string | null>
+  /**
    * Reads the default branch of a repository.
    *
    * @param reference - Repository.

@@ -114,6 +114,8 @@ class FakeActivityGateway implements GitHubActivityGateway {
   readonly nameReads: string[] = []
   /** Whether name reads fail as GitHub being unavailable would. */
   nameReadsFail = false
+  /** Repository names looked up. */
+  readonly nameLookups: string[] = []
   /** Current default branch. */
   defaultBranch = 'main'
   /** Whether the tree listing was cut. */
@@ -148,6 +150,22 @@ class FakeActivityGateway implements GitHubActivityGateway {
     if (this.nameReadsFail) throw new Error('GitHub is unavailable.')
     const name = this.names.get(reference.repositoryId)
     return name === undefined ? reference.repository : name
+  }
+
+  /**
+   * Looks up a repository by its current name among the names set.
+   *
+   * @param _installationId - Installation; every one reads every repository here.
+   * @param repository - `owner/repo`.
+   * @returns The ID whose set name it is, or `null`.
+   */
+  async readRepositoryIdByName(_installationId: string, repository: string): Promise<string | null> {
+    this.nameLookups.push(repository)
+    if (this.nameReadsFail) throw new Error('GitHub is unavailable.')
+    for (const [repositoryId, name] of this.names) {
+      if (name?.toLowerCase() === repository.toLowerCase()) return repositoryId
+    }
+    return null
   }
 
   /**
@@ -588,26 +606,44 @@ test('resolves references by the current names of renamed repositories', async (
     kind: 'activity-push', branch: 'main', defaultBranch: true, shas: [sha], paths: [],
   }, new Date('2026-11-28T01:00:00Z'))
   expect(result.written).toBe(1)
-  expect(gateway.nameReads).toEqual(['43'])
+  // Only the name another repository is referenced by is looked up.
+  expect(gateway.nameLookups).toEqual(['acme/lib'])
   const stored = await store.getActivity(WORKSPACE_ID, { repositoryId: '42', itemType: 'commit', itemId: sha })
   expect(stored?.kind === 'record' ? stored.record.references : []).toEqual([
     { repositoryId: '43', number: 5 },
     { repositoryId: '42', number: 7 },
   ])
   // Names the links already know need no reads.
-  gateway.nameReads.length = 0
+  gateway.nameLookups.length = 0
   const plain = 'd'.repeat(40)
   gateway.commits.set(plain, read({ itemType: 'commit', itemId: plain, kind: 'commit', title: 'See acme/app#7', text: '', branch: 'main' }))
   await processGitHubActivityJob(dependencies, WORKSPACE_ID, renamed, reference, {
     kind: 'activity-push', branch: 'main', defaultBranch: true, shas: [plain], paths: [],
   }, new Date('2026-11-28T01:00:00Z'))
-  expect(gateway.nameReads).toEqual([])
+  expect(gateway.nameLookups).toEqual([])
   // A saved name GitHub no longer uses for the repository links nothing.
   const stale = 'f'.repeat(40)
   gateway.commits.set(stale, read({ itemType: 'commit', itemId: stale, kind: 'commit', title: 'See acme/old-lib#9', text: '', branch: 'main' }))
   expect((await processGitHubActivityJob(dependencies, WORKSPACE_ID, renamed, reference, {
     kind: 'activity-push', branch: 'main', defaultBranch: true, shas: [stale], paths: [],
   }, new Date('2026-11-28T01:00:00Z'))).written).toBe(0)
+})
+
+test('looks up only the names referenced, however many repositories are linked', async () => {
+  const { links, store, gateway, dependencies } = await fixtures()
+  for (let id = 43; id < 93; id += 1) {
+    await links.saveRepositoryLink({ workspaceId: WORKSPACE_ID, record: { ...link, repositoryId: String(id), repository: `acme/repo-${id}` } })
+    gateway.names.set(String(id), `acme/repo-${id}`)
+  }
+  const sha = 'a'.repeat(40)
+  gateway.commits.set(sha, read({ itemType: 'commit', itemId: sha, kind: 'commit', title: 'Fix acme/repo-50#5', text: '', branch: 'main' }))
+  await processGitHubActivityJob(dependencies, WORKSPACE_ID, link, reference, {
+    kind: 'activity-push', branch: 'main', defaultBranch: true, shas: [sha], paths: [],
+  }, new Date('2026-11-28T01:00:00Z'))
+  expect(gateway.nameReads).toEqual([])
+  expect(gateway.nameLookups).toEqual(['acme/repo-50'])
+  const stored = await store.getActivity(WORKSPACE_ID, { repositoryId: '42', itemType: 'commit', itemId: sha })
+  expect(stored?.kind === 'record' ? stored.record.references : []).toEqual([{ repositoryId: '50', number: 5 }])
 })
 
 test('fails a run whose repository name read fails so the job is retried', async () => {
@@ -1002,6 +1038,7 @@ test('compares documents and the other listings when GitHub refuses one listing,
 test('reads the other repositories\' names again for a later write after a failed name read', async () => {
   const { links, store, gateway, dependencies } = await fixtures()
   await links.saveRepositoryLink({ workspaceId: WORKSPACE_ID, record: { ...link, repositoryId: '43', repository: 'acme/lib' } })
+  gateway.names.set('43', 'acme/lib')
   gateway.updatedIssues = [read({ text: 'See acme/lib#5' })]
   gateway.issues.set(12, read({ text: 'See acme/lib#5' }))
   gateway.files = [{ path: 'docs/a.md', blobSha: '1'.repeat(40) }]
@@ -1010,11 +1047,11 @@ test('reads the other repositories\' names again for a later write after a faile
   }))
   // The first name read fails while the document is written; the comparison goes on.
   let reads = 0
-  const readName = gateway.readRepositoryName.bind(gateway)
-  gateway.readRepositoryName = async (target) => {
+  const lookUp = gateway.readRepositoryIdByName.bind(gateway)
+  gateway.readRepositoryIdByName = async (installationId, repository) => {
     reads += 1
     if (reads === 1) throw new Error('GitHub is unavailable.')
-    return readName(target)
+    return lookUp(installationId, repository)
   }
   await expect(compareGitHubRepository(dependencies, WORKSPACE_ID, link, reference, new Date('2026-11-28T05:00:00Z'))).rejects.toThrow('GitHub is unavailable.')
   // The issue written later still links its reference, as the names were read again.

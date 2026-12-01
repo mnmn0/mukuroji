@@ -50,6 +50,9 @@ const CONTINUATION_TIE_MILLISECONDS = 1000
 /** Most pull requests a cursor keeps to read their reviews and check suites again. */
 const PULL_REQUEST_RETRIES_MAX = 50
 
+/** Most repository name lookups one run makes to resolve references to other repositories. */
+const REPOSITORY_NAME_LOOKUPS_MAX = 20
+
 /** Most documents one job or comparison reads. */
 const DOCUMENT_READS_MAX = 50
 
@@ -941,8 +944,9 @@ type Writer = {
 
 /**
  * Creates the writer of one run, which resolves `owner/repo#123` references against the current
- * names of the linked repositories: the run's own is known, and the others are read once, the first
- * time a reference names another repository.
+ * names of the linked repositories: the run's own is known, and each other name a reference uses
+ * is looked up once, through the installations of the links, and counts only when the repository
+ * GitHub calls by that name now is a linked one.
  *
  * @param dependencies - Store, links and gateway.
  * @param workspaceId - Workspace.
@@ -959,27 +963,43 @@ async function createWriter(
   // Names are resolved only by what GitHub calls each repository now: a saved name may since belong
   // to another repository, so it never decides where a reference points.
   const repositoryIdsByName = new Map([[reference.repository.toLowerCase(), reference.repositoryId]])
-  let currentNamesRead = false
+  // Names looked up, found or not, and the linked repository IDs by installation, read once.
+  const looked = new Set<string>()
+  let linked: Map<string, Set<string>> | undefined
+  let lookups = 0
   /**
-   * Reads the current names of the other linked repositories, once, when a text names a
-   * repository other than the run's own.
+   * Looks up the names a text uses for repositories other than the run's own, each once. Only the
+   * names referenced are read, so the time spent does not grow with the Workspace's links.
    *
    * @param texts - Texts of the item about to be written.
    */
   const learnCurrentNames = async (texts: readonly string[]): Promise<void> => {
-    if (currentNamesRead || qualifiedGitHubRepositoryNames(texts).every((name) => repositoryIdsByName.has(name))) return
-    const learned = new Map<string, string>()
-    for (const entry of await dependencies.links.listRepositoryLinks(workspaceId)) {
-      if (entry.repositoryId === reference.repositoryId) continue
-      // A failed read fails the write so the job is retried; a repository the installation cannot
-      // read any more is left out, so references to it are not linked.
-      const name = await dependencies.gateway.readRepositoryName(entry)
-      if (name !== null) learned.set(name.toLowerCase(), entry.repositoryId)
+    const unknown = qualifiedGitHubRepositoryNames(texts).filter((name) => !repositoryIdsByName.has(name) && !looked.has(name))
+    if (unknown.length === 0) return
+    if (linked === undefined) {
+      const byInstallation = new Map<string, Set<string>>()
+      for (const entry of await dependencies.links.listRepositoryLinks(workspaceId)) {
+        if (entry.repositoryId === reference.repositoryId) continue
+        const ids = byInstallation.get(entry.installationId) ?? new Set<string>()
+        ids.add(entry.repositoryId)
+        byInstallation.set(entry.installationId, ids)
+      }
+      linked = byInstallation
     }
-    // The names count as read only once every read succeeded: a comparison goes on after a failed
-    // listing with this writer, and its later writes must not keep references with names missing.
-    for (const [name, repositoryId] of learned) repositoryIdsByName.set(name, repositoryId)
-    currentNamesRead = true
+    for (const name of unknown) {
+      // A run looks up a bounded number of names; a reference past them is kept unlinked.
+      if (lookups >= REPOSITORY_NAME_LOOKUPS_MAX) return
+      for (const [installationId, ids] of linked) {
+        lookups += 1
+        // A failed read fails the write so the job is retried, and the name is looked up again.
+        const repositoryId = await dependencies.gateway.readRepositoryIdByName(installationId, name)
+        if (repositoryId !== null && ids.has(repositoryId)) {
+          repositoryIdsByName.set(name, repositoryId)
+          break
+        }
+      }
+      looked.add(name)
+    }
   }
   const result: GitHubActivityResult = { written: 0, deleted: 0 }
   const write: Writer['write'] = async (read, options = {}) => {

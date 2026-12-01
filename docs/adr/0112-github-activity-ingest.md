@@ -84,8 +84,10 @@ ADR 0079 と同じく Planning table の Workspace の partition に置く。新
   大文字にしてから、`fix-mk-123-login` のように `-`・`/`・`_` でつないだ中からも拾う。文書の写しが持つ既定ブランチ名からは拾わない）と
   `owner/repo#番号`（同じ repository なら `#番号` も）を、合わせて 20 個まで拾う。保存時に Work Item は引かず、
   読むときに Work Item の今の key で key 索引を引く。
-- link は保存したときの repository 名を持つので、`owner/repo` は実行中の repository の今の名前でも照らし、link にない名前が
-  出たときだけ、その実行で 1 回、他の link 先の今の名前を GitHub から読む。
+- link は保存したときの repository 名を持つので、`owner/repo` は実行中の repository の今の名前でも照らす。ほかの名前が
+  出たときは、その名前だけを link 先の installation ごとに `GET /repos/{owner}/{repo}` で引き（改名前の名前の redirect は
+  たどらない）、返った repository ID が link 済みのときだけ参照にする。1 回の実行で引く名前は 1 回ずつ、合わせて 20 回までにする
+  （link の数に比例して読むと、link が多い Workspace で job が時間切れになるため。上限を超えた名前の参照は link しない）。
 - `GET /api/teams/:teamId/issues/:issueId/github-activity` は Work Item の viewer が呼べる。ただし Workspace の guest は、
   ほかの業務データの読み取りと同じく呼べない（private repository の本文やコメントを含むため）。key 索引から最大 200 件を読み、
   その中の issue・pull request を参照した写しを参照索引から 1 段だけ足す（PR の本文に `MK-123` がなくても、

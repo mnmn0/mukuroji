@@ -223,6 +223,27 @@ export class GitHubAppHttpGateway implements GitHubAppGateway, GitHubActivityGat
   }
 
   /**
+   * Reads which repository is called `owner/repo` now. A renamed repository's old name answers
+   * with a redirect, which is not followed: only the current name counts.
+   *
+   * @param installationId - Installation to read through.
+   * @param repository - `owner/repo`, in any case.
+   * @returns The repository ID, or `null` when the installation reads no repository by that name.
+   */
+  async readRepositoryIdByName(installationId: string, repository: string): Promise<string | null> {
+    const match = REPOSITORY_NAME_PATTERN.exec(repository)
+    if (!match) return null
+    const response = await this.request('GET', `/repos/${encodeURIComponent(match[1])}/${encodeURIComponent(match[2])}`, {
+      kind: 'installation',
+      installationId,
+    }, [301, 302, 307, 403, 404], undefined, 'manual')
+    if (response.status !== 200) return null
+    const parsed = parseRepository(response.body, installationId)
+    if (!parsed) throw unexpected('repository')
+    return parsed.repository.toLowerCase() === repository.toLowerCase() ? parsed.repositoryId : null
+  }
+
+  /**
    * Reads pull requests by number with one GraphQL request.
    *
    * @param reference - Repository.
