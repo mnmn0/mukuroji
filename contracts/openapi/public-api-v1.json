@@ -3023,7 +3023,7 @@
           },
           "incomplete": {
             "const": true,
-            "description": "Present when Workspace search stopped at its read limit before it looked at every Work Item, comment, and Document, so a matching source may exist that is not listed.",
+            "description": "Present when Workspace search stopped at its read or result limit before it looked at every Work Item, comment, and Document, so a matching source may exist that is not listed.",
             "type": "boolean"
           },
           "schemaVersion": {

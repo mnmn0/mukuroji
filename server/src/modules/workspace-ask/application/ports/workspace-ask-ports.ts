@@ -22,7 +22,7 @@ export type WorkspaceAskSearchHit = {
 export type WorkspaceAskSearchPage = {
   /** Hits the caller can read. */
   hits: WorkspaceAskSearchHit[]
-  /** Whether the search stopped at its read limit before it looked at every source. */
+  /** Whether the search stopped at its read or result limit before it looked at every source. */
   incomplete: boolean
 }
 
@@ -67,7 +67,7 @@ export type WorkspaceAskPorts = {
    *
    * @param term - Search term.
    * @param limit - Most hits.
-   * @returns Hits the caller can read, and whether the search stopped at its read limit.
+   * @returns Hits the caller can read, and whether the search stopped at its read or result limit.
    */
   searchWorkspace(term: string, limit: number): Promise<WorkspaceAskSearchPage>
   /**

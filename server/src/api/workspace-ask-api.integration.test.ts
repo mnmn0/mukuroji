@@ -380,3 +380,35 @@ test('shows the excerpt of the canonical read, not the search index body', async
   })
   expect(text).not.toContain('索引に残った古い本文')
 })
+
+test('reports a search that reached its result limit with matches left as stopped early', async () => {
+  configureFakeProjectClients(true)
+  const existing = getTestAppDependencies().workItems.workspaceSearch
+  setTestAppDependencies({
+    workspaceSearch: {
+      ...existing,
+      async search(input: WorkspaceSearchQueryInput) {
+        const limit = input.limit ?? 10
+        const entityType: 'work-item' = 'work-item'
+        return {
+          schemaVersion: 1,
+          results: Array.from({ length: limit }, (_, index) => ({
+            entityType,
+            id: `team/core-team/issue/work-item-${index + 1}`,
+            teamId: 'core-team',
+            title: `Login fix ${index + 1}`,
+            url: '/teams/core-team/issues?issueId=x',
+            highlights: [],
+            updatedAt: '2026-11-28T00:00:00.000Z',
+          })),
+          nextCursor: 'more',
+        }
+      },
+    },
+    slackIngest: { ...getTestAppDependencies().developerPlatform.slackIngest, store: new InMemorySlackIngestStore() },
+  })
+
+  const response = await ask('ログイン画面')
+  expect(response.status).toBe(200)
+  expect(await response.json()).toMatchObject({ incomplete: true })
+})

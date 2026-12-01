@@ -81,7 +81,7 @@ export type WorkspaceAskCandidatesResponse = {
   /** Candidates, best match first; a named Work Item and its Slack mentions come first. */
   candidates: WorkspaceAskCandidate[]
   /**
-   * Present when Workspace search stopped at its read limit before it looked at every Work Item,
+   * Present when Workspace search stopped at its read or result limit before it looked at every Work Item,
    * comment, and Document, so a matching source may exist that is not listed. Fewer or more
    * specific terms narrow the search.
    */

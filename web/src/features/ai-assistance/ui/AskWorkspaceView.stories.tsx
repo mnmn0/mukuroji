@@ -44,7 +44,7 @@ export const AnswerUnavailable: Story = { args: { candidates: workspaceAskCandid
 /** Nothing the member can read matched. */
 export const NoCandidates: Story = { args: { candidates: workspaceAskEmptyCandidatesFixture } }
 
-/** The search stopped at its read limit before it looked at everything. */
+/** The search stopped at its read or result limit before it looked at everything. */
 export const SearchStoppedEarly: Story = {
   args: { candidates: { ...workspaceAskEmptyCandidatesFixture, incomplete: true } },
 }

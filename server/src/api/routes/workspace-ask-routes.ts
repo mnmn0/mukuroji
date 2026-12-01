@@ -263,7 +263,8 @@ function createWorkspaceAskPorts(access: WorkspaceAskAccess): WorkspaceAskPorts 
       for (const search of searches) {
         // Each search page reads a bounded number of rows and can come back short with a cursor
         // when matches lie further on, so follow the cursor for a few pages, then say the search
-        // stopped early instead of reporting that nothing matched.
+        // stopped early instead of reporting that nothing matched. A cursor left after the result
+        // limit also means matches went unread, so it is reported the same way.
         let found = 0
         let cursor: string | undefined
         for (let pageCount = 0; pageCount < SEARCH_PAGES_PER_TERM; pageCount += 1) {
@@ -279,7 +280,7 @@ function createWorkspaceAskPorts(access: WorkspaceAskAccess): WorkspaceAskPorts 
           cursor = page.nextCursor
           if (!cursor || found >= limit) break
         }
-        if (cursor && found < limit) incomplete = true
+        if (cursor) incomplete = true
       }
       return { hits, incomplete }
     },

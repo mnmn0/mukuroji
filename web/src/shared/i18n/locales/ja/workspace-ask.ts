@@ -11,7 +11,7 @@ export const workspaceAskMessages = {
   'workspaceAsk.candidates.empty': '読める範囲に、この質問の根拠は見つかりませんでした。言い方や語を変えて探してください。',
   'workspaceAsk.candidates.workItemKey': '{key} を先に表示しています。',
   'workspaceAsk.candidates.terms': '探した語: {terms}',
-  'workspaceAsk.candidates.incomplete': '検索が読み取りの上限で止まり、すべては探しきれていません。語を減らすか、より具体的な語で聞き直してください。',
+  'workspaceAsk.candidates.incomplete': '検索が読み取りや件数の上限で止まり、すべては探しきれていません。語を減らすか、より具体的な語で聞き直してください。',
   'workspaceAsk.candidates.openSlack': 'Slack で開く',
   'workspaceAsk.source.work-item': 'Work Item',
   'workspaceAsk.source.work-item-comment': 'コメント',

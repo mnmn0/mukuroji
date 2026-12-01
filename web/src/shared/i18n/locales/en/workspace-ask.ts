@@ -13,7 +13,7 @@ export const workspaceAskMessages = {
   'workspaceAsk.candidates.empty': 'Nothing you can read answers this question. Try other words.',
   'workspaceAsk.candidates.workItemKey': '{key} is shown first.',
   'workspaceAsk.candidates.terms': 'Searched for: {terms}',
-  'workspaceAsk.candidates.incomplete': 'The search stopped at its read limit before looking at everything. Try fewer or more specific words.',
+  'workspaceAsk.candidates.incomplete': 'The search stopped at its read or result limit before looking at everything. Try fewer or more specific words.',
   'workspaceAsk.candidates.openSlack': 'Open in Slack',
   'workspaceAsk.source.work-item': 'Work Item',
   'workspaceAsk.source.work-item-comment': 'Comment',
