@@ -2351,7 +2351,6 @@ function AnalyticsWidgetEditor({
             onChange={(event) => onChange(setWorkItemCostAggregation(
               widget,
               event.target.value === 'median' ? 'median' : 'mean',
-              t,
             ))}
           >
             <option value="mean">{t('analytics.aggregation.mean')}</option>

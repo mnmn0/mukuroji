@@ -1,5 +1,4 @@
 import { describe, expect, test } from 'bun:test'
-import { createTranslator } from '../src/shared/i18n/i18n'
 import {
   createAnalyticsTemplateWidgets,
   createDefaultAnalyticsWidgets,
@@ -52,20 +51,24 @@ describe('Analytics default widgets', () => {
   })
 
   test('moves a template unit cost title with its aggregation and keeps titles the user wrote', () => {
-    const t = createTranslator('ja')
     const widgets = createAnalyticsTemplateWidgets('ai-scorecard', 'ja')
     const median = widgets.find((widget) => widget.aggregation === 'median')
     if (median === undefined) throw new Error('median card missing')
-    const mean = setWorkItemCostAggregation(median, 'mean', t)
+    const mean = setWorkItemCostAggregation(median, 'mean')
     expect(mean.aggregation).toBeUndefined()
     expect(mean.title).toBe('Economics · Work Item 単価')
-    expect(setWorkItemCostAggregation(mean, 'median', t).title).toBe('Economics · Work Item 単価（中央値）')
-    const custom = setWorkItemCostAggregation({ ...median, title: '自分の題' }, 'mean', t)
+    expect(setWorkItemCostAggregation(mean, 'median').title).toBe('Economics · Work Item 単価（中央値）')
+    const custom = setWorkItemCostAggregation({ ...median, title: '自分の題' }, 'mean')
     expect(custom.title).toBe('自分の題')
     const agentCost = widgets.find((widget) => widget.metric === 'work-item-agent-cost')
     if (agentCost === undefined) throw new Error('agent cost card missing')
-    const agentMedian = setWorkItemCostAggregation(agentCost, 'median', t)
+    const agentMedian = setWorkItemCostAggregation(agentCost, 'median')
     expect(agentMedian.aggregation).toBe('median')
     expect(agentMedian.title).toBe(agentCost.title)
+    // The title follows in the language it was saved in, whatever the display language is now.
+    const english = createAnalyticsTemplateWidgets('ai-scorecard', 'en').find((widget) => widget.aggregation === 'median')
+    expect(english?.title).toBe('Economics · Work Item unit cost (median)')
+    if (english === undefined) throw new Error('median card missing')
+    expect(setWorkItemCostAggregation(english, 'mean').title).toBe('Economics · Work Item unit cost')
   })
 })

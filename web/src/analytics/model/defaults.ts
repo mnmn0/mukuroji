@@ -5,6 +5,7 @@ import type {
 } from '@mukuroji/contracts'
 import {
   createTranslator,
+  localeOptions,
   type Locale,
   type MessageKey,
 } from '../../shared/i18n/i18n'
@@ -149,25 +150,27 @@ function scorecardCostTitle(
 
 /**
  * Sets the mean or median aggregation of a Work Item cost widget. A title the scorecard template
- * gave for the old aggregation follows the new one, so a template "median" card does not keep its
- * label after switching to mean; a title the user wrote stays as it is.
+ * gave for the old aggregation follows the new one in the language it was written in, so a
+ * template "median" card does not keep its label after switching to mean, even when the report
+ * was saved in another display language; a title the user wrote stays as it is.
  *
  * @param widget - Widget to change.
  * @param aggregation - New aggregation.
- * @param t - Translator of the display locale.
  * @returns The changed widget.
  */
-export function setWorkItemCostAggregation(
-  widget: AnalyticsWidget,
-  aggregation: 'mean' | 'median',
-  t: (key: MessageKey) => string,
-): AnalyticsWidget {
+export function setWorkItemCostAggregation(widget: AnalyticsWidget, aggregation: 'mean' | 'median'): AnalyticsWidget {
   const next: AnalyticsWidget = { ...widget }
   if (aggregation === 'median') next.aggregation = 'median'
   else delete next.aggregation
-  const oldTitle = scorecardCostTitle(widget.metric, widget.aggregation ?? 'mean', t)
-  const newTitle = scorecardCostTitle(widget.metric, aggregation, t)
-  if (oldTitle !== undefined && newTitle !== undefined && widget.title === oldTitle) next.title = newTitle
+  for (const { locale } of localeOptions) {
+    const t = createTranslator(locale)
+    const oldTitle = scorecardCostTitle(widget.metric, widget.aggregation ?? 'mean', t)
+    const newTitle = scorecardCostTitle(widget.metric, aggregation, t)
+    if (oldTitle !== undefined && newTitle !== undefined && widget.title === oldTitle) {
+      next.title = newTitle
+      break
+    }
+  }
   return next
 }
 
