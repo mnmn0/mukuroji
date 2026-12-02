@@ -523,8 +523,10 @@ test('returns the timeline of a named key with every member\'s recorded time', a
     slackIngest: { ...slackIngest, store: new InMemorySlackIngestStore() },
     githubIntegration: { ...integration, store, activity: { ...integration.activity, store: activity } },
   })
-  const startAt = new Date(Date.now() - 2 * 3_600_000).toISOString()
-  const endAt = new Date(Date.now() - 3_600_000).toISOString()
+  // One reference instant, so the entry lasts exactly 60 minutes.
+  const referenceTime = Date.now()
+  const startAt = new Date(referenceTime - 2 * 3_600_000).toISOString()
+  const endAt = new Date(referenceTime - 3_600_000).toISOString()
   const recorded = await app.request('/api/teams/core-team/time-entries', {
     method: 'POST',
     headers: { Authorization: 'Bearer test-token', 'Content-Type': 'application/json' },
@@ -555,8 +557,10 @@ test('a role that reads Work Items but not Teams\' time gets the timeline withou
   }
   configureFakeProjectClients(true, keyed)
   const slackIngest = getTestAppDependencies().developerPlatform.slackIngest
-  const startAt = new Date(Date.now() - 2 * 3_600_000).toISOString()
-  const endAt = new Date(Date.now() - 3_600_000).toISOString()
+  // One reference instant, so the entry lasts exactly 60 minutes.
+  const referenceTime = Date.now()
+  const startAt = new Date(referenceTime - 2 * 3_600_000).toISOString()
+  const endAt = new Date(referenceTime - 3_600_000).toISOString()
   const recorded = await app.request('/api/teams/core-team/time-entries', {
     method: 'POST',
     headers: { Authorization: 'Bearer test-token', 'Content-Type': 'application/json' },
