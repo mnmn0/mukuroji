@@ -22,6 +22,8 @@ export type HomeAgentRun = {
   run: AgentRunView
   /** Where the run stands: working, waiting for a decision, or stalled. */
   lane: HomeAgentRunLane
+  /** Time the run's board was read, used to measure how long the run has been going. */
+  readAt: string
 }
 
 /** One Team's Factory board read for Home. */
@@ -55,7 +57,7 @@ export function createHomeAgentRuns(
   for (const { teamId, board } of boards) {
     const now = new Date(board.generatedAt)
     for (const item of board.items) {
-      const row = createHomeAgentRun(teamId, item, now, aliases)
+      const row = createHomeAgentRun(teamId, item, board.generatedAt, now, aliases)
       if (row && !runs.has(row.id)) runs.set(row.id, row)
     }
   }
@@ -82,6 +84,7 @@ export function getHomeAgentRunMinutes(run: Pick<AgentRunView, 'startedAt'>, now
  *
  * @param teamId - Team of the board.
  * @param item - Board item.
+ * @param readAt - Time the board was read, as sent by the server.
  * @param now - Time the board was read, used to place the item in its lane.
  * @param aliases - The member's lower-cased identifiers.
  * @returns The row, or undefined when the item is not listed on Home.
@@ -89,6 +92,7 @@ export function getHomeAgentRunMinutes(run: Pick<AgentRunView, 'startedAt'>, now
 function createHomeAgentRun(
   teamId: string,
   item: FactoryBoardItem,
+  readAt: string,
   now: Date,
   aliases: ReadonlySet<string>,
 ): HomeAgentRun | undefined {
@@ -99,5 +103,5 @@ function createHomeAgentRun(
   if (!assignee) return undefined
   const lane = classifyFactoryBoardItem(item, now)
   if (lane !== 'processing' && lane !== 'decision' && lane !== 'stalled') return undefined
-  return { id: `${teamId}:${workItem.id}`, teamId, workItem, run, lane }
+  return { id: `${teamId}:${workItem.id}`, teamId, workItem, run, lane, readAt }
 }

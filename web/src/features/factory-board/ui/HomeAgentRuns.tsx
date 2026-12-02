@@ -14,8 +14,8 @@ const runtimeNames: Readonly<Record<Exclude<AgentRunRuntime, 'other'>, string>> 
 export type HomeAgentRunsProps = {
   /** Active runs on the member's Work Items, in display order. */
   runs: readonly HomeAgentRun[]
-  /** Time the boards were read, used for the elapsed minutes. */
-  now: Date
+  /** Whether the boards are being read for the first time. */
+  isLoading: boolean
   /** Whether some board could not be read. */
   hasLoadError: boolean
   /** Whether some board left active runs unread. */
@@ -30,15 +30,18 @@ export type HomeAgentRunsProps = {
 
 /**
  * The "agents at work" group of Home: active agent runs on Work Items the member is responsible
- * for. Runs waiting for a decision and stalled runs come first. The group is left out while no run
- * is active, nothing failed to load, and every board was read in full.
+ * for. Runs waiting for a decision and stalled runs come first. While the boards are read for the
+ * first time the group says so. Afterwards it is left out while no run is active, nothing failed
+ * to load, and every board was read in full. Each run's elapsed minutes are measured up to the
+ * time its own board was read.
  *
  * @param props - Runs, load state, and the open action.
  * @returns The group, or nothing.
  */
-export function HomeAgentRuns({ hasLoadError, incomplete, now, onOpenRun, onRetry, runs, t }: HomeAgentRunsProps) {
+export function HomeAgentRuns({ hasLoadError, incomplete, isLoading, onOpenRun, onRetry, runs, t }: HomeAgentRunsProps) {
   const titleId = useId()
-  if (runs.length === 0 && !hasLoadError && !incomplete) return null
+  const showLoading = isLoading && runs.length === 0 && !hasLoadError
+  if (runs.length === 0 && !hasLoadError && !incomplete && !showLoading) return null
   return (
     <section aria-labelledby={titleId} className="grid gap-2" data-testid="home-group-agents">
       <h2 className="flex items-center gap-2 text-app-body font-semibold text-[var(--workbench-text)]" id={titleId}>
@@ -46,6 +49,11 @@ export function HomeAgentRuns({ hasLoadError, incomplete, now, onOpenRun, onRetr
         {t('workspace.home.group.agents')}
         <span className="text-app-meta font-semibold tabular-nums text-[var(--workbench-muted)]">{runs.length}</span>
       </h2>
+      {showLoading ? (
+        <p className="text-app-meta text-[var(--workbench-muted)]" data-testid="home-agents-loading" role="status">
+          {t('workspace.home.agents.loading')}
+        </p>
+      ) : null}
       {hasLoadError ? (
         <div
           className="flex flex-wrap items-center justify-between gap-2 text-app-meta text-[var(--workbench-muted)]"
@@ -85,7 +93,7 @@ export function HomeAgentRuns({ hasLoadError, incomplete, now, onOpenRun, onRetr
                     .replace('{runtime}', run.run.runtime === 'other'
                       ? run.run.agentName || t('workItems.agentRuns.runtime.other')
                       : runtimeNames[run.run.runtime])
-                    .replace('{minutes}', String(getHomeAgentRunMinutes(run.run, now)))}
+                    .replace('{minutes}', String(getHomeAgentRunMinutes(run.run, new Date(run.readAt))))}
                 </span>
               </button>
             </li>

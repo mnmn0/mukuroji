@@ -13,8 +13,8 @@ export type HomeAgentRunBoards = {
   failedTeamIds: string[]
   /** Whether a board left active runs unread, so the list may be missing some. */
   incomplete: boolean
-  /** One failure, for the shell's session error handling. */
-  error?: unknown
+  /** Every board failure, so the shell can check each one for an expired session or a blocked network. */
+  errors: unknown[]
 }
 
 /**
@@ -27,7 +27,7 @@ export type HomeAgentRunBoards = {
  * @param accessToken - Session access token.
  * @param teamIds - Teams to read, sorted so the cache key stays stable.
  * @param enabled - Whether the Workspace may load data.
- * @returns The boards, whether they are loading, the failure, and a function that reads them again.
+ * @returns The boards, whether they are loading, the request failure, and a function that reads them again.
  */
 export function useHomeAgentRunBoards(
   accessToken: string | undefined,
@@ -41,21 +41,21 @@ export function useHomeAgentRunBoards(
       const results = await Promise.allSettled(ids.map((teamId) => getTeamAgentRunBoard(token, teamId)))
       const boards: HomeAgentRunBoard[] = []
       const failedTeamIds: string[] = []
-      let error: unknown
+      const errors: unknown[] = []
       results.forEach((result, index) => {
         const teamId = ids[index]
         if (teamId === undefined) return
         if (result.status === 'fulfilled') boards.push({ teamId, board: result.value })
         else {
           failedTeamIds.push(teamId)
-          error ??= result.reason
+          errors.push(result.reason)
         }
       })
       return {
         boards,
         failedTeamIds,
         incomplete: boards.some(({ board }) => board.activeRunsHasMore),
-        ...(error === undefined ? {} : { error }),
+        errors,
       }
     },
     {

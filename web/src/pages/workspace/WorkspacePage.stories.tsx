@@ -1,4 +1,4 @@
-import { factoryBoardFixture, factoryBoardFixtureNow } from '../../features/factory-board/fixtures'
+import { factoryBoardFixture } from '../../features/factory-board/fixtures'
 import { createHomeAgentRuns } from '../../features/factory-board/model/homeAgentRuns'
 import { HomeAgentRuns } from '../../features/factory-board/ui/HomeAgentRuns'
 import type { Meta, StoryObj } from '@storybook/react-vite'
@@ -270,7 +270,7 @@ function HomeQueueStory() {
         <HomeAgentRuns
           hasLoadError={false}
           incomplete={false}
-          now={new Date(factoryBoardFixtureNow)}
+          isLoading={false}
           onOpenRun={() => undefined}
           onRetry={() => undefined}
           runs={createHomeAgentRuns([{ teamId: 'core', board: factoryBoardFixture }], ['sato@example.com', 'tanaka@example.com'])}
