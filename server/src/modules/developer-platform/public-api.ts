@@ -1,5 +1,7 @@
 import { createHash, createHmac, timingSafeEqual } from 'node:crypto'
 import {
+  parseWorkspaceAskCandidatesRequest,
+  type WorkspaceAskCandidatesResponse,
   type ExternalWorkItemLink,
   isWorkItemProgressPercent,
   measureWorkItemImportContentBytes,
@@ -960,6 +962,22 @@ export interface PublicPlanningService {
   ): Promise<PublicPlanningStatusUpdateMutation>
 }
 
+/** Finds the sources a question may be answered from, as the credential owner (ADR 0124). */
+export interface PublicAskService {
+  /**
+   * Finds the sources the credential owner can read that may answer a question. No AI provider
+   * is called; the calling agent writes the answer itself.
+   *
+   * @param credential - Authenticated developer credential whose owner's permissions are evaluated.
+   * @param question - Validated question.
+   * @returns Candidates, best first.
+   */
+  findCandidates(
+    credential: AuthenticatedDeveloperCredential,
+    question: string,
+  ): Promise<WorkspaceAskCandidatesResponse>
+}
+
 export interface PublicDocumentService {
   /**
    * Lists one page of Documents linked to a Work Item that the credential owner can view.
@@ -1075,15 +1093,28 @@ export type PublicAgentTelemetryIngestResult = {
   duplicate: boolean
 }
 
+/** IDs that tie a telemetry export's logs to its request. */
+export type PublicAgentTelemetryRequestContext = {
+  /** Request ID the API assigned. */
+  requestId?: string
+  /** Correlation ID the caller sent. */
+  correlationId?: string
+}
+
 /** Receiver of coding agent OpenTelemetry usage, attributed to the credential owner. */
 export interface PublicAgentTelemetryService {
   /**
    * Adds the model request usage of one OTLP/HTTP JSON logs export to the credential owner's totals.
    * @param credential - Authenticated developer credential.
    * @param body - Parsed `ExportLogsServiceRequest`.
+   * @param context - Request and correlation IDs, logged with a failed analytics write.
    * @returns How many usage records were refused and whether the export was a retry.
    */
-  ingestLogs(credential: AuthenticatedDeveloperCredential, body: unknown): Promise<PublicAgentTelemetryIngestResult>
+  ingestLogs(
+    credential: AuthenticatedDeveloperCredential,
+    body: unknown,
+    context?: PublicAgentTelemetryRequestContext,
+  ): Promise<PublicAgentTelemetryIngestResult>
 }
 
 /** Public Agent Run API and the canonical Work Item and run persistence behind it. */
@@ -1131,17 +1162,24 @@ export interface PublicAgentRunService {
     limit: number,
   ): Promise<PublicAgentRunPage>
   /**
-   * Lists the newest `blocker` and `handoff` reports of a Work Item with the answers people recorded.
+   * Lists a Work Item's `blocker` and `handoff` reports with the answers people recorded, newest first.
    * @param credential - Authenticated developer credential.
    * @param teamId - Team that owns the Work Item.
    * @param workItemId - Work Item.
-   * @returns Questions, newest first.
+   * @param continuation - Internal continuation from the signed cursor.
+   * @param limit - Most questions to return.
+   * @returns One page of questions; a page can be empty and still continue.
    */
   listWorkItemQuestions?(
     credential: AuthenticatedDeveloperCredential,
     teamId: string,
     workItemId: string,
-  ): Promise<WorkItemAgentRunQuestionsResponse>
+    continuation: string | undefined,
+    limit: number,
+  ): Promise<Omit<WorkItemAgentRunQuestionsResponse, 'nextCursor'> & {
+    /** Internal continuation wrapped by the public API's signed cursor. */
+    nextContinuation?: string
+  }>
   /**
    * Lists a Team's runs the caller can see.
    * @param credential - Authenticated developer credential.
@@ -1471,6 +1509,8 @@ export type PublicApiDependencies = {
   agentTelemetry?: PublicAgentTelemetryService
   /** Read-only Document adapter; Document routes report unavailable when it is not configured. */
   documents?: PublicDocumentService
+  /** Question source search; the route reports unavailable when it is not configured. */
+  ask?: PublicAskService
   /** Work Item relation adapter; relation routes report unavailable when it is not configured. */
   workItemRelations?: PublicWorkItemRelationService
   /** Web link adapter; web link routes report unavailable when it is not configured. */
@@ -1872,6 +1912,22 @@ export function createPublicApiRouter(dependencies: PublicApiDependencies) {
     )
     c.header('Cache-Control', 'private, no-store')
     return c.json(document)
+  })
+
+  router.post('/v1/ask/candidates', async (c) => {
+    const credential = await authenticatePublicRequest(c, dependencies, ['work-items:read'])
+    if (!dependencies.ask) {
+      throw new PublicApiServiceError(503, 'temporarily_unavailable', 'Questions are not configured.', true)
+    }
+    let question: string
+    try {
+      question = parseWorkspaceAskCandidatesRequest(await readJson(c)).question
+    } catch (error) {
+      if (error instanceof TypeError) throw new PublicApiServiceError(400, 'invalid_request', error.message)
+      throw error
+    }
+    c.header('Cache-Control', 'private, no-store')
+    return c.json(await dependencies.ask.findCandidates(credential, question))
   })
 
   router.get('/v1/documents', async (c) => {
@@ -2335,11 +2391,15 @@ export function createPublicApiRouter(dependencies: PublicApiDependencies) {
     if (!agentRuns.listWorkItemQuestions) {
       throw new PublicApiServiceError(503, 'temporarily_unavailable', 'Agent Run questions are not configured.', true)
     }
-    const questions = await agentRuns.listWorkItemQuestions(
-      credential,
-      readRequiredQuery(c.req.query('teamId'), 'teamId'),
-      readRouteId(c.req.param('workItemId'), 'Work Item ID'),
-    )
+    const listQuestions = agentRuns.listWorkItemQuestions.bind(agentRuns)
+    const teamId = readRequiredQuery(c.req.query('teamId'), 'teamId')
+    const workItemId = readRouteId(c.req.param('workItemId'), 'Work Item ID')
+    const questions = await createOrderedSignedContinuationPage(c, dependencies, {
+      workspaceId: credential.workspaceId,
+      actorId: `credential:${credential.credentialId}`,
+      resource: `/v1/work-items/${encodeURIComponent(workItemId)}/agent-run-questions`,
+      filters: { teamId },
+    }, (continuation, limit) => listQuestions(credential, teamId, workItemId, continuation, limit))
     c.header('Cache-Control', 'private, no-store')
     return c.json(questions)
   })
@@ -2400,7 +2460,11 @@ export function createPublicApiRouter(dependencies: PublicApiDependencies) {
       throw new PublicApiServiceError(415, 'invalid_request', 'Set OTEL_EXPORTER_OTLP_PROTOCOL=http/json; only OTLP/HTTP JSON is accepted.')
     }
     const telemetry = requireAgentTelemetryService(dependencies)
-    const result = await telemetry.ingestLogs(credential, await readJson(c))
+    const correlationId = c.req.header('X-Correlation-Id')?.trim()
+    const result = await telemetry.ingestLogs(credential, await readJson(c), {
+      requestId: c.get('requestId'),
+      ...(correlationId ? { correlationId } : {}),
+    })
     // OTLP partial success: the exporter must not retry refused records.
     return c.json(result.rejectedRecords === 0
       ? {}

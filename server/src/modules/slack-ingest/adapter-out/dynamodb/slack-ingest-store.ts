@@ -454,6 +454,29 @@ export class DynamoDbSlackIngestStore implements SlackIngestStore<MutationAuditC
   }
 
   /**
+   * Builds the condition that a channel is still joined with the mapping a reader saw, for a write
+   * in another table that depends on that mapping, such as a decision recorded from the channel.
+   * Every map, unmap, or remap advances the mapping revision, so an unchanged revision means an
+   * unchanged target.
+   *
+   * @param workspaceId - Workspace ID.
+   * @param channelId - Channel ID.
+   * @param mappingRevision - Mapping revision the reader saw.
+   * @returns The transaction item.
+   */
+  channelMappingFence(workspaceId: string, channelId: string, mappingRevision: number): TransactItem {
+    return {
+      ConditionCheck: {
+        TableName: this.tableName,
+        Key: { workspaceId, recordKey: channelKey(channelId) },
+        ConditionExpression: 'mappingRevision = :revision AND membership = :joined AND attribute_exists(#target)',
+        ExpressionAttributeNames: { '#target': 'target' },
+        ExpressionAttributeValues: { ':revision': mappingRevision, ':joined': 'joined' },
+      },
+    }
+  }
+
+  /**
    * Reads the Workspace settings.
    *
    * @param workspaceId - Workspace ID.
@@ -1018,6 +1041,51 @@ export class DynamoDbSlackIngestStore implements SlackIngestStore<MutationAuditC
       startKey = response.LastEvaluatedKey
     } while (startKey && refs.length <= limit)
     return { refs: refs.slice(0, limit), truncated: refs.length > limit }
+  }
+
+  /**
+   * Lists a channel's newest stored messages. The sort key ends in the Slack timestamp, so a
+   * descending query reads the newest first and stops at the oldest timestamp asked for.
+   *
+   * @param workspaceId - Workspace ID.
+   * @param channelId - Channel ID.
+   * @param oldestTs - Leaves out messages older than this timestamp.
+   * @param limit - Most messages to return.
+   * @returns Messages newest first, without tombstones or rows past their TTL.
+   */
+  async listRecentChannelMessages(
+    workspaceId: string,
+    channelId: string,
+    oldestTs: string,
+    limit: number,
+  ): Promise<StoredSlackMessage[]> {
+    const messages: StoredSlackMessage[] = []
+    const nowSeconds = Math.floor(Date.now() / 1000)
+    const prefix = messagePrefix(channelId)
+    let startKey: Record<string, unknown> | undefined
+    do {
+      const response = await this.client.send(new QueryCommand({
+        TableName: this.tableName,
+        KeyConditionExpression: 'workspaceId = :workspaceId AND recordKey BETWEEN :from AND :to',
+        ExpressionAttributeValues: {
+          ':workspaceId': workspaceId,
+          ':from': `${prefix}${oldestTs}`,
+          // `~` sorts after every digit and `.`, so this bound covers each timestamp.
+          ':to': `${prefix}~`,
+        },
+        ScanIndexForward: false,
+        // An edit or delete committed just before the question must not show its old text.
+        ConsistentRead: true,
+        Limit: limit,
+        ...(startKey ? { ExclusiveStartKey: startKey } : {}),
+      }))
+      for (const row of response.Items ?? []) {
+        const parsed = parseMessageRow(row)
+        if (parsed.message && parsed.message.expiresAt > nowSeconds) messages.push(parsed.message)
+      }
+      startKey = response.LastEvaluatedKey
+    } while (startKey && messages.length < limit)
+    return messages.slice(0, limit)
   }
 
   /**

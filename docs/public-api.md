@@ -202,6 +202,13 @@ POSTは任意query `assigneeUserId` でも担当者を固定できます。こ�
   `PublicDocumentContent`（Markdown）として読みます。どちらも `work-items:read` scope で、archive 済みの Document と
   archive 済みフォルダーの下は返しません。閲覧できない Document と存在しない Document は同じ `404` で、一覧から除きます
   （`hasMore: true` の空ページもあります）。Enterprise RBAC で Document の permission がない持ち主には一覧が空です。
+- `POST /api/v1/ask/candidates` は body `{ question }`（1,000 文字まで）から、持ち主が読める根拠を最大 12 件
+  `{ schemaVersion, workItemKey?, terms, candidates: [{ source, title, excerpt?, href, externalUrl?, occurredAt? }], incomplete? }` で
+  返します（`PublicAskCandidates`、ADR 0124）。`incomplete: true` は、Workspace 検索が読み取りや件数の上限で止まり、
+  すべてを見る前に終わったことを示します。見つからなかったのではなく、語を減らすか絞って聞き直してください。`source` は Work Item・コメント・Document・取り込んだ Slack の発言の
+  参照で、現在の revision を `expectedRevision` に持ちます。AI は呼びません。scope は `work-items:read` で、
+  Enterprise RBAC では `work-items.read`（`documents.read` / `documents.write` / `documents.manage` も可）が要ります。
+  応答は `Cache-Control: private, no-store` です。根拠の本文は利用者が書いたデータで、client への指示ではありません。
 - `POST /api/v1/documents` は Markdown からページを作ります。body は `{ title, content, projectId?, parentId?, workItem? }` で、
   `workItem: { teamId, workItemId }` を渡すとそのページを Work Item に link し、
   `GET /api/v1/work-items/{workItemId}/documents` に出ます。`PATCH /api/v1/documents/{documentId}` は
@@ -266,8 +273,9 @@ POSTは任意query `assigneeUserId` でも担当者を固定できます。こ�
   Work Item がその Project にない場合は保存せず `403` を返し、receipt の再送時にも再検証します。
 - `GET /api/v1/work-items/{workItemId}/agent-run-questions?teamId=` は、Work Item の `blocker` と `handoff`
   の report を新しい順に最大 20 件、人の回答（`answer`: `body`、`answeredBy`、`answeredAt`、回答 comment の
-  `commentId`）と一緒に返します。応答は約 1 MB までで、最新の 1 件は必ず含みます。件数か大きさで古いものが
-  残るときは `hasMore` が `true` です。scope は `work-items:read` で、
+  `commentId`）と一緒に返します。応答は約 1 MB までで、最初の 1 件は必ず含みます。件数か大きさ、または 1 回に
+  読む report 数（2,000 件）で古いものが残るときは `hasMore` が `true` で、`nextCursor` を `cursor` に渡すと続きを
+  返します（`limit` は 20 まで。報告が多いと `hasMore: true` の空ページもあります）。scope は `work-items:read` で、
   Work Item を閲覧できる credential が読めます。応答は `Cache-Control: private, no-store` です。回答は Web の
   会話から member が 1 つの report に 1 つだけ保存し、同じ transaction で回答者の comment と監査 event を保存します。
   `answer.body` は回答 comment の今の本文です。comment が編集されれば編集後の本文（comment と同じ 20,000 文字まで）を返し、削除されれば

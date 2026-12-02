@@ -12,6 +12,8 @@ import type {
   UpdateAiAssistancePreferenceRequest,
 } from '@mukuroji/contracts'
 import {
+  AI_ASK_MAX_QUESTION_LENGTH,
+  AI_ASK_MAX_SOURCES,
   AI_ASSISTANCE_MAX_MONTHLY_COST_LIMIT_USD,
   AI_ASSISTANCE_MAX_MONTHLY_TOKEN_LIMIT,
   AI_ASSISTANCE_SCHEMA_VERSION,
@@ -37,7 +39,7 @@ const requiredPlanningStatusTextSchema = createSafeTextSchema(2_000).refine(
 /** Maximum URL-encoded query size accepted by the existing Search GET route. */
 const searchFilterGetQueryMaximumBytes = 6_144
 const confidenceSchema = z.enum(['high', 'medium', 'low'])
-const taskSchema = z.enum(['triage', 'summary', 'search', 'planning'])
+const taskSchema = z.enum(['triage', 'summary', 'search', 'planning', 'ask'])
 const revisionSchema = z.number().int().min(0)
 const workItemPrioritySchema = z.enum(['high', 'medium', 'low'])
 const calendarDateSchema = z.string().trim()
@@ -47,7 +49,7 @@ const uniqueModelIdsSchema = z.array(identifierSchema).min(1).max(20).refine(
   (values) => new Set(values).size === values.length,
   { message: 'Model identifiers must be unique.' },
 )
-const uniqueTasksSchema = z.array(taskSchema).min(1).max(4).refine(
+const uniqueTasksSchema = z.array(taskSchema).min(1).max(5).refine(
   (values) => new Set(values).size === values.length,
   { message: 'AI assistance tasks must be unique.' },
 )
@@ -93,6 +95,34 @@ const sourceSchema = z.discriminatedUnion('type', [
     target: planningTargetSchema,
     expectedRevision: revisionSchema,
   }).strict(),
+  z.object({
+    type: z.literal('slack-message'),
+    channelId: z.string().regex(/^[CG][A-Z0-9]{8,20}$/u),
+    ts: z.string().regex(/^\d{1,12}\.\d{6}$/u),
+    expectedRevision: revisionSchema,
+  }).strict(),
+  z.object({
+    type: z.literal('work-item-comment'),
+    teamId: identifierSchema,
+    workItemId: identifierSchema,
+    commentId: identifierSchema,
+    expectedRevision: revisionSchema,
+  }).strict(),
+])
+
+const summarySourceSchema = z.union([
+  sourceSchema.options[0],
+  sourceSchema.options[1],
+  sourceSchema.options[2],
+  sourceSchema.options[3],
+  sourceSchema.options[4],
+])
+
+const askSourceSchema = z.union([
+  sourceSchema.options[2],
+  sourceSchema.options[3],
+  sourceSchema.options[5],
+  sourceSchema.options[6],
 ])
 
 const generationOptionsShape = {
@@ -113,7 +143,7 @@ const generateRequestSchema = z.discriminatedUnion('task', [
   z.object({
     ...generationOptionsShape,
     task: z.literal('summary'),
-    sources: z.array(sourceSchema).min(1).max(20),
+    sources: z.array(summarySourceSchema).min(1).max(20),
     focus: boundedTextSchema.optional(),
   }).strict(),
   z.object({
@@ -129,6 +159,15 @@ const generateRequestSchema = z.discriminatedUnion('task', [
       sourceSchema.options[4],
     ]),
     guidance: boundedTextSchema.optional(),
+  }).strict(),
+  z.object({
+    ...generationOptionsShape,
+    task: z.literal('ask'),
+    question: createSafeTextSchema(AI_ASK_MAX_QUESTION_LENGTH),
+    sources: z.array(askSourceSchema).min(1).max(AI_ASK_MAX_SOURCES).refine(
+      (sources) => new Set(sources.map(createAskSourceIdentity)).size === sources.length,
+      { message: 'Question sources must be unique.' },
+    ),
   }).strict(),
 ])
 
@@ -454,6 +493,11 @@ const draftSchema = z.discriminatedUnion('kind', [
     dependencies: planningDependenciesSchema,
     statusUpdate: planningStatusUpdateSchema.optional(),
   }).strict(),
+  z.object({
+    kind: z.literal('ask'),
+    found: z.boolean(),
+    answer: z.array(briefItemSchema).max(30),
+  }).strict(),
 ])
 
 const uncertaintySchema = z.object({
@@ -466,6 +510,26 @@ export const aiAssistanceModelOutputSchema = z.object({
   draft: draftSchema,
   uncertainty: uncertaintySchema,
 }).strict()
+
+/**
+ * Builds a comparable identity for one question source, so a request cannot send one twice.
+ *
+ * @param source - Parsed question source.
+ * @returns Identity string unique per source.
+ */
+function createAskSourceIdentity(
+  source: { type: 'work-item', teamId: string, workItemId: string } |
+    { type: 'work-item-comment', teamId: string, workItemId: string, commentId: string } |
+    { type: 'document', documentId: string } |
+    { type: 'slack-message', channelId: string, ts: string },
+): string {
+  if (source.type === 'work-item') return JSON.stringify([source.type, source.teamId, source.workItemId])
+  if (source.type === 'work-item-comment') {
+    return JSON.stringify([source.type, source.teamId, source.workItemId, source.commentId])
+  }
+  if (source.type === 'document') return JSON.stringify([source.type, source.documentId])
+  return JSON.stringify([source.type, source.channelId, source.ts])
+}
 
 /**
  * Creates a bounded text schema that rejects unsafe C0 and DEL control characters.
@@ -640,9 +704,12 @@ const citationSchema = z.object({
     'work-item',
     'document',
     'planning-target',
+    'slack-message',
+    'work-item-comment',
   ]),
   label: createSafeTextSchema(500),
   href: createSafeTextSchema(2_000),
+  externalUrl: createSafeTextSchema(2_000).optional(),
   excerpt: createSafeTextSchema(2_000, 0).optional(),
   capturedRevision: revisionSchema,
 }).strict()

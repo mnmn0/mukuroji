@@ -147,7 +147,7 @@ export function createGitHubNotificationAuditEvent(
       // A newer snapshot keeps the notification while it still shows the same change.
       githubRecipientLogin: delivery.login,
       githubHeadSha: pullRequest.headSha,
-      deepLink: '/reviews',
+      deepLink: '/home',
       notificationCandidates: [{ memberKey: delivery.memberKey, reason: NOTIFICATION_REASONS[delivery.kind] }],
     },
     expiresAt: calculateAuditExpiresAt(occurredAt, retentionDays),

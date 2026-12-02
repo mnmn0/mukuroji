@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto'
+import type { ProjectDecisionEntryResponse, ProjectDecisionOrigin } from '@mukuroji/contracts'
 import type { Context, Hono } from 'hono'
 import { ProjectDataError } from '../../modules/directory'
 import {
@@ -99,28 +100,7 @@ export function registerProjectDecisionLogRoutes(routeApp: Hono): void {
     try {
       const { teamId, projectId } = readLogRoute(c)
       const principal = await authenticateWorkspacePrincipal(accessToken, undefined, c)
-      requireWorkspaceBusinessWrite(principal)
-      await requireProjectRead(principal, teamId, projectId)
-      if (!await canEditProjectDecisionLog(principal, teamId, projectId)) {
-        throw new ProjectDataError(403, 'ProjectDecisionLogForbidden', 'Only a Project member can record decisions.')
-      }
-      const body = await readJson<unknown>(c.req)
-      const auditContext = createApiMutationContext(c, principal, body)
-      const response = await createProjectDecisionEntryUseCase(
-        workItemDependencies.projectDecisionLogs,
-        { workspaceId: principal.directoryId, teamId, projectId },
-        body,
-        {
-          now: new Date().toISOString(),
-          callerAuthorization: await createCallerAuthorization(principal, teamId, projectId),
-          auditContext,
-          entryId: createEntryId(teamId, projectId, auditContext.actor.id, auditContext.idempotencyKeyHash),
-          creationFingerprint: auditContext.requestFingerprint,
-          recorderMemberId: principal.userKey,
-          verifyReferences: (references) => verifyEntryReferences(principal, teamId, projectId, references),
-        },
-      )
-      return c.json(response, 201)
+      return c.json(await recordProjectDecisionEntry(c, principal, teamId, projectId, () => readJson<unknown>(c.req)), 201)
     } catch (error) {
       return toDecisionLogErrorResponse(c, error)
     }
@@ -161,6 +141,65 @@ export function registerProjectDecisionLogRoutes(routeApp: Hono): void {
       return toDecisionLogErrorResponse(c, error)
     }
   })
+}
+
+/** How a decision is recorded when the request did not come from the decision log screen. */
+export type ProjectDecisionRecordingOptions = {
+  /** Origin the server sets, such as `slack` for the Slack shortcut. */
+  origin?: ProjectDecisionOrigin
+  /** Idempotency key that replaces the request header. */
+  idempotencyKey?: string
+  /** Extra commit-time fences of the caller's source, such as the Slack channel mapping. */
+  additionalCallerAuthorization?: readonly ProjectDecisionLogCallerAuthorizationCheck[]
+}
+
+/**
+ * Records one decision as the principal, with the same checks as the decision log screen: a
+ * writable Workspace session, read access to the Project, and member access to edit its log.
+ *
+ * @param c - Hono request context, used for the audit context.
+ * @param principal - Principal recording the decision.
+ * @param teamId - Team that owns the Project.
+ * @param projectId - Project whose log records the decision.
+ * @param readBody - Reads the untrusted request body with the decision under `entry`, after the
+ * access checks so a refused caller learns nothing from body validation.
+ * @param options - Server-set origin and idempotency key, for the Slack shortcut (ADR 0125).
+ * @returns The stored decision.
+ * @throws ProjectDataError for a refused or invalid request.
+ */
+export async function recordProjectDecisionEntry(
+  c: Context,
+  principal: WorkspacePrincipal,
+  teamId: string,
+  projectId: string,
+  readBody: () => Promise<unknown>,
+  options: ProjectDecisionRecordingOptions = {},
+): Promise<ProjectDecisionEntryResponse> {
+  requireWorkspaceBusinessWrite(principal)
+  await requireProjectRead(principal, teamId, projectId)
+  if (!await canEditProjectDecisionLog(principal, teamId, projectId)) {
+    throw new ProjectDataError(403, 'ProjectDecisionLogForbidden', 'Only a Project member can record decisions.')
+  }
+  const body = await readBody()
+  const auditContext = createApiMutationContext(c, principal, body, options.idempotencyKey)
+  return await createProjectDecisionEntryUseCase(
+    workItemDependencies.projectDecisionLogs,
+    { workspaceId: principal.directoryId, teamId, projectId },
+    body,
+    {
+      now: new Date().toISOString(),
+      callerAuthorization: [
+        ...await createCallerAuthorization(principal, teamId, projectId),
+        ...options.additionalCallerAuthorization ?? [],
+      ],
+      auditContext,
+      entryId: createEntryId(teamId, projectId, auditContext.actor.id, auditContext.idempotencyKeyHash),
+      creationFingerprint: auditContext.requestFingerprint,
+      recorderMemberId: principal.userKey,
+      verifyReferences: (references) => verifyEntryReferences(principal, teamId, projectId, references),
+      ...(options.origin === undefined ? {} : { origin: options.origin }),
+    },
+  )
 }
 
 /**

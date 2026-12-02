@@ -15,6 +15,8 @@ import type { ProjectDirectoryTeam } from '../../projects/api'
 import {
   createProjectsPath,
   createQuickAccessProjectsPath,
+  createTeamViewPath,
+  workspaceNavPaths,
 } from '../../shared/routing/paths'
 import {
   createSidebarLabels,
@@ -79,6 +81,10 @@ const homeRouteMetadata: WorkspaceRouteMetadata = {
 const updatesRouteMetadata: WorkspaceRouteMetadata = {
   activeNavId: 'home',
   titleKey: 'updates.title',
+}
+const askRouteMetadata: WorkspaceRouteMetadata = {
+  activeNavId: 'ask',
+  titleKey: 'workspaceAsk.title',
 }
 const workspaceWorkloadRouteMetadata: WorkspaceRouteMetadata = {
   titleKey: 'workspaceWorkload.title',
@@ -304,6 +310,13 @@ function WorkspaceRouteShell({
     metadata?.activeProjectId,
     metadata?.activeProjectTeamId,
   ) ?? routeState.activeProjectTeamId
+  // On a Project screen the Project's Team wins over the first-Team fallback of activeTeam.
+  const mobileTasksTeamId = metadata?.activeTeamId ?? activeProjectTeamId ?? activeTeam?.id ?? workspace.teams[0]?.id
+  const mobileTabLinks: Partial<Record<MobileTabId, string>> = {
+    home: workspaceNavPaths.home,
+    tasks: mobileTasksTeamId ? createTeamViewPath(mobileTasksTeamId, 'issues') : undefined,
+    projects: createProjectsPath(),
+  }
   const onArchiveTeam = workspace.onArchiveTeam
   const onArchiveProject = workspace.onArchiveProject
   const onSelectNav = workspace.onSelectNav
@@ -536,19 +549,12 @@ function WorkspaceRouteShell({
           activeTab={isMobileSidebarOpen ? 'menu' : resolveMobileTab(location.pathname, metadata)}
           homeBadge={workspace.homeBadgeCount}
           labels={mobileTabLabels}
+          links={mobileTabLinks}
           onSelect={(tab) => {
             closeMobileSidebar()
-            if (tab === 'home') {
-              workspace.onSelectNav('home')
-            } else if (tab === 'tasks') {
-              // On a Project screen the Project's Team wins over the first-Team fallback of activeTeam.
-              const teamId = metadata?.activeTeamId ?? activeProjectTeamId ?? activeTeam?.id ?? workspace.teams[0]?.id
-              if (teamId) workspace.onSelectTeamView(teamId, 'issues')
-            } else if (tab === 'projects') {
-              navigate(createProjectsPath())
-            } else if (tab === 'search') {
+            if (tab === 'search') {
               commandMenu.open?.()
-            } else {
+            } else if (tab === 'menu') {
               openMobileSidebar()
             }
           }}
@@ -679,6 +685,8 @@ function resolveWorkspaceRouteMetadata(
   if (matchPath('/work-items', pathname)) {
     return workItemsRouteMetadata
   }
+
+  if (matchPath('/ask', pathname)) return askRouteMetadata
 
 
   if (matchPath('/help', pathname)) {

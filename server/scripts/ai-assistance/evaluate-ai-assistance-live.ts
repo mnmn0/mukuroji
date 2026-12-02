@@ -1005,7 +1005,7 @@ function requestUsesWorkItem(
   workItemId: string,
 ): boolean {
   if (request.task === 'search') return false
-  const sources = request.task === 'summary' ? request.sources : [request.source]
+  const sources = request.task === 'summary' || request.task === 'ask' ? request.sources : [request.source]
   return sources.some((source) =>
     source.type === 'work-item' &&
     source.teamId === teamId &&
@@ -1081,7 +1081,7 @@ function requestMatchesJourney(
 /** Checks whether a request contains a positive optimistic source revision. */
 function hasRevisionedSource(request: GenerateAiAssistanceRequest): boolean {
   if (request.task === 'search') return false
-  const sources = request.task === 'summary' ? request.sources : [request.source]
+  const sources = request.task === 'summary' || request.task === 'ask' ? request.sources : [request.source]
   return sources.length > 0 && sources.every(
     (source) => Number.isSafeInteger(source.expectedRevision) && source.expectedRevision > 0,
   )
@@ -3840,6 +3840,8 @@ function collectDraftCitationIds(draft: AiAssistanceDraft): string[] {
       ].flatMap((value) => value.citationIds)
     case 'search':
       return []
+    case 'ask':
+      return draft.answer.flatMap((value) => value.citationIds)
     case 'planning':
       return [
         draft.title,

@@ -39,7 +39,7 @@ import { readAgentRunActivity, readAgentRunUsage } from '../shared/agent-run-usa
 import { workItemDependencies } from '../shared/app-dependencies'
 import { canAccessAssignedProject, requireTeamPermission, type WorkspacePrincipal } from '../shared/project-access'
 import type { TeamPermissionContext } from '../shared/workspace-access'
-import { isTeamManager } from './web-agent-run-service'
+import { readAgentRunCostAccess } from '../shared/agent-run-cost-access'
 
 /** Largest page the Agent Run store returns. */
 const analyticsPageSize = 100
@@ -340,7 +340,8 @@ function comparisonValue(workItem: VisibleWorkItem, axis: FactoryAnalyticsCompar
 
 /**
  * Adds up the telemetry usage of the newest runs that finished in the period, up to
- * {@link FACTORY_ANALYTICS_MAX_USAGE_RUNS}. The estimated cost is read only for Team managers.
+ * {@link FACTORY_ANALYTICS_MAX_USAGE_RUNS}. The estimated cost is read only for the runs the viewer
+ * may see it of (ADR 0111); a total, Project, or Work Item shows it only when every run in it does.
  *
  * @param principal - Viewer.
  * @param teamId - Team ID.
@@ -366,13 +367,13 @@ async function readPeriodUsage(
   if (runs.length === 0) return {}
   const evaluated = runs.slice(0, FACTORY_ANALYTICS_MAX_USAGE_RUNS)
   const runsHasMore = runs.length > evaluated.length
-  const [includeCost, statusPhases] = await Promise.all([
-    isTeamManager(principal, teamId),
+  const [costAccess, statusPhases] = await Promise.all([
+    readAgentRunCostAccess(principal, teamId),
     readTeamStatusPhases(principal, teamId),
   ])
-  const reads = await mapInOrderWithConcurrency(evaluated, analyticsReadConcurrency, async ({ run }) => {
+  const reads = await mapInOrderWithConcurrency(evaluated, analyticsReadConcurrency, async ({ run, workItem }) => {
     const [usage, activity] = await Promise.all([
-      readAgentRunUsage(principal.directoryId, run, includeCost),
+      readAgentRunUsage(principal.directoryId, run, costAccess.allows(run, workItem.projectId)),
       // Every tool of each run, so the period's top tools are cut only after the runs are added together.
       readAgentRunActivity(principal.directoryId, run, Number.MAX_SAFE_INTEGER),
     ])
@@ -422,6 +423,9 @@ async function readPeriodUsage(
     })
     entries.set(workItemId, entry)
   })
+  // A group's median cost would reveal the runs whose cost the viewer may not see, so it is shown only
+  // when every evaluated run's cost is visible (ADR 0111).
+  const includeCost = evaluated.every(({ run, workItem }) => costAccess.allows(run, workItem.projectId))
   const comparison = compareFactoryWorkItems(period.comparisonAxis, [...entries.values()], includeCost)
   return {
     ...(usage === undefined ? {} : { usage }),

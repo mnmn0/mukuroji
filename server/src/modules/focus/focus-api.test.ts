@@ -856,6 +856,103 @@ test('bounds watcher point reads to the accessible Focus item window', async () 
   expect(watcherReads).toBe(200)
 })
 
+test('spends the watcher read budget in queue order and reports later items as not watched', async () => {
+  configureFocusSources('member', undefined, 450)
+  configureFakeAuthenticatedUser({
+    email: 'sato@example.com',
+    'custom:directory_id': 'user#demo@example.com',
+  })
+  let watcherReads = 0
+  setTestAppDependencies({
+    collaboration: createCollaborationStub({
+      async getMemberWatcherState() {
+        watcherReads += 1
+        return createWatcherState(true)
+      },
+    }),
+  })
+
+  const response = await focusRequest('/api/focus')
+
+  expect(response.status).toBe(200)
+  const body: unknown = await response.json()
+  if (!isRecord(body) || !Array.isArray(body.sections)) {
+    throw new Error('Expected Focus sections.')
+  }
+  const watchingInQueueOrder = body.sections.flatMap((section) =>
+    isRecord(section) && Array.isArray(section.items)
+      ? section.items.map((item) => isRecord(item) && item.watching === true)
+      : []
+  )
+  expect(watchingInQueueOrder).toHaveLength(450)
+  expect(watcherReads).toBe(400)
+  expect(watchingInQueueOrder.slice(0, 400).every(Boolean)).toBe(true)
+  expect(watchingInQueueOrder.slice(400).some(Boolean)).toBe(false)
+})
+
+test('watches an item placed after the watcher read budget', async () => {
+  const { watcherMutations } = configureFocusSources('member', undefined, 450)
+  configureFakeAuthenticatedUser({
+    email: 'sato@example.com',
+    'custom:directory_id': 'user#demo@example.com',
+  })
+  const queueResponse = await focusRequest('/api/focus')
+  const queue: unknown = await queueResponse.json()
+  if (!isRecord(queue) || !Array.isArray(queue.sections)) {
+    throw new Error('Expected Focus sections.')
+  }
+  const items = queue.sections.flatMap((section) =>
+    isRecord(section) && Array.isArray(section.items) ? section.items.filter(isRecord) : []
+  )
+  expect(items).toHaveLength(450)
+  const last = items.at(-1)
+  if (last === undefined || !isRecord(last.workItem)) throw new Error('Expected the last Focus item.')
+  const teamId = last.workItem.teamId
+  const workItemId = last.workItem.id
+  if (typeof teamId !== 'string' || typeof workItemId !== 'string') throw new Error('Expected Work Item ids.')
+
+  const watchInput = { expectedVersion: readNumberProperty(last, 'version'), watching: true }
+  const response = await focusRequest(
+    `/api/focus/items/${teamId}/${workItemId}/watch`,
+    'PUT',
+    watchInput,
+    'focus-watch-past-read-limit',
+  )
+
+  expect(response.status).toBe(200)
+  const watched: unknown = await response.json()
+  expect(watched).toMatchObject({ item: { watching: true } })
+  expect(watcherMutations).toEqual(['subscribe'])
+
+  // A retry with the same key replays the stored result although the queue does not read this item.
+  const retry = await focusRequest(
+    `/api/focus/items/${teamId}/${workItemId}/watch`,
+    'PUT',
+    watchInput,
+    'focus-watch-past-read-limit',
+  )
+  expect(retry.status).toBe(200)
+  expect(retry.headers.get('Idempotency-Replayed')).toBe('true')
+  expect(await retry.json()).toEqual(watched)
+  expect(watcherMutations).toEqual(['subscribe'])
+
+  // The queue does not read watch state this far down, so its version leaves watch state out and
+  // the version a later GET returns still unwatches the item.
+  const afterWatch = readFocusItem(await (await focusRequest('/api/focus')).json(), workItemId)
+  if (!isRecord(watched) || !isRecord(watched.item)) throw new Error('Expected the watched item.')
+  expect(readNumberProperty(afterWatch, 'version')).toBe(readNumberProperty(watched.item, 'version'))
+  const unwatch = await focusRequest(
+    `/api/focus/items/${teamId}/${workItemId}/watch`,
+    'PUT',
+    { expectedVersion: readNumberProperty(afterWatch, 'version'), watching: false },
+  )
+
+  expect(unwatch.status).toBe(200)
+  expect(await unwatch.json()).toMatchObject({ item: { watching: false } })
+  expect(watcherMutations).toEqual(['subscribe', 'unsubscribe'])
+  // Several reads of a 450-item queue take longer than the default 5 seconds.
+}, 30_000)
+
 test('lists health update deadlines the viewer owns in Projects readable by ACL', async () => {
   // No Work Items: the Project ACL alone authorizes the update target.
   configureFocusSources('member', undefined, 0)
@@ -2310,6 +2407,68 @@ test('recovers a committed snooze when receipt completion failed', async () => {
     teamIds: ['core-team'],
   })).snoozes).toHaveLength(1)
 })
+
+test('recovers a committed snooze on a watched item that the snooze moved past the watcher read budget', async () => {
+  const { developerPlatform } = configureFocusSources('member', undefined, 450)
+  configureFakeAuthenticatedUser({
+    email: 'sato@example.com',
+    'custom:directory_id': 'user#demo@example.com',
+  })
+  const focusState = new InMemoryFocusStateClient()
+  setTestAppDependencies({
+    focusState,
+    idempotency: createSingleCompletionFailure(developerPlatform.idempotency),
+    collaboration: createCollaborationStub({
+      async getMemberWatcherState() {
+        return createWatcherState(true)
+      },
+    }),
+  })
+  const queue: unknown = await (await focusRequest('/api/focus')).json()
+  if (!isRecord(queue) || !Array.isArray(queue.sections)) throw new Error('Expected Focus sections.')
+  const first = queue.sections.flatMap((section) =>
+    isRecord(section) && Array.isArray(section.items) ? section.items.filter(isRecord) : []
+  )[0]
+  if (first === undefined || !isRecord(first.workItem)) throw new Error('Expected the first Focus item.')
+  expect(first.watching).toBe(true)
+  const path = `/api/focus/items/${String(first.workItem.teamId)}/${String(first.workItem.id)}/snooze`
+  const input = {
+    expectedVersion: readNumberProperty(first, 'version'),
+    snoozedUntil: createFocusSnoozeTime(5),
+  }
+
+  // The snooze moves the item to Snoozed, behind the 449 other items, so its watch state is no
+  // longer read. Recovery must still match the identity the first attempt stored.
+  const failed = await focusRequest(path, 'PUT', input, 'focus-snooze-past-read-limit')
+  expect(failed.status).toBe(503)
+  const retry = await focusRequest(path, 'PUT', input, 'focus-snooze-past-read-limit')
+  expect(retry.status).toBe(200)
+  expect(retry.headers.get('Idempotency-Replayed')).toBe('true')
+  expect(await retry.json()).toMatchObject({
+    item: { snoozedUntil: input.snoozedUntil, watching: true },
+  })
+
+  // A snooze that succeeds at once also reports the stored watch state, not the placeholder.
+  const nextQueue: unknown = await (await focusRequest('/api/focus')).json()
+  if (!isRecord(nextQueue) || !Array.isArray(nextQueue.sections)) throw new Error('Expected Focus sections.')
+  const second = nextQueue.sections.flatMap((section) =>
+    isRecord(section) && Array.isArray(section.items) ? section.items.filter(isRecord) : []
+  )[0]
+  if (second === undefined || !isRecord(second.workItem)) throw new Error('Expected the next Focus item.')
+  const secondPath = `/api/focus/items/${String(second.workItem.teamId)}/${String(second.workItem.id)}/snooze`
+  const secondInput = { expectedVersion: readNumberProperty(second, 'version'), snoozedUntil: input.snoozedUntil }
+  const secondSnooze = await focusRequest(secondPath, 'PUT', secondInput, 'focus-snooze-past-read-limit-second')
+  expect(secondSnooze.status).toBe(200)
+  const secondBody: unknown = await secondSnooze.json()
+  expect(secondBody).toMatchObject({ item: { snoozedUntil: input.snoozedUntil, watching: true } })
+
+  // Replaying the stored receipt returns the same response.
+  const secondReplay = await focusRequest(secondPath, 'PUT', secondInput, 'focus-snooze-past-read-limit-second')
+  expect(secondReplay.status).toBe(200)
+  expect(secondReplay.headers.get('Idempotency-Replayed')).toBe('true')
+  expect(await secondReplay.json()).toEqual(secondBody)
+  // Several reads of a 450-item queue take longer than the default 5 seconds.
+}, 30_000)
 
 test('rejects a snooze wake time beyond the bounded retention window', async () => {
   configureFocusSources()

@@ -204,6 +204,7 @@ import {
   type WorkspacePrincipal,
 } from '../shared/project-access'
 import { authenticateWorkspacePrincipal } from '../shared/request-authorization'
+import { createCanonicalPublicAskService } from './workspace-ask-routes'
 import {
   deleteWorkspaceSearchDocumentBestEffort,
   projectWorkspaceSearchDocumentBestEffort,
@@ -4188,6 +4189,7 @@ export function registerPublicApiRoutes(routeApp: Hono): void {
       agentRuns: createForwardingClient(() => developerPlatformDependencies.publicAgentRuns),
       agentTelemetry: createCanonicalPublicAgentTelemetryService(),
       documents: createCanonicalPublicDocumentService(),
+      ask: createCanonicalPublicAskService(),
       workItemRelations: createCanonicalPublicRelationService(),
       workItemWebLinks: createCanonicalPublicWebLinkService(),
       planning: createCanonicalPublicPlanningService(),
