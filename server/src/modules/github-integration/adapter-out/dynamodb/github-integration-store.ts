@@ -14,6 +14,7 @@ import {
   GITHUB_PULL_REQUEST_REVIEW_STATES,
   GITHUB_PULL_REQUEST_STATES,
   GITHUB_REPOSITORY_ID_PATTERN,
+  isGitHubDocumentPathPattern,
   isGitHubLogin,
   type GitHubPullRequestReview,
 } from '@mukuroji/contracts'
@@ -187,7 +188,13 @@ export class DynamoDbGitHubIntegrationStore implements GitHubIntegrationStore<Mu
       action: 'github_repository_linked',
       occurredAt: record.linkedAt,
       changes: [],
-      metadata: { repositoryId: record.repositoryId, repository: record.repository, teamId: record.teamId, revision: record.revision },
+      metadata: {
+        repositoryId: record.repositoryId,
+        repository: record.repository,
+        teamId: record.teamId,
+        ...(record.projectId === undefined ? {} : { projectId: record.projectId }),
+        revision: record.revision,
+      },
     })
     const items: TransactItem[] = [
       {
@@ -804,11 +811,23 @@ export function parseGitHubRepositoryLinkRow(row: Record<string, unknown>, works
     typeof installationId !== 'string' || !GITHUB_REPOSITORY_ID_PATTERN.test(installationId) ||
     typeof teamId !== 'string' || teamId.length === 0 ||
     typeof revision !== 'number' || !Number.isSafeInteger(revision) || revision < 1 ||
-    typeof linkedAt !== 'string'
+    typeof linkedAt !== 'string' ||
+    (row.projectId !== undefined && (typeof row.projectId !== 'string' || row.projectId.length === 0)) ||
+    (row.documentPaths !== undefined && (!Array.isArray(row.documentPaths) || !row.documentPaths.every(isGitHubDocumentPathPattern)))
   ) {
     throw corrupt()
   }
-  return { repositoryId, repository, installationId, private: row.private === true, teamId, revision, linkedAt }
+  return {
+    repositoryId,
+    repository,
+    installationId,
+    private: row.private === true,
+    teamId,
+    ...(typeof row.projectId === 'string' ? { projectId: row.projectId } : {}),
+    ...(Array.isArray(row.documentPaths) ? { documentPaths: row.documentPaths.filter(isGitHubDocumentPathPattern) } : {}),
+    revision,
+    linkedAt,
+  }
 }
 
 /**

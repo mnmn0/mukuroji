@@ -24,7 +24,7 @@ export type AiAssistanceAvailableModel = {
 export const AI_ASSISTANCE_MAX_AVAILABLE_MODELS = 40
 
 /** Product workflow supported by AI assistance. */
-export type AiAssistanceTask = 'triage' | 'summary' | 'search' | 'planning'
+export type AiAssistanceTask = 'triage' | 'summary' | 'search' | 'planning' | 'ask'
 
 /** Confidence label shown beside an AI-generated claim or field. */
 export type AiAssistanceConfidence = 'high' | 'medium' | 'low'
@@ -85,6 +85,32 @@ export type AiPlanningTargetSource = {
   expectedRevision: number
 }
 
+/** A Work Item comment selected as model context for a question (ADR 0124). */
+export type AiWorkItemCommentSource = {
+  /** Source discriminator. */
+  type: 'work-item-comment'
+  /** Team that owns the Work Item. */
+  teamId: string
+  /** Team-local Work Item identifier. */
+  workItemId: string
+  /** Comment identifier. */
+  commentId: string
+  /** Comment version observed when the comment was found as a candidate. */
+  expectedRevision: number
+}
+
+/** An ingested Slack message selected as model context for a question (ADR 0113, 0124). */
+export type AiSlackMessageSource = {
+  /** Source discriminator. */
+  type: 'slack-message'
+  /** Slack channel ID. */
+  channelId: string
+  /** Slack message timestamp, which identifies the message within its channel. */
+  ts: string
+  /** Channel mapping revision observed when the message was found as a candidate. */
+  expectedRevision: number
+}
+
 /** Resource references that the server may resolve into permission-safe model context. */
 export type AiAssistanceSource =
   | AiTriageEntrySource
@@ -92,6 +118,21 @@ export type AiAssistanceSource =
   | AiWorkItemSource
   | AiDocumentSource
   | AiPlanningTargetSource
+  | AiSlackMessageSource
+  | AiWorkItemCommentSource
+
+/** Source kinds a question may cite. */
+export type AiAskSource =
+  | AiWorkItemSource
+  | AiWorkItemCommentSource
+  | AiDocumentSource
+  | AiSlackMessageSource
+
+/** Most sources one question may send to the model. */
+export const AI_ASK_MAX_SOURCES = 12
+
+/** Longest question accepted, in characters. */
+export const AI_ASK_MAX_QUESTION_LENGTH = 1_000
 
 /** Common model selection options accepted by every generation request. */
 export type AiAssistanceGenerationOptions = {
@@ -139,12 +180,23 @@ export type GenerateAiPlanningDraftRequest = AiAssistanceGenerationOptions & {
   guidance?: string
 }
 
+/** Request for an answer to a question, grounded only in the selected authorized sources. */
+export type GenerateAiAskDraftRequest = AiAssistanceGenerationOptions & {
+  /** Requested workflow discriminator. */
+  task: 'ask'
+  /** Question in the operator's own words. */
+  question: string
+  /** Candidate sources found for the question; the server re-authorizes each one. */
+  sources: AiAskSource[]
+}
+
 /** Discriminated request accepted by the AI generation endpoint. */
 export type GenerateAiAssistanceRequest =
   | GenerateAiTriageDraftRequest
   | GenerateAiSummaryDraftRequest
   | GenerateAiSearchDraftRequest
   | GenerateAiPlanningDraftRequest
+  | GenerateAiAskDraftRequest
 
 /** AI-generated value with evidence and uncertainty kept beside the proposal. */
 export type AiSuggestedValue<Value> = {
@@ -316,8 +368,23 @@ export type AiPlanningDraft = {
   statusUpdate?: AiPlanningStatusUpdateDraft
 }
 
+/** Answer to a question; every statement cites at least one source. */
+export type AiAskDraft = {
+  /** Draft discriminator. */
+  kind: 'ask'
+  /** Whether the sources held an answer; false means "not found" and no statements. */
+  found: boolean
+  /** Answer statements, each with its citations. */
+  answer: AiBriefItem[]
+}
+
 /** Structured output produced by one supported AI workflow. */
-export type AiAssistanceDraft = AiTriageDraft | AiSummaryDraft | AiSearchDraft | AiPlanningDraft
+export type AiAssistanceDraft =
+  | AiTriageDraft
+  | AiSummaryDraft
+  | AiSearchDraft
+  | AiPlanningDraft
+  | AiAskDraft
 
 /** Permission-safe evidence reference constructed by the server. */
 export type AiAssistanceCitation = {
@@ -329,6 +396,8 @@ export type AiAssistanceCitation = {
   label: string
   /** Application-relative location that passed current authorization. */
   href: string
+  /** Original location outside Mukuroji, such as a Slack permalink, set only by the server. */
+  externalUrl?: string
   /** Optional bounded excerpt that passed current authorization. */
   excerpt?: string
   /** Source revision captured when the prompt was constructed. */

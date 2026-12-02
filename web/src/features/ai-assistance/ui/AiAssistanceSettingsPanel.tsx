@@ -22,7 +22,7 @@ import {
 } from '../queries/useAiAssistanceSettings'
 import { AiAssistanceUsageSection } from './AiAssistanceUsageSection'
 
-const policyTasks = ['triage', 'summary', 'search', 'planning'] as const satisfies readonly AiAssistanceTask[]
+const policyTasks = ['triage', 'summary', 'search', 'planning', 'ask'] as const satisfies readonly AiAssistanceTask[]
 
 /** Props for the authenticated AI settings panel container. */
 export type AiAssistanceSettingsPanelContainerProps = {

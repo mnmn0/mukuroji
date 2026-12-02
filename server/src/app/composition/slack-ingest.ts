@@ -1,3 +1,4 @@
+import type { TransactWriteCommandInput } from '@aws-sdk/lib-dynamodb'
 import { getConfiguredAuditTableName } from '../../modules/audit'
 import { createDynamoDbDocumentClient } from '../../infrastructure/aws/dynamodb-client'
 import { createSecretsManagerClient } from '../../infrastructure/aws/secrets-manager-client'
@@ -16,6 +17,7 @@ import {
   type SlackIngestQueue,
   type SlackIngestSqsEvent,
   type SlackIngestStore,
+  type SlackWebApi,
 } from '../../modules/slack-ingest'
 
 /** Ports shared by the Slack ingest routes. */
@@ -26,7 +28,27 @@ export type SlackIngestDependencies = {
   store: SlackIngestStore
   /** Worker queue. */
   queue: SlackIngestQueue
+  /**
+   * Creates a Web API client for the decision shortcut.
+   *
+   * @param botToken - Bot token from the settings.
+   * @returns The client.
+   */
+  createSlackWebApi(botToken: string): SlackWebApi
+  /**
+   * Builds the condition, checked in the decision's transaction, that a channel is still joined
+   * with the mapping revision the decision shortcut read (ADR 0125).
+   *
+   * @param workspaceId - Workspace ID.
+   * @param channelId - Channel ID.
+   * @param mappingRevision - Mapping revision that was read.
+   * @returns The transaction item.
+   */
+  createChannelMappingFence(workspaceId: string, channelId: string, mappingRevision: number): SlackChannelMappingFence
 }
+
+/** DynamoDB transaction item that fences a write on a channel mapping. */
+export type SlackChannelMappingFence = NonNullable<TransactWriteCommandInput['TransactItems']>[number]
 
 /** Queue used where no Slack ingest queue is deployed; the routes answer before reaching it. */
 const unavailableQueue: SlackIngestQueue = {
@@ -50,16 +72,20 @@ export function createProductionSlackIngestDependencies(
   environment: ServerEnvironment = readServerEnvironment(),
 ): SlackIngestDependencies {
   const queueUrl = environment.SLACK_INGEST_QUEUE_URL?.trim()
+  const store = new DynamoDbSlackIngestStore(
+    environment.DEVELOPER_PLATFORM_TABLE_NAME ?? 'mukuroji-developer-platform-local',
+    createDynamoDbDocumentClient(),
+    getConfiguredAuditTableName(),
+  )
   return {
     config: queueUrl
       ? new SecretsManagerSlackIngestConfigSource(createSecretsManagerClient())
       : unconfiguredSlackIngestConfigSource,
-    store: new DynamoDbSlackIngestStore(
-      environment.DEVELOPER_PLATFORM_TABLE_NAME ?? 'mukuroji-developer-platform-local',
-      createDynamoDbDocumentClient(),
-      getConfiguredAuditTableName(),
-    ),
+    store,
     queue: queueUrl ? new SqsSlackIngestQueue(createSqsClient(), queueUrl) : unavailableQueue,
+    createSlackWebApi: (botToken) => new FetchSlackWebApi(botToken),
+    createChannelMappingFence: (workspaceId, channelId, mappingRevision) =>
+      store.channelMappingFence(workspaceId, channelId, mappingRevision),
   }
 }
 

@@ -77,6 +77,7 @@ import { PLANNING_STORAGE_SCHEMA_VERSION, PlanningError } from '../../modules/pl
 import { DocumentError, type DocumentAccessContext } from '../../modules/documents'
 import { canManageAiAssistanceWorkspace } from '../shared/ai-assistance-access'
 import {
+  developerPlatformDependencies,
   requireAppDependencies,
   workItemDependencies,
   workspaceDependencies,
@@ -98,12 +99,16 @@ import {
   toProjectDataErrorResponse,
   type WorkspacePrincipal,
 } from '../shared/project-access'
+import { resolveSignedInWorkspaceAskAccess } from '../shared/workspace-ask-access'
 import { authenticateWorkspacePrincipal } from '../shared/request-authorization'
 import {
   toRequestIntakeErrorResponse,
   toTriageErrorResponse,
 } from '../shared/request-intake-access'
 import { getEnv } from '../shared/runtime-config'
+import { canReadSlackChannelTarget } from '../shared/slack-channel-target-access'
+import { readSlackMessageSource } from '../../modules/slack-ingest'
+import { createWorkItemCollaborationEntityKey } from '../../modules/collaboration/collaboration'
 import {
   createWorkspaceSearchContext,
   isWorkspaceSearchAuthorizationCurrent,
@@ -730,8 +735,28 @@ async function resolveAiAssistanceContext(
           ),
         ),
       )
+  // A question reads each kind of source with the member's access for that kind, including Team
+  // and Project scoped Enterprise grants, as the candidate lookup did (ADR 0124).
+  const askAccess = input.request.task === 'ask'
+    ? await resolveSignedInWorkspaceAskAccess(principal)
+    : undefined
+  // A kind the member cannot read through its own permission is refused, never read through the
+  // route principal, which may hold broader Team access.
+  if (askAccess && sources.some((source) =>
+    source.type === 'document'
+      ? askAccess.documents === undefined
+      : askAccess.workItems === undefined
+  )) {
+    throw new AiAssistanceError(
+      'authorization',
+      'AiAssistanceDisabled',
+      'The selected AI source is not available.',
+    )
+  }
+  const workItemPrincipal = askAccess?.workItems ?? principal
+  const documentPrincipal = askAccess?.documents ?? principal
   const state = await createAiAssistanceResolverState(
-    principal,
+    workItemPrincipal,
     sources.some((source) => source.type === 'document'),
     input.request.task,
     input.request.locale,
@@ -739,6 +764,15 @@ async function resolveAiAssistanceContext(
       ? input.request.source.teamId
       : undefined,
   )
+  const documentState = documentPrincipal === workItemPrincipal ||
+      !sources.some((source) => source.type === 'document')
+    ? state
+    : {
+        ...await createAiAssistanceResolverState(documentPrincipal, true, input.request.task, input.request.locale),
+        // One request-wide alias map, so Document prompts and citations name members the same way.
+        privateMemberIdentifiers: state.privateMemberIdentifiers,
+        privacyAliases: state.privacyAliases,
+      }
   const resolvedSources: ResolvedAiPromptSource[] = []
   for (
     let offset = 0;
@@ -751,12 +785,13 @@ async function resolveAiAssistanceContext(
     )
     resolvedSources.push(...await Promise.all(batch.map((source, index) =>
       resolveAiAssistanceSource(
-        principal,
+        source.type === 'document' ? documentPrincipal : workItemPrincipal,
         source,
-        state,
+        source.type === 'document' ? documentState : state,
         context,
         `source-${offset + index + 1}`,
         documentCommentLimit,
+        input.request.task,
       )
     )))
   }
@@ -1068,9 +1103,14 @@ async function isAiAssistanceAuthorizationCurrent(
     if (isAiAssistancePermissionLoss(error)) {
       return { current: false, reason: 'permission-changed' }
     }
+    // A source that existed at generation but is gone now (a deleted Slack message or
+    // comment) withholds the answer the same way as a changed source.
     if (
       error instanceof AiAssistanceError &&
-      error.code === 'AiAssistanceSourceChanged'
+      (
+        error.code === 'AiAssistanceSourceChanged' ||
+        error.code === 'AiAssistanceGenerationNotFound'
+      )
     ) {
       return { current: false, reason: 'source-changed' }
     }
@@ -1317,7 +1357,7 @@ async function createAiAssistanceResolverState(
     workItemEndpoints: [],
     triageRoutingTuples,
   }
-  const directoryPrompt = task === 'summary'
+  const directoryPrompt = task === 'summary' || task === 'ask'
     ? undefined
     : boundAiPromptPart({
         ...(task === 'planning'
@@ -1851,7 +1891,7 @@ function getAiAssistanceRequestSources(
   request: ResolveAiAssistanceContextInput['request'],
 ): AiAssistanceSource[] {
   if (request.task === 'search') return []
-  if (request.task === 'summary') return [...request.sources]
+  if (request.task === 'summary' || request.task === 'ask') return [...request.sources]
   return [request.source]
 }
 
@@ -1864,6 +1904,7 @@ function getAiAssistanceRequestSources(
  * @param context - Current request context used by canonical authorization helpers.
  * @param citationId - Generation-local server-owned citation identifier.
  * @param documentCommentLimit - Per-document comment bound sized for the commit transaction.
+ * @param task - Requested workflow; `ask` keeps the prompt to the selected sources only.
  * @returns Bounded source prompt, citation, and revision fence.
  */
 async function resolveAiAssistanceSource(
@@ -1873,6 +1914,7 @@ async function resolveAiAssistanceSource(
   context: Context,
   citationId: string,
   documentCommentLimit: number,
+  task: ResolveAiAssistanceContextInput['request']['task'],
 ): Promise<ResolvedAiPromptSource> {
   if (source.type === 'triage-entry') {
     return await resolveAiTriageSource(principal, source, state, context, citationId)
@@ -1887,7 +1929,13 @@ async function resolveAiAssistanceSource(
     )
   }
   if (source.type === 'work-item') {
-    return await resolveAiWorkItemSource(principal, source, state, citationId)
+    return await resolveAiWorkItemSource(
+      principal,
+      source,
+      state,
+      citationId,
+      task !== 'ask',
+    )
   }
   if (source.type === 'document') {
     return await resolveAiDocumentSource(
@@ -1897,6 +1945,12 @@ async function resolveAiAssistanceSource(
       citationId,
       documentCommentLimit,
     )
+  }
+  if (source.type === 'slack-message') {
+    return await resolveAiSlackMessageSource(principal, source, state, citationId)
+  }
+  if (source.type === 'work-item-comment') {
+    return await resolveAiWorkItemCommentSource(principal, source, state, citationId)
   }
   return await resolveAiPlanningTargetSource(principal, source, state, citationId)
 }
@@ -2260,12 +2314,23 @@ async function resolveAiRequestSubmissionSource(
   }
 }
 
-/** Resolves one revisioned Work Item with Planning and configuration context. */
+/**
+ * Resolves one revisioned Work Item with Planning and configuration context.
+ *
+ * @param principal - Current authenticated Workspace principal.
+ * @param source - Validated Work Item source reference.
+ * @param state - Shared current directory and document authorization state.
+ * @param citationId - Generation-local server-owned citation identifier.
+ * @param includeDependencyCandidates - Whether other Work Items may be offered as dependency
+ * candidates; false for `ask`, whose answer must rest on the selected sources alone.
+ * @returns Bounded source prompt, citation, and revision fence.
+ */
 async function resolveAiWorkItemSource(
   principal: WorkspacePrincipal,
   source: Extract<AiAssistanceSource, { type: 'work-item' }>,
   state: AiAssistanceResolverState,
   citationId: string,
+  includeDependencyCandidates: boolean,
 ): Promise<ResolvedAiPromptSource> {
   const { detail } = await loadAuthorizedTeamIssue(
     principal,
@@ -2295,7 +2360,7 @@ async function resolveAiWorkItemSource(
     createWorkItemDependencyKey(dependency.predecessor) === sourceKey ||
     createWorkItemDependencyKey(dependency.successor) === sourceKey
   )
-  const dependencyCandidates = planning.workItems
+  const dependencyCandidates = !includeDependencyCandidates ? [] : planning.workItems
     .filter((workItem) => createWorkItemDependencyKey({
       teamId: workItem.teamId,
       workItemId: workItem.id,
@@ -2452,6 +2517,200 @@ async function resolveAiWorkItemSource(
         revision: detail.issue.revision,
       },
     },
+  }
+}
+
+/**
+ * Resolves one Work Item comment for a question (ADR 0124). The caller must still be a viewer of
+ * the Work Item, and the commit fences the Work Item revision and the comment version, so a move,
+ * an edit, or a delete withholds the answer.
+ *
+ * @param principal - Current authenticated Workspace principal.
+ * @param source - Validated comment reference.
+ * @param state - Shared current directory and authorization state.
+ * @param citationId - Generation-local server-owned citation identifier.
+ * @returns Bounded source prompt, citation, and revision fences.
+ */
+async function resolveAiWorkItemCommentSource(
+  principal: WorkspacePrincipal,
+  source: Extract<AiAssistanceSource, { type: 'work-item-comment' }>,
+  state: AiAssistanceResolverState,
+  citationId: string,
+): Promise<ResolvedAiPromptSource> {
+  const { detail } = await loadAuthorizedTeamIssue(
+    principal,
+    source.teamId,
+    source.workItemId,
+    'viewer',
+    { consistentIssueRead: true, includeEvents: false },
+  )
+  const comment = await workItemDependencies.collaboration.getCommentSnapshot({
+    entityKey: createWorkItemCollaborationEntityKey(principal.directoryId, source.teamId, source.workItemId),
+    commentId: source.commentId,
+  })
+  if (
+    detail.issue.teamId !== source.teamId ||
+    detail.issue.id !== source.workItemId ||
+    comment === undefined ||
+    comment.deletedAt !== undefined
+  ) {
+    throw new AiAssistanceError(
+      'not-found',
+      'AiAssistanceGenerationNotFound',
+      'The selected AI source was not found.',
+    )
+  }
+  requireAiAssistanceSourceRevision(comment.version, source.expectedRevision)
+  const current = await loadAuthorizedTeamIssue(
+    principal,
+    source.teamId,
+    source.workItemId,
+    'viewer',
+    { consistentIssueRead: true, includeEvents: false },
+  )
+  if (current.detail.issue.revision !== detail.issue.revision) {
+    throw aiAssistanceAuthorizationChangedError()
+  }
+  const prompt = boundAiPromptPart({
+    sourceType: source.type,
+    workItem: { id: detail.issue.id, teamId: detail.issue.teamId, title: detail.issue.title },
+    createdAt: comment.createdAt,
+    ...(comment.editedAt ? { editedAt: comment.editedAt } : {}),
+    body: comment.bodyMarkdown,
+  }, AI_ASSISTANCE_SOURCE_PROMPT_CHARACTER_LIMIT, state.privacyAliases)
+  return {
+    prompt,
+    citation: {
+      id: citationId,
+      sourceType: source.type,
+      label: truncateAiAssistanceText(detail.issue.title, 500, state.privacyAliases),
+      href: `/teams/${encodeURIComponent(source.teamId)}/issues?issueId=${encodeURIComponent(source.workItemId)}`,
+      excerpt: truncateAiAssistanceText(comment.bodyMarkdown, 2_000, state.privacyAliases),
+      capturedRevision: comment.version,
+    },
+    fence: {
+      type: source.type,
+      teamId: source.teamId,
+      sourceId: source.workItemId,
+      commentId: source.commentId,
+      revision: detail.issue.revision,
+      commentVersion: comment.version,
+      projectId: detail.issue.assignedProjectId,
+    },
+    relationIds: [],
+    workItemEndpoints: [],
+    workflowStatusIds: [],
+    configurationTeamIds: [source.teamId],
+    authorizationCondition: {
+      kind: 'source',
+      tableName: getTeamIssuesTableName(),
+      key: {
+        directoryTeamId: `${principal.directoryId}#team#${source.teamId}`,
+        issueId: source.workItemId,
+      },
+      expectedAttributes: { revision: detail.issue.revision },
+    },
+    authorizationConditions: [{
+      kind: 'source',
+      tableName: getEnv('COLLABORATION_TABLE_NAME') ?? 'mukuroji-collaboration-local',
+      key: {
+        entityKey: createWorkItemCollaborationEntityKey(principal.directoryId, source.teamId, source.workItemId),
+        recordKey: `COMMENT#${source.commentId}`,
+      },
+      expectedAttributes: { version: comment.version },
+      expectedAbsentAttributes: ['deletedAt'],
+    }],
+  }
+}
+
+/**
+ * Resolves one ingested Slack message for a question (ADR 0113, 0124). The message is read only
+ * while its channel stays mapped to a Team or Project the caller can read, and the commit fences
+ * both the channel mapping and the message version, so a remap, an edit, or a delete withholds
+ * the answer.
+ *
+ * @param principal - Current authenticated Workspace principal.
+ * @param source - Validated Slack message reference.
+ * @param state - Shared current directory and authorization state.
+ * @param citationId - Generation-local server-owned citation identifier.
+ * @returns Bounded source prompt, citation, and revision fences.
+ */
+async function resolveAiSlackMessageSource(
+  principal: WorkspacePrincipal,
+  source: Extract<AiAssistanceSource, { type: 'slack-message' }>,
+  state: AiAssistanceResolverState,
+  citationId: string,
+): Promise<ResolvedAiPromptSource> {
+  const read = await readSlackMessageSource(principal.directoryId, source.channelId, source.ts, {
+    store: developerPlatformDependencies.slackIngest.store,
+    canReadTarget: (target) => canReadSlackChannelTarget(principal, target),
+    now: () => new Date(),
+  })
+  if (read === 'hidden') throw new AiAssistanceHiddenSourceError()
+  if (read === undefined) {
+    throw new AiAssistanceError(
+      'not-found',
+      'AiAssistanceGenerationNotFound',
+      'The selected AI source was not found.',
+    )
+  }
+  requireAiAssistanceSourceRevision(read.mappingRevision, source.expectedRevision)
+  const channelLabel = read.message.channelName ? `#${read.message.channelName}` : 'Slack'
+  const prompt = boundAiPromptPart({
+    sourceType: source.type,
+    channel: channelLabel,
+    postedAt: read.message.postedAt,
+    ...(read.message.threadTs ? { threadTs: read.message.threadTs } : {}),
+    text: read.message.text,
+  }, AI_ASSISTANCE_SOURCE_PROMPT_CHARACTER_LIMIT, state.privacyAliases)
+  const tableName = getEnv('DEVELOPER_PLATFORM_TABLE_NAME') ?? 'mukuroji-developer-platform-local'
+  return {
+    prompt,
+    citation: {
+      id: citationId,
+      sourceType: source.type,
+      label: truncateAiAssistanceText(
+        `${channelLabel} ${read.message.postedAt.slice(0, 10)}`,
+        500,
+        state.privacyAliases,
+      ),
+      href: read.target.kind === 'team'
+        ? `/teams/${encodeURIComponent(read.target.teamId)}/overview`
+        : `/projects/${encodeURIComponent(read.target.projectId)}/overview`,
+      externalUrl: read.message.permalink,
+      excerpt: truncateAiAssistanceText(read.message.text, 2_000, state.privacyAliases),
+      capturedRevision: read.mappingRevision,
+    },
+    fence: {
+      type: source.type,
+      channelId: source.channelId,
+      ts: source.ts,
+      version: read.version,
+      mappingRevision: read.mappingRevision,
+      target: read.target,
+    },
+    relationIds: [],
+    workItemEndpoints: [],
+    workflowStatusIds: [],
+    authorizationCondition: {
+      kind: 'source',
+      tableName,
+      key: {
+        workspaceId: principal.directoryId,
+        recordKey: `slack-ingest#channel#${source.channelId}`,
+      },
+      expectedAttributes: { mappingRevision: read.mappingRevision },
+    },
+    authorizationConditions: [{
+      kind: 'source',
+      tableName,
+      key: {
+        workspaceId: principal.directoryId,
+        recordKey: `slack-ingest#message#${source.channelId}#${source.ts}`,
+      },
+      expectedAttributes: { version: read.version },
+      expectedAbsentAttributes: ['deleted'],
+    }],
   }
 }
 
@@ -2896,6 +3155,18 @@ function requireAiAssistanceActorMatchesPrincipal(
   throw aiAssistanceAuthorizationChangedError()
 }
 
+/**
+ * A source the caller can no longer read. It answers exactly like a missing source, so a caller
+ * cannot tell a hidden source from one that does not exist, while re-authorization of a stored
+ * answer still reports the cause as a permission change rather than a changed source.
+ */
+class AiAssistanceHiddenSourceError extends AiAssistanceError {
+  /** Creates the error with the same category, code and message as a missing source. */
+  constructor() {
+    super('not-found', 'AiAssistanceGenerationNotFound', 'The selected AI source was not found.')
+  }
+}
+
 /** Creates the stable authorization-changed error used by resolver races. */
 function aiAssistanceAuthorizationChangedError(): AiAssistanceError {
   return new AiAssistanceError(
@@ -2912,6 +3183,7 @@ function aiAssistanceAuthorizationChangedError(): AiAssistanceError {
  * @returns Whether generated content must be withheld as a permission change.
  */
 function isAiAssistancePermissionLoss(error: unknown): boolean {
+  if (error instanceof AiAssistanceHiddenSourceError) return true
   if (
     error instanceof AiAssistanceError &&
     (

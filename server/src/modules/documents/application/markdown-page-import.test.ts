@@ -1,7 +1,19 @@
 import { describe, expect, test } from 'bun:test'
 import type { DocumentBlock } from '@mukuroji/contracts'
-import { convertMarkdownToPageBlocks, MARKDOWN_PAGE_IMPORT_MAX_LENGTH } from './markdown-page-import'
-import { DOCUMENT_MAX_TEXT_LENGTH } from './document-limits'
+import { convertMarkdownToPageBlocks as convertWithFinder, MARKDOWN_PAGE_IMPORT_MAX_LENGTH } from '../domain/markdown-page-import'
+import { DOCUMENT_MAX_TEXT_LENGTH } from '../domain/document-limits'
+import { markdownInspector } from './markdown-inspector'
+
+/**
+ * Converts Markdown into page blocks with the app's Markdown grammar, as the page write does.
+ *
+ * @param source - Markdown text.
+ * @param createId - Returns a fresh ID with the given prefix.
+ * @returns The page body, or why the Markdown cannot become a page.
+ */
+function convertMarkdownToPageBlocks(source: string, createId: (prefix: string) => string): ReturnType<typeof convertWithFinder> {
+  return convertWithFinder(source, createId, markdownInspector.findBlocks)
+}
 
 /**
  * Converts Markdown with sequential IDs, failing the test when the conversion is refused.
@@ -317,6 +329,134 @@ describe('convertMarkdownToPageBlocks', () => {
       .toEqual({ ok: false, code: 'block-too-long' })
   })
 
+  test('keeps a long list whole across a pipe continuation line or a fence indented differently at each end', () => {
+    const item = 'x'.repeat(30_000)
+    expect(convertMarkdownToPageBlocks(`1. ${item}\n| continuation\n\n1. ${item}`, (prefix) => prefix))
+      .toEqual({ ok: false, code: 'block-too-long' })
+    expect(convertMarkdownToPageBlocks(`1. lead\n  ~~~\nx\n~~~\n1. ${item}\n\n1. ${item}`, (prefix) => prefix))
+      .toEqual({ ok: false, code: 'block-too-long' })
+    expect(convertMarkdownToPageBlocks(`1. ${item}\n\n1. \`\`\`text\n   ${item}\n   \`\`\`\n\n1. last`, (prefix) => prefix))
+      .toEqual({ ok: false, code: 'block-too-long' })
+  })
+
+  test('keeps a long list whole across lines the renderer reads as lazy text of the item', () => {
+    const item = 'x'.repeat(30_000)
+    for (const line of [
+      '| a | b |\n| --- | --- |\n| 1 | 2 |',
+      '| a | b |\n    | --- | --- |',
+      '| a | b |\n| --- |',
+      '*-*',
+      '<3',
+      '<span>x</span>',
+      '[mukuroji-block-boundary]: #',
+    ]) {
+      expect(convertMarkdownToPageBlocks(`1. ${item}\n${line}\n\n1. ${item}`, (prefix) => prefix))
+        .toEqual({ ok: false, code: 'block-too-long' })
+    }
+  })
+
+  test('ends the list at a line that interrupts the item, so the item after it starts a new section', () => {
+    const item = 'x'.repeat(30_000)
+    for (const line of ['***', '# Heading', '> quote', '<!-- note -->']) {
+      const result = convertMarkdownToPageBlocks(`1. ${item}\n${line}\n\n1. ${item}`, (prefix) => prefix)
+      expect(result.ok).toBe(true)
+    }
+  })
+
+  test('starts a list after paragraph text only where the item may interrupt it', () => {
+    const item = 'x'.repeat(30_000)
+    // An ordered item that does not start at 1 continues the paragraph, so the list after it is separate.
+    expect(convertMarkdownToPageBlocks(`Intro\n2. ${item}\n\n1. ${item}`, (prefix) => prefix).ok).toBe(true)
+    // A list that starts at 1 interrupts the paragraph and continues across the blank line.
+    expect(convertMarkdownToPageBlocks(`Intro\n1. ${item}\n\n1. ${item}`, (prefix) => prefix))
+      .toEqual({ ok: false, code: 'block-too-long' })
+    // At the start of a section, any number starts a list.
+    expect(convertMarkdownToPageBlocks(`2. ${item}\n\n3. ${item}`, (prefix) => prefix))
+      .toEqual({ ok: false, code: 'block-too-long' })
+  })
+
+  test('ends the list at a quote indented less than the item content, and keeps one inside it', () => {
+    const item = 'x'.repeat(30_000)
+    expect(convertMarkdownToPageBlocks(`Intro\n1. ${item}\n > quote\n\n1. ${item}`, (prefix) => prefix).ok).toBe(true)
+    expect(convertMarkdownToPageBlocks(`1. ${item}\n   > quote\n\n1. ${item}`, (prefix) => prefix))
+      .toEqual({ ok: false, code: 'block-too-long' })
+    // A fence indented less than the item content is outside the item too.
+    expect(convertMarkdownToPageBlocks(`1. ${item}\n \`\`\`\n x\n \`\`\`\n\n1. ${item}`, (prefix) => prefix).ok).toBe(true)
+  })
+
+  test('splits a long list from the next only where the renderer ends it', () => {
+    const item = 'x'.repeat(30_000)
+    // Text after a closed fence in the item is a paragraph after the list, not lazy text of it.
+    expect(convertMarkdownToPageBlocks(`Intro\n1. ${item}\n   ~~~\n   code\n   ~~~\noutside\n\n1. ${item}`, (prefix) => prefix).ok)
+      .toBe(true)
+    // A different delimiter or bullet starts a new list.
+    expect(convertMarkdownToPageBlocks(`Intro\n1. ${item}\n\n1) ${item}`, (prefix) => prefix).ok).toBe(true)
+    expect(convertMarkdownToPageBlocks(`- ${item}\n\n* ${item}`, (prefix) => prefix).ok).toBe(true)
+    // A list item inside an HTML comment is not a list.
+    expect(convertMarkdownToPageBlocks(`<!--\n1. ${item}\n-->\n\n1. ${item}`, (prefix) => prefix).ok).toBe(true)
+    // An empty item holds no paragraph, so the text after it is outside the list.
+    expect(convertMarkdownToPageBlocks(`-\n${item}\n\n- ${item}`, (prefix) => prefix).ok).toBe(true)
+    // The same kind of list continues across the blank line, so it stays whole.
+    expect(convertMarkdownToPageBlocks(`- ${item}\n\n- ${item}`, (prefix) => prefix))
+      .toEqual({ ok: false, code: 'block-too-long' })
+  })
+
+  test('keeps Markdown whole when a reference definition sits in a nested list', () => {
+    const item = 'x'.repeat(30_000)
+    // Split apart, the reference in the second list would lose the definition in the first.
+    expect(convertMarkdownToPageBlocks(`- - [r]: /target\n    ${item}\n\n* [r] ${item}`, (prefix) => prefix))
+      .toEqual({ ok: false, code: 'block-too-long' })
+    expect(convertMarkdownToPageBlocks(`- > - [^n]: note\n\n# Title\n\nText[^n]`, (prefix) => prefix)).toMatchObject({
+      ok: true,
+      blocks: [{ type: 'paragraph' }],
+    })
+  })
+
+  test('reads long paragraphs the parser is slow on quickly, and refuses what it does not read', () => {
+    const started = performance.now()
+    // Emphasis delimiters are inline and not read when splitting, so this splits at its blank line.
+    expect(convertMarkdownToPageBlocks(`${'*a* '.repeat(10_000)}\n\n${'*a* '.repeat(10_000)}`, (prefix) => prefix).ok).toBe(true)
+    // Deeply nested lists and very many list items or table rows are over the parse budget.
+    expect(convertMarkdownToPageBlocks(`${'- '.repeat(8)}x\n`.repeat(10_000), (prefix) => prefix))
+      .toEqual({ ok: false, code: 'block-too-long' })
+    expect(convertMarkdownToPageBlocks(`|a|\n|-|\n${'|*x*|\n'.repeat(15_000)}`, (prefix) => prefix))
+      .toEqual({ ok: false, code: 'block-too-long' })
+    // One line quoted thousands of levels deep is over the budget; shallow quotes still split.
+    expect(convertMarkdownToPageBlocks(`${'>'.repeat(60_000)} x`, (prefix) => prefix)).toEqual({ ok: false, code: 'block-too-long' })
+    // Lines without markers that continue a deeply quoted paragraph count at its depth, and many
+    // such lazy lines in a quote or a list item are over the budget too.
+    expect(convertMarkdownToPageBlocks(`${'>'.repeat(4_800)} x${'\nx'.repeat(100_000)}`, (prefix) => prefix))
+      .toEqual({ ok: false, code: 'block-too-long' })
+    expect(convertMarkdownToPageBlocks(`> x${'\nx'.repeat(100_000)}`, (prefix) => prefix)).toEqual({ ok: false, code: 'block-too-long' })
+    expect(convertMarkdownToPageBlocks(`- x${'\nx'.repeat(100_000)}`, (prefix) => prefix)).toEqual({ ok: false, code: 'block-too-long' })
+    const quoted = `${'> quoted line\n'.repeat(2_000)}`
+    const shallow = convertMarkdownToPageBlocks(`${quoted}\n${quoted}\n${quoted}`, (prefix) => prefix)
+    expect(shallow.ok && shallow.blocks.length).toBeGreaterThan(1)
+    expect(performance.now() - started).toBeLessThan(5_000)
+  })
+
+  test('splits long Markdown into parts that each render as they do in the whole text', () => {
+    const item = 'x'.repeat(20_000)
+    const source = [`1. ${item}`, `   continued`, '', `   ~~~`, '', '   code', '   ~~~', '', 'between', '', `- ${item}`, '', `    code ${item}`, '', `2. ${item}`].join('\n')
+    const result = convertMarkdownToPageBlocks(source, (prefix) => prefix)
+    expect(result.ok).toBe(true)
+    if (!result.ok) return
+    const texts = result.blocks.map((block) => (block.type === 'paragraph' ? block.text : ''))
+    expect(texts.length).toBeGreaterThan(1)
+    // No line is lost or changed, and every part is one or more whole top-level blocks.
+    expect(texts.join('\n\n')).toBe(source)
+    const whole = markdownInspector.findBlocks(source)?.length
+    expect(texts.reduce((count, text) => count + (markdownInspector.findBlocks(text)?.length ?? 0), 0)).toBe(whole ?? -1)
+  })
+
+  test('reads a long invalid table delimiter row in linear time', () => {
+    const row = `| ---${' '.repeat(64_000)}x`
+    const started = performance.now()
+    expect(convertMarkdownToPageBlocks(`1. start\n| head |\n${row}\n\n1. last`, (prefix) => prefix))
+      .toEqual({ ok: false, code: 'block-too-long' })
+    expect(performance.now() - started).toBeLessThan(1_000)
+  })
+
   test('keeps a first heading when backticks inside pre open no fence', () => {
     const result = convertMarkdownToPageBlocks('# Page\n\n<pre>\n```\n</pre>\n\n# Other', (prefix) => prefix)
     expect(result.ok).toBe(true)
@@ -387,6 +527,14 @@ describe('convertMarkdownToPageBlocks', () => {
     expect(split.map((block) => block.type === 'paragraph' ? block.text.length : 0)).toEqual([30_000, 30_000])
 
     const refuse = (source: string) => convertMarkdownToPageBlocks(source, (prefix) => prefix)
+    // A list that starts after other text in its section stays one list, so it is not renumbered.
+    expect(refuse(`Intro\n1. ${part}\n\n1. ${part}`)).toEqual({ ok: false, code: 'block-too-long' })
+    expect(refuse(`Intro\n1. ${part}\nlazy\n\n2. ${part}`)).toEqual({ ok: false, code: 'block-too-long' })
+    // A list closed by another block before the blank line can be split from the list after it.
+    const closed = convert(`1. ${part}\n> quote\n\n1. ${part}`).blocks
+    expect(closed.map((block) => block.type === 'paragraph' ? block.text.length : 0)).toEqual([30_011, 30_003])
+    const fencedAfter = convert(`1. ${part}\n\`\`\`\n1. x\n\`\`\`\n\n1. ${part}`).blocks
+    expect(fencedAfter.filter((block) => block.type === 'paragraph')).toHaveLength(2)
     const fenced = `- item\n  \`\`\`\n  ${part}\n\n  ${part}\n  \`\`\``
     expect(refuse(fenced)).toEqual({ ok: false, code: 'block-too-long' })
     expect(refuse(`- item\n\n  ${part}\n\n  ${part}`)).toEqual({ ok: false, code: 'block-too-long' })

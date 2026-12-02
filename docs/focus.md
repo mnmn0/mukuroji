@@ -79,7 +79,7 @@ response の `metrics.blocked` は個人 queue への採否とは分け、現在
 順位は effective policy の weight による contribution の合計です。tie は score 降順、最短期限、古い発生時刻、Team ID / Work Item ID の順で決定し、同じ snapshot では常に同じ順になります。policy は product default、Team override、personal override の順で疎な override を合成し、response に base / Team / resolved settings、weight、contribution、fingerprint、provenance を含めます。個人 policy は本人、Team policy は現在その Team を管理できる利用者だけが version 付きで更新します。
 
 - `Now`: 閾値以上で、現在実行できる作業
-- `Next`: signal はあるが Now の閾値未満の作業
+- `Next`: Now の閾値未満の作業。`owner` と `contributor` の未完了の Work Item は signal がなくても残り（Home が自分のタスクを Focus だけで出すため、#851）、スヌーズ中でなければ、操作できればここに、できなければ `Waiting` に入る。signal がない項目は閾値が 0 でも `Now` には入らない。`related` は review request か mention があるときだけ入る
 - `Waiting`: blocker や外部の判断待ちだけで、現在の利用者が進められない作業
 - `Snoozed`: 現在の cause fingerprint に対する snooze 期限内の作業
 - `Done`: 完了・キャンセル状態で、canonical最終更新から30日以内の短期表示
@@ -109,10 +109,10 @@ Focus は部分的な queue を正常応答として隠しません。Team parti
 - mention notification: state filterごとに50件 × 4 page、過去90日、全体200件、Work Itemごと10件
 - recipient snooze/tombstone: 250件 × 4 page、全体1,000件
 
-上限到達時に continuation が残る場合、または cursor が進まない場合は `503` とし、欠けた source で順位や件数を確定しません。watch state は16件ずつの bounded batch で読みます。
+上限到達時に continuation が残る場合、または cursor が進まない場合は `503` とし、欠けた source で順位や件数を確定しません。watch state は queue の順に先頭400件まで、16件ずつの bounded batch で読みます。それより後の項目は watch していないと表示し、`version` には watch state を含めません。watch の変更はこうした項目でも正本の watch state で判定するので、GET が返した `version` のまま登録も解除もできます。
 
 ## 権限と Inbox の分離
 
 Focus は、既存の Work Item aggregate readに加え、Planning と approval は各 source の `planning.read` / `files.read`、mention は notification visibility filterを通過した情報だけから組み立てます。source 権限がなければその signal 自体を省き、識別子や期限も返しません。GET と mutation のたびに現在権限と Work Item revision を再評価するため、Project 移動、membership 無効化、permission loss 後の item や signal は返しません。watch は Focus read 権限だけでは実行できず、Workspaceが書き込み可能で、対象 Work Item の現在の `work-items.write` も必要です。
 
-Inbox は immutable event の履歴として read/archive/snooze を保持します。Inbox の状態変更は Focus signal を解消しません。同じ notification event は `eventId` で Focus signal と関連付け、Inbox から該当 Work Item の Focus item、Focus から認可済み source へ相互に遷移できます。
+Inbox は immutable event の履歴として read/archive/snooze を保持します。Inbox の状態変更は Focus signal を解消しません。同じ notification event は `eventId` で Focus signal と関連付けます。mention の signal の `source.deepLink` は通知に保存された link を使わず、Work Item の path に通知の `commentId`（と `rootCommentId`）を付けて組み立て直し、対象のコメントを開きます（#851）。

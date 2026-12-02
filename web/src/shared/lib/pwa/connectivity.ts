@@ -104,6 +104,22 @@ export function resolveConnectivityAnnouncement(
 /** CSS custom property holding how far from the viewport bottom other notices must start. */
 export const bottomNoticeOffsetProperty = '--app-bottom-notice-offset'
 
+/**
+ * Window event fired when the phone-width bottom tab bar mounts or unmounts. The bar changes
+ * `--workbench-bottom-bar`, which moves the offline notice without resizing it, so the notice
+ * listens for this event to measure and publish its offset again.
+ */
+export const bottomBarChangeEvent = 'mukuroji:bottom-bar-change'
+
+/**
+ * Tells the offline notice that the bottom tab bar appeared or went away.
+ *
+ * @param target - Window that receives the event; defaults to the running page.
+ */
+export function notifyBottomBarChange(target: Pick<Window, 'dispatchEvent'> = window): void {
+  target.dispatchEvent(new Event(bottomBarChangeEvent))
+}
+
 /** Gap kept between the offline notice and a notice stacked above it, in pixels. */
 const bottomNoticeGap = 8
 

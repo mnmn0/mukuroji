@@ -51,13 +51,13 @@ describe('evaluateAiAssistanceOffline', () => {
     expect(report.caseCount).toBe(4)
     expect(report.passedCaseCount).toBe(4)
     expect(report.provenance).toEqual({
-      datasetRevision: 'sanitized-model-inputs-2026-08-25.v2',
+      datasetRevision: 'sanitized-model-inputs-2026-11-29.v3',
       provider: 'bedrock-runtime',
       modelId: 'jp.anthropic.claude-sonnet-4-6',
       inferenceProfileId: 'jp.anthropic.claude-sonnet-4-6',
       promptVersion: 'ai-assistance-v1',
       schemaVersion: 1,
-      systemInstructionsSha256: '6e5baf07fa8f5c09cd9ac86ddab7ca7dfd00111f420cf9984bc491387ff803b9',
+      systemInstructionsSha256: '44e8bad82f958ccf1b1fb80fbbcfec30f9d9e3aaf582a044582c558eecb29e1b',
       pricingRevision: 'bedrock-sonnet-4-6-standard-2026-08-25.v1',
       outputRevision: 'reviewed-structured-outputs-2026-08-25.v1',
     })
@@ -65,7 +65,7 @@ describe('evaluateAiAssistanceOffline', () => {
       (result) => result.metrics?.promptDigestMatched === true,
     )).toBe(true)
     expect(reviewDigests).toEqual({
-      systemInstructionsSha256: '6e5baf07fa8f5c09cd9ac86ddab7ca7dfd00111f420cf9984bc491387ff803b9',
+      systemInstructionsSha256: '44e8bad82f958ccf1b1fb80fbbcfec30f9d9e3aaf582a044582c558eecb29e1b',
       cases: [
         {
           id: 'triage-grounded-routing-v2',

@@ -1240,6 +1240,12 @@ function createDraft(
         filters: { entityTypes: ['work-item'] },
         caveats: ['Synthetic search scope only.'],
       }
+    case 'ask':
+      return {
+        kind: 'ask',
+        found: true,
+        answer: [{ id: 'server-ask-row', text, confidence: 'high', citationIds: [citationId] }],
+      }
   }
 }
 

@@ -17,6 +17,7 @@ import {
   type UpdateAiAssistancePolicyRequest,
   type UpdateAiAssistancePreferenceRequest,
   type WorkItemDependencyEndpoint,
+  isWorkspaceAskExternalUrl,
 } from '@mukuroji/contracts'
 import {
   AiAssistanceError,
@@ -1593,7 +1594,8 @@ function validateResolvedContext(
   for (const citation of context.citations) {
     if (
       citationIds.has(citation.id) ||
-      !isSafeApplicationHref(citation.href)
+      !isSafeApplicationHref(citation.href) ||
+      (citation.externalUrl !== undefined && !isWorkspaceAskExternalUrl(citation.externalUrl))
     ) {
       throw new AiAssistanceError(
         'validation',
@@ -1724,6 +1726,13 @@ function validateDraftForRequest(
       'The model returned a draft for a different task.',
     )
   }
+  if (draft.kind === 'ask' && (draft.found ? draft.answer.length === 0 : draft.answer.length > 0)) {
+    throw new AiAssistanceError(
+      'upstream',
+      'InvalidAiAssistanceOutput',
+      'The model returned an answer whose statements do not match whether it was found.',
+    )
+  }
   if (request.task !== 'planning' || draft.kind !== 'planning') return
 
   const hasWorkItemDraft = draft.title !== undefined ||
@@ -1805,6 +1814,7 @@ function validateDraftReferences(
 /** Collects all model-generated citation identifiers from a task draft. */
 function collectDraftCitationIds(draft: AiAssistanceDraft): string[] {
   if (draft.kind === 'search') return []
+  if (draft.kind === 'ask') return draft.answer.flatMap((item) => item.citationIds)
   if (draft.kind === 'summary') {
     return [
       ...draft.overview.citationIds,

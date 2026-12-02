@@ -124,6 +124,7 @@ Software factory が無効な環境でも使えます（Agent Run の API を呼
 | `list_documents` | 閲覧できる Workspace の Document（フォルダー・ページ・テンプレート・ホワイトボード）を `projectId`・`parentId`（フォルダー）で絞ってページ取得。`issueId`（key か ID と `teamId`）を渡すと、その Work Item に link された Document を `{ id, title }` で返す |
 | `get_document` | ページ・テンプレートの本文を Markdown で、title と `revision` 付きで読む。フォルダーとホワイトボードは本文がない |
 | `save_document` | `id` なしで Markdown からページを作る（`title` と `content` が必須）。`projectId`・`parentId`・`issueId` で置き場所と link する Work Item を選ぶ。`id` ありで title の変更か本文の全置き換えをする。更新には `get_document` か `list_documents` の `expectedRevision` が要る。見出し・fenced code・Mermaid・task list・表は block になり、それ以外は書いたままの Markdown として残る。本文を置き換えると block に付いたコメントは位置を失い、block が持つ link は消える。結果は新しい `revision` を含む要約で、本文は `get_document` で読む |
+| `search_sources` | 質問（`question`、1,000 文字まで）から、token の持ち主が読める根拠を最大 12 件返す。Work Item key があればその Work Item と、Slack でその key に触れた発言が先頭。続いて質問の語に一致する Work Item・コメント・Document・取り込んだ Slack の発言を、一致した語の数の順に返す。各件は `source`（AI に渡せる参照と `expectedRevision`）・`title`・`excerpt`・アプリ内の `href`・Slack の `externalUrl` を持つ。検索が読み取りの上限で止まったときは `incomplete: true` を返す。Mukuroji の AI は呼ばない |
 書き込みのツールは、毎回新しい UUID の `idempotencyKey` を要求します。応答が不確かなときは、同じ引数と key で再試行します。
 更新が revision の競合で失敗したら、`get_issue` で読み直してから改めて判断します。Planning の書き込みでは `expectedRevision` を省略でき、省略すると最新の revision に書きます。一覧で読んだ `revision` を渡すと、その後に Planning が変わっていれば競合で失敗します。権限の判定は Web と同じで、
 token の持ち主が編集できない Work Item は変えられません。
@@ -336,7 +337,7 @@ Run とそのタスクに積み上がります（[ADR 0061](adr/0061-agent-token
 - 同じ instance ID の session を同時に 2 つ動かし、それぞれ別のタスクに着手すると、その間の usage は両方の Run に
   数えられます。同時に動かす session には別の instance ID を指定します（プロジェクトの
   `.claude/settings.local.json` と `.mcp.json` で分けるなど）。
-- 推定費用は Claude Code の見積もりで、請求額とは一致しません。Web では Team manager にだけ表示されます。
+- 推定費用は Claude Code の見積もりで、請求額とは一致しません。Web では Workspace 管理者、Team manager、その Run の Project manager、Run の本人に表示されます（[ADR 0111](adr/0111-agent-run-cost-visibility.md)）。
 - Codex と Kiro には対応していません。Codex の OpenTelemetry は token 数を出しますが、resource attribute の指定方法、
   header での環境変数の展開、event の attribute 名が公開資料の間で食い違っており、Run への割り当てと token を
   設定ファイルに書かない運用を確かめられないためです（#729 に残します）。
@@ -349,10 +350,11 @@ Run とそのタスクに積み上がります（[ADR 0061](adr/0061-agent-token
 | --- | --- |
 | `get_configuration` | 接続先Team・担当者、Agent settings（新しい Run の受付可否 `acceptNewRuns`、lease、引き継ぎ可否、Ready status、再開できるstatus）、agent brief、設定Projectのcharter（`projectCharter`）、利用可能なType、status ID、設定Projectに適用されるcustom field・必須条件を確認 |
 | `list_tasks` | 権限内のタスクを担当者・Project・Type・statusで絞り込み、ページ取得 |
-| `get_task` | タスク本文・revision・現在状態・受け入れ条件・schedule（見積を含む）、`effort`（見積・残工数・進捗率と読んだ revision。工数 endpoint のない古い server では `null`）、`actualDates`（実績開始日・実績終了日と読んだ revision。実績日 endpoint のない古い server では `null`）、未解決blockerの件数、実行中のAgent Runと自インスタンスの保持かどうか、`hierarchy`（親・子・WBS 番号。階層 endpoint のない古い server では `null`）、`relatedDocuments`（link された Document のうち credential 所有者が閲覧できるものの最初の 1 ページ。続きは `list_task_documents`。Document endpoint のない古い server と、所有者が Document を読めない場合は `null`）、`questions`（このタスクの `blocker`・`handoff` 報告を新しい順に最大 20 件。人が回答した報告は `answer` に回答を持つ。回答 endpoint のない古い server と、読み取りが拒否された場合は `null`）、`attachments`（download できる添付ファイル。添付 endpoint のない古い server と、所有者がファイルを読めない場合は `null`）、`completionGate`（Team の完了 Gate の条件ごとの達成状況と、完了が拒否される状態かを示す `blocksCompletion`。Gate endpoint のない古い server では `null`）を取得。タスクの `key`（例: `ABC-123`）は branch 名・commit message・PR title に使う（key を持たない古いタスクは `id` を使う） |
+| `get_task` | タスク本文・revision・現在状態・受け入れ条件・schedule（見積を含む）、`effort`（見積・残工数・進捗率と読んだ revision。工数 endpoint のない古い server では `null`）、`actualDates`（実績開始日・実績終了日と読んだ revision。実績日 endpoint のない古い server では `null`）、未解決blockerの件数、実行中のAgent Runと自インスタンスの保持かどうか、`hierarchy`（親・子・WBS 番号。階層 endpoint のない古い server では `null`）、`relatedDocuments`（link された Document のうち credential 所有者が閲覧できるものの最初の 1 ページ。続きは `list_task_documents`。Document endpoint のない古い server と、所有者が Document を読めない場合は `null`）、`questions`（このタスクの `blocker`・`handoff` 報告を新しい順に最大 20 件。人が回答した報告は `answer` に回答を持つ。続きがあれば `hasMore: true` と `nextCursor` を持ち、`list_task_questions` で古いものを読む。回答 endpoint のない古い server と、読み取りが拒否された場合は `null`）、`attachments`（download できる添付ファイル。添付 endpoint のない古い server と、所有者がファイルを読めない場合は `null`）、`completionGate`（Team の完了 Gate の条件ごとの達成状況と、完了が拒否される状態かを示す `blocksCompletion`。Gate endpoint のない古い server では `null`）を取得。タスクの `key`（例: `ABC-123`）は branch 名・commit message・PR title に使う（key を持たない古いタスクは `id` を使う） |
 | `get_next_task` | 自インスタンスのAgent Runがあるstartedタスクを優先表示し、次にTeamが再開できるstatusを設定している場合はそのstatusにある `paused` で止めた・差し戻されたstartedタスクを `action: resume` で示し、なければAgent Runのない未着手候補を選択。TeamがReady statusを設定している場合はそのstatusのタスクだけを選ぶ。他インスタンスのRun（`otherRuns`）と除外した候補（`skipped`。理由は `blocked`・`active_run`・`not_ready`・`resume_unchecked`）も返す。再開候補の確認は 1 回 20 件の読み取りまでで、それを超えたときや rate limit のときは最初に確認できなかったタスクを `resume_unchecked` として返す。Teamが新しいRunの受付を止めている間は、自インスタンスのRun以外を提示せず `action: none` と `acceptingNewRuns: false` を返す |
 | `get_work_status` | 担当タスクの未着手・作業中・完了・取り消し件数と作業中一覧 |
 | `list_progress` | タスクのcanonicalコメント・返信を新しい順にページ取得 |
+| `list_task_questions` | タスクの `blocker`・`handoff` 報告と人の回答を新しい順にページ取得。`get_task` の `questions.nextCursor` を `cursor` に渡し、`hasMore` が `true` の間は `nextCursor` をたどる。古い質問の手前に報告が多いと `hasMore: true` の空ページもある |
 | `list_task_documents` | タスクに link された Document のうち credential 所有者が閲覧できるものを `{ id, title }` でページ取得。見えない Document は除くため、`hasMore: true` の空ページもある |
 | `read_document` | タスクに link された Document（ページ・テンプレート）の本文を Markdown で取得。link されていない Document と閲覧できない Document は `not_found`、フォルダーとホワイトボードは `unsupported_document` |
 | `list_task_attachments` | タスクの添付ファイルのうち、credential 所有者が閲覧でき、最新の版がマルウェア検査を通ったものを `{ id, name, versionId, versionNumber, contentType, sizeBytes, updatedAt }` で取得。添付 endpoint のない古い server では `unsupported` |
