@@ -1,6 +1,11 @@
 import { describe, expect, test } from 'bun:test'
 import type { AgentRunOutcome, AgentRunReport, AgentRunReportKind } from '@mukuroji/contracts'
-import { calculateFactoryAnalytics, selectLatestVerifiedPullRequests, summarizePullRequestLeadTimes } from './domain/agent-run-analytics'
+import {
+  calculateFactoryAnalytics,
+  classifyAgentRunOutcomes,
+  selectLatestVerifiedPullRequests,
+  summarizePullRequestLeadTimes,
+} from './domain/agent-run-analytics'
 import { createActiveAgentRun, finishAgentRun, readStartAgentRunRequest, type StoredAgentRun } from './domain/agent-run'
 
 const hourMs = 3_600_000
@@ -168,5 +173,40 @@ describe('pull request lead times', () => {
 
     test('reports null medians without pull requests', () => {
     expect(summarizePullRequestLeadTimes([], period.from, period.to).every((entry) => entry.medianHours === null && entry.sampleSize === 0)).toBe(true)
+  })
+})
+
+describe('classifyAgentRunOutcomes', () => {
+  test('marks rework after a failed or completed run and autonomy for completed runs that asked no one', () => {
+    const failed = finishedRun('task-1', 20, 19, 'failed')
+    const retried = finishedRun('task-1', 18, 17, 'completed', 1)
+    const reopened = finishedRun('task-1', 16, 15, 'completed', 2)
+    const resumed = { ...finishedRun('task-1', 14, 13, 'completed'), resumedFromRunId: reopened.runId }
+    const released = finishedRun('task-1', 12, 11, 'released')
+    const result = classifyAgentRunOutcomes({
+      runs: [released, resumed, reopened, retried, failed],
+      runsComplete: true,
+      reports: [report(retried, 1, 'progress', 17.5), report(reopened, 1, 'progress', 15.8), report(reopened, 2, 'handoff', 15.5)],
+    })
+    expect(Object.fromEntries(result)).toEqual({
+      [failed.runId]: { rework: false, autonomous: false },
+      [retried.runId]: { rework: true, autonomous: true },
+      // A handoff asked a person to take over.
+      [reopened.runId]: { rework: true, autonomous: false },
+      // A resume continues work a person handed back.
+      [resumed.runId]: { rework: true, autonomous: false },
+      [released.runId]: { rework: true, autonomous: false },
+    })
+  })
+
+  test('leaves rework of the oldest run read and autonomy of a run with unread reports unknown', () => {
+    const run = finishedRun('task-1', 10, 9, 'completed', 3)
+    const result = classifyAgentRunOutcomes({ runs: [run], runsComplete: false, reports: [report(run, 3, 'progress', 9.5)] })
+    expect(result.get(run.runId)).toEqual({})
+  })
+
+  test('skips active runs', () => {
+    const active: StoredAgentRun = { ...finishedRun('task-1', 10, 9, 'completed'), state: 'active' }
+    expect(classifyAgentRunOutcomes({ runs: [active], runsComplete: true, reports: [] }).size).toBe(0)
   })
 })

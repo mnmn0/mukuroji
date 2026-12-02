@@ -340,3 +340,56 @@ export function summarizePullRequestLeadTimes(
     return { interval, medianHours: medianOfHours(samples), sampleSize: samples.length }
   })
 }
+
+/** How a finished run counts toward the Analytics outcome metrics (ADR 0126). */
+export type AgentRunOutcomeClassification = {
+  /**
+   * Whether the run was rework: the Work Item's previous run finished as `failed` or `completed`.
+   * Undefined when the run is the oldest one read and older runs were not read.
+   */
+  rework?: boolean
+  /**
+   * Whether the run completed without a person: it finished as `completed`, has no `blocker` or
+   * `handoff` report, and did not resume an earlier run. Undefined when it completed but not every
+   * report of it was read.
+   */
+  autonomous?: boolean
+}
+
+/** Report kinds through which a run asks a person to decide or take over. */
+const personReportKinds: ReadonlySet<AgentRunReportKind> = new Set(['blocker', 'handoff'])
+
+/**
+ * Classifies the finished runs of one Work Item for the Analytics outcome metrics (ADR 0126):
+ * whether each was rework, like Factory analytics counts it, and whether it completed on its own.
+ *
+ * @param history - Runs and reports of the Work Item as far as they were read.
+ * @returns Classification keyed by run ID, for every finished run of the history.
+ */
+export function classifyAgentRunOutcomes(history: FactoryAnalyticsWorkItemHistory): Map<string, AgentRunOutcomeClassification> {
+  const runs = [...history.runs].sort(compareRunStart)
+  const reportsByRun = new Map<string, FactoryAnalyticsReportFacts[]>()
+  for (const report of history.reports) {
+    const reports = reportsByRun.get(report.runId) ?? []
+    reports.push(report)
+    reportsByRun.set(report.runId, reports)
+  }
+  const result = new Map<string, AgentRunOutcomeClassification>()
+  runs.forEach((run, index) => {
+    if (run.state !== 'finished' || run.outcome === undefined) return
+    const previous = runs[index - 1]
+    const rework = previous === undefined
+      ? (history.runsComplete ? false : undefined)
+      : previous.outcome === 'failed' || previous.outcome === 'completed'
+    const reports = reportsByRun.get(run.runId) ?? []
+    const autonomous = run.outcome !== 'completed' || run.resumedFromRunId !== undefined
+      || reports.some((report) => personReportKinds.has(report.kind))
+      ? false
+      : reports.length < run.reportCount ? undefined : true
+    result.set(run.runId, {
+      ...(rework === undefined ? {} : { rework }),
+      ...(autonomous === undefined ? {} : { autonomous }),
+    })
+  })
+  return result
+}

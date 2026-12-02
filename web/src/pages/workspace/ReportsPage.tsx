@@ -58,6 +58,7 @@ import {
 } from '../../analytics/queries/useAnalyticsSnapshots'
 import { shouldClearAnalyticsAuthSession } from '../../analytics/model/authError'
 import {
+  createAnalyticsTemplateWidgets,
   createDefaultAnalyticsWidgets,
   getDefaultAnalyticsTimeZone,
 } from '../../analytics/model/defaults'
@@ -111,6 +112,8 @@ export function ReportsPage() {
   }))
   const [queryAsOf, setQueryAsOf] = useState(() => new Date().toISOString())
   const [hasStartedAdHoc, setHasStartedAdHoc] = useState(false)
+  // A report started from a template is a new ad-hoc draft, so the builder forgets the earlier draft's name and sharing.
+  const [adHocDraftId, setAdHocDraftId] = useState(0)
   const [evidence, setEvidence] = useState<AnalyticsEvidenceResponse>()
   const [evidenceInput, setEvidenceInput] = useState<AnalyticsEvidenceInput>()
   const [isEvidenceLoading, setIsEvidenceLoading] = useState(false)
@@ -833,7 +836,7 @@ export function ReportsPage() {
         <div className="absolute left-4 top-4 z-30 min-[981px]:hidden">
         </div>
         <AnalyticsWorkbench
-          key={`${selectedReport?.id ?? 'ad-hoc'}:${selectedReport?.revision ?? 0}`}
+          key={`${selectedReport?.id ?? `ad-hoc-${adHocDraftId}`}:${selectedReport?.revision ?? 0}`}
           builder={routeState.builder}
           {...(calendarSettings ? { calendarSettings } : {})}
           calendarSettingsFailed={Boolean(calendarSettingsError)}
@@ -986,6 +989,20 @@ export function ReportsPage() {
               reportId: undefined,
               timezone: initialTimeZone,
             }, createDefaultAnalyticsWidgets(locale), 'ad-hoc')
+          }}
+          onStartTemplate={(template) => {
+            setHasStartedAdHoc(true)
+            setAdHocDraftId((id) => id + 1)
+            refreshQuery({
+              asOf: undefined,
+              builder: false,
+              filter: initialFilter,
+              forecastBaseline: undefined,
+              forecastWeighting: undefined,
+              reportId: undefined,
+              snapshotId: undefined,
+              timezone: initialTimeZone,
+            }, createAnalyticsTemplateWidgets(template, locale), 'ad-hoc')
           }}
           onTimeZoneChange={(timezone) =>
             refreshQuery({ timezone })}
