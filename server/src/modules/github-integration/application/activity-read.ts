@@ -127,7 +127,37 @@ export async function listReadableWorkItemGitHubActivity(
   const visible = [...records, ...added]
   visible.sort((a, b) => b.record.updatedAt.localeCompare(a.record.updatedAt) || recordKey(a.record).localeCompare(recordKey(b.record)))
   if (visible.length > GITHUB_ACTIVITY_LIST_LIMIT) truncated = true
-  return { items: visible.slice(0, GITHUB_ACTIVITY_LIST_LIMIT), truncated }
+  return { items: await recheckLinks(dependencies.links, workspaceId, visible.slice(0, GITHUB_ACTIVITY_LIST_LIMIT), reader), truncated }
+}
+
+/**
+ * Reads the links of the listed copies again just before they are returned, so a link removed or
+ * moved while the copies were read hides them at once (ADR 0128). A link that changed is checked
+ * again with the caller's read check; the copies are then returned under the current link.
+ *
+ * @param links - Repository links.
+ * @param workspaceId - Workspace.
+ * @param items - Copies with the links they were read under.
+ * @param reader - Caller's read check.
+ * @returns The copies the caller may still read, in order, each with its current link.
+ */
+async function recheckLinks(
+  links: GitHubIntegrationStore,
+  workspaceId: string,
+  items: readonly ReadableGitHubActivity[],
+  reader: GitHubActivityReader,
+): Promise<ReadableGitHubActivity[]> {
+  const current = new Map<string, GitHubRepositoryLinkRecord | undefined>()
+  for (const { link } of items) {
+    if (current.has(link.repositoryId)) continue
+    const latest = await links.getRepositoryLink(workspaceId, link.repositoryId)
+    const allowed = latest ? latest.revision === link.revision || await reader.canReadLink(latest) : false
+    current.set(link.repositoryId, latest && allowed ? latest : undefined)
+  }
+  return items.flatMap(({ record, link }) => {
+    const latest = current.get(link.repositoryId)
+    return latest ? [{ record, link: latest }] : []
+  })
 }
 
 /**

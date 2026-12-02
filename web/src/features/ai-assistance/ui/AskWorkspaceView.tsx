@@ -314,7 +314,7 @@ function AskTimeline({ timeline, workItemKey, locale, t }: AskTimelineProps) {
           {t('workspaceAsk.timeline.agentRuns').replace('{count}', String(agentRuns.count))}
           {' '}
           {agentRuns.estimatedCostUsd === undefined
-            ? (agentRuns.count > 0 ? t('workspaceAsk.timeline.costHidden') : '')
+            ? (agentRuns.count > 0 ? t('workspaceAsk.timeline.costUnavailable') : '')
             : usd.format(agentRuns.estimatedCostUsd)}
           {agentRuns.costPartial && agentRuns.estimatedCostUsd !== undefined ? ` ${t('workspaceAsk.timeline.costPartial')}` : ''}
         </dd>

@@ -133,14 +133,14 @@ describe('AskWorkspaceView', () => {
     expect(html).toContain(t('workspaceAsk.candidates.openGitHub'))
   })
 
-  test('says when the AI cost of the runs is hidden', () => {
+  test('says when no AI cost of the runs can be shown, without blaming permissions', () => {
     const html = render({
       candidates: {
         ...workspaceAskCandidatesFixture,
         timeline: { ...workspaceAskCandidatesFixture.timeline, agentRuns: { count: 2, costPartial: true } },
       },
     })
-    expect(html).toContain(t('workspaceAsk.timeline.costHidden'))
+    expect(html).toContain(t('workspaceAsk.timeline.costUnavailable'))
   })
 
   test('lists the sources without the AI answer while the Workspace AI gate is off', () => {
