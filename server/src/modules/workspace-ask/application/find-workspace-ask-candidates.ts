@@ -98,7 +98,7 @@ function toTimelineEvent(candidate: WorkspaceAskCandidate): WorkspaceAskTimeline
  *
  * @param history - Work Item history, time, and Agent Runs.
  * @param mentions - Slack and GitHub candidates that mention the key.
- * @param mentionsIncomplete - Whether the GitHub items were cut by their read limit.
+ * @param mentionsIncomplete - Whether the Slack messages or GitHub items were cut by their read limit.
  * @returns The timeline.
  */
 function buildTimeline(
@@ -151,13 +151,17 @@ export async function findWorkspaceAskCandidates(
       workItemKey = location.key
       keyWorkItem = workItem
       const slack = await ports.listKeySlackMessages(location.key, TIMELINE_SLACK_MESSAGE_LIMIT)
-      first.push(workItem, ...slack.slice(0, KEY_SLACK_MESSAGE_LIMIT))
+      first.push(workItem, ...slack.candidates.slice(0, KEY_SLACK_MESSAGE_LIMIT))
       const github = await ports.listWorkItemGitHubActivity(location.teamId, location.workItemId, terms)
       if (github.incomplete) incomplete = true
       first.push(...[...github.candidates].sort(compareScored).slice(0, KEY_GITHUB_ACTIVITY_LIMIT).map(({ candidate }) => candidate))
       const history = await ports.readWorkItemHistory(location.teamId, location.workItemId)
       if (history) {
-        timeline = buildTimeline(history, [...slack, ...github.candidates.map(({ candidate }) => candidate)], github.incomplete)
+        timeline = buildTimeline(
+          history,
+          [...slack.candidates, ...github.candidates.map(({ candidate }) => candidate)],
+          slack.incomplete || github.incomplete,
+        )
       }
     }
   }

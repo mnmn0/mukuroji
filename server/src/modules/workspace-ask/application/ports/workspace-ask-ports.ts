@@ -40,6 +40,14 @@ export type WorkspaceAskScoredCandidate = {
   score: number
 }
 
+/** Slack messages found through one Work Item's key. */
+export type WorkspaceAskSlackPage = {
+  /** Messages the caller can read, newest first. */
+  candidates: WorkspaceAskCandidate[]
+  /** Whether more messages mention the key than were read. */
+  incomplete: boolean
+}
+
 /** GitHub items found through one Work Item's key. */
 export type WorkspaceAskGitHubPage = {
   /** Items the caller can read, newest first, with the number of question terms each contains. */
@@ -85,9 +93,9 @@ export type WorkspaceAskPorts = {
    *
    * @param key - Current key.
    * @param limit - Most messages.
-   * @returns Candidates, newest first.
+   * @returns Candidates newest first, and whether more messages mention the key.
    */
-  listKeySlackMessages(key: string, limit: number): Promise<WorkspaceAskCandidate[]>
+  listKeySlackMessages(key: string, limit: number): Promise<WorkspaceAskSlackPage>
   /**
    * Searches Work Items, comments, and Documents for one term.
    *

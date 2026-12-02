@@ -53,13 +53,17 @@ link を付け替える・外すと、保存済みの写しにもすぐ効く（
   - 出来事: Work Item の作成と最終更新、key に触れた Slack の発言（新しい順に最大 10 件）と GitHub の item
     （Work Item の GitHub 欄と同じ範囲）、Agent Run の開始（新しい順に最大 20 件）。古い順に並べ、新しい 30 件を残す。
   - 工数: Work Item の作成か 365 日前の新しい方から今までの Team の時間記録を読み、その Work Item の分を数える。
+    期間をまたぐ記録は期間の中の分だけを数える（時間レポートと同じ切り方）。
     Work Item の工数の集計（時間レポートの Work Item 別）と同じく全員の記録を数えるが、読めるのは呼び出した人が
     viewer 以上の Project の記録と、Project のない記録だけ。Team の時間記録を読めなければ工数は返さない。
     個々の記録（誰がいつ）は返さず、合計の分と件数だけを返す。
   - AI の費用: 数えた Agent Run の推定費用（`estimatedCostMicroUsd`）を US ドルで足す。足すのは ADR 0111 で
     費用を見てよい Run（Workspace 管理者、Team か Work Item の Project の manager、自分の agent の Run）だけで、
-    見られない Run や集計中の利用があれば `costPartial: true` を付ける。
-  - 上限で Run・GitHub の item・出来事を切ったときは `incomplete: true` を付け、合計は下限と示す。
+    見られない Run、費用がまだ出ていない Run（利用の記録がない、または単価がない）、集計中の利用があれば
+    `costPartial: true` を付ける。
+  - 上限で Run・Slack の発言・GitHub の item・出来事を切ったときは `incomplete: true` を付け、合計は下限と示す。
+- 流れの組み立て（期間・切り方・合計・`costPartial`）は `workspace-ask` module の use case
+  （`readWorkItemHistory`）が持ち、route は権限で絞った読み取りを port として渡すだけにする。
 - Workspace の AI 支援（要約・質問への回答など）の費用は Work Item ごとに持たないので、流れの AI の費用は
   Agent Run だけ。
 

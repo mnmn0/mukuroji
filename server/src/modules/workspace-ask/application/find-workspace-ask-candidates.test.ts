@@ -81,7 +81,7 @@ function createPorts(overrides: Partial<WorkspaceAskPorts> = {}) {
   const ports: WorkspaceAskPorts = {
     resolveWorkItemKey: async () => undefined,
     readWorkItem: async (_teamId, workItemId) => workItem(workItemId),
-    listKeySlackMessages: async () => [],
+    listKeySlackMessages: async () => ({ candidates: [], incomplete: false }),
     async searchWorkspace(term) {
       searched.push(term)
       return {
@@ -103,7 +103,7 @@ function createPorts(overrides: Partial<WorkspaceAskPorts> = {}) {
 test('ranks sources by matched terms, then recency, and puts a named Work Item first', async () => {
   const { ports, searched } = createPorts({
     resolveWorkItemKey: async (key) => key === 'MK-1' ? { key: 'MK-1', teamId: 'team-1', workItemId: 'wi-key' } : undefined,
-    listKeySlackMessages: async () => [slack('1700000000.000100', '2026-11-02T00:00:00.000Z')],
+    listKeySlackMessages: async () => ({ candidates: [slack('1700000000.000100', '2026-11-02T00:00:00.000Z')], incomplete: false }),
     searchSlack: async () => [{ candidate: slack('1700000001.000100', '2026-11-28T00:00:00.000Z'), score: 1 }],
   })
   const result = await findWorkspaceAskCandidates('MK-1 のログイン画面 不具合', ports)
@@ -255,7 +255,7 @@ test('builds a named Work Item timeline oldest first from its history and the ke
     searchWorkspace: async () => ({ hits: [], incomplete: false }),
     listKeySlackMessages: async (_key, limit) => {
       expect(limit).toBe(10)
-      return [slack('1700000000.000100', '2026-11-03T00:00:00.000Z')]
+      return { candidates: [slack('1700000000.000100', '2026-11-03T00:00:00.000Z')], incomplete: false }
     },
     listWorkItemGitHubActivity: async () => ({
       candidates: [{ candidate: github('11', '2026-11-05T00:00:00.000Z'), score: 0 }],
@@ -308,6 +308,22 @@ test('keeps the newest timeline events and says the timeline was cut', async () 
   const result = await findWorkspaceAskCandidates('MK-1', ports)
   expect(result.timeline?.events).toHaveLength(30)
   expect(result.timeline?.events[0]?.title).toBe('run-5')
+  expect(result.timeline?.incomplete).toBe(true)
+})
+
+test('says the timeline was cut when more Slack messages mention the key than were read', async () => {
+  const { ports } = createPorts({
+    resolveWorkItemKey: async () => ({ key: 'MK-1', teamId: 'team-1', workItemId: 'wi-key' }),
+    searchWorkspace: async () => ({ hits: [], incomplete: false }),
+    listKeySlackMessages: async () => ({ candidates: [slack('1700000000.000100', '2026-11-03T00:00:00.000Z')], incomplete: true }),
+    readWorkItemHistory: async () => ({
+      events: [],
+      agentRuns: { count: 0 },
+      incomplete: false,
+    }),
+  })
+  const result = await findWorkspaceAskCandidates('MK-1', ports)
+  expect(result.timeline?.events).toHaveLength(1)
   expect(result.timeline?.incomplete).toBe(true)
 })
 
