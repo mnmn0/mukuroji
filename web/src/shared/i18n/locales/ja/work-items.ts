@@ -196,7 +196,6 @@ export const workItemsMessages = {
   'tasks.detail.readOnlyPermission': 'このタスクを編集する権限がありません。Workspace の owner または admin に依頼してください。',
   'tasks.comment.readOnly': '詳細情報を取得できないため、このタスクにはコメントを追加できません。',
   'tasks.comment.readOnlyPermission': 'このタスクにコメントする権限がありません。Workspace の owner または admin に依頼してください。',
-  'tasks.detail.activityEmpty': '活動履歴はまだありません。',
   'tasks.detail.unassigned': '未アサイン',
   'tasks.viewSettings': '表示設定',
   'taskViews.builtIn': '標準ビュー',

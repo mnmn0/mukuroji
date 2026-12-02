@@ -28,43 +28,6 @@ export type IssueSystemActivityGroup = {
 export type IssueActivityGroup = IssueActivityEntry | IssueSystemActivityGroup
 
 /**
- * Groups consecutive system changes while preserving every user event as a distinct row.
- *
- * The complete loaded event array is regrouped on every page merge, so matching system changes
- * at an opaque cursor boundary collapse into the same disclosure.
- *
- * @param events - Activity events in their server-provided ledger order.
- * @returns Renderable activity rows and consecutive system groups.
- */
-export function groupIssueActivity(
-  events: readonly TeamIssueActivityEvent[],
-): IssueActivityGroup[] {
-  const groups: IssueActivityGroup[] = []
-
-  for (const event of events) {
-    if (!isSystemActivityEvent(event)) {
-      groups.push({ event, kind: 'event' })
-      continue
-    }
-
-    const previous = groups.at(-1)
-
-    if (previous?.kind === 'system-group') {
-      previous.events.push(event)
-      continue
-    }
-
-    groups.push({
-      events: [event],
-      id: createSystemGroupId([event]),
-      kind: 'system-group',
-    })
-  }
-
-  return groups
-}
-
-/**
  * Determines whether an activity event is a mechanical Work Item change.
  *
  * @param event - Candidate activity event.
@@ -81,15 +44,4 @@ export function isSystemActivityEvent(event: TeamIssueActivityEvent): boolean {
     actor === 'system' ||
     actor.startsWith('system:')
   )
-}
-
-/**
- * Creates a stable disclosure ID from the first event ID.
- *
- * @param events - Non-empty consecutive system events.
- * @returns Stable DOM-safe group identifier.
- */
-function createSystemGroupId(events: readonly TeamIssueActivityEvent[]): string {
-  const first = events[0]
-  return `system-${first?.eventId ?? 'unknown'}`
 }

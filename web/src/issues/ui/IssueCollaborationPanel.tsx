@@ -38,7 +38,6 @@ import {
   type IssueSourceTarget,
 } from '../model/contextSources'
 import { formatAiSummaryContextBody } from '../model/aiSummaryContextBody'
-import { IssueActivityTab } from './IssueActivityTab'
 import { IssueConversationTab } from './IssueConversationTab'
 import { IssueDecisionsTab } from './IssueDecisionsTab'
 import { IssueSourcesTab } from './IssueSourcesTab'
@@ -233,7 +232,6 @@ export function IssueCollaborationPanel({
     (comment) => !comment.parentCommentId,
   ).length
   const tabCounts: Record<IssueCollaborationTab, number> = {
-    activity: controller.activity.length,
     brief: 0,
     conversation: threadCount,
     decisions: controller.context.items.length,
@@ -511,6 +509,14 @@ export function IssueCollaborationPanel({
             className={selectedTab === 'conversation' ? undefined : 'hidden'}
           >
           <IssueConversationTab
+            activityTimeline={{
+              ...(selectedTab === 'conversation' && route?.focusedActivityEventId
+                ? { focusedActivityEventId: route.focusedActivityEventId }
+                : {}),
+              ...(!readOnlyMessage && controller.context.capabilities.canCreate && !isAiSummaryOperationPending
+                ? { onPromoteActivity: promoteActivitySource }
+                : {}),
+            }}
             artifacts={artifacts}
             renderCommentDetails={renderCommentDetails}
             {...(commentSessionDraftKey ? { sessionDraftKey: commentSessionDraftKey } : {})}
@@ -569,21 +575,6 @@ export function IssueCollaborationPanel({
             }}
           />
           </div>
-        ) : null}
-        {selectedTab === 'activity' ? (
-          <IssueActivityTab
-            controller={controller}
-            focusedActivityEventId={route?.focusedActivityEventId}
-            locale={locale}
-            members={members}
-            onPromoteActivity={
-              !readOnlyMessage &&
-              controller.context.capabilities.canCreate &&
-              !isAiSummaryOperationPending
-                ? promoteActivitySource
-                : undefined
-            }
-          />
         ) : null}
         {aiAssistance && aiAssistantSessionKey ? (
           <div

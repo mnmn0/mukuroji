@@ -9,12 +9,16 @@ import { MarkdownAttachmentControls } from '../../files/ui/MarkdownAttachmentCon
 import { CheckCircleIcon } from '../../shared/ui/icons'
 import type {
   CreateTeamIssueCommentInput,
+  TeamIssueActivityEvent,
   TeamIssueComment,
   TeamIssueCommentReaction,
 } from '../api'
 import { SafeCommentBody } from './SafeCommentBody'
 import { useSessionDraft } from '../../auth/useSessionDraft'
 import type { IssueCollaborationController } from '../mutations/useIssueCollaboration'
+import { createWorkItemTimeline, shouldRenderWorkItemTimelineRows } from '../model/workItemTimeline'
+import { IssueActivityGroupRow } from './IssueActivityRows'
+import { useActivityDeepLink } from './useActivityDeepLink'
 import type { AcceptedResolutionHistoryState } from '../mutations/useIssueContext'
 import {
   formatIssueMentionLabel,
@@ -33,6 +37,14 @@ import {
 } from '../model/deepLinkTraversal'
 
 const supportedReactions = ['👍', '❤️', '🎉', '👀', '✅'] as const
+
+/** How the conversation shows Work Item activity on its timeline. */
+export type IssueActivityTimelineOptions = {
+  /** Activity event a link points at. */
+  focusedActivityEventId?: string
+  /** Promotes an activity event into curated context. */
+  onPromoteActivity?: (event: TeamIssueActivityEvent) => void
+}
 
 /**
  * Conversation tab props for Work Item collaboration.
@@ -54,6 +66,8 @@ export type IssueConversationTabProps = {
    * polling data と collaboration action をまとめた controller です。
    */
   controller: IssueCollaborationController
+  /** Shows the Work Item activity on the same timeline as the threads; absent keeps comments only. */
+  activityTimeline?: IssueActivityTimelineOptions
   /**
    * 保存済み comment の file 添付と表示に使う controller です。
    */
@@ -167,6 +181,7 @@ type ResolutionSourceTarget = {
  * Renders comment threads, mentions, reactions, files, and the comment composer.
  */
 export function IssueConversationTab({
+  activityTimeline,
   artifacts,
   canAcceptResolution = false,
   className = '',
@@ -241,7 +256,8 @@ export function IssueConversationTab({
   const focusComments = controller.comments
   const focusHasLoadError = controller.hasLoadError
   const focusHasMore = controller.hasMore
-  const focusIsLoading = controller.isLoading
+  // The timeline renders nothing until both comments and activity have loaded, so comment links wait for both.
+  const focusIsLoading = controller.isLoading || (activityTimeline !== undefined && controller.isActivityLoading)
   const focusIsLoadingMore = controller.isLoadingMore
   const focusLoadMore = controller.loadMore
   const focusLoadMoreReplies = controller.loadMoreReplies
@@ -252,6 +268,29 @@ export function IssueConversationTab({
     : undefined
   const resolutionSourceAuthorMemberKey = resolutionEditor?.sourceComment.authorMemberKey
   const focusedCommentTargetId = activeResolutionSourceTarget?.commentId ?? focusedCommentId
+  const activityDeepLink = useActivityDeepLink(controller, activityTimeline?.focusedActivityEventId)
+  const showsActivity = activityTimeline !== undefined
+  const pinnedActivityEventId = activityTimeline?.focusedActivityEventId
+  const resolutionRootId = resolutionEditor?.rootComment.id
+  const pinnedThreadKeys = useMemo(() => {
+    // The linked thread and threads with an open editor stay on screen while older pages are unread.
+    const commentIds = [focusedCommentTargetId, replyingToId, editingId, resolutionRootId]
+      .filter((id): id is string => id !== undefined)
+    if (commentIds.length === 0) return []
+    return threads
+      .filter((thread) => commentIds.some((id) => thread.root.id === id || thread.replies.some((reply) => reply.id === id)))
+      .map((thread) => thread.root.id)
+  }, [editingId, focusedCommentTargetId, replyingToId, resolutionRootId, threads])
+  const timeline = useMemo(() => createWorkItemTimeline({
+    activity: showsActivity ? controller.activity : [],
+    hasMoreActivity: showsActivity ? controller.hasMoreActivity : false,
+    hasMoreComments: controller.hasMore,
+    readThreadKey: (thread: CommentThread) => thread.root.id,
+    readThreadTime: (thread: CommentThread) => thread.root.createdAt,
+    threads,
+    ...(pinnedActivityEventId ? { pinnedActivityEventId } : {}),
+    pinnedThreadKeys,
+  }), [controller.activity, controller.hasMore, controller.hasMoreActivity, pinnedActivityEventId, pinnedThreadKeys, showsActivity, threads])
   const focusedRootTargetId = activeResolutionSourceTarget?.rootCommentId ?? focusedRootCommentId
   const retainedReplyDraft = replyDraft && !isReplyDraftWritable(replyDraft, controller, readOnlyMessage)
     ? replyDraft
@@ -900,6 +939,23 @@ export function IssueConversationTab({
           </button>
         </div>
       ) : null}
+      {activityTimeline && controller.hasActivityLoadError ? (
+        <div className="mx-5 mt-4 flex flex-wrap items-center justify-between gap-3 rounded-md border border-red-200 bg-red-50 px-3 py-2.5" role="alert">
+          <p className="text-sm font-semibold text-fg-red-700">{t('collaboration.activity.error')}</p>
+          <button
+            className="min-h-[44px] text-xs font-bold text-fg-red-700 underline underline-offset-2"
+            onClick={() => void controller.refresh()}
+            type="button"
+          >
+            {t('collaboration.retry')}
+          </button>
+        </div>
+      ) : null}
+      {activityTimeline && activityDeepLink.exhausted ? (
+        <p className="mx-5 mt-4 rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-fg-amber-800" role="status">
+          {t(activityDeepLink.allPagesRead ? 'collaboration.deepLink.notFound' : 'collaboration.deepLink.exhausted')}
+        </p>
+      ) : null}
       {controller.hasMutationError ? (
         <p className="mx-5 mt-4 rounded-md border border-red-200 bg-red-50 px-3 py-2.5 text-sm font-semibold text-fg-red-700" role="alert">
           {t(controller.mutationErrorStatus === 409
@@ -909,10 +965,29 @@ export function IssueConversationTab({
       ) : null}
 
       <div className="grid gap-3 px-5 py-4">
-        {controller.hasLoadError ? null : controller.isLoading ? (
+        {/* When only the comments failed, the activity that did load still shows below the comment error. */}
+        {!shouldRenderWorkItemTimelineRows({
+          hasCommentLoadError: controller.hasLoadError,
+          showsActivity: Boolean(activityTimeline),
+          entryCount: timeline.entries.length,
+        }) ? null : controller.isLoading || (activityTimeline && controller.isActivityLoading) ? (
           <CollaborationSkeleton />
-        ) : threads.length > 0 ? (
-          threads.map((thread) => {
+        ) : timeline.entries.length > 0 ? (
+          timeline.entries.map((entry) => {
+            if (entry.kind === 'activity') {
+              return (
+                <ol className="border-y border-[var(--workbench-border)] px-1" data-testid="timeline-activity" key={entry.key}>
+                  <IssueActivityGroupRow
+                    group={entry.group}
+                    locale={locale}
+                    members={members}
+                    onPromote={activityTimeline?.onPromoteActivity}
+                    t={t}
+                  />
+                </ol>
+              )
+            }
+            const thread = entry.thread
             const replyPagination = controller.replyPagination[thread.root.id]
             const acceptedResolution = resolveCurrentAcceptedResolution(
               thread.root,
@@ -1218,14 +1293,14 @@ export function IssueConversationTab({
             </p>
           </div>
         )}
-        {controller.hasMore ? (
+        {timeline.nextSource ? (
           <button
-            className="workbench-button-secondary h-9 justify-self-center px-4 disabled:opacity-60"
-            disabled={controller.isLoadingMore}
-            onClick={() => void controller.loadMore()}
+            className="workbench-button-secondary min-h-[44px] justify-self-center px-4 disabled:opacity-60"
+            disabled={controller.isLoadingMore || controller.isLoadingMoreActivity}
+            onClick={() => void (timeline.nextSource === 'activity' ? controller.loadMoreActivity() : controller.loadMore())}
             type="button"
           >
-            {t(controller.isLoadingMore ? 'collaboration.loadingMore' : 'collaboration.loadMore')}
+            {t(controller.isLoadingMore || controller.isLoadingMoreActivity ? 'collaboration.loadingMore' : 'collaboration.loadMore')}
           </button>
         ) : null}
       </div>

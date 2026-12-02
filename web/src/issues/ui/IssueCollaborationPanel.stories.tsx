@@ -873,7 +873,7 @@ export const PermissionLostSource: Story = {
  */
 export const LargeActivity: Story = {
   args: {
-    defaultTab: 'activity',
+    defaultTab: 'conversation',
     controller: {
       ...issueCollaborationControllerFixture,
       activity: Array.from({ length: 48 }, (_, index) => ({
@@ -913,11 +913,11 @@ const relationActivityStoryEndpoints: WorkItemRelationActivityEndpoints[] = [
 ]
 
 /**
- * Relation and hierarchy changes, including a reorder among siblings, appear in the activity tab.
+ * Relation and hierarchy changes, including a reorder among siblings, appear on the timeline.
  */
 export const RelationActivity: Story = {
   args: {
-    defaultTab: 'activity',
+    defaultTab: 'conversation',
     controller: {
       ...issueCollaborationControllerFixture,
       activity: [
