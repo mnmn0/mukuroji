@@ -520,7 +520,7 @@ export const workspaceMessages = {
     'Project の立ち上げ、WBS と日程、更新スケジュール、週次の近況公開、レポート、終結までの流れ。',
   'workspace.help.memberGuideTitle': 'メンバーガイド',
   'workspace.help.memberGuideDescription':
-    'マイタスク、フォーカス、受信箱、タスク詳細、工数の記録とタイムシートの提出。',
+    'ホーム、タスク詳細、工数の記録とタイムシートの提出。',
   'workspace.help.adminGuideTitle': '管理者ガイド',
   'workspace.help.adminGuideDescription':
     '招待とロール、ワークフローとフィールド、オートメーション、エージェント設定、ID・セキュリティ。',

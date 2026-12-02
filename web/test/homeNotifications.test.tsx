@@ -9,6 +9,7 @@ import {
   reportDeliveryNotificationFixture,
 } from '../src/notifications/fixtures'
 import type { NotificationInboxController } from '../src/notifications/mutations/useNotifications'
+import { collapsedNotificationCount, resolveExpandedNotificationFocus } from '../src/notifications/model/homeNotifications'
 import { HomeNotifications } from '../src/notifications/ui/HomeNotifications'
 import { createTranslator, type Locale } from '../src/shared/i18n/i18n'
 
@@ -90,5 +91,19 @@ describe('Home notifications', () => {
     expect(staleRows).toContain('data-testid="home-group-notifications"')
     expect(staleRows).toContain('data-testid="home-notifications-error"')
     expect(staleRows).toContain('Reload')
+  })
+})
+
+describe('resolveExpandedNotificationFocus', () => {
+  test('moves focus to the first notification that was hidden', () => {
+    expect(resolveExpandedNotificationFocus(5, false, false)).toBe(collapsedNotificationCount)
+    expect(resolveExpandedNotificationFocus(5, true, true)).toBe(collapsedNotificationCount)
+  })
+
+  test('waits for the next page, then falls back to its button or the last row', () => {
+    expect(resolveExpandedNotificationFocus(3, true, true)).toBe('wait')
+    expect(resolveExpandedNotificationFocus(3, true, false)).toBe('load-more')
+    expect(resolveExpandedNotificationFocus(3, false, false)).toBe(2)
+    expect(resolveExpandedNotificationFocus(0, false, false)).toBe('wait')
   })
 })
