@@ -16,12 +16,15 @@ import {
   getFocusSignalMessageKey,
 } from '../model/focusQueue'
 import {
+  countCalendarDays,
+  formatLocalCalendarDate,
   getHomeFocusActionMessageKey,
   getHomePullRequestReasonMessageKey,
   resolveHomeFocusIndex,
   type HomeAttentionRow,
   type HomeFocusRow,
   type HomeQueue as HomeQueueModel,
+  splitHomeTasksByDue,
 } from '../model/homeQueue'
 import { FocusPolicyPanel } from './FocusPolicyPanel'
 import { FocusProjectLogEntries } from './FocusProjectLogEntries'
@@ -74,6 +77,10 @@ export type HomeQueueProps = {
   t: (key: MessageKey) => string
   /** Group the page adds below the Work Items, such as unread notifications. */
   footer?: ReactNode
+  /** Groups the page adds after the member's own tasks, such as agents at work. */
+  afterMine?: ReactNode
+  /** Today's local date in `YYYY-MM-DD` form; defaults to the device's date. */
+  today?: string
 }
 
 /**
@@ -91,6 +98,10 @@ export function HomeQueue(props: HomeQueueProps) {
   const hasFocusLoadError = hasError && !response
   // A failed refresh keeps the last snapshot on screen, but says it may be out of date.
   const hasFocusRefreshError = hasError && Boolean(response)
+  const weekEstimateMinutes = splitHomeTasksByDue(queue.mine, props.today ?? formatLocalCalendarDate(new Date())).weekEstimateMinutes
+  const mineEstimate = weekEstimateMinutes > 0
+    ? t('workspace.home.mine.weekEstimate').replace('{hours}', formatHours(weekEstimateMinutes))
+    : undefined
   const hasUpdates = Boolean(response?.updateReviews?.length || response?.updateDeadlines?.length)
   const hasProjectLog = Boolean(response?.projectLogEntries?.length || response?.projectLogIncomplete)
   const isEmpty = !isFocusLoading && !hasError && queue.attention.length === 0 && queue.mine.length === 0 &&
@@ -153,10 +164,16 @@ export function HomeQueue(props: HomeQueueProps) {
         </HomeGroup>
       ) : null}
       {queue.mine.length > 0 ? (
-        <HomeGroup count={queue.mine.length} testId="home-group-mine" title={t('workspace.home.group.mine')}>
-          <HomeFocusList rows={queue.mine} {...props} />
+        <HomeGroup
+          aside={mineEstimate}
+          count={queue.mine.length}
+          testId="home-group-mine"
+          title={t('workspace.home.group.mine')}
+        >
+          <HomeMineBuckets {...props} />
         </HomeGroup>
       ) : null}
+      {props.afterMine}
       {queue.waitingOnOthers.length > 0 ? (
         <HomeGroup count={queue.waitingOnOthers.length} testId="home-group-waiting" title={t('workspace.home.group.waiting')}>
           <HomeFocusList rows={queue.waitingOnOthers} {...props} />
@@ -186,11 +203,14 @@ export function HomeQueue(props: HomeQueueProps) {
  * @returns The group section.
  */
 function HomeGroup({
+  aside,
   children,
   count,
   testId,
   title,
 }: {
+  /** Short summary shown at the end of the title row. */
+  aside?: string
   /** Rows of the group. */
   children: ReactNode
   /** Number of rows shown next to the title. */
@@ -206,12 +226,69 @@ function HomeGroup({
       <h2 className="flex items-center gap-2 text-app-body font-semibold text-[var(--workbench-text)]" id={titleId}>
         {title}
         {count > 0 ? <span className="text-app-meta font-semibold tabular-nums text-[var(--workbench-muted)]">{count}</span> : null}
+        {aside ? <span className="ml-auto text-app-meta font-normal text-[var(--workbench-muted)]">{aside}</span> : null}
       </h2>
       <div className="grid gap-3 overflow-hidden rounded-lg border border-[var(--workbench-border)] bg-[var(--workbench-surface)]">
         {children}
       </div>
     </section>
   )
+}
+
+/**
+ * Renders the member's own tasks split into "due today", "this week", and "later on".
+ *
+ * @param props - Home rows and callbacks.
+ * @returns The buckets that have tasks, each under its own heading.
+ */
+function HomeMineBuckets(props: HomeQueueProps) {
+  const { queue, t } = props
+  const buckets = splitHomeTasksByDue(queue.mine, props.today ?? formatLocalCalendarDate(new Date()))
+  const sections = [
+    { key: 'today', rows: buckets.today, title: t('workspace.home.mine.today') },
+    { key: 'week', rows: buckets.week, title: t('workspace.home.mine.week') },
+    { key: 'later', rows: buckets.later, title: t('workspace.home.mine.later') },
+  ].filter((section) => section.rows.length > 0)
+  return (
+    <div className="divide-y divide-[var(--workbench-border)]">
+      {sections.map((section) => (
+        <div data-testid={`home-mine-${section.key}`} key={section.key}>
+          <h3 className="bg-[var(--workbench-surface-muted)] px-4 py-1.5 text-app-caption font-semibold text-[var(--workbench-muted)]">
+            {section.title}
+            <span className="ml-2 tabular-nums">{section.rows.length}</span>
+          </h3>
+          <HomeFocusList rows={section.rows} {...props} />
+        </div>
+      ))}
+    </div>
+  )
+}
+
+/**
+ * Formats minutes as hours with at most one decimal.
+ *
+ * @param minutes - Duration in minutes.
+ * @returns Hours, such as "1.5".
+ */
+function formatHours(minutes: number): string {
+  return String(Math.round(minutes / 6) / 10)
+}
+
+/**
+ * Says when a task is due relative to today.
+ *
+ * @param dueDate - Local due date, or an empty string.
+ * @param today - Today's local date.
+ * @param t - Localized message resolver.
+ * @returns "Due today", "N days late", or "Due M/D"; undefined without a due date.
+ */
+function describeHomeDue(dueDate: string, today: string, t: (key: MessageKey) => string): string | undefined {
+  if (!dueDate) return undefined
+  const days = countCalendarDays(dueDate, today)
+  if (days === 0) return t('workspace.home.task.dueToday')
+  if (days > 0) return t('workspace.home.task.overdue').replace('{days}', String(days))
+  const [, month, day] = dueDate.split('-')
+  return t('workspace.home.task.dueOn').replace('{date}', `${Number(month)}/${Number(day)}`)
 }
 
 /**
@@ -290,10 +367,12 @@ function HomeFocusListItem({ row, snoozed = false, ...props }: HomeQueueProps & 
     : []
   const involvementKey = item.involvement === 'contributor' ? getFocusInvolvementMessageKey(item.involvement) : undefined
   const context = describeWorkItem(item.workItem)
-  const due = item.workItem.dueDate
-    ? t('workspace.focus.metadata.due').replace('{date}', item.workItem.dueDate)
+  const due = describeHomeDue(item.workItem.dueDate, props.today ?? formatLocalCalendarDate(new Date()), t)
+  const estimateMinutes = item.workItem.schedule.plannedEffortMinutes
+  const estimate = estimateMinutes
+    ? t('workspace.home.task.estimate').replace('{hours}', formatHours(estimateMinutes))
     : undefined
-  const meta = [context, due, involvementKey ? t(involvementKey) : undefined].filter(Boolean).join(' · ')
+  const meta = [context, due, estimate, involvementKey ? t(involvementKey) : undefined].filter(Boolean).join(' · ')
 
   /** Runs the row's in-place action. */
   const runPrimaryAction = (event: MouseEvent<HTMLButtonElement>) => {

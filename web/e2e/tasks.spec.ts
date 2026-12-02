@@ -3833,6 +3833,35 @@ test.describe('authenticated task page', () => {
     await expect(page).toHaveURL('/projects/refero/issues?teamId=core-team&issueId=WI-202')
   })
 
+  test('ホームは自分のタスクで動いているエージェントを判断待ちから並べ、押すとタスクを開く', async ({ page }) => {
+    const [processing, decision] = [factoryBoardFixture.items[0], factoryBoardFixture.items[3]]
+    if (!processing?.run || !decision?.run) throw new Error('Expected active fixture runs.')
+    await page.route(/.*\/api\/teams\/[^/]+\/agent-runs$/, async (route) => {
+      const mine = { assigneeUserId: 'demo@example.com', assigneeEmail: 'demo@example.com' }
+      await route.fulfill({
+        status: 200,
+        json: {
+          ...factoryBoardFixture,
+          // The run started an hour before the board was read.
+          items: [
+            { ...processing, workItem: { ...processing.workItem, ...mine } },
+            { ...decision, workItem: { ...decision.workItem, ...mine } },
+            factoryBoardFixture.items[1],
+          ],
+        },
+      })
+    })
+    await page.goto('/home')
+
+    const agents = page.getByTestId('home-group-agents')
+    await expect(agents.locator('[data-testid^="home-agent-"]')).toHaveCount(2)
+    const first = agents.locator('[data-testid^="home-agent-"]').first()
+    await expect(first).toContainText('判断待ち')
+    await expect(first).toContainText('Kiro · 60 分')
+    await first.getByRole('button').click()
+    await expect(page).toHaveURL(new RegExp(`/teams/[^/]+/issues\\?issueId=${decision.workItem.id}$`))
+  })
+
   test('ホームの通知は未読だけを出し、開くと既読にして対象へ移る', async ({ page }) => {
     await mockAuthenticatedTaskPage(page, referoTaskFixtures, undefined, {
       notifications: [
