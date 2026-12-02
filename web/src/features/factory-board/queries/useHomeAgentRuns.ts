@@ -20,20 +20,23 @@ export type HomeAgentRunBoards = {
 /**
  * Reads the first page of the Factory board of each Team the member has Work Items in.
  *
- * A Team whose board fails is reported instead of failing the others.
+ * A Team whose board fails is reported instead of failing the others. Once there is no Team to
+ * read (the member's last task there moved away), the boards read before are dropped instead of
+ * staying on screen without being refreshed.
  *
  * @param accessToken - Session access token.
  * @param teamIds - Teams to read, sorted so the cache key stays stable.
  * @param enabled - Whether the Workspace may load data.
- * @returns The SWR state of the boards.
+ * @returns The boards, whether they are loading, the failure, and a function that reads them again.
  */
 export function useHomeAgentRunBoards(
   accessToken: string | undefined,
   teamIds: readonly string[],
   enabled: boolean,
 ) {
-  return useSWR(
-    enabled && accessToken && teamIds.length > 0 ? ['home-agent-run-boards', accessToken, ...teamIds] as const : null,
+  const key = enabled && accessToken && teamIds.length > 0 ? ['home-agent-run-boards', accessToken, ...teamIds] as const : null
+  const result = useSWR(
+    key,
     async ([, token, ...ids]): Promise<HomeAgentRunBoards> => {
       const results = await Promise.allSettled(ids.map((teamId) => getTeamAgentRunBoard(token, teamId)))
       const boards: HomeAgentRunBoard[] = []
@@ -62,4 +65,13 @@ export function useHomeAgentRunBoards(
       shouldRetryOnError: false,
     },
   )
+  // keepPreviousData would otherwise keep showing the last boards after the query turns off.
+  const error: unknown = result.error
+  return {
+    data: key === null ? undefined : result.data,
+    error: key === null ? undefined : error,
+    isLoading: key !== null && result.isLoading,
+    /** Reads the boards again. */
+    mutate: () => result.mutate(),
+  }
 }
