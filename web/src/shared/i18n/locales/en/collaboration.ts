@@ -75,6 +75,7 @@ export const collaborationMessages = {
   'collaboration.error.conflictRetry': 'Review the latest version and continue editing',
   'collaboration.retry': 'Reload',
   'collaboration.deepLink.exhausted': 'The linked item was not found in the first five pages. Load older items manually to continue searching.',
+  'collaboration.deepLink.notFound': 'The linked item was not found. It may have been removed.',
   'collaboration.decisions.description': 'A human-curated ledger of decisions, actions, risks, and supporting context.',
   'collaboration.decisions.create': 'Add context',
   'collaboration.decisions.error': 'Failed to load curated context.',

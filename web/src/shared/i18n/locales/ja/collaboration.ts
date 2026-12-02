@@ -75,6 +75,7 @@ export const collaborationMessages = {
   'collaboration.error.conflictRetry': '表示した最新版を確認して編集を続ける',
   'collaboration.retry': '再読み込み',
   'collaboration.deepLink.exhausted': '最初の5ページではリンク先が見つかりませんでした。過去の項目を手動で読み込んで検索を続けてください。',
+  'collaboration.deepLink.notFound': 'リンク先の項目が見つかりませんでした。削除された可能性があります。',
   'collaboration.decisions.description': '判断、アクション、リスク、補足情報を人が整理して残す台帳です。',
   'collaboration.decisions.create': '判断を追加',
   'collaboration.decisions.error': '整理済みの判断を取得できませんでした。',

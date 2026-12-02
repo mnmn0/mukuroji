@@ -160,6 +160,30 @@ describe('Work Item timeline paging edges', () => {
 
     expect(timeline.entries.map((entry) => entry.key)).toEqual(['activity:a', 'thread:c2', 'thread:c1'])
   })
+
+  test('keeps the loaded range for other rows when a pinned row is older', () => {
+    const timeline = build({
+      activity: [event('a', 40)],
+      hasMoreActivity: true,
+      hasMoreComments: false,
+      pinnedThreadKeys: ['c1'],
+      threads: [{ id: 'c3', at: at(30) }, { id: 'c1', at: at(10) }],
+    })
+
+    expect(timeline.entries.map((entry) => entry.key)).toEqual(['activity:a', 'thread:c1'])
+  })
+
+  test('keeps a linked activity event below the loaded range without moving the range', () => {
+    const timeline = build({
+      activity: [event('linked', 5)],
+      hasMoreActivity: false,
+      hasMoreComments: true,
+      pinnedActivityEventId: 'linked',
+      threads: [{ id: 'c2', at: at(40) }, { id: 'c1', at: at(30) }],
+    })
+
+    expect(timeline.entries.map((entry) => entry.key)).toEqual(['thread:c2', 'thread:c1', 'activity:linked'])
+  })
 })
 
 describe('shouldRenderWorkItemTimelineRows', () => {

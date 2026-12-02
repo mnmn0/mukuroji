@@ -953,7 +953,7 @@ export function IssueConversationTab({
       ) : null}
       {activityTimeline && activityDeepLink.exhausted ? (
         <p className="mx-5 mt-4 rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-fg-amber-800" role="status">
-          {t('collaboration.deepLink.exhausted')}
+          {t(activityDeepLink.allPagesRead ? 'collaboration.deepLink.notFound' : 'collaboration.deepLink.exhausted')}
         </p>
       ) : null}
       {controller.hasMutationError ? (

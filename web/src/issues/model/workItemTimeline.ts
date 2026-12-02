@@ -86,17 +86,8 @@ export function createWorkItemTimeline<Thread>(input: WorkItemTimelineInput<Thre
     !event.eventType.startsWith('comment.') || event.eventId === input.pinnedActivityEventId)
   const commentCutoff = input.hasMoreComments ? readOldest(input.threads.map(input.readThreadTime)) : undefined
   const activityCutoff = input.hasMoreActivity ? readOldest(input.activity.map((event) => event.occurredAt)) : undefined
-  const pinnedActivity = input.pinnedActivityEventId
-    ? input.activity.find((event) => event.eventId === input.pinnedActivityEventId)?.occurredAt
-    : undefined
   const pinnedThreadKeys = new Set(input.pinnedThreadKeys ?? [])
-  const pinnedThreadTimes = input.threads
-    .filter((thread) => pinnedThreadKeys.has(input.readThreadKey(thread)))
-    .map(input.readThreadTime)
-  const pinned = readOldest([pinnedActivity, ...pinnedThreadTimes]
-    .filter((value): value is string => value !== undefined))
-  let cutoff = readNewest([commentCutoff, activityCutoff])
-  if (cutoff !== undefined && pinned !== undefined && pinned < cutoff) cutoff = pinned
+  const cutoff = readNewest([commentCutoff, activityCutoff])
 
   const rows: TimelineRow<Thread>[] = [
     ...input.threads.map((thread): TimelineRow<Thread> => ({
@@ -106,7 +97,7 @@ export function createWorkItemTimeline<Thread>(input: WorkItemTimelineInput<Thre
     ...events.map((event): TimelineRow<Thread> => ({ at: event.occurredAt, event })),
   ]
   const visible = rows
-    .filter((row) => cutoff === undefined || row.at >= cutoff)
+    .filter((row) => cutoff === undefined || row.at >= cutoff || isPinnedRow(row, pinnedThreadKeys, input))
     .sort((left, right) => right.at.localeCompare(left.at))
 
   const entries: WorkItemTimelineEntry<Thread>[] = []
@@ -131,6 +122,25 @@ export function createWorkItemTimeline<Thread>(input: WorkItemTimelineInput<Thre
     ? 'comments'
     : input.hasMoreActivity ? 'activity' : undefined
   return nextSource ? { entries, nextSource } : { entries }
+}
+
+/**
+ * Says whether a row is pinned by a link or an open editor, so it stays on screen below the loaded range.
+ *
+ * Only the pinned row itself is kept; the loaded range for every other row does not move.
+ *
+ * @param row - Source row.
+ * @param pinnedThreadKeys - Keys of pinned threads.
+ * @param input - Timeline input, for the thread key reader and the pinned activity event.
+ * @returns Whether the row is pinned.
+ */
+function isPinnedRow<Thread>(
+  row: TimelineRow<Thread>,
+  pinnedThreadKeys: ReadonlySet<string>,
+  input: Pick<WorkItemTimelineInput<Thread>, 'pinnedActivityEventId' | 'readThreadKey'>,
+): boolean {
+  if (row.thread) return pinnedThreadKeys.has(input.readThreadKey(row.thread.thread))
+  return row.event !== undefined && row.event.eventId === input.pinnedActivityEventId
 }
 
 /**
