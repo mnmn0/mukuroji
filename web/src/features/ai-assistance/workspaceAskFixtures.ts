@@ -26,11 +26,41 @@ export const workspaceAskCandidatesFixture = {
       occurredAt: '2026-11-29T00:00:00.000Z',
     },
     {
+      source: { type: 'github-activity', repositoryId: '42', itemType: 'issue', itemId: '128', expectedRevision: 1 },
+      title: 'acme/app#128 MK-12 Safari のログインボタンを直す',
+      excerpt: 'クリックイベントの登録順を直しました。CI は成功。',
+      href: '/teams/core-team/overview',
+      externalUrl: 'https://github.com/acme/app/pull/128',
+      occurredAt: '2026-11-28T09:00:00.000Z',
+    },
+    {
       source: { type: 'document', documentId: 'doc-release', expectedRevision: 3 },
       title: 'リリース手順',
       href: '/documents/doc-release',
     },
   ],
+  timeline: {
+    events: [
+      { at: '2026-11-20T01:00:00.000Z', kind: 'work-item-created', title: 'MK-12 ログイン画面の不具合を直す', href: '/teams/core-team/issues/wi-12' },
+      { at: '2026-11-27T05:00:00.000Z', kind: 'agent-run', title: 'Claude Code', href: '/teams/core-team/issues/wi-12' },
+      {
+        at: '2026-11-28T09:00:00.000Z',
+        kind: 'github-activity',
+        title: 'acme/app#128 MK-12 Safari のログインボタンを直す',
+        href: '/teams/core-team/overview',
+        externalUrl: 'https://github.com/acme/app/pull/128',
+      },
+      {
+        at: '2026-11-29T00:00:00.000Z',
+        kind: 'slack-message',
+        title: '#dev 2026-11-29',
+        href: '/teams/core-team/overview',
+        externalUrl: 'https://example.slack.com/archives/C0123456789/p1764374400000100',
+      },
+    ],
+    effort: { recordedMinutes: 270, entryCount: 4, since: '2026-11-20T01:00:00.000Z' },
+    agentRuns: { count: 1, estimatedCostUsd: 0.84 },
+  },
 } satisfies WorkspaceAskCandidatesResponse
 
 /** Sources lookup that found nothing the member can read. */
@@ -40,7 +70,7 @@ export const workspaceAskEmptyCandidatesFixture = {
   candidates: [],
 } satisfies WorkspaceAskCandidatesResponse
 
-/** Answer grounded in one Work Item and one Slack message. */
+/** Answer grounded in one Work Item, one Slack message, and one GitHub pull request. */
 export const workspaceAskGenerationFixture = {
   schemaVersion: 1,
   id: 'ai-generation-ask-1',
@@ -57,6 +87,12 @@ export const workspaceAskGenerationFixture = {
           text: 'MK-12 は明日のリリースに入る予定です。',
           confidence: 'medium',
           citationIds: ['citation-ask-1', 'citation-ask-2'],
+        },
+        {
+          id: 'ask-answer-2',
+          text: '修正の PR は CI が成功しています。',
+          confidence: 'high',
+          citationIds: ['citation-ask-3'],
         },
       ],
     },
@@ -76,6 +112,15 @@ export const workspaceAskGenerationFixture = {
         externalUrl: 'https://example.slack.com/archives/C0123456789/p1764374400000100',
         excerpt: 'MK-12 は明日のリリースに入れます。',
         capturedRevision: 2,
+      },
+      {
+        id: 'citation-ask-3',
+        sourceType: 'github-activity',
+        label: 'acme/app#128 MK-12 Safari のログインボタンを直す',
+        href: '/teams/core-team/overview',
+        externalUrl: 'https://github.com/acme/app/pull/128',
+        excerpt: 'クリックイベントの登録順を直しました。CI は成功。',
+        capturedRevision: 1,
       },
     ],
     uncertainty: {

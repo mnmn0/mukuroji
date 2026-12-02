@@ -149,3 +149,4 @@
 | [0125](0125-slack-decision-shortcut.md) | Slack の message shortcut「決定として記録」は interactivity の受け口で受け、Slack 利用者をメールアドレスで member に対応づけて、その member の権限で意思決定ログに記録する | 提案 |
 | [0126](0126-ai-driven-development-scorecard.md) | AI 駆動開発スコアカードを Analytics の metric と定型で作り、Run の結果は Agent Run から読み、Work Item 単価は Team manager にだけ出す | 提案 |
 | [0127](0127-adopt-pstack-claude-code-plugin.md) | Claude Code の作業の土台に Cursor 公式の pstack plugin を commit 固定で採用する | 提案 |
+| [0128](0128-workspace-ask-github-sources-and-work-item-timeline.md) | 質問の根拠に GitHub の写しを Work Item key 経由で加えて link と写しの版で固定し、key の流れは読み取りの上限つきで返す | 提案 |

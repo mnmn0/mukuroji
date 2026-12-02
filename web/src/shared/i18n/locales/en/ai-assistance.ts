@@ -68,6 +68,7 @@ export const aiAssistanceMessages = {
   'ai.review.confidence.low': 'Low confidence',
   'ai.review.citations': 'Evidence',
   'ai.review.openSlack': 'Open in Slack',
+  'ai.review.openGitHub': 'Open in GitHub',
   'ai.review.noCitations': 'No accessible evidence is available.',
   'ai.review.capturedRevision': 'Captured at revision {revision}',
   'ai.review.details': 'Generation details',

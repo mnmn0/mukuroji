@@ -10,7 +10,7 @@ import {
   type GitHubActivityRead,
 } from './domain/activity'
 import { compareGitHubRepository, isGitHubComparisonDue, processGitHubActivityJob, purgeUnlinkedGitHubActivity } from './application/activity-sync'
-import { listWorkItemGitHubActivity } from './application/activity-read'
+import { listReadableWorkItemGitHubActivity, listWorkItemGitHubActivity } from './application/activity-read'
 import type { GitHubActivityJobTarget } from './domain/sync-jobs'
 import { processGitHubSyncJob, reconcileGitHubPullRequests } from './application/pull-request-sync'
 import type {
@@ -803,6 +803,37 @@ test('lists a Work Item key with the items that refer to its issues, for readers
   expect(denied.items).toEqual([])
   // An unlinked repository's copies are hidden at once, before the reconcile removes them.
   await links.deleteRepositoryLink({ workspaceId: WORKSPACE_ID, record: link, now: 'now' })
+  expect((await listWorkItemGitHubActivity({ links, store }, WORKSPACE_ID, 'MK-7', { canReadLink: async () => true })).items).toEqual([])
+})
+
+test('reads the links again before returning, so a link moved or removed during the read hides its copies', async () => {
+  const { links, store, gateway, dependencies } = await fixtures()
+  gateway.issues.set(12, read())
+  await processGitHubActivityJob(dependencies, WORKSPACE_ID, link, reference, { kind: 'activity-issue', number: 12 }, new Date('2026-11-28T01:00:00Z'))
+  const listLinks = links.listRepositoryLinks.bind(links)
+  const moveDuringRead = async (change: () => Promise<unknown>) => {
+    links.listRepositoryLinks = async (workspaceId) => {
+      const listed = await listLinks(workspaceId)
+      await change()
+      return listed
+    }
+  }
+  // The caller may read only the link as it was when the listing began.
+  const reader = { canReadLink: async (current: { revision: number }) => current.revision === 1 }
+  await moveDuringRead(() => links.saveRepositoryLink({ workspaceId: WORKSPACE_ID, record: { ...link, revision: 2 }, expectedRevision: 1 }))
+  expect((await listWorkItemGitHubActivity({ links, store }, WORKSPACE_ID, 'MK-7', reader)).items).toEqual([])
+  // A link moved during the read that the caller may still read returns the copy under the new link.
+  await moveDuringRead(() => links.saveRepositoryLink({ workspaceId: WORKSPACE_ID, record: { ...link, revision: 3 }, expectedRevision: 2 }))
+  const checked: number[] = []
+  const readable = await listReadableWorkItemGitHubActivity({ links, store }, WORKSPACE_ID, 'MK-7', {
+    canReadLink: async (current) => {
+      checked.push(current.revision)
+      return true
+    },
+  })
+  expect(readable.items.map((item) => item.link.revision)).toEqual([3])
+  expect(checked).toEqual([2, 3])
+  await moveDuringRead(() => links.deleteRepositoryLink({ workspaceId: WORKSPACE_ID, record: { ...link, revision: 3 }, now: 'now' }))
   expect((await listWorkItemGitHubActivity({ links, store }, WORKSPACE_ID, 'MK-7', { canReadLink: async () => true })).items).toEqual([])
 })
 

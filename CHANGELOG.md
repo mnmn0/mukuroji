@@ -24,10 +24,13 @@ Mukuroji が配布する coding agent MCP（`mcp.mjs`）と、MCP が使う serv
 
 ### Added
 
-- Workspace profile に `search_sources`（質問の答えになりそうな Work Item・コメント・Document・取り込んだ Slack の発言を、読めるものだけ抜粋と link つきで返す。
-  質問に Work Item key があればその Work Item と、key に触れた Slack の発言が先に来る。AI は呼ばない。
-  検索が読み取りや件数の上限で止まったときは `incomplete: true` を返す）を追加しました（#829、ADR 0124）。
-- server API: `POST /api/v1/ask/candidates`（scope `work-items:read`、body は `question` 1〜1,000 文字）を追加しました（#829、ADR 0124）。
+- Workspace profile に `search_sources`（質問の答えになりそうな Work Item・コメント・Document・取り込んだ Slack の発言と GitHub の
+  pull request・issue・review・CI の結果を、読めるものだけ抜粋と link つきで返す。質問に Work Item key があればその Work Item と、
+  key に触れた Slack の発言と GitHub の item が先に来る。AI は呼ばない。検索が読み取りや件数の上限で止まったときは
+  `incomplete: true` を返す。Work Item key があればその流れ（`timeline`: 出来事・工数・AI の費用）も返す）を追加しました（#829、ADR 0124・0128）。
+- server API: `POST /api/v1/ask/candidates`（scope `work-items:read`、body は `question` 1〜1,000 文字）を追加しました。
+  候補の `source.type` は `work-item`・`work-item-comment`・`document`・`slack-message`・`github-activity` で、key を含む質問には
+  `timeline` が付きます（#829、ADR 0124・0128）。
 - `list_task_questions` を追加しました。`get_task` の `questions` より古い blocker・handoff の質問と回答を `nextCursor` でさかのぼれます。
   `GET /api/v1/work-items/{workItemId}/agent-run-questions` は `cursor` と `limit`（20 まで）を受け取り、続きがあれば `nextCursor` を返します（#808 の CodeRabbit 指摘）。
 - Workspace profile の `list_issues` で `teamId` を省くと、読める Team を順に 1 Team ずつ読みます。`nextCursor` が次の Team へ進み、

@@ -20,6 +20,26 @@ export const GITHUB_ACTIVITY_KINDS = [
 /** Kind of one ingested GitHub activity item. */
 export type GitHubActivityKind = (typeof GITHUB_ACTIVITY_KINDS)[number]
 
+/**
+ * Stored types of ingested GitHub items, which with the repository and item ID identify one copy;
+ * a pull request is stored as an `issue`, as GitHub numbers both alike (ADR 0112).
+ */
+export const GITHUB_ACTIVITY_ITEM_TYPES = [
+  'issue',
+  'comment',
+  'review',
+  'review-comment',
+  'check-suite',
+  'commit',
+  'document',
+] as const
+
+/** Stored type of one ingested GitHub item. */
+export type GitHubActivityItemType = (typeof GITHUB_ACTIVITY_ITEM_TYPES)[number]
+
+/** Item IDs within a type: decimal numbers, or lowercase hexadecimal SHAs and path hashes. */
+export const GITHUB_ACTIVITY_ITEM_ID_PATTERN = /^(?:[1-9][0-9]{0,19}|[0-9a-f]{40}|[0-9a-f]{64})$/u
+
 /** Longest excerpt of an item's text that the Work Item listing returns. */
 export const GITHUB_ACTIVITY_EXCERPT_MAX_LENGTH = 300
 

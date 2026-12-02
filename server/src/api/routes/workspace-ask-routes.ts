@@ -17,9 +17,18 @@ import {
   searchSlackMessages,
   type SlackMessageReadPorts,
 } from '../../modules/slack-ingest'
+import { listReadableWorkItemGitHubActivity, type GitHubActivityRecord } from '../../modules/github-integration'
 import { isTeamIssueNotFoundError } from '../../modules/work-items'
-import { findWorkspaceAskCandidates, type WorkspaceAskPorts, type WorkspaceAskSearchHit } from '../../modules/workspace-ask'
-import { developerPlatformDependencies, workItemDependencies } from '../shared/app-dependencies'
+import {
+  findWorkspaceAskCandidates,
+  readWorkItemHistory,
+  type WorkItemHistoryPorts,
+  type WorkspaceAskPorts,
+  type WorkspaceAskSearchHit,
+} from '../../modules/workspace-ask'
+import { readAgentRunCostAccess } from '../shared/agent-run-cost-access'
+import { readAgentRunUsage } from '../shared/agent-run-usage-access'
+import { developerPlatformDependencies, requireAppDependencies, workItemDependencies } from '../shared/app-dependencies'
 import type { PublicAskService } from '../../modules/developer-platform/public-api'
 import {
   resolveSignedInWorkspaceAskAccess,
@@ -27,7 +36,8 @@ import {
   type WorkspaceAskAccess,
 } from '../shared/workspace-ask-access'
 import { readBearerAccessToken, readJson } from '../shared/http'
-import { requireWorkspaceBusinessRead, type WorkspacePrincipal } from '../shared/project-access'
+import { requireTeamPermission, requireWorkspaceBusinessRead, type WorkspacePrincipal } from '../shared/project-access'
+import { projectAccessAllows } from '../shared/workspace-access'
 import { authenticateWorkspacePrincipal } from '../shared/request-authorization'
 import { resolveReadableWorkItemKey } from '../shared/project-directory-visibility'
 import {
@@ -35,6 +45,7 @@ import {
   parseSearchWorkItemEntityIdForTeam,
   toWorkspaceSearchErrorResponse,
 } from '../shared/search-access'
+import { canReadGitHubRepositoryLink } from '../shared/github-repository-link-access'
 import { canReadSlackChannelTarget } from '../shared/slack-channel-target-access'
 import { loadAuthorizedTeamIssue } from '../shared/work-item-access'
 import { createDocumentWorkspaceSearchBody } from '../../modules/workspace-search'
@@ -244,7 +255,7 @@ function createWorkspaceAskPorts(access: WorkspaceAskAccess): WorkspaceAskPorts 
     readWorkItem: async (teamId, workItemId) =>
       workItemPrincipal ? await readWorkItemCandidate(workItemPrincipal, teamId, workItemId) : undefined,
     async listKeySlackMessages(key, limit) {
-      if (!workItemPrincipal || !slackPorts) return []
+      if (!workItemPrincipal || !slackPorts) return { candidates: [], incomplete: false }
       const mentions = await listWorkItemSlackMessages(workItemPrincipal.directoryId, key, slackPorts)
       const channels = new Map<string, { mappingRevision: number, target: SlackChannelTarget } | undefined>()
       const candidates: WorkspaceAskCandidate[] = []
@@ -255,7 +266,7 @@ function createWorkspaceAskPorts(access: WorkspaceAskAccess): WorkspaceAskPorts 
         const channel = channels.get(message.channelId)
         if (channel) candidates.push(toSlackCandidate(message, channel.mappingRevision, channel.target))
       }
-      return candidates
+      return { candidates, incomplete: mentions.truncated || mentions.messages.length > limit }
     },
     async searchWorkspace(term, limit) {
       const hits: WorkspaceAskSearchHit[] = []
@@ -297,7 +308,167 @@ function createWorkspaceAskPorts(access: WorkspaceAskAccess): WorkspaceAskPorts 
         score: match.score,
       }))
     },
+    async listWorkItemGitHubActivity(teamId, workItemId) {
+      if (!workItemPrincipal) return { candidates: [], incomplete: false }
+      const key = await readWorkItemKey(workItemPrincipal, teamId, workItemId)
+      if (!key) return { candidates: [], incomplete: false }
+      const integration = workItemDependencies.githubIntegration
+      const { items, truncated } = await listReadableWorkItemGitHubActivity(
+        { links: integration.store, store: integration.activity.store },
+        workItemPrincipal.directoryId,
+        key,
+        { canReadLink: (link) => canReadGitHubRepositoryLink(workItemPrincipal, link) },
+      )
+      return {
+        candidates: items.map(({ record, link }) => ({
+          candidate: toGitHubCandidate(record, link),
+          text: `${record.title}\n${record.body}`,
+        })),
+        incomplete: truncated,
+      }
+    },
+    readWorkItemHistory: async (teamId, workItemId) =>
+      workItemPrincipal
+        ? await readWorkItemHistory(teamId, workItemId, createWorkItemHistoryPorts(workItemPrincipal, access.time))
+        : undefined,
   }
+}
+
+/**
+ * Adapts the reads a Work Item timeline needs to the caller's permissions: the Work Item, its Agent
+ * Runs with the cost the caller may see (ADR 0111), and the Team's time records in the Projects the
+ * caller can read and outside Projects. Time records are read only with the caller's own
+ * permission to read Teams' time, never on the strength of reading the Work Item.
+ *
+ * @param principal - Caller, authorized for Work Items.
+ * @param timePrincipal - Caller, authorized for Teams' time records; absent when they may not read them.
+ * @returns The ports.
+ */
+function createWorkItemHistoryPorts(principal: WorkspacePrincipal, timePrincipal: WorkspacePrincipal | undefined): WorkItemHistoryPorts {
+  return {
+    async readWorkItem(teamId, workItemId) {
+      try {
+        const { issue } = (await loadAuthorizedTeamIssue(principal, teamId, workItemId, 'viewer')).detail
+        return {
+          title: issue.key ? `${issue.key} ${issue.title}` : issue.title,
+          href: `/teams/${encodeURIComponent(teamId)}/issues?issueId=${encodeURIComponent(workItemId)}`,
+          createdAt: issue.createdAt,
+          updatedAt: issue.updatedAt,
+          ...(issue.assignedProjectId !== undefined ? { assignedProjectId: issue.assignedProjectId } : {}),
+        }
+      } catch (error) {
+        if (isHiddenSourceError(error)) return undefined
+        throw error
+      }
+    },
+    async listAgentRuns(teamId, workItemId, assignedProjectId, limit) {
+      const page = await workItemDependencies.agentRuns.listWorkItemRuns(principal.directoryId, teamId, workItemId, undefined, limit)
+      const costAccess = await readAgentRunCostAccess(principal, teamId)
+      return {
+        runs: page.runs.map((run) => ({
+          startedAt: run.startedAt,
+          agentName: run.agentName,
+          async readCost() {
+            if (!costAccess.allows(run, assignedProjectId)) return { visible: false as const }
+            const usage = await readAgentRunUsage(principal.directoryId, run, true)
+            return {
+              visible: true as const,
+              ...(usage?.estimatedCostMicroUsd !== undefined ? { estimatedCostMicroUsd: usage.estimatedCostMicroUsd } : {}),
+              hasMore: usage?.hasMore ?? false,
+            }
+          },
+        })),
+        hasMore: page.nextCursor !== undefined,
+      }
+    },
+    async listTimeEntries(teamId, from, to) {
+      if (!timePrincipal) return undefined
+      try {
+        const context = await requireTeamPermission(timePrincipal, teamId, 'viewer')
+        const projectIds = timePrincipal.isSystemAdmin
+          ? undefined
+          : new Set((context.projectAccesses ?? [])
+            .filter((access) => projectAccessAllows(access, 'viewer'))
+            .map((access) => access.projectId))
+        return await requireAppDependencies().timeTracking.timeTrackingService.listAllEntries({
+          workspaceId: timePrincipal.directoryId,
+          teamId,
+          from,
+          to,
+          ...(projectIds ? { projectIds } : {}),
+          includeUnassigned: true,
+        })
+      } catch (error) {
+        if (error instanceof ProjectDataError && (error.status === 403 || error.status === 404)) return undefined
+        throw error
+      }
+    },
+    now: () => new Date(),
+  }
+}
+
+/**
+ * Reads a Work Item's current key with the caller's permission.
+ *
+ * @param principal - Caller.
+ * @param teamId - Team ID.
+ * @param workItemId - Work Item ID.
+ * @returns The key, or undefined when the Work Item has none or the caller cannot read it.
+ */
+async function readWorkItemKey(principal: WorkspacePrincipal, teamId: string, workItemId: string): Promise<string | undefined> {
+  try {
+    const { detail } = await loadAuthorizedTeamIssue(principal, teamId, workItemId, 'viewer')
+    return detail.issue.key
+  } catch (error) {
+    if (isHiddenSourceError(error)) return undefined
+    throw error
+  }
+}
+
+/**
+ * Builds a GitHub item candidate.
+ *
+ * @param record - Ingested copy the caller may read.
+ * @param link - Repository link it was read under; its revision grounds the answer.
+ * @returns The candidate.
+ */
+function toGitHubCandidate(record: GitHubActivityRecord, link: GitHubRepositoryLinkView): WorkspaceAskCandidate {
+  const reference = record.itemType === 'commit'
+    ? `${record.repository}@${record.itemId.slice(0, 7)}`
+    : record.number !== undefined
+      ? `${record.repository}#${record.number}`
+      : record.repository
+  // A check suite or review keeps its outcome only in its state, so the state leads the excerpt.
+  const excerpt = toExcerpt([record.state ? `State: ${record.state}` : undefined, record.body || undefined]
+    .filter((part) => part !== undefined)
+    .join('\n')) ?? toExcerpt(record.title)
+  return {
+    source: {
+      type: 'github-activity',
+      repositoryId: record.repositoryId,
+      itemType: record.itemType,
+      itemId: record.itemId,
+      expectedRevision: link.revision,
+    },
+    title: `${reference} ${record.title}`,
+    ...(excerpt ? { excerpt } : {}),
+    href: link.projectId === undefined
+      ? `/teams/${encodeURIComponent(link.teamId)}/overview`
+      : `/projects/${encodeURIComponent(link.projectId)}/overview`,
+    // A stored link is shown and handed to agents only when it is a real GitHub link.
+    ...(isWorkspaceAskExternalUrl(record.url) ? { externalUrl: record.url } : {}),
+    occurredAt: record.updatedAt,
+  }
+}
+
+/** The parts of a repository link a GitHub candidate is built from. */
+type GitHubRepositoryLinkView = {
+  /** Link revision. */
+  revision: number
+  /** Linked Team. */
+  teamId: string
+  /** Linked Project, if any. */
+  projectId?: string
 }
 
 /**
