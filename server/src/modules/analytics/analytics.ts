@@ -3361,8 +3361,9 @@ function calculateWorkItemCostMetric(
       // Fractions of a cent stay until the summary is rounded, so the unit cost matches the AI cost.
       : ((cost?.laborCostMinor ?? 0) + (includeAgentCost ? agentMicroUsd / 10_000 : 0)) /
         10 ** (costs?.currencyFractionDigits ?? 2)
-    return { fact, value: roundMetric(value) }
+    return { fact, value }
   })
+  // The summary uses the unrounded values; only the summary and each evidence value are rounded.
   const values = samples.map((sample) => sample.value)
   const summary = values.length === 0
     ? null
@@ -3373,7 +3374,7 @@ function calculateWorkItemCostMetric(
     // Costs the viewer may not see at all are unknown, not zero.
     value: summary,
     sampleSize: samples.length,
-    evidence: samples.map(({ fact, value }) => createFactEvidence(fact, metric, fact.completionAt ?? to, value)),
+    evidence: samples.map(({ fact, value }) => createFactEvidence(fact, metric, fact.completionAt ?? to, roundMetric(value))),
     warnings: [
       ...(completed.length === 0 ? ['No Work Items were completed in this period.'] : []),
       ...(hidden === 0 ? [] : [`${hidden} Work Item(s) of Teams whose costs you may not see were left out.`]),
