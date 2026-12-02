@@ -85,5 +85,10 @@ describe('Home notifications', () => {
     const failed = renderNotifications({ notifications: [], hasLoadError: true })
     expect(failed).toContain('data-testid="home-notifications-error"')
     expect(failed).toContain('Reload')
+
+    const staleRows = renderNotifications({ hasLoadError: true })
+    expect(staleRows).toContain('data-testid="home-group-notifications"')
+    expect(staleRows).toContain('data-testid="home-notifications-error"')
+    expect(staleRows).toContain('Reload')
   })
 })

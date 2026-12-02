@@ -34,22 +34,7 @@ export function HomeNotifications({ controller, locale, onOpenPath, t }: HomeNot
   const [expanded, setExpanded] = useState(false)
   const notifications = controller.notifications.filter((notification) => notification.state === 'unread')
   if (controller.hasLoadError && notifications.length === 0) {
-    return (
-      <div
-        className="flex flex-wrap items-center justify-between gap-2 text-app-meta text-[var(--workbench-muted)]"
-        data-testid="home-notifications-error"
-        role="status"
-      >
-        <span>{t('workspace.inbox.loadError')}</span>
-        <button
-          className="min-h-[44px] rounded-md px-3 font-semibold text-[var(--workbench-primary-text)] hover:bg-[var(--workbench-surface-muted)]"
-          onClick={() => void controller.refresh()}
-          type="button"
-        >
-          {t('workspace.inbox.retry')}
-        </button>
-      </div>
-    )
+    return <HomeNotificationsLoadError onRetry={() => void controller.refresh()} t={t} />
   }
   if (notifications.length === 0 && !controller.hasMore) return null
   const shown = expanded ? notifications : notifications.slice(0, collapsedNotificationCount)
@@ -81,6 +66,10 @@ export function HomeNotifications({ controller, locale, onOpenPath, t }: HomeNot
         >
           {t('workspace.inbox.mutationError')}
         </p>
+      ) : null}
+      {controller.hasLoadError ? (
+        // A failed refresh keeps the rows already read, but they may be out of date.
+        <HomeNotificationsLoadError onRetry={() => void controller.refresh()} t={t} />
       ) : null}
       <div className="overflow-hidden rounded-lg border border-[var(--workbench-border)] bg-[var(--workbench-surface)]">
         <ul className="divide-y divide-[var(--workbench-border)]">
@@ -187,4 +176,34 @@ function formatNotificationTime(value: string, locale: Locale): string {
     hour: '2-digit',
     minute: '2-digit',
   }).format(date)
+}
+
+/**
+ * Says the notifications could not be loaded and offers to load them again.
+ *
+ * @param props - Retry action and message resolver.
+ * @returns The failure notice.
+ */
+function HomeNotificationsLoadError({ onRetry, t }: {
+  /** Loads the notifications again. */
+  onRetry: () => void
+  /** Localized message resolver. */
+  t: (key: MessageKey) => string
+}) {
+  return (
+    <div
+      className="flex flex-wrap items-center justify-between gap-2 text-app-meta text-[var(--workbench-muted)]"
+      data-testid="home-notifications-error"
+      role="status"
+    >
+      <span>{t('workspace.inbox.loadError')}</span>
+      <button
+        className="min-h-[44px] rounded-md px-3 font-semibold text-[var(--workbench-primary-text)] hover:bg-[var(--workbench-surface-muted)]"
+        onClick={onRetry}
+        type="button"
+      >
+        {t('workspace.inbox.retry')}
+      </button>
+    </div>
+  )
 }

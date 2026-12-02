@@ -5,7 +5,7 @@ import type {
   FocusPolicyTarget,
   FocusQueueResponse,
 } from '@mukuroji/contracts'
-import { useId, useState, type ReactNode } from 'react'
+import { useId, useState, type MouseEvent, type ReactNode } from 'react'
 import type { Locale, MessageKey } from '../../../shared/i18n/i18n'
 import type { FocusQueueActionId, FocusQueueMutationError, FocusQueueSnoozeFeedback } from '../mutations/useFocusQueueActions'
 import {
@@ -20,6 +20,7 @@ import {
   formatLocalCalendarDate,
   getHomeFocusActionMessageKey,
   getHomePullRequestReasonMessageKey,
+  resolveHomeFocusIndex,
   type HomeAttentionRow,
   type HomeFocusRow,
   type HomeQueue as HomeQueueModel,
@@ -372,14 +373,22 @@ function HomeFocusListItem({ row, snoozed = false, ...props }: HomeQueueProps & 
   const meta = [context, due, estimate, involvementKey ? t(involvementKey) : undefined].filter(Boolean).join(' · ')
 
   /** Runs the row's in-place action. */
-  const runPrimaryAction = () => {
-    if (row.action === 'complete') void onComplete(item).catch(() => undefined)
-    else if (row.action === 'open' || !row.sourcePath) onOpenItem(item)
+  const runPrimaryAction = (event: MouseEvent<HTMLButtonElement>) => {
+    if (row.action === 'complete') {
+      const restoreFocus = captureHomeRowFocus(event.currentTarget)
+      void onComplete(item).catch(() => undefined).finally(restoreFocus)
+    } else if (row.action === 'open' || !row.sourcePath) onOpenItem(item)
     else onOpenPath(row.sourcePath)
   }
 
+  /** Snoozes the row, or brings it back, and keeps keyboard focus in the queue. */
+  const toggleSnooze = (event: MouseEvent<HTMLButtonElement>) => {
+    const restoreFocus = captureHomeRowFocus(event.currentTarget)
+    void onSnooze(item, snoozed ? null : resolveLaterUntil()).catch(() => undefined).finally(restoreFocus)
+  }
+
   return (
-    <li className="flex flex-wrap items-center gap-x-4 gap-y-2 px-4 py-3" data-testid={`home-item-${item.workItem.teamId}-${item.workItem.id}`}>
+    <li className="flex flex-wrap items-center gap-x-4 gap-y-2 px-4 py-3" data-home-row="true" data-testid={`home-item-${item.workItem.teamId}-${item.workItem.id}`}>
       <div className="min-w-0 flex-[1_1_320px]">
         {reasons.length > 0 || waitingReasons.length > 0 ? (
           <p className={`text-app-caption font-semibold ${item.section === 'now' ? 'text-[var(--workbench-primary-text)]' : 'text-[var(--workbench-muted)]'}`}>
@@ -388,6 +397,7 @@ function HomeFocusListItem({ row, snoozed = false, ...props }: HomeQueueProps & 
         ) : null}
         <button
           className="mt-0.5 block max-w-full truncate text-left text-app-body font-semibold text-[var(--workbench-text)] hover:underline"
+          data-home-row-focus="true"
           onClick={() => onOpenItem(item)}
           type="button"
         >
@@ -415,7 +425,7 @@ function HomeFocusListItem({ row, snoozed = false, ...props }: HomeQueueProps & 
           <button
             className="min-h-[44px] rounded-md px-3 text-app-meta font-semibold text-[var(--workbench-muted)] hover:bg-[var(--workbench-surface-muted)] disabled:opacity-50"
             disabled={busy}
-            onClick={() => void onSnooze(item, snoozed ? null : resolveLaterUntil()).catch(() => undefined)}
+            onClick={toggleSnooze}
             title={snoozed ? undefined : t('workspace.focus.snooze.tomorrow')}
             type="button"
           >
@@ -535,4 +545,43 @@ function HomeQueueLoading({ t }: {
       ))}
     </div>
   )
+}
+
+/**
+ * Remembers where a row action started, so focus can return to the queue once the action settles.
+ * When the button that was pressed is gone (a completed row) or hidden (a row moved into the
+ * collapsed snoozed group), focus moves to the title of the row now in the same position.
+ *
+ * @param trigger - Button that started the action.
+ * @returns Callback that restores focus on the next frame.
+ */
+function captureHomeRowFocus(trigger: HTMLElement): () => void {
+  const queue = trigger.closest('[data-testid="home-queue"]')
+  const rows = queue ? visibleHomeRows(queue) : []
+  const row = trigger.closest('[data-home-row]')
+  const previousIndex = row ? rows.indexOf(row) : -1
+  return () => {
+    globalThis.requestAnimationFrame(() => {
+      if (!queue || !queue.isConnected) return
+      const active = document.activeElement
+      if (active instanceof HTMLElement && active !== document.body && active.getClientRects().length > 0) return
+      const remaining = visibleHomeRows(queue)
+      const index = resolveHomeFocusIndex(remaining.length, previousIndex)
+      const target = index === undefined ? undefined : remaining[index]?.querySelector('[data-home-row-focus]')
+      if (target instanceof HTMLElement) {
+        target.focus({ preventScroll: true })
+        target.scrollIntoView({ block: 'nearest' })
+      }
+    })
+  }
+}
+
+/**
+ * Lists the Work Item rows of Home that are on screen, leaving out rows in a collapsed group.
+ *
+ * @param queue - Home column element.
+ * @returns Visible rows in document order.
+ */
+function visibleHomeRows(queue: Element): Element[] {
+  return Array.from(queue.querySelectorAll('[data-home-row]')).filter((row) => row.getClientRects().length > 0)
 }
