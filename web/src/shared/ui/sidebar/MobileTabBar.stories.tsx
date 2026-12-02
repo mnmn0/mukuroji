@@ -18,6 +18,7 @@ const labels: MobileTabBarLabels = {
   },
 }
 
+/** Storybook metadata for the mobile bottom tab bar. */
 const meta = {
   title: 'Application/Navigation/MobileTabBar',
   component: MobileTabBar,
@@ -43,6 +44,7 @@ const meta = {
 
 export default meta
 
+/** Story type for the mobile bottom tab bar stories. */
 type Story = StoryObj<typeof meta>
 
 /** Home is current and shows the count of items waiting for the member. */
