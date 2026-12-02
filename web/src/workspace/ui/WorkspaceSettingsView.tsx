@@ -162,7 +162,7 @@ export function WorkspaceSettingsView({
                   aria-pressed={fontSizePreference === preference}
                   className={`px-4 text-sm font-semibold transition-colors duration-150 ${
                     fontSizePreference === preference
-                      ? 'bg-[var(--workbench-primary)] text-white'
+                      ? 'bg-[var(--workbench-primary)] text-[var(--workbench-on-primary)]'
                       : 'text-[var(--workbench-text)] hover:bg-[var(--workbench-surface-muted)] hover:text-[var(--workbench-primary-text)]'
                   }`}
                   data-testid={`font-size-preference-${preference}`}
@@ -196,7 +196,7 @@ export function WorkspaceSettingsView({
                   aria-pressed={themePreference === preference}
                   className={`px-4 text-sm font-semibold transition-colors duration-150 ${
                     themePreference === preference
-                      ? 'bg-[var(--workbench-primary)] text-white'
+                      ? 'bg-[var(--workbench-primary)] text-[var(--workbench-on-primary)]'
                       : 'text-[var(--workbench-text)] hover:bg-[var(--workbench-surface-muted)] hover:text-[var(--workbench-primary-text)]'
                   }`}
                   data-testid={`theme-preference-${preference}`}

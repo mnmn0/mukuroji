@@ -29,8 +29,6 @@ import { resolveEnterpriseSessionErrorsAction } from '../auth/enterpriseSessionE
 import { clearAuthSession, getAuthSession } from '../auth/session'
 import { signOutWithPushCleanup } from '../notifications/mutations/usePushDevice'
 import {
-  MobileSidebarButton,
-  useWorkspaceSidebarController,
 } from '../shared/ui/sidebar'
 import {
   createTranslator,
@@ -179,7 +177,6 @@ export function SearchPage() {
   const isAiOperationPendingRef = useRef(false)
   const nextPageAbortControllerRef = useRef<AbortController | undefined>(undefined)
   const t = useMemo(() => createTranslator(locale), [locale])
-  const { openMobileSidebar } = useWorkspaceSidebarController()
   const accessToken = session?.accessToken
   const {
     data: user,
@@ -617,7 +614,6 @@ export function SearchPage() {
         <header className="workbench-header flex-none px-[clamp(20px,3vw,34px)] py-4">
           <div className="flex min-w-0 flex-wrap items-start justify-between gap-4">
             <div className="flex min-w-0 items-start gap-3">
-              <MobileSidebarButton label={t('sidebar.mobileOpen')} onClick={openMobileSidebar} />
               <div className="min-w-0">
                 <p className="workbench-eyebrow">{t('search.eyebrow')}</p>
                 <h1 className="workbench-title mt-2 text-page-title">{t('search.title')}</h1>
@@ -911,7 +907,7 @@ function SearchToolbar({
           aria-pressed={inputMode === 'keyword'}
           className={`min-h-[44px] rounded-md px-4 text-app-caption font-semibold transition ${
             inputMode === 'keyword'
-              ? 'bg-[var(--workbench-primary)] text-white'
+              ? 'bg-[var(--workbench-primary)] text-[var(--workbench-on-primary)]'
               : 'text-[var(--workbench-muted)] hover:bg-[var(--workbench-surface-muted)]'
           }`}
           disabled={isAiOperationPending}
@@ -924,7 +920,7 @@ function SearchToolbar({
           aria-pressed={inputMode === 'plain-language'}
           className={`min-h-[44px] rounded-md px-4 text-app-caption font-semibold transition ${
             inputMode === 'plain-language'
-              ? 'bg-[var(--workbench-primary)] text-white'
+              ? 'bg-[var(--workbench-primary)] text-[var(--workbench-on-primary)]'
               : 'text-[var(--workbench-muted)] hover:bg-[var(--workbench-surface-muted)]'
           }`}
           disabled={isAiOperationPending}
@@ -1123,7 +1119,7 @@ function SearchToolbar({
               aria-pressed={getSearchLayoutMode(routeState.layout) === mode}
               className={`min-h-8 rounded-md px-3 text-xs font-semibold transition ${
                 getSearchLayoutMode(routeState.layout) === mode
-                  ? 'bg-[var(--workbench-primary)] text-white'
+                  ? 'bg-[var(--workbench-primary)] text-[var(--workbench-on-primary)]'
                   : 'text-[var(--workbench-muted)] hover:bg-[var(--workbench-surface-muted)]'
               }`}
               key={mode}

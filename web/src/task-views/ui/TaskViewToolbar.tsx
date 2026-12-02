@@ -614,7 +614,7 @@ function ViewOptionButton({ active, badge, label, meta, onClick }: ViewOptionBut
       type="button"
     >
       <span className={`grid h-4 w-4 flex-none place-items-center rounded-full border ${
-        active ? 'border-[var(--workbench-primary)] bg-[var(--workbench-primary)] text-white' : 'border-[var(--workbench-border-strong)]'
+        active ? 'border-[var(--workbench-primary)] bg-[var(--workbench-primary)] text-[var(--workbench-on-primary)]' : 'border-[var(--workbench-border-strong)]'
       }`}>
         {active ? <CheckIcon className="h-2.5 w-2.5" /> : null}
       </span>
@@ -842,7 +842,7 @@ export function TaskViewSettingsPanel({
               aria-pressed={settings.density === density}
               className={`h-8 rounded px-3 text-xs font-semibold transition ${
                 settings.density === density
-                  ? 'bg-[var(--workbench-primary)] text-white'
+                  ? 'bg-[var(--workbench-primary)] text-[var(--workbench-on-primary)]'
                   : 'text-[var(--workbench-muted)] hover:bg-[var(--workbench-surface-muted)]'
               }`}
               key={density}

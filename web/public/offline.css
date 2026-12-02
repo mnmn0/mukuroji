@@ -2,7 +2,7 @@
   /* Light by default, like the application. Dark applies for an explicit dark preference or a
      system preference on a dark OS; offline.js sets data-theme from the saved preference. */
   color-scheme: light;
-  --offline-canvas: #f7f9f8;
+  --offline-canvas: #f8f5ee;
   --offline-surface: #ffffff;
   --offline-border: #e1e7e4;
   --offline-text: #17201d;
@@ -13,7 +13,7 @@
 }
 :root[data-theme="dark"] {
   color-scheme: dark;
-  --offline-canvas: #0e1412;
+  --offline-canvas: #141a17;
   --offline-surface: #151d1a;
   --offline-border: #2a3632;
   --offline-text: #e3ebe8;
@@ -24,7 +24,7 @@
 @media (prefers-color-scheme: dark) {
   :root[data-theme="system"] {
     color-scheme: dark;
-    --offline-canvas: #0e1412;
+    --offline-canvas: #141a17;
     --offline-surface: #151d1a;
     --offline-border: #2a3632;
     --offline-text: #e3ebe8;

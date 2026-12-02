@@ -29,7 +29,7 @@ export function DashboardPreview({ t }: DashboardPreviewProps) {
       className="grid min-h-[520px] w-[min(100%,820px)] grid-cols-[168px_minmax(0,1fr)] overflow-hidden rounded-lg border border-[var(--workbench-border)] bg-surface shadow-[0_16px_34px_rgba(23,32,29,0.08)] max-[720px]:min-h-0 max-[720px]:grid-cols-1"
       aria-label={t('preview.aria')}
     >
-      <aside className="border-r border-white/10 bg-[var(--workbench-sidebar)] px-4 py-6 max-[720px]:hidden">
+      <aside className="border-r border-white/10 bg-[var(--workbench-ink-surface)] px-4 py-6 max-[720px]:hidden">
         <div className="mb-[26px] inline-flex items-center gap-2 text-base font-semibold text-white">
           <BrandMark small />
           <span>mukuroji</span>
@@ -37,13 +37,13 @@ export function DashboardPreview({ t }: DashboardPreviewProps) {
         <span className="mb-2 block rounded-lg bg-teal-500/20 px-3 py-2.5 text-app-meta font-semibold text-white">
           {t('preview.nav.dashboard')}
         </span>
-        <span className="mb-2 block rounded-lg px-3 py-2.5 text-app-meta font-medium text-[var(--workbench-sidebar-muted)]">
+        <span className="mb-2 block rounded-lg px-3 py-2.5 text-app-meta font-medium text-white/70">
           {t('preview.nav.projects')}
         </span>
-        <span className="mb-2 block rounded-lg px-3 py-2.5 text-app-meta font-medium text-[var(--workbench-sidebar-muted)]">
+        <span className="mb-2 block rounded-lg px-3 py-2.5 text-app-meta font-medium text-white/70">
           {t('preview.nav.tasks')}
         </span>
-        <span className="mb-2 block rounded-lg px-3 py-2.5 text-app-meta font-medium text-[var(--workbench-sidebar-muted)]">
+        <span className="mb-2 block rounded-lg px-3 py-2.5 text-app-meta font-medium text-white/70">
           {t('preview.nav.reports')}
         </span>
       </aside>

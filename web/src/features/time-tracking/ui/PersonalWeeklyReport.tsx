@@ -365,7 +365,7 @@ function WeeklyReportHistoryList({ currentWeekStart, formatters, onOpenWeek, t, 
             <li className="flex min-w-0 flex-wrap items-center gap-x-3" key={entry.weekStart}>
               <button
                 aria-current={entry.weekStart === currentWeekStart ? 'true' : undefined}
-                className="font-semibold text-[var(--workbench-primary)] underline-offset-2 hover:underline"
+                className="font-semibold text-[var(--workbench-primary-text)] underline-offset-2 hover:underline"
                 onClick={() => onOpenWeek(entry.weekStart)}
                 type="button"
               >

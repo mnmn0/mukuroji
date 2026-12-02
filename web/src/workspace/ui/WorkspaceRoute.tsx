@@ -15,6 +15,8 @@ import type { ProjectDirectoryTeam } from '../../projects/api'
 import {
   createProjectsPath,
   createQuickAccessProjectsPath,
+  createTeamViewPath,
+  workspaceNavPaths,
 } from '../../shared/routing/paths'
 import {
   createSidebarLabels,
@@ -22,11 +24,13 @@ import {
   type MessageKey,
 } from '../../shared/i18n/i18n'
 import {
-  MobileSidebarButton,
+  MobileTabBar,
   WorkspaceSidebar,
   WorkspaceSidebarProvider,
   useWorkspaceSidebarRouteState,
   type SidebarNavId,
+  type MobileTabBarLabels,
+  type MobileTabId,
   type SidebarTeamViewId,
 } from '../../shared/ui/sidebar'
 import { useWorkspaceRouteContext } from './WorkspaceRouteProvider'
@@ -50,12 +54,8 @@ export type WorkspaceRouteMetadata = {
   customHeader?: boolean
   /** Whether mobile sidebar selection closes the drawer before navigation completes. */
   closeMobileOnSelect?: boolean
-  /** The translation key for the route header's eyebrow label. */
-  eyebrowKey: MessageKey
   /** The translation key for the route's document and visible title. */
   titleKey: MessageKey
-  /** The translation key for the route header's supporting description. */
-  descriptionKey: MessageKey
 }
 
 /** Props accepted by content rendered inside the persistent Workspace route shell. */
@@ -69,240 +69,154 @@ export type WorkspaceRouteContentProps = {
 }
 
 const dashboardRouteMetadata: WorkspaceRouteMetadata = {
-  activeNavId: 'dashboard',
-  eyebrowKey: 'workspace.dashboard.eyebrow',
   titleKey: 'workspace.dashboard.title',
-  descriptionKey: 'workspace.dashboard.description',
 }
 const portfolioDashboardRouteMetadata: WorkspaceRouteMetadata = {
-  activeNavId: 'dashboard',
-  eyebrowKey: 'portfolioDashboard.eyebrow',
   titleKey: 'portfolioDashboard.title',
-  descriptionKey: 'portfolioDashboard.description',
 }
 const homeRouteMetadata: WorkspaceRouteMetadata = {
   activeNavId: 'home',
-  eyebrowKey: 'workspace.home.eyebrow',
   titleKey: 'workspace.home.title',
-  descriptionKey: 'workspace.home.description',
 }
 const focusRouteMetadata: WorkspaceRouteMetadata = {
-  activeNavId: 'focus',
-  eyebrowKey: 'workspace.focus.eyebrow',
+  activeNavId: 'home',
   titleKey: 'workspace.focus.title',
-  descriptionKey: 'workspace.focus.description',
 }
 const updatesRouteMetadata: WorkspaceRouteMetadata = {
-  activeNavId: 'updates',
-  eyebrowKey: 'workspace.home.eyebrow',
+  activeNavId: 'home',
   titleKey: 'updates.title',
-  descriptionKey: 'updates.description',
 }
 const reviewsRouteMetadata: WorkspaceRouteMetadata = {
-  activeNavId: 'reviews',
-  eyebrowKey: 'workspace.home.eyebrow',
+  activeNavId: 'home',
   titleKey: 'githubReviews.title',
-  descriptionKey: 'githubReviews.description',
 }
 const askRouteMetadata: WorkspaceRouteMetadata = {
   activeNavId: 'ask',
-  eyebrowKey: 'workspace.home.eyebrow',
   titleKey: 'workspaceAsk.title',
-  descriptionKey: 'workspaceAsk.description',
 }
 const myTasksRouteMetadata: WorkspaceRouteMetadata = {
-  activeNavId: 'my-tasks',
-  eyebrowKey: 'workspace.myTasks.eyebrow',
+  activeNavId: 'home',
   titleKey: 'workspace.myTasks.title',
-  descriptionKey: 'workspace.myTasks.description',
 }
 const workspaceWorkloadRouteMetadata: WorkspaceRouteMetadata = {
-  eyebrowKey: 'workspaceWorkload.eyebrow',
   titleKey: 'workspaceWorkload.title',
-  descriptionKey: 'workspaceWorkload.description',
 }
 const workItemsRouteMetadata: WorkspaceRouteMetadata = {
-  activeNavId: 'work-items',
-  eyebrowKey: 'workItems.crossProject.eyebrow',
   titleKey: 'workItems.crossProject.title',
-  descriptionKey: 'workItems.crossProject.description',
 }
 const inboxRouteMetadata: WorkspaceRouteMetadata = {
-  activeNavId: 'inbox',
-  eyebrowKey: 'workspace.inbox.eyebrow',
+  activeNavId: 'home',
   titleKey: 'workspace.inbox.title',
-  descriptionKey: 'workspace.inbox.description',
 }
 const helpRouteMetadata: WorkspaceRouteMetadata = {
   activeNavId: 'help',
-  eyebrowKey: 'workspace.help.eyebrow',
   titleKey: 'workspace.help.title',
-  descriptionKey: 'workspace.help.description',
 }
 const shareRouteMetadata: WorkspaceRouteMetadata = {
-  eyebrowKey: 'triage.eyebrow',
   titleKey: 'triage.share.title',
-  descriptionKey: 'triage.share.description',
 }
 const settingsRouteMetadata: WorkspaceRouteMetadata = {
   activeNavId: 'settings',
-  eyebrowKey: 'workspace.settings.eyebrow',
   titleKey: 'workspace.settings.title',
-  descriptionKey: 'workspace.settings.description',
 }
 const enterpriseSecurityRouteMetadata: WorkspaceRouteMetadata = {
   activeNavId: 'settings',
-  eyebrowKey: 'security.page.eyebrow',
   titleKey: 'security.page.title',
-  descriptionKey: 'security.page.description',
 }
 const agentConnectionRouteMetadata: WorkspaceRouteMetadata = {
   activeNavId: 'settings',
-  eyebrowKey: 'agents.connect.eyebrow',
   titleKey: 'agents.connect.title',
-  descriptionKey: 'agents.connect.description',
 }
 const connectorOAuthCallbackRouteMetadata: WorkspaceRouteMetadata = {
   activeNavId: 'settings',
-  eyebrowKey: 'connectors.oauthCallback.eyebrow',
   titleKey: 'connectors.oauthCallback.title',
-  descriptionKey: 'connectors.oauthCallback.description',
 }
 const teamOverviewRouteMetadata: WorkspaceRouteMetadata = {
   activeTeamViewId: 'overview',
-  eyebrowKey: 'workspace.teamOverview.eyebrow',
   titleKey: 'workspace.teamOverview.title',
-  descriptionKey: 'workspace.teamOverview.description',
 }
 const teamMembersRouteMetadata: WorkspaceRouteMetadata = {
   activeTeamViewId: 'members',
-  eyebrowKey: 'workspace.teamMembers.eyebrow',
   titleKey: 'workspace.teamMembers.title',
-  descriptionKey: 'workspace.teamMembers.description',
 }
 const projectsRouteMetadata: WorkspaceRouteMetadata = {
   customHeader: true,
-  eyebrowKey: 'projects.directory.eyebrow',
   titleKey: 'projects.directory.title',
-  descriptionKey: 'projects.directory.description',
 }
 const teamProjectsRouteMetadata: WorkspaceRouteMetadata = {
   ...projectsRouteMetadata,
   activeTeamViewId: 'projects',
 }
 const requestRouteMetadata: WorkspaceRouteMetadata = {
-  activeNavId: 'requests',
   customHeader: true,
-  eyebrowKey: 'requests.eyebrow',
   titleKey: 'requests.title',
-  descriptionKey: 'requests.description',
 }
 const myRequestsRouteMetadata: WorkspaceRouteMetadata = {
-  activeNavId: 'requests',
-  eyebrowKey: 'requests.mine.eyebrow',
   titleKey: 'requests.mine.title',
-  descriptionKey: 'requests.mine.description',
 }
 const customerRouteMetadata: WorkspaceRouteMetadata = {
-  activeNavId: 'customers',
   customHeader: true,
-  eyebrowKey: 'customers.eyebrow',
   titleKey: 'customers.title',
-  descriptionKey: 'customers.description',
 }
 const collectionsRouteMetadata: WorkspaceRouteMetadata = {
-  activeNavId: 'collections',
-  eyebrowKey: 'collections.eyebrow',
   titleKey: 'collections.title',
-  descriptionKey: 'collections.description',
 }
 const workItemKeyRouteMetadata: WorkspaceRouteMetadata = {
-  eyebrowKey: 'issues.keyPage.eyebrow',
   titleKey: 'issues.keyPage.title',
-  descriptionKey: 'issues.keyPage.description',
 }
 const searchRouteMetadata: WorkspaceRouteMetadata = {
   customHeader: true,
-  eyebrowKey: 'search.eyebrow',
   titleKey: 'search.title',
-  descriptionKey: 'search.description',
 }
 const planningRouteMetadata: WorkspaceRouteMetadata = {
-  activeNavId: 'planning',
   customHeader: true,
-  eyebrowKey: 'planning.eyebrow',
   titleKey: 'planning.title',
-  descriptionKey: 'planning.description',
 }
 const documentRouteMetadata: WorkspaceRouteMetadata = {
-  activeNavId: 'documents',
   closeMobileOnSelect: false,
   customHeader: true,
-  eyebrowKey: 'documents.home.eyebrow',
   titleKey: 'documents.title',
-  descriptionKey: 'documents.home.description',
 }
 const goalDocumentsRouteMetadata: WorkspaceRouteMetadata = {
-  activeNavId: 'documents',
   customHeader: true,
-  eyebrowKey: 'documents.backlinks.goal',
   titleKey: 'documents.related.title',
-  descriptionKey: 'documents.backlinks.description',
 }
 const reportsRouteMetadata: WorkspaceRouteMetadata = {
   activeNavId: 'reports',
   customHeader: true,
-  eyebrowKey: 'workspace.reports.eyebrow',
   titleKey: 'workspace.reports.title',
-  descriptionKey: 'workspace.reports.description',
 }
 const teamIssuesRouteMetadata: WorkspaceRouteMetadata = {
   activeTeamViewId: 'issues',
   customHeader: true,
-  eyebrowKey: 'issues.eyebrow',
   titleKey: 'issues.title',
-  descriptionKey: 'issues.description',
 }
 const teamTriageRouteMetadata: WorkspaceRouteMetadata = {
   activeTeamViewId: 'triage',
-  eyebrowKey: 'triage.eyebrow',
   titleKey: 'triage.title',
-  descriptionKey: 'triage.description',
 }
 const teamFactoryBoardRouteMetadata: WorkspaceRouteMetadata = {
   activeTeamViewId: 'factory',
-  eyebrowKey: 'factoryBoard.eyebrow',
   titleKey: 'factoryBoard.title',
-  descriptionKey: 'factoryBoard.description',
 }
 const teamRunHistoryRouteMetadata: WorkspaceRouteMetadata = {
   activeTeamViewId: 'factory',
-  eyebrowKey: 'factoryBoard.history.eyebrow',
   titleKey: 'factoryBoard.history.title',
-  descriptionKey: 'factoryBoard.history.description',
 }
 const teamTimeTrackingRouteMetadata: WorkspaceRouteMetadata = {
   activeTeamViewId: 'timesheet',
-  eyebrowKey: 'timeTracking.page.eyebrow',
   titleKey: 'timeTracking.page.title',
-  descriptionKey: 'timeTracking.page.description',
 }
 const teamDecisionLogRouteMetadata: WorkspaceRouteMetadata = {
   activeTeamViewId: 'decisions',
-  eyebrowKey: 'projects.decisionLog.team.eyebrow',
   titleKey: 'projects.decisionLog.team.title',
-  descriptionKey: 'projects.decisionLog.team.description',
 }
 const projectIssuesRouteMetadata: WorkspaceRouteMetadata = {
   customHeader: true,
-  eyebrowKey: 'workspace.myTasks.eyebrow',
   titleKey: 'workspace.myTasks.title',
-  descriptionKey: 'workspace.myTasks.description',
 }
 const projectOverviewRouteMetadata: WorkspaceRouteMetadata = {
-  eyebrowKey: 'projects.overview.eyebrow',
   titleKey: 'projects.overview.title',
-  descriptionKey: 'projects.overview.description',
 }
 const emptySessionErrors: readonly unknown[] = []
 
@@ -393,6 +307,16 @@ function WorkspaceRouteShell({
     location.pathname,
     location.search,
   )
+  const mobileTabLabels: MobileTabBarLabels = {
+    ariaLabel: t('sidebar.mobileTabs'),
+    tabs: {
+      home: t('sidebar.nav.home'),
+      tasks: t('sidebar.issues'),
+      projects: t('sidebar.projectGroup'),
+      search: t('sidebar.search'),
+      menu: t('sidebar.mobileMenu'),
+    },
+  }
   const activeTeam = resolveWorkspaceRouteActiveTeam(
     workspace.teams,
     metadata?.activeTeamId,
@@ -402,6 +326,13 @@ function WorkspaceRouteShell({
     metadata?.activeProjectId,
     metadata?.activeProjectTeamId,
   ) ?? routeState.activeProjectTeamId
+  // On a Project screen the Project's Team wins over the first-Team fallback of activeTeam.
+  const mobileTasksTeamId = metadata?.activeTeamId ?? activeProjectTeamId ?? activeTeam?.id ?? workspace.teams[0]?.id
+  const mobileTabLinks: Partial<Record<MobileTabId, string>> = {
+    home: workspaceNavPaths.home,
+    tasks: mobileTasksTeamId ? createTeamViewPath(mobileTasksTeamId, 'issues') : undefined,
+    projects: createProjectsPath(),
+  }
   const onArchiveTeam = workspace.onArchiveTeam
   const onArchiveProject = workspace.onArchiveProject
   const onSelectNav = workspace.onSelectNav
@@ -424,7 +355,7 @@ function WorkspaceRouteShell({
         activeProjectTeamId === teamId)
 
     if (isActiveTeamArchived) {
-      onSelectNav('dashboard')
+      onSelectNav('home')
     }
   }
   /**
@@ -448,16 +379,13 @@ function WorkspaceRouteShell({
       metadata?.activeProjectId === projectId &&
       activeProjectTeamId === teamId
     ) {
-      onSelectNav('dashboard')
+      onSelectNav('home')
     }
   }
   const activeTeamLabel = activeTeam?.name ?? t('workspace.team.missing')
   const title = metadata
     ? formatWorkspaceTeamText(t(metadata.titleKey), activeTeamLabel)
     : t('app.title')
-  const description = metadata
-    ? formatWorkspaceTeamText(t(metadata.descriptionKey), activeTeamLabel)
-    : ''
   const commonSessionErrorAction = workspace.resolveSessionErrors()
   const commonSessionRedirectTo = commonSessionErrorAction?.redirectTo
   const commonSessionErrorActionKind = commonSessionErrorAction?.kind
@@ -555,6 +483,12 @@ function WorkspaceRouteShell({
                   { projectId, teamId },
                   projectName,
                 )}
+          account={{
+            initial: workspace.userInitial,
+            logoutLabel: t('dashboard.logout'),
+            name: workspace.userLabel,
+            onLogout: workspace.onLogout,
+          }}
           onSelectNav={workspace.onSelectNav}
           onSelectProject={workspace.onSelectProject}
           onSelectTeamView={workspace.onSelectTeamView}
@@ -576,47 +510,10 @@ function WorkspaceRouteShell({
             workspace.isAiAssistanceTaskEnabled?.('search'),
           )} t={t} />
           {metadata && !metadata.customHeader ? (
-            <header className="workbench-header flex-none px-[clamp(20px,3vw,34px)] py-5">
-              <div className="grid min-w-0 grid-cols-[minmax(0,1fr)_auto] items-start gap-x-4 gap-y-3">
-                <div className="flex min-w-0 items-start gap-3">
-                  <MobileSidebarButton
-                    label={t('sidebar.mobileOpen')}
-                    onClick={openMobileSidebar}
-                  />
-                  <div className="min-w-0">
-                    <p className="workbench-eyebrow max-[600px]:hidden">
-                      {t(metadata.eyebrowKey)}
-                    </p>
-                    <h1 className="workbench-title mt-1.5 break-words text-page-title max-[600px]:mt-1">
-                      {title}
-                    </h1>
-                    <p className="workbench-description mt-2 max-w-[660px] max-[600px]:text-xs">
-                      {description}
-                    </p>
-                  </div>
-                </div>
-
-                <div className="flex flex-none items-center gap-3">
-                  <div className="hidden text-right min-[1200px]:block">
-                    <p className="text-xs font-semibold uppercase tracking-[0.08em] text-[var(--workbench-muted)]">
-                      {t('workspace.user.label')}
-                    </p>
-                    <p className="mt-1 max-w-[220px] truncate text-sm font-semibold text-[var(--workbench-text)]">
-                      {workspace.userLabel}
-                    </p>
-                  </div>
-                  <div className="grid h-10 w-10 place-items-center max-[600px]:hidden rounded-full border border-tone-99d7cf bg-tone-e5f7f4 text-sm font-semibold text-[var(--workbench-primary-text)]">
-                    {workspace.userInitial}
-                  </div>
-                  <button
-                    className="workbench-button-secondary min-h-[44px] px-3"
-                    type="button"
-                    onClick={workspace.onLogout}
-                  >
-                    {t('dashboard.logout')}
-                  </button>
-                </div>
-              </div>
+            <header className="workbench-header flex-none px-[clamp(16px,3vw,32px)] pb-2 pt-6 max-[600px]:pt-4">
+              <h1 className="workbench-title break-words text-page-title">
+                {title}
+              </h1>
             </header>
           ) : null}
 
@@ -664,11 +561,25 @@ function WorkspaceRouteShell({
             <Outlet context={workspace} />
           </div>
         )}
+        <MobileTabBar
+          activeTab={isMobileSidebarOpen ? 'menu' : resolveMobileTab(location.pathname, metadata)}
+          homeBadge={workspace.inboxCount}
+          labels={mobileTabLabels}
+          links={mobileTabLinks}
+          onSelect={(tab) => {
+            closeMobileSidebar()
+            if (tab === 'search') {
+              commandMenu.open?.()
+            } else if (tab === 'menu') {
+              openMobileSidebar()
+            }
+          }}
+        />
         </section>
         {quickAccessFeedbackMessage ? (
           // Stacks above the app's offline notice, which publishes its distance from the viewport bottom.
           <div
-            className="fixed bottom-[max(1.25rem,var(--app-bottom-notice-offset,0px))] right-5 z-[90] flex max-w-[min(420px,calc(100vw-40px))] items-center gap-3 rounded-lg border border-[var(--workbench-border)] bg-surface px-4 py-3 text-sm font-semibold text-[var(--workbench-text)] shadow-lg"
+            className="fixed bottom-[max(calc(var(--workbench-bottom-bar,0px)_+_1.25rem),var(--app-bottom-notice-offset,0px))] right-5 z-[90] flex max-w-[min(420px,calc(100vw-40px))] items-center gap-3 rounded-lg border border-[var(--workbench-border)] bg-surface px-4 py-3 text-sm font-semibold text-[var(--workbench-text)] shadow-lg"
             role={workspace.quickAccessFeedback?.kind === 'error' ? 'alert' : 'status'}
           >
             <span className="min-w-0 flex-1">{quickAccessFeedbackMessage}</span>
@@ -1063,4 +974,22 @@ function resolveWorkspaceRouteProjectTeamId(
  */
 function formatWorkspaceTeamText(value: string, teamName: string) {
   return value.replace('{team}', teamName)
+}
+
+/**
+ * Chooses the bottom tab that represents the current page at phone width.
+ *
+ * @param pathname - Current URL path.
+ * @param metadata - Sidebar metadata of the current route, if the route has any.
+ * @returns The tab to highlight, or undefined when no tab owns the page.
+ */
+function resolveMobileTab(
+  pathname: string,
+  metadata: WorkspaceRouteMetadata | undefined,
+): MobileTabId | undefined {
+  if (pathname === '/search') return 'search'
+  if (metadata?.activeNavId === 'home') return 'home'
+  if (metadata?.activeTeamViewId === 'issues') return 'tasks'
+  if (metadata?.activeProjectId || pathname === createProjectsPath()) return 'projects'
+  return undefined
 }

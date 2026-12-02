@@ -8,6 +8,7 @@ import {
 import { announce } from '../../shared/lib/liveAnnouncements'
 import {
   appConnectivity,
+  bottomBarChangeEvent,
   publishBottomNoticeOffset,
   resolveConnectivityAnnouncement,
   type ConnectivityStore,
@@ -76,9 +77,23 @@ export function ConnectivityNotice({
     const observer = typeof ResizeObserver === 'undefined' ? undefined : new ResizeObserver(publish)
     observer?.observe(notice)
     window.addEventListener('resize', publish)
+    // The bottom tab bar moves the notice without resizing it; measure once the bar's change has
+    // reached the layout.
+    let frame: number | undefined
+    /** Re-measures on the next frame after the bottom tab bar mounts or unmounts. */
+    const publishAfterBottomBarChange = () => {
+      if (frame !== undefined) window.cancelAnimationFrame(frame)
+      frame = window.requestAnimationFrame(() => {
+        frame = undefined
+        publish()
+      })
+    }
+    window.addEventListener(bottomBarChangeEvent, publishAfterBottomBarChange)
     return () => {
       observer?.disconnect()
       window.removeEventListener('resize', publish)
+      window.removeEventListener(bottomBarChangeEvent, publishAfterBottomBarChange)
+      if (frame !== undefined) window.cancelAnimationFrame(frame)
       publishBottomNoticeOffset(rootStyle, undefined)
     }
   }, [visible])
@@ -88,7 +103,7 @@ export function ConnectivityNotice({
   return (
     <p
       ref={noticeRef}
-      className="workbench-panel fixed inset-x-4 bottom-[max(1rem,env(safe-area-inset-bottom))] z-50 m-0 px-4 py-2 text-sm leading-6 shadow-lg sm:left-auto sm:max-w-md"
+      className="workbench-panel fixed inset-x-4 bottom-[max(calc(var(--workbench-bottom-bar,0px)_+_1rem),env(safe-area-inset-bottom))] z-50 m-0 px-4 py-2 text-sm leading-6 shadow-lg sm:left-auto sm:max-w-md"
       data-testid="connectivity-notice"
     >
       {offlineMessage}

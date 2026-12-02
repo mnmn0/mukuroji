@@ -41,7 +41,6 @@ import { clearAuthSession, getAuthSession } from '../auth/session'
 import { useSessionDraft } from '../auth/useSessionDraft'
 import { signOutWithPushCleanup } from '../notifications/mutations/usePushDevice'
 import {
-  MobileSidebarButton,
   useWorkspaceSidebarController,
 } from '../shared/ui/sidebar'
 import {
@@ -1739,7 +1738,6 @@ export function DocumentScreen({
     ? aiAssistanceAccessToken
     : undefined
   const t = useMemo(() => createTranslator(locale), [locale])
-  const { openMobileSidebar } = useWorkspaceSidebarController()
   const [isTreeDrawerOpen, setIsTreeDrawerOpen] = useState(false)
   const treeDrawerRef = useRef<HTMLDivElement>(null)
   const treeDrawerPreviousFocusRef =
@@ -2130,7 +2128,6 @@ export function DocumentScreen({
                 }
               : undefined
           }
-          onMobileSidebarOpen={openMobileSidebar}
           onRestore={
             selectedDocument?.capabilities.canRestore &&
             actions.restoreDocument
@@ -3502,7 +3499,6 @@ function DocumentHeader({
   onExportSubtree,
   onFavoriteChange,
   onLogout,
-  onMobileSidebarOpen,
   onPrint,
   onRestore,
   onShareOpen,
@@ -3523,7 +3519,6 @@ function DocumentHeader({
   onExportSubtree?: () => Promise<void>
   onFavoriteChange?: (favorite: boolean) => Promise<void>
   onLogout?: () => void
-  onMobileSidebarOpen: () => void
   onPrint?: () => Promise<void>
   onRestore?: () => Promise<void>
   onShareOpen?: () => void
@@ -3570,10 +3565,6 @@ function DocumentHeader({
 
   return (
     <header className="workbench-header relative z-20 flex min-h-[64px] flex-none items-center gap-3 px-[clamp(14px,2vw,26px)] py-2.5">
-      <MobileSidebarButton
-        label={t('sidebar.mobileOpen')}
-        onClick={onMobileSidebarOpen}
-      />
       <button
         aria-label={t('documents.tree.open')}
         className="grid h-10 w-10 flex-none place-items-center rounded-md border border-[var(--workbench-border)] bg-surface text-[var(--workbench-muted)] hover:text-[var(--workbench-primary-text)] min-[1100px]:hidden"

@@ -9,23 +9,26 @@ type IconVariant = {
   fileName: string
   /** Square edge length in CSS pixels. */
   size: number
-  /** Fraction of the edge occupied by the mark; maskable icons keep it inside the 80% safe zone. */
+  /**
+   * Fraction of the edge occupied by the symbol's 1024px canvas, whose seeds already fill only its
+   * middle 72%; maskable icons shrink it so the seeds stay inside the 80% safe zone.
+   */
   markScale: number
 }
 
-/** Background shared with the manifest `background_color` and `theme_color`. */
-const iconBackground = '#f7f9f8'
+/** The logo's ground color, so every raster icon matches `web/src/assets/mukuroji-icon.svg`. */
+const iconBackground = '#1c2c27'
 
 /** Icons referenced by `manifest.webmanifest`, `index.html`, and `offline.html`. */
 const iconVariants: IconVariant[] = [
-  { fileName: 'pwa-192x192.png', size: 192, markScale: 0.78 },
-  { fileName: 'pwa-512x512.png', size: 512, markScale: 0.78 },
-  { fileName: 'pwa-maskable-512x512.png', size: 512, markScale: 0.6 },
-  { fileName: 'apple-touch-icon.png', size: 180, markScale: 0.74 },
+  { fileName: 'pwa-192x192.png', size: 192, markScale: 1 },
+  { fileName: 'pwa-512x512.png', size: 512, markScale: 1 },
+  { fileName: 'pwa-maskable-512x512.png', size: 512, markScale: 0.8 },
+  { fileName: 'apple-touch-icon.png', size: 180, markScale: 1 },
 ]
 
 const repositoryRoot = resolve(fileURLToPath(new URL('..', import.meta.url)))
-const sourceSvgPath = resolve(repositoryRoot, 'web/src/assets/mukuroji-icon.svg')
+const sourceSvgPath = resolve(repositoryRoot, 'web/src/assets/mukuroji-symbol.svg')
 const outputDirectory = resolve(repositoryRoot, 'web/public')
 
 /**
