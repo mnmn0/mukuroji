@@ -178,7 +178,7 @@ export function setWorkItemCostAggregation(widget: AnalyticsWidget, aggregation:
  * Creates the widgets of the AI-driven development scorecard (ADR 0126): Flow, Quality, Autonomy,
  * and Economics, each with the metrics that observe it.
  *
- * @param locale - Widget title の翻訳に使う表示 locale です。
+ * @param locale - Display locale used to translate the widget titles.
  * @returns A new widget array the builder may change.
  */
 export function createAnalyticsScorecardWidgets(locale: Locale = 'en'): AnalyticsWidget[] {
@@ -229,7 +229,7 @@ export function createAnalyticsScorecardWidgets(locale: Locale = 'en'): Analytic
  * Creates the widgets of a report template.
  *
  * @param template - Template key.
- * @param locale - Widget title の翻訳に使う表示 locale です。
+ * @param locale - Display locale used to translate the widget titles.
  * @returns A new widget array the builder may change.
  */
 export function createAnalyticsTemplateWidgets(template: AnalyticsReportTemplate, locale: Locale = 'en'): AnalyticsWidget[] {
