@@ -30,16 +30,31 @@ export {
   type AnalyticsWorkflowStatusCatalog,
   type AnalyticsWorkflowStatusEntry,
 } from './analytics-status-time'
-/** Agent Run telemetry usage read by the `agent-tokens` and `agent-cost` metrics (ADR 0061). */
+/**
+ * Agent Run telemetry usage read by the `agent-tokens` and `agent-cost` metrics (ADR 0061), and the
+ * run outcomes read by the Agent Run outcome metrics (ADR 0126).
+ */
 export {
   ANALYTICS_AGENT_USAGE_UNAVAILABLE_WARNING,
   MAX_ANALYTICS_AGENT_USAGE_RUNS,
   analyticsQueryReadsAgentCost,
+  analyticsQueryReadsAgentOutcomes,
+  analyticsQueryReadsAgentTelemetry,
   analyticsQueryReadsAgentUsage,
   analyticsSnapshotReadAgentCost,
+  type AnalyticsAgentRunOutcome,
   type AnalyticsAgentUsage,
   type AnalyticsAgentUsageRun,
 } from './analytics-agent-usage'
+/** Costs of completed Work Items read by the Work Item cost metrics (ADR 0126). */
+export {
+  ANALYTICS_WORK_ITEM_COST_UNAVAILABLE_WARNING,
+  MAX_ANALYTICS_WORK_ITEM_COST_ENTRIES,
+  MAX_ANALYTICS_WORK_ITEM_COST_WORK_ITEMS,
+  analyticsQueryReadsWorkItemCosts,
+  type AnalyticsWorkItemCost,
+  type AnalyticsWorkItemCosts,
+} from './analytics-work-item-cost'
 /** Earned value read by the `evm-spi`, `evm-cpi`, and `evm-eac` metrics (ADR 0110). */
 export {
   ANALYTICS_EARNED_VALUE_MAX_AS_OF_AGE_MS,
