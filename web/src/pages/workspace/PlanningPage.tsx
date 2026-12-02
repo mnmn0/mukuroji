@@ -25,7 +25,6 @@ import {
   type MutationRequestContext,
 } from '../../shared/api/mutationHeaders'
 import {
-  MobileSidebarButton,
 } from '../../shared/ui/sidebar'
 import {
   createTranslator,
@@ -125,7 +124,6 @@ import {
   type PlanningViewId,
 } from '../../shared/routing/paths'
 import { createProjectGanttTaskViewPath } from '../../task-views/model/taskViewUrlState'
-import { useWorkspaceSidebarController } from '../../shared/ui/sidebar'
 import { useWorkspaceRouteContext } from '../../workspace/ui/WorkspaceRouteProvider'
 
 const emptyTeams: ProjectDirectoryTeam[] = []
@@ -153,7 +151,6 @@ export function PlanningPage() {
   const [isUpdateCollaborationPending, setIsUpdateCollaborationPending] = useState(false)
   const t = useMemo(() => createTranslator(locale), [locale])
   const labels = useMemo(() => createPlanningLabels(locale), [locale])
-  const { openMobileSidebar } = useWorkspaceSidebarController()
   const accessToken = session?.accessToken
   const {
     data: user,
@@ -748,7 +745,6 @@ export function PlanningPage() {
   return (
     <div className="relative min-h-0 min-w-0 flex-1">
         <div className="absolute left-4 top-4 z-20 min-[981px]:hidden">
-          <MobileSidebarButton label={t('sidebar.mobileOpen')} onClick={openMobileSidebar} />
         </div>
         <PlanningScreen
           weekStartDay={workspaceCalendar.settings?.weekStartDay}

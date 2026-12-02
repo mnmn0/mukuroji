@@ -2,8 +2,10 @@ import { describe, expect, test } from 'bun:test'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { ConnectivityNotice } from '../src/app/pwa/ConnectivityNotice'
 import {
+  bottomBarChangeEvent,
   bottomNoticeOffsetProperty,
   createConnectivityStore,
+  notifyBottomBarChange,
   publishBottomNoticeOffset,
   resolveConnectivityAnnouncement,
   type ConnectivityStore,
@@ -78,7 +80,7 @@ describe('ConnectivityNotice', () => {
     const markup = renderToStaticMarkup(<ConnectivityNotice connectivity={fixedConnectivity(false)} />)
     // It shares the update notice's bottom-right slot, clear of the headers and the sidebar's
     // bottom-left navigation, and does not pass taps through.
-    expect(markup).toContain('bottom-[max(1rem,env(safe-area-inset-bottom))]')
+    expect(markup).toContain('bottom-[max(calc(var(--workbench-bottom-bar,0px)_+_1rem),env(safe-area-inset-bottom))]')
     expect(markup).toContain('sm:left-auto')
     expect(markup).not.toContain('top-0')
     expect(markup).not.toMatch(/(^|\s)left-4(\s|")/)
@@ -106,5 +108,18 @@ describe('publishBottomNoticeOffset', () => {
     expect(properties.get(bottomNoticeOffsetProperty)).toBe('49px')
     publishBottomNoticeOffset(style, undefined)
     expect(properties.has(bottomNoticeOffsetProperty)).toBe(false)
+  })
+})
+
+describe('notifyBottomBarChange', () => {
+  test('fires the bottom bar change event the offline notice listens for', () => {
+    const fired: string[] = []
+    notifyBottomBarChange({
+      dispatchEvent: (event: Event) => {
+        fired.push(event.type)
+        return true
+      },
+    })
+    expect(fired).toEqual([bottomBarChangeEvent])
   })
 })

@@ -1,5 +1,5 @@
-export { MobileSidebarButton } from './MobileSidebarButton'
 export { MobileSidebarDrawer } from './MobileSidebarDrawer'
+export { MobileTabBar } from './MobileTabBar'
 export { Sidebar } from './Sidebar'
 export { WorkspaceSidebar } from './WorkspaceSidebar'
 export {
@@ -9,12 +9,11 @@ export {
 } from './WorkspaceSidebarController'
 export { WorkspaceSidebarProvider } from './WorkspaceSidebarProvider'
 export type {
-  MobileSidebarButtonProps,
-} from './MobileSidebarButton'
-export type {
   MobileSidebarDrawerProps,
 } from './MobileSidebarDrawer'
+export type { MobileTabBarLabels, MobileTabBarProps, MobileTabId } from './MobileTabBar'
 export type {
+  SidebarAccount,
   SidebarArchiveLabels,
   SidebarCreateLabels,
   SidebarNavId,

@@ -10,7 +10,7 @@ const meta = {
   component: TaskHeader,
   args: {
     activeTab: 'board', isProjectQuickAccess: false, isCreateTaskOpen: false,
-    onCreateTaskOpenChange: fn(), onMobileSidebarOpen: fn(), onProjectQuickAccessToggle: fn(),
+    onCreateTaskOpenChange: fn(), onProjectQuickAccessToggle: fn(),
     onTabChange: fn(), projectName: 'プロダクト改善', teamName: '開発チーム',
     tasks: referoTaskFixtures, userInitial: 'M', t: createTranslator('ja'),
   },

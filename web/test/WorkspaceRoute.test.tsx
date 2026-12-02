@@ -125,7 +125,7 @@ describe('WorkspaceRoute', () => {
     expect(html).not.toContain('data-testid="workspace-common-error"')
   })
 
-  test('gives the Work Item key route the shared header with the mobile sidebar button', () => {
+  test('gives the Work Item key route the shared header and the bottom tabs', () => {
     const html = renderToStaticMarkup(
       <MemoryRouter initialEntries={['/browse/PT-12']}>
         <Routes>
@@ -146,7 +146,7 @@ describe('WorkspaceRoute', () => {
     )
 
     expect(html).toContain('Open a Work Item by key')
-    expect(html).toContain('aria-label="Open sidebar"')
+    expect(html).toContain('aria-label="Bottom tabs"')
     expect(html).toContain('Key status')
   })
 

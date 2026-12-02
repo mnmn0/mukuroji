@@ -18,8 +18,6 @@ import { TeamIssuesApiError } from '../../issues/api/errors'
 import { createTranslator } from '../../shared/i18n/i18n'
 import { createPlanningProjectUpdatePath } from '../../shared/routing/paths'
 import {
-  MobileSidebarButton,
-  useWorkspaceSidebarController,
 } from '../../shared/ui/sidebar'
 import { WorkspaceRouteContent } from '../../workspace/ui/WorkspaceRoute'
 import { useWorkspaceRouteContext } from '../../workspace/ui/WorkspaceRouteProvider'
@@ -32,7 +30,6 @@ import { useWorkspaceRouteContext } from '../../workspace/ui/WorkspaceRouteProvi
 export function ProjectsPage() {
   const workspace = useWorkspaceRouteContext()
   const navigate = useNavigate()
-  const { openMobileSidebar } = useWorkspaceSidebarController()
   const { teamId: routeTeamId } = useParams()
   const [searchParams, setSearchParams] = useSearchParams()
   const t = useMemo(() => createTranslator(workspace.locale), [workspace.locale])
@@ -147,10 +144,6 @@ export function ProjectsPage() {
     <>
       <header className="workbench-header flex-none px-[clamp(20px,3vw,34px)] py-4">
         <div className="flex min-w-0 items-start gap-3">
-          <MobileSidebarButton
-            label={t('sidebar.mobileOpen')}
-            onClick={openMobileSidebar}
-          />
           <div className="min-w-0">
             <p className="workbench-eyebrow">{t('projects.directory.eyebrow')}</p>
             <h1 className="workbench-title mt-2 text-page-title" id="project-directory-title">
