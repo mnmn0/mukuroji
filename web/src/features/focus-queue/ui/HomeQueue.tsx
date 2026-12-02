@@ -92,7 +92,8 @@ export type HomeQueueProps = {
  */
 export function HomeQueue(props: HomeQueueProps) {
   const { hasError = false, isLoading = false, locale, queue, response, t } = props
-  if (isLoading && !response) return <HomeQueueLoading t={t} />
+  // Pull requests and the footer load on their own, so a pending Focus request only holds its own groups.
+  const isFocusLoading = isLoading && !response
   // Pull requests and the footer load on their own, so a failed Focus request only replaces its own groups.
   const hasFocusLoadError = hasError && !response
   // A failed refresh keeps the last snapshot on screen, but says it may be out of date.
@@ -103,12 +104,13 @@ export function HomeQueue(props: HomeQueueProps) {
     : undefined
   const hasUpdates = Boolean(response?.updateReviews?.length || response?.updateDeadlines?.length)
   const hasProjectLog = Boolean(response?.projectLogEntries?.length || response?.projectLogIncomplete)
-  const isEmpty = !hasError && queue.attention.length === 0 && queue.mine.length === 0 &&
+  const isEmpty = !isFocusLoading && !hasError && queue.attention.length === 0 && queue.mine.length === 0 &&
     queue.waitingOnOthers.length === 0 && queue.snoozed.length === 0 && !hasUpdates && !hasProjectLog
 
   return (
     <div className="mx-auto grid w-full max-w-[880px] gap-6" data-testid="home-queue">
       <HomeFeedback {...props} />
+      {isFocusLoading ? <HomeQueueLoading t={t} /> : null}
       {hasFocusLoadError ? (
         <div
           className="grid place-items-center gap-3 rounded-lg border border-[var(--workbench-border)] bg-[var(--workbench-surface)] px-5 py-8 text-center"
@@ -535,7 +537,7 @@ function HomeQueueLoading({ t }: {
   t: (key: MessageKey) => string
 }) {
   return (
-    <div aria-live="polite" className="mx-auto grid w-full max-w-[880px] gap-2" role="status">
+    <div aria-live="polite" className="grid w-full gap-2" data-testid="home-focus-loading" role="status">
       <span className="sr-only">{t('workspace.focus.loading')}</span>
       {[0, 1, 2].map((index) => (
         <span aria-hidden="true" className="grid h-[72px] gap-2 rounded-lg border border-[var(--workbench-border)] bg-[var(--workbench-surface)] px-4 py-3" key={index}>

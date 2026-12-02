@@ -358,7 +358,18 @@ describe('Home queue view', () => {
   })
 
   test('shows loading, retryable error, and empty states', () => {
-    expect(renderHome(null, { isLoading: true })).toContain('role="status"')
+    const loading = renderHome(null, { isLoading: true })
+    expect(loading).toContain('role="status"')
+    expect(loading).not.toContain('Nothing to work on')
+
+    const loadingWithOthers = renderHome(null, {
+      footer: <p data-testid="home-footer-probe">footer</p>,
+      isLoading: true,
+      queue: createHomeQueue(undefined, { toReview: [createPullRequest()] }, () => true),
+    })
+    expect(loadingWithOthers).toContain('data-testid="home-focus-loading"')
+    expect(loadingWithOthers).toContain('home-footer-probe')
+    expect(loadingWithOthers).toContain('home-group-attention')
     const failed = renderHome(null, { hasError: true })
     expect(failed).toContain('role="alert"')
     expect(failed).toContain('Reload')
