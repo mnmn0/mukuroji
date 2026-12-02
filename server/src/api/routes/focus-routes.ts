@@ -861,6 +861,8 @@ function createFocusMutationRecoveryIdentity(
  * @param targetIdentity - Opaque Work Item target identity.
  * @param item - Current permission-filtered Focus item.
  * @param effectivePolicyFingerprint - Current effective policy fingerprint.
+ * @param storedWatching - Stored watcher state of the item. A snooze uses it instead of
+ *   `item.watching`, which is only a placeholder once the item falls past the watcher read limit.
  * @returns Lowercase SHA-256 mutation identity.
  */
 function createFocusItemMutationRecoveryIdentity(
@@ -869,6 +871,7 @@ function createFocusItemMutationRecoveryIdentity(
   targetIdentity: string,
   item: FocusItem,
   effectivePolicyFingerprint: string,
+  storedWatching: boolean,
 ): string {
   const signals = item.signals.map((signal) => ({
     ...signal,
@@ -882,7 +885,7 @@ function createFocusItemMutationRecoveryIdentity(
     },
   }))
   const operationStableEvidence = operation === 'snooze'
-    ? { watching: item.watching }
+    ? { watching: storedWatching }
     : {
         section: item.section,
         snoozeRevision: item.snoozeRevision,
@@ -1527,6 +1530,28 @@ async function readFocusQueue(
   principal: WorkspacePrincipal,
   now: Date,
 ): Promise<FocusQueueResponse> {
+  return (await readFocusQueueWithWatchers(principal, now)).queue
+}
+
+/** A Focus queue and the watcher states read while building it. */
+type FocusQueueWithWatchers = {
+  /** Permission-filtered Focus queue. */
+  queue: FocusQueueResponse
+  /** Watcher states that were read; Work Items past the read limit are absent. */
+  watchingByWorkItemKey: Readonly<Record<string, boolean>>
+}
+
+/**
+ * Reads one Focus queue and says which watcher states it read, for watch changes.
+ *
+ * @param principal - Current authenticated Workspace principal.
+ * @param now - Stable evaluation clock shared by the complete projection.
+ * @returns The queue and the watcher states read for it.
+ */
+async function readFocusQueueWithWatchers(
+  principal: WorkspacePrincipal,
+  now: Date,
+): Promise<FocusQueueWithWatchers> {
   const notificationsPromise = readFocusNotifications(principal, now)
   const {
     workItems: accessibleWorkItems,
@@ -1637,7 +1662,10 @@ async function readFocusQueue(
     principal,
     candidateItems,
   )
-  return createFocusQueue({ ...baseInput, watchingByWorkItemKey })
+  return {
+    queue: createFocusQueue({ ...baseInput, watchingByWorkItemKey }),
+    watchingByWorkItemKey,
+  }
 }
 
 /** Work Items and their sources read for one Focus projection, before source filtering. */
@@ -2609,9 +2637,12 @@ function requireFocusWorkItemWatchPermission(
 /**
  * Reads watcher state only for Work Items that survived Focus relevance projection.
  *
+ * Items are read in queue order up to {@link FOCUS_WATCHER_READ_LIMIT}. Later items are left out,
+ * so the queue shows them as not watched and keeps watch state out of their version.
+ *
  * @param principal - Current authenticated Workspace principal.
  * @param items - Current projected Focus items.
- * @returns Watch state keyed by Team-qualified Work Item identity.
+ * @returns Watch state keyed by Team-qualified Work Item identity, for the items that were read.
  */
 async function readFocusWatchingByWorkItemKey(
   principal: WorkspacePrincipal,
@@ -2624,12 +2655,9 @@ async function readFocusWatchingByWorkItemKey(
     ]),
   )
   const watching: Record<string, boolean> = {}
-  const entries = [...uniqueItems.entries()].sort(([left], [right]) =>
-    left.localeCompare(right)
-  )
-  for (const [key] of entries.slice(FOCUS_WATCHER_READ_LIMIT)) {
-    watching[key] = false
-  }
+  // Spend the read budget in queue order, so signal-free Work Items ranked low in Next cannot
+  // push out the watcher state of the items ranked above them.
+  const entries = [...uniqueItems.entries()]
   const readableEntries = entries.slice(0, FOCUS_WATCHER_READ_LIMIT)
   for (
     let start = 0;
@@ -2659,6 +2687,54 @@ async function readFocusWatchingByWorkItemKey(
     }
   }
   return watching
+}
+
+/**
+ * Reads the viewer's stored watcher state for one Focus item, whatever its place in the queue.
+ *
+ * @param principal - Current authenticated Workspace principal.
+ * @param item - Focus item whose Work Item is read.
+ * @returns Whether the viewer watches the Work Item.
+ */
+async function readFocusStoredWatching(
+  principal: WorkspacePrincipal,
+  item: FocusItem,
+): Promise<boolean> {
+  const state = await workItemDependencies.collaboration.getMemberWatcherState({
+    entityKey: createWorkItemCollaborationEntityKey(
+      principal.directoryId,
+      item.workItem.teamId,
+      item.workItem.id,
+    ),
+    memberKey: principal.userKey,
+    projectEntityKey: item.workItem.assignedProjectId
+      ? createProjectCollaborationEntityKey(
+          principal.directoryId,
+          item.workItem.assignedProjectId,
+        )
+      : undefined,
+  })
+  return state.subscribed
+}
+
+/**
+ * Shows the stored watcher state on an item whose watch state the queue did not read.
+ *
+ * The version is left as is, because the queue already leaves unread watch state out of it.
+ *
+ * @param item - Focus item from the queue.
+ * @param watchingByWorkItemKey - Watcher states the queue read.
+ * @param key - Team-qualified Work Item key of the item.
+ * @param storedWatching - Stored watcher state of the item.
+ * @returns The item, with the stored watcher state when the queue did not read it.
+ */
+function withStoredFocusWatching(
+  item: FocusItem,
+  watchingByWorkItemKey: Readonly<Record<string, boolean>>,
+  key: string,
+  storedWatching: boolean,
+): FocusItem {
+  return Object.hasOwn(watchingByWorkItemKey, key) ? item : { ...item, watching: storedWatching }
 }
 
 /**
@@ -3192,12 +3268,17 @@ export function registerFocusRoutes(routeApp: Hono): void {
       const workItemId = readFocusRouteId(c.req.param('workItemId'), 'Focus Work Item ID')
       const now = new Date()
       const input = readFocusSnoozeInput(await readJson<unknown>(c.req), now)
-      const queue = await readFocusQueue(principal, now)
-      const current = requireFocusItem(
+      const { queue, watchingByWorkItemKey } = await readFocusQueueWithWatchers(principal, now)
+      const watcherKey = createFocusWorkItemKey(teamId, workItemId)
+      const queued = requireFocusItem(
         queue,
         teamId,
         workItemId,
       )
+      // A snooze can move a watched item past the watcher read limit, where the queue only shows a
+      // placeholder, so responses, receipts, and recovery use the stored watcher state.
+      const storedWatching = await readFocusStoredWatching(principal, queued)
+      const current = withStoredFocusWatching(queued, watchingByWorkItemKey, watcherKey, storedWatching)
       requireFocusItemCapability(current.capabilities.snooze, 'snooze')
       await reauthorizeFocusItem(principal, current)
       const operation = 'snooze'
@@ -3236,6 +3317,7 @@ export function registerFocusRoutes(routeApp: Hono): void {
           targetIdentity,
           current,
           requireFocusEffectivePolicyFingerprint(queue, current),
+          storedWatching,
         )
         const causeFingerprint = createFocusCauseFingerprint(current.signals)
         const state = await workItemDependencies.focusState.getState({
@@ -3275,10 +3357,12 @@ export function registerFocusRoutes(routeApp: Hono): void {
           now,
           mutationIdentity,
         })
-        const item = requireUpdatedFocusItem(
-          await readFocusQueue(principal, now),
-          teamId,
-          workItemId,
+        const reread = await readFocusQueueWithWatchers(principal, now)
+        const item = withStoredFocusWatching(
+          requireUpdatedFocusItem(reread.queue, teamId, workItemId),
+          reread.watchingByWorkItemKey,
+          watcherKey,
+          storedWatching,
         )
         requireFocusSnoozePostcondition(item, causeFingerprint, input.snoozedUntil)
         const response = { item } satisfies UpdateFocusSnoozeResponse
@@ -3313,7 +3397,11 @@ export function registerFocusRoutes(routeApp: Hono): void {
       const workItemId = readFocusRouteId(c.req.param('workItemId'), 'Focus Work Item ID')
       const input = readFocusWatchInput(await readJson<unknown>(c.req))
       const now = new Date()
-      const queue = await readFocusQueue(principal, now)
+      const watcherKey = createFocusWorkItemKey(teamId, workItemId)
+      const { queue, watchingByWorkItemKey } = await readFocusQueueWithWatchers(principal, now)
+      // Past the watcher read limit the queue does not know the watch state, so the stored state
+      // decides and the version (which then leaves watch state out) still matches the GET.
+      const watcherRead = Object.hasOwn(watchingByWorkItemKey, watcherKey)
       const current = requireFocusItem(
         queue,
         teamId,
@@ -3331,6 +3419,17 @@ export function registerFocusRoutes(routeApp: Hono): void {
         createFocusItemMutationPath(teamId, workItemId, operation),
         input,
       )
+      const entityKey = createWorkItemCollaborationEntityKey(
+        principal.directoryId,
+        teamId,
+        workItemId,
+      )
+      const projectEntityKey = detail.issue.assignedProjectId
+        ? createProjectCollaborationEntityKey(
+            principal.directoryId,
+            detail.issue.assignedProjectId,
+          )
+        : undefined
       const reservation = await reserveFocusMutation(reservationRequest)
       if (reservation.status === 'in-progress') {
         throw focusIdempotencyInProgress()
@@ -3342,7 +3441,15 @@ export function registerFocusRoutes(routeApp: Hono): void {
           operation,
           targetIdentity,
         )
-        const item = replayFocusItemMutation(current, operation, outcome)
+        // The receipt stores the watch state the change wrote, so an unread item is compared with
+        // the stored watcher state rather than the queue's not-watched placeholder.
+        const replayed = watcherRead
+          ? current
+          : {
+              ...current,
+              watching: await readFocusStoredWatching(principal, current),
+            }
+        const item = replayFocusItemMutation(replayed, operation, outcome)
         c.header('Idempotency-Replayed', 'true')
         return c.json({ item } satisfies UpdateFocusWatchResponse)
       }
@@ -3352,23 +3459,14 @@ export function registerFocusRoutes(routeApp: Hono): void {
         reservation.reservationId,
       )
       try {
-        const entityKey = createWorkItemCollaborationEntityKey(
-          principal.directoryId,
-          teamId,
-          workItemId,
-        )
-        const projectEntityKey = detail.issue.assignedProjectId
-          ? createProjectCollaborationEntityKey(
-              principal.directoryId,
-              detail.issue.assignedProjectId,
-            )
-          : undefined
         const mutationIdentity = createFocusItemMutationRecoveryIdentity(
           reservationRequest,
           operation,
           targetIdentity,
           current,
           requireFocusEffectivePolicyFingerprint(queue, current),
+          // A watch change leaves the watch state out of its identity.
+          current.watching,
         )
         const storedWatcher = await workItemDependencies.collaboration
           .getMemberWatcherState({
@@ -3381,8 +3479,10 @@ export function registerFocusRoutes(routeApp: Hono): void {
           storedWatcher.subscribed === input.watching &&
           storedWatcher.updatedAt !== undefined
         ) {
-          requireFocusWatchPostcondition(current.watching, input.watching)
-          const item = restoreFocusItemEvaluationTime(current, storedWatcher.updatedAt)
+          const item = restoreFocusItemEvaluationTime(
+            { ...current, watching: storedWatcher.subscribed },
+            storedWatcher.updatedAt,
+          )
           await completeFocusItemMutationReceipt(
             reservationRequest,
             token,
@@ -3393,7 +3493,7 @@ export function registerFocusRoutes(routeApp: Hono): void {
           c.header('Idempotency-Replayed', 'true')
           return c.json({ item } satisfies UpdateFocusWatchResponse)
         }
-        requireFocusWatchPostcondition(storedWatcher.subscribed, current.watching)
+        if (watcherRead) requireFocusWatchPostcondition(storedWatcher.subscribed, current.watching)
         requireFocusItemVersion(current, input.expectedVersion)
         const auditContext = {
           ...createApiMutationContext(c, principal, {
@@ -3413,7 +3513,7 @@ export function registerFocusRoutes(routeApp: Hono): void {
           projectId: detail.issue.assignedProjectId,
           projectEntityKey,
           memberKey: principal.userKey,
-          expectedSubscribed: current.watching,
+          expectedSubscribed: storedWatcher.subscribed,
           mutationIdentity,
           auditContext,
         }
@@ -3422,12 +3522,12 @@ export function registerFocusRoutes(routeApp: Hono): void {
           : await workItemDependencies.collaboration.unsubscribe(mutation)
         const observedWatching = watch.subscribed
         requireFocusWatchPostcondition(observedWatching, input.watching)
-        const item = requireUpdatedFocusItem(
-          await readFocusQueue(principal, now),
-          teamId,
-          workItemId,
-        )
-        requireFocusWatchPostcondition(item.watching, input.watching)
+        const reread = await readFocusQueueWithWatchers(principal, now)
+        const rereadItem = requireUpdatedFocusItem(reread.queue, teamId, workItemId)
+        if (Object.hasOwn(reread.watchingByWorkItemKey, watcherKey)) {
+          requireFocusWatchPostcondition(rereadItem.watching, input.watching)
+        }
+        const item = { ...rereadItem, watching: observedWatching }
         const response = { item } satisfies UpdateFocusWatchResponse
         await completeFocusItemMutationReceipt(
           reservationRequest,
