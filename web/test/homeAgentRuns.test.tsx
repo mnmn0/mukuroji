@@ -16,7 +16,7 @@ function renderAgents(overrides: Partial<HomeAgentRunsProps> = {}): string {
     <HomeAgentRuns
       hasLoadError={false}
       incomplete={false}
-      now={new Date(factoryBoardFixtureNow)}
+      isLoading={false}
       onOpenRun={() => undefined}
       onRetry={() => undefined}
       runs={createHomeAgentRuns([{ teamId: 'core', board: factoryBoardFixture }], ['SATO@example.com'])}
@@ -54,6 +54,28 @@ describe('Home agents at work', () => {
     expect(html).toContain('data-testid="home-agent-core-schema-change"')
     expect(html).toContain('Kiro · 60 min')
     expect(html).toContain('Claude Code · 60 min')
+  })
+
+  test('measures each run up to the time its own board was read', () => {
+    const laterBoard = { ...factoryBoardFixture, generatedAt: '2026-10-22T02:02:00.000Z' }
+    const runs = createHomeAgentRuns(
+      [{ teamId: 'core', board: factoryBoardFixture }, { teamId: 'ops', board: laterBoard }],
+      ['sato@example.com'],
+    )
+    const readAtByTeam = new Map(runs.map((run) => [run.teamId, run.readAt]))
+    expect(readAtByTeam.get('core')).toBe(factoryBoardFixtureNow)
+    expect(readAtByTeam.get('ops')).toBe('2026-10-22T02:02:00.000Z')
+    const html = renderAgents({ runs: runs.filter((run) => run.workItem.id === 'auth-flow') })
+    expect(html).toContain('Claude Code · 60 min')
+    expect(html).toContain('Claude Code · 62 min')
+  })
+
+  test('says the boards are loading on the first read', () => {
+    const loading = renderAgents({ runs: [], isLoading: true })
+    expect(loading).toContain('data-testid="home-agents-loading"')
+    expect(loading).toContain('Checking what agents are working on.')
+    expect(renderAgents({ isLoading: true })).not.toContain('data-testid="home-agents-loading"')
+    expect(renderAgents({ runs: [], isLoading: true, hasLoadError: true })).not.toContain('data-testid="home-agents-loading"')
   })
 
   test('is left out with no active run, and offers a reload when a board failed', () => {

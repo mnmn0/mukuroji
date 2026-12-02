@@ -21,6 +21,7 @@ export const workspaceMessages = {
   'workspace.home.group.notifications': '通知',
   'workspace.home.group.agents': 'エージェントが作業中',
   'workspace.home.agents.elapsed': '{runtime} · {minutes} 分',
+  'workspace.home.agents.loading': 'エージェントの作業状況を確認しています。',
   'workspace.home.agents.loadError': 'エージェントの作業状況を一部読み込めませんでした。',
   'workspace.home.agents.incomplete': '作業中の Run が多いため、一部を表示していません。',
   'workspace.home.agents.retry': '再読み込み',

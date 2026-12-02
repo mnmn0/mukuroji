@@ -56,7 +56,6 @@ export function HomePage() {
     () => createHomeAgentRuns(agentBoards.data?.boards ?? [], workspace.userIdentityAliases),
     [agentBoards.data, workspace.userIdentityAliases],
   )
-  const agentBoardsReadAt = agentBoards.data?.boards[0]?.board.generatedAt
   const configurationQuery = useTeamWorkItemConfigurations(
     workspace.accessToken,
     'focus',
@@ -114,7 +113,7 @@ export function HomePage() {
         configurationQuery.error,
         ...(configurationResult?.errors ?? []),
         ...(notifications.sessionErrors ?? []),
-        agentBoards.data?.error,
+        ...(agentBoards.data?.errors ?? []),
         toReview.error,
         created.error,
       ]}
@@ -159,7 +158,7 @@ export function HomePage() {
             <HomeAgentRuns
               hasLoadError={Boolean(agentBoards.error) || (agentBoards.data?.failedTeamIds.length ?? 0) > 0}
               incomplete={agentBoards.data?.incomplete === true}
-              now={agentBoardsReadAt ? new Date(agentBoardsReadAt) : new Date()}
+              isLoading={agentBoards.isLoading}
               onOpenRun={(run) => navigate(createTeamIssuesPath(run.teamId, run.workItem.id))}
               onRetry={() => void agentBoards.mutate()}
               runs={agentRuns}
