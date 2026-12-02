@@ -26,6 +26,72 @@ const baseProps = {
 }
 
 describe('AnalyticsWorkbench', () => {
+  test('shows the scorecard template, the Work Item cost aggregation, and money in the Workspace currency', () => {
+    const [base] = analyticsSnapshotFixture.widgets
+    if (base === undefined) throw new Error('Snapshot fixture has no widget.')
+    const markup = renderToStaticMarkup(
+      <AnalyticsWorkbench
+        {...baseProps}
+        builder
+        onStartTemplate={() => undefined}
+        snapshot={{
+          ...analyticsSnapshotFixture,
+          widgets: [{
+            ...base,
+            widgetId: 'unit-cost',
+            metric: 'work-item-unit-cost',
+            definition: { ...base.definition, key: 'work-item-unit-cost', label: 'Work Item unit cost', unit: 'money' },
+            value: 48_000,
+            sampleSize: 12,
+            series: [],
+            groups: [],
+            rows: [],
+            warnings: [],
+            currency: 'JPY',
+          }],
+        }}
+        widgets={[{ id: 'unit-cost', type: 'metric', title: 'Unit cost', metric: 'work-item-unit-cost', aggregation: 'median' }]}
+      />,
+    )
+    expect(markup).toContain('value="template:ai-scorecard"')
+    expect(markup).toContain('data-testid="analytics-widget-aggregation"')
+    expect(markup).toContain('¥48,000')
+  })
+
+  test('names the currency of Work Item cost values in a table', () => {
+    const [base] = analyticsSnapshotFixture.widgets
+    if (base === undefined) throw new Error('Snapshot fixture has no widget.')
+    const tableResult = (currency: string | undefined) => ({
+      ...base,
+      widgetId: 'unit-cost-table',
+      metric: 'work-item-unit-cost' as const,
+      definition: { ...base.definition, key: 'work-item-unit-cost' as const, label: 'Work Item unit cost', unit: 'money' as const },
+      value: 12_500,
+      sampleSize: 1,
+      series: [],
+      groups: [],
+      rows: [{ id: 'row-1', values: { workItemId: 'MUK-1', value: 12_500 } }],
+      warnings: [],
+      ...(currency === undefined ? {} : { currency }),
+    })
+    const render = (currency: string | undefined) => renderToStaticMarkup(
+      <AnalyticsWorkbench
+        {...baseProps}
+        snapshot={{ ...analyticsSnapshotFixture, widgets: [tableResult(currency)] }}
+        widgets={[{ id: 'unit-cost-table', type: 'table', title: 'Unit cost', metric: 'work-item-unit-cost' }]}
+      />,
+    )
+    expect(render('JPY')).toContain('¥12,500')
+    expect(render(undefined)).toContain('12500 (currency unknown)')
+  })
+
+  test('offers the scorecard on the empty state', () => {
+    const markup = renderToStaticMarkup(
+      <AnalyticsWorkbench {...baseProps} onStartTemplate={() => undefined} reports={[]} selectedReportId={undefined} snapshot={undefined} widgets={[]} />,
+    )
+    expect(markup).toContain('data-testid="analytics-start-scorecard"')
+  })
+
   test('preserves typed custom-field values while editing filter drafts', () => {
     expect(parseAnalyticsCustomFieldDraftValue('12.5', 'greater-than')).toBe(12.5)
     expect(parseAnalyticsCustomFieldDraftValue('invalid', 'less-than')).toBeUndefined()

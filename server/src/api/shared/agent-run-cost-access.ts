@@ -95,3 +95,17 @@ export async function readAgentRunCostAccess(principal: WorkspacePrincipal, team
     scopeKeys: [...[...managedProjectIds].map((projectId) => `project:${teamId}\0${projectId}`), own].sort(),
   }
 }
+
+/**
+ * Reports whether the viewer manages a Team as a whole, the access that sees its rate card (ADR 0054)
+ * and its Work Item unit costs (ADR 0126): a system administrator, or a manager through a direct Team
+ * grant. Managing every Project of the Team is not enough.
+ *
+ * @param principal - Viewer.
+ * @param teamId - Team ID.
+ * @returns Whether the viewer manages the whole Team.
+ */
+export async function readManagesWholeTeam(principal: WorkspacePrincipal, teamId: string): Promise<boolean> {
+  if (principal.isSystemAdmin) return true
+  return (await readTeamContext(principal, teamId, 'manager'))?.directTeamGrant === true
+}

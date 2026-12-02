@@ -48,8 +48,10 @@ export {
 } from './domain/agent-run'
 export {
   calculateFactoryAnalytics,
+  classifyAgentRunOutcomes,
   selectLatestVerifiedPullRequests,
   summarizePullRequestLeadTimes,
+  type AgentRunOutcomeClassification,
   type FactoryAnalyticsInput,
   type FactoryAnalyticsReportFacts,
   type FactoryAnalyticsResult,

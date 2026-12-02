@@ -53,6 +53,7 @@ import {
   normalizeAnalyticsExportLocale,
   normalizeAnalyticsQueryInput,
   queryAnalyticsEvidence,
+  selectAnalyticsWorkItemsCompletedInPeriod,
   selectAnalyticsWorkItemsMatchingFilter,
   resolveAnalyticsReportFilterPeriod,
   selectAnalyticsWorkItemsRequiringHistory,
@@ -63,6 +64,9 @@ import { createAnalyticsMilestoneScopeKey } from '../../modules/analytics/analyt
 import type { AnalyticsWorkflowStatusCatalog } from '../../modules/analytics/analytics-status-time'
 import {
   analyticsQueryReadsAgentCost,
+  analyticsQueryReadsAgentOutcomes,
+  analyticsQueryReadsCostScope,
+  analyticsQueryReadsAgentTelemetry,
   analyticsQueryReadsAgentUsage,
   analyticsSnapshotReadAgentCost,
 } from '../../modules/analytics/analytics-agent-usage'
@@ -98,6 +102,8 @@ import {
   readAnalyticsAgentCostAccess,
   readAuthorizedAnalyticsAgentUsage,
 } from '../shared/analytics-agent-usage'
+import { readAuthorizedAnalyticsWorkItemCosts } from '../shared/analytics-work-item-cost'
+import { analyticsQueryReadsWorkItemCosts } from '../../modules/analytics/analytics-work-item-cost'
 import {
   readAnalyticsEarnedValueProjects,
   readAuthorizedAnalyticsEarnedValue,
@@ -834,6 +840,10 @@ async function executeNormalizedAnalyticsQuery(
   const planningGroups = analyticsQueryReadsPlanningGroups(normalizedQuery)
     ? await readAuthorizedAnalyticsPlanningGroups(principal, authorized.workItems)
     : undefined
+  // Whose costs the viewer may see is read once, so every cost widget and the snapshot scope share it.
+  const costAccess = analyticsQueryReadsCostScope(normalizedQuery)
+    ? await readAnalyticsAgentCostAccess(principal, authorized.workItems, normalizedQuery.asOf)
+    : undefined
   const agentUsage = analyticsQueryReadsAgentUsage(normalizedQuery)
     ? await readAuthorizedAnalyticsAgentUsage(
         principal,
@@ -841,8 +851,22 @@ async function executeNormalizedAnalyticsQuery(
         selectAnalyticsWorkItemsMatchingFilter({ ...authorized, filter: normalizedQuery.filter, asOf: normalizedQuery.asOf }),
         authorized.workItems,
         normalizedQuery.filter.period,
-        analyticsQueryReadsAgentCost(normalizedQuery),
+        {
+          usage: analyticsQueryReadsAgentTelemetry(normalizedQuery),
+          cost: analyticsQueryReadsAgentCost(normalizedQuery),
+          outcomes: analyticsQueryReadsAgentOutcomes(normalizedQuery),
+        },
         normalizedQuery.asOf,
+        costAccess,
+      )
+    : undefined
+  const workItemCosts = analyticsQueryReadsWorkItemCosts(normalizedQuery)
+    ? await readAuthorizedAnalyticsWorkItemCosts(
+        principal,
+        selectAnalyticsWorkItemsCompletedInPeriod({ ...authorized, filter: normalizedQuery.filter, asOf: normalizedQuery.asOf }),
+        authorized.workItems,
+        normalizedQuery.asOf,
+        costAccess,
       )
     : undefined
   const earnedValue = analyticsQueryReadsEarnedValue(normalizedQuery)
@@ -867,6 +891,7 @@ async function executeNormalizedAnalyticsQuery(
       ...(milestones === undefined ? {} : { milestones }),
       ...(planningGroups === undefined ? {} : { planningGroups }),
       ...(agentUsage === undefined ? {} : { agentUsage }),
+      ...(workItemCosts === undefined ? {} : { workItemCosts }),
       ...(earnedValue === undefined ? {} : { earnedValue }),
       ...(workflowStatuses === undefined ? {} : { workflowStatuses }),
       query: normalizedQuery,
@@ -911,19 +936,38 @@ async function executeAnalyticsEvidenceQuery(
     normalizedEvidence.filter,
     normalizedEvidence.asOf,
   )
-  const agentUsage = normalizedEvidence.metric === 'agent-tokens' || normalizedEvidence.metric === 'agent-cost'
+  const evidenceQuery = { widgets: [{ metric: normalizedEvidence.metric }] }
+  const costAccess = analyticsQueryReadsCostScope(evidenceQuery)
+    ? await readAnalyticsAgentCostAccess(principal, authorized.workItems, normalizedEvidence.asOf)
+    : undefined
+  const agentUsage = analyticsQueryReadsAgentUsage(evidenceQuery)
     ? await readAuthorizedAnalyticsAgentUsage(
         principal,
         selectAnalyticsWorkItemsMatchingFilter({ ...authorized, filter: normalizedEvidence.filter, asOf: normalizedEvidence.asOf }),
         authorized.workItems,
         normalizedEvidence.filter.period,
-        normalizedEvidence.metric === 'agent-cost',
+        {
+          usage: analyticsQueryReadsAgentTelemetry(evidenceQuery),
+          cost: analyticsQueryReadsAgentCost(evidenceQuery),
+          outcomes: analyticsQueryReadsAgentOutcomes(evidenceQuery),
+        },
         normalizedEvidence.asOf,
+        costAccess,
+      )
+    : undefined
+  const workItemCosts = analyticsQueryReadsWorkItemCosts(evidenceQuery)
+    ? await readAuthorizedAnalyticsWorkItemCosts(
+        principal,
+        selectAnalyticsWorkItemsCompletedInPeriod({ ...authorized, filter: normalizedEvidence.filter, asOf: normalizedEvidence.asOf }),
+        authorized.workItems,
+        normalizedEvidence.asOf,
+        costAccess,
       )
     : undefined
   return queryAnalyticsEvidence({
     ...authorized,
     ...(agentUsage === undefined ? {} : { agentUsage }),
+    ...(workItemCosts === undefined ? {} : { workItemCosts }),
     evidence: normalizedEvidence,
   })
 }
