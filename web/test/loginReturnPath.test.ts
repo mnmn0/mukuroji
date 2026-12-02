@@ -28,9 +28,9 @@ describe('resolveSafeLoginReturnPath', () => {
   test('preserves authenticated workspace context after fresh authentication', () => {
     expect(
       resolveSafeLoginReturnPath(
-        '/focus?teamId=core-team&workItemId=issue-34',
+        '/home?teamId=core-team&workItemId=issue-34',
       ),
-    ).toBe('/focus?teamId=core-team&workItemId=issue-34')
+    ).toBe('/home?teamId=core-team&workItemId=issue-34')
     expect(
       resolveSafeLoginReturnPath(
         '/teams/core-team/issues?issueId=issue-34#activity',
@@ -59,7 +59,7 @@ describe('resolveSafeLoginReturnPath', () => {
 
 describe('buildLoginRedirectPath', () => {
   test('carries allowed workspace locations to the login page', () => {
-    expect(buildLoginRedirectPath('/my-tasks')).toBe('/?returnTo=%2Fmy-tasks')
+    expect(buildLoginRedirectPath('/home')).toBe('/?returnTo=%2Fhome')
     expect(buildLoginRedirectPath('/browse/PT-12')).toBe('/?returnTo=%2Fbrowse%2FPT-12')
     expect(buildLoginRedirectPath('/updates?feed=saved-1')).toBe('/?returnTo=%2Fupdates%3Ffeed%3Dsaved-1')
     expect(buildLoginRedirectPath('/documents/product-principles?context=comments')).toBe(
@@ -71,7 +71,7 @@ describe('buildLoginRedirectPath', () => {
   })
 
   test('round-trips through the login return path resolver', () => {
-    for (const path of ['/inbox', '/focus?teamId=core-team', '/help', '/share?title=Bug&text=Steps&url=https%3A%2F%2Fexample.com']) {
+    for (const path of ['/home', '/home?teamId=core-team', '/help', '/share?title=Bug&text=Steps&url=https%3A%2F%2Fexample.com']) {
       const returnTo = new URL(buildLoginRedirectPath(path), 'https://mukuroji.invalid')
         .searchParams.get('returnTo')
 

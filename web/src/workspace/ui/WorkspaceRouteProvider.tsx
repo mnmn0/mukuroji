@@ -36,7 +36,8 @@ import { clearAuthSession, getAuthSession, hasStoredAuthSession, type AuthSessio
 import type { InboxNotification } from '../../notifications/api'
 import { resolveNotificationPath } from '../../notifications/model/paths'
 import { usePushDeviceRefresh } from '../../notifications/queries/usePushDeviceStatus'
-import { useNotificationUnreadCount } from '../../notifications/queries/useNotificationUnreadCount'
+import { countHomeAttention } from '../../features/focus-queue/model/homeQueue'
+import { useFocusQueue } from '../../features/focus-queue/queries/useFocusQueue'
 import {
   clearAppBadgeAndNotifyTabs,
   keepAppBadgePublished,
@@ -148,8 +149,8 @@ export type WorkspaceRouteContextValue = {
   hasQuickAccessLoadError: boolean
   /** Latest quick-access mutation feedback shown by the shared shell. */
   quickAccessFeedback?: ProjectQuickAccessFeedback
-  /** The current user's unread notification count. */
-  inboxCount: number
+  /** Number of items waiting on the current user, shown on Home in the navigation. */
+  homeBadgeCount: number
   /** Whether the current user may create or archive workspace structure. */
   canManageWorkspaceConfiguration: boolean
   /** Whether the current user may manage Workspace AI assistance policy. */
@@ -340,18 +341,16 @@ export function WorkspaceRouteProvider() {
     accessToken,
     enabled: Boolean(user && !currentUserError),
   })
-  const {
-    data: loadedInboxCount,
-    error: notificationUnreadCountError,
-    mutate: refreshInboxCount,
-  } = useNotificationUnreadCount(
-    accessToken,
-    Boolean(user && !currentUserError),
-  )
-  const inboxCount = loadedInboxCount ?? 0
-  // Mirror the unread Inbox count on the installed app icon. Keep the existing badge while
+  // Home's badge counts what waits on the member. The shell reads the cached Focus snapshot
+  // without polling; the Home page polls it while it is open.
+  const homeFocusQuery = useFocusQueue(accessToken, Boolean(user && !currentUserError), { poll: false })
+  const loadedHomeBadgeCount = countHomeAttention(homeFocusQuery.data)
+  const homeFocusError = homeFocusQuery.error
+  const refreshHomeBadgeCount = homeFocusQuery.mutate
+  const homeBadgeCount = loadedHomeBadgeCount ?? 0
+  // Mirror the Home badge count on the installed app icon. Keep the existing badge while
   // the count is loading or failed, and clear it only for a loaded zero or a signed-out session.
-  const badgeAction = resolveAppBadgeAction(Boolean(accessToken), loadedInboxCount)
+  const badgeAction = resolveAppBadgeAction(Boolean(accessToken), loadedHomeBadgeCount)
   const badgeCount = badgeAction.kind === 'show' ? badgeAction.count : undefined
   const badgeCleared = badgeAction.kind === 'clear'
   useEffect(() => {
@@ -366,9 +365,9 @@ export function WorkspaceRouteProvider() {
     return keepAppBadgePublished({
       count: badgeCount,
       isSessionStored: () => hasStoredAuthSession(accessToken),
-      refreshCount: () => refreshInboxCount(),
+      refreshCount: () => refreshHomeBadgeCount(),
     })
-  }, [accessToken, badgeCount, refreshInboxCount])
+  }, [accessToken, badgeCount, refreshHomeBadgeCount])
   const userLabel =
     user?.attributes.email ??
     user?.attributes.name ??
@@ -479,7 +478,7 @@ export function WorkspaceRouteProvider() {
     currentUserError,
     [
       projectDirectoryError,
-      notificationUnreadCountError,
+      homeFocusError,
       quickAccessError,
       aiPreferenceQuery.error,
       aiPolicyQuery.error,
@@ -493,7 +492,7 @@ export function WorkspaceRouteProvider() {
     currentUserError,
     aiPolicyQuery.error,
     aiPreferenceQuery.error,
-    notificationUnreadCountError,
+    homeFocusError,
     projectDirectoryError,
     quickAccessError,
   ])
@@ -909,7 +908,7 @@ export function WorkspaceRouteProvider() {
     timeZone,
     isMemberPreferencesSaveFailed,
     guardEnterpriseSession,
-    inboxCount,
+    homeBadgeCount,
     hasQuickAccessLoadError,
     isProjectQuickAccess: handleIsProjectQuickAccess,
     isLoading,
@@ -1004,7 +1003,7 @@ export function WorkspaceRouteProvider() {
     handleSessionErrorAction,
     handleToggleProjectQuickAccess,
     handleUndoProjectQuickAccess,
-    inboxCount,
+    homeBadgeCount,
     hasQuickAccessLoadError,
     isLoading,
     isQuickAccessLoading,

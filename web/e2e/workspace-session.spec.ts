@@ -203,9 +203,9 @@ test('expired session is cleared before replacing a protected Workspace route', 
 
 test('missing session returns to the requested Workspace route after sign-in', async ({ page }) => {
   await mockWorkspaceSessionApis(page)
-  await openProtectedRoute(page, '/my-tasks')
+  await openProtectedRoute(page, '/work-items')
 
-  await expect(page).toHaveURL('/?returnTo=%2Fmy-tasks')
+  await expect(page).toHaveURL('/?returnTo=%2Fwork-items')
 
   // A stored session makes the login page continue to its return path, as a successful sign-in does.
   await page.evaluate((storedSession) => {
@@ -213,7 +213,7 @@ test('missing session returns to the requested Workspace route after sign-in', a
   }, activeAuthSession)
   await page.reload()
 
-  await expect(page).toHaveURL('/my-tasks')
+  await expect(page).toHaveURL('/work-items')
 })
 
 test('missing session uses the plain login entry for routes outside the return allowlist', async ({

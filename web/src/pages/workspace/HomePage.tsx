@@ -1,66 +1,177 @@
+import type { CanonicalWorkItem, FocusItem } from '@mukuroji/contracts'
 import { useMemo } from 'react'
-import { useWorkspaceFocusOverview } from '../../features/focus-queue/queries/useWorkspaceFocusOverview'
+import { useNavigate } from 'react-router'
+import { createHomeQueue } from '../../features/focus-queue/model/homeQueue'
+import { resolveFocusSnoozeUntil } from '../../features/focus-queue/model/focusQueue'
+import { useFocusQueueActions } from '../../features/focus-queue/mutations/useFocusQueueActions'
+import { useFocusQueue } from '../../features/focus-queue/queries/useFocusQueue'
+import { HomeQueue } from '../../features/focus-queue/ui/HomeQueue'
+import { useNotificationInbox } from '../../notifications/mutations/useNotifications'
+import { HomeNotifications } from '../../notifications/ui/HomeNotifications'
+import { usePullRequestInboxQuery } from '../../features/github-reviews/queries/useGitHubReviewsQueries'
 import { createTranslator } from '../../shared/i18n/i18n'
-import { createWorkspaceSummary } from '../../work-items/model/workspaceWorkItems'
-import { useWorkspaceWorkItemSummaryData } from '../../workspace/queries/useWorkspaceWorkItemData'
-import {
-  WorkspaceFocusLoadNotice,
-  WorkspaceTaskLoadNotice,
-} from '../../workspace/ui/WorkspaceDataNotices'
-import { HomeWorkspaceView } from '../../workspace/ui/HomeWorkspaceView'
+import { resolveWorkItemTypeWorkflow } from '../../work-items/model/workItemDisplay'
+import { useTeamWorkItemConfigurations } from '../../work-items/queries/useWorkItemConfigurations'
+import { WorkspaceConfigurationLoadNotice } from '../../workspace/ui/WorkspaceDataNotices'
 import { WorkspaceRouteContent } from '../../workspace/ui/WorkspaceRoute'
 import { useWorkspaceRouteContext } from '../../workspace/ui/WorkspaceRouteProvider'
 
 /**
- * Renders the URL-specific Workspace home route.
+ * Renders Home: the member's work in one column, with what others wait on first.
  *
  * @returns Home content rendered inside the shared Workspace shell.
  */
 export function HomePage() {
   const workspace = useWorkspaceRouteContext()
+  const navigate = useNavigate()
   const t = useMemo(() => createTranslator(workspace.locale), [workspace.locale])
-  const workItems = useWorkspaceWorkItemSummaryData(
+  const focusQuery = useFocusQueue(workspace.accessToken, workspace.canLoadWorkspaceData)
+  const toReview = usePullRequestInboxQuery(
+    workspace.canLoadWorkspaceData ? workspace.accessToken : undefined,
+    'to-review',
+  )
+  const created = usePullRequestInboxQuery(
+    workspace.canLoadWorkspaceData ? workspace.accessToken : undefined,
+    'created',
+  )
+  const notifications = useNotificationInbox(workspace.accessToken, workspace.canLoadWorkspaceData, {
+    initialFilter: 'unread',
+  })
+  const teamIds = useMemo(
+    () => Array.from(new Set(
+      focusQuery.data?.sections.flatMap((group) => group.items.map((item) => item.workItem.teamId)) ?? [],
+    )).sort(),
+    [focusQuery.data],
+  )
+  const configurationQuery = useTeamWorkItemConfigurations(
     workspace.accessToken,
-    workspace.canLoadWorkspaceData,
-    workspace.teams,
-  )
-  const focus = useWorkspaceFocusOverview(
-    workspace.accessToken,
+    'focus',
+    teamIds,
     workspace.canLoadWorkspaceData,
   )
-  const summary = useMemo(
-    () => createWorkspaceSummary(
-      workspace.teams,
-      workItems.summary,
-      focus.blockedCount,
-    ),
-    [focus.blockedCount, workItems.summary, workspace.teams],
+  const configurationsByTeam = configurationQuery.data?.configurationsByTeam
+  const mutations = useFocusQueueActions({
+    accessToken: workspace.accessToken,
+    configurationsByTeam,
+    guardAuthenticatedRequest: workspace.guardEnterpriseSession,
+    mutateFocusQueue: focusQuery.mutate,
+    t,
+  })
+
+  /** Finds the completed status of a Focus item's workflow, when its Team configuration is loaded. */
+  const resolveCompletedStatusId = (item: FocusItem) =>
+    resolveWorkItemTypeWorkflow(
+      configurationsByTeam?.[item.workItem.teamId]?.configuration,
+      item.workItem.workItemTypeId,
+    )?.statuses.find((status) => status.category === 'completed')?.id
+
+  const queue = createHomeQueue(
+    focusQuery.data,
+    {
+      ...(toReview.data?.configured ? { toReview: toReview.data.items } : {}),
+      ...(created.data?.configured ? { created: created.data.items } : {}),
+      ...(toReview.data?.githubLogin ? { githubLogin: toReview.data.githubLogin } : {}),
+    },
+    (item) => resolveCompletedStatusId(item) !== undefined,
   )
+  const teamsById = useMemo(
+    () => new Map(workspace.teams.map((team) => [team.id, team])),
+    [workspace.teams],
+  )
+
+  /** Describes where a Work Item belongs, as "Team · Project". */
+  const describeWorkItem = (workItem: CanonicalWorkItem) => {
+    const team = teamsById.get(workItem.teamId)
+    const project = workItem.assignedProjectId
+      ? team?.projects.find((candidate) => candidate.id === workItem.assignedProjectId)
+      : undefined
+    return [team?.name, project?.name].filter(Boolean).join(' · ') || undefined
+  }
+
+  const configurationResult = configurationQuery.data
+  const failedConfigurationTeamCount = configurationQuery.error
+    ? Math.max(teamIds.length, configurationResult?.failedTeamIds.length ?? 0)
+    : configurationResult?.failedTeamIds.length ?? 0
+
   return (
     <WorkspaceRouteContent
-      isLoading={workItems.isLoading || focus.isLoading}
       sessionErrors={[
-        workItems.summaryError,
-        workItems.configurationsError,
-        ...workItems.configurationErrors,
+        focusQuery.error,
+        configurationQuery.error,
+        ...(configurationResult?.errors ?? []),
+        ...(notifications.sessionErrors ?? []),
+        toReview.error,
+        created.error,
       ]}
     >
-      <div className="grid gap-5 px-[clamp(20px,3vw,34px)] py-5">
-        <WorkspaceTaskLoadNotice
-          error={workItems.summaryError}
-          failedProjectCount={workItems.failedProjectCount}
+      <div className="grid gap-4 px-[clamp(16px,3vw,32px)] py-4">
+        <WorkspaceConfigurationLoadNotice
+          failedTeamCount={failedConfigurationTeamCount}
+          onRetry={() => void configurationQuery.mutate()}
           t={t}
+          testId="home-configuration-error"
         />
-        <WorkspaceFocusLoadNotice {...focus.noticeProps} t={t} />
-        <HomeWorkspaceView
-          focusQueue={focus.response}
-          isFocusUnavailable={focus.isUnavailable}
-          onOpenTask={workspace.onOpenTask}
-          showCodingAgentHandoff={workspace.softwareFactoryEnabled}
-          summary={summary}
+        {toReview.error || created.error ? (
+          <div
+            className="mx-auto flex w-full max-w-[880px] flex-wrap items-center justify-between gap-3 rounded-lg border border-[var(--workbench-danger-border)] bg-[var(--workbench-danger-surface)] px-4 py-2 text-app-meta text-[var(--workbench-danger)]"
+            data-testid="home-pull-requests-error"
+            role="alert"
+          >
+            <span>{t('githubReviews.loadError')}</span>
+            <button
+              className="min-h-[44px] px-3 font-semibold"
+              onClick={() => {
+                if (toReview.error) void toReview.mutate()
+                if (created.error) void created.mutate()
+              }}
+              type="button"
+            >
+              {t('githubReviews.retry')}
+            </button>
+          </div>
+        ) : null}
+        {toReview.data?.incomplete || created.data?.incomplete ? (
+          <p
+            className="mx-auto w-full max-w-[880px] rounded-lg border border-[var(--workbench-border)] bg-[var(--workbench-surface)] px-4 py-2 text-app-meta text-[var(--workbench-muted)]"
+            data-testid="home-pull-requests-incomplete"
+            role="status"
+          >
+            {t('githubReviews.incomplete')}
+          </p>
+        ) : null}
+        <HomeQueue
+          describeWorkItem={describeWorkItem}
+          footer={(
+            <HomeNotifications
+              controller={notifications}
+              locale={workspace.locale}
+              onOpenPath={(path) => navigate(path)}
+              t={t}
+            />
+          )}
+          hasError={Boolean(focusQuery.error)}
+          isActionPending={mutations.isPending}
+          isLoading={focusQuery.isLoading}
+          locale={workspace.locale}
+          mutationError={mutations.error}
+          onComplete={async (item) => {
+            const completedStatusId = resolveCompletedStatusId(item)
+            if (completedStatusId) await mutations.complete(item, completedStatusId)
+          }}
+          onDismissMutationError={mutations.clearError}
+          onDismissSnoozeFeedback={mutations.dismissSnoozeFeedback}
+          onOpenItem={(item) => workspace.onOpenTask(item.workItem)}
+          onOpenPath={(path) => navigate(path)}
+          onRetry={() => void focusQuery.mutate()}
+          onSnooze={mutations.updateSnooze}
+          onUndoSnooze={mutations.undoSnooze}
+          onUpdatePolicy={mutations.updatePolicy}
+          policyError={mutations.policyError}
+          queue={queue}
+          resolveLaterUntil={() => resolveFocusSnoozeUntil('tomorrow', new Date())}
+          snoozeFeedback={mutations.snoozeFeedback}
           t={t}
-          teams={workspace.teams}
-          workItemConfigurationsByTeam={workItems.configurationsByTeam}
+          {...(focusQuery.data ? { response: focusQuery.data } : {})}
         />
       </div>
     </WorkspaceRouteContent>

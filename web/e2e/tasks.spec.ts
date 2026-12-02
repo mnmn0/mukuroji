@@ -3802,327 +3802,77 @@ test.describe('authenticated task page', () => {
     await mockAuthenticatedTaskPage(page)
   })
 
-  test('Home の Focus と My Tasks の導線はキュー区分を保持する', async ({ page }) => {
-    await page.goto('/home')
-
-    const focusNowLink = page.getByTestId('workspace-home-focus-now')
-    await expect(focusNowLink).toHaveAttribute('href', '/focus?section=now')
-    await focusNowLink.click()
-    await expect(page).toHaveURL('/focus?section=now')
-
-    await page.goBack()
-    await expect(page).toHaveURL('/home')
-    await page.getByTestId('workspace-home-focus-waiting').click()
-    await expect(page).toHaveURL('/focus?section=waiting')
-
-    const emptyFocusQueue = structuredClone(focusQueueResponseFixture)
-    for (const group of emptyFocusQueue.sections) {
-      if (group.section === 'now' || group.section === 'next') group.items = []
-    }
-    await mockAuthenticatedTaskPage(page, referoTaskFixtures, undefined, {
-      focusQueue: emptyFocusQueue,
-    })
-    await page.goto('/home')
-    await page.getByTestId('workspace-home-my-tasks').click()
-    await expect(page).toHaveURL('/my-tasks')
-  })
-
-  test('Issue #194: Focus は server 順・理由・keyboard・snooze・Inbox 相関を一続きで扱う', async ({ page }) => {
-    const focusQueue = structuredClone(focusQueueResponseFixture)
-    const mentionSignal = focusQueue.sections
-      .flatMap((group) => group.items)
-      .find((item) => item.workItem.id === 'WI-202')
-      ?.signals.find((signal) => signal.source.eventId === 'event-WI-202-mention')
-    if (!mentionSignal) throw new Error('The Focus fixture requires the WI-202 mention signal.')
-    mentionSignal.source.deepLink = '/inbox?eventId=event-WI-202-mention'
-
-    await mockAuthenticatedTaskPage(page, referoTaskFixtures, undefined, {
-      focusQueue,
-      notifications: [{
-        eventId: 'event-WI-202-mention',
-        eventType: 'comment.mentioned',
-        id: 'notification-focus-wi-202',
-        issueId: 'WI-202',
-        occurredAt: '2026-08-09T04:21:00.000Z',
-        projectId: 'refero',
-        reasons: ['mention'],
-        state: 'unread',
-        summary: 'Enterprise rollout question needs a response.',
-        teamId: 'core-team',
-        title: 'Answer the enterprise rollout question',
-      }],
-    })
+  test('ホームは対応待ちを先頭に並べ、行の操作でその場で片付ける', async ({ page }) => {
     const requestCounts = getMockRequestCounts(page)
+    await page.goto('/home')
 
-    await page.goto('/focus')
-
-    const queuePanel = page.getByRole('tabpanel', { name: /いま/ })
-    const orderedRows = queuePanel.locator('[data-testid^="focus-item-"]')
-    const blockedItem = page.getByTestId('focus-item-core-team-WI-194')
-    const mentionItem = page.getByTestId('focus-item-core-team-WI-202')
-
-    await expect(orderedRows.nth(0)).toHaveAttribute(
+    const attention = page.getByTestId('home-group-attention')
+    const blockedItem = attention.getByTestId('home-item-core-team-WI-194')
+    const mentionItem = attention.getByTestId('home-item-core-team-WI-202')
+    await expect(attention.locator('[data-testid^="home-item-"]').first()).toHaveAttribute(
       'data-testid',
-      'focus-item-core-team-WI-194',
-    )
-    await expect(orderedRows.nth(1)).toHaveAttribute(
-      'data-testid',
-      'focus-item-core-team-WI-202',
+      'home-item-core-team-WI-194',
     )
     await expect(blockedItem).toContainText('ブロッカー')
     await expect(blockedItem).toContainText('期限超過')
-    await expect(blockedItem).toContainText('レビュー依頼')
-    await expect(blockedItem).toContainText('先行 Work Item を完了する')
+    await expect(page.getByTestId('home-group-mine')).toBeVisible()
+    await expect(page.getByTestId('home-group-waiting')).toBeVisible()
+    await expect(attention.locator('select')).toHaveCount(0)
 
-    await blockedItem.getByRole('button', { name: 'スヌーズ', exact: true }).click()
-    await blockedItem.getByLabel('再表示する時刻').selectOption('next-week')
-    await blockedItem.getByRole('button', { name: '確定', exact: true }).click()
+    await blockedItem.getByRole('button', { name: 'あとで', exact: true }).click()
     await expect.poll(() => requestCounts.focusSnoozeUpdates).toBe(1)
-    await expect(blockedItem).toHaveCount(0)
-
-    const snoozeFeedback = page.getByRole('status').filter({ hasText: 'スヌーズしました' })
-    await expect(snoozeFeedback).toBeVisible()
-    await page.getByRole('tab', { name: /スヌーズ中/ }).click()
-    await expect(blockedItem).toBeVisible()
-    await snoozeFeedback.getByRole('button', { name: '元に戻す', exact: true }).click()
+    await expect(attention.getByTestId('home-item-core-team-WI-194')).toHaveCount(0)
+    const snoozed = page.getByTestId('home-group-snoozed')
+    await snoozed.locator('summary').click()
+    await expect(snoozed.getByTestId('home-item-core-team-WI-194')).toBeVisible()
+    await snoozed.getByTestId('home-item-core-team-WI-194').getByRole('button', { name: '戻す', exact: true }).click()
     await expect.poll(() => requestCounts.focusSnoozeUpdates).toBe(2)
-    await expect(blockedItem).toHaveCount(0)
+    await expect(attention.getByTestId('home-item-core-team-WI-194')).toBeVisible()
 
-    await page.getByRole('tab', { name: /いま/ }).click()
-    const blockedPrimary = blockedItem.locator('[data-focus-queue-primary]')
-    const mentionPrimary = mentionItem.locator('[data-focus-queue-primary]')
-    await blockedPrimary.focus()
-    await page.keyboard.press('j')
-    await expect(mentionPrimary).toBeFocused()
-    await page.keyboard.press('Enter')
-    await expect(page).toHaveURL(
-      '/projects/refero/issues?teamId=core-team&issueId=WI-202',
-    )
-
-    await page.goto('/inbox')
-    await expect(page.getByTestId('inbox-task-list')).toHaveCount(0)
-    await expect(page.locator('[data-testid^="focus-item-"]')).toHaveCount(0)
-    await page.getByTestId('notification-focus-notification-focus-wi-202').click()
-    await expect(page).toHaveURL(
-      '/focus?teamId=core-team&workItemId=WI-202&sourceEventId=event-WI-202-mention',
-    )
-    await expect(mentionPrimary).toHaveAttribute('aria-expanded', 'true')
-    await expect.poll(() => requestCounts.focusReads).toBeGreaterThanOrEqual(3)
-    await blockedPrimary.click()
-    await expect(blockedPrimary).toHaveAttribute('aria-expanded', 'true')
-    await expect(mentionPrimary).toHaveAttribute('aria-expanded', 'false')
-    await mentionPrimary.click()
-    await expect(mentionPrimary).toHaveAttribute('aria-expanded', 'true')
-
-    await mentionItem.getByRole('button', { name: '根拠を開く', exact: true }).click()
-    await expect(page).toHaveURL('/inbox?eventId=event-WI-202-mention')
-    const selectedNotification = page.getByTestId(
-      'notification-row-notification-focus-wi-202',
-    )
-    await expect(selectedNotification).toHaveAttribute('aria-current', 'true')
-    await expect(selectedNotification).toBeFocused()
+    await mentionItem.getByRole('button', { name: '返信する', exact: true }).click()
+    await expect(page).toHaveURL('/projects/refero/issues?teamId=core-team&issueId=WI-202')
   })
 
-  test('Issue #194: archived mention の根拠は該当 Inbox page まで取得して focus する', async ({ page }) => {
-    const focusQueue = structuredClone(focusQueueResponseFixture)
-    const nowGroup = focusQueue.sections.find((group) => group.section === 'now')
-    const mentionItem = nowGroup?.items.find((item) => item.workItem.id === 'WI-202')
-    const mentionSignal = mentionItem?.signals.find((signal) =>
-      signal.source.eventId === 'event-WI-202-mention'
-    )
-    if (!nowGroup || !mentionItem || !mentionSignal) {
-      throw new Error('The Focus fixture requires the WI-202 mention signal.')
-    }
-    nowGroup.items = [mentionItem]
-    mentionSignal.source.deepLink =
-      '/inbox?eventId=event-WI-202-mention&filter=archived'
-    const archivedNotifications: InboxNotification[] = [
-      ...Array.from({ length: 30 }, (_, index) => ({
-        eventId: `archived-filler-event-${index}`,
-        eventType: 'comment.mentioned',
-        id: `archived-filler-${index}`,
-        occurredAt: `2026-08-08T${String(index % 24).padStart(2, '0')}:00:00.000Z`,
-        reasons: ['mention'],
-        state: 'archived' as const,
-      })),
-      {
-        eventId: 'event-WI-202-mention',
-        eventType: 'comment.mentioned',
-        id: 'notification-focus-wi-202-archived',
-        issueId: 'WI-202',
-        occurredAt: '2026-08-07T04:21:00.000Z',
-        reasons: ['mention'],
-        state: 'archived',
-        teamId: 'core-team',
-        title: 'Answer the enterprise rollout question',
-      },
-    ]
-
+  test('ホームの通知は未読だけを出し、開くと既読にして対象へ移る', async ({ page }) => {
     await mockAuthenticatedTaskPage(page, referoTaskFixtures, undefined, {
-      focusQueue,
-      notifications: archivedNotifications,
+      notifications: [
+        {
+          eventId: 'event-home-assigned',
+          eventType: 'work-item.assigned',
+          id: 'notification-home-assigned',
+          issueId: 'wireframe',
+          occurredAt: '2026-08-09T04:21:00.000Z',
+          projectId: 'refero',
+          reasons: ['assignee'],
+          state: 'unread',
+          summary: 'この Work Item の担当者に設定されました。',
+          teamId: 'core-team',
+          title: 'ワイヤーフレーム',
+        },
+        {
+          eventId: 'event-home-read',
+          eventType: 'work-item.status-changed',
+          id: 'notification-home-read',
+          occurredAt: '2026-08-08T04:21:00.000Z',
+          readAt: '2026-08-08T05:00:00.000Z',
+          reasons: ['watcher'],
+          state: 'read',
+          title: '既読の通知',
+        },
+      ],
     })
     const requestCounts = getMockRequestCounts(page)
-    await page.goto('/focus')
+    await page.goto('/home')
 
-    await page.getByTestId('focus-item-core-team-WI-202')
-      .getByRole('button', { name: '根拠を開く', exact: true })
-      .click()
-    await expect(page).toHaveURL(
-      '/inbox?eventId=event-WI-202-mention&filter=archived',
-    )
-    const selectedNotification = page.getByTestId(
-      'notification-row-notification-focus-wi-202-archived',
-    )
-    await expect(selectedNotification).toHaveAttribute('aria-current', 'true')
-    await expect(selectedNotification).toBeFocused()
-    await expect.poll(() => requestCounts.notificationReads).toBeGreaterThanOrEqual(2)
+    const group = page.getByTestId('home-group-notifications')
+    await expect(group.getByTestId('home-notification-notification-home-assigned')).toContainText('ワイヤーフレーム')
+    await expect(group).not.toContainText('既読の通知')
+    await group.getByTestId('home-notification-notification-home-assigned').getByRole('button').click()
+    await expect.poll(() => requestCounts.notificationUpdates).toBe(1)
+    await expect(page).toHaveURL('/projects/refero/issues?teamId=core-team&issueId=wireframe')
   })
 
-  test('Issue #194: 解決済みまたは閲覧不可の deep link は不在理由を表示する', async ({ page }) => {
-    await mockAuthenticatedTaskPage(page)
-    await page.goto(
-      '/focus?teamId=core-team&workItemId=missing-item&sourceEventId=missing-event',
-    )
-
-    await expect(page.getByTestId('focus-deep-link-unavailable')).toContainText(
-      'リンク先の Work Item はフォーカスにないか、現在の権限では表示できません。',
-    )
-  })
-
-  test('Issue #194: Focus の inline 操作を閉じると trigger に戻り、最後の行を移すと active tab に戻る', async ({ page }) => {
-    const focusQueue = structuredClone(focusQueueResponseFixture)
-    const nowGroup = focusQueue.sections.find((group) => group.section === 'now')
-    if (!nowGroup?.items[0]) throw new Error('The Focus fixture requires one Now item.')
-    nowGroup.items = [nowGroup.items[0]]
-
-    await mockAuthenticatedTaskPage(page, referoTaskFixtures, undefined, { focusQueue })
-    const requestCounts = getMockRequestCounts(page)
-    await page.goto('/focus')
-
-    const activeTab = page.getByRole('tab', { name: /いま/ })
-    const onlyItem = page.getByTestId('focus-item-core-team-WI-194')
-    const scheduleTrigger = onlyItem.getByRole('button', {
-      name: '期限を設定',
-      exact: true,
-    })
-    const snoozeTrigger = onlyItem.getByRole('button', {
-      name: 'スヌーズ',
-      exact: true,
-    })
-
-    await scheduleTrigger.click()
-    await onlyItem.getByLabel('新しい期限').press('Escape')
-    await expect(scheduleTrigger).toBeFocused()
-    await scheduleTrigger.click()
-    await onlyItem.getByRole('button', { name: 'キャンセル', exact: true }).click()
-    await expect(scheduleTrigger).toBeFocused()
-
-    await snoozeTrigger.click()
-    await onlyItem.getByLabel('再表示する時刻').press('Escape')
-    await expect(snoozeTrigger).toBeFocused()
-    await snoozeTrigger.click()
-    await onlyItem.getByRole('button', { name: 'キャンセル', exact: true }).click()
-    await expect(snoozeTrigger).toBeFocused()
-
-    await snoozeTrigger.click()
-    await onlyItem.getByRole('button', { name: '確定', exact: true }).click()
-    await expect.poll(() => requestCounts.focusSnoozeUpdates).toBe(1)
-    await expect(onlyItem).toHaveCount(0)
-    await expect(activeTab).toBeFocused()
-  })
-
-  test('Issue #194: Focus の schedule preview 失敗は editor 内に理由を表示する', async ({ page }) => {
-    await mockAuthenticatedTaskPage(page)
-    await page.route(
-      /.*\/api\/teams\/[^/]+\/issues\/[^/]+\/schedule\/preview$/,
-      async (route) => {
-        await route.fulfill({
-          status: 503,
-          json: { code: 'SchedulePreviewUnavailable', message: 'Preview failed.' },
-        })
-      },
-    )
-    await page.goto('/focus')
-
-    const item = page.getByTestId('focus-item-core-team-WI-194')
-    await item.getByRole('button', { name: '期限を設定', exact: true }).click()
-    await item.getByLabel('新しい期限').fill('2026-08-20')
-    await item.getByRole('button', { name: '影響を確認', exact: true }).click()
-
-    await expect(item.getByRole('alert')).toContainText(
-      '操作を完了できませんでした。もう一度お試しください。',
-    )
-    await expect(item.getByLabel('新しい期限')).toBeVisible()
-  })
-
-  test('Issue #194: snooze の Undo 失敗後も feedback を復元して再試行できる', async ({ page }) => {
-    const focusQueue = structuredClone(focusQueueResponseFixture)
-    const nowGroup = focusQueue.sections.find((group) => group.section === 'now')
-    if (!nowGroup?.items[0]) throw new Error('The Focus fixture requires one Now item.')
-    nowGroup.items = [nowGroup.items[0]]
-    await mockAuthenticatedTaskPage(page, referoTaskFixtures, undefined, {
-      failedFocusSnoozeRequestNumbers: [2],
-      focusQueue,
-    })
-    const requestCounts = getMockRequestCounts(page)
-    await page.goto('/focus')
-
-    const item = page.getByTestId('focus-item-core-team-WI-194')
-    await item.getByRole('button', { name: 'スヌーズ', exact: true }).click()
-    await item.getByRole('button', { name: '確定', exact: true }).click()
-    await expect.poll(() => requestCounts.focusSnoozeUpdates).toBe(1)
-    const undo = page.getByRole('button', { name: '元に戻す', exact: true })
-    await undo.click()
-    await expect.poll(() => requestCounts.focusSnoozeUpdates).toBe(2)
-
-    await expect(undo).toBeVisible()
-    await expect(page.getByRole('alert').filter({
-      hasText: '操作を完了できませんでした。',
-    })).toBeVisible()
-  })
-
-  test('Issue #194: Focus policy selector は個人と Team の sparse override を正しい target へ送る', async ({ page }) => {
-    const focusQueue = structuredClone(focusQueueResponseFixture)
-    delete focusQueue.userPolicy
-    focusQueue.teamPolicies = []
-    await mockAuthenticatedTaskPage(page, referoTaskFixtures, undefined, { focusQueue })
-    const requestCounts = getMockRequestCounts(page)
-    await page.goto('/focus')
-
-    const policyPanel = page.locator('details').filter({
-      hasText: 'フォーカスの優先ルール',
-    })
-    await policyPanel.locator('summary').click()
-    await policyPanel.locator('input[name="weight-urgent"]').fill('42')
-    await policyPanel.locator('input[name="dueSoonDays"]').fill('366')
-    await policyPanel.getByRole('button', { name: 'ルールを保存', exact: true }).click()
-    await expect(policyPanel.getByText('許可された範囲の値を入力してください。')).toBeVisible()
-    expect(requestCounts.focusPolicyUpdates).toBe(0)
-    await expect(policyPanel.locator('input[name="weight-urgent"]')).toHaveValue('42')
-    await policyPanel.locator('input[name="dueSoonDays"]').fill('')
-    await policyPanel.getByRole('button', { name: 'ルールを保存', exact: true }).click()
-    await expect.poll(() => requestCounts.focusPolicyUpdates).toBe(1)
-
-    await policyPanel.getByLabel('ルールの範囲').selectOption('team')
-    await policyPanel.locator('input[name="dueSoonDays"]').fill('5')
-    await policyPanel.getByRole('button', { name: 'ルールを保存', exact: true }).click()
-    await expect.poll(() => requestCounts.focusPolicyUpdates).toBe(2)
-    expect(requestCounts.focusPolicyInputs).toEqual([
-      {
-        expectedVersion: 0,
-        overrides: { weights: { urgent: 42 } },
-        target: { type: 'user' },
-      },
-      {
-        expectedVersion: 0,
-        overrides: { dueSoonDays: 5 },
-        target: { teamId: 'core-team', type: 'team' },
-      },
-    ])
-  })
-
-  test('Issue #344: Focus に担当の見直し期限切れと判断待ちの変更要求を出し、登録簿を開ける', async ({ page }) => {
+  test('Issue #344: ホームに担当の見直し期限切れと判断待ちの変更要求を出し、登録簿を開ける', async ({ page }) => {
     const focusQueue: FocusQueueResponse = {
       ...structuredClone(focusQueueResponseFixture),
       projectLogEntries: [
@@ -4154,7 +3904,7 @@ test.describe('authenticated task page', () => {
       ],
     }
     await mockAuthenticatedTaskPage(page, referoTaskFixtures, undefined, { focusQueue })
-    await page.goto('/focus')
+    await page.goto('/home')
 
     const projectLog = page.getByTestId('focus-project-log')
     await expect(projectLog.getByTestId('focus-project-log-entry')).toHaveCount(2)
@@ -4174,48 +3924,6 @@ test.describe('authenticated task page', () => {
     await page.goto('/projects/refero/issues?teamId=core-team&tab=permissions')
     await expect(page.getByTestId('project-raid-log')).toBeVisible()
     await expect(page).toHaveURL('/projects/refero/issues?teamId=core-team')
-  })
-
-  test('Issue #194: Done の Focus 行は状態 selector から再オープンできる', async ({ page }) => {
-    const completedTask = referoTaskFixtures.find((task) => task.id === 'competitor-report')
-    const focusQueue = structuredClone(focusQueueResponseFixture)
-    const doneGroup = focusQueue.sections.find((group) => group.section === 'done')
-    const doneTemplate = doneGroup?.items[0]
-    if (!completedTask || !doneGroup || !doneTemplate) {
-      throw new Error('The task and Focus fixtures require one completed Work Item.')
-    }
-    doneGroup.items = [{
-      ...doneTemplate,
-      id: 'focus-competitor-report',
-      rank: {
-        ...doneTemplate.rank,
-        tieBreaker: 'core-team\0competitor-report',
-      },
-      workItem: structuredClone(completedTask),
-    }]
-    let reopenedWorkItemId = ''
-    let reopenedStatusId = ''
-
-    await mockAuthenticatedTaskPage(
-      page,
-      referoTaskFixtures,
-      (workItemId, workflowStatusId) => {
-        reopenedWorkItemId = workItemId
-        reopenedStatusId = workflowStatusId
-      },
-      { focusQueue },
-    )
-    const requestCounts = getMockRequestCounts(page)
-    await page.goto('/focus?section=done')
-
-    const doneItem = page.getByTestId('focus-item-core-team-competitor-report')
-    const statusSelector = doneItem.getByLabel('状態を変更')
-    await expect(statusSelector).toHaveValue('done')
-    await statusSelector.selectOption('in-progress')
-
-    await expect.poll(() => reopenedWorkItemId).toBe('competitor-report')
-    expect(reopenedStatusId).toBe('in-progress')
-    expect(requestCounts.issueUpdates).toBe(1)
   })
 
   test('Issue #341: サイドバーで Project を開くと概要を既定表示し、Agent Run のレーン件数を表示する', async ({ page }) => {
@@ -5929,12 +5637,12 @@ test.describe('authenticated task page', () => {
     }))
     const launcher = page.getByRole('button', { name: 'AIアクティビティ', exact: true })
     await page.goto('/home')
-    await expect(page.getByTestId('workspace-home-focus-now')).toBeVisible()
+    await expect(page.getByTestId('home-group-attention')).toBeVisible()
     await expect(launcher).toHaveCount(0)
     preferenceEnabled = true
     policyEnabled = false
     await page.reload()
-    await expect(page.getByTestId('workspace-home-focus-now')).toBeVisible()
+    await expect(page.getByTestId('home-group-attention')).toBeVisible()
     await expect(launcher).toHaveCount(0)
     policyEnabled = true
     await page.reload()
@@ -10799,164 +10507,6 @@ test.describe('authenticated task page', () => {
     await expect(secondPanel.getByText('別の操作で状態が変わりました。最新の表示を確認してください。')).toHaveCount(0)
   })
 
-  test('マイタスクはタスクをカンバンで表示する', async ({ page }) => {
-    await mockCurrentUser(page, 'sato@example.com', '佐藤 花子')
-    await page.goto('/my-tasks')
-    const requestCounts = getMockRequestCounts(page)
-
-    await expect(page.getByTestId('my-tasks-kanban')).toBeVisible()
-    await expect(page.getByTestId('my-tasks-column-core-team-default-todo')).toContainText('未着手')
-    await expect(page.getByTestId('my-tasks-column-core-team-default-in-progress')).toContainText('進行中')
-    await expect(page.getByTestId('my-tasks-column-core-team-default-review')).toContainText('レビュー')
-    await expect(page.getByTestId('my-tasks-column-core-team-default-done')).toContainText('完了')
-    await expect(
-      page.getByTestId('my-tasks-column-core-team-default-in-progress').getByTestId('my-tasks-card-refero-wireframe'),
-    ).toBeVisible()
-    await expect(
-      page.getByTestId('my-tasks-card-refero-seo-research'),
-    ).toHaveCount(0)
-    await expect(page.getByTestId('my-tasks-card-refero-brand-guideline')).toHaveCount(0)
-    await expect(page.getByTestId('my-tasks-card-refero-competitor-report')).toHaveCount(0)
-
-    await expect(
-      page.getByTestId('my-tasks-card-refero-brand-guideline-status-select'),
-    ).toHaveCount(0)
-    const wireframeCard = page.getByTestId('my-tasks-card-refero-wireframe')
-
-    await expect(
-      page.getByTestId('my-tasks-card-refero-wireframe-status-select'),
-    ).toBeVisible()
-    await expect(wireframeCard).toHaveAttribute('draggable', 'true')
-    await expect(
-      page.getByTestId('my-tasks-column-core-team-default-in-progress').getByTestId('my-tasks-card-refero-wireframe'),
-    ).toBeVisible()
-    const boardGeometry = await page.getByTestId('my-tasks-kanban').evaluate((element) => {
-      const columnRects = Array.from(element.children).map((column) => column.getBoundingClientRect())
-
-      return {
-        hasOverlap: columnRects.slice(1).some((rect, index) => columnRects[index].right > rect.left),
-        isScrollable: element.scrollWidth > element.clientWidth,
-      }
-    })
-
-    expect(boardGeometry.hasOverlap).toBe(false)
-    expect(boardGeometry.isScrollable).toBe(true)
-    expect(requestCounts.taskStatusUpdates).toBe(0)
-  })
-
-  test('マイタスクをテーブルに切り替えると期限順に並べ、キーボードで選んで開ける', async ({ page }) => {
-    await mockCurrentUser(page, 'sato@example.com', '佐藤 花子')
-    await page.goto('/my-tasks')
-
-    await page.getByTestId('my-tasks-view-table').click()
-
-    const table = page.getByTestId('my-tasks-table')
-    await expect(table).toBeVisible()
-    await expect(page.getByTestId('my-tasks-kanban')).toHaveCount(0)
-    const rowIds = await table.locator('tbody tr[data-testid^="my-tasks-table-row-"]').evaluateAll(
-      (rows) => rows.map((row) => row.getAttribute('data-testid')),
-    )
-    expect(rowIds).toContain('my-tasks-table-row-refero-wireframe')
-    const dueDates = await table.locator('td[data-testid^="my-tasks-table-due-"]').allTextContents()
-    const datedDueDates = dueDates.filter((value) => /^\d{4}-\d{2}-\d{2}/.test(value))
-    expect(datedDueDates).toEqual([...datedDueDates].sort())
-
-    await page.keyboard.press('j')
-    const firstRow = table.locator('tbody tr[data-testid^="my-tasks-table-row-"]').first()
-    await expect(firstRow).toHaveAttribute('data-task-view-focused', 'true')
-
-    // At 390px the table scrolls inside itself and the page does not scroll sideways.
-    await page.setViewportSize({ width: 390, height: 844 })
-    await expect(table).toBeVisible()
-    const pageScrollX = await page.evaluate(() => {
-      window.scrollTo(500, 0)
-      return window.scrollX
-    })
-    expect(pageScrollX).toBe(0)
-    await page.setViewportSize({ width: 1280, height: 720 })
-
-    await page.getByTestId('my-tasks-table-open-refero-wireframe').click()
-    await expect(page).toHaveURL(/wireframe/)
-  })
-
-  test('マイタスクのテーブルで期限を事前確認してから変え、優先度をその場で変える', async ({ page }) => {
-    await mockAuthenticatedTaskPage(page, referoTaskFixtures, undefined, {
-      teamIssuesByTeam: {
-        'core-team': [
-          createStoredTeamIssue({ id: 'my-due-task', title: '期限を変える担当タスク' }),
-        ],
-      },
-    })
-    await mockCurrentUser(page, 'sato@example.com', '佐藤 花子')
-    await page.goto('/my-tasks')
-    const requestCounts = getMockRequestCounts(page)
-    await page.getByTestId('my-tasks-view-table').click()
-
-    const dueDateField = page.getByTestId('my-tasks-table-due-edit-refero-my-due-task')
-    await expect(dueDateField).toHaveText('2026-06-22')
-    await dueDateField.click()
-    const dueDateInput = page.getByTestId('my-tasks-table-due-edit-refero-my-due-task-input')
-    await dueDateInput.fill('2026-06-25')
-    await dueDateInput.press('Enter')
-
-    const preview = page.getByRole('dialog', { name: '一括操作の事前確認' })
-    await expect(preview).toContainText('期限を変える担当タスク')
-    await expect(preview).toContainText('2026-06-25')
-    await expect.poll(() => requestCounts.schedulePreviews).toBe(1)
-    expect(requestCounts.scheduleConfirms).toBe(0)
-    await preview.getByRole('button', { name: '適用', exact: true }).click()
-
-    await expect(preview).toHaveCount(0)
-    await expect(dueDateField).toHaveText('2026-06-25')
-    await expect(dueDateField).toBeFocused()
-    await expect.poll(() => requestCounts.scheduleConfirms).toBe(1)
-
-    // Cancelling a preview leaves the due date as it was.
-    await dueDateField.click()
-    await dueDateInput.fill('2026-06-30')
-    await dueDateInput.press('Enter')
-    await preview.getByRole('button', { name: 'キャンセル', exact: true }).click()
-    await expect(preview).toHaveCount(0)
-    await expect(dueDateField).toHaveText('2026-06-25')
-    expect(requestCounts.scheduleConfirms).toBe(1)
-
-    const updatesBefore = requestCounts.issueUpdates
-    const priorityField = page.getByTestId('my-tasks-table-priority-edit-refero-my-due-task')
-    await expect(priorityField).toHaveText('中')
-    await priorityField.click()
-    await page.getByTestId('my-tasks-table-priority-edit-refero-my-due-task-input').selectOption('high')
-    await expect(priorityField).toHaveText('高')
-    await expect.poll(() => requestCounts.issueUpdates).toBe(updatesBefore + 1)
-  })
-
-  test('マイタスクから自分が担当する Work Item を続けて追加できる', async ({ page }) => {
-    await mockAuthenticatedTaskPage(page, referoTaskFixtures, undefined, {
-      teamIssuesByTeam: { 'core-team': [] },
-    })
-    await mockCurrentUser(page, 'sato@example.com', '佐藤 花子')
-    await page.goto('/my-tasks')
-    const requestCounts = getMockRequestCounts(page)
-    await page.getByTestId('my-tasks-view-table').click()
-
-    const form = page.getByTestId('my-tasks-quick-create')
-    const title = form.getByRole('textbox', { name: 'タスク名' })
-    await title.fill('クイック追加したタスク')
-    await form.getByLabel('期限').fill('2026-06-26')
-    await title.press('Enter')
-
-    await expect.poll(() => requestCounts.issueCreates).toBe(1)
-    await expect(page.getByTestId('my-tasks-quick-create-feedback')).toContainText('クイック追加したタスク')
-    await expect(page.getByTestId('my-tasks-table')).toContainText('クイック追加したタスク')
-    await expect(title).toHaveValue('')
-    await expect(title).toBeFocused()
-
-    // The title keeps focus, so the next Work Item can be typed straight away.
-    await page.keyboard.type('続けて追加したタスク')
-    await page.keyboard.press('Enter')
-    await expect.poll(() => requestCounts.issueCreates).toBe(2)
-    await expect(page.getByTestId('my-tasks-table')).toContainText('続けて追加したタスク')
-  })
-
   test('Team と Project の詳細 pane に同じ予定と実績の欄と外部リンクが並ぶ', async ({ page }) => {
     await page.goto('/teams/core-team/issues?issueId=wireframe')
     const teamPane = page.getByTestId('team-issue-detail-pane')
@@ -11081,163 +10631,6 @@ test.describe('authenticated task page', () => {
     ])
     await expect(page.getByRole('region', { name: '一括操作の実行結果' })).toBeVisible()
     await expect(page.getByText('2件を選択中')).toHaveCount(0)
-  })
-
-  test('Team configuration 取得失敗中も canonical My Task を明示的な列へ保持する', async ({
-    page,
-  }) => {
-    await mockAuthenticatedTaskPage(page, referoTaskFixtures, undefined, {
-      failedWorkItemConfigurationTeamIds: ['core-team'],
-      teamIssuesByTeam: {
-        'core-team': [
-          createStoredTeamIssue({
-            id: 'configuration-unavailable-task',
-            title: '設定取得失敗中の担当タスク',
-            workflowStatusId: 'active',
-          }),
-        ],
-      },
-    })
-    await mockCurrentUser(page, 'sato@example.com', '佐藤 花子')
-
-    await page.goto('/my-tasks')
-
-    const unavailableColumn = page.getByTestId('my-tasks-configuration-unavailable-column')
-    const taskCard = page.getByTestId('my-tasks-card-refero-configuration-unavailable-task')
-
-    await expect(page.getByTestId('my-tasks-configuration-error')).toContainText(
-      'Work Item 設定を取得できませんでした。',
-    )
-    await expect(unavailableColumn).toBeVisible()
-    await expect(unavailableColumn.getByText('設定取得失敗中の担当タスク')).toBeVisible()
-    await expect(taskCard).toHaveAttribute('draggable', 'false')
-    await expect(
-      page.getByTestId('my-tasks-card-refero-configuration-unavailable-task-status-select'),
-    ).toHaveCount(0)
-
-    const readsBeforeRetry = getMockRequestCounts(page).workItemConfigurationReads
-    await page.getByTestId('my-tasks-configuration-error').getByRole('button', {
-      name: '再読み込み',
-    }).click()
-    await expect.poll(() => getMockRequestCounts(page).workItemConfigurationReads).toBeGreaterThan(
-      readsBeforeRetry,
-    )
-    await expect(taskCard).toBeVisible()
-  })
-
-  test('My Tasks は取得済み Work Item がない Team の configuration を要求しない', async ({
-    page,
-  }) => {
-    const requestedConfigurationTeamIds: string[] = []
-
-    page.on('request', (request) => {
-      const match = new URL(request.url()).pathname.match(
-        /^\/api\/teams\/([^/]+)\/work-item-configuration$/,
-      )
-
-      if (match?.[1]) {
-        requestedConfigurationTeamIds.push(decodeURIComponent(match[1]))
-      }
-    })
-    await mockAuthenticatedTaskPage(page, referoTaskFixtures, undefined, {
-      failedWorkItemConfigurationTeamIds: ['design-team'],
-      teamIssuesByTeam: {
-        'core-team': [
-          createStoredTeamIssue({
-            id: 'accessible-team-task',
-            title: '閲覧可能な Team の担当タスク',
-            workflowStatusId: 'todo',
-          }),
-        ],
-      },
-    })
-    await mockCurrentUser(page, 'sato@example.com', '佐藤 花子')
-
-    await page.goto('/my-tasks')
-
-    await expect(page.getByTestId('my-tasks-card-refero-accessible-team-task')).toBeVisible()
-    await expect.poll(() => Array.from(new Set(requestedConfigurationTeamIds))).toEqual([
-      'core-team',
-    ])
-    await expect(page.getByTestId('my-tasks-configuration-error')).toHaveCount(0)
-  })
-
-  test('My Tasks は複数 Team の同名 workflow 列を Team 名で区別する', async ({ page }) => {
-    await mockAuthenticatedTaskPage(page, [], undefined, {
-      teamIssuesByTeam: {
-        'core-team': [
-          createStoredTeamIssue({
-            id: 'core-team-task',
-            title: 'コアチームの担当タスク',
-          }),
-        ],
-        'design-team': [
-          createStoredTeamIssue({
-            assignedProjectId: 'brand-refresh',
-            id: 'design-team-task',
-            teamId: 'design-team',
-            title: 'デザインチームの担当タスク',
-          }),
-        ],
-      },
-    })
-    await mockCurrentUser(page, 'sato@example.com', '佐藤 花子')
-
-    await page.goto('/my-tasks')
-
-    const coreColumn = page.getByTestId('my-tasks-column-core-team-default-todo')
-    const designColumn = page.getByTestId('my-tasks-column-design-team-default-todo')
-
-    await expect(coreColumn).toContainText('コアチーム · 未着手')
-    await expect(designColumn).toContainText('デザインチーム · 未着手')
-    await expect(coreColumn.getByText('コアチームの担当タスク')).toBeVisible()
-    await expect(designColumn.getByText('デザインチームの担当タスク')).toBeVisible()
-  })
-
-  test('My Tasks は Contributor として参加しているタスクを「参加」として区別する', async ({ page }) => {
-    const otherOwner = {
-      assigneeEmail: 'tanaka@example.com',
-      assigneeName: '田中 一郎',
-      assigneeUserId: 'tanaka@example.com',
-    }
-    await mockAuthenticatedTaskPage(page, [], undefined, {
-      teamIssuesByTeam: {
-        'core-team': [
-          createStoredTeamIssue({ id: 'owned-task', title: '自分が責任者のタスク' }),
-          createStoredTeamIssue({
-            ...otherOwner,
-            contributorAssignments: [{
-              assignmentId: 'a'.repeat(32),
-              memberUserId: 'sato@example.com',
-              status: 'in-progress',
-            }],
-            id: 'contributed-task',
-            title: '参加しているタスク',
-          }),
-          createStoredTeamIssue({
-            ...otherOwner,
-            contributorAssignments: [{
-              assignmentId: 'b'.repeat(32),
-              memberUserId: 'sato@example.com',
-              status: 'done',
-            }],
-            id: 'finished-share-task',
-            title: '自分の分担を終えたタスク',
-          }),
-          createStoredTeamIssue({ ...otherOwner, id: 'unrelated-task', title: '関わっていないタスク' }),
-        ],
-      },
-    })
-    await mockCurrentUser(page, 'sato@example.com', '佐藤 花子')
-
-    await page.goto('/my-tasks')
-
-    await expect(page.getByTestId('my-tasks-card-refero-owned-task')).toBeVisible()
-    await expect(page.getByTestId('my-tasks-card-refero-owned-task-involvement')).toHaveCount(0)
-    await expect(page.getByTestId('my-tasks-card-refero-contributed-task')).toBeVisible()
-    await expect(page.getByTestId('my-tasks-card-refero-contributed-task-involvement')).toHaveText('参加')
-    await expect(page.getByTestId('my-tasks-card-refero-finished-share-task')).toHaveCount(0)
-    await expect(page.getByTestId('my-tasks-card-refero-unrelated-task')).toHaveCount(0)
   })
 
   test('プロジェクト画面の権限タブでメンバーのロールを変更できる', async ({ page }) => {
@@ -12269,65 +11662,6 @@ test.describe('authenticated task page', () => {
     )
   })
 
-  test('未割り当て Work Item を My Tasks と通知 Inbox から Team 詳細へ開ける', async ({ page }) => {
-    const issueId = 'unassigned-work-item'
-    const issueDescription = '未割り当て Work Item の詳細です。'
-
-    await mockAuthenticatedTaskPage(page, referoTaskFixtures, undefined, {
-      teamIssuesByTeam: {
-        'core-team': [
-          createStoredTeamIssue({
-            assignedProjectId: undefined,
-            assigneeEmail: 'demo@example.com',
-            assigneeName: 'Demo User',
-            assigneeUserId: 'demo@example.com',
-            description: issueDescription,
-            id: issueId,
-            priority: 'high',
-            workflowStatusId: 'review',
-            title: '未割り当て Work Item',
-          }),
-        ],
-      },
-      notifications: [
-        {
-          eventType: 'work-item.assigned',
-          id: 'notification-unassigned-work-item',
-          issueId,
-          occurredAt: '2026-07-12T02:00:00.000Z',
-          reasons: ['assignee'],
-          state: 'unread',
-          summary: 'この Work Item の担当者に設定されました。',
-          teamId: 'core-team',
-          title: '未割り当て Work Item',
-        },
-      ],
-    })
-
-    await page.goto('/my-tasks')
-    const card = page.getByTestId(`my-tasks-card-unassigned-${issueId}`)
-
-    await expect(card).toBeVisible()
-    await card.getByTestId(`my-tasks-card-unassigned-${issueId}-open`).click()
-    await expect(page).toHaveURL(`/teams/core-team/issues?issueId=${issueId}`)
-    await expect(page.locator('aside textarea[name="description"]')).toHaveValue(issueDescription)
-    await expect(page.getByTestId('issue-collaboration-panel')).toContainText('背景を確認します。')
-
-    await page.getByTestId('issue-row-wireframe').click()
-    await expect(page).toHaveURL('/teams/core-team/issues?issueId=wireframe')
-    await page.goBack()
-    await expect(page).toHaveURL(`/teams/core-team/issues?issueId=${issueId}`)
-    await expect(page.locator('aside textarea[name="description"]')).toHaveValue(issueDescription)
-
-    await page.goto('/inbox')
-    const inboxRow = page.getByTestId('notification-row-notification-unassigned-work-item')
-
-    await expect(inboxRow).toBeVisible()
-    await inboxRow.getByRole('button').first().click()
-    await expect(page).toHaveURL(`/teams/core-team/issues?issueId=${issueId}`)
-    await expect(page.locator('aside textarea[name="description"]')).toHaveValue(issueDescription)
-  })
-
   test('Workspace 直下ルート間の遷移でサイドバーの折りたたみ状態を保持する', async ({ page }) => {
     await page.goto('/home')
     const homeSidebar = await expectWorkspaceRouteShell(page, 'ホーム')
@@ -12420,144 +11754,6 @@ test.describe('authenticated task page', () => {
     await page.getByTestId('team-member-project-viewer2-example-com-product-roadmap').click()
     // Opening a Project from a Team view starts at its overview (#341).
     await expect(page).toHaveURL(/\/projects\/product-roadmap\/overview\?teamId=core-team$/)
-  })
-
-  test('通知 Inbox で既読・archive・snooze を永続化し実未読件数へ反映する', async ({ page }) => {
-    await page.clock.setFixedTime(notificationFixtureNow)
-    const requestCounts = getMockRequestCounts(page)
-
-    await page.goto('/inbox')
-    const sidebar = await expectWorkspaceRouteShell(page, '受信箱')
-
-    await expect(
-      sidebar
-        .getByRole('navigation', { name: 'グローバルナビゲーション' })
-        .getByRole('button', { name: /^ホーム/ }),
-    ).toHaveAttribute('aria-current', 'page')
-
-    await expect(page.getByTestId('notification-inbox')).toBeVisible()
-    const wireframeNotification = page.getByTestId('notification-row-notification-wireframe')
-    const brandNotification = page.getByTestId('notification-row-notification-brand-guideline')
-
-    await expect(wireframeNotification).toBeVisible()
-    await expect(brandNotification).toBeVisible()
-    await expect(page.getByLabel('1件の未読')).toBeVisible()
-    await expect(page.getByRole('heading', { name: '今日', exact: true })).toBeVisible()
-    await expect(page.getByRole('heading', { name: '昨日', exact: true })).toBeVisible()
-
-    await page.getByTestId('notification-type-filter').selectOption('work-item.updated')
-    await expect(brandNotification).toBeVisible()
-    await expect(wireframeNotification).toHaveCount(0)
-    await page.getByTestId('notification-type-filter').selectOption('')
-
-    await page.getByTestId('notification-filter-unread').click()
-    await expect(wireframeNotification).toBeVisible()
-    await expect(brandNotification).toHaveCount(0)
-    await wireframeNotification.getByRole('button', { name: '既読にする' }).click()
-    await expect(wireframeNotification).toHaveCount(0)
-    await expect(page.getByTestId('notification-mark-all-read')).toBeDisabled()
-
-    await page.getByTestId('notification-filter-read').click()
-    await expect(wireframeNotification).toBeVisible()
-    await expect(brandNotification).toBeVisible()
-
-    await page.getByTestId('notification-filter-all').click()
-    await brandNotification.getByRole('button', { name: 'アーカイブ' }).click()
-    await expect(brandNotification).toHaveCount(0)
-    await page.getByTestId('notification-filter-archived').click()
-    await expect(brandNotification).toBeVisible()
-    const archivedUnreadNotification = page.getByTestId(
-      'notification-row-notification-archived-unread',
-    )
-    await expect(archivedUnreadNotification).toBeVisible()
-    await expect(archivedUnreadNotification.getByLabel('未読', { exact: true })).toHaveCount(0)
-    await expect(
-      archivedUnreadNotification.getByRole('button', { name: '既読にする' }),
-    ).toBeVisible()
-
-    await page.reload()
-    await page.getByTestId('notification-filter-archived').click()
-    await expect(brandNotification).toBeVisible()
-    await brandNotification.getByRole('button', { name: '戻す', exact: true }).click()
-
-    await page.getByTestId('notification-filter-all').click()
-    await page.getByTestId('notification-snooze-notification-wireframe').selectOption('one-hour')
-    await expect(wireframeNotification).toHaveCount(0)
-    await page.getByTestId('notification-filter-snoozed').click()
-    await expect(wireframeNotification).toBeVisible()
-    const snoozedUnreadNotification = page.getByTestId(
-      'notification-row-notification-snoozed-unread',
-    )
-    await expect(snoozedUnreadNotification).toBeVisible()
-    await expect(snoozedUnreadNotification.getByLabel('未読', { exact: true })).toHaveCount(0)
-    await expect.poll(() => requestCounts.notificationUpdates).toBeGreaterThanOrEqual(4)
-  })
-
-  test('通知 Inbox で複数選択した通知をまとめて既読・archive・戻すにできる', async ({ page }) => {
-    await page.clock.setFixedTime(notificationFixtureNow)
-
-    await page.goto('/inbox')
-    await expect(page.getByTestId('notification-inbox')).toBeVisible()
-    const bulkBar = page.getByTestId('notification-bulk-bar')
-    const wireframeNotification = page.getByTestId('notification-row-notification-wireframe')
-    const brandNotification = page.getByTestId('notification-row-notification-brand-guideline')
-    const selectWireframe = page.getByTestId('notification-select-notification-wireframe')
-    const selectBrand = page.getByTestId('notification-select-notification-brand-guideline')
-
-    await expect(wireframeNotification.getByLabel('未読', { exact: true })).toBeVisible()
-    await expect(bulkBar).toContainText('通知を選ぶとまとめて操作できます')
-    await selectWireframe.check()
-    await page.getByTestId('notification-filter-unread').click()
-    await expect(bulkBar).toContainText('通知を選ぶとまとめて操作できます')
-    await page.getByTestId('notification-filter-all').click()
-    await expect(selectWireframe).not.toBeChecked()
-    await expect(bulkBar).toContainText('通知を選ぶとまとめて操作できます')
-    await selectWireframe.check()
-    await selectBrand.check()
-    await expect(bulkBar).toContainText('2件を選択中')
-    await page.getByTestId('notification-bulk-mark-read').click()
-    await expect(wireframeNotification.getByLabel('未読', { exact: true })).toHaveCount(0)
-    await expect(page.getByTestId('notification-mark-all-read')).toBeDisabled()
-    await expect(bulkBar).toContainText('通知を選ぶとまとめて操作できます')
-
-    let failBrandArchive = true
-    await page.route('**/api/notifications/bulk', async (route) => {
-      const body = route.request().postDataJSON() as { notificationIds: string[] }
-      if (failBrandArchive && body.notificationIds.includes('notification-brand-guideline')) {
-        failBrandArchive = false
-        // The mock server reports this notification as not changed and applies the rest.
-        await route.fallback({ headers: { ...route.request().headers(), 'x-mock-fail-ids': 'notification-brand-guideline' } })
-        return
-      }
-      await route.fallback()
-    })
-    await selectWireframe.check()
-    await selectBrand.check()
-    await page.getByTestId('notification-bulk-archive').click()
-    await expect(wireframeNotification).toHaveCount(0)
-    await expect(brandNotification).toBeVisible()
-    await expect(selectBrand).toBeChecked()
-    await expect(page.getByRole('alert')).toContainText('1件を更新できませんでした')
-    await expect(bulkBar).toContainText('1件を選択中')
-    await page.getByTestId('notification-bulk-archive').click()
-    await expect(brandNotification).toHaveCount(0)
-    await expect(page.getByRole('alert')).toHaveCount(0)
-
-    await page.getByTestId('notification-filter-archived').click()
-    await expect(wireframeNotification).toBeVisible()
-    await expect(brandNotification).toBeVisible()
-    await expect(bulkBar).toContainText('通知を選ぶとまとめて操作できます')
-    await page.getByTestId('notification-select-all').check()
-    await expect(selectWireframe).toBeChecked()
-    await expect(selectBrand).toBeChecked()
-    await page.getByTestId('notification-bulk-restore').click()
-    await expect(wireframeNotification).toHaveCount(0)
-    await expect(brandNotification).toHaveCount(0)
-
-    // The fixed test clock keeps SWR's cached All page fresh, so check the restored rows in Read.
-    await page.getByTestId('notification-filter-read').click()
-    await expect(wireframeNotification).toBeVisible()
-    await expect(brandNotification).toBeVisible()
   })
 
   test('Issue #344: 登録簿を編集できない人には Work Item のリスクの登録を出さず、確認できないときは再読み込みを出す', async ({ page }) => {
@@ -13083,154 +12279,12 @@ test.describe('authenticated task page', () => {
     }
   })
 
-  test('コメント通知から Work Item と対象コメントへ deep link できる', async ({ page }) => {
-    const issueId = 'notification-comment-target'
-
-    await mockAuthenticatedTaskPage(page, referoTaskFixtures, undefined, {
-      teamIssuesByTeam: {
-        'core-team': [
-          createStoredTeamIssue({
-            id: issueId,
-            workflowStatusId: 'in-progress',
-            title: '通知のコメント確認',
-          }),
-        ],
-      },
-      notifications: [
-        {
-          commentId: 'comment-1',
-          eventType: 'comment.mentioned',
-          id: 'notification-comment-deep-link',
-          issueId,
-          occurredAt: '2026-07-12T03:20:00.000Z',
-          projectId: 'refero',
-          reasons: ['mention'],
-          rootCommentId: 'comment-1',
-          state: 'unread',
-          summary: 'コメントであなたに確認を依頼しました。',
-          teamId: 'core-team',
-          title: '通知のコメント確認',
-        },
-      ],
-    })
-    await page.goto('/inbox')
-
-    const notification = page.getByTestId('notification-row-notification-comment-deep-link')
-
-    await notification.getByRole('button').first().click()
-    await expect(page).toHaveURL(
-      `/projects/refero/issues?teamId=core-team&issueId=${issueId}&commentId=comment-1&rootCommentId=comment-1`,
-    )
-    const focusedComment = page.locator('#comment-comment-1')
-
-    await expect(focusedComment).toHaveAttribute('data-focused', 'true')
-    await expect(focusedComment).toBeFocused()
-
-    const watchButton = page.getByRole('button', { name: /ウォッチ/ }).first()
-    const collaborationRefresh = page.waitForResponse((response) =>
-      response.request().method() === 'GET' &&
-      new URL(response.url()).pathname.endsWith(`/teams/core-team/issues/${issueId}/collaboration`),
-    )
-
-    await watchButton.click()
-    await collaborationRefresh
-    await page.evaluate(() => new Promise<void>((resolve) => {
-      requestAnimationFrame(() => requestAnimationFrame(() => resolve()))
-    }))
-    await expect(watchButton).toBeFocused()
-  })
-
-  test('通知 Inbox は opaque cursor の次 page を追記する', async ({ page }) => {
-    const notifications = Array.from({ length: 31 }, (_, index): InboxNotification => ({
-      eventType: index % 2 === 0 ? 'comment.created' : 'work-item.updated',
-      id: `pagination-${index + 1}`,
-      occurredAt: new Date(Date.UTC(2026, 6, 12, 2, 0, 0) - index * 60_000).toISOString(),
-      reasons: ['watcher'],
-      state: 'unread',
-      summary: `${index + 1}件目の通知`,
-      title: `Cursor notification ${index + 1}`,
-    }))
-
-    await mockAuthenticatedTaskPage(page, referoTaskFixtures, undefined, { notifications })
-    await page.goto('/inbox')
-
-    await expect(page.getByTestId('notification-row-pagination-30')).toBeVisible()
-    await expect(page.getByTestId('notification-row-pagination-31')).toHaveCount(0)
-    await page.getByTestId('notification-load-more').click()
-    await expect(page.getByTestId('notification-row-pagination-31')).toBeVisible()
-  })
-
-  test('Project と Team 画面のサイドバーも同じ実未読件数を表示する', async ({ page }) => {
+  test('Project と Team 画面のサイドバーもホームの対応待ち件数を表示する', async ({ page }) => {
     await page.goto('/projects/refero/issues?teamId=core-team&issueId=wireframe')
-    await expect(page.getByLabel('1件の未読')).toBeVisible()
+    await expect(page.getByLabel('対応待ち 2件')).toBeVisible()
 
     await page.goto('/teams/core-team/issues?issueId=wireframe')
-    await expect(page.getByLabel('1件の未読')).toBeVisible()
-  })
-
-  test('受信箱は同じ projectId と issueId を teamId で区別する', async ({ page }) => {
-    await mockAuthenticatedTaskPage(page, referoTaskFixtures, undefined, {
-      teamIssuesByTeam: {
-        'core-team': [
-          createStoredTeamIssue({
-            id: 'duplicate-issue',
-            title: '重複 Issue',
-            assignedProjectId: 'shared-launch',
-            assigneeUserId: 'demo@example.com',
-            assigneeEmail: 'demo@example.com',
-            assigneeName: 'Demo User',
-            teamId: 'core-team',
-            workflowStatusId: 'in-progress',
-          }),
-        ],
-        'design-team': [
-          createStoredTeamIssue({
-            id: 'duplicate-issue',
-            title: '重複 Issue',
-            assignedProjectId: 'shared-launch',
-            teamId: 'design-team',
-            workflowStatusId: 'review',
-          }),
-        ],
-      },
-      notifications: [
-        {
-          eventType: 'work-item.updated',
-          id: 'notification-core-duplicate',
-          issueId: 'duplicate-issue',
-          occurredAt: '2026-07-12T03:00:00.000Z',
-          projectId: 'shared-launch',
-          reasons: ['watcher'],
-          state: 'unread',
-          teamId: 'core-team',
-          title: 'コアチームの重複 Issue',
-        },
-        {
-          eventType: 'work-item.updated',
-          id: 'notification-design-duplicate',
-          issueId: 'duplicate-issue',
-          occurredAt: '2026-07-12T02:00:00.000Z',
-          projectId: 'shared-launch',
-          reasons: ['watcher'],
-          state: 'unread',
-          teamId: 'design-team',
-          title: 'デザインチームの重複 Issue',
-        },
-      ],
-    })
-
-    await page.goto('/inbox')
-
-    const coreTeamRow = page.getByTestId('notification-row-notification-core-duplicate')
-    const designTeamRow = page.getByTestId('notification-row-notification-design-duplicate')
-
-    await expect(coreTeamRow).toBeVisible()
-    await expect(designTeamRow).toBeVisible()
-
-    await designTeamRow.getByRole('button').first().click()
-    await expect(page).toHaveURL(
-      '/projects/shared-launch/issues?teamId=design-team&issueId=duplicate-issue',
-    )
+    await expect(page.getByLabel('対応待ち 2件')).toBeVisible()
   })
 
   test('保存済みAnalyticsレポートのKPIを再現可能なquery結果から表示する', async ({ page }) => {
@@ -13412,8 +12466,8 @@ test.describe('authenticated task page', () => {
 
     await expect(page.locator('html')).toHaveAttribute('data-font-size', 'comfortable')
     await expect.poll(() => page.evaluate(() => getComputedStyle(document.documentElement).fontSize)).toBe('16px')
-    await page.goto('/my-tasks')
-    await expect(page.getByTestId('my-tasks-kanban')).toBeVisible()
+    await page.goto('/home')
+    await expect(page.getByTestId('home-group-attention')).toBeVisible()
   })
 
   test('Issue #431: 設定を個人・Workspace 管理・Team に分け、各区分を URL で直接開ける', async ({ page }) => {
@@ -15981,179 +15035,6 @@ test.describe('authenticated task page with an account-identifying session', () 
     await expect(replyBody).toBeEditable()
     await expect(page.getByText('セッションが切れる前に書いていたコメントを戻しました。')).toBeVisible()
   })
-})
-
-test('マイタスクの片方の移動が失敗しても別 Issue の成功済み移動を維持する', async ({ page }) => {
-  let markOnboardingUpdateStarted!: () => void
-  let releaseOnboardingFailure!: () => void
-  const onboardingUpdateStarted = new Promise<void>((resolve) => {
-    markOnboardingUpdateStarted = resolve
-  })
-  const onboardingFailureReleased = new Promise<void>((resolve) => {
-    releaseOnboardingFailure = resolve
-  })
-
-  await mockAuthenticatedTaskPage(page, referoTaskFixtures, async (taskId) => {
-    if (taskId !== 'onboarding-friction') {
-      return undefined
-    }
-
-    markOnboardingUpdateStarted()
-    await onboardingFailureReleased
-    return 'fail'
-  }, {
-    teamIssuesByTeam: {
-      'core-team': [
-        createStoredTeamIssue({
-          id: 'onboarding-friction',
-          title: '初回オンボーディングの離脱要因を減らす',
-          workflowStatusId: 'in-progress',
-          priority: 'high',
-        }),
-        createStoredTeamIssue({
-          id: 'billing-copy',
-          title: '料金導線の説明不足を解消する',
-          workflowStatusId: 'todo',
-        }),
-      ],
-    },
-  })
-  await mockCurrentUser(page, 'sato@example.com', '佐藤 花子')
-
-  await page.setViewportSize({ width: 1600, height: 900 })
-  await page.goto('/my-tasks')
-
-  await page
-    .getByTestId('my-tasks-card-refero-onboarding-friction-status-select')
-    .selectOption('done')
-  await onboardingUpdateStarted
-
-  await page
-    .getByTestId('my-tasks-card-refero-billing-copy-status-select')
-    .selectOption('done')
-  await expect(
-    page.getByTestId('my-tasks-column-core-team-default-done').getByTestId('my-tasks-card-refero-billing-copy'),
-  ).toBeVisible()
-
-  releaseOnboardingFailure()
-
-  await expect(page.getByTestId('my-tasks-move-error')).toBeVisible()
-  await expect(
-    page.getByTestId('my-tasks-column-core-team-default-in-progress').getByTestId('my-tasks-card-refero-onboarding-friction'),
-  ).toBeVisible()
-  await expect(
-    page.getByTestId('my-tasks-column-core-team-default-done').getByTestId('my-tasks-card-refero-billing-copy'),
-  ).toBeVisible()
-  await expect(
-    page.getByTestId('my-tasks-column-core-team-default-todo').getByTestId('my-tasks-card-refero-billing-copy'),
-  ).toHaveCount(0)
-  expect(getMockRequestCounts(page).issueUpdates).toBe(2)
-  expect(getMockRequestCounts(page).taskStatusUpdates).toBe(0)
-})
-
-test('マイタスクでは同一 Issue の移動中に追加移動を開始できない', async ({ page }) => {
-  let markOnboardingDoneUpdateStarted!: () => void
-  let releaseOnboardingDoneUpdate!: () => void
-  const onboardingDoneUpdateStarted = new Promise<void>((resolve) => {
-    markOnboardingDoneUpdateStarted = resolve
-  })
-  const onboardingDoneUpdateReleased = new Promise<void>((resolve) => {
-    releaseOnboardingDoneUpdate = resolve
-  })
-
-  await mockAuthenticatedTaskPage(page, referoTaskFixtures, async (taskId, status) => {
-    if (taskId !== 'onboarding-friction' || status !== 'done') {
-      return undefined
-    }
-
-    markOnboardingDoneUpdateStarted()
-    await onboardingDoneUpdateReleased
-    return undefined
-  }, {
-    teamIssuesByTeam: {
-      'core-team': [
-        createStoredTeamIssue({
-          id: 'onboarding-friction',
-          title: '初回オンボーディングの離脱要因を減らす',
-          workflowStatusId: 'in-progress',
-          priority: 'high',
-        }),
-      ],
-    },
-  })
-  await mockCurrentUser(page, 'sato@example.com', '佐藤 花子')
-
-  await page.setViewportSize({ width: 1600, height: 900 })
-  await page.goto('/my-tasks')
-
-  await page
-    .getByTestId('my-tasks-card-refero-onboarding-friction-status-select')
-    .selectOption('done')
-  await onboardingDoneUpdateStarted
-  await expect(
-    page.getByTestId('my-tasks-column-core-team-default-done').getByTestId('my-tasks-card-refero-onboarding-friction'),
-  ).toBeVisible()
-  await expect(
-    page.getByTestId('my-tasks-card-refero-onboarding-friction-status-select'),
-  ).toBeDisabled()
-  expect(getMockRequestCounts(page).issueUpdates).toBe(1)
-
-  releaseOnboardingDoneUpdate()
-
-  await expect(
-    page.getByTestId('my-tasks-card-refero-onboarding-friction-status-select'),
-  ).toBeEnabled()
-  expect(getMockRequestCounts(page).issueUpdates).toBe(1)
-  expect(getMockRequestCounts(page).taskStatusUpdates).toBe(0)
-  expect(getMockRequestCounts(page).workspaceWorkItems).toBe(1)
-  expect(getMockRequestCounts(page).projectIssues).toEqual({})
-})
-
-test('Issue #334: マイタスクで子が未完了の親の完了を拒否されたら、理由を 1 回だけ伝える', async ({ page }) => {
-  await mockAuthenticatedTaskPage(page, referoTaskFixtures, undefined, {
-    teamIssuesByTeam: {
-      'core-team': [
-        createStoredTeamIssue({
-          id: 'onboarding-friction',
-          title: '初回オンボーディングの離脱要因を減らす',
-          workflowStatusId: 'in-progress',
-          priority: 'high',
-        }),
-      ],
-    },
-  })
-  // Registered last, so it answers before the shared mock: the Team rejects the completion.
-  let refusedUpdates = 0
-  await page.route(/.*\/api\/teams\/core-team\/issues\/onboarding-friction$/, async (route) => {
-    if (route.request().method() !== 'PATCH') {
-      await route.fallback()
-      return
-    }
-    refusedUpdates += 1
-    await route.fulfill({
-      status: 409,
-      json: {
-        code: 'WorkItemOpenChildren',
-        message: 'A child Work Item is still open. Complete or cancel the children before completing the parent.',
-      },
-    })
-  })
-  await mockCurrentUser(page, 'sato@example.com', '佐藤 花子')
-
-  await page.setViewportSize({ width: 1600, height: 900 })
-  await page.goto('/my-tasks')
-
-  await page
-    .getByTestId('my-tasks-card-refero-onboarding-friction-status-select')
-    .selectOption('done')
-
-  const refusal = page.getByText('完了かキャンセルになっていない子 Work Item があるため', { exact: false })
-  await expect(refusal).toHaveCount(1)
-  await expect(refusal).toBeVisible()
-  expect(refusedUpdates).toBe(1)
-  await expect(
-    page.getByTestId('my-tasks-column-core-team-default-in-progress').getByTestId('my-tasks-card-refero-onboarding-friction'),
-  ).toBeVisible()
 })
 
 test('未認証の場合はログイン画面へ戻す', async ({ page }) => {

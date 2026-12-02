@@ -1,7 +1,7 @@
 import type { PushNotificationPayload } from '@mukuroji/contracts'
 
 /** Path opened when a push names no usable target. */
-export const defaultNotificationPath = '/inbox'
+export const defaultNotificationPath = '/home'
 
 /** Title shown when a push arrives without a usable one; browsers require a notification. */
 export const defaultNotificationTitle = 'mukuroji'

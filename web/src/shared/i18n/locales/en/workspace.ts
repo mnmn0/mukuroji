@@ -13,6 +13,26 @@ export const workspaceMessages = {
   'workspace.user.fallback': 'mukuroji user',
   'workspace.home.eyebrow': 'Workspace',
   'workspace.home.title': 'Home',
+  'workspace.home.empty': 'Nothing to work on',
+  'workspace.home.group.attention': 'Waiting on you',
+  'workspace.home.group.mine': 'Your tasks',
+  'workspace.home.group.waiting': 'Waiting on others',
+  'workspace.home.group.snoozed': 'Later',
+  'workspace.home.group.notifications': 'Notifications',
+  'workspace.home.notifications.showMore': 'Show {count} more',
+  'workspace.home.action.review': 'Review',
+  'workspace.home.action.reply': 'Reply',
+  'workspace.home.action.complete': 'Complete',
+  'workspace.home.action.open': 'Open',
+  'workspace.home.action.openPullRequest': 'Open in GitHub',
+  'workspace.home.action.later': 'Later',
+  'workspace.home.action.unsnooze': 'Bring back',
+  'workspace.home.pullRequest.reviewRequested': 'PR review requested',
+  'workspace.home.pullRequest.changesRequested': 'PR changes requested',
+  'workspace.home.pullRequest.checksFailed': 'PR checks failed',
+  'workspace.home.pullRequest.conflicting': 'PR has conflicts',
+  'workspace.home.pullRequest.readyToMerge': 'PR ready to merge',
+  'workspace.home.policy': 'Ranking rules',
   'workspace.home.description':
     'Human and agent work, from decisions to delivery.',
   'workspace.collaboration.title': 'Collaboration queue',
@@ -63,6 +83,7 @@ export const workspaceMessages = {
   'workspace.focus.filter.allTypes': 'All types',
   'workspace.focus.loading': 'Loading the Focus queue',
   'workspace.focus.loadError': 'Could not load the Focus queue.',
+  'workspace.focus.refreshError': 'Could not refresh Focus. What you see may be out of date.',
   'workspace.focus.overviewStale':
     'Focus data could not be refreshed. Showing the latest available Focus data.',
   'workspace.focus.overviewUnavailable':
@@ -486,7 +507,7 @@ export const workspaceMessages = {
     'Start a project, build the WBS and schedule, set the update cadence, publish weekly updates, report, and close.',
   'workspace.help.memberGuideTitle': 'Member guide',
   'workspace.help.memberGuideDescription':
-    'My tasks, Focus, Inbox, task details, logging time, and submitting timesheets.',
+    'Home, task details, logging time, and submitting timesheets.',
   'workspace.help.adminGuideTitle': 'Administrator guide',
   'workspace.help.adminGuideDescription':
     'Invitations and roles, workflows and fields, automation, agent settings, and identity and security.',
@@ -510,15 +531,9 @@ export const workspaceMessages = {
   'workspace.help.featureReportsTitle': 'Reports',
   'workspace.help.featureReportsDescription':
     'Build reports from widgets such as throughput, burndown, overdue work, and completion forecasts, and schedule their delivery.',
-  'workspace.help.featureMyTasksTitle': 'My Tasks',
-  'workspace.help.featureMyTasksDescription':
-    'See the tasks you own or contribute to as a board, table, Gantt, or calendar, and drag them to change their state.',
-  'workspace.help.featureFocusTitle': 'Focus',
-  'workspace.help.featureFocusDescription':
-    'Lists only what needs your attention now, in priority order with the reason and how it clears. Snooze items to defer them.',
-  'workspace.help.featureInboxTitle': 'Inbox',
-  'workspace.help.featureInboxDescription':
-    'Receive assignments, mentions, due dates, and reminders, and triage them with read, snooze, and archive.',
+  'workspace.help.featureHomeTitle': 'Home',
+  'workspace.help.featureHomeDescription':
+    'Lists your work in one column, with what others wait on first. Each row says why it is there and lets you clear it in place.',
   'workspace.help.featureSettingsTitle': 'Settings',
   'workspace.help.featureSettingsDescription':
     'Personal settings, plus Workspace, Team, permission, Work Item, automation, and agent settings for administrators.',
@@ -1083,7 +1098,7 @@ export const workspaceMessages = {
   'sidebar.issues': 'Tasks',
   'sidebar.members': 'Members',
   'sidebar.projectGroup': 'Projects',
-  'sidebar.unreadCount': '{count} unread',
+  'sidebar.unreadCount': '{count} waiting',
   'sidebar.nav.home': 'Home',
   'sidebar.nav.myTasks': 'My tasks',
   'sidebar.nav.workItems': 'Work items',

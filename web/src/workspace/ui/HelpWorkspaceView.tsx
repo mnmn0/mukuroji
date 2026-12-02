@@ -116,22 +116,10 @@ const featureGuides: readonly FeatureGuide[] = [
     to: '/reports',
   },
   {
-    descriptionKey: 'workspace.help.featureMyTasksDescription',
-    guidePath: 'member.md#マイタスク',
-    titleKey: 'workspace.help.featureMyTasksTitle',
-    to: '/my-tasks',
-  },
-  {
-    descriptionKey: 'workspace.help.featureFocusDescription',
-    guidePath: 'member.md#フォーカス',
-    titleKey: 'workspace.help.featureFocusTitle',
-    to: '/focus',
-  },
-  {
-    descriptionKey: 'workspace.help.featureInboxDescription',
-    guidePath: 'member.md#受信箱と通知',
-    titleKey: 'workspace.help.featureInboxTitle',
-    to: '/inbox',
+    descriptionKey: 'workspace.help.featureHomeDescription',
+    guidePath: 'member.md#ホーム',
+    titleKey: 'workspace.help.featureHomeTitle',
+    to: '/home',
   },
   {
     descriptionKey: 'workspace.help.featureSettingsDescription',

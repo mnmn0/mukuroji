@@ -13,6 +13,26 @@ export const workspaceMessages = {
   'workspace.user.fallback': 'mukuroji ユーザー',
   'workspace.home.eyebrow': 'ワークスペース',
   'workspace.home.title': 'ホーム',
+  'workspace.home.empty': '対応するタスクはありません',
+  'workspace.home.group.attention': '対応待ち',
+  'workspace.home.group.mine': '自分のタスク',
+  'workspace.home.group.waiting': 'ほかの人を待っている',
+  'workspace.home.group.snoozed': 'あとで',
+  'workspace.home.group.notifications': '通知',
+  'workspace.home.notifications.showMore': 'ほか {count} 件を表示',
+  'workspace.home.action.review': 'レビューする',
+  'workspace.home.action.reply': '返信する',
+  'workspace.home.action.complete': '完了にする',
+  'workspace.home.action.open': '開く',
+  'workspace.home.action.openPullRequest': 'GitHub で開く',
+  'workspace.home.action.later': 'あとで',
+  'workspace.home.action.unsnooze': '戻す',
+  'workspace.home.pullRequest.reviewRequested': 'PR のレビュー依頼',
+  'workspace.home.pullRequest.changesRequested': 'PR の修正依頼',
+  'workspace.home.pullRequest.checksFailed': 'PR のチェック失敗',
+  'workspace.home.pullRequest.conflicting': 'PR のコンフリクト',
+  'workspace.home.pullRequest.readyToMerge': 'PR をマージできます',
+  'workspace.home.policy': '並び順のルール',
   'workspace.home.description':
     '人とエージェントの仕事を、判断から完了まで。',
   'workspace.collaboration.title': '共同作業キュー',
@@ -63,6 +83,7 @@ export const workspaceMessages = {
   'workspace.focus.filter.allTypes': 'すべてのタイプ',
   'workspace.focus.loading': 'フォーカスキューを読み込んでいます',
   'workspace.focus.loadError': 'フォーカスキューを読み込めませんでした。',
+  'workspace.focus.refreshError': 'フォーカスを最新にできませんでした。表示が古い可能性があります。',
   'workspace.focus.overviewStale':
     'フォーカスの最新情報を取得できませんでした。取得済みの情報を表示しています。',
   'workspace.focus.overviewUnavailable':
@@ -486,7 +507,7 @@ export const workspaceMessages = {
     'Project の立ち上げ、WBS と日程、更新スケジュール、週次の近況公開、レポート、終結までの流れ。',
   'workspace.help.memberGuideTitle': 'メンバーガイド',
   'workspace.help.memberGuideDescription':
-    'マイタスク、フォーカス、受信箱、タスク詳細、工数の記録とタイムシートの提出。',
+    'ホーム、タスク詳細、工数の記録とタイムシートの提出。',
   'workspace.help.adminGuideTitle': '管理者ガイド',
   'workspace.help.adminGuideDescription':
     '招待とロール、ワークフローとフィールド、オートメーション、エージェント設定、ID・セキュリティ。',
@@ -510,15 +531,9 @@ export const workspaceMessages = {
   'workspace.help.featureReportsTitle': 'レポート',
   'workspace.help.featureReportsDescription':
     'Throughput、バーンダウン、期限超過、完了予測などのウィジェットでレポートを作り、定期配信を設定します。',
-  'workspace.help.featureMyTasksTitle': 'マイタスク',
-  'workspace.help.featureMyTasksDescription':
-    '自分が担当・参加するタスクをボード・テーブル・ガント・カレンダーで確認し、ドラッグで状態を進めます。',
-  'workspace.help.featureFocusTitle': 'フォーカス',
-  'workspace.help.featureFocusDescription':
-    'いま対応すべきことだけを理由と解消条件つきで優先度順に並べます。スヌーズで後回しにできます。',
-  'workspace.help.featureInboxTitle': '受信箱',
-  'workspace.help.featureInboxDescription':
-    '担当への追加、メンション、期限、督促などの通知を受け取り、既読・スヌーズ・アーカイブで整理します。',
+  'workspace.help.featureHomeTitle': 'ホーム',
+  'workspace.help.featureHomeDescription':
+    '自分のタスクを1つの列に並べます。返事やレビューを待たれているものが先頭に来て、各行でその場で片付けられます。',
   'workspace.help.featureSettingsTitle': '設定',
   'workspace.help.featureSettingsDescription':
     '個人設定と、管理者向けの Workspace・Team・権限・Work Item・オートメーション・エージェントの設定を行います。',
@@ -1082,7 +1097,7 @@ export const workspaceMessages = {
   'sidebar.issues': 'タスク',
   'sidebar.members': 'メンバー',
   'sidebar.projectGroup': 'プロジェクト',
-  'sidebar.unreadCount': '{count}件の未読',
+  'sidebar.unreadCount': '対応待ち {count}件',
   'sidebar.nav.home': 'ホーム',
   'sidebar.nav.myTasks': 'マイタスク',
   'sidebar.nav.workItems': 'Work Item 一覧',

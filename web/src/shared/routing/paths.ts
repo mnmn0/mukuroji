@@ -3,12 +3,8 @@ import type { SidebarTeamViewId } from '../ui/sidebar'
 /** Workspace pages that have one fixed URL, including those reached only from search or links. */
 export type WorkspacePageId =
   | 'home'
-  | 'focus'
   | 'updates'
-  | 'my-tasks'
   | 'work-items'
-  | 'inbox'
-  | 'reviews'
   | 'ask'
   | 'requests'
   | 'customers'
@@ -25,12 +21,8 @@ export type WorkspacePageId =
  */
 export const workspaceNavPaths: Record<WorkspacePageId, string> = {
   home: '/home',
-  focus: '/focus',
   updates: '/updates',
-  'my-tasks': '/my-tasks',
   'work-items': '/work-items',
-  inbox: '/inbox',
-  reviews: '/reviews',
   ask: '/ask',
   requests: '/requests',
   customers: '/customers',
@@ -41,31 +33,6 @@ export const workspaceNavPaths: Record<WorkspacePageId, string> = {
   reports: '/reports',
   help: '/help',
   settings: '/settings',
-}
-
-/**
- * Creates a Focus queue path that can select one Work Item and correlate its source event.
- *
- * @param teamId - Optional owning Team identifier.
- * @param workItemId - Optional canonical Work Item identifier.
- * @param sourceEventId - Optional immutable notification/audit event identifier.
- * @returns The Focus route with permission-safe selection parameters.
- */
-export function createFocusPath(
-  teamId?: string,
-  workItemId?: string,
-  sourceEventId?: string,
-) {
-  const query = new URLSearchParams()
-  if (teamId && workItemId) {
-    query.set('teamId', teamId)
-    query.set('workItemId', workItemId)
-  }
-  if (sourceEventId) {
-    query.set('sourceEventId', sourceEventId)
-  }
-  const encoded = query.toString()
-  return encoded ? `/focus?${encoded}` : '/focus'
 }
 
 /**
