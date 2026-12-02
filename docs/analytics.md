@@ -258,7 +258,8 @@ evidence、定期配信の hash に含まれます。
 Work Item の Run、だれでも本人の agent の Run。範囲は重ねて当てはめます）、見られない Run は件数を warning で返します（数えられる Run の
 ない group の値は `null`）。費用が届いていない Run は 0 として数え、usage の読み取りが上限で止まった Run は合計が
 下限であることを warning で返します。`agent-cost` を含む snapshot の permission scope hash には、Work Item の
-Team ごとに費用を見られる範囲の key（`team:`・`project:`・`member:`、Team 全体を見られない人には管理する Project に
+Team ごとに費用を見られる範囲の key（`team:`・`project:`・`member:`、Team 全体を管理する人には `whole-team:`、
+Team 全体を見られない人には管理する Project に
 今ある Work Item の `work-item:`）を加え、一覧・export の再検証でも同じ規則で比べます。`agent-cost` のない query の
 hash は変わりません。Software factory を deploy していない環境と定期配信の runner は usage を読まず、widget は
 warning だけを返します（hash にも Team を加えません）。
@@ -266,6 +267,53 @@ warning だけを返します（hash にも Team を加えません）。
 この 2 つの widget だけが `groupBy: { "dimension": "model" }` を受け付けます（[ADR 0117](adr/0117-agent-run-time-breakdown-and-peer-comparison.md)）。
 Run のトークン・推定費用を request の model ごとに分け、model ごとの group にします。1 つの Run が複数の model を
 使った場合は、それぞれの group に 1 Run として数えます。他の metric で `model` を指定すると `AnalyticsGroupByInvalid` です。
+
+### Agent Run の結果（失敗率・手戻り率・介入率・自律完遂率）
+
+[ADR 0126](adr/0126-ai-driven-development-scorecard.md)。期間中に終わった Agent Run を分母にした割合（%）です。
+Run は agent-tokens と同じく index から読み（同じ上限と `413`）、telemetry のない Run も数えます。
+
+| metric | 分子 | 分母 |
+| --- | --- | --- |
+| `agent-run-failure-rate` | `failed` | `paused` 以外の Run |
+| `agent-rework-rate` | 同じ Work Item の直前の Run が `failed` か `completed` | 直前の Run が分かる Run |
+| `agent-intervention-rate` | `released` と `superseded` | すべての Run |
+| `agent-autonomy-rate` | `completed` で、`blocker`・`handoff` の報告がなく、`resumedFromRunId` がない | 自律かどうか分かる Run |
+
+手戻りと自律を決めるため、Run のある Work Item ごとに Run 一覧（新しい順に 100 件）と、完了 Run に報告があれば
+報告一覧（新しい順に 300 件）を読みます。読んだ範囲より古い直前の Run と、読み切れなかった報告は「不明」として
+分母から外し、件数を warning で返します。Evidence と table は Run ごとに 1 行で、値は分子なら 1、そうでなければ 0 です。
+費用を含まないので permission scope hash は変わりません。`model` での group は `AnalyticsGroupByInvalid` です。
+Software factory のない環境と定期配信の runner では、agent-tokens と同じ warning だけを返します。
+
+### Work Item 単価・Work Item あたりの AI コスト
+
+[ADR 0126](adr/0126-ai-driven-development-scorecard.md)。期間中に実効完了した Work Item（throughput と同じ集合）ごとに
+`asOf` までの費用を出し、widget の `aggregation`（`mean` が既定、`median`）で 1 つの値にします。`aggregation` は
+この 2 つの metric だけが受け付け、他の metric では `AnalyticsWidgetInvalid` です。
+
+- `work-item-unit-cost`（unit `money`）：Work Item に付けた工数 entry の原価（billable で単価のある entry の
+  時間 × 単価。予算実績と同じ数え方）を Workspace の既定通貨（tenant profile の `defaultCurrency`）で足します。
+  通貨が USD の Workspace では、その Work Item の Agent Run の推定費用を足します（1 cent 未満も残し、集計後の値だけを丸めます）。widget result の
+  `currency` が通貨で、値は minor unit ではなく通貨の単位（円、ドル）です。CSV の metric 名と PDF の単位にも通貨を書きます。
+  `asOf` をまたぐ entry は `asOf` までの分だけ数えます。別の通貨の entry は件数を warning で返します。
+- `work-item-agent-cost`（unit `usd`）：その Work Item の `asOf` までに終わった Agent Run の推定費用。Run は新しい順に
+  100 件まで読み、それより多いか usage を読み切れなかった Work Item は下限として warning で返します。
+
+費用を見られるのは単価表と同じく Team 全体を管理する人（システム管理者と、Team に直接付与された manager）だけで、
+Team の全 Project を管理するだけの人は含めません。それ以外の Team の Work Item は数えず
+件数を warning で返します。snapshot の permission scope hash には `agent-cost` と同じ費用の scope key を加えます
+（一覧・export の再検証も同じ）。工数 entry は管理する Team ごとに、完了した Work Item のうち最も古い作成日時から
+`asOf` までを 10,000 件まで、完了した Work Item は 200 件まで、その Work Item の終わった Agent Run は合計 500 件まで読み、
+超えたら `413`（`AnalyticsWorkItemCostLimitExceeded`）です。
+定期配信の runner は読まず、widget は warning だけを返します。Software factory のない環境では AI コストを 0 とします。
+
+### 定型（AI 駆動開発スコアカード）
+
+Web のレポート画面で「定型から始める」から「AI 駆動開発スコアカード」を選ぶと、Flow（`lead-time`・`cycle-time`）、
+Quality（`agent-rework-rate`・`agent-run-failure-rate`）、Autonomy（`agent-intervention-rate`・`agent-autonomy-rate` と
+その週ごとの推移）、Economics（`agent-cost`・`work-item-unit-cost` の平均と中央値・`work-item-agent-cost`）の widget を
+並べた ad-hoc report が始まります。定型は Web の既定値で、保存すると通常の report になります。
 
 ### Time in status
 
@@ -298,8 +346,8 @@ EV は Work Item の今の進捗を使うので、`asOf` が 1 日より前の q
 `teamId\0projectId` を加え、一覧・export の再検証でも同じ規則で比べます。EVM のない query の hash は変わりません。
 定期配信の runner は EVM を読まず、widget は warning だけを返します（hash にも Project を加えません）。
 
-Software factory の Run の成功率・手戻り率・工程別の滞在時間は、まだ Analytics engine の metric ではなく、
-Factory board の期間サマリーとして別 API で計算します。定義は
+Software factory の Run の成功率・工程別の滞在時間は Analytics engine の metric ではなく、Factory board の期間サマリーとして
+別 API で計算します（手戻り率は Analytics の `agent-rework-rate` でも見られます）。定義は
 [Software factory の「期間サマリー」](software-factory.md#期間サマリーanalytics) を参照してください。
 
 ## Timezone and date boundaries

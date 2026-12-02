@@ -99,6 +99,65 @@ const earnedValueWidgets = [
   { id: 'evm-eac', type: 'table' as const, title: 'EAC', metric: 'evm-eac' as const, groupBy: { dimension: 'project' as const }, size: 'large' as const },
 ]
 
+/** Widgets of the Work Item cost and Agent Run outcome metrics of the AI-driven development scorecard. */
+const workItemCostWidgets = [
+  { id: 'unit-cost', type: 'metric' as const, title: 'Economics · Work Item 単価（中央値）', metric: 'work-item-unit-cost' as const, aggregation: 'median' as const, size: 'small' as const },
+  { id: 'agent-cost', type: 'metric' as const, title: 'Economics · Work Item あたりの AI コスト', metric: 'work-item-agent-cost' as const, size: 'small' as const },
+  { id: 'autonomy', type: 'metric' as const, title: 'Autonomy · 自律完遂率', metric: 'agent-autonomy-rate' as const, size: 'small' as const },
+]
+
+/** Base widget result the scorecard results copy their shape from. */
+const [scorecardBaseResult] = analyticsSnapshotFixture.widgets
+
+/** Snapshot of the scorecard widgets in a yen Workspace, with one Team the viewer does not manage left out. */
+const workItemCostSnapshot = scorecardBaseResult === undefined
+  ? analyticsSnapshotFixture
+  : {
+      ...analyticsSnapshotFixture,
+      widgets: [
+        {
+          ...scorecardBaseResult,
+          widgetId: 'unit-cost',
+          metric: 'work-item-unit-cost' as const,
+          definition: { ...scorecardBaseResult.definition, key: 'work-item-unit-cost' as const, label: 'Work Item unit cost', unit: 'money' as const },
+          value: 48_000,
+          sampleSize: 12,
+          series: [],
+          groups: [],
+          rows: [],
+          currency: 'JPY',
+          warnings: [
+            '1 Work Item(s) of Teams whose costs you may not see were left out.',
+            'The AI cost is in US dollars and is not added to this currency; see the Work Item AI cost.',
+          ],
+        },
+        {
+          ...scorecardBaseResult,
+          widgetId: 'agent-cost',
+          metric: 'work-item-agent-cost' as const,
+          definition: { ...scorecardBaseResult.definition, key: 'work-item-agent-cost' as const, label: 'Work Item AI cost', unit: 'usd' as const },
+          value: 3.25,
+          sampleSize: 12,
+          series: [],
+          groups: [],
+          rows: [],
+          warnings: [],
+        },
+        {
+          ...scorecardBaseResult,
+          widgetId: 'autonomy',
+          metric: 'agent-autonomy-rate' as const,
+          definition: { ...scorecardBaseResult.definition, key: 'agent-autonomy-rate' as const, label: 'Agent autonomous completion rate', unit: 'percent' as const },
+          value: 62.5,
+          sampleSize: 16,
+          series: [],
+          groups: [],
+          rows: [],
+          warnings: ['2 Agent Run(s) were left out because their Work Item has more runs or reports than one read returns.'],
+        },
+      ],
+    }
+
 /** Base widget result the earned value results copy their shape from. */
 const [earnedValueBaseResult] = analyticsSnapshotFixture.widgets
 
@@ -218,6 +277,7 @@ const meta = {
     onSelectSnapshot: () => undefined,
     onShare: async () => undefined,
     onStartExample: () => undefined,
+    onStartTemplate: () => undefined,
     onTimeZoneChange: () => undefined,
     onWidgetsChange: () => undefined,
   },
@@ -321,6 +381,38 @@ export const EarnedValue: Story = {
     await expect(canvas.getByTestId('analytics-widget-evm-spi')).toHaveTextContent('自分が管理していない Project 1件は出来高に含めていません。')
     await expect(canvas.getByTestId('analytics-widget-evm-cpi')).toHaveTextContent('Refero')
     await expect(canvas.getByTestId('analytics-widget-evm-eac')).toHaveTextContent('出来高 EV（時間）')
+  },
+}
+
+/**
+ * AI 駆動開発スコアカードの Work Item 単価（円、中央値）、Work Item あたりの AI コスト（USD）、自律完遂率です。
+ * Builder では Work Item 単価の集計方法（平均・中央値）を選べます。
+ */
+export const WorkItemCost: Story = {
+  args: {
+    builder: true,
+    snapshot: workItemCostSnapshot,
+    widgets: workItemCostWidgets,
+  },
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement)
+    await expect(canvas.getByTestId('analytics-widget-unit-cost')).toHaveTextContent('48,000')
+    await expect(canvas.getByTestId('analytics-widget-agent-cost')).toHaveTextContent('$3.25')
+    await expect(canvas.getAllByTestId('analytics-widget-aggregation')[0]).toHaveValue('median')
+  },
+}
+
+/**
+ * レポート選択の「定型から始める」から AI 駆動開発スコアカードを選ぶと、その定型で新しいレポートを始めます。
+ */
+export const StartScorecardTemplate: Story = {
+  args: {
+    onStartTemplate: fn(),
+  },
+  play: async ({ args, canvasElement }) => {
+    const canvas = within(canvasElement)
+    await userEvent.selectOptions(canvas.getByTestId('analytics-report-selector'), 'template:ai-scorecard')
+    await expect(args.onStartTemplate).toHaveBeenCalledWith('ai-scorecard')
   },
 }
 
@@ -484,10 +576,15 @@ export const DrillDown: Story = {
 export const Empty: Story = {
   args: {
     filter: analyticsFilterFixture,
+    onStartTemplate: fn(),
     reports: [],
     selectedReportId: undefined,
     snapshot: undefined,
     widgets: [],
+  },
+  play: async ({ args, canvasElement }) => {
+    await userEvent.click(within(canvasElement).getByTestId('analytics-start-scorecard'))
+    await expect(args.onStartTemplate).toHaveBeenCalledWith('ai-scorecard')
   },
 }
 

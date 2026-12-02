@@ -63,6 +63,13 @@ import {
   type AnalyticsPeriodCalendar,
 } from '../model/periodPresets'
 import { mergeAnalyticsAssigneeDraft } from '../model/assigneeFilter'
+import {
+  ANALYTICS_REPORT_TEMPLATES,
+  analyticsReportTemplateLabelKeys,
+  isAnalyticsReportTemplate,
+  setWorkItemCostAggregation,
+  type AnalyticsReportTemplate,
+} from '../model/defaults'
 import { listAnalyticsScheduleWeekdays } from '../model/scheduleWeekdays'
 import { readRecord } from '../../shared/api/jsonValidation'
 import { isAnalyticsFlowVisualization, type AnalyticsFlowVisualization } from '../model/flowChart'
@@ -280,6 +287,10 @@ export type AnalyticsWorkbenchProps = {
    */
   onStartExample?: () => void
   /**
+   * Starts a new ad-hoc report from a template, such as the AI-driven development scorecard (ADR 0126).
+   */
+  onStartTemplate?: (template: AnalyticsReportTemplate) => void
+  /**
    * Empty state から空の builder を開始する callback です。
    */
   onCreateBlank?: () => void
@@ -323,6 +334,9 @@ export type AnalyticsWorkItemTypeOption = {
   label: string
 }
 
+/** Prefix of the report selector options that start a template instead of opening a saved report. */
+const templateOptionPrefix = 'template:'
+
 /**
  * Theme-aware chart colors. The variables are defined for the light and dark themes in
  * `index.css`, so the grid stays secondary to the data series on either surface.
@@ -348,6 +362,12 @@ const metricKeys = [
   'milestone-trend',
   'agent-tokens',
   'agent-cost',
+  'agent-run-failure-rate',
+  'agent-rework-rate',
+  'agent-intervention-rate',
+  'agent-autonomy-rate',
+  'work-item-unit-cost',
+  'work-item-agent-cost',
   'evm-spi',
   'evm-cpi',
   'evm-eac',
@@ -388,6 +408,12 @@ const metricLabelKeys: Record<AnalyticsMetricKey, MessageKey> = {
   'milestone-trend': 'analytics.metric.milestoneTrend',
   'agent-tokens': 'analytics.metric.agentTokens',
   'agent-cost': 'analytics.metric.agentCost',
+  'agent-run-failure-rate': 'analytics.metric.agentRunFailureRate',
+  'agent-rework-rate': 'analytics.metric.agentReworkRate',
+  'agent-intervention-rate': 'analytics.metric.agentInterventionRate',
+  'agent-autonomy-rate': 'analytics.metric.agentAutonomyRate',
+  'work-item-unit-cost': 'analytics.metric.workItemUnitCost',
+  'work-item-agent-cost': 'analytics.metric.workItemAgentCost',
   'evm-spi': 'analytics.metric.evmSpi',
   'evm-cpi': 'analytics.metric.evmCpi',
   'evm-eac': 'analytics.metric.evmEac',
@@ -408,10 +434,27 @@ const metricDescriptionKeys: Record<AnalyticsMetricKey, MessageKey> = {
   'milestone-trend': 'analytics.metricDescription.milestoneTrend',
   'agent-tokens': 'analytics.metricDescription.agentTokens',
   'agent-cost': 'analytics.metricDescription.agentCost',
+  'agent-run-failure-rate': 'analytics.metricDescription.agentRunFailureRate',
+  'agent-rework-rate': 'analytics.metricDescription.agentReworkRate',
+  'agent-intervention-rate': 'analytics.metricDescription.agentInterventionRate',
+  'agent-autonomy-rate': 'analytics.metricDescription.agentAutonomyRate',
+  'work-item-unit-cost': 'analytics.metricDescription.workItemUnitCost',
+  'work-item-agent-cost': 'analytics.metricDescription.workItemAgentCost',
   'evm-spi': 'analytics.metricDescription.evmSpi',
   'evm-cpi': 'analytics.metricDescription.evmCpi',
   'evm-eac': 'analytics.metricDescription.evmEac',
   'status-time': 'analytics.metricDescription.statusTime',
+}
+
+/**
+ * Checks whether a metric summarizes the cost of each completed Work Item, the only metrics that
+ * take a mean or median (ADR 0126).
+ *
+ * @param metric - Metric key.
+ * @returns Whether the metric is the Work Item unit cost or AI cost.
+ */
+function isWorkItemCostMetric(metric: AnalyticsMetricKey) {
+  return metric === 'work-item-unit-cost' || metric === 'work-item-agent-cost'
 }
 
 /** Dimensions an earned value widget may group by; it is measured per Project at the as-of date. */
@@ -547,6 +590,7 @@ export function AnalyticsWorkbench({
   onOpenWorkItem,
   onSaveSchedule,
   onStartExample,
+  onStartTemplate,
   onCreateBlank,
   onRetry,
 }: AnalyticsWorkbenchProps) {
@@ -646,6 +690,7 @@ export function AnalyticsWorkbench({
         onCreateBlank={onCreateBlank}
         onRetryDeliveries={onRetryDeliveries}
         onStartExample={onStartExample}
+        {...(onStartTemplate === undefined ? {} : { onStartTemplate })}
       />
     )
   }
@@ -669,7 +714,12 @@ export function AnalyticsWorkbench({
               className="workbench-input min-h-11 px-3 normal-case tracking-normal"
               data-testid="analytics-report-selector"
               value={selectedReportId ?? ''}
-              onChange={(event) => onSelectReport?.(event.target.value || undefined)}
+              onChange={(event) => {
+                const value = event.target.value
+                const template = value.startsWith(templateOptionPrefix) ? value.slice(templateOptionPrefix.length) : undefined
+                if (isAnalyticsReportTemplate(template)) onStartTemplate?.(template)
+                else onSelectReport?.(value || undefined)
+              }}
             >
               <option value="">{t('analytics.adHocReport')}</option>
               {reports.map((report) => (
@@ -677,6 +727,15 @@ export function AnalyticsWorkbench({
                   {report.name}
                 </option>
               ))}
+              {onStartTemplate === undefined ? null : (
+                <optgroup label={t('analytics.template.group')}>
+                  {ANALYTICS_REPORT_TEMPLATES.map((template) => (
+                    <option key={template} value={`${templateOptionPrefix}${template}`}>
+                      {t(analyticsReportTemplateLabelKeys[template])}
+                    </option>
+                  ))}
+                </optgroup>
+              )}
             </select>
           </label>
           {deliveries.length > 0 ? (
@@ -1014,6 +1073,7 @@ export function AnalyticsWorkbench({
  * @param props.onCreateBlank - Starts a blank report.
  * @param props.onRetryDeliveries - Loads the delivery list again.
  * @param props.onStartExample - Starts the example report.
+ * @param props.onStartTemplate - Starts a report from a template.
  * @param props.t - Translator.
  * @returns The empty state.
  */
@@ -1022,12 +1082,14 @@ function AnalyticsEmptyState({
   onCreateBlank,
   onRetryDeliveries,
   onStartExample,
+  onStartTemplate,
   t,
 }: {
   deliveriesFailed?: boolean
   onCreateBlank?: () => void
   onRetryDeliveries?: () => void
   onStartExample?: () => void
+  onStartTemplate?: (template: AnalyticsReportTemplate) => void
   t: ReturnType<typeof createTranslator>
 }) {
   return (
@@ -1046,6 +1108,16 @@ function AnalyticsEmptyState({
             <button className="workbench-button-primary min-h-11 px-5" type="button" onClick={onStartExample}>
               {t('analytics.empty.example')}
             </button>
+            {onStartTemplate === undefined ? null : (
+              <button
+                className="workbench-button-secondary min-h-11 px-5"
+                data-testid="analytics-start-scorecard"
+                type="button"
+                onClick={() => onStartTemplate('ai-scorecard')}
+              >
+                {t('analytics.empty.scorecard')}
+              </button>
+            )}
             <button className="workbench-button-secondary min-h-11 px-5" type="button" onClick={onCreateBlank}>
               {t('analytics.empty.create')}
             </button>
@@ -2148,6 +2220,8 @@ function AnalyticsWidgetEditor({
             const metric = event.target.value as AnalyticsMetricKey
             // Only throughput, velocity, and remaining scope accept effort weighting, so other metrics drop it.
             const weighted = isEffortWeightableMetric(metric) ? { ...widget, metric } : { ...withoutWidgetWeighting(widget), metric }
+            // Only Work Item cost metrics take a mean or median.
+            if (!isWorkItemCostMetric(metric)) delete weighted.aggregation
             // Only Agent usage metrics split by model.
             const next = weighted.groupBy?.dimension === 'model' && !isAgentUsageMetric(metric) ? { ...weighted, groupBy: undefined } : weighted
             // A Milestone trend groups by Milestone, so it keeps only a calendar bucket.
@@ -2267,6 +2341,23 @@ function AnalyticsWidgetEditor({
           </select>
         </label>
       ) : null}
+      {isWorkItemCostMetric(widget.metric) ? (
+        <label className="mt-2 grid gap-1 text-xs font-semibold text-[var(--workbench-muted)]">
+          {t('analytics.builder.aggregation')}
+          <select
+            className="workbench-input min-h-9 px-2"
+            data-testid="analytics-widget-aggregation"
+            value={widget.aggregation ?? 'mean'}
+            onChange={(event) => onChange(setWorkItemCostAggregation(
+              widget,
+              event.target.value === 'median' ? 'median' : 'mean',
+            ))}
+          >
+            <option value="mean">{t('analytics.aggregation.mean')}</option>
+            <option value="median">{t('analytics.aggregation.median')}</option>
+          </select>
+        </label>
+      ) : null}
       {widget.metric === 'sla' ? (
         <label className="mt-2 grid gap-1 text-xs font-semibold text-[var(--workbench-muted)]">
           {t('analytics.builder.slaTarget')}
@@ -2313,7 +2404,7 @@ function AnalyticsMetricCard({
             {widget?.title ?? result.definition.label}
           </p>
           <p className="mt-2 text-3xl font-semibold leading-none tabular-nums text-[var(--workbench-text)]">
-            {formatMetricValue(result.value, result.definition.unit, locale, t)}
+            {formatMetricValue(result.value, result.definition.unit, locale, t, result.currency)}
           </p>
         </div>
         <span className="workbench-badge">{result.sampleSize}</span>
@@ -2405,6 +2496,7 @@ function AnalyticsResultWidget({
           <AnalyticsTable
             groupBy={widget?.groupBy}
             groupLabelLookup={groupLabelLookup}
+            locale={locale}
             result={result}
             t={t}
           />
@@ -2432,6 +2524,7 @@ function AnalyticsResultWidget({
           />
         ) : points.length > 0 ? (
           <AccessibleChart
+            {...(result.currency === undefined ? {} : { currency: result.currency })}
             label={widget?.title ?? result.definition.label}
             locale={locale}
             points={points}
@@ -2450,6 +2543,7 @@ function AnalyticsResultWidget({
 }
 
 function AccessibleChart({
+  currency,
   label,
   locale,
   points,
@@ -2457,6 +2551,7 @@ function AccessibleChart({
   unit,
   visualization,
 }: {
+  currency?: string
   label: string
   locale: Locale
   points: ReturnType<typeof normalizeWidgetPoints>
@@ -2608,7 +2703,7 @@ function AccessibleChart({
                 <tr className="border-b border-[var(--workbench-border)]" key={point.key}>
                   <td className="px-3 py-2">{point.label}</td>
                   <td className="px-3 py-2 text-right tabular-nums">
-                    {formatMetricValue(point.value, unit, locale, t)}
+                    {formatMetricValue(point.value, unit, locale, t, currency)}
                   </td>
                   <td className="px-3 py-2 text-right tabular-nums">{point.sampleSize}</td>
                 </tr>
@@ -2658,6 +2753,7 @@ function isDrawableChartValue(value: number | null): value is number {
 function AnalyticsTable({
   groupBy,
   groupLabelLookup,
+  locale,
   result,
   t,
 }: {
@@ -2665,6 +2761,8 @@ function AnalyticsTable({
   groupBy: AnalyticsGroupBy | undefined
   /** Resolves Team, Project, and Work Item Type names. */
   groupLabelLookup: AnalyticsGroupLabelLookup
+  /** Display locale, for money values. */
+  locale: Locale
   result: AnalyticsWidgetResult
   t: ReturnType<typeof createTranslator>
 }) {
@@ -2704,7 +2802,7 @@ function AnalyticsTable({
               </th>
               {columns.map((column) => (
                 <td className="px-3 py-3 tabular-nums text-[var(--workbench-muted)]" key={column}>
-                  {formatTableValue(resolveTableValueName(column, row.values, groupLabelLookup))}
+                  {formatTableCell(column, resolveTableValueName(column, row.values, groupLabelLookup), result, locale, t)}
                 </td>
               ))}
             </tr>
@@ -3293,14 +3391,33 @@ function readWidgetVisualization(widget?: AnalyticsWidget) {
   return readRecord(widget).visualization === 'bar' ? 'bar' : 'line'
 }
 
+/**
+ * Formats a metric value with its unit for display.
+ *
+ * @param value - Metric value, or null when it could not be calculated.
+ * @param unit - Unit of the metric definition.
+ * @param locale - Display locale.
+ * @param t - Translator.
+ * @param currency - ISO 4217 currency of a `money` value (ADR 0126).
+ * @returns The formatted value.
+ */
 function formatMetricValue(
   value: number | null,
   unit: AnalyticsWidgetResult['definition']['unit'],
   locale: Locale,
   t: ReturnType<typeof createTranslator>,
+  currency?: string,
 ) {
   if (value === null || !Number.isFinite(value)) {
     return t('analytics.value.unavailable')
+  }
+
+  if (unit === 'money' && currency !== undefined) {
+    try {
+      return new Intl.NumberFormat(locale, { style: 'currency', currency }).format(value)
+    } catch {
+      return `${new Intl.NumberFormat(locale, { maximumFractionDigits: 2 }).format(value)} ${currency}`
+    }
   }
 
   if (unit === 'usd') {
@@ -3401,6 +3518,31 @@ function resolveTableValueName(
   return value
 }
 
+/**
+ * Formats one table cell. The value of a Work Item cost row names its currency: the Workspace
+ * currency of a `money` result, or US dollars of a `usd` one (ADR 0126).
+ *
+ * @param column - Column key.
+ * @param value - Cell value.
+ * @param result - Widget result the row belongs to.
+ * @param locale - Display locale.
+ * @param t - Translator.
+ * @returns The formatted cell.
+ */
+function formatTableCell(
+  column: string,
+  value: string | number | boolean | null | undefined,
+  result: AnalyticsWidgetResult,
+  locale: Locale,
+  t: ReturnType<typeof createTranslator>,
+) {
+  if (column !== 'value' || typeof value !== 'number' || !isWorkItemCostMetric(result.metric)) return formatTableValue(value)
+  if (result.definition.unit === 'money' && result.currency === undefined) {
+    return `${formatTableValue(value)} (${t('analytics.value.currencyUnknown')})`
+  }
+  return formatMetricValue(value, result.definition.unit, locale, t, result.currency)
+}
+
 function formatTableValue(value: string | number | boolean | null | undefined) {
   if (value === null || value === undefined || value === '') return '—'
   if (typeof value === 'boolean') return value ? '✓' : '—'
@@ -3441,6 +3583,18 @@ function formatAnalyticsWarning(
   if (warning === 'No Agent Runs with usage finished in this period.') {
     return t('analytics.warning.noAgentUsage')
   }
+  if (warning === 'No Agent Runs finished in this period.') {
+    return t('analytics.warning.noAgentRuns')
+  }
+  if (warning === 'Work Item cost is not available for this run.') {
+    return t('analytics.warning.workItemCostUnavailable')
+  }
+  if (warning === 'No Work Items were completed in this period.') {
+    return t('analytics.warning.noCompletedWorkItems')
+  }
+  if (warning === 'The AI cost is in US dollars and is not added to this currency; see the Work Item AI cost.') {
+    return t('analytics.warning.workItemAgentCostSeparate')
+  }
   if (warning === 'Earned value is not available for this run.') {
     return t('analytics.warning.earnedValueUnavailable')
   }
@@ -3454,6 +3608,10 @@ function formatAnalyticsWarning(
     [/^(\d+) Agent Run\(s\) whose cost you may not see were left out of the estimated cost\.$/u, 'analytics.warning.agentCostHidden'],
     [/^(\d+) Agent Run\(s\) reported no estimated cost and counted as zero\.$/u, 'analytics.warning.agentCostMissing'],
     [/^(\d+) Agent Run\(s\) had more usage than one read returns, so the total is a lower bound\.$/u, 'analytics.warning.agentUsageTruncated'],
+    [/^(\d+) Agent Run\(s\) were left out because their Work Item has more runs or reports than one read returns\.$/u, 'analytics.warning.agentOutcomeUnknown'],
+    [/^(\d+) Work Item\(s\) of Teams whose costs you may not see were left out\.$/u, 'analytics.warning.workItemCostHidden'],
+    [/^(\d+) time entr\(ies\) recorded in another currency were left out\.$/u, 'analytics.warning.workItemCostOtherCurrency'],
+    [/^(\d+) Work Item\(s\) had more Agent Runs or usage than one read returns, so their AI cost is a lower bound\.$/u, 'analytics.warning.workItemAgentCostTruncated'],
     [/^(\d+) Project\(s\) you do not manage were left out of the earned value\.$/u, 'analytics.warning.earnedValueUnmanaged'],
     [/^(\d+) Project\(s\) have no baseline with planned effort and were left out\.$/u, 'analytics.warning.earnedValueWithoutBaseline'],
   ] as const satisfies readonly (readonly [RegExp, MessageKey])[]

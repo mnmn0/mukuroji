@@ -5,6 +5,7 @@ import type {
 } from '@mukuroji/contracts'
 import {
   createTranslator,
+  localeOptions,
   type Locale,
   type MessageKey,
 } from '../../shared/i18n/i18n'
@@ -24,6 +25,12 @@ const metricLabelKeys: Readonly<Record<AnalyticsMetricKey, MessageKey>> = {
   'milestone-trend': 'analytics.metric.milestoneTrend',
   'agent-tokens': 'analytics.metric.agentTokens',
   'agent-cost': 'analytics.metric.agentCost',
+  'agent-run-failure-rate': 'analytics.metric.agentRunFailureRate',
+  'agent-rework-rate': 'analytics.metric.agentReworkRate',
+  'agent-intervention-rate': 'analytics.metric.agentInterventionRate',
+  'agent-autonomy-rate': 'analytics.metric.agentAutonomyRate',
+  'work-item-unit-cost': 'analytics.metric.workItemUnitCost',
+  'work-item-agent-cost': 'analytics.metric.workItemAgentCost',
   'evm-spi': 'analytics.metric.evmSpi',
   'evm-cpi': 'analytics.metric.evmCpi',
   'evm-eac': 'analytics.metric.evmEac',
@@ -98,6 +105,135 @@ export function createDefaultAnalyticsWidgets(
       type: 'table',
     },
   ]
+}
+
+/** Report templates a new ad-hoc report can start from. */
+export const ANALYTICS_REPORT_TEMPLATES = ['ai-scorecard'] as const
+
+/** Key of a report template. */
+export type AnalyticsReportTemplate = (typeof ANALYTICS_REPORT_TEMPLATES)[number]
+
+/** Translation keys of the report template names. */
+export const analyticsReportTemplateLabelKeys: Readonly<Record<AnalyticsReportTemplate, MessageKey>> = {
+  'ai-scorecard': 'analytics.template.aiScorecard',
+}
+
+/**
+ * Checks whether a value names a report template.
+ *
+ * @param value - Untrusted value, such as a select option.
+ * @returns Whether the value is a report template key.
+ */
+export function isAnalyticsReportTemplate(value: unknown): value is AnalyticsReportTemplate {
+  return ANALYTICS_REPORT_TEMPLATES.some((template) => template === value)
+}
+
+/**
+ * Returns the scorecard template title of a Work Item cost widget for one aggregation, or
+ * `undefined` for a metric that is not a Work Item cost.
+ *
+ * @param metric - Metric of the widget.
+ * @param aggregation - Mean or median aggregation.
+ * @param t - Translator of the display locale.
+ * @returns The template title, or `undefined`.
+ */
+function scorecardCostTitle(
+  metric: AnalyticsMetricKey,
+  aggregation: 'mean' | 'median',
+  t: (key: MessageKey) => string,
+): string | undefined {
+  if (metric !== 'work-item-unit-cost' && metric !== 'work-item-agent-cost') return undefined
+  if (aggregation === 'mean') return `${t('analytics.scorecard.economics')} · ${t(metricLabelKeys[metric])}`
+  const median = metric === 'work-item-unit-cost' ? 'analytics.scorecard.unitCostMedian' : 'analytics.scorecard.agentCostMedian'
+  return `${t('analytics.scorecard.economics')} · ${t(median)}`
+}
+
+/**
+ * Sets the mean or median aggregation of a Work Item cost widget. A title the scorecard template
+ * gave for the old aggregation follows the new one in the language it was written in, so a
+ * template "median" card does not keep its label after switching to mean, even when the report
+ * was saved in another display language; a title the user wrote stays as it is.
+ *
+ * @param widget - Widget to change.
+ * @param aggregation - New aggregation.
+ * @returns The changed widget.
+ */
+export function setWorkItemCostAggregation(widget: AnalyticsWidget, aggregation: 'mean' | 'median'): AnalyticsWidget {
+  const next: AnalyticsWidget = { ...widget }
+  if (aggregation === 'median') next.aggregation = 'median'
+  else delete next.aggregation
+  for (const { locale } of localeOptions) {
+    const t = createTranslator(locale)
+    const oldTitle = scorecardCostTitle(widget.metric, widget.aggregation ?? 'mean', t)
+    const newTitle = scorecardCostTitle(widget.metric, aggregation, t)
+    if (oldTitle !== undefined && newTitle !== undefined && widget.title === oldTitle) {
+      next.title = newTitle
+      break
+    }
+  }
+  return next
+}
+
+/**
+ * Creates the widgets of the AI-driven development scorecard (ADR 0126): Flow, Quality, Autonomy,
+ * and Economics, each with the metrics that observe it.
+ *
+ * @param locale - Display locale used to translate the widget titles.
+ * @returns A new widget array the builder may change.
+ */
+export function createAnalyticsScorecardWidgets(locale: Locale = 'en'): AnalyticsWidget[] {
+  const t = createTranslator(locale)
+  /**
+   * Creates one small metric widget titled with its observation area.
+   *
+   * @param area - Translation key of the observation area.
+   * @param metric - Metric of the widget.
+   * @param extra - Other widget fields.
+   * @returns The widget.
+   */
+  const card = (area: MessageKey, metric: AnalyticsMetricKey, extra: Partial<AnalyticsWidget> = {}): AnalyticsWidget => ({
+    id: `scorecard-${metric}${extra.aggregation === 'median' ? '-median' : ''}`,
+    metric,
+    size: 'small',
+    title: `${t(area)} · ${extra.title ?? t(metricLabelKeys[metric])}`,
+    type: 'metric',
+    ...(extra.aggregation === undefined ? {} : { aggregation: extra.aggregation }),
+  })
+  return [
+    card('analytics.scorecard.flow', 'lead-time'),
+    card('analytics.scorecard.flow', 'cycle-time'),
+    card('analytics.scorecard.quality', 'agent-rework-rate'),
+    card('analytics.scorecard.quality', 'agent-run-failure-rate'),
+    card('analytics.scorecard.autonomy', 'agent-intervention-rate'),
+    card('analytics.scorecard.autonomy', 'agent-autonomy-rate'),
+    card('analytics.scorecard.economics', 'agent-cost'),
+    card('analytics.scorecard.economics', 'work-item-unit-cost'),
+    card('analytics.scorecard.economics', 'work-item-unit-cost', {
+      aggregation: 'median',
+      title: t('analytics.scorecard.unitCostMedian'),
+    }),
+    card('analytics.scorecard.economics', 'work-item-agent-cost'),
+    {
+      groupBy: { dimension: 'week' },
+      id: 'scorecard-autonomy-trend',
+      metric: 'agent-autonomy-rate',
+      size: 'large',
+      title: `${t('analytics.scorecard.autonomy')} · ${t('analytics.scorecard.autonomyTrend')}`,
+      type: 'chart',
+      visualization: 'line',
+    },
+  ]
+}
+
+/**
+ * Creates the widgets of a report template.
+ *
+ * @param template - Template key.
+ * @param locale - Display locale used to translate the widget titles.
+ * @returns A new widget array the builder may change.
+ */
+export function createAnalyticsTemplateWidgets(template: AnalyticsReportTemplate, locale: Locale = 'en'): AnalyticsWidget[] {
+  return template === 'ai-scorecard' ? createAnalyticsScorecardWidgets(locale) : createDefaultAnalyticsWidgets(locale)
 }
 
 /**
