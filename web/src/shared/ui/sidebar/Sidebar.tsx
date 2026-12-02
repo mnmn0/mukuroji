@@ -970,6 +970,12 @@ export function Sidebar({
     setIsCreateModalOpen(true)
   }
 
+  /**
+   * Returns whether the given view of the current team is the active screen.
+   *
+   * @param viewId - Team view to check.
+   * @returns True when the current team and the view are both active.
+   */
   const isTeamViewActive = (viewId: SidebarTeamViewId) =>
     Boolean(currentTeam) && activeTeamId === currentTeam?.id && activeTeamViewId === viewId
 
