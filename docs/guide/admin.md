@@ -465,7 +465,7 @@ Phase / Milestone を持つテンプレートを適用するときは、Phase �
   `DELETE /api/workspace/github/logins/:login` で外せます。
   紐付けた repository の issue・コメント・commit・ドキュメントのうち Work Item のキーを書いたものは、その Work Item の
   **GitHub** 欄に出ます。**活動を読める範囲** で Team の Project を選ぶと、その Project を見られるメンバーにだけ出ます
-  （**レビュー** 画面は Team のままです）。**取り込むドキュメント** には既定ブランチの path を 1 行に 1 つ、10 個まで
+  （**ホーム** に出る pull request は Team 単位のままです）。**取り込むドキュメント** には既定ブランチの path を 1 行に 1 つ、10 個まで
   書けます（既定は `docs/**` と `*.md`。空にすると取り込みません）。紐付けを外すと、取り込んだ写しはすぐ表示されなくなり、1 時間に 500 行ずつ消えていきます（写しが多い repository は消え終わるまで数時間かかります）。
 - **Import / Export**: Work Item の CSV / JSON / Excel / MS Project XML の export と、検証（dry-run）してから確定する import。
   import は 1 回 10,000 行・4 MB まで取り込めます（引用符や改行が多いファイルは、送るときにその分大きく数えます）。確定すると「5,000 行中 1,200 行を作成」のように進み具合が出て、

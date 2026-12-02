@@ -507,7 +507,7 @@ export const workspaceMessages = {
     'Start a project, build the WBS and schedule, set the update cadence, publish weekly updates, report, and close.',
   'workspace.help.memberGuideTitle': 'Member guide',
   'workspace.help.memberGuideDescription':
-    'My tasks, Focus, Inbox, task details, logging time, and submitting timesheets.',
+    'Home, task details, logging time, and submitting timesheets.',
   'workspace.help.adminGuideTitle': 'Administrator guide',
   'workspace.help.adminGuideDescription':
     'Invitations and roles, workflows and fields, automation, agent settings, and identity and security.',
