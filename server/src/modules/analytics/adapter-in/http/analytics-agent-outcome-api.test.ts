@@ -162,6 +162,17 @@ test('rejects grouping an outcome metric by model', async () => {
 test('returns the unavailable warning when the deployment has no Software factory', async () => {
   configure()
   process.env.SOFTWARE_FACTORY = 'disabled'
-  const snapshot = await readSnapshot(createQuery([outcomeWidgets[3]!]))
+  const snapshot = await readSnapshot(createQuery(outcomeWidgets.filter((widget) => widget.metric === 'agent-autonomy-rate')))
   expect(snapshot.widgets[0]).toMatchObject({ value: null, warnings: [ANALYTICS_AGENT_USAGE_UNAVAILABLE_WARNING] })
+})
+
+test('decides the autonomy of a run older than the read history from its own row', async () => {
+  const seed = configure()
+  // 101 runs: the run history read holds the newest 100, so the first run is read on its own.
+  for (let index = 0; index <= 100; index += 1) {
+    seed('work-item-1', new Date(Date.parse('2026-07-01T00:00:00.000Z') + index * 2 * hourMs).toISOString(), 'completed')
+  }
+  const snapshot = await readSnapshot(createQuery(outcomeWidgets.filter((widget) => widget.metric === 'agent-autonomy-rate')))
+  // Every run completed without a person's report; the run outside the history is counted too.
+  expect(snapshot.widgets.map((widget) => [widget.value, widget.sampleSize])).toEqual([[100, 101]])
 })

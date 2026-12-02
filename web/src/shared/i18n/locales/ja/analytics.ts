@@ -218,6 +218,7 @@ export const analyticsMessages = {
   'analytics.metricDescription.remainingScope': '基準日時点で完了・キャンセルしていない Work Item の件数です。',
   'analytics.metricDescription.cumulativeFlow': '状態カテゴリごとの Work Item 件数の日次推移です。',
   'analytics.value.unavailable': '算出不可',
+  'analytics.value.currencyUnknown': '通貨不明',
   'analytics.value.hours': '{value}時間',
   'analytics.value.perWeek': '{value}件/週',
   'analytics.value.hoursPerWeek': '{value}時間/週',

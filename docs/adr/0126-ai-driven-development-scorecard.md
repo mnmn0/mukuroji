@@ -37,7 +37,7 @@ AI コストは USD のまま扱い、為替は持たない（ADR 0119）。
    費用を足し、その平均（既定）または中央値を widget の `aggregation` で選ぶ。
    - `work-item-unit-cost`：人件費。Work Item に付けた工数 entry の原価（billable な entry の単価 × 時間。
      予算実績と同じ数え方、ADR 0054）を Workspace の既定通貨で足す。Workspace の通貨が USD のときだけ、
-     その Work Item の Agent Run の推定費用を cent に丸めて（`agentCostMicroUsdToCents`）足す。別の通貨の entry は
+     その Work Item の Agent Run の推定費用を足す（1 cent 未満も残し、丸めるのは集計後の値だけ）。別の通貨の entry は
      数えず件数を warning で返す。
    - `work-item-agent-cost`：AI コスト。その Work Item の Agent Run の推定費用（USD）。通貨が USD でない Workspace
      ではこの widget を並べて見る。

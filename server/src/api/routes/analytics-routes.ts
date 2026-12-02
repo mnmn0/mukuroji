@@ -65,6 +65,7 @@ import type { AnalyticsWorkflowStatusCatalog } from '../../modules/analytics/ana
 import {
   analyticsQueryReadsAgentCost,
   analyticsQueryReadsAgentOutcomes,
+  analyticsQueryReadsCostScope,
   analyticsQueryReadsAgentTelemetry,
   analyticsQueryReadsAgentUsage,
   analyticsSnapshotReadAgentCost,
@@ -839,6 +840,10 @@ async function executeNormalizedAnalyticsQuery(
   const planningGroups = analyticsQueryReadsPlanningGroups(normalizedQuery)
     ? await readAuthorizedAnalyticsPlanningGroups(principal, authorized.workItems)
     : undefined
+  // Whose costs the viewer may see is read once, so every cost widget and the snapshot scope share it.
+  const costAccess = analyticsQueryReadsCostScope(normalizedQuery)
+    ? await readAnalyticsAgentCostAccess(principal, authorized.workItems, normalizedQuery.asOf)
+    : undefined
   const agentUsage = analyticsQueryReadsAgentUsage(normalizedQuery)
     ? await readAuthorizedAnalyticsAgentUsage(
         principal,
@@ -852,6 +857,7 @@ async function executeNormalizedAnalyticsQuery(
           outcomes: analyticsQueryReadsAgentOutcomes(normalizedQuery),
         },
         normalizedQuery.asOf,
+        costAccess,
       )
     : undefined
   const workItemCosts = analyticsQueryReadsWorkItemCosts(normalizedQuery)
@@ -860,6 +866,7 @@ async function executeNormalizedAnalyticsQuery(
         selectAnalyticsWorkItemsCompletedInPeriod({ ...authorized, filter: normalizedQuery.filter, asOf: normalizedQuery.asOf }),
         authorized.workItems,
         normalizedQuery.asOf,
+        costAccess,
       )
     : undefined
   const earnedValue = analyticsQueryReadsEarnedValue(normalizedQuery)
@@ -930,6 +937,9 @@ async function executeAnalyticsEvidenceQuery(
     normalizedEvidence.asOf,
   )
   const evidenceQuery = { widgets: [{ metric: normalizedEvidence.metric }] }
+  const costAccess = analyticsQueryReadsCostScope(evidenceQuery)
+    ? await readAnalyticsAgentCostAccess(principal, authorized.workItems, normalizedEvidence.asOf)
+    : undefined
   const agentUsage = analyticsQueryReadsAgentUsage(evidenceQuery)
     ? await readAuthorizedAnalyticsAgentUsage(
         principal,
@@ -942,6 +952,7 @@ async function executeAnalyticsEvidenceQuery(
           outcomes: analyticsQueryReadsAgentOutcomes(evidenceQuery),
         },
         normalizedEvidence.asOf,
+        costAccess,
       )
     : undefined
   const workItemCosts = analyticsQueryReadsWorkItemCosts(evidenceQuery)
@@ -950,6 +961,7 @@ async function executeAnalyticsEvidenceQuery(
         selectAnalyticsWorkItemsCompletedInPeriod({ ...authorized, filter: normalizedEvidence.filter, asOf: normalizedEvidence.asOf }),
         authorized.workItems,
         normalizedEvidence.asOf,
+        costAccess,
       )
     : undefined
   return queryAnalyticsEvidence({

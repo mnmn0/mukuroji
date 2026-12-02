@@ -128,6 +128,50 @@ export function isAnalyticsReportTemplate(value: unknown): value is AnalyticsRep
 }
 
 /**
+ * Returns the scorecard template title of a Work Item cost widget for one aggregation, or
+ * `undefined` when the template has no title for that pair.
+ *
+ * @param metric - Metric of the widget.
+ * @param aggregation - Mean or median aggregation.
+ * @param t - Translator of the display locale.
+ * @returns The template title, or `undefined`.
+ */
+function scorecardCostTitle(
+  metric: AnalyticsMetricKey,
+  aggregation: 'mean' | 'median',
+  t: (key: MessageKey) => string,
+): string | undefined {
+  if (metric !== 'work-item-unit-cost' && metric !== 'work-item-agent-cost') return undefined
+  if (aggregation === 'mean') return `${t('analytics.scorecard.economics')} · ${t(metricLabelKeys[metric])}`
+  if (metric === 'work-item-unit-cost') return `${t('analytics.scorecard.economics')} · ${t('analytics.scorecard.unitCostMedian')}`
+  return undefined
+}
+
+/**
+ * Sets the mean or median aggregation of a Work Item cost widget. A title the scorecard template
+ * gave for the old aggregation follows the new one, so a template "median" card does not keep its
+ * label after switching to mean; a title the user wrote stays as it is.
+ *
+ * @param widget - Widget to change.
+ * @param aggregation - New aggregation.
+ * @param t - Translator of the display locale.
+ * @returns The changed widget.
+ */
+export function setWorkItemCostAggregation(
+  widget: AnalyticsWidget,
+  aggregation: 'mean' | 'median',
+  t: (key: MessageKey) => string,
+): AnalyticsWidget {
+  const next: AnalyticsWidget = { ...widget }
+  if (aggregation === 'median') next.aggregation = 'median'
+  else delete next.aggregation
+  const oldTitle = scorecardCostTitle(widget.metric, widget.aggregation ?? 'mean', t)
+  const newTitle = scorecardCostTitle(widget.metric, aggregation, t)
+  if (oldTitle !== undefined && newTitle !== undefined && widget.title === oldTitle) next.title = newTitle
+  return next
+}
+
+/**
  * Creates the widgets of the AI-driven development scorecard (ADR 0126): Flow, Quality, Autonomy,
  * and Economics, each with the metrics that observe it.
  *

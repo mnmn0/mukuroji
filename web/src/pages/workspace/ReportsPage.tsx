@@ -114,6 +114,8 @@ export function ReportsPage() {
   }))
   const [queryAsOf, setQueryAsOf] = useState(() => new Date().toISOString())
   const [hasStartedAdHoc, setHasStartedAdHoc] = useState(false)
+  // A report started from a template is a new ad-hoc draft, so the builder forgets the earlier draft's name and sharing.
+  const [adHocDraftId, setAdHocDraftId] = useState(0)
   const [evidence, setEvidence] = useState<AnalyticsEvidenceResponse>()
   const [evidenceInput, setEvidenceInput] = useState<AnalyticsEvidenceInput>()
   const [isEvidenceLoading, setIsEvidenceLoading] = useState(false)
@@ -841,7 +843,7 @@ export function ReportsPage() {
           />
         </div>
         <AnalyticsWorkbench
-          key={`${selectedReport?.id ?? 'ad-hoc'}:${selectedReport?.revision ?? 0}`}
+          key={`${selectedReport?.id ?? `ad-hoc-${adHocDraftId}`}:${selectedReport?.revision ?? 0}`}
           builder={routeState.builder}
           {...(calendarSettings ? { calendarSettings } : {})}
           calendarSettingsFailed={Boolean(calendarSettingsError)}
@@ -997,6 +999,7 @@ export function ReportsPage() {
           }}
           onStartTemplate={(template) => {
             setHasStartedAdHoc(true)
+            setAdHocDraftId((id) => id + 1)
             refreshQuery({
               asOf: undefined,
               builder: false,

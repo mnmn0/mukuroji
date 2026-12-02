@@ -15,7 +15,7 @@ import {
 import { isSoftwareFactoryDeployed } from '../../infrastructure/config/software-factory'
 import { mapInOrderWithConcurrency } from './agent-run-access'
 import { readAgentRunUsage } from './agent-run-usage-access'
-import { readAnalyticsAgentCostAccess } from './analytics-agent-usage'
+import { readAnalyticsAgentCostAccess, type AnalyticsAgentCostAccess } from './analytics-agent-usage'
 import { requireAppDependencies, workItemDependencies, workspaceDependencies } from './app-dependencies'
 import type { WorkspacePrincipal } from './project-access'
 
@@ -216,6 +216,8 @@ async function addAgentCosts(
  * @param completed - Authorized Work Items effectively completed in the query period.
  * @param scopeWorkItems - Every authorized Work Item of the query scope, for the cost scope keys.
  * @param asOf - As-of time of the query.
+ * @param costAccess - Whose cost the viewer may see, when the caller already read it for the whole
+ *   query, so an `agent-cost` widget and these costs share one decision and one snapshot scope.
  * @returns The costs.
  * @throws AnalyticsError with `413` when the managed Teams completed more than
  *   {@link MAX_ANALYTICS_WORK_ITEM_COST_WORK_ITEMS} Work Items, a Team has more time entries than
@@ -227,8 +229,9 @@ export async function readAuthorizedAnalyticsWorkItemCosts(
   completed: readonly CanonicalWorkItem[],
   scopeWorkItems: readonly CanonicalWorkItem[],
   asOf: string,
+  costAccess?: AnalyticsAgentCostAccess,
 ): Promise<AnalyticsWorkItemCosts> {
-  const access = await readAnalyticsAgentCostAccess(principal, scopeWorkItems, asOf)
+  const access = costAccess ?? await readAnalyticsAgentCostAccess(principal, scopeWorkItems, asOf)
   const managedTeamIds = access.wholeTeamIds
   const counted = completed.filter((item) => managedTeamIds.has(item.teamId))
   if (counted.length > MAX_ANALYTICS_WORK_ITEM_COST_WORK_ITEMS) {

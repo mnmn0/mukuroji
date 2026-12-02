@@ -218,6 +218,7 @@ export const analyticsMessages = {
   'analytics.metricDescription.remainingScope': 'Work Items not completed or canceled at the as-of time.',
   'analytics.metricDescription.cumulativeFlow': 'Daily Work Item counts by status category.',
   'analytics.value.unavailable': 'Unavailable',
+  'analytics.value.currencyUnknown': 'currency unknown',
   'analytics.value.hours': '{value} hours',
   'analytics.value.perWeek': '{value} / week',
   'analytics.value.hoursPerWeek': '{value} h / week',

@@ -568,6 +568,16 @@ describe('Analytics metric engine', () => {
     // A USD Workspace adds the AI cost in cents.
     const dollars = createTestAnalyticsSnapshot({ workItems, events, query: createQuery(widgets), workItemCosts: costs('USD') })
     expect(dollars.widgets[0]?.value).toBe(roundTo((10 + 90 + 3) / 3))
+    // An AI cost below one cent is kept until the summary is rounded.
+    const subCentCosts: AnalyticsWorkItemCosts = {
+      ...costs('USD'),
+      workItems: new Map([
+        ['core\0cheap', { laborCostMinor: 0, otherCurrencyEntries: 0, agentCostMicroUsd: 4_000, agentCostLowerBound: false }],
+      ]),
+    }
+    const subCent = createTestAnalyticsSnapshot({ workItems, events, query: createQuery(widgets), workItemCosts: subCentCosts })
+    expect(subCent.widgets[0]?.value).toBe(roundTo(0.004 / 3))
+    expect(subCent.widgets[2]?.value).toBe(roundTo(0.004 / 3))
     // The cost scope keys enter the permission scope.
     expect(dollars.permissionScopeHash).not.toBe(
       createTestAnalyticsSnapshot({ workItems, events, query: createQuery(widgets), workItemCosts: { ...costs('USD'), costScopeKeys: [] } }).permissionScopeHash,

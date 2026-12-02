@@ -67,6 +67,7 @@ import {
   ANALYTICS_REPORT_TEMPLATES,
   analyticsReportTemplateLabelKeys,
   isAnalyticsReportTemplate,
+  setWorkItemCostAggregation,
   type AnalyticsReportTemplate,
 } from '../model/defaults'
 import { listAnalyticsScheduleWeekdays } from '../model/scheduleWeekdays'
@@ -2347,12 +2348,11 @@ function AnalyticsWidgetEditor({
             className="workbench-input min-h-9 px-2"
             data-testid="analytics-widget-aggregation"
             value={widget.aggregation ?? 'mean'}
-            onChange={(event) => {
-              const next = { ...widget }
-              if (event.target.value === 'median') next.aggregation = 'median'
-              else delete next.aggregation
-              onChange(next)
-            }}
+            onChange={(event) => onChange(setWorkItemCostAggregation(
+              widget,
+              event.target.value === 'median' ? 'median' : 'mean',
+              t,
+            ))}
           >
             <option value="mean">{t('analytics.aggregation.mean')}</option>
             <option value="median">{t('analytics.aggregation.median')}</option>
@@ -2497,6 +2497,7 @@ function AnalyticsResultWidget({
           <AnalyticsTable
             groupBy={widget?.groupBy}
             groupLabelLookup={groupLabelLookup}
+            locale={locale}
             result={result}
             t={t}
           />
@@ -2753,6 +2754,7 @@ function isDrawableChartValue(value: number | null): value is number {
 function AnalyticsTable({
   groupBy,
   groupLabelLookup,
+  locale,
   result,
   t,
 }: {
@@ -2760,6 +2762,8 @@ function AnalyticsTable({
   groupBy: AnalyticsGroupBy | undefined
   /** Resolves Team, Project, and Work Item Type names. */
   groupLabelLookup: AnalyticsGroupLabelLookup
+  /** Display locale, for money values. */
+  locale: Locale
   result: AnalyticsWidgetResult
   t: ReturnType<typeof createTranslator>
 }) {
@@ -2799,7 +2803,7 @@ function AnalyticsTable({
               </th>
               {columns.map((column) => (
                 <td className="px-3 py-3 tabular-nums text-[var(--workbench-muted)]" key={column}>
-                  {formatTableValue(resolveTableValueName(column, row.values, groupLabelLookup))}
+                  {formatTableCell(column, resolveTableValueName(column, row.values, groupLabelLookup), result, locale, t)}
                 </td>
               ))}
             </tr>
@@ -3513,6 +3517,31 @@ function resolveTableValueName(
       value
   }
   return value
+}
+
+/**
+ * Formats one table cell. The value of a Work Item cost row names its currency: the Workspace
+ * currency of a `money` result, or US dollars of a `usd` one (ADR 0126).
+ *
+ * @param column - Column key.
+ * @param value - Cell value.
+ * @param result - Widget result the row belongs to.
+ * @param locale - Display locale.
+ * @param t - Translator.
+ * @returns The formatted cell.
+ */
+function formatTableCell(
+  column: string,
+  value: string | number | boolean | null | undefined,
+  result: AnalyticsWidgetResult,
+  locale: Locale,
+  t: ReturnType<typeof createTranslator>,
+) {
+  if (column !== 'value' || typeof value !== 'number' || !isWorkItemCostMetric(result.metric)) return formatTableValue(value)
+  if (result.definition.unit === 'money' && result.currency === undefined) {
+    return `${formatTableValue(value)} (${t('analytics.value.currencyUnknown')})`
+  }
+  return formatMetricValue(value, result.definition.unit, locale, t, result.currency)
 }
 
 function formatTableValue(value: string | number | boolean | null | undefined) {

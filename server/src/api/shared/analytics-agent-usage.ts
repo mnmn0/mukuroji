@@ -138,6 +138,8 @@ async function collectTeamFinishedRuns(
  * @param period - Normalized query period; its end is already capped at the as-of time.
  * @param options - Which parts of the runs the query reads.
  * @param asOf - As-of time of the query, which bounds the Work Items of the cost scope keys.
+ * @param costAccess - Whose cost the viewer may see, when the caller already read it for the whole
+ *   query; otherwise it is read here when `options.cost` is set.
  * @returns The usage, or undefined when the deployment has no Software factory.
  * @throws AnalyticsError with `413` when the period holds more than
  *   {@link MAX_ANALYTICS_AGENT_USAGE_RUNS} finished runs of the authorized Work Items.
@@ -149,6 +151,7 @@ export async function readAuthorizedAnalyticsAgentUsage(
   period: { from: string; to: string },
   options: AnalyticsAgentUsageReadOptions,
   asOf: string,
+  costAccess?: AnalyticsAgentCostAccess,
 ): Promise<AnalyticsAgentUsage | undefined> {
   if (!isSoftwareFactoryDeployed()) return undefined
   const workItemIdsByTeam = new Map<string, Set<string>>()
@@ -165,7 +168,7 @@ export async function readAuthorizedAnalyticsAgentUsage(
   for (const [teamId, workItemIds] of teams) {
     await collectTeamFinishedRuns(principal.directoryId, teamId, workItemIds, since, until, references, budget)
   }
-  const costAccess = options.cost ? await readAnalyticsAgentCostAccess(principal, scopeWorkItems, asOf) : undefined
+  const access = !options.cost ? undefined : costAccess ?? await readAnalyticsAgentCostAccess(principal, scopeWorkItems, asOf)
   const projectIds = new Map(workItems.map((item) => [`${item.teamId}\0${item.id}`, item.assignedProjectId]))
   const outcomes = options.outcomes ? await readAnalyticsAgentRunOutcomes(principal.directoryId, references) : undefined
   const usages = !options.usage ? [] : await mapInOrderWithConcurrency(references, AGENT_USAGE_READ_CONCURRENCY, async ({ teamId, entry }) => {
@@ -175,7 +178,7 @@ export async function readAuthorizedAnalyticsAgentUsage(
     if (run.teamId !== teamId || run.workItemId !== entry.workItemId) throw createAgentRunIntegrityError()
     const finishedAt = run.finishedAt === undefined ? Number.NaN : Date.parse(run.finishedAt)
     if (!Number.isFinite(finishedAt)) return undefined
-    const costVisible = costAccess?.teams.get(teamId)?.allows(run, projectIds.get(`${teamId}\0${run.workItemId}`)) ?? false
+    const costVisible = access?.teams.get(teamId)?.allows(run, projectIds.get(`${teamId}\0${run.workItemId}`)) ?? false
     const usage = await readAgentRunUsage(principal.directoryId, run, costVisible)
     if (usage === undefined) return undefined
     const usageRun: AnalyticsAgentUsageRun = {
@@ -202,7 +205,7 @@ export async function readAuthorizedAnalyticsAgentUsage(
   }
   return {
     runs,
-    ...(costAccess === undefined ? {} : { costScopeKeys: costAccess.scopeKeys }),
+    ...(access === undefined ? {} : { costScopeKeys: access.scopeKeys }),
     ...(outcomes === undefined ? {} : { outcomes }),
   }
 }
@@ -247,7 +250,8 @@ async function readWorkItemRunOutcomes(
 /**
  * Reads the outcome of every listed finished run, with whether it was rework and whether it
  * completed on its own (ADR 0126). The run history is read once per Work Item. A run older than
- * the history read is still counted by its outcome, with its rework and autonomy unknown.
+ * the history read is still counted by its outcome, with its rework unknown and its autonomy
+ * decided from its own row.
  *
  * @param directoryId - Workspace ID.
  * @param references - Finished runs of the period on the authorized Work Items.
@@ -275,7 +279,9 @@ async function readAnalyticsAgentRunOutcomes(
       if (run.teamId !== group.teamId || run.workItemId !== group.workItemId) throw createAgentRunIntegrityError()
       const finishedAt = run.finishedAt === undefined ? Number.NaN : Date.parse(run.finishedAt)
       if (!Number.isFinite(finishedAt)) return undefined
-      const classification = history.classified.get(run.runId) ?? {}
+      // A run older than the history has no previous run read, but its own row may still decide autonomy.
+      const classification = history.classified.get(run.runId) ??
+        classifyAgentRunOutcomes({ runs: [run], runsComplete: false, reports: [] }).get(run.runId) ?? {}
       const outcome: AnalyticsAgentRunOutcome = { runId: run.runId, finishedAt, outcome: run.outcome, ...classification }
       return outcome
     })

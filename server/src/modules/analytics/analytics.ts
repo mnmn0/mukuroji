@@ -10,7 +10,6 @@ import {
 import {
   ANALYTICS_SCHEMA_VERSION,
   DEFAULT_WORK_ITEM_TYPE_ID,
-  agentCostMicroUsdToCents,
   analyticsEpochDayToDate,
   createSearchWorkItemTypeKey,
   deriveWorkItemRemainingEffortMinutes,
@@ -3359,7 +3358,8 @@ function calculateWorkItemCostMetric(
     const agentMicroUsd = cost?.agentCostMicroUsd ?? 0
     const value = metric === 'work-item-agent-cost'
       ? agentMicroUsd / 1_000_000
-      : ((cost?.laborCostMinor ?? 0) + (includeAgentCost ? agentCostMicroUsdToCents(agentMicroUsd) : 0)) /
+      // Fractions of a cent stay until the summary is rounded, so the unit cost matches the AI cost.
+      : ((cost?.laborCostMinor ?? 0) + (includeAgentCost ? agentMicroUsd / 10_000 : 0)) /
         10 ** (costs?.currencyFractionDigits ?? 2)
     return { fact, value: roundMetric(value) }
   })

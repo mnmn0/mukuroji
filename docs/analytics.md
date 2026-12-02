@@ -294,7 +294,7 @@ Software factory のない環境と定期配信の runner では、agent-tokens 
 
 - `work-item-unit-cost`（unit `money`）：Work Item に付けた工数 entry の原価（billable で単価のある entry の
   時間 × 単価。予算実績と同じ数え方）を Workspace の既定通貨（tenant profile の `defaultCurrency`）で足します。
-  通貨が USD の Workspace では、その Work Item の Agent Run の推定費用を cent に丸めて足します。widget result の
+  通貨が USD の Workspace では、その Work Item の Agent Run の推定費用を足します（1 cent 未満も残し、集計後の値だけを丸めます）。widget result の
   `currency` が通貨で、値は minor unit ではなく通貨の単位（円、ドル）です。CSV の metric 名と PDF の単位にも通貨を書きます。
   `asOf` をまたぐ entry は `asOf` までの分だけ数えます。別の通貨の entry は件数を warning で返します。
 - `work-item-agent-cost`（unit `usd`）：その Work Item の `asOf` までに終わった Agent Run の推定費用。Run は新しい順に
@@ -346,8 +346,8 @@ EV は Work Item の今の進捗を使うので、`asOf` が 1 日より前の q
 `teamId\0projectId` を加え、一覧・export の再検証でも同じ規則で比べます。EVM のない query の hash は変わりません。
 定期配信の runner は EVM を読まず、widget は warning だけを返します（hash にも Project を加えません）。
 
-Software factory の Run の成功率・手戻り率・工程別の滞在時間は、まだ Analytics engine の metric ではなく、
-Factory board の期間サマリーとして別 API で計算します。定義は
+Software factory の Run の成功率・工程別の滞在時間は Analytics engine の metric ではなく、Factory board の期間サマリーとして
+別 API で計算します（手戻り率は Analytics の `agent-rework-rate` でも見られます）。定義は
 [Software factory の「期間サマリー」](software-factory.md#期間サマリーanalytics) を参照してください。
 
 ## Timezone and date boundaries
