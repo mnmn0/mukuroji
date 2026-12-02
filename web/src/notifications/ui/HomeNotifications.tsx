@@ -1,12 +1,10 @@
-import { useId, useState } from 'react'
+import { useEffect, useId, useRef, useState } from 'react'
 import type { Locale, MessageKey } from '../../shared/i18n/i18n'
 import type { InboxNotification } from '../api'
 import { resolveNotificationPath } from '../model/paths'
 import { resolveNotificationEventKey, resolveNotificationSummary } from '../model/notificationLabels'
+import { collapsedNotificationCount, resolveExpandedNotificationFocus } from '../model/homeNotifications'
 import type { NotificationInboxController } from '../mutations/useNotifications'
-
-/** Number of unread notifications Home shows before "show more". */
-const collapsedNotificationCount = 3
 
 /** Props of {@link HomeNotifications}. */
 export type HomeNotificationsProps = {
@@ -32,7 +30,24 @@ export type HomeNotificationsProps = {
 export function HomeNotifications({ controller, locale, onOpenPath, t }: HomeNotificationsProps) {
   const titleId = useId()
   const [expanded, setExpanded] = useState(false)
+  // Set when "show more" is pressed, so focus moves on instead of falling back to the page.
+  const focusAfterExpand = useRef(false)
+  const groupRef = useRef<HTMLElement>(null)
   const notifications = controller.notifications.filter((notification) => notification.state === 'unread')
+  const shownCount = expanded ? notifications.length : Math.min(notifications.length, collapsedNotificationCount)
+  useEffect(() => {
+    if (!focusAfterExpand.current) return
+    const target = resolveExpandedNotificationFocus(shownCount, controller.hasMore, controller.isLoadingMore)
+    if (target === 'wait') return
+    focusAfterExpand.current = false
+    const group = groupRef.current
+    if (!group) return
+    const selector = target === 'load-more'
+      ? '[data-home-notifications-load-more]'
+      : `[data-home-notification-index="${target}"]`
+    const element = group.querySelector(selector)
+    if (element instanceof HTMLElement) element.focus()
+  }, [controller.hasMore, controller.isLoadingMore, expanded, shownCount])
   if (controller.hasLoadError && notifications.length === 0) {
     return <HomeNotificationsLoadError onRetry={() => void controller.refresh()} t={t} />
   }
@@ -41,7 +56,7 @@ export function HomeNotifications({ controller, locale, onOpenPath, t }: HomeNot
   const hiddenCount = Math.max(controller.unreadCount, notifications.length) - shown.length
 
   return (
-    <section aria-labelledby={titleId} className="grid gap-2" data-testid="home-group-notifications">
+    <section aria-labelledby={titleId} className="grid gap-2" data-testid="home-group-notifications" ref={groupRef}>
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h2 className="flex items-center gap-2 text-app-body font-semibold text-[var(--workbench-text)]" id={titleId}>
           {t('workspace.home.group.notifications')}
@@ -73,9 +88,10 @@ export function HomeNotifications({ controller, locale, onOpenPath, t }: HomeNot
       ) : null}
       <div className="overflow-hidden rounded-lg border border-[var(--workbench-border)] bg-[var(--workbench-surface)]">
         <ul className="divide-y divide-[var(--workbench-border)]">
-          {shown.map((notification) => (
+          {shown.map((notification, index) => (
             <HomeNotificationRow
               key={notification.id}
+              index={index}
               disabled={controller.pendingNotificationId === notification.id}
               locale={locale}
               notification={notification}
@@ -94,6 +110,7 @@ export function HomeNotifications({ controller, locale, onOpenPath, t }: HomeNot
             className="block min-h-[44px] w-full border-t border-[var(--workbench-border)] px-4 text-left text-app-meta font-semibold text-[var(--workbench-primary-text)] hover:bg-[var(--workbench-surface-muted)]"
             onClick={() => {
               setExpanded(true)
+              focusAfterExpand.current = true
               if (controller.hasMore) void controller.loadMore()
             }}
             type="button"
@@ -104,6 +121,7 @@ export function HomeNotifications({ controller, locale, onOpenPath, t }: HomeNot
         {(expanded || shown.length === 0) && controller.hasMore ? (
           <button
             className="block min-h-[44px] w-full border-t border-[var(--workbench-border)] px-4 text-left text-app-meta font-semibold text-[var(--workbench-primary-text)] hover:bg-[var(--workbench-surface-muted)] disabled:opacity-50"
+            data-home-notifications-load-more=""
             disabled={controller.isLoadingMore}
             onClick={() => void controller.loadMore()}
             type="button"
@@ -122,9 +140,11 @@ export function HomeNotifications({ controller, locale, onOpenPath, t }: HomeNot
  * @param props - Notification, its open action, and labels.
  * @returns The list item.
  */
-function HomeNotificationRow({ disabled, locale, notification, onOpen, t }: {
+function HomeNotificationRow({ disabled, index, locale, notification, onOpen, t }: {
   /** Whether the row's update is in flight. */
   disabled: boolean
+  /** Position of the row in the shown list, used to move focus after expanding. */
+  index: number
   /** Reader's language. */
   locale: Locale
   /** Notification shown in the row. */
@@ -141,6 +161,7 @@ function HomeNotificationRow({ disabled, locale, notification, onOpen, t }: {
     <li data-testid={`home-notification-${notification.id.replaceAll(/[^a-z0-9-]+/gi, '-').toLowerCase()}`}>
       <button
         className="grid w-full gap-0.5 px-4 py-3 text-left hover:bg-[var(--workbench-surface-muted)] disabled:opacity-60"
+        data-home-notification-index={index}
         disabled={disabled}
         onClick={onOpen}
         type="button"
