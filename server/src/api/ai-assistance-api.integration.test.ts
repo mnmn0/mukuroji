@@ -24,6 +24,8 @@ import { AiAssistanceError } from '../modules/ai-assistance'
 import { InMemoryPlanningClient } from '../modules/planning/planning'
 import type { TriageCompositionClient } from '../app/composition/app-dependencies'
 import { InMemoryEnterpriseIdentityClient } from '../modules/enterprise-identity/enterprise-identity'
+import { InMemoryGitHubActivityStore, InMemoryGitHubIntegrationStore } from '../modules/github-integration'
+import { toGitHubActivityRecord } from '../modules/github-integration/domain/activity'
 import { InMemorySlackIngestStore } from '../modules/slack-ingest/adapter-out/in-memory/in-memory-slack-ingest-store'
 import type { RequestIntakeClient } from '../modules/request-intake'
 import type { TeamIssueResponseItem } from '../modules/work-items'
@@ -2275,6 +2277,182 @@ describe('AI assistance API composition', () => {
 
     expect(response.status).toBe(201)
     expect(reason).toBe('permission-changed')
+  })
+
+  /**
+   * Installs in-memory GitHub stores with repository 42 linked to the core Team and one ingested
+   * pull request in it.
+   *
+   * @returns The stores and the pull request's source reference.
+   */
+  async function installGitHubSource() {
+    const workspaceId = 'user#demo@example.com'
+    const store = new InMemoryGitHubIntegrationStore()
+    const activity = InMemoryGitHubActivityStore.forLinks(store)
+    const link = {
+      installationId: '7',
+      repositoryId: '42',
+      repository: 'acme/app',
+      private: true,
+      teamId: 'core-team',
+      revision: 1,
+      linkedAt: new Date().toISOString(),
+    }
+    await store.saveRepositoryLink({ workspaceId, record: link })
+    const now = new Date().toISOString()
+    await activity.putActivity(workspaceId, toGitHubActivityRecord({
+      repositoryId: '42',
+      repository: 'acme/app',
+      itemType: 'issue',
+      itemId: '9',
+      kind: 'pull-request',
+      number: 9,
+      title: 'Fix CORE-7 login timeout',
+      text: 'The release waits for the login fix.',
+      url: 'https://github.com/acme/app/pull/9',
+      state: 'open',
+      updatedAt: now,
+      syncedAt: now,
+    }, new Map()), 1)
+    const integration = getTestAppDependencies().workItems.githubIntegration
+    setTestAppDependencies({
+      githubIntegration: { ...integration, store, activity: { ...integration.activity, store: activity } },
+    })
+    return {
+      workspaceId,
+      store,
+      activity,
+      link,
+      source: { type: 'github-activity', repositoryId: '42', itemType: 'issue', itemId: '9', expectedRevision: 1 },
+    }
+  }
+
+  test('answers a question from a GitHub pull request in a repository the member can read', async () => {
+    configureFakeProjectClients(true)
+    const { source } = await installGitHubSource()
+    let prompt: string | undefined
+    let citations: unknown
+    setTestAppDependencies({
+      aiAssistanceService: createAiService({
+        async generate(actor, request, authorization) {
+          const resolved = await authorization.resolveContext({ actor, request })
+          prompt = resolved.promptContext
+          citations = resolved.citations
+          return createWithheldGeneration(request.task, 'source-changed')
+        },
+      }),
+    })
+
+    const response = await app.request('/api/ai-assistance/generations', {
+      method: 'POST',
+      headers: { ...createAiHeaders(), 'Idempotency-Key': 'ai-ask-github' },
+      body: JSON.stringify({ task: 'ask', locale: 'en', question: 'Why was the release delayed?', sources: [source] }),
+    })
+
+    expect(response.status).toBe(201)
+    expect(prompt).toContain('The release waits for the login fix.')
+    expect(citations).toEqual([expect.objectContaining({
+      sourceType: 'github-activity',
+      label: 'acme/app#9 Fix CORE-7 login timeout',
+      href: '/teams/core-team/overview',
+      externalUrl: 'https://github.com/acme/app/pull/9',
+      capturedRevision: 1,
+    })])
+  })
+
+  test('withholds a question answer after its GitHub repository is unlinked', async () => {
+    configureFakeProjectClients(true)
+    const { workspaceId, store, link, source } = await installGitHubSource()
+    let reason: string | undefined
+    setTestAppDependencies({
+      aiAssistanceService: createAiService({
+        async generate(actor, request, authorization) {
+          const resolved = await authorization.resolveContext({ actor, request })
+          await store.deleteRepositoryLink({ workspaceId, record: link, now: new Date().toISOString() })
+          const current = await authorization.isAuthorizationCurrent({
+            actor,
+            request,
+            authorizationToken: resolved.authorizationToken,
+          })
+          reason = current.current ? undefined : current.reason
+          return createWithheldGeneration(request.task, 'source-changed')
+        },
+      }),
+    })
+
+    const response = await app.request('/api/ai-assistance/generations', {
+      method: 'POST',
+      headers: { ...createAiHeaders(), 'Idempotency-Key': 'ai-ask-unlinked-github' },
+      body: JSON.stringify({ task: 'ask', locale: 'en', question: 'Why was the release delayed?', sources: [source] }),
+    })
+
+    expect(response.status).toBe(201)
+    expect(reason).toBe('source-changed')
+  })
+
+  test('reports a question answer whose GitHub repository moved to a Team the member cannot read as a permission change', async () => {
+    configureFakeProjectClients(true)
+    const { workspaceId, store, link, source } = await installGitHubSource()
+    let reason: string | undefined
+    setTestAppDependencies({
+      aiAssistanceService: createAiService({
+        async generate(actor, request, authorization) {
+          const resolved = await authorization.resolveContext({ actor, request })
+          await store.saveRepositoryLink({
+            workspaceId,
+            record: { ...link, teamId: 'hidden-team', revision: 2 },
+            expectedRevision: 1,
+          })
+          const current = await authorization.isAuthorizationCurrent({
+            actor,
+            request,
+            authorizationToken: resolved.authorizationToken,
+          })
+          reason = current.current ? undefined : current.reason
+          return createWithheldGeneration(request.task, 'permission-changed')
+        },
+      }),
+    })
+
+    const response = await app.request('/api/ai-assistance/generations', {
+      method: 'POST',
+      headers: { ...createAiHeaders(), 'Idempotency-Key': 'ai-ask-moved-github' },
+      body: JSON.stringify({ task: 'ask', locale: 'en', question: 'Why was the release delayed?', sources: [source] }),
+    })
+
+    expect(response.status).toBe(201)
+    expect(reason).toBe('permission-changed')
+  })
+
+  test('refuses a GitHub source whose repository link revision changed before the question', async () => {
+    configureFakeProjectClients(true)
+    const { source } = await installGitHubSource()
+    let resolveError: unknown
+    setTestAppDependencies({
+      aiAssistanceService: createAiService({
+        async generate(actor, request, authorization) {
+          try {
+            await authorization.resolveContext({ actor, request })
+          } catch (error) {
+            resolveError = error
+          }
+          return createWithheldGeneration(request.task, 'source-changed')
+        },
+      }),
+    })
+
+    await app.request('/api/ai-assistance/generations', {
+      method: 'POST',
+      headers: { ...createAiHeaders(), 'Idempotency-Key': 'ai-ask-stale-github' },
+      body: JSON.stringify({
+        task: 'ask',
+        locale: 'en',
+        question: 'Why was the release delayed?',
+        sources: [{ ...source, expectedRevision: 2 }],
+      }),
+    })
+
+    expect(resolveError).toBeInstanceOf(AiAssistanceError)
   })
 
   test('refuses a Work Item source in a question when the member lacks work-items.read', async () => {

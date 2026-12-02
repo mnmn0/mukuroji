@@ -36,13 +36,13 @@ export function parseWorkspaceAskCandidatesRequest(value: unknown): WorkspaceAsk
 export type WorkspaceAskCandidate = {
   /** Source reference that a question generation may cite. */
   source: AiAskSource
-  /** Short label: a Work Item or Document title, or a Slack channel and author. */
+  /** Short label: a Work Item or Document title, a Slack channel and date, or a GitHub item. */
   title: string
   /** Bounded excerpt of the matching text. */
   excerpt?: string
   /** Application-relative location in Mukuroji. */
   href: string
-  /** Original location outside Mukuroji, such as a Slack permalink. */
+  /** Original location outside Mukuroji, such as a Slack permalink or a GitHub link. */
   externalUrl?: string
   /** ISO 8601 time the source was posted or last updated, when known. */
   occurredAt?: string
@@ -52,9 +52,9 @@ export type WorkspaceAskCandidate = {
 export const WORKSPACE_ASK_MAX_EXTERNAL_URL_LENGTH = 2_000
 
 /**
- * Accepts only the original location of a known external source: an https Slack link with no
- * user name, password, or port. Every producer and consumer of `externalUrl` applies it, so a
- * candidate or citation never points an agent or member anywhere else (ADR 0124).
+ * Accepts only the original location of a known external source: an https Slack or GitHub link
+ * with no user name, password, or port. Every producer and consumer of `externalUrl` applies it,
+ * so a candidate or citation never points an agent or member anywhere else (ADR 0124, 0128).
  *
  * @param value - Link to check.
  * @returns Whether the link may be shown or followed as a source's original location.
@@ -63,8 +63,9 @@ export function isWorkspaceAskExternalUrl(value: unknown): value is string {
   if (typeof value !== 'string' || value.length > WORKSPACE_ASK_MAX_EXTERNAL_URL_LENGTH) return false
   try {
     const url = new URL(value)
+    const hostname = url.hostname.toLowerCase()
     return url.protocol === 'https:' && url.username === '' && url.password === '' && url.port === '' &&
-      url.hostname.toLowerCase().endsWith('.slack.com')
+      (hostname.endsWith('.slack.com') || hostname === 'github.com')
   } catch {
     return false
   }
@@ -85,6 +86,72 @@ export type WorkspaceAskCandidatesResponse = {
    * comment, and Document, so a matching source may exist that is not listed. Fewer or more
    * specific terms narrow the search.
    */
+  incomplete?: true
+  /** What happened around the named Work Item, present with {@link WorkspaceAskCandidatesResponse.workItemKey}. */
+  timeline?: WorkspaceAskTimeline
+}
+
+/** Most events one Work Item timeline returns; the newest are kept. */
+export const WORKSPACE_ASK_TIMELINE_MAX_EVENTS = 30
+
+/** Kinds of events in a Work Item timeline. */
+export const WORKSPACE_ASK_TIMELINE_EVENT_KINDS = [
+  'work-item-created',
+  'work-item-updated',
+  'github-activity',
+  'slack-message',
+  'agent-run',
+] as const
+
+/** Kind of one Work Item timeline event. */
+export type WorkspaceAskTimelineEventKind = (typeof WORKSPACE_ASK_TIMELINE_EVENT_KINDS)[number]
+
+/** One dated event around a Work Item (ADR 0128). */
+export type WorkspaceAskTimelineEvent = {
+  /** ISO 8601 time of the event. */
+  at: string
+  /** What happened. */
+  kind: WorkspaceAskTimelineEventKind
+  /** Short label: the Work Item, a GitHub item, a Slack channel, or an agent. */
+  title: string
+  /** Application-relative location in Mukuroji. */
+  href: string
+  /** Original location outside Mukuroji: a Slack permalink or a GitHub link. */
+  externalUrl?: string
+}
+
+/** Time recorded on a Work Item by every member, in the Projects the caller can read. */
+export type WorkspaceAskTimelineEffort = {
+  /** Minutes recorded. */
+  recordedMinutes: number
+  /** Time entries counted. */
+  entryCount: number
+  /** Start of the period read: the Work Item's creation, or the read limit when it is older. */
+  since: string
+}
+
+/** Agent Runs of a Work Item and the AI cost the caller may see. */
+export type WorkspaceAskTimelineAgentRuns = {
+  /** Runs counted, newest first up to the read limit. */
+  count: number
+  /**
+   * Estimated AI cost in US dollars of the counted runs whose cost the caller may see (ADR 0111);
+   * absent when the caller may see none.
+   */
+  estimatedCostUsd?: number
+  /** Present when the cost leaves out runs the caller may not see or usage still arriving. */
+  costPartial?: true
+}
+
+/** Work Item timeline returned with candidates when the question names a key (ADR 0128). */
+export type WorkspaceAskTimeline = {
+  /** Events oldest first, at most {@link WORKSPACE_ASK_TIMELINE_MAX_EVENTS}. */
+  events: WorkspaceAskTimelineEvent[]
+  /** Recorded time; absent when the caller cannot read the Team's time records. */
+  effort?: WorkspaceAskTimelineEffort
+  /** Agent Runs and their AI cost. */
+  agentRuns: WorkspaceAskTimelineAgentRuns
+  /** Present when a read limit cut events, time entries, or runs, so totals are a lower bound. */
   incomplete?: true
 }
 

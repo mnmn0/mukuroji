@@ -10,6 +10,7 @@ export {
   GITHUB_REPOSITORY_LINK_ENTRY_TYPE,
   readGitHubNotificationPullRequest,
 } from './domain/notification-scope'
+export type { GitHubActivityRecord } from './domain/activity'
 export type { GitHubPullRequestSnapshot } from './domain/pull-request-snapshot'
 export type {
   GitHubActivityGateway,
@@ -34,7 +35,12 @@ export {
   saveGitHubLogin,
   saveGitHubRepositoryLink,
 } from './application/pull-request-inbox'
-export { listWorkItemGitHubActivity } from './application/activity-read'
+export {
+  listReadableWorkItemGitHubActivity,
+  listWorkItemGitHubActivity,
+  readGitHubActivitySource,
+  type ReadableGitHubActivity,
+} from './application/activity-read'
 export { readGitHubWebhookBody } from './adapter-in/http/webhook-body'
 export {
   createGitHubReconcileHandler,
@@ -48,6 +54,8 @@ export {
 export { DynamoDbGitHubNotificationReader } from './adapter-out/dynamodb/github-notification-reader'
 export {
   DynamoDbGitHubActivityStore,
+  GITHUB_ACTIVITY_ENTRY_TYPE,
+  githubActivityRecordKey,
   InMemoryGitHubActivityStore,
 } from './adapter-out/dynamodb/github-activity-store'
 export {

@@ -326,7 +326,7 @@ function AiCitationList({ citations, t, titleId }: AiCitationListProps) {
               </a>
               {citation.externalUrl && isExternalSourceUrl(citation.externalUrl) ? (
                 <a className="inline-flex min-h-[44px] items-center gap-2 text-app-caption font-semibold text-[var(--workbench-primary-text)] underline-offset-2 hover:underline" href={citation.externalUrl} rel="noreferrer noopener" target="_blank">
-                  <span>{t('ai.review.openSlack')}</span>
+                  <span>{t(citation.sourceType === 'github-activity' ? 'ai.review.openGitHub' : 'ai.review.openSlack')}</span>
                   <ExternalLinkIcon className="h-3.5 w-3.5 fill-none stroke-current stroke-2" />
                 </a>
               ) : null}

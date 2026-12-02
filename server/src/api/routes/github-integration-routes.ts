@@ -22,14 +22,12 @@ import {
   saveGitHubRepositoryLink,
   type GitHubIntegrationErrorCategory,
 } from '../../modules/github-integration'
-import { ProjectDataError } from '../../modules/directory'
 import { workItemDependencies, workspaceDependencies } from '../shared/app-dependencies'
+import { canReadGitHubRepositoryLink } from '../shared/github-repository-link-access'
 import { readBearerAccessToken, readJson } from '../shared/http'
 import {
-  canAccessAssignedProject,
   createApiMutationContext,
   listPermittedTeams,
-  requireTeamPermission,
   requireWorkspaceAdministration,
   requireWorkspaceBusinessRead,
   toProjectDataErrorResponse,
@@ -192,7 +190,7 @@ export function registerGitHubIntegrationRoutes(routeApp: Hono): void {
         { links: integration.store, store: integration.activity.store },
         principal.directoryId,
         key,
-        { canReadLink: (link) => canReadLink(principal, link) },
+        { canReadLink: (link) => canReadGitHubRepositoryLink(principal, link) },
       ))
     })
   })
@@ -251,26 +249,6 @@ async function withPrincipal(c: Context, handler: (principal: WorkspacePrincipal
       return c.json({ code: error.code, message: error.message }, status)
     }
     return toProjectDataErrorResponse(c, error)
-  }
-}
-
-/**
- * Reports whether the caller is a viewer of a repository link's Team, and of its Project when the
- * link names one.
- *
- * @param principal - Caller.
- * @param link - Current link.
- * @param link.teamId - Linked Team.
- * @param link.projectId - Linked Project, if any.
- * @returns Whether the caller may read the repository's ingested activity.
- */
-async function canReadLink(principal: WorkspacePrincipal, link: { teamId: string, projectId?: string }): Promise<boolean> {
-  try {
-    const context = await requireTeamPermission(principal, link.teamId, 'viewer')
-    return link.projectId === undefined || canAccessAssignedProject(principal, context, link.projectId, 'viewer')
-  } catch (error) {
-    if (error instanceof ProjectDataError && (error.status === 403 || error.status === 404)) return false
-    throw error
   }
 }
 
