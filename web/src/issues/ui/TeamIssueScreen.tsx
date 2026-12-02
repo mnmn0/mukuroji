@@ -17,10 +17,8 @@ import {
   useRef,
   useState,
 } from 'react'
-import { MobileSidebarButton } from '../../shared/ui/sidebar'
 import { createTranslator } from '../../shared/i18n/i18n'
 import { type TeamIssue, type UpdateTeamIssueInput } from '../api'
-import { useWorkspaceSidebarController } from '../../shared/ui/sidebar'
 import { createWorkItemDependencySummaries } from '../../work-items/model/workItemDependencies'
 import { WorkItemDefinitionFilters } from '../../work-items/ui/WorkItemDefinitionFilters'
 import {
@@ -257,7 +255,6 @@ export function TeamIssueScreen({
   workspaceMembers = emptyWorkspaceMembers,
 }: TeamIssueScreenProps) {
   const t = useMemo(() => createTranslator(locale), [locale])
-  const { openMobileSidebar } = useWorkspaceSidebarController()
   const [localViewMode, setLocalViewMode] = useState<IssueViewMode>(initialViewMode)
   const [calendarMonth, setCalendarMonth] = useState(() => getCurrentTaskMonth())
   const [localSearchQuery, setLocalSearchQuery] = useState('')
@@ -1558,10 +1555,6 @@ export function TeamIssueScreen({
         <header className="workbench-header flex-none px-[clamp(20px,3vw,34px)] py-4">
           <div className="flex min-w-0 flex-wrap items-start justify-between gap-4">
             <div className="flex min-w-0 items-start gap-3">
-              <MobileSidebarButton
-                label={t('sidebar.mobileOpen')}
-                onClick={openMobileSidebar}
-              />
               <div className="min-w-0">
                 <p className="workbench-eyebrow">
                   {t('issues.eyebrow')}

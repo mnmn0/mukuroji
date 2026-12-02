@@ -1,6 +1,5 @@
 import type { KeyboardEvent, ReactNode } from 'react'
 import { ChevronIcon } from '../../shared/ui/icons'
-import { MobileSidebarButton } from '../../shared/ui/sidebar'
 import type { MessageKey } from '../../shared/i18n/i18n'
 import type { CanonicalWorkItem } from '@mukuroji/contracts'
 import {
@@ -23,8 +22,6 @@ export type TaskHeaderProps = {
   isCreateTaskOpen: boolean
   /** Changes the inline create form visibility when creation is permitted. */
   onCreateTaskOpenChange?: (isOpen: boolean) => void
-  /** Opens the mobile workspace sidebar. */
-  onMobileSidebarOpen: () => void
   /** Adds or removes the displayed Project from quick access. */
   onProjectQuickAccessToggle?: () => void
   /** Opens the Project overview, when the Project's Team is known. */
@@ -55,7 +52,6 @@ export function TaskHeader({
   isProjectQuickAccessSaving = false,
   isCreateTaskOpen,
   onCreateTaskOpenChange,
-  onMobileSidebarOpen,
   onOpenProjectOverview,
   onProjectQuickAccessToggle,
   onTabChange,
@@ -102,7 +98,6 @@ export function TaskHeader({
     <header className="workbench-header flex-none">
       <div className="flex min-h-[68px] items-center justify-between gap-4 px-[clamp(18px,2.5vw,30px)] py-3">
         <div className="flex min-w-0 items-center gap-3">
-          <MobileSidebarButton label={t('sidebar.mobileOpen')} onClick={onMobileSidebarOpen} />
           <div className="min-w-0">
             <nav
               aria-label={t('tasks.breadcrumb.aria')}

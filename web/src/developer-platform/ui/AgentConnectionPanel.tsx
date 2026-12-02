@@ -187,7 +187,7 @@ function Step(props: { number: number; title: string; children: React.ReactNode 
       <h2 className="flex items-center gap-3 text-base font-semibold text-[var(--workbench-text)]" id={titleId}>
         <span
           aria-hidden="true"
-          className="grid h-7 w-7 flex-none place-items-center rounded-full bg-[var(--workbench-primary)] text-xs font-semibold text-white"
+          className="grid h-7 w-7 flex-none place-items-center rounded-full bg-[var(--workbench-primary)] text-xs font-semibold text-[var(--workbench-on-primary)]"
         >
           {props.number}
         </span>
@@ -209,7 +209,7 @@ function DownloadStep({ t, choices, onChoicesChange }: AgentConnectionPanelProps
     <Step number={1} title={t('agents.connect.downloadTitle')}>
       <p className="text-sm leading-6 text-[var(--workbench-muted)]">{t('agents.connect.downloadDescription')}</p>
       <a
-        className="w-fit text-sm font-medium text-[var(--workbench-primary)] underline underline-offset-2"
+        className="w-fit text-sm font-medium text-[var(--workbench-primary-text)] underline underline-offset-2"
         href={MCP_RELEASE_URL}
         rel="noreferrer"
         target="_blank"

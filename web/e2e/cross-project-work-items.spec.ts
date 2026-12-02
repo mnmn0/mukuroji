@@ -123,9 +123,7 @@ async function mockWorkspace(page: Page, savedViews: SavedTaskView[] = []) {
 test('Issue #381: lists Work Items across Projects, filters by contributor, and keeps the view in the URL', async ({ page }) => {
   const listQueries = await mockWorkspace(page)
 
-  await page.goto('/home')
-  await page.getByRole('navigation', { name: 'Global navigation' }).getByRole('button', { name: 'Work items', exact: true }).click()
-  await expect(page).toHaveURL(/\/work-items$/)
+  await page.goto('/work-items')
 
   const list = page.getByTestId('cross-project-work-items')
   const groups = page.getByTestId('cross-project-work-item-group')

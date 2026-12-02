@@ -1,5 +1,7 @@
 # Workspace UI refinement
 
+> 配色・サイドバー・ヘッダーの決めごとは [ui-redesign-851.md](ui-redesign-851.md) に置き換えました（#851）。
+
 The shared application shell and everyday work views now use a quieter hierarchy:
 summary first, actionable work second, waiting work alongside it. A 256px forest-green
 sidebar leaves more room for content, with a restrained selected state and unread badge.

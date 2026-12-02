@@ -6,8 +6,6 @@ import {
 } from '../../auth/session'
 import { RelatedDocuments } from '../../documents/ui/RelatedDocuments'
 import {
-  MobileSidebarButton,
-  useWorkspaceSidebarController,
 } from '../../shared/ui/sidebar'
 import {
   createTranslator,
@@ -30,7 +28,6 @@ export function GoalDocumentsPage() {
     () => createTranslator(locale),
     [locale],
   )
-  const { openMobileSidebar } = useWorkspaceSidebarController()
 
   useEffect(() => {
     if (!session) {
@@ -43,10 +40,6 @@ export function GoalDocumentsPage() {
     <>
       <header className="flex min-h-16 items-center justify-between gap-4 border-b border-[var(--workbench-border)] bg-surface px-5">
         <div className="flex min-w-0 items-center gap-3">
-          <MobileSidebarButton
-            label={t('sidebar.mobileOpen')}
-            onClick={openMobileSidebar}
-          />
           <div className="min-w-0">
             <p className="workbench-eyebrow">
               {t('documents.backlinks.goal')}

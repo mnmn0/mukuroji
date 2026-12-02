@@ -176,8 +176,8 @@ test('manifestはinstallに必要な項目とアイコンを公開する', async
   // bootstrap points both at the light canvas so the browser chrome matches the page.
   const themeColors = page.locator('meta[name="theme-color"]')
   await expect(themeColors).toHaveCount(2)
-  await expect(themeColors.and(page.locator('[media="(prefers-color-scheme: light)"]'))).toHaveAttribute('content', '#f7f9f8')
-  await expect(themeColors.and(page.locator('[media="(prefers-color-scheme: dark)"]'))).toHaveAttribute('content', '#f7f9f8')
+  await expect(themeColors.and(page.locator('[media="(prefers-color-scheme: light)"]'))).toHaveAttribute('content', '#f8f5ee')
+  await expect(themeColors.and(page.locator('[media="(prefers-color-scheme: dark)"]'))).toHaveAttribute('content', '#f8f5ee')
 
   const manifestResponse = await request.get('/manifest.webmanifest')
   expect(manifestResponse.ok()).toBe(true)

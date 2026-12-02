@@ -143,7 +143,7 @@ export const English: Story = {
 /** Counts retain a quiet, readable treatment alongside the active destination. */
 export const UnreadInbox: Story = {
   args: {
-    activeNavId: 'inbox',
+    activeNavId: 'home',
     inboxCount: 128,
   },
 }
@@ -179,7 +179,7 @@ export const QuickAccessManagerSaving: Story = {
   },
 }
 
-/** Global Project directory state exposes one current destination inside More. */
+/** Global Project directory state marks the directory entry as the current destination. */
 export const AllProjectsActive: Story = {
   args: {
     autoSelectInitialProject: false,
@@ -187,14 +187,7 @@ export const AllProjectsActive: Story = {
   },
   play: async ({ canvasElement }) => {
     const canvas = within(canvasElement)
-    const moreTrigger = canvas.getByRole('button', { name: 'その他' })
-
-    await expect(moreTrigger).not.toHaveAttribute('aria-current')
-    await expect(moreTrigger).toHaveAttribute('aria-haspopup', 'true')
-    await userEvent.click(moreTrigger)
-    await expect(canvas.getByRole('button', {
-      name: 'すべてのプロジェクト',
-    })).toHaveAttribute('aria-current', 'page')
+    await expect(canvas.getByRole('button', { name: '一覧' })).toHaveAttribute('aria-current', 'page')
   },
 }
 

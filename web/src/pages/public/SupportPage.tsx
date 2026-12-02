@@ -347,7 +347,7 @@ export function SupportPage({
                 )}
               </section>
 
-              <section className="mt-16 overflow-hidden rounded-lg border border-[var(--workbench-border)] bg-[var(--workbench-sidebar)] text-white" aria-labelledby="support-contact-title">
+              <section className="mt-16 overflow-hidden rounded-lg border border-[var(--workbench-border)] bg-[var(--workbench-ink-surface)] text-white" aria-labelledby="support-contact-title">
                 <div className="grid lg:grid-cols-[minmax(0,0.8fr)_minmax(420px,1.2fr)]">
                   <div className="p-7 sm:p-9">
                     <p className="m-0 text-xs font-bold uppercase tracking-[0.08em] text-fg-91d8ce">

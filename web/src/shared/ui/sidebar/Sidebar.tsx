@@ -13,7 +13,7 @@ import {
   type ArchiveImpactState,
 } from '../archive-impact'
 import { BrandMark } from '../BrandMark'
-import { ChatIcon, CheckIcon, HandoffIcon, FormIcon } from '../icons'
+import { ChatIcon, HandoffIcon } from '../icons'
 
 /**
  * サイドバー内の SVG アイコンに渡す共通 props です。
@@ -85,24 +85,7 @@ export type SidebarTeam = {
 }
 
 /** Identifiers for the primary sidebar navigation items. */
-export type SidebarNavId =
-  | 'home'
-  | 'focus'
-  | 'updates'
-  | 'my-tasks'
-  | 'work-items'
-  | 'inbox'
-  | 'reviews'
-  | 'ask'
-  | 'requests'
-  | 'customers'
-  | 'collections'
-  | 'documents'
-  | 'dashboard'
-  | 'planning'
-  | 'reports'
-  | 'help'
-  | 'settings'
+export type SidebarNavId = 'home' | 'ask' | 'reports' | 'help' | 'settings'
 
 /**
  * チーム配下で選択できる固定ビューです。
@@ -294,6 +277,10 @@ export type SidebarLabels = {
    * Workspace search の keyboard shortcut 表示です。
    */
   searchShortcut: string
+  /** Heading of the group holding the signed-in member's own pages. */
+  groupMine: string
+  /** Heading prefix of the group holding the current Team's pages. */
+  groupTeam: string
   /** Quick Access section heading. */
   quickAccess: string
   /** Accessible label for opening Quick Access management. */
@@ -314,26 +301,14 @@ export type SidebarLabels = {
   moveQuickAccessDown: string
   /** Removes a shortcut from Quick Access. */
   removeQuickAccess: string
-  /** Current Team section heading. */
-  currentTeam: string
   /** Accessible label for opening the Team switcher. */
   switchTeam: string
   /** Placeholder and label for Team filtering. */
   searchTeams: string
   /** Empty state for a Team search with no results. */
   noTeamsFound: string
-  /** Label for the less frequently used navigation menu. */
-  more: string
   /** Label for opening the Workspace-wide Project directory. */
   allProjects: string
-  /**
-   * チーム / プロジェクト見出しの文言です。
-   */
-  teamProjects: string
-  /**
-   * チーム作成ボタンの文言です。
-   */
-  createTeam: string
   /**
    * チーム/プロジェクト新規登録モーダルの文言です。
    */
@@ -342,10 +317,6 @@ export type SidebarLabels = {
    * チーム/プロジェクトのアーカイブ操作の文言です。
    */
   archive: SidebarArchiveLabels
-  /**
-   * チーム概要ビューの文言です。
-   */
-  teamOverview: string
   /**
    * Team triage queue view label.
    */
@@ -359,10 +330,6 @@ export type SidebarLabels = {
    */
   timeTracking: string
   /**
-   * Team decision log view label (ADR 0114).
-   */
-  decisionLog: string
-  /**
    * Issue ビューの文言です。
    */
   issues: string
@@ -370,8 +337,6 @@ export type SidebarLabels = {
    * メンバービューの文言です。
    */
   members: string
-  /** Project index view label including the Team Project count. */
-  projectCount: (count: number) => string
   /**
    * プロジェクト一覧見出しの文言です。
    */
@@ -545,6 +510,20 @@ export type SidebarProps = {
    * 展開中チーム ID 一覧が変わったときに呼ばれます。
    */
   onExpandedTeamIdsChange?: (teamIds: string[]) => void
+  /** Signed-in member shown at the bottom of the sidebar, with the sign-out action. */
+  account?: SidebarAccount
+}
+
+/** Signed-in member summary shown at the bottom of the sidebar. */
+export type SidebarAccount = {
+  /** Display name of the member. */
+  name: string
+  /** One-character avatar text. */
+  initial: string
+  /** Label of the sign-out button. */
+  logoutLabel: string
+  /** Signs the member out. */
+  onLogout: () => void
 }
 
 /**
@@ -603,14 +582,9 @@ function toDirectoryArchiveImpactTarget(
     : { kind: 'project', teamId: target.teamId, projectId: target.projectId }
 }
 
-/** Adapts the shared document outline to the sidebar's size classes. */
-function UpdateFeedSidebarIcon({ className }: SidebarIconProps) {
-  return <FormIcon className={`${className ?? ''} fill-none stroke-current stroke-[1.8]`} />
-}
-
-/** Marks the GitHub pull request review inbox with the shared check outline. */
-function ReviewsSidebarIcon({ className }: SidebarIconProps) {
-  return <CheckIcon className={className} />
+/** Adapts the shared hand-off outline to the sidebar's icon size and stroke. */
+function TriageSidebarIcon({ className }: SidebarIconProps) {
+  return <HandoffIcon className={`${className ?? ''} fill-none stroke-current stroke-[1.8]`} />
 }
 
 /** Marks the question screen with the shared chat outline. */
@@ -618,30 +592,9 @@ function AskSidebarIcon({ className }: SidebarIconProps) {
   return <ChatIcon className={`${className ?? ''} fill-none stroke-current stroke-[1.8]`} />
 }
 
-const primaryNavItems: MainNavItem[] = [
-  { id: 'home', icon: HomeIcon },
-  { id: 'focus', icon: FocusIcon },
-  { id: 'updates', icon: UpdateFeedSidebarIcon },
-  { id: 'my-tasks', icon: CheckCircleIcon },
-  { id: 'work-items', icon: ListIcon },
-  { id: 'inbox', icon: BellIcon },
-  { id: 'reviews', icon: ReviewsSidebarIcon },
-  { id: 'ask', icon: AskSidebarIcon },
-]
-
-const secondaryNavItems: MainNavItem[] = [
-  { id: 'requests', icon: PanelIcon },
-  { id: 'customers', icon: BuildingIcon },
-  { id: 'collections', icon: CollectionFolderIcon },
-  { id: 'documents', icon: DocumentIcon },
-  { id: 'dashboard', icon: DashboardIcon },
-  { id: 'planning', icon: PlanningIcon },
-  { id: 'reports', icon: ReportIcon },
-]
-
 const utilityNavItems: MainNavItem[] = [
-  { id: 'help', icon: HelpCircleIcon },
   { id: 'settings', icon: SettingsIcon },
+  { id: 'help', icon: HelpCircleIcon },
 ]
 
 const defaultLabels: SidebarLabels = {
@@ -650,7 +603,9 @@ const defaultLabels: SidebarLabels = {
   utilityNavigation: '補助ナビゲーション',
   collapse: 'サイドバーを折りたたむ',
   expand: 'サイドバーを展開する',
-  search: 'Workspace を検索',
+  search: '検索',
+  groupMine: '自分',
+  groupTeam: 'チーム',
   searchShortcut: 'Ctrl/⌘ K',
   quickAccess: 'クイックアクセス',
   manageQuickAccess: 'クイックアクセスを管理',
@@ -662,14 +617,10 @@ const defaultLabels: SidebarLabels = {
   moveQuickAccessUp: '上へ移動',
   moveQuickAccessDown: '下へ移動',
   removeQuickAccess: 'クイックアクセスから削除',
-  currentTeam: '現在のチーム',
   switchTeam: 'チームを切り替える',
   searchTeams: 'チームを検索',
   noTeamsFound: '一致するチームがありません',
-  more: 'その他',
-  allProjects: 'すべてのプロジェクト',
-  teamProjects: 'チーム / プロジェクト',
-  createTeam: 'チームを追加',
+  allProjects: '一覧',
   create: {
     title: '新規登録',
     close: '閉じる',
@@ -715,32 +666,17 @@ const defaultLabels: SidebarLabels = {
     cancel: 'キャンセル',
     confirm: 'アーカイブ',
   },
-  teamOverview: 'チーム概要',
-  triage: 'Triage',
-  factoryBoard: 'Factory board',
-  timeTracking: '工数',
-  decisionLog: '意思決定ログ',
-  issues: 'Issues',
+  triage: '受付',
+  factoryBoard: 'エージェント',
+  timeTracking: '工数と週報',
+  issues: 'タスク',
   members: 'メンバー',
-  projectCount: (count) => `プロジェクト ${count}`,
   projectGroup: 'プロジェクト',
   unreadCount: (count) => `${count}件の未読`,
   nav: {
     home: 'ホーム',
-    focus: 'フォーカス',
-    updates: 'アップデート',
-    'my-tasks': 'マイタスク',
-    'work-items': 'Work Item 一覧',
-    inbox: '受信箱',
-    reviews: 'レビュー',
+    reports: '分析',
     ask: '聞く',
-    requests: 'リクエスト',
-    customers: '顧客',
-    collections: 'コレクション',
-    documents: 'ドキュメント',
-    dashboard: 'ダッシュボード',
-    planning: 'プランニング',
-    reports: 'レポート',
     help: 'ヘルプ',
     settings: '設定',
   },
@@ -772,13 +708,6 @@ type PartialSidebarCreateLabels = Partial<Omit<SidebarCreateLabels, 'toneLabels'
    * プロジェクト色ごとの表示名の上書きです。
    */
   toneLabels?: Partial<SidebarCreateLabels['toneLabels']>
-}
-
-const projectToneClasses: Record<SidebarProjectTone, string> = {
-  blue: 'border-teal-300/70 text-fg-teal-200 bg-teal-500/10',
-  purple: 'border-slate-300/70 text-fg-slate-200 bg-white/10',
-  green: 'border-emerald-400/70 text-fg-emerald-300 bg-emerald-500/10',
-  yellow: 'border-amber-300/70 text-fg-amber-200 bg-amber-400/15',
 }
 
 const projectToneSwatchClasses: Record<SidebarProjectTone, string> = {
@@ -851,6 +780,7 @@ export function Sidebar({
   onMoveQuickAccessProject,
   onRemoveQuickAccessProject,
   onExpandedTeamIdsChange,
+  account,
 }: SidebarProps) {
   const resolvedLabels = resolveLabels(labels)
   const defaultProjectTeamId = defaultActiveProjectId
@@ -881,7 +811,6 @@ export function Sidebar({
   const [isQuickAccessManagerOpen, setIsQuickAccessManagerOpen] =
     useState(defaultQuickAccessManagerOpen)
   const [isTeamSwitcherOpen, setIsTeamSwitcherOpen] = useState(false)
-  const [isMoreOpen, setIsMoreOpen] = useState(false)
   const [teamSearchQuery, setTeamSearchQuery] = useState('')
   const [internalActiveNavId, setInternalActiveNavId] = useState<SidebarNavId | undefined>(
     defaultActiveNavId,
@@ -905,7 +834,6 @@ export function Sidebar({
   const [archiveTarget, setArchiveTarget] = useState<SidebarArchiveTarget | undefined>()
   const archiveReturnFocusElementRef = useRef<HTMLElement | null>(null)
   const createButtonRef = useRef<HTMLButtonElement>(null)
-  const moreButtonRef = useRef<HTMLButtonElement>(null)
   const quickAccessManageButtonRef = useRef<HTMLButtonElement>(null)
   const sidebarRef = useRef<HTMLElement>(null)
   const teamSwitcherButtonRef = useRef<HTMLButtonElement>(null)
@@ -936,10 +864,6 @@ export function Sidebar({
     ? ensureIncludes(controlledExpandedTeamIds ?? uncontrolledExpandedTeamIds, projectTeamId)
     : controlledExpandedTeamIds ?? uncontrolledExpandedTeamIds
 
-  const navItems = primaryNavItems.map((item) =>
-    item.id === 'inbox' ? { ...item, badge: inboxCount } : item,
-  )
-  const secondaryItems = secondaryNavItems
   const currentTeam = teams.find((team) => team.id === activeTeamId) ?? teams[0]
   const normalizedTeamSearchQuery = teamSearchQuery.trim().toLocaleLowerCase()
   const filteredTeams = normalizedTeamSearchQuery
@@ -1046,10 +970,19 @@ export function Sidebar({
     setIsCreateModalOpen(true)
   }
 
+  /**
+   * Returns whether the given view of the current team is the active screen.
+   *
+   * @param viewId - Team view to check.
+   * @returns True when the current team and the view are both active.
+   */
+  const isTeamViewActive = (viewId: SidebarTeamViewId) =>
+    Boolean(currentTeam) && activeTeamId === currentTeam?.id && activeTeamViewId === viewId
+
   return (
     <>
       <aside
-        className={`relative flex h-dvh max-h-dvh min-h-0 flex-none flex-col overflow-hidden bg-[var(--workbench-sidebar)] [--workbench-focus:#5eead4] py-4 text-white shadow-[1px_0_0_rgba(255,255,255,0.08)] transition-[width,padding] duration-200 min-[981px]:h-svh min-[981px]:max-h-svh ${isCollapsed ? 'w-[76px] px-3' : 'w-[256px] max-w-[calc(100vw-32px)] px-3'} ${className}`}
+        className={`relative flex h-dvh max-h-dvh min-h-0 flex-none flex-col overflow-hidden border-r border-[var(--workbench-border)] bg-[var(--workbench-sidebar)] py-4 text-[var(--workbench-text)] transition-[width,padding] duration-200 min-[981px]:h-svh min-[981px]:max-h-svh ${isCollapsed ? 'w-[72px] px-2.5' : 'w-[240px] max-w-[calc(100vw-32px)] px-3'} ${className}`}
         aria-label={resolvedLabels.ariaLabel}
         data-collapsed={isCollapsed}
         inert={isCreateModalOpen || isQuickAccessManagerOpen || archiveTarget ? true : undefined}
@@ -1057,27 +990,25 @@ export function Sidebar({
         tabIndex={-1}
       >
         <div
-          className={`mb-5 flex flex-none items-center ${isCollapsed ? 'flex-col gap-3 px-0' : 'justify-between px-1'}`}
+          className={`mb-4 flex flex-none items-center ${isCollapsed ? 'flex-col gap-3 px-0' : 'justify-between gap-2 px-1.5'}`}
         >
-          <div className={`flex min-w-0 items-center gap-3 ${isCollapsed ? 'justify-center' : ''}`}>
-            <BrandMark />
-            <span
-              className={`truncate text-xl font-semibold tracking-tight transition-opacity ${isCollapsed ? 'sr-only' : ''}`}
-            >
+          <div className={`flex min-w-0 items-center gap-2.5 ${isCollapsed ? 'justify-center' : ''}`}>
+            <BrandMark small />
+            <span className={`truncate text-base font-semibold tracking-[0.01em] ${isCollapsed ? 'sr-only' : ''}`}>
               {workspaceName}
             </span>
           </div>
           <button
-            className="grid h-9 w-9 flex-none place-items-center rounded-lg text-fg-slate-200 transition hover:bg-white/10 hover:text-white"
+            className="grid h-8 w-8 flex-none place-items-center rounded-md text-[var(--workbench-muted)] transition hover:bg-[var(--workbench-sidebar-active)] hover:text-[var(--workbench-text)]"
             type="button"
             aria-label={isCollapsed ? resolvedLabels.expand : resolvedLabels.collapse}
             aria-expanded={!isCollapsed}
             onClick={() => updateCollapsed(!isCollapsed)}
           >
             {isCollapsed ? (
-              <ChevronsRightIcon className="h-5 w-5" />
+              <ChevronsRightIcon className="h-4 w-4" />
             ) : (
-              <ChevronsLeftIcon className="h-5 w-5" />
+              <ChevronsLeftIcon className="h-4 w-4" />
             )}
           </button>
         </div>
@@ -1085,107 +1016,71 @@ export function Sidebar({
         {onOpenSearch ? (
           <button
             aria-keyshortcuts="Control+K Meta+K"
-            className={`mb-4 flex h-10 flex-none items-center rounded-lg border border-white/12 bg-surface/[0.06] text-sm font-semibold text-fg-slate-100 transition hover:border-white/20 hover:bg-white/10 focus-visible:bg-white/10 ${
-              isCollapsed ? 'w-full justify-center px-0' : 'w-full justify-between gap-3 px-3'
+            className={`mb-4 flex h-9 flex-none items-center rounded-lg border border-[var(--workbench-border-strong)] bg-[var(--workbench-surface)] text-app-body text-[var(--workbench-muted-soft)] transition hover:border-[var(--workbench-primary-hover)] ${
+              isCollapsed ? 'w-full justify-center px-0' : 'w-full justify-between gap-2 px-2.5'
             }`}
             data-testid="sidebar-search-trigger"
             onClick={onOpenSearch}
             title={resolvedLabels.search}
             type="button"
           >
-            <span className="flex min-w-0 items-center gap-3">
-              <SearchIcon className="h-[18px] w-[18px] flex-none" />
+            <span className="flex min-w-0 items-center gap-2">
+              <SearchIcon className="h-4 w-4 flex-none" />
               <span className={isCollapsed ? 'sr-only' : 'truncate'}>{resolvedLabels.search}</span>
             </span>
             {isCollapsed ? null : (
-              <kbd className="shrink-0 whitespace-nowrap rounded border border-white/15 bg-black/10 px-1.5 py-0.5 text-[10px] font-semibold tracking-[0.04em] text-fg-slate-300">
+              <kbd className="shrink-0 whitespace-nowrap rounded border border-[var(--workbench-border)] px-1.5 py-px text-app-micro text-[var(--workbench-muted)]">
                 {resolvedLabels.searchShortcut}
               </kbd>
             )}
           </button>
         ) : null}
 
-        <nav className="flex-none space-y-1" aria-label={resolvedLabels.globalNavigation}>
-          {navItems.map((item) => (
+        <nav
+          aria-label={resolvedLabels.globalNavigation}
+          className="min-h-0 flex-1 space-y-4 overflow-y-auto overscroll-contain"
+        >
+          <section aria-label={resolvedLabels.groupMine} className="space-y-0.5">
+            <SidebarGroupHeading collapsed={isCollapsed} label={resolvedLabels.groupMine} />
             <NavButton
-              key={item.id}
-              active={activeNavId === item.id}
+              active={activeNavId === 'home'}
+              badge={inboxCount}
               collapsed={isCollapsed}
-              id={item.id}
-              icon={item.icon}
-              label={resolvedLabels.nav[item.id]}
-              badge={item.badge}
+              icon={HomeIcon}
+              label={resolvedLabels.nav.home}
               unreadCount={resolvedLabels.unreadCount}
-              onSelect={updateActiveNav}
+              onClick={() => updateActiveNav('home')}
             />
-          ))}
-        </nav>
-
-        <div className="mt-5 min-h-0 flex-1 overflow-y-auto overscroll-contain pr-1">
-          <section aria-label={resolvedLabels.quickAccess}>
-            {!isCollapsed ? (
-              <div className="flex h-8 items-center justify-between px-1 text-[11px] font-medium tracking-[0.04em] text-[var(--workbench-sidebar-muted)]">
-                <span className="truncate">{resolvedLabels.quickAccess}</span>
-                <button
-                  ref={quickAccessManageButtonRef}
-                  aria-expanded={isQuickAccessManagerOpen}
-                  aria-haspopup="dialog"
-                  aria-label={resolvedLabels.manageQuickAccess}
-                  className="grid h-8 w-8 place-items-center rounded-lg text-fg-slate-200 transition hover:bg-white/10 hover:text-white"
-                  onClick={() => setIsQuickAccessManagerOpen(true)}
-                  title={resolvedLabels.manageQuickAccess}
-                  type="button"
-                >
-                  <MoreHorizontalIcon className="h-5 w-5" />
-                </button>
-              </div>
+            <NavButton
+              active={activeNavId === 'ask'}
+              collapsed={isCollapsed}
+              icon={AskSidebarIcon}
+              label={resolvedLabels.nav.ask}
+              unreadCount={resolvedLabels.unreadCount}
+              onClick={() => updateActiveNav('ask')}
+            />
+            {currentTeam ? (
+              <NavButton
+                active={isTeamViewActive('timesheet')}
+                collapsed={isCollapsed}
+                icon={ClockIcon}
+                label={resolvedLabels.timeTracking}
+                unreadCount={resolvedLabels.unreadCount}
+                onClick={() => updateActiveTeamView(currentTeam.id, 'timesheet')}
+              />
             ) : null}
-            <div className="mt-1 space-y-1">
-              {visibleQuickAccessProjects.map((project) => (
-                <QuickAccessProjectButton
-                  key={`${project.teamId}\u0000${project.projectId}`}
-                  active={
-                    activeProjectId === project.projectId &&
-                    (activeProjectTeamId === undefined || activeProjectTeamId === project.teamId)
-                  }
-                  collapsed={isCollapsed}
-                  project={project}
-                  onSelect={updateActiveProject}
-                />
-              ))}
-              {quickAccessProjects.length === 0 && !isCollapsed ? (
-                <p className="px-2 py-1.5 text-app-caption leading-5 text-fg-slate-400">
-                  {resolvedLabels.quickAccessEmpty}
-                </p>
-              ) : null}
-              {quickAccessProjects.length > 5 && !isCollapsed && onShowAllQuickAccess ? (
-                <button
-                  className="min-h-8 w-full rounded-lg px-2 text-left text-app-meta font-semibold text-fg-teal-200 transition hover:bg-white/10 hover:text-fg-teal-100"
-                  onClick={onShowAllQuickAccess}
-                  type="button"
-                >
-                  {resolvedLabels.showAllQuickAccess}
-                </button>
-              ) : null}
-            </div>
           </section>
 
-          <section aria-label={resolvedLabels.currentTeam} className="mt-5">
-            {!isCollapsed ? (
-              <p className="px-1 text-[11px] font-medium tracking-[0.04em] text-[var(--workbench-sidebar-muted)]">
-                {resolvedLabels.currentTeam}
-              </p>
-            ) : null}
+          <section aria-label={resolvedLabels.groupTeam} className="space-y-0.5">
             {currentTeam ? (
-              <div className="relative mt-1">
+              <div className="relative">
                 <button
                   ref={teamSwitcherButtonRef}
                   aria-expanded={isTeamSwitcherOpen}
                   aria-haspopup="dialog"
                   aria-label={isCollapsed ? `${resolvedLabels.switchTeam}: ${currentTeam.name}` : undefined}
-                  className={`flex h-10 w-full items-center gap-3 rounded-lg text-left font-semibold text-white transition hover:bg-white/10 ${isCollapsed ? 'justify-center px-0' : 'px-2'}`}
+                  className={`flex min-h-8 w-full items-center gap-1.5 rounded-md text-left text-app-caption font-semibold text-[var(--workbench-sidebar-muted)] transition hover:bg-[var(--workbench-sidebar-active)] hover:text-[var(--workbench-text)] ${isCollapsed ? 'justify-center px-0' : 'px-2.5'}`}
                   onClick={() => {
-                    setIsMoreOpen(false)
                     if (isCollapsed && !isTeamSwitcherOpen) {
                       updateCollapsed(false)
                     }
@@ -1194,16 +1089,20 @@ export function Sidebar({
                   title={isCollapsed ? currentTeam.name : resolvedLabels.switchTeam}
                   type="button"
                 >
-                  <TeamAvatar name={currentTeam.name} />
-                  <span className={isCollapsed ? 'sr-only' : 'min-w-0 flex-1 truncate'}>
-                    {currentTeam.name}
-                  </span>
-                  {isCollapsed ? null : <ChevronDownIcon className="h-4 w-4 flex-none" />}
+                  {isCollapsed ? <TeamAvatar name={currentTeam.name} /> : (
+                    <>
+                      <span className="min-w-0 flex-1 truncate">
+                        <span aria-hidden="true">{resolvedLabels.groupTeam}: </span>
+                        {currentTeam.name}
+                      </span>
+                      <ChevronDownIcon className="h-3.5 w-3.5 flex-none" />
+                    </>
+                  )}
                 </button>
                 {isTeamSwitcherOpen ? (
                   <div
                     aria-label={resolvedLabels.switchTeam}
-                    className="mt-1 rounded-lg border border-white/10 bg-tone-21302c p-2 shadow-xl"
+                    className="mt-1 rounded-lg border border-[var(--workbench-border)] bg-[var(--workbench-surface)] p-2 shadow-lg"
                     onKeyDown={(event) => {
                       if (event.key === 'Escape') {
                         event.preventDefault()
@@ -1218,27 +1117,27 @@ export function Sidebar({
                     }}
                     role="dialog"
                   >
-                    <label className={isCollapsed ? 'sr-only' : 'block'}>
+                    <label className="block">
                       <span className="sr-only">{resolvedLabels.searchTeams}</span>
                       <span className="relative block">
-                        <SearchIcon className="pointer-events-none absolute left-2.5 top-2.5 h-4 w-4 text-fg-slate-400" />
+                        <SearchIcon className="pointer-events-none absolute left-2.5 top-2.5 h-4 w-4 text-[var(--workbench-muted)]" />
                         <input
                           autoFocus
-                          className="h-9 w-full rounded-lg border border-white/10 bg-black/15 pl-8 pr-2 text-sm text-white outline-none placeholder:text-fg-slate-400 focus:border-teal-400"
+                          className="h-9 w-full rounded-md border border-[var(--workbench-border-strong)] bg-[var(--workbench-surface)] pl-8 pr-2 text-sm outline-none focus:border-[var(--workbench-focus)]"
                           onChange={(event) => setTeamSearchQuery(event.currentTarget.value)}
                           placeholder={resolvedLabels.searchTeams}
                           value={teamSearchQuery}
                         />
                       </span>
                     </label>
-                    <div className={`mt-1 max-h-48 overflow-y-auto ${isCollapsed ? 'min-w-0' : ''}`}>
+                    <div className="mt-1 max-h-48 overflow-y-auto">
                       {filteredTeams.map((team) => (
                         <button
                           aria-current={team.id === currentTeam.id ? 'true' : undefined}
-                          className={`flex min-h-9 w-full items-center gap-2 rounded-lg px-2 text-left text-sm transition hover:bg-white/10 ${team.id === currentTeam.id ? 'bg-teal-500/20 text-white' : 'text-fg-slate-200'}`}
+                          className={`flex min-h-9 w-full items-center gap-2 rounded-md px-2 text-left text-sm transition hover:bg-[var(--workbench-primary-surface)] ${team.id === currentTeam.id ? 'bg-[var(--workbench-sidebar-active)] font-semibold' : ''}`}
                           key={team.id}
                           onClick={() => {
-                            updateActiveTeamView(team.id, 'overview')
+                            updateActiveTeamView(team.id, 'issues')
                             setIsTeamSwitcherOpen(false)
                             setTeamSearchQuery('')
                             window.requestAnimationFrame(() => {
@@ -1249,153 +1148,204 @@ export function Sidebar({
                           type="button"
                         >
                           <TeamAvatar name={team.name} />
-                          <span className={isCollapsed ? 'sr-only' : 'truncate'}>{team.name}</span>
+                          <span className="truncate">{team.name}</span>
                         </button>
                       ))}
-                      {filteredTeams.length === 0 && !isCollapsed ? (
-                        <p className="px-2 py-3 text-app-caption text-fg-slate-400">
+                      {filteredTeams.length === 0 ? (
+                        <p className="px-2 py-3 text-app-caption text-[var(--workbench-muted)]">
                           {resolvedLabels.noTeamsFound}
                         </p>
                       ) : null}
                     </div>
+                    {onArchiveTeam ? (
+                      <button
+                        className="mt-1 flex min-h-9 w-full items-center gap-2 rounded-md border-t border-[var(--workbench-border)] px-2 pt-1 text-left text-sm text-[var(--workbench-danger)] transition hover:bg-[var(--workbench-danger-surface)]"
+                        onClick={() => {
+                          setIsTeamSwitcherOpen(false)
+                          setTeamSearchQuery('')
+                          requestArchiveTeam(currentTeam.id)
+                        }}
+                        type="button"
+                      >
+                        <ArchiveIcon className="h-4 w-4 flex-none" />
+                        <span className="truncate">{resolvedLabels.archive.team(currentTeam.name)}</span>
+                      </button>
+                    ) : null}
                   </div>
                 ) : null}
-                <CurrentTeamNavigation
-                  activeTeamId={activeTeamId}
-                  activeTeamViewId={activeTeamViewId}
-                  collapsed={isCollapsed}
-                  labels={resolvedLabels}
-                  showFactoryBoard={showFactoryBoard}
-                  team={currentTeam}
-                  onSelectTeamView={updateActiveTeamView}
-                />
+                <div className="mt-0.5 space-y-0.5" data-testid={`sidebar-team-${currentTeam.id}`}>
+                  <NavButton
+                    active={isTeamViewActive('issues')}
+                    collapsed={isCollapsed}
+                    icon={ListIcon}
+                    label={resolvedLabels.issues}
+                    unreadCount={resolvedLabels.unreadCount}
+                    onClick={() => updateActiveTeamView(currentTeam.id, 'issues')}
+                  />
+                  <NavButton
+                    active={isTeamViewActive('triage')}
+                    collapsed={isCollapsed}
+                    icon={TriageSidebarIcon}
+                    label={resolvedLabels.triage}
+                    unreadCount={resolvedLabels.unreadCount}
+                    onClick={() => updateActiveTeamView(currentTeam.id, 'triage')}
+                  />
+                  {showFactoryBoard ? (
+                    <NavButton
+                      active={isTeamViewActive('factory')}
+                      collapsed={isCollapsed}
+                      icon={LanesIcon}
+                      label={resolvedLabels.factoryBoard}
+                      unreadCount={resolvedLabels.unreadCount}
+                      onClick={() => updateActiveTeamView(currentTeam.id, 'factory')}
+                    />
+                  ) : null}
+                  <NavButton
+                    active={isTeamViewActive('members')}
+                    collapsed={isCollapsed}
+                    icon={UsersIcon}
+                    label={resolvedLabels.members}
+                    unreadCount={resolvedLabels.unreadCount}
+                    onClick={() => updateActiveTeamView(currentTeam.id, 'members')}
+                  />
+                  <NavButton
+                    active={activeNavId === 'reports'}
+                    collapsed={isCollapsed}
+                    icon={ReportIcon}
+                    label={resolvedLabels.nav.reports}
+                    unreadCount={resolvedLabels.unreadCount}
+                    onClick={() => updateActiveNav('reports')}
+                  />
+                </div>
               </div>
-            ) : !isCollapsed ? (
-              <p className="px-2 py-2 text-app-caption text-fg-slate-400">
-                {resolvedLabels.create.noTeams}
+            ) : (
+              <>
+                <SidebarGroupHeading collapsed={isCollapsed} label={resolvedLabels.groupTeam} />
+                {!isCollapsed ? (
+                  <p className="px-2.5 py-1.5 text-app-caption text-[var(--workbench-muted)]">
+                    {resolvedLabels.create.noTeams}
+                  </p>
+                ) : null}
+              </>
+            )}
+          </section>
+
+          <section aria-label={resolvedLabels.quickAccess} className="space-y-0.5">
+            <div className={`flex min-h-8 items-center ${isCollapsed ? 'justify-center' : 'justify-between pl-2.5'}`}>
+              <span className={isCollapsed ? 'sr-only' : 'truncate text-app-caption font-semibold text-[var(--workbench-sidebar-muted)]'}>
+                {resolvedLabels.projectGroup}
+              </span>
+              {!isCollapsed ? (
+                <span className="flex flex-none items-center">
+                  {canCreate ? (
+                    <button
+                      ref={createButtonRef}
+                      aria-controls={isCreateModalOpen ? createDialogId : undefined}
+                      aria-haspopup="dialog"
+                      aria-label={resolvedLabels.create.title}
+                      className="grid h-8 w-8 place-items-center rounded-md text-[var(--workbench-muted)] transition hover:bg-[var(--workbench-sidebar-active)] hover:text-[var(--workbench-text)]"
+                      onClick={openCreateModal}
+                      title={resolvedLabels.create.title}
+                      type="button"
+                    >
+                      <PlusIcon className="h-4 w-4" />
+                    </button>
+                  ) : null}
+                  <button
+                    ref={quickAccessManageButtonRef}
+                    aria-expanded={isQuickAccessManagerOpen}
+                    aria-haspopup="dialog"
+                    aria-label={resolvedLabels.manageQuickAccess}
+                    className="grid h-8 w-8 place-items-center rounded-md text-[var(--workbench-muted)] transition hover:bg-[var(--workbench-sidebar-active)] hover:text-[var(--workbench-text)]"
+                    onClick={() => setIsQuickAccessManagerOpen(true)}
+                    title={resolvedLabels.manageQuickAccess}
+                    type="button"
+                  >
+                    <MoreHorizontalIcon className="h-4 w-4" />
+                  </button>
+                </span>
+              ) : null}
+            </div>
+            {onShowAllProjects ? (
+              <NavButton
+                active={isAllProjectsActive}
+                collapsed={isCollapsed}
+                icon={ProjectGridIcon}
+                label={resolvedLabels.allProjects}
+                unreadCount={resolvedLabels.unreadCount}
+                onClick={onShowAllProjects}
+              />
+            ) : null}
+            {visibleQuickAccessProjects.map((project) => (
+              <QuickAccessProjectButton
+                key={`${project.teamId}\u0000${project.projectId}`}
+                active={
+                  activeProjectId === project.projectId &&
+                  (activeProjectTeamId === undefined || activeProjectTeamId === project.teamId)
+                }
+                collapsed={isCollapsed}
+                project={project}
+                onSelect={updateActiveProject}
+              />
+            ))}
+            {quickAccessProjects.length === 0 && !isCollapsed ? (
+              <p className="px-2.5 py-1.5 text-app-caption leading-5 text-[var(--workbench-muted)]">
+                {resolvedLabels.quickAccessEmpty}
               </p>
+            ) : null}
+            {quickAccessProjects.length > 5 && !isCollapsed && onShowAllQuickAccess ? (
+              <button
+                className="min-h-8 w-full rounded-md px-2.5 text-left text-app-meta font-semibold text-[var(--workbench-primary-text)] transition hover:bg-[var(--workbench-sidebar-active)]"
+                onClick={onShowAllQuickAccess}
+                type="button"
+              >
+                {resolvedLabels.showAllQuickAccess}
+              </button>
             ) : null}
           </section>
 
           {archiveErrorMessage && !isCollapsed ? (
-            <p className="mt-3 rounded-lg border border-red-300/20 bg-red-500/12 px-3 py-2 text-app-caption font-bold leading-5 text-fg-red-100" role="alert">
+            <p className="rounded-md border border-[var(--workbench-danger-border)] bg-[var(--workbench-danger-surface)] px-3 py-2 text-app-caption font-semibold leading-5 text-[var(--workbench-danger)]" role="alert">
               {archiveErrorMessage}
             </p>
           ) : null}
-        </div>
+        </nav>
 
-        <div
-          className="relative mt-3 flex-none border-t border-white/10 pt-3"
-          onKeyDown={(event) => {
-            if (event.key === 'Escape' && isMoreOpen) {
-              event.preventDefault()
-              setIsMoreOpen(false)
-              window.requestAnimationFrame(() => moreButtonRef.current?.focus())
-            }
-          }}
+        <nav
+          className="mt-3 flex-none space-y-0.5 border-t border-[var(--workbench-border)] pt-3"
+          aria-label={resolvedLabels.utilityNavigation}
         >
-          <button
-            ref={moreButtonRef}
-            aria-expanded={isMoreOpen}
-            aria-haspopup="true"
-            className={`flex h-9 w-full items-center gap-3 rounded-lg text-left text-app-body font-medium text-fg-slate-100 transition hover:bg-white/10 hover:text-white ${isCollapsed ? 'justify-center px-0' : 'px-2'} ${secondaryItems.some((item) => item.id === activeNavId) || isAllProjectsActive ? 'bg-teal-500/20 text-white' : ''}`}
-            onClick={() => {
-              setIsTeamSwitcherOpen(false)
-              if (isCollapsed && !isMoreOpen) {
-                updateCollapsed(false)
-              }
-              setIsMoreOpen((value) => !value)
-            }}
-            title={resolvedLabels.more}
-            type="button"
-          >
-            <MoreHorizontalIcon className="h-5 w-5 flex-none" />
-            <span className={isCollapsed ? 'sr-only' : 'truncate'}>{resolvedLabels.more}</span>
-            {isCollapsed ? null : <ChevronDownIcon className="ml-auto h-4 w-4" />}
-          </button>
-          {isMoreOpen ? (
-            <div
-              className="mt-1 space-y-1 rounded-lg border border-white/10 bg-tone-21302c p-1.5 shadow-xl"
-            >
-              {onShowAllProjects ? (
-                <button
-                  aria-current={isAllProjectsActive ? 'page' : undefined}
-                  className={`flex h-9 w-full items-center gap-3 rounded-lg px-2 text-left text-app-body font-medium text-fg-slate-100 transition hover:bg-white/10 ${isAllProjectsActive ? 'bg-teal-500/20 text-white' : ''}`}
-                  onClick={() => {
-                    setIsMoreOpen(false)
-                    onShowAllProjects()
-                  }}
-                  type="button"
-                >
-                  <ProjectGridIcon className="h-5 w-5 flex-none" />
-                  <span className="truncate">{resolvedLabels.allProjects}</span>
-                </button>
-              ) : null}
-              {secondaryItems.map((item) => (
-                <NavButton
-                  key={item.id}
-                  active={activeNavId === item.id}
-                  collapsed={isCollapsed}
-                  id={item.id}
-                  icon={item.icon}
-                  label={resolvedLabels.nav[item.id]}
-                  unreadCount={resolvedLabels.unreadCount}
-                  onSelect={(navId) => {
-                    setIsMoreOpen(false)
-                    updateActiveNav(navId)
-                  }}
-                />
-              ))}
-              {canCreate ? (
-                <button
-                  ref={createButtonRef}
-                  aria-controls={isCreateModalOpen ? createDialogId : undefined}
-                  aria-haspopup="dialog"
-                  className={`flex h-9 w-full items-center gap-3 rounded-lg text-left text-app-body font-medium text-fg-slate-100 transition hover:bg-white/10 ${isCollapsed ? 'justify-center px-0' : 'px-2'}`}
-                  onClick={() => {
-                    setIsMoreOpen(false)
-                    openCreateModal()
-                  }}
-                  title={resolvedLabels.create.title}
-                  type="button"
-                >
-                  <PlusIcon className="h-5 w-5 flex-none" />
-                  <span className={isCollapsed ? 'sr-only' : 'truncate'}>{resolvedLabels.create.title}</span>
-                </button>
-              ) : null}
-              {currentTeam && onArchiveTeam ? (
-                <button
-                  className={`flex h-9 w-full items-center gap-3 rounded-lg text-left text-app-body font-medium text-fg-slate-300 transition hover:bg-red-500/15 hover:text-fg-red-100 ${isCollapsed ? 'justify-center px-0' : 'px-2'}`}
-                  onClick={() => {
-                    setIsMoreOpen(false)
-                    requestArchiveTeam(currentTeam.id)
-                  }}
-                  title={resolvedLabels.archive.team(currentTeam.name)}
-                  type="button"
-                >
-                  <ArchiveIcon className="h-5 w-5 flex-none" />
-                  <span className={isCollapsed ? 'sr-only' : 'truncate'}>
-                    {resolvedLabels.archive.team(currentTeam.name)}
-                  </span>
-                </button>
-              ) : null}
-            </div>
-          ) : null}
-        </div>
-
-        <nav className="mt-2 flex-none space-y-1" aria-label={resolvedLabels.utilityNavigation}>
           {utilityNavItems.map((item) => (
             <NavButton
               key={item.id}
               active={activeNavId === item.id}
               collapsed={isCollapsed}
-              id={item.id}
               icon={item.icon}
               label={resolvedLabels.nav[item.id]}
               unreadCount={resolvedLabels.unreadCount}
-              onSelect={updateActiveNav}
+              onClick={() => updateActiveNav(item.id)}
             />
           ))}
+          {account ? (
+            <div className={`flex items-center gap-2.5 pt-2 ${isCollapsed ? 'flex-col' : 'px-2.5'}`}>
+              <span
+                aria-hidden="true"
+                className="grid h-[26px] w-[26px] flex-none place-items-center rounded-full bg-[var(--workbench-primary)] text-app-caption font-semibold text-[var(--workbench-on-primary)]"
+              >
+                {account.initial}
+              </span>
+              <span className={isCollapsed ? 'sr-only' : 'min-w-0 flex-1 truncate text-app-meta font-medium'}>
+                {account.name}
+              </span>
+              <button
+                className="min-h-8 flex-none rounded-md px-1.5 text-app-caption text-[var(--workbench-muted)] transition hover:bg-[var(--workbench-sidebar-active)] hover:text-[var(--workbench-text)]"
+                onClick={account.onLogout}
+                type="button"
+              >
+                {account.logoutLabel}
+              </button>
+            </div>
+          ) : null}
         </nav>
       </aside>
       {isQuickAccessManagerOpen ? (
@@ -2275,44 +2225,46 @@ function trapFocus(event: KeyboardEvent, container: HTMLElement) {
 function NavButton({
   active,
   collapsed,
-  id,
   icon: Icon,
   label,
   badge,
   unreadCount,
-  onSelect,
+  onClick,
 }: {
+  /** Whether the destination is the current page. */
   active: boolean
+  /** Whether only the icon is visible. */
   collapsed: boolean
-  id: SidebarNavId
+  /** Icon rendered before the label. */
   icon: ComponentType<SidebarIconProps>
+  /** Visible and accessible destination label. */
   label: string
+  /** Optional count of items waiting for the user. */
   badge?: number
+  /** Formats the accessible badge text. */
   unreadCount: (count: number) => string
-  onSelect: (navId: SidebarNavId) => void
+  /** Opens the destination. */
+  onClick: () => void
 }) {
   const badgeLabel = badge ? unreadCount(badge) : undefined
   const accessibleLabel = badgeLabel ? `${label} ${badgeLabel}` : label
 
   return (
     <button
-      className={`group relative flex min-h-10 max-[980px]:min-h-[44px] w-full items-center gap-3 rounded-md text-left text-app-body font-medium transition hover:bg-white/10 hover:text-white ${collapsed ? 'justify-center px-0' : 'px-2'} ${
-        active ? 'bg-white/10 text-white' : 'text-fg-slate-200'
+      className={`relative flex min-h-[34px] max-[980px]:min-h-[44px] w-full items-center gap-2.5 rounded-md text-left text-app-body transition hover:bg-[var(--workbench-sidebar-active)] ${collapsed ? 'justify-center px-0' : 'px-2.5'} ${
+        active ? 'bg-[var(--workbench-sidebar-active)] font-semibold' : ''
       }`}
       type="button"
       aria-label={collapsed ? accessibleLabel : undefined}
       aria-current={active ? 'page' : undefined}
       title={collapsed ? accessibleLabel : undefined}
-      onClick={() => onSelect(id)}
+      onClick={onClick}
     >
-      {active ? (
-        <span className="absolute inset-y-2 left-0 w-0.5 rounded-full bg-teal-300" aria-hidden="true" />
-      ) : null}
-      <Icon className="h-5 w-5 flex-none text-fg-slate-100 transition group-hover:text-white" />
+      <Icon className="h-4 w-4 flex-none" />
       <span className={collapsed ? 'sr-only' : 'min-w-0 flex-1 truncate'}>{label}</span>
       {badge ? (
         <span
-          className={`grid h-5 min-w-5 place-items-center rounded bg-white/15 px-1.5 text-app-caption font-semibold leading-none text-white ${collapsed ? 'absolute right-0 top-0 h-5 min-w-5 px-1 text-app-micro' : ''}`}
+          className={`grid h-5 min-w-5 place-items-center rounded-full bg-[var(--workbench-warning-surface)] px-1.5 text-app-caption font-semibold leading-none text-[var(--workbench-warning)] ${collapsed ? 'absolute right-0 top-0 px-1 text-app-micro' : ''}`}
           aria-label={badgeLabel}
         >
           {badge}
@@ -2322,94 +2274,20 @@ function NavButton({
   )
 }
 
-/** Renders the five stable views owned by the single current Team. */
-function CurrentTeamNavigation({
-  activeTeamId,
-  activeTeamViewId,
+/** Renders the small heading that names one sidebar group, hidden when collapsed. */
+function SidebarGroupHeading({
   collapsed,
-  labels,
-  showFactoryBoard,
-  team,
-  onSelectTeamView,
+  label,
 }: {
-  /** Team ID highlighted by the current route. */
-  activeTeamId?: string
-  /** Team view highlighted by the current route. */
-  activeTeamViewId?: SidebarTeamViewId
   /** Whether only icons are visible. */
   collapsed: boolean
-  /** Resolved sidebar labels. */
-  labels: SidebarLabels
-  /** Whether the Team Factory board view is offered. */
-  showFactoryBoard: boolean
-  /** Current Team whose views are displayed. */
-  team: SidebarTeam
-  /** Navigates to one current-Team view. */
-  onSelectTeamView: (teamId: string, viewId: SidebarTeamViewId) => void
+  /** Group name. */
+  label: string
 }) {
-  const isTeamActive = activeTeamId === team.id
-
-  return (
-    <div className={`mt-1 space-y-0.5 ${collapsed ? '' : 'pl-3'}`} data-testid={`sidebar-team-${team.id}`}>
-      <SubNavButton
-        active={isTeamActive && activeTeamViewId === 'overview'}
-        collapsed={collapsed}
-        icon={PanelIcon}
-        label={labels.teamOverview}
-        onClick={() => onSelectTeamView(team.id, 'overview')}
-      />
-      <SubNavButton
-        active={isTeamActive && activeTeamViewId === 'triage'}
-        collapsed={collapsed}
-        icon={HandoffIcon}
-        label={labels.triage}
-        onClick={() => onSelectTeamView(team.id, 'triage')}
-      />
-      {showFactoryBoard ? (
-        <SubNavButton
-          active={isTeamActive && activeTeamViewId === 'factory'}
-          collapsed={collapsed}
-          icon={LanesIcon}
-          label={labels.factoryBoard}
-          onClick={() => onSelectTeamView(team.id, 'factory')}
-        />
-      ) : null}
-      <SubNavButton
-        active={isTeamActive && activeTeamViewId === 'issues'}
-        collapsed={collapsed}
-        icon={CheckCircleIcon}
-        label={labels.issues}
-        onClick={() => onSelectTeamView(team.id, 'issues')}
-      />
-      <SubNavButton
-        active={isTeamActive && activeTeamViewId === 'timesheet'}
-        collapsed={collapsed}
-        icon={ClockIcon}
-        label={labels.timeTracking}
-        onClick={() => onSelectTeamView(team.id, 'timesheet')}
-      />
-      <SubNavButton
-        active={isTeamActive && activeTeamViewId === 'decisions'}
-        collapsed={collapsed}
-        icon={DocumentIcon}
-        label={labels.decisionLog}
-        onClick={() => onSelectTeamView(team.id, 'decisions')}
-      />
-      <SubNavButton
-        active={isTeamActive && activeTeamViewId === 'projects'}
-        collapsed={collapsed}
-        icon={ProjectGridIcon}
-        label={labels.projectCount(team.projects?.length ?? 0)}
-        onClick={() => onSelectTeamView(team.id, 'projects')}
-      />
-      <SubNavButton
-        active={isTeamActive && activeTeamViewId === 'members'}
-        collapsed={collapsed}
-        icon={UsersIcon}
-        label={labels.members}
-        onClick={() => onSelectTeamView(team.id, 'members')}
-      />
-    </div>
+  return collapsed ? null : (
+    <p className="flex min-h-8 items-center px-2.5 text-app-caption font-semibold text-[var(--workbench-sidebar-muted)]">
+      {label}
+    </p>
   )
 }
 
@@ -2436,14 +2314,11 @@ function QuickAccessProjectButton({
     <button
       aria-current={active ? 'page' : undefined}
       aria-label={collapsed ? accessibleLabel : undefined}
-      className={`relative flex h-9 w-full items-center gap-3 rounded-lg text-left text-app-body font-medium transition hover:bg-white/10 hover:text-white ${collapsed ? 'justify-center px-0' : 'px-2'} ${active ? 'bg-white/10 text-white' : 'text-fg-slate-200'}`}
+      className={`relative flex min-h-[34px] max-[980px]:min-h-[44px] w-full items-center gap-2.5 rounded-md text-left text-app-body transition hover:bg-[var(--workbench-sidebar-active)] ${collapsed ? 'justify-center px-0' : 'px-2.5'} ${active ? 'bg-[var(--workbench-sidebar-active)] font-semibold' : ''}`}
       onClick={() => onSelect(project.projectId, project.teamId)}
       title={collapsed ? accessibleLabel : project.teamName}
       type="button"
     >
-      {active ? (
-        <span aria-hidden="true" className="absolute inset-y-2 left-0 w-0.5 rounded-full bg-teal-300" />
-      ) : null}
       <ProjectGlyph tone={tone} />
       <span className={collapsed ? 'sr-only' : 'min-w-0 flex-1 truncate'}>{project.name}</span>
     </button>
@@ -2454,7 +2329,7 @@ function QuickAccessProjectButton({
 function TeamAvatar({ name }: { /** Team name used to derive the initial. */ name: string }) {
   const initial = name.trim().charAt(0).toUpperCase() || 'T'
   return (
-    <span aria-hidden="true" className="grid h-6 w-6 flex-none place-items-center rounded-md bg-teal-400/15 text-[11px] font-bold text-fg-teal-100 ring-1 ring-inset ring-teal-300/30">
+    <span aria-hidden="true" className="grid h-6 w-6 flex-none place-items-center rounded-md bg-[var(--workbench-surface-muted)] text-[11px] font-bold text-[var(--workbench-text)] ring-1 ring-inset ring-[var(--workbench-border-strong)]">
       {initial}
     </span>
   )
@@ -2463,54 +2338,9 @@ function TeamAvatar({ name }: { /** Team name used to derive the initial. */ nam
 /** Renders the shared Project glyph used by sidebar shortcuts. */
 function ProjectGlyph({ tone }: { /** Visual tone assigned to the Project. */ tone: SidebarProjectTone }) {
   return (
-    <span
-      aria-hidden="true"
-      className={`grid h-[18px] w-[18px] flex-none place-items-center rounded-[5px] border ${projectToneClasses[tone]}`}
-    >
-      <span className="h-[7px] w-[8px] rounded-[2px] border border-current" />
+    <span aria-hidden="true" className="flex w-4 flex-none justify-center">
+      <span className={`h-2.5 w-2.5 rounded-full border ${projectToneSwatchClasses[tone]}`} />
     </span>
-  )
-}
-
-/** Props accepted by one compact Team sub-navigation control. */
-type SubNavButtonProps = {
-  /** Whether this sub-navigation destination is current. */
-  active: boolean
-  /** Whether only the icon should remain visually exposed. */
-  collapsed: boolean
-  /** Icon rendered before the destination label. */
-  icon: ComponentType<SidebarIconProps>
-  /** Visible and accessible destination label. */
-  label: string
-  /** Selects the destination. */
-  onClick: () => void
-}
-
-/** Renders one compact destination inside the current Team navigation. */
-function SubNavButton({
-  active,
-  collapsed,
-  icon: Icon,
-  label,
-  onClick,
-}: SubNavButtonProps) {
-  return (
-    <button
-      aria-label={collapsed ? label : undefined}
-      className={`relative flex h-8 w-full items-center gap-3 rounded-lg text-left text-app-meta font-medium transition hover:bg-white/10 hover:text-white ${collapsed ? 'justify-center px-0' : 'px-2'} ${
-        active ? 'bg-white/10 text-white' : 'text-fg-slate-200'
-      }`}
-      type="button"
-      aria-current={active ? 'page' : undefined}
-      title={collapsed ? label : undefined}
-      onClick={onClick}
-    >
-      {active ? (
-        <span className="absolute inset-y-2 left-0 w-0.5 rounded-full bg-teal-300" aria-hidden="true" />
-      ) : null}
-      <Icon className="h-[18px] w-[18px] flex-none fill-none stroke-current stroke-2 text-fg-slate-100" />
-      <span className={collapsed ? 'sr-only' : 'min-w-0 truncate'}>{label}</span>
-    </button>
   )
 }
 
@@ -2611,16 +2441,6 @@ function HomeIcon({ className }: SidebarIconProps) {
   )
 }
 
-/** Renders the Focus queue crosshair icon. */
-function FocusIcon({ className }: SidebarIconProps) {
-  return (
-    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" className={className} aria-hidden="true">
-      <circle cx="12" cy="12" r="6.5" />
-      <circle cx="12" cy="12" r="2" />
-      <path d="M12 2.5v3M12 18.5v3M2.5 12h3M18.5 12h3" />
-    </svg>
-  )
-}
 
 function SearchIcon({ className }: SidebarIconProps) {
   return (
@@ -2631,15 +2451,6 @@ function SearchIcon({ className }: SidebarIconProps) {
   )
 }
 
-function CheckCircleIcon({ className }: SidebarIconProps) {
-  return (
-    <SvgBase className={className}>
-      <circle cx="12" cy="12" r="9" />
-      <path d="m8.5 12.5 2.4 2.4 4.8-5.2" />
-      <path d="M18 6.5h.01" />
-    </SvgBase>
-  )
-}
 
 /** Draws the Workspace-wide Work Item list entry as a bulleted list. */
 function ListIcon({ className }: SidebarIconProps) {
@@ -2655,53 +2466,9 @@ function ListIcon({ className }: SidebarIconProps) {
   )
 }
 
-function BellIcon({ className }: SidebarIconProps) {
-  return (
-    <SvgBase className={className}>
-      <path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9" />
-      <path d="M13.7 21a2 2 0 0 1-3.4 0" />
-    </SvgBase>
-  )
-}
 
-function DocumentIcon({ className }: SidebarIconProps) {
-  return (
-    <SvgBase className={className}>
-      <path d="M6 3h9l3 3v15H6z" />
-      <path d="M15 3v4h4" />
-      <path d="M9 11h6" />
-      <path d="M9 15h6" />
-    </SvgBase>
-  )
-}
 
-function DashboardIcon({ className }: SidebarIconProps) {
-  return (
-    <SvgBase className={className}>
-      <path d="M4 20V10" />
-      <path d="M10 20V5" />
-      <path d="M16 20v-8" />
-      <path d="M22 20H2" />
-      <path d="M20 20V8" />
-    </SvgBase>
-  )
-}
 
-function PlanningIcon({ className }: SidebarIconProps) {
-  return (
-    <SvgBase className={className}>
-      <path d="M4 6h6" />
-      <path d="M14 6h6" />
-      <path d="M8 6v12" />
-      <path d="M8 10h8" />
-      <path d="M16 10v8" />
-      <circle cx="8" cy="6" r="2" />
-      <circle cx="16" cy="10" r="2" />
-      <circle cx="8" cy="18" r="2" />
-      <circle cx="16" cy="18" r="2" />
-    </SvgBase>
-  )
-}
 
 function ReportIcon({ className }: SidebarIconProps) {
   return (
@@ -2767,25 +2534,7 @@ function PanelIcon({ className }: SidebarIconProps) {
   )
 }
 
-/** Renders the organization icon used for the Customer directory. */
-function BuildingIcon({ className }: SidebarIconProps) {
-  return (
-    <SvgBase className={className}>
-      <path d="M4 21V5l8-2 8 2v16" />
-      <path d="M2 21h20" />
-      <path d="M8 8h1M15 8h1M8 12h1M15 12h1M8 16h1M15 16h1" />
-    </SvgBase>
-  )
-}
 
-/** Renders the folder icon used for Collection destinations. */
-function CollectionFolderIcon({ className }: SidebarIconProps) {
-  return (
-    <SvgBase className={className}>
-      <path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z" />
-    </SvgBase>
-  )
-}
 
 /** Renders the grid-shaped icon used for Project directory destinations. */
 function ProjectGridIcon({ className }: SidebarIconProps) {

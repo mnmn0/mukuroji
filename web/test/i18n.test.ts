@@ -57,14 +57,14 @@ describe('sidebar shortcut labels', () => {
     expect(createSidebarLabels('en').searchShortcut).toBe('Ctrl/⌘ K')
   })
 
-  test('localizes the Planning navigation entry', () => {
-    expect(createSidebarLabels('ja').nav.planning).toBe('プランニング')
-    expect(createSidebarLabels('en').nav.planning).toBe('Planning')
+  test('localizes the Analytics navigation entry', () => {
+    expect(createSidebarLabels('ja').nav.reports).toBe('分析')
+    expect(createSidebarLabels('en').nav.reports).toBe('Analytics')
   })
 
   test('localizes the Team triage navigation entry', () => {
-    expect(createSidebarLabels('ja').triage).toBe('Triage')
-    expect(createSidebarLabels('en').triage).toBe('Triage')
+    expect(createSidebarLabels('ja').triage).toBe('受付')
+    expect(createSidebarLabels('en').triage).toBe('Intake')
   })
 
   test('localizes Quick Access and current Team navigation', () => {
@@ -75,12 +75,12 @@ describe('sidebar shortcut labels', () => {
     expect(en.quickAccess).toBe('Quick access')
     expect(ja.showAllQuickAccess).toBe('すべて表示')
     expect(en.showAllQuickAccess).toBe('Show all')
-    expect(ja.allProjects).toBe('すべてのプロジェクト')
+    expect(ja.allProjects).toBe('一覧')
     expect(en.allProjects).toBe('All projects')
-    expect(ja.currentTeam).toBe('現在のチーム')
-    expect(en.currentTeam).toBe('Current team')
-    expect(ja.more).toBe('その他')
-    expect(en.more).toBe('More')
+    expect(ja.groupMine).toBe('自分')
+    expect(en.groupMine).toBe('Me')
+    expect(ja.groupTeam).toBe('チーム')
+    expect(en.groupTeam).toBe('Team')
   })
 
   test('localizes optimistic Quick Access feedback', () => {

@@ -3,7 +3,6 @@ import type { workspaceAskMessages as japaneseWorkspaceAskMessages } from '../ja
 /** English copy for the question screen (#829, ADR 0124). */
 export const workspaceAskMessages = {
   'workspaceAsk.title': 'Ask',
-  'workspaceAsk.description': 'Answers only from the Work Items, comments, Documents, and ingested Slack messages and GitHub items you can read.',
   'workspaceAsk.question.label': 'Question',
   'workspaceAsk.question.placeholder': 'For example: When will MK-12 be done? / What happened to the sign-in bug?',
   'workspaceAsk.question.hint': 'Write a Work Item key such as MK-12 to look at that Work Item and the Slack messages and GitHub pull requests that mention it first.',

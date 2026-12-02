@@ -16,7 +16,7 @@ const storageKey = 'mukuroji.theme'
  * Browser chrome colors that match `--workbench-canvas` in `index.css`. Keep them in sync with
  * the stylesheet, `public/theme-bootstrap.js`, and `index.html`.
  */
-const themeColors = { dark: '#0e1412', light: '#f7f9f8' }
+const themeColors = { dark: '#141a17', light: '#f8f5ee' }
 
 /**
  * Resolves the initial theme from the saved preference.

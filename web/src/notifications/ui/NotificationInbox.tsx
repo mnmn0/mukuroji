@@ -117,7 +117,7 @@ export function NotificationInbox({
               >
                 {t(`workspace.inbox.filter.${filter}`)}
                 {filter === 'unread' && controller.unreadCount > 0 ? (
-                  <span className="ml-2 rounded-full bg-[var(--workbench-primary)] px-2 py-0.5 text-xs font-bold text-white">
+                  <span className="ml-2 rounded-full bg-[var(--workbench-primary)] px-2 py-0.5 text-xs font-bold text-[var(--workbench-on-primary)]">
                     {controller.unreadCount}
                   </span>
                 ) : null}

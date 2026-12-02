@@ -14,8 +14,6 @@ import { resolveEnterpriseSessionErrorsAction } from '../auth/enterpriseSessionE
 import { clearAuthSession, getAuthSession } from '../auth/session'
 import { signOutWithPushCleanup } from '../notifications/mutations/usePushDevice'
 import {
-  MobileSidebarButton,
-  useWorkspaceSidebarController,
 } from '../shared/ui/sidebar'
 import {
   createTranslator,
@@ -89,7 +87,6 @@ export function RequestIntakePage() {
     setAuthenticatedApiError(() => error)
   }, [])
   const t = useMemo(() => createTranslator(locale), [locale])
-  const { openMobileSidebar } = useWorkspaceSidebarController()
   const accessToken = session?.accessToken
   const requestedView = searchParams.get('view') === 'forms' ? 'forms' : 'queue'
   const {
@@ -329,7 +326,6 @@ export function RequestIntakePage() {
         <header className="workbench-header flex-none px-[clamp(20px,3vw,34px)] py-4">
           <div className="flex min-w-0 flex-wrap items-start justify-between gap-4">
             <div className="flex min-w-0 items-start gap-3">
-              <MobileSidebarButton label={t('sidebar.mobileOpen')} onClick={openMobileSidebar} />
               <div className="min-w-0">
                 <p className="workbench-eyebrow">{t('requests.eyebrow')}</p>
                 <h1 className="workbench-title mt-2 text-page-title">{t('requests.title')}</h1>
@@ -627,7 +623,7 @@ function TabButton({
   return (
     <button
       aria-selected={active}
-      className={`min-h-10 rounded-lg px-4 text-sm font-semibold ${active ? 'bg-[var(--workbench-primary)] text-white' : 'text-[var(--workbench-muted)] hover:bg-[var(--workbench-surface-muted)]'}`}
+      className={`min-h-10 rounded-lg px-4 text-sm font-semibold ${active ? 'bg-[var(--workbench-primary)] text-[var(--workbench-on-primary)]' : 'text-[var(--workbench-muted)] hover:bg-[var(--workbench-surface-muted)]'}`}
       onClick={onClick}
       role="tab"
       type="button"
