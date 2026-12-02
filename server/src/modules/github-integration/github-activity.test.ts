@@ -822,11 +822,18 @@ test('reads the links again before returning, so a link moved or removed during 
   const reader = { canReadLink: async (current: { revision: number }) => current.revision === 1 }
   await moveDuringRead(() => links.saveRepositoryLink({ workspaceId: WORKSPACE_ID, record: { ...link, revision: 2 }, expectedRevision: 1 }))
   expect((await listWorkItemGitHubActivity({ links, store }, WORKSPACE_ID, 'MK-7', reader)).items).toEqual([])
-  // A moved link the caller may still read returns the copy under the current link.
-  links.listRepositoryLinks = listLinks
-  const readable = await listReadableWorkItemGitHubActivity({ links, store }, WORKSPACE_ID, 'MK-7', { canReadLink: async () => true })
-  expect(readable.items.map((item) => item.link.revision)).toEqual([2])
-  await moveDuringRead(() => links.deleteRepositoryLink({ workspaceId: WORKSPACE_ID, record: { ...link, revision: 2 }, now: 'now' }))
+  // A link moved during the read that the caller may still read returns the copy under the new link.
+  await moveDuringRead(() => links.saveRepositoryLink({ workspaceId: WORKSPACE_ID, record: { ...link, revision: 3 }, expectedRevision: 2 }))
+  const checked: number[] = []
+  const readable = await listReadableWorkItemGitHubActivity({ links, store }, WORKSPACE_ID, 'MK-7', {
+    canReadLink: async (current) => {
+      checked.push(current.revision)
+      return true
+    },
+  })
+  expect(readable.items.map((item) => item.link.revision)).toEqual([3])
+  expect(checked).toEqual([2, 3])
+  await moveDuringRead(() => links.deleteRepositoryLink({ workspaceId: WORKSPACE_ID, record: { ...link, revision: 3 }, now: 'now' }))
   expect((await listWorkItemGitHubActivity({ links, store }, WORKSPACE_ID, 'MK-7', { canReadLink: async () => true })).items).toEqual([])
 })
 

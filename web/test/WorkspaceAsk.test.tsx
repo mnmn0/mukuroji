@@ -133,6 +133,17 @@ describe('AskWorkspaceView', () => {
     expect(html).toContain(t('workspaceAsk.candidates.openGitHub'))
   })
 
+  test('shows a cost under a cent as below a cent instead of zero', () => {
+    const html = render({
+      candidates: {
+        ...workspaceAskCandidatesFixture,
+        timeline: { ...workspaceAskCandidatesFixture.timeline, agentRuns: { count: 1, estimatedCostUsd: 0.004 } },
+      },
+    })
+    expect(html).toContain('&lt; $0.01')
+    expect(html).not.toContain('$0.00')
+  })
+
   test('says when no AI cost of the runs can be shown, without blaming permissions', () => {
     const html = render({
       candidates: {

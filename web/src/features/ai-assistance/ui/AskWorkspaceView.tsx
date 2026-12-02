@@ -284,6 +284,21 @@ type AskTimelineProps = {
   t: (key: MessageKey) => string
 }
 
+/** Smallest amount the timeline shows in cents; any smaller cost above zero reads as below it. */
+const SMALLEST_SHOWN_USD = 0.01
+
+/**
+ * Formats an AI cost in US dollars to the cent, so a cost above zero but under a cent reads as
+ * "< $0.01" rather than "$0.00".
+ *
+ * @param amount - Cost in US dollars.
+ * @param usd - Currency format for the viewer's locale.
+ * @returns The formatted cost.
+ */
+function formatCostUsd(amount: number, usd: Intl.NumberFormat): string {
+  return amount > 0 && amount < SMALLEST_SHOWN_USD ? `< ${usd.format(SMALLEST_SHOWN_USD)}` : usd.format(amount)
+}
+
 /**
  * Renders what happened around a named Work Item, oldest first, with its recorded time and the AI
  * cost of its Agent Runs (ADR 0128). Nothing here goes to the AI.
@@ -315,7 +330,7 @@ function AskTimeline({ timeline, workItemKey, locale, t }: AskTimelineProps) {
           {' '}
           {agentRuns.estimatedCostUsd === undefined
             ? (agentRuns.count > 0 ? t('workspaceAsk.timeline.costUnavailable') : '')
-            : usd.format(agentRuns.estimatedCostUsd)}
+            : formatCostUsd(agentRuns.estimatedCostUsd, usd)}
           {agentRuns.costPartial && agentRuns.estimatedCostUsd !== undefined ? ` ${t('workspaceAsk.timeline.costPartial')}` : ''}
         </dd>
       </dl>
