@@ -87,9 +87,11 @@ export function HomeQueue(props: HomeQueueProps) {
   if (isLoading && !response) return <HomeQueueLoading t={t} />
   // Pull requests and the footer load on their own, so a failed Focus request only replaces its own groups.
   const hasFocusLoadError = hasError && !response
+  // A failed refresh keeps the last snapshot on screen, but says it may be out of date.
+  const hasFocusRefreshError = hasError && Boolean(response)
   const hasUpdates = Boolean(response?.updateReviews?.length || response?.updateDeadlines?.length)
   const hasProjectLog = Boolean(response?.projectLogEntries?.length || response?.projectLogIncomplete)
-  const isEmpty = !hasFocusLoadError && queue.attention.length === 0 && queue.mine.length === 0 &&
+  const isEmpty = !hasError && queue.attention.length === 0 && queue.mine.length === 0 &&
     queue.waitingOnOthers.length === 0 && queue.snoozed.length === 0 && !hasUpdates && !hasProjectLog
 
   return (
@@ -102,6 +104,18 @@ export function HomeQueue(props: HomeQueueProps) {
           role="alert"
         >
           <p className="text-app-body font-semibold text-[var(--workbench-text)]">{t('workspace.focus.loadError')}</p>
+          <button className="workbench-button-secondary min-h-[44px] px-4" onClick={props.onRetry} type="button">
+            {t('workspace.focus.retry')}
+          </button>
+        </div>
+      ) : null}
+      {hasFocusRefreshError ? (
+        <div
+          className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-[var(--workbench-warning-border)] bg-[var(--workbench-warning-surface)] px-4 py-3"
+          data-testid="home-focus-refresh-error"
+          role="alert"
+        >
+          <p className="text-app-body font-semibold text-[var(--workbench-warning)]">{t('workspace.focus.refreshError')}</p>
           <button className="workbench-button-secondary min-h-[44px] px-4" onClick={props.onRetry} type="button">
             {t('workspace.focus.retry')}
           </button>

@@ -83,6 +83,7 @@ export const workspaceMessages = {
   'workspace.focus.filter.allTypes': 'すべてのタイプ',
   'workspace.focus.loading': 'フォーカスキューを読み込んでいます',
   'workspace.focus.loadError': 'フォーカスキューを読み込めませんでした。',
+  'workspace.focus.refreshError': 'フォーカスを最新にできませんでした。表示が古い可能性があります。',
   'workspace.focus.overviewStale':
     'フォーカスの最新情報を取得できませんでした。取得済みの情報を表示しています。',
   'workspace.focus.overviewUnavailable':

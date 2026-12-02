@@ -316,5 +316,15 @@ describe('Home queue view', () => {
       sections: focusQueueResponseFixture.sections.map((group) => ({ ...group, items: [] })),
     }
     expect(renderHome(empty)).toContain('Nothing to work on')
+
+    const staleEmpty = renderHome(empty, { hasError: true })
+    expect(staleEmpty).toContain('data-testid="home-focus-refresh-error"')
+    expect(staleEmpty).toContain('Reload')
+    expect(staleEmpty).not.toContain('Nothing to work on')
+
+    const stale = renderHome(focusQueueResponseFixture, { hasError: true })
+    expect(stale).toContain('data-testid="home-focus-refresh-error"')
+    expect(stale).not.toContain('data-testid="home-focus-error"')
+    expect(stale).toContain('data-testid="home-group-mine"')
   })
 })

@@ -83,6 +83,7 @@ export const workspaceMessages = {
   'workspace.focus.filter.allTypes': 'All types',
   'workspace.focus.loading': 'Loading the Focus queue',
   'workspace.focus.loadError': 'Could not load the Focus queue.',
+  'workspace.focus.refreshError': 'Could not refresh Focus. What you see may be out of date.',
   'workspace.focus.overviewStale':
     'Focus data could not be refreshed. Showing the latest available Focus data.',
   'workspace.focus.overviewUnavailable':
