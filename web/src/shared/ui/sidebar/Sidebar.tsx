@@ -13,7 +13,7 @@ import {
   type ArchiveImpactState,
 } from '../archive-impact'
 import { BrandMark } from '../BrandMark'
-import { HandoffIcon } from '../icons'
+import { ChatIcon, HandoffIcon } from '../icons'
 
 /**
  * サイドバー内の SVG アイコンに渡す共通 props です。
@@ -85,7 +85,7 @@ export type SidebarTeam = {
 }
 
 /** Identifiers for the primary sidebar navigation items. */
-export type SidebarNavId = 'home' | 'reports' | 'help' | 'settings'
+export type SidebarNavId = 'home' | 'ask' | 'reports' | 'help' | 'settings'
 
 /**
  * チーム配下で選択できる固定ビューです。
@@ -587,6 +587,11 @@ function TriageSidebarIcon({ className }: SidebarIconProps) {
   return <HandoffIcon className={`${className ?? ''} fill-none stroke-current stroke-[1.8]`} />
 }
 
+/** Marks the question screen with the shared chat outline. */
+function AskSidebarIcon({ className }: SidebarIconProps) {
+  return <ChatIcon className={`${className ?? ''} fill-none stroke-current stroke-[1.8]`} />
+}
+
 const utilityNavItems: MainNavItem[] = [
   { id: 'settings', icon: SettingsIcon },
   { id: 'help', icon: HelpCircleIcon },
@@ -671,6 +676,7 @@ const defaultLabels: SidebarLabels = {
   nav: {
     home: 'ホーム',
     reports: '分析',
+    ask: '聞く',
     help: 'ヘルプ',
     settings: '設定',
   },
@@ -1038,6 +1044,14 @@ export function Sidebar({
               label={resolvedLabels.nav.home}
               unreadCount={resolvedLabels.unreadCount}
               onClick={() => updateActiveNav('home')}
+            />
+            <NavButton
+              active={activeNavId === 'ask'}
+              collapsed={isCollapsed}
+              icon={AskSidebarIcon}
+              label={resolvedLabels.nav.ask}
+              unreadCount={resolvedLabels.unreadCount}
+              onClick={() => updateActiveNav('ask')}
             />
             {currentTeam ? (
               <NavButton

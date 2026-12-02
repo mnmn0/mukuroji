@@ -18,6 +18,11 @@ import {
   type AgentActivityEvent,
   type AgentActivityEventKind,
 } from './agent-run-activity'
+import {
+  agentAnalyticsEventFromActivity,
+  type AgentAnalyticsEvent,
+  type PositionedAgentAnalyticsEvent,
+} from './agent-telemetry-analytics'
 
 /** Length of one usage bucket. Usage is attributed to runs at this resolution. */
 export const AGENT_USAGE_BUCKET_SECONDS = 10
@@ -99,6 +104,10 @@ export type ParsedAgentTelemetry = {
   activityEvents: AgentActivityEvent[]
   /** Well-formed activity events, inside the time window or not. */
   wellFormedActivityEvents: AgentActivityEvent[]
+  /** Accepted events with the allowlisted values the analytics store keeps, in export order (ADR 0118). */
+  analyticsEvents: PositionedAgentAnalyticsEvent[]
+  /** Well-formed events with the allowlisted values, inside the time window or not. */
+  wellFormedAnalyticsEvents: AgentAnalyticsEvent[]
 }
 
 /** Usage added together for one member, agent instance, model, and bucket. */
@@ -341,6 +350,8 @@ export function parseAgentTelemetryLogs(body: unknown, now: Date): ParsedAgentTe
   const wellFormedEvents: AgentUsageEvent[] = []
   const activityEvents: AgentActivityEvent[] = []
   const wellFormedActivityEvents: AgentActivityEvent[] = []
+  const analyticsEvents: PositionedAgentAnalyticsEvent[] = []
+  const wellFormedAnalyticsEvents: AgentAnalyticsEvent[] = []
   let rejectedRecords = 0
   let recordCount = 0
   const oldest = now.getTime() - AGENT_TELEMETRY_MAX_EVENT_AGE_DAYS * 86_400_000
@@ -379,11 +390,14 @@ export function parseAgentTelemetryLogs(body: unknown, now: Date): ParsedAgentTe
             continue
           }
           wellFormedActivityEvents.push(activity)
+          const analyticsEvent = agentAnalyticsEventFromActivity(activity)
+          wellFormedAnalyticsEvents.push(analyticsEvent)
           if (activity.occurredAtMs < oldest || activity.occurredAtMs > newest) {
             rejectedRecords += 1
             continue
           }
           activityEvents.push(activity)
+          analyticsEvents.push({ position: wellFormedAnalyticsEvents.length - 1, event: analyticsEvent })
           continue
         }
         const occurredAtMs = readRecordTime(record, attributes.get('event.timestamp'))
@@ -419,18 +433,37 @@ export function parseAgentTelemetryLogs(body: unknown, now: Date): ParsedAgentTe
         }
         // The request is also a point on the session timeline, so a wait is measured from its end.
         const timelinePoint = readTimelinePoint('request', record, attributes, resourceAttributes, instanceIdHash, occurredAtMs)
+        const analyticsEvent: AgentAnalyticsEvent = {
+          ...agentAnalyticsEventFromActivity({ ...timelinePoint, durationMs: event.durationMs }),
+          model: event.model,
+          inputTokens: event.inputTokens,
+          outputTokens: event.outputTokens,
+          cacheReadTokens: event.cacheReadTokens,
+          cacheCreationTokens: event.cacheCreationTokens,
+          costMicroUsd: event.costMicroUsd,
+        }
         wellFormedEvents.push(event)
         wellFormedActivityEvents.push(timelinePoint)
+        wellFormedAnalyticsEvents.push(analyticsEvent)
         if (occurredAtMs < oldest || occurredAtMs > newest) {
           rejectedRecords += 1
           continue
         }
         events.push(event)
         activityEvents.push(timelinePoint)
+        analyticsEvents.push({ position: wellFormedAnalyticsEvents.length - 1, event: analyticsEvent })
       }
     }
   }
-  return { events, wellFormedEvents, rejectedRecords, activityEvents, wellFormedActivityEvents }
+  return {
+    events,
+    wellFormedEvents,
+    rejectedRecords,
+    activityEvents,
+    wellFormedActivityEvents,
+    analyticsEvents,
+    wellFormedAnalyticsEvents,
+  }
 }
 
 /** Longest runtime session ID the receiver hashes; longer IDs are treated as absent. */

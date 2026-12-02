@@ -78,6 +78,25 @@ export async function resolveDeveloperCredentialPrincipal(
   credential: AuthenticatedDeveloperCredential,
   requirement: DeveloperAuthorizationRequirement,
 ): Promise<WorkspacePrincipal> {
+  return await resolveWorkspaceMemberPrincipal(credential.workspaceId, credential.subjectUserId, requirement)
+}
+
+/**
+ * Resolves a Workspace member's principal for one permission requirement, evaluating the member's
+ * current Enterprise roles and grants at the requirement's resource. A route that reads several
+ * kinds of content uses it to authorize each kind with its own permission.
+ *
+ * @param workspaceId - Workspace ID.
+ * @param memberUserId - Member's user key.
+ * @param requirement - Permission and scope to evaluate.
+ * @returns The Workspace principal.
+ */
+export async function resolveWorkspaceMemberPrincipal(
+  workspaceId: string,
+  memberUserId: string,
+  requirement: DeveloperAuthorizationRequirement,
+): Promise<WorkspacePrincipal> {
+  const credential = { workspaceId, subjectUserId: memberUserId }
   const member = await workspaceDependencies.workspaceAccess.getActiveMember(
     credential.workspaceId,
     credential.subjectUserId,

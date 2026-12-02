@@ -2,6 +2,7 @@ import type { ComponentType } from 'react'
 import { CONNECTOR_OAUTH_CALLBACK_APP_PATH } from '@mukuroji/contracts'
 import { Navigate, createBrowserRouter, type LazyRouteFunction, type RouteObject } from 'react-router'
 import { LoginPage } from '../pages/auth/LoginPage'
+import { LogoutPage } from '../pages/auth/LogoutPage'
 import { NotFoundPage } from '../pages/public/NotFoundPage'
 import { RouteErrorBoundary } from './RouteErrorBoundary'
 import { loadPageWithReload } from './staleChunkReload'
@@ -41,8 +42,9 @@ export const appRoutes: RouteObject[] = [
         element: <LoginPage />,
       },
       {
+        // Bundled with the app, not loaded on demand, so signing out works while offline.
         path: '/logout',
-        lazy: lazyPage(async () => (await import('../pages/auth/LogoutPage')).LogoutPage),
+        element: <LogoutPage />,
       },
       {
         path: '/auth/sso/callback',
@@ -81,6 +83,10 @@ export const appRoutes: RouteObject[] = [
                   {
                     path: '/work-items',
                     lazy: lazyPage(async () => (await import('../pages/workspace/WorkItemsPage')).WorkItemsPage),
+                  },
+                  {
+                    path: '/ask',
+                    lazy: lazyPage(async () => (await import('../pages/workspace/AskPage')).AskPage),
                   },
                   {
                     path: '/help',

@@ -25,6 +25,8 @@ import {
   type PublicPlanningStatusUpdatePage,
   type PublicWorkItemPlanning,
   type PlanningUpdateTarget,
+  type WorkspaceAskCandidatesResponse,
+  isWorkspaceAskExternalUrl,
 } from '@mukuroji/contracts'
 import { AgentTaskError, type AgentTask } from '../../application/work-item-api'
 import type { WorkspaceApi } from '../../application/workspace-api'
@@ -152,6 +154,30 @@ const documentScopeSchema = z.union([
 const documentSummarySchema: z.ZodType<PublicDocumentSummary> = z.object({
   id: identifier, kind: z.enum(['folder', 'page', 'template', 'whiteboard']), title: z.string(),
   scope: documentScopeSchema, parentId: identifier.optional(), revision: z.number().int().positive(),
+})
+
+const askSourceSchema = z.discriminatedUnion('type', [
+  z.object({ type: z.literal('work-item'), teamId: identifier, workItemId: identifier, expectedRevision: z.number().int().min(0) }),
+  z.object({
+    type: z.literal('work-item-comment'), teamId: identifier, workItemId: identifier, commentId: identifier,
+    expectedRevision: z.number().int().min(0),
+  }),
+  z.object({ type: z.literal('document'), documentId: identifier, expectedRevision: z.number().int().min(0) }),
+  z.object({ type: z.literal('slack-message'), channelId: identifier, ts: z.string(), expectedRevision: z.number().int().min(0) }),
+])
+const askCandidatesSchema: z.ZodType<WorkspaceAskCandidatesResponse> = z.object({
+  schemaVersion: z.literal(1),
+  workItemKey: z.string().refine(isCanonicalWorkItemKey).optional(),
+  terms: z.array(z.string()).max(6),
+  candidates: z.array(z.object({
+    source: askSourceSchema,
+    title: z.string(),
+    excerpt: z.string().optional(),
+    href: z.string().startsWith('/'),
+    externalUrl: z.string().refine(isWorkspaceAskExternalUrl).optional(),
+    occurredAt: z.string().optional(),
+  })).max(12),
+  incomplete: z.literal(true).optional(),
 })
 
 /** Trusted operator configuration of a Workspace connection, which fixes no Team. */
@@ -431,6 +457,10 @@ export function createWorkspaceApi(
       const found = await request(`documents/${encodeURIComponent(id(documentId, 'id'))}`, documentSchema)
       if (found.id !== documentId) throw new AgentTaskError('invalid_response', 'The API returned another Document.')
       return found
+    },
+    /** Finds question sources with `POST ask/candidates`; see {@link WorkspaceApi.findAskCandidates}. */
+    findAskCandidates(question) {
+      return request('ask/candidates', askCandidatesSchema, 'POST', { question })
     },
     /** Creates a page with `POST documents`; see {@link WorkspaceApi.createDocument}. */
     createDocument(input, key) {

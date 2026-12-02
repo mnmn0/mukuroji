@@ -14,7 +14,7 @@ import {
   ShieldIcon,
 } from '../../../shared/ui/icons'
 import type { AiAssistanceErrorKind } from '../mutations/useAiAssistanceController'
-import { isAiAssistanceRetentionWindowCurrent } from '../model/aiGenerationValidation'
+import { isAiAssistanceRetentionWindowCurrent, isExternalSourceUrl } from '../model/aiGenerationValidation'
 import { ConfidenceBadge } from './ConfidenceBadge'
 import { useAiGenerationExpiryRerender } from './useAiGenerationExpiryRerender'
 
@@ -324,6 +324,12 @@ function AiCitationList({ citations, t, titleId }: AiCitationListProps) {
                 <span>{citation.label}</span>
                 <ExternalLinkIcon className="h-4 w-4 fill-none stroke-current stroke-2" />
               </a>
+              {citation.externalUrl && isExternalSourceUrl(citation.externalUrl) ? (
+                <a className="inline-flex min-h-[44px] items-center gap-2 text-app-caption font-semibold text-[var(--workbench-primary-text)] underline-offset-2 hover:underline" href={citation.externalUrl} rel="noreferrer noopener" target="_blank">
+                  <span>{t('ai.review.openSlack')}</span>
+                  <ExternalLinkIcon className="h-3.5 w-3.5 fill-none stroke-current stroke-2" />
+                </a>
+              ) : null}
               {citation.excerpt ? (
                 <p className="text-app-caption text-[var(--workbench-text)]">{citation.excerpt}</p>
               ) : null}

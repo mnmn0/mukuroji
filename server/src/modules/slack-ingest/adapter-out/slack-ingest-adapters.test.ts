@@ -4,6 +4,7 @@ import { expect, test } from 'bun:test'
 import { createMutationAuditContext } from '../../audit'
 import { parseSlackIngestJob } from '../adapter-in/events/slack-ingest-sqs'
 import { DynamoDbSlackIngestStore } from './dynamodb/slack-ingest-store'
+import { InMemorySlackIngestStore } from './in-memory/in-memory-slack-ingest-store'
 import { parseSlackIngestSecret, SecretsManagerSlackIngestConfigSource } from './secrets-manager/secrets-manager-slack-ingest-config'
 import { FetchSlackWebApi } from './slack/slack-web-api'
 import { SlackRateLimitedError } from '../errors'
@@ -111,6 +112,22 @@ test('an older version or a tombstone is not written', async () => {
   expect(await store.putMessage('w', { ...base, ts: '1700000000.000100', version: '1700000100.000000' }, 1, 0)).toBe('stale')
   expect(await store.putMessage('w', { ...base, ts: '1700000001.000100', version: '1700000002.000000' }, 1, 0)).toBe('stale')
   expect(sent.some((command) => command.name === 'TransactWriteCommand')).toBe(false)
+})
+
+test('a deleted message becomes a tombstone that a question source fence rejects', async () => {
+  const { client, sent } = createClient({ [messageRow.recordKey]: messageRow })
+  const store = new DynamoDbSlackIngestStore('dev-platform', client)
+  await store.deleteMessage('w', { channelId: messageRow.channelId, ts: messageRow.ts }, '1700000900.000000', 1700100000)
+  const transaction = sent.find((command) => command.name === 'TransactWriteCommand')
+  const items = transaction?.input.TransactItems
+  const put: unknown = Array.isArray(items) ? Reflect.get(items[0], 'Put') : undefined
+  // A saved answer fences on `attribute_not_exists(deleted)`, so the tombstone must carry it.
+  expect(put).toMatchObject({
+    Item: { recordKey: messageRow.recordKey, version: '1700000900.000000', deleted: true },
+    ConditionExpression: '#version = :previousVersion',
+    ExpressionAttributeValues: { ':previousVersion': messageRow.version },
+  })
+  expect(put).not.toHaveProperty('Item.text')
 })
 
 test('a message write fenced out by a mapping change reports unmapped', async () => {
@@ -488,6 +505,55 @@ test('the Web API client reads the team ID from auth.test and tells a missing th
   await expect(api.replies('C012345678', '1700000000.000100', '1700000000.000000')).rejects.toMatchObject({ code: 'SlackThreadNotFound' })
 })
 
+test('the Web API client reads user identities, permalinks, and opens modals for the decision shortcut', async () => {
+  const requests: Array<{ url: string, body: string }> = []
+  const responses = [
+    new Response(JSON.stringify({
+      ok: true,
+      user: { id: 'U012345678', team_id: 'T012345678', is_email_confirmed: true, profile: { email: 'hanako@example.com' } },
+    })),
+    new Response(JSON.stringify({ ok: true, user: { id: 'USLACKBOT', team_id: 'T012345678', profile: {} } })),
+    new Response(JSON.stringify({ ok: true, user: { id: 'U012345678', profile: {} } })),
+    new Response(JSON.stringify({ ok: true, permalink: 'https://example.slack.com/archives/C012345678/p1700000000000100' })),
+    new Response(JSON.stringify({ ok: true, permalink: 'javascript:alert(1)' })),
+    new Response(JSON.stringify({ ok: false, error: 'message_not_found' })),
+    new Response(JSON.stringify({ ok: true, view: { id: 'V0123456789' } })),
+  ]
+  const api = new FetchSlackWebApi('xoxb-1-2-token', async (url, init) => {
+    requests.push({ url, body: typeof init.body === 'string' ? init.body : '' })
+    const response = responses.shift()
+    if (!response) throw new Error('no response')
+    return response
+  })
+  expect(await api.userIdentity('U012345678')).toEqual({
+    teamId: 'T012345678', deleted: false, bot: false, emailConfirmed: true, email: 'hanako@example.com',
+  })
+  expect(await api.userIdentity('USLACKBOT')).toEqual({ teamId: 'T012345678', deleted: false, bot: true, emailConfirmed: false })
+  await expect(api.userIdentity('U012345678')).rejects.toMatchObject({ code: 'SlackApiResponseInvalid' })
+  expect(await api.permalink('C012345678', '1700000000.000100')).toBe('https://example.slack.com/archives/C012345678/p1700000000000100')
+  await expect(api.permalink('C012345678', '1700000000.000100')).rejects.toMatchObject({ code: 'SlackApiResponseInvalid' })
+  await expect(api.permalink('C012345678', '1700000000.000100')).rejects.toMatchObject({ code: 'SlackMessageNotFound' })
+  await api.openView('12345.98765.abcd', { type: 'modal', title: { type: 'plain_text', text: 't' }, close: { type: 'plain_text', text: 'c' }, blocks: [] })
+  const opened = new URLSearchParams(requests.at(-1)?.body)
+  expect(requests.at(-1)?.url).toBe('https://slack.com/api/views.open')
+  expect(opened.get('trigger_id')).toBe('12345.98765.abcd')
+  expect(JSON.parse(opened.get('view') ?? '{}')).toMatchObject({ type: 'modal' })
+})
+
+test('the channel mapping fence holds only while the channel keeps its mapping revision and the bot', () => {
+  const { client } = createClient({})
+  const store = new DynamoDbSlackIngestStore('dev-table', client)
+  expect(store.channelMappingFence('w', 'C012345678', 3)).toEqual({
+    ConditionCheck: {
+      TableName: 'dev-table',
+      Key: { workspaceId: 'w', recordKey: 'slack-ingest#channel#C012345678' },
+      ConditionExpression: 'mappingRevision = :revision AND membership = :joined AND attribute_exists(#target)',
+      ExpressionAttributeNames: { '#target': 'target' },
+      ExpressionAttributeValues: { ':revision': 3, ':joined': 'joined' },
+    },
+  })
+})
+
 test('a load advance is conditional on its step, and a stored advance is read back', async () => {
   const channelRow = {
     schemaVersion: 1, workspaceId: 'w', recordKey: 'slack-ingest#channel#C012345678', channelId: 'C012345678',
@@ -536,4 +602,60 @@ test('a load advance is conditional on its step, and a stored advance is read ba
 
   const corrupt = createClient({ [channelRow.recordKey]: { ...channelRow, backfillProgress: { step: -1 } } })
   await expect(new DynamoDbSlackIngestStore('dev-platform', corrupt.client).getChannel('w', 'C012345678')).rejects.toThrow()
+})
+
+test('recent channel messages are read newest first from the retention bound, skipping tombstones and expired rows', async () => {
+  /** Builds a stored message row at the timestamp, with optional overrides. */
+  const row = (ts: string, extra: Record<string, unknown> = {}) => ({
+    ...messageRow,
+    recordKey: `slack-ingest#message#C012345678#${ts}`,
+    ts,
+    version: ts,
+    expiresAt: Math.floor(Date.now() / 1000) + 86_400,
+    ...extra,
+  })
+  const pages = [
+    { Items: [row('1700000003.000100'), row('1700000002.000100', { deleted: true })], LastEvaluatedKey: { recordKey: 'next' } },
+    { Items: [row('1700000001.000100', { expiresAt: 1 }), row('1700000000.000100')] },
+  ]
+  const sent: SentCommand[] = []
+  const client = {
+    async send(command: { constructor: { name: string }, input: Record<string, unknown> }) {
+      sent.push({ name: command.constructor.name, input: command.input })
+      return pages.shift() ?? { Items: [] }
+    },
+  } as unknown as DynamoDBDocumentClient
+  const store = new DynamoDbSlackIngestStore('dev-platform', client)
+  const messages = await store.listRecentChannelMessages('w', 'C012345678', '1699990000.000000', 5)
+  expect(messages.map((message) => message.ts)).toEqual(['1700000003.000100', '1700000000.000100'])
+  expect(sent[0]?.input).toMatchObject({
+    KeyConditionExpression: 'workspaceId = :workspaceId AND recordKey BETWEEN :from AND :to',
+    ExpressionAttributeValues: {
+      ':workspaceId': 'w',
+      ':from': 'slack-ingest#message#C012345678#1699990000.000000',
+      ':to': 'slack-ingest#message#C012345678#~',
+    },
+    ScanIndexForward: false,
+    ConsistentRead: true,
+    Limit: 5,
+  })
+  expect(sent[1]?.input).toMatchObject({ ExclusiveStartKey: { recordKey: 'next' } })
+})
+
+test('the in-memory store also skips expired rows when listing recent channel messages', async () => {
+  const store = new InMemorySlackIngestStore()
+  const now = new Date().toISOString()
+  await store.recordMembership('w', { channelId: 'C012345678', name: 'release', isPrivate: false, membership: 'joined', now })
+  await store.setChannelTarget('w', 'C012345678', { kind: 'team', teamId: 'core-team' }, 0, { context: { actor: 'admin' }, now })
+  const live = Math.floor(Date.now() / 1000) + 86_400
+  /** Stores a message at the timestamp that expires at the given TTL. */
+  const put = (ts: string, expiresAt: number) => store.putMessage('w', {
+    channelId: 'C012345678', ts, userId: 'U012345678', text: ts, version: ts, keys: [], expiresAt,
+    permalink: `https://example.slack.com/archives/C012345678/p${ts.replace('.', '')}`,
+  }, 1, 0)
+  await put('1700000002.000100', live)
+  await put('1700000001.000100', 1)
+  await put('1700000000.000100', live)
+  const messages = await store.listRecentChannelMessages('w', 'C012345678', '1699990000.000000', 5)
+  expect(messages.map((message) => message.ts)).toEqual(['1700000002.000100', '1700000000.000100'])
 })

@@ -175,22 +175,90 @@ test('verifies the webhook signature with the current or the previous secret onl
   expect(verifyGitHubWebhookSignature([''], body, signGitHubWebhookBody('', body))).toBe(false)
 })
 
-test('turns each supported webhook event into a sync job of identifiers only', () => {
-  const repository = { installation: { id: 7 }, repository: { id: 42, full_name: 'acme/app' } }
+test('turns each supported webhook event into sync jobs of identifiers only', () => {
+  const repository = { installation: { id: 7 }, repository: { id: 42, full_name: 'acme/app', default_branch: 'main' } }
+  const kinds = (eventName: string, payload: Record<string, unknown>) => {
+    const result = interpretGitHubWebhook(eventName, { ...repository, ...payload })
+    // A delivery is one job; several travel as one fan-out job, listed here by their parts.
+    return result.kind === 'jobs'
+      ? result.jobs.flatMap(({ installationId: _i, repositoryId: _r, repository: _n, attempt: _a, ...target }) => (target.kind === 'fan-out' ? target.jobs : [target]))
+      : result
+  }
   expect(interpretGitHubWebhook('pull_request', { ...repository, action: 'opened', number: 5, pull_request: { number: 5 } }))
-    .toEqual({ kind: 'job', job: { installationId: '7', repositoryId: '42', repository: 'acme/app', attempt: 0, kind: 'pull-requests', numbers: [5] } })
-  expect(interpretGitHubWebhook('check_run', { ...repository, check_run: { head_sha: 'b'.repeat(40), pull_requests: [{ number: 5 }, { number: 5 }, { number: 6 }] } }))
-    .toMatchObject({ job: { kind: 'pull-requests', numbers: [5, 6] } })
+    .toEqual({
+      kind: 'jobs',
+      jobs: [{
+        installationId: '7', repositoryId: '42', repository: 'acme/app', attempt: 0, kind: 'fan-out',
+        jobs: [{ kind: 'pull-requests', numbers: [5] }, { kind: 'activity-issue', number: 5, pullRequest: true }],
+      }],
+    })
+  expect(interpretGitHubWebhook('issues', { ...repository, action: 'edited', issue: { number: 1 } }))
+    .toEqual({ kind: 'jobs', jobs: [{ installationId: '7', repositoryId: '42', repository: 'acme/app', attempt: 0, kind: 'activity-issue', number: 1 }] })
+  // A push of more than 20 commits is split into jobs of 20, and every commit is read.
+  const many = Array.from({ length: 45 }, (_, index) => ({ id: index.toString(16).padStart(40, '0') }))
+  const split = kinds('push', { ref: 'refs/heads/main', commits: many })
+  expect(Array.isArray(split) ? split.map((job) => (job.kind === 'activity-push' ? job.shas.length : 0)) : split).toEqual([0, 20, 20, 5])
+  expect(kinds('check_run', { check_run: { head_sha: 'b'.repeat(40), pull_requests: [{ number: 5 }, { number: 5 }, { number: 6 }] } }))
+    .toEqual([{ kind: 'pull-requests', numbers: [5, 6] }])
   // A pull request from a fork has an empty list, so the head commit is looked up instead.
-  expect(interpretGitHubWebhook('check_suite', { ...repository, check_suite: { head_sha: 'b'.repeat(40), pull_requests: [] } }))
-    .toMatchObject({ job: { kind: 'commit', sha: 'b'.repeat(40) } })
-  expect(interpretGitHubWebhook('status', { ...repository, sha: 'c'.repeat(40), state: 'failure' }))
-    .toMatchObject({ job: { kind: 'commit', sha: 'c'.repeat(40) } })
-  expect(interpretGitHubWebhook('push', { ...repository, ref: 'refs/heads/main' }))
-    .toMatchObject({ job: { kind: 'base-branch', branch: 'main' } })
-  expect(interpretGitHubWebhook('push', { ...repository, ref: 'refs/tags/v1' })).toEqual({ kind: 'ignored' })
-  expect(interpretGitHubWebhook('push', { ...repository, ref: 'refs/heads/main', deleted: true })).toEqual({ kind: 'ignored' })
-  expect(interpretGitHubWebhook('issues', { ...repository, issue: { number: 1 } })).toEqual({ kind: 'ignored' })
+  expect(kinds('check_suite', { check_suite: { id: 99, head_sha: 'b'.repeat(40), pull_requests: [] } }))
+    .toEqual([{ kind: 'commit', sha: 'b'.repeat(40) }, { kind: 'activity-check-suite', checkSuiteId: '99' }])
+  expect(kinds('status', { sha: 'c'.repeat(40), state: 'failure' })).toEqual([{ kind: 'commit', sha: 'c'.repeat(40) }])
+  expect(kinds('push', { ref: 'refs/heads/main' })).toEqual([{ kind: 'base-branch', branch: 'main' }])
+  expect(kinds('push', {
+    ref: 'refs/heads/main',
+    commits: [
+      { id: 'a'.repeat(40), added: ['docs/adr/0001.md', 'src/app.ts'], modified: ['README.md'], removed: ['../x.md'] },
+      { id: 'd'.repeat(40), removed: ['docs/old.txt'] },
+    ],
+  })).toEqual([
+    { kind: 'base-branch', branch: 'main' },
+    { kind: 'activity-push', branch: 'main', defaultBranch: true, shas: ['a'.repeat(40), 'd'.repeat(40)], paths: ['docs/old.txt', 'docs/adr/0001.md', 'README.md'] },
+  ])
+  // Documents are read from the default branch only; other branches contribute their commits.
+  expect(kinds('push', { ref: 'refs/heads/mk-12-fix', commits: [{ id: 'a'.repeat(40), added: ['docs/a.md'] }] }))
+    .toEqual([
+      { kind: 'base-branch', branch: 'mk-12-fix' },
+      { kind: 'activity-push', branch: 'mk-12-fix', defaultBranch: false, shas: ['a'.repeat(40)], paths: [] },
+    ])
+  // The changed documents are split into jobs of 10, few enough to read within the worker's
+  // timeout, since the link's patterns are applied by the worker: 10 files outside the documents
+  // do not crowd out the ones after them.
+  const manyPaths = Array.from({ length: 25 }, (_, index) => `src/f${index}.md`)
+  const documentJobs = kinds('push', { ref: 'refs/heads/main', commits: [{ id: 'a'.repeat(40), added: manyPaths }] })
+  expect(Array.isArray(documentJobs)
+    ? documentJobs.map((job) => (job.kind === 'activity-push' ? [job.shas.length, job.paths.length] : job.kind))
+    : documentJobs).toEqual(['base-branch', [1, 10], [0, 10], [0, 5]])
+  // Past 500 paths, the removed ones are kept first: a cut tree cannot show a removal later.
+  const crowded = kinds('push', {
+    ref: 'refs/heads/main',
+    commits: [{ id: 'a'.repeat(40), added: Array.from({ length: 600 }, (_, index) => `src/f${index}.md`) }, { id: 'd'.repeat(40), removed: ['docs/old.md'] }],
+  })
+  const crowdedPaths = Array.isArray(crowded) ? crowded.flatMap((job) => (job.kind === 'activity-push' ? job.paths : [])) : []
+  expect(crowdedPaths).toHaveLength(500)
+  expect(crowdedPaths[0]).toBe('docs/old.md')
+  // Long paths stop the list before 500 do: the push's jobs travel as one message, which SQS caps at 1 MiB.
+  const longPaths = Array.from({ length: 500 }, (_, index) => `${`${'文'.repeat(80)}/`.repeat(9)}f${index}.md`)
+  const largest = interpretGitHubWebhook('push', {
+    ...repository,
+    ref: 'refs/heads/main',
+    commits: Array.from({ length: 2_048 }, (_, index) => ({ id: index.toString(16).padStart(64, '0'), added: index === 0 ? longPaths : [] })),
+  })
+  const largestPaths = largest.kind === 'jobs'
+    ? largest.jobs.flatMap((job) => (job.kind === 'fan-out' ? job.jobs.flatMap((part) => (part.kind === 'activity-push' ? part.paths : [])) : []))
+    : []
+  expect(largestPaths.length).toBeGreaterThan(200)
+  expect(largestPaths.length).toBeLessThan(500)
+  expect(new TextEncoder().encode(JSON.stringify(largest.kind === 'jobs' ? largest.jobs[0] : null)).length).toBeLessThan(1_048_576)
+  expect(kinds('push', { ref: 'refs/tags/v1' })).toEqual({ kind: 'ignored' })
+  expect(kinds('push', { ref: 'refs/heads/main', deleted: true })).toEqual({ kind: 'ignored' })
+  expect(kinds('issues', { action: 'edited', issue: { number: 1 } })).toEqual([{ kind: 'activity-issue', number: 1 }])
+  expect(kinds('issue_comment', { comment: { id: 31 }, issue: { number: 1 } }))
+    .toEqual([{ kind: 'activity-comment', commentType: 'comment', commentId: '31' }])
+  expect(kinds('pull_request_review', { pull_request: { number: 5 }, review: { id: 77 } }))
+    .toEqual([{ kind: 'pull-requests', numbers: [5] }, { kind: 'activity-review', number: 5, reviewId: '77' }])
+  expect(kinds('pull_request_review_comment', { pull_request: { number: 5 }, comment: { id: 78 } }))
+    .toEqual([{ kind: 'pull-requests', numbers: [5] }, { kind: 'activity-comment', commentType: 'review-comment', commentId: '78' }])
   expect(interpretGitHubWebhook('pull_request', { repository: { id: 42, full_name: 'acme/app' }, number: 5 })).toEqual({ kind: 'ignored' })
   expect(interpretGitHubWebhook('ping', {})).toEqual({ kind: 'ping' })
 })
@@ -203,6 +271,13 @@ test('rejects a queue message that is not a sync job', () => {
   expect(() => parseGitHubSyncJob({ ...job, repository: 'acme/app/../x' })).toThrow(TypeError)
   expect(() => parseGitHubSyncJob({ ...job, attempt: 9 })).toThrow(TypeError)
   expect(() => parseGitHubSyncJob({ ...job, kind: 'delete-everything' })).toThrow(TypeError)
+  const base = { installationId: '7', repositoryId: '42', repository: 'acme/app', attempt: 0 }
+  const push: GitHubSyncJob = { ...base, kind: 'activity-push', branch: 'main', defaultBranch: true, shas: ['a'.repeat(40)], paths: ['docs/a.md'] }
+  expect(parseGitHubSyncJob(push)).toEqual(push)
+  expect(() => parseGitHubSyncJob({ ...push, paths: ['../secret.md'] })).toThrow(TypeError)
+  expect(() => parseGitHubSyncJob({ ...push, shas: ['not-a-sha'] })).toThrow(TypeError)
+  expect(() => parseGitHubSyncJob({ ...base, kind: 'activity-comment', commentType: 'comment', commentId: '0' })).toThrow(TypeError)
+  expect(parseGitHubSyncJob({ ...base, kind: 'activity-review', number: 5, reviewId: '9' })).toMatchObject({ reviewId: '9' })
 })
 
 test('reads the checks, reviews, and conflict state of a GraphQL pull request', () => {
@@ -268,7 +343,48 @@ test('accepts only signed webhooks and queues their job', async () => {
   expect(await receiveGitHubWebhook({ credentials, queue }, { ...delivery, signature: 'sha256=' + '0'.repeat(64) })).toEqual({ kind: 'unauthorized' })
   expect(queue.sent).toEqual([])
   expect(await receiveGitHubWebhook({ credentials, queue }, delivery)).toEqual({ kind: 'accepted' })
-  expect(queue.sent).toEqual([{ job: { installationId: '7', repositoryId: '42', repository: 'acme/app', attempt: 0, kind: 'pull-requests', numbers: [5] }, delaySeconds: 0 }])
+  // Both jobs of the delivery travel as one message, so a failed send queues neither.
+  expect(queue.sent).toEqual([{
+    job: {
+      installationId: '7', repositoryId: '42', repository: 'acme/app', attempt: 0, kind: 'fan-out',
+      jobs: [{ kind: 'pull-requests', numbers: [5] }, { kind: 'activity-issue', number: 5, pullRequest: true }],
+    },
+    delaySeconds: 0,
+  }])
+  // The worker queues the parts; a link is not needed for that, each part checks it.
+  const fanOut = queue.sent[0]?.job
+  if (fanOut === undefined) throw new Error('job expected')
+  expect(parseGitHubSyncJob(JSON.parse(JSON.stringify(fanOut)))).toEqual(fanOut)
+  queue.sent.length = 0
+  expect(await processGitHubSyncJob({ store: new InMemoryGitHubIntegrationStore(), gateway: fakeGateway([]).gateway, queue, notifications: new InMemoryGitHubNotificationSink() }, WORKSPACE_ID, fanOut, new Date()))
+    .toMatchObject({ skipped: false })
+  expect(queue.sent.map((sent) => sent.job)).toEqual([
+    { installationId: '7', repositoryId: '42', repository: 'acme/app', attempt: 0, kind: 'pull-requests', numbers: [5] },
+    { installationId: '7', repositoryId: '42', repository: 'acme/app', attempt: 0, kind: 'activity-issue', number: 5, pullRequest: true },
+  ])
+  // A part that fails to send fails the fan-out job, and its retry queues every part again.
+  queue.sent.length = 0
+  let failNext = 2
+  const flaky = {
+    /**
+     * Fails the second send once, then queues as usual.
+     *
+     * @param job - Job to queue.
+     * @param delaySeconds - Delay before delivery.
+     */
+    send: async (job: GitHubSyncJob, delaySeconds?: number) => {
+      failNext -= 1
+      if (failNext === 0) throw new Error('send failed')
+      await queue.send(job, delaySeconds)
+    },
+  }
+  const fanOutDependencies = { store: new InMemoryGitHubIntegrationStore(), gateway: fakeGateway([]).gateway, queue: flaky, notifications: new InMemoryGitHubNotificationSink() }
+  await expect(processGitHubSyncJob(fanOutDependencies, WORKSPACE_ID, fanOut, new Date())).rejects.toThrow('send failed')
+  expect(queue.sent.map((sent) => sent.job.kind)).toEqual(['pull-requests'])
+  expect(await processGitHubSyncJob(fanOutDependencies, WORKSPACE_ID, fanOut, new Date())).toMatchObject({ skipped: false })
+  // The part sent before the failure is queued again; each part is safe to run twice.
+  expect(queue.sent.map((sent) => sent.job.kind)).toEqual(['pull-requests', 'pull-requests', 'activity-issue'])
+  expect(() => parseGitHubSyncJob({ ...fanOut, jobs: [{ kind: 'fan-out', jobs: [] }] })).toThrow(TypeError)
   const invalid = new TextEncoder().encode('{')
   expect(await receiveGitHubWebhook({ credentials, queue }, { eventName: 'pull_request', signature: signGitHubWebhookBody(WEBHOOK_SECRET, invalid), rawBody: invalid }))
     .toEqual({ kind: 'invalid' })
@@ -422,7 +538,7 @@ test('links only repositories the App can read to an existing Team', async () =>
   const queue = new InMemoryGitHubSyncQueue()
   const { gateway } = fakeGateway([])
   const dependencies = { store, credentials, gateway, queue }
-  const context = { teamExists: async (teamId: string) => teamId === 'core-team', now: '2026-11-28T00:00:00.000Z' }
+  const context = { targetExists: async (teamId: string) => teamId === 'core-team', now: '2026-11-28T00:00:00.000Z' }
   await expect(saveGitHubRepositoryLink(dependencies, WORKSPACE_ID, '43', { teamId: 'core-team' }, context))
     .rejects.toMatchObject({ code: 'GitHubRepositoryNotFound' })
   await expect(saveGitHubRepositoryLink(dependencies, WORKSPACE_ID, '42', { teamId: 'other' }, context))
@@ -431,13 +547,13 @@ test('links only repositories the App can read to an existing Team', async () =>
     .rejects.toMatchObject({ code: 'GitHubAppNotConfigured' })
   expect(await saveGitHubRepositoryLink(dependencies, WORKSPACE_ID, '42', { teamId: 'core-team' }, context))
     .toMatchObject({ repositoryId: '42', teamId: 'core-team', revision: 1 })
-  expect(queue.sent.map((sent) => sent.job.kind)).toEqual(['repository'])
+  expect(queue.sent.map((sent) => sent.job.kind)).toEqual(['repository', 'activity-repository'])
   // Retrying the same save, as after a queue failure, queues the first sync again without a conflict.
   expect(await saveGitHubRepositoryLink(dependencies, WORKSPACE_ID, '42', { teamId: 'core-team' }, context))
     .toMatchObject({ revision: 1 })
-  expect(queue.sent.map((sent) => sent.job.kind)).toEqual(['repository', 'repository'])
+  expect(queue.sent.map((sent) => sent.job.kind)).toEqual(['repository', 'activity-repository', 'repository', 'activity-repository'])
   // A save made from an older revision for another Team still conflicts.
-  const contextWithSecond = { ...context, teamExists: async (teamId: string) => teamId === 'core-team' || teamId === 'web-team' }
+  const contextWithSecond = { ...context, targetExists: async (teamId: string) => teamId === 'core-team' || teamId === 'web-team' }
   await expect(saveGitHubRepositoryLink(dependencies, WORKSPACE_ID, '42', { teamId: 'web-team' }, contextWithSecond))
     .rejects.toMatchObject({ code: 'GitHubRepositoryLinkConflict' })
   expect(await saveGitHubRepositoryLink(dependencies, WORKSPACE_ID, '42', { teamId: 'core-team', expectedRevision: 1 }, context))
@@ -523,11 +639,20 @@ test('sends pull request notifications to registered members before storing the 
   const notifications = new InMemoryGitHubNotificationSink()
   await store.saveRepositoryLink({ workspaceId: WORKSPACE_ID, record: link })
   await store.saveMemberLogin({ workspaceId: WORKSPACE_ID, memberKey: 'bob@example.com', login: 'bob', now: 'now' })
-  const { gateway } = fakeGateway([], new Map([[5, snapshot({}, 'ignored')]]))
+  const byNumber = new Map([[5, snapshot({}, '2026-11-28T02:00:00.000Z')]])
+  const { gateway } = fakeGateway([], byNumber)
   const job = { installationId: '7', repositoryId: '42', repository: 'acme/app', attempt: 0, kind: 'pull-requests' as const, numbers: [5] }
   await processGitHubSyncJob({ store, gateway, queue: new InMemoryGitHubSyncQueue(), notifications }, WORKSPACE_ID, job, new Date('2026-11-28T02:00:00Z'))
   // Alice has no registered login, so only Bob is told.
   expect(notifications.published.map((item) => [item.kind, item.memberKey, item.teamId])).toEqual([['review-requested', 'bob@example.com', 'core-team']])
+  // The same job run again, as after a fan-out retry, reads the pull request anew with a later read
+  // time, finds no change from the stored snapshot, and notifies no one.
+  byNumber.set(5, snapshot({}, '2026-11-28T02:01:00.000Z'))
+  expect(await processGitHubSyncJob({ store, gateway, queue: new InMemoryGitHubSyncQueue(), notifications }, WORKSPACE_ID, job, new Date('2026-11-28T02:01:00Z')))
+    .toMatchObject({ skipped: false })
+  expect(notifications.published).toHaveLength(1)
+  // The rerun reached the comparison and stored its newer read.
+  expect((await store.listPullRequestSnapshots(WORKSPACE_ID)).snapshots.map((stored) => stored.syncedAt)).toEqual(['2026-11-28T02:01:00.000Z'])
   // Linking a repository reads every open pull request without notifying.
   const linked = new InMemoryGitHubNotificationSink()
   const fresh = new InMemoryGitHubIntegrationStore()
@@ -543,7 +668,7 @@ test('sends pull request notifications to registered members before storing the 
     summary: 'A GitHub pull request notification was sent.',
     metadata: {
       teamId: 'core-team',
-      deepLink: '/reviews',
+      deepLink: '/home',
       notificationCandidates: [{ memberKey: 'bob@example.com', reason: 'review-requested' }],
       notificationMessage: { code: 'github.review-requested', params: { repository: 'acme/app', number: 5 } },
     },

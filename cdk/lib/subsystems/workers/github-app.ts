@@ -117,10 +117,11 @@ export function buildGitHubAppWorkers(
     tracing: lambda.Tracing.ACTIVE,
     depsLockFilePath,
     projectRoot,
-    // A repository job reads up to 10 pages of 10 seconds each; two of them fit with margin.
+    // A repository comparison (ADR 0112) reads up to 3,000 items and 50 documents; the queue's
+    // six-minute visibility timeout stays longer than this.
     timeout: cdk.Duration.minutes(5),
     memorySize: 512,
-    description: 'Reads GitHub pull requests named by App webhooks and stores their review inbox snapshots.',
+    description: 'Reads GitHub pull requests and activity named by App webhooks and stores their snapshots and copies.',
     logGroup: syncLogGroup,
     bundling,
     environment: { ...environment, MUKUROJI_RUNTIME_ROLE: 'github-sync' },
@@ -166,7 +167,8 @@ export function buildGitHubAppWorkers(
     gitHubAppSecret.grantRead(worker);
     gitHubSyncQueue.grants.sendMessages(worker);
     worker.addToRolePolicy(new iam.PolicyStatement({
-      actions: ['dynamodb:DeleteItem', 'dynamodb:GetItem', 'dynamodb:PutItem', 'dynamodb:Query'],
+      // Activity writes (ADR 0112) are transactions with an UpdateItem cursor mark and a link ConditionCheck.
+      actions: ['dynamodb:ConditionCheckItem', 'dynamodb:DeleteItem', 'dynamodb:GetItem', 'dynamodb:PutItem', 'dynamodb:Query', 'dynamodb:UpdateItem'],
       resources: [planningTable.tableArn],
     }));
     worker.addToRolePolicy(new iam.PolicyStatement({
@@ -174,7 +176,8 @@ export function buildGitHubAppWorkers(
       resources: [auditEventsTable.tableArn],
     }));
     worker.addToRolePolicy(new iam.PolicyStatement({
-      actions: ['dynamodb:GetItem'],
+      // Activity writes also check, in the same transaction, that the tenant is not closing.
+      actions: ['dynamodb:ConditionCheckItem', 'dynamodb:GetItem'],
       resources: [tenantAdministrationTable.tableArn],
     }));
   }

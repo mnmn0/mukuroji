@@ -1,6 +1,6 @@
 /**
  * Read-only Slack channel ingest (#828, ADR 0113): the Events API receiver, the SQS worker,
- * channel mapping administration, and the Work Item message read.
+ * channel mapping administration, the Work Item message read, and the decision shortcut (#830).
  */
 export { SlackIngestError, SlackRateLimitedError, type SlackIngestErrorCategory } from './errors'
 export {
@@ -16,7 +16,22 @@ export {
   updateSlackIngestSettings,
   type SlackIngestAdminPorts,
 } from './application/slack-ingest-admin'
-export { listWorkItemSlackMessages, type SlackMessageReadPorts } from './application/slack-message-read'
+export {
+  receiveSlackInteraction,
+  type SlackDecisionRecordRequest,
+  type SlackDecisionRecordResult,
+  type SlackDecisionShortcutPorts,
+  type SlackInteractionRequest,
+  type SlackInteractionResponse,
+} from './application/slack-decision-shortcut'
+export {
+  listWorkItemSlackMessages,
+  readSlackMessageSource,
+  searchSlackMessages,
+  type SlackMessageMatch,
+  type SlackMessageReadPorts,
+  type SlackMessageSourceRead,
+} from './application/slack-message-read'
 export { runSlackIngestJob, type SlackIngestWorkerPorts } from './application/slack-ingest-worker'
 export type {
   SlackIngestConfig,
@@ -24,6 +39,7 @@ export type {
   SlackIngestJob,
   SlackIngestQueue,
   SlackIngestStore,
+  SlackWebApi,
 } from './application/ports/slack-ingest-ports'
 export {
   processSlackIngestBatch,

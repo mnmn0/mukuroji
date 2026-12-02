@@ -24,7 +24,7 @@ const isoInstantAttributeSchema = z.object({
   S: z.string().datetime({ offset: true }),
 }).strict()
 const taskAttributeSchema = z.object({
-  S: z.enum(['triage', 'summary', 'search', 'planning']),
+  S: z.enum(['triage', 'summary', 'search', 'planning', 'ask']),
 }).strict()
 const providerOutcomeAttributeSchema = z.object({
   S: z.enum([

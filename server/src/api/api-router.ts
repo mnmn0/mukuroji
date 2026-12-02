@@ -40,6 +40,7 @@ import { registerWorkItemConfigurationRoutes } from './routes/work-item-configur
 import { registerFocusRoutes } from './routes/focus-routes'
 import { registerPlanningRoutes } from './routes/planning-routes'
 import { registerSearchRoutes } from './routes/search-routes'
+import { registerWorkspaceAskRoutes } from './routes/workspace-ask-routes'
 import { registerTaskViewsRoutes } from './routes/task-views-routes'
 import { registerRealtimeRoutes } from './routes/realtime-routes'
 import { registerFilesRoutes } from './routes/files-routes'
@@ -214,6 +215,7 @@ registerWorkItemConfigurationRoutes(routeApp)
 registerFocusRoutes(routeApp)
 registerPlanningRoutes(routeApp)
 registerSearchRoutes(routeApp)
+registerWorkspaceAskRoutes(routeApp)
 registerTaskViewsRoutes(routeApp)
 registerRealtimeRoutes(routeApp)
 registerFilesRoutes(routeApp)

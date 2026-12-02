@@ -8243,7 +8243,8 @@ test.describe('authenticated task page', () => {
     await expect(page.getByText('ディスカッションを取得できませんでした。')).toBeVisible()
     await expect(page.locator('textarea[name="body"]')).toHaveValue('')
 
-    await page.getByRole('button', { name: '再読み込み' }).click()
+    // The GitHub activity panel of the same detail has its own reload button.
+    await page.getByTestId('issue-conversation-tab').getByRole('button', { name: '再読み込み' }).click()
     await expect(page.getByTestId('comment-thread-comment-2')).toContainText(
       '保存後の再取得失敗でも一度だけ保存',
     )

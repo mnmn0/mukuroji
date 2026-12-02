@@ -57,7 +57,7 @@ export function GitHubRepositoryLinksPanelContainer({
       isLoading={links.isLoading}
       t={t}
       teams={teams}
-      onLink={(repository, teamId) => void links.link(repository, teamId)}
+      onLink={(repository, input) => void links.link(repository, input)}
       onReload={() => void links.reload()}
       onUnlink={(repository) => void links.unlink(repository)}
       {...(links.listing ? { listing: links.listing } : {})}

@@ -203,7 +203,7 @@ export type CreateFocusQueueInput = {
   canWatchByWorkItemKey: Readonly<Record<string, boolean>>
   /**
    * Canonical watcher state keyed by `teamId`, a NUL separator, and Work Item ID.
-   * Missing entries are treated as not watched.
+   * Missing entries were not read: they show as not watched and leave watch state out of the version.
    */
   watchingByWorkItemKey: Readonly<Record<string, boolean>>
 }
@@ -1030,10 +1030,13 @@ function projectFocusItem(
   )
   const signals = projectedSignals.map((projected) => projected.signal)
   if (terminal && !isWithinDoneRetention(workItem.updatedAt, context.now)) return undefined
+  // Home lists every open Work Item the viewer owns or contributes to, so those stay in the
+  // queue without a signal (in Next, or Waiting when the viewer cannot act on it). Other Work
+  // Items need a review request or mention.
   const directlyRelevant = involvement !== 'related' || signals.some((signal) =>
     signal.type === 'review-request' || signal.type === 'mention'
   )
-  if (!directlyRelevant || (!terminal && signals.length === 0)) return undefined
+  if (!directlyRelevant) return undefined
 
   const canWrite = input.canWriteByWorkItemKey[key] === true
   const canApprove = input.canApproveByWorkItemKey[key] === true
@@ -1063,7 +1066,8 @@ function projectFocusItem(
     rank.score,
     policy.settings.nowScoreThreshold,
   )
-  const watching = input.watchingByWorkItemKey[key] === true
+  const watcherState = input.watchingByWorkItemKey[key]
+  const watching = watcherState === true
   const snoozeRevision = snooze?.version ?? 0
   const version = createFocusItemVersion({
     actionability,
@@ -1074,7 +1078,7 @@ function projectFocusItem(
     section,
     signals,
     snooze,
-    watching,
+    watching: watcherState ?? null,
     workItem,
   })
   const item: FocusItem = {
@@ -1117,8 +1121,8 @@ type CreateFocusItemVersionInput = {
   signals: readonly FocusSignal[]
   /** Current durable snooze or tombstone. */
   snooze: FocusSnoozeRecord | undefined
-  /** Current watcher state. */
-  watching: boolean
+  /** Current watcher state, or null when it was not read. */
+  watching: boolean | null
   /** Current canonical Work Item snapshot. */
   workItem: CanonicalWorkItem
 }
@@ -1700,7 +1704,7 @@ function createMentionSignals(
       eventId: notification.eventId,
       occurredAt: notification.occurredAt,
       evaluatedAt: context.evaluatedAt,
-      deepLink: createInboxEventDeepLink(notification.eventId, notification.state),
+      deepLink: createMentionDeepLink(workItem, notification),
       resolutionCondition: 'source-removed',
     })]
   })
@@ -2161,6 +2165,9 @@ function selectFocusSection(
   if (terminal) return 'done'
   if (snoozed) return 'snoozed'
   if (!actionability.actionable) return 'waiting'
+  // A Work Item kept only because the viewer owns or contributes to it has nothing urgent, so it
+  // stays in Next even when the Now threshold is 0.
+  if (signals.length === 0) return 'next'
   if (
     score >= nowThreshold ||
     signals.some((signal) => signal.type === 'overdue' || signal.type === 'review-request')
@@ -2264,20 +2271,26 @@ function createCausalSourceId(sourceId: string, occurredAt: string): string {
 }
 
 /**
- * Creates the Inbox event path used to correlate a mention with its immutable notification.
+ * Creates the Work Item path that opens the comment carrying a mention.
  *
- * @param eventId - Durable notification event identifier.
- * @param state - Current Inbox presentation state used to select the matching timeline.
- * @returns Safe application-relative Inbox path.
+ * The notification's stored deep link is not reused: only the Team, Work Item, and comment
+ * identifiers are taken from trusted fields and encoded again.
+ *
+ * @param workItem - Mentioned canonical Work Item.
+ * @param notification - Permission-filtered mention notification.
+ * @returns Safe application-relative Work Item path.
  */
-function createInboxEventDeepLink(
-  eventId: string,
-  state: NotificationItem['state'],
+function createMentionDeepLink(
+  workItem: CanonicalWorkItem,
+  notification: NotificationItem,
 ): string {
-  const eventSelection = `eventId=${encodeURIComponent(eventId)}`
-  return state === 'archived' || state === 'snoozed'
-    ? `/inbox?${eventSelection}&filter=${state}`
-    : `/inbox?${eventSelection}`
+  const workItemPath = createWorkItemDeepLink(workItem)
+  if (!notification.commentId) return workItemPath
+  const search = new URLSearchParams({
+    commentId: notification.commentId,
+    ...(notification.rootCommentId ? { rootCommentId: notification.rootCommentId } : {}),
+  })
+  return `${workItemPath}&${search.toString()}`
 }
 
 /**

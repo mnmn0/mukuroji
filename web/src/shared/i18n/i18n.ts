@@ -104,6 +104,7 @@ export function createSidebarLabels(locale: Locale): SidebarLabels {
   const t = createTranslator(locale)
   const navKeyMap: Record<SidebarNavId, MessageKey> = {
     home: 'sidebar.nav.home',
+    ask: 'sidebar.nav.ask',
     reports: 'sidebar.nav.reports',
     help: 'sidebar.nav.help',
     settings: 'sidebar.nav.settings',
@@ -189,6 +190,7 @@ export function createSidebarLabels(locale: Locale): SidebarLabels {
       t('sidebar.unreadCount').replace('{count}', String(count)),
     nav: {
       home: t(navKeyMap.home),
+      ask: t(navKeyMap.ask),
       reports: t(navKeyMap.reports),
       help: t(navKeyMap.help),
       settings: t(navKeyMap.settings),

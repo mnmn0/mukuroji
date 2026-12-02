@@ -5,6 +5,7 @@ export type WorkspacePageId =
   | 'home'
   | 'updates'
   | 'work-items'
+  | 'ask'
   | 'requests'
   | 'customers'
   | 'collections'
@@ -22,6 +23,7 @@ export const workspaceNavPaths: Record<WorkspacePageId, string> = {
   home: '/home',
   updates: '/updates',
   'work-items': '/work-items',
+  ask: '/ask',
   requests: '/requests',
   customers: '/customers',
   collections: '/collections',
