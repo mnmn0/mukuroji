@@ -135,6 +135,7 @@ export const analyticsMessages = {
   'analytics.scorecard.autonomy': 'Autonomy',
   'analytics.scorecard.economics': 'Economics',
   'analytics.scorecard.unitCostMedian': 'Work Item unit cost (median)',
+  'analytics.scorecard.agentCostMedian': 'Work Item AI cost (median)',
   'analytics.scorecard.autonomyTrend': 'Autonomous completion rate by week',
   'analytics.visibility.personal': 'Personal',
   'analytics.visibility.team': 'Team',

@@ -130,7 +130,7 @@ export function isAnalyticsReportTemplate(value: unknown): value is AnalyticsRep
 
 /**
  * Returns the scorecard template title of a Work Item cost widget for one aggregation, or
- * `undefined` when the template has no title for that pair.
+ * `undefined` for a metric that is not a Work Item cost.
  *
  * @param metric - Metric of the widget.
  * @param aggregation - Mean or median aggregation.
@@ -144,8 +144,8 @@ function scorecardCostTitle(
 ): string | undefined {
   if (metric !== 'work-item-unit-cost' && metric !== 'work-item-agent-cost') return undefined
   if (aggregation === 'mean') return `${t('analytics.scorecard.economics')} · ${t(metricLabelKeys[metric])}`
-  if (metric === 'work-item-unit-cost') return `${t('analytics.scorecard.economics')} · ${t('analytics.scorecard.unitCostMedian')}`
-  return undefined
+  const median = metric === 'work-item-unit-cost' ? 'analytics.scorecard.unitCostMedian' : 'analytics.scorecard.agentCostMedian'
+  return `${t('analytics.scorecard.economics')} · ${t(median)}`
 }
 
 /**

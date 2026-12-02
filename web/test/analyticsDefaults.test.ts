@@ -64,7 +64,8 @@ describe('Analytics default widgets', () => {
     if (agentCost === undefined) throw new Error('agent cost card missing')
     const agentMedian = setWorkItemCostAggregation(agentCost, 'median')
     expect(agentMedian.aggregation).toBe('median')
-    expect(agentMedian.title).toBe(agentCost.title)
+    expect(agentMedian.title).toBe('Economics · Work Item あたりの AI コスト（中央値）')
+    expect(setWorkItemCostAggregation(agentMedian, 'mean').title).toBe(agentCost.title)
     // The title follows in the language it was saved in, whatever the display language is now.
     const english = createAnalyticsTemplateWidgets('ai-scorecard', 'en').find((widget) => widget.aggregation === 'median')
     expect(english?.title).toBe('Economics · Work Item unit cost (median)')

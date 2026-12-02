@@ -135,6 +135,7 @@ export const analyticsMessages = {
   'analytics.scorecard.autonomy': 'Autonomy',
   'analytics.scorecard.economics': 'Economics',
   'analytics.scorecard.unitCostMedian': 'Work Item 単価（中央値）',
+  'analytics.scorecard.agentCostMedian': 'Work Item あたりの AI コスト（中央値）',
   'analytics.scorecard.autonomyTrend': '週ごとの自律完遂率',
   'analytics.visibility.personal': '個人',
   'analytics.visibility.team': 'チーム',
