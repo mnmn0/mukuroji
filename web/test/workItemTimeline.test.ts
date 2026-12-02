@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test'
 import type { TeamIssueActivityEvent } from '../src/issues/api'
-import { createWorkItemTimeline, type WorkItemTimelineInput } from '../src/issues/model/workItemTimeline'
+import { createWorkItemTimeline, shouldRenderWorkItemTimelineRows, type WorkItemTimelineInput } from '../src/issues/model/workItemTimeline'
 
 /** A thread stand-in: its id and the time of its root comment. */
 type Thread = {
@@ -94,6 +94,18 @@ describe('Work Item timeline', () => {
     expect(timeline.entries.map((entry) => entry.key)).toEqual(['thread:c1', 'activity:linked'])
   })
 
+  test('keeps a comment event that a link names, so the link has a row to land on', () => {
+    const timeline = build({
+      activity: [event('commented', 25, 'comment.created'), event('other-comment', 20, 'comment.created')],
+      hasMoreActivity: false,
+      hasMoreComments: false,
+      pinnedActivityEventId: 'commented',
+      threads: [],
+    })
+
+    expect(timeline.entries.map((entry) => entry.key)).toEqual(['activity:commented'])
+  })
+
   test('folds consecutive system changes, and a thread between them splits the fold', () => {
     const timeline = build({
       activity: [
@@ -147,5 +159,14 @@ describe('Work Item timeline paging edges', () => {
     })
 
     expect(timeline.entries.map((entry) => entry.key)).toEqual(['activity:a', 'thread:c2', 'thread:c1'])
+  })
+})
+
+describe('shouldRenderWorkItemTimelineRows', () => {
+  test('keeps loaded activity on screen when only the comments failed', () => {
+    expect(shouldRenderWorkItemTimelineRows({ hasCommentLoadError: false, showsActivity: false, entryCount: 0 })).toBe(true)
+    expect(shouldRenderWorkItemTimelineRows({ hasCommentLoadError: true, showsActivity: true, entryCount: 2 })).toBe(true)
+    expect(shouldRenderWorkItemTimelineRows({ hasCommentLoadError: true, showsActivity: true, entryCount: 0 })).toBe(false)
+    expect(shouldRenderWorkItemTimelineRows({ hasCommentLoadError: true, showsActivity: false, entryCount: 2 })).toBe(false)
   })
 })

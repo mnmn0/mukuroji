@@ -16,7 +16,7 @@ import type {
 import { SafeCommentBody } from './SafeCommentBody'
 import { useSessionDraft } from '../../auth/useSessionDraft'
 import type { IssueCollaborationController } from '../mutations/useIssueCollaboration'
-import { createWorkItemTimeline } from '../model/workItemTimeline'
+import { createWorkItemTimeline, shouldRenderWorkItemTimelineRows } from '../model/workItemTimeline'
 import { IssueActivityGroupRow } from './IssueActivityRows'
 import { useActivityDeepLink } from './useActivityDeepLink'
 import type { AcceptedResolutionHistoryState } from '../mutations/useIssueContext'
@@ -965,7 +965,12 @@ export function IssueConversationTab({
       ) : null}
 
       <div className="grid gap-3 px-5 py-4">
-        {controller.hasLoadError ? null : controller.isLoading || (activityTimeline && controller.isActivityLoading) ? (
+        {/* When only the comments failed, the activity that did load still shows below the comment error. */}
+        {!shouldRenderWorkItemTimelineRows({
+          hasCommentLoadError: controller.hasLoadError,
+          showsActivity: Boolean(activityTimeline),
+          entryCount: timeline.entries.length,
+        }) ? null : controller.isLoading || (activityTimeline && controller.isActivityLoading) ? (
           <CollaborationSkeleton />
         ) : timeline.entries.length > 0 ? (
           timeline.entries.map((entry) => {

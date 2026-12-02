@@ -72,7 +72,7 @@ type TimelineRow<Thread> = {
 /**
  * Builds one newest-first timeline of comment threads and activity.
  *
- * Activity about comments is left out, because the threads already show it. Both sources are read
+ * Activity about comments is left out, because the threads already show it, unless a link names it. Both sources are read
  * in pages, so a row is shown only while it is newer than the oldest loaded row of every source that
  * still has older pages. That keeps the order true: no thread can later appear above an activity row
  * that is already shown. Consecutive system changes fold into one group.
@@ -81,7 +81,9 @@ type TimelineRow<Thread> = {
  * @returns Rows to show and the source to read next.
  */
 export function createWorkItemTimeline<Thread>(input: WorkItemTimelineInput<Thread>): WorkItemTimeline<Thread> {
-  const events = input.activity.filter((event) => !event.eventType.startsWith('comment.'))
+  // A link that names one comment event keeps that event, so the link has a row to land on.
+  const events = input.activity.filter((event) =>
+    !event.eventType.startsWith('comment.') || event.eventId === input.pinnedActivityEventId)
   const commentCutoff = input.hasMoreComments ? readOldest(input.threads.map(input.readThreadTime)) : undefined
   const activityCutoff = input.hasMoreActivity ? readOldest(input.activity.map((event) => event.occurredAt)) : undefined
   const pinnedActivity = input.pinnedActivityEventId
@@ -159,4 +161,23 @@ function readOldest(values: readonly string[]): string | undefined {
  */
 function readNewest(values: readonly (string | undefined)[]): string | undefined {
   return values.reduce<string | undefined>((newest, value) => (value !== undefined && (newest === undefined || value > newest) ? value : newest), undefined)
+}
+
+/**
+ * Decides whether the timeline rows render while the comments could not be loaded. Activity that
+ * did load still shows under the comment error; with nothing to show, the error stands alone.
+ *
+ * @param input - Whether comments failed, whether the timeline mixes in activity, and its row count.
+ * @returns Whether to render the rows (or the loading and empty states).
+ */
+export function shouldRenderWorkItemTimelineRows(input: {
+  /** Whether the comment request failed. */
+  hasCommentLoadError: boolean
+  /** Whether the timeline includes activity. */
+  showsActivity: boolean
+  /** Number of rows the timeline holds. */
+  entryCount: number
+}): boolean {
+  if (!input.hasCommentLoadError) return true
+  return input.showsActivity && input.entryCount > 0
 }
