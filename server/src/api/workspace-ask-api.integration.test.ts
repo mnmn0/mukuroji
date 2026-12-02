@@ -503,6 +503,8 @@ test('finds the GitHub pull requests of a named key only in repositories linked 
   // A stored link that is not a GitHub link is never shown.
   expect(text).toContain('acme/app44#11')
   expect(text).not.toContain('attacker')
+  // The item's state leads its excerpt, so an agent answering from it sees the outcome.
+  expect(text).toContain('State: open')
 })
 
 test('returns the timeline of a named key with every member\'s recorded time', async () => {
@@ -543,6 +545,52 @@ test('returns the timeline of a named key with every member\'s recorded time', a
   })
   expect(text).toContain('"kind":"work-item-created"')
   expect(text).toContain('"kind":"github-activity"')
+})
+
+test('a role that reads Work Items but not Teams\' time gets the timeline without the recorded time', async () => {
+  const keyed = {
+    directoryId: WORKSPACE_ID,
+    workItemKeyLocations: { 'CORE-7': { key: 'CORE-7', teamId: 'core-team', workItemId: 'onboarding-friction' } },
+    detailKeys: { 'onboarding-friction': 'CORE-7' },
+  }
+  configureFakeProjectClients(true, keyed)
+  const slackIngest = getTestAppDependencies().developerPlatform.slackIngest
+  const startAt = new Date(Date.now() - 2 * 3_600_000).toISOString()
+  const endAt = new Date(Date.now() - 3_600_000).toISOString()
+  const recorded = await app.request('/api/teams/core-team/time-entries', {
+    method: 'POST',
+    headers: { Authorization: 'Bearer test-token', 'Content-Type': 'application/json' },
+    body: JSON.stringify({ workItemId: 'onboarding-friction', startAt, endAt, billable: false, currency: 'USD' }),
+  })
+  expect(recorded.status).toBe(201)
+  configureFakeProjectClients(true, {
+    ...keyed,
+    projectAccesses: [{ projectId: 'refero', role: 'viewer' }],
+    role: 'viewer',
+    workspaceRole: 'member',
+  })
+  /**
+   * Asks for the key's timeline with one Project-scoped role.
+   *
+   * @param permissions - Permissions of the role.
+   * @returns The timeline as JSON text.
+   */
+  const askWith = async (permissions: EnterprisePermissionId[]) => {
+    setTestAppDependencies({
+      enterpriseIdentity: await createProjectRoleIdentity(permissions),
+      workspaceSearch: createSearch([], []),
+      slackIngest: { ...slackIngest, store: new InMemorySlackIngestStore() },
+    })
+    const response = await ask('CORE-7 の状況は?')
+    expect(response.status).toBe(200)
+    const body: unknown = await response.json()
+    return JSON.stringify(typeof body === 'object' && body !== null && 'timeline' in body ? body.timeline : null)
+  }
+
+  const withoutTime = await askWith(['work-items.read'])
+  expect(withoutTime).toContain('"kind":"work-item-created"')
+  expect(withoutTime).not.toContain('recordedMinutes')
+  expect(await askWith(['work-items.read', 'teams.read'])).toContain('"recordedMinutes":60')
 })
 
 test('a question without a key returns no timeline', async () => {

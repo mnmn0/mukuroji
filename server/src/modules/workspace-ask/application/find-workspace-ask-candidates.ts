@@ -10,6 +10,7 @@ import {
   type WorkspaceAskTimelineEvent,
 } from '@mukuroji/contracts'
 import type {
+  WorkspaceAskGitHubItem,
   WorkspaceAskPorts,
   WorkspaceAskScoredCandidate,
   WorkspaceAskSearchHit,
@@ -42,6 +43,21 @@ const TERM_GITHUB_WORK_ITEM_LIMIT = 3
 
 /** GitHub items kept for each of those Work Items. */
 const TERM_GITHUB_ACTIVITY_PER_WORK_ITEM = 3
+
+/**
+ * Scores GitHub items by the number of question terms their text contains, compared the same way
+ * the terms were normalized (NFKC, lower case).
+ *
+ * @param items - Items the caller can read.
+ * @param terms - Normalized question terms; none scores every item 0.
+ * @returns The items with their scores, in the same order.
+ */
+function scoreGitHubItems(items: readonly WorkspaceAskGitHubItem[], terms: readonly string[]): WorkspaceAskScoredCandidate[] {
+  return items.map(({ candidate, text }) => {
+    const normalized = text.normalize('NFKC').toLocaleLowerCase()
+    return { candidate, score: terms.filter((term) => normalized.includes(term)).length }
+  })
+}
 
 /**
  * Orders scored candidates by matched terms, then by recency.
@@ -152,9 +168,9 @@ export async function findWorkspaceAskCandidates(
       keyWorkItem = workItem
       const slack = await ports.listKeySlackMessages(location.key, TIMELINE_SLACK_MESSAGE_LIMIT)
       first.push(workItem, ...slack.candidates.slice(0, KEY_SLACK_MESSAGE_LIMIT))
-      const github = await ports.listWorkItemGitHubActivity(location.teamId, location.workItemId, terms)
+      const github = await ports.listWorkItemGitHubActivity(location.teamId, location.workItemId)
       if (github.incomplete) incomplete = true
-      first.push(...[...github.candidates].sort(compareScored).slice(0, KEY_GITHUB_ACTIVITY_LIMIT).map(({ candidate }) => candidate))
+      first.push(...scoreGitHubItems(github.candidates, terms).sort(compareScored).slice(0, KEY_GITHUB_ACTIVITY_LIMIT).map(({ candidate }) => candidate))
       const history = await ports.readWorkItemHistory(location.teamId, location.workItemId)
       if (history) {
         timeline = buildTimeline(
@@ -202,9 +218,9 @@ export async function findWorkspaceAskCandidates(
       .slice(0, TERM_GITHUB_WORK_ITEM_LIMIT)
     for (const { candidate } of workItems) {
       if (candidate.source.type !== 'work-item') continue
-      const github = await ports.listWorkItemGitHubActivity(candidate.source.teamId, candidate.source.workItemId, searchedTerms)
+      const github = await ports.listWorkItemGitHubActivity(candidate.source.teamId, candidate.source.workItemId)
       if (github.incomplete) incomplete = true
-      scored.push(...github.candidates
+      scored.push(...scoreGitHubItems(github.candidates, searchedTerms)
         .filter(({ score }) => score > 0)
         .sort(compareScored)
         .slice(0, TERM_GITHUB_ACTIVITY_PER_WORK_ITEM))

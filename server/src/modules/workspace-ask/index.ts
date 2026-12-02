@@ -8,6 +8,7 @@ export type {
   WorkItemHistoryWorkItem,
 } from './application/read-work-item-history'
 export type {
+  WorkspaceAskGitHubItem,
   WorkspaceAskGitHubPage,
   WorkspaceAskKeyLocation,
   WorkspaceAskPorts,

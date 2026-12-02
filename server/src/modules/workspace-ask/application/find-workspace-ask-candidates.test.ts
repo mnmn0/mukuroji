@@ -190,26 +190,27 @@ test('scores Slack on the same terms that Workspace search used', async () => {
 })
 
 test('brings the GitHub items of a named key after its Slack messages, best matched first', async () => {
-  const asked: Array<{ workItemId: string, terms: readonly string[] }> = []
+  const asked: string[] = []
   const { ports } = createPorts({
     resolveWorkItemKey: async () => ({ key: 'MK-1', teamId: 'team-1', workItemId: 'wi-key' }),
     searchWorkspace: async () => ({ hits: [], incomplete: false }),
-    async listWorkItemGitHubActivity(_teamId, workItemId, terms) {
-      asked.push({ workItemId, terms })
+    async listWorkItemGitHubActivity(_teamId, workItemId) {
+      asked.push(workItemId)
       return {
         candidates: [
-          { candidate: github('11', '2026-11-30T00:00:00.000Z'), score: 0 },
-          { candidate: github('12', '2026-11-01T00:00:00.000Z'), score: 1 },
-          { candidate: github('13', '2026-11-29T00:00:00.000Z'), score: 0 },
-          { candidate: github('14', '2026-11-28T00:00:00.000Z'), score: 0 },
-          { candidate: github('15', '2026-11-27T00:00:00.000Z'), score: 0 },
+          { candidate: github('11', '2026-11-30T00:00:00.000Z'), text: 'Fix login MK-1' },
+          // Half-width katakana matches the term once both are normalized.
+          { candidate: github('12', '2026-11-01T00:00:00.000Z'), text: 'MK-1 ﾃﾞﾌﾟﾛｲ手順' },
+          { candidate: github('13', '2026-11-29T00:00:00.000Z'), text: 'MK-1' },
+          { candidate: github('14', '2026-11-28T00:00:00.000Z'), text: 'MK-1' },
+          { candidate: github('15', '2026-11-27T00:00:00.000Z'), text: 'MK-1' },
         ],
         incomplete: true,
       }
     },
   })
   const result = await findWorkspaceAskCandidates('MK-1 のデプロイ', ports)
-  expect(asked).toEqual([{ workItemId: 'wi-key', terms: ['デプロイ'] }])
+  expect(asked).toEqual(['wi-key'])
   expect(result.candidates.map((candidate) => candidate.title)).toEqual([
     'wi-key',
     'acme/app#12',
@@ -228,10 +229,10 @@ test('compares the GitHub items of the best-matched Work Items with the terms', 
       return {
         candidates: workItemId === 'wi-b'
           ? [
-              { candidate: github('21', '2026-11-30T00:00:00.000Z'), score: 0 },
-              { candidate: github('22', '2026-11-20T00:00:00.000Z'), score: 2 },
+              { candidate: github('21', '2026-11-30T00:00:00.000Z'), text: 'Unrelated change' },
+              { candidate: github('22', '2026-11-20T00:00:00.000Z'), text: 'ログイン画面の不具合を直す' },
             ]
-          : [{ candidate: github('31', '2026-11-30T00:00:00.000Z'), score: 1 }],
+          : [{ candidate: github('31', '2026-11-30T00:00:00.000Z'), text: 'ログイン画面を作り直す' }],
         incomplete: false,
       }
     },
@@ -258,7 +259,7 @@ test('builds a named Work Item timeline oldest first from its history and the ke
       return { candidates: [slack('1700000000.000100', '2026-11-03T00:00:00.000Z')], incomplete: false }
     },
     listWorkItemGitHubActivity: async () => ({
-      candidates: [{ candidate: github('11', '2026-11-05T00:00:00.000Z'), score: 0 }],
+      candidates: [{ candidate: github('11', '2026-11-05T00:00:00.000Z'), text: 'MK-1' }],
       incomplete: false,
     }),
     readWorkItemHistory: async () => ({

@@ -308,7 +308,7 @@ function createWorkspaceAskPorts(access: WorkspaceAskAccess): WorkspaceAskPorts 
         score: match.score,
       }))
     },
-    async listWorkItemGitHubActivity(teamId, workItemId, terms) {
+    async listWorkItemGitHubActivity(teamId, workItemId) {
       if (!workItemPrincipal) return { candidates: [], incomplete: false }
       const key = await readWorkItemKey(workItemPrincipal, teamId, workItemId)
       if (!key) return { candidates: [], incomplete: false }
@@ -320,30 +320,31 @@ function createWorkspaceAskPorts(access: WorkspaceAskAccess): WorkspaceAskPorts 
         { canReadLink: (link) => canReadGitHubRepositoryLink(workItemPrincipal, link) },
       )
       return {
-        candidates: items.map(({ record, link }) => {
-          const text = normalizeSearchText(`${record.title}\n${record.body}`)
-          return {
-            candidate: toGitHubCandidate(record, link),
-            score: terms.filter((term) => text.includes(term)).length,
-          }
-        }),
+        candidates: items.map(({ record, link }) => ({
+          candidate: toGitHubCandidate(record, link),
+          text: `${record.title}\n${record.body}`,
+        })),
         incomplete: truncated,
       }
     },
     readWorkItemHistory: async (teamId, workItemId) =>
-      workItemPrincipal ? await readWorkItemHistory(teamId, workItemId, createWorkItemHistoryPorts(workItemPrincipal)) : undefined,
+      workItemPrincipal
+        ? await readWorkItemHistory(teamId, workItemId, createWorkItemHistoryPorts(workItemPrincipal, access.time))
+        : undefined,
   }
 }
 
 /**
  * Adapts the reads a Work Item timeline needs to the caller's permissions: the Work Item, its Agent
  * Runs with the cost the caller may see (ADR 0111), and the Team's time records in the Projects the
- * caller can read and outside Projects.
+ * caller can read and outside Projects. Time records are read only with the caller's own
+ * permission to read Teams' time, never on the strength of reading the Work Item.
  *
- * @param principal - Caller.
+ * @param principal - Caller, authorized for Work Items.
+ * @param timePrincipal - Caller, authorized for Teams' time records; absent when they may not read them.
  * @returns The ports.
  */
-function createWorkItemHistoryPorts(principal: WorkspacePrincipal): WorkItemHistoryPorts {
+function createWorkItemHistoryPorts(principal: WorkspacePrincipal, timePrincipal: WorkspacePrincipal | undefined): WorkItemHistoryPorts {
   return {
     async readWorkItem(teamId, workItemId) {
       try {
@@ -381,15 +382,16 @@ function createWorkItemHistoryPorts(principal: WorkspacePrincipal): WorkItemHist
       }
     },
     async listTimeEntries(teamId, from, to) {
+      if (!timePrincipal) return undefined
       try {
-        const context = await requireTeamPermission(principal, teamId, 'viewer')
-        const projectIds = principal.isSystemAdmin
+        const context = await requireTeamPermission(timePrincipal, teamId, 'viewer')
+        const projectIds = timePrincipal.isSystemAdmin
           ? undefined
           : new Set((context.projectAccesses ?? [])
             .filter((access) => projectAccessAllows(access, 'viewer'))
             .map((access) => access.projectId))
         return await requireAppDependencies().timeTracking.timeTrackingService.listAllEntries({
-          workspaceId: principal.directoryId,
+          workspaceId: timePrincipal.directoryId,
           teamId,
           from,
           to,
@@ -424,17 +426,6 @@ async function readWorkItemKey(principal: WorkspacePrincipal, teamId: string, wo
 }
 
 /**
- * Normalizes text the same way the question terms are, so the comparison ignores case and
- * full-width forms.
- *
- * @param value - Text.
- * @returns Normalized text.
- */
-function normalizeSearchText(value: string): string {
-  return value.normalize('NFKC').toLocaleLowerCase()
-}
-
-/**
  * Builds a GitHub item candidate.
  *
  * @param record - Ingested copy the caller may read.
@@ -447,7 +438,10 @@ function toGitHubCandidate(record: GitHubActivityRecord, link: GitHubRepositoryL
     : record.number !== undefined
       ? `${record.repository}#${record.number}`
       : record.repository
-  const excerpt = toExcerpt(record.body) ?? toExcerpt(record.title)
+  // A check suite or review keeps its outcome only in its state, so the state leads the excerpt.
+  const excerpt = toExcerpt([record.state ? `State: ${record.state}` : undefined, record.body || undefined]
+    .filter((part) => part !== undefined)
+    .join('\n')) ?? toExcerpt(record.title)
   return {
     source: {
       type: 'github-activity',

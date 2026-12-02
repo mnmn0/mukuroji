@@ -48,10 +48,18 @@ export type WorkspaceAskSlackPage = {
   incomplete: boolean
 }
 
+/** One GitHub item the caller can read, with the text the question's terms are compared with. */
+export type WorkspaceAskGitHubItem = {
+  /** The candidate. */
+  candidate: WorkspaceAskCandidate
+  /** The item's stored title and text. */
+  text: string
+}
+
 /** GitHub items found through one Work Item's key. */
 export type WorkspaceAskGitHubPage = {
-  /** Items the caller can read, newest first, with the number of question terms each contains. */
-  candidates: WorkspaceAskScoredCandidate[]
+  /** Items the caller can read, newest first. */
+  candidates: WorkspaceAskGitHubItem[]
   /** Whether the key's items went past what one question reads. */
   incomplete: boolean
 }
@@ -126,10 +134,9 @@ export type WorkspaceAskPorts = {
    *
    * @param teamId - Team of a Work Item the caller can read.
    * @param workItemId - Work Item ID.
-   * @param terms - Normalized question terms each item is scored on; empty scores every item 0.
    * @returns Items newest first, at most the listing limit, and whether more exist.
    */
-  listWorkItemGitHubActivity(teamId: string, workItemId: string, terms: readonly string[]): Promise<WorkspaceAskGitHubPage>
+  listWorkItemGitHubActivity(teamId: string, workItemId: string): Promise<WorkspaceAskGitHubPage>
   /**
    * Reads a Work Item's creation and last update, the time every member recorded on it in the
    * Projects the caller can read, and its Agent Runs with the AI cost the caller may see (ADR 0128).

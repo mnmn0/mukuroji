@@ -56,6 +56,7 @@ link を付け替える・外すと、保存済みの写しにもすぐ効く（
     期間をまたぐ記録は期間の中の分だけを数える（時間レポートと同じ切り方）。
     Work Item の工数の集計（時間レポートの Work Item 別）と同じく全員の記録を数えるが、読めるのは呼び出した人が
     viewer 以上の Project の記録と、Project のない記録だけ。Team の時間記録を読めなければ工数は返さない。
+    Work Item を読める権限とは別に、時間記録を読む権限（Enterprise role では `teams.read`）で判定する。
     個々の記録（誰がいつ）は返さず、合計の分と件数だけを返す。
   - AI の費用: 数えた Agent Run の推定費用（`estimatedCostMicroUsd`）を US ドルで足す。足すのは ADR 0111 で
     費用を見てよい Run（Workspace 管理者、Team か Work Item の Project の manager、自分の agent の Run）だけで、

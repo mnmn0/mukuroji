@@ -9,6 +9,7 @@ import { evaluateEnterpriseRequestAccess } from './request-authorization'
 const SOURCE_PERMISSIONS = {
   workItems: ['work-items.read'],
   documents: ['documents.read', 'documents.write', 'documents.manage'],
+  time: ['teams.read'],
 } as const
 
 /**
@@ -21,6 +22,11 @@ export type WorkspaceAskAccess = {
   workItems?: WorkspacePrincipal
   /** Principal authorized for Documents. */
   documents?: WorkspacePrincipal
+  /**
+   * Principal authorized for the Teams' time records, which a Work Item timeline totals
+   * (ADR 0128). Reading a Work Item alone does not allow reading the time recorded on it.
+   */
+  time?: WorkspacePrincipal
 }
 
 /**
@@ -40,7 +46,8 @@ function isPermissionDenied(error: unknown): boolean {
  *
  * @param workspaceId - Workspace ID.
  * @param memberUserId - Member's user key.
- * @returns Principal per kind; fails with the first denial when the member can read neither.
+ * @returns Principal per kind; fails with the first denial when the member can read neither Work
+ *   Items nor Documents.
  */
 export async function resolveWorkspaceAskAccess(workspaceId: string, memberUserId: string): Promise<WorkspaceAskAccess> {
   /**
@@ -49,7 +56,7 @@ export async function resolveWorkspaceAskAccess(workspaceId: string, memberUserI
    * @param permission - Permission the kind needs.
    * @returns The principal, or the error that denied it.
    */
-  const resolve = async (permission: 'work-items.read' | 'documents.read') => {
+  const resolve = async (permission: 'work-items.read' | 'documents.read' | 'teams.read') => {
     try {
       return {
         principal: await resolveWorkspaceMemberPrincipal(workspaceId, memberUserId, {
@@ -63,11 +70,16 @@ export async function resolveWorkspaceAskAccess(workspaceId: string, memberUserI
       throw error
     }
   }
-  const [workItems, documents] = await Promise.all([resolve('work-items.read'), resolve('documents.read')])
+  const [workItems, documents, time] = await Promise.all([
+    resolve('work-items.read'),
+    resolve('documents.read'),
+    resolve('teams.read'),
+  ])
   if (!workItems.principal && !documents.principal) throw workItems.error
   return {
     ...(workItems.principal ? { workItems: workItems.principal } : {}),
     ...(documents.principal ? { documents: documents.principal } : {}),
+    ...(time.principal ? { time: time.principal } : {}),
   }
 }
 
@@ -83,12 +95,13 @@ export async function resolveSignedInWorkspaceAskAccess(principal: WorkspacePrin
   if (principal.isSystemAdmin ||
     principal.enterpriseAuthorizationEvaluation === undefined ||
     principal.principalKind === 'break-glass') {
-    return { workItems: principal, documents: principal }
+    return { workItems: principal, documents: principal, time: principal }
   }
   if (principal.principalKind === 'service-account') {
-    const [workItems, documents] = await Promise.all([
+    const [workItems, documents, time] = await Promise.all([
       rescopeServiceAccountPrincipal(principal, SOURCE_PERMISSIONS.workItems),
       rescopeServiceAccountPrincipal(principal, SOURCE_PERMISSIONS.documents),
+      rescopeServiceAccountPrincipal(principal, SOURCE_PERMISSIONS.time),
     ])
     if (!workItems && !documents) {
       throw new WorkspaceAccessError(403, 'WorkspacePermissionDenied', 'Service account cannot read Work Items or Documents.')
@@ -96,6 +109,7 @@ export async function resolveSignedInWorkspaceAskAccess(principal: WorkspacePrin
     return {
       ...(workItems ? { workItems } : {}),
       ...(documents ? { documents } : {}),
+      ...(time ? { time } : {}),
     }
   }
   return await resolveWorkspaceAskAccess(principal.directoryId, principal.userKey)
