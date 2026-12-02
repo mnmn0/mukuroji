@@ -1,6 +1,7 @@
 import { expect, test } from 'bun:test'
 import type { EnterpriseIdentitySnapshot } from '@mukuroji/contracts'
 import type { WorkspacePrincipal } from './project-access'
+import { canReadGitHubRepositoryLink } from './github-repository-link-access'
 import { canReadSlackChannelTarget } from './slack-channel-target-access'
 
 /**
@@ -67,4 +68,12 @@ test('an Enterprise viewer reads a channel mapped to another Project they view, 
   const target = { kind: 'project', teamId: 'team-1', projectId: 'project-q' } as const
   expect(await canReadSlackChannelTarget(enterpriseViewer(['project-p', 'project-q']), target)).toBe(true)
   expect(await canReadSlackChannelTarget(enterpriseViewer(['project-p']), target)).toBe(false)
+})
+
+test('evaluates Enterprise roles at a GitHub repository link\'s own Project or Team', async () => {
+  const projectLink = { teamId: 'team-1', projectId: 'project-q' }
+  expect(await canReadGitHubRepositoryLink(enterpriseViewer(['project-p', 'project-q']), projectLink)).toBe(true)
+  expect(await canReadGitHubRepositoryLink(enterpriseViewer(['project-p']), projectLink)).toBe(false)
+  // Project roles do not reach a repository linked to the whole Team.
+  expect(await canReadGitHubRepositoryLink(enterpriseViewer(['project-p']), { teamId: 'team-1' })).toBe(false)
 })

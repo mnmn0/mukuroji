@@ -68,6 +68,7 @@ export const aiAssistanceMessages = {
   'ai.review.confidence.low': '確度 低',
   'ai.review.citations': '根拠',
   'ai.review.openSlack': 'Slack で開く',
+  'ai.review.openGitHub': 'GitHub で開く',
   'ai.review.noCitations': '参照できる根拠はありません。',
   'ai.review.capturedRevision': '取得時 revision {revision}',
   'ai.review.details': '生成情報',

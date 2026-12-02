@@ -1,3 +1,4 @@
+import type { GitHubActivityItemType } from './github-activity'
 import type { PlanningHealth, PlanningRisk, PlanningUpdateTarget } from './planning'
 import type { ScheduleDependencyType, WorkItemDependencyEndpoint } from './schedule-dependencies'
 import type { WorkspaceSearchFilters } from './search'
@@ -111,6 +112,20 @@ export type AiSlackMessageSource = {
   expectedRevision: number
 }
 
+/** An ingested GitHub item selected as model context for a question (ADR 0112, 0128). */
+export type AiGitHubActivitySource = {
+  /** Source discriminator. */
+  type: 'github-activity'
+  /** GitHub repository ID. */
+  repositoryId: string
+  /** Stored type of the item. */
+  itemType: GitHubActivityItemType
+  /** Number, comment or review ID, check suite ID, commit SHA, or document path hash. */
+  itemId: string
+  /** Repository link revision observed when the item was found as a candidate. */
+  expectedRevision: number
+}
+
 /** Resource references that the server may resolve into permission-safe model context. */
 export type AiAssistanceSource =
   | AiTriageEntrySource
@@ -120,6 +135,7 @@ export type AiAssistanceSource =
   | AiPlanningTargetSource
   | AiSlackMessageSource
   | AiWorkItemCommentSource
+  | AiGitHubActivitySource
 
 /** Source kinds a question may cite. */
 export type AiAskSource =
@@ -127,6 +143,7 @@ export type AiAskSource =
   | AiWorkItemCommentSource
   | AiDocumentSource
   | AiSlackMessageSource
+  | AiGitHubActivitySource
 
 /** Most sources one question may send to the model. */
 export const AI_ASK_MAX_SOURCES = 12

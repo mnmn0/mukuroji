@@ -159,6 +159,7 @@ const generationAttemptAuditCitationSchema = z.object({
     'planning-target',
     'slack-message',
     'work-item-comment',
+    'github-activity',
   ]),
   label: z.string().trim().min(1).max(500),
   href: z.string().trim().min(1).max(2_000).refine(isSafeApplicationHref),

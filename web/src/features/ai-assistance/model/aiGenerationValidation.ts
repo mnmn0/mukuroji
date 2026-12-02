@@ -27,6 +27,7 @@ const sourceTypeValues = [
   'planning-target',
   'slack-message',
   'work-item-comment',
+  'github-activity',
 ] as const satisfies readonly AiAssistanceSource['type'][]
 const entityTypeValues = [
   'work-item',

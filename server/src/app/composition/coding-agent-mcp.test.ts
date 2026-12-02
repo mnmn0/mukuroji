@@ -580,7 +580,12 @@ function startFakeWorkspaceApi() {
         return Response.json({ schemaVersion: 1, workItemKey: 'ABC-7', terms: ['import'], candidates: [
           { source: { type: 'work-item', teamId: 'team', workItemId: 'task', expectedRevision: 2 }, title: 'ABC-7 Track imports', href: '/teams/team/issues?issueId=task' },
           { source: { type: 'slack-message', channelId: 'C012345678', ts: '1764400000.000100', expectedRevision: 1 }, title: '#wbs', excerpt: 'Imports ship Friday', href: '/projects/project/overview', externalUrl: 'https://example.slack.com/archives/C012345678/p1764400000000100' },
-        ] })
+          { source: { type: 'github-activity', repositoryId: '42', itemType: 'issue', itemId: '9', expectedRevision: 1 }, title: 'acme/app#9 Ship imports', href: '/teams/team/overview', externalUrl: 'https://github.com/acme/app/pull/9' },
+        ], timeline: {
+          events: [{ at: '2026-11-29T00:00:00.000Z', kind: 'github-activity', title: 'acme/app#9 Ship imports', href: '/teams/team/overview', externalUrl: 'https://github.com/acme/app/pull/9' }],
+          effort: { recordedMinutes: 90, entryCount: 2, since: '2026-11-01T00:00:00.000Z' },
+          agentRuns: { count: 1, estimatedCostUsd: 0.25 },
+        } })
       }
       if (request.method === 'POST' && url.pathname === '/api/v1/documents') {
         return Response.json({ id: 'doc-new', kind: 'page', title: 'Plan', scope: { type: 'project', projectId: 'project' }, revision: 1 }, { status: 201 })
@@ -678,7 +683,15 @@ test('the workspace profile reads Teams, members, statuses, and Work Items by ke
       'save_attachment', 'save_comment', 'save_document', 'save_issue', 'save_milestone', 'save_relation', 'save_status_update', 'search_sources', 'whoami',
     ])
     expect((await call(client, 'search_sources', { question: 'When do ABC-7 imports ship?' })).content).toMatchObject({
-      data: { workItemKey: 'ABC-7', candidates: [{ source: { type: 'work-item' } }, { source: { type: 'slack-message' }, externalUrl: 'https://example.slack.com/archives/C012345678/p1764400000000100' }] },
+      data: {
+        workItemKey: 'ABC-7',
+        candidates: [
+          { source: { type: 'work-item' } },
+          { source: { type: 'slack-message' }, externalUrl: 'https://example.slack.com/archives/C012345678/p1764400000000100' },
+          { source: { type: 'github-activity', repositoryId: '42' }, externalUrl: 'https://github.com/acme/app/pull/9' },
+        ],
+        timeline: { effort: { recordedMinutes: 90 }, agentRuns: { count: 1, estimatedCostUsd: 0.25 } },
+      },
     })
     expect(fake.writes).toContainEqual(expect.objectContaining({ method: 'POST', path: '/api/v1/ask/candidates', key: null, body: { question: 'When do ABC-7 imports ship?' } }))
 
