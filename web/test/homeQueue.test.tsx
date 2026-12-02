@@ -8,6 +8,7 @@ import {
   createHomeFocusRow,
   createHomePullRequestRows,
   createHomeQueue,
+  resolveHomeFocusIndex,
 } from '../src/features/focus-queue/model/homeQueue'
 import { HomeQueue, type HomeQueueProps } from '../src/features/focus-queue/ui/HomeQueue'
 import { createTranslator } from '../src/shared/i18n/i18n'
@@ -326,5 +327,14 @@ describe('Home queue view', () => {
     expect(stale).toContain('data-testid="home-focus-refresh-error"')
     expect(stale).not.toContain('data-testid="home-focus-error"')
     expect(stale).toContain('data-testid="home-group-mine"')
+  })
+})
+
+describe('resolveHomeFocusIndex', () => {
+  test('keeps focus at the acted-on position, or the last row when the list got shorter', () => {
+    expect(resolveHomeFocusIndex(3, 1)).toBe(1)
+    expect(resolveHomeFocusIndex(2, 2)).toBe(1)
+    expect(resolveHomeFocusIndex(2, -1)).toBe(0)
+    expect(resolveHomeFocusIndex(0, 0)).toBeUndefined()
   })
 })

@@ -229,3 +229,16 @@ function createPullRequestRow(
     reason,
   }
 }
+
+/**
+ * Picks where keyboard focus goes after a row action removed or moved the focused row: the row now
+ * at the same position, or the last row when the list got shorter.
+ *
+ * @param candidateCount - Number of rows that can take focus after the action.
+ * @param previousIndex - Position of the acted-on row before the action.
+ * @returns Index of the row to focus, or `undefined` when no row is left.
+ */
+export function resolveHomeFocusIndex(candidateCount: number, previousIndex: number): number | undefined {
+  if (candidateCount <= 0) return undefined
+  return Math.min(Math.max(previousIndex, 0), candidateCount - 1)
+}
