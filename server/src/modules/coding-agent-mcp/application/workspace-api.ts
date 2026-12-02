@@ -324,8 +324,8 @@ export interface WorkspaceApi {
    */
   getDocument(documentId: string): Promise<PublicDocumentContent>
   /**
-   * Finds the Work Items, comments, Documents, and Slack messages the owner can read that may
-   * answer a question; no AI provider is called (ADR 0124).
+   * Finds the Work Items, comments, Documents, Slack messages, and GitHub items the owner can read
+   * that may answer a question; no AI provider is called (ADR 0124, 0128).
    * @param question - Question in the user's words.
    * @returns Candidates, best first.
    */

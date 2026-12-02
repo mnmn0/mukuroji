@@ -2985,7 +2985,7 @@
             "type": "string"
           },
           "externalUrl": {
-            "description": "Original location outside Mukuroji, such as a Slack permalink.",
+            "description": "Original location outside Mukuroji: a Slack permalink or a GitHub link.",
             "format": "uri",
             "type": "string"
           },
@@ -3036,6 +3036,9 @@
             },
             "maxItems": 6,
             "type": "array"
+          },
+          "timeline": {
+            "$ref": "#/components/schemas/PublicAskTimeline"
           },
           "workItemKey": {
             "pattern": "^[A-Z][A-Z0-9]{1,9}-[1-9][0-9]{0,8}$",
@@ -3165,8 +3168,152 @@
               "expectedRevision"
             ],
             "type": "object"
+          },
+          {
+            "properties": {
+              "expectedRevision": {
+                "description": "Revision of the repository's link to a Team or Project when the item was found.",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "itemId": {
+                "description": "Number, comment or review ID, check suite ID, commit SHA, or document path hash.",
+                "type": "string"
+              },
+              "itemType": {
+                "enum": [
+                  "issue",
+                  "comment",
+                  "review",
+                  "review-comment",
+                  "check-suite",
+                  "commit",
+                  "document"
+                ],
+                "type": "string"
+              },
+              "repositoryId": {
+                "description": "GitHub repository ID.",
+                "type": "string"
+              },
+              "type": {
+                "const": "github-activity",
+                "type": "string"
+              }
+            },
+            "required": [
+              "type",
+              "repositoryId",
+              "itemType",
+              "itemId",
+              "expectedRevision"
+            ],
+            "type": "object"
           }
         ]
+      },
+      "PublicAskTimeline": {
+        "description": "What happened around the Work Item the question named: its creation and last update, the Slack messages and GitHub items that mention its key, and its Agent Runs, with the time members recorded on it and the AI cost the credential owner may see. Present only with workItemKey. Properties may be added later, so clients must ignore those they do not know.",
+        "properties": {
+          "agentRuns": {
+            "properties": {
+              "costPartial": {
+                "const": true,
+                "description": "Present when the cost leaves out runs whose cost the owner may not see, or usage still arriving.",
+                "type": "boolean"
+              },
+              "count": {
+                "description": "Runs counted, newest first up to the read limit.",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "estimatedCostUsd": {
+                "description": "Estimated AI cost in US dollars of the counted runs whose cost the owner may see; absent when the owner may see none.",
+                "minimum": 0,
+                "type": "number"
+              }
+            },
+            "required": [
+              "count"
+            ],
+            "type": "object"
+          },
+          "effort": {
+            "description": "Time every member recorded on the Work Item in the Projects the owner can read; absent when the owner cannot read the Team's time records.",
+            "properties": {
+              "entryCount": {
+                "minimum": 0,
+                "type": "integer"
+              },
+              "recordedMinutes": {
+                "minimum": 0,
+                "type": "integer"
+              },
+              "since": {
+                "description": "Start of the period read: the Work Item's creation, or 365 days ago when it is older.",
+                "format": "date-time",
+                "type": "string"
+              }
+            },
+            "required": [
+              "recordedMinutes",
+              "entryCount",
+              "since"
+            ],
+            "type": "object"
+          },
+          "events": {
+            "description": "Events oldest first; the newest 30 are kept.",
+            "items": {
+              "properties": {
+                "at": {
+                  "format": "date-time",
+                  "type": "string"
+                },
+                "externalUrl": {
+                  "description": "Original location outside Mukuroji: a Slack permalink or a GitHub link.",
+                  "type": "string"
+                },
+                "href": {
+                  "description": "Application-relative location in Mukuroji.",
+                  "type": "string"
+                },
+                "kind": {
+                  "enum": [
+                    "work-item-created",
+                    "work-item-updated",
+                    "github-activity",
+                    "slack-message",
+                    "agent-run"
+                  ],
+                  "type": "string"
+                },
+                "title": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "at",
+                "kind",
+                "title",
+                "href"
+              ],
+              "type": "object"
+            },
+            "maxItems": 30,
+            "type": "array"
+          },
+          "incomplete": {
+            "const": true,
+            "description": "Present when a read limit cut events, time entries, or runs, so totals are a lower bound.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "events",
+          "agentRuns"
+        ],
+        "type": "object"
       },
       "PublicCredentialOwner": {
         "description": "Workspace member that owns the credential. Properties may be added later, so clients must ignore those they do not know.",
@@ -12332,7 +12479,7 @@
     },
     "/api/v1/ask/candidates": {
       "post": {
-        "description": "Finds the Work Items, Work Item comments, Documents, and ingested Slack messages that may answer a question, limited to what the credential owner can read now. A Work Item key in the question brings that Work Item and the Slack messages that mention it first. No AI provider is called and nothing is stored; the calling agent writes the answer itself and should link each statement to a candidate's href or externalUrl.",
+        "description": "Finds the Work Items, Work Item comments, Documents, ingested Slack messages, and ingested GitHub items that may answer a question, limited to what the credential owner can read now. A Work Item key in the question brings that Work Item and the Slack messages and GitHub items that mention it first; GitHub items are reached only through Work Item keys. No AI provider is called and nothing is stored; the calling agent writes the answer itself and should link each statement to a candidate's href or externalUrl.",
         "operationId": "findPublicAskCandidates",
         "requestBody": {
           "content": {
@@ -17904,7 +18051,7 @@
       "name": "Planning"
     },
     {
-      "description": "Sources for questions about Work Items, Documents, and ingested Slack",
+      "description": "Sources for questions about Work Items, Documents, and ingested Slack and GitHub",
       "name": "Questions"
     }
   ]

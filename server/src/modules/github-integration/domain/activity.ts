@@ -3,6 +3,7 @@ import {
   GITHUB_ACTIVITY_EXCERPT_MAX_LENGTH,
   parseWorkItemKey,
   type GitHubActivityItem,
+  type GitHubActivityItemType,
   type GitHubActivityKind,
 } from '@mukuroji/contracts'
 
@@ -35,7 +36,7 @@ const ISSUE_REFERENCE_PATTERN =
   /(?<![A-Za-z0-9_/#-])(?:([A-Za-z0-9](?:[A-Za-z0-9-]{0,38})\/[A-Za-z0-9._-]{1,100}))?#([1-9][0-9]{0,9})(?![A-Za-z0-9_])/gu
 
 /** Stored item types; a pull request is an `issue`, as GitHub numbers both alike. */
-export type GitHubActivityItemType = 'issue' | 'comment' | 'review' | 'review-comment' | 'check-suite' | 'commit' | 'document'
+export type { GitHubActivityItemType }
 
 /** Issue or pull request another item refers to. */
 export type GitHubIssueReference = {

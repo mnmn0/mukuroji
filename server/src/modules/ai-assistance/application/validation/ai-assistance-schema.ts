@@ -17,6 +17,9 @@ import {
   AI_ASSISTANCE_MAX_MONTHLY_COST_LIMIT_USD,
   AI_ASSISTANCE_MAX_MONTHLY_TOKEN_LIMIT,
   AI_ASSISTANCE_SCHEMA_VERSION,
+  GITHUB_ACTIVITY_ITEM_ID_PATTERN,
+  GITHUB_ACTIVITY_ITEM_TYPES,
+  GITHUB_REPOSITORY_ID_PATTERN,
 } from '@mukuroji/contracts'
 import { z } from 'zod'
 import { AiAssistanceError } from '../../errors'
@@ -108,6 +111,13 @@ const sourceSchema = z.discriminatedUnion('type', [
     commentId: identifierSchema,
     expectedRevision: revisionSchema,
   }).strict(),
+  z.object({
+    type: z.literal('github-activity'),
+    repositoryId: z.string().regex(GITHUB_REPOSITORY_ID_PATTERN),
+    itemType: z.enum(GITHUB_ACTIVITY_ITEM_TYPES),
+    itemId: z.string().regex(GITHUB_ACTIVITY_ITEM_ID_PATTERN),
+    expectedRevision: revisionSchema,
+  }).strict(),
 ])
 
 const summarySourceSchema = z.union([
@@ -123,6 +133,7 @@ const askSourceSchema = z.union([
   sourceSchema.options[3],
   sourceSchema.options[5],
   sourceSchema.options[6],
+  sourceSchema.options[7],
 ])
 
 const generationOptionsShape = {
@@ -521,13 +532,17 @@ function createAskSourceIdentity(
   source: { type: 'work-item', teamId: string, workItemId: string } |
     { type: 'work-item-comment', teamId: string, workItemId: string, commentId: string } |
     { type: 'document', documentId: string } |
-    { type: 'slack-message', channelId: string, ts: string },
+    { type: 'slack-message', channelId: string, ts: string } |
+    { type: 'github-activity', repositoryId: string, itemType: string, itemId: string },
 ): string {
   if (source.type === 'work-item') return JSON.stringify([source.type, source.teamId, source.workItemId])
   if (source.type === 'work-item-comment') {
     return JSON.stringify([source.type, source.teamId, source.workItemId, source.commentId])
   }
   if (source.type === 'document') return JSON.stringify([source.type, source.documentId])
+  if (source.type === 'github-activity') {
+    return JSON.stringify([source.type, source.repositoryId, source.itemType, source.itemId])
+  }
   return JSON.stringify([source.type, source.channelId, source.ts])
 }
 
@@ -706,6 +721,7 @@ const citationSchema = z.object({
     'planning-target',
     'slack-message',
     'work-item-comment',
+    'github-activity',
   ]),
   label: createSafeTextSchema(500),
   href: createSafeTextSchema(2_000),

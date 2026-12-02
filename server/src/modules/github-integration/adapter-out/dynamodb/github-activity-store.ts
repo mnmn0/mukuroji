@@ -7,7 +7,13 @@ import {
   type DynamoDBDocumentClient,
   type TransactWriteCommandInput,
 } from '@aws-sdk/lib-dynamodb'
-import { GITHUB_ACTIVITY_KINDS, GITHUB_REPOSITORY_ID_PATTERN, type GitHubActivityKind } from '@mukuroji/contracts'
+import {
+  GITHUB_ACTIVITY_ITEM_ID_PATTERN,
+  GITHUB_ACTIVITY_ITEM_TYPES,
+  GITHUB_ACTIVITY_KINDS,
+  GITHUB_REPOSITORY_ID_PATTERN,
+  type GitHubActivityKind,
+} from '@mukuroji/contracts'
 import type {
   GitHubActivityItemIdentity,
   GitHubActivityStore,
@@ -36,8 +42,11 @@ const BATCH_GET_IDLE_ATTEMPTS = 5
 /** First wait after a batch read that returned no rows; it doubles with each such answer. */
 const BATCH_GET_BACKOFF_MILLISECONDS = 50
 
+/** Entry type of a stored copy; a fence on it fails once the copy becomes a tombstone. */
+export const GITHUB_ACTIVITY_ENTRY_TYPE = 'github-activity'
+
 /** Entry type of a stored copy. */
-const ACTIVITY_TYPE = 'github-activity'
+const ACTIVITY_TYPE = GITHUB_ACTIVITY_ENTRY_TYPE
 
 /** Entry type of the tombstone of a deleted item. */
 const TOMBSTONE_TYPE = 'github-activity-tombstone'
@@ -67,10 +76,10 @@ const REFERENCE_PREFIX = 'GITHUB_REF#'
 const CURSOR_PREFIX = 'GITHUB_INGEST#'
 
 /** Stored item types. */
-const ITEM_TYPES: readonly GitHubActivityItemType[] = ['issue', 'comment', 'review', 'review-comment', 'check-suite', 'commit', 'document']
+const ITEM_TYPES: readonly GitHubActivityItemType[] = GITHUB_ACTIVITY_ITEM_TYPES
 
 /** Item IDs: decimal numbers, or lowercase hexadecimal SHAs and path hashes. */
-const ITEM_ID_PATTERN = /^(?:[1-9][0-9]{0,19}|[0-9a-f]{40}|[0-9a-f]{64})$/u
+const ITEM_ID_PATTERN = GITHUB_ACTIVITY_ITEM_ID_PATTERN
 
 /** Attempts a write makes when a concurrent write of the same item wins a race. */
 const WRITE_ATTEMPTS = 3
