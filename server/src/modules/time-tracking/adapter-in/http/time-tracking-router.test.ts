@@ -58,7 +58,8 @@ function createFixture(
   idempotency?: TimeTrackingIdempotencyPort,
   ownActions: { actions: OwnWorkItemAction[]; complete: boolean } = { actions: [], complete: true },
   unrecordableWorkItemIds: ReadonlySet<string> = new Set(),
-  viewerOnlyTeamIds: ReadonlySet<string> = new Set(),
+  unlistedTeamIds: ReadonlySet<string> = new Set(),
+  accessibleProjectIds: ReadonlySet<string> | undefined = undefined,
 ) {
   const service = new TimeTrackingService(new InMemoryTimeTrackingRepository(), {
     now: () => new Date('2026-08-02T12:00:00.000Z'),
@@ -73,15 +74,13 @@ function createFixture(
     authenticate: async () => ({ directoryId: 'workspace-1', userKey: 'member-1' }),
     requireWrite: () => {},
     requireTeamPermission: async () => {},
-    listTimeTrackingTeams: async (_principal, minimum) => [
-      { teamId: 'team-1', name: 'Team 1' },
-      ...[...viewerOnlyTeamIds].map((teamId) => ({ teamId, name: teamId })),
-    ].filter((team) => minimum === 'viewer' || !viewerOnlyTeamIds.has(team.teamId)),
+    // Teams in `unlistedTeamIds` belong to the Workspace but are never permitted to the caller here.
+    listTimeTrackingTeams: async () => [{ teamId: 'team-1', name: 'Team 1' }],
     canManageRates: async () => canManageRates,
     canManageWholeTeam: async () => canManageRates,
     canManageWorkspacePeriods: async () => false,
-    listWorkspaceTeams: async () => [],
-    getAccessibleProjectIds: async () => undefined,
+    listWorkspaceTeams: async () => [{ teamId: 'team-1', name: 'Team 1' }, ...[...unlistedTeamIds].map((teamId) => ({ teamId, name: teamId }))],
+    getAccessibleProjectIds: async () => accessibleProjectIds,
     getManagedProjectIds: async () => undefined,
     verifyProject: async () => {},
     verifyWorkItem: async (_principal, _teamId, workItemId) => {
@@ -142,7 +141,7 @@ describe('createTimeTrackingRouter', () => {
     ])
   })
 
-  test('counts time recorded in a Team the member can now only read toward the full day', async () => {
+  test('counts time recorded in a Team the caller is not permitted here toward the full day', async () => {
     const { router } = createFixture(false, undefined, {
       complete: true,
       actions: [{ teamId: 'team-1', workItemId: 'work-item-1', occurredAt: '2026-08-03T15:00:00.000Z', source: 'status' }],
@@ -152,6 +151,26 @@ describe('createTimeTrackingRouter', () => {
       method: 'POST',
       headers,
       body: JSON.stringify({ startAt: '2026-08-03T00:00:00.000Z', endAt: '2026-08-03T08:00:00.000Z', billable: false, currency: 'USD', category: 'meeting' }),
+    })
+    expect(created.status).toBe(201)
+
+    const query = new URLSearchParams({ from: '2026-08-03T00:00:00.000Z', to: '2026-08-04T00:00:00.000Z', timeZone: 'UTC' })
+    const response = await router.request(`/api/time-tracking/my-candidates?${query.toString()}`, { headers })
+
+    expect(response.status).toBe(200)
+    expect((await response.json() as { candidates: unknown[] }).candidates).toEqual([])
+  })
+
+  test('counts time recorded in a Project the member can no longer read toward the full day', async () => {
+    const { router } = createFixture(false, undefined, {
+      complete: true,
+      actions: [{ teamId: 'team-1', workItemId: 'work-item-1', occurredAt: '2026-08-03T15:00:00.000Z', source: 'status' }],
+    }, new Set(), new Set(), new Set())
+    const headers = { Authorization: 'Bearer token', 'Content-Type': 'application/json' }
+    const created = await router.request('/api/teams/team-1/time-entries', {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ projectId: 'project-hidden', startAt: '2026-08-03T00:00:00.000Z', endAt: '2026-08-03T08:00:00.000Z', billable: false, currency: 'USD', category: 'meeting' }),
     })
     expect(created.status).toBe(201)
 
@@ -182,6 +201,27 @@ describe('createTimeTrackingRouter', () => {
     expect(created.status).toBe(201)
 
     const query = new URLSearchParams({ from: '2026-08-03T12:00:00.000Z', to: '2026-08-04T00:00:00.000Z', timeZone: 'UTC' })
+    const response = await router.request(`/api/time-tracking/my-candidates?${query.toString()}`, { headers })
+
+    expect(response.status).toBe(200)
+    expect((await response.json() as { candidates: unknown[] }).candidates).toEqual([])
+  })
+
+  test('counts time recorded at the start of the 25-hour day when daylight saving time ends', async () => {
+    // 2026-11-01 in New York runs from 04:00Z to 05:00Z the next day.
+    const { router } = createFixture(false, undefined, {
+      complete: true,
+      actions: [{ teamId: 'team-1', workItemId: 'work-item-1', occurredAt: '2026-11-02T04:59:30.000Z', source: 'status' }],
+    })
+    const headers = { Authorization: 'Bearer token', 'Content-Type': 'application/json' }
+    const created = await router.request('/api/teams/team-1/time-entries', {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ workItemId: 'work-item-1', startAt: '2026-11-01T04:00:00.000Z', endAt: '2026-11-01T04:30:00.000Z', billable: false, currency: 'USD' }),
+    })
+    expect(created.status).toBe(201)
+
+    const query = new URLSearchParams({ from: '2026-11-02T04:59:00.000Z', to: '2026-11-02T05:00:00.000Z', timeZone: 'America/New_York' })
     const response = await router.request(`/api/time-tracking/my-candidates?${query.toString()}`, { headers })
 
     expect(response.status).toBe(200)
