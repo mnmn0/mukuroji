@@ -299,7 +299,10 @@ export class GoogleCalendarConnectionService {
       await this.ports.repository.save({ workspaceId, memberId, credential, revision: consumedRevision + 1 }, consumedRevision)
     } catch (error) {
       if (!(error instanceof CapacityPlanningError && error.status === 409)) throw error
-      await this.revokeQuietly(tokens.refreshToken, deadline)
+      // Google revokes the whole grant, not only this token, so the token is revoked only when
+      // nothing else may hold the same grant: the member disconnected and started nothing since.
+      const current = await this.ports.repository.get(workspaceId, memberId)
+      if (!current.credential && !current.pending) await this.revokeQuietly(tokens.refreshToken, deadline)
       throw new CapacityPlanningError(409, 'GoogleCalendarConnectionSuperseded', 'The Google Calendar connection changed while it was being completed. Try again.')
     }
     // Only an attempt that did replace the account drops the old account's events and fences its
