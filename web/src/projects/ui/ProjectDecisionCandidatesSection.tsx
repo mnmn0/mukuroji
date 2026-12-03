@@ -182,7 +182,8 @@ export function ProjectDecisionCandidatesSection({ enabled, canMutate, ...props 
         await dismissProjectDecisionCandidate(accessToken, project.teamId, project.id, candidate.id)
         await query.mutate((current) => current
           ? { ...current, candidates: current.candidates.filter((item) => item.id !== candidate.id) }
-          : current, { revalidate: false })
+          // More candidates than were shown are read again, so they replace the dismissed ones.
+          : current, { revalidate: query.data?.truncated === true })
       }}
       {...(query.data ? { candidates: query.data.candidates, truncated: query.data.truncated } : {})}
     />

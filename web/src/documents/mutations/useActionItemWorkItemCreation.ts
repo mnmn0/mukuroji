@@ -54,6 +54,29 @@ export function useActionItemWorkItemCreation({ accessToken, clientId }: UseActi
   const { createWorkItem } = useChecklistWorkItemCreation({ accessToken, errorMessage: 'create' })
   const [mutationRunner] = useState(createMutationRequestRunner)
   const [unlinked] = useState(() => new Map<string, string>())
+  // The Map is kept across renders; this count changes with it, so the dialog rerenders into its
+  // link-only mode as soon as a Work Item is created but not linked.
+  const [, setUnlinkedVersion] = useState(0)
+
+  /**
+   * Remembers a Work Item created for an item but not linked to it yet.
+   *
+   * @param key - Checklist item key.
+   * @param workItemId - Created Work Item.
+   */
+  const rememberUnlinked = (key: string, workItemId: string) => {
+    unlinked.set(key, workItemId)
+    setUnlinkedVersion((version) => version + 1)
+  }
+
+  /**
+   * Forgets the unlinked Work Item of an item.
+   *
+   * @param key - Checklist item key.
+   */
+  const forgetUnlinked = (key: string) => {
+    if (unlinked.delete(key)) setUnlinkedVersion((version) => version + 1)
+  }
 
   /**
    * Creates the Work Item and links it to the checklist item.
@@ -75,14 +98,14 @@ export function useActionItemWorkItemCreation({ accessToken, clientId }: UseActi
       workItemId = await createWorkItem(source, input).catch(() => {
         throw new ActionItemWorkItemError('create')
       })
-      unlinked.set(key, workItemId)
+      rememberUnlinked(key, workItemId)
     }
     const linkedWorkItemId = workItemId
     try {
       const latest = await getDocument(accessToken, source.documentId)
       const existing = findDocumentWorkItemId(latest.relations, source)
       if (existing && existing !== linkedWorkItemId) {
-        unlinked.delete(key)
+        forgetUnlinked(key)
         throw new ActionItemWorkItemError('already-linked')
       }
       if (!existing) {
@@ -106,7 +129,7 @@ export function useActionItemWorkItemCreation({ accessToken, clientId }: UseActi
       if (error instanceof ActionItemWorkItemError) throw error
       throw new ActionItemWorkItemError('link')
     }
-    unlinked.delete(key)
+    forgetUnlinked(key)
     return linkedWorkItemId
   }
 
