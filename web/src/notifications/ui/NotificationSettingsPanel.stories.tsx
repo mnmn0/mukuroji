@@ -39,8 +39,8 @@ export const RoutingAndMutes: Story = {
       preferences: {
         ...notificationPreferencesControllerFixture.preferences!,
         channels: { inApp: true, email: false, push: false, slack: true },
-        categoryChannels: { status: { slack: false }, comment: { inApp: false } },
-        mutes: { projectKeys: ['core-team#brand-guideline', 'core-team#archived-project'], teamIds: [], keepMentions: true, keepApprovals: false },
+        categoryChannels: { info: { slack: false, inApp: false } },
+        mutes: { projectKeys: ['core-team#brand-guideline', 'core-team#archived-project'], teamIds: [], keepAction: false, keepDirect: true },
       },
     },
     muteTargets: [
