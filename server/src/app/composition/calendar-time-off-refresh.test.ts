@@ -95,14 +95,14 @@ describe('createCalendarTimeOffRefreshRun', () => {
         },
       },
       isWorkspaceActive: async () => true,
-      budgetMs: 1_000,
+      budgetMs: 1_001,
       now: () => new Date(clock),
     })
 
     await run()
 
     const start = Date.parse('2026-08-02T00:00:00.000Z')
-    expect(deadlines).toEqual([['workspace-1', start + 500], ['workspace-2', start + 1_000]])
+    expect(deadlines).toEqual([['workspace-1', start + 500], ['workspace-2', start + 1_001]])
   })
 
   test('reads nothing until a calendar is registered', async () => {

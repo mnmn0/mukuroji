@@ -65,7 +65,8 @@ export function createCalendarTimeOffRefreshRun(ports: CalendarTimeOffRefreshRun
     for (const [index, workspaceId] of workspaceIds.entries()) {
       if (!await ports.isWorkspaceActive(workspaceId)) continue
       const started = ports.now().getTime()
-      const workspaceDeadline = started + Math.max(0, deadline - started) / (workspaceIds.length - index)
+      // Whole milliseconds: the deadline becomes an AbortSignal timeout, which refuses fractions.
+      const workspaceDeadline = started + Math.floor(Math.max(0, deadline - started) / (workspaceIds.length - index))
       const members = (await ports.listMembers(workspaceId)).filter((member) =>
         member.status === 'active' && !(member.accessExpiresAt && Date.parse(member.accessExpiresAt) <= now))
       const read = await ports.refresher.refreshMembers(
