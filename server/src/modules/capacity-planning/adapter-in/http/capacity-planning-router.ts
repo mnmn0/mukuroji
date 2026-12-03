@@ -19,6 +19,8 @@ import type { CalendarTimeOffRefresher } from '../../calendar-time-off-reading'
 
 /** Milliseconds after a successful read during which a member cannot read again. */
 const CALENDAR_REFRESH_INTERVAL_MS = 60_000
+/** Milliseconds the provider calls of an on-demand read may take, within the API's 20-second limit. */
+const CALENDAR_REFRESH_BUDGET_MS = 12_000
 
 /** Minimum authenticated identity used by the capacity planning adapter. */
 export type CapacityPlanningPrincipal = {
@@ -219,7 +221,11 @@ export function createCapacityPlanningRouter<Principal extends CapacityPlanningP
       }
       const email = await dependencies.readMemberEmail(principal)
       if (!email) throw new CapacityPlanningError(403, 'WorkspaceMembershipRequired', 'An active Workspace membership is required.')
-      await dependencies.getCalendarTimeOffRefresher().refreshMember(principal.directoryId, { memberId: principal.userKey, email })
+      await dependencies.getCalendarTimeOffRefresher().refreshMember(
+        principal.directoryId,
+        { memberId: principal.userKey, email },
+        { budgetMs: CALENDAR_REFRESH_BUDGET_MS },
+      )
       return context.json(await timeOff.getMine(principal.directoryId, principal.userKey))
     })
   })

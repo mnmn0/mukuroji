@@ -22,6 +22,8 @@ export type CalendarReadWindow = {
   from: Date
   /** End of the range, exclusive. */
   to: Date
+  /** Epoch milliseconds by which provider calls must finish; none means only per-request timeouts. */
+  deadline?: number
 }
 
 /** Member whose calendars are read. */
@@ -114,11 +116,28 @@ export function mapOutlookCalendarEvent(value: unknown): StoredCalendarTimeOffEn
   const start = typeof value.start.dateTime === 'string' ? GRAPH_DATE_TIME_PATTERN.exec(value.start.dateTime) : null
   const end = typeof value.end.dateTime === 'string' ? GRAPH_DATE_TIME_PATTERN.exec(value.end.dateTime) : null
   if (!start?.[1] || !start[2] || !end?.[1] || !end[2]) return undefined
-  // An all-day event runs from midnight to midnight of the day after; its dates are kept as they are.
+  const startAt = Date.parse(`${start[1]}T${start[2]}Z`)
+  const endAt = Date.parse(`${end[1]}T${end[2]}Z`)
   const span = value.isAllDay === true
-    ? allDaySpan(start[1], end[1])
-    : timedSpan(Date.parse(`${start[1]}T${start[2]}Z`), Date.parse(`${end[1]}T${end[2]}Z`))
+    ? allDaySpan(nearestUtcDate(startAt), nearestUtcDate(endAt))
+    : timedSpan(startAt, endAt)
   return span ? { id: calendarTimeOffEntryId('outlook-calendar', value.id), source: 'outlook-calendar', title, detectedBy, span } : undefined
+}
+
+/**
+ * Recovers the local date of an all-day event boundary returned in UTC.
+ *
+ * An all-day event runs between local midnights of the time zone it was created in, so its UTC
+ * boundary lies within twelve hours of that date's UTC midnight: Tokyo's 3 August starts at
+ * 2 August 15:00 UTC. Rounding to the nearest UTC midnight gives the local date for every offset
+ * from UTC-11:59 to UTC+12:00; the few zones beyond (UTC+13, UTC+14) come out a day early.
+ *
+ * @param instant - Boundary in epoch milliseconds.
+ * @returns The local date, or an empty string for an invalid instant.
+ */
+function nearestUtcDate(instant: number): string {
+  if (!Number.isFinite(instant)) return ''
+  return new Date(Math.round(instant / DAY_MS) * DAY_MS).toISOString().slice(0, 10)
 }
 
 /**
@@ -177,10 +196,15 @@ export class CalendarTimeOffRefresher {
    *
    * @param workspaceId - Workspace of the member.
    * @param member - Member to read.
+   * @param options - Milliseconds all provider calls may take together, such as within an API request.
    * @returns Counts of the reads.
    */
-  async refreshMember(workspaceId: string, member: CalendarTimeOffMember): Promise<CalendarTimeOffRefreshResult> {
-    const window = calendarReadWindow(this.now())
+  async refreshMember(workspaceId: string, member: CalendarTimeOffMember, options: { budgetMs?: number } = {}): Promise<CalendarTimeOffRefreshResult> {
+    const now = this.now()
+    const window: CalendarReadWindow = {
+      ...calendarReadWindow(now),
+      ...(options.budgetMs === undefined ? {} : { deadline: now.getTime() + options.budgetMs }),
+    }
     const result: CalendarTimeOffRefreshResult = { read: 0, failed: 0 }
     for (const reader of this.readers) {
       let read: CalendarTimeOffReadResult | undefined

@@ -79,6 +79,20 @@ describe('MicrosoftGraphOutlookCalendarReader', () => {
     expect((await createReader([new Error('network')]).reader.read('workspace-1', member, window))).toEqual({ status: 'failed', entries: [] })
   })
 
+  test('fails a read that would stop with pages left, so stored events stay', async () => {
+    const pages = Array.from({ length: 20 }, () => json(200, { value: [holiday], '@odata.nextLink': 'https://graph.microsoft.com/v1.0/next' }))
+    const { reader } = createReader([json(200, { access_token: 't', expires_in: 3600 }), ...pages])
+
+    expect(await reader.read('workspace-1', member, window)).toEqual({ status: 'failed', entries: [] })
+  })
+
+  test('fails without calling Microsoft once the deadline has passed', async () => {
+    const { reader, requests } = createReader([], () => 10_000)
+
+    expect(await reader.read('workspace-1', member, { ...window, deadline: 10_000 })).toEqual({ status: 'failed', entries: [] })
+    expect(requests).toHaveLength(0)
+  })
+
   test('ignores next-page links that leave Microsoft Graph', async () => {
     const { reader, requests } = createReader([
       json(200, { access_token: 't', expires_in: 3600 }),

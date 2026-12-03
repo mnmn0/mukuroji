@@ -34,6 +34,17 @@ describe('createCalendarTimeOffRefreshRun', () => {
     expect(calls).toEqual(['workspace-1', ['workspace-1', [{ memberId: 'one@example.com', email: 'one@example.com' }]]])
   })
 
+  test('fails the run when every read failed so the DLQ alarm sees a broken registration', async () => {
+    const run = createCalendarTimeOffRefreshRun({
+      outlookConfig: { read: async () => config },
+      listMembers: async () => [{ memberKey: 'one@example.com', email: 'one@example.com', status: 'active' }],
+      refresher: { refreshMembers: async () => ({ read: 0, failed: 1 }) },
+      now: () => new Date(),
+    })
+
+    await expect(run()).rejects.toThrow('Every calendar time-off read failed (1).')
+  })
+
   test('reads nothing until Outlook is registered', async () => {
     const run = createCalendarTimeOffRefreshRun({
       outlookConfig: { read: async () => undefined },

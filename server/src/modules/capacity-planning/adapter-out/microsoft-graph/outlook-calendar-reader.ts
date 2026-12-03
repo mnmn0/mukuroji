@@ -190,7 +190,7 @@ export class MicrosoftGraphOutlookCalendarReader implements CalendarTimeOffSourc
     }
     if (!config || config.workspaceId !== workspaceId) return undefined
     try {
-      const token = await this.readToken(config)
+      const token = await this.readToken(config, window.deadline)
       const entries = await this.readEvents(token, member.email, window)
       return { status: 'connected', accountName: member.email, entries }
     } catch (error) {
@@ -206,11 +206,11 @@ export class MicrosoftGraphOutlookCalendarReader implements CalendarTimeOffSourc
    * @returns The access token.
    * @throws OutlookReadError `needs-reauth` when the registration is refused, `failed` otherwise.
    */
-  private async readToken(config: OutlookCalendarConfig): Promise<string> {
+  private async readToken(config: OutlookCalendarConfig, deadline: number | undefined): Promise<string> {
     const key = `${config.tenantId}:${config.clientId}:${config.clientSecret}`
     const now = this.nowMs()
     if (this.token && this.token.key === key && this.token.expiresAt - TOKEN_RENEW_MARGIN_MS > now) return this.token.value
-    const response = await this.request(`https://login.microsoftonline.com/${config.tenantId}/oauth2/v2.0/token`, {
+    const response = await this.request(deadline, `https://login.microsoftonline.com/${config.tenantId}/oauth2/v2.0/token`, {
       method: 'POST',
       headers: { 'content-type': 'application/x-www-form-urlencoded' },
       body: new URLSearchParams({
@@ -249,7 +249,7 @@ export class MicrosoftGraphOutlookCalendarReader implements CalendarTimeOffSourc
     let url: string | undefined = `${GRAPH_ORIGIN}/v1.0/users/${encodeURIComponent(email)}/calendarView?${query.toString()}`
     const entries: StoredCalendarTimeOffEntry[] = []
     for (let page = 0; url && page < MAX_PAGES; page += 1) {
-      const response = await this.request(url, {
+      const response = await this.request(window.deadline, url, {
         method: 'GET',
         headers: { authorization: `Bearer ${token}`, prefer: 'outlook.timezone="UTC"' },
       })
@@ -265,20 +265,25 @@ export class MicrosoftGraphOutlookCalendarReader implements CalendarTimeOffSourc
       const next = body['@odata.nextLink']
       url = typeof next === 'string' && next.startsWith(`${GRAPH_ORIGIN}/`) ? next : undefined
     }
+    // A calendar cut short would drop the stored absences of the pages not read.
+    if (url) throw new OutlookReadError('failed', 'The calendar has more pages than one read takes.')
     return entries
   }
 
   /**
-   * Sends one request with a timeout.
+   * Sends one request with a timeout that also ends at the read's deadline.
    *
+   * @param deadline - Epoch milliseconds by which the read must finish, if any.
    * @param url - Request URL.
    * @param init - Request options.
    * @returns The response.
-   * @throws OutlookReadError `failed` when the request cannot be sent or times out.
+   * @throws OutlookReadError `failed` when the request cannot be sent, times out, or no time is left.
    */
-  private async request(url: string, init: RequestInit): Promise<Response> {
+  private async request(deadline: number | undefined, url: string, init: RequestInit): Promise<Response> {
+    const timeout = deadline === undefined ? REQUEST_TIMEOUT_MS : Math.min(REQUEST_TIMEOUT_MS, deadline - this.nowMs())
+    if (timeout <= 0) throw new OutlookReadError('failed', 'The read ran out of time.')
     try {
-      return await this.fetch(url, { ...init, signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS) })
+      return await this.fetch(url, { ...init, signal: AbortSignal.timeout(timeout) })
     } catch {
       throw new OutlookReadError('failed', 'Microsoft could not be reached.')
     }

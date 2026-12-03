@@ -45,6 +45,15 @@ describe('mapOutlookCalendarEvent', () => {
       id: 'AAMk/+=', subject: '夏季休暇', showAs: 'busy', isAllDay: true,
       start: { dateTime: '2026-08-10T00:00:00.0000000', timeZone: 'UTC' }, end: { dateTime: '2026-08-15T00:00:00.0000000', timeZone: 'UTC' },
     })).toMatchObject({ id: calendarTimeOffEntryId('outlook-calendar', 'AAMk/+='), detectedBy: 'keyword', span: { kind: 'all-day', fromDate: '2026-08-10', toDate: '2026-08-14' } })
+    // 3 August in Tokyo starts at 15:00 UTC on 2 August; 3 August in New York starts at 04:00 UTC.
+    expect(mapOutlookCalendarEvent({
+      id: 'tokyo', subject: '休暇', isAllDay: true,
+      start: { dateTime: '2026-08-02T15:00:00.0000000' }, end: { dateTime: '2026-08-03T15:00:00.0000000' },
+    })?.span).toEqual({ kind: 'all-day', fromDate: '2026-08-03', toDate: '2026-08-03' })
+    expect(mapOutlookCalendarEvent({
+      id: 'new-york', subject: '休暇', isAllDay: true,
+      start: { dateTime: '2026-08-03T04:00:00.0000000' }, end: { dateTime: '2026-08-05T04:00:00.0000000' },
+    })?.span).toEqual({ kind: 'all-day', fromDate: '2026-08-03', toDate: '2026-08-04' })
     expect(mapOutlookCalendarEvent({
       id: 'o2', subject: '通院', showAs: 'oof', isAllDay: false,
       start: { dateTime: '2026-08-03T01:00:00.0000000' }, end: { dateTime: '2026-08-03T03:30:00.0000000' },

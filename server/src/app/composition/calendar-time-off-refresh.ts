@@ -36,6 +36,7 @@ export type CalendarTimeOffRefreshRunPorts = {
  * Creates the scheduled read of the organization's calendars.
  *
  * Only the Workspace named by the Outlook app registration is read, and only its active members.
+ * The run fails when every read failed, so a broken registration reaches the DLQ alarm.
  *
  * @param ports - Registration, members, refresher, and clock.
  * @returns A run that reports how many calendars were read.
@@ -47,10 +48,18 @@ export function createCalendarTimeOffRefreshRun(ports: CalendarTimeOffRefreshRun
     const now = ports.now().getTime()
     const members = (await ports.listMembers(config.workspaceId)).filter((member) =>
       member.status === 'active' && !(member.accessExpiresAt && Date.parse(member.accessExpiresAt) <= now))
-    return await ports.refresher.refreshMembers(
+    const result = await ports.refresher.refreshMembers(
       config.workspaceId,
       members.map((member) => ({ memberId: member.memberKey, email: member.email })),
     )
+    if (result.failed > 0) console.warn(JSON.stringify({ message: 'Some calendar time-off reads failed.', ...result }))
+    // When nothing could be read, the registration itself is broken (an expired secret or revoked
+    // consent), so the run fails and reaches the scheduled-jobs DLQ alarm. A few failing mailboxes
+    // stay visible on the members' connections and in the log above.
+    if (result.read === 0 && result.failed > 0) {
+      throw new Error(`Every calendar time-off read failed (${result.failed}).`)
+    }
+    return result
   }
 }
 
