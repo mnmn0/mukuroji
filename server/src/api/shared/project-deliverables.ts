@@ -1,25 +1,62 @@
 import {
+  PROJECT_DELIVERABLE_DOCUMENT_LIMIT,
   PROJECT_DELIVERABLE_PAGE_DEFAULT_LIMIT,
   PROJECT_DELIVERABLE_PAGE_MAX_LIMIT,
+  PROJECT_DELIVERABLE_PINNED_VERSION_LIMIT,
+  PROJECT_DELIVERABLE_PULL_REQUEST_LIMIT,
+  type AgentRunArtifactStatus,
+  type ApprovalRequest,
+  type DocumentVersion,
   type ProjectDeliverable,
   type ProjectDeliverableApprovalFilter,
+  type ProjectDeliverableApprovalState,
+  type ProjectDeliverableKind,
+  type ProjectDeliverableKindFilter,
+  type ProjectDeliverableOwner,
   type ProjectDeliverablePage,
+  type ProjectDocumentVersionDeliverable,
+  type ProjectFileDeliverable,
+  type ProjectPullRequestDeliverable,
 } from '@mukuroji/contracts'
-import { FileProofingError, type FileDeliverableSummary } from '../../modules/files/file-proofing'
+import {
+  createUnverifiedArtifactStatus,
+  isArtifactRepositoryAllowed,
+  readPullRequestArtifactReference,
+  type PullRequestArtifactReference,
+} from '../../modules/agent-runs'
+import { DocumentError, type DocumentAccessContext } from '../../modules/documents'
+import { toDocumentAccessContext } from '../../modules/documents/adapter-in/http/document-api'
+import {
+  FileProofingError,
+  type FileDeliverableSummary,
+  type FileProofingActor,
+} from '../../modules/files/file-proofing'
 import { isTeamIssueNotFoundError, type TeamIssueResponseItem } from '../../modules/work-items'
 import { mapInOrderWithConcurrency } from './agent-run-access'
+import { readAuthorizedAnalyticsPlanningGroups } from './analytics-milestones'
 import { workItemDependencies } from './app-dependencies'
 import {
   canManageTeamIssueCollaboration,
   loadProjectFileProofingContext,
 } from './collaboration-access'
+import { toDocumentApiPrincipal } from './document-principal'
 import { canAccessAssignedProject, type WorkspacePrincipal } from './project-access'
 import { readScopedWorkItemPage } from './scoped-work-item-page'
 import { createProjectReadCheck } from './team-project-read'
 import { canWriteTeamIssue } from './work-item-access'
+import type { TeamPermissionContext } from './workspace-access'
 
-/** Largest number of Work Item file partitions read at once for one deliverables page. */
+/** Largest number of Work Item or Document partitions read at once for one deliverables page. */
 const DELIVERABLE_SCOPE_READ_CONCURRENCY = 8
+
+/** Newest Agent Run reports of one Work Item read to find its reported pull requests. */
+const DELIVERABLE_PULL_REQUEST_REPORT_PAGE_SIZE = 100
+
+/**
+ * Work Items read to authorize the approvals of pinned Document versions on one page. Approvals
+ * beyond it are left out, so a Project with unusually many approved versions stays bounded.
+ */
+const DELIVERABLE_DOCUMENT_APPROVAL_WORK_ITEM_LIMIT = 20
 
 /** Validated query of one Project deliverables page. */
 export type ProjectDeliverableQuery = {
@@ -29,6 +66,8 @@ export type ProjectDeliverableQuery = {
   cursor?: string
   /** Approval state filter. */
   approval: ProjectDeliverableApprovalFilter
+  /** Deliverable kind filter. */
+  kind: ProjectDeliverableKindFilter
   /** Whether only files with unresolved annotations on the current version are returned. */
   unresolvedOnly: boolean
 }
@@ -56,6 +95,10 @@ export function readProjectDeliverableQuery(
   if (!isProjectDeliverableApprovalFilter(approval)) {
     throw new FileProofingError(400, 'InvalidDeliverableQuery', 'approval filter is not supported.')
   }
+  const kind = readQuery('kind') ?? 'all'
+  if (!isProjectDeliverableKindFilter(kind)) {
+    throw new FileProofingError(400, 'InvalidDeliverableQuery', 'kind filter is not supported.')
+  }
   const unresolved = readQuery('unresolvedOnly')
   if (unresolved !== undefined && unresolved !== 'true' && unresolved !== 'false') {
     throw new FileProofingError(400, 'InvalidDeliverableQuery', 'unresolvedOnly must be true or false.')
@@ -64,28 +107,33 @@ export function readProjectDeliverableQuery(
   return {
     limit,
     approval,
+    kind,
     unresolvedOnly: unresolved === 'true',
     ...(cursor ? { cursor } : {}),
   }
 }
 
 /**
- * Lists one page of a Project's deliverables: the files attached to the Project itself and to
- * the Work Items of the Project that the principal can read.
+ * Lists one page of a Project's deliverables: the files of the Project and of its readable Work
+ * Items, the pinned versions of the Project's readable Documents, and the pull requests the Work
+ * Items' Agent Runs reported.
  *
- * A page reads up to `limit` Work Items of the Project in list order and returns all of their
- * matching files; the first page also returns the Project's own files. The Project list index is
- * eventually consistent, so each candidate Work Item is read again with a strongly consistent
- * read, and its files are read only while the canonical Work Item is in the Team, assigned to
- * the Project, not archived, and readable by the principal. Work Item attachments are read only
- * when the principal holds `work-items.read` at the Project; Project files need only the route's
- * file access.
+ * A page reads up to `limit` Work Items of the Project in list order and returns their files and
+ * pull requests; the first page also returns the Project's own files and pinned Document versions.
+ * The Project list index is eventually consistent, so each candidate Work Item is read again with
+ * a strongly consistent read, and its deliverables are read only while the canonical Work Item is
+ * in the Team, assigned to the Project, not archived, and readable by the principal. Work Item
+ * deliverables are read only when the principal holds `work-items.read` at the Project; Project
+ * files need only the route's file access, and pinned Document versions only the Document ACL.
+ *
+ * Reads of the provider are never made here: a pull request carries the verification stored by the
+ * Work Item's own artifact status read, or an unverified status when none is stored yet.
  *
  * @param principal - Authenticated Workspace principal.
  * @param teamId - Team that owns the Project.
  * @param projectId - Project whose deliverables are listed.
  * @param query - Validated page query.
- * @returns Matching deliverables, newest update first, and the cursor of the next page.
+ * @returns Matching deliverables, newest first, and the cursor of the next page.
  */
 export async function listProjectDeliverables(
   principal: WorkspacePrincipal,
@@ -95,35 +143,88 @@ export async function listProjectDeliverables(
 ): Promise<ProjectDeliverablePage> {
   const { scope, actor, context } = await loadProjectFileProofingContext(principal, teamId, projectId)
   const canReadWorkItems = createProjectReadCheck(principal, context)(projectId)
-  const projectDeliverables = query.cursor
-    ? []
-    : (await workItemDependencies.fileProofing.listDeliverables(scope, actor))
-        .map((summary) => toProjectDeliverable(summary, { kind: 'project', teamId, projectId }))
-  if (!canReadWorkItems) {
-    return { deliverables: filterAndSortDeliverables(projectDeliverables, query) }
-  }
+  const projectOwner: ProjectDeliverableOwner = { kind: 'project', teamId, projectId }
   const isReadable = (issue: TeamIssueResponseItem) => issue.teamId === teamId &&
     issue.assignedProjectId === projectId &&
     issue.archivedAt === undefined &&
     canAccessAssignedProject(principal, context, issue.assignedProjectId, 'viewer')
-  const page = await readScopedWorkItemPage(
-    principal.directoryId,
-    { kind: 'project', id: projectId, includeArchived: false },
-    { limit: query.limit, ...(query.cursor ? { cursor: query.cursor } : {}) },
-    isReadable,
-  )
-  const workItemDeliverables = await mapInOrderWithConcurrency(
+  const readsWorkItems = canReadWorkItems &&
+    (includesDeliverableKind(query.kind, 'file') || includesDeliverableKind(query.kind, 'pull-request'))
+  const projectFiles = query.cursor || !includesDeliverableKind(query.kind, 'file')
+    ? []
+    : (await workItemDependencies.fileProofing.listDeliverables(scope, actor))
+        .map((summary) => toFileDeliverable(summary, projectOwner))
+  const page = readsWorkItems
+    ? await readScopedWorkItemPage(
+        principal.directoryId,
+        { kind: 'project', id: projectId, includeArchived: false },
+        { limit: query.limit, ...(query.cursor ? { cursor: query.cursor } : {}) },
+        isReadable,
+      )
+    : { issues: [] }
+  const canonical = await mapInOrderWithConcurrency(
     page.issues,
     DELIVERABLE_SCOPE_READ_CONCURRENCY,
     async (candidate) => {
       const issue = await readCanonicalWorkItem(principal.directoryId, teamId, candidate.id)
-      if (!issue || !isReadable(issue)) {
-        return []
-      }
-      const summaries = await workItemDependencies.fileProofing.listDeliverables(
+      return issue && isReadable(issue) ? issue : undefined
+    },
+  )
+  const issues = canonical.filter((issue) => issue !== undefined)
+  const documentVersions = query.cursor || !includesDeliverableKind(query.kind, 'document-version')
+    ? []
+    : await readPinnedDocumentVersionDeliverables(
+        principal,
+        projectOwner,
+        actor,
+        canReadWorkItems
+          ? createDocumentApprovalWorkItemReader(principal.directoryId, teamId, isReadable)
+          : undefined,
+      )
+  const milestones = await readDeliverableMilestoneIds(principal, [
+    ...issues,
+    ...documentVersions.map((candidate) => candidate.approvalWorkItem).filter((issue) => issue !== undefined),
+  ])
+  const workItemDeliverables = await mapInOrderWithConcurrency(
+    issues,
+    DELIVERABLE_SCOPE_READ_CONCURRENCY,
+    async (issue) => await readWorkItemDeliverables(principal, context, issue, projectId, query, milestones),
+  )
+  return {
+    deliverables: filterAndSortDeliverables([
+      ...projectFiles,
+      ...documentVersions.map((candidate) => withMilestoneId(candidate.row, candidate.approvalWorkItem, milestones)),
+      ...workItemDeliverables.flat(),
+    ], query),
+    ...(page.nextCursor ? { nextCursor: page.nextCursor } : {}),
+  }
+}
+
+/**
+ * Reads the files and reported pull requests of one readable Work Item of the Project.
+ *
+ * @param principal - Authenticated Workspace principal.
+ * @param context - Team permission context the Project access was resolved from.
+ * @param issue - Canonical Work Item that passed the page's authorization.
+ * @param projectId - Project whose deliverables are listed.
+ * @param query - Validated page query.
+ * @param milestones - Milestone ID of each readable Work Item.
+ * @returns The Work Item's deliverable rows.
+ */
+async function readWorkItemDeliverables(
+  principal: WorkspacePrincipal,
+  context: TeamPermissionContext,
+  issue: TeamIssueResponseItem,
+  projectId: string,
+  query: ProjectDeliverableQuery,
+  milestones: ReadonlyMap<string, string>,
+): Promise<ProjectDeliverable[]> {
+  const owner = toWorkItemOwner(issue)
+  const files = includesDeliverableKind(query.kind, 'file')
+    ? (await workItemDependencies.fileProofing.listDeliverables(
         {
           workspaceId: principal.directoryId,
-          teamId,
+          teamId: issue.teamId,
           kind: 'work-item',
           issueId: issue.id,
           projectId,
@@ -135,14 +236,307 @@ export async function listProjectDeliverables(
           canManage: principal.workspaceRole !== 'guest' &&
             canManageTeamIssueCollaboration(principal, context, issue.assignedProjectId),
         },
+      )).map((summary) => toFileDeliverable(summary, owner))
+    : []
+  const pullRequests = includesDeliverableKind(query.kind, 'pull-request')
+    ? await readWorkItemPullRequestDeliverables(principal.directoryId, issue, owner)
+    : []
+  return [...files, ...pullRequests].map((row) => withMilestoneId(row, issue, milestones))
+}
+
+/**
+ * Reads the pull requests the newest Agent Run reports of one Work Item name, with the
+ * verification stored for each of them.
+ *
+ * The read is bounded: at most {@link DELIVERABLE_PULL_REQUEST_REPORT_PAGE_SIZE} newest reports are
+ * scanned and at most {@link PROJECT_DELIVERABLE_PULL_REQUEST_LIMIT} distinct pull requests are
+ * returned, so a Work Item with a long run history costs one Query and a few reads. The provider
+ * is never called; an artifact whose status is not stored yet is reported as unverified.
+ *
+ * @param workspaceId - Workspace that owns the Work Item.
+ * @param issue - Canonical Work Item that passed the page's authorization.
+ * @param owner - Work Item owner shown in the list.
+ * @returns The pull request rows, newest report first.
+ */
+async function readWorkItemPullRequestDeliverables(
+  workspaceId: string,
+  issue: TeamIssueResponseItem,
+  owner: ProjectDeliverableOwner,
+): Promise<ProjectPullRequestDeliverable[]> {
+  const page = await workItemDependencies.agentRuns.listWorkItemReports(
+    workspaceId,
+    issue.teamId,
+    issue.id,
+    undefined,
+    DELIVERABLE_PULL_REQUEST_REPORT_PAGE_SIZE,
+  )
+  const reported = new Map<string, {
+    /** Pull request the reported URL points at. */
+    reference: PullRequestArtifactReference
+    /** Display label the report carried. */
+    label?: string
+    /** Time the newest report that names the pull request was saved. */
+    reportedAt: string
+  }>()
+  for (const report of page.reports) {
+    for (const artifact of report.artifacts) {
+      if (artifact.type !== 'pull-request' || reported.has(artifact.url)) continue
+      const reference = readPullRequestArtifactReference(artifact.url)
+      if (reference === undefined) continue
+      reported.set(artifact.url, {
+        reference,
+        reportedAt: report.createdAt,
+        ...(artifact.label ? { label: artifact.label } : {}),
+      })
+      if (reported.size >= PROJECT_DELIVERABLE_PULL_REQUEST_LIMIT) break
+    }
+    if (reported.size >= PROJECT_DELIVERABLE_PULL_REQUEST_LIMIT) break
+  }
+  if (reported.size === 0) return []
+  const { artifactRepositories } = await workItemDependencies.agentRuns.getSettings(workspaceId, issue.teamId)
+  const stored = new Map((await workItemDependencies.agentRunArtifactStatuses.getStatuses(
+    workspaceId,
+    issue.teamId,
+    issue.id,
+    [...reported.keys()],
+  )).map((status) => [status.url, status]))
+  const checkedAt = new Date()
+  return [...reported.values()].map(({ label, reference, reportedAt }) => {
+    const status = isArtifactRepositoryAllowed(artifactRepositories, reference.repository)
+      ? stored.get(reference.url) ?? createUnverifiedArtifactStatus(reference, 'unavailable', checkedAt)
+      : createUnverifiedArtifactStatus(reference, 'repository-not-allowed', checkedAt)
+    return {
+      kind: 'pull-request',
+      owner,
+      updatedAt: resolvePullRequestUpdatedAt(status, reportedAt),
+      status,
+      reportedAt,
+      ...(label ? { title: label } : {}),
+    }
+  })
+}
+
+/**
+ * Picks the time a pull request row is ordered by: when it was merged, else when it was opened,
+ * else when an agent reported it.
+ *
+ * @param status - Stored or unverified artifact status.
+ * @param reportedAt - Time the report that names the pull request was saved.
+ * @returns The row's update time.
+ */
+function resolvePullRequestUpdatedAt(status: AgentRunArtifactStatus, reportedAt: string): string {
+  return status.pullRequest?.mergedAt ?? status.pullRequest?.createdAt ?? reportedAt
+}
+
+/** One pinned Document version row and the Work Item its approval belongs to. */
+type PinnedDocumentVersionCandidate = {
+  /** The deliverable row, without its Milestone. */
+  row: ProjectDocumentVersionDeliverable
+  /** Work Item of the approval that decided the state, when the principal may read it. */
+  approvalWorkItem?: TeamIssueResponseItem
+}
+
+/**
+ * Reads the pinned versions of the Project's Documents that the principal may read, with the
+ * approval of each version.
+ *
+ * The read is bounded: at most {@link PROJECT_DELIVERABLE_DOCUMENT_LIMIT} Documents of the Project
+ * and at most {@link PROJECT_DELIVERABLE_PINNED_VERSION_LIMIT} pinned versions of each of them are
+ * read. Approvals are read only for Documents that have a pinned version.
+ *
+ * @param principal - Authenticated Workspace principal.
+ * @param owner - Project the Documents are scoped to.
+ * @param actor - Actor whose guest access filters the approval rows.
+ * @param readApprovalWorkItem - Authorizes the Work Item of one approval, or `undefined` when the
+ *   principal cannot read the Project's Work Items and no approval is shown.
+ * @returns The pinned version rows with their approval Work Item.
+ */
+async function readPinnedDocumentVersionDeliverables(
+  principal: WorkspacePrincipal,
+  owner: ProjectDeliverableOwner & { kind: 'project' },
+  actor: FileProofingActor,
+  readApprovalWorkItem: ((approval: ApprovalRequest) => Promise<TeamIssueResponseItem | undefined>) | undefined,
+): Promise<PinnedDocumentVersionCandidate[]> {
+  const access = toDocumentAccessContext(await toDocumentApiPrincipal(principal))
+  const tree = await workItemDependencies.documents.list({
+    workspaceId: principal.directoryId,
+    access,
+    scope: { type: 'project', projectId: owner.projectId },
+    limit: PROJECT_DELIVERABLE_DOCUMENT_LIMIT,
+  })
+  const documents = tree.nodes.filter((node) => node.kind !== 'folder' && node.archivedAt === undefined)
+  const candidates = await mapInOrderWithConcurrency(
+    documents,
+    DELIVERABLE_SCOPE_READ_CONCURRENCY,
+    async (document) => {
+      const versions = await readPinnedVersions(principal.directoryId, document.id, access)
+      if (versions.length === 0) return []
+      const approvals = await workItemDependencies.fileProofing.listDocumentApprovals(
+        principal.directoryId,
+        document.id,
+        actor,
       )
-      return summaries.map((summary) => toProjectDeliverable(summary, toWorkItemOwner(issue)))
+      return await mapInOrderWithConcurrency(
+        versions,
+        DELIVERABLE_SCOPE_READ_CONCURRENCY,
+        async (version) => toPinnedDocumentVersionCandidate(
+          owner,
+          document.title,
+          version,
+          approvals,
+          readApprovalWorkItem,
+        ),
+      )
     },
   )
-  return {
-    deliverables: filterAndSortDeliverables([...projectDeliverables, ...workItemDeliverables.flat()], query),
-    ...(page.nextCursor ? { nextCursor: page.nextCursor } : {}),
+  return candidates.flat()
+}
+
+/**
+ * Reads one Document's pinned versions, treating a Document that the principal can no longer read
+ * as having none, because the tree page it came from may be a moment old.
+ *
+ * @param workspaceId - Workspace that owns the Document.
+ * @param documentId - Document whose pinned versions are read.
+ * @param access - Documents access context of the principal.
+ * @returns The pinned versions, newest revision first.
+ */
+async function readPinnedVersions(
+  workspaceId: string,
+  documentId: string,
+  access: DocumentAccessContext,
+): Promise<DocumentVersion[]> {
+  try {
+    return await workItemDependencies.documents.listPinnedVersions({
+      workspaceId,
+      documentId,
+      access,
+      limit: PROJECT_DELIVERABLE_PINNED_VERSION_LIMIT,
+    })
+  } catch (error) {
+    if (error instanceof DocumentError && (error.status === 403 || error.status === 404)) return []
+    throw error
   }
+}
+
+/**
+ * Builds one pinned version row with the approval that decided its state.
+ *
+ * @param owner - Project the Document is scoped to.
+ * @param title - Document title.
+ * @param version - Pinned version.
+ * @param approvals - Approvals of the Document's versions, newest first.
+ * @param readApprovalWorkItem - Authorizes the Work Item of one approval, if approvals are shown.
+ * @returns The row and the approval's Work Item.
+ */
+async function toPinnedDocumentVersionCandidate(
+  owner: ProjectDeliverableOwner & { kind: 'project' },
+  title: string,
+  version: DocumentVersion,
+  approvals: readonly ApprovalRequest[],
+  readApprovalWorkItem: ((approval: ApprovalRequest) => Promise<TeamIssueResponseItem | undefined>) | undefined,
+): Promise<PinnedDocumentVersionCandidate> {
+  const pinnedAt = version.pinnedAt ?? version.createdAt
+  const row = {
+    kind: 'document-version',
+    owner,
+    updatedAt: pinnedAt,
+    documentId: version.documentId,
+    title,
+    versionId: version.id,
+    revision: version.revision,
+    name: version.name ?? '',
+    pinnedAt,
+    approvalState: 'none',
+  } satisfies ProjectDocumentVersionDeliverable
+  if (readApprovalWorkItem === undefined) return { row }
+  for (const approval of approvals) {
+    if (approval.subjectType !== 'document-version' || approval.versionId !== version.id) continue
+    const issue = await readApprovalWorkItem(approval)
+    if (issue === undefined) continue
+    const approvalState = toDeliverableApprovalState(approval.status)
+    return {
+      row: {
+        ...row,
+        approvalState,
+        ...(approvalState === 'none' ? {} : { approvalId: approval.id }),
+      },
+      approvalWorkItem: issue,
+    }
+  }
+  return { row }
+}
+
+/**
+ * Creates the reader that authorizes the Work Item of a Document version approval with the same
+ * rule as the page's Work Item attachments: the Work Item is still in the Team, still assigned to
+ * the Project, not archived, and readable by the principal.
+ *
+ * Each Work Item is read at most once per page, and at most
+ * {@link DELIVERABLE_DOCUMENT_APPROVAL_WORK_ITEM_LIMIT} Work Items are read, so a Project whose
+ * Documents carry many approvals stays bounded.
+ *
+ * @param workspaceId - Workspace that owns the Work Items.
+ * @param teamId - Team that owns the Project.
+ * @param isReadable - The page's readability rule.
+ * @returns The reader, which returns `undefined` when the approval must not be shown.
+ */
+function createDocumentApprovalWorkItemReader(
+  workspaceId: string,
+  teamId: string,
+  isReadable: (issue: TeamIssueResponseItem) => boolean,
+): (approval: ApprovalRequest) => Promise<TeamIssueResponseItem | undefined> {
+  const read = new Map<string, Promise<TeamIssueResponseItem | undefined>>()
+  return async (approval) => {
+    const { issueId } = approval
+    if (!issueId || approval.teamId !== teamId) return undefined
+    let pending = read.get(issueId)
+    if (pending === undefined) {
+      if (read.size >= DELIVERABLE_DOCUMENT_APPROVAL_WORK_ITEM_LIMIT) return undefined
+      pending = readCanonicalWorkItem(workspaceId, teamId, issueId)
+        .then((issue) => issue && isReadable(issue) ? issue : undefined)
+      read.set(issueId, pending)
+    }
+    return await pending
+  }
+}
+
+/**
+ * Reads the Milestone each readable Work Item of the page contributes to, keeping only the
+ * Milestones the principal may read now.
+ *
+ * @param principal - Authenticated Workspace principal.
+ * @param issues - Work Items the principal is authorized to read.
+ * @returns Milestone ID by Team-qualified Work Item key.
+ */
+async function readDeliverableMilestoneIds(
+  principal: WorkspacePrincipal,
+  issues: readonly TeamIssueResponseItem[],
+): Promise<ReadonlyMap<string, string>> {
+  if (issues.length === 0) return new Map()
+  const { links } = await readAuthorizedAnalyticsPlanningGroups(principal, issues)
+  const milestones = new Map<string, string>()
+  for (const [key, link] of links) {
+    if (link.milestone !== undefined) milestones.set(key, link.milestone.id)
+  }
+  return milestones
+}
+
+/**
+ * Adds the Milestone of the Work Item a deliverable belongs to, when it has one.
+ *
+ * @param row - Deliverable row without its Milestone.
+ * @param issue - Work Item the deliverable belongs to, if any.
+ * @param milestones - Milestone ID by Team-qualified Work Item key.
+ * @returns The row the page returns.
+ */
+function withMilestoneId<Row extends ProjectDeliverable>(
+  row: Row,
+  issue: TeamIssueResponseItem | undefined,
+  milestones: ReadonlyMap<string, string>,
+): Row {
+  const milestoneId = issue === undefined ? undefined : milestones.get(`${issue.teamId}\0${issue.id}`)
+  return milestoneId === undefined ? row : { ...row, milestoneId }
 }
 
 /**
@@ -171,7 +565,7 @@ async function readCanonicalWorkItem(directoryId: string, teamId: string, issueI
 }
 
 /**
- * Applies the page filters and orders the rows newest update first.
+ * Applies the page filters and orders the rows newest first.
  *
  * @param deliverables - Rows read for the page.
  * @param query - Page query with the filters.
@@ -180,42 +574,69 @@ async function readCanonicalWorkItem(directoryId: string, teamId: string, issueI
 function filterAndSortDeliverables(deliverables: readonly ProjectDeliverable[], query: ProjectDeliverableQuery) {
   return deliverables
     .filter((deliverable) => matchesProjectDeliverableQuery(deliverable, query))
-    .sort((left, right) => right.file.updatedAt.localeCompare(left.file.updatedAt))
+    .sort((left, right) => right.updatedAt.localeCompare(left.updatedAt))
 }
 
 /**
- * Checks whether a deliverable passes the approval filter and the unresolved-annotation flag.
+ * Checks whether a deliverable passes the kind, approval, and unresolved-annotation filters.
+ *
+ * Only a file carries unresolved annotations and only a file or a pinned version carries an
+ * approval, so `unresolvedOnly` keeps files alone, and a pull request matches `all` and
+ * `unapproved` — it is not approved here, because merging stays on the provider.
  *
  * @param deliverable - Deliverable row.
  * @param query - Page query with the filters.
  * @returns Whether the row is returned.
  */
-export function matchesProjectDeliverableQuery(
+function matchesProjectDeliverableQuery(
   deliverable: ProjectDeliverable,
-  query: Pick<ProjectDeliverableQuery, 'approval' | 'unresolvedOnly'>,
+  query: Pick<ProjectDeliverableQuery, 'approval' | 'kind' | 'unresolvedOnly'>,
 ) {
-  if (query.unresolvedOnly && deliverable.unresolvedAnnotationCount === 0) {
+  if (!includesDeliverableKind(query.kind, deliverable.kind)) return false
+  if (query.unresolvedOnly && (deliverable.kind !== 'file' || deliverable.unresolvedAnnotationCount === 0)) {
     return false
   }
+  const approvalState = deliverable.kind === 'pull-request' ? undefined : deliverable.approvalState
   switch (query.approval) {
     case 'all':
       return true
     case 'unapproved':
-      return deliverable.approvalState !== 'approved'
+      return approvalState !== 'approved'
     case 'pending':
-      return deliverable.approvalState === 'pending'
+      return approvalState === 'pending'
     case 'approved':
-      return deliverable.approvalState === 'approved'
+      return approvalState === 'approved'
   }
 }
 
 /**
- * Builds the owner of a Work Item attachment.
+ * Checks whether the kind filter keeps one deliverable kind.
+ *
+ * @param filter - Kind filter of the page.
+ * @param kind - Deliverable kind.
+ * @returns Whether rows of the kind are returned.
+ */
+function includesDeliverableKind(filter: ProjectDeliverableKindFilter, kind: ProjectDeliverableKind) {
+  return filter === 'all' || filter === kind
+}
+
+/**
+ * Maps an approval status to the state the list shows; a cancelled approval leaves no state.
+ *
+ * @param status - Approval request status.
+ * @returns The deliverable approval state.
+ */
+function toDeliverableApprovalState(status: ApprovalRequest['status']): ProjectDeliverableApprovalState {
+  return status === 'cancelled' ? 'none' : status
+}
+
+/**
+ * Builds the owner of a Work Item deliverable.
  *
  * @param issue - Readable Work Item of the Project.
  * @returns The Work Item owner shown in the list.
  */
-function toWorkItemOwner(issue: TeamIssueResponseItem): ProjectDeliverable['owner'] {
+function toWorkItemOwner(issue: TeamIssueResponseItem): ProjectDeliverableOwner {
   return {
     kind: 'work-item',
     teamId: issue.teamId,
@@ -226,19 +647,21 @@ function toWorkItemOwner(issue: TeamIssueResponseItem): ProjectDeliverable['owne
 }
 
 /**
- * Builds one deliverable row from a scope's file summary.
+ * Builds one file row from a scope's file summary.
  *
  * @param summary - File with its current-version review state.
  * @param owner - Project or Work Item that holds the file.
- * @returns The deliverable row.
+ * @returns The file deliverable row.
  */
-function toProjectDeliverable(
+function toFileDeliverable(
   summary: FileDeliverableSummary,
-  owner: ProjectDeliverable['owner'],
-): ProjectDeliverable {
+  owner: ProjectDeliverableOwner,
+): ProjectFileDeliverable {
   return {
-    file: summary.file,
+    kind: 'file',
     owner,
+    updatedAt: summary.file.updatedAt,
+    file: summary.file,
     approvalState: summary.approvalState,
     ...(summary.approvalId ? { approvalId: summary.approvalId } : {}),
     unresolvedAnnotationCount: summary.unresolvedAnnotationCount,
@@ -253,4 +676,14 @@ function toProjectDeliverable(
  */
 function isProjectDeliverableApprovalFilter(value: string): value is ProjectDeliverableApprovalFilter {
   return value === 'all' || value === 'unapproved' || value === 'pending' || value === 'approved'
+}
+
+/**
+ * Narrows an untrusted query value to a supported kind filter.
+ *
+ * @param value - Query value.
+ * @returns Whether the value is a supported filter.
+ */
+function isProjectDeliverableKindFilter(value: string): value is ProjectDeliverableKindFilter {
+  return value === 'all' || value === 'file' || value === 'document-version' || value === 'pull-request'
 }

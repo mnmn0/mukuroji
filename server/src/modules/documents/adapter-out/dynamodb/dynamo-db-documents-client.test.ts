@@ -1782,6 +1782,93 @@ test('pins a named version beyond retention and returns its read-only snapshot',
   })).rejects.toMatchObject({ status: 404, code: 'DocumentVersionNotFound' })
 })
 
+test('reads the pinned versions of a Document within a bounded page budget', async () => {
+  const memory = createMemoryDocumentClient()
+  let currentTime = new Date('2026-07-18T00:00:00.000Z')
+  const client = createClient(memory, () => currentTime)
+  const created = await client.create({
+    workspaceId: 'workspace-1',
+    access: ownerAccess,
+    kind: 'page',
+    scope: { type: 'workspace' },
+    title: 'Design spec',
+    blocks: [{ id: 'block-a', type: 'paragraph', text: 'v1 body' }],
+  })
+  for (let revision = 1; revision < 6; revision += 1) {
+    currentTime = new Date(`2026-07-18T0${revision}:00:00.000Z`)
+    await client.applyOperations({
+      workspaceId: 'workspace-1',
+      documentId: created.id,
+      access: ownerAccess,
+      input: {
+        baseRevision: revision,
+        clientId: 'editor-1',
+        operations: [{
+          type: 'update-block',
+          operationId: `operation-${revision}`,
+          blockId: 'block-a',
+          block: { id: 'block-a', type: 'paragraph', text: `body ${revision + 1}` },
+        }],
+      },
+    })
+  }
+  for (const revision of [2, 5]) {
+    await client.pinVersion({
+      workspaceId: 'workspace-1',
+      documentId: created.id,
+      versionId: `${created.id}:${revision}`,
+      name: `v${revision}.0`,
+      access: ownerAccess,
+    })
+  }
+
+  const pinned = await client.listPinnedVersions({
+    workspaceId: 'workspace-1',
+    documentId: created.id,
+    access: ownerAccess,
+  })
+  // Only pinned versions come back, newest first, however long the history is.
+  expect(pinned.map(({ revision, name }) => ({ revision, name })))
+    .toEqual([{ revision: 5, name: 'v5.0' }, { revision: 2, name: 'v2.0' }])
+
+  expect(await client.listPinnedVersions({
+    workspaceId: 'workspace-1',
+    documentId: created.id,
+    access: ownerAccess,
+    limit: 1,
+  })).toHaveLength(1)
+
+  // A page that filters out every row still costs a page of the budget, so a pin older than the
+  // budget is not read. The list stays bounded instead of walking the whole history.
+  memory.setQueryPageSize(1)
+  expect((await client.listPinnedVersions({
+    workspaceId: 'workspace-1',
+    documentId: created.id,
+    access: ownerAccess,
+  })).map(({ revision }) => revision)).toEqual([5])
+  memory.setQueryPageSize(Number.POSITIVE_INFINITY)
+
+  // A reader who cannot open the Document reads no pinned version of it.
+  await expect(client.listPinnedVersions({
+    workspaceId: 'workspace-1',
+    documentId: created.id,
+    access: { memberKey: 'outsider@example.com', workspaceRole: 'guest' },
+  })).rejects.toMatchObject({ status: 403 })
+
+  // Rows DynamoDB has not expired yet are left out by their TTL.
+  currentTime = new Date('2027-03-01T00:00:00.000Z')
+  for (const item of memory.items()) {
+    if (typeof item.recordKey === 'string' && item.recordKey.endsWith('#000000000005')) {
+      memory.put({ ...item, expiresAtEpoch: Math.floor(currentTime.getTime() / 1_000) - 1 })
+    }
+  }
+  expect((await client.listPinnedVersions({
+    workspaceId: 'workspace-1',
+    documentId: created.id,
+    access: ownerAccess,
+  })).map(({ revision }) => revision)).toEqual([2])
+})
+
 test('replays a retried version pin without overwriting a later rename', async () => {
   const memory = createMemoryDocumentClient()
   let currentTime = new Date('2026-07-18T00:00:00.000Z')
@@ -9057,7 +9144,9 @@ function createMemoryDocumentClient() {
           ? page.filter((candidate) =>
               candidate.parentCommentId === values[':rootCommentId'] &&
               candidate.entryType === values[':entryType'])
-          : page
+          : input.FilterExpression === 'attribute_exists(#version.#pinnedAt)'
+            ? page.filter((candidate) => isPinnedVersionRow(candidate))
+            : page
         return {
           Items: structuredClone(items),
           ...(hasNext && page.at(-1) !== undefined
@@ -9293,6 +9382,20 @@ function matchesCondition(
 
 function memoryKey(workspaceId: unknown, recordKey: unknown): string {
   return `${String(workspaceId)}\0${String(recordKey)}`
+}
+
+/**
+ * Checks a stored row the way `attribute_exists(#version.#pinnedAt)` does.
+ *
+ * @param row - Stored row of the page read.
+ * @returns Whether the row holds a version that was pinned.
+ */
+function isPinnedVersionRow(row: Record<string, unknown>): boolean {
+  const { version } = row
+  return typeof version === 'object' &&
+    version !== null &&
+    'pinnedAt' in version &&
+    version.pinnedAt !== undefined
 }
 
 function conditionalError(): Error {

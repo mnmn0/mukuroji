@@ -30,6 +30,7 @@ import type {
   ListDocumentCommentsRequest,
   ListDocumentVersionsRequest,
   ListDocumentsRequest,
+  ListPinnedDocumentVersionsRequest,
   ListRecentDocumentsRequest,
   PinDocumentVersionRequest,
   PrepareDocumentOperationsResponse,
@@ -218,6 +219,16 @@ export interface DocumentVersionsPort {
    * @returns One immutable version page.
    */
   listVersions(input: ListDocumentVersionsRequest): Promise<DocumentVersionsResponse>
+  /**
+   * Returns the named, pinned versions of one Document, newest revision first.
+   *
+   * Only pinned versions are returned, so the result is the Document's deliverable versions
+   * however long its history is.
+   *
+   * @param input - Document, viewer access, and result limit.
+   * @returns The pinned versions, at most `limit` of them.
+   */
+  listPinnedVersions(input: ListPinnedDocumentVersionsRequest): Promise<DocumentVersion[]>
   /**
    * Restores a historical version as a new current revision.
    *
