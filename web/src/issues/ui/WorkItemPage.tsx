@@ -13,7 +13,15 @@ export type WorkItemPageGroup = {
 }
 
 /** Part of the page shown at phone width, where the right column cannot sit beside the body. */
-type WorkItemPageMobileView = 'timeline' | 'criteria' | 'details'
+export type WorkItemPageMobileView = 'timeline' | 'criteria' | 'details'
+
+/** Asks the page to show one part at phone width, such as where a failed save needs attention. */
+export type WorkItemPageReveal = {
+  /** Part to show. */
+  view: WorkItemPageMobileView
+  /** Object behind the request, such as the save error; a new object asks again. */
+  source: object
+}
 
 /** Phone-width parts, in the order of their switch. */
 const mobileViews: readonly WorkItemPageMobileView[] = ['timeline', 'criteria', 'details']
@@ -49,11 +57,8 @@ export type WorkItemPageProps = {
   groups: readonly WorkItemPageGroup[]
   /** Page header with the title, state, and actions. */
   header: ReactNode
-  /**
-   * True while the timeline holds something the person just asked for, such as a decision drafted
-   * from a related document; turning true shows the timeline at phone width.
-   */
-  revealTimeline?: boolean
+  /** Part that needs the person now, such as a failed save's editor or a new decision draft. */
+  reveal?: WorkItemPageReveal
   /** Translates a message key. */
   t: (key: MessageKey) => string
   /** Timeline of comments, activity, decisions, Runs, and time; absent when the type hides it. */
@@ -75,17 +80,19 @@ export function WorkItemPage({
   editorForm,
   groups,
   header,
-  revealTimeline = false,
+  reveal,
   t,
   timeline,
 }: WorkItemPageProps) {
   const hasTimeline = timeline !== null && timeline !== undefined && timeline !== false
-  const [mobileView, setMobileView] = useState<WorkItemPageMobileView>(hasTimeline ? 'timeline' : 'details')
-  const [seenRevealTimeline, setSeenRevealTimeline] = useState(revealTimeline)
-  if (revealTimeline !== seenRevealTimeline) {
-    setSeenRevealTimeline(revealTimeline)
-    if (revealTimeline && hasTimeline) setMobileView('timeline')
+  const [selectedMobileView, setMobileView] = useState<WorkItemPageMobileView>(hasTimeline ? 'timeline' : 'details')
+  const [seenRevealSource, setSeenRevealSource] = useState(reveal?.source)
+  if (reveal?.source !== seenRevealSource) {
+    setSeenRevealSource(reveal?.source)
+    if (reveal && (reveal.view !== 'timeline' || hasTimeline)) setMobileView(reveal.view)
   }
+  // A type change can take the timeline away while it is shown; the details stand in for it.
+  const mobileView = selectedMobileView === 'timeline' && !hasTimeline ? 'details' : selectedMobileView
   const groupHeadingId = useId()
 
   /**

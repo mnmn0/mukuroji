@@ -924,6 +924,8 @@ export function TeamIssueScreen({
       collaboration.capabilities.canWatch
     ? collaboration.toggleWatch
     : undefined
+  // The page list selects nothing, so its row Watch opens the Work Item at its Watch control.
+  const opensWatchOnPage = presentation === 'pages' && selectedIssue === undefined && canOpenIssueAction
   const canMutateSelectedIssue = selectedIssue !== undefined &&
     canMutateTeamIssueAction(selectedIssue)
 
@@ -1046,7 +1048,11 @@ export function TeamIssueScreen({
                 )
           },
         }
-      : {}),
+      : opensWatchOnPage
+        ? {
+            watch: (context) => executeTeamIssueDetailAction(context, '[data-testid="issue-watch-toggle"]'),
+          }
+        : {}),
   }), [
     canAssignIssueAction,
     canCreateIssueAction,
@@ -1056,6 +1062,7 @@ export function TeamIssueScreen({
     dismissCreateIssueEditor,
     executeTeamIssueDetailAction,
     executeTeamIssueMoveAction,
+    opensWatchOnPage,
     selectedIssue,
     showCreateIssueEditor,
     t,
@@ -1134,6 +1141,7 @@ export function TeamIssueScreen({
       if (isAiSummaryOperationPendingRef.current) {
         return denyTaskAction(teamActionDisabledReasons.unavailable)
       }
+      if (opensWatchOnPage) return evaluateTeamIssueTargetPermission(context)
       const target = resolveTaskSurfaceActionTarget(context)
       return target && selectedIssue && toggleIssueWatch &&
           selectedIssue.teamId === target.teamId && selectedIssue.id === target.workItemId
@@ -1144,6 +1152,7 @@ export function TeamIssueScreen({
     canMoveTeamIssueAction,
     evaluateTeamIssueMutationPermission,
     evaluateTeamIssueTargetPermission,
+    opensWatchOnPage,
     selectedIssue,
     teamActionDisabledReasons,
     toggleIssueWatch,

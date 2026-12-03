@@ -9949,6 +9949,32 @@ test.describe('authenticated task page', () => {
     expect(getMockRequestCounts(page).issueUpdates).toBe(0)
   })
 
+  test('スマホ幅の Work Item ページは空の受け入れ条件で保存を止めたとき条件を開く', async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 })
+    await page.goto('/teams/core-team/issues?issueId=wireframe')
+    const views = page.getByRole('group', { name: '表示する内容' })
+
+    await views.getByRole('button', { name: '条件' }).click()
+    await page.getByRole('button', { name: '受け入れ条件を編集' }).click()
+    await page.getByRole('button', { name: '条件を追加' }).click()
+    await views.getByRole('button', { name: '詳細' }).click()
+    await page.getByRole('button', { name: '変更を保存' }).click()
+
+    // The criteria are checked by the page rather than the browser, so the part opens to show why.
+    await expect(views.getByRole('button', { name: '条件' })).toHaveAttribute('aria-pressed', 'true')
+    expect(getMockRequestCounts(page).issueUpdates).toBe(0)
+  })
+
+  test('一覧の行のウォッチは Work Item のページを開いてウォッチのボタンに移る', async ({ page }) => {
+    await page.goto('/teams/core-team/issues')
+    await page.getByTestId('team-issue-row-actions-seo-research').click()
+    await page.getByTestId('team-issue-action-context-menu')
+      .getByRole('menuitem', { name: /ウォッチ/u }).click()
+
+    await expect(page).toHaveURL(/issueId=seo-research/)
+    await expect(page.getByTestId('issue-watch-toggle')).toBeFocused()
+  })
+
   test('スマホ幅で一覧の行から Work Item を編集すると詳細を開いて入力欄に移る', async ({ page }) => {
     await page.setViewportSize({ width: 390, height: 844 })
     await page.goto('/teams/core-team/issues')

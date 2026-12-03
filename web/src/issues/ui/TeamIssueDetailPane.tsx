@@ -94,7 +94,7 @@ import {
   resolveIssueTitle,
 } from '../model/teamIssueDisplay'
 import { IssuePriorityBadge, IssueStatusBadge } from './TeamIssueBadges'
-import { WorkItemPage, WorkItemPageHeader, type WorkItemPageGroup } from './WorkItemPage'
+import { WorkItemPage, WorkItemPageHeader, type WorkItemPageGroup, type WorkItemPageReveal } from './WorkItemPage'
 import { readContributorDraftSubmission } from '../../work-items/model/contributorAssignments'
 import {
   WorkItemContributorsEditor,
@@ -1468,6 +1468,22 @@ function IssueDetailContent({
   )
 
   /**
+   * Picks the page part that needs the person now: a failed save's hidden editor first, then a
+   * decision drafted from a related document.
+   *
+   * @returns The reveal prop of the page, or nothing when no part needs showing.
+   */
+  const readPageReveal = (): { reveal?: WorkItemPageReveal } => {
+    const criteriaError = acceptanceCriteriaDraftState.draft.submitError
+    if (criteriaError) return { reveal: { view: 'criteria', source: criteriaError } }
+    const contributorError = contributorDraftState.draft.submitError
+    if (contributorError) return { reveal: { view: 'details', source: contributorError } }
+    if (Object.values(fieldErrors).some(Boolean)) return { reveal: { view: 'details', source: fieldErrors } }
+    const contextDraft = documentContextPromotion.documentContextDraft
+    return contextDraft ? { reveal: { view: 'timeline', source: contextDraft } } : {}
+  }
+
+  /**
    * Lists the right-column groups of the Work Item page, leaving out those the type hides or the
    * session cannot read.
    *
@@ -1556,7 +1572,7 @@ function IssueDetailContent({
           />
         )}
         groups={readPageGroups()}
-        revealTimeline={documentContextPromotion.documentContextDraft !== undefined}
+        {...readPageReveal()}
         header={(
           <WorkItemPageHeader
             actions={renderHeaderActions()}

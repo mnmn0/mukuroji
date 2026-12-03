@@ -424,6 +424,7 @@ export function IssueCollaborationPanel({
         {controller.watch ? (
           <button
             aria-pressed={controller.watch.subscribed}
+            data-testid="issue-watch-toggle"
             className={`inline-flex min-h-[44px] items-center gap-2 rounded-md border px-3 text-xs font-semibold transition disabled:cursor-not-allowed disabled:opacity-55 ${
               controller.watch.subscribed
                 ? 'border-tone-72c9bf bg-tone-e5f7f4 text-fg-116b63'
