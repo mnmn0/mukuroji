@@ -1,4 +1,3 @@
-import { createHash } from 'node:crypto'
 import type { Context, Hono } from 'hono'
 import {
   extractWorkspaceAskTerms,
@@ -8,17 +7,17 @@ import {
   PROJECT_PRECEDENT_MAX_UPDATES,
   PROJECT_PRECEDENT_SCHEMA_VERSION,
   parseCreateProjectFromPrecedentRequest,
-  type AutomationProjectTemplateWorkItem,
   type CreateProjectFromPrecedentRequest,
   type CreateProjectFromPrecedentResponse,
   type PrecedentSearchResponse,
-  type ProjectPrecedentStep,
   type ProjectPrecedentResponse,
   type ProjectRetrospective,
 } from '@mukuroji/contracts'
 import { ProjectDataError, type ProjectDirectoryTeamResponse } from '../../modules/directory'
 import {
   buildProjectProcedure,
+  copyProjectPrecedent,
+  PrecedentCopyError,
   rankPrecedents,
   type PrecedentCandidate,
   type PrecedentWorkItemSource,
@@ -27,17 +26,13 @@ import {
   type ProcedureUpdateSource,
   type ProcedureWorkItemSource,
 } from '../../modules/precedent-search'
-import {
-  calculateWorkItemScheduleDurationDays,
-  currentWorkItemWebLinks,
-  type TeamIssueResponseItem,
-} from '../../modules/work-items'
-import type { WorkItemScheduleCalendarPolicy } from '@mukuroji/contracts'
+import { currentWorkItemWebLinks, type TeamIssueResponseItem } from '../../modules/work-items'
 import {
   createProjectTemplateWorkItems,
   expandProjectTemplateWorkItems,
   findProjectTemplateProject,
   preflightProjectTemplateWorkItems,
+  type ExpandedProjectTemplateWorkItem,
 } from '../shared/automation-project-template'
 import { readWorkspaceWorkItemCalendarPolicy } from '../shared/workspace-calendar'
 import { toWorkItemConfigurationErrorResponse } from '../shared/collaboration-access'
@@ -72,22 +67,6 @@ const CHARTER_READ_CONCURRENCY = 8
 
 /** Work Item links read at the same time for one procedure. */
 const LINK_READ_CONCURRENCY = 8
-
-/** A precedent copy request that names steps the past Project does not have, or too many. */
-class PrecedentCopyError extends Error {
-  /**
-   * Creates the error.
-   *
-   * @param message - Safe message for the caller.
-   */
-  constructor(message: string) {
-    super(message)
-    this.name = 'PrecedentCopyError'
-  }
-}
-
-/** Most Work Items one copy creates, so it finishes within one request. */
-const COPY_MAX_WORK_ITEMS = 200
 
 /** Closed Projects of one Team and what the caller may read of them. */
 type TeamPrecedentRead = {
@@ -163,26 +142,28 @@ export function registerPrecedentRoutes(routeApp: Hono): void {
         if (error instanceof TypeError) return c.json({ code: 'InvalidPrecedentCopy', message: error.message }, 400)
         throw error
       }
-      return c.json(await copyProjectPrecedent(c, principal, teamId, projectId, request, idempotencyKey), 201)
+      return c.json(await copyProjectPrecedentAsCaller(c, principal, teamId, projectId, request, idempotencyKey), 201)
     } catch (error) {
-      if (error instanceof PrecedentCopyError) return c.json({ code: 'InvalidPrecedentCopy', message: error.message }, 400)
+      if (error instanceof PrecedentCopyError) {
+        return c.json({ code: error.code, message: error.message }, error.code === 'PrecedentCopyConflict' ? 409 : 400)
+      }
       return toWorkItemConfigurationErrorResponse(c, error)
     }
   })
 }
 
 /**
- * Creates the proposed Project of a precedent copy, or finishes one an earlier attempt started.
+ * Runs the precedent copy use case with adapters that act as the caller.
  *
  * @param c - Hono request context used for audit metadata.
  * @param principal - Workspace administrator.
  * @param teamId - Team that owns both Projects.
  * @param projectId - The past Project.
  * @param request - Name, start date, chosen steps, and description.
- * @param idempotencyKey - Key of the request; the copy's IDs derive from it.
+ * @param idempotencyKey - Key of the request; the copy's IDs derive from it and the input.
  * @returns The new Project.
  */
-async function copyProjectPrecedent(
+async function copyProjectPrecedentAsCaller(
   c: Context,
   principal: WorkspacePrincipal,
   teamId: string,
@@ -190,108 +171,60 @@ async function copyProjectPrecedent(
   request: CreateProjectFromPrecedentRequest,
   idempotencyKey: string,
 ): Promise<CreateProjectFromPrecedentResponse> {
-  const procedure = await readProjectPrecedent(principal, teamId, projectId)
-  const stepsById = new Map(procedure.steps.map((step) => [step.workItemId, step]))
-  const steps = request.stepWorkItemIds.map((id) => stepsById.get(id))
-  if (steps.some((step) => step === undefined)) {
-    throw new PrecedentCopyError('Every chosen step must be a step of the past Project.')
-  }
-  const chosen = procedure.steps.filter((step) => request.stepWorkItemIds.includes(step.workItemId))
-  const calendarPolicy = await readWorkspaceWorkItemCalendarPolicy(principal.directoryId, { teamId })
-  const expanded = expandProjectTemplateWorkItems(
-    toTemplateWorkItems(chosen, calendarPolicy),
-    request.startDate,
-    calendarPolicy,
-  )
-  if (expanded.length > COPY_MAX_WORK_ITEMS) {
-    throw new PrecedentCopyError(`A copy can create at most ${COPY_MAX_WORK_ITEMS} Work Items. Choose fewer steps.`)
-  }
-  await preflightProjectTemplateWorkItems(principal, teamId, expanded)
-
-  // The same request always resumes the same copy; another request makes another one.
-  const copyId = `prc_${createHash('sha256')
-    .update(JSON.stringify([principal.directoryId, teamId, projectId, principal.userKey, idempotencyKey]))
-    .digest('hex')
-    .slice(0, 32)}`
-  const audit = { teamId, precedentProjectId: projectId, ...request }
-  const project = await findProjectTemplateProject(principal.directoryId, teamId, copyId) ??
-    (await workspaceDependencies.projectDirectory.createProject(
-      principal.directoryId,
-      teamId,
-      { name: request.name, lifecycleState: 'proposed', idempotencyResourceId: copyId },
-      { userKey: principal.userKey, workspaceMemberVersion: principal.workspaceMember.version },
-      createApiMutationContext(c, principal, audit, copyId),
-    )).project
-  const charter = await workspaceDependencies.projectDirectory.getProjectCharter(principal.directoryId, teamId, project.id)
-  if (charter.charter.precedentProjectId !== projectId) {
-    const plannedEndDate = expanded.map((workItem) => workItem.schedule.endDate).sort().at(-1)
-    await saveProjectCharterFromPrecedent(c, principal, teamId, project.id, {
-      expectedRevision: charter.revision,
-      charter: {
-        ...(request.description ? { description: request.description } : {}),
-        ...(procedure.purpose ? { purpose: procedure.purpose } : {}),
-        plannedStartDate: request.startDate,
-        ...(plannedEndDate ? { plannedEndDate } : {}),
-        tags: procedure.tags,
-        repositoryUrls: [],
-      },
-    }, projectId)
-  }
-  const workItemIds = await createProjectTemplateWorkItems(c, principal, { id: copyId }, teamId, project.id, expanded)
-  await projectProjectSearchDocumentBestEffort(principal.directoryId, teamId, project.id, 'precedent copy')
+  const workspaceId = principal.directoryId
+  const { project, workItemCount } = await copyProjectPrecedent<ExpandedProjectTemplateWorkItem>({
+    readProcedure: () => readProjectPrecedent(principal, teamId, projectId),
+    readCalendarPolicy: () => readWorkspaceWorkItemCalendarPolicy(workspaceId, { teamId }),
+    planWorkItems: (template, startDate, calendarPolicy) => {
+      const workItems = expandProjectTemplateWorkItems(template, startDate, calendarPolicy)
+      const endDate = workItems.map((workItem) => workItem.schedule.endDate).sort().at(-1)
+      return { workItems, ...(endDate ? { endDate } : {}) }
+    },
+    preflightWorkItems: (workItems) => preflightProjectTemplateWorkItems(principal, teamId, workItems),
+    listProjectsWithIdPrefix: async (prefix) => {
+      // Project IDs are reserved across Teams, so every Team is searched; read consistently.
+      const directory = await workspaceDependencies.projectDirectory.getProjectDirectory(workspaceId, 'ja', true)
+      return directory.teams.flatMap((team) => team.projects)
+        .filter((candidate) => candidate.id.startsWith(prefix))
+        .map((candidate) => ({ id: candidate.id, name: candidate.name }))
+    },
+    createProposedProject: async (copyId, name) => {
+      const existing = await findProjectTemplateProject(workspaceId, teamId, copyId)
+      if (existing) return { id: existing.id, name: existing.name }
+      const { project: created } = await workspaceDependencies.projectDirectory.createProject(
+        workspaceId,
+        teamId,
+        { name, lifecycleState: 'proposed', idempotencyResourceId: copyId },
+        { userKey: principal.userKey, workspaceMemberVersion: principal.workspaceMember.version },
+        createApiMutationContext(c, principal, { teamId, precedentProjectId: projectId, ...request }, copyId),
+      )
+      return { id: created.id, name: created.name }
+    },
+    readCharter: async (newProjectId) => {
+      const state = await workspaceDependencies.projectDirectory.getProjectCharter(workspaceId, teamId, newProjectId)
+      return {
+        revision: state.revision,
+        ...(state.charter.precedentProjectId ? { precedentProjectId: state.charter.precedentProjectId } : {}),
+      }
+    },
+    saveCharter: async (newProjectId, expectedRevision, charter) => {
+      await saveProjectCharterFromPrecedent(c, principal, teamId, newProjectId, {
+        expectedRevision,
+        charter: { ...charter, repositoryUrls: [] },
+      }, projectId)
+    },
+    // The Project ID is the copy's ID, so the Work Item IDs derive from the key and the input too.
+    createWorkItems: async (newProjectId, workItems) =>
+      (await createProjectTemplateWorkItems(c, principal, { id: newProjectId }, teamId, newProjectId, workItems)).length,
+    afterCopy: (newProjectId) => projectProjectSearchDocumentBestEffort(workspaceId, teamId, newProjectId, 'precedent copy'),
+  }, { workspaceId, teamId, projectId, callerKey: principal.userKey, idempotencyKey, request })
   return {
     teamId,
     projectId: project.id,
     name: project.name,
     href: `/projects/${encodeURIComponent(project.id)}/overview?${new URLSearchParams({ teamId }).toString()}`,
-    workItemCount: workItemIds.length,
+    workItemCount,
   }
-}
-
-/**
- * Lays the chosen steps out one after another, each taking the working days it took then.
- *
- * A step or Work Item without both actual dates takes one working day. A Work Item starts as
- * many working days into its step as it did then.
- *
- * @param steps - Chosen steps in the order they were carried out.
- * @param calendarPolicy - Working calendar of the Team.
- * @returns The template WBS of the new Project.
- */
-function toTemplateWorkItems(
-  steps: readonly ProjectPrecedentStep[],
-  calendarPolicy: WorkItemScheduleCalendarPolicy,
-): AutomationProjectTemplateWorkItem[] {
-  /** Counts the working days of an inclusive range, at least one. */
-  const workingDays = (start: string | undefined, end: string | undefined) =>
-    start && end && start <= end ? Math.max(1, calculateWorkItemScheduleDurationDays(start, end, calendarPolicy)) : 1
-  let offset = 0
-  return steps.map((step) => {
-    const hasChildren = step.done.some((workItem) => workItem.workItemId !== step.workItemId)
-    const children = hasChildren
-      ? step.done.map((workItem): AutomationProjectTemplateWorkItem => ({
-          title: workItem.title,
-          startOffsetWorkingDays: step.actualStartDate && workItem.actualStartDate && step.actualStartDate <= workItem.actualStartDate
-            ? workingDays(step.actualStartDate, workItem.actualStartDate) - 1
-            : 0,
-          durationWorkingDays: workingDays(workItem.actualStartDate, workItem.actualEndDate),
-        }))
-      : []
-    const duration = Math.max(
-      workingDays(step.actualStartDate, step.actualEndDate),
-      ...children.map((child) => child.startOffsetWorkingDays + child.durationWorkingDays),
-    )
-    const item: AutomationProjectTemplateWorkItem = {
-      title: step.title,
-      startOffsetWorkingDays: offset,
-      durationWorkingDays: duration,
-      ...(children.length > 0
-        ? { children: children.map((child) => ({ ...child, startOffsetWorkingDays: offset + child.startOffsetWorkingDays })) }
-        : {}),
-    }
-    offset += duration
-    return item
-  })
 }
 
 /**

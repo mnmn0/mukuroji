@@ -5894,6 +5894,13 @@ test.describe('authenticated task page', () => {
       })
     })
     await page.goto('/projects/billing-redesign/precedent?teamId=core-team')
+    // The Project directory is read again after the copy, so the new Project opens right away.
+    const requests: string[] = []
+    page.on('request', (request) => {
+      const { pathname } = new URL(request.url())
+      if (pathname.endsWith('/precedent/copies')) requests.push('copy')
+      else if (pathname.endsWith('/teams/projects')) requests.push('directory')
+    })
 
     const form = page.getByRole('region', { name: '同じ手順で新規作成' })
     await expect(form.getByRole('textbox', { name: /説明/ })).toHaveValue(/前例「請求画面のデザイン移行」の教訓\n- 変える: 画面を移す前にデザイントークンを固める/)
@@ -5903,6 +5910,7 @@ test.describe('authenticated task page', () => {
     await form.getByRole('button', { name: '提案中の Project を作る' }).click()
 
     await expect(page).toHaveURL('/projects/refero/overview?teamId=core-team')
+    expect(requests.slice(requests.indexOf('copy'))).toContain('directory')
     expect(copies).toEqual([{
       name: '請求画面の移行 2',
       startDate: '2027-01-04',

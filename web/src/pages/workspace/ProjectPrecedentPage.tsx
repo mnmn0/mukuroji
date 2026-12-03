@@ -1,12 +1,11 @@
-import type { CreateProjectFromPrecedentRequest } from '@mukuroji/contracts'
-import { useMemo, useState } from 'react'
+import { useMemo } from 'react'
 import { useNavigate, useParams, useSearchParams } from 'react-router'
-import { createProjectFromPrecedent, ProjectPrecedentApiError } from '../../features/precedents/api/projectPrecedent'
+import { ProjectPrecedentApiError } from '../../features/precedents/api/projectPrecedent'
 import { createPrecedentsPath } from '../../features/precedents/model/precedentsPath'
+import { useCopyProjectPrecedent } from '../../features/precedents/mutations/useCopyProjectPrecedent'
 import { useProjectPrecedent } from '../../features/precedents/queries/useProjectPrecedent'
 import { ProjectPrecedentCopyForm } from '../../features/precedents/ui/ProjectPrecedentCopyForm'
 import { ProjectPrecedentView, type ProjectPrecedentViewState } from '../../features/precedents/ui/ProjectPrecedentView'
-import { createMutationRequestContext, type MutationRequestContext } from '../../shared/api/mutationHeaders'
 import { createTranslator } from '../../shared/i18n/i18n'
 import { WorkspaceRouteContent } from '../../workspace/ui/WorkspaceRoute'
 import { useWorkspaceRouteContext } from '../../workspace/ui/WorkspaceRouteProvider'
@@ -33,34 +32,22 @@ export function ProjectPrecedentPage() {
   )
   const { error } = read
   const navigate = useNavigate()
-  const [isCopying, setIsCopying] = useState(false)
-  const [hasCopyError, setHasCopyError] = useState(false)
-  // One submission keeps its idempotency key across retries, so a retry after a lost response
-  // finishes the same Project instead of creating a second one.
-  const [copyContext, setCopyContext] = useState<{ request: string, context: MutationRequestContext }>()
-  const canCopy = workspace.onCreateProject !== undefined && Boolean(workspace.accessToken && teamId && projectId)
-
-  /** Creates the new Project and opens it. */
-  const copy = async (request: CreateProjectFromPrecedentRequest) => {
-    const { accessToken } = workspace
-    if (!accessToken || !teamId || !projectId) return
-    const key = JSON.stringify(request)
-    const context = copyContext?.request === key ? copyContext.context : createMutationRequestContext()
-    setCopyContext({ request: key, context })
-    setIsCopying(true)
-    setHasCopyError(false)
-    try {
-      const created = await createProjectFromPrecedent(accessToken, teamId, projectId, request, context)
-      setCopyContext(undefined)
-      await navigate(created.href)
-    } catch (copyError) {
+  const { onProjectCreated } = workspace
+  const copier = useCopyProjectPrecedent({
+    ...(workspace.accessToken ? { accessToken: workspace.accessToken } : {}),
+    ...(teamId ? { teamId } : {}),
+    ...(projectId ? { projectId } : {}),
+    onProjectCreated: async () => {
+      await onProjectCreated?.()
+    },
+    onOpen: (created) => navigate(created.href),
+    onError: (copyError) => {
       const action = workspace.resolveSessionErrors([copyError])
       if (action) workspace.onSessionErrorAction(action)
-      setHasCopyError(true)
-    } finally {
-      setIsCopying(false)
-    }
-  }
+    },
+  })
+  const canCopy = onProjectCreated !== undefined && Boolean(workspace.accessToken && teamId && projectId)
+
   let state: ProjectPrecedentViewState = 'loading'
   if (!teamId) state = 'missing-team'
   else if (error instanceof ProjectPrecedentApiError && (error.status === 403 || error.status === 404)) state = 'not-found'
@@ -74,11 +61,11 @@ export function ProjectPrecedentPage() {
             copyForm: (
               <ProjectPrecedentCopyForm
                 defaultStartDate={new Date().toISOString().slice(0, 10)}
-                hasError={hasCopyError}
-                isSubmitting={isCopying}
+                hasError={copier.hasError}
+                isSubmitting={copier.isCopying}
                 // A newly read procedure starts a fresh form.
                 key={`${read.data.teamId}/${read.data.projectId}`}
-                onSubmit={(request) => void copy(request)}
+                onSubmit={(request) => void copier.copy(request)}
                 procedure={read.data}
                 t={t}
               />

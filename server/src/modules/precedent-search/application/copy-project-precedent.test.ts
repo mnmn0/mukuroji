@@ -1,0 +1,142 @@
+import { describe, expect, test } from 'bun:test'
+import {
+  DEFAULT_WORK_ITEM_SCHEDULE_CALENDAR_POLICY,
+  PROJECT_PRECEDENT_SCHEMA_VERSION,
+  type AutomationProjectTemplateWorkItem,
+  type ProjectPrecedentResponse,
+  type ProjectPrecedentStep,
+} from '@mukuroji/contracts'
+import {
+  copyProjectPrecedent,
+  createPrecedentCopyId,
+  layOutPrecedentSteps,
+  PrecedentCopyError,
+  type PrecedentCopyCharter,
+  type PrecedentCopyInput,
+  type PrecedentCopyPorts,
+} from './copy-project-precedent'
+
+/**
+ * Builds a step with defaults.
+ *
+ * @param workItemId - Work Item that heads the step.
+ * @param overrides - Fields to change.
+ * @returns The step.
+ */
+function step(workItemId: string, overrides: Partial<ProjectPrecedentStep> = {}): ProjectPrecedentStep {
+  return {
+    workItemId,
+    wbsNumber: workItemId,
+    title: `Step ${workItemId}`,
+    href: `/projects/billing/issues?issueId=${workItemId}`,
+    done: [{ workItemId, title: `Step ${workItemId}`, href: '', statusCategory: 'completed' }],
+    stumbles: [],
+    decisions: [],
+    deliverables: [],
+    updates: [],
+    ...overrides,
+  }
+}
+
+/** A past Project with two steps. */
+const procedure: ProjectPrecedentResponse = {
+  schemaVersion: PROJECT_PRECEDENT_SCHEMA_VERSION,
+  teamId: 'core',
+  projectId: 'billing',
+  name: 'Billing',
+  tags: ['billing'],
+  purpose: 'Move billing',
+  closed: true,
+  retrospective: 'confirmed',
+  lessons: [],
+  steps: [
+    step('plan', { actualStartDate: '2026-05-04', actualEndDate: '2026-05-06' }),
+    step('build'),
+  ],
+  unplaced: { stumbles: [], decisions: [], updates: [], deliverables: [] },
+  members: [],
+}
+
+/** Request scope used by every test. */
+const input: PrecedentCopyInput = {
+  workspaceId: 'ws',
+  teamId: 'core',
+  projectId: 'billing',
+  callerKey: 'admin@example.com',
+  idempotencyKey: 'key-1',
+  request: { name: 'Billing again', startDate: '2027-01-04', stepWorkItemIds: ['plan'] },
+}
+
+/**
+ * Builds in-memory ports that record what the copy wrote.
+ *
+ * @param existingIds - Project IDs that already exist.
+ * @returns The ports and the recorded writes.
+ */
+function fakePorts(existingIds: string[] = []) {
+  const created: string[] = []
+  const charters: PrecedentCopyCharter[] = []
+  const ports: PrecedentCopyPorts<AutomationProjectTemplateWorkItem> = {
+    readProcedure: async () => procedure,
+    readCalendarPolicy: async () => DEFAULT_WORK_ITEM_SCHEDULE_CALENDAR_POLICY,
+    planWorkItems: (template) => ({ workItems: template, endDate: '2027-01-06' }),
+    preflightWorkItems: async () => {},
+    listProjectsWithIdPrefix: async (prefix) => [...existingIds, ...created]
+      .filter((id) => id.startsWith(prefix))
+      .map((id) => ({ id, name: id })),
+    createProposedProject: async (id, name) => {
+      if (!created.includes(id)) created.push(id)
+      return { id, name }
+    },
+    readCharter: async () => ({ revision: charters.length, ...(charters.length > 0 ? { precedentProjectId: 'billing' } : {}) }),
+    saveCharter: async (_projectId, _revision, charter) => {
+      charters.push(charter)
+    },
+    createWorkItems: async (_projectId, workItems) => workItems.length,
+    afterCopy: async () => {},
+  }
+  return { ports, created, charters }
+}
+
+describe('copyProjectPrecedent', () => {
+  test('creates the proposed Project once and resumes it for the same key and input', async () => {
+    const { ports, created, charters } = fakePorts()
+    const first = await copyProjectPrecedent(ports, input)
+    const again = await copyProjectPrecedent(ports, input)
+    expect(again.project.id).toBe(first.project.id)
+    expect(created).toEqual([first.project.id])
+    expect(charters).toEqual([{
+      purpose: 'Move billing',
+      plannedStartDate: '2027-01-04',
+      plannedEndDate: '2027-01-06',
+      tags: ['billing'],
+    }])
+    expect(first.workItemCount).toBe(1)
+  })
+
+  test('refuses the same key with other input before writing anything', async () => {
+    const { copyId } = createPrecedentCopyId(input)
+    const { ports, created } = fakePorts([copyId])
+    const changed = { ...input, request: { ...input.request, startDate: '2027-02-01' } }
+    const error = await copyProjectPrecedent(ports, changed).catch((caught: unknown) => caught)
+    expect(error).toBeInstanceOf(PrecedentCopyError)
+    expect(error).toMatchObject({ code: 'PrecedentCopyConflict' })
+    expect(created).toEqual([])
+  })
+
+  test('refuses a step the past Project does not have', async () => {
+    const { ports } = fakePorts()
+    const unknown = { ...input, request: { ...input.request, stepWorkItemIds: ['missing'] } }
+    await expect(copyProjectPrecedent(ports, unknown)).rejects.toMatchObject({ code: 'InvalidPrecedentCopy' })
+  })
+})
+
+describe('layOutPrecedentSteps', () => {
+  test('runs the steps one after another, each as long as it took then', () => {
+    const laidOut = layOutPrecedentSteps(procedure.steps, DEFAULT_WORK_ITEM_SCHEDULE_CALENDAR_POLICY)
+    expect(laidOut.map((item) => [item.title, item.startOffsetWorkingDays, item.durationWorkingDays])).toEqual([
+      ['Step plan', 0, 3],
+      ['Step build', 3, 1],
+    ])
+  })
+})

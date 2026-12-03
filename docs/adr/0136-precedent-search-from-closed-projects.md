@@ -39,7 +39,9 @@
    Project テンプレートの WBS 作成（`createProjectTemplateWorkItems`）を流用して提案中（`proposed`）の Project に作る。
    charter には `precedentProjectId`（同じ Team の元 Project）、元の目的とタグ、開始・終了予定日、画面で先に入れた教訓を含む説明を保存する。
    `precedentProjectId` は作成のときだけ設定し、以後の charter 編集は前の値を保つ。元の Project は変えない。
-   同じ Idempotency-Key の再送は同じ Project を作り終える。受け入れ条件と PR のリンクが残っているタスクは手順の画面で「任せられる」と示す。
+   新しい Project の ID は Idempotency-Key と入力から作り、同じキーと入力の再送は同じ Project を作り終え、同じキーで入力が違えば
+   何も書かずに 409 で断る。作成の流れは precedent-search module の use case が持ち、route は認可と adapter の受け渡しだけをする。
+   受け入れ条件と PR のリンクが残っているタスクは手順の画面で「任せられる」と示す。
 
 ## 検討した選択肢
 

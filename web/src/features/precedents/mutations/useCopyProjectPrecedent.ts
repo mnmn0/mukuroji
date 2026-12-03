@@ -1,0 +1,74 @@
+import type { CreateProjectFromPrecedentRequest, CreateProjectFromPrecedentResponse } from '@mukuroji/contracts'
+import { useState } from 'react'
+import { createMutationRequestContext, type MutationRequestContext } from '../../../shared/api/mutationHeaders'
+import { createProjectFromPrecedent } from '../api/projectPrecedent'
+
+/** Inputs of the precedent copy controller. */
+export type UseCopyProjectPrecedentOptions = {
+  /** Access token, or undefined while the session is not ready. */
+  accessToken?: string
+  /** Team that owns the past Project. */
+  teamId?: string
+  /** The past Project. */
+  projectId?: string
+  /** Reloads the shared Project directory, so the new Project can be opened right away. */
+  onProjectCreated: () => Promise<void>
+  /** Opens the new Project after the directory was reloaded. */
+  onOpen: (created: CreateProjectFromPrecedentResponse) => Promise<void> | void
+  /** Hands a failed request to the session guard. */
+  onError: (error: unknown) => void
+}
+
+/** State and action of the precedent copy controller. */
+export type CopyProjectPrecedentController = {
+  /** Whether a copy is running. */
+  isCopying: boolean
+  /** Whether the last copy failed. */
+  hasError: boolean
+  /** Creates the new Project from the request and opens it. */
+  copy: (request: CreateProjectFromPrecedentRequest) => Promise<void>
+}
+
+/**
+ * Creates a Project with the same steps as a past one, reloads the Project directory, and opens
+ * the new Project. One submission keeps its idempotency key across retries, so a retry after a
+ * lost response finishes the same Project instead of creating a second one.
+ *
+ * @param options - Session, scope, and callbacks.
+ * @returns The controller.
+ */
+export function useCopyProjectPrecedent({
+  accessToken,
+  onError,
+  onOpen,
+  onProjectCreated,
+  projectId,
+  teamId,
+}: UseCopyProjectPrecedentOptions): CopyProjectPrecedentController {
+  const [isCopying, setIsCopying] = useState(false)
+  const [hasError, setHasError] = useState(false)
+  const [pending, setPending] = useState<{ request: string, context: MutationRequestContext }>()
+
+  /** Sends the request, reusing the key of an unfinished identical submission. */
+  const copy = async (request: CreateProjectFromPrecedentRequest) => {
+    if (!accessToken || !teamId || !projectId) return
+    const key = JSON.stringify(request)
+    const context = pending?.request === key ? pending.context : createMutationRequestContext()
+    setPending({ request: key, context })
+    setIsCopying(true)
+    setHasError(false)
+    try {
+      const created = await createProjectFromPrecedent(accessToken, teamId, projectId, request, context)
+      setPending(undefined)
+      await onProjectCreated()
+      await onOpen(created)
+    } catch (error) {
+      onError(error)
+      setHasError(true)
+    } finally {
+      setIsCopying(false)
+    }
+  }
+
+  return { isCopying, hasError, copy }
+}

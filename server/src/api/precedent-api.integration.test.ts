@@ -193,11 +193,17 @@ test('refuses a Team the caller cannot read and answers 404 for a Project outsid
 
 test('creates a proposed Project with the chosen steps of a precedent and keeps the link across charter edits', async () => {
   const createdProjects: Record<string, unknown>[] = []
+  // The fake directory reads this list on every call, so a created Project is listed afterwards.
+  const directoryProjects: { id: string, name: string, tone: 'blue' }[] = [{ id: 'refero', name: 'Refero', tone: 'blue' }]
   configureFakeProjectClients(true, {
     role: 'manager',
     workspaceRole: 'admin',
+    teamProjects: directoryProjects,
     projectCreateHook: (input) => {
       createdProjects.push(input)
+      if (typeof input.idempotencyResourceId === 'string') {
+        directoryProjects.push({ id: input.idempotencyResourceId, name: String(input.name), tone: 'blue' })
+      }
     },
   })
   const { projectId } = await readFakeProject()
@@ -221,6 +227,12 @@ test('creates a proposed Project with the chosen steps of a precedent and keeps 
   const replay = await request(`/api/teams/core-team/projects/${projectId}/precedent/copies`, 'POST', body, 'copy-1')
   expect(replay.status).toBe(201)
   expect((await replay.json() as CreateProjectFromPrecedentResponse).projectId).toBe(copy.projectId)
+  const changed = await request(`/api/teams/core-team/projects/${projectId}/precedent/copies`, 'POST', {
+    ...body,
+    startDate: '2027-02-01',
+  }, 'copy-1')
+  expect(changed.status).toBe(409)
+  expect(await changed.json()).toMatchObject({ code: 'PrecedentCopyConflict' })
 
   const charterPath = `/api/teams/core-team/projects/${copy.projectId}/charter`
   const charter = await (await request(charterPath, 'GET')).json() as ProjectCharterState
