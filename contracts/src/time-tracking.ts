@@ -426,3 +426,47 @@ export type MyTimesheetSubmitResult = {
   /** Per-Team results, in the order the Teams first appear in the request. */
   teams: MyTimesheetSubmitTeamResult[]
 }
+
+/** Kind of the member's own action a time entry candidate is derived from. */
+export type TimeEntryCandidateSource = 'status' | 'comment'
+
+/** Time entry candidate sources, in display order. */
+export const TIME_ENTRY_CANDIDATE_SOURCES: readonly TimeEntryCandidateSource[] = ['status', 'comment']
+
+/** Shortest candidate, and the step candidate minutes are rounded to. */
+export const TIME_ENTRY_CANDIDATE_STEP_MINUTES = 30
+
+/** Longest candidate for one Work Item on one day. */
+export const TIME_ENTRY_CANDIDATE_MAX_MINUTES = 4 * 60
+
+/** Working minutes of one day that recorded time and candidates together never exceed. */
+export const TIME_ENTRY_CANDIDATE_DAY_MINUTES = 8 * 60
+
+/**
+ * Suggested time for one Work Item on one day, derived from the member's own status changes and
+ * comments. It is not stored: confirming it creates an ordinary draft time entry.
+ */
+export type TimeEntryCandidate = {
+  /** Stable identifier of the day and Work Item, usable as an idempotency key when confirming. */
+  id: string
+  /** Team the Work Item belongs to. */
+  teamId: string
+  /** Work Item the time would be recorded against. */
+  workItemId: string
+  /** Local date in the requested timezone as `YYYY-MM-DD`. */
+  date: string
+  /** Suggested minutes, a multiple of `TIME_ENTRY_CANDIDATE_STEP_MINUTES`. */
+  minutes: number
+  /** Kinds of action found that day, in `TIME_ENTRY_CANDIDATE_SOURCES` order. */
+  sources: TimeEntryCandidateSource[]
+}
+
+/** Response of `GET /api/time-tracking/my-candidates`. */
+export type TimeEntryCandidates = {
+  /** IANA timezone used to split days. */
+  timeZone: string
+  /** Candidates ordered by date, then Team and Work Item. */
+  candidates: TimeEntryCandidate[]
+  /** False when the activity read hit its limit, so later actions in the period are missing. */
+  complete: boolean
+}
