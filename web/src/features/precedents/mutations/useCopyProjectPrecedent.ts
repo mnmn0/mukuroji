@@ -59,9 +59,10 @@ export function useCopyProjectPrecedent({
     setHasError(false)
     try {
       const created = await createProjectFromPrecedent(accessToken, teamId, projectId, request, context)
-      setPending(undefined)
       await onProjectCreated()
       await onOpen(created)
+      // Cleared only once the Project is open, so a retry after a failed reload replays the same copy.
+      setPending(undefined)
     } catch (error) {
       onError(error)
       setHasError(true)
