@@ -139,10 +139,30 @@ describe('GoogleCalendarConnectionService', () => {
 
     await service.disconnect('workspace-1', 'member-1', Date.now() + 1_000)
 
-    expect(await repository.get('workspace-1', 'member-1')).toEqual({ workspaceId: 'workspace-1', memberId: 'member-1', revision: 0 })
+    const stored = await repository.get('workspace-1', 'member-1')
+    expect(stored).toEqual({ workspaceId: 'workspace-1', memberId: 'member-1', revision: stored.revision })
+    expect(stored.revision).toBeGreaterThan(0)
     const mine = await timeOff.getMine('workspace-1', 'member-1')
     expect(mine.entries).toEqual([])
     expect(mine.connections[1]).toEqual({ source: 'google-calendar', mode: 'member', status: 'not-connected' })
+  })
+
+  test('does not connect the member again when they disconnect while Google is answering, and revokes the new token', async () => {
+    const holder: { service?: GoogleCalendarConnectionService } = {}
+    const fixture = createFixture({
+      exchangeCode: async () => {
+        await holder.service?.disconnect('workspace-1', 'member-1', Date.now() + 1_000)
+        return { refreshToken: 'refresh-late', accessToken: 'access-late' }
+      },
+    })
+    holder.service = fixture.service
+    const state = await begin(fixture.service)
+
+    await expect(fixture.service.complete('workspace-1', 'member-1', { state, code: 'code-1' }, Date.now() + 1_000))
+      .rejects.toMatchObject({ status: 409, code: 'GoogleCalendarConnectionSuperseded' })
+
+    expect((await fixture.repository.get('workspace-1', 'member-1')).credential).toBeUndefined()
+    expect(fixture.calls).toContain('revoke:refresh-late')
   })
 })
 

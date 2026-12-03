@@ -53,4 +53,5 @@ export const calendarTimeOffMessages = {
   'calendarTimeOff.outlook.loading': 'Loading next week’s availability…',
   'calendarTimeOff.outlook.loadError': 'Next week’s availability could not be loaded.',
   'calendarTimeOff.outlook.noCalendar': 'No calendar is connected, so no time off is included.',
+  'calendarTimeOff.outlook.staleCalendar': 'A calendar could not be read, so only the time off read before is included. Check the calendars in settings.',
 } as const satisfies Record<keyof typeof jaCalendarTimeOffMessages, string>

@@ -95,8 +95,6 @@ export interface GoogleCalendarCredentialRepository {
   get(workspaceId: string, memberId: string): Promise<GoogleCalendarCredentialRecord>
   /** Saves a record when its stored revision still equals `expectedRevision`. */
   save(record: GoogleCalendarCredentialRecord, expectedRevision: number): Promise<void>
-  /** Deletes a member's record, whatever its revision. */
-  delete(workspaceId: string, memberId: string): Promise<void>
 }
 
 /** Tokens Google returned for an authorization code. */
@@ -272,11 +270,12 @@ export class GoogleCalendarConnectionService {
     }
     // Using the state up before calling Google makes the callback single-use, even if the save of
     // the account below fails.
+    const consumedRevision = record.revision + 1
     await this.ports.repository.save({
       workspaceId,
       memberId,
       ...(record.credential ? { credential: record.credential } : {}),
-      revision: record.revision + 1,
+      revision: consumedRevision,
     }, record.revision)
     if (input.code === undefined) return { connected: false }
     const codeVerifier = await this.ports.cipher.decrypt(pending.codeVerifier, workspaceId, memberId)
@@ -294,32 +293,59 @@ export class GoogleCalendarConnectionService {
       accountName,
       connectedAt: this.now().toISOString(),
     }
-    await this.update(workspaceId, memberId, (current) => ({ ...current, credential }))
+    // The account is saved only over the record this attempt used up. A disconnect or a new
+    // attempt while Google answered changed it, and this attempt must not connect the member again.
+    try {
+      await this.ports.repository.save({ workspaceId, memberId, credential, revision: consumedRevision + 1 }, consumedRevision)
+    } catch (error) {
+      if (!(error instanceof CapacityPlanningError && error.status === 409)) throw error
+      await this.revokeQuietly(tokens.refreshToken, deadline)
+      throw new CapacityPlanningError(409, 'GoogleCalendarConnectionSuperseded', 'The Google Calendar connection changed while it was being completed. Try again.')
+    }
     return { connected: true }
   }
 
   /**
-   * Disconnects the member's Google Calendar: revokes the token at Google (best effort), deletes it,
-   * and drops the events read from it.
+   * Disconnects the member's Google Calendar: removes the stored token, drops the events read from
+   * it, and revokes the token at Google (best effort).
    *
    * @param workspaceId - Workspace identifier.
    * @param memberId - The signed-in member.
    * @param deadline - Epoch milliseconds by which the revocation must finish.
    */
   async disconnect(workspaceId: string, memberId: string, deadline: number): Promise<void> {
-    const record = await this.ports.repository.get(workspaceId, memberId)
-    if (record.credential) {
-      try {
-        const token = await this.ports.cipher.decrypt(record.credential.refreshToken, workspaceId, memberId)
-        await this.ports.api.revoke(token, deadline)
-      } catch (error) {
-        // The stored token is deleted either way; the member can still remove access in their
-        // Google account.
-        console.warn(JSON.stringify({ message: 'The Google Calendar token could not be revoked.', error: error instanceof Error ? error.name : 'Unknown' }))
-      }
-    }
-    await this.ports.repository.delete(workspaceId, memberId)
+    // The record is emptied first, with a new revision rather than deleted, so the revision never
+    // starts over and a connection completing meanwhile cannot save over it. The token revoked is
+    // the one actually removed, even if a connection completed just before.
+    const removed: { credential?: GoogleCalendarCredentialRecord['credential'] } = {}
+    await this.update(workspaceId, memberId, (current) => {
+      removed.credential = current.credential
+      return { workspaceId, memberId, revision: current.revision }
+    })
     await this.ports.timeOff.forgetSource(workspaceId, memberId, 'google-calendar')
+    if (!removed.credential) return
+    let token: string | undefined
+    try {
+      token = await this.ports.cipher.decrypt(removed.credential.refreshToken, workspaceId, memberId)
+    } catch (error) {
+      console.warn(JSON.stringify({ message: 'The Google Calendar token could not be decrypted to revoke it.', error: error instanceof Error ? error.name : 'Unknown' }))
+    }
+    if (token !== undefined) await this.revokeQuietly(token, deadline)
+  }
+
+  /**
+   * Revokes a refresh token at Google, logging instead of failing when Google refuses.
+   *
+   * @param refreshToken - Plain refresh token.
+   * @param deadline - Epoch milliseconds by which Google must answer.
+   */
+  private async revokeQuietly(refreshToken: string, deadline: number): Promise<void> {
+    try {
+      await this.ports.api.revoke(refreshToken, deadline)
+    } catch (error) {
+      // The member can still remove access in their Google account.
+      console.warn(JSON.stringify({ message: 'The Google Calendar token could not be revoked.', error: error instanceof Error ? error.name : 'Unknown' }))
+    }
   }
 
   /**
@@ -441,11 +467,6 @@ export class InMemoryGoogleCalendarCredentialRepository implements GoogleCalenda
     const key = `${record.workspaceId}\u0000${record.memberId}`
     if ((this.records.get(key)?.revision ?? 0) !== expectedRevision) throw googleCalendarRevisionConflict()
     this.records.set(key, structuredClone(record))
-  }
-
-  /** Deletes a member's record. */
-  async delete(workspaceId: string, memberId: string): Promise<void> {
-    this.records.delete(`${workspaceId}\u0000${memberId}`)
   }
 }
 

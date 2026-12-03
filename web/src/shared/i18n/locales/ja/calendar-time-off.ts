@@ -51,4 +51,5 @@ export const calendarTimeOffMessages = {
   'calendarTimeOff.outlook.loading': '来週の見通しを読み込んでいます…',
   'calendarTimeOff.outlook.loadError': '来週の見通しを読み込めませんでした。',
   'calendarTimeOff.outlook.noCalendar': 'カレンダーが接続されていないため、休暇は入っていません。',
+  'calendarTimeOff.outlook.staleCalendar': '読み取れていないカレンダーがあるため、休暇は前回読み取った分だけです。設定のカレンダーを確かめてください。',
 } as const

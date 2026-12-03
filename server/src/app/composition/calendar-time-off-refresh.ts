@@ -47,7 +47,9 @@ export type CalendarTimeOffRefreshRunPorts = {
  *
  * Only the Workspaces named by the Outlook app registration and the Google OAuth client are read,
  * only while they are active (checked before each member, so a closure stops the run), and only
- * their active members, stalest first until the budget runs out. The run fails when every read
+ * their active members, stalest first until the budget runs out. Each Workspace gets an equal
+ * share of the budget that is left, so a large Workspace cannot use it all and leave another
+ * unread; time a Workspace does not use goes to the ones after it. The run fails when every read
  * failed, so a broken registration reaches the DLQ alarm.
  *
  * @param ports - Registrations, members, refresher, and clock.
@@ -60,14 +62,16 @@ export function createCalendarTimeOffRefreshRun(ports: CalendarTimeOffRefreshRun
     const now = ports.now().getTime()
     const deadline = now + ports.budgetMs
     const result = { read: 0, failed: 0, deferred: 0 }
-    for (const workspaceId of workspaceIds) {
+    for (const [index, workspaceId] of workspaceIds.entries()) {
       if (!await ports.isWorkspaceActive(workspaceId)) continue
+      const started = ports.now().getTime()
+      const workspaceDeadline = started + Math.max(0, deadline - started) / (workspaceIds.length - index)
       const members = (await ports.listMembers(workspaceId)).filter((member) =>
         member.status === 'active' && !(member.accessExpiresAt && Date.parse(member.accessExpiresAt) <= now))
       const read = await ports.refresher.refreshMembers(
         workspaceId,
         members.map((member) => ({ memberId: member.memberKey, email: member.email })),
-        { deadline, canContinue: async () => await ports.isWorkspaceActive(workspaceId) },
+        { deadline: workspaceDeadline, canContinue: async () => await ports.isWorkspaceActive(workspaceId) },
       )
       result.read += read.read
       result.failed += read.failed

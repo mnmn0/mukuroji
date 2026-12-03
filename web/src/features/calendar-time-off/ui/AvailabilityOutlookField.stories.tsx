@@ -41,6 +41,19 @@ export const NoCalendar: Story = {
   },
 }
 
+/** A calendar needs reconnecting, so only the time off read before counts. */
+export const StaleCalendar: Story = {
+  args: {
+    outlook: {
+      ...availabilityOutlookFixture,
+      connections: [
+        { source: 'outlook-calendar', mode: 'organization', status: 'not-connected' },
+        { source: 'google-calendar', mode: 'member', status: 'needs-reauth', accountName: 'one@gmail.com' },
+      ],
+    },
+  },
+}
+
 /** The outlook could not be loaded. */
 export const LoadError: Story = {
   args: { outlook: undefined, hasLoadError: true },
