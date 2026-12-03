@@ -73,7 +73,7 @@ export function SettingsSectionNav({ groups, t }: SettingsSectionNavProps) {
   return (
     <nav
       aria-label={t('workspace.settings.section.aria')}
-      className="min-w-0 min-[981px]:sticky min-[981px]:top-4 min-[981px]:self-start"
+      className="min-w-0 min-[981px]:sticky min-[981px]:top-4 min-[981px]:max-h-[calc(100vh-2rem)] min-[981px]:self-start min-[981px]:overflow-y-auto"
       data-testid="settings-section-nav"
     >
       <ul className="grid gap-4 max-[980px]:-mx-1 max-[980px]:flex max-[980px]:gap-2 max-[980px]:overflow-x-auto max-[980px]:px-1 max-[980px]:pb-1">

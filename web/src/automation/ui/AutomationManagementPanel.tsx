@@ -17,7 +17,7 @@ import type {
   UpdateAutomationRuleInput,
   UpdateAutomationTemplateInput,
 } from '@mukuroji/contracts'
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useId, useMemo, useRef, useState } from 'react'
 import { createTranslator, type Locale, type MessageKey } from '../../shared/i18n/i18n'
 import {
   AutomationRuleEditor,
@@ -263,6 +263,10 @@ export function AutomationManagementPanel({
   const t = useMemo(() => createTranslator(locale), [locale])
   const [selectedTab, setSelectedTab] = useState<AutomationManagementTab>(initialTab)
   const pendingTabFocus = useRef<AutomationManagementTab | undefined>(undefined)
+  // The settings page shows the Team and Workspace panels together, so tab IDs are per instance.
+  const idPrefix = useId()
+  const tabId = (tab: AutomationManagementTab) => `${idPrefix}automation-tab-${tab}`
+  const tabPanelId = (tab: AutomationManagementTab) => `${idPrefix}automation-panel-${tab}`
   const visibleTabs = canViewWebhooks
     ? automationManagementTabs
     : automationManagementTabs.filter((tab) => tab !== 'webhooks')
@@ -270,9 +274,9 @@ export function AutomationManagementPanel({
 
   useEffect(() => {
     if (pendingTabFocus.current !== activeTab) return
-    document.getElementById(`automation-tab-${activeTab}`)?.focus()
+    document.getElementById(`${idPrefix}automation-tab-${activeTab}`)?.focus()
     pendingTabFocus.current = undefined
-  }, [activeTab])
+  }, [activeTab, idPrefix])
 
   function handleTabKeyDown(
     event: React.KeyboardEvent<HTMLButtonElement>,
@@ -311,7 +315,7 @@ export function AutomationManagementPanel({
         <div aria-label={t('automation.tabsAria')} className="flex min-w-0 gap-1 overflow-x-auto" role="tablist">
           {visibleTabs.map((tab) => (
             <button
-              aria-controls={`automation-panel-${tab}`}
+              aria-controls={tabPanelId(tab)}
               aria-selected={activeTab === tab}
               className={`min-h-10 whitespace-nowrap border-b-2 px-4 text-sm font-semibold transition-colors ${
                 activeTab === tab
@@ -319,7 +323,7 @@ export function AutomationManagementPanel({
                   : 'border-transparent text-[var(--workbench-muted)] hover:text-[var(--workbench-text)]'
               }`}
               data-testid={`automation-tab-${tab}`}
-              id={`automation-tab-${tab}`}
+              id={tabId(tab)}
               key={tab}
               role="tab"
               tabIndex={activeTab === tab ? 0 : -1}
@@ -345,9 +349,9 @@ export function AutomationManagementPanel({
       ) : null}
 
       <div
-        aria-labelledby={`automation-tab-${activeTab}`}
+        aria-labelledby={tabId(activeTab)}
         className="grid gap-5 p-5"
-        id={`automation-panel-${activeTab}`}
+        id={tabPanelId(activeTab)}
         role="tabpanel"
       >
         {activeTab === 'rules' ? (
