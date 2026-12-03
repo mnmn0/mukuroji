@@ -9928,6 +9928,24 @@ test.describe('authenticated task page', () => {
     page.off('dialog', unexpectedDialogHandler)
   })
 
+  test('スマホ幅の Work Item ページは保存を止めた入力欄のある部分を開く', async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 })
+    await page.goto('/teams/core-team/issues?issueId=wireframe')
+    const views = page.getByRole('group', { name: '表示する内容' })
+    const title = page.getByTestId('team-issue-detail-pane').locator('input[name="title"]')
+
+    await views.getByRole('button', { name: '詳細' }).click()
+    await title.fill('')
+    await views.getByRole('button', { name: '条件' }).click()
+    await expect(title).toBeHidden()
+    await page.getByRole('button', { name: '変更を保存' }).click()
+
+    // The required title sits in Details, so the save opens that part and focuses it instead of doing nothing.
+    await expect(views.getByRole('button', { name: '詳細' })).toHaveAttribute('aria-pressed', 'true')
+    await expect(title).toBeFocused()
+    expect(getMockRequestCounts(page).issueUpdates).toBe(0)
+  })
+
   test('Team Issue の単一期限 editor は range schedule を暗黙に変更しない', async ({ page }) => {
     const rangedIssue = createStoredTeamIssue({
       dueDate: '2026-08-07',

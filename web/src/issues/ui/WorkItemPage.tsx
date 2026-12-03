@@ -1,4 +1,4 @@
-import { useId, useState, type ReactNode } from 'react'
+import { useId, useRef, useState, type FormEvent, type ReactNode } from 'react'
 import { type MessageKey } from '../../shared/i18n/i18n'
 
 /** Groups of the right column, in the order the page shows them. */
@@ -84,9 +84,39 @@ export function WorkItemPage({
    * @returns Class names for the part.
    */
   const mobileVisibility = (view: WorkItemPageMobileView) => mobileView === view ? '' : 'max-lg:hidden'
+  // Set while one save's validation pass is being handled, so only its first invalid control counts.
+  const isRevealingInvalidControl = useRef(false)
+
+  /**
+   * Shows the part holding the first invalid control of a save, so the browser's hidden-field
+   * validation does not silently block the save at phone width.
+   *
+   * @param event - Invalid event captured from a control of the editor form.
+   */
+  const revealInvalidControl = (event: FormEvent<HTMLElement>) => {
+    const control = event.target
+    if (isRevealingInvalidControl.current) return
+    isRevealingInvalidControl.current = true
+    requestAnimationFrame(() => {
+      isRevealingInvalidControl.current = false
+    })
+    if (!isValidatedControl(control) || control.getClientRects().length > 0) return
+    const view = readMobileView(control.closest('[data-work-item-page-part]')?.getAttribute('data-work-item-page-part'))
+    if (!view) return
+    setMobileView(view)
+    // Once shown, the control can take focus and explain what to fix.
+    requestAnimationFrame(() => {
+      control.focus()
+      control.reportValidity()
+    })
+  }
 
   return (
-    <article className="min-w-0 px-[clamp(16px,3vw,34px)] py-5" data-testid="team-issue-detail-pane">
+    <article
+      className="min-w-0 px-[clamp(16px,3vw,34px)] py-5"
+      data-testid="team-issue-detail-pane"
+      onInvalidCapture={revealInvalidControl}
+    >
       {editorForm}
       {header}
       <div
@@ -109,14 +139,14 @@ export function WorkItemPage({
       <div className="mt-5 grid min-w-0 gap-6 lg:grid-cols-[minmax(0,1fr)_320px] lg:items-start">
         <div className="grid min-w-0 gap-5">
           {assistance}
-          <div className={`grid min-w-0 gap-4 ${mobileVisibility('details')}`} data-testid="work-item-page-body">
+          <div className={`grid min-w-0 gap-4 ${mobileVisibility('details')}`} data-testid="work-item-page-body" data-work-item-page-part="details">
             {body}
           </div>
-          <div className={`grid min-w-0 gap-4 ${mobileVisibility('criteria')}`} data-testid="work-item-page-criteria">
+          <div className={`grid min-w-0 gap-4 ${mobileVisibility('criteria')}`} data-testid="work-item-page-criteria" data-work-item-page-part="criteria">
             {acceptanceCriteria}
           </div>
           {hasTimeline ? (
-            <div className={`min-w-0 ${mobileVisibility('timeline')}`} data-testid="work-item-page-timeline">
+            <div className={`min-w-0 ${mobileVisibility('timeline')}`} data-testid="work-item-page-timeline" data-work-item-page-part="timeline">
               {timeline}
             </div>
           ) : null}
@@ -125,6 +155,7 @@ export function WorkItemPage({
           aria-label={t('issues.page.aside')}
           className={`grid min-w-0 gap-5 lg:border-l lg:border-[var(--workbench-border)] lg:pl-6 ${mobileVisibility('details')}`}
           data-testid="work-item-page-aside"
+          data-work-item-page-part="details"
         >
           {groups.map((group) => (
             <section
@@ -146,6 +177,26 @@ export function WorkItemPage({
       </div>
     </article>
   )
+}
+
+/**
+ * Reads a phone-width part from a data attribute.
+ *
+ * @param value - Attribute value.
+ * @returns The part, or nothing when the value names none.
+ */
+function readMobileView(value: string | null | undefined): WorkItemPageMobileView | undefined {
+  return mobileViews.find((view) => view === value)
+}
+
+/**
+ * Tells whether an element takes part in form validation and can report it.
+ *
+ * @param element - Target of an invalid event.
+ * @returns Whether the element is an input, select, or textarea.
+ */
+function isValidatedControl(element: EventTarget): element is HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement {
+  return element instanceof HTMLInputElement || element instanceof HTMLSelectElement || element instanceof HTMLTextAreaElement
 }
 
 /** Props of {@link WorkItemPageHeader}. */
