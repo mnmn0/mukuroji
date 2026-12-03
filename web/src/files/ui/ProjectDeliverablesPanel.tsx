@@ -309,7 +309,7 @@ function ProjectDeliverableRow({
       data-testid={`deliverable-${createProjectDeliverableKey(deliverable)}`}
     >
       <td className="py-2 pr-3">
-        <span className="workbench-badge">{t(`files.deliverables.kind.${deliverable.kind}`)}</span>
+        <span className="workbench-badge whitespace-nowrap">{t(`files.deliverables.kind.${deliverable.kind}`)}</span>
       </td>
       <td className="max-w-[18rem] py-2 pr-3">
         <span className="block truncate font-semibold text-[var(--workbench-text)]" title={name}>

@@ -105,7 +105,7 @@ Project の成果物を 1 つの一覧で返す。行は `kind` の discriminate
 - 節目は page ごとに planning graph を 1 回読み、Work Item link の `milestoneId` を ACL で絞った結果から引く。
 - 絞り込みは page 内で行うため、条件に合う行がない page もある。CSV 出力は Web が全 page を読んで作り、`nextCursor` がなくなるまで読む（同じ cursor が再び返ったときだけ失敗にする）。
 - 一覧と CSV の範囲は URL の 1 Team に限る。Web は選択した Team、なければ Project を持つ唯一の Team を使い、表示中の Work Item の順序には依存しない。同じ Project ID が複数の Team にあり Team を選んでいないときは読まず、Team を選ぶよう案内する。Work Item の Project 変更・archive・復元・一括操作の後は一覧を背景で再取得する。
-- 新しい index は追加しない（[ADR 0093](adr/0093-project-deliverables-and-project-file-approval.md)）。Work Item の Project 割り当ては変わるため、Project ごとの index は移動で古くなる。
+- 新しい index は追加しない（[ADR 0093](adr/0093-project-deliverables-and-project-file-approval.md)、[ADR 0139](adr/0139-project-deliverables-three-kinds.md)）。Work Item の Project 割り当ては変わるため、Project ごとの index は移動で古くなる。
 
 ## Audit / retention
 
