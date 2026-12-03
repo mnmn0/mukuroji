@@ -38,6 +38,8 @@ export type ProjectClosureContainerProps = {
   workItems: readonly CanonicalWorkItem[] | undefined
   /** Whether the risk or decision log failed to load. */
   recordsUnavailable: boolean
+  /** Whether both logs have loaded. */
+  recordsLoaded: boolean
   /** Loads the records and Work Items again. */
   onReloadRecords: () => void
   /** Comma-separated charter tags as first loaded. */
@@ -179,6 +181,7 @@ export function ProjectClosureContainer(props: ProjectClosureContainerProps) {
       message={message}
       overviewHref={props.overviewHref}
       projectName={props.projectName}
+      recordsLoaded={props.recordsLoaded}
       recordsUnavailable={props.recordsUnavailable}
       workItemsUnavailable={props.workItems === undefined}
       onReloadRecords={props.onReloadRecords}

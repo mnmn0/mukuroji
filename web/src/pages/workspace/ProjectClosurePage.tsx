@@ -126,6 +126,7 @@ export function ProjectClosurePage() {
           projectName={project.name}
           raidEntries={raidLog.data?.entries ?? []}
           t={t}
+          recordsLoaded={raidLog.data !== undefined && decisionLog.data !== undefined}
           recordsUnavailable={Boolean(raidLog.error || decisionLog.error)}
           workItems={teamWorkItems}
           onReloadRecords={reloadRecords}

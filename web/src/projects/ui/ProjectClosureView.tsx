@@ -63,6 +63,8 @@ export type ProjectClosureViewProps = {
   destinationOptions: readonly ProjectClosureDestinationOption[]
   /** Whether the risk or decision log failed to load, so evidence and drafts are incomplete. */
   recordsUnavailable: boolean
+  /** Whether both logs have loaded, so drafting from records sees every record. */
+  recordsLoaded: boolean
   /** Whether the Project's current Work Items could not be read, so only saved rows are listed. */
   workItemsUnavailable: boolean
   /** Loads the records and Work Items again. */
@@ -159,7 +161,7 @@ export function ProjectClosureView(props: ProjectClosureViewProps) {
             <button
               className="workbench-button-secondary min-h-11 px-3 disabled:opacity-50"
               data-testid="project-closure-draft"
-              disabled={disabled || !canAddLesson || props.recordsUnavailable}
+              disabled={disabled || !canAddLesson || !props.recordsLoaded}
               type="button"
               onClick={props.onDraftFromRecords}
             >

@@ -56,6 +56,7 @@ const meta = {
       { kind: 'decision', id: 'd1', label: '毎週金曜にリリースする' },
     ],
     destinationOptions: [{ id: 'ops', name: '運用改善' }],
+    recordsLoaded: true,
     recordsUnavailable: false,
     workItemsUnavailable: false,
     onReloadRecords: () => undefined,
@@ -110,6 +111,7 @@ export const EnglishDirty: Story = {
 /** The risk log failed to load and the viewer cannot read Work Items. */
 export const RecordsUnavailable: Story = {
   args: {
+    recordsLoaded: false,
     recordsUnavailable: true,
     workItemsUnavailable: true,
   },

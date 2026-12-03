@@ -146,6 +146,7 @@ function renderView(overrides: Partial<ProjectClosureViewProps> = {}) {
     hasMissingDestination: false,
     evidenceOptions: [],
     destinationOptions: [],
+    recordsLoaded: true,
     recordsUnavailable: false,
     workItemsUnavailable: false,
     onReloadRecords: () => undefined,
@@ -181,7 +182,7 @@ describe('ProjectClosureView', () => {
   })
 
   test('says when the records or Work Items could not be read', () => {
-    const html = renderView({ recordsUnavailable: true, workItemsUnavailable: true })
+    const html = renderView({ recordsLoaded: false, recordsUnavailable: true, workItemsUnavailable: true })
     expect(html).toContain('data-testid="project-closure-records-reload"')
     expect(html).toContain('data-testid="project-closure-work-items-unavailable"')
     expect(html).toMatch(/data-testid="project-closure-draft"[^>]*disabled=""|disabled=""[^>]*data-testid="project-closure-draft"/u)
