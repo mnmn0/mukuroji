@@ -51,7 +51,7 @@ export function registerProjectWeeklyReportFormRoutes(routeApp: Hono): void {
       requireWorkspaceBusinessRead(principal)
       const { teamId, projectId } = readProjectRoute(c)
       await requireProjectRead(principal, teamId, projectId)
-      const { weekStart } = await readWorkspaceWeek(principal)
+      const { weekStart } = await readWorkspaceWeek(principal, new Date())
       return c.json(await readProjectWeeklyReportFormUseCase(
         workItemDependencies.projectWeeklyReportForms,
         { workspaceId: principal.directoryId, teamId, projectId },
@@ -74,16 +74,19 @@ export function registerProjectWeeklyReportFormRoutes(routeApp: Hono): void {
           'Only a manager of the Project or of its Team can change the weekly report form.',
         )
       }
-      const { weekStart, nextWeekStart } = await readWorkspaceWeek(principal)
+      // One instant decides this week, the next week, and the mutation time of the save.
+      const now = new Date()
+      const { calendar, weekStart, nextWeekStart } = await readWorkspaceWeek(principal, now)
       const body = await readJson<unknown>(c.req)
       return c.json(await saveProjectWeeklyReportFormUseCase(
         workItemDependencies.projectWeeklyReportForms,
         { workspaceId: principal.directoryId, teamId, projectId },
         body,
         {
-          now: new Date().toISOString(),
+          now: now.toISOString(),
           weekStart,
           nextWeekStart,
+          readCurrentWeekStart: () => currentWeekStart(calendar, new Date()),
           updatedBy: principal.userKey,
           callerAuthorization: await createCallerAuthorization(principal, teamId, projectId),
           auditContext: createApiMutationContext(c, principal, body),
@@ -237,22 +240,24 @@ function addDays(date: string, days: number): string {
  * form's `effectiveFromWeek` matches the `weekStart` of the reports that answer it.
  *
  * @param principal - Authenticated principal.
- * @returns This week's first day and the next week's first day.
+ * @param at - Instant the week is read at.
+ * @returns The Workspace calendar, this week's first day, and the next week's first day.
  */
-async function readWorkspaceWeek(principal: WorkspacePrincipal) {
+async function readWorkspaceWeek(principal: WorkspacePrincipal, at: Date) {
   const calendar = await readWorkspaceCalendarSettingsOf(principal.directoryId)
-  const weekStart = currentWeekStart(calendar)
-  return { weekStart, nextWeekStart: addDays(weekStart, 7) }
+  const weekStart = currentWeekStart(calendar, at)
+  return { calendar, weekStart, nextWeekStart: addDays(weekStart, 7) }
 }
 
 /**
- * Reads the first day of the Workspace week that contains the Workspace's today.
+ * Reads the first day of the Workspace week that contains an instant's Workspace-local day.
  *
  * @param calendar - Workspace calendar settings.
+ * @param at - Instant whose week is read.
  * @returns The week start as `YYYY-MM-DD`.
  */
-function currentWeekStart(calendar: WorkspaceCalendarSettings) {
-  return workspaceWeekContaining(toWorkspaceLocalDate(new Date(), calendar.timeZone), calendar.weekStartDay).from
+function currentWeekStart(calendar: WorkspaceCalendarSettings, at: Date) {
+  return workspaceWeekContaining(toWorkspaceLocalDate(at, calendar.timeZone), calendar.weekStartDay).from
 }
 
 /**
@@ -261,13 +266,18 @@ function currentWeekStart(calendar: WorkspaceCalendarSettings) {
  * @param week - Untrusted `week` query value.
  * @param calendar - Workspace calendar settings.
  * @returns The first day of the requested week as `YYYY-MM-DD`.
- * @throws ProjectDataError 400 for an invalid date or a week more than one week ahead.
+ * @throws ProjectDataError 400 for an invalid date, a date that does not start a Workspace week,
+ *   or a week more than one week ahead.
  */
 function readRequestedWeek(week: string | undefined, calendar: WorkspaceCalendarSettings) {
-  const current = currentWeekStart(calendar)
+  const current = currentWeekStart(calendar, new Date())
   if (week === undefined) return current
   if (!isWeeklyReportDate(week)) {
     throw new ProjectDataError(400, 'InvalidWeeklyReportForm', 'The week must be a YYYY-MM-DD date.')
+  }
+  // A week is named by its first day, which the response echoes and the forms are keyed by.
+  if (workspaceWeekContaining(week, calendar.weekStartDay).from !== week) {
+    throw new ProjectDataError(400, 'InvalidWeeklyReportForm', 'The week must be the first day of a Workspace week.')
   }
   // The questions of a week that has not been reached yet are not decided, because a manager may
   // still change them; one week ahead covers a client that already shows next week.

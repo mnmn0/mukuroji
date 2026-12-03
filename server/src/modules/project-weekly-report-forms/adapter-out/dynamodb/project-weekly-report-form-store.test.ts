@@ -1,11 +1,12 @@
-import type { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb'
-import type { ProjectWeeklyReportForm, WeeklyReportTemplate } from '@mukuroji/contracts'
+import { GetCommand, QueryCommand, TransactWriteCommand } from '@aws-sdk/lib-dynamodb'
+import { WEEKLY_REPORT_TEMPLATES_MAX, type ProjectWeeklyReportForm, type WeeklyReportTemplate } from '@mukuroji/contracts'
 import { expect, test } from 'bun:test'
 import { createMutationAuditContext } from '../../../audit'
 import { ProjectDataError } from '../../../directory'
 import {
   DynamoDbProjectWeeklyReportFormStore,
   InMemoryProjectWeeklyReportFormStore,
+  type WeeklyReportFormDocumentClient,
 } from './project-weekly-report-form-store'
 
 /** Scope shared by every test. */
@@ -65,15 +66,7 @@ function template(overrides: Partial<WeeklyReportTemplate> = {}): WeeklyReportTe
 }
 
 /** One command the fake client received. */
-type SentCommand = {
-  /** Command class, identified by its name. */
-  constructor: {
-    /** Command class name, such as `TransactWriteCommand`. */
-    name: string
-  }
-  /** Command input as sent to the client. */
-  input: Record<string, unknown>
-}
+type SentCommand = GetCommand | QueryCommand | TransactWriteCommand
 
 /** Stored rows and failures the fake client answers with. */
 type FakeClientOptions = {
@@ -93,17 +86,16 @@ type FakeClientOptions = {
  * @param options - Stored rows, query pages, write error, and a list collecting every command.
  * @returns The fake client.
  */
-function fakeClient(options: FakeClientOptions): DynamoDBDocumentClient {
+function fakeClient(options: FakeClientOptions): WeeklyReportFormDocumentClient {
   let queryCount = 0
-  const client = {
-    async send(command: SentCommand) {
+  return {
+    async send(command) {
       options.sent?.push(command)
-      if (command.constructor.name === 'GetCommand') {
-        const key = command.input.Key
-        const recordKey = typeof key === 'object' && key !== null && 'recordKey' in key ? key.recordKey : undefined
+      if (command instanceof GetCommand) {
+        const recordKey = command.input.Key?.recordKey
         return { Item: typeof recordKey === 'string' ? options.rows?.[recordKey] : undefined }
       }
-      if (command.constructor.name === 'QueryCommand') {
+      if (command instanceof QueryCommand) {
         const page = options.pages?.[queryCount]
         queryCount += 1
         return { Items: page ?? [] }
@@ -112,7 +104,30 @@ function fakeClient(options: FakeClientOptions): DynamoDBDocumentClient {
       return {}
     },
   }
-  return Object.assign(Object.create(null), client)
+}
+
+/**
+ * Reads the items of the first transaction the fake client received.
+ *
+ * @param sent - Commands the fake client received.
+ * @returns The transaction items, or an empty list when no transaction was sent.
+ */
+function transactItems(sent: readonly SentCommand[]) {
+  const write = sent.find((command): command is TransactWriteCommand => command instanceof TransactWriteCommand)
+  return write?.input.TransactItems ?? []
+}
+
+/**
+ * Builds a transaction cancellation as the SDK throws it.
+ *
+ * @param codes - Cancellation code of each transaction item, in order.
+ * @returns The error.
+ */
+function cancelled(...codes: string[]) {
+  return Object.assign(new Error('cancelled'), {
+    name: 'TransactionCanceledException',
+    CancellationReasons: codes.map((Code) => ({ Code })),
+  })
 }
 
 /**
@@ -162,8 +177,44 @@ function templateRow(stored: WeeklyReportTemplate) {
     recordKey: `WEEKLY_REPORT_TEMPLATE#${stored.templateId}`,
     entryType: 'weekly-report-template',
     schemaVersion: 1,
-    creationFingerprint: 'fingerprint',
     ...stored,
+  }
+}
+
+/**
+ * Builds the receipt row a template creation leaves.
+ *
+ * @param stored - Template as the creation stored it.
+ * @param creationFingerprint - Fingerprint of the creating request.
+ * @returns The row.
+ */
+function receiptRow(stored: WeeklyReportTemplate, creationFingerprint = 'fingerprint') {
+  return {
+    workspaceId: 'w',
+    recordKey: `WEEKLY_REPORT_TEMPLATE_RECEIPT#${stored.templateId}`,
+    entryType: 'weekly-report-template-receipt',
+    schemaVersion: 1,
+    templateId: stored.templateId,
+    creationFingerprint,
+    template: stored,
+  }
+}
+
+/**
+ * Builds the input of one template creation.
+ *
+ * @param creationFingerprint - Fingerprint of the creating request.
+ * @param created - Template to create.
+ * @returns The creation input.
+ */
+function creation(creationFingerprint: string, created: WeeklyReportTemplate = template()) {
+  return {
+    workspaceId: 'w',
+    now: '2026-12-03T00:00:00.000Z',
+    callerAuthorization,
+    auditContext,
+    creationFingerprint,
+    template: created,
   }
 }
 
@@ -174,7 +225,7 @@ test('reads the version in force for a week with one descending query bounded at
 
   expect(await store.getEffectiveForm(scope, '2026-12-07')).toEqual(stored)
   const [query] = sent
-  expect(query?.constructor.name).toBe('QueryCommand')
+  expect(query).toBeInstanceOf(QueryCommand)
   expect(query?.input).toMatchObject({
     ScanIndexForward: false,
     Limit: 1,
@@ -194,9 +245,7 @@ test('writes the first version with a head row that must still be missing', asyn
 
   await store.saveForm({ ...scope, now: next.updatedAt, callerAuthorization, auditContext, previous: null, next })
 
-  const items = sent[0]?.input.TransactItems
-  expect(Array.isArray(items)).toBe(true)
-  const [versionItem, headItem] = Array.isArray(items) ? items : []
+  const [versionItem, headItem] = transactItems(sent)
   expect(versionItem).toMatchObject({
     Put: {
       TableName: 'planning',
@@ -225,8 +274,7 @@ test('requires the head row to still hold the version that was read', async () =
     next: form({ version: 2, effectiveFromWeek: '2026-12-07' }),
   })
 
-  const items = sent[0]?.input.TransactItems
-  const headItem = Array.isArray(items) ? items[1] : undefined
+  const headItem = transactItems(sent)[1]
   expect(headItem).toMatchObject({
     Update: {
       ConditionExpression:
@@ -252,10 +300,7 @@ test('refuses a write without the caller authorization fences', async () => {
 
 test('reports a transaction cancelled only by conditions as a conflict', async () => {
   const store = new DynamoDbProjectWeeklyReportFormStore('planning', fakeClient({
-    writeError: Object.assign(new Error('cancelled'), {
-      name: 'TransactionCanceledException',
-      CancellationReasons: [{ Code: 'None' }, { Code: 'ConditionalCheckFailed' }, { Code: 'None' }],
-    }),
+    writeError: cancelled('None', 'ConditionalCheckFailed', 'None'),
   }))
 
   const failure = store.saveForm({
@@ -271,10 +316,7 @@ test('reports a transaction cancelled only by conditions as a conflict', async (
 
 test('reports a throttled transaction as retryable', async () => {
   const store = new DynamoDbProjectWeeklyReportFormStore('planning', fakeClient({
-    writeError: Object.assign(new Error('throttled'), {
-      name: 'TransactionCanceledException',
-      CancellationReasons: [{ Code: 'None' }, { Code: 'ThrottlingError' }, { Code: 'None' }],
-    }),
+    writeError: cancelled('None', 'ThrottlingError', 'None'),
   }))
 
   const failure = store.saveForm({
@@ -300,10 +342,19 @@ test('fails closed on a head row, a version row, or a template row of another sc
   await expect(unknownType.getEffectiveForm(scope, '2026-12-07'))
     .rejects.toMatchObject({ status: 502, code: 'WeeklyReportFormCorruptState' })
 
-  const unsigned = new DynamoDbProjectWeeklyReportFormStore('planning', fakeClient({
-    rows: { 'WEEKLY_REPORT_TEMPLATE#tpl': { ...templateRow(template()), creationFingerprint: undefined } },
+  const foreign = new DynamoDbProjectWeeklyReportFormStore('planning', fakeClient({
+    rows: { 'WEEKLY_REPORT_TEMPLATE#tpl': { ...templateRow(template()), workspaceId: 'other' } },
   }))
-  await expect(unsigned.getTemplate('w', 'tpl')).rejects.toMatchObject({ status: 502, code: 'WeeklyReportFormCorruptState' })
+  await expect(foreign.getTemplate('w', 'tpl')).rejects.toMatchObject({ status: 502, code: 'WeeklyReportFormCorruptState' })
+})
+
+test('fails closed on a head row whose week is not a date', async () => {
+  for (const effectiveFromWeek of ['', '2026-13-01', 20261207]) {
+    const store = new DynamoDbProjectWeeklyReportFormStore('planning', fakeClient({
+      rows: { 'PROJECT_WEEKLY_REPORT_FORM#t#p': { ...headRow(form()), effectiveFromWeek } },
+    }))
+    await expect(store.getFormHead(scope)).rejects.toMatchObject({ status: 502, code: 'WeeklyReportFormCorruptState' })
+  }
 })
 
 test('publishes the next template version only while the previous one is stored', async () => {
@@ -323,15 +374,91 @@ test('publishes the next template version only while the previous one is stored'
     previous,
     next,
   })).toEqual(next)
-  const write = sent.find((command) => command.constructor.name === 'TransactWriteCommand')
-  const items = write?.input.TransactItems
-  expect(Array.isArray(items) ? items[0] : undefined).toMatchObject({
+  expect(transactItems(sent)[0]).toMatchObject({
     Put: {
-      Item: { recordKey: 'WEEKLY_REPORT_TEMPLATE#tpl', creationFingerprint: 'fingerprint' },
+      Item: { recordKey: 'WEEKLY_REPORT_TEMPLATE#tpl', version: 2, name: 'Standard 2' },
       ConditionExpression: '#type = :type AND #version = :previousVersion',
       ExpressionAttributeValues: { ':previousVersion': 1 },
     },
   })
+})
+
+test('reports a publication that lost the template version race as a template conflict', async () => {
+  const input = {
+    workspaceId: 'w',
+    now: '2026-12-03T00:00:00.000Z',
+    callerAuthorization,
+    auditContext,
+    previous: template(),
+    next: template({ version: 2 }),
+  }
+  const lost = new DynamoDbProjectWeeklyReportFormStore('planning', fakeClient({
+    writeError: cancelled('ConditionalCheckFailed', 'None'),
+  }))
+  await expect(lost.publishTemplate(input)).rejects.toMatchObject({ status: 409, code: 'WeeklyReportTemplateConflict' })
+
+  const throttled = new DynamoDbProjectWeeklyReportFormStore('planning', fakeClient({
+    writeError: cancelled('None', 'ThrottlingError'),
+  }))
+  await expect(throttled.publishTemplate(input)).rejects.toMatchObject({ status: 503, code: 'WeeklyReportFormRetryable' })
+})
+
+test('creates a template with its receipt and a counter bounded by the template limit', async () => {
+  const sent: SentCommand[] = []
+  const store = new DynamoDbProjectWeeklyReportFormStore('planning', fakeClient({ sent }))
+
+  expect(await store.createTemplate(creation('first'))).toEqual(template())
+  const [templateItem, receiptItem, counterItem] = transactItems(sent)
+  expect(templateItem).toMatchObject({
+    Put: { Item: { recordKey: 'WEEKLY_REPORT_TEMPLATE#tpl', version: 1 }, ConditionExpression: 'attribute_not_exists(recordKey)' },
+  })
+  expect(receiptItem).toMatchObject({
+    Put: {
+      Item: {
+        recordKey: 'WEEKLY_REPORT_TEMPLATE_RECEIPT#tpl',
+        entryType: 'weekly-report-template-receipt',
+        creationFingerprint: 'first',
+        template: template(),
+      },
+      ConditionExpression: 'attribute_not_exists(recordKey)',
+    },
+  })
+  expect(counterItem).toMatchObject({
+    Update: {
+      Key: { workspaceId: 'w', recordKey: 'WEEKLY_REPORT_TEMPLATE_COUNT' },
+      UpdateExpression: 'SET #type = :type, #schemaVersion = :schemaVersion ADD #count :one',
+      ConditionExpression:
+        'attribute_not_exists(recordKey) OR (#type = :type AND #schemaVersion = :schemaVersion AND #count < :max)',
+      ExpressionAttributeValues: { ':one': 1, ':max': WEEKLY_REPORT_TEMPLATES_MAX },
+    },
+  })
+})
+
+test('reports a creation refused by the template counter as the template limit', async () => {
+  const store = new DynamoDbProjectWeeklyReportFormStore('planning', fakeClient({
+    writeError: cancelled('None', 'None', 'ConditionalCheckFailed', 'None'),
+  }))
+  await expect(store.createTemplate(creation('first'))).rejects.toMatchObject({ status: 413, code: 'WeeklyReportTemplateLimit' })
+})
+
+test('answers a retried creation from its receipt, as created, without writing again', async () => {
+  const sent: SentCommand[] = []
+  const store = new DynamoDbProjectWeeklyReportFormStore('planning', fakeClient({
+    rows: {
+      // A later publication moved the template on; the receipt keeps the created version.
+      'WEEKLY_REPORT_TEMPLATE#tpl': templateRow(template({ version: 2, name: 'Standard 2' })),
+      'WEEKLY_REPORT_TEMPLATE_RECEIPT#tpl': receiptRow(template(), 'first'),
+    },
+    // The counter is full, which a retry never touches.
+    writeError: cancelled('None', 'None', 'ConditionalCheckFailed', 'None'),
+    sent,
+  }))
+
+  expect(await store.createTemplate(creation('first'))).toEqual(template())
+  expect(transactItems(sent)).toEqual([])
+  await expect(store.createTemplate(creation('second', template({ name: 'Other' }))))
+    .rejects.toMatchObject({ status: 409, code: 'WeeklyReportTemplateIdempotencyConflict' })
+  expect(await store.getTemplate('w', 'tpl')).toMatchObject({ version: 2 })
 })
 
 test('in memory, the newest applicable week and its highest version are in force', async () => {
@@ -383,19 +510,45 @@ test('in memory, a stale version refuses the save', async () => {
 
 test('in memory, a retried template creation returns the first template and a reused key conflicts', async () => {
   const store = new InMemoryProjectWeeklyReportFormStore()
-  const input = {
-    workspaceId: 'w',
-    now: '2026-12-03T00:00:00.000Z',
-    callerAuthorization,
-    auditContext,
-    creationFingerprint: 'first',
-    template: template(),
-  }
+  const input = creation('first')
 
   expect(await store.createTemplate(input)).toEqual(template())
   expect(await store.createTemplate(input)).toEqual(template())
-  const failure = store.createTemplate({ ...input, creationFingerprint: 'second', template: template({ name: 'Other' }) })
+  const failure = store.createTemplate(creation('second', template({ name: 'Other' })))
   await expect(failure).rejects.toMatchObject({ status: 409, code: 'WeeklyReportTemplateIdempotencyConflict' })
   expect(await store.listTemplates('w')).toEqual([template()])
   expect(await store.listTemplates('other')).toEqual([])
+})
+
+test('in memory, concurrent creations with the same ID keep the first and refuse the other', async () => {
+  const store = new InMemoryProjectWeeklyReportFormStore()
+
+  const [first, second] = await Promise.allSettled([
+    store.createTemplate(creation('first')),
+    store.createTemplate(creation('second', template({ name: 'Other' }))),
+  ])
+  expect(first).toEqual({ status: 'fulfilled', value: template() })
+  expect(second).toMatchObject({ status: 'rejected', reason: { status: 409, code: 'WeeklyReportTemplateIdempotencyConflict' } })
+  expect(await store.listTemplates('w')).toEqual([template()])
+})
+
+test('in memory, a retried creation returns the created version after a publication and at the limit', async () => {
+  const store = new InMemoryProjectWeeklyReportFormStore()
+  await store.createTemplate(creation('first'))
+  await store.publishTemplate({
+    workspaceId: 'w',
+    now: '2026-12-04T00:00:00.000Z',
+    callerAuthorization,
+    auditContext,
+    previous: template(),
+    next: template({ version: 2, name: 'Standard 2' }),
+  })
+  for (let index = 1; index < WEEKLY_REPORT_TEMPLATES_MAX; index += 1) {
+    await store.createTemplate(creation(`fill-${index}`, template({ templateId: `tpl-${index}` })))
+  }
+
+  await expect(store.createTemplate(creation('over', template({ templateId: 'tpl-over' }))))
+    .rejects.toMatchObject({ status: 413, code: 'WeeklyReportTemplateLimit' })
+  expect(await store.createTemplate(creation('first'))).toEqual(template())
+  expect(await store.getTemplate('w', 'tpl')).toMatchObject({ version: 2, name: 'Standard 2' })
 })
