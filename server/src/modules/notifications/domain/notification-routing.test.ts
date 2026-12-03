@@ -12,29 +12,32 @@ const allChannels = { inApp: true, email: true, push: true, slack: true }
 
 /** Event types and reasons with the category each must get. */
 const classificationCases: Array<[{ eventType: string, reasons: string[] }, NotificationCategory]> = [
-    [{ eventType: 'comment.created', reasons: ['mention', 'watcher'] }, 'mention'],
-    [{ eventType: 'approval.requested', reasons: ['approval-requested'] }, 'approval'],
-    [{ eventType: 'approval.completed', reasons: ['creator'] }, 'approval'],
-    [{ eventType: 'work-item.updated', reasons: ['assignment', 'status-change'] }, 'assignment'],
-    [{ eventType: 'triage.assigned', reasons: ['triage-assignment'] }, 'assignment'],
-    [{ eventType: 'workload.assignment.confirmed', reasons: ['workload-assignment'] }, 'assignment'],
-    [{ eventType: 'work-item.updated', reasons: ['creator', 'status-change'] }, 'status'],
-    [{ eventType: 'work-item.blocker-removed', reasons: ['watcher'] }, 'status'],
-    [{ eventType: 'work-item.updated', reasons: ['schedule-change'] }, 'due'],
-    [{ eventType: 'work-item.overdue-escalation', reasons: ['escalation'] }, 'due'],
-    [{ eventType: 'work-item.due-soon', reasons: ['due-soon'] }, 'due'],
-    [{ eventType: 'comment.replied', reasons: ['reply'] }, 'comment'],
-    [{ eventType: 'comment.created', reasons: ['assignee', 'watcher'] }, 'comment'],
-    [{ eventType: 'document.comment.created', reasons: ['watcher'] }, 'comment'],
-    [{ eventType: 'planning-update.commented', reasons: ['update-author'] }, 'comment'],
-    [{ eventType: 'planning-update.escalation', reasons: ['escalation'] }, 'planning'],
-    [{ eventType: 'planning-update.health-degraded', reasons: ['update-owner'] }, 'planning'],
-    [{ eventType: 'timesheet.submission-reminder', reasons: ['timesheet'] }, 'reminder'],
-    [{ eventType: 'weekly-report.submission-escalation', reasons: ['weekly-report-escalation'] }, 'reminder'],
-    [{ eventType: 'analytics.report.delivered', reasons: ['recipient'] }, 'other'],
-    [{ eventType: 'work-item.updated', reasons: ['contributor'] }, 'assignment'],
-    [{ eventType: 'agent-run.reported', reasons: ['agent-run-blocker'] }, 'status'],
-    [{ eventType: 'agent-run.stalled', reasons: ['agent-run-stalled'] }, 'status'],
+    [{ eventType: 'approval.requested', reasons: ['approval-requested', 'mention'] }, 'action'],
+    [{ eventType: 'approval.requested', reasons: [] }, 'action'],
+    [{ eventType: 'pull-request.review-requested', reasons: ['review-requested'] }, 'action'],
+    [{ eventType: 'agent-run.reported', reasons: ['agent-run-blocker'] }, 'action'],
+    [{ eventType: 'agent-run.stalled', reasons: ['agent-run-stalled'] }, 'action'],
+    [{ eventType: 'work-item.overdue-escalation', reasons: ['escalation'] }, 'action'],
+    [{ eventType: 'work-item.due-soon', reasons: ['due-soon'] }, 'action'],
+    [{ eventType: 'work-item.stale', reasons: [] }, 'action'],
+    [{ eventType: 'planning-update.escalation', reasons: ['escalation'] }, 'action'],
+    [{ eventType: 'timesheet.submission-reminder', reasons: ['timesheet'] }, 'action'],
+    [{ eventType: 'weekly-report.submission-escalation', reasons: ['weekly-report-escalation'] }, 'action'],
+    [{ eventType: 'comment.created', reasons: ['mention', 'watcher'] }, 'direct'],
+    [{ eventType: 'comment.replied', reasons: ['reply'] }, 'direct'],
+    [{ eventType: 'comment.created', reasons: ['assignee', 'watcher'] }, 'direct'],
+    [{ eventType: 'work-item.updated', reasons: ['assignment', 'status-change'] }, 'direct'],
+    [{ eventType: 'triage.assigned', reasons: ['triage-assignment'] }, 'direct'],
+    [{ eventType: 'workload.assignment.confirmed', reasons: ['workload-assignment'] }, 'direct'],
+    [{ eventType: 'work-item.updated', reasons: ['contributor'] }, 'direct'],
+    [{ eventType: 'approval.completed', reasons: ['requester'] }, 'direct'],
+    [{ eventType: 'approval.completed', reasons: ['creator'] }, 'info'],
+    [{ eventType: 'work-item.updated', reasons: ['creator', 'status-change'] }, 'info'],
+    [{ eventType: 'work-item.blocker-removed', reasons: ['watcher'] }, 'info'],
+    [{ eventType: 'work-item.updated', reasons: ['schedule-change'] }, 'info'],
+    [{ eventType: 'document.comment.created', reasons: ['watcher'] }, 'info'],
+    [{ eventType: 'planning-update.health-degraded', reasons: ['update-owner'] }, 'info'],
+    [{ eventType: 'analytics.report.delivered', reasons: ['recipient'] }, 'info'],
 ]
 
 describe('classifyNotificationCategory', () => {
@@ -47,16 +50,16 @@ describe('resolveNotificationRouting', () => {
   test('turns off only the channels a category turned off, and never turns on a switched-off channel', () => {
     const preferences = {
       channels: { ...allChannels, push: false },
-      categoryChannels: { status: { slack: false as const, email: false as const } },
+      categoryChannels: { info: { slack: false as const, email: false as const } },
     }
-    const status = resolveNotificationRouting(preferences, { eventType: 'work-item.updated', reasons: ['status-change'] })
-    expect(status.channels).toEqual({ inApp: true, email: false, push: false, slack: false })
+    const info = resolveNotificationRouting(preferences, { eventType: 'work-item.updated', reasons: ['status-change'] })
+    expect(info.channels).toEqual({ inApp: true, email: false, push: false, slack: false })
     const due = resolveNotificationRouting(preferences, { eventType: 'work-item.due', reasons: ['due'] })
     expect(due.channels).toEqual({ inApp: true, email: true, push: false, slack: true })
   })
 
-  test('mutes a Project or Team but keeps mentions and approval requests when the member chose to', () => {
-    const mutes = { projectKeys: ['dev#noisy'], teamIds: ['ops'], keepMentions: true, keepApprovals: false }
+  test('mutes a Project or Team but keeps direct and action notifications when the member chose to', () => {
+    const mutes = { projectKeys: ['dev#noisy'], teamIds: ['ops'], keepAction: false, keepDirect: true }
     const preferences = { channels: allChannels, mutes }
     const muted = resolveNotificationRouting(preferences, {
       eventType: 'work-item.updated', reasons: ['status-change'], projectId: 'noisy', teamId: 'dev',
@@ -85,22 +88,22 @@ describe('resolveNotificationRouting', () => {
 describe('routing setting validation', () => {
   test('keeps only channels turned off and rejects unknown names', () => {
     expect(normalizeNotificationCategoryChannels({
-      status: { slack: false, inApp: true, email: null }, due: {}, mention: null,
-    })).toEqual({ status: { slack: false } })
-    for (const value of [[], { unknown: {} }, { status: { fax: false } }, { status: { slack: 'off' } }, { status: [] }]) {
+      info: { slack: false, inApp: true, email: null }, action: {}, direct: null,
+    })).toEqual({ info: { slack: false } })
+    for (const value of [[], { mention: {} }, { info: { fax: false } }, { info: { slack: 'off' } }, { info: [] }]) {
       expect(() => normalizeNotificationCategoryChannels(value)).toThrow(NotificationError)
     }
   })
 
   test('sorts and de-duplicates muted IDs and rejects malformed mutes', () => {
     expect(normalizeNotificationMutes({ projectKeys: [' t#b ', 't#a', 't#b'] })).toEqual({
-      projectKeys: ['t#a', 't#b'], teamIds: [], keepMentions: true, keepApprovals: true,
+      projectKeys: ['t#a', 't#b'], teamIds: [], keepAction: true, keepDirect: true,
     })
     const tooMany = Array.from({ length: 101 }, (_, index) => `team#project-${index}`)
     for (const value of [
       null, { projectKeys: 't#a' }, { teamIds: [1] }, { teamIds: [''] }, { teamIds: ['a#b'] },
       { projectKeys: ['a'] }, { projectKeys: ['t#'] }, { projectKeys: ['#a'] }, { projectKeys: ['t#a#b'] },
-      { projectIds: ['a'] }, { projectKeys: tooMany }, { keepMentions: 'yes' }, { other: true },
+      { projectIds: ['a'] }, { projectKeys: tooMany }, { keepAction: 'yes' }, { keepMentions: true }, { other: true },
     ]) {
       expect(() => normalizeNotificationMutes(value)).toThrow(NotificationError)
     }
