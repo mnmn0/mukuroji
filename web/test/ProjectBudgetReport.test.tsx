@@ -3,6 +3,7 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import { getProjectBudgetReport, readProjectBudgetReport } from '../src/features/time-tracking/api/projectBudgetReport'
 import {
   chooseProjectBudgetReportInterval,
+  describeProjectBudgetOutlook,
   formatPerformanceIndex,
   isProjectBudgetReportRangeValid,
   listIsolatedPoints,
@@ -66,6 +67,28 @@ describe('Project budget report', () => {
     expect(listIsolatedPoints([1, null, 3, 4, null, 6])).toEqual([0, 5])
   })
 
+  test('forecasts cost and schedule from the earned value indices', () => {
+    const fixture = projectBudgetReportFixture
+    const ev = fixture.earnedValue
+    if (!ev?.money) throw new Error('fixture needs money earned value')
+    expect(describeProjectBudgetOutlook(fixture)).toEqual({
+      kind: 'forecast',
+      cost: { kind: 'over-money', overrunMinor: 100_000, currency: 'JPY' },
+      behindSchedule: true,
+      schedulePerformanceIndex: 0.72,
+      costPerformanceIndex: 0.923,
+    })
+    // Within the tolerance band the Project counts as on plan.
+    expect(describeProjectBudgetOutlook({
+      ...fixture,
+      earnedValue: { ...ev, schedulePerformanceIndex: 0.96, money: { ...ev.money, costPerformanceIndex: 0.97 } },
+    })).toMatchObject({ cost: { kind: 'within' }, behindSchedule: false })
+    // Without a budget the cost verdict falls back to baseline effort.
+    const effortOnly = { ...ev, money: undefined }
+    expect(describeProjectBudgetOutlook({ ...fixture, earnedValue: effortOnly })).toMatchObject({ cost: { kind: 'over-effort', overrunMinutes: 1_333 }, costPerformanceIndex: 0.9 })
+    expect(describeProjectBudgetOutlook({ ...fixture, earnedValue: undefined })).toEqual({ kind: 'unknown' })
+  })
+
   test('shows the indices, the money estimate, and the notes', () => {
     const html = renderToStaticMarkup(
       <ProjectBudgetReportPanel
@@ -81,6 +104,8 @@ describe('Project budget report', () => {
       />,
     )
 
+    expect(html).toContain('このままいくと、完了時に予算を')
+    expect(html).toContain('理由: SPI 0.72・CPI 0.92')
     expect(html).toContain('0.72')
     expect(html).toContain('0.92')
     expect(html).toContain('予算の 39% を消化')

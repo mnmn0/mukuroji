@@ -1,4 +1,9 @@
-import { PROJECT_BUDGET_REPORT_MAX_POINTS, type ProjectBudgetReportInterval, type TimeBudget } from '@mukuroji/contracts'
+import {
+  PROJECT_BUDGET_REPORT_MAX_POINTS,
+  type ProjectBudgetReport,
+  type ProjectBudgetReportInterval,
+  type TimeBudget,
+} from '@mukuroji/contracts'
 import { countLocalDaysBetween, shiftLocalDate } from './timePeriod'
 import type { TimeReportRange } from './timeReport'
 
@@ -71,4 +76,94 @@ export function listIsolatedPoints(values: ReadonlyArray<number | null>): number
     const joined = (index > 0 && values[index - 1] !== null) || (index < values.length - 1 && values[index + 1] !== null)
     return joined ? [] : [index]
   })
+}
+
+/**
+ * Index below which the Project counts as behind schedule or over cost. A small band under 1 is
+ * treated as on plan so that the outlook does not flip on every day's rounding.
+ */
+const OUTLOOK_TOLERANCE = 0.95
+
+/** Where the Project's cost ends up at completion if it keeps its current efficiency. */
+export type ProjectBudgetCostOutlook =
+  | {
+      /** The estimate at completion stays within the budget. */
+      kind: 'within'
+    }
+  | {
+      /** The estimate at completion exceeds the budget money. */
+      kind: 'over-money'
+      /** Amount over the budget, in minor units of `currency`. */
+      overrunMinor: number
+      /** ISO 4217 currency of the budget. */
+      currency: string
+    }
+  | {
+      /** Without a budget amount, the effort estimate at completion exceeds the baseline effort. */
+      kind: 'over-effort'
+      /** Minutes over the baseline effort. */
+      overrunMinutes: number
+    }
+
+/** Plain-language forecast of a Project budget report: what happens if nothing changes. */
+export type ProjectBudgetOutlook =
+  | {
+      /** Earned value is unknown (no baseline or no baseline effort), so nothing can be forecast. */
+      kind: 'unknown'
+    }
+  | {
+      /** Earned value is known. */
+      kind: 'forecast'
+      /** Cost at completion. */
+      cost: ProjectBudgetCostOutlook
+      /** Whether the work is behind the baseline schedule. */
+      behindSchedule: boolean
+      /** Schedule performance index the schedule verdict is based on, when known. */
+      schedulePerformanceIndex?: number
+      /** Cost performance index the cost verdict is based on, in money when a budget exists. */
+      costPerformanceIndex?: number
+    }
+
+/**
+ * Turns the earned value figures into the forecast the budget tab leads with.
+ *
+ * Cost is judged in the budget currency when the report has a budget, otherwise in baseline
+ * effort. An index at or above {@link OUTLOOK_TOLERANCE} counts as on plan.
+ *
+ * @param report - Loaded budget report.
+ * @returns The outlook.
+ */
+export function describeProjectBudgetOutlook(report: ProjectBudgetReport): ProjectBudgetOutlook {
+  const ev = report.earnedValue
+  if (!ev) return { kind: 'unknown' }
+  const money = ev.money
+  const costPerformanceIndex = money ? money.costPerformanceIndex : ev.costPerformanceIndex
+  const spi = ev.schedulePerformanceIndex
+  return {
+    kind: 'forecast',
+    cost: resolveCostOutlook(report, costPerformanceIndex),
+    behindSchedule: spi !== undefined && spi < OUTLOOK_TOLERANCE,
+    ...(spi === undefined ? {} : { schedulePerformanceIndex: spi }),
+    ...(costPerformanceIndex === undefined ? {} : { costPerformanceIndex }),
+  }
+}
+
+/**
+ * Decides whether the cost at completion stays within the plan.
+ *
+ * @param report - Budget report with earned value.
+ * @param costPerformanceIndex - Cost index the verdict uses.
+ * @returns The cost outlook.
+ */
+function resolveCostOutlook(report: ProjectBudgetReport, costPerformanceIndex: number | undefined): ProjectBudgetCostOutlook {
+  if (costPerformanceIndex === undefined || costPerformanceIndex >= OUTLOOK_TOLERANCE) return { kind: 'within' }
+  const money = report.earnedValue?.money
+  if (money) {
+    const variance = money.varianceAtCompletionMinor
+    return variance === undefined || variance >= 0
+      ? { kind: 'within' }
+      : { kind: 'over-money', overrunMinor: -variance, currency: money.currency }
+  }
+  const variance = report.earnedValue?.varianceAtCompletionMinutes
+  return variance === undefined || variance >= 0 ? { kind: 'within' } : { kind: 'over-effort', overrunMinutes: -variance }
 }

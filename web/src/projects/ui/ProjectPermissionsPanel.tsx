@@ -1,12 +1,20 @@
 import { useState, type FormEvent } from 'react'
-import type { MessageKey } from '../../shared/i18n/i18n'
+import type { Locale, MessageKey } from '../../shared/i18n/i18n'
 import { isActiveProjectAssignmentCandidate } from '../api'
+import {
+  findSoleProjectManager,
+  resolveProjectMemberAccessEnd,
+  type ProjectMemberAccessEnd,
+} from '../model/projectMemberNotices'
 import type {
   ProjectMember,
   ProjectMemberRole,
   ProjectUser,
   UpdateProjectMemberInput,
 } from '../api'
+
+/** Resolves a localized permissions message. */
+type ProjectPermissionsTranslator = (key: MessageKey) => string
 
 /**
  * プロジェクト権限管理パネルが受け取る props です。
@@ -24,6 +32,14 @@ type ProjectPermissionsPanelProps = {
    * 権限 API のエラーメッセージです。
    */
   errorMessage?: string
+  /**
+   * Locale used to format access end dates.
+   */
+  locale: Locale
+  /**
+   * Current time used to tell whether a member's access ends soon; defaults to now.
+   */
+  now?: Date
   /**
    * member 一覧を読み込み中かどうかです。
    */
@@ -143,6 +159,8 @@ export function ProjectPermissionsPanel({
   projectId,
   projectName,
   errorMessage,
+  locale,
+  now = new Date(),
   isLoading,
   isUsersLoading,
   isSystemAdmin,
@@ -170,8 +188,8 @@ export function ProjectPermissionsPanel({
     ? formState.userId
     : assignmentCandidates[0]?.id ?? ''
   const isManagementEnabled = Boolean(canManageMembers && onUpdateMember)
-  const managerMemberIds = members.filter((member) => member.role === 'manager').map((member) => member.id)
-  const lastManagerId = managerMemberIds.length === 1 ? managerMemberIds[0] : undefined
+  const soleManager = findSoleProjectManager(members)
+  const lastManagerId = soleManager?.id
   const isSelectedUserLastManager = selectedUserId === lastManagerId
   const isLastManagerAssignmentBlocked = isSelectedUserLastManager && formState.role !== 'manager'
 
@@ -250,21 +268,20 @@ export function ProjectPermissionsPanel({
       <div className="grid grid-cols-[minmax(0,1fr)_300px] gap-4 max-[1080px]:grid-cols-1">
         <section className="rounded-md border border-tone-d3d8df bg-surface p-4">
           <div className="grid gap-4">
-            <div className="flex flex-wrap items-end justify-between gap-4">
-              <div>
-                <p className="text-sm font-semibold text-fg-505967">
-                  {t('workspace.permissions.projectLabel')}
-                </p>
-                <p className="mt-1 text-xl font-semibold leading-tight text-fg-1c1d1f">
-                  {projectName}
-                </p>
-              </div>
-              {isSystemAdmin ? (
-                <span className="workbench-badge-primary">
-                  {t('workspace.permissions.systemAdmin')}
-                </span>
-              ) : null}
-            </div>
+            {isSystemAdmin ? (
+              <span className="workbench-badge-primary justify-self-start">
+                {t('workspace.permissions.systemAdmin')}
+              </span>
+            ) : null}
+            {soleManager && !isLoading ? (
+              <p
+                className="rounded-md border border-[var(--workbench-primary-border)] bg-[var(--workbench-primary-surface)] px-4 py-3 text-sm font-semibold text-[var(--workbench-text)]"
+                data-testid="permissions-sole-manager"
+                role="status"
+              >
+                {t('workspace.permissions.soleManager').replace('{name}', soleManager.name ?? soleManager.email)}
+              </p>
+            ) : null}
 
             {isManagementEnabled ? (
               <form className="grid grid-cols-2 gap-3 max-[780px]:grid-cols-1" onSubmit={handleSubmit}>
@@ -390,8 +407,14 @@ export function ProjectPermissionsPanel({
                     <p className="truncate text-sm font-semibold text-fg-1c1d1f">{member.name ?? member.email}</p>
                     <p className="mt-1 truncate text-sm font-medium text-fg-5f6874">
                       {member.email}
-                      {member.status ? ` / ${member.status}` : ''}
                     </p>
+                    <MemberAccessBadges
+                      accessEnd={resolveProjectMemberAccessEnd(member, now)}
+                      isGuest={member.workspaceRole === 'guest'}
+                      locale={locale}
+                      memberTestId={createProjectMemberTestId(member.id)}
+                      t={t}
+                    />
                   </div>
                   <RoleSelect
                     disabled={!isManagementEnabled || isLastManager || savingMemberKey === member.id}
@@ -429,6 +452,49 @@ export function ProjectPermissionsPanel({
         )}
       </section>
     </div>
+  )
+}
+
+/**
+ * Shows that a member is a guest and when their Workspace access ends.
+ *
+ * @param props - Guest flag, access end, locale, translator, and row test ID.
+ * @returns The badges, or nothing for a regular member without an end date.
+ */
+function MemberAccessBadges({
+  accessEnd,
+  isGuest,
+  locale,
+  memberTestId,
+  t,
+}: {
+  /** When the member's access ends, if it does. */
+  accessEnd?: ProjectMemberAccessEnd
+  /** Whether the member is a Workspace guest. */
+  isGuest: boolean
+  /** Locale of the end date. */
+  locale: Locale
+  /** Test ID suffix of the member row. */
+  memberTestId: string
+  /** Translator. */
+  t: ProjectPermissionsTranslator
+}) {
+  if (!isGuest && !accessEnd) return null
+  const date = accessEnd ? new Date(accessEnd.expiresAt).toLocaleDateString(locale) : undefined
+  const tone = accessEnd?.kind === 'ended' || accessEnd?.kind === 'soon'
+    ? 'border-[var(--workbench-danger-border)] bg-[var(--workbench-danger-surface)] text-[var(--workbench-danger)]'
+    : 'border-tone-d3d8df bg-surface text-fg-505967'
+  return (
+    <p className="mt-1.5 flex flex-wrap gap-1.5 text-xs font-semibold" data-testid={`permission-access-${memberTestId}`}>
+      {isGuest ? (
+        <span className="rounded-full border border-tone-d3d8df bg-surface px-2 py-0.5 text-fg-505967">{t('workspace.permissions.guest')}</span>
+      ) : null}
+      {accessEnd && date ? (
+        <span className={`rounded-full border px-2 py-0.5 ${tone}`}>
+          {t(accessEnd.kind === 'ended' ? 'workspace.permissions.accessEnded' : 'workspace.permissions.accessUntil').replace('{date}', date)}
+        </span>
+      ) : null}
+    </p>
   )
 }
 

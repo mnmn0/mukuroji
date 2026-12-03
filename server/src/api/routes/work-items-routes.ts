@@ -2427,6 +2427,13 @@ async function hydrateProjectMember(member: ProjectMemberResponseItem, directory
   const workspaceStatus: WorkspaceMemberStatus = workspaceMember && isWorkspaceMemberRowActive(workspaceMember, new Date())
     ? 'active'
     : 'deactivated'
+  // Guests and access expiry are shown on the Project's members tab (#872).
+  const membership = workspaceMember
+    ? {
+        workspaceRole: workspaceMember.role,
+        ...(workspaceMember.accessExpiresAt === undefined ? {} : { accessExpiresAt: workspaceMember.accessExpiresAt }),
+      }
+    : {}
 
   try {
     const profile = await authenticationDependencies.cognito.getUserProfile(member.id)
@@ -2443,6 +2450,7 @@ async function hydrateProjectMember(member: ProjectMemberResponseItem, directory
       enabled: profile.enabled,
       status: profile.status,
       workspaceStatus,
+      ...membership,
     } satisfies ProjectMemberResponseItem
   } catch (error) {
     if (isCognitoUserNotFoundError(error)) {
@@ -2450,6 +2458,7 @@ async function hydrateProjectMember(member: ProjectMemberResponseItem, directory
         ...member,
         ...(workspaceMember ? { name: workspaceMember.name?.trim() || undefined } : {}),
         workspaceStatus,
+        ...membership,
       }
     }
 
@@ -2458,6 +2467,7 @@ async function hydrateProjectMember(member: ProjectMemberResponseItem, directory
       ...member,
       ...(workspaceMember ? { name: workspaceMember.name?.trim() || undefined } : {}),
       workspaceStatus,
+      ...membership,
     }
   }
 }

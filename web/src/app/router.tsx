@@ -244,9 +244,15 @@ export const appRoutes: RouteObject[] = [
                       { path: 'records', lazy: projectTabPlaceholder },
                       { path: 'documents', lazy: projectTabPlaceholder },
                       { path: 'weekly-report', lazy: projectTabPlaceholder },
-                      { path: 'budget', lazy: projectTabPlaceholder },
+                      {
+                        path: 'budget',
+                        lazy: lazyPage(async () => (await import('../pages/workspace/ProjectBudgetPage')).ProjectBudgetPage),
+                      },
                       { path: 'deliverables', lazy: projectTabPlaceholder },
-                      { path: 'members', lazy: projectTabPlaceholder },
+                      {
+                        path: 'members',
+                        lazy: lazyPage(async () => (await import('../pages/workspace/ProjectMembersPage')).ProjectMembersPage),
+                      },
                     ],
                   },
                 ],

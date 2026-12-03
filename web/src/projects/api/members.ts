@@ -60,6 +60,14 @@ export type ProjectMember = {
    */
   workspaceStatus: WorkspaceMemberStatus
   /**
+   * Workspace role of the member; `guest` marks an outside collaborator. Absent when unknown.
+   */
+  workspaceRole?: ProjectMemberWorkspaceRole
+  /**
+   * When the member's Workspace access ends (ISO 8601); absent when it does not end.
+   */
+  accessExpiresAt?: string
+  /**
    * プロジェクト内の権限ロールです。
    */
   role: ProjectMemberRole
@@ -67,6 +75,22 @@ export type ProjectMember = {
    * 最終更新日時の ISO 8601 timestamp です。
    */
   updatedAt: string
+}
+
+/** Workspace roles a Project member can hold. */
+const projectMemberWorkspaceRoles = ['owner', 'admin', 'member', 'guest'] as const
+
+/** Workspace role of a Project member. */
+export type ProjectMemberWorkspaceRole = (typeof projectMemberWorkspaceRoles)[number]
+
+/**
+ * Checks whether a value is a Workspace role of a Project member.
+ *
+ * @param value - Untrusted value.
+ * @returns Whether it is a known Workspace role.
+ */
+function isProjectMemberWorkspaceRole(value: unknown): value is ProjectMemberWorkspaceRole {
+  return projectMemberWorkspaceRoles.some((role) => role === value)
 }
 
 /**
@@ -316,6 +340,8 @@ function isProjectMember(value: unknown): value is ProjectMember {
     (!('enabled' in value) || typeof value.enabled === 'boolean') &&
     (!('status' in value) || typeof value.status === 'string') &&
     (!('workspaceStatus' in value) || isWorkspaceMemberStatus(value.workspaceStatus)) &&
+    (!('workspaceRole' in value) || isProjectMemberWorkspaceRole(value.workspaceRole)) &&
+    (!('accessExpiresAt' in value) || typeof value.accessExpiresAt === 'string') &&
     'role' in value &&
     isProjectMemberRole(value.role) &&
     'updatedAt' in value &&
