@@ -626,7 +626,9 @@ export function createTimeTrackingRouter<Principal extends TimeTrackingPrincipal
       }
       const read = await dependencies.listOwnWorkItemActions(principal, from, to)
       const permittedTeamIds = new Set(teams.map((team) => team.teamId))
-      const actions = await keepRecordableActions(dependencies, principal, read.actions.filter((action) => permittedTeamIds.has(action.teamId)))
+      const actions = await keepRecordableActions(dependencies, principal, read.actions.filter((action) =>
+        permittedTeamIds.has(action.teamId) && Date.parse(action.occurredAt) < Date.parse(to)
+      ))
       const result: TimeEntryCandidates = {
         timeZone,
         candidates: deriveTimeEntryCandidates({ actions: actions.actions, recorded, timeZone }),
