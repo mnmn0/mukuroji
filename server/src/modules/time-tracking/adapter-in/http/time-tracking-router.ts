@@ -577,7 +577,12 @@ export function createTimeTrackingRouter<Principal extends TimeTrackingPrincipal
 
   router.get('/api/time-tracking/my-timesheet', async (context) => {
     return await withAuthenticated(context, dependencies, async (principal) => {
-      const teams = await dependencies.listTimeTrackingTeams(principal, 'viewer')
+      const [teams, recordableTeams, canWrite] = await Promise.all([
+        dependencies.listTimeTrackingTeams(principal, 'viewer'),
+        dependencies.listTimeTrackingTeams(principal, 'member'),
+        canWriteBusinessData(dependencies, principal),
+      ])
+      const recordableTeamIds = new Set(recordableTeams.map((team) => team.teamId))
       const results = await Promise.all(teams.map(async (team) => {
         const input = readReportInput(context, principal.directoryId, team.teamId, false)
         input.projectIds = await dependencies.getAccessibleProjectIds(principal, team.teamId)
@@ -596,6 +601,8 @@ export function createTimeTrackingRouter<Principal extends TimeTrackingPrincipal
         return {
           teamId: team.teamId,
           name: team.name,
+          canRecordTime: canWrite && recordableTeamIds.has(team.teamId),
+          canManageTeam: await dependencies.canManageRates(principal, team.teamId),
           timesheet: { ...timesheet, canManageTeam: false },
           entries: entries.map((entry) => redactEntry(entry, false)),
         }
@@ -942,6 +949,26 @@ async function withAuthenticated<Principal extends TimeTrackingPrincipal>(
     return await operation(principal)
   } catch (error) {
     return dependencies.mapError(context, error)
+  }
+}
+
+/**
+ * Tells whether a principal may change business data, so a read can say what the caller may
+ * record without failing for a read-only member such as a guest.
+ *
+ * @param dependencies - Router dependencies that hold the write check.
+ * @param principal - Authenticated caller.
+ * @returns Whether the write check passes.
+ */
+async function canWriteBusinessData<Principal extends TimeTrackingPrincipal>(
+  dependencies: TimeTrackingRouterDependencies<Principal>,
+  principal: Principal,
+): Promise<boolean> {
+  try {
+    await dependencies.requireWrite(principal)
+    return true
+  } catch {
+    return false
   }
 }
 

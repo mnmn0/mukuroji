@@ -366,6 +366,16 @@ export type MyTimesheetTeam = {
   teamId: string
   /** Team display name. */
   name: string
+  /**
+   * Whether the caller may record and submit time and weekly reports in the Team. `false` for a
+   * Team the caller can only view, and for a read-only Workspace member such as a guest.
+   */
+  canRecordTime: boolean
+  /**
+   * Whether the caller manages time in the Team: approves time in a Project they manage, or in
+   * the whole Team. The totals and entries here still hold only the caller's own time.
+   */
+  canManageTeam: boolean
   /** The caller's own daily and weekly totals in the Team. */
   timesheet: TimeSheet
   /** The caller's own entries in the period, without money fields. */

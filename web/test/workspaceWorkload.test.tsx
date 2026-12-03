@@ -145,6 +145,8 @@ describe('personal timesheet across Teams', () => {
     teams: [{
       teamId: 'team-1',
       name: '開発',
+      canRecordTime: true,
+      canManageTeam: false,
       timesheet: {
         from: '2026-08-03T00:00:00.000Z',
         to: '2026-08-10T00:00:00.000Z',

@@ -338,11 +338,26 @@ describe('createTimeTrackingRouter', () => {
     expect(sheet).toMatchObject({
       timeZone: 'UTC',
       teams: [
-        { teamId: 'team-1', name: 'Team 1', timesheet: { canManageTeam: false }, entries: [{ id: own.id, status: 'draft' }] },
-        { teamId: 'team-2', name: 'Team 2', entries: [{ id: ownInOtherTeam.id, status: 'draft' }] },
+        {
+          teamId: 'team-1',
+          name: 'Team 1',
+          canRecordTime: true,
+          canManageTeam: false,
+          timesheet: { canManageTeam: false },
+          entries: [{ id: own.id, status: 'draft' }],
+        },
+        { teamId: 'team-2', name: 'Team 2', canRecordTime: true, canManageTeam: false, entries: [{ id: ownInOtherTeam.id, status: 'draft' }] },
       ],
     })
     expect(sheet.teams[0].entries).toHaveLength(1)
+
+    // A manager is told so, while the totals stay their own; a guest only reads.
+    const managerSheet = await requestAs(fixture.router, 'alice', 'GET', `/api/time-tracking/my-timesheet?from=${period.from}&to=${period.to}`)
+    expect(await managerSheet.json()).toMatchObject({
+      teams: [{ teamId: 'team-1', canRecordTime: true, canManageTeam: true, timesheet: { canManageTeam: false } }, { teamId: 'team-2' }],
+    })
+    const guestSheet = await requestAs(fixture.router, 'guest', 'GET', `/api/time-tracking/my-timesheet?from=${period.from}&to=${period.to}`)
+    expect(await guestSheet.json()).toMatchObject({ teams: [{ teamId: 'team-1', canRecordTime: false }, { teamId: 'team-2', canRecordTime: false }] })
 
     const submitBody = {
       ...period,

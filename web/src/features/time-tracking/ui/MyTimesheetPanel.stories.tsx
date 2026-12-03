@@ -17,6 +17,8 @@ const timesheet: MyTimesheet = {
     {
       teamId: 'team-core',
       name: 'Core',
+      canRecordTime: true,
+      canManageTeam: false,
       timesheet: { ...timeTrackingFixtureTeamTimesheet, canManageTeam: false, costsRedacted: true },
       entries: [
         createTimeEntryFixture({ id: 'core-draft', status: 'draft' }),
@@ -26,6 +28,8 @@ const timesheet: MyTimesheet = {
     {
       teamId: 'team-mobile',
       name: 'Mobile',
+      canRecordTime: true,
+      canManageTeam: false,
       timesheet: {
         ...timeTrackingFixtureTeamTimesheet,
         days: [{ key: '2026-11-11', label: '2026-11-11', minutes: 120, billableMinutes: 0, entryCount: 1 }],
