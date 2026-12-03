@@ -1,5 +1,6 @@
 import { expect, test, type Page } from '@playwright/test'
 import type { AuthSession } from '../src/auth/session'
+import { projectAgentPolicyFixture } from '../src/features/project-agent-policy/fixtures'
 import { projectBudgetReportFixture, projectExpensesFixture } from '../src/features/time-tracking/reportFixtures'
 import { projectDirectoryFixtures } from '../src/projects/fixtures'
 
@@ -91,6 +92,12 @@ test('Issue #872: the members tab warns about a sole manager and shows guest acc
   await page.route(/.*\/api\/projects\/refero\/users(?:\?.*)?$/, async (route) => {
     await route.fulfill({ json: { users: [] } })
   })
+  await page.route(/.*\/api\/teams\/core-team\/projects\/refero\/agent-policy(?:\?.*)?$/, async (route) => {
+    await route.fulfill({ json: { ...projectAgentPolicyFixture, teamId: 'core-team', projectId: 'refero' } })
+  })
+  await page.route(/.*\/api\/teams\/core-team\/agent-runs\/history(?:\?.*)?$/, async (route) => {
+    await route.fulfill({ json: { teamId: 'core-team', runs: [] } })
+  })
   await page.goto('/projects/refero/members?teamId=core-team')
 
   await expect(page.getByTestId('permissions-sole-manager')).toContainText('マネージャーは 佐藤 花子 の 1 人だけです。')
@@ -99,6 +106,8 @@ test('Issue #872: the members tab warns about a sole manager and shows guest acc
   await expect(page.getByTestId('permissions-sole-manager')).toBeVisible()
   await page.goto('/projects/refero/members?teamId=core-team')
   await expect(page.getByTestId('permission-access-partner-example-net')).toContainText('ゲスト')
+  // Which agent runtimes may work on the Project sits on the same tab (ADR 0137).
+  await expect(page.getByTestId('project-agent-policy-runtimes')).toBeVisible()
   await page.screenshot({ path: 'test-results/project-tabs/members.png', fullPage: true })
 
   await page.setViewportSize({ width: 390, height: 844 })
