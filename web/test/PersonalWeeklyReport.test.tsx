@@ -245,7 +245,7 @@ describe('reconcileWeeklyReportEditor', () => {
     const next = reconcileWeeklyReportEditor(typing, reads([2, 'B', '2026-11-13T11:00:00.000Z'], [2, 'From another tab', '2026-11-13T10:00:00.000Z']))
     expect(next.notes.reflection).toBe('D')
     expect(next.base.revisions).toEqual({ 'core-team': 2, 'dev-team': 1 })
-    expect(next.base.notes.reflection).toBe('B')
+    expect(next.base.notes.reflection).toBe('A')
     expect(next.sent).toEqual(sent)
   })
 
@@ -256,6 +256,15 @@ describe('reconcileWeeklyReportEditor', () => {
     const next = reconcileWeeklyReportEditor({ ...first, sent, notes: sent }, reads([2, 'B', '2026-11-13T11:00:00.000Z'], [2, 'C', '2026-11-13T10:00:00.000Z']))
     expect(next.notes.reflection).toBe('B')
     expect(next.base.revisions).toEqual({ 'core-team': 2, 'dev-team': 1 })
+    // Later reads, including one where the dev Team cannot be read, keep the dev Team held back.
+    const reread = reconcileWeeklyReportEditor(next, reads([2, 'B', '2026-11-13T11:00:00.000Z'], [2, 'C', '2026-11-13T10:00:00.000Z']))
+    expect(reread.base.revisions).toEqual({ 'core-team': 2, 'dev-team': 1 })
+    const failed = reconcileWeeklyReportEditor(reread, {
+      'core-team': reread.known['core-team'],
+      'dev-team': { status: 'failed', error: new Error('offline') },
+    })
+    expect(failed.notes.reflection).toBe('B')
+    expect(failed.base.revisions).toEqual({ 'core-team': 2, 'dev-team': 1 })
   })
 
   test('keeps typed notes across a reread of the same revisions', () => {

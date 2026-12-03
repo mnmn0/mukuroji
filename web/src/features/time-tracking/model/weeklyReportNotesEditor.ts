@@ -121,11 +121,13 @@ export function reconcileWeeklyReportEditor(state: WeeklyReportEditorState | und
   }
   if (ownTeamIds.size === 0) return { ...state, seen: reads, known }
   // Only the Teams that took this editor's save move; the others keep the revisions the typing
-  // started from, so the member still chooses about the notes saved there.
+  // started from, so the member still chooses about the notes saved there. The base notes stay
+  // those the held-back Teams were edited from, so a later read never takes the typing as saved
+  // there and quietly moves those Teams past the notes saved elsewhere.
   const revisions = Object.fromEntries(Object.entries(state.base.revisions).map(([teamId, revision]) =>
     [teamId, ownTeamIds.has(teamId) ? saved.revisions[teamId] ?? revision : revision]))
   for (const teamId of ownTeamIds) revisions[teamId] = saved.revisions[teamId] ?? 0
-  return { notes: state.notes, base: { revisions, notes: sent ?? state.base.notes }, seen: reads, known, ...(sent ? { sent } : {}) }
+  return { notes: state.notes, base: { revisions, notes: state.base.notes }, seen: reads, known, ...(sent ? { sent } : {}) }
 }
 
 /**
