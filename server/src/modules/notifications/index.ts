@@ -111,7 +111,10 @@ export { BudgetThresholdPartialReadError } from './application/budget-threshold-
 export type {
   ScheduledWorkloadOverload,
   ScheduledWorkloadOverloadReader,
+  WorkloadOverloadReaderPorts,
+  WorkloadOverloadWeeksInput,
 } from './application/workload-overload-alerts'
+export { createWorkloadOverloadReader } from './application/workload-overload-alerts'
 export {
   createDynamoDbBudgetAlertProjectReader,
   type BudgetAlertProject,

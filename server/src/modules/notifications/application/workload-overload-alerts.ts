@@ -1,3 +1,17 @@
+import {
+  DEFAULT_WORKSPACE_CALENDAR_SETTINGS,
+  toWorkspaceLocalDate,
+  workspaceWeekContaining,
+  type TenantProfile,
+  type WorkItemScheduleCalendarPolicy,
+  type WorkspaceWeekStartDay,
+  type WorkspaceWorkloadSnapshot,
+} from '@mukuroji/contracts'
+import type { WeeklyReportTeamRoster } from './weekly-report-reminders'
+
+/** Weeks, the current one included, that the daily workload check looks at. */
+export const WORKLOAD_OVERLOAD_LOOKAHEAD_WEEKS = 4
+
 /**
  * A member whose Workspace-wide allocation exceeds their capacity in one week, with the managers
  * of one Team the member works in (ADR 0135).
@@ -55,4 +69,125 @@ export function evaluateWorkloadOverloadAlerts(
     if (recipientMemberKeys.length === 0) return []
     return [{ ...overload, memberKey: overload.memberKey.toLowerCase(), workspaceId, recipientMemberKeys }]
   })
+}
+
+/** The Workspace-wide workload read the overload check asks for, in whole weeks. */
+export type WorkloadOverloadWeeksInput = {
+  /** Workspace to read. */
+  workspaceId: string
+  /** Inclusive first date, a Workspace week start. */
+  fromDate: string
+  /** Inclusive last date. */
+  toDate: string
+  /** Every Team that is not archived; each counts in full, saved workload state or not. */
+  teamIds: readonly string[]
+  /** Workspace calendar that inheriting profiles follow, holidays included. */
+  workspaceCalendar: WorkItemScheduleCalendarPolicy
+  /** Day weekly buckets start on. */
+  weekStartDay: WorkspaceWeekStartDay
+}
+
+/** Reads the workload overload check needs (ADR 0135). */
+export type WorkloadOverloadReaderPorts = {
+  /** Reads the Workspace profile for its calendar and status. */
+  readProfile(workspaceId: string): Promise<Pick<TenantProfile, 'calendar' | 'status'> | undefined>
+  /** Lists Japanese national holidays as `YYYY-MM-DD` dates. */
+  listNationalHolidays(): Promise<readonly string[]>
+  /** Lists each Team's active Projects with their managers. */
+  readTeamRosters(workspaceId: string): Promise<readonly WeeklyReportTeamRoster[]>
+  /** Lists the Teams of the Workspace that are not archived. */
+  listActiveTeamIds(workspaceId: string): Promise<readonly string[]>
+  /** Lists the keys of the members who can still be notified at `now`. */
+  listActiveMemberKeys(workspaceId: string, now: Date): Promise<readonly string[]>
+  /** Reads the Workspace-wide workload, with calendar time off, as the workload API computes it. */
+  readWorkloadWeeks(input: WorkloadOverloadWeeksInput): Promise<WorkspaceWorkloadSnapshot>
+}
+
+/**
+ * Adds days to a `YYYY-MM-DD` date.
+ *
+ * @param date - Calendar date.
+ * @param days - Days to add.
+ * @returns The resulting date.
+ */
+function addDays(date: string, days: number): string {
+  const value = new Date(`${date}T00:00:00.000Z`)
+  value.setUTCDate(value.getUTCDate() + days)
+  return value.toISOString().slice(0, 10)
+}
+
+/**
+ * Creates the reader of overloaded member weeks.
+ *
+ * The Workspace-wide workload of the coming weeks is read for every Team that is not archived, as
+ * the workload API reads it, with calendar time off. Every week over capacity of a member who can
+ * still be notified becomes one entry per Team the member works in, addressed to that Team's
+ * Project managers who can still be notified. Weeks start on the Workspace week start, so the same
+ * week keeps the same identity from day to day. A Workspace being closed is not checked.
+ *
+ * @param ports - Profile, holidays, rosters, Teams, members, and workload reads.
+ * @returns Reader of overloaded member weeks.
+ */
+export function createWorkloadOverloadReader(ports: WorkloadOverloadReaderPorts): ScheduledWorkloadOverloadReader {
+  return {
+    async listOverloads(workspaceId, now) {
+      const profile = await ports.readProfile(workspaceId)
+      if (profile && profile.status !== 'active') return []
+      const settings = profile?.calendar ?? DEFAULT_WORKSPACE_CALENDAR_SETTINGS
+      const rosters = await ports.readTeamRosters(workspaceId)
+      const teamIds = [...await ports.listActiveTeamIds(workspaceId)].sort()
+      // Without a manager to tell or a Team to read, there is nothing to check.
+      if (rosters.length === 0 || teamIds.length === 0) return []
+      const activeMembers = new Set((await ports.listActiveMemberKeys(workspaceId, now)).map((key) => key.toLowerCase()))
+      const managersByTeam = new Map(rosters.map((roster) => [
+        roster.teamId,
+        [...new Set(roster.projects.flatMap((project) => project.managerMemberKeys.map((key) => key.toLowerCase())))]
+          .filter((key) => activeMembers.has(key))
+          .sort(),
+      ]))
+      const nationalHolidays = settings.publicHolidays === 'japan' ? await ports.listNationalHolidays() : []
+      const fromDate = workspaceWeekContaining(toWorkspaceLocalDate(now, settings.timeZone), settings.weekStartDay).from
+      const snapshot = await ports.readWorkloadWeeks({
+        workspaceId,
+        fromDate,
+        toDate: addDays(fromDate, WORKLOAD_OVERLOAD_LOOKAHEAD_WEEKS * 7 - 1),
+        teamIds,
+        workspaceCalendar: {
+          timeZone: settings.timeZone,
+          workingWeekdays: [...settings.workingWeekdays],
+          holidays: [...new Set([...settings.holidays, ...nationalHolidays])].sort(),
+        },
+        weekStartDay: settings.weekStartDay,
+      })
+      const overloads: ScheduledWorkloadOverload[] = []
+      for (const member of snapshot.members) {
+        // A member who left keeps assignments until they are moved, but is no one to act on.
+        if (!activeMembers.has(member.memberId.toLowerCase())) continue
+        for (const cell of member.cells) {
+          if (cell.status !== 'over') continue
+          const memberTeamIds = new Set([
+            ...member.teamIds,
+            ...cell.teams.filter((share) => share.allocatedMinutes > 0).map((share) => share.teamId),
+          ])
+          for (const teamId of memberTeamIds) {
+            const managerMemberKeys = managersByTeam.get(teamId)
+            if (!managerMemberKeys) continue
+            overloads.push({
+              teamId,
+              memberKey: member.memberId.toLowerCase(),
+              ...(member.displayName ? { displayName: member.displayName } : {}),
+              weekStart: cell.fromDate,
+              // A week with demand but no working time reads as 100%, yet it is still over.
+              utilizationPercent: Math.max(cell.utilizationPercent, 101),
+              managerMemberKeys,
+            })
+          }
+        }
+      }
+      return overloads.sort((left, right) =>
+        left.teamId.localeCompare(right.teamId) ||
+        left.memberKey.localeCompare(right.memberKey) ||
+        left.weekStart.localeCompare(right.weekStart))
+    },
+  }
 }

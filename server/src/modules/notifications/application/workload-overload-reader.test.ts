@@ -5,8 +5,11 @@ import {
   type WorkspaceWorkloadCell,
   type WorkspaceWorkloadSnapshot,
 } from '@mukuroji/contracts'
-import type { WorkspaceWorkloadSnapshotInput } from '../../modules/capacity-planning'
-import { createWorkloadOverloadReader, type WorkloadOverloadReaderSources } from './workload-overload-alerts'
+import {
+  createWorkloadOverloadReader,
+  type WorkloadOverloadReaderPorts,
+  type WorkloadOverloadWeeksInput,
+} from './workload-overload-alerts'
 
 /**
  * Builds one weekly cell.
@@ -47,10 +50,10 @@ function cell(
  */
 function sources(
   snapshotMembers: WorkspaceWorkloadSnapshot['members'],
-  overrides: Partial<WorkloadOverloadReaderSources> = {},
+  overrides: Partial<WorkloadOverloadReaderPorts> = {},
 ) {
-  const inputs: WorkspaceWorkloadSnapshotInput[] = []
-  const value: WorkloadOverloadReaderSources = {
+  const inputs: WorkloadOverloadWeeksInput[] = []
+  const value: WorkloadOverloadReaderPorts = {
     readProfile: async () => ({ status: 'active', calendar: { ...DEFAULT_WORKSPACE_CALENDAR_SETTINGS, publicHolidays: 'japan', holidays: ['2026-12-29'] } }),
     listNationalHolidays: async () => ['2027-01-01'],
     readTeamRosters: async (workspaceId) => [
@@ -64,26 +67,23 @@ function sources(
       },
       { workspaceId, teamId: 'ops-team', projects: [{ projectId: 'ops', writers: [], managerMemberKeys: ['ops@example.com'] }] },
     ],
-    readWorkspaceWorkload: async (input) => {
+    // `idle-team` has no Projects and no saved workload state, yet its effort still counts.
+    listActiveTeamIds: async () => ['ops-team', 'core-team', 'idle-team'],
+    readWorkloadWeeks: async (input) => {
       inputs.push(input)
       return {
         schemaVersion: CAPACITY_PLANNING_SCHEMA_VERSION,
         workspaceId: input.workspaceId,
         fromDate: input.fromDate,
         toDate: input.toDate,
-        granularity: input.granularity,
+        granularity: 'week',
         teams: [],
         members: snapshotMembers,
         generatedAt: '2026-12-01T00:00:00.000Z',
       }
     },
-    listWorkspaceMembers: async () => [
-      { memberKey: 'pm@example.com', status: 'active' },
-      { memberKey: 'lead@example.com', status: 'active' },
-      { memberKey: 'ops@example.com', status: 'active' },
-      { memberKey: 'gone@example.com', status: 'deactivated' },
-      { memberKey: 'dev@example.com', status: 'active' },
-    ],
+    // `gone@example.com` left the Workspace.
+    listActiveMemberKeys: async () => ['PM@example.com', 'lead@example.com', 'ops@example.com', 'dev@example.com'],
     ...overrides,
   }
   return { value, inputs }
@@ -119,13 +119,9 @@ describe('createWorkloadOverloadReader', () => {
       workspaceId: 'workspace-1',
       fromDate: '2026-11-30',
       toDate: '2026-12-27',
-      granularity: 'week',
       weekStartDay: 1,
       workspaceCalendar: expect.objectContaining({ holidays: ['2026-12-29', '2027-01-01'] }),
-      teams: [
-        { teamId: 'core-team', name: 'core-team', canViewConfidential: true },
-        { teamId: 'ops-team', name: 'ops-team', canViewConfidential: true },
-      ],
+      teamIds: ['core-team', 'idle-team', 'ops-team'],
     })])
     expect(overloads).toEqual([
       {

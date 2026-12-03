@@ -122,5 +122,5 @@ profile 以外の変更（request、assignment）は Team の record と同じ T
 Project manager（有効なメンバーだけ）へ、`workload.overloaded` の audit event を1件書きます（reason `workload-overload`、通知の種類は「対応待ち」）。
 event ID は Workspace・Team・メンバー・週から作るので、同じ週は翌日以降の回で重複になり、超過が最初に見つかったときに1回だけ届きます。
 event には `teamId` を付け、Team の workload を読める受信者にだけ配信します。通知はメンバー名・週・稼働率だけを持ち、リンク先は Team の **メンバー** です。
-Enterprise ロールだけで Team を管理する人と、Project のない Team の管理者には届きません。アーカイブした Team の割り当ても合計に含まれます。
+Enterprise ロールだけで Team を管理する人と、Project のない Team の管理者には届きません。読む Team は `/workload` と同じくアーカイブしていない全 Team で、workload の状態を保存していない Team の予定工数も数え、アーカイブした Team は数えません。予算の閾値通知が失敗した回でもこの確認は行い、失敗は両方の確認のあとで job の失敗にします。
 

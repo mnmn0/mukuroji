@@ -764,10 +764,12 @@ export async function runNotificationSchedule(
   // cannot hold them back. Each alert has one event per budget and threshold, so a Project past its
   // threshold is told once, and again only after its budget changes. One Workspace failing does not
   // stop the others; the run still fails afterwards, and its retry finds the alerts already written.
+  // A failed daily check is rethrown only after the later daily checks ran, so a persistent
+  // budget read failure cannot hold back workload alerts.
+  let dailyCheckFailure: unknown
   const budgetThresholdReader = options.budgetThresholdReader
   if (budgetThresholdReader && isTimesheetReminderHour(now, BUDGET_THRESHOLD_CHECK_HOUR)) {
     const workspaceIds = [...new Set((await listTeams()).map((team) => team.workspaceId))].sort()
-    let failure: unknown
     for (const workspaceId of workspaceIds) {
       try {
         let statuses: readonly ScheduledProjectBudgetStatus[]
@@ -791,10 +793,9 @@ export async function runNotificationSchedule(
         if (partialFailure) throw partialFailure
       } catch (error) {
         console.error('Budget threshold check failed for a Workspace.', error instanceof Error ? error.name : 'unknown error')
-        failure ??= error
+        dailyCheckFailure ??= error
       }
     }
-    if (failure !== undefined) throw failure
   }
 
   // Workload is checked once a day, last, so a failed read cannot hold back other notifications.
@@ -803,7 +804,6 @@ export async function runNotificationSchedule(
   const workloadOverloadReader = options.workloadOverloadReader
   if (workloadOverloadReader && isTimesheetReminderHour(now, WORKLOAD_OVERLOAD_CHECK_HOUR)) {
     const workspaceIds = [...new Set((await listTeams()).map((team) => team.workspaceId))].sort()
-    let failure: unknown
     for (const workspaceId of workspaceIds) {
       try {
         const overloads = await workloadOverloadReader.listOverloads(workspaceId, now)
@@ -817,11 +817,11 @@ export async function runNotificationSchedule(
         }
       } catch (error) {
         console.error('Workload overload check failed for a Workspace.', error instanceof Error ? error.name : 'unknown error')
-        failure ??= error
+        dailyCheckFailure ??= error
       }
     }
-    if (failure !== undefined) throw failure
   }
+  if (dailyCheckFailure !== undefined) throw dailyCheckFailure
 
   return result
 }
