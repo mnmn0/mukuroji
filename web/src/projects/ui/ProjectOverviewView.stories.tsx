@@ -113,7 +113,7 @@ export const Desktop: Story = {
       .toHaveAttribute('href', '/projects/refero/issues?teamId=core-team')
     await expect(canvas.getByRole('link', { name: '進捗報告を開く' }))
       .toHaveAttribute('href', '/planning/portfolio?targetType=project&teamId=core-team&projectId=refero')
-    await expect(canvas.getByRole('link', { name: 'Factory board を開く' }))
+    await expect(canvas.getByRole('link', { name: 'エージェントを開く' }))
       .toHaveAttribute('href', '/teams/core-team/factory')
     await expect(canvas.getByRole('link', { name: 'ドキュメントを開く' }))
       .toHaveAttribute('href', '/documents?projectId=refero')

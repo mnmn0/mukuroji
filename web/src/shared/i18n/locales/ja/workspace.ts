@@ -527,7 +527,7 @@ export const workspaceMessages = {
     '招待とロール、ワークフローとフィールド、オートメーション、エージェント設定、ID・セキュリティ。',
   'workspace.help.agentGuideTitle': 'coding agent 利用者ガイド',
   'workspace.help.agentGuideDescription':
-    'token の発行、クライアントへの登録、agent の作業の流れ、Factory board での確認。',
+    'token の発行、クライアントへの登録、agent の作業の流れ、エージェント画面での確認。',
   'workspace.help.featureGuidesTitle': '機能別の案内',
   'workspace.help.featureGuidesDescription':
     '主な画面の役割を短く説明します。「画面を開く」でその画面へ、「ガイドを読む」で利用者ガイドの該当箇所へ移動します。',
