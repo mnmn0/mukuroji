@@ -186,7 +186,7 @@ function useWeeklyReportEditor(reads: MyWeekReportReads | undefined): WeeklyRepo
     setState(current)
   }
   if (!current) return undefined
-  const saved = readWeeklyReportNotesBase(current.seen)
+  const saved = readWeeklyReportNotesBase(current.known)
   return {
     notes: current.notes,
     base: current.base,
@@ -195,7 +195,7 @@ function useWeeklyReportEditor(reads: MyWeekReportReads | undefined): WeeklyRepo
     setNotes: (update) => setState((previous) => previous ? { ...previous, notes: update(previous.notes) } : previous),
     loadSaved: () => setState((previous) => {
       if (!previous) return previous
-      const latest = readWeeklyReportNotesBase(previous.seen)
+      const latest = readWeeklyReportNotesBase(previous.known)
       return { ...previous, notes: latest.notes, base: latest }
     }),
     markSent: (notes) => setState((previous) => previous ? { ...previous, sent: notes } : previous),

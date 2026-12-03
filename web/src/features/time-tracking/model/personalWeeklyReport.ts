@@ -33,6 +33,8 @@ export type PersonalWeeklyReportTimeRow = {
   minutes: number
   /** Set on a row of indirect work, which references no Work Item. */
   indirect?: true
+  /** Set on a row whose Work Item was not found, such as one deleted; the server leaves it out of a submission. */
+  unresolved?: true
   /** Work category of an indirect-work row; absent for indirect work saved without one. */
   category?: TimeEntryCategory
 }
@@ -180,7 +182,10 @@ export function buildPersonalWeeklyReport(input: PersonalWeeklyReportInput): Per
   const time = [...minutesByWorkItem.entries()]
     .map(([workItemId, minutes]): PersonalWeeklyReportTimeRow => {
       const indirect = indirectRows.get(workItemId)
-      if (indirect === undefined) return { workItemId, title: titles.get(workItemId) ?? workItemId, minutes }
+      if (indirect === undefined) {
+        const title = titles.get(workItemId)
+        return title === undefined ? { workItemId, title: workItemId, minutes, unresolved: true } : { workItemId, title, minutes }
+      }
       return { workItemId, title: indirect.title, minutes, indirect: true, ...(indirect.category === undefined ? {} : { category: indirect.category }) }
     })
     .sort((left, right) => right.minutes - left.minutes || left.title.localeCompare(right.title))

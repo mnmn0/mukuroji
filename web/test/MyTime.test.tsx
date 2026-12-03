@@ -336,6 +336,21 @@ describe('planMyWeekSubmission after a Work Item changed', () => {
   })
 })
 
+describe('planMyWeekSubmission with a deleted Work Item', () => {
+  test('counts the report as submitted though the Team left out a Work Item it could not find', () => {
+    const reads = createMyTimeFixtureSubmittedReads(fixtureWeek('draft').teams)
+    const submitted = fixtureWeek('submitted', reads)
+    const revisions = { 'dev-team': 2, 'core-team': 2 }
+    const withDeleted = {
+      ...submitted,
+      teams: submitted.teams.map((team, index) => index === 0
+        ? { ...team, facts: { ...team.facts, time: [...team.facts.time, { workItemId: 'deleted-item', title: 'deleted-item', minutes: 30, unresolved: true as const }] } }
+        : team),
+    }
+    expect(planMyWeekSubmission(withDeleted, notes, revisions).reports).toEqual([])
+  })
+})
+
 describe('isMyWeekReportSubmitted', () => {
   test('counts the report as submitted only when every Team that records time holds it', () => {
     const submitted = fixtureWeek('submitted', createMyTimeFixtureSubmittedReads(fixtureWeek('draft').teams))
