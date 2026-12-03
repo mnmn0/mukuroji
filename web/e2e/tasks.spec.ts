@@ -7951,7 +7951,7 @@ test.describe('authenticated task page', () => {
     await mockAuthenticatedTaskPage(page, referoTaskFixtures, undefined, {
       workspaceWorkItemConfiguration: workspaceWorkItemConfigurationFixture,
     })
-    await page.goto('/settings/team')
+    await page.goto('/settings')
     const requestCounts = getMockRequestCounts(page)
     const configurationPanel = page.getByTestId('work-item-configuration-panel')
 
@@ -12494,38 +12494,38 @@ test.describe('authenticated task page', () => {
     await expect(page.getByTestId('home-group-attention')).toBeVisible()
   })
 
-  test('Issue #431: 設定を個人・Workspace 管理・Team に分け、各区分を URL で直接開ける', async ({ page }) => {
+  test('Issue #874: 個人・チーム・Workspace 管理の設定を 1 画面に並べ、変えられない区分は見るだけと出す', async ({ page }) => {
     await page.goto('/settings')
 
     const nav = page.getByTestId('settings-section-nav')
-    await expect(nav.getByTestId('settings-section-personal')).toHaveAttribute('aria-current', 'page')
+    await expect(nav.getByTestId('settings-section-personal')).toBeVisible()
     await expect(page.getByTestId('font-size-preference-control')).toBeVisible()
     await expect(page.getByTestId('settings-profile')).toBeVisible()
-    await expect(page.getByTestId('workspace-access-panel')).toHaveCount(0)
-    await expect(page.getByTestId('work-item-configuration-panel')).toHaveCount(0)
-
-    await nav.getByTestId('settings-section-workspace').click()
-    await expect(page).toHaveURL('/settings/workspace')
-    await expect(nav.getByTestId('settings-section-workspace')).toHaveAttribute('aria-current', 'page')
+    await expect(page.getByTestId('work-item-configuration-panel')).toBeVisible()
     await expect(page.getByTestId('workspace-access-panel')).toBeVisible()
     await expect(page.getByTestId('enterprise-security-settings-link')).toBeVisible()
-    await expect(page.getByTestId('font-size-preference-control')).toHaveCount(0)
+    await expect(page.getByTestId('settings-group-personal')).not.toContainText('見るだけ')
 
-    await nav.getByTestId('settings-section-team').click()
-    await expect(page).toHaveURL('/settings/team')
-    await expect(page.getByTestId('work-item-configuration-panel')).toBeVisible()
-    await expect(page.getByTestId('workspace-access-panel')).toHaveCount(0)
-
-    await page.goto('/settings/workspace')
-    await expect(page.getByTestId('workspace-access-panel')).toBeVisible()
-
-    await page.goto('/settings/personal')
-    await expect(page.getByTestId('font-size-preference-control')).toBeVisible()
+    await nav.getByTestId('settings-section-workspace').click()
+    await expect(page).toHaveURL('/settings#settings-group-workspace')
+    await expect(page.getByTestId('settings-group-workspace')).toBeInViewport()
 
     // The server returns this URL after connector OAuth, so it must keep opening the Developer Platform.
     await page.goto('/settings?developerSection=connectors')
-    await expect(nav.getByTestId('settings-section-workspace')).toHaveAttribute('aria-current', 'page')
-    await expect(page.getByTestId('workspace-access-panel')).toBeVisible()
+    await expect(page.locator('#settings-developer-platform')).toBeInViewport()
+  })
+
+  test('Issue #874: スマホ幅では設定のナビを横に並べ、どの区分にも移れる', async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 })
+    await page.goto('/settings')
+    const nav = page.getByTestId('settings-section-nav')
+    await expect(nav.getByTestId('settings-section-team')).toBeVisible()
+    await expect(nav.getByTestId('settings-panel-link-profile')).toBeHidden()
+    const box = await nav.getByTestId('settings-section-personal').boundingBox()
+    expect(box?.height ?? 0).toBeGreaterThanOrEqual(44)
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true)
+    await nav.getByTestId('settings-section-team').click()
+    await expect(page.getByTestId('settings-group-team')).toBeInViewport()
   })
 
   test('Issue #431: 自分の表示名を変更でき、各設定へ URL の fragment で直接移動できる', async ({ page }) => {
@@ -12549,7 +12549,7 @@ test.describe('authenticated task page', () => {
       await route.fulfill({ json: { profile } })
     })
 
-    await page.goto('/settings/personal')
+    await page.goto('/settings')
     const nameInput = page.getByTestId('settings-profile-name')
     await expect(nameInput).toHaveValue('Demo User')
     await nameInput.fill('デモ 太郎')
@@ -12557,16 +12557,15 @@ test.describe('authenticated task page', () => {
     await expect(page.getByTestId('settings-profile')).toContainText('表示名を保存しました。')
     expect(savedBodies).toEqual([{ name: 'デモ 太郎', expectedVersion: 1 }])
 
-    const panelLinks = page.getByTestId('settings-panel-links')
-    await expect(panelLinks.getByTestId('settings-panel-link-notifications')).toHaveAttribute(
+    await expect(page.getByTestId('settings-panel-link-notifications')).toHaveAttribute(
       'href',
-      '/settings/personal#settings-notifications',
+      '/settings#settings-notifications',
     )
 
-    await page.goto('/settings/workspace#settings-audit-log')
+    await page.goto('/settings#settings-audit-log')
     await expect(page.locator('#settings-members')).toBeVisible()
     await page.getByTestId('settings-panel-link-members').click()
-    await expect(page).toHaveURL('/settings/workspace#settings-members')
+    await expect(page).toHaveURL('/settings#settings-members')
     await expect(page.locator('#settings-members')).toBeInViewport()
 
     // Following the same link again scrolls back to the panel.
@@ -12611,7 +12610,7 @@ test.describe('authenticated task page', () => {
   })
 
   test('設定画面で自分の Slack 送信先を登録・テスト送信・削除でき、URL は表示されない', async ({ page }) => {
-    await page.goto('/settings/personal')
+    await page.goto('/settings')
     const panel = page.getByTestId('slack-destination-personal')
     await expect(panel.getByTestId('slack-destination-status')).toHaveText('Webhook は登録されていません')
     const urlInput = panel.getByLabel('Slack Incoming Webhook URL')
@@ -12638,7 +12637,7 @@ test.describe('authenticated task page', () => {
       await route.fulfill({ json: { member: {} } })
     })
 
-    await page.goto('/settings/workspace')
+    await page.goto('/settings')
     const row = page.getByTestId('workspace-member-sato-example-com')
     await expect(row).toBeVisible()
     await expect(page.getByTestId('workspace-member-demo-example-com')
@@ -12651,7 +12650,7 @@ test.describe('authenticated task page', () => {
   })
 
   test('Issue #432: 管理者がメンバーの最終ログインを見て、古い順に並べ替えられる', async ({ page }) => {
-    await page.goto('/settings/workspace')
+    await page.goto('/settings')
     const firstRow = page.getByTestId('workspace-member-ledger').locator('tbody tr').first()
     await expect(page.getByTestId('workspace-member-last-sign-in-demo-example-com'))
       .toContainText('最終ログイン: 2026/07/10')
@@ -12719,7 +12718,7 @@ test.describe('authenticated task page', () => {
       await route.fulfill({ json: { member: {} } })
     })
 
-    await page.goto('/settings/workspace')
+    await page.goto('/settings')
 
     await expect(page.getByTestId('workspace-access-panel')).toBeVisible()
     await expect(page.getByTestId('workspace-invitation-invitation-failed')).toContainText('配信失敗')
@@ -12799,7 +12798,7 @@ test.describe('authenticated task page', () => {
       })
     })
 
-    await page.goto('/settings/workspace')
+    await page.goto('/settings')
     await page.getByTestId('workspace-member-handover-sato-example-com').click()
     const dialog = page.getByTestId('member-work-handover-dialog')
     await expect(dialog).toBeVisible()
@@ -12833,7 +12832,7 @@ test.describe('authenticated task page', () => {
         })
       }
     })
-    await page.goto('/settings/workspace')
+    await page.goto('/settings')
 
     const input = page.getByTestId('workspace-bulk-invite-input')
     await input.fill('kept@example.com')
@@ -12868,7 +12867,7 @@ test.describe('authenticated task page', () => {
       await route.fulfill({ status: 202, json: { sent: true } })
     })
 
-    await page.goto('/settings/workspace')
+    await page.goto('/settings')
 
     const member = page.getByTestId('workspace-member-sato-example-com')
     await member.getByRole('button', { name: 'パスワード再設定を送る' }).click()
@@ -12900,7 +12899,7 @@ test.describe('authenticated task page', () => {
       await route.fulfill({ json: { reset: true } })
     })
 
-    await page.goto('/settings/workspace')
+    await page.goto('/settings')
 
     const member = page.getByTestId('workspace-member-sato-example-com')
     await member.getByRole('button', { name: 'MFAをリセット' }).click()

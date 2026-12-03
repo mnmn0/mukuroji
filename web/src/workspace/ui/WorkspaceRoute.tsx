@@ -697,12 +697,7 @@ function resolveWorkspaceRouteMetadata(
     return shareRouteMetadata
   }
 
-  if (
-    matchPath('/settings', pathname) ||
-    matchPath('/settings/personal', pathname) ||
-    matchPath('/settings/workspace', pathname) ||
-    matchPath('/settings/team', pathname)
-  ) {
+  if (matchPath('/settings', pathname)) {
     return settingsRouteMetadata
   }
 

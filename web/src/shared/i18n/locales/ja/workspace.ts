@@ -562,13 +562,8 @@ export const workspaceMessages = {
   'workspace.settings.section.aria': '設定の区分',
   'workspace.settings.section.personal': '個人',
   'workspace.settings.section.workspace': 'Workspace 管理',
-  'workspace.settings.section.team': 'Team',
-  'workspace.settings.section.personalDescription':
-    '自分のアカウントにだけ効く設定です。表示、通知、サインイン、AI の利用、agent の接続を変更します。',
-  'workspace.settings.section.workspaceDescription':
-    'Workspace 全体に効く設定です。メンバー、ID・セキュリティ、tenant、ディレクトリ、API と外部連携、自動化を管理します。',
-  'workspace.settings.section.teamDescription':
-    'Team ごとに上書きできる設定です。ワークフローと項目、agent の設定を管理します。',
+  'workspace.settings.section.team': 'チーム',
+  'workspace.settings.readOnly': '見るだけ',
   'workspace.settings.install.title': 'アプリとしてインストール',
   'workspace.settings.install.description': 'mukuroji をアプリとして追加すると、独立したウィンドウで開きます。アプリのバッジに対応した端末では、アイコンに受信箱の未読数も表示します。',
   'workspace.settings.install.action': 'インストール',
@@ -599,7 +594,6 @@ export const workspaceMessages = {
   'workspace.settings.theme.light': 'ライト',
   'workspace.settings.theme.dark': 'ダーク',
   'workspace.settings.theme.system': 'システム',
-  'workspace.settings.panel.aria': 'このページの設定',
   'workspace.settings.panel.profile': 'プロフィール',
   'workspace.settings.panel.display': '表示',
   'workspace.settings.panel.install': 'アプリのインストール',
