@@ -1,6 +1,6 @@
 import type { AvailabilityOutlook } from '@mukuroji/contracts'
 import type { Locale, MessageKey } from '../../../shared/i18n/i18n'
-import { formatHours, formatOutlookDate, hasConnectedCalendar } from '../model/calendarTimeOffDisplay'
+import { formatHours, formatOutlookDate, outlookCalendarNotice } from '../model/calendarTimeOffDisplay'
 
 /** Inputs of the read-only availability outlook in the weekly report. */
 export type AvailabilityOutlookFieldProps = {
@@ -24,6 +24,7 @@ export type AvailabilityOutlookFieldProps = {
  * @returns The read-only field.
  */
 export function AvailabilityOutlookField({ outlook, hasLoadError, locale, t, onReload }: AvailabilityOutlookFieldProps) {
+  const notice = outlook ? outlookCalendarNotice(outlook.connections) : undefined
   const hours = (minutes: number) => `${formatHours(minutes, locale)} ${t('calendarTimeOff.outlook.hours')}`
   return (
     <section
@@ -69,9 +70,11 @@ export function AvailabilityOutlookField({ outlook, hasLoadError, locale, t, onR
               </li>
             ))}
           </ul>
-          {hasConnectedCalendar(outlook.connections) ? null : (
-            <p className="text-xs font-medium text-[var(--workbench-muted)]">{t('calendarTimeOff.outlook.noCalendar')}</p>
-          )}
+          {notice ? (
+            <p className="text-xs font-medium text-[var(--workbench-muted)]">
+              {t(notice === 'stale' ? 'calendarTimeOff.outlook.staleCalendar' : 'calendarTimeOff.outlook.noCalendar')}
+            </p>
+          ) : null}
         </>
       )}
     </section>

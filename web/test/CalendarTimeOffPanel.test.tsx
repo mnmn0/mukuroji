@@ -145,6 +145,33 @@ test('renders the availability outlook read-only with the days off', () => {
   expect(html).toContain('4 時間')
   expect(html).not.toContain('<input')
   expect(html).not.toContain('カレンダーが接続されていない')
+  expect(html).not.toContain('読み取れていないカレンダー')
+})
+
+test('tells apart a calendar that could not be read from no calendar in the outlook', () => {
+  type Status = 'connected' | 'not-connected' | 'needs-reauth' | 'failed'
+  const unread: ReadonlyArray<readonly Status[]> = [['needs-reauth', 'not-connected'], ['connected', 'failed']]
+  const render = (statuses: readonly Status[]) => renderToStaticMarkup(
+    <AvailabilityOutlookField
+      hasLoadError={false}
+      locale="ja"
+      onReload={() => undefined}
+      outlook={{
+        ...availabilityOutlookFixture,
+        connections: [
+          { source: 'outlook-calendar', mode: 'organization', status: statuses[0] ?? 'not-connected' },
+          { source: 'google-calendar', mode: 'member', status: statuses[1] ?? 'not-connected' },
+        ],
+      }}
+      t={createTranslator('ja')}
+    />,
+  )
+  expect(render(['not-connected', 'not-connected'])).toContain('カレンダーが接続されていないため')
+  for (const statuses of unread) {
+    const html = render(statuses)
+    expect(html).toContain('読み取れていないカレンダーがあるため')
+    expect(html).not.toContain('カレンダーが接続されていないため')
+  }
 })
 
 test('reads the callback fragment once and rejects malformed ones', () => {

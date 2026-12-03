@@ -79,12 +79,17 @@ export function formatHours(minutes: number, locale: Locale): string {
   return new Intl.NumberFormat(languageTag(locale), { maximumFractionDigits: 1 }).format(minutes / 60)
 }
 
+/** Why the filled-in time off may be incomplete: no calendar, or a calendar that could not be read. */
+export type OutlookCalendarNotice = 'no-calendar' | 'stale'
+
 /**
- * Returns whether any calendar reads the member's events, so time off can be filled in.
+ * Decides which notice the availability outlook shows about the calendars it read time off from.
  *
  * @param connections - The member's calendar connections.
- * @returns Whether at least one calendar is connected.
+ * @returns `stale` when a calendar failed or needs reconnecting, so only the time off read before
+ *   counts; `no-calendar` when none is connected; `undefined` when every connected calendar was read.
  */
-export function hasConnectedCalendar(connections: readonly CalendarTimeOffConnection[]): boolean {
-  return connections.some((connection) => connection.status === 'connected')
+export function outlookCalendarNotice(connections: readonly CalendarTimeOffConnection[]): OutlookCalendarNotice | undefined {
+  if (connections.some((connection) => connection.status === 'failed' || connection.status === 'needs-reauth')) return 'stale'
+  return connections.some((connection) => connection.status === 'connected') ? undefined : 'no-calendar'
 }
