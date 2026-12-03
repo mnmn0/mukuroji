@@ -106,11 +106,18 @@ export function reconcileWeeklyReportEditor(state: WeeklyReportEditorState | und
     // Every new draft is this editor's own save, so its base moves while the typing stays.
     return { notes: state.notes, base: saved, seen: reads, known, ...(sent ? { sent } : {}) }
   }
-  if (sameWeeklyReportNotes(state.notes, state.base.notes) || sameWeeklyReportNotes(state.notes, saved.notes)) {
+  const externalTeamIds = changedTeamIds.filter((teamId) => !ownTeamIds.has(teamId))
+  // Each Team saved elsewhere is judged by its own draft, not by the most recent draft of any Team,
+  // which may be this editor's own save.
+  const everyExternalHoldsTyped = externalTeamIds.every((teamId) => {
+    const read = known[teamId]
+    return read?.status === 'loaded' && sameWeeklyReportNotes(read.report.draft?.notes ?? emptyWeeklyReportNotes, state.notes)
+  })
+  const nothingUnsaved = ownTeamIds.size === 0 && sameWeeklyReportNotes(state.notes, state.base.notes)
+  if (nothingUnsaved || everyExternalHoldsTyped) {
     // Nothing unsaved is lost by following the notes saved elsewhere. This editor's earlier save
     // is history then: keeping it would take another tab restoring those notes for its own save.
-    const notes = sameWeeklyReportNotes(state.notes, saved.notes) ? state.notes : saved.notes
-    return { notes, base: saved, seen: reads, known }
+    return { notes: everyExternalHoldsTyped ? state.notes : saved.notes, base: saved, seen: reads, known }
   }
   if (ownTeamIds.size === 0) return { ...state, seen: reads, known }
   // Only the Teams that took this editor's save move; the others keep the revisions the typing

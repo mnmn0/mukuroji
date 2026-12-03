@@ -249,6 +249,15 @@ describe('reconcileWeeklyReportEditor', () => {
     expect(next.sent).toEqual(sent)
   })
 
+  test('keeps a Team saved elsewhere for the member to choose though its own later save matches the typing', () => {
+    const first = reconcileWeeklyReportEditor(undefined, reads([1, 'A', '2026-11-13T09:00:00.000Z'], [1, 'A', '2026-11-13T09:00:00.000Z']))
+    const sent = { issues: '', reflection: 'B' }
+    // Nothing was typed after the save; the core Team took it after the dev Team took C elsewhere.
+    const next = reconcileWeeklyReportEditor({ ...first, sent, notes: sent }, reads([2, 'B', '2026-11-13T11:00:00.000Z'], [2, 'C', '2026-11-13T10:00:00.000Z']))
+    expect(next.notes.reflection).toBe('B')
+    expect(next.base.revisions).toEqual({ 'core-team': 2, 'dev-team': 1 })
+  })
+
   test('keeps typed notes across a reread of the same revisions', () => {
     const first = reconcileWeeklyReportEditor(undefined, reads([1, 'Mine', '2026-11-13T09:00:00.000Z'], [1, 'Mine', '2026-11-13T09:00:00.000Z']))
     const typing = { ...first, notes: { issues: 'Blocked', reflection: 'Mine' } }
