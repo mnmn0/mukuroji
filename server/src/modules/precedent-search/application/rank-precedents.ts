@@ -11,6 +11,7 @@ import {
   type ProjectRetrospective,
   type WorkflowStatusCategory,
 } from '@mukuroji/contracts'
+import { projectPrecedentHref, projectTaskHref } from './precedent-hrefs'
 
 /** Work Item of a closed Project, as far as precedent search needs it. */
 export type PrecedentWorkItemSource = {
@@ -107,19 +108,6 @@ function listTexts(candidate: PrecedentCandidate): { field: PrecedentMatchField,
   return texts
 }
 
-/**
- * Builds the application-relative location of a Project or one of its Work Items.
- *
- * @param teamId - Team ID.
- * @param projectId - Project ID.
- * @param workItemId - Work Item ID, for a Work Item link.
- * @returns Path of the Project's task screen.
- */
-function projectHref(teamId: string, projectId: string, workItemId?: string): string {
-  const query = new URLSearchParams({ teamId, ...(workItemId ? { issueId: workItemId } : {}) })
-  return `/projects/${encodeURIComponent(projectId)}/issues?${query.toString()}`
-}
-
 /** A candidate with its score and reasons. */
 type ScoredPrecedent = {
   /** Sum of the best weight of each term found. */
@@ -160,7 +148,7 @@ function scoreCandidate(candidate: PrecedentCandidate, terms: readonly string[])
       matchedWorkItems.push({
         workItemId: workItem.id,
         title: workItem.title,
-        href: projectHref(candidate.teamId, candidate.projectId, workItem.id),
+        href: projectTaskHref(candidate.teamId, candidate.projectId, workItem.id),
       })
     }
     const [firstTerm] = found
@@ -179,7 +167,7 @@ function scoreCandidate(candidate: PrecedentCandidate, terms: readonly string[])
       teamId: candidate.teamId,
       projectId: candidate.projectId,
       name: candidate.name,
-      href: projectHref(candidate.teamId, candidate.projectId),
+      href: projectPrecedentHref(candidate.teamId, candidate.projectId),
       tags: [...candidate.tags],
       ...(candidate.plannedStartDate ? { plannedStartDate: candidate.plannedStartDate } : {}),
       ...(candidate.plannedEndDate ? { plannedEndDate: candidate.plannedEndDate } : {}),

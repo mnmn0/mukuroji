@@ -1,0 +1,165 @@
+import type { ProjectRaidEntryKind } from './project-raid-log'
+import type { PlanningHealth } from './planning'
+import type { ProjectRetrospectiveLessonKind } from './project-retrospective'
+import type { WorkflowStatusCategory } from './work-item-configuration'
+
+/** Current schema version of the past Project's procedure (#865, ADR 0136). */
+export const PROJECT_PRECEDENT_SCHEMA_VERSION = 1
+
+/** Most Work Items whose links are read for one procedure, so a large Project stays one quick read. */
+export const PROJECT_PRECEDENT_MAX_LINK_READS = 200
+
+/** Most status updates read for one procedure, newest first. */
+export const PROJECT_PRECEDENT_MAX_UPDATES = 50
+
+/** A Work Item that was done in a step. */
+export type ProjectPrecedentWorkItem = {
+  /** Work Item ID. */
+  workItemId: string
+  /** Title. */
+  title: string
+  /** Screen of the Work Item. */
+  href: string
+  /** Status category when the procedure was read. */
+  statusCategory: WorkflowStatusCategory
+  /** Actual start date in `YYYY-MM-DD`, when recorded. */
+  actualStartDate?: string
+  /** Actual end date in `YYYY-MM-DD`, when recorded. */
+  actualEndDate?: string
+}
+
+/** A risk, issue, or change request the Project ran into. */
+export type ProjectPrecedentStumble = {
+  /** Entry ID in the Project log. */
+  id: string
+  /** Whether it was a risk, an issue, or a change request. */
+  kind: ProjectRaidEntryKind
+  /** Short name of the entry. */
+  title: string
+  /** How it was handled, when written down. */
+  response?: string
+  /** When it was recorded, as an ISO timestamp. */
+  createdAt: string
+}
+
+/** A decision made during the Project. */
+export type ProjectPrecedentDecision = {
+  /** Entry ID in the decision log. */
+  id: string
+  /** Short summary of what was decided. */
+  title: string
+  /** Why it was decided, when written down. */
+  rationale?: string
+  /** When it was decided, as an ISO timestamp. */
+  decidedAt: string
+}
+
+/** A link left on a Work Item, such as a pull request or a document. */
+export type ProjectPrecedentDeliverable = {
+  /** `http` or `https` URL. */
+  url: string
+  /** Display title, when saved with one. */
+  title?: string
+  /** Work Item the link was left on. */
+  workItemId: string
+}
+
+/** A status update of the Project. */
+export type ProjectPrecedentUpdate = {
+  /** Update ID. */
+  id: string
+  /** When it was published, as an ISO timestamp. */
+  createdAt: string
+  /** Health reported in the update. */
+  health: PlanningHealth
+  /** What the update said. */
+  summary: string
+}
+
+/** One step of the past Project, built from a top of its WBS. */
+export type ProjectPrecedentStep = {
+  /** Work Item that heads the step. */
+  workItemId: string
+  /** WBS number of that Work Item. */
+  wbsNumber: string
+  /** Title of the step. */
+  title: string
+  /** Screen of the Work Item. */
+  href: string
+  /** Earliest actual start of the step, in `YYYY-MM-DD`, when recorded. */
+  actualStartDate?: string
+  /** Latest actual end of the step, in `YYYY-MM-DD`, when recorded. */
+  actualEndDate?: string
+  /** What was done: the step's Work Items, in WBS order. */
+  done: ProjectPrecedentWorkItem[]
+  /** What the step ran into. */
+  stumbles: ProjectPrecedentStumble[]
+  /** What was decided along the way. */
+  decisions: ProjectPrecedentDecision[]
+  /** What the step left behind. */
+  deliverables: ProjectPrecedentDeliverable[]
+  /** Status updates published while the step ran. */
+  updates: ProjectPrecedentUpdate[]
+}
+
+/** A member who worked on the past Project. */
+export type ProjectPrecedentMember = {
+  /** Workspace member key. */
+  memberKey: string
+  /** Display name, when known. */
+  name?: string
+  /** Whether the member is still in the Workspace, so they can still be asked. */
+  active: boolean
+  /** Work Items of the Project the member owned or contributed to. */
+  workItemCount: number
+}
+
+/** A lesson from the Project's retrospective. */
+export type ProjectPrecedentLesson = {
+  /** Whether to change it or keep it next time. */
+  kind: ProjectRetrospectiveLessonKind
+  /** The lesson. */
+  text: string
+}
+
+/** Records that fit no single step. */
+export type ProjectPrecedentUnplaced = {
+  /** Risks, issues, and change requests tied to no step. */
+  stumbles: ProjectPrecedentStumble[]
+  /** Decisions tied to no step. */
+  decisions: ProjectPrecedentDecision[]
+  /** Status updates published outside every step. */
+  updates: ProjectPrecedentUpdate[]
+}
+
+/** Response of `GET /api/teams/{teamId}/projects/{projectId}/precedent`. */
+export type ProjectPrecedentResponse = {
+  /** Response schema version. */
+  schemaVersion: typeof PROJECT_PRECEDENT_SCHEMA_VERSION
+  /** Team that owns the Project. */
+  teamId: string
+  /** Project ID. */
+  projectId: string
+  /** Project name. */
+  name: string
+  /** Tags of the charter. */
+  tags: string[]
+  /** Purpose in the charter, when written. */
+  purpose?: string
+  /** Whether the Project is closed. */
+  closed: boolean
+  /** Whether a retrospective was confirmed at the time. */
+  retrospective: 'confirmed' | 'unconfirmed'
+  /** Retrospective summary, when written. */
+  summary?: string
+  /** Lessons of the retrospective. */
+  lessons: ProjectPrecedentLesson[]
+  /** Steps in the order they were carried out. */
+  steps: ProjectPrecedentStep[]
+  /** Records that fit no single step. */
+  unplaced: ProjectPrecedentUnplaced
+  /** Members who worked on the Project, those still here first. */
+  members: ProjectPrecedentMember[]
+  /** Set when part of the records could not be read, such as links of a very large Project. */
+  incomplete?: true
+}

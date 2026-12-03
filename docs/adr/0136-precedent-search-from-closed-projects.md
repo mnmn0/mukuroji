@@ -27,7 +27,12 @@
    終結 Project が Team あたり当面数百件という ADR 0130 の見込みの範囲で足りる。
 5. 結果ごとに「残っているもの」を返す。ふりかえり（確かめた / 当時の確認なし）と教訓の数、Work Item 数と完了数、
    実績の日付がある Work Item の数。決定やリスクの件数は手順の画面（後続）で読む。
-6. 「同じ手順で新規作成」のために、charter に `precedentProjectId`（同じ Team の元 Project）を足す（後続の PR）。
+6. 過去のプロジェクトの手順（`GET /api/teams/{teamId}/projects/{projectId}/precedent`）も読み取り時に組み立て、保存しない。
+   WBS の最上位（最上位が 1 つだけならその子）を手順とし、実績の開始日の順に並べる。決定・リスクと課題は関係する Work Item の手順へ、
+   なければ実績の日付が重なる手順へ置き、近況（Project の update）は日付だけで置く。どこにも入らないものは「手順の外」に残す。
+   成果物は Work Item に残ったリンク（1 Project あたり 200 件まで読む）。当時のメンバーは Workspace の在籍（利用停止・期限切れなら
+   在籍なし）を添える。権限は Team と Project の viewer で、Team の Work Item が WBS の上限を超えると WBS なしで並べて `incomplete` を返す。
+7. 「同じ手順で新規作成」のために、charter に `precedentProjectId`（同じ Team の元 Project）を足す（後続の PR）。
    元の Project は変えない。
 
 ## 検討した選択肢

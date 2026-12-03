@@ -1,8 +1,8 @@
-import type { PrecedentSearchResponse } from '@mukuroji/contracts'
+import type { PrecedentSearchResponse, ProjectPrecedentResponse } from '@mukuroji/contracts'
 import { afterEach, expect, test } from 'bun:test'
 import { createApiTestHarness } from './test-support/api-test-harness'
 
-const { app, configureFakeProjectClients, resetTestApp } = createApiTestHarness()
+const { app, configureFakeProjectClients, getTestAppDependencies, resetTestApp } = createApiTestHarness()
 
 afterEach(() => {
   resetTestApp()
@@ -14,13 +14,18 @@ afterEach(() => {
  * @param path - Request path.
  * @param method - HTTP method.
  * @param body - JSON body, if any.
+ * @param idempotencyKey - Idempotency key header, if any.
  * @returns The response.
  */
-function request(path: string, method: string, body: unknown) {
+function request(path: string, method: string, body?: unknown, idempotencyKey?: string) {
   return app.request(path, {
     method,
-    headers: { Authorization: 'Bearer test-token', 'Content-Type': 'application/json' },
-    body: JSON.stringify(body),
+    headers: {
+      Authorization: 'Bearer test-token',
+      ...(body === undefined ? {} : { 'Content-Type': 'application/json' }),
+      ...(idempotencyKey ? { 'Idempotency-Key': idempotencyKey } : {}),
+    },
+    ...(body === undefined ? {} : { body: JSON.stringify(body) }),
   })
 }
 
@@ -67,7 +72,7 @@ test('finds a closed Project by its lessons and name, and leaves open Projects o
     teamId: 'core-team',
     projectId: 'refero',
     name: 'Refero',
-    href: '/projects/refero/issues?teamId=core-team',
+    href: '/projects/refero/precedent?teamId=core-team',
     records: { retrospective: 'confirmed', lessonCount: 1 },
   })
   expect(byLesson.precedents[0]?.matches.map((match) => match.field)).toEqual(expect.arrayContaining(['summary', 'lesson']))
@@ -102,4 +107,71 @@ test('rejects a blank question', async () => {
   configureFakeProjectClients(true, { role: 'viewer', workspaceRole: 'member' })
   const response = await request('/api/precedents/search', 'POST', { question: '  ' })
   expect(response.status).toBe(400)
+})
+
+/**
+ * Finds a Project of the fake Team with its Work Items.
+ *
+ * @returns The Project ID and its Work Items.
+ */
+async function readFakeProject() {
+  const { issues } = await getTestAppDependencies().workItems.teamIssues.getTeamIssues('user#demo@example.com', 'core-team')
+  const projectId = issues.find((issue) => issue.assignedProjectId !== undefined)?.assignedProjectId
+  if (!projectId) throw new Error('The fake Team has no Project Work Item.')
+  return { projectId, workItems: issues.filter((issue) => issue.assignedProjectId === projectId) }
+}
+
+test('rebuilds a past Project procedure with its decisions, lessons, and members', async () => {
+  configureFakeProjectClients(true, { role: 'manager', workspaceRole: 'member' })
+  const { projectId, workItems } = await readFakeProject()
+  const [first] = workItems
+  if (!first) throw new Error('The fake Project has no Work Item.')
+  const decided = await request(`/api/teams/core-team/projects/${projectId}/decision-log/entries`, 'POST', {
+    entry: {
+      title: 'Ship weekly',
+      content: 'Release every Friday.',
+      rationale: 'Smaller releases are easier to roll back.',
+      decidedAt: '2026-11-27T01:00:00.000Z',
+      relatedWorkItemIds: [first.id],
+      status: 'active',
+      origin: 'project',
+    },
+  }, 'precedent-decision-1')
+  expect(decided.status).toBe(201)
+  const saved = await request(`/api/teams/core-team/projects/${projectId}/retrospective`, 'PUT', {
+    expectedRevision: 0,
+    retrospective: {
+      summary: 'Closed on time.',
+      lessons: [{ kind: 'keep', text: 'Weekly releases', evidence: [] }],
+      unfinishedWorkItems: [],
+      confirmed: true,
+    },
+  })
+  expect(saved.status).toBe(200)
+
+  const response = await request(`/api/teams/core-team/projects/${projectId}/precedent`, 'GET')
+  expect(response.status).toBe(200)
+  const procedure = await response.json() as ProjectPrecedentResponse
+  expect(procedure).toMatchObject({
+    schemaVersion: 1,
+    teamId: 'core-team',
+    projectId,
+    retrospective: 'confirmed',
+    summary: 'Closed on time.',
+    lessons: [{ kind: 'keep', text: 'Weekly releases' }],
+  })
+  const doneIds = procedure.steps.flatMap((step) => step.done.map((workItem) => workItem.workItemId))
+  expect(doneIds).toContain(first.id)
+  const decisionStep = procedure.steps.find((step) => step.decisions.some((decision) => decision.title === 'Ship weekly'))
+  expect(decisionStep?.decisions[0]).toMatchObject({ rationale: 'Smaller releases are easier to roll back.' })
+  expect(decisionStep?.done.map((workItem) => workItem.workItemId).concat(decisionStep.workItemId)).toContain(first.id)
+  expect(procedure.members.length).toBeGreaterThan(0)
+})
+
+test('refuses a Team the caller cannot read and answers 404 for a Project outside the Team', async () => {
+  configureFakeProjectClients(false, { workspaceRole: 'member', teamProjects })
+  expect((await request('/api/teams/core-team/projects/refero/precedent', 'GET')).status).toBe(403)
+  resetTestApp()
+  configureFakeProjectClients(true, { role: 'viewer', workspaceRole: 'member', teamProjects })
+  expect((await request('/api/teams/core-team/projects/elsewhere/precedent', 'GET')).status).toBe(404)
 })
