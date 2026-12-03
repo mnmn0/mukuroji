@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto'
 import type { Context, Hono } from 'hono'
 import type { ProjectRetrospectiveResponse } from '@mukuroji/contracts'
 import { createProjectCharterPerson, ProjectDataError } from '../../modules/directory'
@@ -68,6 +69,7 @@ export function registerProjectRetrospectiveRoutes(routeApp: Hono): void {
       await requireProjectCharterManagement(principal, teamId, projectId)
       const body = await readJson<unknown>(c.req)
       const scope = { workspaceId: principal.directoryId, teamId, projectId }
+      const auditContext = createApiMutationContext(c, principal, body)
       const retrospective = await saveProjectRetrospectiveUseCase(
         workItemDependencies.projectRetrospectives,
         scope,
@@ -75,7 +77,15 @@ export function registerProjectRetrospectiveRoutes(routeApp: Hono): void {
         {
           now: new Date().toISOString(),
           callerAuthorization: await createCallerAuthorization(principal, teamId, projectId),
-          auditContext: createApiMutationContext(c, principal, body),
+          auditContext,
+          saveKey: createSaveReceipt([teamId, projectId, auditContext.actor.id, auditContext.idempotencyKeyHash]),
+          saveReceipt: createSaveReceipt([
+            teamId,
+            projectId,
+            auditContext.actor.id,
+            auditContext.idempotencyKeyHash,
+            auditContext.requestFingerprint,
+          ]),
           confirmer: createProjectCharterPerson(
             principal.userKey,
             principal.workspaceMember.name,
@@ -90,6 +100,18 @@ export function registerProjectRetrospectiveRoutes(routeApp: Hono): void {
       return toRetrospectiveErrorResponse(c, error)
     }
   })
+}
+
+/**
+ * Hashes the parts that identify one save request. Without the request fingerprint it is the key
+ * that tells a retry apart from the same Idempotency-Key sent with other content; with it, the
+ * receipt that proves the request was applied.
+ *
+ * @param parts - Team, Project, actor, Idempotency-Key hash, and optionally the request fingerprint.
+ * @returns A hexadecimal hash.
+ */
+function createSaveReceipt(parts: readonly string[]) {
+  return createHash('sha256').update(JSON.stringify(['project-retrospective-save', ...parts])).digest('hex')
 }
 
 /**

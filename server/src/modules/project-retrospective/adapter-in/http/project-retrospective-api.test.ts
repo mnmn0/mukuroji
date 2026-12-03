@@ -300,3 +300,20 @@ test('moves an unfinished Work Item for an Enterprise manager who can read the d
       .toEqual([{ workItemId: workItem.id, disposition: 'moved', destinationProjectId: 'next-phase', title: workItem.title }])
   })
 })
+
+test('answers a retried save with the same Idempotency-Key instead of a conflict', async () => {
+  configureFakeProjectClients(true, { role: 'manager', workspaceRole: 'member' })
+  const { projectId } = await readProject()
+  const path = `/api/teams/core-team/projects/${projectId}/retrospective`
+  const body = { expectedRevision: 0, retrospective: { summary: 'Done', lessons: [], unfinishedWorkItems: [], confirmed: false } }
+
+  const first = await request(path, 'PUT', body, 'save-1')
+  expect(first.status).toBe(200)
+  const retried = await request(path, 'PUT', body, 'save-1')
+  expect(retried.status).toBe(200)
+  expect(await retried.json()).toEqual(await first.json())
+
+  const reused = await request(path, 'PUT', { ...body, retrospective: { ...body.retrospective, summary: 'Other' } }, 'save-1')
+  expect(reused.status).toBe(409)
+  expect((await request(path, 'PUT', body, 'save-2')).status).toBe(409)
+})

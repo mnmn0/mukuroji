@@ -8,10 +8,13 @@ import {
 import { parseProjectRetrospective, type ProjectRetrospective } from '@mukuroji/contracts'
 import { createAuditFieldChanges, createMutationAuditEventPut, type MutationAuditContext } from '../../../audit'
 import { ProjectDataError } from '../../../directory'
-import type {
-  ProjectRetrospectiveScope,
-  ProjectRetrospectiveStore as RetrospectiveStore,
-  SaveProjectRetrospectiveStoreInput,
+import {
+  findProjectRetrospectiveSaveReceipt,
+  type ProjectRetrospectiveRecord,
+  type ProjectRetrospectiveSaveReceipt,
+  type ProjectRetrospectiveScope,
+  type ProjectRetrospectiveStore as RetrospectiveStore,
+  type SaveProjectRetrospectiveStoreInput,
 } from '../../application/project-retrospective-use-cases'
 
 /** DynamoDB condition checks that pin the caller's authorization in the same transaction. */
@@ -81,12 +84,24 @@ export class DynamoDbProjectRetrospectiveStore implements ProjectRetrospectiveSt
    * @returns The validated retrospective, or `null`.
    */
   async get(scope: ProjectRetrospectiveScope): Promise<ProjectRetrospective | null> {
+    return (await this.getRecord(scope))?.retrospective ?? null
+  }
+
+  /**
+   * Reads one Project's retrospective and its save receipts with a strongly consistent read.
+   *
+   * @param scope - Team and Project.
+   * @returns The validated record, or `null`.
+   */
+  async getRecord(scope: ProjectRetrospectiveScope): Promise<ProjectRetrospectiveRecord | null> {
     const response = await this.client.send(new GetCommand({
       TableName: this.tableName,
       Key: { workspaceId: scope.workspaceId, recordKey: recordKey(scope) },
       ConsistentRead: true,
     }))
-    return response.Item ? parseStoredRow(response.Item, scope) : null
+    return response.Item
+      ? { retrospective: parseStoredRow(response.Item, scope), saveReceipts: parseSaveReceipts(response.Item) }
+      : null
   }
 
   /**
@@ -155,6 +170,7 @@ export class DynamoDbProjectRetrospectiveStore implements ProjectRetrospectiveSt
                 entryType: ENTRY_TYPE,
                 schemaVersion: SCHEMA_VERSION,
                 ...input.next,
+                saveReceipts: input.saveReceipts,
               },
               ...(input.previous
                 ? {
@@ -170,6 +186,15 @@ export class DynamoDbProjectRetrospectiveStore implements ProjectRetrospectiveSt
         ],
       }))
     } catch (error) {
+      const codes = readCancellationCodes(error)
+      // Only a failed row condition with every caller fence confirmed may turn into an earlier
+      // success: a concurrent attempt of this same request may have taken the revision first.
+      if (codes?.length === transactionSize && codes[0] === 'ConditionalCheckFailed' && codes.slice(1).every((code) => code === 'None')) {
+        const current = await this.getRecord(input).catch(() => null)
+        if (current && findProjectRetrospectiveSaveReceipt(current.saveReceipts, input.saveKey, input.saveReceipt) === 'applied') {
+          return current.retrospective
+        }
+      }
       storageFailure(error, transactionSize)
     }
     return input.next
@@ -178,8 +203,8 @@ export class DynamoDbProjectRetrospectiveStore implements ProjectRetrospectiveSt
 
 /** Keeps retrospectives in memory for tests and local runs without DynamoDB. */
 export class InMemoryProjectRetrospectiveStore implements ProjectRetrospectiveStore {
-  /** Stored retrospectives by Workspace and record key. */
-  private readonly rows = new Map<string, ProjectRetrospective>()
+  /** Stored records by Workspace and record key. */
+  private readonly rows = new Map<string, ProjectRetrospectiveRecord>()
 
   /**
    * Reads one Project's retrospective.
@@ -188,6 +213,16 @@ export class InMemoryProjectRetrospectiveStore implements ProjectRetrospectiveSt
    * @returns The retrospective, or `null`.
    */
   async get(scope: ProjectRetrospectiveScope): Promise<ProjectRetrospective | null> {
+    return this.rows.get(memoryKey(scope))?.retrospective ?? null
+  }
+
+  /**
+   * Reads one Project's retrospective with its save receipts.
+   *
+   * @param scope - Team and Project.
+   * @returns The record, or `null`.
+   */
+  async getRecord(scope: ProjectRetrospectiveScope): Promise<ProjectRetrospectiveRecord | null> {
     return this.rows.get(memoryKey(scope)) ?? null
   }
 
@@ -200,7 +235,7 @@ export class InMemoryProjectRetrospectiveStore implements ProjectRetrospectiveSt
    */
   async listTeam(workspaceId: string, teamId: string): Promise<ProjectRetrospective[]> {
     const prefix = `${workspaceId}\u0000${teamPrefix(teamId)}`
-    return [...this.rows.entries()].filter(([key]) => key.startsWith(prefix)).map(([, value]) => value)
+    return [...this.rows.entries()].filter(([key]) => key.startsWith(prefix)).map(([, value]) => value.retrospective)
   }
 
   /**
@@ -212,10 +247,13 @@ export class InMemoryProjectRetrospectiveStore implements ProjectRetrospectiveSt
   async save(input: SaveInput): Promise<ProjectRetrospective> {
     requireCallerAuthorization(input.callerAuthorization)
     const current = this.rows.get(memoryKey(input))
-    if ((current?.revision ?? 0) !== (input.previous?.revision ?? 0)) {
+    if ((current?.retrospective.revision ?? 0) !== (input.previous?.revision ?? 0)) {
+      if (current && findProjectRetrospectiveSaveReceipt(current.saveReceipts, input.saveKey, input.saveReceipt) === 'applied') {
+        return current.retrospective
+      }
       throw new ProjectDataError(409, 'ProjectRetrospectiveConflict', 'The retrospective changed. Reload and try again.')
     }
-    this.rows.set(memoryKey(input), input.next)
+    this.rows.set(memoryKey(input), { retrospective: input.next, saveReceipts: [...input.saveReceipts] })
     return input.next
   }
 }
@@ -252,6 +290,28 @@ function parseStoredRow(row: Record<string, unknown>, scope: ProjectRetrospectiv
     throw corruptRetrospective()
   }
   return retrospective
+}
+
+/**
+ * Reads the save receipts kept with a stored row.
+ *
+ * @param row - Stored row.
+ * @returns The receipts, oldest first.
+ * @throws ProjectDataError 502 when they are missing or broken.
+ */
+function parseSaveReceipts(row: Record<string, unknown>): ProjectRetrospectiveSaveReceipt[] {
+  const value = row.saveReceipts
+  if (!Array.isArray(value)) throw corruptRetrospective()
+  return value.map((item: unknown) => {
+    if (
+      typeof item !== 'object' || item === null ||
+      !('saveKey' in item) || typeof item.saveKey !== 'string' ||
+      !('receipt' in item) || typeof item.receipt !== 'string'
+    ) {
+      throw corruptRetrospective()
+    }
+    return { saveKey: item.saveKey, receipt: item.receipt }
+  })
 }
 
 /**

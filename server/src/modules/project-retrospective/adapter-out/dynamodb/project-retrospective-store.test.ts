@@ -28,7 +28,11 @@ const row = {
   entryType: 'project-retrospective',
   schemaVersion: 1,
   ...retrospective,
+  saveReceipts: [{ saveKey: 'k1', receipt: 'r1' }],
 }
+
+/** Receipt fields of a save that has not been applied before. */
+const receipts = { saveReceipts: [{ saveKey: 'k2', receipt: 'r2' }], saveKey: 'k2', saveReceipt: 'r2' }
 
 /** Caller fence included in every write. */
 const callerAuthorization = [{ ConditionCheck: { TableName: 'access', Key: { k: 'v' }, ConditionExpression: 'attribute_exists(k)' } }]
@@ -73,7 +77,10 @@ test('reads one row and every row of a Team, and fails on a broken row', async (
   const { client } = createClient((command) => command.name === 'GetCommand' ? { Item: row } : { Items: [row] })
   const store = new DynamoDbProjectRetrospectiveStore('planning', client)
   expect(await store.get(scope)).toEqual(retrospective)
+  expect(await store.getRecord(scope)).toEqual({ retrospective, saveReceipts: [{ saveKey: 'k1', receipt: 'r1' }] })
   expect(await store.listTeam('w', 't')).toEqual([retrospective])
+  const withoutReceipts = createClient(() => ({ Item: { ...row, saveReceipts: undefined } }))
+  await expect(new DynamoDbProjectRetrospectiveStore('planning', withoutReceipts.client).getRecord(scope)).rejects.toMatchObject({ status: 502 })
 
   const broken = createClient(() => ({ Items: [{ ...row, status: 'unknown' }] }))
   await expect(new DynamoDbProjectRetrospectiveStore('planning', broken.client).listTeam('w', 't')).rejects.toMatchObject({ status: 502 })
@@ -82,11 +89,11 @@ test('reads one row and every row of a Team, and fails on a broken row', async (
 test('writes the row, the caller fences, and the audit event in one transaction guarded by the revision', async () => {
   const { client, sent } = createClient(() => ({}))
   const store = new DynamoDbProjectRetrospectiveStore('planning', client, 'audit')
-  await store.save({ ...scope, previous: retrospective, next: { ...retrospective, revision: 2 }, callerAuthorization, auditContext })
+  await store.save({ ...scope, previous: retrospective, next: { ...retrospective, revision: 2 }, ...receipts, callerAuthorization, auditContext })
   const items = (sent[0]?.input.TransactItems ?? []) as Record<string, Record<string, unknown>>[]
   expect(items).toHaveLength(3)
   expect(items[0]?.Put).toMatchObject({
-    Item: { recordKey: 'PROJECT_RETROSPECTIVE#t#p', revision: 2 },
+    Item: { recordKey: 'PROJECT_RETROSPECTIVE#t#p', revision: 2, saveReceipts: receipts.saveReceipts },
     ExpressionAttributeValues: { ':revision': 1 },
   })
 
@@ -110,6 +117,7 @@ test('tells a failed condition from a transient cancellation', async () => {
       ...scope,
       previous: null,
       next: retrospective,
+      ...receipts,
       callerAuthorization,
       auditContext,
     })
@@ -118,4 +126,32 @@ test('tells a failed condition from a transient cancellation', async () => {
   await expect(saveCancelled(['ConditionalCheckFailed', ...others])).rejects.toMatchObject({ status: 409 })
   await expect(saveCancelled(['TransactionConflict', ...others])).rejects.toMatchObject({ status: 503 })
   await expect(saveCancelled(['ValidationError', ...others])).rejects.toMatchObject({ status: 502 })
+})
+
+test('returns the stored retrospective when a concurrent attempt of the same save took the revision first', async () => {
+  /**
+   * Saves through a client whose transaction fails on the row condition and whose read returns the given row.
+   *
+   * @param stored - Row the read returns.
+   * @returns The save.
+   */
+  const saveAfterRace = (stored: Record<string, unknown>) => {
+    const { client } = createClient((command) => {
+      if (command.name === 'GetCommand') return { Item: stored }
+      throw Object.assign(new Error('canceled'), {
+        name: 'TransactionCanceledException',
+        CancellationReasons: ['ConditionalCheckFailed', ...callerAuthorization.map(() => 'None')].map((Code) => ({ Code })),
+      })
+    })
+    return new DynamoDbProjectRetrospectiveStore('planning', client).save({
+      ...scope,
+      previous: null,
+      next: retrospective,
+      ...receipts,
+      callerAuthorization,
+      auditContext,
+    })
+  }
+  expect(await saveAfterRace({ ...row, saveReceipts: receipts.saveReceipts })).toEqual(retrospective)
+  await expect(saveAfterRace(row)).rejects.toMatchObject({ status: 409 })
 })

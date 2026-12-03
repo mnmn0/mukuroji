@@ -19,12 +19,56 @@ export type ProjectRetrospectiveScope = {
   projectId: string
 }
 
+/** Most save receipts a retrospective keeps; older ones are dropped first. */
+export const PROJECT_RETROSPECTIVE_SAVE_RECEIPTS_MAX = 20
+
+/** Proof that one save request was applied, kept so a retry after a lost response succeeds. */
+export type ProjectRetrospectiveSaveReceipt = {
+  /** Key of the request without its content (operation, caller, and Idempotency-Key). */
+  saveKey: string
+  /** Receipt of the request with its content. */
+  receipt: string
+}
+
+/** Stored retrospective with the receipts of the saves applied to it. */
+export type ProjectRetrospectiveRecord = {
+  /** Stored retrospective. */
+  retrospective: ProjectRetrospective
+  /** Receipts of recent saves, oldest first. */
+  saveReceipts: ProjectRetrospectiveSaveReceipt[]
+}
+
+/**
+ * Tells whether a save request was already applied, or its Idempotency-Key was used for other
+ * content.
+ *
+ * @param receipts - Receipts kept with the stored retrospective.
+ * @param saveKey - Key of the request without its content.
+ * @param receipt - Receipt of the request with its content.
+ * @returns `applied`, `reused`, or `undefined` when the key is new.
+ */
+export function findProjectRetrospectiveSaveReceipt(
+  receipts: readonly ProjectRetrospectiveSaveReceipt[],
+  saveKey: string,
+  receipt: string,
+): 'applied' | 'reused' | undefined {
+  const match = receipts.find((item) => item.saveKey === saveKey)
+  if (!match) return undefined
+  return match.receipt === receipt ? 'applied' : 'reused'
+}
+
 /** Input of one retrospective save, as the persistence port receives it. */
 export type SaveProjectRetrospectiveStoreInput<TCallerCheck, TAudit> = ProjectRetrospectiveScope & {
   /** Retrospective read before the change, or `null` when there was none. */
   previous: ProjectRetrospective | null
   /** Retrospective to store. */
   next: ProjectRetrospective
+  /** Receipts to store with it, the new save's last. */
+  saveReceipts: readonly ProjectRetrospectiveSaveReceipt[]
+  /** Key of this save without its content, to recognize a concurrent attempt of the same request. */
+  saveKey: string
+  /** Receipt of this save with its content. */
+  saveReceipt: string
   /** Server-built conditions that fail the write when the caller lost access. */
   callerAuthorization: readonly TCallerCheck[]
   /** Audit context of the request, recorded in the same transaction. */
@@ -41,6 +85,13 @@ export type ProjectRetrospectiveStore<TCallerCheck, TAudit> = {
    */
   get(scope: ProjectRetrospectiveScope): Promise<ProjectRetrospective | null>
   /**
+   * Reads one Project's retrospective with its save receipts, strongly consistent.
+   *
+   * @param scope - Team and Project.
+   * @returns The record, or `null` when none was saved.
+   */
+  getRecord(scope: ProjectRetrospectiveScope): Promise<ProjectRetrospectiveRecord | null>
+  /**
    * Reads every retrospective of the Team's Projects, eventually consistent.
    *
    * @param workspaceId - Workspace directory ID.
@@ -49,7 +100,8 @@ export type ProjectRetrospectiveStore<TCallerCheck, TAudit> = {
    */
   listTeam(workspaceId: string, teamId: string): Promise<ProjectRetrospective[]>
   /**
-   * Stores a retrospective when the stored one still has the previous revision.
+   * Stores a retrospective when the stored one still has the previous revision. When the revision
+   * moved because a concurrent attempt of this same request was applied first, returns that.
    *
    * @param input - Save input.
    * @returns The stored retrospective.
@@ -93,6 +145,10 @@ export type SaveProjectRetrospectiveMutation<TCallerCheck, TAudit> = {
   confirmer: ProjectRetrospectiveConfirmer
   /** Checks the named records and reads their titles. */
   resolveReferences: ProjectRetrospectiveReferenceResolver
+  /** Key of the request without its content, bound to the caller and the Idempotency-Key. */
+  saveKey: string
+  /** Receipt of the request with its content. */
+  saveReceipt: string
 }
 
 /**
@@ -113,14 +169,16 @@ export async function readProjectRetrospectiveUseCase<TCallerCheck, TAudit>(
 
 /**
  * Replaces a Project's retrospective. A save that confirms it records the caller and the time;
- * a save that does not returns it to a draft.
+ * a save that does not returns it to a draft. A retry of a save whose response was lost returns
+ * the stored retrospective instead of a conflict.
  *
  * @param store - Retrospective persistence.
  * @param scope - Authorized Team and Project.
  * @param body - Untrusted body with `expectedRevision` and `retrospective`.
  * @param mutation - Save time, caller fences, audit context, confirmer, and reference resolver.
- * @returns The stored retrospective.
- * @throws ProjectDataError 400 for an invalid body or reference, and 409 for a stale revision.
+ * @returns The stored retrospective, or the current one when this same request was already applied.
+ * @throws ProjectDataError 400 for an invalid body or reference, and 409 for a stale revision or a
+ * reused Idempotency-Key.
  */
 export async function saveProjectRetrospectiveUseCase<TCallerCheck, TAudit>(
   store: ProjectRetrospectiveStore<TCallerCheck, TAudit>,
@@ -138,7 +196,15 @@ export async function saveProjectRetrospectiveUseCase<TCallerCheck, TAudit>(
   if (input.unfinishedWorkItems.some((item) => item.destinationProjectId === scope.projectId)) {
     throw new ProjectDataError(400, 'InvalidProjectRetrospective', 'A Work Item cannot move to the Project being closed.')
   }
-  const previous = await store.get(scope)
+  const record = await store.getRecord(scope)
+  const previous = record?.retrospective ?? null
+  const receipts = record?.saveReceipts ?? []
+  // Receipts are checked before the revision, so a retry is recognized even after later saves.
+  const earlier = findProjectRetrospectiveSaveReceipt(receipts, mutation.saveKey, mutation.saveReceipt)
+  if (earlier === 'applied' && previous) return previous
+  if (earlier === 'reused') {
+    throw new ProjectDataError(409, 'ProjectRetrospectiveIdempotencyConflict', 'This Idempotency-Key was already used for another save.')
+  }
   if ((previous?.revision ?? 0) !== expectedRevision) {
     throw new ProjectDataError(409, 'ProjectRetrospectiveConflict', 'The retrospective changed. Reload and try again.')
   }
@@ -180,6 +246,10 @@ export async function saveProjectRetrospectiveUseCase<TCallerCheck, TAudit>(
     ...scope,
     previous,
     next,
+    saveReceipts: [...receipts, { saveKey: mutation.saveKey, receipt: mutation.saveReceipt }]
+      .slice(-PROJECT_RETROSPECTIVE_SAVE_RECEIPTS_MAX),
+    saveKey: mutation.saveKey,
+    saveReceipt: mutation.saveReceipt,
     callerAuthorization: mutation.callerAuthorization,
     auditContext: mutation.auditContext,
   })
