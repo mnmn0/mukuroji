@@ -153,6 +153,8 @@ function sectionRowText(row: WeeklyReportItemView | PersonalWeeklyReportItem): s
  */
 export function sameSubmissionContent(stored: WeeklyReportSubmission, request: SubmitWeeklyReportRequest, shown: PersonalWeeklyReport): boolean {
   const unresolved = new Set(shown.time.flatMap((row) => row.unresolved ? [row.workItemId] : []))
+  // A row the Team did store still counts, so a Work Item only not named here is compared as usual.
+  const storedTimeIds = new Set(stored.time.flatMap((row) => 'workItemId' in row ? [row.workItemId] : []))
   const indirect = (rows: ReadonlyArray<{ category: string; minutes: number }>) =>
     rows.map((row) => `${row.category}:${row.minutes}`).sort().join(',')
   return stored.totalMinutes === request.totalMinutes &&
@@ -161,7 +163,7 @@ export function sameSubmissionContent(stored: WeeklyReportSubmission, request: S
     stored.notes.reflection === request.notes.reflection &&
     // The server leaves out a Work Item it cannot find, such as one deleted, so such a row never
     // counts as a change once the rest was submitted.
-    rowsText(stored.time) === rowsText(request.time.filter((row) => !unresolved.has(row.workItemId))) &&
+    rowsText(stored.time) === rowsText(request.time.filter((row) => !unresolved.has(row.workItemId) || storedTimeIds.has(row.workItemId))) &&
     indirect(stored.indirectTime) === indirect(request.indirectTime ?? []) &&
     (['completed', 'started', 'overdue', 'upcoming'] as const).every((section) =>
       rowsText(stored.sections[section]) === rowsText(request.sections[section]) &&

@@ -163,7 +163,7 @@ export function MyTimeContainer({
       createManageHref={createManageHref}
       days={period.days}
       formatters={formatters}
-      hasFactsError={Boolean(workItems.error)}
+      hasFactsError={Boolean(workItems.error || otherWorkItems.error)}
       hasLookupError={Boolean(capabilities.error ?? otherWorkItems.error ?? rejectionReasons.error)}
       hasTimeError={Boolean(timesheet.error)}
       history={{
