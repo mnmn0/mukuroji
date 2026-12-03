@@ -1779,10 +1779,23 @@ export function TeamIssueScreen({
                 {configurationErrorMessage}
               </p>
             ) : null}
+            {issueErrorMessage ? (
+              <div className="grid gap-3 px-[clamp(16px,3vw,34px)] pt-5">
+                {/* Without the list, a failed read must not read as a missing Work Item. */}
+                {selectedIssue ? null : listBackLink}
+                <p
+                  className="rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm font-bold text-fg-red-700"
+                  data-testid="work-item-page-list-error"
+                  role="alert"
+                >
+                  {issueErrorMessage}
+                </p>
+              </div>
+            ) : null}
             {isCreateOpen && onCreateIssue ? (
               <div className="px-[clamp(16px,3vw,34px)] pt-5">{renderCreatePanel()}</div>
             ) : null}
-            {renderIssueDetail('page')}
+            {selectedIssue || !issueErrorMessage ? renderIssueDetail('page') : null}
           </div>
         ) : (
           <div className="min-h-0 flex-1">

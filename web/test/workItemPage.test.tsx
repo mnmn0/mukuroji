@@ -125,4 +125,26 @@ describe('Work Item page', () => {
     expect(list).toContain(`data-testid="issue-row-${teamIssue.id}"`)
     expect(list).not.toContain('data-testid="team-issue-detail-pane"')
   })
+
+  test('reports a failed list read on the page instead of calling the Work Item missing', () => {
+    const html = renderToStaticMarkup(
+      <TeamIssueScreen
+        issueErrorMessage="Issue を取得できませんでした。"
+        issues={[]}
+        listBackLink={<a href="/teams/core-team/issues">一覧に戻る</a>}
+        locale="ja"
+        presentation="pages"
+        resolvedConfiguration={{ configuration: teamWorkItemConfigurationFixture }}
+        selectedIssueId="wireframe"
+        teamId="core-team"
+        teams={projectDirectoryFixtures}
+        userInitial="J"
+      />,
+    )
+
+    expect(html).toContain('data-testid="work-item-page-list-error"')
+    expect(html).toContain('Issue を取得できませんでした。')
+    expect(html).toContain('一覧に戻る')
+    expect(html).not.toContain('この Work Item は見つからないか')
+  })
 })
