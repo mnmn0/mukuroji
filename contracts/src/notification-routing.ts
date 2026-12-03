@@ -1,18 +1,10 @@
 /**
  * Notification categories a member can route to channels, in the order settings screens list
- * them. Every notification belongs to exactly one category.
+ * them. Every notification belongs to exactly one category: `action` waits for the member to act
+ * (approvals, reviews, due dates, reminders, a blocked agent), `direct` is addressed to the member
+ * (mentions, replies, assignments), and `info` is everything the member only follows.
  */
-export const NOTIFICATION_CATEGORIES = [
-  'mention',
-  'approval',
-  'assignment',
-  'status',
-  'due',
-  'comment',
-  'planning',
-  'reminder',
-  'other',
-] as const
+export const NOTIFICATION_CATEGORIES = ['action', 'direct', 'info'] as const
 
 /** One notification category. */
 export type NotificationCategory = (typeof NOTIFICATION_CATEGORIES)[number]
@@ -62,18 +54,18 @@ export type NotificationMutes = {
   projectKeys: string[]
   /** Muted Team IDs, sorted and unique. */
   teamIds: string[]
-  /** Whether mentions are still delivered from a muted Project or Team. */
-  keepMentions: boolean
-  /** Whether approval requests are still delivered from a muted Project or Team. */
-  keepApprovals: boolean
+  /** Whether `action` notifications are still delivered from a muted Project or Team. */
+  keepAction: boolean
+  /** Whether `direct` notifications are still delivered from a muted Project or Team. */
+  keepDirect: boolean
 }
 
 /** Mutes used when a member has saved none. */
 export const DEFAULT_NOTIFICATION_MUTES: Readonly<NotificationMutes> = Object.freeze({
   projectKeys: [],
   teamIds: [],
-  keepMentions: true,
-  keepApprovals: true,
+  keepAction: true,
+  keepDirect: true,
 })
 
 /** Inbox actions that `POST /api/notifications/bulk` applies to several notifications. */

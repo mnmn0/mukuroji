@@ -1,0 +1,214 @@
+import { describe, expect, test } from 'bun:test'
+import type {
+  CanonicalWorkItem,
+  ProjectDecisionEntry,
+  ProjectRaidEntry,
+  ProjectRetrospective,
+} from '@mukuroji/contracts'
+import { renderToStaticMarkup } from 'react-dom/server'
+import { MemoryRouter } from 'react-router'
+import {
+  countUnlistedUnfinished,
+  createEmptyRetrospectiveLesson,
+  createRetrospectiveForm,
+  createRetrospectiveInput,
+  draftRetrospectiveLessons,
+  findRetrospectiveFormProblem,
+  mergeUnfinishedWorkItems,
+} from '../src/projects/model/projectRetrospectiveForm'
+import { ProjectClosureView, type ProjectClosureViewProps } from '../src/projects/ui/ProjectClosureView'
+import { createTranslator } from '../src/shared/i18n/i18n'
+import { taskViewStorySelectedTask } from '../src/tasks/ui/TaskView.stories.fixtures'
+
+/**
+ * Creates a Work Item based on the shared story fixture.
+ *
+ * @param overrides - Fields that differ from the fixture.
+ * @returns A canonical Work Item.
+ */
+function createWorkItem(overrides: Partial<CanonicalWorkItem>): CanonicalWorkItem {
+  return { ...taskViewStorySelectedTask, ...overrides }
+}
+
+/** The Project's Work Items: one open, one done, one canceled. */
+const workItems = [
+  createWorkItem({ id: 'open', title: 'Write the manual', statusCategory: 'started' }),
+  createWorkItem({ id: 'done', title: 'Ship', statusCategory: 'completed' }),
+  createWorkItem({ id: 'dropped', title: 'Old idea', statusCategory: 'canceled' }),
+]
+
+/** Fields shared by the risk log entries. */
+const raidBase = { impact: 3, status: 'closed', revision: 1, createdAt: '2026-11-01T00:00:00.000Z', updatedAt: '2026-11-01T00:00:00.000Z' } as const
+
+/** Risk log with an issue, an approved and a rejected change request. */
+const raidEntries: ProjectRaidEntry[] = [
+  { ...raidBase, id: 'issue-1', kind: 'issue', title: 'Scope grew late' },
+  {
+    ...raidBase,
+    id: 'cr-approved',
+    kind: 'change-request',
+    title: 'Move launch a week',
+    decision: { outcome: 'approved', decidedAt: '2026-11-02T00:00:00.000Z', decidedByMemberId: 'pm@example.com' },
+  },
+  {
+    ...raidBase,
+    id: 'cr-rejected',
+    kind: 'change-request',
+    title: 'Add dark mode',
+    decision: { outcome: 'rejected', decidedAt: '2026-11-02T00:00:00.000Z', decidedByMemberId: 'pm@example.com' },
+  },
+]
+
+/** Fields shared by the decisions. */
+const decisionBase = {
+  content: 'x',
+  decidedAt: '2026-11-03T00:00:00.000Z',
+  origin: 'project',
+  recordedByMemberId: 'pm@example.com',
+  revision: 1,
+  createdAt: '2026-11-03T00:00:00.000Z',
+  updatedAt: '2026-11-03T00:00:00.000Z',
+} as const
+
+/** Decision log with one decision that holds and one that was withdrawn. */
+const decisions: ProjectDecisionEntry[] = [
+  { ...decisionBase, id: 'd-active', title: 'Release weekly', status: 'active' },
+  { ...decisionBase, id: 'd-withdrawn', title: 'Use a monorepo', status: 'withdrawn' },
+]
+
+describe('retrospective form', () => {
+  test('lists unfinished Work Items and keeps every saved row', () => {
+    const saved: ProjectRetrospective = {
+      teamId: 't',
+      projectId: 'p',
+      status: 'draft',
+      summary: 'Late but done.',
+      lessons: [],
+      unfinishedWorkItems: [{ workItemId: 'open', title: 'Write the manual', disposition: 'moved', destinationProjectId: 'next' }],
+      revision: 1,
+      updatedAt: '2026-12-03T00:00:00.000Z',
+    }
+    expect(createRetrospectiveForm(saved, workItems).unfinished).toEqual([
+      { workItemId: 'open', title: 'Write the manual', disposition: 'moved', destinationProjectId: 'next' },
+    ])
+    expect(createRetrospectiveForm(null, workItems).unfinished[0]?.disposition).toBe('left-open')
+    // Once the Work Item was moved as recorded it leaves this Project, but its saved row stays.
+    const afterMove = createRetrospectiveForm(saved, workItems.filter((item) => item.id !== 'open'))
+    expect(afterMove.unfinished).toEqual(saved.unfinishedWorkItems.map((item) => ({ ...item, destinationProjectId: 'next' })))
+    // Without Work Item read access only the saved rows are listed.
+    expect(createRetrospectiveForm(saved, undefined).unfinished).toHaveLength(1)
+  })
+
+  test('adds Work Items that load later without dropping edits, and counts those over the limit', () => {
+    const edited = { ...createRetrospectiveForm(null, undefined), summary: 'Edited while Work Items failed' }
+    const merged = mergeUnfinishedWorkItems(edited, workItems)
+    expect(merged.summary).toBe('Edited while Work Items failed')
+    expect(merged.unfinished.map((item) => item.workItemId)).toEqual(['open'])
+    expect(mergeUnfinishedWorkItems(merged, workItems)).toBe(merged)
+
+    const many = Array.from({ length: 103 }, (_, index) => createWorkItem({ id: `w${index}`, title: `W${index}`, statusCategory: 'started' }))
+    const full = createRetrospectiveForm(null, many)
+    expect(full.unfinished).toHaveLength(100)
+    expect(countUnlistedUnfinished(full, many)).toBe(3)
+  })
+
+  test('drafts change lessons from issues and approved change requests, keep lessons from active decisions, once', () => {
+    const form = createRetrospectiveForm(null, [])
+    const drafts = draftRetrospectiveLessons(form, raidEntries, decisions)
+    expect(drafts.map((lesson) => [lesson.kind, lesson.text, lesson.evidence[0]?.id])).toEqual([
+      ['change', 'Scope grew late', 'issue-1'],
+      ['change', 'Move launch a week', 'cr-approved'],
+      ['keep', 'Release weekly', 'd-active'],
+    ])
+    expect(draftRetrospectiveLessons({ ...form, lessons: drafts }, raidEntries, decisions)).toEqual([])
+  })
+
+  test('builds the save body without blank lessons and flags a move without a destination', () => {
+    const form = createRetrospectiveForm(null, workItems)
+    const blank = createEmptyRetrospectiveLesson('keep')
+    const withMove = {
+      ...form,
+      summary: '  Done. ',
+      lessons: [blank, { ...createEmptyRetrospectiveLesson('change'), text: ' Plan docs earlier ' }],
+      unfinished: form.unfinished.map((item) => ({ ...item, disposition: 'moved' as const })),
+    }
+    expect(findRetrospectiveFormProblem(withMove)).toBe('missing-destination')
+    expect(createRetrospectiveInput(withMove, true)).toEqual({
+      summary: 'Done.',
+      lessons: [{ kind: 'change', text: 'Plan docs earlier', evidence: [] }],
+      unfinishedWorkItems: [{ workItemId: 'open', disposition: 'moved', destinationProjectId: '' }],
+      confirmed: true,
+    })
+  })
+})
+
+/**
+ * Renders the closure screen with defaults.
+ *
+ * @param overrides - Props that differ from the defaults.
+ * @returns Rendered HTML.
+ */
+function renderView(overrides: Partial<ProjectClosureViewProps> = {}) {
+  const props: ProjectClosureViewProps = {
+    projectName: 'Refero',
+    isClosed: false,
+    canEdit: true,
+    savedStatus: { kind: 'none' },
+    form: createRetrospectiveForm(null, workItems),
+    tags: '',
+    isDirty: false,
+    isBusy: false,
+    hasMissingDestination: false,
+    evidenceOptions: [],
+    destinationOptions: [],
+    recordsLoaded: true,
+    recordsUnavailable: false,
+    unlistedUnfinishedCount: 0,
+    workItemsUnavailable: false,
+    onReloadRecords: () => undefined,
+    overviewHref: '/projects/refero/overview?teamId=core-team',
+    t: createTranslator('ja'),
+    onFormChange: () => undefined,
+    onTagsChange: () => undefined,
+    onDraftFromRecords: () => undefined,
+    onAddLesson: () => undefined,
+    onSave: () => undefined,
+    onClose: () => undefined,
+    ...overrides,
+  }
+  return renderToStaticMarkup(<MemoryRouter><ProjectClosureView {...props} /></MemoryRouter>)
+}
+
+describe('ProjectClosureView', () => {
+  test('warns that closing without a confirmed retrospective leaves the precedent unreviewed', () => {
+    const html = renderView()
+    expect(html).toContain('終結とふりかえり')
+    expect(html).toContain('次は変えること')
+    expect(html).toContain('次も続けること')
+    expect(html).toContain('終わっていない仕事（1 件）')
+    expect(html).toContain('前例に「当時の確認なし」と出ます')
+    expect(html).not.toMatch(/data-testid="project-closure-close"[^>]*disabled=""/u)
+  })
+
+  test('holds closing until edits are saved and shows who confirmed', () => {
+    const html = renderView({ isDirty: true, savedStatus: { kind: 'confirmed', by: '佐藤 花子', at: '2026/12/3 10:00' } })
+    expect(html).toContain('佐藤 花子 が 2026/12/3 10:00 に確認済み')
+    expect(html).toContain('保存していない変更があります')
+    expect(html).toMatch(/disabled=""[^>]*data-testid="project-closure-close"|data-testid="project-closure-close"[^>]*disabled=""/u)
+  })
+
+  test('says when the records or Work Items could not be read', () => {
+    const html = renderView({ recordsLoaded: false, recordsUnavailable: true, unlistedUnfinishedCount: 3, workItemsUnavailable: true })
+    expect(html).toContain('ほかに 3 件の終わっていない仕事')
+    expect(html).toContain('data-testid="project-closure-records-reload"')
+    expect(html).toContain('data-testid="project-closure-work-items-unavailable"')
+    expect(html).toContain('data-testid="project-closure-work-items-reload"')
+    expect(html).toMatch(/data-testid="project-closure-draft"[^>]*disabled=""|disabled=""[^>]*data-testid="project-closure-draft"/u)
+  })
+
+  test('lets a viewer read without actions', () => {
+    const html = renderView({ canEdit: false })
+    expect(html).not.toContain('data-testid="project-closure-actions"')
+    expect(html).not.toContain('data-testid="project-closure-draft"')
+  })
+})

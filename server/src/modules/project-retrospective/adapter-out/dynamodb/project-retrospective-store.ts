@@ -142,6 +142,7 @@ export class DynamoDbProjectRetrospectiveStore implements ProjectRetrospectiveSt
       ),
       metadata: { projectId: input.projectId, teamId: input.teamId },
     })
+    const transactionSize = 1 + input.callerAuthorization.length + (audit ? 1 : 0)
     try {
       await this.client.send(new TransactWriteCommand({
         TransactItems: [
@@ -169,10 +170,7 @@ export class DynamoDbProjectRetrospectiveStore implements ProjectRetrospectiveSt
         ],
       }))
     } catch (error) {
-      if (isTransactionCanceled(error)) {
-        throw new ProjectDataError(409, 'ProjectRetrospectiveConflict', 'The retrospective or your permissions changed. Reload and try again.')
-      }
-      throw new ProjectDataError(502, 'ProjectRetrospectiveStorageFailure', 'Retrospective storage request failed.')
+      storageFailure(error, transactionSize)
     }
     return input.next
   }
@@ -268,14 +266,73 @@ function requireCallerAuthorization(checks: readonly unknown[]) {
   }
 }
 
+/** DynamoDB cancellation codes that mean the request may succeed if retried. */
+const TRANSIENT_CANCELLATION_CODES = ['TransactionConflict', 'ProvisionedThroughputExceeded', 'ThrottlingError']
+
+/** SDK error names that mean the request may succeed if retried. */
+const TRANSIENT_ERROR_NAMES = [
+  'ProvisionedThroughputExceededException',
+  'ThrottlingException',
+  'RequestLimitExceeded',
+  'InternalServerError',
+  'TransactionInProgressException',
+  'TimeoutError',
+]
+
 /**
- * Tells whether a DynamoDB error is a canceled transaction.
+ * Reads the cancellation reason codes of a cancelled transaction.
  *
- * @param error - Thrown error.
- * @returns Whether a condition or a concurrent write canceled the transaction.
+ * @param error - Thrown SDK error.
+ * @returns The codes in transaction order, or `undefined` for any other error.
  */
-function isTransactionCanceled(error: unknown) {
-  return typeof error === 'object' && error !== null && 'name' in error && error.name === 'TransactionCanceledException'
+function readCancellationCodes(error: unknown): (string | undefined)[] | undefined {
+  if (
+    typeof error !== 'object' ||
+    error === null ||
+    !('name' in error) ||
+    error.name !== 'TransactionCanceledException' ||
+    !('CancellationReasons' in error) ||
+    !Array.isArray(error.CancellationReasons)
+  ) {
+    return undefined
+  }
+  return error.CancellationReasons.map((reason: unknown) =>
+    typeof reason === 'object' && reason !== null && 'Code' in reason ? String(reason.Code) : undefined)
+}
+
+/**
+ * Maps a failed save to a Project data error. A transaction cancelled only by failed conditions
+ * (the revision or a caller fence) is a conflict; one cancelled by throttling or a competing
+ * transaction is retryable; anything else is a storage failure.
+ *
+ * @param error - Thrown SDK error.
+ * @param transactionSize - Number of items in the transaction.
+ * @returns Never; always throws.
+ */
+function storageFailure(error: unknown, transactionSize: number): never {
+  const codes = readCancellationCodes(error)
+  if (codes && codes.length === transactionSize) {
+    const isConditionOrNone = (code: string | undefined) => code === 'None' || code === 'ConditionalCheckFailed'
+    const isTransient = (code: string | undefined) => code !== undefined && TRANSIENT_CANCELLATION_CODES.includes(code)
+    if (codes.includes('ConditionalCheckFailed') && codes.every(isConditionOrNone)) {
+      throw new ProjectDataError(409, 'ProjectRetrospectiveConflict', 'The retrospective or your permissions changed. Reload and try again.')
+    }
+    if (codes.some(isTransient) && codes.every((code) => isConditionOrNone(code) || isTransient(code))) {
+      throw retryableFailure()
+    }
+  }
+  const name = typeof error === 'object' && error !== null && 'name' in error ? error.name : undefined
+  if (typeof name === 'string' && TRANSIENT_ERROR_NAMES.includes(name)) throw retryableFailure()
+  throw new ProjectDataError(502, 'ProjectRetrospectiveStorageFailure', 'Retrospective storage request failed.')
+}
+
+/**
+ * Creates the error for a storage failure that may succeed when retried.
+ *
+ * @returns The error.
+ */
+function retryableFailure() {
+  return new ProjectDataError(503, 'ProjectRetrospectiveRetryable', 'Retrospective storage is temporarily unavailable.')
 }
 
 /**

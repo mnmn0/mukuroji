@@ -1,8 +1,22 @@
-import type { ProjectDecisionEntryResponse, ProjectRetrospectiveResponse } from '@mukuroji/contracts'
+import type {
+  EnterprisePermissionId,
+  ProjectDecisionEntryResponse,
+  ProjectRaidEntryResponse,
+  ProjectRetrospectiveResponse,
+} from '@mukuroji/contracts'
 import { afterEach, expect, test } from 'bun:test'
 import { createApiTestHarness } from '../../../../api/test-support/api-test-harness'
+import { InMemoryEnterpriseIdentityClient } from '../../../enterprise-identity/enterprise-identity'
 
-const { app, configureFakeProjectClients, getTestAppDependencies, resetTestApp } = createApiTestHarness()
+const {
+  app,
+  configureFakeProjectClients,
+  createAccessToken,
+  getTestAppDependencies,
+  resetTestApp,
+  setTestAppDependencies,
+  withTestEnvironment,
+} = createApiTestHarness()
 
 afterEach(() => {
   resetTestApp()
@@ -138,4 +152,118 @@ test('lets a viewer read but not save the retrospective', async () => {
     retrospective: { summary: '', lessons: [], unfinishedWorkItems: [], confirmed: true },
   })
   expect(save.status).toBe(403)
+})
+
+test('refuses a destination outside the Team even for a Workspace administrator', async () => {
+  configureFakeProjectClients(true, { role: 'manager', workspaceRole: 'member', systemAdminMemberKeys: ['demo@example.com'] })
+  const { projectId, workItem } = await readProject()
+  const path = `/api/teams/core-team/projects/${projectId}/retrospective`
+  const save = await request(path, 'PUT', {
+    expectedRevision: 0,
+    retrospective: {
+      summary: '',
+      lessons: [],
+      unfinishedWorkItems: [{ workItemId: workItem.id, disposition: 'moved', destinationProjectId: 'no-such-project' }],
+      confirmed: false,
+    },
+  })
+  expect(save.status).toBe(400)
+})
+
+/** Environment that turns the test session into an Enterprise session. */
+const enterpriseEnvironment = {
+  COGNITO_CLIENT_ID: 'mukuroji-main-client',
+  COGNITO_ENTERPRISE_IDP_NAME: 'EnterpriseOidc',
+  COGNITO_SSO_CLIENT_ID: 'mukuroji-sso-client',
+  COGNITO_SSO_REDIRECT_URI: 'https://app.example.com/api/auth/sso/callback',
+  COGNITO_HOSTED_UI_DOMAIN: 'https://mukuroji.auth.ap-northeast-1.amazoncognito.com',
+  ENTERPRISE_SSO_STATE_SECRET: 'test-sso-state-secret-with-at-least-32-characters',
+}
+
+/**
+ * Grants the demo user one custom Enterprise role on the `refero` Project only.
+ *
+ * @param permissions - Permissions of the role.
+ */
+function grantEnterpriseProjectPermissions(permissions: EnterprisePermissionId[]) {
+  const workspaceId = 'user#demo@example.com'
+  const identity = new InMemoryEnterpriseIdentityClient()
+  const readSnapshot = identity.getSnapshot.bind(identity)
+  identity.getSnapshot = async (currentWorkspaceId) => ({
+    ...await readSnapshot(currentWorkspaceId),
+    customRoles: [{
+      workspaceId,
+      roleId: 'custom:closer',
+      name: 'Closer',
+      permissions,
+      guestAssignable: false,
+      revision: 1,
+      createdAt: '2026-01-01T00:00:00.000Z',
+      updatedAt: '2026-01-01T00:00:00.000Z',
+    }],
+    roleAssignments: [{
+      workspaceId,
+      assignmentId: 'refero-grant',
+      principalKind: 'member',
+      principalId: 'demo@example.com',
+      roleId: 'custom:closer',
+      scope: { workspaceId, kind: 'project', targetId: 'refero', parentTeamId: 'core-team' },
+      source: 'direct',
+    }],
+  })
+  setTestAppDependencies({ enterpriseIdentity: identity })
+}
+
+/**
+ * Sends a request as an Enterprise session.
+ *
+ * @param path - Request path.
+ * @param method - HTTP method.
+ * @param body - JSON body, if any.
+ * @returns The response.
+ */
+function requestAsEnterprise(path: string, method = 'GET', body?: unknown) {
+  return app.request(path, {
+    method,
+    headers: {
+      Authorization: `Bearer ${createAccessToken([], { client_id: 'mukuroji-main-client', token_use: 'access' })}`,
+      ...(body === undefined ? {} : { 'Content-Type': 'application/json', 'Idempotency-Key': `enterprise-${method}-${path}` }),
+    },
+    ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+  })
+}
+
+test('copies a risk log title only for an Enterprise manager who can read the log', async () => {
+  await withTestEnvironment(enterpriseEnvironment, async () => {
+    configureFakeProjectClients(true, {
+      workspaceRole: 'member',
+      projectAccesses: [],
+      teamProjects: [{ id: 'refero', name: 'Refero', tone: 'blue' }],
+    })
+    grantEnterpriseProjectPermissions(['projects.read', 'projects.write', 'projects.manage'])
+    const created = await requestAsEnterprise('/api/teams/core-team/projects/refero/raid-log/entries', 'POST', {
+      entry: { kind: 'issue', title: 'Hidden scope', impact: 3, status: 'open' },
+    })
+    expect(created.status).toBe(201)
+    const entry = (await created.json() as ProjectRaidEntryResponse).entry
+    const body = {
+      expectedRevision: 0,
+      retrospective: {
+        summary: '',
+        lessons: [{ kind: 'change', text: 'Scope earlier', evidence: [{ kind: 'raid', id: entry.id }] }],
+        unfinishedWorkItems: [],
+        confirmed: false,
+      },
+    }
+    const path = '/api/teams/core-team/projects/refero/retrospective'
+
+    grantEnterpriseProjectPermissions(['projects.manage'])
+    const refused = await requestAsEnterprise(path, 'PUT', body)
+    expect(refused.status).toBe(400)
+
+    grantEnterpriseProjectPermissions(['projects.read', 'projects.manage'])
+    const accepted = await requestAsEnterprise(path, 'PUT', body)
+    expect(accepted.status).toBe(200)
+    expect((await accepted.json() as ProjectRetrospectiveResponse).retrospective?.lessons[0]?.evidence[0]?.label).toBe('Hidden scope')
+  })
 })

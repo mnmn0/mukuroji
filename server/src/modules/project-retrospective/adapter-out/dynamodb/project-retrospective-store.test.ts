@@ -90,14 +90,32 @@ test('writes the row, the caller fences, and the audit event in one transaction 
     ExpressionAttributeValues: { ':revision': 1 },
   })
 
-  const canceled = createClient(() => {
-    throw Object.assign(new Error('canceled'), { name: 'TransactionCanceledException' })
-  })
-  await expect(new DynamoDbProjectRetrospectiveStore('planning', canceled.client).save({
-    ...scope,
-    previous: null,
-    next: retrospective,
-    callerAuthorization,
-    auditContext,
-  })).rejects.toMatchObject({ status: 409 })
+})
+
+test('tells a failed condition from a transient cancellation', async () => {
+  /**
+   * Saves through a client whose transaction is cancelled with the given reason codes.
+   *
+   * @param codes - Cancellation reason per transaction item.
+   * @returns The rejected save.
+   */
+  const saveCancelled = (codes: string[]) => {
+    const canceled = createClient(() => {
+      throw Object.assign(new Error('canceled'), {
+        name: 'TransactionCanceledException',
+        CancellationReasons: codes.map((Code) => ({ Code })),
+      })
+    })
+    return new DynamoDbProjectRetrospectiveStore('planning', canceled.client).save({
+      ...scope,
+      previous: null,
+      next: retrospective,
+      callerAuthorization,
+      auditContext,
+    })
+  }
+  const others = callerAuthorization.map(() => 'None')
+  await expect(saveCancelled(['ConditionalCheckFailed', ...others])).rejects.toMatchObject({ status: 409 })
+  await expect(saveCancelled(['TransactionConflict', ...others])).rejects.toMatchObject({ status: 503 })
+  await expect(saveCancelled(['ValidationError', ...others])).rejects.toMatchObject({ status: 502 })
 })

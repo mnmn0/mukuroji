@@ -21,12 +21,18 @@ Project を終結する前に、記録から教訓を確かめて残し、数年
    確かめた人と時刻（`confirmed` のときだけ）。保存のたびに確かめたかどうかを送り、確かめない保存は下書きに戻す。
 3. 根拠は意思決定ログの決定、リスク・課題・変更要求、Work Item の3種類を ID で指す。サーバーが保存の時点で、その記録がこの
    Project のものであり呼び出し元が読めることを確かめ、記録の題名を写して残す。クライアントの送った題名は使わない。
+   決定とリスク・課題・変更要求の題名は、Enterprise では `projects.read` を持つ呼び出し元のときだけ写す。写しは制御文字を除き
+   Work Item の題名と同じくコードポイントで数えて 256 文字までに切って保存し、保存した行が必ず読み戻せるようにする。`moved` の行き先は、Workspace 管理者でも
+   同じ Team の directory にある Project でなければ断る。
+   前に保存した行き先の行は、行き先が変わらないかぎり保存済みの写しのまま残し、もう一度は確かめない（記録どおり Work Item を
+   移すと、その Work Item はこの Project のものではなくなるため）。
    題名は写しなので、記録が後で消えたり変わったりしても fence は置かない（Work Item が 100 件を超えると transaction に入らない）。
    ドキュメントは閲覧範囲が Project の閲覧者と一致しないので、根拠にしない。
 4. 読み取りは charter と同じく Project の viewer（Enterprise は `projects.read`）、保存は Project を終結できる人と同じく
    Workspace 管理者か Project の manager（Enterprise は `projects.manage`）。書き込みには呼び出し元の権限と Team・Project が
    アーカイブされていないことの fence を同じ transaction に入れ、`project.retrospective_saved` / `project.retrospective_confirmed`
-   の audit event を残す。要約・教訓・行き先は値を伏せ、変わったことだけを残す。
+   の audit event を残す。要約・教訓・行き先は値を伏せ、変わったことだけを残す。transaction が条件の失敗だけで取り消されたときは 409、
+   throttling や競合する transaction で取り消されたときは再試行できる 503 にする。
 5. タグはふりかえりに持たせず、charter の tags を使う。終結の画面は charter の tags を直す。
 6. 終結は今の lifecycle の遷移（`closed`）のままで、ふりかえりの有無を条件にしない。前例は、ふりかえりがない、または `draft` の
    Project を「当時の確認なし」として出す。
@@ -51,4 +57,6 @@ Project を終結する前に、記録から教訓を確かめて残し、数年
   Work Item の題名の写しは見える。
 - 記録の題名は保存時点の写しなので、後で記録の題名を直しても前例には古い題名が出る。再保存で新しくなる。
 - 消える前に移す記録（自動保存の版が 180 日で消えるドキュメントなど）はこの変更では扱わない。
-- 利用者ガイドは `docs/guide/pm.md` を画面と同じ PR で更新する。
+- Web に `/projects/:projectId/closure`（終結とふりかえり）を足し、権限タブの「終結にする」はこの画面へのリンクにした。
+  終結の確認ダイアログはこの画面に置き換えた。
+- 利用者ガイドは `docs/guide/pm.md` を更新した。
