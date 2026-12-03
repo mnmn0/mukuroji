@@ -32,6 +32,8 @@ export type StoredCalendarConnection = {
   status: Exclude<CalendarConnectionStatus, 'not-connected'>
   /** Last successful read in ISO 8601. */
   readAt?: string
+  /** When the read that wrote this state started, in ISO 8601; an older read cannot replace it. */
+  readStartedAt?: string
   /** Account the events were read from. */
   accountName?: string
 }
@@ -75,6 +77,11 @@ export type CalendarTimeOffReadResult = {
   accountName?: string
   /** Events read as time off; ignored unless the read succeeded. */
   entries: StoredCalendarTimeOffEntry[]
+  /**
+   * When the read started, in ISO 8601. A read that started before the stored one is dropped, so a
+   * slow scheduled read cannot overwrite a newer on-demand read of the same calendar.
+   */
+  startedAt?: string
 }
 
 /**
@@ -157,7 +164,8 @@ export class MemberTimeOffService implements MemberTimeOffReader {
   /**
    * Replaces the time off read from one calendar. A failed read keeps the earlier events and
    * records only the new state; exclusions of events that no longer exist are dropped. A read
-   * whose events would not fit beside the other calendar's is stored as a failed read.
+   * whose events would not fit beside the other calendar's is stored as a failed read, and a read
+   * that started before the stored one is dropped.
    *
    * @param workspaceId - Workspace identifier.
    * @param memberId - Member whose calendar was read.
@@ -176,6 +184,7 @@ export class MemberTimeOffService implements MemberTimeOffReader {
       const record = await this.repository.get(workspaceId, memberId)
       const timestamp = this.now().toISOString()
       const previous = record.connections.find((connection) => connection.source === source)
+      if (result.startedAt && previous?.readStartedAt && previous.readStartedAt > result.startedAt) return record
       const kept = record.entries.filter((entry) => entry.source !== source).length
       // A read that would not fit is refused as a failed read, so no stored absence is dropped.
       const entries = read && kept + read.length <= MAX_ENTRIES ? read : undefined
@@ -185,6 +194,7 @@ export class MemberTimeOffService implements MemberTimeOffReader {
         status,
         ...(entries ? { readAt: timestamp } : previous?.readAt ? { readAt: previous.readAt } : {}),
         ...((result.accountName ?? previous?.accountName) ? { accountName: result.accountName ?? previous?.accountName } : {}),
+        ...((result.startedAt ?? previous?.readStartedAt) ? { readStartedAt: result.startedAt ?? previous?.readStartedAt } : {}),
       }
       const nextEntries = entries
         ? [...record.entries.filter((entry) => entry.source !== source), ...entries]
@@ -492,6 +502,7 @@ function isStoredConnection(value: unknown): value is StoredCalendarConnection {
     isCalendarTimeOffSource(value.source) &&
     (value.status === 'connected' || value.status === 'needs-reauth' || value.status === 'failed') &&
     (value.readAt === undefined || typeof value.readAt === 'string') &&
+    (value.readStartedAt === undefined || typeof value.readStartedAt === 'string') &&
     (value.accountName === undefined || typeof value.accountName === 'string')
 }
 

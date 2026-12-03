@@ -208,6 +208,7 @@ export class CalendarTimeOffRefresher {
     const result: CalendarTimeOffRefreshResult = { read: 0, failed: 0 }
     for (const reader of this.readers) {
       let read: CalendarTimeOffReadResult | undefined
+      const startedAt = this.now().toISOString()
       try {
         read = await reader.read(workspaceId, member, window)
       } catch (error) {
@@ -217,7 +218,8 @@ export class CalendarTimeOffRefresher {
         read = { status: 'failed', entries: [] }
       }
       if (!read) continue
-      await this.timeOff.replaceSource(workspaceId, member.memberId, reader.source, read)
+      // The start time fences the write: a read that started earlier and finishes later is dropped.
+      await this.timeOff.replaceSource(workspaceId, member.memberId, reader.source, { ...read, startedAt })
       if (read.status === 'connected') result.read += 1
       else result.failed += 1
     }
