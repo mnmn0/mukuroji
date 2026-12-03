@@ -9211,6 +9211,14 @@ test.describe('authenticated task page', () => {
       { expectedRevision: 0, state: 'on-hold' },
       { expectedRevision: 2, state: 'closed' },
     ])
+    // Tags edited after closing save against the charter revision the close produced.
+    await page.getByTestId('project-closure-tags').fill('問い合わせ')
+    await page.getByTestId('project-closure-save-draft').click()
+    await expect(page.getByTestId('project-closure-message')).toContainText('下書きを保存しました。')
+    expect(charterUpdates[1]).toEqual(expect.objectContaining({
+      expectedRevision: 3,
+      charter: expect.objectContaining({ tags: ['問い合わせ'] }),
+    }))
   })
 
   for (const landing of ['after-return', 'while-away'] as const) {

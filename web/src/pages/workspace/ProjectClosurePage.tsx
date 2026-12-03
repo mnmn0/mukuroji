@@ -1,4 +1,3 @@
-import { PROJECT_CHARTER_TAG_SEPARATOR_PATTERN } from '@mukuroji/contracts'
 import { useMemo } from 'react'
 import { useParams, useSearchParams } from 'react-router'
 import { useProjectIssues } from '../../issues/queries/useWorkItems'
@@ -95,16 +94,18 @@ export function ProjectClosurePage() {
   }
 
   /**
-   * Saves the charter tags and returns them as stored.
+   * Saves the charter tags against the revision the closure screen read them at.
    *
    * @param tags - Comma-separated tags typed on the closure screen.
-   * @returns The stored tags, comma-separated.
+   * @param charterRevision - Charter revision the tags were read at.
+   * @returns The stored tags, comma-separated, and the new charter revision.
+   * @throws ProjectDirectoryApiError 409 when the charter changed since then.
    */
-  const saveTags = async (tags: string) => {
+  const saveTags = async (tags: string, charterRevision: number) => {
     const values = { ...createProjectCharterFormValues(charterState.charter), tags }
-    const next = await charter.save(createProjectCharterUpdateInput(values, charterState.revision))
-    return next?.charter.tags.join(', ')
-      ?? tags.split(PROJECT_CHARTER_TAG_SEPARATOR_PATTERN).map((tag) => tag.trim()).filter(Boolean).join(', ')
+    const next = await charter.save(createProjectCharterUpdateInput(values, charterRevision))
+    if (!next) throw new Error('The charter is not loaded.')
+    return { tags: next.charter.tags.join(', '), charterRevision: next.revision }
   }
 
   return (
@@ -118,6 +119,7 @@ export function ProjectClosurePage() {
           destinationOptions={destinationOptions}
           evidenceOptions={evidenceOptions}
           initialRetrospective={retrospective.data.retrospective}
+          initialCharterRevision={charterState.revision}
           initialTags={charterState.charter.tags.join(', ')}
           isClosed={charterState.lifecycleState === 'closed'}
           isConflict={isConflict}
@@ -130,9 +132,7 @@ export function ProjectClosurePage() {
           recordsUnavailable={Boolean(raidLog.error || decisionLog.error)}
           workItems={teamWorkItems}
           onReloadRecords={reloadRecords}
-          onClose={async () => {
-            await charter.transition(charterState.revision, 'closed')
-          }}
+          onClose={async () => (await charter.transition(charterState.revision, 'closed'))?.revision}
           onSaveRetrospective={saveRetrospective}
           onSaveTags={saveTags}
         />

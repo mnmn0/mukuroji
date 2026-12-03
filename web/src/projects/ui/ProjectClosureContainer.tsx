@@ -60,10 +60,15 @@ export type ProjectClosureContainerProps = {
   t: (key: MessageKey) => string
   /** Saves the retrospective and resolves with the stored response. */
   onSaveRetrospective: (request: SaveProjectRetrospectiveRequest) => Promise<ProjectRetrospectiveResponse>
-  /** Saves the charter tags and resolves with the stored comma-separated tags. */
-  onSaveTags: (tags: string) => Promise<string>
-  /** Moves the Project to closed. */
-  onClose: () => Promise<void>
+  /** Charter revision the initial tags were read at. */
+  initialCharterRevision: number
+  /**
+   * Saves the charter tags against the revision they were read at, so another manager's change
+   * answers a conflict instead of being overwritten.
+   */
+  onSaveTags: (tags: string, charterRevision: number) => Promise<{ tags: string; charterRevision: number }>
+  /** Moves the Project to closed and resolves with the new charter revision. */
+  onClose: () => Promise<number | undefined>
   /** Tells whether a failed request lost a race with another change. */
   isConflict: (error: unknown) => boolean
 }
@@ -122,6 +127,7 @@ export function ProjectClosureContainer(props: ProjectClosureContainerProps) {
   const [form, setForm] = useState(() => createRetrospectiveForm(props.initialRetrospective, props.workItems))
   const [tags, setTags] = useState(props.initialTags)
   const [baseline, setBaseline] = useState(() => createBaseline(props.initialRetrospective, form, props.initialTags))
+  const [charterRevision, setCharterRevision] = useState(props.initialCharterRevision)
   const [isBusy, setIsBusy] = useState(false)
   const [message, setMessage] = useState<ProjectClosureMessage>()
 
@@ -142,9 +148,10 @@ export function ProjectClosureContainer(props: ProjectClosureContainerProps) {
       setForm(nextForm)
       setBaseline(createBaseline(response.retrospective, nextForm, baseline.tags))
       if (tags !== baseline.tags) {
-        const savedTags = await props.onSaveTags(tags)
-        setTags(savedTags)
-        setBaseline(createBaseline(response.retrospective, nextForm, savedTags))
+        const saved = await props.onSaveTags(tags, charterRevision)
+        setTags(saved.tags)
+        setCharterRevision(saved.charterRevision)
+        setBaseline(createBaseline(response.retrospective, nextForm, saved.tags))
       }
       setMessage({ kind: 'success', text: t(confirmed ? 'projects.closure.saved.confirmed' : 'projects.closure.saved.draft') })
     } catch (error) {
@@ -159,7 +166,9 @@ export function ProjectClosureContainer(props: ProjectClosureContainerProps) {
     setIsBusy(true)
     setMessage(undefined)
     try {
-      await props.onClose()
+      const nextCharterRevision = await props.onClose()
+      // Closing moves the charter revision, so tags edited afterwards save against it.
+      if (nextCharterRevision !== undefined && tags === baseline.tags) setCharterRevision(nextCharterRevision)
       setMessage({ kind: 'success', text: t('projects.closure.closed') })
     } catch (error) {
       setMessage({ kind: 'error', text: t(props.isConflict(error) ? 'projects.closure.error.conflict' : 'projects.closure.error.close') })
