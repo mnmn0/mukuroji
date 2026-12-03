@@ -58,7 +58,7 @@ function createFixture(
   idempotency?: TimeTrackingIdempotencyPort,
   ownActions: { actions: OwnWorkItemAction[]; complete: boolean } = { actions: [], complete: true },
   unrecordableWorkItemIds: ReadonlySet<string> = new Set(),
-  viewerOnlyTeamIds: ReadonlySet<string> = new Set(),
+  unlistedTeamIds: ReadonlySet<string> = new Set(),
   accessibleProjectIds: ReadonlySet<string> | undefined = undefined,
 ) {
   const service = new TimeTrackingService(new InMemoryTimeTrackingRepository(), {
@@ -74,14 +74,12 @@ function createFixture(
     authenticate: async () => ({ directoryId: 'workspace-1', userKey: 'member-1' }),
     requireWrite: () => {},
     requireTeamPermission: async () => {},
-    listTimeTrackingTeams: async (_principal, minimum) => [
-      { teamId: 'team-1', name: 'Team 1' },
-      ...[...viewerOnlyTeamIds].map((teamId) => ({ teamId, name: teamId })),
-    ].filter((team) => minimum === 'viewer' || !viewerOnlyTeamIds.has(team.teamId)),
+    // Teams in `unlistedTeamIds` belong to the Workspace but are never permitted to the caller here.
+    listTimeTrackingTeams: async () => [{ teamId: 'team-1', name: 'Team 1' }],
     canManageRates: async () => canManageRates,
     canManageWholeTeam: async () => canManageRates,
     canManageWorkspacePeriods: async () => false,
-    listWorkspaceTeams: async () => [],
+    listWorkspaceTeams: async () => [{ teamId: 'team-1', name: 'Team 1' }, ...[...unlistedTeamIds].map((teamId) => ({ teamId, name: teamId }))],
     getAccessibleProjectIds: async () => accessibleProjectIds,
     getManagedProjectIds: async () => undefined,
     verifyProject: async () => {},
@@ -143,7 +141,7 @@ describe('createTimeTrackingRouter', () => {
     ])
   })
 
-  test('counts time recorded in a Team the member can now only read toward the full day', async () => {
+  test('counts time recorded in a Team the caller is not permitted here toward the full day', async () => {
     const { router } = createFixture(false, undefined, {
       complete: true,
       actions: [{ teamId: 'team-1', workItemId: 'work-item-1', occurredAt: '2026-08-03T15:00:00.000Z', source: 'status' }],

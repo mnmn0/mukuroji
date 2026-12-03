@@ -611,18 +611,19 @@ export function createTimeTrackingRouter<Principal extends TimeTrackingPrincipal
         throw new TimeTrackingError(400, 'InvalidTimeRange', 'The candidate period must not exceed 31 days.')
       }
       const timeZone = readCandidateTimeZone(context.req.query('timeZone'))
-      // Time already recorded counts toward the day in every Team the caller can still read, in every
-      // Project of it, while candidates come only from Teams where the caller records time. The
-      // recorded time is only summed into the day and never returned, so a Project the caller can no
-      // longer read still fills the caller's own day.
-      const readableTeams = await dependencies.listTimeTrackingTeams(principal, 'viewer')
+      // The caller's own recorded time counts toward the day in every Team of the Workspace, whatever
+      // the caller can read there now, while candidates come only from Teams where the caller
+      // records time. The recorded time is only summed into the day and never returned, so a Team or
+      // Project the caller can no longer read, or reads only through another grant, still fills the
+      // caller's own day.
+      const workspaceTeams = await dependencies.listWorkspaceTeams(principal)
       const teams = await dependencies.listTimeTrackingTeams(principal, 'member')
       const recorded: RecordedDayMinutes[] = []
       // Recorded time is read over whole local days around the period, so an entry earlier on the
       // first or later on the last day still suppresses a candidate and counts toward the day.
       const recordedFrom = new Date(Date.parse(from) - RECORDED_TIME_MARGIN_MS).toISOString()
       const recordedTo = new Date(Date.parse(to) + RECORDED_TIME_MARGIN_MS).toISOString()
-      for (const team of readableTeams) {
+      for (const team of workspaceTeams) {
         const entries = await dependencies.getTimeTracking().listAllEntries({
           workspaceId: principal.directoryId,
           teamId: team.teamId,
