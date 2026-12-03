@@ -591,6 +591,11 @@ describe('MyWeekTimeSection', () => {
     expect(html).toContain(en('timeTracking.myTime.candidates.incomplete'))
   })
 
+  test('says some actions were not read even on a week without rows', () => {
+    const empty = { ...fixtureWeek('draft'), rows: [], candidates: { items: [], minutesByDay: {}, totalMinutes: 0, complete: false } }
+    expect(renderTimeSection(empty)).toContain(en('timeTracking.myTime.candidates.incomplete'))
+  })
+
   test('shows nothing about candidates in a week without any', () => {
     const html = renderTimeSection(fixtureWeek('draft'))
     expect(html).not.toContain('data-testid="my-week-candidates"')

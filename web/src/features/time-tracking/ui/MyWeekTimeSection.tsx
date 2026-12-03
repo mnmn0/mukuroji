@@ -603,9 +603,10 @@ export function MyWeekTimeSection({
               </tfoot>
             </table>
           </div>
-          <CandidateLegend candidates={week.candidates} t={t} />
         </>
       )}
+      {/* Outside the table, so a read cut short still warns on a week without rows. */}
+      <CandidateLegend candidates={week.candidates} t={t} />
 
       {recordableTeams.length === 0 ? (
         <p className="text-app-meta text-[var(--workbench-muted)]">{t('timeTracking.myTime.time.noRecordableTeam')}</p>
