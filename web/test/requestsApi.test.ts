@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, test } from 'bun:test'
 import {
+  createRequestAttachmentAccess,
   getPublicRequestForm,
   getRequestForm,
   getRequestFormManagementScopes,
@@ -62,6 +63,21 @@ describe('request admin API', () => {
     expect(requests[0]?.url).toBe('/api/request-forms/form-1/publish')
     expect(requests[0]?.init.method).toBe('POST')
     expect(JSON.parse(String(requests[0]?.init.body))).toEqual({ expectedRevision: 7 })
+  })
+  test('creates scan-gated attachment access with stable mutation headers', async () => {
+    const requests = installFetchRecorder([
+      { expiresAt: '2026-07-16T03:00:00.000Z', url: 'https://files.example/signed' },
+    ])
+
+    await createRequestAttachmentAccess('submission/1', 'attachment/1', 'access-token', mutationContext)
+
+    expect(requests[0]?.url).toBe(
+      '/api/request-submissions/submission%2F1/attachments/attachment%2F1/access',
+    )
+    expect(requests[0]?.init.method).toBe('POST')
+    expect(new Headers(requests[0]?.init.headers).get('Idempotency-Key')).toBe(
+      'request-idempotency-1',
+    )
   })
 })
 

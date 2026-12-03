@@ -31,6 +31,7 @@ import {
   triageDecisionShortcuts,
   type TriageDecision,
 } from '../model/decisions'
+import { TriageFormThread, type TriageFormThreadData } from './TriageFormThread'
 import {
   resolveTriageActionShortcut,
   type TriageActionMode,
@@ -77,6 +78,8 @@ export type TriageEntryDetailProps = {
   readonly workItemPersonOptions?: readonly WorkItemPersonOption[]
   /** Mapped custom field values loaded from a form-backed Request submission. */
   readonly initialAcceptCustomFieldValues?: Readonly<Record<string, CustomFieldValue>>
+  /** Requester conversation and attachments of a form-backed request, when readable. */
+  readonly formThread?: TriageFormThreadData
   /** Selected permission-safe entry view. */
   readonly view?: TriageEntryView
   /** Work Item configuration used to label an accepted canonical Work Item. */
@@ -178,6 +181,7 @@ export function TriageEntryDetail({
   workItemConfiguration,
   workItemPersonOptions = [],
   initialAcceptCustomFieldValues,
+  formThread,
   view,
 }: TriageEntryDetailProps) {
   const hasLoadedWorkItemConfiguration = workItemConfiguration !== undefined
@@ -683,6 +687,9 @@ export function TriageEntryDetail({
                 </p>
               ) : null}
             </DetailSection>
+            {formThread && entry.source.kind === 'form' ? (
+              <TriageFormThread locale={locale} t={t} thread={formThread} />
+            ) : null}
             {aiAssistanceEnabled && (accessToken || aiAssistanceController) && (
               entry.capabilities.canAcceptCreate || entry.capabilities.canAssign
             ) ? (

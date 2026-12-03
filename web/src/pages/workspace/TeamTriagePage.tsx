@@ -1,13 +1,15 @@
-import { useMemo } from 'react'
+import { useMemo, useRef } from 'react'
 import { useParams, useSearchParams } from 'react-router'
 import { CustomerApiError } from '../../customers/api'
 import { useCustomers } from '../../customers/queries/useCustomers'
 import { aiAssistanceUiEnabled } from '../../features/ai-assistance/model/aiAssistanceRollout'
 import { isActiveProjectAssignmentCandidate } from '../../projects/api/members'
 import { useTeamProjectMembers } from '../../projects/queries/useProjectMembers'
+import { createRequestAttachmentAccess } from '../../requests/api/attachments'
 import { normalizeRequestSubmission } from '../../requests/model/requestForm'
 import { createMappedConversionCustomFieldValues } from '../../requests/model/requestConversion'
 import { useRequestSubmission } from '../../requests/queries/useRequestIntakeQueries'
+import { createMutationRequestRunner } from '../../shared/api/mutationHeaders'
 import { createTranslator } from '../../shared/i18n/i18n'
 import { TriageApiError } from '../../triage/api'
 import { useTriageMutations } from '../../triage/mutations/useTriageMutations'
@@ -25,6 +27,7 @@ import {
   useTriageQueue,
   useTriageSettings,
 } from '../../triage/queries/useTriageQueries'
+import type { TriageFormThreadData } from '../../triage/ui/TriageFormThread'
 import { TriageWorkbench } from '../../triage/ui/TriageWorkbench'
 import { resolveWorkItemPersonOptions } from '../../work-items/model/workItemDisplay'
 import { useWorkItemConfiguration } from '../../work-items/queries/useWorkItemConfigurations'
@@ -91,8 +94,31 @@ export function TeamTriagePage() {
     workspace.canLoadWorkspaceData &&
       Boolean(activeTeam) &&
       routeState.view === 'queue' &&
-      selectedEntry?.entry.capabilities.canAcceptCreate === true,
+      selectedEntry?.entry.permission.visibility === 'full',
   )
+  const attachmentRunner = useRef(createMutationRequestRunner()).current
+  const formSubmission = formSubmissionQuery.data
+  const accessToken = workspace.accessToken
+  const formThread = useMemo<TriageFormThreadData | undefined>(() => {
+    if (!formSubmission || !accessToken || formSubmission.id !== formSubmissionId) return undefined
+    return {
+      attachments: formSubmission.attachments,
+      messages: formSubmission.messages,
+      onOpenAttachment: async (attachmentId) => {
+        const access = await attachmentRunner.run(
+          `request-attachment-access:${formSubmission.id}:${attachmentId}`,
+          `${formSubmission.id}:${attachmentId}`,
+          (context) => createRequestAttachmentAccess(
+            formSubmission.id,
+            attachmentId,
+            accessToken,
+            context,
+          ),
+        )
+        openInNewTab(access.url)
+      },
+    }
+  }, [accessToken, attachmentRunner, formSubmission, formSubmissionId])
   const initialAcceptCustomFieldValues = useMemo(
     () => createMappedConversionCustomFieldValues(
       formSubmissionQuery.data
@@ -235,6 +261,7 @@ export function TeamTriagePage() {
         eligibleAssigneeIdsByProject={eligibleAssigneeIdsByProject}
         workItemPersonOptions={workItemPersonOptions}
         initialAcceptCustomFieldValues={initialAcceptCustomFieldValues}
+        formThread={formThread}
         onAction={mutation.applyAction}
         onBackToQueue={() => replaceRouteState('queue', null)}
         onCreateCustomerRequest={workspace.canManageCustomerRequests
@@ -292,4 +319,17 @@ function readConfigurationErrorMessage(
     return t('triage.action.permissionDenied')
   }
   return t('triage.settings.saveError')
+}
+
+/**
+ * Opens a short-lived download URL in a new tab without giving the new page access to this one.
+ *
+ * @param url - Signed attachment URL returned by the API.
+ */
+function openInNewTab(url: string) {
+  const link = document.createElement('a')
+  link.href = url
+  link.rel = 'noreferrer noopener'
+  link.target = '_blank'
+  link.click()
 }

@@ -1,5 +1,6 @@
 import type { RequestAttachmentUploadSession, RequestAttachmentUploadInput } from '@mukuroji/contracts'
 import { createMutationHeaders, type MutationRequestContext } from '../../shared/api/mutationHeaders'
+import type { FileVersionAccess } from '../../files/api'
 import { RequestIntakeApiError } from './errors'
 import { readRecord } from '../../shared/api/jsonValidation'
 import { resolveApiBaseUrl } from '../../shared/api/apiBaseUrl'
@@ -7,6 +8,27 @@ import { resolveApiBaseUrl } from '../../shared/api/apiBaseUrl'
 const requestsApiBaseUrl = resolveApiBaseUrl()
 
 const defaultRequestApiErrorMessage = 'Unable to complete the request intake operation.'
+
+/**
+ * Malware scan 済み request attachment の短命 download URL を発行します。
+ */
+export function createRequestAttachmentAccess(
+  submissionId: string,
+  attachmentId: string,
+  accessToken: string,
+  context: MutationRequestContext,
+) {
+  return requestJson<FileVersionAccess>(
+    `${requestsApiBaseUrl}/request-submissions/${encodeURIComponent(submissionId)}/attachments/${encodeURIComponent(attachmentId)}/access`,
+    {
+      accessToken,
+      init: {
+        headers: createMutationHeaders(context),
+        method: 'POST',
+      },
+    },
+  )
+}
 
 /**
  * Public request form の attachment upload session を作成します。
