@@ -212,6 +212,19 @@ async function resolveReferences(
     : []
   for (const destinationProjectId of request.destinationProjectIds) {
     if (!teamProjects.some((project) => project.id === destinationProjectId)) throw refused()
+    // An Enterprise request lists Project roles only for the Project in the path, so the role at
+    // the destination is evaluated here instead of read from that list.
+    if (
+      principal.enterprisePermissions !== undefined &&
+      hasEnterprisePermissionAtResource(principal, 'projects.read', {
+        workspaceId: principal.directoryId,
+        kind: 'project',
+        targetId: destinationProjectId,
+        parentTeamId: scope.teamId,
+      })
+    ) {
+      continue
+    }
     try {
       await requireProjectPermission(principal, destinationProjectId, 'viewer', scope.teamId)
     } catch (error) {

@@ -101,10 +101,25 @@ describe('retrospective form', () => {
 
   test('adds Work Items that load later without dropping edits, and counts those over the limit', () => {
     const edited = { ...createRetrospectiveForm(null, undefined), summary: 'Edited while Work Items failed' }
-    const merged = mergeUnfinishedWorkItems(edited, workItems)
+    const merged = mergeUnfinishedWorkItems(edited, workItems, null)
     expect(merged.summary).toBe('Edited while Work Items failed')
     expect(merged.unfinished.map((item) => item.workItemId)).toEqual(['open'])
-    expect(mergeUnfinishedWorkItems(merged, workItems)).toBe(merged)
+    expect(mergeUnfinishedWorkItems(merged, workItems, null)).toBe(merged)
+    // A row never saved leaves once its Work Item leaves the Project, so the save is not refused.
+    expect(mergeUnfinishedWorkItems(merged, [], null).unfinished).toEqual([])
+    // A saved row stays, and without Work Item read access nothing is dropped.
+    const saved: ProjectRetrospective = {
+      teamId: 't',
+      projectId: 'p',
+      status: 'draft',
+      summary: '',
+      lessons: [],
+      unfinishedWorkItems: [{ workItemId: 'open', title: 'Write the manual', disposition: 'left-open' }],
+      revision: 1,
+      updatedAt: '2026-12-03T00:00:00.000Z',
+    }
+    expect(mergeUnfinishedWorkItems(merged, [], saved)).toBe(merged)
+    expect(mergeUnfinishedWorkItems(merged, undefined, null)).toBe(merged)
 
     const many = Array.from({ length: 103 }, (_, index) => createWorkItem({ id: `w${index}`, title: `W${index}`, statusCategory: 'started' }))
     const full = createRetrospectiveForm(null, many)
