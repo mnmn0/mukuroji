@@ -21,7 +21,7 @@
    - その Project の完了した Work Item の題名
    一致した語の数（名前とタグは重く数える）で並べ、上位 10 件を返す。Workspace search の索引は使わない。
    索引は Work Item の状態や Project の lifecycle を持たず、終結だけに絞れないため。
-3. 権限は既存の読み取りに合わせる。Team は viewer、Project は viewer（Enterprise は Work Item の `work-items.read` を Project で評価）、
+3. 権限は既存の読み取りに合わせる。Team は viewer、Project は viewer（Enterprise は検索の route を `workspace.read` で通すため、候補の Project ごとに `projects.read`、Work Item は `work-items.read` を Project で評価し直す）、
    ふりかえりは Project の viewer。読めない Project は件数にも出さない。
 4. 読み取りの上限: Team ごとの Work Item は既存の要約と同じ上限まで読み、超えた Team は Work Item なしで照らして `incomplete` を返す。
    終結 Project が Team あたり当面数百件という ADR 0130 の見込みの範囲で足りる。

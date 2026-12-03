@@ -12,6 +12,7 @@ import { mapInOrderWithConcurrency } from '../shared/agent-run-access'
 import { workItemDependencies, workspaceDependencies } from '../shared/app-dependencies'
 import { readBearerAccessToken, readJson } from '../shared/http'
 import {
+  hasEnterprisePermissionAtResource,
   requireTeamPermission,
   requireWorkspaceBusinessRead,
   toProjectDataErrorResponse,
@@ -96,6 +97,7 @@ async function readTeamPrecedents(principal: WorkspacePrincipal, team: ProjectDi
   const closed = team.projects.filter((project) => project.lifecycleState === 'closed')
   const charters = (await mapInOrderWithConcurrency(closed, CHARTER_READ_CONCURRENCY, async (project) => {
     try {
+      if (!hasEnterpriseProjectRead(principal, team.id, project.id)) return undefined
       await requireProjectCharterRead(principal, team.id, project.id)
       return { project, state: await workspaceDependencies.projectDirectory.getProjectCharter(principal.directoryId, team.id, project.id) }
     } catch (error) {
@@ -181,6 +183,25 @@ async function readClosedProjectWorkItems(
     byProject.set(workItem.assignedProjectId, list)
   }
   return { byProject }
+}
+
+/**
+ * Re-evaluates `projects.read` at one Project for Enterprise principals. The search route is
+ * authorized at the Workspace with `workspace.read`, which would otherwise let the charter check
+ * pass for every Project.
+ *
+ * @param principal - Caller.
+ * @param teamId - Team that owns the Project.
+ * @param projectId - Project ID.
+ * @returns Whether the caller may read the Project; always true without Enterprise roles.
+ */
+function hasEnterpriseProjectRead(principal: WorkspacePrincipal, teamId: string, projectId: string): boolean {
+  return principal.enterprisePermissions === undefined || hasEnterprisePermissionAtResource(principal, 'projects.read', {
+    workspaceId: principal.directoryId,
+    kind: 'project',
+    targetId: projectId,
+    parentTeamId: teamId,
+  })
 }
 
 /**
