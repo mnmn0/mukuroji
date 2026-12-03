@@ -151,3 +151,4 @@
 | [0127](0127-adopt-pstack-claude-code-plugin.md) | Claude Code の作業の土台に Cursor 公式の pstack plugin を commit 固定で採用する | 提案 |
 | [0128](0128-workspace-ask-github-sources-and-work-item-timeline.md) | 質問の根拠に GitHub の写しを Work Item key 経由で加えて link と写しの版で固定し、key の流れは読み取りの上限つきで返す | 提案 |
 | [0131](0131-project-weekly-report-forms.md) | 週報の項目を Project ごとに版で持ち、次の週から効かせる。Workspace のテンプレートは選んだ時点の内容を写す | 提案 |
+| [0132](0132-notification-three-categories.md) | 通知の種類を対応待ち・自分宛て・参考情報の 3 つにし、ミュート中に届ける切り替えも種類で持つ | 提案 |
