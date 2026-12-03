@@ -5800,14 +5800,26 @@ test.describe('authenticated task page', () => {
     await expect(page).toHaveURL(/\/ask\?q=MK-12/)
     await expect(page.getByRole('textbox', { name: '質問' })).toHaveValue('MK-12 の進み具合')
     await expect(page.getByText('MK-12 ログイン画面の不具合を直す').first()).toBeVisible()
-    // React's development check mounts the screen twice, so the first lookup may be sent and then aborted.
-    expect([...new Set(askedQuestions)]).toEqual(['MK-12 の進み具合'])
+    expect(askedQuestions).toEqual(['MK-12 の進み具合'])
 
     await page.getByRole('textbox', { name: '質問' }).fill('リリース手順')
     await page.getByRole('button', { name: '根拠を探す' }).click()
     await expect(page).toHaveURL(/\/ask\?q=%E3%83%AA/)
     await expect(page.getByText('MK-12 ログイン画面の不具合を直す').first()).toBeVisible()
-    expect([...new Set(askedQuestions)]).toEqual(['MK-12 の進み具合', 'リリース手順'])
+    expect(askedQuestions).toEqual(['MK-12 の進み具合', 'リリース手順'])
+
+    // Opening the empty screen from the search menu drops the question and its sources.
+    await page.keyboard.press('ControlOrMeta+K')
+    await commandMenu.getByRole('option', { name: /^現状を調べる/ }).click()
+    await expect(page).toHaveURL(/\/ask$/)
+    await expect(page.getByRole('textbox', { name: '質問' })).toHaveValue('')
+    await expect(page.getByText('MK-12 ログイン画面の不具合を直す')).toHaveCount(0)
+
+    // Back returns to the earlier question, looked up from the cache.
+    await page.goBack()
+    await expect(page.getByRole('textbox', { name: '質問' })).toHaveValue('リリース手順')
+    await expect(page.getByText('MK-12 ログイン画面の不具合を直す').first()).toBeVisible()
+    expect(askedQuestions).toEqual(['MK-12 の進み具合', 'リリース手順'])
   })
 
   test('タスク画面で検索、ステータス絞り込み、行選択が動作する', async ({ page }) => {

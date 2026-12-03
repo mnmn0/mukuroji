@@ -8,29 +8,29 @@ import { useWorkspaceRouteContext } from '../../workspace/ui/WorkspaceRouteProvi
  * Renders the `/ask` route: the current state of work, answered only from what the member can read (#829, #865).
  *
  * The question lives in `?q=`, so a question typed in the search menu opens here already looked up,
- * and a looked-up question can be shared or reopened from history.
+ * and each question asked here is a history entry that can be shared or reopened.
  *
  * @returns The question screen inside the shared Workspace shell.
  */
 export function AskPage() {
   const workspace = useWorkspaceRouteContext()
   const [searchParams, setSearchParams] = useSearchParams()
-  const question = searchParams.get(ASK_QUESTION_PARAM) ?? undefined
+  const question = searchParams.get(ASK_QUESTION_PARAM)?.trim() ?? ''
   return (
     <WorkspaceRouteContent>
       <div className="px-[clamp(20px,3vw,34px)] py-5">
         <AskWorkspaceContainer
           accessToken={workspace.canLoadWorkspaceData ? workspace.accessToken : undefined}
           answerEnabled={workspace.isAiAssistanceTaskEnabled?.('ask') ?? false}
+          // Another question, or none, starts with a fresh draft, lookup, and answer.
+          key={question}
           locale={workspace.locale}
+          onAsk={(next) => setSearchParams({ [ASK_QUESTION_PARAM]: next })}
           onAuthenticatedApiError={(error) => {
             const action = workspace.resolveSessionErrors([error])
             if (action) workspace.onSessionErrorAction(action)
           }}
-          onQuestionSearched={(next) => {
-            if (next !== question) setSearchParams({ [ASK_QUESTION_PARAM]: next }, { replace: true })
-          }}
-          {...(question ? { initialQuestion: question } : {})}
+          question={question}
         />
       </div>
     </WorkspaceRouteContent>
