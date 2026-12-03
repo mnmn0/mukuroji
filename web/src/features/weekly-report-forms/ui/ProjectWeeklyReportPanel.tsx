@@ -1,0 +1,127 @@
+import type { ProjectWeeklyReportFormResponse, WeeklyReportTemplate } from '@mukuroji/contracts'
+import type { Locale } from '../../../shared/i18n/i18n'
+import {
+  sameWeeklyReportFormItems,
+  toProjectWeeklyReportFormDraft,
+  weeklyReportFormHeadVersion,
+  type WeeklyReportFormDraft,
+} from '../model/weeklyReportFormDraft'
+import type { WeeklyReportFormSaveState } from '../model/weeklyReportFormSaveState'
+import { ProjectWeeklyReportFormEditor } from './ProjectWeeklyReportFormEditor'
+import { WeeklyReportFormItems } from './WeeklyReportFormItems'
+import type { WeeklyReportFormTranslator } from './weeklyReportFormText'
+
+/** Inputs of the Project weekly report items panel. */
+export type ProjectWeeklyReportPanelProps = {
+  /** Items in force and waiting, or `undefined` while they load or after a failure. */
+  response?: ProjectWeeklyReportFormResponse
+  /** Whether the items failed to load. */
+  hasLoadError: boolean
+  /** Workspace templates a manager may copy, or `undefined` when they are not available. */
+  templates?: readonly WeeklyReportTemplate[]
+  /** Outcome of the last save. */
+  saveState: WeeklyReportFormSaveState
+  /** Display locale. */
+  locale: Locale
+  /** Localized message resolver. */
+  t: WeeklyReportFormTranslator
+  /** Saves the items as the next version. */
+  onSave: (draft: WeeklyReportFormDraft) => void
+  /** Reads the items again. */
+  onReload: () => void
+}
+
+/**
+ * Renders the weekly report items of one Project: the items asked this week, any change already
+ * waiting for next week, and, for a manager, the editor that decides them.
+ *
+ * @param props - Items, templates, state, and the actions.
+ * @returns The panel.
+ */
+export function ProjectWeeklyReportPanel({
+  hasLoadError,
+  locale,
+  onReload,
+  onSave,
+  response,
+  saveState,
+  t,
+  templates,
+}: ProjectWeeklyReportPanelProps) {
+  if (hasLoadError) {
+    return (
+      <section className="workbench-panel grid gap-2 p-4 sm:p-5" data-testid="weekly-report-load-error">
+        <p className="text-sm text-[var(--workbench-danger)]" role="alert">{t('weeklyReportForms.error.loading')}</p>
+        <button
+          className="workbench-button-secondary inline-flex min-h-11 w-full items-center justify-center px-4 sm:w-auto sm:justify-self-start"
+          onClick={onReload}
+          type="button"
+        >
+          {t('weeklyReportForms.reload')}
+        </button>
+      </section>
+    )
+  }
+  if (!response) {
+    // The items have not arrived, which also covers a session that may not read them yet.
+    return (
+      <p className="workbench-panel px-4 py-4 text-sm text-[var(--workbench-muted)] sm:px-5" data-testid="weekly-report-loading" role="status">
+        {t('weeklyReportForms.loading')}
+      </p>
+    )
+  }
+  const { current, upcoming } = response
+  const showsUpcoming = upcoming !== null && !sameWeeklyReportFormItems(current, upcoming)
+  return (
+    <>
+      {current === null && upcoming === null
+        ? (
+          <p className="workbench-panel px-4 py-4 text-sm text-[var(--workbench-muted)] sm:px-5" data-testid="weekly-report-empty" role="status">
+            {t('weeklyReportForms.empty')}
+          </p>
+        )
+        : null}
+      {current
+        ? (
+          <section className="workbench-panel grid gap-3 p-4 sm:p-5">
+            <h3 className="text-base font-semibold text-[var(--workbench-text)]">{t('weeklyReportForms.current.title')}</h3>
+            <WeeklyReportFormItems
+              content={current}
+              t={t}
+              testId="weekly-report-current"
+              {...(current.template === undefined ? {} : { template: current.template })}
+            />
+          </section>
+        )
+        : null}
+      {showsUpcoming && upcoming
+        ? (
+          <section className="workbench-panel grid gap-3 p-4 sm:p-5">
+            <h3 className="text-base font-semibold text-[var(--workbench-text)]">{t('weeklyReportForms.upcoming.title')}</h3>
+            <WeeklyReportFormItems
+              content={upcoming}
+              t={t}
+              testId="weekly-report-upcoming"
+              {...(upcoming.template === undefined ? {} : { template: upcoming.template })}
+            />
+          </section>
+        )
+        : null}
+      {response.canEdit
+        ? (
+          <ProjectWeeklyReportFormEditor
+            initialDraft={toProjectWeeklyReportFormDraft(response)}
+            key={`v${weeklyReportFormHeadVersion(response)}`}
+            locale={locale}
+            onReload={onReload}
+            onSave={onSave}
+            saveState={saveState}
+            t={t}
+            {...(response.latestTemplate === undefined ? {} : { latestTemplate: response.latestTemplate })}
+            {...(templates === undefined ? {} : { templates })}
+          />
+        )
+        : null}
+    </>
+  )
+}
