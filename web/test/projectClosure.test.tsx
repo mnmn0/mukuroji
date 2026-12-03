@@ -18,6 +18,7 @@ import {
 } from '../src/projects/model/projectRetrospectiveForm'
 import { ProjectDirectoryApiError } from '../src/projects/api/errors'
 import { shouldRetainRetrospectiveSaveContext } from '../src/projects/mutations/useSaveProjectRetrospective'
+import { readSessionData, trackSessionData, type SessionDataState } from '../src/projects/queries/useProjectClosureData'
 import { ProjectClosureContainer, type ProjectClosureContainerProps } from '../src/projects/ui/ProjectClosureContainer'
 import { ProjectClosureView, type ProjectClosureViewProps } from '../src/projects/ui/ProjectClosureView'
 import { createTranslator } from '../src/shared/i18n/i18n'
@@ -205,7 +206,7 @@ describe('ProjectClosureView', () => {
     expect(html).toContain('次も続けること')
     expect(html).toContain('終わっていない仕事（1 件）')
     expect(html).toContain('前例に「当時の確認なし」と出ます')
-    expect(html).not.toMatch(/data-testid="project-closure-close"[^>]*disabled=""/u)
+    expect(html).not.toMatch(/disabled=""[^>]*data-testid="project-closure-close"|data-testid="project-closure-close"[^>]*disabled=""/u)
   })
 
   test('holds closing until edits are saved and shows who confirmed', () => {
@@ -282,7 +283,21 @@ describe('ProjectClosureContainer', () => {
 
     const withoutSaved = renderContainer(null)
     expect(withoutSaved).not.toContain('保存していない変更があります')
-    expect(withoutSaved).not.toMatch(/data-testid="project-closure-close"[^>]*disabled=""/u)
+    expect(withoutSaved).not.toMatch(/disabled=""[^>]*data-testid="project-closure-close"|data-testid="project-closure-close"[^>]*disabled=""/u)
+  })
+})
+
+describe('closure data session boundary', () => {
+  test('hides data read by an earlier session until this session reads its own', () => {
+    const earlier = [workItems[0]]
+    const initial: SessionDataState<typeof earlier> = { accessToken: 'token-a', staleData: undefined }
+    expect(trackSessionData(initial, 'token-a', earlier)).toBe(initial)
+    expect(readSessionData(initial, earlier)).toBe(earlier)
+
+    const switched = trackSessionData(initial, 'token-b', earlier)
+    expect(readSessionData(switched, earlier)).toBeUndefined()
+    const fresh = [workItems[1]]
+    expect(readSessionData(switched, fresh)).toBe(fresh)
   })
 })
 

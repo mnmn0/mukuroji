@@ -1,5 +1,5 @@
 import type { ProjectRetrospectiveEvidence } from '@mukuroji/contracts'
-import { useMemo } from 'react'
+import { useMemo, useState } from 'react'
 import { useProjectIssues } from '../../issues/queries/useWorkItems'
 import { useProjectDecisionLog } from './useProjectDecisionLog'
 import { useProjectRaidLog } from './useProjectRaidLog'
@@ -34,9 +34,17 @@ export function useProjectClosureData(
     ...(decisionLog.data?.entries ?? []).map((entry): ProjectRetrospectiveEvidence => ({ kind: 'decision', id: entry.id, label: entry.title })),
     ...(raidLog.data?.entries ?? []).map((entry): ProjectRetrospectiveEvidence => ({ kind: 'raid', id: entry.id, label: entry.title })),
   ], [decisionLog.data, raidLog.data])
+  // The Work Item list keeps its previous data while a new key loads, so the list read by an
+  // earlier session is set aside here until this session's own read arrives.
+  const [sessionData, setSessionData] = useState<SessionDataState<typeof workItems.data>>(
+    () => ({ accessToken, staleData: undefined }),
+  )
+  const nextSessionData = trackSessionData(sessionData, accessToken, workItems.data)
+  if (nextSessionData !== sessionData) setSessionData(nextSessionData)
+  const sessionWorkItems = readSessionData(nextSessionData, workItems.data)
   const teamWorkItems = useMemo(
-    () => workItems.data?.filter((workItem) => workItem.teamId === teamId),
-    [teamId, workItems.data],
+    () => sessionWorkItems?.filter((workItem) => workItem.teamId === teamId),
+    [teamId, sessionWorkItems],
   )
 
   /** Reads the records and Work Items again; the retrospective is left as it is. */
@@ -75,4 +83,39 @@ export function useProjectClosureData(
       reloadRecords()
     },
   }
+}
+
+/** Which session the visible data belongs to. */
+export type SessionDataState<TData> = {
+  /** Session the data is read for. */
+  accessToken: string | undefined
+  /** Data that was on hand when the session changed, so it belongs to an earlier session. */
+  staleData: TData | undefined
+}
+
+/**
+ * Records a session change: the data on hand at that moment belongs to the earlier session.
+ *
+ * @param state - Current state.
+ * @param accessToken - Current session.
+ * @param data - Data the query holds now.
+ * @returns The same state when the session did not change, otherwise a new one.
+ */
+export function trackSessionData<TData>(
+  state: SessionDataState<TData>,
+  accessToken: string | undefined,
+  data: TData | undefined,
+): SessionDataState<TData> {
+  return state.accessToken === accessToken ? state : { accessToken, staleData: data }
+}
+
+/**
+ * Returns the data only when it was read in the current session.
+ *
+ * @param state - State from {@link trackSessionData}.
+ * @param data - Data the query holds now.
+ * @returns The data, or `undefined` while it still belongs to an earlier session.
+ */
+export function readSessionData<TData>(state: SessionDataState<TData>, data: TData | undefined): TData | undefined {
+  return data !== undefined && data === state.staleData ? undefined : data
 }

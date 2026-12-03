@@ -198,7 +198,8 @@ export class DynamoDbProjectRetrospectiveStore implements ProjectRetrospectiveSt
         fences?.every((code) => code === 'None') &&
         (auditCode === 'None' || auditCode === 'ConditionalCheckFailed')
       ) {
-        const current = await this.getRecord(input).catch(() => null)
+        // A failed read is reported as it is, so a throttled read never turns into a false 409.
+        const current = await this.getRecord(input)
         if (current && findProjectRetrospectiveSaveReceipt(current.saveReceipts, input.saveKey, input.saveReceipt) === 'applied') {
           return current.retrospective
         }

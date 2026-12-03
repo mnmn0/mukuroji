@@ -107,7 +107,9 @@ test('tells a failed condition from a transient cancellation', async () => {
    * @returns The rejected save.
    */
   const saveCancelled = (codes: string[]) => {
-    const canceled = createClient(() => {
+    const canceled = createClient((command) => {
+      // No row was stored by an earlier attempt of this save.
+      if (command.name === 'GetCommand') return {}
       throw Object.assign(new Error('canceled'), {
         name: 'TransactionCanceledException',
         CancellationReasons: codes.map((Code) => ({ Code })),
@@ -200,4 +202,22 @@ test('classifies a failed read as retryable or as a storage failure', async () =
   await expect(failingStore('ThrottlingException').get(scope)).rejects.toMatchObject({ status: 503, code: 'ProjectRetrospectiveRetryable' })
   await expect(failingStore('ProvisionedThroughputExceededException').listTeam('w', 't')).rejects.toMatchObject({ status: 503 })
   await expect(failingStore('AccessDeniedException').getRecord(scope)).rejects.toMatchObject({ status: 502, code: 'ProjectRetrospectiveStorageFailure' })
+})
+
+test('reports a failed read after a cancelled save instead of a conflict', async () => {
+  const { client } = createClient((command) => {
+    if (command.name === 'GetCommand') throw Object.assign(new Error('throttled'), { name: 'ThrottlingException' })
+    throw Object.assign(new Error('canceled'), {
+      name: 'TransactionCanceledException',
+      CancellationReasons: ['ConditionalCheckFailed', ...callerAuthorization.map(() => 'None')].map((Code) => ({ Code })),
+    })
+  })
+  await expect(new DynamoDbProjectRetrospectiveStore('planning', client).save({
+    ...scope,
+    previous: null,
+    next: retrospective,
+    ...receipts,
+    callerAuthorization,
+    auditContext,
+  })).rejects.toMatchObject({ status: 503, code: 'ProjectRetrospectiveRetryable' })
 })
