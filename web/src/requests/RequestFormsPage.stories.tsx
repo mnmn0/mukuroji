@@ -77,6 +77,12 @@ export const FormsError: Story = {
   beforeEach: () => installRequestFormsStory('forms-error'),
 }
 
+/**
+ * Signs in a story session and answers the page's API calls for one scenario.
+ *
+ * @param scenario - Permission and API state to reproduce.
+ * @returns Cleanup that restores fetch and clears the session.
+ */
 function installRequestFormsStory(scenario: RequestFormsStoryScenario) {
   const originalFetch = globalThis.fetch
 
@@ -129,6 +135,12 @@ function installRequestFormsStory(scenario: RequestFormsStoryScenario) {
   }
 }
 
+/**
+ * Builds the signed-in user returned by the story's `/api/auth/me` response.
+ *
+ * @param role - Workspace role of the story user.
+ * @returns A current-user payload.
+ */
 function createStoryUser(role: CurrentUser['workspaceRole']): CurrentUser {
   return {
     attributes: {
@@ -143,6 +155,13 @@ function createStoryUser(role: CurrentUser['workspaceRole']): CurrentUser {
   }
 }
 
+/**
+ * Wraps a value in a JSON fetch response.
+ *
+ * @param value - Response body.
+ * @param status - HTTP status code.
+ * @returns The JSON response.
+ */
 function jsonResponse(value: unknown, status = 200) {
   return new Response(JSON.stringify(value), {
     headers: { 'Content-Type': 'application/json' },

@@ -213,6 +213,7 @@ function formatAnswer(
     option.id,
     resolveRequestLocalizedText(option.label, locale, defaultLocale) || option.id,
   ]))
+  /** Shows an option's label instead of its stored ID. */
   const formatValue = (value: string) => optionLabels.get(value) ?? value
   if (Array.isArray(answer.value)) return answer.value.map(formatValue).join(', ')
   if (typeof answer.value === 'boolean') {

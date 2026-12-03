@@ -251,6 +251,12 @@ export function RequestFormsPage() {
   )
 }
 
+/**
+ * Holds one form draft and saves or publishes it through the request form API.
+ *
+ * @param props - Access token, the form being edited, scope options, and change callbacks.
+ * @returns The form builder bound to the draft.
+ */
 function RequestFormEditorContainer({
   accessToken,
   allowWorkspaceScope,
@@ -261,14 +267,21 @@ function RequestFormEditorContainer({
   onUpdated,
   teams,
 }: {
+  /** Access token for the request form API. */
   accessToken: string
   /** Whether the editor offers the Workspace scope; a Team manager only sees their Teams. */
   allowWorkspaceScope: boolean
+  /** Saved form to edit, or undefined for a new form. */
   initialForm?: RequestForm
+  /** Viewer locale. */
   locale: Locale
+  /** Reports authenticated API failures to the page session guard. */
   onAuthenticatedApiError: (error: unknown) => void
+  /** Called after a new form is created. */
   onCreated: (form: RequestForm) => void
+  /** Called after an existing form is saved or published. */
   onUpdated: (form: RequestForm) => void
+  /** Teams the editor can scope and route the form to. */
   teams: ProjectDirectoryTeam[]
 }) {
   const t = useMemo(() => createTranslator(locale), [locale])
@@ -304,6 +317,7 @@ function RequestFormEditorContainer({
     }
   }, [onAuthenticatedApiError, workItemConfigurationsResult?.errors])
 
+  /** Saves the draft, creating the form on first save. */
   const save = async () => {
     setIsSaving(true)
     setErrorMessage(undefined)
@@ -343,6 +357,7 @@ function RequestFormEditorContainer({
     }
   }
 
+  /** Saves pending edits and publishes a new immutable form version. */
   const publish = async () => {
     if (!initialForm && !model.id) return
     const formId = initialForm?.id ?? model.id

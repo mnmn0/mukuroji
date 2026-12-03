@@ -97,6 +97,14 @@ type RequestJsonOptions = {
   init?: RequestInit
 }
 
+/**
+ * Sends a request intake API call and returns its JSON body.
+ *
+ * @param url - API URL.
+ * @param options - Access token and fetch options.
+ * @returns The parsed response body.
+ * @throws RequestIntakeApiError when the API answers with an error status.
+ */
 async function requestJson<T>(url: string, options: RequestJsonOptions = {}) {
   const response = await fetch(url, {
     ...options.init,
@@ -124,6 +132,12 @@ async function requestJson<T>(url: string, options: RequestJsonOptions = {}) {
   return data as T
 }
 
+/**
+ * Reads the error message and code from an API error body.
+ *
+ * @param data - Parsed error body.
+ * @returns The message, with a generic fallback, and the optional code.
+ */
 function readApiError(data: unknown) {
   const record = readRecord(data)
   const message = typeof record.message === 'string' && record.message.trim()
@@ -136,6 +150,12 @@ function readApiError(data: unknown) {
   return { code, message }
 }
 
+/**
+ * Parses a response body as JSON, treating an empty or invalid body as an empty object.
+ *
+ * @param response - Fetch response.
+ * @returns The parsed value.
+ */
 async function readJson(response: Response) {
   const text = await response.text()
 
@@ -149,6 +169,12 @@ async function readJson(response: Response) {
   }
 }
 
+/**
+ * Reads a non-negative `Retry-After` value in seconds.
+ *
+ * @param value - Header value.
+ * @returns Seconds to wait, or undefined when the header is missing or invalid.
+ */
 function readRetryAfterSeconds(value: string | null) {
   if (!value) return undefined
 
