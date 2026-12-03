@@ -33,7 +33,6 @@ import {
 } from '../shared/project-access'
 import { authenticateWorkspacePrincipal } from '../shared/request-authorization'
 import { readWorkspaceCalendarSettingsOf } from '../shared/workspace-calendar'
-import type { TeamPermissionContext } from '../shared/workspace-access'
 
 /**
  * Registers the Project weekly report form and Workspace template endpoints (ADR 0131).
@@ -100,10 +99,7 @@ export function registerProjectWeeklyReportFormRoutes(routeApp: Hono): void {
       const teamId = readTeamId(c)
       const calendar = await readWorkspaceCalendarSettingsOf(principal.directoryId)
       const weekStart = readRequestedWeek(c.req.query('week'), calendar)
-      const context = await requireTeamPermission(principal, teamId, 'viewer')
-      const projectIds = context.team.projects
-        .map((project) => project.id)
-        .filter((projectId) => canReadOwnProjectForm(principal, context, teamId, projectId))
+      const projectIds = await listOwnProjectIds(principal, teamId)
       return c.json(await readMemberWeeklyReportFormsUseCase(
         workItemDependencies.projectWeeklyReportForms,
         { workspaceId: principal.directoryId, teamId },
@@ -293,6 +289,10 @@ function readRequestedWeek(week: string | undefined, calendar: WorkspaceCalendar
  * @throws ProjectDataError 404 when the Project is not visible in the Team.
  */
 async function requireProjectRead(principal: WorkspacePrincipal, teamId: string, projectId: string) {
+  if (canAdministerTemplates(principal)) {
+    await requireProjectInTeam(principal, teamId, projectId)
+    return
+  }
   const context = await requireTeamPermission(principal, teamId, 'viewer')
   const inTeam = context.team.projects.some((project) => project.id === projectId)
   if (!inTeam || !canAccessAssignedProject(principal, context, projectId, 'viewer')) {
@@ -301,29 +301,52 @@ async function requireProjectRead(principal: WorkspacePrincipal, teamId: string,
 }
 
 /**
- * Tells whether the principal belongs to one Project of the Team well enough to be asked its
- * weekly report questions. An Enterprise principal also needs `projects.read` at the Project,
- * because the route is authorized at the Team.
+ * Requires the Project to belong to an existing Team of the Workspace, without checking the
+ * principal's own Project access. A Workspace administrator edits any Project's form (ADR 0131)
+ * even when they are not a member of the Project.
  *
- * @param principal - Authenticated principal.
- * @param context - Team permission context read at viewer level.
+ * @param principal - Authenticated principal whose Workspace directory is read.
  * @param teamId - Team that owns the Project.
  * @param projectId - Project ID.
- * @returns Whether the Project's form is listed for the caller.
+ * @throws ProjectDataError 404 when the Team or the Project does not exist.
  */
-function canReadOwnProjectForm(
-  principal: WorkspacePrincipal,
-  context: TeamPermissionContext,
-  teamId: string,
-  projectId: string,
-) {
-  if (!canAccessAssignedProject(principal, context, projectId, 'member')) return false
-  return principal.enterprisePermissions === undefined || hasEnterprisePermissionAtResource(principal, 'projects.read', {
-    workspaceId: principal.directoryId,
-    kind: 'project',
-    targetId: projectId,
-    parentTeamId: teamId,
-  })
+async function requireProjectInTeam(principal: WorkspacePrincipal, teamId: string, projectId: string) {
+  const directory = await workspaceDependencies.projectDirectory.getProjectDirectory(principal.directoryId, 'ja')
+  const team = directory.teams.find((candidate) => candidate.id === teamId)
+  if (!team) throw new ProjectDataError(404, 'TeamNotFound', `Team "${teamId}" was not found.`)
+  if (!team.projects.some((project) => project.id === projectId)) {
+    throw new ProjectDataError(404, 'ProjectNotFound', `Project "${projectId}" was not found.`)
+  }
+}
+
+/**
+ * Lists the Projects of the Team the principal belongs to as a member, whose weekly report
+ * questions the principal is asked to fill.
+ *
+ * The Team context is read at viewer level, so the Team's existence and visibility are checked
+ * first. Its synthesized Project roles cannot tell a member from a viewer for an Enterprise
+ * principal, whose Project roles follow the route's `projects.read`, so an Enterprise principal
+ * is checked for `projects.write` at each Project instead. Other principals keep their stored
+ * Project roles in the context.
+ *
+ * @param principal - Authenticated principal.
+ * @param teamId - Team whose Projects are listed.
+ * @returns IDs of the Projects the principal is a member of, in directory order.
+ * @throws ProjectDataError 404 when the Team does not exist, or 403 when it is not visible.
+ */
+async function listOwnProjectIds(principal: WorkspacePrincipal, teamId: string) {
+  const context = await requireTeamPermission(principal, teamId, 'viewer')
+  const projectIds = context.team.projects.map((project) => project.id)
+  if (principal.enterprisePermissions !== undefined) {
+    return projectIds.filter((projectId) =>
+      hasEnterprisePermissionAtResource(principal, 'projects.write', {
+        workspaceId: principal.directoryId,
+        kind: 'project',
+        targetId: projectId,
+        parentTeamId: teamId,
+      }))
+  }
+  return projectIds.filter((projectId) => canAccessAssignedProject(principal, context, projectId, 'member'))
 }
 
 /**

@@ -757,7 +757,8 @@ export function parseWeeklyReportAnswerValues(
   }
   const answers: WeeklyReportAnswerValues = {}
   for (const field of fields) {
-    const value = raw[field.fieldId]
+    // Only the caller's own keys are answers; `constructor` and the like are inherited, not given.
+    const value = Object.hasOwn(raw, field.fieldId) ? raw[field.fieldId] : undefined
     if (isEmptyAnswer(value)) {
       if (field.required) return { ok: false, message: `"${field.fieldId}" must be answered.` }
       continue

@@ -235,6 +235,15 @@ describe('parseWeeklyReportAnswerValues', () => {
     expect(parseWeeklyReportAnswerValues([], undefined)).toEqual({ ok: true, value: {} })
   })
 
+  test('treats a question named like an inherited property as unanswered', () => {
+    const inherited = [field({ fieldId: 'constructor', kind: 'short-text' })]
+    expect(parseWeeklyReportAnswerValues(inherited, {})).toEqual({ ok: true, value: {} })
+    expect(parseWeeklyReportAnswerValues([{ ...inherited[0], required: true }], {}))
+      .toEqual({ ok: false, message: '"constructor" must be answered.' })
+    expect(parseWeeklyReportAnswerValues(inherited, { constructor: 'Set up CI' }))
+      .toEqual({ ok: true, value: { constructor: 'Set up CI' } })
+  })
+
   test('refuses a value that does not match its kind', () => {
     const answer = (values: Record<string, unknown>) =>
       parseWeeklyReportAnswerValues(fields, { summary: 'ok', ...values }).ok

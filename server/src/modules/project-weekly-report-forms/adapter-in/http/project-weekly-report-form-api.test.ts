@@ -7,10 +7,29 @@ import {
   type WeeklyReportTemplateListResponse,
   type WeeklyReportTemplateResponse,
 } from '@mukuroji/contracts'
+import type { EnterprisePermissionId } from '@mukuroji/contracts'
 import { afterEach, expect, test } from 'bun:test'
 import { createApiTestHarness } from '../../../../api/test-support/api-test-harness'
+import { InMemoryEnterpriseIdentityClient } from '../../../enterprise-identity/enterprise-identity'
 
-const { app, configureFakeProjectClients, resetTestApp } = createApiTestHarness()
+const {
+  app,
+  configureFakeProjectClients,
+  createAccessToken,
+  resetTestApp,
+  setTestAppDependencies,
+  withTestEnvironment,
+} = createApiTestHarness()
+
+/** Environment that turns on Enterprise SSO sign-in for the test app. */
+const enterpriseEnvironment = {
+  COGNITO_HOSTED_UI_DOMAIN: 'https://mukuroji.auth.ap-northeast-1.amazoncognito.com',
+  ENTERPRISE_SSO_STATE_SECRET: 'test-sso-state-secret-with-at-least-32-characters',
+  COGNITO_CLIENT_ID: 'mukuroji-main-client',
+  COGNITO_ENTERPRISE_IDP_NAME: 'EnterpriseOidc',
+  COGNITO_SSO_CLIENT_ID: 'mukuroji-sso-client',
+  COGNITO_SSO_REDIRECT_URI: 'https://app.example.com/api/auth/sso/callback',
+}
 
 afterEach(() => {
   resetTestApp()
@@ -289,6 +308,123 @@ test('leaves out the Projects the caller is not a member of', async () => {
   const response = await request(`/api/teams/core-team/weekly-report-forms?week=${addDays(current.weekStart, 7)}`)
   expect(response.status).toBe(200)
   expect(await response.json() as MemberWeeklyReportFormsResponse).toMatchObject({ forms: [] })
+})
+
+test('lets a Workspace administrator change the form of a Project they are not a member of', async () => {
+  configureFakeProjectClients(true, {
+    workspaceRole: 'admin',
+    projectAccesses: [],
+  })
+  const read = await request(formPath)
+  expect(read.status).toBe(200)
+  expect(await read.json()).toMatchObject({ canEdit: true })
+  const saved = await request(formPath, 'PUT', { expectedVersion: 0, fields, autoItems: [] })
+  expect(saved.status).toBe(200)
+  expect((await request('/api/teams/core-team/projects/not-in-team/weekly-report-form')).status).toBe(404)
+  expect((await request('/api/teams/no-such-team/projects/refero/weekly-report-form')).status).toBe(404)
+})
+
+/**
+ * Signs the fixture member in through Enterprise SSO with one custom role on the fixture Team.
+ *
+ * @param permissions - Permissions of the custom role granted at the Team.
+ * @returns The bearer authorization header for the member.
+ */
+async function configureEnterpriseTeamRole(permissions: EnterprisePermissionId[]): Promise<string> {
+  configureFakeProjectClients(false, {
+    workspaceRole: 'member',
+    teamProjects: [{ id: projectId, name: 'Refero', tone: 'blue' }],
+  })
+  const workspaceId = 'user#demo@example.com'
+  const identity = new InMemoryEnterpriseIdentityClient()
+  const now = '2026-08-10T00:00:00.000Z'
+  await identity.putIdentityProvider({
+    workspaceId,
+    providerId: 'idp-weekly-forms',
+    kind: 'oidc',
+    displayName: 'Weekly forms directory',
+    cognitoProviderName: 'EnterpriseOidc',
+    status: 'active',
+    revision: 1,
+    issuer: 'https://idp.example.com',
+    clientId: 'enterprise-client',
+    authorizationEndpoint: 'https://idp.example.com/authorize',
+    tokenEndpoint: 'https://idp.example.com/token',
+    jwksUri: 'https://idp.example.com/jwks',
+    scopes: ['openid', 'email'],
+    createdAt: now,
+    updatedAt: now,
+    lastTestedAt: now,
+  })
+  await identity.putCustomRole({
+    workspaceId,
+    roleId: 'custom:weekly-forms',
+    name: 'Weekly forms',
+    permissions,
+    guestAssignable: false,
+    revision: 1,
+    createdAt: now,
+    updatedAt: now,
+  })
+  const user = await identity.upsertScimUser({
+    workspaceId,
+    identityProviderId: 'idp-weekly-forms',
+    externalId: 'weekly-forms-user',
+    userName: 'demo@example.com',
+    emails: ['demo@example.com'],
+    active: true,
+    linkedMemberKey: 'demo@example.com',
+    idempotencyKey: 'weekly-forms-user',
+  })
+  const group = await identity.upsertScimGroup({
+    workspaceId,
+    identityProviderId: 'idp-weekly-forms',
+    externalId: 'weekly-forms-group',
+    displayName: 'Weekly forms',
+    active: true,
+    memberUserIds: [user.userId],
+    idempotencyKey: 'weekly-forms-group',
+  })
+  const desiredUser = (await identity.getSnapshot(workspaceId)).scimUsers.find((candidate) =>
+    candidate.userId === user.userId
+  )
+  if (!desiredUser) throw new Error('Expected the SCIM user to exist.')
+  await identity.markScimUserApplied(workspaceId, desiredUser.userId, desiredUser.version)
+  await identity.markScimGroupApplied(workspaceId, group.groupId, group.version)
+  await identity.putGroupMapping({
+    workspaceId,
+    mappingId: 'weekly-forms-mapping',
+    identityProviderId: 'idp-weekly-forms',
+    directoryGroupId: group.groupId,
+    roleId: 'custom:weekly-forms',
+    scope: { workspaceId, kind: 'team', targetId: 'core-team' },
+    enabled: true,
+    priority: 0,
+    revision: 1,
+    updatedAt: now,
+  })
+  setTestAppDependencies({ enterpriseIdentity: identity })
+  return `Bearer ${createAccessToken([], { client_id: 'mukuroji-main-client', token_use: 'access' })}`
+}
+
+test('lists a Project for an Enterprise member who may write to it, but not for a reader', async () => {
+  configureFakeProjectClients(true)
+  await request(formPath, 'PUT', { expectedVersion: 0, fields: [], autoItems: ['completed-work'] })
+  const current = await (await request('/api/teams/core-team/weekly-report-forms')).json() as MemberWeeklyReportFormsResponse
+  const nextWeekPath = `/api/teams/core-team/weekly-report-forms?week=${addDays(current.weekStart, 7)}`
+
+  await withTestEnvironment(enterpriseEnvironment, async () => {
+    const writer = await configureEnterpriseTeamRole(['teams.read', 'projects.read', 'projects.write'])
+    const listed = await app.request(nextWeekPath, { headers: { Authorization: writer } })
+    expect(listed.status).toBe(200)
+    expect((await listed.json() as MemberWeeklyReportFormsResponse).forms.map((form) => form.projectId))
+      .toEqual([projectId])
+
+    const reader = await configureEnterpriseTeamRole(['teams.read', 'projects.read'])
+    const left = await app.request(nextWeekPath, { headers: { Authorization: reader } })
+    expect(left.status).toBe(200)
+    expect(await left.json() as MemberWeeklyReportFormsResponse).toMatchObject({ forms: [] })
+  })
 })
 
 test('requires a bearer token', async () => {
