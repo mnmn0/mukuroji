@@ -3901,6 +3901,64 @@ test.describe('authenticated task page', () => {
     await expect(page).toHaveURL('/projects/refero/issues?teamId=core-team&issueId=wireframe')
   })
 
+  test('Issue #869: チームの分析でスコアカードと保存したレポートを確認できる', async ({ page }) => {
+    const analytics = await mockAnalyticsReportsPage(page)
+    await page.route('**/api/analytics/query', async (route) => {
+      const input = route.request().postDataJSON() as AnalyticsQueryInput
+      analytics.queryInputs.push(structuredClone(input))
+      await route.fulfill({
+        json: {
+          snapshot: {
+            ...structuredClone(analyticsSnapshotFixture),
+            asOf: input.asOf,
+            filter: input.filter,
+            timeZone: input.timeZone,
+            widgets: input.widgets.map((widget) => ({
+              widgetId: widget.id,
+              metric: widget.metric,
+              definition: { key: widget.metric, version: 1, label: widget.title, unit: 'hours', description: '' },
+              value: widget.id === 'lead-time' ? 52.5 : null,
+              sampleSize: widget.id === 'lead-time' ? 18 : 0,
+              series: [],
+              groups: [],
+              rows: [],
+              warnings: [],
+            })),
+          },
+        },
+      })
+    })
+
+    await page.goto('/home')
+    const sidebar = page.getByTestId('sidebar-team-core-team')
+    await sidebar.getByRole('button', { name: '分析', exact: true }).click()
+    await expect(page).toHaveURL(/\/teams\/core-team\/analytics$/)
+    await expect(sidebar.getByRole('button', { name: '分析', exact: true })).toHaveAttribute('aria-current', 'page')
+
+    const flow = page.getByTestId('team-scorecard-flow')
+    await expect(flow).toContainText('依頼から完了までどれくらいかかったか')
+    await expect(page.getByTestId('team-scorecard-answer-lead-time')).toContainText('18 件')
+    await expect(page.getByTestId('team-scorecard').getByRole('alert')).toHaveCount(0)
+    await expect(page.getByTestId('team-scorecard-economics')).toContainText('Work Item 1 件にいくらかかったか（中央値）')
+    await expect.poll(() => analytics.queryInputs.at(-1)?.filter.teamIds).toEqual(['core-team'])
+
+    await page.getByText('直近 90 日').click()
+    await expect(page).toHaveURL(/days=90/)
+    await expect.poll(() => analytics.queryInputs.length).toBeGreaterThanOrEqual(2)
+
+    await page.getByTestId('team-analytics-tab-reports').click()
+    await expect(page).toHaveURL(/view=reports/)
+    const report = page.getByTestId('team-saved-report').first()
+    await expect(report).toContainText('指標:')
+    await report.getByRole('link', { name: '開いてスナップショットを見る' }).click()
+    await expect(page).toHaveURL(/\/reports\?.*report=/)
+
+    await page.goto('/teams/core-team/analytics?view=reports')
+    await page.setViewportSize({ width: 390, height: 844 })
+    await expect(page.getByTestId('team-saved-report').first()).toBeVisible()
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true)
+  })
+
   test('Issue #344: ホームに担当の見直し期限切れと判断待ちの変更要求を出し、登録簿を開ける', async ({ page }) => {
     const focusQueue: FocusQueueResponse = {
       ...structuredClone(focusQueueResponseFixture),
