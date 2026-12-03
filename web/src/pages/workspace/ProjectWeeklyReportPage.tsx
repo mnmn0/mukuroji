@@ -1,5 +1,6 @@
 import { useParams, useSearchParams } from 'react-router'
 import { ProjectWeeklyReportSection } from '../../features/weekly-report-forms/ui/ProjectWeeklyReportSection'
+import { resolveProjectTabsTarget } from '../../projects/model/projectTabs'
 import { useWorkspaceRouteContext } from '../../workspace/ui/WorkspaceRouteProvider'
 
 /**
@@ -12,10 +13,10 @@ export function ProjectWeeklyReportPage() {
   const workspace = useWorkspaceRouteContext()
   const params = useParams()
   const [searchParams] = useSearchParams()
-  const teamId = searchParams.get('teamId') ?? undefined
-  const team = workspace.teams.find((candidate) => candidate.id === teamId)
-  const project = team?.projects.find((candidate) => candidate.id === params.projectId)
-  if (!team || !project) return null
+  // A link without `teamId` still opens when only one Team lists the Project, as in the layout.
+  const target = resolveProjectTabsTarget(workspace.teams, params.projectId ?? '', searchParams.get('teamId') ?? undefined)
+  if (!target) return null
+  const { team, project } = target
   return (
     <div className="grid gap-5 px-[clamp(16px,3vw,32px)] py-5" data-testid="project-weekly-report-tab">
       <ProjectWeeklyReportSection
