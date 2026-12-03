@@ -1517,8 +1517,9 @@ type EffectiveProfile = WorkloadMemberProfile & {
 }
 
 /**
- * Builds the profile of a member no Team has a profile for: the Workspace calendar with the
- * default eight-hour weekdays.
+ * Builds the profile of a member no Team has a profile for: eight hours on every day, which the
+ * Workspace calendar then narrows to its working weekdays, so a Sunday-to-Thursday Workspace works
+ * Sundays.
  *
  * @param workspaceId - Workspace identifier.
  * @param memberId - Member identifier.
@@ -1533,7 +1534,15 @@ function defaultProfile(workspaceId: string, memberId: string): WorkloadMemberPr
     skills: [],
     calendarSource: 'workspace',
     timeZone: DEFAULT_WORKSPACE_CALENDAR_SETTINGS.timeZone,
-    schedule: createDefaultWorkingSchedule(),
+    schedule: {
+      monday: { enabled: true, minutes: 480 },
+      tuesday: { enabled: true, minutes: 480 },
+      wednesday: { enabled: true, minutes: 480 },
+      thursday: { enabled: true, minutes: 480 },
+      friday: { enabled: true, minutes: 480 },
+      saturday: { enabled: true, minutes: 480 },
+      sunday: { enabled: true, minutes: 480 },
+    },
     holidays: [],
     revision: 0,
     updatedAt: '',
@@ -2086,7 +2095,7 @@ function calculateAvailableMinutes(profile: EffectiveProfile, date: string): num
 function calculateTimeOffMinutes(profile: EffectiveProfile, date: string, scheduledMinutes: number): number {
   let dayStart: number | undefined
   let dayEnd = 0
-  let minutes = 0
+  const intervals: Array<[number, number]> = []
   for (const span of profile.timeOffSpans) {
     if (span.kind === 'all-day') {
       if (span.fromDate <= date && span.toDate >= date) return scheduledMinutes
@@ -2096,10 +2105,20 @@ function calculateTimeOffMinutes(profile: EffectiveProfile, date: string, schedu
       dayStart = resolveLocalDateStart(date, profile.timeZone, profile.formatters)
       dayEnd = resolveLocalDateStart(addCalendarDays(date, 1), profile.timeZone, profile.formatters)
     }
-    const overlap = Math.min(Date.parse(span.endAt), dayEnd) - Math.max(Date.parse(span.startAt), dayStart)
-    if (overlap > 0) minutes += Math.round(overlap / 60_000)
+    const start = Math.max(Date.parse(span.startAt), dayStart)
+    const end = Math.min(Date.parse(span.endAt), dayEnd)
+    if (end > start) intervals.push([start, end])
   }
-  return Math.min(scheduledMinutes, minutes)
+  // Overlapping events, such as one absence in both calendars, count once.
+  intervals.sort((left, right) => left[0] - right[0])
+  let covered = 0
+  let currentEnd = Number.NEGATIVE_INFINITY
+  for (const [start, end] of intervals) {
+    if (end <= currentEnd) continue
+    covered += end - Math.max(start, currentEnd)
+    currentEnd = end
+  }
+  return Math.min(scheduledMinutes, Math.round(covered / 60_000))
 }
 
 /**

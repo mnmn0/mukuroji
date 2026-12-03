@@ -922,6 +922,18 @@ describe('capacity planning reviews and retention', () => {
     expect(snapshot.members[0].timeOff).toEqual([{ date: '2026-08-03', minutes: 480 }])
   })
 
+  test('counts the same hours once when events overlap, such as one absence in both calendars', () => {
+    const snapshot = buildWorkloadSnapshot(createState([profile]), [], [], createInput({
+      memberTimeOff: new Map([['member-1', [
+        { kind: 'timed' as const, startAt: '2026-08-03T09:00:00.000Z', endAt: '2026-08-03T11:00:00.000Z' },
+        { kind: 'timed' as const, startAt: '2026-08-03T09:00:00.000Z', endAt: '2026-08-03T11:00:00.000Z' },
+        { kind: 'timed' as const, startAt: '2026-08-03T10:30:00.000Z', endAt: '2026-08-03T11:30:00.000Z' },
+      ]]]),
+    }))
+
+    expect(snapshot.members[0].timeOff).toEqual([{ date: '2026-08-03', minutes: 150 }])
+  })
+
   test('records a workload profile change in the same write', async () => {
     const repository = new InMemoryCapacityPlanningRepository()
     const service = createReviewService(repository)
@@ -1570,6 +1582,20 @@ describe('Workspace-wide workload', () => {
     expect(outlook).toMatchObject({ weekStart: '2026-08-03', weekEnd: '2026-08-09', scheduledMinutes: 2_400, timeOffMinutes: 480, availableMinutes: 1_920 })
     expect(outlook.days[0]).toEqual({ date: '2026-08-03', scheduledMinutes: 480, timeOffMinutes: 480, availableMinutes: 0 })
     expect(newcomer).toMatchObject({ scheduledMinutes: 2_400, timeOffMinutes: 0 })
+  })
+
+  test('gives a member without a profile eight hours on each Workspace working day', async () => {
+    const service = new CapacityPlanningService(new InMemoryCapacityPlanningRepository(), { listTimeEntries: async () => [], listEstimates: async () => [] })
+
+    const outlook = await service.getAvailabilityOutlook({
+      workspaceId: 'workspace-1',
+      memberId: 'member-9',
+      weekStart: '2026-08-02',
+      workspaceCalendar: { timeZone: 'UTC', workingWeekdays: ['sunday', 'monday', 'tuesday', 'wednesday', 'thursday'], holidays: [] },
+    })
+
+    expect(outlook.scheduledMinutes).toBe(2_400)
+    expect(outlook.days.map((day) => day.scheduledMinutes)).toEqual([480, 480, 480, 480, 480, 0, 0])
   })
 
   test('hides the allocation of a Team whose member allowlist leaves the member out', async () => {

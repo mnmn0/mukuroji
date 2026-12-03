@@ -90,9 +90,10 @@ Capacity planning state は Workspace / Team ごとに DynamoDB の一つの rec
 休暇はメンバー単位に、capacity planning table の Workspace partition の `TIME_OFF#MEMBER#<memberId>` に 1 件の record で持ちます（[ADR 0135](adr/0135-calendar-time-off-replaces-approval.md)）。record はカレンダーごとに読み取った予定（終日はローカル日付の範囲、時刻つきは開始・終了の instant、件名、休暇と判断した理由）、本人が除外した予定の id、カレンダーごとの接続状態と最後に読み取った時刻を持ち、revision で CAS します。
 
 - 休暇とみなすのは、カレンダーで「不在」（Outlook の `showAs = oof`、Google の `eventType = outOfOffice`）の予定と、件名に「休暇」「休み」「有休」を含む予定です。
-- カレンダーを読み直すとそのカレンダーの予定を丸ごと置き換え、消えた予定の除外も消します。読み取りに失敗したときは前の予定を残して状態だけ変えます。
+- カレンダーを読み直すとそのカレンダーの予定を丸ごと置き換え、消えた予定の除外も消します。読み取りに失敗したときは前の予定を残して状態だけ変えます。2 つのカレンダーで合わせて 300 件を超える読み取りは失敗として扱い、保存済みの予定を残します。形の壊れた record は `500 CalendarTimeOffCorrupt` で断ります。
+- 時刻つきの予定が重なるときは、重なった時間を 1 回だけ引きます。
 - 休暇はメンバー単位なので、どの Team の画面でも Workspace の合計でも同じだけ引きます。
-- 来週の稼働の見通しは、日ごとに Team の profile の最小の勤務時間から休暇を引きます。profile がないメンバーは Workspace のカレンダーと 1 日 8 時間を使います。
+- 来週の稼働の見通しは、日ごとに Team の profile の最小の勤務時間から休暇を引きます。profile がないメンバーは Workspace の稼働曜日ごとに 1 日 8 時間を使います。
 
 ## Audit and notifications
 
