@@ -1,13 +1,23 @@
 import type {
   CreateProjectFromPrecedentResponse,
+  EnterprisePermissionId,
   PrecedentSearchResponse,
   ProjectCharterState,
   ProjectPrecedentResponse,
 } from '@mukuroji/contracts'
 import { afterEach, expect, test } from 'bun:test'
+import { InMemoryEnterpriseIdentityClient } from '../modules/enterprise-identity/enterprise-identity'
 import { createApiTestHarness } from './test-support/api-test-harness'
 
-const { app, configureFakeProjectClients, getTestAppDependencies, resetTestApp } = createApiTestHarness()
+const {
+  app,
+  configureFakeProjectClients,
+  createAccessToken,
+  getTestAppDependencies,
+  resetTestApp,
+  setTestAppDependencies,
+  withTestEnvironment,
+} = createApiTestHarness()
 
 afterEach(() => {
   resetTestApp()
@@ -237,4 +247,107 @@ test('refuses a precedent copy from a member who cannot create Projects, or with
   configureFakeProjectClients(true, { role: 'manager', workspaceRole: 'admin' })
   expect((await request(`/api/teams/core-team/projects/${projectId}/precedent/copies`, 'POST', body, 'copy-3')).status).toBe(400)
   expect((await request(`/api/teams/core-team/projects/${projectId}/precedent/copies`, 'POST', body)).status).toBe(400)
+})
+
+/** Environment that turns the test session into an Enterprise session. */
+const enterpriseEnvironment = {
+  COGNITO_CLIENT_ID: 'mukuroji-main-client',
+  COGNITO_ENTERPRISE_IDP_NAME: 'EnterpriseOidc',
+  COGNITO_SSO_CLIENT_ID: 'mukuroji-sso-client',
+  COGNITO_SSO_REDIRECT_URI: 'https://app.example.com/api/auth/sso/callback',
+  COGNITO_HOSTED_UI_DOMAIN: 'https://mukuroji.auth.ap-northeast-1.amazoncognito.com',
+  ENTERPRISE_SSO_STATE_SECRET: 'test-sso-state-secret-with-at-least-32-characters',
+}
+
+/**
+ * Grants the demo user `workspace.read` on the Workspace and the given permissions on `refero` only.
+ *
+ * @param projectPermissions - Permissions of the role on `refero`.
+ */
+function grantEnterpriseRoles(projectPermissions: EnterprisePermissionId[]) {
+  const workspaceId = 'user#demo@example.com'
+  const identity = new InMemoryEnterpriseIdentityClient()
+  const readSnapshot = identity.getSnapshot.bind(identity)
+  identity.getSnapshot = async (currentWorkspaceId) => ({
+    ...await readSnapshot(currentWorkspaceId),
+    customRoles: [
+      ['custom:workspace-reader', ['workspace.read']] as const,
+      ['custom:refero-reader', projectPermissions] as const,
+    ].map(([roleId, permissions]) => ({
+      workspaceId,
+      roleId,
+      name: roleId,
+      permissions: [...permissions],
+      guestAssignable: false,
+      revision: 1,
+      createdAt: '2026-01-01T00:00:00.000Z',
+      updatedAt: '2026-01-01T00:00:00.000Z',
+    })),
+    roleAssignments: [
+      {
+        workspaceId,
+        assignmentId: 'workspace-grant',
+        principalKind: 'member',
+        principalId: 'demo@example.com',
+        roleId: 'custom:workspace-reader',
+        scope: { workspaceId, kind: 'workspace' },
+        source: 'direct',
+      },
+      {
+        workspaceId,
+        assignmentId: 'refero-grant',
+        principalKind: 'member',
+        principalId: 'demo@example.com',
+        roleId: 'custom:refero-reader',
+        scope: { workspaceId, kind: 'project', targetId: 'refero', parentTeamId: 'core-team' },
+        source: 'direct',
+      },
+    ],
+  })
+  setTestAppDependencies({ enterpriseIdentity: identity })
+}
+
+test('shows an Enterprise reader only the closed Projects granted projects.read', async () => {
+  await withTestEnvironment(enterpriseEnvironment, async () => {
+    configureFakeProjectClients(true, {
+      workspaceRole: 'member',
+      projectAccesses: [],
+      teamProjects,
+      projectLifecycleStates: { 'core-team/refero': 'closed', 'core-team/refero-next': 'closed' },
+    })
+    const searchAsEnterprise = async () => {
+      const response = await app.request('/api/precedents/search', {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${createAccessToken([], { client_id: 'mukuroji-main-client', token_use: 'access' })}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ question: 'Refero' }),
+      })
+      expect(response.status).toBe(200)
+      return await response.json() as PrecedentSearchResponse
+    }
+    grantEnterpriseRoles(['projects.read'])
+    expect((await searchAsEnterprise()).precedents.map((precedent) => precedent.projectId)).toEqual(['refero'])
+    grantEnterpriseRoles(['work-items.read'])
+    expect((await searchAsEnterprise()).precedents).toEqual([])
+  })
+})
+
+test('opens a past Project procedure for an Enterprise reader only with projects.read at the Project', async () => {
+  await withTestEnvironment(enterpriseEnvironment, async () => {
+    configureFakeProjectClients(true, {
+      workspaceRole: 'member',
+      projectAccesses: [],
+      teamProjects,
+      projectLifecycleStates: { 'core-team/refero': 'closed' },
+    })
+    const openAsEnterprise = async () => (await app.request('/api/teams/core-team/projects/refero/precedent', {
+      headers: { Authorization: `Bearer ${createAccessToken([], { client_id: 'mukuroji-main-client', token_use: 'access' })}` },
+    })).status
+    grantEnterpriseRoles(['teams.read', 'work-items.read'])
+    expect(await openAsEnterprise()).toBe(403)
+    grantEnterpriseRoles(['projects.read'])
+    expect(await openAsEnterprise()).toBe(200)
+  })
 })

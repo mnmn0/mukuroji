@@ -47,6 +47,7 @@ import { readBearerAccessToken, readJson } from '../shared/http'
 import {
   canAccessAssignedProject,
   createApiMutationContext,
+  hasEnterprisePermissionAtResource,
   requireTeamPermission,
   requireWorkspaceAdministration,
   requireWorkspaceBusinessRead,
@@ -311,7 +312,11 @@ async function readProjectPrecedent(
 ): Promise<ProjectPrecedentResponse> {
   const context = await requireTeamPermission(principal, teamId, 'viewer')
   const project = context.team.projects.find((candidate) => candidate.id === projectId)
-  if (!project || !canAccessAssignedProject(principal, context, projectId, 'viewer')) {
+  if (
+    !project ||
+    !canAccessAssignedProject(principal, context, projectId, 'viewer') ||
+    !hasEnterpriseProjectRead(principal, teamId, projectId)
+  ) {
     throw new ProjectDataError(404, 'ProjectNotFound', `Project "${projectId}" was not found.`)
   }
   const workspaceId = principal.directoryId
@@ -397,14 +402,14 @@ async function readProjectWorkItems(
   }
   issues = issues.filter(isReadable)
   const byId = new Map(issues.map((issue) => [issue.id, issue]))
-  let nodes: { workItemId: string, parentWorkItemId: string | null, depth: number, wbsNumber: string }[]
+  let nodes: { workItemId: string, parentWorkItemId: string | null, wbsNumber: string }[]
   let incomplete = false
   try {
     nodes = (await readTeamWorkItemHierarchy(principal.directoryId, context.team.id, isReadable)).nodes
   } catch (error) {
     if (!(error instanceof ProjectDataError) || (error.status !== 413 && error.status !== 503)) throw error
     incomplete = true
-    nodes = issues.map((issue) => ({ workItemId: issue.id, parentWorkItemId: null, depth: 0, wbsNumber: '' }))
+    nodes = issues.map((issue) => ({ workItemId: issue.id, parentWorkItemId: null, wbsNumber: '' }))
   }
   const workItems = nodes.flatMap((node): ProcedureWorkItemSource[] => {
     const issue = byId.get(node.workItemId)
@@ -413,7 +418,6 @@ async function readProjectWorkItems(
       id: issue.id,
       title: issue.title,
       parentId: node.parentWorkItemId !== null && byId.has(node.parentWorkItemId) ? node.parentWorkItemId : null,
-      depth: node.depth,
       wbsNumber: node.wbsNumber,
       statusCategory: issue.statusCategory,
       ...(issue.actualStartDate ? { actualStartDate: issue.actualStartDate } : {}),
@@ -534,6 +538,7 @@ async function readTeamPrecedents(principal: WorkspacePrincipal, team: ProjectDi
   const closed = team.projects.filter((project) => project.lifecycleState === 'closed')
   const charters = (await mapInOrderWithConcurrency(closed, CHARTER_READ_CONCURRENCY, async (project) => {
     try {
+      if (!hasEnterpriseProjectRead(principal, team.id, project.id)) return undefined
       await requireProjectCharterRead(principal, team.id, project.id)
       return { project, state: await workspaceDependencies.projectDirectory.getProjectCharter(principal.directoryId, team.id, project.id) }
     } catch (error) {
@@ -619,6 +624,25 @@ async function readClosedProjectWorkItems(
     byProject.set(workItem.assignedProjectId, list)
   }
   return { byProject }
+}
+
+/**
+ * Re-evaluates `projects.read` at one Project for Enterprise principals. The search route is
+ * authorized at the Workspace with `workspace.read`, which would otherwise let the charter check
+ * pass for every Project.
+ *
+ * @param principal - Caller.
+ * @param teamId - Team that owns the Project.
+ * @param projectId - Project ID.
+ * @returns Whether the caller may read the Project; always true without Enterprise roles.
+ */
+function hasEnterpriseProjectRead(principal: WorkspacePrincipal, teamId: string, projectId: string): boolean {
+  return principal.enterprisePermissions === undefined || hasEnterprisePermissionAtResource(principal, 'projects.read', {
+    workspaceId: principal.directoryId,
+    kind: 'project',
+    targetId: projectId,
+    parentTeamId: teamId,
+  })
 }
 
 /**

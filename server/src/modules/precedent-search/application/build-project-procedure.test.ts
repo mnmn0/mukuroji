@@ -10,21 +10,18 @@ import {
  *
  * @param id - Work Item ID.
  * @param parentId - Parent ID, or `null` at the top.
- * @param depth - Outline depth.
  * @param overrides - Fields to change.
  * @returns The Work Item source.
  */
 function workItem(
   id: string,
   parentId: string | null,
-  depth: number,
   overrides: Partial<ProcedureWorkItemSource> = {},
 ): ProcedureWorkItemSource {
   return {
     id,
     title: `Title ${id}`,
     parentId,
-    depth,
     wbsNumber: id,
     statusCategory: 'completed',
     assigneeKey: 'owner@example.com',
@@ -58,11 +55,11 @@ describe('buildProjectProcedure', () => {
   test('uses the children of a single top as steps, in order of their actual start', () => {
     const result = buildProjectProcedure(sources({
       workItems: [
-        workItem('root', null, 0),
-        workItem('design', 'root', 1),
-        workItem('design-a', 'design', 2, { actualStartDate: '2026-05-10', actualEndDate: '2026-05-20', hasAcceptanceCriteria: true }),
-        workItem('plan', 'root', 1, { actualStartDate: '2026-05-01', actualEndDate: '2026-05-05' }),
-        workItem('later', 'root', 1),
+        workItem('root', null),
+        workItem('design', 'root'),
+        workItem('design-a', 'design', { actualStartDate: '2026-05-10', actualEndDate: '2026-05-20', hasAcceptanceCriteria: true }),
+        workItem('plan', 'root', { actualStartDate: '2026-05-01', actualEndDate: '2026-05-05' }),
+        workItem('later', 'root'),
       ],
       links: new Map([['design-a', [{ url: 'https://github.com/acme/app/pull/1', title: 'PR 1' }]]]),
     }))
@@ -79,11 +76,35 @@ describe('buildProjectProcedure', () => {
     expect(plan?.done[0]?.agentReady).toBeUndefined()
   })
 
+  test('keeps the links of a single top outside every step', () => {
+    const result = buildProjectProcedure(sources({
+      workItems: [workItem('root', null), workItem('plan', 'root')],
+      links: new Map([['root', [{ url: 'https://example.com/spec', title: 'Spec' }]]]),
+    }))
+    expect(result.steps.map((step) => step.workItemId)).toEqual(['plan'])
+    expect(result.steps[0]?.deliverables).toEqual([])
+    expect(result.unplaced.deliverables).toEqual([{ url: 'https://example.com/spec', title: 'Spec', workItemId: 'root' }])
+  })
+
+  test('reads a step by parent links, so a Work Item whose parent was not read stays its own step', () => {
+    const result = buildProjectProcedure(sources({
+      workItems: [
+        workItem('design', null),
+        workItem('orphan', null),
+        workItem('design-b', 'design'),
+      ],
+    }))
+    expect(result.steps.map((step) => [step.workItemId, step.done.map((done) => done.workItemId)])).toEqual([
+      ['design', ['design-b']],
+      ['orphan', ['orphan']],
+    ])
+  })
+
   test('places records by the Work Items they name, then by date, and keeps the rest unplaced', () => {
     const result = buildProjectProcedure(sources({
       workItems: [
-        workItem('plan', null, 0, { actualStartDate: '2026-05-01', actualEndDate: '2026-05-05' }),
-        workItem('build', null, 0, { actualStartDate: '2026-05-06', actualEndDate: '2026-05-30' }),
+        workItem('plan', null, { actualStartDate: '2026-05-01', actualEndDate: '2026-05-05' }),
+        workItem('build', null, { actualStartDate: '2026-05-06', actualEndDate: '2026-05-30' }),
       ],
       decisions: [
         { id: 'd1', title: 'Named', decidedAt: '2026-05-20T00:00:00.000Z', relatedWorkItemIds: ['plan'], deciderKeys: [] },
@@ -110,8 +131,8 @@ describe('buildProjectProcedure', () => {
   test('lists members still in the Workspace first, with the Work Items they worked on', () => {
     const result = buildProjectProcedure(sources({
       workItems: [
-        workItem('a', null, 0, { assigneeKey: 'Gone@example.com', assigneeName: 'Gone', contributorKeys: ['here@example.com'] }),
-        workItem('b', null, 0, { assigneeKey: 'gone@example.com' }),
+        workItem('a', null, { assigneeKey: 'Gone@example.com', assigneeName: 'Gone', contributorKeys: ['here@example.com'] }),
+        workItem('b', null, { assigneeKey: 'gone@example.com' }),
       ],
       decisions: [
         { id: 'd1', title: 'Decided', decidedAt: '2026-05-01T00:00:00.000Z', relatedWorkItemIds: [], deciderKeys: ['lead@example.com'] },

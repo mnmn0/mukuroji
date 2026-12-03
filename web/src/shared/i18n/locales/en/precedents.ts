@@ -74,7 +74,7 @@ export const precedentMessages = {
   'precedent.health.at-risk': 'At risk',
   'precedent.health.off-track': 'Off track',
   'precedent.unplaced': 'Records outside the steps',
-  'precedent.unplaced.hint': 'These fit neither the tasks nor the dates of any step.',
+  'precedent.unplaced.hint': 'These fit neither the tasks nor the dates of any step, or were left on the task that holds the steps.',
   'precedent.incomplete': 'Part of the records could not be read (the WBS of a very large Team, links, or older updates).',
   'precedent.copy.title': 'Start a new Project with the same steps',
   'precedent.copy.hint': 'The chosen steps are laid out in a new proposed Project, each taking as long as it took then. The past Project does not change.',

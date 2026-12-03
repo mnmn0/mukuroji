@@ -1,4 +1,5 @@
 import type {
+  ProjectPrecedentDeliverable,
   ProjectPrecedentDecision,
   ProjectPrecedentResponse,
   ProjectPrecedentStep,
@@ -95,7 +96,7 @@ type ProcedureBodyProps = {
  */
 function ProcedureBody({ copyForm, locale, procedure, t }: ProcedureBodyProps) {
   const { unplaced } = procedure
-  const hasUnplaced = unplaced.decisions.length + unplaced.stumbles.length + unplaced.updates.length > 0
+  const hasUnplaced = unplaced.decisions.length + unplaced.stumbles.length + unplaced.updates.length + unplaced.deliverables.length > 0
   return (
     <>
       <div className="grid gap-2">
@@ -142,6 +143,7 @@ function ProcedureBody({ copyForm, locale, procedure, t }: ProcedureBodyProps) {
                 t={t}
                 updates={unplaced.updates}
               />
+              <DeliverableList deliverables={unplaced.deliverables} t={t} />
             </Section>
           ) : null}
         </div>
@@ -270,25 +272,44 @@ function StepCard({ locale, number, step, t }: StepCardProps) {
         </ul>
       </Part>
       <RecordLists decisions={step.decisions} locale={locale} stumbles={step.stumbles} t={t} updates={step.updates} />
-      {step.deliverables.length > 0 ? (
-        <Part title={t('precedent.step.deliverables')}>
-          <ul className="grid gap-0.5">
-            {step.deliverables.map((deliverable) => (
-              <li key={`${deliverable.workItemId}-${deliverable.url}`}>
-                <a
-                  className="inline-flex min-h-[44px] items-center break-all text-app-caption font-semibold text-[var(--workbench-primary-text)] underline-offset-2 hover:underline"
-                  href={deliverable.url}
-                  rel="noopener noreferrer"
-                  target="_blank"
-                >
-                  {deliverable.title ?? deliverable.url}
-                </a>
-              </li>
-            ))}
-          </ul>
-        </Part>
-      ) : null}
+      <DeliverableList deliverables={step.deliverables} t={t} />
     </li>
+  )
+}
+
+/** Props of the links a step or the unplaced records left behind. */
+type DeliverableListProps = {
+  /** Links to show. */
+  deliverables: readonly ProjectPrecedentDeliverable[]
+  /** Localized message resolver. */
+  t: (key: MessageKey) => string
+}
+
+/**
+ * Renders the links left on Work Items, or nothing when there are none.
+ *
+ * @param props - Links and copy.
+ * @returns The headed list, or `null`.
+ */
+function DeliverableList({ deliverables, t }: DeliverableListProps) {
+  if (deliverables.length === 0) return null
+  return (
+    <Part title={t('precedent.step.deliverables')}>
+      <ul className="grid gap-0.5">
+        {deliverables.map((deliverable) => (
+          <li key={`${deliverable.workItemId}-${deliverable.url}`}>
+            <a
+              className="inline-flex min-h-[44px] items-center break-all text-app-caption font-semibold text-[var(--workbench-primary-text)] underline-offset-2 hover:underline"
+              href={deliverable.url}
+              rel="noopener noreferrer"
+              target="_blank"
+            >
+              {deliverable.title ?? deliverable.url}
+            </a>
+          </li>
+        ))}
+      </ul>
+    </Part>
   )
 }
 

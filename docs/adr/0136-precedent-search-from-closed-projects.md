@@ -21,7 +21,7 @@
    - その Project の完了した Work Item の題名
    一致した語の数（名前とタグは重く数える）で並べ、上位 10 件を返す。Workspace search の索引は使わない。
    索引は Work Item の状態や Project の lifecycle を持たず、終結だけに絞れないため。
-3. 権限は既存の読み取りに合わせる。Team は viewer、Project は viewer（Enterprise は Work Item の `work-items.read` を Project で評価）、
+3. 権限は既存の読み取りに合わせる。Team は viewer、Project は viewer（Enterprise は検索の route を `workspace.read` で通すため、候補の Project ごとに `projects.read`、Work Item は `work-items.read` を Project で評価し直す）、
    ふりかえりは Project の viewer。読めない Project は件数にも出さない。
 4. 読み取りの上限: Team ごとの Work Item は既存の要約と同じ上限まで読み、超えた Team は Work Item なしで照らして `incomplete` を返す。
    終結 Project が Team あたり当面数百件という ADR 0130 の見込みの範囲で足りる。
@@ -30,8 +30,10 @@
 6. 過去のプロジェクトの手順（`GET /api/teams/{teamId}/projects/{projectId}/precedent`）も読み取り時に組み立て、保存しない。
    WBS の最上位（最上位が 1 つだけならその子）を手順とし、実績の開始日の順に並べる。決定・リスクと課題は関係する Work Item の手順へ、
    なければ実績の日付が重なる手順へ置き、近況（Project の update）は日付だけで置く。どこにも入らないものは「手順の外」に残す。
-   成果物は Work Item に残ったリンク（1 Project あたり 200 件まで読む）。当時のメンバーは Workspace の在籍（利用停止・期限切れなら
-   在籍なし）を添える。権限は Team と Project の viewer で、Team の Work Item が WBS の上限を超えると WBS なしで並べて `incomplete` を返す。
+   手順の範囲は親の Work Item を辿って決め、親が読めない Work Item は独立した手順にする。
+   成果物は Work Item に残ったリンク（1 Project あたり 200 件まで読む）で、手順をまとめる最上位に残ったリンクも「手順の外」に出す。
+   当時のメンバーは Workspace の在籍（利用停止・期限切れなら在籍なし）を添える。権限は Team と Project の viewer
+   （Enterprise は Project の `projects.read`）で、Team の Work Item が WBS の上限を超えると WBS なしで並べて `incomplete` を返す。
 7. 「同じ手順で新規作成」（`POST /api/teams/{teamId}/projects/{projectId}/precedent/copies`、Idempotency-Key 必須）は、Project の作成と同じく
    Workspace 管理者だけが使える。選んだ手順を当時かかった稼働日数のまま開始日から順に並べ（実績の日付がない手順・タスクは 1 日）、
    Project テンプレートの WBS 作成（`createProjectTemplateWorkItems`）を流用して提案中（`proposed`）の Project に作る。
