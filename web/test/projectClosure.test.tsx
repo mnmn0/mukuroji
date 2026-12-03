@@ -75,7 +75,7 @@ const decisions: ProjectDecisionEntry[] = [
 ]
 
 describe('retrospective form', () => {
-  test('lists only unfinished Work Items and keeps their saved destinations', () => {
+  test('lists unfinished Work Items and keeps every saved row', () => {
     const saved: ProjectRetrospective = {
       teamId: 't',
       projectId: 'p',
@@ -90,6 +90,11 @@ describe('retrospective form', () => {
       { workItemId: 'open', title: 'Write the manual', disposition: 'moved', destinationProjectId: 'next' },
     ])
     expect(createRetrospectiveForm(null, workItems).unfinished[0]?.disposition).toBe('left-open')
+    // Once the Work Item was moved as recorded it leaves this Project, but its saved row stays.
+    const afterMove = createRetrospectiveForm(saved, workItems.filter((item) => item.id !== 'open'))
+    expect(afterMove.unfinished).toEqual(saved.unfinishedWorkItems.map((item) => ({ ...item, destinationProjectId: 'next' })))
+    // Without Work Item read access only the saved rows are listed.
+    expect(createRetrospectiveForm(saved, undefined).unfinished).toHaveLength(1)
   })
 
   test('drafts change lessons from issues and approved change requests, keep lessons from active decisions, once', () => {
@@ -141,6 +146,9 @@ function renderView(overrides: Partial<ProjectClosureViewProps> = {}) {
     hasMissingDestination: false,
     evidenceOptions: [],
     destinationOptions: [],
+    recordsUnavailable: false,
+    workItemsUnavailable: false,
+    onReloadRecords: () => undefined,
     overviewHref: '/projects/refero/overview?teamId=core-team',
     t: createTranslator('ja'),
     onFormChange: () => undefined,
@@ -170,6 +178,13 @@ describe('ProjectClosureView', () => {
     expect(html).toContain('佐藤 花子 が 2026/12/3 10:00 に確認済み')
     expect(html).toContain('保存していない変更があります')
     expect(html).toMatch(/disabled=""[^>]*data-testid="project-closure-close"|data-testid="project-closure-close"[^>]*disabled=""/u)
+  })
+
+  test('says when the records or Work Items could not be read', () => {
+    const html = renderView({ recordsUnavailable: true, workItemsUnavailable: true })
+    expect(html).toContain('data-testid="project-closure-records-reload"')
+    expect(html).toContain('data-testid="project-closure-work-items-unavailable"')
+    expect(html).toMatch(/data-testid="project-closure-draft"[^>]*disabled=""|disabled=""[^>]*data-testid="project-closure-draft"/u)
   })
 
   test('lets a viewer read without actions', () => {

@@ -53,7 +53,19 @@ export function ProjectClosurePage() {
     [projectId, team],
   )
 
-  const hasLoadError = Boolean(retrospective.error) || charter.hasLoadError || Boolean(workItems.error)
+  // A caller who cannot read Work Items (an Enterprise role without work-items.read) still reads
+  // the retrospective and closes the Project; only the list of new unfinished items is missing.
+  const teamWorkItems = useMemo(
+    () => workItems.data?.filter((workItem) => workItem.teamId === teamId),
+    [teamId, workItems.data],
+  )
+  const workItemsSettled = teamWorkItems !== undefined || Boolean(workItems.error)
+  const reloadRecords = () => {
+    void raidLog.mutate()
+    void decisionLog.mutate()
+    void workItems.mutate()
+  }
+  const hasLoadError = Boolean(retrospective.error) || charter.hasLoadError
   const sessionErrors = [retrospective.error, workItems.error, raidLog.error, decisionLog.error]
   if (!team || !project || !teamId) {
     return (
@@ -65,7 +77,7 @@ export function ProjectClosurePage() {
     )
   }
   const charterState = charter.state
-  if (!charterState || !retrospective.data || !workItems.data) {
+  if (!charterState || !retrospective.data || !workItemsSettled) {
     return (
       <WorkspaceRouteContent isLoading={!hasLoadError} sessionErrors={sessionErrors}>
         <div className="grid gap-2 px-[clamp(16px,3vw,34px)] py-5">
@@ -73,7 +85,7 @@ export function ProjectClosurePage() {
           <button className="workbench-button-secondary min-h-11 w-fit px-4" type="button" onClick={() => {
             void retrospective.mutate()
             charter.reload()
-            void workItems.mutate()
+            reloadRecords()
           }}>
             {t('projects.closure.reload')}
           </button>
@@ -99,7 +111,8 @@ export function ProjectClosurePage() {
     <WorkspaceRouteContent isLoading={workspace.isLoading} sessionErrors={sessionErrors}>
       <div className="px-[clamp(16px,3vw,34px)] py-5">
         <ProjectClosureContainer
-          key={`${teamId}/${projectId}`}
+          // The form is rebuilt when Work Items become readable after a reload.
+          key={`${teamId}/${projectId}/${teamWorkItems ? 'items' : 'no-items'}`}
           canEdit={retrospective.data.viewer.canEdit && charterState.lifecycleState !== 'archived'}
           decisions={decisionLog.data?.entries ?? []}
           destinationOptions={destinationOptions}
@@ -113,7 +126,9 @@ export function ProjectClosurePage() {
           projectName={project.name}
           raidEntries={raidLog.data?.entries ?? []}
           t={t}
-          workItems={workItems.data}
+          recordsUnavailable={Boolean(raidLog.error || decisionLog.error)}
+          workItems={teamWorkItems}
+          onReloadRecords={reloadRecords}
           onClose={async () => {
             await charter.transition(charterState.revision, 'closed')
           }}

@@ -61,6 +61,12 @@ export type ProjectClosureViewProps = {
   evidenceOptions: readonly ProjectClosureEvidenceOption[]
   /** Projects an unfinished Work Item can move to. */
   destinationOptions: readonly ProjectClosureDestinationOption[]
+  /** Whether the risk or decision log failed to load, so evidence and drafts are incomplete. */
+  recordsUnavailable: boolean
+  /** Whether the Project's current Work Items could not be read, so only saved rows are listed. */
+  workItemsUnavailable: boolean
+  /** Loads the records and Work Items again. */
+  onReloadRecords: () => void
   /** Result of the last action. */
   message?: ProjectClosureMessage
   /** Path back to the Project overview. */
@@ -153,7 +159,7 @@ export function ProjectClosureView(props: ProjectClosureViewProps) {
             <button
               className="workbench-button-secondary min-h-11 px-3 disabled:opacity-50"
               data-testid="project-closure-draft"
-              disabled={disabled || !canAddLesson}
+              disabled={disabled || !canAddLesson || props.recordsUnavailable}
               type="button"
               onClick={props.onDraftFromRecords}
             >
@@ -161,6 +167,14 @@ export function ProjectClosureView(props: ProjectClosureViewProps) {
             </button>
           ) : null}
         </div>
+        {props.recordsUnavailable ? (
+          <div className="flex flex-wrap items-center gap-2 rounded-md border border-red-200 bg-red-50 px-3 py-2" role="alert">
+            <p className="text-sm font-semibold text-fg-red-700">{t('projects.closure.recordsUnavailable')}</p>
+            <button className="workbench-button-secondary min-h-11 px-3" data-testid="project-closure-records-reload" type="button" onClick={props.onReloadRecords}>
+              {t('projects.closure.reload')}
+            </button>
+          </div>
+        ) : null}
         {LESSON_GROUPS.map((group) => {
           const lessons = form.lessons.filter((lesson) => lesson.kind === group.kind)
           return (
@@ -227,6 +241,11 @@ export function ProjectClosureView(props: ProjectClosureViewProps) {
         <h2 className="text-base font-semibold text-fg-1c1d1f" id="project-closure-unfinished">
           {t('projects.closure.unfinished').replace('{count}', String(form.unfinished.length))}
         </h2>
+        {props.workItemsUnavailable ? (
+          <p className="text-sm font-medium text-fg-505967" data-testid="project-closure-work-items-unavailable" role="status">
+            {t('projects.closure.unfinished.unavailable')}
+          </p>
+        ) : null}
         {form.unfinished.length === 0 ? (
           <p className="text-sm font-medium text-fg-505967">{t('projects.closure.unfinished.empty')}</p>
         ) : (

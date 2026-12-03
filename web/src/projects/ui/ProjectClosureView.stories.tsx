@@ -56,6 +56,9 @@ const meta = {
       { kind: 'decision', id: 'd1', label: '毎週金曜にリリースする' },
     ],
     destinationOptions: [{ id: 'ops', name: '運用改善' }],
+    recordsUnavailable: false,
+    workItemsUnavailable: false,
+    onReloadRecords: () => undefined,
     overviewHref: '/projects/refero/overview?teamId=core-team',
     t: createTranslator('ja'),
     onFormChange: () => undefined,
@@ -101,5 +104,13 @@ export const EnglishDirty: Story = {
   args: {
     isDirty: true,
     t: createTranslator('en'),
+  },
+}
+
+/** The risk log failed to load and the viewer cannot read Work Items. */
+export const RecordsUnavailable: Story = {
+  args: {
+    recordsUnavailable: true,
+    workItemsUnavailable: true,
   },
 }

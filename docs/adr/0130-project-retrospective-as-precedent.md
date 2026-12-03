@@ -24,6 +24,8 @@ Project を終結する前に、記録から教訓を確かめて残し、数年
    決定とリスク・課題・変更要求の題名は、Enterprise では `projects.read` を持つ呼び出し元のときだけ写す。写しは制御文字を除き
    256 文字（UTF-16）までに切って保存し、保存した行が必ず読み戻せるようにする。`moved` の行き先は、Workspace 管理者でも
    同じ Team の directory にある Project でなければ断る。
+   前に保存した行き先の行は、行き先が変わらないかぎり保存済みの写しのまま残し、もう一度は確かめない（記録どおり Work Item を
+   移すと、その Work Item はこの Project のものではなくなるため）。
    題名は写しなので、記録が後で消えたり変わったりしても fence は置かない（Work Item が 100 件を超えると transaction に入らない）。
    ドキュメントは閲覧範囲が Project の閲覧者と一致しないので、根拠にしない。
 4. 読み取りは charter と同じく Project の viewer（Enterprise は `projects.read`）、保存は Project を終結できる人と同じく

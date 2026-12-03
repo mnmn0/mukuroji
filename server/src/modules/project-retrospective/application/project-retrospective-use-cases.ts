@@ -75,9 +75,9 @@ export type ProjectRetrospectiveReferences = {
 export type ProjectRetrospectiveReferenceResolver = (request: {
   /** Every cited record, without duplicates. */
   evidence: ProjectRetrospectiveEvidenceRef[]
-  /** Every unfinished Work Item. */
+  /** Every unfinished Work Item whose row is new or changed since the stored retrospective. */
   workItemIds: string[]
-  /** Every Project an unfinished Work Item moves to, without duplicates. */
+  /** Every Project a new or changed row moves a Work Item to, without duplicates. */
   destinationProjectIds: string[]
 }) => Promise<ProjectRetrospectiveReferences>
 
@@ -143,10 +143,20 @@ export async function saveProjectRetrospectiveUseCase<TCallerCheck, TAudit>(
     throw new ProjectDataError(409, 'ProjectRetrospectiveConflict', 'The retrospective changed. Reload and try again.')
   }
   const evidence = uniqueEvidence(input.lessons.flatMap((lesson) => lesson.evidence))
+  // A row saved before keeps its snapshot while its decision is unchanged: once the Work Item was
+  // moved or cancelled as recorded, it is no longer an unfinished item of this Project to resolve.
+  const kept = new Map((previous?.unfinishedWorkItems ?? []).map((item) => [item.workItemId, item]))
+  const keptTitle = (item: (typeof input.unfinishedWorkItems)[number]) => {
+    const stored = kept.get(item.workItemId)
+    return stored && stored.disposition === item.disposition && stored.destinationProjectId === item.destinationProjectId
+      ? stored.title
+      : undefined
+  }
+  const changed = input.unfinishedWorkItems.filter((item) => keptTitle(item) === undefined)
   const references = await mutation.resolveReferences({
     evidence,
-    workItemIds: input.unfinishedWorkItems.map((item) => item.workItemId),
-    destinationProjectIds: [...new Set(input.unfinishedWorkItems.flatMap((item) =>
+    workItemIds: changed.map((item) => item.workItemId),
+    destinationProjectIds: [...new Set(changed.flatMap((item) =>
       item.destinationProjectId === undefined ? [] : [item.destinationProjectId]))],
   })
   const next: ProjectRetrospective = {
@@ -160,7 +170,7 @@ export async function saveProjectRetrospectiveUseCase<TCallerCheck, TAudit>(
     })),
     unfinishedWorkItems: input.unfinishedWorkItems.map((item) => ({
       ...item,
-      title: requireLabel(references.workItemTitles, item.workItemId, item.workItemId),
+      title: keptTitle(item) ?? requireLabel(references.workItemTitles, item.workItemId, item.workItemId),
     })),
     revision: expectedRevision + 1,
     updatedAt: mutation.now,

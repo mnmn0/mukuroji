@@ -34,8 +34,12 @@ export type ProjectClosureContainerProps = {
   canEdit: boolean
   /** Retrospective as first loaded; the form is built from it once. */
   initialRetrospective: ProjectRetrospective | null
-  /** The Project's Work Items, to list the unfinished ones. */
-  workItems: readonly CanonicalWorkItem[]
+  /** The Project's Work Items in this Team, or `undefined` when the caller cannot read them. */
+  workItems: readonly CanonicalWorkItem[] | undefined
+  /** Whether the risk or decision log failed to load. */
+  recordsUnavailable: boolean
+  /** Loads the records and Work Items again. */
+  onReloadRecords: () => void
   /** Comma-separated charter tags as first loaded. */
   initialTags: string
   /** Risk log entries that lessons can be drafted from. */
@@ -175,6 +179,9 @@ export function ProjectClosureContainer(props: ProjectClosureContainerProps) {
       message={message}
       overviewHref={props.overviewHref}
       projectName={props.projectName}
+      recordsUnavailable={props.recordsUnavailable}
+      workItemsUnavailable={props.workItems === undefined}
+      onReloadRecords={props.onReloadRecords}
       savedStatus={describeSavedStatus(baseline.retrospective, props.locale)}
       t={t}
       tags={tags}

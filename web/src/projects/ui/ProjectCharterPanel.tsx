@@ -255,9 +255,17 @@ export function ProjectCharterPanel({
       </div>
 
       {state.lifecycleState === 'closed' ? (
-        <p className="rounded-md border border-slate-200 bg-slate-50 px-3 py-2 text-sm font-semibold text-fg-slate-700">
-          {t('projects.charter.lifecycle.closedNotice')}
-        </p>
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-slate-200 bg-slate-50 px-3 py-2">
+          <p className="text-sm font-semibold text-fg-slate-700">{t('projects.charter.lifecycle.closedNotice')}</p>
+          {/* Every reader of a closed Project can go back to its retrospective (ADR 0130). */}
+          <Link
+            className="inline-flex min-h-10 items-center text-sm font-semibold text-fg-slate-700 underline-offset-2 hover:underline"
+            data-testid="project-closure-link"
+            to={createProjectClosurePath(state.projectId, state.teamId)}
+          >
+            {t('projects.closure.open')}
+          </Link>
+        </div>
       ) : null}
 
       {isEditable && transitions.length > 0 ? (

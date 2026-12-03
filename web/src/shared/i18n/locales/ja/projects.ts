@@ -127,6 +127,8 @@ export const projectsMessages = {
   'projects.closure.error.close': 'プロジェクトを終結できませんでした。',
   'projects.closure.error.notFound': 'プロジェクトが見つかりません。',
   'projects.closure.reload': '再読み込み',
+  'projects.closure.recordsUnavailable': 'リスクログか意思決定ログを読み込めませんでした。根拠と下書きに足りない記録があります。',
+  'projects.closure.unfinished.unavailable': 'この Project の今の Work Item を読む権限がないか、読み込めませんでした。保存済みの行き先だけを表示しています。',
   'projects.closure.open': '終結とふりかえり',
   'projects.charter.lifecycle.closedNotice': 'このプロジェクトは終結しています。新しい Issue は作成できません。',
   'projects.charter.field.code': 'プロジェクトコード',

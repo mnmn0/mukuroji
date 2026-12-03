@@ -200,6 +200,8 @@ describe('ProjectCharterPanel', () => {
     expect(html).toContain('元 PM')
     expect(html).not.toContain('data-testid="project-charter-save"')
     expect(html).not.toContain('data-testid="project-lifecycle-active"')
+    // A viewer still reaches the retrospective of a closed Project.
+    expect(html).toMatch(/data-testid="project-closure-link"[^>]*href="\/projects\/[^"]+\/closure\?teamId=/u)
   })
 
   test('builds a complete replacement from the form values', () => {

@@ -129,6 +129,8 @@ export const projectsMessages = {
   'projects.closure.error.close': 'The Project could not be closed.',
   'projects.closure.error.notFound': 'The Project was not found.',
   'projects.closure.reload': 'Reload',
+  'projects.closure.recordsUnavailable': 'The risk log or decision log could not be loaded, so evidence and drafts may be missing records.',
+  'projects.closure.unfinished.unavailable': 'The Project\'s current Work Items could not be read, so only saved decisions are listed.',
   'projects.closure.open': 'Closure and retrospective',
   'projects.charter.lifecycle.closedNotice': 'This Project is closed. New issues cannot be created.',
   'projects.charter.field.code': 'Project code',

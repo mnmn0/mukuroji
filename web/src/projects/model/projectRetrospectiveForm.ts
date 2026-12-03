@@ -69,34 +69,38 @@ export function createEmptyRetrospectiveLesson(kind: ProjectRetrospectiveLessonK
 }
 
 /**
- * Builds the form from the stored retrospective and the Project's current Work Items. Every
- * unfinished Work Item gets a row; a saved destination is kept, and a new one starts as left open.
+ * Builds the form from the stored retrospective and the Project's current Work Items. Every saved
+ * row stays with its decision, even after the Work Item was moved, cancelled, or completed as
+ * recorded; every other unfinished Work Item of the Team's Project gets a new row left open.
  *
  * @param retrospective - Stored retrospective, or `null`.
- * @param workItems - The Project's Work Items.
+ * @param workItems - The Project's Work Items, or `undefined` when the caller cannot read them.
  * @returns The form state.
  */
 export function createRetrospectiveForm(
   retrospective: ProjectRetrospective | null,
-  workItems: readonly CanonicalWorkItem[],
+  workItems: readonly CanonicalWorkItem[] | undefined,
 ): RetrospectiveForm {
-  const saved = new Map((retrospective?.unfinishedWorkItems ?? []).map((item) => [item.workItemId, item]))
-  const unfinished = workItems
+  const saved = (retrospective?.unfinishedWorkItems ?? []).map((item): RetrospectiveFormUnfinished => ({
+    workItemId: item.workItemId,
+    title: item.title,
+    disposition: item.disposition,
+    destinationProjectId: item.destinationProjectId ?? '',
+  }))
+  const savedIds = new Set(saved.map((item) => item.workItemId))
+  const added = (workItems ?? [])
+    .filter((workItem) => !savedIds.has(workItem.id))
     .filter((workItem) => workItem.statusCategory !== 'completed' && workItem.statusCategory !== 'canceled')
-    .slice(0, PROJECT_RETROSPECTIVE_UNFINISHED_MAX)
-    .map((workItem): RetrospectiveFormUnfinished => {
-      const previous = saved.get(workItem.id)
-      return {
-        workItemId: workItem.id,
-        title: workItem.title,
-        disposition: previous?.disposition ?? 'left-open',
-        destinationProjectId: previous?.destinationProjectId ?? '',
-      }
-    })
+    .map((workItem): RetrospectiveFormUnfinished => ({
+      workItemId: workItem.id,
+      title: workItem.title,
+      disposition: 'left-open',
+      destinationProjectId: '',
+    }))
   return {
     summary: retrospective?.summary ?? '',
     lessons: (retrospective?.lessons ?? []).map((lesson) => ({ ...lesson, key: createLessonKey() })),
-    unfinished,
+    unfinished: [...saved, ...added].slice(0, PROJECT_RETROSPECTIVE_UNFINISHED_MAX),
   }
 }
 
