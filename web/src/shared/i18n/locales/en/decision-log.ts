@@ -58,6 +58,7 @@ export const decisionLogMessages = {
   'projects.decisionLog.record.unsentProjectMissing': 'The Project of the save that failed can no longer be chosen. Discard the draft to record again in this screen’s Project.',
   'projects.decisionLog.record.discardUnsent': 'Discard the draft and start again',
   'projects.decisionLog.record.membersError': 'Could not load the people who can be named as deciders.',
+  'projects.decisionLog.projectMembersError': 'Project members could not be loaded, so deciders and owners cannot be chosen.',
   'projects.decisionLog.record.saved': 'Recorded in the decision log of {project}.',
   'projects.decisionLog.team.eyebrow': 'Team',
   'projects.decisionLog.team.title': 'Decision log',

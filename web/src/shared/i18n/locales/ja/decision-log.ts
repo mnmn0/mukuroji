@@ -56,6 +56,7 @@ export const decisionLogMessages = {
   'projects.decisionLog.record.unsentProjectMissing': '前回保存に失敗した記録先の Project を、いまは選べません。下書きを破棄すると、この画面の Project で記録し直せます。',
   'projects.decisionLog.record.discardUnsent': '下書きを破棄して記録し直す',
   'projects.decisionLog.record.membersError': '決めた人の候補を読み込めませんでした。',
+  'projects.decisionLog.projectMembersError': 'プロジェクトのメンバーを読み込めなかったため、決めた人や担当を選べません。',
   'projects.decisionLog.record.saved': '{project} の意思決定ログに記録しました。',
   'projects.decisionLog.team.eyebrow': 'チーム',
   'projects.decisionLog.team.title': '意思決定ログ',

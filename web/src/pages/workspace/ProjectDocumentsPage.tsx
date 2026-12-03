@@ -10,6 +10,7 @@ import {
 import { useProjectActionItems } from '../../documents/queries/useProjectActionItems'
 import { useProjectDocuments } from '../../documents/queries/useProjectDocuments'
 import { ChecklistWorkItemDialog } from '../../documents/ui/ChecklistWorkItemDialog'
+import { resolveProjectTabsTarget } from '../../projects/model/projectTabs'
 import { useProjectDecisionLog } from '../../projects/queries/useProjectDecisionLog'
 import { useProjectMembers } from '../../projects/queries/useProjectMembers'
 import { ProjectDocumentsView } from '../../projects/ui/ProjectDocumentsView'
@@ -75,9 +76,10 @@ export function ProjectDocumentsPage() {
   const navigate = useNavigate()
   const t = useMemo(() => createTranslator(workspace.locale), [workspace.locale])
   const projectId = params.projectId ?? ''
-  const teamId = searchParams.get('teamId') ?? undefined
-  const team = workspace.teams.find((candidate) => candidate.id === teamId)
-  const project = team?.projects.find((candidate) => candidate.id === projectId)
+  // The same Team lookup as the tab bar, so a link without `teamId` opens when one Team lists the Project.
+  const target = resolveProjectTabsTarget(workspace.teams, projectId, searchParams.get('teamId') ?? undefined)
+  const team = target?.team
+  const project = target?.project
   const canRead = workspace.canLoadWorkspaceData && Boolean(team && project)
   const token = canRead ? workspace.accessToken : undefined
 

@@ -4020,6 +4020,80 @@ test.describe('authenticated task page', () => {
     await expect(page.getByRole('dialog')).toBeVisible()
   })
 
+  test('Issue #871: teamId のない記録タブを開け、メンバーを読めないと知らせ、決定ログに記録した候補を消す', async ({ page }) => {
+    await page.route(/.*\/api\/teams\/core-team\/projects\/refero\/raid-log$/, async (route) => {
+      await route.fulfill({ json: { teamId: 'core-team', projectId: 'refero', entries: [], viewer: { canEdit: true } } })
+    })
+    let recorded = false
+    await page.route(/.*\/api\/teams\/core-team\/projects\/refero\/decision-log(?:\/entries)?$/, async (route) => {
+      if (route.request().method() === 'POST') {
+        recorded = true
+        const body: { entry: object } = route.request().postDataJSON()
+        await route.fulfill({
+          status: 201,
+          json: {
+            teamId: 'core-team',
+            projectId: 'refero',
+            entry: {
+              ...body.entry,
+              id: 'decision-1',
+              recordedByMemberId: 'demo@example.com',
+              revision: 1,
+              createdAt: '2026-06-10T00:00:00.000Z',
+              updatedAt: '2026-06-10T00:00:00.000Z',
+            },
+          },
+        })
+        return
+      }
+      await route.fulfill({ json: { teamId: 'core-team', projectId: 'refero', entries: [], viewer: { canEdit: true } } })
+    })
+    await page.route(/.*\/api\/teams\/core-team\/projects\/refero\/decision-candidates$/, async (route) => {
+      await route.fulfill({
+        json: {
+          teamId: 'core-team',
+          projectId: 'refero',
+          canEdit: true,
+          truncated: false,
+          candidates: recorded ? [] : [{
+            id: 'cand-slack-1',
+            kind: 'slack-message',
+            title: 'リリースは 7 月 1 日に決定しました',
+            text: 'リリースは 7 月 1 日に決定しました',
+            url: 'https://acme.slack.com/archives/C1/p1',
+            place: '#refero',
+            occurredAt: '2026-06-09T00:00:00.000Z',
+          }],
+        },
+      })
+    })
+    let memberReads = 0
+    await page.route(/.*\/api\/projects\/refero\/members(?:\?.*)?$/, async (route) => {
+      memberReads += 1
+      if (memberReads === 1) {
+        await route.fulfill({ status: 500, json: { code: 'Unavailable' } })
+        return
+      }
+      await route.fallback()
+    })
+
+    await page.goto('/projects/refero/records')
+    const candidates = page.getByTestId('project-decision-candidates')
+    await expect(candidates.getByTestId('project-decision-candidate')).toHaveCount(1)
+    const membersError = page.getByTestId('project-records-members-error')
+    await expect(membersError).toBeVisible()
+    await membersError.getByRole('button', { name: '再読み込み' }).click()
+    await expect(membersError).toHaveCount(0)
+
+    const log = page.getByTestId('project-decision-log')
+    await log.getByTestId('project-decision-log-add').click()
+    await log.getByLabel('決定の要約').fill('リリースは 7 月 1 日')
+    await log.getByLabel('決めた内容').fill('Slack で決まった')
+    await log.getByRole('button', { name: '保存', exact: true }).click()
+    await expect.poll(() => recorded).toBe(true)
+    await expect(candidates.getByTestId('project-decision-candidate')).toHaveCount(0)
+  })
+
   test('Issue #341: サイドバーで Project を開くと概要を既定表示し、Agent Run のレーン件数を表示する', async ({ page }) => {
     await page.route(/.*\/api\/teams\/core-team\/projects\/refero\/raid-log$/, async (route) => {
       await route.fulfill({

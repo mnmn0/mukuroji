@@ -2,6 +2,7 @@ import { useMemo } from 'react'
 import { useParams, useSearchParams } from 'react-router'
 import { isActiveProjectAssignmentCandidate } from '../../projects/api'
 import { createDecisionDateTimeFormatter } from '../../projects/model/projectDecisionMessages'
+import { resolveProjectTabsTarget } from '../../projects/model/projectTabs'
 import { useProjectMembers } from '../../projects/queries/useProjectMembers'
 import { ProjectDecisionCandidatesSection } from '../../projects/ui/ProjectDecisionCandidatesSection'
 import { ProjectDecisionLogSection } from '../../projects/ui/ProjectDecisionLogSection'
@@ -22,9 +23,10 @@ export function ProjectRecordsPage() {
   const [searchParams] = useSearchParams()
   const t = useMemo(() => createTranslator(workspace.locale), [workspace.locale])
   const projectId = params.projectId ?? ''
-  const teamId = searchParams.get('teamId') ?? undefined
-  const team = workspace.teams.find((candidate) => candidate.id === teamId)
-  const project = team?.projects.find((candidate) => candidate.id === projectId)
+  // The same Team lookup as the tab bar, so a link without `teamId` opens when one Team lists the Project.
+  const target = resolveProjectTabsTarget(workspace.teams, projectId, searchParams.get('teamId') ?? undefined)
+  const team = target?.team
+  const project = target?.project
   const canRead = workspace.canLoadWorkspaceData && Boolean(team && project)
   const members = useProjectMembers(workspace.accessToken, projectId, canRead, team?.id)
   const memberOptions = useMemo(
@@ -41,6 +43,14 @@ export function ProjectRecordsPage() {
       <div className="grid gap-4 px-[clamp(16px,3vw,34px)] py-5" data-testid="project-records">
         {team && project ? (
           <>
+            {members.error ? (
+              <div className="flex flex-wrap items-center gap-3" data-testid="project-records-members-error">
+                <p className="text-sm font-semibold text-fg-red-700" role="alert">{t('projects.decisionLog.projectMembersError')}</p>
+                <button className="workbench-button-secondary min-h-11 px-4" type="button" onClick={() => void members.mutate()}>
+                  {t('projects.decisionLog.reload')}
+                </button>
+              </div>
+            ) : null}
             <ProjectDecisionCandidatesSection
               accessToken={workspace.accessToken}
               canMutate={canMutate}
