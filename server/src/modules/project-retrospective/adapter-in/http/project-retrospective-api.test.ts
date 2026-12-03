@@ -6,10 +6,12 @@ import type {
 } from '@mukuroji/contracts'
 import { afterEach, expect, test } from 'bun:test'
 import { createApiTestHarness } from '../../../../api/test-support/api-test-harness'
+import { CognitoServiceError } from '../../../authentication'
 import { InMemoryEnterpriseIdentityClient } from '../../../enterprise-identity/enterprise-identity'
 
 const {
   app,
+  configureFakeAuthenticatedUser,
   configureFakeProjectClients,
   createAccessToken,
   getTestAppDependencies,
@@ -193,6 +195,22 @@ test('lets a Workspace administrator move a Work Item to a Project without a rol
   expect(accepted.status).toBe(200)
   expect((await accepted.json() as ProjectRetrospectiveResponse).retrospective?.unfinishedWorkItems[0]?.destinationProjectId)
     .toBe('next-phase')
+})
+
+test('answers 401 to an invalid or expired token on read and save', async () => {
+  configureFakeProjectClients(true, { role: 'manager', workspaceRole: 'member' })
+  const { projectId } = await readProject()
+  const path = `/api/teams/core-team/projects/${projectId}/retrospective`
+  for (const code of ['NotAuthorizedException', 'CognitoAccessTokenInvalid']) {
+    configureFakeAuthenticatedUser({}, () => {
+      throw new CognitoServiceError(400, code, 'Invalid token')
+    })
+    expect((await request(path)).status).toBe(401)
+    expect((await request(path, 'PUT', {
+      expectedRevision: 0,
+      retrospective: { summary: '', lessons: [], unfinishedWorkItems: [], confirmed: false },
+    })).status).toBe(401)
+  }
 })
 
 /** Environment that turns the test session into an Enterprise session. */
