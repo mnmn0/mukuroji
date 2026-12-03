@@ -69,6 +69,16 @@ export function createEmptyRetrospectiveLesson(kind: ProjectRetrospectiveLessonK
 }
 
 /**
+ * Tells whether a Work Item is still open.
+ *
+ * @param workItem - Work Item to check.
+ * @returns Whether it is neither completed nor canceled.
+ */
+function isUnfinished(workItem: CanonicalWorkItem): boolean {
+  return workItem.statusCategory !== 'completed' && workItem.statusCategory !== 'canceled'
+}
+
+/**
  * Lists the unfinished Work Items that have no row yet, in Work Item order.
  *
  * @param rows - Rows already on the form.
@@ -81,27 +91,36 @@ function listNewUnfinished(
 ): RetrospectiveFormUnfinished[] {
   const listed = new Set(rows.map((item) => item.workItemId))
   return (workItems ?? [])
-    .filter((workItem) => !listed.has(workItem.id))
-    .filter((workItem) => workItem.statusCategory !== 'completed' && workItem.statusCategory !== 'canceled')
+    .filter((workItem) => !listed.has(workItem.id) && isUnfinished(workItem))
     .map((workItem) => ({ workItemId: workItem.id, title: workItem.title, disposition: 'left-open', destinationProjectId: '' }))
 }
 
 /**
- * Adds a row, left open, for every unfinished Work Item the form does not list yet, up to the
- * storage limit. Existing rows keep their decisions, so Work Items that load after the form was
- * built join it without dropping edits in progress.
+ * Brings the unfinished rows in line with the Project's current Work Items. A row that was never
+ * saved disappears once its Work Item is no longer an unfinished Work Item of the Project (it was
+ * moved, finished, or reassigned elsewhere since the page opened), so the save does not name a
+ * Work Item the server refuses. Saved rows always stay with their decisions. Every unfinished Work
+ * Item without a row gets one, left open, up to the storage limit, so Work Items that load after
+ * the form was built join it without dropping edits in progress.
  *
  * @param form - Current form.
  * @param workItems - The Project's Work Items, or `undefined` when the caller cannot read them.
- * @returns The form with every listable unfinished Work Item.
+ * @param saved - Stored retrospective whose rows always stay, or `null` before the first save.
+ * @returns The form, or the same object when nothing changed.
  */
 export function mergeUnfinishedWorkItems(
   form: RetrospectiveForm,
   workItems: readonly CanonicalWorkItem[] | undefined,
+  saved: ProjectRetrospective | null,
 ): RetrospectiveForm {
-  const added = listNewUnfinished(form.unfinished, workItems)
-  if (added.length === 0 || form.unfinished.length >= PROJECT_RETROSPECTIVE_UNFINISHED_MAX) return form
-  return { ...form, unfinished: [...form.unfinished, ...added].slice(0, PROJECT_RETROSPECTIVE_UNFINISHED_MAX) }
+  const savedIds = new Set((saved?.unfinishedWorkItems ?? []).map((item) => item.workItemId))
+  const openIds = new Set((workItems ?? []).filter(isUnfinished).map((workItem) => workItem.id))
+  const kept = workItems === undefined
+    ? form.unfinished
+    : form.unfinished.filter((item) => savedIds.has(item.workItemId) || openIds.has(item.workItemId))
+  const added = kept.length >= PROJECT_RETROSPECTIVE_UNFINISHED_MAX ? [] : listNewUnfinished(kept, workItems)
+  if (added.length === 0 && kept.length === form.unfinished.length) return form
+  return { ...form, unfinished: [...kept, ...added].slice(0, PROJECT_RETROSPECTIVE_UNFINISHED_MAX) }
 }
 
 /**
@@ -141,7 +160,7 @@ export function createRetrospectiveForm(
       disposition: item.disposition,
       destinationProjectId: item.destinationProjectId ?? '',
     })),
-  }, workItems)
+  }, workItems, retrospective)
 }
 
 /**
