@@ -200,6 +200,12 @@ export const myTimeFixtureDraftReads: MyWeekReportReads = {
 export function createMyTimeFixtureSubmittedReads(teams: readonly MyWeekTeam[]): MyWeekReportReads {
   return Object.fromEntries(teams.map((team): [string, MyWeekReportRead] => {
     const facts = team.facts
+    /**
+     * Builds the stored Work Item rows of a submission from the report items.
+     *
+     * @param items - Report items of the Team.
+     * @returns Stored rows.
+     */
     const rows = (items: readonly PersonalWeeklyReportItem[]) =>
       items.map((item) => ({
         hidden: false,

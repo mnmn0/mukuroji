@@ -14,6 +14,7 @@ import type { MyWeeklyReportHistoryWeek } from '../model/myWeeklyReportHistory'
 import type { PersonalWeeklyReportNotes } from '../model/personalWeeklyReport'
 import { readIsoWeekNumber } from '../model/timePeriod'
 import {
+  loadSavedWeeklyReportNotes,
   planWeeklyReportNotesSave,
   readWeeklyReportNotesBase,
   reconcileWeeklyReportEditor,
@@ -193,11 +194,7 @@ function useWeeklyReportEditor(reads: MyWeekReportReads | undefined): WeeklyRepo
     isDirty: !sameWeeklyReportNotes(current.notes, current.base.notes),
     ...(sameWeeklyReportRevisions(saved.revisions, current.base.revisions) ? {} : { externalChange: saved }),
     setNotes: (update) => setState((previous) => previous ? { ...previous, notes: update(previous.notes) } : previous),
-    loadSaved: () => setState((previous) => {
-      if (!previous) return previous
-      const latest = readWeeklyReportNotesBase(previous.known)
-      return { ...previous, notes: latest.notes, base: latest, heldBack: undefined }
-    }),
+    loadSaved: () => setState((previous) => previous ? loadSavedWeeklyReportNotes(previous) : previous),
     markSent: (notes) => setState((previous) => previous ? { ...previous, sent: notes } : previous),
   }
 }
@@ -292,6 +289,12 @@ type SubmitOutcomeNoticeProps = {
  * @returns Notice.
  */
 function SubmitOutcomeNotice({ outcome, t, teams }: SubmitOutcomeNoticeProps) {
+  /**
+   * Names a Team for the notice.
+   *
+   * @param teamId - Team ID.
+   * @returns Team name, or the ID when the Team is not listed.
+   */
   const name = (teamId: string) => teams.find((team) => team.teamId === teamId)?.name ?? teamId
   const done: string[] = []
   const failures: string[] = []
