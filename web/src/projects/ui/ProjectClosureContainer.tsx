@@ -127,11 +127,11 @@ function describeSavedStatus(retrospective: ProjectRetrospective | null, locale:
 export function ProjectClosureContainer(props: ProjectClosureContainerProps) {
   const { t } = props
   const [storedForm, setForm] = useState(() => createRetrospectiveForm(props.initialRetrospective, props.workItems))
-  // Work Items that load after the form was built (a reload after a failed read) join it here,
-  // so edits in progress stay; the new rows count as unsaved changes until the next save.
-  const form = mergeUnfinishedWorkItems(storedForm, props.workItems)
   const [tags, setTags] = useState(props.initialTags)
-  const [baseline, setBaseline] = useState(() => createBaseline(props.initialRetrospective, form, props.initialTags))
+  const [baseline, setBaseline] = useState(() => createBaseline(props.initialRetrospective, storedForm, props.initialTags))
+  // Work Items that load or change after the form was built (a reload) are reconciled here, so
+  // edits in progress stay; the changed rows count as unsaved changes until the next save.
+  const form = mergeUnfinishedWorkItems(storedForm, props.workItems, baseline.retrospective)
   const [charterRevision, setCharterRevision] = useState(props.initialCharterRevision)
   const [isBusy, setIsBusy] = useState(false)
   const [message, setMessage] = useState<ProjectClosureMessage>()

@@ -181,11 +181,12 @@ const enterpriseEnvironment = {
 }
 
 /**
- * Grants the demo user one custom Enterprise role on the `refero` Project only.
+ * Grants the demo user one custom Enterprise role on the given Projects of `core-team` only.
  *
  * @param permissions - Permissions of the role.
+ * @param projectIds - Projects the role is assigned at.
  */
-function grantEnterpriseProjectPermissions(permissions: EnterprisePermissionId[]) {
+function grantEnterpriseProjectPermissions(permissions: EnterprisePermissionId[], projectIds: readonly string[] = ['refero']) {
   const workspaceId = 'user#demo@example.com'
   const identity = new InMemoryEnterpriseIdentityClient()
   const readSnapshot = identity.getSnapshot.bind(identity)
@@ -201,15 +202,15 @@ function grantEnterpriseProjectPermissions(permissions: EnterprisePermissionId[]
       createdAt: '2026-01-01T00:00:00.000Z',
       updatedAt: '2026-01-01T00:00:00.000Z',
     }],
-    roleAssignments: [{
+    roleAssignments: projectIds.map((projectId) => ({
       workspaceId,
-      assignmentId: 'refero-grant',
-      principalKind: 'member',
+      assignmentId: `${projectId}-grant`,
+      principalKind: 'member' as const,
       principalId: 'demo@example.com',
       roleId: 'custom:closer',
-      scope: { workspaceId, kind: 'project', targetId: 'refero', parentTeamId: 'core-team' },
-      source: 'direct',
-    }],
+      scope: { workspaceId, kind: 'project' as const, targetId: projectId, parentTeamId: 'core-team' },
+      source: 'direct' as const,
+    })),
   })
   setTestAppDependencies({ enterpriseIdentity: identity })
 }
@@ -265,5 +266,37 @@ test('copies a risk log title only for an Enterprise manager who can read the lo
     const accepted = await requestAsEnterprise(path, 'PUT', body)
     expect(accepted.status).toBe(200)
     expect((await accepted.json() as ProjectRetrospectiveResponse).retrospective?.lessons[0]?.evidence[0]?.label).toBe('Hidden scope')
+  })
+})
+
+test('moves an unfinished Work Item for an Enterprise manager who can read the destination', async () => {
+  await withTestEnvironment(enterpriseEnvironment, async () => {
+    configureFakeProjectClients(true, { workspaceRole: 'member', projectAccesses: [] })
+    const { projectId, workItem } = await readProject()
+    configureFakeProjectClients(true, {
+      workspaceRole: 'member',
+      projectAccesses: [],
+      teamProjects: [{ id: projectId, name: 'Source', tone: 'blue' }, { id: 'next-phase', name: 'Next phase', tone: 'green' }],
+    })
+    const body = {
+      expectedRevision: 0,
+      retrospective: {
+        summary: '',
+        lessons: [],
+        unfinishedWorkItems: [{ workItemId: workItem.id, disposition: 'moved', destinationProjectId: 'next-phase' }],
+        confirmed: false,
+      },
+    }
+    const path = `/api/teams/core-team/projects/${projectId}/retrospective`
+    const role: EnterprisePermissionId[] = ['projects.read', 'projects.manage', 'work-items.read']
+
+    grantEnterpriseProjectPermissions(role, [projectId])
+    expect((await requestAsEnterprise(path, 'PUT', body)).status).toBe(400)
+
+    grantEnterpriseProjectPermissions(role, [projectId, 'next-phase'])
+    const accepted = await requestAsEnterprise(path, 'PUT', body)
+    expect(accepted.status).toBe(200)
+    expect((await accepted.json() as ProjectRetrospectiveResponse).retrospective?.unfinishedWorkItems)
+      .toEqual([{ workItemId: workItem.id, disposition: 'moved', destinationProjectId: 'next-phase', title: workItem.title }])
   })
 })

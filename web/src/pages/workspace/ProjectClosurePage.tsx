@@ -34,9 +34,20 @@ export function ProjectClosurePage() {
   const canRead = workspace.canLoadWorkspaceData && Boolean(team && project)
   const token = workspace.accessToken
 
-  const charter = useProjectCharterActions({ accessToken: token, teamId, projectId, enabled: canRead })
+  // Failed saves and the close go to the session guard too, so an expired session or a blocked
+  // network signs in again instead of only showing the screen's error message.
+  const { guardEnterpriseSession } = workspace
+  const charter = useProjectCharterActions({
+    accessToken: token,
+    teamId,
+    projectId,
+    enabled: canRead,
+    onSessionError: (error) => {
+      guardEnterpriseSession(Promise.reject(error)).catch(() => undefined)
+    },
+  })
   const retrospective = useProjectRetrospective(token, teamId, projectId, canRead)
-  const saveRetrospective = useSaveProjectRetrospective(token, teamId, projectId)
+  const saveRetrospectiveRequest = useSaveProjectRetrospective(token, teamId, projectId)
   const raidLog = useProjectRaidLog(token, teamId, projectId, canRead)
   const decisionLog = useProjectDecisionLog(token, teamId, projectId, canRead)
   const workItems = useProjectIssues(token, projectId, canRead)
@@ -135,7 +146,7 @@ export function ProjectClosurePage() {
             const closed = await charter.transition(charterState.revision, 'closed')
             return closed ? { tags: closed.charter.tags.join(', '), charterRevision: closed.revision } : undefined
           }}
-          onSaveRetrospective={saveRetrospective}
+          onSaveRetrospective={(request) => guardEnterpriseSession(saveRetrospectiveRequest(request))}
           onSaveTags={saveTags}
         />
       </div>
