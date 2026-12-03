@@ -146,14 +146,15 @@ export function MyTimeContainer({
   }, [hasCategories, teams, week?.teams, writeScopes])
   const entryMutations = useTimeEntryMutations(accessToken)
   const candidateMutation = useConfirmTimeEntryCandidates(accessToken)
+  const reportMutations = useWeeklyReportMutations(accessToken, memberKey, weekStart)
+  const submission = useSubmitMyWeek(accessToken, reportMutations)
   const candidateActions: MyWeekCandidateActions = {
     isConfirming: candidateMutation.isConfirming,
+    isPaused: submission.isSubmitting,
     // The candidates' days were split in the time zone they were read in, so they are recorded in it too.
     confirm: (confirmations) => candidateMutation.confirm(candidates.data?.timeZone ?? resolveBrowserTimeZone(), confirmations),
     dismiss: (candidateId) => setDismissedCandidateIds((current) => new Set([...current, candidateId])),
   }
-  const reportMutations = useWeeklyReportMutations(accessToken, memberKey, weekStart)
-  const submission = useSubmitMyWeek(accessToken, reportMutations)
   const [isHistoryOpen, setHistoryOpen] = useState(false)
   const historyTeams = useMemo(
     () => (week?.teams ?? []).filter((team) => team.canRecordTime).map((team) => ({ teamId: team.teamId, name: team.name })),

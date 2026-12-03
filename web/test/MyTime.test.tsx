@@ -436,6 +436,7 @@ const noTimeActions: MyWeekTimeSectionProps['actions'] = {
 /** Candidate actions that do nothing, for rendering. */
 const noCandidateActions: MyWeekTimeSectionProps['candidateActions'] = {
   isConfirming: false,
+  isPaused: false,
   confirm: async () => ({ saved: [], failures: [] }),
   dismiss: () => undefined,
 }
@@ -628,6 +629,12 @@ describe('MyWeekTimeSection', () => {
     expect(renderTimeSection(empty)).toContain(en('timeTracking.myTime.candidates.incomplete'))
   })
 
+  test('holds confirming candidates while the week is being submitted', () => {
+    const html = renderTimeSection(candidateWeek(), { candidateActions: { ...noCandidateActions, isPaused: true } })
+    expect(html).toMatch(/<button[^>]*disabled=""[^>]*>Confirm 5 candidates<\/button>/u)
+    expect(html).toMatch(/<button[^>]*disabled=""[^>]*>Confirm all 3<\/button>/u)
+  })
+
   test('shows nothing about candidates in a week without any', () => {
     const html = renderTimeSection(fixtureWeek('draft'))
     expect(html).not.toContain('data-testid="my-week-candidates"')
@@ -736,6 +743,13 @@ describe('MyTimeView', () => {
     expect(html).toMatch(/data-testid="my-time-step-candidates"[^>]*>5 candidates</u)
     expect(html).toContain(en('timeTracking.myTime.candidates.loadError'))
     expect(renderMyTime()).not.toContain('data-testid="my-time-step-candidates"')
+  })
+
+  test('holds the submit while candidates are confirmed and read again', () => {
+    const idle = renderMyTime({ week: candidateWeek() })
+    const confirming = renderMyTime({ week: candidateWeek(), candidateActions: { ...noCandidateActions, isConfirming: true } })
+    expect(idle.match(/<button[^>]*workbench-button-primary[^>]*>/gu)?.every((button) => !button.includes('disabled'))).toBe(true)
+    expect(confirming.match(/<button[^>]*workbench-button-primary[^>]*>/gu)?.every((button) => button.includes('disabled'))).toBe(true)
   })
 
   test('tells how many candidates a submission left out', () => {

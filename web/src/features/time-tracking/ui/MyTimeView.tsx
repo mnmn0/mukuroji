@@ -402,6 +402,8 @@ export function MyTimeView({
   const hasSomethingToSend = sendable !== undefined && (sendable.entries.length > 0 || sendable.reports.length > 0)
   const canSubmit = hasSomethingToSend &&
     !isSubmitting &&
+    // A confirmation and its refresh add drafts the plan does not hold yet.
+    !candidateActions.isConfirming &&
     !isLoadingFacts &&
     notesStatus !== 'saving' &&
     editor?.externalChange === undefined

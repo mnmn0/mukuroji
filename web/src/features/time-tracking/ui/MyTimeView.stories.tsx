@@ -71,6 +71,7 @@ const meta = {
     isLoadingFacts: false,
     candidateActions: {
       isConfirming: false,
+      isPaused: false,
       confirm: fn(async (): Promise<TimeEntryCandidateConfirmResult> => ({ saved: [], failures: [] })),
       dismiss: fn(),
     },
@@ -226,6 +227,7 @@ export const CandidateConfirmFailed: Story = {
     week: candidateWeek,
     candidateActions: {
       isConfirming: false,
+      isPaused: false,
       confirm: fn(async (confirmations): Promise<TimeEntryCandidateConfirmResult> => {
         const [refused, ...rest] = [...confirmations].reverse()
         return {

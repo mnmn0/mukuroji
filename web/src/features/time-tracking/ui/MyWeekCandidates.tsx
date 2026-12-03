@@ -11,6 +11,11 @@ export type MyWeekCandidateActions = {
   /** Whether candidates are being confirmed; every confirm waits while one runs. */
   isConfirming: boolean
   /**
+   * Whether confirming waits because the week is being submitted, so a submission never misses
+   * drafts that a confirmation adds while it runs.
+   */
+  isPaused: boolean
+  /**
    * Records candidates as draft entries, each with the minutes given.
    *
    * @param confirmations - Candidates and their minutes.
@@ -210,6 +215,8 @@ type PhoneCandidateListProps = {
   renderEditor: (candidate: TimeEntryCandidate, work: string) => ReactNode
   /** Whether a confirmation runs. */
   isConfirming: boolean
+  /** Whether confirming waits for the week's submission. */
+  isPaused: boolean
   /** Confirms every candidate of the day with its own hours. */
   onConfirmAll: () => void
 }
@@ -228,6 +235,7 @@ export function PhoneCandidateList({
   editingId,
   formatters,
   isConfirming,
+  isPaused,
   onConfirmAll,
   onToggle,
   renderEditor,
@@ -272,7 +280,7 @@ export function PhoneCandidateList({
           )
         })}
       </ul>
-      <button className="workbench-button-secondary min-h-[44px] w-full px-4" disabled={isConfirming} onClick={onConfirmAll} type="button">
+      <button className="workbench-button-secondary min-h-[44px] w-full px-4" disabled={isConfirming || isPaused} onClick={onConfirmAll} type="button">
         {isConfirming ? t('timeTracking.myTime.candidates.confirming') : interpolate(t('timeTracking.myTime.candidates.confirmDay'), { count })}
       </button>
     </section>

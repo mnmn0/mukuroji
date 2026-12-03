@@ -269,7 +269,7 @@ export function MyWeekTimeSection({
    * @param list - Candidates to confirm.
    */
   const confirmCandidates = async (list: readonly TimeEntryCandidate[]) => {
-    if (candidateActions.isConfirming || list.length === 0) return
+    if (candidateActions.isConfirming || candidateActions.isPaused || list.length === 0) return
     setEditingCandidateId(undefined)
     const result = await candidateActions.confirm(list.map((candidate) => ({ candidate, minutes: candidate.minutes })))
     const warnings = result.saved.map((saved) => describeTimeEntryWarnings(t, formatters, saved)).filter(Boolean)
@@ -298,6 +298,7 @@ export function MyWeekTimeSection({
    * @param minutes - Minutes to record.
    */
   const confirmCandidate = async (candidate: TimeEntryCandidate, minutes: number) => {
+    if (candidateActions.isPaused) return
     const result = await candidateActions.confirm([{ candidate, minutes }])
     const failure = result.failures[0]
     if (failure) throw failure.error
@@ -333,7 +334,7 @@ export function MyWeekTimeSection({
   const renderCandidateEditor = (candidate: TimeEntryCandidate, work: string) => (
     <TimeEntryCandidateEditor
       candidate={candidate}
-      disabled={candidateActions.isConfirming}
+      disabled={candidateActions.isConfirming || candidateActions.isPaused}
       formatters={formatters}
       key={candidate.id}
       onClose={() => setEditingCandidateId(undefined)}
@@ -444,7 +445,7 @@ export function MyWeekTimeSection({
         <div className="flex flex-wrap items-center gap-3 max-[980px]:hidden" data-testid="my-week-candidates">
           <button
             className="workbench-button-secondary min-h-[44px] px-4"
-            disabled={candidateActions.isConfirming}
+            disabled={candidateActions.isConfirming || candidateActions.isPaused}
             onClick={() => { void confirmCandidates(candidates) }}
             type="button"
           >
@@ -514,6 +515,7 @@ export function MyWeekTimeSection({
               editingId={editingCandidateId}
               formatters={formatters}
               isConfirming={candidateActions.isConfirming}
+              isPaused={candidateActions.isPaused}
               onConfirmAll={() => { void confirmCandidates(candidates.filter((candidate) => candidate.date === candidateDay)) }}
               onToggle={toggleCandidate}
               renderEditor={renderCandidateEditor}
