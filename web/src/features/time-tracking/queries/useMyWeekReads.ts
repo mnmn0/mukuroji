@@ -16,16 +16,10 @@ const mineFilter = { involvement: 'mine' } as const
 const workspaceScope: TaskViewScope = { kind: 'workspace' }
 
 /**
-<<<<<<< HEAD
  * Reads everything the member's week needs: their time across Teams, the time candidates of the
- * week, their Work Items, the names of other Work Items they recorded time or have candidates on,
- * each Team's stored weekly report, where they may record time, and why entries were sent back.
-=======
- * Reads everything the member's week needs: their time across Teams, their Work Items, the Work
- * Items they may pick for time, the names
- * of other Work Items they recorded time on, each Team's stored weekly report, where they may
+ * week, their Work Items, the Work Items they may pick for time, the names of other Work Items
+ * they recorded time or have candidates on, each Team's stored weekly report, where they may
  * record time, and why entries were sent back.
->>>>>>> origin/claude/project-thread-0n8lsu
  *
  * @param accessToken - Bearer token, or undefined while signed out.
  * @param memberKey - The member's own key, or undefined while unknown.
