@@ -69,8 +69,8 @@ export type ProjectClosureContainerProps = {
    * answers a conflict instead of being overwritten.
    */
   onSaveTags: (tags: string, charterRevision: number) => Promise<{ tags: string; charterRevision: number }>
-  /** Moves the Project to closed and resolves with the new charter revision. */
-  onClose: () => Promise<number | undefined>
+  /** Moves the Project to closed and resolves with the charter tags and revision it stored. */
+  onClose: () => Promise<{ tags: string; charterRevision: number } | undefined>
   /** Tells whether a failed request lost a race with another change. */
   isConflict: (error: unknown) => boolean
 }
@@ -171,9 +171,15 @@ export function ProjectClosureContainer(props: ProjectClosureContainerProps) {
     setIsBusy(true)
     setMessage(undefined)
     try {
-      const nextCharterRevision = await props.onClose()
-      // Closing moves the charter revision, so tags edited afterwards save against it.
-      if (nextCharterRevision !== undefined && tags === baseline.tags) setCharterRevision(nextCharterRevision)
+      const closed = await props.onClose()
+      // Closing returns the charter as stored. Closing waits for saved edits, so the tags on screen
+      // are replaced together with their revision; tags edited afterwards never overwrite a change
+      // another manager made in between.
+      if (closed) {
+        setTags(closed.tags)
+        setCharterRevision(closed.charterRevision)
+        setBaseline({ ...baseline, tags: closed.tags })
+      }
       setMessage({ kind: 'success', text: t('projects.closure.closed') })
     } catch (error) {
       setMessage({ kind: 'error', text: t(props.isConflict(error) ? 'projects.closure.error.conflict' : 'projects.closure.error.close') })

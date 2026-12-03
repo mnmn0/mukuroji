@@ -131,7 +131,10 @@ export function ProjectClosurePage() {
           recordsUnavailable={Boolean(raidLog.error || decisionLog.error)}
           workItems={teamWorkItems}
           onReloadRecords={reloadRecords}
-          onClose={async () => (await charter.transition(charterState.revision, 'closed'))?.revision}
+          onClose={async () => {
+            const closed = await charter.transition(charterState.revision, 'closed')
+            return closed ? { tags: closed.charter.tags.join(', '), charterRevision: closed.revision } : undefined
+          }}
           onSaveRetrospective={saveRetrospective}
           onSaveTags={saveTags}
         />
