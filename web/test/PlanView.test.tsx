@@ -215,5 +215,8 @@ describe('PlanView', () => {
     expect(render(planState({ error: new Error('x') }))).toContain('data-testid="plan-error"')
     expect(render(planState({ failedChangeRequestProjectCount: 2 }))).toContain('2 件のプロジェクトは承認待ちの変更を読めませんでした。')
     expect(render(planState({ hierarchyUnavailable: true }))).toContain('data-testid="plan-hierarchy-unavailable"')
+    // A partial failure keeps the lines and offers a retry, not only a full failure.
+    expect(render(planState({ hierarchyUnavailable: true })).match(/再読み込み/g)).toHaveLength(1)
+    expect(render(planState({ failedChangeRequestProjectCount: 1 })).match(/再読み込み/g)).toHaveLength(1)
   })
 })

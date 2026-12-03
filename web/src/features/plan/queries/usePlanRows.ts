@@ -42,7 +42,12 @@ export function usePlanRows(
   const teamIds = useMemo(() => [...new Set((workItems ?? []).map((item) => item.teamId))], [workItems])
   const hierarchies = useTeamWorkItemHierarchies(accessToken, teamIds, enabled)
   const baselineFor = useWorkItemScheduleBaselines(accessToken, workItems ?? [], enabled)
-  const projects = useMemo(() => collectWorkItemBaselineProjects(workItems ?? []), [workItems])
+  // Every Project is read, not only the first ones the baseline lookup is capped at, so no line
+  // silently misses a pending change.
+  const projects = useMemo(
+    () => collectWorkItemBaselineProjects(workItems ?? [], Number.POSITIVE_INFINITY),
+    [workItems],
+  )
   const projectsKey = JSON.stringify(projects.map((project) => [project.teamId, project.projectId]))
   const raidLogs = useSWR(
     enabled && accessToken && projects.length > 0 ? ['plan-raid-logs', accessToken, projectsKey] as const : null,

@@ -159,14 +159,20 @@ export function PlanView({
         <p className="text-app-meta text-[var(--workbench-muted)]" data-testid="plan-no-projects">{t('plan.noProjects')}</p>
       ) : null}
       {plan.failedChangeRequestProjectCount > 0 ? (
-        <p className="text-app-meta text-[var(--workbench-muted)]" data-testid="plan-change-requests-unavailable" role="status">
-          {t('plan.changeRequestsUnavailable').replace('{count}', String(plan.failedChangeRequestProjectCount))}
-        </p>
+        <div className="flex flex-wrap items-center gap-2 text-app-meta text-[var(--workbench-muted)]" data-testid="plan-change-requests-unavailable" role="status">
+          <span>{t('plan.changeRequestsUnavailable').replace('{count}', String(plan.failedChangeRequestProjectCount))}</span>
+          <button className="min-h-[44px] px-3 font-semibold text-[var(--workbench-text)]" onClick={plan.retry} type="button">
+            {t('plan.retry')}
+          </button>
+        </div>
       ) : null}
       {plan.hierarchyUnavailable ? (
-        <p className="text-app-meta text-[var(--workbench-muted)]" data-testid="plan-hierarchy-unavailable" role="status">
-          {t('plan.hierarchyUnavailable')}
-        </p>
+        <div className="flex flex-wrap items-center gap-2 text-app-meta text-[var(--workbench-muted)]" data-testid="plan-hierarchy-unavailable" role="status">
+          <span>{t('plan.hierarchyUnavailable')}</span>
+          <button className="min-h-[44px] px-3 font-semibold text-[var(--workbench-text)]" onClick={plan.retry} type="button">
+            {t('plan.retry')}
+          </button>
+        </div>
       ) : null}
       {plan.error ? (
         <div
