@@ -87,6 +87,17 @@ describe('Project budget report', () => {
     const effortOnly = { ...ev, money: undefined }
     expect(describeProjectBudgetOutlook({ ...fixture, earnedValue: effortOnly })).toMatchObject({ cost: { kind: 'over-effort', overrunMinutes: 1_333 }, costPerformanceIndex: 0.9 })
     expect(describeProjectBudgetOutlook({ ...fixture, earnedValue: undefined })).toEqual({ kind: 'unknown' })
+    // Cost recorded with nothing earned gives CPI 0 and no estimate, which is not a good forecast.
+    expect(describeProjectBudgetOutlook({
+      ...fixture,
+      earnedValue: { ...ev, money: { ...ev.money, costPerformanceIndex: 0, varianceAtCompletionMinor: undefined } },
+    })).toMatchObject({ cost: { kind: 'unknown' } })
+    expect(describeProjectBudgetOutlook({
+      ...fixture,
+      earnedValue: { ...ev, money: { ...ev.money, costPerformanceIndex: 0.5, varianceAtCompletionMinor: undefined } },
+    })).toMatchObject({ cost: { kind: 'unknown' } })
+    expect(describeProjectBudgetOutlook({ ...fixture, earnedValue: { ...effortOnly, costPerformanceIndex: undefined } }))
+      .toMatchObject({ cost: { kind: 'unknown' } })
   })
 
   test('shows the indices, the money estimate, and the notes', () => {

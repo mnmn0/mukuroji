@@ -389,6 +389,8 @@ export const timeTrackingMessages = {
   'timeTracking.projectBudget.outlook.overEffort': 'At this rate, the Project ends {minutes} over the baseline effort. The schedule is on track.',
   'timeTracking.projectBudget.outlook.withinBehind': 'At this rate, the Project stays within budget but finishes behind schedule.',
   'timeTracking.projectBudget.outlook.within': 'At this rate, the Project finishes on schedule and within budget.',
+  'timeTracking.projectBudget.outlook.costUnknownBehind': 'The cost at completion cannot be estimated yet, and the schedule is behind.',
+  'timeTracking.projectBudget.outlook.costUnknown': 'The cost at completion cannot be estimated yet; the schedule is on track.',
   'timeTracking.projectBudget.outlook.reason': 'Based on SPI {spi} and CPI {cpi}',
   'timeTracking.projectBudget.managersOnly': 'Only managers of this Project can see the budget and expenses.',
   'timeTracking.projectBudget.editBudget': 'Edit budget',

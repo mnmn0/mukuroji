@@ -5,6 +5,7 @@ import { useFileArtifacts, type FileArtifactScope } from '../../files/mutations/
 import { useProjectDeliverables } from '../../files/queries/useProjectDeliverables'
 import { ProjectDeliverablesPanel } from '../../files/ui/ProjectDeliverablesPanel'
 import { ProjectFilesPanel } from '../../files/ui/ProjectFilesPanel'
+import { resolveProjectTabsTarget } from '../../projects/model/projectTabs'
 import { triggerDeveloperExportDownload } from '../../shared/lib/files/fileDownload'
 import type { WorkspaceMember } from '../../workspace/api'
 import { useWorkspaceAccess } from '../../workspace/queries/useWorkspaceAccess'
@@ -24,9 +25,10 @@ export function ProjectDeliverablesPage() {
   const workspace = useWorkspaceRouteContext()
   const params = useParams()
   const [searchParams] = useSearchParams()
-  const teamId = searchParams.get('teamId') ?? undefined
-  const team = workspace.teams.find((candidate) => candidate.id === teamId)
-  const project = team?.projects.find((candidate) => candidate.id === params.projectId)
+  // A link without `teamId` still opens when only one Team lists the Project, as in the layout.
+  const target = resolveProjectTabsTarget(workspace.teams, params.projectId ?? '', searchParams.get('teamId') ?? undefined)
+  const team = target?.team
+  const project = target?.project
   const enabled = workspace.canLoadWorkspaceData && Boolean(team && project)
   const accessToken = enabled ? workspace.accessToken : undefined
   const currentUser = useCurrentUser(accessToken)

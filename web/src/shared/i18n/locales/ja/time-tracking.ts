@@ -389,6 +389,8 @@ export const timeTrackingMessages = {
   'timeTracking.projectBudget.outlook.overEffort': 'このままいくと、完了時にベースラインの工数を {minutes} 超えます。日程は予定どおりです。',
   'timeTracking.projectBudget.outlook.withinBehind': 'このままいくと、予算内に収まりますが、予定より遅れます。',
   'timeTracking.projectBudget.outlook.within': 'このままいくと、予算内で予定どおりに終わります。',
+  'timeTracking.projectBudget.outlook.costUnknownBehind': '完了時の費用はまだ見積もれません。日程は予定より遅れています。',
+  'timeTracking.projectBudget.outlook.costUnknown': '完了時の費用はまだ見積もれません。日程は予定どおりです。',
   'timeTracking.projectBudget.outlook.reason': '理由: SPI {spi}・CPI {cpi}',
   'timeTracking.projectBudget.managersOnly': '予算と経費は、この Project のマネージャーだけが見られます。',
   'timeTracking.projectBudget.editBudget': '予算を編集',
