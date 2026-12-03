@@ -101,8 +101,11 @@ export function TeamTriagePage() {
   const accessToken = workspace.accessToken
   const formThread = useMemo<TriageFormThreadData | undefined>(() => {
     if (!formSubmission || !accessToken || formSubmission.id !== formSubmissionId) return undefined
+    const normalized = normalizeRequestSubmission(formSubmission)
     return {
+      answers: normalized.answers,
       attachments: formSubmission.attachments,
+      formDefaultLocale: normalized.formDefaultLocale,
       messages: formSubmission.messages,
       onOpenAttachment: async (attachmentId) => {
         const access = await attachmentRunner.run(

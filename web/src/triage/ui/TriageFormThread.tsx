@@ -1,9 +1,19 @@
 import { useState } from 'react'
-import type { RequestAttachment, RequestSubmissionMessage } from '@mukuroji/contracts'
+import type {
+  RequestAttachment,
+  RequestLocale,
+  RequestSubmissionMessage,
+} from '@mukuroji/contracts'
+import type { RequestSubmissionAnswerRow } from '../../requests/model/requestForm'
+import { resolveRequestLocalizedText } from '../../requests/model/requestFormLogic'
 import type { Locale, MessageKey } from '../../shared/i18n/i18n'
 
-/** Requester conversation and attachments of a form-backed request, as shown on the intake detail. */
+/** Full answers, conversation, and attachments of a form-backed request, as shown on the intake detail. */
 export type TriageFormThreadData = {
+  /** Complete stored answers in form field order, without the queue preview's length limit. */
+  readonly answers: readonly RequestSubmissionAnswerRow[]
+  /** Default locale of the submitted form version, used when a label lacks the viewer's locale. */
+  readonly formDefaultLocale: RequestLocale
   /** Messages exchanged with the requester, oldest first. */
   readonly messages: readonly RequestSubmissionMessage[]
   /** Files the requester uploaded with the form. */
@@ -49,10 +59,29 @@ const directionLabelKeys: Record<RequestSubmissionMessage['direction'], MessageK
 export function TriageFormThread({ locale, t, thread }: TriageFormThreadProps) {
   const [openingAttachmentId, setOpeningAttachmentId] = useState<string>()
   const [failedAttachmentId, setFailedAttachmentId] = useState<string>()
-  if (thread.attachments.length === 0 && thread.messages.length === 0) return null
+  if (thread.answers.length === 0 && thread.attachments.length === 0 && thread.messages.length === 0) {
+    return null
+  }
 
   return (
     <div className="grid gap-6" data-testid="triage-form-thread">
+      {thread.answers.length > 0 ? (
+        <section>
+          <h3 className="mb-3 text-xs font-bold uppercase tracking-[0.08em] text-[var(--workbench-muted)]">{t('requests.detail.answers')}</h3>
+          <dl className="grid gap-2">
+            {thread.answers.map((answer) => (
+              <div className="rounded-lg border border-[var(--workbench-border)] bg-surface px-4 py-3" key={answer.fieldId}>
+                <dt className="text-xs font-bold text-[var(--workbench-muted)]">
+                  {resolveRequestLocalizedText(answer.label, locale, thread.formDefaultLocale) || answer.fieldId}
+                </dt>
+                <dd className="mt-2 whitespace-pre-wrap break-words text-sm font-medium text-[var(--workbench-text)]">
+                  {formatAnswer(answer, locale, thread.formDefaultLocale, t)}
+                </dd>
+              </div>
+            ))}
+          </dl>
+        </section>
+      ) : null}
       {thread.attachments.length > 0 ? (
         <section>
           <h3 className="mb-3 text-xs font-bold uppercase tracking-[0.08em] text-[var(--workbench-muted)]">{t('requests.detail.attachments')}</h3>
@@ -125,4 +154,31 @@ function formatMessageTime(value: string, locale: Locale) {
     dateStyle: 'medium',
     timeStyle: 'short',
   }).format(date)
+}
+
+/**
+ * Formats one stored answer with option labels in the viewer's locale.
+ *
+ * @param answer - Stored answer with its field label and options.
+ * @param locale - Viewer locale.
+ * @param defaultLocale - Form default locale for missing translations.
+ * @param t - Translator for yes / no values.
+ * @returns Display text for the answer.
+ */
+function formatAnswer(
+  answer: RequestSubmissionAnswerRow,
+  locale: Locale,
+  defaultLocale: RequestLocale,
+  t: (key: MessageKey) => string,
+) {
+  const optionLabels = new Map(answer.options.map((option) => [
+    option.id,
+    resolveRequestLocalizedText(option.label, locale, defaultLocale) || option.id,
+  ]))
+  const formatValue = (value: string) => optionLabels.get(value) ?? value
+  if (Array.isArray(answer.value)) return answer.value.map(formatValue).join(', ')
+  if (typeof answer.value === 'boolean') {
+    return answer.value ? t('requests.boolean.true') : t('requests.boolean.false')
+  }
+  return typeof answer.value === 'string' ? formatValue(answer.value) : String(answer.value)
 }

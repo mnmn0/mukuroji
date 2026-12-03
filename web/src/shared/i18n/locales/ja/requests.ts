@@ -12,6 +12,7 @@ export const requestsMessages = {
   'requests.scanStatus.failed': 'スキャン失敗',
   'requests.messageDirection.requester': '依頼者',
   'requests.messageDirection.internal': '社内担当者',
+  'requests.detail.answers': '保存済み回答',
   'requests.detail.attachments': '添付',
   'requests.detail.messages': 'スレッド',
   'requests.detail.openAttachment': '開く',

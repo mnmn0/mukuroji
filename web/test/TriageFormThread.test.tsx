@@ -10,6 +10,12 @@ describe('TriageFormThread', () => {
         locale="en"
         t={createTranslator('en')}
         thread={{
+          answers: [{
+            fieldId: 'details',
+            label: { en: 'Details' },
+            options: [],
+            value: 'x'.repeat(9_000) + 'END-OF-ANSWER',
+          }],
           attachments: [
             { contentType: 'image/png', fieldId: 'f', fileName: 'screen.png', id: 'a1', scanStatus: 'available', sizeBytes: 10 },
             { contentType: 'application/pdf', fieldId: 'f', fileName: 'invoice.pdf', id: 'a2', scanStatus: 'blocked', sizeBytes: 10 },
@@ -18,11 +24,13 @@ describe('TriageFormThread', () => {
             { body: 'Which browser?', createdAt: '2026-08-09T01:00:00.000Z', direction: 'internal', id: 'm1', source: 'internal' },
             { body: 'Safari 18 on macOS.', createdAt: '2026-08-09T02:00:00.000Z', direction: 'requester', id: 'm2', source: 'web' },
           ],
+          formDefaultLocale: 'en',
           onOpenAttachment: async () => undefined,
         }}
       />,
     )
 
+    expect(html).toContain('END-OF-ANSWER')
     expect(html).toContain('Safari 18 on macOS.')
     expect(html).toContain('Which browser?')
     expect(html).toContain('screen.png')
@@ -35,7 +43,7 @@ describe('TriageFormThread', () => {
       <TriageFormThread
         locale="ja"
         t={createTranslator('ja')}
-        thread={{ attachments: [], messages: [], onOpenAttachment: async () => undefined }}
+        thread={{ answers: [], attachments: [], formDefaultLocale: 'ja', messages: [], onOpenAttachment: async () => undefined }}
       />,
     )).toBe('')
   })

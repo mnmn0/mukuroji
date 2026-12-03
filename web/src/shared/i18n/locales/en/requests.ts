@@ -12,6 +12,7 @@ export const requestsMessages = {
   'requests.scanStatus.failed': 'Scan failed',
   'requests.messageDirection.requester': 'Requester',
   'requests.messageDirection.internal': 'Internal staff',
+  'requests.detail.answers': 'Saved answers',
   'requests.detail.attachments': 'Attachments',
   'requests.detail.messages': 'Thread',
   'requests.detail.openAttachment': 'Open',
