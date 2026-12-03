@@ -59,7 +59,7 @@ function createFixture(
   ownActions: { actions: OwnWorkItemAction[]; complete: boolean } = { actions: [], complete: true },
   unrecordableWorkItemIds: ReadonlySet<string> = new Set(),
   viewerOnlyTeamIds: ReadonlySet<string> = new Set(),
-  accessibleProjectIds: string[] | undefined = undefined,
+  accessibleProjectIds: ReadonlySet<string> | undefined = undefined,
 ) {
   const service = new TimeTrackingService(new InMemoryTimeTrackingRepository(), {
     now: () => new Date('2026-08-02T12:00:00.000Z'),
@@ -167,7 +167,7 @@ describe('createTimeTrackingRouter', () => {
     const { router } = createFixture(false, undefined, {
       complete: true,
       actions: [{ teamId: 'team-1', workItemId: 'work-item-1', occurredAt: '2026-08-03T15:00:00.000Z', source: 'status' }],
-    }, new Set(), new Set(), [])
+    }, new Set(), new Set(), new Set())
     const headers = { Authorization: 'Bearer token', 'Content-Type': 'application/json' }
     const created = await router.request('/api/teams/team-1/time-entries', {
       method: 'POST',
