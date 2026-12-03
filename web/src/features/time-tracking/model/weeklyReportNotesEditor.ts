@@ -137,6 +137,19 @@ export function reconcileWeeklyReportEditor(state: WeeklyReportEditorState | und
 }
 
 /**
+ * Replaces the typing with the most recently saved notes and starts the edit from every Team's
+ * saved revision. This ends any tie to this editor's earlier save, so a later save elsewhere that
+ * holds those notes is not taken for its own.
+ *
+ * @param state - Current state.
+ * @returns The state editing from the saved notes.
+ */
+export function loadSavedWeeklyReportNotes(state: WeeklyReportEditorState): WeeklyReportEditorState {
+  const latest = readWeeklyReportNotesBase(state.known)
+  return { notes: latest.notes, base: latest, seen: state.seen, known: state.known }
+}
+
+/**
  * Keeps the last successful read of a Team whose read now failed.
  *
  * @param previous - Reads kept so far, or undefined before the first read.

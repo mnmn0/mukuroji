@@ -20,6 +20,7 @@ import {
 } from '../src/features/time-tracking/mutations/pendingWeeklyReportSubmission'
 import { createWeekPeriod } from '../src/features/time-tracking/model/timePeriod'
 import {
+  loadSavedWeeklyReportNotes,
   planWeeklyReportNotesSave,
   readWeeklyReportNotesBase,
   reconcileWeeklyReportEditor,
@@ -282,6 +283,21 @@ describe('reconcileWeeklyReportEditor', () => {
     })
     expect(failed.notes.reflection).toBe('A')
     expect(failed.base.revisions).toEqual({ 'core-team': 2, 'dev-team': 1 })
+  })
+
+  test('loading the saved notes ends the tie to its own earlier save', () => {
+    const first = reconcileWeeklyReportEditor(undefined, reads([1, 'A', '2026-11-13T09:00:00.000Z'], [1, 'A', '2026-11-13T09:00:00.000Z']))
+    const sent = { issues: '', reflection: 'B' }
+    const held = reconcileWeeklyReportEditor({ ...first, sent, notes: sent }, reads([2, 'B', '2026-11-13T10:00:00.000Z'], [2, 'C', '2026-11-13T11:00:00.000Z']))
+    const loaded = loadSavedWeeklyReportNotes(held)
+    expect(loaded.notes.reflection).toBe('C')
+    expect(loaded.base.revisions).toEqual({ 'core-team': 2, 'dev-team': 2 })
+    expect(loaded.sent).toBeUndefined()
+    expect(loaded.heldBack).toBeUndefined()
+    // The member types D; another tab then saves B into the dev Team, which is not this editor's save.
+    const next = reconcileWeeklyReportEditor({ ...loaded, notes: { issues: '', reflection: 'D' } }, reads([2, 'B', '2026-11-13T10:00:00.000Z'], [3, 'B', '2026-11-13T12:00:00.000Z']))
+    expect(next.notes.reflection).toBe('D')
+    expect(next.base.revisions).toEqual({ 'core-team': 2, 'dev-team': 2 })
   })
 
   test('keeps typed notes across a reread of the same revisions', () => {

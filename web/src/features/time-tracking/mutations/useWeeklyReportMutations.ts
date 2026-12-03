@@ -91,6 +91,13 @@ export function useWeeklyReportMutations(
     }
   }, refresh), [accessToken, memberKey, refresh, runner, weekStart])
 
+  /**
+   * Submits one Team's weekly report, resending a submission whose result is still unknown.
+   *
+   * @param teamId - Team ID.
+   * @param input - Submission to send.
+   * @returns Result of the action.
+   */
   const submit = useCallback(async (teamId: string, input: SubmitWeeklyReportRequest): Promise<WeeklyReportActionResult> => {
     if (!accessToken || !memberKey) return 'failed'
     const scope = `submit:${teamId}:${weekStart}`

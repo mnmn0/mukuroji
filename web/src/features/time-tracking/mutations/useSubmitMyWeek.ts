@@ -21,6 +21,13 @@ export function useSubmitMyWeek(accessToken: string | undefined, reports: Weekly
   const [runner] = useState(createMutationRequestRunner)
   const [isSubmitting, setSubmitting] = useState(false)
   const [outcome, setOutcome] = useState<MyWeekSubmitOutcome>()
+  /**
+   * Submits the week's time and each Team's weekly report, then reads the week again.
+   *
+   * @param weekStart - First day of the week.
+   * @param period - Dates the time entries cover.
+   * @param plan - What to submit.
+   */
   const submit = useCallback(async (weekStart: string, period: { from: string; to: string }, plan: MyWeekSubmissionPlan) => {
     if (!accessToken || isSubmitting) return
     setSubmitting(true)
@@ -40,6 +47,12 @@ export function useSubmitMyWeek(accessToken: string | undefined, reports: Weekly
       }
     }
   }, [accessToken, isSubmitting, refresh, reports, runner])
+  /**
+   * Looks up the outcome of the latest submission for a week.
+   *
+   * @param weekStart - First day of the week.
+   * @returns Outcome, or undefined when the latest submission was for another week.
+   */
   const outcomeFor = useCallback(
     (weekStart: string) => outcome?.weekStart === weekStart ? outcome : undefined,
     [outcome],

@@ -155,6 +155,12 @@ export function sameSubmissionContent(stored: WeeklyReportSubmission, request: S
   const unresolved = new Set(shown.time.flatMap((row) => row.unresolved ? [row.workItemId] : []))
   // A row the Team did store still counts, so a Work Item only not named here is compared as usual.
   const storedTimeIds = new Set(stored.time.flatMap((row) => 'workItemId' in row ? [row.workItemId] : []))
+  /**
+   * Writes indirect time rows as one order-free text, so stored and sent rows compare as sets.
+   *
+   * @param rows - Indirect time rows.
+   * @returns Sorted category and minutes pairs.
+   */
   const indirect = (rows: ReadonlyArray<{ category: string; minutes: number }>) =>
     rows.map((row) => `${row.category}:${row.minutes}`).sort().join(',')
   return stored.totalMinutes === request.totalMinutes &&
