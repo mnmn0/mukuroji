@@ -85,6 +85,8 @@ test('Issue #872: the members tab warns about a sole manager and shows guest acc
           { id: 'sato@example.com', email: 'sato@example.com', name: '佐藤 花子', role: 'manager', updatedAt: '2026-11-01T00:00:00.000Z', workspaceStatus: 'active', workspaceRole: 'member' },
           { id: 'partner@example.net', email: 'partner@example.net', name: '外部 パートナー', role: 'viewer', updatedAt: '2026-11-01T00:00:00.000Z', workspaceStatus: 'active', workspaceRole: 'guest', accessExpiresAt: '2099-12-31T00:00:00.000Z' },
         ],
+        // The signed-in user has no manager row here; the server grants management (an Enterprise role).
+        viewerCanManage: true,
       },
     })
   })
@@ -94,6 +96,7 @@ test('Issue #872: the members tab warns about a sole manager and shows guest acc
   await page.goto('/projects/refero/members?teamId=core-team')
 
   await expect(page.getByTestId('permissions-sole-manager')).toContainText('マネージャーは 佐藤 花子 の 1 人だけです。')
+  await expect(page.locator('#permissions-user-search')).toBeVisible()
   // A link without the Team still opens when only one Team lists the Project.
   await page.goto('/projects/refero/members')
   await expect(page.getByTestId('permissions-sole-manager')).toBeVisible()
@@ -105,4 +108,31 @@ test('Issue #872: the members tab warns about a sole manager and shows guest acc
   await expect(page.getByTestId('permissions-sole-manager')).toBeVisible()
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390)
   await page.screenshot({ path: 'test-results/project-tabs/members-mobile.png', fullPage: true })
+})
+
+test('Issue #872: the members tab offers a reload when the member list fails to load', async ({ page }) => {
+  await prepareProjectTabs(page)
+  let failed = false
+  await page.route(/.*\/api\/projects\/refero\/members(?:\?.*)?$/, async (route) => {
+    if (!failed) {
+      failed = true
+      await route.fulfill({ status: 500, json: { message: 'Project data is unavailable.' } })
+      return
+    }
+    await route.fulfill({
+      json: {
+        projectId: 'refero',
+        members: [
+          { id: 'sato@example.com', email: 'sato@example.com', name: '佐藤 花子', role: 'manager', updatedAt: '2026-11-01T00:00:00.000Z', workspaceStatus: 'active', workspaceRole: 'member' },
+        ],
+        viewerCanManage: false,
+      },
+    })
+  })
+  await page.goto('/projects/refero/members?teamId=core-team')
+
+  await expect(page.getByTestId('permissions-load-error')).toContainText('メンバーを読み込めませんでした。')
+  await page.getByTestId('permissions-load-error').getByRole('button', { name: '再読み込み' }).click()
+  await expect(page.getByTestId('permission-member-row-sato-example-com')).toBeVisible()
+  await expect(page.locator('#permissions-user-search')).toHaveCount(0)
 })

@@ -6,6 +6,7 @@ import {
   formatPerformanceIndex,
   isProjectBudgetReportRangeValid,
   listIsolatedPoints,
+  type ProjectBudgetScheduleOutlook,
 } from '../model/projectBudgetReport'
 import { formatMinutes } from '../model/timePeriod'
 import { formatCostsByCurrency, formatMinorAmount, type TimeReportRange } from '../model/timeReport'
@@ -261,19 +262,20 @@ function Outlook({ locale, report, t }: { locale: Locale; report: ProjectBudgetR
   if (outlook.kind === 'unknown') {
     return <p className="text-base font-semibold text-[var(--workbench-text)]" data-testid="project-budget-outlook">{t('timeTracking.projectBudget.outlook.unknown')}</p>
   }
-  const { cost, behindSchedule } = outlook
+  const { cost, schedule } = outlook
+  const suffix = OUTLOOK_SCHEDULE_SUFFIX[schedule]
   const sentence = cost.kind === 'over-money'
-    ? interpolate(t(behindSchedule ? 'timeTracking.projectBudget.outlook.overMoneyBehind' : 'timeTracking.projectBudget.outlook.overMoney'), {
+    ? interpolate(t(`timeTracking.projectBudget.outlook.overMoney${suffix}`), {
         amount: formatMinorAmount(cost.overrunMinor, cost.currency, locale),
       })
     : cost.kind === 'over-effort'
-      ? interpolate(t(behindSchedule ? 'timeTracking.projectBudget.outlook.overEffortBehind' : 'timeTracking.projectBudget.outlook.overEffort'), {
+      ? interpolate(t(`timeTracking.projectBudget.outlook.overEffort${suffix}`), {
           minutes: formatMinutes(cost.overrunMinutes),
         })
       : cost.kind === 'unknown'
-        ? t(behindSchedule ? 'timeTracking.projectBudget.outlook.costUnknownBehind' : 'timeTracking.projectBudget.outlook.costUnknown')
-        : t(behindSchedule ? 'timeTracking.projectBudget.outlook.withinBehind' : 'timeTracking.projectBudget.outlook.within')
-  const warns = behindSchedule || (cost.kind !== 'within' && cost.kind !== 'unknown')
+        ? t(`timeTracking.projectBudget.outlook.costUnknown${suffix}`)
+        : t(`timeTracking.projectBudget.outlook.within${suffix}`)
+  const warns = schedule === 'behind' || (cost.kind !== 'within' && cost.kind !== 'unknown')
   return (
     <div className="grid gap-1" data-testid="project-budget-outlook">
       <p className={`text-base font-semibold ${warns ? 'text-[var(--workbench-danger)]' : 'text-[var(--workbench-text)]'}`}>{sentence}</p>
@@ -286,6 +288,13 @@ function Outlook({ locale, report, t }: { locale: Locale; report: ProjectBudgetR
     </div>
   )
 }
+
+/** Message key suffix of the outlook sentence for each schedule verdict. */
+const OUTLOOK_SCHEDULE_SUFFIX = {
+  'on-track': '',
+  behind: 'Behind',
+  unknown: 'ScheduleUnknown',
+} as const satisfies Record<ProjectBudgetScheduleOutlook, string>
 
 /**
  * Adds two per-currency amounts.

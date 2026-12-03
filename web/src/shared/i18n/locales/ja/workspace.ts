@@ -488,6 +488,8 @@ export const workspaceMessages = {
   'workspace.permissions.remove': '解除',
   'workspace.permissions.loading': '権限を確認しています。',
   'workspace.permissions.error': '権限を更新できませんでした',
+  'workspace.permissions.loadError': 'メンバーを読み込めませんでした。',
+  'workspace.permissions.retry': '再読み込み',
   'workspace.permissions.empty': 'このプロジェクトのメンバー権限はまだありません。',
   'workspace.permissions.directoryTitle': '人',
   'workspace.permissions.policyTitle': 'ロールポリシー',

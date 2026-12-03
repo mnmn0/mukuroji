@@ -185,8 +185,20 @@ test('keeps project members available when Cognito profile hydration fails', asy
         workspaceRole: 'owner',
       },
     ],
+    viewerCanManage: true,
   })
   expect(calls.userProfiles).toEqual(['demo@example.com'])
+})
+
+test('tells a Project member without the manager role that they cannot change members (#872)', async () => {
+  configureFakeProjectClients(true, { role: 'member' })
+
+  const response = await app.request('/api/projects/refero/members', {
+    headers: { Authorization: 'Bearer test-token' },
+  })
+
+  expect(response.status).toBe(200)
+  expect(await response.json()).toMatchObject({ viewerCanManage: false })
 })
 
 test('reports a Project member whose access expired as deactivated, so pickers do not offer them (ADR 0095)', async () => {

@@ -226,6 +226,7 @@ import {
 } from '../shared/planning-access'
 import {
   canAccessAssignedProject,
+  canWorkspaceBusinessWrite,
   createApiMutationContext,
   createCuratedContextActorSnapshot,
   type ProjectPrincipal,
@@ -2385,6 +2386,25 @@ function enforceCollaborationCommentResponseBudget(
       )
     }
     bytesRead += commentBytes
+  }
+}
+
+/**
+ * Checks whether the principal may change a Project's members, with the same checks as the
+ * member update and removal endpoints.
+ *
+ * @param principal - Authenticated Workspace principal.
+ * @param projectId - Project whose members would change.
+ * @returns Whether member changes are allowed.
+ */
+async function canManageProjectMembers(principal: WorkspacePrincipal, projectId: string) {
+  if (!canWorkspaceBusinessWrite(principal)) return false
+  try {
+    await requireProjectPermission(principal, projectId, 'manager')
+    return true
+  } catch (error) {
+    if (error instanceof ProjectDataError && error.status === 403) return false
+    throw error
   }
 }
 
@@ -4572,8 +4592,8 @@ export function registerWorkItemsRoutes(routeApp: Hono): void {
         await requirePlanningUpdateProjectPermission(principal, teamId, projectId, 'member')
       }
 
-      return c.json(
-        await hydrateProjectMembersResponse(
+      const [response, viewerCanManage] = await Promise.all([
+        hydrateProjectMembersResponse(
           await workspaceDependencies.projectDirectory.getProjectMembers(
             principal.directoryId,
             projectId,
@@ -4581,7 +4601,12 @@ export function registerWorkItemsRoutes(routeApp: Hono): void {
           ),
           principal.directoryId,
         ),
-      )
+        canManageProjectMembers(principal, projectId),
+      ])
+
+      // The members tab shows the editing controls from this flag, so Enterprise roles that grant
+      // Project management count the same as a legacy manager row (#872).
+      return c.json({ ...response, viewerCanManage })
     } catch (error) {
       if (error instanceof CognitoServiceError) {
         return toCognitoDirectoryErrorResponse(c, error)

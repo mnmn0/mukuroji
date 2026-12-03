@@ -7,10 +7,11 @@ import {
   getProjectUsers,
   removeProjectMember,
   updateProjectMember,
+  type ProjectMember,
   type ProjectUser,
   type UpdateProjectMemberInput,
 } from '../api'
-import { useProjectMembers, useProjectUsers } from '../queries/useProjectMembers'
+import { useProjectMemberList, useProjectUsers } from '../queries/useProjectMembers'
 import { ProjectPermissionsPanel } from './ProjectPermissionsPanel'
 
 /** Props of {@link ProjectMembersSection}. */
@@ -42,6 +43,7 @@ type ExtraUsersPage = {
 }
 
 const emptyUsers: ProjectUser[] = []
+const emptyMembers: ProjectMember[] = []
 
 /**
  * Connects the Project members and their roles to the member APIs for the members tab.
@@ -66,12 +68,12 @@ export function ProjectMembersSection({
   const [extraPage, setExtraPage] = useState<ExtraUsersPage>()
   const currentUser = useCurrentUser(enabled ? accessToken : undefined)
   const user = currentUser.data
-  const members = useProjectMembers(accessToken, projectId, enabled && Boolean(user), teamId)
-  const memberList = useMemo(() => members.data ?? [], [members.data])
-  const userKey = (user?.attributes.email ?? user?.username ?? '').trim().toLowerCase()
+  const members = useProjectMemberList(accessToken, projectId, enabled && Boolean(user), teamId)
+  const memberList = useMemo(() => members.data?.members ?? emptyMembers, [members.data?.members])
+  // The server decides with the same checks as the member APIs, so Enterprise roles that grant
+  // Project management count the same as a legacy manager row.
   const canManage = canMutateWorkspaceContent(user) && (
-    Boolean(user?.isSystemAdmin) ||
-    memberList.some((member) => member.id === userKey && member.role === 'manager')
+    Boolean(user?.isSystemAdmin) || members.data?.viewerCanManage === true
   )
   const firstUsersPage = useProjectUsers(accessToken, projectId, userQuery, enabled && canManage)
   const activeExtraPage = extraPage?.query === userQuery ? extraPage : undefined
@@ -132,8 +134,9 @@ export function ProjectMembersSection({
   return (
     <ProjectPermissionsPanel
       canManageMembers={canManage}
-      errorMessage={members.error ? t('workspace.permissions.error') : undefined}
       isLoading={members.isLoading || currentUser.isLoading}
+      loadErrorMessage={members.error && !members.data ? t('workspace.permissions.loadError') : undefined}
+      onRetryLoad={() => void members.mutate()}
       isSystemAdmin={Boolean(user?.isSystemAdmin)}
       isUsersLoading={firstUsersPage.isLoading}
       locale={locale}
