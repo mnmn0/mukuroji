@@ -34,6 +34,7 @@
    成果物は Work Item に残ったリンク（1 Project あたり 200 件まで読む）で、手順をまとめる最上位に残ったリンクも「手順の外」に出す。
    当時のメンバーは Workspace の在籍（利用停止・期限切れなら在籍なし）を添える。権限は Team と Project の viewer
    （Enterprise は Project の `projects.read`）で、Team の Work Item が WBS の上限を超えると WBS なしで並べて `incomplete` を返す。
+   近況は近況の API と同じく `planning.read` が要り（Enterprise で無ければ近況を出さない）、その Project の Team だけを読む。
 7. 「同じ手順で新規作成」のために、charter に `precedentProjectId`（同じ Team の元 Project）を足す（後続の PR）。
    元の Project は変えない。
 
