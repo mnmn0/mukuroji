@@ -226,6 +226,7 @@ export const collaborationMessages = {
   'collaboration.activity.previousParentWorkItem': '変更前の親',
   'collaboration.activity.parentWorkItem': '親',
   'collaboration.timeline.recordsError': 'Run と工数を取得できませんでした。',
+  'collaboration.timeline.timeEntriesPartial': '工数が多いため、一部の工数を表示していません。',
   'collaboration.timeline.decisionCreated': '{actor} が{kind}を記録しました。',
   'collaboration.timeline.openDecision': '判断で開く',
   'collaboration.timeline.openDecisionLabel': '「{title}」を判断で開く',

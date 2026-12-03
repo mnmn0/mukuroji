@@ -248,6 +248,41 @@ describe('IssueCollaborationPanel', () => {
     expect(html).toContain('再読み込み')
   })
 
+  test('keeps decision creation activity and offers a retry when the decisions could not be read', () => {
+    const html = renderToStaticMarkup(
+      <IssueCollaborationPanel
+        controller={{
+          ...issueCollaborationControllerFixture,
+          activity: [{
+            eventId: 'event-context-created',
+            eventType: 'context-item.created',
+            occurredAt: '2026-06-08T01:00:00.000Z',
+            actorUserId: 'demo@example.com',
+          }],
+          context: { ...issueCollaborationControllerFixture.context, hasLoadError: true, hasMore: false, items: [] },
+        }}
+        locale="ja"
+        members={collaborationWorkspaceMemberFixtures}
+      />,
+    )
+
+    expect(html).toContain('整理済みの判断を取得できませんでした。')
+    expect(html).toContain('Demo User が整理済みの判断を作成しました。')
+  })
+
+  test('says when only part of the time entries could be read', () => {
+    const html = renderToStaticMarkup(
+      <IssueCollaborationPanel
+        controller={issueCollaborationControllerFixture}
+        locale="ja"
+        members={collaborationWorkspaceMemberFixtures}
+        timelineRecords={{ ...workItemTimelineRecordsFixture, timeEntriesPartial: true }}
+      />,
+    )
+
+    expect(html).toContain('工数が多いため、一部の工数を表示していません。')
+  })
+
   test('shows the work day of time recorded as a duration from its start', () => {
     const [entry] = workItemTimelineRecordsFixture.timeEntries ?? []
     if (!entry) throw new Error('Expected a time entry fixture.')

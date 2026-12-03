@@ -287,6 +287,8 @@ export function IssueConversationTab({
       .map((thread) => thread.root.id)
   }, [editingId, focusedCommentTargetId, replyingToId, resolutionRootId, threads])
   const timelineRecords = activityTimeline?.records
+  // Curated items replace their creation events only once they are read; until then the events stay.
+  const showsDecisions = showsActivity && !controller.context.isLoading && !controller.context.hasLoadError
   const timeline = useMemo(() => createWorkItemTimeline({
     activity: showsActivity ? controller.activity : [],
     hasMoreActivity: showsActivity ? controller.hasMoreActivity : false,
@@ -294,10 +296,9 @@ export function IssueConversationTab({
     readThreadKey: (thread: CommentThread) => thread.root.id,
     readThreadTime: (thread: CommentThread) => thread.root.createdAt,
     threads,
+    ...(showsDecisions ? { decisions: controller.context.items, hasMoreDecisions: controller.context.hasMore } : {}),
     ...(showsActivity
       ? {
-          decisions: controller.context.items,
-          hasMoreDecisions: controller.context.hasMore,
           ...(timelineRecords?.runs ? { runs: timelineRecords.runs } : {}),
           ...(timelineRecords?.timeEntries ? { timeEntries: timelineRecords.timeEntries } : {}),
         }
@@ -313,6 +314,7 @@ export function IssueConversationTab({
     pinnedActivityEventId,
     pinnedThreadKeys,
     showsActivity,
+    showsDecisions,
     threads,
     timelineRecords,
   ])
@@ -1005,6 +1007,23 @@ export function IssueConversationTab({
             </button>
           ) : null}
         </div>
+      ) : null}
+      {showsActivity && controller.context.hasLoadError ? (
+        <div className="mx-5 mt-4 flex flex-wrap items-center justify-between gap-3 rounded-md border border-red-200 bg-red-50 px-3 py-2.5" role="alert">
+          <p className="text-sm font-semibold text-fg-red-700">{t('collaboration.decisions.error')}</p>
+          <button
+            className="min-h-[44px] text-xs font-bold text-fg-red-700 underline underline-offset-2"
+            onClick={() => { void controller.context.refresh() }}
+            type="button"
+          >
+            {t('collaboration.retry')}
+          </button>
+        </div>
+      ) : null}
+      {timelineRecords?.timeEntriesPartial ? (
+        <p className="mx-5 mt-4 rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-fg-amber-800" role="status">
+          {t('collaboration.timeline.timeEntriesPartial')}
+        </p>
       ) : null}
       {activityTimeline && activityDeepLink.exhausted ? (
         <p className="mx-5 mt-4 rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-fg-amber-800" role="status">

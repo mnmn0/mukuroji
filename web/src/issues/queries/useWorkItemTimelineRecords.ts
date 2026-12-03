@@ -12,6 +12,8 @@ export type WorkItemTimelineRecords = {
   runs?: readonly AgentRunView[]
   /** Time entries the viewer may read on the Work Item over the last year. */
   timeEntries?: readonly TimeEntry[]
+  /** Whether the time entries stopped at the page budget, so some of them are missing. */
+  timeEntriesPartial?: boolean
   /** Whether the runs or the time entries could not be read, so their rows are missing. */
   hasLoadError?: boolean
   /** Reads the failed sources again. */
@@ -57,6 +59,7 @@ export function useWorkItemTimelineRecords({
   return useMemo(() => ({
     ...(runs.data ? { runs: runs.data.items } : {}),
     ...(entries.data ? { timeEntries: entries.data.entries } : {}),
+    ...(entries.data && !entries.data.complete ? { timeEntriesPartial: true } : {}),
     ...(runsFailed || entriesFailed
       ? {
           hasLoadError: true,

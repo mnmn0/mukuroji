@@ -226,6 +226,7 @@ export const collaborationMessages = {
   'collaboration.activity.previousParentWorkItem': 'Previous parent',
   'collaboration.activity.parentWorkItem': 'Parent',
   'collaboration.timeline.recordsError': 'Failed to load runs and time entries.',
+  'collaboration.timeline.timeEntriesPartial': 'Some time entries are not shown because there are too many to load.',
   'collaboration.timeline.decisionCreated': '{kind} recorded by {actor}.',
   'collaboration.timeline.openDecision': 'Open in Decisions',
   'collaboration.timeline.openDecisionLabel': 'Open "{title}" in Decisions',
