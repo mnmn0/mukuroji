@@ -1,21 +1,31 @@
-import type { TimeEntry, WorkspaceTimeEntryCategorySettings } from '@mukuroji/contracts'
+import type { TimeEntry, TimeEntryCandidate, WorkspaceTimeEntryCategorySettings } from '@mukuroji/contracts'
 import { useId, useState, type ReactNode } from 'react'
 import { Link } from 'react-router'
 import { hasPendingSessionDraft } from '../../../auth/useSessionDraft'
 import { createTeamIssuesPath, createWorkItemKeyPath } from '../../../shared/routing/paths'
 import { ChevronIcon } from '../../../shared/ui/icons'
 import type { IndirectTimeEntryInput, TimeEntryDraftInput } from '../api/timeEntries'
-import type { MyWeek, MyWeekRow, MyWeekTeam } from '../model/myWeek'
+import { chooseCandidateDay, type MyWeek, type MyWeekRow, type MyWeekTeam } from '../model/myWeek'
 import { createTimeEntryFormSessionDraftKey } from '../model/timeEntryFormSessionDraft'
 import { formatHours } from '../model/timePeriod'
 import { IndirectTimeEntryForm, type IndirectTimeEntryTargets } from './IndirectTimeEntryForm'
-import { formatHoursText, joinNames } from './myTimeText'
+import {
+  CandidateCellButton,
+  CandidateLegend,
+  candidateMarkClass,
+  PhoneCandidateList,
+  TimeEntryCandidateEditor,
+  type MyWeekCandidateActions,
+} from './MyWeekCandidates'
+import { describeCandidateSources, formatHoursText, joinNames } from './myTimeText'
 import { TimeEntryForm, type TimeEntryWorkItemOption } from './TimeEntryForm'
 import { TimeEntryList } from './TimeEntryList'
 import { useTimeEntryCategories } from './timeEntryCategoryContext'
 import {
   describeSavedTimeEntry,
   describeTimeEntryCategory,
+  describeTimeEntryWarnings,
+  describeTimeTrackingFailure,
   interpolate,
   type TimeTrackingFormatters,
   type TimeTrackingTranslator,
@@ -57,8 +67,18 @@ export type MyWeekTimeSectionProps = {
   actions: MyWeekTimeActions
   /** Teams whose time the next submission sends, named under the table; nothing is named when empty. */
   submittingTeams: readonly MyWeekTeam[]
-  /** Time candidates offered above the table; nothing is shown when absent. */
-  candidates?: ReactNode
+  /** Confirming and setting aside the week's time candidates. */
+  candidateActions: MyWeekCandidateActions
+}
+
+/** What the section last told the member. */
+type SectionMessage = {
+  /** A status, or a failure read out at once. */
+  tone: 'error' | 'status'
+  /** The message. */
+  text: string
+  /** Lines under the message, such as each candidate that failed. */
+  details?: string[]
 }
 
 /** A new entry being added. */
@@ -132,6 +152,7 @@ function RowLabel({ projectNames, row, t }: RowLabelProps) {
   const title = row.title ?? t('timeTracking.weeklyReport.hiddenItem')
   const project = row.projectId === undefined ? undefined : projectNames[row.projectId]
   const detail = [project, category].filter((part) => part !== undefined).join(' · ')
+  const source = describeCandidateSources(t, row.candidates)
   return (
     <span className="grid min-w-0">
       <Link
@@ -149,6 +170,7 @@ function RowLabel({ projectNames, row, t }: RowLabelProps) {
           {row.hasRejected ? <RejectedBadge t={t} /> : null}
         </span>
       ) : null}
+      {source ? <span className="text-app-caption text-[var(--workbench-warning)]">{source}</span> : null}
     </span>
   )
 }
@@ -179,7 +201,8 @@ function describeRow(t: TimeTrackingTranslator, row: MyWeekRow, categories: Work
 
 /**
  * The time of the member's week across Teams: a table of work by day on a wide screen, or day
- * totals and a list on a phone, each row opening its entries for editing; adding time; and the
+ * totals and a list on a phone, each row opening its entries for editing; the time candidates to
+ * confirm, dashed in their day on a wide screen and listed by day on a phone; adding time; and the
  * Teams the submission sends.
  *
  * @param props - Week, choices, and actions.
@@ -187,7 +210,7 @@ function describeRow(t: TimeTrackingTranslator, row: MyWeekRow, categories: Work
  */
 export function MyWeekTimeSection({
   actions,
-  candidates,
+  candidateActions,
   formatters,
   indirectTargets,
   projectNames,
@@ -204,10 +227,20 @@ export function MyWeekTimeSection({
   // A form whose input was kept when the session ended opens again so the input comes back.
   const [adding, setAdding] = useState<AddingEntry | undefined>(() => findPendingEntry(recordableTeams))
   const [opened, setOpened] = useState<Readonly<Record<string, boolean>>>({})
-  const [message, setMessage] = useState<{ tone: 'error' | 'status'; text: string }>()
+  const [message, setMessage] = useState<SectionMessage>()
+  const [editingCandidateId, setEditingCandidateId] = useState<string>()
+  const [pickedCandidateDay, setPickedCandidateDay] = useState<string>()
   const defaultDate = week.days.includes(today) ? today : week.days[0] ?? today
   const teamsById = new Map(week.teams.map((team) => [team.teamId, team]))
   const columnCount = week.shownDays.length + 2
+  const candidates = week.candidates.items
+  const candidateRows = new Map(week.rows.flatMap((row) => row.kind === 'work-item'
+    ? row.candidates.map((candidate): [string, typeof row] => [candidate.id, row])
+    : []))
+  const candidateDay = chooseCandidateDay(week.candidates, pickedCandidateDay, today)
+  const candidateDays = new Set(candidates.map((candidate) => candidate.date))
+  // A phone lists recorded rows under the candidates; a Work Item with only candidates has none to open.
+  const recordedRows = week.rows.filter((row) => row.entries.length > 0)
 
   /**
    * Announces a saved entry together with the Team checks it broke.
@@ -218,6 +251,98 @@ export function MyWeekTimeSection({
   const announceSaved = (successText: string, saved: unknown) => {
     setMessage({ tone: 'status', text: describeSavedTimeEntry(t, formatters, successText, saved) })
   }
+
+  /**
+   * Names a candidate's Work Item in one line.
+   *
+   * @param candidate - Candidate.
+   * @returns Key and title of its row.
+   */
+  const describeCandidateWork = (candidate: TimeEntryCandidate) => {
+    const row = candidateRows.get(candidate.id)
+    return row ? describeRow(t, row, categories) : candidate.workItemId
+  }
+
+  /**
+   * Confirms candidates with their own hours and tells how it went, naming each that failed.
+   *
+   * @param list - Candidates to confirm.
+   */
+  const confirmCandidates = async (list: readonly TimeEntryCandidate[]) => {
+    if (candidateActions.isConfirming || list.length === 0) return
+    setEditingCandidateId(undefined)
+    const result = await candidateActions.confirm(list.map((candidate) => ({ candidate, minutes: candidate.minutes })))
+    const warnings = result.saved.map((saved) => describeTimeEntryWarnings(t, formatters, saved)).filter(Boolean)
+    if (result.failures.length === 0) {
+      setMessage({ tone: 'status', text: [interpolate(t('timeTracking.myTime.candidates.confirmedMany'), { count: result.saved.length }), ...warnings].join(' ') })
+      return
+    }
+    setMessage({
+      tone: 'error',
+      text: interpolate(t('timeTracking.myTime.candidates.partial'), { count: result.saved.length, failed: result.failures.length }),
+      details: [
+        ...result.failures.map(({ candidate, error }) => interpolate(t('timeTracking.myTime.candidates.failedItem'), {
+          work: describeCandidateWork(candidate),
+          day: formatters.day(candidate.date),
+          message: describeTimeTrackingFailure(t, error),
+        })),
+        ...warnings,
+      ],
+    })
+  }
+
+  /**
+   * Confirms one candidate with the hours the member settled on; a failure stays in its editor.
+   *
+   * @param candidate - Candidate.
+   * @param minutes - Minutes to record.
+   */
+  const confirmCandidate = async (candidate: TimeEntryCandidate, minutes: number) => {
+    const result = await candidateActions.confirm([{ candidate, minutes }])
+    const failure = result.failures[0]
+    if (failure) throw failure.error
+    setEditingCandidateId(undefined)
+    announceSaved(t('timeTracking.myTime.candidates.confirmed'), result.saved[0])
+  }
+
+  /**
+   * Sets a candidate aside for this view of the page.
+   *
+   * @param candidate - Candidate.
+   */
+  const dismissCandidate = (candidate: TimeEntryCandidate) => {
+    setEditingCandidateId(undefined)
+    candidateActions.dismiss(candidate.id)
+    setMessage({ tone: 'status', text: t('timeTracking.myTime.candidates.dismissed') })
+  }
+
+  /**
+   * Opens a candidate's editor, or closes it when it is open.
+   *
+   * @param candidateId - Candidate ID.
+   */
+  const toggleCandidate = (candidateId: string) => setEditingCandidateId((current) => current === candidateId ? undefined : candidateId)
+
+  /**
+   * Renders the editor of a candidate.
+   *
+   * @param candidate - Candidate.
+   * @param work - Name of its Work Item.
+   * @returns Editor.
+   */
+  const renderCandidateEditor = (candidate: TimeEntryCandidate, work: string) => (
+    <TimeEntryCandidateEditor
+      candidate={candidate}
+      disabled={candidateActions.isConfirming}
+      formatters={formatters}
+      key={candidate.id}
+      onClose={() => setEditingCandidateId(undefined)}
+      onConfirm={(minutes) => confirmCandidate(candidate, minutes)}
+      onDismiss={() => dismissCandidate(candidate)}
+      t={t}
+      work={work}
+    />
+  )
 
   /**
    * Tells whether a row's entries are shown; a row with time sent back starts open.
@@ -309,12 +434,30 @@ export function MyWeekTimeSection({
         </span>
       </div>
 
-      {candidates}
+      {candidates.length > 0 ? (
+        <div className="flex flex-wrap items-center gap-3 max-[980px]:hidden" data-testid="my-week-candidates">
+          <button
+            className="workbench-button-secondary min-h-[44px] px-4"
+            disabled={candidateActions.isConfirming}
+            onClick={() => { void confirmCandidates(candidates) }}
+            type="button"
+          >
+            {candidateActions.isConfirming
+              ? t('timeTracking.myTime.candidates.confirming')
+              : interpolate(t('timeTracking.myTime.candidates.confirmAll'), { count: candidates.length })}
+          </button>
+        </div>
+      ) : null}
 
       <div aria-live="polite" role="status">
         {message?.tone === 'status' ? <p className="text-app-meta text-[var(--workbench-muted)]">{message.text}</p> : null}
       </div>
-      {message?.tone === 'error' ? <p className="text-app-meta font-semibold text-[var(--workbench-danger)]" role="alert">{message.text}</p> : null}
+      {message?.tone === 'error' ? (
+        <div className="grid gap-1 text-app-meta text-[var(--workbench-danger)]" role="alert">
+          <p className="font-semibold">{message.text}</p>
+          {message.details?.map((detail) => <p key={detail}>{detail}</p>)}
+        </div>
+      ) : null}
 
       {week.rows.length === 0 ? (
         <p className="rounded-lg border border-dashed border-[var(--workbench-border)] px-4 py-6 text-center text-app-meta text-[var(--workbench-muted)]">
@@ -323,31 +466,72 @@ export function MyWeekTimeSection({
       ) : (
         <>
           <ul aria-label={t('timeTracking.myTime.time.days')} className="grid grid-cols-5 gap-1.5 min-[981px]:hidden" data-testid="my-week-day-chips">
-            {week.shownDays.map((day) => (
-              <li
-                className={`grid min-h-[44px] content-center justify-items-center rounded-lg border px-1 py-1.5 ${day === today ? 'border-[var(--workbench-primary-border)] bg-[var(--workbench-primary-surface)]' : 'border-[var(--workbench-border)] bg-[var(--workbench-surface)]'}`}
-                key={day}
-              >
-                <span className="text-app-micro text-[var(--workbench-muted)]">{formatters.day(day)}</span>
-                <span className="text-app-meta font-semibold tabular-nums text-[var(--workbench-text)]">{formatHours(week.minutesByDay[day] ?? 0)}</span>
-              </li>
-            ))}
+            {week.shownDays.map((day) => {
+              const content = (
+                <>
+                  <span className="text-app-micro text-[var(--workbench-muted)]">{formatters.day(day)}</span>
+                  <span className="text-app-meta font-semibold tabular-nums text-[var(--workbench-text)]">{formatHours(week.minutesByDay[day] ?? 0)}</span>
+                </>
+              )
+              const chipClass = 'grid min-h-[44px] w-full content-center justify-items-center rounded-lg px-1 py-1.5'
+              return (
+                <li className="grid min-w-0" key={day}>
+                  {candidateDays.has(day) ? (
+                    // A day with candidates lists them below when pressed.
+                    <button
+                      aria-pressed={day === candidateDay}
+                      className={`${chipClass} ${candidateMarkClass} ${day === candidateDay ? 'bg-[var(--workbench-primary-surface)]' : ''}`}
+                      onClick={() => setPickedCandidateDay(day)}
+                      type="button"
+                    >
+                      {content}
+                      <span className="text-app-micro font-semibold">{t('timeTracking.myTime.candidates.dayChip')}</span>
+                    </button>
+                  ) : (
+                    <div className={`${chipClass} border ${day === today ? 'border-[var(--workbench-primary-border)] bg-[var(--workbench-primary-surface)]' : 'border-[var(--workbench-border)] bg-[var(--workbench-surface)]'}`}>
+                      {content}
+                    </div>
+                  )}
+                </li>
+              )
+            })}
           </ul>
 
-          <ul className="grid min-w-0 divide-y divide-[var(--workbench-border)] overflow-hidden rounded-lg border border-[var(--workbench-border)] bg-[var(--workbench-surface)] min-[981px]:hidden" data-testid="my-week-time-list">
-            {week.rows.map((row) => (
-              <li className="grid min-w-0" key={row.key}>
-                <div className="flex min-w-0 items-center gap-2 py-1.5 pl-3 pr-1">
-                  <div className="min-w-0 flex-1">
-                    <RowLabel projectNames={projectNames[row.teamId] ?? {}} row={row} t={t} />
+          {candidateDay === undefined ? null : (
+            <PhoneCandidateList
+              candidates={candidates.flatMap((candidate) => {
+                const row = candidateRows.get(candidate.id)
+                return row && candidate.date === candidateDay ? [{ candidate, row }] : []
+              })}
+              day={candidateDay}
+              describeWork={(row) => describeRow(t, row, categories)}
+              editingId={editingCandidateId}
+              formatters={formatters}
+              isConfirming={candidateActions.isConfirming}
+              onConfirmAll={() => { void confirmCandidates(candidates.filter((candidate) => candidate.date === candidateDay)) }}
+              onToggle={toggleCandidate}
+              renderEditor={renderCandidateEditor}
+              t={t}
+              today={today}
+            />
+          )}
+
+          {recordedRows.length === 0 ? null : (
+            <ul className="grid min-w-0 divide-y divide-[var(--workbench-border)] overflow-hidden rounded-lg border border-[var(--workbench-border)] bg-[var(--workbench-surface)] min-[981px]:hidden" data-testid="my-week-time-list">
+              {recordedRows.map((row) => (
+                <li className="grid min-w-0" key={row.key}>
+                  <div className="flex min-w-0 items-center gap-2 py-1.5 pl-3 pr-1">
+                    <div className="min-w-0 flex-1">
+                      <RowLabel projectNames={projectNames[row.teamId] ?? {}} row={row} t={t} />
+                    </div>
+                    <span className="flex-none text-app-body font-semibold tabular-nums text-[var(--workbench-text)]">{formatHours(row.totalMinutes)}</span>
+                    {renderToggle(row)}
                   </div>
-                  <span className="flex-none text-app-body font-semibold tabular-nums text-[var(--workbench-text)]">{formatHours(row.totalMinutes)}</span>
-                  {renderToggle(row)}
-                </div>
-                {isOpen(row) ? <div className="min-w-0 border-t border-[var(--workbench-border)] p-3">{renderEntries(row)}</div> : null}
-              </li>
-            ))}
-          </ul>
+                  {isOpen(row) ? <div className="min-w-0 border-t border-[var(--workbench-border)] p-3">{renderEntries(row)}</div> : null}
+                </li>
+              ))}
+            </ul>
+          )}
 
           <div className="min-w-0 overflow-x-auto rounded-lg border border-[var(--workbench-border)] bg-[var(--workbench-surface)] max-[980px]:hidden">
             <table className="w-full border-collapse text-app-meta" data-testid="my-week-time-table">
@@ -364,17 +548,32 @@ export function MyWeekTimeSection({
                 </tr>
               </thead>
               <tbody>
-                {week.rows.map((row) => (
-                  <MyWeekTableRow
-                    columnCount={columnCount}
-                    entries={isOpen(row) ? renderEntries(row) : undefined}
-                    key={row.key}
-                    label={<RowLabel projectNames={projectNames[row.teamId] ?? {}} row={row} t={t} />}
-                    row={row}
-                    shownDays={week.shownDays}
-                    toggle={renderToggle(row)}
-                  />
-                ))}
+                {week.rows.map((row) => {
+                  const editing = row.kind === 'work-item' ? row.candidates.find((candidate) => candidate.id === editingCandidateId) : undefined
+                  return (
+                    <MyWeekTableRow
+                      columnCount={columnCount}
+                      {...(editing ? { editor: renderCandidateEditor(editing, describeRow(t, row, categories)) } : {})}
+                      entries={isOpen(row) ? renderEntries(row) : undefined}
+                      key={row.key}
+                      label={<RowLabel projectNames={projectNames[row.teamId] ?? {}} row={row} t={t} />}
+                      renderCandidate={(candidate) => (
+                        <CandidateCellButton
+                          candidate={candidate}
+                          formatters={formatters}
+                          isOpen={candidate.id === editingCandidateId}
+                          onToggle={() => toggleCandidate(candidate.id)}
+                          t={t}
+                          work={describeRow(t, row, categories)}
+                        />
+                      )}
+                      row={row}
+                      shownDays={week.shownDays}
+                      // A Work Item with only candidates has no entries to open.
+                      toggle={row.entries.length > 0 ? renderToggle(row) : <span aria-hidden="true" className="w-[44px] flex-none" />}
+                    />
+                  )
+                })}
               </tbody>
               <tfoot>
                 <tr className="border-t border-[var(--workbench-border-strong)] bg-[var(--workbench-surface-muted)] font-semibold text-[var(--workbench-text)]">
@@ -384,9 +583,21 @@ export function MyWeekTimeSection({
                   ))}
                   <td className="px-3 py-2 text-right tabular-nums">{formatHours(week.totalMinutes)}</td>
                 </tr>
+                {candidates.length > 0 ? (
+                  <tr className="bg-[var(--workbench-surface-muted)] text-[var(--workbench-warning)]" data-testid="my-week-candidate-totals">
+                    <th className="px-3 pb-2 text-left font-semibold" scope="row">{t('timeTracking.myTime.candidates.total')}</th>
+                    {week.shownDays.map((day) => (
+                      <td className="px-2 pb-2 text-right tabular-nums" key={day}>
+                        {week.candidates.minutesByDay[day] ? formatHours(week.candidates.minutesByDay[day]) : null}
+                      </td>
+                    ))}
+                    <td className="px-3 pb-2 text-right font-semibold tabular-nums">{formatHours(week.candidates.totalMinutes)}</td>
+                  </tr>
+                ) : null}
               </tfoot>
             </table>
           </div>
+          <CandidateLegend candidates={week.candidates} t={t} />
         </>
       )}
 
@@ -499,15 +710,25 @@ type MyWeekTableRowProps = {
   toggle: ReactNode
   /** Entries shown under the row; absent while hidden. */
   entries?: ReactNode
+  /** Editor of one of the row's candidates; absent while none is open. */
+  editor?: ReactNode
+  /**
+   * Renders a candidate in its day column.
+   *
+   * @param candidate - Candidate of a day without time.
+   * @returns Cell content.
+   */
+  renderCandidate: (candidate: TimeEntryCandidate) => ReactNode
 }
 
 /**
- * Renders one row of the time table, and its entries under it when shown.
+ * Renders one row of the time table, with its candidates in their days, and its entries or a
+ * candidate's editor under it when shown.
  *
  * @param props - Row, columns, and contents.
  * @returns Table rows.
  */
-function MyWeekTableRow({ columnCount, entries, label, row, shownDays, toggle }: MyWeekTableRowProps) {
+function MyWeekTableRow({ columnCount, editor, entries, label, renderCandidate, row, shownDays, toggle }: MyWeekTableRowProps) {
   return (
     <>
       <tr className="border-t border-[var(--workbench-border)] align-middle">
@@ -517,13 +738,25 @@ function MyWeekTableRow({ columnCount, entries, label, row, shownDays, toggle }:
             <div className="min-w-0 flex-1">{label}</div>
           </div>
         </th>
-        {shownDays.map((day) => (
-          <td className="px-2 py-1 text-right tabular-nums text-[var(--workbench-text)]" key={day}>
-            {row.minutesByDay[day] ? formatHours(row.minutesByDay[day]) : <span className="text-[var(--workbench-muted-soft)]">–</span>}
-          </td>
-        ))}
-        <td className="px-3 py-1 text-right font-semibold tabular-nums text-[var(--workbench-text)]">{formatHours(row.totalMinutes)}</td>
+        {shownDays.map((day) => {
+          const candidate = row.minutesByDay[day] || row.kind !== 'work-item' ? undefined : row.candidates.find((item) => item.date === day)
+          return (
+            <td className="px-2 py-1 text-right tabular-nums text-[var(--workbench-text)]" key={day}>
+              {row.minutesByDay[day]
+                ? formatHours(row.minutesByDay[day])
+                : candidate ? renderCandidate(candidate) : <span className="text-[var(--workbench-muted-soft)]">–</span>}
+            </td>
+          )
+        })}
+        <td className="px-3 py-1 text-right font-semibold tabular-nums text-[var(--workbench-text)]">
+          {row.totalMinutes > 0 ? formatHours(row.totalMinutes) : <span className="font-normal text-[var(--workbench-muted-soft)]">–</span>}
+        </td>
       </tr>
+      {editor ? (
+        <tr className="bg-[var(--workbench-warning-surface)]">
+          <td className="px-3 py-3" colSpan={columnCount}>{editor}</td>
+        </tr>
+      ) : null}
       {entries ? (
         <tr className="bg-[var(--workbench-surface-muted)]">
           <td className="px-3 py-3" colSpan={columnCount}>{entries}</td>

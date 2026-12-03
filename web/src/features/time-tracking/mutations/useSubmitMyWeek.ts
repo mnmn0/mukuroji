@@ -29,7 +29,12 @@ export function useSubmitMyWeek(accessToken: string | undefined, reports: Weekly
       const time = plan.entries.length > 0 ? await submitEntries(runner, accessToken, period, plan.entries) : undefined
       const results: MyWeekSubmitOutcome['reports'] = []
       for (const { teamId, request } of plan.reports) results.push({ teamId, result: await reports.submit(teamId, request) })
-      setOutcome({ weekStart, ...(time ? { time } : {}), reports: results })
+      setOutcome({
+        weekStart,
+        ...(time ? { time } : {}),
+        reports: results,
+        ...(plan.unconfirmedCandidates > 0 ? { unconfirmedCandidates: plan.unconfirmedCandidates } : {}),
+      })
     } finally {
       // Stay busy until the week is read again, so a second press cannot send what was just
       // submitted at its old revisions.
