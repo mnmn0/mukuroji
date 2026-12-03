@@ -368,11 +368,17 @@ export function MyWeekTimeSection({
   const renderEntries = (row: MyWeekRow) => {
     const canEdit = teamsById.get(row.teamId)?.canRecordTime === true
     const targets = indirectTargets[row.teamId]
+    // The task of an entry can be corrected to another the member may write; a task no longer
+    // offered stays fixed, so an edit never drops it silently.
+    const choices = workItemOptions[row.teamId]
+    const canChangeWorkItem = canEdit && choices !== undefined && row.kind === 'work-item' &&
+      choices.some((choice) => choice.id === row.workItemId)
     return (
       <TimeEntryList
         entries={row.entries}
         formatters={formatters}
         {...(targets ? { indirectTargets: targets } : {})}
+        {...(canChangeWorkItem ? { workItemOptions: choices } : {})}
         {...(canEdit ? {
           onDelete: async (entry: TimeEntry) => {
             await actions.remove(entry)
