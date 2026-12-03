@@ -1,4 +1,4 @@
-import useSWR from 'swr'
+import useSWR, { useSWRConfig } from 'swr'
 import type { ProjectDirectoryTeam } from '../../projects/api/directory'
 import {
   loadAutomationManagementData,
@@ -10,6 +10,32 @@ import { loadOwnedAutomationExecutions } from './loadOwnedAutomationExecutions'
 export type TeamAwareAutomationManagementData = AutomationManagementData & {
   /** Cursor for older runs of the Team, present while history remains unsearched (Team view only). */
   executionsNextCursor?: string
+}
+
+/** First element of every Automation management SWR key. */
+const automationManagementKeyPrefix = 'automation-management'
+
+/**
+ * Returns a function that revalidates every loaded Automation management view.
+ *
+ * The settings page shows the Team and Workspace views together, and they share rules and
+ * templates, so a change made in one view must refresh the other too.
+ *
+ * @returns Function that revalidates every Automation management cache entry.
+ */
+export function useRevalidateAutomationManagement(): () => Promise<unknown> {
+  const { mutate } = useSWRConfig()
+  return () => mutate(isAutomationManagementKey)
+}
+
+/**
+ * Tells whether an SWR key belongs to an Automation management view.
+ *
+ * @param key - SWR key as passed to the cache filter.
+ * @returns True for keys created by {@link useAutomationManagement}.
+ */
+export function isAutomationManagementKey(key: unknown): boolean {
+  return Array.isArray(key) && key[0] === automationManagementKeyPrefix
 }
 
 /**
@@ -28,7 +54,7 @@ export function useAutomationManagement(
   ownerTeamId?: string,
 ) {
   return useSWR<TeamAwareAutomationManagementData>(
-    ['automation-management', accessToken, canManage, teams.map((team) => team.id).join('\0'), ownerTeamId ?? ''],
+    [automationManagementKeyPrefix, accessToken, canManage, teams.map((team) => team.id).join('\0'), ownerTeamId ?? ''],
     () => ownerTeamId === undefined
       ? loadAutomationManagementData(accessToken, teams, canManage)
       : loadTeamAutomationManagementData(accessToken, teams, ownerTeamId),

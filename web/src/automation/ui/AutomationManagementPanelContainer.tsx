@@ -39,6 +39,7 @@ import { runAutomationManagementMutation } from '../mutations/runAutomationManag
 import {
   loadMoreOwnedAutomationExecutions,
   useAutomationManagement,
+  useRevalidateAutomationManagement,
 } from '../queries/useAutomationManagement'
 import {
   selectOwnedAutomationData,
@@ -83,6 +84,7 @@ export function AutomationManagementPanelContainer({
     canManage && !isTeamScope,
     ownerTeamId,
   )
+  const revalidateAutomationManagement = useRevalidateAutomationManagement()
   const data = useMemo(
     () => loadedData && isTeamScope ? selectOwnedAutomationData(loadedData, ownerTeamId) : loadedData,
     [isTeamScope, loadedData, ownerTeamId],
@@ -114,7 +116,8 @@ export function AutomationManagementPanelContainer({
         operationKey,
         JSON.stringify(input),
         request,
-        () => mutate(),
+        // Team and Workspace panels share rules and templates, so refresh every loaded scope.
+        () => revalidateAutomationManagement(),
         (mutationError) => {
           setMutationErrorMessage(
             mutationError instanceof AutomationApiError && mutationError.code === 'AutomationTemplatePreviewStale'
