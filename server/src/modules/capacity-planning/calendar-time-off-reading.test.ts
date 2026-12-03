@@ -128,6 +128,37 @@ describe('CalendarTimeOffRefresher', () => {
     expect(read.filter((memberId) => memberId.startsWith('connected'))).toEqual(['connected-1', 'connected-2'])
   })
 
+  test('does not keep members whose calendars were disconnected ahead of connected members', async () => {
+    let clock = Date.parse('2026-08-01T00:00:00.000Z')
+    const now = () => new Date(clock)
+    const service = new MemberTimeOffService(new InMemoryMemberTimeOffRepository(), { now })
+    const read: string[] = []
+    const reader: CalendarTimeOffSourceReader = {
+      source: 'google-calendar',
+      read: async (_workspaceId, member) => {
+        read.push(member.memberId)
+        clock += 1_000
+        return member.memberId.startsWith('connected') ? { status: 'connected', entries: [] } : 'not-connected'
+      },
+    }
+    const refresher = new CalendarTimeOffRefresher([reader], service, { now })
+    const members = ['gone-1', 'gone-2', 'connected-1', 'connected-2'].map((memberId) => ({ memberId, email: `${memberId}@example.com` }))
+    // The disconnected members keep a record with no calendar in it.
+    for (const member of members.slice(0, 2)) {
+      await service.replaceSource('workspace-1', member.memberId, 'google-calendar', { status: 'connected', entries: [], startedAt: now().toISOString() })
+      clock += 1_000
+      await service.forgetSource('workspace-1', member.memberId, 'google-calendar')
+    }
+    for (const member of members.slice(2)) await refresher.refreshMember('workspace-1', member)
+
+    // Each run has time for two members.
+    read.length = 0
+    await refresher.refreshMembers('workspace-1', members, { deadline: clock + 1_500 })
+    await refresher.refreshMembers('workspace-1', members, { deadline: clock + 1_500 })
+
+    expect(read.filter((memberId) => memberId.startsWith('connected'))).toEqual(['connected-1', 'connected-2'])
+  })
+
   test('reads only the named calendars when asked', async () => {
     const now = () => new Date('2026-08-01T00:00:00.000Z')
     const service = new MemberTimeOffService(new InMemoryMemberTimeOffRepository(), { now })
