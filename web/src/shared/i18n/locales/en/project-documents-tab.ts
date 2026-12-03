@@ -7,6 +7,7 @@ export const projectDocumentsTabMessages = {
   'projects.documentsTab.pending': 'Waiting in documents',
   'projects.documentsTab.actionItems': 'Open action items',
   'projects.documentsTab.decisions': 'Decisions recorded from documents',
+  'projects.documentsTab.decisionsError': 'Decisions recorded from documents could not be loaded.',
   'projects.documentsTab.noOwner': 'No owner',
   'projects.documentsTab.overdue': 'Overdue',
   'projects.documentsTab.makeWorkItem': 'Make Work Item',

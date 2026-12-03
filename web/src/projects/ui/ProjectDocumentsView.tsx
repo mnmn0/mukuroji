@@ -19,6 +19,8 @@ export type ProjectDocumentsViewProps = {
   failedActionItemPages: number
   /** Active decisions recorded from Documents of the Project, newest first. */
   decisions: readonly ProjectDecisionEntry[]
+  /** Whether reading the decisions failed, so decisions from Documents may be missing. */
+  decisionsFailed: boolean
   /** Documents of the Project the viewer can read. */
   documents: readonly DocumentNode[]
   /** Load state of the Documents. */
@@ -47,6 +49,8 @@ export type ProjectDocumentsViewProps = {
   onRetry: () => void
   /** Reads the action items again after some pages failed. */
   onRetryActionItems: () => void
+  /** Reads the decisions again after a failure. */
+  onRetryDecisions: () => void
   /** Translator. */
   t: (key: MessageKey) => string
 }
@@ -73,6 +77,7 @@ export function ProjectDocumentsView({
   missingActionItemPages,
   failedActionItemPages,
   decisions,
+  decisionsFailed,
   documents,
   documentsState,
   hasMoreDocuments,
@@ -87,6 +92,7 @@ export function ProjectDocumentsView({
   onLoadMoreDocuments,
   onRetry,
   onRetryActionItems,
+  onRetryDecisions,
   t,
 }: ProjectDocumentsViewProps) {
   const sortedDocuments = [...documents]
@@ -188,6 +194,15 @@ export function ProjectDocumentsView({
             </div>
           ) : null}
         </section>
+      ) : null}
+
+      {decisionsFailed ? (
+        <div className="flex flex-wrap items-center gap-3" data-testid="project-documents-decisions-error">
+          <p className="text-sm font-semibold text-fg-red-700" role="alert">{t('projects.documentsTab.decisionsError')}</p>
+          <button className="workbench-button-secondary min-h-11 px-4" type="button" onClick={onRetryDecisions}>
+            {t('projects.decisionLog.reload')}
+          </button>
+        </div>
       ) : null}
 
       {actionItemsState === 'ready' && missingActionItemPages > 0 ? (

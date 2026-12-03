@@ -69,6 +69,7 @@ function renderDocuments(overrides: Partial<ProjectDocumentsViewProps> = {}) {
         actionItems={[]}
         actionItemsState="ready"
         decisions={[]}
+        decisionsFailed={false}
         documents={[]}
         documentsState="ready"
         formatDate={(value) => value.slice(0, 10)}
@@ -85,6 +86,7 @@ function renderDocuments(overrides: Partial<ProjectDocumentsViewProps> = {}) {
         onMakeWorkItem={() => undefined}
         onRetry={() => undefined}
         onRetryActionItems={() => undefined}
+        onRetryDecisions={() => undefined}
         {...overrides}
       />
     </MemoryRouter>,
@@ -140,6 +142,14 @@ describe('documents tab', () => {
     const skippedOnly = renderDocuments({ failedActionItemPages: 0, missingActionItemPages: 2 })
     expect(skippedOnly).toContain('data-testid="project-documents-action-items-partial"')
     expect(skippedOnly).not.toContain('再読み込み')
+  })
+
+  test('says when decisions could not be read, with a retry', () => {
+    expect(renderDocuments()).not.toContain('data-testid="project-documents-decisions-error"')
+    const failed = renderDocuments({ decisionsFailed: true })
+    expect(failed).toContain('data-testid="project-documents-decisions-error"')
+    expect(failed).toContain('文書から記録した決定を読めませんでした。')
+    expect(failed).toContain('再読み込み')
   })
 
   test('lists Documents newest first and leaves out archived ones', () => {

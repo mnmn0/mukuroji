@@ -154,6 +154,7 @@ export function ProjectDocumentsPage() {
               actionItems={actionItemsData?.items ?? []}
               actionItemsState={actionItemsState}
               decisions={decisions}
+              decisionsFailed={Boolean(decisionLog.error)}
               documents={projectDocuments.documents}
               documentsState={documentsState}
               formatDate={formatDate}
@@ -170,6 +171,7 @@ export function ProjectDocumentsPage() {
               onLoadMoreDocuments={() => void projectDocuments.loadMore()}
               onMakeWorkItem={setWorkItemTarget}
               onRetryActionItems={() => void actionItemsQuery.mutate()}
+              onRetryDecisions={() => void decisionLog.mutate()}
               onRetry={() => {
                 if (projectDocuments.error) void projectDocuments.refresh()
                 else void actionItemsQuery.mutate()
