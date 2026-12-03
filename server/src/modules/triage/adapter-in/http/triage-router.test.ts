@@ -248,6 +248,12 @@ function createDependencies(
 }
 
 describe('triage form submission routes (ADR 0138)', () => {
+  /**
+   * Builds a form-sourced triage entry for the form submission routes.
+   *
+   * @param visibility - Source visibility granted to the caller.
+   * @returns A triage entry that points at `submission-1`.
+   */
   const formEntry = (visibility: TriageEntry['permission']['visibility'] = 'full'): TriageEntry => ({
     ...createEntry(visibility, 'triage_submission-1'),
     source: { kind: 'form', sourceId: 'submission-1', formId: 'form-1', submissionId: 'submission-1' },
@@ -280,6 +286,11 @@ describe('triage form submission routes (ADR 0138)', () => {
   })
 
   test('hides submissions for non-form, restricted, or other-Team entries', async () => {
+    /**
+     * Stub reader that would return the submission if the route allowed it.
+     *
+     * @returns A minimal submission payload.
+     */
     const readFormSubmission = async () => ({ id: 'submission-1' })
     const chat = createDependencies(createEntry('full'), undefined, undefined, { readFormSubmission })
     const restricted = createDependencies(formEntry('denied'), undefined, undefined, { readFormSubmission })
