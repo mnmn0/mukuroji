@@ -1,0 +1,237 @@
+import type { Context, Hono } from 'hono'
+import type { ProjectRetrospectiveResponse } from '@mukuroji/contracts'
+import { createProjectCharterPerson, ProjectDataError } from '../../modules/directory'
+import {
+  readProjectRetrospectiveUseCase,
+  saveProjectRetrospectiveUseCase,
+  type ProjectRetrospectiveReferences,
+  type ProjectRetrospectiveScope,
+} from '../../modules/project-retrospective'
+import { workItemDependencies, workspaceDependencies } from '../shared/app-dependencies'
+import { readBearerAccessToken, readJson } from '../shared/http'
+import { createPlanningCallerAuthorizationConditionChecks } from '../shared/planning-access'
+import {
+  createApiMutationContext,
+  hasEnterprisePermissionAtResource,
+  requireProjectPermission,
+  requireWorkspaceBusinessRead,
+  requireWorkspaceBusinessWrite,
+  toProjectDataErrorResponse,
+  type WorkspacePrincipal,
+} from '../shared/project-access'
+import { authenticateWorkspacePrincipal } from '../shared/request-authorization'
+import { loadAuthorizedTeamIssue } from '../shared/work-item-access'
+import {
+  describeProjectCharterViewer,
+  requireProjectCharterManagement,
+  requireProjectCharterRead,
+} from './project-charter-routes'
+
+/**
+ * Registers the Project retrospective endpoints (ADR 0130).
+ *
+ * Reading needs the same access as reading the charter. Saving and confirming needs the access
+ * that closes the Project: a Workspace administrator or a manager of the Project.
+ *
+ * @param routeApp - Hono app the routes are added to.
+ */
+export function registerProjectRetrospectiveRoutes(routeApp: Hono): void {
+  /** Returns the Project's retrospective, or `null` before anyone saved one. */
+  routeApp.get('/api/teams/:teamId/projects/:projectId/retrospective', async (c) => {
+    const accessToken = readBearerAccessToken(c)
+    if (!accessToken) return c.json({ message: 'Bearer token is required.' }, 401)
+    try {
+      const { teamId, projectId } = readRoute(c)
+      const principal = await authenticateWorkspacePrincipal(accessToken, undefined, c)
+      requireWorkspaceBusinessRead(principal)
+      await requireProjectCharterRead(principal, teamId, projectId)
+      const { canEdit } = await describeProjectCharterViewer(principal, teamId, projectId)
+      return c.json(await readProjectRetrospectiveUseCase(
+        workItemDependencies.projectRetrospectives,
+        { workspaceId: principal.directoryId, teamId, projectId },
+        { canEdit },
+      ))
+    } catch (error) {
+      return toRetrospectiveErrorResponse(c, error)
+    }
+  })
+
+  /** Replaces the Project's retrospective, confirming it or returning it to a draft. */
+  routeApp.put('/api/teams/:teamId/projects/:projectId/retrospective', async (c) => {
+    const accessToken = readBearerAccessToken(c)
+    if (!accessToken) return c.json({ message: 'Bearer token is required.' }, 401)
+    try {
+      const { teamId, projectId } = readRoute(c)
+      const principal = await authenticateWorkspacePrincipal(accessToken, undefined, c)
+      requireWorkspaceBusinessWrite(principal)
+      await requireProjectCharterManagement(principal, teamId, projectId)
+      const body = await readJson<unknown>(c.req)
+      const scope = { workspaceId: principal.directoryId, teamId, projectId }
+      const retrospective = await saveProjectRetrospectiveUseCase(
+        workItemDependencies.projectRetrospectives,
+        scope,
+        body,
+        {
+          now: new Date().toISOString(),
+          callerAuthorization: await createCallerAuthorization(principal, teamId, projectId),
+          auditContext: createApiMutationContext(c, principal, body),
+          confirmer: createProjectCharterPerson(
+            principal.userKey,
+            principal.workspaceMember.name,
+            principal.workspaceMember.email,
+          ),
+          resolveReferences: (request) => resolveReferences(principal, scope, request),
+        },
+      )
+      const { canEdit } = await describeProjectCharterViewer(principal, teamId, projectId)
+      return c.json({ teamId, projectId, retrospective, viewer: { canEdit } } satisfies ProjectRetrospectiveResponse)
+    } catch (error) {
+      return toRetrospectiveErrorResponse(c, error)
+    }
+  })
+}
+
+/**
+ * Reads and trims the Team and Project identifiers of a retrospective route.
+ *
+ * @param c - Hono request context.
+ * @returns The route identifiers.
+ * @throws ProjectDataError when either identifier is missing.
+ */
+function readRoute(c: Context) {
+  const teamId = c.req.param('teamId')?.trim()
+  const projectId = c.req.param('projectId')?.trim()
+  if (!teamId || !projectId) {
+    throw new ProjectDataError(400, 'InvalidProjectRetrospective', 'Team ID and Project ID are required.')
+  }
+  return { teamId, projectId }
+}
+
+/**
+ * Builds the commit-time fences that fail a save when the caller lost access or the Team or
+ * Project was archived after the request was authorized.
+ *
+ * @param principal - Authenticated principal.
+ * @param teamId - Team that owns the Project.
+ * @param projectId - Project whose retrospective is saved.
+ * @returns The condition checks.
+ * @throws ProjectDataError 503 when the directory cannot build the active-reference fences.
+ */
+async function createCallerAuthorization(principal: WorkspacePrincipal, teamId: string, projectId: string) {
+  const { projectDirectory } = workspaceDependencies
+  if (!projectDirectory.createActiveReferenceConditionChecks) {
+    throw new ProjectDataError(503, 'ProjectRetrospectiveAuthorizationUnavailable', 'Project access cannot be verified.')
+  }
+  return [
+    ...createPlanningCallerAuthorizationConditionChecks(principal, [], principal.principalKind !== 'service-account'),
+    ...await projectDirectory.createActiveReferenceConditionChecks(principal.directoryId, teamId, projectId),
+  ]
+}
+
+/**
+ * Checks the records a retrospective names and reads their titles with the caller's access.
+ *
+ * Cited decisions and risk log entries must be in this Project's logs. Cited and unfinished Work
+ * Items must be readable by the caller and assigned to this Project. A Project an unfinished Work
+ * Item moves to must be another Project of the same Team that the caller can see. Every refusal
+ * answers the same 400, so the response does not reveal which records exist. Titles are kept as
+ * snapshots, so no fence pins the records at commit time (ADR 0130).
+ *
+ * @param principal - Authenticated principal saving the retrospective.
+ * @param scope - Workspace, Team, and Project.
+ * @param request - Records to check.
+ * @returns The titles.
+ * @throws ProjectDataError 400 for a record that is not allowed.
+ */
+async function resolveReferences(
+  principal: WorkspacePrincipal,
+  scope: ProjectRetrospectiveScope,
+  request: Parameters<Parameters<typeof saveProjectRetrospectiveUseCase>[3]['resolveReferences']>[0],
+): Promise<ProjectRetrospectiveReferences> {
+  const refused = () => new ProjectDataError(400, 'InvalidProjectRetrospective', 'A named record is not part of this Project.')
+  const evidenceLabels = new Map<string, string>()
+  const workItemTitles = new Map<string, string>()
+  const kinds = new Set(request.evidence.map((ref) => ref.kind))
+  if (kinds.has('decision')) {
+    for (const entry of await workItemDependencies.projectDecisionLogs.list(scope)) {
+      evidenceLabels.set(`decision:${entry.id}`, entry.title)
+    }
+  }
+  if (kinds.has('raid')) {
+    for (const entry of await workItemDependencies.projectRaidLogs.list(scope)) {
+      evidenceLabels.set(`raid:${entry.id}`, entry.title)
+    }
+  }
+  const workItemIds = [...new Set([
+    ...request.evidence.filter((ref) => ref.kind === 'work-item').map((ref) => ref.id),
+    ...request.workItemIds,
+  ])]
+  if (
+    workItemIds.length > 0 &&
+    principal.enterprisePermissions !== undefined &&
+    !hasEnterprisePermissionAtResource(principal, 'work-items.read', {
+      workspaceId: principal.directoryId,
+      kind: 'project',
+      targetId: scope.projectId,
+      parentTeamId: scope.teamId,
+    })
+  ) {
+    throw refused()
+  }
+  const titles = await Promise.all(workItemIds.map(async (workItemId) => {
+    try {
+      const { detail } = await loadAuthorizedTeamIssue(principal, scope.teamId, workItemId, 'viewer')
+      return detail.issue.assignedProjectId === scope.projectId ? detail.issue.title : undefined
+    } catch (error) {
+      if (isHiddenOrMissing(error)) return undefined
+      throw error
+    }
+  }))
+  workItemIds.forEach((workItemId, index) => {
+    const title = titles[index]
+    if (title === undefined) throw refused()
+    workItemTitles.set(workItemId, title)
+    evidenceLabels.set(`work-item:${workItemId}`, title)
+  })
+  for (const destinationProjectId of request.destinationProjectIds) {
+    try {
+      await requireProjectPermission(principal, destinationProjectId, 'viewer', scope.teamId)
+    } catch (error) {
+      if (isHiddenOrMissing(error)) throw refused()
+      throw error
+    }
+  }
+  return { evidenceLabels, workItemTitles }
+}
+
+/**
+ * Tells whether a read failed because the record is missing or hidden from the caller.
+ *
+ * @param error - Thrown error.
+ * @returns Whether the error carries status 403 or 404.
+ */
+function isHiddenOrMissing(error: unknown) {
+  if (typeof error !== 'object' || error === null || !('status' in error)) return false
+  return error.status === 403 || error.status === 404
+}
+
+/**
+ * Converts a retrospective failure to an HTTP response.
+ *
+ * @param c - Hono request context.
+ * @param error - Thrown error.
+ * @returns The response.
+ */
+function toRetrospectiveErrorResponse(c: Context, error: unknown) {
+  if (
+    error instanceof ProjectDataError &&
+    (error.code.startsWith('ProjectRetrospective') || error.code === 'InvalidProjectRetrospective')
+  ) {
+    const status = error.status === 400 || error.status === 409 || error.status === 503 ? error.status : 502
+    if (status >= 500) {
+      console.error('Retrospective request failed.', { status, code: error.code, requestId: c.req.header('X-Request-Id'), error })
+    }
+    return c.json({ code: error.code, message: error.message }, status)
+  }
+  return toProjectDataErrorResponse(c, error)
+}

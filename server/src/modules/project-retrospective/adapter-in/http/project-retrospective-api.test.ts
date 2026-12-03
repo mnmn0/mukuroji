@@ -1,0 +1,141 @@
+import type { ProjectDecisionEntryResponse, ProjectRetrospectiveResponse } from '@mukuroji/contracts'
+import { afterEach, expect, test } from 'bun:test'
+import { createApiTestHarness } from '../../../../api/test-support/api-test-harness'
+
+const { app, configureFakeProjectClients, getTestAppDependencies, resetTestApp } = createApiTestHarness()
+
+afterEach(() => {
+  resetTestApp()
+})
+
+/**
+ * Finds a Project of the fake Team with one of its Work Items.
+ *
+ * @returns The Project and a Work Item in it.
+ */
+async function readProject() {
+  const { issues } = await getTestAppDependencies().workItems.teamIssues.getTeamIssues(
+    'user#demo@example.com',
+    'core-team',
+  )
+  const inProject = issues.find((issue) => issue.assignedProjectId !== undefined)
+  if (!inProject?.assignedProjectId) throw new Error('The fake Team has no Project Work Item.')
+  return { projectId: inProject.assignedProjectId, workItem: inProject }
+}
+
+/**
+ * Sends an authenticated JSON request.
+ *
+ * @param path - Request path.
+ * @param method - HTTP method.
+ * @param body - JSON body, if any.
+ * @param idempotencyKey - Idempotency key header, if any.
+ * @returns The response.
+ */
+function request(path: string, method = 'GET', body?: unknown, idempotencyKey?: string) {
+  return app.request(path, {
+    method,
+    headers: {
+      Authorization: 'Bearer test-token',
+      ...(body === undefined ? {} : { 'Content-Type': 'application/json' }),
+      ...(idempotencyKey ? { 'Idempotency-Key': idempotencyKey } : {}),
+    },
+    ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+  })
+}
+
+test('saves a draft, confirms it with titles read from the records, and refuses stale or foreign records', async () => {
+  configureFakeProjectClients(true, { role: 'manager', workspaceRole: 'member' })
+  const { projectId, workItem } = await readProject()
+  const path = `/api/teams/core-team/projects/${projectId}/retrospective`
+
+  const empty = await request(path)
+  expect(empty.status).toBe(200)
+  expect(await empty.json()).toEqual({ teamId: 'core-team', projectId, retrospective: null, viewer: { canEdit: true } })
+
+  const decision = (await (await request(`/api/teams/core-team/projects/${projectId}/decision-log/entries`, 'POST', {
+    entry: {
+      title: 'Ship weekly',
+      content: 'Release every Friday.',
+      decidedAt: '2026-11-27T01:00:00.000Z',
+      status: 'active',
+      origin: 'project',
+    },
+  }, 'decision-1')).json() as ProjectDecisionEntryResponse).entry
+
+  const retrospective = {
+    summary: ' Closed on time. ',
+    lessons: [
+      { kind: 'keep', text: 'Weekly releases', evidence: [{ kind: 'decision', id: decision.id }] },
+      { kind: 'change', text: 'Split the work earlier', evidence: [{ kind: 'work-item', id: workItem.id }] },
+    ],
+    unfinishedWorkItems: [{ workItemId: workItem.id, disposition: 'left-open' }],
+    confirmed: false,
+  }
+  const draft = await request(path, 'PUT', { expectedRevision: 0, retrospective })
+  expect(draft.status).toBe(200)
+  const saved = (await draft.json() as ProjectRetrospectiveResponse).retrospective
+  expect(saved).toMatchObject({
+    status: 'draft',
+    summary: 'Closed on time.',
+    revision: 1,
+    lessons: [
+      { kind: 'keep', evidence: [{ kind: 'decision', id: decision.id, label: 'Ship weekly' }] },
+      { kind: 'change', evidence: [{ kind: 'work-item', id: workItem.id, label: workItem.title }] },
+    ],
+    unfinishedWorkItems: [{ workItemId: workItem.id, disposition: 'left-open', title: workItem.title }],
+  })
+  expect(saved?.confirmedAt).toBeUndefined()
+
+  const stale = await request(path, 'PUT', { expectedRevision: 0, retrospective })
+  expect(stale.status).toBe(409)
+
+  const foreign = await request(path, 'PUT', {
+    expectedRevision: 1,
+    retrospective: { ...retrospective, unfinishedWorkItems: [{ workItemId: 'wireframe', disposition: 'cancelled' }] },
+  })
+  expect(foreign.status).toBe(400)
+
+  const unknownDecision = await request(path, 'PUT', {
+    expectedRevision: 1,
+    retrospective: { ...retrospective, lessons: [{ kind: 'keep', text: 'x', evidence: [{ kind: 'decision', id: 'missing' }] }] },
+  })
+  expect(unknownDecision.status).toBe(400)
+
+  const movedHere = await request(path, 'PUT', {
+    expectedRevision: 1,
+    retrospective: {
+      ...retrospective,
+      unfinishedWorkItems: [{ workItemId: workItem.id, disposition: 'moved', destinationProjectId: projectId }],
+    },
+  })
+  expect(movedHere.status).toBe(400)
+
+  const confirmed = await request(path, 'PUT', { expectedRevision: 1, retrospective: { ...retrospective, confirmed: true } })
+  expect(confirmed.status).toBe(200)
+  const confirmedBody = (await confirmed.json() as ProjectRetrospectiveResponse).retrospective
+  expect(confirmedBody).toMatchObject({ status: 'confirmed', revision: 2, confirmedBy: { userId: 'demo@example.com' } })
+  expect(typeof confirmedBody?.confirmedAt).toBe('string')
+
+  const read = await request(path)
+  expect((await read.json() as ProjectRetrospectiveResponse).retrospective).toEqual(confirmedBody)
+  // The precedent search reads every retrospective of the Team (ADR 0130).
+  expect(await getTestAppDependencies().workItems.projectRetrospectives.listTeam('user#demo@example.com', 'core-team'))
+    .toEqual(confirmedBody ? [confirmedBody] : [])
+})
+
+test('lets a viewer read but not save the retrospective', async () => {
+  configureFakeProjectClients(true, { role: 'viewer', workspaceRole: 'member' })
+  const { projectId } = await readProject()
+  const path = `/api/teams/core-team/projects/${projectId}/retrospective`
+
+  const read = await request(path)
+  expect(read.status).toBe(200)
+  expect((await read.json() as ProjectRetrospectiveResponse).viewer).toEqual({ canEdit: false })
+
+  const save = await request(path, 'PUT', {
+    expectedRevision: 0,
+    retrospective: { summary: '', lessons: [], unfinishedWorkItems: [], confirmed: true },
+  })
+  expect(save.status).toBe(403)
+})

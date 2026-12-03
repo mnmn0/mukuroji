@@ -1,0 +1,103 @@
+import type { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb'
+import type { ProjectRetrospective } from '@mukuroji/contracts'
+import { expect, test } from 'bun:test'
+import { createMutationAuditContext } from '../../../audit'
+import { DynamoDbProjectRetrospectiveStore } from './project-retrospective-store'
+
+/** Scope shared by every test. */
+const scope = { workspaceId: 'w', teamId: 't', projectId: 'p' }
+
+/** Retrospective written by the tests. */
+const retrospective: ProjectRetrospective = {
+  teamId: 't',
+  projectId: 'p',
+  status: 'confirmed',
+  summary: 'Closed on time.',
+  lessons: [{ kind: 'keep', text: 'Weekly releases', evidence: [{ kind: 'decision', id: 'd1', label: 'Ship weekly' }] }],
+  unfinishedWorkItems: [{ workItemId: 'w1', disposition: 'moved', destinationProjectId: 'p2', title: 'Docs' }],
+  confirmedAt: '2026-12-03T00:00:00.000Z',
+  confirmedBy: { userId: 'u@example.com', displayName: 'U' },
+  revision: 1,
+  updatedAt: '2026-12-03T00:00:00.000Z',
+}
+
+/** Stored row of {@link retrospective}. */
+const row = {
+  workspaceId: 'w',
+  recordKey: 'PROJECT_RETROSPECTIVE#t#p',
+  entryType: 'project-retrospective',
+  schemaVersion: 1,
+  ...retrospective,
+}
+
+/** Caller fence included in every write. */
+const callerAuthorization = [{ ConditionCheck: { TableName: 'access', Key: { k: 'v' }, ConditionExpression: 'attribute_exists(k)' } }]
+
+/** Audit context of the writes. */
+const auditContext = createMutationAuditContext({
+  workspaceId: 'w',
+  actor: { id: 'u', kind: 'user', displayName: 'U' },
+  idempotencyKey: 'key',
+  request: { method: 'PUT', path: '/x', body: {} },
+  source: { kind: 'api' },
+})
+
+/** Command the fake client received. */
+type SentCommand = {
+  /** Command class name. */
+  name: string
+  /** Command input. */
+  input: Record<string, unknown>
+}
+
+/**
+ * Builds a document client that records commands and answers with fixed results.
+ *
+ * @param answer - Result for each command, by command class name.
+ * @returns The client and the commands it received.
+ */
+function createClient(answer: (command: SentCommand) => unknown): { client: DynamoDBDocumentClient; sent: SentCommand[] } {
+  const sent: SentCommand[] = []
+  const client = {
+    send: async (command: { constructor: { name: string }; input: Record<string, unknown> }) => {
+      const recorded = { name: command.constructor.name, input: command.input }
+      sent.push(recorded)
+      return answer(recorded)
+    },
+  }
+  // The store only calls `send`, so the fake needs no other client member.
+  return { client: Object.assign(Object.create(null), client), sent }
+}
+
+test('reads one row and every row of a Team, and fails on a broken row', async () => {
+  const { client } = createClient((command) => command.name === 'GetCommand' ? { Item: row } : { Items: [row] })
+  const store = new DynamoDbProjectRetrospectiveStore('planning', client)
+  expect(await store.get(scope)).toEqual(retrospective)
+  expect(await store.listTeam('w', 't')).toEqual([retrospective])
+
+  const broken = createClient(() => ({ Items: [{ ...row, status: 'unknown' }] }))
+  await expect(new DynamoDbProjectRetrospectiveStore('planning', broken.client).listTeam('w', 't')).rejects.toMatchObject({ status: 502 })
+})
+
+test('writes the row, the caller fences, and the audit event in one transaction guarded by the revision', async () => {
+  const { client, sent } = createClient(() => ({}))
+  const store = new DynamoDbProjectRetrospectiveStore('planning', client, 'audit')
+  await store.save({ ...scope, previous: retrospective, next: { ...retrospective, revision: 2 }, callerAuthorization, auditContext })
+  const items = (sent[0]?.input.TransactItems ?? []) as Record<string, Record<string, unknown>>[]
+  expect(items).toHaveLength(3)
+  expect(items[0]?.Put).toMatchObject({
+    Item: { recordKey: 'PROJECT_RETROSPECTIVE#t#p', revision: 2 },
+    ExpressionAttributeValues: { ':revision': 1 },
+  })
+
+  const canceled = createClient(() => {
+    throw Object.assign(new Error('canceled'), { name: 'TransactionCanceledException' })
+  })
+  await expect(new DynamoDbProjectRetrospectiveStore('planning', canceled.client).save({
+    ...scope,
+    previous: null,
+    next: retrospective,
+    callerAuthorization,
+    auditContext,
+  })).rejects.toMatchObject({ status: 409 })
+})
