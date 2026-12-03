@@ -739,7 +739,7 @@ function createEntryUpdate(
     ':teamId': entry.teamId,
     ':sourceKind': entry.source.kind,
     ':teamKey': stored.triageTeamKey,
-    ':activityKey': stored.triageActivityKey,
+    ':queueKey': stored.triageQueueKey,
   }
   const sets = [
     '#entry = :entry',
@@ -748,7 +748,7 @@ function createEntryUpdate(
     'teamId = :teamId',
     'sourceKind = :sourceKind',
     'triageTeamKey = :teamKey',
-    'triageActivityKey = :activityKey',
+    'triageQueueKey = :queueKey',
   ]
   const removes: string[] = []
   if (stored.triageOwnerKey) {
@@ -786,6 +786,35 @@ function createEntryUpdate(
   }
 }
 
+/** States that still wait for a receiving decision and therefore sort by their promised deadline. */
+const OPEN_TRIAGE_STATES: ReadonlySet<TriageEntry['state']> = new Set([
+  'pending',
+  'needs-information',
+  'snoozed',
+])
+
+/** Largest epoch millisecond value used to invert activity time into an ascending sort key. */
+const INVERTED_EPOCH_BASE = 9_999_999_999_999
+
+/**
+ * Builds the ascending sort key shared by the Team and owner queue indexes.
+ *
+ * Open entries with an SLA come first by nearest promised deadline, open entries without an
+ * SLA follow by oldest receipt, and decided entries come last with the most recent activity first.
+ *
+ * @param entry The canonical entry being persisted.
+ * @returns A lexicographically ordered queue key unique to the entry.
+ */
+export function createTriageQueueKey(entry: TriageEntry): string {
+  if (OPEN_TRIAGE_STATES.has(entry.state)) {
+    return entry.sla
+      ? `0#${entry.sla.dueAt}#${entry.id}`
+      : `1#${entry.receivedAt}#${entry.id}`
+  }
+  const inverted = INVERTED_EPOCH_BASE - Date.parse(entry.lastActivityAt)
+  return `2#${String(inverted).padStart(13, '0')}#${entry.id}`
+}
+
 /** Creates one persisted root item with sparse index attributes. */
 function createStoredEntry(entry: TriageEntry, wakeShardCount: number) {
   const nextWakeAt = calculateNextWakeAt(entry)
@@ -799,7 +828,7 @@ function createStoredEntry(entry: TriageEntry, wakeShardCount: number) {
     teamId: entry.teamId,
     sourceKind: entry.source.kind,
     triageTeamKey: `WORKSPACE#${entry.workspaceId}#TEAM#${entry.teamId}`,
-    triageActivityKey: `${entry.lastActivityAt}#${entry.id}`,
+    triageQueueKey: createTriageQueueKey(entry),
     ...(triageOwnerKey ? { triageOwnerKey } : {}),
     ...(nextWakeAt
       ? {

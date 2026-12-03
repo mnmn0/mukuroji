@@ -244,11 +244,16 @@ source association を介して Triage Entry へ戻れるようにする。
 `RequestIntakeTable` は `RequestQueueIndex` に加えて、次の3つの Triage GSI を常に持つ。CDK は
 3つの index と Triage schedule worker を同じ stack で作成する。
 
-- `triage-team-activity-index`（`triageTeamKey` / `triageActivityKey`、`ALL`）: Team queue。
-- `triage-owner-activity-index`（`triageOwnerKey` / `triageActivityKey`、`ALL`）: owner または
+- `triage-team-queue-index`（`triageTeamKey` / `triageQueueKey`、`ALL`）: Team queue。
+- `triage-owner-queue-index`（`triageOwnerKey` / `triageQueueKey`、`ALL`）: owner または
   unowned filter 付きの queue。
 - `triage-wake-index`（`triageWakeShard` / `triageNextWakeAt`、`KEYS_ONLY`）: schedule worker の
   sparse wake query。
+
+`triageQueueKey` は昇順で読むと受付の順になる（ADR 0129）。判断待ち（`pending`、`needs-information`、
+`snoozed`）で SLA があるものは `0#<sla.dueAt>#<entryId>`、SLA がないものは `1#<receivedAt>#<entryId>`、
+判断済みは `2#<反転した lastActivityAt>#<entryId>` で、期限が近い依頼、期限のない古い依頼、最近判断した依頼の順に
+並ぶ。キーは entry を保存するたびに同じ transaction で作り直す。
 
 Owner filter 付きの queue は常に owner index を query し、Team index へ切り替えない。Queue cursor は
 Workspace、Team、filter、index に束縛され、scope や index が異なる cursor は DynamoDB を読む前に
