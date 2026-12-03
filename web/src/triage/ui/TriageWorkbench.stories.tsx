@@ -69,7 +69,7 @@ const meta = {
     canManageConfiguration: true,
     configuration: triageConfigurationFixture,
     entries: entryViews,
-    filters: { owner: 'all' },
+    filters: {},
     locale: 'en',
     onAction,
     onBackToQueue: fn(),

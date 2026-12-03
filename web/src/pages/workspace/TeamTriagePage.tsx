@@ -64,7 +64,6 @@ export function TeamTriagePage() {
     teamId,
     routeState.filters,
     workspace.canLoadWorkspaceData && Boolean(activeTeam),
-    workspace.userKey,
   )
   const loadedEntries = useMemo(() => Array.from(new Map(
     (queue.data ?? [])
@@ -74,8 +73,7 @@ export function TeamTriagePage() {
   const entryViews = useMemo(() => filterTriageEntryViews(
     loadedEntries,
     routeState.filters,
-    workspace.userIdentityAliases,
-  ), [loadedEntries, routeState.filters, workspace.userIdentityAliases])
+  ), [loadedEntries, routeState.filters])
   const selectedEntryId = routeState.entryId ?? entryViews[0]?.entry.id
   const detail = useTriageEntry(
     workspace.accessToken,

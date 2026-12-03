@@ -12,23 +12,29 @@ import {
 describe('Team triage URL state', () => {
   test('parses and serializes selected entry plus supported filters', () => {
     const state = readTriageRouteState(new URLSearchParams(
-      'entryId=entry%2F1&q=launch&state=pending&source=chat&owner=mine&sla=breached',
+      'entryId=entry%2F1&q=launch&state=pending&source=chat',
     ))
 
     expect(state).toEqual({
       entryId: 'entry/1',
       filters: {
-        owner: 'mine',
         query: 'launch',
-        sla: 'breached',
         source: 'chat',
         state: 'pending',
       },
       view: 'queue',
     })
     expect(createTriageSearchParams(state).toString()).toBe(
-      'entryId=entry%2F1&q=launch&state=pending&source=chat&owner=mine&sla=breached',
+      'entryId=entry%2F1&q=launch&state=pending&source=chat',
     )
+  })
+
+  test('drops retired owner, SLA, and Work Item Type filters from old links', () => {
+    const state = readTriageRouteState(new URLSearchParams(
+      'state=pending&owner=mine&sla=breached&workItemTypeId=bug',
+    ))
+    expect(state.filters).toEqual({ state: 'pending' })
+    expect(createTriageSearchParams(state).toString()).toBe('state=pending')
   })
 
   test('drops unsupported values and removes queue selection from settings', () => {
