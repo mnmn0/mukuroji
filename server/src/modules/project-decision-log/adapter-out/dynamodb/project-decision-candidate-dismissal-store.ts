@@ -30,17 +30,17 @@ function dismissalKey(scope: Pick<ProjectDecisionLogScope, 'teamId' | 'projectId
   return `PROJECT_DECISION_CANDIDATES#${encodeURIComponent(scope.teamId)}#${encodeURIComponent(scope.projectId)}`
 }
 
-/** Shape of the ISO times the store writes, as `Date#toISOString` gives them. */
-const STORED_TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/
-
 /**
- * Tells whether a value is an ISO time in the form the store writes.
+ * Tells whether a value is an ISO time exactly as `Date#toISOString` writes it, so a date that
+ * does not exist, such as February 30, is refused rather than rolled over.
  *
  * @param value - Stored value.
  * @returns Whether it is a valid stored time.
  */
 function isStoredTime(value: unknown): value is string {
-  return typeof value === 'string' && STORED_TIME.test(value) && !Number.isNaN(Date.parse(value))
+  if (typeof value !== 'string') return false
+  const time = Date.parse(value)
+  return !Number.isNaN(time) && new Date(time).toISOString() === value
 }
 
 /**

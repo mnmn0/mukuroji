@@ -94,6 +94,8 @@ test.each([
   ['a fractional revision', { revision: 1.5 }],
   ['a malformed update time', { updatedAt: 'yesterday' }],
   ['a malformed dismissal time', { dismissals: { abc: '2026-11-20' } }],
+  ['an update time on a day that does not exist', { updatedAt: '2026-02-30T00:00:00.000Z' }],
+  ['a dismissal time on a day that does not exist', { dismissals: { abc: '2026-04-31T00:00:00.000Z' } }],
 ])('fails closed on a dismissal row with %s instead of rewriting it', async (_label, overrides) => {
   const { client, sent } = createClient(storedRow(overrides))
   const store = new DynamoDbProjectDecisionCandidateDismissalStore('planning', client)
