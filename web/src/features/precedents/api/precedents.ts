@@ -22,17 +22,37 @@ const precedentApiBaseUrl = resolveApiBaseUrl('workspaceWithoutProjects')
 export class PrecedentSearchApiError extends Error {
   /** HTTP status of the response, or 0 when the request did not reach the server. */
   readonly status: number
+  /** Error code of the response, such as an Enterprise session-policy code, when it sent one. */
+  readonly code?: string
 
   /**
    * Creates the error.
    *
    * @param status - HTTP status.
    * @param message - Safe message.
+   * @param code - Error code of the response, when known.
    */
-  constructor(status: number, message: string) {
+  constructor(status: number, message: string, code?: string) {
     super(message)
     this.name = 'PrecedentSearchApiError'
     this.status = status
+    if (code !== undefined) this.code = code
+  }
+}
+
+/**
+ * Reads the error code of a failed response, so the session guard can tell a session-policy
+ * refusal from an ordinary permission denial.
+ *
+ * @param response - Failed response.
+ * @returns The code, when the body carries one.
+ */
+async function readErrorCode(response: Response): Promise<string | undefined> {
+  try {
+    const body: unknown = await response.json()
+    return isRecord(body) && typeof body.code === 'string' ? body.code : undefined
+  } catch {
+    return undefined
   }
 }
 
@@ -57,7 +77,9 @@ export async function searchPrecedents(
   } catch {
     throw new PrecedentSearchApiError(0, 'The precedent search request failed.')
   }
-  if (!response.ok) throw new PrecedentSearchApiError(response.status, 'The precedent search request failed.')
+  if (!response.ok) {
+    throw new PrecedentSearchApiError(response.status, 'The precedent search request failed.', await readErrorCode(response))
+  }
   let body: unknown
   try {
     body = await response.json()

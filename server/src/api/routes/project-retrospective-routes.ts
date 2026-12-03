@@ -1,6 +1,7 @@
 import type { Context, Hono } from 'hono'
 import type { ProjectRetrospectiveResponse } from '@mukuroji/contracts'
 import { createProjectCharterPerson, ProjectDataError } from '../../modules/directory'
+import type { EnterpriseAuthorizationResource } from '../../modules/enterprise-identity'
 import {
   readProjectRetrospectiveUseCase,
   saveProjectRetrospectiveUseCase,
@@ -152,6 +153,21 @@ async function resolveReferences(
   const evidenceLabels = new Map<string, string>()
   const workItemTitles = new Map<string, string>()
   const kinds = new Set(request.evidence.map((ref) => ref.kind))
+  const projectResource: EnterpriseAuthorizationResource = {
+    workspaceId: principal.directoryId,
+    kind: 'project',
+    targetId: scope.projectId,
+    parentTeamId: scope.teamId,
+  }
+  // An Enterprise role can manage a Project without reading its logs, so the titles of logged
+  // records are copied only for a caller who could read them from the logs themselves.
+  if (
+    (kinds.has('decision') || kinds.has('raid')) &&
+    principal.enterprisePermissions !== undefined &&
+    !hasEnterprisePermissionAtResource(principal, 'projects.read', projectResource)
+  ) {
+    throw refused()
+  }
   if (kinds.has('decision')) {
     for (const entry of await workItemDependencies.projectDecisionLogs.list(scope)) {
       evidenceLabels.set(`decision:${entry.id}`, entry.title)
@@ -169,12 +185,7 @@ async function resolveReferences(
   if (
     workItemIds.length > 0 &&
     principal.enterprisePermissions !== undefined &&
-    !hasEnterprisePermissionAtResource(principal, 'work-items.read', {
-      workspaceId: principal.directoryId,
-      kind: 'project',
-      targetId: scope.projectId,
-      parentTeamId: scope.teamId,
-    })
+    !hasEnterprisePermissionAtResource(principal, 'work-items.read', projectResource)
   ) {
     throw refused()
   }
@@ -193,7 +204,14 @@ async function resolveReferences(
     workItemTitles.set(workItemId, title)
     evidenceLabels.set(`work-item:${workItemId}`, title)
   })
+  // The destination must exist in the same Team whoever saves, because a Workspace administrator
+  // passes the permission check below without a directory lookup.
+  const teamProjects = request.destinationProjectIds.length > 0
+    ? (await workspaceDependencies.projectDirectory.getProjectDirectory(scope.workspaceId, 'ja'))
+        .teams.find((team) => team.id === scope.teamId)?.projects ?? []
+    : []
   for (const destinationProjectId of request.destinationProjectIds) {
+    if (!teamProjects.some((project) => project.id === destinationProjectId)) throw refused()
     try {
       await requireProjectPermission(principal, destinationProjectId, 'viewer', scope.teamId)
     } catch (error) {
