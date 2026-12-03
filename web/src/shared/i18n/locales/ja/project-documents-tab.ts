@@ -11,6 +11,7 @@ export const projectDocumentsTabMessages = {
   'projects.documentsTab.openWorkItem': 'Work Item を開く',
   'projects.documentsTab.actionItemsPartial': '読めなかった・読まなかったページが {count} 件あり、その宿題は出ていません。',
   'projects.documentsTab.itemGone': 'この宿題はドキュメントから消えていました。一覧を読み直しました。',
+  'projects.documentsTab.readOnly': 'このドキュメントはもう編集できないため、Work Item を作りませんでした。',
   'projects.documentsTab.list': 'ドキュメント',
   'projects.documentsTab.createPage': 'ページを作成',
   'projects.documentsTab.createError': 'ページを作成できませんでした。',

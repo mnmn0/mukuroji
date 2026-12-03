@@ -13,7 +13,7 @@ import { createMutationRequestRunner } from '../../shared/api/mutationHeaders'
 import { useChecklistWorkItemCreation } from './useChecklistWorkItemCreation'
 
 /** Why making a Work Item from an action item failed. */
-export type ActionItemWorkItemFailure = 'create' | 'link' | 'already-linked' | 'item-gone'
+export type ActionItemWorkItemFailure = 'create' | 'link' | 'already-linked' | 'item-gone' | 'read-only'
 
 /** Error carrying why making a Work Item from an action item failed. */
 export class ActionItemWorkItemError extends Error {
@@ -108,6 +108,8 @@ export function useActionItemWorkItemCreation({ accessToken, clientId }: UseActi
         throw new ActionItemWorkItemError('create')
       })
       if (findDocumentWorkItemId(current.relations, source)) throw new ActionItemWorkItemError('already-linked')
+      // Without edit access the link would be refused, so no Work Item is made for it.
+      if (!current.capabilities.canEdit) throw new ActionItemWorkItemError('read-only')
       // A link to a checklist item that is gone is refused, so no Work Item is made for it.
       if ((current.kind !== 'page' && current.kind !== 'template') || !hasChecklistItem(current.blocks, source)) throw new ActionItemWorkItemError('item-gone')
       workItemId = await createWorkItem(source, input).catch(() => {

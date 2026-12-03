@@ -28,6 +28,7 @@ const workItemErrorKeys: Readonly<Record<ActionItemWorkItemError['failure'], Mes
   link: 'documents.checklistWorkItem.linkError',
   'already-linked': 'documents.checklistWorkItem.alreadyLinked',
   'item-gone': 'projects.documentsTab.itemGone',
+  'read-only': 'projects.documentsTab.readOnly',
 }
 
 /**
@@ -190,7 +191,7 @@ export function ProjectDocumentsPage() {
                   try {
                     await createFromActionItem(toChecklistSource(workItemTarget), input)
                   } catch (error) {
-                    // The item list is out of date when the item is gone or linked by someone else.
+                    // The item list is out of date when the item is gone, linked by someone else, or no longer editable.
                     if (error instanceof ActionItemWorkItemError && error.failure !== 'create' && error.failure !== 'link') {
                       void actionItemsQuery.mutate()
                     }
