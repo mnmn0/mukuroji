@@ -10,6 +10,7 @@ import { Outlet, useLocation, useNavigate } from 'react-router'
 import type { SearchEntityType, WorkspaceSearchResult } from '@mukuroji/contracts'
 import { getAuthSession } from '../../auth/session'
 import { createTranslator, getInitialLocale, type Locale, type MessageKey } from '../../shared/i18n/i18n'
+import { createAskPath } from '../../features/ai-assistance/model/askPath'
 import { resolveSearchResultPath } from '../../search/api'
 import { searchWorkspaceForCommandMenu } from '../../search/queries/commandMenuSearch'
 import {
@@ -244,6 +245,7 @@ export function WorkspaceCommandMenu({
   ], [t])
   const createPath = createQuickCreatePath(currentLocation)
   const quickItems = useMemo<CommandMenuItem[]>(() => [
+    { id: 'quick-investigate-status', label: t('sidebar.nav.ask'), path: createAskPath() },
     {
       id: 'quick-search',
       label: t('command.quick.search'),
@@ -301,9 +303,18 @@ export function WorkspaceCommandMenu({
   const matchingNavigationItems = normalizedQuery
     ? navigationItems.filter((item) => `${item.label} ${item.meta ?? ''}`.toLocaleLowerCase().includes(normalizedQuery))
     : navigationItems
+  const trimmedQuery = query.trim()
+  const investigateItems: CommandMenuItem[] = trimmedQuery
+    ? [{
+        id: 'investigate-status',
+        label: t('command.investigate.status').replace('{query}', trimmedQuery),
+        path: createAskPath(trimmedQuery),
+      }]
+    : []
   const itemSections = normalizedQuery
     ? [
         { id: 'results', label: t('command.section.results'), items: resultItems },
+        { id: 'investigate', label: t('command.section.investigate'), items: investigateItems },
         { id: 'work-item-actions', label: t('tasks.action.more'), items: matchingWorkItemCommandItems },
         { id: 'navigation', label: t('command.section.navigation'), items: matchingNavigationItems },
       ]

@@ -54,6 +54,7 @@ describe('WorkspaceCommandMenu Work Item actions', () => {
     expect(html).toContain('aria-disabled="true"')
     expect(html).toContain('disabled=""')
     expect(html).toContain('Quick actions')
+    expect(html).toContain('Current state')
     expect(html).toContain('Create a Work Item in this view')
     expect(html).toContain('Navigation')
     expect(html).toContain('Home')

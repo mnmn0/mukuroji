@@ -1,4 +1,5 @@
 import { expect, test } from '@playwright/test'
+import { workspaceAskCandidatesFixture } from '../src/features/ai-assistance/workspaceAskFixtures'
 import type { Dialog, Locator, Page } from '@playwright/test'
 import {
   COLLABORATION_CONTEXT_SCHEMA_VERSION,
@@ -5777,6 +5778,36 @@ test.describe('authenticated task page', () => {
     await openQuickCreate()
     await expect(page.getByTestId('create-issue-form')).toBeVisible()
     await expect(page).not.toHaveURL(/(?:\?|&)create=1(?:&|$)/)
+  })
+
+  test('command menuから現状を調べると、入れた語で根拠を探した画面が開く', async ({ page }) => {
+    const askedQuestions: string[] = []
+    await page.route('**/ask/candidates', async (route) => {
+      const body: unknown = route.request().postDataJSON()
+      if (typeof body === 'object' && body !== null && 'question' in body && typeof body.question === 'string') {
+        askedQuestions.push(body.question)
+      }
+      await route.fulfill({ json: workspaceAskCandidatesFixture })
+    })
+    await page.goto('/home')
+
+    await expect(page.getByTestId('sidebar-search-trigger')).toBeVisible()
+    await page.keyboard.press('ControlOrMeta+K')
+    const commandMenu = page.getByRole('dialog', { name: 'Workspace command menu' })
+    await commandMenu.getByRole('combobox').fill('MK-12 の進み具合')
+    await commandMenu.getByRole('option', { name: '「MK-12 の進み具合」の現状を調べる' }).click()
+
+    await expect(page).toHaveURL(/\/ask\?q=MK-12/)
+    await expect(page.getByRole('textbox', { name: '質問' })).toHaveValue('MK-12 の進み具合')
+    await expect(page.getByText('MK-12 ログイン画面の不具合を直す').first()).toBeVisible()
+    // React's development check mounts the screen twice, so the first lookup may be sent and then aborted.
+    expect([...new Set(askedQuestions)]).toEqual(['MK-12 の進み具合'])
+
+    await page.getByRole('textbox', { name: '質問' }).fill('リリース手順')
+    await page.getByRole('button', { name: '根拠を探す' }).click()
+    await expect(page).toHaveURL(/\/ask\?q=%E3%83%AA/)
+    await expect(page.getByText('MK-12 ログイン画面の不具合を直す').first()).toBeVisible()
+    expect([...new Set(askedQuestions)]).toEqual(['MK-12 の進み具合', 'リリース手順'])
   })
 
   test('タスク画面で検索、ステータス絞り込み、行選択が動作する', async ({ page }) => {

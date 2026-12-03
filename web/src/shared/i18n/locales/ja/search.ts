@@ -103,6 +103,8 @@ export const searchMessages = {
   'command.section.quick': 'クイック操作',
   'command.section.recent': '最近開いた項目',
   'command.section.navigation': 'ナビゲーション',
+  'command.section.investigate': '調べる',
+  'command.investigate.status': '「{query}」の現状を調べる',
   'command.section.results': '検索結果',
   'command.loading': '検索中',
   'command.error': '検索できませんでした。',
