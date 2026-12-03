@@ -162,6 +162,35 @@ describe('GoogleCalendarConnectionService', () => {
     expect((await timeOff.getMine('workspace-1', 'member-1')).entries).toEqual([])
   })
 
+  test('leaves the current account\'s events alone when a superseded replacement finishes late', async () => {
+    const holder: { service?: GoogleCalendarConnectionService, timeOff?: MemberTimeOffService } = {}
+    let exchanges = 0
+    const fixture = createFixture({
+      exchangeCode: async () => {
+        exchanges += 1
+        // The first replacement waits at Google while a later one completes and is read.
+        if (exchanges === 2 && holder.service && holder.timeOff) {
+          await holder.service.complete('workspace-1', 'member-1', { state: await begin(holder.service), code: 'code-3' }, Date.now() + 1_000)
+          await holder.timeOff.replaceSource('workspace-1', 'member-1', 'google-calendar', {
+            status: 'connected',
+            entries: [{ id: 'current', source: 'google-calendar', title: '休暇', detectedBy: 'keyword', span: { kind: 'all-day', fromDate: '2026-08-04', toDate: '2026-08-04' } }],
+            startedAt: new Date(Date.now() + 60_000).toISOString(),
+          })
+        }
+        return { refreshToken: `refresh-${exchanges}`, accessToken: 'access' }
+      },
+    })
+    holder.service = fixture.service
+    holder.timeOff = fixture.timeOff
+    await fixture.service.complete('workspace-1', 'member-1', { state: await begin(fixture.service), code: 'code-1' }, Date.now() + 1_000)
+    const earlierState = await begin(fixture.service)
+
+    await expect(fixture.service.complete('workspace-1', 'member-1', { state: earlierState, code: 'code-2' }, Date.now() + 1_000))
+      .rejects.toMatchObject({ status: 409 })
+
+    expect((await fixture.timeOff.getMine('workspace-1', 'member-1')).entries.map((entry) => entry.id)).toEqual(['current'])
+  })
+
   test('does not connect the member again when they disconnect while Google is answering, and revokes the new token', async () => {
     const holder: { service?: GoogleCalendarConnectionService } = {}
     const fixture = createFixture({
