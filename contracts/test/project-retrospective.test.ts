@@ -1,5 +1,10 @@
 import { expect, test } from 'bun:test'
-import { parseProjectRetrospective, parseProjectRetrospectiveInput } from '../src/project-retrospective'
+import {
+  parseProjectRetrospective,
+  parseProjectRetrospectiveInput,
+  PROJECT_RETROSPECTIVE_LABEL_MAX_LENGTH,
+  toProjectRetrospectiveLabel,
+} from '../src/project-retrospective'
 
 /** Valid input every test changes one field of. */
 const input = {
@@ -47,4 +52,13 @@ test('reads a stored retrospective and refuses a confirmed one without its confi
   expect(parseProjectRetrospective(stored)).toEqual(stored)
   expect(parseProjectRetrospective({ ...stored, confirmedBy: undefined })).toBeNull()
   expect(parseProjectRetrospective({ ...stored, status: 'draft' })).toBeNull()
+})
+
+test('turns any record title into a label that a stored row accepts', () => {
+  const emoji = '😀'.repeat(200)
+  const label = toProjectRetrospectiveLabel(emoji)
+  expect(label.length).toBeLessThanOrEqual(PROJECT_RETROSPECTIVE_LABEL_MAX_LENGTH)
+  expect(label).toBe('😀'.repeat(PROJECT_RETROSPECTIVE_LABEL_MAX_LENGTH / 2))
+  expect(toProjectRetrospectiveLabel(' a\u0007b ')).toBe('a b')
+  expect(toProjectRetrospectiveLabel('\u0007')).toBe('')
 })

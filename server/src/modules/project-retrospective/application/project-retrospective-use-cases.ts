@@ -1,5 +1,6 @@
 import {
   parseProjectRetrospectiveInput,
+  toProjectRetrospectiveLabel,
   type ProjectRetrospective,
   type ProjectRetrospectiveConfirmer,
   type ProjectRetrospectiveEvidenceRef,
@@ -155,11 +156,11 @@ export async function saveProjectRetrospectiveUseCase<TCallerCheck, TAudit>(
     summary: input.summary,
     lessons: input.lessons.map((lesson) => ({
       ...lesson,
-      evidence: lesson.evidence.map((ref) => ({ ...ref, label: requireLabel(references.evidenceLabels, `${ref.kind}:${ref.id}`) })),
+      evidence: lesson.evidence.map((ref) => ({ ...ref, label: requireLabel(references.evidenceLabels, `${ref.kind}:${ref.id}`, ref.id) })),
     })),
     unfinishedWorkItems: input.unfinishedWorkItems.map((item) => ({
       ...item,
-      title: requireLabel(references.workItemTitles, item.workItemId),
+      title: requireLabel(references.workItemTitles, item.workItemId, item.workItemId),
     })),
     revision: expectedRevision + 1,
     updatedAt: mutation.now,
@@ -187,17 +188,18 @@ function uniqueEvidence(refs: readonly ProjectRetrospectiveEvidenceRef[]): Proje
 }
 
 /**
- * Reads a title the resolver must have returned.
+ * Reads a title the resolver must have returned and turns it into the stored snapshot.
  *
  * @param labels - Titles from the resolver.
  * @param key - Record key.
- * @returns The title.
+ * @param recordId - Record ID, kept when the title has nothing printable.
+ * @returns The snapshot label.
  * @throws ProjectDataError 400 when the resolver did not resolve the record.
  */
-function requireLabel(labels: ReadonlyMap<string, string>, key: string): string {
-  const label = labels.get(key)
-  if (label === undefined) throw new ProjectDataError(400, 'InvalidProjectRetrospective', 'A named record is not part of this Project.')
-  return label
+function requireLabel(labels: ReadonlyMap<string, string>, key: string, recordId: string): string {
+  const title = labels.get(key)
+  if (title === undefined) throw new ProjectDataError(400, 'InvalidProjectRetrospective', 'A named record is not part of this Project.')
+  return toProjectRetrospectiveLabel(title) || recordId
 }
 
 /**

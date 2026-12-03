@@ -46,6 +46,23 @@ export const PROJECT_RETROSPECTIVE_UNFINISHED_MAX = 100
 // eslint-disable-next-line no-control-regex -- these control characters are what the check rejects.
 const DISALLOWED_CONTROL_CHARACTER = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F-\u009F]/u
 
+/**
+ * Turns a record title into the snapshot a retrospective stores. Source titles follow their own
+ * rules (a Work Item title counts code points, for example), so the copy drops control characters
+ * and is cut to the label limit without splitting a surrogate pair; a stored row then always parses.
+ *
+ * @param title - Title read from the cited record.
+ * @returns The label to store; empty when nothing printable remains.
+ */
+export function toProjectRetrospectiveLabel(title: string): string {
+  let label = ''
+  for (const character of title.replace(new RegExp(DISALLOWED_CONTROL_CHARACTER.source, 'gu'), ' ').trim()) {
+    if (label.length + character.length > PROJECT_RETROSPECTIVE_LABEL_MAX_LENGTH) break
+    label += character
+  }
+  return label.trim()
+}
+
 /** Project record a lesson cites, as a client names it. */
 export type ProjectRetrospectiveEvidenceRef = {
   /** Kind of record. */
