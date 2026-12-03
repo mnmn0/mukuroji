@@ -37,6 +37,10 @@ export function ProjectDeliverablesPage() {
     () => (team && project ? { kind: 'project', teamId: team.id, projectId: project.id } : undefined),
     [project, team],
   )
+  // The Workspace access snapshot needs `members.read`; a file-only Enterprise reviewer still has
+  // their own member key, which is the normalized email of the signed-in user.
+  const signedInEmail = currentUser.data?.attributes.email?.trim().toLowerCase()
+  const currentMemberKey = workspaceAccess?.currentMember.memberKey ?? (signedInEmail || undefined)
   const deliverables = useProjectDeliverables(accessToken, scope)
   const projectFiles = useFileArtifacts({ accessToken, onRefreshed: deliverables.refresh, scope })
   if (!team || !project) return null
@@ -50,7 +54,7 @@ export function ProjectDeliverablesPage() {
       />
       <ProjectFilesPanel
         controller={projectFiles}
-        currentMemberKey={workspaceAccess?.currentMember.memberKey}
+        currentMemberKey={currentMemberKey}
         locale={workspace.locale}
         members={workspaceAccess?.members ?? emptyWorkspaceMembers}
       />
