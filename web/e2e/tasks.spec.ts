@@ -9946,6 +9946,19 @@ test.describe('authenticated task page', () => {
     expect(getMockRequestCounts(page).issueUpdates).toBe(0)
   })
 
+  test('スマホ幅で一覧の行から Work Item を編集すると詳細を開いて入力欄に移る', async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 })
+    await page.goto('/teams/core-team/issues')
+    await page.getByTestId('team-issue-row-actions-seo-research').click()
+    await page.getByTestId('team-issue-action-context-menu')
+      .getByRole('menuitem', { name: /Work Item を編集/u }).click()
+
+    await expect(page).toHaveURL(/issueId=seo-research/)
+    const views = page.getByRole('group', { name: '表示する内容' })
+    await expect(views.getByRole('button', { name: '詳細' })).toHaveAttribute('aria-pressed', 'true')
+    await expect(page.getByTestId('team-issue-detail-pane').locator(':focus')).toBeVisible()
+  })
+
   test('Team Issue の単一期限 editor は range schedule を暗黙に変更しない', async ({ page }) => {
     const rangedIssue = createStoredTeamIssue({
       dueDate: '2026-08-07',

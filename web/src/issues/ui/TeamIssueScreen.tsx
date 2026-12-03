@@ -1559,6 +1559,45 @@ export function TeamIssueScreen({
   ])
 
   /**
+   * Renders the calendar and planning read failures, which the create form and the schedule editors
+   * both depend on.
+   *
+   * @returns The alerts, or nothing while both reads are fine.
+   */
+  const renderScheduleAlerts = (): ReactNode => (
+    <>
+      {workingCalendarErrorMessage ? (
+        <div
+          className="mt-5 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-[var(--workbench-warning-border)] bg-[var(--workbench-warning-surface)] px-4 py-3"
+          data-testid="team-issue-workspace-calendar-error"
+          role="alert"
+        >
+          <p className="text-sm font-semibold text-[var(--workbench-warning)]">{workingCalendarErrorMessage}</p>
+          {onRetryWorkingCalendar ? (
+            <button className="workbench-button-secondary min-h-9 px-3" onClick={onRetryWorkingCalendar} type="button">
+              {t('tasks.workspaceCalendar.retry')}
+            </button>
+          ) : null}
+        </div>
+      ) : null}
+      {planningErrorMessage ? (
+        <div className="mt-5 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-red-200 bg-red-50 px-4 py-3" role="alert">
+          <p className="text-sm font-bold text-fg-red-700">{planningErrorMessage}</p>
+          {onRetryPlanning ? (
+            <button className="workbench-button-secondary min-h-9 px-3" onClick={onRetryPlanning} type="button">
+              {t('planning.action.retry')}
+            </button>
+          ) : null}
+        </div>
+      ) : isPlanningLoading ? (
+        <p className="mt-5 text-sm font-semibold text-[var(--workbench-muted)]">
+          {t('planning.loading')}
+        </p>
+      ) : null}
+    </>
+  )
+
+  /**
    * Renders the create form while it is open; a duplicate asked for on a Work Item page opens it there.
    *
    * @returns The create form, or nothing while it is closed.
@@ -1792,6 +1831,7 @@ export function TeamIssueScreen({
                 </p>
               </div>
             ) : null}
+            <div className="px-[clamp(16px,3vw,34px)] empty:hidden">{renderScheduleAlerts()}</div>
             {isCreateOpen && onCreateIssue ? (
               <div className="px-[clamp(16px,3vw,34px)] pt-5">{renderCreatePanel()}</div>
             ) : null}
@@ -1858,34 +1898,7 @@ export function TeamIssueScreen({
                     {issueErrorMessage}
                   </p>
                 ) : null}
-                {workingCalendarErrorMessage ? (
-                  <div
-                    className="mt-5 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-[var(--workbench-warning-border)] bg-[var(--workbench-warning-surface)] px-4 py-3"
-                    data-testid="team-issue-workspace-calendar-error"
-                    role="alert"
-                  >
-                    <p className="text-sm font-semibold text-[var(--workbench-warning)]">{workingCalendarErrorMessage}</p>
-                    {onRetryWorkingCalendar ? (
-                      <button className="workbench-button-secondary min-h-9 px-3" onClick={onRetryWorkingCalendar} type="button">
-                        {t('tasks.workspaceCalendar.retry')}
-                      </button>
-                    ) : null}
-                  </div>
-                ) : null}
-                {planningErrorMessage ? (
-                  <div className="mt-5 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-red-200 bg-red-50 px-4 py-3" role="alert">
-                    <p className="text-sm font-bold text-fg-red-700">{planningErrorMessage}</p>
-                    {onRetryPlanning ? (
-                      <button className="workbench-button-secondary min-h-9 px-3" onClick={onRetryPlanning} type="button">
-                        {t('planning.action.retry')}
-                      </button>
-                    ) : null}
-                  </div>
-                ) : isPlanningLoading ? (
-                  <p className="mt-5 text-sm font-semibold text-[var(--workbench-muted)]">
-                    {t('planning.loading')}
-                  </p>
-                ) : null}
+                {renderScheduleAlerts()}
                 {taskActionErrorMessage ? (
                   <p
                     className="mt-5 rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm font-bold text-fg-red-700"
@@ -2071,17 +2084,39 @@ export function TeamIssueScreen({
 /**
  * Focuses and reveals a control after React commits a selected Team Issue detail update.
  *
+ * A Work Item page replaces the list after navigation, so the control may appear a few frames later;
+ * at phone width the page also hides all but one part, so the control's part is shown first.
+ *
  * @param selector - Selector scoped to the active Team Issue detail pane.
+ * @param framesLeft - Frames to keep waiting for the control to render.
  * @returns Nothing.
  */
-function focusTeamIssueDetailControl(selector: string): void {
+function focusTeamIssueDetailControl(selector: string, framesLeft = 10): void {
   requestAnimationFrame(() => {
     const detailPane = document.querySelector<HTMLElement>(
       '[data-testid="team-issue-detail-pane"]',
     )
     const control = detailPane?.querySelector<HTMLElement>(selector)
-    control?.focus()
-    control?.scrollIntoView({ block: 'nearest' })
+    if (!control) {
+      if (framesLeft > 0) focusTeamIssueDetailControl(selector, framesLeft - 1)
+      return
+    }
+    const part = control.getClientRects().length === 0
+      ? control.closest('[data-work-item-page-part]')?.getAttribute('data-work-item-page-part')
+      : undefined
+    const partSwitch = part
+      ? detailPane?.querySelector<HTMLElement>(`[data-work-item-page-view="${part}"]`)
+      : undefined
+    if (partSwitch) {
+      partSwitch.click()
+      requestAnimationFrame(() => {
+        control.focus()
+        control.scrollIntoView({ block: 'nearest' })
+      })
+      return
+    }
+    control.focus()
+    control.scrollIntoView({ block: 'nearest' })
   })
 }
 

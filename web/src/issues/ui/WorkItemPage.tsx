@@ -127,6 +127,7 @@ export function WorkItemPage({
         {mobileViews.filter((view) => view !== 'timeline' || hasTimeline).map((view) => (
           <button
             aria-pressed={mobileView === view}
+            data-work-item-page-view={view}
             className="min-h-[44px] flex-1 rounded-md px-3 text-sm font-semibold text-[var(--workbench-muted)] aria-pressed:bg-surface aria-pressed:text-[var(--workbench-text)] aria-pressed:shadow-sm"
             key={view}
             onClick={() => setMobileView(view)}
