@@ -54,11 +54,25 @@ test('reads a stored retrospective and refuses a confirmed one without its confi
   expect(parseProjectRetrospective({ ...stored, status: 'draft' })).toBeNull()
 })
 
+test('counts limits in code points, so an emoji counts once', () => {
+  expect(parseProjectRetrospectiveInput({ ...input, summary: '😀'.repeat(2_000) }).ok).toBe(true)
+  expect(parseProjectRetrospectiveInput({ ...input, summary: '😀'.repeat(2_001) }).ok).toBe(false)
+})
+
 test('turns any record title into a label that a stored row accepts', () => {
-  const emoji = '😀'.repeat(200)
-  const label = toProjectRetrospectiveLabel(emoji)
-  expect(label.length).toBeLessThanOrEqual(PROJECT_RETROSPECTIVE_LABEL_MAX_LENGTH)
-  expect(label).toBe('😀'.repeat(PROJECT_RETROSPECTIVE_LABEL_MAX_LENGTH / 2))
+  const label = toProjectRetrospectiveLabel('😀'.repeat(PROJECT_RETROSPECTIVE_LABEL_MAX_LENGTH + 10))
+  expect(label).toBe('😀'.repeat(PROJECT_RETROSPECTIVE_LABEL_MAX_LENGTH))
+  const stored = {
+    teamId: 't',
+    projectId: 'p',
+    status: 'draft',
+    summary: '',
+    lessons: [],
+    unfinishedWorkItems: [{ workItemId: 'w1', disposition: 'left-open', title: label }],
+    revision: 1,
+    updatedAt: '2026-12-03T00:00:00.000Z',
+  }
+  expect(parseProjectRetrospective(stored)).toEqual(stored)
   expect(toProjectRetrospectiveLabel(' a\u0007b ')).toBe('a b')
   expect(toProjectRetrospectiveLabel('\u0007')).toBe('')
 })

@@ -27,17 +27,17 @@ export const PROJECT_RETROSPECTIVE_DISPOSITIONS: readonly ProjectRetrospectiveDi
 /** Whether the manager has confirmed the retrospective. */
 export type ProjectRetrospectiveStatus = 'draft' | 'confirmed'
 
-/** Longest summary a later reader sees first. */
+/** Longest summary a later reader sees first, in code points. */
 export const PROJECT_RETROSPECTIVE_SUMMARY_MAX_LENGTH = 2_000
 /** Most lessons one retrospective keeps. */
 export const PROJECT_RETROSPECTIVE_LESSONS_MAX = 20
-/** Longest lesson text. */
+/** Longest lesson text, in code points. */
 export const PROJECT_RETROSPECTIVE_LESSON_TEXT_MAX_LENGTH = 1_000
 /** Most records one lesson cites. */
 export const PROJECT_RETROSPECTIVE_EVIDENCE_MAX = 5
 /** Longest record ID a lesson or an unfinished Work Item names. */
 export const PROJECT_RETROSPECTIVE_RECORD_ID_MAX_LENGTH = 128
-/** Longest record title a retrospective keeps, the longest Work Item title. */
+/** Longest record title a retrospective keeps, in code points like the longest Work Item title. */
 export const PROJECT_RETROSPECTIVE_LABEL_MAX_LENGTH = 256
 /** Most unfinished Work Items one retrospective gives a destination. */
 export const PROJECT_RETROSPECTIVE_UNFINISHED_MAX = 100
@@ -48,19 +48,25 @@ const DISALLOWED_CONTROL_CHARACTER = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u0
 
 /**
  * Turns a record title into the snapshot a retrospective stores. Source titles follow their own
- * rules (a Work Item title counts code points, for example), so the copy drops control characters
- * and is cut to the label limit without splitting a surrogate pair; a stored row then always parses.
+ * rules, so the copy drops control characters and is cut to the label limit in code points, as a
+ * Work Item title is counted; a stored row then always parses.
  *
  * @param title - Title read from the cited record.
  * @returns The label to store; empty when nothing printable remains.
  */
 export function toProjectRetrospectiveLabel(title: string): string {
-  let label = ''
-  for (const character of title.replace(new RegExp(DISALLOWED_CONTROL_CHARACTER.source, 'gu'), ' ').trim()) {
-    if (label.length + character.length > PROJECT_RETROSPECTIVE_LABEL_MAX_LENGTH) break
-    label += character
-  }
-  return label.trim()
+  const characters = [...title.replace(new RegExp(DISALLOWED_CONTROL_CHARACTER.source, 'gu'), ' ').trim()]
+  return characters.slice(0, PROJECT_RETROSPECTIVE_LABEL_MAX_LENGTH).join('').trim()
+}
+
+/**
+ * Counts text the way the limits above are stated, so an emoji counts once like any other letter.
+ *
+ * @param text - Text to count.
+ * @returns Number of code points.
+ */
+function countCodePoints(text: string): number {
+  return [...text].length
 }
 
 /** Project record a lesson cites, as a client names it. */
@@ -396,7 +402,7 @@ function readId(value: unknown, field: string): string {
  *
  * @param value - Untrusted text.
  * @param field - Field name for the error message.
- * @param max - Longest trimmed length.
+ * @param max - Longest trimmed length in code points.
  * @param allowEmpty - Whether empty text is allowed.
  * @returns The trimmed text.
  * @throws RetrospectiveParseError when the text is invalid.
@@ -405,7 +411,7 @@ function readText(value: unknown, field: string, max: number, allowEmpty: boolea
   if (typeof value !== 'string') throw new RetrospectiveParseError(`${field} must be a string.`)
   const text = value.trim()
   if (!allowEmpty && text.length === 0) throw new RetrospectiveParseError(`${field} must not be empty.`)
-  if (text.length > max) throw new RetrospectiveParseError(`${field} may have at most ${max} characters.`)
+  if (countCodePoints(text) > max) throw new RetrospectiveParseError(`${field} may have at most ${max} characters.`)
   if (DISALLOWED_CONTROL_CHARACTER.test(text)) throw new RetrospectiveParseError(`${field} must not contain control characters.`)
   return text
 }
