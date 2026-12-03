@@ -183,7 +183,7 @@ export function MyTimeContainer({
       days={period.days}
       formatters={formatters}
       hasCandidateError={Boolean(candidates.error)}
-      hasFactsError={Boolean(workItems.error)}
+      hasFactsError={Boolean(workItems.error || otherWorkItems.error)}
       hasLookupError={Boolean(capabilities.error ?? otherWorkItems.error ?? rejectionReasons.error)}
       hasTimeError={Boolean(timesheet.error)}
       history={{

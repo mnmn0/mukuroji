@@ -349,6 +349,23 @@ describe('planMyWeekSubmission with a deleted Work Item', () => {
     }
     expect(planMyWeekSubmission(withDeleted, notes, revisions).reports).toEqual([])
   })
+
+  test('still compares a row the Team stored though its Work Item is not named here', () => {
+    const reads = createMyTimeFixtureSubmittedReads(fixtureWeek('draft').teams)
+    const submitted = fixtureWeek('submitted', reads)
+    const revisions = { 'dev-team': 2, 'core-team': 2 }
+    const first = submitted.teams[0]
+    const stored = first?.facts.time.find((row) => !row.indirect)
+    expect(stored).toBeDefined()
+    // The lookup that names the Work Item failed, but the Team stored the row with other minutes.
+    const unnamed = {
+      ...submitted,
+      teams: submitted.teams.map((team, index) => index === 0
+        ? { ...team, facts: { ...team.facts, time: team.facts.time.map((row) => row === stored ? { ...row, minutes: row.minutes + 30, unresolved: true as const } : row) } }
+        : team),
+    }
+    expect(planMyWeekSubmission(unnamed, notes, revisions).reports.map((report) => report.teamId)).toEqual([first?.teamId])
+  })
 })
 
 describe('isMyWeekReportSubmitted', () => {
