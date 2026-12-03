@@ -47,6 +47,8 @@ Project を終結する前に、記録から教訓を確かめて残し、数年
 ## 結果
 
 - `GET` / `PUT /api/teams/:teamId/projects/:projectId/retrospective` を足した。
+- 記録の題名は保存した人が読めた写しで、Project の閲覧者なら読める。Enterprise で `work-items.read` を持たない閲覧者にも
+  Work Item の題名の写しは見える。
 - 記録の題名は保存時点の写しなので、後で記録の題名を直しても前例には古い題名が出る。再保存で新しくなる。
 - 消える前に移す記録（自動保存の版が 180 日で消えるドキュメントなど）はこの変更では扱わない。
 - 利用者ガイドは `docs/guide/pm.md` を画面と同じ PR で更新する。
