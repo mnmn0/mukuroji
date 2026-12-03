@@ -7,6 +7,7 @@ import type {
 } from '@mukuroji/contracts'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { MemoryRouter } from 'react-router'
+import { SWRConfig, unstable_serialize } from 'swr'
 import {
   countUnlistedUnfinished,
   createEmptyRetrospectiveLesson,
@@ -18,7 +19,7 @@ import {
 } from '../src/projects/model/projectRetrospectiveForm'
 import { ProjectDirectoryApiError } from '../src/projects/api/errors'
 import { shouldRetainRetrospectiveSaveContext } from '../src/projects/mutations/useSaveProjectRetrospective'
-import { readSessionData, trackSessionData, type SessionDataState } from '../src/projects/queries/useProjectClosureData'
+import { useProjectClosureData } from '../src/projects/queries/useProjectClosureData'
 import { ProjectClosureContainer, type ProjectClosureContainerProps } from '../src/projects/ui/ProjectClosureContainer'
 import { ProjectClosureView, type ProjectClosureViewProps } from '../src/projects/ui/ProjectClosureView'
 import { createTranslator } from '../src/shared/i18n/i18n'
@@ -288,16 +289,38 @@ describe('ProjectClosureContainer', () => {
 })
 
 describe('closure data session boundary', () => {
-  test('hides data read by an earlier session until this session reads its own', () => {
-    const earlier = [workItems[0]]
-    const initial: SessionDataState<typeof earlier> = { accessToken: 'token-a', staleData: undefined }
-    expect(trackSessionData(initial, 'token-a', earlier)).toBe(initial)
-    expect(readSessionData(initial, earlier)).toBe(earlier)
+  /** Shows which Work Items the closure data hands to the screen, and whether it stopped waiting. */
+  function ClosureWorkItems(props: { accessToken: string }) {
+    const data = useProjectClosureData(props.accessToken, 'core-team', 'refero', true)
+    return <p>{data.workItemsSettled ? 'settled' : 'waiting'}:{(data.workItems ?? []).map((item) => item.id).join(',')}</p>
+  }
 
-    const switched = trackSessionData(initial, 'token-b', earlier)
-    expect(readSessionData(switched, earlier)).toBeUndefined()
-    const fresh = [workItems[1]]
-    expect(readSessionData(switched, fresh)).toBe(fresh)
+  /**
+   * Renders the hook against a seeded SWR cache.
+   *
+   * @param accessToken - Session the screen reads with.
+   * @param entries - Cached Work Item reads, by session.
+   * @returns Static HTML.
+   */
+  const renderWith = (accessToken: string, entries: Record<string, object>) => {
+    const cache = new Map<string, object>(Object.entries(entries).map(([token, state]) => [
+      unstable_serialize(['project-closure-work-items', token, 'refero']),
+      state,
+    ]))
+    return renderToStaticMarkup(<SWRConfig value={{ provider: () => cache }}><ClosureWorkItems accessToken={accessToken} /></SWRConfig>)
+  }
+  const teamItem = createWorkItem({ id: 'mine', teamId: 'core-team', statusCategory: 'started' })
+  const otherItem = createWorkItem({ id: 'earlier', teamId: 'core-team', statusCategory: 'started' })
+
+  test('never hands over Work Items another session read', () => {
+    expect(renderWith('token-b', { 'token-a': { data: [otherItem] } })).toContain('waiting:')
+    expect(renderWith('token-b', { 'token-a': { data: [otherItem] }, 'token-b': { data: [teamItem] } })).toContain('settled:mine')
+    const failed = renderWith('token-b', {
+      'token-a': { data: [otherItem] },
+      'token-b': { error: new ProjectDirectoryApiError(403, 'forbidden') },
+    })
+    expect(failed).toContain('settled:')
+    expect(failed).not.toContain('earlier')
   })
 })
 

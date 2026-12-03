@@ -97,7 +97,9 @@ export function ProjectClosurePage() {
     <WorkspaceRouteContent isLoading={workspace.isLoading} sessionErrors={data.sessionErrors}>
       <div className="px-[clamp(16px,3vw,34px)] py-5">
         <ProjectClosureContainer
-          key={`${teamId}/${projectId}`}
+          // A different signed-in user starts from a fresh form, so nothing typed or read in an
+          // earlier session stays on screen.
+          key={`${workspace.userKey ?? ''}/${teamId}/${projectId}`}
           canEdit={retrospective.viewer.canEdit && charterState.lifecycleState !== 'archived'}
           decisions={data.decisions}
           destinationOptions={destinationOptions}
