@@ -1,3 +1,4 @@
+import type { DocumentBlock } from '@mukuroji/contracts'
 import { useState } from 'react'
 import { applyDocumentOperations, getDocument } from '../api'
 import {
@@ -12,7 +13,7 @@ import { createMutationRequestRunner } from '../../shared/api/mutationHeaders'
 import { useChecklistWorkItemCreation } from './useChecklistWorkItemCreation'
 
 /** Why making a Work Item from an action item failed. */
-export type ActionItemWorkItemFailure = 'create' | 'link' | 'already-linked'
+export type ActionItemWorkItemFailure = 'create' | 'link' | 'already-linked' | 'item-gone'
 
 /** Error carrying why making a Work Item from an action item failed. */
 export class ActionItemWorkItemError extends Error {
@@ -29,6 +30,18 @@ export class ActionItemWorkItemError extends Error {
     this.name = 'ActionItemWorkItemError'
     this.failure = failure
   }
+}
+
+/**
+ * Tells whether a Document still has the checklist item an action item was read from.
+ *
+ * @param blocks - Blocks of the Document as read now.
+ * @param source - Checklist item.
+ * @returns Whether the block and its item exist.
+ */
+function hasChecklistItem(blocks: readonly DocumentBlock[], source: ChecklistItemSource) {
+  return blocks.some((block) =>
+    block.id === source.blockId && block.type === 'checklist' && block.items.some((item) => item.id === source.itemId))
 }
 
 /** Options of {@link useActionItemWorkItemCreation}. */
@@ -95,6 +108,8 @@ export function useActionItemWorkItemCreation({ accessToken, clientId }: UseActi
         throw new ActionItemWorkItemError('create')
       })
       if (findDocumentWorkItemId(current.relations, source)) throw new ActionItemWorkItemError('already-linked')
+      // A link to a checklist item that is gone is refused, so no Work Item is made for it.
+      if ((current.kind !== 'page' && current.kind !== 'template') || !hasChecklistItem(current.blocks, source)) throw new ActionItemWorkItemError('item-gone')
       workItemId = await createWorkItem(source, input).catch(() => {
         throw new ActionItemWorkItemError('create')
       })

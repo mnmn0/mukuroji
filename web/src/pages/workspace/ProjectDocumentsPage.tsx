@@ -27,6 +27,7 @@ const workItemErrorKeys: Readonly<Record<ActionItemWorkItemError['failure'], Mes
   create: 'documents.checklistWorkItem.error',
   link: 'documents.checklistWorkItem.linkError',
   'already-linked': 'documents.checklistWorkItem.alreadyLinked',
+  'item-gone': 'projects.documentsTab.itemGone',
 }
 
 /**
@@ -159,6 +160,7 @@ export function ProjectDocumentsPage() {
               isCreatingPage={isCreatingPage}
               isLoadingMoreDocuments={projectDocuments.isLoadingMore}
               memberLabel={(memberKey) => memberNames.get(memberKey) ?? memberKey}
+              failedActionItemPages={actionItemsData?.failedCount ?? 0}
               missingActionItemPages={(actionItemsData?.failedCount ?? 0) + (actionItemsData?.skippedCount ?? 0)}
               t={t}
               today={toLocalDate(new Date())}
@@ -166,6 +168,7 @@ export function ProjectDocumentsPage() {
               {...(workspace.canMutateTeamConfiguration ? { onCreatePage: () => void createPage() } : {})}
               onLoadMoreDocuments={() => void projectDocuments.loadMore()}
               onMakeWorkItem={setWorkItemTarget}
+              onRetryActionItems={() => void actionItemsQuery.mutate()}
               onRetry={() => {
                 if (projectDocuments.error) void projectDocuments.refresh()
                 else void actionItemsQuery.mutate()
@@ -187,6 +190,10 @@ export function ProjectDocumentsPage() {
                   try {
                     await createFromActionItem(toChecklistSource(workItemTarget), input)
                   } catch (error) {
+                    // The item list is out of date when the item is gone or linked by someone else.
+                    if (error instanceof ActionItemWorkItemError && error.failure !== 'create' && error.failure !== 'link') {
+                      void actionItemsQuery.mutate()
+                    }
                     throw new Error(t(error instanceof ActionItemWorkItemError
                       ? workItemErrorKeys[error.failure]
                       : 'documents.checklistWorkItem.error'), { cause: error })

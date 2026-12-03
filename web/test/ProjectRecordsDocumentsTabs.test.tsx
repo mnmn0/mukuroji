@@ -76,6 +76,7 @@ function renderDocuments(overrides: Partial<ProjectDocumentsViewProps> = {}) {
         isCreatingPage={false}
         isLoadingMoreDocuments={false}
         memberLabel={(memberKey) => `name:${memberKey}`}
+        failedActionItemPages={0}
         missingActionItemPages={0}
         t={t}
         today="2026-12-03"
@@ -83,6 +84,7 @@ function renderDocuments(overrides: Partial<ProjectDocumentsViewProps> = {}) {
         onLoadMoreDocuments={() => undefined}
         onMakeWorkItem={() => undefined}
         onRetry={() => undefined}
+        onRetryActionItems={() => undefined}
         {...overrides}
       />
     </MemoryRouter>,
@@ -129,6 +131,15 @@ describe('documents tab', () => {
     expect(html.match(/data-testid="project-documents-make-work-item"/gu)).toHaveLength(1)
     expect(html).toContain(`href="${createWorkItemSearchPath('WI-1').replaceAll('&', '&amp;')}"`)
     expect(html).toContain('2026-11-30')
+  })
+
+  test('tells about pages it could not read even when no action item was found, with a retry for failed reads', () => {
+    const partial = renderDocuments({ failedActionItemPages: 1, missingActionItemPages: 2 })
+    expect(partial).toContain('data-testid="project-documents-action-items-partial"')
+    expect(partial).toContain('再読み込み')
+    const skippedOnly = renderDocuments({ failedActionItemPages: 0, missingActionItemPages: 2 })
+    expect(skippedOnly).toContain('data-testid="project-documents-action-items-partial"')
+    expect(skippedOnly).not.toContain('再読み込み')
   })
 
   test('lists Documents newest first and leaves out archived ones', () => {

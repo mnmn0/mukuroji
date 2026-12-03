@@ -12,6 +12,7 @@ export const projectDocumentsTabMessages = {
   'projects.documentsTab.makeWorkItem': 'Make Work Item',
   'projects.documentsTab.openWorkItem': 'Open Work Item',
   'projects.documentsTab.actionItemsPartial': '{count} pages could not be read or were left out, so their action items are not shown.',
+  'projects.documentsTab.itemGone': 'This action item is no longer in the Document. The list was read again.',
   'projects.documentsTab.list': 'Documents',
   'projects.documentsTab.createPage': 'Create page',
   'projects.documentsTab.createError': 'The page could not be created.',

@@ -15,6 +15,8 @@ export type ProjectDocumentsViewProps = {
   actionItemsState: ProjectDocumentsLoadState
   /** Pages that could not be read or were left out, so some action items may be missing. */
   missingActionItemPages: number
+  /** Pages whose read failed, which reading again may bring back. */
+  failedActionItemPages: number
   /** Active decisions recorded from Documents of the Project, newest first. */
   decisions: readonly ProjectDecisionEntry[]
   /** Documents of the Project the viewer can read. */
@@ -43,6 +45,8 @@ export type ProjectDocumentsViewProps = {
   onLoadMoreDocuments: () => void
   /** Reads everything again after a failure. */
   onRetry: () => void
+  /** Reads the action items again after some pages failed. */
+  onRetryActionItems: () => void
   /** Translator. */
   t: (key: MessageKey) => string
 }
@@ -67,6 +71,7 @@ export function ProjectDocumentsView({
   actionItems,
   actionItemsState,
   missingActionItemPages,
+  failedActionItemPages,
   decisions,
   documents,
   documentsState,
@@ -81,6 +86,7 @@ export function ProjectDocumentsView({
   onMakeWorkItem,
   onLoadMoreDocuments,
   onRetry,
+  onRetryActionItems,
   t,
 }: ProjectDocumentsViewProps) {
   const sortedDocuments = [...documents]
@@ -156,11 +162,6 @@ export function ProjectDocumentsView({
                   )
                 })}
               </ul>
-              {missingActionItemPages > 0 ? (
-                <p className="text-xs font-medium text-fg-505967">
-                  {t('projects.documentsTab.actionItemsPartial').replace('{count}', String(missingActionItemPages))}
-                </p>
-              ) : null}
             </div>
           ) : null}
           {decisions.length > 0 ? (
@@ -187,6 +188,19 @@ export function ProjectDocumentsView({
             </div>
           ) : null}
         </section>
+      ) : null}
+
+      {actionItemsState === 'ready' && missingActionItemPages > 0 ? (
+        <div className="flex flex-wrap items-center gap-3" data-testid="project-documents-action-items-partial">
+          <p className="text-xs font-medium text-fg-505967">
+            {t('projects.documentsTab.actionItemsPartial').replace('{count}', String(missingActionItemPages))}
+          </p>
+          {failedActionItemPages > 0 ? (
+            <button className="workbench-button-secondary min-h-11 px-4" type="button" onClick={onRetryActionItems}>
+              {t('projects.decisionLog.reload')}
+            </button>
+          ) : null}
+        </div>
       ) : null}
 
       <section aria-labelledby="project-documents-list-title" className="grid gap-3">
