@@ -1,7 +1,6 @@
 import { describe, expect, test } from 'bun:test'
 import { triageEntryFixtures } from '../src/triage/fixtures'
 import {
-  countTriageEntryViews,
   createTriageEntryView,
   filterTriageEntryViews,
   resolveTriageSlaState,
@@ -62,7 +61,7 @@ describe('triage presentation model', () => {
     ).map((view) => view.entry.id)).toEqual(['triage-routing-search'])
   })
 
-  test('derives owner and SLA filters plus queue metrics from visible entries', () => {
+  test('derives owner and SLA filters from visible entries', () => {
     const dueSoonEntry = triageEntryFixtures[1]
     if (!dueSoonEntry) throw new Error('Expected an SLA fixture.')
     const breached = filterTriageEntryViews(
@@ -73,11 +72,6 @@ describe('triage presentation model', () => {
     )
 
     expect(breached.map((view) => view.entry.id)).toEqual(['triage-chat-1'])
-    expect(countTriageEntryViews(breached)).toEqual({
-      breached: 1,
-      pending: 1,
-      unowned: 1,
-    })
     expect(resolveTriageSlaState(
       dueSoonEntry,
       new Date('2026-08-09T01:30:00.000Z'),

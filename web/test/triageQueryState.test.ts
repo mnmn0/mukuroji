@@ -51,8 +51,8 @@ describe('Team triage keyboard model', () => {
   test('opens only capability-backed action forms', () => {
     const entry = triageEntryFixtures[0]
     if (!entry) throw new Error('Expected a triage fixture.')
-    expect(resolveTriageActionShortcut('a', null, entry.capabilities)).toBe('accept')
-    expect(resolveTriageActionShortcut('d', null, entry.capabilities)).toBe('duplicate')
+    expect(resolveTriageActionShortcut('a', null, entry.capabilities)).toBe('create')
+    expect(resolveTriageActionShortcut('d', null, entry.capabilities)).toBeUndefined()
     expect(resolveTriageActionShortcut('i', null, {
       ...entry.capabilities,
       canReply: false,

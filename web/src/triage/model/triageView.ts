@@ -5,16 +5,6 @@ import type {
 } from '@mukuroji/contracts'
 import type { TriageQueueFilters } from './queryState'
 
-/** Queue metrics derived from the visible permission-filtered projection. */
-export type TriageQueueCounts = {
-  /** Number of pending visible entries. */
-  readonly pending: number
-  /** Number of visible entries without an owner. */
-  readonly unowned: number
-  /** Number of visible entries with a recorded SLA breach. */
-  readonly breached: number
-}
-
 /** Permission-safe presentation model used by the triage queue and detail pane. */
 export type TriageEntryView = {
   /** Original validated contract entry used by action callbacks. */
@@ -112,22 +102,6 @@ export function filterTriageEntryViews(
           : []),
       ].some((value) => value?.toLocaleLowerCase().includes(normalizedQuery))
     })
-}
-
-/**
- * Derives queue summary counts from the permission-filtered loaded projection.
- *
- * @param views - Visible triage entry views.
- * @returns Pending, unowned, and breached counts.
- */
-export function countTriageEntryViews(
-  views: readonly TriageEntryView[],
-): TriageQueueCounts {
-  return {
-    breached: views.filter((view) => view.slaState === 'breached').length,
-    pending: views.filter((view) => view.entry.state === 'pending').length,
-    unowned: views.filter((view) => !view.entry.ownerUserId).length,
-  }
 }
 
 /**

@@ -24,6 +24,14 @@ import type { MessageKey } from '../../shared/i18n/i18n'
 import { createTeamIssuesPath } from '../../shared/routing/paths'
 import { ShieldIcon } from '../../shared/ui/icons'
 import {
+  isTriageDecisionAvailable,
+  resolveTriageRequesterOutcome,
+  TRIAGE_DECISIONS,
+  triageDecisionLabelKeys,
+  triageDecisionShortcuts,
+  type TriageDecision,
+} from '../model/decisions'
+import {
   resolveTriageActionShortcut,
   type TriageActionMode,
 } from '../model/keyboard'
@@ -181,7 +189,6 @@ export function TriageEntryDetail({
   )
   const hasCreatableWorkItemType = hasLoadedWorkItemConfiguration && workItemTypes.length > 0
   const [actionMode, setActionMode] = useState<TriageActionMode>()
-  const [acceptMode, setAcceptMode] = useState<'create' | 'link'>('create')
   const [selectedWorkItemTypeId, setSelectedWorkItemTypeId] = useState(
     () => workItemTypes[0]?.id ?? 'default',
   )
@@ -369,8 +376,7 @@ export function TriageEntryDetail({
       return
     }
     if (canCreateWorkItemFromTriage) {
-      setAcceptMode('create')
-      setActionMode('accept')
+      setActionMode('create')
       return
     }
     if (entry.capabilities.canAssign) setActionMode('assign')
@@ -379,14 +385,10 @@ export function TriageEntryDetail({
   const submitAction = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault()
     if (!actionMode || !onAction || actionIsPending || isActionMutationPendingRef.current) return
-    if (actionMode === 'accept' && acceptMode === 'create' && !canCreateWorkItemFromTriage) return
+    if (actionMode === 'create' && !canCreateWorkItemFromTriage) return
     const formData = new FormData(event.currentTarget)
     let customFieldValues: Record<string, CustomFieldValue | null> | undefined
-    if (
-      actionMode === 'accept' &&
-      acceptMode === 'create' &&
-      entry.capabilities.canAcceptCreate
-    ) {
+    if (actionMode === 'create' && entry.capabilities.canAcceptCreate) {
       const parsedCustomFields = parseCustomFieldFormData(
         formData,
         acceptCustomFieldDefinitions,
@@ -413,7 +415,7 @@ export function TriageEntryDetail({
     } else {
       setAcceptFieldErrors({})
     }
-    const input = createActionInput(entry, actionMode, acceptMode, formData, customFieldValues)
+    const input = createActionInput(entry, actionMode, formData, customFieldValues)
     if (!input) {
       setActionError(true)
       return
@@ -485,7 +487,7 @@ export function TriageEntryDetail({
         </div>
       </div>
 
-      <div className="grid gap-6 p-5 max-[860px]:p-4">
+      <div className={`grid gap-6 p-5 max-[860px]:p-4 ${hasAnyDecision(entry) ? 'max-[860px]:pb-36' : ''}`}>
         <p aria-live="polite" className="sr-only" role="status">
           {actionAnnouncement}
         </p>
@@ -496,6 +498,174 @@ export function TriageEntryDetail({
         ) : null}
 
         <PermissionNotice entry={entry} locale={locale} t={t} />
+
+        <section aria-label={t('triage.action.aria')} className="grid gap-3 max-[860px]:fixed max-[860px]:inset-x-0 max-[860px]:bottom-[var(--workbench-bottom-bar,0px)] max-[860px]:z-20 max-[860px]:border-t max-[860px]:border-[var(--workbench-border)] max-[860px]:bg-surface max-[860px]:px-4 max-[860px]:py-3" data-testid="triage-decisions">
+          {hasAnyDecision(entry) ? (
+            <div className="grid grid-cols-2 gap-2 sm:flex sm:flex-wrap">
+              {TRIAGE_DECISIONS.filter((decision) =>
+                isTriageDecisionAvailable(decision, entry.capabilities)).map((decision) => (
+                <ActionButton
+                  disabled={actionIsPending || (decision === 'create' && !hasCreatableWorkItemType)}
+                  key={decision}
+                  label={t(triageDecisionLabelKeys[decision])}
+                  mode={decision}
+                  onActivate={activateAction}
+                  primary={decision === 'create'}
+                  shortcut={triageDecisionShortcuts[decision]}
+                />
+              ))}
+            </div>
+          ) : (
+            <p className="text-sm font-semibold text-[var(--workbench-muted)]">{t('triage.action.readOnly')}</p>
+          )}
+        </section>
+        {entry.capabilities.canAssign ? (
+          <button
+            className="min-h-11 w-fit text-sm font-semibold text-[var(--workbench-primary-text)] underline-offset-4 hover:underline disabled:opacity-50"
+            disabled={actionIsPending}
+            onClick={(event) => activateAction('assign', event.currentTarget)}
+            type="button"
+          >
+            {t('triage.action.assign')}
+          </button>
+        ) : null}
+
+        {actionMode ? (
+          <form
+            className="grid gap-4 border-l-2 border-[var(--workbench-primary)] bg-[var(--workbench-surface-muted)] p-4"
+            data-testid={`triage-action-${actionMode}`}
+            onSubmit={(event) => void submitAction(event)}
+          >
+            <h3 className="text-base font-semibold text-[var(--workbench-text)]">
+              {t(actionTitleKey(actionMode))}
+            </h3>
+            {actionMode === 'assign' ? (
+              <>
+                <label className="grid gap-1 text-sm font-semibold text-[var(--workbench-text)]">
+                  {t('triage.action.ownerUserId')}
+                  <input
+                    autoFocus
+                    className="workbench-input min-h-10 px-3"
+                    name="ownerUserId"
+                    onChange={(event) => {
+                      setOwnerUserId(event.target.value)
+                      const nextDirtyState = { ...routingDirtyRef.current, owner: true }
+                      routingDirtyRef.current = nextDirtyState
+                      setRoutingDirty(nextDirtyState)
+                    }}
+                    placeholder={t('triage.action.ownerOptional')}
+                    value={ownerUserId}
+                  />
+                </label>
+                <label className="grid gap-1 text-sm font-semibold text-[var(--workbench-text)]">
+                  {t('triage.action.projectId')}
+                  <input
+                    className="workbench-input min-h-10 px-3"
+                    name="projectId"
+                    onChange={(event) => {
+                      setProjectId(event.target.value)
+                      const nextDirtyState = { ...routingDirtyRef.current, project: true }
+                      routingDirtyRef.current = nextDirtyState
+                      setRoutingDirty(nextDirtyState)
+                    }}
+                    placeholder={t('triage.action.projectOptional')}
+                    value={projectId}
+                  />
+                </label>
+              </>
+            ) : actionMode === 'create' ? (
+              <>
+
+                <label className="grid gap-1 text-sm font-semibold text-[var(--workbench-text)]">
+                  {t('triage.action.workItemType')}
+                  <select
+                    className="workbench-input min-h-10 px-3"
+                    disabled={actionIsPending || !hasCreatableWorkItemType}
+                    name="workItemTypeId"
+                    onChange={(event) => {
+                      setSelectedWorkItemTypeId(event.target.value)
+                      setAcceptFieldErrors({})
+                    }}
+                    value={selectedWorkItemType?.id ?? 'default'}
+                  >
+                    {workItemTypes.map((type) => (
+                      <option key={type.id} value={type.id}>{type.name}</option>
+                    ))}
+                  </select>
+                  {!hasLoadedWorkItemConfiguration ? (
+                    <span className="text-xs font-semibold text-[var(--workbench-muted)]">
+                      {t('tasks.detail.loading')}
+                    </span>
+                  ) : !hasCreatableWorkItemType ? (
+                    <span className="text-xs font-semibold text-fg-amber-700">
+                      {t('tasks.create.noActiveWorkItemTypes')}
+                    </span>
+                  ) : null}
+                  {selectedWorkItemType?.description ? (
+                    <span className="text-xs font-medium text-[var(--workbench-muted)]">
+                      {selectedWorkItemType.description}
+                    </span>
+                  ) : null}
+                </label>
+                <label className="grid gap-1 text-sm font-semibold text-[var(--workbench-text)]">
+                  {t('triage.action.projectId')}
+                  <input
+                    autoFocus
+                    className="workbench-input min-h-10 px-3"
+                    name="projectId"
+                    onChange={(event) => {
+                      setProjectId(event.target.value)
+                      setAcceptFieldErrors({})
+                      const nextDirtyState = { ...routingDirtyRef.current, project: true }
+                      routingDirtyRef.current = nextDirtyState
+                      setRoutingDirty(nextDirtyState)
+                    }}
+                    placeholder={t('triage.action.projectOptional')}
+                    value={projectId}
+                  />
+                </label>
+                {hasAcceptCustomFields ? (
+                  <div className="workbench-panel-muted p-4">
+                    <WorkItemFieldsEditor
+                      definitions={acceptCustomFieldDefinitions}
+                      disabled={actionIsPending}
+                      errors={acceptFieldErrors}
+                      // Keep uncontrolled shared fields mounted while scope applicability changes.
+                      key={`${entry.revision}:${JSON.stringify(initialAcceptCustomFieldValues)}`}
+                      locale={locale}
+                      personOptions={workItemPersonOptions}
+                      projectId={projectId || undefined}
+                      testId="triage-accept-custom-fields"
+                      values={acceptCustomFieldValues}
+                    />
+                  </div>
+                ) : null}
+              </>
+            ) : actionMode === 'link' ? (
+              <label className="grid gap-1 text-sm font-semibold text-[var(--workbench-text)]">
+                {t('triage.action.workItemId')}
+                <input autoFocus className="workbench-input min-h-10 px-3" name="workItemId" required />
+              </label>
+            ) : (
+              <label className="grid gap-1 text-sm font-semibold text-[var(--workbench-text)]">
+                {actionMode === 'decline' ? t('triage.action.reason') : t('triage.action.message')}
+                <textarea autoFocus className="workbench-input min-h-28 px-3 py-2" name={actionMode === 'decline' ? 'reason' : 'message'} required />
+              </label>
+            )}
+            {actionMode !== 'assign' ? (
+              <RequesterOutcome decision={actionMode} sourceKind={entry.source.kind} t={t} />
+            ) : null}
+            <div className="flex justify-end gap-2">
+              <button className="workbench-button-secondary min-h-10 px-4" disabled={actionIsPending} onClick={closeAction} type="button">
+                {t('triage.action.cancel')}
+              </button>
+              <button className="workbench-button-primary min-h-10 px-4" disabled={actionIsPending || (actionMode === 'create' && !hasCreatableWorkItemType)} type="submit">
+                {actionIsPending ? t('triage.action.pending') : t('triage.action.submit')}
+              </button>
+            </div>
+          </form>
+        ) : null}
+
 
         {entry.permission.visibility === 'full' ? (
           <>
@@ -762,218 +932,6 @@ export function TriageEntryDetail({
           </a>
         ) : null}
 
-        <div className="border-t border-[var(--workbench-border)] pt-5">
-          <div className="flex flex-wrap gap-2" aria-label={t('triage.action.aria')}>
-            {entry.capabilities.canAssign ? (
-              <ActionButton disabled={actionIsPending} label={t('triage.action.assign')} onActivate={activateAction} mode="assign" />
-            ) : null}
-            {(entry.capabilities.canAcceptCreate || entry.capabilities.canAcceptLink) ? (
-              <ActionButton
-                disabled={actionIsPending || (
-                  entry.capabilities.canAcceptCreate &&
-                  !hasCreatableWorkItemType &&
-                  !entry.capabilities.canAcceptLink
-                )}
-                shortcut="A"
-                label={t('triage.action.accept')}
-                primary
-                onActivate={activateAction}
-                mode="accept"
-              />
-            ) : null}
-            {entry.capabilities.canMarkDuplicate ? (
-              <ActionButton disabled={actionIsPending} shortcut="D" label={t('triage.action.duplicate')} onActivate={activateAction} mode="duplicate" />
-            ) : null}
-            {entry.capabilities.canRequestInformation && entry.capabilities.canReply ? (
-              <ActionButton disabled={actionIsPending} shortcut="I" label={t('triage.action.requestInformation')} onActivate={activateAction} mode="request-information" />
-            ) : null}
-            {entry.capabilities.canSnooze ? (
-              <ActionButton disabled={actionIsPending} shortcut="S" label={t('triage.action.snooze')} onActivate={activateAction} mode="snooze" />
-            ) : null}
-            {entry.capabilities.canDecline ? (
-              <ActionButton disabled={actionIsPending} shortcut="X" label={t('triage.action.decline')} onActivate={activateAction} mode="decline" />
-            ) : null}
-          </div>
-          {!hasAnyAction(entry) ? (
-            <p className="text-sm font-semibold text-[var(--workbench-muted)]">{t('triage.action.readOnly')}</p>
-          ) : null}
-        </div>
-
-        {actionMode ? (
-          <form
-            className="grid gap-4 border-l-2 border-[var(--workbench-primary)] bg-[var(--workbench-surface-muted)] p-4"
-            data-testid={`triage-action-${actionMode}`}
-            onSubmit={(event) => void submitAction(event)}
-          >
-            <h3 className="text-base font-semibold text-[var(--workbench-text)]">
-              {t(actionTitleKey(actionMode))}
-            </h3>
-            {actionMode === 'assign' ? (
-              <>
-                <label className="grid gap-1 text-sm font-semibold text-[var(--workbench-text)]">
-                  {t('triage.action.ownerUserId')}
-                  <input
-                    autoFocus
-                    className="workbench-input min-h-10 px-3"
-                    name="ownerUserId"
-                    onChange={(event) => {
-                      setOwnerUserId(event.target.value)
-                      const nextDirtyState = { ...routingDirtyRef.current, owner: true }
-                      routingDirtyRef.current = nextDirtyState
-                      setRoutingDirty(nextDirtyState)
-                    }}
-                    placeholder={t('triage.action.ownerOptional')}
-                    value={ownerUserId}
-                  />
-                </label>
-                <label className="grid gap-1 text-sm font-semibold text-[var(--workbench-text)]">
-                  {t('triage.action.projectId')}
-                  <input
-                    className="workbench-input min-h-10 px-3"
-                    name="projectId"
-                    onChange={(event) => {
-                      setProjectId(event.target.value)
-                      const nextDirtyState = { ...routingDirtyRef.current, project: true }
-                      routingDirtyRef.current = nextDirtyState
-                      setRoutingDirty(nextDirtyState)
-                    }}
-                    placeholder={t('triage.action.projectOptional')}
-                    value={projectId}
-                  />
-                </label>
-              </>
-            ) : actionMode === 'accept' ? (
-              <>
-                <div className="flex gap-2" role="group" aria-label={t('triage.action.acceptMode')}>
-                  {entry.capabilities.canAcceptCreate ? (
-                    <button
-                      aria-pressed={acceptMode === 'create'}
-                      className={modeButtonClass(acceptMode === 'create')}
-                      onClick={() => setAcceptMode('create')}
-                      type="button"
-                    >
-                      {t('triage.action.acceptCreate')}
-                    </button>
-                  ) : null}
-                  {entry.capabilities.canAcceptLink ? (
-                    <button
-                      aria-pressed={acceptMode === 'link'}
-                      className={modeButtonClass(acceptMode === 'link')}
-                      onClick={() => setAcceptMode('link')}
-                      type="button"
-                    >
-                      {t('triage.action.acceptLink')}
-                    </button>
-                  ) : null}
-                </div>
-                {acceptMode === 'create' && entry.capabilities.canAcceptCreate ? (
-                  <>
-                    <label className="grid gap-1 text-sm font-semibold text-[var(--workbench-text)]">
-                      {t('triage.action.workItemType')}
-                      <select
-                        className="workbench-input min-h-10 px-3"
-                        disabled={actionIsPending || !hasCreatableWorkItemType}
-                        name="workItemTypeId"
-                        onChange={(event) => {
-                          setSelectedWorkItemTypeId(event.target.value)
-                          setAcceptFieldErrors({})
-                        }}
-                        value={selectedWorkItemType?.id ?? 'default'}
-                      >
-                        {workItemTypes.map((type) => (
-                          <option key={type.id} value={type.id}>{type.name}</option>
-                        ))}
-                      </select>
-                      {!hasLoadedWorkItemConfiguration ? (
-                        <span className="text-xs font-semibold text-[var(--workbench-muted)]">
-                          {t('tasks.detail.loading')}
-                        </span>
-                      ) : !hasCreatableWorkItemType ? (
-                        <span className="text-xs font-semibold text-fg-amber-700">
-                          {t('tasks.create.noActiveWorkItemTypes')}
-                        </span>
-                      ) : null}
-                      {selectedWorkItemType?.description ? (
-                        <span className="text-xs font-medium text-[var(--workbench-muted)]">
-                          {selectedWorkItemType.description}
-                        </span>
-                      ) : null}
-                    </label>
-                    <label className="grid gap-1 text-sm font-semibold text-[var(--workbench-text)]">
-                      {t('triage.action.projectId')}
-                      <input
-                        autoFocus
-                        className="workbench-input min-h-10 px-3"
-                        name="projectId"
-                        onChange={(event) => {
-                          setProjectId(event.target.value)
-                          setAcceptFieldErrors({})
-                          const nextDirtyState = { ...routingDirtyRef.current, project: true }
-                          routingDirtyRef.current = nextDirtyState
-                          setRoutingDirty(nextDirtyState)
-                        }}
-                        placeholder={t('triage.action.projectOptional')}
-                        value={projectId}
-                      />
-                    </label>
-                    {hasAcceptCustomFields ? (
-                      <div className="workbench-panel-muted p-4">
-                        <WorkItemFieldsEditor
-                          definitions={acceptCustomFieldDefinitions}
-                          disabled={actionIsPending}
-                          errors={acceptFieldErrors}
-                          // Keep uncontrolled shared fields mounted while scope applicability changes.
-                          key={`${entry.revision}:${JSON.stringify(initialAcceptCustomFieldValues)}`}
-                          locale={locale}
-                          personOptions={workItemPersonOptions}
-                          projectId={projectId || undefined}
-                          testId="triage-accept-custom-fields"
-                          values={acceptCustomFieldValues}
-                        />
-                      </div>
-                    ) : null}
-                  </>
-                ) : (
-                  <label className="grid gap-1 text-sm font-semibold text-[var(--workbench-text)]">
-                    {t('triage.action.workItemId')}
-                    <input autoFocus className="workbench-input min-h-10 px-3" name="workItemId" required />
-                  </label>
-                )}
-              </>
-            ) : actionMode === 'duplicate' ? (
-              <>
-                <label className="grid gap-1 text-sm font-semibold text-[var(--workbench-text)]">
-                  {t('triage.action.canonicalWorkItemId')}
-                  <input autoFocus className="workbench-input min-h-10 px-3" name="canonicalWorkItemId" required />
-                </label>
-                <p className="text-sm font-medium text-[var(--workbench-muted)]">
-                  {t('triage.action.mergeContext')
-                    .replace('{comments}', String(entry.sourcePreview.commentCount))
-                    .replace('{attachments}', String(entry.sourcePreview.attachmentCount))
-                    .replace('{watchers}', String(entry.sourcePreview.watcherCount))}
-                </p>
-              </>
-            ) : actionMode === 'snooze' ? (
-              <label className="grid gap-1 text-sm font-semibold text-[var(--workbench-text)]">
-                {t('triage.action.snoozeUntil')}
-                <input autoFocus className="workbench-input min-h-10 px-3" min={toLocalDateTime(new Date())} name="until" required type="datetime-local" />
-              </label>
-            ) : (
-              <label className="grid gap-1 text-sm font-semibold text-[var(--workbench-text)]">
-                {actionMode === 'decline' ? t('triage.action.reason') : t('triage.action.message')}
-                <textarea autoFocus className="workbench-input min-h-28 px-3 py-2" name={actionMode === 'decline' ? 'reason' : 'message'} required />
-              </label>
-            )}
-            <div className="flex justify-end gap-2">
-              <button className="workbench-button-secondary min-h-10 px-4" disabled={actionIsPending} onClick={closeAction} type="button">
-                {t('triage.action.cancel')}
-              </button>
-              <button className="workbench-button-primary min-h-10 px-4" disabled={actionIsPending || (actionMode === 'accept' && acceptMode === 'create' && !hasCreatableWorkItemType)} type="submit">
-                {actionIsPending ? t('triage.action.pending') : t('triage.action.submit')}
-              </button>
-            </div>
-          </form>
-        ) : null}
       </div>
     </aside>
   )
@@ -1077,7 +1035,7 @@ function ActionButton({ disabled = false, label, mode, onActivate, primary = fal
 }) {
   return (
     <button
-      className={`${primary ? 'workbench-button-primary' : 'workbench-button-secondary'} min-h-10 px-4 disabled:cursor-not-allowed disabled:opacity-50`}
+      className={`${primary ? 'workbench-button-primary' : 'workbench-button-secondary'} min-h-11 px-4 disabled:cursor-not-allowed disabled:opacity-50`}
       disabled={disabled}
       onClick={(event) => onActivate(mode, event.currentTarget)}
       type="button"
@@ -1103,7 +1061,6 @@ function DetailSkeleton({ label }: { label: string }) {
 function createActionInput(
   entry: TriageEntry,
   actionMode: TriageActionMode,
-  acceptMode: 'create' | 'link',
   formData: FormData,
   customFieldValues?: Record<string, CustomFieldValue | null>,
 ): TriageActionInput | undefined {
@@ -1118,66 +1075,67 @@ function createActionInput(
       projectId: projectId || null,
     }
   }
-  if (actionMode === 'accept') {
-    if (acceptMode === 'create' && entry.capabilities.canAcceptCreate) {
-      const projectId = readFormValue(formData, 'projectId')
-      const workItemTypeId = readFormValue(formData, 'workItemTypeId')
-      return {
-        action: 'accept',
-        expectedRevision,
-        mode: 'create',
-        ...(projectId ? { projectId } : {}),
-        ...(workItemTypeId ? { workItemTypeId } : {}),
-        ...(customFieldValues && Object.keys(customFieldValues).length > 0
-          ? { customFieldValues }
-          : {}),
-      }
+  if (actionMode === 'create') {
+    const projectId = readFormValue(formData, 'projectId')
+    const workItemTypeId = readFormValue(formData, 'workItemTypeId')
+    return {
+      action: 'accept',
+      expectedRevision,
+      mode: 'create',
+      ...(projectId ? { projectId } : {}),
+      ...(workItemTypeId ? { workItemTypeId } : {}),
+      ...(customFieldValues && Object.keys(customFieldValues).length > 0
+        ? { customFieldValues }
+        : {}),
     }
+  }
+  if (actionMode === 'link') {
     const workItemId = readFormValue(formData, 'workItemId')
     return workItemId
       ? { action: 'accept', expectedRevision, mode: 'link', workItemId }
-      : undefined
-  }
-  if (actionMode === 'duplicate') {
-    const canonicalWorkItemId = readFormValue(formData, 'canonicalWorkItemId')
-    return canonicalWorkItemId
-      ? { action: 'duplicate', canonicalWorkItemId, expectedRevision }
       : undefined
   }
   if (actionMode === 'decline') {
     const reason = readFormValue(formData, 'reason')
     return reason ? { action: 'decline', expectedRevision, reason } : undefined
   }
-  if (actionMode === 'request-information') {
-    const message = readFormValue(formData, 'message')
-    return message
-      ? { action: 'request-information', expectedRevision, message }
-      : undefined
-  }
-  const localUntil = readFormValue(formData, 'until')
-  const until = localUntil ? new Date(localUntil) : undefined
-  return until && !Number.isNaN(until.getTime())
-    ? { action: 'snooze', expectedRevision, until: until.toISOString() }
+  const message = readFormValue(formData, 'message')
+  return message
+    ? { action: 'request-information', expectedRevision, message }
     : undefined
 }
 
 /** Resolves the localized heading used by an action form. */
 function actionTitleKey(mode: TriageActionMode): MessageKey {
-  if (mode === 'assign') return 'triage.action.assign'
-  if (mode === 'accept') return 'triage.action.accept'
-  if (mode === 'duplicate') return 'triage.action.duplicate'
-  if (mode === 'decline') return 'triage.action.decline'
-  if (mode === 'request-information') return 'triage.action.requestInformation'
-  return 'triage.action.snooze'
+  return mode === 'assign' ? 'triage.action.assign' : triageDecisionLabelKeys[mode]
 }
 
-/** Checks whether an entry exposes any operator decision. */
-function hasAnyAction(entry: TriageEntry) {
-  const capabilities = entry.capabilities
-  return capabilities.canAssign || capabilities.canAcceptCreate || capabilities.canAcceptLink ||
-    capabilities.canMarkDuplicate || capabilities.canDecline ||
-    capabilities.canSnooze ||
-    (capabilities.canRequestInformation && capabilities.canReply)
+/** Checks whether an entry exposes any of the four decisions. */
+function hasAnyDecision(entry: TriageEntry) {
+  return TRIAGE_DECISIONS.some((decision) => isTriageDecisionAvailable(decision, entry.capabilities))
+}
+
+/**
+ * Shows what the requester will see after the decision, before it runs.
+ *
+ * @param props - Decision, source channel, and translator.
+ * @returns A short requester-facing outcome note.
+ */
+function RequesterOutcome({ decision, sourceKind, t }: {
+  decision: TriageDecision
+  sourceKind: TriageEntry['source']['kind']
+  t: (key: MessageKey) => string
+}) {
+  const outcome = resolveTriageRequesterOutcome(sourceKind, decision)
+  return (
+    <section className="grid gap-1 rounded-md border border-[var(--workbench-border)] bg-surface px-3 py-2" data-testid="triage-requester-outcome">
+      <h4 className="text-xs font-bold text-[var(--workbench-muted)]">{t('triage.outcome.title')}</h4>
+      <p className="text-sm font-medium text-[var(--workbench-text)]">{t(outcome.messageKey)}</p>
+      {outcome.noteKey ? (
+        <p className="text-xs font-semibold text-[var(--workbench-muted)]">{t(outcome.noteKey)}</p>
+      ) : null}
+    </section>
+  )
 }
 
 /** Resolves the semantic badge class for an entry state. */
@@ -1186,13 +1144,6 @@ function stateTone(state: TriageEntryState) {
   if (state === 'declined' || state === 'duplicate') return 'workbench-badge-danger'
   if (state === 'needs-information' || state === 'snoozed') return 'workbench-badge'
   return 'workbench-badge-primary'
-}
-
-/** Resolves selected and unselected accept-mode button styles. */
-function modeButtonClass(active: boolean) {
-  return `min-h-10 rounded-md border px-4 text-sm font-semibold ${active
-    ? 'border-[var(--workbench-primary)] bg-teal-50 text-[var(--workbench-primary-text)]'
-    : 'border-[var(--workbench-border)] bg-surface text-[var(--workbench-text)]'}`
 }
 
 /** Keeps Customer Request importance inside the supported contract values. */
@@ -1215,10 +1166,4 @@ function formatDateTime(value: string, locale: 'ja' | 'en') {
     dateStyle: 'medium',
     timeStyle: 'short',
   }).format(date)
-}
-
-/** Formats a Date for a local `datetime-local` input. */
-function toLocalDateTime(date: Date) {
-  const offsetDate = new Date(date.getTime() - date.getTimezoneOffset() * 60_000)
-  return offsetDate.toISOString().slice(0, 16)
 }
