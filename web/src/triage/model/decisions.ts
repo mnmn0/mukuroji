@@ -87,13 +87,13 @@ export function resolveTriageRequesterOutcome(
 }
 
 /** How close a request is to its promised deadline. */
-export type TriageDeadlineTone = 'overdue' | 'soon' | 'later' | 'none' | 'decided'
+export type TriageDeadlineTone = 'overdue' | 'soon' | 'later' | 'none' | 'snoozed' | 'decided'
 
 /** Deadline presentation for one queue row. */
 export type TriageDeadline = {
   /** Visual and semantic urgency. */
   readonly tone: TriageDeadlineTone
-  /** Promised deadline, when the entry has an SLA and still waits for a decision. */
+  /** Promised deadline, or the snooze end for a snoozed entry whose SLA is paused. */
   readonly dueAt?: string
   /** Whole hours to the deadline, negative when overdue. */
   readonly remainingHours?: number
@@ -112,6 +112,10 @@ const DUE_SOON_HOURS = 24
 export function resolveTriageDeadline(entry: TriageEntry, now: Date = new Date()): TriageDeadline {
   if (entry.state === 'accepted' || entry.state === 'duplicate' || entry.state === 'declined') {
     return { tone: 'decided' }
+  }
+  if (entry.state === 'snoozed' && !entry.sla?.breachedAt) {
+    // A snoozed entry's SLA is paused until it resurfaces, so it is not counted as overdue.
+    return entry.snoozedUntil ? { dueAt: entry.snoozedUntil, tone: 'snoozed' } : { tone: 'snoozed' }
   }
   if (!entry.sla) return { tone: 'none' }
   const dueAt = Date.parse(entry.sla.dueAt)

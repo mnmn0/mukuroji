@@ -337,7 +337,7 @@ test('Add to existing and Decline show what the requester sees before running', 
   await page.goto(`/teams/core-team/triage?entryId=${formEntry.id}`)
   await page.getByRole('button', { name: /Decline X/ }).click()
   await expect(page.getByTestId('triage-requester-outcome')).toContainText(
-    'Shows "Declined" and sends a notification.',
+    'Shows "Declined". Requesters who sent it while signed in also get a notification.',
   )
   await expect(page.getByTestId('triage-requester-outcome')).toContainText(
     'The reason is not shared with the requester.',

@@ -292,6 +292,15 @@ function DeadlineLabel({ deadline, locale, t }: {
   t: (key: MessageKey) => string
 }) {
   if (deadline.tone === 'decided') return <span />
+  if (deadline.tone === 'snoozed') {
+    return (
+      <span className="text-xs font-semibold text-[var(--workbench-muted)]" data-deadline="snoozed">
+        {deadline.dueAt
+          ? t('triage.deadline.snoozedUntil').replace('{date}', formatDeadline(deadline.dueAt, locale))
+          : t('triage.state.snoozed')}
+      </span>
+    )
+  }
   if (deadline.tone === 'none' || !deadline.dueAt || deadline.remainingHours === undefined) {
     return (
       <span className="text-xs font-semibold text-[var(--workbench-muted)]" data-deadline="none">
@@ -361,8 +370,7 @@ function QueueSkeleton({ label }: { label: string }) {
 /** Checks whether any filter is active. */
 function hasActiveFilters(filters: TriageQueueFilters) {
   return Boolean(
-    filters.query || filters.state || filters.source || filters.sla ||
-    filters.workItemTypeId || (filters.owner && filters.owner !== 'all'),
+    filters.query || filters.state || filters.source,
   )
 }
 

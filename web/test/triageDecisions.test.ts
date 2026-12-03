@@ -69,5 +69,21 @@ describe('triage decisions', () => {
       ...pending,
       sla: { dueAt: '2026-08-08T21:30:00.000Z', policyId: 'p' },
     }, now)).toMatchObject({ remainingHours: -3, tone: 'overdue' })
+    expect(resolveTriageDeadline({
+      ...pending,
+      sla: { dueAt: '2026-08-08T21:30:00.000Z', policyId: 'p' },
+      snoozedUntil: '2026-08-10T00:00:00.000Z',
+      state: 'snoozed',
+    }, now)).toEqual({ dueAt: '2026-08-10T00:00:00.000Z', tone: 'snoozed' })
+    expect(resolveTriageDeadline({
+      ...pending,
+      sla: {
+        breachedAt: '2026-08-08T21:30:00.000Z',
+        dueAt: '2026-08-08T21:30:00.000Z',
+        policyId: 'p',
+      },
+      snoozedUntil: '2026-08-10T00:00:00.000Z',
+      state: 'snoozed',
+    }, now)).toMatchObject({ tone: 'overdue' })
   })
 })
