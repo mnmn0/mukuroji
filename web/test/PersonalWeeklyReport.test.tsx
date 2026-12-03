@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, test } from 'bun:test'
+import { createWeeklyReportDraftSaveQueue, type WeeklyReportDraftTarget } from '../src/features/time-tracking/mutations/weeklyReportDraftSaveQueue'
 import { createDefaultDueDateWorkItemSchedule, type TimeEntry } from '@mukuroji/contracts'
 import { renderToStaticMarkup } from 'react-dom/server'
 import {
@@ -19,7 +20,6 @@ import {
 } from '../src/features/time-tracking/mutations/pendingWeeklyReportSubmission'
 import { createWeekPeriod } from '../src/features/time-tracking/model/timePeriod'
 import {
-  createWeeklyReportNotesSaveGate,
   planWeeklyReportNotesSave,
   readWeeklyReportNotesBase,
   reconcileWeeklyReportEditor,
@@ -424,14 +424,42 @@ describe('getTeamWeeklyReportStatus', () => {
   })
 })
 
-describe('createWeeklyReportNotesSaveGate', () => {
-  test('runs one save at a time and saves again once when the notes were left during it', () => {
-    const gate = createWeeklyReportNotesSaveGate()
-    expect(gate.begin()).toBe(true)
-    expect(gate.begin()).toBe(false)
-    expect(gate.begin()).toBe(false)
-    expect(gate.end()).toBe(true)
-    expect(gate.begin()).toBe(true)
-    expect(gate.end()).toBe(false)
+describe('createWeeklyReportDraftSaveQueue', () => {
+  test('saves notes left during a save once it ends, from the revision it produced, and answers every caller then', async () => {
+    const calls: Array<{ target: WeeklyReportDraftTarget; issues: string }> = []
+    let release: () => void = () => undefined
+    const firstHeld = new Promise<void>((resolve) => { release = resolve })
+    let refreshes = 0
+    const save = createWeeklyReportDraftSaveQueue(async (target, notes) => {
+      calls.push({ target, issues: notes.issues })
+      if (calls.length === 1) await firstHeld
+      return { teamId: target.teamId, result: 'done', revision: target.expectedRevision + 1 }
+    }, async () => { refreshes += 1 })
+
+    const first = save([{ teamId: 'dev-team', expectedRevision: 1 }], { issues: 'a', reflection: '' })
+    const second = save([{ teamId: 'dev-team', expectedRevision: 1 }], { issues: 'ab', reflection: '' })
+    const third = save([{ teamId: 'dev-team', expectedRevision: 1 }], { issues: 'abc', reflection: '' })
+    release()
+
+    expect(await Promise.all([first, second, third])).toEqual(['done', 'done', 'done'])
+    // Only the latest waiting notes are saved, expecting the revision the first save produced.
+    expect(calls).toEqual([
+      { target: { teamId: 'dev-team', expectedRevision: 1 }, issues: 'a' },
+      { target: { teamId: 'dev-team', expectedRevision: 2 }, issues: 'abc' },
+    ])
+    expect(refreshes).toBe(1)
+  })
+
+  test('stops at a failed save and leaves the waiting notes to the member', async () => {
+    const issues: string[] = []
+    const save = createWeeklyReportDraftSaveQueue(async (target, notes) => {
+      issues.push(notes.issues)
+      await Promise.resolve()
+      return { teamId: target.teamId, result: 'conflict' }
+    }, async () => undefined)
+    const first = save([{ teamId: 'dev-team', expectedRevision: 1 }], { issues: 'a', reflection: '' })
+    const second = save([{ teamId: 'dev-team', expectedRevision: 1 }], { issues: 'ab', reflection: '' })
+    expect(await Promise.all([first, second])).toEqual(['conflict', 'conflict'])
+    expect(issues).toEqual(['a'])
   })
 })

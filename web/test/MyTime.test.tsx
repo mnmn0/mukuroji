@@ -237,6 +237,26 @@ describe('planMyWeekSubmission', () => {
   })
 })
 
+describe('planMyWeekSubmission after a Work Item changed', () => {
+  test('sends the report again when a Work Item title changed after submission', () => {
+    const reads = createMyTimeFixtureSubmittedReads(fixtureWeek('draft').teams)
+    const submitted = fixtureWeek('submitted', reads)
+    const revisions = { 'dev-team': 2, 'core-team': 2 }
+    expect(planMyWeekSubmission(submitted, notes, revisions).reports).toEqual([])
+
+    const renamed = {
+      ...submitted,
+      teams: submitted.teams.map((team) => ({
+        ...team,
+        facts: { ...team.facts, completed: team.facts.completed.map((item) => ({ ...item, title: `${item.title} (renamed)` })) },
+      })),
+    }
+    const changedTeams = submitted.teams.filter((team) => team.facts.completed.length > 0).map((team) => team.teamId)
+    expect(changedTeams.length).toBeGreaterThan(0)
+    expect(planMyWeekSubmission(renamed, notes, revisions).reports.map((report) => report.teamId)).toEqual(changedTeams)
+  })
+})
+
 describe('isMyWeekReportSubmitted', () => {
   test('counts the report as submitted only when every Team that records time holds it', () => {
     const submitted = fixtureWeek('submitted', createMyTimeFixtureSubmittedReads(fixtureWeek('draft').teams))

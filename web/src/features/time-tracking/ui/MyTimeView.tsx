@@ -1,5 +1,5 @@
 import type { WeeklyReportNotes } from '@mukuroji/contracts'
-import { useEffect, useId, useRef, useState, type ReactNode } from 'react'
+import { useId, useRef, useState, type ReactNode } from 'react'
 import { Link } from 'react-router'
 import { CheckIcon, ChevronIcon } from '../../../shared/ui/icons'
 import { describeMyWeekSteps, type MyWeek, type MyWeekReportReads, type MyWeekStepStatus, type MyWeekSteps, type MyWeekTeam } from '../model/myWeek'
@@ -14,7 +14,6 @@ import type { MyWeeklyReportHistoryWeek } from '../model/myWeeklyReportHistory'
 import type { PersonalWeeklyReportNotes } from '../model/personalWeeklyReport'
 import { readIsoWeekNumber } from '../model/timePeriod'
 import {
-  createWeeklyReportNotesSaveGate,
   planWeeklyReportNotesSave,
   readWeeklyReportNotesBase,
   reconcileWeeklyReportEditor,
@@ -375,15 +374,12 @@ export function MyTimeView({
   const id = useId()
   const editor = useWeeklyReportEditor(week?.reportReads)
   const [notesStatus, setNotesStatus] = useState<WeeklyReportNotesStatus>('idle')
-  // One save of the notes at a time; leaving the notes during a save saves again once it ends.
-  const [notesSaveGate] = useState(createWeeklyReportNotesSaveGate)
-  // Whether a save asked for during the last one waits for the reads that save produced.
-  const hasNotesFollowUp = useRef(false)
   // When a submit button that carries the notes was last pressed, in epoch milliseconds.
   const submitPressedAt = useRef(0)
   const plan = week && editor ? planMyWeekSubmission(week, editor.notes, editor.base.revisions) : undefined
-  // Without the member's Work Items the report would leave out what they did, so only time goes.
-  const sendable = plan && hasFactsError ? { ...plan, reports: [] } : plan
+  // Without the member's Work Items or a fresh read of their time the report would be wrong, so
+  // only time goes.
+  const sendable = plan && (hasFactsError || hasTimeError) ? { ...plan, reports: [] } : plan
   const planTeamIds = new Set([...(sendable?.entries ?? []), ...(sendable?.reports ?? [])].map((part) => part.teamId))
   const planTeams = (week?.teams ?? []).filter((team) => planTeamIds.has(team.teamId))
   const hasSomethingToSend = sendable !== undefined && (sendable.entries.length > 0 || sendable.reports.length > 0)
@@ -414,20 +410,14 @@ export function MyTimeView({
    */
   const saveNotes = async (revisions: Readonly<Record<string, number>>) => {
     if (!editor || !week?.reportReads || isSubmitting) return
-    if (!notesSaveGate.begin()) return
-    let result: WeeklyReportActionResult | undefined
-    try {
-      const targets = planWeeklyReportNotesSave(week.reportReads, editor.notes, revisions)
-      if (targets.length === 0) return
-      const notes = editor.notes
-      editor.markSent(notes)
-      setNotesStatus('saving')
-      result = await onSaveNotes(targets, notes)
-      setNotesStatus(result === 'done' ? 'saved' : result === 'conflict' ? 'conflict' : 'failed')
-    } finally {
-      // A save that failed or conflicted waits for the member instead of saving again.
-      if (notesSaveGate.end() && result === 'done') hasNotesFollowUp.current = true
-    }
+    const targets = planWeeklyReportNotesSave(week.reportReads, editor.notes, revisions)
+    if (targets.length === 0) return
+    const notes = editor.notes
+    editor.markSent(notes)
+    setNotesStatus('saving')
+    // A save asked for during another waits in the save queue and answers once both are saved.
+    const result = await onSaveNotes(targets, notes)
+    setNotesStatus(result === 'done' ? 'saved' : result === 'conflict' ? 'conflict' : 'failed')
   }
 
   /** Sends the week's pending time and each weekly report that changed. */
@@ -452,19 +442,6 @@ export function MyTimeView({
     if (Date.now() - submitPressedAt.current < submitPressWindowMilliseconds) return
     if (editor && !editor.externalChange) void saveNotes(editor.base.revisions)
   }
-
-  // Saves notes left during the previous save on the render after it lands, when the reports it
-  // read again have moved the revisions the next save expects.
-  const followUpRevisions = notesStatus === 'saved' && editor && !editor.externalChange ? editor.base.revisions : undefined
-  const saveNotesLater = useRef(saveNotes)
-  useEffect(() => {
-    saveNotesLater.current = saveNotes
-  })
-  useEffect(() => {
-    if (!followUpRevisions || !hasNotesFollowUp.current) return
-    hasNotesFollowUp.current = false
-    void saveNotesLater.current(followUpRevisions)
-  }, [followUpRevisions])
 
   const submitButtonClass = 'workbench-button-primary min-h-[44px] px-5'
 

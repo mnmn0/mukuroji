@@ -10,11 +10,14 @@ import {
   type PendingWeeklyReportSubmission,
 } from './pendingWeeklyReportSubmission'
 import { useRefreshTimeTrackingQueries } from './refreshTimeTrackingQueries'
+import { createWeeklyReportDraftSaveQueue } from './weeklyReportDraftSaveQueue'
 
 /** Saves and submits the signed-in member's weekly reports of one week, one Team at a time. */
 export type WeeklyReportMutations = {
   /**
    * Saves the notes into each named Team's draft without submitting, then reads the reports again.
+   * A save asked for while another runs waits for it and saves the latest notes from the revisions
+   * it produced; every caller meanwhile gets the outcome of the last save.
    *
    * @param targets - Teams to save into, each with the draft revision the save expects.
    * @param notes - Notes to save.
@@ -76,27 +79,17 @@ export function useWeeklyReportMutations(
   const [runner] = useState(() => createMutationRequestRunner())
   const pendingSubmissions = useRef(new Map<string, PendingWeeklyReportSubmission>())
 
-  const saveDrafts = useCallback(async (
-    targets: ReadonlyArray<{ teamId: string; expectedRevision: number }>,
-    notes: WeeklyReportNotes,
-  ): Promise<WeeklyReportActionResult> => {
-    if (!accessToken || !memberKey) return 'failed'
+  const saveDrafts = useMemo(() => createWeeklyReportDraftSaveQueue(async ({ teamId, expectedRevision }, notes) => {
+    if (!accessToken || !memberKey) return { teamId, result: 'failed' }
+    const fingerprint = await createMutationFingerprint(String(expectedRevision), notes.issues, notes.reflection)
     try {
-      const results = await Promise.all(targets.map(async ({ teamId, expectedRevision }) => {
-        const fingerprint = await createMutationFingerprint(String(expectedRevision), notes.issues, notes.reflection)
-        try {
-          await runner.run(`draft:${teamId}:${weekStart}`, fingerprint, (context) =>
-            saveWeeklyReportDraft(accessToken, teamId, memberKey, weekStart, { expectedRevision, notes }, context), isUnreachable)
-          return 'done' as const
-        } catch (error) {
-          return toActionResult(error)
-        }
-      }))
-      return results.find((result) => result === 'conflict') ?? results.find((result) => result !== 'done') ?? 'done'
-    } finally {
-      await refresh()
+      const saved = await runner.run(`draft:${teamId}:${weekStart}`, fingerprint, (context) =>
+        saveWeeklyReportDraft(accessToken, teamId, memberKey, weekStart, { expectedRevision, notes }, context), isUnreachable)
+      return { teamId, result: 'done', ...(saved.draft ? { revision: saved.draft.revision } : {}) }
+    } catch (error) {
+      return { teamId, result: toActionResult(error) }
     }
-  }, [accessToken, memberKey, refresh, runner, weekStart])
+  }, refresh), [accessToken, memberKey, refresh, runner, weekStart])
 
   const submit = useCallback(async (teamId: string, input: SubmitWeeklyReportRequest): Promise<WeeklyReportActionResult> => {
     if (!accessToken || !memberKey) return 'failed'
