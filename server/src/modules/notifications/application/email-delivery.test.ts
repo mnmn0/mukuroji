@@ -57,7 +57,7 @@ describe('Email notification delivery application', () => {
     for (const preferences of [
       { ...emailOn, emailEnabledAt: '2026-09-26T11:30:00.000Z' },
       { ...emailOn, channels: { inApp: true, email: false, push: false } },
-      { ...emailOn, categoryChannels: { mention: { email: false } } },
+      { ...emailOn, categoryChannels: { direct: { email: false } } },
     ] satisfies NotificationPreferences[]) {
       const f = fixture({ succeeded: true, retryable: false }, preferences)
       expect(await deliverDueEmailNotifications(f.dependencies)).toBe(0)
