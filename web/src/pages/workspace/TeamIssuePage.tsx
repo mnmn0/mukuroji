@@ -13,6 +13,7 @@ import {
   useState,
 } from 'react'
 import {
+  Link,
   useBlocker,
   useLocation,
   useNavigate,
@@ -157,12 +158,13 @@ const taskViewBuiltInFields = [
 /** Columns that only the table shows, without filters, sorting, or grouping. */
 const taskViewDisplayOnlyColumns = ['baselineEndDelayDays']
 
-/** Resolves the selected Team Issue using the same trimmed membership fallback as the screen. */
+/** Resolves the Team Issue the URL asks for, or nothing when it names none the Team has. */
 function resolveTeamIssueSelectionId(issues: readonly TeamIssue[], requestedIssueId?: string) {
   const trimmedIssueId = requestedIssueId?.trim()
+  // Each Work Item opens as its own page, so nothing is selected until one is asked for.
   return trimmedIssueId && issues.some((issue) => issue.id === trimmedIssueId)
     ? trimmedIssueId
-    : issues[0]?.id
+    : undefined
 }
 
 /**
@@ -1194,7 +1196,17 @@ export function TeamIssuePage() {
       calendarPeriods={workspaceCalendar.settings}
       workingCalendarErrorMessage={workspaceCalendarErrorKey ? t(workspaceCalendarErrorKey) : undefined}
       onRetryWorkingCalendar={workspaceCalendar.retry}
-      selectedIssueId={resolvedSelectedIssueId}
+      selectedIssueId={resolvedSelectedIssueId ?? requestedIssueId}
+      presentation="pages"
+      listBackLink={(
+        <Link
+          className="inline-flex min-h-[44px] items-center font-semibold text-[var(--workbench-primary-text)] underline-offset-2 hover:underline"
+          data-testid="work-item-page-back"
+          to={preserveTaskViewUrlState(createTeamIssuesPath(teamId), searchParams)}
+        >
+          ← {t('issues.page.back')}
+        </Link>
+      )}
       relations={issueDetail && issueDetail.issue.id === resolvedSelectedIssueId
         ? issueDetail.relations ?? []
         : []}

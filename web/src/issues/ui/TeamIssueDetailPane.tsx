@@ -93,7 +93,8 @@ import {
   resolveIssuePriority,
   resolveIssueTitle,
 } from '../model/teamIssueDisplay'
-import { IssuePriorityBadge } from './TeamIssueBadges'
+import { IssuePriorityBadge, IssueStatusBadge } from './TeamIssueBadges'
+import { WorkItemPage, WorkItemPageHeader } from './WorkItemPage'
 import { readContributorDraftSubmission } from '../../work-items/model/contributorAssignments'
 import {
   WorkItemContributorsEditor,
@@ -111,6 +112,9 @@ import {
 import { usePromoteProjectRisk } from '../../projects/mutations/usePromoteProjectRisk'
 import { RecordDecisionButton } from '../../projects/ui/RecordDecisionButton'
 
+/** Where the Work Item detail renders: beside a list, or as its own page with a right column. */
+export type WorkItemDetailLayout = 'pane' | 'page'
+
 /**
  * Renders the detail pane for the selected Team Work Item.
  *
@@ -124,6 +128,7 @@ export function IssueDetailPane({
   accessToken,
   assigneeOptions,
   artifacts,
+  backLink,
   canAssignUnassigned,
   canManageDependencyEndpoint,
   canManageExternalLinks,
@@ -138,6 +143,7 @@ export function IssueDetailPane({
   issue,
   isAiSummaryOperationPending,
   isRelationsLoading,
+  layout = 'pane',
   locale,
   onAddRelation,
   onAuthenticatedApiError,
@@ -166,6 +172,8 @@ export function IssueDetailPane({
   accessToken?: string
   assigneeOptions: ProjectMember[]
   artifacts?: FileArtifactsController
+  /** Link back to the list, shown in the page header; only the page layout uses it. */
+  backLink?: ReactNode
   /** Whether the current viewer may move this Work Item out of a Project. */
   canAssignUnassigned: boolean
   /** Determines whether the current user may manage one canonical dependency endpoint. */
@@ -183,6 +191,8 @@ export function IssueDetailPane({
   /** Whether the mounted Brief assistant currently fences Team Issue navigation. */
   isAiSummaryOperationPending: boolean
   isRelationsLoading: boolean
+  /** Whether the Work Item sits beside a list (`pane`) or fills its own page with a right column (`page`). */
+  layout?: WorkItemDetailLayout
   locale: Locale
   onAddRelation?: (issueId: string, input: WorkItemRelationEditorInput) => Promise<void>
   /** Reports an authenticated AI API failure to the route-level session guard. */
@@ -212,6 +222,14 @@ export function IssueDetailPane({
   workspaceMembers: WorkspaceMember[]
 }) {
   if (!issue) {
+    if (layout === 'page') {
+      return (
+        <article className="min-w-0 px-[clamp(16px,3vw,34px)] py-5" data-testid="team-issue-detail-pane">
+          {backLink}
+          <p className="mt-4 text-sm font-medium text-[var(--workbench-muted)]">{t('issues.page.notFound')}</p>
+        </article>
+      )
+    }
     return (
       <aside className="workbench-detail-pane min-h-0 min-w-0 px-6 py-7 max-[1080px]:border-l-0 max-[1080px]:border-t">
         <p className="text-sm font-medium text-[var(--workbench-muted)]">{t('issues.detail.empty')}</p>
@@ -227,6 +245,7 @@ export function IssueDetailPane({
       accessToken={accessToken}
       assigneeOptions={assigneeOptions}
       artifacts={artifacts}
+      backLink={backLink}
       canAssignUnassigned={canAssignUnassigned}
       canManageDependencyEndpoint={canManageDependencyEndpoint}
       canManageExternalLinks={canManageExternalLinks}
@@ -242,6 +261,7 @@ export function IssueDetailPane({
       isAiSummaryOperationPending={isAiSummaryOperationPending}
       isRelationsLoading={isRelationsLoading}
       key={issue.id}
+      layout={layout}
       locale={locale}
       onAddRelation={onAddRelation}
       onAuthenticatedApiError={onAuthenticatedApiError}
@@ -271,6 +291,7 @@ function IssueDetailContent({
   accessToken,
   assigneeOptions,
   artifacts,
+  backLink,
   canAssignUnassigned,
   canManageDependencyEndpoint,
   canManageExternalLinks,
@@ -285,6 +306,7 @@ function IssueDetailContent({
   issue,
   isAiSummaryOperationPending,
   isRelationsLoading,
+  layout = 'pane',
   locale,
   onAddRelation,
   onAuthenticatedApiError,
@@ -316,6 +338,8 @@ function IssueDetailContent({
   assigneeOptions: ProjectMember[]
   /** 選択中 Issue の file/version/annotation/approval controller です。 */
   artifacts?: FileArtifactsController
+  /** Link back to the list, shown in the page header; only the page layout uses it. */
+  backLink?: ReactNode
   /** Whether the current viewer may move this Work Item out of a Project. */
   canAssignUnassigned: boolean
   /** Determines whether the current user may manage one canonical dependency endpoint. */
@@ -344,6 +368,8 @@ function IssueDetailContent({
   isAiSummaryOperationPending: boolean
   /** Relation 候補の取得中かどうかです。 */
   isRelationsLoading: boolean
+  /** Whether the Work Item sits beside a list (`pane`) or fills its own page with a right column (`page`). */
+  layout: WorkItemDetailLayout
   /** 表示 locale です。 */
   locale: Locale
   /** Relation 追加 callback です。 */
@@ -910,24 +936,25 @@ function IssueDetailContent({
     </section>
   ) : null
 
-  /**
-   * Renders the Work Item-wide contributor and acceptance criteria editors; shown even when a type
-   * omits the overview section.
-   */
-  const renderContributorsEditor = (): ReactNode => (
+  /** Renders the Work Item-wide contributor editor; shown even when a type omits the overview section. */
+  const renderContributors = (): ReactNode => (
+    <WorkItemContributorsEditor
+      assignments={issue.contributorAssignments}
+      formId={editorFormId}
+      jobRoles={configuration?.jobRoles ?? []}
+      draftState={contributorDraftState}
+      key={editorIdentity + ':contributors'}
+      locale={locale}
+      memberDirectory={contributorDirectory}
+      memberOptions={contributorOptions}
+      ownerUserId={issue.assigneeUserId}
+      readOnly={isIssueReadOnly}
+    />
+  )
+
+  /** Renders the acceptance criteria editor and the completion gate they feed. */
+  const renderAcceptanceCriteria = (): ReactNode => (
     <>
-      <WorkItemContributorsEditor
-        assignments={issue.contributorAssignments}
-        formId={editorFormId}
-        jobRoles={configuration?.jobRoles ?? []}
-        draftState={contributorDraftState}
-        key={editorIdentity + ':contributors'}
-        locale={locale}
-        memberDirectory={contributorDirectory}
-        memberOptions={contributorOptions}
-        ownerUserId={issue.assigneeUserId}
-        readOnly={isIssueReadOnly}
-      />
       <WorkItemAcceptanceCriteriaEditor
         criteria={issue.acceptanceCriteria}
         draftState={acceptanceCriteriaDraftState}
@@ -942,6 +969,17 @@ function IssueDetailContent({
         locale={locale}
         policy={configuration?.completionGate}
       />
+    </>
+  )
+
+  /**
+   * Renders the Work Item-wide contributor and acceptance criteria editors; shown even when a type
+   * omits the overview section.
+   */
+  const renderContributorsEditor = (): ReactNode => (
+    <>
+      {renderContributors()}
+      {renderAcceptanceCriteria()}
     </>
   )
 
@@ -974,6 +1012,87 @@ function IssueDetailContent({
     </nav>
   ) : null
 
+  /** Renders the title input of the overview section. */
+  const renderTitleInput = (): ReactNode => (
+    <label className="grid min-w-0 gap-2 text-sm font-semibold text-[var(--workbench-text)]">
+      {t('issues.column.title')}
+      <input
+        className="workbench-input w-full min-w-0 px-3 py-2 text-lg font-semibold disabled:bg-[var(--workbench-surface-muted)] disabled:text-[var(--workbench-muted)]"
+        defaultValue={resolveIssueTitle(issue, t)}
+        form={editorFormId}
+        key={editorIdentity + ':title'}
+        name="title"
+        required
+      />
+    </label>
+  )
+
+  /** Renders the Project, owner, and priority selectors of the overview section. */
+  const renderOverviewFields = (): ReactNode => (
+    <div className="workbench-panel-muted grid grid-cols-1 gap-3 p-3">
+      <label className="grid min-w-0 gap-2 text-sm font-semibold text-[var(--workbench-text)]">
+        {t('issues.create.project')}
+        <select
+          className="workbench-input h-9 w-full min-w-0 px-3 disabled:bg-[var(--workbench-surface-muted)] disabled:text-[var(--workbench-muted)]"
+          form={editorFormId}
+          name="assignedProjectId"
+          onChange={(event) => setSelectedProject({
+            revision: draftRevision,
+            value: event.target.value,
+          })}
+          value={selectedProjectId}
+        >
+          {canAssignUnassigned ? (
+            <option value="">{t('issues.project.unassigned')}</option>
+          ) : null}
+          {projects.map((project) => (
+            <option key={project.id} value={project.id}>{project.name}</option>
+          ))}
+        </select>
+      </label>
+      <div className="grid min-w-0 gap-2 text-sm font-semibold text-[var(--workbench-text)]">
+        {/* The help sits outside the label so it describes the select without joining its name. */}
+        <label htmlFor={`${editorFormId}-owner`}>{t('workItems.owner.label')}</label>
+        <span
+          className="text-xs font-normal text-[var(--workbench-muted)]"
+          id={`${editorFormId}-owner-help`}
+        >
+          {t('workItems.owner.help')}
+        </span>
+        <select
+          aria-describedby={`${editorFormId}-owner-help`}
+          id={`${editorFormId}-owner`}
+          className="workbench-input h-9 w-full min-w-0 px-3 disabled:bg-[var(--workbench-surface-muted)] disabled:text-[var(--workbench-muted)]"
+          defaultValue={issue.assigneeUserId}
+          form={editorFormId}
+          key={editorIdentity + ':assignee'}
+          name="assigneeUserId"
+        >
+          {!hasSelectedAssigneeOption ? (
+            <option value={issue.assigneeUserId}>{resolveWorkItemAssignee(issue)}</option>
+          ) : null}
+          {assigneeOptions.map((member) => (
+            <option key={member.id} value={member.id}>{formatProjectMemberOption(member)}</option>
+          ))}
+        </select>
+      </div>
+      <label className="grid min-w-0 gap-2 text-sm font-semibold text-[var(--workbench-text)]">
+        {t('tasks.column.priority')}
+        <select
+          className="workbench-input h-9 w-full min-w-0 px-3 disabled:bg-[var(--workbench-surface-muted)] disabled:text-[var(--workbench-muted)]"
+          defaultValue={issue.priority}
+          form={editorFormId}
+          key={editorIdentity + ':priority'}
+          name="priority"
+        >
+          {issuePriorities.map((priority) => (
+            <option key={priority} value={priority}>{t(`tasks.priority.${priority}`)}</option>
+          ))}
+        </select>
+      </label>
+    </div>
+  )
+
   /** Renders one configured Team Issue detail section in its persisted order. */
   const renderDetailSection = (section: WorkItemDetailSectionId): ReactNode => {
     switch (section) {
@@ -985,79 +1104,8 @@ function IssueDetailContent({
           >
             <section className="grid min-w-0 gap-3" data-testid="team-issue-detail-overview">
               {renderWorkItemTypeControl()}
-              <label className="grid min-w-0 gap-2 text-sm font-semibold text-[var(--workbench-text)]">
-                {t('issues.column.title')}
-                <input
-                  className="workbench-input w-full min-w-0 px-3 py-2 text-lg font-semibold disabled:bg-[var(--workbench-surface-muted)] disabled:text-[var(--workbench-muted)]"
-                  defaultValue={resolveIssueTitle(issue, t)}
-                  form={editorFormId}
-                  key={editorIdentity + ':title'}
-                  name="title"
-                  required
-                />
-              </label>
-              <div className="workbench-panel-muted grid grid-cols-1 gap-3 p-3">
-                <label className="grid min-w-0 gap-2 text-sm font-semibold text-[var(--workbench-text)]">
-                  {t('issues.create.project')}
-                  <select
-                    className="workbench-input h-9 w-full min-w-0 px-3 disabled:bg-[var(--workbench-surface-muted)] disabled:text-[var(--workbench-muted)]"
-                    form={editorFormId}
-                    name="assignedProjectId"
-                    onChange={(event) => setSelectedProject({
-                      revision: draftRevision,
-                      value: event.target.value,
-                    })}
-                    value={selectedProjectId}
-                  >
-                    {canAssignUnassigned ? (
-                      <option value="">{t('issues.project.unassigned')}</option>
-                    ) : null}
-                    {projects.map((project) => (
-                      <option key={project.id} value={project.id}>{project.name}</option>
-                    ))}
-                  </select>
-                </label>
-                <div className="grid min-w-0 gap-2 text-sm font-semibold text-[var(--workbench-text)]">
-                  {/* The help sits outside the label so it describes the select without joining its name. */}
-                  <label htmlFor={`${editorFormId}-owner`}>{t('workItems.owner.label')}</label>
-                  <span
-                    className="text-xs font-normal text-[var(--workbench-muted)]"
-                    id={`${editorFormId}-owner-help`}
-                  >
-                    {t('workItems.owner.help')}
-                  </span>
-                  <select
-                    aria-describedby={`${editorFormId}-owner-help`}
-                    id={`${editorFormId}-owner`}
-                    className="workbench-input h-9 w-full min-w-0 px-3 disabled:bg-[var(--workbench-surface-muted)] disabled:text-[var(--workbench-muted)]"
-                    defaultValue={issue.assigneeUserId}
-                    form={editorFormId}
-                    key={editorIdentity + ':assignee'}
-                    name="assigneeUserId"
-                  >
-                    {!hasSelectedAssigneeOption ? (
-                      <option value={issue.assigneeUserId}>{resolveWorkItemAssignee(issue)}</option>
-                    ) : null}
-                    {assigneeOptions.map((member) => (
-                      <option key={member.id} value={member.id}>{formatProjectMemberOption(member)}</option>
-                    ))}
-                  </select>
-                </div>
-                <label className="grid min-w-0 gap-2 text-sm font-semibold text-[var(--workbench-text)]">
-                  {t('tasks.column.priority')}
-                  <select
-                    className="workbench-input h-9 w-full min-w-0 px-3 disabled:bg-[var(--workbench-surface-muted)] disabled:text-[var(--workbench-muted)]"
-                    defaultValue={issue.priority}
-                    form={editorFormId}
-                    key={editorIdentity + ':priority'}
-                    name="priority"
-                  >
-                    {issuePriorities.map((priority) => (
-                      <option key={priority} value={priority}>{t(`tasks.priority.${priority}`)}</option>
-                    ))}
-                  </select>
-                </label>
-              </div>
+              {renderTitleInput()}
+              {renderOverviewFields()}
               {renderContributorsEditor()}
             </section>
           </fieldset>
@@ -1161,7 +1209,7 @@ function IssueDetailContent({
         return (
           <>
             {planningSnapshot ? (
-              <div className="border-t border-[var(--workbench-border)] bg-surface px-6 py-6">
+              <div className={layout === 'page' ? 'min-w-0' : 'border-t border-[var(--workbench-border)] bg-surface px-6 py-6'}>
                 <WorkItemDependencyPanel
                   canManageEndpoint={canManageDependencyEndpoint}
                   currentEndpoint={{ teamId: issue.teamId, workItemId: issue.id }}
@@ -1173,7 +1221,7 @@ function IssueDetailContent({
                 />
               </div>
             ) : null}
-            <div className="border-t border-[var(--workbench-border)] px-6 py-6">
+            <div className={layout === 'page' ? 'min-w-0' : 'border-t border-[var(--workbench-border)] px-6 py-6'}>
               <WorkItemRelationsEditor
                 candidates={relationCandidates.map((candidate) => ({
                   id: candidate.id,
@@ -1301,6 +1349,220 @@ function IssueDetailContent({
     }
   }
 
+  /** Renders the decision, duplicate, and archive actions of the Work Item header. */
+  const renderHeaderActions = (): ReactNode => (
+    <>
+      {onUpdateIssue && issue.assignedProjectId ? (
+        <RecordDecisionButton
+          key={issue.id}
+          accessToken={accessToken}
+          createPrefill={() => ({ title: resolveIssueTitle(issue, t), relatedWorkItemIds: [issue.id] })}
+          disabled={isAiSummaryOperationPending}
+          draftKey={`work-item:${issue.teamId}:${issue.id}`}
+          defaultProject={{ teamId: issue.teamId, id: issue.assignedProjectId }}
+          lockProject
+          origin="work-item"
+          projects={projects.map((project) => ({ teamId: issue.teamId, id: project.id, name: project.name }))}
+          t={t}
+          workItemOptions={[{ id: issue.id, label: issue.key ? `${issue.key} ${issue.title}` : issue.title }]}
+        />
+      ) : null}
+      {onDuplicateIssue ? (
+        <button
+          className="workbench-button-secondary h-8 px-3 text-xs"
+          data-testid="team-issue-duplicate"
+          disabled={isAiSummaryOperationPending}
+          onClick={() => onDuplicateIssue(issue)}
+          type="button"
+        >
+          {t('issues.duplicate.action')}
+        </button>
+      ) : null}
+      {onArchiveIssue ? (
+        <WorkItemArchiveButton
+          archived={issue.archivedAt !== undefined}
+          disabled={isAiSummaryOperationPending || isIssueUpdatePending}
+          key={`${issue.teamId}:${issue.id}`}
+          onArchiveChange={(archived) => onArchiveIssue(issue, archived)}
+          t={t}
+        />
+      ) : null}
+    </>
+  )
+
+  /** Renders the agent handoff and the AI planning assistant that sit above the editors. */
+  const renderAssistancePanels = (): ReactNode => (
+    <>
+    {softwareFactoryEnabled ? (
+      <TaskHandoffPanel
+        accessToken={accessToken}
+        configuration={configuration}
+        includeDescription={hasDescriptionSection}
+        onMoveToStatus={onUpdateIssue && !isIssueUpdatePending && !isAiSummaryOperationPending ? moveToWorkflowStatus : undefined}
+        t={t}
+        task={issue}
+      />
+    ) : null}
+    {aiPlanningAssistanceEnabled && accessToken ? (
+      <AiWorkItemPlanningAssistant
+        accessToken={accessToken}
+        isMutationPending={isIssueUpdatePending || isAiSummaryOperationPending}
+        key={createAiAssistantSessionKey(aiSummarySource)}
+        locale={locale}
+        onAuthenticatedApiError={onAuthenticatedApiError}
+        // Decisions and structure adoption hold the same save guard as the Summary assistant,
+        // so a save cannot change the source revision and remount this assistant mid-way.
+        onOperationPendingChange={(pending) => reportAiOperationPending('planning', pending)}
+        resolveWorkItemLabel={(endpoint) => planningSnapshot?.workItems.find(
+          (workItem) => workItem.teamId === endpoint.teamId && workItem.id === endpoint.workItemId,
+        )?.title ?? `${endpoint.teamId} / ${endpoint.workItemId}`}
+        source={aiSummarySource}
+        structureAdoption={isIssueReadOnly
+          ? undefined
+          : {
+              childTypes: resolveAllowedChildWorkItemTypes(workItemTypes, currentWorkItemTypeId)
+                .map((type) => ({ id: type.id, name: type.name })),
+              parent: {
+                ...(issue.assignedProjectId ? { assignedProjectId: issue.assignedProjectId } : {}),
+                assigneeUserId: issue.assigneeUserId,
+                teamId: issue.teamId,
+                workItemId: issue.id,
+                workItemTypeId: currentWorkItemTypeId,
+              },
+            }}
+        t={t}
+      />
+    ) : null}
+    </>
+  )
+
+  /** Renders the Agent Run panel; Agent claims are operational state, so every Work Item type shows it. */
+  const renderAgentRuns = (): ReactNode => accessToken && softwareFactoryEnabled ? (
+    <WorkItemAgentRunsPanelContainer
+      accessToken={accessToken}
+      key={issue.teamId + ':' + issue.id + ':agent-runs'}
+      locale={locale}
+      teamId={issue.teamId}
+      workItemId={issue.id}
+    />
+  ) : null
+
+  /** Renders the save button with the read-only notice and the last save failure. */
+  const renderSaveControls = (): ReactNode => (
+    <>
+      <button
+        className="workbench-button-primary h-10 px-4 disabled:border-slate-300 disabled:bg-slate-300"
+        disabled={isIssueReadOnly || isAiSummaryOperationPending || isIssueUpdatePending || isDescriptionUploading}
+        form={editorFormId}
+        type="submit"
+      >
+        {t('issues.detail.save')}
+      </button>
+      {isIssueReadOnly ? (
+        <p className="text-sm font-medium text-[var(--workbench-muted)]">
+          {t('issues.detail.readOnlyPermission')}
+        </p>
+      ) : null}
+      {detailErrorMessage ? <p className="text-sm font-bold text-fg-red-600">{detailErrorMessage}</p> : null}
+    </>
+  )
+
+  if (layout === 'page') {
+    return (
+      <WorkItemPage
+        acceptanceCriteria={(
+          <fieldset className="contents" disabled={isIssueReadOnly || isAiSummaryOperationPending || isIssueUpdatePending}>
+            {renderAcceptanceCriteria()}
+          </fieldset>
+        )}
+        assistance={renderAssistancePanels()}
+        body={(
+          <>
+            {hasOverviewSection ? (
+              <fieldset className="contents" disabled={isIssueReadOnly || isAiSummaryOperationPending || isIssueUpdatePending}>
+                {renderTitleInput()}
+              </fieldset>
+            ) : null}
+            {hasDescriptionSection ? renderDetailSection('description') : null}
+          </>
+        )}
+        editorForm={(
+          <form
+            aria-hidden="true"
+            className="hidden"
+            id={editorFormId}
+            onSubmit={submitEditorForm}
+          />
+        )}
+        groups={[
+          {
+            id: 'assignment',
+            content: (
+              <fieldset className="contents" disabled={isIssueReadOnly || isAiSummaryOperationPending || isIssueUpdatePending}>
+                {hasOverviewSection ? renderOverviewFields() : null}
+                {renderContributors()}
+              </fieldset>
+            ),
+          },
+          ...(hasWorkflowSection || detailSectionOrder.includes('schedule')
+            ? [{
+                id: 'schedule' as const,
+                content: (
+                  <>
+                    {hasWorkflowSection ? renderDetailSection('workflow') : null}
+                    {detailSectionOrder.includes('schedule') ? renderDetailSection('schedule') : null}
+                  </>
+                ),
+              }]
+            : []),
+          // Time and Agent Runs both read through the session, so without one the group has nothing to show.
+          ...(accessToken && (detailSectionOrder.includes('time') || softwareFactoryEnabled) ? [{
+            id: 'effort' as const,
+            content: (
+              <>
+                {detailSectionOrder.includes('time') ? renderDetailSection('time') : null}
+                {renderAgentRuns()}
+              </>
+            ),
+          }] : []),
+          ...(detailSectionOrder.includes('relations')
+            ? [{ id: 'relations' as const, content: renderDetailSection('relations') }]
+            : []),
+          // Files, links, and documents all read through the artifacts controller or the session.
+          ...(detailSectionOrder.includes('files') && (artifacts || accessToken)
+            ? [{ id: 'files' as const, content: renderDetailSection('files') }]
+            : []),
+          {
+            id: 'classification',
+            content: (
+              <>
+                {renderWorkItemTypeControl()}
+                {hasCustomFields ? renderDetailSection('custom-fields') : null}
+              </>
+            ),
+          },
+        ]}
+        header={(
+          <WorkItemPageHeader
+            actions={renderHeaderActions()}
+            backLink={backLink}
+            keyActions={issue.key && hasWorkItemDetailPanel('team', 'key-actions')
+              ? <WorkItemKeyActions key={issue.key} t={t} workItemKey={issue.key} />
+              : null}
+            ownerName={resolveWorkItemAssignee(issue)}
+            priorityBadge={<IssuePriorityBadge priority={issue.priority} t={t} />}
+            saveControls={renderSaveControls()}
+            statusBadge={<IssueStatusBadge configuration={configuration} issue={issue} />}
+            t={t}
+            title={resolveIssueTitle(issue, t)}
+          />
+        )}
+        t={t}
+        timeline={renderedDetailSectionOrder.includes('activity') ? renderDetailSection('activity') : null}
+      />
+    )
+  }
+
   return (
     <aside
       className="workbench-detail-pane min-h-0 min-w-0 max-[1080px]:border-l-0 max-[1080px]:border-t"
@@ -1326,84 +1588,11 @@ function IssueDetailContent({
             ) : null}
           </div>
           <div className="flex shrink-0 items-center gap-2">
-            {onUpdateIssue && issue.assignedProjectId ? (
-              <RecordDecisionButton
-                key={issue.id}
-                accessToken={accessToken}
-                createPrefill={() => ({ title: resolveIssueTitle(issue, t), relatedWorkItemIds: [issue.id] })}
-                disabled={isAiSummaryOperationPending}
-                draftKey={`work-item:${issue.teamId}:${issue.id}`}
-                defaultProject={{ teamId: issue.teamId, id: issue.assignedProjectId }}
-                lockProject
-                origin="work-item"
-                projects={projects.map((project) => ({ teamId: issue.teamId, id: project.id, name: project.name }))}
-                t={t}
-                workItemOptions={[{ id: issue.id, label: issue.key ? `${issue.key} ${issue.title}` : issue.title }]}
-              />
-            ) : null}
-            {onDuplicateIssue ? (
-              <button
-                className="workbench-button-secondary h-8 px-3 text-xs"
-                data-testid="team-issue-duplicate"
-                disabled={isAiSummaryOperationPending}
-                onClick={() => onDuplicateIssue(issue)}
-                type="button"
-              >
-                {t('issues.duplicate.action')}
-              </button>
-            ) : null}
-            {onArchiveIssue ? (
-              <WorkItemArchiveButton
-                archived={issue.archivedAt !== undefined}
-                disabled={isAiSummaryOperationPending || isIssueUpdatePending}
-                key={`${issue.teamId}:${issue.id}`}
-                onArchiveChange={(archived) => onArchiveIssue(issue, archived)}
-                t={t}
-              />
-            ) : null}
+            {renderHeaderActions()}
             <IssuePriorityBadge priority={issue.priority} t={t} />
           </div>
         </div>
-        {softwareFactoryEnabled ? (
-          <TaskHandoffPanel
-            accessToken={accessToken}
-            configuration={configuration}
-            includeDescription={hasDescriptionSection}
-            onMoveToStatus={onUpdateIssue && !isIssueUpdatePending && !isAiSummaryOperationPending ? moveToWorkflowStatus : undefined}
-            t={t}
-            task={issue}
-          />
-        ) : null}
-        {aiPlanningAssistanceEnabled && accessToken ? (
-          <AiWorkItemPlanningAssistant
-            accessToken={accessToken}
-            isMutationPending={isIssueUpdatePending || isAiSummaryOperationPending}
-            key={createAiAssistantSessionKey(aiSummarySource)}
-            locale={locale}
-            onAuthenticatedApiError={onAuthenticatedApiError}
-            // Decisions and structure adoption hold the same save guard as the Summary assistant,
-            // so a save cannot change the source revision and remount this assistant mid-way.
-            onOperationPendingChange={(pending) => reportAiOperationPending('planning', pending)}
-            resolveWorkItemLabel={(endpoint) => planningSnapshot?.workItems.find(
-              (workItem) => workItem.teamId === endpoint.teamId && workItem.id === endpoint.workItemId,
-            )?.title ?? `${endpoint.teamId} / ${endpoint.workItemId}`}
-            source={aiSummarySource}
-            structureAdoption={isIssueReadOnly
-              ? undefined
-              : {
-                  childTypes: resolveAllowedChildWorkItemTypes(workItemTypes, currentWorkItemTypeId)
-                    .map((type) => ({ id: type.id, name: type.name })),
-                  parent: {
-                    ...(issue.assignedProjectId ? { assignedProjectId: issue.assignedProjectId } : {}),
-                    assigneeUserId: issue.assigneeUserId,
-                    teamId: issue.teamId,
-                    workItemId: issue.id,
-                    workItemTypeId: currentWorkItemTypeId,
-                  },
-                }}
-            t={t}
-          />
-        ) : null}
+        {renderAssistancePanels()}
         <div className="grid min-w-0 gap-4">
           {!hasOverviewSection ? renderWorkItemTypeControl() : null}
           {renderedDetailSectionOrder.map((section) => (
@@ -1418,31 +1607,9 @@ function IssueDetailContent({
           {!hasCustomFieldSection && hasCustomFields
             ? <Fragment>{renderDetailSection('custom-fields')}</Fragment>
             : null}
-          {/* Agent claims are operational state, so Work Item types that hide the workflow section still show them. */}
-          {accessToken && softwareFactoryEnabled ? (
-            <WorkItemAgentRunsPanelContainer
-              accessToken={accessToken}
-              key={issue.teamId + ':' + issue.id + ':agent-runs'}
-              locale={locale}
-              teamId={issue.teamId}
-              workItemId={issue.id}
-            />
-          ) : null}
+          {renderAgentRuns()}
         </div>
-        <button
-          className="workbench-button-primary h-10 px-4 disabled:border-slate-300 disabled:bg-slate-300"
-          disabled={isIssueReadOnly || isAiSummaryOperationPending || isIssueUpdatePending || isDescriptionUploading}
-          form={editorFormId}
-          type="submit"
-        >
-          {t('issues.detail.save')}
-        </button>
-        {isIssueReadOnly ? (
-          <p className="text-sm font-medium text-[var(--workbench-muted)]">
-            {t('issues.detail.readOnlyPermission')}
-          </p>
-        ) : null}
-        {detailErrorMessage ? <p className="text-sm font-bold text-fg-red-600">{detailErrorMessage}</p> : null}
+        {renderSaveControls()}
       </div>
     </aside>
   )
