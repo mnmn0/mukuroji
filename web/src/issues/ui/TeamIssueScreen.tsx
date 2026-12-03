@@ -1804,6 +1804,10 @@ export function TeamIssueScreen({
         </header>
         )}
 
+        {presentation === 'pages' ? (
+          // One mount point for the list and the page keeps an unsaved create draft across both.
+          <div className="px-[clamp(16px,3vw,34px)] pt-5 empty:hidden">{renderCreatePanel()}</div>
+        ) : null}
         {isLoading ? (
           <div className="grid min-h-0 flex-1 place-items-center px-6 text-sm font-medium text-[var(--workbench-muted)]">
             {t('issues.loading')}
@@ -1832,9 +1836,6 @@ export function TeamIssueScreen({
               </div>
             ) : null}
             <div className="px-[clamp(16px,3vw,34px)] empty:hidden">{renderScheduleAlerts()}</div>
-            {isCreateOpen && onCreateIssue ? (
-              <div className="px-[clamp(16px,3vw,34px)] pt-5">{renderCreatePanel()}</div>
-            ) : null}
             {selectedIssue || !issueErrorMessage ? renderIssueDetail('page') : null}
           </div>
         ) : (
@@ -1852,7 +1853,7 @@ export function TeamIssueScreen({
                     {configurationErrorMessage}
                   </p>
                 ) : null}
-                {renderCreatePanel()}
+                {presentation === 'pages' ? null : renderCreatePanel()}
                 {taskViewToolbar}
                 <IssueToolbar
                   onSearchQueryChange={(nextSearchQuery) => commitViewState({
@@ -2084,39 +2085,32 @@ export function TeamIssueScreen({
 /**
  * Focuses and reveals a control after React commits a selected Team Issue detail update.
  *
- * A Work Item page replaces the list after navigation, so the control may appear a few frames later;
- * at phone width the page also hides all but one part, so the control's part is shown first.
+ * A Work Item page replaces the list after navigation, so the control may appear some frames later;
+ * at phone width the page also hides all but one part, so the control's part is shown first. Each
+ * frame checks the control again until it is shown and focused, or the time runs out.
  *
  * @param selector - Selector scoped to the active Team Issue detail pane.
- * @param framesLeft - Frames to keep waiting for the control to render.
+ * @param deadline - `performance.now()` time after which the reveal gives up.
  * @returns Nothing.
  */
-function focusTeamIssueDetailControl(selector: string, framesLeft = 10): void {
+function focusTeamIssueDetailControl(selector: string, deadline = performance.now() + 3000): void {
   requestAnimationFrame(() => {
     const detailPane = document.querySelector<HTMLElement>(
       '[data-testid="team-issue-detail-pane"]',
     )
     const control = detailPane?.querySelector<HTMLElement>(selector)
-    if (!control) {
-      if (framesLeft > 0) focusTeamIssueDetailControl(selector, framesLeft - 1)
-      return
+    if (control && control.getClientRects().length > 0) {
+      control.focus()
+      control.scrollIntoView({ block: 'nearest' })
+      if (document.activeElement === control) return
+    } else if (control) {
+      const part = control.closest('[data-work-item-page-part]')?.getAttribute('data-work-item-page-part')
+      const partSwitch = part
+        ? detailPane?.querySelector<HTMLElement>(`[data-work-item-page-view="${part}"]`)
+        : undefined
+      if (partSwitch?.getAttribute('aria-pressed') !== 'true') partSwitch?.click()
     }
-    const part = control.getClientRects().length === 0
-      ? control.closest('[data-work-item-page-part]')?.getAttribute('data-work-item-page-part')
-      : undefined
-    const partSwitch = part
-      ? detailPane?.querySelector<HTMLElement>(`[data-work-item-page-view="${part}"]`)
-      : undefined
-    if (partSwitch) {
-      partSwitch.click()
-      requestAnimationFrame(() => {
-        control.focus()
-        control.scrollIntoView({ block: 'nearest' })
-      })
-      return
-    }
-    control.focus()
-    control.scrollIntoView({ block: 'nearest' })
+    if (performance.now() < deadline) focusTeamIssueDetailControl(selector, deadline)
   })
 }
 

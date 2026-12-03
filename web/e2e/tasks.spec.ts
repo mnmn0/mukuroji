@@ -7754,6 +7754,9 @@ test.describe('authenticated task page', () => {
     await createIssueForm.getByLabel('Budget').fill('1200000')
     await createIssueForm.getByRole('button', { name: 'Issue を作成' }).click()
 
+    // Creating opens the new Work Item as a page; the list is one step back.
+    await expect(page.getByRole('heading', { level: 1, name: 'Configurable delivery' })).toBeVisible()
+    await page.getByTestId('work-item-page-back').click()
     const issueRow = page.locator('tr').filter({
       has: page.getByTestId('issue-row-configurable-delivery'),
     })
@@ -9957,6 +9960,17 @@ test.describe('authenticated task page', () => {
     const views = page.getByRole('group', { name: '表示する内容' })
     await expect(views.getByRole('button', { name: '詳細' })).toHaveAttribute('aria-pressed', 'true')
     await expect(page.getByTestId('team-issue-detail-pane').locator(':focus')).toBeVisible()
+  })
+
+  test('ページで複製して直した下書きは一覧に戻っても消えない', async ({ page }) => {
+    await page.goto('/teams/core-team/issues?issueId=seo-research')
+    await page.getByTestId('team-issue-duplicate').click()
+    const title = page.getByTestId('create-issue-form').locator('input[name="title"]')
+    await title.fill('kept-duplicate-draft')
+
+    await page.getByTestId('work-item-page-back').click()
+    await expect(page.getByTestId('issue-row-seo-research')).toBeVisible()
+    await expect(title).toHaveValue('kept-duplicate-draft')
   })
 
   test('Team Issue の単一期限 editor は range schedule を暗黙に変更しない', async ({ page }) => {
