@@ -207,7 +207,7 @@ export function PlanView({
             <span>{t('plan.column.title')}</span>
             <span>{t('plan.column.assignee')}</span>
             <span>{t('plan.column.dates')}</span>
-            {timeline ? <PlanTimelineHeader timeline={timeline} /> : <span>{t('plan.column.timeline')}</span>}
+            {timeline ? <PlanTimelineHeader timeline={timeline} today={today} /> : <span>{t('plan.column.timeline')}</span>}
           </div>
           <ul className="min-w-[52rem] max-[980px]:min-w-0" data-testid="plan-rows">
             {plan.rows.map((row) => (
@@ -254,7 +254,7 @@ type PlanLineProps = {
 function PlanLine({ row, timeline, context, today, onOpen, t }: PlanLineProps) {
   const { workItem } = row
   const assignee = workItem.assigneeUserId ? resolveWorkItemAssignee(workItem) : t('plan.unassigned')
-  const dates = row.planned ? formatRange(row.planned) : t('plan.unscheduled')
+  const dates = row.planned ? formatRange(row.planned, today) : t('plan.unscheduled')
   const delay = describeBaselineDelay(row.baselineEndDelayDays, t)
 
   return (
@@ -285,7 +285,7 @@ function PlanLine({ row, timeline, context, today, onOpen, t }: PlanLineProps) {
                 key={`${change.changeRequestId}:${change.type}`}
                 title={change.title}
               >
-                {t('plan.pending.badge')}: {describePendingChange(change, t)}
+                {t('plan.pending.badge')}: {describePendingChange(change, today, t)}
               </span>
             ))}
           </span>
@@ -329,7 +329,7 @@ function PlanTrack({ row, timeline, today, t }: PlanTrackProps) {
     <span className="block">
       {/* The bars are drawn only; the baseline range is read out here. */}
       {row.baseline ? (
-        <span className="sr-only">{t('plan.baselineRange').replace('{range}', formatRange(row.baseline))}</span>
+        <span className="sr-only">{t('plan.baselineRange').replace('{range}', formatRange(row.baseline, today))}</span>
       ) : null}
       <span aria-hidden="true" className="relative block h-7 max-[980px]:h-4" data-testid="plan-track">
         {todayInWindow ? (
@@ -368,6 +368,8 @@ function PlanTrack({ row, timeline, today, t }: PlanTrackProps) {
 
 /** Props of {@link PlanTimelineHeader}. */
 type PlanTimelineHeaderProps = {
+  /** Today as `YYYY-MM-DD`; dates in another year show their year. */
+  today: string
   /** Range the timeline covers. */
   timeline: PlanDateRange
 }
@@ -378,14 +380,14 @@ type PlanTimelineHeaderProps = {
  * @param props - Timeline range.
  * @returns The timeline heading cell.
  */
-function PlanTimelineHeader({ timeline }: PlanTimelineHeaderProps) {
+function PlanTimelineHeader({ timeline, today }: PlanTimelineHeaderProps) {
   const months = listMonthStarts(timeline)
   return (
     <span className="relative block h-4">
       {months.length === 0 ? (
         <>
-          <span className="absolute left-0">{formatDate(timeline.startDate)}</span>
-          <span className="absolute right-0">{formatDate(timeline.endDate)}</span>
+          <span className="absolute left-0">{formatDate(timeline.startDate, today)}</span>
+          <span className="absolute right-0">{formatDate(timeline.endDate, today)}</span>
         </>
       ) : months.map((month) => (
         <span
@@ -458,34 +460,38 @@ function describeBaselineDelay(days: number | undefined, t: PlanTranslator) {
  * Describes what a pending change asks for.
  *
  * @param change - Pending change.
+ * @param today - Today as `YYYY-MM-DD`.
  * @param t - Translation function.
  * @returns Text such as "Move to 12/10".
  */
-function describePendingChange(change: PlanPendingChange, t: PlanTranslator): string {
+function describePendingChange(change: PlanPendingChange, today: string, t: PlanTranslator): string {
   return t(change.type === 'move' ? 'plan.pending.move' : 'plan.pending.resize')
-    .replace('{date}', formatDate(change.date))
+    .replace('{date}', formatDate(change.date, today))
 }
 
 /**
  * Formats a range as `M/D–M/D`, or one date when it is a single day.
  *
  * @param range - Range to format.
+ * @param today - Today as `YYYY-MM-DD`.
  * @returns The short range text.
  */
-function formatRange(range: PlanDateRange): string {
+function formatRange(range: PlanDateRange, today: string): string {
   return countDaysBetween(range.startDate, range.endDate) === 0
-    ? formatDate(range.endDate)
-    : `${formatDate(range.startDate)}–${formatDate(range.endDate)}`
+    ? formatDate(range.endDate, today)
+    : `${formatDate(range.startDate, today)}–${formatDate(range.endDate, today)}`
 }
 
 /**
- * Formats a date as `M/D`.
+ * Formats a date as `M/D` in the current year and `YYYY/M/D` in any other year.
  *
  * @param date - Date as `YYYY-MM-DD`.
+ * @param today - Today as `YYYY-MM-DD`.
  * @returns The short date.
  */
-function formatDate(date: string): string {
-  return `${Number(date.slice(5, 7))}/${Number(date.slice(8, 10))}`
+function formatDate(date: string, today: string): string {
+  const monthDay = `${Number(date.slice(5, 7))}/${Number(date.slice(8, 10))}`
+  return date.slice(0, 4) === today.slice(0, 4) ? monthDay : `${date.slice(0, 4)}/${monthDay}`
 }
 
 /**
@@ -499,8 +505,19 @@ function formatMonth(date: string): string {
   return month === 1 ? `${date.slice(0, 4)}/${month}` : `${month}`
 }
 
-/** Legend that names the three kinds of bars. */
-function PlanLegend({ t }: { t: PlanTranslator }) {
+/** Props of {@link PlanLegend}. */
+type PlanLegendProps = {
+  /** Translation function. */
+  t: PlanTranslator
+}
+
+/**
+ * Legend that names the three kinds of bars.
+ *
+ * @param props - Translation function.
+ * @returns The legend.
+ */
+function PlanLegend({ t }: PlanLegendProps) {
   return (
     <span aria-label={t('plan.legend.label')} className="ml-auto flex flex-wrap items-center gap-3 text-xs text-[var(--workbench-muted)]" role="group">
       <span className="flex items-center gap-1">

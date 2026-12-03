@@ -217,6 +217,13 @@ describe('PlanView', () => {
     expect(html).toContain('<span class="sr-only">ベースライン: 12/7–12/15</span>')
   })
 
+  test('shows the year of a date outside the current year', () => {
+    const nextYear = workItem('next', 'Next year', createDefaultDateRangeTaskSchedule('2027-01-04', '2027-01-08'))
+    const html = render(planState({ rows: createPlanRows({ workItems: [design, nextYear], keepsHierarchy: true }) }))
+    expect(html).toContain('12/1–12/5')
+    expect(html).toContain('2027/1/4–2027/1/8')
+  })
+
   test('hides the scope switch on a Project plan tab', () => {
     expect(render(planState(), false)).not.toContain('data-testid="plan-scope-mine"')
   })

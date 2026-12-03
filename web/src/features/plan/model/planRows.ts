@@ -10,11 +10,32 @@ import {
   resolveTaskScheduleStartDate,
 } from '../../../tasks/model/taskSchedule'
 
+/** Plan scope of the Work Items the viewer is involved in, across Teams. */
+export type PlanMineScope = {
+  /** Scope kind. */
+  kind: 'mine'
+}
+
+/** Plan scope of every Work Item of one Team. */
+export type PlanTeamScope = {
+  /** Scope kind. */
+  kind: 'team'
+  /** Team whose Work Items are shown. */
+  teamId: string
+}
+
+/** Plan scope of the Work Items of one Project. */
+export type PlanProjectScope = {
+  /** Scope kind. */
+  kind: 'project'
+  /** Team that owns the Project. */
+  teamId: string
+  /** Project whose Work Items are shown. */
+  projectId: string
+}
+
 /** Which Work Items the plan shows: the viewer's own, one Team's, or one Project's. */
-export type PlanScope =
-  | { kind: 'mine' }
-  | { kind: 'team', teamId: string }
-  | { kind: 'project', teamId: string, projectId: string }
+export type PlanScope = PlanMineScope | PlanTeamScope | PlanProjectScope
 
 /** Kind of a {@link PlanScope}, which the scope switch shows as one button each. */
 export type PlanScopeKind = PlanScope['kind']
@@ -28,6 +49,22 @@ export type PlanDateRange = {
   startDate: string
   /** Last date of the range; never before `startDate`. */
   endDate: string
+}
+
+/** Position of a bar on the timeline, as percentages of its width. */
+export type PlanBarPlacement = {
+  /** Distance from the timeline start. */
+  left: number
+  /** Width of the bar. */
+  width: number
+}
+
+/** Team-qualified Project read back from a {@link createPlanProjectKey} key. */
+type PlanProjectRef = {
+  /** Team that owns the Project. */
+  teamId: string
+  /** Project ID within the Team. */
+  projectId: string
 }
 
 /** Schedule change of an open change request that is still waiting for a decision. */
@@ -183,7 +220,7 @@ export function resolvePlanWindow(rows: readonly PlanRow[]): PlanDateRange | und
  * @param window - Range the whole timeline covers.
  * @returns The bar's left edge and width, both in percent of the timeline.
  */
-export function placePlanBar(range: PlanDateRange, window: PlanDateRange): { left: number, width: number } {
+export function placePlanBar(range: PlanDateRange, window: PlanDateRange): PlanBarPlacement {
   const total = countDaysBetween(window.startDate, window.endDate) + 1
   const start = Math.max(0, countDaysBetween(window.startDate, range.startDate))
   const end = Math.min(total - 1, countDaysBetween(window.startDate, range.endDate))
@@ -311,7 +348,7 @@ function collectPendingChanges(
  * @param key - Team-qualified Project key.
  * @returns The Team and Project IDs, or undefined for a malformed key.
  */
-function readProjectKey(key: string): { teamId: string, projectId: string } | undefined {
+function readProjectKey(key: string): PlanProjectRef | undefined {
   const value: unknown = JSON.parse(key)
   if (!Array.isArray(value)) return undefined
   const [teamId, projectId]: unknown[] = value
