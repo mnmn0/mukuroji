@@ -1,0 +1,213 @@
+import {
+  PROJECT_RETROSPECTIVE_LESSONS_MAX,
+  PROJECT_RETROSPECTIVE_UNFINISHED_MAX,
+  type CanonicalWorkItem,
+  type ProjectDecisionEntry,
+  type ProjectRaidEntry,
+  type ProjectRetrospective,
+  type ProjectRetrospectiveDisposition,
+  type ProjectRetrospectiveEvidence,
+  type ProjectRetrospectiveInput,
+  type ProjectRetrospectiveLessonKind,
+} from '@mukuroji/contracts'
+
+/** One lesson while the manager edits it. */
+export type RetrospectiveFormLesson = {
+  /** Stable key for rendering; not stored. */
+  key: string
+  /** Change next time, or keep doing. */
+  kind: ProjectRetrospectiveLessonKind
+  /** The lesson. */
+  text: string
+  /** Records the lesson rests on. */
+  evidence: ProjectRetrospectiveEvidence[]
+}
+
+/** Destination of one unfinished Work Item while the manager edits it. */
+export type RetrospectiveFormUnfinished = {
+  /** Unfinished Work Item. */
+  workItemId: string
+  /** Title shown in the list. */
+  title: string
+  /** Where the Work Item goes. */
+  disposition: ProjectRetrospectiveDisposition
+  /** Project the Work Item moves to; empty until chosen. */
+  destinationProjectId: string
+}
+
+/** Retrospective form state. */
+export type RetrospectiveForm = {
+  /** What a later reader should know first. */
+  summary: string
+  /** Lessons in display order. */
+  lessons: RetrospectiveFormLesson[]
+  /** Destinations of the Project's unfinished Work Items. */
+  unfinished: RetrospectiveFormUnfinished[]
+}
+
+/** Counter that keeps lesson keys unique within the page. */
+let nextLessonKey = 0
+
+/**
+ * Creates a new lesson key.
+ *
+ * @returns A key unique within the page.
+ */
+function createLessonKey() {
+  nextLessonKey += 1
+  return `lesson-${nextLessonKey}`
+}
+
+/**
+ * Creates an empty lesson of a kind.
+ *
+ * @param kind - Change or keep.
+ * @returns The lesson.
+ */
+export function createEmptyRetrospectiveLesson(kind: ProjectRetrospectiveLessonKind): RetrospectiveFormLesson {
+  return { key: createLessonKey(), kind, text: '', evidence: [] }
+}
+
+/**
+ * Lists the unfinished Work Items that have no row yet, in Work Item order.
+ *
+ * @param rows - Rows already on the form.
+ * @param workItems - The Project's Work Items, or `undefined` when the caller cannot read them.
+ * @returns New rows, left open, before the storage limit is applied.
+ */
+function listNewUnfinished(
+  rows: readonly RetrospectiveFormUnfinished[],
+  workItems: readonly CanonicalWorkItem[] | undefined,
+): RetrospectiveFormUnfinished[] {
+  const listed = new Set(rows.map((item) => item.workItemId))
+  return (workItems ?? [])
+    .filter((workItem) => !listed.has(workItem.id))
+    .filter((workItem) => workItem.statusCategory !== 'completed' && workItem.statusCategory !== 'canceled')
+    .map((workItem) => ({ workItemId: workItem.id, title: workItem.title, disposition: 'left-open', destinationProjectId: '' }))
+}
+
+/**
+ * Adds a row, left open, for every unfinished Work Item the form does not list yet, up to the
+ * storage limit. Existing rows keep their decisions, so Work Items that load after the form was
+ * built join it without dropping edits in progress.
+ *
+ * @param form - Current form.
+ * @param workItems - The Project's Work Items, or `undefined` when the caller cannot read them.
+ * @returns The form with every listable unfinished Work Item.
+ */
+export function mergeUnfinishedWorkItems(
+  form: RetrospectiveForm,
+  workItems: readonly CanonicalWorkItem[] | undefined,
+): RetrospectiveForm {
+  const added = listNewUnfinished(form.unfinished, workItems)
+  if (added.length === 0 || form.unfinished.length >= PROJECT_RETROSPECTIVE_UNFINISHED_MAX) return form
+  return { ...form, unfinished: [...form.unfinished, ...added].slice(0, PROJECT_RETROSPECTIVE_UNFINISHED_MAX) }
+}
+
+/**
+ * Counts unfinished Work Items the form cannot list because a retrospective holds at most
+ * `PROJECT_RETROSPECTIVE_UNFINISHED_MAX` rows.
+ *
+ * @param form - Current form.
+ * @param workItems - The Project's Work Items, or `undefined` when the caller cannot read them.
+ * @returns How many unfinished Work Items have no row.
+ */
+export function countUnlistedUnfinished(
+  form: RetrospectiveForm,
+  workItems: readonly CanonicalWorkItem[] | undefined,
+): number {
+  return listNewUnfinished(form.unfinished, workItems).length
+}
+
+/**
+ * Builds the form from the stored retrospective and the Project's current Work Items. Every saved
+ * row stays with its decision, even after the Work Item was moved, cancelled, or completed as
+ * recorded; every other unfinished Work Item of the Team's Project gets a new row left open.
+ *
+ * @param retrospective - Stored retrospective, or `null`.
+ * @param workItems - The Project's Work Items, or `undefined` when the caller cannot read them.
+ * @returns The form state.
+ */
+export function createRetrospectiveForm(
+  retrospective: ProjectRetrospective | null,
+  workItems: readonly CanonicalWorkItem[] | undefined,
+): RetrospectiveForm {
+  return mergeUnfinishedWorkItems({
+    summary: retrospective?.summary ?? '',
+    lessons: (retrospective?.lessons ?? []).map((lesson) => ({ ...lesson, key: createLessonKey() })),
+    unfinished: (retrospective?.unfinishedWorkItems ?? []).map((item): RetrospectiveFormUnfinished => ({
+      workItemId: item.workItemId,
+      title: item.title,
+      disposition: item.disposition,
+      destinationProjectId: item.destinationProjectId ?? '',
+    })),
+  }, workItems)
+}
+
+/**
+ * Drafts lessons from the Project's records: issues, risks, and approved change requests become
+ * things to change next time, and decisions that still hold become things to keep. A record that
+ * an existing lesson already cites is skipped, so drafting twice adds nothing.
+ *
+ * @param form - Current form.
+ * @param raidEntries - The Project's risk log.
+ * @param decisions - The Project's decision log.
+ * @returns Lessons to append, at most up to the lesson limit.
+ */
+export function draftRetrospectiveLessons(
+  form: RetrospectiveForm,
+  raidEntries: readonly ProjectRaidEntry[],
+  decisions: readonly ProjectDecisionEntry[],
+): RetrospectiveFormLesson[] {
+  const cited = new Set(form.lessons.flatMap((lesson) => lesson.evidence.map((ref) => `${ref.kind}:${ref.id}`)))
+  const drafts: RetrospectiveFormLesson[] = []
+  const add = (kind: ProjectRetrospectiveLessonKind, evidence: ProjectRetrospectiveEvidence) => {
+    if (cited.has(`${evidence.kind}:${evidence.id}`)) return
+    cited.add(`${evidence.kind}:${evidence.id}`)
+    drafts.push({ key: createLessonKey(), kind, text: evidence.label, evidence: [evidence] })
+  }
+  for (const entry of raidEntries) {
+    const isChange = entry.kind !== 'change-request' || entry.decision?.outcome === 'approved'
+    if (isChange) add('change', { kind: 'raid', id: entry.id, label: entry.title })
+  }
+  for (const entry of decisions) {
+    if (entry.status === 'active') add('keep', { kind: 'decision', id: entry.id, label: entry.title })
+  }
+  return drafts.slice(0, Math.max(0, PROJECT_RETROSPECTIVE_LESSONS_MAX - form.lessons.length))
+}
+
+/**
+ * Builds the save request body from the form. Blank lessons are left out.
+ *
+ * @param form - Current form.
+ * @param confirmed - Whether the manager confirms the retrospective with this save.
+ * @returns The retrospective input.
+ */
+export function createRetrospectiveInput(form: RetrospectiveForm, confirmed: boolean): ProjectRetrospectiveInput {
+  return {
+    summary: form.summary.trim(),
+    lessons: form.lessons
+      .filter((lesson) => lesson.text.trim().length > 0)
+      .map((lesson) => ({
+        kind: lesson.kind,
+        text: lesson.text.trim(),
+        evidence: lesson.evidence.map(({ kind, id }) => ({ kind, id })),
+      })),
+    unfinishedWorkItems: form.unfinished.map((item) => item.disposition === 'moved'
+      ? { workItemId: item.workItemId, disposition: 'moved', destinationProjectId: item.destinationProjectId }
+      : { workItemId: item.workItemId, disposition: item.disposition }),
+    confirmed,
+  }
+}
+
+/**
+ * Tells why the form cannot be saved yet.
+ *
+ * @param form - Current form.
+ * @returns `missing-destination` when a moved Work Item has no destination, otherwise `undefined`.
+ */
+export function findRetrospectiveFormProblem(form: RetrospectiveForm): 'missing-destination' | undefined {
+  return form.unfinished.some((item) => item.disposition === 'moved' && item.destinationProjectId === '')
+    ? 'missing-destination'
+    : undefined
+}

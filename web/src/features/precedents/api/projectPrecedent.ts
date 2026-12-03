@@ -19,6 +19,7 @@ import { resolveApiBaseUrl } from '../../../shared/api/apiBaseUrl'
 import { createMutationHeaders, type MutationRequestContext } from '../../../shared/api/mutationHeaders'
 import { isNonnegativeSafeInteger, isRecord, isStringArray } from '../../../shared/api/jsonValidation'
 import { isSafeApplicationPath } from '../../../shared/routing/applicationPath'
+import { readApiErrorCode } from './readApiErrorCode'
 
 /** Base URL of the Workspace API. */
 const projectPrecedentApiBaseUrl = resolveApiBaseUrl('workspaceWithoutProjects')
@@ -33,17 +34,21 @@ const HEALTHS: readonly PlanningHealth[] = ['unknown', 'on-track', 'at-risk', 'o
 export class ProjectPrecedentApiError extends Error {
   /** HTTP status of the response, or 0 when the request did not reach the server. */
   readonly status: number
+  /** Error code of the response, such as an Enterprise session-policy code, when it sent one. */
+  readonly code?: string
 
   /**
    * Creates the error.
    *
    * @param status - HTTP status.
    * @param message - Safe message.
+   * @param code - Error code of the response, when known.
    */
-  constructor(status: number, message: string) {
+  constructor(status: number, message: string, code?: string) {
     super(message)
     this.name = 'ProjectPrecedentApiError'
     this.status = status
+    if (code !== undefined) this.code = code
   }
 }
 
@@ -69,7 +74,9 @@ export async function getProjectPrecedent(
   } catch {
     throw new ProjectPrecedentApiError(0, 'The past Project request failed.')
   }
-  if (!response.ok) throw new ProjectPrecedentApiError(response.status, 'The past Project request failed.')
+  if (!response.ok) {
+    throw new ProjectPrecedentApiError(response.status, 'The past Project request failed.', await readApiErrorCode(response))
+  }
   let body: unknown
   try {
     body = await response.json()

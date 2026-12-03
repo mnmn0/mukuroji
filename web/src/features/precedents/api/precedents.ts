@@ -14,6 +14,7 @@ import {
 import { resolveApiBaseUrl } from '../../../shared/api/apiBaseUrl'
 import { isRecord } from '../../../shared/api/jsonValidation'
 import { isSafeApplicationPath } from '../../../shared/routing/applicationPath'
+import { readApiErrorCode } from './readApiErrorCode'
 
 /** Base URL of the Workspace API. */
 const precedentApiBaseUrl = resolveApiBaseUrl('workspaceWithoutProjects')
@@ -22,17 +23,21 @@ const precedentApiBaseUrl = resolveApiBaseUrl('workspaceWithoutProjects')
 export class PrecedentSearchApiError extends Error {
   /** HTTP status of the response, or 0 when the request did not reach the server. */
   readonly status: number
+  /** Error code of the response, such as an Enterprise session-policy code, when it sent one. */
+  readonly code?: string
 
   /**
    * Creates the error.
    *
    * @param status - HTTP status.
    * @param message - Safe message.
+   * @param code - Error code of the response, when known.
    */
-  constructor(status: number, message: string) {
+  constructor(status: number, message: string, code?: string) {
     super(message)
     this.name = 'PrecedentSearchApiError'
     this.status = status
+    if (code !== undefined) this.code = code
   }
 }
 
@@ -57,7 +62,9 @@ export async function searchPrecedents(
   } catch {
     throw new PrecedentSearchApiError(0, 'The precedent search request failed.')
   }
-  if (!response.ok) throw new PrecedentSearchApiError(response.status, 'The precedent search request failed.')
+  if (!response.ok) {
+    throw new PrecedentSearchApiError(response.status, 'The precedent search request failed.', await readApiErrorCode(response))
+  }
   let body: unknown
   try {
     body = await response.json()

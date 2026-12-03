@@ -71,6 +71,7 @@ export function ProjectPrecedentPage() {
               />
             ),
           } : {})}
+          onRetry={() => void read.mutate()}
           locale={workspace.locale}
           state={state}
           t={t}

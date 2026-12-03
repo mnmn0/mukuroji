@@ -175,7 +175,8 @@ describe('ProjectCharterPanel', () => {
     const html = renderPanel(createState(), { canEdit: true, canDecideProposal: false })
 
     expect(html).toContain('data-testid="project-lifecycle-on-hold"')
-    expect(html).toContain('data-testid="project-lifecycle-closed"')
+    // Closing goes through the closure screen (ADR 0130).
+    expect(html).toContain('href="/projects/refero/closure?teamId=core-team"')
     expect(html).not.toContain('data-testid="project-lifecycle-proposed"')
     expect(html).toContain('data-testid="project-charter-save"')
   })
@@ -209,6 +210,8 @@ describe('ProjectCharterPanel', () => {
     expect(html).toContain('元 PM')
     expect(html).not.toContain('data-testid="project-charter-save"')
     expect(html).not.toContain('data-testid="project-lifecycle-active"')
+    // A viewer still reaches the retrospective of a closed Project.
+    expect(html).toMatch(/data-testid="project-closure-link"[^>]*href="\/projects\/[^"]+\/closure\?teamId=/u)
   })
 
   test('builds a complete replacement from the form values', () => {
@@ -251,17 +254,19 @@ describe('ProjectCharterPanel', () => {
     expect(store.read('core-team', 'refero')).toEqual({ revision: 2, values })
     expect(store.read('other-team', 'refero')).toBeUndefined()
     const html = renderToStaticMarkup(
-      <ProjectCharterPanel
-        canDecideProposal={false}
-        canEdit
-        initialDraft={store.read('core-team', 'refero')}
-        members={[]}
-        state={createState()}
-        t={createTranslator('ja')}
-        onReload={() => undefined}
-        onSave={async () => undefined}
-        onTransition={async () => undefined}
-      />,
+      <MemoryRouter>
+        <ProjectCharterPanel
+          canDecideProposal={false}
+          canEdit
+          initialDraft={store.read('core-team', 'refero')}
+          members={[]}
+          state={createState()}
+          t={createTranslator('ja')}
+          onReload={() => undefined}
+          onSave={async () => undefined}
+          onTransition={async () => undefined}
+        />
+      </MemoryRouter>,
     )
     expect(html).toContain('下書きの目的')
 
