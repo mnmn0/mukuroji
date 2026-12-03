@@ -4611,7 +4611,7 @@ function createApprovalAuditMetadata(
     // dedicated Project file route.
     deepLink: scope.kind === 'work-item'
       ? `/teams/${encodeURIComponent(scope.teamId)}/issues/${encodeURIComponent(scope.issueId ?? '')}`
-      : `/projects/${encodeURIComponent(scope.projectId ?? '')}/issues`,
+      : `/projects/${encodeURIComponent(scope.projectId ?? '')}/plan`,
   }
 }
 
