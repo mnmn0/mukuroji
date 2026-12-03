@@ -64,6 +64,11 @@ export type ProjectDeliverablesController = {
    */
   hasMore: boolean
   /**
+   * Whether the server left pinned Document versions out of the first page because a read bound
+   * stopped it. The list shows a note instead of presenting the result as complete.
+   */
+  hasTruncatedPinnedVersions: boolean
+  /**
    * Loads the next page.
    */
   loadMore: () => void
@@ -175,6 +180,8 @@ export function useProjectDeliverables(
     isLoadingMore: query.isValidating && pages !== undefined && query.size > pages.length,
     hasError: query.error !== undefined,
     hasMore: Boolean(lastPage?.nextCursor),
+    // Pinned versions are read on the first page alone, so only that page can report the bound.
+    hasTruncatedPinnedVersions: pages?.[0]?.pinnedVersionsTruncated === true,
     loadMore,
     refresh,
     loadAll,

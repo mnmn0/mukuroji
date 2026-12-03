@@ -1,11 +1,13 @@
 import {
   PROJECT_DELIVERABLE_DOCUMENT_LIMIT,
+  PROJECT_DELIVERABLE_DOCUMENT_PAGE_LIMIT,
   PROJECT_DELIVERABLE_PAGE_DEFAULT_LIMIT,
   PROJECT_DELIVERABLE_PAGE_MAX_LIMIT,
   PROJECT_DELIVERABLE_PINNED_VERSION_LIMIT,
   PROJECT_DELIVERABLE_PULL_REQUEST_LIMIT,
   type AgentRunArtifactStatus,
   type ApprovalRequest,
+  type DocumentNode,
   type DocumentVersion,
   type ProjectDeliverable,
   type ProjectDeliverableApprovalFilter,
@@ -24,7 +26,11 @@ import {
   readPullRequestArtifactReference,
   type PullRequestArtifactReference,
 } from '../../modules/agent-runs'
-import { DocumentError, type DocumentAccessContext } from '../../modules/documents'
+import {
+  DocumentError,
+  type DocumentAccessContext,
+  type PinnedDocumentVersionsResponse,
+} from '../../modules/documents'
 import { toDocumentAccessContext } from '../../modules/documents/adapter-in/http/document-api'
 import {
   FileProofingError,
@@ -39,6 +45,7 @@ import {
   canManageTeamIssueCollaboration,
   loadProjectFileProofingContext,
 } from './collaboration-access'
+import { resolveEnterpriseDocumentScopeAccess } from './document-access'
 import { toDocumentApiPrincipal } from './document-principal'
 import { canAccessAssignedProject, type WorkspacePrincipal } from './project-access'
 import { readScopedWorkItemPage } from './scoped-work-item-page'
@@ -124,7 +131,12 @@ export function readProjectDeliverableQuery(
  * a strongly consistent read, and its deliverables are read only while the canonical Work Item is
  * in the Team, assigned to the Project, not archived, and readable by the principal. Work Item
  * deliverables are read only when the principal holds `work-items.read` at the Project; Project
- * files need only the route's file access, and pinned Document versions only the Document ACL.
+ * files need only the route's file access, and pinned Document versions the Document ACL together
+ * with the Documents permissions re-evaluated at the Document's own scope, because this route is
+ * authorized with `files.read`.
+ *
+ * The pinned versions a bounded read leaves out are reported as `pinnedVersionsTruncated` instead
+ * of being presented as the whole list.
  *
  * Reads of the provider are never made here: a pull request carries the verification stored by the
  * Work Item's own artifact status read, or an unverified status when none is stored yet.
@@ -171,16 +183,18 @@ export async function listProjectDeliverables(
     },
   )
   const issues = canonical.filter((issue) => issue !== undefined)
-  const documentVersions = query.cursor || !includesDeliverableKind(query.kind, 'document-version')
-    ? []
+  const pinnedVersions = query.cursor || !includesDeliverableKind(query.kind, 'document-version')
+    ? { candidates: [], truncated: false }
     : await readPinnedDocumentVersionDeliverables(
         principal,
+        context,
         projectOwner,
         actor,
         canReadWorkItems
           ? createDocumentApprovalWorkItemReader(principal.directoryId, teamId, isReadable)
           : undefined,
       )
+  const documentVersions = pinnedVersions.candidates
   const milestones = await readDeliverableMilestoneIds(principal, [
     ...issues,
     ...documentVersions.map((candidate) => candidate.approvalWorkItem).filter((issue) => issue !== undefined),
@@ -197,6 +211,7 @@ export async function listProjectDeliverables(
       ...workItemDeliverables.flat(),
     ], query),
     ...(page.nextCursor ? { nextCursor: page.nextCursor } : {}),
+    ...(pinnedVersions.truncated ? { pinnedVersionsTruncated: true as const } : {}),
   }
 }
 
@@ -336,60 +351,158 @@ type PinnedDocumentVersionCandidate = {
   approvalWorkItem?: TeamIssueResponseItem
 }
 
+/** The Project's pinned version rows and whether a read bound left some of them out. */
+type PinnedDocumentVersionDeliverables = {
+  /** The rows that were read. */
+  candidates: PinnedDocumentVersionCandidate[]
+  /** Whether a Document or a pinned version was left unread by a bound. */
+  truncated: boolean
+}
+
 /**
  * Reads the pinned versions of the Project's Documents that the principal may read, with the
  * approval of each version.
  *
  * The read is bounded: at most {@link PROJECT_DELIVERABLE_DOCUMENT_LIMIT} Documents of the Project
  * and at most {@link PROJECT_DELIVERABLE_PINNED_VERSION_LIMIT} pinned versions of each of them are
- * read. Approvals are read only for Documents that have a pinned version.
+ * read. Approvals are read only for Documents that have a pinned version. A bound that left a
+ * Document or a pinned version unread is reported, so the caller does not show a short list as the
+ * whole one.
  *
  * @param principal - Authenticated Workspace principal.
+ * @param context - Team permission context the Project access was resolved from.
  * @param owner - Project the Documents are scoped to.
  * @param actor - Actor whose guest access filters the approval rows.
  * @param readApprovalWorkItem - Authorizes the Work Item of one approval, or `undefined` when the
  *   principal cannot read the Project's Work Items and no approval is shown.
- * @returns The pinned version rows with their approval Work Item.
+ * @returns The pinned version rows with their approval Work Item, and the truncation.
  */
 async function readPinnedDocumentVersionDeliverables(
   principal: WorkspacePrincipal,
+  context: TeamPermissionContext,
   owner: ProjectDeliverableOwner & { kind: 'project' },
   actor: FileProofingActor,
   readApprovalWorkItem: ((approval: ApprovalRequest) => Promise<TeamIssueResponseItem | undefined>) | undefined,
-): Promise<PinnedDocumentVersionCandidate[]> {
-  const access = toDocumentAccessContext(await toDocumentApiPrincipal(principal))
-  const tree = await workItemDependencies.documents.list({
-    workspaceId: principal.directoryId,
-    access,
-    scope: { type: 'project', projectId: owner.projectId },
-    limit: PROJECT_DELIVERABLE_DOCUMENT_LIMIT,
-  })
-  const documents = tree.nodes.filter((node) => node.kind !== 'folder' && node.archivedAt === undefined)
+): Promise<PinnedDocumentVersionDeliverables> {
+  const access = await readDeliverableDocumentAccess(principal, context)
+  const documents = await readProjectDocuments(principal.directoryId, owner.projectId, access)
   const candidates = await mapInOrderWithConcurrency(
-    documents,
+    documents.nodes,
     DELIVERABLE_SCOPE_READ_CONCURRENCY,
     async (document) => {
-      const versions = await readPinnedVersions(principal.directoryId, document.id, access)
-      if (versions.length === 0) return []
+      const pinned = await readPinnedVersions(principal.directoryId, document.id, access)
+      if (pinned.versions.length === 0) return { rows: [], truncated: pinned.truncated === true }
       const approvals = await workItemDependencies.fileProofing.listDocumentApprovals(
         principal.directoryId,
         document.id,
         actor,
       )
-      return await mapInOrderWithConcurrency(
-        versions,
-        DELIVERABLE_SCOPE_READ_CONCURRENCY,
-        async (version) => toPinnedDocumentVersionCandidate(
-          owner,
-          document.title,
-          version,
-          approvals,
-          readApprovalWorkItem,
+      return {
+        rows: await mapInOrderWithConcurrency(
+          pinned.versions,
+          DELIVERABLE_SCOPE_READ_CONCURRENCY,
+          async (version) => toPinnedDocumentVersionCandidate(
+            owner,
+            document.title,
+            version,
+            approvals,
+            readApprovalWorkItem,
+          ),
         ),
-      )
+        truncated: pinned.truncated === true,
+      }
     },
   )
-  return candidates.flat()
+  return {
+    candidates: candidates.flatMap((read) => read.rows),
+    truncated: documents.truncated || candidates.some((read) => read.truncated),
+  }
+}
+
+/**
+ * Builds the Documents access context of the deliverables page.
+ *
+ * The route is authorized with `files.read`, so an Enterprise principal's Project access entries
+ * describe its file access, not its Document access. The Documents permissions are re-evaluated at
+ * each scope the same way Workspace search and the notification list do, so a pinned version needs
+ * `documents.read` at its Project. A principal without Enterprise permissions keeps the Project
+ * roles of its Documents principal.
+ *
+ * @param principal - Authenticated Workspace principal.
+ * @param context - Team permission context the Project access was resolved from.
+ * @returns The access context the Documents reads are made with.
+ */
+async function readDeliverableDocumentAccess(
+  principal: WorkspacePrincipal,
+  context: TeamPermissionContext,
+): Promise<DocumentAccessContext> {
+  const principalAccess = toDocumentAccessContext(await toDocumentApiPrincipal(principal))
+  const scopeAccess = resolveEnterpriseDocumentScopeAccess(principal, context.directory)
+  if (scopeAccess === undefined) return principalAccess
+  // Every scope field comes from the Documents evaluation, so no file-route role is left behind.
+  return {
+    memberKey: principalAccess.memberKey,
+    workspaceRole: principalAccess.workspaceRole,
+    ...(principalAccess.isSystemAdmin === undefined
+      ? {}
+      : { isSystemAdmin: principalAccess.isSystemAdmin }),
+    ...(principalAccess.authorizationSnapshots === undefined
+      ? {}
+      : { authorizationSnapshots: principalAccess.authorizationSnapshots }),
+    ...scopeAccess,
+  }
+}
+
+/** The Project's readable Documents and whether a read bound left some of them out. */
+type ProjectDocumentPages = {
+  /** Documents of the Project that hold content, newest page order kept. */
+  nodes: DocumentNode[]
+  /** Whether the Document budget or the page budget stopped the read early. */
+  truncated: boolean
+}
+
+/**
+ * Reads the Project's readable Documents, following the Document tree cursor.
+ *
+ * The tree reads the Workspace-wide Document partition and filters by scope and ACL afterwards, so
+ * one page can hold no Document of the Project at all. The cursor is followed until
+ * {@link PROJECT_DELIVERABLE_DOCUMENT_LIMIT} Documents of the Project are collected, the tree ends,
+ * or {@link PROJECT_DELIVERABLE_DOCUMENT_PAGE_LIMIT} pages are read; the last two bounds are
+ * reported instead of being presented as the whole list. Folders and archived Documents are left
+ * out, because they carry no pinned version of their own.
+ *
+ * @param workspaceId - Workspace that owns the Documents.
+ * @param projectId - Project the Documents are scoped to.
+ * @param access - Documents access context of the principal.
+ * @returns The Documents to read pinned versions of, and the truncation.
+ */
+async function readProjectDocuments(
+  workspaceId: string,
+  projectId: string,
+  access: DocumentAccessContext,
+): Promise<ProjectDocumentPages> {
+  const nodes: DocumentNode[] = []
+  let cursor: string | undefined
+  for (let page = 0; page < PROJECT_DELIVERABLE_DOCUMENT_PAGE_LIMIT; page += 1) {
+    const tree = await workItemDependencies.documents.list({
+      workspaceId,
+      access,
+      scope: { type: 'project', projectId },
+      limit: PROJECT_DELIVERABLE_DOCUMENT_LIMIT,
+      ...(cursor ? { cursor } : {}),
+    })
+    for (const node of tree.nodes) {
+      if (node.kind === 'folder' || node.archivedAt !== undefined) continue
+      nodes.push(node)
+      // One Document past the budget proves the budget, not the tree, ended the list.
+      if (nodes.length > PROJECT_DELIVERABLE_DOCUMENT_LIMIT) {
+        return { nodes: nodes.slice(0, PROJECT_DELIVERABLE_DOCUMENT_LIMIT), truncated: true }
+      }
+    }
+    cursor = tree.nextCursor
+    if (cursor === undefined) return { nodes, truncated: false }
+  }
+  return { nodes, truncated: true }
 }
 
 /**
@@ -399,13 +512,13 @@ async function readPinnedDocumentVersionDeliverables(
  * @param workspaceId - Workspace that owns the Document.
  * @param documentId - Document whose pinned versions are read.
  * @param access - Documents access context of the principal.
- * @returns The pinned versions, newest revision first.
+ * @returns The pinned versions, newest revision first, and whether older ones stayed unread.
  */
 async function readPinnedVersions(
   workspaceId: string,
   documentId: string,
   access: DocumentAccessContext,
-): Promise<DocumentVersion[]> {
+): Promise<PinnedDocumentVersionsResponse> {
   try {
     return await workItemDependencies.documents.listPinnedVersions({
       workspaceId,
@@ -414,7 +527,9 @@ async function readPinnedVersions(
       limit: PROJECT_DELIVERABLE_PINNED_VERSION_LIMIT,
     })
   } catch (error) {
-    if (error instanceof DocumentError && (error.status === 403 || error.status === 404)) return []
+    if (error instanceof DocumentError && (error.status === 403 || error.status === 404)) {
+      return { versions: [] }
+    }
     throw error
   }
 }

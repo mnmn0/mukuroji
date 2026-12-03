@@ -344,6 +344,31 @@ describe('Project deliverables', () => {
     expect(unscopedHtml).not.toContain('No deliverables match the filters.')
   })
 
+  test('says so when the server left pinned versions out of the page', async () => {
+    globalThis.fetch = (async () => new Response(JSON.stringify({
+      deliverables: projectDeliverableFixtures,
+      pinnedVersionsTruncated: true,
+    }))) as typeof fetch
+
+    const page = await getProjectDeliverables('core', 'refero', 'token', {
+      approval: 'all',
+      kind: 'all',
+      unresolvedOnly: false,
+    })
+    expect(page.pinnedVersionsTruncated).toBe(true)
+
+    const html = renderDeliverablesPanel({
+      ...projectDeliverablesControllerFixture,
+      hasMore: false,
+      hasTruncatedPinnedVersions: true,
+    })
+    expect(html).toContain('data-testid="deliverables-pinned-versions-truncated"')
+    expect(html).toContain('Some pinned versions are not shown')
+    // A complete page says nothing about pinned versions.
+    expect(renderDeliverablesPanel({ ...projectDeliverablesControllerFixture, hasMore: false }))
+      .not.toContain('Some pinned versions are not shown')
+  })
+
   test('reloads the files and the deliverables after a new annotation', async () => {
     const requests: string[] = []
     globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {

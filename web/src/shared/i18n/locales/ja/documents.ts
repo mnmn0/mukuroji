@@ -101,6 +101,7 @@ export const documentsMessages = {
   'files.deliverables.loadMore': 'さらに読み込む',
   'files.deliverables.loadingMore': '読み込んでいます…',
   'files.deliverables.moreHint': 'ほかのタスクの成果物があります。',
+  'files.deliverables.pinnedVersionsTruncated': 'ドキュメントが多いため、固定した版の一部を表示していません。',
   'files.error.load': 'ファイルと承認を取得できませんでした。',
   'files.error.request': 'ファイル操作を完了できませんでした。',
   'files.error.upload': 'ファイルをアップロードできませんでした。',

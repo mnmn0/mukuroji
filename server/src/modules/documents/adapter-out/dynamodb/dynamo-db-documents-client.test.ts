@@ -1828,24 +1828,35 @@ test('reads the pinned versions of a Document within a bounded page budget', asy
     access: ownerAccess,
   })
   // Only pinned versions come back, newest first, however long the history is.
-  expect(pinned.map(({ revision, name }) => ({ revision, name })))
+  expect(pinned.versions.map(({ revision, name }) => ({ revision, name })))
     .toEqual([{ revision: 5, name: 'v5.0' }, { revision: 2, name: 'v2.0' }])
+  // The whole history was read, so nothing is hidden.
+  expect(pinned.truncated).toBeUndefined()
 
+  // A limit that cuts the list short says so instead of reading as the whole history.
   expect(await client.listPinnedVersions({
     workspaceId: 'workspace-1',
     documentId: created.id,
     access: ownerAccess,
     limit: 1,
-  })).toHaveLength(1)
-
-  // A page that filters out every row still costs a page of the budget, so a pin older than the
-  // budget is not read. The list stays bounded instead of walking the whole history.
-  memory.setQueryPageSize(1)
+  })).toMatchObject({ truncated: true })
   expect((await client.listPinnedVersions({
     workspaceId: 'workspace-1',
     documentId: created.id,
     access: ownerAccess,
-  })).map(({ revision }) => revision)).toEqual([5])
+    limit: 1,
+  })).versions).toHaveLength(1)
+
+  // A page that filters out every row still costs a page of the budget, so a pin older than the
+  // budget is not read. The list stays bounded, and reports that it did not reach the end.
+  memory.setQueryPageSize(1)
+  const bounded = await client.listPinnedVersions({
+    workspaceId: 'workspace-1',
+    documentId: created.id,
+    access: ownerAccess,
+  })
+  expect(bounded.versions.map(({ revision }) => revision)).toEqual([5])
+  expect(bounded.truncated).toBe(true)
   memory.setQueryPageSize(Number.POSITIVE_INFINITY)
 
   // A reader who cannot open the Document reads no pinned version of it.
@@ -1866,7 +1877,7 @@ test('reads the pinned versions of a Document within a bounded page budget', asy
     workspaceId: 'workspace-1',
     documentId: created.id,
     access: ownerAccess,
-  })).map(({ revision }) => revision)).toEqual([2])
+  })).versions.map(({ revision }) => revision)).toEqual([2])
 })
 
 test('replays a retried version pin without overwriting a later rename', async () => {

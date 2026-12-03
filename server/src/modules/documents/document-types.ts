@@ -16,6 +16,7 @@ import type {
   DocumentRelation,
   DocumentRelationTarget,
   DocumentScope,
+  DocumentVersion,
   WhiteboardContent,
 } from '@mukuroji/contracts'
 import type { MutationAuditContext } from '../audit'
@@ -327,6 +328,20 @@ export type ListPinnedDocumentVersionsRequest = {
   access: DocumentAccessContext
   /** 返す固定 version の最大数です。 */
   limit?: number
+}
+
+/**
+ * 名前を付けて固定した version の読み取り結果です。
+ */
+export type PinnedDocumentVersionsResponse = {
+  /** 固定した version です。新しい revision 順に並びます。 */
+  versions: DocumentVersion[]
+  /**
+   * `limit` を超える固定 version が残っている、または Query page 予算で history を読み切らな
+   * かったときだけ `true` です。上限到達を成功として隠さず、返していない古い固定 version が
+   * あることを呼び出し元へ伝えます。
+   */
+  truncated?: true
 }
 
 /**

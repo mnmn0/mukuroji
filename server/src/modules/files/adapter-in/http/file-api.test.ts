@@ -15,13 +15,20 @@ const {
   resetTestApp,
   setTestAppDependencies,
 } = createApiTestHarness()
-import { createDefaultDueDateWorkItemSchedule, DOCUMENT_SCHEMA_VERSION } from '@mukuroji/contracts'
+import {
+  createDefaultDueDateWorkItemSchedule,
+  DOCUMENT_SCHEMA_VERSION,
+  PROJECT_DELIVERABLE_DOCUMENT_LIMIT,
+  PROJECT_DELIVERABLE_DOCUMENT_PAGE_LIMIT,
+} from '@mukuroji/contracts'
 import type {
   ApprovalRequest,
   DocumentNode,
   DocumentVersion,
   EnterpriseCustomRole,
+  EnterprisePermissionId,
 } from '@mukuroji/contracts'
+import { resolveDocumentCapabilities } from '../../../documents/domain/document-access'
 import {
   InMemoryAgentRunArtifactStatusStore,
   InMemoryAgentRunStore,
@@ -1402,7 +1409,9 @@ test('lists files, pinned Document versions, and reported pull requests in one p
       },
       async listPinnedVersions(input) {
         documentReads.push(input.documentId)
-        return [createPinnedDocumentVersionFixture(input.documentId, 'v1.0 承認版', '2026-07-11T00:00:00.000Z')]
+        return {
+          versions: [createPinnedDocumentVersionFixture(input.documentId, 'v1.0 承認版', '2026-07-11T00:00:00.000Z')],
+        }
       },
     }),
     fileProofing: createFileProofingStub({
@@ -1469,7 +1478,7 @@ test('filters deliverables by kind and keeps pull requests out of the decided ap
         return { nodes: [createProjectDocumentNodeFixture('design-doc', '設計書')] }
       },
       async listPinnedVersions(input) {
-        return [createPinnedDocumentVersionFixture(input.documentId, 'v1.0', '2026-07-11T00:00:00.000Z')]
+        return { versions: [createPinnedDocumentVersionFixture(input.documentId, 'v1.0', '2026-07-11T00:00:00.000Z')] }
       },
     }),
     fileProofing: createFileProofingStub({
@@ -1532,7 +1541,7 @@ test('shows no approval of a pinned version whose Work Item the caller cannot re
         return { nodes: [createProjectDocumentNodeFixture('design-doc', '設計書')] }
       },
       async listPinnedVersions(input) {
-        return [createPinnedDocumentVersionFixture(input.documentId, 'v1.0', '2026-07-11T00:00:00.000Z')]
+        return { versions: [createPinnedDocumentVersionFixture(input.documentId, 'v1.0', '2026-07-11T00:00:00.000Z')] }
       },
     }),
     fileProofing: createFileProofingStub({
@@ -1563,6 +1572,249 @@ test('shows no approval of a pinned version whose Work Item the caller cannot re
   expect(body.deliverables).toHaveLength(1)
   expect(body.deliverables[0]).toMatchObject({ kind: 'document-version', approvalState: 'none' })
   expect(body.deliverables[0]?.approvalId).toBeUndefined()
+})
+
+/** Body of a deliverables page read by the truncation and Document permission tests. */
+type DeliverablePageBody = {
+  /** Rows of the page. */
+  deliverables: DeliverableRowBody[]
+  /** Whether a read bound left pinned versions out. */
+  pinnedVersionsTruncated?: boolean
+}
+
+/**
+ * Reads one Project deliverables page.
+ *
+ * @param query - Query string appended to the deliverables path.
+ * @returns The response status and body.
+ */
+async function readDeliverablePage(query = '?kind=document-version') {
+  const response = await app.request(`/api/teams/core-team/projects/refero/deliverables${query}`, {
+    headers: { Authorization: 'Bearer test-token' },
+  })
+  return { status: response.status, body: await response.json() as DeliverablePageBody }
+}
+
+test('follows the Document tree cursor instead of dropping a Project whose Documents sit on a later page', async () => {
+  configureFakeProjectClients(true, { role: 'member' })
+  const cursors: Array<string | undefined> = []
+  setTestAppDependencies({
+    agentRuns: new InMemoryAgentRunStore(),
+    documents: createDocumentFake({
+      async list(input) {
+        cursors.push(input.cursor)
+        // The tree reads the Workspace-wide Document partition and filters by scope afterwards,
+        // so a page can hold no Document of the Project at all.
+        return input.cursor === undefined
+          ? { nodes: [], nextCursor: 'tree-page-2' }
+          : { nodes: [createProjectDocumentNodeFixture('design-doc', '設計書')] }
+      },
+      async listPinnedVersions(input) {
+        return { versions: [createPinnedDocumentVersionFixture(input.documentId, 'v1.0', '2026-07-11T00:00:00.000Z')] }
+      },
+    }),
+    fileProofing: createFileProofingStub({
+      async listDeliverables() {
+        return []
+      },
+      async listDocumentApprovals() {
+        return []
+      },
+    }),
+  })
+
+  const { status, body } = await readDeliverablePage()
+
+  expect(status).toBe(200)
+  expect(cursors).toEqual([undefined, 'tree-page-2'])
+  expect(body.deliverables.map((deliverable) => deliverable.documentId)).toEqual(['design-doc'])
+  // The tree ended, so the list is complete.
+  expect(body.pinnedVersionsTruncated).toBeUndefined()
+})
+
+test('reports the pinned versions the Document, page, and version budgets leave out', async () => {
+  const documentNodes = Array.from(
+    { length: PROJECT_DELIVERABLE_DOCUMENT_LIMIT + 1 },
+    (_unused, index) => createProjectDocumentNodeFixture(`design-doc-${index}`, `設計書 ${index}`),
+  )
+  const fileProofing = createFileProofingStub({
+    async listDeliverables() {
+      return []
+    },
+    async listDocumentApprovals() {
+      return []
+    },
+  })
+
+  // The Document budget stops the read while the tree still holds Documents of the Project.
+  configureFakeProjectClients(true, { role: 'member' })
+  setTestAppDependencies({
+    agentRuns: new InMemoryAgentRunStore(),
+    documents: createDocumentFake({
+      async list() {
+        return { nodes: documentNodes }
+      },
+      async listPinnedVersions(input) {
+        return { versions: [createPinnedDocumentVersionFixture(input.documentId, 'v1.0', '2026-07-11T00:00:00.000Z')] }
+      },
+    }),
+    fileProofing,
+  })
+  const overBudget = await readDeliverablePage()
+  expect(overBudget.body.deliverables).toHaveLength(PROJECT_DELIVERABLE_DOCUMENT_LIMIT)
+  expect(overBudget.body.pinnedVersionsTruncated).toBe(true)
+  resetTestApp()
+
+  // A tree that never ends costs the page budget, and the short result is not reported as complete.
+  configureFakeProjectClients(true, { role: 'member' })
+  const treePages: Array<string | undefined> = []
+  setTestAppDependencies({
+    agentRuns: new InMemoryAgentRunStore(),
+    documents: createDocumentFake({
+      async list(input) {
+        treePages.push(input.cursor)
+        return { nodes: [], nextCursor: `tree-page-${treePages.length + 1}` }
+      },
+    }),
+    fileProofing,
+  })
+  const pageBound = await readDeliverablePage()
+  expect(treePages).toHaveLength(PROJECT_DELIVERABLE_DOCUMENT_PAGE_LIMIT)
+  expect(pageBound.body.deliverables).toEqual([])
+  expect(pageBound.body.pinnedVersionsTruncated).toBe(true)
+  resetTestApp()
+
+  // The store says it stopped inside one Document's history, and the page passes that on.
+  configureFakeProjectClients(true, { role: 'member' })
+  setTestAppDependencies({
+    agentRuns: new InMemoryAgentRunStore(),
+    documents: createDocumentFake({
+      async list() {
+        return { nodes: [createProjectDocumentNodeFixture('design-doc', '設計書')] }
+      },
+      async listPinnedVersions(input) {
+        return {
+          versions: [createPinnedDocumentVersionFixture(input.documentId, 'v1.0', '2026-07-11T00:00:00.000Z')],
+          truncated: true as const,
+        }
+      },
+    }),
+    fileProofing,
+  })
+  const versionBound = await readDeliverablePage()
+  expect(versionBound.body.deliverables).toHaveLength(1)
+  expect(versionBound.body.pinnedVersionsTruncated).toBe(true)
+})
+
+test('hides pinned versions from an Enterprise role that reads files but not Documents', async () => {
+  const workspaceId = 'user#demo@example.com'
+  /**
+   * Assigns one Enterprise custom role with the given permissions to the caller at the Project.
+   *
+   * @param permissions - Permissions of the custom role.
+   * @returns The configured Enterprise identity client.
+   */
+  const createIdentity = (permissions: EnterprisePermissionId[]) => {
+    const identity = new InMemoryEnterpriseIdentityClient()
+    const readIdentity = identity.getSnapshot.bind(identity)
+    const role: EnterpriseCustomRole = {
+      workspaceId,
+      roleId: 'custom:deliverables-reader',
+      name: 'Deliverables reader',
+      permissions,
+      guestAssignable: false,
+      revision: 1,
+      createdAt: '2026-08-01T00:00:00.000Z',
+      updatedAt: '2026-08-01T00:00:00.000Z',
+    }
+    identity.getSnapshot = async (id) => ({
+      ...await readIdentity(id),
+      roleAssignments: [{
+        workspaceId,
+        assignmentId: 'deliverables-reader',
+        principalKind: 'member',
+        principalId: 'demo@example.com',
+        roleId: role.roleId,
+        scope: { workspaceId, kind: 'project', targetId: 'refero', parentTeamId: 'core-team' },
+        source: 'direct',
+      }],
+      customRoles: [role],
+    })
+    return identity
+  }
+  const filePermissions: EnterprisePermissionId[] = [
+    'teams.read',
+    'projects.read',
+    'work-items.read',
+    'files.read',
+  ]
+  const cases = [
+    { permissions: filePermissions, documentIds: [] },
+    { permissions: [...filePermissions, 'documents.read'], documentIds: ['design-doc'] },
+  ] as ReadonlyArray<{
+    /** Permissions of the caller's Enterprise custom role. */
+    permissions: EnterprisePermissionId[]
+    /** Documents whose pinned versions the page returns. */
+    documentIds: readonly string[]
+  }>
+
+  for (const { permissions, documentIds } of cases) {
+    configureFakeProjectClients(true, { role: 'member' })
+    setTestAppDependencies({
+      agentRuns: new InMemoryAgentRunStore(),
+      enterpriseIdentity: createIdentity(permissions),
+      documents: createDocumentFake({
+        async list(input) {
+          // The Document inherits the Project ACL, so it is read with the same rule as the store.
+          const capabilities = resolveDocumentCapabilities({
+            principal: {
+              memberKey: input.access.memberKey,
+              workspaceRole: input.access.workspaceRole,
+              isSystemAdmin: input.access.isSystemAdmin === true,
+            },
+            document: {
+              permission: { mode: 'inherit', memberGrants: [] },
+              scope: { type: 'project', projectId: 'refero' },
+            },
+            ...(input.access.projectRoles?.refero === undefined
+              ? {}
+              : { projectRole: input.access.projectRoles.refero }),
+            ...(input.access.restrictToAuthorizedScopes === undefined
+              ? {}
+              : { restrictToAuthorizedScopes: input.access.restrictToAuthorizedScopes }),
+          })
+          return {
+            nodes: capabilities.canView ? [createProjectDocumentNodeFixture('design-doc', '設計書')] : [],
+          }
+        },
+        async listPinnedVersions(input) {
+          return { versions: [createPinnedDocumentVersionFixture(input.documentId, 'v1.0', '2026-07-11T00:00:00.000Z')] }
+        },
+      }),
+      fileProofing: createFileProofingStub({
+        async listDeliverables(scope) {
+          return scope.kind === 'project'
+            ? [createDeliverableSummaryFixture('project-file', 'approved', '2026-07-10T00:00:00.000Z')]
+            : []
+        },
+        async listDocumentApprovals() {
+          return []
+        },
+      }),
+    })
+
+    const { status, body } = await readDeliverablePage('')
+
+    expect(status).toBe(200)
+    // The route is authorized with files.read, so the Project file is returned either way.
+    expect(body.deliverables.filter((deliverable) => deliverable.kind === 'file')).toHaveLength(1)
+    expect(
+      body.deliverables
+        .filter((deliverable) => deliverable.kind === 'document-version')
+        .map((deliverable) => deliverable.documentId),
+    ).toEqual([...documentIds])
+    resetTestApp()
+  }
 })
 
 test('requests approval of a Project file without a Work Item completion target', async () => {

@@ -174,7 +174,8 @@ export function ProjectDeliverablesPanel({
 }
 
 /**
- * Renders the loading, error, empty, or table state of the deliverables list.
+ * Renders the loading, error, empty, or table state of the deliverables list, with a note when a
+ * read bound left pinned Document versions out of the page.
  *
  * @param props - List controller, locale, and translator.
  * @returns The list body.
@@ -215,6 +216,14 @@ function ProjectDeliverablesBody({
 
   return (
     <div className="px-5 py-4">
+      {controller.hasTruncatedPinnedVersions ? (
+        <p
+          className="mb-3 text-sm font-medium text-[var(--workbench-muted)]"
+          data-testid="deliverables-pinned-versions-truncated"
+        >
+          {t('files.deliverables.pinnedVersionsTruncated')}
+        </p>
+      ) : null}
       {controller.deliverables.length === 0 ? (
         <p className="text-sm font-medium text-[var(--workbench-muted)]">{t('files.deliverables.empty')}</p>
       ) : (

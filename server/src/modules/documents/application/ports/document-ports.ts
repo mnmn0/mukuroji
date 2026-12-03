@@ -33,6 +33,7 @@ import type {
   ListPinnedDocumentVersionsRequest,
   ListRecentDocumentsRequest,
   PinDocumentVersionRequest,
+  PinnedDocumentVersionsResponse,
   PrepareDocumentOperationsResponse,
   RenderedDocumentExport,
   ResolvedDocumentPublicShare,
@@ -223,12 +224,13 @@ export interface DocumentVersionsPort {
    * Returns the named, pinned versions of one Document, newest revision first.
    *
    * Only pinned versions are returned, so the result is the Document's deliverable versions
-   * however long its history is.
+   * however long its history is. The read is bounded, so the result says whether the bound left
+   * older pinned versions unread instead of reporting a short list as the whole history.
    *
    * @param input - Document, viewer access, and result limit.
-   * @returns The pinned versions, at most `limit` of them.
+   * @returns The pinned versions, at most `limit` of them, with the truncation indicator.
    */
-  listPinnedVersions(input: ListPinnedDocumentVersionsRequest): Promise<DocumentVersion[]>
+  listPinnedVersions(input: ListPinnedDocumentVersionsRequest): Promise<PinnedDocumentVersionsResponse>
   /**
    * Restores a historical version as a new current revision.
    *
