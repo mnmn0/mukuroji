@@ -202,6 +202,7 @@ describe('ProjectClosureView', () => {
     expect(html).toContain('ほかに 3 件の終わっていない仕事')
     expect(html).toContain('data-testid="project-closure-records-reload"')
     expect(html).toContain('data-testid="project-closure-work-items-unavailable"')
+    expect(html).toContain('data-testid="project-closure-work-items-reload"')
     expect(html).toMatch(/data-testid="project-closure-draft"[^>]*disabled=""|disabled=""[^>]*data-testid="project-closure-draft"/u)
   })
 

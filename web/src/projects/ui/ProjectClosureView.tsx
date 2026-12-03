@@ -246,9 +246,12 @@ export function ProjectClosureView(props: ProjectClosureViewProps) {
           {t('projects.closure.unfinished').replace('{count}', String(form.unfinished.length))}
         </h2>
         {props.workItemsUnavailable ? (
-          <p className="text-sm font-medium text-fg-505967" data-testid="project-closure-work-items-unavailable" role="status">
-            {t('projects.closure.unfinished.unavailable')}
-          </p>
+          <div className="flex flex-wrap items-center gap-2" data-testid="project-closure-work-items-unavailable" role="status">
+            <p className="text-sm font-medium text-fg-505967">{t('projects.closure.unfinished.unavailable')}</p>
+            <button className="workbench-button-secondary min-h-11 px-3" data-testid="project-closure-work-items-reload" type="button" onClick={props.onReloadRecords}>
+              {t('projects.closure.reload')}
+            </button>
+          </div>
         ) : null}
         {props.unlistedUnfinishedCount > 0 ? (
           <p className="rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-sm font-semibold text-fg-amber-900" data-testid="project-closure-unfinished-overflow" role="status">
