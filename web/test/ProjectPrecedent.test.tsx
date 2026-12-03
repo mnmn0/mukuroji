@@ -1,7 +1,8 @@
-import { describe, expect, test } from 'bun:test'
+import { afterEach, describe, expect, test } from 'bun:test'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { MemoryRouter } from 'react-router'
 import {
+  getProjectPrecedent,
   parseProjectPrecedentResponse,
   ProjectPrecedentApiError,
 } from '../src/features/precedents/api/projectPrecedent'
@@ -71,6 +72,27 @@ describe('ProjectPrecedentView', () => {
 
   test('shows the state instead of a procedure', () => {
     expect(render({ state: 'not-found' })).toContain('読む権限がありません')
+  })
+
+  test('offers to read again only after a failed read', () => {
+    expect(render({ state: 'error', onRetry: () => undefined })).toContain('もう一度読む')
+    expect(render({ state: 'not-found', onRetry: () => undefined })).not.toContain('もう一度読む')
+  })
+})
+
+const originalFetch = globalThis.fetch
+
+afterEach(() => {
+  globalThis.fetch = originalFetch
+})
+
+describe('getProjectPrecedent', () => {
+  test('keeps the session-policy code of a refusal for the session guard', async () => {
+    const fakeFetch: typeof fetch = async () => Response.json({ code: 'EnterpriseSessionIpDenied' }, { status: 403 })
+    globalThis.fetch = fakeFetch
+    const error = await getProjectPrecedent('token', 'core', 'billing').catch((caught: unknown) => caught)
+    expect(error).toBeInstanceOf(ProjectPrecedentApiError)
+    expect(error).toMatchObject({ status: 403, code: 'EnterpriseSessionIpDenied' })
   })
 })
 

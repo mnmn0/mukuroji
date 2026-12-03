@@ -38,6 +38,7 @@ export function ProjectPrecedentPage() {
       <div className="px-[clamp(16px,3vw,34px)] py-5">
         <ProjectPrecedentView
           backHref={createPrecedentsPath()}
+          onRetry={() => void read.mutate()}
           locale={workspace.locale}
           state={state}
           t={t}

@@ -23,6 +23,8 @@ export type ProjectPrecedentViewProps = {
   state?: ProjectPrecedentViewState
   /** Address of the precedent search to go back to. */
   backHref: string
+  /** Reads the procedure again after a failed read, shown with the error. */
+  onRetry?: () => void
   /** Locale used for dates. */
   locale: Locale
   /** Localized message resolver. */
@@ -44,10 +46,10 @@ const stateKeys: Record<ProjectPrecedentViewState, MessageKey> = {
  * Renders how a past Project went: its steps in order, what each ran into and decided, what it
  * left, and who worked on it and is still here to ask.
  *
- * @param props - Procedure or state, back link, locale, and copy.
+ * @param props - Procedure or state, back link, retry, locale, and copy.
  * @returns The procedure screen.
  */
-export function ProjectPrecedentView({ backHref, locale, procedure, state, t }: ProjectPrecedentViewProps) {
+export function ProjectPrecedentView({ backHref, locale, onRetry, procedure, state, t }: ProjectPrecedentViewProps) {
   const headingId = useId()
   return (
     <section aria-labelledby={headingId} className="mx-auto grid w-full max-w-[960px] gap-5">
@@ -63,12 +65,23 @@ export function ProjectPrecedentView({ backHref, locale, procedure, state, t }: 
         </h2>
       </div>
       {procedure ? <ProcedureBody locale={locale} procedure={procedure} t={t} /> : (
-        <p
-          className="text-app-body text-[var(--workbench-muted)]"
-          role={state === 'loading' ? 'status' : 'alert'}
-        >
-          {t(stateKeys[state ?? 'loading'])}
-        </p>
+        <div className="grid gap-2">
+          <p
+            className="text-app-body text-[var(--workbench-muted)]"
+            role={state === 'loading' ? 'status' : 'alert'}
+          >
+            {t(stateKeys[state ?? 'loading'])}
+          </p>
+          {state === 'error' && onRetry ? (
+            <button
+              className="workbench-button-secondary min-h-[44px] w-fit px-4"
+              onClick={onRetry}
+              type="button"
+            >
+              {t('precedent.retry')}
+            </button>
+          ) : null}
+        </div>
       )}
     </section>
   )
