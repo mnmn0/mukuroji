@@ -190,6 +190,7 @@ export function parseProjectPrecedentResponse(value: unknown): ProjectPrecedentR
       stumbles: list(value.unplaced.stumbles, parseStumble),
       decisions: list(value.unplaced.decisions, parseDecision),
       updates: list(value.unplaced.updates, parseUpdate),
+      deliverables: list(value.unplaced.deliverables, parseDeliverable),
     },
     members: list(value.members, parseMember),
     ...(value.incomplete === true ? { incomplete: true as const } : {}),

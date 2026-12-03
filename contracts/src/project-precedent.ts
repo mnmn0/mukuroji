@@ -130,6 +130,8 @@ export type ProjectPrecedentUnplaced = {
   decisions: ProjectPrecedentDecision[]
   /** Status updates published outside every step. */
   updates: ProjectPrecedentUpdate[]
+  /** Links left on Work Items outside every step, such as the single top that holds the steps. */
+  deliverables: ProjectPrecedentDeliverable[]
 }
 
 /** Response of `GET /api/teams/{teamId}/projects/{projectId}/precedent`. */

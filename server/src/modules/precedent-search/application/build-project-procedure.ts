@@ -21,8 +21,6 @@ export type ProcedureWorkItemSource = {
   title: string
   /** Parent Work Item ID among the Project's readable Work Items, or `null` at the top. */
   parentId: string | null
-  /** Outline depth among the readable Work Items. */
-  depth: number
   /** WBS number. */
   wbsNumber: string
   /** Status category. */
@@ -146,7 +144,15 @@ type DraftStep = {
  */
 export function buildProjectProcedure(sources: ProcedureSources): ProjectProcedure {
   const drafts = draftSteps(sources)
-  const unplaced: ProjectPrecedentUnplaced = { stumbles: [], decisions: [], updates: [] }
+  const stepped = new Set(drafts.flatMap((draft) => [...draft.ids]))
+  const unplaced: ProjectPrecedentUnplaced = {
+    stumbles: [],
+    decisions: [],
+    updates: [],
+    deliverables: sources.workItems
+      .filter((workItem) => !stepped.has(workItem.id))
+      .flatMap((workItem) => toDeliverables(sources, workItem.id)),
+  }
 
   for (const decision of [...sources.decisions].sort((left, right) => left.decidedAt.localeCompare(right.decidedAt))) {
     const target = findStep(drafts, decision.relatedWorkItemIds, decision.decidedAt)
@@ -237,19 +243,21 @@ function draftSteps(sources: ProcedureSources): DraftStep[] {
 }
 
 /**
- * Reads a Work Item and its descendants from a depth-first list.
+ * Reads a Work Item and its descendants by the retained parent links, so a Work Item whose
+ * parent could not be read is not taken for a descendant of whatever precedes it.
  *
- * @param workItems - Work Items in depth-first order.
+ * @param workItems - Work Items in depth-first order, each parent before its children.
  * @param position - Position of the head.
- * @returns The head followed by its descendants.
+ * @returns The head followed by its descendants, in WBS order.
  */
 function readSubtree(workItems: readonly ProcedureWorkItemSource[], position: number): ProcedureWorkItemSource[] {
   const head = workItems[position]
   if (!head) return []
+  const ids = new Set([head.id])
   const subtree = [head]
-  for (let index = position + 1; index < workItems.length; index += 1) {
-    const workItem = workItems[index]
-    if (!workItem || workItem.depth <= head.depth) break
+  for (const workItem of workItems.slice(position + 1)) {
+    if (workItem.parentId === null || !ids.has(workItem.parentId)) continue
+    ids.add(workItem.id)
     subtree.push(workItem)
   }
   return subtree

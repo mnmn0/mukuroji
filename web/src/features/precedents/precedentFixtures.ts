@@ -133,6 +133,7 @@ export const projectPrecedentFixture = {
     stumbles: [],
     decisions: [],
     updates: [{ id: 'u-0', createdAt: '2026-03-20T00:00:00.000Z', health: 'on-track', summary: '準備を始めた' }],
+    deliverables: [{ url: 'https://example.com/plan', title: '全体の計画', workItemId: 'wi-100' }],
   },
   members: [
     { memberKey: 'sato@example.com', name: '佐藤', active: true, workItemCount: 4 },

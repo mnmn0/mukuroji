@@ -702,6 +702,12 @@ const enterpriseRoutePermissionRules = [
     pathPattern: '/api/teams/:teamId/projects/:projectId/lifecycle',
     permission: 'projects.manage',
   },
+  // A past Project's procedure reads its charter, logs, and updates like those routes (ADR 0136).
+  {
+    method: 'GET',
+    pathPattern: '/api/teams/:teamId/projects/:projectId/precedent',
+    permission: 'projects.read',
+  },
   // The retrospective is read like the charter and saved by whoever closes the Project (ADR 0130).
   {
     method: 'GET',

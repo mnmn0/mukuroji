@@ -29,7 +29,7 @@ export const Sparse: Story = {
       retrospective: 'unconfirmed',
       lessons: [],
       steps: [],
-      unplaced: { stumbles: [], decisions: [], updates: [] },
+      unplaced: { stumbles: [], decisions: [], updates: [], deliverables: [] },
       members: [],
       incomplete: true,
     },

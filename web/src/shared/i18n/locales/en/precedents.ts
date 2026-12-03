@@ -74,7 +74,7 @@ export const precedentMessages = {
   'precedent.health.at-risk': 'At risk',
   'precedent.health.off-track': 'Off track',
   'precedent.unplaced': 'Records outside the steps',
-  'precedent.unplaced.hint': 'These fit neither the tasks nor the dates of any step.',
+  'precedent.unplaced.hint': 'These fit neither the tasks nor the dates of any step, or were left on the task that holds the steps.',
   'precedent.incomplete': 'Part of the records could not be read (the WBS of a very large Team, links, or older updates).',
   'search.mode.label': 'Kind of search',
 } as const satisfies Record<keyof typeof japanesePrecedentMessages, string>

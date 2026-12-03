@@ -72,7 +72,7 @@ export const precedentMessages = {
   'precedent.health.at-risk': '注意',
   'precedent.health.off-track': '遅れ',
   'precedent.unplaced': '手順の外の記録',
-  'precedent.unplaced.hint': 'どの手順のタスクにも、どの手順の期間にも当てはまらなかった記録です。',
+  'precedent.unplaced.hint': 'どの手順のタスクにも期間にも当てはまらなかった記録と、手順をまとめるタスクに残ったリンクです。',
   'precedent.incomplete': '記録の一部（タスクが多い Team の WBS、リンク、古い近況）は読めていません。',
   'search.mode.label': '検索の種類',
 } as const
