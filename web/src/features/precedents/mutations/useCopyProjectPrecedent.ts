@@ -64,8 +64,9 @@ export function useCopyProjectPrecedent({
       // Cleared only once the Project is open, so a retry after a failed reload replays the same copy.
       setPending(undefined)
     } catch (error) {
-      // A conflict means this key can no longer finish its copy, so the next submission starts a new one.
-      if (error instanceof ProjectPrecedentApiError && error.status === 409) setPending(undefined)
+      // Only this conflict means the key can no longer finish its copy, so the next submission
+      // starts a new one; any other failure keeps the key so a retry resumes the same Project.
+      if (error instanceof ProjectPrecedentApiError && error.code === 'PrecedentCopyConflict') setPending(undefined)
       onError(error)
       setHasError(true)
     } finally {

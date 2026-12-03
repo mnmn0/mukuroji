@@ -16,10 +16,12 @@ export type PrecedentCopyErrorCode =
   /** The request names steps the past Project does not have, or too many Work Items. */
   | 'InvalidPrecedentCopy'
   /**
-   * The Idempotency-Key was already used for a copy with other input, or the past Project, its
-   * calendar, or the caller's role changed since the copy started.
+   * The Idempotency-Key was already used for a copy with other input, or the past Project or its
+   * calendar changed since the copy started; only a copy with a new key can go on.
    */
   | 'PrecedentCopyConflict'
+  /** The caller's Workspace role changed while copying; a retry with the same key resumes the copy. */
+  | 'PrecedentCopyAuthorizationChanged'
 
 /** A precedent copy the caller has to change before sending again. */
 export class PrecedentCopyError extends Error {

@@ -5919,6 +5919,33 @@ test.describe('authenticated task page', () => {
     }])
   })
 
+  test('前例からの作成が失敗したら同じキーで再開し、作り直しが要る衝突のあとだけ新しいキーにする', async ({ page }) => {
+    await page.route('**/teams/core-team/projects/billing-redesign/precedent', (route) => route.fulfill({ json: projectPrecedentFixture }))
+    const keys: string[] = []
+    const failures = ['ProjectCharterRevisionConflict', 'PrecedentCopyConflict']
+    await page.route('**/teams/core-team/projects/billing-redesign/precedent/copies', async (route) => {
+      keys.push(route.request().headers()['idempotency-key'] ?? '')
+      const code = failures.shift()
+      await route.fulfill(code
+        ? { status: 409, json: { code, message: 'Conflict.' } }
+        : { status: 201, json: { teamId: 'core-team', projectId: 'refero', name: '請求画面の移行 2', href: '/projects/refero/overview?teamId=core-team', workItemCount: 4 } })
+    })
+    await page.goto('/projects/billing-redesign/precedent?teamId=core-team')
+    const form = page.getByRole('region', { name: '同じ手順で新規作成' })
+    await form.getByRole('textbox', { name: '新しい Project の名前' }).fill('請求画面の移行 2')
+    await form.getByLabel('開始日').fill('2027-01-04')
+    const submit = form.getByRole('button', { name: '提案中の Project を作る' })
+    for (const sent of [1, 2]) {
+      await submit.click()
+      await expect.poll(() => keys.length).toBe(sent)
+      await expect(submit).toBeEnabled()
+    }
+    await submit.click()
+    await expect(page).toHaveURL('/projects/refero/overview?teamId=core-team')
+    expect(keys[1]).toBe(keys[0])
+    expect(keys[2]).not.toBe(keys[1])
+  })
+
   test('タスク画面で検索、ステータス絞り込み、行選択が動作する', async ({ page }) => {
     await page.goto('/projects/refero/issues')
 

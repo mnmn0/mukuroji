@@ -150,7 +150,7 @@ export function registerPrecedentRoutes(routeApp: Hono): void {
       return c.json(await copyProjectPrecedentAsCaller(c, principal, teamId, projectId, request, idempotencyKey), 201)
     } catch (error) {
       if (error instanceof PrecedentCopyError) {
-        return c.json({ code: error.code, message: error.message }, error.code === 'PrecedentCopyConflict' ? 409 : 400)
+        return c.json({ code: error.code, message: error.message }, error.code === 'InvalidPrecedentCopy' ? 400 : 409)
       }
       return toWorkItemConfigurationErrorResponse(c, error)
     }
@@ -574,13 +574,13 @@ async function readClosedProjectWorkItems(
  *
  * @param principal - Caller as authenticated for the request.
  * @returns The caller with the member as it is now.
- * @throws PrecedentCopyError `PrecedentCopyConflict` when the caller is no longer an active member
+ * @throws PrecedentCopyError `PrecedentCopyAuthorizationChanged` when the caller is no longer an active member
  *   with the same role; a retry authorizes it again and resumes the copy.
  */
 async function readCopyWriterAfterProjectCreation(principal: WorkspacePrincipal): Promise<WorkspacePrincipal> {
   const member = await workspaceDependencies.workspaceAccess.getActiveMember(principal.directoryId, principal.userKey)
   if (!member || member.role !== principal.workspaceMember.role) {
-    throw new PrecedentCopyError('PrecedentCopyConflict', 'Your Workspace role changed. Reload and try again.')
+    throw new PrecedentCopyError('PrecedentCopyAuthorizationChanged', 'Your Workspace role changed. Reload and try again.')
   }
   return { ...principal, workspaceMember: member }
 }
