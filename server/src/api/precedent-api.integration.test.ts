@@ -7,6 +7,7 @@ import type {
 } from '@mukuroji/contracts'
 import { afterEach, expect, test } from 'bun:test'
 import { InMemoryEnterpriseIdentityClient } from '../modules/enterprise-identity/enterprise-identity'
+import { InMemoryPlanningClient } from '../modules/planning/planning'
 import { createApiTestHarness } from './test-support/api-test-harness'
 
 const {
@@ -390,5 +391,38 @@ test('refuses an Enterprise copy without projects.write at the Team the new Proj
     })
     expect(response.status).toBe(403)
     expect(await response.json()).toMatchObject({ code: 'WorkspacePermissionDenied' })
+  })
+})
+
+test('shows a past Project status updates to an Enterprise reader only with planning.read at the Project', async () => {
+  await withTestEnvironment(enterpriseEnvironment, async () => {
+    configureFakeProjectClients(true, {
+      workspaceRole: 'member',
+      projectAccesses: [],
+      teamProjects,
+      projectLifecycleStates: { 'core-team/refero': 'closed' },
+    })
+    const planning = new InMemoryPlanningClient(() => new Date('2026-08-07T00:00:00.000Z'))
+    const target = { type: 'project' as const, teamId: 'core-team', projectId: 'refero' }
+    await planning.configureUpdateCadence('user#demo@example.com', { target, expectedRevision: 0, cadence: {
+      updateOwnerMemberKey: 'demo@example.com', cadence: { unit: 'week', count: 1 }, timeZone: 'UTC', nextDueAt: '2026-08-10T00:00:00.000Z', reminderHoursBefore: 24,
+    } }, { workItems: [] })
+    await planning.publishUpdate('user#demo@example.com', {
+      target, expectedRevision: 1, id: 'report', health: 'on-track', risk: 'none', summary: 'Weekly report',
+      riskSummary: '', decisionSummary: '', helpNeeded: '', nextAction: '', evidence: [],
+    }, 'demo@example.com', { workItems: [] })
+    const readUpdates = async () => {
+      setTestAppDependencies({ planning })
+      const response = await app.request('/api/teams/core-team/projects/refero/precedent', {
+        headers: { Authorization: `Bearer ${createAccessToken([], { client_id: 'mukuroji-main-client', token_use: 'access' })}` },
+      })
+      expect(response.status).toBe(200)
+      const procedure = await response.json() as ProjectPrecedentResponse
+      return [...procedure.steps.flatMap((step) => step.updates), ...procedure.unplaced.updates].map((update) => update.summary)
+    }
+    grantEnterpriseRoles(['projects.read', 'work-items.read'])
+    expect(await readUpdates()).toEqual([])
+    grantEnterpriseRoles(['projects.read', 'work-items.read', 'planning.read'])
+    expect(await readUpdates()).toEqual(['Weekly report'])
   })
 })

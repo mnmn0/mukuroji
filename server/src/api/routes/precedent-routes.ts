@@ -398,7 +398,8 @@ async function readLinks(workspaceId: string, teamId: string, issues: readonly T
 /**
  * Reads the Project's latest status updates the caller can see.
  *
- * A Project the caller cannot read updates of, or one that has none, gives no updates.
+ * A Project the caller cannot read updates of, or one that has none, gives no updates. Only the
+ * Project's own Team is read, so the size of other Teams does not fail the procedure.
  *
  * @param principal - Caller.
  * @param teamId - Team ID.
@@ -406,6 +407,16 @@ async function readLinks(workspaceId: string, teamId: string, issues: readonly T
  * @returns The updates, and whether older ones were left out.
  */
 async function readProjectUpdates(principal: WorkspacePrincipal, teamId: string, projectId: string) {
+  // The status-update API needs `planning.read`; the procedure route is authorized with
+  // `projects.read`, so an Enterprise reader without it sees no updates.
+  if (principal.enterprisePermissions !== undefined && !hasEnterprisePermissionAtResource(principal, 'planning.read', {
+    workspaceId: principal.directoryId,
+    kind: 'project',
+    targetId: projectId,
+    parentTeamId: teamId,
+  })) {
+    return { updates: [], incomplete: false }
+  }
   try {
     const { page } = await listPlanningUpdatesAsPrincipal(principal, {
       target: { type: 'project', teamId, projectId },
