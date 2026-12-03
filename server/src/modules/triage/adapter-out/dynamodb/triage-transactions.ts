@@ -808,11 +808,18 @@ const INVERTED_EPOCH_BASE = 9_999_999_999_999
 export function createTriageQueueKey(entry: TriageEntry): string {
   if (OPEN_TRIAGE_STATES.has(entry.state)) {
     return entry.sla
-      ? `0#${entry.sla.dueAt}#${entry.id}`
-      : `1#${entry.receivedAt}#${entry.id}`
+      ? `0#${normalizeQueueTimestamp(entry.sla.dueAt)}#${entry.id}`
+      : `1#${normalizeQueueTimestamp(entry.receivedAt)}#${entry.id}`
   }
-  const inverted = INVERTED_EPOCH_BASE - Date.parse(entry.lastActivityAt)
+  const activityAt = Date.parse(entry.lastActivityAt)
+  const inverted = INVERTED_EPOCH_BASE - (Number.isFinite(activityAt) ? activityAt : 0)
   return `2#${String(inverted).padStart(13, '0')}#${entry.id}`
+}
+
+/** Rewrites a parseable instant in the fixed-width UTC form so keys compare chronologically. */
+function normalizeQueueTimestamp(value: string): string {
+  const time = Date.parse(value)
+  return Number.isFinite(time) ? new Date(time).toISOString() : value
 }
 
 /** Creates one persisted root item with sparse index attributes. */
