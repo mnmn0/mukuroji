@@ -59,6 +59,7 @@ function createFixture(
   ownActions: { actions: OwnWorkItemAction[]; complete: boolean } = { actions: [], complete: true },
   unrecordableWorkItemIds: ReadonlySet<string> = new Set(),
   viewerOnlyTeamIds: ReadonlySet<string> = new Set(),
+  accessibleProjectIds: string[] | undefined = undefined,
 ) {
   const service = new TimeTrackingService(new InMemoryTimeTrackingRepository(), {
     now: () => new Date('2026-08-02T12:00:00.000Z'),
@@ -81,7 +82,7 @@ function createFixture(
     canManageWholeTeam: async () => canManageRates,
     canManageWorkspacePeriods: async () => false,
     listWorkspaceTeams: async () => [],
-    getAccessibleProjectIds: async () => undefined,
+    getAccessibleProjectIds: async () => accessibleProjectIds,
     getManagedProjectIds: async () => undefined,
     verifyProject: async () => {},
     verifyWorkItem: async (_principal, _teamId, workItemId) => {
@@ -152,6 +153,26 @@ describe('createTimeTrackingRouter', () => {
       method: 'POST',
       headers,
       body: JSON.stringify({ startAt: '2026-08-03T00:00:00.000Z', endAt: '2026-08-03T08:00:00.000Z', billable: false, currency: 'USD', category: 'meeting' }),
+    })
+    expect(created.status).toBe(201)
+
+    const query = new URLSearchParams({ from: '2026-08-03T00:00:00.000Z', to: '2026-08-04T00:00:00.000Z', timeZone: 'UTC' })
+    const response = await router.request(`/api/time-tracking/my-candidates?${query.toString()}`, { headers })
+
+    expect(response.status).toBe(200)
+    expect((await response.json() as { candidates: unknown[] }).candidates).toEqual([])
+  })
+
+  test('counts time recorded in a Project the member can no longer read toward the full day', async () => {
+    const { router } = createFixture(false, undefined, {
+      complete: true,
+      actions: [{ teamId: 'team-1', workItemId: 'work-item-1', occurredAt: '2026-08-03T15:00:00.000Z', source: 'status' }],
+    }, new Set(), new Set(), [])
+    const headers = { Authorization: 'Bearer token', 'Content-Type': 'application/json' }
+    const created = await router.request('/api/teams/team-1/time-entries', {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ projectId: 'project-hidden', startAt: '2026-08-03T00:00:00.000Z', endAt: '2026-08-03T08:00:00.000Z', billable: false, currency: 'USD', category: 'meeting' }),
     })
     expect(created.status).toBe(201)
 
