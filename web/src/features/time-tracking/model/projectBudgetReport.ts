@@ -91,6 +91,10 @@ export type ProjectBudgetCostOutlook =
       kind: 'within'
     }
   | {
+      /** No estimate at completion can be made yet, such as cost recorded with nothing earned. */
+      kind: 'unknown'
+    }
+  | {
       /** The estimate at completion exceeds the budget money. */
       kind: 'over-money'
       /** Amount over the budget, in minor units of `currency`. */
@@ -156,14 +160,17 @@ export function describeProjectBudgetOutlook(report: ProjectBudgetReport): Proje
  * @returns The cost outlook.
  */
 function resolveCostOutlook(report: ProjectBudgetReport, costPerformanceIndex: number | undefined): ProjectBudgetCostOutlook {
-  if (costPerformanceIndex === undefined || costPerformanceIndex >= OUTLOOK_TOLERANCE) return { kind: 'within' }
+  // A missing or zero index means nothing has been earned to project from, which is not a
+  // favorable forecast.
+  if (costPerformanceIndex === undefined || costPerformanceIndex <= 0) return { kind: 'unknown' }
+  if (costPerformanceIndex >= OUTLOOK_TOLERANCE) return { kind: 'within' }
   const money = report.earnedValue?.money
   if (money) {
     const variance = money.varianceAtCompletionMinor
-    return variance === undefined || variance >= 0
-      ? { kind: 'within' }
-      : { kind: 'over-money', overrunMinor: -variance, currency: money.currency }
+    if (variance === undefined) return { kind: 'unknown' }
+    return variance >= 0 ? { kind: 'within' } : { kind: 'over-money', overrunMinor: -variance, currency: money.currency }
   }
   const variance = report.earnedValue?.varianceAtCompletionMinutes
-  return variance === undefined || variance >= 0 ? { kind: 'within' } : { kind: 'over-effort', overrunMinutes: -variance }
+  if (variance === undefined) return { kind: 'unknown' }
+  return variance >= 0 ? { kind: 'within' } : { kind: 'over-effort', overrunMinutes: -variance }
 }
