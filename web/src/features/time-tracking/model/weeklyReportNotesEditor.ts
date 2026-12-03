@@ -30,6 +30,12 @@ export type WeeklyReportEditorState = {
    * elsewhere; dropped once the editor follows a save made elsewhere.
    */
   sent?: PersonalWeeklyReportNotes
+  /**
+   * Set while some Teams stay at older revisions because they hold a save from elsewhere that
+   * this editor's save did not take; the notes then never follow a read on their own, so the
+   * member chooses about those Teams.
+   */
+  heldBack?: true
 }
 
 /** Notes of a week nothing was saved for. */
@@ -113,7 +119,7 @@ export function reconcileWeeklyReportEditor(state: WeeklyReportEditorState | und
     const read = known[teamId]
     return read?.status === 'loaded' && sameWeeklyReportNotes(read.report.draft?.notes ?? emptyWeeklyReportNotes, state.notes)
   })
-  const nothingUnsaved = ownTeamIds.size === 0 && sameWeeklyReportNotes(state.notes, state.base.notes)
+  const nothingUnsaved = !state.heldBack && ownTeamIds.size === 0 && sameWeeklyReportNotes(state.notes, state.base.notes)
   if (nothingUnsaved || everyExternalHoldsTyped) {
     // Nothing unsaved is lost by following the notes saved elsewhere. This editor's earlier save
     // is history then: keeping it would take another tab restoring those notes for its own save.
@@ -127,7 +133,7 @@ export function reconcileWeeklyReportEditor(state: WeeklyReportEditorState | und
   const revisions = Object.fromEntries(Object.entries(state.base.revisions).map(([teamId, revision]) =>
     [teamId, ownTeamIds.has(teamId) ? saved.revisions[teamId] ?? revision : revision]))
   for (const teamId of ownTeamIds) revisions[teamId] = saved.revisions[teamId] ?? 0
-  return { notes: state.notes, base: { revisions, notes: state.base.notes }, seen: reads, known, ...(sent ? { sent } : {}) }
+  return { notes: state.notes, base: { revisions, notes: state.base.notes }, seen: reads, known, heldBack: true, ...(sent ? { sent } : {}) }
 }
 
 /**
