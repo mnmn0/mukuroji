@@ -5,6 +5,7 @@ import { createMutationRequestRunner } from '../../shared/api/mutationHeaders'
 import { createTranslator, type Locale } from '../../shared/i18n/i18n'
 import {
   getProjectUsers,
+  ProjectDirectoryApiError,
   removeProjectMember,
   updateProjectMember,
   type ProjectMember,
@@ -48,7 +49,8 @@ const emptyMembers: ProjectMember[] = []
 /**
  * Connects the Project members and their roles to the member APIs for the members tab.
  *
- * Every member reads the list; only Project managers and system administrators change it.
+ * Project members and managers read the list; a viewer is told that only members can, and only
+ * those the server lets manage the Project change it.
  *
  * @param props - Session, Project identity, and locale.
  * @returns The section.
@@ -135,8 +137,8 @@ export function ProjectMembersSection({
     <ProjectPermissionsPanel
       canManageMembers={canManage}
       isLoading={members.isLoading || currentUser.isLoading}
-      loadErrorMessage={members.error && !members.data ? t('workspace.permissions.loadError') : undefined}
-      onRetryLoad={() => void members.mutate()}
+      loadErrorMessage={members.error && !members.data ? t(isDenied(members.error) ? 'workspace.permissions.memberOnly' : 'workspace.permissions.loadError') : undefined}
+      onRetryLoad={members.error && isDenied(members.error) ? undefined : () => void members.mutate()}
       isSystemAdmin={Boolean(user?.isSystemAdmin)}
       isUsersLoading={firstUsersPage.isLoading}
       locale={locale}
@@ -154,6 +156,16 @@ export function ProjectMembersSection({
       onUserQueryChange={setUserQuery}
     />
   )
+}
+
+/**
+ * Checks whether a member list failure means the caller may not read the list, such as a viewer.
+ *
+ * @param error - Failure of the member list request.
+ * @returns Whether reloading cannot help.
+ */
+function isDenied(error: unknown): boolean {
+  return error instanceof ProjectDirectoryApiError && error.status === 403
 }
 
 /**

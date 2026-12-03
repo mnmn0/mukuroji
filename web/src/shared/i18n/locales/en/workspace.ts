@@ -489,6 +489,7 @@ export const workspaceMessages = {
   'workspace.permissions.loading': 'Checking permissions.',
   'workspace.permissions.error': 'Could not update permissions',
   'workspace.permissions.loadError': 'Could not load the members.',
+  'workspace.permissions.memberOnly': 'Only members and managers of this Project can see the member list.',
   'workspace.permissions.retry': 'Reload',
   'workspace.permissions.empty': 'This project does not have member roles yet.',
   'workspace.permissions.directoryTitle': 'Project members',

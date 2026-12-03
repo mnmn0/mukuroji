@@ -136,3 +136,14 @@ test('Issue #872: the members tab offers a reload when the member list fails to 
   await expect(page.getByTestId('permission-member-row-sato-example-com')).toBeVisible()
   await expect(page.locator('#permissions-user-search')).toHaveCount(0)
 })
+
+test('Issue #872: the members tab tells a Project viewer that only members see the list', async ({ page }) => {
+  await prepareProjectTabs(page)
+  await page.route(/.*\/api\/projects\/refero\/members(?:\?.*)?$/, async (route) => {
+    await route.fulfill({ status: 403, json: { message: 'Project access is denied.' } })
+  })
+  await page.goto('/projects/refero/members?teamId=core-team')
+
+  await expect(page.getByTestId('permissions-load-error')).toContainText('この Project のメンバーとマネージャーだけが見られます。')
+  await expect(page.getByTestId('permissions-load-error').getByRole('button')).toHaveCount(0)
+})
