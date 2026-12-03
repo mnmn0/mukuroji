@@ -75,7 +75,7 @@ describe('mapOutlookCalendarEvent', () => {
 })
 
 describe('CalendarTimeOffRefresher', () => {
-  test('reads the stalest members first and leaves the rest when it must stop', async () => {
+  test('takes never-read and stalest members in turn and leaves the rest when it must stop', async () => {
     let clock = Date.parse('2026-08-01T00:00:00.000Z')
     const now = () => new Date(clock)
     const service = new MemberTimeOffService(new InMemoryMemberTimeOffRepository(), { now })
@@ -98,8 +98,34 @@ describe('CalendarTimeOffRefresher', () => {
       { memberId: 'c', email: 'c@example.com' },
     ], { deadline: clock + 1_500 })
 
-    expect(read).toEqual(['a', 'c'])
+    expect(read).toEqual(['a', 'b'])
     expect(result).toEqual({ read: 2, failed: 0, deferred: 1 })
+  })
+
+  test('keeps reading connected members when many members have no calendar', async () => {
+    let clock = Date.parse('2026-08-01T00:00:00.000Z')
+    const now = () => new Date(clock)
+    const service = new MemberTimeOffService(new InMemoryMemberTimeOffRepository(), { now })
+    const read: string[] = []
+    const reader: CalendarTimeOffSourceReader = {
+      source: 'google-calendar',
+      read: async (_workspaceId, member) => {
+        read.push(member.memberId)
+        clock += 1_000
+        return member.memberId.startsWith('connected') ? { status: 'connected', entries: [] } : 'not-connected'
+      },
+    }
+    const refresher = new CalendarTimeOffRefresher([reader], service, { now })
+    const connected = ['connected-1', 'connected-2'].map((memberId) => ({ memberId, email: `${memberId}@example.com` }))
+    for (const member of connected) await refresher.refreshMember('workspace-1', member)
+    const unconnected = Array.from({ length: 5 }, (_, index) => ({ memberId: `none-${index}`, email: `none-${index}@example.com` }))
+
+    // Each run has time for two members; the members without a calendar never get a record.
+    read.length = 0
+    await refresher.refreshMembers('workspace-1', [...unconnected, ...connected], { deadline: clock + 1_500 })
+    await refresher.refreshMembers('workspace-1', [...unconnected, ...connected], { deadline: clock + 1_500 })
+
+    expect(read.filter((memberId) => memberId.startsWith('connected'))).toEqual(['connected-1', 'connected-2'])
   })
 
   test('reads only the named calendars when asked', async () => {
