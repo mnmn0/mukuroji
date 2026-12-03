@@ -244,8 +244,8 @@ export class CalendarTimeOffRefresher {
   /**
    * Reads the calendars of several members one after another, stalest first, until the deadline.
    *
-   * A run that stops early leaves the rest for the next run, which starts with them because they
-   * were read longest ago.
+   * Members never read take turns with the members read longest ago. A run that stops early leaves
+   * the rest for the next run, which starts with them because they were read longest ago.
    *
    * @param workspaceId - Workspace of the members.
    * @param members - Members to read.
@@ -259,9 +259,14 @@ export class CalendarTimeOffRefresher {
     options: { deadline?: number, canContinue?: () => Promise<boolean> } = {},
   ): Promise<CalendarTimeOffRefreshResult & { /** Members not read in this run. */ deferred: number }> {
     const readStarts = await this.timeOff.listReadStarts(workspaceId)
-    const ordered = [...members].sort((left, right) =>
-      (readStarts.get(left.memberId) ?? '').localeCompare(readStarts.get(right.memberId) ?? '') ||
-      left.memberId.localeCompare(right.memberId))
+    const byId = (left: CalendarTimeOffMember, right: CalendarTimeOffMember) => left.memberId.localeCompare(right.memberId)
+    // Members never read include those with no calendar at all, which a read leaves without a
+    // record, so they would come first in every run. Taking them in turn with the stalest read
+    // members keeps the read members moving through the rotation however many there are.
+    const unread = members.filter((member) => !readStarts.has(member.memberId)).sort(byId)
+    const stale = members.filter((member) => readStarts.has(member.memberId)).sort((left, right) =>
+      (readStarts.get(left.memberId) ?? '').localeCompare(readStarts.get(right.memberId) ?? '') || byId(left, right))
+    const ordered = interleave(unread, stale)
     const total = { read: 0, failed: 0, deferred: 0 }
     for (const [index, member] of ordered.entries()) {
       if ((options.deadline !== undefined && this.now().getTime() >= options.deadline) || (options.canContinue && !await options.canContinue())) {
@@ -274,6 +279,24 @@ export class CalendarTimeOffRefresher {
     }
     return total
   }
+}
+
+/**
+ * Takes items from two lists in turn, starting with the first, and then the rest of the longer one.
+ *
+ * @param first - List whose items come first in each pair.
+ * @param second - List whose items come second in each pair.
+ * @returns The merged list.
+ */
+function interleave<T>(first: readonly T[], second: readonly T[]): T[] {
+  const merged: T[] = []
+  for (let index = 0; index < Math.max(first.length, second.length); index += 1) {
+    const left = first[index]
+    const right = second[index]
+    if (left !== undefined) merged.push(left)
+    if (right !== undefined) merged.push(right)
+  }
+  return merged
 }
 
 /**
