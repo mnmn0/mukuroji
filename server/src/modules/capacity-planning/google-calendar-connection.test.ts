@@ -1,0 +1,195 @@
+import { describe, expect, test } from 'bun:test'
+import { createLocalCalendarCredentialCipher } from './adapter-out/kms/calendar-credential-cipher'
+import { calendarTimeOffEntryId } from './calendar-time-off-reading'
+import {
+  GoogleCalendarApiError,
+  GoogleCalendarConnectionService,
+  GoogleCalendarTimeOffReader,
+  InMemoryGoogleCalendarCredentialRepository,
+  type GoogleCalendarApi,
+  type GoogleCalendarClientConfig,
+} from './google-calendar-connection'
+import { InMemoryMemberTimeOffRepository, MemberTimeOffService } from './member-time-off'
+
+const config: GoogleCalendarClientConfig = {
+  clientId: 'client.apps.googleusercontent.com',
+  clientSecret: 'secret-value',
+  redirectUri: 'https://app.example.com/api/public/calendar-time-off/google/callback',
+  workspaceId: 'workspace-1',
+}
+const window = { from: new Date('2026-07-01T00:00:00.000Z'), to: new Date('2026-11-01T00:00:00.000Z') }
+
+/** Builds the connection service, reader, and recorded Google calls over in-memory stores. */
+function createFixture(overrides: Partial<GoogleCalendarApi> = {}, options: { config?: GoogleCalendarClientConfig, now?: () => Date } = {}) {
+  const calls: string[] = []
+  const repository = new InMemoryGoogleCalendarCredentialRepository()
+  const cipher = createLocalCalendarCredentialCipher(new Uint8Array(32).fill(3))
+  const timeOff = new MemberTimeOffService(new InMemoryMemberTimeOffRepository())
+  let random = 0
+  const api: GoogleCalendarApi = {
+    authorizationUrl: (_config, input) => `https://accounts.example/auth?state=${input.state}&code_challenge=${input.codeChallenge}`,
+    exchangeCode: async (_config, input) => {
+      calls.push(`exchange:${input.code}:${input.codeVerifier}`)
+      return { refreshToken: 'refresh-1', accessToken: 'access-1' }
+    },
+    refreshAccessToken: async (_config, refreshToken) => {
+      calls.push(`refresh:${refreshToken}`)
+      return { accessToken: 'access-2', expiresInSeconds: 3600 }
+    },
+    readAccountName: async () => 'one@gmail.com',
+    listEvents: async () => [
+      { id: 'g1', summary: '休暇', start: { date: '2026-08-03' }, end: { date: '2026-08-04' } },
+      { id: 'g2', summary: '定例', start: { date: '2026-08-03' }, end: { date: '2026-08-04' } },
+    ],
+    revoke: async (token) => {
+      calls.push(`revoke:${token}`)
+    },
+    ...overrides,
+  }
+  const configSource = { read: async () => 'config' in options ? options.config : config }
+  const service = new GoogleCalendarConnectionService({
+    config: configSource,
+    repository,
+    cipher,
+    api,
+    timeOff,
+    now: options.now ?? (() => new Date('2026-08-01T00:00:00.000Z')),
+    randomBytes: (size) => Buffer.alloc(size, ++random),
+  })
+  const reader = new GoogleCalendarTimeOffReader({ config: configSource, repository, cipher, api })
+  return { api, calls, repository, reader, service, timeOff }
+}
+
+/** Starts a connection and returns the state Google would send back. */
+async function begin(service: GoogleCalendarConnectionService): Promise<string> {
+  const { authorizationUrl } = await service.begin('workspace-1', 'member-1')
+  return new URL(authorizationUrl).searchParams.get('state') ?? ''
+}
+
+describe('GoogleCalendarConnectionService', () => {
+  test('stores only the state digest and an encrypted verifier, then the encrypted refresh token', async () => {
+    const { calls, repository, service } = createFixture()
+    const state = await begin(service)
+    const pending = (await repository.get('workspace-1', 'member-1')).pending
+
+    expect(pending?.stateDigest).toMatch(/^[0-9a-f]{64}$/u)
+    expect(JSON.stringify(pending)).not.toContain(state)
+    expect(pending?.expiresAt).toBe('2026-08-01T00:10:00.000Z')
+
+    expect(await service.complete('workspace-1', 'member-1', { state, code: 'code-1' }, Date.now() + 1_000)).toEqual({ connected: true })
+    const stored = await repository.get('workspace-1', 'member-1')
+    expect(stored.pending).toBeUndefined()
+    expect(stored.credential).toMatchObject({ accountName: 'one@gmail.com', connectedAt: '2026-08-01T00:00:00.000Z' })
+    expect(stored.credential?.refreshToken).toStartWith('local-v1.')
+    expect(stored.credential?.refreshToken).not.toContain('refresh-1')
+    expect(calls).toEqual([`exchange:code-1:${Buffer.alloc(48, 2).toString('base64url')}`])
+  })
+
+  test('refuses a replayed, foreign, expired, or replaced state', async () => {
+    const { service } = createFixture()
+    const state = await begin(service)
+    await service.complete('workspace-1', 'member-1', { state, code: 'code-1' }, Date.now() + 1_000)
+    await expect(service.complete('workspace-1', 'member-1', { state, code: 'code-1' }, Date.now() + 1_000)).rejects.toMatchObject({ code: 'GoogleCalendarConnectionExpired' })
+
+    const next = await begin(service)
+    await expect(service.complete('workspace-1', 'member-2', { state: next, code: 'code-1' }, Date.now() + 1_000)).rejects.toMatchObject({ code: 'GoogleCalendarConnectionExpired' })
+    const replacing = await begin(service)
+    await expect(service.complete('workspace-1', 'member-1', { state: next, code: 'code-1' }, Date.now() + 1_000)).rejects.toMatchObject({ code: 'GoogleCalendarConnectionExpired' })
+    expect(replacing).not.toBe(next)
+
+    let now = Date.parse('2026-08-01T00:00:00.000Z')
+    const late = createFixture({}, { now: () => new Date(now) })
+    const lateState = await begin(late.service)
+    now += 10 * 60_000
+    await expect(late.service.complete('workspace-1', 'member-1', { state: lateState, code: 'code-1' }, Date.now() + 1_000)).rejects.toMatchObject({ code: 'GoogleCalendarConnectionExpired' })
+  })
+
+  test('uses the state up when the member cancels or Google refuses the code', async () => {
+    const cancelled = createFixture()
+    const state = await begin(cancelled.service)
+    expect(await cancelled.service.complete('workspace-1', 'member-1', { state }, Date.now() + 1_000)).toEqual({ connected: false })
+    expect((await cancelled.repository.get('workspace-1', 'member-1')).pending).toBeUndefined()
+    expect(cancelled.calls).toEqual([])
+
+    const refused = createFixture({ exchangeCode: async () => { throw new GoogleCalendarApiError('needs-reauth', 'refused') } })
+    const refusedState = await begin(refused.service)
+    await expect(refused.service.complete('workspace-1', 'member-1', { state: refusedState, code: 'bad' }, Date.now() + 1_000))
+      .rejects.toMatchObject({ code: 'GoogleCalendarConnectionFailed', status: 502 })
+    await expect(refused.service.complete('workspace-1', 'member-1', { state: refusedState, code: 'bad' }, Date.now() + 1_000))
+      .rejects.toMatchObject({ code: 'GoogleCalendarConnectionExpired' })
+  })
+
+  test('connects only in the Workspace the OAuth client is registered for', async () => {
+    const other = createFixture({}, { config: { ...config, workspaceId: 'workspace-2' } })
+    const missing = createFixture({}, { config: undefined })
+
+    expect(await other.service.isConnectable('workspace-1')).toBe(false)
+    expect(await missing.service.isConnectable('workspace-1')).toBe(false)
+    expect(await createFixture().service.isConnectable('workspace-1')).toBe(true)
+    await expect(other.service.begin('workspace-1', 'member-1')).rejects.toMatchObject({ code: 'GoogleCalendarNotConfigured', status: 409 })
+  })
+
+  test('disconnects even when Google cannot revoke, and drops the Google events', async () => {
+    const { repository, service, timeOff } = createFixture({ revoke: async () => { throw new GoogleCalendarApiError('failed', 'down') } })
+    await service.complete('workspace-1', 'member-1', { state: await begin(service), code: 'code-1' }, Date.now() + 1_000)
+    await timeOff.replaceSource('workspace-1', 'member-1', 'google-calendar', {
+      status: 'connected',
+      entries: [{ id: 'g', source: 'google-calendar', title: '休暇', detectedBy: 'keyword', span: { kind: 'all-day', fromDate: '2026-08-03', toDate: '2026-08-03' } }],
+    })
+
+    await service.disconnect('workspace-1', 'member-1', Date.now() + 1_000)
+
+    expect(await repository.get('workspace-1', 'member-1')).toEqual({ workspaceId: 'workspace-1', memberId: 'member-1', revision: 0 })
+    const mine = await timeOff.getMine('workspace-1', 'member-1')
+    expect(mine.entries).toEqual([])
+    expect(mine.connections[1]).toEqual({ source: 'google-calendar', mode: 'member', status: 'not-connected' })
+  })
+})
+
+describe('GoogleCalendarTimeOffReader', () => {
+  const member = { memberId: 'member-1', email: 'one@example.com' }
+
+  test('reports a member who has not connected as not connected, without calling Google', async () => {
+    const { calls, reader } = createFixture()
+    expect(await reader.read('workspace-1', member, window)).toBe('not-connected')
+    expect(calls).toEqual([])
+  })
+
+  test('reads time off with the member\'s own refresh token', async () => {
+    const { calls, reader, service } = createFixture()
+    await service.complete('workspace-1', 'member-1', { state: await begin(service), code: 'code-1' }, Date.now() + 1_000)
+
+    expect(await reader.read('workspace-1', member, window)).toEqual({
+      status: 'connected',
+      accountName: 'one@gmail.com',
+      entries: [{
+        id: calendarTimeOffEntryId('google-calendar', 'g1'), source: 'google-calendar', title: '休暇', detectedBy: 'keyword',
+        span: { kind: 'all-day', fromDate: '2026-08-03', toDate: '2026-08-03' },
+      }],
+    })
+    expect(calls.at(-1)).toBe('refresh:refresh-1')
+  })
+
+  test('maps a revoked grant to needs-reauth and a failing page to failed', async () => {
+    const revoked = createFixture({ refreshAccessToken: async () => { throw new GoogleCalendarApiError('needs-reauth', 'invalid_grant') } })
+    await revoked.service.complete('workspace-1', 'member-1', { state: await begin(revoked.service), code: 'code-1' }, Date.now() + 1_000)
+    expect(await revoked.reader.read('workspace-1', member, window)).toEqual({ status: 'needs-reauth', accountName: 'one@gmail.com', entries: [] })
+
+    const failing = createFixture({ listEvents: async () => { throw new GoogleCalendarApiError('failed', '500') } })
+    await failing.service.complete('workspace-1', 'member-1', { state: await begin(failing.service), code: 'code-1' }, Date.now() + 1_000)
+    expect(await failing.reader.read('workspace-1', member, window)).toEqual({ status: 'failed', accountName: 'one@gmail.com', entries: [] })
+  })
+
+  test('asks the member to reconnect when the OAuth client no longer serves the Workspace', async () => {
+    const connected = createFixture()
+    await connected.service.complete('workspace-1', 'member-1', { state: await begin(connected.service), code: 'code-1' }, Date.now() + 1_000)
+    const moved = new GoogleCalendarTimeOffReader({
+      config: { read: async () => ({ ...config, workspaceId: 'workspace-2' }) },
+      repository: connected.repository,
+      cipher: createLocalCalendarCredentialCipher(new Uint8Array(32).fill(3)),
+      api: connected.api,
+    })
+
+    expect(await moved.read('workspace-1', member, window)).toEqual({ status: 'needs-reauth', accountName: 'one@gmail.com', entries: [] })
+  })
+})

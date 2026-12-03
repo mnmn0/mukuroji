@@ -44,9 +44,11 @@ export interface CalendarTimeOffSourceReader {
    * @param workspaceId - Workspace of the member.
    * @param member - Member to read.
    * @param window - Range of instants to read.
-   * @returns The read result, or `undefined` when this calendar is not connected for the member.
+   * @returns The read result; `undefined` when it is unknown whether the calendar is connected, so
+   * what is stored stays; or `'not-connected'` when the member has no connection, so anything still
+   * stored for this calendar is dropped.
    */
-  read(workspaceId: string, member: CalendarTimeOffMember, window: CalendarReadWindow): Promise<CalendarTimeOffReadResult | undefined>
+  read(workspaceId: string, member: CalendarTimeOffMember, window: CalendarReadWindow): Promise<CalendarTimeOffReadResult | 'not-connected' | undefined>
 }
 
 /** Counts of one refresh run. */
@@ -197,20 +199,22 @@ export class CalendarTimeOffRefresher {
    * @param workspaceId - Workspace of the member.
    * @param member - Member to read.
    * @param options - Milliseconds all provider calls may take together, such as within an API
-   * request, or an absolute deadline in epoch milliseconds.
+   * request, or an absolute deadline in epoch milliseconds, and the calendars to read when not
+   * every one.
    * @returns Counts of the reads, from the state that was stored.
    */
   async refreshMember(
     workspaceId: string,
     member: CalendarTimeOffMember,
-    options: { budgetMs?: number, deadline?: number } = {},
+    options: { budgetMs?: number, deadline?: number, sources?: readonly CalendarTimeOffSource[] } = {},
   ): Promise<CalendarTimeOffRefreshResult> {
     const now = this.now()
     const deadline = options.deadline ?? (options.budgetMs === undefined ? undefined : now.getTime() + options.budgetMs)
     const window: CalendarReadWindow = { ...calendarReadWindow(now), ...(deadline === undefined ? {} : { deadline }) }
     const result: CalendarTimeOffRefreshResult = { read: 0, failed: 0 }
     for (const reader of this.readers) {
-      let read: CalendarTimeOffReadResult | undefined
+      if (options.sources && !options.sources.includes(reader.source)) continue
+      let read: CalendarTimeOffReadResult | 'not-connected' | undefined
       const startedAt = this.now().toISOString()
       try {
         read = await reader.read(workspaceId, member, window)
@@ -221,6 +225,11 @@ export class CalendarTimeOffRefresher {
         read = { status: 'failed', entries: [] }
       }
       if (!read) continue
+      if (read === 'not-connected') {
+        // A read that overlapped a disconnect may have stored the calendar again; this drops it.
+        await this.timeOff.forgetSource(workspaceId, member.memberId, reader.source)
+        continue
+      }
       // The start time fences the write: a read that started earlier and finishes later is dropped.
       const stored = await this.timeOff.replaceSource(workspaceId, member.memberId, reader.source, { ...read, startedAt })
       // The stored state decides: a read that did not fit is stored as failed.

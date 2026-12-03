@@ -228,7 +228,7 @@ export class MemberTimeOffService implements MemberTimeOffReader {
   async forgetSource(workspaceId: string, memberId: string, source: CalendarTimeOffSource): Promise<void> {
     for (let attempt = 1; ; attempt += 1) {
       const record = await this.repository.get(workspaceId, memberId)
-      if (record.revision === 0) return
+      if (!record.connections.some((connection) => connection.source === source) && !record.entries.some((entry) => entry.source === source)) return
       const entries = record.entries.filter((entry) => entry.source !== source)
       const ids = new Set(entries.map((entry) => entry.id))
       const next: MemberTimeOffRecord = {

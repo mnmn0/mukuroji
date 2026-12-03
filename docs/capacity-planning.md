@@ -101,6 +101,12 @@ Capacity planning state は Workspace / Team ごとに DynamoDB の一つの rec
 - 読み取りは 1 人 20 ページ（2,000 件）までで、それを超える予定がある場合は `failed` にして前の予定を残します。今すぐ読み直す API は API Lambda の 20 秒の上限に収めるため、Microsoft への呼び出しを合わせて 12 秒で打ち切り、超えたら `failed` にします。
 - 読み取りはカレンダーごとに始めた時刻を保存し、それより前に始まった読み取り（定期と今すぐが重なったときの遅い方）は保存しません。
 - 定期の読み取りで全員の読み取りに失敗したとき（secret の期限切れ、同意の取り消しなど）は job を失敗にして `ScheduledJobsDlq` の alarm に載せます。一部のメンバーだけの失敗はログに件数を出し、本人の接続状態に残します。
+- Google カレンダーはメンバーが各自 OAuth で接続します（authorization code と PKCE、scope は `calendar.events.readonly`）。運用担当が Google Cloud に OAuth client を作り、Secrets Manager の `mukuroji/google-calendar` に `clientId`・`clientSecret`・`redirectUri`・`workspaceId` を保存します。`redirectUri` は `https://<domain>/api/public/calendar-time-off/google/callback` です。secret の Workspace のメンバーだけが接続でき、`GET /api/me/calendar-time-off` の Google の接続に `connectable: true` が付きます。
+- 接続は `POST /api/me/calendar-time-off/google/authorization` で始めます。state（32 byte）の SHA-256 と、暗号化した PKCE verifier と、10 分後の期限を本人の `GOOGLE_CALENDAR#MEMBER#<memberId>` の record に保存し、Google の同意画面の URL を返します。新しく始めると前の開始は使えなくなります。
+- Google は `GET /api/public/calendar-time-off/google/callback` に戻ります。ここはサインインがないので接続を完了せず、state と code を URL の fragment に載せて Web の `/settings/calendar-time-off/google-callback` へ 303 で渡します。サインインした本人が `POST /api/me/calendar-time-off/google/connection`（`{ state, code }`、取り消したときは code なし）で完了します。state は本人の record と照合し、Google を呼ぶ前に開始を消すので 1 回しか使えません。code を refresh token に換え、主カレンダーの id（アドレス）を読み、refresh token を暗号化して同じ record に保存し、続けて Google カレンダーだけを読み取ります。Google への呼び出しは換えるのと読むのにそれぞれ 7 秒までです。
+- refresh token は KMS の envelope 暗号化（Developer Platform の key、encryption context は `mukuroji:service = capacity-planning`、`mukuroji:purpose = calendar-credential`、Workspace と member）で保存し、AES-GCM の追加データでも Workspace と member に結びつけます。scheduled-jobs Lambda は復号だけができます。
+- 読み取りは refresh token から access token を取り、`GET /calendars/primary/events` を `singleEvents=true`、`eventTypes=default` と `outOfOffice` で 1 人 20 ページ（5,000 件）まで読みます。token の `invalid_grant` と OAuth client の 401、Calendar の 401 と rate limit 以外の 403 は `needs-reauth`、それ以外は `failed` です。secret が消えたり別の Workspace を指したりしたときも `needs-reauth` にします。定期の読み取りは Outlook と Google の secret の Workspace を両方読みます（同じなら 1 回）。
+- `DELETE /api/me/calendar-time-off/google/connection` は Google で token を取り消し（3 秒まで、失敗しても続けます）、record を消し、Google から読んだ予定と接続状態を消します。
 - 来週の稼働の見通しは、日ごとに Team の profile の最小の勤務時間から休暇を引きます。profile がないメンバーは Workspace の稼働曜日ごとに 1 日 8 時間を使います。
 
 ## Audit and notifications

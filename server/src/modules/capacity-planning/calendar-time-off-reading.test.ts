@@ -102,6 +102,42 @@ describe('CalendarTimeOffRefresher', () => {
     expect(result).toEqual({ read: 2, failed: 0, deferred: 1 })
   })
 
+  test('reads only the named calendars when asked', async () => {
+    const now = () => new Date('2026-08-01T00:00:00.000Z')
+    const service = new MemberTimeOffService(new InMemoryMemberTimeOffRepository(), { now })
+    const read: string[] = []
+    const reader = (source: CalendarTimeOffSourceReader['source']): CalendarTimeOffSourceReader => ({
+      source,
+      read: async () => {
+        read.push(source)
+        return { status: 'connected', entries: [] }
+      },
+    })
+    const refresher = new CalendarTimeOffRefresher([reader('outlook-calendar'), reader('google-calendar')], service, { now })
+
+    expect(await refresher.refreshMember('workspace-1', { memberId: 'm', email: 'm@example.com' }, { sources: ['google-calendar'] })).toEqual({ read: 1, failed: 0 })
+    expect(read).toEqual(['google-calendar'])
+  })
+
+  test('drops a calendar stored by a read that overlapped its disconnect', async () => {
+    const now = () => new Date('2026-08-01T00:00:00.000Z')
+    const service = new MemberTimeOffService(new InMemoryMemberTimeOffRepository(), { now })
+    await service.replaceSource('workspace-1', 'm', 'google-calendar', {
+      status: 'connected',
+      entries: [{ id: 'g', source: 'google-calendar', title: '休暇', detectedBy: 'keyword', span: { kind: 'all-day', fromDate: '2026-08-03', toDate: '2026-08-03' } }],
+    })
+    const revision = (await service.getMine('workspace-1', 'm')).revision
+    const refresher = new CalendarTimeOffRefresher([{ source: 'google-calendar', read: async () => 'not-connected' }], service, { now })
+
+    expect(await refresher.refreshMember('workspace-1', { memberId: 'm', email: 'm@example.com' })).toEqual({ read: 0, failed: 0 })
+    const mine = await service.getMine('workspace-1', 'm')
+    expect(mine.entries).toEqual([])
+    expect(mine.connections[1]).toEqual({ source: 'google-calendar', mode: 'member', status: 'not-connected' })
+    // A member with nothing stored for the calendar is not written again.
+    await refresher.refreshMember('workspace-1', { memberId: 'm', email: 'm@example.com' })
+    expect((await service.getMine('workspace-1', 'm')).revision).toBe(revision + 1)
+  })
+
   test('counts a read stored as failed because it did not fit as failed', async () => {
     const now = () => new Date('2026-08-01T00:00:00.000Z')
     const service = new MemberTimeOffService(new InMemoryMemberTimeOffRepository(), { now })

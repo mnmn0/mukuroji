@@ -43,7 +43,7 @@ export function createInboxDigestAppDependencies(planningTable: string, enterpri
     operational: { recordRuntimeControl: unsupported, readiness: unavailable(), runtimeControl: unavailable(), recordAccess: unsupported, recordError: unsupported, recordClientError: unsupported },
     automation: { ruleTemplates: unavailable(), inboundWebhooks: unavailable(), recurringSchedules: unavailable(), executions: unavailable(), bulkOperations: unavailable(), automationInboundWebhookSecrets: unavailable() },
     timeTracking: { timeTrackingService: unavailable() },
-    capacityPlanning: { capacityPlanningService: unavailable(), memberTimeOffService: unavailable(), calendarTimeOffRefresher: unavailable() },
+    capacityPlanning: { capacityPlanningService: unavailable(), memberTimeOffService: unavailable(), calendarTimeOffRefresher: unavailable(), googleCalendarConnection: unavailable() },
     aiAssistance: { aiAssistanceService: unavailable() },
     developerPlatform: {
       apiKeys: unavailable(), oauthCredentials: unavailable(), webhookSubscriptions: unavailable(), webhookDeliveries: unavailable(),

@@ -49,7 +49,18 @@ Team の管理者の「対応待ち」に出す。まだ一度もデプロイし
 
 - Outlook は組織で 1 回接続する。Microsoft Graph の application 権限（`Calendars.ReadBasic.All` 相当、管理者の同意）と
   client credentials で token を取り、メンバーのメールアドレスで `/users/{address}/calendarView` を読む。メンバーごとの接続は要らない。
-- Google カレンダーは各自が OAuth で接続する（`calendar.events.readonly` 相当）。token は既存の connector と同じく暗号化して保存する。
+- Google カレンダーは各自が OAuth で接続する（`calendar.events.readonly`、authorization code と PKCE）。OAuth client は Outlook と同じく
+  組織で 1 つ用意し、Secrets Manager の `mukuroji/google-calendar` に Workspace ID と一緒に置く。定期の読み取りは Outlook と Google の
+  secret が指す Workspace を読む。
+- 接続は Workspace の connector（Workspace 管理者が入れる installation）を使わず、メンバーごとの record
+  `GOOGLE_CALENDAR#MEMBER#<memberId>` を capacity planning table に置く。開始した接続（state の SHA-256、暗号化した PKCE verifier、
+  10 分の期限）と、接続したアカウント（暗号化した refresh token、主カレンダーのアドレス）を持つ。state を本人の record と照合するので、
+  サインインした本人だけが 1 回だけ完了できる。Google からの戻り先は connector と同じく API の公開 callback で受け、完了はしないで
+  fragment で Web に渡す（ADR 0014 と同じ理由）。
+- refresh token は Developer Platform の KMS key で envelope 暗号化し、encryption context を `capacity-planning` / `calendar-credential`
+  にして IAM で用途を分ける。scheduled-jobs Lambda には復号だけを許す。接続を外すと Google で取り消してから消す（取り消しに失敗しても消す）。
+  接続・切断は本人の設定なので監査ログには書かない。
+  record は capacity planning table の Workspace partition にあるので、Workspace の export には暗号化したままの token が入り、閉鎖時の削除で消える。
 - 休暇とみなすのは、Outlook の `showAs = oof`、Google の `eventType = outOfOffice` の予定と、件名に「休暇」「休み」「有休」を含む予定。
   読み取る期間は過去 5 週から先 17 週程度に限り、scheduled-jobs の定期 job と本人の「今すぐ読み取る」で更新する。
 - 稼働が 100% を超えた週が新しく出たときだけ、その Team の管理者に「対応待ち」の通知を出す。

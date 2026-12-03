@@ -9,8 +9,8 @@ test('preserves the complete HTTP method and canonical path inventory', () => {
     .map(({ method, path }) => `${method} ${path}`)
     .sort()
 
-  expect(inventory).toHaveLength(719)
-  expect(new Set(inventory).size).toBe(715)
+  expect(inventory).toHaveLength(723)
+  expect(new Set(inventory).size).toBe(719)
   expect(inventory).toContain('POST /api/client-errors')
   expect(inventory).toContain('GET /api/customers/project-links')
   expect(inventory).toContain('GET /api/v1/projects/:projectId/charter')
@@ -51,6 +51,10 @@ test('preserves the complete HTTP method and canonical path inventory', () => {
   expect(inventory).toContain('GET /api/me/calendar-time-off')
   expect(inventory).toContain('PATCH /api/me/calendar-time-off/entries/:entryId')
   expect(inventory).toContain('POST /api/me/calendar-time-off/refresh')
+  expect(inventory).toContain('POST /api/me/calendar-time-off/google/authorization')
+  expect(inventory).toContain('GET /api/public/calendar-time-off/google/callback')
+  expect(inventory).toContain('POST /api/me/calendar-time-off/google/connection')
+  expect(inventory).toContain('DELETE /api/me/calendar-time-off/google/connection')
   expect(inventory).toContain('GET /api/me/availability-outlook')
   expect(inventory).toContain('GET /api/workspace/time-entry-categories')
   expect(inventory).toContain('GET /api/workspace/work-phases')
@@ -277,6 +281,6 @@ test('preserves the complete HTTP method and canonical path inventory', () => {
   expect(inventory).toContain('DELETE /api/workspace/github/logins/:login')
   expect(inventory).toContain('GET /api/teams/:teamId/issues/:issueId/github-activity')
   expect(createHash('sha256').update(inventory.join('\n')).digest('hex')).toBe(
-    '66291b079d0833e23d1e56c282078034530573a690a28a09661bb012001c176e',
+    'de7b8c12cc8f022996f40d911f21ddcca6b8c84fc784c2a4a6419da8afaf5d7c',
   )
 })

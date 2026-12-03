@@ -38,6 +38,9 @@ const capacityPlanningDependencies = {
   get calendarTimeOffRefresher() {
     return requireAppDependencies().capacityPlanning.calendarTimeOffRefresher
   },
+  get googleCalendarConnection() {
+    return requireAppDependencies().capacityPlanning.googleCalendarConnection
+  },
 }
 
 const WORKLOAD_PROJECT_MEMBER_BATCH_SIZE = 20
@@ -235,6 +238,7 @@ export function registerCapacityPlanningRoutes(routeApp: Hono): void {
     getCapacityPlanning: () => capacityPlanningDependencies.capacityPlanningService,
     getMemberTimeOff: () => capacityPlanningDependencies.memberTimeOffService,
     getCalendarTimeOffRefresher: () => capacityPlanningDependencies.calendarTimeOffRefresher,
+    getGoogleCalendarConnection: () => capacityPlanningDependencies.googleCalendarConnection,
     readMemberEmail: async (principal) => {
       const member = await workspaceDependencies.workspaceAccess.getMember(principal.directoryId, principal.userKey)
       return member?.status === 'active' ? member.email : undefined

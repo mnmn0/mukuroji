@@ -272,8 +272,14 @@ import {
   MemberTimeOffService,
   MicrosoftGraphOutlookCalendarReader,
   SecretsManagerOutlookCalendarConfigSource,
+  GoogleCalendarConnectionService,
+  GoogleCalendarTimeOffReader,
+  HttpGoogleCalendarApi,
+  InMemoryGoogleCalendarCredentialRepository,
+  createLocalCalendarCredentialCipher,
   type CapacityPlanningDataSource,
 } from '../../modules/capacity-planning'
+import { createGoogleCalendarPorts, LOCAL_DEVELOPMENT_CALENDAR_CREDENTIAL_KEY, type GoogleCalendarPorts } from './google-calendar-ports'
 import { createConfiguredAuditExportService } from './audit-export'
 import { listTeamWorkItemEffort } from '../../api/shared/work-item-effort'
 
@@ -534,6 +540,14 @@ function createInMemoryCapacityPlanningDependencies(
   const memberTimeOffService = new MemberTimeOffService(new InMemoryMemberTimeOffRepository())
   return {
     calendarTimeOffRefresher: new CalendarTimeOffRefresher([], memberTimeOffService),
+    // No OAuth client, so isolated tests see Google Calendar as not connectable.
+    googleCalendarConnection: new GoogleCalendarConnectionService({
+      config: { read: async () => undefined },
+      repository: new InMemoryGoogleCalendarCredentialRepository(),
+      cipher: createLocalCalendarCredentialCipher(LOCAL_DEVELOPMENT_CALENDAR_CREDENTIAL_KEY),
+      api: new HttpGoogleCalendarApi(),
+      timeOff: memberTimeOffService,
+    }),
     capacityPlanningService: new CapacityPlanningService(
       new InMemoryCapacityPlanningRepository(),
       createCapacityPlanningDataSource(timeTrackingService),
@@ -545,14 +559,16 @@ function createInMemoryCapacityPlanningDependencies(
 
 /**
  * Creates the calendar reader of the deployment: Outlook through the organization's app
- * registration, read from Secrets Manager (ADR 0135).
+ * registration, and Google Calendar through each member's own connection (ADR 0135).
  *
  * @param memberTimeOffService - Store the reads are written to.
+ * @param google - Google Calendar ports.
  * @returns The refresher.
  */
-export function createCalendarTimeOffRefresher(memberTimeOffService: MemberTimeOffService): CalendarTimeOffRefresher {
+export function createCalendarTimeOffRefresher(memberTimeOffService: MemberTimeOffService, google: GoogleCalendarPorts): CalendarTimeOffRefresher {
   return new CalendarTimeOffRefresher([
     new MicrosoftGraphOutlookCalendarReader(new SecretsManagerOutlookCalendarConfigSource(createSecretsManagerClient())),
+    new GoogleCalendarTimeOffReader(google),
   ], memberTimeOffService)
 }
 
@@ -571,8 +587,10 @@ export function createCapacityPlanningDependencies(
   const memberTimeOffService = new MemberTimeOffService(
     new DynamoDbMemberTimeOffRepository(resolvedTableName, documentClient),
   )
+  const google = createGoogleCalendarPorts(resolvedTableName, documentClient, config.environment, config.production)
   return {
-    calendarTimeOffRefresher: createCalendarTimeOffRefresher(memberTimeOffService),
+    calendarTimeOffRefresher: createCalendarTimeOffRefresher(memberTimeOffService, google),
+    googleCalendarConnection: new GoogleCalendarConnectionService({ ...google, timeOff: memberTimeOffService }),
     capacityPlanningService: new CapacityPlanningService(
       new DynamoDbCapacityPlanningRepository(resolvedTableName, documentClient, getConfiguredAuditTableName()),
       createCapacityPlanningDataSource(timeTrackingService),
