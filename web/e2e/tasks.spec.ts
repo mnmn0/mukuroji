@@ -9962,6 +9962,78 @@ test.describe('authenticated task page', () => {
     await expect(page.getByTestId('team-issue-detail-pane').locator(':focus')).toBeVisible()
   })
 
+  test('スマホ幅の Work Item ページで関連ドキュメントを判断にすると時系列を開く', async ({ page }) => {
+    await page.route(
+      /.*\/api\/teams\/core-team\/issues\/wireframe\/context-items(?:\?.*)?$/,
+      async (route) => {
+        if (route.request().method() !== 'GET') {
+          await route.fallback()
+          return
+        }
+        await route.fulfill({
+          json: {
+            schemaVersion: COLLABORATION_CONTEXT_SCHEMA_VERSION,
+            items: [],
+            capabilities: { canCreate: true, canEdit: true, canReplace: true, canAcceptResolution: true },
+          },
+        })
+      },
+    )
+    await page.route(/.*\/api\/document-backlinks(?:\?.*)?$/, async (route) => {
+      await route.fulfill({
+        json: {
+          backlinks: [
+            {
+              documentId: 'document-onboarding-research',
+              documentTitle: 'オンボーディング調査',
+              relation: {
+                id: 'relation-wireframe-research',
+                source: { kind: 'document' },
+                target: { kind: 'work-item', workItemId: 'wireframe' },
+                createdByUserId: 'demo@example.com',
+                createdAt: '2026-08-09T00:30:00.000Z',
+              },
+            },
+          ],
+        },
+      })
+    })
+    await page.route(
+      /.*\/api\/documents\/document-onboarding-research$/,
+      async (route) => {
+        await route.fulfill({
+          json: {
+            document: {
+              id: 'document-onboarding-research',
+              title: 'オンボーディング調査',
+              kind: 'page',
+              revision: 7,
+              createdAt: '2026-08-09T00:20:00.000Z',
+              blocks: [
+                {
+                  id: 'research-summary',
+                  type: 'paragraph',
+                  text: '初回利用者は次に何をすべきかを最初の画面で判断できる必要があります。',
+                },
+              ],
+            },
+          },
+        })
+      },
+    )
+
+    await page.setViewportSize({ width: 390, height: 844 })
+    await page.goto('/teams/core-team/issues?issueId=wireframe')
+    const views = page.getByRole('group', { name: '表示する内容' })
+    await views.getByRole('button', { name: '詳細' }).click()
+    await page.getByTestId(
+      'related-document-promote-document-onboarding-research-relation-wireframe-research',
+    ).click()
+
+    await expect(views.getByRole('button', { name: '時系列' })).toHaveAttribute('aria-pressed', 'true')
+    await expect(page.getByRole('textbox', { name: '短いタイトル' })).toBeFocused()
+  })
+
   test('ページで複製して直した下書きは一覧に戻っても消えない', async ({ page }) => {
     await page.goto('/teams/core-team/issues?issueId=seo-research')
     await page.getByTestId('team-issue-duplicate').click()

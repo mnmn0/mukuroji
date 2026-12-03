@@ -1556,6 +1556,7 @@ function IssueDetailContent({
           />
         )}
         groups={readPageGroups()}
+        revealTimeline={documentContextPromotion.documentContextDraft !== undefined}
         header={(
           <WorkItemPageHeader
             actions={renderHeaderActions()}

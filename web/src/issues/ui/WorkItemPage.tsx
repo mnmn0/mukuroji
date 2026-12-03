@@ -49,6 +49,11 @@ export type WorkItemPageProps = {
   groups: readonly WorkItemPageGroup[]
   /** Page header with the title, state, and actions. */
   header: ReactNode
+  /**
+   * True while the timeline holds something the person just asked for, such as a decision drafted
+   * from a related document; turning true shows the timeline at phone width.
+   */
+  revealTimeline?: boolean
   /** Translates a message key. */
   t: (key: MessageKey) => string
   /** Timeline of comments, activity, decisions, Runs, and time; absent when the type hides it. */
@@ -70,11 +75,17 @@ export function WorkItemPage({
   editorForm,
   groups,
   header,
+  revealTimeline = false,
   t,
   timeline,
 }: WorkItemPageProps) {
   const hasTimeline = timeline !== null && timeline !== undefined && timeline !== false
   const [mobileView, setMobileView] = useState<WorkItemPageMobileView>(hasTimeline ? 'timeline' : 'details')
+  const [seenRevealTimeline, setSeenRevealTimeline] = useState(revealTimeline)
+  if (revealTimeline !== seenRevealTimeline) {
+    setSeenRevealTimeline(revealTimeline)
+    if (revealTimeline && hasTimeline) setMobileView('timeline')
+  }
   const groupHeadingId = useId()
 
   /**
