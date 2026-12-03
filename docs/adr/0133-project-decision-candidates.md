@@ -18,7 +18,10 @@
      本文に決定を表す語（「決定」「決まり」「決めた」「合意」「確定」「方針」「decided」「agreed」など）を含み、
      「?」「？」で終わらないものを候補にする。題は最初の空でない行。
    - GitHub: その Project に link した repository（20 個まで）の文書の写しのうち、`adr`・`adrs`・`decisions`・`decision-records`
-     という名前のディレクトリの下の Markdown（README を除く）で、直近 30 日に変わったもの。本文は読まず、題・path・URL・
+     という名前のディレクトリの下の Markdown（README を除く）で、直近 30 日に変わったもの。変わった時刻は、取り込みで
+     blob を読むときにその path を最後に変えた commit の時刻を GitHub の commits API（1 件）で読み、写しの `updatedAt` に
+     入れる（ADR 0112 では blob に時刻がないので読んだ時刻を入れていた。それでは link した直後に古い ADR が全部
+     「今日変わった」ことになる）。commit が返らないときだけ読んだ時刻のままにする。本文は読まず、題・path・URL・
      更新時刻だけを projection で読む。
    - 意思決定ログの出典 URL と同じ URL の候補は、記録済みとして除く。新しい順に 20 件まで返し、超えたら `truncated`。
 2. 閲覧権限は写しの権限をそのまま使う。Project の viewer であることを確かめたうえで、Slack は channel の対応先（ADR 0113）、
@@ -27,7 +30,10 @@
 3. 候補 ID は出所（`slack:<channel>:<ts>`、`github:<repository>:document:<item>`）の SHA-256 を base64url で 32 文字にしたもの。
 4. 見送りは `POST .../decision-candidates/:candidateId/dismiss`（Project の member）で、Planning table の
    `PROJECT_DECISION_CANDIDATES#<teamId>#<projectId>` の 1 行に「候補 ID → 見送った時刻」の map で残す。書くたびに 30 日より前の
-   見送りを落とし、500 件を超えたら古い順に落とす。revision の条件付き書き込みで、競合したら読み直して 3 回まで試す。
+   見送りを落とし、500 件を超えたら古い順に落とす。revision の条件付き書き込みと、意思決定ログの書き込みと同じ呼び出し元の
+   権限・Team と Project の有効性の condition check を 1 つの transaction で書く。権限の確認のあとに Project を外れた・
+   アーカイブされた場合は 409 で失敗する。revision だけが競合したら読み直して 3 回まで試す。行の schema version が
+   1 でなければ読まず、上書きもしない（502）。
    record key は `PROJECT_DECISION#` で始めない（Team の意思決定ログの Query が知らない key を壊れた行として扱うため）。
    見送りは監査ログに残さない（候補を隠すだけで、記録の内容も権限も変えないため）。
 5. 記録は、画面が候補の題・本文・時刻・出典 URL を下書きに入れて、既存の記録 API（ADR 0114）で行う。
