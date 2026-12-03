@@ -42,6 +42,8 @@ export type ProjectAgentPolicyPanelProps = {
   activityRows: readonly ProjectAgentActivityRow[]
   /** Days of finished runs the activity covers. */
   activityDays: number
+  /** Whether the history read stopped at its bounds, so the activity may miss runs. */
+  activityPartial: boolean
   /** Replaces the form values. */
   onDraftChange: (draft: ProjectAgentPolicyDraft) => void
   /** Saves the form values. */
@@ -60,6 +62,7 @@ export type ProjectAgentPolicyPanelProps = {
  */
 export function ProjectAgentPolicyPanel({
   activityDays,
+  activityPartial,
   activityRows,
   activityState,
   draft,
@@ -205,8 +208,8 @@ export function ProjectAgentPolicyPanel({
                 {t('projectAgentPolicy.activity.loadError')}
               </p>
             ) : activityRows.length === 0 ? (
-              <p className="text-sm font-medium text-[var(--workbench-muted)]">
-                {format('projectAgentPolicy.activity.empty', { days: activityDays })}
+              <p className="text-sm font-medium text-[var(--workbench-muted)]" data-testid="project-agent-policy-activity-empty">
+                {format(activityPartial ? 'projectAgentPolicy.activity.partialEmpty' : 'projectAgentPolicy.activity.empty', { days: activityDays })}
               </p>
             ) : (
               <ul className="grid gap-2" data-testid="project-agent-policy-activity">
@@ -227,6 +230,11 @@ export function ProjectAgentPolicyPanel({
             <p className="text-xs font-medium leading-5 text-[var(--workbench-muted)]">
               {format('projectAgentPolicy.activity.help', { days: activityDays })}
             </p>
+            {activityPartial && activityState === 'ready' && activityRows.length > 0 ? (
+              <p className="text-xs font-semibold leading-5 text-[var(--workbench-text)]" data-testid="project-agent-policy-activity-partial" role="note">
+                {t('projectAgentPolicy.activity.partial')}
+              </p>
+            ) : null}
           </section>
         )}
 

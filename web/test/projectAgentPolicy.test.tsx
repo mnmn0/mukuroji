@@ -68,6 +68,7 @@ function renderPanel(overrides: Partial<Parameters<typeof ProjectAgentPolicyPane
   return renderToStaticMarkup(
     <ProjectAgentPolicyPanel
       activityDays={30}
+      activityPartial={false}
       activityRows={summarizeProjectAgentActivity(projectAgentActivityRunsFixture)}
       activityState="ready"
       draft={createProjectAgentPolicyDraft(projectAgentPolicyFixture)}
@@ -217,6 +218,14 @@ describe('Project agent policy panel', () => {
     expect(markup).toContain('Runs: 2')
     expect(markup).toContain('Codex, Codex nightly')
     expect(markup).toContain('Last finished')
+  })
+
+  test('labels the activity as partial when the history read stopped at its bounds', () => {
+    expect(renderPanel({ activityPartial: true })).toContain('the numbers may be lower')
+    const empty = renderPanel({ activityPartial: true, activityRows: [] })
+    expect(empty).toContain('there may have been Agent Runs')
+    expect(empty).not.toContain('No Agent Run')
+    expect(renderPanel()).not.toContain('the numbers may be lower')
   })
 
   test('names an empty allowlist as allowing every runtime', () => {

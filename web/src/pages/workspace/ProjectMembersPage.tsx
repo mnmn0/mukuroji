@@ -35,7 +35,7 @@ export function ProjectMembersPage() {
       <ProjectAgentPolicySection
         key={`agent-policy:${team.id}/${project.id}`}
         accessToken={workspace.accessToken ?? ''}
-        enabled={workspace.canLoadWorkspaceData && Boolean(workspace.accessToken)}
+        enabled={workspace.canLoadWorkspaceData && workspace.softwareFactoryEnabled && Boolean(workspace.accessToken)}
         guardEnterpriseSession={workspace.guardEnterpriseSession}
         locale={workspace.locale}
         projectId={project.id}

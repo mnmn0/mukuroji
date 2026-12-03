@@ -83,6 +83,7 @@ export function ProjectAgentPolicySection({
   return (
     <ProjectAgentPolicyPanel
       activityDays={PROJECT_AGENT_ACTIVITY_DAYS}
+      activityPartial={activityQuery.data?.hasMore === true}
       activityRows={summarizeProjectAgentActivity(activityQuery.data?.runs ?? [])}
       activityState={activityState}
       draft={draft}

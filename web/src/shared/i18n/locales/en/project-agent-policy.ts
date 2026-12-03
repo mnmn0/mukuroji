@@ -27,6 +27,8 @@ export const projectAgentPolicyMessages = {
   'projectAgentPolicy.activity.legend': 'Agents that recently ran on this Project',
   'projectAgentPolicy.activity.help': 'Counted from the Agent Runs that finished in the last {days} days.',
   'projectAgentPolicy.activity.empty': 'No Agent Run finished in the last {days} days.',
+  'projectAgentPolicy.activity.partialEmpty': 'The history read reached its limit, so there may have been Agent Runs that finished in the last {days} days.',
+  'projectAgentPolicy.activity.partial': 'Counted from the runs read up to the limit, so the numbers may be lower than they are.',
   'projectAgentPolicy.activity.loading': 'Loading recent Agent Runs.',
   'projectAgentPolicy.activity.loadError': 'Recent Agent Runs could not be loaded.',
   'projectAgentPolicy.activity.runs': 'Runs: {count}',

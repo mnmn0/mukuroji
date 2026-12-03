@@ -27,6 +27,8 @@ export const projectAgentPolicyMessages = {
   'projectAgentPolicy.activity.legend': '最近このProjectで動いたエージェント',
   'projectAgentPolicy.activity.help': '直近 {days} 日に終了した Agent Run から集計しています。',
   'projectAgentPolicy.activity.empty': '直近 {days} 日に終了した Agent Run はありません。',
+  'projectAgentPolicy.activity.partialEmpty': '読み取りの上限に達したため、直近 {days} 日に終了した Agent Run がなかったとは限りません。',
+  'projectAgentPolicy.activity.partial': '読み取りの上限までの Run から集計しているため、実際より少ないことがあります。',
   'projectAgentPolicy.activity.loading': '最近の Agent Run を読み込んでいます。',
   'projectAgentPolicy.activity.loadError': '最近の Agent Run を読み込めませんでした。',
   'projectAgentPolicy.activity.runs': '{count} 件',

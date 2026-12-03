@@ -31,6 +31,7 @@ const meta = {
   ],
   args: {
     activityDays: PROJECT_AGENT_ACTIVITY_DAYS,
+    activityPartial: false,
     activityRows: summarizeProjectAgentActivity(projectAgentActivityRunsFixture),
     activityState: 'ready',
     draft: loadedDraft,
