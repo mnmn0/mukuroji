@@ -288,7 +288,13 @@ export function TeamTriagePage() {
         workItemPersonOptions={workItemPersonOptions}
         initialAcceptCustomFieldValues={initialAcceptCustomFieldValues}
         formThread={formThread}
-        onAction={mutation.applyAction}
+        onAction={async (entryId, input) => {
+          const result = await mutation.applyAction(entryId, input)
+          // A decision on a form request also changes its submission (for example the question
+          // just sent), so reload the thread shown beside the decision.
+          if (entryId === formEntryId) void retryFormSubmission()
+          return result
+        }}
         onBackToQueue={() => replaceRouteState('queue', null)}
         onCreateCustomerRequest={workspace.canManageCustomerRequests
           ? mutation.createCustomerRequest
