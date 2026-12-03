@@ -209,6 +209,27 @@ describe('createTimeTrackingRouter', () => {
     expect((await response.json() as { candidates: unknown[] }).candidates).toEqual([])
   })
 
+  test('counts time recorded at the start of the 25-hour day when daylight saving time ends', async () => {
+    // 2026-11-01 in New York runs from 04:00Z to 05:00Z the next day.
+    const { router } = createFixture(false, undefined, {
+      complete: true,
+      actions: [{ teamId: 'team-1', workItemId: 'work-item-1', occurredAt: '2026-11-02T04:59:30.000Z', source: 'status' }],
+    })
+    const headers = { Authorization: 'Bearer token', 'Content-Type': 'application/json' }
+    const created = await router.request('/api/teams/team-1/time-entries', {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ workItemId: 'work-item-1', startAt: '2026-11-01T04:00:00.000Z', endAt: '2026-11-01T04:30:00.000Z', billable: false, currency: 'USD' }),
+    })
+    expect(created.status).toBe(201)
+
+    const query = new URLSearchParams({ from: '2026-11-02T04:59:00.000Z', to: '2026-11-02T05:00:00.000Z', timeZone: 'America/New_York' })
+    const response = await router.request(`/api/time-tracking/my-candidates?${query.toString()}`, { headers })
+
+    expect(response.status).toBe(200)
+    expect((await response.json() as { candidates: unknown[] }).candidates).toEqual([])
+  })
+
   test('fails instead of hiding a Work Item whose access check could not be read', async () => {
     const { router } = createFixture(false, undefined, {
       complete: true,

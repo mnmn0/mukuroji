@@ -100,11 +100,19 @@ export type TimeTrackingRouterDependencies<Principal extends TimeTrackingPrincip
   /**
    * Returns whether a `verifyWorkItem` failure means the Work Item is deleted or out of the
    * principal's reach, as opposed to a failure of the read itself.
+   *
+   * @param error - Failure of `verifyWorkItem`.
+   * @returns True when the Work Item is unavailable to the principal.
    */
   isWorkItemUnavailable(error: unknown): boolean
   /**
    * Reads the principal's own status changes and comments on Work Items in a period, for time
-   * entry candidates. `complete` is false when the read stopped at its limit.
+   * entry candidates.
+   *
+   * @param principal - Member whose own actions are read.
+   * @param from - Inclusive ISO 8601 start of the period.
+   * @param to - Exclusive ISO 8601 end of the period.
+   * @returns The actions, and `complete: false` when the read stopped at its limit.
    */
   listOwnWorkItemActions(principal: Principal, from: string, to: string): Promise<{ actions: OwnWorkItemAction[]; complete: boolean }>
   /** Returns the application service bound to the current app. */
@@ -612,8 +620,8 @@ export function createTimeTrackingRouter<Principal extends TimeTrackingPrincipal
       const recorded: RecordedDayMinutes[] = []
       // Recorded time is read over whole local days around the period, so an entry earlier on the
       // first or later on the last day still suppresses a candidate and counts toward the day.
-      const recordedFrom = new Date(Date.parse(from) - DAY_MS).toISOString()
-      const recordedTo = new Date(Date.parse(to) + DAY_MS).toISOString()
+      const recordedFrom = new Date(Date.parse(from) - RECORDED_TIME_MARGIN_MS).toISOString()
+      const recordedTo = new Date(Date.parse(to) + RECORDED_TIME_MARGIN_MS).toISOString()
       for (const team of readableTeams) {
         const entries = await dependencies.getTimeTracking().listAllEntries({
           workspaceId: principal.directoryId,
@@ -1000,9 +1008,15 @@ async function runTimesheetAction<Principal extends TimeTrackingPrincipal>(
   return { updated, failedEntryIds }
 }
 
-/** Runs an operation after bearer authentication and, for mutations, the business write check. */
-/** One day in milliseconds, longer than any timezone offset. */
+/** One day in milliseconds. */
 const DAY_MS = 24 * 60 * 60 * 1000
+
+/**
+ * How far recorded time is read beyond each end of a candidate period: two days, so the whole
+ * local day around each end is covered whatever the timezone offset, including a 25-hour day
+ * when daylight saving time ends.
+ */
+const RECORDED_TIME_MARGIN_MS = 2 * DAY_MS
 
 /** Longest period one candidate request may cover. */
 const MAX_CANDIDATE_PERIOD_MS = 31 * 24 * 60 * 60 * 1000
@@ -1065,6 +1079,7 @@ async function keepRecordableActions<Principal extends TimeTrackingPrincipal>(
   }
 }
 
+/** Runs an operation after bearer authentication and, for mutations, the business write check. */
 async function withAuthenticated<Principal extends TimeTrackingPrincipal>(
   context: Context,
   dependencies: TimeTrackingRouterDependencies<Principal>,
