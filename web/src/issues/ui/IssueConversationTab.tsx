@@ -975,7 +975,11 @@ export function IssueConversationTab({
           <p className="text-sm font-semibold text-fg-red-700">{t('collaboration.error.load')}</p>
           <button
             className="text-xs font-bold text-fg-red-700 underline underline-offset-2"
-            onClick={() => void controller.refresh()}
+            onClick={() => {
+              void controller.refresh()
+              // A read that failed with the discussion is retried with it, under this one alert.
+              if (showsActivity && controller.context.hasLoadError) void controller.context.refresh()
+            }}
             type="button"
           >
             {t('collaboration.retry')}
@@ -1008,7 +1012,8 @@ export function IssueConversationTab({
           ) : null}
         </div>
       ) : null}
-      {showsActivity && controller.context.hasLoadError ? (
+      {/* When the discussion failed as well, its alert retries the decisions too, so one alert is enough. */}
+      {showsActivity && controller.context.hasLoadError && !controller.hasLoadError ? (
         <div className="mx-5 mt-4 flex flex-wrap items-center justify-between gap-3 rounded-md border border-red-200 bg-red-50 px-3 py-2.5" role="alert">
           <p className="text-sm font-semibold text-fg-red-700">{t('collaboration.decisions.error')}</p>
           <button

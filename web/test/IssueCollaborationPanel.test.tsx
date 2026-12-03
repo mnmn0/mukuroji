@@ -270,6 +270,23 @@ describe('IssueCollaborationPanel', () => {
     expect(html).toContain('Demo User が整理済みの判断を作成しました。')
   })
 
+  test('leaves the decisions failure to the discussion alert when both reads failed', () => {
+    const html = renderToStaticMarkup(
+      <IssueCollaborationPanel
+        controller={{
+          ...issueCollaborationControllerFixture,
+          context: { ...issueCollaborationControllerFixture.context, hasLoadError: true, hasMore: false, items: [] },
+          hasLoadError: true,
+        }}
+        locale="ja"
+        members={collaborationWorkspaceMemberFixtures}
+      />,
+    )
+
+    expect(html).toContain('ディスカッションを取得できませんでした。')
+    expect(html).not.toContain('整理済みの判断を取得できませんでした。')
+  })
+
   test('says when only part of the time entries could be read', () => {
     const html = renderToStaticMarkup(
       <IssueCollaborationPanel
