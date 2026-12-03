@@ -729,6 +729,25 @@ const enterpriseRoutePermissionRules = [
     pathPattern: '/api/teams/:teamId/decision-log',
     permission: 'projects.read',
   },
+  // The weekly report questions of a Project are read like the Project and decided by its
+  // manager, like the charter (ADR 0131).
+  {
+    method: 'GET',
+    pathPattern: '/api/teams/:teamId/projects/:projectId/weekly-report-form',
+    permission: 'projects.read',
+  },
+  {
+    method: '*',
+    pathPattern: '/api/teams/:teamId/projects/:projectId/weekly-report-form',
+    permission: 'projects.manage',
+  },
+  // The member's own weekly report questions list only the Projects they belong to, checked per
+  // Project.
+  {
+    method: 'GET',
+    pathPattern: '/api/teams/:teamId/weekly-report-forms',
+    permission: 'projects.read',
+  },
   // Saving a Team's portfolio snapshot captures every Project of the Team, so it needs the Team
   // manage permission; reading the portfolio falls through to `teams.read` below.
   {
@@ -875,6 +894,18 @@ const enterpriseRoutePermissionRules = [
     pathPattern: '/api/notifications*',
     permission: 'workspace.read',
     alternativePermissions: ENTERPRISE_NOTIFICATION_SCOPE_PERMISSIONS,
+  },
+  // Weekly report templates are Workspace-wide content any member may copy from, and only a
+  // Workspace administrator publishes them (ADR 0131).
+  {
+    method: 'GET',
+    pathPattern: '/api/weekly-report-templates*',
+    permission: 'workspace.read',
+  },
+  {
+    method: '*',
+    pathPattern: '/api/weekly-report-templates*',
+    permission: 'workspace.manage',
   },
   {
     method: 'PUT',
