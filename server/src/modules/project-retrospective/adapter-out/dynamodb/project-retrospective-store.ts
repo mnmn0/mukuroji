@@ -381,7 +381,19 @@ function readCancellationCodes(error: unknown): (string | undefined)[] | undefin
 function storageFailure(error: unknown, transactionSize: number): never {
   const codes = readCancellationCodes(error)
   if (codes && codes.length === transactionSize) {
+    /**
+     * Tells whether a transact item failed its condition or was not the cause.
+     *
+     * @param code - Cancellation code of one transact item.
+     * @returns Whether the code is `None` or `ConditionalCheckFailed`.
+     */
     const isConditionOrNone = (code: string | undefined) => code === 'None' || code === 'ConditionalCheckFailed'
+    /**
+     * Tells whether a transact item was cancelled for a reason a retry can clear.
+     *
+     * @param code - Cancellation code of one transact item.
+     * @returns Whether the code is one of the transient cancellation codes.
+     */
     const isTransient = (code: string | undefined) => code !== undefined && TRANSIENT_CANCELLATION_CODES.includes(code)
     if (codes.includes('ConditionalCheckFailed') && codes.every(isConditionOrNone)) {
       throw new ProjectDataError(409, 'ProjectRetrospectiveConflict', 'The retrospective or your permissions changed. Reload and try again.')

@@ -172,6 +172,11 @@ async function resolveReferences(
   scope: ProjectRetrospectiveScope,
   request: Parameters<Parameters<typeof saveProjectRetrospectiveUseCase>[3]['resolveReferences']>[0],
 ): Promise<ProjectRetrospectiveReferences> {
+  /**
+   * Builds the error for a record or destination the caller may not name.
+   *
+   * @returns The 400 error that refuses the save.
+   */
   const refused = () => new ProjectDataError(400, 'InvalidProjectRetrospective', 'A named record is not part of this Project.')
   const evidenceLabels = new Map<string, string>()
   const workItemTitles = new Map<string, string>()

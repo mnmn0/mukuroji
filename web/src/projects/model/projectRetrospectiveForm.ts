@@ -125,6 +125,27 @@ export function mergeUnfinishedWorkItems(
 }
 
 /**
+ * Applies an edit made on the shown form to the stored form. Rows the shown form hides while the
+ * Work Items cannot be read stay in the stored form, so their decisions come back once the Work
+ * Items are read again; rows the edit itself shows are taken from the edit.
+ *
+ * @param stored - Form as held, including rows that are hidden now.
+ * @param shown - Form the edit was made on.
+ * @param next - Form after the edit.
+ * @returns The form to hold.
+ */
+export function keepHiddenUnfinished(
+  stored: RetrospectiveForm,
+  shown: RetrospectiveForm,
+  next: RetrospectiveForm,
+): RetrospectiveForm {
+  const shownIds = new Set(shown.unfinished.map((item) => item.workItemId))
+  const nextIds = new Set(next.unfinished.map((item) => item.workItemId))
+  const hidden = stored.unfinished.filter((item) => !shownIds.has(item.workItemId) && !nextIds.has(item.workItemId))
+  return hidden.length === 0 ? next : { ...next, unfinished: [...next.unfinished, ...hidden] }
+}
+
+/**
  * Counts unfinished Work Items the form cannot list because a retrospective holds at most
  * `PROJECT_RETROSPECTIVE_UNFINISHED_MAX` rows.
  *
@@ -181,6 +202,12 @@ export function draftRetrospectiveLessons(
 ): RetrospectiveFormLesson[] {
   const cited = new Set(form.lessons.flatMap((lesson) => lesson.evidence.map((ref) => `${ref.kind}:${ref.id}`)))
   const drafts: RetrospectiveFormLesson[] = []
+  /**
+   * Adds a drafted lesson for a record no lesson cites yet.
+   *
+   * @param kind - Kind of the drafted lesson.
+   * @param evidence - Record the lesson cites.
+   */
   const add = (kind: ProjectRetrospectiveLessonKind, evidence: ProjectRetrospectiveEvidence) => {
     if (cited.has(`${evidence.kind}:${evidence.id}`)) return
     cited.add(`${evidence.kind}:${evidence.id}`)

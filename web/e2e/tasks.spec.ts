@@ -9269,6 +9269,10 @@ test.describe('authenticated task page', () => {
     // Unfinished Work Items the retrospective has not saved yet get rows of their own.
     await expect.poll(() => rows.count()).toBeGreaterThan(1)
     await expect(page.getByTestId('project-closure-work-items-unavailable')).toHaveCount(0)
+    // A decision on an unsaved row must outlive the time the row is hidden.
+    const unsavedRow = rows.filter({ hasNotText: '保存した行' }).first()
+    const unsavedTitle = (await unsavedRow.locator('span').first().textContent()) ?? ''
+    await unsavedRow.locator('select').first().selectOption('cancelled')
 
     // The same screen reads the Work Items again (here on reconnect) and is refused this time.
     accessLost = true
@@ -9282,13 +9286,17 @@ test.describe('authenticated task page', () => {
     await expect(page.getByTestId('project-closure-work-items-unavailable')).toBeVisible()
     await expect(rows).toHaveCount(1)
     await expect(rows).toContainText('保存した行')
+    // Editing the shown form while the row is hidden keeps the hidden row's decision.
+    await page.getByTestId('project-closure-add-change').click()
 
-    // Reading again once access is back brings the unsaved rows back.
+    // Reading again once access is back brings the unsaved rows back, with their decisions.
     accessLost = false
     await page.getByTestId('project-closure-work-items-reload').click()
     await expect(page.getByTestId('project-closure-work-items-unavailable')).toHaveCount(0)
     await expect.poll(() => rows.count()).toBeGreaterThan(1)
     await expect(rows.filter({ hasText: '保存した行' })).toHaveCount(1)
+    await expect(rows.filter({ hasText: unsavedTitle }).first().locator('select').first()).toHaveValue('cancelled')
+    await expect(page.getByTestId('project-closure-lesson')).toHaveCount(1)
   })
 
   for (const landing of ['after-return', 'while-away'] as const) {

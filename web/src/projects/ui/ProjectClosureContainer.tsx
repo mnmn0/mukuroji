@@ -15,6 +15,7 @@ import {
   createRetrospectiveInput,
   draftRetrospectiveLessons,
   findRetrospectiveFormProblem,
+  keepHiddenUnfinished,
   mergeUnfinishedWorkItems,
   type RetrospectiveForm,
 } from '../model/projectRetrospectiveForm'
@@ -143,6 +144,14 @@ export function ProjectClosureContainer(props: ProjectClosureContainerProps) {
   const [isBusy, setIsBusy] = useState(false)
   const [message, setMessage] = useState<ProjectClosureMessage>()
 
+  /**
+   * Holds an edit made on the shown form without dropping the rows hidden while the Work Items
+   * cannot be read.
+   *
+   * @param next - Form after the edit.
+   */
+  const updateForm = (next: RetrospectiveForm) => setForm(keepHiddenUnfinished(storedForm, form, next))
+
   const isDirty = JSON.stringify(createRetrospectiveInput(form, false)) !== baseline.form || tags !== baseline.tags
 
   /** Saves the retrospective and, when they changed, the charter tags. */
@@ -158,7 +167,7 @@ export function ProjectClosureContainer(props: ProjectClosureContainerProps) {
       // save leaves the next attempt on the new revision instead of a false conflict.
       const nextForm = createRetrospectiveForm(response.retrospective, props.workItems)
       const savedForm = createRetrospectiveForm(response.retrospective, undefined)
-      setForm(nextForm)
+      updateForm(nextForm)
       setBaseline(createBaseline(response.retrospective, savedForm, baseline.tags))
       if (tags !== baseline.tags) {
         const saved = await props.onSaveTags(tags, charterRevision)
@@ -217,13 +226,13 @@ export function ProjectClosureContainer(props: ProjectClosureContainerProps) {
       savedStatus={describeSavedStatus(baseline.retrospective, props.locale)}
       t={t}
       tags={tags}
-      onAddLesson={(kind) => setForm({ ...form, lessons: [...form.lessons, createEmptyRetrospectiveLesson(kind)] })}
+      onAddLesson={(kind) => updateForm({ ...form, lessons: [...form.lessons, createEmptyRetrospectiveLesson(kind)] })}
       onClose={() => void close()}
-      onDraftFromRecords={() => setForm({
+      onDraftFromRecords={() => updateForm({
         ...form,
         lessons: [...form.lessons, ...draftRetrospectiveLessons(form, props.raidEntries, props.decisions)],
       })}
-      onFormChange={setForm}
+      onFormChange={updateForm}
       onSave={(confirmed) => void save(confirmed)}
       onTagsChange={setTags}
     />

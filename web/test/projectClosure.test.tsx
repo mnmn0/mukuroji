@@ -15,6 +15,7 @@ import {
   createRetrospectiveInput,
   draftRetrospectiveLessons,
   findRetrospectiveFormProblem,
+  keepHiddenUnfinished,
   mergeUnfinishedWorkItems,
 } from '../src/projects/model/projectRetrospectiveForm'
 import { ProjectDirectoryApiError } from '../src/projects/api/errors'
@@ -346,6 +347,34 @@ describe('closure data session boundary', () => {
     const form = createRetrospectiveForm(saved, [createWorkItem({ id: 'mine', teamId: 'core-team', statusCategory: 'started' })])
     expect(form.unfinished.map((row) => row.workItemId)).toEqual(['kept', 'mine'])
     expect(mergeUnfinishedWorkItems(form, undefined, saved).unfinished.map((row) => row.workItemId)).toEqual(['kept'])
+  })
+
+  test('keeps the decision on a row hidden while the Work Items cannot be read, through other edits', () => {
+    const saved: ProjectRetrospective = {
+      teamId: 'core-team',
+      projectId: 'refero',
+      status: 'draft',
+      summary: '',
+      lessons: [],
+      unfinishedWorkItems: [{ workItemId: 'kept', disposition: 'left-open', title: 'Saved row' }],
+      revision: 1,
+      updatedAt: '2026-12-03T00:00:00.000Z',
+    }
+    const readable = [createWorkItem({ id: 'mine', teamId: 'core-team', statusCategory: 'started' })]
+    const built = createRetrospectiveForm(saved, readable)
+    const stored = {
+      ...built,
+      unfinished: built.unfinished.map((row) => row.workItemId === 'mine' ? { ...row, disposition: 'cancelled' as const } : row),
+    }
+    // Access is lost: the unsaved row is hidden, and a lesson is added on the shown form.
+    const shown = mergeUnfinishedWorkItems(stored, undefined, saved)
+    expect(shown.unfinished.map((row) => row.workItemId)).toEqual(['kept'])
+    const held = keepHiddenUnfinished(stored, shown, { ...shown, summary: 'edited while denied' })
+    expect(mergeUnfinishedWorkItems(held, undefined, saved).unfinished.map((row) => row.workItemId)).toEqual(['kept'])
+    // Access is back: the hidden row returns with its decision, next to the edit.
+    const restored = mergeUnfinishedWorkItems(held, readable, saved)
+    expect(restored.summary).toBe('edited while denied')
+    expect(restored.unfinished.map((row) => [row.workItemId, row.disposition])).toEqual([['kept', 'left-open'], ['mine', 'cancelled']])
   })
 })
 
