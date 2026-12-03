@@ -133,7 +133,7 @@ function Scorecard({ hasScorecardError, isScorecardLoading, locale, onPeriodChan
         <legend className="sr-only">{t('analytics.team.period')}</legend>
         {TEAM_SCORECARD_PERIODS.map((days) => (
           <label
-            className={`flex min-h-11 cursor-pointer items-center rounded-md border px-3 text-app-meta font-semibold ${period === days
+            className={`flex min-h-11 cursor-pointer items-center rounded-md border px-3 text-app-meta font-semibold has-[:focus-visible]:outline has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-offset-2 has-[:focus-visible]:outline-[var(--workbench-focus)] ${period === days
               ? 'border-[var(--workbench-primary-hover)] bg-[var(--workbench-primary-surface)] text-[var(--workbench-text)]'
               : 'border-[var(--workbench-border)] bg-[var(--workbench-surface)] text-[var(--workbench-muted)]'}`}
             key={days}

@@ -1,16 +1,15 @@
 import type { AnalyticsReport } from '@mukuroji/contracts'
 import { useMemo, useState } from 'react'
 import { useParams, useSearchParams } from 'react-router'
-import { queryAnalytics } from '../../analytics/api'
 import { getDefaultAnalyticsTimeZone } from '../../analytics/model/defaults'
-import { serializeAnalyticsRouteState } from '../../analytics/model/queryState'
+import { createDefaultAnalyticsFilter, serializeAnalyticsRouteState } from '../../analytics/model/queryState'
 import {
   createScorecardSections,
-  createTeamScorecardQuery,
   sortTeamReports,
   type TeamScorecardPeriod,
 } from '../../analytics/model/teamScorecard'
-import { useAnalyticsQuery, useAnalyticsReports } from '../../analytics/queries/useAnalyticsQueries'
+import { useAnalyticsReports } from '../../analytics/queries/useAnalyticsQueries'
+import { useTeamScorecard } from '../../analytics/queries/useTeamScorecard'
 import { TeamAnalyticsView, type TeamAnalyticsTab } from '../../analytics/ui/TeamAnalyticsView'
 import { createTranslator } from '../../shared/i18n/i18n'
 import { WorkspaceRouteContent } from '../../workspace/ui/WorkspaceRoute'
@@ -33,16 +32,14 @@ export function TeamAnalyticsPage() {
   const period: TeamScorecardPeriod = searchParams.get('days') === '90' ? 90 : 30
   const canLoad = workspace.canLoadWorkspaceData && Boolean(teamId)
   const [timeZone] = useState(() => getDefaultAnalyticsTimeZone())
-  // The key leaves out the time, and the loader reads it when it runs, so every refresh (period switch, retry,
-  // focus revalidation) asks for the scorecard up to now.
-  const scorecardKey = teamId ? JSON.stringify({ teamId, period, timeZone }) : 'null'
-  const scorecard = useAnalyticsQuery(
-    workspace.accessToken,
-    scorecardKey,
-    canLoad && tab === 'scorecard' && teamId !== undefined,
-    (token) => teamId
-      ? queryAnalytics(token, createTeamScorecardQuery(teamId, period, new Date(), timeZone))
-      : Promise.reject(new Error('No Team')),
+  const scorecard = useTeamScorecard(workspace.accessToken, teamId, period, timeZone, canLoad && tab === 'scorecard')
+  const newReportPath = useMemo(
+    () => `/reports?${serializeAnalyticsRouteState({
+      builder: true,
+      filter: createDefaultAnalyticsFilter(new Date(), timeZone, teamId ? [teamId] : []),
+      timezone: timeZone,
+    }).toString()}`,
+    [teamId, timeZone],
   )
   const reports = useAnalyticsReports(workspace.accessToken, canLoad && tab === 'reports')
   const sortedReports = useMemo(
@@ -74,7 +71,7 @@ export function TeamAnalyticsPage() {
           isReportsLoading={Boolean(reports.key && reports.isLoading)}
           isScorecardLoading={Boolean(scorecard.key && scorecard.isLoading)}
           locale={workspace.locale}
-          newReportPath="/reports"
+          newReportPath={newReportPath}
           period={period}
           reportPath={createReportPath}
           reports={sortedReports}

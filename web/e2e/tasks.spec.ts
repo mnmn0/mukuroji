@@ -3954,6 +3954,12 @@ test.describe('authenticated task page', () => {
     await expect(page).toHaveURL(/\/reports\?.*report=/)
 
     await page.goto('/teams/core-team/analytics?view=reports')
+    await page.getByRole('link', { name: 'レポートを作成' }).click()
+    await expect(page.getByTestId('analytics-builder')).toBeVisible()
+    await expect(page).toHaveURL(/edit=1/)
+    await expect(page).not.toHaveURL(/report=/)
+
+    await page.goto('/teams/core-team/analytics?view=reports')
     await page.setViewportSize({ width: 390, height: 844 })
     await expect(page.getByTestId('team-saved-report').first()).toBeVisible()
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true)

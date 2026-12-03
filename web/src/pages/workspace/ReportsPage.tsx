@@ -208,6 +208,8 @@ export function ReportsPage() {
     Boolean(user && !currentUserError),
   )
   const searchParamString = searchParams.toString()
+  // A link that opens the builder without a report (Team analytics "Create report") starts a new draft.
+  const requestsNewReport = searchParams.get('edit') === '1' && !searchParams.has('report')
   const parsedRouteState = useMemo<AnalyticsRouteState | null | undefined>(() => {
     if (searchParamString.length === 0) return undefined
     try {
@@ -423,6 +425,7 @@ export function ReportsPage() {
   useEffect(() => {
     if (
       parsedRouteState === null ||
+      requestsNewReport ||
       requestedReportId ||
       reports.length === 0 ||
       isReportsLoading ||
@@ -450,6 +453,7 @@ export function ReportsPage() {
     parsedRouteState,
     reports,
     requestedReportId,
+    requestsNewReport,
   ])
 
   useEffect(() => {
