@@ -1,8 +1,10 @@
+import { useState } from 'react'
 import useSWR from 'swr'
 import { getProjectPrecedent, ProjectPrecedentApiError } from '../api/projectPrecedent'
 
 /**
- * Reads a past Project's procedure.
+ * Reads a past Project's procedure. Each visit of the screen reads it again, so access revoked
+ * since an earlier visit is checked by the server before anything is shown.
  *
  * @param accessToken - Access token of the member, or `undefined` before sign-in.
  * @param teamId - Team that owns the Project, or `undefined` when the address has none.
@@ -16,8 +18,10 @@ export function useProjectPrecedent(
   projectId: string | undefined,
   onAuthenticatedApiError?: (error: unknown) => void,
 ) {
+  // Keys the cache to this visit of the screen.
+  const [visit] = useState(() => crypto.randomUUID())
   return useSWR(
-    accessToken && teamId && projectId ? ['project-precedent', accessToken, teamId, projectId] as const : null,
+    accessToken && teamId && projectId ? ['project-precedent', accessToken, teamId, projectId, visit] as const : null,
     ([, token, team, project]) => getProjectPrecedent(token, team, project),
     {
       revalidateOnFocus: false,
