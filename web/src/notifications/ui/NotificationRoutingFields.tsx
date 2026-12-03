@@ -91,6 +91,9 @@ export function NotificationRoutingFields({ draft, onChange, muteTargets = [], t
                 <tr key={category}>
                   <th className="px-4 py-2 text-left font-semibold text-[var(--workbench-text)]" scope="row">
                     {t(`workspace.settings.notifications.category.${category}`)}
+                    <span className="block text-xs font-medium text-[var(--workbench-muted)]">
+                      {t(`workspace.settings.notifications.categoryHint.${category}`)}
+                    </span>
                   </th>
                   {NOTIFICATION_ROUTING_CHANNELS.map((channel) => {
                     const channelOn = Boolean(draft.channels[channel])
@@ -128,7 +131,7 @@ export function NotificationRoutingFields({ draft, onChange, muteTargets = [], t
           {t('workspace.settings.notifications.mutesDescription')}
         </p>
         <div className="grid gap-2 sm:grid-cols-2">
-          {(['keepMentions', 'keepApprovals'] as const).map((key) => (
+          {(['keepAction', 'keepDirect'] as const).map((key) => (
             <label
               className="flex min-w-0 items-center justify-between gap-4 rounded-lg border border-[var(--workbench-border)] bg-[var(--workbench-surface-muted)] px-4 py-3"
               key={key}
