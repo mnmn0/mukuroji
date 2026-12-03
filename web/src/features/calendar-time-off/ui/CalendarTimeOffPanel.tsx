@@ -45,6 +45,16 @@ const NOTICE_KEYS: Record<CalendarTimeOffNotice, MessageKey> = {
 }
 
 /**
+ * Builds the element ID of an event's title, which its exclusion button refers to.
+ *
+ * @param entry - Event read as time off.
+ * @returns An ID safe to use in the document.
+ */
+function entryTitleId(entry: CalendarTimeOffEntry): string {
+  return `calendar-time-off-entry-${encodeURIComponent(entry.id).replace(/%/gu, '_')}`
+}
+
+/**
  * Picks the hint shown under a calendar the member cannot act on, if any.
  *
  * @param connection - Calendar connection.
@@ -276,6 +286,7 @@ export function CalendarTimeOffPanel({
                     >
                       <span className="min-w-0">
                         <strong
+                          id={entryTitleId(entry)}
                           className={`block break-words text-sm font-semibold ${
                             entry.excluded ? 'text-[var(--workbench-muted)] line-through' : 'text-[var(--workbench-text)]'
                           }`}
@@ -292,6 +303,7 @@ export function CalendarTimeOffPanel({
                         </span>
                       </span>
                       <button
+                        aria-describedby={entryTitleId(entry)}
                         className="workbench-button-secondary min-h-10 px-4"
                         disabled={busy}
                         onClick={() => onSetExcluded(entry, !entry.excluded)}

@@ -1,5 +1,5 @@
 import type { CalendarTimeOffEntry, MyCalendarTimeOff } from '@mukuroji/contracts'
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import {
   beginGoogleCalendarConnection,
   CalendarTimeOffApiError,
@@ -37,6 +37,20 @@ export function useCalendarTimeOff(accessToken: string, navigate: (url: string) 
   const { data, error, isLoading, mutate } = useMyCalendarTimeOffQuery(accessToken)
   const [busyOperation, setBusyOperation] = useState<string>()
   const [notice, setNotice] = useState<CalendarTimeOffNotice>()
+
+  useEffect(() => {
+    /**
+     * Frees the buttons when the member comes back from Google's page through the back button,
+     * which restores this page with the connect button still busy.
+     *
+     * @param event - Page show event.
+     */
+    const onPageShow = (event: PageTransitionEvent) => {
+      if (event.persisted) setBusyOperation(undefined)
+    }
+    window.addEventListener('pageshow', onPageShow)
+    return () => window.removeEventListener('pageshow', onPageShow)
+  }, [])
 
   /**
    * Runs one change and shows its result; a conflict reloads the latest data.
