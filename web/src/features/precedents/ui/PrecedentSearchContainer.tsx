@@ -1,6 +1,6 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useMemo, useState } from 'react'
 import { createTranslator, type Locale } from '../../../shared/i18n/i18n'
-import { usePrecedentSearchController } from '../mutations/usePrecedentSearchController'
+import { usePrecedentSearch } from '../queries/usePrecedentSearch'
 import { PrecedentSearchView } from './PrecedentSearchView'
 
 /** Inputs of the precedent search container. */
@@ -11,70 +11,52 @@ export type PrecedentSearchContainerProps = {
   locale: Locale
   /** Reports authentication failures to the Workspace session guard. */
   onAuthenticatedApiError?: (error: unknown) => void
-  /** Question from the address, such as one typed in the search menu; it is searched once on arrival. */
-  initialQuestion?: string
-  /** Reports each question the member searches, so the address can keep it. */
-  onQuestionSearched?: (question: string) => void
+  /**
+   * Question in the address, which is searched. The route keys this container by it,
+   * so another question starts with a fresh draft and search.
+   */
+  question?: string
+  /** Puts a newly submitted question in the address, which searches it. */
+  onSearch: (question: string) => void
 }
 
 /**
- * Connects the precedent search screen to its controller.
+ * Connects the precedent search screen to its search.
  *
  * @param props - Session, locale, address question, and handlers.
  * @returns The precedent search screen.
  */
 export function PrecedentSearchContainer({
   accessToken,
-  initialQuestion,
   locale,
   onAuthenticatedApiError,
-  onQuestionSearched,
+  onSearch,
+  question,
 }: PrecedentSearchContainerProps) {
   const t = useMemo(() => createTranslator(locale), [locale])
-  const [question, setQuestion] = useState(initialQuestion ?? '')
-  // The question last searched, so the address echoing it back does not search it again.
-  const searchedQuestionRef = useRef<string | undefined>(undefined)
-  const controller = usePrecedentSearchController(accessToken, onAuthenticatedApiError)
-  const { search } = controller
-  const canSearch = Boolean(accessToken)
-
-  // A refreshed session renews `search`; reading it through a ref keeps that from repeating the search.
-  const searchRef = useRef(search)
-  useEffect(() => {
-    searchRef.current = search
-  }, [search])
-
-  useEffect(() => {
-    const next = initialQuestion?.trim()
-    if (!next || !canSearch || searchedQuestionRef.current === next) return undefined
-    searchedQuestionRef.current = next
-    setQuestion(next)
-    searchRef.current(next)
-    return () => {
-      // The controller aborts its request on unmount, so a remount (React's development check) searches again.
-      if (searchedQuestionRef.current === next) searchedQuestionRef.current = undefined
-    }
-  }, [canSearch, initialQuestion])
+  const asked = question?.trim() ?? ''
+  const [draft, setDraft] = useState(asked)
+  const search = usePrecedentSearch(accessToken, asked, onAuthenticatedApiError)
+  // A result belongs to the question it was searched for; once the draft differs, it is not shown.
+  const isDraftAsked = draft.trim() === asked
+  const result = isDraftAsked ? search.data : undefined
 
   return (
     <PrecedentSearchView
-      canSearch={canSearch}
-      hasSearchError={controller.hasSearchError}
-      isSearching={controller.isSearching}
+      canSearch={Boolean(accessToken)}
+      hasSearchError={isDraftAsked && search.error !== undefined}
+      isSearching={isDraftAsked && search.isValidating}
       locale={locale}
-      onQuestionChange={(next) => {
-        setQuestion(next)
-        if (controller.result || controller.isSearching || controller.hasSearchError) controller.clear()
-      }}
+      onQuestionChange={setDraft}
       onSearch={() => {
-        const trimmed = question.trim()
-        searchedQuestionRef.current = trimmed
-        search(trimmed)
-        if (trimmed) onQuestionSearched?.(trimmed)
+        const next = draft.trim()
+        if (!next) return
+        if (next === asked) void search.mutate()
+        else onSearch(next)
       }}
-      question={question}
+      question={draft}
       t={t}
-      {...(controller.result ? { result: controller.result } : {})}
+      {...(result ? { result } : {})}
     />
   )
 }

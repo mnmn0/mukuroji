@@ -41,13 +41,11 @@ export class PrecedentSearchApiError extends Error {
  *
  * @param accessToken - Access token of the member.
  * @param question - What the member is looking for.
- * @param signal - Aborts the request when the member searches something else.
  * @returns Precedents, closest first.
  */
 export async function searchPrecedents(
   accessToken: string,
   question: string,
-  signal?: AbortSignal,
 ): Promise<PrecedentSearchResponse> {
   let response: Response
   try {
@@ -55,10 +53,8 @@ export async function searchPrecedents(
       method: 'POST',
       headers: { Authorization: `Bearer ${accessToken}`, 'Content-Type': 'application/json' },
       body: JSON.stringify({ question }),
-      ...(signal ? { signal } : {}),
     })
-  } catch (error) {
-    if (error instanceof DOMException && error.name === 'AbortError') throw error
+  } catch {
     throw new PrecedentSearchApiError(0, 'The precedent search request failed.')
   }
   if (!response.ok) throw new PrecedentSearchApiError(response.status, 'The precedent search request failed.')
