@@ -16,6 +16,8 @@ import {
   findRetrospectiveFormProblem,
   mergeUnfinishedWorkItems,
 } from '../src/projects/model/projectRetrospectiveForm'
+import { ProjectDirectoryApiError } from '../src/projects/api/errors'
+import { shouldRetainRetrospectiveSaveContext } from '../src/projects/mutations/useSaveProjectRetrospective'
 import { ProjectClosureView, type ProjectClosureViewProps } from '../src/projects/ui/ProjectClosureView'
 import { createTranslator } from '../src/shared/i18n/i18n'
 import { taskViewStorySelectedTask } from '../src/tasks/ui/TaskView.stories.fixtures'
@@ -225,5 +227,14 @@ describe('ProjectClosureView', () => {
     const html = renderView({ canEdit: false })
     expect(html).not.toContain('data-testid="project-closure-actions"')
     expect(html).not.toContain('data-testid="project-closure-draft"')
+  })
+})
+
+describe('retrospective save retry', () => {
+  test('reuses the Idempotency-Key only when the save may have reached the server', () => {
+    expect(shouldRetainRetrospectiveSaveContext(new TypeError('Failed to fetch'))).toBeTrue()
+    expect(shouldRetainRetrospectiveSaveContext(new ProjectDirectoryApiError(503, 'retry'))).toBeTrue()
+    expect(shouldRetainRetrospectiveSaveContext(new ProjectDirectoryApiError(409, 'changed'))).toBeFalse()
+    expect(shouldRetainRetrospectiveSaveContext(new ProjectDirectoryApiError(400, 'invalid'))).toBeFalse()
   })
 })
