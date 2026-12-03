@@ -1,4 +1,5 @@
 import type { MessageKey } from '../../shared/i18n/i18n'
+import type { ProjectDirectoryProject, ProjectDirectoryTeam } from '../api/directory'
 import type { ProjectTabSlug } from '../../shared/routing/paths'
 
 /** One tab of a Project, in the order the tab bar shows it. */
@@ -29,4 +30,27 @@ export const PROJECT_TABS: readonly ProjectTab[] = [
  */
 export function findProjectTab(segment: string | undefined): ProjectTab | undefined {
   return PROJECT_TABS.find((tab) => tab.slug === segment)
+}
+
+/**
+ * Finds the Team whose Project a Project tab shows. The `teamId` query names it; without one,
+ * the only Team that lists the Project is used, so a link that left the Team out still opens.
+ *
+ * @param teams - Readable Teams and their Projects.
+ * @param projectId - Project ID from the route.
+ * @param teamId - Team ID from the query, when present.
+ * @returns The Team and Project, or `undefined` when the query names no Team that lists the
+ *   Project, or several Teams list it and the query names none.
+ */
+export function resolveProjectTabsTarget(
+  teams: readonly ProjectDirectoryTeam[],
+  projectId: string,
+  teamId: string | undefined,
+): { team: ProjectDirectoryTeam; project: ProjectDirectoryProject } | undefined {
+  const candidates = teams.filter((team) =>
+    (teamId === undefined || team.id === teamId) && team.projects.some((project) => project.id === projectId))
+  const [team] = candidates
+  if (!team || candidates.length > 1) return undefined
+  const project = team.projects.find((candidate) => candidate.id === projectId)
+  return project ? { team, project } : undefined
 }

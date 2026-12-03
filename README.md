@@ -597,7 +597,7 @@ Workspace partition は `WorkspaceDirectoryId`、初期 owner の小文字メー
 `InitialOwnerEmail` で指定します。Cognito の
 `custom:directory_id` / `custom:workspace_id` は `WorkspaceDirectoryId` と一致させてください。
 同じ `/api` から `/teams/projects`, `/teams/{teamId}/issues`,
-`/projects/{projectId}/plan`,
+`/projects/{projectId}/issues`,
 `/api/workspace/access` などの Workspace invitation API も取得できます。
 
 ### Workspace invitation lifecycle
