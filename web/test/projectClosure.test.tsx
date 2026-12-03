@@ -6,6 +6,7 @@ import type {
   ProjectRetrospective,
 } from '@mukuroji/contracts'
 import { renderToStaticMarkup } from 'react-dom/server'
+import { MemoryRouter } from 'react-router'
 import {
   createEmptyRetrospectiveLesson,
   createRetrospectiveForm,
@@ -150,7 +151,7 @@ function renderView(overrides: Partial<ProjectClosureViewProps> = {}) {
     onClose: () => undefined,
     ...overrides,
   }
-  return renderToStaticMarkup(<ProjectClosureView {...props} />)
+  return renderToStaticMarkup(<MemoryRouter><ProjectClosureView {...props} /></MemoryRouter>)
 }
 
 describe('ProjectClosureView', () => {

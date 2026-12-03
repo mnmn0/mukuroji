@@ -130,11 +130,16 @@ export function ProjectClosureContainer(props: ProjectClosureContainerProps) {
         expectedRevision: baseline.retrospective?.revision ?? 0,
         retrospective: createRetrospectiveInput(form, confirmed),
       })
-      const savedTags = tags === baseline.tags ? baseline.tags : await props.onSaveTags(tags)
+      // The stored retrospective becomes the baseline before the tags are saved, so a failed tag
+      // save leaves the next attempt on the new revision instead of a false conflict.
       const nextForm = createRetrospectiveForm(response.retrospective, props.workItems)
       setForm(nextForm)
-      setTags(savedTags)
-      setBaseline(createBaseline(response.retrospective, nextForm, savedTags))
+      setBaseline(createBaseline(response.retrospective, nextForm, baseline.tags))
+      if (tags !== baseline.tags) {
+        const savedTags = await props.onSaveTags(tags)
+        setTags(savedTags)
+        setBaseline(createBaseline(response.retrospective, nextForm, savedTags))
+      }
       setMessage({ kind: 'success', text: t(confirmed ? 'projects.closure.saved.confirmed' : 'projects.closure.saved.draft') })
     } catch (error) {
       setMessage({ kind: 'error', text: t(props.isConflict(error) ? 'projects.closure.error.conflict' : 'projects.closure.error.save') })

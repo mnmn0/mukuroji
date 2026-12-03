@@ -1,4 +1,5 @@
 import type { Meta, StoryObj } from '@storybook/react-vite'
+import { MemoryRouter } from 'react-router'
 import { expect, within } from 'storybook/test'
 import type { RetrospectiveForm } from '../model/projectRetrospectiveForm'
 import { createTranslator } from '../../shared/i18n/i18n'
@@ -32,9 +33,11 @@ const meta = {
   component: ProjectClosureView,
   decorators: [
     (Story) => (
-      <div className="bg-[var(--workbench-canvas)] p-6 max-[680px]:p-3">
-        <Story />
-      </div>
+      <MemoryRouter>
+        <div className="bg-[var(--workbench-canvas)] p-6 max-[680px]:p-3">
+          <Story />
+        </div>
+      </MemoryRouter>
     ),
   ],
   args: {

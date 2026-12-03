@@ -8,6 +8,7 @@ import {
   type ProjectRetrospectiveEvidence,
   type ProjectRetrospectiveLessonKind,
 } from '@mukuroji/contracts'
+import { Link } from 'react-router'
 import type { MessageKey } from '../../shared/i18n/i18n'
 import type { RetrospectiveForm, RetrospectiveFormLesson } from '../model/projectRetrospectiveForm'
 
@@ -125,9 +126,9 @@ export function ProjectClosureView(props: ProjectClosureViewProps) {
   return (
     <div className="mx-auto grid w-full max-w-4xl gap-4 pb-6" data-testid="project-closure">
       <header className="grid gap-1">
-        <a className="w-fit text-sm font-semibold text-fg-505967 underline-offset-2 hover:underline" href={props.overviewHref}>
+        <Link className="w-fit text-sm font-semibold text-fg-505967 underline-offset-2 hover:underline" to={props.overviewHref}>
           {props.projectName}
-        </a>
+        </Link>
         <h1 className="text-xl font-semibold text-fg-1c1d1f">{t('projects.closure.title')}</h1>
         <p className="text-sm font-medium text-fg-505967" data-testid="project-closure-status">
           {props.savedStatus.kind === 'confirmed'
