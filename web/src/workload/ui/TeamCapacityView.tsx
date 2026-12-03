@@ -423,6 +423,9 @@ function WeekLoad({ load, t }: {
         {load.state === 'unavailable'
           ? t('workload.team.state.unavailable')
           : `${formatHoursNumber(booked + load.tentativeMinutes)} / ${formatHours(load.capacityMinutes, t)}`}
+        {load.state === 'over' || load.state === 'over-if-tentative'
+          ? <span className="sr-only">{` ${t(`workload.team.state.${load.state}`)}`}</span>
+          : null}
       </span>
       <span aria-hidden="true" className="flex h-1.5 overflow-hidden rounded-full bg-[var(--workbench-gantt-grid)]">
         <span className={style.bar} style={{ width: `${(booked / scale) * 100}%` }} />
