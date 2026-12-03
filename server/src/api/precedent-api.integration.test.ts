@@ -192,6 +192,11 @@ test('shows an Enterprise reader only the closed Projects granted projects.read'
     }
     grantEnterpriseRoles(['projects.read'])
     expect((await searchAsEnterprise()).precedents.map((precedent) => precedent.projectId)).toEqual(['refero'])
+    // Project-scoped grants are enumerated for the search, so the Project's Work Items are read too.
+    grantEnterpriseRoles(['projects.read', 'work-items.read'])
+    const withWorkItems = await searchAsEnterprise()
+    expect(withWorkItems.incomplete).toBeUndefined()
+    expect(withWorkItems.precedents[0]?.records.workItemCount).toBeGreaterThan(0)
     grantEnterpriseRoles(['work-items.read'])
     expect((await searchAsEnterprise()).precedents).toEqual([])
   })

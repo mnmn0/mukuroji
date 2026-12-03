@@ -1,7 +1,8 @@
-import { describe, expect, test } from 'bun:test'
+import { afterEach, describe, expect, test } from 'bun:test'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { MemoryRouter } from 'react-router'
-import { PrecedentSearchApiError, parsePrecedentSearchResponse } from '../src/features/precedents/api/precedents'
+import { resolveEnterpriseSessionErrorAction } from '../src/auth/enterpriseSessionErrors'
+import { PrecedentSearchApiError, parsePrecedentSearchResponse, searchPrecedents } from '../src/features/precedents/api/precedents'
 import { createPrecedentsPath } from '../src/features/precedents/model/precedentsPath'
 import { precedentSearchEmptyFixture, precedentSearchFixture } from '../src/features/precedents/precedentFixtures'
 import { PrecedentSearchView } from '../src/features/precedents/ui/PrecedentSearchView'
@@ -25,6 +26,23 @@ function render(props: Partial<Parameters<typeof PrecedentSearchView>[0]> = {}) 
     </MemoryRouter>,
   )
 }
+
+const originalFetch = globalThis.fetch
+
+afterEach(() => {
+  globalThis.fetch = originalFetch
+})
+
+describe('searchPrecedents', () => {
+  test('keeps the session-policy code of a refusal, so the session guard can send the member to sign in', async () => {
+    const fakeFetch: typeof fetch = async () => Response.json({ code: 'EnterpriseSessionExpired', message: 'Expired' }, { status: 403 })
+    globalThis.fetch = fakeFetch
+    const error = await searchPrecedents('token', '請求').catch((caught: unknown) => caught)
+    expect(error).toBeInstanceOf(PrecedentSearchApiError)
+    expect(error).toMatchObject({ status: 403, code: 'EnterpriseSessionExpired' })
+    expect(resolveEnterpriseSessionErrorAction(error, '/precedents')).toMatchObject({ kind: 'reauthenticate' })
+  })
+})
 
 describe('parsePrecedentSearchResponse', () => {
   test('keeps a valid response', () => {
