@@ -1,4 +1,4 @@
-import { describe, expect, test } from 'bun:test'
+import { describe, expect, spyOn, test } from 'bun:test'
 import { createLocalCalendarCredentialCipher } from './adapter-out/kms/calendar-credential-cipher'
 import { calendarTimeOffEntryId } from './calendar-time-off-reading'
 import {
@@ -209,6 +209,43 @@ describe('GoogleCalendarConnectionService', () => {
 
     expect((await fixture.repository.get('workspace-1', 'member-1')).credential).toBeUndefined()
     expect(fixture.calls).toContain('revoke:refresh-late')
+  })
+
+  test('does not revoke the grant when another attempt is exchanging its code as a superseded one fails', async () => {
+    const holder: { service?: GoogleCalendarConnectionService } = {}
+    const fixture = createFixture({
+      exchangeCode: async () => {
+        // The member disconnects, then starts again in another tab; that attempt is now at Google.
+        await holder.service?.disconnect('workspace-1', 'member-1', Date.now() + 1_000)
+        await holder.service?.complete('workspace-1', 'member-1', { state: await begin(holder.service) }, Date.now() + 1_000)
+        return { refreshToken: 'refresh-late', accessToken: 'access-late' }
+      },
+    })
+    holder.service = fixture.service
+
+    await expect(fixture.service.complete('workspace-1', 'member-1', { state: await begin(fixture.service), code: 'code-1' }, Date.now() + 1_000))
+      .rejects.toMatchObject({ status: 409, code: 'GoogleCalendarConnectionSuperseded' })
+
+    expect(fixture.calls.filter((call) => call.startsWith('revoke:'))).toEqual([])
+  })
+
+  test('does not revoke the removed token when the member connects again while the disconnect finishes', async () => {
+    const fixture = createFixture()
+    await fixture.service.complete('workspace-1', 'member-1', { state: await begin(fixture.service), code: 'code-1' }, Date.now() + 1_000)
+    const forget = fixture.timeOff.forgetSource.bind(fixture.timeOff)
+    let reconnected = false
+    spyOn(fixture.timeOff, 'forgetSource').mockImplementation(async (...args) => {
+      await forget(...args)
+      if (reconnected) return
+      reconnected = true
+      // Another tab connects the same account before the disconnect reaches Google.
+      await fixture.service.complete('workspace-1', 'member-1', { state: await begin(fixture.service), code: 'code-2' }, Date.now() + 1_000)
+    })
+
+    await fixture.service.disconnect('workspace-1', 'member-1', Date.now() + 1_000)
+
+    expect((await fixture.repository.get('workspace-1', 'member-1')).credential).toBeDefined()
+    expect(fixture.calls.filter((call) => call.startsWith('revoke:'))).toEqual([])
   })
 })
 
