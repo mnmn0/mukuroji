@@ -99,7 +99,8 @@ function listNewUnfinished(
  * Brings the unfinished rows in line with the Project's current Work Items. A row that was never
  * saved disappears once its Work Item is no longer an unfinished Work Item of the Project (it was
  * moved, finished, or reassigned elsewhere since the page opened), so the save does not name a
- * Work Item the server refuses. Saved rows always stay with their decisions. Every unfinished Work
+ * Work Item the server refuses. Without readable Work Items only saved rows stay. Saved rows always
+ * stay with their decisions. Every unfinished Work
  * Item without a row gets one, left open, up to the storage limit, so Work Items that load after
  * the form was built join it without dropping edits in progress.
  *
@@ -115,9 +116,9 @@ export function mergeUnfinishedWorkItems(
 ): RetrospectiveForm {
   const savedIds = new Set((saved?.unfinishedWorkItems ?? []).map((item) => item.workItemId))
   const openIds = new Set((workItems ?? []).filter(isUnfinished).map((workItem) => workItem.id))
-  const kept = workItems === undefined
-    ? form.unfinished
-    : form.unfinished.filter((item) => savedIds.has(item.workItemId) || openIds.has(item.workItemId))
+  // Without readable Work Items (none loaded yet, or access was lost) only saved rows stay, so the
+  // form never shows Work Items the caller can no longer read.
+  const kept = form.unfinished.filter((item) => savedIds.has(item.workItemId) || openIds.has(item.workItemId))
   const added = kept.length >= PROJECT_RETROSPECTIVE_UNFINISHED_MAX ? [] : listNewUnfinished(kept, workItems)
   if (added.length === 0 && kept.length === form.unfinished.length) return form
   return { ...form, unfinished: [...kept, ...added].slice(0, PROJECT_RETROSPECTIVE_UNFINISHED_MAX) }

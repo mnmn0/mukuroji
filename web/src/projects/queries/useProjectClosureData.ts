@@ -41,9 +41,12 @@ export function useProjectClosureData(
     ...(decisionLog.data?.entries ?? []).map((entry): ProjectRetrospectiveEvidence => ({ kind: 'decision', id: entry.id, label: entry.title })),
     ...(raidLog.data?.entries ?? []).map((entry): ProjectRetrospectiveEvidence => ({ kind: 'raid', id: entry.id, label: entry.title })),
   ], [decisionLog.data, raidLog.data])
+  // SWR keeps the last list next to a later error. When the caller lost access the list is not
+  // handed over; a transient failure keeps it so edits in progress stay.
+  const accessLost = isAccessDenied(workItems.error)
   const teamWorkItems = useMemo(
-    () => workItems.data?.filter((workItem) => workItem.teamId === teamId),
-    [teamId, workItems.data],
+    () => accessLost ? undefined : workItems.data?.filter((workItem) => workItem.teamId === teamId),
+    [accessLost, teamId, workItems.data],
   )
 
   /** Reads the records and Work Items again; the retrospective is left as it is. */
@@ -84,3 +87,14 @@ export function useProjectClosureData(
   }
 }
 
+
+/**
+ * Tells whether a read failed because the caller may not read the Work Items.
+ *
+ * @param error - Error of the last read, if any.
+ * @returns Whether the error carries status 401, 403, or 404.
+ */
+function isAccessDenied(error: unknown): boolean {
+  if (typeof error !== 'object' || error === null || !('status' in error)) return false
+  return error.status === 401 || error.status === 403 || error.status === 404
+}

@@ -112,7 +112,7 @@ describe('retrospective form', () => {
     expect(mergeUnfinishedWorkItems(merged, workItems, null)).toBe(merged)
     // A row never saved leaves once its Work Item leaves the Project, so the save is not refused.
     expect(mergeUnfinishedWorkItems(merged, [], null).unfinished).toEqual([])
-    // A saved row stays, and without Work Item read access nothing is dropped.
+    // A saved row stays; without Work Item read access only saved rows stay.
     const saved: ProjectRetrospective = {
       teamId: 't',
       projectId: 'p',
@@ -124,7 +124,8 @@ describe('retrospective form', () => {
       updatedAt: '2026-12-03T00:00:00.000Z',
     }
     expect(mergeUnfinishedWorkItems(merged, [], saved)).toBe(merged)
-    expect(mergeUnfinishedWorkItems(merged, undefined, null)).toBe(merged)
+    expect(mergeUnfinishedWorkItems(merged, undefined, saved)).toBe(merged)
+    expect(mergeUnfinishedWorkItems(merged, undefined, null).unfinished).toEqual([])
 
     const many = Array.from({ length: 103 }, (_, index) => createWorkItem({ id: `w${index}`, title: `W${index}`, statusCategory: 'started' }))
     const full = createRetrospectiveForm(null, many)
@@ -321,6 +322,30 @@ describe('closure data session boundary', () => {
     })
     expect(failed).toContain('settled:')
     expect(failed).not.toContain('earlier')
+  })
+
+  test('stops handing over a list read earlier once access is lost, but keeps it through a transient failure', () => {
+    const denied = renderWith('token-b', { 'token-b': { data: [teamItem], error: new ProjectDirectoryApiError(403, 'forbidden') } })
+    expect(denied).toContain('settled:')
+    expect(denied).not.toContain('mine')
+    expect(renderWith('token-b', { 'token-b': { data: [teamItem], error: new ProjectDirectoryApiError(503, 'retry') } }))
+      .toContain('settled:mine')
+  })
+
+  test('keeps only saved rows when the Work Items cannot be read', () => {
+    const saved: ProjectRetrospective = {
+      teamId: 'core-team',
+      projectId: 'refero',
+      status: 'draft',
+      summary: '',
+      lessons: [],
+      unfinishedWorkItems: [{ workItemId: 'kept', disposition: 'left-open', title: 'Saved row' }],
+      revision: 1,
+      updatedAt: '2026-12-03T00:00:00.000Z',
+    }
+    const form = createRetrospectiveForm(saved, [createWorkItem({ id: 'mine', teamId: 'core-team', statusCategory: 'started' })])
+    expect(form.unfinished.map((row) => row.workItemId)).toEqual(['kept', 'mine'])
+    expect(mergeUnfinishedWorkItems(form, undefined, saved).unfinished.map((row) => row.workItemId)).toEqual(['kept'])
   })
 })
 
