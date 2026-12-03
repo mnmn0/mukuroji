@@ -163,6 +163,7 @@ export function registerProjectDecisionLogRoutes(routeApp: Hono): void {
         { workspaceId: principal.directoryId, teamId, projectId },
         c.req.param('candidateId') ?? '',
         new Date(),
+        await createCallerAuthorization(principal, teamId, projectId),
       )
       return c.body(null, 204)
     } catch (error) {

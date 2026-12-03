@@ -1,6 +1,7 @@
 import { expect, test } from 'bun:test'
 import {
   createProjectDecisionCandidateId,
+  cutProjectDecisionCandidateText,
   isDecisionDocumentPath,
   looksLikeDecisionMessage,
   readProjectDecisionCandidatesUseCase,
@@ -55,4 +56,14 @@ test('leaves out candidates whose link does not point to Slack or GitHub', async
     { now, canEdit: false },
   )
   expect(response.candidates.map((candidate) => candidate.url)).toEqual(['https://acme.slack.com/archives/C1/p1'])
+})
+
+test('cuts candidate text in UTF-16 code units without splitting a surrogate pair', () => {
+  expect(cutProjectDecisionCandidateText('abc', 3)).toBe('abc')
+  expect(cutProjectDecisionCandidateText('abcd', 3)).toBe('ab…')
+  // 'a😀b' is four code units; a cut after one unit plus the ellipsis would split the emoji.
+  const cutText = cutProjectDecisionCandidateText('a😀b', 3)
+  expect(cutText).toBe('a…')
+  expect(cutText.length).toBeLessThanOrEqual(3)
+  expect(cutProjectDecisionCandidateText('😀'.repeat(150), 200).length).toBeLessThanOrEqual(200)
 })

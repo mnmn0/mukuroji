@@ -23,7 +23,10 @@ import {
   TeamProjectDecisionEntry,
   UpdateProjectDecisionEntryStoreInput,
 } from '../../application/project-decision-log-use-cases'
-import type { ProjectDecisionCandidateDismissalStore } from '../../application/project-decision-candidates'
+import type {
+  ProjectDecisionCandidateDismissal,
+  ProjectDecisionCandidateDismissalStore,
+} from '../../application/project-decision-candidates'
 import {
   DynamoDbProjectDecisionCandidateDismissalStore,
   InMemoryProjectDecisionCandidateDismissalStore,
@@ -34,7 +37,8 @@ export type ProjectDecisionLogCallerAuthorizationCheck = NonNullable<TransactWri
 
 /** Decision log persistence bound to DynamoDB authorization fences and the request audit context. */
 export type ProjectDecisionLogStore =
-  LogStore<ProjectDecisionLogCallerAuthorizationCheck, MutationAuditContext> & ProjectDecisionCandidateDismissalStore
+  LogStore<ProjectDecisionLogCallerAuthorizationCheck, MutationAuditContext>
+  & ProjectDecisionCandidateDismissalStore<ProjectDecisionLogCallerAuthorizationCheck>
 
 /** Creation input bound to DynamoDB fences. */
 type CreateInput = CreateProjectDecisionEntryStoreInput<ProjectDecisionLogCallerAuthorizationCheck, MutationAuditContext>
@@ -138,12 +142,13 @@ export class DynamoDbProjectDecisionLogStore implements ProjectDecisionLogStore 
    * Adds one dismissed candidate.
    *
    * @param scope - Team and Project.
-   * @param candidateId - Dismissed candidate.
-   * @param now - ISO time of the dismissal.
-   * @param keepAfter - ISO time before which dismissals are dropped.
+   * @param dismissal - Candidate, times, and caller fences.
    */
-  async dismissCandidate(scope: ProjectDecisionLogScope, candidateId: string, now: string, keepAfter: string): Promise<void> {
-    await this.dismissals.dismissCandidate(scope, candidateId, now, keepAfter)
+  async dismissCandidate(
+    scope: ProjectDecisionLogScope,
+    dismissal: ProjectDecisionCandidateDismissal<ProjectDecisionLogCallerAuthorizationCheck>,
+  ): Promise<void> {
+    await this.dismissals.dismissCandidate(scope, dismissal)
   }
 
   /**
@@ -453,12 +458,13 @@ export class InMemoryProjectDecisionLogStore implements ProjectDecisionLogStore 
    * Adds one dismissed candidate.
    *
    * @param scope - Team and Project.
-   * @param candidateId - Dismissed candidate.
-   * @param now - ISO time of the dismissal.
-   * @param keepAfter - ISO time before which dismissals are dropped.
+   * @param dismissal - Candidate, times, and caller fences.
    */
-  async dismissCandidate(scope: ProjectDecisionLogScope, candidateId: string, now: string, keepAfter: string): Promise<void> {
-    await this.dismissals.dismissCandidate(scope, candidateId, now, keepAfter)
+  async dismissCandidate(
+    scope: ProjectDecisionLogScope,
+    dismissal: ProjectDecisionCandidateDismissal<ProjectDecisionLogCallerAuthorizationCheck>,
+  ): Promise<void> {
+    await this.dismissals.dismissCandidate(scope, dismissal)
   }
 
   /** Decisions and their creation and update receipts keyed by Workspace, Team, Project, and entry. */

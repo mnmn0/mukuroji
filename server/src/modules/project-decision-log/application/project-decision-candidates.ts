@@ -44,8 +44,20 @@ const QUESTION_ENDINGS = ['?', '？']
 /** Directory names that hold architecture decision records. */
 const DECISION_DOCUMENT_DIRECTORIES = new Set(['adr', 'adrs', 'decisions', 'decision-records'])
 
+/** One dismissal to store. */
+export type ProjectDecisionCandidateDismissal<CallerAuthorization> = {
+  /** Dismissed candidate. */
+  candidateId: string
+  /** ISO time of the dismissal. */
+  now: string
+  /** ISO time before which dismissals are dropped. */
+  keepAfter: string
+  /** Fences that fail the write when the caller lost access to the Project before it commits. */
+  callerAuthorization: readonly CallerAuthorization[]
+}
+
 /** Persistence of the candidates a Project dismissed. */
-export type ProjectDecisionCandidateDismissalStore = {
+export type ProjectDecisionCandidateDismissalStore<CallerAuthorization = unknown> = {
   /**
    * Reads the dismissed candidate IDs of a Project.
    *
@@ -54,14 +66,13 @@ export type ProjectDecisionCandidateDismissalStore = {
    */
   listDismissedCandidateIds(scope: ProjectDecisionLogScope): Promise<Set<string>>
   /**
-   * Adds one dismissal, dropping dismissals older than the candidate window.
+   * Adds one dismissal together with the caller's fences, dropping dismissals older than the
+   * candidate window.
    *
    * @param scope - Team and Project.
-   * @param candidateId - Dismissed candidate.
-   * @param now - ISO time of the dismissal.
-   * @param keepAfter - ISO time before which dismissals are dropped.
+   * @param dismissal - Candidate, times, and fences.
    */
-  dismissCandidate(scope: ProjectDecisionLogScope, candidateId: string, now: string, keepAfter: string): Promise<void>
+  dismissCandidate(scope: ProjectDecisionLogScope, dismissal: ProjectDecisionCandidateDismissal<CallerAuthorization>): Promise<void>
 }
 
 /** A Slack message read from a channel mapped to the Project. */
@@ -177,15 +188,20 @@ export function createProjectDecisionCandidateId(sourceKey: string): string {
 }
 
 /**
- * Cuts text to a length, keeping whole UTF-16 pairs.
+ * Cuts text to a length in UTF-16 code units, the unit the decision contract counts, without
+ * splitting a surrogate pair.
  *
  * @param text - Text.
- * @param maxLength - Most characters.
+ * @param maxLength - Most UTF-16 code units.
  * @returns The text, cut with an ellipsis when longer.
  */
-function cut(text: string, maxLength: number) {
-  const characters = [...text]
-  return characters.length <= maxLength ? text : `${characters.slice(0, maxLength - 1).join('')}…`
+export function cutProjectDecisionCandidateText(text: string, maxLength: number) {
+  if (text.length <= maxLength) return text
+  let end = maxLength - 1
+  const last = text.charCodeAt(end - 1)
+  // A high surrogate at the cut would leave half a character.
+  if (last >= 0xd800 && last <= 0xdbff) end -= 1
+  return `${text.slice(0, end)}…`
 }
 
 /**
@@ -200,8 +216,8 @@ function fromSlackMessage(message: DecisionCandidateSlackMessage): ProjectDecisi
   return {
     id: createProjectDecisionCandidateId(`slack:${message.channelId}:${message.ts}`),
     kind: 'slack-message',
-    title: cut(firstLine, PROJECT_DECISION_TITLE_MAX_LENGTH),
-    text: cut(text, PROJECT_DECISION_CANDIDATE_TEXT_MAX_LENGTH),
+    title: cutProjectDecisionCandidateText(firstLine, PROJECT_DECISION_TITLE_MAX_LENGTH),
+    text: cutProjectDecisionCandidateText(text, PROJECT_DECISION_CANDIDATE_TEXT_MAX_LENGTH),
     url: message.permalink,
     ...(message.authorName ? { authorName: message.authorName } : {}),
     ...(message.channelName ? { place: `#${message.channelName}` } : {}),
@@ -219,8 +235,8 @@ function fromGitHubDocument(document: DecisionCandidateGitHubDocument): ProjectD
   return {
     id: createProjectDecisionCandidateId(`github:${document.repositoryId}:document:${document.itemId}`),
     kind: 'github-document',
-    title: cut(document.title.trim() || document.path, PROJECT_DECISION_TITLE_MAX_LENGTH),
-    text: cut(document.path, PROJECT_DECISION_CANDIDATE_TEXT_MAX_LENGTH),
+    title: cutProjectDecisionCandidateText(document.title.trim() || document.path, PROJECT_DECISION_TITLE_MAX_LENGTH),
+    text: cutProjectDecisionCandidateText(document.path, PROJECT_DECISION_CANDIDATE_TEXT_MAX_LENGTH),
     url: document.url,
     ...(document.authorLogin ? { authorName: document.authorLogin } : {}),
     place: document.repository,
@@ -284,16 +300,23 @@ export async function readProjectDecisionCandidatesUseCase(
  * @param scope - Authorized Team and Project.
  * @param candidateId - Candidate ID from the route.
  * @param now - Current time.
+ * @param callerAuthorization - Fences committed with the dismissal.
  * @throws ProjectDataError 400 for a malformed ID.
  */
-export async function dismissProjectDecisionCandidateUseCase(
-  store: ProjectDecisionCandidateDismissalStore,
+export async function dismissProjectDecisionCandidateUseCase<CallerAuthorization>(
+  store: ProjectDecisionCandidateDismissalStore<CallerAuthorization>,
   scope: ProjectDecisionLogScope,
   candidateId: string,
   now: Date,
+  callerAuthorization: readonly CallerAuthorization[],
 ): Promise<void> {
   if (!isProjectDecisionCandidateId(candidateId)) {
     throw new ProjectDataError(400, 'ProjectDecisionCandidateInvalid', 'Candidate ID is malformed.')
   }
-  await store.dismissCandidate(scope, candidateId, now.toISOString(), projectDecisionCandidateWindowStart(now))
+  await store.dismissCandidate(scope, {
+    candidateId,
+    now: now.toISOString(),
+    keepAfter: projectDecisionCandidateWindowStart(now),
+    callerAuthorization,
+  })
 }

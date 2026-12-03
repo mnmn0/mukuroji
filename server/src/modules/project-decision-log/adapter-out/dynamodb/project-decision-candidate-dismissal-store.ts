@@ -1,8 +1,9 @@
-import { GetCommand, PutCommand, type DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb'
+import { GetCommand, TransactWriteCommand, type DynamoDBDocumentClient, type TransactWriteCommandInput } from '@aws-sdk/lib-dynamodb'
 import { isProjectDecisionCandidateId } from '@mukuroji/contracts'
 import { ProjectDataError } from '../../../directory'
 import {
   PROJECT_DECISION_CANDIDATE_DISMISSALS_MAX,
+  type ProjectDecisionCandidateDismissal,
   type ProjectDecisionCandidateDismissalStore,
 } from '../../application/project-decision-candidates'
 import type { ProjectDecisionLogScope } from '../../application/project-decision-log-use-cases'
@@ -11,6 +12,9 @@ import type { ProjectDecisionLogScope } from '../../application/project-decision
 const ENTRY_TYPE = 'project-decision-candidate-dismissals'
 /** Schema version of the dismissal row. */
 const SCHEMA_VERSION = 1
+/** DynamoDB condition check that pins the caller's authorization in the dismissal transaction. */
+type CallerAuthorizationCheck = NonNullable<TransactWriteCommandInput['TransactItems']>[number]
+
 /** Attempts of one dismissal when another dismissal changed the row in between. */
 const WRITE_ATTEMPTS = 3
 
@@ -36,8 +40,10 @@ function dismissalKey(scope: Pick<ProjectDecisionLogScope, 'teamId' | 'projectId
 function readDismissals(row: Record<string, unknown> | undefined): { dismissals: Map<string, string>, revision: number } {
   if (!row) return { dismissals: new Map(), revision: 0 }
   const { dismissals, revision } = row
+  // A row of another schema version is not read as this one, nor rewritten over.
   if (
     row.entryType !== ENTRY_TYPE ||
+    row.schemaVersion !== SCHEMA_VERSION ||
     typeof revision !== 'number' ||
     !Number.isInteger(revision) ||
     typeof dismissals !== 'object' ||
@@ -86,13 +92,24 @@ function corruptRow() {
 }
 
 /**
- * Tells whether a DynamoDB error is a failed condition.
+ * Reads the cancellation reason codes of a cancelled transaction.
  *
  * @param error - Thrown SDK error.
- * @returns Whether the condition failed.
+ * @returns The codes in transaction order, or `undefined` for any other error.
  */
-function isConditionFailure(error: unknown) {
-  return typeof error === 'object' && error !== null && 'name' in error && error.name === 'ConditionalCheckFailedException'
+function readCancellationCodes(error: unknown): (string | undefined)[] | undefined {
+  if (
+    typeof error !== 'object' ||
+    error === null ||
+    !('name' in error) ||
+    error.name !== 'TransactionCanceledException' ||
+    !('CancellationReasons' in error) ||
+    !Array.isArray(error.CancellationReasons)
+  ) {
+    return undefined
+  }
+  return error.CancellationReasons.map((reason: unknown) =>
+    typeof reason === 'object' && reason !== null && 'Code' in reason ? String(reason.Code) : undefined)
 }
 
 /**
@@ -106,8 +123,20 @@ function storageFailure(error: unknown): never {
   throw new ProjectDataError(503, 'ProjectDecisionCandidatesUnavailable', 'Decision candidates are temporarily unavailable.')
 }
 
+/**
+ * Refuses a dismissal without fences, which would commit without rechecking the caller.
+ *
+ * @param checks - Caller fences.
+ * @throws ProjectDataError 503 when there are none.
+ */
+function requireCallerAuthorization(checks: readonly unknown[]) {
+  if (checks.length === 0) {
+    throw new ProjectDataError(503, 'ProjectDecisionLogAuthorizationUnavailable', 'Caller authorization is unavailable.')
+  }
+}
+
 /** Keeps a Project's dismissed decision candidates in one Planning-table row (ADR 0133). */
-export class DynamoDbProjectDecisionCandidateDismissalStore implements ProjectDecisionCandidateDismissalStore {
+export class DynamoDbProjectDecisionCandidateDismissalStore implements ProjectDecisionCandidateDismissalStore<CallerAuthorizationCheck> {
   /** Existing Planning table name. */
   private readonly tableName: string
   /** Injected document client. */
@@ -135,42 +164,58 @@ export class DynamoDbProjectDecisionCandidateDismissalStore implements ProjectDe
   }
 
   /**
-   * Adds one dismissal with a revision check, retrying when another dismissal won the race.
+   * Adds one dismissal with a revision check and the caller's fences in one transaction, retrying
+   * when another dismissal won the race.
    *
    * @param scope - Team and Project.
-   * @param candidateId - Dismissed candidate.
-   * @param now - ISO time of the dismissal.
-   * @param keepAfter - ISO time before which dismissals are dropped.
+   * @param dismissal - Candidate, times, and fences.
+   * @throws ProjectDataError 409 when the caller lost access before the write committed.
    */
-  async dismissCandidate(scope: ProjectDecisionLogScope, candidateId: string, now: string, keepAfter: string): Promise<void> {
+  async dismissCandidate(scope: ProjectDecisionLogScope, dismissal: ProjectDecisionCandidateDismissal<CallerAuthorizationCheck>): Promise<void> {
+    const { candidateId, now, keepAfter, callerAuthorization } = dismissal
+    requireCallerAuthorization(callerAuthorization)
     for (let attempt = 0; attempt < WRITE_ATTEMPTS; attempt += 1) {
       const { dismissals, revision } = await this.read(scope, true)
       const next = addProjectDecisionCandidateDismissal(dismissals, candidateId, now, keepAfter)
       try {
-        await this.client.send(new PutCommand({
-          TableName: this.tableName,
-          Item: {
-            workspaceId: scope.workspaceId,
-            recordKey: dismissalKey(scope),
-            entryType: ENTRY_TYPE,
-            schemaVersion: SCHEMA_VERSION,
-            teamId: scope.teamId,
-            projectId: scope.projectId,
-            dismissals: Object.fromEntries(next),
-            revision: revision + 1,
-            updatedAt: now,
-          },
-          ...(revision === 0
-            ? { ConditionExpression: 'attribute_not_exists(recordKey)' }
-            : {
-                ConditionExpression: '#revision = :revision',
-                ExpressionAttributeNames: { '#revision': 'revision' },
-                ExpressionAttributeValues: { ':revision': revision },
-              }),
+        await this.client.send(new TransactWriteCommand({
+          TransactItems: [
+            {
+              Put: {
+                TableName: this.tableName,
+                Item: {
+                  workspaceId: scope.workspaceId,
+                  recordKey: dismissalKey(scope),
+                  entryType: ENTRY_TYPE,
+                  schemaVersion: SCHEMA_VERSION,
+                  teamId: scope.teamId,
+                  projectId: scope.projectId,
+                  dismissals: Object.fromEntries(next),
+                  revision: revision + 1,
+                  updatedAt: now,
+                },
+                ...(revision === 0
+                  ? { ConditionExpression: 'attribute_not_exists(recordKey)' }
+                  : {
+                      ConditionExpression: '#revision = :revision',
+                      ExpressionAttributeNames: { '#revision': 'revision' },
+                      ExpressionAttributeValues: { ':revision': revision },
+                    }),
+              },
+            },
+            ...callerAuthorization,
+          ],
         }))
         return
       } catch (error) {
-        if (!isConditionFailure(error)) storageFailure(error)
+        const codes = readCancellationCodes(error)
+        if (!codes || codes.length !== 1 + callerAuthorization.length) storageFailure(error)
+        const fences = codes.slice(1)
+        if (fences.includes('ConditionalCheckFailed')) {
+          throw new ProjectDataError(409, 'ProjectDecisionCandidateConflict', 'Your access to the Project changed. Reload and try again.')
+        }
+        // Only a lost revision race with every fence confirmed is tried again.
+        if (codes[0] !== 'ConditionalCheckFailed' || !fences.every((code) => code === 'None')) storageFailure(error)
       }
     }
     throw new ProjectDataError(503, 'ProjectDecisionCandidatesBusy', 'Another change was saved at the same time. Try again.')
@@ -196,7 +241,7 @@ export class DynamoDbProjectDecisionCandidateDismissalStore implements ProjectDe
 }
 
 /** Isolated dismissal store for route and application tests. */
-export class InMemoryProjectDecisionCandidateDismissalStore implements ProjectDecisionCandidateDismissalStore {
+export class InMemoryProjectDecisionCandidateDismissalStore implements ProjectDecisionCandidateDismissalStore<unknown> {
   /** Dismissals keyed by Workspace and row key. */
   private readonly rows = new Map<string, Map<string, string>>()
 
@@ -214,12 +259,11 @@ export class InMemoryProjectDecisionCandidateDismissalStore implements ProjectDe
    * Adds one dismissal.
    *
    * @param scope - Team and Project.
-   * @param candidateId - Dismissed candidate.
-   * @param now - ISO time of the dismissal.
-   * @param keepAfter - ISO time before which dismissals are dropped.
+   * @param dismissal - Candidate, times, and fences.
    */
-  async dismissCandidate(scope: ProjectDecisionLogScope, candidateId: string, now: string, keepAfter: string): Promise<void> {
+  async dismissCandidate(scope: ProjectDecisionLogScope, dismissal: ProjectDecisionCandidateDismissal<unknown>): Promise<void> {
+    requireCallerAuthorization(dismissal.callerAuthorization)
     const key = `${scope.workspaceId}\n${dismissalKey(scope)}`
-    this.rows.set(key, addProjectDecisionCandidateDismissal(this.rows.get(key) ?? new Map(), candidateId, now, keepAfter))
+    this.rows.set(key, addProjectDecisionCandidateDismissal(this.rows.get(key) ?? new Map(), dismissal.candidateId, dismissal.now, dismissal.keepAfter))
   }
 }
