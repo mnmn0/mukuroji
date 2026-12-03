@@ -73,4 +73,12 @@ export const decisionLogMessages = {
   'projects.decisionLog.team.memos.empty': '条件に合う決定メモはありません。',
   'projects.decisionLog.team.memos.truncated': '表示しきれない決定メモがあります。キーワードや Project で絞り込んでください。',
   'projects.decisionLog.team.memos.error': '決定メモを検索できませんでした。',
+  'projects.decisionLog.candidates.title': '決定の候補',
+  'projects.decisionLog.candidates.kind.slack': 'Slack',
+  'projects.decisionLog.candidates.kind.github': 'GitHub',
+  'projects.decisionLog.candidates.record': '確かめて記録',
+  'projects.decisionLog.candidates.dismiss': '見送る',
+  'projects.decisionLog.candidates.open': '元を開く',
+  'projects.decisionLog.candidates.error.loading': '決定の候補を読み込めませんでした。',
+  'projects.decisionLog.candidates.error.dismissing': '見送れませんでした。もう一度お試しください。',
 } as const

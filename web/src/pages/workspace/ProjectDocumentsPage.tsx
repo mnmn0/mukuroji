@@ -1,0 +1,204 @@
+import { useMemo, useState } from 'react'
+import { useNavigate, useParams, useSearchParams } from 'react-router'
+import { createDocument } from '../../documents/api'
+import type { ChecklistItemSource } from '../../documents/model/checklistWorkItems'
+import type { ProjectActionItem } from '../../documents/model/projectActionItems'
+import {
+  ActionItemWorkItemError,
+  useActionItemWorkItemCreation,
+} from '../../documents/mutations/useActionItemWorkItemCreation'
+import { useProjectActionItems } from '../../documents/queries/useProjectActionItems'
+import { useProjectDocuments } from '../../documents/queries/useProjectDocuments'
+import { ChecklistWorkItemDialog } from '../../documents/ui/ChecklistWorkItemDialog'
+import { useProjectDecisionLog } from '../../projects/queries/useProjectDecisionLog'
+import { useProjectMembers } from '../../projects/queries/useProjectMembers'
+import { ProjectDocumentsView } from '../../projects/ui/ProjectDocumentsView'
+import { createMutationRequestRunner } from '../../shared/api/mutationHeaders'
+import { createTranslator, type MessageKey } from '../../shared/i18n/i18n'
+import { createDocumentPath, createWorkItemSearchPath } from '../../shared/routing/paths'
+import { WorkspaceRouteContent } from '../../workspace/ui/WorkspaceRoute'
+import { useWorkspaceRouteContext } from '../../workspace/ui/WorkspaceRouteProvider'
+
+/** Most decisions recorded from Documents shown above the list. */
+const DOCUMENT_DECISIONS_SHOWN = 5
+
+/** Message shown for each way making a Work Item can fail. */
+const workItemErrorKeys: Readonly<Record<ActionItemWorkItemError['failure'], MessageKey>> = {
+  create: 'documents.checklistWorkItem.error',
+  link: 'documents.checklistWorkItem.linkError',
+  'already-linked': 'documents.checklistWorkItem.alreadyLinked',
+}
+
+/**
+ * Formats a date as `YYYY-MM-DD` in the viewer's time zone.
+ *
+ * @param date - Date to format.
+ * @returns The local calendar date.
+ */
+function toLocalDate(date: Date) {
+  const month = String(date.getMonth() + 1).padStart(2, '0')
+  const day = String(date.getDate()).padStart(2, '0')
+  return `${date.getFullYear()}-${month}-${day}`
+}
+
+/**
+ * Names the checklist item an action item was read from.
+ *
+ * @param item - Action item.
+ * @returns The checklist item source.
+ */
+function toChecklistSource(item: ProjectActionItem): ChecklistItemSource {
+  return { kind: 'checklist-item', documentId: item.documentId, blockId: item.blockId, itemId: item.itemId }
+}
+
+/**
+ * Creates the ID that tells this tab's Document operations apart from editors.
+ *
+ * @returns A random client ID.
+ */
+function createClientId() {
+  return globalThis.crypto?.randomUUID?.() ?? `project-documents-${Date.now()}-${Math.random().toString(16).slice(2)}`
+}
+
+/**
+ * Renders a Project's documents tab: open action items and decisions from its Documents first,
+ * then its Documents. Action items become Work Items in place and are linked back to the item.
+ *
+ * @returns The documents tab content inside the shared Workspace shell.
+ */
+export function ProjectDocumentsPage() {
+  const workspace = useWorkspaceRouteContext()
+  const params = useParams()
+  const [searchParams] = useSearchParams()
+  const navigate = useNavigate()
+  const t = useMemo(() => createTranslator(workspace.locale), [workspace.locale])
+  const projectId = params.projectId ?? ''
+  const teamId = searchParams.get('teamId') ?? undefined
+  const team = workspace.teams.find((candidate) => candidate.id === teamId)
+  const project = team?.projects.find((candidate) => candidate.id === projectId)
+  const canRead = workspace.canLoadWorkspaceData && Boolean(team && project)
+  const token = canRead ? workspace.accessToken : undefined
+
+  const projectDocuments = useProjectDocuments(token, projectId)
+  const actionItemsQuery = useProjectActionItems(
+    token,
+    projectDocuments.isLoading || projectDocuments.error ? undefined : projectDocuments.documents,
+  )
+  const decisionLog = useProjectDecisionLog(workspace.accessToken, team?.id, projectId, canRead)
+  const members = useProjectMembers(workspace.accessToken, projectId, canRead, team?.id)
+  const memberNames = useMemo(
+    () => new Map((members.data ?? []).map((member) => [member.id, member.name || member.email])),
+    [members.data],
+  )
+  const decisions = useMemo(
+    () => (decisionLog.data?.entries ?? [])
+      .filter((entry) => entry.origin === 'document' && entry.status === 'active')
+      .slice(0, DOCUMENT_DECISIONS_SHOWN),
+    [decisionLog.data],
+  )
+  const formatDate = useMemo(() => {
+    const formatter = new Intl.DateTimeFormat(workspace.locale, { dateStyle: 'medium' })
+    return (value: string) => formatter.format(new Date(value))
+  }, [workspace.locale])
+
+  const [clientId] = useState(createClientId)
+  const { createFromActionItem, isLinkPending } = useActionItemWorkItemCreation({ accessToken: workspace.accessToken, clientId })
+  const [workItemTarget, setWorkItemTarget] = useState<ProjectActionItem>()
+  const [createRunner] = useState(createMutationRequestRunner)
+  const [isCreatingPage, setIsCreatingPage] = useState(false)
+  const [createError, setCreateError] = useState(false)
+
+  const createPage = async () => {
+    if (!workspace.accessToken || !project) return
+    const input = {
+      kind: 'page' as const,
+      scope: { type: 'project' as const, projectId: project.id },
+      title: t('documents.new.page'),
+      blocks: [],
+    }
+    setIsCreatingPage(true)
+    setCreateError(false)
+    try {
+      const accessToken = workspace.accessToken
+      const created = await createRunner.run(
+        `project-documents:create:${project.id}`,
+        JSON.stringify(input),
+        (context) => createDocument(accessToken, input, context),
+      )
+      await navigate(createDocumentPath(created.id))
+    } catch {
+      setCreateError(true)
+    } finally {
+      setIsCreatingPage(false)
+    }
+  }
+
+  const actionItemsData = actionItemsQuery.data
+  const documentsState = projectDocuments.error ? 'error' : projectDocuments.isLoading ? 'loading' : 'ready'
+  const actionItemsState = actionItemsQuery.error ? 'error' : actionItemsData ? 'ready' : 'loading'
+
+  return (
+    <WorkspaceRouteContent
+      isLoading={workspace.isLoading}
+      sessionErrors={[projectDocuments.error, actionItemsQuery.error, decisionLog.error, members.error]}
+    >
+      <div className="grid gap-4 px-[clamp(16px,3vw,34px)] py-5">
+        {team && project ? (
+          <>
+            {createError ? (
+              <p className="text-sm font-semibold text-fg-red-700" role="alert">{t('projects.documentsTab.createError')}</p>
+            ) : null}
+            <ProjectDocumentsView
+              actionItems={actionItemsData?.items ?? []}
+              actionItemsState={actionItemsState}
+              decisions={decisions}
+              documents={projectDocuments.documents}
+              documentsState={documentsState}
+              formatDate={formatDate}
+              hasMoreDocuments={projectDocuments.hasMore}
+              isCreatingPage={isCreatingPage}
+              isLoadingMoreDocuments={projectDocuments.isLoadingMore}
+              memberLabel={(memberKey) => memberNames.get(memberKey) ?? memberKey}
+              missingActionItemPages={(actionItemsData?.failedCount ?? 0) + (actionItemsData?.skippedCount ?? 0)}
+              t={t}
+              today={toLocalDate(new Date())}
+              workItemPath={createWorkItemSearchPath}
+              {...(workspace.canMutateTeamConfiguration ? { onCreatePage: () => void createPage() } : {})}
+              onLoadMoreDocuments={() => void projectDocuments.loadMore()}
+              onMakeWorkItem={setWorkItemTarget}
+              onRetry={() => {
+                if (projectDocuments.error) void projectDocuments.refresh()
+                else void actionItemsQuery.mutate()
+              }}
+            />
+            {workItemTarget ? (
+              <ChecklistWorkItemDialog
+                accessToken={workspace.accessToken}
+                currentUserKey={workspace.userKey}
+                defaultAssigneeKey={workItemTarget.assigneeMemberKey}
+                defaultDueDate={workItemTarget.dueDate}
+                defaultProjectId={project.id}
+                itemText={workItemTarget.text}
+                linkOnly={isLinkPending(toChecklistSource(workItemTarget))}
+                t={t}
+                teams={workspace.teams}
+                onClose={() => setWorkItemTarget(undefined)}
+                onSubmit={async (input) => {
+                  try {
+                    await createFromActionItem(toChecklistSource(workItemTarget), input)
+                  } catch (error) {
+                    throw new Error(t(error instanceof ActionItemWorkItemError
+                      ? workItemErrorKeys[error.failure]
+                      : 'documents.checklistWorkItem.error'), { cause: error })
+                  }
+                  setWorkItemTarget(undefined)
+                  await actionItemsQuery.mutate()
+                }}
+              />
+            ) : null}
+          </>
+        ) : null}
+      </div>
+    </WorkspaceRouteContent>
+  )
+}

@@ -1,0 +1,22 @@
+import type { MessageKey } from '../ja'
+
+/**
+ * English messages of a Project's documents tab.
+ */
+export const projectDocumentsTabMessages = {
+  'projects.documentsTab.pending': 'Waiting in documents',
+  'projects.documentsTab.actionItems': 'Open action items',
+  'projects.documentsTab.decisions': 'Decisions recorded from documents',
+  'projects.documentsTab.noOwner': 'No owner',
+  'projects.documentsTab.overdue': 'Overdue',
+  'projects.documentsTab.makeWorkItem': 'Make Work Item',
+  'projects.documentsTab.openWorkItem': 'Open Work Item',
+  'projects.documentsTab.actionItemsPartial': '{count} pages could not be read or were left out, so their action items are not shown.',
+  'projects.documentsTab.list': 'Documents',
+  'projects.documentsTab.createPage': 'Create page',
+  'projects.documentsTab.createError': 'The page could not be created.',
+  'projects.documentsTab.loading': 'Loading documents',
+  'projects.documentsTab.empty': 'This project has no documents yet.',
+  'projects.documentsTab.more': 'Load more',
+  'projects.documentsTab.error': 'Documents could not be loaded.',
+} as const satisfies Record<Extract<MessageKey, `projects.documentsTab.${string}`>, string>

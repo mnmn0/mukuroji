@@ -28,6 +28,8 @@ export type ProjectActionItem = {
   dueDate?: string
   /** Work Item created from the item, when there is one. */
   workItemId?: string
+  /** Whether the viewer may edit the Document, so a Work Item can be linked to the item. */
+  canEditDocument?: boolean
 }
 
 /**
@@ -80,6 +82,7 @@ export function collectOpenActionItems(
           documentTitle: document.title,
           itemId: item.id,
           text: item.text,
+          canEditDocument: document.capabilities.canEdit,
           ...(item.assigneeMemberKey ? { assigneeMemberKey: item.assigneeMemberKey } : {}),
           ...(item.dueDate ? { dueDate: item.dueDate } : {}),
           ...(workItemId ? { workItemId } : {}),

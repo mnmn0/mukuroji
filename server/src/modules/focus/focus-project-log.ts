@@ -40,7 +40,7 @@ export function createFocusProjectLogEntries(
       ? 'decision-pending'
       : isProjectRaidReviewOverdue(entry, today) ? 'review-overdue' : undefined
     if (reason === undefined) return []
-    const search = new URLSearchParams({ teamId: source.teamId, tab: 'permissions' })
+    const search = new URLSearchParams({ teamId: source.teamId })
     return [{
       id: `project-log:${encodeURIComponent(source.teamId)}:${encodeURIComponent(source.projectId)}:${encodeURIComponent(entry.id)}`,
       teamId: source.teamId,
@@ -52,7 +52,7 @@ export function createFocusProjectLogEntries(
       severity: deriveProjectRaidSeverity(entry),
       reason,
       ...(entry.reviewDueDate === undefined ? {} : { reviewDueDate: entry.reviewDueDate }),
-      deepLink: `/projects/${encodeURIComponent(source.projectId)}/plan?${search.toString()}`,
+      deepLink: `/projects/${encodeURIComponent(source.projectId)}/records?${search.toString()}`,
     }]
   })
   return items.sort((left, right) =>

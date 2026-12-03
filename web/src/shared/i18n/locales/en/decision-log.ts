@@ -75,4 +75,12 @@ export const decisionLogMessages = {
   'projects.decisionLog.team.memos.empty': 'No decision note matches.',
   'projects.decisionLog.team.memos.truncated': 'More decision notes may exist. Narrow the list with a keyword or a Project.',
   'projects.decisionLog.team.memos.error': 'Decision notes could not be searched.',
+  'projects.decisionLog.candidates.title': 'Possible decisions',
+  'projects.decisionLog.candidates.kind.slack': 'Slack',
+  'projects.decisionLog.candidates.kind.github': 'GitHub',
+  'projects.decisionLog.candidates.record': 'Check and record',
+  'projects.decisionLog.candidates.dismiss': 'Dismiss',
+  'projects.decisionLog.candidates.open': 'Open source',
+  'projects.decisionLog.candidates.error.loading': 'Possible decisions could not be loaded.',
+  'projects.decisionLog.candidates.error.dismissing': 'The candidate could not be dismissed. Try again.',
 } as const satisfies Record<Extract<MessageKey, `projects.decisionLog.${string}`>, string>

@@ -1,0 +1,20 @@
+/**
+ * Japanese messages of a Project's documents tab.
+ */
+export const projectDocumentsTabMessages = {
+  'projects.documentsTab.pending': '文書の中で止まっていること',
+  'projects.documentsTab.actionItems': '未対応の宿題',
+  'projects.documentsTab.decisions': '文書から記録した決定',
+  'projects.documentsTab.noOwner': '担当なし',
+  'projects.documentsTab.overdue': '期限切れ',
+  'projects.documentsTab.makeWorkItem': 'Work Item にする',
+  'projects.documentsTab.openWorkItem': 'Work Item を開く',
+  'projects.documentsTab.actionItemsPartial': '読めなかった・読まなかったページが {count} 件あり、その宿題は出ていません。',
+  'projects.documentsTab.list': 'ドキュメント',
+  'projects.documentsTab.createPage': 'ページを作成',
+  'projects.documentsTab.createError': 'ページを作成できませんでした。',
+  'projects.documentsTab.loading': 'ドキュメントを読み込み中',
+  'projects.documentsTab.empty': 'このプロジェクトのドキュメントはまだありません。',
+  'projects.documentsTab.more': 'さらに読み込む',
+  'projects.documentsTab.error': 'ドキュメントを読み込めませんでした。',
+} as const

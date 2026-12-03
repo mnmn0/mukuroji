@@ -1,5 +1,10 @@
 import useSWR from 'swr'
-import { getProjectDecisionLog, getTeamDecisionLog, type TeamDecisionLogQuery } from '../api/decisionLog'
+import {
+  getProjectDecisionCandidates,
+  getProjectDecisionLog,
+  getTeamDecisionLog,
+  type TeamDecisionLogQuery,
+} from '../api/decisionLog'
 
 /**
  * Builds the SWR key of a Project decision log.
@@ -71,5 +76,30 @@ export function useTeamDecisionLog(
       ...(projectId ? { projectId } : {}),
     }),
     { shouldRetryOnError: false },
+  )
+}
+
+/**
+ * Reads the decision candidates of a Project.
+ *
+ * @param accessToken - Session access token; reading is skipped without it.
+ * @param teamId - Team that owns the Project; reading is skipped without it.
+ * @param projectId - Project ID; reading is skipped without it.
+ * @param enabled - Whether the current session may load the candidates.
+ * @returns SWR state of the candidates response.
+ */
+export function useProjectDecisionCandidates(
+  accessToken: string | undefined,
+  teamId: string | undefined,
+  projectId: string | undefined,
+  enabled: boolean,
+) {
+  return useSWR(
+    accessToken && teamId && projectId && enabled
+      ? ['project-decision-candidates', accessToken, teamId, projectId] as const
+      : null,
+    async ([, token, currentTeamId, currentProjectId]) =>
+      await getProjectDecisionCandidates(token, currentTeamId, currentProjectId),
+    { shouldRetryOnError: false, revalidateOnFocus: false },
   )
 }

@@ -15,6 +15,7 @@ import { publicMessages } from './public'
 import { securityMessages } from './security'
 import { projectsMessages } from './projects'
 import { decisionLogMessages } from './decision-log'
+import { projectDocumentsTabMessages } from './project-documents-tab'
 import { capacityPlanningMessages } from './capacity-planning'
 import { triageMessages } from './triage'
 import { aiAssistanceMessages } from './ai-assistance'
@@ -59,6 +60,7 @@ export const jaMessages = {
   ...securityMessages,
   ...projectsMessages,
   ...decisionLogMessages,
+  ...projectDocumentsTabMessages,
   ...capacityPlanningMessages,
   ...triageMessages,
   ...aiAssistanceMessages,

@@ -50,6 +50,7 @@ import {
   type MessageKey,
 } from '../shared/i18n/i18n'
 import type { ProjectDirectoryTeam } from '../projects/api'
+import { decisionPrefillFromSelection } from '../projects/model/projectDecisionForm'
 import { RecordDecisionButton } from '../projects/ui/RecordDecisionButton'
 import { useProjectDirectory } from '../projects/queries/useProjectDirectory'
 import {
@@ -124,6 +125,7 @@ import {
 } from './ui/DocumentEditor'
 import { DocumentHome } from './ui/DocumentHome'
 import { ChecklistWorkItemDialog } from './ui/ChecklistWorkItemDialog'
+import { useEditorSelectionText } from './ui/useEditorSelectionText'
 import {
   useChecklistAssigneeOptions,
   type ChecklistAssigneeOptionsState,
@@ -1779,6 +1781,9 @@ export function DocumentScreen({
     () => listDecisionProjects(data.teams, selectedDocument?.scope),
     [data.teams, selectedDocument?.scope],
   )
+  // Text selected in the body becomes the decision, so a decision written in meeting notes can be
+  // recorded without copying it.
+  const readSelectedText = useEditorSelectionText(selectedDocument?.id)
 
   /**
    * Mounts the print-only document copy, opens the browser print dialog and
@@ -2146,7 +2151,7 @@ export function DocumentScreen({
                 className="workbench-button-secondary inline-flex min-h-9 shrink-0 px-3"
                 draftKey={`document:${selectedDocument.id}`}
                 createPrefill={() => ({
-                  title: selectedDocument.title,
+                  ...decisionPrefillFromSelection(readSelectedText(), selectedDocument.title),
                   sources: [{
                     url: `${window.location.origin}${window.location.pathname}`,
                     label: selectedDocument.title,

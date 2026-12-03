@@ -2809,7 +2809,7 @@ test('lists overdue Project log entries the viewer owns only in Projects the vie
     severity: 'high',
     reason: 'review-overdue',
     reviewDueDate: '2020-01-01',
-    deepLink: '/projects/refero/plan?teamId=core-team&tab=permissions',
+    deepLink: '/projects/refero/records?teamId=core-team',
   }])
   expect(body.projectLogIncomplete).toBeUndefined()
 })

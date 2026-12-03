@@ -65,8 +65,6 @@ import {
   createProjectCharterPersonCandidates,
 } from '../../projects/model/projectCharterView'
 import { ProjectCharterSection } from '../../projects/ui/ProjectCharterSection'
-import { ProjectRaidLogSection } from '../../projects/ui/ProjectRaidLogSection'
-import { ProjectDecisionLogSection } from '../../projects/ui/ProjectDecisionLogSection'
 import {
   TeamIssuesApiError,
   type TeamIssue,
@@ -308,7 +306,7 @@ export function TaskPage() {
   const focusedSourceKind: CuratedContextSourceKind | undefined =
     readIssueSourceKind(searchParams.get('sourceKind'))
   const focusedActivityEventId = searchParams.get('activityEventId')?.trim() || undefined
-  // Links such as a Focus Project log entry open the permissions tab, where the log lives.
+  // A link can open the permissions tab directly with `tab=permissions`.
   const requestedTaskTab = searchParams.get('tab') === 'permissions' ? 'permissions' : undefined
   const requestedCollaborationTab = searchParams.get('collaborationTab')
   const collaborationTab = resolveIssueCollaborationTab({
@@ -478,10 +476,6 @@ export function TaskPage() {
   const projectCharterCandidates = useMemo(
     () => createProjectCharterPersonCandidates(workspaceAccess?.members ?? emptyWorkspaceMembers),
     [workspaceAccess?.members],
-  )
-  const raidOwnerOptions = useMemo(
-    () => activeProjectMembers.map((member) => ({ id: member.id, label: member.name || member.email })),
-    [activeProjectMembers],
   )
   // Unsaved charter edits survive switching away from the settings tab and back.
   const [projectCharterDraftStore] = useState(createProjectCharterDraftStore)
@@ -1211,7 +1205,7 @@ export function TaskPage() {
     const shouldBlockCreate = createTaskDirtyRef.current &&
       createTaskDirtyScopeRef.current === taskScopeKey && changesCreateScope
     const retainedCommentOwner = commentDraftOwnerRef.current
-    // A link that opens the permissions tab, such as the Project log link of a promoted risk,
+    // A link that opens the permissions tab with `tab=permissions`
     // hides the detail pane like selecting that tab does, so it needs the same confirmation.
     const opensPermissionsTab = nextSearchParams.get('tab') === 'permissions' &&
       new URLSearchParams(currentLocation.search).get('tab') !== 'permissions'
@@ -2211,32 +2205,6 @@ export function TaskPage() {
                 redirectEnterpriseSessionError(error)
               }
             }}
-          />
-          <ProjectRaidLogSection
-            accessToken={accessToken}
-            canEdit={canMutateProjectTasks}
-            canMutate={canMutateContent}
-            enabled={Boolean(user && !currentUserError)}
-            ownerOptions={raidOwnerOptions}
-            projectId={projectId}
-            t={t}
-            teamId={interactionTeamId}
-            onSessionError={(error, requestAccessToken) => {
-              // Same rule as the charter: only a failure of the current session's token signs out.
-              if (isSameAuthSessionToken(getAuthSession()?.accessToken, requestAccessToken)) {
-                redirectEnterpriseSessionError(error)
-              }
-            }}
-          />
-          <ProjectDecisionLogSection
-            accessToken={accessToken}
-            canMutate={canMutateContent}
-            enabled={Boolean(user && !currentUserError)}
-            locale={locale}
-            memberOptions={raidOwnerOptions}
-            projectId={projectId}
-            t={t}
-            teamId={interactionTeamId}
           />
         </>
       )}

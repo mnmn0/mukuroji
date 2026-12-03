@@ -46,6 +46,7 @@ import {
   analyticsReportFixtures,
   analyticsSnapshotFixture,
 } from '../src/analytics/fixtures'
+import { documentRecordFixture, editableDocumentCapabilities } from '../src/documents/fixtures'
 import { factoryBoardFixture } from '../src/features/factory-board/fixtures'
 import { focusQueueResponseFixture } from '../src/features/focus-queue/fixtures'
 import { aiAssistancePolicyFixture, aiAssistancePreferenceFixture } from '../src/features/ai-assistance/fixtures'
@@ -2283,7 +2284,7 @@ async function mockAuthenticatedTaskPage(
     })
   })
 
-  await page.route(/.*\/api\/projects\/[^/]+\/members(?:\/[^/]+)?$/, async (route) => {
+  await page.route(/.*\/api\/projects\/[^/]+\/members(?:\/[^/?]+)?(?:\?.*)?$/, async (route) => {
     expect(route.request().headers().authorization).toBe('Bearer test-access-token')
 
     const pathSegments = new URL(route.request().url()).pathname.split('/')
@@ -3915,7 +3916,7 @@ test.describe('authenticated task page', () => {
           title: 'CSV 出力を範囲に追加',
           severity: 'medium',
           reason: 'decision-pending',
-          deepLink: '/projects/refero/plan?teamId=core-team&tab=permissions',
+          deepLink: '/projects/refero/records?teamId=core-team',
         },
         {
           id: 'project-log:core-team:refero:risk-vendor',
@@ -3928,7 +3929,7 @@ test.describe('authenticated task page', () => {
           severity: 'high',
           reason: 'review-overdue',
           reviewDueDate: '2026-06-01',
-          deepLink: '/projects/refero/plan?teamId=core-team&tab=permissions',
+          deepLink: '/projects/refero/records?teamId=core-team',
         },
       ],
     }
@@ -3941,18 +3942,82 @@ test.describe('authenticated task page', () => {
     await expect(projectLog).toContainText('見直して期限を今日以降に更新するか、クローズすると消えます')
     await projectLog.getByRole('link', { name: '主要部品のベンダー納期遅延' }).click()
     await expect(page.getByTestId('project-raid-log')).toBeVisible()
-    // The tab request is consumed once the screen switches, so the URL keeps only the Project.
-    await expect(page).toHaveURL('/projects/refero/plan?teamId=core-team')
+    await expect(page).toHaveURL('/projects/refero/records?teamId=core-team')
 
-    // A link opened before the current user loads still opens the log: the screen is keyed by the
-    // user's scope, so the request is kept until that scope is known.
+    // A link opened before the current user loads still opens the log once that user is known.
     await page.route('**/api/auth/me', async (route) => {
       await new Promise((resolve) => setTimeout(resolve, 500))
       await route.fallback()
     })
-    await page.goto('/projects/refero/plan?teamId=core-team&tab=permissions')
+    await page.goto('/projects/refero/records?teamId=core-team')
     await expect(page.getByTestId('project-raid-log')).toBeVisible()
-    await expect(page).toHaveURL('/projects/refero/plan?teamId=core-team')
+  })
+
+  test('Issue #871: スマホ幅で記録タブに決定の候補を出し、ドキュメントタブで止まっている項目を Work Item にできる', async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 })
+    await page.route(/.*\/api\/teams\/core-team\/projects\/refero\/raid-log$/, async (route) => {
+      await route.fulfill({ json: { teamId: 'core-team', projectId: 'refero', entries: [], viewer: { canEdit: true } } })
+    })
+    await page.route(/.*\/api\/teams\/core-team\/projects\/refero\/decision-log$/, async (route) => {
+      await route.fulfill({ json: { teamId: 'core-team', projectId: 'refero', entries: [], viewer: { canEdit: true } } })
+    })
+    let dismissed = 0
+    await page.route(/.*\/api\/teams\/core-team\/projects\/refero\/decision-candidates(\/[^/]+\/dismiss)?$/, async (route) => {
+      if (route.request().method() === 'POST') {
+        dismissed += 1
+        await route.fulfill({ status: 204 })
+        return
+      }
+      await route.fulfill({
+        json: {
+          teamId: 'core-team',
+          projectId: 'refero',
+          canEdit: true,
+          truncated: false,
+          candidates: [{
+            id: 'cand-slack-1',
+            kind: 'slack-message',
+            title: 'リリースは 7 月 1 日に決定しました',
+            text: 'リリースは 7 月 1 日に決定しました',
+            url: 'https://acme.slack.com/archives/C1/p1',
+            place: '#refero',
+            occurredAt: '2026-06-09T00:00:00.000Z',
+          }],
+        },
+      })
+    })
+
+    await page.goto('/projects/refero/records?teamId=core-team')
+    const candidates = page.getByTestId('project-decision-candidates')
+    await expect(candidates.getByTestId('project-decision-candidate')).toContainText('リリースは 7 月 1 日に決定しました')
+    await expect(page.getByTestId('project-raid-log')).toBeVisible()
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390)
+    await candidates.getByRole('button', { name: '見送る' }).click()
+    await expect.poll(() => dismissed).toBe(1)
+    await expect(candidates).toHaveCount(0)
+
+    const meetingNotes = {
+      ...documentRecordFixture,
+      id: 'refero-weekly',
+      title: 'Refero 定例',
+      scope: { type: 'project', projectId: 'refero' },
+      capabilities: editableDocumentCapabilities,
+      updatedAt: '2026-06-09T00:00:00.000Z',
+    }
+    await page.route(/.*\/api\/documents\?.*projectId=refero.*$/, async (route) => {
+      await route.fulfill({ json: { nodes: [meetingNotes] } })
+    })
+    await page.route(/.*\/api\/documents\/refero-weekly$/, async (route) => {
+      await route.fulfill({ json: { document: meetingNotes } })
+    })
+    await page.getByTestId('project-tab-documents').click()
+    await expect(page).toHaveURL('/projects/refero/documents?teamId=core-team')
+    const pending = page.getByTestId('project-documents-pending')
+    await expect(pending.getByTestId('project-documents-action-item')).toContainText('Confirm rollout owner')
+    await expect(page.getByTestId('project-documents-row')).toContainText('Refero 定例')
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390)
+    await pending.getByTestId('project-documents-make-work-item').click()
+    await expect(page.getByRole('dialog')).toBeVisible()
   })
 
   test('Issue #341: サイドバーで Project を開くと概要を既定表示し、Agent Run のレーン件数を表示する', async ({ page }) => {
@@ -9270,7 +9335,7 @@ test.describe('authenticated task page', () => {
     })
   }
 
-  test('Issue #344: 権限タブで担当者と関連 Work Item を付けて登録し、CSV を書き出せる', async ({ page }) => {
+  test('Issue #344: 記録タブで担当者と関連 Work Item を付けて登録し、CSV を書き出せる', async ({ page }) => {
     const created: unknown[] = []
     let entries: Record<string, unknown>[] = []
     await page.route(/.*\/api\/teams\/core-team\/projects\/refero\/raid-log(\/entries)?$/, async (route) => {
@@ -9291,8 +9356,7 @@ test.describe('authenticated task page', () => {
       await route.fulfill({ json: { teamId: 'core-team', projectId: 'refero', entries, viewer: { canEdit: true } } })
     })
 
-    await page.goto('/projects/refero/plan?teamId=core-team')
-    await page.getByRole('tab', { name: '権限' }).click()
+    await page.goto('/projects/refero/records?teamId=core-team')
     const panel = page.getByTestId('project-raid-log')
     await panel.getByTestId('project-raid-log-add').click()
     await panel.getByTestId('project-raid-log-kind').selectOption('issue')
@@ -9391,9 +9455,8 @@ test.describe('authenticated task page', () => {
       })
     })
 
-    await page.goto('/projects/refero/plan?teamId=core-team')
+    await page.goto('/projects/refero/records?teamId=core-team')
     const requestCounts = getMockRequestCounts(page)
-    await page.getByRole('tab', { name: '権限' }).click()
     const panel = page.getByTestId('project-raid-log')
     await expect(panel.getByTestId('project-raid-log-entry-schedule')).toContainText('2026-12-10 へ移動')
     await panel.getByTestId('project-raid-log-approve').click()
@@ -11892,7 +11955,7 @@ test.describe('authenticated task page', () => {
       },
     }])
 
-    // The log link hides the detail pane like the permissions tab, so an unsent comment asks first.
+    // The log link leaves the Work Item screen, so an unsent comment asks first.
     await panel.getByRole('tab', { name: /タイムライン/ }).click()
     await page.locator('textarea[name="body"]').fill('登録簿へ移る前のコメント下書き')
     await panel.getByRole('tab', { name: /判断/ }).click()
@@ -11904,7 +11967,7 @@ test.describe('authenticated task page', () => {
       })
     })
     await Promise.all([panel.getByRole('link', { name: '登録簿を開く' }).click(), declined])
-    await expect(page).not.toHaveURL(/tab=permissions/)
+    await expect(page).toHaveURL(/\/projects\/refero\/plan\?teamId=core-team&issueId=wireframe/)
     await expect(panel).toBeVisible()
     // Declining keeps the unsent comment.
     await panel.getByRole('tab', { name: /タイムライン/ }).click()
@@ -11918,15 +11981,7 @@ test.describe('authenticated task page', () => {
     })
     await Promise.all([panel.getByRole('link', { name: '登録簿を開く' }).click(), accepted])
     await expect(page.getByTestId('project-raid-log-entry')).toContainText('デザイン確認が遅れる')
-    await expect(page).not.toHaveURL(/tab=permissions/)
-
-    // After moving back to the table, the same link opens the log again.
-    await page.getByRole('tab', { name: 'テーブル' }).click()
-    await expect(page.getByTestId('project-raid-log')).toHaveCount(0)
-    await panel.getByRole('tab', { name: /判断/ }).click()
-    await panel.getByTestId('context-promote-risk').click()
-    await panel.getByRole('link', { name: '登録簿を開く' }).click()
-    await expect(page.getByTestId('project-raid-log')).toBeVisible()
+    await expect(page).toHaveURL('/projects/refero/records?teamId=core-team')
   })
 
   test('Issue #192 の共同作業タブで判断のページング、採用解決策、利用不能な情報源を操作できる', async ({ page }) => {

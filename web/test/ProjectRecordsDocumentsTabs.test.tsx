@@ -1,0 +1,164 @@
+import { describe, expect, test } from 'bun:test'
+import type { ProjectDecisionCandidate } from '@mukuroji/contracts'
+import { renderToStaticMarkup } from 'react-dom/server'
+import { MemoryRouter } from 'react-router'
+import { documentSummaryFixtures } from '../src/documents/fixtures'
+import type { ProjectActionItem } from '../src/documents/model/projectActionItems'
+import { decisionPrefillFromSelection } from '../src/projects/model/projectDecisionForm'
+import { ProjectDecisionCandidatesPanel } from '../src/projects/ui/ProjectDecisionCandidatesSection'
+import { ProjectDocumentsView, type ProjectDocumentsViewProps } from '../src/projects/ui/ProjectDocumentsView'
+import { createTranslator } from '../src/shared/i18n/i18n'
+import { createWorkItemSearchPath } from '../src/shared/routing/paths'
+
+const t = createTranslator('ja')
+const project = { teamId: 'core-team', id: 'refero', name: 'Refero' }
+
+const slackCandidate: ProjectDecisionCandidate = {
+  id: 'cand1',
+  kind: 'slack-message',
+  title: 'リリースは火曜に決定',
+  text: 'リリースは火曜に決定\n理由は QA の空き',
+  url: 'https://acme.slack.com/archives/C1/p1',
+  place: '#refero',
+  authorName: 'Aki',
+  occurredAt: '2026-12-02T00:00:00.000Z',
+}
+
+/**
+ * Renders the decision candidates panel with the given candidates and permission.
+ *
+ * @param candidates - Candidates to show, or undefined while loading.
+ * @param canEdit - Whether the viewer may record and dismiss.
+ * @returns Static markup.
+ */
+function renderCandidates(candidates: readonly ProjectDecisionCandidate[] | undefined, canEdit: boolean) {
+  return renderToStaticMarkup(
+    <ProjectDecisionCandidatesPanel
+      canEdit={canEdit}
+      formatDateTime={(value) => value.slice(0, 10)}
+      hasLoadError={false}
+      project={project}
+      t={t}
+      onDismiss={async () => undefined}
+      onReload={() => undefined}
+      {...(candidates ? { candidates } : {})}
+    />,
+  )
+}
+
+const actionItem: ProjectActionItem = {
+  documentId: 'doc-1',
+  documentTitle: '定例 12/1',
+  blockId: 'b1',
+  itemId: 'i1',
+  text: '見積もりを送る',
+  dueDate: '2026-11-30',
+  canEditDocument: true,
+}
+
+/**
+ * Renders the documents tab with defaults that the test overrides.
+ *
+ * @param overrides - Props that differ from the defaults.
+ * @returns Static markup.
+ */
+function renderDocuments(overrides: Partial<ProjectDocumentsViewProps> = {}) {
+  return renderToStaticMarkup(
+    <MemoryRouter>
+      <ProjectDocumentsView
+        actionItems={[]}
+        actionItemsState="ready"
+        decisions={[]}
+        documents={[]}
+        documentsState="ready"
+        formatDate={(value) => value.slice(0, 10)}
+        hasMoreDocuments={false}
+        isCreatingPage={false}
+        isLoadingMoreDocuments={false}
+        memberLabel={(memberKey) => `name:${memberKey}`}
+        missingActionItemPages={0}
+        t={t}
+        today="2026-12-03"
+        workItemPath={createWorkItemSearchPath}
+        onLoadMoreDocuments={() => undefined}
+        onMakeWorkItem={() => undefined}
+        onRetry={() => undefined}
+        {...overrides}
+      />
+    </MemoryRouter>,
+  )
+}
+
+describe('decision candidates on the records tab', () => {
+  test('shows nothing while there are no candidates', () => {
+    expect(renderCandidates(undefined, true)).toBe('')
+    expect(renderCandidates([], true)).toBe('')
+  })
+
+  test('lets members record or dismiss each candidate and open its source', () => {
+    const html = renderCandidates([slackCandidate], true)
+    expect(html).toContain('決定の候補')
+    expect(html).toContain('#refero')
+    expect(html).toContain('確かめて記録')
+    expect(html).toContain('見送る')
+    expect(html).toContain('href="https://acme.slack.com/archives/C1/p1"')
+  })
+
+  test('lets viewers only open the source', () => {
+    const html = renderCandidates([slackCandidate], false)
+    expect(html).not.toContain('確かめて記録')
+    expect(html).not.toContain('見送る')
+    expect(html).toContain('href="https://acme.slack.com/archives/C1/p1"')
+  })
+})
+
+describe('documents tab', () => {
+  test('hides the waiting section when nothing waits', () => {
+    expect(renderDocuments()).not.toContain('data-testid="project-documents-pending"')
+  })
+
+  test('marks overdue action items and offers a Work Item only to editors', () => {
+    const html = renderDocuments({
+      actionItems: [
+        actionItem,
+        { ...actionItem, itemId: 'i2', text: '議事録を共有', canEditDocument: false, dueDate: undefined },
+        { ...actionItem, itemId: 'i3', text: 'API を直す', workItemId: 'WI-1' },
+      ],
+    })
+    expect(html).toContain('data-testid="project-documents-pending"')
+    expect(html.match(/data-testid="project-documents-make-work-item"/gu)).toHaveLength(1)
+    expect(html).toContain(`href="${createWorkItemSearchPath('WI-1').replaceAll('&', '&amp;')}"`)
+    expect(html).toContain('2026-11-30')
+  })
+
+  test('lists Documents newest first and leaves out archived ones', () => {
+    const [first, second] = documentSummaryFixtures
+    const html = renderDocuments({
+      documents: [
+        { ...first, id: 'old', title: 'Old page', updatedAt: '2026-11-01T00:00:00.000Z' },
+        { ...second, id: 'new', title: 'New page', updatedAt: '2026-12-01T00:00:00.000Z' },
+        { ...second, id: 'gone', title: 'Archived page', archivedAt: '2026-12-01T00:00:00.000Z' },
+      ],
+    })
+    expect(html.indexOf('New page')).toBeLessThan(html.indexOf('Old page'))
+    expect(html).not.toContain('Archived page')
+  })
+
+  test('shows the create button only when the viewer can create pages', () => {
+    expect(renderDocuments()).not.toContain('data-testid="project-documents-create-page"')
+    expect(renderDocuments({ onCreatePage: () => undefined })).toContain('data-testid="project-documents-create-page"')
+  })
+})
+
+describe('recording a decision from selected text', () => {
+  test('uses the first selected line as the title and the selection as the content', () => {
+    expect(decisionPrefillFromSelection('\n  採用: DynamoDB  \n理由は運用コスト', '設計メモ')).toEqual({
+      title: '採用: DynamoDB',
+      content: '\n  採用: DynamoDB  \n理由は運用コスト',
+    })
+  })
+
+  test('falls back to the Document title without a selection', () => {
+    expect(decisionPrefillFromSelection(undefined, '設計メモ')).toEqual({ title: '設計メモ' })
+  })
+})

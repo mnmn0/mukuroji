@@ -1,0 +1,122 @@
+import { useState } from 'react'
+import { applyDocumentOperations, getDocument } from '../api'
+import {
+  createDocumentWorkItemRelation,
+  createDocumentWorkItemSourceKey,
+  findDocumentWorkItemId,
+  type ChecklistItemSource,
+  type ChecklistWorkItemInput,
+} from '../model/checklistWorkItems'
+import { createDocumentOperationId } from '../model/document'
+import { createMutationRequestRunner } from '../../shared/api/mutationHeaders'
+import { useChecklistWorkItemCreation } from './useChecklistWorkItemCreation'
+
+/** Why making a Work Item from an action item failed. */
+export type ActionItemWorkItemFailure = 'create' | 'link' | 'already-linked'
+
+/** Error carrying why making a Work Item from an action item failed. */
+export class ActionItemWorkItemError extends Error {
+  /** Failure kind. */
+  readonly failure: ActionItemWorkItemFailure
+
+  /**
+   * Creates the error.
+   *
+   * @param failure - Failure kind.
+   */
+  constructor(failure: ActionItemWorkItemFailure) {
+    super(`Action item Work Item failed: ${failure}`)
+    this.name = 'ActionItemWorkItemError'
+    this.failure = failure
+  }
+}
+
+/** Options of {@link useActionItemWorkItemCreation}. */
+export type UseActionItemWorkItemCreationOptions = {
+  /** Workspace API token. */
+  accessToken?: string
+  /** Client ID sent with Document operations. */
+  clientId: string
+}
+
+/**
+ * Makes a Work Item from a Document checklist item shown outside the editor, such as on a
+ * Project's documents tab, and links it back to the item the same way the editor does.
+ *
+ * The Document is read again before linking, so the link applies to its latest revision. When
+ * the item was already linked by someone else, the new Work Item is not linked over it. A Work
+ * Item created but not linked is remembered for its item, so the next attempt only links it.
+ *
+ * @param options - API token and the Document client ID.
+ * @returns The create action.
+ */
+export function useActionItemWorkItemCreation({ accessToken, clientId }: UseActionItemWorkItemCreationOptions) {
+  const { createWorkItem } = useChecklistWorkItemCreation({ accessToken, errorMessage: 'create' })
+  const [mutationRunner] = useState(createMutationRequestRunner)
+  const [unlinked] = useState(() => new Map<string, string>())
+
+  /**
+   * Creates the Work Item and links it to the checklist item.
+   *
+   * @param source - Checklist item.
+   * @param input - Team, Project, title, owner, and deadline.
+   * @returns Canonical ID of the Work Item.
+   * @throws ActionItemWorkItemError for each failure kind.
+   */
+  const createFromActionItem = async (source: ChecklistItemSource, input: ChecklistWorkItemInput): Promise<string> => {
+    if (!accessToken) throw new ActionItemWorkItemError('create')
+    const key = createDocumentWorkItemSourceKey(source)
+    let workItemId = unlinked.get(key)
+    if (!workItemId) {
+      const current = await getDocument(accessToken, source.documentId).catch(() => {
+        throw new ActionItemWorkItemError('create')
+      })
+      if (findDocumentWorkItemId(current.relations, source)) throw new ActionItemWorkItemError('already-linked')
+      workItemId = await createWorkItem(source, input).catch(() => {
+        throw new ActionItemWorkItemError('create')
+      })
+      unlinked.set(key, workItemId)
+    }
+    const linkedWorkItemId = workItemId
+    try {
+      const latest = await getDocument(accessToken, source.documentId)
+      const existing = findDocumentWorkItemId(latest.relations, source)
+      if (existing && existing !== linkedWorkItemId) {
+        unlinked.delete(key)
+        throw new ActionItemWorkItemError('already-linked')
+      }
+      if (!existing) {
+        const operations = [{
+          operationId: createDocumentOperationId(),
+          relation: createDocumentWorkItemRelation(source, linkedWorkItemId, new Date()),
+          type: 'upsert-relation' as const,
+        }]
+        await mutationRunner.run(
+          `action-item:link:${key}`,
+          linkedWorkItemId,
+          (context) => applyDocumentOperations(
+            accessToken,
+            source.documentId,
+            { baseRevision: latest.revision, clientId, operations },
+            context,
+          ),
+        )
+      }
+    } catch (error) {
+      if (error instanceof ActionItemWorkItemError) throw error
+      throw new ActionItemWorkItemError('link')
+    }
+    unlinked.delete(key)
+    return linkedWorkItemId
+  }
+
+  /**
+   * Tells whether a Work Item was created for the item but not yet linked to it.
+   *
+   * @param source - Checklist item.
+   * @returns Whether only the link remains.
+   */
+  const isLinkPending = (source: ChecklistItemSource) => unlinked.has(createDocumentWorkItemSourceKey(source))
+
+  return { createFromActionItem, isLinkPending }
+}
