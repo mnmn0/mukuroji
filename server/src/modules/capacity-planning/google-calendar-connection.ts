@@ -300,9 +300,13 @@ export class GoogleCalendarConnectionService {
     } catch (error) {
       if (!(error instanceof CapacityPlanningError && error.status === 409)) throw error
       // Google revokes the whole grant, not only this token, so the token is revoked only when
-      // nothing else may hold the same grant: the member disconnected and started nothing since.
+      // nothing else may hold the same grant: the one write since this attempt was a disconnect.
+      // Another attempt shows as a second write even while it exchanges its code without a pending
+      // connection left in the record.
       const current = await this.ports.repository.get(workspaceId, memberId)
-      if (!current.credential && !current.pending) await this.revokeQuietly(tokens.refreshToken, deadline)
+      if (current.revision === consumedRevision + 1 && !current.credential && !current.pending) {
+        await this.revokeQuietly(tokens.refreshToken, deadline)
+      }
       throw new CapacityPlanningError(409, 'GoogleCalendarConnectionSuperseded', 'The Google Calendar connection changed while it was being completed. Try again.')
     }
     // Only an attempt that did replace the account drops the old account's events and fences its
@@ -324,7 +328,7 @@ export class GoogleCalendarConnectionService {
     // starts over and a connection completing meanwhile cannot save over it. The token revoked is
     // the one actually removed, even if a connection completed just before.
     const removed: { credential?: GoogleCalendarCredentialRecord['credential'] } = {}
-    await this.update(workspaceId, memberId, (current) => {
+    const emptied = await this.update(workspaceId, memberId, (current) => {
       removed.credential = current.credential
       return { workspaceId, memberId, revision: current.revision }
     })
@@ -336,7 +340,13 @@ export class GoogleCalendarConnectionService {
     } catch (error) {
       console.warn(JSON.stringify({ message: 'The Google Calendar token could not be decrypted to revoke it.', error: error instanceof Error ? error.name : 'Unknown' }))
     }
-    if (token !== undefined) await this.revokeQuietly(token, deadline)
+    if (token === undefined) return
+    // Google revokes the whole grant, which a connection the member started since, in another tab,
+    // shares with the removed token. Any such start changes the record, so the token is revoked
+    // only when the record is still the one this disconnect left; a connection started after this
+    // check cannot reach Google's consent and back before the revocation is sent.
+    if ((await this.ports.repository.get(workspaceId, memberId)).revision !== emptied) return
+    await this.revokeQuietly(token, deadline)
   }
 
   /**
@@ -380,12 +390,12 @@ export class GoogleCalendarConnectionService {
     workspaceId: string,
     memberId: string,
     change: (record: GoogleCalendarCredentialRecord) => GoogleCalendarCredentialRecord,
-  ): Promise<void> {
+  ): Promise<number> {
     for (let attempt = 1; ; attempt += 1) {
       const record = await this.ports.repository.get(workspaceId, memberId)
       try {
         await this.ports.repository.save({ ...change(record), revision: record.revision + 1 }, record.revision)
-        return
+        return record.revision + 1
       } catch (error) {
         if (!(error instanceof CapacityPlanningError && error.status === 409) || attempt >= MAX_WRITE_ATTEMPTS) throw error
       }

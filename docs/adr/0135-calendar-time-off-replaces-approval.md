@@ -58,8 +58,8 @@ Team の管理者の「対応待ち」に出す。まだ一度もデプロイし
   サインインした本人だけが 1 回だけ完了できる。Google からの戻り先は connector と同じく API の公開 callback で受け、完了はしないで
   fragment で Web に渡す（ADR 0014 と同じ理由）。
 - refresh token は Developer Platform の KMS key で envelope 暗号化し、encryption context を `capacity-planning` / `calendar-credential`
-  にして IAM で用途を分ける。scheduled-jobs Lambda には復号だけを許す。接続を外すと record を空にしてから、外した token を Google で取り消す（取り消しに失敗しても空のまま）。record は消さずに revision を進めるので、
-  Google の応答を待っている完了は保存できず、受け取った token を取り消す。休暇の record にはカレンダーごとに外した時刻を残し、
+  にして IAM で用途を分ける。scheduled-jobs Lambda には復号だけを許す。接続を外すと record を空にしてから、外した token を Google で取り消す（取り消しに失敗しても空のまま。Google の取り消しは許可全体に効くので、外したあとに別の接続が始まっていれば取り消さない）。record は消さずに revision を進めるので、
+  Google の応答を待っている完了は保存できず、ほかに同じ許可を使う接続がなければ受け取った token を取り消す。休暇の record にはカレンダーごとに外した時刻を残し、
   それより前に始まった読み取りの結果は捨てる。
   接続・切断は本人の設定なので監査ログには書かない。
   record は capacity planning table の Workspace partition にあるので、Workspace の export には暗号化したままの token が入り、閉鎖時の削除で消える。
