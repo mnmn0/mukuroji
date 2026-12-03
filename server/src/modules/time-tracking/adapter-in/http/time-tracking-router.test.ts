@@ -82,9 +82,11 @@ function createFixture(
     verifyProject: async () => {},
     verifyWorkItem: async (_principal, _teamId, workItemId) => {
       if (unrecordableWorkItemIds.has(workItemId)) throw new TimeTrackingError(404, 'WorkItemNotFound', 'Not found.')
+      if (workItemId === 'work-item-throttled') throw new TimeTrackingError(503, 'WorkItemReadUnavailable', 'Try again.')
       return undefined
     },
     createAuthorizationConditionChecks: () => [],
+    isWorkItemUnavailable: (error) => error instanceof TimeTrackingError && error.status === 404,
     listOwnWorkItemActions: async () => ownActions,
     getTimeTracking: () => service,
     readJson: async (request) => await request.json(),
@@ -134,6 +136,46 @@ describe('createTimeTrackingRouter', () => {
     expect(body.candidates.map(({ workItemId, date, minutes, sources }) => ({ workItemId, date, minutes, sources }))).toEqual([
       { workItemId: 'work-item-1', date: '2026-08-03', minutes: 90, sources: ['status', 'comment'] },
     ])
+  })
+
+  test('counts time recorded earlier on the first local day of a period that starts mid-day', async () => {
+    const { router } = createFixture(false, undefined, {
+      complete: true,
+      actions: [{ teamId: 'team-1', workItemId: 'work-item-1', occurredAt: '2026-08-03T15:00:00.000Z', source: 'status' }],
+    })
+    const headers = { Authorization: 'Bearer token', 'Content-Type': 'application/json' }
+    const created = await router.request('/api/teams/team-1/time-entries', {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        workItemId: 'work-item-1',
+        startAt: '2026-08-03T09:00:00.000Z',
+        endAt: '2026-08-03T10:00:00.000Z',
+        billable: false,
+        currency: 'USD',
+      }),
+    })
+    expect(created.status).toBe(201)
+
+    const query = new URLSearchParams({ from: '2026-08-03T12:00:00.000Z', to: '2026-08-04T00:00:00.000Z', timeZone: 'UTC' })
+    const response = await router.request(`/api/time-tracking/my-candidates?${query.toString()}`, { headers })
+
+    expect(response.status).toBe(200)
+    expect((await response.json() as { candidates: unknown[] }).candidates).toEqual([])
+  })
+
+  test('fails instead of hiding a Work Item whose access check could not be read', async () => {
+    const { router } = createFixture(false, undefined, {
+      complete: true,
+      actions: [{ teamId: 'team-1', workItemId: 'work-item-throttled', occurredAt: '2026-08-03T15:00:00.000Z', source: 'status' }],
+    })
+    const query = new URLSearchParams({ from: '2026-08-03T00:00:00.000Z', to: '2026-08-04T00:00:00.000Z', timeZone: 'UTC' })
+    const response = await router.request(`/api/time-tracking/my-candidates?${query.toString()}`, {
+      headers: { Authorization: 'Bearer token' },
+    })
+
+    // The fixture maps statuses it does not list to 500; the point is that no empty 200 comes back.
+    expect(response.status).toBe(500)
   })
 
   test('rejects a candidate period that is missing, reversed, or longer than 31 days', async () => {
@@ -789,6 +831,7 @@ function createProjectFixture() {
       return projectId
     },
     createAuthorizationConditionChecks: (principal) => [authorizationCheckFor(principal.userKey)],
+    isWorkItemUnavailable: () => false,
     listOwnWorkItemActions: async () => ({ actions: [], complete: true }),
     getTimeTracking: () => service,
     readJson: async (request) => await request.json(),

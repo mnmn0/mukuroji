@@ -98,6 +98,11 @@ export type TimeTrackingRouterDependencies<Principal extends TimeTrackingPrincip
    */
   createAuthorizationConditionChecks(principal: Principal): readonly TimeTrackingAuthorizationConditionCheck[]
   /**
+   * Returns whether a `verifyWorkItem` failure means the Work Item is deleted or out of the
+   * principal's reach, as opposed to a failure of the read itself.
+   */
+  isWorkItemUnavailable(error: unknown): boolean
+  /**
    * Reads the principal's own status changes and comments on Work Items in a period, for time
    * entry candidates. `complete` is false when the read stopped at its limit.
    */
@@ -600,18 +605,19 @@ export function createTimeTrackingRouter<Principal extends TimeTrackingPrincipal
       const timeZone = readCandidateTimeZone(context.req.query('timeZone'))
       const teams = await dependencies.listTimeTrackingTeams(principal, 'member')
       const recorded: RecordedDayMinutes[] = []
+      // Recorded time is read over whole local days around the period, so an entry earlier on the
+      // first or later on the last day still suppresses a candidate and counts toward the day.
+      const recordedFrom = new Date(Date.parse(from) - DAY_MS).toISOString()
+      const recordedTo = new Date(Date.parse(to) + DAY_MS).toISOString()
       for (const team of teams) {
-        const input = readReportInput(context, principal.directoryId, team.teamId, false)
-        input.projectIds = await dependencies.getAccessibleProjectIds(principal, team.teamId)
-        input.viewer = { userId: principal.userKey, canManage: false }
-        const timesheet = await dependencies.getTimeTracking().createTimesheet(input)
+        const projectIds = await dependencies.getAccessibleProjectIds(principal, team.teamId)
         const entries = await dependencies.getTimeTracking().listAllEntries({
           workspaceId: principal.directoryId,
           teamId: team.teamId,
-          from: timesheet.from,
-          to: timesheet.to,
+          from: recordedFrom,
+          to: recordedTo,
           userId: principal.userKey,
-          ...(input.projectIds ? { projectIds: input.projectIds, includeUnassigned: true } : {}),
+          ...(projectIds ? { projectIds, includeUnassigned: true } : {}),
         })
         for (const entry of entries) {
           for (const segment of splitTimeEntryByLocalDate(entry, timeZone)) {
@@ -992,6 +998,9 @@ async function runTimesheetAction<Principal extends TimeTrackingPrincipal>(
 }
 
 /** Runs an operation after bearer authentication and, for mutations, the business write check. */
+/** One day in milliseconds, longer than any timezone offset. */
+const DAY_MS = 24 * 60 * 60 * 1000
+
 /** Longest period one candidate request may cover. */
 const MAX_CANDIDATE_PERIOD_MS = 31 * 24 * 60 * 60 * 1000
 
@@ -1041,8 +1050,10 @@ async function keepRecordableActions<Principal extends TimeTrackingPrincipal>(
     try {
       await dependencies.verifyWorkItem(principal, teamId, workItemId, 'member')
       recordable.add(key)
-    } catch {
+    } catch (error) {
       // Not recordable any more: deleted, moved to an unreadable Project, or access removed.
+      // Any other failure, such as a throttled read, fails the request instead of hiding items.
+      if (!dependencies.isWorkItemUnavailable(error)) throw error
     }
   }))
   return {

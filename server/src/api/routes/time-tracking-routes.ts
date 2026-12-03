@@ -229,6 +229,10 @@ export function registerTimeTrackingRoutes(routeApp: Hono): void {
     // after the check cannot delete.
     createAuthorizationConditionChecks: (principal) =>
       createPlanningCallerAuthorizationConditionChecks(principal, [], principal.principalKind !== 'service-account'),
+    isWorkItemUnavailable: (error) =>
+      isTeamIssueNotFoundError(error) ||
+      ((error instanceof ProjectDataError || error instanceof WorkspaceAccessError || error instanceof TimeTrackingError) &&
+        (error.status === 403 || error.status === 404)),
     listOwnWorkItemActions: async (principal, from, to) => await listOwnWorkItemActions(
       async (query) => await workspaceDependencies.auditEvents.query(query),
       { workspaceId: principal.directoryId, actorId: principal.actorId, from, to },
