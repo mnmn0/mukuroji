@@ -237,9 +237,11 @@ export class MemberTimeOffService implements MemberTimeOffReader {
    *   calendar was disconnected now and the forget time is always recorded.
    */
   async forgetSource(workspaceId: string, memberId: string, source: CalendarTimeOffSource, at?: string): Promise<void> {
+    // Fixed before the first attempt: a retry after a conflict must not move the fence past a read
+    // that a newer connection stored in between.
+    const forgottenAt = at ?? this.now().toISOString()
     for (let attempt = 1; ; attempt += 1) {
       const record = await this.repository.get(workspaceId, memberId)
-      const forgottenAt = at ?? this.now().toISOString()
       const previous = record.connections.find((connection) => connection.source === source)
       // A read that started after the calendar was found disconnected belongs to a new connection.
       if (previous?.readStartedAt && previous.readStartedAt > forgottenAt) return

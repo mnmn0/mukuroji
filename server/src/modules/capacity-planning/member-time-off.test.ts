@@ -134,6 +134,28 @@ describe('MemberTimeOffService', () => {
 
     expect((await service.getMine('workspace-1', 'member-1')).entries.map((entry) => entry.id)).toEqual(['new'])
   })
+
+  test('keeps the fence of a disconnect fixed when it retries after a newer read stored the calendar', async () => {
+    let clock = Date.parse('2026-08-01T00:00:00.000Z')
+    const repository = new InMemoryMemberTimeOffRepository()
+    const service = new MemberTimeOffService(repository, { now: () => new Date(clock) })
+    await service.replaceSource('workspace-1', 'member-1', 'google-calendar', { status: 'connected', entries: [allDay('old', '2026-08-03')], startedAt: '2026-07-31T23:59:00.000Z' })
+    const save = repository.save.bind(repository)
+    let raced = false
+    spyOn(repository, 'save').mockImplementation(async (record, expectedRevision) => {
+      if (!raced) {
+        raced = true
+        // A read of the new connection, started after the disconnect, lands first; the clock moves on.
+        await service.replaceSource('workspace-1', 'member-1', 'google-calendar', { status: 'connected', entries: [allDay('new', '2026-08-04')], startedAt: '2026-08-01T00:00:01.000Z' })
+        clock += 5_000
+      }
+      return save(record, expectedRevision)
+    })
+
+    await service.forgetSource('workspace-1', 'member-1', 'google-calendar')
+
+    expect((await service.getMine('workspace-1', 'member-1')).entries.map((entry) => entry.id)).toEqual(['new'])
+  })
 })
 
 describe('DynamoDbMemberTimeOffRepository', () => {
