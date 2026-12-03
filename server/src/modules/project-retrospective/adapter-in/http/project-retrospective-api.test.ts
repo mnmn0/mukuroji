@@ -170,6 +170,31 @@ test('refuses a destination outside the Team even for a Workspace administrator'
   expect(save.status).toBe(400)
 })
 
+test('lets a Workspace administrator move a Work Item to a Project without a role there', async () => {
+  configureFakeProjectClients(true, { role: 'manager', workspaceRole: 'member' })
+  const { projectId, workItem } = await readProject()
+  const body = {
+    expectedRevision: 0,
+    retrospective: {
+      summary: '',
+      lessons: [],
+      unfinishedWorkItems: [{ workItemId: workItem.id, disposition: 'moved', destinationProjectId: 'next-phase' }],
+      confirmed: false,
+    },
+  }
+  const path = `/api/teams/core-team/projects/${projectId}/retrospective`
+  const teamProjects = [{ id: projectId, name: 'Source', tone: 'blue' as const }, { id: 'next-phase', name: 'Next phase', tone: 'green' as const }]
+
+  configureFakeProjectClients(true, { workspaceRole: 'member', projectAccesses: [{ projectId, role: 'manager' }], teamProjects })
+  expect((await request(path, 'PUT', body)).status).toBe(400)
+
+  configureFakeProjectClients(true, { workspaceRole: 'admin', projectAccesses: [{ projectId, role: 'manager' }], teamProjects })
+  const accepted = await request(path, 'PUT', body)
+  expect(accepted.status).toBe(200)
+  expect((await accepted.json() as ProjectRetrospectiveResponse).retrospective?.unfinishedWorkItems[0]?.destinationProjectId)
+    .toBe('next-phase')
+})
+
 /** Environment that turns the test session into an Enterprise session. */
 const enterpriseEnvironment = {
   COGNITO_CLIENT_ID: 'mukuroji-main-client',

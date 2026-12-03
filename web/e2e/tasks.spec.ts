@@ -9173,7 +9173,8 @@ test.describe('authenticated task page', () => {
           status: body.retrospective.confirmed ? 'confirmed' : 'draft',
           summary: body.retrospective.summary,
           lessons: body.retrospective.lessons.map((lesson) => ({ ...(lesson as object), evidence: [] })),
-          unfinishedWorkItems: [],
+          // The server stores every row it was sent, with the Work Item title copied in.
+          unfinishedWorkItems: body.retrospective.unfinishedWorkItems.map((item) => ({ ...(item as object), title: 'Work Item' })),
           revision: body.expectedRevision + 1,
           updatedAt: '2026-12-03T00:00:00.000Z',
           ...(body.retrospective.confirmed

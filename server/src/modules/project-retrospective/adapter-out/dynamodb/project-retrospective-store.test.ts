@@ -155,3 +155,49 @@ test('returns the stored retrospective when a concurrent attempt of the same sav
   expect(await saveAfterRace({ ...row, saveReceipts: receipts.saveReceipts })).toEqual(retrospective)
   await expect(saveAfterRace(row)).rejects.toMatchObject({ status: 409 })
 })
+
+test('returns the stored retrospective when the same save also wrote its audit event first', async () => {
+  /**
+   * Saves with an audit table through a client whose transaction is cancelled with the given codes.
+   *
+   * @param codes - Cancellation reason per transaction item.
+   * @returns The save.
+   */
+  const saveAfterRace = (codes: string[]) => {
+    const { client } = createClient((command) => {
+      if (command.name === 'GetCommand') return { Item: { ...row, saveReceipts: receipts.saveReceipts } }
+      throw Object.assign(new Error('canceled'), {
+        name: 'TransactionCanceledException',
+        CancellationReasons: codes.map((Code) => ({ Code })),
+      })
+    })
+    return new DynamoDbProjectRetrospectiveStore('planning', client, 'audit').save({
+      ...scope,
+      previous: null,
+      next: retrospective,
+      ...receipts,
+      callerAuthorization,
+      auditContext,
+    })
+  }
+  const fences = callerAuthorization.map(() => 'None')
+  expect(await saveAfterRace(['ConditionalCheckFailed', ...fences, 'ConditionalCheckFailed'])).toEqual(retrospective)
+  expect(await saveAfterRace(['ConditionalCheckFailed', ...fences, 'None'])).toEqual(retrospective)
+  await expect(saveAfterRace(['ConditionalCheckFailed', ...callerAuthorization.map(() => 'ConditionalCheckFailed'), 'None']))
+    .rejects.toMatchObject({ status: 409 })
+})
+
+test('classifies a failed read as retryable or as a storage failure', async () => {
+  /**
+   * Builds a store whose every read throws an error with the given name.
+   *
+   * @param name - Error name.
+   * @returns The store.
+   */
+  const failingStore = (name: string) => new DynamoDbProjectRetrospectiveStore('planning', createClient(() => {
+    throw Object.assign(new Error('failed'), { name })
+  }).client)
+  await expect(failingStore('ThrottlingException').get(scope)).rejects.toMatchObject({ status: 503, code: 'ProjectRetrospectiveRetryable' })
+  await expect(failingStore('ProvisionedThroughputExceededException').listTeam('w', 't')).rejects.toMatchObject({ status: 503 })
+  await expect(failingStore('AccessDeniedException').getRecord(scope)).rejects.toMatchObject({ status: 502, code: 'ProjectRetrospectiveStorageFailure' })
+})

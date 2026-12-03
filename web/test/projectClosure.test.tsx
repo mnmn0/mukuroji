@@ -18,6 +18,7 @@ import {
 } from '../src/projects/model/projectRetrospectiveForm'
 import { ProjectDirectoryApiError } from '../src/projects/api/errors'
 import { shouldRetainRetrospectiveSaveContext } from '../src/projects/mutations/useSaveProjectRetrospective'
+import { ProjectClosureContainer, type ProjectClosureContainerProps } from '../src/projects/ui/ProjectClosureContainer'
 import { ProjectClosureView, type ProjectClosureViewProps } from '../src/projects/ui/ProjectClosureView'
 import { createTranslator } from '../src/shared/i18n/i18n'
 import { taskViewStorySelectedTask } from '../src/tasks/ui/TaskView.stories.fixtures'
@@ -227,6 +228,61 @@ describe('ProjectClosureView', () => {
     const html = renderView({ canEdit: false })
     expect(html).not.toContain('data-testid="project-closure-actions"')
     expect(html).not.toContain('data-testid="project-closure-draft"')
+  })
+})
+
+describe('ProjectClosureContainer', () => {
+  /**
+   * Renders the container with a fixed set of loaded data.
+   *
+   * @param initialRetrospective - Saved retrospective, or null before the first save.
+   * @returns Static HTML.
+   */
+  const renderContainer = (initialRetrospective: ProjectRetrospective | null) => {
+    const props: ProjectClosureContainerProps = {
+      projectName: 'Refero',
+      isClosed: false,
+      canEdit: true,
+      initialRetrospective,
+      workItems,
+      recordsUnavailable: false,
+      recordsLoaded: true,
+      onReloadRecords: () => undefined,
+      initialTags: '',
+      raidEntries: [],
+      decisions: [],
+      evidenceOptions: [],
+      destinationOptions: [],
+      overviewHref: '/projects/refero',
+      locale: 'ja',
+      t: createTranslator('ja'),
+      onSaveRetrospective: () => Promise.reject(new Error('not used')),
+      initialCharterRevision: 1,
+      onSaveTags: () => Promise.reject(new Error('not used')),
+      onClose: () => Promise.resolve(undefined),
+      isConflict: () => false,
+    }
+    return renderToStaticMarkup(<MemoryRouter><ProjectClosureContainer {...props} /></MemoryRouter>)
+  }
+
+  test('holds closing until unfinished Work Items added since the last save are saved', () => {
+    const saved: ProjectRetrospective = {
+      teamId: 'core-team',
+      projectId: 'refero',
+      status: 'draft',
+      summary: '',
+      lessons: [],
+      unfinishedWorkItems: [],
+      revision: 1,
+      updatedAt: '2026-12-03T00:00:00.000Z',
+    }
+    const withSaved = renderContainer(saved)
+    expect(withSaved).toContain('保存していない変更があります')
+    expect(withSaved).toMatch(/disabled=""[^>]*data-testid="project-closure-close"|data-testid="project-closure-close"[^>]*disabled=""/u)
+
+    const withoutSaved = renderContainer(null)
+    expect(withoutSaved).not.toContain('保存していない変更があります')
+    expect(withoutSaved).not.toMatch(/data-testid="project-closure-close"[^>]*disabled=""/u)
   })
 })
 

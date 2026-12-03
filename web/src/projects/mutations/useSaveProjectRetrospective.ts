@@ -34,7 +34,8 @@ export function useSaveProjectRetrospective(accessToken: string | undefined, tea
     if (!accessToken || !teamId) throw new Error('The session or Team is not ready.')
     const fingerprint = await createMutationFingerprint(JSON.stringify(request))
     const response = await runner.run(
-      `project-retrospective:${teamId}:${projectId}`,
+      // The session is part of the key, so a save never joins a request of an earlier session.
+      `project-retrospective:${accessToken}:${teamId}:${projectId}`,
       fingerprint,
       (context) => saveProjectRetrospective(accessToken, teamId, projectId, request, context),
       shouldRetainRetrospectiveSaveContext,

@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto'
 import type { Context, Hono } from 'hono'
 import type { ProjectRetrospectiveResponse } from '@mukuroji/contracts'
+import { CognitoServiceError } from '../../modules/authentication'
 import { createProjectCharterPerson, ProjectDataError } from '../../modules/directory'
 import type { EnterpriseAuthorizationResource } from '../../modules/enterprise-identity'
 import {
@@ -10,12 +11,12 @@ import {
   type ProjectRetrospectiveScope,
 } from '../../modules/project-retrospective'
 import { workItemDependencies, workspaceDependencies } from '../shared/app-dependencies'
-import { readBearerAccessToken, readJson } from '../shared/http'
+import { toCognitoDirectoryErrorResponse } from '../shared/enterprise-access'
+import { readBearerAccessToken, readJson, toAuthErrorResponse } from '../shared/http'
 import { createPlanningCallerAuthorizationConditionChecks } from '../shared/planning-access'
 import {
   createApiMutationContext,
   hasEnterprisePermissionAtResource,
-  requireProjectPermission,
   requireWorkspaceBusinessRead,
   requireWorkspaceBusinessWrite,
   toProjectDataErrorResponse,
@@ -234,21 +235,21 @@ async function resolveReferences(
     : []
   for (const destinationProjectId of request.destinationProjectIds) {
     if (!teamProjects.some((project) => project.id === destinationProjectId)) throw refused()
-    // An Enterprise request lists Project roles only for the Project in the path, so the role at
-    // the destination is evaluated here instead of read from that list.
-    if (
-      principal.enterprisePermissions !== undefined &&
-      hasEnterprisePermissionAtResource(principal, 'projects.read', {
+    // An Enterprise request lists Project roles only for the Project in the path, and its route
+    // authorization covers only that Project, so the role at the destination is evaluated here.
+    if (principal.enterprisePermissions !== undefined) {
+      const canRead = hasEnterprisePermissionAtResource(principal, 'projects.read', {
         workspaceId: principal.directoryId,
         kind: 'project',
         targetId: destinationProjectId,
         parentTeamId: scope.teamId,
       })
-    ) {
+      if (!canRead) throw refused()
       continue
     }
     try {
-      await requireProjectPermission(principal, destinationProjectId, 'viewer', scope.teamId)
+      // Same access as reading the destination's charter: a Workspace administrator or a viewer.
+      await requireProjectCharterRead(principal, scope.teamId, destinationProjectId)
     } catch (error) {
       if (isHiddenOrMissing(error)) throw refused()
       throw error
@@ -276,6 +277,12 @@ function isHiddenOrMissing(error: unknown) {
  * @returns The response.
  */
 function toRetrospectiveErrorResponse(c: Context, error: unknown) {
+  if (error instanceof CognitoServiceError) {
+    if (error.code === 'NotAuthorizedException' || error.code === 'CognitoAccessTokenInvalid') {
+      return toAuthErrorResponse(c, error)
+    }
+    return toCognitoDirectoryErrorResponse(c, error)
+  }
   if (
     error instanceof ProjectDataError &&
     (error.code.startsWith('ProjectRetrospective') || error.code === 'InvalidProjectRetrospective')

@@ -128,7 +128,14 @@ export function ProjectClosureContainer(props: ProjectClosureContainerProps) {
   const { t } = props
   const [storedForm, setForm] = useState(() => createRetrospectiveForm(props.initialRetrospective, props.workItems))
   const [tags, setTags] = useState(props.initialTags)
-  const [baseline, setBaseline] = useState(() => createBaseline(props.initialRetrospective, storedForm, props.initialTags))
+  // A saved retrospective is the baseline as stored, so unfinished rows added from the current Work
+  // Items count as unsaved changes. Before the first save the form as built is the baseline, so a
+  // Project with no retrospective can still be closed unconfirmed.
+  const [baseline, setBaseline] = useState(() => createBaseline(
+    props.initialRetrospective,
+    props.initialRetrospective ? createRetrospectiveForm(props.initialRetrospective, undefined) : storedForm,
+    props.initialTags,
+  ))
   // Work Items that load or change after the form was built (a reload) are reconciled here, so
   // edits in progress stay; the changed rows count as unsaved changes until the next save.
   const form = mergeUnfinishedWorkItems(storedForm, props.workItems, baseline.retrospective)
@@ -150,13 +157,14 @@ export function ProjectClosureContainer(props: ProjectClosureContainerProps) {
       // The stored retrospective becomes the baseline before the tags are saved, so a failed tag
       // save leaves the next attempt on the new revision instead of a false conflict.
       const nextForm = createRetrospectiveForm(response.retrospective, props.workItems)
+      const savedForm = createRetrospectiveForm(response.retrospective, undefined)
       setForm(nextForm)
-      setBaseline(createBaseline(response.retrospective, nextForm, baseline.tags))
+      setBaseline(createBaseline(response.retrospective, savedForm, baseline.tags))
       if (tags !== baseline.tags) {
         const saved = await props.onSaveTags(tags, charterRevision)
         setTags(saved.tags)
         setCharterRevision(saved.charterRevision)
-        setBaseline(createBaseline(response.retrospective, nextForm, saved.tags))
+        setBaseline(createBaseline(response.retrospective, savedForm, saved.tags))
       }
       setMessage({ kind: 'success', text: t(confirmed ? 'projects.closure.saved.confirmed' : 'projects.closure.saved.draft') })
     } catch (error) {

@@ -98,7 +98,7 @@ export class DynamoDbProjectRetrospectiveStore implements ProjectRetrospectiveSt
       TableName: this.tableName,
       Key: { workspaceId: scope.workspaceId, recordKey: recordKey(scope) },
       ConsistentRead: true,
-    }))
+    })).catch(readFailure)
     return response.Item
       ? { retrospective: parseStoredRow(response.Item, scope), saveReceipts: parseSaveReceipts(response.Item) }
       : null
@@ -121,7 +121,7 @@ export class DynamoDbProjectRetrospectiveStore implements ProjectRetrospectiveSt
         KeyConditionExpression: 'workspaceId = :workspaceId AND begins_with(recordKey, :prefix)',
         ExpressionAttributeValues: { ':workspaceId': workspaceId, ':prefix': teamPrefix(teamId) },
         ...(exclusiveStartKey ? { ExclusiveStartKey: exclusiveStartKey } : {}),
-      }))
+      })).catch(readFailure)
       for (const row of page.Items ?? []) {
         const projectId = row.projectId
         if (typeof projectId !== 'string') throw corruptRetrospective()
@@ -189,7 +189,15 @@ export class DynamoDbProjectRetrospectiveStore implements ProjectRetrospectiveSt
       const codes = readCancellationCodes(error)
       // Only a failed row condition with every caller fence confirmed may turn into an earlier
       // success: a concurrent attempt of this same request may have taken the revision first.
-      if (codes?.length === transactionSize && codes[0] === 'ConditionalCheckFailed' && codes.slice(1).every((code) => code === 'None')) {
+      // That attempt also wrote the audit event of the same request, so its condition may fail too.
+      const fences = codes?.slice(1, audit ? -1 : undefined)
+      const auditCode = audit ? codes?.at(-1) : 'None'
+      if (
+        codes?.length === transactionSize &&
+        codes[0] === 'ConditionalCheckFailed' &&
+        fences?.every((code) => code === 'None') &&
+        (auditCode === 'None' || auditCode === 'ConditionalCheckFailed')
+      ) {
         const current = await this.getRecord(input).catch(() => null)
         if (current && findProjectRetrospectiveSaveReceipt(current.saveReceipts, input.saveKey, input.saveReceipt) === 'applied') {
           return current.retrospective
@@ -381,6 +389,19 @@ function storageFailure(error: unknown, transactionSize: number): never {
       throw retryableFailure()
     }
   }
+  const name = typeof error === 'object' && error !== null && 'name' in error ? error.name : undefined
+  if (typeof name === 'string' && TRANSIENT_ERROR_NAMES.includes(name)) throw retryableFailure()
+  throw new ProjectDataError(502, 'ProjectRetrospectiveStorageFailure', 'Retrospective storage request failed.')
+}
+
+/**
+ * Classifies a failed read the way {@link storageFailure} classifies a failed write.
+ *
+ * @param error - Error thrown by the DynamoDB client.
+ * @returns Never; always throws a {@link ProjectDataError}.
+ */
+function readFailure(error: unknown): never {
+  if (error instanceof ProjectDataError) throw error
   const name = typeof error === 'object' && error !== null && 'name' in error ? error.name : undefined
   if (typeof name === 'string' && TRANSIENT_ERROR_NAMES.includes(name)) throw retryableFailure()
   throw new ProjectDataError(502, 'ProjectRetrospectiveStorageFailure', 'Retrospective storage request failed.')

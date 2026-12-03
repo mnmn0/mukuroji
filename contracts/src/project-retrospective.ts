@@ -229,7 +229,7 @@ export function parseProjectRetrospective(value: unknown): ProjectRetrospective 
   try {
     if (!isRecord(value)) return null
     const { teamId, projectId, status, revision, updatedAt, confirmedAt, confirmedBy } = value
-    if (typeof teamId !== 'string' || typeof projectId !== 'string' || typeof updatedAt !== 'string') return null
+    if (typeof teamId !== 'string' || typeof projectId !== 'string' || !isUtcTimestamp(updatedAt)) return null
     if (status !== 'draft' && status !== 'confirmed') return null
     if (typeof revision !== 'number' || !Number.isSafeInteger(revision) || revision < 1) return null
     const input = readInput({ ...value, confirmed: status === 'confirmed' })
@@ -247,6 +247,7 @@ export function parseProjectRetrospective(value: unknown): ProjectRetrospective 
         title: readText(isRecord(item) ? item.title : undefined, 'title', PROJECT_RETROSPECTIVE_LABEL_MAX_LENGTH, false),
       }))
     const confirmed = status === 'confirmed'
+    if (confirmedAt !== undefined && !isUtcTimestamp(confirmedAt)) return null
     if (confirmed !== (typeof confirmedAt === 'string')) return null
     if (confirmed !== isRecord(confirmedBy)) return null
     const retrospective: ProjectRetrospective = {
@@ -270,6 +271,18 @@ export function parseProjectRetrospective(value: unknown): ProjectRetrospective 
     if (error instanceof RetrospectiveParseError) return null
     throw error
   }
+}
+
+/**
+ * Tells whether a value is a UTC ISO 8601 timestamp as `Date.prototype.toISOString` writes it.
+ *
+ * @param value - Untrusted value.
+ * @returns Whether the value is such a timestamp.
+ */
+function isUtcTimestamp(value: unknown): value is string {
+  if (typeof value !== 'string') return false
+  const time = Date.parse(value)
+  return Number.isFinite(time) && new Date(time).toISOString() === value
 }
 
 /** Raised while parsing to stop at the first invalid field. */
