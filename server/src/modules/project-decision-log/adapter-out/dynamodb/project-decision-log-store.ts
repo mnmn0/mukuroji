@@ -129,13 +129,14 @@ export class DynamoDbProjectDecisionLogStore implements ProjectDecisionLogStore 
   }
 
   /**
-   * Reads the dismissed candidate IDs of a Project.
+   * Reads the dismissed candidate IDs of a Project that are still in force.
    *
    * @param scope - Team and Project.
+   * @param keepAfter - ISO time before which a dismissal has lapsed.
    * @returns Dismissed IDs.
    */
-  async listDismissedCandidateIds(scope: ProjectDecisionLogScope): Promise<Set<string>> {
-    return await this.dismissals.listDismissedCandidateIds(scope)
+  async listDismissedCandidateIds(scope: ProjectDecisionLogScope, keepAfter: string): Promise<Set<string>> {
+    return await this.dismissals.listDismissedCandidateIds(scope, keepAfter)
   }
 
   /**
@@ -445,13 +446,14 @@ export class InMemoryProjectDecisionLogStore implements ProjectDecisionLogStore 
   private readonly dismissals = new InMemoryProjectDecisionCandidateDismissalStore()
 
   /**
-   * Reads the dismissed candidate IDs of a Project.
+   * Reads the dismissed candidate IDs of a Project that are still in force.
    *
    * @param scope - Team and Project.
+   * @param keepAfter - ISO time before which a dismissal has lapsed.
    * @returns Dismissed IDs.
    */
-  async listDismissedCandidateIds(scope: ProjectDecisionLogScope): Promise<Set<string>> {
-    return await this.dismissals.listDismissedCandidateIds(scope)
+  async listDismissedCandidateIds(scope: ProjectDecisionLogScope, keepAfter: string): Promise<Set<string>> {
+    return await this.dismissals.listDismissedCandidateIds(scope, keepAfter)
   }
 
   /**

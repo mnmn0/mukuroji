@@ -39,6 +39,25 @@ function createClient(row: Record<string, unknown> | undefined, writeCodes: stri
   return { client: Object.assign(Object.create(null), client), sent }
 }
 
+/**
+ * Builds a stored dismissal row of the test scope.
+ *
+ * @param overrides - Attributes that differ from a valid row.
+ * @returns The row.
+ */
+function storedRow(overrides: Record<string, unknown> = {}): Record<string, unknown> {
+  return {
+    entryType: 'project-decision-candidate-dismissals',
+    schemaVersion: 1,
+    teamId: 't',
+    projectId: 'p',
+    revision: 2,
+    updatedAt: '2026-11-20T00:00:00.000Z',
+    dismissals: {},
+    ...overrides,
+  }
+}
+
 /** Dismissal written by the store tests. */
 const dismissal = {
   candidateId: 'abc',
@@ -62,19 +81,33 @@ test('refuses a dismissal when the caller lost access, and without fences', asyn
 })
 
 test('tries again only when another dismissal took the revision', async () => {
-  const row = { entryType: 'project-decision-candidate-dismissals', schemaVersion: 1, revision: 2, dismissals: {} }
-  const { client, sent } = createClient(row, [['ConditionalCheckFailed', 'None']])
+  const { client, sent } = createClient(storedRow(), [['ConditionalCheckFailed', 'None']])
   await new DynamoDbProjectDecisionCandidateDismissalStore('planning', client).dismissCandidate(scope, dismissal)
   expect(sent.filter((command) => command.name === 'TransactWriteCommand')).toHaveLength(2)
 })
 
-test('fails closed on a dismissal row of another schema version instead of rewriting it', async () => {
-  const row = { entryType: 'project-decision-candidate-dismissals', schemaVersion: 2, revision: 1, dismissals: {} }
-  const { client, sent } = createClient(row)
+test.each([
+  ['another schema version', { schemaVersion: 2 }],
+  ['another Team', { teamId: 'other' }],
+  ['another Project', { projectId: 'other' }],
+  ['a revision below 1', { revision: 0 }],
+  ['a fractional revision', { revision: 1.5 }],
+  ['a malformed update time', { updatedAt: 'yesterday' }],
+  ['a malformed dismissal time', { dismissals: { abc: '2026-11-20' } }],
+])('fails closed on a dismissal row with %s instead of rewriting it', async (_label, overrides) => {
+  const { client, sent } = createClient(storedRow(overrides))
   const store = new DynamoDbProjectDecisionCandidateDismissalStore('planning', client)
   await expect(store.dismissCandidate(scope, dismissal)).rejects.toMatchObject({ status: 502 })
-  await expect(store.listDismissedCandidateIds(scope)).rejects.toMatchObject({ status: 502 })
+  await expect(store.listDismissedCandidateIds(scope, dismissal.keepAfter)).rejects.toMatchObject({ status: 502 })
   expect(sent.some((command) => command.name === 'TransactWriteCommand')).toBe(false)
+})
+
+test('reads only dismissals still in force, even before the next write drops the lapsed ones', async () => {
+  const row = storedRow({ dismissals: { lapsed: '2026-10-01T00:00:00.000Z', recent: '2026-11-20T00:00:00.000Z' } })
+  const { client } = createClient(row)
+  const ids = await new DynamoDbProjectDecisionCandidateDismissalStore('planning', client)
+    .listDismissedCandidateIds(scope, '2026-11-03T00:00:00.000Z')
+  expect([...ids]).toEqual(['recent'])
 })
 
 test('drops dismissals before the window and the oldest beyond the limit', () => {

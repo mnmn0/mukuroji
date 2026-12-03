@@ -59,12 +59,13 @@ export type ProjectDecisionCandidateDismissal<CallerAuthorization> = {
 /** Persistence of the candidates a Project dismissed. */
 export type ProjectDecisionCandidateDismissalStore<CallerAuthorization = unknown> = {
   /**
-   * Reads the dismissed candidate IDs of a Project.
+   * Reads the dismissed candidate IDs of a Project that are still in force.
    *
    * @param scope - Team and Project.
-   * @returns Dismissed IDs.
+   * @param keepAfter - ISO time before which a dismissal has lapsed.
+   * @returns Dismissed IDs dismissed at or after `keepAfter`.
    */
-  listDismissedCandidateIds(scope: ProjectDecisionLogScope): Promise<Set<string>>
+  listDismissedCandidateIds(scope: ProjectDecisionLogScope, keepAfter: string): Promise<Set<string>>
   /**
    * Adds one dismissal together with the caller's fences, dropping dismissals older than the
    * candidate window.
@@ -274,7 +275,7 @@ export async function readProjectDecisionCandidatesUseCase(
   options: { now: Date, canEdit: boolean },
 ): Promise<ProjectDecisionCandidatesResponse> {
   const windowStart = projectDecisionCandidateWindowStart(options.now)
-  const dismissed = await store.listDismissedCandidateIds(scope)
+  const dismissed = await store.listDismissedCandidateIds(scope, windowStart)
   const recorded = new Set([...sources.recordedSourceUrls].map((url) => normalizeProjectDecisionSourceUrl(url) ?? url))
   const candidates = [
     ...sources.slackMessages.filter((message) => looksLikeDecisionMessage(message.text)).map(fromSlackMessage),

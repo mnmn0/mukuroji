@@ -29,11 +29,11 @@
    `projects.read`（見送りは `projects.write`）。
 3. 候補 ID は出所（`slack:<channel>:<ts>`、`github:<repository>:document:<item>`）の SHA-256 を base64url で 32 文字にしたもの。
 4. 見送りは `POST .../decision-candidates/:candidateId/dismiss`（Project の member）で、Planning table の
-   `PROJECT_DECISION_CANDIDATES#<teamId>#<projectId>` の 1 行に「候補 ID → 見送った時刻」の map で残す。書くたびに 30 日より前の
-   見送りを落とし、500 件を超えたら古い順に落とす。revision の条件付き書き込みと、意思決定ログの書き込みと同じ呼び出し元の
+   `PROJECT_DECISION_CANDIDATES#<teamId>#<projectId>` の 1 行に「候補 ID → 見送った時刻」の map で残す。読むときは 30 日より前の
+   見送りを効かせず、書くたびにそれを落とし、500 件を超えたら古い順に落とす。revision の条件付き書き込みと、意思決定ログの書き込みと同じ呼び出し元の
    権限・Team と Project の有効性の condition check を 1 つの transaction で書く。権限の確認のあとに Project を外れた・
    アーカイブされた場合は 409 で失敗する。revision だけが競合したら読み直して 3 回まで試す。行の schema version が
-   1 でなければ読まず、上書きもしない（502）。
+   1 でない、Team・Project が読んだ範囲と違う、revision や時刻が書いた形でない場合は読まず、上書きもしない（502）。
    record key は `PROJECT_DECISION#` で始めない（Team の意思決定ログの Query が知らない key を壊れた行として扱うため）。
    見送りは監査ログに残さない（候補を隠すだけで、記録の内容も権限も変えないため）。
 5. 記録は、画面が候補の題・本文・時刻・出典 URL を下書きに入れて、既存の記録 API（ADR 0114）で行う。
