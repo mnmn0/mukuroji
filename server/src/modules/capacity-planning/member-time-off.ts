@@ -1,0 +1,491 @@
+import { GetCommand, PutCommand, QueryCommand, type DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb'
+import type {
+  CalendarConnectionStatus,
+  CalendarTimeOffConnection,
+  CalendarTimeOffDetection,
+  CalendarTimeOffEntry,
+  CalendarTimeOffSource,
+  CalendarTimeOffSpan,
+  MyCalendarTimeOff,
+  SetCalendarTimeOffExclusionInput,
+} from '@mukuroji/contracts'
+import { CALENDAR_TIME_OFF_KEYWORDS, CALENDAR_TIME_OFF_SOURCES, isCalendarTimeOffSource } from '@mukuroji/contracts'
+import { CapacityPlanningError, type MemberTimeOffReader } from './capacity-planning'
+
+const RECORD_PREFIX = 'TIME_OFF#MEMBER#'
+/** Most events kept per member; a read window of a few months never comes close. */
+const MAX_ENTRIES = 1_000
+/** Longest title kept; longer titles are cut. */
+const MAX_TITLE_LENGTH = 256
+/** Times a read retries a write that lost a revision race. */
+const MAX_WRITE_ATTEMPTS = 3
+const ISO_DATE_PATTERN = /^\d{4}-\d{2}-\d{2}$/u
+
+/** Connection state stored for one calendar of one member. */
+export type StoredCalendarConnection = {
+  /** Calendar provider. */
+  source: CalendarTimeOffSource
+  /** Connection state at the last read. */
+  status: Exclude<CalendarConnectionStatus, 'not-connected'>
+  /** Last successful read in ISO 8601. */
+  readAt?: string
+  /** Account the events were read from. */
+  accountName?: string
+}
+
+/** An event read as time off, as stored; exclusion is kept apart so a new read keeps it. */
+export type StoredCalendarTimeOffEntry = Omit<CalendarTimeOffEntry, 'excluded'>
+
+/** One member's calendar time off, stored once per Workspace member. */
+export type MemberTimeOffRecord = {
+  /** Owning Workspace. */
+  workspaceId: string
+  /** Workspace member. */
+  memberId: string
+  /** Events read as time off from every calendar. */
+  entries: StoredCalendarTimeOffEntry[]
+  /** Identifiers of the events the member excluded. */
+  excludedIds: string[]
+  /** Connection state of each calendar that was read. */
+  connections: StoredCalendarConnection[]
+  /** Optimistic concurrency revision; zero means never saved. */
+  revision: number
+  /** Last update timestamp. */
+  updatedAt?: string
+}
+
+/** Durable store of member calendar time off. */
+export interface MemberTimeOffRepository {
+  /** Reads one member's record, or an empty record. */
+  get(workspaceId: string, memberId: string): Promise<MemberTimeOffRecord>
+  /** Reads every member record of the Workspace. */
+  list(workspaceId: string): Promise<MemberTimeOffRecord[]>
+  /** Saves a record when its stored revision still equals `expectedRevision`. */
+  save(record: MemberTimeOffRecord, expectedRevision: number): Promise<void>
+}
+
+/** What one calendar read returned for a member. */
+export type CalendarTimeOffReadResult = {
+  /** Connection state after the read. */
+  status: StoredCalendarConnection['status']
+  /** Account the events were read from. */
+  accountName?: string
+  /** Events read as time off; ignored unless the read succeeded. */
+  entries: StoredCalendarTimeOffEntry[]
+}
+
+/**
+ * Decides whether a calendar event is time off: an out-of-office status, or a title that holds
+ * one of the {@link CALENDAR_TIME_OFF_KEYWORDS}.
+ *
+ * @param event - The event's title and whether the calendar marks it out of office.
+ * @returns Why the event counts, or `undefined` when it does not.
+ */
+export function detectCalendarTimeOff(event: { title: string; outOfOffice: boolean }): CalendarTimeOffDetection | undefined {
+  if (event.outOfOffice) return 'out-of-office'
+  return CALENDAR_TIME_OFF_KEYWORDS.some((keyword) => event.title.includes(keyword)) ? 'keyword' : undefined
+}
+
+/** Reads, excludes, and replaces member calendar time off. */
+export class MemberTimeOffService implements MemberTimeOffReader {
+  /** Durable record store. */
+  private readonly repository: MemberTimeOffRepository
+  /** Timestamp provider. */
+  private readonly now: () => Date
+
+  /**
+   * Creates the service.
+   *
+   * @param repository - Durable record store.
+   * @param options - Optional clock.
+   */
+  constructor(repository: MemberTimeOffRepository, options?: { now?: () => Date }) {
+    this.repository = repository
+    this.now = options?.now ?? (() => new Date())
+  }
+
+  /**
+   * Reads the member's own calendars and time off, titles included.
+   *
+   * @param workspaceId - Workspace identifier.
+   * @param memberId - The signed-in member.
+   * @returns Connections in fixed order and entries ordered by start.
+   */
+  async getMine(workspaceId: string, memberId: string): Promise<MyCalendarTimeOff> {
+    return toMyCalendarTimeOff(await this.repository.get(workspaceId, memberId))
+  }
+
+  /**
+   * Excludes one event from time off, or includes it again.
+   *
+   * @param workspaceId - Workspace identifier.
+   * @param memberId - The signed-in member, who owns the event.
+   * @param entryId - Event occurrence identifier.
+   * @param input - New exclusion and the revision it is based on.
+   * @returns The member's calendars and time off after the change.
+   * @throws CapacityPlanningError 404 for an unknown event, 409 for a stale revision.
+   */
+  async setExclusion(
+    workspaceId: string,
+    memberId: string,
+    entryId: string,
+    input: SetCalendarTimeOffExclusionInput,
+  ): Promise<MyCalendarTimeOff> {
+    const record = await this.repository.get(workspaceId, memberId)
+    if (!record.entries.some((entry) => entry.id === entryId)) {
+      throw new CapacityPlanningError(404, 'CalendarTimeOffNotFound', 'The time off was not found.')
+    }
+    if (record.revision !== input.expectedRevision) {
+      throw new CapacityPlanningError(409, 'CalendarTimeOffRevisionConflict', 'The time off was changed by another request.')
+    }
+    const excludedIds = new Set(record.excludedIds)
+    if (input.excluded) excludedIds.add(entryId)
+    else excludedIds.delete(entryId)
+    const next: MemberTimeOffRecord = {
+      ...record,
+      excludedIds: [...excludedIds].sort(),
+      revision: record.revision + 1,
+      updatedAt: this.now().toISOString(),
+    }
+    await this.repository.save(next, record.revision)
+    return toMyCalendarTimeOff(next)
+  }
+
+  /**
+   * Replaces the time off read from one calendar. A failed read keeps the earlier events and
+   * records only the new state; exclusions of events that no longer exist are dropped.
+   *
+   * @param workspaceId - Workspace identifier.
+   * @param memberId - Member whose calendar was read.
+   * @param source - Calendar that was read.
+   * @param result - Connection state and events.
+   * @returns The saved record.
+   */
+  async replaceSource(
+    workspaceId: string,
+    memberId: string,
+    source: CalendarTimeOffSource,
+    result: CalendarTimeOffReadResult,
+  ): Promise<MemberTimeOffRecord> {
+    const entries = result.status === 'connected' ? normalizeEntries(source, result.entries) : undefined
+    for (let attempt = 1; ; attempt += 1) {
+      const record = await this.repository.get(workspaceId, memberId)
+      const timestamp = this.now().toISOString()
+      const previous = record.connections.find((connection) => connection.source === source)
+      const connection: StoredCalendarConnection = {
+        source,
+        status: result.status,
+        ...(entries ? { readAt: timestamp } : previous?.readAt ? { readAt: previous.readAt } : {}),
+        ...(result.accountName ? { accountName: result.accountName } : {}),
+      }
+      const nextEntries = entries
+        ? [...record.entries.filter((entry) => entry.source !== source), ...entries]
+        : record.entries
+      const ids = new Set(nextEntries.map((entry) => entry.id))
+      const next: MemberTimeOffRecord = {
+        ...record,
+        entries: nextEntries.sort(compareEntries).slice(0, MAX_ENTRIES),
+        excludedIds: record.excludedIds.filter((id) => ids.has(id)),
+        connections: [...record.connections.filter((item) => item.source !== source), connection]
+          .sort((left, right) => sourceOrder(left.source) - sourceOrder(right.source)),
+        revision: record.revision + 1,
+        updatedAt: timestamp,
+      }
+      try {
+        await this.repository.save(next, record.revision)
+        return next
+      } catch (error) {
+        if (!(error instanceof CapacityPlanningError && error.status === 409) || attempt >= MAX_WRITE_ATTEMPTS) throw error
+      }
+    }
+  }
+
+  /**
+   * Forgets one calendar of a member, such as after the member disconnects it.
+   *
+   * @param workspaceId - Workspace identifier.
+   * @param memberId - Member whose calendar is forgotten.
+   * @param source - Calendar to forget.
+   */
+  async forgetSource(workspaceId: string, memberId: string, source: CalendarTimeOffSource): Promise<void> {
+    for (let attempt = 1; ; attempt += 1) {
+      const record = await this.repository.get(workspaceId, memberId)
+      if (record.revision === 0) return
+      const entries = record.entries.filter((entry) => entry.source !== source)
+      const ids = new Set(entries.map((entry) => entry.id))
+      const next: MemberTimeOffRecord = {
+        ...record,
+        entries,
+        excludedIds: record.excludedIds.filter((id) => ids.has(id)),
+        connections: record.connections.filter((connection) => connection.source !== source),
+        revision: record.revision + 1,
+        updatedAt: this.now().toISOString(),
+      }
+      try {
+        await this.repository.save(next, record.revision)
+        return
+      } catch (error) {
+        if (!(error instanceof CapacityPlanningError && error.status === 409) || attempt >= MAX_WRITE_ATTEMPTS) throw error
+      }
+    }
+  }
+
+  /**
+   * Lists every member's counted time off: events read as time off that the member did not
+   * exclude.
+   *
+   * @param workspaceId - Workspace identifier.
+   * @returns Spans by member identifier.
+   */
+  async listSpans(workspaceId: string): Promise<ReadonlyMap<string, readonly CalendarTimeOffSpan[]>> {
+    const records = await this.repository.list(workspaceId)
+    return new Map(records.map((record) => [record.memberId, countedSpans(record)]))
+  }
+
+  /**
+   * Lists one member's counted time off.
+   *
+   * @param workspaceId - Workspace identifier.
+   * @param memberId - Member to read.
+   * @returns Spans of the events the member did not exclude.
+   */
+  async listMemberSpans(workspaceId: string, memberId: string): Promise<readonly CalendarTimeOffSpan[]> {
+    return countedSpans(await this.repository.get(workspaceId, memberId))
+  }
+}
+
+/** Keeps the spans of a record's events that were not excluded. */
+function countedSpans(record: MemberTimeOffRecord): CalendarTimeOffSpan[] {
+  const excluded = new Set(record.excludedIds)
+  return record.entries.filter((entry) => !excluded.has(entry.id)).map((entry) => structuredClone(entry.span))
+}
+
+/**
+ * Builds the member's view of their record.
+ *
+ * @param record - Stored record.
+ * @returns Every calendar in fixed order, and the entries with their exclusion.
+ */
+export function toMyCalendarTimeOff(record: MemberTimeOffRecord): MyCalendarTimeOff {
+  const excluded = new Set(record.excludedIds)
+  return {
+    connections: CALENDAR_TIME_OFF_SOURCES.map((source) => toConnection(source, record.connections)),
+    entries: record.entries.map((entry) => ({ ...structuredClone(entry), excluded: excluded.has(entry.id) })),
+    revision: record.revision,
+  }
+}
+
+/** Describes one calendar from the stored connections. */
+function toConnection(source: CalendarTimeOffSource, connections: readonly StoredCalendarConnection[]): CalendarTimeOffConnection {
+  const stored = connections.find((connection) => connection.source === source)
+  return {
+    source,
+    mode: source === 'outlook-calendar' ? 'organization' : 'member',
+    status: stored?.status ?? 'not-connected',
+    ...(stored?.readAt ? { readAt: stored.readAt } : {}),
+    ...(stored?.accountName ? { accountName: stored.accountName } : {}),
+  }
+}
+
+/** Validates read events, keeps those of the calendar, and cuts long titles. */
+function normalizeEntries(source: CalendarTimeOffSource, entries: readonly StoredCalendarTimeOffEntry[]): StoredCalendarTimeOffEntry[] {
+  const byId = new Map<string, StoredCalendarTimeOffEntry>()
+  for (const entry of entries) {
+    if (entry.source !== source || !entry.id || !isValidSpan(entry.span)) continue
+    byId.set(entry.id, { ...entry, title: entry.title.slice(0, MAX_TITLE_LENGTH), span: structuredClone(entry.span) })
+  }
+  return [...byId.values()]
+}
+
+/** Orders entries by their start, then by identifier. */
+function compareEntries(left: StoredCalendarTimeOffEntry, right: StoredCalendarTimeOffEntry): number {
+  return spanStart(left.span).localeCompare(spanStart(right.span)) || left.id.localeCompare(right.id)
+}
+
+/** Returns a sortable start of a span: the date of an all-day span, the instant of a timed one. */
+function spanStart(span: CalendarTimeOffSpan): string {
+  return span.kind === 'all-day' ? span.fromDate : span.startAt
+}
+
+/** Returns a calendar's position in the fixed order. */
+function sourceOrder(source: CalendarTimeOffSource): number {
+  return CALENDAR_TIME_OFF_SOURCES.indexOf(source)
+}
+
+/** Checks that a span has ordered, well-formed bounds. */
+function isValidSpan(value: unknown): value is CalendarTimeOffSpan {
+  if (!isRecord(value)) return false
+  if (value.kind === 'all-day') {
+    return typeof value.fromDate === 'string' && typeof value.toDate === 'string' &&
+      ISO_DATE_PATTERN.test(value.fromDate) && ISO_DATE_PATTERN.test(value.toDate) && value.fromDate <= value.toDate
+  }
+  if (value.kind === 'timed') {
+    if (typeof value.startAt !== 'string' || typeof value.endAt !== 'string') return false
+    const start = Date.parse(value.startAt)
+    const end = Date.parse(value.endAt)
+    return Number.isFinite(start) && Number.isFinite(end) && start < end
+  }
+  return false
+}
+
+/** In-memory member time-off store for tests and local runs. */
+export class InMemoryMemberTimeOffRepository implements MemberTimeOffRepository {
+  /** Records by Workspace and member. */
+  private readonly records = new Map<string, MemberTimeOffRecord>()
+
+  /** Reads one member's record, or an empty record. */
+  async get(workspaceId: string, memberId: string): Promise<MemberTimeOffRecord> {
+    const record = this.records.get(recordId(workspaceId, memberId))
+    return record ? structuredClone(record) : emptyRecord(workspaceId, memberId)
+  }
+
+  /** Reads every member record of the Workspace. */
+  async list(workspaceId: string): Promise<MemberTimeOffRecord[]> {
+    return [...this.records.values()].filter((record) => record.workspaceId === workspaceId).map((record) => structuredClone(record))
+  }
+
+  /** Saves a record with a revision condition. */
+  async save(record: MemberTimeOffRecord, expectedRevision: number): Promise<void> {
+    const key = recordId(record.workspaceId, record.memberId)
+    if ((this.records.get(key)?.revision ?? 0) !== expectedRevision) throw revisionConflict()
+    this.records.set(key, structuredClone(record))
+  }
+}
+
+/** Member time-off store in the capacity planning table, one item per member. */
+export class DynamoDbMemberTimeOffRepository implements MemberTimeOffRepository {
+  /** Capacity planning table name. */
+  private readonly tableName: string
+  /** Configured DocumentClient. */
+  private readonly documentClient: DynamoDBDocumentClient
+
+  /**
+   * Creates the store.
+   *
+   * @param tableName - Capacity planning table.
+   * @param documentClient - Configured DocumentClient.
+   */
+  constructor(tableName: string, documentClient: DynamoDBDocumentClient) {
+    this.tableName = tableName
+    this.documentClient = documentClient
+  }
+
+  /** Reads one member's record, or an empty record. */
+  async get(workspaceId: string, memberId: string): Promise<MemberTimeOffRecord> {
+    const response = await this.documentClient.send(new GetCommand({
+      TableName: this.tableName,
+      Key: { workspaceId, recordKey: `${RECORD_PREFIX}${memberId}` },
+      ConsistentRead: true,
+    }))
+    return response.Item ? readRecord(response.Item, workspaceId, memberId) : emptyRecord(workspaceId, memberId)
+  }
+
+  /** Reads every member record of the Workspace, following pagination. */
+  async list(workspaceId: string): Promise<MemberTimeOffRecord[]> {
+    const records: MemberTimeOffRecord[] = []
+    let exclusiveStartKey: Record<string, unknown> | undefined
+    do {
+      const response = await this.documentClient.send(new QueryCommand({
+        TableName: this.tableName,
+        KeyConditionExpression: 'workspaceId = :workspaceId AND begins_with(recordKey, :prefix)',
+        ExpressionAttributeValues: { ':workspaceId': workspaceId, ':prefix': RECORD_PREFIX },
+        ConsistentRead: true,
+        ...(exclusiveStartKey ? { ExclusiveStartKey: exclusiveStartKey } : {}),
+      }))
+      for (const item of response.Items ?? []) {
+        const recordKey = item.recordKey
+        if (typeof recordKey !== 'string' || !recordKey.startsWith(RECORD_PREFIX)) continue
+        records.push(readRecord(item, workspaceId, recordKey.slice(RECORD_PREFIX.length)))
+      }
+      exclusiveStartKey = response.LastEvaluatedKey
+    } while (exclusiveStartKey)
+    return records
+  }
+
+  /** Saves a record with a revision condition. */
+  async save(record: MemberTimeOffRecord, expectedRevision: number): Promise<void> {
+    try {
+      await this.documentClient.send(new PutCommand({
+        TableName: this.tableName,
+        Item: { ...record, recordKey: `${RECORD_PREFIX}${record.memberId}` },
+        ...(expectedRevision === 0
+          ? { ConditionExpression: 'attribute_not_exists(recordKey)' }
+          : {
+              ConditionExpression: 'revision = :expectedRevision',
+              ExpressionAttributeValues: { ':expectedRevision': expectedRevision },
+            }),
+      }))
+    } catch (error) {
+      if (isRecord(error) && error.name === 'ConditionalCheckFailedException') throw revisionConflict()
+      throw error
+    }
+  }
+}
+
+/** Builds the record of a member with no time off read yet. */
+function emptyRecord(workspaceId: string, memberId: string): MemberTimeOffRecord {
+  return { workspaceId, memberId, entries: [], excludedIds: [], connections: [], revision: 0 }
+}
+
+/** Returns the in-memory key of a member record. */
+function recordId(workspaceId: string, memberId: string): string {
+  return `${workspaceId}\u0000${memberId}`
+}
+
+/** Returns the error of a lost revision race. */
+function revisionConflict(): CapacityPlanningError {
+  return new CapacityPlanningError(409, 'CalendarTimeOffRevisionConflict', 'The time off was changed by another request.')
+}
+
+/**
+ * Reads a stored item, keeping only well-formed entries and connections.
+ *
+ * @param item - DynamoDB item.
+ * @param workspaceId - Workspace of the partition.
+ * @param memberId - Member of the record key.
+ * @returns The record.
+ * @throws CapacityPlanningError 500 when the revision is malformed.
+ */
+function readRecord(item: Record<string, unknown>, workspaceId: string, memberId: string): MemberTimeOffRecord {
+  if (typeof item.revision !== 'number' || !Number.isSafeInteger(item.revision) || item.revision < 1) {
+    throw new CapacityPlanningError(500, 'CalendarTimeOffCorrupt', 'Stored time off is invalid.')
+  }
+  const entries = Array.isArray(item.entries) ? item.entries.filter(isStoredEntry) : []
+  const connections = Array.isArray(item.connections) ? item.connections.filter(isStoredConnection) : []
+  const excludedIds = Array.isArray(item.excludedIds)
+    ? item.excludedIds.filter((id): id is string => typeof id === 'string')
+    : []
+  return {
+    workspaceId,
+    memberId,
+    entries,
+    excludedIds,
+    connections,
+    revision: item.revision,
+    ...(typeof item.updatedAt === 'string' ? { updatedAt: item.updatedAt } : {}),
+  }
+}
+
+/** Checks a stored entry. */
+function isStoredEntry(value: unknown): value is StoredCalendarTimeOffEntry {
+  return isRecord(value) &&
+    typeof value.id === 'string' &&
+    isCalendarTimeOffSource(value.source) &&
+    typeof value.title === 'string' &&
+    (value.detectedBy === 'out-of-office' || value.detectedBy === 'keyword') &&
+    isValidSpan(value.span)
+}
+
+/** Checks a stored connection. */
+function isStoredConnection(value: unknown): value is StoredCalendarConnection {
+  return isRecord(value) &&
+    isCalendarTimeOffSource(value.source) &&
+    (value.status === 'connected' || value.status === 'needs-reauth' || value.status === 'failed') &&
+    (value.readAt === undefined || typeof value.readAt === 'string') &&
+    (value.accountName === undefined || typeof value.accountName === 'string')
+}
+
+/** Checks for a plain object. */
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}

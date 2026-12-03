@@ -4,13 +4,13 @@ Issue #33 の capacity planning は、Team の member profile、resource request
 
 ## Availability rules
 
-`WorkloadMemberProfile` は IANA `timeZone`、曜日ごとの working minutes、holiday、time off、skills、role を保持します。`fromDate` / `toDate` は member の local calendar date です。
+`WorkloadMemberProfile` は IANA `timeZone`、曜日ごとの working minutes、holiday、skills、role を保持します。休暇は profile に持たず、メンバーのカレンダーから読み取ってメンバー単位に持ちます（下の「Calendar time off」、[ADR 0135](adr/0135-calendar-time-off-replaces-approval.md)）。`fromDate` / `toDate` は member の local calendar date です。
 
 `calendarSource: "workspace"` の profile は Workspace カレンダー（#337）を継承します。計算の前に、`timeZone` を Workspace の time zone に、Workspace が稼働しない曜日を disabled に置き換え、Workspace の休日（会社の休日と、使う設定なら日本の祝日）を profile の holiday に足します。profile 側の曜日 schedule は個人の勤務時間と勤務しない曜日、holiday は個人の休みとして残ります。Workspace カレンダーは新しい Work Item の calendar policy と同じもの（`readWorkspaceWorkItemCalendarPolicy`）を使います。`calendarSource` が無い profile（継承の導入前に保存したもの）と `"custom"` は、profile 自身の time zone・schedule・holiday だけを使います。`PUT .../profiles/:memberId` で `calendarSource` を省くと、今の設定を保ちます（新しい profile は `"custom"`）。Web の稼働プロファイルは新しい profile を `"workspace"` で作ります。snapshot の member summary は編集用に保存値（継承前の time zone・schedule・holiday）と `calendarSource` を返し、cell の capacity は継承後の値です。
 
 1. 曜日の schedule が disabled なら capacity は 0 です。
 2. holiday はその日の capacity を 0 にします。
-3. `approved` の time off は `minutesPerDay`（省略時は scheduled minutes）を差し引き、capacity が負にならないよう 0 にします。`planned`（承認待ち）は差し引かず、承認済みで残った空きを上限に cell の `pendingTimeOffMinutes` として返します。`rejected` と `canceled` は無視します。承認の導入前に保存された `planned`（`submittedAt` がない行）は、以前どおり capacity から引くよう読み取り時に `approved` として扱います（[ADR 0075](adr/0075-workload-time-off-approval-and-row-retention.md)）。
+3. カレンダーから読み取った休暇のうち本人が除外していないものを差し引きます。終日の予定はその日の scheduled minutes をすべて、時刻つきの予定は member の time zone でのその日と重なる分を引き、合計は scheduled minutes を超えません。member summary の `timeOff` は休暇のある日の `{ date, minutes }` だけを返し、件名は返しません。
 4. assignment の effort は、対象期間の available date に均等配分します。すべての日が unavailable の場合は指定された calendar date に配分し、overflow を検出できるようにします。
 5. UTC の time entry は member の timezone の local midnight で分割します。DST の 23/25 時間日も calendar date として扱います。
 
@@ -51,9 +51,9 @@ Team member 画面では、稼働プロファイル、time off、resource reques
 
 - Team viewer は自分とアクセス可能な project の member workload を見られます。
 - project に紐づく request、assignment、time entry の集計は、viewer がアクセスできる project に限定します。project のない Team-wide レコードは Team の可視性に従います。
-- member は自分の schedule と time off を変更できます。Team manager と Workspace owner / admin は他の member も変更できます。
-- time off は member が planned として登録でき、approved / rejected への変更と他の member の time off の状態変更は Team manager（Workspace owner / admin を含む）に限定します。本人は自分の time off を取り下げ（`canceled`）・再申請（`planned`）できます。
-- snapshot の member 行は表示開始日以降に終わる `canceled` 以外の time off を返し、`reason` は本人と confidential を見られる viewer にだけ返します。snapshot の `viewer` は viewer の member ID と Team manager かどうかを示します。
+- member は自分の schedule を変更できます。Team manager と Workspace owner / admin は他の member も変更できます。
+- 休暇の予定は本人だけが件名つきで読み、除外できます。ほかの人には workload の行の日付と分だけが見えます。
+- snapshot の `viewer` は viewer の member ID と Team manager かどうかを示します。
 - confidential assignment / request は Team manager と assignment の本人だけが内容を見られます。非許可 viewer には行を返さず、snapshot の `redactedAssignmentCount` / `redactedRequestCount` だけを返します。
 - guest は workload API の Team access を持たず、capacity planning の mutation は実行できません。
 
@@ -74,16 +74,26 @@ Changing an assignment still happens in its own Team. Assigning a member of anot
 - `GET /api/teams/:teamId/workload?from=YYYY-MM-DD&to=YYYY-MM-DD&granularity=day|week|month`
 - `GET /api/workload?from=YYYY-MM-DD&to=YYYY-MM-DD&granularity=day|week|month`
 - `PUT /api/teams/:teamId/workload/profiles/:memberId`
-- `PUT /api/teams/:teamId/workload/profiles/:memberId/time-off/:timeOffId`
-- `PATCH /api/teams/:teamId/workload/profiles/:memberId/time-off/:timeOffId`（`status`、time off の `expectedRevision`、`expectedTeamRevision`）
+- `GET /api/me/calendar-time-off`（本人のカレンダーの接続状態と、休暇として読み取った予定。件名つき）
+- `PATCH /api/me/calendar-time-off/entries/:entryId`（`excluded`、`expectedRevision`。誤って拾った予定を除外する、または戻す）
+- `GET /api/me/availability-outlook?weekStart=YYYY-MM-DD`（週報の「来週の稼働の見通し」。省略時は来週）
 - `POST /api/teams/:teamId/workload/requests`
 - `PATCH /api/teams/:teamId/workload/requests/:requestId`
 - `POST /api/teams/:teamId/workload/assignments`
 - `PATCH /api/teams/:teamId/workload/assignments/:assignmentId`
 - `POST /api/teams/:teamId/workload/what-if`
 
-Capacity planning state は Workspace / Team ごとに DynamoDB の一つの record として保存し、Team revision を CAS 条件にします。profile と assignment 自体にも revision を持たせ、同時編集で一部だけが反映される状態を防ぎます。record は DynamoDB item の 400 KB 制限を超えないよう保存前に byte budget を検証し、超過時は `413 CapacityPlanningLimitExceeded` を返します。保存のたびに、終了日から 30 日を過ぎた `canceled` / `rejected` の row と、状態にかかわらず終了日から 400 日を過ぎた row を消します（残る assignment が参照する request は残します）。終了日が 400 日より前になる row の作成・日付変更は `400 WorkloadDateOutOfRetention` で断ります。
+Capacity planning state は Workspace / Team ごとに DynamoDB の一つの record として保存し、Team revision を CAS 条件にします。profile と assignment 自体にも revision を持たせ、同時編集で一部だけが反映される状態を防ぎます。record は DynamoDB item の 400 KB 制限を超えないよう保存前に byte budget を検証し、超過時は `413 CapacityPlanningLimitExceeded` を返します。保存のたびに、終了日から 30 日を過ぎた `canceled` の row と、状態にかかわらず終了日から 400 日を過ぎた row を消します（残る assignment が参照する request は残します）。終了日が 400 日より前になる row の作成・日付変更は `400 WorkloadDateOutOfRetention` で断ります。
+
+## Calendar time off
+
+休暇はメンバー単位に、capacity planning table の Workspace partition の `TIME_OFF#MEMBER#<memberId>` に 1 件の record で持ちます（[ADR 0135](adr/0135-calendar-time-off-replaces-approval.md)）。record はカレンダーごとに読み取った予定（終日はローカル日付の範囲、時刻つきは開始・終了の instant、件名、休暇と判断した理由）、本人が除外した予定の id、カレンダーごとの接続状態と最後に読み取った時刻を持ち、revision で CAS します。
+
+- 休暇とみなすのは、カレンダーで「不在」（Outlook の `showAs = oof`、Google の `eventType = outOfOffice`）の予定と、件名に「休暇」「休み」「有休」を含む予定です。
+- カレンダーを読み直すとそのカレンダーの予定を丸ごと置き換え、消えた予定の除外も消します。読み取りに失敗したときは前の予定を残して状態だけ変えます。
+- 休暇はメンバー単位なので、どの Team の画面でも Workspace の合計でも同じだけ引きます。
+- 来週の稼働の見通しは、日ごとに Team の profile の最小の勤務時間から休暇を引きます。profile がないメンバーは Workspace のカレンダーと 1 日 8 時間を使います。
 
 ## Audit and notifications
 
-profile 以外の変更（time off、request、assignment）は Team の record と同じ TransactWrite で shared audit event を書きます。entity type は `team-workload`（entity ID は Team ID）、event type は `workload.time-off.{requested,created,updated,approved,rejected,reopened,canceled}`、`workload.request.{created,updated,canceled}`、`workload.assignment.{created,updated,reassigned,confirmed,unconfirmed,canceled}` です。time off の `reason` と confidential な request の title は差分で伏せます。別の人が time off を変えると本人に、assignment を変えると変更前後の member に、audit projection が通知を作ります（操作した本人には送りません）。
+profile 以外の変更（request、assignment）は Team の record と同じ TransactWrite で shared audit event を書きます。entity type は `team-workload`（entity ID は Team ID）、event type は `workload.request.{created,updated,canceled}`、`workload.assignment.{created,updated,reassigned,confirmed,unconfirmed,canceled}` です。confidential な request の title は差分で伏せます。assignment を変えると変更前後の member に、audit projection が通知を作ります（操作した本人には送りません）。
