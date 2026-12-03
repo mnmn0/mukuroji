@@ -82,8 +82,9 @@ const updatesRouteMetadata: WorkspaceRouteMetadata = {
   activeNavId: 'home',
   titleKey: 'updates.title',
 }
+// The two searches share one screen title; the tabs under it name the search (#865).
 const askRouteMetadata: WorkspaceRouteMetadata = {
-  titleKey: 'workspaceAsk.title',
+  titleKey: 'sidebar.search',
 }
 const workspaceWorkloadRouteMetadata: WorkspaceRouteMetadata = {
   titleKey: 'workspaceWorkload.title',
@@ -685,7 +686,7 @@ function resolveWorkspaceRouteMetadata(
     return workItemsRouteMetadata
   }
 
-  if (matchPath('/ask', pathname)) return askRouteMetadata
+  if (matchPath('/ask', pathname) || matchPath('/precedents', pathname)) return askRouteMetadata
 
 
   if (matchPath('/help', pathname)) {

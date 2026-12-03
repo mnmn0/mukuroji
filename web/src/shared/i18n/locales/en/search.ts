@@ -105,6 +105,7 @@ export const searchMessages = {
   'command.section.navigation': 'Navigation',
   'command.section.investigate': 'Look into',
   'command.investigate.status': 'Look into the current state of “{query}”',
+  'command.investigate.precedents': 'Find precedents for “{query}”',
   'command.section.results': 'Search results',
   'command.loading': 'Searching',
   'command.error': 'Search could not be completed.',

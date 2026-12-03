@@ -89,6 +89,10 @@ export const appRoutes: RouteObject[] = [
                     lazy: lazyPage(async () => (await import('../pages/workspace/AskPage')).AskPage),
                   },
                   {
+                    path: '/precedents',
+                    lazy: lazyPage(async () => (await import('../pages/workspace/PrecedentsPage')).PrecedentsPage),
+                  },
+                  {
                     path: '/help',
                     lazy: lazyPage(async () => (await import('../pages/workspace/HelpPage')).HelpPage),
                   },

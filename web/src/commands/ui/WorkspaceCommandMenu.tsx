@@ -11,6 +11,7 @@ import type { SearchEntityType, WorkspaceSearchResult } from '@mukuroji/contract
 import { getAuthSession } from '../../auth/session'
 import { createTranslator, getInitialLocale, type Locale, type MessageKey } from '../../shared/i18n/i18n'
 import { createAskPath } from '../../features/ai-assistance/model/askPath'
+import { createPrecedentsPath } from '../../features/precedents/model/precedentsPath'
 import { resolveSearchResultPath } from '../../search/api'
 import { searchWorkspaceForCommandMenu } from '../../search/queries/commandMenuSearch'
 import {
@@ -246,6 +247,7 @@ export function WorkspaceCommandMenu({
   const createPath = createQuickCreatePath(currentLocation)
   const quickItems = useMemo<CommandMenuItem[]>(() => [
     { id: 'quick-investigate-status', label: t('sidebar.nav.ask'), path: createAskPath() },
+    { id: 'quick-find-precedents', label: t('precedents.title'), path: createPrecedentsPath() },
     {
       id: 'quick-search',
       label: t('command.quick.search'),
@@ -309,6 +311,10 @@ export function WorkspaceCommandMenu({
         id: 'investigate-status',
         label: t('command.investigate.status').replace('{query}', trimmedQuery),
         path: createAskPath(trimmedQuery),
+      }, {
+        id: 'investigate-precedents',
+        label: t('command.investigate.precedents').replace('{query}', trimmedQuery),
+        path: createPrecedentsPath(trimmedQuery),
       }]
     : []
   const itemSections = normalizedQuery

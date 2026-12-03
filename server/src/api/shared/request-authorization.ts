@@ -969,6 +969,12 @@ const enterpriseRoutePermissionRules = [
     pathPattern: '/api/ask/candidates',
     permission: 'workspace.read',
   },
+  // Searching precedents only reads; each closed Project is checked again at its own scope (ADR 0136).
+  {
+    method: 'POST',
+    pathPattern: '/api/precedents/search',
+    permission: 'workspace.read',
+  },
   {
     method: 'GET',
     pathPattern: '/api/ai-assistance*',

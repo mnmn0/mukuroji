@@ -1,0 +1,196 @@
+import type { Hono } from 'hono'
+import {
+  extractWorkspaceAskTerms,
+  parsePrecedentSearchRequest,
+  PRECEDENT_SEARCH_SCHEMA_VERSION,
+  type PrecedentSearchResponse,
+  type ProjectRetrospective,
+} from '@mukuroji/contracts'
+import { ProjectDataError, type ProjectDirectoryTeamResponse } from '../../modules/directory'
+import { rankPrecedents, type PrecedentCandidate, type PrecedentWorkItemSource } from '../../modules/precedent-search'
+import { mapInOrderWithConcurrency } from '../shared/agent-run-access'
+import { workItemDependencies, workspaceDependencies } from '../shared/app-dependencies'
+import { readBearerAccessToken, readJson } from '../shared/http'
+import {
+  requireTeamPermission,
+  requireWorkspaceBusinessRead,
+  toProjectDataErrorResponse,
+  type WorkspacePrincipal,
+} from '../shared/project-access'
+import { authenticateWorkspacePrincipal } from '../shared/request-authorization'
+import { createProjectReadCheck, readSummaryWorkItems } from '../shared/team-project-read'
+import { requireProjectCharterRead } from './project-charter-routes'
+
+/** Teams read at the same time. */
+const TEAM_READ_CONCURRENCY = 4
+
+/** Charters read at the same time within one Team. */
+const CHARTER_READ_CONCURRENCY = 8
+
+/** Closed Projects of one Team and what the caller may read of them. */
+type TeamPrecedentRead = {
+  /** Candidates of the Team. */
+  candidates: PrecedentCandidate[]
+  /** Whether the Team's Work Items were over the read limit and left out. */
+  incomplete: boolean
+}
+
+/**
+ * Registers the precedent search endpoint (ADR 0136).
+ *
+ * @param routeApp - Hono app the routes are added to.
+ */
+export function registerPrecedentRoutes(routeApp: Hono): void {
+  /** Finds closed Projects close to a question, limited to what the caller can read. */
+  routeApp.post('/api/precedents/search', async (c) => {
+    const accessToken = readBearerAccessToken(c)
+    if (!accessToken) return c.json({ message: 'Bearer token is required.' }, 401)
+    try {
+      const principal = await authenticateWorkspacePrincipal(accessToken, undefined, c)
+      requireWorkspaceBusinessRead(principal)
+      let question: string
+      try {
+        question = parsePrecedentSearchRequest(await readJson<unknown>(c.req)).question
+      } catch (error) {
+        if (error instanceof TypeError) return c.json({ code: 'InvalidPrecedentSearch', message: error.message }, 400)
+        throw error
+      }
+      return c.json(await searchPrecedents(principal, question))
+    } catch (error) {
+      return toProjectDataErrorResponse(c, error)
+    }
+  })
+}
+
+/**
+ * Collects the closed Projects the caller can read and ranks them against the question.
+ *
+ * @param principal - Caller.
+ * @param question - Question in the caller's words.
+ * @returns The precedents.
+ */
+async function searchPrecedents(principal: WorkspacePrincipal, question: string): Promise<PrecedentSearchResponse> {
+  const terms = extractWorkspaceAskTerms(question)
+  if (terms.length === 0) return { schemaVersion: PRECEDENT_SEARCH_SCHEMA_VERSION, terms, precedents: [] }
+  const directory = await workspaceDependencies.projectDirectory.getProjectDirectory(principal.directoryId, 'ja')
+  const teams = directory.teams.filter((team) => team.projects.some((project) => project.lifecycleState === 'closed'))
+  const reads = await mapInOrderWithConcurrency(teams, TEAM_READ_CONCURRENCY, (team) => readTeamPrecedents(principal, team))
+  const precedents = rankPrecedents(reads.flatMap((read) => read.candidates), terms)
+  return {
+    schemaVersion: PRECEDENT_SEARCH_SCHEMA_VERSION,
+    terms,
+    precedents,
+    ...(reads.some((read) => read.incomplete) ? { incomplete: true as const } : {}),
+  }
+}
+
+/**
+ * Reads the closed Projects of one Team that the caller can read, with their charters,
+ * retrospectives, and Work Items.
+ *
+ * @param principal - Caller.
+ * @param team - Team with at least one closed Project.
+ * @returns The Team's candidates.
+ */
+async function readTeamPrecedents(principal: WorkspacePrincipal, team: ProjectDirectoryTeamResponse): Promise<TeamPrecedentRead> {
+  const closed = team.projects.filter((project) => project.lifecycleState === 'closed')
+  const charters = (await mapInOrderWithConcurrency(closed, CHARTER_READ_CONCURRENCY, async (project) => {
+    try {
+      await requireProjectCharterRead(principal, team.id, project.id)
+      return { project, state: await workspaceDependencies.projectDirectory.getProjectCharter(principal.directoryId, team.id, project.id) }
+    } catch (error) {
+      if (isHiddenOrMissing(error)) return undefined
+      throw error
+    }
+  })).filter((read) => read !== undefined)
+  if (charters.length === 0) return { candidates: [], incomplete: false }
+
+  const [retrospectives, workItemRead] = await Promise.all([
+    workItemDependencies.projectRetrospectives.listTeam(principal.directoryId, team.id),
+    readClosedProjectWorkItems(principal, team.id, new Set(charters.map(({ project }) => project.id))),
+  ])
+  const retrospectiveByProject = new Map<string, ProjectRetrospective>(
+    retrospectives.map((retrospective) => [retrospective.projectId, retrospective]),
+  )
+  const candidates = charters.map(({ project, state }): PrecedentCandidate => {
+    const retrospective = retrospectiveByProject.get(project.id)
+    const workItems = workItemRead.byProject?.get(project.id)
+    const { charter } = state
+    return {
+      teamId: team.id,
+      projectId: project.id,
+      name: project.name,
+      tags: charter.tags,
+      ...(charter.purpose ? { purpose: charter.purpose } : {}),
+      ...(charter.description ? { description: charter.description } : {}),
+      ...(charter.plannedStartDate ? { plannedStartDate: charter.plannedStartDate } : {}),
+      ...(charter.plannedEndDate ? { plannedEndDate: charter.plannedEndDate } : {}),
+      ...(state.updatedAt ? { closedAt: state.updatedAt } : {}),
+      ...(retrospective ? { retrospective } : {}),
+      ...(workItemRead.byProject ? { workItems: workItems ?? [] } : {}),
+    }
+  })
+  return { candidates, incomplete: workItemRead.byProject === undefined }
+}
+
+/**
+ * Reads the Work Items of a Team's closed Projects that the caller may read.
+ *
+ * @param principal - Caller.
+ * @param teamId - Team ID.
+ * @param projectIds - Closed Projects whose charters the caller can read.
+ * @returns Work Items by Project, or no map when the Team was over the read limit or its Work
+ *   Items cannot be read at all (each Project then shows no Work Item counts).
+ */
+async function readClosedProjectWorkItems(
+  principal: WorkspacePrincipal,
+  teamId: string,
+  projectIds: ReadonlySet<string>,
+): Promise<{ byProject?: Map<string, PrecedentWorkItemSource[]> }> {
+  let context
+  try {
+    context = await requireTeamPermission(principal, teamId, 'viewer')
+  } catch (error) {
+    // A Workspace administrator can read a charter without Team access; such a Project is compared without Work Items.
+    if (isHiddenOrMissing(error)) return { byProject: new Map() }
+    throw error
+  }
+  const canRead = createProjectReadCheck(principal, context)
+  let workItems
+  try {
+    workItems = await readSummaryWorkItems(
+      principal,
+      context,
+      (projectId) => projectId !== undefined && projectIds.has(projectId) && canRead(projectId),
+    )
+  } catch (error) {
+    if (error instanceof ProjectDataError && error.status === 413) return {}
+    throw error
+  }
+  const byProject = new Map<string, PrecedentWorkItemSource[]>()
+  for (const workItem of workItems) {
+    if (!workItem.assignedProjectId) continue
+    const list = byProject.get(workItem.assignedProjectId) ?? []
+    list.push({
+      id: workItem.id,
+      title: workItem.title,
+      statusCategory: workItem.statusCategory,
+      ...(workItem.actualStartDate ? { actualStartDate: workItem.actualStartDate } : {}),
+      ...(workItem.actualEndDate ? { actualEndDate: workItem.actualEndDate } : {}),
+    })
+    byProject.set(workItem.assignedProjectId, list)
+  }
+  return { byProject }
+}
+
+/**
+ * Reports whether an error only means the caller cannot read a Project or Team, which leaves it
+ * out instead of failing the search.
+ *
+ * @param error - Error from an access check or read.
+ * @returns Whether the target is hidden or gone.
+ */
+function isHiddenOrMissing(error: unknown): boolean {
+  if (typeof error !== 'object' || error === null || !('status' in error)) return false
+  return error.status === 403 || error.status === 404
+}

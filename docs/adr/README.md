@@ -151,3 +151,4 @@
 | [0127](0127-adopt-pstack-claude-code-plugin.md) | Claude Code の作業の土台に Cursor 公式の pstack plugin を commit 固定で採用する | 提案 |
 | [0128](0128-workspace-ask-github-sources-and-work-item-timeline.md) | 質問の根拠に GitHub の写しを Work Item key 経由で加えて link と写しの版で固定し、key の流れは読み取りの上限つきで返す | 提案 |
 | [0130](0130-project-retrospective-as-precedent.md) | Project のふりかえりを Planning table の1 Project 1行で持ち、前例検索が Team 単位で読む | 提案 |
+| [0136](0136-precedent-search-from-closed-projects.md) | 前例を探す: 索引を作らず、読める終結 Project を読み取り時に語で照らして並べる | 提案 |

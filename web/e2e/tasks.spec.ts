@@ -1,5 +1,6 @@
 import { expect, test } from '@playwright/test'
 import { workspaceAskCandidatesFixture } from '../src/features/ai-assistance/workspaceAskFixtures'
+import { precedentSearchFixture } from '../src/features/precedents/precedentFixtures'
 import type { Dialog, Locator, Page } from '@playwright/test'
 import {
   COLLABORATION_CONTEXT_SCHEMA_VERSION,
@@ -5808,6 +5809,38 @@ test.describe('authenticated task page', () => {
     await expect(page).toHaveURL(/\/ask\?q=%E3%83%AA/)
     await expect(page.getByText('MK-12 ログイン画面の不具合を直す').first()).toBeVisible()
     expect([...new Set(askedQuestions)]).toEqual(['MK-12 の進み具合', 'リリース手順'])
+  })
+
+  test('command menuから前例を探し、似ている理由と残っている記録を見てから現状を調べるへ切り替える', async ({ page }) => {
+    const searched: string[] = []
+    await page.route('**/precedents/search', async (route) => {
+      const body: unknown = route.request().postDataJSON()
+      if (typeof body === 'object' && body !== null && 'question' in body && typeof body.question === 'string') {
+        searched.push(body.question)
+      }
+      await route.fulfill({ json: precedentSearchFixture })
+    })
+    await page.route('**/ask/candidates', (route) => route.fulfill({ json: workspaceAskCandidatesFixture }))
+    await page.goto('/home')
+
+    await expect(page.getByTestId('sidebar-search-trigger')).toBeVisible()
+    await page.keyboard.press('ControlOrMeta+K')
+    const commandMenu = page.getByRole('dialog', { name: 'Workspace command menu' })
+    await commandMenu.getByRole('combobox').fill('請求画面のデザイン移行')
+    await commandMenu.getByRole('option', { name: '「請求画面のデザイン移行」の前例を探す' }).click()
+
+    await expect(page).toHaveURL(/\/precedents\?q=/)
+    await expect(page.getByRole('link', { name: '前例を探す' })).toHaveAttribute('aria-current', 'page')
+    const precedent = page.getByTestId('precedent-billing-redesign')
+    await expect(precedent.getByRole('link', { name: '請求画面のデザイン刷新' })).toBeVisible()
+    await expect(precedent).toContainText('画面の移行より先にデザイントークンを固める')
+    await expect(precedent).toContainText('ふりかえり確認済み（教訓 4 件）')
+    await expect(page.getByTestId('precedent-admin-console')).toContainText('当時の確認なし')
+    expect([...new Set(searched)]).toEqual(['請求画面のデザイン移行'])
+
+    await page.getByRole('link', { name: '現状を調べる' }).click()
+    await expect(page).toHaveURL(/\/ask\?q=/)
+    await expect(page.getByRole('textbox', { name: '質問' })).toHaveValue('請求画面のデザイン移行')
   })
 
   test('タスク画面で検索、ステータス絞り込み、行選択が動作する', async ({ page }) => {
