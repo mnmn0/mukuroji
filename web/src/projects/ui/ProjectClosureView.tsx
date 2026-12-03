@@ -65,6 +65,8 @@ export type ProjectClosureViewProps = {
   recordsUnavailable: boolean
   /** Whether both logs have loaded, so drafting from records sees every record. */
   recordsLoaded: boolean
+  /** Unfinished Work Items left out because a retrospective holds at most 100 rows. */
+  unlistedUnfinishedCount: number
   /** Whether the Project's current Work Items could not be read, so only saved rows are listed. */
   workItemsUnavailable: boolean
   /** Loads the records and Work Items again. */
@@ -246,6 +248,11 @@ export function ProjectClosureView(props: ProjectClosureViewProps) {
         {props.workItemsUnavailable ? (
           <p className="text-sm font-medium text-fg-505967" data-testid="project-closure-work-items-unavailable" role="status">
             {t('projects.closure.unfinished.unavailable')}
+          </p>
+        ) : null}
+        {props.unlistedUnfinishedCount > 0 ? (
+          <p className="rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-sm font-semibold text-fg-amber-900" data-testid="project-closure-unfinished-overflow" role="status">
+            {t('projects.closure.unfinished.overflow').replace('{count}', String(props.unlistedUnfinishedCount))}
           </p>
         ) : null}
         {form.unfinished.length === 0 ? (

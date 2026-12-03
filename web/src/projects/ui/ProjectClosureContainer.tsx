@@ -10,10 +10,12 @@ import { useState } from 'react'
 import type { MessageKey } from '../../shared/i18n/i18n'
 import {
   createEmptyRetrospectiveLesson,
+  countUnlistedUnfinished,
   createRetrospectiveForm,
   createRetrospectiveInput,
   draftRetrospectiveLessons,
   findRetrospectiveFormProblem,
+  mergeUnfinishedWorkItems,
   type RetrospectiveForm,
 } from '../model/projectRetrospectiveForm'
 import {
@@ -124,7 +126,10 @@ function describeSavedStatus(retrospective: ProjectRetrospective | null, locale:
  */
 export function ProjectClosureContainer(props: ProjectClosureContainerProps) {
   const { t } = props
-  const [form, setForm] = useState(() => createRetrospectiveForm(props.initialRetrospective, props.workItems))
+  const [storedForm, setForm] = useState(() => createRetrospectiveForm(props.initialRetrospective, props.workItems))
+  // Work Items that load after the form was built (a reload after a failed read) join it here,
+  // so edits in progress stay; the new rows count as unsaved changes until the next save.
+  const form = mergeUnfinishedWorkItems(storedForm, props.workItems)
   const [tags, setTags] = useState(props.initialTags)
   const [baseline, setBaseline] = useState(() => createBaseline(props.initialRetrospective, form, props.initialTags))
   const [charterRevision, setCharterRevision] = useState(props.initialCharterRevision)
@@ -192,6 +197,7 @@ export function ProjectClosureContainer(props: ProjectClosureContainerProps) {
       projectName={props.projectName}
       recordsLoaded={props.recordsLoaded}
       recordsUnavailable={props.recordsUnavailable}
+      unlistedUnfinishedCount={countUnlistedUnfinished(form, props.workItems)}
       workItemsUnavailable={props.workItems === undefined}
       onReloadRecords={props.onReloadRecords}
       savedStatus={describeSavedStatus(baseline.retrospective, props.locale)}

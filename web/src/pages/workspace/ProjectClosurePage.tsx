@@ -112,8 +112,7 @@ export function ProjectClosurePage() {
     <WorkspaceRouteContent isLoading={workspace.isLoading} sessionErrors={sessionErrors}>
       <div className="px-[clamp(16px,3vw,34px)] py-5">
         <ProjectClosureContainer
-          // The form is rebuilt when Work Items become readable after a reload.
-          key={`${teamId}/${projectId}/${teamWorkItems ? 'items' : 'no-items'}`}
+          key={`${teamId}/${projectId}`}
           canEdit={retrospective.data.viewer.canEdit && charterState.lifecycleState !== 'archived'}
           decisions={decisionLog.data?.entries ?? []}
           destinationOptions={destinationOptions}

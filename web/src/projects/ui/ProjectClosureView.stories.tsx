@@ -58,6 +58,7 @@ const meta = {
     destinationOptions: [{ id: 'ops', name: '運用改善' }],
     recordsLoaded: true,
     recordsUnavailable: false,
+    unlistedUnfinishedCount: 0,
     workItemsUnavailable: false,
     onReloadRecords: () => undefined,
     overviewHref: '/projects/refero/overview?teamId=core-team',
@@ -113,6 +114,7 @@ export const RecordsUnavailable: Story = {
   args: {
     recordsLoaded: false,
     recordsUnavailable: true,
+    unlistedUnfinishedCount: 3,
     workItemsUnavailable: true,
   },
 }

@@ -8,11 +8,13 @@ import type {
 import { renderToStaticMarkup } from 'react-dom/server'
 import { MemoryRouter } from 'react-router'
 import {
+  countUnlistedUnfinished,
   createEmptyRetrospectiveLesson,
   createRetrospectiveForm,
   createRetrospectiveInput,
   draftRetrospectiveLessons,
   findRetrospectiveFormProblem,
+  mergeUnfinishedWorkItems,
 } from '../src/projects/model/projectRetrospectiveForm'
 import { ProjectClosureView, type ProjectClosureViewProps } from '../src/projects/ui/ProjectClosureView'
 import { createTranslator } from '../src/shared/i18n/i18n'
@@ -97,6 +99,19 @@ describe('retrospective form', () => {
     expect(createRetrospectiveForm(saved, undefined).unfinished).toHaveLength(1)
   })
 
+  test('adds Work Items that load later without dropping edits, and counts those over the limit', () => {
+    const edited = { ...createRetrospectiveForm(null, undefined), summary: 'Edited while Work Items failed' }
+    const merged = mergeUnfinishedWorkItems(edited, workItems)
+    expect(merged.summary).toBe('Edited while Work Items failed')
+    expect(merged.unfinished.map((item) => item.workItemId)).toEqual(['open'])
+    expect(mergeUnfinishedWorkItems(merged, workItems)).toBe(merged)
+
+    const many = Array.from({ length: 103 }, (_, index) => createWorkItem({ id: `w${index}`, title: `W${index}`, statusCategory: 'started' }))
+    const full = createRetrospectiveForm(null, many)
+    expect(full.unfinished).toHaveLength(100)
+    expect(countUnlistedUnfinished(full, many)).toBe(3)
+  })
+
   test('drafts change lessons from issues and approved change requests, keep lessons from active decisions, once', () => {
     const form = createRetrospectiveForm(null, [])
     const drafts = draftRetrospectiveLessons(form, raidEntries, decisions)
@@ -148,6 +163,7 @@ function renderView(overrides: Partial<ProjectClosureViewProps> = {}) {
     destinationOptions: [],
     recordsLoaded: true,
     recordsUnavailable: false,
+    unlistedUnfinishedCount: 0,
     workItemsUnavailable: false,
     onReloadRecords: () => undefined,
     overviewHref: '/projects/refero/overview?teamId=core-team',
@@ -182,7 +198,8 @@ describe('ProjectClosureView', () => {
   })
 
   test('says when the records or Work Items could not be read', () => {
-    const html = renderView({ recordsLoaded: false, recordsUnavailable: true, workItemsUnavailable: true })
+    const html = renderView({ recordsLoaded: false, recordsUnavailable: true, unlistedUnfinishedCount: 3, workItemsUnavailable: true })
+    expect(html).toContain('ほかに 3 件の終わっていない仕事')
     expect(html).toContain('data-testid="project-closure-records-reload"')
     expect(html).toContain('data-testid="project-closure-work-items-unavailable"')
     expect(html).toMatch(/data-testid="project-closure-draft"[^>]*disabled=""|disabled=""[^>]*data-testid="project-closure-draft"/u)

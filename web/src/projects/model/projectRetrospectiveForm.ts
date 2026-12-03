@@ -69,6 +69,57 @@ export function createEmptyRetrospectiveLesson(kind: ProjectRetrospectiveLessonK
 }
 
 /**
+ * Lists the unfinished Work Items that have no row yet, in Work Item order.
+ *
+ * @param rows - Rows already on the form.
+ * @param workItems - The Project's Work Items, or `undefined` when the caller cannot read them.
+ * @returns New rows, left open, before the storage limit is applied.
+ */
+function listNewUnfinished(
+  rows: readonly RetrospectiveFormUnfinished[],
+  workItems: readonly CanonicalWorkItem[] | undefined,
+): RetrospectiveFormUnfinished[] {
+  const listed = new Set(rows.map((item) => item.workItemId))
+  return (workItems ?? [])
+    .filter((workItem) => !listed.has(workItem.id))
+    .filter((workItem) => workItem.statusCategory !== 'completed' && workItem.statusCategory !== 'canceled')
+    .map((workItem) => ({ workItemId: workItem.id, title: workItem.title, disposition: 'left-open', destinationProjectId: '' }))
+}
+
+/**
+ * Adds a row, left open, for every unfinished Work Item the form does not list yet, up to the
+ * storage limit. Existing rows keep their decisions, so Work Items that load after the form was
+ * built join it without dropping edits in progress.
+ *
+ * @param form - Current form.
+ * @param workItems - The Project's Work Items, or `undefined` when the caller cannot read them.
+ * @returns The form with every listable unfinished Work Item.
+ */
+export function mergeUnfinishedWorkItems(
+  form: RetrospectiveForm,
+  workItems: readonly CanonicalWorkItem[] | undefined,
+): RetrospectiveForm {
+  const added = listNewUnfinished(form.unfinished, workItems)
+  if (added.length === 0 || form.unfinished.length >= PROJECT_RETROSPECTIVE_UNFINISHED_MAX) return form
+  return { ...form, unfinished: [...form.unfinished, ...added].slice(0, PROJECT_RETROSPECTIVE_UNFINISHED_MAX) }
+}
+
+/**
+ * Counts unfinished Work Items the form cannot list because a retrospective holds at most
+ * `PROJECT_RETROSPECTIVE_UNFINISHED_MAX` rows.
+ *
+ * @param form - Current form.
+ * @param workItems - The Project's Work Items, or `undefined` when the caller cannot read them.
+ * @returns How many unfinished Work Items have no row.
+ */
+export function countUnlistedUnfinished(
+  form: RetrospectiveForm,
+  workItems: readonly CanonicalWorkItem[] | undefined,
+): number {
+  return listNewUnfinished(form.unfinished, workItems).length
+}
+
+/**
  * Builds the form from the stored retrospective and the Project's current Work Items. Every saved
  * row stays with its decision, even after the Work Item was moved, cancelled, or completed as
  * recorded; every other unfinished Work Item of the Team's Project gets a new row left open.
@@ -81,27 +132,16 @@ export function createRetrospectiveForm(
   retrospective: ProjectRetrospective | null,
   workItems: readonly CanonicalWorkItem[] | undefined,
 ): RetrospectiveForm {
-  const saved = (retrospective?.unfinishedWorkItems ?? []).map((item): RetrospectiveFormUnfinished => ({
-    workItemId: item.workItemId,
-    title: item.title,
-    disposition: item.disposition,
-    destinationProjectId: item.destinationProjectId ?? '',
-  }))
-  const savedIds = new Set(saved.map((item) => item.workItemId))
-  const added = (workItems ?? [])
-    .filter((workItem) => !savedIds.has(workItem.id))
-    .filter((workItem) => workItem.statusCategory !== 'completed' && workItem.statusCategory !== 'canceled')
-    .map((workItem): RetrospectiveFormUnfinished => ({
-      workItemId: workItem.id,
-      title: workItem.title,
-      disposition: 'left-open',
-      destinationProjectId: '',
-    }))
-  return {
+  return mergeUnfinishedWorkItems({
     summary: retrospective?.summary ?? '',
     lessons: (retrospective?.lessons ?? []).map((lesson) => ({ ...lesson, key: createLessonKey() })),
-    unfinished: [...saved, ...added].slice(0, PROJECT_RETROSPECTIVE_UNFINISHED_MAX),
-  }
+    unfinished: (retrospective?.unfinishedWorkItems ?? []).map((item): RetrospectiveFormUnfinished => ({
+      workItemId: item.workItemId,
+      title: item.title,
+      disposition: item.disposition,
+      destinationProjectId: item.destinationProjectId ?? '',
+    })),
+  }, workItems)
 }
 
 /**
