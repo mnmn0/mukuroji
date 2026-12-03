@@ -105,6 +105,35 @@ describe('MemberTimeOffService', () => {
       connections: [{ source: 'outlook-calendar', status: 'not-connected' }, { source: 'google-calendar', status: 'not-connected' }],
     })
   })
+
+  test('drops a read that was in flight when the calendar was disconnected, and keeps a read after a reconnect', async () => {
+    const service = createService()
+    await service.replaceSource('workspace-1', 'member-1', 'google-calendar', { status: 'connected', entries: [allDay('a', '2026-08-03')], startedAt: '2026-07-31T23:59:00.000Z' })
+
+    await service.forgetSource('workspace-1', 'member-1', 'google-calendar')
+    await service.replaceSource('workspace-1', 'member-1', 'google-calendar', { status: 'connected', entries: [allDay('stale', '2026-08-03')], startedAt: '2026-07-31T23:59:30.000Z' })
+    expect((await service.getMine('workspace-1', 'member-1')).entries).toEqual([])
+
+    await service.replaceSource('workspace-1', 'member-1', 'google-calendar', { status: 'connected', entries: [allDay('new', '2026-08-04')], startedAt: '2026-08-01T00:00:30.000Z' })
+    expect((await service.getMine('workspace-1', 'member-1')).entries.map((entry) => entry.id)).toEqual(['new'])
+  })
+
+  test('writes nothing when a read finds a never-connected calendar', async () => {
+    const service = createService()
+
+    await service.forgetSource('workspace-1', 'member-1', 'google-calendar', '2026-08-01T00:00:10.000Z')
+
+    expect((await service.getMine('workspace-1', 'member-1')).revision).toBe(0)
+  })
+
+  test('keeps a calendar that a read started after the disconnect was seen has stored again', async () => {
+    const service = createService()
+    await service.replaceSource('workspace-1', 'member-1', 'google-calendar', { status: 'connected', entries: [allDay('new', '2026-08-04')], startedAt: '2026-08-01T00:00:30.000Z' })
+
+    await service.forgetSource('workspace-1', 'member-1', 'google-calendar', '2026-08-01T00:00:10.000Z')
+
+    expect((await service.getMine('workspace-1', 'member-1')).entries.map((entry) => entry.id)).toEqual(['new'])
+  })
 })
 
 describe('DynamoDbMemberTimeOffRepository', () => {

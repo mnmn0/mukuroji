@@ -114,8 +114,12 @@ describe('HttpGoogleCalendarApi', () => {
   })
 
   test('reads the account address and revokes a token, accepting one already invalid', async () => {
-    const { api, requests } = createApi([json(200, { id: 'one@gmail.com' }), json(200, {}), json(400, { error: 'invalid_token' }), json(503, {})])
+    const { api, requests } = createApi([json(200, { summary: 'one@gmail.com' }), json(200, {}), json(400, { error: 'invalid_token' }), json(503, {})])
     expect(await api.readAccountName('a1', 10_000)).toBe('one@gmail.com')
+    // The events-only scope cannot read the calendar itself, so the name comes from the event list.
+    const accountRead = new URL(requests[0]?.url ?? '')
+    expect(accountRead.pathname).toBe('/calendar/v3/calendars/primary/events')
+    expect(accountRead.searchParams.get('fields')).toBe('summary')
     await api.revoke('r1', 10_000)
     await api.revoke('r1', 10_000)
     await expect(api.revoke('r1', 10_000)).rejects.toMatchObject({ status: 'failed' })
