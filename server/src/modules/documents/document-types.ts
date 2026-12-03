@@ -316,6 +316,20 @@ export type ListDocumentVersionsRequest = {
 }
 
 /**
+ * 名前を付けて固定した version だけを取得する store input です。
+ */
+export type ListPinnedDocumentVersionsRequest = {
+  /** Canonical Workspace ID です。 */
+  workspaceId: string
+  /** Version を取得する Document ID です。 */
+  documentId: string
+  /** 現在 viewer の認可 snapshot です。 */
+  access: DocumentAccessContext
+  /** 返す固定 version の最大数です。 */
+  limit?: number
+}
+
+/**
  * 一つの Document version の内容を取得する store input です。
  */
 export type GetDocumentVersionRequest = {

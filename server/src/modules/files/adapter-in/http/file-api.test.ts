@@ -6,6 +6,8 @@ const {
   configureFakeProjectClients,
   createApprovalRequestFixture,
   createCollaborationStub,
+  createCyclePlanningInput,
+  createDocumentFake,
   createFakeWorkItemConfigurationClient,
   createFileProofingStub,
   createFileUploadSessionFixture,
@@ -13,8 +15,19 @@ const {
   resetTestApp,
   setTestAppDependencies,
 } = createApiTestHarness()
-import type { EnterpriseCustomRole } from '@mukuroji/contracts'
+import { createDefaultDueDateWorkItemSchedule, DOCUMENT_SCHEMA_VERSION } from '@mukuroji/contracts'
+import type {
+  ApprovalRequest,
+  DocumentNode,
+  DocumentVersion,
+  EnterpriseCustomRole,
+} from '@mukuroji/contracts'
+import {
+  InMemoryAgentRunArtifactStatusStore,
+  InMemoryAgentRunStore,
+} from '../../../agent-runs'
 import { InMemoryEnterpriseIdentityClient } from '../../../enterprise-identity/enterprise-identity'
+import { InMemoryPlanningClient, type PlanningWorkItemState } from '../../../planning/planning'
 import {
   DynamoDbTeamIssuesClient,
 } from '../../../work-items'
@@ -1004,6 +1017,7 @@ test('lists Project deliverables only from the Project and its readable Work Ite
         return [createDeliverableSummaryFixture(`${scope.issueId}-file`, 'pending', '2026-07-12T00:00:00.000Z')]
       },
     }),
+    documents: createDocumentFake({ list: async () => ({ nodes: [] }) }),
   })
 
   const response = await app.request('/api/teams/core-team/projects/refero/deliverables', {
@@ -1078,6 +1092,7 @@ test('reads no attachment of a Work Item whose canonical row moved to another Pr
           : [createDeliverableSummaryFixture(`${scope.issueId}-file`, 'none', '2026-07-12T00:00:00.000Z')]
       },
     }),
+    documents: createDocumentFake({ list: async () => ({ nodes: [] }) }),
   })
 
   const response = await app.request('/api/teams/core-team/projects/refero/deliverables', {
@@ -1128,6 +1143,7 @@ test('returns only Project files to an Enterprise role without work-items.read',
         return [createDeliverableSummaryFixture(`${scope.issueId ?? 'project'}-file`, 'none', '2026-07-12T00:00:00.000Z')]
       },
     }),
+    documents: createDocumentFake({ list: async () => ({ nodes: [] }) }),
   })
 
   const response = await app.request('/api/teams/core-team/projects/refero/deliverables', {
@@ -1140,6 +1156,413 @@ test('returns only Project files to an Enterprise role without work-items.read',
   expect(body.nextCursor).toBeUndefined()
   expect(reads).toEqual(['project'])
   expect(JSON.stringify(body)).not.toContain('visible-item')
+})
+
+/**
+ * Creates a Project-scoped Document tree node, as the Documents tree page returns it.
+ *
+ * @param id - Document ID.
+ * @param title - Document title.
+ * @returns The tree node.
+ */
+function createProjectDocumentNodeFixture(id: string, title: string): DocumentNode {
+  return {
+    schemaVersion: DOCUMENT_SCHEMA_VERSION,
+    id,
+    kind: 'page',
+    scope: { type: 'project', projectId: 'refero' },
+    title,
+    position: 'a0',
+    revision: 3,
+    favorite: false,
+    capabilities: {
+      canView: true,
+      canEdit: true,
+      canComment: true,
+      canShare: true,
+      canManagePermissions: false,
+      canArchive: true,
+      canRestore: false,
+      canExport: true,
+    },
+    childCount: 0,
+    createdByUserId: 'demo@example.com',
+    updatedByUserId: 'demo@example.com',
+    createdAt: '2026-07-01T00:00:00.000Z',
+    updatedAt: '2026-07-11T00:00:00.000Z',
+  }
+}
+
+/**
+ * Creates a pinned Document version, as the Documents store returns it.
+ *
+ * @param documentId - Document that owns the version.
+ * @param name - Name the version was pinned with.
+ * @param pinnedAt - Time the version was pinned.
+ * @returns The pinned version.
+ */
+function createPinnedDocumentVersionFixture(
+  documentId: string,
+  name: string,
+  pinnedAt: string,
+): DocumentVersion {
+  return {
+    schemaVersion: DOCUMENT_SCHEMA_VERSION,
+    id: `${documentId}-version`,
+    documentId,
+    revision: 3,
+    kind: 'page',
+    title: 'Design',
+    reason: 'edit',
+    createdByUserId: 'demo@example.com',
+    createdAt: '2026-07-09T00:00:00.000Z',
+    name,
+    pinnedAt,
+    pinnedByUserId: 'demo@example.com',
+  }
+}
+
+/**
+ * Creates the approval of a pinned Document version, as the file proofing store returns it.
+ *
+ * @param documentId - Document that owns the pinned version.
+ * @param issueId - Work Item the deliverable approval was requested on.
+ * @returns The approval request.
+ */
+function createPinnedVersionApprovalFixture(
+  documentId: string,
+  issueId: string,
+): Extract<ApprovalRequest, { subjectType: 'document-version' }> {
+  return {
+    id: `approval-${documentId}`,
+    teamId: 'core-team',
+    issueId,
+    projectId: 'refero',
+    subjectType: 'document-version',
+    revision: 1,
+    documentId,
+    versionId: `${documentId}-version`,
+    status: 'approved',
+    reviewers: [{ memberKey: 'sato@example.com', status: 'approved' }],
+    dueAt: '2099-07-20T00:00:00.000Z',
+    requestedByMemberKey: 'demo@example.com',
+    requestedByKind: 'member',
+    createdAt: '2026-07-12T00:00:00.000Z',
+    updatedAt: '2026-07-12T00:00:00.000Z',
+    capabilities: { canCancel: true, canDecide: false },
+  }
+}
+
+/**
+ * Seeds one Agent Run report that names a pull request on a Work Item.
+ *
+ * @param store - In-memory Agent Run store.
+ * @param workItemId - Work Item the report belongs to.
+ * @param url - Reported pull request URL.
+ * @param createdAt - Time the report was saved.
+ */
+function seedPullRequestReport(
+  store: InMemoryAgentRunStore,
+  workItemId: string,
+  url: string,
+  createdAt: string,
+) {
+  store.state.reports.set(`user#demo@example.com|core-team|run-${workItemId}|1`, {
+    schemaVersion: 1,
+    runId: `run-${workItemId}`,
+    directoryId: 'user#demo@example.com',
+    teamId: 'core-team',
+    workItemId,
+    sequence: 1,
+    kind: 'verification',
+    commentId: `cmt-${workItemId}`,
+    verifications: [],
+    artifacts: [{ type: 'pull-request', url, label: 'Add the onboarding survey' }],
+    createdAt,
+    createdBy: 'demo@example.com',
+  })
+}
+
+/** One deliverables row as the list returns it, with the fields the assertions read. */
+type DeliverableRowBody = {
+  /** Deliverable kind. */
+  kind: string
+  /** Owner of the row. */
+  owner: { kind: string; issueId?: string; projectId?: string }
+  /** Sort time of the row. */
+  updatedAt: string
+  /** Milestone the owning Work Item contributes to. */
+  milestoneId?: string
+  /** File of a file row. */
+  file?: { id: string }
+  /** Document of a pinned version row. */
+  documentId?: string
+  /** Pinned version name. */
+  name?: string
+  /** Approval state of a file or pinned version row. */
+  approvalState?: string
+  /** Approval that decided the state. */
+  approvalId?: string
+  /** Verified pull request status of a pull request row. */
+  status?: { url: string; verification: string; pullRequest?: { state: string } }
+  /** Reported label of a pull request row. */
+  title?: string
+}
+
+test('lists files, pinned Document versions, and reported pull requests in one page', async () => {
+  configureFakeProjectClients(true, { role: 'member', canonicalProjectIssueIds: ['visible-item'] })
+  const planningWorkItems: PlanningWorkItemState = {
+    workItems: [{
+      id: 'visible-item',
+      revision: 1,
+      teamId: 'core-team',
+      title: 'Canonical Work Item 0',
+      projectId: 'refero',
+      statusCategory: 'started',
+      dueDate: '2026-06-18',
+      schedule: createDefaultDueDateWorkItemSchedule('2026-06-18'),
+    }],
+  }
+  const planning = new InMemoryPlanningClient()
+  // A Milestone hangs under a roadmap, which hangs under a Workspace portfolio.
+  await planning.create('user#demo@example.com', {
+    ...createCyclePlanningInput('deliverable-portfolio', 0),
+    type: 'portfolio',
+    title: 'Workspace portfolio',
+    teamId: undefined,
+    projectId: undefined,
+    cadence: undefined,
+    capacity: undefined,
+    carryOverPolicy: undefined,
+  }, planningWorkItems)
+  await planning.create('user#demo@example.com', {
+    ...createCyclePlanningInput('deliverable-roadmap', 1),
+    type: 'roadmap',
+    title: 'Project roadmap',
+    parentId: 'deliverable-portfolio',
+    cadence: undefined,
+    capacity: undefined,
+    carryOverPolicy: undefined,
+  }, planningWorkItems)
+  await planning.create('user#demo@example.com', {
+    ...createCyclePlanningInput('launch-milestone', 2),
+    type: 'milestone',
+    title: 'Launch',
+    parentId: 'deliverable-roadmap',
+    // A Milestone is a single day.
+    baseline: { startDate: '2026-07-14', endDate: '2026-07-14' },
+    forecast: { startDate: '2026-07-14', endDate: '2026-07-14' },
+    cadence: undefined,
+    capacity: undefined,
+    carryOverPolicy: undefined,
+  }, planningWorkItems)
+  await planning.putWorkItemLink('user#demo@example.com', {
+    teamId: 'core-team',
+    workItemId: 'visible-item',
+    projectId: 'refero',
+    milestoneId: 'launch-milestone',
+    goalIds: [],
+    expectedRevision: 3,
+  }, planningWorkItems)
+  const agentRuns = new InMemoryAgentRunStore()
+  const pullRequestUrl = 'https://github.com/example/repo/pull/7'
+  seedPullRequestReport(agentRuns, 'visible-item', pullRequestUrl, '2026-07-08T00:00:00.000Z')
+  const artifactStatuses = new InMemoryAgentRunArtifactStatusStore()
+  await artifactStatuses.saveStatuses('user#demo@example.com', 'core-team', 'visible-item', [{
+    url: pullRequestUrl,
+    provider: 'github',
+    repository: 'example/repo',
+    number: 7,
+    verification: 'verified',
+    pullRequest: {
+      state: 'merged',
+      draft: false,
+      headSha: 'f'.repeat(40),
+      checks: 'success',
+      review: 'approved',
+      createdAt: '2026-07-07T00:00:00.000Z',
+      mergedAt: '2026-07-09T00:00:00.000Z',
+    },
+    checkedAt: '2026-07-09T01:00:00.000Z',
+  }])
+  const documentReads: string[] = []
+  setTestAppDependencies({
+    planning,
+    agentRuns,
+    agentRunArtifactStatuses: artifactStatuses,
+    documents: createDocumentFake({
+      async list() {
+        return {
+          nodes: [
+            createProjectDocumentNodeFixture('design-doc', '設計書'),
+            { ...createProjectDocumentNodeFixture('archived-doc', 'Archived'), archivedAt: '2026-07-02T00:00:00.000Z' },
+            { ...createProjectDocumentNodeFixture('folder-doc', 'Folder'), kind: 'folder' },
+          ],
+        }
+      },
+      async listPinnedVersions(input) {
+        documentReads.push(input.documentId)
+        return [createPinnedDocumentVersionFixture(input.documentId, 'v1.0 承認版', '2026-07-11T00:00:00.000Z')]
+      },
+    }),
+    fileProofing: createFileProofingStub({
+      async listDeliverables(scope) {
+        return scope.kind === 'project'
+          ? []
+          : [createDeliverableSummaryFixture('visible-item-file', 'pending', '2026-07-12T00:00:00.000Z')]
+      },
+      async listDocumentApprovals(_workspaceId, documentId) {
+        return [createPinnedVersionApprovalFixture(documentId, 'visible-item')]
+      },
+    }),
+  })
+
+  const response = await app.request('/api/teams/core-team/projects/refero/deliverables', {
+    headers: { Authorization: 'Bearer test-token' },
+  })
+
+  expect(response.status).toBe(200)
+  const body = await response.json() as { deliverables: DeliverableRowBody[] }
+  // Only the Project's own readable pages are read; the folder and the archived Document are not.
+  expect(documentReads).toEqual(['design-doc'])
+  expect(body.deliverables.map((deliverable) => deliverable.kind))
+    .toEqual(['file', 'document-version', 'pull-request'])
+  const [file, version, pullRequest] = body.deliverables
+  expect(file).toMatchObject({
+    file: { id: 'visible-item-file' },
+    owner: { kind: 'work-item', issueId: 'visible-item' },
+    approvalState: 'pending',
+    milestoneId: 'launch-milestone',
+    updatedAt: '2026-07-12T00:00:00.000Z',
+  })
+  expect(version).toMatchObject({
+    documentId: 'design-doc',
+    title: '設計書',
+    name: 'v1.0 承認版',
+    versionId: 'design-doc-version',
+    approvalState: 'approved',
+    owner: { kind: 'project', projectId: 'refero' },
+    milestoneId: 'launch-milestone',
+    updatedAt: '2026-07-11T00:00:00.000Z',
+  })
+  expect(pullRequest).toMatchObject({
+    owner: { kind: 'work-item', issueId: 'visible-item' },
+    title: 'Add the onboarding survey',
+    status: { url: pullRequestUrl, verification: 'verified', pullRequest: { state: 'merged' } },
+    // A merged pull request is ordered by its merge time, and carries no approval state.
+    updatedAt: '2026-07-09T00:00:00.000Z',
+    milestoneId: 'launch-milestone',
+  })
+  expect(pullRequest?.approvalState).toBeUndefined()
+})
+
+test('filters deliverables by kind and keeps pull requests out of the decided approval filters', async () => {
+  configureFakeProjectClients(true, { role: 'member', canonicalProjectIssueIds: ['visible-item'] })
+  const agentRuns = new InMemoryAgentRunStore()
+  seedPullRequestReport(agentRuns, 'visible-item', 'https://github.com/example/repo/pull/8', '2026-07-08T00:00:00.000Z')
+  const reads: string[] = []
+  setTestAppDependencies({
+    agentRuns,
+    documents: createDocumentFake({
+      async list() {
+        reads.push('documents')
+        return { nodes: [createProjectDocumentNodeFixture('design-doc', '設計書')] }
+      },
+      async listPinnedVersions(input) {
+        return [createPinnedDocumentVersionFixture(input.documentId, 'v1.0', '2026-07-11T00:00:00.000Z')]
+      },
+    }),
+    fileProofing: createFileProofingStub({
+      async listDeliverables(scope) {
+        reads.push(scope.issueId ?? scope.kind)
+        return scope.kind === 'project'
+          ? [createDeliverableSummaryFixture('project-file', 'approved', '2026-07-10T00:00:00.000Z')]
+          : [createDeliverableSummaryFixture('visible-item-file', 'pending', '2026-07-12T00:00:00.000Z')]
+      },
+      async listDocumentApprovals() {
+        return []
+      },
+    }),
+  })
+  /**
+   * Reads one filtered deliverables page.
+   *
+   * @param query - Query string of the page.
+   * @returns The returned rows.
+   */
+  const read = async (query: string) => {
+    const response = await app.request(`/api/teams/core-team/projects/refero/deliverables${query}`, {
+      headers: { Authorization: 'Bearer test-token' },
+    })
+    expect(response.status).toBe(200)
+    return (await response.json() as { deliverables: DeliverableRowBody[] }).deliverables
+  }
+
+  // The kind filter also bounds the reads: only the Documents are read.
+  expect((await read('?kind=document-version')).map((deliverable) => deliverable.name)).toEqual(['v1.0'])
+  expect(reads).toEqual(['documents'])
+  expect((await read('?kind=pull-request')).map((deliverable) => deliverable.kind)).toEqual(['pull-request'])
+  expect((await read('?kind=file')).map((deliverable) => deliverable.file?.id))
+    .toEqual(['visible-item-file', 'project-file'])
+  // Merging stays on the provider, so a pull request is never approved and never awaiting a decision.
+  expect((await read('?approval=approved')).map((deliverable) => deliverable.kind)).toEqual(['file'])
+  expect((await read('?approval=pending')).map((deliverable) => deliverable.kind)).toEqual(['file'])
+  expect((await read('?approval=unapproved')).map((deliverable) => deliverable.kind))
+    .toEqual(['file', 'document-version', 'pull-request'])
+  // Only files carry unresolved annotations.
+  expect((await read('?unresolvedOnly=true')).map((deliverable) => deliverable.file?.id))
+    .toEqual(['visible-item-file'])
+
+  const invalid = await app.request('/api/teams/core-team/projects/refero/deliverables?kind=document', {
+    headers: { Authorization: 'Bearer test-token' },
+  })
+  expect(invalid.status).toBe(400)
+})
+
+test('shows no approval of a pinned version whose Work Item the caller cannot read', async () => {
+  configureFakeProjectClients(true, {
+    role: 'viewer',
+    canonicalProjectIssueIds: ['visible-item'],
+    detailAssignedProjectIds: { 'moved-item': 'other-project' },
+  })
+  setTestAppDependencies({
+    agentRuns: new InMemoryAgentRunStore(),
+    documents: createDocumentFake({
+      async list() {
+        return { nodes: [createProjectDocumentNodeFixture('design-doc', '設計書')] }
+      },
+      async listPinnedVersions(input) {
+        return [createPinnedDocumentVersionFixture(input.documentId, 'v1.0', '2026-07-11T00:00:00.000Z')]
+      },
+    }),
+    fileProofing: createFileProofingStub({
+      async listDeliverables() {
+        return []
+      },
+      async listDocumentApprovals(_workspaceId, documentId) {
+        return [
+          createPinnedVersionApprovalFixture(documentId, 'moved-item'),
+          {
+            ...createPinnedVersionApprovalFixture(documentId, 'visible-item'),
+            id: 'approval-another-version',
+            versionId: 'another-version',
+          },
+        ]
+      },
+    }),
+  })
+
+  const response = await app.request('/api/teams/core-team/projects/refero/deliverables?kind=document-version', {
+    headers: { Authorization: 'Bearer test-token' },
+  })
+
+  expect(response.status).toBe(200)
+  const body = await response.json() as { deliverables: DeliverableRowBody[] }
+  // The approval belongs to a Work Item that moved to another Project, and the other approval is
+  // of another version, so the version is shown without an approval.
+  expect(body.deliverables).toHaveLength(1)
+  expect(body.deliverables[0]).toMatchObject({ kind: 'document-version', approvalState: 'none' })
+  expect(body.deliverables[0]?.approvalId).toBeUndefined()
 })
 
 test('requests approval of a Project file without a Work Item completion target', async () => {

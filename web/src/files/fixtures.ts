@@ -229,6 +229,7 @@ export const fileArtifactsControllerFixture = {
  */
 export const projectDeliverableFixtures = [
   {
+    kind: 'file',
     file: { ...imageFileFixture, unresolvedAnnotationCount: 1 },
     owner: {
       kind: 'work-item',
@@ -237,11 +238,14 @@ export const projectDeliverableFixtures = [
       key: 'CORE-12',
       title: '初回オンボーディングの離脱要因を減らす',
     },
+    updatedAt: imageFileFixture.updatedAt,
+    milestoneId: 'launch-milestone',
     approvalState: 'pending',
     approvalId: approvalRequestFixture.id,
     unresolvedAnnotationCount: 1,
   },
   {
+    kind: 'file',
     file: {
       ...scanningPdfFileFixture,
       id: 'file-project-plan',
@@ -252,11 +256,13 @@ export const projectDeliverableFixtures = [
       unresolvedAnnotationCount: 0,
     },
     owner: { kind: 'project', teamId: 'core-team', projectId: 'refero' },
+    updatedAt: scanningPdfFileFixture.updatedAt,
     approvalState: 'approved',
     approvalId: 'approval-project-plan',
     unresolvedAnnotationCount: 0,
   },
   {
+    kind: 'file',
     file: { ...blockedVideoFileFixture, unresolvedAnnotationCount: 0 },
     owner: {
       kind: 'work-item',
@@ -264,8 +270,54 @@ export const projectDeliverableFixtures = [
       issueId: 'walkthrough',
       title: 'Walkthrough video',
     },
+    updatedAt: blockedVideoFileFixture.updatedAt,
     approvalState: 'none',
     unresolvedAnnotationCount: 0,
+  },
+  {
+    kind: 'document-version',
+    owner: { kind: 'project', teamId: 'core-team', projectId: 'refero' },
+    updatedAt: '2026-07-11T09:00:00.000Z',
+    milestoneId: 'launch-milestone',
+    documentId: 'design-doc',
+    title: '初回オンボーディング設計書',
+    versionId: 'design-doc-version-12',
+    revision: 12,
+    name: 'v1.0 承認版',
+    pinnedAt: '2026-07-11T09:00:00.000Z',
+    approvalState: 'approved',
+    approvalId: 'approval-design-doc',
+  },
+  {
+    kind: 'pull-request',
+    owner: {
+      kind: 'work-item',
+      teamId: 'core-team',
+      issueId: 'onboarding-friction',
+      key: 'CORE-12',
+      title: '初回オンボーディングの離脱要因を減らす',
+    },
+    updatedAt: '2026-07-10T04:30:00.000Z',
+    milestoneId: 'launch-milestone',
+    title: 'Add the onboarding survey',
+    reportedAt: '2026-07-09T23:00:00.000Z',
+    status: {
+      url: 'https://github.com/example/refero/pull/42',
+      provider: 'github',
+      repository: 'example/refero',
+      number: 42,
+      verification: 'verified',
+      pullRequest: {
+        state: 'merged',
+        draft: false,
+        headSha: '0f2b1c4d5e6f70819a2b3c4d5e6f708192a3b4c5',
+        checks: 'success',
+        review: 'approved',
+        createdAt: '2026-07-09T01:00:00.000Z',
+        mergedAt: '2026-07-10T04:30:00.000Z',
+      },
+      checkedAt: '2026-07-10T05:00:00.000Z',
+    },
   },
 ] satisfies ProjectDeliverable[]
 
@@ -274,7 +326,7 @@ export const projectDeliverableFixtures = [
  */
 export const projectDeliverablesControllerFixture = {
   deliverables: projectDeliverableFixtures,
-  filters: { approval: 'all', unresolvedOnly: false },
+  filters: { approval: 'all', kind: 'all', unresolvedOnly: false },
   setFilters: () => undefined,
   isScoped: true,
   isLoading: false,

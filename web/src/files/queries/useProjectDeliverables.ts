@@ -1,6 +1,7 @@
 import type {
   ProjectDeliverable,
   ProjectDeliverableApprovalFilter,
+  ProjectDeliverableKindFilter,
   ProjectDeliverablePage,
 } from '@mukuroji/contracts'
 import { useCallback, useState } from 'react'
@@ -15,6 +16,10 @@ export type ProjectDeliverableFilters = {
    * Approval state filter.
    */
   approval: ProjectDeliverableApprovalFilter
+  /**
+   * Deliverable kind filter.
+   */
+  kind: ProjectDeliverableKindFilter
   /**
    * Whether only files with unresolved annotations are listed.
    */
@@ -121,6 +126,7 @@ export function useProjectDeliverables(
 ): ProjectDeliverablesController {
   const [filters, setFilters] = useState<ProjectDeliverableFilters>({
     approval: 'all',
+    kind: 'all',
     unresolvedOnly: false,
   })
   const query = useSWRInfinite(
@@ -133,15 +139,16 @@ export function useProjectDeliverables(
         scope.teamId,
         scope.projectId,
         filters.approval,
+        filters.kind,
         filters.unresolvedOnly,
         pageIndex === 0 ? '' : previousPage?.nextCursor ?? '',
       ] as const
     },
-    ([, token, teamId, projectId, approval, unresolvedOnly, cursor]) => getProjectDeliverables(
+    ([, token, teamId, projectId, approval, kind, unresolvedOnly, cursor]) => getProjectDeliverables(
       teamId,
       projectId,
       token,
-      { approval, unresolvedOnly, ...(cursor ? { cursor } : {}) },
+      { approval, kind, unresolvedOnly, ...(cursor ? { cursor } : {}) },
     ),
     { dedupingInterval: 5_000, revalidateFirstPage: false, shouldRetryOnError: false },
   )

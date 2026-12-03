@@ -1,18 +1,28 @@
 import { useMemo, useState } from 'react'
+import { Link } from 'react-router'
 import type {
+  AgentRunArtifactStatus,
   FileScanStatus,
   ProjectDeliverable,
   ProjectDeliverableApprovalFilter,
   ProjectDeliverableApprovalState,
+  ProjectDeliverableKindFilter,
 } from '@mukuroji/contracts'
 import { createTranslator, type Locale } from '../../shared/i18n/i18n'
 import {
+  countApprovedProjectDeliverables,
+  createProjectDeliverableKey,
+  createProjectDeliverableLink,
   createProjectDeliverablesCsv,
+  describeProjectDeliverableName,
+  describeProjectDeliverableVersion,
   formatDeliverableWorkItemLabel,
 } from '../model/projectDeliverables'
 import type { ProjectDeliverablesController } from '../queries/useProjectDeliverables'
 
 const approvalFilters: readonly ProjectDeliverableApprovalFilter[] = ['all', 'unapproved', 'pending', 'approved']
+
+const kindFilters: readonly ProjectDeliverableKindFilter[] = ['all', 'file', 'document-version', 'pull-request']
 
 /**
  * Props of {@link ProjectDeliverablesPanel}.
@@ -40,8 +50,9 @@ export type ProjectDeliverablesPanelProps = {
 }
 
 /**
- * Lists a Project's deliverables — its own files and its readable Work Items' attachments — with
- * the latest version, scan state, approval state, and unresolved review comments.
+ * Lists a Project's deliverables in one list: its files and its readable Work Items' attachments,
+ * the pinned versions of its Documents, and the pull requests its Agent Runs reported. Receiving a
+ * deliverable is the approval shown here; merging a pull request stays on the provider.
  *
  * @param props - List controller, locale, and CSV export.
  * @returns The deliverables section.
@@ -65,19 +76,23 @@ export function ProjectDeliverablesPanel({
       const deliverables = await controller.loadAll()
       onDownloadCsv(createProjectDeliverablesCsv(deliverables, {
         headers: {
-          file: t('files.deliverables.column.file'),
+          kind: t('files.deliverables.column.kind'),
+          name: t('files.deliverables.column.name'),
           owner: t('files.deliverables.column.owner'),
           version: t('files.deliverables.column.version'),
           scan: t('files.deliverables.column.scan'),
           approval: t('files.deliverables.column.approval'),
+          pullRequest: t('files.deliverables.column.pullRequest'),
           annotations: t('files.deliverables.column.annotations'),
           updatedAt: t('files.deliverables.column.updated'),
         },
+        kind: (kind) => t(`files.deliverables.kind.${kind}`),
         owner: (owner) => owner.kind === 'project'
           ? t('files.deliverables.owner.project')
           : formatDeliverableWorkItemLabel(owner),
         scan: (status) => t(`files.scan.${status}`),
         approval: (state) => t(`files.deliverables.approval.${state}`),
+        pullRequest: (status) => t(resolvePullRequestStateKey(status)),
       }), `${exportFileName}.csv`)
     } catch (error) {
       console.error('Project deliverables export failed:', error)
@@ -94,15 +109,27 @@ export function ProjectDeliverablesPanel({
       data-testid="project-deliverables"
     >
       <div className="flex flex-wrap items-start justify-between gap-3 border-b border-[var(--workbench-border)] px-5 py-4">
-        <div className="min-w-0">
-          <h2 className="workbench-eyebrow text-[var(--workbench-muted)]" id="project-deliverables-title">
-            {t('files.deliverables.title')}
-          </h2>
-          <p className="mt-1 text-xs font-medium text-[var(--workbench-muted)]">
-            {t('files.deliverables.description')}
-          </p>
-        </div>
+        <h2 className="workbench-eyebrow min-w-0 text-[var(--workbench-muted)]" id="project-deliverables-title">
+          {t('files.deliverables.title')}
+        </h2>
         <div className="flex flex-wrap items-center gap-2">
+          <label className="flex items-center gap-2 text-xs font-semibold text-[var(--workbench-text)]">
+            {t('files.deliverables.kindFilter.label')}
+            <select
+              className="workbench-input h-8 px-2 text-xs"
+              onChange={(event) => {
+                const next = kindFilters.find((filter) => filter === event.target.value)
+                if (next) controller.setFilters({ ...filters, kind: next })
+              }}
+              value={filters.kind}
+            >
+              {kindFilters.map((filter) => (
+                <option key={filter} value={filter}>
+                  {t(filter === 'all' ? 'files.deliverables.kindFilter.all' : `files.deliverables.kind.${filter}`)}
+                </option>
+              ))}
+            </select>
+          </label>
           <label className="flex items-center gap-2 text-xs font-semibold text-[var(--workbench-text)]">
             {t('files.deliverables.filter.label')}
             <select
@@ -184,37 +211,45 @@ function ProjectDeliverablesBody({
       </div>
     )
   }
+  const { approvable, approved } = countApprovedProjectDeliverables(controller.deliverables)
 
   return (
     <div className="px-5 py-4">
       {controller.deliverables.length === 0 ? (
         <p className="text-sm font-medium text-[var(--workbench-muted)]">{t('files.deliverables.empty')}</p>
       ) : (
-        <div className="overflow-x-auto">
-          <table className="w-full min-w-[720px] text-left text-sm">
-            <thead>
-              <tr className="border-b border-[var(--workbench-border)] text-xs font-semibold text-[var(--workbench-muted)]">
-                <th className="py-2 pr-3" scope="col">{t('files.deliverables.column.file')}</th>
-                <th className="py-2 pr-3" scope="col">{t('files.deliverables.column.owner')}</th>
-                <th className="py-2 pr-3" scope="col">{t('files.deliverables.column.version')}</th>
-                <th className="py-2 pr-3" scope="col">{t('files.deliverables.column.scan')}</th>
-                <th className="py-2 pr-3" scope="col">{t('files.deliverables.column.approval')}</th>
-                <th className="py-2 pr-3" scope="col">{t('files.deliverables.column.annotations')}</th>
-                <th className="py-2" scope="col">{t('files.deliverables.column.updated')}</th>
-              </tr>
-            </thead>
-            <tbody>
-              {controller.deliverables.map((deliverable) => (
-                <ProjectDeliverableRow
-                  deliverable={deliverable}
-                  key={`${deliverable.owner.kind === 'project' ? 'project' : deliverable.owner.issueId}:${deliverable.file.id}`}
-                  locale={locale}
-                  t={t}
-                />
-              ))}
-            </tbody>
-          </table>
-        </div>
+        <>
+          <p className="mb-3 text-sm font-semibold text-[var(--workbench-text)]" data-testid="deliverables-approved-count">
+            {t('files.deliverables.approvedCount')}
+            {' '}
+            <span className="tabular-nums">{approved}</span>
+            {' / '}
+            <span className="tabular-nums">{approvable}</span>
+          </p>
+          <div className="overflow-x-auto">
+            <table className="w-full min-w-[720px] text-left text-sm">
+              <thead>
+                <tr className="border-b border-[var(--workbench-border)] text-xs font-semibold text-[var(--workbench-muted)]">
+                  <th className="py-2 pr-3" scope="col">{t('files.deliverables.column.kind')}</th>
+                  <th className="py-2 pr-3" scope="col">{t('files.deliverables.column.name')}</th>
+                  <th className="py-2 pr-3" scope="col">{t('files.deliverables.column.owner')}</th>
+                  <th className="py-2 pr-3" scope="col">{t('files.deliverables.column.state')}</th>
+                  <th className="py-2" scope="col">{t('files.deliverables.column.updated')}</th>
+                </tr>
+              </thead>
+              <tbody>
+                {controller.deliverables.map((deliverable) => (
+                  <ProjectDeliverableRow
+                    deliverable={deliverable}
+                    key={createProjectDeliverableKey(deliverable)}
+                    locale={locale}
+                    t={t}
+                  />
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </>
       )}
       {controller.hasError && controller.deliverables.length > 0 ? (
         <div className="mt-3 flex flex-wrap items-center gap-3" role="alert">
@@ -247,7 +282,8 @@ function ProjectDeliverablesBody({
 }
 
 /**
- * Renders one deliverable row.
+ * Renders one deliverable row: its kind, its name with the version it names, its owner, the
+ * states that apply to its kind, and when it reached that state.
  *
  * @param props - Deliverable, locale, and translator.
  * @returns The table row.
@@ -264,38 +300,87 @@ function ProjectDeliverableRow({
   /** Translator of the display locale. */
   t: ReturnType<typeof createTranslator>
 }) {
-  const { file, owner } = deliverable
+  const { owner } = deliverable
+  const name = describeProjectDeliverableName(deliverable)
+  const link = createProjectDeliverableLink(deliverable)
   return (
-    <tr className="border-b border-[var(--workbench-border)] last:border-b-0" data-testid={`deliverable-${file.id}`}>
-      <td className="max-w-[16rem] py-2 pr-3">
-        <span className="block truncate font-semibold text-[var(--workbench-text)]" title={file.name}>{file.name}</span>
+    <tr
+      className="border-b border-[var(--workbench-border)] last:border-b-0"
+      data-testid={`deliverable-${createProjectDeliverableKey(deliverable)}`}
+    >
+      <td className="py-2 pr-3">
+        <span className="workbench-badge">{t(`files.deliverables.kind.${deliverable.kind}`)}</span>
+      </td>
+      <td className="max-w-[18rem] py-2 pr-3">
+        <span className="block truncate font-semibold text-[var(--workbench-text)]" title={name}>
+          {link === undefined ? name : <DeliverableLink href={link.href} external={link.external} label={name} />}
+        </span>
+        <span className="block truncate text-xs text-[var(--workbench-muted)]">
+          {describeProjectDeliverableVersion(deliverable)}
+        </span>
       </td>
       <td className="max-w-[16rem] py-2 pr-3 text-[var(--workbench-text)]">
         <span className="block truncate">
           {owner.kind === 'project' ? t('files.deliverables.owner.project') : formatDeliverableWorkItemLabel(owner)}
         </span>
       </td>
-      <td className="py-2 pr-3 tabular-nums">v{file.currentVersion.number}</td>
       <td className="py-2 pr-3">
-        <span className={resolveScanBadgeClassName(file.currentVersion.scanStatus)}>
-          {t(`files.scan.${file.currentVersion.scanStatus}`)}
+        <span className="flex flex-wrap items-center gap-1.5">
+          {deliverable.kind === 'pull-request' ? (
+            <span className={resolvePullRequestBadgeClassName(deliverable.status)}>
+              {t(resolvePullRequestStateKey(deliverable.status))}
+            </span>
+          ) : (
+            <span className={resolveApprovalStateBadgeClassName(deliverable.approvalState)}>
+              {t(`files.deliverables.approval.${deliverable.approvalState}`)}
+            </span>
+          )}
+          {deliverable.kind === 'file' ? (
+            <>
+              <span className={resolveScanBadgeClassName(deliverable.file.currentVersion.scanStatus)}>
+                {t(`files.scan.${deliverable.file.currentVersion.scanStatus}`)}
+              </span>
+              {deliverable.unresolvedAnnotationCount > 0 ? (
+                <span className="workbench-badge-warning">
+                  {t('files.deliverables.openComments')}
+                  {' '}
+                  <span className="tabular-nums">{deliverable.unresolvedAnnotationCount}</span>
+                </span>
+              ) : null}
+            </>
+          ) : null}
         </span>
       </td>
-      <td className="py-2 pr-3">
-        <span className={resolveApprovalStateBadgeClassName(deliverable.approvalState)}>
-          {t(`files.deliverables.approval.${deliverable.approvalState}`)}
-        </span>
-      </td>
-      <td className="py-2 pr-3 tabular-nums">
-        {deliverable.unresolvedAnnotationCount > 0 ? (
-          <span className="workbench-badge-warning">{deliverable.unresolvedAnnotationCount}</span>
-        ) : (
-          <span className="text-[var(--workbench-muted)]">0</span>
-        )}
-      </td>
-      <td className="py-2 tabular-nums text-[var(--workbench-muted)]">{formatDeliverableDate(file.updatedAt, locale)}</td>
+      <td className="py-2 tabular-nums text-[var(--workbench-muted)]">{formatDeliverableDate(deliverable.updatedAt, locale)}</td>
     </tr>
   )
+}
+
+/**
+ * Renders the link of a deliverable: a Document version inside Mukuroji, or a pull request on its
+ * provider in a new tab.
+ *
+ * @param props - Link target, whether it leaves Mukuroji, and the link text.
+ * @returns The link.
+ */
+function DeliverableLink({
+  external,
+  href,
+  label,
+}: {
+  /** Whether the link leaves Mukuroji. */
+  external: boolean
+  /** Link target. */
+  href: string
+  /** Link text. */
+  label: string
+}) {
+  if (external) {
+    return (
+      <a className="underline" href={href} rel="noreferrer noopener" target="_blank">{label}</a>
+    )
+  }
+  return <Link className="underline" to={href}>{label}</Link>
 }
 
 /**
@@ -320,6 +405,32 @@ function resolveApprovalStateBadgeClassName(state: ProjectDeliverableApprovalSta
   if (state === 'approved') return 'workbench-badge-success'
   if (state === 'rejected' || state === 'changes-requested') return 'workbench-badge-danger'
   return state === 'pending' ? 'workbench-badge-warning' : 'workbench-badge'
+}
+
+/**
+ * Picks the message of a reported pull request's state. An unverified artifact stays the agent's
+ * own claim, so it is shown as unconfirmed instead of a provider state.
+ *
+ * @param status - Verification of the reported pull request.
+ * @returns The message key of the state.
+ */
+function resolvePullRequestStateKey(status: AgentRunArtifactStatus) {
+  const state = status.verification === 'verified' ? status.pullRequest?.state : undefined
+  if (state === undefined) return 'files.deliverables.pullRequest.unverified' as const
+  return `files.deliverables.pullRequest.${state}` as const
+}
+
+/**
+ * Picks the badge style of a reported pull request's state.
+ *
+ * @param status - Verification of the reported pull request.
+ * @returns The badge class name.
+ */
+function resolvePullRequestBadgeClassName(status: AgentRunArtifactStatus) {
+  const state = status.verification === 'verified' ? status.pullRequest?.state : undefined
+  if (state === 'merged') return 'workbench-badge-success'
+  if (state === 'closed') return 'workbench-badge-danger'
+  return state === 'open' ? 'workbench-badge-warning' : 'workbench-badge'
 }
 
 /**
