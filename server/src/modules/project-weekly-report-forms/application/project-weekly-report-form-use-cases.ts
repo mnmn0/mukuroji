@@ -190,8 +190,9 @@ function sameTemplateSelection(
 }
 
 /**
- * Finds the template version a Project form was copied from, preferring a waiting change over
- * the version in force, because that is the one the manager is working on.
+ * Finds the template version a Project form was copied from. A waiting change wins over the
+ * version in force even when it holds no template, because that is the form the manager is
+ * working on and removing the template there means its updates no longer apply.
  *
  * @param current - Version in force this week, when there is one.
  * @param upcoming - Version waiting for a later week, when there is one.
@@ -201,7 +202,7 @@ function readTemplateReference(
   current: ProjectWeeklyReportForm | null,
   upcoming: ProjectWeeklyReportForm | null,
 ): WeeklyReportFormTemplateReference | undefined {
-  return upcoming?.template ?? current?.template
+  return upcoming ? upcoming.template : current?.template
 }
 
 /**
