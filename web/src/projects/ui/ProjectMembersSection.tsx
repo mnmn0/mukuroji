@@ -5,12 +5,14 @@ import { createMutationRequestRunner } from '../../shared/api/mutationHeaders'
 import { createTranslator, type Locale } from '../../shared/i18n/i18n'
 import {
   getProjectUsers,
+  ProjectDirectoryApiError,
   removeProjectMember,
   updateProjectMember,
+  type ProjectMember,
   type ProjectUser,
   type UpdateProjectMemberInput,
 } from '../api'
-import { useProjectMembers, useProjectUsers } from '../queries/useProjectMembers'
+import { useProjectMemberList, useProjectUsers } from '../queries/useProjectMembers'
 import { ProjectPermissionsPanel } from './ProjectPermissionsPanel'
 
 /** Props of {@link ProjectMembersSection}. */
@@ -42,11 +44,13 @@ type ExtraUsersPage = {
 }
 
 const emptyUsers: ProjectUser[] = []
+const emptyMembers: ProjectMember[] = []
 
 /**
  * Connects the Project members and their roles to the member APIs for the members tab.
  *
- * Every member reads the list; only Project managers and system administrators change it.
+ * Project members and managers read the list; a viewer is told that only members can, and only
+ * those the server lets manage the Project change it.
  *
  * @param props - Session, Project identity, and locale.
  * @returns The section.
@@ -66,12 +70,12 @@ export function ProjectMembersSection({
   const [extraPage, setExtraPage] = useState<ExtraUsersPage>()
   const currentUser = useCurrentUser(enabled ? accessToken : undefined)
   const user = currentUser.data
-  const members = useProjectMembers(accessToken, projectId, enabled && Boolean(user), teamId)
-  const memberList = useMemo(() => members.data ?? [], [members.data])
-  const userKey = (user?.attributes.email ?? user?.username ?? '').trim().toLowerCase()
+  const members = useProjectMemberList(accessToken, projectId, enabled && Boolean(user), teamId)
+  const memberList = useMemo(() => members.data?.members ?? emptyMembers, [members.data?.members])
+  // The server decides with the same checks as the member APIs, so Enterprise roles that grant
+  // Project management count the same as a legacy manager row.
   const canManage = canMutateWorkspaceContent(user) && (
-    Boolean(user?.isSystemAdmin) ||
-    memberList.some((member) => member.id === userKey && member.role === 'manager')
+    Boolean(user?.isSystemAdmin) || members.data?.viewerCanManage === true
   )
   const firstUsersPage = useProjectUsers(accessToken, projectId, userQuery, enabled && canManage)
   const activeExtraPage = extraPage?.query === userQuery ? extraPage : undefined
@@ -132,8 +136,9 @@ export function ProjectMembersSection({
   return (
     <ProjectPermissionsPanel
       canManageMembers={canManage}
-      errorMessage={members.error ? t('workspace.permissions.error') : undefined}
       isLoading={members.isLoading || currentUser.isLoading}
+      loadErrorMessage={members.error && !members.data ? t(isDenied(members.error) ? 'workspace.permissions.memberOnly' : 'workspace.permissions.loadError') : undefined}
+      onRetryLoad={members.error && isDenied(members.error) ? undefined : () => void members.mutate()}
       isSystemAdmin={Boolean(user?.isSystemAdmin)}
       isUsersLoading={firstUsersPage.isLoading}
       locale={locale}
@@ -151,6 +156,16 @@ export function ProjectMembersSection({
       onUserQueryChange={setUserQuery}
     />
   )
+}
+
+/**
+ * Checks whether a member list failure means the caller may not read the list, such as a viewer.
+ *
+ * @param error - Failure of the member list request.
+ * @returns Whether reloading cannot help.
+ */
+function isDenied(error: unknown): boolean {
+  return error instanceof ProjectDirectoryApiError && error.status === 403
 }
 
 /**
