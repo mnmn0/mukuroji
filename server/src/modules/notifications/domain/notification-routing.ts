@@ -45,27 +45,33 @@ export type NotificationRouting = {
   channels: Record<NotificationRoutingChannel, boolean>
 }
 
+/**
+ * Reasons that put a notification in each category, checked in this order: a notification that
+ * waits for the member to act is `action` even when it is also addressed to them.
+ */
 const reasonCategories: ReadonlyArray<readonly [NotificationCategory, ReadonlySet<string>]> = [
-  ['mention', new Set(['mention'])],
-  ['approval', new Set(['approval-requested', 'approval-cancelled'])],
-  ['assignment', new Set(['assignment', 'contributor', 'triage-assignment', 'workload-assignment'])],
-  ['due', new Set([
-    'due', 'due-soon', 'overdue', 'overdue-reminder', 'stale', 'schedule-change', 'due-date-change', 'baseline-slip',
+  ['action', new Set([
+    'approval-requested', 'review-requested', ...AGENT_RUN_NOTIFICATION_REASONS,
+    'due', 'due-soon', 'overdue', 'overdue-reminder', 'stale',
+    'escalation', 'triage-escalation', 'triage-sla',
+    'timesheet', 'weekly-report', 'weekly-report-escalation', 'member-access-expiry',
   ])],
-  ['status', new Set(['status-change', 'archive-change', ...AGENT_RUN_NOTIFICATION_REASONS])],
-  ['comment', new Set(['reply'])],
-  ['reminder', new Set(['timesheet', 'weekly-report', 'weekly-report-escalation', 'member-access-expiry'])],
+  ['direct', new Set([
+    'mention', 'reply', 'assignee', 'assignment', 'contributor', 'triage-assignment', 'workload-assignment',
+    'pull-request-author', 'requester',
+  ])],
 ]
 
-const dueEventTypes = new Set([
-  'work-item.due', 'work-item.due-soon', 'work-item.overdue', 'work-item.overdue-reminder',
-  'work-item.overdue-escalation', 'work-item.stale', 'work-item.schedule-cascade-updated',
+/** Event types that wait for the recipient to act when no reason decides the category. */
+const actionEventTypes = new Set([
+  'approval.requested', 'work-item.due', 'work-item.due-soon', 'work-item.overdue', 'work-item.overdue-reminder',
+  'work-item.overdue-escalation', 'work-item.stale',
 ])
 
 /**
  * Classifies a notification into the one category its routing settings use. The recipient's
- * reasons decide first, in category order, so a mention in a comment is a mention; the event
- * type decides when no reason does.
+ * reasons decide first, in category order; the event type decides when no reason does, and
+ * anything else is `info`.
  *
  * @param subject - Event type and recipient reasons.
  * @returns The notification's category.
@@ -73,24 +79,20 @@ const dueEventTypes = new Set([
 export function classifyNotificationCategory(
   subject: Pick<NotificationRoutingSubject, 'eventType' | 'reasons'>,
 ): NotificationCategory {
-  const eventType = subject.eventType.toLowerCase()
-  if (eventType.startsWith('approval.')) {
-    return subject.reasons.includes('mention') ? 'mention' : 'approval'
-  }
   for (const [category, reasons] of reasonCategories) {
     if (subject.reasons.some((reason) => reasons.has(reason))) return category
   }
-  if (dueEventTypes.has(eventType)) return 'due'
-  if (eventType.startsWith('planning-update.') && eventType !== 'planning-update.commented') return 'planning'
-  if (eventType.includes('comment') || eventType.endsWith('.replied')) return 'comment'
-  if (eventType.startsWith('timesheet.') || eventType.startsWith('weekly-report.')) return 'reminder'
-  if (eventType === 'triage.assigned') return 'assignment'
-  if (eventType.startsWith('work-item.')) return 'status'
-  return 'other'
+  const eventType = subject.eventType.toLowerCase()
+  if (actionEventTypes.has(eventType)) return 'action'
+  if (eventType.startsWith('timesheet.') || eventType.startsWith('weekly-report.')) return 'action'
+  if (eventType === 'triage.assigned' || eventType.endsWith('.replied') || eventType.endsWith('.mentioned')) {
+    return 'direct'
+  }
+  return 'info'
 }
 
 /**
- * Reports whether a member's mutes stop a notification. Mentions and approval requests pass
+ * Reports whether a member's mutes stop a notification. `action` and `direct` notifications pass
  * when the member chose to keep them.
  *
  * @param mutes - The member's mutes.
@@ -109,8 +111,8 @@ export function isNotificationMuted(
     mutes.projectKeys.includes(toNotificationMuteProjectKey(subject.teamId, subject.projectId))) ||
     (subject.teamId !== undefined && mutes.teamIds.includes(subject.teamId))
   if (!inMutedScope) return false
-  if (category === 'mention' && mutes.keepMentions) return false
-  if (category === 'approval' && mutes.keepApprovals) return false
+  if (category === 'action' && mutes.keepAction) return false
+  if (category === 'direct' && mutes.keepDirect) return false
   return true
 }
 
@@ -180,20 +182,20 @@ export function normalizeNotificationCategoryChannels(value: unknown): Notificat
 export function normalizeNotificationMutes(value: unknown): NotificationMutes {
   if (!isPlainRecord(value)) throw invalidRouting('Notification mutes must be an object.')
   for (const key of Object.keys(value)) {
-    if (key !== 'projectKeys' && key !== 'teamIds' && key !== 'keepMentions' && key !== 'keepApprovals') {
+    if (key !== 'projectKeys' && key !== 'teamIds' && key !== 'keepAction' && key !== 'keepDirect') {
       throw invalidRouting('Notification mute field is unknown.')
     }
   }
-  const keepMentions = value.keepMentions ?? DEFAULT_NOTIFICATION_MUTES.keepMentions
-  const keepApprovals = value.keepApprovals ?? DEFAULT_NOTIFICATION_MUTES.keepApprovals
-  if (typeof keepMentions !== 'boolean' || typeof keepApprovals !== 'boolean') {
+  const keepAction = value.keepAction ?? DEFAULT_NOTIFICATION_MUTES.keepAction
+  const keepDirect = value.keepDirect ?? DEFAULT_NOTIFICATION_MUTES.keepDirect
+  if (typeof keepAction !== 'boolean' || typeof keepDirect !== 'boolean') {
     throw invalidRouting('Notification mute switches must be boolean.')
   }
   return {
     projectKeys: normalizeMuteIds(value.projectKeys, isValidMuteProjectKey),
     teamIds: normalizeMuteIds(value.teamIds, isValidMuteId),
-    keepMentions,
-    keepApprovals,
+    keepAction,
+    keepDirect,
   }
 }
 
@@ -226,8 +228,8 @@ export function notificationMutesEqual(
 ): boolean {
   const a = left ?? DEFAULT_NOTIFICATION_MUTES
   const b = right ?? DEFAULT_NOTIFICATION_MUTES
-  return a.keepMentions === b.keepMentions &&
-    a.keepApprovals === b.keepApprovals &&
+  return a.keepAction === b.keepAction &&
+    a.keepDirect === b.keepDirect &&
     a.projectKeys.join('\0') === b.projectKeys.join('\0') &&
     a.teamIds.join('\0') === b.teamIds.join('\0')
 }
