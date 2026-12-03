@@ -1,11 +1,14 @@
-import type { WeeklyReportResponse } from '@mukuroji/contracts'
+import type { MyWeekReportReads } from './myWeek'
 import type { PersonalWeeklyReportNotes } from './personalWeeklyReport'
 
-/** Saved notes and the revision they were read at. */
+/**
+ * Saved notes of the week. Each Team stores its own draft; the member edits one set of notes,
+ * which starts from the most recently saved draft and is saved into every Team.
+ */
 export type WeeklyReportNotesBase = {
-  /** Saved revision; 0 when nothing was saved. */
-  revision: number
-  /** Notes saved at that revision. */
+  /** Saved draft revision per Team; 0 for a Team without saved notes. */
+  revisions: Readonly<Record<string, number>>
+  /** Notes of the most recently saved draft; empty when no Team holds any. */
   notes: PersonalWeeklyReportNotes
 }
 
@@ -13,10 +16,12 @@ export type WeeklyReportNotesBase = {
 export type WeeklyReportEditorState = {
   /** Notes as the member is typing them. */
   notes: PersonalWeeklyReportNotes
-  /** Saved notes the edit started from; a save expects this revision. */
+  /** Saved notes the edit started from; a save expects these revisions. */
   base: WeeklyReportNotesBase
-  /** Saved report the state was last reconciled with. */
-  seen: WeeklyReportResponse
+  /** Stored reports the state was last reconciled with. */
+  seen: MyWeekReportReads
+  /** Notes of this editor's latest save, so the reads it produced are not taken for a save elsewhere. */
+  sent?: PersonalWeeklyReportNotes
 }
 
 /** Notes of a week nothing was saved for. */
@@ -35,32 +40,76 @@ export function sameWeeklyReportNotes(left: PersonalWeeklyReportNotes, right: Pe
 }
 
 /**
- * Reads the saved notes and their revision from a saved report.
+ * Tells whether two revision sets name the same saved drafts.
  *
- * @param savedReport - Saved report.
- * @returns Saved revision and notes.
+ * @param left - First revisions.
+ * @param right - Second revisions.
+ * @returns Whether every Team holds the same revision in both.
  */
-export function readWeeklyReportSavedBase(savedReport: WeeklyReportResponse): WeeklyReportNotesBase {
-  return { revision: savedReport.draft?.revision ?? 0, notes: savedReport.draft?.notes ?? emptyWeeklyReportNotes }
+export function sameWeeklyReportRevisions(left: Readonly<Record<string, number>>, right: Readonly<Record<string, number>>) {
+  const teams = new Set([...Object.keys(left), ...Object.keys(right)])
+  return [...teams].every((teamId) => left[teamId] === right[teamId])
 }
 
 /**
- * Reconciles the editor with a newly read saved report. Notes without unsaved changes follow the
- * saved notes; unsaved changes are kept and stay tied to the revision they started from, so saving
+ * Reads the saved notes of the week: each Team's draft revision, and the notes of the most
+ * recently saved draft when the Teams' drafts differ.
+ *
+ * @param reads - Stored reports of the Teams that take one.
+ * @returns Saved revisions and notes; Teams whose report could not be read are left out.
+ */
+export function readWeeklyReportNotesBase(reads: MyWeekReportReads): WeeklyReportNotesBase {
+  const revisions: Record<string, number> = {}
+  let latest: { updatedAt: string; notes: PersonalWeeklyReportNotes } | undefined
+  for (const [teamId, read] of Object.entries(reads)) {
+    if (read.status !== 'loaded') continue
+    const draft = read.report.draft
+    revisions[teamId] = draft?.revision ?? 0
+    if (draft && (!latest || draft.updatedAt > latest.updatedAt)) latest = { updatedAt: draft.updatedAt, notes: draft.notes }
+  }
+  return { revisions, notes: latest?.notes ?? emptyWeeklyReportNotes }
+}
+
+/**
+ * Reconciles the editor with newly read reports. Notes without unsaved changes follow the saved
+ * notes, and a save of this editor moves the base even when the member kept typing meanwhile.
+ * Other unsaved changes are kept and stay tied to the revisions they started from, so saving
  * them over notes saved elsewhere is refused until the member chooses.
  *
  * @param state - Current state, or undefined before the first read.
- * @param savedReport - Saved report just read.
+ * @param reads - Stored reports just read.
  * @returns The next state.
  */
-export function reconcileWeeklyReportEditor(state: WeeklyReportEditorState | undefined, savedReport: WeeklyReportResponse): WeeklyReportEditorState {
-  const saved = readWeeklyReportSavedBase(savedReport)
-  if (!state || state.base.revision === saved.revision) {
-    return { notes: state?.notes ?? saved.notes, base: saved, seen: savedReport }
+export function reconcileWeeklyReportEditor(state: WeeklyReportEditorState | undefined, reads: MyWeekReportReads): WeeklyReportEditorState {
+  const saved = readWeeklyReportNotesBase(reads)
+  if (!state || sameWeeklyReportRevisions(state.base.revisions, saved.revisions)) {
+    return { notes: state?.notes ?? saved.notes, base: saved, seen: reads, ...(state?.sent ? { sent: state.sent } : {}) }
   }
-  // No unsaved changes, or the save that produced this revision was this editor's own.
-  if (sameWeeklyReportNotes(state.notes, state.base.notes) || sameWeeklyReportNotes(state.notes, saved.notes)) {
-    return { notes: sameWeeklyReportNotes(state.notes, saved.notes) ? state.notes : saved.notes, base: saved, seen: savedReport }
+  const ownSave = state.sent !== undefined && sameWeeklyReportNotes(state.sent, saved.notes)
+  // No unsaved changes, or the save that produced these revisions was this editor's own.
+  if (ownSave || sameWeeklyReportNotes(state.notes, state.base.notes) || sameWeeklyReportNotes(state.notes, saved.notes)) {
+    const notes = ownSave || sameWeeklyReportNotes(state.notes, saved.notes) ? state.notes : saved.notes
+    return { notes, base: saved, seen: reads, ...(state.sent ? { sent: state.sent } : {}) }
   }
-  return { ...state, seen: savedReport }
+  return { ...state, seen: reads }
+}
+
+/**
+ * Lists the Teams whose saved draft differs from the notes, each with the revision a save expects.
+ *
+ * @param reads - Stored reports of the Teams that take one.
+ * @param notes - Notes to save.
+ * @param revisions - Revisions the notes were edited from, per Team.
+ * @returns Teams to save into; nothing when every Team already holds the notes.
+ */
+export function planWeeklyReportNotesSave(
+  reads: MyWeekReportReads,
+  notes: PersonalWeeklyReportNotes,
+  revisions: Readonly<Record<string, number>>,
+): Array<{ teamId: string; expectedRevision: number }> {
+  return Object.entries(reads).flatMap(([teamId, read]) => {
+    if (read.status !== 'loaded') return []
+    if (sameWeeklyReportNotes(read.report.draft?.notes ?? emptyWeeklyReportNotes, notes)) return []
+    return [{ teamId, expectedRevision: revisions[teamId] ?? read.report.draft?.revision ?? 0 }]
+  })
 }

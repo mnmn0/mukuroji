@@ -61,7 +61,7 @@ export type WorkItemTimePanelProps = {
   isPartial?: boolean
   /** Whether the member may only read. */
   readOnly?: boolean
-  /** Link to the member's timesheet. */
+  /** Link to the member's own time and weekly report. */
   timesheetHref?: string
   /** Reloads the panel. */
   onRetry: () => void
@@ -91,7 +91,7 @@ export type WorkItemTimePanelContainerProps = {
   locale: Locale
   /** Whether the member may only read. */
   readOnly?: boolean
-  /** Link to the member's timesheet. */
+  /** Link to the member's own time and weekly report. */
   timesheetHref?: string
   /** Signed-in member key, so a manager's list keeps only their own entries. */
   memberKey?: string

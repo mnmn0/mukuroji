@@ -6,9 +6,8 @@ import {
   type TimeEntry,
   type TimeEntryCategory,
 } from '@mukuroji/contracts'
-import type { MessageKey } from '../../../shared/i18n/i18n'
 import { splitTimeEntryMinutesByDay } from './timeEntryLifecycle'
-import { formatMinutes, shiftLocalDate } from './timePeriod'
+import { shiftLocalDate } from './timePeriod'
 
 /** One Work Item fact listed in a personal weekly report. */
 export type PersonalWeeklyReportItem = {
@@ -204,92 +203,6 @@ export type PersonalWeeklyReportNotes = {
   issues: string
   /** The member's own reflection on the week. */
   reflection: string
-}
-
-/**
- * Replaces line breaks so a title stays on its Markdown list line.
- *
- * @param text - Title text.
- * @returns Single-line text.
- */
-function toSingleLine(text: string): string {
-  return text.replace(/\s*[\r\n]+\s*/gu, ' ').trim()
-}
-
-/**
- * Formats a report item as a Markdown list line.
- *
- * @param item - Report item.
- * @param t - Translator.
- * @returns List line without the trailing newline.
- */
-function formatItemLine(item: PersonalWeeklyReportItem, t: (key: MessageKey) => string): string {
-  const details: string[] = []
-  if (item.plannedEndDate !== undefined) details.push(`${t('timeTracking.weeklyReport.due')} ${item.plannedEndDate}`)
-  if (item.minutes > 0) details.push(`${t('timeTracking.weeklyReport.recorded')} ${formatMinutes(item.minutes)}`)
-  const label = item.key === undefined ? toSingleLine(item.title) : `${item.key} ${toSingleLine(item.title)}`
-  return `- ${label}${details.length > 0 ? ` (${details.join(', ')})` : ''}`
-}
-
-/**
- * Formats a list section, or a placeholder line when it is empty.
- *
- * @param items - Section items.
- * @param t - Translator.
- * @returns Markdown lines.
- */
-function formatItemLines(items: readonly PersonalWeeklyReportItem[], t: (key: MessageKey) => string): string[] {
-  return items.length === 0 ? [`- ${t('timeTracking.weeklyReport.none')}`] : items.map((item) => formatItemLine(item, t))
-}
-
-/**
- * Formats a weekly report as Markdown in the "this week / next week / issues" layout.
- *
- * @param report - Generated facts.
- * @param notes - The member's free text.
- * @param t - Translator.
- * @param options - Export options.
- * @param options.timeIsPartial - Whether only part of the time entries could be read; the
- *   recorded-time section then says so, so a short total is not shared as complete.
- * @returns Markdown text ready to paste into a report, chat, or Document.
- */
-export function formatPersonalWeeklyReportMarkdown(
-  report: PersonalWeeklyReport,
-  notes: PersonalWeeklyReportNotes,
-  t: (key: MessageKey) => string,
-  options: { timeIsPartial?: boolean } = {},
-): string {
-  const lines: string[] = [
-    `# ${t('timeTracking.weeklyReport.title')} ${report.weekStart} – ${report.weekEnd}`,
-    '',
-    `## ${t('timeTracking.weeklyReport.thisWeek')}`,
-    '',
-    `### ${t('timeTracking.weeklyReport.completed')}`,
-    ...formatItemLines(report.completed, t),
-    '',
-    `### ${t('timeTracking.weeklyReport.started')}`,
-    ...formatItemLines(report.started, t),
-    '',
-    `## ${t('timeTracking.weeklyReport.nextWeek')}`,
-    ...formatItemLines(report.upcoming, t),
-    '',
-    `## ${t('timeTracking.weeklyReport.issues')}`,
-    '',
-    `### ${t('timeTracking.weeklyReport.overdue')}`,
-    ...formatItemLines(report.overdue, t),
-  ]
-  if (notes.issues.trim() !== '') lines.push('', notes.issues.trim())
-  lines.push(
-    '',
-    `## ${t('timeTracking.weeklyReport.time')}`,
-    ...(options.timeIsPartial === true ? [`> ${t('timeTracking.weeklyReport.partial')}`, ''] : []),
-    `- ${t('timeTracking.weeklyReport.total')} ${formatMinutes(report.totalMinutes)}`,
-    ...report.time.map((row) => `- ${toSingleLine(row.title)} ${formatMinutes(row.minutes)}`),
-  )
-  if (notes.reflection.trim() !== '') {
-    lines.push('', `## ${t('timeTracking.weeklyReport.reflection')}`, notes.reflection.trim())
-  }
-  return `${lines.join('\n')}\n`
 }
 
 /**

@@ -1,0 +1,145 @@
+import type {
+  MyTimesheetSubmitEntry,
+  SubmitWeeklyReportRequest,
+  WeeklyReportItemView,
+  WeeklyReportSubmission,
+} from '@mukuroji/contracts'
+import type { MyWeek } from './myWeek'
+import { toSubmitWeeklyReportRequest, type PersonalWeeklyReportNotes } from './personalWeeklyReport'
+
+/** One Team's weekly report to submit. */
+export type MyWeekReportSubmission = {
+  /** Team the report goes to. */
+  teamId: string
+  /** Submission body. */
+  request: SubmitWeeklyReportRequest
+}
+
+/** What one press of submit sends: the week's pending time, and each weekly report that changed. */
+export type MyWeekSubmissionPlan = {
+  /** Draft and rejected entries of the Teams the member records time in, at the revision shown. */
+  entries: MyTimesheetSubmitEntry[]
+  /** Weekly reports that differ from the version their Team holds, or that the Team has none of. */
+  reports: MyWeekReportSubmission[]
+  /** Teams whose stored report could not be read, so their report waits for a successful read. */
+  unreadTeamIds: string[]
+}
+
+/** Outcome of submitting a weekly report to one Team. */
+export type WeeklyReportActionResult = 'done' | 'conflict' | 'limit' | 'failed'
+
+/** Outcome of submitting the week's time. */
+export type MyWeekTimeSubmitResult =
+  | {
+      /** Every entry was submitted. */
+      kind: 'submitted'
+      /** Entries submitted. */
+      count: number
+    }
+  | {
+      /** Some entries were submitted. */
+      kind: 'partial'
+      /** Entries submitted. */
+      count: number
+      /** Entries that need another try. */
+      failed: number
+    }
+  | {
+      /** Nothing could be submitted. */
+      kind: 'error'
+    }
+
+/** Outcome of one press of submit, kept with the week it was for. */
+export type MyWeekSubmitOutcome = {
+  /** First day of the submitted week. */
+  weekStart: string
+  /** Outcome of the time; absent when no entry was pending. */
+  time?: MyWeekTimeSubmitResult
+  /** Outcome of each weekly report sent, in Team order. */
+  reports: Array<{
+    /** Team the report went to. */
+    teamId: string
+    /** Outcome. */
+    result: WeeklyReportActionResult
+  }>
+}
+
+/**
+ * Plans one press of submit from what the week holds now, so pressing it again after a partial
+ * failure sends only what is still missing: entries still pending, and weekly reports whose
+ * Team does not hold this content yet.
+ *
+ * @param week - The member's week.
+ * @param notes - Notes as the member wrote them.
+ * @param revisions - Saved draft revision the notes were edited from, per Team.
+ * @returns What to send.
+ */
+export function planMyWeekSubmission(
+  week: MyWeek,
+  notes: PersonalWeeklyReportNotes,
+  revisions: Readonly<Record<string, number>>,
+): MyWeekSubmissionPlan {
+  const plan: MyWeekSubmissionPlan = { entries: [], reports: [], unreadTeamIds: [] }
+  for (const team of week.teams) {
+    if (!team.canRecordTime) continue
+    plan.entries.push(...team.pendingEntries.map((entry) => ({
+      teamId: team.teamId,
+      entryId: entry.id,
+      expectedRevision: entry.revision,
+    })))
+    if (team.report?.status !== 'loaded') {
+      if (team.report?.status === 'failed') plan.unreadTeamIds.push(team.teamId)
+      continue
+    }
+    const stored = team.report.report
+    const request = toSubmitWeeklyReportRequest(team.facts, notes, {
+      timeIsPartial: false,
+      expectedSubmissionCount: stored.submissionCount,
+      expectedRevision: revisions[team.teamId] ?? stored.draft?.revision ?? 0,
+    })
+    if (stored.submission && sameSubmissionContent(stored.submission, request)) continue
+    plan.reports.push({ teamId: team.teamId, request })
+  }
+  return plan
+}
+
+/**
+ * Serializes a Work Item row so stored and requested rows compare by value, in any order. A row
+ * the reader may no longer read never matches a requested one.
+ *
+ * @param row - Requested or stored row.
+ * @returns Comparable text.
+ */
+function rowText(row: { workItemId: string; minutes: number } | WeeklyReportItemView): string {
+  return 'hidden' in row && row.hidden ? `hidden:${row.minutes}` : `${'workItemId' in row ? row.workItemId : ''}:${row.minutes}`
+}
+
+/**
+ * Serializes a list of rows, ignoring their order.
+ *
+ * @param rows - Rows.
+ * @returns Comparable text.
+ */
+function rowsText(rows: ReadonlyArray<{ workItemId: string; minutes: number } | WeeklyReportItemView>): string {
+  return rows.map(rowText).sort().join(',')
+}
+
+/**
+ * Tells whether a Team already holds a weekly report with the content of a request.
+ *
+ * @param stored - The Team's latest submitted version.
+ * @param request - Submission built from what the member sees now.
+ * @returns Whether both say the same.
+ */
+export function sameSubmissionContent(stored: WeeklyReportSubmission, request: SubmitWeeklyReportRequest): boolean {
+  const indirect = (rows: ReadonlyArray<{ category: string; minutes: number }>) =>
+    rows.map((row) => `${row.category}:${row.minutes}`).sort().join(',')
+  return stored.totalMinutes === request.totalMinutes &&
+    stored.timeIsPartial === request.timeIsPartial &&
+    stored.notes.issues === request.notes.issues &&
+    stored.notes.reflection === request.notes.reflection &&
+    rowsText(stored.time) === rowsText(request.time) &&
+    indirect(stored.indirectTime) === indirect(request.indirectTime ?? []) &&
+    (['completed', 'started', 'overdue', 'upcoming'] as const)
+      .every((section) => rowsText(stored.sections[section]) === rowsText(request.sections[section]))
+}

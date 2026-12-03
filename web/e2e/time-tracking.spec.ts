@@ -4,8 +4,8 @@ import { projectDirectoryFixtures } from '../src/projects/fixtures'
 
 /** Canonical Work Items the member can record time on. */
 const workItems = [
-  { id: 'onboarding', teamId: 'core-team', title: 'Reduce onboarding friction', assignedProjectId: 'refero', statusCategory: 'started' },
-  { id: 'pricing', teamId: 'core-team', title: 'Update the pricing page', assignedProjectId: 'refero', statusCategory: 'unstarted' },
+  { id: 'onboarding', teamId: 'core-team', title: 'Reduce onboarding friction', assignedProjectId: 'refero', statusCategory: 'started', schedule: { mode: 'unscheduled' } },
+  { id: 'pricing', teamId: 'core-team', title: 'Update the pricing page', assignedProjectId: 'refero', statusCategory: 'unstarted', schedule: { mode: 'unscheduled' } },
 ]
 
 /** Notes of a weekly report as the mock stores them. */
@@ -24,12 +24,26 @@ type MockWeeklyReportRow = {
   minutes: number
 }
 
+/** One indirect work row of a submitted version. */
+type MockWeeklyReportIndirectRow = {
+  /** Work category. */
+  category: string
+  /** Minutes recorded under it. */
+  minutes: number
+}
+
 /** A version submitted to the mock. */
 type MockWeeklyReportSubmission = {
   /** Notes sent with the version. */
   notes: MockWeeklyReportNotes
   /** Work Item rows sent in each section. */
   sections: Record<string, MockWeeklyReportRow[]>
+  /** Recorded time per Work Item, as sent. */
+  time?: MockWeeklyReportRow[]
+  /** Recorded indirect work per category, as sent. */
+  indirectTime?: MockWeeklyReportIndirectRow[]
+  /** Total minutes, as sent. */
+  totalMinutes?: number
 }
 
 /** The member's week as the mock stores it. */
@@ -50,6 +64,8 @@ type TimeTrackingMockState = {
   reasons: Record<string, string>
   /** Whether the signed-in member manages the Team. */
   isManager: boolean
+  /** Whether the signed-in member may record time in the Team. */
+  canRecordTime: boolean
   /** Idempotency keys sent with mutations. */
   idempotencyKeys: string[]
   /** Project scopes where the member may record time. */
@@ -89,7 +105,7 @@ type TimeTrackingMockOptions = {
  * @returns Mutable mock state.
  */
 async function mockTimeTracking(page: Page, options: TimeTrackingMockOptions = {}): Promise<TimeTrackingMockState> {
-  const state: TimeTrackingMockState = { entries: [], reasons: {}, isManager: false, idempotencyKeys: [], writableProjectIds: ['refero'], weekStartDay: 1, weeklyReports: {} }
+  const state: TimeTrackingMockState = { entries: [], reasons: {}, isManager: false, canRecordTime: true, idempotencyKeys: [], writableProjectIds: ['refero'], weekStartDay: 1, weeklyReports: {} }
   await page.clock.setFixedTime(new Date('2026-11-10T01:00:00.000Z'))
   await page.addInitScript((accessToken) => {
     localStorage.setItem('mukuroji.locale', 'en')
@@ -106,10 +122,14 @@ async function mockTimeTracking(page: Page, options: TimeTrackingMockOptions = {
   await page.route('**/api/teams/projects**', (route) => route.fulfill({ json: { teams: projectDirectoryFixtures } }))
   await page.route('**/api/projects/quick-access', (route) => route.fulfill({ json: { items: [], revision: 0 } }))
   await page.route('**/api/notifications/unread-count', (route) => route.fulfill({ json: { unreadCount: 0 } }))
-  // An unfiltered read stands in for a Workspace too large to list, so the page must ask for its Team only.
-  await page.route((url) => url.pathname === '/api/work-items', (route) => new URL(route.request().url()).searchParams.get('teamId') === 'core-team'
-    ? route.fulfill({ json: { workItems } })
-    : route.fulfill({ status: 413, json: { code: 'WorkItemListLimitExceeded', message: 'Too many Work Items.' } }))
+  // An unfiltered read stands in for a Workspace too large to list, so the page must ask for its Team
+  // or the member's own Work Items only.
+  await page.route((url) => url.pathname === '/api/work-items', (route) => {
+    const query = new URL(route.request().url()).searchParams
+    return query.get('teamId') === 'core-team' || query.get('involvement') === 'mine'
+      ? route.fulfill({ json: { workItems } })
+      : route.fulfill({ status: 413, json: { code: 'WorkItemListLimitExceeded', message: 'Too many Work Items.' } })
+  })
   await page.route((url) => /^\/api\/projects\/[^/]+\/members$/u.test(url.pathname), (route) => {
     const projectId = decodeURIComponent(new URL(route.request().url()).pathname.split('/')[3] ?? '')
     return route.fulfill({ json: { projectId, members: [
@@ -149,8 +169,9 @@ async function mockTimeTracking(page: Page, options: TimeTrackingMockOptions = {
           weekStart,
           weekEnd: '2026-11-15',
           sections: Object.fromEntries(['completed', 'started', 'overdue', 'upcoming'].map((name) => [name, view(latest.sections[name] ?? [])])),
-          time: [],
-          totalMinutes: 0,
+          time: view(latest.time ?? []),
+          indirectTime: latest.indirectTime ?? [],
+          totalMinutes: latest.totalMinutes ?? 0,
           timeIsPartial: false,
           notes: latest.notes,
         } } : {}),
@@ -177,8 +198,44 @@ async function mockTimeTracking(page: Page, options: TimeTrackingMockOptions = {
       return respond(memberKey, weekStart)
     }
     if (input.expectedSubmissionCount !== stored.submissions.length || input.expectedRevision !== stored.revision) return route.fulfill({ status: 409, json: { code: 'WeeklyReportConflict' } })
-    state.weeklyReports[weekStart] = { revision: stored.revision + 1, notes: input.notes, submissions: [...stored.submissions, { notes: input.notes, sections: input.sections }] }
+    state.weeklyReports[weekStart] = {
+      revision: stored.revision + 1,
+      notes: input.notes,
+      submissions: [...stored.submissions, { notes: input.notes, sections: input.sections, time: input.time, indirectTime: input.indirectTime, totalMinutes: input.totalMinutes }],
+    }
     return respond(memberKey, weekStart, 201)
+  })
+  await page.route((url) => url.pathname === '/api/time-tracking/my-timesheet', (route) => {
+    const url = new URL(route.request().url())
+    const from = url.searchParams.get('from') ?? ''
+    const to = url.searchParams.get('to') ?? ''
+    return route.fulfill({ json: { timeZone: 'Asia/Tokyo', teams: [{
+      teamId: 'core-team',
+      name: 'Core',
+      canRecordTime: state.canRecordTime,
+      canManageTeam: state.isManager,
+      timesheet: { from, to, timeZone: 'Asia/Tokyo', days: [], weeks: [], costsRedacted: true, canManageTeam: false },
+      entries: state.entries.filter((entry) => entry.startAt < to && entry.endAt > from),
+    }] } })
+  })
+  await page.route((url) => url.pathname === '/api/time-tracking/my-timesheet/submit', (route) => {
+    const request = route.request()
+    const key = request.headers()['idempotency-key']
+    if (key) state.idempotencyKeys.push(key)
+    const input: { entries: Array<{ teamId: string; entryId: string; expectedRevision: number }> } = request.postDataJSON()
+    const failedEntryIds: string[] = []
+    let count = 0
+    for (const named of input.entries) {
+      const entry = state.entries.find((candidate) => candidate.id === named.entryId)
+      if (!entry || entry.revision !== named.expectedRevision || (entry.status !== 'draft' && entry.status !== 'rejected')) {
+        failedEntryIds.push(named.entryId)
+        continue
+      }
+      entry.status = 'submitted'
+      entry.revision += 1
+      count += 1
+    }
+    return route.fulfill({ json: { count, failedEntryIds, partialFailure: failedEntryIds.length > 0, teams: [{ teamId: 'core-team', count, failedEntryIds }] } })
   })
   await page.route((url) => url.pathname.startsWith('/api/teams/core-team/time') && !url.pathname.includes('/projects'), async (route) => {
     const request = route.request()
@@ -261,43 +318,53 @@ async function mockTimeTracking(page: Page, options: TimeTrackingMockOptions = {
 test.describe('Time tracking', () => {
   test('records, submits, is rejected, resubmits, and is approved and locked', async ({ page }) => {
     const state = await mockTimeTracking(page)
-    await page.goto('/teams/core-team/timesheet')
+    await page.goto('/time')
 
-    await expect(page.getByText('No time has been recorded this week.')).toBeVisible()
-    await page.getByRole('button', { name: 'Add manually' }).click()
+    await expect(page.getByText('Nothing recorded this week yet.')).toBeVisible()
+    await page.getByRole('button', { name: 'Add task time' }).click()
     const form = page.getByRole('form', { name: 'Add time' })
     await form.getByLabel('Task').selectOption({ label: 'Reduce onboarding friction' })
     await form.getByLabel('Start').fill('09:00')
     await form.getByLabel('End', { exact: true }).fill('11:30')
     await form.getByRole('button', { name: 'Add' }).click()
     await expect(page.getByRole('status').filter({ hasText: 'Time added.' })).toBeVisible()
-    await expect(page.getByTestId('timesheet-week-table')).toContainText('2:30')
+    await expect(page.getByTestId('my-week-time-table')).toContainText('2.5')
 
-    await page.getByRole('button', { name: 'Submit drafts (1)' }).click()
-    await expect(page.getByText('Submitted 1 entries.')).toBeVisible()
-    await expect(page.getByTestId('time-entry-row')).toContainText('Submitted')
+    // One submit sends the time and the weekly report.
+    await page.getByRole('button', { name: 'Submit', exact: true }).click()
+    await expect(page.getByTestId('my-time-outcome')).toContainText('Submitted 1 time entries.')
+    await expect(page.getByTestId('my-time-outcome')).toContainText('Submitted the weekly report to Core.')
+    await expect(page.getByTestId('my-week-time-state')).toHaveText('Submitted')
+    await expect(page.getByTestId('my-weekly-report-state')).toHaveText('Submitted')
+    await expect(page.getByRole('button', { name: 'Submit', exact: true })).toHaveCount(0)
+    expect(state.weeklyReports['2026-11-09']?.submissions[0]?.time).toEqual([{ workItemId: 'onboarding', minutes: 150 }])
 
-    // A manager reviews the week.
+    // A manager reviews the week, opening it from their own page.
     state.isManager = true
+    await page.reload()
+    await page.getByRole('link', { name: 'Time management of Core' }).click()
+    await expect(page).toHaveURL(/\/teams\/core-team\/timesheet\?week=2026-11-09$/u)
     await page.getByRole('link', { name: 'Approvals' }).click()
-    await expect(page).toHaveURL(/view=approvals/u)
     await expect(page.getByRole('heading', { name: 'Awaiting approval (1)' })).toBeVisible()
     await page.getByRole('button', { name: /^Reject Demo Member/u }).click()
     await page.getByLabel('Rejection reason').fill('Split the interview from the build work.')
     await page.getByRole('button', { name: 'Reject', exact: true }).click()
     await expect(page.getByRole('heading', { name: 'Awaiting approval (0)' })).toBeVisible()
 
-    // The member fixes the entry and resubmits it.
-    await page.getByRole('link', { name: 'My timesheet' }).click()
-    await expect(page.getByText('Rejection reason: Split the interview from the build work.')).toBeVisible()
+    // The member fixes the entry, which opens with its reason, and submits again.
+    await page.goto('/time')
+    await expect(page.getByTestId('my-week-time-state')).toHaveText('Sent back')
+    await expect(page.getByText('Rejection reason: Split the interview from the build work.').filter({ visible: true })).toBeVisible()
     await page.getByRole('button', { name: /^Edit/u }).click()
     await page.getByRole('form', { name: 'Edit time' }).getByLabel('End', { exact: true }).fill('10:30')
     await page.getByRole('button', { name: 'Save changes' }).click()
-    await expect(page.getByTestId('timesheet-week-table')).toContainText('1:30')
-    await page.getByRole('button', { name: /^Submit/u }).first().click()
-    await expect(page.getByTestId('time-entry-row')).toContainText('Submitted')
+    await expect(page.getByTestId('my-week-time-table')).toContainText('1.5')
+    // The weekly report changes with the time, so it goes again as a new version.
+    await page.getByRole('button', { name: 'Resubmit', exact: true }).click()
+    await expect(page.getByTestId('my-week-time-state')).toHaveText('Submitted')
+    expect(state.weeklyReports['2026-11-09']?.submissions).toHaveLength(2)
 
-    await page.getByRole('link', { name: 'Approvals' }).click()
+    await page.goto('/teams/core-team/timesheet?view=approvals')
     await page.getByRole('button', { name: 'Approve all submitted this week' }).click()
     await expect(page.getByText('Approved 1 entries.')).toBeVisible()
     await expect(page.getByRole('heading', { name: 'Approved, not locked (1)' })).toBeVisible()
@@ -329,11 +396,11 @@ test.describe('Time tracking', () => {
       await page.getByRole('button', { name: 'Continue', exact: true }).click()
       await page.getByLabel('Password', { exact: true }).fill('Member123!')
       await page.getByRole('button', { name: 'Log in', exact: true }).click()
-      await expect(page).toHaveURL('/teams/core-team/timesheet')
+      await expect(page).toHaveURL('/time')
     }
 
-    await page.goto('/teams/core-team/timesheet')
-    await page.getByRole('button', { name: 'Add manually' }).click()
+    await page.goto('/time')
+    await page.getByRole('button', { name: 'Add task time' }).click()
     const form = page.getByRole('form', { name: 'Add time' })
     await form.getByLabel('Task').selectOption({ label: 'Reduce onboarding friction' })
     await form.getByLabel('Start').fill('13:15')
@@ -365,7 +432,7 @@ test.describe('Time tracking', () => {
     signInSubject = 'member-b'
     await page.reload()
     await signInAgain()
-    await expect(page.getByRole('button', { name: 'Add manually' })).toBeVisible()
+    await expect(page.getByRole('button', { name: 'Add task time' })).toBeEnabled()
     await expect(form).toHaveCount(0)
   })
 
@@ -376,7 +443,17 @@ test.describe('Time tracking', () => {
     await expect(page.getByRole('button', { name: 'Approve all submitted this week' })).toHaveCount(0)
   })
 
-  test('shows a failed task lookup and recovers on retry', async ({ page }) => {
+  test('opens the member week from the old member views of the Team page', async ({ page }) => {
+    await mockTimeTracking(page)
+    await page.goto('/teams/core-team/timesheet?view=weekly-report&week=2026-11-09')
+    await expect(page).toHaveURL('/time?week=2026-11-09')
+    await page.goto('/teams/core-team/timesheet?view=timesheet&week=2026-11-10&exactWeek=1')
+    await expect(page).toHaveURL('/time?week=2026-11-10&exactWeek=1')
+    // A week reopened as stored keeps the day it started on.
+    await expect(page.getByTestId('my-time-week')).toContainText('Tue, 11/10 to Mon, 11/16')
+  })
+
+  test('shows a failed task read and recovers on retry', async ({ page }) => {
     await mockTimeTracking(page)
     let failures = 1
     await page.route((url) => url.pathname === '/api/work-items', async (route) => {
@@ -387,12 +464,13 @@ test.describe('Time tracking', () => {
       }
       await route.fallback()
     })
-    await page.goto('/teams/core-team/timesheet')
-    const alert = page.getByRole('alert').filter({ hasText: 'Tasks and member names could not be loaded.' })
+    await page.goto('/time')
+    const alert = page.getByRole('alert').filter({ hasText: 'Your tasks could not be loaded, so the weekly report cannot be submitted yet.' })
     await expect(alert).toBeVisible()
-    await alert.getByRole('button', { name: 'Reload tasks' }).click()
+    await expect(page.getByRole('button', { name: 'Add task time' })).toBeDisabled()
+    await alert.getByRole('button', { name: 'Reload' }).click()
     await expect(alert).toHaveCount(0)
-    await page.getByRole('button', { name: 'Add manually' }).click()
+    await page.getByRole('button', { name: 'Add task time' }).click()
     await expect(page.getByRole('form', { name: 'Add time' }).getByLabel('Task')).toContainText('Update the pricing page')
   })
 
@@ -400,12 +478,14 @@ test.describe('Time tracking', () => {
     const state = await mockTimeTracking(page)
     state.weekStartDay = 0
     // 2026-11-10 is a Tuesday in Tokyo, so a Sunday-based week starts on 2026-11-08.
-    const entriesRequest = page.waitForRequest((request) => new URL(request.url()).pathname === '/api/teams/core-team/time-entries')
-    await page.goto('/teams/core-team/timesheet')
-    const from = new URL((await entriesRequest).url()).searchParams.get('from')
+    const timesheetRequest = page.waitForRequest((request) => new URL(request.url()).pathname === '/api/time-tracking/my-timesheet')
+    await page.goto('/time')
+    const from = new URL((await timesheetRequest).url()).searchParams.get('from')
     expect(from).toBe('2026-11-07T15:00:00.000Z')
-    await page.getByRole('button', { name: /next week/iu }).click()
-    await expect(page).toHaveURL(/week=2026-11-15/u)
+    await page.getByRole('button', { name: 'Previous week' }).click()
+    await expect(page).toHaveURL(/week=2026-11-01/u)
+    await page.getByRole('button', { name: 'This week' }).click()
+    await expect(page).toHaveURL('/time')
   })
 
   test('waits for the week start and recovers when it fails to load', async ({ page }) => {
@@ -419,17 +499,13 @@ test.describe('Time tracking', () => {
       }
       await route.fallback()
     })
-    await page.goto('/teams/core-team/timesheet')
+    await page.goto('/time')
     const alert = page.getByRole('alert').filter({ hasText: 'The Workspace week start could not be loaded.' })
     await expect(alert).toBeVisible()
-    await expect(page.getByRole('button', { name: 'Add manually' })).toHaveCount(0)
-    // Switching views before the week start is known keeps the URL free of a guessed week.
-    await page.getByRole('link', { name: 'Approvals' }).click()
-    await expect(page).toHaveURL(/\/timesheet\?view=approvals$/u)
-    await page.getByRole('link', { name: 'My timesheet' }).click()
+    await expect(page.getByRole('button', { name: 'Add task time' })).toHaveCount(0)
     await alert.getByRole('button', { name: 'Reload settings' }).click()
     await expect(alert).toHaveCount(0)
-    await expect(page.getByRole('button', { name: 'Add manually' })).toBeVisible()
+    await expect(page.getByRole('button', { name: 'Add task time' })).toBeEnabled()
   })
 
   test('offers no indirect work until the Workspace categories load, and recovers on retry', async ({ page }) => {
@@ -443,48 +519,58 @@ test.describe('Time tracking', () => {
       }
       await route.fallback()
     })
-    await page.goto('/teams/core-team/timesheet')
+    await page.goto('/time')
     const alert = page.getByRole('alert').filter({ hasText: 'The Workspace work categories could not be loaded.' })
     await expect(alert).toBeVisible()
-    await expect(page.getByRole('button', { name: 'Add manually' })).toBeVisible()
+    await expect(page.getByRole('button', { name: 'Add task time' })).toBeEnabled()
     await expect(page.getByRole('button', { name: 'Add indirect work' })).toBeDisabled()
     await alert.getByRole('button', { name: 'Reload settings' }).click()
     await expect(alert).toHaveCount(0)
     await expect(page.getByRole('button', { name: 'Add indirect work' })).toBeEnabled()
   })
 
-  test('does not offer manual entry to a Project viewer', async ({ page }) => {
+  test('tells a Project viewer there is no task to record on, and a Team viewer that nothing records', async ({ page }) => {
     const state = await mockTimeTracking(page)
     state.writableProjectIds = []
-    await page.goto('/teams/core-team/timesheet')
-    await expect(page.getByTestId('timesheet-no-writable-items')).toBeVisible()
-    await expect(page.getByRole('button', { name: 'Add manually' })).toBeDisabled()
+    await page.goto('/time')
+    await page.getByRole('button', { name: 'Add task time' }).click()
+    await expect(page.getByText('You have no tasks in this Team to record time on.')).toBeVisible()
+    await expect(page.getByRole('form', { name: 'Add time' })).toHaveCount(0)
+
+    state.canRecordTime = false
+    await page.reload()
+    await expect(page.getByText('No Team lets you record time.')).toBeVisible()
+    await expect(page.getByRole('button', { name: 'Add task time' })).toHaveCount(0)
+    await expect(page.getByTestId('my-weekly-report')).toHaveCount(0)
   })
 
   test('works at phone width', async ({ page }) => {
     await page.setViewportSize({ width: 390, height: 844 })
     await mockTimeTracking(page)
-    await page.goto('/teams/core-team/timesheet')
-    await page.getByRole('button', { name: 'Add manually' }).click()
+    await page.goto('/time')
+    await page.getByRole('button', { name: 'Add task time' }).click()
     const form = page.getByRole('form', { name: 'Add time' })
     await form.getByLabel('Task').selectOption({ label: 'Update the pricing page' })
     await form.getByRole('button', { name: 'Add' }).click()
-    await expect(page.getByTestId('timesheet-week-table')).toBeVisible()
+    await expect(page.getByTestId('my-week-time-list')).toBeVisible()
+    await expect(page.getByTestId('my-week-time-table')).toBeHidden()
+    const bar = page.getByTestId('my-time-submit-bar')
+    await expect(bar).toContainText('Submits for Core together')
+    await expect(bar.getByRole('button', { name: 'Submit', exact: true })).toBeVisible()
     const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)
     expect(overflow).toBeLessThanOrEqual(0)
   })
 
-  test('drafts the member weekly report from their tasks and time and copies it as Markdown', async ({ page, context }) => {
+  test('drafts one weekly report from the member tasks and time across Teams', async ({ page }) => {
     const state = await mockTimeTracking(page)
-    await context.grantPermissions(['clipboard-read', 'clipboard-write'])
     const schedule = (dueDate: string) => ({ mode: 'due-date', dueDate })
     const myWorkItems = [
       { ...workItems[0], key: 'CORE-12', statusCategory: 'completed', actualStartDate: '2026-11-04', actualEndDate: '2026-11-10', dueDate: '2026-11-12', schedule: schedule('2026-11-12') },
       { ...workItems[1], key: 'CORE-15', statusCategory: 'started', actualStartDate: '2026-11-10', dueDate: '2026-11-18', schedule: schedule('2026-11-18') },
     ]
-    const requestedFilters: (string | null)[] = []
+    const requestedTeams: (string | null)[] = []
     await page.route((url) => url.pathname === '/api/work-items' && url.searchParams.get('involvement') === 'mine', (route) => {
-      requestedFilters.push(new URL(route.request().url()).searchParams.get('teamId'))
+      requestedTeams.push(new URL(route.request().url()).searchParams.get('teamId'))
       return route.fulfill({ json: { workItems: myWorkItems } })
     })
     state.entries.push({
@@ -507,22 +593,15 @@ test.describe('Time tracking', () => {
       updatedAt: '2026-11-10T02:30:00.000Z',
     })
 
-    await page.goto('/teams/core-team/timesheet')
-    await page.getByRole('link', { name: 'Weekly report', exact: true }).click()
-    await expect(page).toHaveURL(/view=weekly-report/u)
-    const report = page.getByTestId('personal-weekly-report')
-    await expect(report).toContainText('Reduce onboarding friction')
-    expect(requestedFilters).toContain('core-team')
-
-    await page.getByLabel('Reflection').fill('Onboarding shipped.')
-    const markdown = page.getByTestId('weekly-report-markdown')
-    await expect(markdown).toContainText('- CORE-12 Reduce onboarding friction (due 2026-11-12, recorded 2:30)')
-    await expect(markdown).toContainText('- CORE-15 Update the pricing page (due 2026-11-18)')
-    await expect(markdown).toContainText('Onboarding shipped.')
-
-    await page.getByRole('button', { name: 'Copy Markdown' }).click()
-    await expect(page.getByRole('status').filter({ hasText: 'Copied.' })).toBeVisible()
-    expect(await page.evaluate(() => navigator.clipboard.readText())).toContain('# Weekly report')
+    await page.goto('/time')
+    const done = page.getByTestId('my-weekly-report-done')
+    await expect(done).toContainText('CORE-12')
+    await expect(done).toContainText('Reduce onboarding friction')
+    await expect(done).toContainText('2.5 h')
+    await expect(done).toContainText('In progress')
+    await expect(page.getByTestId('my-weekly-report-next')).toContainText('CORE-15')
+    // The member's Work Items are read once across Teams.
+    expect(requestedTeams).toContain(null)
   })
 
   test('saves, submits, and reloads the member weekly report', async ({ page }) => {
@@ -530,27 +609,30 @@ test.describe('Time tracking', () => {
     await page.route((url) => url.pathname === '/api/work-items' && url.searchParams.get('involvement') === 'mine', (route) =>
       route.fulfill({ json: { workItems: [{ ...workItems[0], statusCategory: 'completed', actualEndDate: '2026-11-10', schedule: { mode: 'unscheduled' } }] } }))
 
-    await page.goto('/teams/core-team/timesheet?view=weekly-report&week=2026-11-09')
-    const report = page.getByTestId('personal-weekly-report')
-    await expect(report.getByTestId('weekly-report-status')).toHaveText('Not submitted')
+    await page.goto('/time?week=2026-11-09')
+    const report = page.getByTestId('my-weekly-report')
+    await expect(report.getByTestId('my-weekly-report-state')).toHaveText('Draft')
     await page.getByLabel('Issues and requests for help').fill('Waiting for review.')
     await expect(report).toContainText('You have unsaved changes.')
-    await page.getByRole('button', { name: 'Save draft', exact: true }).click()
-    await expect(page.getByRole('status').filter({ hasText: 'Saved.' })).toBeVisible()
+    // Leaving the field saves the notes as the draft.
+    await page.getByLabel('Reflection').focus()
+    await expect(report.getByRole('status').filter({ hasText: 'Saved.' })).toBeVisible()
     expect(state.weeklyReports['2026-11-09']?.notes.issues).toBe('Waiting for review.')
 
+    // Submitting straight from a field sends what it holds.
     await page.getByLabel('Reflection').fill('Onboarding shipped.')
     await page.getByRole('button', { name: 'Submit', exact: true }).click()
-    await expect(page.getByRole('status').filter({ hasText: 'Submitted.' })).toBeVisible()
-    await expect(report.getByTestId('weekly-report-status')).toContainText('Submitted (version 1')
+    await expect(page.getByTestId('my-time-outcome')).toContainText('Submitted the weekly report to Core.')
+    await expect(report.getByTestId('my-weekly-report-state')).toHaveText('Submitted')
     const submitted = state.weeklyReports['2026-11-09']?.submissions[0]
     expect(submitted?.notes).toEqual({ issues: 'Waiting for review.', reflection: 'Onboarding shipped.' })
     expect(submitted?.sections.completed).toEqual([{ workItemId: 'onboarding', minutes: 0 }])
 
     await page.reload()
     await expect(page.getByLabel('Reflection')).toHaveValue('Onboarding shipped.')
-    await expect(page.getByRole('button', { name: 'Submit again', exact: true })).toBeVisible()
-    await expect(page.getByTestId('weekly-report-history')).toContainText('Submitted (version 1)')
+    await expect(page.getByRole('button', { name: 'Submit', exact: true })).toHaveCount(0)
+    await page.getByRole('button', { name: 'Past submissions' }).click()
+    await expect(page.getByTestId('my-weekly-report-history')).toContainText('Core version 1')
   })
 
   test('shows a manager who submitted the weekly report and what they wrote', async ({ page }) => {

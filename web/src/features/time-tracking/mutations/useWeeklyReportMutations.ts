@@ -1,8 +1,9 @@
-import type { SubmitWeeklyReportRequest, WeeklyReportNotes, WeeklyReportResponse } from '@mukuroji/contracts'
+import type { SubmitWeeklyReportRequest, WeeklyReportNotes } from '@mukuroji/contracts'
 import { useCallback, useMemo, useRef, useState } from 'react'
 import { createMutationFingerprint, createMutationRequestRunner } from '../../../shared/api/mutationHeaders'
 import { saveWeeklyReportDraft, submitWeeklyReport } from '../api/weeklyReports'
 import { TimeTrackingApiError } from '../api/timeTrackingRequest'
+import type { WeeklyReportActionResult } from '../model/myWeekSubmission'
 import {
   selectWeeklyReportSubmission,
   weeklyReportSubmissionContent,
@@ -10,23 +11,25 @@ import {
 } from './pendingWeeklyReportSubmission'
 import { useRefreshTimeTrackingQueries } from './refreshTimeTrackingQueries'
 
-/** Saves and submits the signed-in member's weekly report. */
+/** Saves and submits the signed-in member's weekly reports of one week, one Team at a time. */
 export type WeeklyReportMutations = {
   /**
-   * Saves the notes of the week without submitting.
+   * Saves the notes into each named Team's draft without submitting, then reads the reports again.
    *
-   * @param expectedRevision - Saved revision read before the change; 0 when nothing was saved.
+   * @param targets - Teams to save into, each with the draft revision the save expects.
    * @param notes - Notes to save.
-   * @returns The saved report.
+   * @returns `done` when every Team saved, `conflict` when a Team holds notes saved elsewhere,
+   *   otherwise `failed`.
    */
-  saveDraft: (expectedRevision: number, notes: WeeklyReportNotes) => Promise<WeeklyReportResponse>
+  saveDrafts: (targets: ReadonlyArray<{ teamId: string; expectedRevision: number }>, notes: WeeklyReportNotes) => Promise<WeeklyReportActionResult>
   /**
-   * Submits a new version of the week's report.
+   * Submits a new version of one Team's report. The caller reads the reports again afterwards.
    *
+   * @param teamId - Team the report goes to.
    * @param input - Work Item references, time, notes, and the expected submission count.
-   * @returns The report with the new version.
+   * @returns The outcome.
    */
-  submit: (input: SubmitWeeklyReportRequest) => Promise<WeeklyReportResponse>
+  submit: (teamId: string, input: SubmitWeeklyReportRequest) => Promise<WeeklyReportActionResult>
 }
 
 /**
@@ -40,68 +43,80 @@ function isUnreachable(error: unknown) {
 }
 
 /**
- * Creates the save and submit actions of the member's report for one week. A retry of the same
- * input after a network failure reuses the Idempotency-Key, so a submission that reached the
+ * Maps a save or submission failure to the outcome the member is told.
+ *
+ * @param error - Thrown error.
+ * @returns The outcome.
+ */
+function toActionResult(error: unknown): Exclude<WeeklyReportActionResult, 'done'> {
+  if (error instanceof TimeTrackingApiError) {
+    if (error.code === 'WeeklyReportSubmissionLimit') return 'limit'
+    if (error.status === 409) return 'conflict'
+  }
+  return 'failed'
+}
+
+/**
+ * Creates the save and submit actions of the member's weekly reports for one week. A retry of the
+ * same input after a network failure reuses the Idempotency-Key, so a submission that reached the
  * server is not submitted twice. A submission whose result is unknown is retried as first sent,
- * even after a refresh read new counts, unless the member changed what it says. Every time
- * tracking query is refreshed after each attempt.
+ * even after a refresh read new counts, unless the member changed what it says.
  *
  * @param accessToken - Bearer token, or undefined while signed out.
- * @param teamId - Team the report belongs to.
  * @param memberKey - The member's own key, or undefined while unknown.
  * @param weekStart - First day of the week.
  * @returns The actions.
  */
 export function useWeeklyReportMutations(
   accessToken: string | undefined,
-  teamId: string,
   memberKey: string | undefined,
   weekStart: string,
 ): WeeklyReportMutations {
   const refresh = useRefreshTimeTrackingQueries()
   const [runner] = useState(() => createMutationRequestRunner())
-  const pendingSubmission = useRef<PendingWeeklyReportSubmission | null>(null)
+  const pendingSubmissions = useRef(new Map<string, PendingWeeklyReportSubmission>())
 
-  /**
-   * Returns the token and member key, or fails when signed out.
-   *
-   * @returns Token and member key.
-   */
-  const requireSession = useCallback(() => {
-    if (!accessToken || !memberKey) throw new TimeTrackingApiError(401, 'Sign in again to save the weekly report.')
-    return { token: accessToken, member: memberKey }
-  }, [accessToken, memberKey])
-
-  const saveDraft = useCallback(async (expectedRevision: number, notes: WeeklyReportNotes) => {
-    const { token, member } = requireSession()
-    const fingerprint = await createMutationFingerprint(String(expectedRevision), notes.issues, notes.reflection)
+  const saveDrafts = useCallback(async (
+    targets: ReadonlyArray<{ teamId: string; expectedRevision: number }>,
+    notes: WeeklyReportNotes,
+  ): Promise<WeeklyReportActionResult> => {
+    if (!accessToken || !memberKey) return 'failed'
     try {
-      return await runner.run(`draft:${teamId}:${weekStart}`, fingerprint, (context) =>
-        saveWeeklyReportDraft(token, teamId, member, weekStart, { expectedRevision, notes }, context), isUnreachable)
+      const results = await Promise.all(targets.map(async ({ teamId, expectedRevision }) => {
+        const fingerprint = await createMutationFingerprint(String(expectedRevision), notes.issues, notes.reflection)
+        try {
+          await runner.run(`draft:${teamId}:${weekStart}`, fingerprint, (context) =>
+            saveWeeklyReportDraft(accessToken, teamId, memberKey, weekStart, { expectedRevision, notes }, context), isUnreachable)
+          return 'done' as const
+        } catch (error) {
+          return toActionResult(error)
+        }
+      }))
+      return results.find((result) => result === 'conflict') ?? results.find((result) => result !== 'done') ?? 'done'
     } finally {
       await refresh()
     }
-  }, [refresh, requireSession, runner, teamId, weekStart])
+  }, [accessToken, memberKey, refresh, runner, weekStart])
 
-  const submit = useCallback(async (input: SubmitWeeklyReportRequest) => {
-    const { token, member } = requireSession()
+  const submit = useCallback(async (teamId: string, input: SubmitWeeklyReportRequest): Promise<WeeklyReportActionResult> => {
+    if (!accessToken || !memberKey) return 'failed'
     const scope = `submit:${teamId}:${weekStart}`
-    const effective = selectWeeklyReportSubmission(pendingSubmission.current, scope, input)
+    const effective = selectWeeklyReportSubmission(pendingSubmissions.current.get(teamId) ?? null, scope, input)
     const fingerprint = await createMutationFingerprint(JSON.stringify(effective))
     try {
-      const response = await runner.run(scope, fingerprint, (context) =>
-        submitWeeklyReport(token, teamId, member, weekStart, effective, context), isUnreachable)
-      pendingSubmission.current = null
-      return response
+      await runner.run(scope, fingerprint, (context) =>
+        submitWeeklyReport(accessToken, teamId, memberKey, weekStart, effective, context), isUnreachable)
+      pendingSubmissions.current.delete(teamId)
+      return 'done'
     } catch (error) {
-      pendingSubmission.current = isUnreachable(error)
-        ? { scope, content: weeklyReportSubmissionContent(effective), input: effective }
-        : null
-      throw error
-    } finally {
-      await refresh()
+      if (isUnreachable(error)) {
+        pendingSubmissions.current.set(teamId, { scope, content: weeklyReportSubmissionContent(effective), input: effective })
+      } else {
+        pendingSubmissions.current.delete(teamId)
+      }
+      return toActionResult(error)
     }
-  }, [refresh, requireSession, runner, teamId, weekStart])
+  }, [accessToken, memberKey, runner, weekStart])
 
-  return useMemo(() => ({ saveDraft, submit }), [saveDraft, submit])
+  return useMemo(() => ({ saveDrafts, submit }), [saveDrafts, submit])
 }
