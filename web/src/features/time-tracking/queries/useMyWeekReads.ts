@@ -16,9 +16,16 @@ const mineFilter = { involvement: 'mine' } as const
 const workspaceScope: TaskViewScope = { kind: 'workspace' }
 
 /**
+<<<<<<< HEAD
  * Reads everything the member's week needs: their time across Teams, the time candidates of the
  * week, their Work Items, the names of other Work Items they recorded time or have candidates on,
  * each Team's stored weekly report, where they may record time, and why entries were sent back.
+=======
+ * Reads everything the member's week needs: their time across Teams, their Work Items, the Work
+ * Items they may pick for time, the names
+ * of other Work Items they recorded time on, each Team's stored weekly report, where they may
+ * record time, and why entries were sent back.
+>>>>>>> origin/claude/project-thread-0n8lsu
  *
  * @param accessToken - Bearer token, or undefined while signed out.
  * @param memberKey - The member's own key, or undefined while unknown.
@@ -36,6 +43,8 @@ export function useMyWeekReads(
   const timesheet = useMyTimesheet(accessToken, period, enabled)
   const candidates = useMyTimeEntryCandidates(accessToken, period, enabled)
   const workItems = useWorkspaceWorkItems(accessToken, enabled, false, mineFilter)
+  // Time can go on any Work Item the member may write, not only their own, so the picker reads all.
+  const choiceWorkItems = useWorkspaceWorkItems(accessToken, enabled, false)
   const capabilities = useSavedTaskViews(accessToken, 'work-items', workspaceScope, enabled)
   const recordableTeamIds = useMemo(
     () => (timesheet.data?.teams ?? []).filter((team) => team.canRecordTime).map((team) => team.teamId),
@@ -72,6 +81,7 @@ export function useMyWeekReads(
     timesheet,
     candidates,
     workItems,
+    choiceWorkItems,
     capabilities,
     reports,
     otherWorkItems,
@@ -80,6 +90,7 @@ export function useMyWeekReads(
       timesheet.error,
       candidates.error,
       workItems.error,
+      choiceWorkItems.error,
       capabilities.error,
       reports.error,
       ...Object.values(reports.data ?? {}).flatMap((read) => read.status === 'failed' ? [read.error] : []),

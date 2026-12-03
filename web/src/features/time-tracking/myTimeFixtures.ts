@@ -9,6 +9,7 @@ import {
 } from '@mukuroji/contracts'
 import { createTimeEntryFixture, createWorkItemFixture } from './fixtures'
 import type { MyWeekReportRead, MyWeekReportReads, MyWeekTeam } from './model/myWeek'
+import type { PersonalWeeklyReportItem } from './model/personalWeeklyReport'
 import { createWeekPeriod } from './model/timePeriod'
 
 /** Days of the fixture week: Monday 23 to Sunday 29 November 2026. */
@@ -199,8 +200,15 @@ export const myTimeFixtureDraftReads: MyWeekReportReads = {
 export function createMyTimeFixtureSubmittedReads(teams: readonly MyWeekTeam[]): MyWeekReportReads {
   return Object.fromEntries(teams.map((team): [string, MyWeekReportRead] => {
     const facts = team.facts
-    const rows = (items: ReadonlyArray<{ id: string; minutes: number }>) =>
-      items.map((item) => ({ hidden: false, workItemId: item.id, title: '', minutes: item.minutes }))
+    const rows = (items: readonly PersonalWeeklyReportItem[]) =>
+      items.map((item) => ({
+        hidden: false,
+        workItemId: item.id,
+        ...(item.key ? { key: item.key } : {}),
+        title: item.title,
+        ...(item.plannedEndDate ? { plannedEndDate: item.plannedEndDate } : {}),
+        minutes: item.minutes,
+      }))
     const submission: WeeklyReportSubmission = {
       version: 1,
       submittedAt: '2026-11-27T09:00:00.000Z',

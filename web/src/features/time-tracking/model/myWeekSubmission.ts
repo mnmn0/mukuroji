@@ -5,7 +5,12 @@ import type {
   WeeklyReportSubmission,
 } from '@mukuroji/contracts'
 import type { MyWeek } from './myWeek'
-import { toSubmitWeeklyReportRequest, type PersonalWeeklyReportNotes } from './personalWeeklyReport'
+import {
+  toSubmitWeeklyReportRequest,
+  type PersonalWeeklyReport,
+  type PersonalWeeklyReportItem,
+  type PersonalWeeklyReportNotes,
+} from './personalWeeklyReport'
 
 /** One Team's weekly report to submit. */
 export type MyWeekReportSubmission = {
@@ -101,7 +106,7 @@ export function planMyWeekSubmission(
       expectedSubmissionCount: stored.submissionCount,
       expectedRevision: revisions[team.teamId] ?? stored.draft?.revision ?? 0,
     })
-    if (stored.submission && sameSubmissionContent(stored.submission, request)) continue
+    if (stored.submission && sameSubmissionContent(stored.submission, request, team.facts)) continue
     plan.reports.push({ teamId: team.teamId, request })
   }
   return plan
@@ -129,13 +134,28 @@ function rowsText(rows: ReadonlyArray<{ workItemId: string; minutes: number } | 
 }
 
 /**
+ * Serializes a section row with the Work Item facts the Team keeps at submission, so a corrected
+ * title, key, or planned end date counts as a change. A row the reader may no longer read never
+ * matches a shown one.
+ *
+ * @param row - Stored row, or a row the member sees now.
+ * @returns Comparable text.
+ */
+function sectionRowText(row: WeeklyReportItemView | PersonalWeeklyReportItem): string {
+  if ('hidden' in row && row.hidden) return JSON.stringify(['hidden', row.minutes])
+  const workItemId = 'workItemId' in row ? row.workItemId : 'id' in row ? row.id : ''
+  return JSON.stringify([workItemId, row.key ?? '', row.title, row.plannedEndDate ?? '', row.minutes])
+}
+
+/**
  * Tells whether a Team already holds a weekly report with the content of a request.
  *
  * @param stored - The Team's latest submitted version.
  * @param request - Submission built from what the member sees now.
+ * @param shown - Report facts the request was built from, with the Work Item titles and dates.
  * @returns Whether both say the same.
  */
-export function sameSubmissionContent(stored: WeeklyReportSubmission, request: SubmitWeeklyReportRequest): boolean {
+export function sameSubmissionContent(stored: WeeklyReportSubmission, request: SubmitWeeklyReportRequest, shown: PersonalWeeklyReport): boolean {
   const indirect = (rows: ReadonlyArray<{ category: string; minutes: number }>) =>
     rows.map((row) => `${row.category}:${row.minutes}`).sort().join(',')
   return stored.totalMinutes === request.totalMinutes &&
@@ -144,6 +164,23 @@ export function sameSubmissionContent(stored: WeeklyReportSubmission, request: S
     stored.notes.reflection === request.notes.reflection &&
     rowsText(stored.time) === rowsText(request.time) &&
     indirect(stored.indirectTime) === indirect(request.indirectTime ?? []) &&
-    (['completed', 'started', 'overdue', 'upcoming'] as const)
-      .every((section) => rowsText(stored.sections[section]) === rowsText(request.sections[section]))
+    (['completed', 'started', 'overdue', 'upcoming'] as const).every((section) =>
+      rowsText(stored.sections[section]) === rowsText(request.sections[section]) &&
+      stored.sections[section].map(sectionRowText).sort().join('\n') === shown[section].map(sectionRowText).sort().join('\n'))
+}
+
+/**
+ * Tells whether every Team the member records time in holds the week's report as on screen. A
+ * Team whose report could not be read counts as not holding it, so a failed read never shows the
+ * week as submitted.
+ *
+ * @param week - The member's week.
+ * @param plan - What a press of submit would send now.
+ * @returns Whether the report is submitted to every Team.
+ */
+export function isMyWeekReportSubmitted(week: MyWeek, plan: MyWeekSubmissionPlan): boolean {
+  if (plan.reports.length > 0 || plan.unreadTeamIds.length > 0) return false
+  const recordable = week.teams.filter((team) => team.canRecordTime)
+  return recordable.length > 0 &&
+    recordable.every((team) => team.report?.status === 'loaded' && team.report.report.submissionCount > 0)
 }

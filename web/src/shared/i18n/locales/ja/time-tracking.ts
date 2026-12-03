@@ -500,6 +500,8 @@ export const timeTrackingMessages = {
   'timeTracking.myTime.report.overdue': '期限切れ',
   'timeTracking.myTime.report.loading': '週報を読み込んでいます…',
   'timeTracking.myTime.report.loadError': '{teams}の週報を読み込めませんでした。',
+  'timeTracking.myTime.submitted.title': '提出した内容',
+  'timeTracking.myTime.submitted.team': '{team} に提出した内容',
   'timeTracking.myTime.report.factsError': '担当タスクを読み込めなかったため、週報はまだ提出できません。',
   'timeTracking.myTime.report.saving': '保存しています…',
   'timeTracking.myTime.outcome.time': '工数 {count} 件を提出しました。',

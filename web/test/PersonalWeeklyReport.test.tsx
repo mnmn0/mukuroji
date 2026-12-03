@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, test } from 'bun:test'
+import { createWeeklyReportDraftSaveQueue, type WeeklyReportDraftTarget } from '../src/features/time-tracking/mutations/weeklyReportDraftSaveQueue'
 import { createDefaultDueDateWorkItemSchedule, type TimeEntry } from '@mukuroji/contracts'
 import { renderToStaticMarkup } from 'react-dom/server'
 import {
@@ -420,5 +421,73 @@ describe('getTeamWeeklyReportStatus', () => {
   test('rejects a member status with an invalid stored week start', async () => {
     respondWith({ teamId: 'core-team', weekStart: '2026-11-15', members: [{ memberKey: 'sato@example.com', submissionCount: 1, weekStart: 'later' }] })
     await expect(getTeamWeeklyReportStatus('token', 'core-team', '2026-11-15')).rejects.toThrow()
+  })
+})
+
+describe('createWeeklyReportDraftSaveQueue', () => {
+  test('saves notes left during a save once it ends, from the revision it produced, and answers every caller then', async () => {
+    const calls: Array<{ target: WeeklyReportDraftTarget; issues: string }> = []
+    let release: () => void = () => undefined
+    const firstHeld = new Promise<void>((resolve) => { release = resolve })
+    let refreshes = 0
+    const save = createWeeklyReportDraftSaveQueue(async (target, notes) => {
+      calls.push({ target, issues: notes.issues })
+      if (calls.length === 1) await firstHeld
+      return { teamId: target.teamId, result: 'done', revision: target.expectedRevision + 1 }
+    }, async () => { refreshes += 1 })
+
+    const first = save([{ teamId: 'dev-team', expectedRevision: 1 }], { issues: 'a', reflection: '' })
+    const second = save([{ teamId: 'dev-team', expectedRevision: 1 }], { issues: 'ab', reflection: '' })
+    const third = save([{ teamId: 'dev-team', expectedRevision: 1 }], { issues: 'abc', reflection: '' })
+    release()
+
+    expect(await Promise.all([first, second, third])).toEqual(['done', 'done', 'done'])
+    // Only the latest waiting notes are saved, expecting the revision the first save produced.
+    expect(calls).toEqual([
+      { target: { teamId: 'dev-team', expectedRevision: 1 }, issues: 'a' },
+      { target: { teamId: 'dev-team', expectedRevision: 2 }, issues: 'abc' },
+    ])
+    expect(refreshes).toBe(1)
+  })
+
+  test('keeps a save asked for while the reports are read again in the same queue', async () => {
+    const calls: Array<{ target: WeeklyReportDraftTarget; issues: string }> = []
+    let releaseRefresh: () => void = () => undefined
+    const refreshHeld = new Promise<void>((resolve) => { releaseRefresh = resolve })
+    let refreshStarted: () => void = () => undefined
+    const refreshing = new Promise<void>((resolve) => { refreshStarted = resolve })
+    let refreshes = 0
+    const save = createWeeklyReportDraftSaveQueue(async (target, notes) => {
+      calls.push({ target, issues: notes.issues })
+      return { teamId: target.teamId, result: 'done', revision: target.expectedRevision + 1 }
+    }, async () => {
+      refreshes += 1
+      if (refreshes === 1) {
+        refreshStarted()
+        await refreshHeld
+      }
+    })
+
+    const first = save([{ teamId: 'dev-team', expectedRevision: 1 }], { issues: 'a', reflection: '' })
+    await refreshing
+    const second = save([{ teamId: 'dev-team', expectedRevision: 1 }], { issues: 'ab', reflection: '' })
+    releaseRefresh()
+
+    expect(await Promise.all([first, second])).toEqual(['done', 'done'])
+    expect(calls.map((call) => call.target.expectedRevision)).toEqual([1, 2])
+    expect(refreshes).toBe(2)
+  })
+
+  test('stops at a failed save and leaves the waiting notes to the member', async () => {
+    const issues: string[] = []
+    const save = createWeeklyReportDraftSaveQueue(async (target, notes) => {
+      issues.push(notes.issues)
+      await Promise.resolve()
+      return { teamId: target.teamId, result: 'conflict' }
+    }, async () => undefined)
+    const first = save([{ teamId: 'dev-team', expectedRevision: 1 }], { issues: 'a', reflection: '' })
+    const second = save([{ teamId: 'dev-team', expectedRevision: 1 }], { issues: 'ab', reflection: '' })
+    expect(await Promise.all([first, second])).toEqual(['conflict', 'conflict'])
+    expect(issues).toEqual(['a'])
   })
 })

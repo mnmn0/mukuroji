@@ -4,6 +4,7 @@ import { Link } from 'react-router'
 import { CheckIcon, ChevronIcon } from '../../../shared/ui/icons'
 import { describeMyWeekSteps, type MyWeek, type MyWeekReportReads, type MyWeekStepStatus, type MyWeekSteps, type MyWeekTeam } from '../model/myWeek'
 import {
+  isMyWeekReportSubmitted,
   planMyWeekSubmission,
   type MyWeekSubmissionPlan,
   type MyWeekSubmitOutcome,
@@ -27,6 +28,7 @@ import { joinNames } from './myTimeText'
 import { MyWeeklyReportHistoryPanel } from './MyWeeklyReportHistoryPanel'
 import { MyWeeklyReportSection, type WeeklyReportNotesStatus } from './MyWeeklyReportSection'
 import { MyWeekTimeSection, type MyWeekTimeActions } from './MyWeekTimeSection'
+import { SubmittedWeeklyReport } from './SubmittedWeeklyReport'
 import type { TimeEntryWorkItemOption } from './TimeEntryForm'
 import { interpolate, type TimeTrackingFormatters, type TimeTrackingTranslator } from './timeTrackingText'
 
@@ -392,8 +394,9 @@ export function MyTimeView({
   // When a submit button that carries the notes was last pressed, in epoch milliseconds.
   const submitPressedAt = useRef(0)
   const plan = week && editor ? planMyWeekSubmission(week, editor.notes, editor.base.revisions) : undefined
-  // Without the member's Work Items the report would leave out what they did, so only time goes.
-  const sendable = plan && hasFactsError ? { ...plan, reports: [] } : plan
+  // Without the member's Work Items or a fresh read of their time the report would be wrong, so
+  // only time goes.
+  const sendable = plan && (hasFactsError || hasTimeError) ? { ...plan, reports: [] } : plan
   const planTeamIds = new Set([...(sendable?.entries ?? []), ...(sendable?.reports ?? [])].map((part) => part.teamId))
   const planTeams = (week?.teams ?? []).filter((team) => planTeamIds.has(team.teamId))
   const hasSomethingToSend = sendable !== undefined && (sendable.entries.length > 0 || sendable.reports.length > 0)
@@ -406,15 +409,17 @@ export function MyTimeView({
   const submitLabel = t(isSubmitting
     ? 'timeTracking.myTime.submitting'
     : isResubmit ? 'timeTracking.myTime.resubmit' : 'timeTracking.myTime.submit')
-  const reportTeams = (week?.teams ?? []).filter((team) => team.report?.status === 'loaded')
-  const isReportSubmitted = plan !== undefined &&
-    plan.reports.length === 0 &&
-    reportTeams.length > 0 &&
-    reportTeams.every((team) => team.report?.status === 'loaded' && team.report.report.submissionCount > 0)
+  const isReportSubmitted = week !== undefined && plan !== undefined && isMyWeekReportSubmitted(week, plan)
+  // A Team whose report could not be read still waits for it, so the week is not done.
+  const hasReportToSubmit = (plan?.reports.length ?? 0) > 0 || (plan?.unreadTeamIds.length ?? 0) > 0
   const unreadTeamNames = (week?.teams ?? [])
     .filter((team) => plan?.unreadTeamIds.includes(team.teamId))
     .map((team) => team.name)
   const managedTeams = (week?.teams ?? []).filter((team) => team.canManageTeam)
+  // What each Team received, as stored, so the member can see it after Work Items change.
+  const submittedTeams = (week?.teams ?? []).flatMap((team) => team.report?.status === 'loaded' && team.report.report.submission
+    ? [{ teamId: team.teamId, name: team.name, submission: team.report.report.submission }]
+    : [])
   const weekNumber = readIsoWeekNumber(days[3] ?? days[0] ?? '')
   const from = formatters.day(days[0] ?? '')
   const to = formatters.day(days.at(-1) ?? '')
@@ -425,12 +430,13 @@ export function MyTimeView({
    * @param revisions - Revision per Team the save expects.
    */
   const saveNotes = async (revisions: Readonly<Record<string, number>>) => {
-    if (!editor || !week?.reportReads || notesStatus === 'saving' || isSubmitting) return
+    if (!editor || !week?.reportReads || isSubmitting) return
     const targets = planWeeklyReportNotesSave(week.reportReads, editor.notes, revisions)
     if (targets.length === 0) return
     const notes = editor.notes
     editor.markSent(notes)
     setNotesStatus('saving')
+    // A save asked for during another waits in the save queue and answers once both are saved.
     const result = await onSaveNotes(targets, notes)
     setNotesStatus(result === 'done' ? 'saved' : result === 'conflict' ? 'conflict' : 'failed')
   }
@@ -504,7 +510,7 @@ export function MyTimeView({
           {week ? (
             <MyWeekStepper
               candidateCount={week.candidates.items.length}
-              steps={describeMyWeekSteps(week, (sendable?.reports.length ?? 0) > 0)}
+              steps={describeMyWeekSteps(week, hasReportToSubmit)}
               t={t}
             />
           ) : null}
@@ -574,6 +580,18 @@ export function MyTimeView({
                   status={notesStatus}
                   t={t}
                 />
+              ) : null}
+              {submittedTeams.length > 0 ? (
+                <section aria-label={t('timeTracking.myTime.submitted.title')} className="grid gap-2" data-testid="my-time-submitted">
+                  {submittedTeams.map(({ name, submission, teamId }) => (
+                    <details className="rounded-lg border border-[var(--workbench-border)] bg-[var(--workbench-surface)] px-4 py-2" key={teamId}>
+                      <summary className="min-h-[44px] cursor-pointer content-center text-app-meta font-semibold text-[var(--workbench-text)]">
+                        {interpolate(t('timeTracking.myTime.submitted.team'), { team: name })}
+                      </summary>
+                      <SubmittedWeeklyReport formatters={formatters} submission={submission} t={t} />
+                    </details>
+                  ))}
+                </section>
               ) : null}
               <footer className="grid gap-2 text-app-caption text-[var(--workbench-muted)]">
                 <p>{t('timeTracking.myTime.footer')}</p>
