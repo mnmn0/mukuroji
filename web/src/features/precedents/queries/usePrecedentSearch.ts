@@ -1,7 +1,8 @@
+import { useState } from 'react'
 import useSWR from 'swr'
 import { PrecedentSearchApiError, searchPrecedents } from '../api/precedents'
 
-/** Searches are asked for explicitly, so a cached result is not searched again on focus or reconnect. */
+/** Searches are asked for explicitly, so a result is not searched again on focus or reconnect. */
 const precedentSearchQueryConfig = {
   revalidateIfStale: false,
   revalidateOnFocus: false,
@@ -11,6 +12,9 @@ const precedentSearchQueryConfig = {
 
 /**
  * Searches closed Projects for the question in the address (ADR 0136).
+ *
+ * Each visit of the screen searches again, so access revoked since an earlier visit is checked by
+ * the server before anything is shown; a cached result is never shown on its own.
  *
  * @param accessToken - Access token of the member, or `undefined` before sign-in.
  * @param question - Question from the address; blank searches nothing.
@@ -22,9 +26,11 @@ export function usePrecedentSearch(
   question: string | undefined,
   onAuthenticatedApiError?: (error: unknown) => void,
 ) {
+  // Keys the cache to this visit of the screen.
+  const [visit] = useState(() => crypto.randomUUID())
   const trimmed = question?.trim()
   return useSWR(
-    accessToken && trimmed ? ['precedent-search', accessToken, trimmed] as const : null,
+    accessToken && trimmed ? ['precedent-search', accessToken, trimmed, visit] as const : null,
     ([, token, asked]) => searchPrecedents(token, asked),
     {
       ...precedentSearchQueryConfig,
