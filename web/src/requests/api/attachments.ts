@@ -10,16 +10,25 @@ const requestsApiBaseUrl = resolveApiBaseUrl()
 const defaultRequestApiErrorMessage = 'Unable to complete the request intake operation.'
 
 /**
- * Malware scan 済み request attachment の短命 download URL を発行します。
+ * Issues a short-lived download URL for a scan-approved attachment of the form submission behind
+ * a Team intake entry (ADR 0138).
+ *
+ * @param teamId - Team that owns the intake entry.
+ * @param entryId - Form-sourced intake entry.
+ * @param attachmentId - Attachment to open.
+ * @param accessToken - Access token for the API.
+ * @param context - Idempotency and correlation headers for the mutation.
+ * @returns The signed access descriptor.
  */
-export function createRequestAttachmentAccess(
-  submissionId: string,
+export function createTriageFormAttachmentAccess(
+  teamId: string,
+  entryId: string,
   attachmentId: string,
   accessToken: string,
   context: MutationRequestContext,
 ) {
   return requestJson<FileVersionAccess>(
-    `${requestsApiBaseUrl}/request-submissions/${encodeURIComponent(submissionId)}/attachments/${encodeURIComponent(attachmentId)}/access`,
+    `${requestsApiBaseUrl}/teams/${encodeURIComponent(teamId)}/triage-entries/${encodeURIComponent(entryId)}/form-submission/attachments/${encodeURIComponent(attachmentId)}/access`,
     {
       accessToken,
       init: {

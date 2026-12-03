@@ -10,6 +10,7 @@ describe('TriageFormThread', () => {
         locale="en"
         t={createTranslator('en')}
         thread={{
+          kind: 'ready',
           answers: [{
             fieldId: 'details',
             label: { en: 'Details' },
@@ -43,8 +44,16 @@ describe('TriageFormThread', () => {
       <TriageFormThread
         locale="ja"
         t={createTranslator('ja')}
-        thread={{ answers: [], attachments: [], formDefaultLocale: 'ja', messages: [], onOpenAttachment: async () => undefined }}
+        thread={{ kind: 'ready', answers: [], attachments: [], formDefaultLocale: 'ja', messages: [], onOpenAttachment: async () => undefined }}
       />,
     )).toBe('')
+  })
+
+  test('shows a retry instead of an empty thread when loading fails', () => {
+    const html = renderToStaticMarkup(
+      <TriageFormThread locale="en" t={createTranslator('en')} thread={{ kind: 'error', onRetry: () => undefined }} />,
+    )
+    expect(html).toContain('Could not load the answers and replies.')
+    expect(html).toContain('Retry')
   })
 })

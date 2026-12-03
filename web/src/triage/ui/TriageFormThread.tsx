@@ -26,10 +26,27 @@ export type TriageFormThreadData = {
   readonly onOpenAttachment: (attachmentId: string) => Promise<void>
 }
 
+/** Load state of the form submission shown on the intake detail. */
+export type TriageFormThreadState =
+  | {
+      /** The submission is still loading. */
+      readonly kind: 'loading'
+    }
+  | {
+      /** The submission could not be loaded; answers and replies are not known to be empty. */
+      readonly kind: 'error'
+      /** Loads the submission again. */
+      readonly onRetry: () => void
+    }
+  | ({
+      /** The submission loaded. */
+      readonly kind: 'ready'
+    } & TriageFormThreadData)
+
 /** Props accepted by {@link TriageFormThread}. */
 export type TriageFormThreadProps = {
-  /** Conversation and attachments to render. */
-  readonly thread: TriageFormThreadData
+  /** Submission content, or its load state. */
+  readonly thread: TriageFormThreadState
   /** Locale used for timestamps. */
   readonly locale: Locale
   /** Translator for labels. */
@@ -59,6 +76,27 @@ const directionLabelKeys: Record<RequestSubmissionMessage['direction'], MessageK
 export function TriageFormThread({ locale, t, thread }: TriageFormThreadProps) {
   const [openingAttachmentId, setOpeningAttachmentId] = useState<string>()
   const [failedAttachmentId, setFailedAttachmentId] = useState<string>()
+  if (thread.kind === 'loading') {
+    return (
+      <p className="text-sm font-semibold text-[var(--workbench-muted)]" data-testid="triage-form-thread" role="status">
+        {t('triage.formThread.loading')}
+      </p>
+    )
+  }
+  if (thread.kind === 'error') {
+    return (
+      <div
+        className="flex flex-wrap items-center gap-3 rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm font-semibold text-fg-red-700"
+        data-testid="triage-form-thread"
+        role="alert"
+      >
+        <span>{t('triage.formThread.loadError')}</span>
+        <button className="workbench-button-secondary min-h-11 px-3" onClick={thread.onRetry} type="button">
+          {t('triage.formThread.retry')}
+        </button>
+      </div>
+    )
+  }
   if (thread.answers.length === 0 && thread.attachments.length === 0 && thread.messages.length === 0) {
     return null
   }

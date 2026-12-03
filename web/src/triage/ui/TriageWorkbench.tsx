@@ -18,7 +18,7 @@ import type { TriageEntryView } from '../model/triageView'
 import { TriageEntryDetail } from './TriageEntryDetail'
 import type { WorkItemPersonOption } from '../../work-items/ui/WorkItemFieldsEditor'
 import { TriageQueue } from './TriageQueue'
-import type { TriageFormThreadData } from './TriageFormThread'
+import type { TriageFormThreadState } from './TriageFormThread'
 import { TriageSettingsPanel } from './TriageSettingsPanel'
 
 /** Props accepted by the complete Team triage workbench, including queue, detail, and mutation state. */
@@ -42,7 +42,7 @@ export type TriageWorkbenchProps = {
   /** Mapped custom field values loaded from a form-backed Request submission. */
   readonly initialAcceptCustomFieldValues?: Readonly<Record<string, CustomFieldValue>>
   /** Requester conversation and attachments of the selected form-backed request. */
-  readonly formThread?: TriageFormThreadData
+  readonly formThread?: TriageFormThreadState
   /** Active queue or settings surface. */
   readonly routeView: TriageRouteView
   /** Visible permission-safe queue entries. */

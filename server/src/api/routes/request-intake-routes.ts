@@ -1387,6 +1387,10 @@ export function registerRequestIntakeRoutes(routeApp: Hono): void {
 
   routeApp.route('/', createTriageRouter({
     getTriage: () => workItemDependencies.triage,
+    readFormSubmission: (workspaceId, submissionId) =>
+      workItemDependencies.requestIntake.getSubmission(workspaceId, submissionId),
+    createFormAttachmentAccess: (workspaceId, submissionId, attachmentId) =>
+      workItemDependencies.requestIntake.createAttachmentAccess(workspaceId, submissionId, attachmentId),
     requireTeamAccess: requireTriageTeamAccess,
     requireWorkItemAccess: requireTriageWorkItemAccess,
     readJson,

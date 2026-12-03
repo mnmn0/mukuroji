@@ -5,10 +5,10 @@ import { useCustomers } from '../../customers/queries/useCustomers'
 import { aiAssistanceUiEnabled } from '../../features/ai-assistance/model/aiAssistanceRollout'
 import { isActiveProjectAssignmentCandidate } from '../../projects/api/members'
 import { useTeamProjectMembers } from '../../projects/queries/useProjectMembers'
-import { createRequestAttachmentAccess } from '../../requests/api/attachments'
+import { createTriageFormAttachmentAccess } from '../../requests/api/attachments'
 import { normalizeRequestSubmission } from '../../requests/model/requestForm'
 import { createMappedConversionCustomFieldValues } from '../../requests/model/requestConversion'
-import { useRequestSubmission } from '../../requests/queries/useRequestIntakeQueries'
+import { useTriageFormSubmission } from '../../requests/queries/useRequestIntakeQueries'
 import { createMutationRequestRunner } from '../../shared/api/mutationHeaders'
 import { createTranslator } from '../../shared/i18n/i18n'
 import { TriageApiError } from '../../triage/api'
@@ -27,7 +27,7 @@ import {
   useTriageQueue,
   useTriageSettings,
 } from '../../triage/queries/useTriageQueries'
-import type { TriageFormThreadData } from '../../triage/ui/TriageFormThread'
+import type { TriageFormThreadState } from '../../triage/ui/TriageFormThread'
 import { TriageWorkbench } from '../../triage/ui/TriageWorkbench'
 import { resolveWorkItemPersonOptions } from '../../work-items/model/workItemDisplay'
 import { useWorkItemConfiguration } from '../../work-items/queries/useWorkItemConfigurations'
@@ -88,9 +88,11 @@ export function TeamTriagePage() {
   const formSubmissionId = selectedEntry?.entry.source.kind === 'form'
     ? selectedEntry.entry.source.submissionId
     : undefined
-  const formSubmissionQuery = useRequestSubmission(
+  const formEntryId = formSubmissionId ? selectedEntry?.entry.id : undefined
+  const formSubmissionQuery = useTriageFormSubmission(
     workspace.accessToken,
-    formSubmissionId,
+    teamId,
+    formEntryId,
     workspace.canLoadWorkspaceData &&
       Boolean(activeTeam) &&
       routeState.view === 'queue' &&
@@ -98,21 +100,32 @@ export function TeamTriagePage() {
   )
   const attachmentRunner = useRef(createMutationRequestRunner()).current
   const formSubmission = formSubmissionQuery.data
+  const formSubmissionError = formSubmissionQuery.error
+  const isFormSubmissionLoading = formSubmissionQuery.isLoading
+  const retryFormSubmission = formSubmissionQuery.mutate
   const accessToken = workspace.accessToken
-  const formThread = useMemo<TriageFormThreadData | undefined>(() => {
-    if (!formSubmission || !accessToken || formSubmission.id !== formSubmissionId) return undefined
+  const formThread = useMemo<TriageFormThreadState | undefined>(() => {
+    if (!formEntryId || !accessToken || !teamId) return undefined
+    if (formSubmissionError) {
+      return { kind: 'error', onRetry: () => void retryFormSubmission() }
+    }
+    if (!formSubmission || formSubmission.id !== formSubmissionId) {
+      return isFormSubmissionLoading ? { kind: 'loading' } : undefined
+    }
     const normalized = normalizeRequestSubmission(formSubmission)
     return {
+      kind: 'ready',
       answers: normalized.answers,
       attachments: formSubmission.attachments,
       formDefaultLocale: normalized.formDefaultLocale,
       messages: formSubmission.messages,
       onOpenAttachment: async (attachmentId) => {
         const access = await attachmentRunner.run(
-          `request-attachment-access:${formSubmission.id}:${attachmentId}`,
-          `${formSubmission.id}:${attachmentId}`,
-          (context) => createRequestAttachmentAccess(
-            formSubmission.id,
+          `triage-form-attachment-access:${formEntryId}:${attachmentId}`,
+          `${formEntryId}:${attachmentId}`,
+          (context) => createTriageFormAttachmentAccess(
+            teamId,
+            formEntryId,
             attachmentId,
             accessToken,
             context,
@@ -121,7 +134,17 @@ export function TeamTriagePage() {
         openInNewTab(access.url)
       },
     }
-  }, [accessToken, attachmentRunner, formSubmission, formSubmissionId])
+  }, [
+    accessToken,
+    attachmentRunner,
+    formEntryId,
+    formSubmission,
+    formSubmissionError,
+    formSubmissionId,
+    isFormSubmissionLoading,
+    retryFormSubmission,
+    teamId,
+  ])
   const initialAcceptCustomFieldValues = useMemo(
     () => createMappedConversionCustomFieldValues(
       formSubmissionQuery.data

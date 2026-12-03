@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, test } from 'bun:test'
 import {
-  createRequestAttachmentAccess,
+  createTriageFormAttachmentAccess,
   getPublicRequestForm,
   getRequestForm,
   getRequestFormManagementScopes,
@@ -69,10 +69,16 @@ describe('request admin API', () => {
       { expiresAt: '2026-07-16T03:00:00.000Z', url: 'https://files.example/signed' },
     ])
 
-    await createRequestAttachmentAccess('submission/1', 'attachment/1', 'access-token', mutationContext)
+    await createTriageFormAttachmentAccess(
+      'team/1',
+      'triage_submission/1',
+      'attachment/1',
+      'access-token',
+      mutationContext,
+    )
 
     expect(requests[0]?.url).toBe(
-      '/api/request-submissions/submission%2F1/attachments/attachment%2F1/access',
+      '/api/teams/team%2F1/triage-entries/triage_submission%2F1/form-submission/attachments/attachment%2F1/access',
     )
     expect(requests[0]?.init.method).toBe('POST')
     expect(new Headers(requests[0]?.init.headers).get('Idempotency-Key')).toBe(

@@ -8,11 +8,17 @@ const requestsApiBaseUrl = resolveApiBaseUrl()
 const defaultRequestApiErrorMessage = 'Unable to complete the request intake operation.'
 
 /**
- * Request submission の versioned answer、thread、trace を取得します。
+ * Loads the stored form submission behind a Team intake entry, authorized by the Team's intake
+ * read access (ADR 0138).
+ *
+ * @param teamId - Team that owns the intake entry.
+ * @param entryId - Form-sourced intake entry.
+ * @param accessToken - Access token for the API.
+ * @returns The submission with full answers, messages, and attachment metadata.
  */
-export function getRequestSubmission(submissionId: string, accessToken: string) {
+export function getTriageFormSubmission(teamId: string, entryId: string, accessToken: string) {
   return requestJson<RequestSubmission>(
-    `${requestsApiBaseUrl}/request-submissions/${encodeURIComponent(submissionId)}`,
+    `${requestsApiBaseUrl}/teams/${encodeURIComponent(teamId)}/triage-entries/${encodeURIComponent(entryId)}/form-submission`,
     { accessToken },
   )
 }

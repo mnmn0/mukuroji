@@ -6,7 +6,7 @@ import {
   getRequestFormManagementScopes,
   getRequestForms,
 } from '../api/forms'
-import { getRequestSubmission } from '../api/submissions'
+import { getTriageFormSubmission } from '../api/submissions'
 import { getMyRequest, getMyRequests } from '../api/myRequests'
 
 const requestIntakeQueryConfig = {
@@ -34,26 +34,28 @@ export function useRequestForms(accessToken?: string, enabled = true) {
 }
 
 /**
- * 選択中の Request submission を取得します。
+ * Loads the form submission behind the selected Team intake entry.
  *
- * @param accessToken - Request API の access token です。
- * @param submissionId - 取得対象の submission ID です。
- * @param enabled - Queue view を表示しているかどうかです。
- * @returns Request submission 詳細の SWR state です。
+ * @param accessToken - Access token for the API.
+ * @param teamId - Team that owns the intake entry.
+ * @param entryId - Form-sourced intake entry, or undefined for other sources.
+ * @param enabled - Whether the detail view is showing a fully visible form entry.
+ * @returns SWR state for the submission.
  */
-export function useRequestSubmission(
+export function useTriageFormSubmission(
   accessToken: string | undefined,
-  submissionId: string | undefined,
+  teamId: string | undefined,
+  entryId: string | undefined,
   enabled = true,
 ) {
-  const key = accessToken && submissionId && enabled
-    ? ['request-submission', accessToken, submissionId] as const
+  const key = accessToken && teamId && entryId && enabled
+    ? ['triage-form-submission', accessToken, teamId, entryId] as const
     : null
 
   return useSWR(
     key,
-    ([, token, currentSubmissionId]) =>
-      getRequestSubmission(currentSubmissionId, token),
+    ([, token, currentTeamId, currentEntryId]) =>
+      getTriageFormSubmission(currentTeamId, currentEntryId, token),
     requestIntakeQueryConfig,
   )
 }

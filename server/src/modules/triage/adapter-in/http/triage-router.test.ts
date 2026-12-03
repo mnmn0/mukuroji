@@ -247,6 +247,53 @@ function createDependencies(
   }
 }
 
+describe('triage form submission routes (ADR 0138)', () => {
+  const formEntry = (visibility: TriageEntry['permission']['visibility'] = 'full'): TriageEntry => ({
+    ...createEntry(visibility, 'triage_submission-1'),
+    source: { kind: 'form', sourceId: 'submission-1', formId: 'form-1', submissionId: 'submission-1' },
+  })
+
+  test('reads the submission and attachment access through Team triage read access', async () => {
+    const reads: string[] = []
+    const accesses: string[] = []
+    const { router } = createDependencies(formEntry(), undefined, undefined, {
+      readFormSubmission: async (workspaceId, submissionId) => {
+        reads.push(`${workspaceId}:${submissionId}`)
+        return { id: submissionId }
+      },
+      createFormAttachmentAccess: async (workspaceId, submissionId, attachmentId) => {
+        accesses.push(`${workspaceId}:${submissionId}:${attachmentId}`)
+        return { url: 'https://files.example/signed' }
+      },
+    })
+
+    const read = await router.request('/api/teams/support/triage-entries/triage_submission-1/form-submission')
+    const access = await router.request(
+      '/api/teams/support/triage-entries/triage_submission-1/form-submission/attachments/attachment-1/access',
+      { method: 'POST' },
+    )
+
+    expect(read.status).toBe(200)
+    expect(access.status).toBe(200)
+    expect(reads).toEqual(['workspace-1:submission-1'])
+    expect(accesses).toEqual(['workspace-1:submission-1:attachment-1'])
+  })
+
+  test('hides submissions for non-form, restricted, or other-Team entries', async () => {
+    const readFormSubmission = async () => ({ id: 'submission-1' })
+    const chat = createDependencies(createEntry('full'), undefined, undefined, { readFormSubmission })
+    const restricted = createDependencies(formEntry('denied'), undefined, undefined, { readFormSubmission })
+
+    expect((await chat.router.request('/api/teams/support/triage-entries/triage-1/form-submission')).status).toBe(404)
+    expect((await restricted.router.request(
+      '/api/teams/support/triage-entries/triage_submission-1/form-submission',
+    )).status).toBe(404)
+    expect((await restricted.router.request(
+      '/api/teams/other/triage-entries/triage_submission-1/form-submission',
+    )).status).toBe(404)
+  })
+})
+
 describe('triage HTTP router', () => {
   test('passes authenticated context to atomic accept-create orchestration', async () => {
     const { actions, router } = createDependencies(createEntry())

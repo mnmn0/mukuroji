@@ -31,7 +31,7 @@ import {
   triageDecisionShortcuts,
   type TriageDecision,
 } from '../model/decisions'
-import { TriageFormThread, type TriageFormThreadData } from './TriageFormThread'
+import { TriageFormThread, type TriageFormThreadState } from './TriageFormThread'
 import {
   resolveTriageActionShortcut,
   type TriageActionMode,
@@ -78,8 +78,8 @@ export type TriageEntryDetailProps = {
   readonly workItemPersonOptions?: readonly WorkItemPersonOption[]
   /** Mapped custom field values loaded from a form-backed Request submission. */
   readonly initialAcceptCustomFieldValues?: Readonly<Record<string, CustomFieldValue>>
-  /** Requester conversation and attachments of a form-backed request, when readable. */
-  readonly formThread?: TriageFormThreadData
+  /** Full answers, conversation, and attachments of a form-backed request, or their load state. */
+  readonly formThread?: TriageFormThreadState
   /** Selected permission-safe entry view. */
   readonly view?: TriageEntryView
   /** Work Item configuration used to label an accepted canonical Work Item. */
