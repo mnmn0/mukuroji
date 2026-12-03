@@ -221,7 +221,7 @@ export async function preflightProjectTemplateWorkItems(
 export async function createProjectTemplateWorkItems(
   c: Context,
   principal: WorkspacePrincipal,
-  application: AutomationTemplateApplication,
+  application: Pick<AutomationTemplateApplication, 'id'>,
   teamId: string,
   projectId: string,
   workItems: readonly ExpandedProjectTemplateWorkItem[],
@@ -404,7 +404,7 @@ async function createTemplateWorkItemRanks(
 async function placeTemplateWorkItem(
   c: Context,
   principal: WorkspacePrincipal,
-  application: AutomationTemplateApplication,
+  application: Pick<AutomationTemplateApplication, 'id'>,
   teamId: string,
   childId: string,
   parentId: string | undefined,

@@ -152,6 +152,42 @@ function readProjectRoute(c: Context) {
 }
 
 /**
+ * Saves the charter of a Project created from a precedent, naming that precedent (#865, ADR 0136).
+ *
+ * The caller already created the Project, so it is authorized as its creator; the write uses the
+ * same ports and fences as the charter route.
+ *
+ * @param c - Hono request context used for audit metadata.
+ * @param principal - Caller that created the Project.
+ * @param teamId - Team that owns the Project.
+ * @param projectId - The new Project.
+ * @param body - Charter replacement with its expected revision.
+ * @param precedentProjectId - Past Project of the same Team the Project was created from.
+ * @returns The committed charter state.
+ */
+export async function saveProjectCharterFromPrecedent(
+  c: Context,
+  principal: WorkspacePrincipal,
+  teamId: string,
+  projectId: string,
+  body: unknown,
+  precedentProjectId: string,
+) {
+  return await updateProjectCharterUseCase(
+    {
+      store: workspaceDependencies.projectDirectory,
+      resolvePerson: resolveCharterPerson,
+      projectSearchDocument: projectCharterSearchDocumentBestEffort,
+      callerAuthorization: createCharterCallerAuthorization(principal),
+    },
+    { workspaceId: principal.directoryId, teamId, projectId },
+    body,
+    (update) => createApiMutationContext(c, principal, update),
+    { projectId: precedentProjectId },
+  )
+}
+
+/**
  * Requires a Workspace administrator or a manager of the Project.
  *
  * @param principal - Authenticated Workspace principal.

@@ -32,8 +32,12 @@
    なければ実績の日付が重なる手順へ置き、近況（Project の update）は日付だけで置く。どこにも入らないものは「手順の外」に残す。
    成果物は Work Item に残ったリンク（1 Project あたり 200 件まで読む）。当時のメンバーは Workspace の在籍（利用停止・期限切れなら
    在籍なし）を添える。権限は Team と Project の viewer で、Team の Work Item が WBS の上限を超えると WBS なしで並べて `incomplete` を返す。
-7. 「同じ手順で新規作成」のために、charter に `precedentProjectId`（同じ Team の元 Project）を足す（後続の PR）。
-   元の Project は変えない。
+7. 「同じ手順で新規作成」（`POST /api/teams/{teamId}/projects/{projectId}/precedent/copies`、Idempotency-Key 必須）は、Project の作成と同じく
+   Workspace 管理者だけが使える。選んだ手順を当時かかった稼働日数のまま開始日から順に並べ（実績の日付がない手順・タスクは 1 日）、
+   Project テンプレートの WBS 作成（`createProjectTemplateWorkItems`）を流用して提案中（`proposed`）の Project に作る。
+   charter には `precedentProjectId`（同じ Team の元 Project）、元の目的とタグ、開始・終了予定日、画面で先に入れた教訓を含む説明を保存する。
+   `precedentProjectId` は作成のときだけ設定し、以後の charter 編集は前の値を保つ。元の Project は変えない。
+   同じ Idempotency-Key の再送は同じ Project を作り終える。受け入れ条件と PR のリンクが残っているタスクは手順の画面で「任せられる」と示す。
 
 ## 検討した選択肢
 

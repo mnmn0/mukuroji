@@ -98,6 +98,7 @@ export type UpdateProjectCharterPorts<TFence, TAudit> = {
  * @param scope - Project whose charter is replaced; the caller already authorized it.
  * @param body - Untrusted request body.
  * @param auditContext - Builds the audit context of the request.
+ * @param precedent - Past Project a new Project is created from; omitted, the stored precedent is kept.
  * @returns The committed charter state.
  */
 export async function updateProjectCharterUseCase<TFence, TAudit>(
@@ -105,9 +106,14 @@ export async function updateProjectCharterUseCase<TFence, TAudit>(
   scope: ProjectCharterScope,
   body: unknown,
   auditContext: (update: Record<string, unknown>) => TAudit,
+  precedent?: { projectId: string },
 ): Promise<ProjectCharterState> {
   const update = readProjectCharterUpdate(body)
   if (!update.ok) throw new ProjectDataError(400, update.code, update.message)
+  // Only a Project created from a precedent names one; an ordinary edit keeps what is stored. The
+  // write is compare-and-swap on the revision, so the value read here is the one being replaced.
+  const precedentProjectId = precedent?.projectId ??
+    (await ports.store.getProjectCharter(scope.workspaceId, scope.teamId, scope.projectId)).charter.precedentProjectId
   const resolve = (userId: string | undefined) =>
     userId === undefined ? undefined : ports.resolvePerson(scope.workspaceId, userId)
   const [owner, sponsor] = await Promise.all([
@@ -117,7 +123,7 @@ export async function updateProjectCharterUseCase<TFence, TAudit>(
   const charter = createProjectCharter(update.value, {
     ...(owner === undefined ? {} : { owner: owner.person }),
     ...(sponsor === undefined ? {} : { sponsor: sponsor.person }),
-  })
+  }, precedentProjectId)
   // One fence per member: DynamoDB rejects a transaction naming one item twice. The caller's own
   // membership fence already pins the caller as an active member, so it covers the caller as a
   // charter person too.
@@ -137,7 +143,12 @@ export async function updateProjectCharterUseCase<TFence, TAudit>(
     scope.projectId,
     update.value.expectedRevision,
     charter,
-    auditContext({ teamId: scope.teamId, projectId: scope.projectId, ...update.value }),
+    auditContext({
+      teamId: scope.teamId,
+      projectId: scope.projectId,
+      ...update.value,
+      ...(precedent ? { precedentProjectId: precedent.projectId } : {}),
+    }),
     personFences,
     [...ports.callerAuthorization.fences],
   )

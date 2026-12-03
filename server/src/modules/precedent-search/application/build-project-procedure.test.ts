@@ -29,6 +29,7 @@ function workItem(
     statusCategory: 'completed',
     assigneeKey: 'owner@example.com',
     contributorKeys: [],
+    hasAcceptanceCriteria: false,
     ...overrides,
   }
 }
@@ -59,7 +60,7 @@ describe('buildProjectProcedure', () => {
       workItems: [
         workItem('root', null, 0),
         workItem('design', 'root', 1),
-        workItem('design-a', 'design', 2, { actualStartDate: '2026-05-10', actualEndDate: '2026-05-20' }),
+        workItem('design-a', 'design', 2, { actualStartDate: '2026-05-10', actualEndDate: '2026-05-20', hasAcceptanceCriteria: true }),
         workItem('plan', 'root', 1, { actualStartDate: '2026-05-01', actualEndDate: '2026-05-05' }),
         workItem('later', 'root', 1),
       ],
@@ -74,7 +75,8 @@ describe('buildProjectProcedure', () => {
       href: '/projects/billing/issues?teamId=core&issueId=design',
       deliverables: [{ url: 'https://github.com/acme/app/pull/1', title: 'PR 1', workItemId: 'design-a' }],
     })
-    expect(design?.done.map((done) => done.workItemId)).toEqual(['design-a'])
+    expect(design?.done).toEqual([expect.objectContaining({ workItemId: 'design-a', agentReady: true })])
+    expect(plan?.done[0]?.agentReady).toBeUndefined()
   })
 
   test('places records by the Work Items they name, then by date, and keeps the rest unplaced', () => {

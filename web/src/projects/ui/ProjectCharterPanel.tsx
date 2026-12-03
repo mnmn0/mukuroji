@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react'
+import { Link } from 'react-router'
 import {
   PROJECT_LIFECYCLE_TRANSITIONS,
   type ProjectCharter,
@@ -253,6 +254,19 @@ export function ProjectCharterPanel({
           </span>
         </div>
       </div>
+
+      {state.charter.precedentProjectId ? (
+        <p className="text-sm font-medium text-fg-505967">
+          {t('projects.charter.precedent')}{' '}
+          <Link
+            className="font-semibold text-[var(--workbench-primary-text)] underline-offset-2 hover:underline"
+            data-testid="project-charter-precedent"
+            to={`/projects/${encodeURIComponent(state.charter.precedentProjectId)}/precedent?${new URLSearchParams({ teamId: state.teamId }).toString()}`}
+          >
+            {t('projects.charter.precedent.open')}
+          </Link>
+        </p>
+      ) : null}
 
       {state.lifecycleState === 'closed' ? (
         <p className="rounded-md border border-slate-200 bg-slate-50 px-3 py-2 text-sm font-semibold text-fg-slate-700">

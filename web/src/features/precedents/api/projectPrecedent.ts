@@ -1,5 +1,7 @@
 import {
   PROJECT_PRECEDENT_SCHEMA_VERSION,
+  type CreateProjectFromPrecedentRequest,
+  type CreateProjectFromPrecedentResponse,
   PROJECT_RAID_ENTRY_KINDS,
   type PlanningHealth,
   type ProjectPrecedentDecision,
@@ -14,6 +16,7 @@ import {
   type WorkflowStatusCategory,
 } from '@mukuroji/contracts'
 import { resolveApiBaseUrl } from '../../../shared/api/apiBaseUrl'
+import { createMutationHeaders, type MutationRequestContext } from '../../../shared/api/mutationHeaders'
 import { isNonnegativeSafeInteger, isRecord, isStringArray } from '../../../shared/api/jsonValidation'
 import { isSafeApplicationPath } from '../../../shared/routing/applicationPath'
 
@@ -74,6 +77,58 @@ export async function getProjectPrecedent(
     throw new ProjectPrecedentApiError(response.status, 'The past Project response was malformed.')
   }
   return parseProjectPrecedentResponse(body)
+}
+
+/**
+ * Creates a proposed Project with the chosen steps of a past Project (#865). Only Workspace
+ * administrators may, as for any new Project.
+ *
+ * @param accessToken - Access token of the member.
+ * @param teamId - Team that owns the past Project.
+ * @param projectId - The past Project.
+ * @param request - Name, start date, chosen steps, and description.
+ * @param context - Idempotency key and correlation ID shared by retries of the same submission.
+ * @returns The new Project.
+ */
+export async function createProjectFromPrecedent(
+  accessToken: string,
+  teamId: string,
+  projectId: string,
+  request: CreateProjectFromPrecedentRequest,
+  context: MutationRequestContext,
+): Promise<CreateProjectFromPrecedentResponse> {
+  let response: Response
+  try {
+    response = await fetch(
+      `${projectPrecedentApiBaseUrl}/teams/${encodeURIComponent(teamId)}/projects/${encodeURIComponent(projectId)}/precedent/copies`,
+      {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${accessToken}`,
+          'Content-Type': 'application/json',
+          ...createMutationHeaders(context),
+        },
+        body: JSON.stringify(request),
+      },
+    )
+  } catch {
+    throw new ProjectPrecedentApiError(0, 'The new Project could not be created.')
+  }
+  if (!response.ok) throw new ProjectPrecedentApiError(response.status, 'The new Project could not be created.')
+  let body: unknown
+  try {
+    body = await response.json()
+  } catch {
+    throw new ProjectPrecedentApiError(response.status, 'The new Project response was malformed.')
+  }
+  if (!isRecord(body) || !isNonnegativeSafeInteger(body.workItemCount)) return malformed()
+  return {
+    teamId: text(body.teamId),
+    projectId: text(body.projectId),
+    name: text(body.name),
+    href: appPath(body.href),
+    workItemCount: body.workItemCount,
+  }
 }
 
 /**
@@ -239,7 +294,7 @@ function parseStep(value: unknown): ProjectPrecedentStep {
  * @returns The Work Item.
  */
 function parseWorkItem(value: unknown): ProjectPrecedentWorkItem {
-  if (!isRecord(value)) return malformed()
+  if (!isRecord(value) || (value.agentReady !== undefined && value.agentReady !== true)) return malformed()
   const actualStartDate = optionalText(value.actualStartDate)
   const actualEndDate = optionalText(value.actualEndDate)
   return {
@@ -249,6 +304,7 @@ function parseWorkItem(value: unknown): ProjectPrecedentWorkItem {
     statusCategory: oneOf(value.statusCategory, STATUS_CATEGORIES),
     ...(actualStartDate ? { actualStartDate } : {}),
     ...(actualEndDate ? { actualEndDate } : {}),
+    ...(value.agentReady === true ? { agentReady: true as const } : {}),
   }
 }
 

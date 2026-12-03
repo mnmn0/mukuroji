@@ -1,4 +1,9 @@
-import type { PrecedentSearchResponse, ProjectPrecedentResponse } from '@mukuroji/contracts'
+import type {
+  CreateProjectFromPrecedentResponse,
+  PrecedentSearchResponse,
+  ProjectCharterState,
+  ProjectPrecedentResponse,
+} from '@mukuroji/contracts'
 import { afterEach, expect, test } from 'bun:test'
 import { createApiTestHarness } from './test-support/api-test-harness'
 
@@ -174,4 +179,62 @@ test('refuses a Team the caller cannot read and answers 404 for a Project outsid
   resetTestApp()
   configureFakeProjectClients(true, { role: 'viewer', workspaceRole: 'member', teamProjects })
   expect((await request('/api/teams/core-team/projects/elsewhere/precedent', 'GET')).status).toBe(404)
+})
+
+test('creates a proposed Project with the chosen steps of a precedent and keeps the link across charter edits', async () => {
+  const createdProjects: Record<string, unknown>[] = []
+  configureFakeProjectClients(true, {
+    role: 'manager',
+    workspaceRole: 'admin',
+    projectCreateHook: (input) => {
+      createdProjects.push(input)
+    },
+  })
+  const { projectId } = await readFakeProject()
+  const procedure = await (await request(`/api/teams/core-team/projects/${projectId}/precedent`, 'GET')).json() as ProjectPrecedentResponse
+  const [firstStep] = procedure.steps
+  if (!firstStep) throw new Error('The fake Project has no step.')
+  const body = {
+    name: 'Billing again',
+    startDate: '2027-01-04',
+    stepWorkItemIds: [firstStep.workItemId],
+    description: 'Lessons: freeze tokens first.',
+  }
+
+  const created = await request(`/api/teams/core-team/projects/${projectId}/precedent/copies`, 'POST', body, 'copy-1')
+  expect(created.status).toBe(201)
+  const copy = await created.json() as CreateProjectFromPrecedentResponse
+  expect(copy).toMatchObject({ teamId: 'core-team', name: 'Billing again' })
+  expect(copy.workItemCount).toBeGreaterThan(0)
+  expect(copy.href).toBe(`/projects/${copy.projectId}/overview?teamId=core-team`)
+
+  const replay = await request(`/api/teams/core-team/projects/${projectId}/precedent/copies`, 'POST', body, 'copy-1')
+  expect(replay.status).toBe(201)
+  expect((await replay.json() as CreateProjectFromPrecedentResponse).projectId).toBe(copy.projectId)
+
+  const charterPath = `/api/teams/core-team/projects/${copy.projectId}/charter`
+  const charter = await (await request(charterPath, 'GET')).json() as ProjectCharterState
+  expect(createdProjects[0]).toMatchObject({ name: 'Billing again', lifecycleState: 'proposed' })
+  expect(charter.charter).toMatchObject({
+    precedentProjectId: projectId,
+    description: 'Lessons: freeze tokens first.',
+    plannedStartDate: '2027-01-04',
+  })
+  const edited = await request(charterPath, 'PUT', {
+    expectedRevision: charter.revision,
+    charter: { description: 'Edited', tags: [], repositoryUrls: [] },
+  })
+  expect(edited.status).toBe(200)
+  expect((await edited.json() as ProjectCharterState).charter.precedentProjectId).toBe(projectId)
+})
+
+test('refuses a precedent copy from a member who cannot create Projects, or with an unknown step', async () => {
+  configureFakeProjectClients(true, { role: 'manager', workspaceRole: 'member' })
+  const { projectId } = await readFakeProject()
+  const body = { name: 'Again', startDate: '2027-01-04', stepWorkItemIds: ['missing'] }
+  expect((await request(`/api/teams/core-team/projects/${projectId}/precedent/copies`, 'POST', body, 'copy-2')).status).toBe(403)
+  resetTestApp()
+  configureFakeProjectClients(true, { role: 'manager', workspaceRole: 'admin' })
+  expect((await request(`/api/teams/core-team/projects/${projectId}/precedent/copies`, 'POST', body, 'copy-3')).status).toBe(400)
+  expect((await request(`/api/teams/core-team/projects/${projectId}/precedent/copies`, 'POST', body)).status).toBe(400)
 })

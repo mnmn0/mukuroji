@@ -5882,6 +5882,35 @@ test.describe('authenticated task page', () => {
     await expect(page).toHaveURL('/precedents')
   })
 
+  test('過去のプロジェクトの手順から、選んだ手順と教訓で提案中の Project を作って開く', async ({ page }) => {
+    await page.route('**/teams/core-team/projects/billing-redesign/precedent', (route) => route.fulfill({ json: projectPrecedentFixture }))
+    const copies: unknown[] = []
+    await page.route('**/teams/core-team/projects/billing-redesign/precedent/copies', async (route) => {
+      copies.push(route.request().postDataJSON())
+      expect(route.request().headers()['idempotency-key']).toBeTruthy()
+      await route.fulfill({
+        status: 201,
+        json: { teamId: 'core-team', projectId: 'refero', name: '請求画面の移行 2', href: '/projects/refero/overview?teamId=core-team', workItemCount: 4 },
+      })
+    })
+    await page.goto('/projects/billing-redesign/precedent?teamId=core-team')
+
+    const form = page.getByRole('region', { name: '同じ手順で新規作成' })
+    await expect(form.getByRole('textbox', { name: /説明/ })).toHaveValue(/前例「請求画面のデザイン移行」の教訓\n- 変える: 画面を移す前にデザイントークンを固める/)
+    await form.getByRole('checkbox', { name: /画面の棚卸し/ }).uncheck()
+    await form.getByRole('textbox', { name: '新しい Project の名前' }).fill('請求画面の移行 2')
+    await form.getByLabel('開始日').fill('2027-01-04')
+    await form.getByRole('button', { name: '提案中の Project を作る' }).click()
+
+    await expect(page).toHaveURL('/projects/refero/overview?teamId=core-team')
+    expect(copies).toEqual([{
+      name: '請求画面の移行 2',
+      startDate: '2027-01-04',
+      stepWorkItemIds: ['wi-200'],
+      description: '前例「請求画面のデザイン移行」の教訓\n- 変える: 画面を移す前にデザイントークンを固める\n- 続ける: 毎週金曜に小さく出す',
+    }])
+  })
+
   test('タスク画面で検索、ステータス絞り込み、行選択が動作する', async ({ page }) => {
     await page.goto('/projects/refero/issues')
 

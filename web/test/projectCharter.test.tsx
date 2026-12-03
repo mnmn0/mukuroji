@@ -1,6 +1,7 @@
 import { describe, expect, test } from 'bun:test'
 import type { ProjectCharterState } from '@mukuroji/contracts'
 import { renderToStaticMarkup } from 'react-dom/server'
+import { MemoryRouter } from 'react-router'
 import type { ProjectDirectoryTeam } from '../src/projects/api/directory'
 import {
   createProjectCharterDraftStore,
@@ -145,19 +146,31 @@ function renderPanel(
   permissions: { canEdit: boolean; canDecideProposal: boolean },
 ) {
   return renderToStaticMarkup(
-    <ProjectCharterPanel
-      {...permissions}
-      members={[{ id: 'sato@example.com', email: 'sato@example.com', name: '佐藤 花子', role: 'manager' }]}
-      state={state}
-      t={createTranslator('ja')}
-      onReload={() => undefined}
-      onSave={async () => undefined}
-      onTransition={async () => undefined}
-    />,
+    <MemoryRouter>
+      <ProjectCharterPanel
+        {...permissions}
+        members={[{ id: 'sato@example.com', email: 'sato@example.com', name: '佐藤 花子', role: 'manager' }]}
+        state={state}
+        t={createTranslator('ja')}
+        onReload={() => undefined}
+        onSave={async () => undefined}
+        onTransition={async () => undefined}
+      />
+    </MemoryRouter>,
   )
 }
 
 describe('ProjectCharterPanel', () => {
+  test('links a Project created from a precedent to the original steps', () => {
+    const html = renderPanel(
+      createState({ charter: { tags: [], repositoryUrls: [], precedentProjectId: 'billing-redesign' } }),
+      { canEdit: false, canDecideProposal: false },
+    )
+
+    expect(html).toContain('href="/projects/billing-redesign/precedent?teamId=core-team"')
+    expect(html).toContain('元の手順を見る')
+  })
+
   test('offers the allowed lifecycle transitions to an editor', () => {
     const html = renderPanel(createState(), { canEdit: true, canDecideProposal: false })
 
