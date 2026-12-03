@@ -33,6 +33,14 @@ type ProjectPermissionsPanelProps = {
    */
   errorMessage?: string
   /**
+   * Message shown in place of the member list when the list failed to load.
+   */
+  loadErrorMessage?: string
+  /**
+   * Loads the member list again after a failed load.
+   */
+  onRetryLoad?: () => void
+  /**
    * Locale used to format access end dates.
    */
   locale: Locale
@@ -159,6 +167,8 @@ export function ProjectPermissionsPanel({
   projectId,
   projectName,
   errorMessage,
+  loadErrorMessage,
+  onRetryLoad,
   locale,
   now = new Date(),
   isLoading,
@@ -392,6 +402,15 @@ export function ProjectPermissionsPanel({
           <p className="px-4 py-7 text-sm font-medium text-fg-5f6874">
             {t('workspace.permissions.loading')}
           </p>
+        ) : loadErrorMessage ? (
+          <div className="grid justify-items-start gap-3 px-4 py-7" data-testid="permissions-load-error" role="alert">
+            <p className="text-sm font-semibold text-fg-red-700">{loadErrorMessage}</p>
+            {onRetryLoad ? (
+              <button className="workbench-button" type="button" onClick={onRetryLoad}>
+                {t('workspace.permissions.retry')}
+              </button>
+            ) : null}
+          </div>
         ) : (
           <div className="grid divide-y divide-tone-e4e7ec">
             {members.map((member) => {
