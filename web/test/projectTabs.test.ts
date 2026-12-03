@@ -15,6 +15,8 @@ describe('resolveProjectTabsTarget', () => {
 
   test('falls back to the only Team that lists the Project when the query names none', () => {
     expect(resolveProjectTabsTarget(teams, 'refero', undefined)?.team.id).toBe('core')
+    expect(resolveProjectTabsTarget(teams, 'refero', '')?.team.id).toBe('core')
+    expect(resolveProjectTabsTarget(teams, 'shared', '')).toBeUndefined()
   })
 
   test('resolves nothing for a Project several Teams list, or a Team that does not list it', () => {
