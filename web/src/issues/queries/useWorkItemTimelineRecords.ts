@@ -12,6 +12,10 @@ export type WorkItemTimelineRecords = {
   runs?: readonly AgentRunView[]
   /** Time entries the viewer may read on the Work Item over the last year. */
   timeEntries?: readonly TimeEntry[]
+  /** Whether the runs or the time entries could not be read, so their rows are missing. */
+  hasLoadError?: boolean
+  /** Reads the failed sources again. */
+  retry?: () => void
 }
 
 /** Inputs of {@link useWorkItemTimelineRecords}. */
@@ -34,7 +38,7 @@ export type UseWorkItemTimelineRecordsInput = {
  * Team manager reads every member's entries in the Projects they manage.
  *
  * @param input - Work Item and session.
- * @returns Records loaded so far; a source that failed or is loading is left out.
+ * @returns Records loaded so far, with a failure flag and retry when a source could not be read.
  */
 export function useWorkItemTimelineRecords({
   accessToken,
@@ -46,8 +50,21 @@ export function useWorkItemTimelineRecords({
   const period = useMemo(() => createTrailingPeriod(workItemActualPeriodDays, readLocalNoon(today)), [today])
   const runs = useWorkItemAgentRuns(includeRuns && teamId ? accessToken : undefined, teamId ?? '', workItemId)
   const entries = useTimeEntries(accessToken, teamId, period, { workItemId })
+  const runsFailed = runs.error !== undefined
+  const entriesFailed = entries.error !== undefined
+  const { mutate: reloadRuns } = runs
+  const { mutate: reloadEntries } = entries
   return useMemo(() => ({
     ...(runs.data ? { runs: runs.data.items } : {}),
     ...(entries.data ? { timeEntries: entries.data.entries } : {}),
-  }), [entries.data, runs.data])
+    ...(runsFailed || entriesFailed
+      ? {
+          hasLoadError: true,
+          retry: () => {
+            if (runsFailed) void reloadRuns()
+            if (entriesFailed) void reloadEntries()
+          },
+        }
+      : {}),
+  }), [entries.data, entriesFailed, reloadEntries, reloadRuns, runs.data, runsFailed])
 }

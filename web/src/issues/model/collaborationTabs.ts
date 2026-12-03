@@ -41,6 +41,8 @@ export type IssueCollaborationRoute = {
   onCollaborationTabChange?: (tab: IssueCollaborationTab) => void
   /** Persists an exact source target in route state. */
   onCollaborationSourceChange?: (target: IssueCollaborationSourceTarget) => void
+  /** Persists the Decisions tab with one curated item selected in route state. */
+  onCollaborationDecisionChange?: (contextItemId: string) => void
 }
 
 /**
@@ -143,6 +145,22 @@ export function applyIssueCollaborationSourceToSearchParams(
   nextSearchParams.delete('commentId')
   nextSearchParams.delete('rootCommentId')
   nextSearchParams.delete('activityEventId')
+  return nextSearchParams
+}
+
+/**
+ * Opens the Decisions tab on one curated item while preserving the surrounding Work Item route.
+ *
+ * @param searchParams - Current route query parameters.
+ * @param contextItemId - Curated item to focus.
+ * @returns A new query parameter set with the Decisions tab and the item persisted.
+ */
+export function applyIssueCollaborationDecisionToSearchParams(
+  searchParams: URLSearchParams,
+  contextItemId: string,
+): URLSearchParams {
+  const nextSearchParams = applyIssueCollaborationTabToSearchParams(searchParams, 'decisions')
+  nextSearchParams.set('contextItemId', contextItemId)
   return nextSearchParams
 }
 

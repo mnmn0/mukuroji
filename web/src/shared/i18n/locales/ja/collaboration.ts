@@ -225,6 +225,7 @@ export const collaborationMessages = {
   'collaboration.activity.siblingOrderChanged': '{actor} が同じ親の中での並び順を変更しました。',
   'collaboration.activity.previousParentWorkItem': '変更前の親',
   'collaboration.activity.parentWorkItem': '親',
+  'collaboration.timeline.recordsError': 'Run と工数を取得できませんでした。',
   'collaboration.timeline.decisionCreated': '{actor} が{kind}を記録しました。',
   'collaboration.timeline.openDecision': '判断で開く',
   'collaboration.timeline.openDecisionLabel': '「{title}」を判断で開く',

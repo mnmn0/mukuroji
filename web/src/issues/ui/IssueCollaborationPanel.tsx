@@ -350,6 +350,22 @@ export function IssueCollaborationPanel({
   }
 
   /**
+   * Opens one curated item in the Decisions tab. A routed panel keeps the item in the URL, so
+   * browser history and later links stay the owner of the focus.
+   *
+   * @param itemId - Curated item to focus.
+   */
+  function openDecision(itemId: string) {
+    if (route?.onCollaborationDecisionChange) {
+      if (contextDraft) setHasOverriddenDraftTab(true)
+      route.onCollaborationDecisionChange(itemId)
+      return
+    }
+    setOpenedDecisionId(itemId)
+    selectTab('decisions')
+  }
+
+  /**
    * Selects a tab in controlled or uncontrolled mode.
    *
    * @param tab - Collaboration tab to display.
@@ -516,10 +532,7 @@ export function IssueCollaborationPanel({
           <IssueConversationTab
             activityTimeline={{
               ...(timelineRecords ? { records: timelineRecords } : {}),
-              onOpenDecision: (itemId) => {
-                setOpenedDecisionId(itemId)
-                selectTab('decisions')
-              },
+              onOpenDecision: openDecision,
               ...(selectedTab === 'conversation' && route?.focusedActivityEventId
                 ? { focusedActivityEventId: route.focusedActivityEventId }
                 : {}),
@@ -606,7 +619,9 @@ export function IssueCollaborationPanel({
             controller={contextController}
             decisionsTabId={createCollaborationTabId(panelIdPrefix, 'decisions')}
             draft={contextDraft}
-            focusedContextItemId={openedDecisionId ?? route?.focusedContextItemId}
+            focusedContextItemId={route?.onCollaborationDecisionChange
+              ? route.focusedContextItemId
+              : openedDecisionId ?? route?.focusedContextItemId}
             locale={locale}
             members={members}
             onDraftConsumed={() => {

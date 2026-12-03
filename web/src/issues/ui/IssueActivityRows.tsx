@@ -164,7 +164,7 @@ export function WorkItemTimelineRecordRow({ locale, members, onOpenDecision, rec
           dateTime={content.at}
           title={formatActivityDate(content.at, locale, true)}
         >
-          {content.dateOnly ? formatActivityDay(content.at, locale) : formatActivityDate(content.at, locale, false)}
+          {content.workDate ? formatActivityDay(content.workDate, locale) : formatActivityDate(content.at, locale, false)}
         </time>
       </div>
       {record.kind === 'decision' && onOpenDecision ? (
@@ -189,8 +189,8 @@ type TimelineRecordContent = {
   detail?: string
   /** Time the row is placed at. */
   at: string
-  /** Whether only the date is meaningful, as for time recorded as a duration. */
-  dateOnly?: boolean
+  /** Start of the work day, for time recorded as a duration, whose times of day carry no meaning. */
+  workDate?: string
 }
 
 /**
@@ -245,7 +245,8 @@ function describeTimelineRecord(
           .replace('{duration}', formatMinutes(entry.durationMinutes)),
         ...(detail ? { detail } : {}),
         at: entry.endAt,
-        ...(entry.durationOnly ? { dateOnly: true } : {}),
+        // The end of a full-day duration is the next midnight, so the day is read from the start.
+        ...(entry.durationOnly ? { workDate: entry.startAt } : {}),
       }
     }
   }

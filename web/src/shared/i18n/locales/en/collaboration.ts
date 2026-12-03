@@ -225,6 +225,7 @@ export const collaborationMessages = {
   'collaboration.activity.siblingOrderChanged': '{actor} changed the order among siblings.',
   'collaboration.activity.previousParentWorkItem': 'Previous parent',
   'collaboration.activity.parentWorkItem': 'Parent',
+  'collaboration.timeline.recordsError': 'Failed to load runs and time entries.',
   'collaboration.timeline.decisionCreated': '{kind} recorded by {actor}.',
   'collaboration.timeline.openDecision': 'Open in Decisions',
   'collaboration.timeline.openDecisionLabel': 'Open "{title}" in Decisions',

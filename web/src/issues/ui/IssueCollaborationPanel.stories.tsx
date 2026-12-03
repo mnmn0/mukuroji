@@ -1251,3 +1251,16 @@ export const TimelineRecordOpensDecision: Story = {
     await expect(canvas.getByRole('tab', { name: /判断/ })).toHaveAttribute('aria-selected', 'true')
   },
 }
+
+/** A routed panel hands the opened curated item to the route, which then owns the focus. */
+export const TimelineRecordOpensRoutedDecision: Story = {
+  args: {
+    ...TimelineRecords.args,
+    route: { onCollaborationDecisionChange: fn() },
+  },
+  play: async ({ args, canvasElement }) => {
+    const canvas = within(canvasElement)
+    await userEvent.click(canvas.getByRole('button', { name: '「空状態からプロジェクト作成へ直接案内する」を判断で開く' }))
+    await expect(args.route?.onCollaborationDecisionChange).toHaveBeenCalledWith('context-decision-1')
+  },
+}
