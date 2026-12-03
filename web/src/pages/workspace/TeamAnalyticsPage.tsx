@@ -67,7 +67,7 @@ export function TeamAnalyticsPage() {
   }
 
   return (
-    <WorkspaceRouteContent>
+    <WorkspaceRouteContent sessionErrors={[scorecard.error, reports.error]}>
       <div className="px-[clamp(16px,3vw,34px)] py-5">
         <TeamAnalyticsView
           hasReportsError={Boolean(reports.error)}

@@ -126,6 +126,17 @@ describe('Team analytics view', () => {
     expect(html).toContain('aria-selected="true"')
   })
 
+  test('shows the warnings that make a value partial next to it', () => {
+    const sections = createScorecardSections({
+      ...emptySnapshot(),
+      widgets: [result('lead-time', { warnings: ['2 time entr(ies) recorded in another currency were left out.'] })],
+    })
+    const html = renderToStaticMarkup(<TeamAnalyticsView {...base} sections={sections} />)
+
+    expect(html).toContain('data-testid="team-scorecard-warning-lead-time"')
+    expect(html).not.toContain('recorded in another currency')
+  })
+
   test('lists saved reports with their metrics and scheduled delivery', () => {
     const html = renderToStaticMarkup(<MemoryRouter><TeamAnalyticsView {...base} tab="reports" /></MemoryRouter>)
 

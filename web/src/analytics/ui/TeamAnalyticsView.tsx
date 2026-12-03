@@ -2,6 +2,7 @@ import type { AnalyticsReport } from '@mukuroji/contracts'
 import { useId, type ReactNode } from 'react'
 import { Link } from 'react-router'
 import type { Locale, MessageKey } from '../../shared/i18n/i18n'
+import { formatAnalyticsWarning } from '../model/analyticsWarning'
 import { formatMetricValue } from '../model/metricValue'
 import {
   scorecardAreaKeys,
@@ -142,6 +143,11 @@ function Scorecard({ hasScorecardError, isScorecardLoading, locale, onPeriodChan
                       </span>
                     ) : null}
                   </span>
+                  {answer.result && answer.result.warnings.length > 0 ? (
+                    <p className="col-span-2 text-app-meta text-[var(--workbench-warning)]" data-testid={`team-scorecard-warning-${answer.id}`}>
+                      {answer.result.warnings.map((warning) => formatAnalyticsWarning(warning, t)).join(' ')}
+                    </p>
+                  ) : null}
                 </div>
               ))}
             </Group>
