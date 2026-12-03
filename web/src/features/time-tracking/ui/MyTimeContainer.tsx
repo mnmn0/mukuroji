@@ -98,7 +98,7 @@ export function MyTimeContainer({
   const formatters = useMemo(() => createTimeTrackingFormatters(locale), [locale])
   const today = useLocalToday()
   const weekStart = period.days[0] ?? ''
-  const { capabilities, otherWorkItems, rejectionReasons, reports, timesheet, workItems } = reads
+  const { capabilities, choiceWorkItems, otherWorkItems, rejectionReasons, reports, timesheet, workItems } = reads
   const week = useMemo(() => timesheet.data ? buildMyWeek({
     days: period.days,
     today,
@@ -115,12 +115,14 @@ export function MyTimeContainer({
   // Only Work Items the server would accept time on are offered, so a save is never refused for access.
   const workItemOptions = useMemo(() => {
     const options: Record<string, TimeEntryWorkItemOption[]> = {}
-    if (!writeScopes || !workItems.data) return options
+    // Every readable Work Item is offered; the member's own stand in while that list cannot be read.
+    const choices = choiceWorkItems.data ?? (choiceWorkItems.error ? workItems.data : undefined)
+    if (!writeScopes || !choices) return options
     for (const team of week?.teams ?? []) {
-      if (team.canRecordTime) options[team.teamId] = selectTimeEntryWorkItemChoices(workItems.data, team.teamId, writeScopes)
+      if (team.canRecordTime) options[team.teamId] = selectTimeEntryWorkItemChoices(choices, team.teamId, writeScopes)
     }
     return options
-  }, [week?.teams, workItems.data, writeScopes])
+  }, [choiceWorkItems.data, choiceWorkItems.error, week?.teams, workItems.data, writeScopes])
   // Indirect work goes on a Project the member may write, or on the Team when it allows time without one.
   const indirectTargets = useMemo(() => {
     const targets: Record<string, IndirectTimeEntryTargets> = {}

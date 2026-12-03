@@ -15,7 +15,8 @@ const mineFilter = { involvement: 'mine' } as const
 const workspaceScope: TaskViewScope = { kind: 'workspace' }
 
 /**
- * Reads everything the member's week needs: their time across Teams, their Work Items, the names
+ * Reads everything the member's week needs: their time across Teams, their Work Items, the Work
+ * Items they may pick for time, the names
  * of other Work Items they recorded time on, each Team's stored weekly report, where they may
  * record time, and why entries were sent back.
  *
@@ -34,6 +35,8 @@ export function useMyWeekReads(
   const period = useMemo(() => ({ from: week.from, to: week.to, timeZone: week.timeZone }), [week.from, week.timeZone, week.to])
   const timesheet = useMyTimesheet(accessToken, period, enabled)
   const workItems = useWorkspaceWorkItems(accessToken, enabled, false, mineFilter)
+  // Time can go on any Work Item the member may write, not only their own, so the picker reads all.
+  const choiceWorkItems = useWorkspaceWorkItems(accessToken, enabled, false)
   const capabilities = useSavedTaskViews(accessToken, 'work-items', workspaceScope, enabled)
   const recordableTeamIds = useMemo(
     () => (timesheet.data?.teams ?? []).filter((team) => team.canRecordTime).map((team) => team.teamId),
@@ -63,6 +66,7 @@ export function useMyWeekReads(
   return {
     timesheet,
     workItems,
+    choiceWorkItems,
     capabilities,
     reports,
     otherWorkItems,
@@ -70,6 +74,7 @@ export function useMyWeekReads(
     sessionErrors: [
       timesheet.error,
       workItems.error,
+      choiceWorkItems.error,
       capabilities.error,
       reports.error,
       ...Object.values(reports.data ?? {}).flatMap((read) => read.status === 'failed' ? [read.error] : []),

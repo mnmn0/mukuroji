@@ -27,6 +27,7 @@ import { joinNames } from './myTimeText'
 import { MyWeeklyReportHistoryPanel } from './MyWeeklyReportHistoryPanel'
 import { MyWeeklyReportSection, type WeeklyReportNotesStatus } from './MyWeeklyReportSection'
 import { MyWeekTimeSection, type MyWeekTimeActions } from './MyWeekTimeSection'
+import { SubmittedWeeklyReport } from './SubmittedWeeklyReport'
 import type { TimeEntryWorkItemOption } from './TimeEntryForm'
 import { interpolate, type TimeTrackingFormatters, type TimeTrackingTranslator } from './timeTrackingText'
 
@@ -399,6 +400,10 @@ export function MyTimeView({
     .filter((team) => plan?.unreadTeamIds.includes(team.teamId))
     .map((team) => team.name)
   const managedTeams = (week?.teams ?? []).filter((team) => team.canManageTeam)
+  // What each Team received, as stored, so the member can see it after Work Items change.
+  const submittedTeams = (week?.teams ?? []).flatMap((team) => team.report?.status === 'loaded' && team.report.report.submission
+    ? [{ teamId: team.teamId, name: team.name, submission: team.report.report.submission }]
+    : [])
   const weekNumber = readIsoWeekNumber(days[3] ?? days[0] ?? '')
   const from = formatters.day(days[0] ?? '')
   const to = formatters.day(days.at(-1) ?? '')
@@ -552,6 +557,18 @@ export function MyTimeView({
                   status={notesStatus}
                   t={t}
                 />
+              ) : null}
+              {submittedTeams.length > 0 ? (
+                <section aria-label={t('timeTracking.myTime.submitted.title')} className="grid gap-2" data-testid="my-time-submitted">
+                  {submittedTeams.map(({ name, submission, teamId }) => (
+                    <details className="rounded-lg border border-[var(--workbench-border)] bg-[var(--workbench-surface)] px-4 py-2" key={teamId}>
+                      <summary className="min-h-[44px] cursor-pointer content-center text-app-meta font-semibold text-[var(--workbench-text)]">
+                        {interpolate(t('timeTracking.myTime.submitted.team'), { team: name })}
+                      </summary>
+                      <SubmittedWeeklyReport formatters={formatters} submission={submission} t={t} />
+                    </details>
+                  ))}
+                </section>
               ) : null}
               <footer className="grid gap-2 text-app-caption text-[var(--workbench-muted)]">
                 <p>{t('timeTracking.myTime.footer')}</p>

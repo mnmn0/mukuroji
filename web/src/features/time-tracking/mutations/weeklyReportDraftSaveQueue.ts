@@ -72,7 +72,8 @@ export function createWeeklyReportDraftSaveQueue(save: SaveWeeklyReportDraft, af
   const drain = async (first: { targets: readonly WeeklyReportDraftTarget[]; notes: WeeklyReportNotes }) => {
     const revisions = new Map<string, number>()
     let round: typeof first | undefined = first
-    let outcome: WeeklyReportActionResult = 'done'
+    // A save that threw counts as failed, so the reports are still read again.
+    let outcome: WeeklyReportActionResult = 'failed'
     try {
       while (round) {
         const { notes, targets } = round
@@ -80,13 +81,18 @@ export function createWeeklyReportDraftSaveQueue(save: SaveWeeklyReportDraft, af
           save({ teamId: target.teamId, expectedRevision: revisions.get(target.teamId) ?? target.expectedRevision }, notes)))
         for (const entry of results) if (entry.revision !== undefined) revisions.set(entry.teamId, entry.revision)
         outcome = combine(results)
+        if (outcome === 'done' && !waiting) {
+          // The queue stays busy while the reports are read again, so a save asked for meanwhile
+          // still expects the revisions these writes returned.
+          await afterDrain()
+        }
         round = outcome === 'done' ? waiting : undefined
         waiting = undefined
       }
       return outcome
     } finally {
       running = undefined
-      await afterDrain()
+      if (outcome !== 'done') await afterDrain()
     }
   }
 

@@ -500,6 +500,8 @@ export const timeTrackingMessages = {
   'timeTracking.myTime.report.overdue': 'Overdue',
   'timeTracking.myTime.report.loading': 'Loading the weekly report…',
   'timeTracking.myTime.report.loadError': 'Could not load the weekly report of {teams}.',
+  'timeTracking.myTime.submitted.title': 'What you submitted',
+  'timeTracking.myTime.submitted.team': 'What {team} received',
   'timeTracking.myTime.report.factsError': 'Your tasks could not be loaded, so the weekly report cannot be submitted yet.',
   'timeTracking.myTime.report.saving': 'Saving…',
   'timeTracking.myTime.outcome.time': 'Submitted {count} time entries.',

@@ -546,6 +546,17 @@ describe('MyTimeView', () => {
     const html = renderMyTime({ week: fixtureWeek('submitted', createMyTimeFixtureSubmittedReads(fixtureWeek('draft').teams)) })
     expect(html).not.toContain('workbench-button-primary')
     expect(html).not.toContain('data-testid="my-time-submit-bar"')
+    // What each Team received stays readable, as stored.
+    expect(html).toContain('data-testid="my-time-submitted"')
+    expect(html).toContain('What 開発チーム received')
+  })
+
+  test('sends only time while the time could not be read again', () => {
+    const html = renderMyTime({ hasTimeError: true })
+    expect(html).toContain('Submits for 開発チーム and コアチーム together')
+    const plan = planMyWeekSubmission(fixtureWeek('draft'), notes, { 'dev-team': 1, 'core-team': 1 })
+    expect(plan.reports.length).toBeGreaterThan(0)
+    expect(renderMyTime({ hasTimeError: true, week: fixtureWeek('submitted') })).not.toContain('data-testid="my-time-submit-bar"')
   })
 
   test('sends only time while the member Work Items could not be read', () => {

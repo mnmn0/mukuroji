@@ -450,6 +450,34 @@ describe('createWeeklyReportDraftSaveQueue', () => {
     expect(refreshes).toBe(1)
   })
 
+  test('keeps a save asked for while the reports are read again in the same queue', async () => {
+    const calls: Array<{ target: WeeklyReportDraftTarget; issues: string }> = []
+    let releaseRefresh: () => void = () => undefined
+    const refreshHeld = new Promise<void>((resolve) => { releaseRefresh = resolve })
+    let refreshStarted: () => void = () => undefined
+    const refreshing = new Promise<void>((resolve) => { refreshStarted = resolve })
+    let refreshes = 0
+    const save = createWeeklyReportDraftSaveQueue(async (target, notes) => {
+      calls.push({ target, issues: notes.issues })
+      return { teamId: target.teamId, result: 'done', revision: target.expectedRevision + 1 }
+    }, async () => {
+      refreshes += 1
+      if (refreshes === 1) {
+        refreshStarted()
+        await refreshHeld
+      }
+    })
+
+    const first = save([{ teamId: 'dev-team', expectedRevision: 1 }], { issues: 'a', reflection: '' })
+    await refreshing
+    const second = save([{ teamId: 'dev-team', expectedRevision: 1 }], { issues: 'ab', reflection: '' })
+    releaseRefresh()
+
+    expect(await Promise.all([first, second])).toEqual(['done', 'done'])
+    expect(calls.map((call) => call.target.expectedRevision)).toEqual([1, 2])
+    expect(refreshes).toBe(2)
+  })
+
   test('stops at a failed save and leaves the waiting notes to the member', async () => {
     const issues: string[] = []
     const save = createWeeklyReportDraftSaveQueue(async (target, notes) => {
