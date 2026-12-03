@@ -1,3 +1,4 @@
+import type { WeeklyReportTemplate } from '@mukuroji/contracts'
 import { afterEach, describe, expect, test } from 'bun:test'
 import { renderToStaticMarkup } from 'react-dom/server'
 import {
@@ -24,6 +25,7 @@ import {
   createWeeklyReportFieldId,
   moveWeeklyReportField,
   removeWeeklyReportField,
+  restartWeeklyReportTemplateDraft,
   sameWeeklyReportFormItems,
   toProjectWeeklyReportFormDraft,
   toSaveProjectWeeklyReportFormRequest,
@@ -32,6 +34,7 @@ import {
   toggleWeeklyReportAutoItem,
   validateWeeklyReportFormDraft,
   weeklyReportFormHeadVersion,
+  weeklyReportLatestTemplateNotice,
   type WeeklyReportFormDraft,
 } from '../src/features/weekly-report-forms/model/weeklyReportFormDraft'
 import { ProjectWeeklyReportPanel } from '../src/features/weekly-report-forms/ui/ProjectWeeklyReportPanel'
@@ -56,9 +59,32 @@ function renderPanel(props: Partial<Parameters<typeof ProjectWeeklyReportPanel>[
     <ProjectWeeklyReportPanel
       hasLoadError={false}
       locale="ja"
+      onRefreshTemplates={() => undefined}
       onReload={() => undefined}
       onSave={() => undefined}
       response={weeklyReportFormResponseFixture}
+      saveState={{ kind: 'idle' }}
+      t={t}
+      templates={weeklyReportTemplateFixtures}
+      {...props}
+    />,
+  )
+}
+
+/**
+ * Renders the Workspace template panel with no-op actions.
+ *
+ * @param props - Panel inputs that differ from an administrator's loaded read.
+ * @returns Static markup.
+ */
+function renderTemplatesPanel(props: Partial<Parameters<typeof WeeklyReportTemplatesPanel>[0]> = {}) {
+  return renderToStaticMarkup(
+    <WeeklyReportTemplatesPanel
+      canEdit
+      hasLoadError={false}
+      isLoading={false}
+      onPublish={async () => true}
+      onReload={async () => weeklyReportTemplateFixtures}
       saveState={{ kind: 'idle' }}
       t={t}
       templates={weeklyReportTemplateFixtures}
@@ -250,6 +276,44 @@ describe('weekly report item editor model', () => {
     expect(sameWeeklyReportFormItems(null, null)).toBe(true)
   })
 
+  test('offers the newer template version only once the cached list holds it', () => {
+    const latestTemplate = weeklyReportFormResponseFixture.latestTemplate
+    expect(weeklyReportLatestTemplateNotice(latestTemplate, weeklyReportTemplateFixtures))
+      .toEqual({ kind: 'apply', template: weeklyReportTemplateFixtures[0] })
+    // The cached list is behind the version the response advertises, so copying it would put back
+    // the items the Project already has.
+    const stale = weeklyReportTemplateFixtures.map((template) => ({ ...template, version: 1 }))
+    expect(weeklyReportLatestTemplateNotice(latestTemplate, stale)).toEqual({ kind: 'stale', version: 3 })
+    expect(weeklyReportLatestTemplateNotice(latestTemplate, undefined)).toEqual({ kind: 'stale', version: 3 })
+    expect(weeklyReportLatestTemplateNotice(latestTemplate, [])).toEqual({ kind: 'stale', version: 3 })
+    // A list read after the response may already be past the advertised version.
+    const ahead = weeklyReportTemplateFixtures.map((template) => ({ ...template, version: 4 }))
+    expect(weeklyReportLatestTemplateNotice(latestTemplate, ahead)).toEqual({ kind: 'apply', template: ahead[0] })
+    expect(weeklyReportLatestTemplateNotice(undefined, weeklyReportTemplateFixtures)).toBeUndefined()
+  })
+
+  test('restarts an open template draft from the version that came back', () => {
+    const template = weeklyReportTemplateFixtures[1]
+    if (!template) throw new Error('fixture missing')
+    const editing = toWeeklyReportTemplateDraft(template)
+    const published: WeeklyReportTemplate = {
+      ...template,
+      name: '軽量（改訂）',
+      version: 2,
+      fields: [...template.fields, { fieldId: 'extra', label: '追記', kind: 'short-text', required: false }],
+    }
+    const restarted = restartWeeklyReportTemplateDraft(editing, [published])
+    expect(restarted?.expectedVersion).toBe(2)
+    expect(restarted?.name).toBe('軽量（改訂）')
+    expect(restarted?.form.fields.map((field) => field.fieldId)).toEqual(['note', 'extra'])
+    // A failed read, a template the read no longer returns, and a template being created keep the editor as it is.
+    expect(restartWeeklyReportTemplateDraft(editing, undefined)).toBe(editing)
+    expect(restartWeeklyReportTemplateDraft(editing, [])).toBe(editing)
+    const creating = toWeeklyReportTemplateDraft()
+    expect(restartWeeklyReportTemplateDraft(creating, [published])).toBe(creating)
+    expect(restartWeeklyReportTemplateDraft(undefined, [published])).toBeUndefined()
+  })
+
   test('starts a template draft from nothing or from a published version', () => {
     expect(toWeeklyReportTemplateDraft()).toEqual({ expectedVersion: 0, name: '', form: { fields: [], autoItems: [] } })
     const template = weeklyReportTemplateFixtures[1]
@@ -303,20 +367,34 @@ describe('Project weekly report screen', () => {
   })
 
   test('lists the templates with their version and item count for an administrator', () => {
-    const markup = renderToStaticMarkup(
-      <WeeklyReportTemplatesPanel
-        hasLoadError={false}
-        isLoading={false}
-        onPublish={async () => true}
-        onReload={() => undefined}
-        saveState={{ kind: 'published', name: '標準', version: 3 }}
-        t={t}
-        templates={weeklyReportTemplateFixtures}
-      />,
-    )
+    const markup = renderTemplatesPanel({ saveState: { kind: 'published', name: '標準', version: 3 } })
     expect(markup).toContain('テンプレート')
     expect(markup).toContain('v3・項目 8 件')
     expect(markup).toContain('テンプレートを作る')
     expect(markup).toContain('「標準」を v3 で公開しました。')
+  })
+
+  test('offers a retry after a failed template read without offering a publish', () => {
+    const markup = renderTemplatesPanel({ canEdit: false, hasLoadError: true, templates: undefined })
+    expect(markup).toContain('週報の項目を読み込めませんでした。')
+    expect(markup).toContain('読み込み直す')
+    // The permission is only known from a read that succeeded, so nothing invites a publish.
+    expect(markup).not.toContain('テンプレートを作る')
+    expect(markup).not.toContain('テンプレートはまだありません。')
+  })
+
+  test('keeps the templates and the publish out of the section for a member who may not publish', () => {
+    const markup = renderTemplatesPanel({ canEdit: false })
+    expect(markup).toContain('テンプレート')
+    expect(markup).not.toContain('テンプレートを作る')
+    expect(markup).not.toContain('v3・項目 8 件')
+  })
+
+  test('asks a manager to read the templates again when the cached list is behind', () => {
+    const stale = weeklyReportTemplateFixtures.map((template) => ({ ...template, version: 1 }))
+    const markup = renderPanel({ templates: stale })
+    expect(markup).toContain('テンプレートに新しい版 v3 があります。')
+    expect(markup).not.toContain('新しい版を取り込む')
+    expect(markup).toContain('読み込み直す')
   })
 })

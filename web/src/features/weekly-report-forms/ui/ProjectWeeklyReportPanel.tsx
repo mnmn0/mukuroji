@@ -29,6 +29,8 @@ export type ProjectWeeklyReportPanelProps = {
   onSave: (draft: WeeklyReportFormDraft) => void
   /** Reads the items again. */
   onReload: () => void
+  /** Reads the Workspace templates again, for a cached list behind the reported version. */
+  onRefreshTemplates: () => void
 }
 
 /**
@@ -41,6 +43,7 @@ export type ProjectWeeklyReportPanelProps = {
 export function ProjectWeeklyReportPanel({
   hasLoadError,
   locale,
+  onRefreshTemplates,
   onReload,
   onSave,
   response,
@@ -113,6 +116,7 @@ export function ProjectWeeklyReportPanel({
             initialDraft={toProjectWeeklyReportFormDraft(response)}
             key={`v${weeklyReportFormHeadVersion(response)}`}
             locale={locale}
+            onRefreshTemplates={onRefreshTemplates}
             onReload={onReload}
             onSave={onSave}
             saveState={saveState}

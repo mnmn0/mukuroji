@@ -27,6 +27,10 @@ export type ProjectWeeklyReportSectionProps = {
  * The templates load only for a member who may change the Project's items, because they are read
  * to copy one into the Project; a Workspace administrator also gets the template section.
  *
+ * The template section is also shown after a failed template read, because the permission to
+ * publish is only known from a read that succeeded, and a failure must not read as a member who
+ * may not publish: it carries the error and its retry.
+ *
  * @param props - Session, Project identity, and the locale.
  * @returns The section.
  */
@@ -40,6 +44,7 @@ export function ProjectWeeklyReportSection({ accessToken, enabled, locale, proje
       <ProjectWeeklyReportPanel
         hasLoadError={form.hasLoadError}
         locale={locale}
+        onRefreshTemplates={() => { void templates.reload() }}
         onReload={() => { void form.reload() }}
         onSave={(draft) => { void form.save(draft) }}
         saveState={form.saveState}
@@ -47,13 +52,14 @@ export function ProjectWeeklyReportSection({ accessToken, enabled, locale, proje
         {...(form.response === undefined ? {} : { response: form.response })}
         {...(templates.templates === undefined ? {} : { templates: templates.templates })}
       />
-      {templates.canEdit
+      {templates.canEdit || templates.hasLoadError
         ? (
           <WeeklyReportTemplatesPanel
+            canEdit={templates.canEdit}
             hasLoadError={templates.hasLoadError}
             isLoading={templates.isLoading}
             onPublish={templates.publish}
-            onReload={() => { void templates.reload() }}
+            onReload={templates.reload}
             saveState={templates.saveState}
             t={t}
             {...(templates.templates === undefined ? {} : { templates: templates.templates })}

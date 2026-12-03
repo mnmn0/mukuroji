@@ -22,6 +22,7 @@ const meta = {
     saveState: { kind: 'idle' },
     onSave: fn(),
     onReload: fn(),
+    onRefreshTemplates: fn(),
   },
 } satisfies Meta<typeof ProjectWeeklyReportPanel>
 
@@ -61,6 +62,19 @@ export const NoItemsYet: Story = {
   play: async ({ canvasElement }) => {
     const canvas = within(canvasElement)
     await expect(canvas.getByTestId('weekly-report-empty')).toHaveTextContent('記録から自動で入る項目だけ')
+  },
+}
+
+/** The cached template list is behind the reported version, so the editor offers a reload first. */
+export const StaleTemplateList: Story = {
+  args: {
+    templates: weeklyReportTemplateFixtures.map((template) => ({ ...template, version: 1 })),
+  },
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement)
+    await expect(canvas.getByTestId('weekly-report-latest-template')).toHaveTextContent('新しい版 v3')
+    await expect(canvas.queryByTestId('weekly-report-latest-template-apply')).toBeNull()
+    await expect(canvas.getByTestId('weekly-report-latest-template-refresh')).toHaveTextContent('読み込み直す')
   },
 }
 

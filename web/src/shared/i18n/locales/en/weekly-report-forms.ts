@@ -42,6 +42,7 @@ export const weeklyReportFormsMessages = {
   'weeklyReportForms.template.unselected': 'None selected',
   'weeklyReportForms.latestTemplate.notice': 'Template "{name}" has a newer version v{version}.',
   'weeklyReportForms.latestTemplate.apply': 'Take in the newer version',
+  'weeklyReportForms.latestTemplate.stale': 'The template has a newer version v{version}. Read the templates again to take it in.',
   'weeklyReportForms.save': 'Use from next week',
   'weeklyReportForms.saving': 'Saving…',
   'weeklyReportForms.saved': 'In use from the week of {date}.',

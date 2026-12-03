@@ -4,6 +4,7 @@ import type { Locale } from '../../../shared/i18n/i18n'
 import {
   copyWeeklyReportTemplateIntoDraft,
   validateWeeklyReportFormDraft,
+  weeklyReportLatestTemplateNotice,
   type WeeklyReportFormDraft,
 } from '../model/weeklyReportFormDraft'
 import { fillWeeklyReportMessage, formatWeeklyReportWeek } from '../model/weeklyReportFormLabels'
@@ -34,6 +35,8 @@ export type ProjectWeeklyReportFormEditorProps = {
   onSave: (draft: WeeklyReportFormDraft) => void
   /** Reads the items again after a conflict. */
   onReload: () => void
+  /** Reads the Workspace templates again, for a cached list behind the reported version. */
+  onRefreshTemplates: () => void
 }
 
 /**
@@ -50,6 +53,7 @@ export function ProjectWeeklyReportFormEditor({
   initialDraft,
   latestTemplate,
   locale,
+  onRefreshTemplates,
   onReload,
   onSave,
   saveState,
@@ -60,34 +64,51 @@ export function ProjectWeeklyReportFormEditor({
   const [selectedTemplateId, setSelectedTemplateId] = useState('')
   const validation = validateWeeklyReportFormDraft(draft)
   const saving = saveState.kind === 'saving'
-  const newerTemplate = latestTemplate
-    ? templates?.find((template) => template.templateId === latestTemplate.templateId)
-    : undefined
+  const latestNotice = weeklyReportLatestTemplateNotice(latestTemplate, templates)
   const selectedTemplate = templates?.find((template) => template.templateId === selectedTemplateId)
 
   return (
     <section className="workbench-panel grid gap-4 p-4 sm:p-5" data-testid="weekly-report-editor">
       <h3 className="text-base font-semibold text-[var(--workbench-text)]">{t('weeklyReportForms.editor.title')}</h3>
-      {newerTemplate
+      {latestNotice
         ? (
           <div
             className="grid gap-2 rounded-lg border border-[var(--workbench-primary-border)] bg-[var(--workbench-primary-surface)] p-3"
             data-testid="weekly-report-latest-template"
           >
             <p className="min-w-0 break-words text-sm text-[var(--workbench-primary-text)]">
-              {fillWeeklyReportMessage(t('weeklyReportForms.latestTemplate.notice'), {
-                name: newerTemplate.name,
-                version: String(newerTemplate.version),
-              })}
+              {latestNotice.kind === 'apply'
+                ? fillWeeklyReportMessage(t('weeklyReportForms.latestTemplate.notice'), {
+                  name: latestNotice.template.name,
+                  version: String(latestNotice.template.version),
+                })
+                : fillWeeklyReportMessage(t('weeklyReportForms.latestTemplate.stale'), {
+                  version: String(latestNotice.version),
+                })}
             </p>
-            <button
-              className="workbench-button-secondary inline-flex min-h-11 w-full items-center justify-center px-4 sm:w-auto sm:justify-self-start"
-              disabled={saving}
-              onClick={() => setDraft(copyWeeklyReportTemplateIntoDraft(newerTemplate))}
-              type="button"
-            >
-              {t('weeklyReportForms.latestTemplate.apply')}
-            </button>
+            {latestNotice.kind === 'apply'
+              ? (
+                <button
+                  className="workbench-button-secondary inline-flex min-h-11 w-full items-center justify-center px-4 sm:w-auto sm:justify-self-start"
+                  data-testid="weekly-report-latest-template-apply"
+                  disabled={saving}
+                  onClick={() => setDraft(copyWeeklyReportTemplateIntoDraft(latestNotice.template))}
+                  type="button"
+                >
+                  {t('weeklyReportForms.latestTemplate.apply')}
+                </button>
+              )
+              : (
+                <button
+                  className="workbench-button-secondary inline-flex min-h-11 w-full items-center justify-center px-4 sm:w-auto sm:justify-self-start"
+                  data-testid="weekly-report-latest-template-refresh"
+                  disabled={saving}
+                  onClick={onRefreshTemplates}
+                  type="button"
+                >
+                  {t('weeklyReportForms.reload')}
+                </button>
+              )}
           </div>
         )
         : null}

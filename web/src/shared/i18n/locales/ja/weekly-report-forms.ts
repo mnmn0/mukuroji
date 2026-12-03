@@ -42,6 +42,7 @@ export const weeklyReportFormsMessages = {
   'weeklyReportForms.template.unselected': '選んでいません',
   'weeklyReportForms.latestTemplate.notice': 'テンプレート「{name}」に新しい版 v{version} があります。',
   'weeklyReportForms.latestTemplate.apply': '新しい版を取り込む',
+  'weeklyReportForms.latestTemplate.stale': 'テンプレートに新しい版 v{version} があります。テンプレートを読み込み直すと取り込めます。',
   'weeklyReportForms.save': '来週から使う',
   'weeklyReportForms.saving': '保存しています…',
   'weeklyReportForms.saved': '{date} の週から使います。',

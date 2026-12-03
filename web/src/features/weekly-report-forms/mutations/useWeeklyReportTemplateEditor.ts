@@ -23,8 +23,13 @@ export type WeeklyReportTemplateEditor = {
   hasLoadError: boolean
   /** Outcome of the last publish. */
   saveState: WeeklyReportTemplateSaveState
-  /** Reads the templates again, which also clears a conflict. */
-  reload: () => Promise<void>
+  /**
+   * Reads the templates again, which also clears a conflict.
+   *
+   * @returns The templates that came back, so an open draft can start from the published version,
+   * or `undefined` when the read failed.
+   */
+  reload: () => Promise<readonly WeeklyReportTemplate[] | undefined>
   /**
    * Creates the template, or publishes its next version.
    *
@@ -65,14 +70,17 @@ export function useWeeklyReportTemplateEditor(
 
   /**
    * Reads the templates again and clears the outcome of the last publish.
+   *
+   * @returns The templates that came back, or `undefined` when the read failed.
    */
-  async function reload() {
+  async function reload(): Promise<readonly WeeklyReportTemplate[] | undefined> {
     setSaveState({ kind: 'idle' })
     requestRunner.discardRetainedContexts()
     try {
-      await mutate()
+      return (await mutate())?.templates
     } catch {
       // The load failure is reported by the query state.
+      return undefined
     }
   }
 
@@ -106,12 +114,14 @@ export function useWeeklyReportTemplateEditor(
           ),
         isRetryable,
       )
-      setSaveState({ kind: 'published', name: published.name, version: published.version })
+      // The templates are read again before the outcome is reported, so the editor stays held
+      // until it closes; a second publish would otherwise create one more template.
       try {
         await mutate()
       } catch {
         // The load failure is reported by the query state.
       }
+      setSaveState({ kind: 'published', name: published.name, version: published.version })
       return true
     } catch (failure) {
       setSaveState(isWeeklyReportFormConflict(failure) ? { kind: 'conflict' } : { kind: 'failed' })

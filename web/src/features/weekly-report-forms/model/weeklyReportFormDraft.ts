@@ -34,6 +34,27 @@ export type WeeklyReportFieldDraft = {
   optionsText: string
 }
 
+/**
+ * What the editor offers for the newer template version the API reports.
+ *
+ * The cached template list may still hold an older version than the response advertises, and
+ * copying that older version would put back the items the Project already has, so the two cases
+ * are told apart instead of being decided by template ID alone.
+ */
+export type WeeklyReportLatestTemplateNotice =
+  | {
+    /** The cached template holds the advertised version, so it can be copied. */
+    kind: 'apply'
+    /** Template at the version the editor copies. */
+    template: WeeklyReportTemplate
+  }
+  | {
+    /** The cached list is behind the advertised version, so it has to be read again first. */
+    kind: 'stale'
+    /** Latest published version the response advertises. */
+    version: number
+  }
+
 /** The template version a draft was copied from, kept as the saved version's provenance. */
 export type WeeklyReportTemplateSelection = {
   /** Template the content was copied from. */
@@ -363,6 +384,28 @@ export function copyWeeklyReportTemplateIntoDraft(template: WeeklyReportTemplate
 }
 
 /**
+ * Decides what the editor offers when the response reports a newer version of the template the
+ * items were copied from.
+ *
+ * The newer version is offered only once the cached template holds it, because the cached list is
+ * read by its own request and may be older than the version the response advertises; copying that
+ * older version would put the Project back to the items it already has.
+ *
+ * @param latestTemplate - Latest published version of the template the items came from, when the response reports one.
+ * @param templates - Cached Workspace templates, or `undefined` when they are not available.
+ * @returns The template to copy, the stale list to read again, or `undefined` when no newer version was reported.
+ */
+export function weeklyReportLatestTemplateNotice(
+  latestTemplate: ProjectWeeklyReportFormResponse['latestTemplate'],
+  templates: readonly WeeklyReportTemplate[] | undefined,
+): WeeklyReportLatestTemplateNotice | undefined {
+  if (!latestTemplate) return undefined
+  const cached = templates?.find((template) => template.templateId === latestTemplate.templateId)
+  if (cached && cached.version >= latestTemplate.version) return { kind: 'apply', template: cached }
+  return { kind: 'stale', version: latestTemplate.version }
+}
+
+/**
  * Creates the draft of a template being created or published again.
  *
  * @param template - Template to publish again, or `undefined` to create one.
@@ -378,4 +421,26 @@ export function toWeeklyReportTemplateDraft(template?: WeeklyReportTemplate): We
     name: template.name,
     form: toWeeklyReportFormDraft(template),
   }
+}
+
+/**
+ * Picks the draft the template editor keeps open after the templates were read again.
+ *
+ * A publish that lost to another administrator leaves the draft holding the version read before
+ * the change, so publishing it again would conflict again; the editor therefore restarts from the
+ * version that came back. A draft of a template being created, a read that failed, and a template
+ * the read no longer returns keep what the administrator has in the editor.
+ *
+ * @param editing - Draft open in the editor, or `undefined` when none is open.
+ * @param templates - Templates that came back, or `undefined` when the read failed.
+ * @returns The draft to keep open.
+ */
+export function restartWeeklyReportTemplateDraft(
+  editing: WeeklyReportTemplateDraft | undefined,
+  templates: readonly WeeklyReportTemplate[] | undefined,
+): WeeklyReportTemplateDraft | undefined {
+  const templateId = editing?.templateId
+  if (templateId === undefined) return editing
+  const published = templates?.find((template) => template.templateId === templateId)
+  return published ? toWeeklyReportTemplateDraft(published) : editing
 }
