@@ -76,7 +76,8 @@ export function TeamTimeTrackingPage() {
   const calendarSettings = useWorkspaceCalendarSettings(accessToken, enabled)
   const weekStartDay = calendarSettings.settings?.weekStartDay
   const categories = useWorkspaceTimeEntryCategories(accessToken, enabled)
-  // Until the Workspace categories load, saved entries are labelled with the built-in names.
+  // Until the Workspace categories load, saved entries are labelled with the built-in names; a
+  // failed read says so and offers to read them again.
   const categorySettings = categories.settings ?? DEFAULT_WORKSPACE_TIME_ENTRY_CATEGORY_SETTINGS
   const requestedWeek = searchParams.get('week') ?? undefined
   const weekStart = resolveWeekStart(requestedWeek, undefined, weekStartDay)
@@ -206,6 +207,14 @@ export function TeamTimeTrackingPage() {
                 type="button"
               >
                 {t('timeTracking.page.lookupRetry')}
+              </button>
+            </div>
+          ) : null}
+          {categories.error && !categories.settings ? (
+            <div className="flex flex-wrap items-center gap-3 rounded-md border border-red-200 bg-red-50 px-3 py-2 text-sm font-semibold text-fg-red-700" role="alert">
+              <span>{t('timeTracking.page.categoryNamesError')}</span>
+              <button className="workbench-button-secondary min-h-8 px-3" onClick={categories.retry} type="button">
+                {t('timeTracking.page.calendarSettingsRetry')}
               </button>
             </div>
           ) : null}

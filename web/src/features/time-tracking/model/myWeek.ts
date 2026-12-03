@@ -395,7 +395,7 @@ export type MyWeekSteps = {
 
 /**
  * Tells where the week stands in its three steps: the time is checked once nothing waits to be
- * submitted, the report once every Team holds the version on screen, and the week is submitted
+ * submitted (also when the week holds no time), the report once every Team holds the version on screen, and the week is submitted
  * when both are.
  *
  * @param week - The week.
@@ -403,7 +403,8 @@ export type MyWeekSteps = {
  * @returns Status of each step.
  */
 export function describeMyWeekSteps(week: MyWeek, hasReportToSubmit: boolean): MyWeekSteps {
-  const timeDone = week.timeState === 'submitted'
+  // A week without time has nothing to submit, so only its report is left.
+  const timeDone = week.timeState === 'submitted' || week.timeState === 'empty'
   if (timeDone && !hasReportToSubmit) return { time: 'done', report: 'done', submit: 'done' }
   if (!timeDone) return { time: 'current', report: 'upcoming', submit: 'upcoming' }
   return { time: 'done', report: 'current', submit: 'upcoming' }

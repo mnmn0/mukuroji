@@ -310,6 +310,12 @@ describe('describeMyWeekSteps', () => {
     expect(describeMyWeekSteps(fixtureWeek('submitted'), true)).toEqual({ time: 'done', report: 'current', submit: 'upcoming' })
     expect(describeMyWeekSteps(fixtureWeek('submitted'), false)).toEqual({ time: 'done', report: 'done', submit: 'done' })
   })
+
+  test('counts a week without time as done once every Team holds its report', () => {
+    const empty: MyWeek = { ...fixtureWeek('submitted'), timeState: 'empty' }
+    expect(describeMyWeekSteps(empty, true)).toEqual({ time: 'done', report: 'current', submit: 'upcoming' })
+    expect(describeMyWeekSteps(empty, false)).toEqual({ time: 'done', report: 'done', submit: 'done' })
+  })
 })
 
 describe('mergeMyWeeklyReportHistory', () => {
@@ -597,6 +603,11 @@ describe('MyTimeView', () => {
     expect(html).toContain('Submits for 開発チーム and コアチーム together')
     const submittedTime = renderMyTime({ hasFactsError: true, week: fixtureWeek('submitted') })
     expect(submittedTime).not.toContain('data-testid="my-time-submit-bar"')
+  })
+
+  test('holds the submit while the names of other Work Items in the week load', () => {
+    const html = renderMyTime({ isLoadingFacts: true })
+    expect(html.match(/<button[^>]*workbench-button-primary[^>]*>/gu)?.every((button) => button.includes('disabled'))).toBe(true)
   })
 
   test('keeps the time when a Team weekly report could not be read', () => {

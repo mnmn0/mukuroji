@@ -445,8 +445,10 @@ export function MyWeekTimeSection({
                 key={`work-item:${adding.teamId}`}
                 onCancel={() => setAdding(undefined)}
                 onSave={async (input) => {
-                  const saved = await actions.create(adding.teamId, input)
-                  setAdding(undefined)
+                  const form = adding
+                  const saved = await actions.create(form.teamId, input)
+                  // The member may have moved to another Team's form while this one saved; that form stays.
+                  setAdding((current) => current === form ? undefined : current)
                   announceSaved(t('timeTracking.entry.created'), saved)
                 }}
                 sessionDraftKey={sessionDraftKey('work-item', adding.teamId)}
@@ -465,8 +467,10 @@ export function MyWeekTimeSection({
               key={`indirect:${adding.teamId}`}
               onCancel={() => setAdding(undefined)}
               onSave={async (input) => {
-                const saved = await actions.createIndirect(adding.teamId, input)
-                setAdding(undefined)
+                const form = adding
+                const saved = await actions.createIndirect(form.teamId, input)
+                // The member may have moved to another Team's form while this one saved; that form stays.
+                setAdding((current) => current === form ? undefined : current)
                 announceSaved(t('timeTracking.entry.created'), saved)
               }}
               sessionDraftKey={sessionDraftKey('indirect', adding.teamId)}

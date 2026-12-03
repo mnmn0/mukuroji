@@ -60,6 +60,9 @@ export function useMyWeekReads(
       .map((team) => team.teamId)
   }, [timesheet.data, workItems.data])
   const otherWorkItems = useMyWeekWorkItems(enabled ? accessToken : undefined, otherTeamIds)
+  // Until those rows are named, a row could pass for one the Team already holds, so the report
+  // waits for them.
+  const isLoadingOtherWorkItems = otherTeamIds.length > 0 && otherWorkItems.data === undefined && !otherWorkItems.error
   const entries = useMemo(() => (timesheet.data?.teams ?? []).flatMap((team) => team.entries), [timesheet.data])
   const rejectionReasons = useRejectionReasons(enabled ? accessToken : undefined, entries)
 
@@ -70,6 +73,7 @@ export function useMyWeekReads(
     capabilities,
     reports,
     otherWorkItems,
+    isLoadingOtherWorkItems,
     rejectionReasons,
     sessionErrors: [
       timesheet.error,
