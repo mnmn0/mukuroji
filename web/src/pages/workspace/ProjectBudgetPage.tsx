@@ -2,6 +2,7 @@ import { useMemo } from 'react'
 import { useParams, useSearchParams } from 'react-router'
 import { ProjectBudgetReportSection } from '../../features/time-tracking/ui/ProjectBudgetReportSection'
 import { createTranslator } from '../../shared/i18n/i18n'
+import { resolveProjectTabsTarget } from '../../projects/model/projectTabs'
 import { useWorkspaceRouteContext } from '../../workspace/ui/WorkspaceRouteProvider'
 
 /**
@@ -15,10 +16,10 @@ export function ProjectBudgetPage() {
   const params = useParams()
   const [searchParams] = useSearchParams()
   const t = useMemo(() => createTranslator(workspace.locale), [workspace.locale])
-  const projectId = params.projectId
-  const teamId = searchParams.get('teamId') ?? undefined
-  const team = workspace.teams.find((candidate) => candidate.id === teamId)
-  const project = team?.projects.find((candidate) => candidate.id === projectId)
+  // A link without `teamId` still opens when only one Team lists the Project, as in the layout.
+  const target = resolveProjectTabsTarget(workspace.teams, params.projectId ?? '', searchParams.get('teamId') ?? undefined)
+  const team = target?.team
+  const project = target?.project
   return (
     <div className="grid gap-5 px-[clamp(16px,3vw,32px)] py-5" data-testid="project-budget-tab">
       <ProjectBudgetReportSection

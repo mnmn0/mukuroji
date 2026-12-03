@@ -270,8 +270,10 @@ function Outlook({ locale, report, t }: { locale: Locale; report: ProjectBudgetR
       ? interpolate(t(behindSchedule ? 'timeTracking.projectBudget.outlook.overEffortBehind' : 'timeTracking.projectBudget.outlook.overEffort'), {
           minutes: formatMinutes(cost.overrunMinutes),
         })
-      : t(behindSchedule ? 'timeTracking.projectBudget.outlook.withinBehind' : 'timeTracking.projectBudget.outlook.within')
-  const warns = behindSchedule || cost.kind !== 'within'
+      : cost.kind === 'unknown'
+        ? t(behindSchedule ? 'timeTracking.projectBudget.outlook.costUnknownBehind' : 'timeTracking.projectBudget.outlook.costUnknown')
+        : t(behindSchedule ? 'timeTracking.projectBudget.outlook.withinBehind' : 'timeTracking.projectBudget.outlook.within')
+  const warns = behindSchedule || (cost.kind !== 'within' && cost.kind !== 'unknown')
   return (
     <div className="grid gap-1" data-testid="project-budget-outlook">
       <p className={`text-base font-semibold ${warns ? 'text-[var(--workbench-danger)]' : 'text-[var(--workbench-text)]'}`}>{sentence}</p>

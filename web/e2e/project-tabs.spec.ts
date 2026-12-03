@@ -95,6 +95,10 @@ test('Issue #872: the members tab warns about a sole manager and shows guest acc
   await page.goto('/projects/refero/members?teamId=core-team')
 
   await expect(page.getByTestId('permissions-sole-manager')).toContainText('マネージャーは 佐藤 花子 の 1 人だけです。')
+  // A link without the Team still opens when only one Team lists the Project.
+  await page.goto('/projects/refero/members')
+  await expect(page.getByTestId('permissions-sole-manager')).toBeVisible()
+  await page.goto('/projects/refero/members?teamId=core-team')
   await expect(page.getByTestId('permission-access-partner-example-net')).toContainText('ゲスト')
   await page.screenshot({ path: 'test-results/project-tabs/members.png', fullPage: true })
 
