@@ -39,7 +39,8 @@ export type ProjectDeliverablePageQuery = {
 
 /**
  * Reads one page of a Project's deliverables: files, pinned Document versions, and the pull
- * requests reported on the Work Items the caller can read.
+ * requests reported on the Work Items the caller can read. A page that left pinned versions out of
+ * a bounded read says so, so the list can tell the reader it is not complete.
  *
  * @param teamId - Team that owns the Project.
  * @param projectId - Project whose deliverables are listed.
@@ -79,6 +80,8 @@ export async function getProjectDeliverables(
   return {
     deliverables: data.deliverables,
     ...(typeof data.nextCursor === 'string' && data.nextCursor ? { nextCursor: data.nextCursor } : {}),
+    // The server sets the flag only when a read bound left pinned versions out of the page.
+    ...(data.pinnedVersionsTruncated === true ? { pinnedVersionsTruncated: true as const } : {}),
   }
 }
 

@@ -109,6 +109,9 @@ export type ProjectBudgetCostOutlook =
       overrunMinutes: number
     }
 
+/** Whether the work keeps to the baseline schedule. */
+export type ProjectBudgetScheduleOutlook = 'on-track' | 'behind' | 'unknown'
+
 /** Plain-language forecast of a Project budget report: what happens if nothing changes. */
 export type ProjectBudgetOutlook =
   | {
@@ -120,8 +123,8 @@ export type ProjectBudgetOutlook =
       kind: 'forecast'
       /** Cost at completion. */
       cost: ProjectBudgetCostOutlook
-      /** Whether the work is behind the baseline schedule. */
-      behindSchedule: boolean
+      /** Schedule verdict; `unknown` when no schedule performance index can be computed yet. */
+      schedule: ProjectBudgetScheduleOutlook
       /** Schedule performance index the schedule verdict is based on, when known. */
       schedulePerformanceIndex?: number
       /** Cost performance index the cost verdict is based on, in money when a budget exists. */
@@ -146,7 +149,7 @@ export function describeProjectBudgetOutlook(report: ProjectBudgetReport): Proje
   return {
     kind: 'forecast',
     cost: resolveCostOutlook(report, costPerformanceIndex),
-    behindSchedule: spi !== undefined && spi < OUTLOOK_TOLERANCE,
+    schedule: spi === undefined ? 'unknown' : spi < OUTLOOK_TOLERANCE ? 'behind' : 'on-track',
     ...(spi === undefined ? {} : { schedulePerformanceIndex: spi }),
     ...(costPerformanceIndex === undefined ? {} : { costPerformanceIndex }),
   }

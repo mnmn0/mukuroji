@@ -465,6 +465,13 @@ export const PROJECT_DELIVERABLE_PAGE_MAX_LIMIT = 100
 export const PROJECT_DELIVERABLE_DOCUMENT_LIMIT = 50
 
 /**
+ * Project の Document を集めるために読む Document 一覧の page 数の上限です。Document 一覧は
+ * Workspace 全体の partition を読んでから Project で絞るため、Project の Document が
+ * {@link PROJECT_DELIVERABLE_DOCUMENT_LIMIT} 件そろうまで cursor を追います。
+ */
+export const PROJECT_DELIVERABLE_DOCUMENT_PAGE_LIMIT = 10
+
+/**
  * 1 つの Document から返す、固定した version の数の上限です。
  */
 export const PROJECT_DELIVERABLE_PINNED_VERSION_LIMIT = 20
@@ -647,4 +654,13 @@ export type ProjectDeliverablePage = {
    * 続きの page を読む opaque cursor です。
    */
   nextCursor?: string
+  /**
+   * 固定した版を全部は返せなかったときだけ `true` です。Project の Document が
+   * {@link PROJECT_DELIVERABLE_DOCUMENT_LIMIT} 件を超える、Document 一覧を
+   * {@link PROJECT_DELIVERABLE_DOCUMENT_PAGE_LIMIT} page 読んでも終わらない、または 1 つの
+   * Document の固定した版が読み取りの上限に達した場合に付きます。読み取りの上限に達したことを
+   * 完了として隠さないための印で、一覧が不完全であることを画面に伝えます。固定した版は 1 page 目
+   * だけで読むため、この項目も 1 page 目にだけ付きます。
+   */
+  pinnedVersionsTruncated?: true
 }

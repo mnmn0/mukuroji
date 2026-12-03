@@ -79,6 +79,7 @@ import type {
   ListPinnedDocumentVersionsRequest,
   ListRecentDocumentsRequest,
   PinDocumentVersionRequest,
+  PinnedDocumentVersionsResponse,
   PrepareDocumentVersionApprovalRequest,
   PrepareDocumentOperationsResponse,
   PrepareDocumentWorkItemDeletionFenceRequest,
@@ -2315,7 +2316,9 @@ export class DynamoDbDocumentsClient implements DocumentApplicationClient {
   }
 
   /** @inheritdoc */
-  async listPinnedVersions(input: ListPinnedDocumentVersionsRequest): Promise<DocumentVersion[]> {
+  async listPinnedVersions(
+    input: ListPinnedDocumentVersionsRequest,
+  ): Promise<PinnedDocumentVersionsResponse> {
     await this.ensureTable()
     await this.get({
       workspaceId: input.workspaceId,
@@ -2329,7 +2332,8 @@ export class DynamoDbDocumentsClient implements DocumentApplicationClient {
     let startKey: Record<string, unknown> | undefined
     // Pinned versions are rare in a long history, so the newest metadata rows are read page by
     // page and only the pinned ones are kept. The page budget bounds the read of a Document
-    // whose history holds no pinned version at all.
+    // whose history holds no pinned version at all. One version past `limit` is collected to tell
+    // a history that ends inside the budget from one the budget or the limit cut short.
     for (let page = 0; page < PINNED_VERSION_QUERY_MAX_PAGES; page += 1) {
       const result = await this.client.send(new QueryCommand({
         TableName: this.tableName,
@@ -2349,12 +2353,14 @@ export class DynamoDbDocumentsClient implements DocumentApplicationClient {
         if (stored.expiresAtEpoch !== undefined && stored.expiresAtEpoch <= nowEpoch) continue
         if (stored.version.pinnedAt === undefined) continue
         versions.push(stored.version)
-        if (versions.length >= limit) return versions
+        if (versions.length > limit) {
+          return { versions: versions.slice(0, limit), truncated: true }
+        }
       }
       startKey = result.LastEvaluatedKey
-      if (startKey === undefined) break
+      if (startKey === undefined) return { versions }
     }
-    return versions
+    return { versions, truncated: true }
   }
 
   /** 過去 version snapshot を新しい revision として復元します。 */
