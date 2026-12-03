@@ -199,7 +199,7 @@ export function MyTimeContainer({
       }}
       indirectTargets={indirectTargets}
       isCurrentWeek={isCurrentWeek}
-      isLoadingFacts={workItems.data === undefined && !workItems.error}
+      isLoadingFacts={(workItems.data === undefined && !workItems.error) || reads.isLoadingOtherWorkItems}
       isSubmitting={submission.isSubmitting}
       onMoveWeek={onMoveWeek}
       onRetry={retry}

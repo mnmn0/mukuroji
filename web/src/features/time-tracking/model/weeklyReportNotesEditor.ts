@@ -79,10 +79,10 @@ export function readWeeklyReportNotesBase(reads: MyWeekReportReads): WeeklyRepor
 }
 
 /**
- * Reconciles the editor with newly read reports. Notes without unsaved changes follow the saved
- * notes, and a save of this editor moves the base even when the member kept typing meanwhile.
- * Other unsaved changes are kept and stay tied to the revisions they started from, so saving
- * them over notes saved elsewhere is refused until the member chooses.
+ * Reconciles the editor with newly read reports, Team by Team. A Team whose new draft holds this
+ * editor's latest save moves to that revision even when the member kept typing. Other new drafts
+ * were saved elsewhere: notes without unsaved changes follow them, and unsaved changes stay tied
+ * to the revisions those Teams had before, so saving over them is refused until the member chooses.
  *
  * @param state - Current state, or undefined before the first read.
  * @param reads - Stored reports just read.
@@ -94,15 +94,31 @@ export function reconcileWeeklyReportEditor(state: WeeklyReportEditorState | und
   if (!state || sameWeeklyReportRevisions(state.base.revisions, saved.revisions)) {
     return { notes: state?.notes ?? saved.notes, base: saved, seen: reads, known, ...(state?.sent ? { sent: state.sent } : {}) }
   }
-  const ownSave = state.sent !== undefined && sameWeeklyReportNotes(state.sent, saved.notes)
-  // No unsaved changes, or the save that produced these revisions was this editor's own.
-  if (ownSave || sameWeeklyReportNotes(state.notes, state.base.notes) || sameWeeklyReportNotes(state.notes, saved.notes)) {
-    const notes = ownSave || sameWeeklyReportNotes(state.notes, saved.notes) ? state.notes : saved.notes
-    // Once the base follows a save made elsewhere, this editor's earlier save is history: keeping
-    // it would take that tab restoring the same notes later for this editor's own save.
-    return { notes, base: saved, seen: reads, known, ...(ownSave && state.sent ? { sent: state.sent } : {}) }
+  const sent = state.sent
+  const changedTeamIds = Object.keys(saved.revisions).filter((teamId) => saved.revisions[teamId] !== state.base.revisions[teamId])
+  const ownTeamIds = new Set(changedTeamIds.filter((teamId) => {
+    const read = known[teamId]
+    return sent !== undefined && read?.status === 'loaded' && read.report.draft !== undefined &&
+      sameWeeklyReportNotes(read.report.draft.notes, sent)
+  }))
+  const hasExternalSave = changedTeamIds.some((teamId) => !ownTeamIds.has(teamId))
+  if (!hasExternalSave) {
+    // Every new draft is this editor's own save, so its base moves while the typing stays.
+    return { notes: state.notes, base: saved, seen: reads, known, ...(sent ? { sent } : {}) }
   }
-  return { ...state, seen: reads, known }
+  if (sameWeeklyReportNotes(state.notes, state.base.notes) || sameWeeklyReportNotes(state.notes, saved.notes)) {
+    // Nothing unsaved is lost by following the notes saved elsewhere. This editor's earlier save
+    // is history then: keeping it would take another tab restoring those notes for its own save.
+    const notes = sameWeeklyReportNotes(state.notes, saved.notes) ? state.notes : saved.notes
+    return { notes, base: saved, seen: reads, known }
+  }
+  if (ownTeamIds.size === 0) return { ...state, seen: reads, known }
+  // Only the Teams that took this editor's save move; the others keep the revisions the typing
+  // started from, so the member still chooses about the notes saved there.
+  const revisions = Object.fromEntries(Object.entries(state.base.revisions).map(([teamId, revision]) =>
+    [teamId, ownTeamIds.has(teamId) ? saved.revisions[teamId] ?? revision : revision]))
+  for (const teamId of ownTeamIds) revisions[teamId] = saved.revisions[teamId] ?? 0
+  return { notes: state.notes, base: { revisions, notes: sent ?? state.base.notes }, seen: reads, known, ...(sent ? { sent } : {}) }
 }
 
 /**

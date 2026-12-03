@@ -534,7 +534,7 @@ test.describe('Time tracking', () => {
     state.writableProjectIds = []
     await page.goto('/time')
     await page.getByRole('button', { name: 'Add task time' }).click()
-    await expect(page.getByText('You have no tasks in this Team to record time on.')).toBeVisible()
+    await expect(page.getByText('There are no tasks in this Team you can record time on.')).toBeVisible()
     await expect(page.getByRole('form', { name: 'Add time' })).toHaveCount(0)
 
     state.canRecordTime = false
