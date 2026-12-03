@@ -151,6 +151,22 @@ export function isDecisionDocumentPath(path: string): boolean {
 }
 
 /**
+ * Tells whether a candidate link points where its kind says and can be a decision source: an
+ * `https` link to a Slack workspace for a message, or to github.com for a document.
+ *
+ * @param candidate - Candidate.
+ * @returns Whether the link is safe to show and record.
+ */
+function hasTrustedLink(candidate: ProjectDecisionCandidate): boolean {
+  if (normalizeProjectDecisionSourceUrl(candidate.url) === undefined) return false
+  const url = new URL(candidate.url)
+  if (url.protocol !== 'https:') return false
+  return candidate.kind === 'slack-message'
+    ? url.hostname.endsWith('.slack.com')
+    : url.hostname === 'github.com'
+}
+
+/**
  * Derives a candidate ID from its source, so the same message or file keeps its ID across reads.
  *
  * @param sourceKey - Source identity such as `slack:<channel>:<ts>`.
@@ -248,7 +264,7 @@ export async function readProjectDecisionCandidatesUseCase(
     ...sources.slackMessages.filter((message) => looksLikeDecisionMessage(message.text)).map(fromSlackMessage),
     ...sources.githubDocuments.filter((document) => isDecisionDocumentPath(document.path)).map(fromGitHubDocument),
   ]
-    .filter((candidate) => candidate.occurredAt >= windowStart)
+    .filter((candidate) => candidate.occurredAt >= windowStart && hasTrustedLink(candidate))
     .filter((candidate) => !dismissed.has(candidate.id))
     .filter((candidate) => !recorded.has(normalizeProjectDecisionSourceUrl(candidate.url) ?? candidate.url))
     .sort((left, right) => compareTimestampsNewestFirst(left.occurredAt, right.occurredAt) || left.id.localeCompare(right.id))

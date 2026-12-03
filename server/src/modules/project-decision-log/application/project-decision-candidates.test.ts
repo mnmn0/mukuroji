@@ -1,10 +1,14 @@
 import { expect, test } from 'bun:test'
-import { addProjectDecisionCandidateDismissal } from '../adapter-out/dynamodb/project-decision-candidate-dismissal-store'
+import {
+  addProjectDecisionCandidateDismissal,
+  InMemoryProjectDecisionCandidateDismissalStore,
+} from '../adapter-out/dynamodb/project-decision-candidate-dismissal-store'
 import {
   createProjectDecisionCandidateId,
   isDecisionDocumentPath,
   looksLikeDecisionMessage,
   PROJECT_DECISION_CANDIDATE_DISMISSALS_MAX,
+  readProjectDecisionCandidatesUseCase,
 } from './project-decision-candidates'
 
 test('treats statements with a decision word as decisions, but not questions', () => {
@@ -42,4 +46,25 @@ test('drops dismissals before the window and the oldest beyond the limit', () =>
   expect(capped.size).toBe(PROJECT_DECISION_CANDIDATE_DISMISSALS_MAX)
   expect(capped.has('latest')).toBe(true)
   expect(capped.has('id0')).toBe(false)
+})
+
+test('leaves out candidates whose link does not point to Slack or GitHub', async () => {
+  const now = new Date('2026-12-03T00:00:00.000Z')
+  const store = new InMemoryProjectDecisionCandidateDismissalStore()
+  const response = await readProjectDecisionCandidatesUseCase(
+    store,
+    { workspaceId: 'w', teamId: 't', projectId: 'p' },
+    {
+      slackMessages: [
+        { channelId: 'C1', ts: '1', text: '決定しました', permalink: 'https://acme.slack.com/archives/C1/p1', postedAt: '2026-12-02T00:00:00.000Z' },
+        { channelId: 'C1', ts: '2', text: '決定しました', permalink: 'https://acme.slack.com.evil.test/x', postedAt: '2026-12-02T00:00:00.000Z' },
+      ],
+      githubDocuments: [
+        { repositoryId: 'r', repository: 'a/b', itemId: 'i1', path: 'docs/adr/1.md', title: 'One', url: 'https://github.com.attacker.example/x', updatedAt: '2026-12-02T00:00:00.000Z' },
+      ],
+      recordedSourceUrls: new Set(),
+    },
+    { now, canEdit: false },
+  )
+  expect(response.candidates.map((candidate) => candidate.url)).toEqual(['https://acme.slack.com/archives/C1/p1'])
 })
