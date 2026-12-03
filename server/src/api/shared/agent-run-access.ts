@@ -1,4 +1,10 @@
-import type { AgentSettings, ResolvedWorkItemConfiguration } from '@mukuroji/contracts'
+import {
+  isProjectAgentRuntimeAllowed,
+  type AgentRunRuntime,
+  type AgentSettings,
+  type ProjectAgentPolicy,
+  type ResolvedWorkItemConfiguration,
+} from '@mukuroji/contracts'
 import {
   createMutationAuditEventPut,
   getConfiguredAuditTableName,
@@ -16,6 +22,7 @@ import {
   createAgentRunIntegrityError,
   createAgentRunNotActiveError,
   createAgentRunNotificationMetadata,
+  createAgentRunRuntimeNotAllowedError,
   describeHoldingRun,
   finishAgentRun,
   type AgentRunAssigneeNotification,
@@ -186,6 +193,80 @@ export async function classifyAgentRunFenceFailure(
     return classified
   }
   return new AgentRunError('conflict', 'The Agent Run claim changed during the request. Reload the task and retry.')
+}
+
+/**
+ * Project agent runtime policy (ADR 0137) one run start, resume, or take over was authorized
+ * against, with the fence that commits it.
+ */
+export type ProjectAgentRuntimePolicyFence = {
+  /** Policy as read, or undefined for a Work Item that is not assigned to a Project. */
+  policy?: ProjectAgentPolicy
+  /**
+   * ConditionChecks committed with the run, so a policy saved after the read fails the run instead
+   * of being missed. Empty for a Work Item outside any Project, whose reassignment the run's Work
+   * Item revision check already fences.
+   */
+  conditionChecks: AgentRunTransactItem[]
+}
+
+/**
+ * Checks a run's runtime against the policy of the Work Item's Project and builds the fence that
+ * commits it. Every transport reaches start, resume, and take over through the Public API Agent Run
+ * service, so this is the one place the policy is applied.
+ *
+ * @param directoryId - Workspace ID.
+ * @param teamId - Team that owns the Work Item.
+ * @param projectId - Project the Work Item is assigned to, as read for the run; undefined for none.
+ * @param runtime - Runtime the caller asked to run with.
+ * @returns The policy that was read and its condition checks.
+ * @throws AgentRunError forbidden with reason `runtime_not_allowed` when the Project does not allow
+ * the runtime.
+ */
+export async function prepareProjectAgentRuntimePolicyFence(
+  directoryId: string,
+  teamId: string,
+  projectId: string | undefined,
+  runtime: AgentRunRuntime,
+): Promise<ProjectAgentRuntimePolicyFence> {
+  if (projectId === undefined) return { conditionChecks: [] }
+  const store = workItemDependencies.agentRuns
+  const policy = await store.getProjectAgentPolicy(directoryId, teamId, projectId)
+  if (!isProjectAgentRuntimeAllowed(policy, runtime)) {
+    throw createAgentRunRuntimeNotAllowedError(runtime, policy.allowedRuntimes)
+  }
+  return {
+    policy,
+    conditionChecks: [store.createProjectAgentPolicyRevisionCheck(directoryId, teamId, projectId, policy.revision)],
+  }
+}
+
+/**
+ * Explains a cancelled run transaction by re-reading the Project's runtime policy, so a manager who
+ * narrowed it during the request gets the policy refusal instead of a retryable failure.
+ *
+ * @param directoryId - Workspace ID.
+ * @param teamId - Team that owns the Work Item.
+ * @param fence - Policy the run was authorized against.
+ * @param runtime - Runtime the caller asked to run with.
+ * @returns The error to throw, or undefined when the policy does not explain the failure.
+ */
+export async function explainProjectAgentRuntimePolicyChange(
+  directoryId: string,
+  teamId: string,
+  fence: ProjectAgentRuntimePolicyFence,
+  runtime: AgentRunRuntime,
+): Promise<AgentRunError | undefined> {
+  const used = fence.policy
+  if (!used) return undefined
+  const latest = await workItemDependencies.agentRuns.getProjectAgentPolicy(directoryId, teamId, used.projectId)
+  if (!isProjectAgentRuntimeAllowed(latest, runtime)) {
+    return createAgentRunRuntimeNotAllowedError(runtime, latest.allowedRuntimes)
+  }
+  if (latest.revision !== used.revision) {
+    return new AgentRunError('conflict', "The Project's agent policy changed during the request. Retry the request.")
+  }
+  return undefined
 }
 
 /** Attempts a close makes before a report or heartbeat that keeps moving the run is reported as a conflict. */

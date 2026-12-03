@@ -25,7 +25,7 @@ type SoftwareFactoryRoute = Readonly<{
 
 /**
  * Routes that exist only for Software factory: the Web Factory board, Agent Run history,
- * reports, and analytics, Team agent settings, the Public API Agent Run and agent context
+ * reports, and analytics, Team agent settings, the Project agent runtime policy, the Public API Agent Run and agent context
  * endpoints that coding agents call through MCP, and the agent telemetry receiver. Personal credentials stay available, because
  * the Workspace MCP profile reads the Workspace with them whether or not the module is on.
  */
@@ -41,6 +41,7 @@ const SOFTWARE_FACTORY_ROUTES: readonly SoftwareFactoryRoute[] = [
       '/api/teams/:teamId/agent-runs/*',
       '/api/teams/:teamId/agent-settings',
       '/api/teams/:teamId/agent-settings/*',
+      '/api/teams/:teamId/projects/:projectId/agent-policy',
       '/api/workspace/agent-defaults',
       '/api/v1/work-items/:workItemId/agent-runs',
       '/api/v1/work-items/:workItemId/agent-runs/*',
