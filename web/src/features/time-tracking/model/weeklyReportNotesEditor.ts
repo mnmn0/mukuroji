@@ -100,16 +100,19 @@ export function reconcileWeeklyReportEditor(state: WeeklyReportEditorState | und
  * @param reads - Stored reports of the Teams that take one.
  * @param notes - Notes to save.
  * @param revisions - Revisions the notes were edited from, per Team.
+ * @param isSaving - Whether a save is in flight; the drafts read then may not be what the Teams
+ *   will hold, so every Team is named and the queued save brings each to these notes.
  * @returns Teams to save into; nothing when every Team already holds the notes.
  */
 export function planWeeklyReportNotesSave(
   reads: MyWeekReportReads,
   notes: PersonalWeeklyReportNotes,
   revisions: Readonly<Record<string, number>>,
+  isSaving = false,
 ): Array<{ teamId: string; expectedRevision: number }> {
   return Object.entries(reads).flatMap(([teamId, read]) => {
     if (read.status !== 'loaded') return []
-    if (sameWeeklyReportNotes(read.report.draft?.notes ?? emptyWeeklyReportNotes, notes)) return []
+    if (!isSaving && sameWeeklyReportNotes(read.report.draft?.notes ?? emptyWeeklyReportNotes, notes)) return []
     return [{ teamId, expectedRevision: revisions[teamId] ?? read.report.draft?.revision ?? 0 }]
   })
 }

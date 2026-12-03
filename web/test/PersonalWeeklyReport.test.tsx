@@ -251,6 +251,15 @@ describe('planWeeklyReportNotesSave', () => {
     }, notes, { 'dev-team': 3 })
     expect(plan).toEqual([{ teamId: 'dev-team', expectedRevision: 3 }])
   })
+
+  test('names every Team while a save is in flight, so notes changed back still reach the queue', () => {
+    const notes = { issues: 'A', reflection: '' }
+    const reads = {
+      'dev-team': { status: 'loaded' as const, report: { ...savedReport, teamId: 'dev-team', draft: { revision: 4, updatedAt: '2026-11-13T09:00:00.000Z', notes } } },
+    }
+    expect(planWeeklyReportNotesSave(reads, notes, { 'dev-team': 4 })).toEqual([])
+    expect(planWeeklyReportNotesSave(reads, notes, { 'dev-team': 4 }, true)).toEqual([{ teamId: 'dev-team', expectedRevision: 4 }])
+  })
 })
 
 describe('toSubmitWeeklyReportRequest', () => {

@@ -415,7 +415,7 @@ export function MyTimeView({
    */
   const saveNotes = async (revisions: Readonly<Record<string, number>>) => {
     if (!editor || !week?.reportReads || isSubmitting) return
-    const targets = planWeeklyReportNotesSave(week.reportReads, editor.notes, revisions)
+    const targets = planWeeklyReportNotesSave(week.reportReads, editor.notes, revisions, notesStatus === 'saving')
     if (targets.length === 0) return
     const notes = editor.notes
     editor.markSent(notes)
