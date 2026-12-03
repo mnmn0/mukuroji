@@ -967,8 +967,10 @@ async function canWriteBusinessData<Principal extends TimeTrackingPrincipal>(
   try {
     await dependencies.requireWrite(principal)
     return true
-  } catch {
-    return false
+  } catch (error) {
+    // Only a refusal means read-only; any other failure fails the read instead of hiding actions.
+    if (typeof error === 'object' && error !== null && 'status' in error && error.status === 403) return false
+    throw error
   }
 }
 
