@@ -5815,11 +5815,11 @@ test.describe('authenticated task page', () => {
     await expect(page.getByRole('textbox', { name: '質問' })).toHaveValue('')
     await expect(page.getByText('MK-12 ログイン画面の不具合を直す')).toHaveCount(0)
 
-    // Back returns to the earlier question, looked up from the cache.
+    // Back returns to the earlier question, looked up again so access revoked meanwhile is checked.
     await page.goBack()
     await expect(page.getByRole('textbox', { name: '質問' })).toHaveValue('リリース手順')
     await expect(page.getByText('MK-12 ログイン画面の不具合を直す').first()).toBeVisible()
-    expect(askedQuestions).toEqual(['MK-12 の進み具合', 'リリース手順'])
+    expect(askedQuestions).toEqual(['MK-12 の進み具合', 'リリース手順', 'リリース手順'])
   })
 
   test('タスク画面で検索、ステータス絞り込み、行選択が動作する', async ({ page }) => {
