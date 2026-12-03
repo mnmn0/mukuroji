@@ -12652,9 +12652,9 @@ test.describe('authenticated task page', () => {
     await page.getByTestId('notification-quiet-hours-start').fill('21:30')
     await page.getByTestId('notification-quiet-hours-end').fill('07:30')
     await page.getByTestId('notification-time-zone').fill('Asia/Tokyo')
-    await page.getByTestId('notification-category-status-email').uncheck()
+    await page.getByTestId('notification-category-info-email').uncheck()
     await page.getByTestId('notification-mute-project-core-team-product-roadmap').check()
-    await page.getByTestId('notification-mutes-keepApprovals').uncheck()
+    await page.getByTestId('notification-mutes-keepAction').uncheck()
     await page.getByTestId('notification-settings-save').click()
 
     await expect.poll(() => requestCounts.notificationPreferenceUpdates).toBe(1)
@@ -12665,11 +12665,11 @@ test.describe('authenticated task page', () => {
     await expect(page.getByTestId('notification-frequency')).toHaveValue('daily')
     await expect(page.getByTestId('notification-quiet-hours-start')).toHaveValue('21:30')
     await expect(page.getByTestId('notification-quiet-hours-end')).toHaveValue('07:30')
-    await expect(page.getByTestId('notification-category-status-email')).not.toBeChecked()
-    await expect(page.getByTestId('notification-category-due-email')).toBeChecked()
+    await expect(page.getByTestId('notification-category-info-email')).not.toBeChecked()
+    await expect(page.getByTestId('notification-category-action-email')).toBeChecked()
     await expect(page.getByTestId('notification-mute-project-core-team-product-roadmap')).toBeChecked()
-    await expect(page.getByTestId('notification-mutes-keepMentions')).toBeChecked()
-    await expect(page.getByTestId('notification-mutes-keepApprovals')).not.toBeChecked()
+    await expect(page.getByTestId('notification-mutes-keepDirect')).toBeChecked()
+    await expect(page.getByTestId('notification-mutes-keepAction')).not.toBeChecked()
   })
 
   test('設定画面で自分の Slack 送信先を登録・テスト送信・削除でき、URL は表示されない', async ({ page }) => {
