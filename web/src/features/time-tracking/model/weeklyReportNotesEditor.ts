@@ -113,3 +113,46 @@ export function planWeeklyReportNotesSave(
     return [{ teamId, expectedRevision: revisions[teamId] ?? read.report.draft?.revision ?? 0 }]
   })
 }
+
+/** Lets one save of the notes run at a time and remembers a save asked for meanwhile. */
+export type WeeklyReportNotesSaveGate = {
+  /**
+   * Asks to start a save.
+   *
+   * @returns Whether the save may start now; when it may not, the request is kept for later.
+   */
+  begin: () => boolean
+  /**
+   * Ends the running save.
+   *
+   * @returns Whether a save was asked for while it ran, which the caller then starts again.
+   */
+  end: () => boolean
+}
+
+/**
+ * Creates the gate that keeps a second blur during a save from being dropped: it waits and runs
+ * once the first save ends, from the revisions that save produced.
+ *
+ * @returns A gate with nothing running.
+ */
+export function createWeeklyReportNotesSaveGate(): WeeklyReportNotesSaveGate {
+  let isRunning = false
+  let isQueued = false
+  return {
+    begin: () => {
+      if (isRunning) {
+        isQueued = true
+        return false
+      }
+      isRunning = true
+      return true
+    },
+    end: () => {
+      isRunning = false
+      const queued = isQueued
+      isQueued = false
+      return queued
+    },
+  }
+}

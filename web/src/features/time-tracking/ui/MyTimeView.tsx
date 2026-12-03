@@ -1,9 +1,10 @@
 import type { WeeklyReportNotes } from '@mukuroji/contracts'
-import { useId, useRef, useState, type ReactNode } from 'react'
+import { useEffect, useId, useRef, useState, type ReactNode } from 'react'
 import { Link } from 'react-router'
 import { CheckIcon, ChevronIcon } from '../../../shared/ui/icons'
 import { describeMyWeekSteps, type MyWeek, type MyWeekReportReads, type MyWeekStepStatus, type MyWeekSteps, type MyWeekTeam } from '../model/myWeek'
 import {
+  isMyWeekReportSubmitted,
   planMyWeekSubmission,
   type MyWeekSubmissionPlan,
   type MyWeekSubmitOutcome,
@@ -13,6 +14,7 @@ import type { MyWeeklyReportHistoryWeek } from '../model/myWeeklyReportHistory'
 import type { PersonalWeeklyReportNotes } from '../model/personalWeeklyReport'
 import { readIsoWeekNumber } from '../model/timePeriod'
 import {
+  createWeeklyReportNotesSaveGate,
   planWeeklyReportNotesSave,
   readWeeklyReportNotesBase,
   reconcileWeeklyReportEditor,
@@ -373,6 +375,10 @@ export function MyTimeView({
   const id = useId()
   const editor = useWeeklyReportEditor(week?.reportReads)
   const [notesStatus, setNotesStatus] = useState<WeeklyReportNotesStatus>('idle')
+  // One save of the notes at a time; leaving the notes during a save saves again once it ends.
+  const [notesSaveGate] = useState(createWeeklyReportNotesSaveGate)
+  // Whether a save asked for during the last one waits for the reads that save produced.
+  const hasNotesFollowUp = useRef(false)
   // When a submit button that carries the notes was last pressed, in epoch milliseconds.
   const submitPressedAt = useRef(0)
   const plan = week && editor ? planMyWeekSubmission(week, editor.notes, editor.base.revisions) : undefined
@@ -390,11 +396,9 @@ export function MyTimeView({
   const submitLabel = t(isSubmitting
     ? 'timeTracking.myTime.submitting'
     : isResubmit ? 'timeTracking.myTime.resubmit' : 'timeTracking.myTime.submit')
-  const reportTeams = (week?.teams ?? []).filter((team) => team.report?.status === 'loaded')
-  const isReportSubmitted = plan !== undefined &&
-    plan.reports.length === 0 &&
-    reportTeams.length > 0 &&
-    reportTeams.every((team) => team.report?.status === 'loaded' && team.report.report.submissionCount > 0)
+  const isReportSubmitted = week !== undefined && plan !== undefined && isMyWeekReportSubmitted(week, plan)
+  // A Team whose report could not be read still waits for it, so the week is not done.
+  const hasReportToSubmit = (plan?.reports.length ?? 0) > 0 || (plan?.unreadTeamIds.length ?? 0) > 0
   const unreadTeamNames = (week?.teams ?? [])
     .filter((team) => plan?.unreadTeamIds.includes(team.teamId))
     .map((team) => team.name)
@@ -409,14 +413,21 @@ export function MyTimeView({
    * @param revisions - Revision per Team the save expects.
    */
   const saveNotes = async (revisions: Readonly<Record<string, number>>) => {
-    if (!editor || !week?.reportReads || notesStatus === 'saving' || isSubmitting) return
-    const targets = planWeeklyReportNotesSave(week.reportReads, editor.notes, revisions)
-    if (targets.length === 0) return
-    const notes = editor.notes
-    editor.markSent(notes)
-    setNotesStatus('saving')
-    const result = await onSaveNotes(targets, notes)
-    setNotesStatus(result === 'done' ? 'saved' : result === 'conflict' ? 'conflict' : 'failed')
+    if (!editor || !week?.reportReads || isSubmitting) return
+    if (!notesSaveGate.begin()) return
+    let result: WeeklyReportActionResult | undefined
+    try {
+      const targets = planWeeklyReportNotesSave(week.reportReads, editor.notes, revisions)
+      if (targets.length === 0) return
+      const notes = editor.notes
+      editor.markSent(notes)
+      setNotesStatus('saving')
+      result = await onSaveNotes(targets, notes)
+      setNotesStatus(result === 'done' ? 'saved' : result === 'conflict' ? 'conflict' : 'failed')
+    } finally {
+      // A save that failed or conflicted waits for the member instead of saving again.
+      if (notesSaveGate.end() && result === 'done') hasNotesFollowUp.current = true
+    }
   }
 
   /** Sends the week's pending time and each weekly report that changed. */
@@ -441,6 +452,19 @@ export function MyTimeView({
     if (Date.now() - submitPressedAt.current < submitPressWindowMilliseconds) return
     if (editor && !editor.externalChange) void saveNotes(editor.base.revisions)
   }
+
+  // Saves notes left during the previous save on the render after it lands, when the reports it
+  // read again have moved the revisions the next save expects.
+  const followUpRevisions = notesStatus === 'saved' && editor && !editor.externalChange ? editor.base.revisions : undefined
+  const saveNotesLater = useRef(saveNotes)
+  useEffect(() => {
+    saveNotesLater.current = saveNotes
+  })
+  useEffect(() => {
+    if (!followUpRevisions || !hasNotesFollowUp.current) return
+    hasNotesFollowUp.current = false
+    void saveNotesLater.current(followUpRevisions)
+  }, [followUpRevisions])
 
   const submitButtonClass = 'workbench-button-primary min-h-[44px] px-5'
 
@@ -485,7 +509,7 @@ export function MyTimeView({
 
       <div className="min-w-0 flex-1 px-[clamp(16px,3vw,32px)] pb-8 pt-2">
         <div className="mx-auto grid w-full max-w-[1080px] min-w-0 content-start gap-5">
-          {week ? <MyWeekStepper steps={describeMyWeekSteps(week, (sendable?.reports.length ?? 0) > 0)} t={t} /> : null}
+          {week ? <MyWeekStepper steps={describeMyWeekSteps(week, hasReportToSubmit)} t={t} /> : null}
           {history.isOpen ? (
             <MyWeeklyReportHistoryPanel
               currentWeekStart={days[0] ?? ''}

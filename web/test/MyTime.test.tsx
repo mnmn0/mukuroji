@@ -16,7 +16,7 @@ import {
 } from '../src/features/time-tracking/myTimeFixtures'
 import { buildMyWeek, describeMyWeekSteps, type MyWeek, type MyWeekReportReads } from '../src/features/time-tracking/model/myWeek'
 import { mergeMyWeeklyReportHistory } from '../src/features/time-tracking/model/myWeeklyReportHistory'
-import { planMyWeekSubmission } from '../src/features/time-tracking/model/myWeekSubmission'
+import { isMyWeekReportSubmitted, planMyWeekSubmission } from '../src/features/time-tracking/model/myWeekSubmission'
 import { createTimeEntryFormSessionDraftKey } from '../src/features/time-tracking/model/timeEntryFormSessionDraft'
 import { createWeekPeriod, formatHours, readIsoWeekNumber, shiftWeek } from '../src/features/time-tracking/model/timePeriod'
 import { MyTimeView, type MyTimeViewProps } from '../src/features/time-tracking/ui/MyTimeView'
@@ -234,6 +234,21 @@ describe('planMyWeekSubmission', () => {
     const plan = planMyWeekSubmission(failed, notes, { 'dev-team': 1 })
     expect(plan.reports.map((report) => report.teamId)).toEqual(['dev-team'])
     expect(plan.unreadTeamIds).toEqual(['core-team'])
+  })
+})
+
+describe('isMyWeekReportSubmitted', () => {
+  test('counts the report as submitted only when every Team that records time holds it', () => {
+    const submitted = fixtureWeek('submitted', createMyTimeFixtureSubmittedReads(fixtureWeek('draft').teams))
+    const revisions = { 'dev-team': 2, 'core-team': 2 }
+    expect(isMyWeekReportSubmitted(submitted, planMyWeekSubmission(submitted, notes, revisions))).toBe(true)
+
+    // A Team whose report could not be read may not hold it, so the week is not done.
+    const reads = createMyTimeFixtureSubmittedReads(fixtureWeek('draft').teams)
+    const partly = fixtureWeek('submitted', { ...reads, 'core-team': { status: 'failed', error: new Error('offline') } })
+    expect(isMyWeekReportSubmitted(partly, planMyWeekSubmission(partly, notes, revisions))).toBe(false)
+    const unread = fixtureWeek('submitted', { 'dev-team': reads['dev-team'] ?? { status: 'failed', error: new Error('missing') } })
+    expect(isMyWeekReportSubmitted(unread, planMyWeekSubmission(unread, notes, revisions))).toBe(false)
   })
 })
 

@@ -143,3 +143,19 @@ export function sameSubmissionContent(stored: WeeklyReportSubmission, request: S
     (['completed', 'started', 'overdue', 'upcoming'] as const)
       .every((section) => rowsText(stored.sections[section]) === rowsText(request.sections[section]))
 }
+
+/**
+ * Tells whether every Team the member records time in holds the week's report as on screen. A
+ * Team whose report could not be read counts as not holding it, so a failed read never shows the
+ * week as submitted.
+ *
+ * @param week - The member's week.
+ * @param plan - What a press of submit would send now.
+ * @returns Whether the report is submitted to every Team.
+ */
+export function isMyWeekReportSubmitted(week: MyWeek, plan: MyWeekSubmissionPlan): boolean {
+  if (plan.reports.length > 0 || plan.unreadTeamIds.length > 0) return false
+  const recordable = week.teams.filter((team) => team.canRecordTime)
+  return recordable.length > 0 &&
+    recordable.every((team) => team.report?.status === 'loaded' && team.report.report.submissionCount > 0)
+}

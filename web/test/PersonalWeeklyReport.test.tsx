@@ -19,6 +19,7 @@ import {
 } from '../src/features/time-tracking/mutations/pendingWeeklyReportSubmission'
 import { createWeekPeriod } from '../src/features/time-tracking/model/timePeriod'
 import {
+  createWeeklyReportNotesSaveGate,
   planWeeklyReportNotesSave,
   readWeeklyReportNotesBase,
   reconcileWeeklyReportEditor,
@@ -420,5 +421,17 @@ describe('getTeamWeeklyReportStatus', () => {
   test('rejects a member status with an invalid stored week start', async () => {
     respondWith({ teamId: 'core-team', weekStart: '2026-11-15', members: [{ memberKey: 'sato@example.com', submissionCount: 1, weekStart: 'later' }] })
     await expect(getTeamWeeklyReportStatus('token', 'core-team', '2026-11-15')).rejects.toThrow()
+  })
+})
+
+describe('createWeeklyReportNotesSaveGate', () => {
+  test('runs one save at a time and saves again once when the notes were left during it', () => {
+    const gate = createWeeklyReportNotesSaveGate()
+    expect(gate.begin()).toBe(true)
+    expect(gate.begin()).toBe(false)
+    expect(gate.begin()).toBe(false)
+    expect(gate.end()).toBe(true)
+    expect(gate.begin()).toBe(true)
+    expect(gate.end()).toBe(false)
   })
 })
