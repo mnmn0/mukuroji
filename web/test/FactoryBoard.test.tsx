@@ -281,7 +281,8 @@ describe('Factory board view', () => {
     expect(attention).toContain(`>${labels.lanes.failed}<`)
     expect(attention).toContain('Lease expired 20 min ago')
     // Progress is never shown as a percentage.
-    expect(html.replace(/<[^>]*>/gu, '')).not.toContain('%')
+    const text = [...html.matchAll(/>([^<]*)</gu)].map((match) => match[1]).join('')
+    expect(text).not.toContain('%')
     expect(render({ board: { ...factoryBoardFixture, items: [fixtureItem('auth-flow')] } })).toContain(labels.attentionEmpty)
   })
 
