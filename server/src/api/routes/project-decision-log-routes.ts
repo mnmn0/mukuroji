@@ -2,7 +2,11 @@ import { createHash } from 'node:crypto'
 import type { ProjectDecisionEntryResponse, ProjectDecisionOrigin } from '@mukuroji/contracts'
 import type { Context, Hono } from 'hono'
 import { ProjectDataError } from '../../modules/directory'
+import { listProjectGitHubDocuments } from '../../modules/github-integration'
 import {
+  dismissProjectDecisionCandidateUseCase,
+  projectDecisionCandidateWindowStart,
+  readProjectDecisionCandidatesUseCase,
   createProjectDecisionEntryUseCase,
   readProjectDecisionLogUseCase,
   readTeamDecisionLogUseCase,
@@ -10,8 +14,11 @@ import {
   type ProjectDecisionEntryReferences,
   type ProjectDecisionLogCallerAuthorizationCheck,
 } from '../../modules/project-decision-log'
+import { listProjectSlackMessages } from '../../modules/slack-ingest'
 import { createWorkItemProjectAssignmentConditionCheck } from '../../modules/work-items'
-import { workItemDependencies, workspaceDependencies } from '../shared/app-dependencies'
+import { developerPlatformDependencies, workItemDependencies, workspaceDependencies } from '../shared/app-dependencies'
+import { canReadGitHubRepositoryLink } from '../shared/github-repository-link-access'
+import { canReadSlackChannelTarget } from '../shared/slack-channel-target-access'
 import { getTeamIssuesTableName, loadAuthorizedTeamIssue } from '../shared/work-item-access'
 import { readBearerAccessToken, readJson } from '../shared/http'
 import { createPlanningCallerAuthorizationConditionChecks } from '../shared/planning-access'
@@ -88,6 +95,76 @@ export function registerProjectDecisionLogRoutes(routeApp: Hono): void {
         { canEdit: await canEditProjectDecisionLog(principal, teamId, projectId) },
       )
       return c.json(log)
+    } catch (error) {
+      return toDecisionLogErrorResponse(c, error)
+    }
+  })
+
+  /**
+   * Returns the Project's decision candidates: Slack messages and decision records in GitHub that
+   * are not yet in the log nor dismissed (ADR 0133).
+   */
+  routeApp.get('/api/teams/:teamId/projects/:projectId/decision-candidates', async (c) => {
+    const accessToken = readBearerAccessToken(c)
+    if (!accessToken) return c.json({ message: 'Bearer token is required.' }, 401)
+    try {
+      const { teamId, projectId } = readLogRoute(c)
+      const principal = await authenticateWorkspacePrincipal(accessToken, undefined, c)
+      requireWorkspaceBusinessRead(principal)
+      await requireProjectRead(principal, teamId, projectId)
+      const scope = { workspaceId: principal.directoryId, teamId, projectId }
+      const now = new Date()
+      const integration = workItemDependencies.githubIntegration
+      const [entries, slackMessages, githubDocuments, canEdit] = await Promise.all([
+        workItemDependencies.projectDecisionLogs.list(scope),
+        listProjectSlackMessages(principal.directoryId, { kind: 'project', teamId, projectId }, projectDecisionCandidateWindowStart(now), {
+          store: developerPlatformDependencies.slackIngest.store,
+          canReadTarget: (target) => canReadSlackChannelTarget(principal, target),
+          now: () => now,
+        }),
+        listProjectGitHubDocuments(
+          { links: integration.store, store: integration.activity.store },
+          principal.directoryId,
+          { teamId, projectId },
+          { canReadLink: (link) => canReadGitHubRepositoryLink(principal, link) },
+        ),
+        canEditProjectDecisionLog(principal, teamId, projectId),
+      ])
+      c.header('Cache-Control', 'no-store')
+      return c.json(await readProjectDecisionCandidatesUseCase(
+        workItemDependencies.projectDecisionLogs,
+        scope,
+        {
+          slackMessages,
+          githubDocuments,
+          recordedSourceUrls: new Set(entries.flatMap((entry) => (entry.sources ?? []).map((source) => source.url))),
+        },
+        { now, canEdit },
+      ))
+    } catch (error) {
+      return toDecisionLogErrorResponse(c, error)
+    }
+  })
+
+  /** Dismisses one decision candidate, so the Project no longer shows it. */
+  routeApp.post('/api/teams/:teamId/projects/:projectId/decision-candidates/:candidateId/dismiss', async (c) => {
+    const accessToken = readBearerAccessToken(c)
+    if (!accessToken) return c.json({ message: 'Bearer token is required.' }, 401)
+    try {
+      const { teamId, projectId } = readLogRoute(c)
+      const principal = await authenticateWorkspacePrincipal(accessToken, undefined, c)
+      requireWorkspaceBusinessWrite(principal)
+      await requireProjectRead(principal, teamId, projectId)
+      if (!await canEditProjectDecisionLog(principal, teamId, projectId)) {
+        throw new ProjectDataError(403, 'ProjectDecisionLogForbidden', 'Only a Project member can dismiss decision candidates.')
+      }
+      await dismissProjectDecisionCandidateUseCase(
+        workItemDependencies.projectDecisionLogs,
+        { workspaceId: principal.directoryId, teamId, projectId },
+        c.req.param('candidateId') ?? '',
+        new Date(),
+      )
+      return c.body(null, 204)
     } catch (error) {
       return toDecisionLogErrorResponse(c, error)
     }

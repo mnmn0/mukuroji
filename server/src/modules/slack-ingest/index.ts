@@ -25,6 +25,7 @@ export {
   type SlackInteractionResponse,
 } from './application/slack-decision-shortcut'
 export {
+  listProjectSlackMessages,
   listWorkItemSlackMessages,
   readSlackMessageSource,
   searchSlackMessages,
