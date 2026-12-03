@@ -1,4 +1,4 @@
-import type { MyRequestPage, RequestSubmissionPage } from '@mukuroji/contracts'
+import type { MyRequestPage } from '@mukuroji/contracts'
 import useSWR from 'swr'
 import useSWRInfinite from 'swr/infinite'
 import {
@@ -6,42 +6,13 @@ import {
   getRequestFormManagementScopes,
   getRequestForms,
 } from '../api/forms'
-import {
-  getRequestQueue,
-  getRequestSubmission,
-} from '../api/submissions'
+import { getRequestSubmission } from '../api/submissions'
 import { getMyRequest, getMyRequests } from '../api/myRequests'
 
 const requestIntakeQueryConfig = {
   dedupingInterval: 10_000,
   shouldRetryOnError: false,
 } as const
-
-/**
- * Request submission queue を cursor pagination で取得します。
- *
- * @param accessToken - Request API の access token です。
- * @param enabled - Queue view を表示しているかどうかです。
- * @returns Request submission page の SWR Infinite state です。
- */
-export function useRequestQueue(accessToken?: string, enabled = true) {
-  return useSWRInfinite(
-    (pageIndex, previousPage: RequestSubmissionPage | null) => {
-      if (!accessToken || !enabled) return null
-      if (pageIndex > 0 && !previousPage?.nextCursor) return null
-      return [
-        'request-queue',
-        accessToken,
-        pageIndex === 0 ? '' : previousPage?.nextCursor ?? '',
-      ] as const
-    },
-    ([, token, cursor]) => getRequestQueue(token, {
-      cursor: cursor || undefined,
-      limit: 50,
-    }),
-    requestIntakeQueryConfig,
-  )
-}
 
 /**
  * 管理可能な Request form 一覧を取得します。

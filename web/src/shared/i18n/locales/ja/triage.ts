@@ -128,6 +128,7 @@ export const triageMessages = {
   'triage.action.permissionDenied': 'この操作を実行する権限がありません。',
   'triage.action.readOnly': 'この項目に実行できる操作はありません。',
   'triage.settings.eyebrow': 'チーム受付ポリシー',
+  'triage.settings.requestForms': '依頼フォーム',
   'triage.settings.title': 'Triage 設定',
   'triage.settings.description': 'ルールの優先順、担当ローテーション、一括操作、SLA、エスカレーション、保持期間を管理します。',
   'triage.settings.loading': 'Triage 設定を読み込んでいます',

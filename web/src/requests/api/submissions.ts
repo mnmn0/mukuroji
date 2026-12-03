@@ -1,49 +1,11 @@
-import type { RequestSubmission, RequestSubmissionActionInput, RequestSubmissionPage, RequestSubmissionStatus } from '@mukuroji/contracts'
-import { createMutationHeaders, type MutationRequestContext } from '../../shared/api/mutationHeaders'
+import type { RequestSubmission } from '@mukuroji/contracts'
 import { RequestIntakeApiError } from './errors'
 import { readRecord } from '../../shared/api/jsonValidation'
 import { resolveApiBaseUrl } from '../../shared/api/apiBaseUrl'
 
-/**
- * Request queue の cursor page 取得条件です。
- */
-export type GetRequestQueueOptions = {
-  /**
-   * API が返した opaque cursor です。
-   */
-  cursor?: string
-  /**
-   * 1 page で取得する最大件数です。
-   */
-  limit?: number
-  /**
-   * Submission status の完全一致 filter です。
-   */
-  status?: RequestSubmissionStatus
-}
-
 const requestsApiBaseUrl = resolveApiBaseUrl()
 
 const defaultRequestApiErrorMessage = 'Unable to complete the request intake operation.'
-
-/**
- * 認証済み user が参照できる request queue page を取得します。
- */
-export function getRequestQueue(
-  accessToken: string,
-  options: GetRequestQueueOptions = {},
-) {
-  const query = new URLSearchParams()
-
-  if (options.cursor) query.set('cursor', options.cursor)
-  if (options.limit !== undefined) query.set('limit', String(options.limit))
-  if (options.status) query.set('status', options.status)
-
-  return requestJson<RequestSubmissionPage>(
-    `${requestsApiBaseUrl}/request-queue${query.size ? `?${query}` : ''}`,
-    { accessToken },
-  )
-}
 
 /**
  * Request submission の versioned answer、thread、trace を取得します。
@@ -52,31 +14,6 @@ export function getRequestSubmission(submissionId: string, accessToken: string) 
   return requestJson<RequestSubmission>(
     `${requestsApiBaseUrl}/request-submissions/${encodeURIComponent(submissionId)}`,
     { accessToken },
-  )
-}
-
-/**
- * Request submission へ assign/reject/more-info/duplicate/convert action を適用します。
- */
-export function applyRequestSubmissionAction(
-  submissionId: string,
-  input: RequestSubmissionActionInput,
-  accessToken: string,
-  context: MutationRequestContext,
-) {
-  return requestJson<RequestSubmission>(
-    `${requestsApiBaseUrl}/request-submissions/${encodeURIComponent(submissionId)}/actions`,
-    {
-      accessToken,
-      init: {
-        body: JSON.stringify(input),
-        headers: {
-          'Content-Type': 'application/json',
-          ...createMutationHeaders(context),
-        },
-        method: 'POST',
-      },
-    },
   )
 }
 

@@ -107,7 +107,7 @@
    | --- | --- | --- |
    | `documents/DocumentPage.tsx` と `DocumentPage.stories.tsx` | `/documents`、`/documents/:documentId`（workspace layout 内） | `pages/workspace/DocumentPage.tsx` と `.stories.tsx` |
    | `documents/SharedDocumentPage.tsx` と `SharedDocumentPage.stories.tsx` | `/share/documents/:shareToken`（未認証） | `pages/public/SharedDocumentPage.tsx` と `.stories.tsx` |
-   | `requests/RequestIntakePage.tsx` と `RequestIntakePage.stories.tsx` | `/requests`（workspace layout 内） | `pages/workspace/RequestIntakePage.tsx` と `.stories.tsx` |
+   | `requests/RequestFormsPage.tsx` と `RequestFormsPage.stories.tsx` | `/request-forms`（workspace layout 内） | `pages/workspace/RequestFormsPage.tsx` と `.stories.tsx` |
    | `requests/PublicRequestFormPage.tsx` と `PublicRequestFormPage.stories.tsx` | `/request/:linkToken`（未認証） | `pages/public/PublicRequestFormPage.tsx` と `.stories.tsx` |
    | `search/SearchPage.tsx`（story なし） | `/search`（workspace layout 内） | `pages/workspace/SearchPage.tsx` |
 

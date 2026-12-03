@@ -128,6 +128,7 @@ export const triageMessages = {
   'triage.action.permissionDenied': 'You do not have permission to perform this action.',
   'triage.action.readOnly': 'No actions are available for this entry.',
   'triage.settings.eyebrow': 'Team intake policy',
+  'triage.settings.requestForms': 'Request forms',
   'triage.settings.title': 'Triage settings',
   'triage.settings.description': 'Manage rule priority, owner rotations, bulk actions, SLAs, escalation, and retention.',
   'triage.settings.loading': 'Loading triage settings',

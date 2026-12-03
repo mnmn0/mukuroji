@@ -382,8 +382,9 @@ Phase / Milestone を持つテンプレートを適用するときは、Phase �
 
 ## リクエスト受付
 
-`/requests`（検索から **リクエスト** を開く）の **フォームとルーティング** タブ（owner / admin のみ）で、
-社内外からの依頼を受けるフォームを作ります。詳細は [`docs/request-intake.md`](../request-intake.md)。
+**依頼フォーム**（`/request-forms`。検索から開くか、Team の **受付** の **設定** にある **依頼フォーム** から開く）で、
+社内外からの依頼を受けるフォームを作ります。開けるのは Workspace の owner・admin と、Team のフォームを管理できる
+Team の管理者です。届いた依頼の一覧と判断は各 Team の **受付** で行います。詳細は [`docs/request-intake.md`](../request-intake.md)。
 
 1. 「フォーム設定」で「管理用フォーム名」、範囲（Workspace / Team）、「Access mode」
    （Public / ログイン必須 / Internal）、「Link 有効期限」を決める。
