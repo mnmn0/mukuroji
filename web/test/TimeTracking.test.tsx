@@ -381,7 +381,7 @@ describe('time tracking API', () => {
       keys.push(key)
       return key === 'time-entry-candidate:tec_1:3'
         ? new Response(JSON.stringify({ entry }), { status: 201 })
-        : new Response(JSON.stringify({ code: 'TimeEntryCreationReplayDeleted', message: 'Deleted.' }), { status: 409 })
+        : new Response(JSON.stringify({ code: 'TimeEntryCreationReplayStale', message: 'Deleted.' }), { status: 409 })
     }, { preconnect: originalFetch.preconnect })
     const result = await confirmTimeEntryCandidates('token', 'Asia/Tokyo', [
       { candidate: { id: 'tec_1', teamId: 'core-team', workItemId: 'wi-1', date: '2026-11-10', minutes: 60, sources: ['status'] }, minutes: 60 },

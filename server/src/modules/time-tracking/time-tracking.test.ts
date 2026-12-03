@@ -564,7 +564,7 @@ describe('TimeTrackingService', () => {
       .rejects.toMatchObject({ code: 'IdempotencyKeyConflict' })
   })
 
-  test('refuses to replay the creation of an entry that has since been deleted', async () => {
+  test('refuses to replay the creation of an entry that has since been deleted or moved', async () => {
     const service = new TimeTrackingService(new InMemoryTimeTrackingRepository(), {
       now: () => new Date('2026-08-02T12:00:00.000Z'),
       createId: (() => {
@@ -587,9 +587,14 @@ describe('TimeTrackingService', () => {
     const first = await service.createEntry(request, false)
     expect(await service.createEntry(request, false)).toEqual(first)
     await service.deleteEntry({ workspaceId: 'workspace-1', teamId: 'team-1', entryId: first.id, actorUserId: 'member-1', expectedRevision: first.revision })
-    await expect(service.createEntry(request, false)).rejects.toMatchObject({ status: 409, code: 'TimeEntryCreationReplayDeleted' })
+    await expect(service.createEntry(request, false)).rejects.toMatchObject({ status: 409, code: 'TimeEntryCreationReplayStale' })
     const again = await service.createEntry({ ...request, idempotencyKey: 'time-entry-candidate:tec_1:2' }, false)
     expect(again.id).not.toBe(first.id)
+    // A longer entry on the same day and Work Item still replays; one moved to another day does not.
+    const longer = await service.updateEntry({ workspaceId: 'workspace-1', teamId: 'team-1', entryId: again.id, actorUserId: 'member-1', canManageRates: false, expectedRevision: again.revision, duration: { date: '2026-08-02', minutes: 90, timeZone: 'Asia/Tokyo' } })
+    expect((await service.createEntry({ ...request, idempotencyKey: 'time-entry-candidate:tec_1:2' }, false)).id).toBe(again.id)
+    await service.updateEntry({ workspaceId: 'workspace-1', teamId: 'team-1', entryId: again.id, actorUserId: 'member-1', canManageRates: false, expectedRevision: longer.revision, duration: { date: '2026-08-01', minutes: 90, timeZone: 'Asia/Tokyo' } })
+    await expect(service.createEntry({ ...request, idempotencyKey: 'time-entry-candidate:tec_1:2' }, false)).rejects.toMatchObject({ code: 'TimeEntryCreationReplayStale' })
   })
 
   test('records a categorized date-and-minutes entry and reports it by category', async () => {

@@ -1105,7 +1105,7 @@ export class TimeTrackingService {
    * @param canManageRates - Whether the caller may set an hourly rate.
    * @returns The entry and the warnings of checks the Team only warns about.
    * @throws TimeTrackingError When the entry breaks a check the Team rejects, or when the key
-   * replays the creation of an entry that has since been deleted.
+   * replays the creation of an entry that has since been deleted or moved to another Work Item or start.
    */
   async createEntryWithWarnings(input: CreateTimeEntryInput, canManageRates: boolean): Promise<TimeEntryWithWarnings> {
     let warnings: TimeEntryPolicyWarning[] = []
@@ -1118,9 +1118,11 @@ export class TimeTrackingService {
       (completion) => this.createEntryInternal(input, canManageRates, completion, (found) => { warnings = found }),
       readStoredEntry,
       async (replayed) => {
-        // A replay must not report an entry the member has since deleted as saved.
-        if (!await this.repository.getEntry(replayed.workspaceId, replayed.teamId, replayed.id)) {
-          throw new TimeTrackingError(409, 'TimeEntryCreationReplayDeleted', 'The entry this request created was deleted; send it with another Idempotency-Key.')
+        // A replay must not report time as saved where it no longer is: the entry was deleted, or
+        // moved to another Work Item or start. A change of its length or description keeps it.
+        const current = await this.repository.getEntry(replayed.workspaceId, replayed.teamId, replayed.id)
+        if (!current || current.workItemId !== replayed.workItemId || current.startAt !== replayed.startAt) {
+          throw new TimeTrackingError(409, 'TimeEntryCreationReplayStale', 'The entry this request created was deleted or moved; send it with another Idempotency-Key.')
         }
       },
     )

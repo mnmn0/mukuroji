@@ -25,13 +25,13 @@ export type TimeEntryCandidateConfirmResult = {
   }>
 }
 
-/** Most keys one candidate tries when the entries its earlier keys created were deleted. */
+/** Most keys one candidate tries when the entries its earlier keys created were deleted or moved. */
 const MAX_CANDIDATE_KEY_GENERATIONS = 20
 
 /**
  * Builds the Idempotency-Key of a candidate. It is the same for every press, retry, tab, and
  * device, so the candidate is recorded once: a repeat replays the first result, and a repeat with
- * other minutes is refused while the first holds. When the member deleted the draft a key created
+ * other minutes is refused while the first holds. When the member deleted or moved the draft a key created
  * and the candidate is offered again, the server refuses that key, and the next generation is used.
  *
  * @param candidate - Candidate to confirm.
@@ -43,13 +43,13 @@ export function createTimeEntryCandidateIdempotencyKey(candidate: Pick<TimeEntry
 }
 
 /**
- * Tells whether the server refused a key because the entry it created was deleted.
+ * Tells whether the server refused a key because the entry it created was deleted or moved.
  *
  * @param error - Failure of a candidate request.
  * @returns True when the next key generation should be tried.
  */
-function isDeletedCreationReplay(error: unknown): boolean {
-  return error instanceof TimeTrackingApiError && error.status === 409 && error.code === 'TimeEntryCreationReplayDeleted'
+function isStaleCreationReplay(error: unknown): boolean {
+  return error instanceof TimeTrackingApiError && error.status === 409 && error.code === 'TimeEntryCreationReplayStale'
 }
 
 /**
@@ -79,7 +79,7 @@ export async function confirmTimeEntryCandidates(
         ))
         break
       } catch (error) {
-        if (isDeletedCreationReplay(error) && generation < MAX_CANDIDATE_KEY_GENERATIONS) continue
+        if (isStaleCreationReplay(error) && generation < MAX_CANDIDATE_KEY_GENERATIONS) continue
         result.failures.push({ candidate, error })
         break
       }
