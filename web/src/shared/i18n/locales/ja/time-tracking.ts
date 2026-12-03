@@ -487,7 +487,7 @@ export const timeTrackingMessages = {
   'timeTracking.myTime.time.summary': '{teams}をまとめて提出します。',
   'timeTracking.myTime.time.teamHours': '{team} {hours} 時間',
   'timeTracking.myTime.time.loadError': '工数を読み込めませんでした。',
-  'timeTracking.myTime.time.lookupError': 'タスクの名前や記録できる Project を読み込めませんでした。',
+  'timeTracking.myTime.time.lookupError': 'タスクの名前、選べるタスク、記録できる Project のどれかを読み込めませんでした。',
   'timeTracking.myTime.list.separator': '、',
   'timeTracking.myTime.list.last': 'と',
   'timeTracking.myTime.report.title': '週報',
