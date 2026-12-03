@@ -267,6 +267,23 @@ describe('reconcileWeeklyReportEditor', () => {
     expect(failed.base.revisions).toEqual({ 'core-team': 2, 'dev-team': 1 })
   })
 
+  test('keeps a held-back Team for the member to choose after the typing returns to the notes it started from', () => {
+    const first = reconcileWeeklyReportEditor(undefined, reads([1, 'A', '2026-11-13T09:00:00.000Z'], [1, 'A', '2026-11-13T09:00:00.000Z']))
+    const sent = { issues: '', reflection: 'B' }
+    // The member saved B and then typed back to A while the save ran.
+    const next = reconcileWeeklyReportEditor({ ...first, sent, notes: { issues: '', reflection: 'A' } }, reads([2, 'B', '2026-11-13T11:00:00.000Z'], [2, 'C', '2026-11-13T10:00:00.000Z']))
+    expect(next.base.revisions).toEqual({ 'core-team': 2, 'dev-team': 1 })
+    const reread = reconcileWeeklyReportEditor(next, reads([2, 'B', '2026-11-13T11:00:00.000Z'], [2, 'C', '2026-11-13T10:00:00.000Z']))
+    expect(reread.notes.reflection).toBe('A')
+    expect(reread.base.revisions).toEqual({ 'core-team': 2, 'dev-team': 1 })
+    const failed = reconcileWeeklyReportEditor(reread, {
+      'core-team': reread.known['core-team'],
+      'dev-team': { status: 'failed', error: new Error('offline') },
+    })
+    expect(failed.notes.reflection).toBe('A')
+    expect(failed.base.revisions).toEqual({ 'core-team': 2, 'dev-team': 1 })
+  })
+
   test('keeps typed notes across a reread of the same revisions', () => {
     const first = reconcileWeeklyReportEditor(undefined, reads([1, 'Mine', '2026-11-13T09:00:00.000Z'], [1, 'Mine', '2026-11-13T09:00:00.000Z']))
     const typing = { ...first, notes: { issues: 'Blocked', reflection: 'Mine' } }

@@ -196,7 +196,7 @@ function useWeeklyReportEditor(reads: MyWeekReportReads | undefined): WeeklyRepo
     loadSaved: () => setState((previous) => {
       if (!previous) return previous
       const latest = readWeeklyReportNotesBase(previous.known)
-      return { ...previous, notes: latest.notes, base: latest }
+      return { ...previous, notes: latest.notes, base: latest, heldBack: undefined }
     }),
     markSent: (notes) => setState((previous) => previous ? { ...previous, sent: notes } : previous),
   }
