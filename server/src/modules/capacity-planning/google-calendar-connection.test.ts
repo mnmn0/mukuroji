@@ -189,6 +189,8 @@ describe('GoogleCalendarConnectionService', () => {
       .rejects.toMatchObject({ status: 409 })
 
     expect((await fixture.timeOff.getMine('workspace-1', 'member-1')).entries.map((entry) => entry.id)).toEqual(['current'])
+    // Revoking would end the whole Google grant, which the current connection may share.
+    expect(fixture.calls.filter((call) => call.startsWith('revoke:'))).toEqual([])
   })
 
   test('does not connect the member again when they disconnect while Google is answering, and revokes the new token', async () => {
