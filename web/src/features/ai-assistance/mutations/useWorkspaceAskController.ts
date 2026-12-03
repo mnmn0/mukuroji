@@ -20,6 +20,8 @@ export type WorkspaceAskControllerOptions = {
   activityLabel: string
   /** Reports authentication failures to the Workspace session guard. */
   onAuthenticatedApiError?: (error: unknown) => void
+  /** Runs after every finished lookup, so a repeated search can be announced again. */
+  onLookupCompleted?: (candidates: WorkspaceAskCandidatesResponse) => void
 }
 
 /** Source lookup and AI answer state of the question screen. */
@@ -51,12 +53,16 @@ export function useWorkspaceAskController({
   activityLabel,
   locale,
   onAuthenticatedApiError,
+  onLookupCompleted,
   question,
 }: WorkspaceAskControllerOptions): WorkspaceAskController {
-  const lookup = useWorkspaceAskCandidates(accessToken, question, (error) => {
-    if (error instanceof WorkspaceAskApiError && (error.status === 401 || error.status === 403)) {
-      onAuthenticatedApiError?.(error)
-    }
+  const lookup = useWorkspaceAskCandidates(accessToken, question, {
+    onError: (error) => {
+      if (error instanceof WorkspaceAskApiError && (error.status === 401 || error.status === 403)) {
+        onAuthenticatedApiError?.(error)
+      }
+    },
+    ...(onLookupCompleted ? { onSuccess: onLookupCompleted } : {}),
   })
   const ai = useAiAssistanceController({ accessToken, activityLabel, onAuthenticatedApiError })
   const { generate, reset } = ai
