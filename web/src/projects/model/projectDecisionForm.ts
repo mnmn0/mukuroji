@@ -179,7 +179,21 @@ export function decisionPrefillFromSelection(
   if (!selectedText) return { title: documentTitle }
   const firstLine = selectedText.split('\n').map((line) => line.trim()).find((line) => line.length > 0) ?? documentTitle
   return {
-    title: [...firstLine].slice(0, PROJECT_DECISION_TITLE_MAX_LENGTH).join(''),
-    content: [...selectedText].slice(0, PROJECT_DECISION_TEXT_MAX_LENGTH).join(''),
+    title: cutToUtf16Length(firstLine, PROJECT_DECISION_TITLE_MAX_LENGTH),
+    content: cutToUtf16Length(selectedText, PROJECT_DECISION_TEXT_MAX_LENGTH),
   }
+}
+
+/**
+ * Cuts text to the UTF-16 length the decision contract counts, without splitting a surrogate pair.
+ *
+ * @param text - Text.
+ * @param maxLength - Most UTF-16 code units.
+ * @returns The text, cut when longer.
+ */
+function cutToUtf16Length(text: string, maxLength: number) {
+  if (text.length <= maxLength) return text
+  const last = text.charCodeAt(maxLength - 1)
+  // A high surrogate at the cut would leave half a character.
+  return text.slice(0, last >= 0xd800 && last <= 0xdbff ? maxLength - 1 : maxLength)
 }

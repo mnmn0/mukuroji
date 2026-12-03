@@ -158,6 +158,12 @@ describe('recording a decision from selected text', () => {
     })
   })
 
+  test('cuts the selection to the UTF-16 length the decision log accepts without splitting an emoji', () => {
+    const prefill = decisionPrefillFromSelection('😀'.repeat(150), '設計メモ')
+    expect(prefill.title.length).toBeLessThanOrEqual(200)
+    expect(prefill.title.endsWith('😀')).toBe(true)
+  })
+
   test('falls back to the Document title without a selection', () => {
     expect(decisionPrefillFromSelection(undefined, '設計メモ')).toEqual({ title: '設計メモ' })
   })
