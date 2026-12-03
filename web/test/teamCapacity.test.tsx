@@ -1,0 +1,262 @@
+import { describe, expect, test } from 'bun:test'
+import { renderToStaticMarkup } from 'react-dom/server'
+import type { ResourceAssignment, WorkloadCell, WorkloadMemberSummary, WorkloadSnapshot } from '@mukuroji/contracts'
+import { createTranslator } from '../src/shared/i18n/i18n'
+import { createTeamCapacityOverview, createTeamCapacityRange } from '../src/workload/model/teamCapacity'
+import { TeamCapacityView } from '../src/workload/ui/TeamCapacityView'
+
+const t = createTranslator('en')
+const workday = { enabled: true, minutes: 480 }
+const dayOff = { enabled: false, minutes: 0 }
+const schedule: WorkloadMemberSummary['schedule'] = {
+  monday: workday, tuesday: workday, wednesday: workday, thursday: workday, friday: workday, saturday: dayOff, sunday: dayOff,
+}
+/** Monday of the first week. */
+const firstWeek = '2026-12-07'
+const weekStarts = ['2026-12-07', '2026-12-14', '2026-12-21', '2026-12-28', '2027-01-04', '2027-01-11']
+
+/**
+ * Creates six weekly cells with 40h capacity, overriding some weeks.
+ *
+ * @param overrides - Cell fields by week index.
+ * @returns Weekly cells.
+ */
+function weeklyCells(overrides: Record<number, Partial<WorkloadCell>> = {}): WorkloadCell[] {
+  return weekStarts.map((fromDate, index) => ({
+    fromDate,
+    toDate: fromDate,
+    label: fromDate,
+    capacityMinutes: 2400,
+    pendingTimeOffMinutes: 0,
+    allocatedMinutes: 0,
+    tentativeAllocatedMinutes: 0,
+    plannedEffortMinutes: 0,
+    actualMinutes: 0,
+    remainingEffortMinutes: 0,
+    utilizationPercent: 0,
+    varianceMinutes: 0,
+    status: 'under',
+    ...overrides[index],
+  }))
+}
+
+/**
+ * Creates a member summary.
+ *
+ * @param memberId - Member key.
+ * @param fields - Fields to override.
+ * @returns Member summary with six weekly cells.
+ */
+function member(memberId: string, fields: Partial<WorkloadMemberSummary> = {}): WorkloadMemberSummary {
+  return {
+    memberId,
+    displayName: memberId,
+    skills: [],
+    timeZone: 'Asia/Tokyo',
+    schedule,
+    holidays: [],
+    profileRevision: 1,
+    timeOff: [],
+    cells: weeklyCells(),
+    capacityMinutes: 14_400,
+    allocatedMinutes: 0,
+    plannedEffortMinutes: 0,
+    actualMinutes: 0,
+    remainingEffortMinutes: 0,
+    overloaded: false,
+    ...fields,
+  }
+}
+
+/**
+ * Creates an assignment.
+ *
+ * @param fields - Fields that differ from a confirmed one-week assignment.
+ * @returns Assignment.
+ */
+function assignment(fields: Partial<ResourceAssignment> & Pick<ResourceAssignment, 'id' | 'memberId'>): ResourceAssignment {
+  return {
+    workspaceId: 'workspace-1',
+    teamId: 'team-1',
+    skillIds: [],
+    fromDate: '2026-12-14',
+    toDate: '2026-12-18',
+    allocationMinutes: 600,
+    plannedEffortMinutes: 600,
+    confidential: false,
+    status: 'confirmed',
+    revision: 1,
+    createdAt: '2026-12-01T00:00:00.000Z',
+    updatedAt: '2026-12-01T00:00:00.000Z',
+    ...fields,
+  }
+}
+
+/**
+ * Creates a weekly snapshot of the six weeks.
+ *
+ * @param fields - Fields to override.
+ * @returns Snapshot.
+ */
+function snapshot(fields: Partial<WorkloadSnapshot> = {}): WorkloadSnapshot {
+  return {
+    schemaVersion: 1,
+    workspaceId: 'workspace-1',
+    teamId: 'team-1',
+    fromDate: firstWeek,
+    toDate: '2027-01-17',
+    granularity: 'week',
+    members: [],
+    requests: [],
+    assignments: [],
+    redactedAssignmentCount: 0,
+    redactedRequestCount: 0,
+    revision: 1,
+    generatedAt: '2026-12-07T00:00:00.000Z',
+    viewer: { memberId: 'mika', canManage: true },
+    ...fields,
+  }
+}
+
+describe('Team capacity overview', () => {
+  test('starts the six weeks on the Workspace week start that contains today', () => {
+    expect(createTeamCapacityRange('2026-12-10', 1)).toEqual({ fromDate: '2026-12-07', toDate: '2027-01-17' })
+    expect(createTeamCapacityRange('2026-12-10', 0)).toEqual({ fromDate: '2026-12-06', toDate: '2027-01-16' })
+  })
+
+  test('counts work in other Teams toward the load and tells tentative overload from confirmed overload', () => {
+    const overview = createTeamCapacityOverview(snapshot({
+      members: [member('aoi', {
+        cells: weeklyCells({
+          0: { allocatedMinutes: 1800, workspaceAllocatedMinutes: 2700 },
+          1: { allocatedMinutes: 1800, tentativeAllocatedMinutes: 900 },
+          2: { allocatedMinutes: 2100 },
+          3: { capacityMinutes: 0 },
+        }),
+      })],
+    }), [])
+
+    const weeks = overview.rows[0]?.weeks ?? []
+    expect(weeks.map((week) => week.state)).toEqual(['over', 'over-if-tentative', 'full', 'unavailable', 'free', 'free'])
+    expect(weeks[0]?.otherTeamsMinutes).toBe(900)
+  })
+
+  test('lists members without a schedule after the others', () => {
+    const overview = createTeamCapacityOverview(
+      snapshot({ members: [member('ren')] }),
+      [{ id: 'aoi', name: 'Aoi' }, { id: 'ren', name: 'Ren' }],
+    )
+
+    expect(overview.rows.map((row) => [row.name, row.weeks !== undefined])).toEqual([['ren', true], ['Aoi', false]])
+  })
+
+  test('joins time off across a weekend into one absence and offers the overlapping assignments', () => {
+    const overview = createTeamCapacityOverview(snapshot({
+      members: [member('aoi', {
+        timeOff: [
+          { id: 'fri', fromDate: '2026-12-18', toDate: '2026-12-18', status: 'approved', revision: 1 },
+          { id: 'mon', fromDate: '2026-12-21', toDate: '2026-12-21', minutesPerDay: 240, status: 'planned', revision: 1 },
+          { id: 'old', fromDate: '2026-12-08', toDate: '2026-12-08', status: 'rejected', revision: 1 },
+        ],
+        cells: weeklyCells({ 1: { capacityMinutes: 1920, allocatedMinutes: 2000 } }),
+      })],
+      assignments: [assignment({ id: 'a-1', memberId: 'aoi' })],
+    }), [])
+
+    const absence = overview.impacts.find((impact) => impact.kind === 'time-off')
+    expect(absence).toMatchObject({ fromDate: '2026-12-18', toDate: '2026-12-21', minutes: 720, overWeekIndexes: [1] })
+    expect(absence?.kind === 'time-off' ? absence.assignments.map((item) => item.id) : []).toEqual(['a-1'])
+    expect(overview.rows[0]?.weeks?.map((week) => week.timeOffMinutes)).toEqual([0, 480, 240, 0, 0, 0])
+  })
+
+  test('puts a tentative assignment that would go over before one that fits', () => {
+    const overview = createTeamCapacityOverview(snapshot({
+      members: [
+        member('aoi', { cells: weeklyCells({ 1: { allocatedMinutes: 2000, tentativeAllocatedMinutes: 600 } }) }),
+        member('ren', { cells: weeklyCells({ 0: { tentativeAllocatedMinutes: 600 } }) }),
+      ],
+      assignments: [
+        assignment({ id: 'fits', memberId: 'ren', status: 'tentative', fromDate: '2026-12-07', toDate: '2026-12-11' }),
+        assignment({ id: 'over', memberId: 'aoi', status: 'tentative' }),
+        assignment({ id: 'gone', memberId: 'aoi', status: 'canceled' }),
+      ],
+    }), [])
+
+    expect(overview.impacts.map((impact) => impact.id)).toEqual(['tentative:over', 'tentative:fits'])
+  })
+
+  test('finds the weeks in which a role has less free time than the unassigned requests need', () => {
+    const overview = createTeamCapacityOverview(snapshot({
+      members: [
+        member('qa-1', { role: 'QA', cells: weeklyCells({ 0: { allocatedMinutes: 2100 } }) }),
+        member('dev-1', { role: 'Dev' }),
+      ],
+      requests: [{
+        id: 'r-1',
+        workspaceId: 'workspace-1',
+        teamId: 'team-1',
+        title: 'Regression test',
+        role: 'qa',
+        skillIds: [],
+        fromDate: '2026-12-07',
+        toDate: '2026-12-13',
+        requestedMinutes: 1200,
+        confidential: false,
+        status: 'partially-filled',
+        revision: 1,
+        createdAt: '2026-12-01T00:00:00.000Z',
+        updatedAt: '2026-12-01T00:00:00.000Z',
+      }],
+      assignments: [assignment({ id: 'filled', memberId: 'qa-1', requestId: 'r-1', allocationMinutes: 600 })],
+    }), [])
+
+    expect(overview.roles.map((role) => [role.role, role.shortMinutes])).toEqual([['QA', 300], ['Dev', 0]])
+    expect(overview.roles[0]?.weeks[0]).toEqual({ demandMinutes: 600, freeMinutes: 300, shortMinutes: 300 })
+  })
+})
+
+describe('Team capacity view', () => {
+  const overview = createTeamCapacityOverview(snapshot({
+    members: [member('aoi', { role: 'QA', cells: weeklyCells({ 1: { allocatedMinutes: 2000, tentativeAllocatedMinutes: 600 } }) })],
+    assignments: [assignment({ id: 'over', memberId: 'aoi', workItemId: 'MUK-12', status: 'tentative' })],
+  }), [])
+
+  /**
+   * Renders the view.
+   *
+   * @param canManage - Whether the viewer may change assignments.
+   * @returns Static markup.
+   */
+  const render = (canManage: boolean) => renderToStaticMarkup(
+    <TeamCapacityView
+      canManage={canManage}
+      isLoading={false}
+      isMutationPending={false}
+      locale="en"
+      overview={overview}
+      redactedAssignmentCount={0}
+      t={t}
+      onChangeAssignmentStatus={() => undefined}
+      onMoveAssignment={() => undefined}
+      onRetry={() => undefined}
+    />,
+  )
+
+  test('shows the impact first with its overloaded week and offers confirm and cancel to a manager', () => {
+    const html = render(true)
+
+    expect(html.indexOf('Load changes')).toBeLessThan(html.indexOf('Six-week load'))
+    expect(html).toContain('Confirming goes over capacity in the week of 12/14')
+    expect(html).toContain('MUK-12')
+    expect(html).toContain('>Confirm<')
+    expect(render(false)).not.toContain('>Confirm<')
+  })
+
+  test('renders the weeks as a table and as a phone list', () => {
+    const html = render(true)
+
+    expect(html).toContain('data-testid="team-capacity-table"')
+    expect(html).toContain('data-testid="team-capacity-list"')
+    expect(html).toContain('43.3 / 40h')
+  })
+})

@@ -36,7 +36,7 @@ Work Item の Contributor（#239）の予定工数は、capacity planning の st
 - その member が同じ Work Item の canceled でない resource assignment を持つ場合は（confidential を含め）、assignment が正本なので分担は数えません。
 - Work Item の残工数は従来どおり Work Item ごとに1つの source から決め、resource assignment と Contributor の分担に planned effort で加重配分します。分担を足しても見積は二重に数えません。
 - workload profile のない member、閲覧できない Project の Work Item の分担は数えません。
-- snapshot の `contributorShares` に数えた分担を返します。`assignments` には入らず、heatmap で移動できません。
+- snapshot の `contributorShares` に数えた分担を返します。`assignments` には入らず、画面から移動できません。
 - Workspace 全体の合計（Team view の `workspaceAllocatedMinutes` と `/api/workload`）にも、全 Team の分担を同じ重複除外で数えます。合計は閲覧範囲によらず全件を数え、閲覧できない分は内訳で非表示の割当に入ります。そのため snapshot のたびに、archive されていない全 Team の見積を読みます。capacity planning の state をまだ保存していない Team も、空の state として読みます。Team の snapshot で別 Team の見積を読めない（Work Item の読み取り上限を超えるなど）ときは、Workspace 合計を返さずに Team の値だけを返し、snapshot に `workspaceTotalsUnavailable: true` を付けます。画面にはその旨を表示します。それ以外の失敗は Team の snapshot も失敗にします。`/api/workload` は失敗として返し、分担を黙って落としません。
 
 ## Resource requests and assignments
@@ -45,7 +45,7 @@ Work Item の Contributor（#239）の予定工数は、capacity planning の st
 
 `ResourceAssignment` は member、project / Work Item（必要に応じて Cycle / recurring-work の識別子も保持）、期間、allocation、planned effort、status を持ちます。drag/drop の reschedule / reassign は assignment の `expectedRevision` と Team の `expectedTeamRevision` を同時に検証し、stale write を `409` で拒否します。`POST /api/teams/:teamId/workload/what-if` は同じ計算を使いますが保存しません。
 
-Team member 画面では、稼働プロファイル、time off、resource request、assignment の作成と what-if preview を実行できます。「休暇の申請と承認」では承認待ちを先頭に Team の time off を並べ、Team manager が承認・却下・承認待ちへの戻しを、本人が取り下げを行えます。heatmap は仮の assignment を破線で、承認待ちの休暇を cell の注記で示し、Team manager は assignment の詳細から確定・仮に戻す・取消を行えます。resource request の一覧では、status と request ID を確認し、request を編集・取消できます。保存済み assignment は元の期間を保ったまま heatmap のセル間で drag/drop して reschedule / reassign できます。assignment の詳細メニューにはキーボードで実行できる移動フォームもあります。
+Team member 画面は 6 週間の weekly snapshot を読み、先に time off と仮の assignment の影響（超過する週）、次にメンバー × 週の負荷、最後に role ごとの不足（role 付き resource request の未割り当て分と同じ role のメンバーの空き時間の差）を出します。計算は Web の `web/src/workload/model/teamCapacity.ts` で、ほかの Team の割り当ては `workspaceAllocatedMinutes` との差の合計だけを使います。影響の行から仮の assignment の確定・取消と、休暇と重なる assignment の担当変更ができます。折りたたんだ編集欄では、稼働プロファイル、time off、resource request、assignment の作成と what-if preview を実行できます。「休暇の申請と承認」では承認待ちを先頭に Team の time off を並べ、Team manager が承認・却下・承認待ちへの戻しを、本人が取り下げを行えます。resource request の一覧では、status と request ID を確認し、request を編集・取消できます。担当変更は元の期間を保ったまま assignment を別のメンバーへ移します。
 
 ## Visibility
 

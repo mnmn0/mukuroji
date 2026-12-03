@@ -2,7 +2,6 @@ import { describe, expect, test } from 'bun:test'
 import { renderToStaticMarkup } from 'react-dom/server'
 import type { WorkloadSnapshot } from '@mukuroji/contracts'
 import { createTranslator } from '../src/shared/i18n/i18n'
-import { TeamWorkloadView } from '../src/workload/ui/TeamWorkloadView'
 import { WorkloadTimeOffList } from '../src/workload/ui/WorkloadTimeOffList'
 
 const t = createTranslator('en')
@@ -79,47 +78,6 @@ describe('workload review surfaces', () => {
     expect(html).not.toContain('>Approve<')
     expect(html).not.toContain('>Reject<')
     expect(html).toContain('>Withdraw<')
-  })
-
-  test('marks tentative allocation and pending time off in the heatmap and offers confirm to a manager', () => {
-    const render = (viewer: WorkloadSnapshot['viewer']) => renderToStaticMarkup(
-      <TeamWorkloadView
-        granularity="day"
-        isLoading={false}
-        onChangeAssignmentStatus={() => undefined}
-        onGranularityChange={() => undefined}
-        onMoveAssignment={() => undefined}
-        onRetry={() => undefined}
-        snapshot={createSnapshot(viewer)}
-        t={t}
-      />,
-    )
-    const manager = render({ memberId: 'mike', canManage: true })
-    const member = render({ memberId: 'hana', canManage: false })
-
-    expect(manager).toContain('4h tentative')
-    expect(manager).toContain('8h time off pending')
-    expect(manager).toContain('data-status="tentative"')
-    expect(manager).toContain('>Confirm<')
-    expect(member).not.toContain('>Confirm<')
-  })
-
-  test('shows status actions without the move form when only status changes are wired', () => {
-    const html = renderToStaticMarkup(
-      <TeamWorkloadView
-        granularity="day"
-        isLoading={false}
-        onChangeAssignmentStatus={() => undefined}
-        onGranularityChange={() => undefined}
-        onRetry={() => undefined}
-        snapshot={createSnapshot({ memberId: 'mike', canManage: true })}
-        t={t}
-      />,
-    )
-
-    expect(html).toContain('>Confirm<')
-    expect(html).not.toContain('>Move assignment<')
-    expect(html).not.toContain('draggable="true"')
   })
 
   test('lets the member resubmit their own rejected time off', () => {
