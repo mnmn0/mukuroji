@@ -457,7 +457,7 @@ export const TIME_ENTRY_CANDIDATE_DAY_MINUTES = 8 * 60
  * comments. It is not stored: confirming it creates an ordinary draft time entry.
  */
 export type TimeEntryCandidate = {
-  /** Stable identifier of the day and Work Item, usable as an idempotency key when confirming. */
+  /** Stable identifier of the day and Work Item, the base of the Idempotency-Key when confirming. */
   id: string
   /** Team the Work Item belongs to. */
   teamId: string

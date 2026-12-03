@@ -27,7 +27,7 @@ import {
   timeTrackingFixtureWorkItems,
 } from '../src/features/time-tracking/fixtures'
 import { groupTimeEntriesByMember, isTimerOverlong } from '../src/features/time-tracking/model/timeEntryLifecycle'
-import { confirmTimeEntryCandidates } from '../src/features/time-tracking/mutations/useConfirmTimeEntryCandidates'
+import { confirmTimeEntryCandidates, createTimeEntryCandidateAttempts } from '../src/features/time-tracking/mutations/useConfirmTimeEntryCandidates'
 import {
   countLocalDaysBetween,
   createWeekPeriod,
@@ -360,17 +360,29 @@ describe('time tracking API', () => {
       { candidate: candidate('tec_1', 'wi-1'), minutes: 120 },
       { candidate: candidate('tec_2', 'wi-2'), minutes: 60 },
       { candidate: candidate('tec_3', 'wi-3'), minutes: 60 },
-    ])
+    ], (confirmed) => `attempt-${confirmed.id}`)
     expect(requests.map((request) => [request.method, request.headers.get('Idempotency-Key')])).toEqual([
-      ['POST', 'time-entry-candidate:tec_1'],
-      ['POST', 'time-entry-candidate:tec_2'],
-      ['POST', 'time-entry-candidate:tec_3'],
+      ['POST', 'time-entry-candidate:tec_1:attempt-tec_1'],
+      ['POST', 'time-entry-candidate:tec_2:attempt-tec_2'],
+      ['POST', 'time-entry-candidate:tec_3:attempt-tec_3'],
     ])
     expect(requests[0]?.url).toEndWith('/teams/core-team/time-entries')
     expect(requests[0]?.body).toEqual({ workItemId: 'wi-1', date: '2026-11-10', minutes: 120, timeZone: 'Asia/Tokyo', billable: false })
     expect(result.saved.map((saved) => saved.entry.id)).toEqual(['confirmed', 'confirmed'])
     expect(result.failures.map((failure) => failure.candidate.id)).toEqual(['tec_2'])
     expect(classifyTimeTrackingFailure(result.failures[0]?.error)).toBe('dailyLimit')
+  })
+
+  test('keeps a candidate attempt until it is recorded, and starts a new one when it is offered again', () => {
+    let next = 0
+    const attempts = createTimeEntryCandidateAttempts(() => `a${++next}`)
+    const confirmation = (id: string) => ({ candidate: { id, teamId: 'core-team', workItemId: id, date: '2026-11-10', minutes: 60, sources: ['status' as const] }, minutes: 60 })
+    expect([attempts.attemptOf({ id: 'tec_1' }), attempts.attemptOf({ id: 'tec_2' })]).toEqual(['a1', 'a2'])
+    const failed = confirmation('tec_2')
+    attempts.settle([confirmation('tec_1'), failed], { saved: [], failures: [{ candidate: failed.candidate, error: new Error('offline') }] })
+    // The failed candidate retries under its first attempt; the recorded one starts anew after its draft is deleted.
+    expect(attempts.attemptOf({ id: 'tec_2' })).toBe('a2')
+    expect(attempts.attemptOf({ id: 'tec_1' })).toBe('a3')
   })
 
   test('reports the entries a period-wide action could not change', async () => {
