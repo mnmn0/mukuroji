@@ -45,6 +45,7 @@ const settingsPanelLabelKeys: Record<SettingsPanelId, MessageKey> = {
   'display': 'workspace.settings.panel.display',
   'install': 'workspace.settings.panel.install',
   'notifications': 'workspace.settings.panel.notifications',
+  'calendar-integration': 'workspace.settings.panel.calendar-integration',
   'account-security': 'workspace.settings.panel.account-security',
   'ai-assistance': 'workspace.settings.panel.ai-assistance',
   'agent-connection': 'workspace.settings.panel.agent-connection',

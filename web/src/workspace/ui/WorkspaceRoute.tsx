@@ -9,7 +9,7 @@ import {
   type RefObject,
 } from 'react'
 import { matchPath, Outlet, useLocation, useNavigate } from 'react-router'
-import { CONNECTOR_OAUTH_CALLBACK_APP_PATH } from '@mukuroji/contracts'
+import { CONNECTOR_OAUTH_CALLBACK_APP_PATH, GOOGLE_CALENDAR_TIME_OFF_CALLBACK_APP_PATH } from '@mukuroji/contracts'
 import { useWorkspaceCommandMenu } from '../../commands/ui/WorkspaceCommandMenuContext'
 import type { ProjectDirectoryTeam } from '../../projects/api'
 import {
@@ -114,6 +114,10 @@ const agentConnectionRouteMetadata: WorkspaceRouteMetadata = {
 const connectorOAuthCallbackRouteMetadata: WorkspaceRouteMetadata = {
   activeNavId: 'settings',
   titleKey: 'connectors.oauthCallback.title',
+}
+const googleCalendarCallbackRouteMetadata: WorkspaceRouteMetadata = {
+  activeNavId: 'settings',
+  titleKey: 'calendarTimeOff.callback.title',
 }
 const teamOverviewRouteMetadata: WorkspaceRouteMetadata = {
   activeTeamViewId: 'overview',
@@ -664,6 +668,10 @@ function resolveWorkspaceRouteMetadata(
 
   if (matchPath(CONNECTOR_OAUTH_CALLBACK_APP_PATH, pathname)) {
     return connectorOAuthCallbackRouteMetadata
+  }
+
+  if (matchPath(GOOGLE_CALENDAR_TIME_OFF_CALLBACK_APP_PATH, pathname)) {
+    return googleCalendarCallbackRouteMetadata
   }
 
   if (matchPath('/dashboard', pathname)) {

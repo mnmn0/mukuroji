@@ -1,20 +1,31 @@
-import { CONNECTOR_OAUTH_CALLBACK_APP_PATH } from '@mukuroji/contracts'
+import { CONNECTOR_OAUTH_CALLBACK_APP_PATH, GOOGLE_CALENDAR_TIME_OFF_CALLBACK_APP_PATH } from '@mukuroji/contracts'
 
 /** Settings path where a member restarts a connector connection after signing in again. */
 const connectorOAuthRestartPath = '/settings?developerSection=connectors'
 
+/** Settings path where a member restarts a Google Calendar connection after signing in again. */
+const googleCalendarRestartPath = '/settings/personal#settings-calendar-integration'
+
 /**
- * Tells whether a path is the Web page that receives connector OAuth callback secrets.
+ * Web pages that receive OAuth callback secrets, each with the settings path that restarts the
+ * flow after the member signs in again.
+ */
+const oauthCallbackRestartPaths: ReadonlyMap<string, string> = new Map([
+  [CONNECTOR_OAUTH_CALLBACK_APP_PATH.toLowerCase(), connectorOAuthRestartPath],
+  [GOOGLE_CALENDAR_TIME_OFF_CALLBACK_APP_PATH.toLowerCase(), googleCalendarRestartPath],
+])
+
+/**
+ * Finds where to restart an OAuth flow whose callback page was opened without a session.
  *
  * The router matches paths case-insensitively, so this check does too.
  *
  * @param pathname - URL path without search or hash.
- * @returns Whether the path is the connector OAuth callback page, ignoring a trailing slash
- *   and letter case.
+ * @returns The restart path when the path is an OAuth callback page, ignoring a trailing slash
+ *   and letter case; otherwise `undefined`.
  */
-function isConnectorOAuthCallbackPath(pathname: string) {
-  return pathname.replace(/\/+$/u, '').toLowerCase() ===
-    CONNECTOR_OAUTH_CALLBACK_APP_PATH.toLowerCase()
+function oauthCallbackRestartPath(pathname: string): string | undefined {
+  return oauthCallbackRestartPaths.get(pathname.replace(/\/+$/u, '').toLowerCase())
 }
 
 /**
@@ -32,10 +43,11 @@ export function resolveSafeLoginReturnPath(value: string | null | undefined) {
     const baseUrl = new URL('https://mukuroji.invalid')
     const candidate = new URL(value, baseUrl)
 
-    if (candidate.origin === baseUrl.origin && isConnectorOAuthCallbackPath(candidate.pathname)) {
-      // The fragment carries a provider authorization code and signed state. Never carry them
-      // into a login URL; after sign-in the member restarts the connection from settings.
-      return connectorOAuthRestartPath
+    const restartPath = candidate.origin === baseUrl.origin ? oauthCallbackRestartPath(candidate.pathname) : undefined
+    if (restartPath) {
+      // The fragment carries a provider authorization code and state. Never carry them into a
+      // login URL; after sign-in the member restarts the connection from settings.
+      return restartPath
     }
 
     const allowedPath =
@@ -90,7 +102,8 @@ export function resolveSafeLoginReturnPath(value: string | null | undefined) {
 export function buildLoginRedirectPath(requestedPath: string) {
   const resolvedPath = resolveSafeLoginReturnPath(requestedPath)
 
-  if (resolvedPath === connectorOAuthRestartPath && resolvedPath !== requestedPath) {
+  const restartsOAuth = [...oauthCallbackRestartPaths.values()].includes(resolvedPath)
+  if (restartsOAuth && resolvedPath !== requestedPath) {
     return `/?returnTo=${encodeURIComponent(resolvedPath)}`
   }
 

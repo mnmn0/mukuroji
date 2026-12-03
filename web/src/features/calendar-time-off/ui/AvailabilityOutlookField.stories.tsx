@@ -1,0 +1,47 @@
+import type { Meta, StoryObj } from '@storybook/react-vite'
+import { fn } from 'storybook/test'
+import { createTranslator } from '../../../shared/i18n/i18n'
+import { availabilityOutlookFixture } from '../fixtures'
+import { AvailabilityOutlookField } from './AvailabilityOutlookField'
+
+const meta = {
+  title: 'Time/AvailabilityOutlookField',
+  component: AvailabilityOutlookField,
+  args: {
+    outlook: availabilityOutlookFixture,
+    hasLoadError: false,
+    locale: 'ja',
+    t: createTranslator('ja'),
+    onReload: fn(),
+  },
+} satisfies Meta<typeof AvailabilityOutlookField>
+
+export default meta
+
+type Story = StoryObj<typeof meta>
+
+/** Next week with time off read from the calendars. */
+export const WithTimeOff: Story = {}
+
+/** No calendar connected, in English. */
+export const NoCalendar: Story = {
+  args: {
+    outlook: {
+      ...availabilityOutlookFixture,
+      timeOffMinutes: 0,
+      availableMinutes: 2400,
+      days: availabilityOutlookFixture.days.map((day) => ({ ...day, timeOffMinutes: 0, availableMinutes: day.scheduledMinutes })),
+      connections: [
+        { source: 'outlook-calendar', mode: 'organization', status: 'not-connected' },
+        { source: 'google-calendar', mode: 'member', status: 'not-connected' },
+      ],
+    },
+    locale: 'en',
+    t: createTranslator('en'),
+  },
+}
+
+/** The outlook could not be loaded. */
+export const LoadError: Story = {
+  args: { outlook: undefined, hasLoadError: true },
+}

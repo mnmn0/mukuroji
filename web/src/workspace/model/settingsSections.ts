@@ -53,6 +53,7 @@ export type SettingsPanelId =
   | 'display'
   | 'install'
   | 'notifications'
+  | 'calendar-integration'
   | 'account-security'
   | 'ai-assistance'
   | 'agent-connection'
