@@ -9,7 +9,7 @@ import { loadPageWithReload } from './staleChunkReload'
 import { WorkspaceCommandMenuLayout } from '../commands/ui/WorkspaceCommandMenu'
 import { WorkspaceRoute } from '../workspace/ui/WorkspaceRoute'
 import { WorkspaceRouteProvider } from '../workspace/ui/WorkspaceRouteProvider'
-import { ProjectTabsLayout } from '../projects/ui/ProjectTabsLayout'
+import { ProjectTabsLayout } from '../pages/workspace/ProjectTabsLayout'
 
 /**
  * Loads a page when its route first matches, so each page ships in its own chunk instead of the
