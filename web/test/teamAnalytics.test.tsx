@@ -124,6 +124,8 @@ describe('Team analytics view', () => {
     expect(html).toContain('4 件')
     expect(html).toContain('算出不可')
     expect(html).toContain('aria-selected="true"')
+    expect(html).toContain('tabindex="-1"')
+    expect(html).toContain('role="tabpanel"')
   })
 
   test('shows the warnings that make a value partial next to it', () => {

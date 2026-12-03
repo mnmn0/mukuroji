@@ -1,5 +1,5 @@
 import type { AnalyticsReport } from '@mukuroji/contracts'
-import { useId, type ReactNode } from 'react'
+import { useId, useRef, type KeyboardEvent, type ReactNode } from 'react'
 import { Link } from 'react-router'
 import type { Locale, MessageKey } from '../../shared/i18n/i18n'
 import { formatAnalyticsWarning } from '../model/analyticsWarning'
@@ -58,30 +58,62 @@ export type TeamAnalyticsViewProps = {
  */
 export function TeamAnalyticsView(props: TeamAnalyticsViewProps) {
   const { onTabChange, tab, t } = props
+  const baseId = useId()
+  const tabRefs = useRef<Partial<Record<TeamAnalyticsTab, HTMLButtonElement | null>>>({})
   const tabs: Array<{ id: TeamAnalyticsTab; label: string }> = [
     { id: 'scorecard', label: t('analytics.team.tab.scorecard') },
     { id: 'reports', label: t('analytics.team.tab.reports') },
   ]
+  /**
+   * Moves between tabs with the arrow, Home and End keys.
+   *
+   * @param event - Key event on a tab.
+   * @param current - Tab that has focus.
+   */
+  const handleKeyDown = (event: KeyboardEvent<HTMLButtonElement>, current: TeamAnalyticsTab) => {
+    const ids = tabs.map((item) => item.id)
+    const index = ids.indexOf(current)
+    const next = event.key === 'ArrowRight'
+      ? ids[(index + 1) % ids.length]
+      : event.key === 'ArrowLeft'
+        ? ids[(index - 1 + ids.length) % ids.length]
+        : event.key === 'Home'
+          ? ids[0]
+          : event.key === 'End'
+            ? ids[ids.length - 1]
+            : undefined
+    if (!next) return
+    event.preventDefault()
+    onTabChange(next)
+    tabRefs.current[next]?.focus()
+  }
   return (
     <div className="mx-auto grid w-full max-w-[1120px] gap-5" data-testid="team-analytics">
-      <div className="flex gap-1 border-b border-[var(--workbench-border)]" role="tablist">
+      <div aria-label={t('analytics.team.tabs')} className="flex gap-1 border-b border-[var(--workbench-border)]" role="tablist">
         {tabs.map((item) => (
           <button
+            aria-controls={`${baseId}-panel`}
             aria-selected={tab === item.id}
             className={`min-h-11 border-b-2 px-3 text-app-body font-semibold ${tab === item.id
               ? 'border-[var(--workbench-primary-hover)] text-[var(--workbench-primary-text)]'
               : 'border-transparent text-[var(--workbench-muted)]'}`}
             data-testid={`team-analytics-tab-${item.id}`}
+            id={`${baseId}-${item.id}-tab`}
             key={item.id}
+            ref={(element) => {
+              tabRefs.current[item.id] = element
+            }}
             role="tab"
+            tabIndex={tab === item.id ? 0 : -1}
             type="button"
             onClick={() => onTabChange(item.id)}
+            onKeyDown={(event) => handleKeyDown(event, item.id)}
           >
             {item.label}
           </button>
         ))}
       </div>
-      <div role="tabpanel">
+      <div aria-labelledby={`${baseId}-${tab}-tab`} id={`${baseId}-panel`} role="tabpanel">
         {tab === 'scorecard' ? <Scorecard {...props} /> : <SavedReports {...props} />}
       </div>
     </div>

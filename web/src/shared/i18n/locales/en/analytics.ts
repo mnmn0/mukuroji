@@ -358,6 +358,7 @@ export const analyticsMessages = {
   'analytics.error.export': 'The file could not be exported.',
   'analytics.error.share': 'The share link could not be created.',
   'analytics.team.title': '{team} analytics',
+  'analytics.team.tabs': 'Analytics views',
   'analytics.team.tab.scorecard': 'Scorecard',
   'analytics.team.tab.reports': 'Saved reports',
   'analytics.team.period': 'Period',

@@ -358,6 +358,7 @@ export const analyticsMessages = {
   'analytics.error.export': 'ファイルを出力できませんでした。',
   'analytics.error.share': '共有リンクを作成できませんでした。',
   'analytics.team.title': '{team} の分析',
+  'analytics.team.tabs': '分析の表示',
   'analytics.team.tab.scorecard': 'スコアカード',
   'analytics.team.tab.reports': '保存したレポート',
   'analytics.team.period': '期間',

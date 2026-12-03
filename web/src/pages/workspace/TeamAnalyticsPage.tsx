@@ -33,17 +33,16 @@ export function TeamAnalyticsPage() {
   const period: TeamScorecardPeriod = searchParams.get('days') === '90' ? 90 : 30
   const canLoad = workspace.canLoadWorkspaceData && Boolean(teamId)
   const [timeZone] = useState(() => getDefaultAnalyticsTimeZone())
-  const [now] = useState(() => new Date())
-  const query = useMemo(
-    () => teamId ? createTeamScorecardQuery(teamId, period, now, timeZone) : undefined,
-    [now, period, teamId, timeZone],
-  )
-  // The cache key carries the serialized query, so the loader reads the query it was built from.
+  // The key leaves out the time, and the loader reads it when it runs, so every refresh (period switch, retry,
+  // focus revalidation) asks for the scorecard up to now.
+  const scorecardKey = teamId ? JSON.stringify({ teamId, period, timeZone }) : 'null'
   const scorecard = useAnalyticsQuery(
     workspace.accessToken,
-    JSON.stringify(query ?? null),
-    canLoad && tab === 'scorecard' && query !== undefined,
-    (token) => query ? queryAnalytics(token, query) : Promise.reject(new Error('No Team')),
+    scorecardKey,
+    canLoad && tab === 'scorecard' && teamId !== undefined,
+    (token) => teamId
+      ? queryAnalytics(token, createTeamScorecardQuery(teamId, period, new Date(), timeZone))
+      : Promise.reject(new Error('No Team')),
   )
   const reports = useAnalyticsReports(workspace.accessToken, canLoad && tab === 'reports')
   const sortedReports = useMemo(
