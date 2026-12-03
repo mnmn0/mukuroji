@@ -170,6 +170,22 @@ test('lets the calendar time-off job list, read, and write its capacity planning
   });
 });
 
+test('lets the notification schedule read Team workload and calendar time off for overload alerts', () => {
+  const template = synthesizedTemplate;
+  // CDK merges statements with the same actions, so the table may share one with other tables.
+  const statements = Object.entries(template.findResources('AWS::IAM::ManagedPolicy'))
+    .filter(([logicalId]) => logicalId.startsWith('NotificationScheduleJobPolicy'))
+    .flatMap(([, policy]): unknown[] => policy.Properties.PolicyDocument.Statement);
+  const capacityTableActions = statements.flatMap((statement): unknown[] => {
+    if (typeof statement !== 'object' || statement === null || !('Resource' in statement) || !('Action' in statement)) return [];
+    if (!JSON.stringify(statement.Resource).includes('"CapacityPlanningTable')) return [];
+    return [statement.Action].flat();
+  });
+
+  expect(statements.length).toBeGreaterThan(0);
+  expect([...new Set(capacityTableActions)].sort()).toEqual(['dynamodb:GetItem', 'dynamodb:Query']);
+});
+
 test('lets the Inbox digest job find due members through its sparse index only', () => {
   const template = synthesizedTemplate;
   const functionLogicalId = findScheduledJobsFunctionLogicalId(template);

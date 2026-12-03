@@ -107,6 +107,11 @@ export type {
   ScheduledProjectBudgetStatus,
 } from './application/budget-threshold-alerts'
 export { BudgetThresholdPartialReadError } from './application/budget-threshold-alerts'
+/** Exposes the workload overload alert reader port (ADR 0135). */
+export type {
+  ScheduledWorkloadOverload,
+  ScheduledWorkloadOverloadReader,
+} from './application/workload-overload-alerts'
 export {
   createDynamoDbBudgetAlertProjectReader,
   type BudgetAlertProject,
@@ -122,6 +127,8 @@ export {
   WEEKLY_REPORT_ESCALATION_REASON,
   WEEKLY_REPORT_REMINDER_EVENT_TYPE,
   WEEKLY_REPORT_REMINDER_REASON,
+  WORKLOAD_OVERLOADED_EVENT_TYPE,
+  WORKLOAD_OVERLOAD_REASON,
   createNotificationScheduleHandler,
   readReminderPolicyDefaultsFromEnvironment,
   parsePlanningUpdateTargetScheduleProjection,
