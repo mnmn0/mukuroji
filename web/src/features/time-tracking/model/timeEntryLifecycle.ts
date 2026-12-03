@@ -1,35 +1,8 @@
-import type { TimeEntry, TimeEntryCategory, TimeEntryStatus } from '@mukuroji/contracts'
+import type { TimeEntry, TimeEntryStatus } from '@mukuroji/contracts'
 import { readLocalDayRange, shiftLocalDate, toLocalDateKey } from './timePeriod'
 
 /** Longest interval the API accepts for one entry or timer, in minutes. */
 export const maxTimeEntryMinutes = 7 * 24 * 60
-
-/** One day of a member's week with its entries. */
-export type TimeEntryDay = {
-  /** Local date as `YYYY-MM-DD`. */
-  date: string
-  /** Entries listed under the date: those that start on it, or carried over into the first date of the week. */
-  entries: TimeEntry[]
-  /** Minutes recorded on the date, including parts of entries that cross midnight. */
-  totalMinutes: number
-}
-
-/** One row of the weekly table: a Work Item, or one work category of indirect work. */
-export type TimeEntryWeekRow = {
-  /** Stable row key: the Work Item identifier, or `indirect:<category>` for indirect work. */
-  key: string
-  /** Work Item identifier; absent for indirect work. */
-  workItemId?: string
-  /** Work category of an indirect-work row. */
-  category?: TimeEntryCategory
-  /** Minutes keyed by local date. */
-  minutesByDate: Record<string, number>
-  /** Sum of the row. */
-  totalMinutes: number
-}
-
-/** Counts of a week's entries by lifecycle state. */
-export type TimeEntryStatusCounts = Record<TimeEntryStatus, number>
 
 /** Entries of one member waiting for a manager. */
 export type TimeApprovalGroup = {
@@ -114,87 +87,6 @@ export function splitTimeEntryMinutesByDay(
     if (listed.has(segment.date)) minutesByDate.set(segment.date, segment.minutes)
   }
   return minutesByDate
-}
-
-/**
- * Sums the minutes of entries that fall on the listed local dates.
- *
- * @param entries - Entries to sum.
- * @param days - Local dates to count.
- * @returns Minutes inside the dates; time outside them is left out.
- */
-export function sumTimeEntryMinutesInDays(entries: readonly TimeEntry[], days: readonly string[]): number {
-  let total = 0
-  for (const entry of entries) {
-    for (const minutes of splitTimeEntryMinutesByDay(entry, days).values()) total += minutes
-  }
-  return total
-}
-
-/**
- * Groups entries by local date for the daily lists.
- *
- * Each entry is listed once, under the first listed date it overlaps, so an entry carried over
- * from the previous week stays reachable. Day totals count only the time on that date.
- *
- * @param entries - Entries of the week.
- * @param days - Local dates of the week.
- * @returns One group per day, including empty days.
- */
-export function groupTimeEntriesByDay(entries: readonly TimeEntry[], days: readonly string[]): TimeEntryDay[] {
-  const groups = new Map<string, TimeEntryDay>(days.map((date) => [date, { date, entries: [], totalMinutes: 0 }]))
-  for (const entry of sortTimeEntries(entries)) {
-    const minutesByDate = splitTimeEntryMinutesByDay(entry, days)
-    const firstDate = days.find((date) => minutesByDate.has(date))
-    if (firstDate) groups.get(firstDate)?.entries.push(entry)
-    for (const [date, minutes] of minutesByDate) {
-      const group = groups.get(date)
-      if (group) group.totalMinutes += minutes
-    }
-  }
-  return [...groups.values()]
-}
-
-/**
- * Builds the Work Item × day table of a week, splitting entries that cross midnight. Indirect work
- * gets one row per work category.
- *
- * @param entries - Entries of the week.
- * @param days - Local dates of the week.
- * @returns Rows in order of first appearance.
- */
-export function buildTimeEntryWeekRows(entries: readonly TimeEntry[], days: readonly string[]): TimeEntryWeekRow[] {
-  const rows = new Map<string, TimeEntryWeekRow>()
-  for (const entry of sortTimeEntries(entries)) {
-    const minutesByDate = splitTimeEntryMinutesByDay(entry, days)
-    if (minutesByDate.size === 0) continue
-    const key = entry.workItemId ?? `indirect:${entry.category ?? 'uncategorized'}`
-    const row = rows.get(key) ?? {
-      key,
-      ...(entry.workItemId === undefined ? {} : { workItemId: entry.workItemId }),
-      ...(entry.workItemId === undefined && entry.category !== undefined ? { category: entry.category } : {}),
-      minutesByDate: {},
-      totalMinutes: 0,
-    }
-    for (const [date, minutes] of minutesByDate) {
-      row.minutesByDate[date] = (row.minutesByDate[date] ?? 0) + minutes
-      row.totalMinutes += minutes
-    }
-    rows.set(key, row)
-  }
-  return [...rows.values()]
-}
-
-/**
- * Counts entries by lifecycle state.
- *
- * @param entries - Entries to count.
- * @returns Count per state.
- */
-export function countTimeEntriesByStatus(entries: readonly Pick<TimeEntry, 'status'>[]): TimeEntryStatusCounts {
-  const counts: TimeEntryStatusCounts = { draft: 0, submitted: 0, approved: 0, rejected: 0, locked: 0 }
-  for (const entry of entries) counts[entry.status] += 1
-  return counts
 }
 
 /**
