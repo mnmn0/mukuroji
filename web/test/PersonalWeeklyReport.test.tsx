@@ -123,7 +123,8 @@ describe('buildPersonalWeeklyReport', () => {
     })
 
     expect(report.totalMinutes).toBe(60)
-    expect(report.time).toEqual([{ workItemId: 'onboarding', title: 'onboarding', minutes: 60 }])
+    // The Work Item is not among those read, so it is named by its identifier and marked unresolved.
+    expect(report.time).toEqual([{ workItemId: 'onboarding', title: 'onboarding', minutes: 60, unresolved: true }])
   })
 
   test('counts a due date as overdue only once it is before today in the current week', () => {
@@ -238,6 +239,18 @@ describe('readWeeklyReportNotesBase', () => {
       'dev-team': { status: 'failed', error: new Error('offline') },
     })
     expect(base).toEqual({ revisions: { 'core-team': 0 }, notes: { issues: '', reflection: '' } })
+  })
+})
+
+describe('reconcileWeeklyReportEditor after a failed read', () => {
+  test('keeps the notes and revision a Team last returned when its read now fails', () => {
+    const draft = { revision: 3, updatedAt: '2026-11-13T09:00:00.000Z', notes: { issues: 'Newest', reflection: '' } }
+    const first = reconcileWeeklyReportEditor(undefined, {
+      'dev-team': { status: 'loaded', report: { ...savedReport, teamId: 'dev-team', draft } },
+    })
+    const next = reconcileWeeklyReportEditor(first, { 'dev-team': { status: 'failed', error: new Error('offline') } })
+    expect(next.notes).toEqual({ issues: 'Newest', reflection: '' })
+    expect(next.base.revisions).toEqual({ 'dev-team': 3 })
   })
 })
 

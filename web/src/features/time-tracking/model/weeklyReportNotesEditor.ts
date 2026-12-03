@@ -20,6 +20,11 @@ export type WeeklyReportEditorState = {
   base: WeeklyReportNotesBase
   /** Stored reports the state was last reconciled with. */
   seen: MyWeekReportReads
+  /**
+   * The latest successful read of each Team: a Team whose read failed keeps what was read before,
+   * so a failed read is never taken for a Team without notes.
+   */
+  known: MyWeekReportReads
   /** Notes of this editor's latest save, so the reads it produced are not taken for a save elsewhere. */
   sent?: PersonalWeeklyReportNotes
 }
@@ -81,17 +86,33 @@ export function readWeeklyReportNotesBase(reads: MyWeekReportReads): WeeklyRepor
  * @returns The next state.
  */
 export function reconcileWeeklyReportEditor(state: WeeklyReportEditorState | undefined, reads: MyWeekReportReads): WeeklyReportEditorState {
-  const saved = readWeeklyReportNotesBase(reads)
+  const known = keepLastLoadedReads(state?.known, reads)
+  const saved = readWeeklyReportNotesBase(known)
   if (!state || sameWeeklyReportRevisions(state.base.revisions, saved.revisions)) {
-    return { notes: state?.notes ?? saved.notes, base: saved, seen: reads, ...(state?.sent ? { sent: state.sent } : {}) }
+    return { notes: state?.notes ?? saved.notes, base: saved, seen: reads, known, ...(state?.sent ? { sent: state.sent } : {}) }
   }
   const ownSave = state.sent !== undefined && sameWeeklyReportNotes(state.sent, saved.notes)
   // No unsaved changes, or the save that produced these revisions was this editor's own.
   if (ownSave || sameWeeklyReportNotes(state.notes, state.base.notes) || sameWeeklyReportNotes(state.notes, saved.notes)) {
     const notes = ownSave || sameWeeklyReportNotes(state.notes, saved.notes) ? state.notes : saved.notes
-    return { notes, base: saved, seen: reads, ...(state.sent ? { sent: state.sent } : {}) }
+    return { notes, base: saved, seen: reads, known, ...(state.sent ? { sent: state.sent } : {}) }
   }
-  return { ...state, seen: reads }
+  return { ...state, seen: reads, known }
+}
+
+/**
+ * Keeps the last successful read of a Team whose read now failed.
+ *
+ * @param previous - Reads kept so far, or undefined before the first read.
+ * @param reads - Stored reports just read.
+ * @returns The reads, with a failed Team's earlier successful read in its place.
+ */
+function keepLastLoadedReads(previous: MyWeekReportReads | undefined, reads: MyWeekReportReads): MyWeekReportReads {
+  if (!previous) return reads
+  return Object.fromEntries(Object.entries(reads).map(([teamId, read]) => {
+    const earlier = previous[teamId]
+    return [teamId, read.status === 'failed' && earlier?.status === 'loaded' ? earlier : read]
+  }))
 }
 
 /**
