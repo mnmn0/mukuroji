@@ -261,8 +261,11 @@ export class DynamoDbProjectWeeklyReportFormStore implements ProjectWeeklyReport
    *
    * @param workspaceId - Workspace directory ID.
    * @returns Every validated template.
-   * @throws ProjectDataError 502 when a row is malformed or the Workspace holds more templates
-   *   than the limit allows.
+   * The template limit is checked before each creation, not atomically, so two concurrent
+   * creations can leave a few templates over it; those are still listed rather than failing
+   * every read.
+   *
+   * @throws ProjectDataError 502 when a row is malformed.
    */
   async listTemplates(workspaceId: string): Promise<WeeklyReportTemplate[]> {
     const templates: WeeklyReportTemplate[] = []
@@ -277,7 +280,6 @@ export class DynamoDbProjectWeeklyReportFormStore implements ProjectWeeklyReport
       })).catch((error: unknown) => storageFailure(error))
       for (const row of page.Items ?? []) {
         templates.push(parseStoredTemplate(row, workspaceId))
-        if (templates.length > WEEKLY_REPORT_TEMPLATES_MAX) throw corruptForm()
       }
       exclusiveStartKey = page.LastEvaluatedKey
     } while (exclusiveStartKey)
