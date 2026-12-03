@@ -73,7 +73,8 @@ function addDays(date: string, days: number): string {
  *
  * The Workspace-wide workload of the coming weeks is read as the workload API reads it, with
  * calendar time off, and every week over capacity becomes one alert per Team the member works in,
- * addressed to that Team's Project managers who can still be notified. Weeks start on the
+ * addressed to that Team's Project managers who can still be notified. Members who left are
+ * skipped. Weeks start on the
  * Workspace week start, so the same week keeps the same identity from day to day. A Workspace
  * being closed is not checked.
  *
@@ -116,6 +117,8 @@ export function createWorkloadOverloadReader(sources: WorkloadOverloadReaderSour
       })
       const overloads: ScheduledWorkloadOverload[] = []
       for (const member of snapshot.members) {
+        // A member who left keeps assignments until they are moved, but is no one to act on.
+        if (!activeMembers.has(member.memberId.toLowerCase())) continue
         for (const cell of member.cells) {
           if (cell.status !== 'over') continue
           const teamIds = new Set([

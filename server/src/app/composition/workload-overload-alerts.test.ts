@@ -82,6 +82,7 @@ function sources(
       { memberKey: 'lead@example.com', status: 'active' },
       { memberKey: 'ops@example.com', status: 'active' },
       { memberKey: 'gone@example.com', status: 'deactivated' },
+      { memberKey: 'dev@example.com', status: 'active' },
     ],
     ...overrides,
   }
@@ -101,6 +102,13 @@ describe('createWorkloadOverloadReader', () => {
       ],
       capacityMinutes: 7200,
       allocatedMinutes: 9000,
+      overloaded: true,
+    }, {
+      memberId: 'gone@example.com',
+      teamIds: ['core-team'],
+      cells: [cell('2026-11-30', 'over', 150, [{ teamId: 'core-team', allocatedMinutes: 3600 }])],
+      capacityMinutes: 2400,
+      allocatedMinutes: 3600,
       overloaded: true,
     }])
 
