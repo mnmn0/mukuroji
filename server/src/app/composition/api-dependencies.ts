@@ -265,10 +265,13 @@ import {
   CapacityPlanningService,
   DynamoDbCapacityPlanningRepository,
   WORKLOAD_ESTIMATES_LIMIT_EXCEEDED,
+  CalendarTimeOffRefresher,
   DynamoDbMemberTimeOffRepository,
   InMemoryCapacityPlanningRepository,
   InMemoryMemberTimeOffRepository,
   MemberTimeOffService,
+  MicrosoftGraphOutlookCalendarReader,
+  SecretsManagerOutlookCalendarConfigSource,
   type CapacityPlanningDataSource,
 } from '../../modules/capacity-planning'
 import { createConfiguredAuditExportService } from './audit-export'
@@ -530,6 +533,7 @@ function createInMemoryCapacityPlanningDependencies(
 ): CapacityPlanningDependencies {
   const memberTimeOffService = new MemberTimeOffService(new InMemoryMemberTimeOffRepository())
   return {
+    calendarTimeOffRefresher: new CalendarTimeOffRefresher([], memberTimeOffService),
     capacityPlanningService: new CapacityPlanningService(
       new InMemoryCapacityPlanningRepository(),
       createCapacityPlanningDataSource(timeTrackingService),
@@ -537,6 +541,19 @@ function createInMemoryCapacityPlanningDependencies(
     ),
     memberTimeOffService,
   }
+}
+
+/**
+ * Creates the calendar reader of the deployment: Outlook through the organization's app
+ * registration, read from Secrets Manager (ADR 0135).
+ *
+ * @param memberTimeOffService - Store the reads are written to.
+ * @returns The refresher.
+ */
+export function createCalendarTimeOffRefresher(memberTimeOffService: MemberTimeOffService): CalendarTimeOffRefresher {
+  return new CalendarTimeOffRefresher([
+    new MicrosoftGraphOutlookCalendarReader(new SecretsManagerOutlookCalendarConfigSource(createSecretsManagerClient())),
+  ], memberTimeOffService)
 }
 
 /** Creates the capacity-planning services using durable state and shared time tracking. */
@@ -555,6 +572,7 @@ export function createCapacityPlanningDependencies(
     new DynamoDbMemberTimeOffRepository(resolvedTableName, documentClient),
   )
   return {
+    calendarTimeOffRefresher: createCalendarTimeOffRefresher(memberTimeOffService),
     capacityPlanningService: new CapacityPlanningService(
       new DynamoDbCapacityPlanningRepository(resolvedTableName, documentClient, getConfiguredAuditTableName()),
       createCapacityPlanningDataSource(timeTrackingService),

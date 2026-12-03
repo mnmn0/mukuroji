@@ -76,6 +76,7 @@ Changing an assignment still happens in its own Team. Assigning a member of anot
 - `PUT /api/teams/:teamId/workload/profiles/:memberId`
 - `GET /api/me/calendar-time-off`（本人のカレンダーの接続状態と、休暇として読み取った予定。件名つき）
 - `PATCH /api/me/calendar-time-off/entries/:entryId`（`excluded`、`expectedRevision`。誤って拾った予定を除外する、または戻す）
+- `POST /api/me/calendar-time-off/refresh`（本人のカレンダーを今すぐ読み直して、`GET` と同じ形を返す。読み取りに成功してから 1 分以内は `429 CalendarTimeOffRefreshTooSoon`）
 - `GET /api/me/availability-outlook?weekStart=YYYY-MM-DD`（週報の「来週の稼働の見通し」。省略時は来週）
 - `POST /api/teams/:teamId/workload/requests`
 - `PATCH /api/teams/:teamId/workload/requests/:requestId`
@@ -92,6 +93,9 @@ Capacity planning state は Workspace / Team ごとに DynamoDB の一つの rec
 - 休暇とみなすのは、カレンダーで「不在」（Outlook の `showAs = oof`、Google の `eventType = outOfOffice`）の予定と、件名に「休暇」「休み」「有休」を含む予定です。
 - カレンダーを読み直すとそのカレンダーの予定を丸ごと置き換え、消えた予定の除外も消します。読み取りに失敗したときは前の予定を残して状態だけ変えます。
 - 休暇はメンバー単位なので、どの Team の画面でも Workspace の合計でも同じだけ引きます。
+- Outlook は組織で 1 回接続します。運用担当が Microsoft Entra に app を登録し（application 権限 `Calendars.ReadBasic.All`、管理者の同意）、Secrets Manager の `mukuroji/outlook-calendar` に `tenantId`・`clientId`・`clientSecret`・`workspaceId` を保存します。client credentials で token を取り、メンバーの Workspace のメールアドレスで `GET /users/{address}/calendarView` を読みます（`Prefer: outlook.timezone="UTC"`）。secret がない間は何も読みません。
+- 読む範囲は今日（UTC）の 35 日前から 119 日後までです。scheduled-jobs Lambda の `calendar-time-off-refresh` が 3 時間ごとに、secret の Workspace の有効なメンバーを順に読みます。本人は `POST /api/me/calendar-time-off/refresh` で今すぐ読めます。
+- Microsoft が app を断ったとき（token の 400・401、Graph の 401・403）は `needs-reauth`、それ以外の失敗は `failed` にします。予定の id は provider の id を calendar ごとに SHA-256 で 32 文字にしたものです。
 - 来週の稼働の見通しは、日ごとに Team の profile の最小の勤務時間から休暇を引きます。profile がないメンバーは Workspace のカレンダーと 1 日 8 時間を使います。
 
 ## Audit and notifications

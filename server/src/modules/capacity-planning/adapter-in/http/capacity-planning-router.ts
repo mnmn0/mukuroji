@@ -15,6 +15,10 @@ import {
   type CapacityPlanningService,
 } from '../../capacity-planning'
 import type { MemberTimeOffService } from '../../member-time-off'
+import type { CalendarTimeOffRefresher } from '../../calendar-time-off-reading'
+
+/** Milliseconds after a successful read during which a member cannot read again. */
+const CALENDAR_REFRESH_INTERVAL_MS = 60_000
 
 /** Minimum authenticated identity used by the capacity planning adapter. */
 export type CapacityPlanningPrincipal = {
@@ -85,6 +89,10 @@ export type CapacityPlanningRouterDependencies<Principal extends CapacityPlannin
   getCapacityPlanning(): CapacityPlanningService
   /** Returns the calendar time-off service bound to the current app. */
   getMemberTimeOff(): MemberTimeOffService
+  /** Returns the reader of members' calendars. */
+  getCalendarTimeOffRefresher(): CalendarTimeOffRefresher
+  /** Reads the mail address of the principal's membership, or `undefined` when there is none. */
+  readMemberEmail(principal: Principal): Promise<string | undefined>
   /**
    * Reads the Workspace calendar that inheriting profiles follow; the default Workspace calendar
    * is used when omitted.
@@ -198,6 +206,21 @@ export function createCapacityPlanningRouter<Principal extends CapacityPlanningP
   router.get('/api/me/calendar-time-off', async (context) => {
     return await withAuthenticated(context, dependencies, async (principal) => {
       return context.json(await dependencies.getMemberTimeOff().getMine(principal.directoryId, principal.userKey))
+    })
+  })
+
+  router.post('/api/me/calendar-time-off/refresh', async (context) => {
+    return await withAuthenticated(context, dependencies, async (principal) => {
+      const timeOff = dependencies.getMemberTimeOff()
+      const before = await timeOff.getMine(principal.directoryId, principal.userKey)
+      const now = Date.now()
+      if (before.connections.some((connection) => connection.readAt && now - Date.parse(connection.readAt) < CALENDAR_REFRESH_INTERVAL_MS)) {
+        throw new CapacityPlanningError(429, 'CalendarTimeOffRefreshTooSoon', 'Calendars were read less than a minute ago.')
+      }
+      const email = await dependencies.readMemberEmail(principal)
+      if (!email) throw new CapacityPlanningError(403, 'WorkspaceMembershipRequired', 'An active Workspace membership is required.')
+      await dependencies.getCalendarTimeOffRefresher().refreshMember(principal.directoryId, { memberId: principal.userKey, email })
+      return context.json(await timeOff.getMine(principal.directoryId, principal.userKey))
     })
   })
 
