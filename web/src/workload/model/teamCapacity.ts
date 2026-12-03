@@ -214,10 +214,14 @@ function createWeekLoads(member: WorkloadMemberSummary, weeks: readonly Capacity
  * @returns The load of the week.
  */
 function toWeekLoad(cell: WorkloadCell | undefined, timeOffMinutes: number): CapacityWeekLoad {
-  const capacityMinutes = cell?.capacityMinutes ?? 0
-  const confirmedMinutes = cell?.allocatedMinutes ?? 0
-  const tentativeMinutes = cell?.tentativeAllocatedMinutes ?? 0
-  const otherTeamsMinutes = Math.max(0, (cell?.workspaceAllocatedMinutes ?? confirmedMinutes) - confirmedMinutes)
+  const teamCapacityMinutes = cell?.capacityMinutes ?? 0
+  // Time off saved in another Team lowers the Workspace-wide capacity, and it limits this Team too.
+  const capacityMinutes = Math.min(teamCapacityMinutes, cell?.workspaceCapacityMinutes ?? teamCapacityMinutes)
+  const allocatedMinutes = cell?.allocatedMinutes ?? 0
+  // `allocatedMinutes` already holds the tentative part, so confirmed work is the rest.
+  const tentativeMinutes = Math.min(allocatedMinutes, cell?.tentativeAllocatedMinutes ?? 0)
+  const confirmedMinutes = allocatedMinutes - tentativeMinutes
+  const otherTeamsMinutes = Math.max(0, (cell?.workspaceAllocatedMinutes ?? allocatedMinutes) - allocatedMinutes)
   return {
     capacityMinutes,
     confirmedMinutes,
@@ -278,20 +282,28 @@ function listTimeOffDays(member: WorkloadMemberSummary, weeks: readonly Capacity
     .sort((left, right) => left.date.localeCompare(right.date))
 }
 
-/** Longest gap in days that still joins two days off into one absence, so a weekend does not split it. */
-const MAX_ABSENCE_GAP_DAYS = 3
-
 /**
- * Joins days off that are close together into absences.
+ * Joins days off into absences when only days off the schedule lie between them, so a weekend does not split
+ * an absence but a working day does.
  *
  * @param days - Days off in date order.
+ * @param schedule - Working schedule of the member.
  * @returns Absences with their first day, last day, and total minutes.
  */
-function groupAbsences(days: readonly TimeOffDay[]): Array<{ fromDate: string; toDate: string; minutes: number }> {
+function groupAbsences(
+  days: readonly TimeOffDay[],
+  schedule: WorkloadMemberSummary['schedule'],
+): Array<{ fromDate: string; toDate: string; minutes: number }> {
   const absences: Array<{ fromDate: string; toDate: string; minutes: number }> = []
+  const onlyDaysOffBetween = (fromDate: string, toDate: string) => {
+    for (let date = addWorkloadCalendarDays(fromDate, 1); date < toDate; date = addWorkloadCalendarDays(date, 1)) {
+      if (schedule[weekdayName(date)].enabled) return false
+    }
+    return true
+  }
   for (const day of days) {
     const current = absences.at(-1)
-    if (current && countWorkloadCalendarDays(current.toDate, day.date) - 1 <= MAX_ABSENCE_GAP_DAYS) {
+    if (current && onlyDaysOffBetween(current.toDate, day.date)) {
       current.toDate = day.date
       current.minutes += day.minutes
     } else {
@@ -451,7 +463,7 @@ function createImpacts(
   const impacts: CapacityImpact[] = []
   for (const member of members) {
     const loads = loadsByMember.get(member.memberId) ?? []
-    for (const absence of groupAbsences(listTimeOffDays(member, weeks))) {
+    for (const absence of groupAbsences(listTimeOffDays(member, weeks), member.schedule)) {
       impacts.push({
         kind: 'time-off',
         id: `time-off:${member.memberId}:${absence.fromDate}`,

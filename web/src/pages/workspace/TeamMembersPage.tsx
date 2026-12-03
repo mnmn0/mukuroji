@@ -1,5 +1,4 @@
 import { useMemo } from 'react'
-import { DEFAULT_WORKSPACE_CALENDAR_SETTINGS } from '@mukuroji/contracts'
 import { Link, useParams } from 'react-router'
 import type { ProjectDirectoryProject } from '../../projects/api'
 import { useWorkspaceProjectMembers } from '../../projects/queries/useProjectMembers'
@@ -37,9 +36,8 @@ export function TeamMembersPage() {
   const canLoad = workspace.canLoadWorkspaceData && Boolean(activeTeam)
   const projectMembers = useWorkspaceProjectMembers(workspace.accessToken, activeTeam?.id, projects, canLoad)
   const calendar = useWorkspaceCalendarSettings(workspace.accessToken, canLoad)
-  // Like the other calendar screens, a failed read lays out the weeks with the default week start.
-  const weekStartDay = calendar.settings?.weekStartDay ??
-    (calendar.error ? DEFAULT_WORKSPACE_CALENDAR_SETTINGS.weekStartDay : undefined)
+  // The server buckets weeks by the Workspace week start, so the columns wait for it; a failed read shows a retry.
+  const weekStartDay = calendar.settings?.weekStartDay
   const today = formatDeviceDate(new Date())
   const range = useMemo(
     () => weekStartDay === undefined ? undefined : createTeamCapacityRange(today, weekStartDay),
@@ -83,8 +81,8 @@ export function TeamMembersPage() {
       <div className="grid gap-6 px-[clamp(16px,3vw,34px)] py-5">
         <TeamCapacityView
           canManage={workload.data?.viewer?.canManage !== false}
-          error={workload.error}
-          isLoading={Boolean(workload.key && workload.isLoading) || !range}
+          error={calendar.error ?? workload.error}
+          isLoading={Boolean(workload.key && workload.isLoading) || (!range && !calendar.error)}
           isMutationPending={assignmentMutation.isPending}
           locale={workspace.locale}
           mutationError={assignmentMutation.error}
@@ -93,7 +91,10 @@ export function TeamMembersPage() {
           t={t}
           onChangeAssignmentStatus={assignmentMutation.setStatus}
           onMoveAssignment={assignmentMutation.move}
-          onRetry={() => { void workload.mutate() }}
+          onRetry={() => {
+            if (calendar.error) calendar.retry()
+            else void workload.mutate()
+          }}
         />
         <Link
           className="mx-auto flex min-h-11 w-full max-w-[1120px] items-center text-app-body font-semibold text-[var(--workbench-primary-text)] underline"

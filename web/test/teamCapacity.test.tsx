@@ -129,16 +129,33 @@ describe('Team capacity overview', () => {
       members: [member('aoi', {
         cells: weeklyCells({
           0: { allocatedMinutes: 1800, workspaceAllocatedMinutes: 2700 },
-          1: { allocatedMinutes: 1800, tentativeAllocatedMinutes: 900 },
+          1: { allocatedMinutes: 2700, tentativeAllocatedMinutes: 900 },
           2: { allocatedMinutes: 2100 },
           3: { capacityMinutes: 0 },
+          4: { allocatedMinutes: 2000, workspaceCapacityMinutes: 960 },
         }),
       })],
     }), [])
 
     const weeks = overview.rows[0]?.weeks ?? []
-    expect(weeks.map((week) => week.state)).toEqual(['over', 'over-if-tentative', 'full', 'unavailable', 'free', 'free'])
+    expect(weeks.map((week) => week.state)).toEqual(['over', 'over-if-tentative', 'full', 'unavailable', 'over', 'free'])
     expect(weeks[0]?.otherTeamsMinutes).toBe(900)
+    expect([weeks[1]?.confirmedMinutes, weeks[1]?.tentativeMinutes]).toEqual([1800, 900])
+    expect(weeks[4]?.capacityMinutes).toBe(960)
+  })
+
+  test('keeps days off apart when a working day lies between them', () => {
+    const overview = createTeamCapacityOverview(snapshot({
+      members: [member('aoi', {
+        timeOff: [
+          { id: 'mon', fromDate: '2026-12-07', toDate: '2026-12-07', status: 'approved', revision: 1 },
+          { id: 'wed', fromDate: '2026-12-09', toDate: '2026-12-09', status: 'approved', revision: 1 },
+        ],
+      })],
+    }), [])
+
+    expect(overview.impacts.flatMap((impact) => impact.kind === 'time-off' ? [[impact.fromDate, impact.toDate]] : []))
+      .toEqual([['2026-12-07', '2026-12-07'], ['2026-12-09', '2026-12-09']])
   })
 
   test('lists members without a schedule after the others', () => {
@@ -172,8 +189,8 @@ describe('Team capacity overview', () => {
   test('puts a tentative assignment that would go over before one that fits', () => {
     const overview = createTeamCapacityOverview(snapshot({
       members: [
-        member('aoi', { cells: weeklyCells({ 1: { allocatedMinutes: 2000, tentativeAllocatedMinutes: 600 } }) }),
-        member('ren', { cells: weeklyCells({ 0: { tentativeAllocatedMinutes: 600 } }) }),
+        member('aoi', { cells: weeklyCells({ 1: { allocatedMinutes: 2600, tentativeAllocatedMinutes: 600 } }) }),
+        member('ren', { cells: weeklyCells({ 0: { allocatedMinutes: 600, tentativeAllocatedMinutes: 600 } }) }),
       ],
       assignments: [
         assignment({ id: 'fits', memberId: 'ren', status: 'tentative', fromDate: '2026-12-07', toDate: '2026-12-11' }),
@@ -217,7 +234,7 @@ describe('Team capacity overview', () => {
 
 describe('Team capacity view', () => {
   const overview = createTeamCapacityOverview(snapshot({
-    members: [member('aoi', { role: 'QA', cells: weeklyCells({ 1: { allocatedMinutes: 2000, tentativeAllocatedMinutes: 600 } }) })],
+    members: [member('aoi', { role: 'QA', cells: weeklyCells({ 1: { allocatedMinutes: 2600, tentativeAllocatedMinutes: 600 } }) })],
     assignments: [assignment({ id: 'over', memberId: 'aoi', workItemId: 'MUK-12', status: 'tentative' })],
   }), [])
 

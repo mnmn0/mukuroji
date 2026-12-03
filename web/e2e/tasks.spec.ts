@@ -11781,7 +11781,7 @@ test.describe('authenticated task page', () => {
             member('demo@example.com', 'Demo User', 'Dev', { 1: { capacityMinutes: 1920, allocatedMinutes: 2100 } }, [
               { id: 'leave', fromDate: weekStart(1), toDate: weekStart(1), status: 'approved', revision: 1 },
             ]),
-            member('sato@example.com', '佐藤 花子', 'QA', { 0: { allocatedMinutes: 2100, tentativeAllocatedMinutes: 600 } }),
+            member('sato@example.com', '佐藤 花子', 'QA', { 0: { allocatedMinutes: 2700, tentativeAllocatedMinutes: 600 } }),
           ],
           requests: [{
             id: 'qa-request', workspaceId: 'workspace-1', teamId: 'core-team', title: '回帰テスト', role: 'QA', skillIds: [],

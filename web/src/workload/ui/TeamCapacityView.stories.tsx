@@ -63,7 +63,7 @@ const snapshot: WorkloadSnapshot = {
   granularity: 'week',
   members: [
     member('hana', '佐藤 花子', 'QA', {
-      cells: cells({ 0: { allocatedMinutes: 2100, tentativeAllocatedMinutes: 600 }, 2: { allocatedMinutes: 2300 } }),
+      cells: cells({ 0: { allocatedMinutes: 2700, tentativeAllocatedMinutes: 600 }, 2: { allocatedMinutes: 2300 } }),
     }),
     member('ren', '田中 蓮', 'Dev', {
       timeOff: [{ id: 'leave', fromDate: '2026-12-17', toDate: '2026-12-18', status: 'approved', revision: 1 }],
