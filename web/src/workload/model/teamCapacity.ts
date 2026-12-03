@@ -132,6 +132,8 @@ export type TeamCapacityOverview = {
   roles: RoleShortage[]
   /** Impacts that push a week over capacity first, then by start date. */
   impacts: CapacityImpact[]
+  /** Whether work in other Teams is unknown, so the loads count this Team only. */
+  workspaceTotalsUnavailable: boolean
 }
 
 /** A directory member that may not have a workload profile yet. */
@@ -174,6 +176,7 @@ export function createTeamCapacityOverview(
     rows,
     roles: createRoleShortages(snapshot, weeks, loadsByMember, activeAssignments),
     impacts: createImpacts(snapshot.members, weeks, loadsByMember, activeAssignments),
+    workspaceTotalsUnavailable: snapshot.workspaceTotalsUnavailable === true,
   }
 }
 
@@ -269,7 +272,8 @@ function listTimeOffDays(member: WorkloadMemberSummary, weeks: readonly Capacity
   const minutesByDate = new Map<string, number>()
   const holidays = new Set(member.holidays.map((holiday) => holiday.date))
   for (const timeOff of member.timeOff) {
-    if (timeOff.status === 'rejected' || timeOff.status === 'canceled') continue
+    // Only approved time off lowers the capacity the server reports, so pending leave is left out.
+    if (timeOff.status !== 'approved') continue
     for (const date of listOverlapDates(timeOff.fromDate, timeOff.toDate, first, last)) {
       const day = member.schedule[weekdayName(date)]
       if (!day.enabled || holidays.has(date)) continue

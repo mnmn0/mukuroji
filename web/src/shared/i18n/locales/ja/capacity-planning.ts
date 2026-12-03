@@ -149,6 +149,7 @@ export const capacityPlanningMessages = {
   'workload.team.roles.weekFree': '空き {hours}',
   'workload.team.edit': '勤務時間・依頼・割り当てを編集',
   'workload.team.directoryError': '{count} 件の Project のメンバーを読み込めませんでした。勤務時間が未登録のメンバーが欠けている場合があります。',
+  'workload.team.workspaceTotalsUnavailable': '他の Team の作業量を読み切れなかったため、この Team の割り当てだけで稼働を出しています。他の Team の仕事があると実際より空いて見えます。',
   'workload.team.saveError': '割り当てを保存できませんでした。',
   'workload.crossTeam.link': '全 Team の稼働を見る',
 } as const

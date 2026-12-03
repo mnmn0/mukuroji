@@ -79,6 +79,15 @@ export function TeamCapacityView(props: TeamCapacityViewProps) {
           ) : null}
         </div>
       ) : null}
+      {overview?.workspaceTotalsUnavailable ? (
+        <p
+          className="rounded-lg border border-[var(--workbench-warning-border)] bg-[var(--workbench-warning-surface)] px-4 py-3 text-app-body font-semibold text-[var(--workbench-warning)]"
+          data-testid="team-capacity-workspace-totals-unavailable"
+          role="status"
+        >
+          {t('workload.team.workspaceTotalsUnavailable')}
+        </p>
+      ) : null}
       {mutationError ? (
         <p
           className="rounded-lg border border-[var(--workbench-danger-border)] bg-[var(--workbench-danger-surface)] px-4 py-3 text-app-body font-semibold text-[var(--workbench-danger)]"
@@ -293,9 +302,11 @@ function ReassignForm({ assignment, isMutationPending, onMoveAssignment, overvie
   overview: TeamCapacityOverview
 }) {
   const candidates = overview.rows.filter((row) => row.weeks && row.memberId !== assignment.memberId)
-  const [memberId, setMemberId] = useState(candidates[0]?.memberId ?? '')
+  const [chosenMemberId, setMemberId] = useState('')
   const selectId = useId()
   if (candidates.length === 0) return null
+  // Candidates change when profiles are added, so a choice that is no longer listed falls back to the first one.
+  const memberId = candidates.some((row) => row.memberId === chosenMemberId) ? chosenMemberId : candidates[0]?.memberId ?? ''
   return (
     <form
       className="flex flex-wrap items-center gap-2"

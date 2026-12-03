@@ -172,7 +172,8 @@ describe('Team capacity overview', () => {
       members: [member('aoi', {
         timeOff: [
           { id: 'fri', fromDate: '2026-12-18', toDate: '2026-12-18', status: 'approved', revision: 1 },
-          { id: 'mon', fromDate: '2026-12-21', toDate: '2026-12-21', minutesPerDay: 240, status: 'planned', revision: 1 },
+          { id: 'mon', fromDate: '2026-12-21', toDate: '2026-12-21', minutesPerDay: 240, status: 'approved', revision: 1 },
+          { id: 'pending', fromDate: '2026-12-22', toDate: '2026-12-22', status: 'planned', revision: 1 },
           { id: 'old', fromDate: '2026-12-08', toDate: '2026-12-08', status: 'rejected', revision: 1 },
         ],
         cells: weeklyCells({ 1: { capacityMinutes: 1920, allocatedMinutes: 2000 } }),
@@ -243,6 +244,11 @@ describe('Team capacity overview', () => {
     }), [])
 
     expect(overview.roles[0]?.shortMinutes).toBe(0)
+  })
+
+  test('says when work in other Teams is unknown', () => {
+    expect(createTeamCapacityOverview(snapshot({ workspaceTotalsUnavailable: true }), []).workspaceTotalsUnavailable).toBe(true)
+    expect(createTeamCapacityOverview(snapshot(), []).workspaceTotalsUnavailable).toBe(false)
   })
 
   test('leaves holidays out of an absence', () => {
