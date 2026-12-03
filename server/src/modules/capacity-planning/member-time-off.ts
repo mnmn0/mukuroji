@@ -13,8 +13,11 @@ import { CALENDAR_TIME_OFF_KEYWORDS, CALENDAR_TIME_OFF_SOURCES, isCalendarTimeOf
 import { CapacityPlanningError, type MemberTimeOffReader } from './capacity-planning'
 
 const RECORD_PREFIX = 'TIME_OFF#MEMBER#'
-/** Most events kept per member; a read window of a few months never comes close. */
-const MAX_ENTRIES = 1_000
+/**
+ * Most events kept per member. A read window of a few months stays far below it, and even 300
+ * events with the longest titles keep the item under DynamoDB's 400 KB limit.
+ */
+const MAX_ENTRIES = 300
 /** Longest title kept; longer titles are cut. */
 const MAX_TITLE_LENGTH = 256
 /** Times a read retries a write that lost a revision race. */
@@ -176,7 +179,7 @@ export class MemberTimeOffService implements MemberTimeOffReader {
         source,
         status: result.status,
         ...(entries ? { readAt: timestamp } : previous?.readAt ? { readAt: previous.readAt } : {}),
-        ...(result.accountName ? { accountName: result.accountName } : {}),
+        ...((result.accountName ?? previous?.accountName) ? { accountName: result.accountName ?? previous?.accountName } : {}),
       }
       const nextEntries = entries
         ? [...record.entries.filter((entry) => entry.source !== source), ...entries]
