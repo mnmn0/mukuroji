@@ -27,7 +27,7 @@ import {
   timeTrackingFixtureWorkItems,
 } from '../src/features/time-tracking/fixtures'
 import { groupTimeEntriesByMember, isTimerOverlong } from '../src/features/time-tracking/model/timeEntryLifecycle'
-import { confirmTimeEntryCandidates, createTimeEntryCandidateAttempts } from '../src/features/time-tracking/mutations/useConfirmTimeEntryCandidates'
+import { confirmTimeEntryCandidates } from '../src/features/time-tracking/mutations/useConfirmTimeEntryCandidates'
 import {
   countLocalDaysBetween,
   createWeekPeriod,
@@ -360,11 +360,11 @@ describe('time tracking API', () => {
       { candidate: candidate('tec_1', 'wi-1'), minutes: 120 },
       { candidate: candidate('tec_2', 'wi-2'), minutes: 60 },
       { candidate: candidate('tec_3', 'wi-3'), minutes: 60 },
-    ], (confirmed) => `attempt-${confirmed.id}`)
+    ])
     expect(requests.map((request) => [request.method, request.headers.get('Idempotency-Key')])).toEqual([
-      ['POST', 'time-entry-candidate:tec_1:attempt-tec_1'],
-      ['POST', 'time-entry-candidate:tec_2:attempt-tec_2'],
-      ['POST', 'time-entry-candidate:tec_3:attempt-tec_3'],
+      ['POST', 'time-entry-candidate:tec_1'],
+      ['POST', 'time-entry-candidate:tec_2'],
+      ['POST', 'time-entry-candidate:tec_3'],
     ])
     expect(requests[0]?.url).toEndWith('/teams/core-team/time-entries')
     expect(requests[0]?.body).toEqual({ workItemId: 'wi-1', date: '2026-11-10', minutes: 120, timeZone: 'Asia/Tokyo', billable: false })
@@ -373,16 +373,22 @@ describe('time tracking API', () => {
     expect(classifyTimeTrackingFailure(result.failures[0]?.error)).toBe('dailyLimit')
   })
 
-  test('keeps a candidate attempt until it is recorded, and starts a new one when it is offered again', () => {
-    let next = 0
-    const attempts = createTimeEntryCandidateAttempts(() => `a${++next}`)
-    const confirmation = (id: string) => ({ candidate: { id, teamId: 'core-team', workItemId: id, date: '2026-11-10', minutes: 60, sources: ['status' as const] }, minutes: 60 })
-    expect([attempts.attemptOf({ id: 'tec_1' }), attempts.attemptOf({ id: 'tec_2' })]).toEqual(['a1', 'a2'])
-    const failed = confirmation('tec_2')
-    attempts.settle([confirmation('tec_1'), failed], { saved: [], failures: [{ candidate: failed.candidate, error: new Error('offline') }] })
-    // The failed candidate retries under its first attempt; the recorded one starts anew after its draft is deleted.
-    expect(attempts.attemptOf({ id: 'tec_2' })).toBe('a2')
-    expect(attempts.attemptOf({ id: 'tec_1' })).toBe('a3')
+  test('moves a candidate to its next key when the entry its key created was deleted', async () => {
+    const keys: Array<string | null> = []
+    const entry = createTimeEntryFixture({ id: 'recorded-again', durationOnly: true })
+    globalThis.fetch = Object.assign(async (_input: RequestInfo | URL, init?: RequestInit) => {
+      const key = new Headers(init?.headers).get('Idempotency-Key')
+      keys.push(key)
+      return key === 'time-entry-candidate:tec_1:3'
+        ? new Response(JSON.stringify({ entry }), { status: 201 })
+        : new Response(JSON.stringify({ code: 'TimeEntryCreationReplayDeleted', message: 'Deleted.' }), { status: 409 })
+    }, { preconnect: originalFetch.preconnect })
+    const result = await confirmTimeEntryCandidates('token', 'Asia/Tokyo', [
+      { candidate: { id: 'tec_1', teamId: 'core-team', workItemId: 'wi-1', date: '2026-11-10', minutes: 60, sources: ['status'] }, minutes: 60 },
+    ])
+    expect(keys).toEqual(['time-entry-candidate:tec_1', 'time-entry-candidate:tec_1:2', 'time-entry-candidate:tec_1:3'])
+    expect(result.saved.map((saved) => saved.entry.id)).toEqual(['recorded-again'])
+    expect(result.failures).toEqual([])
   })
 
   test('reports the entries a period-wide action could not change', async () => {

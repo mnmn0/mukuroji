@@ -1,6 +1,7 @@
 import type { TimeEntryCandidate } from '@mukuroji/contracts'
 import { useCallback, useRef, useState } from 'react'
 import { createWorkItemDayTimeEntry, type SavedTimeEntry } from '../api/timeEntries'
+import { TimeTrackingApiError } from '../api/timeTrackingRequest'
 import { useRefreshTimeTrackingQueries } from './refreshTimeTrackingQueries'
 
 /** A candidate to confirm, with the minutes the member settled on. */
@@ -24,18 +25,31 @@ export type TimeEntryCandidateConfirmResult = {
   }>
 }
 
+/** Most keys one candidate tries when the entries its earlier keys created were deleted. */
+const MAX_CANDIDATE_KEY_GENERATIONS = 20
+
 /**
- * Builds the Idempotency-Key of one confirmation of a candidate. The candidate's id stays the same
- * when the member deletes the draft it became and the candidate is offered again, so the key also
- * carries an attempt: a press or retry of the same attempt replays the first result, and a new
- * attempt records the regenerated candidate instead of replaying an entry that no longer exists.
+ * Builds the Idempotency-Key of a candidate. It is the same for every press, retry, tab, and
+ * device, so the candidate is recorded once: a repeat replays the first result, and a repeat with
+ * other minutes is refused while the first holds. When the member deleted the draft a key created
+ * and the candidate is offered again, the server refuses that key, and the next generation is used.
  *
  * @param candidate - Candidate to confirm.
- * @param attempt - Identifier of this confirmation attempt.
+ * @param generation - Generation of the key, from 1.
  * @returns The key.
  */
-export function createTimeEntryCandidateIdempotencyKey(candidate: Pick<TimeEntryCandidate, 'id'>, attempt: string): string {
-  return `time-entry-candidate:${candidate.id}:${attempt}`
+export function createTimeEntryCandidateIdempotencyKey(candidate: Pick<TimeEntryCandidate, 'id'>, generation = 1): string {
+  return generation === 1 ? `time-entry-candidate:${candidate.id}` : `time-entry-candidate:${candidate.id}:${generation}`
+}
+
+/**
+ * Tells whether the server refused a key because the entry it created was deleted.
+ *
+ * @param error - Failure of a candidate request.
+ * @returns True when the next key generation should be tried.
+ */
+function isDeletedCreationReplay(error: unknown): boolean {
+  return error instanceof TimeTrackingApiError && error.status === 409 && error.code === 'TimeEntryCreationReplayDeleted'
 }
 
 /**
@@ -46,69 +60,37 @@ export function createTimeEntryCandidateIdempotencyKey(candidate: Pick<TimeEntry
  * @param accessToken - Bearer token of the signed-in member.
  * @param timeZone - Timezone the candidates' dates were split in.
  * @param confirmations - Candidates and their minutes.
- * @param attemptOf - Attempt of each candidate's confirmation, part of its Idempotency-Key.
  * @returns The entries recorded and the candidates that failed.
  */
 export async function confirmTimeEntryCandidates(
   accessToken: string,
   timeZone: string,
   confirmations: readonly TimeEntryCandidateConfirmation[],
-  attemptOf: (candidate: TimeEntryCandidate) => string,
 ): Promise<TimeEntryCandidateConfirmResult> {
   const result: TimeEntryCandidateConfirmResult = { saved: [], failures: [] }
   for (const { candidate, minutes } of confirmations) {
-    const idempotencyKey = createTimeEntryCandidateIdempotencyKey(candidate, attemptOf(candidate))
-    try {
-      result.saved.push(await createWorkItemDayTimeEntry(
-        accessToken,
-        candidate.teamId,
-        { workItemId: candidate.workItemId, date: candidate.date, minutes, timeZone, billable: false },
-        { idempotencyKey, correlationId: globalThis.crypto.randomUUID() },
-      ))
-    } catch (error) {
-      result.failures.push({ candidate, error })
+    for (let generation = 1; ; generation += 1) {
+      try {
+        result.saved.push(await createWorkItemDayTimeEntry(
+          accessToken,
+          candidate.teamId,
+          { workItemId: candidate.workItemId, date: candidate.date, minutes, timeZone, billable: false },
+          { idempotencyKey: createTimeEntryCandidateIdempotencyKey(candidate, generation), correlationId: globalThis.crypto.randomUUID() },
+        ))
+        break
+      } catch (error) {
+        if (isDeletedCreationReplay(error) && generation < MAX_CANDIDATE_KEY_GENERATIONS) continue
+        result.failures.push({ candidate, error })
+        break
+      }
     }
   }
   return result
 }
 
-/** Attempts of candidate confirmations, kept for one page. */
-export type TimeEntryCandidateAttempts = {
-  /** Returns the candidate's current attempt, starting one when it has none. */
-  attemptOf: (candidate: Pick<TimeEntryCandidate, 'id'>) => string
-  /** Ends the attempt of every candidate the run recorded, keeping the attempts of the failed ones. */
-  settle: (confirmations: readonly TimeEntryCandidateConfirmation[], result: TimeEntryCandidateConfirmResult) => void
-}
-
-/**
- * Creates the attempts of candidate confirmations. A candidate keeps its attempt until it is
- * recorded, so pressing again after a failure cannot record it twice; once recorded, the next
- * confirmation of the same candidate, offered again after its draft was deleted, starts a new one.
- *
- * @param createAttempt - Creates a new attempt identifier.
- * @returns The attempts.
- */
-export function createTimeEntryCandidateAttempts(createAttempt: () => string = () => globalThis.crypto.randomUUID()): TimeEntryCandidateAttempts {
-  const attempts = new Map<string, string>()
-  return {
-    attemptOf: (candidate) => {
-      const known = attempts.get(candidate.id)
-      if (known) return known
-      const attempt = createAttempt()
-      attempts.set(candidate.id, attempt)
-      return attempt
-    },
-    settle: (confirmations, result) => {
-      const failed = new Set(result.failures.map((failure) => failure.candidate.id))
-      for (const { candidate } of confirmations) if (!failed.has(candidate.id)) attempts.delete(candidate.id)
-    },
-  }
-}
-
 /**
  * Confirms time candidates and then reads every time tracking query again once, so the new drafts
- * appear and their candidates leave. A press while a confirmation runs shares that run, and each
- * candidate's Idempotency-Key follows `createTimeEntryCandidateAttempts`.
+ * appear and their candidates leave. A press while a confirmation runs shares that run.
  *
  * @param accessToken - Bearer token, or undefined while signed out.
  * @returns Whether candidates are being confirmed, and the confirm action.
@@ -117,15 +99,13 @@ export function useConfirmTimeEntryCandidates(accessToken: string | undefined) {
   const refresh = useRefreshTimeTrackingQueries()
   const [isConfirming, setConfirming] = useState(false)
   const running = useRef<Promise<TimeEntryCandidateConfirmResult> | undefined>(undefined)
-  const [attempts] = useState(createTimeEntryCandidateAttempts)
   const confirm = useCallback((timeZone: string, confirmations: readonly TimeEntryCandidateConfirmation[]) => {
     if (running.current) return running.current
     if (!accessToken) return Promise.reject(new Error('A signed-in session is required.'))
     setConfirming(true)
     const run = (async () => {
       try {
-        const result = await confirmTimeEntryCandidates(accessToken, timeZone, confirmations, attempts.attemptOf)
-        attempts.settle(confirmations, result)
+        const result = await confirmTimeEntryCandidates(accessToken, timeZone, confirmations)
         await refresh()
         return result
       } finally {
@@ -135,6 +115,6 @@ export function useConfirmTimeEntryCandidates(accessToken: string | undefined) {
     })()
     running.current = run
     return run
-  }, [accessToken, attempts, refresh])
+  }, [accessToken, refresh])
   return { isConfirming, confirm }
 }

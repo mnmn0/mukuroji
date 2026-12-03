@@ -1104,7 +1104,8 @@ export class TimeTrackingService {
    * @param input - Entry request.
    * @param canManageRates - Whether the caller may set an hourly rate.
    * @returns The entry and the warnings of checks the Team only warns about.
-   * @throws TimeTrackingError When the entry breaks a check the Team rejects.
+   * @throws TimeTrackingError When the entry breaks a check the Team rejects, or when the key
+   * replays the creation of an entry that has since been deleted.
    */
   async createEntryWithWarnings(input: CreateTimeEntryInput, canManageRates: boolean): Promise<TimeEntryWithWarnings> {
     let warnings: TimeEntryPolicyWarning[] = []
@@ -1116,6 +1117,12 @@ export class TimeTrackingService {
       input,
       (completion) => this.createEntryInternal(input, canManageRates, completion, (found) => { warnings = found }),
       readStoredEntry,
+      async (replayed) => {
+        // A replay must not report an entry the member has since deleted as saved.
+        if (!await this.repository.getEntry(replayed.workspaceId, replayed.teamId, replayed.id)) {
+          throw new TimeTrackingError(409, 'TimeEntryCreationReplayDeleted', 'The entry this request created was deleted; send it with another Idempotency-Key.')
+        }
+      },
     )
     return { entry, warnings }
   }
@@ -2800,7 +2807,19 @@ export class TimeTrackingService {
     return `${lines.join('\n')}\n`
   }
 
-  /** Reserves and completes a durable mutation receipt when a key is supplied. */
+  /**
+   * Reserves and completes a durable mutation receipt when a key is supplied.
+   *
+   * @param workspaceId - Workspace of the receipt.
+   * @param actorUserId - Member whose receipts the key belongs to.
+   * @param idempotencyKey - Key of the request, or undefined to run without a receipt.
+   * @param operation - Operation name in the request fingerprint.
+   * @param requestInput - Request whose fingerprint the receipt holds.
+   * @param execute - Runs the mutation, with the receipt completion to write in its transaction.
+   * @param decode - Reads a stored response.
+   * @param checkReplay - Checks a replayed response still describes the current state, throwing when it does not.
+   * @returns The mutation result, or the stored one on a replay.
+   */
   private async withIdempotency<T>(
     workspaceId: string,
     actorUserId: string,
@@ -2809,6 +2828,7 @@ export class TimeTrackingService {
     requestInput: object,
     execute: (completion?: TimeTrackingIdempotencyCompletion) => Promise<T>,
     decode: (value: unknown) => T,
+    checkReplay?: (value: T) => Promise<void>,
   ): Promise<T> {
     if (!this.idempotency || idempotencyKey === undefined) return await execute()
     const normalizedWorkspaceId = readIdentifier(workspaceId, 'Workspace ID')
@@ -2822,7 +2842,11 @@ export class TimeTrackingService {
       requestFingerprint,
     }
     const reservation = await this.idempotency.reserveIdempotency(receiptRequest)
-    if (reservation.status === 'replay') return decode(reservation.response)
+    if (reservation.status === 'replay') {
+      const replayed = decode(reservation.response)
+      await checkReplay?.(replayed)
+      return replayed
+    }
     if (reservation.status === 'in-progress') {
       throw new TimeTrackingError(409, 'TimeTrackingMutationInProgress', 'The same time tracking mutation is still in progress.')
     }
