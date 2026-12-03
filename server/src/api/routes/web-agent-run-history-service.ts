@@ -4,10 +4,12 @@ import {
   AGENT_RUN_HISTORY_MAX_RUNS,
   AGENT_RUN_OUTCOMES,
   AGENT_RUN_RUNTIMES,
+  classifyAgentRunStopReason,
   type AgentRunHistoryEntry,
   type AgentRunHistoryFilters,
   type AgentRunOutcome,
   type AgentRunRuntime,
+  type FactoryBoardReportSummary,
   type TeamAgentRunHistoryResponse,
 } from '@mukuroji/contracts'
 import {
@@ -16,9 +18,11 @@ import {
   toAgentRun,
   type AgentRunFinishedEntry,
   type AgentRunFinishedGroup,
+  type StoredAgentRun,
 } from '../../modules/agent-runs'
 import { isTeamIssueNotFoundError } from '../../modules/work-items'
 import { mapInOrderWithConcurrency } from '../shared/agent-run-access'
+import { summarizeAgentRunReport } from '../shared/agent-run-report-summary'
 import { workItemDependencies } from '../shared/app-dependencies'
 import { canAccessAssignedProject, requireTeamPermission, type WorkspacePrincipal } from '../shared/project-access'
 import type { TeamPermissionContext } from '../shared/workspace-access'
@@ -247,10 +251,24 @@ async function readVisibleWorkItem(
 }
 
 /**
+ * Reads the last report of a run with the start of its comment. The report is read by the run's own
+ * last sequence, because the newest report of the Work Item can belong to a later run.
+ *
+ * @param run - Finished run.
+ * @returns Report summary, or undefined when the run saved no report.
+ */
+async function readLastReportSummary(run: StoredAgentRun): Promise<FactoryBoardReportSummary | undefined> {
+  if (run.reportCount === 0) return undefined
+  const report = await workItemDependencies.agentRuns.getRunReport(run, run.reportCount)
+  return report === undefined ? undefined : summarizeAgentRunReport(run, report)
+}
+
+/**
  * Lists the runs of a Team that finished in the period on Work Items the viewer can see, newest
  * finish first, for anyone who can view the Team. Index entries are read up to a fixed bound, each
  * run and Work Item is read strongly, and the filters apply to the stored run, so a run that the
- * index lists but that no longer matches is left out. Store cursors never leave the server.
+ * index lists but that no longer matches is left out. A run that did not finish as completed also
+ * carries its last report and the reason it stopped. Store cursors never leave the server.
  *
  * @param principal - Viewer.
  * @param teamId - Team ID.
@@ -294,10 +312,15 @@ export async function getWebTeamAgentRunHistory(
       const visible = await workItem
       if (visible === undefined) return undefined
       if (filters.projectId !== undefined && visible.projectId !== filters.projectId) return undefined
+      const stopped = run.outcome !== undefined && run.outcome !== 'completed' ? run.outcome : undefined
+      const latestReport = stopped === undefined ? undefined : await readLastReportSummary(stored)
+      const stopReason = stopped === undefined ? undefined : classifyAgentRunStopReason(stopped, latestReport)
       return {
         ...run,
         workItemTitle: visible.title,
         ...(visible.projectId === undefined ? {} : { projectId: visible.projectId }),
+        ...(latestReport === undefined ? {} : { latestReport }),
+        ...(stopReason === undefined ? {} : { stopReason }),
       } satisfies AgentRunHistoryEntry
     })
     for (const entry of read) {
