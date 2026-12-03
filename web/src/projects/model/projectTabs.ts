@@ -47,8 +47,11 @@ export function resolveProjectTabsTarget(
   projectId: string,
   teamId: string | undefined,
 ): { team: ProjectDirectoryTeam; project: ProjectDirectoryProject } | undefined {
+  // An empty query value, such as `?teamId=`, names no Team.
+  const requestedTeamId = teamId === '' ? undefined : teamId
   const candidates = teams.filter((team) =>
-    (teamId === undefined || team.id === teamId) && team.projects.some((project) => project.id === projectId))
+    (requestedTeamId === undefined || team.id === requestedTeamId)
+    && team.projects.some((project) => project.id === projectId))
   const [team] = candidates
   if (!team || candidates.length > 1) return undefined
   const project = team.projects.find((candidate) => candidate.id === projectId)
