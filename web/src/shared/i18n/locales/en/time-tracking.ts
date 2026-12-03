@@ -487,7 +487,7 @@ export const timeTrackingMessages = {
   'timeTracking.myTime.time.summary': 'Submits {teams} together.',
   'timeTracking.myTime.time.teamHours': '{team} {hours} h',
   'timeTracking.myTime.time.loadError': 'Could not load your time.',
-  'timeTracking.myTime.time.lookupError': 'Could not load task names or the Projects you can record on.',
+  'timeTracking.myTime.time.lookupError': 'Could not load task names, the tasks you can choose, or the Projects you can record on.',
   'timeTracking.myTime.list.separator': ', ',
   'timeTracking.myTime.list.last': ' and ',
   'timeTracking.myTime.report.title': 'Weekly report',

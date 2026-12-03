@@ -172,6 +172,7 @@ export function MyTimeContainer({
       reports.mutate(),
       otherWorkItems.mutate(),
       rejectionReasons.mutate(),
+      choiceWorkItems.mutate(),
     ]).catch(() => undefined)
   }
 
@@ -184,7 +185,7 @@ export function MyTimeContainer({
       formatters={formatters}
       hasCandidateError={Boolean(candidates.error)}
       hasFactsError={Boolean(workItems.error || otherWorkItems.error)}
-      hasLookupError={Boolean(capabilities.error ?? otherWorkItems.error ?? rejectionReasons.error)}
+      hasLookupError={Boolean(capabilities.error ?? otherWorkItems.error ?? rejectionReasons.error ?? choiceWorkItems.error)}
       hasTimeError={Boolean(timesheet.error)}
       history={{
         isOpen: isHistoryOpen,
