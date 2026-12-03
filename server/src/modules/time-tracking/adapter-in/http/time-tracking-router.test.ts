@@ -58,6 +58,7 @@ function createFixture(
   idempotency?: TimeTrackingIdempotencyPort,
   ownActions: { actions: OwnWorkItemAction[]; complete: boolean } = { actions: [], complete: true },
   unrecordableWorkItemIds: ReadonlySet<string> = new Set(),
+  viewerOnlyTeamIds: ReadonlySet<string> = new Set(),
 ) {
   const service = new TimeTrackingService(new InMemoryTimeTrackingRepository(), {
     now: () => new Date('2026-08-02T12:00:00.000Z'),
@@ -72,7 +73,10 @@ function createFixture(
     authenticate: async () => ({ directoryId: 'workspace-1', userKey: 'member-1' }),
     requireWrite: () => {},
     requireTeamPermission: async () => {},
-    listTimeTrackingTeams: async () => [{ teamId: 'team-1', name: 'Team 1' }],
+    listTimeTrackingTeams: async (_principal, minimum) => [
+      { teamId: 'team-1', name: 'Team 1' },
+      ...[...viewerOnlyTeamIds].map((teamId) => ({ teamId, name: teamId })),
+    ].filter((team) => minimum === 'viewer' || !viewerOnlyTeamIds.has(team.teamId)),
     canManageRates: async () => canManageRates,
     canManageWholeTeam: async () => canManageRates,
     canManageWorkspacePeriods: async () => false,
@@ -136,6 +140,26 @@ describe('createTimeTrackingRouter', () => {
     expect(body.candidates.map(({ workItemId, date, minutes, sources }) => ({ workItemId, date, minutes, sources }))).toEqual([
       { workItemId: 'work-item-1', date: '2026-08-03', minutes: 90, sources: ['status', 'comment'] },
     ])
+  })
+
+  test('counts time recorded in a Team the member can now only read toward the full day', async () => {
+    const { router } = createFixture(false, undefined, {
+      complete: true,
+      actions: [{ teamId: 'team-1', workItemId: 'work-item-1', occurredAt: '2026-08-03T15:00:00.000Z', source: 'status' }],
+    }, new Set(), new Set(['team-viewer']))
+    const headers = { Authorization: 'Bearer token', 'Content-Type': 'application/json' }
+    const created = await router.request('/api/teams/team-viewer/time-entries', {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ startAt: '2026-08-03T00:00:00.000Z', endAt: '2026-08-03T08:00:00.000Z', billable: false, currency: 'USD', category: 'meeting' }),
+    })
+    expect(created.status).toBe(201)
+
+    const query = new URLSearchParams({ from: '2026-08-03T00:00:00.000Z', to: '2026-08-04T00:00:00.000Z', timeZone: 'UTC' })
+    const response = await router.request(`/api/time-tracking/my-candidates?${query.toString()}`, { headers })
+
+    expect(response.status).toBe(200)
+    expect((await response.json() as { candidates: unknown[] }).candidates).toEqual([])
   })
 
   test('counts time recorded earlier on the first local day of a period that starts mid-day', async () => {
