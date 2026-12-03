@@ -900,19 +900,19 @@ describe('notification store', () => {
     const recipient = { workspaceId: 'workspace-1', memberKey: 'member@example.com' }
     const saved = await recording.client.savePreferences({ ...recipient, preferences: {
       ...DEFAULT_NOTIFICATION_PREFERENCES,
-      categoryChannels: { status: { slack: false } },
-      mutes: { projectKeys: ['dev#noisy'], teamIds: [], keepMentions: true, keepApprovals: false },
+      categoryChannels: { info: { slack: false } },
+      mutes: { projectKeys: ['dev#noisy'], teamIds: [], keepAction: false, keepDirect: true },
     } })
     expect(stored).toMatchObject({
-      categoryChannels: { status: { slack: false } },
-      mutes: { projectKeys: ['dev#noisy'], teamIds: [], keepMentions: true, keepApprovals: false },
+      categoryChannels: { info: { slack: false } },
+      mutes: { projectKeys: ['dev#noisy'], teamIds: [], keepAction: false, keepDirect: true },
     })
     const { categoryChannels: _categoryChannels, mutes: _mutes, ...legacyClientFields } = saved
     const kept = await recording.client.savePreferences({ ...recipient, preferences: { ...legacyClientFields, frequency: 'daily' } })
-    expect(kept.categoryChannels).toEqual({ status: { slack: false } })
+    expect(kept.categoryChannels).toEqual({ info: { slack: false } })
     expect(kept.mutes?.projectKeys).toEqual(['dev#noisy'])
     const cleared = await recording.client.savePreferences({ ...recipient, preferences: {
-      ...kept, categoryChannels: {}, mutes: { projectKeys: [], teamIds: [], keepMentions: true, keepApprovals: true },
+      ...kept, categoryChannels: {}, mutes: { projectKeys: [], teamIds: [], keepAction: true, keepDirect: true },
     } })
     expect(cleared.categoryChannels).toBeUndefined()
     expect(cleared.mutes).toBeUndefined()
@@ -920,7 +920,7 @@ describe('notification store', () => {
     stored = { ...stored, mutes: { projectKeys: 'dev#noisy' } }
     await expect(recording.client.getPreferences(recipient)).rejects.toThrow('Invalid stored notification preferences.')
     // Valid mutes on a row whose other fields are corrupt are not replaced by defaults either.
-    stored = { ...stored, channels: 'corrupt', mutes: { projectKeys: ['dev#noisy'], teamIds: [], keepMentions: true, keepApprovals: true } }
+    stored = { ...stored, channels: 'corrupt', mutes: { projectKeys: ['dev#noisy'], teamIds: [], keepAction: true, keepDirect: true } }
     await expect(recording.client.getPreferences(recipient)).rejects.toThrow('Invalid stored notification preferences.')
   })
   test('keeps the Email opt-in boundary, using the last save of preferences stored before Email transport', async () => {
