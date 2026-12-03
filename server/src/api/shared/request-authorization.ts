@@ -858,7 +858,9 @@ const enterpriseRoutePermissionRules = [
   // Team-scoped grant reaches only its Teams and never needs a Workspace-wide permission.
   { method: 'GET', pathPattern: '/api/workload', permission: 'teams.read' },
   { method: 'GET', pathPattern: '/api/time-tracking/my-timesheet', permission: 'teams.read' },
-  { method: 'GET', pathPattern: '/api/time-tracking/my-candidates', permission: 'teams.read' },
+  // Candidates are only for Teams where the caller records time, so they need the write grant
+  // that recording needs; a Project-scoped role then resolves to the member role it allows.
+  { method: 'GET', pathPattern: '/api/time-tracking/my-candidates', permission: 'teams.write' },
   { method: 'POST', pathPattern: '/api/time-tracking/my-timesheet/submit', permission: 'teams.write' },
   { method: 'GET', pathPattern: '/api/projects*', permission: 'projects.read' },
   { method: '*', pathPattern: '/api/projects*', permission: 'projects.write' },
