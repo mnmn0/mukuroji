@@ -4,7 +4,9 @@ import { createTranslator } from '../src/shared/i18n/i18n'
 import { referoTaskFixtures } from '../src/tasks/fixtures'
 import { IssueDetailPane } from '../src/issues/ui/TeamIssueDetailPane'
 import { teamWorkItemConfigurationFixture } from '../src/work-items/fixtures'
-import { issueCollaborationControllerFixture } from '../src/issues/fixtures'
+import { issueCollaborationControllerFixture, teamIssueFixtures } from '../src/issues/fixtures'
+import { projectDirectoryFixtures } from '../src/projects/fixtures'
+import { TeamIssueScreen } from '../src/issues/ui/TeamIssueScreen'
 
 const t = createTranslator('ja')
 const [fixture] = referoTaskFixtures
@@ -85,5 +87,42 @@ describe('Work Item page', () => {
 
     expect(html).toContain('一覧に戻る')
     expect(html).toContain('この Work Item は見つからないか、表示する権限がありません。')
+  })
+
+  test('fills the screen with the open Work Item and keeps the create form reachable on it', () => {
+    const [teamIssue] = teamIssueFixtures
+    if (!teamIssue) throw new Error('Expected a Team Issue fixture.')
+    /**
+     * Renders the Team screen in the page presentation.
+     *
+     * @param selectedIssueId - Work Item the URL asks for.
+     * @returns Static markup of the screen.
+     */
+    const renderScreen = (selectedIssueId?: string) => renderToStaticMarkup(
+      <TeamIssueScreen
+        defaultCreateIssueOpen
+        issues={teamIssueFixtures}
+        listBackLink={<a href="/teams/core-team/issues">一覧に戻る</a>}
+        locale="ja"
+        onCreateIssue={async () => undefined}
+        presentation="pages"
+        resolvedConfiguration={{ configuration: teamWorkItemConfigurationFixture }}
+        {...(selectedIssueId ? { selectedIssueId } : {})}
+        teamId="core-team"
+        teams={projectDirectoryFixtures}
+        userInitial="J"
+      />,
+    )
+
+    const page = renderScreen(teamIssue.id)
+    expect(page).toContain('data-testid="work-item-page-aside"')
+    expect(page).not.toContain(`data-testid="issue-row-${teamIssue.id}"`)
+    expect(page).not.toContain('data-testid="team-issues-heading"')
+    // A duplicate asked for on the page opens the create form there, not on the hidden list.
+    expect(page).toContain('data-testid="create-issue-form"')
+
+    const list = renderScreen()
+    expect(list).toContain(`data-testid="issue-row-${teamIssue.id}"`)
+    expect(list).not.toContain('data-testid="team-issue-detail-pane"')
   })
 })

@@ -94,7 +94,7 @@ import {
   resolveIssueTitle,
 } from '../model/teamIssueDisplay'
 import { IssuePriorityBadge, IssueStatusBadge } from './TeamIssueBadges'
-import { WorkItemPage, WorkItemPageHeader } from './WorkItemPage'
+import { WorkItemPage, WorkItemPageHeader, type WorkItemPageGroup } from './WorkItemPage'
 import { readContributorDraftSubmission } from '../../work-items/model/contributorAssignments'
 import {
   WorkItemContributorsEditor,
@@ -1467,6 +1467,67 @@ function IssueDetailContent({
     </>
   )
 
+  /**
+   * Lists the right-column groups of the Work Item page, leaving out those the type hides or the
+   * session cannot read.
+   *
+   * @returns Groups in the order the page shows them.
+   */
+  const readPageGroups = (): WorkItemPageGroup[] => {
+    const fieldsDisabled = isIssueReadOnly || isAiSummaryOperationPending || isIssueUpdatePending
+    const hasScheduleSection = detailSectionOrder.includes('schedule')
+    const hasTimeSection = detailSectionOrder.includes('time')
+    const groups: WorkItemPageGroup[] = [{
+      id: 'assignment',
+      content: (
+        <fieldset className="contents" disabled={fieldsDisabled}>
+          {hasOverviewSection ? renderOverviewFields() : null}
+          {renderContributors()}
+        </fieldset>
+      ),
+    }]
+    if (hasWorkflowSection || hasScheduleSection) {
+      groups.push({
+        id: 'schedule',
+        content: (
+          <>
+            {hasWorkflowSection ? renderDetailSection('workflow') : null}
+            {hasScheduleSection ? renderDetailSection('schedule') : null}
+          </>
+        ),
+      })
+    }
+    // Time and Agent Runs both read through the session, so without one the group has nothing to show.
+    if (accessToken && (hasTimeSection || softwareFactoryEnabled)) {
+      groups.push({
+        id: 'effort',
+        content: (
+          <>
+            {hasTimeSection ? renderDetailSection('time') : null}
+            {renderAgentRuns()}
+          </>
+        ),
+      })
+    }
+    if (detailSectionOrder.includes('relations')) {
+      groups.push({ id: 'relations', content: renderDetailSection('relations') })
+    }
+    // Files, links, and documents all read through the artifacts controller or the session.
+    if (detailSectionOrder.includes('files') && (artifacts || accessToken)) {
+      groups.push({ id: 'files', content: renderDetailSection('files') })
+    }
+    groups.push({
+      id: 'classification',
+      content: (
+        <>
+          {renderWorkItemTypeControl()}
+          {hasCustomFields ? renderDetailSection('custom-fields') : null}
+        </>
+      ),
+    })
+    return groups
+  }
+
   if (layout === 'page') {
     return (
       <WorkItemPage
@@ -1494,54 +1555,7 @@ function IssueDetailContent({
             onSubmit={submitEditorForm}
           />
         )}
-        groups={[
-          {
-            id: 'assignment',
-            content: (
-              <fieldset className="contents" disabled={isIssueReadOnly || isAiSummaryOperationPending || isIssueUpdatePending}>
-                {hasOverviewSection ? renderOverviewFields() : null}
-                {renderContributors()}
-              </fieldset>
-            ),
-          },
-          ...(hasWorkflowSection || detailSectionOrder.includes('schedule')
-            ? [{
-                id: 'schedule' as const,
-                content: (
-                  <>
-                    {hasWorkflowSection ? renderDetailSection('workflow') : null}
-                    {detailSectionOrder.includes('schedule') ? renderDetailSection('schedule') : null}
-                  </>
-                ),
-              }]
-            : []),
-          // Time and Agent Runs both read through the session, so without one the group has nothing to show.
-          ...(accessToken && (detailSectionOrder.includes('time') || softwareFactoryEnabled) ? [{
-            id: 'effort' as const,
-            content: (
-              <>
-                {detailSectionOrder.includes('time') ? renderDetailSection('time') : null}
-                {renderAgentRuns()}
-              </>
-            ),
-          }] : []),
-          ...(detailSectionOrder.includes('relations')
-            ? [{ id: 'relations' as const, content: renderDetailSection('relations') }]
-            : []),
-          // Files, links, and documents all read through the artifacts controller or the session.
-          ...(detailSectionOrder.includes('files') && (artifacts || accessToken)
-            ? [{ id: 'files' as const, content: renderDetailSection('files') }]
-            : []),
-          {
-            id: 'classification',
-            content: (
-              <>
-                {renderWorkItemTypeControl()}
-                {hasCustomFields ? renderDetailSection('custom-fields') : null}
-              </>
-            ),
-          },
-        ]}
+        groups={readPageGroups()}
         header={(
           <WorkItemPageHeader
             actions={renderHeaderActions()}

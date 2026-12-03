@@ -1559,6 +1559,103 @@ export function TeamIssueScreen({
   ])
 
   /**
+   * Renders the create form while it is open; a duplicate asked for on a Work Item page opens it there.
+   *
+   * @returns The create form, or nothing while it is closed.
+   */
+  const renderCreatePanel = (): ReactNode => isCreateOpen && onCreateIssue ? (
+    <CreateIssuePanel
+      // A Team switch starts a new form, so text typed for one Team is never kept for another.
+      key={`create-issue-${teamId}-${createWorkItemTypeId ?? ''}-${createWorkflowStatusId ?? ''}-${createDuplicateDraft?.sourceWorkItemId ?? ''}`}
+      assigneeOptions={assigneeOptions}
+      calendarPolicy={workingCalendar}
+      canCreateUnassignedIssue={canCreateUnassignedIssue}
+      configuration={configuration}
+      duplicateDraft={createDuplicateDraft}
+      initialDueDate={createKeptDueDate}
+      errorMessage={createErrorMessage}
+      onApplyTemplate={(template, dueDate) => {
+        setCreateErrorMessage(undefined)
+        // The restarted form keeps the due date the member entered, with or without a template.
+        setCreateKeptDueDate(dueDate)
+        setCreateDuplicateDraft(template ? createWorkItemTemplateDraft(template) : undefined)
+      }}
+      templateLoadFailed={createTemplates.hasLoadError}
+      onRetryTemplates={createTemplates.retry}
+      templates={teamCreateTemplates}
+      workItemTypeId={createWorkItemTypeId}
+      workflowStatusId={createWorkflowStatusId}
+      locale={locale}
+      onCancel={() => {
+        closeCreateIssue()
+      }}
+      onSubmit={async (input) => {
+        if (!onCreateIssue || isAiSummaryOperationPendingRef.current) {
+          return
+        }
+
+        setCreateErrorMessage(undefined)
+
+        const pendingContext = resolvePendingTaskActionContext(
+          taskActionCompletion,
+          ['create'],
+        )
+        const claimedContext = pendingContext &&
+            taskActionCompletion.claim(pendingContext)
+          ? pendingContext
+          : undefined
+        try {
+          const createdMutation = await onCreateIssue(input)
+          const canDismissOwner = claimedContext
+            ? canDismissCompletedTaskActionOwner(
+                taskActionCompletion,
+                claimedContext,
+              )
+            : true
+          if (claimedContext) {
+            taskActionCompletion.settle(claimedContext, createSucceededTaskCreateActionResult(
+              createdMutation
+                ? {
+                    expectedRevision: createdMutation.issue.revision,
+                    teamId: createdMutation.issue.teamId,
+                    workItemId: createdMutation.issue.id,
+                  }
+                : undefined,
+              createdMutation?.navigationPath,
+            ))
+          }
+          if (canDismissOwner) dismissCreateIssueEditor()
+        } catch (error) {
+          if (claimedContext) {
+            const canDismissOwner = canDismissCompletedTaskActionOwner(
+              taskActionCompletion,
+              claimedContext,
+            )
+            taskActionCompletion.settle(claimedContext, createFailedTaskActionResult(
+              claimedContext.actionId,
+              undefined,
+              'TeamTaskCreateFailed',
+              'unknown',
+              describeWorkflowRuleRejection(error, t) ?? t('issues.error.create'),
+            ))
+            if (canDismissOwner) dismissCreateIssueEditor()
+          }
+          if (!claimedContext) {
+            setCreateErrorMessage(
+              describeWorkflowRuleRejection(error, t)
+                ?? (error instanceof Error ? error.message : t('issues.error.create')),
+            )
+          }
+        }
+      }}
+      sessionDraftKey={createSessionDraftKey}
+      projects={createIssueProjects ?? activeTeam?.projects ?? []}
+      t={t}
+      workspaceMembers={workspaceMembers}
+    />
+  ) : null
+
+  /**
    * Renders the selected Work Item beside the list or as its own page.
    *
    * @param layout - Whether the Work Item sits beside the list or fills the page.
@@ -1682,6 +1779,9 @@ export function TeamIssueScreen({
                 {configurationErrorMessage}
               </p>
             ) : null}
+            {isCreateOpen && onCreateIssue ? (
+              <div className="px-[clamp(16px,3vw,34px)] pt-5">{renderCreatePanel()}</div>
+            ) : null}
             {renderIssueDetail('page')}
           </div>
         ) : (
@@ -1699,97 +1799,7 @@ export function TeamIssueScreen({
                     {configurationErrorMessage}
                   </p>
                 ) : null}
-                {isCreateOpen && onCreateIssue ? (
-                  <CreateIssuePanel
-                    // A Team switch starts a new form, so text typed for one Team is never kept for another.
-                    key={`create-issue-${teamId}-${createWorkItemTypeId ?? ''}-${createWorkflowStatusId ?? ''}-${createDuplicateDraft?.sourceWorkItemId ?? ''}`}
-                    assigneeOptions={assigneeOptions}
-                    calendarPolicy={workingCalendar}
-                    canCreateUnassignedIssue={canCreateUnassignedIssue}
-                    configuration={configuration}
-                    duplicateDraft={createDuplicateDraft}
-                    initialDueDate={createKeptDueDate}
-                    errorMessage={createErrorMessage}
-                    onApplyTemplate={(template, dueDate) => {
-                      setCreateErrorMessage(undefined)
-                      // The restarted form keeps the due date the member entered, with or without a template.
-                      setCreateKeptDueDate(dueDate)
-                      setCreateDuplicateDraft(template ? createWorkItemTemplateDraft(template) : undefined)
-                    }}
-                    templateLoadFailed={createTemplates.hasLoadError}
-                    onRetryTemplates={createTemplates.retry}
-                    templates={teamCreateTemplates}
-                    workItemTypeId={createWorkItemTypeId}
-                    workflowStatusId={createWorkflowStatusId}
-                    locale={locale}
-                    onCancel={() => {
-                      closeCreateIssue()
-                    }}
-                    onSubmit={async (input) => {
-                      if (!onCreateIssue || isAiSummaryOperationPendingRef.current) {
-                        return
-                      }
-
-                      setCreateErrorMessage(undefined)
-
-                      const pendingContext = resolvePendingTaskActionContext(
-                        taskActionCompletion,
-                        ['create'],
-                      )
-                      const claimedContext = pendingContext &&
-                          taskActionCompletion.claim(pendingContext)
-                        ? pendingContext
-                        : undefined
-                      try {
-                        const createdMutation = await onCreateIssue(input)
-                        const canDismissOwner = claimedContext
-                          ? canDismissCompletedTaskActionOwner(
-                              taskActionCompletion,
-                              claimedContext,
-                            )
-                          : true
-                        if (claimedContext) {
-                          taskActionCompletion.settle(claimedContext, createSucceededTaskCreateActionResult(
-                            createdMutation
-                              ? {
-                                  expectedRevision: createdMutation.issue.revision,
-                                  teamId: createdMutation.issue.teamId,
-                                  workItemId: createdMutation.issue.id,
-                                }
-                              : undefined,
-                            createdMutation?.navigationPath,
-                          ))
-                        }
-                        if (canDismissOwner) dismissCreateIssueEditor()
-                      } catch (error) {
-                        if (claimedContext) {
-                          const canDismissOwner = canDismissCompletedTaskActionOwner(
-                            taskActionCompletion,
-                            claimedContext,
-                          )
-                          taskActionCompletion.settle(claimedContext, createFailedTaskActionResult(
-                            claimedContext.actionId,
-                            undefined,
-                            'TeamTaskCreateFailed',
-                            'unknown',
-                            describeWorkflowRuleRejection(error, t) ?? t('issues.error.create'),
-                          ))
-                          if (canDismissOwner) dismissCreateIssueEditor()
-                        }
-                        if (!claimedContext) {
-                          setCreateErrorMessage(
-                            describeWorkflowRuleRejection(error, t)
-                              ?? (error instanceof Error ? error.message : t('issues.error.create')),
-                          )
-                        }
-                      }
-                    }}
-                    sessionDraftKey={createSessionDraftKey}
-                    projects={createIssueProjects ?? activeTeam?.projects ?? []}
-                    t={t}
-                    workspaceMembers={workspaceMembers}
-                  />
-                ) : null}
+                {renderCreatePanel()}
                 {taskViewToolbar}
                 <IssueToolbar
                   onSearchQueryChange={(nextSearchQuery) => commitViewState({
