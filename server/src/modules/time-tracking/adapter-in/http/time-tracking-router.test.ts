@@ -408,6 +408,18 @@ describe('createTimeTrackingRouter', () => {
     expect(rows[1]).toStartWith('bob,60,')
   })
 
+  test('narrows the entry list to one Work Item within the caller scope', async () => {
+    const fixture = createProjectFixture()
+    const bobOnNone = await createDraft(fixture.router, 'bob', 'work-item-none')
+    const aliceOnNone = await createDraft(fixture.router, 'alice', 'work-item-none')
+    await createDraft(fixture.router, 'alice', 'work-item-p2')
+
+    const managerList = await requestAs(fixture.router, 'alice', 'GET', '/api/teams/team-1/time-entries?workItemId=work-item-none')
+    expect(readEntryIds(await managerList.json()).toSorted()).toEqual([bobOnNone.id, aliceOnNone.id].toSorted())
+    const memberList = await requestAs(fixture.router, 'bob', 'GET', '/api/teams/team-1/time-entries?workItemId=work-item-none')
+    expect(readEntryIds(await memberList.json())).toEqual([bobOnNone.id])
+  })
+
   test('totals every member time per Work Item for a member who can see the Work Items', async () => {
     const fixture = createProjectFixture()
     await createDraft(fixture.router, 'bob', 'work-item-p2')

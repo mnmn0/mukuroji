@@ -1,4 +1,12 @@
 import { describe, expect, test } from 'bun:test'
+import {
+  AGENT_RUN_SCHEMA_VERSION,
+  COLLABORATION_CONTEXT_SCHEMA_VERSION,
+  TIME_TRACKING_SCHEMA_VERSION,
+  type AgentRunView,
+  type CuratedContextItem,
+  type TimeEntry,
+} from '@mukuroji/contracts'
 import type { TeamIssueActivityEvent } from '../src/issues/api'
 import { createWorkItemTimeline, shouldRenderWorkItemTimelineRows, type WorkItemTimelineInput } from '../src/issues/model/workItemTimeline'
 
@@ -192,5 +200,152 @@ describe('shouldRenderWorkItemTimelineRows', () => {
     expect(shouldRenderWorkItemTimelineRows({ hasCommentLoadError: true, showsActivity: true, entryCount: 2 })).toBe(true)
     expect(shouldRenderWorkItemTimelineRows({ hasCommentLoadError: true, showsActivity: true, entryCount: 0 })).toBe(false)
     expect(shouldRenderWorkItemTimelineRows({ hasCommentLoadError: true, showsActivity: false, entryCount: 2 })).toBe(false)
+  })
+})
+
+/**
+ * Creates one curated item made at a minute of the test day.
+ *
+ * @param id - Item id.
+ * @param minute - Minute the item was made.
+ * @returns Curated item.
+ */
+function decision(id: string, minute: number): CuratedContextItem {
+  const actor = { id: 'demo@example.com', displayName: 'Demo User' }
+  return {
+    schemaVersion: COLLABORATION_CONTEXT_SCHEMA_VERSION,
+    id,
+    teamId: 'core',
+    workItemId: 'wi-1',
+    kind: 'decision',
+    state: 'active',
+    title: `Decision ${id}`,
+    body: '',
+    mentionMemberKeys: [],
+    createdBy: actor,
+    createdAt: at(minute),
+    updatedBy: actor,
+    updatedAt: at(minute),
+    revision: 1,
+  }
+}
+
+/**
+ * Creates one Agent Run that started, and optionally finished, at minutes of the test day.
+ *
+ * @param id - Run id.
+ * @param started - Minute the run started.
+ * @param finished - Minute the run finished; absent for an active run.
+ * @returns Agent Run.
+ */
+function run(id: string, started: number, finished?: number): AgentRunView {
+  return {
+    schemaVersion: AGENT_RUN_SCHEMA_VERSION,
+    runId: id,
+    teamId: 'core',
+    workItemId: 'wi-1',
+    assigneeUserId: 'demo@example.com',
+    runtime: 'claude-code',
+    agentName: 'Claude Code',
+    state: finished === undefined ? 'active' : 'finished',
+    ...(finished === undefined ? {} : { outcome: 'completed' as const, finishedAt: at(finished) }),
+    startRevision: 1,
+    leaseMinutes: 30,
+    startedAt: at(started),
+    lastHeartbeatAt: at(finished ?? started),
+    leaseExpiresAt: at(59),
+    stalled: false,
+    reportCount: 0,
+    canRelease: false,
+  }
+}
+
+/**
+ * Creates one time entry whose work ends at a minute of the test day.
+ *
+ * @param id - Entry id.
+ * @param end - Minute the work ended.
+ * @returns Time entry.
+ */
+function timeEntry(id: string, end: number): TimeEntry {
+  return {
+    schemaVersion: TIME_TRACKING_SCHEMA_VERSION,
+    id,
+    workspaceId: 'workspace',
+    teamId: 'core',
+    workItemId: 'wi-1',
+    userId: 'demo@example.com',
+    startAt: at(end - 1),
+    endAt: at(end),
+    durationMinutes: 1,
+    billable: false,
+    currency: 'JPY',
+    status: 'draft',
+    source: 'manual',
+    revision: 1,
+    createdAt: at(end),
+    updatedAt: at(end),
+  }
+}
+
+describe('Work Item timeline records', () => {
+  test('places curated items, run starts and ends, and time entries by time among the threads', () => {
+    const timeline = build({
+      activity: [event('created', 5, 'work-item.created')],
+      decisions: [decision('d1', 35)],
+      hasMoreActivity: false,
+      hasMoreComments: false,
+      runs: [run('r2', 45), run('r1', 10, 30)],
+      threads: [{ id: 'c1', at: at(20) }],
+      timeEntries: [timeEntry('t1', 40)],
+    })
+
+    expect(timeline.entries.map((entry) => entry.key)).toEqual([
+      'run:r2:started',
+      'time:t1',
+      'decision:d1',
+      'run:r1:finished',
+      'thread:c1',
+      'run:r1:started',
+      'activity:created',
+    ])
+  })
+
+  test('leaves out the activity that only says a curated item was made, but keeps its updates', () => {
+    const timeline = build({
+      activity: [event('updated', 40, 'context-item.updated'), event('made', 30, 'context-item.created')],
+      decisions: [decision('d1', 30)],
+      hasMoreActivity: false,
+      hasMoreComments: false,
+      threads: [],
+    })
+
+    expect(timeline.entries.map((entry) => entry.key)).toEqual(['activity:updated', 'decision:d1'])
+  })
+
+  test('keeps the curated item activity when curated items are not on the timeline', () => {
+    const timeline = build({
+      activity: [event('made', 30, 'context-item.created')],
+      hasMoreActivity: false,
+      hasMoreComments: false,
+      threads: [],
+    })
+
+    expect(timeline.entries.map((entry) => entry.key)).toEqual(['activity:made'])
+  })
+
+  test('pages curated items like the other sources and hides records below the loaded range', () => {
+    const timeline = build({
+      activity: [event('a', 10)],
+      decisions: [decision('d1', 40)],
+      hasMoreActivity: false,
+      hasMoreComments: false,
+      hasMoreDecisions: true,
+      runs: [run('r1', 20)],
+      threads: [{ id: 'c1', at: at(50) }],
+    })
+
+    expect(timeline.entries.map((entry) => entry.key)).toEqual(['thread:c1', 'decision:d1'])
+    expect(timeline.nextSource).toBe('decisions')
   })
 })

@@ -26,6 +26,8 @@ export type ListTimeEntriesInput = {
   userId?: string
   /** Lifecycle state to keep. */
   status?: TimeEntryStatus
+  /** Work Item whose entries are read. */
+  workItemId?: string
 }
 
 /** Fields of a manual time entry. */
@@ -146,6 +148,7 @@ async function listTimeEntryPage(
   const query = new URLSearchParams({ from: input.from, to: input.to, limit: String(timeEntryPageSize) })
   if (input.userId) query.set('userId', input.userId)
   if (input.status) query.set('status', input.status)
+  if (input.workItemId) query.set('workItemId', input.workItemId)
   const data = await requestTimeTrackingJson(
     createTeamTimeTrackingUrl(teamId, `/time-entries?${query.toString()}`),
     accessToken,

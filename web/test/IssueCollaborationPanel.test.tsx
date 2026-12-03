@@ -11,6 +11,7 @@ import {
   collaborationWorkspaceMemberFixtures,
   curatedContextRevisionFixtures,
   issueCollaborationControllerFixture,
+  workItemTimelineRecordsFixture,
 } from '../src/issues/fixtures'
 import { fileArtifactsControllerFixture, imageFileFixture } from '../src/files/fixtures'
 import { aiSummaryGenerationFixture } from '../src/features/ai-assistance/fixtures'
@@ -205,6 +206,34 @@ describe('IssueCollaborationPanel', () => {
     expect(html).toContain('>タイムライン<')
   })
 
+  test('places curated items, Agent Runs, and time entries on the timeline by time', () => {
+    const html = renderToStaticMarkup(
+      <IssueCollaborationPanel
+        controller={{
+          ...issueCollaborationControllerFixture,
+          context: { ...issueCollaborationControllerFixture.context, hasMore: false },
+          hasMore: false,
+        }}
+        locale="ja"
+        members={collaborationWorkspaceMemberFixtures}
+        timelineRecords={workItemTimelineRecordsFixture}
+      />,
+    )
+
+    const time = html.indexOf('Demo User が 1:30 の工数を記録しました。')
+    const finished = html.indexOf('Claude Code の Run が終わりました（完了）。')
+    const decision = html.indexOf('Demo User が判断を記録しました。')
+    const thread = html.indexOf('data-testid="comment-thread-comment-1"')
+    const started = html.indexOf('Claude Code が Run を開始しました。')
+    expect(time).toBeGreaterThan(-1)
+    expect(finished).toBeGreaterThan(time)
+    expect(decision).toBeGreaterThan(finished)
+    expect(thread).toBeGreaterThan(decision)
+    expect(started).toBeGreaterThan(thread)
+    expect(html).toContain('空状態の文言を確認')
+    expect(html).toContain('aria-label="「空状態からプロジェクト作成へ直接案内する」を判断で開く"')
+  })
+
   test('localizes curated context activity event families', () => {
     const html = renderToStaticMarkup(
       <IssueCollaborationPanel
@@ -212,8 +241,8 @@ describe('IssueCollaborationPanel', () => {
           ...issueCollaborationControllerFixture,
           activity: [
             {
-              eventId: 'event-context-created',
-              eventType: 'context-item.created',
+              eventId: 'event-context-updated',
+              eventType: 'context-item.updated',
               occurredAt: '2026-06-08T01:00:00.000Z',
               actorUserId: 'demo@example.com',
             },
@@ -230,7 +259,7 @@ describe('IssueCollaborationPanel', () => {
       />,
     )
 
-    expect(html).toContain('Demo User が整理済みの判断を作成しました。')
+    expect(html).toContain('Demo User が整理済みの判断を更新しました。')
     expect(html).toContain('Demo User が解決策を採用しました。')
   })
 
@@ -468,6 +497,8 @@ describe('IssueCollaborationPanel', () => {
               rootCommentId: 'comment-newest',
             },
           ],
+          // Every curated item is read, so the older root is not held back below the loaded items.
+          context: { ...issueCollaborationControllerFixture.context, hasMore: false },
           hasMore: false,
           replyPagination: {},
         }}

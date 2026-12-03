@@ -41,6 +41,7 @@ import { formatAiSummaryContextBody } from '../model/aiSummaryContextBody'
 import { IssueConversationTab } from './IssueConversationTab'
 import { IssueDecisionsTab } from './IssueDecisionsTab'
 import { IssueSourcesTab } from './IssueSourcesTab'
+import type { WorkItemTimelineRecords } from '../queries/useWorkItemTimelineRecords'
 import type { ProjectRiskPromotion } from '../../projects/mutations/usePromoteProjectRisk'
 
 /**
@@ -133,6 +134,8 @@ export type IssueCollaborationPanelProps = {
    * session and comes back after the same account signs in again.
    */
   commentSessionDraftKey?: string
+  /** Agent Runs and time entries the timeline places next to the comments, activity, and curated items. */
+  timelineRecords?: WorkItemTimelineRecords
 }
 
 /**
@@ -164,6 +167,7 @@ export function IssueCollaborationPanel({
   renderCommentDetails,
   riskPromotion,
   route,
+  timelineRecords,
 }: IssueCollaborationPanelProps) {
   const t = useMemo(() => createTranslator(locale), [locale])
   const markdownAttachments = useMemo(
@@ -176,6 +180,7 @@ export function IssueCollaborationPanel({
   const [selectedSource, setSelectedSource] = useState<IssueSourceTarget>()
   const [hasOverriddenDraftTab, setHasOverriddenDraftTab] = useState(false)
   const [hasConversationDraft, setHasConversationDraft] = useState(false)
+  const [openedDecisionId, setOpenedDecisionId] = useState<string>()
   const contextDraft = externalContextDraft ?? promotedContextDraft
   const panelIdPrefix = useId()
   const aiAssistantSessionKey = aiAssistance?.sessionKey
@@ -510,6 +515,11 @@ export function IssueCollaborationPanel({
           >
           <IssueConversationTab
             activityTimeline={{
+              ...(timelineRecords ? { records: timelineRecords } : {}),
+              onOpenDecision: (itemId) => {
+                setOpenedDecisionId(itemId)
+                selectTab('decisions')
+              },
               ...(selectedTab === 'conversation' && route?.focusedActivityEventId
                 ? { focusedActivityEventId: route.focusedActivityEventId }
                 : {}),
@@ -596,7 +606,7 @@ export function IssueCollaborationPanel({
             controller={contextController}
             decisionsTabId={createCollaborationTabId(panelIdPrefix, 'decisions')}
             draft={contextDraft}
-            focusedContextItemId={route?.focusedContextItemId}
+            focusedContextItemId={openedDecisionId ?? route?.focusedContextItemId}
             locale={locale}
             members={members}
             onDraftConsumed={() => {

@@ -16,8 +16,9 @@ import type {
 import { SafeCommentBody } from './SafeCommentBody'
 import { useSessionDraft } from '../../auth/useSessionDraft'
 import type { IssueCollaborationController } from '../mutations/useIssueCollaboration'
-import { createWorkItemTimeline, shouldRenderWorkItemTimelineRows } from '../model/workItemTimeline'
-import { IssueActivityGroupRow } from './IssueActivityRows'
+import { createWorkItemTimeline, shouldRenderWorkItemTimelineRows, type WorkItemTimelineSource } from '../model/workItemTimeline'
+import { IssueActivityGroupRow, WorkItemTimelineRecordRow } from './IssueActivityRows'
+import type { WorkItemTimelineRecords } from '../queries/useWorkItemTimelineRecords'
 import { useActivityDeepLink } from './useActivityDeepLink'
 import type { AcceptedResolutionHistoryState } from '../mutations/useIssueContext'
 import {
@@ -44,6 +45,10 @@ export type IssueActivityTimelineOptions = {
   focusedActivityEventId?: string
   /** Promotes an activity event into curated context. */
   onPromoteActivity?: (event: TeamIssueActivityEvent) => void
+  /** Agent Runs and time entries placed on the timeline next to the curated items. */
+  records?: WorkItemTimelineRecords
+  /** Opens a curated item in the Decisions tab. */
+  onOpenDecision?: (itemId: string) => void
 }
 
 /**
@@ -281,6 +286,7 @@ export function IssueConversationTab({
       .filter((thread) => commentIds.some((id) => thread.root.id === id || thread.replies.some((reply) => reply.id === id)))
       .map((thread) => thread.root.id)
   }, [editingId, focusedCommentTargetId, replyingToId, resolutionRootId, threads])
+  const timelineRecords = activityTimeline?.records
   const timeline = useMemo(() => createWorkItemTimeline({
     activity: showsActivity ? controller.activity : [],
     hasMoreActivity: showsActivity ? controller.hasMoreActivity : false,
@@ -288,9 +294,44 @@ export function IssueConversationTab({
     readThreadKey: (thread: CommentThread) => thread.root.id,
     readThreadTime: (thread: CommentThread) => thread.root.createdAt,
     threads,
+    ...(showsActivity
+      ? {
+          decisions: controller.context.items,
+          hasMoreDecisions: controller.context.hasMore,
+          ...(timelineRecords?.runs ? { runs: timelineRecords.runs } : {}),
+          ...(timelineRecords?.timeEntries ? { timeEntries: timelineRecords.timeEntries } : {}),
+        }
+      : {}),
     ...(pinnedActivityEventId ? { pinnedActivityEventId } : {}),
     pinnedThreadKeys,
-  }), [controller.activity, controller.hasMore, controller.hasMoreActivity, pinnedActivityEventId, pinnedThreadKeys, showsActivity, threads])
+  }), [
+    controller.activity,
+    controller.context.hasMore,
+    controller.context.items,
+    controller.hasMore,
+    controller.hasMoreActivity,
+    pinnedActivityEventId,
+    pinnedThreadKeys,
+    showsActivity,
+    threads,
+    timelineRecords,
+  ])
+  const isLoadingOlderRows = controller.isLoadingMore || controller.isLoadingMoreActivity || controller.context.isLoadingMore
+
+  /**
+   * Reads the next page of the source whose rows come right below the shown ones.
+   *
+   * @param source - Source the timeline names.
+   * @returns Settles when the page is read.
+   */
+  function loadOlderRows(source: WorkItemTimelineSource | undefined): Promise<void> {
+    switch (source) {
+      case 'activity': return controller.loadMoreActivity()
+      case 'decisions': return controller.context.loadMore()
+      case 'comments': return controller.loadMore()
+      default: return Promise.resolve()
+    }
+  }
   const focusedRootTargetId = activeResolutionSourceTarget?.rootCommentId ?? focusedRootCommentId
   const retainedReplyDraft = replyDraft && !isReplyDraftWritable(replyDraft, controller, readOnlyMessage)
     ? replyDraft
@@ -974,6 +1015,19 @@ export function IssueConversationTab({
           <CollaborationSkeleton />
         ) : timeline.entries.length > 0 ? (
           timeline.entries.map((entry) => {
+            if (entry.kind === 'decision' || entry.kind === 'run' || entry.kind === 'time') {
+              return (
+                <ol className="border-y border-[var(--workbench-border)] px-1" data-testid="timeline-record" key={entry.key}>
+                  <WorkItemTimelineRecordRow
+                    locale={locale}
+                    members={members}
+                    onOpenDecision={activityTimeline?.onOpenDecision}
+                    record={entry}
+                    t={t}
+                  />
+                </ol>
+              )
+            }
             if (entry.kind === 'activity') {
               return (
                 <ol className="border-y border-[var(--workbench-border)] px-1" data-testid="timeline-activity" key={entry.key}>
@@ -1296,11 +1350,11 @@ export function IssueConversationTab({
         {timeline.nextSource ? (
           <button
             className="workbench-button-secondary min-h-[44px] justify-self-center px-4 disabled:opacity-60"
-            disabled={controller.isLoadingMore || controller.isLoadingMoreActivity}
-            onClick={() => void (timeline.nextSource === 'activity' ? controller.loadMoreActivity() : controller.loadMore())}
+            disabled={isLoadingOlderRows}
+            onClick={() => void loadOlderRows(timeline.nextSource)}
             type="button"
           >
-            {t(controller.isLoadingMore || controller.isLoadingMoreActivity ? 'collaboration.loadingMore' : 'collaboration.loadMore')}
+            {t(isLoadingOlderRows ? 'collaboration.loadingMore' : 'collaboration.loadMore')}
           </button>
         ) : null}
       </div>
