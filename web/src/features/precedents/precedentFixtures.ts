@@ -1,4 +1,4 @@
-import type { PrecedentSearchResponse } from '@mukuroji/contracts'
+import type { PrecedentSearchResponse, ProjectPrecedentResponse } from '@mukuroji/contracts'
 
 /** Precedents found for a question about moving screens to a new design. */
 export const precedentSearchFixture = {
@@ -59,3 +59,83 @@ export const precedentSearchEmptyFixture = {
   terms: ['量子'],
   precedents: [],
 } as const satisfies PrecedentSearchResponse
+
+/** How the billing redesign went, rebuilt from its records. */
+export const projectPrecedentFixture = {
+  schemaVersion: 1,
+  teamId: 'core-team',
+  projectId: 'billing-redesign',
+  name: '請求画面のデザイン移行',
+  tags: ['デザイン', '請求'],
+  purpose: '請求画面を新しいデザインシステムに移す',
+  closed: true,
+  retrospective: 'confirmed',
+  summary: '予定より 1 週間遅れたが、全画面を移し終えた。',
+  lessons: [
+    { kind: 'change', text: '画面を移す前にデザイントークンを固める' },
+    { kind: 'keep', text: '毎週金曜に小さく出す' },
+  ],
+  steps: [
+    {
+      workItemId: 'wi-100',
+      wbsNumber: '1.1',
+      title: '画面の棚卸し',
+      href: '/projects/billing-redesign/issues?teamId=core-team&issueId=wi-100',
+      actualStartDate: '2026-04-01',
+      actualEndDate: '2026-04-10',
+      done: [
+        {
+          workItemId: 'wi-101',
+          title: '請求画面の一覧を作る',
+          href: '/projects/billing-redesign/issues?teamId=core-team&issueId=wi-101',
+          statusCategory: 'completed',
+          actualStartDate: '2026-04-01',
+          actualEndDate: '2026-04-05',
+        },
+      ],
+      stumbles: [],
+      decisions: [
+        {
+          id: 'd-1',
+          title: '古いブラウザは対象外にする',
+          rationale: '利用者の 99% が新しいブラウザだった',
+          decidedAt: '2026-04-08T01:00:00.000Z',
+        },
+      ],
+      deliverables: [{ url: 'https://example.com/inventory', title: '画面の棚卸し表', workItemId: 'wi-101' }],
+      updates: [],
+    },
+    {
+      workItemId: 'wi-200',
+      wbsNumber: '1.2',
+      title: '画面を移す',
+      href: '/projects/billing-redesign/issues?teamId=core-team&issueId=wi-200',
+      actualStartDate: '2026-04-11',
+      actualEndDate: '2026-05-20',
+      done: [
+        {
+          workItemId: 'wi-201',
+          title: '請求書の画面を移す',
+          href: '/projects/billing-redesign/issues?teamId=core-team&issueId=wi-201',
+          statusCategory: 'completed',
+          actualEndDate: '2026-05-20',
+        },
+      ],
+      stumbles: [
+        { id: 'r-1', kind: 'issue', title: 'デザイントークンの変更が続いた', response: 'トークンを 2 週間凍結した', createdAt: '2026-04-20T00:00:00.000Z' },
+      ],
+      decisions: [],
+      deliverables: [{ url: 'https://github.com/acme/billing/pull/42', title: 'PR #42 請求書の画面', workItemId: 'wi-201' }],
+      updates: [{ id: 'u-1', createdAt: '2026-04-25T00:00:00.000Z', health: 'at-risk', summary: 'トークンの変更で 1 週間遅れ' }],
+    },
+  ],
+  unplaced: {
+    stumbles: [],
+    decisions: [],
+    updates: [{ id: 'u-0', createdAt: '2026-03-20T00:00:00.000Z', health: 'on-track', summary: '準備を始めた' }],
+  },
+  members: [
+    { memberKey: 'sato@example.com', name: '佐藤', active: true, workItemCount: 4 },
+    { memberKey: 'tanaka@example.com', name: '田中', active: false, workItemCount: 2 },
+  ],
+} as const satisfies ProjectPrecedentResponse

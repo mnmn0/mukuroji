@@ -202,6 +202,9 @@ const projectIssuesRouteMetadata: WorkspaceRouteMetadata = {
 const projectOverviewRouteMetadata: WorkspaceRouteMetadata = {
   titleKey: 'projects.overview.title',
 }
+const projectPrecedentRouteMetadata: WorkspaceRouteMetadata = {
+  titleKey: 'precedent.title',
+}
 const emptySessionErrors: readonly unknown[] = []
 
 /**
@@ -844,6 +847,18 @@ function resolveWorkspaceRouteMetadata(
     return {
       ...projectOverviewRouteMetadata,
       activeProjectId: decodeWorkspaceRouteParameter(projectOverviewMatch.params.projectId),
+      activeProjectTeamId: teamId ?? null,
+    }
+  }
+
+  const projectPrecedentMatch = matchPath('/projects/:projectId/precedent', pathname)
+
+  if (projectPrecedentMatch?.params.projectId) {
+    const teamId = new URLSearchParams(search).get('teamId')
+
+    return {
+      ...projectPrecedentRouteMetadata,
+      activeProjectId: decodeWorkspaceRouteParameter(projectPrecedentMatch.params.projectId),
       activeProjectTeamId: teamId ?? null,
     }
   }

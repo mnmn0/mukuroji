@@ -7,6 +7,7 @@ import {
 import { useId, type FormEvent } from 'react'
 import { Link } from 'react-router'
 import type { Locale, MessageKey } from '../../../shared/i18n/i18n'
+import { formatPrecedentDate } from '../model/formatPrecedentDate'
 
 /** Props of the pure precedent search screen (#865, ADR 0136). */
 export type PrecedentSearchViewProps = {
@@ -149,22 +150,6 @@ type PrecedentCardProps = {
 }
 
 /**
- * Formats an ISO date or time as a calendar date in the viewer's locale.
- *
- * @param value - `YYYY-MM-DD` or ISO 8601 time.
- * @param locale - Viewer's locale.
- * @returns The date, or the value as given when it cannot be read.
- */
-function formatDate(value: string, locale: Locale): string {
-  const date = new Date(value.length === 10 ? `${value}T00:00:00Z` : value)
-  if (Number.isNaN(date.getTime())) return value
-  return new Intl.DateTimeFormat(locale === 'ja' ? 'ja-JP' : 'en-US', {
-    dateStyle: 'medium',
-    ...(value.length === 10 ? { timeZone: 'UTC' } : {}),
-  }).format(date)
-}
-
-/**
  * Renders one precedent: what it was, why it is close, and what it kept.
  *
  * @param props - Precedent, locale, and copy.
@@ -174,7 +159,7 @@ function PrecedentCard({ locale, precedent, t }: PrecedentCardProps) {
   const titleId = useId()
   const { records } = precedent
   const period = precedent.plannedStartDate && precedent.plannedEndDate
-    ? `${formatDate(precedent.plannedStartDate, locale)} – ${formatDate(precedent.plannedEndDate, locale)}`
+    ? `${formatPrecedentDate(precedent.plannedStartDate, locale)} – ${formatPrecedentDate(precedent.plannedEndDate, locale)}`
     : undefined
   return (
     <li
@@ -192,7 +177,7 @@ function PrecedentCard({ locale, precedent, t }: PrecedentCardProps) {
         </Link>
         <p className="text-app-caption text-[var(--workbench-muted)]">
           {[
-            precedent.closedAt ? t('precedents.closedAt').replace('{date}', formatDate(precedent.closedAt, locale)) : undefined,
+            precedent.closedAt ? t('precedents.closedAt').replace('{date}', formatPrecedentDate(precedent.closedAt, locale)) : undefined,
             period,
           ].filter(Boolean).join(' · ')}
         </p>
