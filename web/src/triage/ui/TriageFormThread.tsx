@@ -3,15 +3,15 @@ import type {
   RequestAttachment,
   RequestLocale,
   RequestSubmissionMessage,
+  TriageFormSubmissionAnswer,
 } from '@mukuroji/contracts'
-import type { RequestSubmissionAnswerRow } from '../../requests/model/requestForm'
 import { resolveRequestLocalizedText } from '../../requests/model/requestFormLogic'
 import type { Locale, MessageKey } from '../../shared/i18n/i18n'
 
 /** Full answers, conversation, and attachments of a form-backed request, as shown on the intake detail. */
 export type TriageFormThreadData = {
   /** Complete stored answers in form field order, without the queue preview's length limit. */
-  readonly answers: readonly RequestSubmissionAnswerRow[]
+  readonly answers: readonly TriageFormSubmissionAnswer[]
   /** Default locale of the submitted form version, used when a label lacks the viewer's locale. */
   readonly formDefaultLocale: RequestLocale
   /** Messages exchanged with the requester, oldest first. */
@@ -204,7 +204,7 @@ function formatMessageTime(value: string, locale: Locale) {
  * @returns Display text for the answer.
  */
 function formatAnswer(
-  answer: RequestSubmissionAnswerRow,
+  answer: TriageFormSubmissionAnswer,
   locale: Locale,
   defaultLocale: RequestLocale,
   t: (key: MessageKey) => string,

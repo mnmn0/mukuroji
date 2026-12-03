@@ -1,4 +1,4 @@
-import type { RequestSubmission } from '@mukuroji/contracts'
+import type { TriageFormSubmission } from '@mukuroji/contracts'
 import { RequestIntakeApiError } from './errors'
 import { readRecord } from '../../shared/api/jsonValidation'
 import { resolveApiBaseUrl } from '../../shared/api/apiBaseUrl'
@@ -17,7 +17,7 @@ const defaultRequestApiErrorMessage = 'Unable to complete the request intake ope
  * @returns The submission with full answers, messages, and attachment metadata.
  */
 export function getTriageFormSubmission(teamId: string, entryId: string, accessToken: string) {
-  return requestJson<RequestSubmission>(
+  return requestJson<TriageFormSubmission>(
     `${requestsApiBaseUrl}/teams/${encodeURIComponent(teamId)}/triage-entries/${encodeURIComponent(entryId)}/form-submission`,
     { accessToken },
   )

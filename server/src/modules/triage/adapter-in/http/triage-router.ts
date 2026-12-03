@@ -15,6 +15,7 @@ import {
   type TriageOwnerStrategy,
   type TriageRoutingRule,
   type TriageSlaPolicy,
+  type TriageFormSubmission,
   type TriageSourceKind,
   type UpdateTriageConfigurationInput,
 } from '@mukuroji/contracts'
@@ -205,9 +206,9 @@ export type TriageRouterDependencies = {
    *
    * @param workspaceId The Workspace owning the submission.
    * @param submissionId The submission referenced by the entry source.
-   * @returns The stored submission with full answers, messages, and attachment metadata.
+   * @returns Answers, messages, and attachment metadata, without the form's routing configuration.
    */
-  readFormSubmission?(workspaceId: string, submissionId: string): Promise<unknown>
+  readFormSubmission?(workspaceId: string, submissionId: string): Promise<TriageFormSubmission>
   /** Issues a short-lived download for a scan-approved form attachment (ADR 0138).
    *
    * @param workspaceId The Workspace owning the submission.

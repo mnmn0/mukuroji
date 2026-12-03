@@ -4,6 +4,7 @@ import {
   TRIAGE_ENTRY_SCHEMA_VERSION,
   type TriageConfiguration,
   type TriageEntry,
+  type TriageFormSubmission,
 } from '@mukuroji/contracts'
 import { createAuditEventId, createRequestFingerprint } from '../../../audit'
 import { createTriageCapabilities, TriageError } from '../../domain/triage-entry'
@@ -249,6 +250,21 @@ function createDependencies(
 
 describe('triage form submission routes (ADR 0138)', () => {
   /**
+   * Builds the intake view of a form submission returned by the reader stub.
+   *
+   * @param id - Submission ID.
+   * @returns An empty but complete form submission view.
+   */
+  const submissionView = (id: string): TriageFormSubmission => ({
+    id,
+    formDefaultLocale: 'ja',
+    answers: [],
+    attachments: [],
+    messages: [],
+    customFieldValues: {},
+  })
+
+  /**
    * Builds a form-sourced triage entry for the form submission routes.
    *
    * @param visibility - Source visibility granted to the caller.
@@ -265,7 +281,7 @@ describe('triage form submission routes (ADR 0138)', () => {
     const { router } = createDependencies(formEntry(), undefined, undefined, {
       readFormSubmission: async (workspaceId, submissionId) => {
         reads.push(`${workspaceId}:${submissionId}`)
-        return { id: submissionId }
+        return submissionView(submissionId)
       },
       createFormAttachmentAccess: async (workspaceId, submissionId, attachmentId) => {
         accesses.push(`${workspaceId}:${submissionId}:${attachmentId}`)
@@ -291,7 +307,7 @@ describe('triage form submission routes (ADR 0138)', () => {
      *
      * @returns A minimal submission payload.
      */
-    const readFormSubmission = async () => ({ id: 'submission-1' })
+    const readFormSubmission = async () => submissionView('submission-1')
     const chat = createDependencies(createEntry('full'), undefined, undefined, { readFormSubmission })
     const restricted = createDependencies(formEntry('denied'), undefined, undefined, { readFormSubmission })
 

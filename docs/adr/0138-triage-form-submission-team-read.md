@@ -22,8 +22,13 @@
   Project 単位の権限で見えない項目は 404 にする。さらに、項目の `source.kind` が `form` で、
   `permission.visibility` が `full` のときだけ、項目の `source.submissionId` の submission を返す。
   URL で submission ID は受け取らず、項目が指す submission だけを読む。
-- 返すのは保存済みの submission そのもの（回答・やりとり・添付の metadata）。添付の取り出しは、既存の
-  scan 済みだけを許す短命 URL 発行をそのまま使う。
+- 返すのは submission そのものではなく、受付の詳細に要る分だけの `TriageFormSubmission`（回答と項目名・選択肢、
+  やりとり、添付の metadata、フォームの対応づけで決まる Work Item のカスタムフィールドの値）。フォームの振り分け
+  ルール（ほかの Project や担当者を含む）や Work Item への対応づけの設定は返さない。1 つの Project だけを読める人に、
+  ほかの Project の振り分け設定が見えないようにするため。添付の取り出しは、既存の scan 済みだけを許す短命 URL 発行を
+  そのまま使う。
+- 添付の取り出しは POST だが何も書き換えないため、Enterprise の route 権限表で `teams.write` ではなく
+  `teams.read` に対応づける（受付の route の既定の対応づけより前に置く）。
 - triage module は request-intake module に依存しない。読み取りと URL 発行は、API 層で request-intake の client を
   依存として渡す（`readFormSubmission`・`createFormAttachmentAccess`）。
 - Workspace 管理者向けの `/api/request-submissions/*` は残す。Web からは使わない。
@@ -39,5 +44,6 @@
 ## 結果
 
 - 受付の詳細で、回答の全文、依頼者とのやりとり、scan 済みの添付が、受付を読める Team メンバーにも見える。
+  Enterprise で `teams.read` だけを持つ人も、添付を開ける。
 - 項目の可視範囲が `full` でないときは submission を返さないため、preview より広い内容は漏れない。
 - `docs/triage.md` に 2 つの route を追記した。

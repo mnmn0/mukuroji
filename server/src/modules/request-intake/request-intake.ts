@@ -48,6 +48,7 @@ import {
   type RequestRequesterReplyReceipt,
   type RequestRequesterThread,
   type RequestSubmission,
+  type TriageFormSubmission,
   type RequestSubmissionActionInput,
   type RequestSubmissionEvent,
   type RequestSubmissionMessage,
@@ -4154,6 +4155,42 @@ function createFormTriagePreview(
   return {
     body: complete.slice(0, 8_000),
     truncated: complete.length > 8_000,
+  }
+}
+
+/**
+ * Projects a submission to the content a Team intake reader may see (ADR 0138).
+ *
+ * Routing rules, the Work Item mapping and other form configuration stay on the server, so a
+ * reader scoped to one Project does not learn about other Projects the form can route to.
+ *
+ * @param submission - Stored Request submission.
+ * @returns Answers in form field order, attachments, messages and mapped custom field values.
+ */
+export function projectTriageFormSubmission(submission: RequestSubmission): TriageFormSubmission {
+  const definition = submission.formSnapshot.snapshot.definition
+  return {
+    id: submission.id,
+    formDefaultLocale: definition.defaultLocale,
+    answers: definition.sections.flatMap((section) => section.fields).flatMap((field) => {
+      const value = submission.answers[field.id]
+      return value === undefined
+        ? []
+        : [{
+            fieldId: field.id,
+            label: { ...field.label },
+            options: field.options?.map((option) => ({ id: option.id, label: { ...option.label } })) ?? [],
+            value,
+          }]
+    }),
+    attachments: submission.attachments.map((attachment) => ({ ...attachment })),
+    messages: submission.messages.map((message) => ({ ...message })),
+    customFieldValues: Object.fromEntries(
+      Object.entries(submission.workItemMapping.customFieldMappings ?? {}).flatMap(([fieldId, customFieldId]) => {
+        const value = submission.answers[fieldId]
+        return value === undefined ? [] : [[customFieldId, value]]
+      }),
+    ),
   }
 }
 

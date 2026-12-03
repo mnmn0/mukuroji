@@ -2,6 +2,7 @@
 export {
   RequestIntakeError,
   createFormTriageEntryId,
+  projectTriageFormSubmission,
   createRequestSubmissionEventProjection,
   createRequestWorkItemInput,
   evaluateRequestConditionGroup,

@@ -6,8 +6,6 @@ import { aiAssistanceUiEnabled } from '../../features/ai-assistance/model/aiAssi
 import { isActiveProjectAssignmentCandidate } from '../../projects/api/members'
 import { useTeamProjectMembers } from '../../projects/queries/useProjectMembers'
 import { createTriageFormAttachmentAccess } from '../../requests/api/attachments'
-import { normalizeRequestSubmission } from '../../requests/model/requestForm'
-import { createMappedConversionCustomFieldValues } from '../../requests/model/requestConversion'
 import { useTriageFormSubmission } from '../../requests/queries/useRequestIntakeQueries'
 import { createMutationRequestRunner } from '../../shared/api/mutationHeaders'
 import { createTranslator } from '../../shared/i18n/i18n'
@@ -112,12 +110,11 @@ export function TeamTriagePage() {
     if (!formSubmission || formSubmission.id !== formSubmissionId) {
       return isFormSubmissionLoading ? { kind: 'loading' } : undefined
     }
-    const normalized = normalizeRequestSubmission(formSubmission)
     return {
       kind: 'ready',
-      answers: normalized.answers,
+      answers: formSubmission.answers,
       attachments: formSubmission.attachments,
-      formDefaultLocale: normalized.formDefaultLocale,
+      formDefaultLocale: formSubmission.formDefaultLocale,
       messages: formSubmission.messages,
       onOpenAttachment: async (attachmentId) => {
         const access = await attachmentRunner.run(
@@ -146,11 +143,7 @@ export function TeamTriagePage() {
     teamId,
   ])
   const initialAcceptCustomFieldValues = useMemo(
-    () => createMappedConversionCustomFieldValues(
-      formSubmissionQuery.data
-        ? normalizeRequestSubmission(formSubmissionQuery.data)
-        : undefined,
-    ),
+    () => ({ ...formSubmissionQuery.data?.customFieldValues }),
     [formSubmissionQuery.data],
   )
   const customerPickerEnabled = workspace.canLoadWorkspaceData &&
