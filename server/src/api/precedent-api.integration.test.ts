@@ -368,3 +368,27 @@ test('opens a past Project procedure for an Enterprise reader only with projects
     expect(await openAsEnterprise()).toBe(200)
   })
 })
+
+test('refuses an Enterprise copy without projects.write at the Team the new Project joins', async () => {
+  await withTestEnvironment(enterpriseEnvironment, async () => {
+    configureFakeProjectClients(true, {
+      workspaceRole: 'admin',
+      projectAccesses: [],
+      teamProjects,
+      projectLifecycleStates: { 'core-team/refero': 'closed' },
+    })
+    // Both permissions are granted at the past Project only, not at its Team.
+    grantEnterpriseRoles(['projects.read', 'projects.write'])
+    const response = await app.request('/api/teams/core-team/projects/refero/precedent/copies', {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${createAccessToken([], { client_id: 'mukuroji-main-client', token_use: 'access' })}`,
+        'Content-Type': 'application/json',
+        'Idempotency-Key': 'copy-enterprise',
+      },
+      body: JSON.stringify({ name: 'Again', startDate: '2027-01-04', stepWorkItemIds: [] }),
+    })
+    expect(response.status).toBe(403)
+    expect(await response.json()).toMatchObject({ code: 'WorkspacePermissionDenied' })
+  })
+})

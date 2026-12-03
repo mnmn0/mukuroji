@@ -2,6 +2,7 @@ import { afterEach, describe, expect, test } from 'bun:test'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { MemoryRouter } from 'react-router'
 import {
+  createProjectFromPrecedent,
   getProjectPrecedent,
   parseProjectPrecedentResponse,
   ProjectPrecedentApiError,
@@ -10,6 +11,7 @@ import { projectPrecedentFixture } from '../src/features/precedents/precedentFix
 import { createPrecedentCopyDescription } from '../src/features/precedents/model/precedentCopyDescription'
 import { ProjectPrecedentCopyForm } from '../src/features/precedents/ui/ProjectPrecedentCopyForm'
 import { ProjectPrecedentView } from '../src/features/precedents/ui/ProjectPrecedentView'
+import { createMutationRequestContext } from '../src/shared/api/mutationHeaders'
 import { createTranslator } from '../src/shared/i18n/i18n'
 
 const t = createTranslator('ja')
@@ -94,6 +96,19 @@ describe('getProjectPrecedent', () => {
     globalThis.fetch = fakeFetch
     const error = await getProjectPrecedent('token', 'core', 'billing').catch((caught: unknown) => caught)
     expect(error).toBeInstanceOf(ProjectPrecedentApiError)
+    expect(error).toMatchObject({ status: 403, code: 'EnterpriseSessionIpDenied' })
+  })
+
+  test('keeps the session-policy code of a refused copy for the session guard', async () => {
+    const fakeFetch: typeof fetch = async () => Response.json({ code: 'EnterpriseSessionIpDenied' }, { status: 403 })
+    globalThis.fetch = fakeFetch
+    const error = await createProjectFromPrecedent(
+      'token',
+      'core',
+      'billing',
+      { name: 'Again', startDate: '2027-01-04', stepWorkItemIds: ['wi-1'] },
+      createMutationRequestContext(),
+    ).catch((caught: unknown) => caught)
     expect(error).toMatchObject({ status: 403, code: 'EnterpriseSessionIpDenied' })
   })
 })

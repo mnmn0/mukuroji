@@ -15,7 +15,10 @@ export const PRECEDENT_COPY_MAX_WORK_ITEMS = 200
 export type PrecedentCopyErrorCode =
   /** The request names steps the past Project does not have, or too many Work Items. */
   | 'InvalidPrecedentCopy'
-  /** The Idempotency-Key was already used for a copy with other input. */
+  /**
+   * The Idempotency-Key was already used for a copy with other input, or the past Project, its
+   * calendar, or the caller's role changed since the copy started.
+   */
   | 'PrecedentCopyConflict'
 
 /** A precedent copy the caller has to change before sending again. */
@@ -147,7 +150,8 @@ export async function copyProjectPrecedent<Planned>(
   }
   const chosen = procedure.steps.filter((step) => request.stepWorkItemIds.includes(step.workItemId))
   const calendarPolicy = await ports.readCalendarPolicy()
-  const plan = ports.planWorkItems(layOutPrecedentSteps(chosen, calendarPolicy), request.startDate, calendarPolicy)
+  const template = layOutPrecedentSteps(chosen, calendarPolicy)
+  const plan = ports.planWorkItems(template, request.startDate, calendarPolicy)
   if (plan.workItems.length > PRECEDENT_COPY_MAX_WORK_ITEMS) {
     throw new PrecedentCopyError(
       'InvalidPrecedentCopy',
@@ -156,12 +160,17 @@ export async function copyProjectPrecedent<Planned>(
   }
   await ports.preflightWorkItems(plan.workItems)
 
-  const { keyPrefix, copyId } = createPrecedentCopyId(input)
+  const { keyPrefix, copyId } = createPrecedentCopyId(input, {
+    template,
+    calendarPolicy,
+    ...(procedure.purpose ? { purpose: procedure.purpose } : {}),
+    tags: procedure.tags,
+  })
   const earlier = await ports.listProjectsWithIdPrefix(keyPrefix)
   if (earlier.some((project) => project.id !== copyId)) {
     throw new PrecedentCopyError(
       'PrecedentCopyConflict',
-      'This Idempotency-Key was already used for a copy with other input.',
+      'This Idempotency-Key was already used for a copy with other input, or the past Project changed since. Start a new copy.',
     )
   }
   const project = await ports.createProposedProject(copyId, request.name)
@@ -180,17 +189,45 @@ export async function copyProjectPrecedent<Planned>(
   return { project, workItemCount }
 }
 
+/** What the copy read from the past Project and the calendar, which a retry has to read again unchanged. */
+export type PrecedentCopySource = {
+  /** Steps laid out as a template. */
+  template: readonly AutomationProjectTemplateWorkItem[]
+  /** Working calendar the layout counted days with. */
+  calendarPolicy: WorkItemScheduleCalendarPolicy
+  /** Purpose carried over to the charter. */
+  purpose?: string
+  /** Tags carried over to the charter. */
+  tags: readonly string[]
+}
+
 /**
- * Derives the new Project ID from the key's scope and the request's fingerprint.
+ * Derives the new Project ID from the key's scope and the fingerprint of the request and of
+ * everything the copy read. A retry that would lay out other Work Items or write another charter
+ * gets another ID and is refused, so an unfinished copy is never finished with a different plan.
  *
  * @param input - Scope, caller, key, and request.
+ * @param source - Layout, calendar, and charter fields read from the past Project.
  * @returns The prefix every copy with this key shares, and the ID of this copy.
  */
-export function createPrecedentCopyId(input: PrecedentCopyInput): { keyPrefix: string, copyId: string } {
+export function createPrecedentCopyId(
+  input: PrecedentCopyInput,
+  source: PrecedentCopySource,
+): { keyPrefix: string, copyId: string } {
   const digest = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex').slice(0, 16)
   const keyPrefix = `prc_${digest([input.workspaceId, input.teamId, input.projectId, input.callerKey, input.idempotencyKey])}`
   const { request } = input
-  const fingerprint = digest([request.name, request.startDate, request.stepWorkItemIds, request.description ?? null])
+  const { calendarPolicy } = source
+  const fingerprint = digest([
+    request.name,
+    request.startDate,
+    request.stepWorkItemIds,
+    request.description ?? null,
+    source.template,
+    [calendarPolicy.timeZone, [...calendarPolicy.workingWeekdays].sort(), [...calendarPolicy.holidays].sort()],
+    source.purpose ?? null,
+    source.tags,
+  ])
   return { keyPrefix, copyId: `${keyPrefix}${fingerprint}` }
 }
 

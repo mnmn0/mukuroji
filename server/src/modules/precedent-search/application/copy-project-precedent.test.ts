@@ -115,13 +115,36 @@ describe('copyProjectPrecedent', () => {
   })
 
   test('refuses the same key with other input before writing anything', async () => {
-    const { copyId } = createPrecedentCopyId(input)
-    const { ports, created } = fakePorts([copyId])
+    const { ports: first, created: earlier } = fakePorts()
+    await copyProjectPrecedent(first, input)
+    const { ports, created } = fakePorts(earlier)
     const changed = { ...input, request: { ...input.request, startDate: '2027-02-01' } }
     const error = await copyProjectPrecedent(ports, changed).catch((caught: unknown) => caught)
     expect(error).toBeInstanceOf(PrecedentCopyError)
     expect(error).toMatchObject({ code: 'PrecedentCopyConflict' })
     expect(created).toEqual([])
+  })
+
+  test('refuses to finish an earlier copy when the past Project or the calendar changed since', async () => {
+    const { ports: first, created: earlier } = fakePorts()
+    await copyProjectPrecedent(first, input)
+    const { ports, created } = fakePorts(earlier)
+    const retitled = {
+      ...ports,
+      readProcedure: async () => ({ ...procedure, steps: [step('plan', { title: 'Plan again' }), ...procedure.steps.slice(1)] }),
+    }
+    await expect(copyProjectPrecedent(retitled, input)).rejects.toMatchObject({ code: 'PrecedentCopyConflict' })
+    const holiday = {
+      ...ports,
+      readCalendarPolicy: async () => ({ ...DEFAULT_WORK_ITEM_SCHEDULE_CALENDAR_POLICY, holidays: ['2027-01-05'] }),
+    }
+    await expect(copyProjectPrecedent(holiday, input)).rejects.toMatchObject({ code: 'PrecedentCopyConflict' })
+    expect(created).toEqual([])
+  })
+
+  test('derives the same ID for the same request and source', () => {
+    const source = { template: [], calendarPolicy: DEFAULT_WORK_ITEM_SCHEDULE_CALENDAR_POLICY, tags: [] }
+    expect(createPrecedentCopyId(input, source)).toEqual(createPrecedentCopyId(input, { ...source }))
   })
 
   test('refuses a step the past Project does not have', async () => {

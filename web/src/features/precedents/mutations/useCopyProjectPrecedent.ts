@@ -1,7 +1,7 @@
 import type { CreateProjectFromPrecedentRequest, CreateProjectFromPrecedentResponse } from '@mukuroji/contracts'
 import { useState } from 'react'
 import { createMutationRequestContext, type MutationRequestContext } from '../../../shared/api/mutationHeaders'
-import { createProjectFromPrecedent } from '../api/projectPrecedent'
+import { createProjectFromPrecedent, ProjectPrecedentApiError } from '../api/projectPrecedent'
 
 /** Inputs of the precedent copy controller. */
 export type UseCopyProjectPrecedentOptions = {
@@ -64,6 +64,8 @@ export function useCopyProjectPrecedent({
       // Cleared only once the Project is open, so a retry after a failed reload replays the same copy.
       setPending(undefined)
     } catch (error) {
+      // A conflict means this key can no longer finish its copy, so the next submission starts a new one.
+      if (error instanceof ProjectPrecedentApiError && error.status === 409) setPending(undefined)
       onError(error)
       setHasError(true)
     } finally {

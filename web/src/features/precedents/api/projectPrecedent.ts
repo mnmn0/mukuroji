@@ -121,7 +121,9 @@ export async function createProjectFromPrecedent(
   } catch {
     throw new ProjectPrecedentApiError(0, 'The new Project could not be created.')
   }
-  if (!response.ok) throw new ProjectPrecedentApiError(response.status, 'The new Project could not be created.')
+  if (!response.ok) {
+    throw new ProjectPrecedentApiError(response.status, 'The new Project could not be created.', await readApiErrorCode(response))
+  }
   let body: unknown
   try {
     body = await response.json()

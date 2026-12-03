@@ -131,6 +131,11 @@ export function registerPrecedentRoutes(routeApp: Hono): void {
       const principal = await authenticateWorkspacePrincipal(accessToken, undefined, c)
       // Creating a Project is a Workspace administration task, as on the Project directory.
       requireWorkspaceAdministration(principal)
+      // The route rule authorizes `projects.write` at the past Project; the new one is created in
+      // its Team, which an Enterprise role may grant separately.
+      if (!hasEnterpriseTeamProjectWrite(principal, teamId)) {
+        return c.json({ code: 'WorkspacePermissionDenied', message: 'You cannot create Projects in this Team.' }, 403)
+      }
       const idempotencyKey = c.req.header('Idempotency-Key')?.trim()
       if (!idempotencyKey) {
         return c.json({ code: 'IdempotencyKeyRequired', message: 'Idempotency-Key is required.' }, 400)
@@ -172,6 +177,9 @@ async function copyProjectPrecedentAsCaller(
   idempotencyKey: string,
 ): Promise<CreateProjectFromPrecedentResponse> {
   const workspaceId = principal.directoryId
+  // Creating the Project advances the caller's Workspace member version, so later writes act as
+  // the member is after that write.
+  let writer = principal
   const { project, workItemCount } = await copyProjectPrecedent<ExpandedProjectTemplateWorkItem>({
     readProcedure: () => readProjectPrecedent(principal, teamId, projectId),
     readCalendarPolicy: () => readWorkspaceWorkItemCalendarPolicy(workspaceId, { teamId }),
@@ -198,6 +206,7 @@ async function copyProjectPrecedentAsCaller(
         { userKey: principal.userKey, workspaceMemberVersion: principal.workspaceMember.version },
         createApiMutationContext(c, principal, { teamId, precedentProjectId: projectId, ...request }, copyId),
       )
+      writer = await readCopyWriterAfterProjectCreation(principal)
       return { id: created.id, name: created.name }
     },
     readCharter: async (newProjectId) => {
@@ -208,14 +217,14 @@ async function copyProjectPrecedentAsCaller(
       }
     },
     saveCharter: async (newProjectId, expectedRevision, charter) => {
-      await saveProjectCharterFromPrecedent(c, principal, teamId, newProjectId, {
+      await saveProjectCharterFromPrecedent(c, writer, teamId, newProjectId, {
         expectedRevision,
         charter: { ...charter, repositoryUrls: [] },
       }, projectId)
     },
     // The Project ID is the copy's ID, so the Work Item IDs derive from the key and the input too.
     createWorkItems: async (newProjectId, workItems) =>
-      (await createProjectTemplateWorkItems(c, principal, { id: newProjectId }, teamId, newProjectId, workItems)).length,
+      (await createProjectTemplateWorkItems(c, writer, { id: newProjectId }, teamId, newProjectId, workItems)).length,
     afterCopy: (newProjectId) => projectProjectSearchDocumentBestEffort(workspaceId, teamId, newProjectId, 'precedent copy'),
   }, { workspaceId, teamId, projectId, callerKey: principal.userKey, idempotencyKey, request })
   return {
@@ -557,6 +566,38 @@ async function readClosedProjectWorkItems(
     byProject.set(workItem.assignedProjectId, list)
   }
   return { byProject }
+}
+
+/**
+ * Reads the caller as a Workspace member again after the copy created its Project, which advanced
+ * the member's version that later writes are fenced on.
+ *
+ * @param principal - Caller as authenticated for the request.
+ * @returns The caller with the member as it is now.
+ * @throws PrecedentCopyError `PrecedentCopyConflict` when the caller is no longer an active member
+ *   with the same role; a retry authorizes it again and resumes the copy.
+ */
+async function readCopyWriterAfterProjectCreation(principal: WorkspacePrincipal): Promise<WorkspacePrincipal> {
+  const member = await workspaceDependencies.workspaceAccess.getActiveMember(principal.directoryId, principal.userKey)
+  if (!member || member.role !== principal.workspaceMember.role) {
+    throw new PrecedentCopyError('PrecedentCopyConflict', 'Your Workspace role changed. Reload and try again.')
+  }
+  return { ...principal, workspaceMember: member }
+}
+
+/**
+ * Re-evaluates `projects.write` at a Team for Enterprise principals, where a copy creates its Project.
+ *
+ * @param principal - Caller.
+ * @param teamId - Team the new Project joins.
+ * @returns Whether the caller may create Projects there; always true without Enterprise roles.
+ */
+function hasEnterpriseTeamProjectWrite(principal: WorkspacePrincipal, teamId: string): boolean {
+  return principal.enterprisePermissions === undefined || hasEnterprisePermissionAtResource(principal, 'projects.write', {
+    workspaceId: principal.directoryId,
+    kind: 'team',
+    targetId: teamId,
+  })
 }
 
 /**
