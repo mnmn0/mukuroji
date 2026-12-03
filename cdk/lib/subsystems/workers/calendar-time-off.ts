@@ -56,8 +56,9 @@ export function defineCalendarTimeOffRefreshJob(scope: cdk.Stack, input: Schedul
         actions: ['dynamodb:GetItem'],
         resources: [tenantAdministrationTable.tableArn],
       }));
+      // Query lists the member time-off rows to read the stalest members first.
       grantee.addToPrincipalPolicy(new iam.PolicyStatement({
-        actions: ['dynamodb:GetItem', 'dynamodb:PutItem'],
+        actions: ['dynamodb:GetItem', 'dynamodb:PutItem', 'dynamodb:Query'],
         resources: [capacityPlanningTable.tableArn],
       }));
       grantee.addToPrincipalPolicy(new iam.PolicyStatement({
