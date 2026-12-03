@@ -1,6 +1,6 @@
 import { afterAll, afterEach, beforeAll, describe, expect, test } from 'bun:test'
 import { renderToStaticMarkup } from 'react-dom/server'
-import { DEFAULT_WORK_ITEM_TYPE } from '@mukuroji/contracts'
+import { DEFAULT_WORK_ITEM_TYPE, type TimeEntryCandidate } from '@mukuroji/contracts'
 import {
   createIndirectTimeEntry,
   deleteTimeEntry,
@@ -10,6 +10,7 @@ import {
   updateIndirectTimeEntry,
   updateTimeEntry,
 } from '../src/features/time-tracking/api/timeEntries'
+import { getMyTimeEntryCandidates } from '../src/features/time-tracking/api/timeEntryCandidates'
 import { TimeTrackingApiError } from '../src/features/time-tracking/api/timeTrackingRequest'
 import { readTimeEntryHistory } from '../src/features/time-tracking/api/timeTrackingValidation'
 import { getActiveTimer, stopTimer } from '../src/features/time-tracking/api/timers'
@@ -26,6 +27,7 @@ import {
   timeTrackingFixtureWorkItems,
 } from '../src/features/time-tracking/fixtures'
 import { groupTimeEntriesByMember, isTimerOverlong } from '../src/features/time-tracking/model/timeEntryLifecycle'
+import { confirmTimeEntryCandidates } from '../src/features/time-tracking/mutations/useConfirmTimeEntryCandidates'
 import {
   countLocalDaysBetween,
   createWeekPeriod,
@@ -323,6 +325,52 @@ describe('time tracking API', () => {
     expect(requests[0]?.method).toBe('DELETE')
     expect(requests[0]?.url).toEndWith('/teams/core-team/time-entries/meeting?expectedRevision=1')
     expect(requests[0]?.headers.get('Idempotency-Key')).toBe('key-1')
+  })
+
+  test('reads the time candidates of a period and drops source kinds it does not know', async () => {
+    const candidate = { id: 'tec_1', teamId: 'core-team', workItemId: 'wi-1', date: '2026-11-10', minutes: 90 }
+    const requests = respondWith({ timeZone: 'Asia/Tokyo', complete: false, candidates: [{ ...candidate, sources: ['calendar', 'comment', 'status'] }] })
+    const period = { from: week.from, to: week.to, timeZone: 'Asia/Tokyo' }
+    expect(await getMyTimeEntryCandidates('token', period)).toEqual({
+      timeZone: 'Asia/Tokyo',
+      complete: false,
+      candidates: [{ ...candidate, sources: ['status', 'comment'] }],
+    })
+    const url = new URL(requests[0]?.url ?? '', 'http://localhost')
+    expect(url.pathname).toBe('/api/time-tracking/my-candidates')
+    expect([url.searchParams.get('from'), url.searchParams.get('to'), url.searchParams.get('timeZone')]).toEqual([week.from, week.to, 'Asia/Tokyo'])
+
+    respondWith({ timeZone: 'Asia/Tokyo', complete: true, candidates: [{ ...candidate, minutes: 'soon', sources: [] }] })
+    await expect(getMyTimeEntryCandidates('token', period)).rejects.toMatchObject({ status: 502 })
+  })
+
+  test('confirms each candidate as a draft of a date and minutes, keyed by the candidate, past a failed one', async () => {
+    const requests: RecordedRequest[] = []
+    const entry = createTimeEntryFixture({ id: 'confirmed', durationOnly: true })
+    globalThis.fetch = Object.assign(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const body: unknown = typeof init?.body === 'string' ? JSON.parse(init.body) : undefined
+      requests.push({ url: String(input), method: init?.method ?? 'GET', headers: new Headers(init?.headers), body })
+      const refused = typeof body === 'object' && body !== null && 'workItemId' in body && body.workItemId === 'wi-2'
+      return refused
+        ? new Response(JSON.stringify({ code: 'TimeEntryDailyLimitExceeded', message: 'Over the limit.' }), { status: 409 })
+        : new Response(JSON.stringify({ entry }), { status: 201 })
+    }, { preconnect: originalFetch.preconnect })
+    const candidate = (id: string, workItemId: string): TimeEntryCandidate => ({ id, teamId: 'core-team', workItemId, date: '2026-11-10', minutes: 60, sources: ['status'] })
+    const result = await confirmTimeEntryCandidates('token', 'Asia/Tokyo', [
+      { candidate: candidate('tec_1', 'wi-1'), minutes: 120 },
+      { candidate: candidate('tec_2', 'wi-2'), minutes: 60 },
+      { candidate: candidate('tec_3', 'wi-3'), minutes: 60 },
+    ])
+    expect(requests.map((request) => [request.method, request.headers.get('Idempotency-Key')])).toEqual([
+      ['POST', 'time-entry-candidate:tec_1'],
+      ['POST', 'time-entry-candidate:tec_2'],
+      ['POST', 'time-entry-candidate:tec_3'],
+    ])
+    expect(requests[0]?.url).toEndWith('/teams/core-team/time-entries')
+    expect(requests[0]?.body).toEqual({ workItemId: 'wi-1', date: '2026-11-10', minutes: 120, timeZone: 'Asia/Tokyo', billable: false })
+    expect(result.saved.map((saved) => saved.entry.id)).toEqual(['confirmed', 'confirmed'])
+    expect(result.failures.map((failure) => failure.candidate.id)).toEqual(['tec_2'])
+    expect(classifyTimeTrackingFailure(result.failures[0]?.error)).toBe('dailyLimit')
   })
 
   test('reports the entries a period-wide action could not change', async () => {

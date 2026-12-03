@@ -3,6 +3,7 @@ import { useMemo } from 'react'
 import { useWorkspaceWorkItems } from '../../../issues/queries/useWorkItems'
 import { useSavedTaskViews } from '../../../task-views/queries/useSavedTaskViews'
 import type { TimeWeekPeriod } from '../model/timePeriod'
+import { useMyTimeEntryCandidates } from './useMyTimeEntryCandidates'
 import { useMyTimesheet } from './useMyTimesheet'
 import { useMyWeekWorkItems } from './useMyWeekWorkItems'
 import { useRejectionReasons } from './useRejectionReasons'
@@ -15,9 +16,9 @@ const mineFilter = { involvement: 'mine' } as const
 const workspaceScope: TaskViewScope = { kind: 'workspace' }
 
 /**
- * Reads everything the member's week needs: their time across Teams, their Work Items, the names
- * of other Work Items they recorded time on, each Team's stored weekly report, where they may
- * record time, and why entries were sent back.
+ * Reads everything the member's week needs: their time across Teams, the time candidates of the
+ * week, their Work Items, the names of other Work Items they recorded time or have candidates on,
+ * each Team's stored weekly report, where they may record time, and why entries were sent back.
  *
  * @param accessToken - Bearer token, or undefined while signed out.
  * @param memberKey - The member's own key, or undefined while unknown.
@@ -33,6 +34,7 @@ export function useMyWeekReads(
 ) {
   const period = useMemo(() => ({ from: week.from, to: week.to, timeZone: week.timeZone }), [week.from, week.timeZone, week.to])
   const timesheet = useMyTimesheet(accessToken, period, enabled)
+  const candidates = useMyTimeEntryCandidates(accessToken, period, enabled)
   const workItems = useWorkspaceWorkItems(accessToken, enabled, false, mineFilter)
   const capabilities = useSavedTaskViews(accessToken, 'work-items', workspaceScope, enabled)
   const recordableTeamIds = useMemo(
@@ -47,21 +49,28 @@ export function useMyWeekReads(
     enabled && timesheet.data !== undefined,
   )
   // Rows name their Work Item; one the member does not own is read from its Team, only for Teams
-  // that hold such time and only once the member's own Work Items are known.
+  // that hold such time or candidates and only once the member's own Work Items are known.
   const otherTeamIds = useMemo(() => {
     if (!timesheet.data || !workItems.data) return []
     const own = new Set(workItems.data.map((workItem) => `${workItem.teamId}\u0000${workItem.id}`))
-    return timesheet.data.teams
-      .filter((team) => team.entries.some((entry) =>
-        entry.workItemId !== undefined && !own.has(`${team.teamId}\u0000${entry.workItemId}`)))
-      .map((team) => team.teamId)
-  }, [timesheet.data, workItems.data])
+    const teamIds = new Set<string>()
+    for (const team of timesheet.data.teams) {
+      for (const entry of team.entries) {
+        if (entry.workItemId !== undefined && !own.has(`${team.teamId}\u0000${entry.workItemId}`)) teamIds.add(team.teamId)
+      }
+    }
+    for (const candidate of candidates.data?.candidates ?? []) {
+      if (!own.has(`${candidate.teamId}\u0000${candidate.workItemId}`)) teamIds.add(candidate.teamId)
+    }
+    return timesheet.data.teams.filter((team) => teamIds.has(team.teamId)).map((team) => team.teamId)
+  }, [candidates.data, timesheet.data, workItems.data])
   const otherWorkItems = useMyWeekWorkItems(enabled ? accessToken : undefined, otherTeamIds)
   const entries = useMemo(() => (timesheet.data?.teams ?? []).flatMap((team) => team.entries), [timesheet.data])
   const rejectionReasons = useRejectionReasons(enabled ? accessToken : undefined, entries)
 
   return {
     timesheet,
+    candidates,
     workItems,
     capabilities,
     reports,
@@ -69,6 +78,7 @@ export function useMyWeekReads(
     rejectionReasons,
     sessionErrors: [
       timesheet.error,
+      candidates.error,
       workItems.error,
       capabilities.error,
       reports.error,
