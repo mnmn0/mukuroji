@@ -7,7 +7,9 @@ import {
   type ProjectLifecycleState,
   type UpdateProjectCharterInput,
 } from '@mukuroji/contracts'
+import { Link } from 'react-router'
 import type { MessageKey } from '../../shared/i18n/i18n'
+import { createProjectClosurePath } from '../../shared/routing/paths'
 import {
   createProjectCharterFormValues,
   createProjectCharterUpdateInput,
@@ -109,7 +111,6 @@ export function ProjectCharterPanel({
   const [isSaving, setIsSaving] = useState(false)
   const [isTransitioning, setIsTransitioning] = useState(false)
   const [message, setMessage] = useState<{ kind: 'error' | 'success'; text: string }>()
-  const [isConfirmingClose, setIsConfirmingClose] = useState(false)
   // Identity of this shown panel. A panel shown again for the same Project is a new identity.
   const [draftOwner] = useState<ProjectCharterDraftOwner>(() => ({}))
   useEffect(() => {
@@ -206,7 +207,7 @@ export function ProjectCharterPanel({
     onReload()
   }
 
-  /** Moves the lifecycle. Closing is reached only from the confirmation's own button. */
+  /** Moves the lifecycle; closing goes through the closure screen instead. */
   const handleTransition = async (target: ProjectLifecycleState) => {
     setIsTransitioning(true)
     setMessage(undefined)
@@ -222,7 +223,6 @@ export function ProjectCharterPanel({
             : current
         )
       }
-      setIsConfirmingClose(false)
     } catch (error) {
       setMessage({ kind: 'error', text: describeCharterError(error, t, 'projects.charter.error.transition') })
     } finally {
@@ -263,17 +263,26 @@ export function ProjectCharterPanel({
       {isEditable && transitions.length > 0 ? (
         <div className="grid gap-2">
           <div className="flex flex-wrap gap-2">
-            {transitions.map((target) => (
+            {transitions.map((target) => target === 'closed' ? (
+              // Closing goes through the closure screen, where the retrospective is checked first (ADR 0130).
+              canTransition ? (
+                <Link
+                  className="inline-flex min-h-10 items-center rounded-lg border border-slate-300 px-3 text-sm font-semibold text-fg-slate-700 hover:bg-slate-50"
+                  data-testid="project-lifecycle-closed"
+                  key={target}
+                  to={createProjectClosurePath(state.projectId, state.teamId)}
+                >
+                  {t('projects.charter.lifecycle.moveTo').replace('{state}', t(projectLifecycleMessageKey(target)))}
+                </Link>
+              ) : null
+            ) : (
               <button
-                className={target === 'closed'
-                  ? 'min-h-10 rounded-lg border border-slate-300 px-3 text-sm font-semibold text-fg-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50'
-                  : 'workbench-button-secondary min-h-10 px-3 disabled:cursor-not-allowed disabled:opacity-50'}
+                className="workbench-button-secondary min-h-10 px-3 disabled:cursor-not-allowed disabled:opacity-50"
                 data-testid={`project-lifecycle-${target}`}
                 disabled={!canTransition || isTransitioning}
                 key={target}
                 type="button"
-                // Closing only opens the confirmation, however often the button is pressed.
-                onClick={() => target === 'closed' ? setIsConfirmingClose(true) : void handleTransition(target)}
+                onClick={() => void handleTransition(target)}
               >
                 {t('projects.charter.lifecycle.moveTo').replace('{state}', t(projectLifecycleMessageKey(target)))}
               </button>
@@ -281,39 +290,6 @@ export function ProjectCharterPanel({
           </div>
           {state.lifecycleState === 'proposed' && !canDecideProposal ? (
             <p className="text-xs font-medium text-fg-505967">{t('projects.charter.lifecycle.proposalHint')}</p>
-          ) : null}
-          {isConfirmingClose ? (
-            <div
-              className="grid gap-2 rounded-md border border-amber-200 bg-amber-50 p-3"
-              data-testid="project-lifecycle-close-confirmation"
-              role="alertdialog"
-              aria-labelledby="project-lifecycle-close-title"
-            >
-              <p className="text-sm font-semibold text-fg-amber-800" id="project-lifecycle-close-title">
-                {t('projects.charter.lifecycle.closeTitle')}
-              </p>
-              <p className="text-sm font-medium text-fg-amber-800">
-                {t('projects.charter.lifecycle.closeDescription')}
-              </p>
-              <div className="flex flex-wrap gap-2">
-                <button
-                  className="workbench-button-primary min-h-10 px-4 disabled:opacity-50"
-                  data-testid="project-lifecycle-close-confirm"
-                  disabled={isTransitioning}
-                  type="button"
-                  onClick={() => void handleTransition('closed')}
-                >
-                  {t('projects.charter.lifecycle.closeConfirm')}
-                </button>
-                <button
-                  className="workbench-button-secondary min-h-10 px-4"
-                  type="button"
-                  onClick={() => setIsConfirmingClose(false)}
-                >
-                  {t('projects.charter.lifecycle.cancel')}
-                </button>
-              </div>
-            </div>
           ) : null}
         </div>
       ) : null}

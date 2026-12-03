@@ -229,6 +229,10 @@ export const appRoutes: RouteObject[] = [
                     lazy: lazyPage(async () => (await import('../pages/workspace/ProjectOverviewPage')).ProjectOverviewPage),
                   },
                   {
+                    path: '/projects/:projectId/closure',
+                    lazy: lazyPage(async () => (await import('../pages/workspace/ProjectClosurePage')).ProjectClosurePage),
+                  },
+                  {
                     path: '/projects/:projectId/issues',
                     lazy: lazyPage(async () => (await import('../pages/workspace/TaskPage')).TaskPage),
                   },

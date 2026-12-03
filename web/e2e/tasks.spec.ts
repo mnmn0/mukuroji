@@ -9096,7 +9096,7 @@ test.describe('authenticated task page', () => {
     await expect(page.locator('textarea[name="body"]')).toHaveValue('')
   })
 
-  test('Issue #340: 権限タブで憲章を保存し、遷移後も入力を保持して、確認後にプロジェクトを終結できる', async ({ page }) => {
+  test('Issue #340 #873: 権限タブで憲章を保存し、遷移後も入力を保持して、ふりかえりを確かめてからプロジェクトを終結できる', async ({ page }) => {
     let charterState = {
       teamId: 'core-team',
       projectId: 'refero',
@@ -9157,17 +9157,60 @@ test.describe('authenticated task page', () => {
     }])
     await expect(page.getByTestId('project-charter-code')).toHaveValue('OPS-1')
 
-    // Pressing the plain close button again only keeps the confirmation open.
-    await page.getByTestId('project-lifecycle-closed').dblclick()
-    await expect(page.getByTestId('project-lifecycle-close-confirmation')).toBeVisible()
+    // Closing goes through the closure screen, where the retrospective is checked first (ADR 0130).
+    let retrospective: Record<string, unknown> | null = null
+    const retrospectiveSaves: unknown[] = []
+    await page.route(/.*\/api\/teams\/core-team\/projects\/refero\/retrospective$/, async (route) => {
+      if (route.request().method() === 'PUT') {
+        const body = route.request().postDataJSON() as {
+          expectedRevision: number
+          retrospective: { summary: string; lessons: unknown[]; unfinishedWorkItems: unknown[]; confirmed: boolean }
+        }
+        retrospectiveSaves.push(body)
+        retrospective = {
+          teamId: 'core-team',
+          projectId: 'refero',
+          status: body.retrospective.confirmed ? 'confirmed' : 'draft',
+          summary: body.retrospective.summary,
+          lessons: body.retrospective.lessons.map((lesson) => ({ ...(lesson as object), evidence: [] })),
+          unfinishedWorkItems: [],
+          revision: body.expectedRevision + 1,
+          updatedAt: '2026-12-03T00:00:00.000Z',
+          ...(body.retrospective.confirmed
+            ? { confirmedAt: '2026-12-03T00:00:00.000Z', confirmedBy: { userId: 'demo@example.com', displayName: 'Demo User' } }
+            : {}),
+        }
+      }
+      await route.fulfill({ json: { teamId: 'core-team', projectId: 'refero', retrospective, viewer: { canEdit: true } } })
+    })
+    await page.getByTestId('project-lifecycle-closed').click()
+    await expect(page).toHaveURL(/\/projects\/refero\/closure\?teamId=core-team$/u)
+    const closure = page.getByTestId('project-closure')
+    await expect(closure).toContainText('終結とふりかえり')
+    await expect(page.getByTestId('project-closure-unreviewed-note')).toBeVisible()
+    await page.getByTestId('project-closure-add-change').click()
+    await page.getByTestId('project-closure-lesson').locator('textarea').fill('窓口の洗い出しを最初の週に終える')
+    await page.getByTestId('project-closure-summary-input').fill('窓口を 1 つにまとめた')
+    // Unsaved edits hold the close until they are saved.
+    await expect(page.getByTestId('project-closure-close')).toBeDisabled()
+    await page.getByTestId('project-closure-confirm').click()
+    await expect(page.getByTestId('project-closure-message')).toContainText('確認済みにしました。')
+    await expect(page.getByTestId('project-closure-status')).toContainText('Demo User')
+    expect(retrospectiveSaves).toEqual([expect.objectContaining({
+      expectedRevision: 0,
+      retrospective: expect.objectContaining({
+        summary: '窓口を 1 つにまとめた',
+        lessons: [{ kind: 'change', text: '窓口の洗い出しを最初の週に終える', evidence: [] }],
+        confirmed: true,
+      }),
+    })])
     expect(lifecycleTransitions).toEqual([{ expectedRevision: 0, state: 'on-hold' }])
-    await page.getByTestId('project-lifecycle-close-confirm').click()
-    await expect(panel).toContainText('このプロジェクトは終結しています。新しい Issue は作成できません。')
+    await page.getByTestId('project-closure-close').click()
+    await expect(page.getByTestId('project-closure-message')).toContainText('プロジェクトを終結しました。')
     expect(lifecycleTransitions).toEqual([
       { expectedRevision: 0, state: 'on-hold' },
       { expectedRevision: 2, state: 'closed' },
     ])
-    await expect(page.getByTestId('project-lifecycle-active')).toBeVisible()
   })
 
   for (const landing of ['after-return', 'while-away'] as const) {
