@@ -261,6 +261,20 @@ export class MemberTimeOffService implements MemberTimeOffReader {
   }
 
   /**
+   * Lists when each member's calendars were last read, so a bounded run can read the stalest first.
+   *
+   * @param workspaceId - Workspace identifier.
+   * @returns The earliest read start of each member that has a record; members without one are absent.
+   */
+  async listReadStarts(workspaceId: string): Promise<ReadonlyMap<string, string>> {
+    const records = await this.repository.list(workspaceId)
+    return new Map(records.map((record) => [
+      record.memberId,
+      record.connections.map((connection) => connection.readStartedAt ?? '').sort()[0] ?? '',
+    ]))
+  }
+
+  /**
    * Lists one member's counted time off.
    *
    * @param workspaceId - Workspace identifier.

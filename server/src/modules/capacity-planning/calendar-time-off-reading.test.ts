@@ -75,6 +75,45 @@ describe('mapOutlookCalendarEvent', () => {
 })
 
 describe('CalendarTimeOffRefresher', () => {
+  test('reads the stalest members first and leaves the rest when it must stop', async () => {
+    let clock = Date.parse('2026-08-01T00:00:00.000Z')
+    const now = () => new Date(clock)
+    const service = new MemberTimeOffService(new InMemoryMemberTimeOffRepository(), { now })
+    const read: string[] = []
+    const reader: CalendarTimeOffSourceReader = {
+      source: 'outlook-calendar',
+      read: async (_workspaceId, member) => {
+        read.push(member.memberId)
+        clock += 1_000
+        return { status: 'connected', entries: [] }
+      },
+    }
+    const refresher = new CalendarTimeOffRefresher([reader], service, { now })
+    await refresher.refreshMember('workspace-1', { memberId: 'b', email: 'b@example.com' })
+    read.length = 0
+
+    const result = await refresher.refreshMembers('workspace-1', [
+      { memberId: 'b', email: 'b@example.com' },
+      { memberId: 'a', email: 'a@example.com' },
+      { memberId: 'c', email: 'c@example.com' },
+    ], { deadline: clock + 1_500 })
+
+    expect(read).toEqual(['a', 'c'])
+    expect(result).toEqual({ read: 2, failed: 0, deferred: 1 })
+  })
+
+  test('counts a read stored as failed because it did not fit as failed', async () => {
+    const now = () => new Date('2026-08-01T00:00:00.000Z')
+    const service = new MemberTimeOffService(new InMemoryMemberTimeOffRepository(), { now })
+    const entries = Array.from({ length: 301 }, (_, index) => ({
+      id: `e${index}`, source: 'outlook-calendar' as const, title: '休暇', detectedBy: 'keyword' as const,
+      span: { kind: 'all-day' as const, fromDate: '2026-08-03', toDate: '2026-08-03' },
+    }))
+    const refresher = new CalendarTimeOffRefresher([{ source: 'outlook-calendar', read: async () => ({ status: 'connected', entries }) }], service, { now })
+
+    expect(await refresher.refreshMember('workspace-1', { memberId: 'm', email: 'm@example.com' })).toEqual({ read: 0, failed: 1 })
+  })
+
   test('stores each connected calendar, skips unconnected ones, and records a thrown read as failed', async () => {
     const now = () => new Date('2026-08-01T00:00:00.000Z')
     const service = new MemberTimeOffService(new InMemoryMemberTimeOffRepository(), { now })
@@ -104,7 +143,7 @@ describe('CalendarTimeOffRefresher', () => {
       { memberId: 'member-2', email: 'two@example.com' },
     ])
 
-    expect(result).toEqual({ read: 2, failed: 1 })
+    expect(result).toEqual({ read: 2, failed: 1, deferred: 0 })
     expect(windows).toEqual(['one@example.com 2026-06-27T00:00:00.000Z', 'two@example.com 2026-06-27T00:00:00.000Z'])
     expect((await service.getMine('workspace-1', 'member-1')).connections).toEqual([
       { source: 'outlook-calendar', mode: 'organization', status: 'connected', readAt: '2026-08-01T00:00:00.000Z', accountName: 'one@example.com' },

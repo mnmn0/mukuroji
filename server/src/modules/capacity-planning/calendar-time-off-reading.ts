@@ -196,15 +196,18 @@ export class CalendarTimeOffRefresher {
    *
    * @param workspaceId - Workspace of the member.
    * @param member - Member to read.
-   * @param options - Milliseconds all provider calls may take together, such as within an API request.
-   * @returns Counts of the reads.
+   * @param options - Milliseconds all provider calls may take together, such as within an API
+   * request, or an absolute deadline in epoch milliseconds.
+   * @returns Counts of the reads, from the state that was stored.
    */
-  async refreshMember(workspaceId: string, member: CalendarTimeOffMember, options: { budgetMs?: number } = {}): Promise<CalendarTimeOffRefreshResult> {
+  async refreshMember(
+    workspaceId: string,
+    member: CalendarTimeOffMember,
+    options: { budgetMs?: number, deadline?: number } = {},
+  ): Promise<CalendarTimeOffRefreshResult> {
     const now = this.now()
-    const window: CalendarReadWindow = {
-      ...calendarReadWindow(now),
-      ...(options.budgetMs === undefined ? {} : { deadline: now.getTime() + options.budgetMs }),
-    }
+    const deadline = options.deadline ?? (options.budgetMs === undefined ? undefined : now.getTime() + options.budgetMs)
+    const window: CalendarReadWindow = { ...calendarReadWindow(now), ...(deadline === undefined ? {} : { deadline }) }
     const result: CalendarTimeOffRefreshResult = { read: 0, failed: 0 }
     for (const reader of this.readers) {
       let read: CalendarTimeOffReadResult | undefined
@@ -219,24 +222,43 @@ export class CalendarTimeOffRefresher {
       }
       if (!read) continue
       // The start time fences the write: a read that started earlier and finishes later is dropped.
-      await this.timeOff.replaceSource(workspaceId, member.memberId, reader.source, { ...read, startedAt })
-      if (read.status === 'connected') result.read += 1
+      const stored = await this.timeOff.replaceSource(workspaceId, member.memberId, reader.source, { ...read, startedAt })
+      // The stored state decides: a read that did not fit is stored as failed.
+      const status = stored.connections.find((connection) => connection.source === reader.source)?.status
+      if (status === 'connected') result.read += 1
       else result.failed += 1
     }
     return result
   }
 
   /**
-   * Reads the calendars of several members one after another.
+   * Reads the calendars of several members one after another, stalest first, until the deadline.
+   *
+   * A run that stops early leaves the rest for the next run, which starts with them because they
+   * were read longest ago.
    *
    * @param workspaceId - Workspace of the members.
    * @param members - Members to read.
-   * @returns Summed counts of the reads.
+   * @param options - Deadline in epoch milliseconds, and a check made before each member, such as
+   * whether the Workspace is still active.
+   * @returns Summed counts of the reads, and how many members were left for a later run.
    */
-  async refreshMembers(workspaceId: string, members: readonly CalendarTimeOffMember[]): Promise<CalendarTimeOffRefreshResult> {
-    const total: CalendarTimeOffRefreshResult = { read: 0, failed: 0 }
-    for (const member of members) {
-      const result = await this.refreshMember(workspaceId, member)
+  async refreshMembers(
+    workspaceId: string,
+    members: readonly CalendarTimeOffMember[],
+    options: { deadline?: number, canContinue?: () => Promise<boolean> } = {},
+  ): Promise<CalendarTimeOffRefreshResult & { /** Members not read in this run. */ deferred: number }> {
+    const readStarts = await this.timeOff.listReadStarts(workspaceId)
+    const ordered = [...members].sort((left, right) =>
+      (readStarts.get(left.memberId) ?? '').localeCompare(readStarts.get(right.memberId) ?? '') ||
+      left.memberId.localeCompare(right.memberId))
+    const total = { read: 0, failed: 0, deferred: 0 }
+    for (const [index, member] of ordered.entries()) {
+      if ((options.deadline !== undefined && this.now().getTime() >= options.deadline) || (options.canContinue && !await options.canContinue())) {
+        total.deferred = ordered.length - index
+        break
+      }
+      const result = await this.refreshMember(workspaceId, member, options.deadline === undefined ? {} : { deadline: options.deadline })
       total.read += result.read
       total.failed += result.failed
     }

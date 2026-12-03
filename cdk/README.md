@@ -1550,7 +1550,7 @@ Deploy前後に次を確認します。
 - 間隔は Automation、Triage、Agent Run triage、Slack が毎分、analytics が5分ごと、notification が毎時0分です。
 - 各 job は自分の runtime-control scope で判定されます。Lambda の `MUKUROJI_RUNTIME_CONTROL_SCOPE` は全 scope をカンマ区切りで持ちます。
 - Retry は handler 内で job ごとに行います（Slack は二重送信を避けるため1回、他は最大3回）。Lambda 自体の非同期 retry は0回で、1つでも job が失敗した invocation は `ScheduledJobsDlq` に入ります。
-- カレンダーの休暇の読み取り（`calendar-time-off-refresh`）は 3 時間ごとです。運用担当が `mukuroji/outlook-calendar` secret を作るまでは何も読みません（[ADR 0135](../docs/adr/0135-calendar-time-off-replaces-approval.md)）。権限は Triage schedule の policy に同居させます（role の managed policy が 10 個に達しているため）。
+- カレンダーの休暇の読み取り（`calendar-time-off-refresh`）は 3 時間ごとです。運用担当が `mukuroji/outlook-calendar` secret を作るまでは何も読みません。tenant の状態を読んで閉鎖中の Workspace は読みません（[ADR 0135](../docs/adr/0135-calendar-time-off-replaces-approval.md)）。権限は Triage schedule の policy に同居させます（role の managed policy が 10 個に達しているため）。
 - 権限は job ごとの customer-managed policy（`<Job>JobPolicy`）に分けて同じ role へ付けます。Inline policy は role 全体で10,240文字までなので、job の権限は managed policy（各6,144文字）に置きます。Role は共有なので、job 間の権限分離は IAM の境界ではなくコードレビューで保ちます。
 - DLQ message の error message には、失敗した job ごとに最後の error の名前と message が入ります。
 
