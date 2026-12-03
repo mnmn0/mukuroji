@@ -27,7 +27,7 @@ export type ScheduledWorkloadOverload = {
   weekStart: string
   /** Workspace-wide allocation as a percentage of capacity; more than 100. */
   utilizationPercent: number
-  /** Lower-case member keys of the Team's managers. */
+  /** Lower-case member keys of the managers of the Team's Projects the member belongs to. */
   managerMemberKeys: readonly string[]
 }
 
@@ -121,8 +121,9 @@ function addDays(date: string, days: number): string {
  *
  * The Workspace-wide workload of the coming weeks is read for every Team that is not archived, as
  * the workload API reads it, with calendar time off. Every week over capacity of a member who can
- * still be notified becomes one entry per Team the member works in, addressed to that Team's
- * Project managers who can still be notified. Weeks start on the Workspace week start, so the same
+ * still be notified becomes one entry per Team the member works in, addressed to the managers,
+ * who can still be notified, of that Team's Projects the member belongs to; the workload screen
+ * shows a Project manager only those members. Weeks start on the Workspace week start, so the same
  * week keeps the same identity from day to day. A Workspace being closed is not checked.
  *
  * @param ports - Profile, holidays, rosters, Teams, members, and workload reads.
@@ -139,12 +140,21 @@ export function createWorkloadOverloadReader(ports: WorkloadOverloadReaderPorts)
       // Without a manager to tell or a Team to read, there is nothing to check.
       if (rosters.length === 0 || teamIds.length === 0) return []
       const activeMembers = new Set((await ports.listActiveMemberKeys(workspaceId, now)).map((key) => key.toLowerCase()))
-      const managersByTeam = new Map(rosters.map((roster) => [
-        roster.teamId,
-        [...new Set(roster.projects.flatMap((project) => project.managerMemberKeys.map((key) => key.toLowerCase())))]
-          .filter((key) => activeMembers.has(key))
-          .sort(),
-      ]))
+      // A Project manager sees in the workload screen only the members of the Projects they can
+      // view, so each member is told only to the managers of the Projects the member belongs to.
+      const managersByTeamMember = new Map(rosters.map((roster) => {
+        const byMember = new Map<string, Set<string>>()
+        for (const project of roster.projects) {
+          const managers = project.managerMemberKeys.map((key) => key.toLowerCase()).filter((key) => activeMembers.has(key))
+          for (const writer of project.writers) {
+            const memberKey = writer.memberKey.toLowerCase()
+            const known = byMember.get(memberKey) ?? new Set<string>()
+            for (const manager of managers) known.add(manager)
+            byMember.set(memberKey, known)
+          }
+        }
+        return [roster.teamId, byMember]
+      }))
       const nationalHolidays = settings.publicHolidays === 'japan' ? await ports.listNationalHolidays() : []
       const fromDate = workspaceWeekContaining(toWorkspaceLocalDate(now, settings.timeZone), settings.weekStartDay).from
       const snapshot = await ports.readWorkloadWeeks({
@@ -170,8 +180,8 @@ export function createWorkloadOverloadReader(ports: WorkloadOverloadReaderPorts)
             ...cell.teams.filter((share) => share.allocatedMinutes > 0).map((share) => share.teamId),
           ])
           for (const teamId of memberTeamIds) {
-            const managerMemberKeys = managersByTeam.get(teamId)
-            if (!managerMemberKeys) continue
+            const managerMemberKeys = [...managersByTeamMember.get(teamId)?.get(member.memberId.toLowerCase()) ?? []].sort()
+            if (managerMemberKeys.length === 0) continue
             overloads.push({
               teamId,
               memberKey: member.memberId.toLowerCase(),

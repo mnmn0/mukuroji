@@ -61,11 +61,11 @@ function sources(
         workspaceId,
         teamId: 'core-team',
         projects: [
-          { projectId: 'api', writers: [], managerMemberKeys: ['PM@example.com', 'gone@example.com'] },
-          { projectId: 'web', writers: [], managerMemberKeys: ['lead@example.com', 'pm@example.com'] },
+          { projectId: 'api', writers: [{ memberKey: 'dev@example.com' }, { memberKey: 'Api@example.com' }], managerMemberKeys: ['PM@example.com', 'gone@example.com'] },
+          { projectId: 'web', writers: [{ memberKey: 'Dev@example.com' }], managerMemberKeys: ['lead@example.com', 'pm@example.com'] },
         ],
       },
-      { workspaceId, teamId: 'ops-team', projects: [{ projectId: 'ops', writers: [], managerMemberKeys: ['ops@example.com'] }] },
+      { workspaceId, teamId: 'ops-team', projects: [{ projectId: 'ops', writers: [{ memberKey: 'dev@example.com' }], managerMemberKeys: ['ops@example.com'] }] },
     ],
     // `idle-team` has no Projects and no saved workload state, yet its effort still counts.
     listActiveTeamIds: async () => ['ops-team', 'core-team', 'idle-team'],
@@ -83,7 +83,7 @@ function sources(
       }
     },
     // `gone@example.com` left the Workspace.
-    listActiveMemberKeys: async () => ['PM@example.com', 'lead@example.com', 'ops@example.com', 'dev@example.com'],
+    listActiveMemberKeys: async () => ['PM@example.com', 'lead@example.com', 'ops@example.com', 'dev@example.com', 'api@example.com', 'outsider@example.com'],
     ...overrides,
   }
   return { value, inputs }
@@ -150,6 +150,24 @@ describe('createWorkloadOverloadReader', () => {
         managerMemberKeys: ['ops@example.com'],
       },
     ])
+  })
+
+  test('tells only the managers of the Projects the member belongs to', async () => {
+    const over = (memberId: string) => ({
+      memberId,
+      teamIds: ['core-team'],
+      cells: [cell('2026-11-30', 'over', 150, [{ teamId: 'core-team', allocatedMinutes: 3600 }])],
+      capacityMinutes: 2400,
+      allocatedMinutes: 3600,
+      overloaded: true,
+    })
+    const { value } = sources([over('api@example.com'), over('outsider@example.com')])
+
+    const overloads = await createWorkloadOverloadReader(value).listOverloads('workspace-1', new Date('2026-12-02T00:00:00.000Z'))
+
+    // `lead@example.com` manages only `web`, so cannot see `api@example.com`; nobody manages a
+    // Project `outsider@example.com` belongs to.
+    expect(overloads).toEqual([expect.objectContaining({ memberKey: 'api@example.com', managerMemberKeys: ['pm@example.com'] })])
   })
 
   test('skips a Workspace being closed or without Teams', async () => {

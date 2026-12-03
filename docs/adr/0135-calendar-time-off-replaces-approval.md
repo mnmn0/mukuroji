@@ -67,7 +67,7 @@ Team の管理者の「対応待ち」に出す。まだ一度もデプロイし
   読み取る期間は過去 5 週から先 17 週程度に限り、scheduled-jobs の定期 job と本人の「今すぐ読み取る」で更新する。
 - 稼働が 100% を超えた週が新しく出たときだけ、その Team の管理者に「対応待ち」の通知を出す。通知の定期 job が毎日 9 時（日本時間）に
   今週から 4 週分の Workspace 全体の負荷を読み、超過した週ごとに `workload.overloaded` の audit event を1件書く（reason `workload-overload`）。
-  event ID を Workspace・Team・メンバー・週から作るので、同じ週は1回しか届かない。宛先はメンバーがいる Team の Project manager で、
+  event ID を Workspace・Team・メンバー・週から作るので、同じ週は1回しか届かない。宛先はその Team でメンバーが入っている Project の manager（workload 画面で見えるメンバーにそろえる）で、
   予算の閾値通知（ADR 0105）と同じ形にそろえる。状態を別に持たないので、超過が解けて同じ週にまた超えても2回目は届かない。
 
 ## 検討した選択肢
