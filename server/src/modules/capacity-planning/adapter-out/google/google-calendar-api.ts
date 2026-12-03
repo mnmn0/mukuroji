@@ -204,23 +204,26 @@ export class HttpGoogleCalendarApi implements GoogleCalendarApi {
   }
 
   /**
-   * Reads the address of the primary calendar, which is the account's address.
+   * Reads the name of the primary calendar, which Google sets to the account's address. It is read
+   * from the event list, because the granted `calendar.events.readonly` scope does not allow
+   * reading the calendar itself.
    *
    * @param accessToken - Access token.
    * @param deadline - Epoch milliseconds by which Google must answer.
-   * @returns The address.
+   * @returns The name.
    * @throws GoogleCalendarApiError when it cannot be read.
    */
   async readAccountName(accessToken: string, deadline: number): Promise<string> {
-    const response = await this.request(deadline, `${CALENDAR_API}/calendars/primary?fields=id`, {
+    const query = new URLSearchParams({ maxResults: '1', fields: 'summary' })
+    const response = await this.request(deadline, `${CALENDAR_API}/calendars/primary/events?${query.toString()}`, {
       method: 'GET',
       headers: { authorization: `Bearer ${accessToken}` },
     })
     await throwForCalendarStatus(response)
     const body: unknown = await response.json().catch(() => undefined)
-    const id = isRecord(body) && typeof body.id === 'string' ? body.id : undefined
-    if (!id || id.length > 320) throw new GoogleCalendarApiError('failed', 'Google returned no calendar address.')
-    return id
+    const name = isRecord(body) && typeof body.summary === 'string' ? body.summary.trim() : undefined
+    if (!name || name.length > 320) throw new GoogleCalendarApiError('failed', 'Google returned no calendar name.')
+    return name
   }
 
   /**

@@ -26,11 +26,9 @@ describe('DynamoDbGoogleCalendarCredentialRepository', () => {
 
     await repository.save(record, 0)
     await expect(repository.save({ ...record, revision: 2 }, 1)).rejects.toMatchObject({ status: 409, code: 'GoogleCalendarConnectionConflict' })
-    await repository.delete('workspace-1', 'member-1')
 
     expect(inputs[0]).toMatchObject({ ConditionExpression: 'attribute_not_exists(recordKey)', Item: { recordKey: 'GOOGLE_CALENDAR#MEMBER#member-1' } })
     expect(inputs[1]).toMatchObject({ ConditionExpression: 'revision = :expectedRevision', ExpressionAttributeValues: { ':expectedRevision': 1 } })
-    expect(inputs[2]).toEqual({ TableName: 'capacity', Key: { workspaceId: 'workspace-1', recordKey: 'GOOGLE_CALENDAR#MEMBER#member-1' } })
   })
 
   test('reads a stored connection, an empty one, and refuses a malformed item', async () => {

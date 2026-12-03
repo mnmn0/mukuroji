@@ -1,4 +1,4 @@
-import { DeleteCommand, GetCommand, PutCommand, type DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb'
+import { GetCommand, PutCommand, type DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb'
 import { CapacityPlanningError } from '../../capacity-planning'
 import {
   googleCalendarRevisionConflict,
@@ -60,14 +60,6 @@ export class DynamoDbGoogleCalendarCredentialRepository implements GoogleCalenda
       if (isRecord(error) && error.name === 'ConditionalCheckFailedException') throw googleCalendarRevisionConflict()
       throw error
     }
-  }
-
-  /** Deletes a member's record. */
-  async delete(workspaceId: string, memberId: string): Promise<void> {
-    await this.documentClient.send(new DeleteCommand({
-      TableName: this.tableName,
-      Key: { workspaceId, recordKey: `${RECORD_PREFIX}${memberId}` },
-    }))
   }
 }
 

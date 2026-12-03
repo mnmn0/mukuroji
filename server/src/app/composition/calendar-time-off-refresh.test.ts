@@ -78,6 +78,33 @@ describe('createCalendarTimeOffRefreshRun', () => {
     expect(read).toEqual(['workspace-2', 'workspace-2'])
   })
 
+  test('gives each Workspace an equal share of the budget left, so one cannot starve another', async () => {
+    const deadlines: Array<[string, number | undefined]> = []
+    let clock = Date.parse('2026-08-02T00:00:00.000Z')
+    const google = { clientId: 'x.apps.googleusercontent.com', clientSecret: 'secret-value', redirectUri: 'https://example.com/cb', workspaceId: 'workspace-2' }
+    const run = createCalendarTimeOffRefreshRun({
+      outlookConfig: { read: async () => config },
+      googleConfig: { read: async () => google },
+      listMembers: async () => [{ memberKey: 'one', email: 'one@example.com', status: 'active' }],
+      refresher: {
+        refreshMembers: async (workspaceId, _members, options) => {
+          deadlines.push([workspaceId, options?.deadline])
+          // The first Workspace finishes early; the time it leaves goes to the next one.
+          clock += 100
+          return { read: 1, failed: 0, deferred: 0 }
+        },
+      },
+      isWorkspaceActive: async () => true,
+      budgetMs: 1_000,
+      now: () => new Date(clock),
+    })
+
+    await run()
+
+    const start = Date.parse('2026-08-02T00:00:00.000Z')
+    expect(deadlines).toEqual([['workspace-1', start + 500], ['workspace-2', start + 1_000]])
+  })
+
   test('reads nothing until a calendar is registered', async () => {
     const run = createCalendarTimeOffRefreshRun({
       outlookConfig: { read: async () => undefined },
