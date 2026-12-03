@@ -33,5 +33,7 @@ export const planMessages = {
   'plan.pending.move': '{date} に移動',
   'plan.pending.resize': '終了を {date} に',
   'plan.projectRecordsUnavailable': '{count} 件のプロジェクトはベースラインか承認待ちの変更を読めませんでした。',
+  'plan.annotationsLoading': 'WBS・ベースライン・承認待ちの変更を読み込んでいます…',
+  'plan.baselineRange': 'ベースライン: {range}',
   'plan.hierarchyUnavailable': 'WBS を読めなかったチームがあります。そのタスクは日付順に並べています。',
 } as const

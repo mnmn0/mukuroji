@@ -79,6 +79,8 @@ export type PlanRowsState = {
   failedProjectCount: number
   /** Whether the hierarchy of some Team could not be read; those lines show no WBS number. */
   hierarchyUnavailable: boolean
+  /** Whether the WBS, baselines, or pending changes are still loading while the lines are shown. */
+  annotationsLoading: boolean
   /** Reads the Work Items and their annotations again. */
   retry: () => void
 }
@@ -138,7 +140,8 @@ export function createPlanRows(sources: PlanRowSources): PlanRow[] {
     return {
       workItem,
       depth: sources.keepsHierarchy && node && parentShown ? node.depth : 0,
-      pendingChanges: (pendingByWorkItem.get(key) ?? []).map((change) => ({
+      // A change request belongs to one Project, so it shows only while the Work Item is still there.
+      pendingChanges: (pendingByWorkItem.get(createProjectWorkItemKey(workItem.teamId, workItem.assignedProjectId, workItem.id)) ?? []).map((change) => ({
         ...change,
         ...withProposedRange(planned, change),
       })),
@@ -234,6 +237,18 @@ function createWorkItemKey(teamId: string, workItemId: string): string {
 }
 
 /**
+ * Creates the key of a Work Item as seen from one Project.
+ *
+ * @param teamId - Team that owns the Work Item.
+ * @param projectId - Project the Work Item belongs to, or undefined when it has none.
+ * @param workItemId - Team-local Work Item ID.
+ * @returns A key that differs per Project.
+ */
+function createProjectWorkItemKey(teamId: string, projectId: string | undefined, workItemId: string): string {
+  return JSON.stringify([teamId, projectId ?? null, workItemId])
+}
+
+/**
  * Reads the range a Work Item is planned on now; a deadline alone is a one-day range.
  *
  * @param workItem - Work Item to read.
@@ -262,7 +277,7 @@ function resolveBaselineRange(entry: ProjectScheduleBaselineEntry | undefined): 
  * Gathers the schedule changes of open change requests that have no decision yet.
  *
  * @param raidEntriesByProject - Project log entries keyed by Team-qualified Project.
- * @returns Pending changes keyed by Team-qualified Work Item.
+ * @returns Pending changes keyed by {@link createProjectWorkItemKey}.
  */
 function collectPendingChanges(
   raidEntriesByProject: ReadonlyMap<string, readonly ProjectRaidEntry[]> | undefined,
@@ -274,7 +289,7 @@ function collectPendingChanges(
     for (const entry of entries) {
       if (entry.kind !== 'change-request' || entry.status !== 'open' || entry.decision) continue
       for (const change of entry.scheduleChanges ?? []) {
-        const key = createWorkItemKey(project.teamId, change.workItemId)
+        const key = createProjectWorkItemKey(project.teamId, project.projectId, change.workItemId)
         const list = changes.get(key) ?? []
         list.push({
           changeRequestId: entry.id,

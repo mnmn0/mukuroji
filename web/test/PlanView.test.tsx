@@ -116,6 +116,15 @@ describe('plan rows', () => {
     ])
   })
 
+  test('keeps a change request on its own Project after the Work Item moved to another one', () => {
+    const rows = createPlanRows({
+      workItems: [{ ...build, assignedProjectId: 'beta' }],
+      keepsHierarchy: true,
+      raidEntriesByProject: new Map([[createPlanProjectKey('core', 'alpha'), [changeRequest]]]),
+    })
+    expect(rows[0]?.pendingChanges).toEqual([])
+  })
+
   test('does not indent a child whose parent is not in the plan', () => {
     const rows = createPlanRows({ workItems: [build], hierarchyByTeam, keepsHierarchy: true })
     expect(rows[0]?.depth).toBe(0)
@@ -163,6 +172,7 @@ describe('PlanView', () => {
       error: undefined,
       failedProjectCount: 0,
       hierarchyUnavailable: false,
+      annotationsLoading: false,
       retry: () => undefined,
       ...overrides,
     }
@@ -203,6 +213,8 @@ describe('PlanView', () => {
     expect(html.match(/data-testid="plan-bar-pending"/g)).toHaveLength(1)
     expect(html).toContain('承認待ち: 12/10 に移動')
     expect(html).toContain('ベースラインから +3 日')
+    // The bars are hidden from screen readers, so the baseline range is read out as text.
+    expect(html).toContain('<span class="sr-only">ベースライン: 12/7–12/15</span>')
   })
 
   test('hides the scope switch on a Project plan tab', () => {
@@ -215,6 +227,9 @@ describe('PlanView', () => {
     expect(render(planState({ error: new Error('x') }))).toContain('data-testid="plan-error"')
     expect(render(planState({ failedProjectCount: 2 }))).toContain('2 件のプロジェクトはベースラインか承認待ちの変更を読めませんでした。')
     expect(render(planState({ hierarchyUnavailable: true }))).toContain('data-testid="plan-hierarchy-unavailable"')
+    // Lines show before their WBS, baseline, and pending changes arrive, and say so.
+    expect(render(planState({ annotationsLoading: true }))).toContain('data-testid="plan-annotations-loading"')
+    expect(render(planState())).not.toContain('data-testid="plan-annotations-loading"')
     // A partial failure keeps the lines and offers a retry, not only a full failure.
     expect(render(planState({ hierarchyUnavailable: true })).match(/再読み込み/g)).toHaveLength(1)
     expect(render(planState({ failedProjectCount: 1 })).match(/再読み込み/g)).toHaveLength(1)

@@ -78,6 +78,7 @@ export function usePlanRows(
     error: workItemsQuery.error,
     failedProjectCount: projectRecords.error ? projects.length : projectRecords.data?.failedCount ?? 0,
     hierarchyUnavailable: Boolean(hierarchies.error) || (hierarchies.data?.errorsByTeam.size ?? 0) > 0,
+    annotationsLoading: hierarchies.isLoading || projectRecords.isLoading,
     retry: () => {
       void workItemsQuery.mutate()
       void hierarchies.mutate()

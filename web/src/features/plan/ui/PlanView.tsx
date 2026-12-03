@@ -174,6 +174,11 @@ export function PlanView({
           </button>
         </div>
       ) : null}
+      {plan.annotationsLoading && !plan.isLoading && !plan.error && plan.rows.length > 0 ? (
+        <p className="text-app-meta text-[var(--workbench-muted)]" data-testid="plan-annotations-loading" role="status">
+          {t('plan.annotationsLoading')}
+        </p>
+      ) : null}
       {plan.error ? (
         <div
           className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-[var(--workbench-danger-border)] bg-[var(--workbench-danger-surface)] px-4 py-2 text-app-meta text-[var(--workbench-danger)]"
@@ -321,36 +326,42 @@ type PlanTrackProps = {
 function PlanTrack({ row, timeline, today, t }: PlanTrackProps) {
   const todayInWindow = today >= timeline.startDate && today <= timeline.endDate
   return (
-    <span aria-hidden="true" className="relative block h-7 max-[980px]:h-4" data-testid="plan-track">
-      {todayInWindow ? (
-        <span
-          className="absolute inset-y-0 w-px bg-[var(--workbench-border-strong)]"
-          style={{ left: `${placePlanBar({ startDate: today, endDate: today }, timeline).left}%` }}
-          title={t('plan.today')}
-        />
-      ) : null}
-      {row.pendingChanges.map((change) => change.proposed ? (
-        <span
-          className="absolute top-0.5 h-3.5 rounded-sm border border-dashed border-[var(--workbench-primary)] bg-[var(--workbench-primary-surface)] max-[980px]:h-2.5"
-          data-testid="plan-bar-pending"
-          key={`${change.changeRequestId}:${change.type}`}
-          style={barStyle(change.proposed, timeline)}
-        />
-      ) : null)}
-      {row.planned ? (
-        <span
-          className="absolute top-1 h-2.5 rounded-sm bg-[var(--workbench-text)] max-[980px]:top-0.5 max-[980px]:h-1.5"
-          data-testid="plan-bar-planned"
-          style={barStyle(row.planned, timeline)}
-        />
-      ) : null}
+    <span className="block">
+      {/* The bars are drawn only; the baseline range is read out here. */}
       {row.baseline ? (
-        <span
-          className="absolute bottom-1 h-1 rounded-sm bg-[var(--workbench-muted-soft)] max-[980px]:bottom-0"
-          data-testid="plan-bar-baseline"
-          style={barStyle(row.baseline, timeline)}
-        />
+        <span className="sr-only">{t('plan.baselineRange').replace('{range}', formatRange(row.baseline))}</span>
       ) : null}
+      <span aria-hidden="true" className="relative block h-7 max-[980px]:h-4" data-testid="plan-track">
+        {todayInWindow ? (
+          <span
+            className="absolute inset-y-0 w-px bg-[var(--workbench-border-strong)]"
+            style={{ left: `${placePlanBar({ startDate: today, endDate: today }, timeline).left}%` }}
+            title={t('plan.today')}
+          />
+        ) : null}
+        {row.pendingChanges.map((change) => change.proposed ? (
+          <span
+            className="absolute top-0.5 h-3.5 rounded-sm border border-dashed border-[var(--workbench-primary)] bg-[var(--workbench-primary-surface)] max-[980px]:h-2.5"
+            data-testid="plan-bar-pending"
+            key={`${change.changeRequestId}:${change.type}`}
+            style={barStyle(change.proposed, timeline)}
+          />
+        ) : null)}
+        {row.planned ? (
+          <span
+            className="absolute top-1 h-2.5 rounded-sm bg-[var(--workbench-text)] max-[980px]:top-0.5 max-[980px]:h-1.5"
+            data-testid="plan-bar-planned"
+            style={barStyle(row.planned, timeline)}
+          />
+        ) : null}
+        {row.baseline ? (
+          <span
+            className="absolute bottom-1 h-1 rounded-sm bg-[var(--workbench-muted-soft)] max-[980px]:bottom-0"
+            data-testid="plan-bar-baseline"
+            style={barStyle(row.baseline, timeline)}
+          />
+        ) : null}
+      </span>
     </span>
   )
 }

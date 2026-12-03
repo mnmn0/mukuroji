@@ -21,6 +21,7 @@ const meta = {
       error: undefined,
       failedProjectCount: 0,
       hierarchyUnavailable: false,
+      annotationsLoading: false,
       retry: fn(),
     },
     projects: [{ id: 'refero', name: 'Refero' }, { id: 'product-roadmap', name: 'プロダクトロードマップ' }],
@@ -70,5 +71,5 @@ export const Phone: Story = {
 
 /** Nothing in the scope. */
 export const Empty: Story = {
-  args: { plan: { rows: [], isLoading: false, error: undefined, failedProjectCount: 0, hierarchyUnavailable: false, retry: fn() } },
+  args: { plan: { rows: [], isLoading: false, error: undefined, failedProjectCount: 0, hierarchyUnavailable: false, annotationsLoading: false, retry: fn() } },
 }

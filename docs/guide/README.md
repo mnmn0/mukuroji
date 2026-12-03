@@ -31,7 +31,7 @@ mukuroji は、社内のプロジェクトを WBS で管理し、週次の進捗
 | Project を作って WBS を組む | [PM ガイド 1〜4](pm.md#1-project-を作る) |
 | 週次の近況を報告する | [PM ガイド 7](pm.md#7-毎週近況を公開する) |
 | 自分のタスクを進める | [メンバーガイド](member.md#ホーム) |
-| 複数の Project の Work Item をまとめて見る | [メンバーガイド](member.md#work-item-一覧) |
+| 複数の Project の Work Item をまとめて見る | [メンバーガイド](member.md#タスク) |
 | 作業時間を記録・提出する | [メンバーガイド](member.md#工数を記録する) |
 | メンバーを招待する | [管理者ガイド](admin.md#メンバーを招待する外す) |
 | 状態の流れや入力項目を変える | [管理者ガイド](admin.md#work-item-の設定ワークフローとフィールド) |
