@@ -9617,9 +9617,10 @@ test.describe('authenticated task page', () => {
     await page.goto('/dashboard')
     const requestCounts = getMockRequestCounts(page)
 
+    // The sidebar's Tasks opens the plan (#866); the Team's Work Item list stays at its own URL.
     await page.getByLabel('メインサイドバー').getByRole('button', { name: 'タスク', exact: true }).first().click()
-
-    await expect(page).toHaveURL('/teams/core-team/issues')
+    await expect(page).toHaveURL('/teams/core-team/tasks')
+    await page.goto('/teams/core-team/issues')
     await expect(page.getByTestId('team-issues-heading')).toHaveText('コアチーム')
     await expect(page.getByTestId('issue-row-wireframe')).toBeVisible()
 

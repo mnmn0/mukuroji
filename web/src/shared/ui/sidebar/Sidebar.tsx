@@ -90,7 +90,7 @@ export type SidebarNavId = 'home' | 'ask' | 'reports' | 'help' | 'settings'
 /**
  * チーム配下で選択できる固定ビューです。
  */
-export type SidebarTeamViewId = 'overview' | 'triage' | 'factory' | 'issues' | 'timesheet' | 'decisions' | 'projects' | 'members'
+export type SidebarTeamViewId = 'overview' | 'triage' | 'factory' | 'tasks' | 'timesheet' | 'decisions' | 'projects' | 'members'
 
 /**
  * 新規作成モーダルで選択できる作成対象です。
@@ -1137,7 +1137,7 @@ export function Sidebar({
                           className={`flex min-h-9 w-full items-center gap-2 rounded-md px-2 text-left text-sm transition hover:bg-[var(--workbench-primary-surface)] ${team.id === currentTeam.id ? 'bg-[var(--workbench-sidebar-active)] font-semibold' : ''}`}
                           key={team.id}
                           onClick={() => {
-                            updateActiveTeamView(team.id, 'issues')
+                            updateActiveTeamView(team.id, 'tasks')
                             setIsTeamSwitcherOpen(false)
                             setTeamSearchQuery('')
                             window.requestAnimationFrame(() => {
@@ -1175,12 +1175,12 @@ export function Sidebar({
                 ) : null}
                 <div className="mt-0.5 space-y-0.5" data-testid={`sidebar-team-${currentTeam.id}`}>
                   <NavButton
-                    active={isTeamViewActive('issues')}
+                    active={isTeamViewActive('tasks')}
                     collapsed={isCollapsed}
                     icon={ListIcon}
                     label={resolvedLabels.issues}
                     unreadCount={resolvedLabels.unreadCount}
-                    onClick={() => updateActiveTeamView(currentTeam.id, 'issues')}
+                    onClick={() => updateActiveTeamView(currentTeam.id, 'tasks')}
                   />
                   <NavButton
                     active={isTeamViewActive('triage')}

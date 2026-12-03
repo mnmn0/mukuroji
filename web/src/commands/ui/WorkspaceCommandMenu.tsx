@@ -229,7 +229,6 @@ export function WorkspaceCommandMenu({
 
   const navigationItems = useMemo<CommandMenuItem[]>(() => [
     { id: 'nav-home', label: t('sidebar.nav.home'), path: '/home' },
-    { id: 'nav-work-items', label: t('sidebar.nav.workItems'), path: '/work-items' },
     { id: 'nav-ask', label: t('sidebar.nav.ask'), path: '/ask' },
     { id: 'nav-requests', label: t('sidebar.nav.requests'), path: '/requests' },
     { id: 'nav-my-requests', label: t('requests.mine.title'), path: '/my-requests' },
@@ -239,7 +238,6 @@ export function WorkspaceCommandMenu({
     { id: 'nav-updates', label: t('sidebar.nav.updates'), path: '/updates' },
     { id: 'nav-search', label: t('search.title'), path: '/search' },
     { id: 'nav-dashboard', label: t('sidebar.nav.dashboard'), path: '/dashboard' },
-    { id: 'nav-planning', label: t('sidebar.nav.planning'), path: '/planning/timeline' },
     { id: 'nav-reports', label: t('sidebar.nav.reports'), path: '/reports' },
   ], [t])
   const createPath = createQuickCreatePath(currentLocation)
