@@ -13036,6 +13036,24 @@ test.describe('authenticated task page', () => {
     await expect(teamCalendar.getByTestId('work-calendar-preview')).toBeEnabled()
   })
 
+  test('Issue #874: ヘルプは役割ごとに画面への 1 行のリンクを並べ、スマホ幅でも横にはみ出さない', async ({ page }) => {
+    await page.goto('/help')
+    const member = page.getByTestId('help-role-member')
+    await expect(member).toContainText('メンバー')
+    await expect(page.getByTestId('help-role-pm')).toBeVisible()
+    await expect(page.getByTestId('help-role-admin')).toBeVisible()
+    await expect(page.getByTestId('help-trouble-notifications')).toHaveAttribute('href', /docs\/guide\/member\.md#/)
+    await expect(page.getByTestId('web-build')).toBeVisible()
+
+    await page.setViewportSize({ width: 390, height: 844 })
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true)
+    await page.getByTestId('help-role-link-admin').click()
+    await expect(page.getByTestId('help-role-admin')).toBeInViewport()
+
+    await page.getByTestId('help-screen-member-home').click()
+    await expect(page).toHaveURL('/home')
+  })
+
   test('Issue #874: スマホ幅では設定のナビを横に並べ、どの区分にも移れる', async ({ page }) => {
     await page.setViewportSize({ width: 390, height: 844 })
     await page.goto('/settings')
