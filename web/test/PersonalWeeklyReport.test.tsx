@@ -223,6 +223,20 @@ describe('reconcileWeeklyReportEditor', () => {
     expect(next.base.revisions).toEqual({ 'core-team': 2, 'dev-team': 2 })
   })
 
+  test('takes notes another tab saves back to this editor\'s earlier save for a save elsewhere', () => {
+    const first = reconcileWeeklyReportEditor(undefined, reads([1, 'A', '2026-11-13T09:00:00.000Z'], [1, 'A', '2026-11-13T09:00:00.000Z']))
+    const sent = { issues: '', reflection: 'B' }
+    const own = reconcileWeeklyReportEditor({ ...first, sent, notes: sent }, reads([2, 'B', '2026-11-13T10:00:00.000Z'], [2, 'B', '2026-11-13T10:00:00.000Z']))
+    const followed = reconcileWeeklyReportEditor(own, reads([3, 'C', '2026-11-13T11:00:00.000Z'], [3, 'C', '2026-11-13T11:00:00.000Z']))
+    expect(followed.notes.reflection).toBe('C')
+    expect(followed.sent).toBeUndefined()
+    const typing = { ...followed, notes: { issues: '', reflection: 'D' } }
+    const restored = reconcileWeeklyReportEditor(typing, reads([4, 'B', '2026-11-13T12:00:00.000Z'], [4, 'B', '2026-11-13T12:00:00.000Z']))
+    // The typed notes stay tied to the revisions they started from, so the member chooses.
+    expect(restored.notes.reflection).toBe('D')
+    expect(restored.base.revisions).toEqual({ 'core-team': 3, 'dev-team': 3 })
+  })
+
   test('keeps typed notes across a reread of the same revisions', () => {
     const first = reconcileWeeklyReportEditor(undefined, reads([1, 'Mine', '2026-11-13T09:00:00.000Z'], [1, 'Mine', '2026-11-13T09:00:00.000Z']))
     const typing = { ...first, notes: { issues: 'Blocked', reflection: 'Mine' } }

@@ -25,7 +25,10 @@ export type WeeklyReportEditorState = {
    * so a failed read is never taken for a Team without notes.
    */
   known: MyWeekReportReads
-  /** Notes of this editor's latest save, so the reads it produced are not taken for a save elsewhere. */
+  /**
+   * Notes of this editor's latest save, so the reads it produced are not taken for a save
+   * elsewhere; dropped once the editor follows a save made elsewhere.
+   */
   sent?: PersonalWeeklyReportNotes
 }
 
@@ -95,7 +98,9 @@ export function reconcileWeeklyReportEditor(state: WeeklyReportEditorState | und
   // No unsaved changes, or the save that produced these revisions was this editor's own.
   if (ownSave || sameWeeklyReportNotes(state.notes, state.base.notes) || sameWeeklyReportNotes(state.notes, saved.notes)) {
     const notes = ownSave || sameWeeklyReportNotes(state.notes, saved.notes) ? state.notes : saved.notes
-    return { notes, base: saved, seen: reads, known, ...(state.sent ? { sent: state.sent } : {}) }
+    // Once the base follows a save made elsewhere, this editor's earlier save is history: keeping
+    // it would take that tab restoring the same notes later for this editor's own save.
+    return { notes, base: saved, seen: reads, known, ...(ownSave && state.sent ? { sent: state.sent } : {}) }
   }
   return { ...state, seen: reads, known }
 }
