@@ -293,9 +293,6 @@ export class GoogleCalendarConnectionService {
       accountName,
       connectedAt: this.now().toISOString(),
     }
-    // A new account replaces the old one: its events are dropped and reads of it still in flight
-    // are fenced, so the old calendar's time off is not counted under the new account.
-    if (record.credential) await this.ports.timeOff.forgetSource(workspaceId, memberId, 'google-calendar')
     // The account is saved only over the record this attempt used up. A disconnect or a new
     // attempt while Google answered changed it, and this attempt must not connect the member again.
     try {
@@ -305,6 +302,9 @@ export class GoogleCalendarConnectionService {
       await this.revokeQuietly(tokens.refreshToken, deadline)
       throw new CapacityPlanningError(409, 'GoogleCalendarConnectionSuperseded', 'The Google Calendar connection changed while it was being completed. Try again.')
     }
+    // Only an attempt that did replace the account drops the old account's events and fences its
+    // reads still in flight, so a superseded attempt never touches the current account's events.
+    if (record.credential) await this.ports.timeOff.forgetSource(workspaceId, memberId, 'google-calendar')
     return { connected: true }
   }
 
