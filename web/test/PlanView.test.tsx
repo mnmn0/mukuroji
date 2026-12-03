@@ -161,7 +161,7 @@ describe('PlanView', () => {
       }),
       isLoading: false,
       error: undefined,
-      failedChangeRequestProjectCount: 0,
+      failedProjectCount: 0,
       hierarchyUnavailable: false,
       retry: () => undefined,
       ...overrides,
@@ -213,10 +213,10 @@ describe('PlanView', () => {
     expect(render(planState({ rows: [], isLoading: true }))).toContain('data-testid="plan-loading"')
     expect(render(planState({ rows: [] }))).toContain('この範囲のタスクはありません。')
     expect(render(planState({ error: new Error('x') }))).toContain('data-testid="plan-error"')
-    expect(render(planState({ failedChangeRequestProjectCount: 2 }))).toContain('2 件のプロジェクトは承認待ちの変更を読めませんでした。')
+    expect(render(planState({ failedProjectCount: 2 }))).toContain('2 件のプロジェクトはベースラインか承認待ちの変更を読めませんでした。')
     expect(render(planState({ hierarchyUnavailable: true }))).toContain('data-testid="plan-hierarchy-unavailable"')
     // A partial failure keeps the lines and offers a retry, not only a full failure.
     expect(render(planState({ hierarchyUnavailable: true })).match(/再読み込み/g)).toHaveLength(1)
-    expect(render(planState({ failedChangeRequestProjectCount: 1 })).match(/再読み込み/g)).toHaveLength(1)
+    expect(render(planState({ failedProjectCount: 1 })).match(/再読み込み/g)).toHaveLength(1)
   })
 })

@@ -131,7 +131,7 @@ test('Issue #866: shows the WBS, baseline, and changes awaiting approval on one 
   await expect(build.getByTestId('plan-bar-planned')).toHaveCount(1)
   await expect(build.getByTestId('plan-bar-baseline')).toHaveCount(1)
   await expect(build.getByTestId('plan-bar-pending')).toHaveCount(1)
-  await expect(page.getByTestId('plan-change-requests-unavailable')).toHaveText('1 件のプロジェクトは承認待ちの変更を読めませんでした。')
+  await expect(page.getByTestId('plan-project-records-unavailable')).toContainText('1 件のプロジェクトはベースラインか承認待ちの変更を読めませんでした。')
   await page.screenshot({ path: test.info().outputPath('plan-team.png'), fullPage: true })
 
   await page.getByTestId('plan-scope-project').click()

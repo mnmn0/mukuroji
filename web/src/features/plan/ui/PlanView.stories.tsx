@@ -19,7 +19,7 @@ const meta = {
       rows: planRowFixtures,
       isLoading: false,
       error: undefined,
-      failedChangeRequestProjectCount: 0,
+      failedProjectCount: 0,
       hierarchyUnavailable: false,
       retry: fn(),
     },
@@ -70,5 +70,5 @@ export const Phone: Story = {
 
 /** Nothing in the scope. */
 export const Empty: Story = {
-  args: { plan: { rows: [], isLoading: false, error: undefined, failedChangeRequestProjectCount: 0, hierarchyUnavailable: false, retry: fn() } },
+  args: { plan: { rows: [], isLoading: false, error: undefined, failedProjectCount: 0, hierarchyUnavailable: false, retry: fn() } },
 }

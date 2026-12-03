@@ -34,6 +34,6 @@ export const planMessages = {
   'plan.pending.badge': 'Awaiting approval',
   'plan.pending.move': 'Move to {date}',
   'plan.pending.resize': 'End on {date}',
-  'plan.changeRequestsUnavailable': 'Changes awaiting approval could not be read for {count} Projects.',
+  'plan.projectRecordsUnavailable': 'The baseline or changes awaiting approval could not be read for {count} Projects.',
   'plan.hierarchyUnavailable': 'The WBS of some Teams could not be read. Their tasks are sorted by date.',
 } as const satisfies Record<keyof typeof japanesePlanMessages, string>

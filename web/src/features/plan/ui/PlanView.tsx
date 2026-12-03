@@ -158,9 +158,9 @@ export function PlanView({
       {onScopeChange && projects.length === 0 ? (
         <p className="text-app-meta text-[var(--workbench-muted)]" data-testid="plan-no-projects">{t('plan.noProjects')}</p>
       ) : null}
-      {plan.failedChangeRequestProjectCount > 0 ? (
-        <div className="flex flex-wrap items-center gap-2 text-app-meta text-[var(--workbench-muted)]" data-testid="plan-change-requests-unavailable" role="status">
-          <span>{t('plan.changeRequestsUnavailable').replace('{count}', String(plan.failedChangeRequestProjectCount))}</span>
+      {plan.failedProjectCount > 0 ? (
+        <div className="flex flex-wrap items-center gap-2 text-app-meta text-[var(--workbench-muted)]" data-testid="plan-project-records-unavailable" role="status">
+          <span>{t('plan.projectRecordsUnavailable').replace('{count}', String(plan.failedProjectCount))}</span>
           <button className="min-h-[44px] px-3 font-semibold text-[var(--workbench-text)]" onClick={plan.retry} type="button">
             {t('plan.retry')}
           </button>

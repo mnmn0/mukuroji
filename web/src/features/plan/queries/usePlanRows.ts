@@ -3,20 +3,27 @@ import { useMemo } from 'react'
 import useSWR from 'swr'
 import { useWorkspaceWorkItems } from '../../../issues/queries/useWorkItems'
 import { getProjectRaidLog } from '../../../projects/api/raidLog'
-import { collectWorkItemBaselineProjects, type WorkItemBaselineProject } from '../../../work-items/model/workItemScheduleBaselines'
+import { getProjectScheduleBaseline } from '../../../work-items/api/scheduleBaseline'
+import {
+  collectWorkItemBaselineProjects,
+  createWorkItemBaselineLookup,
+  type WorkItemBaselineProject,
+  type WorkItemBaselineProjectResult,
+} from '../../../work-items/model/workItemScheduleBaselines'
 import { useTeamWorkItemHierarchies } from '../../../work-items/queries/useTeamWorkItemHierarchies'
-import { useWorkItemScheduleBaselines } from '../../../work-items/queries/useWorkItemScheduleBaselines'
 import { createPlanProjectKey, createPlanRows, type PlanRowsState, type PlanScope } from '../model/planRows'
 
-/** Project log entries of the plan's Projects, and how many Projects could not be read. */
-type PlanRaidLogs = {
-  /** Entries keyed by {@link createPlanProjectKey}. */
+/** Baselines and Project log entries of the plan's Projects, and how many Projects failed. */
+type PlanProjectRecords = {
+  /** Active baseline of each Project whose baseline could be read. */
+  baselines: WorkItemBaselineProjectResult[]
+  /** Log entries keyed by {@link createPlanProjectKey}. */
   entriesByProject: ReadonlyMap<string, readonly ProjectRaidEntry[]>
-  /** Projects whose log the viewer could not read. */
+  /** Projects whose baseline or log could not be read. */
   failedCount: number
 }
 
-const emptyRaidLogs: PlanRaidLogs = { entriesByProject: new Map(), failedCount: 0 }
+const emptyEntries: ReadonlyMap<string, readonly ProjectRaidEntry[]> = new Map()
 
 /**
  * Loads the Work Items of a plan scope with their WBS place, baseline, and pending changes.
@@ -41,37 +48,40 @@ export function usePlanRows(
   const workItems = workItemsQuery.data
   const teamIds = useMemo(() => [...new Set((workItems ?? []).map((item) => item.teamId))], [workItems])
   const hierarchies = useTeamWorkItemHierarchies(accessToken, teamIds, enabled)
-  const baselineFor = useWorkItemScheduleBaselines(accessToken, workItems ?? [], enabled)
-  // Every Project is read, not only the first ones the baseline lookup is capped at, so no line
-  // silently misses a pending change.
+  // Every Project is read, not only the first ones the shared baseline lookup is capped at, so
+  // no line silently misses its baseline or a pending change.
   const projects = useMemo(
     () => collectWorkItemBaselineProjects(workItems ?? [], Number.POSITIVE_INFINITY),
     [workItems],
   )
   const projectsKey = JSON.stringify(projects.map((project) => [project.teamId, project.projectId]))
-  const raidLogs = useSWR(
-    enabled && accessToken && projects.length > 0 ? ['plan-raid-logs', accessToken, projectsKey] as const : null,
-    ([, token]) => readRaidLogs(token, projects),
+  const projectRecords = useSWR(
+    enabled && accessToken && projects.length > 0 ? ['plan-project-records', accessToken, projectsKey] as const : null,
+    ([, token]) => readProjectRecords(token, projects),
     { shouldRetryOnError: false },
+  )
+  const baselineFor = useMemo(
+    () => projectRecords.data ? createWorkItemBaselineLookup(projectRecords.data.baselines) : undefined,
+    [projectRecords.data],
   )
   const rows = useMemo(() => createPlanRows({
     workItems: workItems ?? [],
     keepsHierarchy: scope.kind !== 'mine',
     ...(hierarchies.data ? { hierarchyByTeam: hierarchies.data.nodesByTeam } : {}),
     ...(baselineFor ? { baselineFor } : {}),
-    raidEntriesByProject: (raidLogs.data ?? emptyRaidLogs).entriesByProject,
-  }), [baselineFor, hierarchies.data, raidLogs.data, scope.kind, workItems])
+    raidEntriesByProject: projectRecords.data?.entriesByProject ?? emptyEntries,
+  }), [baselineFor, hierarchies.data, projectRecords.data, scope.kind, workItems])
 
   return {
     rows,
     isLoading: Boolean(workItemsQuery.key) && workItemsQuery.isLoading,
     error: workItemsQuery.error,
-    failedChangeRequestProjectCount: raidLogs.error ? projects.length : raidLogs.data?.failedCount ?? 0,
+    failedProjectCount: projectRecords.error ? projects.length : projectRecords.data?.failedCount ?? 0,
     hierarchyUnavailable: Boolean(hierarchies.error) || (hierarchies.data?.errorsByTeam.size ?? 0) > 0,
     retry: () => {
       void workItemsQuery.mutate()
       void hierarchies.mutate()
-      void raidLogs.mutate()
+      void projectRecords.mutate()
     },
   }
 }
@@ -96,27 +106,32 @@ function createPlanFilter(scope: PlanScope, includeCompleted: boolean): Workspac
 }
 
 /**
- * Reads the Project logs that may hold pending change requests; a log the viewer cannot read is
- * counted and skipped.
+ * Reads the active baseline and the log of each Project. A Project whose baseline or log the
+ * viewer cannot read is counted, and its readable half is still used.
  *
  * @param accessToken - Bearer token of the current session.
  * @param projects - Team-qualified Projects to read.
- * @returns The entries of each readable log and the number of failed reads.
+ * @returns The readable baselines and log entries, and the number of Projects with a failed read.
  */
-async function readRaidLogs(
+async function readProjectRecords(
   accessToken: string,
   projects: readonly WorkItemBaselineProject[],
-): Promise<PlanRaidLogs> {
-  const settled = await Promise.allSettled(projects.map((project) =>
-    getProjectRaidLog(accessToken, project.teamId, project.projectId)))
+): Promise<PlanProjectRecords> {
+  const settled = await Promise.all(projects.map((project) => Promise.allSettled([
+    getProjectScheduleBaseline(project.teamId, project.projectId, accessToken),
+    getProjectRaidLog(accessToken, project.teamId, project.projectId),
+  ] as const)))
+  const baselines: WorkItemBaselineProjectResult[] = []
   const entriesByProject = new Map<string, readonly ProjectRaidEntry[]>()
   let failedCount = 0
-  for (const result of settled) {
-    if (result.status === 'fulfilled') {
-      entriesByProject.set(createPlanProjectKey(result.value.teamId, result.value.projectId), result.value.entries)
-    } else {
-      failedCount += 1
+  settled.forEach(([baseline, log], index) => {
+    const project = projects[index]
+    if (!project) return
+    if (baseline.status === 'fulfilled') baselines.push({ ...project, baseline: baseline.value.baseline })
+    if (log.status === 'fulfilled') {
+      entriesByProject.set(createPlanProjectKey(project.teamId, project.projectId), log.value.entries)
     }
-  }
-  return { entriesByProject, failedCount }
+    if (baseline.status === 'rejected' || log.status === 'rejected') failedCount += 1
+  })
+  return { baselines, entriesByProject, failedCount }
 }

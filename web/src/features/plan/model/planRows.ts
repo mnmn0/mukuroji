@@ -75,8 +75,8 @@ export type PlanRowsState = {
   isLoading: boolean
   /** Error of the Work Item request, if it failed. */
   error: unknown
-  /** Projects whose pending changes could not be read; their lines show no pending change. */
-  failedChangeRequestProjectCount: number
+  /** Projects whose baseline or pending changes could not be read; their lines may lack them. */
+  failedProjectCount: number
   /** Whether the hierarchy of some Team could not be read; those lines show no WBS number. */
   hierarchyUnavailable: boolean
   /** Reads the Work Items and their annotations again. */
