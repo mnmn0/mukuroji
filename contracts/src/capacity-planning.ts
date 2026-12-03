@@ -368,6 +368,11 @@ export type WorkloadSnapshot = {
   redactedAssignmentCount: number
   /** Number of requests hidden by confidential visibility. */
   redactedRequestCount: number
+  /**
+   * Minutes of each visible request, by request id, that no active assignment covers yet. It counts
+   * confidential assignments the viewer cannot see, so a shortage is not overstated, without naming them.
+   */
+  unassignedRequestMinutes?: Record<string, number>
   /** Team-level optimistic concurrency revision. */
   revision: number
   /** Snapshot creation timestamp. */

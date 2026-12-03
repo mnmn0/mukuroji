@@ -35,6 +35,10 @@ export type TeamCapacityViewProps = {
   onChangeAssignmentStatus: (assignmentId: string, status: ResourceAssignmentStatus) => void
   /** Reads the workload again. */
   onRetry: () => void
+  /** Projects whose member list failed to load, so members without a schedule may be missing. */
+  directoryFailedCount?: number
+  /** Reads the Project member lists again. */
+  onRetryDirectory?: () => void
   /** Localized message resolver. */
   t: (key: MessageKey) => string
 }
@@ -47,7 +51,7 @@ export type TeamCapacityViewProps = {
  * @returns The Team member screen body.
  */
 export function TeamCapacityView(props: TeamCapacityViewProps) {
-  const { error, isLoading, mutationError, onRetry, overview, t } = props
+  const { directoryFailedCount = 0, error, isLoading, mutationError, onRetry, onRetryDirectory, overview, t } = props
   return (
     <div className="mx-auto grid w-full max-w-[1120px] gap-6" data-testid="team-capacity">
       {error ? (
@@ -59,6 +63,20 @@ export function TeamCapacityView(props: TeamCapacityViewProps) {
           <button className="min-h-11 rounded-md border border-[var(--workbench-danger-border)] px-3 text-app-meta font-semibold" type="button" onClick={onRetry}>
             {t('workload.retry')}
           </button>
+        </div>
+      ) : null}
+      {directoryFailedCount > 0 ? (
+        <div
+          className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-[var(--workbench-warning-border)] bg-[var(--workbench-warning-surface)] px-4 py-3 text-app-body font-semibold text-[var(--workbench-warning)]"
+          data-testid="team-capacity-directory-error"
+          role="alert"
+        >
+          <span>{t('workload.team.directoryError').replace('{count}', String(directoryFailedCount))}</span>
+          {onRetryDirectory ? (
+            <button className="min-h-11 rounded-md border border-[var(--workbench-warning-border)] px-3 text-app-meta font-semibold" type="button" onClick={onRetryDirectory}>
+              {t('workload.retry')}
+            </button>
+          ) : null}
         </div>
       ) : null}
       {mutationError ? (
@@ -220,25 +238,29 @@ function ImpactRow(props: TeamCapacityViewProps & {
       <p className={`text-app-body ${isOver ? 'font-semibold text-[var(--workbench-danger)]' : 'text-[var(--workbench-muted)]'}`}>
         {effect.replace('{weeks}', weekLabels)}
       </p>
-      {impact.kind === 'tentative' && canManage ? (
+      {impact.kind === 'tentative' ? (
         <div className="flex flex-wrap gap-2">
           <span className="self-center text-app-meta text-[var(--workbench-muted)]">{assignmentLabel(impact.assignment)}</span>
-          <button
-            className="min-h-11 rounded-md border border-[var(--workbench-border-strong)] bg-[var(--workbench-surface)] px-3 text-app-meta font-semibold text-[var(--workbench-text)] disabled:opacity-50"
-            disabled={isMutationPending}
-            type="button"
-            onClick={() => onChangeAssignmentStatus(impact.assignment.id, 'confirmed')}
-          >
-            {t('workload.assignment.confirm')}
-          </button>
-          <button
-            className="min-h-11 rounded-md border border-[var(--workbench-danger-border)] bg-[var(--workbench-surface)] px-3 text-app-meta font-semibold text-[var(--workbench-danger)] disabled:opacity-50"
-            disabled={isMutationPending}
-            type="button"
-            onClick={() => onChangeAssignmentStatus(impact.assignment.id, 'canceled')}
-          >
-            {t('workload.assignment.cancel')}
-          </button>
+          {canManage ? (
+            <>
+              <button
+                className="min-h-11 rounded-md border border-[var(--workbench-border-strong)] bg-[var(--workbench-surface)] px-3 text-app-meta font-semibold text-[var(--workbench-text)] disabled:opacity-50"
+                disabled={isMutationPending}
+                type="button"
+                onClick={() => onChangeAssignmentStatus(impact.assignment.id, 'confirmed')}
+              >
+                {t('workload.assignment.confirm')}
+              </button>
+              <button
+                className="min-h-11 rounded-md border border-[var(--workbench-danger-border)] bg-[var(--workbench-surface)] px-3 text-app-meta font-semibold text-[var(--workbench-danger)] disabled:opacity-50"
+                disabled={isMutationPending}
+                type="button"
+                onClick={() => onChangeAssignmentStatus(impact.assignment.id, 'canceled')}
+              >
+                {t('workload.assignment.cancel')}
+              </button>
+            </>
+          ) : null}
         </div>
       ) : null}
       {impact.kind === 'time-off' && impact.assignments.length > 0 ? (

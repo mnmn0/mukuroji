@@ -81,6 +81,7 @@ export function TeamMembersPage() {
       <div className="grid gap-6 px-[clamp(16px,3vw,34px)] py-5">
         <TeamCapacityView
           canManage={workload.data?.viewer?.canManage !== false}
+          directoryFailedCount={projectMembers.error ? projects.length : projectMembers.data?.failedProjectIds.length ?? 0}
           error={calendar.error ?? workload.error}
           isLoading={Boolean(workload.key && workload.isLoading) || (!range && !calendar.error)}
           isMutationPending={assignmentMutation.isPending}
@@ -91,6 +92,7 @@ export function TeamMembersPage() {
           t={t}
           onChangeAssignmentStatus={assignmentMutation.setStatus}
           onMoveAssignment={assignmentMutation.move}
+          onRetryDirectory={() => { void projectMembers.mutate() }}
           onRetry={() => {
             if (calendar.error) calendar.retry()
             else void workload.mutate()

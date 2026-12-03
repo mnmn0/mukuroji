@@ -216,6 +216,26 @@ describe('capacity planning calculations', () => {
     expect(snapshot.members[0]?.allocatedMinutes).toBe(0)
   })
 
+  test('counts confidential assignments in the unassigned minutes of a visible request', () => {
+    const request = {
+      id: 'request-1', workspaceId: 'workspace-1', teamId: 'team-1', title: 'QA', skillIds: [], fromDate: '2026-08-03',
+      toDate: '2026-08-07', requestedMinutes: 4800, confidential: false, status: 'partially-filled' as const, revision: 1,
+      createdAt: '2026-08-01T00:00:00.000Z', updatedAt: '2026-08-01T00:00:00.000Z',
+    }
+    const hidden = { ...createAssignment('secret', true, '2026-08-03', '2026-08-07', 2400), requestId: 'request-1' }
+    const shown = { ...createAssignment('shown', false, '2026-08-03', '2026-08-07', 1200), requestId: 'request-1' }
+    const canceled = { ...createAssignment('canceled', false, '2026-08-03', '2026-08-07', 600), requestId: 'request-1', status: 'canceled' as const }
+    const snapshot = buildWorkloadSnapshot(
+      { ...createState([profile], [hidden, shown, canceled]), requests: [request] },
+      [],
+      [],
+      createInput({ canViewConfidential: false }),
+    )
+
+    expect(snapshot.assignments.map((assignment) => assignment.id)).not.toContain('secret')
+    expect(snapshot.unassignedRequestMinutes).toEqual({ 'request-1': 1200 })
+  })
+
   test('filters project-scoped assignments from a restricted workload view', () => {
     const assignment = { ...createAssignment('project-secret', false), projectId: 'project-secret' }
     const snapshot = buildWorkloadSnapshot(

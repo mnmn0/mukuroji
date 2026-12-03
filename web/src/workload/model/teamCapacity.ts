@@ -267,11 +267,12 @@ function listTimeOffDays(member: WorkloadMemberSummary, weeks: readonly Capacity
   const first = weeks[0]?.fromDate ?? ''
   const last = weeks.at(-1)?.toDate ?? ''
   const minutesByDate = new Map<string, number>()
+  const holidays = new Set(member.holidays.map((holiday) => holiday.date))
   for (const timeOff of member.timeOff) {
     if (timeOff.status === 'rejected' || timeOff.status === 'canceled') continue
     for (const date of listOverlapDates(timeOff.fromDate, timeOff.toDate, first, last)) {
       const day = member.schedule[weekdayName(date)]
-      if (!day.enabled) continue
+      if (!day.enabled || holidays.has(date)) continue
       const minutes = Math.min(day.minutes, timeOff.minutesPerDay ?? day.minutes)
       minutesByDate.set(date, Math.min(day.minutes, (minutesByDate.get(date) ?? 0) + minutes))
     }
@@ -414,7 +415,9 @@ function createRoleShortages(
   for (const request of snapshot.requests) {
     const role = request.role?.trim()
     if (!role || (request.status !== 'open' && request.status !== 'partially-filled')) continue
-    const unassigned = Math.max(0, request.requestedMinutes - (assignedByRequest.get(request.id) ?? 0))
+    // The server total also counts confidential assignments the viewer cannot see.
+    const unassigned = snapshot.unassignedRequestMinutes?.[request.id] ??
+      Math.max(0, request.requestedMinutes - (assignedByRequest.get(request.id) ?? 0))
     if (unassigned === 0) continue
     const entry = roleEntry(role)
     const totalDays = countWorkloadCalendarDays(request.fromDate, request.toDate)

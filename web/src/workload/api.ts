@@ -453,6 +453,8 @@ function isWorkloadSnapshot(value: unknown): value is WorkloadSnapshot {
     !Array.isArray(value.members) || !Array.isArray(value.requests) || !Array.isArray(value.assignments) ||
     !isNonNegativeSafeInteger(value.redactedAssignmentCount) ||
     !isNonNegativeSafeInteger(value.redactedRequestCount) ||
+    (value.unassignedRequestMinutes !== undefined && !(isRecord(value.unassignedRequestMinutes) &&
+      Object.values(value.unassignedRequestMinutes).every(isNonNegativeSafeInteger))) ||
     !isNonNegativeSafeInteger(value.revision) || typeof value.generatedAt !== 'string' ||
     (value.granularity !== 'day' && value.granularity !== 'week' && value.granularity !== 'month')) return false
   return value.members.every((member): member is WorkloadMemberSummary => isRecord(member) &&

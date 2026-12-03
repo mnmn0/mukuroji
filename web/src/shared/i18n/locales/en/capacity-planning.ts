@@ -148,6 +148,7 @@ export const capacityPlanningMessages = {
   'workload.team.roles.weekShort': '{hours} short',
   'workload.team.roles.weekFree': '{hours} free',
   'workload.team.edit': 'Edit working hours, requests, and assignments',
+  'workload.team.directoryError': 'Could not load the members of {count} Projects. Members without working hours may be missing.',
   'workload.team.saveError': 'The assignment could not be saved.',
   'workload.crossTeam.link': 'View load across Teams',
 } as const

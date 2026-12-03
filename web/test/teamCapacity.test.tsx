@@ -230,6 +230,31 @@ describe('Team capacity overview', () => {
     expect(overview.roles.map((role) => [role.role, role.shortMinutes])).toEqual([['QA', 300], ['Dev', 0]])
     expect(overview.roles[0]?.weeks[0]).toEqual({ demandMinutes: 600, freeMinutes: 300, shortMinutes: 300 })
   })
+
+  test('takes the unassigned minutes from the server so hidden assignments are not counted as demand', () => {
+    const overview = createTeamCapacityOverview(snapshot({
+      members: [member('qa-1', { role: 'QA', cells: weeklyCells({ 0: { allocatedMinutes: 2100 } }) })],
+      requests: [{
+        id: 'r-1', workspaceId: 'workspace-1', teamId: 'team-1', title: 'Regression test', role: 'QA', skillIds: [],
+        fromDate: '2026-12-07', toDate: '2026-12-13', requestedMinutes: 1200, confidential: false, status: 'partially-filled',
+        revision: 1, createdAt: '2026-12-01T00:00:00.000Z', updatedAt: '2026-12-01T00:00:00.000Z',
+      }],
+      unassignedRequestMinutes: { 'r-1': 0 },
+    }), [])
+
+    expect(overview.roles[0]?.shortMinutes).toBe(0)
+  })
+
+  test('leaves holidays out of an absence', () => {
+    const overview = createTeamCapacityOverview(snapshot({
+      members: [member('aoi', {
+        holidays: [{ date: '2026-12-11' }],
+        timeOff: [{ id: 'week', fromDate: '2026-12-07', toDate: '2026-12-11', status: 'approved', revision: 1 }],
+      })],
+    }), [])
+
+    expect(overview.rows[0]?.weeks?.[0]?.timeOffMinutes).toBe(4 * 480)
+  })
 })
 
 describe('Team capacity view', () => {
@@ -267,6 +292,28 @@ describe('Team capacity view', () => {
     expect(html).toContain('MUK-12')
     expect(html).toContain('>Confirm<')
     expect(render(false)).not.toContain('>Confirm<')
+    expect(render(false)).toContain('MUK-12')
+  })
+
+  test('warns that members may be missing when Project member lists fail', () => {
+    const html = renderToStaticMarkup(
+      <TeamCapacityView
+        canManage
+        directoryFailedCount={2}
+        isLoading={false}
+        isMutationPending={false}
+        locale="en"
+        overview={overview}
+        redactedAssignmentCount={0}
+        t={t}
+        onChangeAssignmentStatus={() => undefined}
+        onMoveAssignment={() => undefined}
+        onRetry={() => undefined}
+        onRetryDirectory={() => undefined}
+      />,
+    )
+
+    expect(html).toContain('Could not load the members of 2 Projects')
   })
 
   test('renders the weeks as a table and as a phone list', () => {

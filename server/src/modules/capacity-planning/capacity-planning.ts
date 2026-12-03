@@ -376,6 +376,15 @@ export function buildWorkloadSnapshot(
     !input.canViewConfidential &&
     assignment.memberId !== input.viewerMemberId
   ).length
+  // Every active assignment counts, visible or not, matching how request status is derived.
+  const assignedMinutesByRequestId = new Map<string, number>()
+  for (const assignment of state.assignments) {
+    if (!assignment.requestId || assignment.status === 'canceled') continue
+    assignedMinutesByRequestId.set(
+      assignment.requestId,
+      (assignedMinutesByRequestId.get(assignment.requestId) ?? 0) + assignment.allocationMinutes,
+    )
+  }
   const redactedRequestCount = state.requests.filter((request) =>
     isProjectVisible(request.projectId) && request.confidential && !input.canViewConfidential
   ).length
@@ -445,6 +454,10 @@ export function buildWorkloadSnapshot(
     redactedAssignmentCount,
     ...(input.workspaceTotalsUnavailable ? { workspaceTotalsUnavailable: true } : {}),
     redactedRequestCount,
+    unassignedRequestMinutes: Object.fromEntries(visibleRequests.map((request) => [
+      request.id,
+      Math.max(0, request.requestedMinutes - (assignedMinutesByRequestId.get(request.id) ?? 0)),
+    ])),
     revision: state.revision,
     generatedAt,
     ...(input.viewer ? { viewer: { ...input.viewer } } : {}),
