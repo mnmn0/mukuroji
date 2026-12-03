@@ -65,7 +65,7 @@ const meta = {
     layout: 'fullscreen',
   },
   args: {
-    currentLocation: '/projects/refero/issues?teamId=core-team',
+    currentLocation: '/projects/refero/plan?teamId=core-team',
     isOpen: true,
     locale: 'ja',
     onClose: () => undefined,

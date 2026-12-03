@@ -31,7 +31,7 @@ describe('notification deep links', () => {
       state: 'unread',
       teamId: 'design/team',
     })).toBe(
-      '/projects/shared%20launch/issues?teamId=design%2Fteam&issueId=issue%2F1&commentId=comment%2F1&rootCommentId=root%2F1',
+      '/projects/shared%20launch/plan?teamId=design%2Fteam&issueId=issue%2F1&commentId=comment%2F1&rootCommentId=root%2F1',
     )
   })
 
