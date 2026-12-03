@@ -259,6 +259,13 @@ agent が報告に pull request の URL を載せると、タスクの会話で�
 - 別の Agent Run がすでに動いている
 - Team の管理者が新しい Agent Run の受付を止めている（エージェント設定の「新しい Agent Run を受け付ける」が off）
 
+### ランタイムが許されていない（`runtime_not_allowed`）とき
+
+Project の管理者は、その Project で任せてよいランタイム（Claude Code・Codex・Kiro・その他）を決められます。
+許されていないランタイムでタスクの着手・再開・引き継ぎを行うと `runtime_not_allowed` で拒否されます。
+`get_configuration` の `agentSettings.projectAllowedRuntimes` に Project ごとの許可が出るので、着手する前に確認できます。
+載っていない Project はどのランタイムでも使えます。ランタイムを自分で切り替えず、Project の管理者に相談してください。
+
 ## Factory board
 
 Team の **Factory board**（`/teams/:teamId/factory`）で、agent の作業状況を確認します。

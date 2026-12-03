@@ -22,6 +22,10 @@ import {
   updateWebAgentSettings,
   updateWebWorkspaceAgentDefaults,
 } from './web-agent-run-service'
+import {
+  getWebProjectAgentPolicy,
+  updateWebProjectAgentPolicy,
+} from './web-project-agent-policy-service'
 import { answerWebAgentRunReport } from './web-agent-run-answer-service'
 import { readWebWorkItemArtifactStatuses } from './web-agent-run-artifact-service'
 import { getWebTeamFactoryAnalytics, readFactoryAnalyticsPeriod } from './web-agent-run-analytics-service'
@@ -43,6 +47,10 @@ const defaultReportPageSize = 100
 function toAgentRunErrorResponse(c: Context, error: unknown): Response {
   if (error instanceof CognitoServiceError) return toCognitoDirectoryErrorResponse(c, error)
   if (error instanceof WorkspaceAccessError) return toWorkspaceAccessErrorResponse(c, error)
+  // The shared mapper does not know this route's own refusal, so it answers 403 here.
+  if (error instanceof ProjectDataError && error.code === 'ProjectAgentPolicyForbidden') {
+    return c.json({ code: error.code, message: error.message }, 403)
+  }
   if (error instanceof ProjectDataError || isTeamIssueNotFoundError(error)) return toProjectDataErrorResponse(c, error)
   // An answer saves a comment, whose authorization and condition failures keep their 403 or 409.
   if (error instanceof CollaborationError) return toCollaborationErrorResponse(c, error)
@@ -72,6 +80,27 @@ function readHistoryLimit(value: string | undefined, defaultLimit = defaultHisto
     throw new AgentRunError('validation_failed', 'limit must be an integer from 1 to 100.', { pointer: '/limit' })
   }
   return limit
+}
+
+/**
+ * Reads and trims the Team and Project identifiers of a Project agent policy route.
+ *
+ * @param c - Request context.
+ * @returns The route identifiers.
+ * @throws AgentRunError when either identifier is missing.
+ */
+function readProjectAgentPolicyRoute(c: Context): {
+  /** Team that owns the Project. */
+  teamId: string
+  /** Project whose agent policy the request names. */
+  projectId: string
+} {
+  const teamId = c.req.param('teamId')?.trim()
+  const projectId = c.req.param('projectId')?.trim()
+  if (!teamId || !projectId) {
+    throw new AgentRunError('validation_failed', 'Team ID and Project ID are required.', { pointer: '/projectId' })
+  }
+  return { teamId, projectId }
 }
 
 /**
@@ -245,6 +274,37 @@ export function registerAgentRunRoutes(routeApp: Hono): void {
       const body = await readJson(c.req)
       return c.json(await updateWebWorkspaceAgentDefaults(
         principal,
+        body,
+        createRequestMutationContext(c, principal.directoryId, principal.actorId, principal.userKey, body),
+      ))
+    } catch (error) {
+      return toAgentRunErrorResponse(c, error)
+    }
+  })
+
+  routeApp.get('/api/teams/:teamId/projects/:projectId/agent-policy', async (c) => {
+    const accessToken = readBearerAccessToken(c)
+    if (!accessToken) return c.json({ message: 'Bearer token is required.' }, 401)
+    try {
+      const principal = await authenticateWorkspacePrincipal(accessToken, undefined, c)
+      const { teamId, projectId } = readProjectAgentPolicyRoute(c)
+      return c.json(await getWebProjectAgentPolicy(principal, teamId, projectId))
+    } catch (error) {
+      return toAgentRunErrorResponse(c, error)
+    }
+  })
+
+  routeApp.put('/api/teams/:teamId/projects/:projectId/agent-policy', async (c) => {
+    const accessToken = readBearerAccessToken(c)
+    if (!accessToken) return c.json({ message: 'Bearer token is required.' }, 401)
+    try {
+      const principal = await authenticateWorkspacePrincipal(accessToken, undefined, c)
+      const { teamId, projectId } = readProjectAgentPolicyRoute(c)
+      const body = await readJson(c.req)
+      return c.json(await updateWebProjectAgentPolicy(
+        principal,
+        teamId,
+        projectId,
         body,
         createRequestMutationContext(c, principal.directoryId, principal.actorId, principal.userKey, body),
       ))

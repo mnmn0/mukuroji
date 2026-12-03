@@ -65,8 +65,16 @@ export type AgentTaskFilters = {
 /** Agent Run as returned by the public API. */
 export type AgentRunRecord = AgentRun
 
-/** Team Agent settings as returned by the public API. */
-export type AgentSettingsRecord = Omit<AgentSettings, 'fileFailedRunsToTriage' | 'fileStalledRunsToTriage' | 'notifyAssigneeOfRunEvents' | 'artifactRepositories'>
+/** Team Agent settings as returned by the public API, with the Project runtime policies of the Team. */
+export type AgentSettingsRecord =
+  Omit<AgentSettings, 'fileFailedRunsToTriage' | 'fileStalledRunsToTriage' | 'notifyAssigneeOfRunEvents' | 'artifactRepositories'> & {
+    /**
+     * Runtimes each Project allows, per Project ID the credential can view. A Project that is
+     * absent allows every runtime; a listed Project rejects any other runtime with
+     * `runtime_not_allowed`.
+     */
+    projectAllowedRuntimes: Record<string, AgentRunRuntime[]>
+  }
 
 /** Input that claims a task for this agent instance. */
 export type AgentRunStartInput = {

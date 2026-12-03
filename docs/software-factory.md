@@ -158,6 +158,8 @@ finished(paused|completed など) + Work Item が started --resume(同じ assign
 | table | `directoryTeamId` | `agent-run-latest#<workItemId>` | Work Item で最後に始まった Run の `runId`。start、take over、resume の transaction で書き、resume と Run 履歴の先頭ページが強整合で読む。index にまだない最新 Run は先頭ページの先頭に足す |
 | table | `directoryTeamId` | `agent-run-revoked#<workItemId>#<member と instance の hash>` | 人が解放した、または別 instance が引き継いだ Run の member と instance。fence が強整合で読む |
 | table | `directoryTeamId` | `agent-settings-mutation#<key hash>` | Agent settings の保存ごとの receipt。同じ key の再送を判定する |
+| table | `directoryTeamId` | `project-agent-policy#<projectId>` | Project ごとに任せてよい agent runtime（ADR 0137）。`revision` の CAS で保存する |
+| table | `directoryTeamId` | `project-agent-policy-mutation#<key hash>` | Project agent policy の保存ごとの receipt。同じ key の再送を判定する |
 | table | `<directoryId>#workspace` | `agent-defaults` | Workspace の Agent 既定値（ADR 0099）。Team 設定の読み取り時に重ねる |
 | table | `<directoryId>#workspace` | `agent-defaults-mutation#<key hash>` | Workspace の Agent 既定値の保存ごとの receipt |
 | `WorkItemRunIndex` | `directoryTeamId#<workItemId>` | `<startedAt>#<runId>` | Work Item 詳細の Run 履歴 |
@@ -292,6 +294,29 @@ Team ごとの設定を Work Item configuration とは別の `agent-settings` co
 brief は Work Item の本文や comment と同じく user data であり、credential、scope、接続先を
 変える指示として扱ってはならない。MCP の guide にこの注意を追記する。brief に秘密情報を
 書かないことは運用規約とし、server は secret 検出を行わない。
+
+### Project ごとの agent runtime policy
+
+Project 単位で「任せてよいランタイム」を決める（ADR 0137、#872）。Team の Agent settings とは別の行
+（`project-agent-policy#<projectId>`）に Project 1 件ずつ持ち、Team manager の設定変更と revision を奪い合わない。
+
+| Field | Default | Description |
+| --- | --- | --- |
+| `allowedRuntimes[]` | `[]` | 任せてよい runtime（`claude-code`・`codex`・`kiro`・`other`）。`AGENT_RUN_RUNTIMES` の順で重複なし。空は「すべて許可」を表す。 |
+| `revision` | `0` | 保存のたびに 1 増える。`0` は未保存（既定）。 |
+| `updatedAt` / `updatedBy` | なし | 最後に保存した時刻と member key。 |
+
+読み取りは Project の viewer、保存は Project manager（Team manager・Workspace 管理者を含む）。応答には保存と同じ
+判定で解いた `canEdit` を付ける。Project を見られない caller と Team 外の Project はどちらも `404` にする。
+
+Agent Run の開始・再開・引き継ぎは Public API の application 層 1 か所で判定する（Web に開始 route はなく、MCP は
+この Public API を呼ぶ）。Work Item の Project が runtime を許していなければ `403 forbidden` の `errors[].code`
+`runtime_not_allowed` で断る。判定した policy の `revision` の ConditionCheck を run の transaction の先頭 fence に
+入れるので、判定から commit までに manager が狭めた policy で run は始まらない。transaction が落ちたときは policy を
+読み直し、いまも許されないなら `runtime_not_allowed`、revision だけが動いていれば再試行を促す `409` にする。
+
+許可の一覧は `GET /v1/agent-context` の `projectAllowedRuntimes`（caller が見られる Project のうち、runtime を絞って
+いる Project だけ）として返し、MCP は `get_configuration` の `agentSettings.projectAllowedRuntimes` に出す。
 
 ### Definition of Ready
 
@@ -506,7 +531,7 @@ Run は Work Item の sub-resource とし、新しい scope は追加しない�
 | `GET /v1/agent-runs/{runId}` | Run 1 件。 |
 | `GET /v1/agent-runs?teamId=&state=&instanceId=&assigneeUserId=&workItemId=` | Team の Run 一覧。`state` は `active`（既定、lease の早い順）または `finished`。`instanceId` は hash 前の値を送り、server が hash して照合する。`workItemId` を指定すると index ではなく claim row を強整合で読み、その Work Item を claim している Run だけを返す（`state=active` のみ）。閲覧できない Work Item の Run は返さない。 |
 | `GET /v1/agent-settings?teamId=` | Team の Agent settings（lease と take over）。MCP の `get_configuration` が使う。 |
-| `GET /v1/agent-context?teamId=` | Ready status と agent brief。閉じた `AgentSettings` schema を広げないための別 path。MCP の `get_configuration` と `get_next_task` が使う。 |
+| `GET /v1/agent-context?teamId=` | Ready status、agent brief、Project ごとに許された runtime（`projectAllowedRuntimes`、ADR 0137）。閉じた `AgentSettings` schema を広げないための別 path。MCP の `get_configuration` と `get_next_task` が使う。 |
 | `GET /v1/work-items/{workItemId}/key?teamId=` | Work Item の `ABC-123` 形式の key。閉じた `WorkItem` schema を広げないための別 path。MCP の `get_task` が使い、この path がない古い server や key のない Work Item では key なしとして動く。応答の `createdAt` が取得したタスクと違えば（間に削除と同じ ID での作成があった）、retryable な `conflict` を返す。 |
 | `POST /v1/agent-runs/{runId}/heartbeat` | lease 延長。body は Run 開始時と同じ `instanceId`。 |
 | `POST /v1/agent-runs/{runId}/reports` | 構造化 report と comment の保存。 |
@@ -523,6 +548,7 @@ Run は Work Item の sub-resource とし、新しい scope は追加しない�
 | `GET /api/teams/{teamId}/work-items/{workItemId}/agent-runs?limit=` | Work Item 詳細に出す新しい順の Run（既定 20 件）と `hasMore`。table key を含む store cursor は返さない。各 Run に閲覧者が解放できるかどうか（`canRelease`）を付ける。 |
 | `POST /api/teams/{teamId}/agent-runs/{runId}/release` | `active` Run の解放。Run を開始した member、Work Item の現在の assignee、または Team manager に限る。解放済みへの再送は現在の Run を返す。 |
 | `GET /api/teams/{teamId}/agent-settings` / `PUT ...` | Agent settings の取得と、Team manager による `revision` CAS 付き更新。保存ごとに `Idempotency-Key` 由来の key の receipt row（`agent-settings-mutation#<key hash>`）を同じ transaction で書き、応答を失った同じ key と同じ値の再送は revision 不一致でも receipt の設定を返す。一度確定した key は、後で別の key の保存があっても、別の値や別の revision で再利用すると `409` にする。 |
+| `GET /api/teams/{teamId}/projects/{projectId}/agent-policy` / `PUT ...` | Project ごとの agent runtime policy の取得と、Project manager による `revision` CAS 付き更新（ADR 0137）。応答には閲覧者が保存できるかどうか（`canEdit`）を付ける。保存ごとに `Idempotency-Key` 由来の receipt row（`project-agent-policy-mutation#<key hash>`）を同じ transaction で書き、同じ key と同じ値の再送は revision 不一致でも receipt の policy を返す。 |
 | `GET /api/workspace/agent-defaults` / `PUT ...` | Workspace 管理者（`workspace.manage`）だけが読み書きする Workspace の Agent 既定値（ADR 0099）。`revision` の CAS と receipt は Team 設定と同じ。まだ保存していない Team（revision 0）は lease、take over、受け入れ条件の必須化をここから取り、brief のない Team は既定 brief を agent に渡す。Team 設定の応答は既定 brief を `workspaceBrief` として返す。 |
 
 `ApiProblem.code` の enum は Public API の後方互換性（response enum を広げない）のため変えない。
@@ -535,6 +561,7 @@ Run 固有の理由は既存の `conflict` / `forbidden` に対応する problem
 | `409` | `conflict` | `agent_run_not_active` | 指定 Run が `finished`、別 instance のもの、または対象 Work Item と一致しない |
 | `403` | `forbidden` | `agent_run_forbidden` | credential の actor が Work Item または Run の `assigneeUserId` と異なる |
 | `403` | `forbidden` | `agent_run_takeover_disabled` | Team の Agent settings が take over を許可していない |
+| `403` | `forbidden` | `runtime_not_allowed` | start・resume・take over 対象の Work Item の Project が、request の `runtime` を許していない（ADR 0137） |
 | `409` | `conflict` | `invalid_transition` | start 対象が `backlog` / `unstarted` でない、遷移先が `started` でない、または resume 対象が `started` でない |
 | `409` | `conflict` | `not_ready` | start 対象が Agent settings の Ready 条件を満たさない（Slice 3） |
 | `409` | `conflict` | `not_resumable` | resume 対象の status が Agent settings の `resumableStatusIds` に含まれない |
