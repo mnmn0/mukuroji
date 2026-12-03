@@ -72,6 +72,18 @@ describe('MemberTimeOffService', () => {
       .rejects.toMatchObject({ status: 404, code: 'CalendarTimeOffNotFound' })
   })
 
+  test('refuses a read that would not fit and keeps every stored event', async () => {
+    const service = createService()
+    await service.replaceSource('workspace-1', 'member-1', 'outlook-calendar', { status: 'connected', entries: [allDay('late', '2026-12-01', 'outlook-calendar')] })
+    const many = Array.from({ length: 300 }, (_, index) => allDay(`g${index}`, '2026-08-03'))
+
+    await service.replaceSource('workspace-1', 'member-1', 'google-calendar', { status: 'connected', entries: many })
+    const mine = await service.getMine('workspace-1', 'member-1')
+
+    expect(mine.entries.map((entry) => entry.id)).toEqual(['late'])
+    expect(mine.connections[1]).toMatchObject({ source: 'google-calendar', status: 'failed' })
+  })
+
   test('forgets a disconnected calendar', async () => {
     const service = createService()
     await service.replaceSource('workspace-1', 'member-1', 'google-calendar', { status: 'connected', entries: [allDay('a', '2026-08-03')] })
@@ -102,5 +114,15 @@ describe('DynamoDbMemberTimeOffRepository', () => {
 
     expect(commands[0]?.input).toMatchObject({ ConditionExpression: 'attribute_not_exists(recordKey)', Item: { recordKey: 'TIME_OFF#MEMBER#member-1' } })
     expect(commands[1]?.input).toMatchObject({ ConditionExpression: 'revision = :expectedRevision', ExpressionAttributeValues: { ':expectedRevision': 1 } })
+  })
+
+  test('refuses a stored record with a malformed event instead of dropping it', async () => {
+    const documentClient = DynamoDBDocumentClient.from(new DynamoDBClient({ region: 'ap-northeast-1' }))
+    spyOn(documentClient, 'send').mockImplementation(async () => ({
+      Item: { revision: 1, entries: [{ id: 'a', source: 'google-calendar', title: '休暇', detectedBy: 'keyword', span: { kind: 'all-day', fromDate: 'bad', toDate: 'bad' } }], excludedIds: [], connections: [] },
+    }))
+
+    await expect(new DynamoDbMemberTimeOffRepository('capacity', documentClient).get('workspace-1', 'member-1'))
+      .rejects.toMatchObject({ status: 500, code: 'CalendarTimeOffCorrupt' })
   })
 })

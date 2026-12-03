@@ -156,7 +156,8 @@ export class MemberTimeOffService implements MemberTimeOffReader {
 
   /**
    * Replaces the time off read from one calendar. A failed read keeps the earlier events and
-   * records only the new state; exclusions of events that no longer exist are dropped.
+   * records only the new state; exclusions of events that no longer exist are dropped. A read
+   * whose events would not fit beside the other calendar's is stored as a failed read.
    *
    * @param workspaceId - Workspace identifier.
    * @param memberId - Member whose calendar was read.
@@ -170,14 +171,18 @@ export class MemberTimeOffService implements MemberTimeOffReader {
     source: CalendarTimeOffSource,
     result: CalendarTimeOffReadResult,
   ): Promise<MemberTimeOffRecord> {
-    const entries = result.status === 'connected' ? normalizeEntries(source, result.entries) : undefined
+    const read = result.status === 'connected' ? normalizeEntries(source, result.entries) : undefined
     for (let attempt = 1; ; attempt += 1) {
       const record = await this.repository.get(workspaceId, memberId)
       const timestamp = this.now().toISOString()
       const previous = record.connections.find((connection) => connection.source === source)
+      const kept = record.entries.filter((entry) => entry.source !== source).length
+      // A read that would not fit is refused as a failed read, so no stored absence is dropped.
+      const entries = read && kept + read.length <= MAX_ENTRIES ? read : undefined
+      const status = read && !entries ? 'failed' : result.status
       const connection: StoredCalendarConnection = {
         source,
-        status: result.status,
+        status,
         ...(entries ? { readAt: timestamp } : previous?.readAt ? { readAt: previous.readAt } : {}),
         ...((result.accountName ?? previous?.accountName) ? { accountName: result.accountName ?? previous?.accountName } : {}),
       }
@@ -187,7 +192,7 @@ export class MemberTimeOffService implements MemberTimeOffReader {
       const ids = new Set(nextEntries.map((entry) => entry.id))
       const next: MemberTimeOffRecord = {
         ...record,
-        entries: nextEntries.sort(compareEntries).slice(0, MAX_ENTRIES),
+        entries: nextEntries.sort(compareEntries),
         excludedIds: record.excludedIds.filter((id) => ids.has(id)),
         connections: [...record.connections.filter((item) => item.source !== source), connection]
           .sort((left, right) => sourceOrder(left.source) - sourceOrder(right.source)),
@@ -441,31 +446,33 @@ function revisionConflict(): CapacityPlanningError {
 }
 
 /**
- * Reads a stored item, keeping only well-formed entries and connections.
+ * Reads a stored item, refusing it when any part is malformed so that no absence is dropped silently.
  *
  * @param item - DynamoDB item.
  * @param workspaceId - Workspace of the partition.
  * @param memberId - Member of the record key.
  * @returns The record.
- * @throws CapacityPlanningError 500 when the revision is malformed.
+ * @throws CapacityPlanningError 500 `CalendarTimeOffCorrupt` when any field is malformed.
  */
 function readRecord(item: Record<string, unknown>, workspaceId: string, memberId: string): MemberTimeOffRecord {
-  if (typeof item.revision !== 'number' || !Number.isSafeInteger(item.revision) || item.revision < 1) {
+  const { revision, entries, connections, excludedIds, updatedAt } = item
+  if (
+    typeof revision !== 'number' || !Number.isSafeInteger(revision) || revision < 1 ||
+    !Array.isArray(entries) || !entries.every(isStoredEntry) ||
+    !Array.isArray(connections) || !connections.every(isStoredConnection) ||
+    !Array.isArray(excludedIds) || !excludedIds.every((id) => typeof id === 'string') ||
+    (updatedAt !== undefined && typeof updatedAt !== 'string')
+  ) {
     throw new CapacityPlanningError(500, 'CalendarTimeOffCorrupt', 'Stored time off is invalid.')
   }
-  const entries = Array.isArray(item.entries) ? item.entries.filter(isStoredEntry) : []
-  const connections = Array.isArray(item.connections) ? item.connections.filter(isStoredConnection) : []
-  const excludedIds = Array.isArray(item.excludedIds)
-    ? item.excludedIds.filter((id): id is string => typeof id === 'string')
-    : []
   return {
     workspaceId,
     memberId,
     entries,
     excludedIds,
     connections,
-    revision: item.revision,
-    ...(typeof item.updatedAt === 'string' ? { updatedAt: item.updatedAt } : {}),
+    revision,
+    ...(typeof updatedAt === 'string' ? { updatedAt } : {}),
   }
 }
 

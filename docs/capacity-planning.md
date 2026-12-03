@@ -91,12 +91,13 @@ Capacity planning state は Workspace / Team ごとに DynamoDB の一つの rec
 休暇はメンバー単位に、capacity planning table の Workspace partition の `TIME_OFF#MEMBER#<memberId>` に 1 件の record で持ちます（[ADR 0135](adr/0135-calendar-time-off-replaces-approval.md)）。record はカレンダーごとに読み取った予定（終日はローカル日付の範囲、時刻つきは開始・終了の instant、件名、休暇と判断した理由）、本人が除外した予定の id、カレンダーごとの接続状態と最後に読み取った時刻を持ち、revision で CAS します。
 
 - 休暇とみなすのは、カレンダーで「不在」（Outlook の `showAs = oof`、Google の `eventType = outOfOffice`）の予定と、件名に「休暇」「休み」「有休」を含む予定です。
-- カレンダーを読み直すとそのカレンダーの予定を丸ごと置き換え、消えた予定の除外も消します。読み取りに失敗したときは前の予定を残して状態だけ変えます。
+- カレンダーを読み直すとそのカレンダーの予定を丸ごと置き換え、消えた予定の除外も消します。読み取りに失敗したときは前の予定を残して状態だけ変えます。2 つのカレンダーで合わせて 300 件を超える読み取りは失敗として扱い、保存済みの予定を残します。形の壊れた record は `500 CalendarTimeOffCorrupt` で断ります。
+- 時刻つきの予定が重なるときは、重なった時間を 1 回だけ引きます。
 - 休暇はメンバー単位なので、どの Team の画面でも Workspace の合計でも同じだけ引きます。
 - Outlook は組織で 1 回接続します。運用担当が Microsoft Entra に app を登録し（application 権限 `Calendars.ReadBasic.All`、管理者の同意）、Secrets Manager の `mukuroji/outlook-calendar` に `tenantId`・`clientId`・`clientSecret`・`workspaceId` を保存します。client credentials で token を取り、メンバーの Workspace のメールアドレスで `GET /users/{address}/calendarView` を読みます（`Prefer: outlook.timezone="UTC"`）。secret がない間は何も読みません。
 - 読む範囲は今日（UTC）の 35 日前から 119 日後までです。scheduled-jobs Lambda の `calendar-time-off-refresh` が 3 時間ごとに、secret の Workspace の有効なメンバーを順に読みます。本人は `POST /api/me/calendar-time-off/refresh` で今すぐ読めます。
 - Microsoft が app を断ったとき（token の 400・401、Graph の 401・403）は `needs-reauth`、それ以外の失敗は `failed` にします。予定の id は provider の id を calendar ごとに SHA-256 で 32 文字にしたものです。
-- 来週の稼働の見通しは、日ごとに Team の profile の最小の勤務時間から休暇を引きます。profile がないメンバーは Workspace のカレンダーと 1 日 8 時間を使います。
+- 来週の稼働の見通しは、日ごとに Team の profile の最小の勤務時間から休暇を引きます。profile がないメンバーは Workspace の稼働曜日ごとに 1 日 8 時間を使います。
 
 ## Audit and notifications
 
