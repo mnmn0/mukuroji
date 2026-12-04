@@ -12,7 +12,7 @@ export function createPrecedentCopyDescription(
   procedure: ProjectPrecedentResponse,
   t: (key: MessageKey) => string,
 ): string {
-  const lines = [t('precedent.copy.descriptionHeading').replace('{name}', procedure.name)]
+  const lines = [t('precedent.copy.descriptionHeading').replace('{name}', () => procedure.name)]
   for (const lesson of procedure.lessons) {
     lines.push(`- ${t(lesson.kind === 'change' ? 'precedent.lesson.change' : 'precedent.lesson.keep')}: ${lesson.text}`)
   }
