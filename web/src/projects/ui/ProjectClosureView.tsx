@@ -121,6 +121,12 @@ const EVIDENCE_KIND_KEYS: Record<ProjectRetrospectiveEvidence['kind'], MessageKe
 export function ProjectClosureView(props: ProjectClosureViewProps) {
   const { form, t, canEdit, isBusy, isClosed } = props
   const disabled = !canEdit || isBusy
+  /**
+   * Replaces or removes one lesson of the form.
+   *
+   * @param key - Key of the lesson to change.
+   * @param change - Returns the changed lesson, or null to remove it.
+   */
   const updateLesson = (key: string, change: (lesson: RetrospectiveFormLesson) => RetrospectiveFormLesson | null) => {
     props.onFormChange({
       ...form,
