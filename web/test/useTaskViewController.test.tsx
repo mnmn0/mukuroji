@@ -367,7 +367,7 @@ describe('useTaskViewController resolution', () => {
     Object.defineProperty(globalThis, 'location', {
       configurable: true,
       value: {
-        href: 'https://mukuroji.example/projects/refero/issues?tab=activity#details',
+        href: 'https://mukuroji.example/projects/refero/plan?tab=activity#details',
       },
     })
 

@@ -52,7 +52,7 @@ export function createFocusProjectLogEntries(
       severity: deriveProjectRaidSeverity(entry),
       reason,
       ...(entry.reviewDueDate === undefined ? {} : { reviewDueDate: entry.reviewDueDate }),
-      deepLink: `/projects/${encodeURIComponent(source.projectId)}/issues?${search.toString()}`,
+      deepLink: `/projects/${encodeURIComponent(source.projectId)}/plan?${search.toString()}`,
     }]
   })
   return items.sort((left, right) =>

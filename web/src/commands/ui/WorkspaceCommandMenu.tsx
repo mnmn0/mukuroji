@@ -708,7 +708,7 @@ function HighlightedCommandField({
 
 function createQuickCreatePath(currentLocation: string) {
   const url = new URL(currentLocation, 'http://localhost')
-  const isWorkItemView = /^\/projects\/[^/]+\/issues$/.test(url.pathname) || /^\/teams\/[^/]+\/issues$/.test(url.pathname)
+  const isWorkItemView = /^\/projects\/[^/]+\/plan$/.test(url.pathname) || /^\/teams\/[^/]+\/issues$/.test(url.pathname)
 
   if (!isWorkItemView) {
     return undefined
