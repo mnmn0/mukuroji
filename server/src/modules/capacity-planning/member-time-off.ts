@@ -292,16 +292,19 @@ export class MemberTimeOffService implements MemberTimeOffReader {
    * Lists when each member's calendars were last read, so a bounded run can read the stalest first.
    *
    * @param workspaceId - Workspace identifier.
-   * @returns The earliest read start of each member with a calendar stored; members without one,
+   * @returns The latest read start of each member with a calendar stored; members without one,
    * including those whose every calendar was disconnected, are absent and count as never read.
    */
   async listReadStarts(workspaceId: string): Promise<ReadonlyMap<string, string>> {
     const records = await this.repository.list(workspaceId)
     // A disconnect keeps the record for its fence but leaves no calendar, and a later read that
     // finds nothing connected writes nothing, so such a member would stay stalest in every run.
+    // Every calendar of a member is read in the same turn, so the latest read is when the member
+    // was last read. A calendar that cannot be read now, such as one whose OAuth client the
+    // Workspace removed, keeps an old time and would otherwise hold the member at the front.
     return new Map(records.filter((record) => record.connections.length > 0).map((record) => [
       record.memberId,
-      record.connections.map((connection) => connection.readStartedAt ?? '').sort()[0] ?? '',
+      record.connections.map((connection) => connection.readStartedAt ?? '').sort().at(-1) ?? '',
     ]))
   }
 
