@@ -4,7 +4,7 @@ import {
   type SlackMessageView,
   type WorkItemSlackMessagesResponse,
 } from '@mukuroji/contracts'
-import { retentionCutoffTs, slackTsToIso } from '../domain/slack-message'
+import { retentionCutoffTs, slackTsAt, slackTsToIso } from '../domain/slack-message'
 import type { SlackChannelRecord, SlackIngestStore, StoredSlackMessage } from './ports/slack-ingest-ports'
 
 /** Most key references read for one Work Item. */
@@ -229,4 +229,49 @@ export async function readSlackMessageSource(
     score: 0,
     version: message.version,
   }
+}
+
+/** Most channels read for one Project's decision candidates. */
+const PROJECT_CHANNEL_LIMIT = 20
+
+/** Newest messages read from each channel for one Project's decision candidates. */
+const PROJECT_MESSAGES_PER_CHANNEL = 300
+
+/**
+ * Lists the stored messages of the channels mapped to one Project, posted at or after a time and
+ * within the retention period, when the caller may read the Project (ADR 0133). A channel remapped
+ * during the read is left out.
+ *
+ * @param workspaceId - Workspace ID.
+ * @param target - The Project.
+ * @param since - ISO time of the oldest message to return.
+ * @param ports - Ports.
+ * @returns Messages newest first.
+ */
+export async function listProjectSlackMessages(
+  workspaceId: string,
+  target: Extract<SlackChannelTarget, { kind: 'project' }>,
+  since: string,
+  ports: SlackMessageReadPorts,
+): Promise<SlackMessageView[]> {
+  const channels = (await ports.store.listChannels(workspaceId))
+    .filter((channel) =>
+      channel.target?.kind === 'project'
+      && channel.target.teamId === target.teamId
+      && channel.target.projectId === target.projectId)
+    .sort((left, right) => left.channelId.localeCompare(right.channelId))
+    .slice(0, PROJECT_CHANNEL_LIMIT)
+  if (channels.length === 0 || !await ports.canReadTarget(target)) return []
+  const settings = await ports.store.getSettings(workspaceId)
+  const retentionCutoff = retentionCutoffTs(Math.floor(ports.now().getTime() / 1000), settings.retentionDays)
+  const sinceCutoff = slackTsAt(Math.floor(Date.parse(since) / 1000))
+  const cutoff = retentionCutoff > sinceCutoff ? retentionCutoff : sinceCutoff
+  const views: SlackMessageView[] = []
+  for (const channel of channels) {
+    const messages = await ports.store.listRecentChannelMessages(workspaceId, channel.channelId, cutoff, PROJECT_MESSAGES_PER_CHANNEL)
+    const current = await ports.store.getChannel(workspaceId, channel.channelId)
+    if (!current?.target || current.mappingRevision !== channel.mappingRevision) continue
+    views.push(...messages.map((message) => toMessageView(message, channel)))
+  }
+  return views.sort((left, right) => right.ts.localeCompare(left.ts))
 }

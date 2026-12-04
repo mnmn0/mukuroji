@@ -72,6 +72,7 @@ import type { ProjectScheduleBaselineStore, TeamIssuesClient, WorkItemWebLinkSto
 import type { TeamPortfolioSnapshotStore } from '../../modules/portfolio-dashboard'
 import type { ProjectRaidLogStore } from '../../modules/project-raid-log'
 import type { ProjectDecisionLogStore } from '../../modules/project-decision-log'
+import type { ProjectWeeklyReportFormStore } from '../../modules/project-weekly-report-forms'
 import type { ProjectExpenseStore } from '../../modules/project-budget'
 import type { CalendarFeedStore } from '../../modules/calendar-feeds'
 import type { SlackIngestDependencies } from './slack-ingest'
@@ -251,6 +252,8 @@ export interface WorkItemDependencies {
   projectStatusShares: ProjectStatusShareStore
   /** Provides members' saved and submitted weekly reports. */
   weeklyReports: WeeklyReportStore
+  /** Provides each Project's weekly report questions and the Workspace templates (ADR 0131). */
+  projectWeeklyReportForms: ProjectWeeklyReportFormStore
   /** Provides the latest schedule baseline of each Project. */
   scheduleBaselines: ProjectScheduleBaselineStore
   /** Provides the web links (URLs) attached to each Work Item. */

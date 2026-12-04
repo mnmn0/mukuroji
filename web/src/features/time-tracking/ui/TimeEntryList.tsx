@@ -204,7 +204,7 @@ export function TimeEntryList({
                 {canEdit ? (
                   <button
                     aria-label={`${t('timeTracking.entry.edit')} ${label}`}
-                    className="workbench-button-secondary min-h-8 px-3"
+                    className="workbench-button-secondary min-h-8 px-3 max-[980px]:min-h-[44px]"
                     disabled={pendingEntryId !== undefined}
                     onClick={() => setEditingEntry(entry)}
                     type="button"
@@ -215,7 +215,7 @@ export function TimeEntryList({
                 {onSubmit ? (
                   <button
                     aria-label={`${entry.status === 'rejected' ? t('timeTracking.entry.resubmit') : t('timeTracking.entry.submit')} ${label}`}
-                    className="workbench-button-primary min-h-8 px-3"
+                    className="workbench-button-primary min-h-8 px-3 max-[980px]:min-h-[44px]"
                     disabled={pendingEntryId !== undefined}
                     onClick={() => { void submitEntry(entry) }}
                     type="button"
@@ -228,7 +228,7 @@ export function TimeEntryList({
                   <button
                     aria-expanded={confirmingDelete?.entryId === entry.id}
                     aria-label={`${t('timeTracking.entry.delete')} ${label}`}
-                    className="workbench-button-secondary min-h-8 px-3"
+                    className="workbench-button-secondary min-h-8 px-3 max-[980px]:min-h-[44px]"
                     disabled={pendingEntryId !== undefined}
                     onClick={() => setConfirmingDelete(
                       confirmingDelete?.entryId === entry.id ? undefined : { entryId: entry.id, revision: entry.revision },
@@ -248,7 +248,7 @@ export function TimeEntryList({
               <div className="flex flex-wrap items-center gap-2 rounded-md border border-red-200 bg-red-50 px-2 py-1.5" data-testid="time-entry-delete-confirm">
                 <p className="text-sm font-medium text-fg-red-700">{t('timeTracking.entry.deleteQuestion')}</p>
                 <button
-                  className="workbench-button-secondary min-h-8 px-3 text-fg-red-700"
+                  className="workbench-button-secondary min-h-8 px-3 max-[980px]:min-h-[44px] text-fg-red-700"
                   disabled={pendingEntryId !== undefined}
                   onClick={() => { void deleteEntry(entry, confirmingDelete.revision) }}
                   type="button"
@@ -256,7 +256,7 @@ export function TimeEntryList({
                   {t('timeTracking.entry.deleteConfirm')}
                 </button>
                 <button
-                  className="workbench-button-secondary min-h-8 px-3"
+                  className="workbench-button-secondary min-h-8 px-3 max-[980px]:min-h-[44px]"
                   disabled={pendingEntryId !== undefined}
                   onClick={() => closeDeleteConfirmation(entry.id)}
                   type="button"
