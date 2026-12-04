@@ -1,0 +1,85 @@
+import type { CanonicalWorkItem } from '@mukuroji/contracts'
+import { useMemo, useState } from 'react'
+import { useNavigate, useParams, useSearchParams } from 'react-router'
+import { canMutateWorkspaceContent } from '../../auth/api'
+import { useCurrentUser } from '../../auth/queries/useCurrentUser'
+import { formatLocalCalendarDate } from '../../features/focus-queue/model/homeQueue'
+import { readPlanScope, writePlanScope, type PlanScope } from '../../features/plan/model/planRows'
+import { usePlanRows } from '../../features/plan/queries/usePlanRows'
+import { PlanView } from '../../features/plan/ui/PlanView'
+import { createTranslator } from '../../shared/i18n/i18n'
+import { createProjectIssuesPath, createTeamIssuesPath } from '../../shared/routing/paths'
+import { WorkspaceRouteContent } from '../../workspace/ui/WorkspaceRoute'
+import { useWorkspaceRouteContext } from '../../workspace/ui/WorkspaceRouteProvider'
+
+/**
+ * Renders a Team's Tasks: the plan of the viewer's own, the Team's, or one Project's Work Items,
+ * with the scope kept in the URL so a link reopens the same view.
+ *
+ * @returns The plan inside the shared Workspace shell.
+ */
+export function TeamTasksPage() {
+  const workspace = useWorkspaceRouteContext()
+  const { teamId = '' } = useParams()
+  const [searchParams, setSearchParams] = useSearchParams()
+  const navigate = useNavigate()
+  const [includeCompleted, setIncludeCompleted] = useState(false)
+  const { data: currentUser } = useCurrentUser(workspace.accessToken)
+  const t = useMemo(() => createTranslator(workspace.locale), [workspace.locale])
+  const team = workspace.teams.find((candidate) => candidate.id === teamId)
+  const projects = useMemo(
+    () => (team?.projects ?? []).map((project) => ({ id: project.id, name: project.name })),
+    [team],
+  )
+  const scope = useMemo(
+    () => readPlanScope(searchParams, teamId, projects.map((project) => project.id)),
+    [projects, searchParams, teamId],
+  )
+  const plan = usePlanRows(workspace.accessToken, scope, includeCompleted, workspace.canLoadWorkspaceData && Boolean(team))
+  const teamsById = useMemo(() => new Map(workspace.teams.map((candidate) => [candidate.id, candidate])), [workspace.teams])
+
+  /** Describes where a Work Item belongs, as "Team · Project". */
+  const describeWorkItem = (workItem: CanonicalWorkItem) => {
+    const owner = teamsById.get(workItem.teamId)
+    const project = workItem.assignedProjectId
+      ? owner?.projects.find((candidate) => candidate.id === workItem.assignedProjectId)
+      : undefined
+    return [owner?.name, project?.name].filter(Boolean).join(' · ') || undefined
+  }
+
+  /** Writes a new scope into the URL. */
+  const changeScope = (next: PlanScope) => {
+    setSearchParams(writePlanScope(searchParams, next))
+  }
+
+  /** Opens the create form of the Project in scope, or of the Team. */
+  const startCreate = () => {
+    const path = scope.kind === 'project'
+      ? createProjectIssuesPath(scope.projectId, teamId)
+      : createTeamIssuesPath(teamId)
+    const url = new URL(path, 'http://localhost')
+    url.searchParams.set('create', '1')
+    navigate(`${url.pathname}?${url.searchParams.toString()}`)
+  }
+
+  return (
+    <WorkspaceRouteContent sessionErrors={[plan.error]}>
+      <div className="px-[clamp(16px,3vw,32px)] py-4">
+        <PlanView
+          describeWorkItem={describeWorkItem}
+          includeCompleted={includeCompleted}
+          onIncludeCompletedChange={setIncludeCompleted}
+          onOpenWorkItem={workspace.onOpenTask}
+          {...(team && canMutateWorkspaceContent(currentUser) ? { onCreate: startCreate } : {})}
+          onScopeChange={changeScope}
+          plan={plan}
+          projects={projects}
+          scope={scope}
+          t={t}
+          teamId={teamId}
+          today={formatLocalCalendarDate(new Date())}
+        />
+      </div>
+    </WorkspaceRouteContent>
+  )
+}
