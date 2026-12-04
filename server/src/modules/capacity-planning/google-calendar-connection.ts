@@ -328,17 +328,19 @@ export class GoogleCalendarConnectionService {
     // starts over and a connection completing meanwhile cannot save over it. The token revoked is
     // the one actually removed, even if a connection completed just before.
     const removed: { credential?: GoogleCalendarCredentialRecord['credential'] } = {}
-    const beforeEmptying = this.now().toISOString()
     const emptied = await this.update(workspaceId, memberId, (current) => {
       removed.credential = current.credential
       return { workspaceId, memberId, revision: current.revision }
     })
     // Normally every read that started by now used the removed token. If the member connected
-    // again in the meantime, such as while the write's answer was slow, a read of the new account
-    // may have started already, so only reads that started before the record was emptied are
-    // dropped.
-    const reconnected = (await this.ports.repository.get(workspaceId, memberId)).revision !== emptied
-    await this.ports.timeOff.forgetSource(workspaceId, memberId, 'google-calendar', reconnected ? { disconnectedAt: beforeEmptying } : {})
+    // another account since, such as while the write's answer was slow, reads of that account may
+    // have started already. Such a connection was saved after this write, and no read can use it
+    // before it is saved, so its connection time separates the two: only reads that started before
+    // it are dropped. A connection that is only being started holds no token yet, so every read so
+    // far is dropped.
+    const current = await this.ports.repository.get(workspaceId, memberId)
+    const replacement = current.revision !== emptied ? current.credential : undefined
+    await this.ports.timeOff.forgetSource(workspaceId, memberId, 'google-calendar', replacement ? { disconnectedAt: replacement.connectedAt } : {})
     if (!removed.credential) return
     let token: string | undefined
     try {
