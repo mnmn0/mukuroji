@@ -1,4 +1,5 @@
 import {
+  createMyTimePath,
   createProjectIssuesPath,
   createTeamIssuesPath,
   createTeamTriagePath,
@@ -42,6 +43,9 @@ export function resolveNotificationPath(notification: InboxNotification) {
 
   if (isLegacyTeamIssuePath(deepLink)) return undefined
 
+  const legacyTimesheetWeek = readLegacyTimesheetReminderWeek(notification.eventType, deepLink)
+  if (legacyTimesheetWeek !== undefined) return createMyTimePath(legacyTimesheetWeek)
+
   if (!notification.commentId) {
     return deepLink
   }
@@ -63,4 +67,21 @@ export function resolveNotificationPath(notification: InboxNotification) {
 /** Returns whether a notification contains the removed path-parameter Team Issue URL. */
 function isLegacyTeamIssuePath(value: string): boolean {
   return /^\/teams\/[^/?#]+\/issues\/[^/?#]+(?:[?#].*)?$/u.test(value)
+}
+
+/**
+ * Reads the week of a time reminder sent before the member's own time moved to `/time`. Those
+ * reminders open the Team time page, which now shows managers' views, so they open the member's
+ * week instead.
+ *
+ * @param eventType - Event type of the notification.
+ * @param deepLink - Safe app path of the notification.
+ * @returns The week the reminder names, or undefined for any other notification.
+ */
+function readLegacyTimesheetReminderWeek(eventType: string, deepLink: string): string | undefined {
+  if (eventType !== 'timesheet.submission-reminder') return undefined
+  const match = /^\/teams\/[^/?#]+\/timesheet(?:\?([^#]*))?(?:#.*)?$/u.exec(deepLink)
+  if (!match) return undefined
+  const query = new URLSearchParams(match[1] ?? '')
+  return query.has('view') ? undefined : query.get('week') ?? ''
 }
