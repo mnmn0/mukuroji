@@ -1,5 +1,4 @@
 import type {
-  AutomationExecution,
   AutomationRule,
   AutomationTemplate,
   AutomationTemplateApplication,
@@ -38,7 +37,7 @@ import {
 } from '../api'
 import { runAutomationManagementMutation } from '../mutations/runAutomationManagementMutation'
 import { useRevalidateAutomationManagement } from '../mutations/useRevalidateAutomationManagement'
-import { loadOwnedAutomationExecutions } from '../queries/loadOwnedAutomationExecutions'
+import { useOwnedAutomationExecutionHistory } from '../queries/useOwnedAutomationExecutionHistory'
 import {
   mergeOlderAutomationExecutions,
   useAutomationManagement,
@@ -49,16 +48,6 @@ import {
   selectWorkspaceTemplateOptions,
 } from '../model/ownedDefinitions'
 import { useAutomationPlanningParents } from '../queries/useAutomationPlanningParents'
-
-/** Older runs of one Team loaded after the first page, kept apart from the management cache. */
-type OlderAutomationExecutions = {
-  /** Team the runs were loaded for. */
-  teamId: string
-  /** Older runs, newest first. */
-  executions: AutomationExecution[]
-  /** Cursor where the next search continues; undefined once the history is fully searched. */
-  nextCursor?: string
-}
 
 /** Automation management panel container の props です。 */
 export type AutomationManagementPanelContainerProps = {
@@ -97,14 +86,12 @@ export function AutomationManagementPanelContainer({
     ownerTeamId,
   )
   const revalidateAutomationManagement = useRevalidateAutomationManagement()
-  const [loadedOlderExecutions, setOlderExecutions] = useState<OlderAutomationExecutions>()
-  // Older runs belong to the Team they were loaded for; another Team starts from its first page.
-  const olderExecutions = loadedOlderExecutions?.teamId === ownerTeamId ? loadedOlderExecutions : undefined
-  const executionsNextCursor = olderExecutions ? olderExecutions.nextCursor : loadedData?.executionsNextCursor
+  const history = useOwnedAutomationExecutionHistory(accessToken, ownerTeamId, loadedData?.executionsNextCursor)
+  const olderExecutions = history.executions
   const data = useMemo(() => {
     const scoped = loadedData && isTeamScope ? selectOwnedAutomationData(loadedData, ownerTeamId) : loadedData
-    return scoped && olderExecutions
-      ? { ...scoped, executions: mergeOlderAutomationExecutions(scoped.executions, olderExecutions.executions) }
+    return scoped && olderExecutions.length > 0
+      ? { ...scoped, executions: mergeOlderAutomationExecutions(scoped.executions, olderExecutions) }
       : scoped
   }, [isTeamScope, loadedData, olderExecutions, ownerTeamId])
   const templateOptions = useMemo(
@@ -137,7 +124,7 @@ export function AutomationManagementPanelContainer({
         // Team and Workspace panels share rules and templates, so refresh every loaded scope. Older
         // runs are loaded again on request, so a retried run never keeps its earlier result.
         () => {
-          setOlderExecutions(undefined)
+          history.reset()
           return revalidateAutomationManagement()
         },
         (mutationError) => {
@@ -154,23 +141,11 @@ export function AutomationManagementPanelContainer({
   }
 
   /** Searches older runs of the Team and appends them to the loaded history. */
-  async function loadMoreExecutions(teamId: string) {
+  async function loadMoreExecutions() {
     setBusyOperation('execution:load-more')
     setMutationErrorMessage(undefined)
     try {
-      const cursor = executionsNextCursor
-      if (!cursor) return
-      // Older runs are kept beside the cache instead of written into it, so a refresh of the
-      // definitions started by a save elsewhere on the page cannot be discarded or overwritten.
-      const page = await loadOwnedAutomationExecutions(accessToken, teamId, cursor)
-      setOlderExecutions((current) => ({
-        teamId,
-        executions: mergeOlderAutomationExecutions(
-          current?.teamId === teamId ? current.executions : [],
-          page.executions,
-        ),
-        nextCursor: page.nextCursor,
-      }))
+      await history.loadMore()
     } catch (loadError) {
       setMutationErrorMessage(readErrorMessage(loadError, t('automation.error.load')))
     } finally {
@@ -221,10 +196,10 @@ export function AutomationManagementPanelContainer({
       busyOperation={busyOperation}
       errorMessage={error
         ? readErrorMessage(error, t('automation.error.load'))
-        : mutationErrorMessage}
+        : mutationErrorMessage ?? (history.error ? readErrorMessage(history.error, t('automation.error.load')) : undefined)}
       executions={data?.executions ?? []}
-      onLoadMoreExecutions={ownerTeamId !== undefined && executionsNextCursor
-        ? () => loadMoreExecutions(ownerTeamId)
+      onLoadMoreExecutions={ownerTeamId !== undefined && history.hasMore
+        ? loadMoreExecutions
         : undefined}
       initialTab={initialTab}
       isLoading={isLoading}
@@ -242,7 +217,7 @@ export function AutomationManagementPanelContainer({
       webhooks={data?.webhooks ?? []}
       workflowTargets={data?.workflowTargets ?? []}
       onRefresh={async () => {
-        setOlderExecutions(undefined)
+        history.reset()
         await mutate()
       }}
       onCreateRule={canManage ? (input) => runMutation(

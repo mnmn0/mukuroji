@@ -74,7 +74,6 @@ export function SettingsPage() {
     auditLog: workspace.canReadAuditLog || workspace.canExportAuditLog,
     workspaceConfiguration: workspace.canManageWorkspaceConfiguration,
     softwareFactory: workspace.softwareFactoryEnabled,
-    teamConfiguration: workspace.canMutateTeamConfiguration,
     teamManagement: workspace.canManageTeams,
     workspaceTimePeriods: workspace.canManageWorkspaceTimePeriods,
   })
@@ -355,9 +354,7 @@ type SettingsPanelAvailability = {
   workspaceConfiguration: boolean
   /** Whether the Software factory is enabled. */
   softwareFactory: boolean
-  /** Whether the member can change some Team's configuration. */
-  teamConfiguration: boolean
-  /** Whether the member manages Teams, which shows the Team profile panel. */
+  /** Whether the member manages Teams, which shows the Team profile panel and makes the Team group editable. */
   teamManagement: boolean
   /** Whether the member closes months for every Team. */
   workspaceTimePeriods: boolean
@@ -392,7 +389,8 @@ function listSettingsGroups(available: SettingsPanelAvailability): SettingsGroup
   if (signedIn) {
     groups.push({
       section: 'team',
-      readOnly: !available.teamConfiguration && !available.teamManagement,
+      // Saving Team settings needs Team management; being able to write Work Items is not enough.
+      readOnly: !available.teamManagement,
       panels: keep([
         available.teamManagement && 'team-profile',
         'work-item-configuration',
