@@ -1736,6 +1736,15 @@ describe('DynamoDbTriageClient queue indexes', () => {
   })
 
   test('orders queue keys by promised deadline, then undated open entries, then recent decisions', () => {
+    /**
+     * Builds an entry that still waits for a decision.
+     *
+     * @param id - Entry ID.
+     * @param state - Undecided state of the entry.
+     * @param dueAt - Promised deadline; omitted for an entry without SLA.
+     * @param receivedAt - When the request arrived.
+     * @returns The entry to derive a queue key from.
+     */
     const open = (id: string, state: TriageEntry['state'], dueAt?: string, receivedAt = NOW) => {
       const entry = { ...createEntry(), id, state, receivedAt }
       if (dueAt) {
@@ -1745,6 +1754,13 @@ describe('DynamoDbTriageClient queue indexes', () => {
       }
       return entry
     }
+    /**
+     * Builds a declined entry whose order depends on its latest activity.
+     *
+     * @param id - Entry ID.
+     * @param lastActivityAt - Time of the latest activity.
+     * @returns The entry to derive a queue key from.
+     */
     const decided = (id: string, lastActivityAt: string) => ({
       ...createEntry(),
       id,
