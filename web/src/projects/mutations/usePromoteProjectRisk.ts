@@ -4,6 +4,7 @@ import {
   type CuratedContextItem,
 } from '@mukuroji/contracts'
 import { useCallback, useMemo, useRef, useState } from 'react'
+import { projectPlanListView, projectPlanViewParameter } from '../../shared/routing/paths'
 import { useProjectRaidLog } from '../queries/useProjectRaidLog'
 import { useSaveProjectRaidEntry } from './useSaveProjectRaidEntry'
 
@@ -142,7 +143,8 @@ export function usePromoteProjectRisk({
     void reloadLog()
   }, [reloadLog])
   if (!accessToken || !teamId || !projectId) return undefined
-  const search = new URLSearchParams({ teamId, tab: 'permissions' })
+  // The log opens inside the editable list, which stays open after it consumes the tab.
+  const search = new URLSearchParams({ teamId, tab: 'permissions', [projectPlanViewParameter]: projectPlanListView })
   const promotion = {
     promote,
     logPath: `/projects/${encodeURIComponent(projectId)}/plan?${search.toString()}`,

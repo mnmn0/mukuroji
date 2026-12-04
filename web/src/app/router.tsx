@@ -247,7 +247,7 @@ export const appRoutes: RouteObject[] = [
                       },
                       {
                         path: 'plan',
-                        lazy: lazyPage(async () => (await import('../pages/workspace/ProjectPlanPage')).ProjectPlanPage),
+                        lazy: lazyPage(async () => (await import('./ProjectPlanRoute')).ProjectPlanRoute),
                       },
                       { path: 'records', lazy: projectTabPlaceholder },
                       { path: 'documents', lazy: projectTabPlaceholder },

@@ -16,7 +16,7 @@ import { ProjectsPage } from '../src/pages/workspace/ProjectsPage'
 import { PROJECT_TABS } from '../src/projects/model/projectTabs'
 import { ReportsPage } from '../src/pages/workspace/ReportsPage'
 import { SettingsPage } from '../src/pages/workspace/SettingsPage'
-import { ProjectPlanPage } from '../src/pages/workspace/ProjectPlanPage'
+import { ProjectPlanRoute } from '../src/app/ProjectPlanRoute'
 import { TeamMembersPage } from '../src/pages/workspace/TeamMembersPage'
 import { TeamTriagePage } from '../src/pages/workspace/TeamTriagePage'
 import { TeamFactoryBoardPage } from '../src/pages/workspace/TeamFactoryBoardPage'
@@ -304,7 +304,7 @@ describe('Workspace route pages', () => {
       { component: ReportsPage, path: '/reports' },
       { component: TeamIssuePage, path: '/teams/core-team/issues' },
       {
-        component: ProjectPlanPage,
+        component: ProjectPlanRoute,
         path: '/projects/refero/plan?teamId=core-team',
       },
       { component: ProjectOverviewPage, path: '/projects/refero/overview?teamId=core-team' },
