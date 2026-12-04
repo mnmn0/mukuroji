@@ -47,7 +47,7 @@ const emptyDataSource: CapacityPlanningDataSource = {
 }
 
 /** Creates a router with deterministic authentication and an in-memory service. */
-function createFixture(options: { allowManager?: boolean; canViewConfidential?: boolean; deniedProjectIds?: string[]; memberEmail?: string; google?: boolean } = {}) {
+function createFixture(options: { allowManager?: boolean; canViewConfidential?: boolean; deniedProjectIds?: string[]; memberEmail?: string; google?: boolean; webOrigin?: string } = {}) {
   const calls: string[] = []
   const googleConfig = {
     clientId: 'client.apps.googleusercontent.com',
@@ -133,6 +133,7 @@ function createFixture(options: { allowManager?: boolean; canViewConfidential?: 
     readWorkspaceCalendar: async () => ({ timeZone: 'Asia/Tokyo', workingWeekdays: ['monday', 'tuesday'], holidays: ['2026-08-04'] }),
     readWeekStartDay: async () => 0,
     readJson: async (request) => await request.json(),
+    readGoogleCalendarCallbackWebOrigin: () => options.webOrigin,
     mapError: (context, error) => context.json({
       code: error instanceof CapacityPlanningError ? error.code : 'mapped',
     }, 503),
@@ -495,6 +496,14 @@ describe('createCapacityPlanningRouter', () => {
     expect((await disconnected.json()).connections[1]).toEqual({ source: 'google-calendar', mode: 'member', status: 'not-connected', connectable: true })
     // Connecting reads only the new calendar; the Outlook reader is not called.
     expect(calls.filter((call) => /^(exchange|refresh|revoke|read):/u.test(call))).toEqual(['exchange:code-1', 'refresh:refresh-1', 'revoke:refresh-1'])
+  })
+
+  test('hands Google\'s callback to the configured Web origin when the API has its own origin', async () => {
+    const { router } = createFixture({ google: true, webOrigin: 'http://localhost:5173' })
+
+    const callback = await router.request('/api/public/calendar-time-off/google/callback?state=s1&code=c1')
+
+    expect(callback.headers.get('location')).toBe('http://localhost:5173/settings/calendar-time-off/google-callback#state=s1&code=c1')
   })
 
   test('hands a cancelled or malformed Google callback to the Web app without a code', async () => {

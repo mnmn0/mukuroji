@@ -106,6 +106,12 @@ export type CapacityPlanningRouterDependencies<Principal extends CapacityPlannin
   getCalendarTimeOffRefresher(): CalendarTimeOffRefresher
   /** Returns the members' Google Calendar connections. */
   getGoogleCalendarConnection(): GoogleCalendarConnectionService
+  /**
+   * Reads the Web app origin that Google's callback hands off to, when the registered redirect
+   * URI points at an API host other than the Web app. The handoff stays a relative URL when it
+   * returns `undefined` or is omitted.
+   */
+  readGoogleCalendarCallbackWebOrigin?(): string | undefined
   /** Reads the mail address of the principal's membership, or `undefined` when there is none. */
   readMemberEmail(principal: Principal): Promise<string | undefined>
   /**
@@ -266,7 +272,7 @@ export function createCapacityPlanningRouter<Principal extends CapacityPlanningP
       if (context.req.query('error') !== undefined || code === undefined) fragment.set('cancelled', 'true')
       else fragment.set('code', code)
     }
-    return context.redirect(`${GOOGLE_CALENDAR_TIME_OFF_CALLBACK_APP_PATH}#${fragment.toString()}`, 303)
+    return context.redirect(`${dependencies.readGoogleCalendarCallbackWebOrigin?.() ?? ''}${GOOGLE_CALENDAR_TIME_OFF_CALLBACK_APP_PATH}#${fragment.toString()}`, 303)
   })
 
   router.post('/api/me/calendar-time-off/google/connection', async (context) => {
