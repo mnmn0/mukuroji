@@ -34,6 +34,7 @@ import { SettingsGroupSection, SettingsSectionNav, type SettingsGroup } from '..
 import { MemberProfileSectionContainer } from '../../workspace/ui/MemberProfileSection'
 import { SlackIngestPanelContainer } from '../../features/slack-ingest/ui/SlackIngestPanelContainer'
 import { SettingsPanelAnchor } from '../../workspace/ui/SettingsPanelAnchor'
+import { useRevalidateAutomationManagement } from '../../automation/queries/useAutomationManagement'
 import { useSettingsPanelScroll } from '../../workspace/ui/useSettingsPanelScroll'
 import { WorkspaceSettingsView } from '../../workspace/ui/WorkspaceSettingsView'
 import { TenantAdministrationPanelContainer } from '../../workspace/ui/TenantAdministrationPanel'
@@ -52,6 +53,8 @@ export function SettingsPage() {
   const location = useLocation()
   const [searchParams] = useSearchParams()
   const t = useMemo(() => createTranslator(workspace.locale), [workspace.locale])
+  // Automation snapshots statuses, fields and configuration revisions, and both stay on this page.
+  const revalidateAutomationManagement = useRevalidateAutomationManagement()
   const appInstall = useAppInstallPrompt()
   const badgePermission = useAppBadgePermission()
   const [installOutcome, setInstallOutcome] = useState<'accepted' | 'dismissed' | 'failed'>()
@@ -199,6 +202,7 @@ export function SettingsPage() {
                 }
                 canMutateTeamConfiguration={workspace.canMutateTeamConfiguration}
                 locale={workspace.locale}
+                onSaved={() => { void revalidateAutomationManagement() }}
                 teams={workspace.teams}
               />
             </SettingsPanelAnchor>
