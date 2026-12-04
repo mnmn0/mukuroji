@@ -268,6 +268,27 @@ describe('GoogleCalendarConnectionService', () => {
 
     expect((await fixture.timeOff.getMine('workspace-1', 'member-1')).entries.map((item) => item.id)).toEqual(['new'])
   })
+
+  test('drops a late read of the removed account when another tab only starts connecting during the disconnect', async () => {
+    const fixture = createFixture()
+    const entry = { id: 'old', source: 'google-calendar' as const, title: '休暇', detectedBy: 'keyword' as const, span: { kind: 'all-day' as const, fromDate: '2026-08-04', toDate: '2026-08-04' } }
+    await fixture.service.complete('workspace-1', 'member-1', { state: await begin(fixture.service), code: 'code-1' }, Date.now() + 1_000)
+    const save = fixture.repository.save.bind(fixture.repository)
+    let raced = false
+    spyOn(fixture.repository, 'save').mockImplementation(async (record, expectedRevision) => {
+      await save(record, expectedRevision)
+      if (raced || record.credential || record.pending) return
+      raced = true
+      // Another tab starts a connection, which holds no token until Google answers.
+      await begin(fixture.service)
+    })
+
+    await fixture.service.disconnect('workspace-1', 'member-1', Date.now() + 1_000)
+    // A read with the removed token, started after the disconnect began, finishes late.
+    await fixture.timeOff.replaceSource('workspace-1', 'member-1', 'google-calendar', { status: 'connected', entries: [entry], startedAt: '2026-08-01T00:00:10.000Z' })
+
+    expect((await fixture.timeOff.getMine('workspace-1', 'member-1')).entries).toEqual([])
+  })
 })
 
 describe('GoogleCalendarTimeOffReader', () => {
