@@ -8,7 +8,7 @@ import type { Locale, MessageKey } from '../../shared/i18n/i18n'
  * @param unit - Unit of the metric definition.
  * @param locale - Display locale.
  * @param t - Translator.
- * @param currency - ISO 4217 currency of a `money` value (ADR 0126).
+ * @param currency - ISO 4217 currency of a `money` value (ADR 0126); a `money` value without it is shown as currency unknown.
  * @returns The formatted value.
  */
 export function formatMetricValue(
@@ -28,6 +28,9 @@ export function formatMetricValue(
     } catch {
       return `${new Intl.NumberFormat(locale, { maximumFractionDigits: 2 }).format(value)} ${currency}`
     }
+  }
+  if (unit === 'money') {
+    return `${new Intl.NumberFormat(locale, { maximumFractionDigits: 2 }).format(value)} (${t('analytics.value.currencyUnknown')})`
   }
 
   if (unit === 'usd') {

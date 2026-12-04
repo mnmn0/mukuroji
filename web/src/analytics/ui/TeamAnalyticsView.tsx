@@ -210,7 +210,7 @@ function SavedReports({ hasReportsError, isReportsLoading, newReportPath, onRetr
       {hasReportsError ? <ErrorRow onRetry={onRetryReports} t={t}>{t('analytics.error.load')}</ErrorRow> : null}
       {isReportsLoading ? (
         <p aria-live="polite" className="text-app-body text-[var(--workbench-muted)]">{t('analytics.loading')}</p>
-      ) : (
+      ) : hasReportsError && reports.length === 0 ? null : (
         <Group testId="team-saved-report-list" title={t('analytics.team.tab.reports')}>
           {reports.length === 0 ? (
             <p className="px-4 py-4 text-app-body text-[var(--workbench-muted)]">{t('analytics.team.noReports')}</p>

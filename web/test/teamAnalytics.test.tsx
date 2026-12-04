@@ -147,6 +147,30 @@ describe('Team analytics view', () => {
     expect(html).toContain('定期配信: 毎週')
     expect(html).toContain('href="/reports?report=weekly"')
   })
+
+  test('does not claim there are no reports when they could not be read', () => {
+    const failed = renderToStaticMarkup(<MemoryRouter><TeamAnalyticsView {...base} tab="reports" reports={[]} hasReportsError /></MemoryRouter>)
+    const kept = renderToStaticMarkup(<MemoryRouter><TeamAnalyticsView {...base} tab="reports" hasReportsError /></MemoryRouter>)
+
+    expect(failed).toContain('再読み込み')
+    expect(failed).not.toContain('保存したレポートはありません。')
+    expect(kept).toContain('週次レポート')
+    expect(kept).toContain('再読み込み')
+  })
+
+  test('marks an amount whose currency is unknown', () => {
+    const sections = createScorecardSections({
+      ...emptySnapshot(),
+      widgets: [
+        result('lead-time', { definition: { key: 'lead-time', version: 1, label: 'Cost', unit: 'money', description: '' }, value: 1200 }),
+        result('cycle-time', { definition: { key: 'cycle-time', version: 1, label: 'Cost', unit: 'money', description: '' }, value: 1200, currency: 'JPY' }),
+      ],
+    })
+    const html = renderToStaticMarkup(<TeamAnalyticsView {...base} sections={sections} />)
+
+    expect(html).toContain('1,200 (通貨不明)')
+    expect(html).toContain('￥1,200')
+  })
 })
 
 /**

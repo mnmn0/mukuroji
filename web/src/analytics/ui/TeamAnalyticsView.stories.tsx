@@ -29,6 +29,7 @@ function answer(widgetId: string, unit: AnalyticsWidgetResult['definition']['uni
   }
 }
 
+/** Scorecard sections shown by the stories. */
 const sections = createScorecardSections({
   ...analyticsSnapshotFixture,
   widgets: [
@@ -45,6 +46,7 @@ const sections = createScorecardSections({
   ],
 })
 
+/** Storybook metadata of TeamAnalyticsView. */
 const meta = {
   title: 'Analytics/TeamAnalyticsView',
   component: TeamAnalyticsView,
@@ -71,6 +73,7 @@ const meta = {
 
 export default meta
 
+/** Story type of TeamAnalyticsView. */
 type Story = StoryObj<typeof meta>
 
 /** The scorecard asked as questions. */
