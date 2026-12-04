@@ -1,10 +1,12 @@
 import type { EnterprisePermissionId, PrecedentSearchResponse } from '@mukuroji/contracts'
 import { afterEach, expect, test } from 'bun:test'
+import { CognitoServiceError } from '../modules/authentication'
 import { InMemoryEnterpriseIdentityClient } from '../modules/enterprise-identity/enterprise-identity'
 import { createApiTestHarness } from './test-support/api-test-harness'
 
 const {
   app,
+  configureFakeAuthenticatedUser,
   configureFakeProjectClients,
   createAccessToken,
   resetTestApp,
@@ -110,6 +112,16 @@ test('rejects a blank question', async () => {
   configureFakeProjectClients(true, { role: 'viewer', workspaceRole: 'member' })
   const response = await request('/api/precedents/search', 'POST', { question: '  ' })
   expect(response.status).toBe(400)
+})
+
+test('answers 401 to an invalid or expired token', async () => {
+  configureFakeProjectClients(true, { role: 'viewer', workspaceRole: 'member' })
+  for (const code of ['NotAuthorizedException', 'CognitoAccessTokenInvalid']) {
+    configureFakeAuthenticatedUser({}, () => {
+      throw new CognitoServiceError(400, code, 'Invalid token')
+    })
+    expect((await request('/api/precedents/search', 'POST', { question: 'Refero' })).status).toBe(401)
+  }
 })
 
 /** Environment that turns the test session into an Enterprise session. */

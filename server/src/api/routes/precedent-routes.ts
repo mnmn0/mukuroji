@@ -1,4 +1,4 @@
-import type { Hono } from 'hono'
+import type { Context, Hono } from 'hono'
 import {
   extractWorkspaceAskTerms,
   parsePrecedentSearchRequest,
@@ -6,11 +6,12 @@ import {
   type PrecedentSearchResponse,
   type ProjectRetrospective,
 } from '@mukuroji/contracts'
+import { CognitoServiceError } from '../../modules/authentication'
 import { ProjectDataError, type ProjectDirectoryTeamResponse } from '../../modules/directory'
 import { rankPrecedents, type PrecedentCandidate, type PrecedentWorkItemSource } from '../../modules/precedent-search'
 import { mapInOrderWithConcurrency } from '../shared/agent-run-access'
 import { workItemDependencies, workspaceDependencies } from '../shared/app-dependencies'
-import { readBearerAccessToken, readJson } from '../shared/http'
+import { readBearerAccessToken, readJson, toAuthErrorResponse } from '../shared/http'
 import {
   hasEnterprisePermissionAtResource,
   requireTeamPermission,
@@ -58,9 +59,22 @@ export function registerPrecedentRoutes(routeApp: Hono): void {
       }
       return c.json(await searchPrecedents(principal, question))
     } catch (error) {
-      return toProjectDataErrorResponse(c, error)
+      return toPrecedentErrorResponse(c, error)
     }
   })
+}
+
+/**
+ * Maps a failure of a precedent route to its response. An expired, revoked, or invalid token
+ * answers 401 like the other authenticated routes, so the Web session guard can sign in again.
+ *
+ * @param c - Request context.
+ * @param error - Failure.
+ * @returns The error response.
+ */
+export function toPrecedentErrorResponse(c: Context, error: unknown) {
+  if (error instanceof CognitoServiceError) return toAuthErrorResponse(c, error)
+  return toProjectDataErrorResponse(c, error)
 }
 
 /**
