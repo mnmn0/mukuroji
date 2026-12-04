@@ -1,5 +1,5 @@
 import { useMemo } from 'react'
-import { useSearchParams } from 'react-router'
+import { useLocation, useSearchParams } from 'react-router'
 import { PRECEDENTS_QUESTION_PARAM } from '../../features/precedents/model/precedentsPath'
 import { PrecedentSearchContainer } from '../../features/precedents/ui/PrecedentSearchContainer'
 import { SearchModeTabs } from '../../search/ui/SearchModeTabs'
@@ -17,6 +17,7 @@ import { useWorkspaceRouteContext } from '../../workspace/ui/WorkspaceRouteProvi
 export function PrecedentsPage() {
   const workspace = useWorkspaceRouteContext()
   const t = useMemo(() => createTranslator(workspace.locale), [workspace.locale])
+  const location = useLocation()
   const [searchParams, setSearchParams] = useSearchParams()
   const question = searchParams.get(PRECEDENTS_QUESTION_PARAM)?.trim() ?? ''
   return (
@@ -25,8 +26,9 @@ export function PrecedentsPage() {
         <SearchModeTabs active="precedents" t={t} {...(question ? { question } : {})} />
         <PrecedentSearchContainer
           accessToken={workspace.canLoadWorkspaceData ? workspace.accessToken : undefined}
-          // Another question, or none, starts with a fresh draft and search.
-          key={question}
+          // Each navigation here, even back to the same question from the command menu,
+          // starts with a fresh draft and search.
+          key={location.key}
           locale={workspace.locale}
           onAuthenticatedApiError={(error) => {
             const action = workspace.resolveSessionErrors([error])

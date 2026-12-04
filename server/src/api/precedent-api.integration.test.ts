@@ -6,12 +6,14 @@ import type {
   ProjectPrecedentResponse,
 } from '@mukuroji/contracts'
 import { afterEach, expect, test } from 'bun:test'
+import { CognitoServiceError } from '../modules/authentication'
 import { InMemoryEnterpriseIdentityClient } from '../modules/enterprise-identity/enterprise-identity'
 import { InMemoryPlanningClient, PlanningError } from '../modules/planning/planning'
 import { createApiTestHarness } from './test-support/api-test-harness'
 
 const {
   app,
+  configureFakeAuthenticatedUser,
   configureFakeProjectClients,
   createAccessToken,
   getTestAppDependencies,
@@ -275,6 +277,21 @@ test('refuses a precedent copy from a member who cannot create Projects, or with
   configureFakeProjectClients(true, { role: 'manager', workspaceRole: 'admin' })
   expect((await request(`/api/teams/core-team/projects/${projectId}/precedent/copies`, 'POST', body, 'copy-3')).status).toBe(400)
   expect((await request(`/api/teams/core-team/projects/${projectId}/precedent/copies`, 'POST', body)).status).toBe(400)
+})
+
+test('answers 401 to an invalid or expired token', async () => {
+  configureFakeProjectClients(true, { role: 'viewer', workspaceRole: 'member' })
+  for (const code of ['NotAuthorizedException', 'CognitoAccessTokenInvalid']) {
+    configureFakeAuthenticatedUser({}, () => {
+      throw new CognitoServiceError(400, code, 'Invalid token')
+    })
+    expect((await request('/api/precedents/search', 'POST', { question: 'Refero' })).status).toBe(401)
+    expect((await app.request('/api/teams/core-team/projects/refero/precedent', {
+      headers: { Authorization: 'Bearer test-token' },
+    })).status).toBe(401)
+    const copy = { name: 'Again', startDate: '2027-01-04', stepWorkItemIds: ['missing'] }
+    expect((await request('/api/teams/core-team/projects/refero/precedent/copies', 'POST', copy, `copy-401-${code}`)).status).toBe(401)
+  }
 })
 
 /** Environment that turns the test session into an Enterprise session. */
