@@ -1,0 +1,623 @@
+import { afterAll, beforeAll, describe, expect, test } from 'bun:test'
+import type { MyTimesheet, TimeEntry } from '@mukuroji/contracts'
+import { renderToStaticMarkup } from 'react-dom/server'
+import { MemoryRouter } from 'react-router'
+import { clearAuthSession, resetAuthSessionTabAccount, saveAuthSession } from '../src/auth/session'
+import { discardSessionDrafts, registerSessionDraft } from '../src/auth/sessionDrafts'
+import { createTimeEntryFixture } from '../src/features/time-tracking/fixtures'
+import {
+  createMyTimeFixtureReport,
+  createMyTimeFixtureSubmittedReads,
+  createMyTimeFixtureTimesheet,
+  myTimeFixtureDays,
+  myTimeFixtureDraftReads,
+  myTimeFixtureToday,
+  myTimeFixtureWorkItems,
+} from '../src/features/time-tracking/myTimeFixtures'
+import { buildMyWeek, describeMyWeekSteps, type MyWeek, type MyWeekReportReads } from '../src/features/time-tracking/model/myWeek'
+import { mergeMyWeeklyReportHistory } from '../src/features/time-tracking/model/myWeeklyReportHistory'
+import { isMyWeekReportSubmitted, planMyWeekSubmission } from '../src/features/time-tracking/model/myWeekSubmission'
+import { createTimeEntryFormSessionDraftKey } from '../src/features/time-tracking/model/timeEntryFormSessionDraft'
+import { createWeekPeriod, formatHours, readIsoWeekNumber, shiftWeek } from '../src/features/time-tracking/model/timePeriod'
+import { MyTimeView, type MyTimeViewProps } from '../src/features/time-tracking/ui/MyTimeView'
+import { MyWeekTimeSection, type MyWeekTimeSectionProps } from '../src/features/time-tracking/ui/MyWeekTimeSection'
+import { createTimeTrackingFormatters } from '../src/features/time-tracking/ui/timeTrackingText'
+import { createTranslator } from '../src/shared/i18n/i18n'
+import { createMyTimePath, createTeamTimeTrackingPath } from '../src/shared/routing/paths'
+
+// The overnight cases below are written for Japan time. The zone is set in `beforeAll` rather than
+// at module scope so it does not leak into other files' timezone-sensitive tests.
+const originalTimeZone = process.env.TZ
+const systemTimeZone = Intl.DateTimeFormat().resolvedOptions().timeZone
+const en = createTranslator('en')
+const notes = { issues: '請求書の再発行 API の仕様がまだ決まっていません。', reflection: '' }
+
+beforeAll(() => {
+  process.env.TZ = 'Asia/Tokyo'
+})
+
+afterAll(() => {
+  process.env.TZ = originalTimeZone ?? systemTimeZone
+})
+
+/**
+ * Builds the fixture week with entries of one status and the given stored reports.
+ *
+ * @param status - Status of every entry.
+ * @param reportReads - Stored weekly reports.
+ * @param timesheet - Time to use instead of the fixture time.
+ * @returns The week.
+ */
+function fixtureWeek(
+  status: TimeEntry['status'],
+  reportReads: MyWeekReportReads | undefined = myTimeFixtureDraftReads,
+  timesheet: MyTimesheet = createMyTimeFixtureTimesheet(status),
+): MyWeek {
+  return buildMyWeek({
+    days: myTimeFixtureDays,
+    today: myTimeFixtureToday,
+    timesheet,
+    workItems: myTimeFixtureWorkItems,
+    otherWorkItems: [],
+    reportReads,
+  })
+}
+
+/**
+ * Changes the status of some fixture entries.
+ *
+ * @param timesheet - Time across Teams.
+ * @param statuses - New status per entry ID.
+ * @returns The time with those entries changed.
+ */
+function withStatuses(timesheet: MyTimesheet, statuses: Readonly<Record<string, TimeEntry['status']>>): MyTimesheet {
+  return {
+    ...timesheet,
+    teams: timesheet.teams.map((team) => ({
+      ...team,
+      entries: team.entries.map((entry) => ({ ...entry, status: statuses[entry.id] ?? entry.status })),
+    })),
+  }
+}
+
+describe('buildMyWeek', () => {
+  test('lays out the time of every Team as one table, Work Items before indirect work', () => {
+    const week = fixtureWeek('draft')
+    expect(week.totalMinutes).toBe(31.5 * 60)
+    expect(week.teams.map((team) => [team.teamId, team.totalMinutes, team.pendingEntries.length])).toEqual([
+      ['dev-team', 25.5 * 60, 11],
+      ['core-team', 6 * 60, 3],
+    ])
+    expect(week.rows.map((row) => [row.kind, row.teamId, row.totalMinutes])).toEqual([
+      ['work-item', 'dev-team', 570],
+      ['work-item', 'dev-team', 540],
+      ['work-item', 'core-team', 270],
+      ['work-item', 'dev-team', 120],
+      ['indirect', 'dev-team', 300],
+      ['indirect', 'core-team', 90],
+    ])
+    expect(week.minutesByDay).toEqual({
+      '2026-11-23': 240,
+      '2026-11-24': 450,
+      '2026-11-25': 390,
+      '2026-11-26': 420,
+      '2026-11-27': 390,
+    })
+    // Weekend days without time are left out of the columns.
+    expect(week.shownDays).toEqual(['2026-11-23', '2026-11-24', '2026-11-25', '2026-11-26', '2026-11-27'])
+    expect(week.timeState).toBe('draft')
+  })
+
+  test('names rows from the member Work Items and keeps a category only when every entry shares it', () => {
+    const timesheet = createMyTimeFixtureTimesheet('draft')
+    const mixed: MyTimesheet = {
+      ...timesheet,
+      teams: timesheet.teams.map((team) => team.teamId === 'dev-team'
+        ? { ...team, entries: team.entries.map((entry) => entry.id === 'dev-1' ? { ...entry, category: 'research' } : entry) }
+        : team),
+    }
+    const rows = fixtureWeek('draft', undefined, mixed).rows
+    const invoice = rows.find((row) => row.kind === 'work-item' && row.workItemId === 'invoice-pdf')
+    const report = rows.find((row) => row.kind === 'work-item' && row.workItemId === 'monthly-report')
+    expect(invoice).toMatchObject({ workItemKey: 'DEV-41', title: '請求書 PDF の文字化けを直す', projectId: 'billing' })
+    expect(invoice?.category).toBeUndefined()
+    expect(report?.category).toBe('implementation')
+  })
+
+  test('shows a weekend day only when it holds time, and leads with time sent back', () => {
+    const timesheet = withStatuses(createMyTimeFixtureTimesheet('submitted'), { 'dev-2': 'rejected' })
+    const weekend: MyTimesheet = {
+      ...timesheet,
+      teams: timesheet.teams.map((team) => team.teamId === 'core-team'
+        ? { ...team, entries: [...team.entries, createTimeEntryFixture({ id: 'saturday', teamId: 'core-team', workItemId: 'onboarding', startAt: '2026-11-28T00:30:00.000Z', endAt: '2026-11-28T01:30:00.000Z', durationMinutes: 60, status: 'submitted' })] }
+        : team),
+    }
+    const week = fixtureWeek('submitted', undefined, weekend)
+    expect(week.shownDays.at(-1)).toBe('2026-11-28')
+    expect(week.timeState).toBe('rejected')
+    expect(week.rows.find((row) => row.entries.some((entry) => entry.id === 'dev-2'))?.hasRejected).toBe(true)
+    expect(week.teams.find((team) => team.teamId === 'dev-team')?.pendingEntries.map((entry) => entry.id)).toEqual(['dev-2'])
+  })
+
+  test('splits entries that cross local midnight across days and weeks', () => {
+    /**
+     * Builds the core Team's week of one entry.
+     *
+     * @param entry - The only entry.
+     * @param weekStart - Monday of the week.
+     * @returns The week.
+     */
+    const weekOf = (entry: TimeEntry, weekStart = '2026-11-09') => buildMyWeek({
+      days: createWeekPeriod(weekStart, 1).days,
+      today: weekStart,
+      timesheet: { timeZone: 'Asia/Tokyo', teams: createMyTimeFixtureTimesheet('draft').teams.slice(1).map((team) => ({ ...team, entries: [entry] })) },
+      workItems: [],
+      otherWorkItems: [],
+      reportReads: undefined,
+    })
+    // 23:00 Wednesday to 01:00 Thursday in Japan time.
+    const overnight = createTimeEntryFixture({ id: 'overnight', startAt: '2026-11-11T14:00:00.000Z', endAt: '2026-11-11T16:00:00.000Z', durationMinutes: 120 })
+    expect(weekOf(overnight).rows[0]?.minutesByDay).toEqual({ '2026-11-11': 60, '2026-11-12': 60 })
+    // A one-minute timer across midnight counts once, as a whole minute, like the server timesheet.
+    const sliver = createTimeEntryFixture({ id: 'sliver', startAt: '2026-11-11T14:59:40.000Z', endAt: '2026-11-11T15:00:20.000Z', durationMinutes: 1 })
+    expect(weekOf(sliver).totalMinutes).toBe(1)
+    // 23:58:00 to 00:00:01 records 3 minutes; the floor-left minute goes to the larger elapsed fraction.
+    const roundedUp = createTimeEntryFixture({ id: 'rounded-up', startAt: '2026-11-11T14:58:00.000Z', endAt: '2026-11-11T15:00:01.000Z', durationMinutes: 3 })
+    expect(weekOf(roundedUp).rows[0]?.minutesByDay).toMatchObject({ '2026-11-11': 2, '2026-11-12': 1 })
+    // 23:00 Sunday to 02:00 Monday: each week counts its own part, and the next week still lists the entry.
+    const acrossWeeks = createTimeEntryFixture({ id: 'across-weeks', startAt: '2026-11-15T14:00:00.000Z', endAt: '2026-11-15T17:00:00.000Z', durationMinutes: 180 })
+    expect(weekOf(acrossWeeks).totalMinutes).toBe(60)
+    const nextWeek = weekOf(acrossWeeks, shiftWeek('2026-11-09', 1))
+    expect(nextWeek.totalMinutes).toBe(120)
+    expect(nextWeek.rows[0]?.entries.map((entry) => entry.id)).toEqual(['across-weeks'])
+  })
+
+  test('gives indirect work one row per Team and work category', () => {
+    const indirectRows = fixtureWeek('draft').rows.filter((row) => row.kind === 'indirect')
+    expect(indirectRows.map((row) => [row.teamId, row.category, row.totalMinutes])).toEqual([
+      ['dev-team', 'meeting', 300],
+      ['core-team', 'management', 90],
+    ])
+  })
+
+  test('reads the weekly report facts of every Team as one draft', () => {
+    const report = fixtureWeek('draft').report
+    expect(report.done.map((item) => [item.key, item.progress])).toEqual([
+      ['DEV-41', 'completed'],
+      ['DEV-38', 'started'],
+      ['DEV-44', 'worked'],
+      ['CORE-12', 'worked'],
+    ])
+    expect(report.next.map((item) => item.key)).toEqual(['DEV-47', 'CORE-21', 'DEV-38', 'CORE-12', 'DEV-44'])
+    expect(report.overdue.map((item) => item.key)).toEqual(['DEV-39'])
+  })
+
+  test('leaves a Team the member can only view out of the report and the submission', () => {
+    const timesheet = createMyTimeFixtureTimesheet('draft')
+    const viewOnly: MyTimesheet = {
+      ...timesheet,
+      teams: timesheet.teams.map((team) => team.teamId === 'core-team' ? { ...team, canRecordTime: false } : team),
+    }
+    const week = fixtureWeek('draft', myTimeFixtureDraftReads, viewOnly)
+    expect(week.teams.find((team) => team.teamId === 'core-team')?.report).toBeUndefined()
+    expect(week.report.done.some((item) => item.teamId === 'core-team')).toBe(false)
+    const plan = planMyWeekSubmission(week, notes, { 'dev-team': 1 })
+    expect(new Set(plan.entries.map((entry) => entry.teamId))).toEqual(new Set(['dev-team']))
+    expect(plan.reports.map((report) => report.teamId)).toEqual(['dev-team'])
+  })
+})
+
+describe('planMyWeekSubmission', () => {
+  test('sends every pending entry and each Team report with the counts it was read at', () => {
+    const plan = planMyWeekSubmission(fixtureWeek('draft'), notes, { 'dev-team': 1, 'core-team': 1 })
+    expect(plan.entries).toHaveLength(14)
+    expect(plan.entries[0]).toEqual({ teamId: 'dev-team', entryId: 'dev-1', expectedRevision: 1 })
+    expect(plan.reports.map((report) => [report.teamId, report.request.expectedSubmissionCount, report.request.expectedRevision])).toEqual([
+      ['dev-team', 0, 1],
+      ['core-team', 0, 1],
+    ])
+    expect(plan.reports[0]?.request.notes).toEqual(notes)
+    expect(plan.unreadTeamIds).toEqual([])
+  })
+
+  test('skips a report the Team already holds and names a Team whose report could not be read', () => {
+    const submitted = fixtureWeek('submitted', createMyTimeFixtureSubmittedReads(fixtureWeek('draft').teams))
+    expect(planMyWeekSubmission(submitted, notes, { 'dev-team': 2, 'core-team': 2 })).toEqual({ entries: [], reports: [], unreadTeamIds: [] })
+    // Changed notes make a new version.
+    const edited = planMyWeekSubmission(submitted, { ...notes, reflection: '順調' }, { 'dev-team': 2, 'core-team': 2 })
+    expect(edited.reports.map((report) => [report.teamId, report.request.expectedSubmissionCount])).toEqual([['dev-team', 1], ['core-team', 1]])
+
+    const failed = fixtureWeek('submitted', {
+      'dev-team': { status: 'loaded', report: createMyTimeFixtureReport('dev-team') },
+      'core-team': { status: 'failed', error: new Error('offline') },
+    })
+    const plan = planMyWeekSubmission(failed, notes, { 'dev-team': 1 })
+    expect(plan.reports.map((report) => report.teamId)).toEqual(['dev-team'])
+    expect(plan.unreadTeamIds).toEqual(['core-team'])
+  })
+})
+
+describe('planMyWeekSubmission after a Work Item changed', () => {
+  test('sends the report again when a Work Item title changed after submission', () => {
+    const reads = createMyTimeFixtureSubmittedReads(fixtureWeek('draft').teams)
+    const submitted = fixtureWeek('submitted', reads)
+    const revisions = { 'dev-team': 2, 'core-team': 2 }
+    expect(planMyWeekSubmission(submitted, notes, revisions).reports).toEqual([])
+
+    const renamed = {
+      ...submitted,
+      teams: submitted.teams.map((team) => ({
+        ...team,
+        facts: { ...team.facts, completed: team.facts.completed.map((item) => ({ ...item, title: `${item.title} (renamed)` })) },
+      })),
+    }
+    const changedTeams = submitted.teams.filter((team) => team.facts.completed.length > 0).map((team) => team.teamId)
+    expect(changedTeams.length).toBeGreaterThan(0)
+    expect(planMyWeekSubmission(renamed, notes, revisions).reports.map((report) => report.teamId)).toEqual(changedTeams)
+  })
+})
+
+describe('planMyWeekSubmission with a deleted Work Item', () => {
+  test('counts the report as submitted though the Team left out a Work Item it could not find', () => {
+    const reads = createMyTimeFixtureSubmittedReads(fixtureWeek('draft').teams)
+    const submitted = fixtureWeek('submitted', reads)
+    const revisions = { 'dev-team': 2, 'core-team': 2 }
+    const withDeleted = {
+      ...submitted,
+      teams: submitted.teams.map((team, index) => index === 0
+        ? { ...team, facts: { ...team.facts, time: [...team.facts.time, { workItemId: 'deleted-item', title: 'deleted-item', minutes: 30, unresolved: true as const }] } }
+        : team),
+    }
+    expect(planMyWeekSubmission(withDeleted, notes, revisions).reports).toEqual([])
+  })
+
+  test('still compares a row the Team stored though its Work Item is not named here', () => {
+    const reads = createMyTimeFixtureSubmittedReads(fixtureWeek('draft').teams)
+    const submitted = fixtureWeek('submitted', reads)
+    const revisions = { 'dev-team': 2, 'core-team': 2 }
+    const first = submitted.teams[0]
+    const stored = first?.facts.time.find((row) => !row.indirect)
+    expect(stored).toBeDefined()
+    // The lookup that names the Work Item failed, but the Team stored the row with other minutes.
+    const unnamed = {
+      ...submitted,
+      teams: submitted.teams.map((team, index) => index === 0
+        ? { ...team, facts: { ...team.facts, time: team.facts.time.map((row) => row === stored ? { ...row, minutes: row.minutes + 30, unresolved: true as const } : row) } }
+        : team),
+    }
+    expect(planMyWeekSubmission(unnamed, notes, revisions).reports.map((report) => report.teamId)).toEqual([first?.teamId])
+  })
+})
+
+describe('isMyWeekReportSubmitted', () => {
+  test('counts the report as submitted only when every Team that records time holds it', () => {
+    const submitted = fixtureWeek('submitted', createMyTimeFixtureSubmittedReads(fixtureWeek('draft').teams))
+    const revisions = { 'dev-team': 2, 'core-team': 2 }
+    expect(isMyWeekReportSubmitted(submitted, planMyWeekSubmission(submitted, notes, revisions))).toBe(true)
+
+    // A Team whose report could not be read may not hold it, so the week is not done.
+    const reads = createMyTimeFixtureSubmittedReads(fixtureWeek('draft').teams)
+    const partly = fixtureWeek('submitted', { ...reads, 'core-team': { status: 'failed', error: new Error('offline') } })
+    expect(isMyWeekReportSubmitted(partly, planMyWeekSubmission(partly, notes, revisions))).toBe(false)
+    const unread = fixtureWeek('submitted', { 'dev-team': reads['dev-team'] ?? { status: 'failed', error: new Error('missing') } })
+    expect(isMyWeekReportSubmitted(unread, planMyWeekSubmission(unread, notes, revisions))).toBe(false)
+  })
+})
+
+describe('describeMyWeekSteps', () => {
+  test('moves from the time to the report to done', () => {
+    expect(describeMyWeekSteps(fixtureWeek('draft'), true)).toEqual({ time: 'current', report: 'upcoming', submit: 'upcoming' })
+    expect(describeMyWeekSteps(fixtureWeek('submitted'), true)).toEqual({ time: 'done', report: 'current', submit: 'upcoming' })
+    expect(describeMyWeekSteps(fixtureWeek('submitted'), false)).toEqual({ time: 'done', report: 'done', submit: 'done' })
+  })
+
+  test('counts a week without time as done once every Team holds its report', () => {
+    const empty: MyWeek = { ...fixtureWeek('submitted'), timeState: 'empty' }
+    expect(describeMyWeekSteps(empty, true)).toEqual({ time: 'done', report: 'current', submit: 'upcoming' })
+    expect(describeMyWeekSteps(empty, false)).toEqual({ time: 'done', report: 'done', submit: 'done' })
+  })
+})
+
+describe('mergeMyWeeklyReportHistory', () => {
+  test('reads one row per week across Teams, newest first, and names Teams it could not read', () => {
+    const history = mergeMyWeeklyReportHistory([
+      { teamId: 'dev-team', name: '開発チーム', weeks: [{ weekStart: '2026-11-16', submissionCount: 2 }, { weekStart: '2026-11-09', submissionCount: 0 }] },
+      { teamId: 'core-team', name: 'コアチーム', weeks: [{ weekStart: '2026-11-16', submissionCount: 1 }] },
+      { teamId: 'ops-team', name: '運用チーム' },
+    ])
+    expect(history.weeks).toEqual([
+      { weekStart: '2026-11-16', teams: [{ teamId: 'dev-team', name: '開発チーム', submissionCount: 2 }, { teamId: 'core-team', name: 'コアチーム', submissionCount: 1 }] },
+      { weekStart: '2026-11-09', teams: [{ teamId: 'dev-team', name: '開発チーム', submissionCount: 0 }] },
+    ])
+    expect(history.failedTeamNames).toEqual(['運用チーム'])
+  })
+})
+
+describe('my time paths and numbers', () => {
+  test('reads the ISO week and formats hours with one decimal', () => {
+    expect(readIsoWeekNumber('2026-11-26')).toBe(48)
+    expect(readIsoWeekNumber('2027-01-01')).toBe(53)
+    expect(readIsoWeekNumber('later')).toBeUndefined()
+    expect(formatHours(31.5 * 60)).toBe('31.5')
+    expect(formatHours(360)).toBe('6.0')
+  })
+
+  test('opens the member week at /time and a Team at its weekly reports', () => {
+    expect(createMyTimePath()).toBe('/time')
+    expect(createMyTimePath('2026-11-23')).toBe('/time?week=2026-11-23')
+    expect(createMyTimePath('2026-11-24', true)).toBe('/time?week=2026-11-24&exactWeek=1')
+    expect(createTeamTimeTrackingPath('core-team')).toBe('/teams/core-team/timesheet')
+    expect(createTeamTimeTrackingPath('core-team', 'team-weekly-reports', '2026-11-23')).toBe('/teams/core-team/timesheet?week=2026-11-23')
+  })
+})
+
+/** Changes that do nothing, for rendering. */
+const noTimeActions: MyWeekTimeSectionProps['actions'] = {
+  create: async () => undefined,
+  createIndirect: async () => undefined,
+  update: async () => undefined,
+  updateIndirect: async () => undefined,
+  remove: async () => undefined,
+}
+
+/**
+ * Renders the time section of a week.
+ *
+ * @param week - The week.
+ * @param overrides - Props that differ.
+ * @returns Markup.
+ */
+function renderTimeSection(week: MyWeek, overrides: Partial<MyWeekTimeSectionProps> = {}) {
+  return renderToStaticMarkup(
+    <MemoryRouter>
+      <MyWeekTimeSection
+        actions={noTimeActions}
+        formatters={createTimeTrackingFormatters('en')}
+        indirectTargets={{}}
+        projectNames={{ 'dev-team': { billing: 'Billing' } }}
+        submittingTeams={week.teams}
+        t={en}
+        today={myTimeFixtureToday}
+        week={week}
+        workItemOptions={{ 'dev-team': [{ id: 'invoice-pdf', title: '請求書 PDF の文字化けを直す' }] }}
+        {...overrides}
+      />
+    </MemoryRouter>,
+  )
+}
+
+/** In-memory Web Storage used for both localStorage and sessionStorage. */
+class MemoryStorage {
+  /** Stored values by key. */
+  private readonly values = new Map<string, string>()
+
+  /**
+   * Reads one value.
+   *
+   * @param key - Storage key.
+   * @returns The value, or null.
+   */
+  getItem(key: string) {
+    return this.values.get(key) ?? null
+  }
+
+  /**
+   * Writes one value.
+   *
+   * @param key - Storage key.
+   * @param value - Value.
+   */
+  setItem(key: string, value: string) {
+    this.values.set(key, value)
+  }
+
+  /**
+   * Removes one value.
+   *
+   * @param key - Storage key.
+   */
+  removeItem(key: string) {
+    this.values.delete(key)
+  }
+}
+
+/**
+ * Runs a check while a form of the given kind kept input from a session that ended.
+ *
+ * @param kind - Work Item time or indirect work.
+ * @param fields - Input the form kept.
+ * @param check - Check to run.
+ */
+function withKeptInput(kind: 'work-item' | 'indirect', fields: Record<string, string>, check: () => void) {
+  const previousWindow = Reflect.get(globalThis, 'window')
+  Reflect.set(globalThis, 'window', { localStorage: new MemoryStorage(), sessionStorage: new MemoryStorage() })
+  resetAuthSessionTabAccount()
+  const payload = Buffer.from(JSON.stringify({ sub: 'member-a' })).toString('base64url')
+  const session = { accessToken: `header.${payload}.signature`, expiresAt: Date.now() + 60_000, refreshToken: 'refresh', remember: false, tokenType: 'Bearer' }
+  try {
+    saveAuthSession(session)
+    const unregister = registerSessionDraft(createTimeEntryFormSessionDraftKey(kind, ['timesheet', 'dev-team']), 'member-a', () => ({ billable: false, fields }))
+    clearAuthSession()
+    unregister()
+    saveAuthSession(session)
+    check()
+  } finally {
+    discardSessionDrafts()
+    resetAuthSessionTabAccount()
+    Reflect.set(globalThis, 'window', previousWindow)
+  }
+}
+
+describe('MyWeekTimeSection', () => {
+  test('shows the table, day totals, and the Teams the submission sends', () => {
+    const html = renderTimeSection(fixtureWeek('draft'))
+    expect(html).toContain('data-testid="my-week-time-table"')
+    expect(html).toContain('data-testid="my-week-day-chips"')
+    expect(html).toContain('31.5 h')
+    expect(html).toContain('Submits 開発チーム 25.5 h and コアチーム 6.0 h together.')
+    expect(html).toContain('href="/browse/DEV-41"')
+    expect(html).toContain('Billing · Implementation')
+    // Every row starts closed while nothing was sent back.
+    expect(html).not.toContain('aria-expanded="true"')
+  })
+
+  test('opens a row with time sent back, with the reason and the edit action', () => {
+    const week = fixtureWeek('submitted', undefined, withStatuses(createMyTimeFixtureTimesheet('submitted'), { 'dev-2': 'rejected' }))
+    const html = renderTimeSection(week, { rejectionReasons: { 'dev-2': 'Split the review from the fix.' } })
+    expect(html).toContain('Sent back')
+    expect(html).toContain('aria-expanded="true"')
+    expect(html).toContain('Split the review from the fix.')
+    // The entry is fixed here and goes back with the week's submit rather than on its own.
+    expect(html).toContain('>Edit</button>')
+    expect(html).not.toContain('>Resubmit</button>')
+  })
+
+  test('offers no way to add time without a Team that records it', () => {
+    const timesheet = createMyTimeFixtureTimesheet('draft')
+    const viewOnly = { ...timesheet, teams: timesheet.teams.map((team) => ({ ...team, canRecordTime: false })) }
+    const html = renderTimeSection(fixtureWeek('draft', undefined, viewOnly))
+    expect(html).toContain(en('timeTracking.myTime.time.noRecordableTeam'))
+    expect(html).not.toContain(en('timeTracking.myTime.time.addWorkItem'))
+  })
+
+  test('offers to add time only once the choices of the Teams are known', () => {
+    /**
+     * Reads the add button of one kind.
+     *
+     * @param html - Markup.
+     * @param label - Button label.
+     * @returns The button's opening tag and label.
+     */
+    const button = (html: string, label: string) => new RegExp(`<button[^>]*>${label}</button>`, 'u').exec(html)?.[0] ?? ''
+    const loading = renderTimeSection(fixtureWeek('draft'), { workItemOptions: {} })
+    expect(button(loading, 'Add task time')).toContain('disabled=""')
+    expect(button(loading, 'Add indirect work')).toContain('disabled=""')
+    const known = renderTimeSection(fixtureWeek('draft'), {
+      indirectTargets: { 'dev-team': { projects: [], allowNoProject: true }, 'core-team': { projects: [], allowNoProject: true } },
+    })
+    expect(button(known, 'Add task time')).not.toContain('disabled')
+    expect(button(known, 'Add indirect work')).not.toContain('disabled')
+  })
+
+  test('reopens a Work Item form kept when the session ended, only in the same Team', () => {
+    withKeptInput('work-item', { workItemId: 'invoice-pdf' }, () => {
+      expect(renderTimeSection(fixtureWeek('draft'))).toContain('aria-label="Add time"')
+      // While the choices load, the kept input waits, and the member can still leave.
+      expect(renderTimeSection(fixtureWeek('draft'), { workItemOptions: {} }))
+        .toMatch(/data-testid="my-week-add-entry"[^]*opens once the tasks you can record it on are loaded[^]*>Cancel</u)
+      const timesheet = createMyTimeFixtureTimesheet('draft')
+      const coreOnly = { ...timesheet, teams: timesheet.teams.map((team) => ({ ...team, canRecordTime: team.teamId === 'core-team' })) }
+      // Work Item IDs are unique only in their Team, so another Team never gets the input.
+      expect(renderTimeSection(fixtureWeek('draft', undefined, coreOnly))).not.toContain('aria-label="Add time"')
+    })
+  })
+
+  test('lets a member leave indirect work kept from an ended session while its targets load', () => {
+    withKeptInput('indirect', { hours: '2' }, () => {
+      const html = renderTimeSection(fixtureWeek('draft'))
+      expect(html).not.toContain('data-testid="indirect-time-entry-form"')
+      expect(html).toMatch(/data-testid="my-week-add-entry"[^]*opens once the Projects you can record it on are loaded[^]*>Cancel</u)
+    })
+  })
+})
+
+/**
+ * Renders the member's page for a week.
+ *
+ * @param overrides - Props that differ from a draft week.
+ * @returns Markup.
+ */
+function renderMyTime(overrides: Partial<MyTimeViewProps> = {}) {
+  return renderToStaticMarkup(
+    <MemoryRouter>
+      <MyTimeView
+        backHref="/home"
+        createManageHref={(teamId) => createTeamTimeTrackingPath(teamId, 'team-weekly-reports', '2026-11-23')}
+        days={myTimeFixtureDays}
+        formatters={createTimeTrackingFormatters('en')}
+        hasFactsError={false}
+        hasLookupError={false}
+        hasTimeError={false}
+        history={{ isOpen: false, onToggle: () => undefined, failedTeamNames: [], hasError: false, onRetry: () => undefined, onOpenWeek: () => undefined }}
+        indirectTargets={{}}
+        isCurrentWeek
+        isLoadingFacts={false}
+        isSubmitting={false}
+        onMoveWeek={() => undefined}
+        onRetry={() => undefined}
+        onSaveNotes={async () => 'done'}
+        onSubmit={async () => undefined}
+        projectNames={{}}
+        t={en}
+        timeActions={noTimeActions}
+        today={myTimeFixtureToday}
+        week={fixtureWeek('draft')}
+        workItemOptions={{}}
+        {...overrides}
+      />
+    </MemoryRouter>,
+  )
+}
+
+describe('MyTimeView', () => {
+  test('names the week and sends every Team with one submit', () => {
+    const html = renderMyTime()
+    expect(html).toContain('>Time and weekly report</h1>')
+    expect(html).toContain('Week 48 · ')
+    expect(html).toContain('Submits for 開発チーム and コアチーム together')
+    // One submit for each layout: the header on a wide screen, the bar on a phone.
+    expect(html.match(/workbench-button-primary/gu)).toHaveLength(2)
+    expect(html).toContain('請求書の再発行 API の仕様がまだ決まっていません。')
+    // Next week moves only away from the current week.
+    expect(html).not.toContain(`type="button">${en('timeTracking.week.next')}</button>`)
+    expect(renderMyTime({ isCurrentWeek: false })).toContain(`type="button">${en('timeTracking.week.next')}</button>`)
+  })
+
+  test('links only the Teams the member manages to their time management', () => {
+    const html = renderMyTime()
+    expect(html).toContain('href="/teams/core-team/timesheet?week=2026-11-23"')
+    expect(html).toContain('Time management of コアチーム')
+    expect(html).not.toContain('Time management of 開発チーム')
+  })
+
+  test('offers no submit once every Team holds the week', () => {
+    const html = renderMyTime({ week: fixtureWeek('submitted', createMyTimeFixtureSubmittedReads(fixtureWeek('draft').teams)) })
+    expect(html).not.toContain('workbench-button-primary')
+    expect(html).not.toContain('data-testid="my-time-submit-bar"')
+    // What each Team received stays readable, as stored.
+    expect(html).toContain('data-testid="my-time-submitted"')
+    expect(html).toContain('What 開発チーム received')
+  })
+
+  test('sends only time while the time could not be read again', () => {
+    const html = renderMyTime({ hasTimeError: true })
+    expect(html).toContain('Submits for 開発チーム and コアチーム together')
+    const plan = planMyWeekSubmission(fixtureWeek('draft'), notes, { 'dev-team': 1, 'core-team': 1 })
+    expect(plan.reports.length).toBeGreaterThan(0)
+    expect(renderMyTime({ hasTimeError: true, week: fixtureWeek('submitted') })).not.toContain('data-testid="my-time-submit-bar"')
+  })
+
+  test('sends only time while the member Work Items could not be read', () => {
+    const html = renderMyTime({ hasFactsError: true })
+    expect(html).toContain(en('timeTracking.myTime.report.factsError'))
+    expect(html).toContain('Submits for 開発チーム and コアチーム together')
+    const submittedTime = renderMyTime({ hasFactsError: true, week: fixtureWeek('submitted') })
+    expect(submittedTime).not.toContain('data-testid="my-time-submit-bar"')
+  })
+
+  test('holds the submit while the names of other Work Items in the week load', () => {
+    const html = renderMyTime({ isLoadingFacts: true })
+    expect(html.match(/<button[^>]*workbench-button-primary[^>]*>/gu)?.every((button) => button.includes('disabled'))).toBe(true)
+  })
+
+  test('keeps the time when a Team weekly report could not be read', () => {
+    const html = renderMyTime({
+      week: fixtureWeek('draft', {
+        'dev-team': { status: 'loaded', report: createMyTimeFixtureReport('dev-team') },
+        'core-team': { status: 'failed', error: new Error('offline') },
+      }),
+    })
+    expect(html).toContain('Could not load the weekly report of コアチーム.')
+    expect(html).toContain('data-testid="my-week-time-table"')
+  })
+})

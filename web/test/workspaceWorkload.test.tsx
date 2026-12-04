@@ -2,7 +2,6 @@ import { afterEach, describe, expect, test } from 'bun:test'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { CAPACITY_PLANNING_SCHEMA_VERSION, type WorkspaceWorkloadSnapshot } from '@mukuroji/contracts'
 import { getMyTimesheet, submitMyTimesheet } from '../src/features/time-tracking/api/myTimesheet'
-import { MyTimesheetPanel } from '../src/features/time-tracking/ui/MyTimesheetPanel'
 import { createTranslator } from '../src/shared/i18n/i18n'
 import { getWorkspaceWorkload } from '../src/workload/api/workspaceWorkload'
 import { WorkspaceWorkloadView } from '../src/workload/ui/WorkspaceWorkloadView'
@@ -78,12 +77,14 @@ describe('workload across Teams', () => {
 
 })
 
-describe('personal timesheet across Teams', () => {
+describe('the member time across Teams', () => {
   const timesheet = {
     timeZone: 'UTC',
     teams: [{
       teamId: 'team-1',
       name: '開発',
+      canRecordTime: true,
+      canManageTeam: false,
       timesheet: {
         from: '2026-08-03T00:00:00.000Z',
         to: '2026-08-10T00:00:00.000Z',
@@ -108,42 +109,5 @@ describe('personal timesheet across Teams', () => {
     expect(result.count).toBe(2)
     expect(requests[0]?.url).toEndWith('/time-tracking/my-timesheet/submit')
     expect(requests[0]?.body).toBe(JSON.stringify({ from: 'a', to: 'b', entries }))
-  })
-
-  test('renders one row per Team with the week totals', () => {
-    const html = renderToStaticMarkup(
-      <MyTimesheetPanel
-        days={['2026-08-03', '2026-08-04']}
-        failed={false}
-        isLoading={false}
-        isSubmitting={false}
-        notice={{ kind: 'partial', count: 1, failed: 1 }}
-        onMoveWeek={() => {}}
-        onRetry={() => {}}
-        onSubmit={() => {}}
-        t={t}
-        timesheet={timesheet}
-      />,
-    )
-    expect(html).toContain('開発')
-    expect(html).toContain('1:30')
-    expect(html).toContain('1 件は提出できなかった')
-  })
-
-  test('turns off week navigation while a submission runs', () => {
-    const html = renderToStaticMarkup(
-      <MyTimesheetPanel
-        days={['2026-08-03']}
-        failed={false}
-        isLoading={false}
-        isSubmitting
-        onMoveWeek={() => {}}
-        onRetry={() => {}}
-        onSubmit={() => {}}
-        t={t}
-        timesheet={timesheet}
-      />,
-    )
-    expect(html.match(/<button[^>]*disabled=""[^>]*>[^<]*(前の週|次の週)/g)).toHaveLength(2)
   })
 })

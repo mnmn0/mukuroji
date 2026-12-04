@@ -24,10 +24,20 @@ export async function getMyTimesheet(
   for (const value of data.teams) {
     const timesheet = isRecord(value) ? readTimeSheet(value.timesheet) : undefined
     const entries = isRecord(value) ? readTimeEntries(value.entries) : undefined
-    if (!isRecord(value) || typeof value.teamId !== 'string' || typeof value.name !== 'string' || !timesheet || !entries) {
+    if (
+      !isRecord(value) || typeof value.teamId !== 'string' || typeof value.name !== 'string' ||
+      typeof value.canRecordTime !== 'boolean' || typeof value.canManageTeam !== 'boolean' || !timesheet || !entries
+    ) {
       throw createInvalidTimeTrackingResponseError('Personal timesheet')
     }
-    teams.push({ teamId: value.teamId, name: value.name, timesheet, entries })
+    teams.push({
+      teamId: value.teamId,
+      name: value.name,
+      canRecordTime: value.canRecordTime,
+      canManageTeam: value.canManageTeam,
+      timesheet,
+      entries,
+    })
   }
   return { timeZone: data.timeZone, teams }
 }
