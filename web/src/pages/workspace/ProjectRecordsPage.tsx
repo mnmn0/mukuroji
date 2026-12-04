@@ -1,5 +1,6 @@
 import { useMemo } from 'react'
 import { useParams, useSearchParams } from 'react-router'
+import { getAuthSession, isSameAuthSessionToken } from '../../auth/session'
 import { isActiveProjectAssignmentCandidate } from '../../projects/api'
 import { createDecisionDateTimeFormatter } from '../../projects/model/projectDecisionMessages'
 import { resolveProjectTabsTarget } from '../../projects/model/projectTabs'
@@ -79,8 +80,9 @@ export function ProjectRecordsPage() {
               t={t}
               teamId={team.id}
               onSessionError={(error, requestAccessToken) => {
-                // Only a failure of the current session's token signs out.
-                if (requestAccessToken !== workspace.accessToken) return
+                // Only a failure of the current session's token signs out. The callback is the one
+                // captured when the request started, so compare with the live session, not this render.
+                if (!isSameAuthSessionToken(getAuthSession()?.accessToken, requestAccessToken)) return
                 const action = workspace.resolveSessionErrors([error])
                 if (action) workspace.onSessionErrorAction(action)
               }}

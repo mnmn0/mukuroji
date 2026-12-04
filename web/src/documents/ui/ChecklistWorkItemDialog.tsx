@@ -24,6 +24,11 @@ export type ChecklistWorkItemDialogProps = {
   teams: ProjectDirectoryTeam[]
   /** Project selected first, such as the Project that owns the Document. */
   defaultProjectId?: string
+  /**
+   * Team that owns `defaultProjectId`. The same Project ID can exist in
+   * several Teams, so a given Team picks that Team's Project.
+   */
+  defaultTeamId?: string
   /** Normalized member key of the current user, selected first as owner. */
   currentUserKey?: string
   /**
@@ -97,6 +102,7 @@ export function ChecklistWorkItemDialog({
   defaultAssigneeKey,
   defaultDueDate,
   defaultProjectId,
+  defaultTeamId,
   itemText,
   linkOnly = false,
   onClose,
@@ -116,7 +122,8 @@ export function ChecklistWorkItemDialog({
   )
   const defaultOptionIndex = Math.max(
     0,
-    projectOptions.findIndex((option) => option.projectId === defaultProjectId),
+    projectOptions.findIndex((option) =>
+      option.projectId === defaultProjectId && (defaultTeamId === undefined || option.teamId === defaultTeamId)),
   )
   const [optionIndex, setOptionIndex] = useState(defaultOptionIndex)
   const [title, setTitle] = useState(itemText.trim())

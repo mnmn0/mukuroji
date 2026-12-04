@@ -1,12 +1,12 @@
 import { useMemo, useState } from 'react'
 import { useNavigate, useParams, useSearchParams } from 'react-router'
-import { createDocument } from '../../documents/api'
 import type { ChecklistItemSource } from '../../documents/model/checklistWorkItems'
 import type { ProjectActionItem } from '../../documents/model/projectActionItems'
 import {
   ActionItemWorkItemError,
   useActionItemWorkItemCreation,
 } from '../../documents/mutations/useActionItemWorkItemCreation'
+import { useProjectPageCreation } from '../../documents/mutations/useProjectPageCreation'
 import { useProjectActionItems } from '../../documents/queries/useProjectActionItems'
 import { useProjectDocuments } from '../../documents/queries/useProjectDocuments'
 import { ChecklistWorkItemDialog } from '../../documents/ui/ChecklistWorkItemDialog'
@@ -14,7 +14,6 @@ import { resolveProjectTabsTarget } from '../../projects/model/projectTabs'
 import { useProjectDecisionLog } from '../../projects/queries/useProjectDecisionLog'
 import { useProjectMembers } from '../../projects/queries/useProjectMembers'
 import { ProjectDocumentsView } from '../../projects/ui/ProjectDocumentsView'
-import { createMutationRequestRunner } from '../../shared/api/mutationHeaders'
 import { createTranslator, type MessageKey } from '../../shared/i18n/i18n'
 import { createDocumentPath, createWorkItemSearchPath } from '../../shared/routing/paths'
 import { WorkspaceRouteContent } from '../../workspace/ui/WorkspaceRoute'
@@ -108,34 +107,10 @@ export function ProjectDocumentsPage() {
   const [clientId] = useState(createClientId)
   const { createFromActionItem, isLinkPending } = useActionItemWorkItemCreation({ accessToken: workspace.accessToken, clientId })
   const [workItemTarget, setWorkItemTarget] = useState<ProjectActionItem>()
-  const [createRunner] = useState(createMutationRequestRunner)
-  const [isCreatingPage, setIsCreatingPage] = useState(false)
-  const [createError, setCreateError] = useState(false)
-
-  const createPage = async () => {
-    if (!workspace.accessToken || !project) return
-    const input = {
-      kind: 'page' as const,
-      scope: { type: 'project' as const, projectId: project.id },
-      title: t('documents.new.page'),
-      blocks: [],
-    }
-    setIsCreatingPage(true)
-    setCreateError(false)
-    try {
-      const accessToken = workspace.accessToken
-      const created = await createRunner.run(
-        `project-documents:create:${project.id}`,
-        JSON.stringify(input),
-        (context) => createDocument(accessToken, input, context),
-      )
-      await navigate(createDocumentPath(created.id))
-    } catch {
-      setCreateError(true)
-    } finally {
-      setIsCreatingPage(false)
-    }
-  }
+  const pageCreation = useProjectPageCreation({
+    accessToken: workspace.accessToken,
+    onCreated: (documentId) => navigate(createDocumentPath(documentId)),
+  })
 
   const actionItemsData = actionItemsQuery.data
   const documentsState = projectDocuments.error ? 'error' : projectDocuments.isLoading ? 'loading' : 'ready'
@@ -149,7 +124,7 @@ export function ProjectDocumentsPage() {
       <div className="grid gap-4 px-[clamp(16px,3vw,34px)] py-5">
         {team && project ? (
           <>
-            {createError ? (
+            {pageCreation.failed ? (
               <p className="text-sm font-semibold text-fg-red-700" role="alert">{t('projects.documentsTab.createError')}</p>
             ) : null}
             <ProjectDocumentsView
@@ -161,7 +136,7 @@ export function ProjectDocumentsPage() {
               documentsState={documentsState}
               formatDate={formatDate}
               hasMoreDocuments={projectDocuments.hasMore}
-              isCreatingPage={isCreatingPage}
+              isCreatingPage={pageCreation.isCreating}
               isLoadingMoreDocuments={projectDocuments.isLoadingMore}
               memberLabel={(memberKey) => memberNames.get(memberKey) ?? memberKey}
               failedActionItemPages={actionItemsData?.failedCount ?? 0}
@@ -169,7 +144,7 @@ export function ProjectDocumentsPage() {
               t={t}
               today={toLocalDate(new Date())}
               workItemPath={createWorkItemSearchPath}
-              {...(workspace.canMutateTeamConfiguration ? { onCreatePage: () => void createPage() } : {})}
+              {...(workspace.canMutateTeamConfiguration ? { onCreatePage: () => void pageCreation.createPage(project.id, t('documents.new.page')) } : {})}
               onLoadMoreDocuments={() => void projectDocuments.loadMore()}
               onMakeWorkItem={setWorkItemTarget}
               onRetryActionItems={() => void actionItemsQuery.mutate()}
@@ -186,6 +161,7 @@ export function ProjectDocumentsPage() {
                 defaultAssigneeKey={workItemTarget.assigneeMemberKey}
                 defaultDueDate={workItemTarget.dueDate}
                 defaultProjectId={project.id}
+                defaultTeamId={team.id}
                 itemText={workItemTarget.text}
                 linkOnly={isLinkPending(toChecklistSource(workItemTarget))}
                 t={t}

@@ -4166,6 +4166,8 @@ test.describe('authenticated task page', () => {
     await expect(raid.getByTestId('project-overview-raid-count-risks')).toContainText('1')
     await expect(raid.getByTestId('project-overview-raid-count-pending-decisions')).toContainText('1')
     await expect(raid.getByTestId('project-overview-raid-risk-vendor')).toContainText('重大')
+    await expect(raid.getByRole('link', { name: '記録タブを開く' }))
+      .toHaveAttribute('href', '/projects/refero/records?teamId=core-team')
     await expect(page.getByTestId('project-overview-documents').getByRole('link', { name: 'Refero プロジェクト概要書' }))
       .toHaveAttribute('href', '/documents/refero-brief')
 

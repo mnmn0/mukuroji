@@ -17,6 +17,7 @@ import {
   createPlanningPath,
   createPlanningProjectUpdatePath,
   createProjectIssuesPath,
+  createProjectTabPath,
   createTeamViewPath,
 } from '../../shared/routing/paths'
 import { ProgressBar } from '../../shared/ui/WorkbenchPrimitives'
@@ -361,7 +362,7 @@ export function ProjectOverviewView({
             t={t}
           />
           <p className="text-xs font-medium text-[var(--workbench-muted)]">{t('projects.overview.raid.manageHint')}</p>
-          <Link className={linkClassName} to={createProjectIssuesPath(project.id, team.id)}>
+          <Link className={linkClassName} to={createProjectTabPath(project.id, team.id, 'records')}>
             {t('projects.overview.raid.openLog')}
           </Link>
         </OverviewSection>
