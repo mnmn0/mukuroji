@@ -5795,6 +5795,9 @@ test.describe('authenticated task page', () => {
     await expect(page.getByTestId('sidebar-search-trigger')).toBeVisible()
     await page.keyboard.press('ControlOrMeta+K')
     const commandMenu = page.getByRole('dialog', { name: 'Workspace command menu' })
+    // A replacement pattern in the question is shown as typed, not expanded.
+    await commandMenu.getByRole('combobox').fill('$& 予算')
+    await expect(commandMenu.getByRole('option', { name: '「$& 予算」の現状を調べる' })).toBeVisible()
     await commandMenu.getByRole('combobox').fill('MK-12 の進み具合')
     await commandMenu.getByRole('option', { name: '「MK-12 の進み具合」の現状を調べる' }).click()
 

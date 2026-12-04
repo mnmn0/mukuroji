@@ -115,7 +115,7 @@ export function PrecedentSearchView({
             </h2>
             {result.terms.length > 0 ? (
               <p className="mt-1 text-app-caption text-[var(--workbench-muted)]">
-                {t('precedents.results.terms').replace('{terms}', result.terms.join(' / '))}
+                {t('precedents.results.terms').replace('{terms}', () => result.terms.join(' / '))}
               </p>
             ) : null}
             {result.incomplete ? (

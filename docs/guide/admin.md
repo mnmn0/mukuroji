@@ -566,7 +566,7 @@ model は、運用者が設定した Amazon Bedrock の model に加えて、Cla
 `claude-haiku-5-5`）と OpenAI（`gpt-6.2-sol`）から選べます。この環境で使える model は「許可する model ID」の下に表示されます。
 
 使える workflow の **質問への回答** を有効にすると、メンバーが **現状を調べる** 画面で AI に答えを作らせられます
-（[メンバーガイド](member.md#mukuroji-に質問する)）。この workflow は後から加わったため、すでに保存した policy では
+（[メンバーガイド](member.md#現状を調べる)）。この workflow は後から加わったため、すでに保存した policy では
 無効のままです。使う場合は有効にして保存してください。
 
 - Claude API と OpenAI を使うには、同じ画面の **外部 AI の API キー** に、提供元の管理画面で発行したキーを
