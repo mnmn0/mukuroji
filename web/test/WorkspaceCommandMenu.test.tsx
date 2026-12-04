@@ -36,7 +36,7 @@ describe('WorkspaceCommandMenu Work Item actions', () => {
     }])
     const html = renderToStaticMarkup(
       <WorkspaceCommandMenu
-        currentLocation="/projects/refero/issues?teamId=core-team"
+        currentLocation="/projects/refero/plan?teamId=core-team"
         isOpen
         locale="en"
         workItemActions={workItemActions}
