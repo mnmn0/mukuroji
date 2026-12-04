@@ -4165,7 +4165,8 @@ function createFormTriagePreview(
  * reader scoped to one Project does not learn about other Projects the form can route to.
  *
  * @param submission - Stored Request submission.
- * @returns Answers in form field order, attachments, messages and mapped custom field values.
+ * @returns Answers in form field order, attachments, messages, mapped custom field values and the
+ *   routed Work Item type.
  */
 export function projectTriageFormSubmission(submission: RequestSubmission): TriageFormSubmission {
   const definition = submission.formSnapshot.snapshot.definition
@@ -4191,6 +4192,9 @@ export function projectTriageFormSubmission(submission: RequestSubmission): Tria
         return value === undefined ? [] : [[customFieldId, value]]
       }),
     ),
+    ...(submission.routingTarget.workItemTypeId
+      ? { workItemTypeId: submission.routingTarget.workItemTypeId }
+      : {}),
   }
 }
 

@@ -41,6 +41,8 @@ export type TriageWorkbenchProps = {
   readonly workItemPersonOptions?: readonly WorkItemPersonOption[]
   /** Mapped custom field values loaded from a form-backed Request submission. */
   readonly initialAcceptCustomFieldValues?: Readonly<Record<string, CustomFieldValue>>
+  /** Work Item type a form-backed request was routed to, preselected when creating a Work Item. */
+  readonly preferredWorkItemTypeId?: string
   /** Requester conversation and attachments of the selected form-backed request. */
   readonly formThread?: TriageFormThreadState
   /** Active queue or settings surface. */
@@ -189,6 +191,7 @@ export function TriageWorkbench({
   workItemConfiguration,
   workItemPersonOptions,
   initialAcceptCustomFieldValues,
+  preferredWorkItemTypeId,
   formThread,
 }: TriageWorkbenchProps) {
   const queueRegion = useRef<HTMLDivElement>(null)
@@ -323,6 +326,7 @@ export function TriageWorkbench({
                   workItemConfiguration={workItemConfiguration}
                   workItemPersonOptions={workItemPersonOptions}
                   initialAcceptCustomFieldValues={initialAcceptCustomFieldValues}
+                  preferredWorkItemTypeId={preferredWorkItemTypeId}
                   formThread={formThread}
                   view={selectedEntry}
                 />

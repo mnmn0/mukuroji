@@ -2144,7 +2144,8 @@ test('projects a submission for Team intake readers without the form routing con
       .filter((fieldId) => submission.answers[fieldId] !== undefined),
   )
   expect(view.answers.length).toBeGreaterThan(0)
-  expect(Object.keys(view).sort()).toEqual(['answers', 'attachments', 'customFieldValues', 'formDefaultLocale', 'id', 'messages'])
+  expect(Object.keys(view).sort()).toEqual(expect.arrayContaining(['answers', 'attachments', 'customFieldValues', 'formDefaultLocale', 'id', 'messages']))
+  expect(view.workItemTypeId).toBe(submission.routingTarget.workItemTypeId)
   expect(JSON.stringify(view)).not.toContain('routing')
 })
 

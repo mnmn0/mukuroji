@@ -23,7 +23,8 @@
   `permission.visibility` が `full` のときだけ、項目の `source.submissionId` の submission を返す。
   URL で submission ID は受け取らず、項目が指す submission だけを読む。
 - 返すのは submission そのものではなく、受付の詳細に要る分だけの `TriageFormSubmission`（回答と項目名・選択肢、
-  やりとり、添付の metadata、フォームの対応づけで決まる Work Item のカスタムフィールドの値）。フォームの振り分け
+  やりとり、添付の metadata、フォームの対応づけで決まる Work Item のカスタムフィールドの値、この依頼の振り分け先の
+  Work Item の種類）。起票の種類はこの種類を最初に選んだ状態にする。フォームの振り分け
   ルール（ほかの Project や担当者を含む）や Work Item への対応づけの設定は返さない。1 つの Project だけを読める人に、
   ほかの Project の振り分け設定が見えないようにするため。添付の取り出しは、既存の scan 済みだけを許す短命 URL 発行を
   そのまま使う。

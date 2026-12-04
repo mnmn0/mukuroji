@@ -545,6 +545,8 @@ export type TriageFormSubmission = {
   messages: RequestSubmissionMessage[]
   /** Work Item custom field values the form maps from answers, keyed by custom field ID. */
   customFieldValues: Record<string, CustomFieldValue>
+  /** Work Item type the form routed this request to; absent means the built-in type. */
+  workItemTypeId?: string
 }
 
 /** Request submission に対する append-only activity です。 */

@@ -142,9 +142,10 @@ export function TeamTriagePage() {
     retryFormSubmission,
     teamId,
   ])
+  const currentFormSubmission = formSubmission?.id === formSubmissionId ? formSubmission : undefined
   const initialAcceptCustomFieldValues = useMemo(
-    () => ({ ...formSubmissionQuery.data?.customFieldValues }),
-    [formSubmissionQuery.data],
+    () => ({ ...currentFormSubmission?.customFieldValues }),
+    [currentFormSubmission],
   )
   const customerPickerEnabled = workspace.canLoadWorkspaceData &&
     workspace.canReadCustomers &&
@@ -280,6 +281,7 @@ export function TeamTriagePage() {
         eligibleAssigneeIdsByProject={eligibleAssigneeIdsByProject}
         workItemPersonOptions={workItemPersonOptions}
         initialAcceptCustomFieldValues={initialAcceptCustomFieldValues}
+        preferredWorkItemTypeId={currentFormSubmission?.workItemTypeId}
         formThread={formThread}
         onAction={async (entryId, input) => {
           const result = await mutation.applyAction(entryId, input)
