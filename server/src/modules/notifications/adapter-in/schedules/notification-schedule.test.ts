@@ -1876,7 +1876,7 @@ describe('configurable reminder days and timesheet reminders', () => {
       metadata: {
         teamId: 'core-team',
         projectId: 'platform',
-        deepLink: '/teams/core-team/timesheet?week=2026-07-01T00%3A00%3A00.000Z',
+        deepLink: '/time?week=2026-07-01T00%3A00%3A00.000Z',
         timeEntryIds: ['old-1', 'old-2'],
         timesheetDueBefore: '2026-07-05T00:00:00.000Z',
         notificationCandidates: [{ memberKey: 'member@example.com', reason: 'timesheet' }],
@@ -1954,7 +1954,7 @@ describe('weekly report reminders', () => {
       metadata: {
         teamId: 'core-team',
         projectId: 'platform',
-        deepLink: '/teams/core-team/timesheet?view=weekly-report&week=2026-11-16',
+        deepLink: '/time?week=2026-11-16',
         weeklyReportWeekStart: '2026-11-16',
         weeklyReportAuthorMemberKey: 'member@example.com',
         notificationCandidates: [{ memberKey: 'member@example.com', reason: 'weekly-report' }],
