@@ -187,6 +187,38 @@ describe('Team capacity overview', () => {
     expect(overview.rows[0]?.weeks?.map((week) => week.timeOffMinutes)).toEqual([0, 480, 240, 0, 0, 0])
   })
 
+  test('judges each tentative assignment by itself when several share a week', () => {
+    // 40h capacity, 30h confirmed, and two 8h tentative assignments: confirming either one alone still fits.
+    const overview = createTeamCapacityOverview(snapshot({
+      members: [member('aoi', {
+        cells: weeklyCells({ 1: { allocatedMinutes: 2760, tentativeAllocatedMinutes: 960 } }),
+      })],
+      assignments: [
+        assignment({ id: 't-1', memberId: 'aoi', status: 'tentative', allocationMinutes: 480 }),
+        assignment({ id: 't-2', memberId: 'aoi', status: 'tentative', allocationMinutes: 480 }),
+      ],
+    }), [])
+
+    expect(overview.rows[0]?.weeks?.[1]?.state).toBe('over-if-tentative')
+    expect(overview.impacts.map((impact) => impact.overWeekIndexes)).toEqual([[], []])
+  })
+
+  test('flags a tentative assignment that goes over by itself only in its own week', () => {
+    const overview = createTeamCapacityOverview(snapshot({
+      members: [member('aoi', {
+        cells: weeklyCells({
+          1: { allocatedMinutes: 2400, tentativeAllocatedMinutes: 600 },
+          2: { allocatedMinutes: 2500, tentativeAllocatedMinutes: 600 },
+        }),
+      })],
+      assignments: [assignment({
+        id: 't-1', memberId: 'aoi', status: 'tentative', fromDate: '2026-12-14', toDate: '2026-12-25', allocationMinutes: 1200,
+      })],
+    }), [])
+
+    expect(overview.impacts[0]?.overWeekIndexes).toEqual([2])
+  })
+
   test('puts a tentative assignment that would go over before one that fits', () => {
     const overview = createTeamCapacityOverview(snapshot({
       members: [

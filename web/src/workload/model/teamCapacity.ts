@@ -318,6 +318,31 @@ function groupAbsences(
   return absences
 }
 
+/**
+ * Estimates how much of an assignment falls in each shown week, spreading it evenly over the member's working
+ * days like the server does, or over every day when none of its days are working days.
+ *
+ * @param assignment - Assignment to split.
+ * @param member - Member with schedule and holidays.
+ * @param weeks - Week columns.
+ * @returns Minutes per week in column order.
+ */
+function splitAssignmentByWeek(
+  assignment: ResourceAssignment,
+  member: WorkloadMemberSummary,
+  weeks: readonly CapacityWeek[],
+): number[] {
+  const holidays = new Set(member.holidays.map((holiday) => holiday.date))
+  const dates = listOverlapDates(assignment.fromDate, assignment.toDate, assignment.fromDate, assignment.toDate)
+  const working = dates.filter((date) => member.schedule[weekdayName(date)].enabled && !holidays.has(date))
+  const spread = working.length > 0 ? working : dates
+  if (spread.length === 0) return weeks.map(() => 0)
+  const perDay = assignment.allocationMinutes / spread.length
+  return weeks.map((week) =>
+    Math.ceil(spread.filter((date) => date >= week.fromDate && date <= week.toDate).length * perDay)
+  )
+}
+
 /** Schedule keys in `Date#getUTCDay` order. */
 const weekdayNames = ['sunday', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday'] as const
 
@@ -488,9 +513,12 @@ function createImpacts(
       })
     }
   }
+  const membersById = new Map(members.map((member) => [member.memberId, member]))
   for (const assignment of assignments) {
     if (assignment.status !== 'tentative' || !overlaps(assignment.fromDate, assignment.toDate)) continue
     const loads = loadsByMember.get(assignment.memberId) ?? []
+    const member = membersById.get(assignment.memberId)
+    const weeklyShares = member ? splitAssignmentByWeek(assignment, member, weeks) : []
     impacts.push({
       kind: 'tentative',
       id: `tentative:${assignment.id}`,
@@ -499,7 +527,14 @@ function createImpacts(
       toDate: assignment.toDate,
       minutes: assignment.allocationMinutes,
       overWeekIndexes: weekIndexesOf(assignment.fromDate, assignment.toDate)
-        .filter((index) => loads[index]?.state === 'over' || loads[index]?.state === 'over-if-tentative'),
+        .filter((index) => {
+          const load = loads[index]
+          if (!load) return false
+          if (load.state === 'over') return true
+          // Only this assignment is confirmed, so other tentative work in the week does not count.
+          const share = Math.min(load.tentativeMinutes, weeklyShares[index] ?? 0)
+          return load.confirmedMinutes + load.otherTeamsMinutes + share > load.capacityMinutes
+        }),
       assignment,
     })
   }
