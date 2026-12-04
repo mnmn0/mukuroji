@@ -1,5 +1,16 @@
 import type { SidebarTeamViewId } from '../ui/sidebar'
 
+/** URL segment of one Project tab, the part after `/projects/:projectId/`. */
+export type ProjectTabSlug =
+  | 'overview'
+  | 'plan'
+  | 'records'
+  | 'documents'
+  | 'weekly-report'
+  | 'budget'
+  | 'deliverables'
+  | 'members'
+
 /** Workspace pages that have one fixed URL, including those reached only from search or links. */
 export type WorkspacePageId =
   | 'home'
@@ -300,7 +311,7 @@ export function createProjectIssuesPath(
     searchParams.set('rootCommentId', rootCommentId)
   }
 
-  return `/projects/${encodeURIComponent(projectId)}/issues?${searchParams.toString()}`
+  return `/projects/${encodeURIComponent(projectId)}/plan?${searchParams.toString()}`
 }
 
 /**
@@ -311,8 +322,20 @@ export function createProjectIssuesPath(
  * @returns Same-origin Project overview path.
  */
 export function createProjectOverviewPath(projectId: string, teamId: string) {
+  return createProjectTabPath(projectId, teamId, 'overview')
+}
+
+/**
+ * Creates the URL of one tab of a Team-qualified Project.
+ *
+ * @param projectId - Project identifier.
+ * @param teamId - Team that owns the Project.
+ * @param tab - Tab to open.
+ * @returns Same-origin Project tab path.
+ */
+export function createProjectTabPath(projectId: string, teamId: string, tab: ProjectTabSlug) {
   const searchParams = new URLSearchParams({ teamId })
-  return `/projects/${encodeURIComponent(projectId)}/overview?${searchParams.toString()}`
+  return `/projects/${encodeURIComponent(projectId)}/${tab}?${searchParams.toString()}`
 }
 
 /**

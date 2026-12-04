@@ -73,6 +73,7 @@ import {
   type ProjectQuickAccessFeedback,
   type ResolvedProjectQuickAccessItem,
 } from '../../projects/model/projectQuickAccess'
+import { findProjectTab } from '../../projects/model/projectTabs'
 import { isDirectoryAdministrationKey } from '../../projects/queries/useDirectoryAdministration'
 import { useProjectDirectory } from '../../projects/queries/useProjectDirectory'
 import { useProjectQuickAccess } from '../../projects/queries/useProjectQuickAccess'
@@ -98,7 +99,7 @@ import {
 } from '../../shared/lib/preferences/theme'
 import {
   createProjectIssuesPath,
-  createProjectOverviewPath,
+  createProjectTabPath,
   createTeamIssuesPath,
   createTeamViewPath,
   workspaceNavPaths,
@@ -864,18 +865,16 @@ export function WorkspaceRouteProvider() {
     navigate(createTeamViewPath(teamId, viewId))
   }, [navigate])
 
-  const isOnProjectIssues = useMatch('/projects/:projectId/issues') !== null
+  const currentProjectTab = findProjectTab(useMatch('/projects/:projectId/:tab')?.params.tab)?.slug
 
   /**
-   * Navigates to the selected project's overview, the default view of a Project. Switching
-   * Projects from a Project's Work Item list keeps the list, so moving between Projects does not
-   * leave the view the person is working in.
+   * Navigates to the selected project. Switching Projects from one of a Project's tabs opens the
+   * same tab of the other Project, so moving between Projects keeps the view the person is
+   * working in; from anywhere else it opens the overview, the default tab.
    */
   const handleSelectProject = useCallback((projectId: string, teamId: string) => {
-    navigate(isOnProjectIssues
-      ? createProjectIssuesPath(projectId, teamId)
-      : createProjectOverviewPath(projectId, teamId))
-  }, [isOnProjectIssues, navigate])
+    navigate(createProjectTabPath(projectId, teamId, currentProjectTab ?? 'overview'))
+  }, [currentProjectTab, navigate])
 
   /** Navigates to the assigned project or owning team route represented by a task. */
   const handleOpenTask = useCallback((task: CanonicalWorkItem) => {

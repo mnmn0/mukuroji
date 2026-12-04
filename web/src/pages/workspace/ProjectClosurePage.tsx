@@ -1,15 +1,11 @@
 import { useMemo } from 'react'
 import { useParams, useSearchParams } from 'react-router'
-import { useProjectIssues } from '../../issues/queries/useWorkItems'
 import { ProjectDirectoryApiError } from '../../projects/api'
 import { createProjectCharterFormValues, createProjectCharterUpdateInput } from '../../projects/model/projectCharterView'
 import { useProjectCharterActions } from '../../projects/mutations/useProjectCharterActions'
 import { useSaveProjectRetrospective } from '../../projects/mutations/useSaveProjectRetrospective'
-import { useProjectDecisionLog } from '../../projects/queries/useProjectDecisionLog'
-import { useProjectRaidLog } from '../../projects/queries/useProjectRaidLog'
-import { useProjectRetrospective } from '../../projects/queries/useProjectRetrospective'
+import { useProjectClosureData } from '../../projects/queries/useProjectClosureData'
 import { ProjectClosureContainer } from '../../projects/ui/ProjectClosureContainer'
-import type { ProjectClosureEvidenceOption } from '../../projects/ui/ProjectClosureView'
 import { createTranslator } from '../../shared/i18n/i18n'
 import { createProjectOverviewPath } from '../../shared/routing/paths'
 import { WorkspaceRouteContent } from '../../workspace/ui/WorkspaceRoute'
@@ -46,37 +42,15 @@ export function ProjectClosurePage() {
       guardEnterpriseSession(Promise.reject(error)).catch(() => undefined)
     },
   })
-  const retrospective = useProjectRetrospective(token, teamId, projectId, canRead)
+  const data = useProjectClosureData(token, teamId, projectId, canRead)
   const saveRetrospectiveRequest = useSaveProjectRetrospective(token, teamId, projectId)
-  const raidLog = useProjectRaidLog(token, teamId, projectId, canRead)
-  const decisionLog = useProjectDecisionLog(token, teamId, projectId, canRead)
-  const workItems = useProjectIssues(token, projectId, canRead)
-
-  const evidenceOptions = useMemo(() => [
-    ...(decisionLog.data?.entries ?? []).map((entry): ProjectClosureEvidenceOption => ({ kind: 'decision', id: entry.id, label: entry.title })),
-    ...(raidLog.data?.entries ?? []).map((entry): ProjectClosureEvidenceOption => ({ kind: 'raid', id: entry.id, label: entry.title })),
-  ], [decisionLog.data, raidLog.data])
   const destinationOptions = useMemo(
     () => (team?.projects ?? [])
       .filter((candidate) => candidate.id !== projectId)
       .map((candidate) => ({ id: candidate.id, name: candidate.name })),
     [projectId, team],
   )
-
-  // A caller who cannot read Work Items (an Enterprise role without work-items.read) still reads
-  // the retrospective and closes the Project; only the list of new unfinished items is missing.
-  const teamWorkItems = useMemo(
-    () => workItems.data?.filter((workItem) => workItem.teamId === teamId),
-    [teamId, workItems.data],
-  )
-  const workItemsSettled = teamWorkItems !== undefined || Boolean(workItems.error)
-  const reloadRecords = () => {
-    void raidLog.mutate()
-    void decisionLog.mutate()
-    void workItems.mutate()
-  }
-  const hasLoadError = Boolean(retrospective.error) || charter.hasLoadError
-  const sessionErrors = [retrospective.error, workItems.error, raidLog.error, decisionLog.error]
+  const hasLoadError = data.retrospectiveFailed || charter.hasLoadError
   if (!team || !project || !teamId) {
     return (
       <WorkspaceRouteContent isLoading={workspace.isLoading}>
@@ -87,15 +61,15 @@ export function ProjectClosurePage() {
     )
   }
   const charterState = charter.state
-  if (!charterState || !retrospective.data || !workItemsSettled) {
+  const retrospective = data.retrospective
+  if (!charterState || !retrospective || !data.workItemsSettled) {
     return (
-      <WorkspaceRouteContent isLoading={!hasLoadError} sessionErrors={sessionErrors}>
+      <WorkspaceRouteContent isLoading={!hasLoadError} sessionErrors={data.sessionErrors}>
         <div className="grid gap-2 px-[clamp(16px,3vw,34px)] py-5">
           <p className="text-sm font-semibold text-fg-red-700" role="alert">{t('projects.closure.error.load')}</p>
           <button className="workbench-button-secondary min-h-11 w-fit px-4" type="button" onClick={() => {
-            void retrospective.mutate()
+            data.reloadAll()
             charter.reload()
-            reloadRecords()
           }}>
             {t('projects.closure.reload')}
           </button>
@@ -120,15 +94,17 @@ export function ProjectClosurePage() {
   }
 
   return (
-    <WorkspaceRouteContent isLoading={workspace.isLoading} sessionErrors={sessionErrors}>
+    <WorkspaceRouteContent isLoading={workspace.isLoading} sessionErrors={data.sessionErrors}>
       <div className="px-[clamp(16px,3vw,34px)] py-5">
         <ProjectClosureContainer
-          key={`${teamId}/${projectId}`}
-          canEdit={retrospective.data.viewer.canEdit && charterState.lifecycleState !== 'archived'}
-          decisions={decisionLog.data?.entries ?? []}
+          // A different signed-in user starts from a fresh form, so nothing typed or read in an
+          // earlier session stays on screen.
+          key={`${workspace.userKey ?? ''}/${teamId}/${projectId}`}
+          canEdit={retrospective.viewer.canEdit && charterState.lifecycleState !== 'archived'}
+          decisions={data.decisions}
           destinationOptions={destinationOptions}
-          evidenceOptions={evidenceOptions}
-          initialRetrospective={retrospective.data.retrospective}
+          evidenceOptions={data.evidenceOptions}
+          initialRetrospective={retrospective.retrospective}
           initialCharterRevision={charterState.revision}
           initialTags={charterState.charter.tags.join(', ')}
           isClosed={charterState.lifecycleState === 'closed'}
@@ -136,12 +112,12 @@ export function ProjectClosurePage() {
           locale={workspace.locale}
           overviewHref={createProjectOverviewPath(projectId, teamId)}
           projectName={project.name}
-          raidEntries={raidLog.data?.entries ?? []}
+          raidEntries={data.raidEntries}
           t={t}
-          recordsLoaded={raidLog.data !== undefined && decisionLog.data !== undefined}
-          recordsUnavailable={Boolean(raidLog.error || decisionLog.error)}
-          workItems={teamWorkItems}
-          onReloadRecords={reloadRecords}
+          recordsLoaded={data.recordsLoaded}
+          recordsUnavailable={data.recordsUnavailable}
+          workItems={data.workItems}
+          onReloadRecords={data.reloadRecords}
           onClose={async () => {
             const closed = await charter.transition(charterState.revision, 'closed')
             return closed ? { tags: closed.charter.tags.join(', '), charterRevision: closed.revision } : undefined

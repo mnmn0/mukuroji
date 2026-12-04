@@ -4,8 +4,8 @@ import { createAiActivityOrigin } from '../src/features/ai-assistance/model/aiAc
 
 describe('session AI activity', () => {
   test('source navigation retains selection without storing search text or arbitrary URL fields', () => {
-    expect(createAiActivityOrigin('/projects/core/issues', '?teamId=team&taskId=one&q=private&token=secret&panel=brief'))
-      .toBe('/projects/core/issues?teamId=team&taskId=one&panel=brief')
+    expect(createAiActivityOrigin('/projects/core/plan', '?teamId=team&taskId=one&q=private&token=secret&panel=brief'))
+      .toBe('/projects/core/plan?teamId=team&taskId=one&panel=brief')
     expect(createAiActivityOrigin('//outside.test', '')).toBe('')
   })
   test('concurrent operations retain independent outcomes and human review is not task completion', () => {

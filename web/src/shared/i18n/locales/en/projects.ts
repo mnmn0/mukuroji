@@ -258,7 +258,16 @@ export const projectsMessages = {
   'projects.raidLog.error.full': 'The log is full.',
   'projects.raidLog.conflict.newer': 'Someone else updated this entry. Your edits are kept; saving now applies them to the newest version.',
   'projects.raidLog.conflict.useLatest': 'Switch to the newest version',
-  'projects.overview.tab': 'Overview',
+  'projects.tabs.overview': 'Overview',
+  'projects.tabs.plan': 'Plan',
+  'projects.tabs.records': 'Records',
+  'projects.tabs.documents': 'Documents',
+  'projects.tabs.weeklyReport': 'Weekly report',
+  'projects.tabs.budget': 'Budget and expenses',
+  'projects.tabs.deliverables': 'Deliverables',
+  'projects.tabs.members': 'Members and access',
+  'projects.tabs.aria': 'Project tabs',
+  'projects.tabs.placeholder': 'This tab is not ready yet.',
   'projects.overview.eyebrow': 'Project',
   'projects.overview.title': 'Project overview',
   'projects.overview.description': 'See health, milestones, progress, and people at a glance.',
@@ -486,6 +495,7 @@ export const projectsMessages = {
     | `projects.orgUnits.${string}`
     | `projects.statusReport.${string}`
     | `projects.teamProfile.${string}`
+    | `projects.tabs.${string}`
   >,
   string
 >

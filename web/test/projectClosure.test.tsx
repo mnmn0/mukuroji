@@ -7,6 +7,7 @@ import type {
 } from '@mukuroji/contracts'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { MemoryRouter } from 'react-router'
+import { SWRConfig, unstable_serialize } from 'swr'
 import {
   countUnlistedUnfinished,
   createEmptyRetrospectiveLesson,
@@ -14,8 +15,13 @@ import {
   createRetrospectiveInput,
   draftRetrospectiveLessons,
   findRetrospectiveFormProblem,
+  keepHiddenUnfinished,
   mergeUnfinishedWorkItems,
 } from '../src/projects/model/projectRetrospectiveForm'
+import { ProjectDirectoryApiError } from '../src/projects/api/errors'
+import { shouldRetainRetrospectiveSaveContext } from '../src/projects/mutations/useSaveProjectRetrospective'
+import { useProjectClosureData } from '../src/projects/queries/useProjectClosureData'
+import { ProjectClosureContainer, type ProjectClosureContainerProps } from '../src/projects/ui/ProjectClosureContainer'
 import { ProjectClosureView, type ProjectClosureViewProps } from '../src/projects/ui/ProjectClosureView'
 import { createTranslator } from '../src/shared/i18n/i18n'
 import { taskViewStorySelectedTask } from '../src/tasks/ui/TaskView.stories.fixtures'
@@ -107,7 +113,7 @@ describe('retrospective form', () => {
     expect(mergeUnfinishedWorkItems(merged, workItems, null)).toBe(merged)
     // A row never saved leaves once its Work Item leaves the Project, so the save is not refused.
     expect(mergeUnfinishedWorkItems(merged, [], null).unfinished).toEqual([])
-    // A saved row stays, and without Work Item read access nothing is dropped.
+    // A saved row stays; without Work Item read access only saved rows stay.
     const saved: ProjectRetrospective = {
       teamId: 't',
       projectId: 'p',
@@ -119,7 +125,8 @@ describe('retrospective form', () => {
       updatedAt: '2026-12-03T00:00:00.000Z',
     }
     expect(mergeUnfinishedWorkItems(merged, [], saved)).toBe(merged)
-    expect(mergeUnfinishedWorkItems(merged, undefined, null)).toBe(merged)
+    expect(mergeUnfinishedWorkItems(merged, undefined, saved)).toBe(merged)
+    expect(mergeUnfinishedWorkItems(merged, undefined, null).unfinished).toEqual([])
 
     const many = Array.from({ length: 103 }, (_, index) => createWorkItem({ id: `w${index}`, title: `W${index}`, statusCategory: 'started' }))
     const full = createRetrospectiveForm(null, many)
@@ -202,7 +209,7 @@ describe('ProjectClosureView', () => {
     expect(html).toContain('次も続けること')
     expect(html).toContain('終わっていない仕事（1 件）')
     expect(html).toContain('前例に「当時の確認なし」と出ます')
-    expect(html).not.toMatch(/data-testid="project-closure-close"[^>]*disabled=""/u)
+    expect(html).not.toMatch(/disabled=""[^>]*data-testid="project-closure-close"|data-testid="project-closure-close"[^>]*disabled=""/u)
   })
 
   test('holds closing until edits are saved and shows who confirmed', () => {
@@ -225,5 +232,157 @@ describe('ProjectClosureView', () => {
     const html = renderView({ canEdit: false })
     expect(html).not.toContain('data-testid="project-closure-actions"')
     expect(html).not.toContain('data-testid="project-closure-draft"')
+  })
+})
+
+describe('ProjectClosureContainer', () => {
+  /**
+   * Renders the container with a fixed set of loaded data.
+   *
+   * @param initialRetrospective - Saved retrospective, or null before the first save.
+   * @returns Static HTML.
+   */
+  const renderContainer = (initialRetrospective: ProjectRetrospective | null) => {
+    const props: ProjectClosureContainerProps = {
+      projectName: 'Refero',
+      isClosed: false,
+      canEdit: true,
+      initialRetrospective,
+      workItems,
+      recordsUnavailable: false,
+      recordsLoaded: true,
+      onReloadRecords: () => undefined,
+      initialTags: '',
+      raidEntries: [],
+      decisions: [],
+      evidenceOptions: [],
+      destinationOptions: [],
+      overviewHref: '/projects/refero',
+      locale: 'ja',
+      t: createTranslator('ja'),
+      onSaveRetrospective: () => Promise.reject(new Error('not used')),
+      initialCharterRevision: 1,
+      onSaveTags: () => Promise.reject(new Error('not used')),
+      onClose: () => Promise.resolve(undefined),
+      isConflict: () => false,
+    }
+    return renderToStaticMarkup(<MemoryRouter><ProjectClosureContainer {...props} /></MemoryRouter>)
+  }
+
+  test('holds closing until unfinished Work Items added since the last save are saved', () => {
+    const saved: ProjectRetrospective = {
+      teamId: 'core-team',
+      projectId: 'refero',
+      status: 'draft',
+      summary: '',
+      lessons: [],
+      unfinishedWorkItems: [],
+      revision: 1,
+      updatedAt: '2026-12-03T00:00:00.000Z',
+    }
+    const withSaved = renderContainer(saved)
+    expect(withSaved).toContain('保存していない変更があります')
+    expect(withSaved).toMatch(/disabled=""[^>]*data-testid="project-closure-close"|data-testid="project-closure-close"[^>]*disabled=""/u)
+
+    const withoutSaved = renderContainer(null)
+    expect(withoutSaved).not.toContain('保存していない変更があります')
+    expect(withoutSaved).not.toMatch(/disabled=""[^>]*data-testid="project-closure-close"|data-testid="project-closure-close"[^>]*disabled=""/u)
+  })
+})
+
+describe('closure data session boundary', () => {
+  /** Shows which Work Items the closure data hands to the screen, and whether it stopped waiting. */
+  function ClosureWorkItems(props: { accessToken: string }) {
+    const data = useProjectClosureData(props.accessToken, 'core-team', 'refero', true)
+    return <p>{data.workItemsSettled ? 'settled' : 'waiting'}:{(data.workItems ?? []).map((item) => item.id).join(',')}</p>
+  }
+
+  /**
+   * Renders the hook against a seeded SWR cache.
+   *
+   * @param accessToken - Session the screen reads with.
+   * @param entries - Cached Work Item reads, by session.
+   * @returns Static HTML.
+   */
+  const renderWith = (accessToken: string, entries: Record<string, object>) => {
+    const cache = new Map<string, object>(Object.entries(entries).map(([token, state]) => [
+      unstable_serialize(['project-closure-work-items', token, 'refero']),
+      state,
+    ]))
+    return renderToStaticMarkup(<SWRConfig value={{ provider: () => cache }}><ClosureWorkItems accessToken={accessToken} /></SWRConfig>)
+  }
+  const teamItem = createWorkItem({ id: 'mine', teamId: 'core-team', statusCategory: 'started' })
+  const otherItem = createWorkItem({ id: 'earlier', teamId: 'core-team', statusCategory: 'started' })
+
+  test('never hands over Work Items another session read', () => {
+    expect(renderWith('token-b', { 'token-a': { data: [otherItem] } })).toContain('waiting:')
+    expect(renderWith('token-b', { 'token-a': { data: [otherItem] }, 'token-b': { data: [teamItem] } })).toContain('settled:mine')
+    const failed = renderWith('token-b', {
+      'token-a': { data: [otherItem] },
+      'token-b': { error: new ProjectDirectoryApiError(403, 'forbidden') },
+    })
+    expect(failed).toContain('settled:')
+    expect(failed).not.toContain('earlier')
+  })
+
+  test('stops handing over a list read earlier once access is lost, but keeps it through a transient failure', () => {
+    const denied = renderWith('token-b', { 'token-b': { data: [teamItem], error: new ProjectDirectoryApiError(403, 'forbidden') } })
+    expect(denied).toContain('settled:')
+    expect(denied).not.toContain('mine')
+    expect(renderWith('token-b', { 'token-b': { data: [teamItem], error: new ProjectDirectoryApiError(503, 'retry') } }))
+      .toContain('settled:mine')
+  })
+
+  test('keeps only saved rows when the Work Items cannot be read', () => {
+    const saved: ProjectRetrospective = {
+      teamId: 'core-team',
+      projectId: 'refero',
+      status: 'draft',
+      summary: '',
+      lessons: [],
+      unfinishedWorkItems: [{ workItemId: 'kept', disposition: 'left-open', title: 'Saved row' }],
+      revision: 1,
+      updatedAt: '2026-12-03T00:00:00.000Z',
+    }
+    const form = createRetrospectiveForm(saved, [createWorkItem({ id: 'mine', teamId: 'core-team', statusCategory: 'started' })])
+    expect(form.unfinished.map((row) => row.workItemId)).toEqual(['kept', 'mine'])
+    expect(mergeUnfinishedWorkItems(form, undefined, saved).unfinished.map((row) => row.workItemId)).toEqual(['kept'])
+  })
+
+  test('keeps the decision on a row hidden while the Work Items cannot be read, through other edits', () => {
+    const saved: ProjectRetrospective = {
+      teamId: 'core-team',
+      projectId: 'refero',
+      status: 'draft',
+      summary: '',
+      lessons: [],
+      unfinishedWorkItems: [{ workItemId: 'kept', disposition: 'left-open', title: 'Saved row' }],
+      revision: 1,
+      updatedAt: '2026-12-03T00:00:00.000Z',
+    }
+    const readable = [createWorkItem({ id: 'mine', teamId: 'core-team', statusCategory: 'started' })]
+    const built = createRetrospectiveForm(saved, readable)
+    const stored = {
+      ...built,
+      unfinished: built.unfinished.map((row) => row.workItemId === 'mine' ? { ...row, disposition: 'cancelled' as const } : row),
+    }
+    // Access is lost: the unsaved row is hidden, and a lesson is added on the shown form.
+    const shown = mergeUnfinishedWorkItems(stored, undefined, saved)
+    expect(shown.unfinished.map((row) => row.workItemId)).toEqual(['kept'])
+    const held = keepHiddenUnfinished(stored, shown, { ...shown, summary: 'edited while denied' })
+    expect(mergeUnfinishedWorkItems(held, undefined, saved).unfinished.map((row) => row.workItemId)).toEqual(['kept'])
+    // Access is back: the hidden row returns with its decision, next to the edit.
+    const restored = mergeUnfinishedWorkItems(held, readable, saved)
+    expect(restored.summary).toBe('edited while denied')
+    expect(restored.unfinished.map((row) => [row.workItemId, row.disposition])).toEqual([['kept', 'left-open'], ['mine', 'cancelled']])
+  })
+})
+
+describe('retrospective save retry', () => {
+  test('reuses the Idempotency-Key only when the save may have reached the server', () => {
+    expect(shouldRetainRetrospectiveSaveContext(new TypeError('Failed to fetch'))).toBeTrue()
+    expect(shouldRetainRetrospectiveSaveContext(new ProjectDirectoryApiError(503, 'retry'))).toBeTrue()
+    expect(shouldRetainRetrospectiveSaveContext(new ProjectDirectoryApiError(409, 'changed'))).toBeFalse()
+    expect(shouldRetainRetrospectiveSaveContext(new ProjectDirectoryApiError(400, 'invalid'))).toBeFalse()
   })
 })

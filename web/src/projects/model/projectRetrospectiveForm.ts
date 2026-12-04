@@ -99,7 +99,8 @@ function listNewUnfinished(
  * Brings the unfinished rows in line with the Project's current Work Items. A row that was never
  * saved disappears once its Work Item is no longer an unfinished Work Item of the Project (it was
  * moved, finished, or reassigned elsewhere since the page opened), so the save does not name a
- * Work Item the server refuses. Saved rows always stay with their decisions. Every unfinished Work
+ * Work Item the server refuses. Without readable Work Items only saved rows stay. Saved rows always
+ * stay with their decisions. Every unfinished Work
  * Item without a row gets one, left open, up to the storage limit, so Work Items that load after
  * the form was built join it without dropping edits in progress.
  *
@@ -115,12 +116,33 @@ export function mergeUnfinishedWorkItems(
 ): RetrospectiveForm {
   const savedIds = new Set((saved?.unfinishedWorkItems ?? []).map((item) => item.workItemId))
   const openIds = new Set((workItems ?? []).filter(isUnfinished).map((workItem) => workItem.id))
-  const kept = workItems === undefined
-    ? form.unfinished
-    : form.unfinished.filter((item) => savedIds.has(item.workItemId) || openIds.has(item.workItemId))
+  // Without readable Work Items (none loaded yet, or access was lost) only saved rows stay, so the
+  // form never shows Work Items the caller can no longer read.
+  const kept = form.unfinished.filter((item) => savedIds.has(item.workItemId) || openIds.has(item.workItemId))
   const added = kept.length >= PROJECT_RETROSPECTIVE_UNFINISHED_MAX ? [] : listNewUnfinished(kept, workItems)
   if (added.length === 0 && kept.length === form.unfinished.length) return form
   return { ...form, unfinished: [...kept, ...added].slice(0, PROJECT_RETROSPECTIVE_UNFINISHED_MAX) }
+}
+
+/**
+ * Applies an edit made on the shown form to the stored form. Rows the shown form hides while the
+ * Work Items cannot be read stay in the stored form, so their decisions come back once the Work
+ * Items are read again; rows the edit itself shows are taken from the edit.
+ *
+ * @param stored - Form as held, including rows that are hidden now.
+ * @param shown - Form the edit was made on.
+ * @param next - Form after the edit.
+ * @returns The form to hold.
+ */
+export function keepHiddenUnfinished(
+  stored: RetrospectiveForm,
+  shown: RetrospectiveForm,
+  next: RetrospectiveForm,
+): RetrospectiveForm {
+  const shownIds = new Set(shown.unfinished.map((item) => item.workItemId))
+  const nextIds = new Set(next.unfinished.map((item) => item.workItemId))
+  const hidden = stored.unfinished.filter((item) => !shownIds.has(item.workItemId) && !nextIds.has(item.workItemId))
+  return hidden.length === 0 ? next : { ...next, unfinished: [...next.unfinished, ...hidden] }
 }
 
 /**
@@ -180,6 +202,12 @@ export function draftRetrospectiveLessons(
 ): RetrospectiveFormLesson[] {
   const cited = new Set(form.lessons.flatMap((lesson) => lesson.evidence.map((ref) => `${ref.kind}:${ref.id}`)))
   const drafts: RetrospectiveFormLesson[] = []
+  /**
+   * Adds a drafted lesson for a record no lesson cites yet.
+   *
+   * @param kind - Kind of the drafted lesson.
+   * @param evidence - Record the lesson cites.
+   */
   const add = (kind: ProjectRetrospectiveLessonKind, evidence: ProjectRetrospectiveEvidence) => {
     if (cited.has(`${evidence.kind}:${evidence.id}`)) return
     cited.add(`${evidence.kind}:${evidence.id}`)
