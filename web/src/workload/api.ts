@@ -4,6 +4,7 @@ import {
   type CapacityPlanningGranularity,
   type WorkloadCalendarSource,
   type ResourceAssignmentStatus,
+  type WorkloadAbsence,
   type WorkloadMemberSummary,
   type WorkloadHoliday,
   type WorkloadSnapshot,
@@ -472,6 +473,8 @@ function isWorkloadSnapshot(value: unknown): value is WorkloadSnapshot {
     (member.tentativeAssignmentCells === undefined || (isRecord(member.tentativeAssignmentCells) &&
       Object.values(member.tentativeAssignmentCells).every((minutes) =>
         Array.isArray(minutes) && minutes.every(isNonNegativeSafeInteger)))) &&
+    (member.approvedAbsences === undefined ||
+      (Array.isArray(member.approvedAbsences) && member.approvedAbsences.every(isWorkloadAbsence))) &&
     isNonNegativeSafeInteger(member.capacityMinutes) &&
     isNonNegativeSafeInteger(member.allocatedMinutes) &&
     isNonNegativeSafeInteger(member.plannedEffortMinutes) &&
@@ -495,6 +498,20 @@ function isWorkloadTimeOff(value: unknown): value is WorkloadTimeOff {
     (value.reviewedBy === undefined || typeof value.reviewedBy === 'string') &&
     (value.reviewedAt === undefined || typeof value.reviewedAt === 'string') &&
     isPositiveSafeInteger(value.revision)
+}
+
+/**
+ * Checks one approved absence returned with a member row.
+ *
+ * @param value - Unknown JSON value.
+ * @returns Whether the value has dates, minutes, and working days away.
+ */
+function isWorkloadAbsence(value: unknown): value is WorkloadAbsence {
+  return isRecord(value) &&
+    typeof value.fromDate === 'string' && typeof value.toDate === 'string' &&
+    isNonNegativeSafeInteger(value.minutes) &&
+    Array.isArray(value.days) && value.days.every((day) =>
+      isRecord(day) && typeof day.date === 'string' && isNonNegativeSafeInteger(day.minutes))
 }
 
 /** Checks the required numeric and date fields of one workload cell. */

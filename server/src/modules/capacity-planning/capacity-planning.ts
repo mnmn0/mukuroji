@@ -19,6 +19,7 @@ import type {
   WorkloadCell,
   WorkloadCellStatus,
   WorkloadContributorShare,
+  WorkloadAbsence,
   WorkloadHoliday,
   WorkloadMemberProfile,
   WorkloadMemberSummary,
@@ -1595,6 +1596,7 @@ function calculateMemberSummary(
       .map(({ reason, ...timeOff }) => ({ ...timeOff, ...(reason && canViewTimeOffReason ? { reason } : {}) })),
     cells,
     tentativeAssignmentCells,
+    approvedAbsences: listApprovedAbsences(profile, dates),
     capacityMinutes: sum(cells, (cell) => cell.capacityMinutes),
     allocatedMinutes: sum(cells, (cell) => cell.allocatedMinutes),
     plannedEffortMinutes: sum(cells, (cell) => cell.plannedEffortMinutes),
@@ -1602,6 +1604,36 @@ function calculateMemberSummary(
     remainingEffortMinutes: sum(cells, (cell) => cell.remainingEffortMinutes),
     overloaded: cells.some((cell) => cell.status === 'over'),
   }
+}
+
+/**
+ * Joins a member's approved time off into absences on the effective calendar. Days without working time,
+ * such as weekends and holidays, neither add minutes nor split an absence; a working day at work does.
+ *
+ * @param profile - Effective profile of the snapshot.
+ * @param dates - Snapshot dates in order.
+ * @returns Absences in date order.
+ */
+function listApprovedAbsences(profile: WorkloadMemberProfile, dates: readonly string[]): WorkloadAbsence[] {
+  const absences: WorkloadAbsence[] = []
+  let current: WorkloadAbsence | undefined
+  for (const date of dates) {
+    const schedule = profile.schedule[weekdayKey(date)]
+    if (!schedule.enabled || schedule.minutes === 0 || readHolidayDates(profile).has(date)) continue
+    const minutes = Math.min(schedule.minutes, sumTimeOffMinutes(profile, date, 'approved', schedule.minutes))
+    if (minutes <= 0) {
+      current = undefined
+      continue
+    }
+    if (!current) {
+      current = { fromDate: date, toDate: date, minutes: 0, days: [] }
+      absences.push(current)
+    }
+    current.toDate = date
+    current.minutes += minutes
+    current.days.push({ date, minutes })
+  }
+  return absences
 }
 
 /** Converts daily metrics into the requested day, week, or month buckets. */

@@ -54,7 +54,7 @@ Team member 画面は 6 週間の weekly snapshot を読み、先に time off �
 - member は自分の schedule と time off を変更できます。Team manager と Workspace owner / admin は他の member も変更できます。
 - time off は member が planned として登録でき、approved / rejected への変更と他の member の time off の状態変更は Team manager（Workspace owner / admin を含む）に限定します。本人は自分の time off を取り下げ（`canceled`）・再申請（`planned`）できます。
 - snapshot の member 行は表示開始日以降に終わる `canceled` 以外の time off を返し、`reason` は本人と confidential を見られる viewer にだけ返します。snapshot の `viewer` は viewer の member ID と Team manager かどうかを示します。
-- confidential assignment / request は Team manager と assignment の本人だけが内容を見られます。非許可 viewer には行を返さず、snapshot の `redactedAssignmentCount` / `redactedRequestCount` だけを返します。見える request には、見えない assignment も含めてまだ割り当てられていない分を `unassignedRequestMinutes` で返すので、役割ごとの不足を見えない分だけ多く見積もりません。メンバーの行には、見える仮の assignment ごとにセルへ配った分を `tentativeAssignmentCells` で返します。配り方は `allocatedMinutes` と同じ（実効カレンダーと承認済みの休暇で稼働が残る日に均等）なので、画面は 1 件だけ確定したときに超過するかをサーバーと同じ数で判断できます。
+- confidential assignment / request は Team manager と assignment の本人だけが内容を見られます。非許可 viewer には行を返さず、snapshot の `redactedAssignmentCount` / `redactedRequestCount` だけを返します。見える request には、見えない assignment も含めてまだ割り当てられていない分を `unassignedRequestMinutes` で返すので、役割ごとの不足を見えない分だけ多く見積もりません。メンバーの行には、見える仮の assignment ごとにセルへ配った分を `tentativeAssignmentCells` で返します。配り方は `allocatedMinutes` と同じ（実効カレンダーと承認済みの休暇で稼働が残る日に均等）なので、画面は 1 件だけ確定したときに超過するかをサーバーと同じ数で判断できます。承認済みの休暇も、実効カレンダー（Workspace カレンダーを継承するメンバーは Workspace の勤務曜日と休日）で数え、勤務のない日をはさむ日はつないだ `approvedAbsences`（日ごとの分つき）で返します。
 - guest は workload API の Team access を持たず、capacity planning の mutation は実行できません。
 
 ## Workspace-wide totals

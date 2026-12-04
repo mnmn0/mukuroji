@@ -144,20 +144,6 @@ describe('Team capacity overview', () => {
     expect(weeks[4]?.capacityMinutes).toBe(960)
   })
 
-  test('keeps days off apart when a working day lies between them', () => {
-    const overview = createTeamCapacityOverview(snapshot({
-      members: [member('aoi', {
-        timeOff: [
-          { id: 'mon', fromDate: '2026-12-07', toDate: '2026-12-07', status: 'approved', revision: 1 },
-          { id: 'wed', fromDate: '2026-12-09', toDate: '2026-12-09', status: 'approved', revision: 1 },
-        ],
-      })],
-    }), [])
-
-    expect(overview.impacts.flatMap((impact) => impact.kind === 'time-off' ? [[impact.fromDate, impact.toDate]] : []))
-      .toEqual([['2026-12-07', '2026-12-07'], ['2026-12-09', '2026-12-09']])
-  })
-
   test('lists members without a schedule after the others', () => {
     const overview = createTeamCapacityOverview(
       snapshot({ members: [member('ren')] }),
@@ -167,15 +153,15 @@ describe('Team capacity overview', () => {
     expect(overview.rows.map((row) => [row.name, row.weeks !== undefined])).toEqual([['ren', true], ['Aoi', false]])
   })
 
-  test('joins time off across a weekend into one absence and offers the overlapping assignments', () => {
+  test('shows the absences the server joined and offers the overlapping assignments', () => {
     const overview = createTeamCapacityOverview(snapshot({
       members: [member('aoi', {
-        timeOff: [
-          { id: 'fri', fromDate: '2026-12-18', toDate: '2026-12-18', status: 'approved', revision: 1 },
-          { id: 'mon', fromDate: '2026-12-21', toDate: '2026-12-21', minutesPerDay: 240, status: 'approved', revision: 1 },
-          { id: 'pending', fromDate: '2026-12-22', toDate: '2026-12-22', status: 'planned', revision: 1 },
-          { id: 'old', fromDate: '2026-12-08', toDate: '2026-12-08', status: 'rejected', revision: 1 },
-        ],
+        approvedAbsences: [{
+          fromDate: '2026-12-18',
+          toDate: '2026-12-21',
+          minutes: 720,
+          days: [{ date: '2026-12-18', minutes: 480 }, { date: '2026-12-21', minutes: 240 }],
+        }],
         cells: weeklyCells({ 1: { capacityMinutes: 1920, allocatedMinutes: 2000 } }),
       })],
       assignments: [assignment({ id: 'a-1', memberId: 'aoi' })],
@@ -302,17 +288,6 @@ describe('Team capacity overview', () => {
   test('says when work in other Teams is unknown', () => {
     expect(createTeamCapacityOverview(snapshot({ workspaceTotalsUnavailable: true }), []).workspaceTotalsUnavailable).toBe(true)
     expect(createTeamCapacityOverview(snapshot(), []).workspaceTotalsUnavailable).toBe(false)
-  })
-
-  test('leaves holidays out of an absence', () => {
-    const overview = createTeamCapacityOverview(snapshot({
-      members: [member('aoi', {
-        holidays: [{ date: '2026-12-11' }],
-        timeOff: [{ id: 'week', fromDate: '2026-12-07', toDate: '2026-12-11', status: 'approved', revision: 1 }],
-      })],
-    }), [])
-
-    expect(overview.rows[0]?.weeks?.[0]?.timeOffMinutes).toBe(4 * 480)
   })
 })
 

@@ -254,6 +254,42 @@ describe('capacity planning calculations', () => {
     expect(snapshot.members[0]?.cells.map((cell) => cell.tentativeAllocatedMinutes)).toEqual([0, 600])
   })
 
+  test('joins approved time off on the effective calendar into absences', () => {
+    const inheriting: WorkloadMemberProfile = {
+      ...createProfile('member-1', 'UTC'),
+      calendarSource: 'workspace',
+      timeOff: [
+        // Friday to Monday: the weekend does not split it, and the Workspace holiday on Monday adds nothing.
+        { id: 'long', fromDate: '2026-08-07', toDate: '2026-08-11', status: 'approved', revision: 1 },
+        // Thursday, with Wednesday worked in between: a separate absence.
+        { id: 'thu', fromDate: '2026-08-13', toDate: '2026-08-13', minutesPerDay: 240, status: 'approved', revision: 1 },
+        { id: 'pending', fromDate: '2026-08-14', toDate: '2026-08-14', status: 'planned', revision: 1 },
+      ],
+    }
+    const snapshot = buildWorkloadSnapshot(
+      createState([inheriting]),
+      [],
+      [],
+      createInput({
+        fromDate: '2026-08-03',
+        toDate: '2026-08-16',
+        granularity: 'week',
+        weekStartDay: 1,
+        workspaceCalendar: { timeZone: 'UTC', workingWeekdays: ['monday', 'tuesday', 'wednesday', 'thursday', 'friday'], holidays: ['2026-08-10'] },
+      }),
+    )
+
+    expect(snapshot.members[0]?.approvedAbsences).toEqual([
+      {
+        fromDate: '2026-08-07',
+        toDate: '2026-08-11',
+        minutes: 960,
+        days: [{ date: '2026-08-07', minutes: 480 }, { date: '2026-08-11', minutes: 480 }],
+      },
+      { fromDate: '2026-08-13', toDate: '2026-08-13', minutes: 240, days: [{ date: '2026-08-13', minutes: 240 }] },
+    ])
+  })
+
   test('filters project-scoped assignments from a restricted workload view', () => {
     const assignment = { ...createAssignment('project-secret', false), projectId: 'project-secret' }
     const snapshot = buildWorkloadSnapshot(

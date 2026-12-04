@@ -38,6 +38,29 @@ export type WorkloadHoliday = {
   label?: string
 }
 
+/** Working time a member is away on one working day. */
+export type WorkloadAbsenceDay = {
+  /** Local calendar date in `YYYY-MM-DD` form. */
+  date: string
+  /** Working minutes removed on that day. */
+  minutes: number
+}
+
+/**
+ * Approved time off joined across days without working time, counted on the member's effective calendar
+ * (the Workspace calendar while inheriting it), so holidays and days off add nothing.
+ */
+export type WorkloadAbsence = {
+  /** First working day away. */
+  fromDate: string
+  /** Last working day away. */
+  toDate: string
+  /** Working minutes removed across the absence. */
+  minutes: number
+  /** Working days away in date order. */
+  days: WorkloadAbsenceDay[]
+}
+
 /** A member's planned absence. */
 export type WorkloadTimeOff = {
   /** Stable time-off identifier. */
@@ -300,6 +323,8 @@ export type WorkloadMemberSummary = {
    * judged on its own.
    */
   tentativeAssignmentCells?: Record<string, number[]>
+  /** Approved time off inside the snapshot range, on the effective calendar, in date order. */
+  approvedAbsences?: WorkloadAbsence[]
   /** Total capacity across the selected range. */
   capacityMinutes: number
   /** Total visible allocation across the selected range. */

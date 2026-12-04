@@ -211,7 +211,7 @@ function listWeeks(fromDate: string): CapacityWeek[] {
  */
 function createWeekLoads(member: WorkloadMemberSummary, weeks: readonly CapacityWeek[]): CapacityWeekLoad[] {
   const cellsByStart = new Map(member.cells.map((cell) => [cell.fromDate, cell]))
-  const days = listTimeOffDays(member, weeks)
+  const days = (member.approvedAbsences ?? []).flatMap((absence) => absence.days)
   return weeks.map((week) => toWeekLoad(
     cellsByStart.get(week.fromDate),
     days.reduce((sum, day) => day.date >= week.fromDate && day.date <= week.toDate ? sum + day.minutes : sum, 0),
@@ -260,74 +260,6 @@ function classifyLoad(capacityMinutes: number, confirmedMinutes: number, tentati
   return 'free'
 }
 
-/** Working time a member is away on one day. */
-type TimeOffDay = {
-  /** Local `YYYY-MM-DD` date. */
-  date: string
-  /** Working minutes removed on that day. */
-  minutes: number
-}
-
-/**
- * Lists the days inside the shown weeks on which a member is away, one row per working day.
- *
- * @param member - Member with schedule and time off.
- * @param weeks - Week columns.
- * @returns Days in date order; days off the schedule are left out.
- */
-function listTimeOffDays(member: WorkloadMemberSummary, weeks: readonly CapacityWeek[]): TimeOffDay[] {
-  const first = weeks[0]?.fromDate ?? ''
-  const last = weeks.at(-1)?.toDate ?? ''
-  const minutesByDate = new Map<string, number>()
-  const holidays = new Set(member.holidays.map((holiday) => holiday.date))
-  for (const timeOff of member.timeOff) {
-    // Only approved time off lowers the capacity the server reports, so pending leave is left out.
-    if (timeOff.status !== 'approved') continue
-    for (const date of listOverlapDates(timeOff.fromDate, timeOff.toDate, first, last)) {
-      const day = member.schedule[weekdayName(date)]
-      if (!day.enabled || holidays.has(date)) continue
-      const minutes = Math.min(day.minutes, timeOff.minutesPerDay ?? day.minutes)
-      minutesByDate.set(date, Math.min(day.minutes, (minutesByDate.get(date) ?? 0) + minutes))
-    }
-  }
-  return [...minutesByDate.entries()]
-    .filter(([, minutes]) => minutes > 0)
-    .map(([date, minutes]) => ({ date, minutes }))
-    .sort((left, right) => left.date.localeCompare(right.date))
-}
-
-/**
- * Joins days off into absences when only days off the schedule lie between them, so a weekend does not split
- * an absence but a working day does.
- *
- * @param days - Days off in date order.
- * @param schedule - Working schedule of the member.
- * @returns Absences with their first day, last day, and total minutes.
- */
-function groupAbsences(
-  days: readonly TimeOffDay[],
-  schedule: WorkloadMemberSummary['schedule'],
-): Array<{ fromDate: string; toDate: string; minutes: number }> {
-  const absences: Array<{ fromDate: string; toDate: string; minutes: number }> = []
-  /** Whether every day strictly between two dates is off the schedule. */
-  const onlyDaysOffBetween = (fromDate: string, toDate: string) => {
-    for (let date = addWorkloadCalendarDays(fromDate, 1); date < toDate; date = addWorkloadCalendarDays(date, 1)) {
-      if (schedule[weekdayName(date)].enabled) return false
-    }
-    return true
-  }
-  for (const day of days) {
-    const current = absences.at(-1)
-    if (current && onlyDaysOffBetween(current.toDate, day.date)) {
-      current.toDate = day.date
-      current.minutes += day.minutes
-    } else {
-      absences.push({ fromDate: day.date, toDate: day.date, minutes: day.minutes })
-    }
-  }
-  return absences
-}
-
 /**
  * Reads how much of one tentative assignment the server put in each shown week.
  *
@@ -348,19 +280,6 @@ function readAssignmentWeeks(
     const index = indexByStart.get(week.fromDate)
     return index === undefined ? 0 : minutes[index] ?? 0
   })
-}
-
-/** Schedule keys in `Date#getUTCDay` order. */
-const weekdayNames = ['sunday', 'monday', 'tuesday', 'wednesday', 'thursday', 'friday', 'saturday'] as const
-
-/**
- * Returns the schedule key of a local date.
- *
- * @param date - Local `YYYY-MM-DD` date.
- * @returns The weekday name used by working schedules.
- */
-function weekdayName(date: string): (typeof weekdayNames)[number] {
-  return weekdayNames[new Date(`${date}T12:00:00Z`).getUTCDay()] ?? 'sunday'
 }
 
 /**
@@ -506,7 +425,8 @@ function createImpacts(
   const impacts: CapacityImpact[] = []
   for (const member of members) {
     const loads = loadsByMember.get(member.memberId) ?? []
-    for (const absence of groupAbsences(listTimeOffDays(member, weeks), member.schedule)) {
+    // The server joins approved time off on the member's effective calendar, so it is used as it is.
+    for (const absence of (member.approvedAbsences ?? []).filter((item) => overlaps(item.fromDate, item.toDate))) {
       impacts.push({
         kind: 'time-off',
         id: `time-off:${member.memberId}:${absence.fromDate}`,

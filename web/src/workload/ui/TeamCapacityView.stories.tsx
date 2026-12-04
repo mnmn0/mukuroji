@@ -66,7 +66,12 @@ const snapshot: WorkloadSnapshot = {
       cells: cells({ 0: { allocatedMinutes: 2700, tentativeAllocatedMinutes: 600 }, 2: { allocatedMinutes: 2300 } }),
     }),
     member('ren', '田中 蓮', 'Dev', {
-      timeOff: [{ id: 'leave', fromDate: '2026-12-17', toDate: '2026-12-18', status: 'approved', revision: 1 }],
+      approvedAbsences: [{
+        fromDate: '2026-12-17',
+        toDate: '2026-12-18',
+        minutes: 960,
+        days: [{ date: '2026-12-17', minutes: 480 }, { date: '2026-12-18', minutes: 480 }],
+      }],
       cells: cells({ 1: { capacityMinutes: 1440, allocatedMinutes: 1800, workspaceAllocatedMinutes: 2100 } }),
     }),
   ],
