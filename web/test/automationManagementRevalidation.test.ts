@@ -1,9 +1,8 @@
 import { describe, expect, test } from 'bun:test'
 import { deadLetterAutomationExecutionFixture } from '../src/automation/fixtures'
 import {
-  appendOwnedAutomationExecutions,
   isAutomationManagementKey,
-  type TeamAwareAutomationManagementData,
+  mergeOlderAutomationExecutions,
 } from '../src/automation/queries/useAutomationManagement'
 
 describe('isAutomationManagementKey', () => {
@@ -18,44 +17,18 @@ describe('isAutomationManagementKey', () => {
   })
 })
 
-describe('appendOwnedAutomationExecutions', () => {
+describe('mergeOlderAutomationExecutions', () => {
   const first = { ...deadLetterAutomationExecutionFixture, id: 'run-1' }
   const older = { ...deadLetterAutomationExecutionFixture, id: 'run-2' }
 
-  /**
-   * Builds Team management data whose definitions are named by `label`.
-   *
-   * @param label - Marker stored as the only workflow target, to tell snapshots apart.
-   * @param cursor - Continuation cursor of the history.
-   * @returns Management data with one loaded run.
-   */
-  function data(label: string, cursor: string | undefined): TeamAwareAutomationManagementData {
-    return {
-      rules: [],
-      webhooks: [],
-      templates: [],
-      recurringWork: [],
-      executions: [first],
-      workflowTargets: [],
-      statusOptions: [{ id: label, label }],
-      customFieldOptions: [],
-      ...(cursor ? { executionsNextCursor: cursor } : {}),
-    }
-  }
-
-  test('adds older runs to the current cache value and keeps definitions refreshed meanwhile', () => {
-    const appended = appendOwnedAutomationExecutions(
-      data('refreshed', 'cursor-1'),
-      'cursor-1',
-      { executions: [first, older], nextCursor: 'cursor-2' },
-    )
-    expect(appended.executions.map((execution) => execution.id)).toEqual(['run-1', 'run-2'])
-    expect(appended.executionsNextCursor).toBe('cursor-2')
-    expect(appended.statusOptions).toEqual([{ id: 'refreshed', label: 'refreshed' }])
+  test('shows older runs after the first page from the cache', () => {
+    expect(mergeOlderAutomationExecutions([first], [older]).map((execution) => execution.id)).toEqual(['run-1', 'run-2'])
   })
 
-  test('drops the page when the history was reloaded while it was loading', () => {
-    const current = data('reloaded', 'cursor-new')
-    expect(appendOwnedAutomationExecutions(current, 'cursor-1', { executions: [older] })).toBe(current)
+  test('keeps the refreshed first-page version of a run that is on both lists', () => {
+    const refreshed = { ...first }
+    const merged = mergeOlderAutomationExecutions([refreshed], [first, older])
+    expect(merged[0]).toBe(refreshed)
+    expect(merged).toHaveLength(2)
   })
 })

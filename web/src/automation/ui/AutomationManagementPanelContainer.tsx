@@ -1,4 +1,5 @@
 import type {
+  AutomationExecution,
   AutomationRule,
   AutomationTemplate,
   AutomationTemplateApplication,
@@ -38,7 +39,7 @@ import {
 import { runAutomationManagementMutation } from '../mutations/runAutomationManagementMutation'
 import { loadOwnedAutomationExecutions } from '../queries/loadOwnedAutomationExecutions'
 import {
-  appendOwnedAutomationExecutions,
+  mergeOlderAutomationExecutions,
   useAutomationManagement,
   useRevalidateAutomationManagement,
 } from '../queries/useAutomationManagement'
@@ -48,6 +49,16 @@ import {
   selectWorkspaceTemplateOptions,
 } from '../model/ownedDefinitions'
 import { useAutomationPlanningParents } from '../queries/useAutomationPlanningParents'
+
+/** Older runs of one Team loaded after the first page, kept apart from the management cache. */
+type OlderAutomationExecutions = {
+  /** Team the runs were loaded for. */
+  teamId: string
+  /** Older runs, newest first. */
+  executions: AutomationExecution[]
+  /** Cursor where the next search continues; undefined once the history is fully searched. */
+  nextCursor?: string
+}
 
 /** Automation management panel container の props です。 */
 export type AutomationManagementPanelContainerProps = {
@@ -86,10 +97,16 @@ export function AutomationManagementPanelContainer({
     ownerTeamId,
   )
   const revalidateAutomationManagement = useRevalidateAutomationManagement()
-  const data = useMemo(
-    () => loadedData && isTeamScope ? selectOwnedAutomationData(loadedData, ownerTeamId) : loadedData,
-    [isTeamScope, loadedData, ownerTeamId],
-  )
+  const [loadedOlderExecutions, setOlderExecutions] = useState<OlderAutomationExecutions>()
+  // Older runs belong to the Team they were loaded for; another Team starts from its first page.
+  const olderExecutions = loadedOlderExecutions?.teamId === ownerTeamId ? loadedOlderExecutions : undefined
+  const executionsNextCursor = olderExecutions ? olderExecutions.nextCursor : loadedData?.executionsNextCursor
+  const data = useMemo(() => {
+    const scoped = loadedData && isTeamScope ? selectOwnedAutomationData(loadedData, ownerTeamId) : loadedData
+    return scoped && olderExecutions
+      ? { ...scoped, executions: mergeOlderAutomationExecutions(scoped.executions, olderExecutions.executions) }
+      : scoped
+  }, [isTeamScope, loadedData, olderExecutions, ownerTeamId])
   const templateOptions = useMemo(
     () => loadedData
       ? isTeamScope
@@ -137,15 +154,19 @@ export function AutomationManagementPanelContainer({
     setBusyOperation('execution:load-more')
     setMutationErrorMessage(undefined)
     try {
-      const cursor = loadedData?.executionsNextCursor
+      const cursor = executionsNextCursor
       if (!cursor) return
-      // The page is loaded first and then added to the cache value of that moment, so definitions
-      // refreshed by a save elsewhere on the page meanwhile are not replaced by an older snapshot.
+      // Older runs are kept beside the cache instead of written into it, so a refresh of the
+      // definitions started by a save elsewhere on the page cannot be discarded or overwritten.
       const page = await loadOwnedAutomationExecutions(accessToken, teamId, cursor)
-      await mutate(
-        (current) => current ? appendOwnedAutomationExecutions(current, cursor, page) : current,
-        { revalidate: false },
-      )
+      setOlderExecutions((current) => ({
+        teamId,
+        executions: mergeOlderAutomationExecutions(
+          current?.teamId === teamId ? current.executions : [],
+          page.executions,
+        ),
+        nextCursor: page.nextCursor,
+      }))
     } catch (loadError) {
       setMutationErrorMessage(readErrorMessage(loadError, t('automation.error.load')))
     } finally {
@@ -198,7 +219,7 @@ export function AutomationManagementPanelContainer({
         ? readErrorMessage(error, t('automation.error.load'))
         : mutationErrorMessage}
       executions={data?.executions ?? []}
-      onLoadMoreExecutions={ownerTeamId !== undefined && loadedData?.executionsNextCursor
+      onLoadMoreExecutions={ownerTeamId !== undefined && executionsNextCursor
         ? () => loadMoreExecutions(ownerTeamId)
         : undefined}
       initialTab={initialTab}

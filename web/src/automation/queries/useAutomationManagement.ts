@@ -4,10 +4,7 @@ import {
   loadAutomationManagementData,
   type AutomationManagementData,
 } from '../managementData'
-import {
-  loadOwnedAutomationExecutions,
-  type OwnedAutomationExecutionPage,
-} from './loadOwnedAutomationExecutions'
+import { loadOwnedAutomationExecutions } from './loadOwnedAutomationExecutions'
 
 /** Management data with the cursor where the Team's run search continues. */
 export type TeamAwareAutomationManagementData = AutomationManagementData & {
@@ -86,27 +83,20 @@ async function loadTeamAutomationManagementData(
 }
 
 /**
- * Adds a page of older Team runs to the management data, keeping everything else as it is now.
+ * Places older Team runs after the first page kept in the management cache.
  *
- * The page is applied to the cache value at the time it arrives, so definitions refreshed while it
- * was loading are kept. When the history was reloaded meanwhile, the cursor no longer matches and
- * the page is dropped; the newer first page and its own cursor stay.
+ * The older runs are held apart from the cache, so refreshing the cache after a change elsewhere
+ * on the page never competes with loading more history. A run on both lists keeps its first-page
+ * version, which is the fresher one.
  *
- * @param data - Management data currently in the cache.
- * @param cursor - Cursor the page was loaded from.
- * @param page - Older runs found from that cursor.
- * @returns Management data with the new runs appended and the next cursor.
+ * @param executions - Runs of the first page from the management cache.
+ * @param olderExecutions - Older runs loaded afterwards.
+ * @returns The runs to show, newest first.
  */
-export function appendOwnedAutomationExecutions(
-  data: TeamAwareAutomationManagementData,
-  cursor: string,
-  page: OwnedAutomationExecutionPage,
-): TeamAwareAutomationManagementData {
-  if (data.executionsNextCursor !== cursor) return data
-  const seen = new Set(data.executions.map((execution) => execution.id))
-  return {
-    ...data,
-    executions: [...data.executions, ...page.executions.filter((execution) => !seen.has(execution.id))],
-    executionsNextCursor: page.nextCursor,
-  }
+export function mergeOlderAutomationExecutions<T extends { id: string }>(
+  executions: readonly T[],
+  olderExecutions: readonly T[],
+): T[] {
+  const seen = new Set(executions.map((execution) => execution.id))
+  return [...executions, ...olderExecutions.filter((execution) => !seen.has(execution.id))]
 }
