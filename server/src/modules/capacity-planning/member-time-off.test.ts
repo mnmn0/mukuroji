@@ -9,6 +9,14 @@ import {
   MemberTimeOffService,
 } from './member-time-off'
 
+/**
+ * Creates a stored all-day time-off event of one date.
+ *
+ * @param id - Event identifier.
+ * @param date - The event's date.
+ * @param source - Calendar the event was read from.
+ * @returns The stored event.
+ */
 const allDay = (id: string, date: string, source: StoredCalendarTimeOffEntry['source'] = 'google-calendar'): StoredCalendarTimeOffEntry => ({
   id, source, title: `休暇 ${id}`, detectedBy: 'keyword', span: { kind: 'all-day', fromDate: date, toDate: date },
 })
@@ -72,6 +80,20 @@ describe('MemberTimeOffService', () => {
       .rejects.toMatchObject({ status: 404, code: 'CalendarTimeOffNotFound' })
   })
 
+  test('lists timed events by when they start, whatever offset the calendar wrote them in', async () => {
+    const service = createService()
+    await service.replaceSource('workspace-1', 'member-1', 'google-calendar', {
+      status: 'connected',
+      entries: [
+        { ...allDay('utc', '2026-08-03'), span: { kind: 'timed', startAt: '2026-08-03T01:00:00Z', endAt: '2026-08-03T02:00:00Z' } },
+        { ...allDay('tokyo', '2026-08-03'), span: { kind: 'timed', startAt: '2026-08-03T09:00:00+09:00', endAt: '2026-08-03T10:00:00+09:00' } },
+        { ...allDay('not-a-day', '2026-02-31') },
+      ],
+    })
+
+    expect((await service.getMine('workspace-1', 'member-1')).entries.map((entry) => entry.id)).toEqual(['tokyo', 'utc'])
+  })
+
   test('refuses a read that would not fit and keeps every stored event', async () => {
     const service = createService()
     await service.replaceSource('workspace-1', 'member-1', 'outlook-calendar', { status: 'connected', entries: [allDay('late', '2026-12-01', 'outlook-calendar')] })
@@ -128,10 +150,16 @@ describe('DynamoDbMemberTimeOffRepository', () => {
 
   test('refuses a stored record with a malformed event instead of dropping it', async () => {
     const documentClient = DynamoDBDocumentClient.from(new DynamoDBClient({ region: 'ap-northeast-1' }))
-    spyOn(documentClient, 'send').mockImplementation(async () => ({
+    const send = spyOn(documentClient, 'send')
+    send.mockImplementation(async () => ({
       Item: { revision: 1, entries: [{ id: 'a', source: 'google-calendar', title: '休暇', detectedBy: 'keyword', span: { kind: 'all-day', fromDate: 'bad', toDate: 'bad' } }], excludedIds: [], connections: [] },
     }))
 
+    await expect(new DynamoDbMemberTimeOffRepository('capacity', documentClient).get('workspace-1', 'member-1'))
+      .rejects.toMatchObject({ status: 500, code: 'CalendarTimeOffCorrupt' })
+    send.mockImplementation(async () => ({
+      Item: { revision: 1, entries: [{ id: 'a', source: 'google-calendar', title: '休暇', detectedBy: 'keyword', span: { kind: 'all-day', fromDate: '2026-02-31', toDate: '2026-02-31' } }], excludedIds: [], connections: [] },
+    }))
     await expect(new DynamoDbMemberTimeOffRepository('capacity', documentClient).get('workspace-1', 'member-1'))
       .rejects.toMatchObject({ status: 500, code: 'CalendarTimeOffCorrupt' })
   })
