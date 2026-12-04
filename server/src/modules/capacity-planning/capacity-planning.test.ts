@@ -910,6 +910,27 @@ describe('capacity planning reviews and retention', () => {
     ])
   })
 
+  test('starts a day without a local midnight at the first time after the clocks jump forward', () => {
+    // Santiago skips from 00:00 to 01:00 on 2026-09-06, so that day starts at 04:00 UTC.
+    const santiago = createProfile('member-1', 'America/Santiago')
+    santiago.schedule.saturday = { enabled: true, minutes: 480 }
+    santiago.schedule.sunday = { enabled: true, minutes: 480 }
+    const snapshot = buildWorkloadSnapshot(createState([santiago]), [], [], createInput({
+      fromDate: '2026-09-05',
+      toDate: '2026-09-06',
+      memberTimeOff: new Map([['member-1', [
+        { kind: 'timed' as const, startAt: '2026-08-10T13:00:00.000Z', endAt: '2026-08-10T15:00:00.000Z' },
+        // From 22:00 on Saturday to 03:00 on Sunday in Santiago.
+        { kind: 'timed' as const, startAt: '2026-09-06T02:00:00.000Z', endAt: '2026-09-06T06:00:00.000Z' },
+      ]]]),
+    }))
+
+    expect(snapshot.members[0].timeOff).toEqual([
+      { date: '2026-09-05', minutes: 120 },
+      { date: '2026-09-06', minutes: 120 },
+    ])
+  })
+
   test('caps overlapping time off at the scheduled minutes of the day', () => {
     const snapshot = buildWorkloadSnapshot(createState([profile]), [], [], createInput({
       memberTimeOff: new Map([['member-1', [

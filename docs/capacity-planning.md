@@ -45,7 +45,7 @@ Work Item の Contributor（#239）の予定工数は、capacity planning の st
 
 `ResourceAssignment` は member、project / Work Item（必要に応じて Cycle / recurring-work の識別子も保持）、期間、allocation、planned effort、status を持ちます。drag/drop の reschedule / reassign は assignment の `expectedRevision` と Team の `expectedTeamRevision` を同時に検証し、stale write を `409` で拒否します。`POST /api/teams/:teamId/workload/what-if` は同じ計算を使いますが保存しません。
 
-Team member 画面では、稼働プロファイル、time off、resource request、assignment の作成と what-if preview を実行できます。「休暇の申請と承認」では承認待ちを先頭に Team の time off を並べ、Team manager が承認・却下・承認待ちへの戻しを、本人が取り下げを行えます。heatmap は仮の assignment を破線で、承認待ちの休暇を cell の注記で示し、Team manager は assignment の詳細から確定・仮に戻す・取消を行えます。resource request の一覧では、status と request ID を確認し、request を編集・取消できます。保存済み assignment は元の期間を保ったまま heatmap のセル間で drag/drop して reschedule / reassign できます。assignment の詳細メニューにはキーボードで実行できる移動フォームもあります。
+Team member 画面では、稼働プロファイル、resource request、assignment の作成と what-if preview を実行できます。休暇の申請・承認はなく、メンバーのカレンダーの休暇がキャパシティから引かれます（下の「Calendar time off」）。heatmap は仮の assignment を破線で示し、Team manager は assignment の詳細から確定・仮に戻す・取消を行えます。resource request の一覧では、status と request ID を確認し、request を編集・取消できます。保存済み assignment は元の期間を保ったまま heatmap のセル間で drag/drop して reschedule / reassign できます。assignment の詳細メニューにはキーボードで実行できる移動フォームもあります。
 
 ## Visibility
 
@@ -92,7 +92,8 @@ Capacity planning state は Workspace / Team ごとに DynamoDB の一つの rec
 - 休暇とみなすのは、カレンダーで「不在」（Outlook の `showAs = oof`、Google の `eventType = outOfOffice`）の予定と、件名に「休暇」「休み」「有休」を含む予定です。
 - カレンダーを読み直すとそのカレンダーの予定を丸ごと置き換え、消えた予定の除外も消します。読み取りに失敗したときは前の予定を残して状態だけ変えます。2 つのカレンダーで合わせて 300 件を超える読み取りは失敗として扱い、保存済みの予定を残します。形の壊れた record は `500 CalendarTimeOffCorrupt` で断ります。
 - 時刻つきの予定が重なるときは、重なった時間を 1 回だけ引きます。
-- 休暇はメンバー単位なので、どの Team の画面でも Workspace の合計でも同じだけ引きます。
+- 休暇の予定はメンバー単位で、どの Team の計算にも同じ予定を使います。引く分は各 Team の profile の勤務時間と、1 日の勤務時間を超えない上限に従うので、Team によって違うことがあります。Workspace の合計は日ごとに各 profile の空き時間の最小値を使います。
+- 時刻つきの予定はメンバーの時間帯の 1 日（0 時から翌 0 時）と重なる分を引きます。夏時間で 0 時がない日は、その日の最初の時刻から数えます。
 - 来週の稼働の見通しは、日ごとに Team の profile の最小の勤務時間から休暇を引きます。profile がないメンバーは Workspace の稼働曜日ごとに 1 日 8 時間を使います。
 
 ## Audit and notifications
