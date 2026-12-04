@@ -554,8 +554,9 @@ Team の **メンバー**（`/teams/<Team ID>/members`）の **Team の Slack ch
 
 ### メンバーの週報を読む
 
-Team の **工数** の **週報の提出状況**（`/teams/<Team ID>/timesheet?view=team-weekly-reports`）で、週を選ぶと
+Team の **工数**（`/teams/<Team ID>/timesheet`）を開くと最初に出る **週報の提出状況** で、週を選ぶと
 メンバーごとの提出状況（未提出 / 提出済み・第何版）と「提出 3 / 5 人」の集計が表示されます。
+自分の **工数と週報**（`/time`）の下にある「〇〇の工数管理」からも、その週のこの表示を開けます。
 メンバーを押すと、そのメンバーが最後に提出した週報を読めます。
 
 - 対象は、あなたが manager の Project のメンバーです。Workspace の owner / admin は、その Team の Project に閲覧以上で所属していれば Team の全 Project のメンバーが対象です（所属がない Team では一覧を開けません）。
