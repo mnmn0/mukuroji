@@ -10,7 +10,7 @@ describe('resolveEnterpriseSessionErrorAction', () => {
     expect(
       resolveEnterpriseSessionErrorAction(
         new ApiError(403, 'Network denied.', 'EnterpriseSessionIpDenied'),
-        '/projects/project-1/issues?teamId=team-1',
+        '/projects/project-1/plan?teamId=team-1',
       ),
     ).toEqual({
       clearSession: false,
@@ -73,7 +73,7 @@ describe('resolveEnterpriseSessionErrorAction', () => {
     expect(
       resolveEnterpriseSessionErrorAction(
         error,
-        '/projects/project-1/issues',
+        '/projects/project-1/plan',
       ),
     ).toEqual({
       clearSession: false,
