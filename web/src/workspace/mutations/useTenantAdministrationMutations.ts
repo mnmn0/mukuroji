@@ -19,6 +19,7 @@ import {
   createMutationRequestRunner,
   type MutationRequestContext,
 } from '../../shared/api/mutationHeaders'
+import { isWorkCalendarKey } from '../queries/useWorkCalendar'
 import { isWorkspaceCalendarSettingsKey } from '../queries/useWorkspaceCalendarSettings'
 import { isWorkspaceTimeEntryCategoriesKey } from '../queries/useWorkspaceTimeEntryCategories'
 import { isWorkspaceWorkPhasesKey } from '../queries/useWorkspaceWorkPhases'
@@ -128,6 +129,9 @@ export function useTenantAdministrationMutations({
     if (saved && profile.calendar) {
       await mutateGlobal(isWorkspaceCalendarSettingsKey, profile.calendar, { revalidate: false })
         .catch(() => undefined)
+      // Team and Project calendars that inherit Workspace weekdays stay on the same settings page,
+      // so they are read again instead of keeping the weekdays from before the save.
+      await mutateGlobal(isWorkCalendarKey).catch(() => undefined)
     }
     return saved
   }

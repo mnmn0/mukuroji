@@ -10,6 +10,7 @@ import {
   toWorkCalendarOverrides,
 } from '../src/workspace/model/workCalendarDraft'
 import { WorkCalendarPanel } from '../src/workspace/ui/WorkCalendarPanel'
+import { isWorkCalendarKey } from '../src/workspace/queries/useWorkCalendar'
 import { createTranslator } from '../src/shared/i18n/i18n'
 import { replaceTaskDeadlineSchedule, unscheduleTaskSchedule } from '../src/tasks/model/taskSchedule'
 
@@ -62,6 +63,12 @@ const impact: WorkCalendarChangeImpact = {
 }
 
 describe('Team and Project calendars', () => {
+  test('matches every Team and Project calendar key so a Workspace calendar save refreshes them', () => {
+    expect(isWorkCalendarKey(['work-calendar', 'token', 'team-1', ''])).toBe(true)
+    expect(isWorkCalendarKey(['work-calendar', 'token', 'team-1', 'project-1'])).toBe(true)
+    expect(isWorkCalendarKey(['workspace-calendar-settings', 'token'])).toBe(false)
+  })
+
   test('reads a calendar and rejects responses of another shape', async () => {
     const urls: string[] = []
     globalThis.fetch = Object.assign(
