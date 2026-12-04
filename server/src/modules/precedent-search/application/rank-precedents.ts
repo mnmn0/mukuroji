@@ -117,7 +117,7 @@ function listTexts(candidate: PrecedentCandidate): { field: PrecedentMatchField,
  */
 function projectHref(teamId: string, projectId: string, workItemId?: string): string {
   const query = new URLSearchParams({ teamId, ...(workItemId ? { issueId: workItemId } : {}) })
-  return `/projects/${encodeURIComponent(projectId)}/issues?${query.toString()}`
+  return `/projects/${encodeURIComponent(projectId)}/plan?${query.toString()}`
 }
 
 /** A candidate with its score and reasons. */

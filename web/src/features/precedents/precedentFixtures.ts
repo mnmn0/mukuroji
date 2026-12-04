@@ -9,7 +9,7 @@ export const precedentSearchFixture = {
       teamId: 'core-team',
       projectId: 'billing-redesign',
       name: '請求画面のデザイン刷新',
-      href: '/projects/billing-redesign/issues?teamId=core-team',
+      href: '/projects/billing-redesign/plan?teamId=core-team',
       tags: ['デザイン', '請求'],
       plannedStartDate: '2024-04-01',
       plannedEndDate: '2024-09-30',
@@ -22,7 +22,7 @@ export const precedentSearchFixture = {
         {
           workItemId: 'wi-201',
           title: '請求一覧を新しいデザインへ移行',
-          href: '/projects/billing-redesign/issues?teamId=core-team&issueId=wi-201',
+          href: '/projects/billing-redesign/plan?teamId=core-team&issueId=wi-201',
         },
       ],
       records: {
@@ -37,7 +37,7 @@ export const precedentSearchFixture = {
       teamId: 'core-team',
       projectId: 'admin-console',
       name: '管理画面の作り直し',
-      href: '/projects/admin-console/issues?teamId=core-team',
+      href: '/projects/admin-console/plan?teamId=core-team',
       tags: [],
       closedAt: '2022-03-31T09:00:00.000Z',
       matches: [{ field: 'work-item', term: '移行', text: '旧管理画面のデータ移行' }],

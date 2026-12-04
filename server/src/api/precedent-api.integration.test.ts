@@ -75,7 +75,7 @@ test('finds a closed Project by its lessons and name, and leaves open Projects o
     teamId: 'core-team',
     projectId: 'refero',
     name: 'Refero',
-    href: '/projects/refero/issues?teamId=core-team',
+    href: '/projects/refero/plan?teamId=core-team',
     records: { retrospective: 'confirmed', lessonCount: 1 },
   })
   expect(byLesson.precedents[0]?.matches.map((match) => match.field)).toEqual(expect.arrayContaining(['summary', 'lesson']))

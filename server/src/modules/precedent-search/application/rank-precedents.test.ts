@@ -31,7 +31,7 @@ test('ranks a name or tag match above a Work Item title match, and ties by the l
   expect(ranked.map((precedent) => precedent.projectId)).toEqual(['by-tag-new', 'by-tag-old', 'by-work-item'])
   const byWorkItem = ranked[2]
   expect(byWorkItem?.matchedWorkItems).toEqual([
-    { workItemId: 'w1', title: 'Migrate invoices', href: '/projects/by-work-item/issues?teamId=core&issueId=w1' },
+    { workItemId: 'w1', title: 'Migrate invoices', href: '/projects/by-work-item/plan?teamId=core&issueId=w1' },
   ])
   expect(byWorkItem?.matches).toEqual([{ field: 'work-item', term: 'migrate', text: 'Migrate invoices' }])
   expect(byWorkItem?.records).toEqual({
