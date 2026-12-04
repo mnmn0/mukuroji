@@ -806,7 +806,7 @@ test('projects curated context with a stable Work Item deep link and source revi
     projectId: 'project-1',
     creatorUserId: 'owner@example.com',
     sourceRevision: 3,
-    url: '/projects/project-1/issues?teamId=core&issueId=issue-1&contextItemId=context-1',
+    url: '/projects/project-1/plan?teamId=core&issueId=issue-1&contextItemId=context-1',
   })
 })
 

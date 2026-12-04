@@ -258,7 +258,7 @@ function createFocusFixtureItem(
       ...(section === 'done' ? { resolvedAt: '2026-08-09T04:25:00.000Z' } : {}),
     },
     source: {
-      deepLink: `/projects/refero/issues?teamId=core-team&issueId=${encodeURIComponent(id)}`,
+      deepLink: `/projects/refero/plan?teamId=core-team&issueId=${encodeURIComponent(id)}`,
       eventId: `event-${id}-${type}`,
       id: `source-${id}-${type}`,
       kind: type === 'blocker' ? 'planning-dependency' : 'notification',
@@ -414,7 +414,7 @@ export const focusProjectLogEntriesFixture = [
     severity: 'critical',
     reason: 'review-overdue',
     reviewDueDate: '2026-08-05',
-    deepLink: '/projects/refero/issues?teamId=core-team&tab=permissions',
+    deepLink: '/projects/refero/plan?teamId=core-team&tab=permissions',
   },
   {
     id: 'project-log:core-team:untitled:issue-1',
@@ -426,7 +426,7 @@ export const focusProjectLogEntriesFixture = [
     severity: 'medium',
     reason: 'review-overdue',
     reviewDueDate: '2026-08-08',
-    deepLink: '/projects/untitled/issues?teamId=core-team&tab=permissions',
+    deepLink: '/projects/untitled/plan?teamId=core-team&tab=permissions',
   },
   {
     id: 'project-log:design-team:brand-refresh:change-1',
@@ -438,6 +438,6 @@ export const focusProjectLogEntriesFixture = [
     title: 'Move the launch by one week',
     severity: 'high',
     reason: 'decision-pending',
-    deepLink: '/projects/brand-refresh/issues?teamId=design-team&tab=permissions',
+    deepLink: '/projects/brand-refresh/plan?teamId=design-team&tab=permissions',
   },
 ] satisfies FocusProjectLogEntry[]
