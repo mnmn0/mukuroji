@@ -369,7 +369,7 @@ describe('ProjectOverviewView', () => {
     expect(html).toContain('data-testid="project-overview-members"')
     expect(html).toContain('data-testid="project-overview-agent-runs"')
     expect(html).toContain('data-testid="project-overview-agent-lane-decision"')
-    expect(html).toContain('href="/projects/refero/plan?teamId=core-team"')
+    expect(html).toContain('href="/projects/refero/plan?teamId=core-team&amp;mode=list"')
     expect(html).toContain('href="/planning/portfolio?targetType=project&amp;teamId=core-team&amp;projectId=refero"')
     expect(html).toContain('href="/teams/core-team/factory"')
     expect(html).toContain('data-testid="project-overview-raid"')

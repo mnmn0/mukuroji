@@ -9,6 +9,7 @@ export const planMessages = {
   'plan.scope.project': 'Project',
   'plan.project.label': 'Project',
   'plan.create': 'Create task',
+  'plan.openList': 'Edit in list',
   'plan.includeCompleted': 'Include completed',
   'plan.legend.label': 'Legend',
   'plan.legend.planned': 'Planned',

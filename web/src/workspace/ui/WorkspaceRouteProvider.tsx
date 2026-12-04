@@ -102,6 +102,8 @@ import {
   createProjectTabPath,
   createTeamIssuesPath,
   createTeamViewPath,
+  projectPlanListView,
+  projectPlanViewParameter,
   workspaceNavPaths,
 } from '../../shared/routing/paths'
 import type { SidebarNavId, SidebarTeamViewId } from '../../shared/ui/sidebar'
@@ -857,11 +859,16 @@ export function WorkspaceRouteProvider() {
   /**
    * Navigates to the selected project. Switching Projects from one of a Project's tabs opens the
    * same tab of the other Project, so moving between Projects keeps the view the person is
-   * working in; from anywhere else it opens the overview, the default tab.
+   * working in, including the editable Work Item list of the plan tab; from anywhere else it opens
+   * the overview, the default tab.
    */
+  const opensProjectPlanList = currentProjectTab === 'plan'
+    && new URLSearchParams(location.search).get(projectPlanViewParameter) === projectPlanListView
   const handleSelectProject = useCallback((projectId: string, teamId: string) => {
-    navigate(createProjectTabPath(projectId, teamId, currentProjectTab ?? 'overview'))
-  }, [currentProjectTab, navigate])
+    navigate(opensProjectPlanList
+      ? createProjectIssuesPath(projectId, teamId)
+      : createProjectTabPath(projectId, teamId, currentProjectTab ?? 'overview'))
+  }, [currentProjectTab, navigate, opensProjectPlanList])
 
   /** Navigates to the assigned project or owning team route represented by a task. */
   const handleOpenTask = useCallback((task: CanonicalWorkItem) => {

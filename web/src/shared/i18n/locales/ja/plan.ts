@@ -7,6 +7,7 @@ export const planMessages = {
   'plan.scope.project': 'プロジェクト',
   'plan.project.label': 'プロジェクト',
   'plan.create': 'タスクを作成',
+  'plan.openList': '一覧で編集',
   'plan.includeCompleted': '完了を含める',
   'plan.legend.label': '凡例',
   'plan.legend.planned': '予定',
