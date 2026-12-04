@@ -6,7 +6,7 @@ export type WorkspacePageId =
   | 'updates'
   | 'work-items'
   | 'ask'
-  | 'requests'
+  | 'request-forms'
   | 'customers'
   | 'collections'
   | 'documents'
@@ -25,7 +25,7 @@ export const workspaceNavPaths: Record<WorkspacePageId, string> = {
   updates: '/updates',
   'work-items': '/work-items',
   ask: '/ask',
-  requests: '/requests',
+  'request-forms': '/request-forms',
   customers: '/customers',
   collections: '/collections',
   documents: '/documents',
@@ -119,31 +119,15 @@ export function createPlanningDependencyPath(dependencyId: string) {
 }
 
 /**
- * Requests workbench で表示できる tab です。
- */
-export type RequestsView = 'queue' | 'forms'
-
-/**
- * Requests workbench の URL を生成します。
+ * Builds the URL of the request form list, optionally with one form open in the builder.
  *
- * @param view - 表示する queue または forms tab です。
- * @param selectedId - Queue では submission ID、forms では form ID です。
- * @returns URL state を query に保持した application path です。
+ * @param formId - Form ID to open, or `new` for an empty form.
+ * @returns Application path that keeps the selection in the query.
  */
-export function createRequestsPath(view: RequestsView = 'queue', selectedId?: string) {
-  const searchParams = new URLSearchParams()
-
-  if (view !== 'queue') {
-    searchParams.set('view', view)
-  }
-
-  if (selectedId) {
-    searchParams.set(view === 'forms' ? 'formId' : 'submissionId', selectedId)
-  }
-
-  const query = searchParams.toString()
-
-  return `/requests${query ? `?${query}` : ''}`
+export function createRequestFormsPath(formId?: string) {
+  return formId
+    ? `/request-forms?${new URLSearchParams({ formId }).toString()}`
+    : '/request-forms'
 }
 
 /**

@@ -1,3 +1,4 @@
+import { MemoryRouter } from 'react-router'
 import type { Meta, StoryObj } from '@storybook/react-vite'
 import type {
   AiAssistanceGeneration,
@@ -60,9 +61,11 @@ const meta = {
   parameters: { layout: 'fullscreen' },
   decorators: [
     (Story) => (
-      <main className="min-h-screen bg-[var(--workbench-page)]">
-        <Story />
-      </main>
+      <MemoryRouter>
+        <main className="min-h-screen bg-[var(--workbench-page)]">
+          <Story />
+        </main>
+      </MemoryRouter>
     ),
   ],
   args: {

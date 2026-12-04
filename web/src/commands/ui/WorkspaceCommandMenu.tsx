@@ -232,7 +232,7 @@ export function WorkspaceCommandMenu({
     { id: 'nav-work-items', label: t('sidebar.nav.workItems'), path: '/work-items' },
     { id: 'nav-time', label: t('sidebar.timeTracking'), path: '/time' },
     { id: 'nav-ask', label: t('sidebar.nav.ask'), path: '/ask' },
-    { id: 'nav-requests', label: t('sidebar.nav.requests'), path: '/requests' },
+    { id: 'nav-request-forms', label: t('requests.forms.title'), path: '/request-forms' },
     { id: 'nav-my-requests', label: t('requests.mine.title'), path: '/my-requests' },
     { id: 'nav-customers', label: t('sidebar.nav.customers'), path: '/customers' },
     { id: 'nav-documents', label: t('sidebar.nav.documents'), path: '/documents' },

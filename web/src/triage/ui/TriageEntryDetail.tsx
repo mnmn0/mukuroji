@@ -26,11 +26,13 @@ import { ShieldIcon } from '../../shared/ui/icons'
 import {
   isTriageDecisionAvailable,
   resolveTriageRequesterOutcome,
+  resolveTriageWorkItemType,
   TRIAGE_DECISIONS,
   triageDecisionLabelKeys,
   triageDecisionShortcuts,
   type TriageDecision,
 } from '../model/decisions'
+import { TriageFormThread, type TriageFormThreadState } from './TriageFormThread'
 import {
   resolveTriageActionShortcut,
   type TriageActionMode,
@@ -77,6 +79,10 @@ export type TriageEntryDetailProps = {
   readonly workItemPersonOptions?: readonly WorkItemPersonOption[]
   /** Mapped custom field values loaded from a form-backed Request submission. */
   readonly initialAcceptCustomFieldValues?: Readonly<Record<string, CustomFieldValue>>
+  /** Work Item type the request was routed to, preselected for creation when it is still active. */
+  readonly preferredWorkItemTypeId?: string
+  /** Full answers, conversation, and attachments of a form-backed request, or their load state. */
+  readonly formThread?: TriageFormThreadState
   /** Selected permission-safe entry view. */
   readonly view?: TriageEntryView
   /** Work Item configuration used to label an accepted canonical Work Item. */
@@ -178,6 +184,8 @@ export function TriageEntryDetail({
   workItemConfiguration,
   workItemPersonOptions = [],
   initialAcceptCustomFieldValues,
+  preferredWorkItemTypeId,
+  formThread,
   view,
 }: TriageEntryDetailProps) {
   const hasLoadedWorkItemConfiguration = workItemConfiguration !== undefined
@@ -189,8 +197,11 @@ export function TriageEntryDetail({
   )
   const hasCreatableWorkItemType = hasLoadedWorkItemConfiguration && workItemTypes.length > 0
   const [actionMode, setActionMode] = useState<TriageActionMode>()
-  const [selectedWorkItemTypeId, setSelectedWorkItemTypeId] = useState(
-    () => workItemTypes[0]?.id ?? 'default',
+  const [selectedWorkItemTypeId, setSelectedWorkItemTypeId] = useState<string>()
+  const selectedWorkItemType = resolveTriageWorkItemType(
+    workItemTypes,
+    selectedWorkItemTypeId,
+    preferredWorkItemTypeId,
   )
   const [acceptFieldErrors, setAcceptFieldErrors] = useState<Readonly<Record<string, string | undefined>>>({})
   const [actionError, setActionError] = useState(false)
@@ -218,10 +229,8 @@ export function TriageEntryDetail({
   const actionIsPending = isPending || isActionMutationPending || isAiOperationPending
   const acceptCustomFieldDefinitions = useMemo(() => {
     if (!workItemConfiguration) return []
-    const selectedType = workItemTypes.find((type) => type.id === selectedWorkItemTypeId) ??
-      workItemTypes[0]
-    return resolveWorkItemTypeFormFields(workItemConfiguration, selectedType?.id)
-  }, [selectedWorkItemTypeId, workItemConfiguration, workItemTypes])
+    return resolveWorkItemTypeFormFields(workItemConfiguration, selectedWorkItemType?.id)
+  }, [selectedWorkItemType, workItemConfiguration])
   const acceptDefaultCustomFieldValues = useMemo(
     () => createDefaultCustomFieldValues(
       acceptCustomFieldDefinitions,
@@ -338,8 +347,6 @@ export function TriageEntryDetail({
 
   const entry = view.entry
   const canCreateWorkItemFromTriage = entry.capabilities.canAcceptCreate && hasCreatableWorkItemType
-  const selectedWorkItemType = workItemTypes.find((type) => type.id === selectedWorkItemTypeId) ??
-    workItemTypes[0]
   const canonicalPath = entry.canonicalWorkItem
     ? createTeamIssuesPath(
         entry.canonicalWorkItem.teamId,
@@ -683,6 +690,9 @@ export function TriageEntryDetail({
                 </p>
               ) : null}
             </DetailSection>
+            {formThread && entry.source.kind === 'form' ? (
+              <TriageFormThread locale={locale} t={t} thread={formThread} />
+            ) : null}
             {aiAssistanceEnabled && (accessToken || aiAssistanceController) && (
               entry.capabilities.canAcceptCreate || entry.capabilities.canAssign
             ) ? (

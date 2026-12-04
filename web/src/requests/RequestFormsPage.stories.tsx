@@ -5,27 +5,24 @@ import type { CurrentUser } from '../auth/api'
 import { clearAuthSession, saveAuthSession } from '../auth/session'
 import { projectDirectoryFixtures } from '../projects/fixtures'
 import { teamWorkItemConfigurationFixture } from '../work-items/fixtures'
-import {
-  requestFormFixture,
-  requestSubmissionFixture,
-} from './fixtures'
-import { RequestIntakePage } from './RequestIntakePage'
+import { requestFormFixture } from './fixtures'
+import { RequestFormsPage } from './RequestFormsPage'
 
-/** Request intake page Story が再現する API / permission 状態です。 */
-type RequestIntakeStoryScenario =
-  | 'queue-member'
+/** Request forms page Story が再現する API / permission 状態です。 */
+type RequestFormsStoryScenario =
+  | 'member'
   | 'forms-admin'
   | 'loading'
-  | 'queue-error'
+  | 'forms-error'
 
-const storyAccessToken = 'storybook-request-intake-token'
+const storyAccessToken = 'storybook-request-forms-token'
 
 /**
- * Request intake page の Storybook metadata です。
+ * Request forms page の Storybook metadata です。
  */
 const meta = {
-  title: 'Application/Requests/Intake Page',
-  component: RequestIntakePage,
+  title: 'Application/Requests/Forms Page',
+  component: RequestFormsPage,
   parameters: { layout: 'fullscreen' },
   decorators: [
     (Story, context) => (
@@ -33,55 +30,60 @@ const meta = {
         <MemoryRouter initialEntries={[
           typeof context.parameters.requestRoute === 'string'
             ? context.parameters.requestRoute
-            : '/requests',
+            : '/request-forms',
         ]}>
           <Story />
         </MemoryRouter>
       </SWRConfig>
     ),
   ],
-} satisfies Meta<typeof RequestIntakePage>
+} satisfies Meta<typeof RequestFormsPage>
 
 /**
- * Request intake page の Storybook metadata です。
+ * Request forms page の Storybook metadata です。
  */
 export default meta
 
 /**
- * Request intake page stories の型です。
+ * Request forms page stories の型です。
  */
 type Story = StoryObj<typeof meta>
 
 /**
- * Form 管理権限を持たない member の queue 表示です。
+ * Form 管理権限を持たない member に出す案内です。
  */
-export const QueueMember: Story = {
-  beforeEach: () => installRequestIntakeStory('queue-member'),
+export const Member: Story = {
+  beforeEach: () => installRequestFormsStory('member'),
 }
 
 /**
  * Form 管理権限を持つ admin の forms 表示です。
  */
 export const FormsAdministrator: Story = {
-  beforeEach: () => installRequestIntakeStory('forms-admin'),
-  parameters: { requestRoute: '/requests?view=forms' },
+  beforeEach: () => installRequestFormsStory('forms-admin'),
 }
 
 /**
  * 認証済み Workspace shell の初期 loading 表示です。
  */
 export const Loading: Story = {
-  beforeEach: () => installRequestIntakeStory('loading'),
+  beforeEach: () => installRequestFormsStory('loading'),
 }
 
 /**
- * Queue API が失敗したときの error 表示です。
+ * Form 一覧 API が失敗したときの error 表示です。
  */
-export const QueueError: Story = {
-  beforeEach: () => installRequestIntakeStory('queue-error'),
+export const FormsError: Story = {
+  beforeEach: () => installRequestFormsStory('forms-error'),
 }
 
-function installRequestIntakeStory(scenario: RequestIntakeStoryScenario) {
+/**
+ * Signs in a story session and answers the page's API calls for one scenario.
+ *
+ * @param scenario - Permission and API state to reproduce.
+ * @returns Cleanup that restores fetch and clears the session.
+ */
+function installRequestFormsStory(scenario: RequestFormsStoryScenario) {
   const originalFetch = globalThis.fetch
 
   saveAuthSession({
@@ -99,25 +101,21 @@ function installRequestIntakeStory(scenario: RequestIntakeStoryScenario) {
 
     if (url.pathname === '/api/auth/me') {
       if (scenario === 'loading') return new Promise<Response>(() => undefined)
-      return jsonResponse(createStoryUser(scenario === 'forms-admin' ? 'admin' : 'member'))
+      return jsonResponse(createStoryUser(scenario === 'member' ? 'member' : 'admin'))
     }
 
     if (url.pathname === '/api/teams/projects') {
       return jsonResponse({ teams: projectDirectoryFixtures })
     }
 
-    if (url.pathname === '/api/request-queue') {
-      return scenario === 'queue-error'
-        ? jsonResponse({ message: '受付キューを読み込めませんでした。' }, 503)
-        : jsonResponse({ submissions: [requestSubmissionFixture] })
-    }
-
-    if (url.pathname === `/api/request-submissions/${requestSubmissionFixture.id}`) {
-      return jsonResponse(requestSubmissionFixture)
+    if (url.pathname === '/api/request-forms/management-scopes') {
+      return jsonResponse({ teamIds: [], workspace: false })
     }
 
     if (url.pathname === '/api/request-forms') {
-      return jsonResponse({ forms: [requestFormFixture] })
+      return scenario === 'forms-error'
+        ? jsonResponse({ message: 'フォームを読み込めませんでした。' }, 503)
+        : jsonResponse({ forms: [requestFormFixture] })
     }
 
     if (url.pathname === `/api/request-forms/${requestFormFixture.id}`) {
@@ -137,11 +135,17 @@ function installRequestIntakeStory(scenario: RequestIntakeStoryScenario) {
   }
 }
 
+/**
+ * Builds the signed-in user returned by the story's `/api/auth/me` response.
+ *
+ * @param role - Workspace role of the story user.
+ * @returns A current-user payload.
+ */
 function createStoryUser(role: CurrentUser['workspaceRole']): CurrentUser {
   return {
     attributes: {
       email: role === 'admin' ? 'admin@example.com' : 'member@example.com',
-      name: role === 'admin' ? 'Request administrator' : 'Queue member',
+      name: role === 'admin' ? 'Request administrator' : 'Request member',
     },
     groups: [],
     isSystemAdmin: false,
@@ -151,6 +155,13 @@ function createStoryUser(role: CurrentUser['workspaceRole']): CurrentUser {
   }
 }
 
+/**
+ * Wraps a value in a JSON fetch response.
+ *
+ * @param value - Response body.
+ * @param status - HTTP status code.
+ * @returns The JSON response.
+ */
 function jsonResponse(value: unknown, status = 200) {
   return new Response(JSON.stringify(value), {
     headers: { 'Content-Type': 'application/json' },

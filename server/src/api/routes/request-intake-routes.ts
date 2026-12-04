@@ -23,6 +23,7 @@ import { WorkspaceAccessError } from '../../modules/workspace-access/workspace-a
 import {
   RequestIntakeError,
   createRequestWorkItemInput,
+  projectTriageFormSubmission,
   type RequestExternalContext,
   type RequestIntakeActor,
   type RequestLinkResolution,
@@ -1387,6 +1388,10 @@ export function registerRequestIntakeRoutes(routeApp: Hono): void {
 
   routeApp.route('/', createTriageRouter({
     getTriage: () => workItemDependencies.triage,
+    readFormSubmission: async (workspaceId, submissionId) =>
+      projectTriageFormSubmission(await workItemDependencies.requestIntake.getSubmission(workspaceId, submissionId)),
+    createFormAttachmentAccess: (workspaceId, submissionId, attachmentId) =>
+      workItemDependencies.requestIntake.createAttachmentAccess(workspaceId, submissionId, attachmentId),
     requireTeamAccess: requireTriageTeamAccess,
     requireWorkItemAccess: requireTriageWorkItemAccess,
     readJson,

@@ -1,4 +1,5 @@
 import { useState, type FormEvent } from 'react'
+import { Link } from 'react-router'
 import type {
   TriageConfiguration,
   TriageOwnerRotation,
@@ -14,6 +15,7 @@ import {
   parseOwnerStrategy,
   replaceTriageRotationMembers,
 } from '../model/configurationDraft'
+import { createRequestFormsPath } from '../../shared/routing/paths'
 
 /** Props accepted by the Team triage configuration surface. */
 export type TriageSettingsPanelProps = {
@@ -228,7 +230,16 @@ function TriageSettingsEditor({
     <form className="grid gap-8 p-6 max-[720px]:p-4" onSubmit={(event) => void submit(event)}>
       <header className="border-b border-[var(--workbench-border)] pb-5">
         <p className="workbench-eyebrow">{t('triage.settings.eyebrow')}</p>
-        <h2 className="mt-2 text-xl font-semibold text-[var(--workbench-text)]">{t('triage.settings.title')}</h2>
+        <div className="mt-2 flex flex-wrap items-center justify-between gap-3">
+          <h2 className="text-xl font-semibold text-[var(--workbench-text)]">{t('triage.settings.title')}</h2>
+          <Link
+            className="workbench-button-secondary inline-flex min-h-11 items-center px-4"
+            data-testid="triage-request-forms-link"
+            to={createRequestFormsPath()}
+          >
+            {t('triage.settings.requestForms')}
+          </Link>
+        </div>
         <p className="mt-2 max-w-[760px] text-sm font-medium leading-6 text-[var(--workbench-muted)]">
           {t('triage.settings.description')}
         </p>
