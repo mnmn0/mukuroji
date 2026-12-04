@@ -251,12 +251,12 @@ test('route-specific MFA step-up clears the session and preserves the deep retur
   })
   await openProtectedRoute(
     page,
-    '/dashboard?source=session-test#attention',
+    '/work-items?source=session-test#attention',
     activeAuthSession,
   )
 
   await expect(page).toHaveURL(
-    '/login?returnTo=%2Fdashboard%3Fsource%3Dsession-test%23attention',
+    '/login?returnTo=%2Fwork-items%3Fsource%3Dsession-test%23attention',
   )
   await expect(readStoredAuthSession(page)).resolves.toEqual({
     local: null,
@@ -274,7 +274,7 @@ test('route-specific IP denial keeps the session and replaces history with recov
       status: 403,
     },
   })
-  await openProtectedRoute(page, '/dashboard', activeAuthSession)
+  await openProtectedRoute(page, '/work-items', activeAuthSession)
 
   await expect(page).toHaveURL('/security/recovery')
   await expect(
@@ -299,12 +299,9 @@ test('generic route failure stays on the Workspace route and keeps the session',
       status: 500,
     },
   })
-  await openProtectedRoute(page, '/dashboard', activeAuthSession)
+  await openProtectedRoute(page, '/work-items', activeAuthSession)
 
-  await expect(page).toHaveURL('/dashboard')
-  await expect(
-    page.getByRole('heading', { level: 1, name: 'ダッシュボード' }),
-  ).toBeVisible()
+  await expect(page).toHaveURL('/work-items')
   await expect(page.getByTestId('workspace-task-partial-error')).toBeVisible()
   await expect(readStoredAuthSession(page)).resolves.toEqual({
     local: JSON.stringify(activeAuthSession),
@@ -327,17 +324,17 @@ test('guarded Workspace mutation MFA failure clears the session and replaces his
       status: 403,
     })
   })
-  await openProtectedRoute(page, '/dashboard', activeAuthSession)
+  await openProtectedRoute(page, '/home', activeAuthSession)
 
   await expect(
-    page.getByRole('heading', { level: 1, name: 'ダッシュボード' }),
+    page.getByRole('heading', { level: 1, name: 'ホーム' }),
   ).toBeVisible()
   await page.getByRole('button', { name: '新規登録' }).click()
   await page.getByRole('button', { name: 'チーム', exact: true }).click()
   await page.getByLabel('チーム名').fill('セッション検証チーム')
   await page.getByRole('button', { name: 'チームを登録' }).click()
 
-  await expect(page).toHaveURL('/login?returnTo=%2Fdashboard')
+  await expect(page).toHaveURL('/login?returnTo=%2Fhome')
   await expect(readStoredAuthSession(page)).resolves.toEqual({
     local: null,
     session: null,
@@ -386,8 +383,8 @@ test('a session-only sign-in keeps its account when another tab remembers a diff
     window.localStorage.setItem('mukuroji.auth', JSON.stringify(storedSession))
   }, rememberedAccountSession)
 
-  await page.goto('/dashboard')
-  await expect(page.getByRole('heading', { level: 1, name: 'ダッシュボード' })).toBeVisible()
+  await page.goto('/home')
+  await expect(page.getByRole('heading', { level: 1, name: 'ホーム' })).toBeVisible()
   expect(tabAuthorizations.length).toBeGreaterThan(0)
   expect(new Set(tabAuthorizations)).toEqual(new Set([`Bearer ${tabAccountSession.accessToken}`]))
 
@@ -399,6 +396,6 @@ test('a session-only sign-in keeps its account when another tab remembers a diff
     session: JSON.stringify(tabAccountSession),
   })
   await page.reload()
-  await expect(page).toHaveURL('/dashboard')
-  await expect(page.getByRole('heading', { level: 1, name: 'ダッシュボード' })).toBeVisible()
+  await expect(page).toHaveURL('/home')
+  await expect(page.getByRole('heading', { level: 1, name: 'ホーム' })).toBeVisible()
 })

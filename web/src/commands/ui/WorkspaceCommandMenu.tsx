@@ -239,7 +239,6 @@ export function WorkspaceCommandMenu({
     { id: 'nav-collections', label: t('sidebar.nav.collections'), path: '/collections' },
     { id: 'nav-updates', label: t('sidebar.nav.updates'), path: '/updates' },
     { id: 'nav-search', label: t('search.title'), path: '/search' },
-    { id: 'nav-dashboard', label: t('sidebar.nav.dashboard'), path: '/dashboard' },
     { id: 'nav-planning', label: t('sidebar.nav.planning'), path: '/planning/timeline' },
     { id: 'nav-reports', label: t('sidebar.nav.reports'), path: '/reports' },
   ], [t])
