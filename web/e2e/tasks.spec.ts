@@ -12413,7 +12413,7 @@ test.describe('authenticated task page', () => {
     }
   })
 
-  test('issueId のない Team 画面で判断を開くと、表示中の Work Item を URL に残す', async ({ page }) => {
+  test('issueId のない Project 画面で判断を開くと、表示中の Work Item を URL に残す', async ({ page }) => {
     await page.route(
       /.*\/api\/teams\/core-team\/issues\/([^/]+)\/context-items(?:\?.*)?$/,
       async (route) => {
@@ -12447,10 +12447,12 @@ test.describe('authenticated task page', () => {
       },
     )
 
-    await page.goto('/teams/core-team/issues')
+    // A Team's Work Item opens as its own page, so only the Project plan still shows one beside it.
+    await page.goto('/projects/refero/plan')
     await page.getByRole('button', { name: '判断で開く' }).first().click()
 
     await expect(page).toHaveURL(/contextItemId=context-shown/)
+    expect(new URL(page.url()).searchParams.get('teamId')).toBe('core-team')
     const shownIssueId = new URL(page.url()).searchParams.get('issueId')
     expect(shownIssueId).toBeTruthy()
     await page.reload()
