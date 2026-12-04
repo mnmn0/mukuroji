@@ -80,13 +80,17 @@ function normalize(text: string): string {
 /**
  * Cuts text around a found term.
  *
+ * The term is looked up again in the text as shown (NFKC, runs of whitespace as one space), so
+ * collapsed whitespace or normalization cannot move the excerpt away from it.
+ *
  * @param text - Text the term was found in.
- * @param index - Position of the term in the normalized text.
+ * @param term - Normalized term that was found.
  * @returns At most {@link PRECEDENT_MATCH_TEXT_MAX_LENGTH} characters, with an ellipsis where cut.
  */
-function excerpt(text: string, index: number): string {
-  const flat = text.replace(/\s+/gu, ' ').trim()
+function excerpt(text: string, term: string): string {
+  const flat = text.normalize('NFKC').replace(/\s+/gu, ' ').trim()
   if (flat.length <= PRECEDENT_MATCH_TEXT_MAX_LENGTH) return flat
+  const index = Math.max(0, flat.toLocaleLowerCase().indexOf(term))
   const start = Math.max(0, Math.min(index - EXCERPT_LEAD, flat.length - PRECEDENT_MATCH_TEXT_MAX_LENGTH + 1))
   const end = start + PRECEDENT_MATCH_TEXT_MAX_LENGTH - (start > 0 ? 2 : 1)
   return `${start > 0 ? '…' : ''}${flat.slice(start, end)}…`
@@ -129,9 +133,8 @@ function scoreCandidate(candidate: PrecedentCandidate, terms: readonly string[])
   const bestWeightByTerm = new Map<string, number>()
   for (const term of terms) {
     for (const { field, text } of texts) {
-      const index = normalize(text).indexOf(term)
-      if (index < 0) continue
-      matches.push({ field, term, text: excerpt(text, index) })
+      if (!normalize(text).includes(term)) continue
+      matches.push({ field, term, text: excerpt(text, term) })
       bestWeightByTerm.set(term, Math.max(bestWeightByTerm.get(term) ?? 0, FIELD_WEIGHTS[field]))
       break
     }
@@ -153,7 +156,7 @@ function scoreCandidate(candidate: PrecedentCandidate, terms: readonly string[])
     }
     const [firstTerm] = found
     if (firstTerm && !matches.some((match) => match.term === firstTerm)) {
-      matches.push({ field: 'work-item', term: firstTerm, text: excerpt(workItem.title, title.indexOf(firstTerm)) })
+      matches.push({ field: 'work-item', term: firstTerm, text: excerpt(workItem.title, firstTerm) })
     }
   }
   const score = [...bestWeightByTerm.values()].reduce((sum, weight) => sum + weight, 0)
