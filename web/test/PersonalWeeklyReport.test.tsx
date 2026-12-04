@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, test } from 'bun:test'
+import { createWeeklyReportDraftSaveQueue, type WeeklyReportDraftTarget } from '../src/features/time-tracking/mutations/weeklyReportDraftSaveQueue'
 import { createDefaultDueDateWorkItemSchedule, type TimeEntry } from '@mukuroji/contracts'
 import { renderToStaticMarkup } from 'react-dom/server'
 import {
@@ -7,28 +8,27 @@ import {
   timeTrackingFixtureEntries,
   timeTrackingFixtureWeekStart,
   teamWeeklyReportFixtureMembers,
-  weeklyReportFixtureSaved,
   weeklyReportFixtureSubmission,
   weeklyReportFixtureWorkItems,
 } from '../src/features/time-tracking/fixtures'
-import {
-  buildPersonalWeeklyReport,
-  formatPersonalWeeklyReportMarkdown,
-  toSubmitWeeklyReportRequest,
-} from '../src/features/time-tracking/model/personalWeeklyReport'
+import type { MyWeekReportReads } from '../src/features/time-tracking/model/myWeek'
+import { buildPersonalWeeklyReport, toSubmitWeeklyReportRequest } from '../src/features/time-tracking/model/personalWeeklyReport'
 import { getTeamWeeklyReportStatus } from '../src/features/time-tracking/api/weeklyReports'
 import {
   selectWeeklyReportSubmission,
   weeklyReportSubmissionContent,
 } from '../src/features/time-tracking/mutations/pendingWeeklyReportSubmission'
 import { createWeekPeriod } from '../src/features/time-tracking/model/timePeriod'
-import { reconcileWeeklyReportEditor } from '../src/features/time-tracking/model/weeklyReportNotesEditor'
-import { PersonalWeeklyReport } from '../src/features/time-tracking/ui/PersonalWeeklyReport'
+import {
+  loadSavedWeeklyReportNotes,
+  planWeeklyReportNotesSave,
+  readWeeklyReportNotesBase,
+  reconcileWeeklyReportEditor,
+} from '../src/features/time-tracking/model/weeklyReportNotesEditor'
 import { SubmittedWeeklyReport } from '../src/features/time-tracking/ui/SubmittedWeeklyReport'
 import { TeamWeeklyReports } from '../src/features/time-tracking/ui/TeamWeeklyReports'
 import { createTimeTrackingFormatters } from '../src/features/time-tracking/ui/timeTrackingText'
 import { createTranslator } from '../src/shared/i18n/i18n'
-import { createTeamTimeTrackingPath } from '../src/shared/routing/paths'
 
 const week = createWeekPeriod(timeTrackingFixtureWeekStart)
 /** Saved report of a week nothing was saved for. */
@@ -124,7 +124,8 @@ describe('buildPersonalWeeklyReport', () => {
     })
 
     expect(report.totalMinutes).toBe(60)
-    expect(report.time).toEqual([{ workItemId: 'onboarding', title: 'onboarding', minutes: 60 }])
+    // The Work Item is not among those read, so it is named by its identifier and marked unresolved.
+    expect(report.time).toEqual([{ workItemId: 'onboarding', title: 'onboarding', minutes: 60, unresolved: true }])
   })
 
   test('counts a due date as overdue only once it is before today in the current week', () => {
@@ -163,264 +164,191 @@ describe('buildPersonalWeeklyReport', () => {
   })
 })
 
-describe('formatPersonalWeeklyReportMarkdown', () => {
-  test('writes the Japanese weekly layout with the member notes', () => {
-    const report = buildPersonalWeeklyReport({
-      weekDays: week.days,
-      today: '2026-11-13',
-      workItems: weeklyReportFixtureWorkItems,
-      entries: [createLocalEntry('a', 'onboarding', '2026-11-10', 9, 90)],
-    })
-    const markdown = formatPersonalWeeklyReportMarkdown(report, { issues: '請求の丸めは仕様確認待ち', reflection: '順調' }, ja)
-
-    expect(markdown).toBe([
-      '# 週報 2026-11-09 – 2026-11-15',
-      '',
-      '## 今週やったこと',
-      '',
-      '### 完了',
-      '- CORE-12 Reduce onboarding friction (期限 2026-11-12, 実績 1:30)',
-      '',
-      '### 着手',
-      '- CORE-15 Update the pricing page (期限 2026-11-20)',
-      '',
-      '## 来週やること',
-      '- CORE-21 Send the customer survey (期限 2026-11-18)',
-      '- CORE-15 Update the pricing page (期限 2026-11-20)',
-      '',
-      '## 課題',
-      '',
-      '### 期限を過ぎた未完了のタスク',
-      '- CORE-9 Fix invoice rounding (期限 2026-11-06)',
-      '',
-      '請求の丸めは仕様確認待ち',
-      '',
-      '## 実績工数',
-      '- 合計 1:30',
-      '- Reduce onboarding friction 1:30',
-      '',
-      '## 所感',
-      '順調',
-      '',
-    ].join('\n'))
-  })
-
-  test('says in the export that the recorded time is partial', () => {
-    const report = buildPersonalWeeklyReport({ weekDays: week.days, today: '2026-11-13', workItems: [], entries: [] })
-
-    expect(formatPersonalWeeklyReportMarkdown(report, { issues: '', reflection: '' }, en, { timeIsPartial: true }))
-      .toContain(`## Recorded time\n> ${en('timeTracking.weeklyReport.partial')}\n\n- Total 0:00`)
-    expect(formatPersonalWeeklyReportMarkdown(report, { issues: '', reflection: '' }, en))
-      .not.toContain(en('timeTracking.weeklyReport.partial'))
-  })
-
-  test('keeps each title on one line and marks empty sections', () => {
-    const report = buildPersonalWeeklyReport({
-      weekDays: week.days,
-      today: '2026-11-13',
-      workItems: [createWorkItemFixture({ id: 'x', title: 'Line one\n# injected', statusCategory: 'started', actualStartDate: '2026-11-10' })],
-      entries: [],
-    })
-    const markdown = formatPersonalWeeklyReportMarkdown(report, { issues: '', reflection: '' }, en)
-
-    expect(markdown).toContain('- Line one # injected')
-    expect(markdown).not.toContain('\n# injected')
-    expect(markdown).toContain('### Completed\n- None')
-    expect(markdown).not.toContain('## Reflection')
-  })
-})
-
-describe('PersonalWeeklyReport', () => {
-  test('renders the facts, the note fields, and the Markdown preview', () => {
-    const report = buildPersonalWeeklyReport({
-      weekDays: week.days,
-      today: '2026-11-13',
-      workItems: weeklyReportFixtureWorkItems,
-      entries: timeTrackingFixtureEntries,
-    })
-    const html = renderToStaticMarkup(
-      <PersonalWeeklyReport
-        formatters={createTimeTrackingFormatters('en')}
-        hasLoadError={false}
-        isLoading={false}
-        isPartial
-        onCopy={async () => undefined}
-        onMoveWeek={() => undefined}
-        onRetry={() => undefined}
-        onOpenWeek={() => undefined}
-        onSaveDraft={async () => 'done'}
-        onSubmit={async () => 'done'}
-        report={report}
-        savedReport={savedReport}
-        t={en}
-        week={week}
-      />,
-    )
-
-    expect(html).toContain('Reduce onboarding friction')
-    expect(html).toContain('Issues and requests for help')
-    expect(html).toContain('Copy Markdown')
-    expect(html).toContain('data-testid="weekly-report-markdown"')
-    expect(html).toContain(en('timeTracking.weeklyReport.partial'))
-  })
-
-  test('hides the facts and the copy action when a read failed', () => {
-    const report = buildPersonalWeeklyReport({ weekDays: week.days, today: '2026-11-13', workItems: [], entries: [] })
-    const html = renderToStaticMarkup(
-      <PersonalWeeklyReport
-        formatters={createTimeTrackingFormatters('en')}
-        hasLoadError
-        isLoading={false}
-        isPartial={false}
-        onCopy={async () => undefined}
-        onMoveWeek={() => undefined}
-        onRetry={() => undefined}
-        onOpenWeek={() => undefined}
-        onSaveDraft={async () => 'done'}
-        onSubmit={async () => 'done'}
-        report={report}
-        savedReport={savedReport}
-        t={en}
-        week={week}
-      />,
-    )
-
-    expect(html).toContain(en('timeTracking.weeklyReport.loadError'))
-    expect(html).not.toContain('Copy Markdown')
-    expect(html).not.toContain('weekly-report-markdown')
-  })
-
-  test('starts from the saved notes and offers to submit again after a submission', () => {
-    const report = buildPersonalWeeklyReport({ weekDays: week.days, today: '2026-11-13', workItems: [], entries: [] })
-    const html = renderToStaticMarkup(
-      <PersonalWeeklyReport
-        formatters={createTimeTrackingFormatters('en')}
-        hasLoadError={false}
-        history={[{ weekStart: '2026-11-02', submissionCount: 2, lastSubmittedAt: '2026-11-06T09:00:00.000Z' }]}
-        isLoading={false}
-        isPartial={false}
-        onCopy={async () => undefined}
-        onMoveWeek={() => undefined}
-        onOpenWeek={() => undefined}
-        onRetry={() => undefined}
-        onSaveDraft={async () => 'done'}
-        onSubmit={async () => 'done'}
-        report={report}
-        savedReport={weeklyReportFixtureSaved}
-        t={en}
-        week={week}
-      />,
-    )
-
-    expect(html).toContain('Onboarding shipped on time.')
-    expect(html).toContain('Submitted (version 1,')
-    expect(html).toContain('Submit again')
-    expect(html).toContain('Submitted (version 2)')
-  })
-
-  test('explains a failed history read and offers a retry', () => {
-    const report = buildPersonalWeeklyReport({ weekDays: week.days, today: '2026-11-13', workItems: [], entries: [] })
-    const html = renderToStaticMarkup(
-      <PersonalWeeklyReport
-        formatters={createTimeTrackingFormatters('en')}
-        hasHistoryError
-        hasLoadError={false}
-        isLoading={false}
-        isPartial={false}
-        onCopy={async () => undefined}
-        onMoveWeek={() => undefined}
-        onOpenWeek={() => undefined}
-        onRetry={() => undefined}
-        onRetryHistory={() => undefined}
-        onSaveDraft={async () => 'done'}
-        onSubmit={async () => 'done'}
-        report={report}
-        savedReport={savedReport}
-        t={en}
-        week={week}
-      />,
-    )
-
-    expect(html).toContain(en('timeTracking.weeklyReport.historyLoadError'))
-    expect(html).toContain('>Reload<')
-    expect(html).toContain('Save draft')
-  })
-
-  test('waits for the saved report before showing the note fields', () => {
-    const report = buildPersonalWeeklyReport({ weekDays: week.days, today: '2026-11-13', workItems: [], entries: [] })
-    const html = renderToStaticMarkup(
-      <PersonalWeeklyReport
-        formatters={createTimeTrackingFormatters('en')}
-        hasLoadError={false}
-        isLoading={false}
-        isPartial={false}
-        onCopy={async () => undefined}
-        onMoveWeek={() => undefined}
-        onOpenWeek={() => undefined}
-        onRetry={() => undefined}
-        onSaveDraft={async () => 'done'}
-        onSubmit={async () => 'done'}
-        report={report}
-        savedReport={undefined}
-        t={en}
-        week={week}
-      />,
-    )
-
-    expect(html).toContain(en('timeTracking.weeklyReport.loading'))
-    expect(html).not.toContain('Save draft')
-  })
-
-  test('has its own time tracking URL', () => {
-    expect(createTeamTimeTrackingPath('core-team', 'weekly-report', '2026-11-09'))
-      .toBe('/teams/core-team/timesheet?view=weekly-report&week=2026-11-09')
-    expect(createTeamTimeTrackingPath('core-team', 'weekly-report', '2026-11-09', undefined, true))
-      .toBe('/teams/core-team/timesheet?view=weekly-report&week=2026-11-09&exactWeek=1')
-  })
-})
-
 describe('reconcileWeeklyReportEditor', () => {
   /**
-   * Builds a saved report with notes at a revision.
+   * Builds the stored reports of both Teams, each with notes at a revision.
    *
+   * @param core - Revision and reflection saved in the core Team.
+   * @param dev - Revision and reflection saved in the dev Team.
+   * @returns Stored reports keyed by Team ID.
+   */
+  const reads = (core: [number, string, string], dev: [number, string, string]): MyWeekReportReads => ({
+    'core-team': { status: 'loaded', report: saved('core-team', ...core) },
+    'dev-team': { status: 'loaded', report: saved('dev-team', ...dev) },
+  })
+
+  /**
+   * Builds one Team's saved report with notes at a revision.
+   *
+   * @param teamId - Team ID.
    * @param revision - Saved revision.
    * @param reflection - Saved reflection.
+   * @param updatedAt - When the draft was saved.
    * @returns Saved report.
    */
-  const saved = (revision: number, reflection: string) => ({
-    ...savedReport,
-    draft: { revision, updatedAt: '2026-11-13T09:00:00.000Z', notes: { issues: '', reflection } },
+  function saved(teamId: string, revision: number, reflection: string, updatedAt: string) {
+    return {
+      ...savedReport,
+      teamId,
+      draft: { revision, updatedAt, notes: { issues: '', reflection } },
+    }
+  }
+
+  test('starts from the most recently saved draft across Teams', () => {
+    const state = reconcileWeeklyReportEditor(undefined, reads([1, 'Older', '2026-11-13T09:00:00.000Z'], [3, 'Newer', '2026-11-13T10:00:00.000Z']))
+    expect(state.notes.reflection).toBe('Newer')
+    expect(state.base.revisions).toEqual({ 'core-team': 1, 'dev-team': 3 })
   })
 
   test('follows notes saved elsewhere while nothing is typed', () => {
-    const first = reconcileWeeklyReportEditor(undefined, saved(1, 'Mine'))
-    const next = reconcileWeeklyReportEditor(first, saved(2, 'From another tab'))
+    const first = reconcileWeeklyReportEditor(undefined, reads([1, 'Mine', '2026-11-13T09:00:00.000Z'], [1, 'Mine', '2026-11-13T09:00:00.000Z']))
+    const next = reconcileWeeklyReportEditor(first, reads([2, 'From another tab', '2026-11-13T11:00:00.000Z'], [1, 'Mine', '2026-11-13T09:00:00.000Z']))
     expect(next.notes.reflection).toBe('From another tab')
-    expect(next.base.revision).toBe(2)
+    expect(next.base.revisions).toEqual({ 'core-team': 2, 'dev-team': 1 })
   })
 
-  test('keeps typed notes tied to the revision they started from when another tab saves', () => {
-    const first = reconcileWeeklyReportEditor(undefined, saved(1, 'Mine'))
+  test('keeps typed notes tied to the revisions they started from when another tab saves', () => {
+    const first = reconcileWeeklyReportEditor(undefined, reads([1, 'Mine', '2026-11-13T09:00:00.000Z'], [1, 'Mine', '2026-11-13T09:00:00.000Z']))
     const typing = { ...first, notes: { issues: '', reflection: 'Mine, edited' } }
-    const next = reconcileWeeklyReportEditor(typing, saved(2, 'From another tab'))
+    const next = reconcileWeeklyReportEditor(typing, reads([2, 'From another tab', '2026-11-13T11:00:00.000Z'], [1, 'Mine', '2026-11-13T09:00:00.000Z']))
     expect(next.notes.reflection).toBe('Mine, edited')
-    expect(next.base.revision).toBe(1)
+    expect(next.base.revisions).toEqual({ 'core-team': 1, 'dev-team': 1 })
   })
 
-  test('moves to the revision its own save produced', () => {
-    const first = reconcileWeeklyReportEditor(undefined, saved(1, 'Mine'))
-    const typing = { ...first, notes: { issues: '', reflection: 'Mine, edited ' } }
-    const next = reconcileWeeklyReportEditor(typing, saved(2, 'Mine, edited'))
-    expect(next.notes.reflection).toBe('Mine, edited ')
-    expect(next.base.revision).toBe(2)
+  test('moves to the revisions its own save produced, even after more typing', () => {
+    const first = reconcileWeeklyReportEditor(undefined, reads([1, 'Mine', '2026-11-13T09:00:00.000Z'], [1, 'Mine', '2026-11-13T09:00:00.000Z']))
+    const sent = { issues: '', reflection: 'Mine, edited' }
+    const typing = { ...first, sent, notes: { issues: '', reflection: 'Mine, edited and more' } }
+    const next = reconcileWeeklyReportEditor(typing, reads([2, 'Mine, edited', '2026-11-13T11:00:00.000Z'], [2, 'Mine, edited', '2026-11-13T11:00:00.000Z']))
+    expect(next.notes.reflection).toBe('Mine, edited and more')
+    expect(next.base.revisions).toEqual({ 'core-team': 2, 'dev-team': 2 })
   })
 
-  test('keeps typed notes across a reread of the same revision', () => {
-    const first = reconcileWeeklyReportEditor(undefined, saved(1, 'Mine'))
+  test('takes notes another tab saves back to this editor\'s earlier save for a save elsewhere', () => {
+    const first = reconcileWeeklyReportEditor(undefined, reads([1, 'A', '2026-11-13T09:00:00.000Z'], [1, 'A', '2026-11-13T09:00:00.000Z']))
+    const sent = { issues: '', reflection: 'B' }
+    const own = reconcileWeeklyReportEditor({ ...first, sent, notes: sent }, reads([2, 'B', '2026-11-13T10:00:00.000Z'], [2, 'B', '2026-11-13T10:00:00.000Z']))
+    const followed = reconcileWeeklyReportEditor(own, reads([3, 'C', '2026-11-13T11:00:00.000Z'], [3, 'C', '2026-11-13T11:00:00.000Z']))
+    expect(followed.notes.reflection).toBe('C')
+    expect(followed.sent).toBeUndefined()
+    const typing = { ...followed, notes: { issues: '', reflection: 'D' } }
+    const restored = reconcileWeeklyReportEditor(typing, reads([4, 'B', '2026-11-13T12:00:00.000Z'], [4, 'B', '2026-11-13T12:00:00.000Z']))
+    // The typed notes stay tied to the revisions they started from, so the member chooses.
+    expect(restored.notes.reflection).toBe('D')
+    expect(restored.base.revisions).toEqual({ 'core-team': 3, 'dev-team': 3 })
+  })
+
+  test('moves only the Teams that took its own save when another Team holds a save from elsewhere', () => {
+    const first = reconcileWeeklyReportEditor(undefined, reads([1, 'A', '2026-11-13T09:00:00.000Z'], [1, 'A', '2026-11-13T09:00:00.000Z']))
+    const sent = { issues: '', reflection: 'B' }
+    const typing = { ...first, sent, notes: { issues: '', reflection: 'D' } }
+    // The core Team took this editor's save; the dev Team refused it after another tab saved there.
+    const next = reconcileWeeklyReportEditor(typing, reads([2, 'B', '2026-11-13T11:00:00.000Z'], [2, 'From another tab', '2026-11-13T10:00:00.000Z']))
+    expect(next.notes.reflection).toBe('D')
+    expect(next.base.revisions).toEqual({ 'core-team': 2, 'dev-team': 1 })
+    expect(next.base.notes.reflection).toBe('A')
+    expect(next.sent).toEqual(sent)
+  })
+
+  test('keeps a Team saved elsewhere for the member to choose though its own later save matches the typing', () => {
+    const first = reconcileWeeklyReportEditor(undefined, reads([1, 'A', '2026-11-13T09:00:00.000Z'], [1, 'A', '2026-11-13T09:00:00.000Z']))
+    const sent = { issues: '', reflection: 'B' }
+    // Nothing was typed after the save; the core Team took it after the dev Team took C elsewhere.
+    const next = reconcileWeeklyReportEditor({ ...first, sent, notes: sent }, reads([2, 'B', '2026-11-13T11:00:00.000Z'], [2, 'C', '2026-11-13T10:00:00.000Z']))
+    expect(next.notes.reflection).toBe('B')
+    expect(next.base.revisions).toEqual({ 'core-team': 2, 'dev-team': 1 })
+    // Later reads, including one where the dev Team cannot be read, keep the dev Team held back.
+    const reread = reconcileWeeklyReportEditor(next, reads([2, 'B', '2026-11-13T11:00:00.000Z'], [2, 'C', '2026-11-13T10:00:00.000Z']))
+    expect(reread.base.revisions).toEqual({ 'core-team': 2, 'dev-team': 1 })
+    const failed = reconcileWeeklyReportEditor(reread, {
+      'core-team': reread.known['core-team'],
+      'dev-team': { status: 'failed', error: new Error('offline') },
+    })
+    expect(failed.notes.reflection).toBe('B')
+    expect(failed.base.revisions).toEqual({ 'core-team': 2, 'dev-team': 1 })
+  })
+
+  test('keeps a held-back Team for the member to choose after the typing returns to the notes it started from', () => {
+    const first = reconcileWeeklyReportEditor(undefined, reads([1, 'A', '2026-11-13T09:00:00.000Z'], [1, 'A', '2026-11-13T09:00:00.000Z']))
+    const sent = { issues: '', reflection: 'B' }
+    // The member saved B and then typed back to A while the save ran.
+    const next = reconcileWeeklyReportEditor({ ...first, sent, notes: { issues: '', reflection: 'A' } }, reads([2, 'B', '2026-11-13T11:00:00.000Z'], [2, 'C', '2026-11-13T10:00:00.000Z']))
+    expect(next.base.revisions).toEqual({ 'core-team': 2, 'dev-team': 1 })
+    const reread = reconcileWeeklyReportEditor(next, reads([2, 'B', '2026-11-13T11:00:00.000Z'], [2, 'C', '2026-11-13T10:00:00.000Z']))
+    expect(reread.notes.reflection).toBe('A')
+    expect(reread.base.revisions).toEqual({ 'core-team': 2, 'dev-team': 1 })
+    const failed = reconcileWeeklyReportEditor(reread, {
+      'core-team': reread.known['core-team'],
+      'dev-team': { status: 'failed', error: new Error('offline') },
+    })
+    expect(failed.notes.reflection).toBe('A')
+    expect(failed.base.revisions).toEqual({ 'core-team': 2, 'dev-team': 1 })
+  })
+
+  test('loading the saved notes ends the tie to its own earlier save', () => {
+    const first = reconcileWeeklyReportEditor(undefined, reads([1, 'A', '2026-11-13T09:00:00.000Z'], [1, 'A', '2026-11-13T09:00:00.000Z']))
+    const sent = { issues: '', reflection: 'B' }
+    const held = reconcileWeeklyReportEditor({ ...first, sent, notes: sent }, reads([2, 'B', '2026-11-13T10:00:00.000Z'], [2, 'C', '2026-11-13T11:00:00.000Z']))
+    const loaded = loadSavedWeeklyReportNotes(held)
+    expect(loaded.notes.reflection).toBe('C')
+    expect(loaded.base.revisions).toEqual({ 'core-team': 2, 'dev-team': 2 })
+    expect(loaded.sent).toBeUndefined()
+    expect(loaded.heldBack).toBeUndefined()
+    // The member types D; another tab then saves B into the dev Team, which is not this editor's save.
+    const next = reconcileWeeklyReportEditor({ ...loaded, notes: { issues: '', reflection: 'D' } }, reads([2, 'B', '2026-11-13T10:00:00.000Z'], [3, 'B', '2026-11-13T12:00:00.000Z']))
+    expect(next.notes.reflection).toBe('D')
+    expect(next.base.revisions).toEqual({ 'core-team': 2, 'dev-team': 2 })
+  })
+
+  test('keeps typed notes across a reread of the same revisions', () => {
+    const first = reconcileWeeklyReportEditor(undefined, reads([1, 'Mine', '2026-11-13T09:00:00.000Z'], [1, 'Mine', '2026-11-13T09:00:00.000Z']))
     const typing = { ...first, notes: { issues: 'Blocked', reflection: 'Mine' } }
-    const next = reconcileWeeklyReportEditor(typing, saved(1, 'Mine'))
+    const next = reconcileWeeklyReportEditor(typing, reads([1, 'Mine', '2026-11-13T09:00:00.000Z'], [1, 'Mine', '2026-11-13T09:00:00.000Z']))
     expect(next.notes.issues).toBe('Blocked')
-    expect(next.base.revision).toBe(1)
+    expect(next.base.revisions).toEqual({ 'core-team': 1, 'dev-team': 1 })
+  })
+})
+
+describe('readWeeklyReportNotesBase', () => {
+  test('leaves out a Team whose report could not be read and starts empty without drafts', () => {
+    const base = readWeeklyReportNotesBase({
+      'core-team': { status: 'loaded', report: savedReport },
+      'dev-team': { status: 'failed', error: new Error('offline') },
+    })
+    expect(base).toEqual({ revisions: { 'core-team': 0 }, notes: { issues: '', reflection: '' } })
+  })
+})
+
+describe('reconcileWeeklyReportEditor after a failed read', () => {
+  test('keeps the notes and revision a Team last returned when its read now fails', () => {
+    const draft = { revision: 3, updatedAt: '2026-11-13T09:00:00.000Z', notes: { issues: 'Newest', reflection: '' } }
+    const first = reconcileWeeklyReportEditor(undefined, {
+      'dev-team': { status: 'loaded', report: { ...savedReport, teamId: 'dev-team', draft } },
+    })
+    const next = reconcileWeeklyReportEditor(first, { 'dev-team': { status: 'failed', error: new Error('offline') } })
+    expect(next.notes).toEqual({ issues: 'Newest', reflection: '' })
+    expect(next.base.revisions).toEqual({ 'dev-team': 3 })
+  })
+})
+
+describe('planWeeklyReportNotesSave', () => {
+  test('saves only into Teams whose draft differs, expecting the revision the edit started from', () => {
+    const notes = { issues: 'Blocked', reflection: '' }
+    const plan = planWeeklyReportNotesSave({
+      'core-team': { status: 'loaded', report: { ...savedReport, draft: { revision: 2, updatedAt: '2026-11-13T09:00:00.000Z', notes: { issues: 'Blocked ', reflection: '' } } } },
+      'dev-team': { status: 'loaded', report: { ...savedReport, teamId: 'dev-team', draft: { revision: 4, updatedAt: '2026-11-13T09:00:00.000Z', notes: { issues: '', reflection: '' } } } },
+      'ops-team': { status: 'failed', error: new Error('offline') },
+    }, notes, { 'dev-team': 3 })
+    expect(plan).toEqual([{ teamId: 'dev-team', expectedRevision: 3 }])
+  })
+
+  test('names every Team while a save is in flight, so notes changed back still reach the queue', () => {
+    const notes = { issues: 'A', reflection: '' }
+    const reads = {
+      'dev-team': { status: 'loaded' as const, report: { ...savedReport, teamId: 'dev-team', draft: { revision: 4, updatedAt: '2026-11-13T09:00:00.000Z', notes } } },
+    }
+    expect(planWeeklyReportNotesSave(reads, notes, { 'dev-team': 4 })).toEqual([])
+    expect(planWeeklyReportNotesSave(reads, notes, { 'dev-team': 4 }, true)).toEqual([{ teamId: 'dev-team', expectedRevision: 4 }])
   })
 })
 
@@ -592,5 +520,73 @@ describe('getTeamWeeklyReportStatus', () => {
   test('rejects a member status with an invalid stored week start', async () => {
     respondWith({ teamId: 'core-team', weekStart: '2026-11-15', members: [{ memberKey: 'sato@example.com', submissionCount: 1, weekStart: 'later' }] })
     await expect(getTeamWeeklyReportStatus('token', 'core-team', '2026-11-15')).rejects.toThrow()
+  })
+})
+
+describe('createWeeklyReportDraftSaveQueue', () => {
+  test('saves notes left during a save once it ends, from the revision it produced, and answers every caller then', async () => {
+    const calls: Array<{ target: WeeklyReportDraftTarget; issues: string }> = []
+    let release: () => void = () => undefined
+    const firstHeld = new Promise<void>((resolve) => { release = resolve })
+    let refreshes = 0
+    const save = createWeeklyReportDraftSaveQueue(async (target, notes) => {
+      calls.push({ target, issues: notes.issues })
+      if (calls.length === 1) await firstHeld
+      return { teamId: target.teamId, result: 'done', revision: target.expectedRevision + 1 }
+    }, async () => { refreshes += 1 })
+
+    const first = save([{ teamId: 'dev-team', expectedRevision: 1 }], { issues: 'a', reflection: '' })
+    const second = save([{ teamId: 'dev-team', expectedRevision: 1 }], { issues: 'ab', reflection: '' })
+    const third = save([{ teamId: 'dev-team', expectedRevision: 1 }], { issues: 'abc', reflection: '' })
+    release()
+
+    expect(await Promise.all([first, second, third])).toEqual(['done', 'done', 'done'])
+    // Only the latest waiting notes are saved, expecting the revision the first save produced.
+    expect(calls).toEqual([
+      { target: { teamId: 'dev-team', expectedRevision: 1 }, issues: 'a' },
+      { target: { teamId: 'dev-team', expectedRevision: 2 }, issues: 'abc' },
+    ])
+    expect(refreshes).toBe(1)
+  })
+
+  test('keeps a save asked for while the reports are read again in the same queue', async () => {
+    const calls: Array<{ target: WeeklyReportDraftTarget; issues: string }> = []
+    let releaseRefresh: () => void = () => undefined
+    const refreshHeld = new Promise<void>((resolve) => { releaseRefresh = resolve })
+    let refreshStarted: () => void = () => undefined
+    const refreshing = new Promise<void>((resolve) => { refreshStarted = resolve })
+    let refreshes = 0
+    const save = createWeeklyReportDraftSaveQueue(async (target, notes) => {
+      calls.push({ target, issues: notes.issues })
+      return { teamId: target.teamId, result: 'done', revision: target.expectedRevision + 1 }
+    }, async () => {
+      refreshes += 1
+      if (refreshes === 1) {
+        refreshStarted()
+        await refreshHeld
+      }
+    })
+
+    const first = save([{ teamId: 'dev-team', expectedRevision: 1 }], { issues: 'a', reflection: '' })
+    await refreshing
+    const second = save([{ teamId: 'dev-team', expectedRevision: 1 }], { issues: 'ab', reflection: '' })
+    releaseRefresh()
+
+    expect(await Promise.all([first, second])).toEqual(['done', 'done'])
+    expect(calls.map((call) => call.target.expectedRevision)).toEqual([1, 2])
+    expect(refreshes).toBe(2)
+  })
+
+  test('stops at a failed save and leaves the waiting notes to the member', async () => {
+    const issues: string[] = []
+    const save = createWeeklyReportDraftSaveQueue(async (target, notes) => {
+      issues.push(notes.issues)
+      await Promise.resolve()
+      return { teamId: target.teamId, result: 'conflict' }
+    }, async () => undefined)
+    const first = save([{ teamId: 'dev-team', expectedRevision: 1 }], { issues: 'a', reflection: '' })
+    const second = save([{ teamId: 'dev-team', expectedRevision: 1 }], { issues: 'ab', reflection: '' })
+    expect(await Promise.all([first, second])).toEqual(['conflict', 'conflict'])
+    expect(issues).toEqual(['a'])
   })
 })
