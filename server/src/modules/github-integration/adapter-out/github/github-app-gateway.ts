@@ -12,6 +12,7 @@ import {
   parseGitHubCommit,
   parseGitHubBlobDocument,
   parseGitHubIssue,
+  parseGitHubLastCommitTime,
   parseGitHubPullRequest,
   parseGitHubReview,
   parseGitHubTree,
@@ -587,7 +588,26 @@ export class GitHubAppHttpGateway implements GitHubAppGateway, GitHubActivityGat
     if (response === null) return { kind: 'rejected', blobSha }
     if (response.status !== 200) return { kind: 'gone' }
     const read = parseGitHubBlobDocument(response.body, path, blobSha, branch, reference, syncedAt)
-    return read ? { kind: 'document', read } : { kind: 'rejected', blobSha }
+    if (!read) return { kind: 'rejected', blobSha }
+    // A blob has no change time; the read time would date every document of a newly linked
+    // repository today, so the last commit that touched the path dates it instead.
+    const changedAt = await this.readLastCommitTime(reference, branch, path)
+    return { kind: 'document', read: changedAt === undefined ? read : { ...read, updatedAt: changedAt } }
+  }
+
+  /**
+   * Reads when the last commit that touched a path on a branch was committed.
+   *
+   * @param reference - Repository.
+   * @param branch - Branch.
+   * @param path - File path.
+   * @returns The ISO commit time, or `undefined` when GitHub names none, such as for a branch
+   *   renamed after the tree was read.
+   */
+  private async readLastCommitTime(reference: GitHubRepositoryReference, branch: string, path: string): Promise<string | undefined> {
+    const query = new URLSearchParams({ sha: branch, path, per_page: '1' })
+    const response = await this.request('GET', `${repositoryPath(reference)}/commits?${query.toString()}`, this.installation(reference), [404, 409])
+    return response.status === 200 ? parseGitHubLastCommitTime(response.body) : undefined
   }
 
   /**

@@ -25,6 +25,7 @@ import { registerProjectDecisionLogRoutes } from './routes/project-decision-log-
 import { registerPortfolioRoutes } from './routes/portfolio-routes'
 import { registerProjectStatusReportRoutes } from './routes/project-status-report-routes'
 import { registerWeeklyReportRoutes } from './routes/weekly-report-routes'
+import { registerProjectWeeklyReportFormRoutes } from './routes/project-weekly-report-form-routes'
 import { registerProjectBudgetRoutes } from './routes/project-budget-routes'
 import { registerProjectExpenseRoutes } from './routes/project-expense-routes'
 import { registerScheduleBaselineRoutes } from './routes/schedule-baseline-routes'
@@ -200,6 +201,7 @@ registerProjectDecisionLogRoutes(routeApp)
 registerPortfolioRoutes(routeApp)
 registerProjectStatusReportRoutes(routeApp)
 registerWeeklyReportRoutes(routeApp)
+registerProjectWeeklyReportFormRoutes(routeApp)
 registerScheduleBaselineRoutes(routeApp)
 registerProjectBudgetRoutes(routeApp)
 registerProjectExpenseRoutes(routeApp)

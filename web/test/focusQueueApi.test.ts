@@ -64,7 +64,7 @@ describe('Focus queue API', () => {
       severity: 'high',
       reason: 'review-overdue',
       reviewDueDate: '2026-08-01',
-      deepLink: '/projects/refero/issues?teamId=core-team&tab=permissions',
+      deepLink: '/projects/refero/plan?teamId=core-team&tab=permissions',
     }
     globalThis.fetch = async () => new Response(
       JSON.stringify({ ...focusQueueResponseFixture, projectLogEntries: [entry] }),

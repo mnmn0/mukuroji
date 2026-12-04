@@ -145,7 +145,7 @@ export function usePromoteProjectRisk({
   const search = new URLSearchParams({ teamId, tab: 'permissions' })
   const promotion = {
     promote,
-    logPath: `/projects/${encodeURIComponent(projectId)}/issues?${search.toString()}`,
+    logPath: `/projects/${encodeURIComponent(projectId)}/plan?${search.toString()}`,
     promotedItemIds,
   }
   if (log.data === undefined && log.error !== undefined) return { ...promotion, capabilityError: { retry } }

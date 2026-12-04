@@ -9,6 +9,7 @@ import {
   type TimeEntryPolicyWarning,
   type TimeEntry,
   type TimeEntryCategory,
+  type TimeEntryCandidates,
   type TimeEntryStatus,
   type TimeRateCardResponse,
   type TimeTrackingGroupBy,
@@ -16,7 +17,13 @@ import {
 } from '@mukuroji/contracts'
 import { submitMyTimesheet } from '../../application/use-cases/submit-my-timesheet'
 import {
+  deriveTimeEntryCandidates,
+  type OwnWorkItemAction,
+  type RecordedDayMinutes,
+} from '../../application/use-cases/derive-time-entry-candidates'
+import {
   TimeTrackingError,
+  splitTimeEntryByLocalDate,
   type CreateTimeEntryInput,
   type TimeTrackingAuthorizationConditionCheck,
   type TimeTrackingReportInput,
@@ -90,6 +97,24 @@ export type TimeTrackingRouterDependencies<Principal extends TimeTrackingPrincip
    * @returns Transaction condition checks; empty when the deployment has none to fence.
    */
   createAuthorizationConditionChecks(principal: Principal): readonly TimeTrackingAuthorizationConditionCheck[]
+  /**
+   * Returns whether a `verifyWorkItem` failure means the Work Item is deleted or out of the
+   * principal's reach, as opposed to a failure of the read itself.
+   *
+   * @param error - Failure of `verifyWorkItem`.
+   * @returns True when the Work Item is unavailable to the principal.
+   */
+  isWorkItemUnavailable(error: unknown): boolean
+  /**
+   * Reads the principal's own status changes and comments on Work Items in a period, for time
+   * entry candidates.
+   *
+   * @param principal - Member whose own actions are read.
+   * @param from - Inclusive ISO 8601 start of the period.
+   * @param to - Exclusive ISO 8601 end of the period.
+   * @returns The actions, and `complete: false` when the read stopped at its limit.
+   */
+  listOwnWorkItemActions(principal: Principal, from: string, to: string): Promise<{ actions: OwnWorkItemAction[]; complete: boolean }>
   /** Returns the application service bound to the current app. */
   getTimeTracking(): TimeTrackingService
   /** Safely parses a JSON request body. */
@@ -577,9 +602,70 @@ export function createTimeTrackingRouter<Principal extends TimeTrackingPrincipal
     })
   })
 
+  router.get('/api/time-tracking/my-candidates', async (context) => {
+    return await withAuthenticated(context, dependencies, async (principal) => {
+      const from = context.req.query('from')
+      const to = context.req.query('to')
+      if (!from || !to || !(Date.parse(from) < Date.parse(to))) {
+        throw new TimeTrackingError(400, 'InvalidTimeRange', 'from and to must be ISO 8601 instants with from before to.')
+      }
+      if (Date.parse(to) - Date.parse(from) > MAX_CANDIDATE_PERIOD_MS) {
+        throw new TimeTrackingError(400, 'InvalidTimeRange', 'The candidate period must not exceed 31 days.')
+      }
+      const timeZone = readCandidateTimeZone(context.req.query('timeZone'))
+      // The caller's own recorded time counts toward the day in every Team of the Workspace, whatever
+      // the caller can read there now, while candidates come only from Teams where the caller
+      // records time. The recorded time is only summed into the day and never returned, so a Team or
+      // Project the caller can no longer read, or reads only through another grant, still fills the
+      // caller's own day.
+      const workspaceTeams = await dependencies.listWorkspaceTeams(principal)
+      const teams = await dependencies.listTimeTrackingTeams(principal, 'member')
+      const recorded: RecordedDayMinutes[] = []
+      // Recorded time is read over whole local days around the period, so an entry earlier on the
+      // first or later on the last day still suppresses a candidate and counts toward the day.
+      const recordedFrom = new Date(Date.parse(from) - RECORDED_TIME_MARGIN_MS).toISOString()
+      const recordedTo = new Date(Date.parse(to) + RECORDED_TIME_MARGIN_MS).toISOString()
+      for (const team of workspaceTeams) {
+        const entries = await dependencies.getTimeTracking().listAllEntries({
+          workspaceId: principal.directoryId,
+          teamId: team.teamId,
+          from: recordedFrom,
+          to: recordedTo,
+          userId: principal.userKey,
+        })
+        for (const entry of entries) {
+          for (const segment of splitTimeEntryByLocalDate(entry, timeZone)) {
+            recorded.push({
+              date: segment.date,
+              teamId: entry.teamId,
+              ...(entry.workItemId ? { workItemId: entry.workItemId } : {}),
+              minutes: segment.minutes,
+            })
+          }
+        }
+      }
+      const read = await dependencies.listOwnWorkItemActions(principal, from, to)
+      const permittedTeamIds = new Set(teams.map((team) => team.teamId))
+      const actions = await keepRecordableActions(dependencies, principal, read.actions.filter((action) =>
+        permittedTeamIds.has(action.teamId) && Date.parse(action.occurredAt) < Date.parse(to)
+      ))
+      const result: TimeEntryCandidates = {
+        timeZone,
+        candidates: deriveTimeEntryCandidates({ actions: actions.actions, recorded, timeZone }),
+        complete: read.complete && actions.complete,
+      }
+      return context.json(result)
+    })
+  })
+
   router.get('/api/time-tracking/my-timesheet', async (context) => {
     return await withAuthenticated(context, dependencies, async (principal) => {
-      const teams = await dependencies.listTimeTrackingTeams(principal, 'viewer')
+      const [teams, recordableTeams, canWrite] = await Promise.all([
+        dependencies.listTimeTrackingTeams(principal, 'viewer'),
+        dependencies.listTimeTrackingTeams(principal, 'member'),
+        canWriteBusinessData(dependencies, principal),
+      ])
+      const recordableTeamIds = new Set(recordableTeams.map((team) => team.teamId))
       const results = await Promise.all(teams.map(async (team) => {
         const input = readReportInput(context, principal.directoryId, team.teamId, false)
         input.projectIds = await dependencies.getAccessibleProjectIds(principal, team.teamId)
@@ -598,6 +684,8 @@ export function createTimeTrackingRouter<Principal extends TimeTrackingPrincipal
         return {
           teamId: team.teamId,
           name: team.name,
+          canRecordTime: canWrite && recordableTeamIds.has(team.teamId),
+          canManageTeam: await dependencies.canManageRates(principal, team.teamId),
           timesheet: { ...timesheet, canManageTeam: false },
           entries: entries.map((entry) => redactEntry(entry, false)),
         }
@@ -930,6 +1018,77 @@ async function runTimesheetAction<Principal extends TimeTrackingPrincipal>(
   return { updated, failedEntryIds }
 }
 
+/** One day in milliseconds. */
+const DAY_MS = 24 * 60 * 60 * 1000
+
+/**
+ * How far recorded time is read beyond each end of a candidate period: two days, so the whole
+ * local day around each end is covered whatever the timezone offset, including a 25-hour day
+ * when daylight saving time ends.
+ */
+const RECORDED_TIME_MARGIN_MS = 2 * DAY_MS
+
+/** Longest period one candidate request may cover. */
+const MAX_CANDIDATE_PERIOD_MS = 31 * 24 * 60 * 60 * 1000
+
+/**
+ * Reads the timezone of a candidate request.
+ *
+ * @param value - `timeZone` query value; UTC when absent.
+ * @returns A valid IANA timezone.
+ */
+function readCandidateTimeZone(value: string | undefined): string {
+  const timeZone = value ?? 'UTC'
+  try {
+    new Intl.DateTimeFormat('en-US', { timeZone }).format()
+  } catch {
+    throw new TimeTrackingError(400, 'InvalidTimeZone', 'timeZone must be a valid IANA timezone identifier.')
+  }
+  return timeZone
+}
+
+/** Most distinct Work Items one candidate request checks for access. */
+const MAX_CANDIDATE_WORK_ITEMS = 100
+
+/**
+ * Keeps the actions on Work Items the principal may still record time against.
+ *
+ * Each distinct Work Item is checked once with the same check that creating an entry uses, so a
+ * candidate never names a Work Item the member could not confirm. A Work Item that was deleted or
+ * moved out of reach is left out. Past `MAX_CANDIDATE_WORK_ITEMS` the rest are left out and the
+ * result is incomplete.
+ *
+ * @param dependencies - Router dependencies.
+ * @param principal - Member asking for candidates.
+ * @param actions - The member's actions in permitted Teams.
+ * @returns Actions to derive candidates from, and whether none were left out for the limit.
+ */
+async function keepRecordableActions<Principal extends TimeTrackingPrincipal>(
+  dependencies: TimeTrackingRouterDependencies<Principal>,
+  principal: Principal,
+  actions: readonly OwnWorkItemAction[],
+): Promise<{ actions: OwnWorkItemAction[]; complete: boolean }> {
+  const workItems = new Map<string, { teamId: string; workItemId: string }>()
+  for (const action of actions) {
+    workItems.set(JSON.stringify([action.teamId, action.workItemId]), { teamId: action.teamId, workItemId: action.workItemId })
+  }
+  const recordable = new Set<string>()
+  await Promise.all([...workItems].slice(0, MAX_CANDIDATE_WORK_ITEMS).map(async ([key, { teamId, workItemId }]) => {
+    try {
+      await dependencies.verifyWorkItem(principal, teamId, workItemId, 'member')
+      recordable.add(key)
+    } catch (error) {
+      // Not recordable any more: deleted, moved to an unreadable Project, or access removed.
+      // Any other failure, such as a throttled read, fails the request instead of hiding items.
+      if (!dependencies.isWorkItemUnavailable(error)) throw error
+    }
+  }))
+  return {
+    actions: actions.filter((action) => recordable.has(JSON.stringify([action.teamId, action.workItemId]))),
+    complete: workItems.size <= MAX_CANDIDATE_WORK_ITEMS,
+  }
+}
+
 /** Runs an operation after bearer authentication and, for mutations, the business write check. */
 async function withAuthenticated<Principal extends TimeTrackingPrincipal>(
   context: Context,
@@ -944,6 +1103,28 @@ async function withAuthenticated<Principal extends TimeTrackingPrincipal>(
     return await operation(principal)
   } catch (error) {
     return dependencies.mapError(context, error)
+  }
+}
+
+/**
+ * Tells whether a principal may change business data, so a read can say what the caller may
+ * record without failing for a read-only member such as a guest.
+ *
+ * @param dependencies - Router dependencies that hold the write check.
+ * @param principal - Authenticated caller.
+ * @returns Whether the write check passes.
+ */
+async function canWriteBusinessData<Principal extends TimeTrackingPrincipal>(
+  dependencies: TimeTrackingRouterDependencies<Principal>,
+  principal: Principal,
+): Promise<boolean> {
+  try {
+    await dependencies.requireWrite(principal)
+    return true
+  } catch (error) {
+    // Only a refusal means read-only; any other failure fails the read instead of hiding actions.
+    if (typeof error === 'object' && error !== null && 'status' in error && error.status === 403) return false
+    throw error
   }
 }
 

@@ -85,12 +85,12 @@ export type SidebarTeam = {
 }
 
 /** Identifiers for the primary sidebar navigation items. */
-export type SidebarNavId = 'home' | 'ask' | 'reports' | 'help' | 'settings'
+export type SidebarNavId = 'home' | 'ask' | 'time' | 'reports' | 'help' | 'settings'
 
 /**
  * チーム配下で選択できる固定ビューです。
  */
-export type SidebarTeamViewId = 'overview' | 'triage' | 'factory' | 'issues' | 'timesheet' | 'decisions' | 'projects' | 'members'
+export type SidebarTeamViewId = 'overview' | 'triage' | 'factory' | 'tasks' | 'timesheet' | 'decisions' | 'projects' | 'members'
 
 /**
  * 新規作成モーダルで選択できる作成対象です。
@@ -325,10 +325,6 @@ export type SidebarLabels = {
    * Team Factory board view label.
    */
   factoryBoard: string
-  /**
-   * Team time tracking view label.
-   */
-  timeTracking: string
   /**
    * Issue ビューの文言です。
    */
@@ -668,13 +664,13 @@ const defaultLabels: SidebarLabels = {
   },
   triage: '受付',
   factoryBoard: 'エージェント',
-  timeTracking: '工数と週報',
   issues: 'タスク',
   members: 'メンバー',
   projectGroup: 'プロジェクト',
   unreadCount: (count) => `対応待ち ${count}件`,
   nav: {
     home: 'ホーム',
+    time: '工数と週報',
     reports: '分析',
     ask: '聞く',
     help: 'ヘルプ',
@@ -1059,16 +1055,14 @@ export function Sidebar({
               unreadCount={resolvedLabels.unreadCount}
               onClick={() => updateActiveNav('ask')}
             />
-            {currentTeam ? (
-              <NavButton
-                active={isTeamViewActive('timesheet')}
-                collapsed={isCollapsed}
-                icon={ClockIcon}
-                label={resolvedLabels.timeTracking}
-                unreadCount={resolvedLabels.unreadCount}
-                onClick={() => updateActiveTeamView(currentTeam.id, 'timesheet')}
-              />
-            ) : null}
+            <NavButton
+              active={activeNavId === 'time'}
+              collapsed={isCollapsed}
+              icon={ClockIcon}
+              label={resolvedLabels.nav.time}
+              unreadCount={resolvedLabels.unreadCount}
+              onClick={() => updateActiveNav('time')}
+            />
           </section>
 
           <section aria-label={resolvedLabels.groupTeam} className="space-y-0.5">
@@ -1137,7 +1131,7 @@ export function Sidebar({
                           className={`flex min-h-9 w-full items-center gap-2 rounded-md px-2 text-left text-sm transition hover:bg-[var(--workbench-primary-surface)] ${team.id === currentTeam.id ? 'bg-[var(--workbench-sidebar-active)] font-semibold' : ''}`}
                           key={team.id}
                           onClick={() => {
-                            updateActiveTeamView(team.id, 'issues')
+                            updateActiveTeamView(team.id, 'tasks')
                             setIsTeamSwitcherOpen(false)
                             setTeamSearchQuery('')
                             window.requestAnimationFrame(() => {
@@ -1175,12 +1169,12 @@ export function Sidebar({
                 ) : null}
                 <div className="mt-0.5 space-y-0.5" data-testid={`sidebar-team-${currentTeam.id}`}>
                   <NavButton
-                    active={isTeamViewActive('issues')}
+                    active={isTeamViewActive('tasks')}
                     collapsed={isCollapsed}
                     icon={ListIcon}
                     label={resolvedLabels.issues}
                     unreadCount={resolvedLabels.unreadCount}
-                    onClick={() => updateActiveTeamView(currentTeam.id, 'issues')}
+                    onClick={() => updateActiveTeamView(currentTeam.id, 'tasks')}
                   />
                   <NavButton
                     active={isTeamViewActive('triage')}

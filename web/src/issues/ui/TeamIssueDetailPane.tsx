@@ -53,7 +53,7 @@ import {
   type WorkItemEffortProgressChange,
 } from '../../work-items/model/workItemEffort'
 import { WorkItemEffortProgressEditor } from '../../work-items/ui/WorkItemEffortProgressEditor'
-import { createTeamTimeTrackingPath, createWorkItemKeyPath } from '../../shared/routing/paths'
+import { createMyTimePath, createWorkItemKeyPath } from '../../shared/routing/paths'
 import { findWorkItemKeys } from '../../work-items/model/workItemKeys'
 import { useWorkItemKeyPrefixes } from '../queries/workItemKeyPrefixesContext'
 import { WorkItemArchiveButton } from './WorkItemArchiveButton'
@@ -1265,7 +1265,7 @@ function IssueDetailContent({
             readOnly={isIssueReadOnly}
             remainingEffortMinutes={resolveRecordedRemainingEffortMinutes(issue)}
             teamId={issue.teamId}
-            timesheetHref={createTeamTimeTrackingPath(issue.teamId)}
+            timesheetHref={createMyTimePath()}
             workItemId={issue.id}
           />
         ) : null
