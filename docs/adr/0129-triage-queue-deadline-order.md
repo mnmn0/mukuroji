@@ -22,12 +22,15 @@ sort key `triageActivityKey` に `<lastActivityAt>#<entryId>` を持ち、新し
   `triage-team-queue-index` / `triage-owner-queue-index` に改める。環境変数も
   `TRIAGE_TEAM_QUEUE_INDEX_NAME` / `TRIAGE_OWNER_QUEUE_INDEX_NAME` にする。partition key は変えない。
 - `triageQueueKey` は昇順で読むと受付の順になる文字列にする。
+  - 時刻は 17 桁の数字で表す。8640000000000000 は JavaScript の Date が持てる最大の epoch ms で、
+    これを足すか引くと Date が表せるどの時刻でも 0 以上の固定幅になる。1970 年より前や、
+    `+010000-01-01T00:00:00.000Z` のような 5 桁以上の年でも、文字列の順が時刻の順と一致する。
   - 判断を待っている依頼（`pending`、`needs-information`、`snoozed`）で SLA があるもの:
-    `0#<sla.dueAt>#<entryId>`。期限が近い順。
-  - 判断を待っている依頼で SLA がないもの: `1#<receivedAt>#<entryId>`。古い順で、期限ありの後ろ。
+    `0#<8640000000000000 + sla.dueAt の epoch ms を 17 桁>#<entryId>`。期限が近い順。
+  - 判断を待っている依頼で SLA がないもの: `1#<8640000000000000 + receivedAt の epoch ms を 17 桁>#<entryId>`。
+    古い順で、期限ありの後ろ。
   - 判断済みの依頼（`accepted`、`duplicate`、`declined`）: `2#<8640000000000000 − lastActivityAt の epoch ms を 17 桁>#<entryId>`。
-    新しい活動が先。8640000000000000 は JavaScript の Date が持てる最大の epoch ms で、Date が表せる
-    どの時刻でも 0 以上の固定幅になり、1970 年より前や遠い未来でも時刻順が崩れない。
+    新しい活動が先。
 - キーは entry を保存するたびに、ほかの index 属性と同じ transaction で作り直す。
   状態や SLA が変わると、その時点で並び位置も変わる。
 - Queue の Query は `ScanIndexForward: true` で読む。cursor は従来どおり Workspace・Team・filter・index に束縛する。

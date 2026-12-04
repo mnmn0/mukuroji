@@ -794,13 +794,14 @@ const OPEN_TRIAGE_STATES: ReadonlySet<TriageEntry['state']> = new Set([
 ])
 
 /**
- * Largest epoch millisecond value a JavaScript Date can hold. Subtracting an activity time from it
- * gives a non-negative value for every valid Date, so the inverted key orders the whole Date range.
+ * Largest epoch millisecond value a JavaScript Date can hold. Offsetting or inverting a time by it
+ * gives a non-negative value for every valid Date, so the numeric keys order the whole Date range,
+ * including expanded years such as `+010000`.
  */
 const MAX_DATE_EPOCH_MS = 8_640_000_000_000_000n
 
-/** Digits of the inverted activity key; enough for twice the largest Date epoch value. */
-const INVERTED_ACTIVITY_KEY_WIDTH = 17
+/** Digits of the numeric time keys; enough for twice the largest Date epoch value. */
+const QUEUE_TIME_KEY_WIDTH = 17
 
 /**
  * Builds the ascending sort key shared by the Team and owner queue indexes.
@@ -814,19 +815,31 @@ const INVERTED_ACTIVITY_KEY_WIDTH = 17
 export function createTriageQueueKey(entry: TriageEntry): string {
   if (OPEN_TRIAGE_STATES.has(entry.state)) {
     return entry.sla
-      ? `0#${normalizeQueueTimestamp(entry.sla.dueAt)}#${entry.id}`
-      : `1#${normalizeQueueTimestamp(entry.receivedAt)}#${entry.id}`
+      ? `0#${formatQueueTimeKey(MAX_DATE_EPOCH_MS + parseQueueTime(entry.sla.dueAt))}#${entry.id}`
+      : `1#${formatQueueTimeKey(MAX_DATE_EPOCH_MS + parseQueueTime(entry.receivedAt))}#${entry.id}`
   }
-  const activityAt = Date.parse(entry.lastActivityAt)
-  // BigInt keeps the subtraction exact beyond Number.MAX_SAFE_INTEGER for far-future times.
-  const inverted = MAX_DATE_EPOCH_MS - BigInt(Number.isFinite(activityAt) ? activityAt : 0)
-  return `2#${inverted.toString().padStart(INVERTED_ACTIVITY_KEY_WIDTH, '0')}#${entry.id}`
+  return `2#${formatQueueTimeKey(MAX_DATE_EPOCH_MS - parseQueueTime(entry.lastActivityAt))}#${entry.id}`
 }
 
-/** Rewrites a parseable instant in the fixed-width UTC form so keys compare chronologically. */
-function normalizeQueueTimestamp(value: string): string {
+/**
+ * Reads an instant as exact epoch milliseconds for queue key arithmetic.
+ *
+ * @param value The stored ISO instant; an unparseable value counts as the epoch.
+ * @returns The epoch milliseconds as a BigInt, exact beyond Number.MAX_SAFE_INTEGER.
+ */
+function parseQueueTime(value: string): bigint {
   const time = Date.parse(value)
-  return Number.isFinite(time) ? new Date(time).toISOString() : value
+  return BigInt(Number.isFinite(time) ? time : 0)
+}
+
+/**
+ * Pads a non-negative time key to a fixed width so string order matches numeric order.
+ *
+ * @param value A value between zero and twice the largest Date epoch value.
+ * @returns The zero-padded decimal digits.
+ */
+function formatQueueTimeKey(value: bigint): string {
+  return value.toString().padStart(QUEUE_TIME_KEY_WIDTH, '0')
 }
 
 /** Creates one persisted root item with sparse index attributes. */

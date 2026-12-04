@@ -1801,6 +1801,24 @@ describe('DynamoDbTriageClient queue indexes', () => {
     expect([...wideRange]
       .sort((left, right) => createTriageQueueKey(left).localeCompare(createTriageQueueKey(right)))
       .map(({ id }) => id)).toEqual(['z-2301', 'a-2300', 'recent', 'a-1960', 'z-1950'])
+
+    const expandedYears = [
+      open('due-10000', 'pending', '+010000-01-01T00:00:00.000Z'),
+      open('due-9999', 'pending', '9999-12-31T00:00:00.000Z'),
+      open('due-1960', 'pending', '1960-01-01T00:00:00.000Z'),
+      open('received-10000', 'pending', undefined, '+010000-01-01T00:00:00.000Z'),
+      open('received-9999', 'pending', undefined, '9999-12-31T00:00:00.000Z'),
+    ]
+    expect(expandedYears.map(createTriageQueueKey).every((key) => /^[01]#\d{17}#/.test(key))).toBe(true)
+    expect([...expandedYears]
+      .sort((left, right) => createTriageQueueKey(left).localeCompare(createTriageQueueKey(right)))
+      .map(({ id }) => id)).toEqual([
+      'due-1960',
+      'due-9999',
+      'due-10000',
+      'received-9999',
+      'received-10000',
+    ])
   })
 
   test('continues owner queue cursors and rejects cursor scope changes before reading DynamoDB', async () => {
