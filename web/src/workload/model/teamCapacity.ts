@@ -132,6 +132,8 @@ export type TeamCapacityOverview = {
   roles: RoleShortage[]
   /** Impacts that push a week over capacity first, then by start date. */
   impacts: CapacityImpact[]
+  /** Confirmed assignments inside the six weeks, by start date, so a manager can return or cancel them. */
+  confirmedAssignments: ResourceAssignment[]
   /** Whether work in other Teams is unknown, so the loads count this Team only. */
   workspaceTotalsUnavailable: boolean
 }
@@ -176,6 +178,13 @@ export function createTeamCapacityOverview(
     rows,
     roles: createRoleShortages(snapshot, weeks, loadsByMember, activeAssignments),
     impacts: createImpacts(snapshot.members, weeks, loadsByMember, activeAssignments),
+    confirmedAssignments: activeAssignments
+      .filter((assignment) =>
+        assignment.status === 'confirmed' &&
+        assignment.fromDate <= (weeks.at(-1)?.toDate ?? '') &&
+        assignment.toDate >= (weeks[0]?.fromDate ?? '')
+      )
+      .sort((left, right) => left.fromDate.localeCompare(right.fromDate) || left.id.localeCompare(right.id)),
     workspaceTotalsUnavailable: snapshot.workspaceTotalsUnavailable === true,
   }
 }

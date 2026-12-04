@@ -31,7 +31,7 @@ export type TeamCapacityViewProps = {
   locale: Locale
   /** Moves an assignment to another member from its current start date. */
   onMoveAssignment: (assignmentId: string, memberId: string, targetDate: string) => void
-  /** Confirms or cancels a tentative assignment. */
+  /** Confirms, returns to tentative, or cancels an assignment. */
   onChangeAssignmentStatus: (assignmentId: string, status: ResourceAssignmentStatus) => void
   /** Reads the workload again. */
   onRetry: () => void
@@ -44,8 +44,8 @@ export type TeamCapacityViewProps = {
 }
 
 /**
- * Team members: what changes the load first (time off and tentative assignments), then six weeks of
- * load per member, then the roles that lack free time.
+ * Team members: what changes the load first (time off and tentative assignments), then confirmed assignments
+ * for managers, then six weeks of load per member, then the roles that lack free time.
  *
  * @param props - Six-week view and assignment actions.
  * @returns The Team member screen body.
@@ -130,6 +130,24 @@ function CapacityContent(props: TeamCapacityViewProps & { overview: TeamCapacity
             <ImpactRow {...props} impact={impact} key={impact.id} memberName={nameOf(impact.memberId)} />
           ))}
       </CapacityGroup>
+      {props.canManage ? (
+        <CapacityGroup
+          count={overview.confirmedAssignments.length}
+          testId="team-capacity-confirmed"
+          title={t('workload.team.confirmed.title')}
+        >
+          {overview.confirmedAssignments.length === 0
+            ? <EmptyRow>{t('workload.team.confirmed.empty')}</EmptyRow>
+            : overview.confirmedAssignments.map((assignment) => (
+              <ConfirmedAssignmentRow
+                {...props}
+                assignment={assignment}
+                key={assignment.id}
+                memberName={nameOf(assignment.memberId)}
+              />
+            ))}
+        </CapacityGroup>
+      ) : null}
       <CapacityGroup
         aside={redactedAssignmentCount > 0
           ? t('workload.redacted').replace('{count}', String(redactedAssignmentCount))
@@ -290,7 +308,60 @@ function ImpactRow(props: TeamCapacityViewProps & {
 }
 
 /**
- * Picks another member for an assignment that overlaps an absence.
+ * One confirmed assignment with the actions that undo it, shown only to Team managers.
+ *
+ * @param props - Assignment, member name, and assignment actions.
+ * @returns The assignment row.
+ */
+function ConfirmedAssignmentRow(props: TeamCapacityViewProps & {
+  /** The confirmed assignment. */
+  assignment: ResourceAssignment
+  /** Name of the member it is assigned to. */
+  memberName: string
+  /** Six-week view, for reassignment targets. */
+  overview: TeamCapacityOverview
+}) {
+  const { assignment, isMutationPending, locale, memberName, onChangeAssignmentStatus, t } = props
+  return (
+    <article
+      className="grid gap-2 border-b border-[var(--workbench-border)] px-4 py-3 last:border-b-0"
+      data-testid="team-capacity-confirmed-assignment"
+    >
+      <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
+        <span className="text-app-body font-semibold text-[var(--workbench-text)]">{memberName}</span>
+        <span className="text-app-meta text-[var(--workbench-muted)]">{assignmentLabel(assignment)}</span>
+        <span className="text-app-meta tabular-nums text-[var(--workbench-muted)]">
+          {formatDateRange(assignment.fromDate, assignment.toDate, locale)}
+        </span>
+        <span className="text-app-meta font-semibold tabular-nums text-[var(--workbench-text)]">
+          {formatHours(assignment.allocationMinutes, t)}
+        </span>
+      </div>
+      <div className="flex flex-wrap items-center gap-2">
+        <button
+          className="min-h-11 rounded-md border border-[var(--workbench-border-strong)] bg-[var(--workbench-surface)] px-3 text-app-meta font-semibold text-[var(--workbench-text)] disabled:opacity-50"
+          disabled={isMutationPending}
+          type="button"
+          onClick={() => onChangeAssignmentStatus(assignment.id, 'tentative')}
+        >
+          {t('workload.assignment.unconfirm')}
+        </button>
+        <button
+          className="min-h-11 rounded-md border border-[var(--workbench-danger-border)] bg-[var(--workbench-surface)] px-3 text-app-meta font-semibold text-[var(--workbench-danger)] disabled:opacity-50"
+          disabled={isMutationPending}
+          type="button"
+          onClick={() => onChangeAssignmentStatus(assignment.id, 'canceled')}
+        >
+          {t('workload.assignment.cancel')}
+        </button>
+        <ReassignForm {...props} assignment={assignment} />
+      </div>
+    </article>
+  )
+}
+
+/**
+ * Picks another member for an assignment.
  *
  * @param props - Assignment, the members to choose from, and the move action.
  * @returns The inline form.

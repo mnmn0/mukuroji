@@ -298,7 +298,10 @@ describe('Team capacity overview', () => {
 describe('Team capacity view', () => {
   const overview = createTeamCapacityOverview(snapshot({
     members: [member('aoi', { role: 'QA', cells: weeklyCells({ 1: { allocatedMinutes: 2600, tentativeAllocatedMinutes: 600 } }) })],
-    assignments: [assignment({ id: 'over', memberId: 'aoi', workItemId: 'MUK-12', status: 'tentative' })],
+    assignments: [
+      assignment({ id: 'over', memberId: 'aoi', workItemId: 'MUK-12', status: 'tentative' }),
+      assignment({ id: 'done', memberId: 'aoi', workItemId: 'MUK-34', status: 'confirmed' }),
+    ],
   }), [])
 
   /**
@@ -331,6 +334,16 @@ describe('Team capacity view', () => {
     expect(html).toContain('>Confirm<')
     expect(render(false)).not.toContain('>Confirm<')
     expect(render(false)).toContain('MUK-12')
+  })
+
+  test('lets a manager return a confirmed assignment to tentative or cancel it', () => {
+    const html = render(true)
+
+    expect(overview.confirmedAssignments.map((item) => item.id)).toEqual(['done'])
+    expect(html).toContain('Confirmed assignments')
+    expect(html).toContain('MUK-34')
+    expect(html).toContain('>Return to tentative<')
+    expect(render(false)).not.toContain('Confirmed assignments')
   })
 
   test('warns that members may be missing when Project member lists fail', () => {
