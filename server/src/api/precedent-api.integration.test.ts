@@ -1,11 +1,13 @@
 import type { EnterprisePermissionId, PrecedentSearchResponse, ProjectPrecedentResponse } from '@mukuroji/contracts'
 import { afterEach, expect, test } from 'bun:test'
+import { CognitoServiceError } from '../modules/authentication'
 import { InMemoryEnterpriseIdentityClient } from '../modules/enterprise-identity/enterprise-identity'
 import { InMemoryPlanningClient, PlanningError } from '../modules/planning/planning'
 import { createApiTestHarness } from './test-support/api-test-harness'
 
 const {
   app,
+  configureFakeAuthenticatedUser,
   configureFakeProjectClients,
   createAccessToken,
   getTestAppDependencies,
@@ -199,6 +201,19 @@ test('refuses a Team the caller cannot read and answers 404 for a Project outsid
   resetTestApp()
   configureFakeProjectClients(true, { role: 'viewer', workspaceRole: 'member', teamProjects })
   expect((await request('/api/teams/core-team/projects/elsewhere/precedent', 'GET')).status).toBe(404)
+})
+
+test('answers 401 to an invalid or expired token', async () => {
+  configureFakeProjectClients(true, { role: 'viewer', workspaceRole: 'member' })
+  for (const code of ['NotAuthorizedException', 'CognitoAccessTokenInvalid']) {
+    configureFakeAuthenticatedUser({}, () => {
+      throw new CognitoServiceError(400, code, 'Invalid token')
+    })
+    expect((await request('/api/precedents/search', 'POST', { question: 'Refero' })).status).toBe(401)
+    expect((await app.request('/api/teams/core-team/projects/refero/precedent', {
+      headers: { Authorization: 'Bearer test-token' },
+    })).status).toBe(401)
+  }
 })
 
 /** Environment that turns the test session into an Enterprise session. */
