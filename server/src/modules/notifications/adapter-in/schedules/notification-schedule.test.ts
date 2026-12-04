@@ -2267,7 +2267,7 @@ describe('workload overload alerts', () => {
           ? { Items: [{ directoryId: 'workspace-1', entryType: 'team', teamId: 'core-team' }] }
           : { Items: [] }
       })
-      await runNotificationSchedule(createRunOptions(recording.client, { now: new Date(now), workloadOverloadReader }))
+      await runNotificationSchedule(createRunOptions(recording.client, { now: new Date(now), workloadOverloadReader, workspaceAuditPseudonymKey: '0'.repeat(64) }))
       return recording.commands
         .filter(({ name }) => name === 'PutCommand')
         .map(({ input }) => readPutItem(input))
@@ -2295,6 +2295,9 @@ describe('workload overload alerts', () => {
       }),
     ])
     expect(alerts[0]).toMatchObject({ outboxStatus: 'pending', summary: 'Dev is planned at 125% of their working time in the week of 2026-11-30.' })
+    // Audit views and exports show the entity, so it names the member by pseudonym, not by address.
+    expect(alerts[0]?.entity).toMatchObject({ type: 'workload-member-week', id: expect.stringMatching(/^team\/core-team\/workload\/.+\/2026-11-30$/u) })
+    expect(JSON.stringify([alerts[0]?.entity, alerts[0]?.target, alerts[0]?.entityKey])).not.toContain('dev@example.com')
 
     // The same week stays the same event on later days, even when its percentage changes.
     overloads = [{ ...overloads[0]!, utilizationPercent: 140 }]
@@ -2326,6 +2329,7 @@ describe('workload overload alerts', () => {
     await expect(runNotificationSchedule(createRunOptions(recording.client, {
       now: new Date('2026-12-01T00:00:00.000Z'),
       workloadOverloadReader,
+      workspaceAuditPseudonymKey: '0'.repeat(64),
     }))).rejects.toThrow('capacity row is corrupt')
     const alerts = recording.commands
       .filter(({ name }) => name === 'PutCommand')
@@ -2344,6 +2348,7 @@ describe('workload overload alerts', () => {
     })
     await expect(runNotificationSchedule(createRunOptions(recording.client, {
       now: new Date('2026-12-01T00:00:00.000Z'),
+      workspaceAuditPseudonymKey: '0'.repeat(64),
       budgetThresholdReader: {
         async listProjectBudgetStatuses() {
           throw new Error('budget read failed')

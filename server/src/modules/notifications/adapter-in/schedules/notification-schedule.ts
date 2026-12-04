@@ -804,14 +804,17 @@ export async function runNotificationSchedule(
   const workloadOverloadReader = options.workloadOverloadReader
   if (workloadOverloadReader && isTimesheetReminderHour(now, WORKLOAD_OVERLOAD_CHECK_HOUR)) {
     const workspaceIds = [...new Set((await listTeams()).map((team) => team.workspaceId))].sort()
+    // Read only when an alert is due, so a run with no overloaded member needs no key.
+    let pseudonymKey = options.workspaceAuditPseudonymKey
     for (const workspaceId of workspaceIds) {
       try {
         const overloads = await workloadOverloadReader.listOverloads(workspaceId, now)
         for (const candidate of evaluateWorkloadOverloadAlerts(workspaceId, overloads)) {
+          pseudonymKey ??= readWorkspaceAuditPseudonymKey()
           await putScheduledAuditEvent(
             options.documentClient,
             auditEventsTableName,
-            createWorkloadOverloadAuditEvent(candidate, now, auditRetentionDays, options.requestId),
+            createWorkloadOverloadAuditEvent(candidate, pseudonymKey, now, auditRetentionDays, options.requestId),
             result,
           )
         }
@@ -1767,6 +1770,7 @@ function createBudgetThresholdAuditEvent(
  * week, and the percentage, which the Team's workload page already shows its managers.
  *
  * @param candidate - Team, member, week, use, and recipients.
+ * @param pseudonymKey - Workspace Audit pseudonym key.
  * @param now - Schedule execution instant.
  * @param auditRetentionDays - Audit event retention.
  * @param requestId - Schedule execution ID.
@@ -1774,11 +1778,15 @@ function createBudgetThresholdAuditEvent(
  */
 function createWorkloadOverloadAuditEvent(
   candidate: WorkloadOverloadAlertCandidate,
+  pseudonymKey: string,
   now: Date,
   auditRetentionDays: number,
   requestId?: string,
 ) {
-  const entityId = `team/${candidate.teamId}/workload/${candidate.memberKey}/${candidate.weekStart}`
+  // Member keys are email addresses, and the entity ID is shown in Audit views and exports, so it
+  // names the member by the keyed Workspace member pseudonym; the key stays in private metadata.
+  const memberEntityId = createWorkspaceMemberAuditEntityId(candidate.workspaceId, candidate.memberKey, pseudonymKey)
+  const entityId = `team/${candidate.teamId}/workload/${memberEntityId}/${candidate.weekStart}`
   const occurredAt = now.toISOString()
   const idempotencyDigest = createHash('sha256').update([
     candidate.workspaceId,
