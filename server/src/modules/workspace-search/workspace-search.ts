@@ -1223,7 +1223,7 @@ export function createProjectWorkspaceSearchDocument(input: {
     title: input.title,
     ...(input.subtitle ? { subtitle: input.subtitle } : {}),
     ...(body ? { body } : {}),
-    url: `/projects/${encodeURIComponent(input.projectId)}/issues?${query.toString()}`,
+    url: `/projects/${encodeURIComponent(input.projectId)}/plan?${query.toString()}`,
     teamId: input.teamId,
     projectId: input.projectId,
     ...(input.creatorUserId ? { creatorUserId: input.creatorUserId } : {}),
@@ -1414,7 +1414,7 @@ export function createWorkItemWorkspaceSearchDocument(input: {
     subtitle: input.issueId,
     ...(input.body ? { body: input.body } : {}),
     url: input.projectId
-      ? `/projects/${encodeURIComponent(input.projectId)}/issues?${query.toString()}`
+      ? `/projects/${encodeURIComponent(input.projectId)}/plan?${query.toString()}`
       : `/teams/${encodeURIComponent(input.teamId)}/issues?${query.toString()}`,
     teamId: input.teamId,
     ...(input.projectId ? { projectId: input.projectId } : {}),
@@ -1562,7 +1562,7 @@ export function createCuratedContextItemWorkspaceSearchDocument(input: {
     subtitle: input.item.kind,
     body: input.item.body,
     url: input.projectId
-      ? `/projects/${encodeURIComponent(input.projectId)}/issues?${query.toString()}`
+      ? `/projects/${encodeURIComponent(input.projectId)}/plan?${query.toString()}`
       : `/teams/${encodeURIComponent(input.item.teamId)}/issues?${query.toString()}`,
     teamId: input.item.teamId,
     ...(input.projectId ? { projectId: input.projectId } : {}),
