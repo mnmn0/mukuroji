@@ -219,6 +219,24 @@ describe('Team capacity overview', () => {
     expect(overview.impacts[0]?.overWeekIndexes).toEqual([2])
   })
 
+  test('spreads a tentative assignment only over days with working time left, like the server', () => {
+    // The whole first week is approved leave, so all 8h land in the second week where 36h are confirmed.
+    const overview = createTeamCapacityOverview(snapshot({
+      members: [member('aoi', {
+        timeOff: [{ id: 'leave', fromDate: '2026-12-14', toDate: '2026-12-18', status: 'approved', revision: 1 }],
+        cells: weeklyCells({
+          1: { capacityMinutes: 0 },
+          2: { allocatedMinutes: 2640, tentativeAllocatedMinutes: 480 },
+        }),
+      })],
+      assignments: [assignment({
+        id: 't-1', memberId: 'aoi', status: 'tentative', fromDate: '2026-12-14', toDate: '2026-12-25', allocationMinutes: 480,
+      })],
+    }), [])
+
+    expect(overview.impacts.find((impact) => impact.kind === 'tentative')?.overWeekIndexes).toEqual([2])
+  })
+
   test('puts a tentative assignment that would go over before one that fits', () => {
     const overview = createTeamCapacityOverview(snapshot({
       members: [

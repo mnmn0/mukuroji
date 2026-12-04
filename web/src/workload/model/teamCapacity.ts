@@ -328,11 +328,12 @@ function groupAbsences(
 }
 
 /**
- * Estimates how much of an assignment falls in each shown week, spreading it evenly over the member's working
- * days like the server does, or over every day when none of its days are working days.
+ * Estimates how much of an assignment falls in each shown week. Like the server, it spreads the minutes evenly
+ * over the days the member has working time left after holidays and approved time off, or over every day when
+ * none has any.
  *
  * @param assignment - Assignment to split.
- * @param member - Member with schedule and holidays.
+ * @param member - Member with schedule, holidays, and time off.
  * @param weeks - Week columns.
  * @returns Minutes per week in column order.
  */
@@ -341,15 +342,34 @@ function splitAssignmentByWeek(
   member: WorkloadMemberSummary,
   weeks: readonly CapacityWeek[],
 ): number[] {
-  const holidays = new Set(member.holidays.map((holiday) => holiday.date))
   const dates = listOverlapDates(assignment.fromDate, assignment.toDate, assignment.fromDate, assignment.toDate)
-  const working = dates.filter((date) => member.schedule[weekdayName(date)].enabled && !holidays.has(date))
-  const spread = working.length > 0 ? working : dates
+  const available = dates.filter((date) => availableMinutesOn(member, date) > 0)
+  const spread = available.length > 0 ? available : dates
   if (spread.length === 0) return weeks.map(() => 0)
-  const perDay = assignment.allocationMinutes / spread.length
+  const base = Math.floor(assignment.allocationMinutes / spread.length)
+  const remainder = assignment.allocationMinutes % spread.length
+  // The first `remainder` days get one extra minute, the same way the server keeps every minute.
+  const minutesOn = (index: number) => base + (index < remainder ? 1 : 0)
   return weeks.map((week) =>
-    Math.ceil(spread.filter((date) => date >= week.fromDate && date <= week.toDate).length * perDay)
+    spread.reduce((sum, date, index) => date >= week.fromDate && date <= week.toDate ? sum + minutesOn(index) : sum, 0)
   )
+}
+
+/**
+ * Returns the working minutes a member has left on a date, by the same rule as the server's capacity.
+ *
+ * @param member - Member with schedule, holidays, and time off.
+ * @param date - Local `YYYY-MM-DD` date.
+ * @returns Scheduled minutes less approved time off, or zero on days off and holidays.
+ */
+function availableMinutesOn(member: WorkloadMemberSummary, date: string): number {
+  const day = member.schedule[weekdayName(date)]
+  if (!day.enabled || day.minutes === 0) return 0
+  if (member.holidays.some((holiday) => holiday.date === date)) return 0
+  const away = member.timeOff
+    .filter((timeOff) => timeOff.status === 'approved' && timeOff.fromDate <= date && timeOff.toDate >= date)
+    .reduce((sum, timeOff) => sum + Math.min(day.minutes, timeOff.minutesPerDay ?? day.minutes), 0)
+  return Math.max(0, day.minutes - away)
 }
 
 /** Schedule keys in `Date#getUTCDay` order. */
