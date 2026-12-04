@@ -85,7 +85,7 @@ export type SidebarTeam = {
 }
 
 /** Identifiers for the primary sidebar navigation items. */
-export type SidebarNavId = 'home' | 'ask' | 'reports' | 'help' | 'settings'
+export type SidebarNavId = 'home' | 'ask' | 'time' | 'reports' | 'help' | 'settings'
 
 /**
  * チーム配下で選択できる固定ビューです。
@@ -325,10 +325,6 @@ export type SidebarLabels = {
    * Team Factory board view label.
    */
   factoryBoard: string
-  /**
-   * Team time tracking view label.
-   */
-  timeTracking: string
   /**
    * Issue ビューの文言です。
    */
@@ -668,13 +664,13 @@ const defaultLabels: SidebarLabels = {
   },
   triage: '受付',
   factoryBoard: 'エージェント',
-  timeTracking: '工数と週報',
   issues: 'タスク',
   members: 'メンバー',
   projectGroup: 'プロジェクト',
   unreadCount: (count) => `対応待ち ${count}件`,
   nav: {
     home: 'ホーム',
+    time: '工数と週報',
     reports: '分析',
     ask: '聞く',
     help: 'ヘルプ',
@@ -1059,16 +1055,14 @@ export function Sidebar({
               unreadCount={resolvedLabels.unreadCount}
               onClick={() => updateActiveNav('ask')}
             />
-            {currentTeam ? (
-              <NavButton
-                active={isTeamViewActive('timesheet')}
-                collapsed={isCollapsed}
-                icon={ClockIcon}
-                label={resolvedLabels.timeTracking}
-                unreadCount={resolvedLabels.unreadCount}
-                onClick={() => updateActiveTeamView(currentTeam.id, 'timesheet')}
-              />
-            ) : null}
+            <NavButton
+              active={activeNavId === 'time'}
+              collapsed={isCollapsed}
+              icon={ClockIcon}
+              label={resolvedLabels.nav.time}
+              unreadCount={resolvedLabels.unreadCount}
+              onClick={() => updateActiveNav('time')}
+            />
           </section>
 
           <section aria-label={resolvedLabels.groupTeam} className="space-y-0.5">
