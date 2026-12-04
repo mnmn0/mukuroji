@@ -254,6 +254,24 @@ describe('capacity planning calculations', () => {
     expect(snapshot.members[0]?.cells.map((cell) => cell.tentativeAllocatedMinutes)).toEqual([0, 600])
   })
 
+  test('counts leave that ended before the range when spreading a tentative assignment into it', () => {
+    const member = {
+      ...profile,
+      timeOff: [{ id: 'leave', fromDate: '2026-08-03', toDate: '2026-08-07', status: 'approved' as const, revision: 1 }],
+    }
+    const tentative = { ...createAssignment('tentative', false, '2026-08-03', '2026-08-14', 600), status: 'tentative' as const }
+    const snapshot = buildWorkloadSnapshot(
+      createState([member], [tentative]),
+      [],
+      [],
+      createInput({ fromDate: '2026-08-10', toDate: '2026-08-16', granularity: 'week', weekStartDay: 1 }),
+    )
+
+    // The first week is all leave and lies before the range, so the whole assignment lands in the shown week.
+    expect(snapshot.members[0]?.tentativeAssignmentCells).toEqual({ tentative: [600] })
+    expect(snapshot.members[0]?.approvedAbsences).toEqual([])
+  })
+
   test('joins approved time off on the effective calendar into absences', () => {
     const inheriting: WorkloadMemberProfile = {
       ...createProfile('member-1', 'UTC'),
