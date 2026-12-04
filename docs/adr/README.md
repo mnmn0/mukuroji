@@ -153,4 +153,5 @@
 | [0129](0129-triage-queue-deadline-order.md) | 受付キューの index を約束の期限順に並べ替え、属性名と index 名を queue 用に改める | 提案 |
 | [0131](0131-project-weekly-report-forms.md) | 週報の項目を Project ごとに版で持ち、次の週から効かせる。Workspace のテンプレートは選んだ時点の内容を写す | 提案 |
 | [0132](0132-notification-three-categories.md) | 通知の種類を対応待ち・自分宛て・参考情報の 3 つにし、ミュート中に届ける切り替えも種類で持つ | 提案 |
+| [0133](0133-project-decision-candidates.md) | プロジェクトの決定の候補は、Slack と GitHub の写しから読むたびに選び、見送りは Project ごとの 1 行に残す | 提案 |
 | [0134](0134-time-entry-candidates-and-personal-week.md) | 工数の候補は本人の監査ログから毎回計算して保存せず、個人の「工数と週報」で Team をまたいで確定・提出する | 提案 |
