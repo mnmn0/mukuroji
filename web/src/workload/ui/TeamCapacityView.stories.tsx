@@ -33,7 +33,7 @@ function cells(overrides: Record<number, Partial<WorkloadCell>>): WorkloadCell[]
  */
 function member(memberId: string, displayName: string, role: string, fields: Partial<WorkloadMemberSummary>): WorkloadMemberSummary {
   return {
-    memberId, displayName, role, skills: [], timeZone: 'Asia/Tokyo', holidays: [], profileRevision: 1, timeOff: [],
+    memberId, displayName, role, skills: [], timeZone: 'Asia/Tokyo', holidays: [], profileRevision: 1, timeOff: [], tentativeAssignmentCells: {}, approvedAbsences: [],
     schedule: { monday: day, tuesday: day, wednesday: day, thursday: day, friday: day, saturday: off, sunday: off },
     cells: cells({}), capacityMinutes: 14_400, allocatedMinutes: 7200, plannedEffortMinutes: 0, actualMinutes: 0,
     remainingEffortMinutes: 0, overloaded: false, ...fields,
@@ -64,6 +64,7 @@ const snapshot: WorkloadSnapshot = {
   members: [
     member('hana', '佐藤 花子', 'QA', {
       cells: cells({ 0: { allocatedMinutes: 2700, tentativeAllocatedMinutes: 600 }, 2: { allocatedMinutes: 2300 } }),
+      tentativeAssignmentCells: { tentative: [600, 0, 0, 0, 0, 0] },
     }),
     member('ren', '田中 蓮', 'Dev', {
       approvedAbsences: [{

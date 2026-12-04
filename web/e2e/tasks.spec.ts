@@ -11770,7 +11770,7 @@ test.describe('authenticated task page', () => {
       const member = (memberId: string, displayName: string, role: string, overrides: Record<number, object>, approvedAbsences: object[] = []) => ({
         memberId, displayName, role, skills: [], timeZone: 'Asia/Tokyo',
         schedule: { monday: day, tuesday: day, wednesday: day, thursday: day, friday: day, saturday: off, sunday: off },
-        holidays: [], profileRevision: 1, timeOff: [], cells: cells(overrides),
+        holidays: [], profileRevision: 1, timeOff: [], tentativeAssignmentCells: {}, cells: cells(overrides),
         approvedAbsences,
         capacityMinutes: 14_400, allocatedMinutes: 3600, plannedEffortMinutes: 0, actualMinutes: 0, remainingEffortMinutes: 0, overloaded: false,
       })
@@ -11786,7 +11786,10 @@ test.describe('authenticated task page', () => {
             member('demo@example.com', 'Demo User', 'Dev', { 1: { capacityMinutes: 1920, allocatedMinutes: 2100 } }, [
               { fromDate: weekStart(1), toDate: weekStart(1), minutes: 480, days: [{ date: weekStart(1), minutes: 480 }] },
             ]),
-            member('sato@example.com', '佐藤 花子', 'QA', { 0: { allocatedMinutes: 2700, tentativeAllocatedMinutes: 600 } }),
+            {
+              ...member('sato@example.com', '佐藤 花子', 'QA', { 0: { allocatedMinutes: 2700, tentativeAllocatedMinutes: 600 } }),
+              tentativeAssignmentCells: { 'tentative-work': [600, 0, 0, 0, 0, 0] },
+            },
           ],
           requests: [{
             id: 'qa-request', workspaceId: 'workspace-1', teamId: 'core-team', title: '回帰テスト', role: 'QA', skillIds: [],

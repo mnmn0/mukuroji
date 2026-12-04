@@ -56,6 +56,8 @@ function member(memberId: string, fields: Partial<WorkloadMemberSummary> = {}): 
     schedule,
     holidays: [],
     profileRevision: 1,
+    tentativeAssignmentCells: {},
+    approvedAbsences: [],
     timeOff: [],
     cells: weeklyCells(),
     capacityMinutes: 14_400,
@@ -229,8 +231,14 @@ describe('Team capacity overview', () => {
   test('puts a tentative assignment that would go over before one that fits', () => {
     const overview = createTeamCapacityOverview(snapshot({
       members: [
-        member('aoi', { cells: weeklyCells({ 1: { allocatedMinutes: 2600, tentativeAllocatedMinutes: 600 } }) }),
-        member('ren', { cells: weeklyCells({ 0: { allocatedMinutes: 600, tentativeAllocatedMinutes: 600 } }) }),
+        member('aoi', {
+          cells: weeklyCells({ 1: { allocatedMinutes: 2600, tentativeAllocatedMinutes: 600 } }),
+          tentativeAssignmentCells: { over: [0, 600, 0, 0, 0, 0] },
+        }),
+        member('ren', {
+          cells: weeklyCells({ 0: { allocatedMinutes: 600, tentativeAllocatedMinutes: 600 } }),
+          tentativeAssignmentCells: { fits: [600, 0, 0, 0, 0, 0] },
+        }),
       ],
       assignments: [
         assignment({ id: 'fits', memberId: 'ren', status: 'tentative', fromDate: '2026-12-07', toDate: '2026-12-11' }),
@@ -293,7 +301,11 @@ describe('Team capacity overview', () => {
 
 describe('Team capacity view', () => {
   const overview = createTeamCapacityOverview(snapshot({
-    members: [member('aoi', { role: 'QA', cells: weeklyCells({ 1: { allocatedMinutes: 2600, tentativeAllocatedMinutes: 600 } }) })],
+    members: [member('aoi', {
+      role: 'QA',
+      cells: weeklyCells({ 1: { allocatedMinutes: 2600, tentativeAllocatedMinutes: 600 } }),
+      tentativeAssignmentCells: { over: [0, 600, 0, 0, 0, 0] },
+    })],
     assignments: [
       assignment({ id: 'over', memberId: 'aoi', workItemId: 'MUK-12', status: 'tentative' }),
       assignment({ id: 'done', memberId: 'aoi', workItemId: 'MUK-34', status: 'confirmed' }),

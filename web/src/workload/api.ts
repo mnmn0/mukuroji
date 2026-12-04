@@ -470,11 +470,10 @@ function isWorkloadSnapshot(value: unknown): value is WorkloadSnapshot {
     Number.isSafeInteger(member.profileRevision) && member.profileRevision >= 0 &&
     Array.isArray(member.timeOff) && member.timeOff.every(isWorkloadTimeOff) &&
     Array.isArray(member.cells) && member.cells.every(isWorkloadCell) &&
-    (member.tentativeAssignmentCells === undefined || (isRecord(member.tentativeAssignmentCells) &&
-      Object.values(member.tentativeAssignmentCells).every((minutes) =>
-        Array.isArray(minutes) && minutes.every(isNonNegativeSafeInteger)))) &&
-    (member.approvedAbsences === undefined ||
-      (Array.isArray(member.approvedAbsences) && member.approvedAbsences.every(isWorkloadAbsence))) &&
+    isRecord(member.tentativeAssignmentCells) &&
+    Object.values(member.tentativeAssignmentCells).every((minutes) =>
+      Array.isArray(minutes) && minutes.every(isNonNegativeSafeInteger)) &&
+    Array.isArray(member.approvedAbsences) && member.approvedAbsences.every(isWorkloadAbsence) &&
     isNonNegativeSafeInteger(member.capacityMinutes) &&
     isNonNegativeSafeInteger(member.allocatedMinutes) &&
     isNonNegativeSafeInteger(member.plannedEffortMinutes) &&

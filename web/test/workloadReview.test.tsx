@@ -28,6 +28,8 @@ function createSnapshot(viewer: WorkloadSnapshot['viewer']): WorkloadSnapshot {
       schedule,
       holidays: [],
       profileRevision: 2,
+      tentativeAssignmentCells: {},
+      approvedAbsences: [],
       timeOff: [
         { id: 'approved', fromDate: '2026-08-10', toDate: '2026-08-10', status: 'approved', revision: 2 },
         { id: 'pending', fromDate: '2026-08-03', toDate: '2026-08-03', status: 'planned', revision: 1 },

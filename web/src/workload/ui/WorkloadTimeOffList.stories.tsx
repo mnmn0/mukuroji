@@ -29,6 +29,8 @@ const snapshot: WorkloadSnapshot = {
       schedule,
       holidays: [],
       profileRevision: 3,
+      tentativeAssignmentCells: {},
+      approvedAbsences: [],
       timeOff: [
         { id: 'pto-1', fromDate: '2026-08-05', toDate: '2026-08-06', reason: 'Family trip', status: 'planned', revision: 1 },
         { id: 'pto-2', fromDate: '2026-08-12', toDate: '2026-08-12', minutesPerDay: 240, status: 'approved', reviewedBy: 'mike', revision: 2 },

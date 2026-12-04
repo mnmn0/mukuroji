@@ -211,7 +211,7 @@ function listWeeks(fromDate: string): CapacityWeek[] {
  */
 function createWeekLoads(member: WorkloadMemberSummary, weeks: readonly CapacityWeek[]): CapacityWeekLoad[] {
   const cellsByStart = new Map(member.cells.map((cell) => [cell.fromDate, cell]))
-  const days = (member.approvedAbsences ?? []).flatMap((absence) => absence.days)
+  const days = member.approvedAbsences.flatMap((absence) => absence.days)
   return weeks.map((week) => toWeekLoad(
     cellsByStart.get(week.fromDate),
     days.reduce((sum, day) => day.date >= week.fromDate && day.date <= week.toDate ? sum + day.minutes : sum, 0),
@@ -266,15 +266,14 @@ function classifyLoad(capacityMinutes: number, confirmedMinutes: number, tentati
  * @param member - Member summary with the per-assignment cells.
  * @param assignmentId - Tentative assignment to read.
  * @param weeks - Week columns.
- * @returns Minutes per week in column order, or undefined entries when the server sent no split.
+ * @returns Minutes per week in column order; zero where the assignment has no minutes.
  */
 function readAssignmentWeeks(
   member: WorkloadMemberSummary,
   assignmentId: string,
   weeks: readonly CapacityWeek[],
-): Array<number | undefined> {
-  const minutes = member.tentativeAssignmentCells?.[assignmentId]
-  if (!minutes) return weeks.map(() => undefined)
+): number[] {
+  const minutes = member.tentativeAssignmentCells[assignmentId] ?? []
   const indexByStart = new Map(member.cells.map((cell, index) => [cell.fromDate, index]))
   return weeks.map((week) => {
     const index = indexByStart.get(week.fromDate)
@@ -426,7 +425,7 @@ function createImpacts(
   for (const member of members) {
     const loads = loadsByMember.get(member.memberId) ?? []
     // The server joins approved time off on the member's effective calendar, so it is used as it is.
-    for (const absence of (member.approvedAbsences ?? []).filter((item) => overlaps(item.fromDate, item.toDate))) {
+    for (const absence of member.approvedAbsences.filter((item) => overlaps(item.fromDate, item.toDate))) {
       impacts.push({
         kind: 'time-off',
         id: `time-off:${member.memberId}:${absence.fromDate}`,
@@ -462,9 +461,8 @@ function createImpacts(
           const load = loads[index]
           if (!load) return false
           if (load.state === 'over') return true
-          // Only this assignment is confirmed, so other tentative work in the week does not count. Without
-          // the server's split, the week's whole tentative work stands in for it.
-          const share = Math.min(load.tentativeMinutes, weeklyShares[index] ?? load.tentativeMinutes)
+          // Only this assignment is confirmed, so other tentative work in the week does not count.
+          const share = Math.min(load.tentativeMinutes, weeklyShares[index] ?? 0)
           return load.confirmedMinutes + load.otherTeamsMinutes + share > load.capacityMinutes
         }),
       assignment,

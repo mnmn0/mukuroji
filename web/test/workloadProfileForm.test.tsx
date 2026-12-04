@@ -34,6 +34,8 @@ function snapshotWithMondayOff(): WorkloadSnapshot {
       },
       holidays: [],
       profileRevision: 2,
+      tentativeAssignmentCells: {},
+      approvedAbsences: [],
       cells: [],
       capacityMinutes: 0,
       allocatedMinutes: 0,

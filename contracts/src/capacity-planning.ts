@@ -322,9 +322,9 @@ export type WorkloadMemberSummary = {
    * spread over the member's days the same way as `allocatedMinutes`, so confirming one assignment can be
    * judged on its own.
    */
-  tentativeAssignmentCells?: Record<string, number[]>
+  tentativeAssignmentCells: Record<string, number[]>
   /** Approved time off inside the snapshot range, on the effective calendar, in date order. */
-  approvedAbsences?: WorkloadAbsence[]
+  approvedAbsences: WorkloadAbsence[]
   /** Total capacity across the selected range. */
   capacityMinutes: number
   /** Total visible allocation across the selected range. */
@@ -366,6 +366,7 @@ export type WorkloadContributorShare = {
   plannedEffortMinutes: number
 }
 
+/** Workload of a Team over a date range: member rows, requests, assignments, and what the viewer may do. */
 export type WorkloadSnapshot = {
   /** Contract schema version. */
   schemaVersion: typeof CAPACITY_PLANNING_SCHEMA_VERSION
