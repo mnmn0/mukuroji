@@ -481,7 +481,7 @@ entry は従来どおり REST の対応付けで動きます。
 Outlook なら `https://graph.microsoft.com/v1.0/` とし、scope には予定の読み書き
 （Google は `https://www.googleapis.com/auth/calendar.events`、Outlook は `Calendars.ReadWrite` と `offline_access`）を含めます。
 
-Provider の OAuth callback（`/api/developer/connector-oauth/callback`）は接続を完了せず、state と code を URL fragment に載せて Web の `/settings/connectors/oauth-callback` へ 303 で引き渡します。接続を始めた本人がログインしたまま、その画面から `POST /api/developer/connector-oauth/complete` を呼んで完了します。CloudFront 経由で Web と API が同じ origin にある通常の構成では設定は不要です。provider に登録した redirect URI が Web と別の API origin を指す場合（local の Web から HTTP API を直接使う場合など）は、API の process 環境変数 `CONNECTOR_OAUTH_WEB_ORIGIN` に Web の origin（例: `http://localhost:5173`）を設定します。https の origin、または localhost の http origin だけを受け付けます。
+Provider の OAuth callback（`/api/developer/connector-oauth/callback`）は接続を完了せず、state と code を URL fragment に載せて Web の `/settings/connectors/oauth-callback` へ 303 で引き渡します。接続を始めた本人がログインしたまま、その画面から `POST /api/developer/connector-oauth/complete` を呼んで完了します。CloudFront 経由で Web と API が同じ origin にある通常の構成では設定は不要です。provider に登録した redirect URI が Web と別の API origin を指す場合（local の Web から HTTP API を直接使う場合など）は、API の process 環境変数 `CONNECTOR_OAUTH_WEB_ORIGIN` に Web の origin（例: `http://localhost:5173`）を設定します。https の origin、または localhost の http origin だけを受け付けます。Google カレンダーの休暇読み取りの callback（`/api/public/calendar-time-off/google/callback`）も同じ設定で Web の origin へ渡します。
 
 OAuth state signing key は、warm runtime の旧・新 keyring が混在しても相互検証できるよう次の順序で rotation します。
 

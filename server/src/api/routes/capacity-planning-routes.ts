@@ -9,6 +9,7 @@ import {
   type CapacityPlanningTeamPermission,
 } from '../../modules/capacity-planning/adapter-in/http/capacity-planning-router'
 import { CapacityPlanningError } from '../../modules/capacity-planning'
+import { loadServerConfig } from '../../infrastructure/config/server-config'
 import { requireAppDependencies, workspaceDependencies } from '../shared/app-dependencies'
 import { toCognitoDirectoryErrorResponse } from '../shared/enterprise-access'
 import { readBearerAccessToken, readJson } from '../shared/http'
@@ -156,6 +157,8 @@ function toCapacityPlanningErrorResponse(c: Context, error: unknown) {
  */
 export function registerCapacityPlanningRoutes(routeApp: Hono): void {
   routeApp.route('/', createCapacityPlanningRouter({
+    // The Web origin that the connector OAuth callback hands off to serves Google's callback too.
+    readGoogleCalendarCallbackWebOrigin: () => loadServerConfig().connectorOAuthWebOrigin,
     readBearerAccessToken,
     authenticate: async (accessToken, context) =>
       await authenticateWorkspacePrincipal(accessToken, undefined, context),

@@ -159,6 +159,38 @@ describe('CalendarTimeOffRefresher', () => {
     expect(read.filter((memberId) => memberId.startsWith('connected'))).toEqual(['connected-1', 'connected-2'])
   })
 
+  test('does not keep members with a calendar that cannot be read now ahead of the others', async () => {
+    let clock = Date.parse('2026-08-01T00:00:00.000Z')
+    const now = () => new Date(clock)
+    const service = new MemberTimeOffService(new InMemoryMemberTimeOffRepository(), { now })
+    const read: string[] = []
+    const tick = () => { clock += 1_000 }
+    // The Workspace removed its Outlook client: Outlook reads are unknown and write nothing.
+    const outlook: CalendarTimeOffSourceReader = { source: 'outlook-calendar', read: async () => undefined }
+    const google: CalendarTimeOffSourceReader = {
+      source: 'google-calendar',
+      read: async (_workspaceId, member) => {
+        read.push(member.memberId)
+        tick()
+        return { status: 'connected', entries: [] }
+      },
+    }
+    const refresher = new CalendarTimeOffRefresher([outlook, google], service, { now })
+    const members = ['both-1', 'both-2', 'google-1', 'google-2'].map((memberId) => ({ memberId, email: `${memberId}@example.com` }))
+    // Members who also used Outlook keep its old read time.
+    for (const member of members.slice(0, 2)) {
+      await service.replaceSource('workspace-1', member.memberId, 'outlook-calendar', { status: 'connected', entries: [], startedAt: '2026-07-01T00:00:00.000Z' })
+    }
+    for (const member of members) await refresher.refreshMember('workspace-1', member)
+
+    // Each run has time for two members.
+    read.length = 0
+    await refresher.refreshMembers('workspace-1', members, { deadline: clock + 1_500 })
+    await refresher.refreshMembers('workspace-1', members, { deadline: clock + 1_500 })
+
+    expect(read).toEqual(['both-1', 'both-2', 'google-1', 'google-2'])
+  })
+
   test('reads only the named calendars when asked', async () => {
     const now = () => new Date('2026-08-01T00:00:00.000Z')
     const service = new MemberTimeOffService(new InMemoryMemberTimeOffRepository(), { now })
