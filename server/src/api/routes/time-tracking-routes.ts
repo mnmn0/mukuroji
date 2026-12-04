@@ -9,6 +9,8 @@ import {
   createTimeTrackingRouter,
 } from '../../modules/time-tracking/adapter-in/http/time-tracking-router'
 import { TimeTrackingError } from '../../modules/time-tracking'
+import type { OwnWorkItemAction } from '../../modules/time-tracking/application/use-cases/derive-time-entry-candidates'
+import type { AuditEventPage, AuditEventQuery, AuditEventV1 } from '../../modules/audit'
 import { requireAppDependencies, workspaceDependencies } from '../shared/app-dependencies'
 import { toCognitoDirectoryErrorResponse } from '../shared/enterprise-access'
 import { createPlanningCallerAuthorizationConditionChecks } from '../shared/planning-access'
@@ -80,6 +82,79 @@ async function readTeamManagerContext(
     if (error instanceof ProjectDataError && error.status === 403) return undefined
     throw error
   }
+}
+
+/** Fields of an audit event that tell an action on a Work Item. */
+type OwnActionAuditEvent = Pick<AuditEventV1, 'entityType' | 'entityId' | 'eventType' | 'changes' | 'occurredAt'>
+
+/** One page of the member's audit timeline, as far as the own-action read uses it. */
+type OwnActionAuditPage = Pick<AuditEventPage, 'nextCursor'> & {
+  /** Events of the page. */
+  events: OwnActionAuditEvent[]
+}
+
+/** Audit events that mark the member working on a Work Item. */
+const OWN_WORK_ITEM_ACTION_EVENT_TYPES = ['work-item.updated', 'comment.created', 'comment.replied'] as const
+
+/** Work Item fields whose change in a `work-item.updated` event is a status change. */
+const STATUS_FIELDS: ReadonlySet<string> = new Set(['workflowStatusId', 'statusCategory'])
+
+/** Most audit pages read for one candidate request, each of the largest audit page size. */
+const OWN_WORK_ITEM_ACTION_PAGE_LIMIT = 10
+
+/** Audit page size used for the member's own actions. */
+const OWN_WORK_ITEM_ACTION_PAGE_SIZE = 100
+
+/**
+ * Reads the member's own status changes and comments on Work Items from their audit timeline.
+ *
+ * Only events whose entity is a Team Work Item count; an update counts only when it changed the
+ * status. The read stops after a fixed number of pages and then reports itself incomplete.
+ *
+ * @param queryAuditEvents - Reads one page of the audit timeline.
+ * @param scope - Workspace, the member's audit actor ID, and the period (inclusive ISO 8601 start, exclusive end).
+ * @returns The actions and whether every page was read.
+ */
+export async function listOwnWorkItemActions(
+  queryAuditEvents: (query: AuditEventQuery) => Promise<OwnActionAuditPage>,
+  scope: { workspaceId: string; actorId: string; from: string; to: string },
+): Promise<{ actions: OwnWorkItemAction[]; complete: boolean }> {
+  const actions: OwnWorkItemAction[] = []
+  let cursor: string | undefined
+  for (let page = 0; page < OWN_WORK_ITEM_ACTION_PAGE_LIMIT; page += 1) {
+    const result = await queryAuditEvents({
+      ...scope,
+      eventTypes: OWN_WORK_ITEM_ACTION_EVENT_TYPES,
+      limit: OWN_WORK_ITEM_ACTION_PAGE_SIZE,
+      ...(cursor ? { cursor } : {}),
+    })
+    for (const event of result.events) {
+      const action = toOwnWorkItemAction(event)
+      if (action) actions.push(action)
+    }
+    if (!result.nextCursor) return { actions, complete: true }
+    cursor = result.nextCursor
+  }
+  return { actions, complete: false }
+}
+
+/**
+ * Reads one audit event as an action on a Team Work Item.
+ *
+ * @param event - Audit event of the member.
+ * @returns The action, or undefined for an event on something else or an update that kept the status.
+ */
+function toOwnWorkItemAction(event: OwnActionAuditEvent): OwnWorkItemAction | undefined {
+  if (event.entityType !== 'work-item') return undefined
+  const match = /^team\/([^/]+)\/issue\/([^/]+)$/u.exec(event.entityId)
+  const teamId = match?.[1]
+  const workItemId = match?.[2]
+  if (!teamId || !workItemId) return undefined
+  if (event.eventType === 'work-item.updated') {
+    if (!event.changes.some((change) => STATUS_FIELDS.has(change.field))) return undefined
+    return { teamId, workItemId, occurredAt: event.occurredAt, source: 'status' }
+  }
+  return { teamId, workItemId, occurredAt: event.occurredAt, source: 'comment' }
 }
 
 /**
@@ -154,6 +229,14 @@ export function registerTimeTrackingRoutes(routeApp: Hono): void {
     // after the check cannot delete.
     createAuthorizationConditionChecks: (principal) =>
       createPlanningCallerAuthorizationConditionChecks(principal, [], principal.principalKind !== 'service-account'),
+    isWorkItemUnavailable: (error) =>
+      isTeamIssueNotFoundError(error) ||
+      ((error instanceof ProjectDataError || error instanceof WorkspaceAccessError || error instanceof TimeTrackingError) &&
+        (error.status === 403 || error.status === 404)),
+    listOwnWorkItemActions: async (principal, from, to) => await listOwnWorkItemActions(
+      async (query) => await workspaceDependencies.auditEvents.query(query),
+      { workspaceId: principal.directoryId, actorId: principal.actorId, from, to },
+    ),
     getTimeTracking: () => timeTrackingDependencies.timeTrackingService,
     readJson,
     mapError: toTimeTrackingErrorResponse,
