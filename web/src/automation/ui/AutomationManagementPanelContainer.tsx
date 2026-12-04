@@ -134,8 +134,12 @@ export function AutomationManagementPanelContainer({
         operationKey,
         JSON.stringify(input),
         request,
-        // Team and Workspace panels share rules and templates, so refresh every loaded scope.
-        () => revalidateAutomationManagement(),
+        // Team and Workspace panels share rules and templates, so refresh every loaded scope. Older
+        // runs are loaded again on request, so a retried run never keeps its earlier result.
+        () => {
+          setOlderExecutions(undefined)
+          return revalidateAutomationManagement()
+        },
         (mutationError) => {
           setMutationErrorMessage(
             mutationError instanceof AutomationApiError && mutationError.code === 'AutomationTemplatePreviewStale'
@@ -238,6 +242,7 @@ export function AutomationManagementPanelContainer({
       webhooks={data?.webhooks ?? []}
       workflowTargets={data?.workflowTargets ?? []}
       onRefresh={async () => {
+        setOlderExecutions(undefined)
         await mutate()
       }}
       onCreateRule={canManage ? (input) => runMutation(

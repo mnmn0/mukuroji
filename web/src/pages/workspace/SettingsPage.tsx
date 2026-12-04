@@ -84,7 +84,7 @@ export function SettingsPage() {
 
   return (
     <WorkspaceRouteContent>
-      <div className="grid gap-6 px-[clamp(20px,3vw,34px)] py-5 min-[981px]:grid-cols-[220px_minmax(0,1fr)]">
+      <div className="grid gap-6 px-[clamp(20px,3vw,34px)] py-5 min-[1280px]:grid-cols-[220px_minmax(0,1fr)]">
         <SettingsSectionNav groups={groups} t={t} />
         <div className="grid min-w-0 gap-10">
         <SettingsGroupSection group={personalGroup} t={t}>

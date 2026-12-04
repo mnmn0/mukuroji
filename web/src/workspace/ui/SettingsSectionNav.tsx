@@ -73,14 +73,14 @@ export function SettingsSectionNav({ groups, t }: SettingsSectionNavProps) {
   return (
     <nav
       aria-label={t('workspace.settings.section.aria')}
-      className="min-w-0 min-[981px]:sticky min-[981px]:top-4 min-[981px]:max-h-[calc(100vh-2rem)] min-[981px]:self-start min-[981px]:overflow-y-auto"
+      className="min-w-0 min-[1280px]:sticky min-[1280px]:top-4 min-[1280px]:max-h-[calc(100vh-2rem)] min-[1280px]:self-start min-[1280px]:overflow-y-auto"
       data-testid="settings-section-nav"
     >
-      <ul className="grid gap-4 max-[980px]:-mx-1 max-[980px]:flex max-[980px]:gap-2 max-[980px]:overflow-x-auto max-[980px]:px-1 max-[980px]:pb-1">
+      <ul className="grid gap-4 max-[1279px]:-mx-1 max-[1279px]:flex max-[1279px]:gap-2 max-[1279px]:overflow-x-auto max-[1279px]:px-1 max-[1279px]:pb-1">
         {groups.map((group) => (
-          <li className="min-w-0 max-[980px]:flex-none" key={group.section}>
+          <li className="min-w-0 max-[1279px]:flex-none" key={group.section}>
             <Link
-              className="flex min-h-[44px] items-center gap-2 rounded-lg px-3 text-sm font-semibold text-[var(--workbench-text)] hover:bg-[var(--workbench-surface-muted)] focus-visible:outline-2 focus-visible:outline-offset-2 max-[980px]:border max-[980px]:border-[var(--workbench-border-strong)] max-[980px]:bg-surface"
+              className="flex min-h-[44px] items-center gap-2 rounded-lg px-3 text-sm font-semibold text-[var(--workbench-text)] hover:bg-[var(--workbench-surface-muted)] focus-visible:outline-2 focus-visible:outline-offset-2 max-[1279px]:border max-[1279px]:border-[var(--workbench-border-strong)] max-[1279px]:bg-surface"
               data-testid={`settings-section-${group.section}`}
               to={`#${settingsSectionAnchorId(group.section)}`}
             >
@@ -90,7 +90,7 @@ export function SettingsSectionNav({ groups, t }: SettingsSectionNavProps) {
             {group.panels.length > 0 ? (
               <ul
                 aria-label={t(settingsSectionLabelKeys[group.section])}
-                className="mt-1 grid gap-0.5 border-l border-[var(--workbench-border)] pl-2 max-[980px]:hidden"
+                className="mt-1 grid gap-0.5 border-l border-[var(--workbench-border)] pl-2 max-[1279px]:hidden"
               >
                 {group.panels.map((panel) => (
                   <li key={panel}>

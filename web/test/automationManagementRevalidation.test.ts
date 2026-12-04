@@ -1,5 +1,6 @@
 import { describe, expect, test } from 'bun:test'
 import { deadLetterAutomationExecutionFixture } from '../src/automation/fixtures'
+import { isWorkItemConfigurationSettingsKey } from '../src/work-items/queries/useWorkItemConfigurations'
 import {
   isAutomationManagementKey,
   mergeOlderAutomationExecutions,
@@ -14,6 +15,13 @@ describe('isAutomationManagementKey', () => {
   test('leaves other caches alone', () => {
     expect(isAutomationManagementKey(['workspace-access', 'token'])).toBe(false)
     expect(isAutomationManagementKey('automation-management')).toBe(false)
+  })
+})
+
+describe('isWorkItemConfigurationSettingsKey', () => {
+  test('matches the settings configuration editor so a workflow template application refreshes it', () => {
+    expect(isWorkItemConfigurationSettingsKey(['work-item-configuration-settings', 'token', 'workspace', ''])).toBe(true)
+    expect(isWorkItemConfigurationSettingsKey(['automation-management', 'token'])).toBe(false)
   })
 })
 
