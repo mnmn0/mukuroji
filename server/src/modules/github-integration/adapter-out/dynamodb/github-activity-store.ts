@@ -25,6 +25,7 @@ import type {
   GitHubRecheckPosition,
   GitHubStoredActivity,
   GitHubStoredDocumentVersion,
+  GitHubStoredDocumentSummary,
 } from '../../application/ports'
 import { GITHUB_PULL_REQUEST_ACTIVITY_KIND_MAX } from '../../application/ports'
 import {
@@ -412,6 +413,34 @@ export class DynamoDbGitHubActivityStore implements GitHubActivityStore {
       items: rows.slice(0, options.limit).map((row) => parseStoredRow(row, workspaceId)),
       truncated: rows.length > options.limit,
     }
+  }
+
+  /**
+   * Lists the stored document copies of a repository without their text, with a projected query.
+   *
+   * @param workspaceId - Workspace.
+   * @param repositoryId - Repository.
+   * @returns The summaries; tombstones are left out.
+   */
+  async listRepositoryDocumentSummaries(workspaceId: string, repositoryId: string): Promise<GitHubStoredDocumentSummary[]> {
+    const summaries: GitHubStoredDocumentSummary[] = []
+    let startKey: Record<string, unknown> | undefined
+    do {
+      const result = await this.client.send(new QueryCommand({
+        TableName: this.tableName,
+        KeyConditionExpression: 'workspaceId = :workspaceId AND begins_with(recordKey, :prefix)',
+        ExpressionAttributeValues: { ':workspaceId': workspaceId, ':prefix': `${ITEM_PREFIX}${repositoryId}#document#` },
+        ExpressionAttributeNames: { '#path': 'path', '#repository': 'repository', '#url': 'url' },
+        ProjectionExpression: 'entryType, schemaVersion, itemId, #path, #repository, title, #url, authorLogin, updatedAt',
+        ...(startKey ? { ExclusiveStartKey: startKey } : {}),
+      })).catch((error: unknown) => storageFailure(error))
+      for (const row of result.Items ?? []) {
+        const summary = parseDocumentSummary(row)
+        if (summary) summaries.push(summary)
+      }
+      startKey = result.LastEvaluatedKey
+    } while (startKey)
+    return summaries
   }
 
   /**
@@ -842,6 +871,32 @@ export class InMemoryGitHubActivityStore implements GitHubActivityStore {
   }
 
   /**
+   * Lists the stored document copies of a repository without their text.
+   *
+   * @param workspaceId - Workspace.
+   * @param repositoryId - Repository.
+   * @returns The summaries.
+   */
+  async listRepositoryDocumentSummaries(workspaceId: string, repositoryId: string): Promise<GitHubStoredDocumentSummary[]> {
+    const summaries: GitHubStoredDocumentSummary[] = []
+    for (const [key, stored] of this.items) {
+      if (!key.startsWith(`${workspaceId}\0`) || stored.kind !== 'record') continue
+      const { record } = stored
+      if (record.repositoryId !== repositoryId || record.itemType !== 'document' || record.path === undefined) continue
+      summaries.push({
+        itemId: record.itemId,
+        repository: record.repository,
+        path: record.path,
+        title: record.title,
+        url: record.url,
+        ...(record.authorLogin === undefined ? {} : { authorLogin: record.authorLogin }),
+        updatedAt: record.updatedAt,
+      })
+    }
+    return summaries
+  }
+
+  /**
    * Lists every stored document of a repository.
    *
    * @param workspaceId - Workspace.
@@ -1032,6 +1087,27 @@ function indexRow(workspaceId: string, recordKey: string, record: GitHubActivity
     itemType: record.itemType,
     itemId: record.itemId,
   }
+}
+
+/**
+ * Parses a projected document row, leaving out tombstones.
+ *
+ * @param row - Projected row.
+ * @returns The summary, or `undefined` for a tombstone.
+ */
+function parseDocumentSummary(row: Record<string, unknown>): GitHubStoredDocumentSummary | undefined {
+  // A tombstone of another schema version is not trusted to mean the document was removed.
+  if (row.schemaVersion !== SCHEMA_VERSION) throw corrupt()
+  if (row.entryType === TOMBSTONE_TYPE) return undefined
+  const { itemId, path, repository, title, url, authorLogin, updatedAt } = row
+  if (
+    row.entryType !== ACTIVITY_TYPE || row.schemaVersion !== SCHEMA_VERSION || typeof itemId !== 'string' ||
+    typeof path !== 'string' || typeof repository !== 'string' || typeof title !== 'string' || typeof url !== 'string' ||
+    !isUtcTime(updatedAt) || !optional(authorLogin, (value) => typeof value === 'string')
+  ) {
+    throw corrupt()
+  }
+  return { itemId, path, repository, title, url, updatedAt, ...(typeof authorLogin === 'string' ? { authorLogin } : {}) }
 }
 
 /**
