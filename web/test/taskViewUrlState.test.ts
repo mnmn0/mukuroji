@@ -236,12 +236,12 @@ describe('task view URL state', () => {
     })
 
     const destination = preserveTaskViewUrlState(
-      '/projects/refero/issues?teamId=core-team&issueId=new-item&view=stale&view.v=0#details',
+      '/projects/refero/plan?teamId=core-team&issueId=new-item&view=stale&view.v=0#details',
       current,
     )
     const parsedDestination = new URL(destination, 'https://mukuroji.invalid')
 
-    expect(parsedDestination.pathname).toBe('/projects/refero/issues')
+    expect(parsedDestination.pathname).toBe('/projects/refero/plan')
     expect(parsedDestination.hash).toBe('#details')
     expect(parsedDestination.searchParams.get('teamId')).toBe('core-team')
     expect(parsedDestination.searchParams.get('issueId')).toBe('new-item')

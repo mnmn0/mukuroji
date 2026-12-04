@@ -9,6 +9,7 @@ import { loadPageWithReload } from './staleChunkReload'
 import { WorkspaceCommandMenuLayout } from '../commands/ui/WorkspaceCommandMenu'
 import { WorkspaceRoute } from '../workspace/ui/WorkspaceRoute'
 import { WorkspaceRouteProvider } from '../workspace/ui/WorkspaceRouteProvider'
+import { ProjectTabsLayout } from '../pages/workspace/ProjectTabsLayout'
 
 /**
  * Loads a page when its route first matches, so each page ships in its own chunk instead of the
@@ -20,6 +21,10 @@ import { WorkspaceRouteProvider } from '../workspace/ui/WorkspaceRouteProvider'
 function lazyPage(load: () => Promise<ComponentType>): LazyRouteFunction<RouteObject> {
   return async () => ({ Component: await loadPageWithReload(load) })
 }
+
+/** Page of a Project tab that has not been built yet. */
+const projectTabPlaceholder = lazyPage(async () =>
+  (await import('../pages/workspace/ProjectTabPlaceholderPage')).ProjectTabPlaceholderPage)
 
 /**
  * Route definitions for the complete application.
@@ -137,6 +142,10 @@ export const appRoutes: RouteObject[] = [
                     lazy: lazyPage(async () => (await import('../pages/workspace/TeamMembersPage')).TeamMembersPage),
                   },
                   {
+                    path: '/teams/:teamId/tasks',
+                    lazy: lazyPage(async () => (await import('../pages/workspace/TeamTasksPage')).TeamTasksPage),
+                  },
+                  {
                     path: '/teams/:teamId/triage',
                     lazy: lazyPage(async () => (await import('../pages/workspace/TeamTriagePage')).TeamTriagePage),
                   },
@@ -229,12 +238,24 @@ export const appRoutes: RouteObject[] = [
                     lazy: lazyPage(async () => (await import('../pages/workspace/TeamIssuePage')).TeamIssuePage),
                   },
                   {
-                    path: '/projects/:projectId/overview',
-                    lazy: lazyPage(async () => (await import('../pages/workspace/ProjectOverviewPage')).ProjectOverviewPage),
-                  },
-                  {
-                    path: '/projects/:projectId/issues',
-                    lazy: lazyPage(async () => (await import('../pages/workspace/TaskPage')).TaskPage),
+                    path: '/projects/:projectId',
+                    element: <ProjectTabsLayout />,
+                    children: [
+                      {
+                        path: 'overview',
+                        lazy: lazyPage(async () => (await import('../pages/workspace/ProjectOverviewPage')).ProjectOverviewPage),
+                      },
+                      {
+                        path: 'plan',
+                        lazy: lazyPage(async () => (await import('../pages/workspace/TaskPage')).TaskPage),
+                      },
+                      { path: 'records', lazy: projectTabPlaceholder },
+                      { path: 'documents', lazy: projectTabPlaceholder },
+                      { path: 'weekly-report', lazy: projectTabPlaceholder },
+                      { path: 'budget', lazy: projectTabPlaceholder },
+                      { path: 'deliverables', lazy: projectTabPlaceholder },
+                      { path: 'members', lazy: projectTabPlaceholder },
+                    ],
                   },
                 ],
               },

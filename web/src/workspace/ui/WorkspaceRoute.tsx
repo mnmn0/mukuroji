@@ -175,8 +175,12 @@ const reportsRouteMetadata: WorkspaceRouteMetadata = {
   customHeader: true,
   titleKey: 'workspace.reports.title',
 }
+const teamTasksRouteMetadata: WorkspaceRouteMetadata = {
+  activeTeamViewId: 'tasks',
+  titleKey: 'plan.title',
+}
 const teamIssuesRouteMetadata: WorkspaceRouteMetadata = {
-  activeTeamViewId: 'issues',
+  activeTeamViewId: 'tasks',
   customHeader: true,
   titleKey: 'issues.title',
 }
@@ -200,11 +204,8 @@ const teamDecisionLogRouteMetadata: WorkspaceRouteMetadata = {
   activeTeamViewId: 'decisions',
   titleKey: 'projects.decisionLog.team.title',
 }
-const projectIssuesRouteMetadata: WorkspaceRouteMetadata = {
+const projectTabRouteMetadata: WorkspaceRouteMetadata = {
   customHeader: true,
-  titleKey: 'workspace.myTasks.title',
-}
-const projectOverviewRouteMetadata: WorkspaceRouteMetadata = {
   titleKey: 'projects.overview.title',
 }
 const emptySessionErrors: readonly unknown[] = []
@@ -319,7 +320,7 @@ function WorkspaceRouteShell({
   const mobileTasksTeamId = metadata?.activeTeamId ?? activeProjectTeamId ?? activeTeam?.id ?? workspace.teams[0]?.id
   const mobileTabLinks: Partial<Record<MobileTabId, string>> = {
     home: workspaceNavPaths.home,
-    tasks: mobileTasksTeamId ? createTeamViewPath(mobileTasksTeamId, 'issues') : undefined,
+    tasks: mobileTasksTeamId ? createTeamViewPath(mobileTasksTeamId, 'tasks') : undefined,
     projects: createProjectsPath(),
   }
   const onArchiveTeam = workspace.onArchiveTeam
@@ -777,6 +778,15 @@ function resolveWorkspaceRouteMetadata(
     }
   }
 
+  const teamTasksMatch = matchPath('/teams/:teamId/tasks', pathname)
+
+  if (teamTasksMatch?.params.teamId) {
+    return {
+      ...teamTasksRouteMetadata,
+      activeTeamId: decodeWorkspaceRouteParameter(teamTasksMatch.params.teamId),
+    }
+  }
+
   const teamIssuesMatch = matchPath('/teams/:teamId/issues', pathname)
 
   if (teamIssuesMatch?.params.teamId) {
@@ -831,26 +841,14 @@ function resolveWorkspaceRouteMetadata(
     }
   }
 
-  const projectIssuesMatch = matchPath('/projects/:projectId/issues', pathname)
+  const projectTabMatch = matchPath('/projects/:projectId/:tab', pathname)
 
-  if (projectIssuesMatch?.params.projectId) {
+  if (projectTabMatch?.params.projectId) {
     const teamId = new URLSearchParams(search).get('teamId')
 
     return {
-      ...projectIssuesRouteMetadata,
-      activeProjectId: decodeWorkspaceRouteParameter(projectIssuesMatch.params.projectId),
-      activeProjectTeamId: teamId ?? null,
-    }
-  }
-
-  const projectOverviewMatch = matchPath('/projects/:projectId/overview', pathname)
-
-  if (projectOverviewMatch?.params.projectId) {
-    const teamId = new URLSearchParams(search).get('teamId')
-
-    return {
-      ...projectOverviewRouteMetadata,
-      activeProjectId: decodeWorkspaceRouteParameter(projectOverviewMatch.params.projectId),
+      ...projectTabRouteMetadata,
+      activeProjectId: decodeWorkspaceRouteParameter(projectTabMatch.params.projectId),
       activeProjectTeamId: teamId ?? null,
     }
   }
@@ -968,7 +966,7 @@ function resolveMobileTab(
 ): MobileTabId | undefined {
   if (pathname === '/search') return 'search'
   if (metadata?.activeNavId === 'home') return 'home'
-  if (metadata?.activeTeamViewId === 'issues') return 'tasks'
+  if (metadata?.activeTeamViewId === 'tasks') return 'tasks'
   if (metadata?.activeProjectId || pathname === createProjectsPath()) return 'projects'
   return undefined
 }

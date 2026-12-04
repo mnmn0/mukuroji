@@ -3111,7 +3111,7 @@ describe('annotation resolution and project file approval', () => {
     )
     expect(requestedEvent).toMatchObject({
       entityType: 'project',
-      metadata: { deepLink: '/projects/refero/issues' },
+      metadata: { deepLink: '/projects/refero/plan?teamId=core' },
     })
   })
 
