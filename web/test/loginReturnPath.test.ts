@@ -38,10 +38,10 @@ describe('resolveSafeLoginReturnPath', () => {
     ).toBe('/teams/core-team/issues?issueId=issue-34#activity')
     expect(
       resolveSafeLoginReturnPath(
-        '/projects/project-1/issues?teamId=core-team&issueId=34',
+        '/projects/project-1/plan?teamId=core-team&issueId=34',
       ),
     ).toBe(
-      '/projects/project-1/issues?teamId=core-team&issueId=34',
+      '/projects/project-1/plan?teamId=core-team&issueId=34',
     )
   })
 
