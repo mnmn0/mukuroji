@@ -401,7 +401,8 @@ function listSettingsGroups(available: SettingsPanelAvailability): SettingsGroup
   }
   groups.push({
     section: 'workspace',
-    readOnly: !available.workspaceConfiguration,
+    // Month-end close can be granted on its own, so it alone makes the group editable.
+    readOnly: !available.workspaceConfiguration && !available.workspaceTimePeriods,
     panels: keep([
       'enterprise-security',
       signedIn && 'members',

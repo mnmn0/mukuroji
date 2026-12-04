@@ -7,6 +7,7 @@ import {
   createWorkCalendarDraft,
   removeWorkCalendarHoliday,
   setWorkCalendarWeekday,
+  setWorkCalendarWeekdayInheritance,
   toWorkCalendarOverrides,
 } from '../src/workspace/model/workCalendarDraft'
 import { WorkCalendarPanel } from '../src/workspace/ui/WorkCalendarPanel'
@@ -85,6 +86,13 @@ describe('Team and Project calendars', () => {
     expect(readWorkCalendarResponse({ ...teamResponse, canManage: 'yes' })).toBeUndefined()
     expect(readWorkCalendarChangeImpact(impact)).toEqual(impact)
     expect(readWorkCalendarChangeImpact({ ...impact, changedCount: -1 })).toBeUndefined()
+  })
+
+  test('leaving inherited weekdays starts from the weekdays inherited now', () => {
+    const draft = createWorkCalendarDraft(teamResponse)
+    const own = setWorkCalendarWeekdayInheritance(draft, false, ['monday', 'tuesday', 'saturday'])
+    expect(own).toMatchObject({ inheritWorkingWeekdays: false, workingWeekdays: ['monday', 'tuesday', 'saturday'] })
+    expect(setWorkCalendarWeekdayInheritance(own, true, ['monday'])).toMatchObject({ inheritWorkingWeekdays: true })
   })
 
   test('edits the inherited and overridden rules of a calendar', () => {

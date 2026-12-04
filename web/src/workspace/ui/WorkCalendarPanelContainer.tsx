@@ -63,9 +63,10 @@ export function WorkCalendarPanelContainer({ accessToken, locale, teams }: WorkC
   const ownDraft = draftState && draftState.scope === scope?.value ? draftState : undefined
   const draft = calendar ? ownDraft?.value ?? createWorkCalendarDraft(calendar) : undefined
   const baseRevision = ownDraft?.baseRevision ?? calendar?.calendar?.revision ?? 0
-  // A preview stands only for the calendar and revision it was made from: a scope that falls back
-  // to another Team, or a reloaded revision under an unedited draft, hides it and blocks the save.
-  const previewTarget = `${scope?.value ?? ''}@${baseRevision}`
+  // A preview stands only for the calendar, revision and inherited rules it was made from: a scope
+  // that falls back to another Team, a reloaded revision under an unedited draft, or a Workspace
+  // calendar saved on the same page since then hides it and blocks the save until a new preview.
+  const previewTarget = `${scope?.value ?? ''}@${baseRevision}@${JSON.stringify(calendar?.inheritedPolicy ?? null)}`
   const [previewedTarget, setPreviewedTarget] = useState<string>()
   const impact = previewedTarget === previewTarget ? change.impact : undefined
 

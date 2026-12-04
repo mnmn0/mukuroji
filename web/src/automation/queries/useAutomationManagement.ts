@@ -4,7 +4,10 @@ import {
   loadAutomationManagementData,
   type AutomationManagementData,
 } from '../managementData'
-import { loadOwnedAutomationExecutions } from './loadOwnedAutomationExecutions'
+import {
+  loadOwnedAutomationExecutions,
+  type OwnedAutomationExecutionPage,
+} from './loadOwnedAutomationExecutions'
 
 /** Management data with the cursor where the Team's run search continues. */
 export type TeamAwareAutomationManagementData = AutomationManagementData & {
@@ -83,20 +86,23 @@ async function loadTeamAutomationManagementData(
 }
 
 /**
- * Continues the search for older runs of the Team and appends them to the loaded data.
+ * Adds a page of older Team runs to the management data, keeping everything else as it is now.
  *
- * @param accessToken - Automation API access token.
- * @param ownerTeamId - Team whose runs are collected.
- * @param data - Loaded Team management data that carries the continuation cursor.
- * @returns The data with the older runs appended and the next cursor, if any.
+ * The page is applied to the cache value at the time it arrives, so definitions refreshed while it
+ * was loading are kept. When the history was reloaded meanwhile, the cursor no longer matches and
+ * the page is dropped; the newer first page and its own cursor stay.
+ *
+ * @param data - Management data currently in the cache.
+ * @param cursor - Cursor the page was loaded from.
+ * @param page - Older runs found from that cursor.
+ * @returns Management data with the new runs appended and the next cursor.
  */
-export async function loadMoreOwnedAutomationExecutions(
-  accessToken: string,
-  ownerTeamId: string,
+export function appendOwnedAutomationExecutions(
   data: TeamAwareAutomationManagementData,
-): Promise<TeamAwareAutomationManagementData> {
-  if (!data.executionsNextCursor) return data
-  const page = await loadOwnedAutomationExecutions(accessToken, ownerTeamId, data.executionsNextCursor)
+  cursor: string,
+  page: OwnedAutomationExecutionPage,
+): TeamAwareAutomationManagementData {
+  if (data.executionsNextCursor !== cursor) return data
   const seen = new Set(data.executions.map((execution) => execution.id))
   return {
     ...data,

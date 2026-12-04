@@ -14,6 +14,7 @@ import {
   canAddWorkCalendarHoliday,
   removeWorkCalendarHoliday,
   setWorkCalendarWeekday,
+  setWorkCalendarWeekdayInheritance,
   type WorkCalendarDraft,
   type WorkCalendarPublicHolidayChoice,
 } from '../model/workCalendarDraft'
@@ -151,7 +152,11 @@ export function WorkCalendarPanel(props: WorkCalendarPanelProps) {
                 checked={draft.inheritWorkingWeekdays}
                 data-testid="work-calendar-inherit-weekdays"
                 disabled={readOnly}
-                onChange={(event) => props.onDraftChange({ ...draft, inheritWorkingWeekdays: event.target.checked })}
+                onChange={(event) => props.onDraftChange(setWorkCalendarWeekdayInheritance(
+                  draft,
+                  event.target.checked,
+                  calendar.inheritedPolicy.workingWeekdays,
+                ))}
                 type="checkbox"
               />
               {t('workspace.workCalendar.inheritWeekdays')}

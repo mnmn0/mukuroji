@@ -36,8 +36,9 @@ import {
   updateRecurringWork,
 } from '../api'
 import { runAutomationManagementMutation } from '../mutations/runAutomationManagementMutation'
+import { loadOwnedAutomationExecutions } from '../queries/loadOwnedAutomationExecutions'
 import {
-  loadMoreOwnedAutomationExecutions,
+  appendOwnedAutomationExecutions,
   useAutomationManagement,
   useRevalidateAutomationManagement,
 } from '../queries/useAutomationManagement'
@@ -136,10 +137,13 @@ export function AutomationManagementPanelContainer({
     setBusyOperation('execution:load-more')
     setMutationErrorMessage(undefined)
     try {
+      const cursor = loadedData?.executionsNextCursor
+      if (!cursor) return
+      // The page is loaded first and then added to the cache value of that moment, so definitions
+      // refreshed by a save elsewhere on the page meanwhile are not replaced by an older snapshot.
+      const page = await loadOwnedAutomationExecutions(accessToken, teamId, cursor)
       await mutate(
-        async (current) => current
-          ? await loadMoreOwnedAutomationExecutions(accessToken, teamId, current)
-          : current,
+        (current) => current ? appendOwnedAutomationExecutions(current, cursor, page) : current,
         { revalidate: false },
       )
     } catch (loadError) {
