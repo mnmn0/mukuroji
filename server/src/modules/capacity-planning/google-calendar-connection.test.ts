@@ -247,6 +247,27 @@ describe('GoogleCalendarConnectionService', () => {
     expect((await fixture.repository.get('workspace-1', 'member-1')).credential).toBeDefined()
     expect(fixture.calls.filter((call) => call.startsWith('revoke:'))).toEqual([])
   })
+
+  test('keeps the events of an account connected again while the disconnect was being saved', async () => {
+    const fixture = createFixture()
+    const entry = (id: string) => ({ id, source: 'google-calendar' as const, title: '休暇', detectedBy: 'keyword' as const, span: { kind: 'all-day' as const, fromDate: '2026-08-04', toDate: '2026-08-04' } })
+    await fixture.service.complete('workspace-1', 'member-1', { state: await begin(fixture.service), code: 'code-1' }, Date.now() + 1_000)
+    await fixture.timeOff.replaceSource('workspace-1', 'member-1', 'google-calendar', { status: 'connected', entries: [entry('old')], startedAt: '2026-07-31T23:00:00.000Z' })
+    const save = fixture.repository.save.bind(fixture.repository)
+    let raced = false
+    spyOn(fixture.repository, 'save').mockImplementation(async (record, expectedRevision) => {
+      await save(record, expectedRevision)
+      if (raced || record.credential || record.pending) return
+      raced = true
+      // The emptied record is saved, but its answer is slow: another tab connects and reads.
+      await fixture.service.complete('workspace-1', 'member-1', { state: await begin(fixture.service), code: 'code-2' }, Date.now() + 1_000)
+      await fixture.timeOff.replaceSource('workspace-1', 'member-1', 'google-calendar', { status: 'connected', entries: [entry('new')], startedAt: '2026-08-01T00:00:30.000Z' })
+    })
+
+    await fixture.service.disconnect('workspace-1', 'member-1', Date.now() + 1_000)
+
+    expect((await fixture.timeOff.getMine('workspace-1', 'member-1')).entries.map((item) => item.id)).toEqual(['new'])
+  })
 })
 
 describe('GoogleCalendarTimeOffReader', () => {
