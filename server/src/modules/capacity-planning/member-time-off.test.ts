@@ -121,7 +121,7 @@ describe('MemberTimeOffService', () => {
   test('writes nothing when a read finds a never-connected calendar', async () => {
     const service = createService()
 
-    await service.forgetSource('workspace-1', 'member-1', 'google-calendar', '2026-08-01T00:00:10.000Z')
+    await service.forgetSource('workspace-1', 'member-1', 'google-calendar', { notConnectedSince: '2026-08-01T00:00:10.000Z' })
 
     expect((await service.getMine('workspace-1', 'member-1')).revision).toBe(0)
   })
@@ -130,7 +130,7 @@ describe('MemberTimeOffService', () => {
     const service = createService()
     await service.replaceSource('workspace-1', 'member-1', 'google-calendar', { status: 'connected', entries: [allDay('new', '2026-08-04')], startedAt: '2026-08-01T00:00:30.000Z' })
 
-    await service.forgetSource('workspace-1', 'member-1', 'google-calendar', '2026-08-01T00:00:10.000Z')
+    await service.forgetSource('workspace-1', 'member-1', 'google-calendar', { notConnectedSince: '2026-08-01T00:00:10.000Z' })
 
     expect((await service.getMine('workspace-1', 'member-1')).entries.map((entry) => entry.id)).toEqual(['new'])
   })
