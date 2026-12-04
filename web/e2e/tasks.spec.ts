@@ -11761,7 +11761,7 @@ test.describe('authenticated task page', () => {
     const satoRow = page.getByTestId('team-member-row-sato-example-com')
 
     await expect(demoRow).toContainText('Demo User')
-    await expect(demoRow).toContainText('manager')
+    await expect(demoRow).toContainText('マネージャー')
     await expect(demoRow).toContainText('Refero')
     await expect(demoRow).toContainText('プロダクトロードマップ')
     await expect(satoRow).toContainText('佐藤 花子')
@@ -11773,7 +11773,7 @@ test.describe('authenticated task page', () => {
     await expect(page.getByTestId('team-member-row-sato-example-com')).toHaveCount(0)
 
     await page.getByTestId('team-members-role-filter').selectOption('viewer')
-    await expect(page.getByTestId('team-member-row-viewer2-example-com')).toContainText('viewer')
+    await expect(page.getByTestId('team-member-row-viewer2-example-com')).toContainText('閲覧者')
 
     await page.getByTestId('team-member-project-viewer2-example-com-product-roadmap').click()
     // Opening a Project from a Team view starts at its overview (#341).
