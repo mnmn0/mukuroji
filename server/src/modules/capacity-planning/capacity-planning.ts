@@ -2325,7 +2325,16 @@ function bucketFor(
   return { fromDate: week.from, toDate: week.to }
 }
 
-/** Finds the UTC instant corresponding to local midnight, including DST changes. */
+/**
+ * Finds the first instant of a local date, including DST changes. On a date whose 00:00 does not
+ * exist because the clocks jump forward at midnight, the date starts at the first wall-clock time
+ * after the jump.
+ *
+ * @param date - Local date.
+ * @param timeZone - IANA time zone.
+ * @param cache - Per-snapshot formatter cache.
+ * @returns The UTC instant the local date starts at.
+ */
 function resolveLocalDateStart(date: string, timeZone: string, cache: DateTimeFormatterCache): number {
   const cacheKey = `${timeZone}\0${date}`
   const cached = cache.midnight.get(cacheKey)
@@ -2338,7 +2347,33 @@ function resolveLocalDateStart(date: string, timeZone: string, cache: DateTimeFo
       return candidate
     }
   }
-  throw new CapacityPlanningError(400, 'InvalidTimeZoneBoundary', 'The local date boundary could not be resolved.')
+  const start = resolveFirstInstantOfDate(date, guess, timeZone, cache)
+  cache.midnight.set(cacheKey, start)
+  return start
+}
+
+/**
+ * Finds the earliest minute whose local date is the given date, for a date without a local 00:00.
+ *
+ * @param date - Local date.
+ * @param guess - The date's 00:00 read as UTC.
+ * @param timeZone - IANA time zone.
+ * @param cache - Per-snapshot formatter cache.
+ * @returns The UTC instant the local date starts at.
+ */
+function resolveFirstInstantOfDate(date: string, guess: number, timeZone: string, cache: DateTimeFormatterCache): number {
+  let before = guess - 15 * 60 * 60_000
+  let after = guess + 15 * 60 * 60_000
+  if (localDateAt(before, timeZone, cache) >= date || localDateAt(after, timeZone, cache) < date) {
+    throw new CapacityPlanningError(400, 'InvalidTimeZoneBoundary', 'The local date boundary could not be resolved.')
+  }
+  // Local dates only grow with time, so the first minute of the date lies between the two bounds.
+  while (after - before > 60_000) {
+    const middle = before + Math.floor((after - before) / 120_000) * 60_000
+    if (localDateAt(middle, timeZone, cache) >= date) after = middle
+    else before = middle
+  }
+  return after
 }
 
 /** Caches timezone formatters and resolved local-midnight instants for one snapshot. */
