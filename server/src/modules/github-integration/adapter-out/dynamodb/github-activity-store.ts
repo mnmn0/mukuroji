@@ -1096,6 +1096,8 @@ function indexRow(workspaceId: string, recordKey: string, record: GitHubActivity
  * @returns The summary, or `undefined` for a tombstone.
  */
 function parseDocumentSummary(row: Record<string, unknown>): GitHubStoredDocumentSummary | undefined {
+  // A tombstone of another schema version is not trusted to mean the document was removed.
+  if (row.schemaVersion !== SCHEMA_VERSION) throw corrupt()
   if (row.entryType === TOMBSTONE_TYPE) return undefined
   const { itemId, path, repository, title, url, authorLogin, updatedAt } = row
   if (

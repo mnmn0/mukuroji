@@ -31,21 +31,43 @@ function dismissalKey(scope: Pick<ProjectDecisionLogScope, 'teamId' | 'projectId
 }
 
 /**
- * Reads the dismissals map of a stored row.
+ * Tells whether a value is an ISO time exactly as `Date#toISOString` writes it, so a date that
+ * does not exist, such as February 30, is refused rather than rolled over.
+ *
+ * @param value - Stored value.
+ * @returns Whether it is a valid stored time.
+ */
+function isStoredTime(value: unknown): value is string {
+  if (typeof value !== 'string') return false
+  const time = Date.parse(value)
+  return !Number.isNaN(time) && new Date(time).toISOString() === value
+}
+
+/**
+ * Reads the dismissals map of a stored row, refusing a row that belongs to another scope or holds
+ * values the store never writes.
  *
  * @param row - Raw row, or `undefined`.
+ * @param scope - Team and Project the row was read for.
  * @returns Dismissal time by candidate ID, and the row revision (0 without a row).
  * @throws ProjectDataError 502 for a malformed row.
  */
-function readDismissals(row: Record<string, unknown> | undefined): { dismissals: Map<string, string>, revision: number } {
+function readDismissals(
+  row: Record<string, unknown> | undefined,
+  scope: Pick<ProjectDecisionLogScope, 'teamId' | 'projectId'>,
+): { dismissals: Map<string, string>, revision: number } {
   if (!row) return { dismissals: new Map(), revision: 0 }
   const { dismissals, revision } = row
-  // A row of another schema version is not read as this one, nor rewritten over.
+  // A row of another schema version or scope is not read as this one, nor rewritten over.
   if (
     row.entryType !== ENTRY_TYPE ||
     row.schemaVersion !== SCHEMA_VERSION ||
+    row.teamId !== scope.teamId ||
+    row.projectId !== scope.projectId ||
     typeof revision !== 'number' ||
-    !Number.isInteger(revision) ||
+    !Number.isSafeInteger(revision) ||
+    revision < 1 ||
+    !isStoredTime(row.updatedAt) ||
     typeof dismissals !== 'object' ||
     dismissals === null ||
     Array.isArray(dismissals)
@@ -54,10 +76,21 @@ function readDismissals(row: Record<string, unknown> | undefined): { dismissals:
   }
   const map = new Map<string, string>()
   for (const [id, at] of Object.entries(dismissals)) {
-    if (!isProjectDecisionCandidateId(id) || typeof at !== 'string') throw corruptRow()
+    if (!isProjectDecisionCandidateId(id) || !isStoredTime(at)) throw corruptRow()
     map.set(id, at)
   }
   return { dismissals: map, revision }
+}
+
+/**
+ * Lists the dismissals still in force.
+ *
+ * @param dismissals - Dismissal time by candidate ID.
+ * @param keepAfter - ISO time before which a dismissal has lapsed.
+ * @returns IDs dismissed at or after `keepAfter`.
+ */
+function activeDismissals(dismissals: ReadonlyMap<string, string>, keepAfter: string) {
+  return new Set([...dismissals].filter(([, at]) => at >= keepAfter).map(([id]) => id))
 }
 
 /**
@@ -154,13 +187,14 @@ export class DynamoDbProjectDecisionCandidateDismissalStore implements ProjectDe
   }
 
   /**
-   * Reads the dismissed candidate IDs of a Project.
+   * Reads the dismissed candidate IDs of a Project that are still in force.
    *
    * @param scope - Team and Project.
+   * @param keepAfter - ISO time before which a dismissal has lapsed.
    * @returns Dismissed IDs.
    */
-  async listDismissedCandidateIds(scope: ProjectDecisionLogScope): Promise<Set<string>> {
-    return new Set((await this.read(scope, false)).dismissals.keys())
+  async listDismissedCandidateIds(scope: ProjectDecisionLogScope, keepAfter: string): Promise<Set<string>> {
+    return activeDismissals((await this.read(scope, false)).dismissals, keepAfter)
   }
 
   /**
@@ -236,7 +270,7 @@ export class DynamoDbProjectDecisionCandidateDismissalStore implements ProjectDe
         ConsistentRead: consistentRead,
       }))
       .catch((error: unknown) => storageFailure(error))
-    return readDismissals(row)
+    return readDismissals(row, scope)
   }
 }
 
@@ -246,13 +280,14 @@ export class InMemoryProjectDecisionCandidateDismissalStore implements ProjectDe
   private readonly rows = new Map<string, Map<string, string>>()
 
   /**
-   * Reads the dismissed candidate IDs of a Project.
+   * Reads the dismissed candidate IDs of a Project that are still in force.
    *
    * @param scope - Team and Project.
+   * @param keepAfter - ISO time before which a dismissal has lapsed.
    * @returns Dismissed IDs.
    */
-  async listDismissedCandidateIds(scope: ProjectDecisionLogScope): Promise<Set<string>> {
-    return new Set(this.rows.get(`${scope.workspaceId}\n${dismissalKey(scope)}`)?.keys())
+  async listDismissedCandidateIds(scope: ProjectDecisionLogScope, keepAfter: string): Promise<Set<string>> {
+    return activeDismissals(this.rows.get(`${scope.workspaceId}\n${dismissalKey(scope)}`) ?? new Map(), keepAfter)
   }
 
   /**

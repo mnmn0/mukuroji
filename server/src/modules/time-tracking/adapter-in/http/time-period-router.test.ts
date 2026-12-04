@@ -40,6 +40,8 @@ function createFixture(scope: { canManage: boolean; wholeTeam: boolean; workspac
     verifyProject: async () => {},
     verifyWorkItem: async () => undefined,
     createAuthorizationConditionChecks: () => [],
+    isWorkItemUnavailable: () => false,
+    listOwnWorkItemActions: async () => ({ actions: [], complete: true }),
     getTimeTracking: () => service,
     readJson: async (request) => await request.json(),
     mapError: (context, error) => {

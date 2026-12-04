@@ -163,6 +163,9 @@ export const workItemDependencies: WorkItemDependencies = {
   get weeklyReports() {
     return requireAppDependencies().workItems.weeklyReports
   },
+  get projectWeeklyReportForms() {
+    return requireAppDependencies().workItems.projectWeeklyReportForms
+  },
   get scheduleBaselines() {
     return requireAppDependencies().workItems.scheduleBaselines
   },
