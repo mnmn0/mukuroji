@@ -20,6 +20,8 @@ export type ProjectListViewProps = {
   hiddenProjectCount: number
   /** Teams whose Projects could not be read. */
   failedTeamNames: readonly string[]
+  /** Whether the health and update freshness of the Projects could not be read. */
+  planningFailed?: boolean | undefined
   /** Teams with more Projects than one list reads. */
   tooLargeTeamNames: readonly string[]
   /** Whether the Workspace has more Teams than the list reads. */
@@ -32,7 +34,7 @@ export type ProjectListViewProps = {
   t: (key: MessageKey) => string
   /** Changes the filter text. */
   onQueryChange: (query: string) => void
-  /** Reads the failed Teams again. */
+  /** Reads the failed Teams and the Planning snapshot again. */
   onRetry: () => void
   /** Archives a Project after confirmation; absent when the reader may not archive. */
   onArchiveProject?: ((row: ProjectListRow) => Promise<void>) | undefined
@@ -56,6 +58,7 @@ export function ProjectListView({
   onArchiveProject,
   onQueryChange,
   onRetry,
+  planningFailed = false,
   query,
   rows,
   t,
@@ -120,7 +123,7 @@ export function ProjectListView({
           {t('projects.list.tooManyTeams')}
         </p>
       ) : null}
-      {failedTeamNames.length > 0 || tooLargeTeamNames.length > 0 ? (
+      {failedTeamNames.length > 0 || tooLargeTeamNames.length > 0 || planningFailed ? (
         <div
           className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-[var(--workbench-warning-border)] bg-[var(--workbench-warning-surface)] px-4 py-3"
           data-testid="project-list-team-errors"
@@ -130,11 +133,12 @@ export function ProjectListView({
             {failedTeamNames.length > 0 ? (
               <p>{t('projects.list.failedTeams').replace('{teams}', failedTeamNames.join('、'))}</p>
             ) : null}
+            {planningFailed ? <p>{t('projects.list.planningFailed')}</p> : null}
             {tooLargeTeamNames.length > 0 ? (
               <p>{t('projects.list.tooLargeTeams').replace('{teams}', tooLargeTeamNames.join('、'))}</p>
             ) : null}
           </div>
-          {failedTeamNames.length > 0 ? (
+          {failedTeamNames.length > 0 || planningFailed ? (
             <button className="workbench-button-secondary min-h-[44px] px-4" onClick={onRetry} type="button">
               {t('workspace.error.retry')}
             </button>

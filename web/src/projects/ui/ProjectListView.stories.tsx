@@ -152,6 +152,16 @@ export const PartlyRead: Story = {
   },
 }
 
+/** Health and updates could not be read, so the list says its order may be incomplete and offers a retry. */
+export const PlanningFailed: Story = {
+  args: { planningFailed: true },
+  play: async ({ args, canvasElement }) => {
+    const canvas = within(canvasElement)
+    await userEvent.click(canvas.getByRole('button', { name: '再読み込み' }))
+    await expect(args.onRetry).toHaveBeenCalled()
+  },
+}
+
 /** The filter text matches no Project. */
 export const NoMatch: Story = {
   args: { query: '存在しない' },

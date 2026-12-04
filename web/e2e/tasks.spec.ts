@@ -10776,6 +10776,23 @@ test.describe('authenticated task page', () => {
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390)
   })
 
+  test('クイックアクセスの「すべて表示」ではクイックアクセスのプロジェクトだけを並べる', async ({ page }) => {
+    await page.route('**/api/projects/quick-access', async (route) => {
+      if (route.request().method() !== 'GET') return route.fallback()
+      await route.fulfill({ json: { items: [{ projectId: 'refero', teamId: 'core-team' }], revision: 1 } })
+    })
+    await page.goto('/projects?quickAccess=1')
+
+    const projectList = page.getByTestId('project-list')
+    await expect(page.getByRole('heading', { level: 1, name: 'クイックアクセスのプロジェクト' })).toBeVisible()
+    await expect(projectList.getByRole('link')).toHaveText(['Refero'])
+
+    await page.getByRole('link', { name: 'すべてのプロジェクトを表示' }).click()
+    await expect(page).toHaveURL('/projects')
+    await expect(page.getByRole('heading', { level: 1, name: 'プロジェクト' })).toBeVisible()
+    await expect.poll(() => projectList.getByRole('link').count()).toBeGreaterThan(1)
+  })
+
   test('プロジェクト一覧からプロジェクトをアーカイブできる', async ({ page }) => {
     await page.goto('/projects')
     const requestCounts = getMockRequestCounts(page)

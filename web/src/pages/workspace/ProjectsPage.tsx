@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useMemo } from 'react'
-import { useParams, useSearchParams } from 'react-router'
+import { useCallback, useEffect, useMemo, useRef } from 'react'
+import { Link, useParams, useSearchParams } from 'react-router'
 import {
   createPortfolioDashboardModel,
   listPortfolioDashboardErrors,
@@ -47,6 +47,14 @@ export function ProjectsPage() {
   const reads = usePortfolioDashboard(accessToken, teamIds, timeZone, workspace.softwareFactoryEnabled)
   const planning = usePlanningSnapshot(workspace.accessToken, workspace.canLoadWorkspaceData)
   const query = searchParams.get('q') ?? ''
+  const quickAccessValue = searchParams.get('quickAccess')
+  const quickAccessOnly = quickAccessValue === '1' || quickAccessValue === 'true'
+  const projectSignature = useMemo(
+    () => teams.map((team) => `${team.id}:${team.projects.map((project) => project.id).join(',')}`).join('\n'),
+    [teams],
+  )
+  const teamIdsKey = teamIds.join('\n')
+  const readProjectSignature = useRef({ teams: teamIdsKey, projects: projectSignature })
   const model = useMemo(
     () => createPortfolioDashboardModel({
       teams,
@@ -55,13 +63,26 @@ export function ProjectsPage() {
     }),
     [planning.data, reads.data, teams],
   )
-  const rows = useMemo(
-    () => createProjectListRows(model.rows, planning.data?.updateTargets),
-    [model.rows, planning.data?.updateTargets],
-  )
+  const { isProjectQuickAccess } = workspace
+  const rows = useMemo(() => {
+    const listRows = createProjectListRows(model.rows, planning.data?.updateTargets)
+    return quickAccessOnly
+      ? listRows.filter((row) => isProjectQuickAccess({ teamId: row.teamId, projectId: row.projectId }))
+      : listRows
+  }, [isProjectQuickAccess, model.rows, planning.data?.updateTargets, quickAccessOnly])
   const title = routeTeamId
     ? t('projects.directory.teamTitle').replace('{team}', teams[0]?.name ?? t('workspace.team.missing'))
-    : t('projects.list.title')
+    : t(quickAccessOnly ? 'projects.list.quickAccessTitle' : 'projects.list.title')
+  const { mutate: mutateReads } = reads
+
+  // The portfolio is keyed by Team only, so read it again when a Project is created or removed.
+  // A change of Teams already changes the key and reads it, so only same-Team changes reread.
+  useEffect(() => {
+    const previous = readProjectSignature.current
+    if (previous.projects === projectSignature) return
+    readProjectSignature.current = { teams: teamIdsKey, projects: projectSignature }
+    if (previous.teams === teamIdsKey) void mutateReads()
+  }, [mutateReads, projectSignature, teamIdsKey])
 
   useEffect(() => {
     document.title = `${title} | ${t('app.title')}`
@@ -81,6 +102,11 @@ export function ProjectsPage() {
     <>
       <header className="workbench-header flex-none px-[clamp(16px,3vw,32px)] pb-2 pt-6 max-[600px]:pt-4">
         <h1 className="workbench-title break-words text-page-title" id="project-list-title">{title}</h1>
+        {quickAccessOnly ? (
+          <Link className="mt-1 inline-flex min-h-[44px] items-center text-sm font-semibold text-[var(--workbench-primary-text)] underline-offset-4 hover:underline focus-visible:underline" to="/projects">
+            {t('projects.list.showAll')}
+          </Link>
+        ) : null}
       </header>
       <WorkspaceRouteContent
         isLoading={Boolean(accessToken && reads.data === undefined && !reads.error)}
@@ -103,6 +129,7 @@ export function ProjectsPage() {
                 }
               : undefined}
             onQueryChange={handleQueryChange}
+            planningFailed={Boolean(planning.error)}
             onRetry={() => {
               void reads.mutate()
               if (planning.error) void planning.mutate()
