@@ -443,6 +443,8 @@ export function createAgentTasks(api: AgentWorkItemApi, scope: AgentTaskScope) {
           requireAcceptanceCriteria: agentSettings.requireAcceptanceCriteria,
           acceptNewRuns: agentSettings.acceptNewRuns,
           ...(agentSettings.acceptanceCriteriaFieldId === undefined ? {} : { acceptanceCriteriaFieldId: agentSettings.acceptanceCriteriaFieldId }),
+          // Only the Projects that narrow their runtimes are listed; any other Project allows every runtime.
+          projectAllowedRuntimes: agentSettings.projectAllowedRuntimes,
         },
         brief: composeBrief(agentSettings, scope.assignedProjectId),
         projectCharter,

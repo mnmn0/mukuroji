@@ -510,6 +510,17 @@ const enterpriseRoutePermissionRules = [
     pathPattern: '/api/teams/:teamId/agent-settings',
     permission: 'teams.manage',
   },
+  {
+    method: 'GET',
+    pathPattern: '/api/teams/:teamId/projects/:projectId/agent-policy',
+    permission: 'projects.read',
+  },
+  // Only a Project manager saves the policy, which the route checks on top of this grant.
+  {
+    method: '*',
+    pathPattern: '/api/teams/:teamId/projects/:projectId/agent-policy',
+    permission: 'projects.manage',
+  },
   { method: 'GET', pathPattern: '/api/approvals*', permission: 'files.read' },
   { method: '*', pathPattern: '/api/approvals*', permission: 'files.approve' },
   {
