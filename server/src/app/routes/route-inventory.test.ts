@@ -9,8 +9,8 @@ test('preserves the complete HTTP method and canonical path inventory', () => {
     .map(({ method, path }) => `${method} ${path}`)
     .sort()
 
-  expect(inventory).toHaveLength(723)
-  expect(new Set(inventory).size).toBe(719)
+  expect(inventory).toHaveLength(732)
+  expect(new Set(inventory).size).toBe(728)
   expect(inventory).toContain('POST /api/client-errors')
   expect(inventory).toContain('GET /api/customers/project-links')
   expect(inventory).toContain('GET /api/v1/projects/:projectId/charter')
@@ -64,6 +64,7 @@ test('preserves the complete HTTP method and canonical path inventory', () => {
   expect(inventory).toContain('PATCH /api/teams/:teamId/workload/requests/:requestId')
   expect(inventory).toContain('GET /api/workload')
   expect(inventory).toContain('GET /api/time-tracking/my-timesheet')
+  expect(inventory).toContain('GET /api/time-tracking/my-candidates')
   expect(inventory).toContain('POST /api/time-tracking/my-timesheet/submit')
   expect(inventory).not.toContain('GET /api/dashboard/summary')
   expect(inventory).toContain('GET /api/work-items/keys/:key')
@@ -78,7 +79,16 @@ test('preserves the complete HTTP method and canonical path inventory', () => {
   expect(inventory).toContain('GET /api/teams/:teamId/decision-log')
   expect(inventory).toContain('GET /api/teams/:teamId/projects/:projectId/decision-log')
   expect(inventory).toContain('POST /api/teams/:teamId/projects/:projectId/decision-log/entries')
+  expect(inventory).toContain('GET /api/teams/:teamId/projects/:projectId/decision-candidates')
+  expect(inventory).toContain('POST /api/teams/:teamId/projects/:projectId/decision-candidates/:candidateId/dismiss')
   expect(inventory).toContain('PUT /api/teams/:teamId/projects/:projectId/decision-log/entries/:entryId')
+  // Project weekly report questions and the Workspace templates (ADR 0131).
+  expect(inventory).toContain('GET /api/teams/:teamId/projects/:projectId/weekly-report-form')
+  expect(inventory).toContain('PUT /api/teams/:teamId/projects/:projectId/weekly-report-form')
+  expect(inventory).toContain('GET /api/teams/:teamId/weekly-report-forms')
+  expect(inventory).toContain('GET /api/weekly-report-templates')
+  expect(inventory).toContain('POST /api/weekly-report-templates')
+  expect(inventory).toContain('PUT /api/weekly-report-templates/:templateId')
   expect(inventory).toContain('POST /api/teams/:teamId/projects/:projectId/status-report/pdf')
   expect(inventory).toContain('GET /api/teams/:teamId/projects/:projectId/status-shares')
   expect(inventory).toContain('POST /api/teams/:teamId/projects/:projectId/status-shares')
@@ -281,6 +291,6 @@ test('preserves the complete HTTP method and canonical path inventory', () => {
   expect(inventory).toContain('DELETE /api/workspace/github/logins/:login')
   expect(inventory).toContain('GET /api/teams/:teamId/issues/:issueId/github-activity')
   expect(createHash('sha256').update(inventory.join('\n')).digest('hex')).toBe(
-    'de7b8c12cc8f022996f40d911f21ddcca6b8c84fc784c2a4a6419da8afaf5d7c',
+    'e4ee27b4d668e141b815214a2a7953c37c644cfc29f651115b53a06a9c84d41a',
   )
 })

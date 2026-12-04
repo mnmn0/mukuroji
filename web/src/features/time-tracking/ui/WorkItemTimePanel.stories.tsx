@@ -26,7 +26,7 @@ const meta = {
     actualMinutes: 540,
     entries: timeTrackingFixtureEntries.filter((entry) => entry.workItemId === 'onboarding').reverse(),
     rejectionReasons: timeTrackingFixtureRejectionReasons,
-    timesheetHref: '/teams/core-team/timesheet',
+    timesheetHref: '/time',
     onRetry: fn(),
     onStartTimer: fn(async () => undefined),
     onStopTimer: fn(async () => undefined),

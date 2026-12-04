@@ -1494,7 +1494,8 @@ function createTimesheetReminderAuditEvent(
       teamId: candidate.teamId,
       // Recipients are authorized against the entries' Project, which the timesheet lists.
       projectId: candidate.projectId,
-      deepLink: `/teams/${encodeURIComponent(candidate.teamId)}/timesheet?${search.toString()}`,
+      // The member's own week across every Team, where the time is submitted.
+      deepLink: `/time?${search.toString()}`,
       timeEntryIds: candidate.entryIds,
       timesheetDueBefore: candidate.dueBefore,
       notificationCandidates: [{ memberKey: candidate.memberKey, reason: 'timesheet' }],
@@ -1558,10 +1559,7 @@ function createWeeklyReportReminderAuditEvent(
       ...(requestId ? { requestId } : {}),
     },
   })
-  const search = new URLSearchParams({
-    view: escalation ? 'team-weekly-reports' : 'weekly-report',
-    week: candidate.weekStart,
-  })
+  const search = new URLSearchParams({ week: candidate.weekStart })
   const weekStart = candidate.weekStart
   const message = !escalation
     ? createNotificationMessage('weekly-report.unsubmitted', { weekStart })
@@ -1581,7 +1579,10 @@ function createWeeklyReportReminderAuditEvent(
       teamId: candidate.teamId,
       // The author writes in this Project and, for an escalation, the recipient manages it.
       projectId: candidate.projectId,
-      deepLink: `/teams/${encodeURIComponent(candidate.teamId)}/timesheet?${search.toString()}`,
+      // The author opens their own week; a manager opens the Team's submission status.
+      deepLink: escalation
+        ? `/teams/${encodeURIComponent(candidate.teamId)}/timesheet?view=team-weekly-reports&${search.toString()}`
+        : `/time?${search.toString()}`,
       weeklyReportWeekStart: candidate.weekStart,
       weeklyReportAuthorMemberKey: candidate.authorMemberKey,
       notificationCandidates: [{ memberKey: candidate.recipientMemberKey, reason }],
