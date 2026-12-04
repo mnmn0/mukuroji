@@ -1,7 +1,7 @@
 import type { ProjectDecisionCandidate } from '@mukuroji/contracts'
 import { useState } from 'react'
 import type { MessageKey } from '../../shared/i18n/i18n'
-import { dismissProjectDecisionCandidate } from '../api/decisionLog'
+import { useDismissProjectDecisionCandidate } from '../mutations/useDismissProjectDecisionCandidate'
 import { useProjectDecisionCandidates } from '../queries/useProjectDecisionLog'
 import { RecordDecisionButton } from './RecordDecisionButton'
 import type { RecordDecisionProjectOption } from './RecordDecisionDialog'
@@ -163,7 +163,7 @@ export type ProjectDecisionCandidatesSectionProps = Omit<
 }
 
 /**
- * Connects the decision candidates list to its query and dismiss request.
+ * Connects the decision candidates list to its query and dismiss mutation.
  *
  * @param props - Session, Project, and formatting.
  * @returns The candidates section.
@@ -171,20 +171,14 @@ export type ProjectDecisionCandidatesSectionProps = Omit<
 export function ProjectDecisionCandidatesSection({ enabled, canMutate, ...props }: ProjectDecisionCandidatesSectionProps) {
   const { accessToken, project } = props
   const query = useProjectDecisionCandidates(accessToken, project.teamId, project.id, enabled)
+  const dismiss = useDismissProjectDecisionCandidate({ accessToken, teamId: project.teamId, projectId: project.id })
   return (
     <ProjectDecisionCandidatesPanel
       {...props}
       canEdit={canMutate && query.data?.canEdit === true}
       hasLoadError={Boolean(query.error)}
       onReload={() => void query.mutate()}
-      onDismiss={async (candidate) => {
-        if (!accessToken) throw new Error('Signed out.')
-        await dismissProjectDecisionCandidate(accessToken, project.teamId, project.id, candidate.id)
-        await query.mutate((current) => current
-          ? { ...current, candidates: current.candidates.filter((item) => item.id !== candidate.id) }
-          // More candidates than were shown are read again, so they replace the dismissed ones.
-          : current, { revalidate: query.data?.truncated === true })
-      }}
+      onDismiss={(candidate) => dismiss(candidate.id)}
       {...(query.data ? { candidates: query.data.candidates, truncated: query.data.truncated } : {})}
     />
   )
