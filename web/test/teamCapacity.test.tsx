@@ -192,6 +192,7 @@ describe('Team capacity overview', () => {
     const overview = createTeamCapacityOverview(snapshot({
       members: [member('aoi', {
         cells: weeklyCells({ 1: { allocatedMinutes: 2760, tentativeAllocatedMinutes: 960 } }),
+        tentativeAssignmentCells: { 't-1': [0, 480, 0, 0, 0, 0], 't-2': [0, 480, 0, 0, 0, 0] },
       })],
       assignments: [
         assignment({ id: 't-1', memberId: 'aoi', status: 'tentative', allocationMinutes: 480 }),
@@ -210,6 +211,7 @@ describe('Team capacity overview', () => {
           1: { allocatedMinutes: 2400, tentativeAllocatedMinutes: 600 },
           2: { allocatedMinutes: 2500, tentativeAllocatedMinutes: 600 },
         }),
+        tentativeAssignmentCells: { 't-1': [0, 600, 600, 0, 0, 0] },
       })],
       assignments: [assignment({
         id: 't-1', memberId: 'aoi', status: 'tentative', fromDate: '2026-12-14', toDate: '2026-12-25', allocationMinutes: 1200,
@@ -219,8 +221,8 @@ describe('Team capacity overview', () => {
     expect(overview.impacts[0]?.overWeekIndexes).toEqual([2])
   })
 
-  test('spreads a tentative assignment only over days with working time left, like the server', () => {
-    // The whole first week is approved leave, so all 8h land in the second week where 36h are confirmed.
+  test('uses the server split of a tentative assignment across weeks', () => {
+    // The server put all 8h in the second week (the first is approved leave), where 36h are confirmed.
     const overview = createTeamCapacityOverview(snapshot({
       members: [member('aoi', {
         timeOff: [{ id: 'leave', fromDate: '2026-12-14', toDate: '2026-12-18', status: 'approved', revision: 1 }],
@@ -228,6 +230,7 @@ describe('Team capacity overview', () => {
           1: { capacityMinutes: 0 },
           2: { allocatedMinutes: 2640, tentativeAllocatedMinutes: 480 },
         }),
+        tentativeAssignmentCells: { 't-1': [0, 0, 480, 0, 0, 0] },
       })],
       assignments: [assignment({
         id: 't-1', memberId: 'aoi', status: 'tentative', fromDate: '2026-12-14', toDate: '2026-12-25', allocationMinutes: 480,

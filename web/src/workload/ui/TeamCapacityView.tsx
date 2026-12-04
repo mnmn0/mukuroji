@@ -114,6 +114,7 @@ export function TeamCapacityView(props: TeamCapacityViewProps) {
  */
 function CapacityContent(props: TeamCapacityViewProps & { overview: TeamCapacityOverview }) {
   const { overview, redactedAssignmentCount, t } = props
+  /** Returns the shown name of a member, or the member key when there is no row. */
   const nameOf = (memberId: string) => overview.rows.find((row) => row.memberId === memberId)?.name ?? memberId
   const overImpactCount = overview.impacts.filter((impact) => impact.overWeekIndexes.length > 0).length
   return (

@@ -107,6 +107,7 @@ const meta = {
 
 export default meta
 
+/** Story of the Team capacity view. */
 type Story = StoryObj<typeof meta>
 
 /** A manager sees what changes the load, six weeks per member, and the QA shortage. */

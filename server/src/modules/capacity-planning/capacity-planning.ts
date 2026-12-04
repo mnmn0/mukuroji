@@ -1549,6 +1549,7 @@ function calculateMemberSummary(
       remainingEffortMinutes: 0,
     })
   }
+  const tentativeMinutesByAssignment = new Map<string, Map<string, number>>()
   for (const assignment of assignments) {
     const assignmentDates = listCalendarDates(assignment.fromDate, assignment.toDate)
     if (!assignmentDates.some((date) => daily.has(date))) continue
@@ -1556,6 +1557,10 @@ function calculateMemberSummary(
     distributeMinutes(daily, distributionDates, assignment.allocationMinutes, 'allocatedMinutes')
     if (assignment.status === 'tentative') {
       distributeMinutes(daily, distributionDates, assignment.allocationMinutes, 'tentativeAllocatedMinutes')
+      tentativeMinutesByAssignment.set(
+        assignment.id,
+        distributeMinutesOverDates(distributionDates, assignment.allocationMinutes, daily),
+      )
     }
     distributeMinutes(daily, distributionDates, assignment.plannedEffortMinutes, 'plannedEffortMinutes')
     const remaining = assignment.workItemId
@@ -1564,6 +1569,15 @@ function calculateMemberSummary(
     distributeMinutes(daily, distributionDates, remaining, 'remainingEffortMinutes')
   }
   const cells = aggregateCells(daily, granularity, weekStartDay)
+  const cellIndexByFromDate = new Map(cells.map((cell, index) => [cell.fromDate, index]))
+  const tentativeAssignmentCells = Object.fromEntries([...tentativeMinutesByAssignment].map(([id, byDate]) => {
+    const minutes = cells.map(() => 0)
+    for (const [date, value] of byDate) {
+      const index = cellIndexByFromDate.get(bucketFor(date, granularity, weekStartDay).fromDate)
+      if (index !== undefined) minutes[index] = (minutes[index] ?? 0) + value
+    }
+    return [id, minutes]
+  }))
   return {
     memberId: profile.memberId,
     ...(profile.displayName ? { displayName: profile.displayName } : {}),
@@ -1580,6 +1594,7 @@ function calculateMemberSummary(
       .sort((left, right) => left.fromDate.localeCompare(right.fromDate) || left.id.localeCompare(right.id))
       .map(({ reason, ...timeOff }) => ({ ...timeOff, ...(reason && canViewTimeOffReason ? { reason } : {}) })),
     cells,
+    tentativeAssignmentCells,
     capacityMinutes: sum(cells, (cell) => cell.capacityMinutes),
     allocatedMinutes: sum(cells, (cell) => cell.allocatedMinutes),
     plannedEffortMinutes: sum(cells, (cell) => cell.plannedEffortMinutes),
@@ -1785,7 +1800,7 @@ function buildMemberWorkspaceDaily(
 function distributeMinutesOverDates(
   dates: readonly string[],
   minutes: number,
-  selected: ReadonlyMap<string, number>,
+  selected: { has(date: string): boolean },
 ): Map<string, number> {
   const result = new Map<string, number>()
   if (dates.length === 0 || minutes === 0) return result

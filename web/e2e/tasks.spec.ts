@@ -11751,6 +11751,7 @@ test.describe('authenticated task page', () => {
     await page.route(/.*\/api\/teams\/core-team\/workload(?:\?.*)?$/, async (route) => {
       const url = new URL(route.request().url())
       const fromDate = url.searchParams.get('from') ?? ''
+      /** Returns the first date of a shown week. */
       const weekStart = (index: number) => {
         const date = new Date(`${fromDate}T12:00:00Z`)
         date.setUTCDate(date.getUTCDate() + index * 7)
@@ -11758,12 +11759,14 @@ test.describe('authenticated task page', () => {
       }
       const day = { enabled: true, minutes: 480 }
       const off = { enabled: false, minutes: 0 }
+      /** Creates six weekly cells with 40h capacity, overriding some weeks. */
       const cells = (overrides: Record<number, object>) => Array.from({ length: 6 }, (_, index) => ({
         fromDate: weekStart(index), toDate: weekStart(index), label: weekStart(index),
         capacityMinutes: 2400, pendingTimeOffMinutes: 0, allocatedMinutes: 600, tentativeAllocatedMinutes: 0,
         plannedEffortMinutes: 0, actualMinutes: 0, remainingEffortMinutes: 0, utilizationPercent: 25,
         varianceMinutes: 0, status: 'under', ...overrides[index],
       }))
+      /** Creates a member summary for the mocked workload. */
       const member = (memberId: string, displayName: string, role: string, overrides: Record<number, object>, timeOff: object[] = []) => ({
         memberId, displayName, role, skills: [], timeZone: 'Asia/Tokyo',
         schedule: { monday: day, tuesday: day, wednesday: day, thursday: day, friday: day, saturday: off, sunday: off },

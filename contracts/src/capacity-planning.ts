@@ -294,6 +294,12 @@ export type WorkloadMemberSummary = {
   timeOff: WorkloadTimeOff[]
   /** Daily, weekly, or monthly cells. */
   cells: WorkloadCell[]
+  /**
+   * Minutes of each visible tentative assignment in each cell, by assignment id, in cell order. They are
+   * spread over the member's days the same way as `allocatedMinutes`, so confirming one assignment can be
+   * judged on its own.
+   */
+  tentativeAssignmentCells?: Record<string, number[]>
   /** Total capacity across the selected range. */
   capacityMinutes: number
   /** Total visible allocation across the selected range. */

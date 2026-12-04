@@ -236,6 +236,24 @@ describe('capacity planning calculations', () => {
     expect(snapshot.unassignedRequestMinutes).toEqual({ 'request-1': 1200 })
   })
 
+  test('returns how each tentative assignment is spread over the cells, skipping days on leave', () => {
+    const member = {
+      ...profile,
+      timeOff: [{ id: 'leave', fromDate: '2026-08-03', toDate: '2026-08-07', status: 'approved' as const, revision: 1 }],
+    }
+    const tentative = { ...createAssignment('tentative', false, '2026-08-03', '2026-08-14', 600), status: 'tentative' as const }
+    const confirmed = createAssignment('confirmed', false, '2026-08-03', '2026-08-14', 600)
+    const snapshot = buildWorkloadSnapshot(
+      createState([member], [tentative, confirmed]),
+      [],
+      [],
+      createInput({ fromDate: '2026-08-03', toDate: '2026-08-16', granularity: 'week', weekStartDay: 1 }),
+    )
+
+    expect(snapshot.members[0]?.tentativeAssignmentCells).toEqual({ tentative: [0, 600] })
+    expect(snapshot.members[0]?.cells.map((cell) => cell.tentativeAllocatedMinutes)).toEqual([0, 600])
+  })
+
   test('filters project-scoped assignments from a restricted workload view', () => {
     const assignment = { ...createAssignment('project-secret', false), projectId: 'project-secret' }
     const snapshot = buildWorkloadSnapshot(

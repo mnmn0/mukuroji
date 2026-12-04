@@ -309,6 +309,7 @@ function groupAbsences(
   schedule: WorkloadMemberSummary['schedule'],
 ): Array<{ fromDate: string; toDate: string; minutes: number }> {
   const absences: Array<{ fromDate: string; toDate: string; minutes: number }> = []
+  /** Whether every day strictly between two dates is off the schedule. */
   const onlyDaysOffBetween = (fromDate: string, toDate: string) => {
     for (let date = addWorkloadCalendarDays(fromDate, 1); date < toDate; date = addWorkloadCalendarDays(date, 1)) {
       if (schedule[weekdayName(date)].enabled) return false
@@ -328,48 +329,25 @@ function groupAbsences(
 }
 
 /**
- * Estimates how much of an assignment falls in each shown week. Like the server, it spreads the minutes evenly
- * over the days the member has working time left after holidays and approved time off, or over every day when
- * none has any.
+ * Reads how much of one tentative assignment the server put in each shown week.
  *
- * @param assignment - Assignment to split.
- * @param member - Member with schedule, holidays, and time off.
+ * @param member - Member summary with the per-assignment cells.
+ * @param assignmentId - Tentative assignment to read.
  * @param weeks - Week columns.
- * @returns Minutes per week in column order.
+ * @returns Minutes per week in column order, or undefined entries when the server sent no split.
  */
-function splitAssignmentByWeek(
-  assignment: ResourceAssignment,
+function readAssignmentWeeks(
   member: WorkloadMemberSummary,
+  assignmentId: string,
   weeks: readonly CapacityWeek[],
-): number[] {
-  const dates = listOverlapDates(assignment.fromDate, assignment.toDate, assignment.fromDate, assignment.toDate)
-  const available = dates.filter((date) => availableMinutesOn(member, date) > 0)
-  const spread = available.length > 0 ? available : dates
-  if (spread.length === 0) return weeks.map(() => 0)
-  const base = Math.floor(assignment.allocationMinutes / spread.length)
-  const remainder = assignment.allocationMinutes % spread.length
-  // The first `remainder` days get one extra minute, the same way the server keeps every minute.
-  const minutesOn = (index: number) => base + (index < remainder ? 1 : 0)
-  return weeks.map((week) =>
-    spread.reduce((sum, date, index) => date >= week.fromDate && date <= week.toDate ? sum + minutesOn(index) : sum, 0)
-  )
-}
-
-/**
- * Returns the working minutes a member has left on a date, by the same rule as the server's capacity.
- *
- * @param member - Member with schedule, holidays, and time off.
- * @param date - Local `YYYY-MM-DD` date.
- * @returns Scheduled minutes less approved time off, or zero on days off and holidays.
- */
-function availableMinutesOn(member: WorkloadMemberSummary, date: string): number {
-  const day = member.schedule[weekdayName(date)]
-  if (!day.enabled || day.minutes === 0) return 0
-  if (member.holidays.some((holiday) => holiday.date === date)) return 0
-  const away = member.timeOff
-    .filter((timeOff) => timeOff.status === 'approved' && timeOff.fromDate <= date && timeOff.toDate >= date)
-    .reduce((sum, timeOff) => sum + Math.min(day.minutes, timeOff.minutesPerDay ?? day.minutes), 0)
-  return Math.max(0, day.minutes - away)
+): Array<number | undefined> {
+  const minutes = member.tentativeAssignmentCells?.[assignmentId]
+  if (!minutes) return weeks.map(() => undefined)
+  const indexByStart = new Map(member.cells.map((cell, index) => [cell.fromDate, index]))
+  return weeks.map((week) => {
+    const index = indexByStart.get(week.fromDate)
+    return index === undefined ? 0 : minutes[index] ?? 0
+  })
 }
 
 /** Schedule keys in `Date#getUTCDay` order. */
@@ -427,6 +405,7 @@ function createRows(
   const unprofiled = directoryMembers
     .filter((member) => !profiledIds.has(member.id))
     .map((member): MemberCapacityRow => ({ memberId: member.id, name: member.name }))
+  /** Orders rows by member name. */
   const byName = (left: MemberCapacityRow, right: MemberCapacityRow) => left.name.localeCompare(right.name)
   return [...profiled.sort(byName), ...unprofiled.sort(byName)]
 }
@@ -447,6 +426,7 @@ function createRoleShortages(
   assignments: readonly ResourceAssignment[],
 ): RoleShortage[] {
   const roles = new Map<string, { role: string; memberCount: number; demand: number[]; free: number[] }>()
+  /** Returns the totals of a role, adding an empty entry the first time. */
   const roleEntry = (role: string) => {
     const key = role.toLocaleLowerCase()
     const existing = roles.get(key)
@@ -518,7 +498,9 @@ function createImpacts(
 ): CapacityImpact[] {
   const first = weeks[0]?.fromDate ?? ''
   const last = weeks.at(-1)?.toDate ?? ''
+  /** Whether a date range touches the shown weeks. */
   const overlaps = (fromDate: string, toDate: string) => fromDate <= last && toDate >= first
+  /** Lists the indexes of the shown weeks a date range touches. */
   const weekIndexesOf = (fromDate: string, toDate: string) =>
     weeks.flatMap((week, index) => fromDate <= week.toDate && toDate >= week.fromDate ? [index] : [])
   const impacts: CapacityImpact[] = []
@@ -547,7 +529,7 @@ function createImpacts(
     if (assignment.status !== 'tentative' || !overlaps(assignment.fromDate, assignment.toDate)) continue
     const loads = loadsByMember.get(assignment.memberId) ?? []
     const member = membersById.get(assignment.memberId)
-    const weeklyShares = member ? splitAssignmentByWeek(assignment, member, weeks) : []
+    const weeklyShares = member ? readAssignmentWeeks(member, assignment.id, weeks) : []
     impacts.push({
       kind: 'tentative',
       id: `tentative:${assignment.id}`,
@@ -560,8 +542,9 @@ function createImpacts(
           const load = loads[index]
           if (!load) return false
           if (load.state === 'over') return true
-          // Only this assignment is confirmed, so other tentative work in the week does not count.
-          const share = Math.min(load.tentativeMinutes, weeklyShares[index] ?? 0)
+          // Only this assignment is confirmed, so other tentative work in the week does not count. Without
+          // the server's split, the week's whole tentative work stands in for it.
+          const share = Math.min(load.tentativeMinutes, weeklyShares[index] ?? load.tentativeMinutes)
           return load.confirmedMinutes + load.otherTeamsMinutes + share > load.capacityMinutes
         }),
       assignment,
