@@ -124,7 +124,7 @@ describe('Home queue model', () => {
     expect(createHomeFocusRow(blocked, true)).toMatchObject({ action: 'review' })
     expect(createHomeFocusRow(mention, true)).toMatchObject({
       action: 'reply',
-      sourcePath: '/projects/refero/issues?teamId=core-team&issueId=WI-202',
+      sourcePath: '/projects/refero/plan?teamId=core-team&issueId=WI-202',
     })
 
     const quiet: FocusItem = { ...mention, signals: [] }
@@ -314,7 +314,7 @@ describe('Home queue view', () => {
         title: 'Add CSV export',
         severity: 'critical',
         reason: 'decision-pending',
-        deepLink: '/projects/refero/issues?teamId=core-team&tab=permissions',
+        deepLink: '/projects/refero/plan?teamId=core-team&tab=permissions',
       }],
     }
     const html = renderHome(response)
@@ -325,7 +325,7 @@ describe('Home queue view', () => {
     expect(attention).toContain('data-testid="focus-update-reviews"')
     expect(attention).toContain('Hiring is behind plan.')
     expect(attention).toContain('Add CSV export')
-    expect(attention).toContain('href="/projects/refero/issues?teamId=core-team&amp;tab=permissions"')
+    expect(attention).toContain('href="/projects/refero/plan?teamId=core-team&amp;tab=permissions"')
   })
 
   test('says why waiting work cannot move and offers to bring snoozed work back', () => {

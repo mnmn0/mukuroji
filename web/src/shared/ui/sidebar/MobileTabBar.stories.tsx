@@ -30,7 +30,7 @@ const meta = {
     activeTab: 'home',
     homeBadge: 3,
     labels,
-    links: { home: '/home', tasks: '/teams/design-team/issues', projects: '/projects' },
+    links: { home: '/home', tasks: '/teams/design-team/tasks', projects: '/projects' },
     onSelect: fn(),
   },
   decorators: [(Story) => (
@@ -53,7 +53,7 @@ export const HomeWithBadge: Story = {
     const canvas = within(canvasElement)
     await expect(canvas.getByRole('link', { name: /ホーム/ })).toHaveAttribute('aria-current', 'page')
     await expect(canvas.getByRole('link', { name: /ホーム/ })).toHaveTextContent('3')
-    await expect(canvas.getByRole('link', { name: /タスク/ })).toHaveAttribute('href', '/teams/design-team/issues')
+    await expect(canvas.getByRole('link', { name: /タスク/ })).toHaveAttribute('href', '/teams/design-team/tasks')
   },
 }
 

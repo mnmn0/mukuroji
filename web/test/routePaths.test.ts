@@ -13,6 +13,7 @@ import {
   parseTaskViewUrlState,
 } from '../src/task-views/model/taskViewUrlState'
 import { ProjectsPage } from '../src/pages/workspace/ProjectsPage'
+import { PROJECT_TABS } from '../src/projects/model/projectTabs'
 import { ReportsPage } from '../src/pages/workspace/ReportsPage'
 import { SettingsPage } from '../src/pages/workspace/SettingsPage'
 import { TaskPage } from '../src/pages/workspace/TaskPage'
@@ -35,6 +36,7 @@ import {
   createPublicRequestPath,
   createProjectIssuesPath,
   createProjectOverviewPath,
+  createProjectTabPath,
   createRequestsPath,
   createTeamIssuesPath,
   createTeamTriagePath,
@@ -105,7 +107,7 @@ async function expectSharedWorkspaceShell(
 describe('Work Item detail paths', () => {
   test('keeps assigned Work Items scoped by project, team, and issue', () => {
     expect(createProjectIssuesPath('shared launch', 'design/team', 'issue/1')).toBe(
-      '/projects/shared%20launch/issues?teamId=design%2Fteam&issueId=issue%2F1',
+      '/projects/shared%20launch/plan?teamId=design%2Fteam&issueId=issue%2F1',
     )
   })
 
@@ -113,6 +115,17 @@ describe('Work Item detail paths', () => {
     expect(createProjectOverviewPath('shared launch', 'design/team')).toBe(
       '/projects/shared%20launch/overview?teamId=design%2Fteam',
     )
+  })
+
+  test('opens every Project tab inside the Project frame, and nothing else under it', () => {
+    for (const tab of PROJECT_TABS) {
+      const path = createProjectTabPath('refero', 'core-team', tab.slug)
+      expect(path).toBe(`/projects/refero/${tab.slug}?teamId=core-team`)
+      const matches = matchRoutes(appRoutes, path.split('?')[0])
+      expect(matches?.at(-1)?.route.path).toBe(tab.slug)
+      expect(matches?.at(-2)?.route.path).toBe('/projects/:projectId')
+    }
+    expect(matchRoutes(appRoutes, '/projects/refero/issues')?.at(-1)?.route.path).toBe('*')
   })
 
   test('opens unassigned Work Items from the owning Team issue view', () => {
@@ -124,7 +137,7 @@ describe('Work Item detail paths', () => {
 
   test('keeps a notification comment focus inside the selected Work Item', () => {
     expect(createProjectIssuesPath('project', 'team', 'issue', 'comment/1', 'root/1')).toBe(
-      '/projects/project/issues?teamId=team&issueId=issue&commentId=comment%2F1&rootCommentId=root%2F1',
+      '/projects/project/plan?teamId=team&issueId=issue&commentId=comment%2F1&rootCommentId=root%2F1',
     )
     expect(createTeamIssuesPath('team', 'issue', 'comment/1', 'root/1')).toBe(
       '/teams/team/issues?issueId=issue&commentId=comment%2F1&rootCommentId=root%2F1',
@@ -201,7 +214,7 @@ describe('Planning paths', () => {
     ]
 
     expect(resolvePlanningProjectNavigationPath(teams, 'unique/project')).toBe(
-      '/projects/unique%2Fproject/issues?teamId=core%2Fteam',
+      '/projects/unique%2Fproject/plan?teamId=core%2Fteam',
     )
     expect(resolvePlanningProjectNavigationPath(teams, 'shared project')).toBe(
       '/search?q=shared+project&type=project',
@@ -289,7 +302,7 @@ describe('Workspace route pages', () => {
       { component: TeamIssuePage, path: '/teams/core-team/issues' },
       {
         component: TaskPage,
-        path: '/projects/refero/issues?teamId=core-team',
+        path: '/projects/refero/plan?teamId=core-team',
       },
       { component: ProjectOverviewPage, path: '/projects/refero/overview?teamId=core-team' },
     ])
@@ -333,7 +346,7 @@ describe('Planning Project Gantt path', () => {
   test('opens a Project Gantt chart through a temporary task-view layout override', () => {
     const path = createProjectGanttTaskViewPath('unique/project', 'core/team')
     const [pathname, query] = path.split('?')
-    expect(pathname).toBe('/projects/unique%2Fproject/issues')
+    expect(pathname).toBe('/projects/unique%2Fproject/plan')
     const searchParams = new URLSearchParams(query)
     expect(searchParams.get('teamId')).toBe('core/team')
     const parsed = parseTaskViewUrlState(searchParams, {

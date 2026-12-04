@@ -190,7 +190,7 @@ test('offers a readable Work Item by exact ID even when its search projection is
     entityType: 'work-item',
     title: '初回オンボーディングの離脱要因を減らす',
     subtitle: 'onboarding-friction',
-    url: '/projects/refero/issues?teamId=core-team&issueId=onboarding-friction',
+    url: '/projects/refero/plan?teamId=core-team&issueId=onboarding-friction',
     teamId: 'core-team',
     projectId: 'refero',
     highlights: [],

@@ -623,6 +623,24 @@ export type GitHubStoredDocumentVersion = {
   tombstone: boolean
 }
 
+/** A stored document copy without its text. */
+export type GitHubStoredDocumentSummary = {
+  /** Item ID of the document. */
+  itemId: string
+  /** `owner/repo` when the document was read. */
+  repository: string
+  /** File path. */
+  path: string
+  /** Title: the first heading or the file name. */
+  title: string
+  /** Link to the file. */
+  url: string
+  /** Author login, when known. */
+  authorLogin?: string
+  /** When GitHub last changed the file. */
+  updatedAt: string
+}
+
 /** Names of the listings a comparison reads. */
 export type GitHubComparisonListing = 'issue' | 'comment' | 'review-comment'
 
@@ -789,6 +807,15 @@ export interface GitHubActivityStore {
    * @returns The versions.
    */
   listRepositoryDocumentVersions(workspaceId: string, repositoryId: string): Promise<GitHubStoredDocumentVersion[]>
+  /**
+   * Lists the stored document copies of a repository without their text, for the decision
+   * candidates of its Project (ADR 0133). Tombstones are left out.
+   *
+   * @param workspaceId - Workspace.
+   * @param repositoryId - Repository.
+   * @returns The summaries.
+   */
+  listRepositoryDocumentSummaries(workspaceId: string, repositoryId: string): Promise<GitHubStoredDocumentSummary[]>
   /**
    * Lists the items that mention a Work Item key, most recently updated first.
    *
