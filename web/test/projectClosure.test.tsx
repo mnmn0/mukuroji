@@ -333,6 +333,29 @@ describe('closure data session boundary', () => {
       .toContain('settled:mine')
   })
 
+  test('offers readable Work Items as lesson evidence, and stops once access is lost', () => {
+    /** Shows the evidence a lesson can cite. */
+    function ClosureEvidence() {
+      const data = useProjectClosureData('token-b', 'core-team', 'refero', true)
+      return <p>evidence:{data.evidenceOptions.map((option) => `${option.kind}:${option.id}`).join(',')}</p>
+    }
+    /**
+     * Renders the evidence against a seeded Work Item read.
+     *
+     * @param state - Cached Work Item read of the session.
+     * @returns Static HTML.
+     */
+    const renderEvidence = (state: object) => {
+      const cache = new Map<string, object>([[unstable_serialize(['project-closure-work-items', 'token-b', 'refero']), state]])
+      return renderToStaticMarkup(<SWRConfig value={{ provider: () => cache }}><ClosureEvidence /></SWRConfig>)
+    }
+    const otherTeamItem = createWorkItem({ id: 'other-team', teamId: 'other-team', statusCategory: 'started' })
+    const readable = renderEvidence({ data: [teamItem, otherTeamItem] })
+    expect(readable).toContain('work-item:mine')
+    expect(readable).not.toContain('work-item:other-team')
+    expect(renderEvidence({ data: [teamItem], error: new ProjectDirectoryApiError(403, 'forbidden') })).not.toContain('work-item:')
+  })
+
   test('keeps only saved rows when the Work Items cannot be read', () => {
     const saved: ProjectRetrospective = {
       teamId: 'core-team',
