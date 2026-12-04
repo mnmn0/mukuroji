@@ -793,8 +793,14 @@ const OPEN_TRIAGE_STATES: ReadonlySet<TriageEntry['state']> = new Set([
   'snoozed',
 ])
 
-/** Largest epoch millisecond value used to invert activity time into an ascending sort key. */
-const INVERTED_EPOCH_BASE = 9_999_999_999_999
+/**
+ * Largest epoch millisecond value a JavaScript Date can hold. Subtracting an activity time from it
+ * gives a non-negative value for every valid Date, so the inverted key orders the whole Date range.
+ */
+const MAX_DATE_EPOCH_MS = 8_640_000_000_000_000n
+
+/** Digits of the inverted activity key; enough for twice the largest Date epoch value. */
+const INVERTED_ACTIVITY_KEY_WIDTH = 17
 
 /**
  * Builds the ascending sort key shared by the Team and owner queue indexes.
@@ -812,13 +818,9 @@ export function createTriageQueueKey(entry: TriageEntry): string {
       : `1#${normalizeQueueTimestamp(entry.receivedAt)}#${entry.id}`
   }
   const activityAt = Date.parse(entry.lastActivityAt)
-  // Clamp to the epoch range the 13-digit inverted key can hold, so an out-of-range activity
-  // time (before 1970 or after 2286) still sorts at the matching end instead of breaking order.
-  const clampedActivityAt = Number.isFinite(activityAt)
-    ? Math.min(Math.max(activityAt, 0), INVERTED_EPOCH_BASE)
-    : 0
-  const inverted = INVERTED_EPOCH_BASE - clampedActivityAt
-  return `2#${String(inverted).padStart(13, '0')}#${entry.id}`
+  // BigInt keeps the subtraction exact beyond Number.MAX_SAFE_INTEGER for far-future times.
+  const inverted = MAX_DATE_EPOCH_MS - BigInt(Number.isFinite(activityAt) ? activityAt : 0)
+  return `2#${inverted.toString().padStart(INVERTED_ACTIVITY_KEY_WIDTH, '0')}#${entry.id}`
 }
 
 /** Rewrites a parseable instant in the fixed-width UTC form so keys compare chronologically. */

@@ -25,9 +25,9 @@ sort key `triageActivityKey` に `<lastActivityAt>#<entryId>` を持ち、新し
   - 判断を待っている依頼（`pending`、`needs-information`、`snoozed`）で SLA があるもの:
     `0#<sla.dueAt>#<entryId>`。期限が近い順。
   - 判断を待っている依頼で SLA がないもの: `1#<receivedAt>#<entryId>`。古い順で、期限ありの後ろ。
-  - 判断済みの依頼（`accepted`、`duplicate`、`declined`）: `2#<9999999999999 − lastActivityAt の epoch ms を 13 桁>#<entryId>`。
-    新しい活動が先。
-    13 桁に収めるため、1970 年より前と 2286 年 11 月以降の時刻はその範囲の端に寄せる。
+  - 判断済みの依頼（`accepted`、`duplicate`、`declined`）: `2#<8640000000000000 − lastActivityAt の epoch ms を 17 桁>#<entryId>`。
+    新しい活動が先。8640000000000000 は JavaScript の Date が持てる最大の epoch ms で、Date が表せる
+    どの時刻でも 0 以上の固定幅になり、1970 年より前や遠い未来でも時刻順が崩れない。
 - キーは entry を保存するたびに、ほかの index 属性と同じ transaction で作り直す。
   状態や SLA が変わると、その時点で並び位置も変わる。
 - Queue の Query は `ScanIndexForward: true` で読む。cursor は従来どおり Workspace・Team・filter・index に束縛する。
