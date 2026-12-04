@@ -80,6 +80,16 @@ describe('createPortfolioDashboardModel', () => {
     expect(alpha).toMatchObject({ countProgress: 50, budgetConsumption: 95 })
     expect(beta).toMatchObject({ projectName: 'Beta', lifecycleState: 'on-hold' })
     expect(beta?.budgetConsumption).toBeUndefined()
+    expect(model.agentRunsIncomplete).toBe(false)
+  })
+
+  test('marks Agent Runs incomplete when a Team\'s Factory board read fails', () => {
+    const partial = createPortfolioDashboardModel({
+      teams,
+      reads: [{ teamId: 'core', agentBoardFailed: true, portfolio: portfolio('core', [metrics('alpha')]) }],
+    })
+    expect(partial.agentRunsIncomplete).toBe(true)
+    expect(partial.rows.map((row) => row.key)).toEqual(['core/alpha'])
   })
 
 })

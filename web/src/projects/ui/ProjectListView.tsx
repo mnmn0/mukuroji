@@ -20,6 +20,8 @@ export type ProjectListViewProps = {
   hiddenProjectCount: number
   /** Teams whose Projects could not be read. */
   failedTeamNames: readonly string[]
+  /** Whether a Team's Factory board could not be read, so Agent Run failures may be missing. */
+  agentRunsFailed?: boolean | undefined
   /** Whether the health and update freshness of the Projects could not be read. */
   planningFailed?: boolean | undefined
   /** Teams with more Projects than one list reads. */
@@ -34,7 +36,7 @@ export type ProjectListViewProps = {
   t: (key: MessageKey) => string
   /** Changes the filter text. */
   onQueryChange: (query: string) => void
-  /** Reads the failed Teams and the Planning snapshot again. */
+  /** Reads the failed Teams, Factory boards, and the Planning snapshot again. */
   onRetry: () => void
   /** Archives a Project after confirmation; absent when the reader may not archive. */
   onArchiveProject?: ((row: ProjectListRow) => Promise<void>) | undefined
@@ -52,6 +54,7 @@ export type ProjectListViewProps = {
  */
 export function ProjectListView({
   ArchiveImpactGate,
+  agentRunsFailed = false,
   failedTeamNames,
   hiddenProjectCount,
   locale,
@@ -123,7 +126,7 @@ export function ProjectListView({
           {t('projects.list.tooManyTeams')}
         </p>
       ) : null}
-      {failedTeamNames.length > 0 || tooLargeTeamNames.length > 0 || planningFailed ? (
+      {failedTeamNames.length > 0 || tooLargeTeamNames.length > 0 || planningFailed || agentRunsFailed ? (
         <div
           className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-[var(--workbench-warning-border)] bg-[var(--workbench-warning-surface)] px-4 py-3"
           data-testid="project-list-team-errors"
@@ -134,11 +137,12 @@ export function ProjectListView({
               <p>{t('projects.list.failedTeams').replace('{teams}', failedTeamNames.join('、'))}</p>
             ) : null}
             {planningFailed ? <p>{t('projects.list.planningFailed')}</p> : null}
+            {agentRunsFailed ? <p>{t('projects.list.agentRunsFailed')}</p> : null}
             {tooLargeTeamNames.length > 0 ? (
               <p>{t('projects.list.tooLargeTeams').replace('{teams}', tooLargeTeamNames.join('、'))}</p>
             ) : null}
           </div>
-          {failedTeamNames.length > 0 || planningFailed ? (
+          {failedTeamNames.length > 0 || planningFailed || agentRunsFailed ? (
             <button className="workbench-button-secondary min-h-[44px] px-4" onClick={onRetry} type="button">
               {t('workspace.error.retry')}
             </button>

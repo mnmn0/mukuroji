@@ -162,6 +162,11 @@ export const PlanningFailed: Story = {
   },
 }
 
+/** A Team's Factory board could not be read, so Agent Run failures may be missing. */
+export const AgentRunsFailed: Story = {
+  args: { agentRunsFailed: true },
+}
+
 /** The filter text matches no Project. */
 export const NoMatch: Story = {
   args: { query: '存在しない' },

@@ -166,6 +166,7 @@ export const projectsMessages = {
   'projects.list.tooManyTeams': 'チームが多すぎるため一覧を読み込めません。',
   'projects.list.failedTeams': '{teams} のプロジェクトを読み込めませんでした。',
   'projects.list.planningFailed': '健全性と近況を読み込めなかったため、注意が要る順に並べきれていません。',
+  'projects.list.agentRunsFailed': 'エージェントの Run を読み込めなかったチームがあるため、Run の失敗が理由に出ていない場合があります。',
   'projects.list.quickAccessTitle': 'クイックアクセスのプロジェクト',
   'projects.list.showAll': 'すべてのプロジェクトを表示',
   'projects.list.tooLargeTeams': '{teams} はプロジェクトが多すぎるため一覧に出せません。',

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef } from 'react'
+import { useCallback, useEffect, useMemo } from 'react'
 import { Link, useParams, useSearchParams } from 'react-router'
 import {
   createPortfolioDashboardModel,
@@ -49,12 +49,6 @@ export function ProjectsPage() {
   const query = searchParams.get('q') ?? ''
   const quickAccessValue = searchParams.get('quickAccess')
   const quickAccessOnly = quickAccessValue === '1' || quickAccessValue === 'true'
-  const projectSignature = useMemo(
-    () => teams.map((team) => `${team.id}:${team.projects.map((project) => project.id).join(',')}`).join('\n'),
-    [teams],
-  )
-  const teamIdsKey = teamIds.join('\n')
-  const readProjectSignature = useRef({ teams: teamIdsKey, projects: projectSignature })
   const model = useMemo(
     () => createPortfolioDashboardModel({
       teams,
@@ -73,16 +67,6 @@ export function ProjectsPage() {
   const title = routeTeamId
     ? t('projects.directory.teamTitle').replace('{team}', teams[0]?.name ?? t('workspace.team.missing'))
     : t(quickAccessOnly ? 'projects.list.quickAccessTitle' : 'projects.list.title')
-  const { mutate: mutateReads } = reads
-
-  // The portfolio is keyed by Team only, so read it again when a Project is created or removed.
-  // A change of Teams already changes the key and reads it, so only same-Team changes reread.
-  useEffect(() => {
-    const previous = readProjectSignature.current
-    if (previous.projects === projectSignature) return
-    readProjectSignature.current = { teams: teamIdsKey, projects: projectSignature }
-    if (previous.teams === teamIdsKey) void mutateReads()
-  }, [mutateReads, projectSignature, teamIdsKey])
 
   useEffect(() => {
     document.title = `${title} | ${t('app.title')}`
@@ -125,10 +109,10 @@ export function ProjectsPage() {
             onArchiveProject={workspace.onArchiveProject
               ? async (row) => {
                   await workspace.onArchiveProject?.(row.teamId, row.projectId)
-                  await reads.mutate()
                 }
               : undefined}
             onQueryChange={handleQueryChange}
+            agentRunsFailed={model.agentRunsIncomplete}
             planningFailed={Boolean(planning.error)}
             onRetry={() => {
               void reads.mutate()

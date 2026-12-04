@@ -7,6 +7,20 @@ import type {
   TeamPortfolioRead,
 } from '../model/portfolioDashboard'
 
+/** First element of every portfolio list cache key. */
+const portfolioDashboardKeyPrefix = 'portfolio-dashboard'
+
+/**
+ * Tells whether an SWR key belongs to a portfolio list read, so a mutation that adds or removes
+ * Projects can read the list again.
+ *
+ * @param key - SWR cache key.
+ * @returns Whether the key is a portfolio list read.
+ */
+export function isPortfolioDashboardKey(key: unknown): boolean {
+  return Array.isArray(key) && key[0] === portfolioDashboardKeyPrefix
+}
+
 /** Team reads in flight at once. */
 const TEAM_READ_CONCURRENCY = 6
 
@@ -45,7 +59,7 @@ export function usePortfolioDashboard(
   includeAgentRuns: boolean,
 ) {
   return useSWR(
-    accessToken ? ['portfolio-dashboard', accessToken, teamIds.join('\n'), timeZone, includeAgentRuns] as const : null,
+    accessToken ? [portfolioDashboardKeyPrefix, accessToken, teamIds.join('\n'), timeZone, includeAgentRuns] as const : null,
     async ([, token]): Promise<PortfolioDashboardReads> => {
       if (teamIds.length > PORTFOLIO_WORKSPACE_TEAM_LIMIT) return { tooManyTeams: true, teams: [] }
       const teams = await mapWithConcurrency(teamIds, async (teamId): Promise<TeamPortfolioRead> => {
