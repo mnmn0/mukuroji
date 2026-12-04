@@ -114,8 +114,6 @@ export type Precedent = {
   plannedStartDate?: string
   /** Planned end date in `YYYY-MM-DD`, when the charter has one. */
   plannedEndDate?: string
-  /** ISO 8601 time of the last charter or lifecycle change, which for a closed Project is usually the close. */
-  closedAt?: string
   /** Why it is close: the terms found and where, best first. */
   matches: PrecedentMatch[]
   /** Completed Work Items whose titles matched. */

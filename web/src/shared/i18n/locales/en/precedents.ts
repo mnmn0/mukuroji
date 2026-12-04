@@ -13,7 +13,6 @@ export const precedentMessages = {
   'precedents.results.terms': 'Searched for: {terms}',
   'precedents.results.empty': 'No close precedent among what you can read. Try other words.',
   'precedents.results.incomplete': 'A Team has too many Work Items, so its Work Items were not compared.',
-  'precedents.closedAt': 'Closed {date}',
   'precedents.tags': 'Tags',
   'precedents.why': 'Why it is close',
   'precedents.match.name': 'Name',

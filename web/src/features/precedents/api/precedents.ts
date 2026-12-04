@@ -154,7 +154,6 @@ function parsePrecedent(value: unknown): Precedent {
   }
   const plannedStartDate = optionalString(value.plannedStartDate)
   const plannedEndDate = optionalString(value.plannedEndDate)
-  const closedAt = optionalString(value.closedAt)
   return {
     teamId: value.teamId,
     projectId: value.projectId,
@@ -163,7 +162,6 @@ function parsePrecedent(value: unknown): Precedent {
     tags: value.tags.map((tag) => typeof tag === 'string' ? tag : malformed()),
     ...(plannedStartDate ? { plannedStartDate } : {}),
     ...(plannedEndDate ? { plannedEndDate } : {}),
-    ...(closedAt ? { closedAt } : {}),
     matches: value.matches.map(parseMatch),
     matchedWorkItems: value.matchedWorkItems.map(parseWorkItem),
     records: parseRecords(value.records),

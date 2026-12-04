@@ -410,7 +410,6 @@ async function readTeamPrecedents(principal: WorkspacePrincipal, team: ProjectDi
       ...(charter.description ? { description: charter.description } : {}),
       ...(charter.plannedStartDate ? { plannedStartDate: charter.plannedStartDate } : {}),
       ...(charter.plannedEndDate ? { plannedEndDate: charter.plannedEndDate } : {}),
-      ...(state.updatedAt ? { closedAt: state.updatedAt } : {}),
       ...(retrospective ? { retrospective } : {}),
       ...(workItems ? { workItems } : {}),
     }
