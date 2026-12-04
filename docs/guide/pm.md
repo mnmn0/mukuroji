@@ -24,7 +24,7 @@ Project を作れるのは Workspace の owner / admin です。PM が owner / a
 
 ## 2. 憲章とメンバーを決める
 
-Project を開き（`/projects/:projectId/issues`）、**権限** タブを開きます。
+Project を開き（`/projects/:projectId/plan`）、**権限** タブを開きます。
 
 **プロジェクト憲章**: 「プロジェクトコード」「目的」「説明」「責任者（PM）」「スポンサー」
 「計画開始日」「計画終了日」「分類タグ」「関連リポジトリ URL」を入れて **憲章を保存** を押します。
@@ -709,9 +709,15 @@ Team の今月の数字を保存します。同じ月にもう一度保存する
 月末など決まった時期に保存してください。保存した snapshot も、見る人の今の権限で Project と
 予算を伏せて表示します。
 
-1 つの Project の状況は **概要**（`/projects/<Project ID>/overview?teamId=<Team ID>`）で
-確認できます。サイドバーやチーム画面から Project を開くと、最初に概要が表示されます。
-Work Item 一覧からは画面上部の **概要** で戻れます。最新の健全性と次の更新期限、
+Project の画面は、Project 名の下に **概要**、**計画**、**記録**、**ドキュメント**、**週報**、
+**予算と経費**、**成果物**、**メンバーと権限** の 8 つのタブを並べます。URL は
+`/projects/<Project ID>/<タブ>?teamId=<Team ID>` です（タブは `overview`、`plan`、`records`、
+`documents`、`weekly-report`、`budget`、`deliverables`、`members`）。スマホの幅ではタブを横にスクロールできます。
+サイドバーやチーム画面から Project を開くと、最初に概要が表示されます。Project のタブを開いたまま
+サイドバーで別の Project を選ぶと、同じタブが開きます。**計画** は Work Item の一覧です。
+まだ中身のないタブは「準備中」と表示します。
+
+1 つの Project の状況は **概要** で確認できます。最新の健全性と次の更新期限、
 Phase・Milestone・Release の予測終了とベースラインからの遅れ、Work Item の完了率と期限超過・
 ブロック中の件数、リスク・判断、関連ドキュメント、メンバーとロール、Agent Run のレーン別件数
 （処理中・Run なし・判断待ち・停滞・失敗・完了。Factory board と同じ分類）を 1 画面にまとめ、

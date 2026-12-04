@@ -199,11 +199,8 @@ const teamDecisionLogRouteMetadata: WorkspaceRouteMetadata = {
   activeTeamViewId: 'decisions',
   titleKey: 'projects.decisionLog.team.title',
 }
-const projectIssuesRouteMetadata: WorkspaceRouteMetadata = {
+const projectTabRouteMetadata: WorkspaceRouteMetadata = {
   customHeader: true,
-  titleKey: 'workspace.myTasks.title',
-}
-const projectOverviewRouteMetadata: WorkspaceRouteMetadata = {
   titleKey: 'projects.overview.title',
 }
 const emptySessionErrors: readonly unknown[] = []
@@ -830,26 +827,14 @@ function resolveWorkspaceRouteMetadata(
     }
   }
 
-  const projectIssuesMatch = matchPath('/projects/:projectId/issues', pathname)
+  const projectTabMatch = matchPath('/projects/:projectId/:tab', pathname)
 
-  if (projectIssuesMatch?.params.projectId) {
+  if (projectTabMatch?.params.projectId) {
     const teamId = new URLSearchParams(search).get('teamId')
 
     return {
-      ...projectIssuesRouteMetadata,
-      activeProjectId: decodeWorkspaceRouteParameter(projectIssuesMatch.params.projectId),
-      activeProjectTeamId: teamId ?? null,
-    }
-  }
-
-  const projectOverviewMatch = matchPath('/projects/:projectId/overview', pathname)
-
-  if (projectOverviewMatch?.params.projectId) {
-    const teamId = new URLSearchParams(search).get('teamId')
-
-    return {
-      ...projectOverviewRouteMetadata,
-      activeProjectId: decodeWorkspaceRouteParameter(projectOverviewMatch.params.projectId),
+      ...projectTabRouteMetadata,
+      activeProjectId: decodeWorkspaceRouteParameter(projectTabMatch.params.projectId),
       activeProjectTeamId: teamId ?? null,
     }
   }

@@ -16,7 +16,7 @@ describe('SearchResultCollection', () => {
       highlights: [{ field: 'title', fragments: [] }],
       id: 'launch-review',
       title: 'Workspace launch review',
-      url: '/projects/refero/issues?teamId=core-team&issueId=launch-review',
+      url: '/projects/refero/plan?teamId=core-team&issueId=launch-review',
     } satisfies WorkspaceSearchResult
 
     const html = renderToStaticMarkup(
