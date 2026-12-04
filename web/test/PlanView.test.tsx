@@ -1,0 +1,244 @@
+import { describe, expect, test } from 'bun:test'
+import type { CanonicalWorkItem, ProjectRaidEntry, TeamWorkItemHierarchyNode } from '@mukuroji/contracts'
+import { renderToStaticMarkup } from 'react-dom/server'
+import {
+  createPlanProjectKey,
+  createPlanRows,
+  placePlanBar,
+  readPlanScope,
+  resolvePlanWindow,
+  type PlanRowsState,
+  writePlanScope,
+} from '../src/features/plan/model/planRows'
+import { PlanView } from '../src/features/plan/ui/PlanView'
+import { teamIssueFixtures } from '../src/issues/fixtures'
+import { createTranslator } from '../src/shared/i18n/i18n'
+import { createDefaultDateRangeTaskSchedule, createDefaultDueDateTaskSchedule } from '../src/tasks/model/taskSchedule'
+
+const [baseWorkItem] = teamIssueFixtures
+if (!baseWorkItem) throw new Error('Team Work Item fixtures must not be empty.')
+
+/**
+ * Creates a Work Item of Team `core` in Project `alpha`.
+ *
+ * @param id - Work Item ID.
+ * @param title - Title.
+ * @param schedule - Schedule.
+ * @returns The Work Item.
+ */
+function workItem(id: string, title: string, schedule: CanonicalWorkItem['schedule']): CanonicalWorkItem {
+  return { ...baseWorkItem!, id, key: undefined, title, teamId: 'core', assignedProjectId: 'alpha', schedule }
+}
+
+/**
+ * Creates a hierarchy node.
+ *
+ * @param workItemId - Work Item ID.
+ * @param wbsNumber - WBS number.
+ * @param parentWorkItemId - Parent, or null at the top.
+ * @returns The node.
+ */
+function node(workItemId: string, wbsNumber: string, parentWorkItemId: string | null): TeamWorkItemHierarchyNode {
+  return {
+    workItemId,
+    parentWorkItemId,
+    depth: wbsNumber.split('.').length - 1,
+    wbsNumber,
+    hierarchyRank: 'a',
+    childWorkItemIds: [],
+  }
+}
+
+const design = workItem('design', 'Design', createDefaultDateRangeTaskSchedule('2026-12-01', '2026-12-05'))
+const build = workItem('build', 'Build', createDefaultDateRangeTaskSchedule('2026-12-07', '2026-12-18'))
+const review = workItem('review', 'Review', createDefaultDueDateTaskSchedule('2026-12-21'))
+const loose = workItem('loose', 'Loose', createDefaultDueDateTaskSchedule('2026-12-02'))
+
+const changeRequest: ProjectRaidEntry = {
+  id: 'cr-1',
+  kind: 'change-request',
+  title: 'Push the build back',
+  impact: 3,
+  status: 'open',
+  revision: 1,
+  createdAt: '2026-12-01T00:00:00.000Z',
+  updatedAt: '2026-12-01T00:00:00.000Z',
+  relatedWorkItemIds: ['build'],
+  scheduleChanges: [{ workItemId: 'build', operation: { type: 'move', targetDate: '2026-12-10' } }],
+}
+
+const hierarchyByTeam = new Map([['core', [
+  node('design', '1', null),
+  node('build', '1.10', 'design'),
+  node('review', '1.2', 'design'),
+]]])
+
+describe('plan rows', () => {
+  test('orders by WBS, indents children, and puts the baseline and pending changes on the line', () => {
+    const rows = createPlanRows({
+      workItems: [loose, review, build, design],
+      hierarchyByTeam,
+      keepsHierarchy: true,
+      baselineFor: (item) => item.id === 'build'
+        ? { workItemId: 'build', startDate: '2026-12-07', endDate: '2026-12-15' }
+        : undefined,
+      raidEntriesByProject: new Map([[createPlanProjectKey('core', 'alpha'), [
+        changeRequest,
+        { ...changeRequest, id: 'cr-decided', decision: { outcome: 'approved', decidedAt: '2026-12-02T00:00:00.000Z', decidedByMemberId: 'm' } },
+        { ...changeRequest, id: 'cr-closed', status: 'closed' },
+      ]]]),
+    })
+
+    // 1.2 comes before 1.10, and a Work Item outside the hierarchy comes last.
+    expect(rows.map((row) => row.workItem.id)).toEqual(['design', 'review', 'build', 'loose'])
+    expect(rows.map((row) => row.depth)).toEqual([0, 1, 1, 0])
+    const buildRow = rows.find((row) => row.workItem.id === 'build')
+    expect(buildRow?.baseline).toEqual({ startDate: '2026-12-07', endDate: '2026-12-15' })
+    expect(buildRow?.baselineEndDelayDays).toBe(3)
+    // Only the open change request without a decision is pending; a move keeps the planned length.
+    expect(buildRow?.pendingChanges).toEqual([{
+      changeRequestId: 'cr-1',
+      title: 'Push the build back',
+      projectId: 'alpha',
+      type: 'move',
+      date: '2026-12-10',
+      proposed: { startDate: '2026-12-10', endDate: '2026-12-21' },
+    }])
+    expect(resolvePlanWindow(rows)).toEqual({ startDate: '2026-12-01', endDate: '2026-12-21' })
+  })
+
+  test('lists the viewer’s own work flat by end date, keeping the WBS number', () => {
+    const rows = createPlanRows({ workItems: [review, build, loose], hierarchyByTeam, keepsHierarchy: false })
+    expect(rows.map((row) => [row.workItem.id, row.depth, row.wbsNumber])).toEqual([
+      ['loose', 0, undefined],
+      ['build', 0, '1.10'],
+      ['review', 0, '1.2'],
+    ])
+  })
+
+  test('keeps a change request on its own Project after the Work Item moved to another one', () => {
+    const rows = createPlanRows({
+      workItems: [{ ...build, assignedProjectId: 'beta' }],
+      keepsHierarchy: true,
+      raidEntriesByProject: new Map([[createPlanProjectKey('core', 'alpha'), [changeRequest]]]),
+    })
+    expect(rows[0]?.pendingChanges).toEqual([])
+  })
+
+  test('does not indent a child whose parent is not in the plan', () => {
+    const rows = createPlanRows({ workItems: [build], hierarchyByTeam, keepsHierarchy: true })
+    expect(rows[0]?.depth).toBe(0)
+  })
+
+  test('places bars as percentages of the timeline', () => {
+    const timeline = { startDate: '2026-12-01', endDate: '2026-12-10' }
+    expect(placePlanBar({ startDate: '2026-12-01', endDate: '2026-12-05' }, timeline)).toEqual({ left: 0, width: 50 })
+    expect(placePlanBar({ startDate: '2026-12-10', endDate: '2026-12-10' }, timeline)).toEqual({ left: 90, width: 10 })
+  })
+
+  test('reads and writes the scope in the URL, falling back to the Team', () => {
+    const projectIds = ['alpha']
+    expect(readPlanScope(new URLSearchParams('scope=mine'), 'core', projectIds)).toEqual({ kind: 'mine' })
+    expect(readPlanScope(new URLSearchParams('scope=project&projectId=alpha'), 'core', projectIds))
+      .toEqual({ kind: 'project', teamId: 'core', projectId: 'alpha' })
+    expect(readPlanScope(new URLSearchParams('scope=project&projectId=gone'), 'core', projectIds))
+      .toEqual({ kind: 'team', teamId: 'core' })
+    expect(writePlanScope(new URLSearchParams('scope=project&projectId=alpha&x=1'), { kind: 'team', teamId: 'core' }).toString())
+      .toBe('x=1')
+    expect(writePlanScope(new URLSearchParams(), { kind: 'project', teamId: 'core', projectId: 'alpha' }).toString())
+      .toBe('scope=project&projectId=alpha')
+  })
+})
+
+describe('PlanView', () => {
+  const t = createTranslator('ja')
+
+  /**
+   * Creates a loaded plan state.
+   *
+   * @param overrides - Fields to change.
+   * @returns The plan state.
+   */
+  function planState(overrides: Partial<PlanRowsState> = {}): PlanRowsState {
+    return {
+      rows: createPlanRows({
+        workItems: [design, build],
+        hierarchyByTeam,
+        keepsHierarchy: true,
+        baselineFor: (item) => item.id === 'build' ? { workItemId: 'build', startDate: '2026-12-07', endDate: '2026-12-15' } : undefined,
+        raidEntriesByProject: new Map([[createPlanProjectKey('core', 'alpha'), [changeRequest]]]),
+      }),
+      isLoading: false,
+      error: undefined,
+      failedProjectCount: 0,
+      hierarchyUnavailable: false,
+      annotationsLoading: false,
+      retry: () => undefined,
+      ...overrides,
+    }
+  }
+
+  /**
+   * Renders the plan to markup.
+   *
+   * @param plan - Plan state.
+   * @param withScopeSwitch - Whether the scope switch is shown.
+   * @returns Static markup.
+   */
+  function render(plan: PlanRowsState, withScopeSwitch = true) {
+    return renderToStaticMarkup(
+      <PlanView
+        includeCompleted={false}
+        onIncludeCompletedChange={() => undefined}
+        onOpenWorkItem={() => undefined}
+        plan={plan}
+        projects={[{ id: 'alpha', name: 'Alpha' }]}
+        scope={{ kind: 'team', teamId: 'core' }}
+        t={t}
+        teamId="core"
+        today="2026-12-03"
+        {...(withScopeSwitch ? { onScopeChange: () => undefined } : {})}
+      />,
+    )
+  }
+
+  test('shows the WBS, the planned and baseline bars, and the change awaiting approval on one line', () => {
+    const html = render(planState())
+    expect(html).toContain('data-testid="plan-scope-mine"')
+    expect(html).toContain('aria-pressed="true" class="min-h-[44px] px-4 text-sm font-semibold transition bg-[var(--workbench-primary-surface)]')
+    expect(html.match(/data-testid="plan-row"/g)).toHaveLength(2)
+    expect(html).toContain('1.10')
+    expect(html.match(/data-testid="plan-bar-planned"/g)).toHaveLength(2)
+    expect(html.match(/data-testid="plan-bar-baseline"/g)).toHaveLength(1)
+    expect(html.match(/data-testid="plan-bar-pending"/g)).toHaveLength(1)
+    expect(html).toContain('承認待ち: 12/10 に移動')
+    expect(html).toContain('ベースラインから +3 日')
+    // The bars are hidden from screen readers, so the baseline range is read out as text.
+    expect(html).toContain('<span class="sr-only">ベースライン: 12/7–12/15</span>')
+  })
+
+  test('shows the year of a date outside the current year', () => {
+    const nextYear = workItem('next', 'Next year', createDefaultDateRangeTaskSchedule('2027-01-04', '2027-01-08'))
+    const html = render(planState({ rows: createPlanRows({ workItems: [design, nextYear], keepsHierarchy: true }) }))
+    expect(html).toContain('12/1–12/5')
+    expect(html).toContain('2027/1/4–2027/1/8')
+  })
+
+  test('hides the scope switch on a Project plan tab', () => {
+    expect(render(planState(), false)).not.toContain('data-testid="plan-scope-mine"')
+  })
+
+  test('shows loading, empty, failure, and partial-read notices', () => {
+    expect(render(planState({ rows: [], isLoading: true }))).toContain('data-testid="plan-loading"')
+    expect(render(planState({ rows: [] }))).toContain('この範囲のタスクはありません。')
+    expect(render(planState({ error: new Error('x') }))).toContain('data-testid="plan-error"')
+    expect(render(planState({ failedProjectCount: 2 }))).toContain('2 件のプロジェクトはベースラインか承認待ちの変更を読めませんでした。')
+    expect(render(planState({ hierarchyUnavailable: true }))).toContain('data-testid="plan-hierarchy-unavailable"')
+    // Lines show before their WBS, baseline, and pending changes arrive, and say so.
+    expect(render(planState({ annotationsLoading: true }))).toContain('data-testid="plan-annotations-loading"')
+    expect(render(planState())).not.toContain('data-testid="plan-annotations-loading"')
+    // A partial failure keeps the lines and offers a retry, not only a full failure.
+    expect(render(planState({ hierarchyUnavailable: true })).match(/再読み込み/g)).toHaveLength(1)
+    expect(render(planState({ failedProjectCount: 1 })).match(/再読み込み/g)).toHaveLength(1)
+  })
+})
