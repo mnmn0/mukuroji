@@ -1788,6 +1788,17 @@ describe('DynamoDbTriageClient queue indexes', () => {
       'declined-new',
       'declined-old',
     ])
+
+    const outOfRange = [
+      decided('before-epoch', '1960-01-01T00:00:00.000Z'),
+      decided('far-future', '2300-01-01T00:00:00.000Z'),
+      decided('recent', '2026-08-08T00:00:00.000Z'),
+    ]
+    const keys = outOfRange.map(createTriageQueueKey)
+    expect(keys.every((key) => /^2#\d{13}#/.test(key))).toBe(true)
+    expect([...outOfRange]
+      .sort((left, right) => createTriageQueueKey(left).localeCompare(createTriageQueueKey(right)))
+      .map(({ id }) => id)).toEqual(['far-future', 'recent', 'before-epoch'])
   })
 
   test('continues owner queue cursors and rejects cursor scope changes before reading DynamoDB', async () => {

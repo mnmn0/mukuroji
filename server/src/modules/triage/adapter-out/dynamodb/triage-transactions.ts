@@ -812,7 +812,12 @@ export function createTriageQueueKey(entry: TriageEntry): string {
       : `1#${normalizeQueueTimestamp(entry.receivedAt)}#${entry.id}`
   }
   const activityAt = Date.parse(entry.lastActivityAt)
-  const inverted = INVERTED_EPOCH_BASE - (Number.isFinite(activityAt) ? activityAt : 0)
+  // Clamp to the epoch range the 13-digit inverted key can hold, so an out-of-range activity
+  // time (before 1970 or after 2286) still sorts at the matching end instead of breaking order.
+  const clampedActivityAt = Number.isFinite(activityAt)
+    ? Math.min(Math.max(activityAt, 0), INVERTED_EPOCH_BASE)
+    : 0
+  const inverted = INVERTED_EPOCH_BASE - clampedActivityAt
   return `2#${String(inverted).padStart(13, '0')}#${entry.id}`
 }
 
