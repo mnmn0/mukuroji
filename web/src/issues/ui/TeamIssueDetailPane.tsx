@@ -691,6 +691,8 @@ function IssueDetailContent({
       if (!activeTypeChangeState.isPreviewing) {
         void requestWorkItemTypePreview(selectedWorkItemTypeId)
       }
+      // The preview that has to be confirmed before saving shows beside the type in Details.
+      setSaveFailureReveal({ view: 'details', source: {} })
       return
     }
 
@@ -747,6 +749,7 @@ function IssueDetailContent({
         setFieldErrors({
           typeChange: t('tasks.detail.typeChange.acknowledge'),
         })
+        setSaveFailureReveal({ view: 'details', source: {} })
         return
       }
     }

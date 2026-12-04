@@ -10099,6 +10099,44 @@ test.describe('authenticated task page', () => {
     await expect(views.getByRole('button', { name: '詳細' })).toHaveAttribute('aria-pressed', 'true')
   })
 
+  test('スマホ幅の Work Item ページは種別変更の確認が足りない保存で詳細を開く', async ({ page }) => {
+    await mockAuthenticatedTaskPage(page, referoTaskFixtures, undefined, {
+      workspaceWorkItemConfiguration: {
+        ...defaultWorkItemConfiguration,
+        workItemTypes: [DEFAULT_WORK_ITEM_TYPE, { ...DEFAULT_WORK_ITEM_TYPE, id: 'compact', name: 'Compact' }],
+      },
+    })
+    await page.route(/\/api\/teams\/core-team\/issues\/wireframe\/work-item-type-preview$/u, (route) => route.fulfill({
+      json: {
+        approvalCompletionTransitionConflict: false,
+        currentWorkflowStatusId: 'active',
+        currentWorkItemTypeId: DEFAULT_WORK_ITEM_TYPE.id,
+        expectedRevision: 1,
+        lostCustomFieldIds: ['legacy-field'],
+        missingRequiredCustomFieldDefinitions: [],
+        missingRequiredCustomFieldIds: [],
+        requiresResolution: true,
+        targetInitialWorkflowStatusId: 'todo',
+        targetWorkItemTypeId: 'compact',
+      },
+    }))
+    await page.setViewportSize({ width: 390, height: 844 })
+    await page.goto('/teams/core-team/issues?issueId=wireframe')
+    const views = page.getByRole('group', { name: '表示する内容' })
+    const pane = page.getByTestId('team-issue-detail-pane')
+
+    await views.getByRole('button', { name: '詳細' }).click()
+    await pane.getByRole('combobox', { name: 'Work Item Type' }).selectOption('compact')
+    const preview = pane.getByTestId('team-issue-detail-work-item-type-preview')
+    await expect(preview.getByRole('checkbox', { name: 'legacy-field' })).toBeVisible()
+    await views.getByRole('button', { name: '時系列' }).click()
+    await page.getByRole('button', { name: '変更を保存' }).click()
+
+    // The unchecked acknowledgement stops the save, so Details opens to show it.
+    await expect(views.getByRole('button', { name: '詳細' })).toHaveAttribute('aria-pressed', 'true')
+    await expect(preview.getByRole('checkbox', { name: 'legacy-field' })).toBeVisible()
+  })
+
   test('ページで複製して直した下書きは一覧に戻っても消えない', async ({ page }) => {
     await page.goto('/teams/core-team/issues?issueId=seo-research')
     await page.getByTestId('team-issue-duplicate').click()
