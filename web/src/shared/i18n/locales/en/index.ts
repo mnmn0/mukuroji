@@ -27,6 +27,7 @@ import { calendarFeedsMessages } from './calendar-feeds'
 import { calendarTimeOffMessages } from './calendar-time-off'
 import { slackIngestMessages } from './slack-ingest'
 import { githubReviewsMessages } from './github-reviews'
+import { planMessages } from './plan'
 import { workspaceAskMessages } from './workspace-ask'
 import { connectorOAuthMessages } from './connector-oauth'
 import { connectorCatalogMessages } from './connector-catalog'
@@ -84,6 +85,7 @@ export const enMessages = defineMessages({
   ...calendarTimeOffMessages,
   ...slackIngestMessages,
   ...githubReviewsMessages,
+  ...planMessages,
   ...workspaceAskMessages,
   ...connectorOAuthMessages,
   ...connectorCatalogMessages,
