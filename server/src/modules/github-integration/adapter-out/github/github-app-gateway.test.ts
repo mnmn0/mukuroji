@@ -419,14 +419,32 @@ test('reads a document from the blob the tree lists, not from its path on the br
   let blob: unknown = { sha: 'a'.repeat(40), size: 6, encoding: 'base64', content }
   const fetchImplementation: GitHubFetch = async (url) => {
     if (url.endsWith('/access_tokens')) return json(201, { token: 'ghs_installation', expires_at: '2026-11-28T02:00:00Z' })
-    requested.push(new URL(url).pathname)
+    const { pathname, search } = new URL(url)
+    requested.push(`${pathname}${search}`)
+    if (pathname.endsWith('/commits')) return json(200, commits)
     return json(200, blob)
   }
+  let commits: unknown = [{ commit: { committer: { date: '2024-03-01T09:00:00Z' } } }]
   const gateway = new GitHubAppHttpGateway(new CachedGitHubAppCredentialSource(async () => secret), fetchImplementation, () => Date.parse('2026-11-28T01:00:00Z'))
   const repository = { installationId: '7', repositoryId: '42', repository: 'acme/app' }
+  // The document is dated by the last commit of its path, not by when it was read.
   expect(await gateway.readDocument(repository, 'main', 'docs/a.md', '2026-11-28T01:00:00.000Z', 'a'.repeat(40)))
-    .toMatchObject({ kind: 'document', read: { path: 'docs/a.md', blobSha: 'a'.repeat(40), url: 'https://github.com/acme/app/blob/main/docs/a.md' } })
-  expect(requested).toEqual([`/repos/acme/app/git/blobs/${'a'.repeat(40)}`])
+    .toMatchObject({
+      kind: 'document',
+      read: { path: 'docs/a.md', blobSha: 'a'.repeat(40), url: 'https://github.com/acme/app/blob/main/docs/a.md', updatedAt: '2024-03-01T09:00:00.000Z' },
+    })
+  expect(requested).toEqual([
+    `/repos/acme/app/git/blobs/${'a'.repeat(40)}`,
+    '/repos/acme/app/commits?sha=main&path=docs%2Fa.md&per_page=1',
+  ])
+  // Without a commit in the listing, the read time stays.
+  commits = []
+  expect(await gateway.readDocument(repository, 'main', 'docs/a.md', '2026-11-28T01:00:00.000Z', 'a'.repeat(40)))
+    .toMatchObject({ kind: 'document', read: { updatedAt: '2026-11-28T01:00:00.000Z' } })
+  // A malformed commit fails the read, so it is tried again.
+  commits = [{ commit: { committer: { date: 'soon' } } }]
+  await expect(gateway.readDocument(repository, 'main', 'docs/a.md', '2026-11-28T01:00:00.000Z', 'a'.repeat(40))).rejects.toThrow()
+  commits = [{ commit: { committer: { date: '2024-03-01T09:00:00Z' } } }]
   // Content of another length than the size the blob names is a broken answer, not the file.
   blob = { sha: 'a'.repeat(40), size: 4, encoding: 'base64', content: '' }
   await expect(gateway.readDocument(repository, 'main', 'docs/a.md', '2026-11-28T01:00:00.000Z', 'a'.repeat(40))).rejects.toThrow()

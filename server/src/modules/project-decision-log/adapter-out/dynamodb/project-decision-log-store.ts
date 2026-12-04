@@ -23,12 +23,22 @@ import {
   TeamProjectDecisionEntry,
   UpdateProjectDecisionEntryStoreInput,
 } from '../../application/project-decision-log-use-cases'
+import type {
+  ProjectDecisionCandidateDismissal,
+  ProjectDecisionCandidateDismissalStore,
+} from '../../application/project-decision-candidates'
+import {
+  DynamoDbProjectDecisionCandidateDismissalStore,
+  InMemoryProjectDecisionCandidateDismissalStore,
+} from './project-decision-candidate-dismissal-store'
 
 /** DynamoDB condition checks that pin the caller's authorization in the same transaction. */
 export type ProjectDecisionLogCallerAuthorizationCheck = NonNullable<TransactWriteCommandInput['TransactItems']>[number]
 
 /** Decision log persistence bound to DynamoDB authorization fences and the request audit context. */
-export type ProjectDecisionLogStore = LogStore<ProjectDecisionLogCallerAuthorizationCheck, MutationAuditContext>
+export type ProjectDecisionLogStore =
+  LogStore<ProjectDecisionLogCallerAuthorizationCheck, MutationAuditContext>
+  & ProjectDecisionCandidateDismissalStore<ProjectDecisionLogCallerAuthorizationCheck>
 
 /** Creation input bound to DynamoDB fences. */
 type CreateInput = CreateProjectDecisionEntryStoreInput<ProjectDecisionLogCallerAuthorizationCheck, MutationAuditContext>
@@ -101,6 +111,8 @@ export class DynamoDbProjectDecisionLogStore implements ProjectDecisionLogStore 
   private readonly client: DynamoDBDocumentClient
   /** Audit event table, when audit is configured. */
   private readonly auditTableName: string | undefined
+  /** Dismissed decision candidates, kept in the same table (ADR 0133). */
+  private readonly dismissals: DynamoDbProjectDecisionCandidateDismissalStore
 
   /**
    * Creates the store.
@@ -113,6 +125,31 @@ export class DynamoDbProjectDecisionLogStore implements ProjectDecisionLogStore 
     this.tableName = tableName
     this.client = client
     this.auditTableName = auditTableName
+    this.dismissals = new DynamoDbProjectDecisionCandidateDismissalStore(tableName, client)
+  }
+
+  /**
+   * Reads the dismissed candidate IDs of a Project that are still in force.
+   *
+   * @param scope - Team and Project.
+   * @param keepAfter - ISO time before which a dismissal has lapsed.
+   * @returns Dismissed IDs.
+   */
+  async listDismissedCandidateIds(scope: ProjectDecisionLogScope, keepAfter: string): Promise<Set<string>> {
+    return await this.dismissals.listDismissedCandidateIds(scope, keepAfter)
+  }
+
+  /**
+   * Adds one dismissed candidate.
+   *
+   * @param scope - Team and Project.
+   * @param dismissal - Candidate, times, and caller fences.
+   */
+  async dismissCandidate(
+    scope: ProjectDecisionLogScope,
+    dismissal: ProjectDecisionCandidateDismissal<ProjectDecisionLogCallerAuthorizationCheck>,
+  ): Promise<void> {
+    await this.dismissals.dismissCandidate(scope, dismissal)
   }
 
   /**
@@ -405,6 +442,33 @@ export class DynamoDbProjectDecisionLogStore implements ProjectDecisionLogStore 
 
 /** Isolated store for route and application tests. */
 export class InMemoryProjectDecisionLogStore implements ProjectDecisionLogStore {
+  /** Dismissed decision candidates. */
+  private readonly dismissals = new InMemoryProjectDecisionCandidateDismissalStore()
+
+  /**
+   * Reads the dismissed candidate IDs of a Project that are still in force.
+   *
+   * @param scope - Team and Project.
+   * @param keepAfter - ISO time before which a dismissal has lapsed.
+   * @returns Dismissed IDs.
+   */
+  async listDismissedCandidateIds(scope: ProjectDecisionLogScope, keepAfter: string): Promise<Set<string>> {
+    return await this.dismissals.listDismissedCandidateIds(scope, keepAfter)
+  }
+
+  /**
+   * Adds one dismissed candidate.
+   *
+   * @param scope - Team and Project.
+   * @param dismissal - Candidate, times, and caller fences.
+   */
+  async dismissCandidate(
+    scope: ProjectDecisionLogScope,
+    dismissal: ProjectDecisionCandidateDismissal<ProjectDecisionLogCallerAuthorizationCheck>,
+  ): Promise<void> {
+    await this.dismissals.dismissCandidate(scope, dismissal)
+  }
+
   /** Decisions and their creation and update receipts keyed by Workspace, Team, Project, and entry. */
   private readonly rows = new Map<string, {
     /** Workspace, Team, and Project the decision belongs to. */
