@@ -12,19 +12,19 @@ function candidate(overrides: Partial<PrecedentCandidate> & Pick<PrecedentCandid
   return { teamId: 'core', tags: [], ...overrides }
 }
 
-test('ranks a name or tag match above a Work Item title match, and ties by the latest close', () => {
+test('ranks a name or tag match above a Work Item title match, and ties by the latest planned end', () => {
   const ranked = rankPrecedents([
     candidate({
       projectId: 'by-work-item',
       name: 'Billing',
-      closedAt: '2026-01-01T00:00:00.000Z',
+      plannedEndDate: '2026-01-01',
       workItems: [
         { id: 'w1', title: 'Migrate invoices', statusCategory: 'completed' },
         { id: 'w2', title: 'Migrate receipts', statusCategory: 'started' },
       ],
     }),
-    candidate({ projectId: 'by-tag-old', name: 'Payments', tags: ['migrate'], closedAt: '2024-01-01T00:00:00.000Z' }),
-    candidate({ projectId: 'by-tag-new', name: 'Ledger', tags: ['Migrate'], closedAt: '2025-01-01T00:00:00.000Z' }),
+    candidate({ projectId: 'by-tag-old', name: 'Payments', tags: ['migrate'], plannedEndDate: '2024-01-01' }),
+    candidate({ projectId: 'by-tag-new', name: 'Ledger', tags: ['Migrate'], plannedEndDate: '2025-01-01' }),
     candidate({ projectId: 'unrelated', name: 'Hiring' }),
   ], ['migrate'])
 
