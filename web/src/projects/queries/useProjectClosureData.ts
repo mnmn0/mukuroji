@@ -37,10 +37,6 @@ export function useProjectClosureData(
     { shouldRetryOnError: false, revalidateOnFocus: false },
   )
 
-  const evidenceOptions = useMemo(() => [
-    ...(decisionLog.data?.entries ?? []).map((entry): ProjectRetrospectiveEvidence => ({ kind: 'decision', id: entry.id, label: entry.title })),
-    ...(raidLog.data?.entries ?? []).map((entry): ProjectRetrospectiveEvidence => ({ kind: 'raid', id: entry.id, label: entry.title })),
-  ], [decisionLog.data, raidLog.data])
   // SWR keeps the last list next to a later error. When the caller lost access the list is not
   // handed over; a transient failure keeps it so edits in progress stay.
   const accessLost = isAccessDenied(workItems.error)
@@ -48,6 +44,12 @@ export function useProjectClosureData(
     () => accessLost ? undefined : workItems.data?.filter((workItem) => workItem.teamId === teamId),
     [accessLost, teamId, workItems.data],
   )
+  // Work Items are offered only while they can be read, under the same rule as the unfinished list.
+  const evidenceOptions = useMemo(() => [
+    ...(decisionLog.data?.entries ?? []).map((entry): ProjectRetrospectiveEvidence => ({ kind: 'decision', id: entry.id, label: entry.title })),
+    ...(raidLog.data?.entries ?? []).map((entry): ProjectRetrospectiveEvidence => ({ kind: 'raid', id: entry.id, label: entry.title })),
+    ...(teamWorkItems ?? []).map((workItem): ProjectRetrospectiveEvidence => ({ kind: 'work-item', id: workItem.id, label: workItem.title })),
+  ], [decisionLog.data, raidLog.data, teamWorkItems])
 
   /** Reads the records and Work Items again; the retrospective is left as it is. */
   const reloadRecords = () => {
@@ -65,7 +67,7 @@ export function useProjectClosureData(
     raidEntries: raidLog.data?.entries ?? [],
     /** Decision log entries, empty until read. */
     decisions: decisionLog.data?.entries ?? [],
-    /** Records a lesson can cite as evidence. */
+    /** Records and readable Work Items a lesson can cite as evidence. */
     evidenceOptions,
     /** Whether both logs were read. */
     recordsLoaded: raidLog.data !== undefined && decisionLog.data !== undefined,
