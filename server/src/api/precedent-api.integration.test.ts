@@ -7,7 +7,7 @@ import type {
 } from '@mukuroji/contracts'
 import { afterEach, expect, test } from 'bun:test'
 import { InMemoryEnterpriseIdentityClient } from '../modules/enterprise-identity/enterprise-identity'
-import { InMemoryPlanningClient } from '../modules/planning/planning'
+import { InMemoryPlanningClient, PlanningError } from '../modules/planning/planning'
 import { createApiTestHarness } from './test-support/api-test-harness'
 
 const {
@@ -182,6 +182,21 @@ test('rebuilds a past Project procedure with its decisions, lessons, and members
   expect(decisionStep?.decisions[0]).toMatchObject({ rationale: 'Smaller releases are easier to roll back.' })
   expect(decisionStep?.done.map((workItem) => workItem.workItemId).concat(decisionStep.workItemId)).toContain(first.id)
   expect(procedure.members.length).toBeGreaterThan(0)
+})
+
+test('leaves the status updates out and marks the procedure incomplete when the Project is too large to read them', async () => {
+  configureFakeProjectClients(true, { role: 'manager', workspaceRole: 'member' })
+  const { projectId } = await readFakeProject()
+  const planning = new InMemoryPlanningClient()
+  planning.listUpdates = async () => {
+    throw new PlanningError(413, 'PlanningWorkItemLimitExceeded', 'Too many Work Items to read.')
+  }
+  setTestAppDependencies({ planning })
+  const response = await request(`/api/teams/core-team/projects/${projectId}/precedent`, 'GET')
+  expect(response.status).toBe(200)
+  const procedure = await response.json() as ProjectPrecedentResponse
+  expect(procedure.incomplete).toBe(true)
+  expect(procedure.steps.length).toBeGreaterThan(0)
 })
 
 test('refuses a Team the caller cannot read and answers 404 for a Project outside the Team', async () => {

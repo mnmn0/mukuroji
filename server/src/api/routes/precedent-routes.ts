@@ -431,6 +431,9 @@ async function readProjectUpdates(principal: WorkspacePrincipal, teamId: string,
     return { updates, incomplete: page.nextCursor !== undefined }
   } catch (error) {
     if (isHiddenOrMissing(error)) return { updates: [], incomplete: false }
+    // The update read authorizes against the Project's Work Items; too many to read leaves the
+    // updates out and marks the procedure incomplete instead of failing it.
+    if (hasStatus(error, 413)) return { updates: [], incomplete: true }
     throw error
   }
 }
@@ -638,6 +641,16 @@ function hasEnterpriseProjectRead(principal: WorkspacePrincipal, teamId: string,
  * @returns Whether the target is hidden or gone.
  */
 function isHiddenOrMissing(error: unknown): boolean {
-  if (typeof error !== 'object' || error === null || !('status' in error)) return false
-  return error.status === 403 || error.status === 404
+  return hasStatus(error, 403) || hasStatus(error, 404)
+}
+
+/**
+ * Reports whether an error carries an HTTP status.
+ *
+ * @param error - Error from a read.
+ * @param status - HTTP status to look for.
+ * @returns Whether the error has that status.
+ */
+function hasStatus(error: unknown, status: number): boolean {
+  return typeof error === 'object' && error !== null && 'status' in error && error.status === status
 }
