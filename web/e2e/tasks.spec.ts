@@ -5868,6 +5868,16 @@ test.describe('authenticated task page', () => {
     await expect(page.getByTestId('precedent-admin-console')).toContainText('当時の確認なし')
     expect([...new Set(searched)]).toEqual(['請求画面のデザイン移行'])
 
+    // Opening the same question again from the search menu drops an unsent draft and searches again.
+    const searchesBefore = searched.length
+    await page.getByRole('textbox', { name: '探したいこと' }).fill('送っていない下書き')
+    await page.keyboard.press('ControlOrMeta+K')
+    await commandMenu.getByRole('combobox').fill('請求画面のデザイン移行')
+    await commandMenu.getByRole('option', { name: '「請求画面のデザイン移行」の前例を探す' }).click()
+    await expect(page.getByRole('textbox', { name: '探したいこと' })).toHaveValue('請求画面のデザイン移行')
+    await expect.poll(() => searched.length).toBeGreaterThan(searchesBefore)
+    await expect(precedent.getByRole('link', { name: '請求画面のデザイン刷新' })).toBeVisible()
+
     await page.getByRole('link', { name: '現状を調べる' }).click()
     await expect(page).toHaveURL(/\/ask\?q=/)
     await expect(page.getByRole('textbox', { name: '質問' })).toHaveValue('請求画面のデザイン移行')
