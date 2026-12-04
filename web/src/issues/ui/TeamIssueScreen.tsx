@@ -1847,8 +1847,10 @@ export function TeamIssueScreen({
             <div className="px-[clamp(16px,3vw,34px)] empty:hidden">{renderScheduleAlerts()}</div>
             {selectedIssue || !issueErrorMessage ? renderIssueDetail('page') : null}
           </div>
-        ) : (
-          <div className="min-h-0 flex-1">
+        ) : null}
+        {isLoading ? null : (
+          // The list stays mounted under a page, so its bulk operation result and Undo survive a look at one item.
+          <div className="min-h-0 flex-1" hidden={isWorkItemPage}>
             <div className={presentation === 'pages'
               ? 'grid min-h-full grid-cols-1'
               : 'grid min-h-full grid-cols-[minmax(0,1fr)_minmax(360px,440px)] gap-0 max-[1080px]:grid-cols-1'}
@@ -1908,7 +1910,7 @@ export function TeamIssueScreen({
                     {issueErrorMessage}
                   </p>
                 ) : null}
-                {renderScheduleAlerts()}
+                {isWorkItemPage ? null : renderScheduleAlerts()}
                 {taskActionErrorMessage ? (
                   <p
                     className="mt-5 rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm font-bold text-fg-red-700"

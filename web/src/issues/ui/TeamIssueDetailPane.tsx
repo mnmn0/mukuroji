@@ -499,6 +499,8 @@ function IssueDetailContent({
     ? selectedProject.value
     : issue.assignedProjectId ?? ''
   const [fieldErrors, setFieldErrors] = useState<Readonly<Record<string, string | undefined>>>({})
+  // Part of the page that holds the editor the latest failed save stopped at; a new object each time.
+  const [saveFailureReveal, setSaveFailureReveal] = useState<WorkItemPageReveal>()
   const currentWorkItemTypeId = issue.workItemTypeId ?? DEFAULT_WORK_ITEM_TYPE_ID
   const workItemTypes = resolveWorkItemTypes(configuration)
   const typeChangeRequestSequenceRef = useRef(0)
@@ -717,11 +719,13 @@ function IssueDetailContent({
         customFieldEditorDefinitions,
         locale,
       ))
+      setSaveFailureReveal({ view: 'details', source: {} })
       return
     }
     const contributorSubmission = readContributorDraftSubmission(formData)
     if (contributorSubmission && 'error' in contributorSubmission) {
       contributorDraftState.setDraft((current) => ({ ...current, submitError: contributorSubmission }))
+      setSaveFailureReveal({ view: 'details', source: {} })
       return
     }
     contributorDraftState.setDraft((current) => current.submitError ? { ...current, submitError: undefined } : current)
@@ -729,6 +733,7 @@ function IssueDetailContent({
     const acceptanceCriteriaSubmission = readAcceptanceCriteriaDraftSubmission(formData)
     if (acceptanceCriteriaSubmission && 'error' in acceptanceCriteriaSubmission) {
       acceptanceCriteriaDraftState.setDraft((current) => ({ ...current, submitError: acceptanceCriteriaSubmission }))
+      setSaveFailureReveal({ view: 'criteria', source: {} })
       return
     }
     acceptanceCriteriaDraftState.setDraft((current) => current.submitError ? { ...current, submitError: undefined } : current)
@@ -1468,19 +1473,17 @@ function IssueDetailContent({
   )
 
   /**
-   * Picks the page part that needs the person now: a failed save's hidden editor first, then a
-   * decision drafted from a related document.
+   * Lists the page parts that need the person: where the latest failed save stopped, and a decision
+   * drafted from a related document.
    *
-   * @returns The reveal prop of the page, or nothing when no part needs showing.
+   * @returns Reveal requests for the page.
    */
-  const readPageReveal = (): { reveal?: WorkItemPageReveal } => {
-    const criteriaError = acceptanceCriteriaDraftState.draft.submitError
-    if (criteriaError) return { reveal: { view: 'criteria', source: criteriaError } }
-    const contributorError = contributorDraftState.draft.submitError
-    if (contributorError) return { reveal: { view: 'details', source: contributorError } }
-    if (Object.values(fieldErrors).some(Boolean)) return { reveal: { view: 'details', source: fieldErrors } }
+  const readPageReveals = (): WorkItemPageReveal[] => {
     const contextDraft = documentContextPromotion.documentContextDraft
-    return contextDraft ? { reveal: { view: 'timeline', source: contextDraft } } : {}
+    return [
+      ...(saveFailureReveal ? [saveFailureReveal] : []),
+      ...(contextDraft ? [{ view: 'timeline', source: contextDraft } satisfies WorkItemPageReveal] : []),
+    ]
   }
 
   /**
@@ -1572,7 +1575,7 @@ function IssueDetailContent({
           />
         )}
         groups={readPageGroups()}
-        {...readPageReveal()}
+        reveals={readPageReveals()}
         header={(
           <WorkItemPageHeader
             actions={renderHeaderActions()}

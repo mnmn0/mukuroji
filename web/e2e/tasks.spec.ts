@@ -10061,6 +10061,44 @@ test.describe('authenticated task page', () => {
     await expect(page.getByRole('textbox', { name: '短いタイトル' })).toBeFocused()
   })
 
+  test('Work Item のページを見て一覧に戻っても、一括操作の途中の選択が残る', async ({ page }) => {
+    await page.goto('/teams/core-team/issues')
+    await page.getByRole('checkbox', { name: 'SEO キーワードリサーチ' }).check()
+    const toolbar = page.getByTestId('bulk-operation-toolbar')
+    await toolbar.getByRole('button', { name: '一括編集' }).click()
+    await toolbar.getByLabel('項目').selectOption('priority')
+
+    await page.getByTestId('issue-row-wireframe').click()
+    await expect(page).toHaveURL(/issueId=wireframe/)
+    await page.getByTestId('work-item-page-back').click()
+
+    // The list stayed mounted under the page, so the half-made bulk edit is still there.
+    await expect(toolbar.getByLabel('項目')).toHaveValue('priority')
+  })
+
+  test('スマホ幅の Work Item ページは前の保存エラーではなく今回の保存エラーの部分を開く', async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 })
+    await page.goto('/teams/core-team/issues?issueId=wireframe')
+    const views = page.getByRole('group', { name: '表示する内容' })
+    const pane = page.getByTestId('team-issue-detail-pane')
+
+    await views.getByRole('button', { name: '条件' }).click()
+    await page.getByRole('button', { name: '受け入れ条件を編集' }).click()
+    await page.getByRole('button', { name: '条件を追加' }).click()
+    await page.getByRole('button', { name: '変更を保存' }).click()
+    await expect(views.getByRole('button', { name: '条件' })).toHaveAttribute('aria-pressed', 'true')
+    await pane.locator('[data-work-item-page-part="criteria"] textarea').last().fill('保存の前に画面を確かめる')
+
+    await views.getByRole('button', { name: '詳細' }).click()
+    await pane.getByRole('button', { name: 'Contributor を編集' }).click()
+    await pane.getByRole('button', { name: 'Contributor を追加' }).click()
+    await views.getByRole('button', { name: '時系列' }).click()
+    await page.getByRole('button', { name: '変更を保存' }).click()
+
+    // The Contributor row without a member stops this save, so Details opens rather than the earlier Criteria.
+    await expect(views.getByRole('button', { name: '詳細' })).toHaveAttribute('aria-pressed', 'true')
+  })
+
   test('ページで複製して直した下書きは一覧に戻っても消えない', async ({ page }) => {
     await page.goto('/teams/core-team/issues?issueId=seo-research')
     await page.getByTestId('team-issue-duplicate').click()

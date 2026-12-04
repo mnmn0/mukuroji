@@ -116,7 +116,8 @@ describe('Work Item page', () => {
 
     const page = renderScreen(teamIssue.id)
     expect(page).toContain('data-testid="work-item-page-aside"')
-    expect(page).not.toContain(`data-testid="issue-row-${teamIssue.id}"`)
+    // The list stays mounted but hidden under the page, keeping its bulk operation state.
+    expect(page).toMatch(new RegExp(`<div class="min-h-0 flex-1" hidden="">[\\s\\S]*data-testid="issue-row-${teamIssue.id}"`))
     expect(page).not.toContain('data-testid="team-issues-heading"')
     // A duplicate asked for on the page opens the create form there, not on the hidden list.
     expect(page).toContain('data-testid="create-issue-form"')

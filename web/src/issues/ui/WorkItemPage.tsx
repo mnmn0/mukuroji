@@ -57,8 +57,8 @@ export type WorkItemPageProps = {
   groups: readonly WorkItemPageGroup[]
   /** Page header with the title, state, and actions. */
   header: ReactNode
-  /** Part that needs the person now, such as a failed save's editor or a new decision draft. */
-  reveal?: WorkItemPageReveal
+  /** Parts that need the person now, such as a failed save's editor or a new decision draft. */
+  reveals?: readonly WorkItemPageReveal[]
   /** Translates a message key. */
   t: (key: MessageKey) => string
   /** Timeline of comments, activity, decisions, Runs, and time; absent when the type hides it. */
@@ -80,16 +80,19 @@ export function WorkItemPage({
   editorForm,
   groups,
   header,
-  reveal,
+  reveals = [],
   t,
   timeline,
 }: WorkItemPageProps) {
   const hasTimeline = timeline !== null && timeline !== undefined && timeline !== false
   const [selectedMobileView, setMobileView] = useState<WorkItemPageMobileView>(hasTimeline ? 'timeline' : 'details')
-  const [seenRevealSource, setSeenRevealSource] = useState(reveal?.source)
-  if (reveal?.source !== seenRevealSource) {
-    setSeenRevealSource(reveal?.source)
-    if (reveal && (reveal.view !== 'timeline' || hasTimeline)) setMobileView(reveal.view)
+  const [seenRevealSources, setSeenRevealSources] = useState<readonly object[]>(() =>
+    reveals.map((reveal) => reveal.source))
+  // Only a request the page has not seen yet moves the view, so an old one never masks a new one.
+  const freshReveal = reveals.find((reveal) => !seenRevealSources.includes(reveal.source))
+  if (freshReveal) {
+    setSeenRevealSources(reveals.map((reveal) => reveal.source))
+    if (freshReveal.view !== 'timeline' || hasTimeline) setMobileView(freshReveal.view)
   }
   // A type change can take the timeline away while it is shown; the details stand in for it.
   const mobileView = selectedMobileView === 'timeline' && !hasTimeline ? 'details' : selectedMobileView
