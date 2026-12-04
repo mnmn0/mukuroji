@@ -307,11 +307,11 @@ export function WorkspaceCommandMenu({
   const investigateItems: CommandMenuItem[] = trimmedQuery
     ? [{
         id: 'investigate-status',
-        label: t('command.investigate.status').replace('{query}', trimmedQuery),
+        label: t('command.investigate.status').replace('{query}', () => trimmedQuery),
         path: createAskPath(trimmedQuery),
       }, {
         id: 'investigate-precedents',
-        label: t('command.investigate.precedents').replace('{query}', trimmedQuery),
+        label: t('command.investigate.precedents').replace('{query}', () => trimmedQuery),
         path: createPrecedentsPath(trimmedQuery),
       }]
     : []
