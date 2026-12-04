@@ -237,7 +237,8 @@ export function createPrecedentCopyId(
  * Lays the chosen steps out one after another, each taking the working days it took then.
  *
  * A step or Work Item without both actual dates takes one working day. A Work Item starts as
- * many working days into its step as it did then.
+ * many working days into its step as passed before it started then, so one that started on a
+ * weekend or holiday starts on the next working day.
  *
  * @param steps - Chosen steps in the order they were carried out.
  * @param calendarPolicy - Working calendar of the Team.
@@ -250,6 +251,9 @@ export function layOutPrecedentSteps(
   /** Counts the working days of an inclusive range, at least one. */
   const workingDays = (start: string | undefined, end: string | undefined) =>
     start && end && start <= end ? Math.max(1, calculateWorkItemScheduleDurationDays(start, end, calendarPolicy)) : 1
+  /** Counts the working days from `start` up to but not including `date`. */
+  const workingDaysBefore = (start: string, date: string) =>
+    start < date ? calculateWorkItemScheduleDurationDays(start, previousIsoDate(date), calendarPolicy) : 0
   let offset = 0
   return steps.map((step) => {
     const hasChildren = step.done.some((workItem) => workItem.workItemId !== step.workItemId)
@@ -257,7 +261,7 @@ export function layOutPrecedentSteps(
       ? step.done.map((workItem): AutomationProjectTemplateWorkItem => ({
           title: workItem.title,
           startOffsetWorkingDays: step.actualStartDate && workItem.actualStartDate && step.actualStartDate <= workItem.actualStartDate
-            ? workingDays(step.actualStartDate, workItem.actualStartDate) - 1
+            ? workingDaysBefore(step.actualStartDate, workItem.actualStartDate)
             : 0,
           durationWorkingDays: workingDays(workItem.actualStartDate, workItem.actualEndDate),
         }))
@@ -277,4 +281,14 @@ export function layOutPrecedentSteps(
     offset += duration
     return item
   })
+}
+
+/**
+ * Returns the calendar date before a `YYYY-MM-DD` date.
+ *
+ * @param date - ISO date.
+ * @returns The previous ISO date.
+ */
+function previousIsoDate(date: string): string {
+  return new Date(Date.parse(`${date}T00:00:00.000Z`) - 86_400_000).toISOString().slice(0, 10)
 }

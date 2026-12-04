@@ -28,7 +28,7 @@ function step(workItemId: string, overrides: Partial<ProjectPrecedentStep> = {})
     workItemId,
     wbsNumber: workItemId,
     title: `Step ${workItemId}`,
-    href: `/projects/billing/issues?issueId=${workItemId}`,
+    href: `/projects/billing/plan?issueId=${workItemId}`,
     done: [{ workItemId, title: `Step ${workItemId}`, href: '', statusCategory: 'completed' }],
     stumbles: [],
     decisions: [],
@@ -160,6 +160,26 @@ describe('layOutPrecedentSteps', () => {
     expect(laidOut.map((item) => [item.title, item.startOffsetWorkingDays, item.durationWorkingDays])).toEqual([
       ['Step plan', 0, 3],
       ['Step build', 3, 1],
+    ])
+  })
+
+  test('starts a Work Item that began on a weekend on the next working day of its step', () => {
+    const [laidOut] = layOutPrecedentSteps([
+      step('plan', {
+        actualStartDate: '2026-05-04',
+        actualEndDate: '2026-05-12',
+        done: [
+          { workItemId: 'kickoff', title: 'Kickoff', href: '', statusCategory: 'completed', actualStartDate: '2026-05-04', actualEndDate: '2026-05-04' },
+          { workItemId: 'tuesday', title: 'Tuesday', href: '', statusCategory: 'completed', actualStartDate: '2026-05-05', actualEndDate: '2026-05-05' },
+          { workItemId: 'weekend', title: 'Weekend', href: '', statusCategory: 'completed', actualStartDate: '2026-05-09', actualEndDate: '2026-05-11' },
+        ],
+      }),
+    ], DEFAULT_WORK_ITEM_SCHEDULE_CALENDAR_POLICY)
+    // Monday to Friday: the weekend start counts the five working days before it, so it lands on Monday.
+    expect(laidOut?.children?.map((child) => [child.title, child.startOffsetWorkingDays])).toEqual([
+      ['Kickoff', 0],
+      ['Tuesday', 1],
+      ['Weekend', 5],
     ])
   })
 })
