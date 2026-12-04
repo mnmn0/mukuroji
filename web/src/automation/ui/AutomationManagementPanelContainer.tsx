@@ -37,11 +37,11 @@ import {
   updateRecurringWork,
 } from '../api'
 import { runAutomationManagementMutation } from '../mutations/runAutomationManagementMutation'
+import { useRevalidateAutomationManagement } from '../mutations/useRevalidateAutomationManagement'
 import { loadOwnedAutomationExecutions } from '../queries/loadOwnedAutomationExecutions'
 import {
   mergeOlderAutomationExecutions,
   useAutomationManagement,
-  useRevalidateAutomationManagement,
 } from '../queries/useAutomationManagement'
 import {
   selectOwnedAutomationData,

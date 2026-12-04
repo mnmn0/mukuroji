@@ -34,7 +34,7 @@ import { SettingsGroupSection, SettingsSectionNav, type SettingsGroup } from '..
 import { MemberProfileSectionContainer } from '../../workspace/ui/MemberProfileSection'
 import { SlackIngestPanelContainer } from '../../features/slack-ingest/ui/SlackIngestPanelContainer'
 import { SettingsPanelAnchor } from '../../workspace/ui/SettingsPanelAnchor'
-import { useRevalidateAutomationManagement } from '../../automation/queries/useAutomationManagement'
+import { useRevalidateAutomationManagement } from '../../automation/mutations/useRevalidateAutomationManagement'
 import { useSettingsPanelScroll } from '../../workspace/ui/useSettingsPanelScroll'
 import { WorkspaceSettingsView } from '../../workspace/ui/WorkspaceSettingsView'
 import { TenantAdministrationPanelContainer } from '../../workspace/ui/TenantAdministrationPanel'
