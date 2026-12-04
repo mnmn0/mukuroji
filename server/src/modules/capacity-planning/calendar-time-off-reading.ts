@@ -228,7 +228,7 @@ export class CalendarTimeOffRefresher {
       if (read === 'not-connected') {
         // A read that overlapped a disconnect may have stored the calendar again; this drops it,
         // unless a read that started after this one stored a new connection.
-        await this.timeOff.forgetSource(workspaceId, member.memberId, reader.source, startedAt)
+        await this.timeOff.forgetSource(workspaceId, member.memberId, reader.source, { notConnectedSince: startedAt })
         continue
       }
       // The start time fences the write: a read that started earlier and finishes later is dropped.

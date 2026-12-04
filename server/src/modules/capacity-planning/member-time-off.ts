@@ -232,14 +232,20 @@ export class MemberTimeOffService implements MemberTimeOffReader {
    * @param workspaceId - Workspace identifier.
    * @param memberId - Member whose calendar is forgotten.
    * @param source - Calendar to forget.
-   * @param at - When a read found the calendar not connected, in ISO 8601. Data stored by a read
-   *   that started after it is kept, and nothing is written when nothing is stored. Without it, the
-   *   calendar was disconnected now and the forget time is always recorded.
+   * @param when - `notConnectedSince`: when a read that found the calendar not connected started,
+   *   in ISO 8601; nothing is written when nothing is stored. `disconnectedAt`: when the calendar was
+   *   disconnected, if not now. Either way, data stored by a read that started after the time is
+   *   kept, and a disconnect always records the time.
    */
-  async forgetSource(workspaceId: string, memberId: string, source: CalendarTimeOffSource, at?: string): Promise<void> {
+  async forgetSource(
+    workspaceId: string,
+    memberId: string,
+    source: CalendarTimeOffSource,
+    when: { notConnectedSince?: string, disconnectedAt?: string } = {},
+  ): Promise<void> {
     // Fixed before the first attempt: a retry after a conflict must not move the fence past a read
     // that a newer connection stored in between.
-    const forgottenAt = at ?? this.now().toISOString()
+    const forgottenAt = when.notConnectedSince ?? when.disconnectedAt ?? this.now().toISOString()
     for (let attempt = 1; ; attempt += 1) {
       const record = await this.repository.get(workspaceId, memberId)
       const previous = record.connections.find((connection) => connection.source === source)
@@ -249,7 +255,7 @@ export class MemberTimeOffService implements MemberTimeOffReader {
       const fenced = (record.forgottenAt?.[source] ?? '') >= forgottenAt
       // A read that found the calendar not connected only drops what is stored: the disconnect
       // already fenced reads in flight, and a member who never connected needs no write each run.
-      if (!stored && (fenced || at !== undefined)) return
+      if (!stored && (fenced || when.notConnectedSince !== undefined)) return
       const entries = record.entries.filter((entry) => entry.source !== source)
       const ids = new Set(entries.map((entry) => entry.id))
       const next: MemberTimeOffRecord = {
