@@ -22,7 +22,7 @@ export const precedentSearchFixture = {
         {
           workItemId: 'wi-201',
           title: '請求一覧を新しいデザインへ移行',
-          href: '/projects/billing-redesign/issues?teamId=core-team&issueId=wi-201',
+          href: '/projects/billing-redesign/plan?teamId=core-team&issueId=wi-201',
         },
       ],
       records: {
@@ -80,14 +80,14 @@ export const projectPrecedentFixture = {
       workItemId: 'wi-100',
       wbsNumber: '1.1',
       title: '画面の棚卸し',
-      href: '/projects/billing-redesign/issues?teamId=core-team&issueId=wi-100',
+      href: '/projects/billing-redesign/plan?teamId=core-team&issueId=wi-100',
       actualStartDate: '2026-04-01',
       actualEndDate: '2026-04-10',
       done: [
         {
           workItemId: 'wi-101',
           title: '請求画面の一覧を作る',
-          href: '/projects/billing-redesign/issues?teamId=core-team&issueId=wi-101',
+          href: '/projects/billing-redesign/plan?teamId=core-team&issueId=wi-101',
           statusCategory: 'completed',
           actualStartDate: '2026-04-01',
           actualEndDate: '2026-04-05',
@@ -109,14 +109,14 @@ export const projectPrecedentFixture = {
       workItemId: 'wi-200',
       wbsNumber: '1.2',
       title: '画面を移す',
-      href: '/projects/billing-redesign/issues?teamId=core-team&issueId=wi-200',
+      href: '/projects/billing-redesign/plan?teamId=core-team&issueId=wi-200',
       actualStartDate: '2026-04-11',
       actualEndDate: '2026-05-20',
       done: [
         {
           workItemId: 'wi-201',
           title: '請求書の画面を移す',
-          href: '/projects/billing-redesign/issues?teamId=core-team&issueId=wi-201',
+          href: '/projects/billing-redesign/plan?teamId=core-team&issueId=wi-201',
           statusCategory: 'completed',
           actualEndDate: '2026-05-20',
         },

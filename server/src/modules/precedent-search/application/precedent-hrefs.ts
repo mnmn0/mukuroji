@@ -8,7 +8,7 @@
  */
 export function projectTaskHref(teamId: string, projectId: string, workItemId?: string): string {
   const query = new URLSearchParams({ teamId, ...(workItemId ? { issueId: workItemId } : {}) })
-  return `/projects/${encodeURIComponent(projectId)}/issues?${query.toString()}`
+  return `/projects/${encodeURIComponent(projectId)}/plan?${query.toString()}`
 }
 
 /**

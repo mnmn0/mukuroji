@@ -69,7 +69,7 @@ describe('buildProjectProcedure', () => {
     expect(design).toMatchObject({
       actualStartDate: '2026-05-10',
       actualEndDate: '2026-05-20',
-      href: '/projects/billing/issues?teamId=core&issueId=design',
+      href: '/projects/billing/plan?teamId=core&issueId=design',
       deliverables: [{ url: 'https://github.com/acme/app/pull/1', title: 'PR 1', workItemId: 'design-a' }],
     })
     expect(design?.done).toEqual([expect.objectContaining({ workItemId: 'design-a', agentReady: true })])

@@ -62,8 +62,8 @@ import {
 /** Teams read at the same time. */
 const TEAM_READ_CONCURRENCY = 4
 
-/** Charters read at the same time within one Team. */
-const CHARTER_READ_CONCURRENCY = 8
+/** Project permissions checked at the same time within one Team. */
+const PERMISSION_CHECK_CONCURRENCY = 8
 
 /** Work Item links read at the same time for one procedure. */
 const LINK_READ_CONCURRENCY = 8
@@ -492,16 +492,27 @@ async function searchPrecedents(principal: WorkspacePrincipal, question: string)
  */
 async function readTeamPrecedents(principal: WorkspacePrincipal, team: ProjectDirectoryTeamResponse): Promise<TeamPrecedentRead> {
   const closed = team.projects.filter((project) => project.lifecycleState === 'closed')
-  const charters = (await mapInOrderWithConcurrency(closed, CHARTER_READ_CONCURRENCY, async (project) => {
+  const readable = (await mapInOrderWithConcurrency(closed, PERMISSION_CHECK_CONCURRENCY, async (project) => {
     try {
       if (!hasEnterpriseProjectRead(principal, team.id, project.id)) return undefined
       await requireProjectCharterRead(principal, team.id, project.id)
-      return { project, state: await workspaceDependencies.projectDirectory.getProjectCharter(principal.directoryId, team.id, project.id) }
+      return project
     } catch (error) {
       if (isHiddenOrMissing(error)) return undefined
       throw error
     }
-  })).filter((read) => read !== undefined)
+  })).filter((project) => project !== undefined)
+  if (readable.length === 0) return { candidates: [], incomplete: false }
+  // One directory read for the Team's charters, rather than one per Project.
+  const states = await workspaceDependencies.projectDirectory.listProjectCharters(
+    principal.directoryId,
+    team.id,
+    readable.map((project) => project.id),
+  )
+  const charters = readable.flatMap((project) => {
+    const state = states.get(project.id)
+    return state ? [{ project, state }] : []
+  })
   if (charters.length === 0) return { candidates: [], incomplete: false }
 
   const [retrospectives, workItemRead] = await Promise.all([
