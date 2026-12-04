@@ -75,6 +75,15 @@ test('cuts long text around the term', () => {
   expect(text.endsWith('…')).toBe(true)
 })
 
+test('keeps the term in the excerpt when whitespace or full-width letters shift its position', () => {
+  const spaced = `${'a'.repeat(300)}${' '.repeat(500)}target${'b'.repeat(400)}`
+  const [bySpaces] = rankPrecedents([candidate({ projectId: 'p', name: 'P', description: spaced })], ['target'])
+  expect(bySpaces?.matches[0]?.text).toContain('target')
+  const wide = `${'ａ'.repeat(300)} ｔａｒｇｅｔ ${'b'.repeat(300)}`
+  const [byWidth] = rankPrecedents([candidate({ projectId: 'p', name: 'P', description: wide })], ['target'])
+  expect(byWidth?.matches[0]?.text).toContain('target')
+})
+
 test('returns nothing without terms', () => {
   expect(rankPrecedents([candidate({ projectId: 'p', name: 'P' })], [])).toEqual([])
 })
