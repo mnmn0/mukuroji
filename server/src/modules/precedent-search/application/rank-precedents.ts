@@ -44,8 +44,6 @@ export type PrecedentCandidate = {
   plannedStartDate?: string
   /** Charter planned end date. */
   plannedEndDate?: string
-  /** Last charter or lifecycle change, usually the close. */
-  closedAt?: string
   /** Retrospective, when one was saved (ADR 0130). */
   retrospective?: ProjectRetrospective
   /** Work Items the caller can read; undefined when the Team was over the read limit. */
@@ -186,7 +184,6 @@ function scoreCandidate(candidate: PrecedentCandidate, terms: readonly string[])
       tags: [...candidate.tags],
       ...(candidate.plannedStartDate ? { plannedStartDate: candidate.plannedStartDate } : {}),
       ...(candidate.plannedEndDate ? { plannedEndDate: candidate.plannedEndDate } : {}),
-      ...(candidate.closedAt ? { closedAt: candidate.closedAt } : {}),
       matches: matches.slice(0, PRECEDENT_MAX_MATCHES),
       matchedWorkItems,
       records: {
@@ -206,7 +203,8 @@ function scoreCandidate(candidate: PrecedentCandidate, terms: readonly string[])
 
 /**
  * Orders closed Projects by how close they are to the question (ADR 0136): each term counts once,
- * at the weight of the best place it was found, names and tags first. Ties go to the latest close.
+ * at the weight of the best place it was found, names and tags first. Ties go to the latest planned end, since
+ * no record keeps when a Project was closed.
  *
  * @param candidates - Closed Projects the caller can read.
  * @param terms - Normalized question terms.
@@ -219,7 +217,7 @@ export function rankPrecedents(candidates: readonly PrecedentCandidate[], terms:
     .filter((scored) => scored !== undefined)
     .sort((left, right) =>
       right.score - left.score ||
-      (right.precedent.closedAt ?? '').localeCompare(left.precedent.closedAt ?? '') ||
+      (right.precedent.plannedEndDate ?? '').localeCompare(left.precedent.plannedEndDate ?? '') ||
       left.precedent.name.localeCompare(right.precedent.name))
     .slice(0, PRECEDENT_SEARCH_MAX_RESULTS)
     .map(({ precedent }) => precedent)

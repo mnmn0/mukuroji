@@ -190,12 +190,7 @@ function PrecedentCard({ locale, precedent, t }: PrecedentCardProps) {
         >
           <span className="min-w-0 break-words">{precedent.name}</span>
         </Link>
-        <p className="text-app-caption text-[var(--workbench-muted)]">
-          {[
-            precedent.closedAt ? t('precedents.closedAt').replace('{date}', formatDate(precedent.closedAt, locale)) : undefined,
-            period,
-          ].filter(Boolean).join(' · ')}
-        </p>
+        {period ? <p className="text-app-caption text-[var(--workbench-muted)]">{period}</p> : null}
         {precedent.tags.length > 0 ? (
           <ul aria-label={t('precedents.tags')} className="flex flex-wrap gap-1.5">
             {precedent.tags.map((tag) => (

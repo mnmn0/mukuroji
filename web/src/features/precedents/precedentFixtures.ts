@@ -13,7 +13,6 @@ export const precedentSearchFixture = {
       tags: ['デザイン', '請求'],
       plannedStartDate: '2024-04-01',
       plannedEndDate: '2024-09-30',
-      closedAt: '2024-10-15T03:00:00.000Z',
       matches: [
         { field: 'name', term: 'デザイン', text: '請求画面のデザイン刷新' },
         { field: 'lesson', term: '移行', text: '画面の移行より先にデザイントークンを固める' },
@@ -39,7 +38,6 @@ export const precedentSearchFixture = {
       name: '管理画面の作り直し',
       href: '/projects/admin-console/plan?teamId=core-team',
       tags: [],
-      closedAt: '2022-03-31T09:00:00.000Z',
       matches: [{ field: 'work-item', term: '移行', text: '旧管理画面のデータ移行' }],
       matchedWorkItems: [],
       records: {

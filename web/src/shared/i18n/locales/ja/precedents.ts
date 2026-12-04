@@ -11,7 +11,6 @@ export const precedentMessages = {
   'precedents.results.terms': '探した語: {terms}',
   'precedents.results.empty': '読める範囲に、近い前例は見つかりませんでした。語を変えて探してください。',
   'precedents.results.incomplete': 'Work Item が多い Team があり、その Team の Work Item は照らしていません。',
-  'precedents.closedAt': '{date} 終結',
   'precedents.tags': 'タグ',
   'precedents.why': '似ている理由',
   'precedents.match.name': '名前',
