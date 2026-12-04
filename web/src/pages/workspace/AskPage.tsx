@@ -1,4 +1,4 @@
-import { useSearchParams } from 'react-router'
+import { useLocation, useSearchParams } from 'react-router'
 import { ASK_QUESTION_PARAM } from '../../features/ai-assistance/model/askPath'
 import { AskWorkspaceContainer } from '../../features/ai-assistance/ui/AskWorkspaceContainer'
 import { WorkspaceRouteContent } from '../../workspace/ui/WorkspaceRoute'
@@ -14,6 +14,7 @@ import { useWorkspaceRouteContext } from '../../workspace/ui/WorkspaceRouteProvi
  */
 export function AskPage() {
   const workspace = useWorkspaceRouteContext()
+  const location = useLocation()
   const [searchParams, setSearchParams] = useSearchParams()
   const question = searchParams.get(ASK_QUESTION_PARAM)?.trim() ?? ''
   return (
@@ -22,8 +23,9 @@ export function AskPage() {
         <AskWorkspaceContainer
           accessToken={workspace.canLoadWorkspaceData ? workspace.accessToken : undefined}
           answerEnabled={workspace.isAiAssistanceTaskEnabled?.('ask') ?? false}
-          // Another question, or none, starts with a fresh draft, lookup, and answer.
-          key={question}
+          // Each navigation here, even back to the same question from the command menu,
+          // starts with a fresh draft, lookup, and answer.
+          key={location.key}
           locale={workspace.locale}
           onAsk={(next) => setSearchParams({ [ASK_QUESTION_PARAM]: next })}
           onAuthenticatedApiError={(error) => {

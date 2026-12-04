@@ -5820,6 +5820,24 @@ test.describe('authenticated task page', () => {
     await expect(page.getByRole('textbox', { name: '質問' })).toHaveValue('リリース手順')
     await expect(page.getByText('MK-12 ログイン画面の不具合を直す').first()).toBeVisible()
     expect(askedQuestions).toEqual(['MK-12 の進み具合', 'リリース手順', 'リリース手順'])
+
+    // Asking the same question again from the search menu drops an unsent draft and looks it up again.
+    await page.getByRole('textbox', { name: '質問' }).fill('送っていない下書き')
+    await page.keyboard.press('ControlOrMeta+K')
+    await commandMenu.getByRole('combobox').fill('リリース手順')
+    await commandMenu.getByRole('option', { name: '「リリース手順」の現状を調べる' }).click()
+    await expect(page.getByRole('textbox', { name: '質問' })).toHaveValue('リリース手順')
+    await expect(page.getByText('MK-12 ログイン画面の不具合を直す').first()).toBeVisible()
+    expect(askedQuestions).toEqual(['MK-12 の進み具合', 'リリース手順', 'リリース手順', 'リリース手順'])
+
+    // The empty screen from the search menu also drops an unsent draft while already on it.
+    await page.keyboard.press('ControlOrMeta+K')
+    await commandMenu.getByRole('option', { name: /^現状を調べる/ }).click()
+    await expect(page).toHaveURL(/\/ask$/)
+    await page.getByRole('textbox', { name: '質問' }).fill('もう一つの下書き')
+    await page.keyboard.press('ControlOrMeta+K')
+    await commandMenu.getByRole('option', { name: /^現状を調べる/ }).click()
+    await expect(page.getByRole('textbox', { name: '質問' })).toHaveValue('')
   })
 
   test('タスク画面で検索、ステータス絞り込み、行選択が動作する', async ({ page }) => {
