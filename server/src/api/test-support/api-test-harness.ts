@@ -773,6 +773,7 @@ function createDocumentFake(
     prepareOperations: unsupported,
     applyOperations: unsupported,
     listVersions: unsupported,
+    listPinnedVersions: unsupported,
     restoreVersion: unsupported,
     replaceContent: unsupported,
     getVersion: unsupported,

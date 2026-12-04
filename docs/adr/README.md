@@ -114,7 +114,7 @@
 | [0090](0090-automation-due-soon-and-business-day-schedules.md) | 期限前の rule は通知用の期限 index から Work Item を選び、営業日の繰り返しは実行時に Team の稼働カレンダーで数える | 提案 |
 | [0091](0091-document-version-pin-and-approval.md) | 名前付き version を TTL なしの snapshot で残し、承認は成果物の Work Item に既存の approval として作る | 提案 |
 | [0092](0092-document-comment-participant-index-and-mutation-receipts.md) | Document comment の thread 参加者を index row で持ち、編集・削除の冪等性を TTL 付き receipt で持つ | 提案 |
-| [0093](0093-project-deliverables-and-project-file-approval.md) | Project の成果物一覧を Work Item の閲覧判定から読み、Project file の承認を Project partition に置く | 提案 |
+| [0093](0093-project-deliverables-and-project-file-approval.md) | Project の成果物一覧を Work Item の閲覧判定から読み、Project file の承認を Project partition に置く | 一部を置き換え済み（0139） |
 | [0094](0094-workspace-file-type-policy.md) | 添付できるファイル形式を contracts の catalog で持ち、Workspace は既定との差分だけを tenant profile に保存する | 提案 |
 | [0095](0095-member-offboarding-and-access-expiry.md) | メンバーの利用期限を読み取り時に効かせ、毎時の job で無効化する。無効化で本人の API キーを失効する | 提案 |
 | [0096](0096-member-last-sign-in-on-member-row.md) | メンバーの最終ログインを member row に version を変えずに記録し、owner と admin にだけ返す | 提案 |
@@ -151,3 +151,4 @@
 | [0127](0127-adopt-pstack-claude-code-plugin.md) | Claude Code の作業の土台に Cursor 公式の pstack plugin を commit 固定で採用する | 提案 |
 | [0128](0128-workspace-ask-github-sources-and-work-item-timeline.md) | 質問の根拠に GitHub の写しを Work Item key 経由で加えて link と写しの版で固定し、key の流れは読み取りの上限つきで返す | 提案 |
 | [0132](0132-notification-three-categories.md) | 通知の種類を対応待ち・自分宛て・参考情報の 3 つにし、ミュート中に届ける切り替えも種類で持つ | 提案 |
+| [0139](0139-project-deliverables-three-kinds.md) | Project の成果物一覧をファイル・Document の固定した版・プルリクエストの 1 つの一覧にする | 提案 |

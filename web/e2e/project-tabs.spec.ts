@@ -1,6 +1,7 @@
 import { expect, test, type Page } from '@playwright/test'
 import type { AuthSession } from '../src/auth/session'
 import { projectBudgetReportFixture, projectExpensesFixture } from '../src/features/time-tracking/reportFixtures'
+import { projectDeliverableFixtures } from '../src/files/fixtures'
 import { projectDirectoryFixtures } from '../src/projects/fixtures'
 
 const authSession = {
@@ -108,6 +109,28 @@ test('Issue #872: the members tab warns about a sole manager and shows guest acc
   await expect(page.getByTestId('permissions-sole-manager')).toBeVisible()
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390)
   await page.screenshot({ path: 'test-results/project-tabs/members-mobile.png', fullPage: true })
+})
+
+test('Issue #872: the deliverables tab lists files, pinned versions, and pull requests together', async ({ page }) => {
+  await prepareProjectTabs(page)
+  await page.route(/.*\/api\/teams\/core-team\/projects\/refero\/deliverables(?:\?.*)?$/, async (route) => {
+    await route.fulfill({ json: { teamId: 'core-team', projectId: 'refero', deliverables: projectDeliverableFixtures } })
+  })
+  await page.route(/.*\/api\/teams\/core-team\/projects\/refero\/files(?:\?.*)?$/, async (route) => {
+    await route.fulfill({ json: { files: [] } })
+  })
+  await page.goto('/projects/refero/deliverables?teamId=core-team')
+
+  const tab = page.getByTestId('project-deliverables-tab')
+  await expect(tab).toContainText('project-plan.pdf')
+  await expect(tab).toContainText('初回オンボーディング設計書')
+  await expect(tab).toContainText('Add the onboarding survey')
+  await page.screenshot({ path: 'test-results/project-tabs/deliverables.png', fullPage: true })
+
+  await page.setViewportSize({ width: 390, height: 844 })
+  await expect(tab).toContainText('project-plan.pdf')
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390)
+  await page.screenshot({ path: 'test-results/project-tabs/deliverables-mobile.png', fullPage: true })
 })
 
 test('Issue #872: the members tab offers a reload when the member list fails to load', async ({ page }) => {
