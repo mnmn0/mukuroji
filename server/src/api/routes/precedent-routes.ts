@@ -14,6 +14,7 @@ import {
   type ProjectRetrospective,
 } from '@mukuroji/contracts'
 import { CognitoServiceError } from '../../modules/authentication'
+import { AutomationError } from '../../modules/automation'
 import { ProjectDataError, type ProjectDirectoryTeamResponse } from '../../modules/directory'
 import {
   buildProjectProcedure,
@@ -38,6 +39,7 @@ import {
 import { readWorkspaceWorkItemCalendarPolicy } from '../shared/workspace-calendar'
 import { toWorkItemConfigurationErrorResponse } from '../shared/collaboration-access'
 import { mapInOrderWithConcurrency } from '../shared/agent-run-access'
+import { mapAutomationErrorStatus } from '../shared/automation-access'
 import { workItemDependencies, workspaceDependencies } from '../shared/app-dependencies'
 import { readBearerAccessToken, readJson, toAuthErrorResponse } from '../shared/http'
 import {
@@ -154,6 +156,13 @@ export function registerPrecedentRoutes(routeApp: Hono): void {
         return c.json({ code: error.code, message: error.message }, error.code === 'InvalidPrecedentCopy' ? 400 : 409)
       }
       if (error instanceof CognitoServiceError) return toAuthErrorResponse(c, error)
+      // The shared Work Item writer reports a change midway, such as the caller's role, this way;
+      // a retry with the same Idempotency-Key resumes the copy.
+      if (error instanceof AutomationError) {
+        const status = mapAutomationErrorStatus(error.category)
+        if (status >= 500) console.error(error)
+        return c.json({ code: error.code, message: error.message }, status)
+      }
       return toWorkItemConfigurationErrorResponse(c, error)
     }
   })

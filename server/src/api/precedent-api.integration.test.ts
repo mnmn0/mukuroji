@@ -268,6 +268,43 @@ test('creates a proposed Project with the chosen steps of a precedent and keeps 
   expect((await edited.json() as ProjectCharterState).charter.precedentProjectId).toBe(projectId)
 })
 
+test('writes each copied Work Item only while the caller keeps their authorization', async () => {
+  const directoryProjects: { id: string, name: string, tone: 'blue' }[] = [{ id: 'refero', name: 'Refero', tone: 'blue' }]
+  const workItemCreates: unknown[][] = []
+  configureFakeProjectClients(true, {
+    role: 'manager',
+    workspaceRole: 'admin',
+    teamProjects: directoryProjects,
+    projectCreateHook: (input) => {
+      if (typeof input.idempotencyResourceId === 'string') {
+        directoryProjects.push({ id: input.idempotencyResourceId, name: String(input.name), tone: 'blue' })
+      }
+    },
+    // The fake reads every Work Item as existing; the copy's own must be missing to be created.
+    detailReadHook: async (issueId) => {
+      if (issueId.includes('_wbs_')) throw { status: 404, code: 'TeamIssueNotFound', message: 'Issue was not found.' }
+    },
+    issueCreateHook: (input) => {
+      workItemCreates.push([...(input.authorizationConditionChecks ?? [])])
+    },
+  })
+  const { projectId } = await readFakeProject()
+  const procedure = await (await request(`/api/teams/core-team/projects/${projectId}/precedent`, 'GET')).json() as ProjectPrecedentResponse
+  const body = { name: 'Billing again', startDate: '2027-01-04', stepWorkItemIds: procedure.steps.map((step) => step.workItemId) }
+
+  const response = await request(`/api/teams/core-team/projects/${projectId}/precedent/copies`, 'POST', body, 'copy-lost')
+  expect(response.status).toBe(201)
+  expect(workItemCreates).toHaveLength((await response.json() as CreateProjectFromPrecedentResponse).workItemCount)
+  expect(workItemCreates.length).toBeGreaterThan(0)
+  for (const checks of workItemCreates) {
+    expect(checks).toContainEqual(expect.objectContaining({
+      ConditionCheck: expect.objectContaining({
+        Key: expect.objectContaining({ recordKey: expect.stringMatching(/^MEMBER#/) }),
+      }),
+    }))
+  }
+})
+
 test('refuses a precedent copy from a member who cannot create Projects, or with an unknown step', async () => {
   configureFakeProjectClients(true, { role: 'manager', workspaceRole: 'member' })
   const { projectId } = await readFakeProject()

@@ -232,6 +232,9 @@ export async function createProjectTemplateWorkItems(
     directoryId,
     teamId,
   )
+  // Every write carries the applier's authorization as it is now, so suspending them or revoking
+  // a grant midway stops the remaining Work Items and placements.
+  const authorizationConditionChecks = await createProjectTemplateWorkItemAuthorizationConditionChecks(principal)
   const createdIds: string[] = []
   for (const workItem of workItems) {
     const idempotencyResourceId = `${application.id}_wbs_${workItem.index}`
@@ -261,7 +264,14 @@ export async function createProjectTemplateWorkItems(
     const response = await workItemDependencies.teamIssues.createTeamIssue(
       directoryId,
       teamId,
-      { ...configuredBody, ...projectFence },
+      {
+        ...configuredBody,
+        ...projectFence,
+        authorizationConditionChecks: [
+          ...(configuredBody.authorizationConditionChecks ?? []),
+          ...authorizationConditionChecks,
+        ],
+      },
       principal.userKey,
       createApiMutationContext(
         c,
@@ -305,6 +315,7 @@ export async function createProjectTemplateWorkItems(
       hierarchyRank,
       graphRevision,
       configuration,
+      authorizationConditionChecks,
     )
   }
   return createdIds
@@ -399,6 +410,7 @@ async function createTemplateWorkItemRanks(
  * @param hierarchyRank - Sibling rank to store, or undefined to keep creation order.
  * @param graphRevision - Team relation graph revision observed by this application.
  * @param configuration - Team configuration that the child type is checked against.
+ * @param authorizationConditionChecks - Applier's authorization, checked again in the transaction.
  * @returns The graph revision after the change.
  */
 async function placeTemplateWorkItem(
@@ -411,6 +423,7 @@ async function placeTemplateWorkItem(
   hierarchyRank: string | undefined,
   graphRevision: number,
   configuration: Awaited<ReturnType<typeof workItemDependencies.workItemConfigurations.getTeamConfiguration>>,
+  authorizationConditionChecks: NonNullable<CreateTeamIssueRequestBody['authorizationConditionChecks']>,
 ): Promise<number> {
   const directoryId = principal.directoryId
   const [child, parent] = await Promise.all([
@@ -462,6 +475,7 @@ async function placeTemplateWorkItem(
         `${childId}_place_${graphRevision}_${child.revision}`),
         actorMemberKey: principal.userKey,
       },
+      authorizationConditionChecks,
     )
     return response.graphRevision
   } catch (error) {
@@ -932,6 +946,23 @@ async function createProjectTemplateAuthorizationConditionChecks(principal: Work
     throw new PlanningError(409, 'PlanningAuthorizationChanged', 'Planning authorization changed. Reload and try again.')
   }
   return createPlanningCallerAuthorizationConditionChecks(principal, [currentMember], false)
+}
+
+/**
+ * Builds the checks that guard a template's Work Item writes with the applier's authorization as
+ * it is now.
+ *
+ * @param principal - Workspace member applying the template or copying a precedent.
+ * @returns Workspace member and Enterprise control checks for each write.
+ * @throws AutomationError `AutomationTemplatePlanningConflict` when the applier's role changed
+ *   since the request was authorized, so a retry authorizes it again.
+ */
+async function createProjectTemplateWorkItemAuthorizationConditionChecks(principal: WorkspacePrincipal) {
+  try {
+    return await createProjectTemplateAuthorizationConditionChecks(principal)
+  } catch (error) {
+    throw toProjectTemplatePlanningError(error)
+  }
 }
 
 /**
