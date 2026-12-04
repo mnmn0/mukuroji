@@ -22,6 +22,10 @@ import {
   InMemoryProjectDecisionLogStore,
 } from '../../modules/project-decision-log'
 import {
+  DynamoDbProjectWeeklyReportFormStore,
+  InMemoryProjectWeeklyReportFormStore,
+} from '../../modules/project-weekly-report-forms'
+import {
   DynamoDbProjectExpenseStore,
   InMemoryProjectExpenseStore,
 } from '../../modules/project-budget'
@@ -833,6 +837,11 @@ export function createProductionWorkItemDependencies(
     ),
     githubIntegration: createProductionGitHubIntegrationDependencies(),
     projectStatusShares: new DynamoDbProjectStatusShareStore(
+      loadServerConfig().environment.PLANNING_TABLE_NAME ?? 'mukuroji-planning-local',
+      createDynamoDbDocumentClient(),
+      getConfiguredAuditTableName(),
+    ),
+    projectWeeklyReportForms: new DynamoDbProjectWeeklyReportFormStore(
       loadServerConfig().environment.PLANNING_TABLE_NAME ?? 'mukuroji-planning-local',
       createDynamoDbDocumentClient(),
       getConfiguredAuditTableName(),
@@ -2183,6 +2192,7 @@ export function createTestAppDependencies(): AppDependencies {
       githubIntegration: createTestGitHubIntegrationDependencies(),
       projectStatusShares: new InMemoryProjectStatusShareStore(),
       weeklyReports: new InMemoryWeeklyReportStore(),
+      projectWeeklyReportForms: new InMemoryProjectWeeklyReportFormStore(),
       scheduleBaselines: new InMemoryProjectScheduleBaselineStore(),
       workItemWebLinks: new InMemoryWorkItemWebLinkStore(),
       portfolioSnapshots: new InMemoryTeamPortfolioSnapshotStore(),
@@ -2330,6 +2340,7 @@ export function overrideAppDependencies(
       ...(overrides.githubIntegration ? { githubIntegration: overrides.githubIntegration } : {}),
       ...(overrides.projectStatusShares ? { projectStatusShares: overrides.projectStatusShares } : {}),
       ...(overrides.weeklyReports ? { weeklyReports: overrides.weeklyReports } : {}),
+      ...(overrides.projectWeeklyReportForms ? { projectWeeklyReportForms: overrides.projectWeeklyReportForms } : {}),
       ...(overrides.scheduleBaselines ? { scheduleBaselines: overrides.scheduleBaselines } : {}),
       ...(overrides.workItemWebLinks ? { workItemWebLinks: overrides.workItemWebLinks } : {}),
       ...(overrides.portfolioSnapshots ? { portfolioSnapshots: overrides.portfolioSnapshots } : {}),

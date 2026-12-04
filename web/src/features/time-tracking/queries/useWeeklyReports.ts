@@ -1,5 +1,7 @@
 import useSWR from 'swr'
 import { getTeamMonthlySummary, getTeamWeeklyReportStatus, getTeamWeeklySummary, getWeeklyReport, listWeeklyReportHistory } from '../api/weeklyReports'
+import type { MyWeekReportRead, MyWeekReportReads } from '../model/myWeek'
+import { mergeMyWeeklyReportHistory, type MyWeeklyReportTeamHistory } from '../model/myWeeklyReportHistory'
 import { timeTrackingQueryConfig, timeTrackingQueryKeyRoot } from './timeTrackingQueryKeys'
 
 /**
@@ -24,18 +26,65 @@ export function useWeeklyReport(
 }
 
 /**
- * Loads one member's recent weeks, newest first.
+ * Loads the signed-in member's stored weekly report of one week from every Team that takes one.
+ * Each Team is read on its own, so one Team that fails does not hide the others.
  *
  * @param accessToken - Bearer token, or undefined while signed out.
- * @param teamId - Team the reports belong to.
- * @param memberKey - Author's member key, or undefined while unknown.
- * @returns SWR state of the history.
+ * @param memberKey - The member's own key, or undefined while unknown.
+ * @param teamIds - Teams the member submits weekly reports to.
+ * @param weekStart - First day of the week.
+ * @param enabled - Whether the query may run.
+ * @returns SWR state of each Team's report, keyed by Team ID.
  */
-export function useWeeklyReportHistory(accessToken: string | undefined, teamId: string, memberKey: string | undefined) {
-  const key = accessToken && memberKey
-    ? [timeTrackingQueryKeyRoot, 'weekly-report-history', accessToken, teamId, memberKey] as const
+export function useMyWeeklyReports(
+  accessToken: string | undefined,
+  memberKey: string | undefined,
+  teamIds: readonly string[],
+  weekStart: string,
+  enabled: boolean,
+) {
+  const key = accessToken && memberKey && enabled
+    ? [timeTrackingQueryKeyRoot, 'my-weekly-reports', accessToken, memberKey, weekStart, teamIds.join('\u0000')] as const
     : null
-  return useSWR(key, ([, , token, team, member]) => listWeeklyReportHistory(token, team, member), timeTrackingQueryConfig)
+  return useSWR(key, async ([, , token, member, week]): Promise<MyWeekReportReads> => {
+    const reads = await Promise.all(teamIds.map(async (teamId): Promise<[string, MyWeekReportRead]> => {
+      try {
+        return [teamId, { status: 'loaded', report: await getWeeklyReport(token, teamId, member, week) }]
+      } catch (error) {
+        return [teamId, { status: 'failed', error }]
+      }
+    }))
+    return Object.fromEntries(reads)
+  }, timeTrackingQueryConfig)
+}
+
+/**
+ * Loads the signed-in member's recent weeks from every Team, merged by week, newest first.
+ *
+ * @param accessToken - Bearer token, or undefined while signed out.
+ * @param memberKey - The member's own key, or undefined while unknown.
+ * @param teams - Teams the member submits weekly reports to, in Team order.
+ * @param enabled - Whether the query may run, so the history is read only once it is opened.
+ * @returns SWR state of the merged weeks and the Teams that could not be read.
+ */
+export function useMyWeeklyReportHistory(
+  accessToken: string | undefined,
+  memberKey: string | undefined,
+  teams: readonly { teamId: string; name: string }[],
+  enabled: boolean,
+) {
+  const key = accessToken && memberKey && enabled
+    ? [timeTrackingQueryKeyRoot, 'my-weekly-report-history', accessToken, memberKey, teams.map((team) => `${team.teamId}\u0000${team.name}`).join('\u0001')] as const
+    : null
+  return useSWR(key, async ([, , token, member]) => mergeMyWeeklyReportHistory(await Promise.all(
+    teams.map(async (team): Promise<MyWeeklyReportTeamHistory> => {
+      try {
+        return { ...team, weeks: (await listWeeklyReportHistory(token, team.teamId, member)).weeks }
+      } catch {
+        return team
+      }
+    }),
+  )), timeTrackingQueryConfig)
 }
 
 /**
