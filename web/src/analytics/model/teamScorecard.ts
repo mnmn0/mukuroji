@@ -132,6 +132,12 @@ export function createScorecardSections(snapshot: AnalyticsSnapshot | undefined)
  * @returns Reports of the Team, then reports filtered to it, then the rest, each by name.
  */
 export function sortTeamReports(reports: readonly AnalyticsReport[], teamId: string): AnalyticsReport[] {
+  /**
+   * Ranks a report by how closely it belongs to the Team.
+   *
+   * @param report - Report to rank.
+   * @returns 0 for a report the Team owns, 1 for one filtered to the Team, 2 for any other.
+   */
   const rank = (report: AnalyticsReport) => {
     if (report.teamId === teamId) return 0
     if (report.filter.teamIds?.includes(teamId)) return 1
