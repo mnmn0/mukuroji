@@ -2248,6 +2248,12 @@ test('fails closed on document and index rows of another schema version, and rea
   ])
   rows = [{ ...documentRow, schemaVersion: 2 }]
   await expect(store.listRepositoryDocumentVersions(WORKSPACE_ID, '42')).rejects.toThrow()
+  // Document summaries leave out known tombstones but not one of another schema version.
+  const tombstoneRow = { entryType: 'github-activity-tombstone', schemaVersion: 1, itemId: githubDocumentItemId('docs/a.md') }
+  rows = [tombstoneRow]
+  expect(await store.listRepositoryDocumentSummaries(WORKSPACE_ID, '42')).toEqual([])
+  rows = [{ ...tombstoneRow, schemaVersion: 2 }]
+  await expect(store.listRepositoryDocumentSummaries(WORKSPACE_ID, '42')).rejects.toThrow()
   const indexRow = { workspaceId: WORKSPACE_ID, recordKey: 'GITHUB_KEY#MK-7#x', entryType: 'github-activity-key', schemaVersion: 1, repositoryId: '42', itemType: 'issue', itemId: '12' }
   rows = [indexRow]
   expect((await store.listActivityByKey(WORKSPACE_ID, 'MK-7', 10)).items).toEqual([{ repositoryId: '42', itemType: 'issue', itemId: '12' }])

@@ -740,10 +740,40 @@ const enterpriseRoutePermissionRules = [
     pathPattern: '/api/teams/:teamId/projects/:projectId/decision-log*',
     permission: 'projects.write',
   },
+  // Decision candidates are read and dismissed like the decision log (ADR 0133).
+  {
+    method: 'GET',
+    pathPattern: '/api/teams/:teamId/projects/:projectId/decision-candidates',
+    permission: 'projects.read',
+  },
+  {
+    method: 'POST',
+    pathPattern: '/api/teams/:teamId/projects/:projectId/decision-candidates/:candidateId/dismiss',
+    permission: 'projects.write',
+  },
   // The Team decision log lists only the Projects the caller may read, checked per Project.
   {
     method: 'GET',
     pathPattern: '/api/teams/:teamId/decision-log',
+    permission: 'projects.read',
+  },
+  // The weekly report questions of a Project are read like the Project and decided by its
+  // manager, like the charter (ADR 0131).
+  {
+    method: 'GET',
+    pathPattern: '/api/teams/:teamId/projects/:projectId/weekly-report-form',
+    permission: 'projects.read',
+  },
+  {
+    method: '*',
+    pathPattern: '/api/teams/:teamId/projects/:projectId/weekly-report-form',
+    permission: 'projects.manage',
+  },
+  // The member's own weekly report questions list only the Projects they belong to, checked per
+  // Project.
+  {
+    method: 'GET',
+    pathPattern: '/api/teams/:teamId/weekly-report-forms',
     permission: 'projects.read',
   },
   // Saving a Team's portfolio snapshot captures every Project of the Team, so it needs the Team
@@ -875,6 +905,9 @@ const enterpriseRoutePermissionRules = [
   // Team-scoped grant reaches only its Teams and never needs a Workspace-wide permission.
   { method: 'GET', pathPattern: '/api/workload', permission: 'teams.read' },
   { method: 'GET', pathPattern: '/api/time-tracking/my-timesheet', permission: 'teams.read' },
+  // Candidates are only for Teams where the caller records time, so they need the write grant
+  // that recording needs; a Project-scoped role then resolves to the member role it allows.
+  { method: 'GET', pathPattern: '/api/time-tracking/my-candidates', permission: 'teams.write' },
   { method: 'POST', pathPattern: '/api/time-tracking/my-timesheet/submit', permission: 'teams.write' },
   { method: 'GET', pathPattern: '/api/projects*', permission: 'projects.read' },
   { method: '*', pathPattern: '/api/projects*', permission: 'projects.write' },
@@ -889,6 +922,18 @@ const enterpriseRoutePermissionRules = [
     pathPattern: '/api/notifications*',
     permission: 'workspace.read',
     alternativePermissions: ENTERPRISE_NOTIFICATION_SCOPE_PERMISSIONS,
+  },
+  // Weekly report templates are Workspace-wide content any member may copy from, and only a
+  // Workspace administrator publishes them (ADR 0131).
+  {
+    method: 'GET',
+    pathPattern: '/api/weekly-report-templates*',
+    permission: 'workspace.read',
+  },
+  {
+    method: '*',
+    pathPattern: '/api/weekly-report-templates*',
+    permission: 'workspace.manage',
   },
   {
     method: 'PUT',
@@ -1909,7 +1954,7 @@ function shouldEvaluateEnterpriseProjectScopes(
   if (/^\/api\/collections(?:\/|$)/u.test(path)) {
     return /^\/api\/collections\/(?:candidates|[^/]+\/items)(?:\/|$)/u.test(path)
   }
-  if (/^\/api\/(?:workload|time-tracking\/my-timesheet)(?:\/|$)/u.test(path)) return true
+  if (/^\/api\/(?:workload|time-tracking\/my-(?:timesheet|candidates))(?:\/|$)/u.test(path)) return true
   // The review inbox lists pull requests of every Team the caller can read, Enterprise grants included.
   if (path === '/api/me/pull-requests') return true
   // Precedent search reads the Work Items of every closed Project the caller can read (ADR 0136).
