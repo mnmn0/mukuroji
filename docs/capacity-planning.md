@@ -45,7 +45,7 @@ Work Item の Contributor（#239）の予定工数は、capacity planning の st
 
 `ResourceAssignment` は member、project / Work Item（必要に応じて Cycle / recurring-work の識別子も保持）、期間、allocation、planned effort、status を持ちます。drag/drop の reschedule / reassign は assignment の `expectedRevision` と Team の `expectedTeamRevision` を同時に検証し、stale write を `409` で拒否します。`POST /api/teams/:teamId/workload/what-if` は同じ計算を使いますが保存しません。
 
-Team member 画面では、稼働プロファイル、resource request、assignment の作成と what-if preview を実行できます。休暇の申請・承認はなく、メンバーのカレンダーの休暇がキャパシティから引かれます（下の「Calendar time off」）。カレンダーの読み取りは後続の PR で入るため、それまではカレンダーに入れた休暇は引かれません。heatmap は仮の assignment を破線で示し、Team manager は assignment の詳細から確定・仮に戻す・取消を行えます。resource request の一覧では、status と request ID を確認し、request を編集・取消できます。保存済み assignment は元の期間を保ったまま heatmap のセル間で drag/drop して reschedule / reassign できます。assignment の詳細メニューにはキーボードで実行できる移動フォームもあります。
+Team member 画面では、稼働プロファイル、resource request、assignment の作成と what-if preview を実行できます。休暇の申請・承認はなく、メンバーのカレンダーの休暇がキャパシティから引かれます（下の「Calendar time off」）。heatmap は仮の assignment を破線で示し、Team manager は assignment の詳細から確定・仮に戻す・取消を行えます。resource request の一覧では、status と request ID を確認し、request を編集・取消できます。保存済み assignment は元の期間を保ったまま heatmap のセル間で drag/drop して reschedule / reassign できます。assignment の詳細メニューにはキーボードで実行できる移動フォームもあります。
 
 ## Visibility
 
@@ -87,8 +87,6 @@ Changing an assignment still happens in its own Team. Assigning a member of anot
 Capacity planning state は Workspace / Team ごとに DynamoDB の一つの record として保存し、Team revision を CAS 条件にします。profile と assignment 自体にも revision を持たせ、同時編集で一部だけが反映される状態を防ぎます。record は DynamoDB item の 400 KB 制限を超えないよう保存前に byte budget を検証し、超過時は `413 CapacityPlanningLimitExceeded` を返します。保存のたびに、終了日から 30 日を過ぎた `canceled` の row と、状態にかかわらず終了日から 400 日を過ぎた row を消します（残る assignment が参照する request は残します）。終了日が 400 日より前になる row の作成・日付変更は `400 WorkloadDateOutOfRetention` で断ります。
 
 ## Calendar time off
-
-この節の保存と計算はできていますが、カレンダーから予定を読み取る部分は後続の PR で入ります。読み取りが入るまでは record が空なので、キャパシティから休暇は引かれません。
 
 休暇はメンバー単位に、capacity planning table の Workspace partition の `TIME_OFF#MEMBER#<memberId>` に 1 件の record で持ちます（[ADR 0135](adr/0135-calendar-time-off-replaces-approval.md)）。record はカレンダーごとに読み取った予定（終日はローカル日付の範囲、時刻つきは開始・終了の instant、件名、休暇と判断した理由）、本人が除外した予定の id、カレンダーごとの接続状態と最後に読み取った時刻を持ち、revision で CAS します。
 
