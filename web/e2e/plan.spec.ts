@@ -170,3 +170,24 @@ test('Issue #866: folds each line into a list with a small bar at phone width', 
   expect(pageWidth).toBeLessThanOrEqual(390)
   await page.screenshot({ path: test.info().outputPath('plan-mobile.png'), fullPage: true })
 })
+
+test('Issue #866: shows the plan in the Project plan tab and opens the editable list from it', async ({ page }) => {
+  await page.clock.setFixedTime(new Date('2026-12-03T10:00:00+09:00'))
+  const listQueries = await mockWorkspace(page)
+  await page.goto('/projects/refero/plan?teamId=core-team')
+
+  const rows = page.getByTestId('plan-row')
+  await expect(rows).toHaveCount(2)
+  expect(listQueries.at(-1)?.get('projectId')).toBe('refero')
+  await expect(page.getByTestId('plan-scope-team')).toHaveCount(0)
+  await expect(rows.filter({ hasText: 'Build the plan screen' })).toContainText('承認待ち: 12/10 に移動')
+
+  await page.getByTestId('plan-open-list').click()
+  await expect(page).toHaveURL('/projects/refero/plan?teamId=core-team&mode=list')
+  await expect(page.getByTestId('plan')).toHaveCount(0)
+
+  // A link that the list consumes, such as the permissions tab, keeps the list open afterwards.
+  await page.goto('/projects/refero/plan?teamId=core-team&tab=permissions')
+  await expect(page).toHaveURL('/projects/refero/plan?teamId=core-team&mode=list')
+  await expect(page.getByTestId('plan')).toHaveCount(0)
+})
