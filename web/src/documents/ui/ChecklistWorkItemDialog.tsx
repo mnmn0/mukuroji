@@ -120,10 +120,13 @@ export function ChecklistWorkItemDialog({
       teamId: team.id,
     })),
   )
+  const teamOptionIndex = projectOptions.findIndex((option) =>
+    option.projectId === defaultProjectId && option.teamId === defaultTeamId)
   const defaultOptionIndex = Math.max(
     0,
-    projectOptions.findIndex((option) =>
-      option.projectId === defaultProjectId && (defaultTeamId === undefined || option.teamId === defaultTeamId)),
+    teamOptionIndex >= 0
+      ? teamOptionIndex
+      : projectOptions.findIndex((option) => option.projectId === defaultProjectId),
   )
   const [optionIndex, setOptionIndex] = useState(defaultOptionIndex)
   const [title, setTitle] = useState(itemText.trim())
