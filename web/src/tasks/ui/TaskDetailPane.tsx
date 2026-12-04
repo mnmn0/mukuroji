@@ -49,7 +49,7 @@ import { createIssueCommentSessionDraftKey } from '../../issues/model/commentSes
 import type { IssueCollaborationRoute } from '../../issues/model/collaborationTabs'
 import type { ProjectDirectoryTeam, ProjectMember } from '../../projects/api'
 import type { Locale, MessageKey } from '../../shared/i18n/i18n'
-import { createTeamTimeTrackingPath, createTeamTriagePath } from '../../shared/routing/paths'
+import { createMyTimePath, createTeamTriagePath } from '../../shared/routing/paths'
 import { WorkItemTimePanelContainer } from '../../features/time-tracking/ui/WorkItemTimePanel'
 import { resolveAllowedChildWorkItemTypes } from '../../features/ai-assistance/mutations/useAiPlanningStructureAdoption'
 import type { AiPlanningStructureAdoptionContext } from '../../features/ai-assistance/ui/AiPlanningStructureAdoption'
@@ -1560,7 +1560,7 @@ export function TaskDetailPane({
             readOnly={isReadOnly}
             remainingEffortMinutes={resolveRecordedRemainingEffortMinutes(effortItem)}
             teamId={task.teamId}
-            timesheetHref={createTeamTimeTrackingPath(task.teamId)}
+            timesheetHref={createMyTimePath()}
             workItemId={task.id}
           />
         ) : null
