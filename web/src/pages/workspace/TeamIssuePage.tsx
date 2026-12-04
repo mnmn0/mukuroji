@@ -990,10 +990,10 @@ export function TeamIssuePage() {
 
   /** Persists the Decisions tab with one curated item selected in the Work Item route. */
   const handleCollaborationDecisionChange = (contextItemId: string) => {
-    setSearchParams(
-      applyIssueCollaborationDecisionToSearchParams(searchParams, contextItemId),
-      { replace: true },
-    )
+    const nextSearchParams = applyIssueCollaborationDecisionToSearchParams(searchParams, contextItemId)
+    // Without an issueId the pane shows the first Work Item, so the link names it to keep pointing at it.
+    if (resolvedSelectedIssueId && requestedIssueId !== resolvedSelectedIssueId) nextSearchParams.set('issueId', resolvedSelectedIssueId)
+    setSearchParams(nextSearchParams, { replace: true })
   }
 
   /** Persists a source provenance target in the selected Work Item route. */

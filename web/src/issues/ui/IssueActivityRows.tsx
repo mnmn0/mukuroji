@@ -244,8 +244,8 @@ function describeTimelineRecord(
           .replace('{member}', member)
           .replace('{duration}', formatMinutes(entry.durationMinutes)),
         ...(detail ? { detail } : {}),
-        at: entry.endAt,
-        // The end of a full-day duration is the next midnight, so the day is read from the start.
+        // A full-day duration ends at the next midnight, so it sits and reads at the start of its day.
+        at: entry.durationOnly ? entry.startAt : entry.endAt,
         ...(entry.durationOnly ? { workDate: entry.startAt } : {}),
       }
     }

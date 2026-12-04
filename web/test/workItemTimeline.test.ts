@@ -311,6 +311,18 @@ describe('Work Item timeline records', () => {
     ])
   })
 
+  test('places a date-only time entry at the start of its day, not at the next midnight', () => {
+    const timeline = build({
+      activity: [],
+      hasMoreActivity: false,
+      hasMoreComments: false,
+      threads: [{ id: 'c1', at: at(20) }],
+      timeEntries: [{ ...timeEntry('t1', 40), startAt: at(10), durationOnly: true }],
+    })
+
+    expect(timeline.entries.map((entry) => entry.key)).toEqual(['thread:c1', 'time:t1'])
+  })
+
   test('leaves out the activity that only says a curated item was made, but keeps its updates', () => {
     const timeline = build({
       activity: [event('updated', 40, 'context-item.updated'), event('made', 30, 'context-item.created')],

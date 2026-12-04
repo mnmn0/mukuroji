@@ -172,7 +172,8 @@ export function createWorkItemTimeline<Thread>(input: WorkItemTimelineInput<Thre
         : []),
     ]),
     ...(input.timeEntries ?? []).map((entry): TimelineRow<Thread> => ({
-      at: entry.endAt,
+      // A full-day duration ends at the next midnight; its start keeps it on its own day.
+      at: entry.durationOnly ? entry.startAt : entry.endAt,
       entry: { kind: 'time', key: `time:${entry.id}`, entry },
     })),
   ]
