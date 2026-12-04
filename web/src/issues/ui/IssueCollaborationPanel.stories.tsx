@@ -1135,7 +1135,7 @@ export const RiskPromotion: Story = {
   args: {
     controller: riskPromotionController,
     defaultTab: 'decisions',
-    riskPromotion: { promote: fn(async () => undefined), logPath: '/projects/refero/issues?teamId=core-team&tab=permissions', promotedItemIds: new Set<string>() },
+    riskPromotion: { promote: fn(async () => undefined), logPath: '/projects/refero/plan?teamId=core-team&tab=permissions', promotedItemIds: new Set<string>() },
   },
   decorators: [withRouter],
   render: (args) => <PanelWithRememberedPromotions {...args} />,
@@ -1151,7 +1151,7 @@ export const RiskPromotion: Story = {
     await expect(await canvas.findByText('Project のリスクに登録しました。')).toBeVisible()
     await expect(canvas.getByRole('link', { name: '登録簿を開く' })).toHaveAttribute(
       'href',
-      '/projects/refero/issues?teamId=core-team&tab=permissions',
+      '/projects/refero/plan?teamId=core-team&tab=permissions',
     )
   },
 }
@@ -1165,7 +1165,7 @@ export const RiskPromotionFailed: Story = {
       promote: fn(async () => {
         throw new Error('Forbidden')
       }),
-      logPath: '/projects/refero/issues?teamId=core-team&tab=permissions',
+      logPath: '/projects/refero/plan?teamId=core-team&tab=permissions',
       promotedItemIds: new Set<string>(),
     },
   },
@@ -1188,7 +1188,7 @@ export const RiskAlreadyPromoted: Story = {
     defaultTab: 'decisions',
     riskPromotion: {
       promote: fn(async () => undefined),
-      logPath: '/projects/refero/issues?teamId=core-team&tab=permissions',
+      logPath: '/projects/refero/plan?teamId=core-team&tab=permissions',
       promotedItemIds: new Set([activeRiskFixture.id]),
     },
   },
@@ -1210,7 +1210,7 @@ export const RiskPromotionCapabilityError: Story = {
     defaultTab: 'decisions',
     riskPromotion: {
       promote: fn(async () => undefined),
-      logPath: '/projects/refero/issues?teamId=core-team&tab=permissions',
+      logPath: '/projects/refero/plan?teamId=core-team&tab=permissions',
       promotedItemIds: new Set<string>(),
       capabilityError: { retry: fn() },
     },

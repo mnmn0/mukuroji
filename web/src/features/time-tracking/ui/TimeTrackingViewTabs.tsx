@@ -1,7 +1,8 @@
+import type { TeamTimeTrackingView } from '../../../shared/routing/paths'
 import type { TimeTrackingTranslator } from './timeTrackingText'
 
-/** View of the Team time tracking page. */
-export type TimeTrackingView = 'timesheet' | 'weekly-report' | 'team-weekly-reports' | 'weekly-summary' | 'monthly-summary' | 'approvals' | 'report' | 'periods'
+/** View of the Team time management page. */
+export type TimeTrackingView = TeamTimeTrackingView
 
 /** Props of the time tracking view switcher. */
 export type TimeTrackingViewTabsProps = {
@@ -16,17 +17,14 @@ export type TimeTrackingViewTabsProps = {
 }
 
 /**
- * Switches between the member's timesheet and weekly report, the managers' weekly report status,
- * the Team and Project weekly and monthly summaries, the approval queue, the Team report, and the
- * month close.
+ * Switches between the managers' weekly report status, the Team and Project weekly and monthly
+ * summaries, the approval queue, the Team report, and the month close.
  *
  * @param props - Selected view and navigation.
  * @returns View links.
  */
 export function TimeTrackingViewTabs({ getHref, onSelect, t, view }: TimeTrackingViewTabsProps) {
   const views: { id: TimeTrackingView; label: string }[] = [
-    { id: 'timesheet', label: t('timeTracking.view.timesheet') },
-    { id: 'weekly-report', label: t('timeTracking.view.weeklyReport') },
     { id: 'team-weekly-reports', label: t('timeTracking.view.teamWeeklyReports') },
     { id: 'weekly-summary', label: t('timeTracking.view.weeklySummary') },
     { id: 'monthly-summary', label: t('timeTracking.view.monthlySummary') },

@@ -1,5 +1,16 @@
 import type { SidebarTeamViewId } from '../ui/sidebar'
 
+/** URL segment of one Project tab, the part after `/projects/:projectId/`. */
+export type ProjectTabSlug =
+  | 'overview'
+  | 'plan'
+  | 'records'
+  | 'documents'
+  | 'weekly-report'
+  | 'budget'
+  | 'deliverables'
+  | 'members'
+
 /** Workspace pages that have one fixed URL, including those reached only from search or links. */
 export type WorkspacePageId =
   | 'home'
@@ -15,6 +26,7 @@ export type WorkspacePageId =
   | 'reports'
   | 'help'
   | 'settings'
+  | 'time'
 
 /**
  * Fixed Workspace page URLs. The sidebar's destinations are a subset of these pages.
@@ -33,6 +45,7 @@ export const workspaceNavPaths: Record<WorkspacePageId, string> = {
   reports: '/reports',
   help: '/help',
   settings: '/settings',
+  time: '/time',
 }
 
 /**
@@ -298,7 +311,7 @@ export function createProjectIssuesPath(
     searchParams.set('rootCommentId', rootCommentId)
   }
 
-  return `/projects/${encodeURIComponent(projectId)}/issues?${searchParams.toString()}`
+  return `/projects/${encodeURIComponent(projectId)}/plan?${searchParams.toString()}`
 }
 
 /**
@@ -309,8 +322,20 @@ export function createProjectIssuesPath(
  * @returns Same-origin Project overview path.
  */
 export function createProjectOverviewPath(projectId: string, teamId: string) {
+  return createProjectTabPath(projectId, teamId, 'overview')
+}
+
+/**
+ * Creates the URL of one tab of a Team-qualified Project.
+ *
+ * @param projectId - Project identifier.
+ * @param teamId - Team that owns the Project.
+ * @param tab - Tab to open.
+ * @returns Same-origin Project tab path.
+ */
+export function createProjectTabPath(projectId: string, teamId: string, tab: ProjectTabSlug) {
   const searchParams = new URLSearchParams({ teamId })
-  return `/projects/${encodeURIComponent(projectId)}/overview?${searchParams.toString()}`
+  return `/projects/${encodeURIComponent(projectId)}/${tab}?${searchParams.toString()}`
 }
 
 /**
@@ -373,29 +398,47 @@ export function createTeamViewPath(teamId: string, viewId: SidebarTeamViewId) {
 }
 
 /**
- * Creates the URL of a Team's time tracking view for one week.
+ * Creates the URL of the member's own time and weekly report for one week.
  *
- * @param teamId - Team identifier.
- * @param view - `timesheet` for the member's week, `weekly-report` for the member's weekly report,
- *   `team-weekly-reports` for the managers' submission status, `weekly-summary` for the Team and
- *   Project weekly summary, `monthly-summary` for the monthly one, `approvals` for the manager
- *   queue, or `report` for totals.
- * @param weekStart - Monday of the week as `YYYY-MM-DD`; omitted for the current week. Not used by
- *   `report`. For `monthly-summary` it is the month as `YYYY-MM` instead.
- * @param report - Period and grouping of the `report` view; omitted for the current week by day.
+ * @param weekStart - First day of the week as `YYYY-MM-DD`, or an instant inside it; omitted for
+ *   the current week.
  * @param exactWeek - Opens the week starting exactly on `weekStart`, even when the Workspace now
  *   starts weeks on another day; used to reopen a weekly report saved under an earlier setting.
  * @returns Same-origin path.
  */
+export function createMyTimePath(weekStart?: string, exactWeek = false) {
+  const query = new URLSearchParams()
+  if (weekStart) {
+    query.set('week', weekStart)
+    if (exactWeek) query.set('exactWeek', '1')
+  }
+  const encoded = query.toString()
+  return `${workspaceNavPaths.time}${encoded ? `?${encoded}` : ''}`
+}
+
+/** View of a Team's time management page. */
+export type TeamTimeTrackingView = 'team-weekly-reports' | 'weekly-summary' | 'monthly-summary' | 'approvals' | 'report' | 'periods'
+
+/**
+ * Creates the URL of a Team's time management view.
+ *
+ * @param teamId - Team identifier.
+ * @param view - `team-weekly-reports` for the managers' weekly report status, `weekly-summary`
+ *   for the Team and Project weekly summary, `monthly-summary` for the monthly one, `approvals`
+ *   for the manager queue, `report` for totals, or `periods` for the month close.
+ * @param weekStart - First day of the week as `YYYY-MM-DD`; omitted for the current week. Not used
+ *   by `report` and `periods`. For `monthly-summary` it is the month as `YYYY-MM` instead.
+ * @param report - Period and grouping of the `report` view; omitted for the current week by day.
+ * @returns Same-origin path.
+ */
 export function createTeamTimeTrackingPath(
   teamId: string,
-  view: 'timesheet' | 'weekly-report' | 'team-weekly-reports' | 'weekly-summary' | 'monthly-summary' | 'approvals' | 'report' | 'periods' = 'timesheet',
+  view: TeamTimeTrackingView = 'team-weekly-reports',
   weekStart?: string,
   report?: { from: string; to: string; groupBy: string },
-  exactWeek = false,
 ) {
   const query = new URLSearchParams()
-  if (view !== 'timesheet') query.set('view', view)
+  if (view !== 'team-weekly-reports') query.set('view', view)
   if (view === 'periods') {
     // Month closes are not tied to a week.
   } else if (view === 'report') {
@@ -408,7 +451,6 @@ export function createTeamTimeTrackingPath(
     if (weekStart) query.set('month', weekStart)
   } else if (weekStart) {
     query.set('week', weekStart)
-    if (exactWeek) query.set('exactWeek', '1')
   }
   const encoded = query.toString()
   return `/teams/${encodeURIComponent(teamId)}/timesheet${encoded ? `?${encoded}` : ''}`

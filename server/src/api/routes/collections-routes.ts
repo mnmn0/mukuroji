@@ -586,7 +586,7 @@ async function findExactCandidates(
         title: entry.title,
         subtitle: entry.issueId,
         url: entry.assignedProjectId
-          ? `/projects/${encodeURIComponent(entry.assignedProjectId)}/issues?${query}`
+          ? `/projects/${encodeURIComponent(entry.assignedProjectId)}/plan?${query}`
           : `/teams/${encodeURIComponent(entry.teamId)}/issues?${query}`,
         teamId: entry.teamId,
         ...(entry.assignedProjectId ? { projectId: entry.assignedProjectId } : {}),
