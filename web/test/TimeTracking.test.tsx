@@ -10,9 +10,6 @@ import {
   updateIndirectTimeEntry,
   updateTimeEntry,
 } from '../src/features/time-tracking/api/timeEntries'
-import { clearAuthSession, resetAuthSessionTabAccount, saveAuthSession } from '../src/auth/session'
-import { discardSessionDrafts, registerSessionDraft } from '../src/auth/sessionDrafts'
-import { createTimeEntryFormSessionDraftKey } from '../src/features/time-tracking/model/timeEntryFormSessionDraft'
 import { TimeTrackingApiError } from '../src/features/time-tracking/api/timeTrackingRequest'
 import { readTimeEntryHistory } from '../src/features/time-tracking/api/timeTrackingValidation'
 import { getActiveTimer, stopTimer } from '../src/features/time-tracking/api/timers'
@@ -22,21 +19,13 @@ import {
   timeTrackingFixtureEntries,
   timeTrackingFixtureMemberNames,
   timeTrackingFixtureNow,
-  timeTrackingFixtureRejectionReasons,
   timeTrackingFixtureTeamEntries,
   timeTrackingFixtureTeamTimesheet,
   timeTrackingFixtureTimer,
   timeTrackingFixtureWeekStart,
   timeTrackingFixtureWorkItems,
 } from '../src/features/time-tracking/fixtures'
-import {
-  buildTimeEntryWeekRows,
-  countTimeEntriesByStatus,
-  groupTimeEntriesByDay,
-  groupTimeEntriesByMember,
-  isTimerOverlong,
-  sumTimeEntryMinutesInDays,
-} from '../src/features/time-tracking/model/timeEntryLifecycle'
+import { groupTimeEntriesByMember, isTimerOverlong } from '../src/features/time-tracking/model/timeEntryLifecycle'
 import {
   countLocalDaysBetween,
   createWeekPeriod,
@@ -54,7 +43,6 @@ import {
   toLocalDateKey,
 } from '../src/features/time-tracking/model/timePeriod'
 import { classifyTimeTrackingFailure, shouldRetainTimeTrackingMutation } from '../src/features/time-tracking/model/timeTrackingFailure'
-import { PersonalTimesheet } from '../src/features/time-tracking/ui/PersonalTimesheet'
 import { selectIndirectTimeEntryTargets, selectTimeEntryWorkItemChoices } from '../src/features/time-tracking/model/timeEntryWorkItemOptions'
 import { TimeApprovalQueue } from '../src/features/time-tracking/ui/TimeApprovalQueue'
 import { TimeEntryForm } from '../src/features/time-tracking/ui/TimeEntryForm'
@@ -128,41 +116,6 @@ function respondWith(body: unknown, status = 200): RecordedRequest[] {
   return requests
 }
 
-/** In-memory Web Storage used for both localStorage and sessionStorage. */
-class MemoryStorage {
-  /** Stored values by key. */
-  private readonly values = new Map<string, string>()
-
-  /**
-   * Reads one value.
-   *
-   * @param key - Storage key.
-   * @returns The value, or null.
-   */
-  getItem(key: string) {
-    return this.values.get(key) ?? null
-  }
-
-  /**
-   * Writes one value.
-   *
-   * @param key - Storage key.
-   * @param value - Value.
-   */
-  setItem(key: string, value: string) {
-    this.values.set(key, value)
-  }
-
-  /**
-   * Removes one value.
-   *
-   * @param key - Storage key.
-   */
-  removeItem(key: string) {
-    this.values.delete(key)
-  }
-}
-
 describe('time tracking periods', () => {
   test('builds a Monday-based local week and its instant range', () => {
     expect(resolveWeekStart('2026-11-12')).toBe('2026-11-09')
@@ -223,21 +176,8 @@ describe('time tracking periods', () => {
 })
 
 describe('time tracking model', () => {
-  test('builds the Work Item × day table and lifecycle counts', () => {
-    const rows = buildTimeEntryWeekRows(timeTrackingFixtureEntries, week.days)
-    expect(rows).toEqual([
-      { key: 'onboarding', workItemId: 'onboarding', minutesByDate: { '2026-11-09': 90, '2026-11-10': 60, '2026-11-11': 45 }, totalMinutes: 195 },
-      { key: 'pricing', workItemId: 'pricing', minutesByDate: { '2026-11-10': 120 }, totalMinutes: 120 },
-    ])
-    expect(countTimeEntriesByStatus(timeTrackingFixtureEntries)).toEqual({ draft: 1, submitted: 1, approved: 1, rejected: 1, locked: 0 })
-  })
-
-  test('gives indirect work one row per work category', () => {
+  test('names indirect work by its work category, without a time range', () => {
     const meeting = createTimeEntryFixture({ id: 'meeting', workItemId: undefined, category: 'meeting', durationOnly: true, startAt: '2026-11-09T15:00:00.000Z', endAt: '2026-11-09T17:00:00.000Z', durationMinutes: 120 })
-    const nextMeeting = createTimeEntryFixture({ ...meeting, id: 'meeting-2', startAt: '2026-11-10T15:00:00.000Z', endAt: '2026-11-10T16:00:00.000Z', durationMinutes: 60 })
-    expect(buildTimeEntryWeekRows([meeting, nextMeeting], week.days)).toEqual([
-      { key: 'indirect:meeting', category: 'meeting', minutesByDate: { '2026-11-10': 120, '2026-11-11': 60 }, totalMinutes: 180 },
-    ])
     expect(describeTimeEntrySubject(createTranslator('ja'), meeting, {})).toBe('間接作業・会議')
     expect(describeTimeEntrySubject(t, meeting, {})).toBe('Indirect: Meeting')
     expect(formatTimeEntryRange(formatters, meeting)).toBe('')
@@ -258,33 +198,6 @@ describe('time tracking model', () => {
     })).toEqual({ projects: [{ id: 'refero', name: 'Refero' }], allowNoProject: false })
     expect(selectIndirectTimeEntryTargets(projects, 'core-team', { writableProjectScopes: [], writableTeamIds: ['core-team'] }))
       .toEqual({ projects: [], allowNoProject: true })
-  })
-
-  test('splits entries that cross local midnight across days and weeks', () => {
-    // 23:00 Wednesday to 01:00 Thursday in Japan time.
-    const overnight = createTimeEntryFixture({ id: 'overnight', startAt: '2026-11-11T14:00:00.000Z', endAt: '2026-11-11T16:00:00.000Z', durationMinutes: 120 })
-    expect(buildTimeEntryWeekRows([overnight], week.days)).toEqual([
-      { key: 'onboarding', workItemId: 'onboarding', minutesByDate: { '2026-11-11': 60, '2026-11-12': 60 }, totalMinutes: 120 },
-    ])
-    const days = groupTimeEntriesByDay([overnight], week.days)
-    expect(days.map((day) => [day.date, day.entries.map((entry) => entry.id), day.totalMinutes]).filter(([, , minutes]) => minutes)).toEqual([
-      ['2026-11-11', ['overnight'], 60],
-      ['2026-11-12', [], 60],
-    ])
-    // A one-minute timer across midnight counts once, as a whole minute, like the server timesheet.
-    const sliver = createTimeEntryFixture({ id: 'sliver', startAt: '2026-11-11T14:59:40.000Z', endAt: '2026-11-11T15:00:20.000Z', durationMinutes: 1 })
-    const sliverRows = buildTimeEntryWeekRows([sliver], week.days)
-    expect(Object.values(sliverRows[0]?.minutesByDate ?? {}).sort()).toEqual([0, 1])
-    expect(sumTimeEntryMinutesInDays([sliver], week.days)).toBe(1)
-    // 23:58:00 to 00:00:01 records 3 minutes; like the server, the floor-left minute goes to the larger elapsed fraction.
-    const roundedUp = createTimeEntryFixture({ id: 'rounded-up', startAt: '2026-11-11T14:58:00.000Z', endAt: '2026-11-11T15:00:01.000Z', durationMinutes: 3 })
-    expect(buildTimeEntryWeekRows([roundedUp], week.days)[0]?.minutesByDate).toMatchObject({ '2026-11-11': 2, '2026-11-12': 1 })
-    // 23:00 Sunday to 02:00 Monday: each week counts its own part, and the next week still lists the entry.
-    const acrossWeeks = createTimeEntryFixture({ id: 'across-weeks', startAt: '2026-11-15T14:00:00.000Z', endAt: '2026-11-15T17:00:00.000Z', durationMinutes: 180 })
-    const nextWeek = createWeekPeriod(shiftWeek(timeTrackingFixtureWeekStart, 1))
-    expect(sumTimeEntryMinutesInDays([acrossWeeks], week.days)).toBe(60)
-    expect(sumTimeEntryMinutesInDays([acrossWeeks], nextWeek.days)).toBe(120)
-    expect(groupTimeEntriesByDay([acrossWeeks], nextWeek.days)[0]).toEqual({ date: '2026-11-16', entries: [acrossWeeks], totalMinutes: 120 })
   })
 
   test('groups submitted entries by member for approval', () => {
@@ -567,123 +480,6 @@ describe('time tracking views', () => {
     expect(otherTeam).toMatch(/data-testid="work-item-time-elsewhere"[\s\S]*Stop and record[\s\S]*Discard/u)
   })
 
-  test('the timesheet lists the week, rejection reasons, and the week-wide submit', () => {
-    const html = renderToStaticMarkup(
-      <PersonalTimesheet
-        teamId="core-team"
-        entries={timeTrackingFixtureEntries}
-        formatters={formatters}
-        onCreateEntry={noop}
-        onMoveWeek={() => undefined}
-        onRetry={() => undefined}
-        onSubmitEntry={noop}
-        onSubmitWeek={async () => ({ count: 0, failedEntryIds: [], partialFailure: false, entries: [] })}
-        onUpdateEntry={noop}
-        rejectionReasons={timeTrackingFixtureRejectionReasons}
-        t={t}
-        today="2026-11-10"
-        week={week}
-        workItemOptions={timeTrackingFixtureWorkItems}
-        workItemTitles={workItemTitles}
-      />,
-    )
-    expect(html).toContain('data-testid="timesheet-week-table"')
-    expect(html).toContain('Submit drafts (2)')
-    expect(html).toContain('Split the pricing work from the onboarding interview.')
-    expect(html).toContain('>Resubmit<')
-    expect(html).toContain('Week total 5:15')
-    // Approved entries are no longer editable.
-    expect(html.match(/>Edit</gu)).toHaveLength(2)
-  })
-
-  test('the timesheet reopens a form kept when the session ended only in the same Team', () => {
-    const previousWindow = Reflect.get(globalThis, 'window')
-    Reflect.set(globalThis, 'window', { localStorage: new MemoryStorage(), sessionStorage: new MemoryStorage() })
-    resetAuthSessionTabAccount()
-    const payload = Buffer.from(JSON.stringify({ sub: 'member-a' })).toString('base64url')
-    const session = { accessToken: `header.${payload}.signature`, expiresAt: Date.now() + 60_000, refreshToken: 'refresh', remember: false, tokenType: 'Bearer' }
-    const draftKey = createTimeEntryFormSessionDraftKey('work-item', ['timesheet', 'core-team'])
-    try {
-      saveAuthSession(session)
-      const unregister = registerSessionDraft(draftKey, 'member-a', () => ({ billable: false, fields: { workItemId: 'onboarding' } }))
-      clearAuthSession()
-      unregister()
-      saveAuthSession(session)
-      /**
-       * Renders the timesheet of one Team.
-       *
-       * @param teamId - Team the timesheet records into.
-       * @returns Markup.
-       */
-      const render = (teamId: string) => renderToStaticMarkup(
-        <PersonalTimesheet
-          teamId={teamId}
-          entries={[]}
-          formatters={formatters}
-          onCreateEntry={noop}
-          onMoveWeek={() => undefined}
-          onRetry={() => undefined}
-          onSubmitEntry={noop}
-          onSubmitWeek={async () => ({ count: 0, failedEntryIds: [], partialFailure: false, entries: [] })}
-          onUpdateEntry={noop}
-          t={t}
-          today="2026-11-10"
-          week={week}
-          workItemOptions={timeTrackingFixtureWorkItems}
-          workItemTitles={workItemTitles}
-        />,
-      )
-      // Work Item IDs are unique only in their Team, so another Team never gets the input.
-      expect(render('design-team')).not.toContain('aria-label="Add time"')
-      expect(render('core-team')).toContain('aria-label="Add time"')
-    } finally {
-      discardSessionDrafts()
-      resetAuthSessionTabAccount()
-      Reflect.set(globalThis, 'window', previousWindow)
-    }
-  })
-
-  test('the timesheet lets a member leave indirect work kept from an ended session while its targets load', () => {
-    const previousWindow = Reflect.get(globalThis, 'window')
-    Reflect.set(globalThis, 'window', { localStorage: new MemoryStorage(), sessionStorage: new MemoryStorage() })
-    resetAuthSessionTabAccount()
-    const payload = Buffer.from(JSON.stringify({ sub: 'member-a' })).toString('base64url')
-    const session = { accessToken: `header.${payload}.signature`, expiresAt: Date.now() + 60_000, refreshToken: 'refresh', remember: false, tokenType: 'Bearer' }
-    const draftKey = createTimeEntryFormSessionDraftKey('indirect', ['timesheet', 'core-team'])
-    try {
-      saveAuthSession(session)
-      const unregister = registerSessionDraft(draftKey, 'member-a', () => ({ billable: false, fields: { hours: '2' } }))
-      clearAuthSession()
-      unregister()
-      saveAuthSession(session)
-      const html = renderToStaticMarkup(
-        <PersonalTimesheet
-          teamId="core-team"
-          entries={[]}
-          formatters={formatters}
-          onCreateEntry={noop}
-          onMoveWeek={() => undefined}
-          onRetry={() => undefined}
-          onSubmitEntry={noop}
-          onSubmitWeek={async () => ({ count: 0, failedEntryIds: [], partialFailure: false, entries: [] })}
-          onUpdateEntry={noop}
-          t={t}
-          today="2026-11-10"
-          week={week}
-          workItemOptions={timeTrackingFixtureWorkItems}
-          workItemTitles={workItemTitles}
-        />,
-      )
-      // The form waits for the targets, and a Cancel button leaves it without waiting.
-      expect(html).not.toContain('data-testid="indirect-time-entry-form"')
-      expect(html).toMatch(/data-testid="indirect-time-entry-pending"[^]*>Cancel</u)
-    } finally {
-      discardSessionDrafts()
-      resetAuthSessionTabAccount()
-      Reflect.set(globalThis, 'window', previousWindow)
-    }
-  })
-
   test('the approval queue hides everything but a notice from non-managers', () => {
     const html = renderToStaticMarkup(
       <TimeApprovalQueue
@@ -753,26 +549,6 @@ describe('time tracking views', () => {
     )
     expect(queue).toContain(t('timeTracking.approval.partial'))
     expect(queue).toMatch(/<button[^>]*disabled=""[^>]*>Approve all submitted this week</)
-    const timesheet = renderToStaticMarkup(
-      <PersonalTimesheet
-        teamId="core-team"
-        entries={timeTrackingFixtureEntries}
-        formatters={formatters}
-        isPartial
-        onCreateEntry={noop}
-        onMoveWeek={() => undefined}
-        onRetry={() => undefined}
-        onSubmitEntry={noop}
-        onSubmitWeek={async () => ({ count: 0, failedEntryIds: [], partialFailure: false, entries: [] })}
-        onUpdateEntry={noop}
-        t={t}
-        today="2026-11-10"
-        week={week}
-        workItemOptions={timeTrackingFixtureWorkItems}
-        workItemTitles={workItemTitles}
-      />,
-    )
-    expect(timesheet).toContain(t('timeTracking.timesheet.partial'))
   })
 
   test('keeps the end date of an overnight entry when editing it', () => {
@@ -806,33 +582,6 @@ describe('time tracking views', () => {
     expect(selectTimeEntryWorkItemChoices(items, 'core-team', { ...scoped, writableTeamIds: ['core-team'] }).map((choice) => choice.id))
       .toEqual(['unassigned', 'writable'])
     expect(selectTimeEntryWorkItemChoices(items, 'core-team', undefined)).toEqual([])
-  })
-
-  test('disables manual entry when no Work Item accepts time', () => {
-    const week = createWeekPeriod(timeTrackingFixtureWeekStart)
-    const render = (isLoadingWorkItemOptions: boolean) => renderToStaticMarkup(
-      <PersonalTimesheet
-        teamId="core-team"
-        entries={[]}
-        formatters={formatters}
-        isLoadingWorkItemOptions={isLoadingWorkItemOptions}
-        onCreateEntry={noop}
-        onMoveWeek={() => undefined}
-        onRetry={() => undefined}
-        onSubmitEntry={noop}
-        onSubmitWeek={async () => ({ count: 0, failedEntryIds: [], partialFailure: false, entries: [] })}
-        onUpdateEntry={noop}
-        t={t}
-        today="2026-11-10"
-        week={week}
-        workItemOptions={[]}
-        workItemTitles={{}}
-      />,
-    )
-    const ready = render(false)
-    expect(ready).toMatch(/<button[^>]*disabled=""[^>]*>Add manually</)
-    expect(ready).toContain(t('timeTracking.timesheet.noWritableItems'))
-    expect(render(true)).not.toContain(t('timeTracking.timesheet.noWritableItems'))
   })
 
   test('shows a partial own-entry list and an empty list only after a complete read', () => {

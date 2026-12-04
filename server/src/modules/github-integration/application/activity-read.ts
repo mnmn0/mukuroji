@@ -1,6 +1,6 @@
 import { GITHUB_ACTIVITY_LIST_LIMIT, type GitHubActivityResponse } from '@mukuroji/contracts'
 import { githubActivityItemKey, toGitHubActivityItem, type GitHubActivityRecord } from '../domain/activity'
-import type { GitHubActivityItemIdentity, GitHubActivityStore, GitHubIntegrationStore, GitHubRepositoryLinkRecord } from './ports'
+import type { GitHubActivityItemIdentity, GitHubActivityStore, GitHubIntegrationStore, GitHubRepositoryLinkRecord, GitHubStoredDocumentSummary } from './ports'
 
 /** Most key index rows one listing reads. */
 const KEY_INDEX_READ_MAX = 200
@@ -217,4 +217,48 @@ async function readRecords(
  */
 function recordKey(identity: GitHubActivityItemIdentity): string {
   return `${identity.repositoryId}#${githubActivityItemKey(identity.itemType, identity.itemId)}`
+}
+
+/** Most repositories read for one Project's decision candidates. */
+const PROJECT_REPOSITORY_LIMIT = 20
+
+/** A document summary with the repository it belongs to. */
+export type ProjectGitHubDocument = GitHubStoredDocumentSummary & {
+  /** Repository ID. */
+  repositoryId: string
+}
+
+/**
+ * Lists the stored documents, without their text, of the repositories linked to one Project that
+ * the caller may read (ADR 0133). A repository whose link changed during the read is left out.
+ *
+ * @param dependencies - Links and copies.
+ * @param dependencies.links - Repository links.
+ * @param dependencies.store - Copies.
+ * @param workspaceId - Workspace.
+ * @param project - Team and Project.
+ * @param project.teamId - Team that owns the Project.
+ * @param project.projectId - Project.
+ * @param reader - Caller's read check.
+ * @returns The documents.
+ */
+export async function listProjectGitHubDocuments(
+  dependencies: { links: GitHubIntegrationStore, store: GitHubActivityStore },
+  workspaceId: string,
+  project: { teamId: string, projectId: string },
+  reader: GitHubActivityReader,
+): Promise<ProjectGitHubDocument[]> {
+  const links = (await dependencies.links.listRepositoryLinks(workspaceId))
+    .filter((link) => link.teamId === project.teamId && link.projectId === project.projectId)
+    .sort((left, right) => left.repositoryId.localeCompare(right.repositoryId))
+    .slice(0, PROJECT_REPOSITORY_LIMIT)
+  const documents: ProjectGitHubDocument[] = []
+  for (const link of links) {
+    if (!await reader.canReadLink(link)) continue
+    const summaries = await dependencies.store.listRepositoryDocumentSummaries(workspaceId, link.repositoryId)
+    const latest = await dependencies.links.getRepositoryLink(workspaceId, link.repositoryId)
+    if (latest?.revision !== link.revision) continue
+    documents.push(...summaries.map((summary) => ({ ...summary, repositoryId: link.repositoryId })))
+  }
+  return documents
 }

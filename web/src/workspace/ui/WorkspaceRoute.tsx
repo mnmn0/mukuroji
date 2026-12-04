@@ -89,6 +89,11 @@ const askRouteMetadata: WorkspaceRouteMetadata = {
 const workspaceWorkloadRouteMetadata: WorkspaceRouteMetadata = {
   titleKey: 'workspaceWorkload.title',
 }
+const myTimeRouteMetadata: WorkspaceRouteMetadata = {
+  activeNavId: 'time',
+  customHeader: true,
+  titleKey: 'timeTracking.myTime.title',
+}
 const workItemsRouteMetadata: WorkspaceRouteMetadata = {
   titleKey: 'workItems.crossProject.title',
 }
@@ -681,6 +686,8 @@ function resolveWorkspaceRouteMetadata(
   if (matchPath('/updates', pathname)) return updatesRouteMetadata
 
   if (matchPath('/workload', pathname)) return workspaceWorkloadRouteMetadata
+
+  if (matchPath('/time', pathname)) return myTimeRouteMetadata
 
   if (matchPath('/work-items', pathname)) {
     return workItemsRouteMetadata

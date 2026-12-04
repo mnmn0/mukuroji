@@ -90,6 +90,7 @@ key は必ず server が認証済みの主体から組み立て、client が送�
 | `update-feed` | アップデートのフィード、既読状態、保存フィード | PlanningTable |
 | `collections` | Work Item のコレクション | PlanningTable |
 | `weekly-reports` | 個人週報の下書き・提出版、Team の週次・月次まとめ、週報の督促（[ADR 0030](adr/0030-weekly-report-storage-and-visibility.md)、[ADR 0035](adr/0035-weekly-report-submission-reminders.md)） | PlanningTable |
+| `project-weekly-report-forms` | Project ごとの週報の項目の版と Workspace のテンプレート（[ADR 0131](adr/0131-project-weekly-report-forms.md)） | PlanningTable |
 | `project-raid-log` | Project のリスク・課題・変更要求（RAID）台帳（[ADR 0024](adr/0024-project-raid-log-storage.md)） | PlanningTable |
 | `project-status-shares` | 進捗レポートの社外共有 link（[ADR 0072](adr/0072-project-status-report-share-links.md)） | PlanningTable |
 | `portfolio-dashboard` | Team のポートフォリオ snapshot（[ADR 0069](adr/0069-team-portfolio-snapshot-row.md)） | PlanningTable |
