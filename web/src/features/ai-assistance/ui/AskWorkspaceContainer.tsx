@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { createTranslator, type Locale } from '../../../shared/i18n/i18n'
 import { announce } from '../../../shared/lib/liveAnnouncements'
 import { useWorkspaceAskController } from '../mutations/useWorkspaceAskController'
@@ -45,6 +45,15 @@ export function AskWorkspaceContainer({
   const t = useMemo(() => createTranslator(locale), [locale])
   const asked = question?.trim() ?? ''
   const [draft, setDraft] = useState(asked)
+  // A lookup still in flight when the member leaves finishes anyway; its result is not announced
+  // over the screen they moved to.
+  const isMountedRef = useRef(false)
+  useEffect(() => {
+    isMountedRef.current = true
+    return () => {
+      isMountedRef.current = false
+    }
+  }, [])
   const controller = useWorkspaceAskController({
     accessToken,
     activityLabel: t('workspaceAsk.title'),
@@ -53,6 +62,7 @@ export function AskWorkspaceContainer({
     // Announced from each finished lookup, so a repeated search with the same result is announced
     // again through the live region that already exists, rather than from text inserted with the list.
     onLookupCompleted: (found) => {
+      if (!isMountedRef.current) return
       const message = workspaceAskSearchAnnouncement(found, t)
       if (message) announce(message, 'polite', Date.now(), {})
     },
