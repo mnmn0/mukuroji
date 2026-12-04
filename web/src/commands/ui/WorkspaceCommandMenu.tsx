@@ -311,7 +311,7 @@ export function WorkspaceCommandMenu({
         path: createAskPath(trimmedQuery),
       }, {
         id: 'investigate-precedents',
-        label: t('command.investigate.precedents').replace('{query}', trimmedQuery),
+        label: t('command.investigate.precedents').replace('{query}', () => trimmedQuery),
         path: createPrecedentsPath(trimmedQuery),
       }]
     : []
