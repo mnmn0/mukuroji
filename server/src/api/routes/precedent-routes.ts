@@ -387,7 +387,7 @@ async function readTeamPrecedents(principal: WorkspacePrincipal, team: ProjectDi
       ...(charter.plannedEndDate ? { plannedEndDate: charter.plannedEndDate } : {}),
       ...(state.updatedAt ? { closedAt: state.updatedAt } : {}),
       ...(retrospective ? { retrospective } : {}),
-      ...(workItemRead.byProject ? { workItems: workItems ?? [] } : {}),
+      ...(workItems ? { workItems } : {}),
     }
   })
   return { candidates, incomplete: workItemRead.byProject === undefined }
@@ -399,8 +399,9 @@ async function readTeamPrecedents(principal: WorkspacePrincipal, team: ProjectDi
  * @param principal - Caller.
  * @param teamId - Team ID.
  * @param projectIds - Closed Projects whose charters the caller can read.
- * @returns Work Items by Project, or no map when the Team was over the read limit or its Work
- *   Items cannot be read at all (each Project then shows no Work Item counts).
+ * @returns Work Items by Project, with an entry (possibly empty) only for each Project whose Work
+ *   Items the caller may read, so a Project without one shows no counts rather than zero; or no
+ *   map when the Team was over the read limit.
  */
 async function readClosedProjectWorkItems(
   principal: WorkspacePrincipal,
@@ -427,10 +428,13 @@ async function readClosedProjectWorkItems(
     if (error instanceof ProjectDataError && error.status === 413) return {}
     throw error
   }
-  const byProject = new Map<string, PrecedentWorkItemSource[]>()
+  const byProject = new Map<string, PrecedentWorkItemSource[]>(
+    [...projectIds].filter((projectId) => canRead(projectId)).map((projectId) => [projectId, []]),
+  )
   for (const workItem of workItems) {
     if (!workItem.assignedProjectId) continue
-    const list = byProject.get(workItem.assignedProjectId) ?? []
+    const list = byProject.get(workItem.assignedProjectId)
+    if (!list) continue
     list.push({
       id: workItem.id,
       title: workItem.title,
@@ -438,7 +442,6 @@ async function readClosedProjectWorkItems(
       ...(workItem.actualStartDate ? { actualStartDate: workItem.actualStartDate } : {}),
       ...(workItem.actualEndDate ? { actualEndDate: workItem.actualEndDate } : {}),
     })
-    byProject.set(workItem.assignedProjectId, list)
   }
   return { byProject }
 }
