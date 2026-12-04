@@ -368,9 +368,15 @@ function compareEntries(left: StoredCalendarTimeOffEntry, right: StoredCalendarT
   return spanStart(left.span).localeCompare(spanStart(right.span)) || left.id.localeCompare(right.id)
 }
 
-/** Returns a sortable start of a span: the date of an all-day span, the instant of a timed one. */
+/**
+ * Returns a sortable start of a span: the date of an all-day span, the instant of a timed one in
+ * UTC, so events read with different offsets sort by when they start.
+ *
+ * @param span - All-day or timed span.
+ * @returns The date, or the UTC instant as an ISO string.
+ */
 function spanStart(span: CalendarTimeOffSpan): string {
-  return span.kind === 'all-day' ? span.fromDate : span.startAt
+  return span.kind === 'all-day' ? span.fromDate : new Date(Date.parse(span.startAt)).toISOString()
 }
 
 /** Returns a calendar's position in the fixed order. */
@@ -383,7 +389,7 @@ function isValidSpan(value: unknown): value is CalendarTimeOffSpan {
   if (!isRecord(value)) return false
   if (value.kind === 'all-day') {
     return typeof value.fromDate === 'string' && typeof value.toDate === 'string' &&
-      ISO_DATE_PATTERN.test(value.fromDate) && ISO_DATE_PATTERN.test(value.toDate) && value.fromDate <= value.toDate
+      isCalendarDate(value.fromDate) && isCalendarDate(value.toDate) && value.fromDate <= value.toDate
   }
   if (value.kind === 'timed') {
     if (typeof value.startAt !== 'string' || typeof value.endAt !== 'string') return false
@@ -392,6 +398,18 @@ function isValidSpan(value: unknown): value is CalendarTimeOffSpan {
     return Number.isFinite(start) && Number.isFinite(end) && start < end
   }
   return false
+}
+
+/**
+ * Checks that a value is a `YYYY-MM-DD` date that exists in the calendar.
+ *
+ * @param value - Date text.
+ * @returns Whether the date is well formed and real.
+ */
+function isCalendarDate(value: string): boolean {
+  if (!ISO_DATE_PATTERN.test(value)) return false
+  const parsed = Date.parse(`${value}T00:00:00.000Z`)
+  return Number.isFinite(parsed) && new Date(parsed).toISOString().slice(0, 10) === value
 }
 
 /** In-memory member time-off store for tests and local runs. */
