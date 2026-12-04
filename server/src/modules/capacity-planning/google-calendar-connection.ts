@@ -311,7 +311,11 @@ export class GoogleCalendarConnectionService {
     }
     // Only an attempt that did replace the account drops the old account's events and fences its
     // reads still in flight, so a superseded attempt never touches the current account's events.
-    if (record.credential) await this.ports.timeOff.forgetSource(workspaceId, memberId, 'google-calendar')
+    // The fence is the new account's connection time rather than now: a read of the new account
+    // may already have finished if this write's answer was slow, and must be kept. A read of the
+    // old account that started after that time finds the account changed when it finishes and
+    // writes nothing (see GoogleCalendarTimeOffReader).
+    if (record.credential) await this.ports.timeOff.forgetSource(workspaceId, memberId, 'google-calendar', { disconnectedAt: credential.connectedAt })
     return { connected: true }
   }
 
@@ -445,7 +449,8 @@ export class GoogleCalendarTimeOffReader implements CalendarTimeOffSourceReader 
    * @param member - Member to read.
    * @param window - Range of instants to read.
    * @returns The read result; `'not-connected'` when the member has not connected Google Calendar;
-   * `undefined` when the OAuth client cannot be read now.
+   * `undefined` when the OAuth client cannot be read now, or when the member disconnected or
+   * connected another account during the read.
    */
   async read(workspaceId: string, member: CalendarTimeOffMember, window: CalendarReadWindow): Promise<CalendarTimeOffReadResult | 'not-connected' | undefined> {
     const credential = (await this.repository.get(workspaceId, member.memberId)).credential
@@ -459,6 +464,7 @@ export class GoogleCalendarTimeOffReader implements CalendarTimeOffSourceReader 
     }
     // A removed or re-pointed OAuth client cannot use the member's token any more.
     if (!config || config.workspaceId !== workspaceId) return { status: 'needs-reauth', accountName: credential.accountName, entries: [] }
+    let result: CalendarTimeOffReadResult
     try {
       const refreshToken = await this.cipher.decrypt(credential.refreshToken, workspaceId, member.memberId)
       const { accessToken } = await this.api.refreshAccessToken(config, refreshToken, window.deadline)
@@ -467,11 +473,16 @@ export class GoogleCalendarTimeOffReader implements CalendarTimeOffSourceReader 
         const entry = mapGoogleCalendarEvent(event)
         if (entry) entries.push(entry)
       }
-      return { status: 'connected', accountName: credential.accountName, entries }
+      result = { status: 'connected', accountName: credential.accountName, entries }
     } catch (error) {
       if (!(error instanceof GoogleCalendarApiError)) throw error
-      return { status: error.status, accountName: credential.accountName, entries: [] }
+      result = { status: error.status, accountName: credential.accountName, entries: [] }
     }
+    // The member may have disconnected or connected another account while Google answered. The
+    // result then belongs to an account that is no longer connected and is not written; whatever
+    // changed the account also dropped its events or reads the new account itself.
+    if ((await this.repository.get(workspaceId, member.memberId)).credential?.connectedAt !== credential.connectedAt) return undefined
+    return result
   }
 }
 
