@@ -23,7 +23,8 @@ Project を終結する前に、記録から教訓を確かめて残し、数年
    Project のものであり呼び出し元が読めることを確かめ、記録の題名を写して残す。クライアントの送った題名は使わない。
    決定とリスク・課題・変更要求の題名は、Enterprise では `projects.read` を持つ呼び出し元のときだけ写す。写しは制御文字を除き
    Work Item の題名と同じくコードポイントで数えて 256 文字までに切って保存し、保存した行が必ず読み戻せるようにする。`moved` の行き先は、Workspace 管理者でも
-   同じ Team の directory にある Project でなければ断る。
+   同じ Team の directory にある Project でなければ断る。そのうえで、行き先の charter を読める人（Workspace 管理者か行き先の viewer、
+   Enterprise は行き先での `projects.read`）でなければ断る。
    前に保存した行き先の行は、行き先が変わらないかぎり保存済みの写しのまま残し、もう一度は確かめない（記録どおり Work Item を
    移すと、その Work Item はこの Project のものではなくなるため）。
    題名は写しなので、記録が後で消えたり変わったりしても fence は置かない（Work Item が 100 件を超えると transaction に入らない）。
@@ -32,7 +33,9 @@ Project を終結する前に、記録から教訓を確かめて残し、数年
    Workspace 管理者か Project の manager（Enterprise は `projects.manage`）。書き込みには呼び出し元の権限と Team・Project が
    アーカイブされていないことの fence を同じ transaction に入れ、`project.retrospective_saved` / `project.retrospective_confirmed`
    の audit event を残す。要約・教訓・行き先は値を伏せ、変わったことだけを残す。transaction が条件の失敗だけで取り消されたときは 409、
-   throttling や競合する transaction で取り消されたときは再試行できる 503 にする。
+   throttling や競合する transaction で取り消されたときは再試行できる 503 にする。行には直近 20 回の保存の受領
+   （操作・Team・Project・呼び出し元・`Idempotency-Key` の hash と、それに入力の fingerprint を足した hash）を同じ Put で残し、
+   応答が消えたあとの同じ要求の再送には revision を比べる前に保存済みのふりかえりを返す。同じ key で中身が違う要求は 409 にする。
 5. タグはふりかえりに持たせず、charter の tags を使う。終結の画面は charter の tags を直す。
 6. 終結は今の lifecycle の遷移（`closed`）のままで、ふりかえりの有無を条件にしない。前例は、ふりかえりがない、または `draft` の
    Project を「当時の確認なし」として出す。

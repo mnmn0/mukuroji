@@ -52,6 +52,9 @@ test('reads a stored retrospective and refuses a confirmed one without its confi
   expect(parseProjectRetrospective(stored)).toEqual(stored)
   expect(parseProjectRetrospective({ ...stored, confirmedBy: undefined })).toBeNull()
   expect(parseProjectRetrospective({ ...stored, status: 'draft' })).toBeNull()
+  expect(parseProjectRetrospective({ ...stored, updatedAt: 'yesterday' })).toBeNull()
+  expect(parseProjectRetrospective({ ...stored, updatedAt: '2026-12-03' })).toBeNull()
+  expect(parseProjectRetrospective({ ...stored, confirmedAt: '2026-12-03T09:00:00+09:00' })).toBeNull()
 })
 
 test('counts limits in code points, so an emoji counts once', () => {

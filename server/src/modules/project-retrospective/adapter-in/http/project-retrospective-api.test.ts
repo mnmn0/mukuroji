@@ -6,10 +6,12 @@ import type {
 } from '@mukuroji/contracts'
 import { afterEach, expect, test } from 'bun:test'
 import { createApiTestHarness } from '../../../../api/test-support/api-test-harness'
+import { CognitoServiceError } from '../../../authentication'
 import { InMemoryEnterpriseIdentityClient } from '../../../enterprise-identity/enterprise-identity'
 
 const {
   app,
+  configureFakeAuthenticatedUser,
   configureFakeProjectClients,
   createAccessToken,
   getTestAppDependencies,
@@ -170,6 +172,47 @@ test('refuses a destination outside the Team even for a Workspace administrator'
   expect(save.status).toBe(400)
 })
 
+test('lets a Workspace administrator move a Work Item to a Project without a role there', async () => {
+  configureFakeProjectClients(true, { role: 'manager', workspaceRole: 'member' })
+  const { projectId, workItem } = await readProject()
+  const body = {
+    expectedRevision: 0,
+    retrospective: {
+      summary: '',
+      lessons: [],
+      unfinishedWorkItems: [{ workItemId: workItem.id, disposition: 'moved', destinationProjectId: 'next-phase' }],
+      confirmed: false,
+    },
+  }
+  const path = `/api/teams/core-team/projects/${projectId}/retrospective`
+  const teamProjects = [{ id: projectId, name: 'Source', tone: 'blue' as const }, { id: 'next-phase', name: 'Next phase', tone: 'green' as const }]
+
+  configureFakeProjectClients(true, { workspaceRole: 'member', projectAccesses: [{ projectId, role: 'manager' }], teamProjects })
+  expect((await request(path, 'PUT', body)).status).toBe(400)
+
+  configureFakeProjectClients(true, { workspaceRole: 'admin', projectAccesses: [{ projectId, role: 'manager' }], teamProjects })
+  const accepted = await request(path, 'PUT', body)
+  expect(accepted.status).toBe(200)
+  expect((await accepted.json() as ProjectRetrospectiveResponse).retrospective?.unfinishedWorkItems[0]?.destinationProjectId)
+    .toBe('next-phase')
+})
+
+test('answers 401 to an invalid or expired token on read and save', async () => {
+  configureFakeProjectClients(true, { role: 'manager', workspaceRole: 'member' })
+  const { projectId } = await readProject()
+  const path = `/api/teams/core-team/projects/${projectId}/retrospective`
+  for (const code of ['NotAuthorizedException', 'CognitoAccessTokenInvalid']) {
+    configureFakeAuthenticatedUser({}, () => {
+      throw new CognitoServiceError(400, code, 'Invalid token')
+    })
+    expect((await request(path)).status).toBe(401)
+    expect((await request(path, 'PUT', {
+      expectedRevision: 0,
+      retrospective: { summary: '', lessons: [], unfinishedWorkItems: [], confirmed: false },
+    })).status).toBe(401)
+  }
+})
+
 /** Environment that turns the test session into an Enterprise session. */
 const enterpriseEnvironment = {
   COGNITO_CLIENT_ID: 'mukuroji-main-client',
@@ -299,4 +342,21 @@ test('moves an unfinished Work Item for an Enterprise manager who can read the d
     expect((await accepted.json() as ProjectRetrospectiveResponse).retrospective?.unfinishedWorkItems)
       .toEqual([{ workItemId: workItem.id, disposition: 'moved', destinationProjectId: 'next-phase', title: workItem.title }])
   })
+})
+
+test('answers a retried save with the same Idempotency-Key instead of a conflict', async () => {
+  configureFakeProjectClients(true, { role: 'manager', workspaceRole: 'member' })
+  const { projectId } = await readProject()
+  const path = `/api/teams/core-team/projects/${projectId}/retrospective`
+  const body = { expectedRevision: 0, retrospective: { summary: 'Done', lessons: [], unfinishedWorkItems: [], confirmed: false } }
+
+  const first = await request(path, 'PUT', body, 'save-1')
+  expect(first.status).toBe(200)
+  const retried = await request(path, 'PUT', body, 'save-1')
+  expect(retried.status).toBe(200)
+  expect(await retried.json()).toEqual(await first.json())
+
+  const reused = await request(path, 'PUT', { ...body, retrospective: { ...body.retrospective, summary: 'Other' } }, 'save-1')
+  expect(reused.status).toBe(409)
+  expect((await request(path, 'PUT', body, 'save-2')).status).toBe(409)
 })
