@@ -1,13 +1,12 @@
-import { useMemo, useRef } from 'react'
+import { useMemo } from 'react'
 import { useParams, useSearchParams } from 'react-router'
 import { CustomerApiError } from '../../customers/api'
 import { useCustomers } from '../../customers/queries/useCustomers'
 import { aiAssistanceUiEnabled } from '../../features/ai-assistance/model/aiAssistanceRollout'
 import { isActiveProjectAssignmentCandidate } from '../../projects/api/members'
 import { useTeamProjectMembers } from '../../projects/queries/useProjectMembers'
-import { createTriageFormAttachmentAccess } from '../../requests/api/attachments'
+import { useOpenTriageFormAttachment } from '../../requests/mutations/useOpenTriageFormAttachment'
 import { useTriageFormSubmission } from '../../requests/queries/useRequestIntakeQueries'
-import { createMutationRequestRunner } from '../../shared/api/mutationHeaders'
 import { createTranslator } from '../../shared/i18n/i18n'
 import { TriageApiError } from '../../triage/api'
 import { useTriageMutations } from '../../triage/mutations/useTriageMutations'
@@ -96,7 +95,7 @@ export function TeamTriagePage() {
       routeState.view === 'queue' &&
       selectedEntry?.entry.permission.visibility === 'full',
   )
-  const attachmentRunner = useRef(createMutationRequestRunner()).current
+  const createFormAttachmentUrl = useOpenTriageFormAttachment(workspace.accessToken, teamId, formEntryId)
   const formSubmission = formSubmissionQuery.data
   const formSubmissionError = formSubmissionQuery.error
   const isFormSubmissionLoading = formSubmissionQuery.isLoading
@@ -117,23 +116,12 @@ export function TeamTriagePage() {
       formDefaultLocale: formSubmission.formDefaultLocale,
       messages: formSubmission.messages,
       onOpenAttachment: async (attachmentId) => {
-        const access = await attachmentRunner.run(
-          `triage-form-attachment-access:${formEntryId}:${attachmentId}`,
-          `${formEntryId}:${attachmentId}`,
-          (context) => createTriageFormAttachmentAccess(
-            teamId,
-            formEntryId,
-            attachmentId,
-            accessToken,
-            context,
-          ),
-        )
-        openInNewTab(access.url)
+        openInNewTab(await createFormAttachmentUrl(attachmentId))
       },
     }
   }, [
     accessToken,
-    attachmentRunner,
+    createFormAttachmentUrl,
     formEntryId,
     formSubmission,
     formSubmissionError,
