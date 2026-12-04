@@ -76,6 +76,18 @@ describe('buildProjectProcedure', () => {
     expect(plan?.done[0]?.agentReady).toBeUndefined()
   })
 
+  test('does not mark an unfinished or canceled Work Item as ready to hand to an agent', () => {
+    const pullRequest = [{ url: 'https://github.com/acme/app/pull/2' }]
+    const result = buildProjectProcedure(sources({
+      workItems: [
+        workItem('started', null, { statusCategory: 'started', hasAcceptanceCriteria: true }),
+        workItem('canceled', null, { statusCategory: 'canceled', hasAcceptanceCriteria: true }),
+      ],
+      links: new Map([['started', pullRequest], ['canceled', pullRequest]]),
+    }))
+    expect(result.steps.flatMap((step) => step.done.map((done) => done.agentReady))).toEqual([undefined, undefined])
+  })
+
   test('keeps the links of a single top outside every step', () => {
     const result = buildProjectProcedure(sources({
       workItems: [workItem('root', null), workItem('plan', 'root')],

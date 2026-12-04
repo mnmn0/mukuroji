@@ -288,15 +288,16 @@ function toDone(sources: ProcedureSources, workItem: ProcedureWorkItemSource): P
 }
 
 /**
- * Tells whether a Work Item kept what an agent needs to redo it: acceptance criteria and a pull
- * request that shows what done looked like.
+ * Tells whether a Work Item kept what an agent needs to redo it: it was completed, and it has
+ * acceptance criteria and a pull request that shows what done looked like.
  *
  * @param sources - The Project's records.
  * @param workItem - Work Item.
  * @returns Whether it can be handed to an agent next time.
  */
 function isAgentReady(sources: ProcedureSources, workItem: ProcedureWorkItemSource): boolean {
-  return workItem.hasAcceptanceCriteria &&
+  return workItem.statusCategory === 'completed' &&
+    workItem.hasAcceptanceCriteria &&
     (sources.links.get(workItem.id) ?? []).some((link) => PULL_REQUEST_URL.test(link.url))
 }
 
