@@ -841,6 +841,10 @@ export function toProjectDataErrorResponse(c: Context, error: unknown) {
     return c.json({ code: error.code, message: error.message }, 409)
   }
 
+  if (error.code === 'IdempotentWorkItemCreateConflict') {
+    return c.json({ code: error.code, message: error.message }, 409)
+  }
+
   if (error.code === 'PlanningWorkItemScopeMismatch') {
     return c.json({ code: error.code, message: error.message }, 409)
   }

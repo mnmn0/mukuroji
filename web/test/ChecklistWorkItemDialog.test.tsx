@@ -62,4 +62,21 @@ describe('ChecklistWorkItemDialog', () => {
     expect(html).toContain('<option value="2" selected="">コアチーム / 共通ローンチ</option>')
     expect(html).toMatch(/<fieldset class="contents" disabled="">/)
   })
+
+  test('送り直す先の Project が候補にないときは、別の Project ではなく保存した宛先を出す (#871)', () => {
+    const html = renderDialog({
+      defaultProjectId: 'refero',
+      defaultTeamId: 'core-team',
+      retryInput: {
+        assigneeUserId: 'sato@example.com',
+        projectId: 'archived-project',
+        teamId: 'core-team',
+        title: '前回のタイトル',
+      },
+    })
+
+    expect(html).toContain('<option value="retry" selected="">core-team / archived-project</option>')
+    expect(html).not.toMatch(/<option value="\d+" selected="">/)
+    expect(html).toContain('<option value="sato@example.com" selected="">sato@example.com</option>')
+  })
 })

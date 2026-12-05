@@ -140,6 +140,9 @@ export function ChecklistWorkItemDialog({
     ? projectOptions.findIndex((option) =>
       option.projectId === retryInput.projectId && option.teamId === retryInput.teamId)
     : -1
+  // A retry whose Team or Project is no longer offered still goes to the saved destination, so it
+  // is shown as saved instead of falling back to another Project.
+  const retryDestinationMissing = retryInput !== undefined && retryOptionIndex < 0
   const optionIndex = retryOptionIndex >= 0 ? retryOptionIndex : chosenOptionIndex
   const fieldsLocked = linkOnly || retryInput !== undefined
   const [editedTitle, setTitle] = useState(itemText.trim())
@@ -151,7 +154,7 @@ export function ChecklistWorkItemDialog({
   const [isSubmitting, setIsSubmitting] = useState(false)
   const dialogRef = useRef<HTMLElement>(null)
   const fieldId = useId()
-  const selectedOption = projectOptions[optionIndex]
+  const selectedOption = retryDestinationMissing ? undefined : projectOptions[optionIndex]
   const {
     data: memberResult,
     error: memberError,
@@ -284,9 +287,12 @@ export function ChecklistWorkItemDialog({
                   setSelectedAssignee(undefined)
                 }}
                 required
-                value={selectedOption ? String(optionIndex) : ''}
+                value={retryDestinationMissing ? 'retry' : selectedOption ? String(optionIndex) : ''}
               >
-                {projectOptions.length === 0 ? (
+                {retryDestinationMissing ? (
+                  <option value="retry">{`${retryInput.teamId} / ${retryInput.projectId}`}</option>
+                ) : null}
+                {projectOptions.length === 0 && !retryDestinationMissing ? (
                   <option value="">{t('documents.checklistWorkItem.noProject')}</option>
                 ) : null}
                 {projectOptions.map((option, index) => (
@@ -309,6 +315,9 @@ export function ChecklistWorkItemDialog({
                     ? t('documents.checklistWorkItem.loadingAssignees')
                     : t('documents.checklistWorkItem.chooseAssignee')}
                 </option>
+                {retryInput && !members.some((member) => member.id === retryInput.assigneeUserId) ? (
+                  <option value={retryInput.assigneeUserId}>{retryInput.assigneeUserId}</option>
+                ) : null}
                 {members.map((member) => (
                   <option key={member.id} value={member.id}>
                     {member.name ?? member.email}

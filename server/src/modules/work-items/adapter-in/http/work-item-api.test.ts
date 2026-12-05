@@ -36,6 +36,7 @@ import {
   DEFAULT_WORK_ITEM_TYPE,
 } from '@mukuroji/contracts'
 import { InMemoryPlanningClient } from '../../../planning/planning'
+import { ProjectDataError } from '../../../directory/project-data-error'
 import { InMemoryEnterpriseIdentityClient } from '../../../enterprise-identity/enterprise-identity'
 import {
   createWorkItemAuthorizationChangedError,
@@ -1954,6 +1955,38 @@ test('returns the stored Work Item to a retry even after the settings it was cre
   expect(archivedRetry.status).toBe(201)
   expect(await archivedRetry.json()).toMatchObject({ issue: { id: stored.issue.id } })
   expect(archivedCalls.issueCreates).toEqual([])
+})
+
+test('refuses a retry that reuses a create key with another body as an idempotency conflict', async () => {
+  const calls = configureFakeProjectClients(true, {
+    idempotentCreateReplay: () => {
+      throw new ProjectDataError(
+        409,
+        'IdempotentWorkItemCreateConflict',
+        'The deterministic Work Item ID belongs to another request.',
+      )
+    },
+  })
+
+  const response = await app.request('/api/teams/core-team/issues', {
+    method: 'POST',
+    headers: {
+      Authorization: 'Bearer test-token',
+      'Content-Type': 'application/json',
+      'Idempotency-Key': 'reused-key',
+    },
+    body: JSON.stringify({
+      assigneeUserId: 'sato@example.com',
+      priority: 'medium',
+      schedule: createDefaultDueDateWorkItemSchedule('2026-06-20'),
+      title: 'Changed title',
+      workflowStatusId: 'todo',
+    }),
+  })
+
+  expect(response.status).toBe(409)
+  expect(await response.json()).toMatchObject({ code: 'IdempotentWorkItemCreateConflict' })
+  expect(calls.issueCreates).toEqual([])
 })
 
 test('does not return a replayed Work Item that has moved to a Project the member cannot read', async () => {
