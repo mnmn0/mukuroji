@@ -211,6 +211,13 @@ export function ProjectDocumentsView({
         </div>
       ) : null}
 
+      {actionItemsState === 'ready' && hasMoreDocuments ? (
+        // The tree is read in ID order, so pages not read yet may hold newer action items.
+        <p className="text-xs font-medium text-fg-505967" data-testid="project-documents-action-items-unscanned">
+          {t('projects.documentsTab.actionItemsUnscanned')}
+        </p>
+      ) : null}
+
       {actionItemsState === 'ready' && missingActionItemPages > 0 ? (
         <div className="flex flex-wrap items-center gap-3" data-testid="project-documents-action-items-partial">
           <p className="text-xs font-medium text-fg-505967">
@@ -245,7 +252,9 @@ export function ProjectDocumentsView({
           <p className="text-sm font-medium text-fg-505967" role="status">{t('projects.documentsTab.loading')}</p>
         ) : null}
         {documentsState === 'ready' && sortedDocuments.length === 0 ? (
-          <p className="text-sm font-medium text-fg-505967">{t('projects.documentsTab.empty')}</p>
+          <p className="text-sm font-medium text-fg-505967">
+            {t(hasMoreDocuments ? 'projects.documentsTab.noneReadYet' : 'projects.documentsTab.empty')}
+          </p>
         ) : null}
         {sortedDocuments.length > 0 ? (
           <ul className="grid divide-y divide-tone-d3d8df rounded-md border border-tone-d3d8df bg-surface">

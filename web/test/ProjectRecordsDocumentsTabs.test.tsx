@@ -195,6 +195,16 @@ describe('documents tab', () => {
     expect(html).not.toContain('Archived page')
   })
 
+  test('does not call the Project empty while more Documents remain to read (#871)', () => {
+    const html = renderDocuments({ hasMoreDocuments: true })
+
+    expect(html).not.toContain('このプロジェクトのドキュメントはまだありません。')
+    expect(html).toContain('ここまでに読んだ中にはこのプロジェクトのドキュメントがありません。')
+    expect(html).toContain('data-testid="project-documents-action-items-unscanned"')
+    expect(renderDocuments()).toContain('このプロジェクトのドキュメントはまだありません。')
+    expect(renderDocuments()).not.toContain('data-testid="project-documents-action-items-unscanned"')
+  })
+
   test('shows the create button only when the viewer can create pages', () => {
     expect(renderDocuments()).not.toContain('data-testid="project-documents-create-page"')
     expect(renderDocuments({ onCreatePage: () => undefined })).toContain('data-testid="project-documents-create-page"')

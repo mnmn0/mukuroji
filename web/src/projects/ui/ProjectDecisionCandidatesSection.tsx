@@ -56,7 +56,9 @@ export function ProjectDecisionCandidatesPanel({
   onReload,
   onDismiss,
 }: ProjectDecisionCandidatesPanelProps) {
-  const [pendingId, setPendingId] = useState<string>()
+  // Each candidate stays disabled until its own dismiss settles, so dismissing several at once
+  // never re-enables one that is still being sent.
+  const [pendingIds, setPendingIds] = useState<ReadonlySet<string>>(() => new Set())
   const [dismissError, setDismissError] = useState(false)
   if (!hasLoadError && (!candidates || candidates.length === 0)) return null
   return (
@@ -122,14 +124,18 @@ export function ProjectDecisionCandidatesPanel({
                 {canEdit ? (
                   <button
                     className="workbench-button-secondary min-h-11 px-4"
-                    disabled={pendingId === candidate.id}
+                    disabled={pendingIds.has(candidate.id)}
                     type="button"
                     onClick={() => {
-                      setPendingId(candidate.id)
+                      setPendingIds((current) => new Set(current).add(candidate.id))
                       setDismissError(false)
                       onDismiss(candidate)
                         .catch(() => setDismissError(true))
-                        .finally(() => setPendingId(undefined))
+                        .finally(() => setPendingIds((current) => {
+                          const next = new Set(current)
+                          next.delete(candidate.id)
+                          return next
+                        }))
                     }}
                   >
                     {t('projects.decisionLog.candidates.dismiss')}

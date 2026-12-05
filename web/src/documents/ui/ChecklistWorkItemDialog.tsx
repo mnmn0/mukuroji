@@ -50,6 +50,12 @@ export type ChecklistWorkItemDialogProps = {
    */
   linkOnly?: boolean
   /**
+   * What was sent by a create whose result is unknown, such as one whose response was lost.
+   * The fields then show it locked, and submitting sends it again unchanged, so a Work Item the
+   * first create made is returned instead of another being made.
+   */
+  retryInput?: ChecklistWorkItemInput
+  /**
    * Kind of Document element the Work Item is created from; defaults to a
    * checklist item.
    */
@@ -107,6 +113,7 @@ export function ChecklistWorkItemDialog({
   linkOnly = false,
   onClose,
   onSubmit,
+  retryInput,
   source = 'checklist-item',
   t,
   teams,
@@ -128,9 +135,17 @@ export function ChecklistWorkItemDialog({
       ? teamOptionIndex
       : projectOptions.findIndex((option) => option.projectId === defaultProjectId),
   )
-  const [optionIndex, setOptionIndex] = useState(defaultOptionIndex)
-  const [title, setTitle] = useState(itemText.trim())
-  const [dueDate, setDueDate] = useState(defaultDueDate ?? '')
+  const [chosenOptionIndex, setOptionIndex] = useState(defaultOptionIndex)
+  const retryOptionIndex = retryInput
+    ? projectOptions.findIndex((option) =>
+      option.projectId === retryInput.projectId && option.teamId === retryInput.teamId)
+    : -1
+  const optionIndex = retryOptionIndex >= 0 ? retryOptionIndex : chosenOptionIndex
+  const fieldsLocked = linkOnly || retryInput !== undefined
+  const [editedTitle, setTitle] = useState(itemText.trim())
+  const [editedDueDate, setDueDate] = useState(defaultDueDate ?? '')
+  const title = retryInput?.title ?? editedTitle
+  const dueDate = retryInput ? retryInput.dueDate ?? '' : editedDueDate
   const [selectedAssignee, setSelectedAssignee] = useState<string>()
   const [errorMessage, setErrorMessage] = useState<string>()
   const [isSubmitting, setIsSubmitting] = useState(false)
@@ -156,12 +171,12 @@ export function ChecklistWorkItemDialog({
   // rejecting, so both shapes mean the assignee list could not be read.
   const hasMemberLoadError =
     memberError !== undefined || (memberResult?.errors.length ?? 0) > 0
-  const assigneeUserId =
+  const assigneeUserId = retryInput?.assigneeUserId ?? (
     selectedAssignee !== undefined &&
     members.some((member) => member.id === selectedAssignee)
       ? selectedAssignee
       : members.find((member) => member.id === defaultAssigneeKey)?.id ??
-        members.find((member) => member.id === currentUserKey)?.id ?? ''
+        members.find((member) => member.id === currentUserKey)?.id ?? '')
 
   useEffect(() => {
     const previousFocus = globalThis.document.activeElement
@@ -182,14 +197,14 @@ export function ChecklistWorkItemDialog({
     event.preventDefault()
     if (isSubmitting) return
     const trimmedTitle = title.trim()
-    if (!linkOnly && (!selectedOption || !trimmedTitle || !assigneeUserId)) {
+    if (!fieldsLocked && (!selectedOption || !trimmedTitle || !assigneeUserId)) {
       setErrorMessage(t('documents.checklistWorkItem.required'))
       return
     }
     setErrorMessage(undefined)
     setIsSubmitting(true)
     try {
-      await onSubmit({
+      await onSubmit(retryInput ?? {
         assigneeUserId,
         projectId: selectedOption?.projectId ?? '',
         teamId: selectedOption?.teamId ?? '',
@@ -242,8 +257,15 @@ export function ChecklistWorkItemDialog({
             >
               {t(messageKeys.linkOnly)}
             </p>
+          ) : retryInput ? (
+            <p
+              className="m-0 rounded-lg border border-[var(--workbench-border)] bg-[var(--workbench-surface-muted)] px-4 py-3 text-sm font-semibold text-[var(--workbench-text)]"
+              role="status"
+            >
+              {t('documents.checklistWorkItem.retryCreate')}
+            </p>
           ) : null}
-          <fieldset className="contents" disabled={isSubmitting || linkOnly}>
+          <fieldset className="contents" disabled={isSubmitting || fieldsLocked}>
             <label className="grid gap-1 text-xs font-semibold text-[var(--workbench-muted)]">
               {t('documents.checklistWorkItem.workItemTitle')}
               <input

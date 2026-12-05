@@ -12,6 +12,7 @@ import { createDocumentOperationId } from '../model/document'
 import { readAccessTokenSubject } from '../../auth/session'
 import { onSessionDraftsDiscarded } from '../../auth/sessionDrafts'
 import { createMutationRequestRunner, type MutationRequestRunner } from '../../shared/api/mutationHeaders'
+import { TeamIssuesApiError } from '../../issues/api/errors'
 import { useChecklistWorkItemCreation } from './useChecklistWorkItemCreation'
 
 /** Why making a Work Item from an action item failed. */
@@ -60,10 +61,28 @@ const unlinkedWorkItems = new Map<string, string>()
  * of making another. Signing out drops them.
  */
 const createRunners = new Map<string, MutationRequestRunner>()
+
+/**
+ * What a create whose result is unknown sent, by signed-in account and item. Sending it again
+ * unchanged reuses its idempotency key, so the Work Item it may have made is returned; a changed
+ * title would get a new key and make a second one. Signing out drops them.
+ */
+const uncertainCreates = new Map<string, ChecklistWorkItemInput>()
 onSessionDraftsDiscarded(() => {
   unlinkedWorkItems.clear()
   createRunners.clear()
+  uncertainCreates.clear()
 })
+
+/**
+ * Tells whether a failed create may still have made its Work Item.
+ *
+ * @param error - Error the create failed with.
+ * @returns False only when the API answered with a client error, which makes nothing.
+ */
+function mayHaveCreated(error: unknown) {
+  return !(error instanceof TeamIssuesApiError && error.status < 500)
+}
 
 /**
  * Returns the create runner of the account a token belongs to.
@@ -163,9 +182,14 @@ export function useActionItemWorkItemCreation({ accessToken, clientId }: UseActi
       if (!current.capabilities.canEdit) throw new ActionItemWorkItemError('read-only')
       // A link to a checklist item that is gone is refused, so no Work Item is made for it.
       if ((current.kind !== 'page' && current.kind !== 'template') || !hasChecklistItem(current.blocks, source)) throw new ActionItemWorkItemError('item-gone')
-      workItemId = await createWorkItem(source, input).catch(() => {
+      const sent = uncertainCreates.get(key) ?? input
+      workItemId = await createWorkItem(source, sent).catch((error: unknown) => {
+        if (mayHaveCreated(error)) uncertainCreates.set(key, sent)
+        else uncertainCreates.delete(key)
+        setUnlinkedVersion((version) => version + 1)
         throw new ActionItemWorkItemError('create')
       })
+      uncertainCreates.delete(key)
       rememberUnlinked(key, workItemId)
     }
     const linkedWorkItemId = workItemId
@@ -215,5 +239,14 @@ export function useActionItemWorkItemCreation({ accessToken, clientId }: UseActi
   const isLinkPending = (source: ChecklistItemSource) =>
     accessToken !== undefined && unlinkedWorkItems.has(unlinkedKey(accessToken, source))
 
-  return { createFromActionItem, isLinkPending }
+  /**
+   * Returns what a create of the item whose result is unknown sent, to be sent again unchanged.
+   *
+   * @param source - Checklist item.
+   * @returns The input of that create, or undefined when no create of the item is in doubt.
+   */
+  const uncertainCreateInput = (source: ChecklistItemSource) =>
+    accessToken === undefined ? undefined : uncertainCreates.get(unlinkedKey(accessToken, source))
+
+  return { createFromActionItem, isLinkPending, uncertainCreateInput }
 }

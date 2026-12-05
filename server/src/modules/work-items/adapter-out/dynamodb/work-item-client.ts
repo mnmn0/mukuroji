@@ -2782,7 +2782,7 @@ export class DynamoDbTeamIssuesClient {
       (idempotentIssueId === undefined) !==
         (idempotentRequestDigest === undefined) ||
       (idempotentIssueId !== undefined &&
-      !/^(?:api|import|triage)-[a-f0-9]{48}$/u.test(idempotentIssueId)) ||
+      !/^(?:api|import|triage|web)-[a-f0-9]{48}$/u.test(idempotentIssueId)) ||
       (idempotentRequestDigest !== undefined &&
         !/^[a-f0-9]{64}$/u.test(idempotentRequestDigest))
     ) {

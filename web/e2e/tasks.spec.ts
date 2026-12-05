@@ -4115,9 +4115,13 @@ test.describe('authenticated task page', () => {
     await page.getByTestId('project-tab-records').click()
     await page.getByTestId('project-tab-documents').click()
     await pending.getByTestId('project-documents-make-work-item').click()
+    // The first create may have gone through, so its details are locked and sent again unchanged.
+    await expect(dialog.getByRole('status')).toContainText('同じ内容で送り直します')
+    await expect(dialog.getByLabel('タイトル', { exact: true })).toBeDisabled()
     await dialog.getByRole('button', { name: '作成', exact: true }).click()
     await expect(dialog.getByRole('alert')).toContainText('リンクに失敗しました')
     expect(createKeys).toHaveLength(2)
+    expect(createKeys[0]).toEqual(expect.stringMatching(/\S/))
     expect(createKeys[1]).toBe(createKeys[0])
     expect(issueCreates).toBe(1)
 
@@ -4247,6 +4251,7 @@ test.describe('authenticated task page', () => {
     await page.getByTestId('project-tab-documents').click()
     await page.getByRole('button', { name: 'ページを作成' }).click()
     await expect.poll(() => createKeys.length).toBe(2)
+    expect(createKeys[0]).toEqual(expect.stringMatching(/\S/))
     expect(createKeys[1]).toBe(createKeys[0])
   })
 
@@ -4281,6 +4286,49 @@ test.describe('authenticated task page', () => {
     await page.goBack()
     await expect(page).toHaveURL(/\/projects\/refero\/documents/)
     await expect(rows).toHaveCount(1)
+  })
+
+  test('Issue #871: 候補を続けて見送ると、送り終わるまでどちらのボタンも押せない', async ({ page }) => {
+    const releases = new Map<string, () => void>()
+    const candidate = (id: string, title: string) => ({
+      id,
+      kind: 'slack-message',
+      title,
+      text: title,
+      url: `https://acme.slack.com/archives/C1/${id}`,
+      place: '#refero',
+      occurredAt: '2026-06-09T00:00:00.000Z',
+    })
+    await page.route(/.*\/api\/teams\/core-team\/projects\/refero\/decision-candidates(\/[^/]+\/dismiss)?$/, async (route) => {
+      const dismissed = /decision-candidates\/([^/]+)\/dismiss$/u.exec(new URL(route.request().url()).pathname)?.[1]
+      if (route.request().method() === 'POST' && dismissed) {
+        await new Promise<void>((resolve) => releases.set(dismissed, resolve))
+        await route.fulfill({ status: 204 })
+        return
+      }
+      await route.fulfill({
+        json: {
+          teamId: 'core-team',
+          projectId: 'refero',
+          canEdit: true,
+          truncated: false,
+          candidates: [candidate('cand-a', '候補 A'), candidate('cand-b', '候補 B')],
+        },
+      })
+    })
+
+    await page.goto('/projects/refero/records?teamId=core-team')
+    const rows = page.getByTestId('project-decision-candidate')
+    const dismissA = rows.filter({ hasText: '候補 A' }).getByRole('button', { name: '見送る' })
+    const dismissB = rows.filter({ hasText: '候補 B' }).getByRole('button', { name: '見送る' })
+    await dismissA.click()
+    await dismissB.click()
+    await expect.poll(() => releases.size).toBe(2)
+    releases.get('cand-b')?.()
+    await expect(rows.filter({ hasText: '候補 B' })).toHaveCount(0)
+    await expect(dismissA).toBeDisabled()
+    releases.get('cand-a')?.()
+    await expect(rows).toHaveCount(0)
   })
 
   test('Issue #871: ドキュメントタブでメンバーを読めないと知らせ、再読み込みできる', async ({ page }) => {

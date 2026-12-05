@@ -13,6 +13,7 @@ export const projectDocumentsTabMessages = {
   'projects.documentsTab.makeWorkItem': 'Work Item にする',
   'projects.documentsTab.openWorkItem': 'Work Item を開く',
   'projects.documentsTab.actionItemsPartial': '読めなかった・読まなかったページが {count} 件あり、その宿題は出ていません。',
+  'projects.documentsTab.actionItemsUnscanned': 'まだ読んでいないドキュメントがあるため、ほかにも宿題があるかもしれません。下の「さらに読み込む」で続きを読めます。',
   'projects.documentsTab.itemGone': 'この宿題はドキュメントから消えていました。一覧を読み直しました。',
   'projects.documentsTab.readOnly': 'このドキュメントはもう編集できないため、Work Item を作りませんでした。',
   'projects.documentsTab.list': 'ドキュメント',
@@ -20,6 +21,7 @@ export const projectDocumentsTabMessages = {
   'projects.documentsTab.createError': 'ページを作成できませんでした。',
   'projects.documentsTab.loading': 'ドキュメントを読み込み中',
   'projects.documentsTab.empty': 'このプロジェクトのドキュメントはまだありません。',
+  'projects.documentsTab.noneReadYet': 'ここまでに読んだ中にはこのプロジェクトのドキュメントがありません。続きを読み込んでください。',
   'projects.documentsTab.more': 'さらに読み込む',
   'projects.documentsTab.error': 'ドキュメントを読み込めませんでした。',
 } as const

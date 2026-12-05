@@ -4867,6 +4867,13 @@ export function registerWorkItemsRoutes(routeApp: Hono): void {
       }
       // Built from public fields only; the raw body never reaches the adapter input.
       const requestBody = readPublicWorkItemCreateBody(rawRequestBody)
+      const idempotentCreate = createWebWorkItemCreateIdentity(
+        principal.directoryId,
+        principal.userKey,
+        c.req.header('Idempotency-Key')?.trim(),
+        teamId,
+        requestBody,
+      )
       const normalizedBody = normalizeTeamIssueInput(
         requestBody,
         context.team,
@@ -4922,6 +4929,12 @@ export function registerWorkItemsRoutes(routeApp: Hono): void {
             assigneeUserId,
             ...withContributorAssignmentChange(configuredBody, contributorChange),
             acceptanceCriteria,
+            ...(idempotentCreate
+              ? {
+                  idempotentIssueId: idempotentCreate.issueId,
+                  idempotentRequestDigest: idempotentCreate.requestDigest,
+                }
+              : {}),
             ...newWorkItemProjectFence,
           },
           principal.userKey,
@@ -6317,4 +6330,43 @@ export function registerWorkItemsRoutes(routeApp: Hono): void {
       return toProjectDataErrorResponse(c, error)
     }
   })
+}
+
+/**
+ * Deterministic identity of a Work Item create sent from the Web app with an Idempotency-Key.
+ */
+type WebWorkItemCreateIdentity = {
+  /** Work Item ID that the same key, actor and Team always create. */
+  issueId: string
+  /** Digest of the request, so a retry with another body under the same key is refused. */
+  requestDigest: string
+}
+
+/**
+ * Derives the Work Item ID and request digest of a create retried with the same Idempotency-Key.
+ *
+ * A retry after a lost response then finds the Work Item the first request created and
+ * returns it, instead of failing on the audit event the first request already wrote.
+ *
+ * @param workspaceId - Workspace of the signed-in member.
+ * @param actorUserId - Member who creates the Work Item.
+ * @param idempotencyKey - Idempotency-Key header; without one, creates are not replayable.
+ * @param teamId - Team that owns the Work Item.
+ * @param input - Public create fields as the client sent them.
+ * @returns The identity, or undefined when the request has no Idempotency-Key.
+ */
+function createWebWorkItemCreateIdentity(
+  workspaceId: string,
+  actorUserId: string,
+  idempotencyKey: string | undefined,
+  teamId: string,
+  input: unknown,
+): WebWorkItemCreateIdentity | undefined {
+  if (!idempotencyKey) return undefined
+  const requestIdentity = `web-work-item-v1\n${workspaceId}\n${actorUserId}\n${idempotencyKey}\n${teamId}`
+  const identityDigest = createHash('sha256').update(requestIdentity).digest('hex')
+  const requestDigest = createHash('sha256')
+    .update(`${requestIdentity}\n${stableDigestStringify(input)}`)
+    .digest('hex')
+  return { issueId: `web-${identityDigest.slice(0, 48)}`, requestDigest }
 }

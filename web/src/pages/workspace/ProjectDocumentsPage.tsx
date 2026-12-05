@@ -106,7 +106,7 @@ export function ProjectDocumentsPage() {
   }, [workspace.locale])
 
   const [clientId] = useState(createClientId)
-  const { createFromActionItem, isLinkPending } = useActionItemWorkItemCreation({ accessToken: workspace.accessToken, clientId })
+  const { createFromActionItem, isLinkPending, uncertainCreateInput } = useActionItemWorkItemCreation({ accessToken: workspace.accessToken, clientId })
   const [workItemTarget, setWorkItemTarget] = useState<ProjectActionItem>()
   const pageCreation = useProjectPageCreation({
     accessToken: workspace.accessToken,
@@ -173,6 +173,7 @@ export function ProjectDocumentsPage() {
                 defaultTeamId={team.id}
                 itemText={workItemTarget.text}
                 linkOnly={isLinkPending(toChecklistSource(workItemTarget))}
+                retryInput={uncertainCreateInput(toChecklistSource(workItemTarget))}
                 t={t}
                 teams={workspace.teams}
                 onClose={() => setWorkItemTarget(undefined)}

@@ -2,7 +2,7 @@ import { useRef, useState } from 'react'
 import { readAccessTokenSubject } from '../../auth/session'
 import { onSessionDraftsDiscarded } from '../../auth/sessionDrafts'
 import { createMutationRequestRunner, type MutationRequestRunner } from '../../shared/api/mutationHeaders'
-import { createDocument, type CreateDocumentInput } from '../api'
+import { createDocument, DocumentsApiError, type CreateDocumentInput } from '../api'
 
 /**
  * Runners of page creates, by signed-in account. A create whose response was lost keeps its
@@ -10,7 +10,27 @@ import { createDocument, type CreateDocumentInput } from '../api'
  * that page instead of making another. Signing out drops them.
  */
 const pageCreateRunners = new Map<string, MutationRequestRunner>()
-onSessionDraftsDiscarded(() => pageCreateRunners.clear())
+
+/**
+ * What a page create whose result is unknown sent, by account and Project. Sending it again
+ * unchanged keeps its idempotency key even when the title would now differ, such as after the
+ * language was changed. Signing out drops them.
+ */
+const uncertainPageCreates = new Map<string, CreateDocumentInput>()
+onSessionDraftsDiscarded(() => {
+  pageCreateRunners.clear()
+  uncertainPageCreates.clear()
+})
+
+/**
+ * Names the account a token belongs to.
+ *
+ * @param accessToken - Workspace API token.
+ * @returns The account subject, or the token when it has none.
+ */
+function accountOf(accessToken: string) {
+  return readAccessTokenSubject(accessToken) ?? accessToken
+}
 
 /**
  * Returns the page create runner of the account a token belongs to.
@@ -19,7 +39,7 @@ onSessionDraftsDiscarded(() => pageCreateRunners.clear())
  * @returns The account's runner, made on first use.
  */
 function pageCreateRunnerFor(accessToken: string) {
-  const account = readAccessTokenSubject(accessToken) ?? accessToken
+  const account = accountOf(accessToken)
   const existing = pageCreateRunners.get(account)
   if (existing) return existing
   const runner = createMutationRequestRunner()
@@ -41,8 +61,8 @@ export type UseProjectPageCreationOptions = {
  * Creates an empty page owned by a Project, as the documents tab does.
  *
  * A retry after a lost response reuses the same idempotency key, even after
- * leaving and coming back, because the context is kept per account and the
- * create body only changes with the Project and the title.
+ * leaving and coming back or changing the language, because the context and
+ * the body first sent are kept per account and Project until the create is answered.
  *
  * @param options - API token and what to do with the created page.
  * @returns The create action, whether a create is pending, and whether the last one failed.
@@ -63,7 +83,8 @@ export function useProjectPageCreation({ accessToken, onCreated }: UseProjectPag
     pendingRef.current = true
     setIsCreating(true)
     setFailed(false)
-    const input: CreateDocumentInput = {
+    const uncertainKey = JSON.stringify([accountOf(accessToken), projectId])
+    const input: CreateDocumentInput = uncertainPageCreates.get(uncertainKey) ?? {
       blocks: [],
       kind: 'page',
       scope: { projectId, type: 'project' },
@@ -74,7 +95,13 @@ export function useProjectPageCreation({ accessToken, onCreated }: UseProjectPag
         `project-documents:create:${projectId}`,
         JSON.stringify(input),
         (context) => createDocument(accessToken, input, context),
-      )
+      ).catch((error: unknown) => {
+        // A client error makes nothing, so the next create may send a new title.
+        if (error instanceof DocumentsApiError && error.status < 500) uncertainPageCreates.delete(uncertainKey)
+        else uncertainPageCreates.set(uncertainKey, input)
+        throw error
+      })
+      uncertainPageCreates.delete(uncertainKey)
       await onCreated(created.id)
     } catch {
       setFailed(true)

@@ -1828,6 +1828,48 @@ test('applies public create fields while unknown body keys never reach the adapt
   expect(adapterInputKeys[0]).not.toContain('unknownAdapterInput')
 })
 
+test('gives a create with an Idempotency-Key a Work Item ID that a retry with the same key reuses', async () => {
+  const inputs: Record<string, unknown>[] = []
+  configureFakeProjectClients(true, {
+    issueCreateHook(input) {
+      inputs.push({ ...input })
+    },
+  })
+  const body = JSON.stringify({
+    assigneeUserId: 'sato@example.com',
+    priority: 'medium',
+    schedule: createDefaultDueDateWorkItemSchedule('2026-06-20'),
+    title: 'Retried create',
+    workflowStatusId: 'todo',
+  })
+  const create = (idempotencyKey?: string, requestBody = body) => app.request('/api/teams/core-team/issues', {
+    method: 'POST',
+    headers: {
+      Authorization: 'Bearer test-token',
+      'Content-Type': 'application/json',
+      ...(idempotencyKey ? { 'Idempotency-Key': idempotencyKey } : {}),
+    },
+    body: requestBody,
+  })
+
+  await create('key-1')
+  await create('key-1')
+  await create('key-1', body.replace('Retried create', 'Changed title'))
+  await create('key-2')
+  await create()
+
+  expect(inputs).toHaveLength(5)
+  const [first, retry, changed, otherKey, withoutKey] = inputs
+  expect(first?.idempotentIssueId).toMatch(/^web-[a-f0-9]{48}$/u)
+  expect(first?.idempotentRequestDigest).toMatch(/^[a-f0-9]{64}$/u)
+  expect(retry?.idempotentIssueId).toBe(first?.idempotentIssueId)
+  expect(retry?.idempotentRequestDigest).toBe(first?.idempotentRequestDigest)
+  expect(changed?.idempotentIssueId).toBe(first?.idempotentIssueId)
+  expect(changed?.idempotentRequestDigest).not.toBe(first?.idempotentRequestDigest)
+  expect(otherKey?.idempotentIssueId).not.toBe(first?.idempotentIssueId)
+  expect(withoutKey).not.toHaveProperty('idempotentIssueId')
+})
+
 test('rejects non-object Work Item create bodies before reading schedule fields', async () => {
   const calls = configureFakeProjectClients(true)
 

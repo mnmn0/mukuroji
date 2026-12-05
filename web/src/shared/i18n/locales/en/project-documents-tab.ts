@@ -15,6 +15,7 @@ export const projectDocumentsTabMessages = {
   'projects.documentsTab.makeWorkItem': 'Make Work Item',
   'projects.documentsTab.openWorkItem': 'Open Work Item',
   'projects.documentsTab.actionItemsPartial': '{count} pages could not be read or were left out, so their action items are not shown.',
+  'projects.documentsTab.actionItemsUnscanned': 'Some Documents are not read yet, so there may be more action items. Use "Load more" below to read them.',
   'projects.documentsTab.itemGone': 'This action item is no longer in the Document. The list was read again.',
   'projects.documentsTab.readOnly': 'You can no longer edit this Document, so no Work Item was made.',
   'projects.documentsTab.list': 'Documents',
@@ -22,6 +23,7 @@ export const projectDocumentsTabMessages = {
   'projects.documentsTab.createError': 'The page could not be created.',
   'projects.documentsTab.loading': 'Loading documents',
   'projects.documentsTab.empty': 'This project has no documents yet.',
+  'projects.documentsTab.noneReadYet': 'None of the Documents read so far belong to this project. Load more to keep looking.',
   'projects.documentsTab.more': 'Load more',
   'projects.documentsTab.error': 'Documents could not be loaded.',
 } as const satisfies Record<Extract<MessageKey, `projects.documentsTab.${string}`>, string>
