@@ -8,7 +8,7 @@ import {
   type WorkCalendarDraft,
 } from '../model/workCalendarDraft'
 import { useWorkCalendar } from '../queries/useWorkCalendar'
-import { useWorkspaceCalendarSettings } from '../queries/useWorkspaceCalendarSettings'
+import { useWorkspaceCalendarSettings, workspaceCalendarErrorMessageKey } from '../queries/useWorkspaceCalendarSettings'
 import { WorkCalendarPanel, type WorkCalendarScopeOption } from './WorkCalendarPanel'
 
 /** Team as listed in the Workspace directory. */
@@ -78,6 +78,7 @@ export function WorkCalendarPanelContainer({ accessToken, locale, teams }: WorkC
     JSON.stringify(workspaceCalendarRules(workspaceCalendar.settings)),
   ].join('@')
   const [previewedTarget, setPreviewedTarget] = useState<string>()
+  const workspaceCalendarErrorKey = workspaceCalendarErrorMessageKey(workspaceCalendar)
   const impact = previewedTarget === previewTarget ? change.impact : undefined
 
   /** Previews the drafted change. */
@@ -109,9 +110,13 @@ export function WorkCalendarPanelContainer({ accessToken, locale, teams }: WorkC
       draft={draft}
       errorMessage={change.errorKey
         ? t(change.errorKey)
-        : query.error ? t(readWorkCalendarErrorKey(query.error)) : undefined}
+        : query.error
+          ? t(readWorkCalendarErrorKey(query.error))
+          : workspaceCalendarErrorKey ? t(workspaceCalendarErrorKey) : undefined}
       impact={impact}
-      isBusy={change.isBusy}
+      // While the calendar is read again, its inherited weekdays may still be the ones from before a
+      // Workspace save, so nothing can be edited or saved from them until the read finishes.
+      isBusy={change.isBusy || query.isValidating}
       isLoading={query.isLoading}
       onDraftChange={(value) => {
         if (!scope || !calendar) return
@@ -124,6 +129,7 @@ export function WorkCalendarPanelContainer({ accessToken, locale, teams }: WorkC
         // Reloading starts again from the stored calendar, so a later save uses its new revision.
         setDraftState(undefined)
         void query.mutate()
+        if (workspaceCalendar.error) workspaceCalendar.retry()
       }}
       onSave={() => void save()}
       onScopeChange={(value) => {

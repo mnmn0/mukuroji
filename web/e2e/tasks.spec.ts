@@ -2725,6 +2725,13 @@ async function mockTeamAutomationRuns(page: Page, hold = false): Promise<TeamAut
   const olderPageReads: string[] = []
   let release = () => {}
   const released = hold ? new Promise<void>((resolve) => { release = resolve }) : Promise.resolve()
+  /**
+   * Builds one failed, retryable Automation run.
+   *
+   * @param id - Run ID.
+   * @param ownerTeamId - Team that owns the run's rule.
+   * @returns The run as the execution API returns it.
+   */
   const execution = (id: string, ownerTeamId: string) => ({
     schemaVersion: 1,
     id,
@@ -12646,6 +12653,12 @@ test.describe('authenticated task page', () => {
       createdAt: '2026-08-01T00:00:00.000Z',
       updatedAt: '2026-08-02T00:00:00.000Z',
     }
+    /**
+     * Builds the tenant administration response at one profile revision.
+     *
+     * @param revision - Profile revision.
+     * @returns The administration snapshot.
+     */
     const snapshot = (revision: number) => ({
       schemaVersion: 3,
       profile: { ...profile, revision },
@@ -12711,6 +12724,39 @@ test.describe('authenticated task page', () => {
     await expect(teamCalendar.getByTestId('work-calendar-impact')).toBeHidden()
     await expect(teamCalendar.getByTestId('work-calendar-save')).toBeDisabled()
     releaseReload()
+  })
+
+  test('Issue #874: Team カレンダーは Workspace のカレンダー設定を読めないと知らせ、再試行で読み直す', async ({ page }) => {
+    let settingsReads = 0
+    await page.route('**/api/workspace/calendar-settings', async (route) => {
+      settingsReads += 1
+      if (settingsReads === 1) {
+        await route.fulfill({ status: 500, json: { message: 'unavailable' } })
+        return
+      }
+      await route.fulfill({ json: { fiscalYearStartMonth: 4, weekStartDay: 1 } })
+    })
+    await page.route((url) => /^\/api\/teams\/[^/]+\/work-calendar$/.test(url.pathname), async (route) => {
+      const teamId = new URL(route.request().url()).pathname.split('/')[3]
+      const policy = { timeZone: 'Asia/Tokyo', workingWeekdays: ['monday'], holidays: [] }
+      await route.fulfill({
+        json: {
+          scope: { kind: 'team', teamId },
+          changeAdjustment: 'keep-duration',
+          resolvedPolicy: policy,
+          inheritedPolicy: policy,
+          canManage: true,
+        },
+      })
+    })
+
+    await page.goto('/settings')
+    const teamCalendar = page.getByTestId('work-calendar-panel')
+    const alert = teamCalendar.getByRole('alert').getByRole('button', { name: '再読み込み' })
+    await expect(alert).toBeVisible()
+    await alert.click()
+    await expect.poll(() => settingsReads).toBeGreaterThanOrEqual(2)
+    await expect(alert).toBeHidden()
   })
 
   test('Issue #874: スマホ幅では設定のナビを横に並べ、どの区分にも移れる', async ({ page }) => {
