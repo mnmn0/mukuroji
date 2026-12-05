@@ -4084,7 +4084,7 @@ test.describe('authenticated task page', () => {
     await expect(agentRuns.getByTestId('project-overview-agent-lane-processing')).toContainText('1')
     await expect(agentRuns.getByTestId('project-overview-agent-lane-decision')).toContainText('2')
     await expect(agentRuns.getByTestId('project-overview-agent-lane-failed')).toContainText('1')
-    await expect(agentRuns.getByRole('link', { name: 'Factory board を開く' }))
+    await expect(agentRuns.getByRole('link', { name: 'エージェントを開く' }))
       .toHaveAttribute('href', '/teams/core-team/factory')
 
     const raid = page.getByTestId('project-overview-raid')
@@ -12495,6 +12495,51 @@ test.describe('authenticated task page', () => {
         .poll(async () => (await tab.boundingBox())?.height ?? 0)
         .toBeGreaterThanOrEqual(44)
     }
+  })
+
+  test('issueId のない Team 画面で判断を開くと、表示中の Work Item を URL に残す', async ({ page }) => {
+    await page.route(
+      /.*\/api\/teams\/core-team\/issues\/([^/]+)\/context-items(?:\?.*)?$/,
+      async (route) => {
+        if (route.request().method() !== 'GET') {
+          await route.fallback()
+          return
+        }
+        const workItemId = /issues\/([^/]+)\/context-items/.exec(route.request().url())?.[1] ?? ''
+        await route.fulfill({
+          json: {
+            schemaVersion: COLLABORATION_CONTEXT_SCHEMA_VERSION,
+            items: [{
+              schemaVersion: COLLABORATION_CONTEXT_SCHEMA_VERSION,
+              id: 'context-shown',
+              teamId: 'core-team',
+              workItemId,
+              kind: 'decision',
+              state: 'accepted',
+              title: '表示中の Work Item の判断',
+              body: '共有リンクでも同じ Work Item を開く。',
+              mentionMemberKeys: [],
+              createdBy: { id: 'demo@example.com', displayName: 'Demo User' },
+              createdAt: new Date().toISOString(),
+              updatedBy: { id: 'demo@example.com', displayName: 'Demo User' },
+              updatedAt: new Date().toISOString(),
+              revision: 1,
+            }],
+            capabilities: { canCreate: true, canEdit: true, canReplace: true, canAcceptResolution: true },
+          },
+        })
+      },
+    )
+
+    await page.goto('/teams/core-team/issues')
+    await page.getByRole('button', { name: '判断で開く' }).first().click()
+
+    await expect(page).toHaveURL(/contextItemId=context-shown/)
+    const shownIssueId = new URL(page.url()).searchParams.get('issueId')
+    expect(shownIssueId).toBeTruthy()
+    await page.reload()
+    await expect(page.getByTestId('issue-collaboration-panel').getByText('表示中の Work Item の判断')).toBeVisible()
+    expect(new URL(page.url()).searchParams.get('issueId')).toBe(shownIssueId)
   })
 
   test('Project と Team 画面のサイドバーもホームの対応待ち件数を表示する', async ({ page }) => {
