@@ -4262,6 +4262,36 @@ test.describe('authenticated task page', () => {
     expect(createKeys[1]).toBe(createKeys[0])
   })
 
+  test('Issue #871: ページ作成が読めない 201 応答を返しても、同じ内容と key で送り直す', async ({ page }) => {
+    const createKeys: (string | null)[] = []
+    const createBodies: (string | null)[] = []
+    await page.route(/.*\/api\/documents$/, async (route) => {
+      if (route.request().method() !== 'POST') {
+        await route.fallback()
+        return
+      }
+      createKeys.push(await route.request().headerValue('idempotency-key'))
+      createBodies.push(route.request().postData())
+      // The server made the page, but the success body cannot be read.
+      if (createKeys.length === 1) {
+        await route.fulfill({ status: 201, contentType: 'application/json', body: '{"document":' })
+        return
+      }
+      await route.fallback()
+    })
+
+    await page.goto('/projects/refero/documents?teamId=core-team')
+    await page.getByRole('button', { name: 'ページを作成' }).click()
+    await expect(page.getByText('ページを作成できませんでした。')).toBeVisible()
+    await page.getByTestId('project-tab-records').click()
+    await page.getByTestId('project-tab-documents').click()
+    await page.getByRole('button', { name: 'ページを作成' }).click()
+    await expect.poll(() => createKeys.length).toBe(2)
+    expect(createKeys[0]).toEqual(expect.stringMatching(/\S/))
+    expect(createKeys[1]).toBe(createKeys[0])
+    expect(createBodies[1]).toBe(createBodies[0])
+  })
+
   test('Issue #871: ページ作成の応答が失われたあと言語を変えたり断られたりしても、最初の内容と同じ key で送り直す', async ({ page }) => {
     const creates: { key: string | null, title: unknown }[] = []
     await page.route(/.*\/api\/documents$/, async (route) => {
