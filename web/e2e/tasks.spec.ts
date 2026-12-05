@@ -4141,6 +4141,25 @@ test.describe('authenticated task page', () => {
     await expect(candidates.getByTestId('project-decision-candidate')).toHaveCount(0)
   })
 
+  test('Issue #871: ドキュメントタブでメンバーを読めないと知らせ、再読み込みできる', async ({ page }) => {
+    let memberReads = 0
+    await page.route(/.*\/api\/projects\/refero\/members(?:\?.*)?$/, async (route) => {
+      memberReads += 1
+      if (memberReads === 1) {
+        await route.fulfill({ status: 500, json: { code: 'Unavailable' } })
+        return
+      }
+      await route.fallback()
+    })
+
+    await page.goto('/projects/refero/documents?teamId=core-team')
+    const membersError = page.getByTestId('project-documents-members-error')
+    await expect(membersError).toBeVisible()
+    await membersError.getByRole('button', { name: '再読み込み' }).click()
+    await expect(membersError).toHaveCount(0)
+    expect(memberReads).toBeGreaterThanOrEqual(2)
+  })
+
   test('Issue #341: サイドバーで Project を開くと概要を既定表示し、Agent Run のレーン件数を表示する', async ({ page }) => {
     await page.route(/.*\/api\/teams\/core-team\/projects\/refero\/raid-log$/, async (route) => {
       await route.fulfill({

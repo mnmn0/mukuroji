@@ -125,6 +125,14 @@ export function ProjectDocumentsPage() {
       <div className="grid gap-4 px-[clamp(16px,3vw,34px)] py-5">
         {team && project ? (
           <>
+            {members.error ? (
+              <div className="flex flex-wrap items-center gap-3" data-testid="project-documents-members-error">
+                <p className="text-sm font-semibold text-fg-red-700" role="alert">{t('projects.documentsTab.membersError')}</p>
+                <button className="workbench-button-secondary min-h-11 px-4" type="button" onClick={() => void members.mutate()}>
+                  {t('projects.decisionLog.reload')}
+                </button>
+              </div>
+            ) : null}
             {pageCreation.failed ? (
               <p className="text-sm font-semibold text-fg-red-700" role="alert">{t('projects.documentsTab.createError')}</p>
             ) : null}

@@ -7,6 +7,7 @@ export const projectDocumentsTabMessages = {
   'projects.documentsTab.actionItemsLoading': '文書の宿題を読み込み中',
   'projects.documentsTab.decisions': '文書から記録した決定',
   'projects.documentsTab.decisionsError': '文書から記録した決定を読めませんでした。',
+  'projects.documentsTab.membersError': 'プロジェクトのメンバーを読み込めなかったため、宿題の担当を名前で出せません。',
   'projects.documentsTab.noOwner': '担当なし',
   'projects.documentsTab.overdue': '期限切れ',
   'projects.documentsTab.makeWorkItem': 'Work Item にする',
