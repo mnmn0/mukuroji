@@ -7,7 +7,7 @@ import {
   type KeyboardEvent,
 } from 'react'
 import { Outlet, useLocation, useNavigate } from 'react-router'
-import type { SearchEntityType, WorkspaceSearchResult } from '@mukuroji/contracts'
+import { AI_ASK_MAX_QUESTION_LENGTH, type SearchEntityType, type WorkspaceSearchResult } from '@mukuroji/contracts'
 import { getAuthSession } from '../../auth/session'
 import { createTranslator, getInitialLocale, type Locale, type MessageKey } from '../../shared/i18n/i18n'
 import { createAskPath } from '../../features/ai-assistance/model/askPath'
@@ -71,6 +71,10 @@ type CommandMenuItem = {
    * Optional same-origin navigation destination.
    */
   path?: string
+  /**
+   * Reason the row cannot be run right now; set rows are shown but skipped by keyboard and click.
+   */
+  disabledReason?: string
   /**
    * 検索結果由来の行です。
    */
@@ -302,11 +306,18 @@ export function WorkspaceCommandMenu({
     ? navigationItems.filter((item) => `${item.label} ${item.meta ?? ''}`.toLocaleLowerCase().includes(normalizedQuery))
     : navigationItems
   const trimmedQuery = query.trim()
+  const isQuestionTooLong = trimmedQuery.length > AI_ASK_MAX_QUESTION_LENGTH
   const investigateItems: CommandMenuItem[] = trimmedQuery
     ? [{
         id: 'investigate-status',
         label: t('command.investigate.status').replace('{query}', () => trimmedQuery),
-        path: createAskPath(trimmedQuery),
+        ...(isQuestionTooLong
+          ? {
+              disabledReason: t('command.investigate.tooLong')
+                .replace('{max}', () => AI_ASK_MAX_QUESTION_LENGTH.toLocaleString(locale))
+                .replace('{length}', () => trimmedQuery.length.toLocaleString(locale)),
+            }
+          : { path: createAskPath(trimmedQuery) }),
       }]
     : []
   const itemSections = normalizedQuery
@@ -402,9 +413,9 @@ export function WorkspaceCommandMenu({
   }
 
   const executeItem = (item: CommandMenuItem) => {
-    if (item.workItemAction) {
-      if (item.workItemAction.disabledReason !== undefined) return
+    if (getCommandMenuItemDisabledReason(item) !== undefined) return
 
+    if (item.workItemAction) {
       setQuery('')
       onClose()
       executeWorkspaceCommandMenuWorkItemAction(item.workItemAction)
@@ -568,7 +579,7 @@ export function WorkspaceCommandMenu({
                 {section.items.map((item) => {
                   itemIndex += 1
                   const currentIndex = itemIndex
-                  const disabledReason = item.workItemAction?.disabledReason
+                  const disabledReason = getCommandMenuItemDisabledReason(item)
                   const disabledReasonId = disabledReason
                     ? `command-option-${item.id}-disabled-reason`
                     : undefined
@@ -686,10 +697,21 @@ function findEnabledCommandIndex(
   for (let offset = 0; offset < items.length; offset += 1) {
     const rawIndex = startIndex + offset * step
     const index = ((rawIndex % items.length) + items.length) % items.length
-    if (items[index]?.workItemAction?.disabledReason === undefined) return index
+    const item = items[index]
+    if (item && getCommandMenuItemDisabledReason(item) === undefined) return index
   }
 
   return -1
+}
+
+/**
+ * Returns why a command menu row cannot be run, whichever kind of row it is.
+ *
+ * @param item - Row to inspect.
+ * @returns The reason shown under the row, or `undefined` when the row can be run.
+ */
+function getCommandMenuItemDisabledReason(item: CommandMenuItem): string | undefined {
+  return item.disabledReason ?? item.workItemAction?.disabledReason
 }
 
 function HighlightedCommandField({

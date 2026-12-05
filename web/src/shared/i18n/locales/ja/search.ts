@@ -105,6 +105,7 @@ export const searchMessages = {
   'command.section.navigation': 'ナビゲーション',
   'command.section.investigate': '調べる',
   'command.investigate.status': '「{query}」の現状を調べる',
+  'command.investigate.tooLong': '質問は {max} 文字以内にしてください（いま {length} 文字）。短くしてから調べてください。',
   'command.section.results': '検索結果',
   'command.loading': '検索中',
   'command.error': '検索できませんでした。',
