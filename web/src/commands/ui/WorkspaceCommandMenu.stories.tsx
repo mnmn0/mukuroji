@@ -1,6 +1,7 @@
 import type { Meta, StoryObj } from '@storybook/react-vite'
-import { SEARCH_SCHEMA_VERSION, type WorkspaceSearchResult } from '@mukuroji/contracts'
+import { AI_ASK_MAX_QUESTION_LENGTH, SEARCH_SCHEMA_VERSION, type WorkspaceSearchResult } from '@mukuroji/contracts'
 import { expect, fn, userEvent, within } from 'storybook/test'
+import { createAskPath } from '../../features/ai-assistance/model/askPath'
 import { WorkspaceCommandMenu } from './WorkspaceCommandMenu'
 
 /** Search API behavior a command menu story reproduces. */
@@ -145,5 +146,35 @@ export const ProjectSearchFailed: Story = {
     // Enter on the focused retry button retries instead of opening the active result.
     await expect(args.onNavigate).not.toHaveBeenCalled()
     await expect(await canvas.findByText(/Project の候補を読み込めませんでした/u)).toBeInTheDocument()
+  },
+}
+
+/**
+ * 入力した語のまま「現状を調べる」を選ぶと、質問を載せた /ask へ移る状態です。
+ */
+export const InvestigateCurrentState: Story = {
+  args: { accessToken: 'storybook-command-menu-token', onNavigate: fn() },
+  beforeEach: () => installCommandMenuSearchFetch('crowded'),
+  play: async ({ args, canvasElement }) => {
+    const canvas = within(canvasElement.ownerDocument.body)
+    await userEvent.type(canvas.getByLabelText('検索と command を開く'), 'MK-12 & リリース')
+    await userEvent.click(await canvas.findByRole('option', { name: /「MK-12 & リリース」の現状を調べる/u }))
+    await expect(args.onNavigate).toHaveBeenCalledWith(createAskPath('MK-12 & リリース'))
+  },
+}
+
+/**
+ * 質問が長すぎると「現状を調べる」を押せず、短くするよう案内する状態です。
+ */
+export const InvestigateQuestionTooLong: Story = {
+  args: { accessToken: 'storybook-command-menu-token', onNavigate: fn() },
+  beforeEach: () => installCommandMenuSearchFetch('crowded'),
+  play: async ({ args, canvasElement }) => {
+    const canvas = within(canvasElement.ownerDocument.body)
+    await userEvent.click(canvas.getByLabelText('検索と command を開く'))
+    await userEvent.paste('あ'.repeat(AI_ASK_MAX_QUESTION_LENGTH + 1))
+    await expect(await canvas.findByText(/質問は 1,000 文字以内にしてください/u)).toBeInTheDocument()
+    await expect(canvas.getByRole('option', { name: /の現状を調べる/u })).toBeDisabled()
+    await expect(args.onNavigate).not.toHaveBeenCalled()
   },
 }
