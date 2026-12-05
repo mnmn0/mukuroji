@@ -440,8 +440,8 @@ export function MyTimeView({
     const read = questionReads?.[team.teamId]
     // The answers already submitted open the inputs, so they wait for the Team's report too.
     if (read?.status !== 'loaded' || team.report?.status !== 'loaded') return []
-    const stored = team.report.report.submission?.projectAnswers ?? []
-    return [{ teamId: team.teamId, teamName: team.name, forms: read.forms, stored }]
+    const { submission, submissionCount } = team.report.report
+    return [{ teamId: team.teamId, teamName: team.name, forms: read.forms, stored: submission?.projectAnswers ?? [], submissionCount }]
   })
   const failedQuestionTeamNames = recordableTeams
     .filter((team) => questionReads?.[team.teamId]?.status === 'failed')
@@ -617,9 +617,9 @@ export function MyTimeView({
                       drafts={answerDrafts}
                       failedTeamNames={failedQuestionTeamNames}
                       groups={questionGroups}
-                      onChange={(teamId, projectId, inputs) => setAnswerDraftsByWeek((current) => ({
+                      onChange={(teamId, projectId, submissionCount, inputs) => setAnswerDraftsByWeek((current) => ({
                         ...current,
-                        [weekStart]: { ...current[weekStart], [answerDraftKey(teamId, projectId)]: inputs },
+                        [weekStart]: { ...current[weekStart], [answerDraftKey(teamId, projectId, submissionCount)]: inputs },
                       }))}
                       onRetry={onRetry}
                       projectNames={projectNames}

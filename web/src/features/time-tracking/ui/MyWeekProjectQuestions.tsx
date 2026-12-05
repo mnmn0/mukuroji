@@ -25,6 +25,8 @@ export type MyWeekQuestionGroup = {
   forms: readonly ProjectWeeklyReportForm[]
   /** Answers of the Team's latest submitted version, shown until the member types. */
   stored: readonly WeeklyReportProjectAnswers[]
+  /** Versions the Team holds, which the typed answers are kept against. */
+  submissionCount: number
 }
 
 /** Props of the Project questions of the week. */
@@ -50,9 +52,10 @@ export type MyWeekProjectQuestionsProps = {
    *
    * @param teamId - Team of the Project.
    * @param projectId - Project ID.
+   * @param submissionCount - Versions the Team holds, which the answers were typed against.
    * @param inputs - Every input of the Project after the change.
    */
-  onChange: (teamId: string, projectId: string, inputs: Readonly<Record<string, MyWeekAnswerInput>>) => void
+  onChange: (teamId: string, projectId: string, submissionCount: number, inputs: Readonly<Record<string, MyWeekAnswerInput>>) => void
 }
 
 /**
@@ -96,7 +99,7 @@ export function MyWeekProjectQuestions({
       ) : null}
       {asking.flatMap((group) => group.forms.filter((form) => form.fields.length > 0).map((form) => {
         const project = projectNames[group.teamId]?.[form.projectId] ?? t('timeTracking.myTime.questions.unknownProject')
-        const inputs = readMyWeekAnswerInputs(group.teamId, form, drafts, group.stored)
+        const inputs = readMyWeekAnswerInputs(group.teamId, form, drafts, group.stored, group.submissionCount)
         const problems = readMyWeekAnswerProblems(form, inputs)
         return (
           <fieldset className="grid min-w-0 gap-3 rounded-lg border border-[var(--workbench-border)] px-4 py-3" key={`${group.teamId}\u0000${form.projectId}`}>
@@ -110,7 +113,7 @@ export function MyWeekProjectQuestions({
                 hasProblem={problems[field.fieldId] === 'invalid'}
                 idPrefix={`${id}-${group.teamId}-${form.projectId}`}
                 key={field.fieldId}
-                onChange={(value) => onChange(group.teamId, form.projectId, { ...inputs, [field.fieldId]: value })}
+                onChange={(value) => onChange(group.teamId, form.projectId, group.submissionCount, { ...inputs, [field.fieldId]: value })}
                 t={t}
                 value={Object.hasOwn(inputs, field.fieldId) ? inputs[field.fieldId] : undefined}
               />

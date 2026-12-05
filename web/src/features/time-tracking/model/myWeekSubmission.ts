@@ -149,7 +149,7 @@ export function planMyWeekSubmission(
       const projectAnswers: WeeklyReportProjectAnswersInput[] = []
       let ready = true
       for (const form of read.forms) {
-        const check = checkMyWeekAnswers(team.teamId, form, questions.drafts, stored.submission?.projectAnswers)
+        const check = checkMyWeekAnswers(team.teamId, form, questions.drafts, stored.submission?.projectAnswers, stored.submissionCount)
         if (!check.ok) {
           plan.answerProblems.push({ teamId: team.teamId, projectId: form.projectId, message: check.message })
           ready = false

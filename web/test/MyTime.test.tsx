@@ -959,9 +959,15 @@ describe('planMyWeekSubmission with Project questions', () => {
     expect(isMyWeekReportSubmitted(submitted, unchanged)).toBe(true)
     const changed = planMyWeekSubmission(submitted, notes, { 'dev-team': 2, 'core-team': 2 }, {
       reads: billingQuestions,
-      drafts: { [answerDraftKey('dev-team', 'billing')]: { risk: 'high', hours: '12' } },
+      drafts: { [answerDraftKey('dev-team', 'billing', 1)]: { risk: 'high', hours: '12' } },
     })
     expect(changed.reports.map((report) => report.teamId)).toEqual(['dev-team'])
+    // Answers typed before the Team took the version now stored give way to it.
+    const typedBefore = planMyWeekSubmission(submitted, notes, { 'dev-team': 2, 'core-team': 2 }, {
+      reads: billingQuestions,
+      drafts: { [answerDraftKey('dev-team', 'billing', 0)]: { risk: 'high' } },
+    })
+    expect(typedBefore.reports).toEqual([])
   })
 })
 
@@ -1002,7 +1008,14 @@ describe('Project questions on the page', () => {
       <SubmittedWeeklyReport
         formatters={createTimeTrackingFormatters('en')}
         projectNames={{ billing: 'Billing' }}
-        submission={{ ...read.report.submission, projectAnswers: [{ ...storedBillingAnswers, values: { risk: 'low', demo: true } }] }}
+        submission={{
+          ...read.report.submission,
+          projectAnswers: [{
+            ...storedBillingAnswers,
+            fields: [...storedBillingAnswers.fields, { fieldId: 'constructor', label: 'Anything else', kind: 'short-text' }],
+            values: { risk: 'low', demo: true },
+          }],
+        }}
         t={en}
       />,
     )
@@ -1012,5 +1025,6 @@ describe('Project questions on the page', () => {
     expect(html).toContain('>low</dd>')
     expect(html).toContain('>Yes</dd>')
     expect(html).not.toContain('Hours left')
+    expect(html).not.toContain('Anything else')
   })
 })

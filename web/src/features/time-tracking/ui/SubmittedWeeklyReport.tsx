@@ -164,7 +164,8 @@ type SubmittedProjectAnswersProps = {
  */
 function SubmittedProjectAnswers({ answers, name, t }: SubmittedProjectAnswersProps) {
   const answered = answers.fields.flatMap((field) => {
-    const value = answers.values[field.fieldId]
+    // A question ID such as `constructor` must not show an inherited property as an answer.
+    const value = Object.hasOwn(answers.values, field.fieldId) ? answers.values[field.fieldId] : undefined
     return value === undefined ? [] : [{ field, value }]
   })
   return (

@@ -47,14 +47,17 @@ export type MyWeekAnswerCheck =
     }
 
 /**
- * Builds the key one Project's answers are kept under.
+ * Builds the key one Project's answers are kept under. The key names the submission count the
+ * answers were typed against, so once the Team holds a newer version, from this page or another,
+ * the typed answers give way to the stored ones instead of bringing back older ones.
  *
  * @param teamId - Team of the Project.
  * @param projectId - Project ID.
+ * @param submissionCount - Versions the Team held when the answers were typed.
  * @returns The key.
  */
-export function answerDraftKey(teamId: string, projectId: string): string {
-  return `${teamId}\u0000${projectId}`
+export function answerDraftKey(teamId: string, projectId: string, submissionCount = 0): string {
+  return `${teamId}\u0000${projectId}\u0000${submissionCount}`
 }
 
 /**
@@ -87,6 +90,7 @@ function toAnswerValues(fields: readonly WeeklyReportFormField[], draft: Readonl
  * @param form - Form in force for the week.
  * @param drafts - Answers as typed.
  * @param stored - Answers of the Team's latest submitted version.
+ * @param submissionCount - Versions the Team holds now.
  * @returns Inputs keyed by question ID.
  */
 export function readMyWeekAnswerInputs(
@@ -94,8 +98,9 @@ export function readMyWeekAnswerInputs(
   form: ProjectWeeklyReportForm,
   drafts: MyWeekAnswerDrafts,
   stored: readonly WeeklyReportProjectAnswers[] = [],
+  submissionCount = 0,
 ): Readonly<Record<string, MyWeekAnswerInput>> {
-  const typed = drafts[answerDraftKey(teamId, form.projectId)]
+  const typed = drafts[answerDraftKey(teamId, form.projectId, submissionCount)]
   if (typed) return typed
   const kept = stored.find((answers) => answers.projectId === form.projectId && answers.formVersion === form.version)
   if (!kept) return {}
@@ -110,6 +115,7 @@ export function readMyWeekAnswerInputs(
  * @param form - Form in force for the week.
  * @param drafts - Answers as typed.
  * @param stored - Answers of the Team's latest submitted version.
+ * @param submissionCount - Versions the Team holds now.
  * @returns The answers to send, or the first problem.
  */
 export function checkMyWeekAnswers(
@@ -117,8 +123,9 @@ export function checkMyWeekAnswers(
   form: ProjectWeeklyReportForm,
   drafts: MyWeekAnswerDrafts,
   stored: readonly WeeklyReportProjectAnswers[] = [],
+  submissionCount = 0,
 ): MyWeekAnswerCheck {
-  const values = toAnswerValues(form.fields, readMyWeekAnswerInputs(teamId, form, drafts, stored))
+  const values = toAnswerValues(form.fields, readMyWeekAnswerInputs(teamId, form, drafts, stored, submissionCount))
   const parsed = parseWeeklyReportAnswerValues(form.fields, values)
   if (!parsed.ok) return { ok: false, message: parsed.message }
   if (Object.keys(parsed.value).length === 0) return { ok: true }
