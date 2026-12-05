@@ -4255,6 +4255,35 @@ test.describe('authenticated task page', () => {
     expect(createKeys[1]).toBe(createKeys[0])
   })
 
+  test('Issue #871: ページ作成の応答が失われたあと言語を変えても、最初の内容と同じ key で送り直す', async ({ page }) => {
+    const creates: { key: string | null, title: unknown }[] = []
+    await page.route(/.*\/api\/documents$/, async (route) => {
+      if (route.request().method() !== 'POST') {
+        await route.fallback()
+        return
+      }
+      const body: unknown = route.request().postDataJSON()
+      creates.push({
+        key: await route.request().headerValue('idempotency-key'),
+        title: typeof body === 'object' && body !== null && 'title' in body ? body.title : undefined,
+      })
+      await route.abort('connectionreset')
+    })
+
+    await page.goto('/projects/refero/documents?teamId=core-team')
+    await page.getByRole('button', { name: 'ページを作成' }).click()
+    await expect(page.getByText('ページを作成できませんでした。')).toBeVisible()
+    await page.getByRole('button', { name: '設定' }).click()
+    await page.locator('select').filter({ has: page.locator('option[value="en"]') }).first().selectOption('en')
+    await page.goBack()
+    await expect(page).toHaveURL(/\/projects\/refero\/documents/)
+    await page.getByRole('button', { name: 'Create page' }).click()
+    await expect.poll(() => creates.length).toBe(2)
+    expect(creates[0]?.key).toEqual(expect.stringMatching(/\S/))
+    expect(creates[1]).toEqual(creates[0])
+    expect(creates[0]?.title).toBe('無題のページ')
+  })
+
   test('Issue #871: ページを作ってタブに戻ると、作ったページが一覧に出る', async ({ page }) => {
     const created: { id: string; title: string }[] = []
     await page.route(/.*\/api\/documents(?:\?.*)?$/, async (route) => {
