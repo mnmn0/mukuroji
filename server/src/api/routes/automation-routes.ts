@@ -2614,7 +2614,7 @@ function createAutomationRuleLineage(context: AutomationActionExecutionContext) 
 const AUTOMATION_RATE_LIMIT_NOTIFICATION_BUCKET_MS = 60 * 60_000
 
 /** Settings page that lists Automation execution history. */
-const AUTOMATION_EXECUTION_HISTORY_PATH = '/settings/workspace?automationTab=runs'
+const AUTOMATION_EXECUTION_HISTORY_PATH = '/settings?automationTab=runs#settings-automation'
 
 /** Sunday-based weekday number of each work calendar weekday. */
 const WORK_CALENDAR_WEEKDAY_NUMBERS: Record<WorkItemScheduleWeekday, number> = {

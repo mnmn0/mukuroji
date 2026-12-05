@@ -563,12 +563,7 @@ export const workspaceMessages = {
   'workspace.settings.section.personal': 'Personal',
   'workspace.settings.section.workspace': 'Workspace admin',
   'workspace.settings.section.team': 'Team',
-  'workspace.settings.section.personalDescription':
-    'Settings that apply only to your account: display, notifications, sign-in, AI access, and agent connection.',
-  'workspace.settings.section.workspaceDescription':
-    'Settings for the whole Workspace: members, identity and security, tenant, directory, API and integrations, and automation.',
-  'workspace.settings.section.teamDescription':
-    'Settings each Team can override: workflow and fields, and agent settings.',
+  'workspace.settings.readOnly': 'Read only',
   'workspace.settings.install.title': 'Install as an app',
   'workspace.settings.install.description': 'Install mukuroji to open it in its own window. Where the device supports app badges, its icon also shows the unread Inbox count.',
   'workspace.settings.install.action': 'Install',
@@ -599,7 +594,6 @@ export const workspaceMessages = {
   'workspace.settings.theme.light': 'Light',
   'workspace.settings.theme.dark': 'Dark',
   'workspace.settings.theme.system': 'System',
-  'workspace.settings.panel.aria': 'Settings on this page',
   'workspace.settings.panel.profile': 'Profile',
   'workspace.settings.panel.display': 'Display',
   'workspace.settings.panel.install': 'Install the app',
@@ -1242,6 +1236,7 @@ export const workspaceMessages = {
   'workspace.workCalendar.scope.team': '{team} (whole Team)',
   'workspace.workCalendar.scope.project': '{team} / {project}',
   'workspace.workCalendar.loading': 'Loading the calendar.',
+  'workspace.workCalendar.workspaceSettingsError': 'The Workspace calendar settings could not be loaded. Reload them before changing this calendar.',
   'workspace.workCalendar.retry': 'Reload',
   'workspace.workCalendar.readOnly': 'Members who manage the Team configuration and Project managers can change this calendar.',
   'workspace.workCalendar.inheritWeekdays': 'Use the inherited working weekdays',
