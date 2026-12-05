@@ -17,6 +17,7 @@ import {
 } from '../../triage'
 import {
   createTriageEntryTransactionItems,
+  createTriageQueueKey,
 } from './triage-transactions'
 import {
   DynamoDbTriageClient,
@@ -1535,11 +1536,12 @@ describe('DynamoDbTriageClient queue indexes', () => {
         expect.objectContaining({
           name: 'QueryCommand',
           input: expect.objectContaining({
-            IndexName: 'triage-team-activity-index',
+            IndexName: 'triage-team-queue-index',
             KeyConditionExpression: 'triageTeamKey = :partitionKey',
             ExpressionAttributeValues: {
               ':partitionKey': 'WORKSPACE#workspace-1#TEAM#support',
             },
+            ScanIndexForward: true,
           }),
         }),
         expect.objectContaining({
@@ -1733,6 +1735,92 @@ describe('DynamoDbTriageClient queue indexes', () => {
     }
   })
 
+  test('orders queue keys by promised deadline, then undated open entries, then recent decisions', () => {
+    /**
+     * Builds an entry that still waits for a decision.
+     *
+     * @param id - Entry ID.
+     * @param state - Undecided state of the entry.
+     * @param dueAt - Promised deadline; omitted for an entry without SLA.
+     * @param receivedAt - When the request arrived.
+     * @returns The entry to derive a queue key from.
+     */
+    const open = (id: string, state: TriageEntry['state'], dueAt?: string, receivedAt = NOW) => {
+      const entry = { ...createEntry(), id, state, receivedAt }
+      if (dueAt) {
+        entry.sla = { policyId: 'policy-1', dueAt }
+      } else {
+        delete entry.sla
+      }
+      return entry
+    }
+    /**
+     * Builds a declined entry whose order depends on its latest activity.
+     *
+     * @param id - Entry ID.
+     * @param lastActivityAt - Time of the latest activity.
+     * @returns The entry to derive a queue key from.
+     */
+    const decided = (id: string, lastActivityAt: string) => ({
+      ...createEntry(),
+      id,
+      lastActivityAt,
+      state: 'declined' as const,
+    })
+    const entries = [
+      decided('declined-old', '2026-08-01T00:00:00.000Z'),
+      open('undated-new', 'pending', undefined, '2026-08-09T00:00:00.000Z'),
+      open('due-later', 'needs-information', '2026-08-20T00:00:00.000Z'),
+      decided('declined-new', '2026-08-08T00:00:00.000Z'),
+      open('undated-old', 'pending', undefined, '2026-08-02T00:00:00.000Z'),
+      open('due-soon', 'pending', '2026-08-10T00:00:00.000Z'),
+    ]
+
+    const ordered = [...entries]
+      .sort((left, right) => createTriageQueueKey(left).localeCompare(createTriageQueueKey(right)))
+      .map(({ id }) => id)
+
+    expect(ordered).toEqual([
+      'due-soon',
+      'due-later',
+      'undated-old',
+      'undated-new',
+      'declined-new',
+      'declined-old',
+    ])
+
+    const wideRange = [
+      decided('a-1960', '1960-01-01T00:00:00.000Z'),
+      decided('z-1950', '1950-01-01T00:00:00.000Z'),
+      decided('a-2300', '2300-01-01T00:00:00.000Z'),
+      decided('z-2301', '2301-01-01T00:00:00.000Z'),
+      decided('recent', '2026-08-08T00:00:00.000Z'),
+    ]
+    const keys = wideRange.map(createTriageQueueKey)
+    expect(keys.every((key) => /^2#\d{17}#/.test(key))).toBe(true)
+    expect([...wideRange]
+      .sort((left, right) => createTriageQueueKey(left).localeCompare(createTriageQueueKey(right)))
+      .map(({ id }) => id)).toEqual(['z-2301', 'a-2300', 'recent', 'a-1960', 'z-1950'])
+
+    const expandedYears = [
+      open('due-10000', 'pending', '+010000-01-01T00:00:00.000Z'),
+      open('due-9999', 'pending', '9999-12-31T00:00:00.000Z'),
+      open('due-1960', 'pending', '1960-01-01T00:00:00.000Z'),
+      open('received-10000', 'pending', undefined, '+010000-01-01T00:00:00.000Z'),
+      open('received-9999', 'pending', undefined, '9999-12-31T00:00:00.000Z'),
+    ]
+    expect(expandedYears.map(createTriageQueueKey).every((key) => /^[01]#\d{17}#/.test(key))).toBe(true)
+    expect([...expandedYears]
+      .sort((left, right) => createTriageQueueKey(left).localeCompare(createTriageQueueKey(right)))
+      .map(({ id }) => id)).toEqual([
+      'due-1960',
+      'due-9999',
+      'due-10000',
+      'received-9999',
+      'received-10000',
+    ])
+  })
+
   test('continues owner queue cursors and rejects cursor scope changes before reading DynamoDB', async () => {
     const entry = createEntry()
     entry.ownerUserId = 'owner@example.com'
@@ -1746,7 +1834,7 @@ describe('DynamoDbTriageClient queue indexes', () => {
       scopeKey: 'WORKSPACE#workspace-1',
       recordKey: 'TRIAGE#triage-1',
       triageOwnerKey: 'WORKSPACE#workspace-1#TEAM#support#OWNER#owner@example.com',
-      triageActivityKey: `${NOW}#triage-1`,
+      triageQueueKey: `${NOW}#triage-1`,
     }
     const issuingHarness = createHarness([
       {},
@@ -1769,7 +1857,7 @@ describe('DynamoDbTriageClient queue indexes', () => {
       expect(issuingHarness.commands[1]).toEqual(expect.objectContaining({
         name: 'QueryCommand',
         input: expect.objectContaining({
-          IndexName: 'triage-owner-activity-index',
+          IndexName: 'triage-owner-queue-index',
           KeyConditionExpression: 'triageOwnerKey = :partitionKey',
           ExpressionAttributeValues: {
             ':partitionKey': 'WORKSPACE#workspace-1#TEAM#support#OWNER#owner@example.com',
@@ -1790,7 +1878,7 @@ describe('DynamoDbTriageClient queue indexes', () => {
       expect(harness.commands[1]).toEqual(expect.objectContaining({
         name: 'QueryCommand',
         input: expect.objectContaining({
-          IndexName: 'triage-owner-activity-index',
+          IndexName: 'triage-owner-queue-index',
           ExclusiveStartKey: continuationKey,
         }),
       }))
@@ -1811,7 +1899,7 @@ describe('DynamoDbTriageClient queue indexes', () => {
       if (cursorParts.length !== 4) throw new TypeError('Expected an encrypted cursor.')
       const tamperedPayload = Buffer.from(JSON.stringify({
         scope: 'tampered-scope',
-        index: 'triage-owner-activity-index',
+        index: 'triage-owner-queue-index',
         key: continuationKey,
       })).toString('base64url')
       await expect(harness.client.listEntries('workspace-1', 'support', {

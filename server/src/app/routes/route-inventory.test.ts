@@ -9,8 +9,8 @@ test('preserves the complete HTTP method and canonical path inventory', () => {
     .map(({ method, path }) => `${method} ${path}`)
     .sort()
 
-  expect(inventory).toHaveLength(728)
-  expect(new Set(inventory).size).toBe(724)
+  expect(inventory).toHaveLength(729)
+  expect(new Set(inventory).size).toBe(725)
   expect(inventory).toContain('POST /api/client-errors')
   expect(inventory).toContain('GET /api/customers/project-links')
   expect(inventory).toContain('GET /api/v1/projects/:projectId/charter')
@@ -46,7 +46,11 @@ test('preserves the complete HTTP method and canonical path inventory', () => {
   expect(inventory).toContain('GET /api/ai-assistance/usage')
   expect(inventory).toContain('GET /api/workspace/calendar-settings')
   expect(inventory).toContain('GET /api/planning/updates/template')
-  expect(inventory).toContain('PATCH /api/teams/:teamId/workload/profiles/:memberId/time-off/:timeOffId')
+  // Calendar time off replaces the time-off request and approval routes (ADR 0135).
+  expect(inventory).not.toContain('PATCH /api/teams/:teamId/workload/profiles/:memberId/time-off/:timeOffId')
+  expect(inventory).toContain('GET /api/me/calendar-time-off')
+  expect(inventory).toContain('PATCH /api/me/calendar-time-off/entries/:entryId')
+  expect(inventory).toContain('GET /api/me/availability-outlook')
   expect(inventory).toContain('GET /api/workspace/time-entry-categories')
   expect(inventory).toContain('GET /api/workspace/work-phases')
   expect(inventory).toContain('GET /api/workspace/investment-categories')
@@ -284,6 +288,6 @@ test('preserves the complete HTTP method and canonical path inventory', () => {
   expect(inventory).toContain('DELETE /api/workspace/github/logins/:login')
   expect(inventory).toContain('GET /api/teams/:teamId/issues/:issueId/github-activity')
   expect(createHash('sha256').update(inventory.join('\n')).digest('hex')).toBe(
-    '7aeb625d0000b693ae4f9494e6a34690535691924d60ef5c8ec11f10839bb4bc',
+    '0d67742885dd275b04ec5ce7fe34c62bc7d6ab24dcf9cfaeefbe87444b1cbfac',
   )
 })

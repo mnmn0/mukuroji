@@ -77,8 +77,8 @@ import {
   createTriageSourceActivityTransactionItems,
   decodeTriageEntryRow,
   redactExpiredTriageEntry,
-  TRIAGE_OWNER_ACTIVITY_INDEX_NAME,
-  TRIAGE_TEAM_ACTIVITY_INDEX_NAME,
+  TRIAGE_OWNER_QUEUE_INDEX_NAME,
+  TRIAGE_TEAM_QUEUE_INDEX_NAME,
   TRIAGE_WAKE_INDEX_NAME,
   type TriageAdmissionTransactionContribution,
   type TriageAuditOutboxConfiguration,
@@ -3546,8 +3546,8 @@ export class DynamoDbRequestIntakeClient implements RequestIntakeClient {
       this.dynamoDbClient,
       this.tableName,
       this.queueIndexName,
-      readEnvironment('TRIAGE_TEAM_ACTIVITY_INDEX_NAME') ?? TRIAGE_TEAM_ACTIVITY_INDEX_NAME,
-      readEnvironment('TRIAGE_OWNER_ACTIVITY_INDEX_NAME') ?? TRIAGE_OWNER_ACTIVITY_INDEX_NAME,
+      readEnvironment('TRIAGE_TEAM_QUEUE_INDEX_NAME') ?? TRIAGE_TEAM_QUEUE_INDEX_NAME,
+      readEnvironment('TRIAGE_OWNER_QUEUE_INDEX_NAME') ?? TRIAGE_OWNER_QUEUE_INDEX_NAME,
       readEnvironment('TRIAGE_WAKE_INDEX_NAME') ?? TRIAGE_WAKE_INDEX_NAME,
     )
     await this.tableReady
@@ -4532,11 +4532,11 @@ async function ensureLocalRequestIntakeTable(
       ]) ||
       !sameKeyDefinition(triageTeamIndex?.KeySchema, [
         { AttributeName: 'triageTeamKey', KeyType: 'HASH' },
-        { AttributeName: 'triageActivityKey', KeyType: 'RANGE' },
+        { AttributeName: 'triageQueueKey', KeyType: 'RANGE' },
       ]) ||
       !sameKeyDefinition(triageOwnerIndex?.KeySchema, [
         { AttributeName: 'triageOwnerKey', KeyType: 'HASH' },
-        { AttributeName: 'triageActivityKey', KeyType: 'RANGE' },
+        { AttributeName: 'triageQueueKey', KeyType: 'RANGE' },
       ]) ||
       !sameKeyDefinition(triageWakeIndex?.KeySchema, [
         { AttributeName: 'triageWakeShard', KeyType: 'HASH' },
@@ -4563,7 +4563,7 @@ async function ensureLocalRequestIntakeTable(
       { AttributeName: 'queueRecordKey', AttributeType: 'S' },
       { AttributeName: 'triageTeamKey', AttributeType: 'S' },
       { AttributeName: 'triageOwnerKey', AttributeType: 'S' },
-      { AttributeName: 'triageActivityKey', AttributeType: 'S' },
+      { AttributeName: 'triageQueueKey', AttributeType: 'S' },
       { AttributeName: 'triageWakeShard', AttributeType: 'S' },
       { AttributeName: 'triageNextWakeAt', AttributeType: 'S' },
     ],
@@ -4584,7 +4584,7 @@ async function ensureLocalRequestIntakeTable(
         IndexName: triageTeamIndexName,
         KeySchema: [
           { AttributeName: 'triageTeamKey', KeyType: 'HASH' },
-          { AttributeName: 'triageActivityKey', KeyType: 'RANGE' },
+          { AttributeName: 'triageQueueKey', KeyType: 'RANGE' },
         ],
         Projection: { ProjectionType: 'ALL' },
       },
@@ -4592,7 +4592,7 @@ async function ensureLocalRequestIntakeTable(
         IndexName: triageOwnerIndexName,
         KeySchema: [
           { AttributeName: 'triageOwnerKey', KeyType: 'HASH' },
-          { AttributeName: 'triageActivityKey', KeyType: 'RANGE' },
+          { AttributeName: 'triageQueueKey', KeyType: 'RANGE' },
         ],
         Projection: { ProjectionType: 'ALL' },
       },
