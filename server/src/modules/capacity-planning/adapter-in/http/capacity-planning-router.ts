@@ -1,6 +1,7 @@
 import { Hono, type Context } from 'hono'
 import type {
   CapacityPlanningGranularity,
+  MyCalendarTimeOff,
   WorkItemScheduleCalendarPolicy,
   WorkspaceWeekStartDay,
   WorkloadCalendarSource,
@@ -9,18 +10,28 @@ import type {
   WorkingScheduleDay,
 } from '@mukuroji/contracts'
 import type { MutationAuditContext } from '../../../audit'
-import { isWorkloadCalendarSource, workspaceWeekContaining } from '@mukuroji/contracts'
+import { GOOGLE_CALENDAR_TIME_OFF_CALLBACK_APP_PATH, isWorkloadCalendarSource, workspaceWeekContaining } from '@mukuroji/contracts'
 import {
   CapacityPlanningError,
   type CapacityPlanningService,
 } from '../../capacity-planning'
 import type { MemberTimeOffService } from '../../member-time-off'
 import type { CalendarTimeOffRefresher } from '../../calendar-time-off-reading'
+import { GOOGLE_CALENDAR_CALLBACK_PATH, type GoogleCalendarConnectionService } from '../../google-calendar-connection'
 
 /** Milliseconds after a successful read during which a member cannot read again. */
 const CALENDAR_REFRESH_INTERVAL_MS = 60_000
 /** Milliseconds the provider calls of an on-demand read may take, within the API's 20-second limit. */
 const CALENDAR_REFRESH_BUDGET_MS = 12_000
+/**
+ * Milliseconds Google may take to exchange a code and name the account, and then again to read the
+ * new calendar, so a connection stays within the API's 20-second limit.
+ */
+const GOOGLE_CONNECT_BUDGET_MS = 7_000
+/** Milliseconds Google may take to revoke a token on disconnect. */
+const GOOGLE_REVOKE_BUDGET_MS = 3_000
+/** Longest state or code accepted from Google's callback. */
+const GOOGLE_CALLBACK_VALUE_MAX_LENGTH = 4_096
 
 /** Minimum authenticated identity used by the capacity planning adapter. */
 export type CapacityPlanningPrincipal = {
@@ -93,6 +104,14 @@ export type CapacityPlanningRouterDependencies<Principal extends CapacityPlannin
   getMemberTimeOff(): MemberTimeOffService
   /** Returns the reader of members' calendars. */
   getCalendarTimeOffRefresher(): CalendarTimeOffRefresher
+  /** Returns the members' Google Calendar connections. */
+  getGoogleCalendarConnection(): GoogleCalendarConnectionService
+  /**
+   * Reads the Web app origin that Google's callback hands off to, when the registered redirect
+   * URI points at an API host other than the Web app. The handoff stays a relative URL when it
+   * returns `undefined` or is omitted.
+   */
+  readGoogleCalendarCallbackWebOrigin?(): string | undefined
   /** Reads the mail address of the principal's membership, or `undefined` when there is none. */
   readMemberEmail(principal: Principal): Promise<string | undefined>
   /**
@@ -207,7 +226,7 @@ export function createCapacityPlanningRouter<Principal extends CapacityPlanningP
 
   router.get('/api/me/calendar-time-off', async (context) => {
     return await withAuthenticated(context, dependencies, async (principal) => {
-      return context.json(await dependencies.getMemberTimeOff().getMine(principal.directoryId, principal.userKey))
+      return context.json(await readMyCalendarTimeOff(principal, dependencies))
     })
   })
 
@@ -219,14 +238,79 @@ export function createCapacityPlanningRouter<Principal extends CapacityPlanningP
       if (before.connections.some((connection) => connection.readAt && now - Date.parse(connection.readAt) < CALENDAR_REFRESH_INTERVAL_MS)) {
         throw new CapacityPlanningError(429, 'CalendarTimeOffRefreshTooSoon', 'Calendars were read less than a minute ago.')
       }
-      const email = await dependencies.readMemberEmail(principal)
-      if (!email) throw new CapacityPlanningError(403, 'WorkspaceMembershipRequired', 'An active Workspace membership is required.')
+      const email = await requireMemberEmail(principal, dependencies)
       await dependencies.getCalendarTimeOffRefresher().refreshMember(
         principal.directoryId,
         { memberId: principal.userKey, email },
         { budgetMs: CALENDAR_REFRESH_BUDGET_MS },
       )
-      return context.json(await timeOff.getMine(principal.directoryId, principal.userKey))
+      return context.json(await readMyCalendarTimeOff(principal, dependencies))
+    })
+  })
+
+  router.post('/api/me/calendar-time-off/google/authorization', async (context) => {
+    return await withAuthenticated(context, dependencies, async (principal) => {
+      context.header('Cache-Control', 'no-store')
+      await requireMemberEmail(principal, dependencies)
+      return context.json(await dependencies.getGoogleCalendarConnection().begin(principal.directoryId, principal.userKey))
+    })
+  })
+
+  // Google returns here without a Mukuroji sign-in, so completing here would let anyone holding the
+  // consent URL connect their account to the member. The values go to the Web app in the fragment,
+  // which is not sent to servers or in Referer, and the signed-in member completes the connection.
+  router.get(GOOGLE_CALENDAR_CALLBACK_PATH, (context) => {
+    context.header('Cache-Control', 'no-store')
+    context.header('Referrer-Policy', 'no-referrer')
+    const state = readCallbackValue(context.req.query('state'))
+    const code = readCallbackValue(context.req.query('code'))
+    const fragment = new URLSearchParams()
+    if (state === undefined || (code === undefined && context.req.query('error') === undefined)) {
+      fragment.set('error', 'invalid-callback')
+    } else {
+      fragment.set('state', state)
+      if (context.req.query('error') !== undefined || code === undefined) fragment.set('cancelled', 'true')
+      else fragment.set('code', code)
+    }
+    return context.redirect(`${dependencies.readGoogleCalendarCallbackWebOrigin?.() ?? ''}${GOOGLE_CALENDAR_TIME_OFF_CALLBACK_APP_PATH}#${fragment.toString()}`, 303)
+  })
+
+  router.post('/api/me/calendar-time-off/google/connection', async (context) => {
+    return await withAuthenticated(context, dependencies, async (principal) => {
+      context.header('Cache-Control', 'no-store')
+      const body = asRecord(await dependencies.readJson(context.req))
+      const state = readCallbackValue(body.state)
+      if (state === undefined) throw new CapacityPlanningError(400, 'InvalidRequest', 'state is required.')
+      if (body.code !== undefined && readCallbackValue(body.code) === undefined) {
+        throw new CapacityPlanningError(400, 'InvalidRequest', 'code must be a non-empty string.')
+      }
+      const code = readCallbackValue(body.code)
+      const email = await requireMemberEmail(principal, dependencies)
+      const { connected } = await dependencies.getGoogleCalendarConnection().complete(
+        principal.directoryId,
+        principal.userKey,
+        { state, ...(code === undefined ? {} : { code }) },
+        Date.now() + GOOGLE_CONNECT_BUDGET_MS,
+      )
+      if (connected) {
+        await dependencies.getCalendarTimeOffRefresher().refreshMember(
+          principal.directoryId,
+          { memberId: principal.userKey, email },
+          { budgetMs: GOOGLE_CONNECT_BUDGET_MS, sources: ['google-calendar'] },
+        )
+      }
+      return context.json(await readMyCalendarTimeOff(principal, dependencies))
+    })
+  })
+
+  router.delete('/api/me/calendar-time-off/google/connection', async (context) => {
+    return await withAuthenticated(context, dependencies, async (principal) => {
+      await dependencies.getGoogleCalendarConnection().disconnect(
+        principal.directoryId,
+        principal.userKey,
+        Date.now() + GOOGLE_REVOKE_BUDGET_MS,
+      )
+      return context.json(await readMyCalendarTimeOff(principal, dependencies))
     })
   })
 
@@ -242,7 +326,7 @@ export function createCapacityPlanningRouter<Principal extends CapacityPlanningP
         readRequiredString(context.req.param('entryId'), 'Time-off entry ID'),
         { excluded: body.excluded, expectedRevision: readRequiredInteger(body.expectedRevision, 'Expected revision') },
       )
-      return context.json(result)
+      return context.json(markConnectable(result, await dependencies.getGoogleCalendarConnection().isConnectable(principal.directoryId)))
     })
   })
 
@@ -467,6 +551,67 @@ function auditOptions<Principal extends CapacityPlanningPrincipal>(
 ): { auditContext?: MutationAuditContext } {
   const auditContext = dependencies.createAuditContext?.(context, principal, body)
   return auditContext ? { auditContext } : {}
+}
+
+/**
+ * Reads the principal's calendars and time off, marking the calendars they can connect.
+ *
+ * @param principal - Authenticated caller.
+ * @param dependencies - Router dependencies.
+ * @returns The member's calendar time off.
+ */
+async function readMyCalendarTimeOff<Principal extends CapacityPlanningPrincipal>(
+  principal: Principal,
+  dependencies: CapacityPlanningRouterDependencies<Principal>,
+): Promise<MyCalendarTimeOff> {
+  const [mine, connectable] = await Promise.all([
+    dependencies.getMemberTimeOff().getMine(principal.directoryId, principal.userKey),
+    dependencies.getGoogleCalendarConnection().isConnectable(principal.directoryId),
+  ])
+  return markConnectable(mine, connectable)
+}
+
+/**
+ * Marks the member-connected calendars the member can connect now.
+ *
+ * @param mine - The member's calendar time off.
+ * @param connectable - Whether Google Calendar can be connected in the Workspace.
+ * @returns The same value with `connectable` set on Google Calendar when it can be connected.
+ */
+function markConnectable(mine: MyCalendarTimeOff, connectable: boolean): MyCalendarTimeOff {
+  if (!connectable) return mine
+  return {
+    ...mine,
+    connections: mine.connections.map((connection) =>
+      connection.source === 'google-calendar' ? { ...connection, connectable: true } : connection),
+  }
+}
+
+/**
+ * Reads the mail address of the principal's active membership.
+ *
+ * @param principal - Authenticated caller.
+ * @param dependencies - Router dependencies.
+ * @returns The address.
+ * @throws CapacityPlanningError 403 when the membership is not active.
+ */
+async function requireMemberEmail<Principal extends CapacityPlanningPrincipal>(
+  principal: Principal,
+  dependencies: CapacityPlanningRouterDependencies<Principal>,
+): Promise<string> {
+  const email = await dependencies.readMemberEmail(principal)
+  if (!email) throw new CapacityPlanningError(403, 'WorkspaceMembershipRequired', 'An active Workspace membership is required.')
+  return email
+}
+
+/**
+ * Reads a state or code Google returned.
+ *
+ * @param value - Untrusted value.
+ * @returns The value, or `undefined` when it is missing, empty, or too long.
+ */
+function readCallbackValue(value: unknown): string | undefined {
+  return typeof value === 'string' && value !== '' && value.length <= GOOGLE_CALLBACK_VALUE_MAX_LENGTH ? value : undefined
 }
 
 /**

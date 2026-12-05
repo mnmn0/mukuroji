@@ -42,3 +42,13 @@ export {
   SecretsManagerOutlookCalendarConfigSource,
   type OutlookCalendarConfigSource,
 } from './adapter-out/microsoft-graph/outlook-calendar-reader'
+export {
+  GoogleCalendarConnectionService,
+  GoogleCalendarTimeOffReader,
+  InMemoryGoogleCalendarCredentialRepository,
+  type CalendarCredentialCipher,
+  type GoogleCalendarConfigSource,
+} from './google-calendar-connection'
+export { HttpGoogleCalendarApi, SecretsManagerGoogleCalendarConfigSource } from './adapter-out/google/google-calendar-api'
+export { DynamoDbGoogleCalendarCredentialRepository } from './adapter-out/dynamodb/google-calendar-credential-repository'
+export { createKmsCalendarCredentialCipher, createLocalCalendarCredentialCipher } from './adapter-out/kms/calendar-credential-cipher'
