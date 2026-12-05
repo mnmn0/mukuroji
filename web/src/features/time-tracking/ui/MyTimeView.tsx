@@ -11,6 +11,7 @@ import {
   type WeeklyReportActionResult,
 } from '../model/myWeekSubmission'
 import type { MyWeeklyReportHistoryWeek } from '../model/myWeeklyReportHistory'
+import { answerDraftKey, type MyWeekAnswerDrafts, type MyWeekQuestionReads } from '../model/myWeekQuestions'
 import type { PersonalWeeklyReportNotes } from '../model/personalWeeklyReport'
 import { readIsoWeekNumber } from '../model/timePeriod'
 import {
@@ -28,6 +29,7 @@ import { candidateMarkClass, type MyWeekCandidateActions } from './MyWeekCandida
 import { joinNames } from './myTimeText'
 import { MyWeeklyReportHistoryPanel } from './MyWeeklyReportHistoryPanel'
 import { MyWeeklyReportSection, type WeeklyReportNotesStatus } from './MyWeeklyReportSection'
+import { MyWeekProjectQuestions, type MyWeekQuestionGroup } from './MyWeekProjectQuestions'
 import { MyWeekTimeSection, type MyWeekTimeActions } from './MyWeekTimeSection'
 import { SubmittedWeeklyReport } from './SubmittedWeeklyReport'
 import type { TimeEntryWorkItemOption } from './TimeEntryForm'
@@ -63,8 +65,6 @@ export type MyTimeHistory = {
 
 /** Parts later work adds to the page; each renders nothing while absent. */
 export type MyTimeSlots = {
-  /** Questions from the member's Projects. */
-  projectQuestions?: ReactNode
   /** Next week's expected working time. */
   nextWeekOutlook?: ReactNode
 }
@@ -99,6 +99,8 @@ export type MyTimeViewProps = {
   onRetry: () => void
   /** Project names per Team, keyed by Team ID and then Project ID. */
   projectNames: Readonly<Record<string, Readonly<Record<string, string>>>>
+  /** Questions the member's Projects ask this week, per Team; undefined while they load. */
+  questionReads: MyWeekQuestionReads | undefined
   /** Work Items offered per Team when adding time; a Team is absent while they are unknown. */
   workItemOptions: Readonly<Record<string, readonly TimeEntryWorkItemOption[]>>
   /** Where indirect work may be recorded per Team; a Team is absent while it is unknown. */
@@ -384,6 +386,7 @@ export function MyTimeView({
   onSubmit,
   outcome,
   projectNames,
+  questionReads,
   rejectionReasons,
   slots,
   t,
@@ -397,7 +400,13 @@ export function MyTimeView({
   const [notesStatus, setNotesStatus] = useState<WeeklyReportNotesStatus>('idle')
   // When a submit button that carries the notes was last pressed, in epoch milliseconds.
   const submitPressedAt = useRef(0)
-  const plan = week && editor ? planMyWeekSubmission(week, editor.notes, editor.base.revisions) : undefined
+  // Answers are kept per week, for this visit of the page only (ADR 0140).
+  const [answerDraftsByWeek, setAnswerDraftsByWeek] = useState<Readonly<Record<string, MyWeekAnswerDrafts>>>({})
+  const weekStart = days[0] ?? ''
+  const answerDrafts = answerDraftsByWeek[weekStart] ?? {}
+  const plan = week && editor
+    ? planMyWeekSubmission(week, editor.notes, editor.base.revisions, { reads: questionReads, drafts: answerDrafts })
+    : undefined
   // Without the member's Work Items or a fresh read of their time the report would be wrong, so
   // only time goes.
   const sendable = plan && (hasFactsError || hasTimeError) ? { ...plan, reports: [] } : plan
@@ -410,7 +419,10 @@ export function MyTimeView({
     !candidateActions.isConfirming &&
     !isLoadingFacts &&
     notesStatus !== 'saving' &&
-    editor?.externalChange === undefined
+    editor?.externalChange === undefined &&
+    // Time sent without the report it belongs to would read as a finished week.
+    questionReads !== undefined &&
+    (plan?.answerProblems.length ?? 0) === 0
   const isResubmit = (sendable?.reports ?? []).some((report) => report.request.expectedSubmissionCount > 0)
   const submitLabel = t(isSubmitting
     ? 'timeTracking.myTime.submitting'
@@ -418,8 +430,22 @@ export function MyTimeView({
   const isReportSubmitted = week !== undefined && plan !== undefined && isMyWeekReportSubmitted(week, plan)
   // A Team whose report could not be read still waits for it, so the week is not done.
   const hasReportToSubmit = (plan?.reports.length ?? 0) > 0 || (plan?.unreadTeamIds.length ?? 0) > 0
+  // A Team whose questions failed is named by the questions, not as a report that failed.
   const unreadTeamNames = (week?.teams ?? [])
-    .filter((team) => plan?.unreadTeamIds.includes(team.teamId))
+    .filter((team) => plan?.unreadTeamIds.includes(team.teamId) && team.report?.status === 'failed')
+    .map((team) => team.name)
+  const recordableTeams = (week?.teams ?? []).filter((team) => team.canRecordTime)
+  const questionGroups: MyWeekQuestionGroup[] = recordableTeams.flatMap((team) => {
+    const read = questionReads?.[team.teamId]
+    if (read?.status !== 'loaded') return []
+    const stored = team.report?.status === 'loaded' ? team.report.report.submission?.projectAnswers ?? [] : []
+    return [{ teamId: team.teamId, teamName: team.name, forms: read.forms, stored }]
+  })
+  const failedQuestionTeamNames = recordableTeams
+    .filter((team) => questionReads?.[team.teamId]?.status === 'failed')
+    .map((team) => team.name)
+  const blockedTeamNames = recordableTeams
+    .filter((team) => plan?.answerProblems.some((problem) => problem.teamId === team.teamId))
     .map((team) => team.name)
   const managedTeams = (week?.teams ?? []).filter((team) => team.canManageTeam)
   // What each Team received, as stored, so the member can see it after Work Items change.
@@ -582,7 +608,22 @@ export function MyTimeView({
                       {!editor || isLoadingFacts ? <p className="text-app-meta text-[var(--workbench-muted)]" role="status">{t('timeTracking.myTime.report.loading')}</p> : null}
                     </>
                   )}
-                  {...(slots?.projectQuestions ? { projectQuestions: slots.projectQuestions } : {})}
+                  projectQuestions={(
+                    <MyWeekProjectQuestions
+                      blockedTeamNames={blockedTeamNames}
+                      disabled={isSubmitting}
+                      drafts={answerDrafts}
+                      failedTeamNames={failedQuestionTeamNames}
+                      groups={questionGroups}
+                      onChange={(teamId, projectId, inputs) => setAnswerDraftsByWeek((current) => ({
+                        ...current,
+                        [weekStart]: { ...current[weekStart], [answerDraftKey(teamId, projectId)]: inputs },
+                      }))}
+                      onRetry={onRetry}
+                      projectNames={projectNames}
+                      t={t}
+                    />
+                  )}
                   status={notesStatus}
                   t={t}
                 />
@@ -594,7 +635,12 @@ export function MyTimeView({
                       <summary className="min-h-[44px] cursor-pointer content-center text-app-meta font-semibold text-[var(--workbench-text)]">
                         {interpolate(t('timeTracking.myTime.submitted.team'), { team: name })}
                       </summary>
-                      <SubmittedWeeklyReport formatters={formatters} submission={submission} t={t} />
+                      <SubmittedWeeklyReport
+                        formatters={formatters}
+                        projectNames={projectNames[teamId] ?? {}}
+                        submission={submission}
+                        t={t}
+                      />
                     </details>
                   ))}
                 </section>

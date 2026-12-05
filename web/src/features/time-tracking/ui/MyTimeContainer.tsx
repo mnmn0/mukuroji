@@ -171,6 +171,7 @@ export function MyTimeContainer({
       workItems.mutate(),
       capabilities.mutate(),
       reports.mutate(),
+      reads.questions.mutate(),
       otherWorkItems.mutate(),
       rejectionReasons.mutate(),
       choiceWorkItems.mutate(),
@@ -207,6 +208,7 @@ export function MyTimeContainer({
       onSubmit={(plan) => submission.submit(weekStart, period, plan)}
       {...(outcome ? { outcome } : {})}
       projectNames={projectNames}
+      questionReads={reads.questions.data}
       {...(rejectionReasons.data ? { rejectionReasons: rejectionReasons.data } : {})}
       {...(slots ? { slots } : {})}
       t={t}

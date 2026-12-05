@@ -1,5 +1,6 @@
-import type { WeeklyReportItemView, WeeklyReportSubmission } from '@mukuroji/contracts'
+import type { WeeklyReportAnswerValue, WeeklyReportItemView, WeeklyReportProjectAnswers, WeeklyReportSubmission } from '@mukuroji/contracts'
 import { formatMinutes } from '../model/timePeriod'
+import { joinNames } from './myTimeText'
 import {
   describeTimeEntrySubject,
   formatWeeklyReportSubmittedStatus,
@@ -16,6 +17,8 @@ export type SubmittedWeeklyReportProps = {
   formatters: TimeTrackingFormatters
   /** The submitted version, as the server filtered it for the reader. */
   submission: WeeklyReportSubmission
+  /** Names of the Team's Projects keyed by Project ID, to name the answered Projects. */
+  projectNames?: Readonly<Record<string, string>>
 }
 
 /** Props of one submitted section list. */
@@ -72,7 +75,7 @@ function SubmittedItemList({ items, t, title }: SubmittedItemListProps) {
  * @param props - The version and text helpers.
  * @returns Submitted report.
  */
-export function SubmittedWeeklyReport({ formatters, submission, t }: SubmittedWeeklyReportProps) {
+export function SubmittedWeeklyReport({ formatters, projectNames = {}, submission, t }: SubmittedWeeklyReportProps) {
   const categories = useTimeEntryCategories()
   return (
     <article className="grid min-w-0 gap-3" data-testid="submitted-weekly-report">
@@ -120,6 +123,19 @@ export function SubmittedWeeklyReport({ formatters, submission, t }: SubmittedWe
           ))}
         </ul>
       </section>
+      {submission.projectAnswers.length === 0 ? null : (
+        <section className="grid min-w-0 gap-2" data-testid="submitted-project-answers">
+          <h4 className="text-base font-semibold text-[var(--workbench-text)]">{t('timeTracking.weeklyReport.projectAnswers')}</h4>
+          {submission.projectAnswers.map((answers) => (
+            <SubmittedProjectAnswers
+              answers={answers}
+              key={answers.projectId}
+              name={projectNames[answers.projectId] ?? t('timeTracking.myTime.questions.unknownProject')}
+              t={t}
+            />
+          ))}
+        </section>
+      )}
       {submission.notes.reflection === '' ? null : (
         <section className="grid min-w-0 gap-1">
           <h4 className="text-base font-semibold text-[var(--workbench-text)]">{t('timeTracking.weeklyReport.reflection')}</h4>
@@ -128,4 +144,53 @@ export function SubmittedWeeklyReport({ formatters, submission, t }: SubmittedWe
       )}
     </article>
   )
+}
+
+/** Props of one Project's submitted answers. */
+type SubmittedProjectAnswersProps = {
+  /** Translator. */
+  t: TimeTrackingTranslator
+  /** Project name. */
+  name: string
+  /** Answers with the questions as they were asked. */
+  answers: WeeklyReportProjectAnswers
+}
+
+/**
+ * Lists one Project's answers under the questions as they were asked, leaving out unanswered ones.
+ *
+ * @param props - Project and answers.
+ * @returns Answers.
+ */
+function SubmittedProjectAnswers({ answers, name, t }: SubmittedProjectAnswersProps) {
+  const answered = answers.fields.flatMap((field) => {
+    const value = answers.values[field.fieldId]
+    return value === undefined ? [] : [{ field, value }]
+  })
+  return (
+    <section className="grid min-w-0 gap-1">
+      <h5 className="text-sm font-semibold text-[var(--workbench-text)]">{name}</h5>
+      <dl className="grid min-w-0 gap-1 text-sm text-[var(--workbench-text)]">
+        {answered.map(({ field, value }) => (
+          <div className="grid min-w-0 gap-0.5" key={field.fieldId}>
+            <dt className="text-xs text-[var(--workbench-muted)]">{field.label}</dt>
+            <dd className="whitespace-pre-wrap break-words">{formatAnswer(t, value)}</dd>
+          </div>
+        ))}
+      </dl>
+    </section>
+  )
+}
+
+/**
+ * Writes one answer as text.
+ *
+ * @param t - Translator.
+ * @param value - Answer.
+ * @returns Text.
+ */
+function formatAnswer(t: TimeTrackingTranslator, value: WeeklyReportAnswerValue): string {
+  if (typeof value === 'boolean') return t(value ? 'timeTracking.myTime.questions.yes' : 'timeTracking.myTime.questions.no')
+  if (Array.isArray(value)) return joinNames(t, value)
+  return String(value)
 }

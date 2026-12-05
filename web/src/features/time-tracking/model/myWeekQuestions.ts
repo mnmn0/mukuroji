@@ -1,0 +1,189 @@
+import {
+  parseWeeklyReportAnswerValues,
+  type ProjectWeeklyReportForm,
+  type WeeklyReportAnswerValues,
+  type WeeklyReportFormField,
+  type WeeklyReportProjectAnswers,
+  type WeeklyReportProjectAnswersInput,
+} from '@mukuroji/contracts'
+
+/** The questions one Team's Projects ask in a week, as read. */
+export type MyWeekQuestionRead =
+  | {
+      /** The forms were read. */
+      status: 'loaded'
+      /** Form in force for each of the member's Projects that has one, in Project order. */
+      forms: ProjectWeeklyReportForm[]
+    }
+  | {
+      /** The forms could not be read. */
+      status: 'failed'
+      /** Failure. */
+      error: unknown
+    }
+
+/** Questions of the week keyed by Team ID, for every Team that takes a weekly report. */
+export type MyWeekQuestionReads = Readonly<Record<string, MyWeekQuestionRead>>
+
+/** What an input holds for one question before it is checked: text, a picked option set, or yes and no. */
+export type MyWeekAnswerInput = string | boolean | string[]
+
+/** Answers as the member typed them, keyed by {@link answerDraftKey} and then by question ID. */
+export type MyWeekAnswerDrafts = Readonly<Record<string, Readonly<Record<string, MyWeekAnswerInput>>>>
+
+/** The answers a press of submit would send for one Project, or why they cannot be sent. */
+export type MyWeekAnswerCheck =
+  | {
+      /** The answers pass the form's checks. */
+      ok: true
+      /** Answers to send; absent when nothing was answered. */
+      input?: WeeklyReportProjectAnswersInput
+    }
+  | {
+      /** An answer is missing or does not fit its question. */
+      ok: false
+      /** Problem, in English, from the shared contract check. */
+      message: string
+    }
+
+/**
+ * Builds the key one Project's answers are kept under.
+ *
+ * @param teamId - Team of the Project.
+ * @param projectId - Project ID.
+ * @returns The key.
+ */
+export function answerDraftKey(teamId: string, projectId: string): string {
+  return `${teamId}\u0000${projectId}`
+}
+
+/**
+ * Turns what the inputs hold into answer values: a number question's text becomes a number, and
+ * an empty text stays empty so the shared check treats it as unanswered.
+ *
+ * @param fields - Questions of the form.
+ * @param draft - Inputs of the Project.
+ * @returns Values for the shared check.
+ */
+function toAnswerValues(fields: readonly WeeklyReportFormField[], draft: Readonly<Record<string, MyWeekAnswerInput>>): Record<string, unknown> {
+  const values: Record<string, unknown> = {}
+  for (const field of fields) {
+    const value = draft[field.fieldId]
+    if (value === undefined) continue
+    // A number typed as text is read as a number; text that is not one fails the check.
+    values[field.fieldId] = field.kind === 'number' && typeof value === 'string' && value.trim() !== '' && Number.isFinite(Number(value))
+      ? Number(value)
+      : value
+  }
+  return values
+}
+
+/**
+ * Reads the inputs of one Project: what the member typed on this page, otherwise the answers the
+ * Team holds for the same form version, so a submitted week opens with its answers.
+ *
+ * @param teamId - Team of the Project.
+ * @param form - Form in force for the week.
+ * @param drafts - Answers as typed.
+ * @param stored - Answers of the Team's latest submitted version.
+ * @returns Inputs keyed by question ID.
+ */
+export function readMyWeekAnswerInputs(
+  teamId: string,
+  form: ProjectWeeklyReportForm,
+  drafts: MyWeekAnswerDrafts,
+  stored: readonly WeeklyReportProjectAnswers[] = [],
+): Readonly<Record<string, MyWeekAnswerInput>> {
+  const typed = drafts[answerDraftKey(teamId, form.projectId)]
+  if (typed) return typed
+  const kept = stored.find((answers) => answers.projectId === form.projectId && answers.formVersion === form.version)
+  if (!kept) return {}
+  // A number shows in its text input as text.
+  return Object.fromEntries(Object.entries(kept.values).map(([fieldId, value]) => [fieldId, typeof value === 'number' ? String(value) : value]))
+}
+
+/**
+ * Checks one Project's answers against its form, as the server will.
+ *
+ * @param teamId - Team of the Project.
+ * @param form - Form in force for the week.
+ * @param drafts - Answers as typed.
+ * @param stored - Answers of the Team's latest submitted version.
+ * @returns The answers to send, or the first problem.
+ */
+export function checkMyWeekAnswers(
+  teamId: string,
+  form: ProjectWeeklyReportForm,
+  drafts: MyWeekAnswerDrafts,
+  stored: readonly WeeklyReportProjectAnswers[] = [],
+): MyWeekAnswerCheck {
+  const values = toAnswerValues(form.fields, readMyWeekAnswerInputs(teamId, form, drafts, stored))
+  const parsed = parseWeeklyReportAnswerValues(form.fields, values)
+  if (!parsed.ok) return { ok: false, message: parsed.message }
+  if (Object.keys(parsed.value).length === 0) return { ok: true }
+  return { ok: true, input: { projectId: form.projectId, formVersion: form.version, values: parsed.value } }
+}
+
+/**
+ * Tells whether stored answers say the same as the answers a submission would send.
+ *
+ * @param stored - Answers the Team holds in its latest version.
+ * @param sent - Answers the submission would send, already checked.
+ * @returns Whether both hold the same Projects, form versions, and values.
+ */
+export function sameProjectAnswers(
+  stored: readonly WeeklyReportProjectAnswers[],
+  sent: readonly WeeklyReportProjectAnswersInput[],
+): boolean {
+  if (stored.length !== sent.length) return false
+  const byProject = new Map(stored.map((answers) => [answers.projectId, answers]))
+  return sent.every((answers) => {
+    const kept = byProject.get(answers.projectId)
+    return kept !== undefined && kept.formVersion === answers.formVersion && answerText(kept.values) === answerText(answers.values)
+  })
+}
+
+/**
+ * Writes answers as order-free text, so stored and sent answers compare by value.
+ *
+ * @param values - Answers keyed by question ID.
+ * @returns Comparable text.
+ */
+function answerText(values: WeeklyReportAnswerValues | Record<string, unknown>): string {
+  return JSON.stringify(Object.keys(values).sort().map((key) => [key, values[key]]))
+}
+
+/** Why one answer cannot be sent: a required question left empty, or an answer that does not fit. */
+export type MyWeekAnswerProblem = 'missing' | 'invalid'
+
+/**
+ * Checks each question of one Project on its own, so the page can mark the question to fix.
+ *
+ * @param form - Form in force for the week.
+ * @param inputs - Inputs of the Project, as {@link readMyWeekAnswerInputs} reads them.
+ * @returns Problem per question ID; a question that may be sent is absent.
+ */
+export function readMyWeekAnswerProblems(
+  form: ProjectWeeklyReportForm,
+  inputs: Readonly<Record<string, MyWeekAnswerInput>>,
+): Readonly<Record<string, MyWeekAnswerProblem>> {
+  const problems: Record<string, MyWeekAnswerProblem> = {}
+  for (const field of form.fields) {
+    const parsed = parseWeeklyReportAnswerValues([field], toAnswerValues([field], inputs))
+    if (parsed.ok) continue
+    problems[field.fieldId] = isEmptyInput(inputs[field.fieldId]) ? 'missing' : 'invalid'
+  }
+  return problems
+}
+
+/**
+ * Tells whether an input holds nothing, the way the shared check reads an unanswered question.
+ *
+ * @param value - Input of one question.
+ * @returns Whether the question is unanswered.
+ */
+function isEmptyInput(value: MyWeekAnswerInput | undefined): boolean {
+  if (value === undefined) return true
+  if (typeof value === 'string') return value.trim() === ''
+  return Array.isArray(value) && value.length === 0
+}
