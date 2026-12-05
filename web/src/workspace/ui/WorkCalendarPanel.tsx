@@ -71,6 +71,11 @@ export type WorkCalendarPanelProps = {
   result: WorkCalendarChangeResult | undefined
   /** Whether a preview or save is running. */
   isBusy: boolean
+  /**
+   * Whether the loaded calendar may be out of date, because it is being read again or the last read
+   * failed; editing, previewing, and saving wait until it is current.
+   */
+  isStale?: boolean
   /** Translator. */
   t: (key: MessageKey) => string
   /** Picks another calendar. */
@@ -93,9 +98,9 @@ export type WorkCalendarPanelProps = {
  * @returns The calendar panel.
  */
 export function WorkCalendarPanel(props: WorkCalendarPanelProps) {
-  const { calendar, draft, impact, isBusy, result, t } = props
+  const { calendar, draft, impact, isBusy, isStale = false, result, t } = props
   const [holidayDraft, setHolidayDraft] = useState('')
-  const readOnly = !calendar?.canManage || isBusy
+  const readOnly = !calendar?.canManage || isBusy || isStale
 
   /** Adds the drafted day off and clears the input. */
   function addHoliday() {
@@ -267,7 +272,7 @@ export function WorkCalendarPanel(props: WorkCalendarPanelProps) {
               <button
                 className="workbench-button-secondary"
                 data-testid="work-calendar-preview"
-                disabled={isBusy}
+                disabled={isBusy || isStale}
                 onClick={props.onPreview}
                 type="button"
               >
@@ -276,7 +281,7 @@ export function WorkCalendarPanel(props: WorkCalendarPanelProps) {
               <button
                 className="workbench-button-primary"
                 data-testid="work-calendar-save"
-                disabled={isBusy || !impact}
+                disabled={isBusy || isStale || !impact}
                 onClick={props.onSave}
                 type="button"
               >

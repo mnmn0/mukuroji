@@ -78,12 +78,15 @@ export function WorkCalendarPanelContainer({ accessToken, locale, teams }: WorkC
     JSON.stringify(workspaceCalendarRules(workspaceCalendar.settings)),
   ].join('@')
   const [previewedTarget, setPreviewedTarget] = useState<string>()
+  // While the calendar is read again, or after that read failed, its inherited weekdays may still be
+  // the ones from before a Workspace save, so nothing is edited or saved from them meanwhile.
+  const isStale = query.isValidating || query.error !== undefined
   const workspaceCalendarErrorKey = workspaceCalendarErrorMessageKey(workspaceCalendar)
   const impact = previewedTarget === previewTarget ? change.impact : undefined
 
   /** Previews the drafted change. */
   function preview() {
-    if (!teamId || !draft) return
+    if (!teamId || !draft || isStale) return
     setPreviewedTarget(previewTarget)
     void change.preview(teamId, {
       ...(projectId ? { projectId } : {}),
@@ -94,7 +97,7 @@ export function WorkCalendarPanelContainer({ accessToken, locale, teams }: WorkC
 
   /** Saves the previewed change and applies it to the Work Items that follow the calendar. */
   async function save() {
-    if (!teamId || !draft || !impact) return
+    if (!teamId || !draft || !impact || isStale) return
     const saved = await change.save(teamId, {
       ...(projectId ? { projectId } : {}),
       overrides: toWorkCalendarOverrides(draft),
@@ -114,9 +117,8 @@ export function WorkCalendarPanelContainer({ accessToken, locale, teams }: WorkC
           ? t(readWorkCalendarErrorKey(query.error))
           : workspaceCalendarErrorKey ? t(workspaceCalendarErrorKey) : undefined}
       impact={impact}
-      // While the calendar is read again, its inherited weekdays may still be the ones from before a
-      // Workspace save, so nothing can be edited or saved from them until the read finishes.
-      isBusy={change.isBusy || query.isValidating}
+      isBusy={change.isBusy}
+      isStale={isStale}
       isLoading={query.isLoading}
       onDraftChange={(value) => {
         if (!scope || !calendar) return

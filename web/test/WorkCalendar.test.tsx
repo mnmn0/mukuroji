@@ -145,6 +145,14 @@ describe('Team and Project calendars', () => {
       <WorkCalendarPanel {...props} calendar={{ ...teamResponse, canManage: false }} impact={undefined} />,
     )
     expect(readOnly).toContain(t('workspace.workCalendar.readOnly'))
+
+    // A calendar that is being read again, or whose last read failed, may still carry the inherited
+    // weekdays from before a Workspace save, so it cannot be edited, previewed, or saved.
+    const stale = renderToStaticMarkup(<WorkCalendarPanel {...props} isStale />)
+    expect(stale).toMatch(/data-testid="work-calendar-inherit-weekdays"[^>]*disabled=""/)
+    expect(stale).toMatch(/data-testid="work-calendar-preview"[^>]*disabled=""/)
+    expect(stale).toMatch(/data-testid="work-calendar-save"[^>]*disabled=""/)
+    expect(markup).not.toMatch(/data-testid="work-calendar-preview"[^>]*disabled=""/)
   })
 
   test('keeps a Work Item on the shared calendar through ordinary schedule edits', () => {
