@@ -78,10 +78,11 @@ export function WorkCalendarPanelContainer({ accessToken, locale, teams }: WorkC
     JSON.stringify(workspaceCalendarRules(workspaceCalendar.settings)),
   ].join('@')
   const [previewedTarget, setPreviewedTarget] = useState<string>()
-  // While the calendar is read again, or after that read or the Workspace calendar settings read
-  // failed, its inherited weekdays and the preview's Workspace rules may be out of date, so nothing is
-  // edited, previewed, or saved from them meanwhile.
-  const isStale = query.isValidating || query.error !== undefined || workspaceCalendar.error !== undefined
+  // While the calendar is read again, before the Workspace calendar settings are first read, or after
+  // either read failed, its inherited weekdays and the preview's Workspace rules may be missing or out
+  // of date, so nothing is edited, previewed, or saved from them meanwhile.
+  const isStale = query.isValidating || query.error !== undefined ||
+    workspaceCalendar.settings === undefined || workspaceCalendar.error !== undefined
   const impact = previewedTarget === previewTarget ? change.impact : undefined
 
   /** Previews the drafted change. */
@@ -128,10 +129,12 @@ export function WorkCalendarPanelContainer({ accessToken, locale, teams }: WorkC
       onPreview={preview}
       onRetry={() => {
         change.reset()
+        if (workspaceCalendar.error) workspaceCalendar.retry()
+        // When only the Workspace settings failed, the calendar and the draft made from it still stand.
+        if (workspaceCalendar.error && query.error === undefined) return
         // Reloading starts again from the stored calendar, so a later save uses its new revision.
         setDraftState(undefined)
         void query.mutate()
-        if (workspaceCalendar.error) workspaceCalendar.retry()
       }}
       onSave={() => void save()}
       onScopeChange={(value) => {

@@ -12598,12 +12598,17 @@ test.describe('authenticated task page', () => {
     await page.route('**/automation/management-scopes', (route) =>
       route.fulfill({ json: { workspace: false, teamIds } }))
 
-    await page.goto('/settings')
     const teamSection = page.getByTestId('settings-section-nav').getByTestId('settings-section-team')
+    // The badge waits for the scopes, so each check runs only after they were answered.
+    const noScopes = page.waitForResponse('**/automation/management-scopes')
+    await page.goto('/settings')
+    await noScopes
     await expect(teamSection).toContainText('見るだけ')
 
     teamIds = ['core-team']
+    const delegatedScopes = page.waitForResponse('**/automation/management-scopes')
     await page.reload()
+    await delegatedScopes
     await expect(page.getByTestId('team-automation')).toBeVisible()
     await expect(teamSection).not.toContainText('見るだけ')
   })

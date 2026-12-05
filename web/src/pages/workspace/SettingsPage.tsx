@@ -78,8 +78,10 @@ export function SettingsPage() {
     workspaceConfiguration: workspace.canManageWorkspaceConfiguration,
     softwareFactory: workspace.softwareFactoryEnabled,
     teamManagement: workspace.canManageTeams,
-    teamAutomationManagement: automationScopes.data !== undefined &&
-      (automationScopes.data.workspace || automationScopes.data.teamIds.length > 0),
+    // Unknown until the scopes are read; a failed read is not taken as having none.
+    teamAutomationManagement: automationScopes.data
+      ? automationScopes.data.workspace || automationScopes.data.teamIds.length > 0
+      : undefined,
     workspaceTimePeriods: workspace.canManageWorkspaceTimePeriods,
   })
   const personalGroup = findSettingsGroup(groups, 'personal')
@@ -361,8 +363,11 @@ type SettingsPanelAvailability = {
   softwareFactory: boolean
   /** Whether the member manages Teams, which shows the Team profile panel and makes the Team group editable. */
   teamManagement: boolean
-  /** Whether the member changes Automation for at least one Team, which also makes the Team group editable. */
-  teamAutomationManagement: boolean
+  /**
+   * Whether the member changes Automation for at least one Team, which also makes the Team group
+   * editable; undefined while that is not known, when the group is not marked read only.
+   */
+  teamAutomationManagement: boolean | undefined
   /** Whether the member closes months for every Team. */
   workspaceTimePeriods: boolean
 }
@@ -404,7 +409,7 @@ function listSettingsGroups(available: SettingsPanelAvailability): SettingsGroup
       section: 'team',
       // Saving Team settings needs Team management or delegated Team Automation management; being
       // able to write Work Items is not enough.
-      readOnly: !available.teamManagement && !available.teamAutomationManagement,
+      readOnly: !available.teamManagement && available.teamAutomationManagement === false,
       panels: keep([
         available.teamManagement && 'team-profile',
         'work-item-configuration',
