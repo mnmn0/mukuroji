@@ -371,6 +371,12 @@ type SettingsPanelAvailability = {
  */
 function listSettingsGroups(available: SettingsPanelAvailability): SettingsGroup[] {
   const signedIn = available.accessToken
+  /**
+   * Drops the panels that are not available.
+   *
+   * @param panels - Panels, with `false` for those left out.
+   * @returns The available panels in order.
+   */
   const keep = (panels: Array<SettingsPanelId | false>) => panels.filter((panel) => panel !== false)
   const groups: SettingsGroup[] = [{
     section: 'personal',

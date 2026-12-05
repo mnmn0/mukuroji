@@ -265,7 +265,19 @@ export function AutomationManagementPanel({
   const pendingTabFocus = useRef<AutomationManagementTab | undefined>(undefined)
   // The settings page shows the Team and Workspace panels together, so tab IDs are per instance.
   const idPrefix = useId()
+  /**
+   * Builds the element ID of a tab button in this panel instance.
+   *
+   * @param tab - Tab whose button is named.
+   * @returns ID unique on the page.
+   */
   const tabId = (tab: AutomationManagementTab) => `${idPrefix}automation-tab-${tab}`
+  /**
+   * Builds the element ID of a tab panel in this panel instance.
+   *
+   * @param tab - Tab whose panel is named.
+   * @returns ID unique on the page.
+   */
   const tabPanelId = (tab: AutomationManagementTab) => `${idPrefix}automation-panel-${tab}`
   const visibleTabs = canViewWebhooks
     ? automationManagementTabs

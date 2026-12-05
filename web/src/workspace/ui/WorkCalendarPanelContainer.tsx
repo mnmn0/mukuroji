@@ -1,3 +1,4 @@
+import type { WorkspaceCalendarSettingsResponse } from '@mukuroji/contracts'
 import { useMemo, useState } from 'react'
 import { createTranslator, type Locale, type MessageKey } from '../../shared/i18n/i18n'
 import { readWorkCalendarErrorKey, useWorkCalendarChange } from '../mutations/useWorkCalendarChange'
@@ -7,6 +8,7 @@ import {
   type WorkCalendarDraft,
 } from '../model/workCalendarDraft'
 import { useWorkCalendar } from '../queries/useWorkCalendar'
+import { useWorkspaceCalendarSettings } from '../queries/useWorkspaceCalendarSettings'
 import { WorkCalendarPanel, type WorkCalendarScopeOption } from './WorkCalendarPanel'
 
 /** Team as listed in the Workspace directory. */
@@ -57,6 +59,7 @@ export function WorkCalendarPanelContainer({ accessToken, locale, teams }: WorkC
   const scope = scopeOptions.find((option) => option.value === selectedScope) ?? scopeOptions[0]
   const [teamId, projectId] = splitScope(scope?.value)
   const query = useWorkCalendar(accessToken, teamId, projectId)
+  const workspaceCalendar = useWorkspaceCalendarSettings(accessToken)
   const [draftState, setDraftState] = useState<DraftState>()
   const change = useWorkCalendarChange(accessToken, () => query.mutate())
   const calendar = query.data
@@ -66,7 +69,14 @@ export function WorkCalendarPanelContainer({ accessToken, locale, teams }: WorkC
   // A preview stands only for the calendar, revision and inherited rules it was made from: a scope
   // that falls back to another Team, a reloaded revision under an unedited draft, or a Workspace
   // calendar saved on the same page since then hides it and blocks the save until a new preview.
-  const previewTarget = `${scope?.value ?? ''}@${baseRevision}@${JSON.stringify(calendar?.inheritedPolicy ?? null)}`
+  const previewTarget = [
+    scope?.value ?? '',
+    baseRevision,
+    JSON.stringify(calendar?.inheritedPolicy ?? null),
+    // A Workspace save writes its settings here at once, so the preview is dropped even before the
+    // calendar is read again.
+    JSON.stringify(workspaceCalendarRules(workspaceCalendar.settings)),
+  ].join('@')
   const [previewedTarget, setPreviewedTarget] = useState<string>()
   const impact = previewedTarget === previewTarget ? change.impact : undefined
 
@@ -161,4 +171,16 @@ function splitScope(value: string | undefined): [string | undefined, string | un
   if (!value) return [undefined, undefined]
   const separator = value.indexOf('/')
   return separator < 0 ? [value, undefined] : [value.slice(0, separator), value.slice(separator + 1)]
+}
+
+/**
+ * Picks the Workspace calendar rules that Team and Project calendars can inherit.
+ *
+ * @param settings - Workspace calendar settings, once loaded.
+ * @returns The working weekdays, days off and public holiday calendar, or null before loading.
+ */
+function workspaceCalendarRules(settings: WorkspaceCalendarSettingsResponse | undefined) {
+  return settings
+    ? { workingWeekdays: settings.workingWeekdays, holidays: settings.holidays, publicHolidays: settings.publicHolidays }
+    : null
 }

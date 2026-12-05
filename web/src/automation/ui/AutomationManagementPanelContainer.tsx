@@ -193,7 +193,8 @@ export function AutomationManagementPanelContainer({
 
   return (
     <AutomationManagementPanel
-      busyOperation={busyOperation}
+      // A page of older runs can still be loading after the click that started it has returned.
+      busyOperation={busyOperation ?? (history.isLoadingMore ? 'execution:load-more' : undefined)}
       errorMessage={error
         ? readErrorMessage(error, t('automation.error.load'))
         : mutationErrorMessage ?? (history.error ? readErrorMessage(history.error, t('automation.error.load')) : undefined)}

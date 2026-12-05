@@ -1,5 +1,5 @@
 import type { AutomationExecution } from '@mukuroji/contracts'
-import { useMemo } from 'react'
+import { useMemo, useState } from 'react'
 import useSWRInfinite from 'swr/infinite'
 import {
   loadOwnedAutomationExecutions,
@@ -27,9 +27,11 @@ export type OwnedAutomationExecutionHistory = {
   hasMore: boolean
   /** Failure of the latest page read, if any. */
   error: unknown
+  /** Whether a page of older runs is being read. */
+  isLoadingMore: boolean
   /** Reads the next page of older runs. */
   loadMore: () => Promise<void>
-  /** Forgets the loaded pages; a page still loading is discarded when it arrives. */
+  /** Forgets the loaded pages; a page still loading is not shown when it arrives. */
   reset: () => void
 }
 
@@ -37,7 +39,7 @@ export type OwnedAutomationExecutionHistory = {
  * Loads a Team's older Automation runs on request, continuing after the first page.
  *
  * The pages live in their own cache entry, so refreshing the management data never competes with
- * them. A reset clears the entry, and SWR drops a page that was requested before the reset.
+ * them. A reset moves to new cache keys, so pages read or still loading before it are not shown.
  *
  * @param accessToken - Automation API access token.
  * @param ownerTeamId - Team whose runs are read; nothing is read without it.
@@ -49,15 +51,19 @@ export function useOwnedAutomationExecutionHistory(
   ownerTeamId: string | undefined,
   firstPageCursor: string | undefined,
 ): OwnedAutomationExecutionHistory {
-  const { data, error, mutate, setSize } = useSWRInfinite<OwnedAutomationExecutionPage>(
+  // Each reset starts a new generation, so pages read before it are never reused or shown again.
+  const [generation, setGeneration] = useState(0)
+  const { data, error, isValidating, setSize } = useSWRInfinite<OwnedAutomationExecutionPage>(
     (index, previous: OwnedAutomationExecutionPage | null) => {
       if (!ownerTeamId || !firstPageCursor) return null
-      if (index === 0) return [ownedExecutionHistoryKeyPrefix, accessToken, ownerTeamId, firstPageCursor]
+      if (index === 0) {
+        return [ownedExecutionHistoryKeyPrefix, accessToken, ownerTeamId, generation, firstPageCursor]
+      }
       return previous?.nextCursor
-        ? [ownedExecutionHistoryKeyPrefix, accessToken, ownerTeamId, previous.nextCursor]
+        ? [ownedExecutionHistoryKeyPrefix, accessToken, ownerTeamId, generation, previous.nextCursor]
         : null
     },
-    ([, token, teamId, cursor]: readonly [string, string, string, string]) =>
+    ([, token, teamId, , cursor]: readonly [string, string, string, number, string]) =>
       loadOwnedAutomationExecutions(token, teamId, cursor),
     ownedExecutionHistoryQueryConfig,
   )
@@ -68,12 +74,13 @@ export function useOwnedAutomationExecutionHistory(
     executions,
     hasMore: lastPage ? Boolean(lastPage.nextCursor) : Boolean(firstPageCursor),
     error,
+    isLoadingMore: isValidating,
     // Counting from the loaded pages lets a failed read be tried again instead of skipped.
     loadMore: async () => {
       await setSize(pages.length + 1)
     },
     reset: () => {
-      void mutate(undefined, { revalidate: false })
+      setGeneration((current) => current + 1)
       void setSize(0)
     },
   }
