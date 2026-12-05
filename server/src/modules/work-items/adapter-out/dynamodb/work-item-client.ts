@@ -1686,6 +1686,22 @@ export type TeamIssuesClient = {
     options?: TeamIssueDetailReadOptions,
   ): Promise<TeamIssueDetailResponse>
   /**
+   * Returns the Work Item an earlier create with the same deterministic ID already stored, so a
+   * retry gets it back before the current settings are validated again.
+   *
+   * @param directoryId - Workspace directory that owns the Team partition.
+   * @param teamId - Team the create targets.
+   * @param issueId - Deterministic Work Item ID derived from the Idempotency-Key.
+   * @param requestDigest - Digest of the create body sent with that key.
+   * @returns The stored Work Item, or undefined when no create with that ID was stored.
+   */
+  findIdempotentTeamIssueCreate?(
+    directoryId: string,
+    teamId: string,
+    issueId: string,
+    requestDigest: string,
+  ): Promise<CreateTeamIssueResponse | undefined>
+  /**
    * DynamoDB に team issue を作成します。
    */
   createTeamIssue(
@@ -2782,7 +2798,7 @@ export class DynamoDbTeamIssuesClient {
       (idempotentIssueId === undefined) !==
         (idempotentRequestDigest === undefined) ||
       (idempotentIssueId !== undefined &&
-      !/^(?:api|import|triage)-[a-f0-9]{48}$/u.test(idempotentIssueId)) ||
+      !/^(?:api|import|triage|web)-[a-f0-9]{48}$/u.test(idempotentIssueId)) ||
       (idempotentRequestDigest !== undefined &&
         !/^[a-f0-9]{64}$/u.test(idempotentRequestDigest))
     ) {
@@ -3112,26 +3128,13 @@ export class DynamoDbTeamIssuesClient {
         hasTransactionConditionalFailure(error)
       ) {
         if (idempotentIssueId && idempotentRequestDigest) {
-          try {
-            const existing = await this.getRequiredTeamIssueItem(
-              directoryId,
-              teamId,
-              idempotentIssueId,
-              true,
-            )
-            if (existing.importRequestDigest === idempotentRequestDigest) {
-              return {
-                issue: toTeamIssueResponseItem(existing),
-              } satisfies CreateTeamIssueResponse
-            }
-            throw new ProjectDataError(
-              409,
-              'IdempotentWorkItemCreateConflict',
-              'The deterministic Work Item ID belongs to another request.',
-            )
-          } catch (readError) {
-            if (!isTeamIssueNotFoundError(readError)) throw readError
-          }
+          const replayed = await this.findIdempotentTeamIssueCreate(
+            directoryId,
+            teamId,
+            idempotentIssueId,
+            idempotentRequestDigest,
+          )
+          if (replayed) return replayed
         }
         if (sourceRequestId) {
           const existingSourceIssue = await this.findTeamIssueItem(
@@ -4564,6 +4567,35 @@ export class DynamoDbTeamIssuesClient {
       throw new ProjectDataError(503, 'InvalidTeamIssue', 'Team issue item is missing or invalid.')
     }
     return (Math.floor(highest / 10) + 1) * 10
+  }
+
+  /**
+   * Returns the Work Item an earlier create with the same deterministic ID already stored.
+   *
+   * @param directoryId - Workspace directory that owns the Team partition.
+   * @param teamId - Team the create targets.
+   * @param issueId - Deterministic Work Item ID derived from the Idempotency-Key.
+   * @param requestDigest - Digest of the create body sent with that key.
+   * @returns The stored Work Item, or undefined when no create with that ID was stored.
+   * @throws ProjectDataError 409 when the stored Work Item came from a different body.
+   */
+  async findIdempotentTeamIssueCreate(
+    directoryId: string,
+    teamId: string,
+    issueId: string,
+    requestDigest: string,
+  ): Promise<CreateTeamIssueResponse | undefined> {
+    await this.ensureLocalTables()
+    const existing = await this.findTeamIssueItem(directoryId, teamId, issueId)
+    if (!existing) return undefined
+    if (existing.importRequestDigest === requestDigest) {
+      return { issue: toTeamIssueResponseItem(existing) } satisfies CreateTeamIssueResponse
+    }
+    throw new ProjectDataError(
+      409,
+      'IdempotentWorkItemCreateConflict',
+      'The deterministic Work Item ID belongs to another request.',
+    )
   }
 
   private async getRequiredTeamIssueItem(

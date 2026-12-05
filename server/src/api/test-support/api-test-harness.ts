@@ -88,6 +88,7 @@ import {
   deriveWorkItemScheduleDueDate,
   isWorkItemSchedule,
   type CreateTeamIssueRequestBody,
+  type CreateTeamIssueResponse,
   type SortedWorkItemPage,
   type SortedWorkItemPageReadOptions,
   type TeamIssueResponseItem,
@@ -908,6 +909,8 @@ function createTeamIssuesFake(
     getTeamIssuePage: unsupported,
     getProjectIssuePage: unsupported,
     getTeamIssueDetail: unsupported,
+    // No earlier create is stored unless a test overrides this.
+    findIdempotentTeamIssueCreate: async () => undefined,
     createTeamIssue: unsupported,
     updateTeamIssue: unsupported,
     updateTeamIssueSchedules: unsupported,
@@ -1608,6 +1611,13 @@ function configureFakeProjectClients(
     teamWorkItemKeyPrefixes?: Record<string, TeamWorkItemKeyPrefixState>
     /** Canonical Work Item create transaction 直前の競合を再現する hook です。 */
     issueCreateHook?: (input: CreateTeamIssueRequestBody) => Promise<void> | void
+    /** Work Item an earlier create stored under a deterministic ID, returned to a retry. */
+    idempotentCreateReplay?: (input: {
+      /** Deterministic Work Item ID derived from the Idempotency-Key. */
+      issueId: string
+      /** Digest of the retried create body. */
+      requestDigest: string
+    }) => CreateTeamIssueResponse | undefined
     /** Canonical Work Item update transaction 直前の認可競合を再現する hook です。 */
     issueUpdateHook?: (input: {
       /** Application-level authorization generations supplied to the adapter. */
@@ -3388,6 +3398,9 @@ function configureFakeProjectClients(
             },
           ],
         }
+      },
+      async findIdempotentTeamIssueCreate(_directoryId, _teamId, issueId, requestDigest) {
+        return options.idempotentCreateReplay?.({ issueId, requestDigest })
       },
       async createTeamIssue(directoryId, teamId, input, actorUserId) {
         await options.issueCreateHook?.(input)

@@ -4867,6 +4867,28 @@ export function registerWorkItemsRoutes(routeApp: Hono): void {
       }
       // Built from public fields only; the raw body never reaches the adapter input.
       const requestBody = readPublicWorkItemCreateBody(rawRequestBody)
+      const idempotentCreate = createWebWorkItemCreateIdentity(
+        principal.directoryId,
+        principal.userKey,
+        c.req.header('Idempotency-Key')?.trim(),
+        teamId,
+        requestBody,
+      )
+      // A retry returns the Work Item its first send stored before the Team's current settings
+      // are checked again, because those settings (an archived type, a closed Project) may have
+      // changed since that Work Item was made.
+      const replayed = idempotentCreate
+        ? await workItemDependencies.teamIssues.findIdempotentTeamIssueCreate?.(
+            principal.directoryId,
+            teamId,
+            idempotentCreate.issueId,
+            idempotentCreate.requestDigest,
+          )
+        : undefined
+      if (replayed) {
+        requireAssignedProjectPermission(principal, context, replayed.issue.assignedProjectId, 'viewer')
+        return c.json(await hydrateCreateTeamIssueResponse(replayed, principal.directoryId), 201)
+      }
       const normalizedBody = normalizeTeamIssueInput(
         requestBody,
         context.team,
@@ -4913,21 +4935,29 @@ export function registerWorkItemsRoutes(routeApp: Hono): void {
         [],
       )
       const acceptanceCriteria = readNewWorkItemAcceptanceCriteria(configuredBody.acceptanceCriteria)
-      const response = await hydrateCreateTeamIssueResponse(
-        await workItemDependencies.teamIssues.createTeamIssue(
-          principal.directoryId,
-          teamId,
-          {
-            ...configuredBody,
-            assigneeUserId,
-            ...withContributorAssignmentChange(configuredBody, contributorChange),
-            acceptanceCriteria,
-            ...newWorkItemProjectFence,
-          },
-          principal.userKey,
-          createApiMutationContext(c, principal, { teamId, ...configuredBody }),
-        ), principal.directoryId,
+      const created = await workItemDependencies.teamIssues.createTeamIssue(
+        principal.directoryId,
+        teamId,
+        {
+          ...configuredBody,
+          assigneeUserId,
+          ...withContributorAssignmentChange(configuredBody, contributorChange),
+          acceptanceCriteria,
+          ...(idempotentCreate
+            ? {
+                idempotentIssueId: idempotentCreate.issueId,
+                idempotentRequestDigest: idempotentCreate.requestDigest,
+              }
+            : {}),
+          ...newWorkItemProjectFence,
+        },
+        principal.userKey,
+        createApiMutationContext(c, principal, { teamId, ...configuredBody }),
       )
+      // A retry with the same Idempotency-Key returns the Work Item as stored now, which may have
+      // moved to a Project the member can no longer read since it was created.
+      requireAssignedProjectPermission(principal, context, created.issue.assignedProjectId, 'viewer')
+      const response = await hydrateCreateTeamIssueResponse(created, principal.directoryId)
       await projectWorkItemSearchDocumentBestEffort(
         principal.directoryId,
         response.issue,
@@ -6317,4 +6347,43 @@ export function registerWorkItemsRoutes(routeApp: Hono): void {
       return toProjectDataErrorResponse(c, error)
     }
   })
+}
+
+/**
+ * Deterministic identity of a Work Item create sent from the Web app with an Idempotency-Key.
+ */
+type WebWorkItemCreateIdentity = {
+  /** Work Item ID that the same key, actor and Team always create. */
+  issueId: string
+  /** Digest of the request, so a retry with another body under the same key is refused. */
+  requestDigest: string
+}
+
+/**
+ * Derives the Work Item ID and request digest of a create retried with the same Idempotency-Key.
+ *
+ * A retry after a lost response then finds the Work Item the first request created and
+ * returns it, instead of failing on the audit event the first request already wrote.
+ *
+ * @param workspaceId - Workspace of the signed-in member.
+ * @param actorUserId - Member who creates the Work Item.
+ * @param idempotencyKey - Idempotency-Key header; without one, creates are not replayable.
+ * @param teamId - Team that owns the Work Item.
+ * @param input - Public create fields as the client sent them.
+ * @returns The identity, or undefined when the request has no Idempotency-Key.
+ */
+function createWebWorkItemCreateIdentity(
+  workspaceId: string,
+  actorUserId: string,
+  idempotencyKey: string | undefined,
+  teamId: string,
+  input: unknown,
+): WebWorkItemCreateIdentity | undefined {
+  if (!idempotencyKey) return undefined
+  const requestIdentity = `web-work-item-v1\n${workspaceId}\n${actorUserId}\n${idempotencyKey}\n${teamId}`
+  const identityDigest = createHash('sha256').update(requestIdentity).digest('hex')
+  const requestDigest = createHash('sha256')
+    .update(`${requestIdentity}\n${stableDigestStringify(input)}`)
+    .digest('hex')
+  return { issueId: `web-${identityDigest.slice(0, 48)}`, requestDigest }
 }
