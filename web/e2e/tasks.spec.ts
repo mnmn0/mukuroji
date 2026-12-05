@@ -11997,6 +11997,66 @@ test.describe('authenticated task page', () => {
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true)
   })
 
+  test('Issue #869: 週の開始曜日が読み込みの間に変わったら、空の週を出さずに再試行で読み直す', async ({ page }) => {
+    // The Workspace week start changed to Sunday after the page read Monday from the settings.
+    let calendarReads = 0
+    const workloadReads: string[] = []
+    await page.route('**/api/workspace/calendar-settings', async (route) => {
+      calendarReads += 1
+      await route.fulfill({ json: { fiscalYearStartMonth: 4, weekStartDay: calendarReads === 1 ? 1 : 0 } })
+    })
+    await page.route(/.*\/api\/teams\/core-team\/workload(?:\?.*)?$/, async (route) => {
+      const url = new URL(route.request().url())
+      const fromDate = url.searchParams.get('from') ?? ''
+      workloadReads.push(fromDate)
+      const day = { enabled: true, minutes: 480 }
+      const off = { enabled: false, minutes: 0 }
+      await route.fulfill({
+        json: {
+          schemaVersion: 1, workspaceId: 'workspace-1', teamId: 'core-team', fromDate, toDate: url.searchParams.get('to') ?? '',
+          granularity: 'week',
+          weekStartDay: 0,
+          members: [{
+            memberId: 'demo@example.com', displayName: 'Demo User', role: 'Dev', skills: [], timeZone: 'Asia/Tokyo',
+            schedule: { monday: day, tuesday: day, wednesday: day, thursday: day, friday: day, saturday: off, sunday: off },
+            holidays: [], profileRevision: 1, timeOff: [], tentativeAssignmentCells: {}, absences: [],
+            cells: Array.from({ length: 6 }, (_, index) => {
+              const date = new Date(`${fromDate}T12:00:00Z`)
+              date.setUTCDate(date.getUTCDate() + index * 7)
+              const weekFrom = date.toISOString().slice(0, 10)
+              return {
+                fromDate: weekFrom, toDate: weekFrom, label: weekFrom, capacityMinutes: 2400, allocatedMinutes: 600,
+                tentativeAllocatedMinutes: 0, plannedEffortMinutes: 0, actualMinutes: 0, remainingEffortMinutes: 0,
+                utilizationPercent: 25, varianceMinutes: 1800, status: 'under',
+              }
+            }),
+            capacityMinutes: 14_400, allocatedMinutes: 3600, plannedEffortMinutes: 0, actualMinutes: 0, remainingEffortMinutes: 0, overloaded: false,
+          }],
+          requests: [], assignments: [], redactedAssignmentCount: 0, redactedRequestCount: 0, unassignedRequestMinutes: {},
+          revision: 1, generatedAt: '2026-12-01T00:00:00.000Z',
+          viewer: { memberId: 'demo@example.com', canManage: true },
+        },
+      })
+    })
+
+    await page.goto('/teams/core-team/members')
+    await expectWorkspaceRouteShell(page, 'コアチーム のメンバー')
+
+    const error = page.getByRole('alert').filter({ hasText: '負荷データを読み込めませんでした。' })
+    await expect(error).toBeVisible()
+    await expect(page.getByTestId('team-capacity-table')).toBeHidden()
+    // The mismatch is not read again on its own.
+    expect(workloadReads).toHaveLength(1)
+
+    await error.getByRole('button', { name: '再試行' }).click()
+    const table = page.getByTestId('team-capacity-table')
+    await expect(table.getByTestId('team-capacity-row').filter({ hasText: 'Demo User' })).toContainText('10 / 40h')
+    await expect(error).toBeHidden()
+    expect(calendarReads).toBe(2)
+    // After the settings are read again, the six weeks start on Sunday.
+    expect(workloadReads.some((fromDate) => new Date(`${fromDate}T12:00:00Z`).getUTCDay() === 0)).toBe(true)
+  })
+
   test('Issue #344: 登録簿を編集できない人には Work Item のリスクの登録を出さず、確認できないときは再読み込みを出す', async ({ page }) => {
     await page.route(/.*\/api\/teams\/core-team\/issues\/wireframe\/context-items(?:\?.*)?$/, async (route) => {
       if (route.request().method() !== 'GET') {
