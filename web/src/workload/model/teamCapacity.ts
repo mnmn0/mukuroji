@@ -46,6 +46,8 @@ export type CapacityWeekLoad = {
    * the viewer, such as confidential ones. Zero when unknown.
    */
   otherTeamsMinutes: number
+  /** Part of `otherTeamsMinutes` reserved by tentative assignments, so it does not count as confirmed. */
+  otherTeamsTentativeMinutes: number
   /** Time off that falls in the week. */
   timeOffMinutes: number
   /** Load state that decides the color of the week. */
@@ -101,8 +103,10 @@ export type CapacityImpact =
     toDate: string
     /** Working time the absence removes inside the shown weeks. */
     minutes: number
-    /** Indexes of the weeks that end up over capacity. */
+    /** Indexes of the weeks that end up over capacity, counting tentative work. */
     overWeekIndexes: number[]
+    /** Part of `overWeekIndexes` where confirmed work still fits and only tentative work goes over. */
+    overIfTentativeWeekIndexes: number[]
     /** Assignments of the member that overlap the absence and may need another owner. */
     assignments: ResourceAssignment[]
   }
@@ -119,7 +123,7 @@ export type CapacityImpact =
     toDate: string
     /** Planned time of the assignment. */
     minutes: number
-    /** Indexes of the weeks that would go over capacity when it is confirmed. */
+    /** Indexes of the weeks that confirming it pushes over capacity; weeks already over are left out. */
     overWeekIndexes: number[]
     /** The tentative assignment itself. */
     assignment: ResourceAssignment
@@ -179,7 +183,7 @@ export function createTeamCapacityOverview(
   return {
     weeks,
     rows,
-    roles: createRoleShortages(snapshot, weeks, loadsByMember, activeAssignments),
+    roles: createRoleShortages(snapshot, weeks, loadsByMember),
     impacts: createImpacts(snapshot.members, weeks, loadsByMember, activeAssignments),
     confirmedAssignments: activeAssignments
       .filter((assignment) =>
@@ -238,13 +242,23 @@ function toWeekLoad(cell: WorkloadCell | undefined, timeOffMinutes: number): Cap
   const confirmedMinutes = allocatedMinutes - tentativeMinutes
   // The Workspace total counts every active assignment, so the rest also holds this Team's hidden work.
   const otherTeamsMinutes = Math.max(0, (cell?.workspaceAllocatedMinutes ?? allocatedMinutes) - allocatedMinutes)
+  // Tentative work the viewer cannot see stays tentative, so it never makes confirmed work look over.
+  const otherTeamsTentativeMinutes = Math.min(
+    otherTeamsMinutes,
+    Math.max(0, (cell?.workspaceTentativeAllocatedMinutes ?? tentativeMinutes) - tentativeMinutes),
+  )
   return {
     capacityMinutes,
     confirmedMinutes,
     tentativeMinutes,
     otherTeamsMinutes,
+    otherTeamsTentativeMinutes,
     timeOffMinutes,
-    state: classifyLoad(capacityMinutes, confirmedMinutes + otherTeamsMinutes, tentativeMinutes),
+    state: classifyLoad(
+      capacityMinutes,
+      confirmedMinutes + otherTeamsMinutes - otherTeamsTentativeMinutes,
+      tentativeMinutes + otherTeamsTentativeMinutes,
+    ),
   }
 }
 
@@ -253,7 +267,7 @@ function toWeekLoad(cell: WorkloadCell | undefined, timeOffMinutes: number): Cap
  *
  * @param capacityMinutes - Working time left after time off.
  * @param confirmedMinutes - Confirmed work in all Teams.
- * @param tentativeMinutes - Tentative work in this Team.
+ * @param tentativeMinutes - Tentative work in all Teams.
  * @returns The state that decides the week's color.
  */
 function classifyLoad(capacityMinutes: number, confirmedMinutes: number, tentativeMinutes: number): CapacityLoadState {
@@ -338,14 +352,12 @@ function createRows(
  * @param snapshot - Snapshot with members and requests.
  * @param weeks - Week columns.
  * @param loadsByMember - Weekly loads of profiled members.
- * @param assignments - Assignments that are not canceled.
  * @returns Roles with a shortage first, then by name.
  */
 function createRoleShortages(
   snapshot: WorkloadSnapshot,
   weeks: readonly CapacityWeek[],
   loadsByMember: ReadonlyMap<string, CapacityWeekLoad[]>,
-  assignments: readonly ResourceAssignment[],
 ): RoleShortage[] {
   const roles = new Map<string, { role: string; memberCount: number; demand: number[]; free: number[] }>()
   /** Returns the totals of a role, adding an empty entry the first time. */
@@ -367,17 +379,11 @@ function createRoleShortages(
       entry.free[index] = (entry.free[index] ?? 0) + Math.max(0, load.capacityMinutes - used)
     }
   }
-  const assignedByRequest = new Map<string, number>()
-  for (const assignment of assignments) {
-    if (!assignment.requestId) continue
-    assignedByRequest.set(assignment.requestId, (assignedByRequest.get(assignment.requestId) ?? 0) + assignment.allocationMinutes)
-  }
   for (const request of snapshot.requests) {
     const role = request.role?.trim()
     if (!role || (request.status !== 'open' && request.status !== 'partially-filled')) continue
     // The server total also counts confidential assignments the viewer cannot see.
-    const unassigned = snapshot.unassignedRequestMinutes?.[request.id] ??
-      Math.max(0, request.requestedMinutes - (assignedByRequest.get(request.id) ?? 0))
+    const unassigned = snapshot.unassignedRequestMinutes[request.id] ?? 0
     if (unassigned === 0) continue
     const entry = roleEntry(role)
     const totalDays = countWorkloadCalendarDays(request.fromDate, request.toDate)
@@ -439,6 +445,8 @@ function createImpacts(
         minutes: absence.minutes,
         overWeekIndexes: weekIndexesOf(absence.fromDate, absence.toDate)
           .filter((index) => loads[index]?.state === 'over' || loads[index]?.state === 'over-if-tentative'),
+        overIfTentativeWeekIndexes: weekIndexesOf(absence.fromDate, absence.toDate)
+          .filter((index) => loads[index]?.state === 'over-if-tentative'),
         assignments: assignments.filter((assignment) =>
           assignment.memberId === member.memberId &&
           assignment.fromDate <= absence.toDate &&
@@ -464,10 +472,11 @@ function createImpacts(
         .filter((index) => {
           const load = loads[index]
           if (!load) return false
-          if (load.state === 'over') return true
           // Only this assignment is confirmed, so other tentative work in the week does not count.
           const share = Math.min(load.tentativeMinutes, weeklyShares[index] ?? 0)
-          return load.confirmedMinutes + load.otherTeamsMinutes + share > load.capacityMinutes
+          const confirmed = load.confirmedMinutes + load.otherTeamsMinutes - load.otherTeamsTentativeMinutes
+          // A week already over stays visible in the grid; here only weeks this assignment pushes over count.
+          return share > 0 && confirmed <= load.capacityMinutes && confirmed + share > load.capacityMinutes
         }),
       assignment,
     })

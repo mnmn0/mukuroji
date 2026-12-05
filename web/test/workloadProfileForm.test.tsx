@@ -17,6 +17,7 @@ function snapshotWithMondayOff(): WorkloadSnapshot {
     fromDate: '2026-08-03',
     toDate: '2026-08-14',
     granularity: 'day',
+    weekStartDay: 1,
     members: [{
       memberId: 'hana',
       skills: [],
@@ -48,6 +49,7 @@ function snapshotWithMondayOff(): WorkloadSnapshot {
     assignments: [],
     redactedAssignmentCount: 0,
     redactedRequestCount: 0,
+    unassignedRequestMinutes: {},
     revision: 1,
     generatedAt: '2026-08-02T00:00:00.000Z',
   }

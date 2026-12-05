@@ -107,11 +107,13 @@ function snapshot(fields: Partial<WorkloadSnapshot> = {}): WorkloadSnapshot {
     fromDate: firstWeek,
     toDate: '2027-01-17',
     granularity: 'week',
+    weekStartDay: 1,
     members: [],
     requests: [],
     assignments: [],
     redactedAssignmentCount: 0,
     redactedRequestCount: 0,
+    unassignedRequestMinutes: {},
     revision: 1,
     generatedAt: '2026-12-07T00:00:00.000Z',
     viewer: { memberId: 'mika', canManage: true },
@@ -145,6 +147,21 @@ describe('Team capacity overview', () => {
     expect(weeks[4]?.capacityMinutes).toBe(960)
   })
 
+  test('keeps tentative work in other Teams tentative', () => {
+    // 40h capacity, 30h confirmed here, and 15h tentative in another Team: confirmed work still fits.
+    const overview = createTeamCapacityOverview(snapshot({
+      members: [member('aoi', {
+        cells: weeklyCells({
+          0: { allocatedMinutes: 1800, workspaceAllocatedMinutes: 2700, workspaceTentativeAllocatedMinutes: 900 },
+        }),
+      })],
+    }), [])
+
+    const week = overview.rows[0]?.weeks?.[0]
+    expect(week?.state).toBe('over-if-tentative')
+    expect([week?.otherTeamsMinutes, week?.otherTeamsTentativeMinutes]).toEqual([900, 900])
+  })
+
   test('lists members without a schedule after the others', () => {
     const overview = createTeamCapacityOverview(
       snapshot({ members: [member('ren')] }),
@@ -169,9 +186,41 @@ describe('Team capacity overview', () => {
     }), [])
 
     const absence = overview.impacts.find((impact) => impact.kind === 'time-off')
-    expect(absence).toMatchObject({ fromDate: '2026-12-18', toDate: '2026-12-21', minutes: 720, overWeekIndexes: [1] })
+    expect(absence).toMatchObject({
+      fromDate: '2026-12-18', toDate: '2026-12-21', minutes: 720, overWeekIndexes: [1], overIfTentativeWeekIndexes: [],
+    })
     expect(absence?.kind === 'time-off' ? absence.assignments.map((item) => item.id) : []).toEqual(['a-1'])
     expect(overview.rows[0]?.weeks?.map((week) => week.timeOffMinutes)).toEqual([0, 480, 240, 0, 0, 0])
+  })
+
+  test('tells an absence week that is over only with tentative work', () => {
+    const overview = createTeamCapacityOverview(snapshot({
+      members: [member('aoi', {
+        absences: [{ fromDate: '2026-12-18', toDate: '2026-12-18', minutes: 480, days: [{ date: '2026-12-18', minutes: 480 }] }],
+        cells: weeklyCells({ 1: { capacityMinutes: 1920, allocatedMinutes: 2100, tentativeAllocatedMinutes: 300 } }),
+      })],
+    }), [])
+
+    expect(overview.impacts[0]).toMatchObject({ overWeekIndexes: [1], overIfTentativeWeekIndexes: [1] })
+  })
+
+  test('leaves out weeks a tentative assignment does not change', () => {
+    // The assignment starts on Saturday, so the server put none of it in the first week, which is already over.
+    const overview = createTeamCapacityOverview(snapshot({
+      members: [member('aoi', {
+        cells: weeklyCells({
+          1: { allocatedMinutes: 2500 },
+          2: { allocatedMinutes: 2500, tentativeAllocatedMinutes: 600 },
+        }),
+        tentativeAssignmentCells: { 't-1': [0, 0, 600, 0, 0, 0] },
+      })],
+      assignments: [assignment({
+        id: 't-1', memberId: 'aoi', status: 'tentative', fromDate: '2026-12-19', toDate: '2026-12-22', allocationMinutes: 600,
+      })],
+    }), [])
+
+    expect(overview.rows[0]?.weeks?.[1]?.state).toBe('over')
+    expect(overview.impacts[0]?.overWeekIndexes).toEqual([2])
   })
 
   test('judges each tentative assignment by itself when several share a week', () => {
@@ -272,6 +321,7 @@ describe('Team capacity overview', () => {
         updatedAt: '2026-12-01T00:00:00.000Z',
       }],
       assignments: [assignment({ id: 'filled', memberId: 'qa-1', requestId: 'r-1', allocationMinutes: 600 })],
+      unassignedRequestMinutes: { 'r-1': 600 },
     }), [])
 
     expect(overview.roles.map((role) => [role.role, role.shortMinutes])).toEqual([['QA', 300], ['Dev', 0]])
@@ -339,7 +389,9 @@ describe('Team capacity view', () => {
     expect(html).toContain('Confirming goes over capacity in the week of 12/14')
     expect(html).toContain('MUK-12')
     expect(html).toContain('>Confirm<')
+    expect(html).toContain('>Cancel assignment<')
     expect(render(false)).not.toContain('>Confirm<')
+    expect(render(false)).not.toContain('>Cancel assignment<')
     expect(render(false)).toContain('MUK-12')
   })
 
@@ -350,6 +402,8 @@ describe('Team capacity view', () => {
     expect(html).toContain('Confirmed assignments')
     expect(html).toContain('MUK-34')
     expect(html).toContain('>Return to tentative<')
+    // One cancel button on the tentative impact row and one on the confirmed assignment.
+    expect(html.split('>Cancel assignment<').length - 1).toBe(2)
     expect(render(false)).not.toContain('Confirmed assignments')
   })
 

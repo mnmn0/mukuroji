@@ -88,6 +88,7 @@ export const capacityPlanningMessages = {
   'workload.team.impacts.timeOff': '休暇',
   'workload.team.impacts.tentative': '仮の割り当て',
   'workload.team.impacts.timeOffOver': '{weeks} の週が超過。割り当てを見直す',
+  'workload.team.impacts.timeOffOverIfTentative': '{weeks} の週は確定分は上限内。仮の割り当てを確定すると超過',
   'workload.team.impacts.timeOffFits': '稼働の上限内',
   'workload.team.impacts.tentativeOver': '確定すると {weeks} の週が超過',
   'workload.team.impacts.tentativeFits': '確定しても上限内',

@@ -1,6 +1,7 @@
 import {
   CAPACITY_PLANNING_SCHEMA_VERSION,
   isWorkloadCalendarSource,
+  isWorkspaceWeekStartDay,
   type CapacityPlanningGranularity,
   type WorkloadCalendarSource,
   type ResourceAssignmentStatus,
@@ -375,11 +376,12 @@ function isWorkloadSnapshot(value: unknown): value is WorkloadSnapshot {
   if (!isRecord(value) || value.schemaVersion !== CAPACITY_PLANNING_SCHEMA_VERSION ||
     typeof value.workspaceId !== 'string' || typeof value.teamId !== 'string' ||
     !isIsoDate(value.fromDate) || !isIsoDate(value.toDate) || value.fromDate > value.toDate ||
+    !isWorkspaceWeekStartDay(value.weekStartDay) ||
     !Array.isArray(value.members) || !Array.isArray(value.requests) || !Array.isArray(value.assignments) ||
     !isNonNegativeSafeInteger(value.redactedAssignmentCount) ||
     !isNonNegativeSafeInteger(value.redactedRequestCount) ||
-    (value.unassignedRequestMinutes !== undefined && !(isRecord(value.unassignedRequestMinutes) &&
-      Object.values(value.unassignedRequestMinutes).every(isNonNegativeSafeInteger))) ||
+    !isRecord(value.unassignedRequestMinutes) ||
+    !Object.values(value.unassignedRequestMinutes).every(isNonNegativeSafeInteger) ||
     !isNonNegativeSafeInteger(value.revision) || typeof value.generatedAt !== 'string' ||
     (value.granularity !== 'day' && value.granularity !== 'week' && value.granularity !== 'month')) return false
   return value.members.every((member): member is WorkloadMemberSummary => isRecord(member) &&
@@ -443,6 +445,8 @@ function isWorkloadCell(value: unknown): boolean {
     isCellStatus(value.status) &&
     (value.workspaceCapacityMinutes === undefined || isNonNegativeSafeInteger(value.workspaceCapacityMinutes)) &&
     (value.workspaceAllocatedMinutes === undefined || isNonNegativeSafeInteger(value.workspaceAllocatedMinutes)) &&
+    (value.workspaceTentativeAllocatedMinutes === undefined ||
+      isNonNegativeSafeInteger(value.workspaceTentativeAllocatedMinutes)) &&
     isCellStatus(value.workspaceStatus, true)
 }
 

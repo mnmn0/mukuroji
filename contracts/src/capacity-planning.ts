@@ -1,3 +1,5 @@
+import type { WorkspaceWeekStartDay } from './workspace-calendar'
+
 /** Capacity planning contract schema version. */
 export const CAPACITY_PLANNING_SCHEMA_VERSION = 1 as const
 
@@ -246,6 +248,11 @@ export type WorkloadCell = {
    * assignments the viewer cannot see. Older servers leave it out.
    */
   workspaceAllocatedMinutes?: number
+  /**
+   * Part of `workspaceAllocatedMinutes` reserved by tentative assignments in every Team, including
+   * assignments the viewer cannot see. Older servers leave it out.
+   */
+  workspaceTentativeAllocatedMinutes?: number
   /** Status of the Workspace-wide totals; `over` when all Teams together overload the member. */
   workspaceStatus?: WorkloadCellStatus
 }
@@ -351,6 +358,11 @@ export type WorkloadSnapshot = {
   toDate: string
   /** Requested aggregation granularity. */
   granularity: CapacityPlanningGranularity
+  /**
+   * Day the weekly buckets start on, read from the Workspace calendar when the snapshot was built, so a
+   * client can tell that its week columns no longer match.
+   */
+  weekStartDay: WorkspaceWeekStartDay
   /** Visible member rows. */
   members: WorkloadMemberSummary[]
   /** Visible resource requests. */
@@ -375,7 +387,7 @@ export type WorkloadSnapshot = {
    * Minutes of each visible request, by request id, that no active assignment covers yet. It counts
    * confidential assignments the viewer cannot see, so a shortage is not overstated, without naming them.
    */
-  unassignedRequestMinutes?: Record<string, number>
+  unassignedRequestMinutes: Record<string, number>
   /** Team-level optimistic concurrency revision. */
   revision: number
   /** Snapshot creation timestamp. */

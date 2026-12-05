@@ -236,14 +236,17 @@ function ImpactRow(props: TeamCapacityViewProps & {
 }) {
   const { canManage, impact, isMutationPending, locale, memberName, onChangeAssignmentStatus, overview, t } = props
   const isOver = impact.overWeekIndexes.length > 0
-  const weekLabels = impact.overWeekIndexes
+  /** Joins the labels of the given week indexes. */
+  const weekLabels = (indexes: readonly number[]) => indexes
     .map((index) => overview.weeks[index])
     .filter((week): week is CapacityWeek => week !== undefined)
     .map((week) => formatWeek(week, locale))
     .join('、')
   const effect = impact.kind === 'time-off'
-    ? (isOver ? t('workload.team.impacts.timeOffOver') : t('workload.team.impacts.timeOffFits'))
-    : (isOver ? t('workload.team.impacts.tentativeOver') : t('workload.team.impacts.tentativeFits'))
+    ? describeTimeOffEffect(impact.overWeekIndexes, impact.overIfTentativeWeekIndexes, weekLabels, t)
+    : (isOver
+      ? t('workload.team.impacts.tentativeOver').replace('{weeks}', weekLabels(impact.overWeekIndexes))
+      : t('workload.team.impacts.tentativeFits'))
   return (
     <article
       className={`grid gap-2 border-b border-[var(--workbench-border)] px-4 py-3 last:border-b-0 ${isOver ? 'bg-[var(--workbench-warning-surface)]' : ''}`}
@@ -264,7 +267,7 @@ function ImpactRow(props: TeamCapacityViewProps & {
         </span>
       </div>
       <p className={`text-app-body ${isOver ? 'font-semibold text-[var(--workbench-danger)]' : 'text-[var(--workbench-muted)]'}`}>
-        {effect.replace('{weeks}', weekLabels)}
+        {effect}
       </p>
       {impact.kind === 'tentative' ? (
         <div className="flex flex-wrap gap-2">
@@ -508,6 +511,33 @@ const loadStateStyles: Record<CapacityLoadState, { bar: string; text: string }> 
 }
 
 /**
+ * Describes what an absence does to the weeks it touches, telling confirmed overload from overload that
+ * only confirming tentative work would cause.
+ *
+ * @param overWeekIndexes - Weeks over capacity when tentative work counts.
+ * @param overIfTentativeWeekIndexes - Part of those weeks in which confirmed work still fits.
+ * @param weekLabels - Joins the labels of week indexes.
+ * @param t - Localized message resolver.
+ * @returns The sentence shown on the absence row.
+ */
+function describeTimeOffEffect(
+  overWeekIndexes: readonly number[],
+  overIfTentativeWeekIndexes: readonly number[],
+  weekLabels: (indexes: readonly number[]) => string,
+  t: (key: MessageKey) => string,
+): string {
+  const tentativeOnly = new Set(overIfTentativeWeekIndexes)
+  const confirmedOver = overWeekIndexes.filter((index) => !tentativeOnly.has(index))
+  const parts = [
+    ...(confirmedOver.length > 0 ? [t('workload.team.impacts.timeOffOver').replace('{weeks}', weekLabels(confirmedOver))] : []),
+    ...(tentativeOnly.size > 0
+      ? [t('workload.team.impacts.timeOffOverIfTentative').replace('{weeks}', weekLabels(overIfTentativeWeekIndexes))]
+      : []),
+  ]
+  return parts.length > 0 ? parts.join(' / ') : t('workload.team.impacts.timeOffFits')
+}
+
+/**
  * One member week: booked time over capacity as text and a bar, with tentative work dashed and time off noted.
  *
  * @param props - Week load and messages.
@@ -519,23 +549,25 @@ function WeekLoad({ load, t }: {
   /** Localized message resolver. */
   t: (key: MessageKey) => string
 }) {
-  const booked = load.confirmedMinutes + load.otherTeamsMinutes
-  const scale = Math.max(load.capacityMinutes, booked + load.tentativeMinutes, 1)
+  // Tentative work the viewer sees only as a total is drawn dashed with this Team's tentative work.
+  const tentative = load.tentativeMinutes + load.otherTeamsTentativeMinutes
+  const booked = load.confirmedMinutes + load.otherTeamsMinutes - load.otherTeamsTentativeMinutes
+  const scale = Math.max(load.capacityMinutes, booked + tentative, 1)
   const style = loadStateStyles[load.state]
   return (
     <div className="grid gap-1" data-state={load.state} data-testid="team-capacity-week" title={t(`workload.team.state.${load.state}`)}>
       <span className={`text-app-meta font-semibold tabular-nums ${style.text}`}>
         {load.state === 'unavailable'
           ? t('workload.team.state.unavailable')
-          : `${formatHoursNumber(booked + load.tentativeMinutes)} / ${formatHours(load.capacityMinutes, t)}`}
+          : `${formatHoursNumber(booked + tentative)} / ${formatHours(load.capacityMinutes, t)}`}
         {load.state === 'over' || load.state === 'over-if-tentative'
           ? <span className="sr-only">{` ${t(`workload.team.state.${load.state}`)}`}</span>
           : null}
       </span>
       <span aria-hidden="true" className="flex h-1.5 overflow-hidden rounded-full bg-[var(--workbench-gantt-grid)]">
         <span className={style.bar} style={{ width: `${(booked / scale) * 100}%` }} />
-        {load.tentativeMinutes > 0
-          ? <span className="border border-dashed border-[var(--workbench-muted)]" style={{ width: `${(load.tentativeMinutes / scale) * 100}%` }} />
+        {tentative > 0
+          ? <span className="border border-dashed border-[var(--workbench-muted)]" style={{ width: `${(tentative / scale) * 100}%` }} />
           : null}
       </span>
       {load.otherTeamsMinutes > 0 ? (

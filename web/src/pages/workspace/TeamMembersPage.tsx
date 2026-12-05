@@ -1,4 +1,4 @@
-import { useMemo } from 'react'
+import { useEffect, useMemo, useRef } from 'react'
 import { Link, useParams } from 'react-router'
 import type { ProjectDirectoryProject } from '../../projects/api'
 import { useWorkspaceProjectMembers } from '../../projects/queries/useProjectMembers'
@@ -51,9 +51,23 @@ export function TeamMembersPage() {
     }
     return [...members.values()]
   }, [projectMembers.data?.members])
+  // A snapshot bucketed on another week start than the columns would leave every week empty, so it is
+  // not shown; the week start setting changed in between, so both reads are refreshed once.
+  const isStaleWeekStart = workload.data !== undefined && weekStartDay !== undefined &&
+    workload.data.weekStartDay !== weekStartDay
+  const refreshedStaleKey = useRef<string | undefined>(undefined)
+  const staleKey = isStaleWeekStart ? `${workload.data?.generatedAt}:${weekStartDay}` : undefined
+  const { retry: retryCalendar } = calendar
+  const { mutate: refreshWorkload } = workload
+  useEffect(() => {
+    if (staleKey === undefined || refreshedStaleKey.current === staleKey) return
+    refreshedStaleKey.current = staleKey
+    retryCalendar()
+    void refreshWorkload()
+  }, [refreshWorkload, retryCalendar, staleKey])
   const overview = useMemo(
-    () => workload.data ? createTeamCapacityOverview(workload.data, directoryMembers) : undefined,
-    [directoryMembers, workload.data],
+    () => workload.data && !isStaleWeekStart ? createTeamCapacityOverview(workload.data, directoryMembers) : undefined,
+    [directoryMembers, isStaleWeekStart, workload.data],
   )
   const assignmentMutation = useMoveWorkloadAssignment({
     accessToken: workspace.accessToken,
@@ -83,7 +97,7 @@ export function TeamMembersPage() {
           canManage={workload.data?.viewer?.canManage !== false}
           directoryFailedCount={projectMembers.error ? projects.length : projectMembers.data?.failedProjectIds.length ?? 0}
           error={calendar.error ?? workload.error}
-          isLoading={Boolean(workload.key && workload.isLoading) || (!range && !calendar.error)}
+          isLoading={Boolean(workload.key && workload.isLoading) || (!range && !calendar.error) || isStaleWeekStart}
           isMutationPending={assignmentMutation.isPending}
           locale={workspace.locale}
           mutationError={assignmentMutation.error}

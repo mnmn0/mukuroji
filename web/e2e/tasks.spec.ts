@@ -11927,6 +11927,7 @@ test.describe('authenticated task page', () => {
         json: {
           schemaVersion: 1, workspaceId: 'workspace-1', teamId: 'core-team', fromDate, toDate: weekStart(6),
           granularity: 'week',
+          weekStartDay: 1,
           members: [
             member('demo@example.com', 'Demo User', 'Dev', { 1: { capacityMinutes: 1920, allocatedMinutes: 2100 } }, [
               { fromDate: weekStart(1), toDate: weekStart(1), minutes: 480, days: [{ date: weekStart(1), minutes: 480 }] },
@@ -11945,7 +11946,8 @@ test.describe('authenticated task page', () => {
             { ...assignmentBase, id: 'leave-work', memberId: 'demo@example.com', workItemId: 'CORE-7', fromDate: weekStart(1), toDate: weekStart(1), allocationMinutes: 480, status: 'confirmed' },
             { ...assignmentBase, id: 'tentative-work', memberId: 'sato@example.com', workItemId: 'CORE-9', fromDate: weekStart(0), toDate: weekStart(0), allocationMinutes: 600, status: 'tentative' },
           ],
-          redactedAssignmentCount: 0, redactedRequestCount: 0, revision: 3, generatedAt: '2026-12-01T00:00:00.000Z',
+          redactedAssignmentCount: 0, redactedRequestCount: 0, unassignedRequestMinutes: { 'qa-request': 2400 },
+          revision: 3, generatedAt: '2026-12-01T00:00:00.000Z',
           viewer: { memberId: 'demo@example.com', canManage: true },
         },
       })

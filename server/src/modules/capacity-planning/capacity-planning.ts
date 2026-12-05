@@ -487,6 +487,7 @@ export function buildWorkloadSnapshot(
     fromDate,
     toDate,
     granularity: input.granularity,
+    weekStartDay: input.weekStartDay ?? DEFAULT_WORKSPACE_CALENDAR_SETTINGS.weekStartDay,
     members,
     requests: visibleRequests.map(clone),
     assignments: visibleAssignments.map(clone),
@@ -1906,7 +1907,7 @@ function distributeMinutesOverDates(
 }
 
 /**
- * Adds a member's Workspace-wide capacity, allocation, and status to each Team view cell.
+ * Adds a member's Workspace-wide capacity, allocation, tentative allocation, and status to each Team view cell.
  *
  * @param member - Team view row, changed in place.
  * @param daily - The member's Workspace-wide daily values.
@@ -1919,18 +1920,21 @@ function applyWorkspaceTotals(
   granularity: CapacityPlanningGranularity,
   weekStartDay: WorkspaceWeekStartDay,
 ): void {
-  const totals = new Map<string, { capacityMinutes: number; allocatedMinutes: number }>()
+  const totals = new Map<string, { capacityMinutes: number; allocatedMinutes: number; tentativeAllocatedMinutes: number }>()
+  const tentativeLoads = daily.loads.filter((load) => load.assignment.status === 'tentative')
   for (const [date, capacityMinutes] of daily.capacityByDate) {
     const bucket = bucketFor(date, granularity, weekStartDay).fromDate
-    const current = totals.get(bucket) ?? { capacityMinutes: 0, allocatedMinutes: 0 }
+    const current = totals.get(bucket) ?? { capacityMinutes: 0, allocatedMinutes: 0, tentativeAllocatedMinutes: 0 }
     current.capacityMinutes += capacityMinutes
     current.allocatedMinutes += sum(daily.loads, (load) => load.minutesByDate.get(date) ?? 0)
+    current.tentativeAllocatedMinutes += sum(tentativeLoads, (load) => load.minutesByDate.get(date) ?? 0)
     totals.set(bucket, current)
   }
   for (const cell of member.cells) {
-    const total = totals.get(cell.fromDate) ?? { capacityMinutes: 0, allocatedMinutes: 0 }
+    const total = totals.get(cell.fromDate) ?? { capacityMinutes: 0, allocatedMinutes: 0, tentativeAllocatedMinutes: 0 }
     cell.workspaceCapacityMinutes = total.capacityMinutes
     cell.workspaceAllocatedMinutes = total.allocatedMinutes
+    cell.workspaceTentativeAllocatedMinutes = total.tentativeAllocatedMinutes
     cell.workspaceStatus = calculateCellStatus(total.capacityMinutes, total.allocatedMinutes)
   }
   member.workspaceOverloaded = member.cells.some((cell) => cell.workspaceStatus === 'over')

@@ -10,11 +10,13 @@ const snapshot: WorkloadSnapshot = {
   fromDate: '2026-08-03',
   toDate: '2026-08-14',
   granularity: 'day',
+  weekStartDay: 1,
   members: [],
   requests: [],
   assignments: [],
   redactedAssignmentCount: 0,
   redactedRequestCount: 0,
+  unassignedRequestMinutes: {},
   revision: 4,
   generatedAt: '2026-08-02T00:00:00.000Z',
 }

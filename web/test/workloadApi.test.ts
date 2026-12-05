@@ -97,6 +97,7 @@ describe('workload API', () => {
       fromDate: '2026-08-10',
       toDate: '2026-08-10',
       granularity: 'day',
+      weekStartDay: 1,
       members: [{
         memberId: 'member-1',
         skills: [],
@@ -124,6 +125,7 @@ describe('workload API', () => {
       assignments: [],
       redactedAssignmentCount: 0,
       redactedRequestCount: 0,
+      unassignedRequestMinutes: {},
       revision: 1,
       generatedAt: '2026-08-02T00:00:00.000Z',
     })
@@ -149,11 +151,13 @@ describe('workload API', () => {
       fromDate: '2026-08-10',
       toDate: '2026-08-10',
       granularity: 'day',
+      weekStartDay: 1,
       members: [],
       requests: [],
       assignments: [],
       redactedAssignmentCount: 0,
       redactedRequestCount: 0,
+      unassignedRequestMinutes: {},
       revision: 1,
       generatedAt: '2026-08-02T00:00:00.000Z',
     })

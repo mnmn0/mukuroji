@@ -1411,6 +1411,24 @@ describe('Workspace-wide workload', () => {
     }
   })
 
+  test('returns the tentative part of the Workspace-wide allocation and the week start of the buckets', async () => {
+    const states = twoTeams()
+    const tentative: ResourceAssignment = {
+      ...inTeam(createAssignment('assignment-3', true, '2026-08-03', '2026-08-03', 120), 'team-2'),
+      status: 'tentative',
+    }
+    states['team-2'] = createState([inTeam(profile, 'team-2')], [tentative])
+    const service = await createWorkspaceService(states)
+
+    const snapshot = await service.getSnapshot(createInput({ weekStartDay: 0 }))
+    expect(snapshot.weekStartDay).toBe(0)
+    expect(snapshot.members[0]?.cells[0]).toMatchObject({
+      allocatedMinutes: 300,
+      workspaceAllocatedMinutes: 420,
+      workspaceTentativeAllocatedMinutes: 120,
+    })
+  })
+
   test('counts contributor shares of every Team in Workspace-wide totals', async () => {
     const repository = new InMemoryCapacityPlanningRepository()
     await repository.saveState('workspace-1', 'team-1', createState([profile], [

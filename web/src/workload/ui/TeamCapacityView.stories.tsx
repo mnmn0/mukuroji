@@ -61,6 +61,7 @@ const snapshot: WorkloadSnapshot = {
   fromDate: '2026-12-07',
   toDate: '2027-01-17',
   granularity: 'week',
+  weekStartDay: 1,
   members: [
     member('hana', '佐藤 花子', 'QA', {
       cells: cells({ 0: { allocatedMinutes: 2700, tentativeAllocatedMinutes: 600 }, 2: { allocatedMinutes: 2300 } }),
@@ -87,6 +88,7 @@ const snapshot: WorkloadSnapshot = {
   ],
   redactedAssignmentCount: 0,
   redactedRequestCount: 0,
+  unassignedRequestMinutes: { qa: 3600 },
   revision: 1,
   generatedAt: '2026-12-07T00:00:00.000Z',
   viewer: { memberId: 'hana', canManage: true },
