@@ -848,18 +848,7 @@ function resolveWorkspaceRouteMetadata(
     }
   }
 
-  const projectTabMatch = matchPath('/projects/:projectId/:tab', pathname)
-
-  if (projectTabMatch?.params.projectId) {
-    const teamId = new URLSearchParams(search).get('teamId')
-
-    return {
-      ...projectTabRouteMetadata,
-      activeProjectId: decodeWorkspaceRouteParameter(projectTabMatch.params.projectId),
-      activeProjectTeamId: teamId ?? null,
-    }
-  }
-
+  // The precedent procedure has its own heading, so it is matched before the generic Project tab.
   const projectPrecedentMatch = matchPath('/projects/:projectId/precedent', pathname)
 
   if (projectPrecedentMatch?.params.projectId) {
@@ -868,6 +857,18 @@ function resolveWorkspaceRouteMetadata(
     return {
       ...projectPrecedentRouteMetadata,
       activeProjectId: decodeWorkspaceRouteParameter(projectPrecedentMatch.params.projectId),
+      activeProjectTeamId: teamId ?? null,
+    }
+  }
+
+  const projectTabMatch = matchPath('/projects/:projectId/:tab', pathname)
+
+  if (projectTabMatch?.params.projectId) {
+    const teamId = new URLSearchParams(search).get('teamId')
+
+    return {
+      ...projectTabRouteMetadata,
+      activeProjectId: decodeWorkspaceRouteParameter(projectTabMatch.params.projectId),
       activeProjectTeamId: teamId ?? null,
     }
   }
