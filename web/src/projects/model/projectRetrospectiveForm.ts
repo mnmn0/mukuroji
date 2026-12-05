@@ -258,3 +258,29 @@ export function findRetrospectiveFormProblem(form: RetrospectiveForm): 'missing-
     ? 'missing-destination'
     : undefined
 }
+
+/**
+ * Tells whether a lesson cites records but has no text yet. Saving drops a lesson without text, so
+ * its evidence would be lost; the manager writes the lesson or removes it first.
+ *
+ * @param form - Current form.
+ * @returns Whether any lesson has evidence and no text.
+ */
+export function hasIncompleteLesson(form: RetrospectiveForm): boolean {
+  return form.lessons.some((lesson) => lesson.text.trim().length === 0 && lesson.evidence.length > 0)
+}
+
+/**
+ * Tells whether a form that was never saved holds anything the manager entered: a summary, a
+ * lesson, or a decision other than leaving a Work Item open. Rows listed from the Work Items and
+ * left open are not entries, so they may come and go with the Work Items without asking for a save.
+ *
+ * @param form - Current form.
+ * @returns Whether the form holds entries.
+ */
+export function hasRetrospectiveEntries(form: RetrospectiveForm): boolean {
+  const input = createRetrospectiveInput(form, false)
+  return input.summary.length > 0
+    || input.lessons.length > 0
+    || input.unfinishedWorkItems.some((item) => item.disposition !== 'left-open')
+}

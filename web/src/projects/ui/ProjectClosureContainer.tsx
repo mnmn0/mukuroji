@@ -15,6 +15,8 @@ import {
   createRetrospectiveInput,
   draftRetrospectiveLessons,
   findRetrospectiveFormProblem,
+  hasIncompleteLesson,
+  hasRetrospectiveEntries,
   keepHiddenUnfinished,
   mergeUnfinishedWorkItems,
   type RetrospectiveForm,
@@ -72,8 +74,16 @@ export type ProjectClosureContainerProps = {
    * answers a conflict instead of being overwritten.
    */
   onSaveTags: (tags: string, charterRevision: number) => Promise<{ tags: string; charterRevision: number }>
-  /** Moves the Project to closed and resolves with the charter tags and revision it stored. */
+  /**
+   * Moves the Project to closed and resolves with the charter tags and revision it stored, or
+   * `undefined` when the charter is not loaded and nothing was sent.
+   */
   onClose: () => Promise<{ tags: string; charterRevision: number } | undefined>
+  /**
+   * Reads the stored retrospective and charter again, so a manager who lost a race can see the
+   * latest revision and save on top of it.
+   */
+  onLoadLatest: () => Promise<{ retrospective: ProjectRetrospective | null; tags: string; charterRevision: number }>
   /** Tells whether a failed request lost a race with another change. */
   isConflict: (error: unknown) => boolean
 }
@@ -132,8 +142,8 @@ export function ProjectClosureContainer(props: ProjectClosureContainerProps) {
   const [storedForm, setForm] = useState(() => createRetrospectiveForm(props.initialRetrospective, props.workItems))
   const [tags, setTags] = useState(props.initialTags)
   // A saved retrospective is the baseline as stored, so unfinished rows added from the current Work
-  // Items count as unsaved changes. Before the first save the form as built is the baseline, so a
-  // Project with no retrospective can still be closed unconfirmed.
+  // Items count as unsaved changes. Before the first save only entries count (see `formChanged`), so
+  // a Project with no retrospective can still be closed unconfirmed.
   const [baseline, setBaseline] = useState(() => createBaseline(
     props.initialRetrospective,
     props.initialRetrospective ? createRetrospectiveForm(props.initialRetrospective, undefined) : storedForm,
@@ -154,37 +164,93 @@ export function ProjectClosureContainer(props: ProjectClosureContainerProps) {
    */
   const updateForm = (next: RetrospectiveForm) => setForm(keepHiddenUnfinished(storedForm, form, next))
 
-  const isDirty = JSON.stringify(createRetrospectiveInput(form, false)) !== baseline.form || tags !== baseline.tags
+  // Before the first save the rows listed from the Work Items come and go with the Work Items (a
+  // reload, or access lost), so only what the manager entered counts as a change.
+  const formChanged = baseline.retrospective
+    ? JSON.stringify(createRetrospectiveInput(form, false)) !== baseline.form
+    : hasRetrospectiveEntries(form)
+  const incompleteLesson = hasIncompleteLesson(form)
+  const isDirty = formChanged || incompleteLesson || tags !== baseline.tags
 
-  /** Saves the retrospective and, when they changed, the charter tags. */
+  /**
+   * Builds the failure message of a save, close, or reload. A conflict offers to load the latest
+   * revision, since trying again on the revision read earlier fails the same way.
+   *
+   * @param error - Thrown error.
+   * @param fallback - Message of any other failure.
+   * @param conflict - Message of a conflict.
+   * @returns The message to show.
+   */
+  const failure = (error: unknown, fallback: MessageKey, conflict: MessageKey): ProjectClosureMessage => props.isConflict(error)
+    ? { kind: 'error', text: t(conflict), action: 'load-latest' }
+    : { kind: 'error', text: t(fallback) }
+
+  /** Saves the retrospective when it changed and then, when they changed, the charter tags. */
   const save = async (confirmed: boolean) => {
     setIsBusy(true)
     setMessage(undefined)
     try {
-      const response = await props.onSaveRetrospective({
-        expectedRevision: baseline.retrospective?.revision ?? 0,
-        retrospective: createRetrospectiveInput(form, confirmed),
-      })
-      // The stored retrospective becomes the baseline before the tags are saved, so a failed tag
-      // save leaves the next attempt on the new revision instead of a false conflict.
-      const nextForm = createRetrospectiveForm(response.retrospective, props.workItems)
-      const savedForm = createRetrospectiveForm(response.retrospective, undefined)
-      updateForm(nextForm)
-      setBaseline(createBaseline(response.retrospective, savedForm, baseline.tags))
+      let stored = baseline.retrospective
+      // A retrospective saved as it is stored now is not sent again, so the tags alone can be saved
+      // after their conflict without moving the retrospective to another revision.
+      const unchanged = stored !== null && !formChanged && confirmed === (stored.status === 'confirmed')
+      if (!unchanged) {
+        try {
+          const response = await props.onSaveRetrospective({
+            expectedRevision: stored?.revision ?? 0,
+            retrospective: createRetrospectiveInput(form, confirmed),
+          })
+          stored = response.retrospective
+        } catch (error) {
+          setMessage(failure(error, 'projects.closure.error.save', 'projects.closure.error.conflict'))
+          return
+        }
+        // The stored retrospective becomes the baseline before the tags are saved, so a failed tag
+        // save leaves the next attempt on the new revision instead of a false conflict.
+        updateForm(createRetrospectiveForm(stored, props.workItems))
+        setBaseline(createBaseline(stored, createRetrospectiveForm(stored, undefined), baseline.tags))
+      }
       if (tags !== baseline.tags) {
-        const saved = await props.onSaveTags(tags, charterRevision)
-        setTags(saved.tags)
-        setCharterRevision(saved.charterRevision)
-        setBaseline(createBaseline(response.retrospective, savedForm, saved.tags))
+        try {
+          const saved = await props.onSaveTags(tags, charterRevision)
+          setTags(saved.tags)
+          setCharterRevision(saved.charterRevision)
+          setBaseline(createBaseline(stored, createRetrospectiveForm(stored, undefined), saved.tags))
+        } catch (error) {
+          setMessage(failure(error, 'projects.closure.error.tags', 'projects.closure.error.tagsConflict'))
+          return
+        }
       }
       // A resent request returns the retrospective as stored now, which another manager may have
       // changed since, so the notice follows the returned state rather than the request.
       setMessage({
         kind: 'success',
-        text: t(response.retrospective?.status === 'confirmed' ? 'projects.closure.saved.confirmed' : 'projects.closure.saved.draft'),
+        text: t(stored?.status === 'confirmed' ? 'projects.closure.saved.confirmed' : 'projects.closure.saved.draft'),
       })
-    } catch (error) {
-      setMessage({ kind: 'error', text: t(props.isConflict(error) ? 'projects.closure.error.conflict' : 'projects.closure.error.save') })
+    } finally {
+      setIsBusy(false)
+    }
+  }
+
+  /**
+   * Reads the latest retrospective and charter and makes them the baseline. The form and tags on
+   * screen stay as typed, so the manager compares them with the latest state and saves on top of it.
+   */
+  const loadLatest = async () => {
+    setIsBusy(true)
+    setMessage(undefined)
+    try {
+      const latest = await props.onLoadLatest()
+      setBaseline(createBaseline(latest.retrospective, createRetrospectiveForm(latest.retrospective, undefined), latest.tags))
+      setCharterRevision(latest.charterRevision)
+      setMessage({
+        kind: 'success',
+        text: t('projects.closure.latestLoaded')
+          .replace('{revision}', String(latest.retrospective?.revision ?? 0))
+          .replace('{tags}', latest.tags),
+      })
+    } catch {
+      setMessage({ kind: 'error', text: t('projects.closure.error.loadLatest'), action: 'load-latest' })
     } finally {
       setIsBusy(false)
     }
@@ -196,17 +262,20 @@ export function ProjectClosureContainer(props: ProjectClosureContainerProps) {
     setMessage(undefined)
     try {
       const closed = await props.onClose()
+      // Nothing was sent when the charter is not loaded, so the Project is not reported as closed.
+      if (!closed) {
+        setMessage({ kind: 'error', text: t('projects.closure.error.close') })
+        return
+      }
       // Closing returns the charter as stored. Closing waits for saved edits, so the tags on screen
       // are replaced together with their revision; tags edited afterwards never overwrite a change
       // another manager made in between.
-      if (closed) {
-        setTags(closed.tags)
-        setCharterRevision(closed.charterRevision)
-        setBaseline({ ...baseline, tags: closed.tags })
-      }
+      setTags(closed.tags)
+      setCharterRevision(closed.charterRevision)
+      setBaseline({ ...baseline, tags: closed.tags })
       setMessage({ kind: 'success', text: t('projects.closure.closed') })
     } catch (error) {
-      setMessage({ kind: 'error', text: t(props.isConflict(error) ? 'projects.closure.error.conflict' : 'projects.closure.error.close') })
+      setMessage(failure(error, 'projects.closure.error.close', 'projects.closure.error.conflict'))
     } finally {
       setIsBusy(false)
     }
@@ -218,6 +287,7 @@ export function ProjectClosureContainer(props: ProjectClosureContainerProps) {
       destinationOptions={props.destinationOptions}
       evidenceOptions={props.evidenceOptions}
       form={form}
+      hasIncompleteLesson={incompleteLesson}
       hasMissingDestination={findRetrospectiveFormProblem(form) === 'missing-destination'}
       isBusy={isBusy}
       isClosed={props.isClosed}
@@ -241,6 +311,7 @@ export function ProjectClosureContainer(props: ProjectClosureContainerProps) {
         lessons: [...form.lessons, ...draftRetrospectiveLessons(form, props.raidEntries, props.decisions)],
       })}
       onFormChange={updateForm}
+      onLoadLatest={() => void loadLatest()}
       onSave={(confirmed) => void save(confirmed)}
       onTagsChange={setTags}
     />

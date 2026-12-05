@@ -33,20 +33,24 @@ export function useProjectClosureData(
   // the list always comes from the current session's read (or its error), never an earlier one.
   // A refusal stays recorded until a later read succeeds, so a transient failure after it does
   // not bring back the list SWR kept from before the refusal. The cached list is dropped too, so
-  // the screen opened again later does not show it before its own read answers.
-  const [refused, setRefused] = useState(false)
+  // the screen opened again later does not show it before its own read answers. The refusal is
+  // recorded for its Project, so moving to another Project does not hide that Project's list.
+  const [refusedProjectId, setRefusedProjectId] = useState<string>()
+  const refused = refusedProjectId === projectId
   const workItems = useSWR(
     accessToken && enabled ? ['project-closure-work-items', accessToken, projectId] as const : null,
     async ([, token, currentProjectId]) => (await loadProjectIssues(currentProjectId, token)).issues,
     {
       shouldRetryOnError: false,
       revalidateOnFocus: false,
+      // SWR calls these only while the key they answer is still the current one, so `projectId`
+      // here is the Project the read was for.
       onError: (error: unknown) => {
         if (!isAccessDenied(error)) return
-        setRefused(true)
+        setRefusedProjectId(projectId)
         void workItems.mutate(undefined, { revalidate: false })
       },
-      onSuccess: () => setRefused(false),
+      onSuccess: () => setRefusedProjectId(undefined),
     },
   )
 
@@ -76,6 +80,13 @@ export function useProjectClosureData(
     retrospective: retrospective.data,
     /** Whether reading the retrospective failed. */
     retrospectiveFailed: Boolean(retrospective.error),
+    /**
+     * Whether the last read of the retrospective was refused. SWR keeps an earlier read next to
+     * the refusal, so the screen checks this before showing that read.
+     */
+    retrospectiveDenied: isAccessDenied(retrospective.error),
+    /** Reads the retrospective again and resolves with the response, or `undefined` when it failed. */
+    reloadRetrospective: async () => await retrospective.mutate(),
     /** Risk log entries, empty until read. */
     raidEntries: raidLog.data?.entries ?? [],
     /** Decision log entries, empty until read. */

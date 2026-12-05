@@ -15,6 +15,8 @@ import {
   createRetrospectiveInput,
   draftRetrospectiveLessons,
   findRetrospectiveFormProblem,
+  hasIncompleteLesson,
+  hasRetrospectiveEntries,
   keepHiddenUnfinished,
   mergeUnfinishedWorkItems,
 } from '../src/projects/model/projectRetrospectiveForm'
@@ -162,6 +164,21 @@ describe('retrospective form', () => {
       confirmed: true,
     })
   })
+  test('counts a lesson with evidence but no text as unfinished, and ignores a blank one', () => {
+    const form = createRetrospectiveForm(null, workItems)
+    const blank = createEmptyRetrospectiveLesson('change')
+    expect(hasIncompleteLesson({ ...form, lessons: [blank] })).toBe(false)
+    expect(hasIncompleteLesson({ ...form, lessons: [{ ...blank, evidence: [{ kind: 'decision', id: 'd1', label: 'Decision' }] }] })).toBe(true)
+  })
+
+  test('treats rows listed from the Work Items as no entries before the first save', () => {
+    const form = createRetrospectiveForm(null, workItems)
+    expect(form.unfinished).toHaveLength(1)
+    expect(hasRetrospectiveEntries(form)).toBe(false)
+    expect(hasRetrospectiveEntries({ ...form, unfinished: [] })).toBe(false)
+    expect(hasRetrospectiveEntries({ ...form, summary: ' Done ' })).toBe(true)
+    expect(hasRetrospectiveEntries({ ...form, unfinished: form.unfinished.map((item) => ({ ...item, disposition: 'cancelled' as const })) })).toBe(true)
+  })
 })
 
 /**
@@ -181,6 +198,7 @@ function renderView(overrides: Partial<ProjectClosureViewProps> = {}) {
     isDirty: false,
     isBusy: false,
     hasMissingDestination: false,
+    hasIncompleteLesson: false,
     evidenceOptions: [],
     destinationOptions: [],
     recordsLoaded: true,
@@ -197,6 +215,7 @@ function renderView(overrides: Partial<ProjectClosureViewProps> = {}) {
     onAddLesson: () => undefined,
     onSave: () => undefined,
     onClose: () => undefined,
+    onLoadLatest: () => undefined,
     ...overrides,
   }
   return renderToStaticMarkup(<MemoryRouter><ProjectClosureView {...props} /></MemoryRouter>)
@@ -210,7 +229,7 @@ describe('ProjectClosureView', () => {
     expect(html).toContain('次も続けること')
     expect(html).toContain('終わっていない仕事（1 件）')
     expect(html).toContain('前例に「当時の確認なし」と出ます')
-    expect(html).not.toMatch(/disabled=""[^>]*data-testid="project-closure-close"|data-testid="project-closure-close"[^>]*disabled=""/u)
+    expectCloseEnabled(html)
   })
 
   test('holds closing until edits are saved and shows who confirmed', () => {
@@ -244,6 +263,19 @@ describe('ProjectClosureView', () => {
     expect(html).toMatch(/<option disabled="" value="archived-project" selected="">archived-project（今は選べない Project）<\/option>|<option disabled="" selected="" value="archived-project">/u)
     expect(renderView({ form: { ...form, unfinished: form.unfinished.map((row) => ({ ...row, destinationProjectId: 'other' })) }, destinationOptions: [{ id: 'other', name: 'Other' }] }))
       .not.toContain('今は選べない Project')
+  })
+
+  test('asks for the text of a lesson that cites records before saving', () => {
+    const html = renderView({ hasIncompleteLesson: true, isDirty: true })
+    expect(html).toContain('data-testid="project-closure-incomplete-lesson"')
+    expect(html).toMatch(/disabled=""[^>]*data-testid="project-closure-save-draft"|data-testid="project-closure-save-draft"[^>]*disabled=""/u)
+    expect(html).toMatch(/disabled=""[^>]*data-testid="project-closure-confirm"|data-testid="project-closure-confirm"[^>]*disabled=""/u)
+  })
+
+  test('offers to load the latest version after a conflict', () => {
+    const html = renderView({ message: { kind: 'error', text: '競合', action: 'load-latest' } })
+    expect(html).toContain('data-testid="project-closure-load-latest"')
+    expect(renderView({ message: { kind: 'error', text: '失敗' } })).not.toContain('data-testid="project-closure-load-latest"')
   })
 
   test('lets a viewer read without actions', () => {
@@ -282,6 +314,7 @@ describe('ProjectClosureContainer', () => {
       initialCharterRevision: 1,
       onSaveTags: () => Promise.reject(new Error('not used')),
       onClose: () => Promise.resolve(undefined),
+      onLoadLatest: () => Promise.reject(new Error('not used')),
       isConflict: () => false,
     }
     return renderToStaticMarkup(<MemoryRouter><ProjectClosureContainer {...props} /></MemoryRouter>)
@@ -304,7 +337,7 @@ describe('ProjectClosureContainer', () => {
 
     const withoutSaved = renderContainer(null)
     expect(withoutSaved).not.toContain('保存していない変更があります')
-    expect(withoutSaved).not.toMatch(/disabled=""[^>]*data-testid="project-closure-close"|data-testid="project-closure-close"[^>]*disabled=""/u)
+    expectCloseEnabled(withoutSaved)
   })
 })
 
@@ -428,3 +461,14 @@ describe('retrospective save retry', () => {
     expect(shouldRetainRetrospectiveSaveContext(new ProjectDirectoryApiError(400, 'invalid'))).toBeFalse()
   })
 })
+
+/**
+ * Asserts that the close button is rendered and enabled, so a missing button fails too.
+ *
+ * @param html - Rendered HTML.
+ */
+function expectCloseEnabled(html: string) {
+  const button = /<button[^>]*data-testid="project-closure-close"[^>]*>/u.exec(html)?.[0]
+  expect(button).toBeDefined()
+  expect(button).not.toContain('disabled=""')
+}

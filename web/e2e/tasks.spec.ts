@@ -9391,9 +9391,112 @@ test.describe('authenticated task page', () => {
     await expect(page.getByTestId('project-closure-unfinished-item')).toHaveCount(0)
     // Reading again after another refusal keeps the form on screen.
     await page.getByTestId('project-closure-add-change').click()
+    const reread = page.waitForResponse((response) => /\/api\/projects\/refero\/issues(?:\?.*)?$/u.test(response.url())
+      && response.request().method() === 'GET')
     await page.getByTestId('project-closure-work-items-reload').click()
+    expect((await reread).status()).toBe(403)
     await expect(page.getByTestId('project-closure-work-items-unavailable')).toBeVisible()
     await expect(page.getByTestId('project-closure-lesson')).toHaveCount(1)
+  })
+
+  test('Issue #873: 終結画面でタグや ふりかえりの競合のあとに最新の内容を読み込み、入力を残したまま保存し直す', async ({ page }) => {
+    let charterState = {
+      teamId: 'core-team',
+      projectId: 'refero',
+      lifecycleState: 'active',
+      charter: { tags: [] as string[], repositoryUrls: [] as string[] },
+      revision: 1,
+    }
+    const charterUpdates: { expectedRevision: number; charter: { tags: string[] } }[] = []
+    await page.route(/.*\/api\/teams\/core-team\/projects\/refero\/charter$/, async (route) => {
+      if (route.request().method() === 'PUT') {
+        const body = route.request().postDataJSON() as { expectedRevision: number; charter: { tags: string[] } }
+        charterUpdates.push(body)
+        if (body.expectedRevision !== charterState.revision) {
+          await route.fulfill({ status: 409, json: { error: 'Conflict', message: 'The charter changed.' } })
+          return
+        }
+        charterState = { ...charterState, charter: { ...charterState.charter, tags: body.charter.tags }, revision: charterState.revision + 1 }
+      }
+      await route.fulfill({ json: charterState })
+    })
+    let retrospective: Record<string, unknown> | null = null
+    const retrospectiveSaves: { expectedRevision: number; retrospective: { summary: string } }[] = []
+    let retrospectiveRefused = false
+    await page.route(/.*\/api\/teams\/core-team\/projects\/refero\/retrospective$/, async (route) => {
+      if (retrospectiveRefused) {
+        await route.fulfill({ status: 403, json: { error: 'Forbidden', message: 'Forbidden.' } })
+        return
+      }
+      if (route.request().method() === 'PUT') {
+        const body = route.request().postDataJSON() as {
+          expectedRevision: number
+          retrospective: { summary: string; unfinishedWorkItems: unknown[] }
+        }
+        retrospectiveSaves.push(body)
+        const revision = typeof retrospective?.revision === 'number' ? retrospective.revision : 0
+        if (body.expectedRevision !== revision) {
+          await route.fulfill({ status: 409, json: { error: 'Conflict', message: 'The retrospective changed.' } })
+          return
+        }
+        retrospective = {
+          teamId: 'core-team',
+          projectId: 'refero',
+          status: 'draft',
+          summary: body.retrospective.summary,
+          lessons: [],
+          // The server stores every row it was sent, with the Work Item title copied in.
+          unfinishedWorkItems: body.retrospective.unfinishedWorkItems.map((item) => ({ ...(item as object), title: 'Work Item' })),
+          revision: revision + 1,
+          updatedAt: '2026-12-05T00:00:00.000Z',
+        }
+      }
+      await route.fulfill({ json: { teamId: 'core-team', projectId: 'refero', retrospective, viewer: { canEdit: true } } })
+    })
+
+    await page.goto('/projects/refero/closure?teamId=core-team')
+    await expect(page.getByTestId('project-closure')).toBeVisible()
+    await page.getByTestId('project-closure-summary-input').fill('窓口を 1 つにまとめた')
+    await page.getByTestId('project-closure-tags').fill('問い合わせ')
+    // Another manager changes the tags after this screen read them.
+    charterState = { ...charterState, charter: { ...charterState.charter, tags: ['サポート'] }, revision: 2 }
+    await page.getByTestId('project-closure-save-draft').click()
+    await expect(page.getByTestId('project-closure-message')).toContainText('タグは別の人が先に変更したため保存できませんでした')
+    expect(retrospectiveSaves).toHaveLength(1)
+
+    await page.getByTestId('project-closure-load-latest').click()
+    await expect(page.getByTestId('project-closure-message')).toContainText('タグ「サポート」')
+    await expect(page.getByTestId('project-closure-tags')).toHaveValue('問い合わせ')
+    await page.getByTestId('project-closure-save-draft').click()
+    await expect(page.getByTestId('project-closure-message')).toContainText('下書きを保存しました。')
+    // Only the tags are sent again, on the latest charter revision; the retrospective stays as saved.
+    expect(retrospectiveSaves).toHaveLength(1)
+    expect(charterUpdates.map((update) => [update.expectedRevision, update.charter.tags])).toEqual([[1, ['問い合わせ']], [2, ['問い合わせ']]])
+
+    // Another manager saves the retrospective first; the screen loads it and saves on top of it.
+    retrospective = { ...retrospective, summary: '別の人のまとめ', revision: 2 }
+    await page.getByTestId('project-closure-summary-input').fill('窓口を 1 つにまとめ、FAQ を作った')
+    await page.getByTestId('project-closure-save-draft').click()
+    await expect(page.getByTestId('project-closure-message')).toContainText('最新の内容を読み込んでから')
+    await page.getByTestId('project-closure-load-latest').click()
+    await expect(page.getByTestId('project-closure-message')).toContainText('ふりかえりの版 2')
+    await expect(page.getByTestId('project-closure-summary-input')).toHaveValue('窓口を 1 つにまとめ、FAQ を作った')
+    await page.getByTestId('project-closure-save-draft').click()
+    await expect(page.getByTestId('project-closure-message')).toContainText('下書きを保存しました。')
+    expect(retrospectiveSaves.map((save) => [save.expectedRevision, save.retrospective.summary])).toEqual([
+      [0, '窓口を 1 つにまとめた'],
+      [1, '窓口を 1 つにまとめ、FAQ を作った'],
+      [2, '窓口を 1 つにまとめ、FAQ を作った'],
+    ])
+
+    // A later read that is refused replaces the retrospective read earlier.
+    retrospectiveRefused = true
+    // SWR skips a reconnect revalidation within 2 s of the last one.
+    await page.waitForTimeout(2_100)
+    await page.context().setOffline(true)
+    await page.context().setOffline(false)
+    await expect(page.getByTestId('project-closure-denied')).toBeVisible()
+    await expect(page.getByTestId('project-closure')).toHaveCount(0)
   })
 
   test('Issue #873: 終結画面で Work Item を読めなくなったら保存していない行を外し、一時的な失敗では前の一覧と再読み込みを出す', async ({ page }) => {

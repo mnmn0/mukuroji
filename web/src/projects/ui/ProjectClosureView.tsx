@@ -35,6 +35,8 @@ export type ProjectClosureMessage = {
   kind: 'success' | 'error'
   /** Message text. */
   text: string
+  /** Action offered with the message: loading the latest revision after a conflict. */
+  action?: 'load-latest'
 }
 
 /** Props of the Project closure and retrospective screen. */
@@ -57,6 +59,8 @@ export type ProjectClosureViewProps = {
   isBusy: boolean
   /** Whether a moved Work Item still lacks a destination. */
   hasMissingDestination: boolean
+  /** Whether a lesson cites records but has no text, so saving would drop its evidence. */
+  hasIncompleteLesson: boolean
   /** Records a lesson can cite. */
   evidenceOptions: readonly ProjectClosureEvidenceOption[]
   /** Projects an unfinished Work Item can move to. */
@@ -91,6 +95,8 @@ export type ProjectClosureViewProps = {
   onSave: (confirmed: boolean) => void
   /** Closes the Project. */
   onClose: () => void
+  /** Loads the latest retrospective and charter after a conflict. */
+  onLoadLatest: () => void
 }
 
 /** Lesson groups in display order. */
@@ -344,6 +350,17 @@ export function ProjectClosureView(props: ProjectClosureViewProps) {
           role={props.message.kind === 'error' ? 'alert' : 'status'}
         >
           {props.message.text}
+          {props.message.action === 'load-latest' && canEdit ? (
+            <button
+              className="workbench-button-secondary mt-2 block min-h-11 px-4 disabled:opacity-50"
+              data-testid="project-closure-load-latest"
+              disabled={isBusy}
+              type="button"
+              onClick={props.onLoadLatest}
+            >
+              {t('projects.closure.loadLatest')}
+            </button>
+          ) : null}
         </p>
       ) : null}
 
@@ -354,6 +371,11 @@ export function ProjectClosureView(props: ProjectClosureViewProps) {
         >
           {props.hasMissingDestination ? (
             <p className="text-sm font-semibold text-fg-red-700">{t('projects.closure.unfinished.missingDestination')}</p>
+          ) : null}
+          {props.hasIncompleteLesson ? (
+            <p className="text-sm font-semibold text-fg-red-700" data-testid="project-closure-incomplete-lesson">
+              {t('projects.closure.lessons.incomplete')}
+            </p>
           ) : null}
           {!isClosed && props.isDirty ? (
             <p className="text-sm font-medium text-fg-505967">{t('projects.closure.saveBeforeClose')}</p>
@@ -367,7 +389,7 @@ export function ProjectClosureView(props: ProjectClosureViewProps) {
             <button
               className="workbench-button-secondary min-h-11 px-4 disabled:opacity-50"
               data-testid="project-closure-save-draft"
-              disabled={disabled || props.hasMissingDestination}
+              disabled={disabled || props.hasMissingDestination || props.hasIncompleteLesson}
               type="button"
               onClick={() => props.onSave(false)}
             >
@@ -376,7 +398,7 @@ export function ProjectClosureView(props: ProjectClosureViewProps) {
             <button
               className="workbench-button-secondary min-h-11 px-4 disabled:opacity-50"
               data-testid="project-closure-confirm"
-              disabled={disabled || props.hasMissingDestination}
+              disabled={disabled || props.hasMissingDestination || props.hasIncompleteLesson}
               type="button"
               onClick={() => props.onSave(true)}
             >

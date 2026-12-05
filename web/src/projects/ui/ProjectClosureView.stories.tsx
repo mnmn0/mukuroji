@@ -50,6 +50,7 @@ const meta = {
     isDirty: false,
     isBusy: false,
     hasMissingDestination: false,
+    hasIncompleteLesson: false,
     evidenceOptions: [
       { kind: 'raid', id: 'r1', label: '旧窓口の洗い出し漏れ' },
       { kind: 'raid', id: 'r2', label: '移行を 2 週間延ばす' },
@@ -70,6 +71,7 @@ const meta = {
     onAddLesson: () => undefined,
     onSave: () => undefined,
     onClose: () => undefined,
+    onLoadLatest: () => undefined,
   },
 } satisfies Meta<typeof ProjectClosureView>
 

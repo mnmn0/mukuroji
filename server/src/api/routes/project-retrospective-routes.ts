@@ -50,6 +50,9 @@ export function registerProjectRetrospectiveRoutes(routeApp: Hono): void {
       const principal = await authenticateWorkspacePrincipal(accessToken, undefined, c)
       requireWorkspaceBusinessRead(principal)
       await requireProjectCharterRead(principal, teamId, projectId)
+      // A Workspace administrator passes the read check without a directory lookup, so a Project
+      // of another Team would otherwise read as one with no retrospective yet.
+      await requireProjectInTeam(principal.directoryId, teamId, projectId)
       const { canEdit } = await describeProjectCharterViewer(principal, teamId, projectId)
       return c.json(await readProjectRetrospectiveUseCase(
         workItemDependencies.projectRetrospectives,
@@ -73,6 +76,9 @@ export function registerProjectRetrospectiveRoutes(routeApp: Hono): void {
       const body = await readJson<unknown>(c.req)
       const scope = { workspaceId: principal.directoryId, teamId, projectId }
       const auditContext = createApiMutationContext(c, principal, body)
+      // The response's capabilities are read before the save, so a failed read after the commit
+      // never reports a stored retrospective as a failed save.
+      const { canEdit } = await describeProjectCharterViewer(principal, teamId, projectId)
       const retrospective = await saveProjectRetrospectiveUseCase(
         workItemDependencies.projectRetrospectives,
         scope,
@@ -97,7 +103,6 @@ export function registerProjectRetrospectiveRoutes(routeApp: Hono): void {
           resolveReferences: (request) => resolveReferences(principal, scope, request),
         },
       )
-      const { canEdit } = await describeProjectCharterViewer(principal, teamId, projectId)
       return c.json({ teamId, projectId, retrospective, viewer: { canEdit } } satisfies ProjectRetrospectiveResponse)
     } catch (error) {
       return toRetrospectiveErrorResponse(c, error)
@@ -115,6 +120,20 @@ export function registerProjectRetrospectiveRoutes(routeApp: Hono): void {
  */
 function createSaveReceipt(parts: readonly string[]) {
   return createHash('sha256').update(JSON.stringify(['project-retrospective-save', ...parts])).digest('hex')
+}
+
+/**
+ * Requires the Project to be an active Project of the Team.
+ *
+ * @param workspaceId - Workspace that owns the Team.
+ * @param teamId - Team in the path.
+ * @param projectId - Project in the path.
+ * @throws ProjectDataError 404 when the Team has no such Project.
+ */
+async function requireProjectInTeam(workspaceId: string, teamId: string, projectId: string) {
+  const directory = await workspaceDependencies.projectDirectory.getProjectDirectory(workspaceId, 'ja')
+  const inTeam = directory.teams.find((team) => team.id === teamId)?.projects.some((project) => project.id === projectId)
+  if (!inTeam) throw new ProjectDataError(404, 'ProjectNotFound', `Project "${projectId}" was not found.`)
 }
 
 /**

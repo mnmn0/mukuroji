@@ -172,6 +172,13 @@ test('refuses a destination outside the Team even for a Workspace administrator'
   expect(save.status).toBe(400)
 })
 
+test('answers 404 to a Workspace administrator reading a Project of another Team', async () => {
+  configureFakeProjectClients(true, { role: 'manager', workspaceRole: 'admin' })
+  const { projectId } = await readProject()
+  expect((await request(`/api/teams/core-team/projects/${projectId}/retrospective`)).status).toBe(200)
+  expect((await request('/api/teams/core-team/projects/no-such-project/retrospective')).status).toBe(404)
+})
+
 test('lets a Workspace administrator move a Work Item to a Project without a role there', async () => {
   configureFakeProjectClients(true, { role: 'manager', workspaceRole: 'member' })
   const { projectId, workItem } = await readProject()

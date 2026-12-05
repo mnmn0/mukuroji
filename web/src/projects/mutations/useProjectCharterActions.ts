@@ -102,11 +102,15 @@ export function useProjectCharterActions({
     void mutate()
   }, [mutate])
 
+  /** Reads the charter again and resolves with it, or `undefined` when the read failed. */
+  const refresh = useCallback(async () => await mutate(), [mutate])
+
   return {
     state: charter.data,
     isLoading: charter.isLoading,
     hasLoadError: Boolean(charter.error),
     reload,
+    refresh,
     save,
     transition,
   }
