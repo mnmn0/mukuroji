@@ -142,14 +142,11 @@ export function AutomationManagementPanelContainer({
 
   /** Searches older runs of the Team and appends them to the loaded history. */
   async function loadMoreExecutions() {
-    setBusyOperation('execution:load-more')
     setMutationErrorMessage(undefined)
     try {
       await history.loadMore()
     } catch (loadError) {
       setMutationErrorMessage(readErrorMessage(loadError, t('automation.error.load')))
-    } finally {
-      setBusyOperation((current) => current === 'execution:load-more' ? undefined : current)
     }
   }
 
@@ -193,12 +190,13 @@ export function AutomationManagementPanelContainer({
 
   return (
     <AutomationManagementPanel
-      // A page of older runs can still be loading after the click that started it has returned.
-      busyOperation={busyOperation ?? (history.isLoadingMore ? 'execution:load-more' : undefined)}
+      busyOperation={busyOperation}
       errorMessage={error
         ? readErrorMessage(error, t('automation.error.load'))
         : mutationErrorMessage ?? (history.error ? readErrorMessage(history.error, t('automation.error.load')) : undefined)}
       executions={data?.executions ?? []}
+      // Tracked apart from busyOperation so a retry started meanwhile cannot re-enable load-more.
+      isLoadingMoreExecutions={history.isLoadingMore}
       onLoadMoreExecutions={ownerTeamId !== undefined && history.hasMore
         ? loadMoreExecutions
         : undefined}

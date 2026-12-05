@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useId, useState } from 'react'
 import {
   WORKSPACE_CALENDAR_WEEKDAYS,
   WORK_CALENDAR_ADJUSTMENTS,
@@ -311,6 +311,8 @@ export type WorkCalendarAdjustmentFieldsProps = {
  * @returns The radio group.
  */
 export function WorkCalendarAdjustmentFields({ adjustment, disabled, onChange, t }: WorkCalendarAdjustmentFieldsProps) {
+  // Team and Workspace calendars can share one settings page, so each group needs its own name.
+  const radioName = useId()
   return (
     <fieldset className="grid gap-1">
       <legend className="text-sm font-semibold text-[var(--workbench-text)]">{t('workspace.workCalendar.adjustment')}</legend>
@@ -320,7 +322,7 @@ export function WorkCalendarAdjustmentFields({ adjustment, disabled, onChange, t
             checked={adjustment === choice}
             data-testid={`work-calendar-adjustment-${choice}`}
             disabled={disabled}
-            name="work-calendar-adjustment"
+            name={radioName}
             onChange={() => onChange(choice)}
             type="radio"
           />

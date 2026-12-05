@@ -121,18 +121,20 @@ export function useTenantAdministrationMutations({
           await mutateGlobal(isWorkspaceWorkPhasesKey, savedPhases, { revalidate: false })
             .catch(() => undefined)
         }
+        // Timesheets read the week start through their own query, which may not be mounted now,
+        // so the saved value is written into every cached entry instead of only revalidating
+        // mounted ones. It is written before the profile reload so calendar previews built on
+        // the old Workspace rules are invalidated as soon as the server accepts the save.
+        if (profile.calendar) {
+          await mutateGlobal(isWorkspaceCalendarSettingsKey, profile.calendar, { revalidate: false })
+            .catch(() => undefined)
+          // Team and Project calendars that inherit Workspace weekdays stay on the same settings
+          // page, so they are read again instead of keeping the weekdays from before the save.
+          void mutateGlobal(isWorkCalendarKey).catch(() => undefined)
+        }
         return updated
       },
     )
-    // Timesheets read the week start through their own query, which may not be mounted now, so
-    // the saved value is written into every cached entry instead of only revalidating mounted ones.
-    if (saved && profile.calendar) {
-      await mutateGlobal(isWorkspaceCalendarSettingsKey, profile.calendar, { revalidate: false })
-        .catch(() => undefined)
-      // Team and Project calendars that inherit Workspace weekdays stay on the same settings page,
-      // so they are read again instead of keeping the weekdays from before the save.
-      await mutateGlobal(isWorkCalendarKey).catch(() => undefined)
-    }
     return saved
   }
 

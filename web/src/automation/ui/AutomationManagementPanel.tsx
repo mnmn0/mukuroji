@@ -129,6 +129,8 @@ export type AutomationManagementPanelProps = {
   executions: AutomationExecution[]
   /** Searches older runs when the shown history is not complete; omitted when nothing remains. */
   onLoadMoreExecutions?: () => Promise<unknown> | unknown
+  /** Whether older runs are being read; disables the load-more control independently of other operations. */
+  isLoadingMoreExecutions?: boolean
   /** Recurring Work の Team selector に表示する Team です。 */
   teams: RecurringTeamOption[]
   /** Workflow template の保存先と expected revision です。 */
@@ -221,6 +223,7 @@ export function AutomationManagementPanel({
   errorMessage,
   executions,
   onLoadMoreExecutions,
+  isLoadingMoreExecutions = false,
   initialTab = 'rules',
   isLoading = false,
   locale,
@@ -434,6 +437,7 @@ export function AutomationManagementPanel({
           <RunsTab
             busyOperation={busyOperation}
             executions={executions}
+            isLoadingMore={isLoadingMoreExecutions}
             locale={locale}
             readOnly={readOnly}
             onLoadMore={onLoadMoreExecutions}
@@ -1546,6 +1550,8 @@ type RunsTabProps = {
   onRetry?: (execution: AutomationExecution) => Promise<unknown> | unknown
   /** Searches older runs; shown as a button while older history remains unsearched. */
   onLoadMore?: () => Promise<unknown> | unknown
+  /** Whether older runs are being read; the load-more control stays disabled meanwhile. */
+  isLoadingMore: boolean
 }
 
 /**
@@ -1554,13 +1560,13 @@ type RunsTabProps = {
  * @param props - Runs, locale, and callbacks.
  * @returns The run history, with a control to search older runs when some remain.
  */
-function RunsTab({ busyOperation, executions, locale, onLoadMore, onRetry, readOnly }: RunsTabProps) {
+function RunsTab({ busyOperation, executions, isLoadingMore, locale, onLoadMore, onRetry, readOnly }: RunsTabProps) {
   const t = useMemo(() => createTranslator(locale), [locale])
   const loadMore = onLoadMore ? (
     <button
       className="workbench-button-secondary min-h-9 justify-self-start px-3 disabled:cursor-not-allowed disabled:opacity-55"
       data-testid="automation-runs-load-more"
-      disabled={busyOperation === 'execution:load-more'}
+      disabled={isLoadingMore}
       type="button"
       onClick={() => void onLoadMore()}
     >
