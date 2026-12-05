@@ -1,4 +1,4 @@
-import { useMemo } from 'react'
+import { useEffect, useMemo } from 'react'
 import { useCurrentUser } from '../../auth/queries/useCurrentUser'
 import { createTranslator, type Locale } from '../../shared/i18n/i18n'
 import { useProjectMemberActions } from '../mutations/useProjectMemberActions'
@@ -20,6 +20,11 @@ export type ProjectMembersSectionProps = {
   enabled: boolean
   /** Wraps a request so an expired Enterprise session is reported the same way as elsewhere. */
   guardEnterpriseSession: <Result>(request: Promise<Result>) => Promise<Result>
+  /**
+   * Hands failures of the member list and candidate search to the shared session handling, so an
+   * expired or idle Enterprise session leads to sign-in instead of a permission notice.
+   */
+  onAuthenticatedApiErrors?: (errors: readonly unknown[]) => void
 }
 
 /**
@@ -36,6 +41,7 @@ export function ProjectMembersSection({
   enabled,
   guardEnterpriseSession,
   locale,
+  onAuthenticatedApiErrors,
   projectId,
   projectName,
   teamId,
@@ -51,6 +57,11 @@ export function ProjectMembersSection({
     projectId,
     teamId,
   })
+  const [listError, usersError] = actions.sessionErrors
+  useEffect(() => {
+    if (!onAuthenticatedApiErrors || (!listError && !usersError)) return
+    onAuthenticatedApiErrors([listError, usersError].filter(Boolean))
+  }, [listError, onAuthenticatedApiErrors, usersError])
   const failureMessage = actions.listFailure
     ? t(actions.listFailure === 'denied' ? 'workspace.permissions.memberOnly' : 'workspace.permissions.loadError')
     : undefined

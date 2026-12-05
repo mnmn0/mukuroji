@@ -1,5 +1,6 @@
 import { useMemo, useState } from 'react'
 import { canMutateWorkspaceContent, type CurrentUser } from '../../auth/api'
+import { resolveEnterpriseSessionErrorAction } from '../../auth/enterpriseSessionErrors'
 import { createMutationRequestRunner } from '../../shared/api/mutationHeaders'
 import { ProjectDirectoryApiError } from '../api/errors'
 import {
@@ -68,6 +69,8 @@ export type ProjectMemberActions = {
   removeMember?: (projectId: string, memberKey: string) => Promise<void>
   /** Loads the next page of member candidates; absent when the caller may not manage. */
   loadMoreUsers?: () => Promise<void>
+  /** Failures of the member list and of the candidate search, for the shared session handling. */
+  sessionErrors: readonly [listError: unknown, usersError: unknown]
 }
 
 /** Further pages of member candidates loaded for one search query. */
@@ -181,17 +184,23 @@ export function useProjectMemberActions({
     userQuery,
     setUserQuery,
     ...(canManage ? { updateMember, removeMember, loadMoreUsers } : {}),
+    sessionErrors: [members.error, firstUsersPage.error],
   }
 }
 
 /**
  * Checks whether a member list failure means the caller may not read the list, such as a viewer.
  *
+ * A 403 that asks the user to sign in again, such as an idle Enterprise session, is not a denial:
+ * the shared session handling sends the user to sign in, and the list can load afterwards.
+ *
  * @param error - Failure of the member list request.
  * @returns Whether reloading cannot help.
  */
 function isDenied(error: unknown): boolean {
-  return error instanceof ProjectDirectoryApiError && error.status === 403
+  return error instanceof ProjectDirectoryApiError &&
+    error.status === 403 &&
+    resolveEnterpriseSessionErrorAction(error, '/').kind === 'stay'
 }
 
 /**

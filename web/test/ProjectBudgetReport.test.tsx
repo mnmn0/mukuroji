@@ -78,11 +78,21 @@ describe('Project budget report', () => {
       schedulePerformanceIndex: 0.72,
       costPerformanceIndex: 0.923,
     })
-    // Within the tolerance band the Project counts as on plan.
+    // Within the tolerance band the schedule counts as on plan, but a projected overrun is still
+    // shown with its amount rather than as within the budget.
     expect(describeProjectBudgetOutlook({
       ...fixture,
-      earnedValue: { ...ev, schedulePerformanceIndex: 0.96, money: { ...ev.money, costPerformanceIndex: 0.97 } },
-    })).toMatchObject({ cost: { kind: 'within' }, schedule: 'on-track' })
+      earnedValue: { ...ev, schedulePerformanceIndex: 0.96, money: { ...ev.money, costPerformanceIndex: 0.97, varianceAtCompletionMinor: -30_000 } },
+    })).toMatchObject({ cost: { kind: 'over-money', overrunMinor: 30_000 }, schedule: 'on-track' })
+    expect(describeProjectBudgetOutlook({
+      ...fixture,
+      earnedValue: { ...ev, money: { ...ev.money, costPerformanceIndex: 1, varianceAtCompletionMinor: 0 } },
+    })).toMatchObject({ cost: { kind: 'within', basis: 'money' } })
+    // Without an estimate at completion, the tolerance band decides.
+    expect(describeProjectBudgetOutlook({
+      ...fixture,
+      earnedValue: { ...ev, money: { ...ev.money, costPerformanceIndex: 0.97, varianceAtCompletionMinor: undefined } },
+    })).toMatchObject({ cost: { kind: 'within' } })
     // Without a budget the cost verdict falls back to baseline effort.
     const effortOnly = { ...ev, money: undefined }
     expect(describeProjectBudgetOutlook({ ...fixture, earnedValue: effortOnly })).toMatchObject({ cost: { kind: 'over-effort', overrunMinutes: 1_333 }, costPerformanceIndex: 0.9 })

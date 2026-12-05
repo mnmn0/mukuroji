@@ -1,4 +1,4 @@
-import { useMemo } from 'react'
+import { useCallback, useMemo } from 'react'
 import { useParams, useSearchParams } from 'react-router'
 import { ProjectMembersSection } from '../../projects/ui/ProjectMembersSection'
 import { resolveProjectTabsTarget } from '../../projects/model/projectTabs'
@@ -18,6 +18,12 @@ export function ProjectMembersPage() {
   const params = useParams()
   const [searchParams] = useSearchParams()
   const t = useMemo(() => createTranslator(workspace.locale), [workspace.locale])
+  const { onSessionErrorAction, resolveSessionErrors } = workspace
+  /** Sends the user to sign in again when a member request failed on the Enterprise session. */
+  const handleSessionErrors = useCallback((errors: readonly unknown[]) => {
+    const action = resolveSessionErrors(errors)
+    if (action) onSessionErrorAction(action)
+  }, [onSessionErrorAction, resolveSessionErrors])
   // A link without `teamId` still opens when only one Team lists the Project, as in the layout.
   const target = resolveProjectTabsTarget(workspace.teams, params.projectId ?? '', searchParams.get('teamId') ?? undefined)
   if (!target) {
@@ -38,6 +44,7 @@ export function ProjectMembersPage() {
         enabled={workspace.canLoadWorkspaceData}
         guardEnterpriseSession={workspace.guardEnterpriseSession}
         locale={workspace.locale}
+        onAuthenticatedApiErrors={handleSessionErrors}
         projectId={project.id}
         projectName={project.name}
         teamId={team.id}

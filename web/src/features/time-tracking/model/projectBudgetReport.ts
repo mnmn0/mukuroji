@@ -137,7 +137,9 @@ export type ProjectBudgetOutlook =
  * Turns the earned value figures into the forecast the budget tab leads with.
  *
  * Cost is judged in the budget currency when the report has a budget, otherwise in baseline
- * effort. An index at or above {@link OUTLOOK_TOLERANCE} counts as on plan.
+ * effort. A schedule index at or above {@link OUTLOOK_TOLERANCE} counts as on plan; a projected
+ * cost overrun is always shown with its amount, and the band only decides cost when no
+ * estimate at completion exists.
  *
  * @param report - Loaded budget report.
  * @returns The outlook.
@@ -169,15 +171,15 @@ function resolveCostOutlook(report: ProjectBudgetReport, costPerformanceIndex: n
   // favorable forecast.
   if (costPerformanceIndex === undefined || costPerformanceIndex <= 0) return { kind: 'unknown' }
   const money = report.earnedValue?.money
-  if (costPerformanceIndex >= OUTLOOK_TOLERANCE) return { kind: 'within', basis: money ? 'money' : 'effort' }
-  if (money) {
-    const variance = money.varianceAtCompletionMinor
-    if (variance === undefined) return { kind: 'unknown' }
-    return variance >= 0
-      ? { kind: 'within', basis: 'money' }
-      : { kind: 'over-money', overrunMinor: -variance, currency: money.currency }
+  const basis = money ? 'money' : 'effort'
+  const variance = money ? money.varianceAtCompletionMinor : report.earnedValue?.varianceAtCompletionMinutes
+  // Any projected overrun is shown with its amount, even inside the tolerance band, so the tab
+  // never calls a cost over the budget "within" it.
+  if (variance !== undefined && variance < 0) {
+    return money
+      ? { kind: 'over-money', overrunMinor: -variance, currency: money.currency }
+      : { kind: 'over-effort', overrunMinutes: -variance }
   }
-  const variance = report.earnedValue?.varianceAtCompletionMinutes
-  if (variance === undefined) return { kind: 'unknown' }
-  return variance >= 0 ? { kind: 'within', basis: 'effort' } : { kind: 'over-effort', overrunMinutes: -variance }
+  if (variance !== undefined || costPerformanceIndex >= OUTLOOK_TOLERANCE) return { kind: 'within', basis }
+  return { kind: 'unknown' }
 }
