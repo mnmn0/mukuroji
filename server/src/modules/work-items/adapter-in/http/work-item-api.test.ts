@@ -1989,6 +1989,68 @@ test('refuses a retry that reuses a create key with another body as an idempoten
   expect(calls.issueCreates).toEqual([])
 })
 
+test('returns a replayed Work Item only to a creator whose Enterprise role can read Work Items', async () => {
+  const body = JSON.stringify({
+    assigneeUserId: 'sato@example.com',
+    priority: 'medium',
+    schedule: createDefaultDueDateWorkItemSchedule('2026-06-20'),
+    title: 'Updated since by another member',
+    workflowStatusId: 'todo',
+  })
+  const results: Array<{ permissions: string[]; status: number; creates: number }> = []
+  for (const permissions of [['work-items.write'], ['work-items.read', 'work-items.write']] as const) {
+    configureFakeProjectClients(true)
+    const stored = await getTestAppDependencies().workItems.teamIssues.createTeamIssue(
+      'user#demo@example.com',
+      'core-team',
+      JSON.parse(body),
+      'demo@example.com',
+    )
+    const calls = configureFakeProjectClients(true, { idempotentCreateReplay: () => stored })
+    const identity = new InMemoryEnterpriseIdentityClient()
+    const readIdentity = identity.getSnapshot.bind(identity)
+    identity.getSnapshot = async (workspaceId) => ({
+      ...await readIdentity(workspaceId),
+      customRoles: [{
+        workspaceId,
+        roleId: 'custom:work-item-creator',
+        name: 'Work Item creator',
+        permissions: [...permissions],
+        guestAssignable: false,
+        revision: 1,
+        createdAt: '2026-06-01T00:00:00.000Z',
+        updatedAt: '2026-06-01T00:00:00.000Z',
+      }],
+      roleAssignments: [{
+        workspaceId,
+        assignmentId: 'demo-creator',
+        principalKind: 'member',
+        principalId: 'demo@example.com',
+        roleId: 'custom:work-item-creator',
+        scope: { workspaceId, kind: 'team', targetId: 'core-team' },
+        source: 'direct',
+      }],
+    })
+    setTestAppDependencies({ enterpriseIdentity: identity })
+
+    const response = await app.request('/api/teams/core-team/issues', {
+      method: 'POST',
+      headers: {
+        Authorization: 'Bearer test-token',
+        'Content-Type': 'application/json',
+        'Idempotency-Key': 'enterprise-replay-key',
+      },
+      body,
+    })
+    results.push({ permissions: [...permissions], status: response.status, creates: calls.issueCreates.length })
+  }
+
+  expect(results).toEqual([
+    { permissions: ['work-items.write'], status: 403, creates: 0 },
+    { permissions: ['work-items.read', 'work-items.write'], status: 201, creates: 0 },
+  ])
+})
+
 test('does not return a replayed Work Item that has moved to a Project the member cannot read', async () => {
   configureFakeProjectClients(true, {
     projectAccesses: [{ projectId: 'refero', role: 'member', teamId: 'core-team' }],

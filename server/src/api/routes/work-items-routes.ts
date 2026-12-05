@@ -213,6 +213,7 @@ import {
   readJson,
   toAuthErrorResponse,
 } from '../shared/http'
+import { createProjectReadCheck } from '../shared/team-project-read'
 import { readAuditEventQuery, readLocale, readRequiredRouteId } from '../shared/input-parsing'
 import {
   createPlanningCallerAuthorizationConditionChecks,
@@ -4886,7 +4887,7 @@ export function registerWorkItemsRoutes(routeApp: Hono): void {
           )
         : undefined
       if (replayed) {
-        requireAssignedProjectPermission(principal, context, replayed.issue.assignedProjectId, 'viewer')
+        requireCreatedWorkItemReadable(principal, context, replayed.issue.assignedProjectId)
         return c.json(await hydrateCreateTeamIssueResponse(replayed, principal.directoryId), 201)
       }
       const normalizedBody = normalizeTeamIssueInput(
@@ -4956,6 +4957,8 @@ export function registerWorkItemsRoutes(routeApp: Hono): void {
       )
       // A retry with the same Idempotency-Key returns the Work Item as stored now, which may have
       // moved to a Project the member can no longer read since it was created.
+      // A new Work Item holds only what this request wrote, so a write-only Enterprise role still
+      // gets it back. The viewer check covers the adapter's replay for a concurrent same-key send.
       requireAssignedProjectPermission(principal, context, created.issue.assignedProjectId, 'viewer')
       const response = await hydrateCreateTeamIssueResponse(created, principal.directoryId)
       await projectWorkItemSearchDocumentBestEffort(
@@ -6372,6 +6375,29 @@ type WebWorkItemCreateIdentity = {
  * @param input - Public create fields as the client sent them.
  * @returns The identity, or undefined when the request has no Idempotency-Key.
  */
+/**
+ * Requires that the creator may read a Work Item a retry returns, as the detail GET does.
+ *
+ * A create route is authorized with `work-items.write`, which under Enterprise roles can grant
+ * Project membership without `work-items.read`; a retry returns the stored row as it is now, so
+ * it needs the read permission the detail GET requires, not only the Project viewer role.
+ *
+ * @param principal - Creator.
+ * @param context - Creator's Team context.
+ * @param assignedProjectId - Project the Work Item is assigned to now, if any.
+ * @throws ProjectDataError 403 when the creator may not read the Work Item.
+ */
+function requireCreatedWorkItemReadable(
+  principal: WorkspacePrincipal,
+  context: TeamPermissionContext,
+  assignedProjectId: string | undefined,
+) {
+  requireAssignedProjectPermission(principal, context, assignedProjectId, 'viewer')
+  if (!createProjectReadCheck(principal, context)(assignedProjectId)) {
+    throw new ProjectDataError(403, 'ProjectAccessDenied', 'Work Item read access is denied.')
+  }
+}
+
 function createWebWorkItemCreateIdentity(
   workspaceId: string,
   actorUserId: string,
