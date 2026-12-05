@@ -137,7 +137,7 @@ Mukuroji が配布する coding agent MCP（`mcp.mjs`）と、MCP が使う serv
 
 ### Changed
 
-- server API: `POST /api/teams/{teamId}/time-entries` は、同じ `Idempotency-Key` で作った工数がその後消されるか、別の Work Item・開始へ移されていると、
+- server API: `POST /api/teams/{teamId}/time-entries` は、同じ `Idempotency-Key` で作った工数がその後消されるか、別の Work Item・日へ移されていると（同じ日の中で時刻を変えただけなら返します）、
   その工数を返さずに `409 TimeEntryCreationReplayStale` を返します。別の key で送り直してください（#864）。
 - server API: `POST /api/v1/agent-telemetry/v1/logs` は `api_request` の `duration_ms` に加えて `tool_result`・`tool_decision`・
   `user_prompt`・`api_error` を読み、tool 別の時間と人の待ち時間（推定）を Run に割り当てます。MCP server 名と skill 名は

@@ -1105,7 +1105,7 @@ export class TimeTrackingService {
    * @param canManageRates - Whether the caller may set an hourly rate.
    * @returns The entry and the warnings of checks the Team only warns about.
    * @throws TimeTrackingError When the entry breaks a check the Team rejects, or when the key
-   * replays the creation of an entry that has since been deleted or moved to another Work Item or start.
+   * replays the creation of an entry that has since been deleted or moved to another Work Item or day.
    */
   async createEntryWithWarnings(input: CreateTimeEntryInput, canManageRates: boolean): Promise<TimeEntryWithWarnings> {
     let warnings: TimeEntryPolicyWarning[] = []
@@ -1119,14 +1119,30 @@ export class TimeTrackingService {
       readStoredEntry,
       async (replayed) => {
         // A replay must not report time as saved where it no longer is: the entry was deleted, or
-        // moved to another Work Item or start. A change of its length or description keeps it.
+        // moved to another Work Item or day. A change of its time of day, length or description keeps it.
         const current = await this.repository.getEntry(replayed.workspaceId, replayed.teamId, replayed.id)
-        if (!current || current.workItemId !== replayed.workItemId || current.startAt !== replayed.startAt) {
+        if (!current || current.workItemId !== replayed.workItemId || !await this.startsOnSameDay(input, current, replayed)) {
           throw new TimeTrackingError(409, 'TimeEntryCreationReplayStale', 'The entry this request created was deleted or moved; send it with another Idempotency-Key.')
         }
       },
     )
     return { entry, warnings }
+  }
+
+  /**
+   * Tells whether an entry still starts on the local day the creation request recorded it on.
+   *
+   * @param input - Creation request; its date-and-minutes time zone sets the day, otherwise the Workspace's.
+   * @param current - Entry as stored now.
+   * @param replayed - Entry as the request created it.
+   * @returns Whether both start on the same local date.
+   */
+  private async startsOnSameDay(input: CreateTimeEntryInput, current: TimeEntry, replayed: TimeEntry): Promise<boolean> {
+    if (current.startAt === replayed.startAt) return true
+    const timeZone = input.duration?.timeZone
+      ?? await this.categories?.readTimeZone?.(input.workspaceId)
+      ?? DEFAULT_WORKSPACE_TIME_ZONE
+    return localDateAt(Date.parse(current.startAt), timeZone) === localDateAt(Date.parse(replayed.startAt), timeZone)
   }
 
   /** Persists a manual time entry without the public idempotency wrapper. */

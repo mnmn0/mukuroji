@@ -593,7 +593,10 @@ describe('TimeTrackingService', () => {
     // A longer entry on the same day and Work Item still replays; one moved to another day does not.
     const longer = await service.updateEntry({ workspaceId: 'workspace-1', teamId: 'team-1', entryId: again.id, actorUserId: 'member-1', canManageRates: false, expectedRevision: again.revision, duration: { date: '2026-08-02', minutes: 90, timeZone: 'Asia/Tokyo' } })
     expect((await service.createEntry({ ...request, idempotencyKey: 'time-entry-candidate:tec_1:2' }, false)).id).toBe(again.id)
-    await service.updateEntry({ workspaceId: 'workspace-1', teamId: 'team-1', entryId: again.id, actorUserId: 'member-1', canManageRates: false, expectedRevision: longer.revision, duration: { date: '2026-08-01', minutes: 90, timeZone: 'Asia/Tokyo' } })
+    // Giving it times of day on the same local date still replays, so a stale tab adds no second entry.
+    const timed = await service.updateEntry({ workspaceId: 'workspace-1', teamId: 'team-1', entryId: again.id, actorUserId: 'member-1', canManageRates: false, expectedRevision: longer.revision, startAt: '2026-08-02T01:00:00.000Z', endAt: '2026-08-02T02:30:00.000Z' })
+    expect((await service.createEntry({ ...request, idempotencyKey: 'time-entry-candidate:tec_1:2' }, false)).id).toBe(again.id)
+    await service.updateEntry({ workspaceId: 'workspace-1', teamId: 'team-1', entryId: again.id, actorUserId: 'member-1', canManageRates: false, expectedRevision: timed.revision, duration: { date: '2026-08-01', minutes: 90, timeZone: 'Asia/Tokyo' } })
     await expect(service.createEntry({ ...request, idempotencyKey: 'time-entry-candidate:tec_1:2' }, false)).rejects.toMatchObject({ code: 'TimeEntryCreationReplayStale' })
   })
 
