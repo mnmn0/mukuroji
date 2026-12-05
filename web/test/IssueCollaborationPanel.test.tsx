@@ -11,6 +11,7 @@ import {
   collaborationWorkspaceMemberFixtures,
   curatedContextRevisionFixtures,
   issueCollaborationControllerFixture,
+  workItemTimelineRecordsFixture,
 } from '../src/issues/fixtures'
 import { fileArtifactsControllerFixture, imageFileFixture } from '../src/files/fixtures'
 import { aiSummaryGenerationFixture } from '../src/features/ai-assistance/fixtures'
@@ -205,6 +206,126 @@ describe('IssueCollaborationPanel', () => {
     expect(html).toContain('>タイムライン<')
   })
 
+  test('places curated items, Agent Runs, and time entries on the timeline by time', () => {
+    const html = renderToStaticMarkup(
+      <IssueCollaborationPanel
+        controller={{
+          ...issueCollaborationControllerFixture,
+          context: { ...issueCollaborationControllerFixture.context, hasMore: false },
+          hasMore: false,
+        }}
+        locale="ja"
+        members={collaborationWorkspaceMemberFixtures}
+        timelineRecords={workItemTimelineRecordsFixture}
+      />,
+    )
+
+    const time = html.indexOf('Demo User が 1:30 の工数を記録しました。')
+    const finished = html.indexOf('Claude Code の Run が終わりました（完了）。')
+    const decision = html.indexOf('Demo User が判断を記録しました。')
+    const thread = html.indexOf('data-testid="comment-thread-comment-1"')
+    const started = html.indexOf('Claude Code が Run を開始しました。')
+    expect(time).toBeGreaterThan(-1)
+    expect(finished).toBeGreaterThan(time)
+    expect(decision).toBeGreaterThan(finished)
+    expect(thread).toBeGreaterThan(decision)
+    expect(started).toBeGreaterThan(thread)
+    expect(html).toContain('空状態の文言を確認')
+    expect(html).toContain('aria-label="「空状態からプロジェクト作成へ直接案内する」を判断で開く"')
+  })
+
+  test('shows a retry when the runs or time entries could not be read', () => {
+    const html = renderToStaticMarkup(
+      <IssueCollaborationPanel
+        controller={issueCollaborationControllerFixture}
+        locale="ja"
+        members={collaborationWorkspaceMemberFixtures}
+        timelineRecords={{ hasLoadError: true, retry: () => undefined }}
+      />,
+    )
+
+    expect(html).toContain('Run と工数を取得できませんでした。')
+    expect(html).toContain('再読み込み')
+  })
+
+  test('keeps decision creation activity and offers a retry when the decisions could not be read', () => {
+    const html = renderToStaticMarkup(
+      <IssueCollaborationPanel
+        controller={{
+          ...issueCollaborationControllerFixture,
+          activity: [{
+            eventId: 'event-context-created',
+            eventType: 'context-item.created',
+            occurredAt: '2026-06-08T01:00:00.000Z',
+            actorUserId: 'demo@example.com',
+          }],
+          context: { ...issueCollaborationControllerFixture.context, hasLoadError: true, hasMore: false, items: [] },
+        }}
+        locale="ja"
+        members={collaborationWorkspaceMemberFixtures}
+      />,
+    )
+
+    expect(html).toContain('整理済みの判断を取得できませんでした。')
+    expect(html).toContain('Demo User が整理済みの判断を作成しました。')
+  })
+
+  test('leaves the decisions failure to the discussion alert when both reads failed', () => {
+    const html = renderToStaticMarkup(
+      <IssueCollaborationPanel
+        controller={{
+          ...issueCollaborationControllerFixture,
+          context: { ...issueCollaborationControllerFixture.context, hasLoadError: true, hasMore: false, items: [] },
+          hasLoadError: true,
+        }}
+        locale="ja"
+        members={collaborationWorkspaceMemberFixtures}
+      />,
+    )
+
+    expect(html).toContain('ディスカッションを取得できませんでした。')
+    expect(html).not.toContain('整理済みの判断を取得できませんでした。')
+  })
+
+  test('says when only part of the time entries could be read', () => {
+    const html = renderToStaticMarkup(
+      <IssueCollaborationPanel
+        controller={issueCollaborationControllerFixture}
+        locale="ja"
+        members={collaborationWorkspaceMemberFixtures}
+        timelineRecords={{ ...workItemTimelineRecordsFixture, timeEntriesPartial: true }}
+      />,
+    )
+
+    expect(html).toContain('工数が多いため、一部の工数を表示していません。')
+  })
+
+  test('shows the work day of time recorded as a duration from its start', () => {
+    const [entry] = workItemTimelineRecordsFixture.timeEntries ?? []
+    if (!entry) throw new Error('Expected a time entry fixture.')
+    const html = renderToStaticMarkup(
+      <IssueCollaborationPanel
+        controller={{ ...issueCollaborationControllerFixture, context: { ...issueCollaborationControllerFixture.context, hasMore: false }, hasMore: false }}
+        locale="ja"
+        members={collaborationWorkspaceMemberFixtures}
+        timelineRecords={{
+          timeEntries: [{
+            ...entry,
+            durationOnly: true,
+            durationMinutes: 1440,
+            startAt: '2026-06-08T00:00:00.000Z',
+            endAt: '2026-06-09T00:00:00.000Z',
+          }],
+        }}
+      />,
+    )
+
+    const day = new Intl.DateTimeFormat('ja-JP', { day: 'numeric', month: 'short' }).format(new Date('2026-06-08T00:00:00.000Z'))
+    const recorded = html.indexOf('Demo User が 24:00 の工数を記録しました。')
+    expect(recorded).toBeGreaterThan(-1)
+    expect(html.slice(recorded, recorded + 600)).toContain(`>${day}</time>`)
+  })
+
   test('localizes curated context activity event families', () => {
     const html = renderToStaticMarkup(
       <IssueCollaborationPanel
@@ -212,8 +333,8 @@ describe('IssueCollaborationPanel', () => {
           ...issueCollaborationControllerFixture,
           activity: [
             {
-              eventId: 'event-context-created',
-              eventType: 'context-item.created',
+              eventId: 'event-context-updated',
+              eventType: 'context-item.updated',
               occurredAt: '2026-06-08T01:00:00.000Z',
               actorUserId: 'demo@example.com',
             },
@@ -230,7 +351,7 @@ describe('IssueCollaborationPanel', () => {
       />,
     )
 
-    expect(html).toContain('Demo User が整理済みの判断を作成しました。')
+    expect(html).toContain('Demo User が整理済みの判断を更新しました。')
     expect(html).toContain('Demo User が解決策を採用しました。')
   })
 
@@ -468,6 +589,8 @@ describe('IssueCollaborationPanel', () => {
               rootCommentId: 'comment-newest',
             },
           ],
+          // Every curated item is read, so the older root is not held back below the loaded items.
+          context: { ...issueCollaborationControllerFixture.context, hasMore: false },
           hasMore: false,
           replyPagination: {},
         }}

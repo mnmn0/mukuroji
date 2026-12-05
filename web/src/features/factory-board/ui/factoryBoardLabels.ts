@@ -15,8 +15,10 @@ import { createWorkItemAgentRunsLabels, type WorkItemAgentRunsLabels } from '../
 import { createAgentRunReportChipsLabels, type AgentRunReportChipsLabels } from '../../../work-items/ui/agentRunReportLabels'
 import { readWorkPhaseDisplayName } from '../../../workspace/model/workPhases'
 
-/** Locale-aware text of the line view of the Factory board. */
+/** Locale-aware text of the factory line of the Factory board. */
 export type FactoryLineLabels = {
+  /** Heading of the line section. */
+  title: string
   /** Accessible name of the line scene. */
   sceneLabel: string
   /** Scene description with a `{summary}` placeholder for the station counts. */
@@ -53,18 +55,20 @@ export type FactoryLineLabels = {
 
 /** Locale-aware text of the Factory board. */
 export type FactoryBoardLabels = {
-  /** Accessible name of the view switch. */
-  viewLabel: string
-  /** Name of the lane view. */
-  viewLanes: string
-  /** Name of the line view. */
-  viewLine: string
-  /** Text of the line view. */
+  /** Heading of the runs that need a person. */
+  attention: string
+  /** Text shown when no run needs a person. */
+  attentionEmpty: string
+  /** Text of the factory line. */
   line: FactoryLineLabels
   /** Count summary with `{processing}`, `{decision}`, and `{stalled}` placeholders. */
   summary: string
+  /** Read time of the board with a `{time}` placeholder. */
+  lastUpdated: string
   /** Refresh action. */
   refresh: string
+  /** Link to the Run history. */
+  history: string
   /** Initial loading text. */
   loading: string
   /** Loading failure text. */
@@ -97,10 +101,6 @@ export type FactoryBoardLabels = {
   filterNoProject: string
   /** Lane names. */
   lanes: Record<FactoryBoardLane, string>
-  /** Explanation of the run-less group at the end of the processing lane. */
-  noRunDescription: string
-  /** Text of an empty lane. */
-  laneEmpty: string
   /** Lease time left with a `{minutes}` placeholder. */
   leaseRemaining: string
   /** Time since the lease expired with a `{minutes}` placeholder. */
@@ -113,10 +113,8 @@ export type FactoryBoardLabels = {
   verifications: string
   /** Accessible name of the detail pane. */
   detailLabel: string
-  /** Phone action that returns from the detail to the lanes. */
+  /** Phone action that returns from the detail to the runs that need a person. */
   back: string
-  /** Text of the desktop detail pane before a selection. */
-  detailPlaceholder: string
   /** Action that opens the Work Item. */
   openWorkItem: string
   /** Label of the run's start revision. */
@@ -152,10 +150,10 @@ export type FactoryBoardLabels = {
 export function createFactoryBoardLabels(locale: Locale): FactoryBoardLabels {
   const t = createTranslator(locale)
   return {
-    viewLabel: t('factoryBoard.view.label'),
-    viewLanes: t('factoryBoard.view.lanes'),
-    viewLine: t('factoryBoard.view.line'),
+    attention: t('factoryBoard.attention.title'),
+    attentionEmpty: t('factoryBoard.attention.empty'),
     line: {
+      title: t('factoryBoard.line.title'),
       sceneLabel: t('factoryBoard.line.sceneLabel'),
       sceneSummary: t('factoryBoard.line.sceneSummary'),
       stepBar: t('factoryBoard.line.stepBar'),
@@ -190,7 +188,9 @@ export function createFactoryBoardLabels(locale: Locale): FactoryBoardLabels {
       },
     },
     summary: t('factoryBoard.summary'),
+    lastUpdated: t('factoryBoard.lastUpdated'),
     refresh: t('factoryBoard.refresh'),
+    history: t('factoryBoard.history.open'),
     loading: t('factoryBoard.loading'),
     loadError: t('factoryBoard.loadError'),
     retry: t('factoryBoard.retry'),
@@ -214,8 +214,6 @@ export function createFactoryBoardLabels(locale: Locale): FactoryBoardLabels {
       failed: t('factoryBoard.lane.failed'),
       completed: t('factoryBoard.lane.completed'),
     },
-    noRunDescription: t('factoryBoard.lane.noRunDescription'),
-    laneEmpty: t('factoryBoard.laneEmpty'),
     leaseRemaining: t('factoryBoard.tile.leaseRemaining'),
     leaseExpired: t('factoryBoard.tile.leaseExpired'),
     finishedAt: t('factoryBoard.tile.finishedAt'),
@@ -223,7 +221,6 @@ export function createFactoryBoardLabels(locale: Locale): FactoryBoardLabels {
     verifications: t('factoryBoard.tile.verifications'),
     detailLabel: t('factoryBoard.detail.label'),
     back: t('factoryBoard.detail.back'),
-    detailPlaceholder: t('factoryBoard.detail.placeholder'),
     openWorkItem: t('factoryBoard.detail.openWorkItem'),
     startRevision: t('factoryBoard.detail.startRevision'),
     assignee: t('factoryBoard.detail.assignee'),

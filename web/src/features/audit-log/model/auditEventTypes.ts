@@ -84,7 +84,6 @@ const resourceLabelKeys: Readonly<Record<string, MessageKey>> = {
   'workload.assignment': 'auditLog.resource.workload.assignment',
   'workload.profile': 'auditLog.resource.workload.profile',
   'workload.request': 'auditLog.resource.workload.request',
-  'workload.time-off': 'auditLog.resource.workload.time-off',
 }
 
 /**

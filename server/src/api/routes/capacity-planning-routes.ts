@@ -32,6 +32,9 @@ const capacityPlanningDependencies = {
   get capacityPlanningService() {
     return requireAppDependencies().capacityPlanning.capacityPlanningService
   },
+  get memberTimeOffService() {
+    return requireAppDependencies().capacityPlanning.memberTimeOffService
+  },
 }
 
 const WORKLOAD_PROJECT_MEMBER_BATCH_SIZE = 20
@@ -226,6 +229,7 @@ export function registerCapacityPlanningRoutes(routeApp: Hono): void {
     verifyWorkItem: async (principal, teamId, workItemId, minimum) =>
       (await loadAuthorizedTeamIssue(principal, teamId, workItemId, minimum)).detail.issue.assignedProjectId ?? undefined,
     getCapacityPlanning: () => capacityPlanningDependencies.capacityPlanningService,
+    getMemberTimeOff: () => capacityPlanningDependencies.memberTimeOffService,
     readJson,
     mapError: toCapacityPlanningErrorResponse,
   }))

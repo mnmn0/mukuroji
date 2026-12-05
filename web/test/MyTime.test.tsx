@@ -1,11 +1,12 @@
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test'
-import type { MyTimesheet, TimeEntry } from '@mukuroji/contracts'
+import type { MyTimesheet, TimeEntry, TimeEntryCandidate, TimeEntryCandidates } from '@mukuroji/contracts'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { MemoryRouter } from 'react-router'
 import { clearAuthSession, resetAuthSessionTabAccount, saveAuthSession } from '../src/auth/session'
 import { discardSessionDrafts, registerSessionDraft } from '../src/auth/sessionDrafts'
 import { createTimeEntryFixture } from '../src/features/time-tracking/fixtures'
 import {
+  createMyTimeFixtureCandidates,
   createMyTimeFixtureReport,
   createMyTimeFixtureSubmittedReads,
   createMyTimeFixtureTimesheet,
@@ -14,12 +15,13 @@ import {
   myTimeFixtureToday,
   myTimeFixtureWorkItems,
 } from '../src/features/time-tracking/myTimeFixtures'
-import { buildMyWeek, describeMyWeekSteps, type MyWeek, type MyWeekReportReads } from '../src/features/time-tracking/model/myWeek'
+import { buildMyWeek, describeMyWeekSteps, planCandidateConfirmations, type MyWeek, type MyWeekReportReads } from '../src/features/time-tracking/model/myWeek'
 import { mergeMyWeeklyReportHistory } from '../src/features/time-tracking/model/myWeeklyReportHistory'
 import { isMyWeekReportSubmitted, planMyWeekSubmission } from '../src/features/time-tracking/model/myWeekSubmission'
 import { createTimeEntryFormSessionDraftKey } from '../src/features/time-tracking/model/timeEntryFormSessionDraft'
 import { createWeekPeriod, formatHours, readIsoWeekNumber, shiftWeek } from '../src/features/time-tracking/model/timePeriod'
 import { MyTimeView, type MyTimeViewProps } from '../src/features/time-tracking/ui/MyTimeView'
+import { TimeEntryCandidateEditor } from '../src/features/time-tracking/ui/MyWeekCandidates'
 import { MyWeekTimeSection, type MyWeekTimeSectionProps } from '../src/features/time-tracking/ui/MyWeekTimeSection'
 import { createTimeTrackingFormatters } from '../src/features/time-tracking/ui/timeTrackingText'
 import { createTranslator } from '../src/shared/i18n/i18n'
@@ -46,12 +48,14 @@ afterAll(() => {
  * @param status - Status of every entry.
  * @param reportReads - Stored weekly reports.
  * @param timesheet - Time to use instead of the fixture time.
+ * @param candidates - Time candidates of the week; read and empty when absent.
  * @returns The week.
  */
 function fixtureWeek(
   status: TimeEntry['status'],
   reportReads: MyWeekReportReads | undefined = myTimeFixtureDraftReads,
   timesheet: MyTimesheet = createMyTimeFixtureTimesheet(status),
+  candidates: TimeEntryCandidates = { timeZone: 'Asia/Tokyo', candidates: [], complete: true },
 ): MyWeek {
   return buildMyWeek({
     days: myTimeFixtureDays,
@@ -60,7 +64,20 @@ function fixtureWeek(
     workItems: myTimeFixtureWorkItems,
     otherWorkItems: [],
     reportReads,
+    candidates,
   })
+}
+
+/**
+ * Builds the draft fixture week with the fixture candidates and any others.
+ *
+ * @param extra - Candidates added after the fixture ones.
+ * @param timesheet - Time to use instead of the draft fixture time.
+ * @returns The week.
+ */
+function candidateWeek(extra: readonly TimeEntryCandidate[] = [], timesheet: MyTimesheet = createMyTimeFixtureTimesheet('draft')): MyWeek {
+  const candidates = createMyTimeFixtureCandidates()
+  return fixtureWeek('draft', myTimeFixtureDraftReads, timesheet, { ...candidates, candidates: [...candidates.candidates, ...extra] })
 }
 
 /**
@@ -207,6 +224,78 @@ describe('buildMyWeek', () => {
   })
 })
 
+describe('buildMyWeek with time candidates', () => {
+  test('puts each candidate on its Work Item row and keeps candidate minutes apart from recorded time', () => {
+    const week = candidateWeek()
+    // Recorded time is unchanged by candidates.
+    expect(week.totalMinutes).toBe(31.5 * 60)
+    expect(week.minutesByDay['2026-11-27']).toBe(390)
+    expect(week.candidates.totalMinutes).toBe(210)
+    expect(week.candidates.minutesByDay).toEqual({ '2026-11-25': 60, '2026-11-26': 60, '2026-11-27': 90 })
+    expect(week.candidates.items.map((candidate) => candidate.id)).toEqual([
+      'tec_wed_reissue', 'tec_thu_alerts', 'tec_fri_report', 'tec_fri_reissue', 'tec_fri_survey',
+    ])
+    const report = week.rows.find((row) => row.kind === 'work-item' && row.workItemId === 'monthly-report')
+    expect(report?.kind === 'work-item' ? report.candidates.map((candidate) => candidate.date) : []).toEqual(['2026-11-27'])
+    expect(report?.totalMinutes).toBe(540)
+  })
+
+  test('adds a row for a Work Item that has candidates but no time, after the rows with time', () => {
+    const week = candidateWeek()
+    const workItemRows = week.rows.filter((row) => row.kind === 'work-item')
+    const reissue = workItemRows.find((row) => row.workItemId === 'reissue-api')
+    expect(reissue).toMatchObject({ teamId: 'dev-team', workItemKey: 'DEV-47', title: '請求書の再発行 API', projectId: 'billing', totalMinutes: 0, entries: [] })
+    expect(reissue?.kind === 'work-item' ? reissue.candidates.map((candidate) => candidate.id) : []).toEqual(['tec_wed_reissue', 'tec_fri_reissue'])
+    expect(workItemRows.slice(-2).map((row) => row.workItemId)).toEqual(['survey', 'reissue-api'])
+    // Indirect work still comes last.
+    expect(week.rows.at(-1)?.kind).toBe('indirect')
+  })
+
+  test('leaves out candidates on a day that already holds time, outside the week, or in a Team that does not take time', () => {
+    const extra: TimeEntryCandidate[] = [
+      // Friday already holds 2 hours on the payment alerts, so a candidate read before they were recorded is dropped.
+      { id: 'stale', teamId: 'dev-team', workItemId: 'payment-alerts', date: '2026-11-27', minutes: 60, sources: ['status'] },
+      { id: 'next-week', teamId: 'dev-team', workItemId: 'reissue-api', date: '2026-11-30', minutes: 30, sources: ['comment'] },
+      { id: 'unknown-team', teamId: 'ops-team', workItemId: 'runbook', date: '2026-11-26', minutes: 30, sources: ['comment'] },
+    ]
+    const timesheet = createMyTimeFixtureTimesheet('draft')
+    const coreViewOnly = { ...timesheet, teams: timesheet.teams.map((team) => team.teamId === 'core-team' ? { ...team, canRecordTime: false } : team) }
+    const week = candidateWeek(extra, coreViewOnly)
+    expect(week.candidates.items.map((candidate) => candidate.id)).toEqual(['tec_wed_reissue', 'tec_thu_alerts', 'tec_fri_report', 'tec_fri_reissue'])
+    expect(week.rows.some((row) => row.kind === 'work-item' && row.workItemId === 'survey')).toBe(false)
+    expect(week.rows.some((row) => row.teamId === 'ops-team')).toBe(false)
+  })
+
+  test('shows a weekend day that has only candidates, and passes on whether every action was read', () => {
+    const saturday: TimeEntryCandidate = { id: 'saturday', teamId: 'dev-team', workItemId: 'reissue-api', date: '2026-11-28', minutes: 60, sources: ['comment'] }
+    const week = fixtureWeek('draft', myTimeFixtureDraftReads, createMyTimeFixtureTimesheet('draft'), { timeZone: 'Asia/Tokyo', candidates: [saturday], complete: false })
+    expect(week.shownDays.at(-1)).toBe('2026-11-28')
+    expect(week.candidates.complete).toBe(false)
+    expect(fixtureWeek('draft').candidates).toEqual({ items: [], minutesByDay: {}, totalMinutes: 0, complete: true, loaded: true })
+    const unread = buildMyWeek({
+      days: myTimeFixtureDays,
+      today: myTimeFixtureToday,
+      timesheet: createMyTimeFixtureTimesheet('draft'),
+      workItems: myTimeFixtureWorkItems,
+      otherWorkItems: [],
+      reportReads: myTimeFixtureDraftReads,
+    })
+    expect(unread.candidates).toEqual({ items: [], minutesByDay: {}, totalMinutes: 0, complete: true, loaded: false })
+  })
+
+  test('keeps the time step open while candidates wait, even when every entry was submitted', () => {
+    const candidates = createMyTimeFixtureCandidates()
+    const submitted = fixtureWeek('submitted', myTimeFixtureDraftReads, createMyTimeFixtureTimesheet('submitted'), candidates)
+    expect(describeMyWeekSteps(submitted, false)).toEqual({ time: 'current', report: 'upcoming', submit: 'upcoming' })
+  })
+
+  test('counts unconfirmed candidates in the plan without sending them', () => {
+    const plan = planMyWeekSubmission(candidateWeek(), notes, { 'dev-team': 1, 'core-team': 1 })
+    expect(plan.entries).toHaveLength(14)
+    expect(plan.unconfirmedCandidates).toBe(5)
+  })
+})
+
 describe('planMyWeekSubmission', () => {
   test('sends every pending entry and each Team report with the counts it was read at', () => {
     const plan = planMyWeekSubmission(fixtureWeek('draft'), notes, { 'dev-team': 1, 'core-team': 1 })
@@ -222,7 +311,9 @@ describe('planMyWeekSubmission', () => {
 
   test('skips a report the Team already holds and names a Team whose report could not be read', () => {
     const submitted = fixtureWeek('submitted', createMyTimeFixtureSubmittedReads(fixtureWeek('draft').teams))
-    expect(planMyWeekSubmission(submitted, notes, { 'dev-team': 2, 'core-team': 2 })).toEqual({ entries: [], reports: [], unreadTeamIds: [] })
+    expect(planMyWeekSubmission(submitted, notes, { 'dev-team': 2, 'core-team': 2 })).toEqual({ entries: [], reports: [], unreadTeamIds: [], unconfirmedCandidates: 0 })
+    const unread: MyWeek = { ...submitted, candidates: { ...submitted.candidates, loaded: false } }
+    expect(planMyWeekSubmission(unread, notes, { 'dev-team': 2, 'core-team': 2 }).unconfirmedCandidates).toBeUndefined()
     // Changed notes make a new version.
     const edited = planMyWeekSubmission(submitted, { ...notes, reflection: '順調' }, { 'dev-team': 2, 'core-team': 2 })
     expect(edited.reports.map((report) => [report.teamId, report.request.expectedSubmissionCount])).toEqual([['dev-team', 1], ['core-team', 1]])
@@ -316,6 +407,12 @@ describe('describeMyWeekSteps', () => {
     expect(describeMyWeekSteps(empty, true)).toEqual({ time: 'done', report: 'current', submit: 'upcoming' })
     expect(describeMyWeekSteps(empty, false)).toEqual({ time: 'done', report: 'done', submit: 'done' })
   })
+
+  test('keeps the time step open while the candidates are not read', () => {
+    const week = fixtureWeek('submitted')
+    const unread: MyWeek = { ...week, candidates: { ...week.candidates, loaded: false } }
+    expect(describeMyWeekSteps(unread, false)).toEqual({ time: 'current', report: 'upcoming', submit: 'upcoming' })
+  })
 })
 
 describe('mergeMyWeeklyReportHistory', () => {
@@ -360,6 +457,14 @@ const noTimeActions: MyWeekTimeSectionProps['actions'] = {
   remove: async () => undefined,
 }
 
+/** Candidate actions that do nothing, for rendering. */
+const noCandidateActions: MyWeekTimeSectionProps['candidateActions'] = {
+  isConfirming: false,
+  isPaused: false,
+  confirm: async () => ({ saved: [], failures: [] }),
+  dismiss: () => undefined,
+}
+
 /**
  * Renders the time section of a week.
  *
@@ -372,6 +477,7 @@ function renderTimeSection(week: MyWeek, overrides: Partial<MyWeekTimeSectionPro
     <MemoryRouter>
       <MyWeekTimeSection
         actions={noTimeActions}
+        candidateActions={noCandidateActions}
         formatters={createTimeTrackingFormatters('en')}
         indirectTargets={{}}
         projectNames={{ 'dev-team': { billing: 'Billing' } }}
@@ -512,6 +618,85 @@ describe('MyWeekTimeSection', () => {
     })
   })
 
+  test('shows candidates dashed in their days with where they came from, and a totals row kept apart', () => {
+    const html = renderTimeSection(candidateWeek())
+    expect(html).toContain('aria-label="Open the 0.5 h candidate for DEV-38 月次レポートの集計を速くする on Fri, 11/27"')
+    expect(html).toContain('>Confirm 5 candidates</button>')
+    expect(html).toContain('From when you changed the status')
+    expect(html).toContain('From your status changes and comments')
+    // Recorded time stays the week total; candidates have their own row.
+    expect(html).toContain('31.5 h')
+    expect(html).toMatch(/data-testid="my-week-candidate-totals"[^]*>3\.5<\/td>/u)
+    expect(html).toContain('Candidate (from when you changed a status or commented)')
+    // A Work Item with only candidates has no entries to open.
+    expect(html).not.toContain('aria-label="Open the entries of DEV-47 請求書の再発行 API"')
+    expect(html).toContain('aria-label="Open the entries of DEV-38 月次レポートの集計を速くする"')
+  })
+
+  test('lists today\'s candidates on a phone with one button for the day', () => {
+    const html = renderTimeSection(candidateWeek())
+    expect(html).toContain('Candidates for today (Fri): 3')
+    expect(html).toContain('>Confirm all 3</button>')
+    // Each day with candidates is a dashed chip; today is the one listed.
+    expect(html.match(/aria-pressed="(?:true|false)"/gu)).toEqual(['aria-pressed="false"', 'aria-pressed="false"', 'aria-pressed="true"'])
+  })
+
+  test('lists the first day with candidates in a past week, and says when some actions were not read', () => {
+    const candidates = { ...createMyTimeFixtureCandidates(), complete: false }
+    const html = renderTimeSection(fixtureWeek('draft', myTimeFixtureDraftReads, createMyTimeFixtureTimesheet('draft'), candidates), { today: '2026-12-04' })
+    expect(html).toContain('Candidates for Wed, 11/25: 1')
+    expect(html).toContain(en('timeTracking.myTime.candidates.incomplete'))
+  })
+
+  test('says some actions were not read even on a week without rows', () => {
+    const empty = { ...fixtureWeek('draft'), rows: [], candidates: { items: [], minutesByDay: {}, totalMinutes: 0, complete: false, loaded: true } }
+    expect(renderTimeSection(empty)).toContain(en('timeTracking.myTime.candidates.incomplete'))
+  })
+
+  test('shows the hours the parent keeps, so the phone and table editors agree', () => {
+    const candidate = candidateWeek().candidates.items[0]
+    if (!candidate) throw new Error('fixture has no candidate')
+    const html = renderToStaticMarkup(
+      <TimeEntryCandidateEditor
+        candidate={candidate}
+        disabled={false}
+        formatters={createTimeTrackingFormatters('en')}
+        hours="2.5"
+        onClose={() => {}}
+        onConfirm={async () => {}}
+        onDismiss={() => {}}
+        onHoursChange={() => {}}
+        t={en}
+        work="Reissue API"
+      />,
+    )
+    expect(html).toContain('value="2.5"')
+  })
+
+  test('confirms candidates together with the hours typed for them, and the suggested hours otherwise', () => {
+    const [first, second] = candidateWeek().candidates.items
+    if (!first || !second) throw new Error('fixture has fewer than two candidates')
+    expect(planCandidateConfirmations([first, second], { [first.id]: '2' })).toEqual({
+      kind: 'ready',
+      confirmations: [{ candidate: first, minutes: 120 }, { candidate: second, minutes: second.minutes }],
+    })
+    expect(planCandidateConfirmations([first, second], { [second.id]: 'abc' })).toEqual({ kind: 'invalid', candidates: [second] })
+  })
+
+  test('holds confirming candidates while the week is being submitted', () => {
+    const html = renderTimeSection(candidateWeek(), { candidateActions: { ...noCandidateActions, isPaused: true } })
+    expect(html).toMatch(/<button[^>]*disabled=""[^>]*>Confirm 5 candidates<\/button>/u)
+    expect(html).toMatch(/<button[^>]*disabled=""[^>]*>Confirm all 3<\/button>/u)
+  })
+
+  test('shows nothing about candidates in a week without any', () => {
+    const html = renderTimeSection(fixtureWeek('draft'))
+    expect(html).not.toContain('data-testid="my-week-candidates"')
+    expect(html).not.toContain('data-testid="my-week-candidates-phone"')
+    expect(html).not.toContain('data-testid="my-week-candidates-legend"')
+    expect(html).not.toContain('aria-pressed')
+  })
+
   test('lets a member leave indirect work kept from an ended session while its targets load', () => {
     withKeptInput('indirect', { hours: '2' }, () => {
       const html = renderTimeSection(fixtureWeek('draft'))
@@ -532,9 +717,11 @@ function renderMyTime(overrides: Partial<MyTimeViewProps> = {}) {
     <MemoryRouter>
       <MyTimeView
         backHref="/home"
+        candidateActions={noCandidateActions}
         createManageHref={(teamId) => createTeamTimeTrackingPath(teamId, 'team-weekly-reports', '2026-11-23')}
         days={myTimeFixtureDays}
         formatters={createTimeTrackingFormatters('en')}
+        hasCandidateError={false}
         hasFactsError={false}
         hasLookupError={false}
         hasTimeError={false}
@@ -603,6 +790,35 @@ describe('MyTimeView', () => {
     expect(html).toContain('Submits for 開発チーム and コアチーム together')
     const submittedTime = renderMyTime({ hasFactsError: true, week: fixtureWeek('submitted') })
     expect(submittedTime).not.toContain('data-testid="my-time-submit-bar"')
+  })
+
+  test('counts the candidates on the time step and says when they could not be read', () => {
+    const html = renderMyTime({ week: candidateWeek(), hasCandidateError: true })
+    expect(html).toMatch(/data-testid="my-time-step-candidates"[^>]*>5 candidates</u)
+    expect(html).toContain(en('timeTracking.myTime.candidates.loadError'))
+    expect(renderMyTime()).not.toContain('data-testid="my-time-step-candidates"')
+  })
+
+  test('holds the submit while candidates are confirmed and read again', () => {
+    const idle = renderMyTime({ week: candidateWeek() })
+    const confirming = renderMyTime({ week: candidateWeek(), candidateActions: { ...noCandidateActions, isConfirming: true } })
+    expect(idle.match(/<button[^>]*workbench-button-primary[^>]*>/gu)?.every((button) => !button.includes('disabled'))).toBe(true)
+    expect(confirming.match(/<button[^>]*workbench-button-primary[^>]*>/gu)?.every((button) => button.includes('disabled'))).toBe(true)
+  })
+
+  test('tells how many candidates a submission left out', () => {
+    const html = renderMyTime({
+      week: candidateWeek(),
+      outcome: { weekStart: '2026-11-23', time: { kind: 'submitted', count: 14 }, reports: [], unconfirmedCandidates: 5 },
+    })
+    expect(html).toMatch(/data-testid="my-time-outcome"[^]*Submitted 14 time entries\.[^]*5 unconfirmed candidates were not submitted\./u)
+  })
+
+  test('says unconfirmed candidates may be left when they could not be read', () => {
+    const html = renderMyTime({ outcome: { weekStart: '2026-11-23', time: { kind: 'submitted', count: 14 }, reports: [], candidatesUnread: true } })
+    expect(html).toContain(en('timeTracking.myTime.outcome.candidatesUnread'))
+    expect(renderMyTime({ outcome: { weekStart: '2026-11-23', time: { kind: 'submitted', count: 14 }, reports: [] } }))
+      .not.toContain(en('timeTracking.myTime.outcome.candidatesUnread'))
   })
 
   test('holds the submit while the names of other Work Items in the week load', () => {

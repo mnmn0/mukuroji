@@ -10,6 +10,7 @@ import {
   FACTORY_ANALYTICS_STAGES,
   AGENT_RUN_REPORT_KINDS,
   AGENT_RUN_VERIFICATION_STATUSES,
+  classifyAgentRunStopReason,
   isAgentRunArtifactUrl,
   type AgentRunArtifact,
   type AgentRunArtifactStatus,
@@ -333,7 +334,8 @@ function readTeamAgentRunHistory(value: unknown, teamId: string): TeamAgentRunHi
 }
 
 /**
- * Validates one finished run of the Run history.
+ * Validates one finished run of the Run history. A run that did not finish as completed may carry
+ * its own last report, and its stop reason must be the one the shared rule gives.
  *
  * @param value - Unknown JSON value.
  * @param teamId - Team of the history.
@@ -345,6 +347,10 @@ function readAgentRunHistoryEntry(value: unknown, teamId: string): AgentRunHisto
   // The history carries no actions, so the shared run check runs with a fixed, unused release flag.
   const run = readAgentRunView({ ...value, canRelease: false })
   if (!run || run.teamId !== teamId || run.state !== 'finished' || run.finishedAt === undefined || run.outcome === undefined) return undefined
+  const latestReport = value.latestReport === undefined ? undefined : readFactoryBoardReportSummary(value.latestReport)
+  if (value.latestReport !== undefined && (!latestReport || latestReport.runId !== run.runId || run.outcome === 'completed')) return undefined
+  const stopReason = classifyAgentRunStopReason(run.outcome, latestReport)
+  if (value.stopReason !== stopReason) return undefined
   return {
     schemaVersion: run.schemaVersion,
     runId: run.runId,
@@ -366,6 +372,8 @@ function readAgentRunHistoryEntry(value: unknown, teamId: string): AgentRunHisto
     reportCount: run.reportCount,
     workItemTitle: value.workItemTitle,
     ...(typeof value.projectId === 'string' ? { projectId: value.projectId } : {}),
+    ...(latestReport === undefined ? {} : { latestReport }),
+    ...(stopReason === undefined ? {} : { stopReason }),
   }
 }
 

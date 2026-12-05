@@ -1,4 +1,11 @@
-import type { AgentRunHistoryEntry, AgentRunOutcome, AgentRunRuntime, TeamAgentRunHistoryResponse } from '@mukuroji/contracts'
+import {
+  AGENT_RUN_STOP_REASONS,
+  type AgentRunHistoryEntry,
+  type AgentRunOutcome,
+  type AgentRunRuntime,
+  type AgentRunStopReason,
+  type TeamAgentRunHistoryResponse,
+} from '@mukuroji/contracts'
 import { escapeSpreadsheetCell } from '../../../shared/lib/spreadsheetCell'
 
 /** Periods the Run history offers, in days. */
@@ -24,6 +31,38 @@ export type RunHistory = {
   hasMore: boolean
   /** Names of the Teams left out because the viewer may not read their Run history. */
   deniedTeamNames?: readonly string[]
+}
+
+/** How many loaded runs stopped for one reason. */
+export type RunHistoryStopReasonCount = {
+  /** Reason the runs stopped. */
+  reason: AgentRunStopReason
+  /** Number of loaded runs that stopped for it; always at least one. */
+  count: number
+}
+
+/**
+ * Counts the loaded runs by the reason they did not finish as completed, in the contract's reason
+ * order. Completed runs have no reason and are not counted, and a reason no run has is left out.
+ *
+ * @param rows - Loaded rows.
+ * @returns Reasons with their run counts.
+ */
+export function countRunHistoryStopReasons(rows: readonly RunHistoryRow[]): RunHistoryStopReasonCount[] {
+  return AGENT_RUN_STOP_REASONS
+    .map((reason) => ({ reason, count: rows.filter((row) => row.stopReason === reason).length }))
+    .filter((entry) => entry.count > 0)
+}
+
+/**
+ * Keeps the rows of runs that stopped for one reason.
+ *
+ * @param rows - Loaded rows.
+ * @param reason - Reason to keep, or undefined to keep every row.
+ * @returns Matching rows in their original order.
+ */
+export function filterRunHistoryRows(rows: readonly RunHistoryRow[], reason: AgentRunStopReason | undefined): RunHistoryRow[] {
+  return reason === undefined ? [...rows] : rows.filter((row) => row.stopReason === reason)
 }
 
 /**
@@ -72,6 +111,10 @@ export type RunHistoryCsvLabels = {
     runtime: string
     /** Outcome. */
     outcome: string
+    /** Reason a run did not finish as completed. */
+    stopReason: string
+    /** Start of the run's last report. */
+    report: string
     /** Start time. */
     startedAt: string
     /** Duration in minutes. */
@@ -81,6 +124,8 @@ export type RunHistoryCsvLabels = {
   }
   /** Display names of outcomes. */
   outcomes: Record<AgentRunOutcome, string>
+  /** Display names of stop reasons. */
+  stopReasons: Record<AgentRunStopReason, string>
   /** Display names of runtimes. */
   runtimes: Record<AgentRunRuntime, string>
 }
@@ -152,7 +197,7 @@ function toCsvCell(value: string): string {
 
 /**
  * Writes the Run history as CSV. Every cell is quoted and a leading formula character is escaped, so
- * a Work Item title cannot run as a spreadsheet formula.
+ * a Work Item title or a report excerpt cannot run as a spreadsheet formula.
  *
  * @param rows - Rows in display order.
  * @param labels - Headings and value names.
@@ -169,7 +214,8 @@ export function toRunHistoryCsv(
   const { headings } = labels
   const header = [
     headings.finishedAt, headings.team, headings.workItem, headings.workItemId, headings.project, headings.assignee,
-    headings.agentName, headings.runtime, headings.outcome, headings.startedAt, headings.durationMinutes, headings.runId,
+    headings.agentName, headings.runtime, headings.outcome, headings.stopReason, headings.report, headings.startedAt,
+    headings.durationMinutes, headings.runId,
   ]
   const lines = rows.map((row) => [
     row.finishedAt ?? '',
@@ -181,6 +227,8 @@ export function toRunHistoryCsv(
     row.agentName,
     labels.runtimes[row.runtime],
     row.outcome === undefined ? '' : labels.outcomes[row.outcome],
+    row.stopReason === undefined ? '' : labels.stopReasons[row.stopReason],
+    row.latestReport?.excerpt ?? '',
     row.startedAt,
     String(runDurationMinutes(row) ?? ''),
     row.runId,
