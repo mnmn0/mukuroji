@@ -92,6 +92,7 @@ export const capacityPlanningMessages = {
   'workload.team.impacts.timeOffOverIfTentative': 'Confirmed work fits in the week of {weeks}; confirming the tentative work goes over',
   'workload.team.impacts.timeOffFits': 'Within capacity',
   'workload.team.impacts.tentativeOver': 'Confirming goes over capacity in the week of {weeks}',
+  'workload.team.impacts.tentativeAlreadyOver': 'The week of {weeks} is already over capacity; confirming adds more',
   'workload.team.impacts.tentativeFits': 'Fits when confirmed',
   'workload.team.impacts.reassign': 'Change owner',
   'workload.team.confirmed.title': 'Confirmed assignments',

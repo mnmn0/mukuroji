@@ -238,6 +238,8 @@ function ImpactRow(props: TeamCapacityViewProps & {
 }) {
   const { canManage, impact, isMutationPending, locale, memberName, onChangeAssignmentStatus, overview, t } = props
   const isOver = impact.overWeekIndexes.length > 0
+  // A tentative assignment that adds to a week already over is a warning too, though it pushes nothing over.
+  const isWarned = isOver || (impact.kind === 'tentative' && impact.alreadyOverWeekIndexes.length > 0)
   /** Joins the labels of the given week indexes. */
   const weekLabels = (indexes: readonly number[]) => indexes
     .map((index) => overview.weeks[index])
@@ -246,9 +248,7 @@ function ImpactRow(props: TeamCapacityViewProps & {
     .join('、')
   const effect = impact.kind === 'time-off'
     ? describeTimeOffEffect(impact.overWeekIndexes, impact.overIfTentativeWeekIndexes, weekLabels, t)
-    : (isOver
-      ? t('workload.team.impacts.tentativeOver').replace('{weeks}', weekLabels(impact.overWeekIndexes))
-      : t('workload.team.impacts.tentativeFits'))
+    : describeTentativeEffect(impact.overWeekIndexes, impact.alreadyOverWeekIndexes, weekLabels, t)
   return (
     <article
       className={`grid gap-2 border-b border-[var(--workbench-border)] px-4 py-3 last:border-b-0 ${isOver ? 'bg-[var(--workbench-warning-surface)]' : ''}`}
@@ -268,7 +268,7 @@ function ImpactRow(props: TeamCapacityViewProps & {
           {(impact.kind === 'time-off' ? '−' : '+') + formatHours(impact.minutes, t)}
         </span>
       </div>
-      <p className={`text-app-body ${isOver ? 'font-semibold text-[var(--workbench-danger)]' : 'text-[var(--workbench-muted)]'}`}>
+      <p className={`text-app-body ${isWarned ? 'font-semibold text-[var(--workbench-danger)]' : 'text-[var(--workbench-muted)]'}`}>
         {effect}
       </p>
       {impact.kind === 'tentative' ? (
@@ -510,6 +510,30 @@ const loadStateStyles: Record<CapacityLoadState, { bar: string; text: string }> 
   'over-if-tentative': { bar: 'bg-[var(--workbench-warning)]', text: 'text-[var(--workbench-warning)]' },
   over: { bar: 'bg-[var(--workbench-danger)]', text: 'text-[var(--workbench-danger)]' },
   unavailable: { bar: 'bg-transparent', text: 'text-[var(--workbench-muted)]' },
+}
+
+/**
+ * Describes what confirming a tentative assignment does, so a week already over is never called a fit.
+ *
+ * @param overWeekIndexes - Weeks that confirming it pushes over capacity.
+ * @param alreadyOverWeekIndexes - Weeks already over on confirmed work to which it adds more.
+ * @param weekLabels - Joins the labels of week indexes.
+ * @param t - Localized message resolver.
+ * @returns The sentence shown on the tentative row.
+ */
+function describeTentativeEffect(
+  overWeekIndexes: readonly number[],
+  alreadyOverWeekIndexes: readonly number[],
+  weekLabels: (indexes: readonly number[]) => string,
+  t: (key: MessageKey) => string,
+): string {
+  const parts = [
+    ...(overWeekIndexes.length > 0 ? [t('workload.team.impacts.tentativeOver').replace('{weeks}', weekLabels(overWeekIndexes))] : []),
+    ...(alreadyOverWeekIndexes.length > 0
+      ? [t('workload.team.impacts.tentativeAlreadyOver').replace('{weeks}', weekLabels(alreadyOverWeekIndexes))]
+      : []),
+  ]
+  return parts.length > 0 ? parts.join(' / ') : t('workload.team.impacts.tentativeFits')
 }
 
 /**

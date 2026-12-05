@@ -92,6 +92,7 @@ export const capacityPlanningMessages = {
   'workload.team.impacts.timeOffOverIfTentative': '{weeks} の週は確定分は上限内。仮の割り当てを確定すると超過',
   'workload.team.impacts.timeOffFits': '稼働の上限内',
   'workload.team.impacts.tentativeOver': '確定すると {weeks} の週が超過',
+  'workload.team.impacts.tentativeAlreadyOver': '{weeks} の週はすでに超過。確定するとさらに増える',
   'workload.team.impacts.tentativeFits': '確定しても上限内',
   'workload.team.impacts.reassign': '担当を変える',
   'workload.team.confirmed.title': '確定した割り当て',

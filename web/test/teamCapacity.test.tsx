@@ -220,7 +220,36 @@ describe('Team capacity overview', () => {
     }), [])
 
     expect(overview.rows[0]?.weeks?.[1]?.state).toBe('over')
-    expect(overview.impacts[0]?.overWeekIndexes).toEqual([2])
+    expect(overview.impacts[0]).toMatchObject({ overWeekIndexes: [2], alreadyOverWeekIndexes: [] })
+  })
+
+  test('tells a tentative assignment that adds to a week already over apart from one that fits', () => {
+    // 45h confirmed against 40h, and an 8h tentative assignment in the same week.
+    const overview = createTeamCapacityOverview(snapshot({
+      members: [member('aoi', {
+        cells: weeklyCells({ 1: { allocatedMinutes: 3180, tentativeAllocatedMinutes: 480 } }),
+        tentativeAssignmentCells: { 't-1': [0, 480, 0, 0, 0, 0] },
+      })],
+      assignments: [assignment({ id: 't-1', memberId: 'aoi', status: 'tentative', allocationMinutes: 480 })],
+    }), [])
+
+    expect(overview.impacts[0]).toMatchObject({ overWeekIndexes: [], alreadyOverWeekIndexes: [1] })
+    const html = renderToStaticMarkup(
+      <TeamCapacityView
+        canManage
+        isLoading={false}
+        isMutationPending={false}
+        locale="en"
+        overview={overview}
+        redactedAssignmentCount={0}
+        t={t}
+        onChangeAssignmentStatus={() => undefined}
+        onMoveAssignment={() => undefined}
+        onRetry={() => undefined}
+      />,
+    )
+    expect(html).toContain('is already over capacity; confirming adds more')
+    expect(html).not.toContain('Fits when confirmed')
   })
 
   test('judges each tentative assignment by itself when several share a week', () => {

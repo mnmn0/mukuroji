@@ -125,6 +125,8 @@ export type CapacityImpact =
     minutes: number
     /** Indexes of the weeks that confirming it pushes over capacity; weeks already over are left out. */
     overWeekIndexes: number[]
+    /** Indexes of the weeks already over on confirmed work to which confirming it adds more. */
+    alreadyOverWeekIndexes: number[]
     /** The tentative assignment itself. */
     assignment: ResourceAssignment
   }
@@ -475,6 +477,16 @@ function createImpacts(
     const loads = loadsByMember.get(assignment.memberId) ?? []
     const member = membersById.get(assignment.memberId)
     const weeklyShares = member ? readAssignmentWeeks(member, assignment.id, weeks) : []
+    /** Splits a week's confirmed work and this assignment's share in it. */
+    const weekOf = (index: number) => {
+      const load = loads[index]
+      if (!load) return undefined
+      // Only this assignment is confirmed, so other tentative work in the week does not count.
+      const share = Math.min(load.tentativeMinutes, weeklyShares[index] ?? 0)
+      const confirmed = load.confirmedMinutes + load.otherTeamsMinutes - load.otherTeamsTentativeMinutes
+      return { share, confirmed, capacity: load.capacityMinutes }
+    }
+    const touched = weekIndexesOf(assignment.fromDate, assignment.toDate)
     impacts.push({
       kind: 'tentative',
       id: `tentative:${assignment.id}`,
@@ -482,21 +494,24 @@ function createImpacts(
       fromDate: assignment.fromDate,
       toDate: assignment.toDate,
       minutes: assignment.allocationMinutes,
-      overWeekIndexes: weekIndexesOf(assignment.fromDate, assignment.toDate)
-        .filter((index) => {
-          const load = loads[index]
-          if (!load) return false
-          // Only this assignment is confirmed, so other tentative work in the week does not count.
-          const share = Math.min(load.tentativeMinutes, weeklyShares[index] ?? 0)
-          const confirmed = load.confirmedMinutes + load.otherTeamsMinutes - load.otherTeamsTentativeMinutes
-          // A week already over stays visible in the grid; here only weeks this assignment pushes over count.
-          return share > 0 && confirmed <= load.capacityMinutes && confirmed + share > load.capacityMinutes
-        }),
+      // Only weeks this assignment pushes over count as its impact; weeks already over are listed apart.
+      overWeekIndexes: touched.filter((index) => {
+        const week = weekOf(index)
+        return week !== undefined && week.share > 0 && week.confirmed <= week.capacity && week.confirmed + week.share > week.capacity
+      }),
+      alreadyOverWeekIndexes: touched.filter((index) => {
+        const week = weekOf(index)
+        return week !== undefined && week.share > 0 && week.confirmed > week.capacity
+      }),
       assignment,
     })
   }
+  /** Ranks an impact: pushing a week over first, then adding to a week already over, then the rest. */
+  const rank = (impact: CapacityImpact) => impact.overWeekIndexes.length > 0
+    ? 2
+    : impact.kind === 'tentative' && impact.alreadyOverWeekIndexes.length > 0 ? 1 : 0
   return impacts.sort((left, right) =>
-    Number(right.overWeekIndexes.length > 0) - Number(left.overWeekIndexes.length > 0) ||
+    rank(right) - rank(left) ||
     left.fromDate.localeCompare(right.fromDate) ||
     left.id.localeCompare(right.id)
   )
