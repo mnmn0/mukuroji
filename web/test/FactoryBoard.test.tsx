@@ -14,6 +14,7 @@ import {
   filterFactoryBoardItems,
   groupFactoryBoardItems,
   isFactoryBoardIncomplete,
+  listFactoryBoardAttention,
   mergeFactoryBoardPages,
   readFactoryBoardFilterOptions,
   readLeaseMinutesRemaining,
@@ -136,6 +137,21 @@ describe('Factory board lanes', () => {
     expect(groups[0]?.items.map((item) => item.workItem.id)).toEqual(['auth-flow', 'release-notes'])
   })
 
+  test('lists runs that need a person: decisions, then stalled runs, then failures', () => {
+    const attention = listFactoryBoardAttention([...factoryBoardFixtureItems].reverse(), now)
+    expect(attention.map(({ item, lane }) => [item.workItem.id, lane])).toEqual([
+      // The decision with the newer report comes first, as in its lane.
+      ['schema-change', 'decision'],
+      ['review-wait', 'decision'],
+      ['stalled-import', 'stalled'],
+      ['flaky-test', 'failed'],
+    ])
+    // A lease that expires later moves a processing run into the list.
+    expect(listFactoryBoardAttention([fixtureItem('auth-flow')], new Date('2026-10-22T02:13:00.000Z')))
+      .toEqual([{ item: fixtureItem('auth-flow'), lane: 'stalled' }])
+    expect(listFactoryBoardAttention([fixtureItem('auth-flow'), fixtureItem('manual-start'), fixtureItem('docs-link')], now)).toEqual([])
+  })
+
   test('shows a committed release on the loaded board without reading it again', () => {
     const active = fixtureItem('auth-flow')
     if (!active.run) throw new Error('The fixture item has a run.')
@@ -255,23 +271,42 @@ describe('Factory board view', () => {
     expect(labels.lanes.decision).toBe(createTranslator('en')('factoryBoard.lane.decision'))
   })
 
-  test('shows lanes, lease time, and the release action only for releasable active runs', () => {
+  test('puts the runs that need a person first, each with its lane written out', () => {
+    const html = render()
+    const attention = html.slice(html.indexOf('data-testid="factory-board-attention"'), html.indexOf(`aria-label="${labels.line.title}"`))
+    expect([...attention.matchAll(/data-factory-board-item="([^"]+)"/gu)].map((match) => match[1]))
+      .toEqual(['schema-change', 'review-wait', 'stalled-import', 'flaky-test'])
+    expect(attention).toContain(`>${labels.lanes.decision}<`)
+    expect(attention).toContain(`>${labels.lanes.stalled}<`)
+    expect(attention).toContain(`>${labels.lanes.failed}<`)
+    expect(attention).toContain('Lease expired 20 min ago')
+    // Progress is never shown as a percentage.
+    const text = [...html.matchAll(/>([^<]*)</gu)].map((match) => match[1]).join('')
+    expect(text).not.toContain('%')
+    expect(render({ board: { ...factoryBoardFixture, items: [fixtureItem('auth-flow')] } })).toContain(labels.attentionEmpty)
+  })
+
+  test('shows when the board was read, the refresh action, and the Run history link', () => {
+    const html = render({ historyHref: '/teams/core/factory/history' })
+    expect(html).toContain(`dateTime="${factoryBoardFixture.generatedAt}"`)
+    expect(html).toContain(labels.lastUpdated.replace('{time}', factoryBoardFixture.generatedAt))
+    expect(html).toContain(`>${labels.refresh}<`)
+    expect(html).toContain('href="/teams/core/factory/history"')
+    expect(render()).not.toContain(`>${labels.history}<`)
+  })
+
+  test('lists the tasks of a chosen station and offers release only for releasable active runs', () => {
+    expect(render({ initialFocusedStation: 'verify' })).toContain('12 min left on lease')
     const html = render({ selectedWorkItemId: 'auth-flow', onRelease: async () => undefined })
-    expect(html).toContain('aria-label="Processing"')
-    expect(html).toContain('data-testid="factory-board-no-run"')
-    expect(html).toContain('12 min left on lease')
-    expect(html).toContain('Lease expired 20 min ago')
     expect(html).toContain('>Release<')
     expect(html).toContain('Open Work Item')
-    expect(html).not.toContain('%')
     expect(render({ selectedWorkItemId: 'flaky-test', onRelease: async () => undefined })).not.toContain('>Release<')
   })
 
-  test('marks a resumed run on its tile and in the detail', () => {
-    const html = render({ selectedWorkItemId: 'release-notes' })
-    expect(html.match(/data-factory-board-resumed/g)?.length).toBeGreaterThanOrEqual(2)
-    expect(html).toContain('>Resumed<')
-    expect(render({ selectedWorkItemId: 'auth-flow' }).match(/data-factory-board-resumed/g)?.length).toBe(1)
+  test('marks a resumed run in the station panel and in the detail', () => {
+    expect(render({ initialFocusedStation: 'build' })).toContain('data-factory-board-resumed')
+    expect(render({ selectedWorkItemId: 'release-notes' })).toContain('>Resumed<')
+    expect(render({ selectedWorkItemId: 'auth-flow' })).not.toContain('data-factory-board-resumed')
   })
 
   test('shows an error with retry instead of an empty board', () => {

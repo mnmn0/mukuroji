@@ -108,6 +108,25 @@ describe('DynamoDbTimeTrackingRepository', () => {
     )
   })
 
+  test('keeps only the entries of the requested Work Item', async () => {
+    const onWorkItem = createEntry('visible-project')
+    const elsewhere = { ...createEntry('other-project'), workItemId: 'work-item-2' }
+    const repository = new DynamoDbTimeTrackingRepository(
+      'analytics-table',
+      createDocumentClient([{ Items: [onWorkItem, elsewhere] }], []),
+    )
+
+    const entries = await repository.listEntries({
+      workspaceId: 'workspace-1',
+      teamId: 'team-1',
+      from: '2026-08-02T00:00:00.000Z',
+      to: '2026-08-03T00:00:00.000Z',
+      workItemId: 'work-item-1',
+    })
+
+    expect(entries.map((entry) => entry.id)).toEqual([onWorkItem.id])
+  })
+
   test('continues filtered entry queries and uses the entry/history transaction', async () => {
     const hiddenEntry = createEntry('hidden-project')
     const visibleEntry = createEntry('visible-project')
