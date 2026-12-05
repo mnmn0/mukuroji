@@ -901,6 +901,12 @@ describe('myWeekQuestions', () => {
     expect(readMyWeekAnswerProblems(billingForm, { risk: 'low', hours: '' })).toEqual({})
   })
 
+  test('reads no inherited property as an answer', () => {
+    const form = { ...billingForm, fields: [{ fieldId: 'constructor', label: 'Notes', kind: 'short-text' as const, required: false }] }
+    expect(checkMyWeekAnswers('dev-team', form, { [answerDraftKey('dev-team', 'billing')]: {} })).toEqual({ ok: true })
+    expect(readMyWeekAnswerProblems(form, {})).toEqual({})
+  })
+
   test('compares stored and sent answers by value', () => {
     const sent = { projectId: 'billing', formVersion: 2, values: { hours: 12, risk: 'low' } }
     expect(sameProjectAnswers([storedBillingAnswers], [sent])).toBe(true)
@@ -968,6 +974,17 @@ describe('Project questions on the page', () => {
     expect(html).toContain('>Required</span>')
     expect(html).toContain('Answer the required questions or fix the answers to submit the weekly report to 開発チーム.')
     expect(html.match(/<button[^>]*workbench-button-primary[^>]*>/gu)?.every((button) => button.includes('disabled'))).toBe(true)
+  })
+
+  test('lets an optional yes or no question go unanswered again, and waits for the Team report', () => {
+    const html = renderMyTime({ questionReads: billingQuestions, projectNames: { 'dev-team': { billing: 'Billing' } } })
+    expect(html).toContain('No answer')
+    const loading = renderMyTime({
+      questionReads: billingQuestions,
+      // The dev team's report is still being read.
+      week: fixtureWeek('draft', Object.fromEntries(Object.entries(myTimeFixtureDraftReads).filter(([teamId]) => teamId !== 'dev-team'))),
+    })
+    expect(loading).not.toContain('Risk this week')
   })
 
   test('names a Team whose questions could not be read and holds the submit while they load', () => {

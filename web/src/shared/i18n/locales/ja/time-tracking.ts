@@ -513,6 +513,7 @@ export const timeTrackingMessages = {
   'timeTracking.myTime.questions.invalid': '入力を確かめてください。',
   'timeTracking.myTime.questions.yes': 'はい',
   'timeTracking.myTime.questions.no': 'いいえ',
+  'timeTracking.myTime.questions.unanswered': '回答しない',
   'timeTracking.myTime.questions.choose': '選んでください',
   'timeTracking.myTime.questions.loadError': '{teams}のプロジェクトの質問を読み込めませんでした。',
   'timeTracking.myTime.questions.blocked': '必須の質問に答えるか入力を直すと、{teams}の週報を提出できます。',

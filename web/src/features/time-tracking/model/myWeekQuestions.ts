@@ -68,7 +68,8 @@ export function answerDraftKey(teamId: string, projectId: string): string {
 function toAnswerValues(fields: readonly WeeklyReportFormField[], draft: Readonly<Record<string, MyWeekAnswerInput>>): Record<string, unknown> {
   const values: Record<string, unknown> = {}
   for (const field of fields) {
-    const value = draft[field.fieldId]
+    // A question ID such as `constructor` must not read an inherited property as an answer.
+    const value = Object.hasOwn(draft, field.fieldId) ? draft[field.fieldId] : undefined
     if (value === undefined) continue
     // A number typed as text is read as a number; text that is not one fails the check.
     values[field.fieldId] = field.kind === 'number' && typeof value === 'string' && value.trim() !== '' && Number.isFinite(Number(value))
@@ -171,7 +172,7 @@ export function readMyWeekAnswerProblems(
   for (const field of form.fields) {
     const parsed = parseWeeklyReportAnswerValues([field], toAnswerValues([field], inputs))
     if (parsed.ok) continue
-    problems[field.fieldId] = isEmptyInput(inputs[field.fieldId]) ? 'missing' : 'invalid'
+    problems[field.fieldId] = isEmptyInput(Object.hasOwn(inputs, field.fieldId) ? inputs[field.fieldId] : undefined) ? 'missing' : 'invalid'
   }
   return problems
 }

@@ -112,7 +112,7 @@ export function MyWeekProjectQuestions({
                 key={field.fieldId}
                 onChange={(value) => onChange(group.teamId, form.projectId, { ...inputs, [field.fieldId]: value })}
                 t={t}
-                value={inputs[field.fieldId]}
+                value={Object.hasOwn(inputs, field.fieldId) ? inputs[field.fieldId] : undefined}
               />
             ))}
           </fieldset>
@@ -279,6 +279,20 @@ function QuestionInput({ disabled, field, hasProblem, idPrefix, onChange, t, val
                 {t(answer ? 'timeTracking.myTime.questions.yes' : 'timeTracking.myTime.questions.no')}
               </label>
             ))}
+            {field.required ? null : (
+              // An optional question can be left unanswered again after a choice.
+              <label className={choiceClass}>
+                <input
+                  checked={typeof value !== 'boolean'}
+                  className="h-4 w-4"
+                  disabled={disabled}
+                  name={inputId}
+                  onChange={() => onChange('')}
+                  type="radio"
+                />
+                {t('timeTracking.myTime.questions.unanswered')}
+              </label>
+            )}
           </div>
         )
     }

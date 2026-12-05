@@ -513,6 +513,7 @@ export const timeTrackingMessages = {
   'timeTracking.myTime.questions.invalid': 'Check this answer.',
   'timeTracking.myTime.questions.yes': 'Yes',
   'timeTracking.myTime.questions.no': 'No',
+  'timeTracking.myTime.questions.unanswered': 'No answer',
   'timeTracking.myTime.questions.choose': 'Choose one',
   'timeTracking.myTime.questions.loadError': 'Could not load the Project questions of {teams}.',
   'timeTracking.myTime.questions.blocked': 'Answer the required questions or fix the answers to submit the weekly report to {teams}.',

@@ -438,8 +438,9 @@ export function MyTimeView({
   const recordableTeams = (week?.teams ?? []).filter((team) => team.canRecordTime)
   const questionGroups: MyWeekQuestionGroup[] = recordableTeams.flatMap((team) => {
     const read = questionReads?.[team.teamId]
-    if (read?.status !== 'loaded') return []
-    const stored = team.report?.status === 'loaded' ? team.report.report.submission?.projectAnswers ?? [] : []
+    // The answers already submitted open the inputs, so they wait for the Team's report too.
+    if (read?.status !== 'loaded' || team.report?.status !== 'loaded') return []
+    const stored = team.report.report.submission?.projectAnswers ?? []
     return [{ teamId: team.teamId, teamName: team.name, forms: read.forms, stored }]
   })
   const failedQuestionTeamNames = recordableTeams
