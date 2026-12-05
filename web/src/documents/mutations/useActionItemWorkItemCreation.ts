@@ -78,10 +78,10 @@ onSessionDraftsDiscarded(() => {
  * Tells whether a failed create may still have made its Work Item.
  *
  * @param error - Error the create failed with.
- * @returns False only when the API answered with a client error, which makes nothing.
+ * @returns False only when the API refused the request with a 4xx, which makes nothing.
  */
 function mayHaveCreated(error: unknown) {
-  return !(error instanceof TeamIssuesApiError && error.status < 500)
+  return !(error instanceof TeamIssuesApiError && error.status >= 400 && error.status < 500)
 }
 
 /**
@@ -184,9 +184,11 @@ export function useActionItemWorkItemCreation({ accessToken, clientId }: UseActi
       if ((current.kind !== 'page' && current.kind !== 'template') || !hasChecklistItem(current.blocks, source)) throw new ActionItemWorkItemError('item-gone')
       const sent = uncertainCreates.get(key) ?? input
       workItemId = await createWorkItem(source, sent).catch((error: unknown) => {
-        if (mayHaveCreated(error)) uncertainCreates.set(key, sent)
-        else uncertainCreates.delete(key)
-        setUnlinkedVersion((version) => version + 1)
+        // Once a create is in doubt, a later refusal does not settle it, so its input is kept.
+        if (mayHaveCreated(error)) {
+          uncertainCreates.set(key, sent)
+          setUnlinkedVersion((version) => version + 1)
+        }
         throw new ActionItemWorkItemError('create')
       })
       uncertainCreates.delete(key)

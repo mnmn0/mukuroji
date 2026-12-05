@@ -4255,7 +4255,7 @@ test.describe('authenticated task page', () => {
     expect(createKeys[1]).toBe(createKeys[0])
   })
 
-  test('Issue #871: ページ作成の応答が失われたあと言語を変えても、最初の内容と同じ key で送り直す', async ({ page }) => {
+  test('Issue #871: ページ作成の応答が失われたあと言語を変えたり断られたりしても、最初の内容と同じ key で送り直す', async ({ page }) => {
     const creates: { key: string | null, title: unknown }[] = []
     await page.route(/.*\/api\/documents$/, async (route) => {
       if (route.request().method() !== 'POST') {
@@ -4267,7 +4267,9 @@ test.describe('authenticated task page', () => {
         key: await route.request().headerValue('idempotency-key'),
         title: typeof body === 'object' && body !== null && 'title' in body ? body.title : undefined,
       })
-      await route.abort('connectionreset')
+      // The first response is lost; the retry is refused, which does not settle the first.
+      if (creates.length === 1) await route.abort('connectionreset')
+      else await route.fulfill({ status: 409, json: { code: 'Conflict', message: 'Conflict' } })
     })
 
     await page.goto('/projects/refero/documents?teamId=core-team')
@@ -4279,8 +4281,12 @@ test.describe('authenticated task page', () => {
     await expect(page).toHaveURL(/\/projects\/refero\/documents/)
     await page.getByRole('button', { name: 'Create page' }).click()
     await expect.poll(() => creates.length).toBe(2)
+    await expect(page.getByText('The page could not be created.')).toBeVisible()
+    await page.getByRole('button', { name: 'Create page' }).click()
+    await expect.poll(() => creates.length).toBe(3)
     expect(creates[0]?.key).toEqual(expect.stringMatching(/\S/))
     expect(creates[1]).toEqual(creates[0])
+    expect(creates[2]).toEqual(creates[0])
     expect(creates[0]?.title).toBe('無題のページ')
   })
 

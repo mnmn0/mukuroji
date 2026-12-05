@@ -62,7 +62,7 @@ export type UseProjectPageCreationOptions = {
  *
  * A retry after a lost response reuses the same idempotency key, even after
  * leaving and coming back or changing the language, because the context and
- * the body first sent are kept per account and Project until the create is answered.
+ * the body first sent are kept per account and Project until a create succeeds.
  *
  * @param options - API token and what to do with the created page.
  * @returns The create action, whether a create is pending, and whether the last one failed.
@@ -96,9 +96,10 @@ export function useProjectPageCreation({ accessToken, onCreated }: UseProjectPag
         JSON.stringify(input),
         (context) => createDocument(accessToken, input, context),
       ).catch((error: unknown) => {
-        // A client error makes nothing, so the next create may send a new title.
-        if (error instanceof DocumentsApiError && error.status < 500) uncertainPageCreates.delete(uncertainKey)
-        else uncertainPageCreates.set(uncertainKey, input)
+        // Only a first attempt the API refused as a client error is known to have made nothing.
+        // Once a create is in doubt, a later refusal does not settle it, so its input is kept.
+        const refused = error instanceof DocumentsApiError && error.status >= 400 && error.status < 500
+        if (!refused) uncertainPageCreates.set(uncertainKey, input)
         throw error
       })
       uncertainPageCreates.delete(uncertainKey)
