@@ -1923,6 +1923,37 @@ test('returns the stored Work Item to a retry even after the settings it was cre
   expect(retry.status).toBe(201)
   expect(await retry.json()).toMatchObject({ issue: { id: stored.issue.id, title: 'Created before the assignee left' } })
   expect(calls.issueCreates).toEqual([])
+
+  // The Work Item Type it was created with was archived since, which a new create refuses.
+  const archivedTypeConfigurations = createFakeWorkItemConfigurationClient({
+    async getTeamConfiguration(_workspaceId, teamId) {
+      return {
+        configuration: {
+          ...createTestWorkItemConfiguration('team', teamId),
+          workItemTypes: [{ ...DEFAULT_WORK_ITEM_TYPE, status: 'archived' }],
+        },
+        inheritedFrom: 'default',
+      }
+    },
+  })
+  const archivedWithoutReplay = configureFakeProjectClients(true)
+  setTestAppDependencies({ workItemConfigurations: archivedTypeConfigurations })
+  const refused = await create()
+  expect(refused.status).toBe(400)
+  expect(await refused.json()).toMatchObject({ code: 'ArchivedWorkItemType' })
+  expect(archivedWithoutReplay.issueCreates).toEqual([])
+
+  const archivedCalls = configureFakeProjectClients(true, {
+    idempotentCreateReplay: ({ issueId, requestDigest }) =>
+      issueId === firstSend.idempotentIssueId && requestDigest === firstSend.idempotentRequestDigest
+        ? stored
+        : undefined,
+  })
+  setTestAppDependencies({ workItemConfigurations: archivedTypeConfigurations })
+  const archivedRetry = await create()
+  expect(archivedRetry.status).toBe(201)
+  expect(await archivedRetry.json()).toMatchObject({ issue: { id: stored.issue.id } })
+  expect(archivedCalls.issueCreates).toEqual([])
 })
 
 test('does not return a replayed Work Item that has moved to a Project the member cannot read', async () => {
