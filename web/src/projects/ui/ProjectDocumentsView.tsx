@@ -110,7 +110,7 @@ export function ProjectDocumentsView({
         </div>
       ) : null}
 
-      {actionItemsState === 'loading' && documentsState === 'ready' && !hasPending ? (
+      {actionItemsState === 'loading' && documentsState === 'ready' ? (
         <p className="text-sm text-fg-505967" data-testid="project-documents-action-items-loading" role="status">
           {t('projects.documentsTab.actionItemsLoading')}
         </p>

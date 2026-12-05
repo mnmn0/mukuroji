@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test'
-import type { ProjectDecisionCandidate } from '@mukuroji/contracts'
+import type { ProjectDecisionCandidate, ProjectDecisionEntry } from '@mukuroji/contracts'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { MemoryRouter } from 'react-router'
 import { documentSummaryFixtures } from '../src/documents/fixtures'
@@ -14,6 +14,20 @@ import { createTranslator } from '../src/shared/i18n/i18n'
 import { createWorkItemSearchPath } from '../src/shared/routing/paths'
 
 const t = createTranslator('ja')
+
+/** A decision recorded from a Document, shown above the list. */
+const documentDecision: ProjectDecisionEntry = {
+  id: 'decision-1',
+  title: 'リリースは 12 月 15 日にする',
+  content: '定例で決めた。',
+  decidedAt: '2026-12-01T05:00:00.000Z',
+  status: 'active',
+  origin: 'document',
+  recordedByMemberId: 'sato@example.com',
+  revision: 1,
+  createdAt: '2026-12-01T05:10:00.000Z',
+  updatedAt: '2026-12-01T05:10:00.000Z',
+}
 const project = { teamId: 'core-team', id: 'refero', name: 'Refero' }
 
 const slackCandidate: ProjectDecisionCandidate = {
@@ -129,6 +143,12 @@ describe('documents tab', () => {
     expect(renderDocuments({ actionItemsState: 'loading', documentsState: 'loading' }))
       .not.toContain('data-testid="project-documents-action-items-loading"')
     expect(renderDocuments()).not.toContain('data-testid="project-documents-action-items-loading"')
+  })
+
+  test('says action items are still being read even when decisions are already shown', () => {
+    const html = renderDocuments({ actionItemsState: 'loading', decisions: [documentDecision] })
+    expect(html).toContain('data-testid="project-documents-pending"')
+    expect(html).toContain('data-testid="project-documents-action-items-loading"')
   })
 
   test('marks overdue action items and offers a Work Item only to editors', () => {
