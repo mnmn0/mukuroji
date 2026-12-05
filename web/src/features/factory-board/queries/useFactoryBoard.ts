@@ -15,9 +15,6 @@ import { createRunHistoryPeriod, mergeRunHistories, type RunHistory, type RunHis
  */
 const factoryBoardRefreshInterval = 60_000
 
-/** Interval for reading the selected Work Item's reports again while its detail stays open. */
-const factoryBoardReportsRefreshInterval = 30_000
-
 /**
  * Reads a Team's Factory board, again when the window regains focus and at a slow interval. There is
  * no realtime delivery. Previous data is kept while the access token rotates; callers mount one
@@ -42,9 +39,10 @@ export function useTeamAgentRunBoard(accessToken: string | undefined, teamId: st
 }
 
 /**
- * Reads a Team's Factory board like {@link useTeamAgentRunBoard}, and reads the rest of the sources
- * that reached a read bound when asked. Loaded pages are read again in order on refresh, because
- * the continuation of a page changes with the page before it.
+ * Reads a Team's Factory board for the agent screen, and reads the rest of the sources that reached
+ * a read bound when asked. The screen shows when it was read and is read again only when the viewer
+ * asks, so neither focus nor a timer reads it. Loaded pages are read again in order on refresh,
+ * because the continuation of a page changes with the page before it.
  *
  * @param accessToken - Session access token; reading is skipped without it.
  * @param teamId - Team ID; reading is skipped without it.
@@ -66,9 +64,9 @@ export function useTeamAgentRunBoardPages(accessToken: string | undefined, teamI
       getTeamAgentRunBoard(token, currentTeamId, continuation === '' ? undefined : continuation),
     {
       dedupingInterval: 10_000,
-      refreshInterval: factoryBoardRefreshInterval,
       revalidateFirstPage: true,
-      revalidateOnFocus: true,
+      revalidateOnFocus: false,
+      revalidateOnReconnect: false,
       shouldRetryOnError: false,
     },
   )
@@ -104,7 +102,8 @@ export function useTeamAgentRunBoardPages(accessToken: string | undefined, teamI
 }
 
 /**
- * Reads the structured reports of the Work Item selected on the board.
+ * Reads the structured reports of the Work Item selected on the board. Like the board, they are read
+ * again only when the viewer asks.
  *
  * @param accessToken - Session access token; reading is skipped without it.
  * @param teamId - Team ID; reading is skipped without it.
@@ -121,7 +120,8 @@ export function useFactoryBoardReports(
     ([, token, currentTeamId, currentWorkItemId]) => listWorkItemAgentRunReports(token, currentTeamId, currentWorkItemId),
     {
       dedupingInterval: 10_000,
-      refreshInterval: factoryBoardReportsRefreshInterval,
+      revalidateOnFocus: false,
+      revalidateOnReconnect: false,
       shouldRetryOnError: false,
     },
   )
