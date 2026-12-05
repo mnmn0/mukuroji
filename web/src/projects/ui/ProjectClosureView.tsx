@@ -201,6 +201,29 @@ export function ProjectClosureView(props: ProjectClosureViewProps) {
                     {props.latestRetrospective?.lessons.map((lesson, index) => (
                       <li className="break-words" key={`${lesson.kind}-${index}`}>
                         {t(lesson.kind === 'change' ? 'projects.closure.lessons.change' : 'projects.closure.lessons.keep')}: {lesson.text}
+                        {lesson.evidence.length > 0 ? (
+                          <span className="block text-fg-505967">
+                            {t('projects.closure.evidence')}: {lesson.evidence.map((ref) => `${t(EVIDENCE_KIND_KEYS[ref.kind])} ${ref.label}`).join('、')}
+                          </span>
+                        ) : null}
+                      </li>
+                    ))}
+                  </ul>
+                ) : t('projects.closure.evidence.none')}
+              </dd>
+            </div>
+            <div>
+              <dt className="font-semibold">{t('projects.closure.unfinished').replace('{count}', String(props.latestRetrospective?.unfinishedWorkItems.length ?? 0))}</dt>
+              <dd>
+                {(props.latestRetrospective?.unfinishedWorkItems.length ?? 0) > 0 ? (
+                  <ul className="grid gap-1" data-testid="project-closure-latest-unfinished">
+                    {props.latestRetrospective?.unfinishedWorkItems.map((item) => (
+                      <li className="break-words" key={item.workItemId}>
+                        {item.title}: {t(DISPOSITION_KEYS[item.disposition])}
+                        {item.disposition === 'moved' && item.destinationProjectId
+                          ? `（${props.destinationOptions.find((option) => option.id === item.destinationProjectId)?.name
+                            ?? t('projects.closure.unfinished.destinationUnavailable').replace('{id}', item.destinationProjectId)}）`
+                          : null}
                       </li>
                     ))}
                   </ul>

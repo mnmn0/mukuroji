@@ -284,15 +284,17 @@ describe('ProjectClosureView', () => {
       projectId: 'refero',
       status: 'draft',
       summary: '別の人のまとめ',
-      lessons: [{ kind: 'keep', text: '週次で確かめる', evidence: [] }],
-      unfinishedWorkItems: [],
+      lessons: [{ kind: 'keep', text: '週次で確かめる', evidence: [{ kind: 'decision', id: 'd1', label: '週次レビュー' }] }],
+      unfinishedWorkItems: [{ workItemId: 'w1', title: '残りの移行', disposition: 'moved', destinationProjectId: 'other' }],
       revision: 2,
       updatedAt: '2026-12-05T00:00:00.000Z',
     }
-    const html = renderView({ latestRetrospective, latestTags: 'サポート' })
+    const html = renderView({ latestRetrospective, latestTags: 'サポート', destinationOptions: [{ id: 'other', name: 'Other' }] })
     expect(html).toContain('data-testid="project-closure-latest"')
     expect(html).toContain('別の人のまとめ')
     expect(html).toContain('次も続けること: 週次で確かめる')
+    expect(html).toContain('決定 週次レビュー')
+    expect(html).toContain('残りの移行: 別のプロジェクトへ移す（Other）')
     expect(html).toContain('サポート')
     expect(renderView()).not.toContain('data-testid="project-closure-latest"')
   })
