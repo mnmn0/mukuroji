@@ -4,6 +4,7 @@ import {
   PROJECT_RETROSPECTIVE_LESSON_TEXT_MAX_LENGTH,
   PROJECT_RETROSPECTIVE_LESSONS_MAX,
   PROJECT_RETROSPECTIVE_SUMMARY_MAX_LENGTH,
+  type ProjectRetrospective,
   type ProjectRetrospectiveDisposition,
   type ProjectRetrospectiveEvidence,
   type ProjectRetrospectiveLessonKind,
@@ -97,6 +98,13 @@ export type ProjectClosureViewProps = {
   onClose: () => void
   /** Loads the latest retrospective and charter after a conflict. */
   onLoadLatest: () => void
+  /**
+   * Retrospective as stored by the latest read after a conflict, shown next to the form so the
+   * manager compares it before saving; `null` when nobody saved one, `undefined` when not loaded.
+   */
+  latestRetrospective?: ProjectRetrospective | null
+  /** Comma-separated charter tags of that latest read. */
+  latestTags?: string
 }
 
 /** Lesson groups in display order. */
@@ -168,6 +176,43 @@ export function ProjectClosureView(props: ProjectClosureViewProps) {
       ) : null}
       {!canEdit ? (
         <p className="text-sm font-medium text-fg-505967">{t('projects.closure.readOnly')}</p>
+      ) : null}
+
+      {props.latestRetrospective !== undefined ? (
+        <section
+          aria-labelledby="project-closure-latest"
+          className="grid gap-2 rounded-md border border-amber-200 bg-amber-50 p-4"
+          data-testid="project-closure-latest"
+        >
+          <h2 className="text-base font-semibold text-fg-1c1d1f" id="project-closure-latest">{t('projects.closure.latest.title')}</h2>
+          <p className="text-sm font-medium text-fg-505967">{t('projects.closure.latest.description')}</p>
+          <dl className="grid gap-2 text-sm text-fg-1c1d1f">
+            <div>
+              <dt className="font-semibold">{t('projects.closure.summary')}</dt>
+              <dd className="whitespace-pre-wrap break-words" data-testid="project-closure-latest-summary">
+                {props.latestRetrospective?.summary || t('projects.closure.evidence.none')}
+              </dd>
+            </div>
+            <div>
+              <dt className="font-semibold">{t('projects.closure.lessons')}</dt>
+              <dd>
+                {(props.latestRetrospective?.lessons.length ?? 0) > 0 ? (
+                  <ul className="grid gap-1" data-testid="project-closure-latest-lessons">
+                    {props.latestRetrospective?.lessons.map((lesson, index) => (
+                      <li className="break-words" key={`${lesson.kind}-${index}`}>
+                        {t(lesson.kind === 'change' ? 'projects.closure.lessons.change' : 'projects.closure.lessons.keep')}: {lesson.text}
+                      </li>
+                    ))}
+                  </ul>
+                ) : t('projects.closure.evidence.none')}
+              </dd>
+            </div>
+            <div>
+              <dt className="font-semibold">{t('projects.closure.tags')}</dt>
+              <dd className="break-words">{props.latestTags || t('projects.closure.evidence.none')}</dd>
+            </div>
+          </dl>
+        </section>
       ) : null}
 
       <section aria-labelledby="project-closure-lessons" className="grid gap-3 rounded-md border border-tone-d3d8df bg-surface p-4">

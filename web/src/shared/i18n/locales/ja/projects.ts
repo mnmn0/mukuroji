@@ -131,6 +131,8 @@ export const projectsMessages = {
   'projects.closure.error.forbidden': 'このプロジェクトのふりかえりを見る権限がありません。',
   'projects.closure.loadLatest': '最新の内容を読み込む',
   'projects.closure.latestLoaded': '最新の内容（ふりかえりの版 {revision}、タグ「{tags}」）に切り替えました。入力はそのまま残しています。見比べてから保存してください。',
+  'projects.closure.latest.title': '最新の版の内容',
+  'projects.closure.latest.description': 'ほかの人が保存した最新の内容です。下の入力と見比べ、残したい内容を入力に反映してから保存してください。保存すると、この内容は入力したもので置き換わります。',
   'projects.closure.lessons.incomplete': '本文のない教訓があります。本文を書くか、その教訓を削除してください。',
   'projects.closure.error.notFound': 'プロジェクトが見つかりません。',
   'projects.closure.reload': '再読み込み',

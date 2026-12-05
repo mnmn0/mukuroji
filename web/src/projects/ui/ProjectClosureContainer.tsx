@@ -155,6 +155,9 @@ export function ProjectClosureContainer(props: ProjectClosureContainerProps) {
   const [charterRevision, setCharterRevision] = useState(props.initialCharterRevision)
   const [isBusy, setIsBusy] = useState(false)
   const [message, setMessage] = useState<ProjectClosureMessage>()
+  // The latest stored state read after a conflict, shown until the next save so the manager can
+  // compare it with the form before overwriting it.
+  const [latest, setLatest] = useState<{ retrospective: ProjectRetrospective | null; tags: string }>()
 
   /**
    * Holds an edit made on the shown form without dropping the rows hidden while the Work Items
@@ -221,6 +224,7 @@ export function ProjectClosureContainer(props: ProjectClosureContainerProps) {
           return
         }
       }
+      setLatest(undefined)
       // A resent request returns the retrospective as stored now, which another manager may have
       // changed since, so the notice follows the returned state rather than the request.
       setMessage({
@@ -240,14 +244,15 @@ export function ProjectClosureContainer(props: ProjectClosureContainerProps) {
     setIsBusy(true)
     setMessage(undefined)
     try {
-      const latest = await props.onLoadLatest()
-      setBaseline(createBaseline(latest.retrospective, createRetrospectiveForm(latest.retrospective, undefined), latest.tags))
-      setCharterRevision(latest.charterRevision)
+      const loaded = await props.onLoadLatest()
+      setBaseline(createBaseline(loaded.retrospective, createRetrospectiveForm(loaded.retrospective, undefined), loaded.tags))
+      setCharterRevision(loaded.charterRevision)
+      setLatest({ retrospective: loaded.retrospective, tags: loaded.tags })
       setMessage({
         kind: 'success',
         text: t('projects.closure.latestLoaded')
-          .replace('{revision}', String(latest.retrospective?.revision ?? 0))
-          .replace('{tags}', latest.tags),
+          .replace('{revision}', String(loaded.retrospective?.revision ?? 0))
+          .replace('{tags}', loaded.tags),
       })
     } catch {
       setMessage({ kind: 'error', text: t('projects.closure.error.loadLatest'), action: 'load-latest' })
@@ -292,6 +297,8 @@ export function ProjectClosureContainer(props: ProjectClosureContainerProps) {
       isBusy={isBusy}
       isClosed={props.isClosed}
       isDirty={isDirty}
+      latestRetrospective={latest?.retrospective}
+      latestTags={latest?.tags}
       message={message}
       overviewHref={props.overviewHref}
       projectName={props.projectName}

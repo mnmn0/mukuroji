@@ -278,6 +278,25 @@ describe('ProjectClosureView', () => {
     expect(renderView({ message: { kind: 'error', text: '失敗' } })).not.toContain('data-testid="project-closure-load-latest"')
   })
 
+  test('shows the latest saved version next to the form after a conflict', () => {
+    const latestRetrospective: ProjectRetrospective = {
+      teamId: 'core-team',
+      projectId: 'refero',
+      status: 'draft',
+      summary: '別の人のまとめ',
+      lessons: [{ kind: 'keep', text: '週次で確かめる', evidence: [] }],
+      unfinishedWorkItems: [],
+      revision: 2,
+      updatedAt: '2026-12-05T00:00:00.000Z',
+    }
+    const html = renderView({ latestRetrospective, latestTags: 'サポート' })
+    expect(html).toContain('data-testid="project-closure-latest"')
+    expect(html).toContain('別の人のまとめ')
+    expect(html).toContain('次も続けること: 週次で確かめる')
+    expect(html).toContain('サポート')
+    expect(renderView()).not.toContain('data-testid="project-closure-latest"')
+  })
+
   test('lets a viewer read without actions', () => {
     const html = renderView({ canEdit: false })
     expect(html).not.toContain('data-testid="project-closure-actions"')

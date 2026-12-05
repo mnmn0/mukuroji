@@ -9480,6 +9480,8 @@ test.describe('authenticated task page', () => {
     await expect(page.getByTestId('project-closure-message')).toContainText('最新の内容を読み込んでから')
     await page.getByTestId('project-closure-load-latest').click()
     await expect(page.getByTestId('project-closure-message')).toContainText('ふりかえりの版 2')
+    // The latest saved content is shown next to the form, which keeps what was typed.
+    await expect(page.getByTestId('project-closure-latest-summary')).toHaveText('別の人のまとめ')
     await expect(page.getByTestId('project-closure-summary-input')).toHaveValue('窓口を 1 つにまとめ、FAQ を作った')
     await page.getByTestId('project-closure-save-draft').click()
     await expect(page.getByTestId('project-closure-message')).toContainText('下書きを保存しました。')
@@ -9488,6 +9490,7 @@ test.describe('authenticated task page', () => {
       [1, '窓口を 1 つにまとめ、FAQ を作った'],
       [2, '窓口を 1 つにまとめ、FAQ を作った'],
     ])
+    await expect(page.getByTestId('project-closure-latest')).toHaveCount(0)
 
     // A later read that is refused replaces the retrospective read earlier.
     retrospectiveRefused = true

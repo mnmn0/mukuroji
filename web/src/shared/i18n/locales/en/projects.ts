@@ -133,6 +133,8 @@ export const projectsMessages = {
   'projects.closure.error.forbidden': 'You do not have access to this Project\'s retrospective.',
   'projects.closure.loadLatest': 'Load the latest version',
   'projects.closure.latestLoaded': 'Switched to the latest version (retrospective revision {revision}, tags "{tags}"). Your entries are kept. Compare them, then save.',
+  'projects.closure.latest.title': 'Latest saved version',
+  'projects.closure.latest.description': 'This is the latest version someone else saved. Compare it with your entries below and carry over what should stay before saving; saving replaces it with your entries.',
   'projects.closure.lessons.incomplete': 'A lesson has evidence but no text. Write the lesson or remove it.',
   'projects.closure.error.notFound': 'The Project was not found.',
   'projects.closure.reload': 'Reload',
