@@ -12516,6 +12516,59 @@ test.describe('authenticated task page', () => {
     await expect(page.locator('#settings-developer-platform')).toBeInViewport()
   })
 
+  test('Issue #874: Team の古い実行履歴は Team を切り替えて戻ると同じ続きから読み直す', async ({ page }) => {
+    const olderPageReads: string[] = []
+    const execution = (id: string, ownerTeamId: string) => ({
+      schemaVersion: 1,
+      id,
+      workspaceId: 'workspace-1',
+      ruleId: 'rule-1',
+      ruleVersion: 1,
+      ownerTeamId,
+      triggerEventId: `event-${id}`,
+      status: 'failed',
+      attempts: 1,
+      actions: [],
+      startedAt: '2026-12-01T00:00:00.000Z',
+      retryable: true,
+    })
+    await page.route('**/automation/management-scopes', (route) =>
+      route.fulfill({ json: { workspace: true, teamIds: ['core-team', 'design-team'] } }))
+    await page.route('**/automation/rules', (route) => route.fulfill({ json: { rules: [] } }))
+    await page.route('**/automation/templates', (route) => route.fulfill({ json: { templates: [] } }))
+    await page.route('**/automation/inbound-webhooks', (route) => route.fulfill({ json: { endpoints: [] } }))
+    await page.route('**/recurring-work', (route) => route.fulfill({ json: { recurringWorks: [] } }))
+    await page.route('**/automation/executions*', (route) => {
+      const cursor = new URL(route.request().url()).searchParams.get('cursor')
+      if (cursor === 'older') {
+        olderPageReads.push(cursor)
+        return route.fulfill({ json: { executions: [execution('run-older', 'core-team')] } })
+      }
+      // A full first search (50 runs of the Team) stops there and leaves the older page for later.
+      const newest = Array.from({ length: 50 }, (_, index) => execution(`run-newest-${index}`, 'core-team'))
+      return route.fulfill({ json: { executions: newest, nextCursor: 'older' } })
+    })
+
+    await page.goto('/settings?automationTab=runs')
+    const team = page.getByTestId('team-automation')
+    await expect(team.getByTestId('automation-run-retry-run-newest-0')).toBeVisible()
+    await team.getByTestId('automation-runs-load-more').click()
+    await expect(team.getByTestId('automation-run-retry-run-older')).toBeVisible()
+    expect(olderPageReads).toHaveLength(1)
+
+    await team.getByTestId('team-automation-team').selectOption('design-team')
+    await expect(team.getByTestId('automation-run-retry-run-newest-0')).toBeHidden()
+    await team.getByTestId('team-automation-team').selectOption('core-team')
+    await expect(team.getByTestId('automation-run-retry-run-newest-0')).toBeVisible()
+    // The pages read before switching are not shown again; the history starts over from the same cursor.
+    await expect(team.getByTestId('automation-run-retry-run-older')).toBeHidden()
+    // The other Team's first search also reads the older page while it looks for its own runs.
+    const readsBeforeLoadMore = olderPageReads.length
+    await team.getByTestId('automation-runs-load-more').click()
+    await expect(team.getByTestId('automation-run-retry-run-older')).toHaveCount(1)
+    expect(olderPageReads).toHaveLength(readsBeforeLoadMore + 1)
+  })
+
   test('Issue #874: スマホ幅では設定のナビを横に並べ、どの区分にも移れる', async ({ page }) => {
     await page.setViewportSize({ width: 390, height: 844 })
     await page.goto('/settings')
