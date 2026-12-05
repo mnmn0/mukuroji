@@ -5800,8 +5800,9 @@ test.describe('authenticated task page', () => {
     await expect(commandMenu.getByRole('option', { name: '「$& 予算」の現状を調べる' })).toBeVisible()
     // A question longer than the lookup accepts is explained instead of opening a screen that fails.
     await commandMenu.getByRole('combobox').fill('あ'.repeat(1_001))
-    await expect(commandMenu.getByText('質問は 1,000 文字以内にしてください（いま 1,001 文字）。短くしてから調べてください。')).toBeVisible()
+    await expect(commandMenu.getByText('質問は 1,000 文字以内にしてください（いま 1,001 文字）。短くしてから調べてください。')).toHaveCount(2)
     await expect(commandMenu.getByRole('option', { name: /の現状を調べる/ })).toBeDisabled()
+    await expect(commandMenu.getByRole('option', { name: /の前例を探す/ })).toBeDisabled()
     await commandMenu.getByRole('combobox').fill('MK-12 の進み具合')
     await commandMenu.getByRole('option', { name: '「MK-12 の進み具合」の現状を調べる' }).click()
 
