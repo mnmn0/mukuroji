@@ -137,6 +137,11 @@ export type AutomationManagementPanelProps = {
   workflowTargets?: AutomationWorkflowTargetOption[]
   /** 最初に選択する tab です。 */
   initialTab?: AutomationManagementTab
+  /**
+   * Identifies the navigation that asked for `initialTab`; when it changes on the mounted panel,
+   * that tab is selected again. Undefined when no tab was asked for.
+   */
+  tabRequestKey?: string
   /** API の初回読み込み中かどうかです。 */
   isLoading?: boolean
   /** Mutation 実行中の operation key です。 */
@@ -225,6 +230,7 @@ export function AutomationManagementPanel({
   onLoadMoreExecutions,
   isLoadingMoreExecutions = false,
   initialTab = 'rules',
+  tabRequestKey,
   isLoading = false,
   locale,
   onCreateRecurringWork,
@@ -265,6 +271,13 @@ export function AutomationManagementPanel({
 }: AutomationManagementPanelProps) {
   const t = useMemo(() => createTranslator(locale), [locale])
   const [selectedTab, setSelectedTab] = useState<AutomationManagementTab>(initialTab)
+  // A link followed while the settings page stays mounted (a notification, for example) asks for its
+  // tab again, so the tab follows each request rather than only the first render.
+  const [appliedTabRequestKey, setAppliedTabRequestKey] = useState(tabRequestKey)
+  if (tabRequestKey !== appliedTabRequestKey) {
+    setAppliedTabRequestKey(tabRequestKey)
+    if (tabRequestKey !== undefined) setSelectedTab(initialTab)
+  }
   const pendingTabFocus = useRef<AutomationManagementTab | undefined>(undefined)
   // The settings page shows the Team and Workspace panels together, so tab IDs are per instance.
   const idPrefix = useId()

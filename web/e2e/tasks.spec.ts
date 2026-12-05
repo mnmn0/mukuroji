@@ -12833,6 +12833,22 @@ test.describe('authenticated task page', () => {
     expect(olderPageReads).toHaveLength(readsBeforeLoadMore + 1)
   })
 
+  test('Issue #874: 設定を開いたまま実行履歴へのリンクをたどると、Automation の実行履歴タブに切り替わる', async ({ page }) => {
+    await mockTeamAutomationRuns(page)
+
+    await page.goto('/settings')
+    const team = page.getByTestId('team-automation')
+    await expect(team.getByTestId('automation-tab-rules')).toHaveAttribute('aria-selected', 'true')
+
+    // A notification link moves within the mounted page, which React Router sees as a history change.
+    await page.evaluate(() => {
+      window.history.pushState({}, '', '/settings?automationTab=runs#settings-team-automation')
+      window.dispatchEvent(new PopStateEvent('popstate'))
+    })
+    await expect(team.getByTestId('automation-tab-runs')).toHaveAttribute('aria-selected', 'true')
+    await expect(team.getByTestId('automation-run-retry-run-newest-0')).toBeVisible()
+  })
+
   test('Issue #874: Team の古い実行履歴の読み込み中に再試行しても追加読み込みは押せないまま', async ({ page }) => {
     const runs = await mockTeamAutomationRuns(page, true)
 

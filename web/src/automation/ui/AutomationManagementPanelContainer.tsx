@@ -5,6 +5,7 @@ import type {
   UpdateAutomationTemplateInput,
 } from '@mukuroji/contracts'
 import { useMemo, useRef, useState } from 'react'
+import { useLocation, useSearchParams } from 'react-router'
 import { createMutationRequestRunner, type MutationRequestContext } from '../../shared/api/mutationHeaders'
 import { createTranslator, type Locale } from '../../shared/i18n/i18n'
 import type { ProjectDirectoryTeam } from '../../projects/api'
@@ -150,7 +151,12 @@ export function AutomationManagementPanelContainer({
     }
   }
 
-  const initialTab = readInitialTab()
+  const [searchParams] = useSearchParams()
+  const location = useLocation()
+  const requestedTab = searchParams.get('automationTab')
+  const initialTab = readAutomationManagementTab(requestedTab)
+  // Each navigation that names a tab selects it again, even on the already mounted settings page.
+  const tabRequestKey = requestedTab === null ? undefined : location.key
   const workspaceAccess = useWorkspaceAccess(accessToken, canManage)
   const ruleEditorOptions = useMemo<AutomationRuleEditorOptions>(() => ({
     members: (workspaceAccess.data?.members ?? [])
@@ -201,6 +207,7 @@ export function AutomationManagementPanelContainer({
         ? loadMoreExecutions
         : undefined}
       initialTab={initialTab}
+      tabRequestKey={tabRequestKey}
       isLoading={isLoading}
       locale={locale}
       canViewWebhooks={canManageWorkspace}
@@ -421,12 +428,6 @@ function listProjectOptions(teams: ProjectDirectoryTeam[]) {
     seen.add(project.id)
     return [{ id: project.id, label: `${team.name} / ${project.name}` }]
   }))
-}
-
-function readInitialTab() {
-  return typeof window === 'undefined'
-    ? 'rules' as const
-    : readAutomationManagementTab(new URLSearchParams(window.location.search).get('automationTab'))
 }
 
 function readErrorMessage(error: unknown, fallback: string) {
