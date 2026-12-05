@@ -113,6 +113,37 @@ test('Issue #872: the members tab warns about a sole manager and shows guest acc
   await page.screenshot({ path: 'test-results/project-tabs/members-mobile.png', fullPage: true })
 })
 
+test('Issue #872: an open members tab moves a guest badge to the warning and then to ended', async ({ page }) => {
+  const start = Date.parse('2026-12-03T00:00:00.000Z')
+  const day = 24 * 60 * 60 * 1000
+  await page.clock.install({ time: start })
+  await prepareProjectTabs(page)
+  await page.route(/.*\/api\/projects\/refero\/members(?:\?.*)?$/, async (route) => {
+    await route.fulfill({
+      json: {
+        projectId: 'refero',
+        members: [
+          { id: 'tanaka@example.com', email: 'tanaka@example.com', name: '田中 一郎', role: 'manager', updatedAt: '2026-11-01T00:00:00.000Z', workspaceStatus: 'active', workspaceRole: 'member' },
+          // Access ends 40 days ahead: the warning starts in 26 days, longer than one timer can wait.
+          { id: 'partner@example.net', email: 'partner@example.net', name: '外部 パートナー', role: 'viewer', updatedAt: '2026-11-01T00:00:00.000Z', workspaceStatus: 'active', workspaceRole: 'guest', accessExpiresAt: new Date(start + 40 * day).toISOString() },
+        ],
+        viewerCanManage: false,
+      },
+    })
+  })
+  await page.goto('/projects/refero/members?teamId=core-team')
+
+  const badge = page.getByTestId('permission-access-partner-example-net').locator('[data-access-state]')
+  await expect(badge).toHaveAttribute('data-access-state', 'scheduled')
+  await page.clock.fastForward(20 * day)
+  await expect(badge).toHaveAttribute('data-access-state', 'scheduled')
+  await page.clock.fastForward(7 * day)
+  await expect(badge).toHaveAttribute('data-access-state', 'soon')
+  await page.clock.fastForward(14 * day)
+  await expect(badge).toHaveAttribute('data-access-state', 'ended')
+  await expect(badge).toContainText('利用期限切れ')
+})
+
 test('Issue #872: the members tab offers a reload when the member list fails to load', async ({ page }) => {
   await prepareProjectTabs(page)
   let failed = false

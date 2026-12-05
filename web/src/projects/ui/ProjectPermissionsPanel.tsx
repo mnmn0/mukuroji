@@ -590,7 +590,7 @@ function MemberAccessBadges({
         </span>
       ) : null}
       {label ? (
-        <span className={`rounded-full border px-2 py-0.5 ${tone}`}>
+        <span className={`rounded-full border px-2 py-0.5 ${tone}`} data-access-state={accessEnd?.kind}>
           {label}
         </span>
       ) : null}
