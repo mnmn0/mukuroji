@@ -9,8 +9,8 @@ test('preserves the complete HTTP method and canonical path inventory', () => {
     .map(({ method, path }) => `${method} ${path}`)
     .sort()
 
-  expect(inventory).toHaveLength(730)
-  expect(new Set(inventory).size).toBe(726)
+  expect(inventory).toHaveLength(731)
+  expect(new Set(inventory).size).toBe(727)
   expect(inventory).toContain('POST /api/client-errors')
   expect(inventory).toContain('GET /api/customers/project-links')
   expect(inventory).toContain('GET /api/v1/projects/:projectId/charter')
@@ -46,7 +46,11 @@ test('preserves the complete HTTP method and canonical path inventory', () => {
   expect(inventory).toContain('GET /api/ai-assistance/usage')
   expect(inventory).toContain('GET /api/workspace/calendar-settings')
   expect(inventory).toContain('GET /api/planning/updates/template')
-  expect(inventory).toContain('PATCH /api/teams/:teamId/workload/profiles/:memberId/time-off/:timeOffId')
+  // Calendar time off replaces the time-off request and approval routes (ADR 0135).
+  expect(inventory).not.toContain('PATCH /api/teams/:teamId/workload/profiles/:memberId/time-off/:timeOffId')
+  expect(inventory).toContain('GET /api/me/calendar-time-off')
+  expect(inventory).toContain('PATCH /api/me/calendar-time-off/entries/:entryId')
+  expect(inventory).toContain('GET /api/me/availability-outlook')
   expect(inventory).toContain('GET /api/workspace/time-entry-categories')
   expect(inventory).toContain('GET /api/workspace/work-phases')
   expect(inventory).toContain('GET /api/workspace/investment-categories')
@@ -287,6 +291,6 @@ test('preserves the complete HTTP method and canonical path inventory', () => {
   expect(inventory).toContain('DELETE /api/workspace/github/logins/:login')
   expect(inventory).toContain('GET /api/teams/:teamId/issues/:issueId/github-activity')
   expect(createHash('sha256').update(inventory.join('\n')).digest('hex')).toBe(
-    '604eaf3b667e4bada937c93a6116d0163de2e9bfc1e026f810d3556aaa42aeb1',
+    'a3de80d3ea7e3b96f3a0bfcc59865b23981e9328bcc53af08578e6df7219a3f0',
   )
 })

@@ -20,13 +20,12 @@ function allowMotion(): () => void {
 }
 
 /**
- * Keeps the view and selection in story state, as the page does.
+ * Keeps the selection in story state, as the page does.
  *
- * @param props - Board props; `view` and `selectedWorkItemId` are the initial values.
- * @returns Board with local view and selection.
+ * @param props - Board props; `selectedWorkItemId` is the initial selection.
+ * @returns Board with local selection.
  */
 function StatefulFactoryLine(props: FactoryBoardProps) {
-  const [view, setView] = useState(props.view)
   const [selectedWorkItemId, setSelectedWorkItemId] = useState(props.selectedWorkItemId)
   return (
     <FactoryBoard
@@ -35,31 +34,24 @@ function StatefulFactoryLine(props: FactoryBoardProps) {
         setSelectedWorkItemId(workItemId)
         props.onSelect(workItemId)
       }}
-      onViewChange={(next) => {
-        setView(next)
-        props.onViewChange?.(next)
-      }}
       selectedWorkItemId={selectedWorkItemId}
-      view={view}
     />
   )
 }
 
-/** Metadata of the Factory board line view stories. */
+/** Metadata of the factory line stories of the Factory board. */
 const meta = {
   title: 'Application/Factory Board/Line',
   component: FactoryBoard,
   decorators: [(Story) => <div className="min-h-svh bg-[var(--workbench-canvas)] p-4"><Story /></div>],
   args: {
     board: factoryLineFixture,
-    view: 'line',
     isLoading: false,
     labels: createFactoryBoardLabels('ja'),
     projectNames: factoryBoardFixtureProjectNames,
     formatDateTime: (value: string) => new Intl.DateTimeFormat('ja-JP', { dateStyle: 'medium', timeStyle: 'short', timeZone: 'UTC' }).format(new Date(value)),
     onRefresh: fn(),
     onSelect: fn(),
-    onViewChange: fn(),
     onRelease: fn(async () => undefined),
     onNavigate: fn(),
     getWorkItemHref: (item) => `/teams/core/issues?issueId=${encodeURIComponent(item.workItem.id)}`,
@@ -69,7 +61,7 @@ const meta = {
 } satisfies Meta<typeof FactoryBoard>
 
 export default meta
-/** Typed line view story. */
+/** Typed factory line story. */
 type Story = StoryObj<typeof meta>
 
 /** The whole line with every station holding work. */
@@ -117,15 +109,15 @@ export const OpeningTaskStopsPlaying: Story = {
   },
 }
 
-/** Leaving the line stops playing, so coming back does not resume it. */
-export const LeavingLineStopsPlaying: Story = {
+/** Opening a run that needs a person while the line plays stops playing, so the run stays open. */
+export const OpeningAttentionRunStopsPlaying: Story = {
   beforeEach: allowMotion,
   play: async ({ canvasElement }) => {
     const canvas = within(canvasElement)
     await userEvent.click(canvas.getByRole('button', { name: '工程を再生' }))
-    await userEvent.click(canvas.getByRole('button', { name: 'レーン' }))
-    await userEvent.click(canvas.getByRole('button', { name: 'ライン' }))
+    await userEvent.click(within(canvas.getByRole('region', { name: '人が要る Run' })).getByRole('button', { name: /flaky な e2e test/u }))
     await expect(canvas.getByRole('button', { name: '工程を再生' })).toHaveAttribute('aria-pressed', 'false')
+    await expect(canvas.getByRole('complementary')).toHaveTextContent('flaky な e2e test を直す')
   },
 }
 
@@ -207,16 +199,6 @@ export const RepairBay: Story = { args: { initialFocusedStation: 'repair' } }
 
 /** English labels keep the same hierarchy. */
 export const English: Story = { args: { labels: createFactoryBoardLabels('en'), initialFocusedStation: 'verify' } }
-
-/** The view switch returns to the lanes. */
-export const SwitchToLanes: Story = {
-  play: async ({ args, canvasElement }) => {
-    const canvas = within(canvasElement)
-    await userEvent.click(canvas.getByRole('button', { name: 'レーン' }))
-    await expect(args.onViewChange).toHaveBeenCalledWith('lanes')
-    await expect(canvas.getByRole('region', { name: '処理中' })).toBeInTheDocument()
-  },
-}
 
 /** Phone width stacks the line above the panel. */
 export const Phone: Story = {

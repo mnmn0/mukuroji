@@ -88,6 +88,7 @@ import { WorkItemAcceptanceCriteriaEditor } from '../../work-items/ui/WorkItemAc
 import { WorkItemCompletionGateStatus } from '../../work-items/ui/WorkItemCompletionGateStatus'
 import { useAcceptanceCriteriaDraft } from '../../work-items/ui/useAcceptanceCriteriaDraft'
 import { WorkItemDependencyPanel } from '../../work-items/ui/WorkItemDependencyPanel'
+import { useWorkItemTimelineRecords } from '../../issues/queries/useWorkItemTimelineRecords'
 import { useAgentRunReportCommentDetails } from '../../work-items/ui/useAgentRunReportCommentDetails'
 import { WorkItemAgentRunsPanelContainer } from '../../work-items/ui/WorkItemAgentRunsPanel'
 import { WorkItemTypeIcon } from '../../work-items/ui/WorkItemTypeIcon'
@@ -379,6 +380,13 @@ export function TaskDetailPane({
   const isAiSummaryOperationPendingRef = useRef(false)
   const commentDraftDirtyRef = useRef(false)
   const [isCommentDraftDirty, setIsCommentDraftDirty] = useState(false)
+  const timelineRecords = useWorkItemTimelineRecords({
+    // The timeline is part of the collaboration panel, so nothing is read without it.
+    accessToken: collaboration ? accessToken : undefined,
+    includeRuns: softwareFactoryEnabled,
+    teamId: task?.teamId,
+    workItemId: task?.id ?? '',
+  })
   const agentRunReports = useAgentRunReportCommentDetails({
     accessToken: softwareFactoryEnabled ? accessToken : undefined,
     canAnswer: collaboration?.capabilities.canComment ?? false,
@@ -1586,6 +1594,7 @@ export function TaskDetailPane({
               onContextDraftConsumed={documentContextPromotion.onContextDraftConsumed}
               readOnlyMessage={collaborationReadOnlyMessage}
               renderCommentDetails={agentRunReports.renderCommentDetails}
+              timelineRecords={timelineRecords}
               {...(riskPromotion && !collaborationReadOnlyMessage ? { riskPromotion } : {})}
             />
           </fieldset>

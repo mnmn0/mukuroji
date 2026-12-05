@@ -172,6 +172,7 @@ export function createTimeTrackingRouter<Principal extends TimeTrackingPrincipal
   router.get('/api/teams/:teamId/time-entries', async (context) => {
     return await withTeam(context, dependencies, 'viewer', async (principal, teamId, canManage) => {
       const requestedUserId = context.req.query('userId')?.trim() || undefined
+      const workItemId = context.req.query('workItemId')?.trim() || undefined
       const accessibleProjectIds = await dependencies.getAccessibleProjectIds(principal, teamId)
       const managedProjectIds = await dependencies.getManagedProjectIds(principal, teamId)
       const scope = resolveEntryListScope(
@@ -186,6 +187,7 @@ export function createTimeTrackingRouter<Principal extends TimeTrackingPrincipal
         workspaceId: principal.directoryId,
         teamId,
         userId: scope.userId,
+        ...(workItemId ? { workItemId } : {}),
         ...(context.req.query('from') ? { from: context.req.query('from') } : {}),
         ...(context.req.query('to') ? { to: context.req.query('to') } : {}),
         ...(context.req.query('status') ? { status: readStatus(context.req.query('status')) } : {}),

@@ -1,13 +1,11 @@
 import { useMemo, useState, type ReactNode } from 'react'
-import type { WorkloadHoliday, WorkloadSnapshot, WorkloadTimeOff, WorkloadTimeOffStatus, WorkingSchedule } from '@mukuroji/contracts'
+import type { WorkloadHoliday, WorkloadSnapshot, WorkingSchedule } from '@mukuroji/contracts'
 import type { MessageKey } from '../../shared/i18n/i18n'
 import {
   createWorkloadAssignment,
   createWorkloadRequest,
   previewWorkloadAssignment,
-  reviewWorkloadTimeOff,
   saveWorkloadProfile,
-  saveWorkloadTimeOff,
   updateWorkloadRequest,
   WorkloadApiError,
   type CreateWorkloadAssignmentRequest,
@@ -15,7 +13,6 @@ import {
   type SaveWorkloadProfileRequest,
 } from '../api'
 import { WorkloadRequestList, type WorkloadRequestChange } from './WorkloadRequestList'
-import { WorkloadTimeOffList } from './WorkloadTimeOffList'
 
 /** A Team member option used by workload planning controls. */
 export type WorkloadPlanningMemberOption = {
@@ -67,7 +64,7 @@ const defaultWorkingSchedule: WorkingSchedule = {
  * Renders the forms that make a workload snapshot actionable from the Team screen.
  *
  * @param props - Authenticated Team data, options, and localized labels.
- * @returns Profile, time-off, request, assignment, and what-if controls.
+ * @returns Profile, request, assignment, and what-if controls.
  */
 export function WorkloadPlanningControls({
   accessToken,
@@ -80,9 +77,6 @@ export function WorkloadPlanningControls({
 }: WorkloadPlanningControlsProps) {
   const defaultMemberId = members[0]?.id ?? ''
   const [memberId, setMemberId] = useState(defaultMemberId)
-  const [timeOffFrom, setTimeOffFrom] = useState(() => todayDate())
-  const [timeOffTo, setTimeOffTo] = useState(() => todayDate())
-  const [timeOffMinutes, setTimeOffMinutes] = useState('')
   const [requestTitle, setRequestTitle] = useState('')
   const [requestProjectId, setRequestProjectId] = useState('')
   const [requestFrom, setRequestFrom] = useState(() => todayDate())
@@ -113,10 +107,6 @@ export function WorkloadPlanningControls({
     () => members.find((member) => member.id === selectedMemberId)?.name ?? selectedMemberId,
     [members, selectedMemberId],
   )
-  const memberNames = useMemo(() => new Map([
-    ...(snapshot?.members ?? []).map((member) => [member.memberId, member.displayName ?? member.memberId] as const),
-    ...members.map((member) => [member.id, member.name] as const),
-  ]), [members, snapshot?.members])
   const activeAssignmentCounts = useMemo(() => {
     const counts = new Map<string, number>()
     for (const assignment of snapshot?.assignments ?? []) {
@@ -159,29 +149,6 @@ export function WorkloadPlanningControls({
     return await runMutation(() => updateWorkloadRequest(accessToken, teamId, request.id, {
       ...change,
       expectedRevision: request.revision,
-      expectedTeamRevision: teamRevision,
-    }))
-  }
-
-  /** Approves, rejects, reopens, or withdraws one absence at its current revision. */
-  const reviewTimeOff = async (memberId: string, timeOff: WorkloadTimeOff, status: WorkloadTimeOffStatus): Promise<boolean> => {
-    if (!accessToken || !teamId) return false
-    return await runMutation(() => reviewWorkloadTimeOff(accessToken, teamId, memberId, timeOff.id, {
-      status,
-      expectedRevision: timeOff.revision,
-      expectedTeamRevision: teamRevision,
-    }))
-  }
-
-  /** Saves a full-day or partial-day absence for the selected member. */
-  const saveTimeOff = () => {
-    if (!accessToken || !teamId) return
-    void runMutation(() => saveWorkloadTimeOff(accessToken, teamId, selectedMemberId, createTimeOffId(), {
-      fromDate: timeOffFrom,
-      toDate: timeOffTo,
-      ...(timeOffMinutes.trim() ? { minutesPerDay: Number(timeOffMinutes) } : {}),
-      status: 'planned',
-      expectedRevision: profileRevision,
       expectedTeamRevision: teamRevision,
     }))
   }
@@ -274,18 +241,6 @@ export function WorkloadPlanningControls({
           teamRevision={teamRevision}
         />
 
-        <ControlCard title={t('workload.controls.timeOff.title')} description={t('workload.controls.timeOff.description')}>
-          <div className="grid gap-3">
-            <div className="grid grid-cols-2 gap-3">
-              <Field label={t('workload.controls.from')} value={timeOffFrom} onChange={setTimeOffFrom} type="date" />
-              <Field label={t('workload.controls.to')} value={timeOffTo} onChange={setTimeOffTo} type="date" />
-            </div>
-            <Field label={t('workload.controls.timeOff.minutes')} value={timeOffMinutes} onChange={setTimeOffMinutes} type="number" min="0" placeholder={t('workload.controls.timeOff.fullDay')} />
-            <button className={buttonClass} disabled={isSaving || profileRevision === 0} type="button" onClick={saveTimeOff}>{t('workload.controls.timeOff.save')}</button>
-            {profileRevision === 0 ? <p className="text-xs font-semibold text-[var(--workbench-muted)]">{t('workload.controls.timeOff.setupFirst')}</p> : null}
-          </div>
-        </ControlCard>
-
         <ControlCard title={t('workload.controls.request.title')} description={t('workload.controls.request.description')}>
           <div className="grid gap-3">
             <Field label={t('workload.controls.request.name')} value={requestTitle} onChange={setRequestTitle} />
@@ -331,16 +286,6 @@ export function WorkloadPlanningControls({
           </div>
         </ControlCard>
       </div>
-
-      {snapshot ? (
-        <WorkloadTimeOffList
-          isSaving={isSaving}
-          memberNames={memberNames}
-          onReview={reviewTimeOff}
-          snapshot={snapshot}
-          t={t}
-        />
-      ) : null}
 
       {snapshot ? (
         <WorkloadRequestList
@@ -559,17 +504,6 @@ function createSchedule(hoursValue: string, inheritsWorkspace: boolean): Working
     saturday: { ...defaultWorkingSchedule.saturday },
     sunday: { ...defaultWorkingSchedule.sunday },
   }
-}
-
-let timeOffSequence = 0
-
-/** Creates a collision-resistant client identifier for a new time-off record. */
-function createTimeOffId(): string {
-  timeOffSequence += 1
-  if (typeof globalThis.crypto?.randomUUID === 'function') {
-    return `time-off-${globalThis.crypto.randomUUID()}`
-  }
-  return `time-off-${Date.now()}-${timeOffSequence}`
 }
 
 /** Reconciles submitted holiday dates with existing labels while preserving known holidays. */

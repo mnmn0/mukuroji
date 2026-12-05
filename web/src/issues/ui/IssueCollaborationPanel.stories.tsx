@@ -17,6 +17,7 @@ import {
   curatedContextItemFixtures,
   curatedContextRevisionFixtures,
   issueCollaborationControllerFixture,
+  workItemTimelineRecordsFixture,
 } from '../fixtures'
 import { IssueCollaborationPanel } from './IssueCollaborationPanel'
 import { fileArtifactsControllerFixture, imageFileFixture } from '../../files/fixtures'
@@ -1221,5 +1222,45 @@ export const RiskPromotionCapabilityError: Story = {
     await expect(canvas.queryByRole('button', { name: 'Project のリスクに登録' })).toBeNull()
     await userEvent.click(canvas.getByRole('button', { name: '再読み込み' }))
     await expect(args.riskPromotion?.capabilityError?.retry).toHaveBeenCalledOnce()
+  },
+}
+
+/** Curated items, an Agent Run, and a time entry sit between the comments in time order. */
+export const TimelineRecords: Story = {
+  args: {
+    controller: {
+      ...issueCollaborationControllerFixture,
+      context: { ...issueCollaborationControllerFixture.context, hasMore: false },
+      hasMore: false,
+    },
+    timelineRecords: workItemTimelineRecordsFixture,
+  },
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement)
+    await expect(canvas.getByText('Claude Code が Run を開始しました。')).toBeVisible()
+    await expect(canvas.getByText('Demo User が 1:30 の工数を記録しました。')).toBeVisible()
+  },
+}
+
+/** The action on a curated item row opens that item in the Decisions tab. */
+export const TimelineRecordOpensDecision: Story = {
+  args: TimelineRecords.args,
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement)
+    await userEvent.click(canvas.getByRole('button', { name: '「空状態からプロジェクト作成へ直接案内する」を判断で開く' }))
+    await expect(canvas.getByRole('tab', { name: /判断/ })).toHaveAttribute('aria-selected', 'true')
+  },
+}
+
+/** A routed panel hands the opened curated item to the route, which then owns the focus. */
+export const TimelineRecordOpensRoutedDecision: Story = {
+  args: {
+    ...TimelineRecords.args,
+    route: { onCollaborationDecisionChange: fn() },
+  },
+  play: async ({ args, canvasElement }) => {
+    const canvas = within(canvasElement)
+    await userEvent.click(canvas.getByRole('button', { name: '「空状態からプロジェクト作成へ直接案内する」を判断で開く' }))
+    await expect(args.route?.onCollaborationDecisionChange).toHaveBeenCalledWith('context-decision-1')
   },
 }
