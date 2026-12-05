@@ -2,14 +2,16 @@ import { useMemo, useState } from 'react'
 import type { Locale } from '../../../shared/i18n/i18n'
 import { createTranslator } from '../../../shared/i18n/i18n'
 import { buildMyWeek } from '../model/myWeek'
-import type { TimeWeekPeriod } from '../model/timePeriod'
+import { resolveBrowserTimeZone, type TimeWeekPeriod } from '../model/timePeriod'
 import { selectIndirectTimeEntryTargets, selectTimeEntryWorkItemChoices } from '../model/timeEntryWorkItemOptions'
+import { useConfirmTimeEntryCandidates } from '../mutations/useConfirmTimeEntryCandidates'
 import { useSubmitMyWeek } from '../mutations/useSubmitMyWeek'
 import { useTimeEntryMutations } from '../mutations/useTimeEntryMutations'
 import { useWeeklyReportMutations } from '../mutations/useWeeklyReportMutations'
 import type { MyWeekReads } from '../queries/useMyWeekReads'
 import { useMyWeeklyReportHistory } from '../queries/useWeeklyReports'
 import type { IndirectTimeEntryTargets } from './IndirectTimeEntryForm'
+import type { MyWeekCandidateActions } from './MyWeekCandidates'
 import { MyTimeView, type MyTimeSlots } from './MyTimeView'
 import type { TimeEntryWorkItemOption } from './TimeEntryForm'
 import { createTimeTrackingFormatters } from './timeTrackingText'
@@ -74,7 +76,8 @@ export type MyTimeContainerProps = {
 }
 
 /**
- * Connects the member's week to their entries, weekly reports, and submission across Teams.
+ * Connects the member's week to their entries, time candidates, weekly reports, and submission
+ * across Teams. A candidate the member sets aside stays hidden until the week is opened again.
  *
  * @param props - Week, reads, and navigation.
  * @returns Connected page content.
@@ -98,7 +101,8 @@ export function MyTimeContainer({
   const formatters = useMemo(() => createTimeTrackingFormatters(locale), [locale])
   const today = useLocalToday()
   const weekStart = period.days[0] ?? ''
-  const { capabilities, choiceWorkItems, otherWorkItems, rejectionReasons, reports, timesheet, workItems } = reads
+  const { candidates, capabilities, choiceWorkItems, otherWorkItems, rejectionReasons, reports, timesheet, workItems } = reads
+  const [dismissedCandidateIds, setDismissedCandidateIds] = useState<ReadonlySet<string>>(() => new Set())
   const week = useMemo(() => timesheet.data ? buildMyWeek({
     days: period.days,
     today,
@@ -106,7 +110,13 @@ export function MyTimeContainer({
     workItems: workItems.data ?? [],
     otherWorkItems: otherWorkItems.data ?? [],
     reportReads: reports.data,
-  }) : undefined, [otherWorkItems.data, period.days, reports.data, timesheet.data, today, workItems.data])
+    ...(candidates.data ? {
+      candidates: {
+        ...candidates.data,
+        candidates: candidates.data.candidates.filter((candidate) => !dismissedCandidateIds.has(candidate.id)),
+      },
+    } : {}),
+  }) : undefined, [candidates.data, dismissedCandidateIds, otherWorkItems.data, period.days, reports.data, timesheet.data, today, workItems.data])
   const projectNames = useMemo(
     () => Object.fromEntries(teams.map((team) => [team.id, Object.fromEntries(team.projects.map((project) => [project.id, project.name]))])),
     [teams],
@@ -135,8 +145,16 @@ export function MyTimeContainer({
     return targets
   }, [hasCategories, teams, week?.teams, writeScopes])
   const entryMutations = useTimeEntryMutations(accessToken)
+  const candidateMutation = useConfirmTimeEntryCandidates(accessToken)
   const reportMutations = useWeeklyReportMutations(accessToken, memberKey, weekStart)
   const submission = useSubmitMyWeek(accessToken, reportMutations)
+  const candidateActions: MyWeekCandidateActions = {
+    isConfirming: candidateMutation.isConfirming,
+    isPaused: submission.isSubmitting,
+    // The candidates' days were split in the time zone they were read in, so they are recorded in it too.
+    confirm: (confirmations) => candidateMutation.confirm(candidates.data?.timeZone ?? resolveBrowserTimeZone(), confirmations),
+    dismiss: (candidateId) => setDismissedCandidateIds((current) => new Set([...current, candidateId])),
+  }
   const [isHistoryOpen, setHistoryOpen] = useState(false)
   const historyTeams = useMemo(
     () => (week?.teams ?? []).filter((team) => team.canRecordTime).map((team) => ({ teamId: team.teamId, name: team.name })),
@@ -149,6 +167,7 @@ export function MyTimeContainer({
   const retry = () => {
     void Promise.all([
       timesheet.mutate(),
+      candidates.mutate(),
       workItems.mutate(),
       capabilities.mutate(),
       reports.mutate(),
@@ -161,9 +180,11 @@ export function MyTimeContainer({
   return (
     <MyTimeView
       backHref={backHref}
+      candidateActions={candidateActions}
       createManageHref={createManageHref}
       days={period.days}
       formatters={formatters}
+      hasCandidateError={Boolean(candidates.error)}
       hasFactsError={Boolean(workItems.error || otherWorkItems.error)}
       hasLookupError={Boolean(capabilities.error ?? otherWorkItems.error ?? rejectionReasons.error ?? choiceWorkItems.error)}
       hasTimeError={Boolean(timesheet.error)}

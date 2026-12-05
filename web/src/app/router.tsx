@@ -130,6 +130,10 @@ export const appRoutes: RouteObject[] = [
                     lazy: lazyPage(async () => (await import('../pages/workspace/TeamMembersPage')).TeamMembersPage),
                   },
                   {
+                    path: '/teams/:teamId/analytics',
+                    lazy: lazyPage(async () => (await import('../pages/workspace/TeamAnalyticsPage')).TeamAnalyticsPage),
+                  },
+                  {
                     path: '/teams/:teamId/tasks',
                     lazy: lazyPage(async () => (await import('../pages/workspace/TeamTasksPage')).TeamTasksPage),
                   },

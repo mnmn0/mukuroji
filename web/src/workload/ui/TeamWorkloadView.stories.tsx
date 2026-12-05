@@ -15,7 +15,7 @@ const snapshot: WorkloadSnapshot = {
   members: [
     createMember('hana', 'Hanako Sato', [
       createCell('2026-08-03', 480, 360, 'under', { tentativeAllocatedMinutes: 120 }),
-      createCell('2026-08-04', 480, 480, 'balanced', { pendingTimeOffMinutes: 240 }),
+      createCell('2026-08-04', 480, 480, 'balanced'),
       createCell('2026-08-05', 480, 600, 'over'),
       createCell('2026-08-06', 0, 0, 'unavailable'),
     ]),
@@ -174,14 +174,13 @@ function createCell(
   capacityMinutes: number,
   allocatedMinutes: number,
   status: 'under' | 'balanced' | 'over' | 'unavailable',
-  extra: { pendingTimeOffMinutes?: number; tentativeAllocatedMinutes?: number } = {},
+  extra: { tentativeAllocatedMinutes?: number } = {},
 ) {
   return {
     fromDate: date,
     toDate: date,
     label: date,
     capacityMinutes,
-    pendingTimeOffMinutes: extra.pendingTimeOffMinutes ?? 0,
     allocatedMinutes,
     tentativeAllocatedMinutes: extra.tentativeAllocatedMinutes ?? 0,
     plannedEffortMinutes: allocatedMinutes,

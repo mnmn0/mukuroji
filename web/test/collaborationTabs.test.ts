@@ -1,6 +1,7 @@
 import { describe, expect, test } from 'bun:test'
 import {
   applyIssueCollaborationTabToSearchParams,
+  applyIssueCollaborationDecisionToSearchParams,
   applyIssueCollaborationSourceToSearchParams,
   getIssueCollaborationSearchParamsToClear,
   issueCollaborationTargetSearchParams,
@@ -165,5 +166,20 @@ describe('issue collaboration tabs', () => {
     expect(next.get('commentId')).toBeNull()
     expect(next.get('rootCommentId')).toBeNull()
     expect(next.get('activityEventId')).toBeNull()
+  })
+
+  test('opens one curated item in the Decisions tab and drops the other section targets', () => {
+    const current = new URLSearchParams(
+      'teamId=core-team&issueId=issue-1&commentId=comment-1&activityEventId=event-1&sourceId=s1&sourceKind=comment',
+    )
+    const next = applyIssueCollaborationDecisionToSearchParams(current, 'context-1')
+
+    expect(next.get('teamId')).toBe('core-team')
+    expect(next.get('collaborationTab')).toBe('decisions')
+    expect(next.get('contextItemId')).toBe('context-1')
+    expect(next.get('commentId')).toBeNull()
+    expect(next.get('activityEventId')).toBeNull()
+    expect(next.get('sourceId')).toBeNull()
+    expect(next.get('sourceKind')).toBeNull()
   })
 })

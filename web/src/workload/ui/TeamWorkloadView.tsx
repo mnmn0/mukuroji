@@ -128,7 +128,6 @@ export function TeamWorkloadView({
               <Legend color="bg-tone-f3c5c5" label={t('workload.legend.over')} />
               <Legend color="bg-slate-100" label={t('workload.legend.unavailable')} />
               <span className="inline-flex items-center gap-1.5"><span className="h-2.5 w-2.5 rounded-sm border border-dashed border-fg-526381" aria-hidden="true" />{t('workload.legend.tentative')}</span>
-              <span className="inline-flex items-center gap-1.5"><span className="h-2.5 w-2.5 rounded-sm bg-tone-c9d8f0" aria-hidden="true" />{t('workload.legend.pendingTimeOff')}</span>
             </div>
             {snapshot && snapshot.redactedAssignmentCount > 0 ? (
               <span className="text-xs font-semibold text-[var(--workbench-muted)]">
@@ -189,11 +188,6 @@ export function TeamWorkloadView({
                           {cell.tentativeAllocatedMinutes > 0 ? (
                             <span className="mt-1 block text-[10px] font-semibold text-fg-526381" data-testid="workload-cell-tentative">
                               {t('workload.cell.tentative').replace('{minutes}', formatMinutes(cell.tentativeAllocatedMinutes))}
-                            </span>
-                          ) : null}
-                          {cell.pendingTimeOffMinutes > 0 ? (
-                            <span className="mt-1 block rounded bg-tone-f5f8ff px-1 text-[10px] font-semibold text-fg-526381" data-testid="workload-cell-pending-time-off">
-                              {t('workload.cell.pendingTimeOff').replace('{minutes}', formatMinutes(cell.pendingTimeOffMinutes))}
                             </span>
                           ) : null}
                           {isOverOnlyWithOtherTeams(cell) ? (
@@ -342,7 +336,6 @@ function formatCellTitle(cell: WorkloadCell, t: (key: MessageKey) => string): st
     `${formatMinutes(cell.capacityMinutes)} ${t('workload.cell.capacity')}`,
     `${cell.utilizationPercent}%`,
     ...(cell.tentativeAllocatedMinutes > 0 ? [t('workload.cell.tentative').replace('{minutes}', formatMinutes(cell.tentativeAllocatedMinutes))] : []),
-    ...(cell.pendingTimeOffMinutes > 0 ? [t('workload.cell.pendingTimeOff').replace('{minutes}', formatMinutes(cell.pendingTimeOffMinutes))] : []),
   ]
   if (cell.workspaceAllocatedMinutes !== undefined && cell.workspaceCapacityMinutes !== undefined) {
     parts.push(t('workload.crossTeam.title')
