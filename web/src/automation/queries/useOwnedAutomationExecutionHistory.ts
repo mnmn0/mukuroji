@@ -19,6 +19,19 @@ const ownedExecutionHistoryQueryConfig = {
   shouldRetryOnError: false,
 } as const
 
+/** Last history generation handed out; every mount and reset takes a new one. */
+let lastHistoryGeneration = 0
+
+/**
+ * Takes a generation no mount or reset in this page session has used.
+ *
+ * @returns The new generation.
+ */
+function nextHistoryGeneration(): number {
+  lastHistoryGeneration += 1
+  return lastHistoryGeneration
+}
+
 /** Older runs of one Team, loaded page by page after the first page of the management data. */
 export type OwnedAutomationExecutionHistory = {
   /** Older runs loaded so far, newest first. */
@@ -51,8 +64,9 @@ export function useOwnedAutomationExecutionHistory(
   ownerTeamId: string | undefined,
   firstPageCursor: string | undefined,
 ): OwnedAutomationExecutionHistory {
-  // Each reset starts a new generation, so pages read before it are never reused or shown again.
-  const [generation, setGeneration] = useState(0)
+  // Each mount and reset starts a new generation, so pages read before it are never shown again,
+  // even when the same Team is opened again later.
+  const [generation, setGeneration] = useState(nextHistoryGeneration)
   const { data, error, isValidating, setSize } = useSWRInfinite<OwnedAutomationExecutionPage>(
     (index, previous: OwnedAutomationExecutionPage | null) => {
       if (!ownerTeamId || !firstPageCursor) return null
@@ -80,7 +94,7 @@ export function useOwnedAutomationExecutionHistory(
       await setSize(pages.length + 1)
     },
     reset: () => {
-      setGeneration((current) => current + 1)
+      setGeneration(nextHistoryGeneration())
       void setSize(0)
     },
   }
