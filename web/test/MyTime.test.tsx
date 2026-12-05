@@ -21,6 +21,7 @@ import { isMyWeekReportSubmitted, planMyWeekSubmission } from '../src/features/t
 import { createTimeEntryFormSessionDraftKey } from '../src/features/time-tracking/model/timeEntryFormSessionDraft'
 import { createWeekPeriod, formatHours, readIsoWeekNumber, shiftWeek } from '../src/features/time-tracking/model/timePeriod'
 import { MyTimeView, type MyTimeViewProps } from '../src/features/time-tracking/ui/MyTimeView'
+import { TimeEntryCandidateEditor } from '../src/features/time-tracking/ui/MyWeekCandidates'
 import { MyWeekTimeSection, type MyWeekTimeSectionProps } from '../src/features/time-tracking/ui/MyWeekTimeSection'
 import { createTimeTrackingFormatters } from '../src/features/time-tracking/ui/timeTrackingText'
 import { createTranslator } from '../src/shared/i18n/i18n'
@@ -47,14 +48,14 @@ afterAll(() => {
  * @param status - Status of every entry.
  * @param reportReads - Stored weekly reports.
  * @param timesheet - Time to use instead of the fixture time.
- * @param candidates - Time candidates of the week; none when absent.
+ * @param candidates - Time candidates of the week; read and empty when absent.
  * @returns The week.
  */
 function fixtureWeek(
   status: TimeEntry['status'],
   reportReads: MyWeekReportReads | undefined = myTimeFixtureDraftReads,
   timesheet: MyTimesheet = createMyTimeFixtureTimesheet(status),
-  candidates?: TimeEntryCandidates,
+  candidates: TimeEntryCandidates = { timeZone: 'Asia/Tokyo', candidates: [], complete: true },
 ): MyWeek {
   return buildMyWeek({
     days: myTimeFixtureDays,
@@ -63,7 +64,7 @@ function fixtureWeek(
     workItems: myTimeFixtureWorkItems,
     otherWorkItems: [],
     reportReads,
-    ...(candidates ? { candidates } : {}),
+    candidates,
   })
 }
 
@@ -270,7 +271,16 @@ describe('buildMyWeek with time candidates', () => {
     const week = fixtureWeek('draft', myTimeFixtureDraftReads, createMyTimeFixtureTimesheet('draft'), { timeZone: 'Asia/Tokyo', candidates: [saturday], complete: false })
     expect(week.shownDays.at(-1)).toBe('2026-11-28')
     expect(week.candidates.complete).toBe(false)
-    expect(fixtureWeek('draft').candidates).toEqual({ items: [], minutesByDay: {}, totalMinutes: 0, complete: true })
+    expect(fixtureWeek('draft').candidates).toEqual({ items: [], minutesByDay: {}, totalMinutes: 0, complete: true, loaded: true })
+    const unread = buildMyWeek({
+      days: myTimeFixtureDays,
+      today: myTimeFixtureToday,
+      timesheet: createMyTimeFixtureTimesheet('draft'),
+      workItems: myTimeFixtureWorkItems,
+      otherWorkItems: [],
+      reportReads: myTimeFixtureDraftReads,
+    })
+    expect(unread.candidates).toEqual({ items: [], minutesByDay: {}, totalMinutes: 0, complete: true, loaded: false })
   })
 
   test('keeps the time step open while candidates wait, even when every entry was submitted', () => {
@@ -394,6 +404,12 @@ describe('describeMyWeekSteps', () => {
     const empty: MyWeek = { ...fixtureWeek('submitted'), timeState: 'empty' }
     expect(describeMyWeekSteps(empty, true)).toEqual({ time: 'done', report: 'current', submit: 'upcoming' })
     expect(describeMyWeekSteps(empty, false)).toEqual({ time: 'done', report: 'done', submit: 'done' })
+  })
+
+  test('keeps the time step open while the candidates are not read', () => {
+    const week = fixtureWeek('submitted')
+    const unread: MyWeek = { ...week, candidates: { ...week.candidates, loaded: false } }
+    expect(describeMyWeekSteps(unread, false)).toEqual({ time: 'current', report: 'upcoming', submit: 'upcoming' })
   })
 })
 
@@ -631,8 +647,28 @@ describe('MyWeekTimeSection', () => {
   })
 
   test('says some actions were not read even on a week without rows', () => {
-    const empty = { ...fixtureWeek('draft'), rows: [], candidates: { items: [], minutesByDay: {}, totalMinutes: 0, complete: false } }
+    const empty = { ...fixtureWeek('draft'), rows: [], candidates: { items: [], minutesByDay: {}, totalMinutes: 0, complete: false, loaded: true } }
     expect(renderTimeSection(empty)).toContain(en('timeTracking.myTime.candidates.incomplete'))
+  })
+
+  test('shows the hours the parent keeps, so the phone and table editors agree', () => {
+    const candidate = candidateWeek().candidates.items[0]
+    if (!candidate) throw new Error('fixture has no candidate')
+    const html = renderToStaticMarkup(
+      <TimeEntryCandidateEditor
+        candidate={candidate}
+        disabled={false}
+        formatters={createTimeTrackingFormatters('en')}
+        hours="2.5"
+        onClose={() => {}}
+        onConfirm={async () => {}}
+        onDismiss={() => {}}
+        onHoursChange={() => {}}
+        t={en}
+        work="Reissue API"
+      />,
+    )
+    expect(html).toContain('value="2.5"')
   })
 
   test('holds confirming candidates while the week is being submitted', () => {

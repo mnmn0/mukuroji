@@ -7,7 +7,7 @@ import { ChevronIcon } from '../../../shared/ui/icons'
 import type { IndirectTimeEntryInput, TimeEntryDraftInput } from '../api/timeEntries'
 import { chooseCandidateDay, type MyWeek, type MyWeekRow, type MyWeekTeam } from '../model/myWeek'
 import { createTimeEntryFormSessionDraftKey } from '../model/timeEntryFormSessionDraft'
-import { formatHours } from '../model/timePeriod'
+import { formatHours, formatHoursInput } from '../model/timePeriod'
 import { IndirectTimeEntryForm, type IndirectTimeEntryTargets } from './IndirectTimeEntryForm'
 import {
   CandidateCellButton,
@@ -229,6 +229,8 @@ export function MyWeekTimeSection({
   const [opened, setOpened] = useState<Readonly<Record<string, boolean>>>({})
   const [message, setMessage] = useState<SectionMessage>()
   const [editingCandidateId, setEditingCandidateId] = useState<string>()
+  // Hours typed per candidate, shared by the phone and table editors so a change of width keeps them.
+  const [candidateHours, setCandidateHours] = useState<Readonly<Record<string, string>>>({})
   const [pickedCandidateDay, setPickedCandidateDay] = useState<string>()
   const defaultDate = week.days.includes(today) ? today : week.days[0] ?? today
   const teamsById = new Map(week.teams.map((team) => [team.teamId, team]))
@@ -303,8 +305,18 @@ export function MyWeekTimeSection({
     const failure = result.failures[0]
     if (failure) throw failure.error
     setEditingCandidateId(undefined)
+    forgetCandidateHours(candidate.id)
     announceSaved(t('timeTracking.myTime.candidates.confirmed'), result.saved[0])
   }
+
+  /**
+   * Drops the hours typed for a candidate once it is confirmed or set aside.
+   *
+   * @param candidateId - Candidate ID.
+   */
+  const forgetCandidateHours = (candidateId: string) => setCandidateHours((current) => candidateId in current
+    ? Object.fromEntries(Object.entries(current).filter(([id]) => id !== candidateId))
+    : current)
 
   /**
    * Sets a candidate aside for this view of the page.
@@ -313,6 +325,7 @@ export function MyWeekTimeSection({
    */
   const dismissCandidate = (candidate: TimeEntryCandidate) => {
     setEditingCandidateId(undefined)
+    forgetCandidateHours(candidate.id)
     candidateActions.dismiss(candidate.id)
     setMessage({ tone: 'status', text: t('timeTracking.myTime.candidates.dismissed') })
   }
@@ -336,10 +349,12 @@ export function MyWeekTimeSection({
       candidate={candidate}
       disabled={candidateActions.isConfirming || candidateActions.isPaused}
       formatters={formatters}
+      hours={candidateHours[candidate.id] ?? formatHoursInput(candidate.minutes)}
       key={candidate.id}
       onClose={() => setEditingCandidateId(undefined)}
       onConfirm={(minutes) => confirmCandidate(candidate, minutes)}
       onDismiss={() => dismissCandidate(candidate)}
+      onHoursChange={(hours) => setCandidateHours((current) => ({ ...current, [candidate.id]: hours }))}
       t={t}
       work={work}
     />

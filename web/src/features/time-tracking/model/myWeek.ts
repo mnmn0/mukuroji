@@ -152,6 +152,11 @@ export type MyWeekCandidates = {
   totalMinutes: number
   /** False when the server stopped reading the member's actions at its limit, so some are missing. */
   complete: boolean
+  /**
+   * False while the candidates are not read, as before their first read or after it failed: an
+   * empty list then does not mean the week has nothing to confirm.
+   */
+  loaded: boolean
 }
 
 /** State of the week's time: nothing recorded, waiting to be submitted, sent back, or submitted. */
@@ -390,7 +395,7 @@ function placeCandidates(
     minutesByDay[candidate.date] = (minutesByDay[candidate.date] ?? 0) + candidate.minutes
     totalMinutes += candidate.minutes
   }
-  return { items, minutesByDay, totalMinutes, complete: input.candidates?.complete ?? true }
+  return { items, minutesByDay, totalMinutes, complete: input.candidates?.complete ?? true, loaded: input.candidates !== undefined }
 }
 
 /**
@@ -505,17 +510,19 @@ export type MyWeekSteps = {
 }
 
 /**
- * Tells where the week stands in its three steps: the time is checked once nothing waits to be
- * submitted or confirmed (also when the week holds no time), the report once every Team holds
- * the version on screen, and the week is submitted when both are.
+ * Tells where the week stands in its three steps: the time is checked once the candidates were
+ * read and nothing waits to be submitted or confirmed (also when the week holds no time), the
+ * report once every Team holds the version on screen, and the week is submitted when both are.
  *
  * @param week - The week.
  * @param hasReportToSubmit - Whether a Team's weekly report differs from what it holds.
  * @returns Status of each step.
  */
 export function describeMyWeekSteps(week: MyWeek, hasReportToSubmit: boolean): MyWeekSteps {
-  // A week without time has nothing to submit, so only its candidates and report are left.
-  const timeDone = (week.timeState === 'submitted' || week.timeState === 'empty') && week.candidates.items.length === 0
+  // A week without time has nothing to submit, so only its candidates and report are left. Unread
+  // candidates may still wait to be confirmed, so the time is not checked until they are read.
+  const timeDone = (week.timeState === 'submitted' || week.timeState === 'empty') &&
+    week.candidates.loaded && week.candidates.items.length === 0
   if (timeDone && !hasReportToSubmit) return { time: 'done', report: 'done', submit: 'done' }
   if (!timeDone) return { time: 'current', report: 'upcoming', submit: 'upcoming' }
   return { time: 'done', report: 'current', submit: 'upcoming' }

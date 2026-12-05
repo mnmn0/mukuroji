@@ -1,7 +1,7 @@
 import type { TimeEntryCandidate } from '@mukuroji/contracts'
 import { useId, useState, type FormEvent, type ReactNode } from 'react'
 import type { MyWeekCandidates, MyWeekRow } from '../model/myWeek'
-import { formatHours, formatHoursInput, readIndirectMinutes } from '../model/timePeriod'
+import { formatHours, readIndirectMinutes } from '../model/timePeriod'
 import type { TimeEntryCandidateConfirmation, TimeEntryCandidateConfirmResult } from '../mutations/useConfirmTimeEntryCandidates'
 import { describeCandidateSources, formatHoursText } from './myTimeText'
 import { describeTimeTrackingFailure, interpolate, type TimeTrackingFormatters, type TimeTrackingTranslator } from './timeTrackingText'
@@ -46,6 +46,17 @@ type TimeEntryCandidateEditorProps = {
   /** Whether another confirmation runs, so this one waits. */
   disabled: boolean
   /**
+   * Hours as typed, kept by the parent so the phone list and the time table, which both render
+   * an editor, show and confirm the same input.
+   */
+  hours: string
+  /**
+   * Keeps the hours as typed.
+   *
+   * @param hours - Hours text.
+   */
+  onHoursChange: (hours: string) => void
+  /**
    * Confirms the candidate; a rejection is shown in the editor.
    *
    * @param minutes - Minutes to record.
@@ -63,7 +74,7 @@ type TimeEntryCandidateEditorProps = {
  * @param props - Candidate and actions.
  * @returns Form.
  */
-export function TimeEntryCandidateEditor({ candidate, disabled, formatters, onClose, onConfirm, onDismiss, t, work }: TimeEntryCandidateEditorProps) {
+export function TimeEntryCandidateEditor({ candidate, disabled, formatters, hours, onClose, onConfirm, onDismiss, onHoursChange, t, work }: TimeEntryCandidateEditorProps) {
   const id = useId()
   const [error, setError] = useState<string>()
   const [isSaving, setSaving] = useState(false)
@@ -78,8 +89,7 @@ export function TimeEntryCandidateEditor({ candidate, disabled, formatters, onCl
   const submit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault()
     if (disabled || isSaving) return
-    const hours = new FormData(event.currentTarget).get('hours')
-    const minutes = typeof hours === 'string' ? readIndirectMinutes(hours) : undefined
+    const minutes = readIndirectMinutes(hours)
     if (minutes === undefined) {
       setError(t('timeTracking.indirect.invalidHours'))
       return
@@ -110,12 +120,13 @@ export function TimeEntryCandidateEditor({ candidate, disabled, formatters, onCl
           {t('timeTracking.indirect.hours')}
           <input
             className="workbench-input h-[44px] w-28 px-3"
-            defaultValue={formatHoursInput(candidate.minutes)}
             id={`${id}-hours`}
             inputMode="decimal"
             name="hours"
+            onChange={(event) => onHoursChange(event.currentTarget.value)}
             required
             type="text"
+            value={hours}
           />
         </label>
         <p className="min-w-0 pb-3 text-app-caption text-[var(--workbench-muted)]">
