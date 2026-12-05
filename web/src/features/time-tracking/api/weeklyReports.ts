@@ -3,6 +3,7 @@ import {
   parseTeamMonthlySummaryResponse,
   parseTeamWeeklySummaryResponse,
   parseWeeklyReportIndirectTime,
+  readWeeklyReportProjectAnswers,
   WEEKLY_REPORT_SECTION_NAMES,
   type SubmitWeeklyReportRequest,
   type TeamWeeklyReportMemberStatus,
@@ -118,8 +119,9 @@ function readSubmission(value: unknown): WeeklyReportSubmission | undefined {
   const time = readItems(value.time)
   const indirectTime = parseWeeklyReportIndirectTime(value.indirectTime ?? [])
   const notes = readNotes(value.notes)
+  const projectAnswers = readWeeklyReportProjectAnswers(value.projectAnswers)
   if (
-    !completed || !started || !overdue || !upcoming || !time || !indirectTime.ok || !notes ||
+    !completed || !started || !overdue || !upcoming || !time || !indirectTime.ok || !notes || !projectAnswers ||
     !isNonnegativeSafeInteger(value.version) ||
     typeof value.submittedAt !== 'string' ||
     typeof value.weekStart !== 'string' ||
@@ -140,6 +142,7 @@ function readSubmission(value: unknown): WeeklyReportSubmission | undefined {
     totalMinutes: value.totalMinutes,
     timeIsPartial: value.timeIsPartial,
     notes,
+    projectAnswers,
   }
 }
 

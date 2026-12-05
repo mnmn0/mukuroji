@@ -1,6 +1,7 @@
 import {
   isWeeklyReportDate,
   parseSubmitWeeklyReportRequest,
+  parseWeeklyReportAnswerValues,
   parseWeeklyReportNotes,
   WEEKLY_REPORT_HISTORY_MAX_PAGE_SIZE,
   WEEKLY_REPORT_MAX_SUBMISSIONS,
@@ -8,11 +9,14 @@ import {
   weeklyReportWeekEnd,
   type TeamWeeklyReportMemberStatus,
   type TeamWeeklyReportStatusResponse,
+  type WeeklyReportFormField,
   type WeeklyReportHistoryResponse,
   type WeeklyReportIndirectTime,
   type WeeklyReportItemInput,
   type WeeklyReportItemView,
   type WeeklyReportNotes,
+  type WeeklyReportProjectAnswers,
+  type WeeklyReportProjectAnswersInput,
   type WeeklyReportResponse,
   type WeeklyReportSectionName,
   type WeeklyReportStoredItem,
@@ -98,6 +102,8 @@ export type StoredWeeklyReportSubmission = {
   timeIsPartial: boolean
   /** Notes submitted with this version. */
   notes: WeeklyReportNotes
+  /** Answers to Project questions, with the questions as they were asked. */
+  projectAnswers: WeeklyReportProjectAnswers[]
 }
 
 /** Commit-time inputs shared by every weekly report write. */
@@ -298,6 +304,7 @@ export function toWeeklyReportSubmissionView(
   submission: StoredWeeklyReportSubmission,
   canRead: WeeklyReportItemReadCheck,
   locations?: ReadonlyMap<string, WeeklyReportItemLocation>,
+  canReadAnswers: WeeklyReportProjectAnswersReadCheck = () => false,
 ): WeeklyReportSubmission {
   const items = new Map(submission.items.map((item) => [item.workItemId, item]))
   const view = (rows: readonly WeeklyReportItemInput[]) => rows.map((row) => toItemView(row, items, canRead, locations))
@@ -317,8 +324,37 @@ export function toWeeklyReportSubmissionView(
     totalMinutes: submission.totalMinutes,
     timeIsPartial: submission.timeIsPartial,
     notes: { ...submission.notes },
+    projectAnswers: submission.projectAnswers
+      .filter((answers) => canReadAnswers(answers.projectId))
+      .map((answers) => structuredClone(answers)),
   }
 }
+
+/**
+ * Tells whether the reader may read the answers to one Project's questions: the author, a manager
+ * of the Project, or a manager of the whole Team.
+ *
+ * @param projectId - Project whose answers are read.
+ * @returns Whether the answers are shown.
+ */
+export type WeeklyReportProjectAnswersReadCheck = (projectId: string) => boolean
+
+/** The questions of one Project's form version that a submission answers. */
+export type WeeklyReportAnswerForm = {
+  /** Form version in force for the week. */
+  version: number
+  /** Written questions of that version. */
+  fields: readonly WeeklyReportFormField[]
+}
+
+/**
+ * Reads the form in force for the week in each given Project the author belongs to. Projects
+ * the author does not belong to, or with no form for the week, are absent.
+ *
+ * @param projectIds - Distinct Projects the submission answers.
+ * @returns The forms keyed by Project ID.
+ */
+export type WeeklyReportAnswerFormReader = (projectIds: readonly string[]) => Promise<ReadonlyMap<string, WeeklyReportAnswerForm>>
 
 /** Options of {@link readWeeklyReportUseCase}. */
 export type ReadWeeklyReportOptions = {
@@ -328,6 +364,8 @@ export type ReadWeeklyReportOptions = {
   version?: number
   /** Reader check applied to every Work Item. */
   canReadItem: WeeklyReportItemReadCheck
+  /** Reader check applied to each Project's answers; no answers are shown without it. */
+  canReadProjectAnswers?: WeeklyReportProjectAnswersReadCheck
   /**
    * Reads where the version's Work Items are now, so one moved to a Project the reader cannot
    * read is hidden. Without it, the Project stored at submission is checked.
@@ -396,7 +434,9 @@ async function buildWeeklyReportResponse<TCallerCheck, TAudit>(
     ...(options.includeDraft && week
       ? { draft: { revision: week.revision, updatedAt: week.updatedAt, notes: { ...week.notes } } }
       : {}),
-    ...(submission ? { submission: toWeeklyReportSubmissionView(submission, options.canReadItem, locations) } : {}),
+    ...(submission
+      ? { submission: toWeeklyReportSubmissionView(submission, options.canReadItem, locations, options.canReadProjectAnswers) }
+      : {}),
   }
 }
 
@@ -429,6 +469,7 @@ export async function saveWeeklyReportDraftUseCase<TCallerCheck, TAudit>(
   const readOptions: ReadWeeklyReportOptions = {
     includeDraft: true,
     canReadItem: mutation.canReadItem,
+    canReadProjectAnswers: () => true,
     ...(mutation.locateItems ? { locateItems: mutation.locateItems } : {}),
   }
   if (
@@ -464,6 +505,8 @@ export type SubmitWeeklyReportMutation<TCallerCheck, TAudit> = WeeklyReportMutat
   canReadItem: WeeklyReportItemReadCheck
   /** Reads where the Work Items of an earlier version are now, for a retried request. */
   locateItems?: WeeklyReportItemLocator
+  /** Reads the forms the Project answers are checked against. */
+  readAnswerForms: WeeklyReportAnswerFormReader
 }
 
 /**
@@ -494,6 +537,7 @@ export async function submitWeeklyReportUseCase<TCallerCheck, TAudit>(
   const readOptions: ReadWeeklyReportOptions = {
     includeDraft: true,
     canReadItem: mutation.canReadItem,
+    canReadProjectAnswers: () => true,
     ...(mutation.locateItems ? { locateItems: mutation.locateItems } : {}),
   }
   // The receipt is checked before the count, so a retry is recognized even after later versions.
@@ -531,6 +575,8 @@ export async function submitWeeklyReportUseCase<TCallerCheck, TAudit>(
   const used = new Set([...Object.values(sections).flat(), ...time].map((row) => row.workItemId))
   const items = [...resolved.values()].filter((item) => used.has(item.workItemId))
 
+  const projectAnswers = await checkProjectAnswers(request.projectAnswers ?? [], mutation.readAnswerForms)
+
   const version = previousCount + 1
   const submission: StoredWeeklyReportSubmission = {
     version,
@@ -544,6 +590,7 @@ export async function submitWeeklyReportUseCase<TCallerCheck, TAudit>(
     totalMinutes: request.totalMinutes,
     timeIsPartial: request.timeIsPartial,
     notes: request.notes,
+    projectAnswers,
   }
   const next: WeeklyReportWeekRecord = {
     weekStart,
@@ -571,8 +618,49 @@ export async function submitWeeklyReportUseCase<TCallerCheck, TAudit>(
     weekStart,
     submissionCount: next.submissionCount,
     draft: { revision: next.revision, updatedAt: next.updatedAt, notes: { ...next.notes } },
-    submission: toWeeklyReportSubmissionView(submission, mutation.canReadItem),
+    submission: toWeeklyReportSubmissionView(submission, mutation.canReadItem, undefined, () => true),
   }
+}
+
+/**
+ * Checks each Project's answers against the form in force for the week and copies the questions
+ * as they were asked, so a later change of the form leaves the submitted version as it was.
+ * A Project with nothing answered is left out.
+ *
+ * @param inputs - Answers as the request sent them.
+ * @param readForms - Reads the forms in force for the week.
+ * @returns The answers to store, in the order sent.
+ * @throws ProjectDataError 409 when a Project has no form for the week, the author is not its
+ *   member, or the form changed since it was read; 400 for an answer the form does not accept.
+ */
+async function checkProjectAnswers(
+  inputs: readonly WeeklyReportProjectAnswersInput[],
+  readForms: WeeklyReportAnswerFormReader,
+): Promise<WeeklyReportProjectAnswers[]> {
+  if (inputs.length === 0) return []
+  const forms = await readForms(inputs.map((input) => input.projectId))
+  const answers: WeeklyReportProjectAnswers[] = []
+  for (const input of inputs) {
+    const form = forms.get(input.projectId)
+    if (!form || form.version !== input.formVersion) {
+      throw new ProjectDataError(409, 'WeeklyReportFormChanged', 'The questions of a Project changed. Reload the weekly report and answer again.')
+    }
+    const values = parseWeeklyReportAnswerValues(form.fields, input.values)
+    if (!values.ok) throw new ProjectDataError(400, 'InvalidWeeklyReport', values.message)
+    if (Object.keys(values.value).length === 0) continue
+    answers.push({
+      projectId: input.projectId,
+      formVersion: form.version,
+      fields: form.fields.map((field) => ({
+        fieldId: field.fieldId,
+        label: field.label,
+        kind: field.kind,
+        ...(field.options ? { options: [...field.options] } : {}),
+      })),
+      values: values.value,
+    })
+  }
+  return answers
 }
 
 /**
