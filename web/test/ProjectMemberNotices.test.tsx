@@ -111,6 +111,39 @@ describe('Project member notices', () => {
     expect(reached).toBe(1)
   })
 
+  test('moves a badge from scheduled to the warning, then to ended, as the clock waits for each change', () => {
+    const start = Date.parse('2026-12-03T00:00:00.000Z')
+    // Access ends 40 days ahead: the warning starts in 26 days, longer than one timer can wait.
+    const members = [member({ id: 'guest', accessExpiresAt: '2027-01-12T00:00:00.000Z' })]
+    let clock = start
+    const pending: { at: number; callback: () => void }[] = []
+    const timers = {
+      now: () => clock,
+      setTimeout: (callback: () => void, delayMs: number) => {
+        pending.push({ at: clock + delayMs, callback })
+        return pending.length
+      },
+      clearTimeout: () => {},
+    }
+    /** Mirrors the panel: re-render on each change, then wait for the next one. */
+    const kinds: string[] = []
+    const render = () => {
+      const nowDate = new Date(clock)
+      kinds.push(resolveProjectMemberAccessEnd(members[0], nowDate)?.kind ?? 'none')
+      const next = findNextProjectMemberAccessChange(members, nowDate)
+      if (next !== undefined) waitUntilProjectMemberAccessChange(next, render, timers)
+    }
+    render()
+    while (pending.length > 0) {
+      const timer = pending.shift()
+      if (!timer) break
+      clock = timer.at
+      timer.callback()
+    }
+    expect(kinds).toEqual(['scheduled', 'soon', 'ended'])
+    expect(clock).toBe(Date.parse('2027-01-12T00:00:00.000Z'))
+  })
+
   test('stops waiting when cancelled', () => {
     const cleared: number[] = []
     const stop = waitUntilProjectMemberAccessChange(1_000, () => { throw new Error('should not be reached') }, {
