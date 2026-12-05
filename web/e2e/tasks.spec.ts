@@ -12582,6 +12582,32 @@ test.describe('authenticated task page', () => {
     await expect(page.locator('#settings-developer-platform')).toBeInViewport()
   })
 
+  test('Issue #874: Team の Automation を任された member にはチームの区分を見るだけと出さない', async ({ page }) => {
+    let teamIds: string[] = []
+    await page.unroute('**/api/auth/me')
+    await page.route('**/api/auth/me', (route) => route.fulfill({
+      json: {
+        username: 'demo@example.com',
+        attributes: { 'custom:workspace_id': 'workspace-demo', email: 'demo@example.com', name: 'Demo User' },
+        groups: [],
+        isSystemAdmin: false,
+        workspaceMemberStatus: 'active',
+        workspaceRole: 'member',
+      },
+    }))
+    await page.route('**/automation/management-scopes', (route) =>
+      route.fulfill({ json: { workspace: false, teamIds } }))
+
+    await page.goto('/settings')
+    const teamSection = page.getByTestId('settings-section-nav').getByTestId('settings-section-team')
+    await expect(teamSection).toContainText('見るだけ')
+
+    teamIds = ['core-team']
+    await page.reload()
+    await expect(page.getByTestId('team-automation')).toBeVisible()
+    await expect(teamSection).not.toContainText('見るだけ')
+  })
+
   test('Issue #874: Team の古い実行履歴はリセット後も Team を切り替えて戻っても同じ続きから読み直す', async ({ page }) => {
     const { olderPageReads } = await mockTeamAutomationRuns(page)
 

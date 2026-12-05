@@ -35,6 +35,7 @@ import { MemberProfileSectionContainer } from '../../workspace/ui/MemberProfileS
 import { SlackIngestPanelContainer } from '../../features/slack-ingest/ui/SlackIngestPanelContainer'
 import { SettingsPanelAnchor } from '../../workspace/ui/SettingsPanelAnchor'
 import { useRevalidateAutomationManagement } from '../../automation/mutations/useRevalidateAutomationManagement'
+import { useAutomationManagementScopes } from '../../automation/queries/useAutomationManagementScopes'
 import { useSettingsPanelScroll } from '../../workspace/ui/useSettingsPanelScroll'
 import { WorkspaceSettingsView } from '../../workspace/ui/WorkspaceSettingsView'
 import { TenantAdministrationPanelContainer } from '../../workspace/ui/TenantAdministrationPanel'
@@ -68,6 +69,8 @@ export function SettingsPage() {
     location.hash || (searchParams.has('developerSection') ? `#${settingsPanelAnchorId('developer-platform')}` : ''),
     location.key,
   )
+  // Team Automation can be delegated per Team, so a delegated manager can change part of the Team group.
+  const automationScopes = useAutomationManagementScopes(workspace.accessToken)
   const groups = listSettingsGroups({
     accessToken: Boolean(workspace.accessToken),
     aiAssistance: aiAssistanceUiEnabled,
@@ -75,6 +78,8 @@ export function SettingsPage() {
     workspaceConfiguration: workspace.canManageWorkspaceConfiguration,
     softwareFactory: workspace.softwareFactoryEnabled,
     teamManagement: workspace.canManageTeams,
+    teamAutomationManagement: automationScopes.data !== undefined &&
+      (automationScopes.data.workspace || automationScopes.data.teamIds.length > 0),
     workspaceTimePeriods: workspace.canManageWorkspaceTimePeriods,
   })
   const personalGroup = findSettingsGroup(groups, 'personal')
@@ -356,6 +361,8 @@ type SettingsPanelAvailability = {
   softwareFactory: boolean
   /** Whether the member manages Teams, which shows the Team profile panel and makes the Team group editable. */
   teamManagement: boolean
+  /** Whether the member changes Automation for at least one Team, which also makes the Team group editable. */
+  teamAutomationManagement: boolean
   /** Whether the member closes months for every Team. */
   workspaceTimePeriods: boolean
 }
@@ -395,8 +402,9 @@ function listSettingsGroups(available: SettingsPanelAvailability): SettingsGroup
   if (signedIn) {
     groups.push({
       section: 'team',
-      // Saving Team settings needs Team management; being able to write Work Items is not enough.
-      readOnly: !available.teamManagement,
+      // Saving Team settings needs Team management or delegated Team Automation management; being
+      // able to write Work Items is not enough.
+      readOnly: !available.teamManagement && !available.teamAutomationManagement,
       panels: keep([
         available.teamManagement && 'team-profile',
         'work-item-configuration',
