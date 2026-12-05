@@ -1,4 +1,4 @@
-import type { AgentRunOutcome, AgentRunRuntime } from '@mukuroji/contracts'
+import type { AgentRunOutcome, AgentRunRuntime, AgentRunStopReason } from '@mukuroji/contracts'
 import { createTranslator, type Locale } from '../../../shared/i18n/i18n'
 import { createWorkItemAgentRunsLabels } from '../../../work-items/ui/agentRunLabels'
 import type { RunHistoryCsvLabels } from '../model/runHistory'
@@ -9,7 +9,7 @@ export type RunHistoryLabels = {
   title: string
   /** Accessible name of the filter group. */
   filters: string
-  /** Link back to a Team's Factory board. */
+  /** Link back to a Team's agent screen. */
   backToBoard: string
   /** Period filter label. */
   period: string
@@ -55,10 +55,18 @@ export type RunHistoryLabels = {
   count: string
   /** CSV download action. */
   download: string
+  /** Heading of the reasons runs did not finish as completed. */
+  stopReasonsTitle: string
+  /** Action that shows the runs of every reason again. */
+  clearStopReason: string
+  /** Duration of one run with a `{minutes}` placeholder. */
+  durationValue: string
   /** Column headings, shared with the CSV. */
   headings: RunHistoryCsvLabels['headings']
   /** Display names of outcomes. */
   outcomes: Record<AgentRunOutcome, string>
+  /** Display names of stop reasons. */
+  stopReasons: Record<AgentRunStopReason, string>
   /** Display names of runtimes. */
   runtimes: Record<AgentRunRuntime, string>
 }
@@ -98,6 +106,9 @@ export function createRunHistoryLabels(locale: Locale): RunHistoryLabels {
     deniedTeams: t('factoryBoard.history.deniedTeams'),
     count: t('factoryBoard.history.count'),
     download: t('factoryBoard.history.download'),
+    stopReasonsTitle: t('factoryBoard.history.stopReasons.title'),
+    clearStopReason: t('factoryBoard.history.stopReasons.clear'),
+    durationValue: t('factoryBoard.history.durationValue'),
     headings: {
       finishedAt: t('factoryBoard.history.column.finishedAt'),
       team: t('factoryBoard.history.column.team'),
@@ -108,6 +119,8 @@ export function createRunHistoryLabels(locale: Locale): RunHistoryLabels {
       agentName: t('factoryBoard.history.column.agentName'),
       runtime: t('factoryBoard.history.column.runtime'),
       outcome: t('factoryBoard.history.column.outcome'),
+      stopReason: t('factoryBoard.history.column.stopReason'),
+      report: t('factoryBoard.history.column.report'),
       startedAt: t('factoryBoard.history.column.startedAt'),
       durationMinutes: t('factoryBoard.history.column.duration'),
       runId: t('factoryBoard.history.column.runId'),
@@ -118,6 +131,14 @@ export function createRunHistoryLabels(locale: Locale): RunHistoryLabels {
       failed: runLabels.states.failed,
       released: runLabels.states.released,
       superseded: runLabels.states.superseded,
+    },
+    stopReasons: {
+      'waiting-on-person': t('factoryBoard.history.stopReason.waiting-on-person'),
+      'verification-failed': t('factoryBoard.history.stopReason.verification-failed'),
+      released: t('factoryBoard.history.stopReason.released'),
+      stalled: t('factoryBoard.history.stopReason.stalled'),
+      'no-report': t('factoryBoard.history.stopReason.no-report'),
+      other: t('factoryBoard.history.stopReason.other'),
     },
     runtimes: runLabels.runtimes,
   }

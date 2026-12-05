@@ -782,6 +782,8 @@ export type ListTimeEntriesInput = {
   to?: string
   /** Optional member filter. */
   userId?: string
+  /** Optional Work Item filter; Work Item identifiers are unique within the Team. */
+  workItemId?: string
   /** Optional lifecycle filter. */
   status?: TimeEntryStatus
   /** Project allowlist applied before returning or aggregating entries. */
@@ -3111,6 +3113,7 @@ export class InMemoryTimeTrackingRepository implements TimeTrackingRepository {
     const matching = [...this.entries.values()]
       .filter((entry) => entry.workspaceId === input.workspaceId && entry.teamId === input.teamId)
       .filter((entry) => input.userId === undefined || entry.userId === input.userId)
+      .filter((entry) => input.workItemId === undefined || entry.workItemId === input.workItemId)
       .filter((entry) => input.status === undefined || entry.status === input.status)
       .filter((entry) => matchesProjectAllowlist(entry, input))
       .filter((entry) => Date.parse(entry.endAt) > from && Date.parse(entry.startAt) < to)
@@ -3338,6 +3341,7 @@ export class DynamoDbTimeTrackingRepository implements TimeTrackingRepository {
       for (const item of response.Items ?? []) {
         const entry = readStoredEntry(item)
         if (input.userId !== undefined && entry.userId !== input.userId) continue
+        if (input.workItemId !== undefined && entry.workItemId !== input.workItemId) continue
         if (input.status !== undefined && entry.status !== input.status) continue
         if (!matchesProjectAllowlist(entry, input)) continue
         const from = input.from ? Date.parse(input.from) : Number.NEGATIVE_INFINITY
