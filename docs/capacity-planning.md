@@ -113,3 +113,15 @@ Capacity planning state は Workspace / Team ごとに DynamoDB の一つの rec
 ## Audit and notifications
 
 profile 以外の変更（request、assignment）は Team の record と同じ TransactWrite で shared audit event を書きます。entity type は `team-workload`（entity ID は Team ID）、event type は `workload.request.{created,updated,canceled}`、`workload.assignment.{created,updated,reassigned,confirmed,unconfirmed,canceled}` です。confidential な request の title は差分で伏せます。assignment を変えると変更前後の member に、audit projection が通知を作ります（操作した本人には送りません）。
+
+### Overload alerts to Team managers
+
+休暇の承認をやめた代わりに、稼働が 100% を超えた週だけを Team の管理者に知らせます（[ADR 0135](adr/0135-calendar-time-off-replaces-approval.md)）。
+通知の定期 job の 9 時の回（日本時間、予算の閾値通知と同じ時計）で、Workspace ごとに今週から 4 週分の Workspace 全体の負荷を
+`/workload` と同じ計算（カレンダーの休暇と Work Item の Contributor の予定工数を含む）で週単位に読みます。週は Workspace の週の始まりにそろえます。
+割り当てが稼働可能時間を超えた週（`status` が `over`）ごとに、そのメンバーが profile を持つ Team と、その週に割り当てのある Team ごとに、その Team でメンバーが入っている（manager か member の）
+Project の manager（有効なメンバーだけ。workload 画面で Project manager に見えるのは見られる Project のメンバーだけなので）へ、`workload.overloaded` の audit event を1件書きます（reason `workload-overload`、通知の種類は「対応待ち」）。
+event ID は Workspace・Team・メンバー・週から作るので、同じ週は翌日以降の回で重複になり、超過が最初に見つかったときに1回だけ届きます。
+event には `teamId` を付け、Team の workload を読める受信者にだけ配信します。通知はメンバー名・週・稼働率だけを持ち、リンク先は Team の **メンバー** です。
+Enterprise ロールだけで Team を管理する人と、Project のない Team の管理者には届きません。読む Team は `/workload` と同じくアーカイブしていない全 Team で、workload の状態を保存していない Team の予定工数も数え、アーカイブした Team は数えません。予算の閾値通知が失敗した回でもこの確認は行い、失敗は両方の確認のあとで job の失敗にします。
+

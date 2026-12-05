@@ -5,8 +5,11 @@ import {
   createDynamoDbScheduledWorkItemSource,
   createDynamoDbWeeklyReportRosterReader,
   createNotificationScheduleHandler,
+  createWorkloadOverloadReader,
   type ScheduledMemberAccessExpiryReader,
 } from '../../modules/notifications'
+import { DynamoDbProjectDirectoryClient } from '../../modules/directory'
+import { isWorkspaceMemberRowActive } from '../../modules/workspace-access'
 import { DynamoDbTenantAdministrationClient } from '../../modules/tenant-administration'
 import { DynamoDbWorkspaceAccessClient } from '../../modules/workspace-access/workspace-access'
 import { DynamoDbWeeklyReportStore } from '../../modules/weekly-reports'
@@ -15,6 +18,14 @@ import { DynamoDbReminderSettingsStore } from '../../modules/notifications/adapt
 import { DynamoDbTimeTrackingRepository } from '../../modules/time-tracking'
 import { createTimesheetReader } from './timesheet-reminders'
 import { createBudgetThresholdReader } from './budget-threshold-alerts'
+import { createProductionJapanesePublicHolidayDates } from './japanese-public-holidays'
+import { listTeamWorkItemEffort } from '../../api/shared/work-item-effort'
+import {
+  CapacityPlanningService,
+  DynamoDbCapacityPlanningRepository,
+  DynamoDbMemberTimeOffRepository,
+  MemberTimeOffService,
+} from '../../modules/capacity-planning'
 import { DynamoDbProjectExpenseStore } from '../../modules/project-budget'
 import { DynamoDbEnterpriseIdentityReadClient } from '../../modules/enterprise-identity'
 import { DynamoDbAgentRunStore, DynamoDbAgentRunUsageStore, readFinishedAgentRunCosts } from '../../modules/agent-runs'
@@ -131,6 +142,36 @@ export function createProductionNotificationScheduleHandler() {
   const agentRuns = agentRunsTableName ? new DynamoDbAgentRunStore(documentClient, agentRunsTableName) : undefined
   const agentRunUsage = agentRunsTableName ? new DynamoDbAgentRunUsageStore(documentClient, agentRunsTableName) : undefined
   const teamIssues = new DynamoDbTeamIssuesClient(workItemsTableName, undefined, documentClient, undefined, false)
+  const capacityPlanningTableName = environment.CAPACITY_PLANNING_TABLE_NAME?.trim()
+  if (!capacityPlanningTableName) throw new Error('CAPACITY_PLANNING_TABLE_NAME is required.')
+  // Read-only: Team managers are told when a member is planned beyond capacity (ADR 0135). The
+  // Workspace-wide workload needs the Teams' states, calendar time off, and Work Item estimates.
+  const capacityPlanning = new CapacityPlanningService(
+    new DynamoDbCapacityPlanningRepository(capacityPlanningTableName, documentClient),
+    {
+      async listTimeEntries() {
+        throw new Error('The workload overload check does not read time entries.')
+      },
+      async listEstimates(workspaceId, teamId) {
+        return (await listTeamWorkItemEffort(workspaceId, teamId, {}, teamIssues)).map((effort) => ({
+          workItemId: effort.workItemId,
+          ...(effort.plannedEffortMinutes === undefined ? {} : { estimateMinutes: effort.plannedEffortMinutes }),
+          ...(effort.remainingEffortMinutes === undefined ? {} : { remainingEffortMinutes: effort.remainingEffortMinutes }),
+          ...(effort.projectId ? { projectId: effort.projectId } : {}),
+          ...(effort.window ? { window: effort.window } : {}),
+          ...(effort.contributors ? { contributors: effort.contributors } : {}),
+        }))
+      },
+    },
+    { timeOff: new MemberTimeOffService(new DynamoDbMemberTimeOffRepository(capacityPlanningTableName, documentClient)) },
+  )
+  const nationalHolidays = createProductionJapanesePublicHolidayDates()
+  // Read-only: the Teams that are not archived, for the workload overload check.
+  const projectDirectory = new DynamoDbProjectDirectoryClient(projectDirectoryTableName, documentClient)
+  const readTeamRosters = createDynamoDbWeeklyReportRosterReader({
+    documentClient,
+    tableName: projectDirectoryTableName,
+  })
   const notificationHandler = createNotificationScheduleHandler(
     documentClient,
     createDynamoDbScheduledWorkItemSource({
@@ -155,10 +196,7 @@ export function createProductionNotificationScheduleHandler() {
     createWeeklyReportReader({
       store: new DynamoDbWeeklyReportStore(planningTableName, documentClient),
       readProfile: async (workspaceId) => await tenantAdministration.getProfile(workspaceId),
-      readTeamRosters: createDynamoDbWeeklyReportRosterReader({
-        documentClient,
-        tableName: projectDirectoryTableName,
-      }),
+      readTeamRosters,
       readMemberNames: createWorkspaceMemberNameReader(workspaceAccess),
     }),
     createMemberAccessExpiryReader(
@@ -205,6 +243,29 @@ export function createProductionNotificationScheduleHandler() {
       ...(enterpriseIdentity
         ? { readEnterpriseSnapshot: async (workspaceId: string) => await enterpriseIdentity.getSnapshot(workspaceId) }
         : {}),
+    }),
+    createWorkloadOverloadReader({
+      readProfile: async (workspaceId) => await tenantAdministration.getProfile(workspaceId),
+      listNationalHolidays: async () => await nationalHolidays.listDates(),
+      readTeamRosters,
+      // The directory lists only Teams that are not archived, as the workload API reads them.
+      listActiveTeamIds: async (workspaceId) =>
+        (await projectDirectory.getProjectDirectory(workspaceId, 'ja', true)).teams.map((team) => team.id),
+      listActiveMemberKeys: async (workspaceId, now) => (await workspaceAccess.listMembers(workspaceId))
+        .filter((member) => isWorkspaceMemberRowActive(member, now))
+        .map((member) => member.memberKey),
+      // The schedule sees every Team in full; only the totals decide an overload.
+      readWorkloadWeeks: async (input) => await capacityPlanning.getWorkspaceSnapshot({
+        workspaceId: input.workspaceId,
+        fromDate: input.fromDate,
+        toDate: input.toDate,
+        granularity: 'week',
+        viewerMemberId: 'system:notification-schedule',
+        teams: input.teamIds.map((teamId) => ({ teamId, name: teamId, canViewConfidential: true })),
+        activeTeamIds: new Set(input.teamIds),
+        workspaceCalendar: input.workspaceCalendar,
+        weekStartDay: input.weekStartDay,
+      }),
     }),
   )
   return createRetentionAwareNotificationScheduleHandler(

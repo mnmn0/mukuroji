@@ -6,6 +6,7 @@ import {
 } from '@mukuroji/contracts'
 import { useEffect, useMemo } from 'react'
 import { useNavigate, useSearchParams } from 'react-router'
+import { AvailabilityOutlookFieldContainer } from '../../features/calendar-time-off/ui/AvailabilityOutlookFieldContainer'
 import { createWeekPeriod, resolveBrowserTimeZone, resolveWeekStart, shiftWeek } from '../../features/time-tracking/model/timePeriod'
 import { useMyWeekReads } from '../../features/time-tracking/queries/useMyWeekReads'
 import { MyTimeContainer } from '../../features/time-tracking/ui/MyTimeContainer'
@@ -107,6 +108,20 @@ export function MyTimePage() {
                 void navigate(createMyTimePath(nextWeekStart, true), { replace: true })
               }}
               reads={reads}
+              {...(accessToken
+                ? {
+                  slots: {
+                    // The report covers the week shown, so its outlook is the week after it.
+                    nextWeekOutlook: (
+                      <AvailabilityOutlookFieldContainer
+                        accessToken={accessToken}
+                        locale={workspace.locale}
+                        weekStart={shiftWeek(weekStart, 1, weekStartDay)}
+                      />
+                    ),
+                  },
+                }
+                : {})}
               teams={workspace.teams}
               week={week}
             />
