@@ -4108,7 +4108,7 @@ test.describe('authenticated task page', () => {
           projectId: 'refero',
           canEdit: true,
           truncated: false,
-          candidates: savedSourceUrls.includes(candidateUrl) ? [] : [{
+          candidates: savedSourceUrls.some((url) => url === candidateUrl) ? [] : [{
             id: 'cand-slack-1',
             kind: 'slack-message',
             title: 'リリースは 7 月 1 日に決定しました',

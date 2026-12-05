@@ -51,6 +51,23 @@ export const ProjectNotFound: Story = {
   },
 }
 
+/** Long Team and Project names wrap instead of widening the page. */
+export const LongNames: Story = {
+  args: {
+    projectId: 'platform-migration',
+    options: [
+      {
+        team: { id: 'infra', name: 'インフラストラクチャとプラットフォーム基盤の運用チーム', projects: [] },
+        project: { id: 'platform-migration', name: '全社共通プラットフォームの段階的な移行と旧基盤の撤去プロジェクト' },
+      },
+      {
+        team: { id: 'apps', name: 'Customer-facing Applications and Integrations Team', projects: [] },
+        project: { id: 'platform-migration', name: 'Company-wide platform migration and legacy decommissioning' },
+      },
+    ],
+  },
+}
+
 /** The same choice in English. */
 export const English: Story = {
   args: { tab: 'documents', t: createTranslator('en') },

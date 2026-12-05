@@ -34,7 +34,7 @@ export function ProjectTeamChoice({ projectId, tab, options, t }: ProjectTeamCho
           {options.map(({ team, project }) => (
             <li key={team.id}>
               <Link
-                className="workbench-button-secondary inline-flex min-h-11 items-center px-4"
+                className="workbench-button-secondary inline-flex min-h-11 max-w-full items-center px-4 text-left [overflow-wrap:anywhere]"
                 to={createProjectTabPath(projectId, team.id, tab)}
               >
                 {`${team.name} / ${project.name}`}
