@@ -1,4 +1,5 @@
 import { expect, test } from '@playwright/test'
+import { workspaceAskCandidatesFixture } from '../src/features/ai-assistance/workspaceAskFixtures'
 import type { Dialog, Locator, Page } from '@playwright/test'
 import {
   COLLABORATION_CONTEXT_SCHEMA_VERSION,
@@ -3902,6 +3903,70 @@ test.describe('authenticated task page', () => {
     await expect(page).toHaveURL('/projects/refero/plan?teamId=core-team&issueId=wireframe')
   })
 
+  test('Issue #869: チームの分析でスコアカードと保存したレポートを確認できる', async ({ page }) => {
+    const analytics = await mockAnalyticsReportsPage(page)
+    await page.route('**/api/analytics/query', async (route) => {
+      const input = route.request().postDataJSON() as AnalyticsQueryInput
+      analytics.queryInputs.push(structuredClone(input))
+      await route.fulfill({
+        json: {
+          snapshot: {
+            ...structuredClone(analyticsSnapshotFixture),
+            asOf: input.asOf,
+            filter: input.filter,
+            timeZone: input.timeZone,
+            widgets: input.widgets.map((widget) => ({
+              widgetId: widget.id,
+              metric: widget.metric,
+              definition: { key: widget.metric, version: 1, label: widget.title, unit: 'hours', description: '' },
+              value: widget.id === 'lead-time' ? 52.5 : null,
+              sampleSize: widget.id === 'lead-time' ? 18 : 0,
+              series: [],
+              groups: [],
+              rows: [],
+              warnings: [],
+            })),
+          },
+        },
+      })
+    })
+
+    await page.goto('/home')
+    const sidebar = page.getByTestId('sidebar-team-core-team')
+    await sidebar.getByRole('button', { name: '分析', exact: true }).click()
+    await expect(page).toHaveURL(/\/teams\/core-team\/analytics$/)
+    await expect(sidebar.getByRole('button', { name: '分析', exact: true })).toHaveAttribute('aria-current', 'page')
+
+    const flow = page.getByTestId('team-scorecard-flow')
+    await expect(flow).toContainText('依頼から完了までどれくらいかかったか')
+    await expect(page.getByTestId('team-scorecard-answer-lead-time')).toContainText('18 件')
+    await expect(page.getByTestId('team-scorecard').getByRole('alert')).toHaveCount(0)
+    await expect(page.getByTestId('team-scorecard-economics')).toContainText('Work Item 1 件にいくらかかったか（中央値）')
+    await expect.poll(() => analytics.queryInputs.at(-1)?.filter.teamIds).toEqual(['core-team'])
+
+    await page.getByText('直近 90 日').click()
+    await expect(page).toHaveURL(/days=90/)
+    await expect.poll(() => analytics.queryInputs.length).toBeGreaterThanOrEqual(2)
+
+    await page.getByTestId('team-analytics-tab-reports').click()
+    await expect(page).toHaveURL(/view=reports/)
+    const report = page.getByTestId('team-saved-report').first()
+    await expect(report).toContainText('指標:')
+    await report.getByRole('link', { name: '開いてスナップショットを見る' }).click()
+    await expect(page).toHaveURL(/\/reports\?.*report=/)
+
+    await page.goto('/teams/core-team/analytics?view=reports')
+    await page.getByRole('link', { name: 'レポートを作成' }).click()
+    await expect(page.getByTestId('analytics-builder')).toBeVisible()
+    await expect(page).toHaveURL(/edit=1/)
+    await expect(page).not.toHaveURL(/report=/)
+
+    await page.goto('/teams/core-team/analytics?view=reports')
+    await page.setViewportSize({ width: 390, height: 844 })
+    await expect(page.getByTestId('team-saved-report').first()).toBeVisible()
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true)
+  })
+
   test('Issue #344: ホームに担当の見直し期限切れと判断待ちの変更要求を出し、登録簿を開ける', async ({ page }) => {
     const focusQueue: FocusQueueResponse = {
       ...structuredClone(focusQueueResponseFixture),
@@ -4269,7 +4334,7 @@ test.describe('authenticated task page', () => {
     await expect(agentRuns.getByTestId('project-overview-agent-lane-processing')).toContainText('1')
     await expect(agentRuns.getByTestId('project-overview-agent-lane-decision')).toContainText('2')
     await expect(agentRuns.getByTestId('project-overview-agent-lane-failed')).toContainText('1')
-    await expect(agentRuns.getByRole('link', { name: 'Factory board を開く' }))
+    await expect(agentRuns.getByRole('link', { name: 'エージェントを開く' }))
       .toHaveAttribute('href', '/teams/core-team/factory')
 
     const raid = page.getByTestId('project-overview-raid')
@@ -6028,6 +6093,86 @@ test.describe('authenticated task page', () => {
     await openQuickCreate()
     await expect(page.getByTestId('create-issue-form')).toBeVisible()
     await expect(page).not.toHaveURL(/(?:\?|&)create=1(?:&|$)/)
+  })
+
+  test('command menuから現状を調べると、入れた語で根拠を探した画面が開く', async ({ page }) => {
+    const askedQuestions: string[] = []
+    let failLookups = false
+    await page.route('**/ask/candidates', async (route) => {
+      if (failLookups) {
+        await route.fulfill({ status: 500, json: { message: 'unavailable' } })
+        return
+      }
+      const body: unknown = route.request().postDataJSON()
+      if (typeof body === 'object' && body !== null && 'question' in body && typeof body.question === 'string') {
+        askedQuestions.push(body.question)
+      }
+      await route.fulfill({ json: workspaceAskCandidatesFixture })
+    })
+    await page.goto('/home')
+
+    await expect(page.getByTestId('sidebar-search-trigger')).toBeVisible()
+    await page.keyboard.press('ControlOrMeta+K')
+    const commandMenu = page.getByRole('dialog', { name: 'Workspace command menu' })
+    // A replacement pattern in the question is shown as typed, not expanded.
+    await commandMenu.getByRole('combobox').fill('$& 予算')
+    await expect(commandMenu.getByRole('option', { name: '「$& 予算」の現状を調べる' })).toBeVisible()
+    // A question longer than the lookup accepts is explained instead of opening a screen that fails.
+    await commandMenu.getByRole('combobox').fill('あ'.repeat(1_001))
+    await expect(commandMenu.getByText('質問は 1,000 文字以内にしてください（いま 1,001 文字）。短くしてから調べてください。')).toBeVisible()
+    await expect(commandMenu.getByRole('option', { name: /の現状を調べる/ })).toBeDisabled()
+    await commandMenu.getByRole('combobox').fill('MK-12 の進み具合')
+    await commandMenu.getByRole('option', { name: '「MK-12 の進み具合」の現状を調べる' }).click()
+
+    await expect(page).toHaveURL(/\/ask\?q=MK-12/)
+    await expect(page.getByRole('textbox', { name: '質問' })).toHaveValue('MK-12 の進み具合')
+    await expect(page.getByText('MK-12 ログイン画面の不具合を直す').first()).toBeVisible()
+    expect(askedQuestions).toEqual(['MK-12 の進み具合'])
+
+    await page.getByRole('textbox', { name: '質問' }).fill('リリース手順')
+    await page.getByRole('button', { name: '根拠を探す' }).click()
+    await expect(page).toHaveURL(/\/ask\?q=%E3%83%AA/)
+    await expect(page.getByText('MK-12 ログイン画面の不具合を直す').first()).toBeVisible()
+    expect(askedQuestions).toEqual(['MK-12 の進み具合', 'リリース手順'])
+
+    // Opening the empty screen from the search menu drops the question and its sources.
+    await page.keyboard.press('ControlOrMeta+K')
+    await commandMenu.getByRole('option', { name: /^現状を調べる/ }).click()
+    await expect(page).toHaveURL(/\/ask$/)
+    await expect(page.getByRole('textbox', { name: '質問' })).toHaveValue('')
+    await expect(page.getByText('MK-12 ログイン画面の不具合を直す')).toHaveCount(0)
+
+    // Back returns to the earlier question, looked up again so access revoked meanwhile is checked.
+    await page.goBack()
+    await expect(page.getByRole('textbox', { name: '質問' })).toHaveValue('リリース手順')
+    await expect(page.getByText('MK-12 ログイン画面の不具合を直す').first()).toBeVisible()
+    expect(askedQuestions).toEqual(['MK-12 の進み具合', 'リリース手順', 'リリース手順'])
+
+    // Asking the same question again from the search menu drops an unsent draft and looks it up again.
+    await page.getByRole('textbox', { name: '質問' }).fill('送っていない下書き')
+    await page.keyboard.press('ControlOrMeta+K')
+    await commandMenu.getByRole('combobox').fill('リリース手順')
+    await commandMenu.getByRole('option', { name: '「リリース手順」の現状を調べる' }).click()
+    await expect(page.getByRole('textbox', { name: '質問' })).toHaveValue('リリース手順')
+    await expect(page.getByText('MK-12 ログイン画面の不具合を直す').first()).toBeVisible()
+    expect(askedQuestions).toEqual(['MK-12 の進み具合', 'リリース手順', 'リリース手順', 'リリース手順'])
+
+    // A failed repeat lookup drops the earlier sources instead of showing them beside the error.
+    failLookups = true
+    await page.getByRole('button', { name: '根拠を探す' }).click()
+    await expect(page.getByText('根拠を探せませんでした。時間をおいてもう一度試してください。')).toBeVisible()
+    await expect(page.getByText('MK-12 ログイン画面の不具合を直す')).toHaveCount(0)
+    await expect(page.getByRole('button', { name: 'AI で答える' })).toHaveCount(0)
+    failLookups = false
+
+    // The empty screen from the search menu also drops an unsent draft while already on it.
+    await page.keyboard.press('ControlOrMeta+K')
+    await commandMenu.getByRole('option', { name: /^現状を調べる/ }).click()
+    await expect(page).toHaveURL(/\/ask$/)
+    await page.getByRole('textbox', { name: '質問' }).fill('もう一つの下書き')
+    await page.keyboard.press('ControlOrMeta+K')
+    await commandMenu.getByRole('option', { name: /^現状を調べる/ }).click()
+    await expect(page.getByRole('textbox', { name: '質問' })).toHaveValue('')
   })
 
   test('タスク画面で検索、ステータス絞り込み、行選択が動作する', async ({ page }) => {
@@ -12543,6 +12688,51 @@ test.describe('authenticated task page', () => {
         .poll(async () => (await tab.boundingBox())?.height ?? 0)
         .toBeGreaterThanOrEqual(44)
     }
+  })
+
+  test('issueId のない Team 画面で判断を開くと、表示中の Work Item を URL に残す', async ({ page }) => {
+    await page.route(
+      /.*\/api\/teams\/core-team\/issues\/([^/]+)\/context-items(?:\?.*)?$/,
+      async (route) => {
+        if (route.request().method() !== 'GET') {
+          await route.fallback()
+          return
+        }
+        const workItemId = /issues\/([^/]+)\/context-items/.exec(route.request().url())?.[1] ?? ''
+        await route.fulfill({
+          json: {
+            schemaVersion: COLLABORATION_CONTEXT_SCHEMA_VERSION,
+            items: [{
+              schemaVersion: COLLABORATION_CONTEXT_SCHEMA_VERSION,
+              id: 'context-shown',
+              teamId: 'core-team',
+              workItemId,
+              kind: 'decision',
+              state: 'accepted',
+              title: '表示中の Work Item の判断',
+              body: '共有リンクでも同じ Work Item を開く。',
+              mentionMemberKeys: [],
+              createdBy: { id: 'demo@example.com', displayName: 'Demo User' },
+              createdAt: new Date().toISOString(),
+              updatedBy: { id: 'demo@example.com', displayName: 'Demo User' },
+              updatedAt: new Date().toISOString(),
+              revision: 1,
+            }],
+            capabilities: { canCreate: true, canEdit: true, canReplace: true, canAcceptResolution: true },
+          },
+        })
+      },
+    )
+
+    await page.goto('/teams/core-team/issues')
+    await page.getByRole('button', { name: '判断で開く' }).first().click()
+
+    await expect(page).toHaveURL(/contextItemId=context-shown/)
+    const shownIssueId = new URL(page.url()).searchParams.get('issueId')
+    expect(shownIssueId).toBeTruthy()
+    await page.reload()
+    await expect(page.getByTestId('issue-collaboration-panel').getByText('表示中の Work Item の判断')).toBeVisible()
+    expect(new URL(page.url()).searchParams.get('issueId')).toBe(shownIssueId)
   })
 
   test('Project と Team 画面のサイドバーもホームの対応待ち件数を表示する', async ({ page }) => {

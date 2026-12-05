@@ -6,12 +6,12 @@ import {
   type DynamoDBDocumentClient,
 } from '@aws-sdk/lib-dynamodb'
 import type {
+  AvailabilityOutlook,
+  CalendarTimeOffSpan,
   CapacityPlanningGranularity,
   ResourceAssignment,
   ResourceRequest,
-  ReviewWorkloadTimeOffInput,
   SaveWorkloadMemberProfileInput,
-  SaveWorkloadTimeOffInput,
   CreateResourceAssignmentInput,
   CreateResourceRequestInput,
   UpdateResourceAssignmentInput,
@@ -24,7 +24,7 @@ import type {
   WorkloadMemberSummary,
   WorkloadSnapshot,
   WorkloadSnapshotViewer,
-  WorkloadTimeOff,
+  WorkloadTimeOffDay,
   WorkingSchedule,
   WorkItemScheduleCalendarPolicy,
   WorkspaceWorkloadCell,
@@ -162,6 +162,34 @@ export interface CapacityPlanningRepository {
   ): Promise<void>
 }
 
+/** Reads the time off members' calendars hold, as the calendar time-off module stores it. */
+export interface MemberTimeOffReader {
+  /**
+   * Lists every member's counted time off in the Workspace.
+   *
+   * @param workspaceId - Workspace identifier.
+   * @returns Spans by member identifier; members without time off may be absent.
+   */
+  listSpans(workspaceId: string): Promise<ReadonlyMap<string, readonly CalendarTimeOffSpan[]>>
+}
+
+/** Counted calendar time off by member, given to the pure snapshot builders. */
+export type MemberTimeOffSpans = ReadonlyMap<string, readonly CalendarTimeOffSpan[]>
+
+/** Input for a member's availability outlook. */
+export type AvailabilityOutlookInput = {
+  /** Workspace identifier. */
+  workspaceId: string
+  /** Member whose week is computed. */
+  memberId: string
+  /** Inclusive first date of the week. */
+  weekStart: string
+  /** Workspace calendar that inheriting profiles follow; the default calendar when omitted. */
+  workspaceCalendar?: WorkItemScheduleCalendarPolicy
+  /** Teams that are not archived; every stored Team counts when omitted. */
+  activeTeamIds?: ReadonlySet<string>
+}
+
 /** Audit events for one workload mutation and the request context that produced them. */
 export type CapacityPlanningAudit = {
   /** Request-scoped actor, source, and idempotency context. */
@@ -235,6 +263,8 @@ export type WorkspaceWorkloadSnapshotInput = {
   activeTeamIds?: ReadonlySet<string>
   /** Day weekly buckets start on, from 0 (Sunday) to 6. Monday is used when omitted. */
   weekStartDay?: WorkspaceWeekStartDay
+  /** Counted calendar time off by member; none when omitted. */
+  memberTimeOff?: MemberTimeOffSpans
 }
 
 /** Input for a workload read after HTTP authorization has been performed. */
@@ -278,6 +308,8 @@ export type WorkloadSnapshotInput = {
   activeTeamIds?: ReadonlySet<string>
   /** Day weekly buckets start on, from 0 (Sunday) to 6. Monday is used when omitted. */
   weekStartDay?: WorkspaceWeekStartDay
+  /** Counted calendar time off by member; the service reads it when omitted. */
+  memberTimeOff?: MemberTimeOffSpans
 }
 
 /** Input for a what-if calculation that never persists. */
@@ -354,7 +386,9 @@ export function buildWorkloadSnapshot(
   )
   const workspaceCalendar = input.workspaceCalendar ??
     createWorkspaceWorkItemCalendarPolicy(DEFAULT_WORKSPACE_CALENDAR_SETTINGS)
-  const profiles = storedProfiles.map((profile) => resolveEffectiveProfile(profile, workspaceCalendar))
+  const timeOffCache = createDateTimeFormatterCache()
+  const profiles = storedProfiles.map((profile) =>
+    resolveEffectiveProfile(profile, workspaceCalendar, input.memberTimeOff?.get(profile.memberId), timeOffCache))
   const profileByMemberId = new Map(profiles.map((profile) => [profile.memberId, profile]))
   const isProjectVisible = (projectId: string | undefined): boolean =>
     input.visibleProjectIds === undefined || projectId === undefined || input.visibleProjectIds.has(projectId)
@@ -417,14 +451,19 @@ export function buildWorkloadSnapshot(
       toDate,
       input.granularity,
       remainingEffortByAssignmentId,
-      input.canViewConfidential || profile.memberId === input.viewerMemberId,
       input.weekStartDay ?? DEFAULT_WORKSPACE_CALENDAR_SETTINGS.weekStartDay,
     )
   )
   if (input.workspaceTeamStates) {
     const dates = listCalendarDates(fromDate, toDate)
     for (const member of members) {
-      const daily = buildMemberWorkspaceDaily(member.memberId, input.workspaceTeamStates, workspaceCalendar, dates)
+      const daily = buildMemberWorkspaceDaily(
+        member.memberId,
+        input.workspaceTeamStates,
+        workspaceCalendar,
+        dates,
+        input.memberTimeOff?.get(member.memberId),
+      )
       if (daily) {
         applyWorkspaceTotals(member, daily, input.granularity, input.weekStartDay ?? DEFAULT_WORKSPACE_CALENDAR_SETTINGS.weekStartDay)
       }
@@ -645,25 +684,41 @@ export class CapacityPlanningService {
   private readonly now: () => Date
   /** Identifier provider. */
   private readonly createId: () => string
+  /** Calendar time-off reader; no member has time off without it. */
+  private readonly timeOff: MemberTimeOffReader | undefined
 
   /** Creates the capacity-planning application service. */
   constructor(
     repository: CapacityPlanningRepository,
     dataSource: CapacityPlanningDataSource,
-    options?: { now?: () => Date; createId?: () => string },
+    options?: { now?: () => Date; createId?: () => string; timeOff?: MemberTimeOffReader },
   ) {
     this.repository = repository
     this.dataSource = dataSource
     this.now = options?.now ?? (() => new Date())
     this.createId = options?.createId ?? (() => crypto.randomUUID())
+    this.timeOff = options?.timeOff
+  }
+
+  /**
+   * Reads the counted calendar time off unless the caller already passed it.
+   *
+   * @param workspaceId - Workspace identifier.
+   * @param given - Time off the caller passed.
+   * @returns Spans by member.
+   */
+  private async readMemberTimeOff(workspaceId: string, given: MemberTimeOffSpans | undefined): Promise<MemberTimeOffSpans> {
+    if (given) return given
+    return this.timeOff ? await this.timeOff.listSpans(workspaceId) : new Map()
   }
 
   /** Reads a capacity snapshot with member and confidential visibility already applied. */
   async getSnapshot(input: WorkloadSnapshotInput): Promise<WorkloadSnapshot> {
     const range = validateDateRange(input.fromDate, input.toDate)
-    const [state, workspaceTeamStates] = await Promise.all([
+    const [state, workspaceTeamStates, memberTimeOff] = await Promise.all([
       this.repository.getState(input.workspaceId, input.teamId),
       this.repository.listStates(input.workspaceId),
+      this.readMemberTimeOff(input.workspaceId, input.memberTimeOff),
     ])
     const { entries, estimates } = await this.readWorkloadSources(state, input, range)
     const generatedAt = this.now().toISOString()
@@ -688,9 +743,10 @@ export class CapacityPlanningService {
       entries,
       estimates,
       teamEstimates === undefined
-        ? { ...input, workspaceTotalsUnavailable: true }
+        ? { ...input, memberTimeOff, workspaceTotalsUnavailable: true }
         : {
             ...input,
+            memberTimeOff,
             workspaceTeamStates: withContributorReservations(teamStates, teamEstimates, input.workspaceId, generatedAt),
           },
       generatedAt,
@@ -705,7 +761,11 @@ export class CapacityPlanningService {
    */
   async getWorkspaceSnapshot(input: WorkspaceWorkloadSnapshotInput): Promise<WorkspaceWorkloadSnapshot> {
     validateDateRange(input.fromDate, input.toDate)
-    const teamStates = filterActiveTeamStates(await this.repository.listStates(input.workspaceId), input.activeTeamIds)
+    const [storedStates, memberTimeOff] = await Promise.all([
+      this.repository.listStates(input.workspaceId),
+      this.readMemberTimeOff(input.workspaceId, input.memberTimeOff),
+    ])
+    const teamStates = filterActiveTeamStates(storedStates, input.activeTeamIds)
     const generatedAt = this.now().toISOString()
     // A Team whose estimates cannot be read fails the read instead of leaving its shares out.
     return buildWorkspaceWorkloadSnapshot(
@@ -715,9 +775,49 @@ export class CapacityPlanningService {
         input.workspaceId,
         generatedAt,
       ),
-      input,
+      { ...input, memberTimeOff },
       generatedAt,
     )
+  }
+
+  /**
+   * Computes one member's working time for a week from their schedule and calendar time off.
+   *
+   * On each date the member works the least any of their Team profiles allows, as the
+   * Workspace-wide totals count it. A member without a profile follows the Workspace calendar
+   * with the default eight-hour days.
+   *
+   * @param input - Member, week start, and Workspace calendar.
+   * @returns The week's scheduled minutes, time off, and available minutes by date.
+   */
+  async getAvailabilityOutlook(input: AvailabilityOutlookInput): Promise<Omit<AvailabilityOutlook, 'connections'>> {
+    validateDate(input.weekStart, 'Week start')
+    const weekEnd = addCalendarDays(input.weekStart, 6)
+    const [storedStates, memberTimeOff] = await Promise.all([
+      this.repository.listStates(input.workspaceId),
+      this.readMemberTimeOff(input.workspaceId, undefined),
+    ])
+    const workspaceCalendar = input.workspaceCalendar ??
+      createWorkspaceWorkItemCalendarPolicy(DEFAULT_WORKSPACE_CALENDAR_SETTINGS)
+    const spans = memberTimeOff.get(input.memberId)
+    const cache = createDateTimeFormatterCache()
+    const storedProfiles = filterActiveTeamStates(storedStates, input.activeTeamIds).flatMap(({ state }) =>
+      state.profiles.filter((profile) => profile.memberId === input.memberId))
+    const profiles = (storedProfiles.length > 0 ? storedProfiles : [defaultProfile(input.workspaceId, input.memberId)])
+      .map((profile) => resolveEffectiveProfile(profile, workspaceCalendar, spans, cache))
+    const days = listCalendarDates(input.weekStart, weekEnd).map((date) => {
+      const scheduledMinutes = Math.min(...profiles.map((profile) => calculateScheduledMinutes(profile, date)))
+      const availableMinutes = Math.min(...profiles.map((profile) => calculateAvailableMinutes(profile, date)))
+      return { date, scheduledMinutes, timeOffMinutes: scheduledMinutes - availableMinutes, availableMinutes }
+    })
+    return {
+      weekStart: input.weekStart,
+      weekEnd,
+      scheduledMinutes: sum(days, (day) => day.scheduledMinutes),
+      timeOffMinutes: sum(days, (day) => day.timeOffMinutes),
+      availableMinutes: sum(days, (day) => day.availableMinutes),
+      days,
+    }
   }
 
   /** Saves or replaces one member's recurring schedule and holidays. */
@@ -752,104 +852,12 @@ export class CapacityPlanningService {
         timeZone: input.timeZone,
         schedule: clone(input.schedule),
         holidays,
-        timeOff: current?.timeOff.map(clone) ?? [],
         revision: input.expectedRevision + 1,
         updatedAt: timestamp,
       }
       replaceById(state.profiles, profile, 'memberId')
       events.push(createProfileAuditEvent(input, current, profile))
       return profile
-    }, options)
-  }
-
-  /**
-   * Saves or replaces one member's absence.
-   *
-   * Changing an absence's dates or minutes returns it to whatever status the caller sends, so a
-   * member who edits an approved absence must have it approved again.
-   *
-   * @param input - Absence fields, status, and expected revisions.
-   * @param options - Request audit context.
-   * @returns The saved absence.
-   */
-  async saveTimeOff(input: SaveWorkloadTimeOffInput, options: CapacityPlanningMutationOptions = {}): Promise<WorkloadTimeOff> {
-    validateIdentifier(input.memberId, 'Member ID')
-    validateDateRange(input.fromDate, input.toDate)
-    requireWithinRetention(input.toDate, this.now())
-    if (input.minutesPerDay !== undefined) validateNonNegativeInteger(input.minutesPerDay, 'Time-off minutes')
-    const reason = input.reason?.trim()
-    const nextTimeOff: WorkloadTimeOff = {
-      id: validateIdentifier(input.id, 'Time-off ID'),
-      fromDate: input.fromDate,
-      toDate: input.toDate,
-      ...(input.minutesPerDay === undefined ? {} : { minutesPerDay: input.minutesPerDay }),
-      ...(reason ? { reason } : {}),
-      status: input.status,
-      revision: 1,
-    }
-    return await this.mutateState(input.workspaceId, input.teamId, input.expectedTeamRevision, (state, events) => {
-      const profile = requireProfile(state, input.memberId)
-      if (profile.revision !== input.expectedRevision) {
-        throw new CapacityPlanningError(409, 'WorkloadProfileRevisionConflict', 'The workload profile was changed by another request.')
-      }
-      const timestamp = this.now().toISOString()
-      const previous = profile.timeOff.find((timeOff) => timeOff.id === nextTimeOff.id)
-      const saved: WorkloadTimeOff = {
-        ...nextTimeOff,
-        ...reviewFields(nextTimeOff.status, input.actorMemberId, timestamp),
-        revision: (previous?.revision ?? 0) + 1,
-      }
-      profile.timeOff = [...profile.timeOff.filter((timeOff) => timeOff.id !== saved.id), saved]
-      profile.revision += 1
-      profile.updatedAt = timestamp
-      events.push(createTimeOffAuditEvent(input, profile.memberId, previous, saved))
-      return saved
-    }, options)
-  }
-
-  /**
-   * Approves, rejects, reopens, or cancels one absence without changing its dates.
-   *
-   * The transport adapter decides who may set each status; this method checks only the
-   * absence's own revision so a review never overwrites a newer edit.
-   *
-   * @param input - Absence, new status, and expected revisions.
-   * @param options - Request audit context.
-   * @returns The reviewed absence.
-   */
-  async reviewTimeOff(input: ReviewWorkloadTimeOffInput, options: CapacityPlanningMutationOptions = {}): Promise<WorkloadTimeOff> {
-    validateIdentifier(input.memberId, 'Member ID')
-    validateIdentifier(input.timeOffId, 'Time-off ID')
-    const replayed = findReplayedReview(await this.repository.getState(input.workspaceId, input.teamId), input)
-    if (replayed) return replayed
-    return await this.mutateState(input.workspaceId, input.teamId, input.expectedTeamRevision, (state, events) => {
-      const profile = requireProfile(state, input.memberId)
-      const current = profile.timeOff.find((timeOff) => timeOff.id === input.timeOffId)
-      if (!current) throw new CapacityPlanningError(404, 'WorkloadTimeOffNotFound', 'The time off was not found.')
-      if (current.revision !== input.expectedRevision) {
-        throw new CapacityPlanningError(409, 'WorkloadTimeOffRevisionConflict', 'The time off was changed by another request.')
-      }
-      if (current.status === 'canceled') {
-        throw new CapacityPlanningError(409, 'WorkloadTimeOffCanceled', 'A canceled time off cannot be reviewed.')
-      }
-      // A rejection of an absence that ended past the closed-row retention would be pruned by the
-      // same write, leaving neither the decision for the member nor a row a retry could find.
-      if (input.status === 'rejected' && current.toDate < addCalendarDays(this.now().toISOString().slice(0, 10), -CLOSED_ROW_RETENTION_DAYS)) {
-        throw new CapacityPlanningError(400, 'WorkloadDateOutOfRetention', `Time off that ended more than ${CLOSED_ROW_RETENTION_DAYS} days ago cannot be rejected.`)
-      }
-      const timestamp = this.now().toISOString()
-      const { reviewedAt: _reviewedAt, reviewedBy: _reviewedBy, submittedAt: _submittedAt, ...unreviewed } = current
-      const saved: WorkloadTimeOff = {
-        ...unreviewed,
-        status: input.status,
-        ...reviewFields(input.status, input.actorMemberId, timestamp),
-        revision: current.revision + 1,
-      }
-      profile.timeOff = profile.timeOff.map((timeOff) => timeOff.id === saved.id ? saved : timeOff)
-      profile.revision += 1
-      profile.updatedAt = timestamp
-      events.push(createTimeOffAuditEvent(input, profile.memberId, current, saved))
-      return saved
     }, options)
   }
 
@@ -1197,8 +1205,11 @@ export class CapacityPlanningService {
         }
     if (current) replaceById(state.assignments, preview, 'id')
     else state.assignments.push(preview)
-    const { entries, estimates } = await this.readWorkloadSources(state, input, range)
-    return buildWorkloadSnapshot(state, entries, estimates, input, this.now().toISOString())
+    const [{ entries, estimates }, memberTimeOff] = await Promise.all([
+      this.readWorkloadSources(state, input, range),
+      this.readMemberTimeOff(input.workspaceId, input.memberTimeOff),
+    ])
+    return buildWorkloadSnapshot(state, entries, estimates, { ...input, memberTimeOff }, this.now().toISOString())
   }
 
   /**
@@ -1474,8 +1485,10 @@ export class DynamoDbCapacityPlanningRepository implements CapacityPlanningRepos
 function resolveEffectiveProfile(
   profile: WorkloadMemberProfile,
   workspaceCalendar: WorkItemScheduleCalendarPolicy,
-): WorkloadMemberProfile {
-  if (profile.calendarSource !== 'workspace') return { ...profile }
+  timeOffSpans: readonly CalendarTimeOffSpan[] = [],
+  formatters: DateTimeFormatterCache = createDateTimeFormatterCache(),
+): EffectiveProfile {
+  if (profile.calendarSource !== 'workspace') return { ...profile, timeOffSpans, formatters }
   const workingWeekdays = new Set<string>(workspaceCalendar.workingWeekdays)
   const schedule = clone(profile.schedule)
   for (const weekday of WORKING_SCHEDULE_WEEKDAYS) {
@@ -1490,6 +1503,49 @@ function resolveEffectiveProfile(
     timeZone: workspaceCalendar.timeZone,
     schedule,
     holidays: [...holidays.values()],
+    timeOffSpans,
+    formatters,
+  }
+}
+
+/** A profile with the Workspace calendar applied and the member's calendar time off attached. */
+type EffectiveProfile = WorkloadMemberProfile & {
+  /** Counted calendar time off of the member. */
+  readonly timeOffSpans: readonly CalendarTimeOffSpan[]
+  /** Formatter cache of the snapshot, used to find local-midnight instants. */
+  readonly formatters: DateTimeFormatterCache
+}
+
+/**
+ * Builds the profile of a member no Team has a profile for: eight hours on every day, which the
+ * Workspace calendar then narrows to its working weekdays, so a Sunday-to-Thursday Workspace works
+ * Sundays.
+ *
+ * @param workspaceId - Workspace identifier.
+ * @param memberId - Member identifier.
+ * @returns A profile that inherits the Workspace calendar.
+ */
+function defaultProfile(workspaceId: string, memberId: string): WorkloadMemberProfile {
+  return {
+    schemaVersion: CAPACITY_PLANNING_SCHEMA_VERSION,
+    workspaceId,
+    teamId: '',
+    memberId,
+    skills: [],
+    calendarSource: 'workspace',
+    timeZone: DEFAULT_WORKSPACE_CALENDAR_SETTINGS.timeZone,
+    schedule: {
+      monday: { enabled: true, minutes: 480 },
+      tuesday: { enabled: true, minutes: 480 },
+      wednesday: { enabled: true, minutes: 480 },
+      thursday: { enabled: true, minutes: 480 },
+      friday: { enabled: true, minutes: 480 },
+      saturday: { enabled: true, minutes: 480 },
+      sunday: { enabled: true, minutes: 480 },
+    },
+    holidays: [],
+    revision: 0,
+    updatedAt: '',
   }
 }
 
@@ -1511,7 +1567,7 @@ const WORKING_SCHEDULE_WEEKDAYS: readonly (keyof WorkingSchedule)[] = [
  * @param stored - Stored profile whose own calendar fields the summary returns for editing.
  */
 function calculateMemberSummary(
-  profile: WorkloadMemberProfile,
+  profile: EffectiveProfile,
   stored: WorkloadMemberProfile,
   assignments: readonly ResourceAssignment[],
   actual: { byDate: ReadonlyMap<string, number>; byWorkItemId: ReadonlyMap<string, number> },
@@ -1519,16 +1575,17 @@ function calculateMemberSummary(
   toDate: string,
   granularity: CapacityPlanningGranularity,
   remainingEffortByAssignmentId: ReadonlyMap<string, number>,
-  canViewTimeOffReason: boolean,
   weekStartDay: WorkspaceWeekStartDay,
 ): WorkloadMemberSummary {
   const dates = listCalendarDates(fromDate, toDate)
   const daily = new Map<string, DailyWorkload>()
+  const timeOff: WorkloadTimeOffDay[] = []
   for (const date of dates) {
     const capacityMinutes = calculateAvailableMinutes(profile, date)
+    const timeOffMinutes = calculateScheduledMinutes(profile, date) - capacityMinutes
+    if (timeOffMinutes > 0) timeOff.push({ date, minutes: timeOffMinutes })
     daily.set(date, {
       capacityMinutes,
-      pendingTimeOffMinutes: calculatePendingTimeOffMinutes(profile, date, capacityMinutes),
       allocatedMinutes: 0,
       tentativeAllocatedMinutes: 0,
       plannedEffortMinutes: 0,
@@ -1562,10 +1619,7 @@ function calculateMemberSummary(
     schedule: clone(stored.schedule),
     holidays: stored.holidays.map(({ date, label }) => ({ date, ...(label ? { label } : {}) })),
     profileRevision: profile.revision,
-    timeOff: profile.timeOff
-      .filter((timeOff) => timeOff.status !== 'canceled' && timeOff.toDate >= fromDate)
-      .sort((left, right) => left.fromDate.localeCompare(right.fromDate) || left.id.localeCompare(right.id))
-      .map(({ reason, ...timeOff }) => ({ ...timeOff, ...(reason && canViewTimeOffReason ? { reason } : {}) })),
+    timeOff,
     cells,
     capacityMinutes: sum(cells, (cell) => cell.capacityMinutes),
     allocatedMinutes: sum(cells, (cell) => cell.allocatedMinutes),
@@ -1592,7 +1646,6 @@ function aggregateCells(
     }
     current.toDate = bucket.toDate
     current.value.capacityMinutes += value.capacityMinutes
-    current.value.pendingTimeOffMinutes += value.pendingTimeOffMinutes
     current.value.allocatedMinutes += value.allocatedMinutes
     current.value.tentativeAllocatedMinutes += value.tentativeAllocatedMinutes
     current.value.plannedEffortMinutes += value.plannedEffortMinutes
@@ -1607,7 +1660,6 @@ function aggregateCells(
       toDate: group.toDate,
       label: group.fromDate,
       capacityMinutes: group.value.capacityMinutes,
-      pendingTimeOffMinutes: group.value.pendingTimeOffMinutes,
       allocatedMinutes: group.value.allocatedMinutes,
       tentativeAllocatedMinutes: group.value.tentativeAllocatedMinutes,
       plannedEffortMinutes: group.value.plannedEffortMinutes,
@@ -1713,12 +1765,14 @@ function buildMemberWorkspaceDaily(
   teamStates: readonly TeamCapacityPlanningState[],
   workspaceCalendar: WorkItemScheduleCalendarPolicy,
   dates: readonly string[],
+  timeOffSpans: readonly CalendarTimeOffSpan[] | undefined,
   metadataTeamIds: readonly string[] = [],
 ): MemberWorkspaceDaily | undefined {
-  const profileByTeamId = new Map<string, WorkloadMemberProfile>()
+  const profileByTeamId = new Map<string, EffectiveProfile>()
+  const formatters = createDateTimeFormatterCache()
   for (const { teamId, state } of teamStates) {
     const profile = state.profiles.find((candidate) => candidate.memberId === memberId)
-    if (profile) profileByTeamId.set(teamId, resolveEffectiveProfile(profile, workspaceCalendar))
+    if (profile) profileByTeamId.set(teamId, resolveEffectiveProfile(profile, workspaceCalendar, timeOffSpans, formatters))
   }
   const profiles = [...profileByTeamId.values()]
   const firstProfile = profiles[0]
@@ -1883,7 +1937,7 @@ export function buildWorkspaceWorkloadSnapshot(
   }
   const members: WorkspaceWorkloadMember[] = []
   for (const [memberId, teamIds] of teamIdsByMemberId) {
-    const daily = buildMemberWorkspaceDaily(memberId, teamStates, workspaceCalendar, dates, teamIds)
+    const daily = buildMemberWorkspaceDaily(memberId, teamStates, workspaceCalendar, dates, input.memberTimeOff?.get(memberId), teamIds)
     if (!daily) continue
     const cells = aggregateWorkspaceCells(
       daily,
@@ -2000,34 +2054,71 @@ function aggregateWorkspaceCells(
   })
 }
 
-/** Computes the member's available minutes for one local date; only approved time off counts. */
-function calculateAvailableMinutes(profile: WorkloadMemberProfile, date: string): number {
+/**
+ * Computes the member's working minutes on one local date from the schedule and days off, before
+ * time off.
+ *
+ * @param profile - Effective profile.
+ * @param date - Local date.
+ * @returns Scheduled minutes, or zero on a day off.
+ */
+function calculateScheduledMinutes(profile: WorkloadMemberProfile, date: string): number {
   const schedule = profile.schedule[weekdayKey(date)]
   if (!schedule.enabled || schedule.minutes === 0) return 0
-  if (readHolidayDates(profile).has(date)) return 0
-  return Math.max(0, schedule.minutes - sumTimeOffMinutes(profile, date, 'approved', schedule.minutes))
+  return readHolidayDates(profile).has(date) ? 0 : schedule.minutes
 }
 
 /**
- * Computes the time off still waiting for approval on one date, capped at the minutes that
- * approved time off leaves available.
+ * Computes the member's available minutes on one local date: the scheduled minutes less the
+ * calendar time off on that date.
+ *
+ * @param profile - Effective profile with the member's time off.
+ * @param date - Local date.
+ * @returns Available minutes.
  */
-function calculatePendingTimeOffMinutes(profile: WorkloadMemberProfile, date: string, availableMinutes: number): number {
-  if (availableMinutes === 0) return 0
-  const scheduled = profile.schedule[weekdayKey(date)].minutes
-  return Math.min(availableMinutes, sumTimeOffMinutes(profile, date, 'planned', scheduled))
+function calculateAvailableMinutes(profile: EffectiveProfile, date: string): number {
+  const scheduled = calculateScheduledMinutes(profile, date)
+  if (scheduled === 0) return 0
+  return Math.max(0, scheduled - calculateTimeOffMinutes(profile, date, scheduled))
 }
 
-/** Sums one status of time off covering a date, using the scheduled minutes for full days. */
-function sumTimeOffMinutes(
-  profile: WorkloadMemberProfile,
-  date: string,
-  status: WorkloadTimeOff['status'],
-  scheduledMinutes: number,
-): number {
-  return profile.timeOff
-    .filter((timeOff) => timeOff.status === status && timeOff.fromDate <= date && timeOff.toDate >= date)
-    .reduce((total, timeOff) => total + (timeOff.minutesPerDay ?? scheduledMinutes), 0)
+/**
+ * Computes the minutes calendar time off removes on one local date. An all-day event takes the
+ * whole day; a timed event takes the minutes it overlaps the local day, so a half day counts as
+ * the hours it covers. The result never exceeds the scheduled minutes.
+ *
+ * @param profile - Effective profile with the member's time off and time zone.
+ * @param date - Local date.
+ * @param scheduledMinutes - Working minutes of the date.
+ * @returns Minutes of time off.
+ */
+function calculateTimeOffMinutes(profile: EffectiveProfile, date: string, scheduledMinutes: number): number {
+  let dayStart: number | undefined
+  let dayEnd = 0
+  const intervals: Array<[number, number]> = []
+  for (const span of profile.timeOffSpans) {
+    if (span.kind === 'all-day') {
+      if (span.fromDate <= date && span.toDate >= date) return scheduledMinutes
+      continue
+    }
+    if (dayStart === undefined) {
+      dayStart = resolveLocalDateStart(date, profile.timeZone, profile.formatters)
+      dayEnd = resolveLocalDateStart(addCalendarDays(date, 1), profile.timeZone, profile.formatters)
+    }
+    const start = Math.max(Date.parse(span.startAt), dayStart)
+    const end = Math.min(Date.parse(span.endAt), dayEnd)
+    if (end > start) intervals.push([start, end])
+  }
+  // Overlapping events, such as one absence in both calendars, count once.
+  intervals.sort((left, right) => left[0] - right[0])
+  let covered = 0
+  let currentEnd = Number.NEGATIVE_INFINITY
+  for (const [start, end] of intervals) {
+    if (end <= currentEnd) continue
+    covered += end - Math.max(start, currentEnd)
+    currentEnd = end
+  }
+  return Math.min(scheduledMinutes, Math.round(covered / 60_000))
 }
 
 /**
@@ -2051,7 +2142,7 @@ function readHolidayDates(profile: WorkloadMemberProfile): ReadonlySet<string> {
 }
 
 /** Chooses scheduled dates first so planned effort follows availability. */
-function chooseDistributionDates(profile: WorkloadMemberProfile, dates: readonly string[]): string[] {
+function chooseDistributionDates(profile: EffectiveProfile, dates: readonly string[]): string[] {
   const available = dates.filter((date) => calculateAvailableMinutes(profile, date) > 0)
   return available.length > 0 ? available : [...dates]
 }
@@ -2234,7 +2325,16 @@ function bucketFor(
   return { fromDate: week.from, toDate: week.to }
 }
 
-/** Finds the UTC instant corresponding to local midnight, including DST changes. */
+/**
+ * Finds the first instant of a local date, including DST changes. On a date whose 00:00 does not
+ * exist because the clocks jump forward at midnight, the date starts at the first wall-clock time
+ * after the jump.
+ *
+ * @param date - Local date.
+ * @param timeZone - IANA time zone.
+ * @param cache - Per-snapshot formatter cache.
+ * @returns The UTC instant the local date starts at.
+ */
 function resolveLocalDateStart(date: string, timeZone: string, cache: DateTimeFormatterCache): number {
   const cacheKey = `${timeZone}\0${date}`
   const cached = cache.midnight.get(cacheKey)
@@ -2247,7 +2347,33 @@ function resolveLocalDateStart(date: string, timeZone: string, cache: DateTimeFo
       return candidate
     }
   }
-  throw new CapacityPlanningError(400, 'InvalidTimeZoneBoundary', 'The local date boundary could not be resolved.')
+  const start = resolveFirstInstantOfDate(date, guess, timeZone, cache)
+  cache.midnight.set(cacheKey, start)
+  return start
+}
+
+/**
+ * Finds the earliest minute whose local date is the given date, for a date without a local 00:00.
+ *
+ * @param date - Local date.
+ * @param guess - The date's 00:00 read as UTC.
+ * @param timeZone - IANA time zone.
+ * @param cache - Per-snapshot formatter cache.
+ * @returns The UTC instant the local date starts at.
+ */
+function resolveFirstInstantOfDate(date: string, guess: number, timeZone: string, cache: DateTimeFormatterCache): number {
+  let before = guess - 15 * 60 * 60_000
+  let after = guess + 15 * 60 * 60_000
+  if (localDateAt(before, timeZone, cache) >= date || localDateAt(after, timeZone, cache) < date) {
+    throw new CapacityPlanningError(400, 'InvalidTimeZoneBoundary', 'The local date boundary could not be resolved.')
+  }
+  // Local dates only grow with time, so the first minute of the date lies between the two bounds.
+  while (after - before > 60_000) {
+    const middle = before + Math.floor((after - before) / 120_000) * 60_000
+    if (localDateAt(middle, timeZone, cache) >= date) after = middle
+    else before = middle
+  }
+  return after
 }
 
 /** Caches timezone formatters and resolved local-midnight instants for one snapshot. */
@@ -2464,8 +2590,6 @@ function sum<T>(values: readonly T[], selector: (value: T) => number): number {
 type DailyWorkload = {
   /** Available minutes. */
   capacityMinutes: number
-  /** Time off waiting for approval. */
-  pendingTimeOffMinutes: number
   /** Allocated minutes. */
   allocatedMinutes: number
   /** Allocated minutes from tentative assignments. */
@@ -2493,64 +2617,9 @@ export function pruneCapacityPlanningState(state: CapacityPlanningState, today: 
   const pastBefore = addCalendarDays(today, -PAST_ROW_RETENTION_DAYS)
   const keep = (row: { toDate: string; status: string }) =>
     row.toDate >= pastBefore && !((row.status === 'canceled' || row.status === 'rejected') && row.toDate < closedBefore)
-  for (const profile of state.profiles) {
-    if (profile.timeOff.every(keep)) continue
-    profile.timeOff = profile.timeOff.filter(keep)
-  }
   state.assignments = state.assignments.filter(keep)
   const referencedRequestIds = new Set(state.assignments.flatMap((assignment) => assignment.requestId ? [assignment.requestId] : []))
   state.requests = state.requests.filter((request) => referencedRequestIds.has(request.id) || keep(request))
-}
-
-/**
- * Finds the saved result of an approval or rejection that is being sent again after its response
- * was lost: the absence is one revision past the one the request expected, with the requested
- * decision by the same reviewer. The revisions would otherwise refuse the retry with a conflict.
- *
- * @param state - Current Team state.
- * @param input - Review request.
- * @returns The saved absence when the request already succeeded, otherwise `undefined`.
- */
-function findReplayedReview(state: CapacityPlanningState, input: ReviewWorkloadTimeOffInput): WorkloadTimeOff | undefined {
-  if (input.status !== 'approved' && input.status !== 'rejected') return undefined
-  // The original write moved the Team past the revision the request expected.
-  if (state.revision <= input.expectedTeamRevision) return undefined
-  const current = state.profiles
-    .find((profile) => profile.memberId === input.memberId)
-    ?.timeOff.find((timeOff) => timeOff.id === input.timeOffId)
-  if (
-    !current ||
-    current.revision !== input.expectedRevision + 1 ||
-    current.status !== input.status ||
-    current.reviewedBy !== input.actorMemberId
-  ) return undefined
-  return clone(current)
-}
-
-/**
- * Returns the submission or reviewer fields for a status set by an actor: a `planned` absence
- * records when it was submitted, and an approval or rejection records who decided it.
- */
-function reviewFields(
-  status: WorkloadTimeOff['status'],
-  actorMemberId: string,
-  timestamp: string,
-): Pick<WorkloadTimeOff, 'reviewedAt' | 'reviewedBy' | 'submittedAt'> {
-  if (status === 'planned') return { submittedAt: timestamp }
-  return status === 'approved' || status === 'rejected' ? { reviewedBy: actorMemberId, reviewedAt: timestamp } : {}
-}
-
-/**
- * Reads a stored absence saved before time-off approval existed as approved.
- *
- * Such rows are `planned` without `submittedAt`, and they used to reduce capacity. Reading them
- * as approved keeps capacity unchanged on deploy; the next write of the Team stores them that way.
- *
- * @param timeOff - Stored absence.
- * @returns The absence, upgraded when it predates approval.
- */
-export function upgradeLegacyTimeOff(timeOff: WorkloadTimeOff): WorkloadTimeOff {
-  return timeOff.status === 'planned' && timeOff.submittedAt === undefined ? { ...timeOff, status: 'approved' } : timeOff
 }
 
 /** Workspace, Team, and actor shared by every workload mutation input. */
@@ -2563,50 +2632,12 @@ type WorkloadAuditScope = {
   actorMemberId: string
 }
 
-/** Profile fields recorded in audit changes; absences are recorded by their own events. */
+/** Profile fields recorded in audit changes. */
 const PROFILE_AUDIT_FIELDS = ['displayName', 'role', 'skills', 'calendarSource', 'timeZone', 'schedule', 'holidays'] as const
-/** Time-off fields recorded in audit changes; the free-text reason is redacted. */
-const TIME_OFF_AUDIT_FIELDS = ['fromDate', 'toDate', 'minutesPerDay', 'status', 'reason'] as const
 /** Request fields recorded in audit changes. */
 const REQUEST_AUDIT_FIELDS = ['title', 'projectId', 'role', 'skillIds', 'fromDate', 'toDate', 'requestedMinutes', 'confidential', 'status'] as const
 /** Assignment fields recorded in audit changes. */
 const ASSIGNMENT_AUDIT_FIELDS = ['memberId', 'requestId', 'projectId', 'workItemId', 'fromDate', 'toDate', 'allocationMinutes', 'plannedEffortMinutes', 'confidential', 'status'] as const
-
-/**
- * Builds the audit event for a time-off change and notifies the member when someone else made it.
- *
- * @param scope - Workspace, Team, and actor.
- * @param memberId - Member whose absence changed.
- * @param previous - Absence before the change, or undefined when it was created.
- * @param next - Absence after the change.
- * @returns The audit event input.
- */
-function createTimeOffAuditEvent(
-  scope: WorkloadAuditScope,
-  memberId: string,
-  previous: WorkloadTimeOff | undefined,
-  next: WorkloadTimeOff,
-): MutationAuditEventInput {
-  const action = !previous
-    ? next.status === 'planned' ? 'requested' : 'created'
-    : previous.status === next.status
-      ? 'updated'
-      : next.status === 'planned' ? 'reopened' : next.status
-  return createWorkloadAuditEvent(scope, {
-    eventType: `workload.time-off.${action}`,
-    action: `time_off_${action}`,
-    target: { type: 'workload-time-off', id: next.id },
-    changes: createAuditFieldChanges(
-      previous ? { ...previous } : undefined,
-      { ...next },
-      TIME_OFF_AUDIT_FIELDS,
-      ['reason'],
-    ),
-    summary: `Time off ${next.fromDate} – ${next.toDate} ${action}`,
-    recipients: [{ memberKey: memberId, reason: 'time-off-review' }],
-    metadata: { memberId, timeOffId: next.id, status: next.status },
-  })
-}
 
 /**
  * Builds the audit event for a member's workload profile change.
@@ -2787,7 +2818,7 @@ function readState(item: Record<string, unknown>, workspaceId: string, teamId: s
   }
   return {
     revision,
-    profiles: profiles.map((profile) => ({ ...profile, timeOff: profile.timeOff.map(upgradeLegacyTimeOff) })),
+    profiles,
     requests,
     assignments,
     ...(typeof item.updatedAt === 'string' ? { updatedAt: item.updatedAt } : {}),
@@ -2824,8 +2855,6 @@ function isStoredMemberProfile(value: unknown): value is WorkloadMemberProfile {
     isWorkingSchedule(value.schedule) &&
     Array.isArray(value.holidays) &&
     value.holidays.every(isStoredHoliday) &&
-    Array.isArray(value.timeOff) &&
-    value.timeOff.every(isStoredTimeOff) &&
     isPositiveSafeInteger(value.revision) &&
     isString(value.updatedAt)
 }
@@ -2875,22 +2904,6 @@ function isStoredResourceAssignment(value: unknown): value is ResourceAssignment
     isPositiveSafeInteger(value.revision) &&
     isString(value.createdAt) &&
     isString(value.updatedAt)
-}
-
-/** Narrows one stored time-off record. */
-function isStoredTimeOff(value: unknown): value is WorkloadTimeOff {
-  if (!isRecord(value)) return false
-  return isString(value.id) &&
-    isIsoDate(value.fromDate) &&
-    isIsoDate(value.toDate) &&
-    value.fromDate <= value.toDate &&
-    (value.minutesPerDay === undefined || isNonNegativeSafeInteger(value.minutesPerDay)) &&
-    isOptionalString(value.reason) &&
-    isTimeOffStatus(value.status) &&
-    isOptionalString(value.submittedAt) &&
-    isOptionalString(value.reviewedBy) &&
-    isOptionalString(value.reviewedAt) &&
-    isPositiveSafeInteger(value.revision)
 }
 
 /** Narrows one stored holiday record. */
@@ -2967,11 +2980,6 @@ function isValidTimeZone(value: unknown): value is string {
   } catch {
     return false
   }
-}
-
-/** Checks a stored time-off lifecycle state. */
-function isTimeOffStatus(value: unknown): value is WorkloadTimeOff['status'] {
-  return value === 'planned' || value === 'approved' || value === 'rejected' || value === 'canceled'
 }
 
 /** Checks a stored resource request lifecycle state. */

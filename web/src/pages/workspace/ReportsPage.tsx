@@ -111,7 +111,11 @@ export function ReportsPage() {
     widgets: [] as AnalyticsWidget[],
   }))
   const [queryAsOf, setQueryAsOf] = useState(() => new Date().toISOString())
-  const [hasStartedAdHoc, setHasStartedAdHoc] = useState(false)
+  // A link that opens the builder without a report (Team analytics "Create report") starts a new ad-hoc draft,
+  // so no saved report is selected for it and its metrics preview before saving.
+  const [hasStartedAdHoc, setHasStartedAdHoc] = useState(
+    () => searchParams.get('edit') === '1' && !searchParams.has('report'),
+  )
   // A report started from a template is a new ad-hoc draft, so the builder forgets the earlier draft's name and sharing.
   const [adHocDraftId, setAdHocDraftId] = useState(0)
   const [evidence, setEvidence] = useState<AnalyticsEvidenceResponse>()

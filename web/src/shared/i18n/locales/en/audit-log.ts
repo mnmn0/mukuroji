@@ -247,7 +247,6 @@ export const auditLogMessages = {
   'auditLog.resource.workload.assignment': 'Resource assignment',
   'auditLog.resource.workload.profile': 'Workload profile',
   'auditLog.resource.workload.request': 'Resource request',
-  'auditLog.resource.workload.time-off': 'Time off',
   'auditLog.action.approved': 'approved',
   'auditLog.action.canceled': 'canceled',
   'auditLog.action.confirmed': 'confirmed',

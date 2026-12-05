@@ -3,7 +3,6 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import type { WorkloadSnapshot } from '@mukuroji/contracts'
 import { createTranslator } from '../src/shared/i18n/i18n'
 import { TeamWorkloadView } from '../src/workload/ui/TeamWorkloadView'
-import { WorkloadTimeOffList } from '../src/workload/ui/WorkloadTimeOffList'
 
 const t = createTranslator('en')
 
@@ -12,7 +11,7 @@ const schedule: WorkloadSnapshot['members'][number]['schedule'] = {
   monday: day, tuesday: day, wednesday: day, thursday: day, friday: day, saturday: day, sunday: day,
 }
 
-/** Creates a one-member snapshot with pending time off and a tentative assignment. */
+/** Creates a one-member snapshot with calendar time off and a tentative assignment. */
 function createSnapshot(viewer: WorkloadSnapshot['viewer']): WorkloadSnapshot {
   return {
     schemaVersion: 1,
@@ -29,12 +28,9 @@ function createSnapshot(viewer: WorkloadSnapshot['viewer']): WorkloadSnapshot {
       schedule,
       holidays: [],
       profileRevision: 2,
-      timeOff: [
-        { id: 'approved', fromDate: '2026-08-10', toDate: '2026-08-10', status: 'approved', revision: 2 },
-        { id: 'pending', fromDate: '2026-08-03', toDate: '2026-08-03', status: 'planned', revision: 1 },
-      ],
+      timeOff: [{ date: '2026-08-03', minutes: 240 }],
       cells: [{
-        fromDate: '2026-08-03', toDate: '2026-08-03', label: '2026-08-03', capacityMinutes: 480, pendingTimeOffMinutes: 480,
+        fromDate: '2026-08-03', toDate: '2026-08-03', label: '2026-08-03', capacityMinutes: 240,
         allocatedMinutes: 240, tentativeAllocatedMinutes: 240, plannedEffortMinutes: 240, actualMinutes: 0,
         remainingEffortMinutes: 240, utilizationPercent: 50, varianceMinutes: 240, status: 'under',
       }],
@@ -60,28 +56,7 @@ function createSnapshot(viewer: WorkloadSnapshot['viewer']): WorkloadSnapshot {
 }
 
 describe('workload review surfaces', () => {
-  test('lists pending time off first with approve and reject actions for a manager', () => {
-    const html = renderToStaticMarkup(
-      <WorkloadTimeOffList isSaving={false} memberNames={new Map()} onReview={() => undefined} snapshot={createSnapshot({ memberId: 'mike', canManage: true })} t={t} />,
-    )
-
-    expect(html.indexOf('Awaiting approval')).toBeLessThan(html.indexOf('>Approved<'))
-    expect(html).toContain('>Approve<')
-    expect(html).toContain('>Reject<')
-    expect(html).toContain('1 awaiting approval')
-  })
-
-  test('lets the member withdraw their own time off without review actions', () => {
-    const html = renderToStaticMarkup(
-      <WorkloadTimeOffList isSaving={false} memberNames={new Map()} onReview={() => undefined} snapshot={createSnapshot({ memberId: 'hana', canManage: false })} t={t} />,
-    )
-
-    expect(html).not.toContain('>Approve<')
-    expect(html).not.toContain('>Reject<')
-    expect(html).toContain('>Withdraw<')
-  })
-
-  test('marks tentative allocation and pending time off in the heatmap and offers confirm to a manager', () => {
+  test('marks tentative allocation in the heatmap and offers confirm to a manager', () => {
     const render = (viewer: WorkloadSnapshot['viewer']) => renderToStaticMarkup(
       <TeamWorkloadView
         granularity="day"
@@ -98,7 +73,6 @@ describe('workload review surfaces', () => {
     const member = render({ memberId: 'hana', canManage: false })
 
     expect(manager).toContain('4h tentative')
-    expect(manager).toContain('8h time off pending')
     expect(manager).toContain('data-status="tentative"')
     expect(manager).toContain('>Confirm<')
     expect(member).not.toContain('>Confirm<')
@@ -122,16 +96,4 @@ describe('workload review surfaces', () => {
     expect(html).not.toContain('draggable="true"')
   })
 
-  test('lets the member resubmit their own rejected time off', () => {
-    const snapshot = createSnapshot({ memberId: 'hana', canManage: false })
-    const member = snapshot.members[0]
-    if (!member) throw new Error('fixture member missing')
-    member.timeOff = [{ id: 'rejected', fromDate: '2026-08-03', toDate: '2026-08-03', status: 'rejected', revision: 2 }]
-    const html = renderToStaticMarkup(
-      <WorkloadTimeOffList isSaving={false} memberNames={new Map()} onReview={() => undefined} snapshot={snapshot} t={t} />,
-    )
-
-    expect(html).toContain('>Resubmit<')
-    expect(html).not.toContain('>Withdraw<')
-  })
 })

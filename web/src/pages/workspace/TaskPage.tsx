@@ -96,6 +96,7 @@ import {
 } from '../../issues/model/teamIssueUpdateOutcome'
 import {
   applyIssueCollaborationTabToSearchParams,
+  applyIssueCollaborationDecisionToSearchParams,
   applyIssueCollaborationSourceToSearchParams,
   issueCollaborationTargetSearchParams,
   resolveIssueCollaborationTab,
@@ -1576,6 +1577,17 @@ export function TaskPage() {
     )
   }
 
+  /** Persists the Decisions tab with one curated item selected in the Work Item route. */
+  const handleCollaborationDecisionChange = (contextItemId: string) => {
+    const nextSearchParams = applyIssueCollaborationDecisionToSearchParams(searchParams, contextItemId)
+    // Without an issueId the pane shows the first Work Item, so the link names it to keep pointing at it.
+    if (!(selectedTeamId && selectedIssueId) && selectedIssueDetailTeamId && selectedIssueDetailId) {
+      nextSearchParams.set('teamId', selectedIssueDetailTeamId)
+      nextSearchParams.set('issueId', selectedIssueDetailId)
+    }
+    setSearchParams(nextSearchParams, { replace: true })
+  }
+
   /** Persists a source provenance target in the selected Work Item route. */
   const handleCollaborationSourceChange = (target: Parameters<NonNullable<IssueCollaborationRoute['onCollaborationSourceChange']>>[0]) => {
     setSearchParams(
@@ -2219,6 +2231,7 @@ export function TaskPage() {
           focusedActivityEventId,
           onCollaborationTabChange: handleCollaborationTabChange,
           onCollaborationSourceChange: handleCollaborationSourceChange,
+          onCollaborationDecisionChange: handleCollaborationDecisionChange,
         } satisfies IssueCollaborationRoute
       }
       currentUserProjectKey={currentUserProjectKey}

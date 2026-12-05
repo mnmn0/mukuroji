@@ -620,18 +620,18 @@ test('local Request Intake bootstrap creates all Triage indexes before a real cl
           Projection: { ProjectionType: 'ALL' },
         }),
         expect.objectContaining({
-          IndexName: 'triage-team-activity-index',
+          IndexName: 'triage-team-queue-index',
           KeySchema: [
             { AttributeName: 'triageTeamKey', KeyType: 'HASH' },
-            { AttributeName: 'triageActivityKey', KeyType: 'RANGE' },
+            { AttributeName: 'triageQueueKey', KeyType: 'RANGE' },
           ],
           Projection: { ProjectionType: 'ALL' },
         }),
         expect.objectContaining({
-          IndexName: 'triage-owner-activity-index',
+          IndexName: 'triage-owner-queue-index',
           KeySchema: [
             { AttributeName: 'triageOwnerKey', KeyType: 'HASH' },
-            { AttributeName: 'triageActivityKey', KeyType: 'RANGE' },
+            { AttributeName: 'triageQueueKey', KeyType: 'RANGE' },
           ],
           Projection: { ProjectionType: 'ALL' },
         }),
