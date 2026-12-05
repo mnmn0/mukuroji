@@ -187,6 +187,7 @@ function renderView(overrides: Partial<ProjectClosureViewProps> = {}) {
     recordsUnavailable: false,
     unlistedUnfinishedCount: 0,
     workItemsUnavailable: false,
+    workItemsStale: false,
     onReloadRecords: () => undefined,
     overviewHref: '/projects/refero/overview?teamId=core-team',
     t: createTranslator('ja'),
@@ -226,6 +227,23 @@ describe('ProjectClosureView', () => {
     expect(html).toContain('data-testid="project-closure-work-items-unavailable"')
     expect(html).toContain('data-testid="project-closure-work-items-reload"')
     expect(html).toMatch(/data-testid="project-closure-draft"[^>]*disabled=""|disabled=""[^>]*data-testid="project-closure-draft"/u)
+  })
+
+  test('keeps the list read earlier when a later read fails, and offers to read it again', () => {
+    const html = renderView({ workItemsStale: true })
+    expect(html).toContain('data-testid="project-closure-work-items-stale"')
+    expect(html).toContain('data-testid="project-closure-work-items-stale-reload"')
+    expect(html).toContain('前に読んだ一覧を表示しています')
+    expect(html).not.toContain('data-testid="project-closure-work-items-unavailable"')
+  })
+
+  test('shows a saved destination that can no longer be chosen', () => {
+    const base = createRetrospectiveForm(null, workItems)
+    const form = { ...base, unfinished: base.unfinished.map((row) => ({ ...row, disposition: 'moved' as const, destinationProjectId: 'archived-project' })) }
+    const html = renderView({ form, destinationOptions: [{ id: 'other', name: 'Other' }] })
+    expect(html).toMatch(/<option disabled="" value="archived-project" selected="">archived-project（今は選べない Project）<\/option>|<option disabled="" selected="" value="archived-project">/u)
+    expect(renderView({ form: { ...form, unfinished: form.unfinished.map((row) => ({ ...row, destinationProjectId: 'other' })) }, destinationOptions: [{ id: 'other', name: 'Other' }] }))
+      .not.toContain('今は選べない Project')
   })
 
   test('lets a viewer read without actions', () => {
@@ -294,7 +312,7 @@ describe('closure data session boundary', () => {
   /** Shows which Work Items the closure data hands to the screen, and whether it stopped waiting. */
   function ClosureWorkItems(props: { accessToken: string }) {
     const data = useProjectClosureData(props.accessToken, 'core-team', 'refero', true)
-    return <p>{data.workItemsSettled ? 'settled' : 'waiting'}:{(data.workItems ?? []).map((item) => item.id).join(',')}</p>
+    return <p>{data.workItemsSettled ? 'settled' : 'waiting'}{data.workItemsStale ? '-stale' : ''}:{(data.workItems ?? []).map((item) => item.id).join(',')}</p>
   }
 
   /**
@@ -330,7 +348,8 @@ describe('closure data session boundary', () => {
     expect(denied).toContain('settled:')
     expect(denied).not.toContain('mine')
     expect(renderWith('token-b', { 'token-b': { data: [teamItem], error: new ProjectDirectoryApiError(503, 'retry') } }))
-      .toContain('settled:mine')
+      .toContain('settled-stale:mine')
+    expect(renderWith('token-b', { 'token-b': { data: [teamItem] } })).toContain('settled:mine')
   })
 
   test('offers readable Work Items as lesson evidence, and stops once access is lost', () => {

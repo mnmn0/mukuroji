@@ -1,5 +1,5 @@
 import type { ProjectRetrospectiveEvidence } from '@mukuroji/contracts'
-import { useMemo } from 'react'
+import { useMemo, useState } from 'react'
 import useSWR from 'swr'
 import { loadProjectIssues } from '../../issues/queries/scopedWorkItemLoader'
 import { useProjectDecisionLog } from './useProjectDecisionLog'
@@ -31,15 +31,25 @@ export function useProjectClosureData(
   const decisionLog = useProjectDecisionLog(accessToken, teamId, projectId, enabled)
   // The Work Items are read under a key of their own without keeping a previous key's data, so
   // the list always comes from the current session's read (or its error), never an earlier one.
+  // A refusal stays recorded until a later read succeeds, so a transient failure after it does
+  // not bring back the list SWR kept from before the refusal.
+  const [refused, setRefused] = useState(false)
   const workItems = useSWR(
     accessToken && enabled ? ['project-closure-work-items', accessToken, projectId] as const : null,
     async ([, token, currentProjectId]) => (await loadProjectIssues(currentProjectId, token)).issues,
-    { shouldRetryOnError: false, revalidateOnFocus: false },
+    {
+      shouldRetryOnError: false,
+      revalidateOnFocus: false,
+      onError: (error: unknown) => {
+        if (isAccessDenied(error)) setRefused(true)
+      },
+      onSuccess: () => setRefused(false),
+    },
   )
 
   // SWR keeps the last list next to a later error. When the caller lost access the list is not
   // handed over; a transient failure keeps it so edits in progress stay.
-  const accessLost = isAccessDenied(workItems.error)
+  const accessLost = refused || isAccessDenied(workItems.error)
   const teamWorkItems = useMemo(
     () => accessLost ? undefined : workItems.data?.filter((workItem) => workItem.teamId === teamId),
     [accessLost, teamId, workItems.data],
@@ -75,6 +85,8 @@ export function useProjectClosureData(
     recordsUnavailable: Boolean(raidLog.error || decisionLog.error),
     /** The Project's Work Items of the Team, or undefined until read or when they cannot be read. */
     workItems: teamWorkItems,
+    /** Whether the last read of the Work Items failed while an earlier list is still shown. */
+    workItemsStale: teamWorkItems !== undefined && Boolean(workItems.error),
     /** Whether the Work Items were read or failed, so the screen does not wait for them. */
     workItemsSettled: teamWorkItems !== undefined || Boolean(workItems.error),
     /** Errors the session guard inspects. */

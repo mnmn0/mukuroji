@@ -9286,7 +9286,7 @@ test.describe('authenticated task page', () => {
     }))
   })
 
-  test('Issue #873: 終結画面で Work Item を読めなくなったら保存していない行を外し、保存した行と再読み込みを出す', async ({ page }) => {
+  test('Issue #873: 終結画面で Work Item を読めなくなったら保存していない行を外し、一時的な失敗では前の一覧と再読み込みを出す', async ({ page }) => {
     await page.route(/.*\/api\/teams\/core-team\/projects\/refero\/charter$/, async (route) => {
       await route.fulfill({
         json: {
@@ -9317,15 +9317,23 @@ test.describe('authenticated task page', () => {
         },
       })
     })
-    // The first read is the Project's own Work Items; later reads are refused as if access was lost.
-    let accessLost = false
+    // The first read is the Project's own Work Items; later reads are refused as if access was
+    // lost, or fail for a while as if the service were unavailable.
+    let readMode: 'ok' | 'refused' | 'unavailable' = 'ok'
     await page.route(/.*\/api\/projects\/refero\/issues(?:\?.*)?$/, async (route) => {
-      if (!accessLost || route.request().method() !== 'GET') {
+      if (readMode === 'ok' || route.request().method() !== 'GET') {
         await route.fallback()
+        return
+      }
+      if (readMode === 'unavailable') {
+        await route.fulfill({ status: 503, json: { error: 'ServiceUnavailable', message: 'Try again.' } })
         return
       }
       await route.fulfill({ status: 403, json: { error: 'Forbidden', message: 'Forbidden.' } })
     })
+    /** Waits for the next read of the Work Items to answer with the given status. */
+    const nextRead = (status: number) => page.waitForResponse((response) =>
+      new URL(response.url()).pathname === '/api/projects/refero/issues' && response.status() === status)
 
     await page.goto('/projects/refero/closure?teamId=core-team')
     const rows = page.getByTestId('project-closure-unfinished-item')
@@ -9339,11 +9347,10 @@ test.describe('authenticated task page', () => {
     await unsavedRow.locator('select').first().selectOption('cancelled')
 
     // The same screen reads the Work Items again (here on reconnect) and is refused this time.
-    accessLost = true
+    readMode = 'refused'
     // SWR skips a reconnect read within two seconds of the last one.
     await page.waitForTimeout(2_100)
-    const refused = page.waitForResponse((response) =>
-      new URL(response.url()).pathname === '/api/projects/refero/issues' && response.status() === 403)
+    const refused = nextRead(403)
     await page.context().setOffline(true)
     await page.context().setOffline(false)
     await refused
@@ -9353,14 +9360,38 @@ test.describe('authenticated task page', () => {
     // Editing the shown form while the row is hidden keeps the hidden row's decision.
     await page.getByTestId('project-closure-add-change').click()
 
+    // A transient failure after the refusal does not bring back the list read before it.
+    readMode = 'unavailable'
+    const failedAfterRefusal = nextRead(503)
+    await page.getByTestId('project-closure-work-items-reload').click()
+    await failedAfterRefusal
+    await expect(page.getByTestId('project-closure-work-items-unavailable')).toBeVisible()
+    await expect(page.getByTestId('project-closure-work-items-stale')).toHaveCount(0)
+    await expect(rows).toHaveCount(1)
+
     // Reading again once access is back brings the unsaved rows back, with their decisions.
-    accessLost = false
+    readMode = 'ok'
     await page.getByTestId('project-closure-work-items-reload').click()
     await expect(page.getByTestId('project-closure-work-items-unavailable')).toHaveCount(0)
     await expect.poll(() => rows.count()).toBeGreaterThan(1)
     await expect(rows.filter({ hasText: '保存した行' })).toHaveCount(1)
     await expect(rows.filter({ hasText: unsavedTitle }).first().locator('select').first()).toHaveValue('cancelled')
     await expect(page.getByTestId('project-closure-lesson')).toHaveCount(1)
+
+    // A transient failure after a successful read keeps the list and says it may be out of date.
+    readMode = 'unavailable'
+    await page.waitForTimeout(2_100)
+    const failedAfterRead = nextRead(503)
+    await page.context().setOffline(true)
+    await page.context().setOffline(false)
+    await failedAfterRead
+    await expect(page.getByTestId('project-closure-work-items-stale')).toBeVisible()
+    await expect(page.getByTestId('project-closure-work-items-unavailable')).toHaveCount(0)
+    await expect.poll(() => rows.count()).toBeGreaterThan(1)
+    readMode = 'ok'
+    await page.getByTestId('project-closure-work-items-stale-reload').click()
+    await expect(page.getByTestId('project-closure-work-items-stale')).toHaveCount(0)
+    await expect(rows.filter({ hasText: unsavedTitle }).first().locator('select').first()).toHaveValue('cancelled')
   })
 
   for (const landing of ['after-return', 'while-away'] as const) {

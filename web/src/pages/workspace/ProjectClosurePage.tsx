@@ -117,6 +117,7 @@ export function ProjectClosurePage() {
           recordsLoaded={data.recordsLoaded}
           recordsUnavailable={data.recordsUnavailable}
           workItems={data.workItems}
+          workItemsStale={data.workItemsStale}
           onReloadRecords={data.reloadRecords}
           onClose={async () => {
             const closed = await charter.transition(charterState.revision, 'closed')

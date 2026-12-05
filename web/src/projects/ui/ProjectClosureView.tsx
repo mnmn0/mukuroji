@@ -69,6 +69,8 @@ export type ProjectClosureViewProps = {
   unlistedUnfinishedCount: number
   /** Whether the Project's current Work Items could not be read, so only saved rows are listed. */
   workItemsUnavailable: boolean
+  /** Whether the last read of the Work Items failed while an earlier list is still shown. */
+  workItemsStale: boolean
   /** Loads the records and Work Items again. */
   onReloadRecords: () => void
   /** Result of the last action. */
@@ -259,6 +261,14 @@ export function ProjectClosureView(props: ProjectClosureViewProps) {
             </button>
           </div>
         ) : null}
+        {props.workItemsStale ? (
+          <div className="flex flex-wrap items-center gap-2" data-testid="project-closure-work-items-stale" role="status">
+            <p className="text-sm font-medium text-fg-505967">{t('projects.closure.unfinished.stale')}</p>
+            <button className="workbench-button-secondary min-h-11 px-3" data-testid="project-closure-work-items-stale-reload" type="button" onClick={props.onReloadRecords}>
+              {t('projects.closure.reload')}
+            </button>
+          </div>
+        ) : null}
         {props.unlistedUnfinishedCount > 0 ? (
           <p className="rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-sm font-semibold text-fg-amber-900" data-testid="project-closure-unfinished-overflow" role="status">
             {t('projects.closure.unfinished.overflow').replace('{count}', String(props.unlistedUnfinishedCount))}
@@ -311,6 +321,12 @@ export function ProjectClosureView(props: ProjectClosureViewProps) {
                     {props.destinationOptions.map((option) => (
                       <option key={option.id} value={option.id}>{option.name}</option>
                     ))}
+                    {item.destinationProjectId !== '' && !props.destinationOptions.some((option) => option.id === item.destinationProjectId) ? (
+                      // A saved destination that is archived or not readable now stays visible, but cannot be picked anew.
+                      <option disabled value={item.destinationProjectId}>
+                        {t('projects.closure.unfinished.destinationUnavailable').replace('{id}', item.destinationProjectId)}
+                      </option>
+                    ) : null}
                   </select>
                 ) : <span aria-hidden="true" />}
               </li>

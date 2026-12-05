@@ -60,6 +60,7 @@ const meta = {
     recordsUnavailable: false,
     unlistedUnfinishedCount: 0,
     workItemsUnavailable: false,
+    workItemsStale: false,
     onReloadRecords: () => undefined,
     overviewHref: '/projects/refero/overview?teamId=core-team',
     t: createTranslator('ja'),

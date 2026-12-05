@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto'
 import type { Context, Hono } from 'hono'
 import type { ProjectRetrospectiveResponse } from '@mukuroji/contracts'
 import { CognitoServiceError } from '../../modules/authentication'
-import { createProjectCharterPerson, ProjectDataError } from '../../modules/directory'
+import { createProjectCharterPerson, type ProjectAccessEntry, ProjectDataError } from '../../modules/directory'
 import type { EnterpriseAuthorizationResource } from '../../modules/enterprise-identity'
 import {
   readProjectRetrospectiveUseCase,
@@ -16,6 +16,7 @@ import { readBearerAccessToken, readJson, toAuthErrorResponse } from '../shared/
 import { createPlanningCallerAuthorizationConditionChecks } from '../shared/planning-access'
 import {
   createApiMutationContext,
+  getEffectiveProjectScopeAccessList,
   hasEnterprisePermissionAtResource,
   requireWorkspaceBusinessRead,
   requireWorkspaceBusinessWrite,
@@ -24,6 +25,7 @@ import {
 } from '../shared/project-access'
 import { authenticateWorkspacePrincipal } from '../shared/request-authorization'
 import { loadAuthorizedTeamIssue } from '../shared/work-item-access'
+import type { TeamPermissionReadContext } from '../shared/workspace-access'
 import {
   describeProjectCharterViewer,
   requireProjectCharterManagement,
@@ -217,9 +219,18 @@ async function resolveReferences(
   ) {
     throw refused()
   }
+  // One directory read and one ACL read serve every Work Item; each item is still checked on its own.
+  const readContext = workItemIds.length > 0 ? await createReadContext(principal, scope.workspaceId) : undefined
   const titles = await Promise.all(workItemIds.map(async (workItemId) => {
     try {
-      const { detail } = await loadAuthorizedTeamIssue(principal, scope.teamId, workItemId, 'viewer')
+      const { detail } = await loadAuthorizedTeamIssue(
+        principal,
+        scope.teamId,
+        workItemId,
+        'viewer',
+        { consistentIssueRead: true, includeEvents: false },
+        readContext,
+      )
       return detail.issue.assignedProjectId === scope.projectId ? detail.issue.title : undefined
     } catch (error) {
       if (isHiddenOrMissing(error)) return undefined
@@ -299,4 +310,20 @@ function toRetrospectiveErrorResponse(c: Context, error: unknown) {
     return c.json({ code: error.code, message: error.message }, status)
   }
   return toProjectDataErrorResponse(c, error)
+}
+
+/**
+ * Reads the directory and the caller's Project ACL once for the Work Items one save names.
+ *
+ * @param principal - Caller saving the retrospective.
+ * @param workspaceId - Workspace of the Project.
+ * @returns Request-local context that resolves the ACL at most once.
+ */
+async function createReadContext(principal: WorkspacePrincipal, workspaceId: string): Promise<TeamPermissionReadContext> {
+  const directory = await workspaceDependencies.projectDirectory.getProjectDirectory(workspaceId, 'ja')
+  let projectAccesses: Promise<ProjectAccessEntry[]> | undefined
+  return {
+    directory,
+    readProjectAccesses: () => projectAccesses ??= getEffectiveProjectScopeAccessList(principal, directory),
+  }
 }

@@ -39,6 +39,8 @@ export type ProjectClosureContainerProps = {
   initialRetrospective: ProjectRetrospective | null
   /** The Project's Work Items in this Team, or `undefined` when the caller cannot read them. */
   workItems: readonly CanonicalWorkItem[] | undefined
+  /** Whether the last read of the Work Items failed while an earlier list is still shown. */
+  workItemsStale?: boolean
   /** Whether the risk or decision log failed to load. */
   recordsUnavailable: boolean
   /** Whether both logs have loaded. */
@@ -175,7 +177,12 @@ export function ProjectClosureContainer(props: ProjectClosureContainerProps) {
         setCharterRevision(saved.charterRevision)
         setBaseline(createBaseline(response.retrospective, savedForm, saved.tags))
       }
-      setMessage({ kind: 'success', text: t(confirmed ? 'projects.closure.saved.confirmed' : 'projects.closure.saved.draft') })
+      // A resent request returns the retrospective as stored now, which another manager may have
+      // changed since, so the notice follows the returned state rather than the request.
+      setMessage({
+        kind: 'success',
+        text: t(response.retrospective?.status === 'confirmed' ? 'projects.closure.saved.confirmed' : 'projects.closure.saved.draft'),
+      })
     } catch (error) {
       setMessage({ kind: 'error', text: t(props.isConflict(error) ? 'projects.closure.error.conflict' : 'projects.closure.error.save') })
     } finally {
@@ -222,6 +229,7 @@ export function ProjectClosureContainer(props: ProjectClosureContainerProps) {
       recordsUnavailable={props.recordsUnavailable}
       unlistedUnfinishedCount={countUnlistedUnfinished(form, props.workItems)}
       workItemsUnavailable={props.workItems === undefined}
+      workItemsStale={props.workItemsStale === true}
       onReloadRecords={props.onReloadRecords}
       savedStatus={describeSavedStatus(baseline.retrospective, props.locale)}
       t={t}
