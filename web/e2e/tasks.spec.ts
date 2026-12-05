@@ -4250,6 +4250,39 @@ test.describe('authenticated task page', () => {
     expect(createKeys[1]).toBe(createKeys[0])
   })
 
+  test('Issue #871: ページを作ってタブに戻ると、作ったページが一覧に出る', async ({ page }) => {
+    const created: { id: string; title: string }[] = []
+    await page.route(/.*\/api\/documents(?:\?.*)?$/, async (route) => {
+      const request = route.request()
+      if (request.method() === 'POST') {
+        const body: unknown = request.postDataJSON()
+        const title = typeof body === 'object' && body !== null && 'title' in body && typeof body.title === 'string' ? body.title : ''
+        const document = { ...documentRecordFixture, id: `doc-created-${created.length + 1}`, title }
+        created.push({ id: document.id, title: document.title })
+        await route.fulfill({ status: 201, json: { document } })
+        return
+      }
+      if (new URL(request.url()).searchParams.get('projectId') === 'refero') {
+        await route.fulfill({
+          json: { nodes: created.map(({ id, title }) => ({ ...documentRecordFixture, id, title })) },
+        })
+        return
+      }
+      await route.fallback()
+    })
+
+    await page.goto('/projects/refero/documents?teamId=core-team')
+    const rows = page.getByTestId('project-documents-row')
+    await expect(page.getByText('このプロジェクトのドキュメントはまだありません。')).toBeVisible()
+    await page.getByRole('button', { name: 'ページを作成' }).click()
+    await expect(page).toHaveURL(/\/documents\/doc-created-1/)
+    // Stay on the new page past SWR's 2-second deduping window, as a person writing it would.
+    await page.waitForTimeout(2_500)
+    await page.goBack()
+    await expect(page).toHaveURL(/\/projects\/refero\/documents/)
+    await expect(rows).toHaveCount(1)
+  })
+
   test('Issue #871: ドキュメントタブでメンバーを読めないと知らせ、再読み込みできる', async ({ page }) => {
     let memberReads = 0
     await page.route(/.*\/api\/projects\/refero\/members(?:\?.*)?$/, async (route) => {

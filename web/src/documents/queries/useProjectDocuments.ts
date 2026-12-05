@@ -5,7 +5,8 @@ import {
 } from './projectDocumentsLoader'
 
 /**
- * Loads the active Documents in one Project scope, page by page.
+ * Loads the active Documents in one Project scope, page by page. The pages already
+ * loaded are read again each time a view using them mounts.
  *
  * @param accessToken - Workspace API token; omission disables the query.
  * @param projectId - Project whose Documents are listed; omission disables it.
@@ -29,7 +30,9 @@ export function useProjectDocuments(
     },
     ([, token, currentProjectId, cursor]) =>
       getProjectDocumentsPage(token, currentProjectId, cursor || undefined),
-    { revalidateFirstPage: false, revalidateOnFocus: false },
+    // Read every loaded page again on mount, so a page created or changed elsewhere (such as
+    // one made from the documents tab, whose editor is opened next) shows on coming back.
+    { revalidateFirstPage: false, revalidateOnFocus: false, revalidateOnMount: true },
   )
   const pages = query.data
   const isEnabled = Boolean(accessToken && projectId)
