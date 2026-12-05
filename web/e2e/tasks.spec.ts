@@ -4407,6 +4407,57 @@ test.describe('authenticated task page', () => {
     await expect(partial).toContainText('2 件')
   })
 
+  test('Issue #871: Work Item 作成が読めない応答を返しても、同じ内容と key で送り直す', async ({ page }) => {
+    const meetingNotes = {
+      ...documentRecordFixture,
+      id: 'refero-weekly',
+      title: 'Refero 定例',
+      scope: { type: 'project', projectId: 'refero' },
+      capabilities: editableDocumentCapabilities,
+      updatedAt: '2026-06-09T00:00:00.000Z',
+    }
+    await page.route(/.*\/api\/documents\?.*projectId=refero.*$/, async (route) => {
+      await route.fulfill({ json: { nodes: [meetingNotes] } })
+    })
+    await page.route(/.*\/api\/documents\/refero-weekly$/, async (route) => {
+      await route.fulfill({ json: { document: meetingNotes } })
+    })
+    const createKeys: (string | null)[] = []
+    const createBodies: (string | null)[] = []
+    await page.route(/.*\/api\/teams\/core-team\/issues$/, async (route) => {
+      if (route.request().method() === 'POST') {
+        createKeys.push(await route.request().headerValue('idempotency-key'))
+        createBodies.push(route.request().postData())
+        // The server made the Work Item, but the success body cannot be read.
+        if (createKeys.length === 1) {
+          await route.fulfill({ status: 201, json: {} })
+          return
+        }
+      }
+      await route.fallback()
+    })
+
+    await page.goto('/projects/refero/documents?teamId=core-team')
+    const pending = page.getByTestId('project-documents-pending')
+    await pending.getByTestId('project-documents-make-work-item').click()
+    const dialog = page.getByRole('dialog')
+    await dialog.getByRole('button', { name: '作成', exact: true }).click()
+    await expect(dialog.getByRole('alert')).toContainText('Work Item を作成できませんでした')
+    // The Team configuration changing before the retry must not change the request either.
+    await page.route(/.*\/api\/teams\/core-team\/work-item-configuration$/, async (route) => {
+      await route.fulfill({ status: 503, json: { code: 'Unavailable' } })
+    })
+    await dialog.getByRole('button', { name: 'キャンセル' }).click()
+    await pending.getByTestId('project-documents-make-work-item').click()
+    await expect(dialog.getByRole('status')).toContainText('同じ内容で送り直します')
+    await dialog.getByRole('button', { name: '作成', exact: true }).click()
+    await expect.poll(() => createKeys.length).toBe(2)
+    await expect(dialog.getByText('Work Item を作成できませんでした')).toHaveCount(0)
+    expect(createKeys[0]).toEqual(expect.stringMatching(/\S/))
+    expect(createKeys[1]).toBe(createKeys[0])
+    expect(createBodies[1]).toBe(createBodies[0])
+  })
+
   test('Issue #871: ドキュメントタブでメンバーを読めないと知らせ、再読み込みできる', async ({ page }) => {
     let memberReads = 0
     await page.route(/.*\/api\/projects\/refero\/members(?:\?.*)?$/, async (route) => {

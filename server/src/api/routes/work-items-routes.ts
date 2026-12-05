@@ -4874,6 +4874,21 @@ export function registerWorkItemsRoutes(routeApp: Hono): void {
         teamId,
         requestBody,
       )
+      // A retry returns the Work Item its first send stored before the Team's current settings
+      // are checked again, because those settings (an archived type, a closed Project) may have
+      // changed since that Work Item was made.
+      const replayed = idempotentCreate
+        ? await workItemDependencies.teamIssues.findIdempotentTeamIssueCreate?.(
+            principal.directoryId,
+            teamId,
+            idempotentCreate.issueId,
+            idempotentCreate.requestDigest,
+          )
+        : undefined
+      if (replayed) {
+        requireAssignedProjectPermission(principal, context, replayed.issue.assignedProjectId, 'viewer')
+        return c.json(await hydrateCreateTeamIssueResponse(replayed, principal.directoryId), 201)
+      }
       const normalizedBody = normalizeTeamIssueInput(
         requestBody,
         context.team,

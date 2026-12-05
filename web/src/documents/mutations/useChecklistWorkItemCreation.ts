@@ -7,6 +7,7 @@ import {
 import { TeamIssuesApiError } from '../../issues/api/errors'
 import { createTeamIssue } from '../../issues/api/workItems'
 import { createMutationRequestRunner, type MutationRequestRunner } from '../../shared/api/mutationHeaders'
+import { isRecord } from '../../shared/api/jsonValidation'
 import { getWorkItemConfiguration } from '../../work-items/api/configuration'
 import {
   resolveCreatableWorkItemTypeId,
@@ -140,10 +141,19 @@ export function useChecklistWorkItemCreation({
       request: await buildRequest(accessToken, input),
       teamId: input.teamId,
     }
-    const issue = await mutationRunner.run(
+    const workItemId = await mutationRunner.run(
       operationKey,
       JSON.stringify([sent.teamId, sent.request]),
-      (context) => createTeamIssue(sent.teamId, accessToken, sent.request, context),
+      async (context) => {
+        const issue: unknown = await createTeamIssue(sent.teamId, accessToken, sent.request, context)
+        // A success whose body cannot be read may still have made the Work Item, so it fails
+        // inside the run and keeps both the idempotency key and the request for the retry.
+        const id = isRecord(issue) && typeof issue.teamId === 'string' && typeof issue.id === 'string'
+          ? createCanonicalWorkItemId(issue.teamId, issue.id)
+          : undefined
+        if (!id) throw new Error(errorMessage)
+        return id
+      },
     ).catch((error: unknown) => {
       // Only a first attempt refused with a 4xx is known to have made nothing; once a create is
       // in doubt, a later refusal does not settle it, so its request is kept.
@@ -153,8 +163,6 @@ export function useChecklistWorkItemCreation({
     })
     retainedRequests?.delete(operationKey)
     void revalidateWorkItemKeyPrefixes()
-    const workItemId = createCanonicalWorkItemId(issue.teamId, issue.id)
-    if (!workItemId) throw new Error(errorMessage)
     return workItemId
   }
 
