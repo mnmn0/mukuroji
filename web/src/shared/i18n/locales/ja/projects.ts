@@ -75,6 +75,8 @@ export const projectsMessages = {
   'projects.lifecycle.on-hold': '保留',
   'projects.lifecycle.closed': '終結',
   'projects.lifecycle.archived': 'アーカイブ済み',
+  'projects.charter.precedent': 'この Project は前例と同じ手順で作られました。',
+  'projects.charter.precedent.open': '元の手順を見る',
   'projects.charter.title': 'プロジェクト憲章',
   'projects.charter.description': '責任者、期間、目的、コードを記録し、ライフサイクルを管理します。',
   'projects.charter.lifecycle': 'ライフサイクル',

@@ -2526,6 +2526,47 @@ test('checks no parent when reordering top-level Work Items', async () => {
   expect(store.transactions[0]?.TransactItems).toHaveLength(2)
 })
 
+test('commits the caller authorization checks with a reorder and a parent change', async () => {
+  const authorizationCheck = {
+    ConditionCheck: {
+      TableName: 'workspace-access-table',
+      Key: { workspaceId: 'workspace-1', recordKey: 'MEMBER#owner@example.com' },
+      ConditionExpression: '#version = :version',
+      ExpressionAttributeNames: { '#version': 'version' },
+      ExpressionAttributeValues: { ':version': 4 },
+    },
+  }
+  const reorder = { child: { workItemId: 'task', expectedRevision: 3 }, expectedGraphRevision: 5, hierarchyRank: 'm' }
+  const move = { child: { workItemId: 'task', expectedRevision: 3 }, nextParent: { workItemId: 'phase-a', expectedRevision: 1 }, expectedGraphRevision: 5 }
+
+  const store = createInMemoryRelationStore()
+  store.seedGraph(5, 0)
+  await store.createClient().replaceParent('workspace-1', 'core-team', reorder, [], undefined, [authorizationCheck])
+  expect(store.transactions[0]?.TransactItems).toContainEqual(authorizationCheck)
+
+  // A caller suspended or stripped of a grant since the checks were built writes nothing.
+  const canceledReorder = createInMemoryRelationStore({
+    cancelTransactions: true,
+    cancellationReasons: ['None', 'None', 'ConditionalCheckFailed'],
+  })
+  canceledReorder.seedGraph(5, 0)
+  await expect(canceledReorder.createClient().replaceParent('workspace-1', 'core-team', reorder, [], undefined, [authorizationCheck]))
+    .rejects.toMatchObject({ code: 'WorkItemAuthorizationChanged', status: 409 })
+
+  const canceledMove = createInMemoryRelationStore({
+    cancelTransactions: true,
+    cancellationReasons: ['None', 'None', 'None', 'None', 'None', 'ConditionalCheckFailed'],
+  })
+  canceledMove.seedGraph(5, 0)
+  await expect(canceledMove.createClient().replaceParent('workspace-1', 'core-team', move, [], undefined, [authorizationCheck]))
+    .rejects.toMatchObject({ code: 'WorkItemAuthorizationChanged', status: 409 })
+  const moved = createInMemoryRelationStore()
+  moved.seedGraph(5, 0)
+  await moved.createClient().replaceParent('workspace-1', 'core-team', move, [], undefined, [authorizationCheck])
+  const movedItems = moved.transactions[0]?.TransactItems
+  expect(Array.isArray(movedItems) ? movedItems[5] : undefined).toEqual(authorizationCheck)
+})
+
 test('classifies a canceled reorder by its cancellation reasons', async () => {
   const reorder = {
     child: { workItemId: 'task', expectedRevision: 3 },

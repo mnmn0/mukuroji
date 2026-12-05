@@ -251,6 +251,11 @@ export type WorkspaceRouteContextValue = {
     teamId: string,
     input: CreateProjectDirectoryProjectInput,
   ) => Promise<void>
+  /**
+   * Reloads the shared Project directory after a feature created a Project through its own
+   * endpoint; set when the current user may manage workspace structure.
+   */
+  onProjectCreated?: () => Promise<void>
   /** Archives a team when the current user may manage workspace structure. */
   onArchiveTeam?: (teamId: string) => Promise<void>
   /** Archives a project when the current user may manage workspace structure. */
@@ -744,6 +749,14 @@ export function WorkspaceRouteProvider() {
     mutationRequestRunner,
   ])
 
+  /** Refreshes the shared project directory cache after a Project was created elsewhere. */
+  const handleProjectCreated = useCallback(async () => {
+    await Promise.all([
+      mutateProjectDirectory(),
+      mutateDirectoryAdministration(isDirectoryAdministrationKey),
+    ])
+  }, [mutateDirectoryAdministration, mutateProjectDirectory])
+
   /** Creates a project and refreshes the shared project directory cache. */
   const handleCreateProject = useCallback(async (
     teamId: string,
@@ -926,6 +939,9 @@ export function WorkspaceRouteProvider() {
     onCreateTeam: canManageWorkspaceConfiguration
       ? handleCreateTeam
       : undefined,
+    onProjectCreated: canManageWorkspaceConfiguration
+      ? handleProjectCreated
+      : undefined,
     onDismissProjectQuickAccessFeedback: handleDismissProjectQuickAccessFeedback,
     onFontSizePreferenceChange: handleFontSizePreferenceChange,
     onThemePreferenceChange: handleThemePreferenceChange,
@@ -982,6 +998,7 @@ export function WorkspaceRouteProvider() {
     handleArchiveTeam,
     handleCreateProject,
     handleCreateTeam,
+    handleProjectCreated,
     handleDismissProjectQuickAccessFeedback,
     handleFontSizePreferenceChange,
     handleThemePreferenceChange,

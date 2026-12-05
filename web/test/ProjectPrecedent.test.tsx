@@ -2,12 +2,16 @@ import { afterEach, describe, expect, test } from 'bun:test'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { MemoryRouter } from 'react-router'
 import {
+  createProjectFromPrecedent,
   getProjectPrecedent,
   parseProjectPrecedentResponse,
   ProjectPrecedentApiError,
 } from '../src/features/precedents/api/projectPrecedent'
 import { projectPrecedentFixture } from '../src/features/precedents/precedentFixtures'
+import { createPrecedentCopyDescription } from '../src/features/precedents/model/precedentCopyDescription'
+import { ProjectPrecedentCopyForm } from '../src/features/precedents/ui/ProjectPrecedentCopyForm'
 import { ProjectPrecedentView } from '../src/features/precedents/ui/ProjectPrecedentView'
+import { createMutationRequestContext } from '../src/shared/api/mutationHeaders'
 import { createTranslator } from '../src/shared/i18n/i18n'
 
 const t = createTranslator('ja')
@@ -94,5 +98,49 @@ describe('getProjectPrecedent', () => {
     expect(error).toBeInstanceOf(ProjectPrecedentApiError)
     expect(error).toMatchObject({ status: 403, code: 'EnterpriseSessionIpDenied' })
   })
+
+  test('keeps the session-policy code of a refused copy for the session guard', async () => {
+    const fakeFetch: typeof fetch = async () => Response.json({ code: 'EnterpriseSessionIpDenied' }, { status: 403 })
+    globalThis.fetch = fakeFetch
+    const error = await createProjectFromPrecedent(
+      'token',
+      'core',
+      'billing',
+      { name: 'Again', startDate: '2027-01-04', stepWorkItemIds: ['wi-1'] },
+      createMutationRequestContext(),
+    ).catch((caught: unknown) => caught)
+    expect(error).toMatchObject({ status: 403, code: 'EnterpriseSessionIpDenied' })
+  })
 })
 
+
+describe('ProjectPrecedentCopyForm', () => {
+  test('starts with every step chosen and the lessons first in the description', () => {
+    const html = renderToStaticMarkup(
+      <ProjectPrecedentCopyForm
+        defaultStartDate="2027-01-04"
+        hasError={false}
+        isSubmitting={false}
+        onSubmit={() => undefined}
+        procedure={projectPrecedentFixture}
+        t={t}
+      />,
+    )
+    expect(html.match(/type="checkbox" checked=""/g)).toHaveLength(projectPrecedentFixture.steps.length)
+    expect(createPrecedentCopyDescription(projectPrecedentFixture, t)).toBe(
+      '前例「請求画面のデザイン移行」の教訓\n- 変える: 画面を移す前にデザイントークンを固める\n- 続ける: 毎週金曜に小さく出す',
+    )
+    expect(html).toContain('同じ手順で新規作成')
+  })
+
+  test('marks Work Items an agent can take next time', () => {
+    const [first] = projectPrecedentFixture.steps
+    const html = render({
+      procedure: {
+        ...projectPrecedentFixture,
+        steps: [{ ...first, done: first.done.map((workItem) => ({ ...workItem, agentReady: true as const })) }],
+      },
+    })
+    expect(html).toContain('任せられる')
+  })
+})

@@ -9,8 +9,8 @@ test('preserves the complete HTTP method and canonical path inventory', () => {
     .map(({ method, path }) => `${method} ${path}`)
     .sort()
 
-  expect(inventory).toHaveLength(731)
-  expect(new Set(inventory).size).toBe(727)
+  expect(inventory).toHaveLength(732)
+  expect(new Set(inventory).size).toBe(728)
   expect(inventory).toContain('POST /api/client-errors')
   expect(inventory).toContain('GET /api/customers/project-links')
   expect(inventory).toContain('GET /api/v1/projects/:projectId/charter')
@@ -280,6 +280,7 @@ test('preserves the complete HTTP method and canonical path inventory', () => {
   // Precedent search (#865, ADR 0136): closed Projects close to a question.
   expect(inventory).toContain('POST /api/precedents/search')
   expect(inventory).toContain('GET /api/teams/:teamId/projects/:projectId/precedent')
+  expect(inventory).toContain('POST /api/teams/:teamId/projects/:projectId/precedent/copies')
   // Attachment refs for coding agents (#409).
   expect(inventory).toContain('GET /api/v1/work-items/:workItemId/attachments')
   expect(inventory).toContain('GET /api/v1/work-items/:workItemId/attachments/:fileId/download')
@@ -291,6 +292,6 @@ test('preserves the complete HTTP method and canonical path inventory', () => {
   expect(inventory).toContain('DELETE /api/workspace/github/logins/:login')
   expect(inventory).toContain('GET /api/teams/:teamId/issues/:issueId/github-activity')
   expect(createHash('sha256').update(inventory.join('\n')).digest('hex')).toBe(
-    'a3de80d3ea7e3b96f3a0bfcc59865b23981e9328bcc53af08578e6df7219a3f0',
+    'c44e3e2d763e02d8676434b8eb19a86a2bcc753f6f168becb2b38f3a1ce054c4',
   )
 })

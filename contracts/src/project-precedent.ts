@@ -1,3 +1,4 @@
+import { PROJECT_CHARTER_TEXT_MAX_LENGTH } from './project-charter'
 import type { ProjectRaidEntryKind } from './project-raid-log'
 import type { PlanningHealth } from './planning'
 import type { ProjectRetrospectiveLessonKind } from './project-retrospective'
@@ -26,6 +27,11 @@ export type ProjectPrecedentWorkItem = {
   actualStartDate?: string
   /** Actual end date in `YYYY-MM-DD`, when recorded. */
   actualEndDate?: string
+  /**
+   * Set when the Work Item kept acceptance criteria and a pull request link, so the same work
+   * can be handed to an agent next time even if no agent did it then.
+   */
+  agentReady?: true
 }
 
 /** A risk, issue, or change request the Project ran into. */
@@ -164,4 +170,81 @@ export type ProjectPrecedentResponse = {
   members: ProjectPrecedentMember[]
   /** Set when part of the records could not be read, such as links of a very large Project. */
   incomplete?: true
+}
+
+/** Longest name of a Project created from a precedent. */
+export const PROJECT_PRECEDENT_COPY_NAME_MAX_LENGTH = 80
+
+/** Request of `POST /api/teams/{teamId}/projects/{projectId}/precedent/copies`. */
+export type CreateProjectFromPrecedentRequest = {
+  /** Name of the new Project. */
+  name: string
+  /** Day the new Project starts, in `YYYY-MM-DD`; the steps are laid out from it. */
+  startDate: string
+  /** Steps to carry over, by the Work Item that heads each, in the order shown. */
+  stepWorkItemIds: string[]
+  /** What the new Project delivers, such as the lessons of the precedent; at most 2,000 characters. */
+  description?: string
+}
+
+/** Response of `POST /api/teams/{teamId}/projects/{projectId}/precedent/copies`. */
+export type CreateProjectFromPrecedentResponse = {
+  /** Team that owns both Projects. */
+  teamId: string
+  /** The new, proposed Project. */
+  projectId: string
+  /** Name of the new Project. */
+  name: string
+  /** Screen of the new Project. */
+  href: string
+  /** Work Items created in the new Project. */
+  workItemCount: number
+}
+
+/**
+ * Validates a request to create a Project from a precedent.
+ *
+ * @param value - Untrusted request body.
+ * @returns The request with the name trimmed and duplicate steps removed.
+ * @throws TypeError When a field is missing or malformed.
+ */
+export function parseCreateProjectFromPrecedentRequest(value: unknown): CreateProjectFromPrecedentRequest {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    throw new TypeError('The request must be an object.')
+  }
+  const name = 'name' in value && typeof value.name === 'string' ? value.name.trim() : ''
+  if (!name || name.length > PROJECT_PRECEDENT_COPY_NAME_MAX_LENGTH) {
+    throw new TypeError(`A name of 1-${PROJECT_PRECEDENT_COPY_NAME_MAX_LENGTH} characters is required.`)
+  }
+  const startDate = 'startDate' in value ? value.startDate : undefined
+  if (!isCalendarDate(startDate)) {
+    throw new TypeError('startDate must be a YYYY-MM-DD date.')
+  }
+  const steps = 'stepWorkItemIds' in value ? value.stepWorkItemIds : undefined
+  if (!Array.isArray(steps) || steps.length === 0 || steps.some((id) => typeof id !== 'string' || !id)) {
+    throw new TypeError('Choose at least one step.')
+  }
+  const description = 'description' in value ? value.description : undefined
+  if (description !== undefined && (typeof description !== 'string' || description.length > PROJECT_CHARTER_TEXT_MAX_LENGTH)) {
+    throw new TypeError(`description must be a string of at most ${PROJECT_CHARTER_TEXT_MAX_LENGTH} characters.`)
+  }
+  const trimmedDescription = description?.trim()
+  return {
+    name,
+    startDate,
+    stepWorkItemIds: [...new Set(steps.filter((id): id is string => typeof id === 'string'))],
+    ...(trimmedDescription ? { description: trimmedDescription } : {}),
+  }
+}
+
+/**
+ * Checks whether a value is a real calendar date in `YYYY-MM-DD`.
+ *
+ * @param value - Value to check.
+ * @returns Whether the value is a valid date string.
+ */
+function isCalendarDate(value: unknown): value is string {
+  if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false
+  const date = new Date(`${value}T00:00:00.000Z`)
+  return !Number.isNaN(date.getTime()) && date.toISOString().slice(0, 10) === value
 }

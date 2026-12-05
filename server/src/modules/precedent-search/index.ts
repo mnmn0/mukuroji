@@ -13,3 +13,14 @@ export {
   type ProcedureUpdateSource,
   type ProcedureWorkItemSource,
 } from './application/build-project-procedure'
+export {
+  copyProjectPrecedent,
+  PrecedentCopyError,
+  type PrecedentCopyCharter,
+  type PrecedentCopyErrorCode,
+  type PrecedentCopyInput,
+  type PrecedentCopyPlan,
+  type PrecedentCopyPorts,
+  type PrecedentCopyProject,
+  type PrecedentCopyResult,
+} from './application/copy-project-precedent'

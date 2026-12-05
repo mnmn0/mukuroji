@@ -1,4 +1,10 @@
-import type { EnterprisePermissionId, PrecedentSearchResponse, ProjectPrecedentResponse } from '@mukuroji/contracts'
+import type {
+  CreateProjectFromPrecedentResponse,
+  EnterprisePermissionId,
+  PrecedentSearchResponse,
+  ProjectCharterState,
+  ProjectPrecedentResponse,
+} from '@mukuroji/contracts'
 import { afterEach, expect, test } from 'bun:test'
 import { CognitoServiceError } from '../modules/authentication'
 import { InMemoryEnterpriseIdentityClient } from '../modules/enterprise-identity/enterprise-identity'
@@ -203,6 +209,113 @@ test('refuses a Team the caller cannot read and answers 404 for a Project outsid
   expect((await request('/api/teams/core-team/projects/elsewhere/precedent', 'GET')).status).toBe(404)
 })
 
+test('creates a proposed Project with the chosen steps of a precedent and keeps the link across charter edits', async () => {
+  const createdProjects: Record<string, unknown>[] = []
+  // The fake directory reads this list on every call, so a created Project is listed afterwards.
+  const directoryProjects: { id: string, name: string, tone: 'blue' }[] = [{ id: 'refero', name: 'Refero', tone: 'blue' }]
+  configureFakeProjectClients(true, {
+    role: 'manager',
+    workspaceRole: 'admin',
+    teamProjects: directoryProjects,
+    projectCreateHook: (input) => {
+      createdProjects.push(input)
+      if (typeof input.idempotencyResourceId === 'string') {
+        directoryProjects.push({ id: input.idempotencyResourceId, name: String(input.name), tone: 'blue' })
+      }
+    },
+  })
+  const { projectId } = await readFakeProject()
+  const procedure = await (await request(`/api/teams/core-team/projects/${projectId}/precedent`, 'GET')).json() as ProjectPrecedentResponse
+  const [firstStep] = procedure.steps
+  if (!firstStep) throw new Error('The fake Project has no step.')
+  const body = {
+    name: 'Billing again',
+    startDate: '2027-01-04',
+    stepWorkItemIds: [firstStep.workItemId],
+    description: 'Lessons: freeze tokens first.',
+  }
+
+  const created = await request(`/api/teams/core-team/projects/${projectId}/precedent/copies`, 'POST', body, 'copy-1')
+  expect(created.status).toBe(201)
+  const copy = await created.json() as CreateProjectFromPrecedentResponse
+  expect(copy).toMatchObject({ teamId: 'core-team', name: 'Billing again' })
+  expect(copy.workItemCount).toBeGreaterThan(0)
+  expect(copy.href).toBe(`/projects/${copy.projectId}/overview?teamId=core-team`)
+
+  const replay = await request(`/api/teams/core-team/projects/${projectId}/precedent/copies`, 'POST', body, 'copy-1')
+  expect(replay.status).toBe(201)
+  expect((await replay.json() as CreateProjectFromPrecedentResponse).projectId).toBe(copy.projectId)
+  const changed = await request(`/api/teams/core-team/projects/${projectId}/precedent/copies`, 'POST', {
+    ...body,
+    startDate: '2027-02-01',
+  }, 'copy-1')
+  expect(changed.status).toBe(409)
+  expect(await changed.json()).toMatchObject({ code: 'PrecedentCopyConflict' })
+
+  const charterPath = `/api/teams/core-team/projects/${copy.projectId}/charter`
+  const charter = await (await request(charterPath, 'GET')).json() as ProjectCharterState
+  expect(createdProjects[0]).toMatchObject({ name: 'Billing again', lifecycleState: 'proposed' })
+  expect(charter.charter).toMatchObject({
+    precedentProjectId: projectId,
+    description: 'Lessons: freeze tokens first.',
+    plannedStartDate: '2027-01-04',
+  })
+  const edited = await request(charterPath, 'PUT', {
+    expectedRevision: charter.revision,
+    charter: { description: 'Edited', tags: [], repositoryUrls: [] },
+  })
+  expect(edited.status).toBe(200)
+  expect((await edited.json() as ProjectCharterState).charter.precedentProjectId).toBe(projectId)
+})
+
+test('writes each copied Work Item only while the caller keeps their authorization', async () => {
+  const directoryProjects: { id: string, name: string, tone: 'blue' }[] = [{ id: 'refero', name: 'Refero', tone: 'blue' }]
+  const workItemCreates: unknown[][] = []
+  configureFakeProjectClients(true, {
+    role: 'manager',
+    workspaceRole: 'admin',
+    teamProjects: directoryProjects,
+    projectCreateHook: (input) => {
+      if (typeof input.idempotencyResourceId === 'string') {
+        directoryProjects.push({ id: input.idempotencyResourceId, name: String(input.name), tone: 'blue' })
+      }
+    },
+    // The fake reads every Work Item as existing; the copy's own must be missing to be created.
+    detailReadHook: async (issueId) => {
+      if (issueId.includes('_wbs_')) throw { status: 404, code: 'TeamIssueNotFound', message: 'Issue was not found.' }
+    },
+    issueCreateHook: (input) => {
+      workItemCreates.push([...(input.authorizationConditionChecks ?? [])])
+    },
+  })
+  const { projectId } = await readFakeProject()
+  const procedure = await (await request(`/api/teams/core-team/projects/${projectId}/precedent`, 'GET')).json() as ProjectPrecedentResponse
+  const body = { name: 'Billing again', startDate: '2027-01-04', stepWorkItemIds: procedure.steps.map((step) => step.workItemId) }
+
+  const response = await request(`/api/teams/core-team/projects/${projectId}/precedent/copies`, 'POST', body, 'copy-lost')
+  expect(response.status).toBe(201)
+  expect(workItemCreates).toHaveLength((await response.json() as CreateProjectFromPrecedentResponse).workItemCount)
+  expect(workItemCreates.length).toBeGreaterThan(0)
+  for (const checks of workItemCreates) {
+    expect(checks).toContainEqual(expect.objectContaining({
+      ConditionCheck: expect.objectContaining({
+        Key: expect.objectContaining({ recordKey: expect.stringMatching(/^MEMBER#/) }),
+      }),
+    }))
+  }
+})
+
+test('refuses a precedent copy from a member who cannot create Projects, or with an unknown step', async () => {
+  configureFakeProjectClients(true, { role: 'manager', workspaceRole: 'member' })
+  const { projectId } = await readFakeProject()
+  const body = { name: 'Again', startDate: '2027-01-04', stepWorkItemIds: ['missing'] }
+  expect((await request(`/api/teams/core-team/projects/${projectId}/precedent/copies`, 'POST', body, 'copy-2')).status).toBe(403)
+  resetTestApp()
+  configureFakeProjectClients(true, { role: 'manager', workspaceRole: 'admin' })
+  expect((await request(`/api/teams/core-team/projects/${projectId}/precedent/copies`, 'POST', body, 'copy-3')).status).toBe(400)
+  expect((await request(`/api/teams/core-team/projects/${projectId}/precedent/copies`, 'POST', body)).status).toBe(400)
+})
+
 test('answers 401 to an invalid or expired token', async () => {
   configureFakeProjectClients(true, { role: 'viewer', workspaceRole: 'member' })
   for (const code of ['NotAuthorizedException', 'CognitoAccessTokenInvalid']) {
@@ -213,6 +326,8 @@ test('answers 401 to an invalid or expired token', async () => {
     expect((await app.request('/api/teams/core-team/projects/refero/precedent', {
       headers: { Authorization: 'Bearer test-token' },
     })).status).toBe(401)
+    const copy = { name: 'Again', startDate: '2027-01-04', stepWorkItemIds: ['missing'] }
+    expect((await request('/api/teams/core-team/projects/refero/precedent/copies', 'POST', copy, `copy-401-${code}`)).status).toBe(401)
   }
 })
 
@@ -325,6 +440,30 @@ test('opens a past Project procedure for an Enterprise reader only with projects
     expect(await openAsEnterprise()).toBe(403)
     grantEnterpriseRoles(['projects.read'])
     expect(await openAsEnterprise()).toBe(200)
+  })
+})
+
+test('refuses an Enterprise copy without projects.write at the Team the new Project joins', async () => {
+  await withTestEnvironment(enterpriseEnvironment, async () => {
+    configureFakeProjectClients(true, {
+      workspaceRole: 'admin',
+      projectAccesses: [],
+      teamProjects,
+      projectLifecycleStates: { 'core-team/refero': 'closed' },
+    })
+    // Both permissions are granted at the past Project only, not at its Team.
+    grantEnterpriseRoles(['projects.read', 'projects.write'])
+    const response = await app.request('/api/teams/core-team/projects/refero/precedent/copies', {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${createAccessToken([], { client_id: 'mukuroji-main-client', token_use: 'access' })}`,
+        'Content-Type': 'application/json',
+        'Idempotency-Key': 'copy-enterprise',
+      },
+      body: JSON.stringify({ name: 'Again', startDate: '2027-01-04', stepWorkItemIds: [] }),
+    })
+    expect(response.status).toBe(403)
+    expect(await response.json()).toMatchObject({ code: 'WorkspacePermissionDenied' })
   })
 })
 

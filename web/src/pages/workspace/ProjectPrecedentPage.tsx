@@ -1,8 +1,10 @@
 import { useMemo } from 'react'
-import { useParams, useSearchParams } from 'react-router'
+import { useNavigate, useParams, useSearchParams } from 'react-router'
 import { ProjectPrecedentApiError } from '../../features/precedents/api/projectPrecedent'
 import { createPrecedentsPath } from '../../features/precedents/model/precedentsPath'
+import { useCopyProjectPrecedent } from '../../features/precedents/mutations/useCopyProjectPrecedent'
 import { useProjectPrecedent } from '../../features/precedents/queries/useProjectPrecedent'
+import { ProjectPrecedentCopyForm } from '../../features/precedents/ui/ProjectPrecedentCopyForm'
 import { ProjectPrecedentView, type ProjectPrecedentViewState } from '../../features/precedents/ui/ProjectPrecedentView'
 import { createTranslator } from '../../shared/i18n/i18n'
 import { WorkspaceRouteContent } from '../../workspace/ui/WorkspaceRoute'
@@ -29,6 +31,23 @@ export function ProjectPrecedentPage() {
     },
   )
   const { error } = read
+  const navigate = useNavigate()
+  const { onProjectCreated } = workspace
+  const copier = useCopyProjectPrecedent({
+    ...(workspace.accessToken ? { accessToken: workspace.accessToken } : {}),
+    ...(teamId ? { teamId } : {}),
+    ...(projectId ? { projectId } : {}),
+    onProjectCreated: async () => {
+      await onProjectCreated?.()
+    },
+    onOpen: (created) => navigate(created.href),
+    onError: (copyError) => {
+      const action = workspace.resolveSessionErrors([copyError])
+      if (action) workspace.onSessionErrorAction(action)
+    },
+  })
+  const canCopy = onProjectCreated !== undefined && Boolean(workspace.accessToken && teamId && projectId)
+
   let state: ProjectPrecedentViewState = 'loading'
   if (!teamId) state = 'missing-team'
   else if (error instanceof ProjectPrecedentApiError && (error.status === 403 || error.status === 404)) state = 'not-found'
@@ -38,6 +57,20 @@ export function ProjectPrecedentPage() {
       <div className="px-[clamp(16px,3vw,34px)] py-5">
         <ProjectPrecedentView
           backHref={createPrecedentsPath()}
+          {...(canCopy && read.data && read.data.steps.length > 0 ? {
+            copyForm: (
+              <ProjectPrecedentCopyForm
+                defaultStartDate={new Date().toISOString().slice(0, 10)}
+                hasError={copier.hasError}
+                isSubmitting={copier.isCopying}
+                // A newly read procedure starts a fresh form.
+                key={`${read.data.teamId}/${read.data.projectId}`}
+                onSubmit={(request) => void copier.copy(request)}
+                procedure={read.data}
+                t={t}
+              />
+            ),
+          } : {})}
           onRetry={() => void read.mutate()}
           locale={workspace.locale}
           state={state}

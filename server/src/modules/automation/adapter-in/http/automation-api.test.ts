@@ -3498,6 +3498,7 @@ test('applies a Project template WBS as Work Items with parent links, resumes af
   let placementAttempts = 0
   let movedByUser = false
   const placementAuditKeys: string[] = []
+  const placementAuthorizationChecks: unknown[][] = []
   const currentRanks = new Map([
     ['application_project_wbs_wbs_0', 'm'],
     ['application_project_wbs_wbs_1', 'q'],
@@ -3556,7 +3557,8 @@ test('applies a Project template WBS as Work Items with parent links, resumes af
           graphRevision: 0,
         }
       },
-      async replaceParent(workspaceId, _teamId, input, _conditionChecks, audit) {
+      async replaceParent(workspaceId, _teamId, input, _conditionChecks, audit, authorizationConditionChecks = []) {
+        placementAuthorizationChecks.push([...authorizationConditionChecks])
         expect(audit?.actorMemberKey).toBe('demo@example.com')
         expect(audit?.context.workspaceId).toBe(workspaceId)
         placementAuditKeys.push(String(audit?.context.idempotencyKeyHash))
@@ -3669,6 +3671,16 @@ test('applies a Project template WBS as Work Items with parent links, resumes af
     },
   ])
   expect(createdInputs).toHaveLength(4)
+  // Every Work Item and placement is written only while the applier is still the active member
+  // they were, so suspending them midway stops the rest.
+  const memberCheck = expect.objectContaining({
+    ConditionCheck: expect.objectContaining({
+      Key: expect.objectContaining({ recordKey: 'MEMBER#demo@example.com' }),
+    }),
+  })
+  for (const input of createdInputs) expect(input.authorizationConditionChecks).toContainEqual(memberCheck)
+  expect(placementAuthorizationChecks.length).toBeGreaterThan(0)
+  for (const checks of placementAuthorizationChecks) expect(checks).toContainEqual(memberCheck)
   // Audit event IDs come from the idempotency key, so every placement needs its own.
   expect(new Set(placementAuditKeys).size).toBe(placementAuditKeys.length)
   const topLevelStart = 'k'

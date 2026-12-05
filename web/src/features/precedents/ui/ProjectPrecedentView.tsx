@@ -23,6 +23,8 @@ export type ProjectPrecedentViewProps = {
   state?: ProjectPrecedentViewState
   /** Address of the precedent search to go back to. */
   backHref: string
+  /** Form that creates a Project with the same steps, for members who may create Projects. */
+  copyForm?: ReactNode
   /** Reads the procedure again after a failed read, shown with the error. */
   onRetry?: () => void
   /** Locale used for dates. */
@@ -49,7 +51,7 @@ const stateKeys: Record<ProjectPrecedentViewState, MessageKey> = {
  * @param props - Procedure or state, back link, retry, locale, and copy.
  * @returns The procedure screen.
  */
-export function ProjectPrecedentView({ backHref, locale, onRetry, procedure, state, t }: ProjectPrecedentViewProps) {
+export function ProjectPrecedentView({ backHref, copyForm, locale, onRetry, procedure, state, t }: ProjectPrecedentViewProps) {
   const headingId = useId()
   return (
     <section aria-labelledby={headingId} className="mx-auto grid w-full max-w-[960px] gap-5">
@@ -64,7 +66,7 @@ export function ProjectPrecedentView({ backHref, locale, onRetry, procedure, sta
           {procedure?.name ?? t('precedent.title')}
         </h2>
       </div>
-      {procedure ? <ProcedureBody locale={locale} procedure={procedure} t={t} /> : (
+      {procedure ? <ProcedureBody copyForm={copyForm} locale={locale} procedure={procedure} t={t} /> : (
         <div className="grid gap-2">
           <p
             className="text-app-body text-[var(--workbench-muted)]"
@@ -95,15 +97,17 @@ type ProcedureBodyProps = {
   locale: Locale
   /** Localized message resolver. */
   t: (key: MessageKey) => string
+  /** Form that creates a Project with the same steps, when the member may. */
+  copyForm?: ReactNode
 }
 
 /**
  * Renders the procedure once read.
  *
- * @param props - Procedure, locale, and copy.
+ * @param props - Procedure, locale, copy form, and copy.
  * @returns The sections.
  */
-function ProcedureBody({ locale, procedure, t }: ProcedureBodyProps) {
+function ProcedureBody({ copyForm, locale, procedure, t }: ProcedureBodyProps) {
   const { unplaced } = procedure
   const hasUnplaced = unplaced.decisions.length + unplaced.stumbles.length + unplaced.updates.length + unplaced.deliverables.length > 0
   return (
@@ -158,6 +162,7 @@ function ProcedureBody({ locale, procedure, t }: ProcedureBodyProps) {
         </div>
 
         <div className="grid min-w-0 content-start gap-5">
+          {copyForm}
           <Section title={t('precedent.retrospective')}>
             <p
               className={procedure.retrospective === 'confirmed'
@@ -375,6 +380,11 @@ function DoneItem({ locale, t, workItem }: DoneItemProps) {
       <span className="text-app-caption text-[var(--workbench-muted)]">
         {[status, workItem.actualEndDate ? formatPrecedentDate(workItem.actualEndDate, locale) : undefined].filter(Boolean).join(' · ')}
       </span>
+      {workItem.agentReady ? (
+        <span className="rounded-full bg-[var(--workbench-primary-surface)] px-2 py-0.5 text-[11px] font-semibold text-[var(--workbench-primary-text)]">
+          {t('precedent.agentReady')}
+        </span>
+      ) : null}
     </li>
   )
 }

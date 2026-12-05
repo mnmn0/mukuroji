@@ -77,6 +77,8 @@ export const projectsMessages = {
   'projects.lifecycle.on-hold': 'On hold',
   'projects.lifecycle.closed': 'Closed',
   'projects.lifecycle.archived': 'Archived',
+  'projects.charter.precedent': 'This Project was created with the steps of a precedent.',
+  'projects.charter.precedent.open': 'See the original steps',
   'projects.charter.title': 'Project charter',
   'projects.charter.description': 'Record the owner, period, purpose, and code, and manage the lifecycle.',
   'projects.charter.lifecycle': 'Lifecycle',

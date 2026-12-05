@@ -35,6 +35,8 @@ export type ProcedureWorkItemSource = {
   assigneeName?: string
   /** Member keys of the contributors. */
   contributorKeys: string[]
+  /** Whether the Work Item kept at least one acceptance criterion. */
+  hasAcceptanceCriteria: boolean
 }
 
 /** A decision of the Project log. */
@@ -120,6 +122,9 @@ export type ProjectProcedure = {
   /** Members who worked on the Project. */
   members: ProjectPrecedentMember[]
 }
+
+/** Pull request or merge request addresses of GitHub and GitLab. */
+const PULL_REQUEST_URL = /^https:\/\/(?:github\.com\/[^/]+\/[^/]+\/pull|gitlab\.com\/.+\/-\/merge_requests)\/\d+(?:[/?#]|$)/u
 
 /** A step while it is assembled, with the IDs of its Work Items. */
 type DraftStep = {
@@ -278,7 +283,22 @@ function toDone(sources: ProcedureSources, workItem: ProcedureWorkItemSource): P
     statusCategory: workItem.statusCategory,
     ...(workItem.actualStartDate ? { actualStartDate: workItem.actualStartDate } : {}),
     ...(workItem.actualEndDate ? { actualEndDate: workItem.actualEndDate } : {}),
+    ...(isAgentReady(sources, workItem) ? { agentReady: true as const } : {}),
   }
+}
+
+/**
+ * Tells whether a Work Item kept what an agent needs to redo it: it was completed, and it has
+ * acceptance criteria and a pull request that shows what done looked like.
+ *
+ * @param sources - The Project's records.
+ * @param workItem - Work Item.
+ * @returns Whether it can be handed to an agent next time.
+ */
+function isAgentReady(sources: ProcedureSources, workItem: ProcedureWorkItemSource): boolean {
+  return workItem.statusCategory === 'completed' &&
+    workItem.hasAcceptanceCriteria &&
+    (sources.links.get(workItem.id) ?? []).some((link) => PULL_REQUEST_URL.test(link.url))
 }
 
 /**

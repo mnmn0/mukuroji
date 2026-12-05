@@ -161,6 +161,16 @@ function renderPanel(
 }
 
 describe('ProjectCharterPanel', () => {
+  test('links a Project created from a precedent to the original steps', () => {
+    const html = renderPanel(
+      createState({ charter: { tags: [], repositoryUrls: [], precedentProjectId: 'billing-redesign' } }),
+      { canEdit: false, canDecideProposal: false },
+    )
+
+    expect(html).toContain('href="/projects/billing-redesign/precedent?teamId=core-team"')
+    expect(html).toContain('元の手順を見る')
+  })
+
   test('offers the allowed lifecycle transitions to an editor', () => {
     const html = renderPanel(createState(), { canEdit: true, canDecideProposal: false })
 
