@@ -11997,12 +11997,17 @@ test.describe('authenticated task page', () => {
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true)
   })
 
-  test('Issue #869: 週の開始曜日が読み込みの間に変わったら、空の週を出さずに再試行で読み直す', async ({ page }) => {
+  test('Issue #869: 週の開始曜日が読み込みの間に変わったら、空の週を出さずに再試行で読み直し、設定の読み取り失敗からも戻れる', async ({ page }) => {
     // The Workspace week start changed to Sunday after the page read Monday from the settings.
     let calendarReads = 0
     const workloadReads: string[] = []
     await page.route('**/api/workspace/calendar-settings', async (route) => {
       calendarReads += 1
+      // The second read fails, so the screen keeps offering a retry until the settings load again.
+      if (calendarReads === 2) {
+        await route.fulfill({ status: 503, json: { message: 'unavailable' } })
+        return
+      }
       await route.fulfill({ json: { fiscalYearStartMonth: 4, weekStartDay: calendarReads === 1 ? 1 : 0 } })
     })
     await page.route(/.*\/api\/teams\/core-team\/workload(?:\?.*)?$/, async (route) => {
@@ -12049,10 +12054,15 @@ test.describe('authenticated task page', () => {
     expect(workloadReads).toHaveLength(1)
 
     await error.getByRole('button', { name: '再試行' }).click()
+    await expect.poll(() => calendarReads).toBe(2)
+    await expect(error).toBeVisible()
+    await expect(page.getByTestId('team-capacity-table')).toBeHidden()
+
+    await error.getByRole('button', { name: '再試行' }).click()
     const table = page.getByTestId('team-capacity-table')
     await expect(table.getByTestId('team-capacity-row').filter({ hasText: 'Demo User' })).toContainText('10 / 40h')
     await expect(error).toBeHidden()
-    expect(calendarReads).toBe(2)
+    expect(calendarReads).toBe(3)
     // After the settings are read again, the six weeks start on Sunday.
     expect(workloadReads.some((fromDate) => new Date(`${fromDate}T12:00:00Z`).getUTCDay() === 0)).toBe(true)
   })
