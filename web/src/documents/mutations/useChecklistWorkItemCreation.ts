@@ -4,6 +4,7 @@ import {
   createDefaultUnscheduledWorkItemSchedule,
   type CreateWorkItemInput,
 } from '@mukuroji/contracts'
+import { TeamIssuesApiError } from '../../issues/api/errors'
 import { createTeamIssue } from '../../issues/api/workItems'
 import { createMutationRequestRunner, type MutationRequestRunner } from '../../shared/api/mutationHeaders'
 import { getWorkItemConfiguration } from '../../work-items/api/configuration'
@@ -21,6 +22,27 @@ import { createCanonicalWorkItemId } from '../model/relations'
 import { revalidateWorkItemKeyPrefixes } from '../../issues/queries/workItemKeyPrefixesCache'
 
 /**
+ * A Work Item create whose result is unknown, kept so the retry sends exactly the same request.
+ */
+export type RetainedChecklistWorkItemCreate = {
+  /** Team the request was sent to. */
+  teamId: string
+  /** Request body as first sent, built from the Team configuration of that time. */
+  request: CreateWorkItemInput
+}
+
+/**
+ * Names the create of one checklist item or note, shared by its idempotency context and its
+ * retained request.
+ *
+ * @param source - Checklist item or Whiteboard note.
+ * @returns The operation key.
+ */
+export function checklistWorkItemCreateKey(source: DocumentWorkItemSource) {
+  return `issue:create:document-checklist:${createDocumentWorkItemSourceKey(source)}`
+}
+
+/**
  * Options for creating Work Items from Document checklist items.
  */
 export type UseChecklistWorkItemCreationOptions = {
@@ -33,6 +55,51 @@ export type UseChecklistWorkItemCreationOptions = {
    * its own for as long as it is mounted.
    */
   mutationRunner?: MutationRequestRunner
+  /**
+   * Requests of creates whose result is unknown, by operation key. A retry sends the kept request
+   * instead of building one from the current Team configuration, so a configuration change in
+   * between cannot give it a new idempotency key. Without it, each attempt builds its request.
+   */
+  retainedRequests?: Map<string, RetainedChecklistWorkItemCreate>
+}
+
+/**
+ * Builds the create request of a checklist item from the Team's current configuration.
+ *
+ * Like the quick create form, the Work Item is captured into a backlog status when the Team has
+ * one, so required custom fields can be filled in later. A configuration failure stops the
+ * create, so a transient error cannot turn a supported backlog capture into a required-field
+ * rejection; submitting again reads the configuration again.
+ *
+ * @param accessToken - Workspace API token.
+ * @param input - Team, Project, title, owner, and optional deadline.
+ * @returns The request body.
+ */
+async function buildRequest(accessToken: string, input: ChecklistWorkItemInput): Promise<CreateWorkItemInput> {
+  const configuration = await getWorkItemConfiguration(accessToken, {
+    kind: 'team',
+    teamId: input.teamId,
+  })
+  const workItemTypeId = resolveCreatableWorkItemTypeId(
+    resolveWorkItemTypes(configuration),
+  )
+  const backlogStatus = resolveCreateWorkflowStatuses(
+    configuration,
+    workItemTypeId,
+  ).find((status) => status.category === 'backlog')
+  return {
+    assignedProjectId: input.projectId,
+    assigneeUserId: input.assigneeUserId,
+    priority: 'medium',
+    schedule: input.dueDate
+      ? createDefaultDueDateWorkItemSchedule(input.dueDate)
+      : createDefaultUnscheduledWorkItemSchedule(),
+    title: input.title,
+    workItemTypeId,
+    ...(backlogStatus
+      ? { quickCapture: true, workflowStatusId: backlogStatus.id }
+      : {}),
+  }
 }
 
 /**
@@ -49,16 +116,14 @@ export function useChecklistWorkItemCreation({
   accessToken,
   errorMessage,
   mutationRunner: sharedRunner,
+  retainedRequests,
 }: UseChecklistWorkItemCreationOptions) {
   const [ownRunner] = useState(createMutationRequestRunner)
   const mutationRunner = sharedRunner ?? ownRunner
 
   /**
-   * Creates a Work Item assigned to a Project for one checklist item or note.
-   *
-   * Like the quick create form, the Work Item is captured into a backlog
-   * status when the Team has one, so required custom fields can be filled in
-   * later.
+   * Creates a Work Item assigned to a Project for one checklist item or note. A create whose
+   * result is unknown is sent again exactly as first sent when `retainedRequests` is given.
    *
    * @param source - Checklist item or Whiteboard note the Work Item is created from.
    * @param input - Team, Project, title, owner, and optional deadline.
@@ -69,38 +134,24 @@ export function useChecklistWorkItemCreation({
     input: ChecklistWorkItemInput,
   ): Promise<string> => {
     if (!accessToken) throw new Error(errorMessage)
-    // A configuration failure stops the create, so a transient error cannot
-    // turn a supported backlog capture into a required-field rejection.
-    // Submitting again reads the configuration again.
-    const configuration = await getWorkItemConfiguration(accessToken, {
-      kind: 'team',
+    const operationKey = checklistWorkItemCreateKey(source)
+    const retained = retainedRequests?.get(operationKey)
+    const sent = retained ?? {
+      request: await buildRequest(accessToken, input),
       teamId: input.teamId,
-    })
-    const workItemTypeId = resolveCreatableWorkItemTypeId(
-      resolveWorkItemTypes(configuration),
-    )
-    const backlogStatus = resolveCreateWorkflowStatuses(
-      configuration,
-      workItemTypeId,
-    ).find((status) => status.category === 'backlog')
-    const request: CreateWorkItemInput = {
-      assignedProjectId: input.projectId,
-      assigneeUserId: input.assigneeUserId,
-      priority: 'medium',
-      schedule: input.dueDate
-        ? createDefaultDueDateWorkItemSchedule(input.dueDate)
-        : createDefaultUnscheduledWorkItemSchedule(),
-      title: input.title,
-      workItemTypeId,
-      ...(backlogStatus
-        ? { quickCapture: true, workflowStatusId: backlogStatus.id }
-        : {}),
     }
     const issue = await mutationRunner.run(
-      `issue:create:document-checklist:${createDocumentWorkItemSourceKey(source)}`,
-      JSON.stringify([input.teamId, request]),
-      (context) => createTeamIssue(input.teamId, accessToken, request, context),
-    )
+      operationKey,
+      JSON.stringify([sent.teamId, sent.request]),
+      (context) => createTeamIssue(sent.teamId, accessToken, sent.request, context),
+    ).catch((error: unknown) => {
+      // Only a first attempt refused with a 4xx is known to have made nothing; once a create is
+      // in doubt, a later refusal does not settle it, so its request is kept.
+      const refused = error instanceof TeamIssuesApiError && error.status >= 400 && error.status < 500
+      if (retained || !refused) retainedRequests?.set(operationKey, sent)
+      throw error
+    })
+    retainedRequests?.delete(operationKey)
     void revalidateWorkItemKeyPrefixes()
     const workItemId = createCanonicalWorkItemId(issue.teamId, issue.id)
     if (!workItemId) throw new Error(errorMessage)

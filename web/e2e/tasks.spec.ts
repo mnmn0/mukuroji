@@ -4083,9 +4083,11 @@ test.describe('authenticated task page', () => {
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390)
     let issueCreates = 0
     const createKeys: (string | null)[] = []
+    const createBodies: (string | null)[] = []
     await page.route(/.*\/api\/teams\/core-team\/issues$/, async (route) => {
       if (route.request().method() === 'POST') {
         createKeys.push(await route.request().headerValue('idempotency-key'))
+        createBodies.push(route.request().postData())
         // The first create's response is lost on the way back.
         if (createKeys.length === 1) {
           await route.abort('connectionreset')
@@ -4110,7 +4112,11 @@ test.describe('authenticated task page', () => {
     await dialog.getByRole('button', { name: '作成', exact: true }).click()
     await expect(dialog.getByRole('alert')).toContainText('Work Item を作成できませんでした')
 
-    // After leaving the tab, the next create resends the same idempotency key.
+    // After leaving the tab, the next create resends the same request and idempotency key without
+    // building it again, so even an unreadable or changed Team configuration does not alter it.
+    await page.route(/.*\/api\/teams\/core-team\/work-item-configuration$/, async (route) => {
+      await route.fulfill({ status: 503, json: { code: 'Unavailable' } })
+    })
     await dialog.getByRole('button', { name: 'キャンセル' }).click()
     await page.getByTestId('project-tab-records').click()
     await page.getByTestId('project-tab-documents').click()
@@ -4123,6 +4129,7 @@ test.describe('authenticated task page', () => {
     expect(createKeys).toHaveLength(2)
     expect(createKeys[0]).toEqual(expect.stringMatching(/\S/))
     expect(createKeys[1]).toBe(createKeys[0])
+    expect(createBodies[1]).toBe(createBodies[0])
     expect(issueCreates).toBe(1)
 
     // Leaving the tab and coming back only links the Work Item made before.
@@ -4364,6 +4371,40 @@ test.describe('authenticated task page', () => {
     await expect(dismissA).toBeDisabled()
     releases.get('cand-a')?.()
     await expect(rows).toHaveCount(0)
+  })
+
+  test('Issue #871: 続きを読み込んで古いページだけ増えても、読まなかったページの数を出し直す', async ({ page }) => {
+    const pageNode = (index: number, updatedAt: string) => ({
+      ...documentRecordFixture,
+      id: `refero-page-${index}`,
+      title: `Refero ページ ${index}`,
+      kind: 'page',
+      scope: { type: 'project', projectId: 'refero' },
+      updatedAt,
+    })
+    const recent = Array.from({ length: 21 }, (_, index) =>
+      pageNode(index, `2026-06-${String(index + 1).padStart(2, '0')}T00:00:00.000Z`))
+    const older = pageNode(99, '2026-01-01T00:00:00.000Z')
+    await page.route(/.*\/api\/documents\?.*projectId=refero.*$/, async (route) => {
+      const cursor = new URL(route.request().url()).searchParams.get('cursor')
+      // The first read ends with a cursor; loading more returns one older page.
+      if (!cursor) await route.fulfill({ json: { nodes: recent, nextCursor: 'tree-1' } })
+      else if (cursor.startsWith('tree-') && cursor !== 'tree-5') {
+        await route.fulfill({ json: { nodes: [], nextCursor: `tree-${Number(cursor.slice(5)) + 1}` } })
+      } else await route.fulfill({ json: { nodes: [older] } })
+    })
+    await page.route(/.*\/api\/documents\/refero-page-\d+$/, async (route) => {
+      const id = new URL(route.request().url()).pathname.split('/').at(-1) ?? ''
+      await route.fulfill({ json: { document: { ...documentRecordFixture, id, scope: { type: 'project', projectId: 'refero' } } } })
+    })
+
+    await page.goto('/projects/refero/documents?teamId=core-team')
+    const partial = page.getByTestId('project-documents-action-items-partial')
+    await expect(partial).toContainText('1 件')
+    await expect(page.getByTestId('project-documents-action-items-unscanned')).toBeVisible()
+    await page.getByRole('button', { name: 'さらに読み込む' }).click()
+    await expect(page.getByTestId('project-documents-action-items-unscanned')).toHaveCount(0)
+    await expect(partial).toContainText('2 件')
   })
 
   test('Issue #871: ドキュメントタブでメンバーを読めないと知らせ、再読み込みできる', async ({ page }) => {

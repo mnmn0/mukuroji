@@ -12,8 +12,11 @@ import { createDocumentOperationId } from '../model/document'
 import { readAccessTokenSubject } from '../../auth/session'
 import { onSessionDraftsDiscarded } from '../../auth/sessionDrafts'
 import { createMutationRequestRunner, type MutationRequestRunner } from '../../shared/api/mutationHeaders'
-import { TeamIssuesApiError } from '../../issues/api/errors'
-import { useChecklistWorkItemCreation } from './useChecklistWorkItemCreation'
+import {
+  checklistWorkItemCreateKey,
+  useChecklistWorkItemCreation,
+  type RetainedChecklistWorkItemCreate,
+} from './useChecklistWorkItemCreation'
 
 /** Why making a Work Item from an action item failed. */
 export type ActionItemWorkItemFailure = 'create' | 'link' | 'already-linked' | 'item-gone' | 'read-only'
@@ -63,25 +66,37 @@ const unlinkedWorkItems = new Map<string, string>()
 const createRunners = new Map<string, MutationRequestRunner>()
 
 /**
- * What a create whose result is unknown sent, by signed-in account and item. Sending it again
- * unchanged reuses its idempotency key, so the Work Item it may have made is returned; a changed
- * title would get a new key and make a second one. Signing out drops them.
+ * Requests of creates whose result is unknown, by signed-in account. Sending one again unchanged
+ * reuses its idempotency key, so the Work Item it may have made is returned; a changed title or
+ * Team configuration would get a new key and make a second one. Signing out drops them.
+ */
+const retainedCreates = new Map<string, Map<string, RetainedChecklistWorkItemCreate>>()
+
+/**
+ * What the dialog showed for those creates, by signed-in account and item, so it shows them
+ * locked. Signing out drops them.
  */
 const uncertainCreates = new Map<string, ChecklistWorkItemInput>()
 onSessionDraftsDiscarded(() => {
   unlinkedWorkItems.clear()
   createRunners.clear()
+  retainedCreates.clear()
   uncertainCreates.clear()
 })
 
 /**
- * Tells whether a failed create may still have made its Work Item.
+ * Returns the retained create requests of the account a token belongs to.
  *
- * @param error - Error the create failed with.
- * @returns False only when the API refused the request with a 4xx, which makes nothing.
+ * @param accessToken - Workspace API token.
+ * @returns The account's requests, made on first use.
  */
-function mayHaveCreated(error: unknown) {
-  return !(error instanceof TeamIssuesApiError && error.status >= 400 && error.status < 500)
+function retainedCreatesFor(accessToken: string) {
+  const account = readAccessTokenSubject(accessToken) ?? accessToken
+  const existing = retainedCreates.get(account)
+  if (existing) return existing
+  const requests = new Map<string, RetainedChecklistWorkItemCreate>()
+  retainedCreates.set(account, requests)
+  return requests
 }
 
 /**
@@ -134,7 +149,9 @@ export function useActionItemWorkItemCreation({ accessToken, clientId }: UseActi
   const { createWorkItem } = useChecklistWorkItemCreation({
     accessToken,
     errorMessage: 'create',
-    ...(accessToken ? { mutationRunner: createRunnerFor(accessToken) } : {}),
+    ...(accessToken
+      ? { mutationRunner: createRunnerFor(accessToken), retainedRequests: retainedCreatesFor(accessToken) }
+      : {}),
   })
   const [mutationRunner] = useState(createMutationRequestRunner)
   // The Map is outside React; this count changes with it, so the dialog rerenders into its
@@ -183,9 +200,9 @@ export function useActionItemWorkItemCreation({ accessToken, clientId }: UseActi
       // A link to a checklist item that is gone is refused, so no Work Item is made for it.
       if ((current.kind !== 'page' && current.kind !== 'template') || !hasChecklistItem(current.blocks, source)) throw new ActionItemWorkItemError('item-gone')
       const sent = uncertainCreates.get(key) ?? input
-      workItemId = await createWorkItem(source, sent).catch((error: unknown) => {
-        // Once a create is in doubt, a later refusal does not settle it, so its input is kept.
-        if (mayHaveCreated(error)) {
+      workItemId = await createWorkItem(source, sent).catch(() => {
+        // The create hook keeps the request of a create in doubt; the dialog then shows its input locked.
+        if (retainedCreatesFor(accessToken).has(checklistWorkItemCreateKey(source)) && !uncertainCreates.has(key)) {
           uncertainCreates.set(key, sent)
           setUnlinkedVersion((version) => version + 1)
         }
