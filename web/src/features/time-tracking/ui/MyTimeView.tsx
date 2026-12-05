@@ -306,6 +306,7 @@ function SubmitOutcomeNotice({ outcome, t, teams }: SubmitOutcomeNoticeProps) {
   if (outcome.unconfirmedCandidates) {
     done.push(interpolate(t('timeTracking.myTime.outcome.candidatesLeft'), { count: outcome.unconfirmedCandidates }))
   }
+  if (outcome.candidatesUnread) done.push(t('timeTracking.myTime.outcome.candidatesUnread'))
   const reported = outcome.reports.filter((report) => report.result === 'done').map((report) => name(report.teamId))
   if (reported.length > 0) done.push(interpolate(t('timeTracking.myTime.outcome.reports'), { teams: joinNames(t, reported) }))
   for (const report of outcome.reports) {

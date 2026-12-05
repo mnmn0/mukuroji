@@ -518,6 +518,7 @@ export const timeTrackingMessages = {
   'timeTracking.myTime.historyLoadError': '{teams}の提出履歴を読み込めませんでした。',
   'timeTracking.myTime.step.candidates': '候補 {count} 件',
   'timeTracking.myTime.outcome.candidatesLeft': '確定していない候補 {count} 件は提出していません。',
+  'timeTracking.myTime.outcome.candidatesUnread': '工数の候補を読み込めなかったため、確定していない候補が残っているかもしれません。',
   'timeTracking.myTime.candidates.confirmAll': '候補 {count} 件をまとめて確定',
   'timeTracking.myTime.candidates.confirmDay': '{count} 件をまとめて確定',
   'timeTracking.myTime.candidates.confirming': '確定しています…',

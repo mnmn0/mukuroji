@@ -518,6 +518,7 @@ export const timeTrackingMessages = {
   'timeTracking.myTime.historyLoadError': 'Could not load the history of {teams}.',
   'timeTracking.myTime.step.candidates': '{count} candidates',
   'timeTracking.myTime.outcome.candidatesLeft': '{count} unconfirmed candidates were not submitted.',
+  'timeTracking.myTime.outcome.candidatesUnread': 'Time candidates could not be loaded, so unconfirmed candidates may remain.',
   'timeTracking.myTime.candidates.confirmAll': 'Confirm {count} candidates',
   'timeTracking.myTime.candidates.confirmDay': 'Confirm all {count}',
   'timeTracking.myTime.candidates.confirming': 'Confirming…',

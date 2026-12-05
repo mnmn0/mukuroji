@@ -40,7 +40,8 @@ export function useSubmitMyWeek(accessToken: string | undefined, reports: Weekly
         weekStart,
         ...(time ? { time } : {}),
         reports: results,
-        ...(plan.unconfirmedCandidates > 0 ? { unconfirmedCandidates: plan.unconfirmedCandidates } : {}),
+        ...(plan.unconfirmedCandidates === undefined ? { candidatesUnread: true } : {}),
+        ...(plan.unconfirmedCandidates ? { unconfirmedCandidates: plan.unconfirmedCandidates } : {}),
       })
     } finally {
       // Stay busy until the week is read again, so a second press cannot send what was just

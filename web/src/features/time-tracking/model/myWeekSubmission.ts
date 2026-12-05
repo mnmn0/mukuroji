@@ -28,8 +28,11 @@ export type MyWeekSubmissionPlan = {
   reports: MyWeekReportSubmission[]
   /** Teams whose stored report could not be read, so their report waits for a successful read. */
   unreadTeamIds: string[]
-  /** Time candidates not confirmed yet, which the press leaves out. */
-  unconfirmedCandidates: number
+  /**
+   * Time candidates not confirmed yet, which the press leaves out; undefined when the candidates
+   * could not be read, so how many wait is not known.
+   */
+  unconfirmedCandidates: number | undefined
 }
 
 /** Outcome of submitting a weekly report to one Team. */
@@ -71,6 +74,8 @@ export type MyWeekSubmitOutcome = {
   }>
   /** Time candidates left unconfirmed at the press, so not submitted; absent when there were none. */
   unconfirmedCandidates?: number
+  /** Set when the candidates could not be read at the press, so unconfirmed ones may be left. */
+  candidatesUnread?: true
 }
 
 /**
@@ -88,7 +93,7 @@ export function planMyWeekSubmission(
   notes: PersonalWeeklyReportNotes,
   revisions: Readonly<Record<string, number>>,
 ): MyWeekSubmissionPlan {
-  const plan: MyWeekSubmissionPlan = { entries: [], reports: [], unreadTeamIds: [], unconfirmedCandidates: week.candidates.items.length }
+  const plan: MyWeekSubmissionPlan = { entries: [], reports: [], unreadTeamIds: [], unconfirmedCandidates: week.candidates.loaded ? week.candidates.items.length : undefined }
   for (const team of week.teams) {
     if (!team.canRecordTime) continue
     plan.entries.push(...team.pendingEntries.map((entry) => ({

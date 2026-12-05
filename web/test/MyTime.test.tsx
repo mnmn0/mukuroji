@@ -312,6 +312,8 @@ describe('planMyWeekSubmission', () => {
   test('skips a report the Team already holds and names a Team whose report could not be read', () => {
     const submitted = fixtureWeek('submitted', createMyTimeFixtureSubmittedReads(fixtureWeek('draft').teams))
     expect(planMyWeekSubmission(submitted, notes, { 'dev-team': 2, 'core-team': 2 })).toEqual({ entries: [], reports: [], unreadTeamIds: [], unconfirmedCandidates: 0 })
+    const unread: MyWeek = { ...submitted, candidates: { ...submitted.candidates, loaded: false } }
+    expect(planMyWeekSubmission(unread, notes, { 'dev-team': 2, 'core-team': 2 }).unconfirmedCandidates).toBeUndefined()
     // Changed notes make a new version.
     const edited = planMyWeekSubmission(submitted, { ...notes, reflection: '順調' }, { 'dev-team': 2, 'core-team': 2 })
     expect(edited.reports.map((report) => [report.teamId, report.request.expectedSubmissionCount])).toEqual([['dev-team', 1], ['core-team', 1]])
@@ -800,6 +802,13 @@ describe('MyTimeView', () => {
       outcome: { weekStart: '2026-11-23', time: { kind: 'submitted', count: 14 }, reports: [], unconfirmedCandidates: 5 },
     })
     expect(html).toMatch(/data-testid="my-time-outcome"[^]*Submitted 14 time entries\.[^]*5 unconfirmed candidates were not submitted\./u)
+  })
+
+  test('says unconfirmed candidates may be left when they could not be read', () => {
+    const html = renderMyTime({ outcome: { weekStart: '2026-11-23', time: { kind: 'submitted', count: 14 }, reports: [], candidatesUnread: true } })
+    expect(html).toContain(en('timeTracking.myTime.outcome.candidatesUnread'))
+    expect(renderMyTime({ outcome: { weekStart: '2026-11-23', time: { kind: 'submitted', count: 14 }, reports: [] } }))
+      .not.toContain(en('timeTracking.myTime.outcome.candidatesUnread'))
   })
 
   test('holds the submit while the names of other Work Items in the week load', () => {
