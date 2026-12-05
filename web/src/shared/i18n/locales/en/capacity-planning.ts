@@ -82,6 +82,7 @@ export const capacityPlanningMessages = {
   'workspaceWorkload.empty.description': 'Members with a workload profile in a Team you can view appear here.',
   'workspaceWorkload.error': 'The workload across Teams could not be loaded.',
   'workload.team.hours': '{hours}h',
+  'workload.team.weekStartChanged': 'The Workspace week start changed. Retry to read it again.',
   'workload.team.impacts.title': 'Load changes',
   'workload.team.impacts.overCount': '{count} over',
   'workload.team.impacts.empty': 'No time off or tentative assignments in the six weeks.',

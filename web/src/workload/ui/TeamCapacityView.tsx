@@ -19,6 +19,8 @@ export type TeamCapacityViewProps = {
   isLoading: boolean
   /** Failure of the workload read. */
   error?: Error
+  /** Whether the failure is a snapshot on another week start, so the message says the setting changed. */
+  weekStartChanged?: boolean
   /** Failure of the latest assignment change. */
   mutationError?: Error
   /** Assignments hidden from the viewer because they are confidential. */
@@ -51,7 +53,7 @@ export type TeamCapacityViewProps = {
  * @returns The Team member screen body.
  */
 export function TeamCapacityView(props: TeamCapacityViewProps) {
-  const { directoryFailedCount = 0, error, isLoading, mutationError, onRetry, onRetryDirectory, overview, t } = props
+  const { directoryFailedCount = 0, error, isLoading, mutationError, onRetry, onRetryDirectory, overview, t, weekStartChanged } = props
   return (
     <div className="mx-auto grid w-full max-w-[1120px] gap-6" data-testid="team-capacity">
       {error ? (
@@ -59,7 +61,7 @@ export function TeamCapacityView(props: TeamCapacityViewProps) {
           className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-[var(--workbench-danger-border)] bg-[var(--workbench-danger-surface)] px-4 py-3 text-app-body font-semibold text-[var(--workbench-danger)]"
           role="alert"
         >
-          <span>{t('workload.error')}</span>
+          <span>{weekStartChanged ? t('workload.team.weekStartChanged') : t('workload.error')}</span>
           <button className="min-h-11 rounded-md border border-[var(--workbench-danger-border)] px-3 text-app-meta font-semibold" type="button" onClick={onRetry}>
             {t('workload.retry')}
           </button>

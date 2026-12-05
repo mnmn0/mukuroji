@@ -83,6 +83,7 @@ export function TeamMembersPage() {
           canManage={workload.data?.viewer?.canManage !== false}
           directoryFailedCount={projectMembers.error ? projects.length : projectMembers.data?.failedProjectIds.length ?? 0}
           error={calendar.error ?? workload.error}
+          weekStartChanged={!calendar.error && workload.error instanceof WorkloadWeekStartChangedError}
           isLoading={Boolean(workload.key && workload.isLoading) || (!range && !calendar.error)}
           isMutationPending={assignmentMutation.isPending}
           locale={workspace.locale}

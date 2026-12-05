@@ -82,6 +82,7 @@ export const capacityPlanningMessages = {
   'workspaceWorkload.empty.description': '見られる Team に稼働プロファイルがあるメンバーが、ここに表示されます。',
   'workspaceWorkload.error': 'Team 横断の負荷を読み込めませんでした。',
   'workload.team.hours': '{hours}h',
+  'workload.team.weekStartChanged': 'Workspace の週の始まりが変わりました。再試行で読み直してください。',
   'workload.team.impacts.title': '稼働への影響',
   'workload.team.impacts.overCount': '超過 {count} 件',
   'workload.team.impacts.empty': '6 週間のうちに休暇と仮の割り当てはありません。',

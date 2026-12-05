@@ -12047,24 +12047,23 @@ test.describe('authenticated task page', () => {
     await page.goto('/teams/core-team/members')
     await expectWorkspaceRouteShell(page, 'コアチーム のメンバー')
 
-    const error = page.getByRole('alert').filter({ hasText: '負荷データを読み込めませんでした。' })
+    const error = page.getByRole('alert').filter({ hasText: 'Workspace の週の始まりが変わりました。' })
     await expect(error).toBeVisible()
     await expect(page.getByTestId('team-capacity-table')).toBeHidden()
     // The mismatch is not read again on its own.
     expect(workloadReads).toHaveLength(1)
 
-    // Wait for the failed settings response itself, so the second retry follows the failure.
-    await Promise.all([
-      page.waitForResponse((response) => response.url().includes('/api/workspace/calendar-settings') && response.status() === 503),
-      error.getByRole('button', { name: '再試行' }).click(),
-    ])
-    await expect(error).toBeVisible()
+    await error.getByRole('button', { name: '再試行' }).click()
+    // The failed settings read replaces the week start message, so the second retry follows the failure.
+    const settingsError = page.getByRole('alert').filter({ hasText: '負荷データを読み込めませんでした。' })
+    await expect(settingsError).toBeVisible()
+    await expect(error).toBeHidden()
     await expect(page.getByTestId('team-capacity-table')).toBeHidden()
 
-    await error.getByRole('button', { name: '再試行' }).click()
+    await settingsError.getByRole('button', { name: '再試行' }).click()
     const table = page.getByTestId('team-capacity-table')
     await expect(table.getByTestId('team-capacity-row').filter({ hasText: 'Demo User' })).toContainText('10 / 40h')
-    await expect(error).toBeHidden()
+    await expect(settingsError).toBeHidden()
     expect(calendarReads).toBe(3)
     // After the settings are read again, the six weeks start on Sunday.
     expect(workloadReads.some((fromDate) => new Date(`${fromDate}T12:00:00Z`).getUTCDay() === 0)).toBe(true)
