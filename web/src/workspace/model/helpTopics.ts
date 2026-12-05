@@ -1,5 +1,5 @@
 import type { MessageKey } from '../../shared/i18n/i18n'
-import { createTeamRunHistoryPath, createTeamTimeTrackingPath, createTeamViewPath } from '../../shared/routing/paths'
+import { createMyTimePath, createTeamRunHistoryPath, createTeamTimeTrackingPath, createTeamViewPath } from '../../shared/routing/paths'
 import { settingsPanelPath } from './settingsSections'
 
 /** Base URL of the user guides on the repository's default branch. */
@@ -83,7 +83,7 @@ export function listHelpRoles({ teamId, softwareFactory }: HelpRoleOptions): Hel
       screens: [
         screen('home', '/home', 'home'),
         screen('tasks', team((id) => createTeamViewPath(id, 'tasks')), 'tasks'),
-        screen('time', team((id) => createTeamTimeTrackingPath(id)), 'time'),
+        screen('time', createMyTimePath(), 'time'),
         screen('ask', '/ask', 'ask'),
         screen('notifications', settingsPanelPath('notifications'), 'notifications'),
       ],

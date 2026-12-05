@@ -60,7 +60,7 @@ describe('Help by role', () => {
       expect(html).toContain(`id="help-role-${role}"`)
     }
     for (const route of [
-      '/home', '/teams/core%20team/tasks', '/teams/core%20team/timesheet', '/projects',
+      '/home', '/time', '/teams/core%20team/tasks', '/teams/core%20team/timesheet', '/projects',
       '/teams/core%20team/analytics',
       '/teams/core%20team/triage', '/settings#settings-members', '/settings/security',
       '/teams/core%20team/factory', '/teams/core%20team/factory/history',
@@ -74,6 +74,7 @@ describe('Help by role', () => {
     const html = renderHelp('ja')
     expect(html).not.toContain('href="/teams/')
     expect(html).toContain('href="/home"')
+    expect(html).toContain('href="/time"')
   })
 
   test('links six troubleshooting topics and every role guide to existing headings', () => {
