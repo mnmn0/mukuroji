@@ -6,6 +6,7 @@ import type { MessageKey } from '../ja'
 export const projectDocumentsTabMessages = {
   'projects.documentsTab.pending': 'Waiting in documents',
   'projects.documentsTab.actionItems': 'Open action items',
+  'projects.documentsTab.actionItemsLoading': 'Reading action items from the documents',
   'projects.documentsTab.decisions': 'Decisions recorded from documents',
   'projects.documentsTab.decisionsError': 'Decisions recorded from documents could not be loaded.',
   'projects.documentsTab.noOwner': 'No owner',

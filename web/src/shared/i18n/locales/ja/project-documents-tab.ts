@@ -4,6 +4,7 @@
 export const projectDocumentsTabMessages = {
   'projects.documentsTab.pending': '文書の中で止まっていること',
   'projects.documentsTab.actionItems': '未対応の宿題',
+  'projects.documentsTab.actionItemsLoading': '文書の宿題を読み込み中',
   'projects.documentsTab.decisions': '文書から記録した決定',
   'projects.documentsTab.decisionsError': '文書から記録した決定を読めませんでした。',
   'projects.documentsTab.noOwner': '担当なし',

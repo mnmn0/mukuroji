@@ -4,7 +4,10 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import { MemoryRouter } from 'react-router'
 import { documentSummaryFixtures } from '../src/documents/fixtures'
 import type { ProjectActionItem } from '../src/documents/model/projectActionItems'
-import { decisionPrefillFromSelection } from '../src/projects/model/projectDecisionForm'
+import { decisionPrefillFromSelection, toProjectDecisionEntryInput, toProjectDecisionFormValues } from '../src/projects/model/projectDecisionForm'
+import { listProjectTeams } from '../src/projects/model/projectTabs'
+import { projectDirectoryFixtures } from '../src/projects/fixtures'
+import { ProjectTeamChoice } from '../src/projects/ui/ProjectTeamChoice'
 import { ProjectDecisionCandidatesPanel } from '../src/projects/ui/ProjectDecisionCandidatesSection'
 import { ProjectDocumentsView, type ProjectDocumentsViewProps } from '../src/projects/ui/ProjectDocumentsView'
 import { createTranslator } from '../src/shared/i18n/i18n'
@@ -121,6 +124,13 @@ describe('documents tab', () => {
     expect(renderDocuments()).not.toContain('data-testid="project-documents-pending"')
   })
 
+  test('says action items are still being read once the Documents are listed', () => {
+    expect(renderDocuments({ actionItemsState: 'loading' })).toContain('data-testid="project-documents-action-items-loading"')
+    expect(renderDocuments({ actionItemsState: 'loading', documentsState: 'loading' }))
+      .not.toContain('data-testid="project-documents-action-items-loading"')
+    expect(renderDocuments()).not.toContain('data-testid="project-documents-action-items-loading"')
+  })
+
   test('marks overdue action items and offers a Work Item only to editors', () => {
     const html = renderDocuments({
       actionItems: [
@@ -187,5 +197,42 @@ describe('recording a decision from selected text', () => {
 
   test('falls back to the Document title without a selection', () => {
     expect(decisionPrefillFromSelection(undefined, '設計メモ')).toEqual({ title: '設計メモ' })
+  })
+})
+
+describe('choosing the Team of a Project tab', () => {
+  test('offers each Team that lists the Project when the link names none', () => {
+    const html = renderToStaticMarkup(
+      <MemoryRouter>
+        <ProjectTeamChoice
+          options={listProjectTeams(projectDirectoryFixtures, 'shared-launch')}
+          projectId="shared-launch"
+          t={t}
+          tab="records"
+        />
+      </MemoryRouter>,
+    )
+    expect(html).toContain('href="/projects/shared-launch/records?teamId=core-team"')
+    expect(html).toContain('href="/projects/shared-launch/records?teamId=design-team"')
+  })
+
+  test('says the Project was not found when no readable Team lists it', () => {
+    const html = renderToStaticMarkup(
+      <MemoryRouter>
+        <ProjectTeamChoice options={[]} projectId="missing" t={t} tab="documents" />
+      </MemoryRouter>,
+    )
+    expect(html).toContain(t('projects.tabs.notFound'))
+    expect(html).not.toContain('<a ')
+  })
+})
+
+describe('recording a decision from a candidate', () => {
+  test('keeps the suggested instant when the time is left as shown', () => {
+    const decidedAt = '2026-11-01T06:30:00.000Z'
+    const values = toProjectDecisionFormValues(undefined, { title: 't', content: 'c', decidedAt })
+    expect(toProjectDecisionEntryInput(values, 'project').decidedAt).toBe(decidedAt)
+    expect(toProjectDecisionEntryInput({ ...values, decidedAtLocal: '2026-10-31T10:00' }, 'project').decidedAt)
+      .not.toBe(decidedAt)
   })
 })

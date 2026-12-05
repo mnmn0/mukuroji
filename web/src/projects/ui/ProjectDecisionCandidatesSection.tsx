@@ -1,5 +1,6 @@
 import type { ProjectDecisionCandidate } from '@mukuroji/contracts'
 import { useState } from 'react'
+import { readAccessTokenSubject } from '../../auth/session'
 import type { MessageKey } from '../../shared/i18n/i18n'
 import { useDismissProjectDecisionCandidate } from '../mutations/useDismissProjectDecisionCandidate'
 import { useProjectDecisionCandidates } from '../queries/useProjectDecisionLog'
@@ -109,7 +110,7 @@ export function ProjectDecisionCandidatesPanel({
                       sources: [{ url: candidate.url, label: candidate.place ?? t(kindLabels[candidate.kind]) }],
                     })}
                     defaultProject={project}
-                    draftKey={`decision-candidate:${candidate.id}`}
+                    draftKey={`decision-candidate:${project.teamId}:${project.id}:${candidate.id}`}
                     label={t('projects.decisionLog.candidates.record')}
                     lockProject
                     origin="project"
@@ -160,6 +161,11 @@ export type ProjectDecisionCandidatesSectionProps = Omit<
   enabled: boolean
   /** Whether this session may change content at all, for example while online. */
   canMutate: boolean
+  /**
+   * Receives a failed dismiss with the token it was sent with, so an expired session can go to
+   * sign-in. The panel still shows the failure.
+   */
+  onSessionError?: (error: unknown, requestAccessToken: string) => void
 }
 
 /**
@@ -168,17 +174,26 @@ export type ProjectDecisionCandidatesSectionProps = Omit<
  * @param props - Session, Project, and formatting.
  * @returns The candidates section.
  */
-export function ProjectDecisionCandidatesSection({ enabled, canMutate, ...props }: ProjectDecisionCandidatesSectionProps) {
+export function ProjectDecisionCandidatesSection({ enabled, canMutate, onSessionError, ...props }: ProjectDecisionCandidatesSectionProps) {
   const { accessToken, project } = props
   const query = useProjectDecisionCandidates(accessToken, project.teamId, project.id, enabled)
   const dismiss = useDismissProjectDecisionCandidate({ accessToken, teamId: project.teamId, projectId: project.id })
   return (
     <ProjectDecisionCandidatesPanel
       {...props}
+      // A late answer from another account or Project must not mark this one's dismiss as failed.
+      key={`${readAccessTokenSubject(accessToken ?? '') ?? ''}:${project.teamId}:${project.id}`}
       canEdit={canMutate && query.data?.canEdit === true}
       hasLoadError={Boolean(query.error)}
       onReload={() => void query.mutate()}
-      onDismiss={(candidate) => dismiss(candidate.id)}
+      onDismiss={async (candidate) => {
+        try {
+          await dismiss(candidate.id)
+        } catch (error) {
+          if (accessToken) onSessionError?.(error, accessToken)
+          throw error
+        }
+      }}
       {...(query.data ? { candidates: query.data.candidates, truncated: query.data.truncated } : {})}
     />
   )

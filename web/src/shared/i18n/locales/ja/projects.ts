@@ -218,6 +218,8 @@ export const projectsMessages = {
   'projects.tabs.members': 'メンバーと権限',
   'projects.tabs.aria': 'プロジェクトのタブ',
   'projects.tabs.placeholder': 'このタブはまだ準備中です。',
+  'projects.tabs.chooseTeam': 'このリンクではどのチームのプロジェクトを開くか決まりません。チームを選んでください。',
+  'projects.tabs.notFound': 'このプロジェクトは見つかりませんでした。',
   'projects.overview.eyebrow': 'プロジェクト',
   'projects.overview.title': 'プロジェクト概要',
   'projects.overview.description': '健全性、マイルストーン、進捗、要員をひと目で確認します。',

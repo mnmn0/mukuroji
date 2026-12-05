@@ -220,6 +220,8 @@ export const projectsMessages = {
   'projects.tabs.members': 'Members and access',
   'projects.tabs.aria': 'Project tabs',
   'projects.tabs.placeholder': 'This tab is not ready yet.',
+  'projects.tabs.chooseTeam': "This link does not say which Team's Project to open. Choose a Team.",
+  'projects.tabs.notFound': 'This Project was not found.',
   'projects.overview.eyebrow': 'Project',
   'projects.overview.title': 'Project overview',
   'projects.overview.description': 'See health, milestones, progress, and people at a glance.',

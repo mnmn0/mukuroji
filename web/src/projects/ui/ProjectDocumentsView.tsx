@@ -110,6 +110,12 @@ export function ProjectDocumentsView({
         </div>
       ) : null}
 
+      {actionItemsState === 'loading' && documentsState === 'ready' && !hasPending ? (
+        <p className="text-sm text-fg-505967" data-testid="project-documents-action-items-loading" role="status">
+          {t('projects.documentsTab.actionItemsLoading')}
+        </p>
+      ) : null}
+
       {hasPending ? (
         <section
           aria-labelledby="project-documents-pending-title"

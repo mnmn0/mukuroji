@@ -9,6 +9,8 @@ import {
   type ChecklistWorkItemInput,
 } from '../model/checklistWorkItems'
 import { createDocumentOperationId } from '../model/document'
+import { readAccessTokenSubject } from '../../auth/session'
+import { onSessionDraftsDiscarded } from '../../auth/sessionDrafts'
 import { createMutationRequestRunner } from '../../shared/api/mutationHeaders'
 import { useChecklistWorkItemCreation } from './useChecklistWorkItemCreation'
 
@@ -44,6 +46,26 @@ function hasChecklistItem(blocks: readonly DocumentBlock[], source: ChecklistIte
     block.id === source.blockId && block.type === 'checklist' && block.items.some((item) => item.id === source.itemId))
 }
 
+/**
+ * Work Items created for a checklist item but not linked to it yet, by signed-in account and item.
+ *
+ * They live outside any component, so leaving the documents tab and coming back only links the
+ * Work Item made before instead of making another. Signing out drops them.
+ */
+const unlinkedWorkItems = new Map<string, string>()
+onSessionDraftsDiscarded(() => unlinkedWorkItems.clear())
+
+/**
+ * Names a checklist item for one signed-in account.
+ *
+ * @param accessToken - Workspace API token.
+ * @param source - Checklist item.
+ * @returns The key of the item's unlinked Work Item.
+ */
+function unlinkedKey(accessToken: string, source: ChecklistItemSource) {
+  return JSON.stringify([readAccessTokenSubject(accessToken) ?? accessToken, createDocumentWorkItemSourceKey(source)])
+}
+
 /** Options of {@link useActionItemWorkItemCreation}. */
 export type UseActionItemWorkItemCreationOptions = {
   /** Workspace API token. */
@@ -58,7 +80,8 @@ export type UseActionItemWorkItemCreationOptions = {
  *
  * The Document is read again before linking, so the link applies to its latest revision. When
  * the item was already linked by someone else, the new Work Item is not linked over it. A Work
- * Item created but not linked is remembered for its item, so the next attempt only links it.
+ * Item created but not linked is remembered for its item and account beyond this screen, so the
+ * next attempt only links it.
  *
  * @param options - API token and the Document client ID.
  * @returns The create action.
@@ -66,8 +89,7 @@ export type UseActionItemWorkItemCreationOptions = {
 export function useActionItemWorkItemCreation({ accessToken, clientId }: UseActionItemWorkItemCreationOptions) {
   const { createWorkItem } = useChecklistWorkItemCreation({ accessToken, errorMessage: 'create' })
   const [mutationRunner] = useState(createMutationRequestRunner)
-  const [unlinked] = useState(() => new Map<string, string>())
-  // The Map is kept across renders; this count changes with it, so the dialog rerenders into its
+  // The Map is outside React; this count changes with it, so the dialog rerenders into its
   // link-only mode as soon as a Work Item is created but not linked.
   const [, setUnlinkedVersion] = useState(0)
 
@@ -78,7 +100,7 @@ export function useActionItemWorkItemCreation({ accessToken, clientId }: UseActi
    * @param workItemId - Created Work Item.
    */
   const rememberUnlinked = (key: string, workItemId: string) => {
-    unlinked.set(key, workItemId)
+    unlinkedWorkItems.set(key, workItemId)
     setUnlinkedVersion((version) => version + 1)
   }
 
@@ -88,7 +110,7 @@ export function useActionItemWorkItemCreation({ accessToken, clientId }: UseActi
    * @param key - Checklist item key.
    */
   const forgetUnlinked = (key: string) => {
-    if (unlinked.delete(key)) setUnlinkedVersion((version) => version + 1)
+    if (unlinkedWorkItems.delete(key)) setUnlinkedVersion((version) => version + 1)
   }
 
   /**
@@ -101,8 +123,8 @@ export function useActionItemWorkItemCreation({ accessToken, clientId }: UseActi
    */
   const createFromActionItem = async (source: ChecklistItemSource, input: ChecklistWorkItemInput): Promise<string> => {
     if (!accessToken) throw new ActionItemWorkItemError('create')
-    const key = createDocumentWorkItemSourceKey(source)
-    let workItemId = unlinked.get(key)
+    const key = unlinkedKey(accessToken, source)
+    let workItemId = unlinkedWorkItems.get(key)
     if (!workItemId) {
       const current = await getDocument(accessToken, source.documentId).catch(() => {
         throw new ActionItemWorkItemError('create')
@@ -125,6 +147,11 @@ export function useActionItemWorkItemCreation({ accessToken, clientId }: UseActi
         forgetUnlinked(key)
         throw new ActionItemWorkItemError('already-linked')
       }
+      // The item may have been removed since the Work Item was made; the Work Item is kept for
+      // the next attempt rather than linked to an item that no longer shows it.
+      if (!existing && ((latest.kind !== 'page' && latest.kind !== 'template') || !hasChecklistItem(latest.blocks, source))) {
+        throw new ActionItemWorkItemError('item-gone')
+      }
       if (!existing) {
         const operations = [{
           operationId: createDocumentOperationId(),
@@ -132,7 +159,7 @@ export function useActionItemWorkItemCreation({ accessToken, clientId }: UseActi
           type: 'upsert-relation' as const,
         }]
         await mutationRunner.run(
-          `action-item:link:${key}`,
+          `action-item:link:${createDocumentWorkItemSourceKey(source)}`,
           linkedWorkItemId,
           (context) => applyDocumentOperations(
             accessToken,
@@ -156,7 +183,8 @@ export function useActionItemWorkItemCreation({ accessToken, clientId }: UseActi
    * @param source - Checklist item.
    * @returns Whether only the link remains.
    */
-  const isLinkPending = (source: ChecklistItemSource) => unlinked.has(createDocumentWorkItemSourceKey(source))
+  const isLinkPending = (source: ChecklistItemSource) =>
+    accessToken !== undefined && unlinkedWorkItems.has(unlinkedKey(accessToken, source))
 
   return { createFromActionItem, isLinkPending }
 }

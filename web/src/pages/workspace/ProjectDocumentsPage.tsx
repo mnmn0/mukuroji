@@ -10,10 +10,11 @@ import { useProjectPageCreation } from '../../documents/mutations/useProjectPage
 import { useProjectActionItems } from '../../documents/queries/useProjectActionItems'
 import { useProjectDocuments } from '../../documents/queries/useProjectDocuments'
 import { ChecklistWorkItemDialog } from '../../documents/ui/ChecklistWorkItemDialog'
-import { resolveProjectTabsTarget } from '../../projects/model/projectTabs'
+import { listProjectTeams, resolveProjectTabsTarget } from '../../projects/model/projectTabs'
 import { useProjectDecisionLog } from '../../projects/queries/useProjectDecisionLog'
 import { useProjectMembers } from '../../projects/queries/useProjectMembers'
 import { ProjectDocumentsView } from '../../projects/ui/ProjectDocumentsView'
+import { ProjectTeamChoice } from '../../projects/ui/ProjectTeamChoice'
 import { createTranslator, type MessageKey } from '../../shared/i18n/i18n'
 import { createDocumentPath, createWorkItemSearchPath } from '../../shared/routing/paths'
 import { WorkspaceRouteContent } from '../../workspace/ui/WorkspaceRoute'
@@ -185,7 +186,14 @@ export function ProjectDocumentsPage() {
               />
             ) : null}
           </>
-        ) : null}
+        ) : (
+          <ProjectTeamChoice
+            options={listProjectTeams(workspace.teams, projectId)}
+            projectId={projectId}
+            t={t}
+            tab="documents"
+          />
+        )}
       </div>
     </WorkspaceRouteContent>
   )

@@ -4016,19 +4016,51 @@ test.describe('authenticated task page', () => {
     await expect(pending.getByTestId('project-documents-action-item')).toContainText('Confirm rollout owner')
     await expect(page.getByTestId('project-documents-row')).toContainText('Refero 定例')
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390)
+    let issueCreates = 0
+    await page.route(/.*\/api\/teams\/core-team\/issues$/, async (route) => {
+      if (route.request().method() === 'POST') issueCreates += 1
+      await route.fallback()
+    })
+    let linkAttempts = 0
+    await page.route(/.*\/api\/documents\/refero-weekly\/operations$/, async (route) => {
+      linkAttempts += 1
+      if (linkAttempts === 1) {
+        await route.fulfill({ status: 503, json: { code: 'Unavailable' } })
+        return
+      }
+      await route.fallback()
+    })
     await pending.getByTestId('project-documents-make-work-item').click()
-    await expect(page.getByRole('dialog')).toBeVisible()
+    const dialog = page.getByRole('dialog')
+    await expect(dialog).toBeVisible()
+    await dialog.getByRole('button', { name: '作成', exact: true }).click()
+    await expect(dialog.getByRole('alert')).toContainText('リンクに失敗しました')
+    expect(issueCreates).toBe(1)
+
+    // Leaving the tab and coming back only links the Work Item made before.
+    await dialog.getByRole('button', { name: 'キャンセル' }).click()
+    await page.getByTestId('project-tab-records').click()
+    await page.getByTestId('project-tab-documents').click()
+    await pending.getByTestId('project-documents-make-work-item').click()
+    await expect(dialog).toContainText('項目へのリンクだけをやり直します')
+    await dialog.getByRole('button', { name: 'リンクをやり直す' }).click()
+    await expect.poll(() => linkAttempts).toBe(2)
+    expect(issueCreates).toBe(1)
   })
 
   test('Issue #871: teamId のない記録タブを開け、メンバーを読めないと知らせ、決定ログに記録した候補を消す', async ({ page }) => {
     await page.route(/.*\/api\/teams\/core-team\/projects\/refero\/raid-log$/, async (route) => {
       await route.fulfill({ json: { teamId: 'core-team', projectId: 'refero', entries: [], viewer: { canEdit: true } } })
     })
-    let recorded = false
+    // Like the server, a candidate drops out only once a saved decision names its URL as a source.
+    const savedSourceUrls: string[] = []
+    let saves = 0
+    let candidateReads = 0
     await page.route(/.*\/api\/teams\/core-team\/projects\/refero\/decision-log(?:\/entries)?$/, async (route) => {
       if (route.request().method() === 'POST') {
-        recorded = true
-        const body: { entry: object } = route.request().postDataJSON()
+        const body: { entry: { sources?: { url: string }[] } } = route.request().postDataJSON()
+        savedSourceUrls.push(...(body.entry.sources ?? []).map((source) => source.url))
+        saves += 1
         await route.fulfill({
           status: 201,
           json: {
@@ -4036,7 +4068,7 @@ test.describe('authenticated task page', () => {
             projectId: 'refero',
             entry: {
               ...body.entry,
-              id: 'decision-1',
+              id: `decision-${saves}`,
               recordedByMemberId: 'demo@example.com',
               revision: 1,
               createdAt: '2026-06-10T00:00:00.000Z',
@@ -4049,13 +4081,15 @@ test.describe('authenticated task page', () => {
       await route.fulfill({ json: { teamId: 'core-team', projectId: 'refero', entries: [], viewer: { canEdit: true } } })
     })
     await page.route(/.*\/api\/teams\/core-team\/projects\/refero\/decision-candidates$/, async (route) => {
+      candidateReads += 1
+      const candidateUrl = 'https://acme.slack.com/archives/C1/p1'
       await route.fulfill({
         json: {
           teamId: 'core-team',
           projectId: 'refero',
           canEdit: true,
           truncated: false,
-          candidates: recorded ? [] : [{
+          candidates: savedSourceUrls.includes(candidateUrl) ? [] : [{
             id: 'cand-slack-1',
             kind: 'slack-message',
             title: 'リリースは 7 月 1 日に決定しました',
@@ -4086,11 +4120,24 @@ test.describe('authenticated task page', () => {
     await expect(membersError).toHaveCount(0)
 
     const log = page.getByTestId('project-decision-log')
+    // Saved without the candidate's URL, the candidate is read again and stays.
+    await log.getByTestId('project-decision-log-add').click()
+    await log.getByLabel('決定の要約').fill('別の決定')
+    await log.getByLabel('決めた内容').fill('出典なし')
+    const readsBeforeUnrelated = candidateReads
+    await log.getByRole('button', { name: '保存', exact: true }).click()
+    await expect.poll(() => saves).toBe(1)
+    await expect.poll(() => candidateReads).toBeGreaterThan(readsBeforeUnrelated)
+    await expect(candidates.getByTestId('project-decision-candidate')).toHaveCount(1)
+
+    // Saved with the candidate's URL as a source, the candidate drops out.
     await log.getByTestId('project-decision-log-add').click()
     await log.getByLabel('決定の要約').fill('リリースは 7 月 1 日')
     await log.getByLabel('決めた内容').fill('Slack で決まった')
+    await log.getByRole('button', { name: '出典を追加' }).click()
+    await log.getByLabel('URL', { exact: true }).fill('https://acme.slack.com/archives/C1/p1')
     await log.getByRole('button', { name: '保存', exact: true }).click()
-    await expect.poll(() => recorded).toBe(true)
+    await expect.poll(() => saves).toBe(2)
     await expect(candidates.getByTestId('project-decision-candidate')).toHaveCount(0)
   })
 

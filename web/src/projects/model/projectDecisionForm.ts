@@ -109,6 +109,11 @@ export function toProjectDecisionFormValues(
     deciderMemberIds: [],
     deciderNote: '',
     decidedAtLocal: toDateTimeLocalValue(prefill.decidedAt ? new Date(prefill.decidedAt) : now),
+    // A suggested time is kept as given unless edited, since two instants can share one local
+    // value when clocks go back.
+    ...(prefill.decidedAt
+      ? { originalDecidedAt: prefill.decidedAt, originalDecidedAtLocal: toDateTimeLocalValue(new Date(prefill.decidedAt)) }
+      : {}),
     relatedWorkItemIds: prefill.relatedWorkItemIds ?? [],
     sources: prefill.sources ?? [],
     status: 'active',
