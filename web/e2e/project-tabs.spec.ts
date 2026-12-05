@@ -82,10 +82,11 @@ test('Issue #872: the members tab warns about a sole manager and shows guest acc
       json: {
         projectId: 'refero',
         members: [
-          { id: 'sato@example.com', email: 'sato@example.com', name: '佐藤 花子', role: 'manager', updatedAt: '2026-11-01T00:00:00.000Z', workspaceStatus: 'active', workspaceRole: 'member' },
+          { id: 'tanaka@example.com', email: 'tanaka@example.com', name: '田中 一郎', role: 'manager', updatedAt: '2026-11-01T00:00:00.000Z', workspaceStatus: 'active', workspaceRole: 'member' },
+          { id: 'sato@example.com', email: 'sato@example.com', name: '佐藤 花子', role: 'member', updatedAt: '2026-11-01T00:00:00.000Z', workspaceStatus: 'active', workspaceRole: 'member' },
           { id: 'partner@example.net', email: 'partner@example.net', name: '外部 パートナー', role: 'viewer', updatedAt: '2026-11-01T00:00:00.000Z', workspaceStatus: 'active', workspaceRole: 'guest', accessExpiresAt: '2099-12-31T00:00:00.000Z' },
         ],
-        // The signed-in user has no manager row here; the server grants management (an Enterprise role).
+        // The signed-in 佐藤 is only a member here; the server grants management (an Enterprise role).
         viewerCanManage: true,
       },
     })
@@ -95,8 +96,10 @@ test('Issue #872: the members tab warns about a sole manager and shows guest acc
   })
   await page.goto('/projects/refero/members?teamId=core-team')
 
-  await expect(page.getByTestId('permissions-sole-manager')).toContainText('マネージャーは 佐藤 花子 の 1 人だけです。')
+  await expect(page.getByTestId('permissions-sole-manager')).toContainText('マネージャーは 田中 一郎 の 1 人だけです。')
+  // Management follows `viewerCanManage`, not a manager row of the signed-in user.
   await expect(page.locator('#permissions-user-search')).toBeVisible()
+  await expect(page.getByTestId('permission-role-select-sato-example-com')).toBeEnabled()
   // A link without the Team still opens when only one Team lists the Project.
   await page.goto('/projects/refero/members')
   await expect(page.getByTestId('permissions-sole-manager')).toBeVisible()
@@ -157,7 +160,7 @@ test('Issue #872: the members tab retries a failed member-candidate search', asy
       await route.fulfill({ status: 500, json: { message: 'Directory is unavailable.' } })
       return
     }
-    await route.fulfill({ json: { users: [{ id: 'kato@example.com', username: 'kato', email: 'kato@example.com', name: '加藤 次郎' }] } })
+    await route.fulfill({ json: { users: [{ id: 'kato@example.com', username: 'kato', email: 'kato@example.com', name: '加藤 次郎', workspaceStatus: 'active' }] } })
   })
   await page.goto('/projects/refero/members?teamId=core-team')
 
@@ -167,6 +170,9 @@ test('Issue #872: the members tab retries a failed member-candidate search', asy
   await page.getByTestId('permissions-retry-users').click()
   await expect(page.getByTestId('permissions-users-error')).toHaveCount(0)
   await expect(page.getByTestId('permissions-retry-users')).toHaveCount(0)
+  // The search recovered: the candidate can be picked.
+  await expect(page.getByTestId('permissions-user-select').getByRole('option', { name: '加藤 次郎 / kato@example.com' })).toHaveCount(1)
+  await expect(page.getByTestId('permissions-user-select')).toHaveValue('kato@example.com')
 })
 
 test('Issue #872: the members tab tells a Project viewer that only members see the list', async ({ page }) => {
@@ -178,4 +184,51 @@ test('Issue #872: the members tab tells a Project viewer that only members see t
 
   await expect(page.getByTestId('permissions-load-error')).toContainText('この Project のメンバーとマネージャーだけが見られます。')
   await expect(page.getByTestId('permissions-load-error').getByRole('button')).toHaveCount(0)
+})
+
+test('Issue #872: the members tab keeps the list and offers a reload when reloading it fails', async ({ page }) => {
+  await prepareProjectTabs(page)
+  let requests = 0
+  await page.route(/.*\/api\/projects\/refero\/members(?:\?.*)?$/, async (route) => {
+    requests += 1
+    if (requests === 2) {
+      await route.fulfill({ status: 500, json: { message: 'Project data is unavailable.' } })
+      return
+    }
+    await route.fulfill({
+      json: {
+        projectId: 'refero',
+        members: [
+          { id: 'sato@example.com', email: 'sato@example.com', name: '佐藤 花子', role: 'manager', updatedAt: '2026-11-01T00:00:00.000Z', workspaceStatus: 'active', workspaceRole: 'member' },
+          { id: 'tanaka@example.com', email: 'tanaka@example.com', name: '田中 一郎', role: 'member', updatedAt: '2026-11-01T00:00:00.000Z', workspaceStatus: 'active', workspaceRole: 'member' },
+        ],
+        viewerCanManage: true,
+      },
+    })
+  })
+  await page.route(/.*\/api\/projects\/refero\/members\/[^/?]+$/, async (route) => {
+    await route.fulfill({ json: { member: { id: 'tanaka@example.com', email: 'tanaka@example.com', role: 'viewer', updatedAt: '2026-11-02T00:00:00.000Z' } } })
+  })
+  await page.route(/.*\/api\/projects\/refero\/users(?:\?.*)?$/, async (route) => {
+    await route.fulfill({ json: { users: [] } })
+  })
+  await page.goto('/projects/refero/members?teamId=core-team')
+
+  await page.getByTestId('permission-role-select-tanaka-example-com').selectOption('viewer')
+  const reloadError = page.getByTestId('permissions-reload-error')
+  await expect(reloadError).toContainText('メンバーの最新の状態を読み込めませんでした。')
+  await expect(page.getByTestId('permission-member-row-tanaka-example-com')).toBeVisible()
+  await reloadError.getByRole('button', { name: '再読み込み' }).click()
+  await expect(reloadError).toHaveCount(0)
+})
+
+test('Issue #872: a Project tab whose link names no single Project links to the Project list', async ({ page }) => {
+  await prepareProjectTabs(page)
+  await page.goto('/projects/missing-project/members')
+
+  const notice = page.getByTestId('project-tab-target-missing')
+  await expect(notice).toContainText('このリンクからはプロジェクトを特定できません。')
+  await expect(notice.getByRole('link', { name: 'プロジェクト一覧を開く' })).toHaveAttribute('href', '/projects')
+  await page.goto('/projects/missing-project/budget')
+  await expect(page.getByTestId('project-tab-target-missing')).toBeVisible()
 })

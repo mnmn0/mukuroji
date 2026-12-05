@@ -127,6 +127,47 @@ describe('Project budget report', () => {
     expect(html).toContain('終了日のないタスクの予定工数 4:00')
   })
 
+  test('says within the baseline effort, not the budget, when no budget is set (#872)', () => {
+    const ev = projectBudgetReportFixture.earnedValue
+    if (!ev) throw new Error('fixture needs earned value')
+    const report = {
+      ...projectBudgetReportFixture,
+      budget: null,
+      earnedValue: {
+        ...ev,
+        budgetAtCompletionMinutes: 600,
+        plannedValueMinutes: 300,
+        earnedValueMinutes: 300,
+        actualMinutes: 300,
+        scheduleVarianceMinutes: 0,
+        costVarianceMinutes: 0,
+        schedulePerformanceIndex: 1,
+        costPerformanceIndex: 1,
+        estimateAtCompletionMinutes: 600,
+        estimateToCompleteMinutes: 300,
+        varianceAtCompletionMinutes: 0,
+        money: undefined,
+      },
+    }
+    expect(describeProjectBudgetOutlook(report)).toMatchObject({ cost: { kind: 'within', basis: 'effort' } })
+    const html = renderToStaticMarkup(
+      <ProjectBudgetReportPanel
+        budgetEditPath="/teams/core-team/timesheet?view=report"
+        locale="ja"
+        range={{ from: '2026-11-02', to: '2026-11-29' }}
+        renderLink={(path, children) => <a href={path}>{children}</a>}
+        report={report}
+        t={createTranslator('ja')}
+        onChangeRange={() => undefined}
+        onExport={() => undefined}
+        onRetry={() => undefined}
+      />,
+    )
+
+    expect(html).toContain('このままいくと、ベースラインの工数内で予定どおりに終わります。')
+    expect(html).not.toContain('予算内')
+  })
+
   test('does not call the schedule on track when SPI is unknown', () => {
     const ev = projectBudgetReportFixture.earnedValue
     if (!ev) throw new Error('fixture needs earned value')

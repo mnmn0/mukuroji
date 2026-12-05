@@ -1,7 +1,12 @@
 import { describe, expect, test } from 'bun:test'
 import { renderToStaticMarkup } from 'react-dom/server'
 import type { ProjectMember } from '../src/projects/api'
-import { findSoleProjectManager, resolveProjectMemberAccessEnd } from '../src/projects/model/projectMemberNotices'
+import {
+  findNextProjectMemberAccessChange,
+  findSoleProjectManager,
+  resolveProjectMemberAccessEnd,
+  resolveProjectMemberLastAccessDay,
+} from '../src/projects/model/projectMemberNotices'
 import { ProjectPermissionsPanel } from '../src/projects/ui/ProjectPermissionsPanel'
 import { createTranslator } from '../src/shared/i18n/i18n'
 
@@ -60,5 +65,73 @@ describe('Project member notices', () => {
     expect(html).toContain('マネージャーは 佐藤 花子 の 1 人だけです。')
     expect(html).toContain('ゲスト')
     expect(html).toContain('まで利用可')
+  })
+
+  test('finds when an access badge changes next: the warning start, then the end', () => {
+    expect(findNextProjectMemberAccessChange([member({ id: 'a' })], now)).toBeUndefined()
+    // Ends in 20 days: the warning starts in 6 days.
+    expect(findNextProjectMemberAccessChange([
+      member({ id: 'a', accessExpiresAt: '2026-12-23T00:00:00.000Z' }),
+      member({ id: 'b', accessExpiresAt: '2026-12-01T00:00:00.000Z' }),
+    ], now)).toBe(Date.parse('2026-12-09T00:00:00.000Z'))
+    // Already warning: the next change is the end itself.
+    expect(findNextProjectMemberAccessChange([member({ id: 'a', accessExpiresAt: '2026-12-10T00:00:00.000Z' })], now))
+      .toBe(Date.parse('2026-12-10T00:00:00.000Z'))
+  })
+
+  test('shows the last usable day, not the day access ends', () => {
+    const end = new Date(2026, 11, 11)
+    const lastDay = resolveProjectMemberLastAccessDay(end.toISOString())
+    expect([lastDay.getFullYear(), lastDay.getMonth(), lastDay.getDate()]).toEqual([2026, 11, 10])
+    const html = renderToStaticMarkup(
+      <ProjectPermissionsPanel
+        locale="ja"
+        members={[member({ id: 'partner@example.net', workspaceRole: 'guest', accessExpiresAt: end.toISOString() })]}
+        now={new Date(2026, 11, 1)}
+        projectId="refero"
+        projectName="Refero"
+        t={createTranslator('ja')}
+        userQuery=""
+        users={[]}
+      />,
+    )
+    expect(html).toContain(`${new Date(2026, 11, 10).toLocaleDateString('ja')} まで利用可`)
+  })
+
+  test('shows a deactivated member as stopped, never as usable until a date', () => {
+    const html = renderToStaticMarkup(
+      <ProjectPermissionsPanel
+        locale="ja"
+        members={[member({ id: 'partner@example.net', workspaceStatus: 'deactivated', accessExpiresAt: '2026-12-31T00:00:00.000Z' })]}
+        now={now}
+        projectId="refero"
+        projectName="Refero"
+        t={createTranslator('ja')}
+        userQuery=""
+        users={[]}
+      />,
+    )
+    expect(html).toContain('利用停止')
+    expect(html).not.toContain('まで利用可')
+  })
+
+  test('keeps the members and offers a reload when reloading them failed', () => {
+    const html = renderToStaticMarkup(
+      <ProjectPermissionsPanel
+        locale="ja"
+        members={[member({ id: 'sato@example.com', name: '佐藤 花子' })]}
+        now={now}
+        projectId="refero"
+        projectName="Refero"
+        reloadErrorMessage="メンバーの最新の状態を読み込めませんでした。"
+        t={createTranslator('ja')}
+        userQuery=""
+        users={[]}
+        onRetryLoad={() => undefined}
+      />,
+    )
+    expect(html).toContain('permissions-reload-error')
+    expect(html).toContain('再読み込み')
+    expect(html).toContain('佐藤 花子')
   })
 })
