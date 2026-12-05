@@ -299,8 +299,8 @@ const expectedWorkflowConfiguration = {
   REQUEST_RATE_LIMIT_PER_HOUR: base64(ref('RequestRateLimitPerHour')),
   REQUEST_TOKEN_HASH_SECRET: base64(ref('RequestTokenHashSecret')),
   SLACK_INGEST_QUEUE_URL: base64(ref('SlackIngestQueue0C5702B8')),
-  TRIAGE_OWNER_ACTIVITY_INDEX_NAME: base64('triage-owner-activity-index'),
-  TRIAGE_TEAM_ACTIVITY_INDEX_NAME: base64('triage-team-activity-index'),
+  TRIAGE_OWNER_QUEUE_INDEX_NAME: base64('triage-owner-queue-index'),
+  TRIAGE_TEAM_QUEUE_INDEX_NAME: base64('triage-team-queue-index'),
   TRIAGE_WAKE_INDEX_NAME: base64('triage-wake-index'),
   WEBHOOK_DELIVERY_QUEUE_URL: base64(
     ref('WebhookDeliveryQueue2A244492'),

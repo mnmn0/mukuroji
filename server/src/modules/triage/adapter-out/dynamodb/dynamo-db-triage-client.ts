@@ -95,11 +95,11 @@ import {
 import type { TriageAuditOutboxConfiguration } from './triage-audit-events'
 import { loadServerConfig } from '../../../../infrastructure/config/server-config'
 
-/** Default Team activity GSI name. */
-export const TRIAGE_TEAM_ACTIVITY_INDEX_NAME = 'triage-team-activity-index'
+/** Default Team queue GSI name. */
+export const TRIAGE_TEAM_QUEUE_INDEX_NAME = 'triage-team-queue-index'
 
-/** Default owner activity GSI name. */
-export const TRIAGE_OWNER_ACTIVITY_INDEX_NAME = 'triage-owner-activity-index'
+/** Default owner queue GSI name. */
+export const TRIAGE_OWNER_QUEUE_INDEX_NAME = 'triage-owner-queue-index'
 
 /** Maximum number of GSI pages inspected to fill one filtered queue page. */
 const TRIAGE_QUEUE_QUERY_PAGE_LIMIT = 20
@@ -118,9 +118,9 @@ export type TriageCanonicalWorkItemReader = (
 export type DynamoDbTriageClientOptions = {
   /** Request Intake table name. */
   tableName?: string
-  /** Required Team activity GSI name. */
+  /** Required Team queue GSI name. */
   teamIndexName?: string
-  /** Required owner activity GSI name. */
+  /** Required owner queue GSI name. */
   ownerIndexName?: string
   /** Immutable audit event outbox table name. */
   auditTableName?: string
@@ -268,10 +268,10 @@ export class DynamoDbTriageClient implements TriageClient {
   /** Request Intake table name. */
   private readonly tableName: string
 
-  /** Required Team activity GSI name. */
+  /** Required Team queue GSI name. */
   private readonly teamIndexName: string
 
-  /** Required owner activity GSI name. */
+  /** Required owner queue GSI name. */
   private readonly ownerIndexName: string
 
   /** Immutable assignment audit outbox configuration. */
@@ -342,14 +342,14 @@ export class DynamoDbTriageClient implements TriageClient {
       1_000,
     )
     this.teamIndexName = requireText(
-      options.teamIndexName ?? readEnvironment('TRIAGE_TEAM_ACTIVITY_INDEX_NAME') ??
-        TRIAGE_TEAM_ACTIVITY_INDEX_NAME,
+      options.teamIndexName ?? readEnvironment('TRIAGE_TEAM_QUEUE_INDEX_NAME') ??
+        TRIAGE_TEAM_QUEUE_INDEX_NAME,
       'Triage Team index name',
       255,
     )
     this.ownerIndexName = requireText(
-      options.ownerIndexName ?? readEnvironment('TRIAGE_OWNER_ACTIVITY_INDEX_NAME') ??
-        TRIAGE_OWNER_ACTIVITY_INDEX_NAME,
+      options.ownerIndexName ?? readEnvironment('TRIAGE_OWNER_QUEUE_INDEX_NAME') ??
+        TRIAGE_OWNER_QUEUE_INDEX_NAME,
       'Triage owner index name',
       255,
     )
@@ -387,10 +387,10 @@ export class DynamoDbTriageClient implements TriageClient {
     this.id = options.id ?? (() => `triage_${randomUUID().replaceAll('-', '')}`)
   }
 
-  /** Lists a Team queue through sparse activity indexes.
+  /** Lists a Team queue through sparse deadline-ordered queue indexes.
    *
-   * Owner-filtered queues read the owner activity index and all other queues read the Team
-   * activity index. Cursors are authenticated against that index and the filter scope before
+   * Owner-filtered queues read the owner queue index and all other queues read the Team
+   * queue index. Cursors are authenticated against that index and the filter scope before
    * DynamoDB is read.
    *
    * @param workspaceId The owning Workspace ID.
@@ -1866,7 +1866,7 @@ export class DynamoDbTriageClient implements TriageClient {
     }
   }
 
-  /** Queries an activity index and strongly reads matching base rows.
+  /** Queries a queue index in deadline order and strongly reads matching base rows.
    *
    * @param workspaceId The owning Workspace ID.
    * @param teamId The Team queue ID.
@@ -1903,7 +1903,7 @@ export class DynamoDbTriageClient implements TriageClient {
         KeyConditionExpression: `${partitionAttribute} = :partitionKey`,
         ExpressionAttributeValues: { ':partitionKey': partitionValue },
         Limit: Math.max(1, limit - entries.length),
-        ScanIndexForward: false,
+        ScanIndexForward: true,
         ...(exclusiveStartKey ? { ExclusiveStartKey: exclusiveStartKey } : {}),
       }))
       pages += 1
