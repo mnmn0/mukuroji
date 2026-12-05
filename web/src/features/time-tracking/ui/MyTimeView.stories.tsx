@@ -80,6 +80,26 @@ const meta = {
       'dev-team': { billing: '請求基盤', payments: '決済' },
       'core-team': { refero: 'Refero' },
     },
+    questionReads: {
+      'dev-team': {
+        status: 'loaded',
+        forms: [{
+          teamId: 'dev-team',
+          projectId: 'billing',
+          version: 1,
+          effectiveFromWeek: days[0] ?? '',
+          fields: [
+            { fieldId: 'risk', label: '今週のリスク', kind: 'select', required: false, options: ['低', '中', '高'] },
+            { fieldId: 'demo', label: 'デモできる状態ですか', kind: 'yes-no', required: false },
+            { fieldId: 'memo', label: 'マネージャーへの連絡', kind: 'long-text', required: false },
+          ],
+          autoItems: [],
+          updatedAt: '2026-11-30T00:00:00.000Z',
+          updatedBy: 'manager',
+        }],
+      },
+      'core-team': { status: 'loaded', forms: [] },
+    },
     workItemOptions: {
       'dev-team': [{ id: 'invoice-pdf', title: '請求書 PDF の文字化けを直す' }, { id: 'monthly-report', title: '月次レポートの集計を速くする' }],
       'core-team': [{ id: 'onboarding', title: 'オンボーディングの手順を減らす' }],

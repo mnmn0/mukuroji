@@ -2,9 +2,11 @@ import type {
   MyTimesheetSubmitEntry,
   SubmitWeeklyReportRequest,
   WeeklyReportItemView,
+  WeeklyReportProjectAnswersInput,
   WeeklyReportSubmission,
 } from '@mukuroji/contracts'
 import type { MyWeek } from './myWeek'
+import { checkMyWeekAnswers, sameProjectAnswers, type MyWeekAnswerDrafts, type MyWeekQuestionReads } from './myWeekQuestions'
 import {
   toSubmitWeeklyReportRequest,
   type PersonalWeeklyReport,
@@ -33,6 +35,23 @@ export type MyWeekSubmissionPlan = {
    * could not be read, so how many wait is not known.
    */
   unconfirmedCandidates: number | undefined
+  /** Projects whose answers are missing or do not fit their questions; their Team's report waits. */
+  answerProblems: Array<{
+    /** Team of the Project. */
+    teamId: string
+    /** Project whose answers need fixing. */
+    projectId: string
+    /** Problem, from the shared contract check. */
+    message: string
+  }>
+}
+
+/** The questions of the week and the answers typed so far, sent with each Team's report. */
+export type MyWeekQuestionsInput = {
+  /** Questions per Team; undefined while they load. */
+  reads: MyWeekQuestionReads | undefined
+  /** Answers as typed. */
+  drafts: MyWeekAnswerDrafts
 }
 
 /** Outcome of submitting a weekly report to one Team. */
@@ -86,14 +105,22 @@ export type MyWeekSubmitOutcome = {
  * @param week - The member's week.
  * @param notes - Notes as the member wrote them.
  * @param revisions - Saved draft revision the notes were edited from, per Team.
+ * @param questions - Project questions and answers; without it, reports carry no answers.
  * @returns What to send.
  */
 export function planMyWeekSubmission(
   week: MyWeek,
   notes: PersonalWeeklyReportNotes,
   revisions: Readonly<Record<string, number>>,
+  questions?: MyWeekQuestionsInput,
 ): MyWeekSubmissionPlan {
-  const plan: MyWeekSubmissionPlan = { entries: [], reports: [], unreadTeamIds: [], unconfirmedCandidates: week.candidates.loaded ? week.candidates.items.length : undefined }
+  const plan: MyWeekSubmissionPlan = {
+    entries: [],
+    reports: [],
+    unreadTeamIds: [],
+    unconfirmedCandidates: week.candidates.loaded ? week.candidates.items.length : undefined,
+    answerProblems: [],
+  }
   for (const team of week.teams) {
     if (!team.canRecordTime) continue
     plan.entries.push(...team.pendingEntries.map((entry) => ({
@@ -106,11 +133,33 @@ export function planMyWeekSubmission(
       continue
     }
     const stored = team.report.report
-    const request = toSubmitWeeklyReportRequest(team.facts, notes, {
+    const base = toSubmitWeeklyReportRequest(team.facts, notes, {
       timeIsPartial: false,
       expectedSubmissionCount: stored.submissionCount,
       expectedRevision: revisions[team.teamId] ?? stored.draft?.revision ?? 0,
     })
+    let request: SubmitWeeklyReportRequest = base
+    if (questions) {
+      const read = questions.reads?.[team.teamId]
+      // A report sent before its questions are known would leave them unanswered.
+      if (read?.status !== 'loaded') {
+        if (read?.status === 'failed') plan.unreadTeamIds.push(team.teamId)
+        continue
+      }
+      const projectAnswers: WeeklyReportProjectAnswersInput[] = []
+      let ready = true
+      for (const form of read.forms) {
+        const check = checkMyWeekAnswers(team.teamId, form, questions.drafts, stored.submission?.projectAnswers, stored.submissionCount)
+        if (!check.ok) {
+          plan.answerProblems.push({ teamId: team.teamId, projectId: form.projectId, message: check.message })
+          ready = false
+        } else if (check.input) {
+          projectAnswers.push(check.input)
+        }
+      }
+      if (!ready) continue
+      request = { ...base, projectAnswers }
+    }
     if (stored.submission && sameSubmissionContent(stored.submission, request, team.facts)) continue
     plan.reports.push({ teamId: team.teamId, request })
   }
@@ -180,6 +229,7 @@ export function sameSubmissionContent(stored: WeeklyReportSubmission, request: S
     // counts as a change once the rest was submitted.
     rowsText(stored.time) === rowsText(request.time.filter((row) => !unresolved.has(row.workItemId) || storedTimeIds.has(row.workItemId))) &&
     indirect(stored.indirectTime) === indirect(request.indirectTime ?? []) &&
+    sameProjectAnswers(stored.projectAnswers, request.projectAnswers ?? []) &&
     (['completed', 'started', 'overdue', 'upcoming'] as const).every((section) =>
       rowsText(stored.sections[section]) === rowsText(request.sections[section]) &&
       stored.sections[section].map(sectionRowText).sort().join('\n') === shown[section].map(sectionRowText).sort().join('\n'))
@@ -195,7 +245,7 @@ export function sameSubmissionContent(stored: WeeklyReportSubmission, request: S
  * @returns Whether the report is submitted to every Team.
  */
 export function isMyWeekReportSubmitted(week: MyWeek, plan: MyWeekSubmissionPlan): boolean {
-  if (plan.reports.length > 0 || plan.unreadTeamIds.length > 0) return false
+  if (plan.reports.length > 0 || plan.unreadTeamIds.length > 0 || plan.answerProblems.length > 0) return false
   const recordable = week.teams.filter((team) => team.canRecordTime)
   return recordable.length > 0 &&
     recordable.every((team) => team.report?.status === 'loaded' && team.report.report.submissionCount > 0)

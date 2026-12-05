@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test'
-import type { MyTimesheet, TimeEntry, TimeEntryCandidate, TimeEntryCandidates } from '@mukuroji/contracts'
+import type { MyTimesheet, ProjectWeeklyReportForm, TimeEntry, TimeEntryCandidate, TimeEntryCandidates, WeeklyReportProjectAnswers } from '@mukuroji/contracts'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { MemoryRouter } from 'react-router'
 import { clearAuthSession, resetAuthSessionTabAccount, saveAuthSession } from '../src/auth/session'
@@ -17,10 +17,19 @@ import {
 } from '../src/features/time-tracking/myTimeFixtures'
 import { buildMyWeek, describeMyWeekSteps, planCandidateConfirmations, type MyWeek, type MyWeekReportReads } from '../src/features/time-tracking/model/myWeek'
 import { mergeMyWeeklyReportHistory } from '../src/features/time-tracking/model/myWeeklyReportHistory'
+import {
+  answerDraftKey,
+  checkMyWeekAnswers,
+  readMyWeekAnswerInputs,
+  readMyWeekAnswerProblems,
+  sameProjectAnswers,
+  type MyWeekQuestionReads,
+} from '../src/features/time-tracking/model/myWeekQuestions'
 import { isMyWeekReportSubmitted, planMyWeekSubmission } from '../src/features/time-tracking/model/myWeekSubmission'
 import { createTimeEntryFormSessionDraftKey } from '../src/features/time-tracking/model/timeEntryFormSessionDraft'
 import { createWeekPeriod, formatHours, readIsoWeekNumber, shiftWeek } from '../src/features/time-tracking/model/timePeriod'
 import { MyTimeView, type MyTimeViewProps } from '../src/features/time-tracking/ui/MyTimeView'
+import { SubmittedWeeklyReport } from '../src/features/time-tracking/ui/SubmittedWeeklyReport'
 import { TimeEntryCandidateEditor } from '../src/features/time-tracking/ui/MyWeekCandidates'
 import { MyWeekTimeSection, type MyWeekTimeSectionProps } from '../src/features/time-tracking/ui/MyWeekTimeSection'
 import { createTimeTrackingFormatters } from '../src/features/time-tracking/ui/timeTrackingText'
@@ -311,7 +320,7 @@ describe('planMyWeekSubmission', () => {
 
   test('skips a report the Team already holds and names a Team whose report could not be read', () => {
     const submitted = fixtureWeek('submitted', createMyTimeFixtureSubmittedReads(fixtureWeek('draft').teams))
-    expect(planMyWeekSubmission(submitted, notes, { 'dev-team': 2, 'core-team': 2 })).toEqual({ entries: [], reports: [], unreadTeamIds: [], unconfirmedCandidates: 0 })
+    expect(planMyWeekSubmission(submitted, notes, { 'dev-team': 2, 'core-team': 2 })).toEqual({ entries: [], reports: [], unreadTeamIds: [], unconfirmedCandidates: 0, answerProblems: [] })
     const unread: MyWeek = { ...submitted, candidates: { ...submitted.candidates, loaded: false } }
     expect(planMyWeekSubmission(unread, notes, { 'dev-team': 2, 'core-team': 2 }).unconfirmedCandidates).toBeUndefined()
     // Changed notes make a new version.
@@ -706,6 +715,9 @@ describe('MyWeekTimeSection', () => {
   })
 })
 
+/** Question reads in which no Project asks anything. */
+const noQuestions: MyWeekQuestionReads = { 'dev-team': { status: 'loaded', forms: [] }, 'core-team': { status: 'loaded', forms: [] } }
+
 /**
  * Renders the member's page for a week.
  *
@@ -735,6 +747,7 @@ function renderMyTime(overrides: Partial<MyTimeViewProps> = {}) {
         onSaveNotes={async () => 'done'}
         onSubmit={async () => undefined}
         projectNames={{}}
+        questionReads={noQuestions}
         t={en}
         timeActions={noTimeActions}
         today={myTimeFixtureToday}
@@ -835,5 +848,183 @@ describe('MyTimeView', () => {
     })
     expect(html).toContain('Could not load the weekly report of コアチーム.')
     expect(html).toContain('data-testid="my-week-time-table"')
+  })
+})
+
+/** Billing's questions this week: one required choice, an optional number, and yes or no. */
+const billingForm: ProjectWeeklyReportForm = {
+  teamId: 'dev-team',
+  projectId: 'billing',
+  version: 2,
+  effectiveFromWeek: '2026-11-23',
+  fields: [
+    { fieldId: 'risk', label: 'Risk this week', kind: 'select', required: true, options: ['low', 'high'] },
+    { fieldId: 'hours', label: 'Hours left', kind: 'number', required: false },
+    { fieldId: 'demo', label: 'Ready to demo', kind: 'yes-no', required: false },
+  ],
+  autoItems: [],
+  updatedAt: '2026-11-20T00:00:00.000Z',
+  updatedBy: 'manager',
+}
+
+/** Answers the Team holds for Billing's version 2. */
+const storedBillingAnswers: WeeklyReportProjectAnswers = {
+  projectId: 'billing',
+  formVersion: 2,
+  fields: billingForm.fields.map(({ fieldId, kind, label, options }) => ({ fieldId, kind, label, ...(options ? { options } : {}) })),
+  values: { risk: 'low', hours: 12 },
+}
+
+/** Question reads in which Billing asks its questions. */
+const billingQuestions: MyWeekQuestionReads = { 'dev-team': { status: 'loaded', forms: [billingForm] }, 'core-team': { status: 'loaded', forms: [] } }
+
+describe('myWeekQuestions', () => {
+  test('opens a Project with the answers held for the same version until the member types', () => {
+    const key = answerDraftKey('dev-team', 'billing')
+    expect(readMyWeekAnswerInputs('dev-team', billingForm, {}, [storedBillingAnswers])).toEqual({ risk: 'low', hours: '12' })
+    expect(readMyWeekAnswerInputs('dev-team', billingForm, {}, [{ ...storedBillingAnswers, formVersion: 1 }])).toEqual({})
+    expect(readMyWeekAnswerInputs('dev-team', billingForm, { [key]: { risk: 'high' } }, [storedBillingAnswers])).toEqual({ risk: 'high' })
+  })
+
+  test('reads number text as a number and leaves out empty answers', () => {
+    const drafts = { [answerDraftKey('dev-team', 'billing')]: { risk: 'high', hours: ' 3.5 ', demo: false } }
+    expect(checkMyWeekAnswers('dev-team', billingForm, drafts)).toEqual({
+      ok: true,
+      input: { projectId: 'billing', formVersion: 2, values: { risk: 'high', hours: 3.5, demo: false } },
+    })
+    expect(checkMyWeekAnswers('dev-team', { ...billingForm, fields: billingForm.fields.slice(1) }, {})).toEqual({ ok: true })
+  })
+
+  test('marks a required question left empty and an answer that does not fit', () => {
+    expect(checkMyWeekAnswers('dev-team', billingForm, {}).ok).toBe(false)
+    expect(readMyWeekAnswerProblems(billingForm, { hours: 'many' })).toEqual({ risk: 'missing', hours: 'invalid' })
+    expect(readMyWeekAnswerProblems(billingForm, { risk: 'low', hours: '' })).toEqual({})
+  })
+
+  test('reads no inherited property as an answer', () => {
+    const form = { ...billingForm, fields: [{ fieldId: 'constructor', label: 'Notes', kind: 'short-text' as const, required: false }] }
+    expect(checkMyWeekAnswers('dev-team', form, { [answerDraftKey('dev-team', 'billing')]: {} })).toEqual({ ok: true })
+    expect(readMyWeekAnswerProblems(form, {})).toEqual({})
+  })
+
+  test('compares stored and sent answers by value', () => {
+    const sent = { projectId: 'billing', formVersion: 2, values: { hours: 12, risk: 'low' } }
+    expect(sameProjectAnswers([storedBillingAnswers], [sent])).toBe(true)
+    expect(sameProjectAnswers([storedBillingAnswers], [{ ...sent, values: { risk: 'high' } }])).toBe(false)
+    expect(sameProjectAnswers([storedBillingAnswers], [{ ...sent, formVersion: 3 }])).toBe(false)
+    expect(sameProjectAnswers([], [sent])).toBe(false)
+  })
+})
+
+describe('planMyWeekSubmission with Project questions', () => {
+  const revisions = { 'dev-team': 1, 'core-team': 1 }
+
+  test('waits for the questions, and names a Team whose questions could not be read', () => {
+    const loading = planMyWeekSubmission(fixtureWeek('draft'), notes, revisions, { reads: undefined, drafts: {} })
+    expect(loading.reports).toEqual([])
+    expect(loading.unreadTeamIds).toEqual([])
+    const failed = planMyWeekSubmission(fixtureWeek('draft'), notes, revisions, {
+      reads: { ...billingQuestions, 'core-team': { status: 'failed', error: new Error('offline') } },
+      drafts: { [answerDraftKey('dev-team', 'billing')]: { risk: 'low' } },
+    })
+    expect(failed.reports.map((report) => report.teamId)).toEqual(['dev-team'])
+    expect(failed.unreadTeamIds).toEqual(['core-team'])
+  })
+
+  test('holds a Team report until its required questions are answered, while time still goes', () => {
+    const plan = planMyWeekSubmission(fixtureWeek('draft'), notes, revisions, { reads: billingQuestions, drafts: {} })
+    expect(plan.answerProblems).toEqual([{ teamId: 'dev-team', projectId: 'billing', message: '"risk" must be answered.' }])
+    expect(plan.reports.map((report) => report.teamId)).toEqual(['core-team'])
+    expect(plan.entries).toHaveLength(14)
+  })
+
+  test('sends the answers with the report and skips a report whose answers the Team already holds', () => {
+    const drafts = { [answerDraftKey('dev-team', 'billing')]: { risk: 'high', hours: '' } }
+    const plan = planMyWeekSubmission(fixtureWeek('draft'), notes, revisions, { reads: billingQuestions, drafts })
+    expect(plan.reports.find((report) => report.teamId === 'dev-team')?.request.projectAnswers).toEqual([
+      { projectId: 'billing', formVersion: 2, values: { risk: 'high' } },
+    ])
+    expect(plan.reports.find((report) => report.teamId === 'core-team')?.request.projectAnswers).toEqual([])
+
+    const submittedReads = createMyTimeFixtureSubmittedReads(fixtureWeek('draft').teams)
+    const devRead = submittedReads['dev-team']
+    if (devRead?.status !== 'loaded' || !devRead.report.submission) throw new Error('fixture')
+    const withAnswers: MyWeekReportReads = {
+      ...submittedReads,
+      'dev-team': { status: 'loaded', report: { ...devRead.report, submission: { ...devRead.report.submission, projectAnswers: [storedBillingAnswers] } } },
+    }
+    const submitted = fixtureWeek('submitted', withAnswers)
+    const unchanged = planMyWeekSubmission(submitted, notes, { 'dev-team': 2, 'core-team': 2 }, { reads: billingQuestions, drafts: {} })
+    expect(unchanged.reports).toEqual([])
+    expect(isMyWeekReportSubmitted(submitted, unchanged)).toBe(true)
+    const changed = planMyWeekSubmission(submitted, notes, { 'dev-team': 2, 'core-team': 2 }, {
+      reads: billingQuestions,
+      drafts: { [answerDraftKey('dev-team', 'billing', 1)]: { risk: 'high', hours: '12' } },
+    })
+    expect(changed.reports.map((report) => report.teamId)).toEqual(['dev-team'])
+    // Answers typed before the Team took the version now stored give way to it.
+    const typedBefore = planMyWeekSubmission(submitted, notes, { 'dev-team': 2, 'core-team': 2 }, {
+      reads: billingQuestions,
+      drafts: { [answerDraftKey('dev-team', 'billing', 0)]: { risk: 'high' } },
+    })
+    expect(typedBefore.reports).toEqual([])
+  })
+})
+
+describe('Project questions on the page', () => {
+  test('asks the questions under the Project name and holds the submit until required ones are answered', () => {
+    const html = renderMyTime({ questionReads: billingQuestions, projectNames: { 'dev-team': { billing: 'Billing' } } })
+    expect(html).toContain('Project questions')
+    expect(html).toContain('Billing</legend>')
+    expect(html).toContain('Risk this week')
+    expect(html).toContain('>Required</span>')
+    expect(html).toContain('Answer the required questions or fix the answers to submit the weekly report to 開発チーム.')
+    expect(html.match(/<button[^>]*workbench-button-primary[^>]*>/gu)?.every((button) => button.includes('disabled'))).toBe(true)
+  })
+
+  test('lets an optional yes or no question go unanswered again, and waits for the Team report', () => {
+    const html = renderMyTime({ questionReads: billingQuestions, projectNames: { 'dev-team': { billing: 'Billing' } } })
+    expect(html).toContain('No answer')
+    const loading = renderMyTime({
+      questionReads: billingQuestions,
+      // The dev team's report is still being read.
+      week: fixtureWeek('draft', Object.fromEntries(Object.entries(myTimeFixtureDraftReads).filter(([teamId]) => teamId !== 'dev-team'))),
+    })
+    expect(loading).not.toContain('Risk this week')
+  })
+
+  test('names a Team whose questions could not be read and holds the submit while they load', () => {
+    const failed = renderMyTime({ questionReads: { ...noQuestions, 'core-team': { status: 'failed', error: new Error('offline') } } })
+    expect(failed).toContain('Could not load the Project questions of コアチーム.')
+    expect(failed).not.toContain('Could not load the weekly report')
+    const loading = renderMyTime({ questionReads: undefined })
+    expect(loading.match(/<button[^>]*workbench-button-primary[^>]*>/gu)?.every((button) => button.includes('disabled'))).toBe(true)
+  })
+
+  test('shows submitted answers under the questions as asked', () => {
+    const read = createMyTimeFixtureSubmittedReads(fixtureWeek('draft').teams)['dev-team']
+    if (read?.status !== 'loaded' || !read.report.submission) throw new Error('fixture')
+    const html = renderToStaticMarkup(
+      <SubmittedWeeklyReport
+        formatters={createTimeTrackingFormatters('en')}
+        projectNames={{ billing: 'Billing' }}
+        submission={{
+          ...read.report.submission,
+          projectAnswers: [{
+            ...storedBillingAnswers,
+            fields: [...storedBillingAnswers.fields, { fieldId: 'constructor', label: 'Anything else', kind: 'short-text' }],
+            values: { risk: 'low', demo: true },
+          }],
+        }}
+        t={en}
+      />,
+    )
+    expect(html).toContain('Answers to Project questions')
+    expect(html).toContain('<h5 class="text-sm font-semibold text-[var(--workbench-text)]">Billing</h5>')
+    expect(html).toContain('Risk this week')
+    expect(html).toContain('>low</dd>')
+    expect(html).toContain('>Yes</dd>')
+    expect(html).not.toContain('Hours left')
+    expect(html).not.toContain('Anything else')
   })
 })
