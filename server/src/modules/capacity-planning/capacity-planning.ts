@@ -19,6 +19,7 @@ import type {
   WorkloadCell,
   WorkloadCellStatus,
   WorkloadContributorShare,
+  WorkloadAbsence,
   WorkloadHoliday,
   WorkloadMemberProfile,
   WorkloadMemberSummary,
@@ -410,6 +411,15 @@ export function buildWorkloadSnapshot(
     !input.canViewConfidential &&
     assignment.memberId !== input.viewerMemberId
   ).length
+  // Every active assignment counts, visible or not, matching how request status is derived.
+  const assignedMinutesByRequestId = new Map<string, number>()
+  for (const assignment of state.assignments) {
+    if (!assignment.requestId || assignment.status === 'canceled') continue
+    assignedMinutesByRequestId.set(
+      assignment.requestId,
+      (assignedMinutesByRequestId.get(assignment.requestId) ?? 0) + assignment.allocationMinutes,
+    )
+  }
   const redactedRequestCount = state.requests.filter((request) =>
     isProjectVisible(request.projectId) && request.confidential && !input.canViewConfidential
   ).length
@@ -484,6 +494,10 @@ export function buildWorkloadSnapshot(
     redactedAssignmentCount,
     ...(input.workspaceTotalsUnavailable ? { workspaceTotalsUnavailable: true } : {}),
     redactedRequestCount,
+    unassignedRequestMinutes: Object.fromEntries(visibleRequests.map((request) => [
+      request.id,
+      Math.max(0, request.requestedMinutes - (assignedMinutesByRequestId.get(request.id) ?? 0)),
+    ])),
     revision: state.revision,
     generatedAt,
     ...(input.viewer ? { viewer: { ...input.viewer } } : {}),
@@ -1593,6 +1607,7 @@ function calculateMemberSummary(
       remainingEffortMinutes: 0,
     })
   }
+  const tentativeMinutesByAssignment = new Map<string, Map<string, number>>()
   for (const assignment of assignments) {
     const assignmentDates = listCalendarDates(assignment.fromDate, assignment.toDate)
     if (!assignmentDates.some((date) => daily.has(date))) continue
@@ -1600,6 +1615,10 @@ function calculateMemberSummary(
     distributeMinutes(daily, distributionDates, assignment.allocationMinutes, 'allocatedMinutes')
     if (assignment.status === 'tentative') {
       distributeMinutes(daily, distributionDates, assignment.allocationMinutes, 'tentativeAllocatedMinutes')
+      tentativeMinutesByAssignment.set(
+        assignment.id,
+        distributeMinutesOverDates(distributionDates, assignment.allocationMinutes, daily),
+      )
     }
     distributeMinutes(daily, distributionDates, assignment.plannedEffortMinutes, 'plannedEffortMinutes')
     const remaining = assignment.workItemId
@@ -1608,6 +1627,15 @@ function calculateMemberSummary(
     distributeMinutes(daily, distributionDates, remaining, 'remainingEffortMinutes')
   }
   const cells = aggregateCells(daily, granularity, weekStartDay)
+  const cellIndexByFromDate = new Map(cells.map((cell, index) => [cell.fromDate, index]))
+  const tentativeAssignmentCells = Object.fromEntries([...tentativeMinutesByAssignment].map(([id, byDate]) => {
+    const minutes = cells.map(() => 0)
+    for (const [date, value] of byDate) {
+      const index = cellIndexByFromDate.get(bucketFor(date, granularity, weekStartDay).fromDate)
+      if (index !== undefined) minutes[index] = (minutes[index] ?? 0) + value
+    }
+    return [id, minutes]
+  }))
   return {
     memberId: profile.memberId,
     ...(profile.displayName ? { displayName: profile.displayName } : {}),
@@ -1621,6 +1649,8 @@ function calculateMemberSummary(
     profileRevision: profile.revision,
     timeOff,
     cells,
+    tentativeAssignmentCells,
+    absences: listAbsences(profile, dates, timeOff),
     capacityMinutes: sum(cells, (cell) => cell.capacityMinutes),
     allocatedMinutes: sum(cells, (cell) => cell.allocatedMinutes),
     plannedEffortMinutes: sum(cells, (cell) => cell.plannedEffortMinutes),
@@ -1628,6 +1658,41 @@ function calculateMemberSummary(
     remainingEffortMinutes: sum(cells, (cell) => cell.remainingEffortMinutes),
     overloaded: cells.some((cell) => cell.status === 'over'),
   }
+}
+
+/**
+ * Joins a member's calendar time off into absences on the effective calendar. Days without working time,
+ * such as weekends and holidays, neither add minutes nor split an absence; a working day at work does.
+ *
+ * @param profile - Effective profile of the snapshot.
+ * @param dates - Snapshot dates in order.
+ * @param timeOff - Time off on working days of the snapshot, in date order.
+ * @returns Absences in date order.
+ */
+function listAbsences(
+  profile: WorkloadMemberProfile,
+  dates: readonly string[],
+  timeOff: readonly WorkloadTimeOffDay[],
+): WorkloadAbsence[] {
+  const minutesByDate = new Map(timeOff.map((day) => [day.date, day.minutes]))
+  const absences: WorkloadAbsence[] = []
+  let current: WorkloadAbsence | undefined
+  for (const date of dates) {
+    if (calculateScheduledMinutes(profile, date) === 0) continue
+    const minutes = minutesByDate.get(date) ?? 0
+    if (minutes <= 0) {
+      current = undefined
+      continue
+    }
+    if (!current) {
+      current = { fromDate: date, toDate: date, minutes: 0, days: [] }
+      absences.push(current)
+    }
+    current.toDate = date
+    current.minutes += minutes
+    current.days.push({ date, minutes })
+  }
+  return absences
 }
 
 /** Converts daily metrics into the requested day, week, or month buckets. */
@@ -1826,7 +1891,7 @@ function buildMemberWorkspaceDaily(
 function distributeMinutesOverDates(
   dates: readonly string[],
   minutes: number,
-  selected: ReadonlyMap<string, number>,
+  selected: { has(date: string): boolean },
 ): Map<string, number> {
   const result = new Map<string, number>()
   if (dates.length === 0 || minutes === 0) return result

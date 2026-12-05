@@ -4,6 +4,7 @@ import {
   type CapacityPlanningGranularity,
   type WorkloadCalendarSource,
   type ResourceAssignmentStatus,
+  type WorkloadAbsence,
   type WorkloadMemberSummary,
   type WorkloadHoliday,
   type WorkloadSnapshot,
@@ -377,6 +378,8 @@ function isWorkloadSnapshot(value: unknown): value is WorkloadSnapshot {
     !Array.isArray(value.members) || !Array.isArray(value.requests) || !Array.isArray(value.assignments) ||
     !isNonNegativeSafeInteger(value.redactedAssignmentCount) ||
     !isNonNegativeSafeInteger(value.redactedRequestCount) ||
+    (value.unassignedRequestMinutes !== undefined && !(isRecord(value.unassignedRequestMinutes) &&
+      Object.values(value.unassignedRequestMinutes).every(isNonNegativeSafeInteger))) ||
     !isNonNegativeSafeInteger(value.revision) || typeof value.generatedAt !== 'string' ||
     (value.granularity !== 'day' && value.granularity !== 'week' && value.granularity !== 'month')) return false
   return value.members.every((member): member is WorkloadMemberSummary => isRecord(member) &&
@@ -391,6 +394,10 @@ function isWorkloadSnapshot(value: unknown): value is WorkloadSnapshot {
     Number.isSafeInteger(member.profileRevision) && member.profileRevision >= 0 &&
     Array.isArray(member.timeOff) && member.timeOff.every(isWorkloadTimeOffDay) &&
     Array.isArray(member.cells) && member.cells.every(isWorkloadCell) &&
+    isRecord(member.tentativeAssignmentCells) &&
+    Object.values(member.tentativeAssignmentCells).every((minutes) =>
+      Array.isArray(minutes) && minutes.every(isNonNegativeSafeInteger)) &&
+    Array.isArray(member.absences) && member.absences.every(isWorkloadAbsence) &&
     isNonNegativeSafeInteger(member.capacityMinutes) &&
     isNonNegativeSafeInteger(member.allocatedMinutes) &&
     isNonNegativeSafeInteger(member.plannedEffortMinutes) &&
@@ -405,6 +412,19 @@ function isWorkloadSnapshot(value: unknown): value is WorkloadSnapshot {
 /** Checks one time-off day returned in a member summary. */
 function isWorkloadTimeOffDay(value: unknown): value is WorkloadTimeOffDay {
   return isRecord(value) && isIsoDate(value.date) && isPositiveSafeInteger(value.minutes)
+}
+
+/**
+ * Checks one calendar absence returned with a member row.
+ *
+ * @param value - Unknown JSON value.
+ * @returns Whether the value has dates, minutes, and working days away.
+ */
+function isWorkloadAbsence(value: unknown): value is WorkloadAbsence {
+  return isRecord(value) &&
+    isIsoDate(value.fromDate) && isIsoDate(value.toDate) &&
+    isNonNegativeSafeInteger(value.minutes) &&
+    Array.isArray(value.days) && value.days.every(isWorkloadTimeOffDay)
 }
 
 /** Checks the required numeric and date fields of one workload cell. */

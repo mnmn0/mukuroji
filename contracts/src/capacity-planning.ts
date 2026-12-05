@@ -52,6 +52,21 @@ export type WorkloadTimeOffDay = {
 }
 
 /**
+ * Calendar time off joined across days without working time, counted on the member's effective
+ * calendar (the Workspace calendar while inheriting it), so holidays and days off add nothing.
+ */
+export type WorkloadAbsence = {
+  /** First working day away. */
+  fromDate: string
+  /** Last working day away. */
+  toDate: string
+  /** Working minutes removed across the absence. */
+  minutes: number
+  /** Working days away in date order. */
+  days: WorkloadTimeOffDay[]
+}
+
+/**
  * Where a member profile takes its working weekdays, days off, and time zone from.
  *
  * `workspace` inherits the Workspace calendar: the member works only on the Workspace working
@@ -270,6 +285,17 @@ export type WorkloadMemberSummary = {
   timeOff: WorkloadTimeOffDay[]
   /** Daily, weekly, or monthly cells. */
   cells: WorkloadCell[]
+  /**
+   * Minutes of each visible tentative assignment in each cell, by assignment id, in cell order. They are
+   * spread over the member's days the same way as `allocatedMinutes`, so confirming one assignment can be
+   * judged on its own.
+   */
+  tentativeAssignmentCells: Record<string, number[]>
+  /**
+   * The same calendar time off as `timeOff`, joined into absences across days without working time,
+   * in date order.
+   */
+  absences: WorkloadAbsence[]
   /** Total capacity across the selected range. */
   capacityMinutes: number
   /** Total visible allocation across the selected range. */
@@ -311,6 +337,7 @@ export type WorkloadContributorShare = {
   plannedEffortMinutes: number
 }
 
+/** Workload of a Team over a date range: member rows, requests, assignments, and what the viewer may do. */
 export type WorkloadSnapshot = {
   /** Contract schema version. */
   schemaVersion: typeof CAPACITY_PLANNING_SCHEMA_VERSION
@@ -344,6 +371,11 @@ export type WorkloadSnapshot = {
   redactedAssignmentCount: number
   /** Number of requests hidden by confidential visibility. */
   redactedRequestCount: number
+  /**
+   * Minutes of each visible request, by request id, that no active assignment covers yet. It counts
+   * confidential assignments the viewer cannot see, so a shortage is not overstated, without naming them.
+   */
+  unassignedRequestMinutes?: Record<string, number>
   /** Team-level optimistic concurrency revision. */
   revision: number
   /** Snapshot creation timestamp. */

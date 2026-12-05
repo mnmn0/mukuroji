@@ -105,6 +105,8 @@ describe('workload API', () => {
           .map((day) => [day, { enabled: true, minutes: 480 }])),
         holidays: [],
         profileRevision: 1,
+        tentativeAssignmentCells: {},
+        absences: [{ fromDate: '2026-08-10', toDate: '2026-08-10', minutes: 480, days: [{ date: '2026-08-10', minutes: 480 }] }],
         timeOff: [{ date: '2026-08-10', minutes: 480 }],
         cells: [{
           fromDate: '2026-08-10', toDate: '2026-08-10', label: '2026-08-10', capacityMinutes: 480,

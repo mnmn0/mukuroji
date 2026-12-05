@@ -213,6 +213,98 @@ describe('capacity planning calculations', () => {
     expect(snapshot.members[0]?.allocatedMinutes).toBe(0)
   })
 
+  test('counts confidential assignments in the unassigned minutes of a visible request', () => {
+    const request = {
+      id: 'request-1', workspaceId: 'workspace-1', teamId: 'team-1', title: 'QA', skillIds: [], fromDate: '2026-08-03',
+      toDate: '2026-08-07', requestedMinutes: 4800, confidential: false, status: 'partially-filled' as const, revision: 1,
+      createdAt: '2026-08-01T00:00:00.000Z', updatedAt: '2026-08-01T00:00:00.000Z',
+    }
+    const hidden = { ...createAssignment('secret', true, '2026-08-03', '2026-08-07', 2400), requestId: 'request-1' }
+    const shown = { ...createAssignment('shown', false, '2026-08-03', '2026-08-07', 1200), requestId: 'request-1' }
+    const canceled = { ...createAssignment('canceled', false, '2026-08-03', '2026-08-07', 600), requestId: 'request-1', status: 'canceled' as const }
+    const snapshot = buildWorkloadSnapshot(
+      { ...createState([profile], [hidden, shown, canceled]), requests: [request] },
+      [],
+      [],
+      createInput({ canViewConfidential: false }),
+    )
+
+    expect(snapshot.assignments.map((assignment) => assignment.id)).not.toContain('secret')
+    expect(snapshot.unassignedRequestMinutes).toEqual({ 'request-1': 1200 })
+  })
+
+  test('returns how each tentative assignment is spread over the cells, skipping days on leave', () => {
+    const tentative = { ...createAssignment('tentative', false, '2026-08-03', '2026-08-14', 600), status: 'tentative' as const }
+    const confirmed = createAssignment('confirmed', false, '2026-08-03', '2026-08-14', 600)
+    const snapshot = buildWorkloadSnapshot(
+      createState([profile], [tentative, confirmed]),
+      [],
+      [],
+      createInput({
+        fromDate: '2026-08-03',
+        toDate: '2026-08-16',
+        granularity: 'week',
+        weekStartDay: 1,
+      memberTimeOff: new Map([['member-1', [{ kind: 'all-day' as const, fromDate: '2026-08-03', toDate: '2026-08-07' }]]]),
+      }),
+    )
+
+    expect(snapshot.members[0]?.tentativeAssignmentCells).toEqual({ tentative: [0, 600] })
+    expect(snapshot.members[0]?.cells.map((cell) => cell.tentativeAllocatedMinutes)).toEqual([0, 600])
+  })
+
+  test('counts leave that ended before the range when spreading a tentative assignment into it', () => {
+    const tentative = { ...createAssignment('tentative', false, '2026-08-03', '2026-08-14', 600), status: 'tentative' as const }
+    const snapshot = buildWorkloadSnapshot(
+      createState([profile], [tentative]),
+      [],
+      [],
+      createInput({
+        fromDate: '2026-08-10',
+        toDate: '2026-08-16',
+        granularity: 'week',
+        weekStartDay: 1,
+      memberTimeOff: new Map([['member-1', [{ kind: 'all-day' as const, fromDate: '2026-08-03', toDate: '2026-08-07' }]]]),
+      }),
+    )
+
+    // The first week is all leave and lies before the range, so the whole assignment lands in the shown week.
+    expect(snapshot.members[0]?.tentativeAssignmentCells).toEqual({ tentative: [600] })
+    expect(snapshot.members[0]?.absences).toEqual([])
+  })
+
+  test('joins calendar time off on the effective calendar into absences', () => {
+    const inheriting: WorkloadMemberProfile = { ...createProfile('member-1', 'UTC'), calendarSource: 'workspace' }
+    const snapshot = buildWorkloadSnapshot(
+      createState([inheriting]),
+      [],
+      [],
+      createInput({
+        fromDate: '2026-08-03',
+        toDate: '2026-08-16',
+        granularity: 'week',
+        weekStartDay: 1,
+        workspaceCalendar: { timeZone: 'UTC', workingWeekdays: ['monday', 'tuesday', 'wednesday', 'thursday', 'friday'], holidays: ['2026-08-10'] },
+        memberTimeOff: new Map([['member-1', [
+          // Friday to Tuesday: the weekend does not split it, and the Workspace holiday on Monday adds nothing.
+          { kind: 'all-day' as const, fromDate: '2026-08-07', toDate: '2026-08-11' },
+          // Thursday morning, with Wednesday worked in between: a separate absence.
+          { kind: 'timed' as const, startAt: '2026-08-13T00:00:00.000Z', endAt: '2026-08-13T04:00:00.000Z' },
+        ]]]),
+      }),
+    )
+
+    expect(snapshot.members[0]?.absences).toEqual([
+      {
+        fromDate: '2026-08-07',
+        toDate: '2026-08-11',
+        minutes: 960,
+        days: [{ date: '2026-08-07', minutes: 480 }, { date: '2026-08-11', minutes: 480 }],
+      },
+      { fromDate: '2026-08-13', toDate: '2026-08-13', minutes: 240, days: [{ date: '2026-08-13', minutes: 240 }] },
+    ])
+  })
+
   test('filters project-scoped assignments from a restricted workload view', () => {
     const assignment = { ...createAssignment('project-secret', false), projectId: 'project-secret' }
     const snapshot = buildWorkloadSnapshot(

@@ -81,6 +81,8 @@ function snapshotWithSavedProfile(
         sunday: { enabled: true, minutes: 360 },
       },
       profileRevision: 3,
+      tentativeAssignmentCells: {},
+      absences: [],
       cells: [],
       capacityMinutes: 0,
       allocatedMinutes: 0,
