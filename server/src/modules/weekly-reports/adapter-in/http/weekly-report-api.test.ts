@@ -15,7 +15,7 @@ import {
   type WeeklyReportHistoryResponse,
   type WeeklyReportResponse,
 } from '@mukuroji/contracts'
-import { afterEach, expect, test } from 'bun:test'
+import { afterEach, expect, setSystemTime, test } from 'bun:test'
 import { createMutationAuditContext } from '../../../audit'
 import { InMemoryEnterpriseIdentityClient } from '../../../enterprise-identity/enterprise-identity'
 
@@ -128,6 +128,10 @@ async function seedSubmission(memberKey: string) {
       totalMinutes: 90,
       timeIsPartial: false,
       notes: { issues: '', reflection: 'Submitted text' },
+      projectAnswers: [
+        { projectId: 'refero', formVersion: 1, fields: [{ fieldId: 'risk', label: 'Any risks?', kind: 'yes-no' }], values: { risk: true } },
+        { projectId: 'secret', formVersion: 1, fields: [{ fieldId: 'note', label: 'Secret note', kind: 'short-text' }], values: { note: 'hidden' } },
+      ],
     },
   })
 }
@@ -217,6 +221,129 @@ test('saves notes, submits versions, and lists the history of the author', async
   expect((await older.json() as WeeklyReportHistoryResponse).weeks).toEqual([{ weekStart: '2026-11-09', submissionCount: 0 }])
 })
 
+test('checks Project answers against the form in force for the week and keeps the questions as asked', async () => {
+  configureFakeProjectClients(true, {
+    projectAccesses: [{ projectId: 'refero', role: 'member' }],
+    detailAssignedProjectIds: { 'item-visible': 'refero', 'item-other-project': 'secret' },
+    detailMissingIssueIds: ['item-missing'],
+  })
+  const forms = getTestAppDependencies().workItems.projectWeeklyReportForms
+  const formScope = { workspaceId: 'user#demo@example.com', teamId: 'core-team' }
+  const fields = [
+    { fieldId: 'risk', label: 'Any risks?', kind: 'yes-no' as const, required: true },
+    { fieldId: 'mood', label: 'Mood', kind: 'select' as const, required: false, options: ['good', 'bad'] },
+  ]
+  for (const projectId of ['refero', 'secret']) {
+    await forms.saveForm({
+      ...formScope,
+      projectId,
+      now: '2026-11-10T00:00:00.000Z',
+      callerAuthorization: [{ ConditionCheck: { TableName: 't', Key: {}, ConditionExpression: 'attribute_exists(x)' } }],
+      auditContext: createMutationAuditContext({
+        workspaceId: formScope.workspaceId,
+        actor: { id: 'manager', kind: 'user', displayName: 'Manager' },
+        idempotencyKey: `form-${projectId}`,
+        request: { method: 'PUT', path: '/seed-form', body: {} },
+        source: { kind: 'api' },
+      }),
+      previous: null,
+      next: {
+        teamId: 'core-team',
+        projectId,
+        version: 1,
+        effectiveFromWeek: '2026-11-09',
+        fields,
+        autoItems: [],
+        updatedAt: '2026-11-10T00:00:00.000Z',
+        updatedBy: 'manager',
+      },
+    })
+  }
+  const answer = (projectId: string, values: Record<string, unknown>, formVersion = 1) => ({ projectId, formVersion, values })
+
+  const missingRequired = await request(`${OWN_PATH}/submissions`, 'POST', { ...submission(0), projectAnswers: [answer('refero', { mood: 'good' })] }, 'a-1')
+  expect(missingRequired.status).toBe(400)
+  const unknownOption = await request(`${OWN_PATH}/submissions`, 'POST', { ...submission(0), projectAnswers: [answer('refero', { risk: false, mood: 'fine' })] }, 'a-2')
+  expect(unknownOption.status).toBe(400)
+  // A form read before a later version, and a Project the author is not a member of, are refused.
+  const staleForm = await request(`${OWN_PATH}/submissions`, 'POST', { ...submission(0), projectAnswers: [answer('refero', { risk: false }, 2)] }, 'a-3')
+  expect(staleForm.status).toBe(409)
+  expect(await staleForm.json()).toMatchObject({ code: 'WeeklyReportFormChanged' })
+  const otherProject = await request(`${OWN_PATH}/submissions`, 'POST', { ...submission(0), projectAnswers: [answer('secret', { risk: false })] }, 'a-4')
+  expect(otherProject.status).toBe(409)
+  // A week that has not started may still get a new form, so its answers are refused.
+  setSystemTime(new Date('2026-11-18T03:00:00.000Z'))
+  try {
+    const nextWeek = await request(OWN_PATH.replace(WEEK, '2026-11-23') + '/submissions', 'POST', { ...submission(0), projectAnswers: [answer('refero', { risk: false })] }, 'a-6')
+    expect(nextWeek.status).toBe(400)
+    expect(await nextWeek.json()).toMatchObject({ message: 'Project questions can be answered once their week has started.' })
+  } finally {
+    setSystemTime()
+  }
+
+  const submitted = await request(`${OWN_PATH}/submissions`, 'POST', { ...submission(0), projectAnswers: [answer('refero', { risk: false, mood: '' })] }, 'a-5')
+  expect(submitted.status).toBe(201)
+  expect((await submitted.json() as WeeklyReportResponse).submission?.projectAnswers).toEqual([{
+    projectId: 'refero',
+    formVersion: 1,
+    fields: [
+      { fieldId: 'risk', label: 'Any risks?', kind: 'yes-no' },
+      { fieldId: 'mood', label: 'Mood', kind: 'select', options: ['good', 'bad'] },
+    ],
+    values: { risk: false },
+  }])
+})
+
+test('refuses answers that, with the questions copied in, would not fit one stored version', async () => {
+  configureFakeProjectClients(true, {
+    projectAccesses: [{ projectId: 'refero', role: 'member' }, { projectId: 'secret', role: 'member' }],
+    teamProjects: [{ id: 'refero', name: 'Refero', tone: 'blue' }, { id: 'secret', name: 'Secret', tone: 'green' }],
+  })
+  const forms = getTestAppDependencies().workItems.projectWeeklyReportForms
+  const formScope = { workspaceId: 'user#demo@example.com', teamId: 'core-team' }
+  // Every choice question holds the most and longest options, in three-byte characters.
+  const options = Array.from({ length: 20 }, (_, index) => `${'亜'.repeat(79)}${String.fromCharCode(0x4e00 + index)}`)
+  const fields = [
+    ...[1, 2, 3, 4].map((index) => ({ fieldId: `pick${index}`, label: '亜'.repeat(80), kind: 'select' as const, required: false, options })),
+    { fieldId: 'note', label: '亜'.repeat(80), kind: 'long-text' as const, required: false },
+  ]
+  for (const projectId of ['refero', 'secret']) {
+    await forms.saveForm({
+      ...formScope,
+      projectId,
+      now: '2026-11-10T00:00:00.000Z',
+      callerAuthorization: [{ ConditionCheck: { TableName: 't', Key: {}, ConditionExpression: 'attribute_exists(x)' } }],
+      auditContext: createMutationAuditContext({
+        workspaceId: formScope.workspaceId,
+        actor: { id: 'manager', kind: 'user', displayName: 'Manager' },
+        idempotencyKey: `large-form-${projectId}`,
+        request: { method: 'PUT', path: '/seed-form', body: {} },
+        source: { kind: 'api' },
+      }),
+      previous: null,
+      next: {
+        teamId: 'core-team',
+        projectId,
+        version: 1,
+        effectiveFromWeek: '2026-11-09',
+        fields,
+        autoItems: [],
+        updatedAt: '2026-11-10T00:00:00.000Z',
+        updatedBy: 'manager',
+      },
+    })
+  }
+  const values = { pick1: options[0], note: '亜'.repeat(4_000) }
+  const one = await request(`${OWN_PATH}/submissions`, 'POST', { ...submission(0), projectAnswers: [{ projectId: 'refero', formVersion: 1, values }] }, 'large-1')
+  expect(one.status).toBe(201)
+  const both = await request(`${OWN_PATH}/submissions`, 'POST', {
+    ...submission(1),
+    projectAnswers: ['refero', 'secret'].map((projectId) => ({ projectId, formVersion: 1, values })),
+  }, 'large-2')
+  expect(both.status).toBe(400)
+  expect((await both.json() as { message: string }).message).toContain('The answers with their questions may take at most 64000 bytes.')
+})
+
 test('rejects invalid weeks and bodies', async () => {
   configureFakeProjectClients(true)
   expect((await request('/api/teams/core-team/weekly-reports/demo@example.com/2026-02-30')).status).toBe(400)
@@ -262,6 +389,11 @@ test('shows a manager the submitted report of a member without the saved notes o
   expect(report.submission?.time).toEqual([{ hidden: true, minutes: 30 }])
   expect(JSON.stringify(report)).not.toContain('Secret title')
   expect(JSON.stringify(report)).not.toContain('SEC-1')
+  // Answers are shown only for the Projects this reader manages (ADR 0140).
+  expect(report.submission?.projectAnswers).toEqual([
+    { projectId: 'refero', formVersion: 1, fields: [{ fieldId: 'risk', label: 'Any risks?', kind: 'yes-no' }], values: { risk: true } },
+  ])
+  expect(JSON.stringify(report)).not.toContain('Secret note')
 
   const status = await request(`/api/teams/core-team/weekly-reports?weekStart=${WEEK}`)
   expect(status.status).toBe(200)

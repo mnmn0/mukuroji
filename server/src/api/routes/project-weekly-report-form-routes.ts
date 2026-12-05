@@ -250,6 +250,16 @@ async function readWorkspaceWeek(principal: WorkspacePrincipal, at: Date) {
 }
 
 /**
+ * Reads the first day of the Workspace's current week.
+ *
+ * @param principal - Authenticated principal.
+ * @returns The week start as `YYYY-MM-DD`.
+ */
+export async function readCurrentWorkspaceWeekStart(principal: WorkspacePrincipal): Promise<string> {
+  return currentWeekStart(await readWorkspaceCalendarSettingsOf(principal.directoryId), new Date())
+}
+
+/**
  * Reads the first day of the Workspace week that contains an instant's Workspace-local day.
  *
  * @param calendar - Workspace calendar settings.
@@ -344,7 +354,7 @@ async function requireProjectInTeam(principal: WorkspacePrincipal, teamId: strin
  * @returns IDs of the Projects the principal is a member of, in directory order.
  * @throws ProjectDataError 404 when the Team does not exist, or 403 when it is not visible.
  */
-async function listOwnProjectIds(principal: WorkspacePrincipal, teamId: string) {
+export async function listOwnProjectIds(principal: WorkspacePrincipal, teamId: string): Promise<string[]> {
   const context = await requireTeamPermission(principal, teamId, 'viewer')
   const projectIds = context.team.projects.map((project) => project.id)
   if (principal.enterprisePermissions !== undefined) {

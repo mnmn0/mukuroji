@@ -9,6 +9,7 @@ import {
 import {
   isWeeklyReportDate,
   parseWeeklyReportIndirectTime,
+  readWeeklyReportProjectAnswers,
   WEEKLY_REPORT_MAX_MINUTES,
   WEEKLY_REPORT_MAX_SUBMISSIONS,
   WEEKLY_REPORT_MAX_WORK_ITEMS,
@@ -16,6 +17,7 @@ import {
   type WeeklyReportIndirectTime,
   type WeeklyReportItemInput,
   type WeeklyReportNotes,
+  type WeeklyReportProjectAnswers,
   type WeeklyReportSectionName,
   type WeeklyReportStoredItem,
 } from '@mukuroji/contracts'
@@ -850,7 +852,21 @@ function parseSubmissionRow(
     totalMinutes: row.totalMinutes,
     timeIsPartial: row.timeIsPartial,
     notes: parseStoredNotes(row.notes),
+    projectAnswers: parseStoredProjectAnswers(row.projectAnswers),
   }
+}
+
+/**
+ * Validates the stored answers to Project questions.
+ *
+ * @param value - Raw stored answers.
+ * @returns The answers.
+ * @throws ProjectDataError when the answers are malformed.
+ */
+function parseStoredProjectAnswers(value: unknown): WeeklyReportProjectAnswers[] {
+  const answers = readWeeklyReportProjectAnswers(value)
+  if (!answers) throw corruptReport()
+  return answers
 }
 
 /**
