@@ -12575,7 +12575,7 @@ test.describe('authenticated task page', () => {
     await expect(page.locator('#settings-developer-platform')).toBeInViewport()
   })
 
-  test('Issue #874: Team の古い実行履歴は Team を切り替えて戻ると同じ続きから読み直す', async ({ page }) => {
+  test('Issue #874: Team の古い実行履歴はリセット後も Team を切り替えて戻っても同じ続きから読み直す', async ({ page }) => {
     const { olderPageReads } = await mockTeamAutomationRuns(page)
 
     await page.goto('/settings?automationTab=runs')
@@ -12584,6 +12584,13 @@ test.describe('authenticated task page', () => {
     await team.getByTestId('automation-runs-load-more').click()
     await expect(team.getByTestId('automation-run-retry-run-older')).toBeVisible()
     expect(olderPageReads).toHaveLength(1)
+
+    // A successful retry resets the history; the older page is then read again for the same Team.
+    await team.getByTestId('automation-run-retry-run-newest-0').click()
+    await expect(team.getByTestId('automation-run-retry-run-older')).toBeHidden()
+    await team.getByTestId('automation-runs-load-more').click()
+    await expect(team.getByTestId('automation-run-retry-run-older')).toHaveCount(1)
+    expect(olderPageReads).toHaveLength(2)
 
     await team.getByTestId('team-automation-team').selectOption('design-team')
     await expect(team.getByTestId('automation-run-retry-run-newest-0')).toBeHidden()
