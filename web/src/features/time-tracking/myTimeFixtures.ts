@@ -2,6 +2,7 @@ import {
   createDefaultDueDateWorkItemSchedule,
   type MyTimesheet,
   type TimeEntry,
+  type TimeEntryCandidates,
   type TimeEntryCategory,
   type WeeklyReportResponse,
   type WeeklyReportSubmission,
@@ -141,6 +142,26 @@ export function createMyTimeFixtureTimesheet(status: TimeEntry['status']): MyTim
     teams: [
       { teamId: 'dev-team', name: '開発チーム', canRecordTime: true, canManageTeam: false, timesheet: totals, entries: dev },
       { teamId: 'core-team', name: 'コアチーム', canRecordTime: true, canManageTeam: true, timesheet: totals, entries: core },
+    ],
+  }
+}
+
+/**
+ * Creates the time candidates of the fixture week: five, three of them on Friday. Each day stays
+ * within the 8 hours the server fills up to, and two Work Items have no time yet, so they add rows.
+ *
+ * @returns Candidates as the server returns them.
+ */
+export function createMyTimeFixtureCandidates(): TimeEntryCandidates {
+  return {
+    timeZone: 'Asia/Tokyo',
+    complete: true,
+    candidates: [
+      { id: 'tec_wed_reissue', teamId: 'dev-team', workItemId: 'reissue-api', date: '2026-11-25', minutes: 60, sources: ['comment'] },
+      { id: 'tec_thu_alerts', teamId: 'dev-team', workItemId: 'payment-alerts', date: '2026-11-26', minutes: 60, sources: ['status', 'comment'] },
+      { id: 'tec_fri_report', teamId: 'dev-team', workItemId: 'monthly-report', date: '2026-11-27', minutes: 30, sources: ['status'] },
+      { id: 'tec_fri_reissue', teamId: 'dev-team', workItemId: 'reissue-api', date: '2026-11-27', minutes: 30, sources: ['comment'] },
+      { id: 'tec_fri_survey', teamId: 'core-team', workItemId: 'survey', date: '2026-11-27', minutes: 30, sources: ['status'] },
     ],
   }
 }

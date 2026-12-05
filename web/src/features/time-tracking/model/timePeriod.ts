@@ -312,6 +312,16 @@ export function parseHoursInput(value: string): number | undefined {
 }
 
 /**
+ * Formats minutes as hours typed into a form, the reverse of {@link parseHoursInput}.
+ *
+ * @param minutes - Minutes.
+ * @returns Hours with at most two decimals, such as `1.5`.
+ */
+export function formatHoursInput(minutes: number): string {
+  return String(Math.round(minutes / 60 * 100) / 100)
+}
+
+/**
  * Returns the browser's IANA timezone, used for server-side calendar grouping.
  *
  * @returns Timezone identifier, or `UTC` when the runtime does not report one.
