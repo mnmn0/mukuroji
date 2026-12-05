@@ -9473,6 +9473,28 @@ test.describe('authenticated task page', () => {
     await page.getByTestId('project-closure-work-items-stale-reload').click()
     await expect(page.getByTestId('project-closure-work-items-stale')).toHaveCount(0)
     await expect(rows.filter({ hasText: unsavedTitle }).first().locator('select').first()).toHaveValue('cancelled')
+
+    // After a refusal and a transient failure, leaving the screen and coming back in the same app
+    // does not show the list read before the refusal while the new read fails.
+    readMode = 'refused'
+    await page.waitForTimeout(2_100)
+    const refusedAgain = nextRead(403)
+    await page.context().setOffline(true)
+    await page.context().setOffline(false)
+    await refusedAgain
+    await expect(rows).toHaveCount(1)
+    readMode = 'unavailable'
+    const failedAgain = nextRead(503)
+    await page.getByTestId('project-closure-work-items-reload').click()
+    await failedAgain
+    await page.getByTestId('project-closure').getByRole('link').first().click()
+    await expect(page.getByTestId('project-closure')).toHaveCount(0)
+    const failedOnReturn = nextRead(503)
+    await page.goBack()
+    await failedOnReturn
+    await expect(page.getByTestId('project-closure-work-items-unavailable')).toBeVisible()
+    await expect(rows).toHaveCount(1)
+    await expect(rows).toContainText('保存した行')
   })
 
   for (const landing of ['after-return', 'while-away'] as const) {

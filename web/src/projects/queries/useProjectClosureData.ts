@@ -32,7 +32,8 @@ export function useProjectClosureData(
   // The Work Items are read under a key of their own without keeping a previous key's data, so
   // the list always comes from the current session's read (or its error), never an earlier one.
   // A refusal stays recorded until a later read succeeds, so a transient failure after it does
-  // not bring back the list SWR kept from before the refusal.
+  // not bring back the list SWR kept from before the refusal. The cached list is dropped too, so
+  // the screen opened again later does not show it before its own read answers.
   const [refused, setRefused] = useState(false)
   const workItems = useSWR(
     accessToken && enabled ? ['project-closure-work-items', accessToken, projectId] as const : null,
@@ -41,7 +42,9 @@ export function useProjectClosureData(
       shouldRetryOnError: false,
       revalidateOnFocus: false,
       onError: (error: unknown) => {
-        if (isAccessDenied(error)) setRefused(true)
+        if (!isAccessDenied(error)) return
+        setRefused(true)
+        void workItems.mutate(undefined, { revalidate: false })
       },
       onSuccess: () => setRefused(false),
     },
