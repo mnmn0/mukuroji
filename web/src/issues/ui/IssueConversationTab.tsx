@@ -16,8 +16,9 @@ import type {
 import { SafeCommentBody } from './SafeCommentBody'
 import { useSessionDraft } from '../../auth/useSessionDraft'
 import type { IssueCollaborationController } from '../mutations/useIssueCollaboration'
-import { createWorkItemTimeline, shouldRenderWorkItemTimelineRows } from '../model/workItemTimeline'
-import { IssueActivityGroupRow } from './IssueActivityRows'
+import { createWorkItemTimeline, shouldRenderWorkItemTimelineRows, type WorkItemTimelineSource } from '../model/workItemTimeline'
+import { IssueActivityGroupRow, WorkItemTimelineRecordRow } from './IssueActivityRows'
+import type { WorkItemTimelineRecords } from '../queries/useWorkItemTimelineRecords'
 import { useActivityDeepLink } from './useActivityDeepLink'
 import type { AcceptedResolutionHistoryState } from '../mutations/useIssueContext'
 import {
@@ -44,6 +45,10 @@ export type IssueActivityTimelineOptions = {
   focusedActivityEventId?: string
   /** Promotes an activity event into curated context. */
   onPromoteActivity?: (event: TeamIssueActivityEvent) => void
+  /** Agent Runs and time entries placed on the timeline next to the curated items. */
+  records?: WorkItemTimelineRecords
+  /** Opens a curated item in the Decisions tab. */
+  onOpenDecision?: (itemId: string) => void
 }
 
 /**
@@ -281,6 +286,9 @@ export function IssueConversationTab({
       .filter((thread) => commentIds.some((id) => thread.root.id === id || thread.replies.some((reply) => reply.id === id)))
       .map((thread) => thread.root.id)
   }, [editingId, focusedCommentTargetId, replyingToId, resolutionRootId, threads])
+  const timelineRecords = activityTimeline?.records
+  // Curated items replace their creation events only once they are read; until then the events stay.
+  const showsDecisions = showsActivity && !controller.context.isLoading && !controller.context.hasLoadError
   const timeline = useMemo(() => createWorkItemTimeline({
     activity: showsActivity ? controller.activity : [],
     hasMoreActivity: showsActivity ? controller.hasMoreActivity : false,
@@ -288,9 +296,44 @@ export function IssueConversationTab({
     readThreadKey: (thread: CommentThread) => thread.root.id,
     readThreadTime: (thread: CommentThread) => thread.root.createdAt,
     threads,
+    ...(showsDecisions ? { decisions: controller.context.items, hasMoreDecisions: controller.context.hasMore } : {}),
+    ...(showsActivity
+      ? {
+          ...(timelineRecords?.runs ? { runs: timelineRecords.runs } : {}),
+          ...(timelineRecords?.timeEntries ? { timeEntries: timelineRecords.timeEntries } : {}),
+        }
+      : {}),
     ...(pinnedActivityEventId ? { pinnedActivityEventId } : {}),
     pinnedThreadKeys,
-  }), [controller.activity, controller.hasMore, controller.hasMoreActivity, pinnedActivityEventId, pinnedThreadKeys, showsActivity, threads])
+  }), [
+    controller.activity,
+    controller.context.hasMore,
+    controller.context.items,
+    controller.hasMore,
+    controller.hasMoreActivity,
+    pinnedActivityEventId,
+    pinnedThreadKeys,
+    showsActivity,
+    showsDecisions,
+    threads,
+    timelineRecords,
+  ])
+  const isLoadingOlderRows = controller.isLoadingMore || controller.isLoadingMoreActivity || controller.context.isLoadingMore
+
+  /**
+   * Reads the next page of the source whose rows come right below the shown ones.
+   *
+   * @param source - Source the timeline names.
+   * @returns Settles when the page is read.
+   */
+  function loadOlderRows(source: WorkItemTimelineSource | undefined): Promise<void> {
+    switch (source) {
+      case 'activity': return controller.loadMoreActivity()
+      case 'decisions': return controller.context.loadMore()
+      case 'comments': return controller.loadMore()
+      default: return Promise.resolve()
+    }
+  }
   const focusedRootTargetId = activeResolutionSourceTarget?.rootCommentId ?? focusedRootCommentId
   const retainedReplyDraft = replyDraft && !isReplyDraftWritable(replyDraft, controller, readOnlyMessage)
     ? replyDraft
@@ -932,7 +975,11 @@ export function IssueConversationTab({
           <p className="text-sm font-semibold text-fg-red-700">{t('collaboration.error.load')}</p>
           <button
             className="text-xs font-bold text-fg-red-700 underline underline-offset-2"
-            onClick={() => void controller.refresh()}
+            onClick={() => {
+              void controller.refresh()
+              // A read that failed with the discussion is retried with it, under this one alert.
+              if (showsActivity && controller.context.hasLoadError) void controller.context.refresh()
+            }}
             type="button"
           >
             {t('collaboration.retry')}
@@ -950,6 +997,38 @@ export function IssueConversationTab({
             {t('collaboration.retry')}
           </button>
         </div>
+      ) : null}
+      {timelineRecords?.hasLoadError ? (
+        <div className="mx-5 mt-4 flex flex-wrap items-center justify-between gap-3 rounded-md border border-red-200 bg-red-50 px-3 py-2.5" role="alert">
+          <p className="text-sm font-semibold text-fg-red-700">{t('collaboration.timeline.recordsError')}</p>
+          {timelineRecords.retry ? (
+            <button
+              className="min-h-[44px] text-xs font-bold text-fg-red-700 underline underline-offset-2"
+              onClick={timelineRecords.retry}
+              type="button"
+            >
+              {t('collaboration.retry')}
+            </button>
+          ) : null}
+        </div>
+      ) : null}
+      {/* When the discussion failed as well, its alert retries the decisions too, so one alert is enough. */}
+      {showsActivity && controller.context.hasLoadError && !controller.hasLoadError ? (
+        <div className="mx-5 mt-4 flex flex-wrap items-center justify-between gap-3 rounded-md border border-red-200 bg-red-50 px-3 py-2.5" role="alert">
+          <p className="text-sm font-semibold text-fg-red-700">{t('collaboration.decisions.error')}</p>
+          <button
+            className="min-h-[44px] text-xs font-bold text-fg-red-700 underline underline-offset-2"
+            onClick={() => { void controller.context.refresh() }}
+            type="button"
+          >
+            {t('collaboration.retry')}
+          </button>
+        </div>
+      ) : null}
+      {timelineRecords?.timeEntriesPartial ? (
+        <p className="mx-5 mt-4 rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-fg-amber-800" role="status">
+          {t('collaboration.timeline.timeEntriesPartial')}
+        </p>
       ) : null}
       {activityTimeline && activityDeepLink.exhausted ? (
         <p className="mx-5 mt-4 rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-fg-amber-800" role="status">
@@ -974,6 +1053,19 @@ export function IssueConversationTab({
           <CollaborationSkeleton />
         ) : timeline.entries.length > 0 ? (
           timeline.entries.map((entry) => {
+            if (entry.kind === 'decision' || entry.kind === 'run' || entry.kind === 'time') {
+              return (
+                <ol className="border-y border-[var(--workbench-border)] px-1" data-testid="timeline-record" key={entry.key}>
+                  <WorkItemTimelineRecordRow
+                    locale={locale}
+                    members={members}
+                    onOpenDecision={activityTimeline?.onOpenDecision}
+                    record={entry}
+                    t={t}
+                  />
+                </ol>
+              )
+            }
             if (entry.kind === 'activity') {
               return (
                 <ol className="border-y border-[var(--workbench-border)] px-1" data-testid="timeline-activity" key={entry.key}>
@@ -1296,11 +1388,11 @@ export function IssueConversationTab({
         {timeline.nextSource ? (
           <button
             className="workbench-button-secondary min-h-[44px] justify-self-center px-4 disabled:opacity-60"
-            disabled={controller.isLoadingMore || controller.isLoadingMoreActivity}
-            onClick={() => void (timeline.nextSource === 'activity' ? controller.loadMoreActivity() : controller.loadMore())}
+            disabled={isLoadingOlderRows}
+            onClick={() => void loadOlderRows(timeline.nextSource)}
             type="button"
           >
-            {t(controller.isLoadingMore || controller.isLoadingMoreActivity ? 'collaboration.loadingMore' : 'collaboration.loadMore')}
+            {t(isLoadingOlderRows ? 'collaboration.loadingMore' : 'collaboration.loadMore')}
           </button>
         ) : null}
       </div>

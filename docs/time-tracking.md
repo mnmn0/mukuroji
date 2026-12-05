@@ -9,7 +9,7 @@ Rejected entries return to `rejected` and can be edited and submitted again. A m
 ## HTTP surface
 
 - `POST /api/teams/:teamId/time-entries` creates a manual draft.
-- `GET /api/teams/:teamId/time-entries` lists entries in the caller's Project allowlist and entries without a Project, narrowed by the manager scope below.
+- `GET /api/teams/:teamId/time-entries` lists entries in the caller's Project allowlist and entries without a Project, narrowed by the manager scope below. `workItemId` narrows the list to one Work Item, which the Work Item timeline uses.
 - `PATCH /api/teams/:teamId/time-entries/:entryId` edits a draft or rejected entry.
 - `DELETE /api/teams/:teamId/time-entries/:entryId?expectedRevision=N` deletes the caller's own draft or rejected entry and returns `204`. Only the entry owner may delete, with Team member permission and, when the entry has a Project, member access to that Project; managers reject time instead. The Work Item is not checked, so a draft whose Work Item was deleted can still be deleted. Submitted, approved, and locked entries return `409 TimeEntryNotDeletable`, and a stale revision returns `409 TimeEntryRevisionConflict`. The owner's Workspace membership version (and the Enterprise control revision, when present) is rechecked in the delete transaction, so a member whose access was removed after the route's check gets `409 TimeEntryAuthorizationChanged` and nothing is deleted.
 - `POST /api/teams/:teamId/time-entries/:entryId/{submit,approve,reject,lock}` changes one lifecycle state.
