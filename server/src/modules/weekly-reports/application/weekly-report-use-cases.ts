@@ -4,6 +4,7 @@ import {
   parseWeeklyReportAnswerValues,
   parseWeeklyReportNotes,
   WEEKLY_REPORT_HISTORY_MAX_PAGE_SIZE,
+  WEEKLY_REPORT_MAX_PROJECT_ANSWERS_BYTES,
   WEEKLY_REPORT_MAX_SUBMISSIONS,
   WEEKLY_REPORT_SECTION_NAMES,
   weeklyReportWeekEnd,
@@ -631,7 +632,8 @@ export async function submitWeeklyReportUseCase<TCallerCheck, TAudit>(
  * @param readForms - Reads the forms in force for the week.
  * @returns The answers to store, in the order sent.
  * @throws ProjectDataError 409 when a Project has no form for the week, the author is not its
- *   member, or the form changed since it was read; 400 for an answer the form does not accept.
+ *   member, or the form changed since it was read; 400 for an answer the form does not accept or
+ *   answers that, with their questions, exceed the stored size limit.
  */
 async function checkProjectAnswers(
   inputs: readonly WeeklyReportProjectAnswersInput[],
@@ -659,6 +661,10 @@ async function checkProjectAnswers(
       })),
       values: values.value,
     })
+  }
+  // The questions are copied in, so the stored answers can be far larger than the request.
+  if (new TextEncoder().encode(JSON.stringify(answers)).length > WEEKLY_REPORT_MAX_PROJECT_ANSWERS_BYTES) {
+    throw new ProjectDataError(400, 'InvalidWeeklyReport', `The answers with their questions may take at most ${WEEKLY_REPORT_MAX_PROJECT_ANSWERS_BYTES} bytes. Answer fewer Projects in one submission.`)
   }
   return answers
 }

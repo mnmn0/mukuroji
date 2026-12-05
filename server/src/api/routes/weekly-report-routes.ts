@@ -39,7 +39,7 @@ import {
   readSummaryWorkItems,
 } from '../shared/team-project-read'
 import { readWorkspaceMemberNames, type TeamPermissionContext } from '../shared/workspace-access'
-import { listOwnProjectIds } from './project-weekly-report-form-routes'
+import { listOwnProjectIds, readCurrentWorkspaceWeekStart } from './project-weekly-report-form-routes'
 
 /** Most Work Items read at once while a report is submitted or read. */
 const RESOLVE_CONCURRENCY = 8
@@ -401,6 +401,7 @@ async function createProjectAnswersReadCheck(principal: WorkspacePrincipal, team
  * @param projectIds - Projects the submission answers.
  * @returns The forms keyed by Project ID; Projects the author is not a member of, or with no form
  *   for the week, are absent.
+ * @throws ProjectDataError 400 when the week has not started yet.
  */
 async function readAuthorAnswerForms(
   principal: WorkspacePrincipal,
@@ -408,6 +409,11 @@ async function readAuthorAnswerForms(
   weekStart: string,
   projectIds: readonly string[],
 ): Promise<ReadonlyMap<string, WeeklyReportAnswerForm>> {
+  // A manager may still save a form for a week that has not started, and the submission carries
+  // no fence on the form, so answers wait until their week's form can no longer change.
+  if (weekStart > await readCurrentWorkspaceWeekStart(principal)) {
+    throw new ProjectDataError(400, 'InvalidWeeklyReport', 'Project questions can be answered once their week has started.')
+  }
   const own = new Set(await listOwnProjectIds(principal, scope.teamId))
   const forms = new Map<string, WeeklyReportAnswerForm>()
   await Promise.all(projectIds.filter((projectId) => own.has(projectId)).map(async (projectId) => {

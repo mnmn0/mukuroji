@@ -250,6 +250,16 @@ async function readWorkspaceWeek(principal: WorkspacePrincipal, at: Date) {
 }
 
 /**
+ * Reads the first day of the Workspace's current week.
+ *
+ * @param principal - Authenticated principal.
+ * @returns The week start as `YYYY-MM-DD`.
+ */
+export async function readCurrentWorkspaceWeekStart(principal: WorkspacePrincipal): Promise<string> {
+  return currentWeekStart(await readWorkspaceCalendarSettingsOf(principal.directoryId), new Date())
+}
+
+/**
  * Reads the first day of the Workspace week that contains an instant's Workspace-local day.
  *
  * @param calendar - Workspace calendar settings.
