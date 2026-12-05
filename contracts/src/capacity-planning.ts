@@ -38,38 +38,18 @@ export type WorkloadHoliday = {
   label?: string
 }
 
-/** A member's planned absence. */
-export type WorkloadTimeOff = {
-  /** Stable time-off identifier. */
-  id: string
-  /** Inclusive local start date. */
-  fromDate: string
-  /** Inclusive local end date. */
-  toDate: string
-  /** Optional daily absence in minutes; defaults to the scheduled minutes. */
-  minutesPerDay?: number
-  /** Optional explanation that may be hidden from non-managers. */
-  reason?: string
-  /**
-   * Approval state. Only `approved` absences reduce available minutes; `planned` absences are
-   * pending review and shown separately, and `rejected` or `canceled` absences are ignored.
-   */
-  status: WorkloadTimeOffStatus
-  /**
-   * When the absence was last submitted for approval. Rows saved before approval existed lack it;
-   * a `planned` row without it is read as `approved` so their capacity does not change on deploy.
-   */
-  submittedAt?: string
-  /** Member who last approved or rejected the absence. */
-  reviewedBy?: string
-  /** Timestamp of the last approval or rejection. */
-  reviewedAt?: string
-  /** Optimistic concurrency revision for this absence. */
-  revision: number
+/**
+ * Minutes a member is away on one local date, read from a connected calendar (ADR 0135).
+ *
+ * The workload rows carry only the date and the minutes, never the event title, so every viewer
+ * sees the same thing: the member is on leave.
+ */
+export type WorkloadTimeOffDay = {
+  /** Local calendar date in `YYYY-MM-DD` form. */
+  date: string
+  /** Minutes removed from the day's working time; a whole day removes all its scheduled minutes. */
+  minutes: number
 }
-
-/** Review state of a member's absence. */
-export type WorkloadTimeOffStatus = 'planned' | 'approved' | 'rejected' | 'canceled'
 
 /**
  * Where a member profile takes its working weekdays, days off, and time zone from.
@@ -115,7 +95,7 @@ export type WorkloadMemberProfile = {
    * leave it out and read as `custom`.
    */
   calendarSource?: WorkloadCalendarSource
-  /** IANA timezone used for schedule and time-off dates; ignored while inheriting the Workspace. */
+  /** IANA timezone used for schedule dates; ignored while inheriting the Workspace. */
   timeZone: string
   /**
    * Recurring local working schedule. While inheriting the Workspace, a weekday counts only when
@@ -124,8 +104,6 @@ export type WorkloadMemberProfile = {
   schedule: WorkingSchedule
   /** Local dates that are not available; personal days off on top of the Workspace's when inheriting. */
   holidays: WorkloadHoliday[]
-  /** Planned absences. */
-  timeOff: WorkloadTimeOff[]
   /** Optimistic concurrency revision. */
   revision: number
   /** Last update timestamp. */
@@ -224,10 +202,8 @@ export type WorkloadCell = {
   toDate: string
   /** Stable localized display label source date. */
   label: string
-  /** Available minutes after schedule, holiday, and approved time-off rules. */
+  /** Available minutes after the schedule, holidays, and time off read from calendars. */
   capacityMinutes: number
-  /** Time off still waiting for approval; it is not subtracted from `capacityMinutes`. */
-  pendingTimeOffMinutes: number
   /** Minutes reserved by visible assignments. */
   allocatedMinutes: number
   /** Part of `allocatedMinutes` reserved by tentative (not yet confirmed) assignments. */
@@ -288,10 +264,10 @@ export type WorkloadMemberSummary = {
   /** Revision of the persisted availability profile used by mutations. */
   profileRevision: number
   /**
-   * Planned, approved, and rejected absences that end on or after the snapshot start, ordered by
-   * start date. The reason is omitted unless the viewer is the member or may see confidential rows.
+   * Local dates in the snapshot range on which calendar time off removes working minutes, ordered
+   * by date. Dates without working time are left out.
    */
-  timeOff: WorkloadTimeOff[]
+  timeOff: WorkloadTimeOffDay[]
   /** Daily, weekly, or monthly cells. */
   cells: WorkloadCell[]
   /** Total capacity across the selected range. */
@@ -380,7 +356,7 @@ export type WorkloadSnapshot = {
 export type WorkloadSnapshotViewer = {
   /** The viewer's Workspace member identifier. */
   memberId: string
-  /** Whether the viewer is a Team manager who may approve time off and confirm assignments. */
+  /** Whether the viewer is a Team manager who may confirm assignments. */
   canManage: boolean
 }
 
@@ -414,54 +390,6 @@ export type SaveWorkloadMemberProfileInput = {
   /** Expected Team workload revision. */
   expectedTeamRevision: number
   /** Actor performing the mutation. */
-  actorMemberId: string
-}
-
-/** Input for creating or updating a planned absence. */
-export type SaveWorkloadTimeOffInput = {
-  /** Workspace identifier. */
-  workspaceId: string
-  /** Team identifier. */
-  teamId: string
-  /** Member whose availability changes. */
-  memberId: string
-  /** Time-off identifier, or a new identifier for creation. */
-  id: string
-  /** Inclusive local start date. */
-  fromDate: string
-  /** Inclusive local end date. */
-  toDate: string
-  /** Optional daily absence in minutes. */
-  minutesPerDay?: number
-  /** Optional reason. */
-  reason?: string
-  /** Approval state. */
-  status: WorkloadTimeOffStatus
-  /** Expected profile revision. */
-  expectedRevision: number
-  /** Expected Team workload revision. */
-  expectedTeamRevision: number
-  /** Actor performing the mutation. */
-  actorMemberId: string
-}
-
-/** Input for approving, rejecting, reopening, or canceling one absence without changing its dates. */
-export type ReviewWorkloadTimeOffInput = {
-  /** Workspace identifier. */
-  workspaceId: string
-  /** Team identifier. */
-  teamId: string
-  /** Member whose absence is reviewed. */
-  memberId: string
-  /** Time-off identifier. */
-  timeOffId: string
-  /** New review state. */
-  status: WorkloadTimeOffStatus
-  /** Expected revision of the absence itself. */
-  expectedRevision: number
-  /** Expected Team workload revision. */
-  expectedTeamRevision: number
-  /** Actor performing the review. */
   actorMemberId: string
 }
 

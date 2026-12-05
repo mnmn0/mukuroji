@@ -44,6 +44,20 @@ export type TimeEntryDraftInput = {
   billable: boolean
 }
 
+/** Fields of time on a Work Item entered as a date and minutes, without times of day. */
+export type WorkItemDayTimeEntryInput = {
+  /** Canonical Work Item the time was spent on. */
+  workItemId: string
+  /** Local work date as `YYYY-MM-DD`. */
+  date: string
+  /** Worked minutes within the date. */
+  minutes: number
+  /** IANA timezone that defines the local date. */
+  timeZone: string
+  /** Whether the time is chargeable. */
+  billable: boolean
+}
+
 /** Fields of indirect work, such as a meeting: time without a Work Item, entered as a date and minutes. */
 export type IndirectTimeEntryInput = {
   /** Work category, which names the indirect work. */
@@ -182,6 +196,36 @@ export async function createTimeEntry(
       startAt: input.startAt,
       endAt: input.endAt,
       ...(description ? { description } : {}),
+      billable: input.billable,
+    }),
+  })
+  return readSavedEntryEnvelope(data, 'Time entry creation')
+}
+
+/**
+ * Records time on a Work Item as a draft of a date and minutes, which the server stores from
+ * local midnight and marks `durationOnly`.
+ *
+ * @param accessToken - Bearer token of the signed-in member.
+ * @param teamId - Team that owns the Work Item.
+ * @param input - Work Item, date, minutes, and timezone.
+ * @param context - Mutation identity shared by retries.
+ * @returns Created draft and the Team checks it broke.
+ */
+export async function createWorkItemDayTimeEntry(
+  accessToken: string,
+  teamId: string,
+  input: WorkItemDayTimeEntryInput,
+  context: MutationRequestContext,
+): Promise<SavedTimeEntry> {
+  const data = await requestTimeTrackingJson(createTeamTimeTrackingUrl(teamId, '/time-entries'), accessToken, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...createMutationHeaders(context) },
+    body: JSON.stringify({
+      workItemId: input.workItemId,
+      date: input.date,
+      minutes: input.minutes,
+      timeZone: input.timeZone,
       billable: input.billable,
     }),
   })
