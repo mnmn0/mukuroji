@@ -1,0 +1,77 @@
+import { describe, expect, test } from 'bun:test'
+import { createCalendarTimeOffRefreshRun } from './calendar-time-off-refresh'
+
+const config = {
+  tenantId: '11111111-2222-3333-4444-555555555555',
+  clientId: 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee',
+  clientSecret: 'secret-value',
+  workspaceId: 'workspace-1',
+}
+
+describe('createCalendarTimeOffRefreshRun', () => {
+  test('reads the active members of the registered Workspace', async () => {
+    const calls: unknown[] = []
+    const run = createCalendarTimeOffRefreshRun({
+      outlookConfig: { read: async () => config },
+      listMembers: async (workspaceId) => {
+        calls.push(workspaceId)
+        return [
+          { memberKey: 'one@example.com', email: 'one@example.com', status: 'active' },
+          { memberKey: 'two@example.com', email: 'two@example.com', status: 'deactivated' },
+          { memberKey: 'three@example.com', email: 'three@example.com', status: 'active', accessExpiresAt: '2026-08-01T00:00:00.000Z' },
+        ]
+      },
+      refresher: {
+        refreshMembers: async (workspaceId, members, options) => {
+          calls.push([workspaceId, members, options?.deadline])
+          return { read: members.length, failed: 0, deferred: 0 }
+        },
+      },
+      isWorkspaceActive: async () => true,
+      budgetMs: 1_000,
+      now: () => new Date('2026-08-02T00:00:00.000Z'),
+    })
+
+    expect(await run()).toEqual({ read: 1, failed: 0 })
+    expect(calls).toEqual(['workspace-1', ['workspace-1', [{ memberId: 'one@example.com', email: 'one@example.com' }], Date.parse('2026-08-02T00:00:01.000Z')]])
+  })
+
+  test('fails the run when every read failed so the DLQ alarm sees a broken registration', async () => {
+    const run = createCalendarTimeOffRefreshRun({
+      outlookConfig: { read: async () => config },
+      listMembers: async () => [{ memberKey: 'one@example.com', email: 'one@example.com', status: 'active' }],
+      refresher: { refreshMembers: async () => ({ read: 0, failed: 1, deferred: 0 }) },
+      isWorkspaceActive: async () => true,
+      budgetMs: 1_000,
+      now: () => new Date(),
+    })
+
+    await expect(run()).rejects.toThrow('Every calendar time-off read failed (1).')
+  })
+
+  test('reads nothing until Outlook is registered', async () => {
+    const run = createCalendarTimeOffRefreshRun({
+      outlookConfig: { read: async () => undefined },
+      listMembers: async () => { throw new Error('not expected') },
+      refresher: { refreshMembers: async () => { throw new Error('not expected') } },
+      isWorkspaceActive: async () => true,
+      budgetMs: 1_000,
+      now: () => new Date(),
+    })
+
+    expect(await run()).toEqual({ read: 0, failed: 0 })
+  })
+
+  test('reads nothing for a closing Workspace', async () => {
+    const run = createCalendarTimeOffRefreshRun({
+      outlookConfig: { read: async () => config },
+      listMembers: async () => { throw new Error('not expected') },
+      refresher: { refreshMembers: async () => { throw new Error('not expected') } },
+      isWorkspaceActive: async () => false,
+      budgetMs: 1_000,
+      now: () => new Date(),
+    })
+
+    expect(await run()).toEqual({ read: 0, failed: 0 })
+  })
+})

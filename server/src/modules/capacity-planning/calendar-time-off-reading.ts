@@ -1,0 +1,287 @@
+import { createHash } from 'node:crypto'
+import type { CalendarTimeOffSource, CalendarTimeOffSpan } from '@mukuroji/contracts'
+import {
+  detectCalendarTimeOff,
+  type CalendarTimeOffReadResult,
+  type MemberTimeOffService,
+  type StoredCalendarTimeOffEntry,
+} from './member-time-off'
+
+/** Days before today that a read covers, so last month's report still sees its time off. */
+export const CALENDAR_READ_DAYS_BEFORE = 35
+/** Days after today that a read covers, about seventeen weeks of planning. */
+export const CALENDAR_READ_DAYS_AFTER = 119
+const DAY_MS = 86_400_000
+const ISO_DATE_PATTERN = /^\d{4}-\d{2}-\d{2}$/u
+/** Date-time without an offset, as Microsoft Graph returns it in the requested time zone. */
+const GRAPH_DATE_TIME_PATTERN = /^(\d{4}-\d{2}-\d{2})T(\d{2}:\d{2}:\d{2})(?:\.\d+)?$/u
+
+/** Range of instants one read covers. */
+export type CalendarReadWindow = {
+  /** Start of the range, inclusive. */
+  from: Date
+  /** End of the range, exclusive. */
+  to: Date
+  /** Epoch milliseconds by which provider calls must finish; none means only per-request timeouts. */
+  deadline?: number
+}
+
+/** Member whose calendars are read. */
+export type CalendarTimeOffMember = {
+  /** Workspace member key. */
+  memberId: string
+  /** Mail address the organization calendar is read by. */
+  email: string
+}
+
+/** Reads one kind of calendar for a member. */
+export interface CalendarTimeOffSourceReader {
+  /** Calendar this reader reads. */
+  readonly source: CalendarTimeOffSource
+  /**
+   * Reads the member's time off in the window.
+   *
+   * @param workspaceId - Workspace of the member.
+   * @param member - Member to read.
+   * @param window - Range of instants to read.
+   * @returns The read result, or `undefined` when this calendar is not connected for the member.
+   */
+  read(workspaceId: string, member: CalendarTimeOffMember, window: CalendarReadWindow): Promise<CalendarTimeOffReadResult | undefined>
+}
+
+/** Counts of one refresh run. */
+export type CalendarTimeOffRefreshResult = {
+  /** Member calendars read successfully. */
+  read: number
+  /** Member calendars whose read failed or needs a new sign-in. */
+  failed: number
+}
+
+/**
+ * Returns the range a read covers around an instant.
+ *
+ * @param now - Current instant.
+ * @returns From five weeks before to seventeen weeks after, at UTC day bounds.
+ */
+export function calendarReadWindow(now: Date): CalendarReadWindow {
+  const today = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate())
+  return { from: new Date(today - CALENDAR_READ_DAYS_BEFORE * DAY_MS), to: new Date(today + (CALENDAR_READ_DAYS_AFTER + 1) * DAY_MS) }
+}
+
+/**
+ * Builds the stored identifier of an event.
+ *
+ * Provider identifiers are long and may hold `/` or `+`, so a hash keeps them short and safe in a path.
+ *
+ * @param source - Calendar the event came from.
+ * @param eventId - Provider event identifier.
+ * @returns A stable 32-character identifier.
+ */
+export function calendarTimeOffEntryId(source: CalendarTimeOffSource, eventId: string): string {
+  return createHash('sha256').update(`${source}\u0000${eventId}`).digest('hex').slice(0, 32)
+}
+
+/**
+ * Turns a Google Calendar event into time off.
+ *
+ * @param value - One item of the Google Calendar events list, with `singleEvents=true`.
+ * @returns The entry, or `undefined` for a cancelled, malformed, or ordinary event.
+ */
+export function mapGoogleCalendarEvent(value: unknown): StoredCalendarTimeOffEntry | undefined {
+  if (!isRecord(value) || typeof value.id !== 'string' || !value.id || value.status === 'cancelled') return undefined
+  const title = typeof value.summary === 'string' ? value.summary : ''
+  const detectedBy = detectCalendarTimeOff({ title, outOfOffice: value.eventType === 'outOfOffice' })
+  if (!detectedBy || !isRecord(value.start) || !isRecord(value.end)) return undefined
+  let span: CalendarTimeOffSpan | undefined
+  if (typeof value.start.date === 'string' && typeof value.end.date === 'string') {
+    // Google gives the end date of an all-day event as the day after it.
+    span = allDaySpan(value.start.date, value.end.date)
+  } else if (typeof value.start.dateTime === 'string' && typeof value.end.dateTime === 'string') {
+    span = timedSpan(Date.parse(value.start.dateTime), Date.parse(value.end.dateTime))
+  }
+  return span ? { id: calendarTimeOffEntryId('google-calendar', value.id), source: 'google-calendar', title, detectedBy, span } : undefined
+}
+
+/**
+ * Turns a Microsoft Graph calendar view event, read with `Prefer: outlook.timezone="UTC"`, into time off.
+ *
+ * @param value - One item of a `calendarView` response.
+ * @returns The entry, or `undefined` for a cancelled, malformed, or ordinary event.
+ */
+export function mapOutlookCalendarEvent(value: unknown): StoredCalendarTimeOffEntry | undefined {
+  if (!isRecord(value) || typeof value.id !== 'string' || !value.id || value.isCancelled === true) return undefined
+  const title = typeof value.subject === 'string' ? value.subject : ''
+  const detectedBy = detectCalendarTimeOff({ title, outOfOffice: value.showAs === 'oof' })
+  if (!detectedBy || !isRecord(value.start) || !isRecord(value.end)) return undefined
+  const start = typeof value.start.dateTime === 'string' ? GRAPH_DATE_TIME_PATTERN.exec(value.start.dateTime) : null
+  const end = typeof value.end.dateTime === 'string' ? GRAPH_DATE_TIME_PATTERN.exec(value.end.dateTime) : null
+  if (!start?.[1] || !start[2] || !end?.[1] || !end[2]) return undefined
+  const startAt = Date.parse(`${start[1]}T${start[2]}Z`)
+  const endAt = Date.parse(`${end[1]}T${end[2]}Z`)
+  const span = value.isAllDay === true
+    ? allDaySpan(nearestUtcDate(startAt), nearestUtcDate(endAt))
+    : timedSpan(startAt, endAt)
+  return span ? { id: calendarTimeOffEntryId('outlook-calendar', value.id), source: 'outlook-calendar', title, detectedBy, span } : undefined
+}
+
+/**
+ * Recovers the local date of an all-day event boundary returned in UTC.
+ *
+ * An all-day event runs between local midnights of the time zone it was created in, so its UTC
+ * boundary lies within twelve hours of that date's UTC midnight: Tokyo's 3 August starts at
+ * 2 August 15:00 UTC. Rounding to the nearest UTC midnight gives the local date for every offset
+ * from UTC-11:59 to UTC+12:00; the few zones beyond (UTC+13, UTC+14) come out a day early.
+ *
+ * @param instant - Boundary in epoch milliseconds.
+ * @returns The local date, or an empty string for an invalid instant.
+ */
+function nearestUtcDate(instant: number): string {
+  if (!Number.isFinite(instant)) return ''
+  return new Date(Math.round(instant / DAY_MS) * DAY_MS).toISOString().slice(0, 10)
+}
+
+/**
+ * Builds an all-day span from a start date and an exclusive end date.
+ *
+ * @param fromDate - First day.
+ * @param endDateExclusive - Day after the last day.
+ * @returns The span, or `undefined` when the dates are malformed or out of order.
+ */
+function allDaySpan(fromDate: string, endDateExclusive: string): CalendarTimeOffSpan | undefined {
+  if (!ISO_DATE_PATTERN.test(fromDate) || !ISO_DATE_PATTERN.test(endDateExclusive)) return undefined
+  const end = Date.parse(`${endDateExclusive}T00:00:00.000Z`)
+  if (!Number.isFinite(end)) return undefined
+  const toDate = new Date(end - DAY_MS).toISOString().slice(0, 10)
+  return fromDate <= toDate ? { kind: 'all-day', fromDate, toDate } : undefined
+}
+
+/**
+ * Builds a timed span from two instants.
+ *
+ * @param start - Start in epoch milliseconds.
+ * @param end - End in epoch milliseconds.
+ * @returns The span, or `undefined` when an instant is invalid or the end is not after the start.
+ */
+function timedSpan(start: number, end: number): CalendarTimeOffSpan | undefined {
+  if (!Number.isFinite(start) || !Number.isFinite(end) || start >= end) return undefined
+  return { kind: 'timed', startAt: new Date(start).toISOString(), endAt: new Date(end).toISOString() }
+}
+
+/** Reads members' calendars and stores what they hold as time off. */
+export class CalendarTimeOffRefresher {
+  /** Calendar readers, one per calendar. */
+  private readonly readers: readonly CalendarTimeOffSourceReader[]
+  /** Store of member time off. */
+  private readonly timeOff: MemberTimeOffService
+  /** Clock. */
+  private readonly now: () => Date
+
+  /**
+   * Creates the refresher.
+   *
+   * @param readers - Calendar readers, one per calendar.
+   * @param timeOff - Store of member time off.
+   * @param options - Clock.
+   */
+  constructor(readers: readonly CalendarTimeOffSourceReader[], timeOff: MemberTimeOffService, options: { now?: () => Date } = {}) {
+    this.readers = readers
+    this.timeOff = timeOff
+    this.now = options.now ?? (() => new Date())
+  }
+
+  /**
+   * Reads every calendar of one member.
+   *
+   * A calendar that is not connected is left as stored. A failed read keeps the earlier events.
+   *
+   * @param workspaceId - Workspace of the member.
+   * @param member - Member to read.
+   * @param options - Milliseconds all provider calls may take together, such as within an API
+   * request, or an absolute deadline in epoch milliseconds.
+   * @returns Counts of the reads, from the state that was stored.
+   */
+  async refreshMember(
+    workspaceId: string,
+    member: CalendarTimeOffMember,
+    options: { budgetMs?: number, deadline?: number } = {},
+  ): Promise<CalendarTimeOffRefreshResult> {
+    const now = this.now()
+    const deadline = options.deadline ?? (options.budgetMs === undefined ? undefined : now.getTime() + options.budgetMs)
+    const window: CalendarReadWindow = { ...calendarReadWindow(now), ...(deadline === undefined ? {} : { deadline }) }
+    const result: CalendarTimeOffRefreshResult = { read: 0, failed: 0 }
+    for (const reader of this.readers) {
+      let read: CalendarTimeOffReadResult | undefined
+      const startedAt = this.now().toISOString()
+      try {
+        read = await reader.read(workspaceId, member, window)
+      } catch (error) {
+        // A reader reports provider failures as a status; anything thrown is unexpected, so the
+        // stored events stay and the calendar shows as failed.
+        console.warn(JSON.stringify({ message: 'Calendar time-off read failed.', source: reader.source, error: describeError(error) }))
+        read = { status: 'failed', entries: [] }
+      }
+      if (!read) continue
+      // The start time fences the write: a read that started earlier and finishes later is dropped.
+      const stored = await this.timeOff.replaceSource(workspaceId, member.memberId, reader.source, { ...read, startedAt })
+      // The stored state decides: a read that did not fit is stored as failed.
+      const status = stored.connections.find((connection) => connection.source === reader.source)?.status
+      if (status === 'connected') result.read += 1
+      else result.failed += 1
+    }
+    return result
+  }
+
+  /**
+   * Reads the calendars of several members one after another, stalest first, until the deadline.
+   *
+   * A run that stops early leaves the rest for the next run, which starts with them because they
+   * were read longest ago.
+   *
+   * @param workspaceId - Workspace of the members.
+   * @param members - Members to read.
+   * @param options - Deadline in epoch milliseconds, and a check made before each member, such as
+   * whether the Workspace is still active.
+   * @returns Summed counts of the reads, and how many members were left for a later run.
+   */
+  async refreshMembers(
+    workspaceId: string,
+    members: readonly CalendarTimeOffMember[],
+    options: { deadline?: number, canContinue?: () => Promise<boolean> } = {},
+  ): Promise<CalendarTimeOffRefreshResult & { /** Members not read in this run. */ deferred: number }> {
+    const readStarts = await this.timeOff.listReadStarts(workspaceId)
+    const ordered = [...members].sort((left, right) =>
+      (readStarts.get(left.memberId) ?? '').localeCompare(readStarts.get(right.memberId) ?? '') ||
+      left.memberId.localeCompare(right.memberId))
+    const total = { read: 0, failed: 0, deferred: 0 }
+    for (const [index, member] of ordered.entries()) {
+      if ((options.deadline !== undefined && this.now().getTime() >= options.deadline) || (options.canContinue && !await options.canContinue())) {
+        total.deferred = ordered.length - index
+        break
+      }
+      const result = await this.refreshMember(workspaceId, member, options.deadline === undefined ? {} : { deadline: options.deadline })
+      total.read += result.read
+      total.failed += result.failed
+    }
+    return total
+  }
+}
+
+/**
+ * Describes an error without its stack or provider payload.
+ *
+ * @param error - Thrown value.
+ * @returns The error name.
+ */
+function describeError(error: unknown): string {
+  return error instanceof Error ? error.name : 'Unknown'
+}
+
+/**
+ * Checks for a plain object.
+ *
+ * @param value - Value to check.
+ * @returns Whether the value is a non-array object.
+ */
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}

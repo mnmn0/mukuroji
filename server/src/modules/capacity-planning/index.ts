@@ -30,3 +30,15 @@ export {
   type MemberTimeOffRepository,
   type StoredCalendarTimeOffEntry,
 } from './member-time-off'
+export {
+  calendarReadWindow,
+  CalendarTimeOffRefresher,
+  type CalendarTimeOffMember,
+  type CalendarTimeOffRefreshResult,
+  type CalendarTimeOffSourceReader,
+} from './calendar-time-off-reading'
+export {
+  MicrosoftGraphOutlookCalendarReader,
+  SecretsManagerOutlookCalendarConfigSource,
+  type OutlookCalendarConfigSource,
+} from './adapter-out/microsoft-graph/outlook-calendar-reader'

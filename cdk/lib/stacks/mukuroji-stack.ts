@@ -52,6 +52,7 @@ import {
   defineNotificationScheduleJob,
 } from '../subsystems/workers/schedules';
 import { defineSlackNotificationJob } from '../subsystems/workers/slack-notifications';
+import { defineCalendarTimeOffRefreshJob } from '../subsystems/workers/calendar-time-off';
 import { defineEmailNotificationJob } from '../subsystems/workers/email-notifications';
 import { defineEmailFeedback } from '../subsystems/workers/email-feedback';
 import { definePushNotificationJob } from '../subsystems/workers/push-notifications';
@@ -378,6 +379,7 @@ export class MukurojiStack extends cdk.Stack {
         defineMemberAccessExpiryJob({ dataStores, parameters }),
         defineInboxDigestJob({ dataStores, parameters }),
         defineJapanesePublicHolidaySyncJob({ dataStores, parameters }),
+        defineCalendarTimeOffRefreshJob(this, { dataStores, parameters }),
         ...(agentAnalytics ? [defineAgentAnalyticsExportJob({ dataStores, agentAnalytics })] : []),
       ],
     });
