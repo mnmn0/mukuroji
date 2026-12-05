@@ -607,3 +607,29 @@ test('does not move the Project update owner for a charter editor without planni
     expect(await saved.json()).toMatchObject({ updateOwnerSync: 'not-permitted' })
   })
 })
+
+test('tells a Team projects.manage grant on the Project members list that it can change members (#872)', async () => {
+  await withTestEnvironment(enterpriseEnvironment, async () => {
+    const manager = await configureEnterpriseTeamAccess(['teams.read', 'projects.read', 'projects.write', 'projects.manage'])
+    const managerList = await app.request('/api/projects/refero/members', {
+      headers: { Authorization: manager },
+    })
+    const update = await app.request('/api/projects/refero/members/sato%40example.com', {
+      method: 'PATCH',
+      headers: { Authorization: manager, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ role: 'member' }),
+    })
+
+    expect(managerList.status).toBe(200)
+    expect(await managerList.json()).toMatchObject({ viewerCanManage: true })
+    expect(update.status).toBe(200)
+
+    const writer = await configureEnterpriseTeamAccess(['teams.read', 'projects.read', 'projects.write'])
+    const writerList = await app.request('/api/projects/refero/members', {
+      headers: { Authorization: writer },
+    })
+
+    expect(writerList.status).toBe(200)
+    expect(await writerList.json()).toMatchObject({ viewerCanManage: false })
+  })
+})
