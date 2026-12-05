@@ -9566,8 +9566,12 @@ test.describe('authenticated task page', () => {
     await page.context().setOffline(false)
     await refusedRead
     await expect(rows).toHaveCount(0)
-    // The decision on the hidden row is not saved yet, so closing still waits.
+    // The decision on the hidden row is not saved yet, so closing still waits until it is discarded.
     await expect(page.getByTestId('project-closure-close')).toBeDisabled()
+    await expect(page.getByTestId('project-closure-hidden-decision')).toBeVisible()
+    await page.getByTestId('project-closure-discard-hidden').click()
+    await expect(page.getByTestId('project-closure-hidden-decision')).toHaveCount(0)
+    await expect(page.getByTestId('project-closure-close')).toBeEnabled()
   })
 
   test('Issue #873: 終結画面で Work Item を読めなくなったら保存していない行を外し、一時的な失敗では前の一覧と再読み込みを出す', async ({ page }) => {
@@ -9641,6 +9645,9 @@ test.describe('authenticated task page', () => {
     await expect(page.getByTestId('project-closure-work-items-unavailable')).toBeVisible()
     await expect(rows).toHaveCount(1)
     await expect(rows).toContainText('保存した行')
+    // With a saved retrospective too, the hidden decision holds the close.
+    await expect(page.getByTestId('project-closure-hidden-decision')).toBeVisible()
+    await expect(page.getByTestId('project-closure-close')).toBeDisabled()
     // Editing the shown form while the row is hidden keeps the hidden row's decision.
     await page.getByTestId('project-closure-add-change').click()
 

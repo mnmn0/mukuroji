@@ -15,6 +15,7 @@ import {
   createRetrospectiveInput,
   draftRetrospectiveLessons,
   findRetrospectiveFormProblem,
+  hasHiddenDecision,
   hasIncompleteLesson,
   hasRetrospectiveEntries,
   keepHiddenUnfinished,
@@ -169,6 +170,15 @@ describe('retrospective form', () => {
     const blank = createEmptyRetrospectiveLesson('change')
     expect(hasIncompleteLesson({ ...form, lessons: [blank] })).toBe(false)
     expect(hasIncompleteLesson({ ...form, lessons: [{ ...blank, evidence: [{ kind: 'decision', id: 'd1', label: 'Decision' }] }] })).toBe(true)
+  })
+
+  test('tells a decision on a hidden row apart from a hidden row left open', () => {
+    const form = createRetrospectiveForm(null, workItems)
+    const shown = { ...form, unfinished: [] }
+    expect(hasHiddenDecision(form, shown)).toBe(false)
+    const decided = { ...form, unfinished: form.unfinished.map((item) => ({ ...item, disposition: 'cancelled' as const })) }
+    expect(hasHiddenDecision(decided, shown)).toBe(true)
+    expect(hasHiddenDecision(decided, decided)).toBe(false)
   })
 
   test('treats rows listed from the Work Items as no entries before the first save', () => {

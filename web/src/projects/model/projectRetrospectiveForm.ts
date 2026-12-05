@@ -284,3 +284,17 @@ export function hasRetrospectiveEntries(form: RetrospectiveForm): boolean {
     || input.lessons.length > 0
     || input.unfinishedWorkItems.some((item) => item.disposition !== 'left-open')
 }
+
+/**
+ * Tells whether a row hidden while the Work Items cannot be read holds a decision other than
+ * leaving the Work Item open. Saved rows are never hidden, so such a row is a decision not saved
+ * yet that the shown form would drop.
+ *
+ * @param stored - Form as held, including rows that are hidden now.
+ * @param shown - Form on screen.
+ * @returns Whether a hidden row holds an unsaved decision.
+ */
+export function hasHiddenDecision(stored: RetrospectiveForm, shown: RetrospectiveForm): boolean {
+  const shownIds = new Set(shown.unfinished.map((item) => item.workItemId))
+  return stored.unfinished.some((item) => !shownIds.has(item.workItemId) && item.disposition !== 'left-open')
+}

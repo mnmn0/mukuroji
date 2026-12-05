@@ -15,6 +15,7 @@ import {
   createRetrospectiveInput,
   draftRetrospectiveLessons,
   findRetrospectiveFormProblem,
+  hasHiddenDecision,
   hasIncompleteLesson,
   hasRetrospectiveEntries,
   keepHiddenUnfinished,
@@ -169,11 +170,12 @@ export function ProjectClosureContainer(props: ProjectClosureContainerProps) {
 
   // Before the first save the rows listed from the Work Items come and go with the Work Items (a
   // reload, or access lost), so only what the manager entered counts as a change. A decision on a
-  // row hidden while the Work Items cannot be read still counts, so closing waits until it is saved
-  // once they can be read again, or saved without it.
-  const formChanged = baseline.retrospective
+  // row hidden while the Work Items cannot be read still counts, saved retrospective or not, so
+  // closing waits until it is saved once they can be read again, or the manager discards it.
+  const hiddenDecision = hasHiddenDecision(storedForm, form)
+  const formChanged = (baseline.retrospective
     ? JSON.stringify(createRetrospectiveInput(form, false)) !== baseline.form
-    : hasRetrospectiveEntries(form) || hasRetrospectiveEntries(storedForm)
+    : hasRetrospectiveEntries(form)) || hiddenDecision
   const incompleteLesson = hasIncompleteLesson(form)
   const isDirty = formChanged || incompleteLesson || tags !== baseline.tags
 
@@ -294,6 +296,7 @@ export function ProjectClosureContainer(props: ProjectClosureContainerProps) {
       destinationOptions={props.destinationOptions}
       evidenceOptions={props.evidenceOptions}
       form={form}
+      hasHiddenDecision={hiddenDecision}
       hasIncompleteLesson={incompleteLesson}
       hasMissingDestination={findRetrospectiveFormProblem(form) === 'missing-destination'}
       isBusy={isBusy}
@@ -319,6 +322,7 @@ export function ProjectClosureContainer(props: ProjectClosureContainerProps) {
         ...form,
         lessons: [...form.lessons, ...draftRetrospectiveLessons(form, props.raidEntries, props.decisions)],
       })}
+      onDiscardHiddenDecisions={() => setForm(form)}
       onFormChange={updateForm}
       onLoadLatest={() => void loadLatest()}
       onSave={(confirmed) => void save(confirmed)}

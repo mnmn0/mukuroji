@@ -62,6 +62,10 @@ export type ProjectClosureViewProps = {
   hasMissingDestination: boolean
   /** Whether a lesson cites records but has no text, so saving would drop its evidence. */
   hasIncompleteLesson: boolean
+  /** Whether a row hidden while the Work Items cannot be read holds a decision not saved yet. */
+  hasHiddenDecision?: boolean
+  /** Drops the decisions on rows hidden while the Work Items cannot be read. */
+  onDiscardHiddenDecisions?: () => void
   /** Records a lesson can cite. */
   evidenceOptions: readonly ProjectClosureEvidenceOption[]
   /** Projects an unfinished Work Item can move to. */
@@ -439,6 +443,20 @@ export function ProjectClosureView(props: ProjectClosureViewProps) {
         >
           {props.hasMissingDestination ? (
             <p className="text-sm font-semibold text-fg-red-700">{t('projects.closure.unfinished.missingDestination')}</p>
+          ) : null}
+          {!isClosed && props.hasHiddenDecision ? (
+            <div className="grid gap-2" data-testid="project-closure-hidden-decision">
+              <p className="text-sm font-semibold text-fg-red-700">{t('projects.closure.unfinished.hiddenDecision')}</p>
+              <button
+                className="workbench-button-secondary min-h-11 w-fit px-4 disabled:opacity-50"
+                data-testid="project-closure-discard-hidden"
+                disabled={disabled}
+                type="button"
+                onClick={props.onDiscardHiddenDecisions}
+              >
+                {t('projects.closure.unfinished.discardHidden')}
+              </button>
+            </div>
           ) : null}
           {props.hasIncompleteLesson ? (
             <p className="text-sm font-semibold text-fg-red-700" data-testid="project-closure-incomplete-lesson">
