@@ -11,7 +11,7 @@ import {
 import { createDocumentOperationId } from '../model/document'
 import { readAccessTokenSubject } from '../../auth/session'
 import { onSessionDraftsDiscarded } from '../../auth/sessionDrafts'
-import { createMutationRequestRunner } from '../../shared/api/mutationHeaders'
+import { createMutationRequestRunner, type MutationRequestRunner } from '../../shared/api/mutationHeaders'
 import { useChecklistWorkItemCreation } from './useChecklistWorkItemCreation'
 
 /** Why making a Work Item from an action item failed. */
@@ -53,7 +53,32 @@ function hasChecklistItem(blocks: readonly DocumentBlock[], source: ChecklistIte
  * Work Item made before instead of making another. Signing out drops them.
  */
 const unlinkedWorkItems = new Map<string, string>()
-onSessionDraftsDiscarded(() => unlinkedWorkItems.clear())
+
+/**
+ * Runners of Work Item creates, by signed-in account. A create whose response was lost keeps its
+ * idempotency context here, so trying again after leaving the tab returns that Work Item instead
+ * of making another. Signing out drops them.
+ */
+const createRunners = new Map<string, MutationRequestRunner>()
+onSessionDraftsDiscarded(() => {
+  unlinkedWorkItems.clear()
+  createRunners.clear()
+})
+
+/**
+ * Returns the create runner of the account a token belongs to.
+ *
+ * @param accessToken - Workspace API token.
+ * @returns The account's runner, made on first use.
+ */
+function createRunnerFor(accessToken: string) {
+  const account = readAccessTokenSubject(accessToken) ?? accessToken
+  const existing = createRunners.get(account)
+  if (existing) return existing
+  const runner = createMutationRequestRunner()
+  createRunners.set(account, runner)
+  return runner
+}
 
 /**
  * Names a checklist item for one signed-in account.
@@ -87,7 +112,11 @@ export type UseActionItemWorkItemCreationOptions = {
  * @returns The create action.
  */
 export function useActionItemWorkItemCreation({ accessToken, clientId }: UseActionItemWorkItemCreationOptions) {
-  const { createWorkItem } = useChecklistWorkItemCreation({ accessToken, errorMessage: 'create' })
+  const { createWorkItem } = useChecklistWorkItemCreation({
+    accessToken,
+    errorMessage: 'create',
+    ...(accessToken ? { mutationRunner: createRunnerFor(accessToken) } : {}),
+  })
   const [mutationRunner] = useState(createMutationRequestRunner)
   // The Map is outside React; this count changes with it, so the dialog rerenders into its
   // link-only mode as soon as a Work Item is created but not linked.

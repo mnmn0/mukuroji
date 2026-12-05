@@ -4017,8 +4017,17 @@ test.describe('authenticated task page', () => {
     await expect(page.getByTestId('project-documents-row')).toContainText('Refero 定例')
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390)
     let issueCreates = 0
+    const createKeys: (string | null)[] = []
     await page.route(/.*\/api\/teams\/core-team\/issues$/, async (route) => {
-      if (route.request().method() === 'POST') issueCreates += 1
+      if (route.request().method() === 'POST') {
+        createKeys.push(await route.request().headerValue('idempotency-key'))
+        // The first create's response is lost on the way back.
+        if (createKeys.length === 1) {
+          await route.abort('connectionreset')
+          return
+        }
+        issueCreates += 1
+      }
       await route.fallback()
     })
     let linkAttempts = 0
@@ -4034,7 +4043,17 @@ test.describe('authenticated task page', () => {
     const dialog = page.getByRole('dialog')
     await expect(dialog).toBeVisible()
     await dialog.getByRole('button', { name: '作成', exact: true }).click()
+    await expect(dialog.getByRole('alert')).toContainText('Work Item を作成できませんでした')
+
+    // After leaving the tab, the next create resends the same idempotency key.
+    await dialog.getByRole('button', { name: 'キャンセル' }).click()
+    await page.getByTestId('project-tab-records').click()
+    await page.getByTestId('project-tab-documents').click()
+    await pending.getByTestId('project-documents-make-work-item').click()
+    await dialog.getByRole('button', { name: '作成', exact: true }).click()
     await expect(dialog.getByRole('alert')).toContainText('リンクに失敗しました')
+    expect(createKeys).toHaveLength(2)
+    expect(createKeys[1]).toBe(createKeys[0])
     expect(issueCreates).toBe(1)
 
     // Leaving the tab and coming back only links the Work Item made before.

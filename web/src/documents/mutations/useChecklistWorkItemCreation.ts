@@ -5,7 +5,7 @@ import {
   type CreateWorkItemInput,
 } from '@mukuroji/contracts'
 import { createTeamIssue } from '../../issues/api/workItems'
-import { createMutationRequestRunner } from '../../shared/api/mutationHeaders'
+import { createMutationRequestRunner, type MutationRequestRunner } from '../../shared/api/mutationHeaders'
 import { getWorkItemConfiguration } from '../../work-items/api/configuration'
 import {
   resolveCreatableWorkItemTypeId,
@@ -28,6 +28,11 @@ export type UseChecklistWorkItemCreationOptions = {
   accessToken?: string
   /** Localized message thrown when the Work Item cannot be created. */
   errorMessage: string
+  /**
+   * Runner that keeps the idempotency context of an unanswered create. Without one, the hook keeps
+   * its own for as long as it is mounted.
+   */
+  mutationRunner?: MutationRequestRunner
 }
 
 /**
@@ -43,8 +48,10 @@ export type UseChecklistWorkItemCreationOptions = {
 export function useChecklistWorkItemCreation({
   accessToken,
   errorMessage,
+  mutationRunner: sharedRunner,
 }: UseChecklistWorkItemCreationOptions) {
-  const [mutationRunner] = useState(createMutationRequestRunner)
+  const [ownRunner] = useState(createMutationRequestRunner)
+  const mutationRunner = sharedRunner ?? ownRunner
 
   /**
    * Creates a Work Item assigned to a Project for one checklist item or note.
