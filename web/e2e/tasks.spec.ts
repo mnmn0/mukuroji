@@ -4084,7 +4084,7 @@ test.describe('authenticated task page', () => {
     await expect(agentRuns.getByTestId('project-overview-agent-lane-processing')).toContainText('1')
     await expect(agentRuns.getByTestId('project-overview-agent-lane-decision')).toContainText('2')
     await expect(agentRuns.getByTestId('project-overview-agent-lane-failed')).toContainText('1')
-    await expect(agentRuns.getByRole('link', { name: 'Factory board を開く' }))
+    await expect(agentRuns.getByRole('link', { name: 'エージェントを開く' }))
       .toHaveAttribute('href', '/teams/core-team/factory')
 
     const raid = page.getByTestId('project-overview-raid')

@@ -3471,6 +3471,70 @@ describe('Factory board route', () => {
     expect((await readHistory(now, { assigneeUserId: 'someone-else' })).runs).toEqual([])
   })
 
+  test('says why each run did not finish as completed, with that run\'s own last report', async () => {
+    const now = Date.now()
+    const { store } = configureBoard([
+      { id: 'task-verify', statusCategory: 'started' },
+      { id: 'task-paused', statusCategory: 'started' },
+      { id: 'task-released', statusCategory: 'started' },
+      { id: 'task-superseded', statusCategory: 'started' },
+      { id: 'task-silent', statusCategory: 'started' },
+      { id: 'task-done', statusCategory: 'completed' },
+    ], {
+      cmt_verify_2: { body: '[Claude Code]\n\nbun test が 2 件落ちています。' },
+      cmt_done_1: { body: '[Claude Code]\n\nDone.' },
+    })
+    const verify = { ...finishAgentRun(createRunAt('task-verify', new Date(now - 10 * hourMs)), 'failed', 'agent', new Date(now - 9 * hourMs)), reportCount: 2 }
+    store.seed(verify)
+    seedReport(store, verify, 1, 'progress', new Date(now - 9.8 * hourMs))
+    store.state.reports.set(`${workspaceId}|core-team|${verify.runId}|2`, {
+      schemaVersion: 1, runId: verify.runId, directoryId: workspaceId, teamId: 'core-team', workItemId: 'task-verify', sequence: 2,
+      kind: 'verification', commentId: 'cmt_verify_2', verifications: [{ command: 'bun test', status: 'failed' }, { command: 'bun lint', status: 'passed' }],
+      artifacts: [], createdAt: new Date(now - 9.5 * hourMs).toISOString(), createdBy: 'demo@example.com',
+    })
+    // A later run of the same Work Item reports afterwards; the failed run keeps its own last report.
+    const retry = { ...finishAgentRun(createRunAt('task-verify', new Date(now - 8 * hourMs)), 'paused', 'agent', new Date(now - 7 * hourMs)), reportCount: 1 }
+    store.seed(retry)
+    seedReport(store, retry, 1, 'handoff', new Date(now - 7.5 * hourMs))
+    store.seed(finishAgentRun(createRunAt('task-paused', new Date(now - 6 * hourMs)), 'paused', 'agent', new Date(now - 5.5 * hourMs)))
+    store.seed(finishAgentRun(createRunAt('task-released', new Date(now - 5 * hourMs)), 'released', 'demo@example.com', new Date(now - 4.5 * hourMs)))
+    store.seed(finishAgentRun(createRunAt('task-superseded', new Date(now - 4 * hourMs)), 'superseded', 'agent', new Date(now - 3.5 * hourMs)))
+    store.seed(finishAgentRun(createRunAt('task-silent', new Date(now - 3 * hourMs)), 'failed', 'agent', new Date(now - 2.5 * hourMs)))
+    const done = { ...finishAgentRun(createRunAt('task-done', new Date(now - 2 * hourMs)), 'completed', 'agent', new Date(now - hourMs)), reportCount: 1 }
+    store.seed(done)
+    store.state.reports.set(`${workspaceId}|core-team|${done.runId}|1`, {
+      schemaVersion: 1, runId: done.runId, directoryId: workspaceId, teamId: 'core-team', workItemId: 'task-done', sequence: 1,
+      kind: 'progress', commentId: 'cmt_done_1', verifications: [], artifacts: [], createdAt: new Date(now - 1.5 * hourMs).toISOString(), createdBy: 'demo@example.com',
+    })
+
+    const { runs } = await readHistory(now)
+    const byRun = new Map(runs.map((run) => [run.runId, run]))
+    expect(byRun.get(verify.runId)).toMatchObject({
+      outcome: 'failed',
+      stopReason: 'verification-failed',
+      latestReport: {
+        runId: verify.runId, sequence: 2, kind: 'verification', excerpt: 'bun test が 2 件落ちています。',
+        verificationCounts: { passed: 1, failed: 1, skipped: 0 }, artifactCount: 0,
+      },
+    })
+    expect(byRun.get(retry.runId)).toMatchObject({ stopReason: 'waiting-on-person', latestReport: { runId: retry.runId, kind: 'handoff' } })
+    // A report whose comment cannot be read keeps its kind and counts without an excerpt.
+    expect(byRun.get(retry.runId)?.latestReport).not.toHaveProperty('excerpt')
+    expect(runs.map((run) => [run.workItemId, run.outcome, run.stopReason ?? null])).toEqual([
+      ['task-done', 'completed', null],
+      ['task-silent', 'failed', 'no-report'],
+      ['task-superseded', 'superseded', 'stalled'],
+      ['task-released', 'released', 'released'],
+      ['task-paused', 'paused', 'waiting-on-person'],
+      ['task-verify', 'paused', 'waiting-on-person'],
+      ['task-verify', 'failed', 'verification-failed'],
+    ])
+    // A completed run carries neither a reason nor its report, and a run without reports has no report.
+    expect(byRun.get(done.runId)).not.toHaveProperty('latestReport')
+    expect(byRun.get(done.runId)).not.toHaveProperty('stopReason')
+    expect(runs.find((run) => run.workItemId === 'task-silent')).not.toHaveProperty('latestReport')
+  })
+
   test('bounds the runs it returns and says so', async () => {
     const now = Date.now()
     const workItems: BoardWorkItem[] = Array.from({ length: 201 }, (_, index) => ({ id: `task-${String(index).padStart(3, '0')}`, statusCategory: 'completed' }))

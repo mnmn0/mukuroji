@@ -562,7 +562,11 @@ test('logs in through the Web and shows the agent run on the Factory board', asy
   await expect(page.getByLabel('メールアドレス')).toBeHidden()
 
   await page.goto(`/teams/${encodeURIComponent(requireState('teamId'))}/factory`)
+  // Neither task needs a person, so each shows in the panel of its station on the line: the started
+  // Work Item without a run at intake, and the agent's task at verification after its last report.
+  await page.getByRole('button', { name: /^01\s*受付/u }).click()
   await expect(page.getByText(workItemTitle).first()).toBeVisible()
+  await page.getByRole('button', { name: /^03\s*検証/u }).click()
   await expect(page.getByText(agentWorkItemTitle).first()).toBeVisible()
   await expect(page.getByText(agentName).first()).toBeVisible()
 

@@ -95,7 +95,7 @@ export function FactoryLine({ groups, focusedStation, onFocusStation, selectedWo
         {reducedMotion ? null : (
           <button
             aria-pressed={isPlaying}
-            className="workbench-button-primary min-h-[44px] px-3 text-xs"
+            className="workbench-button-secondary min-h-[44px] px-3 text-xs"
             onClick={() => {
               if (isPlaying) {
                 onPlayingChange(false)

@@ -1,4 +1,4 @@
-import type { AgentRunReport, AgentRunView, FactoryBoardItem, FactoryBoardLane, TeamAgentRunBoardResponse } from '@mukuroji/contracts'
+import { classifyFactoryBoardItem, type AgentRunReport, type AgentRunView, type FactoryBoardItem, type FactoryBoardLane, type TeamAgentRunBoardResponse } from '@mukuroji/contracts'
 import { useCallback, useId, useRef, useState, type MouseEvent } from 'react'
 import { ChevronIcon, ClockIcon, ExternalLinkIcon } from '../../../shared/ui/icons'
 import {
@@ -15,9 +15,11 @@ import {
   filterFactoryBoardItems,
   groupFactoryBoardItems,
   isFactoryBoardIncomplete,
+  listFactoryBoardAttention,
   readFactoryBoardAssigneeLabel,
   readFactoryBoardFilterOptions,
   readLeaseMinutesRemaining,
+  type FactoryBoardAttentionEntry,
   type FactoryBoardFilters,
 } from '../model/factoryBoard'
 import { groupFactoryLineItems, type FactoryLineEntry, type FactoryLineStation } from '../model/factoryLine'
@@ -38,18 +40,8 @@ export type FactoryBoardReportsState = {
   onRetry?: () => void
 }
 
-/** How the board shows its items: lanes by the decision they need, or a factory line by station. */
-export type FactoryBoardView = 'lanes' | 'line'
-
-/** Views in the order the switch offers them. */
-const factoryBoardViews: readonly FactoryBoardView[] = ['lanes', 'line']
-
 /** Props of the pure Factory board view. */
 export type FactoryBoardProps = {
-  /** View to show; lanes when absent. */
-  view?: FactoryBoardView
-  /** Switches the view; the switch is hidden when absent. */
-  onViewChange?: (view: FactoryBoardView) => void
   /** Board data, once loaded. */
   board?: TeamAgentRunBoardResponse
   /** Whether the first read is in progress. */
@@ -58,7 +50,7 @@ export type FactoryBoardProps = {
   errorMessage?: string
   /** Whether a background read is in progress. */
   isRefreshing?: boolean
-  /** Reads the board again. */
+  /** Reads the board again; the board never reads itself again on its own. */
   onRefresh: () => void
   /** Reads the rest of the sources that reached a read bound; the action is hidden when absent. */
   onLoadMore?: () => void
@@ -80,37 +72,45 @@ export type FactoryBoardProps = {
   onRelease?: (run: AgentRunView) => Promise<void>
   /** Builds the in-app link of a Work Item. */
   getWorkItemHref: (item: FactoryBoardItem) => string
+  /** In-app link of the Run history; the link is hidden when absent. */
+  historyHref?: string
   /** Opens an in-app link without reloading the page. */
   onNavigate: (href: string) => void
   /** Filters applied on first render, for stories and deep links. */
   initialFilters?: FactoryBoardFilters
-  /** Station the line view follows on first render, for stories. */
+  /** Station the line follows on first render, for stories. */
   initialFocusedStation?: FactoryLineStation
 }
 
-/** Color treatments of each lane; state names always accompany the color. */
+/** Part of the board a detail was opened from; going back returns focus there. */
+type DetailOrigin = 'attention' | 'station'
+
+/**
+ * Color treatments of each lane: amber for what waits on a person, the agent blue for agents at
+ * work, red for failure. State names always accompany the color.
+ */
 const laneStyles: Record<FactoryBoardLane, { /** Marker color. */ marker: string; /** Readable text color. */ text: string }> = {
-  processing: { marker: 'bg-blue-600', text: 'text-fg-blue-700' },
-  'no-run': { marker: 'bg-slate-400', text: 'text-fg-slate-600' },
-  decision: { marker: 'bg-amber-500', text: 'text-fg-amber-800' },
-  stalled: { marker: 'bg-amber-700', text: 'text-fg-amber-800' },
-  failed: { marker: 'bg-red-600', text: 'text-fg-red-700' },
-  completed: { marker: 'bg-emerald-600', text: 'text-fg-emerald-700' },
+  processing: { marker: 'bg-[var(--workbench-agent)]', text: 'text-[var(--workbench-agent-text)]' },
+  'no-run': { marker: 'bg-[var(--workbench-border-strong)]', text: 'text-[var(--workbench-muted)]' },
+  decision: { marker: 'bg-[var(--workbench-primary)]', text: 'text-[var(--workbench-primary-text)]' },
+  stalled: { marker: 'bg-[var(--workbench-primary)]', text: 'text-[var(--workbench-primary-text)]' },
+  failed: { marker: 'bg-[var(--workbench-danger)]', text: 'text-[var(--workbench-danger)]' },
+  completed: { marker: 'bg-[var(--workbench-success)]', text: 'text-[var(--workbench-success)]' },
 }
 
 /** Badge class of each run display state. */
 const runStateBadgeClasses: Record<AgentRunDisplayState, string> = {
-  running: 'workbench-badge-primary',
+  running: 'workbench-badge border-[var(--workbench-agent)] text-[var(--workbench-agent-text)]',
   stalled: 'workbench-badge-warning',
   completed: 'workbench-badge-success',
-  paused: 'workbench-badge',
+  paused: 'workbench-badge-primary',
   failed: 'workbench-badge-danger',
   released: 'workbench-badge',
   superseded: 'workbench-badge',
 }
 
-/** Lanes rendered as their own section; the run-less group closes the processing lane. */
-const sectionLanes: readonly FactoryBoardLane[] = ['processing', 'decision', 'stalled', 'failed', 'completed']
+/** Class of the text actions that go back from a detail. */
+const backButtonClass = 'mb-3 flex min-h-[44px] items-center gap-1 text-sm font-semibold text-[var(--workbench-primary-text)]'
 
 /**
  * Checks whether a click should stay with the browser, such as a new-tab or modified click.
@@ -123,9 +123,10 @@ function isBrowserHandledClick(event: MouseEvent<HTMLAnchorElement>): boolean {
 }
 
 /**
- * Shows a Team's Agent Runs in lanes by the decision they need, with a detail pane for one Work Item.
- * Lanes are evaluated at the board's read time with the shared contract rule. Desktop shows the
- * detail beside the lanes; phone switches between the lanes and the detail with a back action.
+ * Shows a Team's agents: the runs that need a person on top, then the factory line by station, with
+ * one detail pane for a Work Item. Lanes are evaluated at the board's read time with the shared
+ * contract rule, and the board is read again only when the viewer asks. Desktop shows the detail
+ * beside the sections; phone replaces the sections with the detail and a back action.
  *
  * @param props - Board data, text, selection, and actions.
  * @returns Board.
@@ -137,6 +138,7 @@ export function FactoryBoard({
   errorMessage,
   formatDateTime,
   getWorkItemHref,
+  historyHref,
   initialFilters = defaultFactoryBoardFilters,
   initialFocusedStation,
   isLoading,
@@ -149,35 +151,26 @@ export function FactoryBoard({
   projectNames,
   reports,
   selectedWorkItemId,
-  view = 'lanes',
-  onViewChange,
 }: FactoryBoardProps) {
   const [filters, setFilters] = useState(initialFilters)
   const [focusedStation, setFocusedStation] = useState(initialFocusedStation)
   const [linePlaying, setLinePlaying] = useState(false)
+  const [detailOrigin, setDetailOrigin] = useState<DetailOrigin>('attention')
   const detailId = useId()
-  const lanesRef = useRef<HTMLDivElement>(null)
+  const sectionsRef = useRef<HTMLDivElement>(null)
   const detailRef = useRef<HTMLElement>(null)
   const items = board?.items ?? []
   const now = new Date(board?.generatedAt ?? 0)
   const visible = filterFactoryBoardItems(items, filters)
-  const lineShown = view === 'line' && visible.length > 0
+  const lineShown = visible.length > 0
   const [wasLineShown, setWasLineShown] = useState(lineShown)
-  // Hiding the line, by the view switch, the URL, or filters that leave no task, stops playing, so it
-  // does not resume on its own and close a task opened meanwhile.
+  // Filters that leave no task hide the line and stop playing, so it does not resume on its own and
+  // close a task opened meanwhile.
   if (wasLineShown !== lineShown) {
     setWasLineShown(lineShown)
     setLinePlaying(false)
   }
-  const groups = groupFactoryBoardItems(visible, now)
   const allGroups = groupFactoryBoardItems(items, now)
-  /**
-   * Reads the visible tiles of one lane.
-   *
-   * @param lane - Lane.
-   * @returns Tiles after the filters.
-   */
-  const laneItems = (lane: FactoryBoardLane) => groups.find((group) => group.lane === lane)?.items ?? []
   /**
    * Counts every tile of one lane, ignoring the filters.
    *
@@ -186,29 +179,38 @@ export function FactoryBoard({
    */
   const countLane = (lane: FactoryBoardLane) => allGroups.find((group) => group.lane === lane)?.items.length ?? 0
   const selected = visible.find((item) => item.workItem.id === selectedWorkItemId)
-  const lineGroups = view === 'line' ? groupFactoryLineItems(visible, now) : []
+  const attention = listFactoryBoardAttention(visible, now)
+  const lineGroups = groupFactoryLineItems(visible, now)
   const options = readFactoryBoardFilterOptions(items, filters)
 
   /**
-   * Opens a tile's detail and, on phone where the lanes give way to the detail, moves focus to it.
+   * Opens a Work Item's detail. It stops playing, which would otherwise move on and close it. Focus
+   * moves into the detail when it takes the place of what opened it: the station panel, or on phone
+   * the sections.
    *
    * @param workItemId - Selected Work Item.
+   * @param origin - Part of the board the detail was opened from.
    */
-  const select = (workItemId: string) => {
+  const select = (workItemId: string, origin: DetailOrigin) => {
+    setLinePlaying(false)
+    setDetailOrigin(origin)
     onSelect(workItemId)
     requestAnimationFrame(() => {
-      if (lanesRef.current && lanesRef.current.getClientRects().length === 0) detailRef.current?.focus()
+      if (origin === 'station' || sectionsRef.current?.getClientRects().length === 0) detailRef.current?.focus()
     })
   }
 
-  /** Returns from the phone detail to the lanes and focuses the tile that opened it. */
+  /** Closes the detail and focuses the tile or station task that opened it. */
   const back = () => {
     const previous = selectedWorkItemId
+    const fromStation = detailOrigin === 'station'
     onSelect(undefined)
     requestAnimationFrame(() => {
-      const tile = Array.from(lanesRef.current?.querySelectorAll<HTMLButtonElement>('[data-factory-board-item]') ?? [])
-        .find((candidate) => candidate.dataset.factoryBoardItem === previous)
-      tile?.focus()
+      const container = fromStation ? detailRef.current : sectionsRef.current
+      const attribute = fromStation ? 'data-factory-line-item' : 'data-factory-board-item'
+      const opener = Array.from(container?.querySelectorAll<HTMLElement>(`[${attribute}]`) ?? [])
+        .find((candidate) => candidate.getAttribute(attribute) === previous)
+      ;(opener ?? detailRef.current)?.focus()
     })
   }
 
@@ -224,30 +226,6 @@ export function FactoryBoard({
   }, [onSelect, selectedWorkItemId])
 
   /**
-   * Opens a task's detail from the station panel, which the detail replaces, so focus moves into it.
-   * It stops playing, which would otherwise move on and close the task.
-   *
-   * @param workItemId - Selected Work Item.
-   */
-  const selectFromStation = (workItemId: string) => {
-    // Playing would move to the next station and close the task the person just opened.
-    setLinePlaying(false)
-    onSelect(workItemId)
-    requestAnimationFrame(() => detailRef.current?.focus())
-  }
-
-  /** Returns from a task's detail to its station and focuses the task that opened it. */
-  const backToStation = () => {
-    const previous = selectedWorkItemId
-    onSelect(undefined)
-    requestAnimationFrame(() => {
-      const task = Array.from(detailRef.current?.querySelectorAll<HTMLButtonElement>('[data-factory-line-item]') ?? [])
-        .find((candidate) => candidate.dataset.factoryLineItem === previous)
-      ;(task ?? detailRef.current)?.focus()
-    })
-  }
-
-  /**
    * Updates one filter and closes a detail the new filters would hide.
    *
    * @param next - New filters.
@@ -261,8 +239,8 @@ export function FactoryBoard({
 
   return (
     <section className="flex min-h-0 min-w-0 flex-col gap-3" data-testid="factory-board">
-      <div className="flex flex-wrap items-end gap-3 border-b border-[var(--workbench-border)] pb-3">
-        <p className="min-w-0 flex-1 basis-full text-xs font-medium text-[var(--workbench-muted)] min-[760px]:basis-auto" role="status">
+      <div className="flex flex-wrap items-end gap-x-3 gap-y-2 border-b border-[var(--workbench-border)] pb-3">
+        <p className="min-w-0 flex-1 basis-full text-app-meta font-medium text-[var(--workbench-muted)] min-[760px]:basis-auto" role="status">
           {board
             ? labels.summary
               .replace('{processing}', String(countLane('processing') + countLane('no-run')))
@@ -294,40 +272,45 @@ export function FactoryBoard({
             value={filters.projectId}
           />
         </fieldset>
-        {onViewChange ? (
-          <div aria-label={labels.viewLabel} className="flex rounded-md border border-[var(--workbench-border)] p-0.5" role="group">
-            {factoryBoardViews.map((option) => (
-              <button
-                aria-pressed={view === option}
-                className={`min-h-[40px] rounded px-3 text-sm font-semibold ${view === option ? 'bg-[var(--workbench-primary-surface)] text-[var(--workbench-primary-text)]' : 'text-[var(--workbench-muted)] hover:text-[var(--workbench-text)]'}`}
-                key={option}
-                onClick={() => onViewChange(option)}
-                type="button"
-              >
-                {option === 'lanes' ? labels.viewLanes : labels.viewLine}
-              </button>
-            ))}
-          </div>
-        ) : null}
-        <button
-          className="workbench-button-secondary min-h-[44px] px-3"
-          disabled={isRefreshing}
-          onClick={onRefresh}
-          type="button"
-        >
-          {labels.refresh}
-        </button>
+        <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1">
+          {board ? (
+            <p className="text-app-caption tabular-nums text-[var(--workbench-muted)]" data-testid="factory-board-last-updated">
+              <time dateTime={board.generatedAt}>{labels.lastUpdated.replace('{time}', formatDateTime(board.generatedAt))}</time>
+            </p>
+          ) : null}
+          <button
+            className="workbench-button-secondary min-h-[44px] px-3"
+            disabled={isRefreshing}
+            onClick={onRefresh}
+            type="button"
+          >
+            {labels.refresh}
+          </button>
+          {historyHref ? (
+            <a
+              className="inline-flex min-h-[44px] items-center text-sm font-semibold text-[var(--workbench-primary-text)] underline-offset-2 hover:underline"
+              href={historyHref}
+              onClick={(event) => {
+                if (isBrowserHandledClick(event)) return
+                event.preventDefault()
+                onNavigate(historyHref)
+              }}
+            >
+              {labels.history}
+            </a>
+          ) : null}
+        </div>
       </div>
 
       {errorMessage ? (
-        <div className="flex flex-wrap items-center gap-3 rounded-md border border-red-200 bg-red-50 px-3 py-2 text-sm font-semibold text-fg-red-700" role="alert">
+        <div className="flex flex-wrap items-center gap-3 rounded-md border border-[var(--workbench-danger-border)] bg-[var(--workbench-danger-surface)] px-3 py-2 text-sm font-semibold text-[var(--workbench-danger)]" role="alert">
           <span>{errorMessage}</span>
           <button className="workbench-button-secondary min-h-[44px] px-3" onClick={onRefresh} type="button">{labels.retry}</button>
         </div>
       ) : null}
 
       {board && isFactoryBoardIncomplete(board) ? (
-        <div className="flex flex-wrap items-center gap-3 rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-xs font-semibold text-fg-amber-800" role="note">
+        <div className="flex flex-wrap items-center gap-3 rounded-md border border-[var(--workbench-warning-border)] bg-[var(--workbench-warning-surface)] px-3 py-2 text-xs font-semibold text-[var(--workbench-warning)]" role="note">
           <span>{labels.incomplete}</span>
           {onLoadMore && board.continuation ? (
             <button
@@ -350,20 +333,48 @@ export function FactoryBoard({
           <h2 className="text-lg font-semibold text-[var(--workbench-text)]">{labels.empty}</h2>
           <p className="max-w-sm text-sm leading-6 text-[var(--workbench-muted)]">{labels.emptyDescription}</p>
         </div>
-      ) : view === 'line' && visible.length === 0 ? (
+      ) : visible.length === 0 ? (
         <p className="py-8 text-sm text-[var(--workbench-muted)]" role="status">{labels.noResults}</p>
-      ) : view === 'line' ? (
+      ) : (
         <div className="grid min-h-0 min-w-0 gap-4 min-[1000px]:grid-cols-[minmax(0,1fr)_340px] min-[1280px]:grid-cols-[minmax(0,1fr)_380px]">
-          <FactoryLine
-            focusedStation={focusedStation}
-            groups={lineGroups}
-            idPrefix={`${detailId}-line`}
-            labels={labels.line}
-            onFocusStation={focusStation}
-            onPlayingChange={setLinePlaying}
-            playing={linePlaying}
-            {...(selected ? { selectedWorkItemId: selected.workItem.id } : {})}
-          />
+          <div className={`${selected ? 'hidden min-[1000px]:grid' : 'grid'} min-w-0 content-start gap-6`} ref={sectionsRef}>
+            <section aria-label={labels.attention} className="grid min-w-0 gap-3" data-testid="factory-board-attention">
+              <h2 className="flex items-center gap-2 text-app-body font-semibold text-[var(--workbench-text)]">
+                <span aria-hidden="true" className="size-2 rounded-full bg-[var(--workbench-primary)]" />
+                {labels.attention}
+                <span className="text-app-meta font-semibold tabular-nums text-[var(--workbench-muted)]">{attention.length}</span>
+              </h2>
+              {attention.length === 0 ? (
+                <p className="text-app-meta text-[var(--workbench-muted)]">{labels.attentionEmpty}</p>
+              ) : (
+                <AttentionTiles
+                  detailId={detailId}
+                  entries={attention}
+                  formatDateTime={formatDateTime}
+                  labels={labels}
+                  now={now}
+                  onSelect={(workItemId) => select(workItemId, 'attention')}
+                  selectedWorkItemId={selected?.workItem.id}
+                />
+              )}
+            </section>
+            <section aria-label={labels.line.title} className="grid min-w-0 gap-3">
+              <h2 className="flex items-center gap-2 text-app-body font-semibold text-[var(--workbench-text)]">
+                <span aria-hidden="true" className="size-2 rounded-full bg-[var(--workbench-agent)]" />
+                {labels.line.title}
+              </h2>
+              <FactoryLine
+                focusedStation={focusedStation}
+                groups={lineGroups}
+                idPrefix={`${detailId}-line`}
+                labels={labels.line}
+                onFocusStation={focusStation}
+                onPlayingChange={setLinePlaying}
+                playing={linePlaying}
+                {...(selected ? { selectedWorkItemId: selected.workItem.id } : {})}
+              />
+            </section>
+          </div>
           <aside
             aria-label={labels.detailLabel}
             className="min-w-0 rounded-lg border border-[var(--workbench-border)] bg-surface p-4 min-[1000px]:sticky min-[1000px]:top-0 min-[1000px]:max-h-[calc(100svh-12rem)] min-[1000px]:overflow-y-auto"
@@ -373,15 +384,20 @@ export function FactoryBoard({
           >
             {selected ? (
               <>
-                <button className="mb-3 flex min-h-[44px] items-center gap-1 text-sm font-medium text-fg-teal-700" onClick={backToStation} type="button">
-                  <ChevronIcon className="size-4 rotate-90 fill-none stroke-current stroke-2" />{labels.line.backToStation}
+                <button
+                  className={detailOrigin === 'station' ? backButtonClass : `${backButtonClass} min-[1000px]:hidden`}
+                  onClick={back}
+                  type="button"
+                >
+                  <ChevronIcon className="size-4 rotate-90 fill-none stroke-current stroke-2" />
+                  {detailOrigin === 'station' ? labels.line.backToStation : labels.back}
                 </button>
                 <FactoryBoardDetail
                   formatDateTime={formatDateTime}
                   item={selected}
                   key={selected.workItem.id}
                   labels={labels}
-                  lane={groups.find((group) => group.items.includes(selected))?.lane}
+                  lane={classifyFactoryBoardItem(selected, now)}
                   now={now}
                   onNavigate={onNavigate}
                   onRelease={onRelease}
@@ -397,83 +413,9 @@ export function FactoryBoard({
                 formatDateTime={formatDateTime}
                 labels={labels}
                 now={now}
-                onSelect={selectFromStation}
+                onSelect={(workItemId) => select(workItemId, 'station')}
                 station={focusedStation}
               />
-            )}
-          </aside>
-        </div>
-      ) : (
-        <div className="grid min-h-0 min-w-0 gap-4 min-[1000px]:grid-cols-[minmax(0,1fr)_340px] min-[1280px]:grid-cols-[minmax(0,1fr)_380px]">
-          <div className={`${selected ? 'hidden min-[1000px]:block' : 'block'} min-w-0`} ref={lanesRef}>
-            {visible.length === 0 ? (
-              <p className="py-8 text-sm text-[var(--workbench-muted)]" role="status">{labels.noResults}</p>
-            ) : sectionLanes.map((lane) => (
-              <section aria-label={labels.lanes[lane]} className="mb-4 border-b border-[var(--workbench-border)] pb-4 last:mb-0 last:border-0" key={lane}>
-                <LaneHeading count={laneItems(lane).length + (lane === 'processing' ? laneItems('no-run').length : 0)} label={labels.lanes[lane]} lane={lane} />
-                {laneItems(lane).length === 0 && (lane !== 'processing' || laneItems('no-run').length === 0) ? (
-                  <p className="py-2 pl-3 text-xs text-[var(--workbench-muted)]">{labels.laneEmpty}</p>
-                ) : (
-                  <TileGrid
-                    detailId={detailId}
-                    formatDateTime={formatDateTime}
-                    items={laneItems(lane)}
-                    labels={labels}
-                    lane={lane}
-                    now={now}
-                    onSelect={select}
-                    selectedWorkItemId={selected?.workItem.id}
-                  />
-                )}
-                {lane === 'processing' && laneItems('no-run').length > 0 ? (
-                  <div className="mt-3 grid gap-2 border-t border-dashed border-[var(--workbench-border)] pt-3" data-testid="factory-board-no-run">
-                    <div>
-                      <h3 className="text-xs font-semibold text-[var(--workbench-text)]">{labels.lanes['no-run']}</h3>
-                      <p className="text-xs text-[var(--workbench-muted)]">{labels.noRunDescription}</p>
-                    </div>
-                    <TileGrid
-                      detailId={detailId}
-                      formatDateTime={formatDateTime}
-                      items={laneItems('no-run')}
-                      labels={labels}
-                      lane="no-run"
-                      now={now}
-                      onSelect={select}
-                      selectedWorkItemId={selected?.workItem.id}
-                    />
-                  </div>
-                ) : null}
-              </section>
-            ))}
-          </div>
-          <aside
-            aria-label={labels.detailLabel}
-            className={`${selected ? 'block' : 'hidden min-[1000px]:block'} min-w-0 rounded-lg border border-[var(--workbench-border)] bg-surface p-4 min-[1000px]:sticky min-[1000px]:top-0 min-[1000px]:max-h-[calc(100svh-12rem)] min-[1000px]:overflow-y-auto`}
-            id={detailId}
-            ref={detailRef}
-            tabIndex={-1}
-          >
-            {selected ? (
-              <>
-                <button className="mb-3 flex min-h-[44px] items-center gap-1 text-sm font-medium text-fg-teal-700 min-[1000px]:hidden" onClick={back} type="button">
-                  <ChevronIcon className="size-4 rotate-90 fill-none stroke-current stroke-2" />{labels.back}
-                </button>
-                <FactoryBoardDetail
-                  formatDateTime={formatDateTime}
-                  item={selected}
-                  key={selected.workItem.id}
-                  labels={labels}
-                  lane={groups.find((group) => group.items.includes(selected))?.lane}
-                  now={now}
-                  onNavigate={onNavigate}
-                  onRelease={onRelease}
-                  projectNames={projectNames}
-                  reports={reports}
-                  workItemHref={getWorkItemHref(selected)}
-                />
-              </>
-            ) : (
-              <p className="text-sm text-[var(--workbench-muted)]">{labels.detailPlaceholder}</p>
             )}
           </aside>
         </div>
@@ -589,92 +531,65 @@ function FilterSelect({ label, onChange, options, value }: {
 }
 
 /**
- * Shows a lane name with its marker and count.
+ * Shows the runs that need a person as tiles, each with the lane that says why.
  *
- * @param props - Lane, name, and count.
- * @returns Heading row.
+ * @param props - Runs, selection, and text.
+ * @returns Tile grid.
  */
-function LaneHeading({ count, label, lane }: {
-  /** Number of tiles in the lane. */
-  count: number
-  /** Lane name. */
-  label: string
-  /** Lane. */
-  lane: FactoryBoardLane
-}) {
-  return (
-    <div className="mb-3 flex items-center gap-2">
-      <span aria-hidden="true" className={`h-4 w-1 rounded-sm ${laneStyles[lane].marker}`} />
-      <h2 className="text-sm font-semibold text-[var(--workbench-text)]">{label}</h2>
-      <span className="ml-1 text-xs tabular-nums text-[var(--workbench-muted)]">{count}</span>
-    </div>
-  )
-}
-
-/** Props shared by the tiles of one lane. */
-type TileGridProps = {
+function AttentionTiles({ detailId, entries, formatDateTime, labels, now, onSelect, selectedWorkItemId }: {
   /** ID of the detail pane the tiles control. */
   detailId: string
+  /** Runs in display order. */
+  entries: readonly FactoryBoardAttentionEntry[]
   /** Formats an ISO 8601 timestamp. */
   formatDateTime: (value: string) => string
-  /** Tiles in display order. */
-  items: readonly FactoryBoardItem[]
   /** Board text. */
   labels: FactoryBoardLabels
-  /** Lane of the tiles. */
-  lane: FactoryBoardLane
   /** Board read time. */
   now: Date
   /** Opens a tile's detail. */
   onSelect: (workItemId: string) => void
   /** Work Item whose detail is open. */
   selectedWorkItemId?: string
-}
-
-/**
- * Shows the tiles of one lane in a responsive grid.
- *
- * @param props - Tiles, lane, and selection.
- * @returns Tile grid.
- */
-function TileGrid({ detailId, formatDateTime, items, labels, lane, now, onSelect, selectedWorkItemId }: TileGridProps) {
+}) {
   return (
-    <div className="grid gap-2 min-[640px]:grid-cols-2 min-[1280px]:grid-cols-3">
-      {items.map((item) => {
+    <ul className="grid gap-2 min-[640px]:grid-cols-2 min-[1280px]:grid-cols-3">
+      {entries.map(({ item, lane }) => {
         const isSelected = item.workItem.id === selectedWorkItemId
         return (
-          <button
-            aria-controls={detailId}
-            aria-pressed={isSelected}
-            className={`flex min-w-0 flex-col justify-start rounded-lg border bg-surface p-3 text-left transition-colors ${isSelected ? 'border-teal-600 ring-1 ring-teal-600' : 'border-[var(--workbench-border)] hover:border-[var(--workbench-border-strong)]'}`}
-            data-factory-board-item={item.workItem.id}
-            key={item.workItem.id}
-            onClick={() => onSelect(item.workItem.id)}
-            type="button"
-          >
-            <p className={`flex items-center gap-1.5 text-xs font-medium ${laneStyles[lane].text}`}>
-              <span aria-hidden="true" className={`size-1.5 shrink-0 rounded-full ${laneStyles[lane].marker}`} />
-              {labels.lanes[lane]}
-            </p>
-            <p className="mt-2 break-words text-sm font-semibold leading-6 text-[var(--workbench-text)]">{item.workItem.title}</p>
-            {item.run ? (
-              <p className="mt-1 flex min-w-0 flex-wrap items-center gap-1.5 text-xs text-[var(--workbench-muted)]">
-                <span className="truncate font-semibold text-[var(--workbench-text)]">{item.run.agentName}</span>
-                {item.run.agentName !== labels.runs.runtimes[item.run.runtime] ? <span className="workbench-badge">{labels.runs.runtimes[item.run.runtime]}</span> : null}
-                {item.run.resumedFromRunId ? <ResumedBadge labels={labels} /> : null}
-              </p>
-            ) : null}
-            {item.run ? <ReportSummary item={item} labels={labels} /> : null}
-            {item.run ? (
-              <p className="mt-3 flex items-center gap-1 text-xs tabular-nums text-[var(--workbench-muted)]">
-                <ClockIcon className="size-3.5 shrink-0 fill-none stroke-current stroke-2" />
-                <RunTime formatDateTime={formatDateTime} labels={labels} now={now} run={item.run} />
-              </p>
-            ) : null}
-          </button>
+          <li className="min-w-0" key={item.workItem.id}>
+            <button
+              aria-controls={detailId}
+              aria-pressed={isSelected}
+              className={`flex h-full w-full min-w-0 flex-col justify-start rounded-lg border bg-surface p-3 text-left transition-colors ${isSelected ? 'border-[var(--workbench-primary-hover)] ring-1 ring-[var(--workbench-primary-hover)]' : 'border-[var(--workbench-border)] hover:border-[var(--workbench-border-strong)]'}`}
+              data-factory-board-item={item.workItem.id}
+              onClick={() => onSelect(item.workItem.id)}
+              type="button"
+            >
+              <span className={`flex items-center gap-1.5 text-xs font-semibold ${laneStyles[lane].text}`}>
+                <span aria-hidden="true" className={`size-1.5 shrink-0 rounded-full ${laneStyles[lane].marker}`} />
+                {labels.lanes[lane]}
+              </span>
+              <span className="mt-2 break-words text-sm font-semibold leading-6 text-[var(--workbench-text)]">{item.workItem.title}</span>
+              {item.run ? (
+                <span className="mt-1 flex min-w-0 flex-wrap items-center gap-1.5 text-xs text-[var(--workbench-muted)]">
+                  <span className="truncate font-semibold text-[var(--workbench-agent-text)]">{item.run.agentName}</span>
+                  {item.run.agentName !== labels.runs.runtimes[item.run.runtime] ? <span className="workbench-badge">{labels.runs.runtimes[item.run.runtime]}</span> : null}
+                  {item.run.resumedFromRunId ? <ResumedBadge labels={labels} /> : null}
+                </span>
+              ) : null}
+              {item.run ? <ReportSummary item={item} labels={labels} /> : null}
+              {item.run ? (
+                <span className="mt-3 flex items-center gap-1 text-xs tabular-nums text-[var(--workbench-muted)]">
+                  <ClockIcon className="size-3.5 shrink-0 fill-none stroke-current stroke-2" />
+                  <RunTime formatDateTime={formatDateTime} labels={labels} now={now} run={item.run} />
+                </span>
+              ) : null}
+            </button>
+          </li>
         )
       })}
-    </div>
+    </ul>
   )
 }
 
@@ -704,13 +619,13 @@ function ReportSummary({ item, labels }: {
   labels: FactoryBoardLabels
 }) {
   const report = item.latestReport
-  if (!report) return <p className="mt-2 text-xs text-[var(--workbench-muted)]">{labels.noReport}</p>
+  if (!report) return <span className="mt-2 block text-xs text-[var(--workbench-muted)]">{labels.noReport}</span>
   const asksForDecision = report.kind === 'blocker' || report.kind === 'handoff'
   const checks = report.verificationCounts.passed + report.verificationCounts.failed
   return (
-    <div className="mt-2 grid gap-1">
-      <p className="flex flex-wrap items-center gap-1.5 text-xs">
-        <span className={asksForDecision ? 'workbench-badge-warning' : 'workbench-badge'}>{labels.reportChips.kinds[report.kind]}</span>
+    <span className="mt-2 grid gap-1">
+      <span className="flex flex-wrap items-center gap-1.5 text-xs">
+        <span className={asksForDecision ? 'workbench-badge-primary' : 'workbench-badge'}>{labels.reportChips.kinds[report.kind]}</span>
         {checks > 0 ? (
           <span className="text-[var(--workbench-muted)]">
             {labels.verifications
@@ -718,9 +633,9 @@ function ReportSummary({ item, labels }: {
               .replace('{failed}', String(report.verificationCounts.failed))}
           </span>
         ) : null}
-      </p>
-      {report.excerpt ? <p className="line-clamp-2 break-words text-xs leading-5 text-[var(--workbench-text)]">{report.excerpt}</p> : null}
-    </div>
+      </span>
+      {report.excerpt ? <span className="line-clamp-2 break-words text-xs leading-5 text-[var(--workbench-text)]">{report.excerpt}</span> : null}
+    </span>
   )
 }
 
@@ -832,14 +747,14 @@ function FactoryBoardDetail({ formatDateTime, item, labels, lane, now, onNavigat
         ) : null}
       </div>
       {releaseFailed ? (
-        <p className="rounded-md border border-red-200 bg-red-50 px-3 py-2 text-sm font-semibold text-fg-red-700" role="alert">{labels.runs.releaseError}</p>
+        <p className="rounded-md border border-[var(--workbench-danger-border)] bg-[var(--workbench-danger-surface)] px-3 py-2 text-sm font-semibold text-[var(--workbench-danger)]" role="alert">{labels.runs.releaseError}</p>
       ) : null}
 
       {run && displayState ? (
         <div className="grid min-w-0 gap-2 border-y border-[var(--workbench-border)] py-3">
           <p className="flex min-w-0 flex-wrap items-center gap-2">
             <span className={runStateBadgeClasses[displayState]}>{labels.runs.states[displayState]}</span>
-            <span className="truncate text-sm font-semibold text-[var(--workbench-text)]">{run.agentName}</span>
+            <span className="truncate text-sm font-semibold text-[var(--workbench-agent-text)]">{run.agentName}</span>
             {run.agentName !== labels.runs.runtimes[run.runtime] ? <span className="workbench-badge">{labels.runs.runtimes[run.runtime]}</span> : null}
             {run.resumedFromRunId ? <ResumedBadge labels={labels} /> : null}
           </p>
@@ -877,7 +792,7 @@ function FactoryBoardDetail({ formatDateTime, item, labels, lane, now, onNavigat
             <ClockIcon className="size-4 fill-none stroke-current stroke-2" />{labels.reports}
           </h3>
           {reports.errorMessage ? (
-            <div className="flex flex-wrap items-center gap-2 rounded-md border border-red-200 bg-red-50 px-3 py-2 text-xs font-semibold text-fg-red-700" role="alert">
+            <div className="flex flex-wrap items-center gap-2 rounded-md border border-[var(--workbench-danger-border)] bg-[var(--workbench-danger-surface)] px-3 py-2 text-xs font-semibold text-[var(--workbench-danger)]" role="alert">
               <span>{reports.errorMessage}</span>
               {reports.onRetry ? <button className="workbench-button-secondary min-h-[44px] px-3" onClick={reports.onRetry} type="button">{labels.retry}</button> : null}
             </div>
