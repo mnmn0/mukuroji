@@ -723,6 +723,17 @@ const enterpriseRoutePermissionRules = [
     pathPattern: '/api/teams/:teamId/projects/:projectId/decision-log*',
     permission: 'projects.write',
   },
+  // Decision candidates are read and dismissed like the decision log (ADR 0133).
+  {
+    method: 'GET',
+    pathPattern: '/api/teams/:teamId/projects/:projectId/decision-candidates',
+    permission: 'projects.read',
+  },
+  {
+    method: 'POST',
+    pathPattern: '/api/teams/:teamId/projects/:projectId/decision-candidates/:candidateId/dismiss',
+    permission: 'projects.write',
+  },
   // The Team decision log lists only the Projects the caller may read, checked per Project.
   {
     method: 'GET',
