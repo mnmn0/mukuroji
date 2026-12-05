@@ -12624,6 +12624,95 @@ test.describe('authenticated task page', () => {
     expect(runs.olderPageReads).toHaveLength(1)
   })
 
+  test('Issue #874: Workspace の稼働曜日を保存すると読み直しを待たずに Team カレンダーの古いプレビューを消す', async ({ page }) => {
+    const weekdays = ['monday', 'tuesday', 'wednesday', 'thursday', 'friday']
+    const calendar = {
+      fiscalYearStartMonth: 4,
+      weekStartDay: 1,
+      workingWeekdays: weekdays,
+      holidays: [],
+      publicHolidays: 'none',
+      timeZone: 'Asia/Tokyo',
+    }
+    const profile = {
+      workspaceId: 'workspace-1',
+      ownerMemberKey: 'demo@example.com',
+      region: 'ap-northeast-1',
+      locale: 'ja',
+      defaultPolicy: { defaultMemberRole: 'member' },
+      calendar,
+      status: 'active',
+      revision: 1,
+      createdAt: '2026-08-01T00:00:00.000Z',
+      updatedAt: '2026-08-02T00:00:00.000Z',
+    }
+    const snapshot = (revision: number) => ({
+      schemaVersion: 3,
+      profile: { ...profile, revision },
+      recentOperations: [],
+      governance: {
+        workspaceId: 'workspace-1',
+        auditRetentionDays: 365,
+        legalHold: false,
+        dataResidency: 'ap-northeast-1',
+        encryptionKeyPolicy: 'aws-managed',
+        revision: 1,
+        updatedAt: '2026-08-02T00:00:00.000Z',
+        updatedBy: 'demo@example.com',
+      },
+      governanceEnforcement: { dataResidency: 'ap-northeast-1', encryptionKeyPolicy: 'aws-managed' },
+    })
+    let administrationReads = 0
+    let releaseReload = () => {}
+    const reloadReleased = new Promise<void>((resolve) => { releaseReload = resolve })
+    await page.route('**/api/tenant/administration', async (route) => {
+      administrationReads += 1
+      if (administrationReads === 1) {
+        await route.fulfill({ json: snapshot(1) })
+        return
+      }
+      // The reload after the save is held, so the check below runs before it finishes.
+      await reloadReleased
+      await route.fulfill({ json: snapshot(2) })
+    })
+    await page.route('**/api/tenant/profile', async (route) => {
+      const body: unknown = route.request().postDataJSON()
+      const saved = typeof body === 'object' && body !== null && 'calendar' in body ? body.calendar : calendar
+      await route.fulfill({ json: { profile: { ...profile, calendar: saved, revision: 2 } } })
+    })
+    await page.route('**/api/workspace/calendar-settings', (route) => route.fulfill({ json: calendar }))
+    await page.route((url) => /^\/api\/teams\/[^/]+\/work-calendar$/.test(url.pathname), async (route) => {
+      const teamId = new URL(route.request().url()).pathname.split('/')[3]
+      await route.fulfill({
+        json: {
+          scope: { kind: 'team', teamId },
+          changeAdjustment: 'keep-duration',
+          resolvedPolicy: { timeZone: 'Asia/Tokyo', workingWeekdays: weekdays, holidays: [] },
+          inheritedPolicy: { timeZone: 'Asia/Tokyo', workingWeekdays: weekdays, holidays: [] },
+          canManage: true,
+        },
+      })
+    })
+    await page.route((url) => /^\/api\/teams\/[^/]+\/work-calendar\/preview$/.test(url.pathname), (route) =>
+      route.fulfill({
+        json: { adjustment: 'keep-duration', followingCount: 2, changedCount: 0, examples: [], fallbackToKeepDurationCount: 0 },
+      }))
+
+    await page.goto('/settings')
+    const teamCalendar = page.getByTestId('work-calendar-panel')
+    await teamCalendar.getByTestId('work-calendar-preview').click()
+    await expect(teamCalendar.getByTestId('work-calendar-impact')).toBeVisible()
+    await expect(teamCalendar.getByTestId('work-calendar-save')).toBeEnabled()
+
+    await page.getByTestId('tenant-working-weekday-saturday').check()
+    await page.getByRole('button', { name: 'profile を保存' }).click()
+    await expect.poll(() => administrationReads).toBe(2)
+    // The Workspace rules the preview was made from changed, so it is dropped while the reload is pending.
+    await expect(teamCalendar.getByTestId('work-calendar-impact')).toBeHidden()
+    await expect(teamCalendar.getByTestId('work-calendar-save')).toBeDisabled()
+    releaseReload()
+  })
+
   test('Issue #874: スマホ幅では設定のナビを横に並べ、どの区分にも移れる', async ({ page }) => {
     await page.setViewportSize({ width: 390, height: 844 })
     await page.goto('/settings')
