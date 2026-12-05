@@ -269,6 +269,10 @@ export const appRoutes: RouteObject[] = [
                       { path: 'members', lazy: projectTabPlaceholder },
                     ],
                   },
+                  {
+                    path: '/projects/:projectId/precedent',
+                    lazy: lazyPage(async () => (await import('../pages/workspace/ProjectPrecedentPage')).ProjectPrecedentPage),
+                  },
                 ],
               },
             ],

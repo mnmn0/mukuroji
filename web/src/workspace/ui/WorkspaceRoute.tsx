@@ -212,6 +212,9 @@ const projectTabRouteMetadata: WorkspaceRouteMetadata = {
   customHeader: true,
   titleKey: 'projects.overview.title',
 }
+const projectPrecedentRouteMetadata: WorkspaceRouteMetadata = {
+  titleKey: 'precedent.title',
+}
 const emptySessionErrors: readonly unknown[] = []
 
 /**
@@ -842,6 +845,19 @@ function resolveWorkspaceRouteMetadata(
     return {
       ...teamTimeTrackingRouteMetadata,
       activeTeamId: decodeWorkspaceRouteParameter(teamTimeTrackingMatch.params.teamId),
+    }
+  }
+
+  // The precedent procedure has its own heading, so it is matched before the generic Project tab.
+  const projectPrecedentMatch = matchPath('/projects/:projectId/precedent', pathname)
+
+  if (projectPrecedentMatch?.params.projectId) {
+    const teamId = new URLSearchParams(search).get('teamId')
+
+    return {
+      ...projectPrecedentRouteMetadata,
+      activeProjectId: decodeWorkspaceRouteParameter(projectPrecedentMatch.params.projectId),
+      activeProjectTeamId: teamId ?? null,
     }
   }
 
