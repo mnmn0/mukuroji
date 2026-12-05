@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef } from 'react'
+import { useMemo } from 'react'
 import { Link, useParams } from 'react-router'
 import type { ProjectDirectoryProject } from '../../projects/api'
 import { useWorkspaceProjectMembers } from '../../projects/queries/useProjectMembers'
@@ -9,10 +9,9 @@ import { useWorkspaceCalendarSettings } from '../../workspace/queries/useWorkspa
 import {
   createTeamCapacityOverview,
   createTeamCapacityRange,
-  checkSnapshotWeekStart,
   type CapacityDirectoryMember,
 } from '../../workload/model/teamCapacity'
-import { useTeamWorkload } from '../../workload/queries/useTeamWorkload'
+import { useTeamWorkload, WorkloadWeekStartChangedError } from '../../workload/queries/useTeamWorkload'
 import { useMoveWorkloadAssignment } from '../../workload/mutations/useMoveWorkloadAssignment'
 import { TeamCapacityView } from '../../workload/ui/TeamCapacityView'
 import { WorkloadPlanningControls } from '../../workload/ui/WorkloadPlanningControls'
@@ -44,7 +43,7 @@ export function TeamMembersPage() {
     () => weekStartDay === undefined ? undefined : createTeamCapacityRange(today, weekStartDay),
     [today, weekStartDay],
   )
-  const workload = useTeamWorkload(workspace.accessToken, activeTeam?.id, range, canLoad)
+  const workload = useTeamWorkload(workspace.accessToken, activeTeam?.id, range, weekStartDay, canLoad)
   const directoryMembers = useMemo<CapacityDirectoryMember[]>(() => {
     const members = new Map<string, CapacityDirectoryMember>()
     for (const { member } of projectMembers.data?.members ?? []) {
@@ -52,27 +51,9 @@ export function TeamMembersPage() {
     }
     return [...members.values()]
   }, [projectMembers.data?.members])
-  // A snapshot bucketed on another week start than the columns would leave every week empty, so it is
-  // not shown; the week start setting changed in between, so both reads are refreshed once per mismatch.
-  const refreshedWeekStartKey = useRef<string | undefined>(undefined)
-  const weekStartCheck = checkSnapshotWeekStart(workload.data?.weekStartDay, weekStartDay, refreshedWeekStartKey.current)
-  const isStaleWeekStart = weekStartCheck.key !== undefined
-  const weekStartError = weekStartCheck.failed && !workload.isValidating ? new Error('Workspace week start changed') : undefined
-  const { retry: retryCalendar } = calendar
-  const { mutate: refreshWorkload } = workload
-  useEffect(() => {
-    if (weekStartCheck.key === undefined) {
-      refreshedWeekStartKey.current = undefined
-      return
-    }
-    if (!weekStartCheck.refresh) return
-    refreshedWeekStartKey.current = weekStartCheck.key
-    retryCalendar()
-    void refreshWorkload()
-  }, [refreshWorkload, retryCalendar, weekStartCheck.key, weekStartCheck.refresh])
   const overview = useMemo(
-    () => workload.data && !isStaleWeekStart ? createTeamCapacityOverview(workload.data, directoryMembers) : undefined,
-    [directoryMembers, isStaleWeekStart, workload.data],
+    () => workload.data ? createTeamCapacityOverview(workload.data, directoryMembers) : undefined,
+    [directoryMembers, workload.data],
   )
   const assignmentMutation = useMoveWorkloadAssignment({
     accessToken: workspace.accessToken,
@@ -101,9 +82,8 @@ export function TeamMembersPage() {
         <TeamCapacityView
           canManage={workload.data?.viewer?.canManage !== false}
           directoryFailedCount={projectMembers.error ? projects.length : projectMembers.data?.failedProjectIds.length ?? 0}
-          error={calendar.error ?? workload.error ?? weekStartError}
-          isLoading={Boolean(workload.key && workload.isLoading) || (!range && !calendar.error) ||
-            (isStaleWeekStart && !weekStartError)}
+          error={calendar.error ?? workload.error}
+          isLoading={Boolean(workload.key && workload.isLoading) || (!range && !calendar.error)}
           isMutationPending={assignmentMutation.isPending}
           locale={workspace.locale}
           mutationError={assignmentMutation.error}
@@ -114,12 +94,9 @@ export function TeamMembersPage() {
           onMoveAssignment={assignmentMutation.move}
           onRetryDirectory={() => { void projectMembers.mutate() }}
           onRetry={() => {
-            // A mismatch that stayed is read again by hand; the check stays a failure if it still does not match.
-            if (weekStartError) {
-              calendar.retry()
-              void workload.mutate()
-            } else if (calendar.error) calendar.retry()
-            else void workload.mutate()
+            // A snapshot on another week start means the setting changed, so the settings are read again too.
+            if (calendar.error || workload.error instanceof WorkloadWeekStartChangedError) calendar.retry()
+            if (!calendar.error) void workload.mutate()
           }}
         />
         <Link

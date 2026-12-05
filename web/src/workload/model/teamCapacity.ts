@@ -165,37 +165,18 @@ export function createTeamCapacityRange(today: string, weekStartDay: WorkspaceWe
   return { fromDate, toDate: addWorkloadCalendarDays(fromDate, TEAM_CAPACITY_WEEK_COUNT * 7 - 1) }
 }
 
-/** What to do with a snapshot whose weekly buckets may start on another day than the columns. */
-export type SnapshotWeekStartCheck = {
-  /** Key of the mismatch, so it is refreshed once; undefined when the week starts match or are unknown. */
-  key?: string
-  /** Whether the calendar settings and the snapshot should be read again now. */
-  refresh: boolean
-  /** Whether the mismatch stayed after its one refresh, so the screen shows a retry instead. */
-  failed: boolean
-}
-
 /**
- * Compares the week start a snapshot was bucketed on with the week start of the columns.
+ * Tells whether a snapshot was bucketed on the week start the columns use.
  *
- * A mismatch means the Workspace week start changed between the two reads; every week would look empty.
- * Each mismatch is refreshed once automatically, and a mismatch that stays is reported as a failure.
+ * A snapshot on another week start means the Workspace week start changed between the settings read and
+ * the workload read; every week would look empty, so such a snapshot is not shown.
  *
- * @param snapshotWeekStart - Week start the snapshot was bucketed on, or undefined before it loads.
- * @param columnsWeekStart - Week start the columns use, or undefined before the settings load.
- * @param refreshedKey - Key of the mismatch already refreshed automatically, if any.
- * @returns Whether to hide the snapshot, refresh, or show a failure.
+ * @param snapshot - Weekly workload snapshot.
+ * @param weekStartDay - Week start the columns use.
+ * @returns Whether the snapshot cells start on the column dates.
  */
-export function checkSnapshotWeekStart(
-  snapshotWeekStart: WorkspaceWeekStartDay | undefined,
-  columnsWeekStart: WorkspaceWeekStartDay | undefined,
-  refreshedKey: string | undefined,
-): SnapshotWeekStartCheck {
-  if (snapshotWeekStart === undefined || columnsWeekStart === undefined || snapshotWeekStart === columnsWeekStart) {
-    return { refresh: false, failed: false }
-  }
-  const key = `${snapshotWeekStart}:${columnsWeekStart}`
-  return { key, refresh: refreshedKey !== key, failed: refreshedKey === key }
+export function isSnapshotOnWeekStart(snapshot: WorkloadSnapshot, weekStartDay: WorkspaceWeekStartDay): boolean {
+  return snapshot.weekStartDay === weekStartDay
 }
 
 /**

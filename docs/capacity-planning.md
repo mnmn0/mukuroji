@@ -54,7 +54,7 @@ Team member 画面は 6 週間の weekly snapshot を読み、先に休暇と仮
 - member は自分の schedule を変更できます。Team manager と Workspace owner / admin は他の member も変更できます。
 - 休暇の予定は本人だけが件名つきで読み、除外できます。ほかの人には workload の行の日付と分だけが見えます。
 - snapshot の `viewer` は viewer の member ID と Team manager かどうかを示します。
-- confidential assignment / request は Team manager と assignment の本人だけが内容を見られます。非許可 viewer には行を返さず、snapshot の `redactedAssignmentCount` / `redactedRequestCount` だけを返します。見える request には、見えない assignment も含めてまだ割り当てられていない分を `unassignedRequestMinutes` で返すので、役割ごとの不足を見えない分だけ多く見積もりません。メンバーの行には、見える仮の assignment ごとにセルへ配った分を `tentativeAssignmentCells` で返します。配り方は `allocatedMinutes` と同じ（実効カレンダーとカレンダーの休暇で稼働が残る日に均等）なので、画面は 1 件だけ確定したときに超過するかをサーバーと同じ数で判断できます。`timeOff` と同じ休暇は、実効カレンダー（Workspace カレンダーを継承するメンバーは Workspace の勤務曜日と休日）で勤務のない日をはさむ日をつないだ `absences`（日ごとの分つき）でも返します。snapshot はバケットに使った週の開始曜日を `weekStartDay` で返し、Team member 画面は列の開始曜日と違う snapshot を表示せず、カレンダー設定と snapshot を読み直します。
+- confidential assignment / request は Team manager と assignment の本人だけが内容を見られます。非許可 viewer には行を返さず、snapshot の `redactedAssignmentCount` / `redactedRequestCount` だけを返します。見える request には、見えない assignment も含めてまだ割り当てられていない分を `unassignedRequestMinutes` で返すので、役割ごとの不足を見えない分だけ多く見積もりません。メンバーの行には、見える仮の assignment ごとにセルへ配った分を `tentativeAssignmentCells` で返します。配り方は `allocatedMinutes` と同じ（実効カレンダーとカレンダーの休暇で稼働が残る日に均等）なので、画面は 1 件だけ確定したときに超過するかをサーバーと同じ数で判断できます。`timeOff` と同じ休暇は、実効カレンダー（Workspace カレンダーを継承するメンバーは Workspace の勤務曜日と休日）で勤務のない日をはさむ日をつないだ `absences`（日ごとの分つき）でも返します。snapshot はバケットに使った週の開始曜日を `weekStartDay` で返し、Team member 画面は列の開始曜日と違う snapshot を表示せずに読み込みエラーとし、再読み込みでカレンダー設定と snapshot を読み直します。
 - guest は workload API の Team access を持たず、capacity planning の mutation は実行できません。
 
 ## Workspace-wide totals
