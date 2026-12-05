@@ -41,7 +41,10 @@ export type CapacityWeekLoad = {
   confirmedMinutes: number
   /** Tentative work in this Team. */
   tentativeMinutes: number
-  /** Work in other Teams, known only as a total. Zero when unknown. */
+  /**
+   * Work the viewer sees only as a total: other Teams' assignments plus this Team's assignments hidden from
+   * the viewer, such as confidential ones. Zero when unknown.
+   */
   otherTeamsMinutes: number
   /** Time off that falls in the week. */
   timeOffMinutes: number
@@ -233,6 +236,7 @@ function toWeekLoad(cell: WorkloadCell | undefined, timeOffMinutes: number): Cap
   // `allocatedMinutes` already holds the tentative part, so confirmed work is the rest.
   const tentativeMinutes = Math.min(allocatedMinutes, cell?.tentativeAllocatedMinutes ?? 0)
   const confirmedMinutes = allocatedMinutes - tentativeMinutes
+  // The Workspace total counts every active assignment, so the rest also holds this Team's hidden work.
   const otherTeamsMinutes = Math.max(0, (cell?.workspaceAllocatedMinutes ?? allocatedMinutes) - allocatedMinutes)
   return {
     capacityMinutes,
