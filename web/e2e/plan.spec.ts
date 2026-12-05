@@ -146,7 +146,7 @@ test('Issue #866: shows the WBS, baseline, and changes awaiting approval on one 
   await expect(rows).toHaveCount(2)
 
   await rows.first().click()
-  await expect(page).toHaveURL(/\/projects\/refero\/issues\?teamId=core-team&issueId=design/)
+  await expect(page).toHaveURL(/\/projects\/refero\/plan\?teamId=core-team&issueId=design/)
 })
 
 test('Issue #866: folds each line into a list with a small bar at phone width', async ({ page }) => {
