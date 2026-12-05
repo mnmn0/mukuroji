@@ -1997,16 +1997,32 @@ test('returns a replayed Work Item only to a creator whose Enterprise role can r
     title: 'Updated since by another member',
     workflowStatusId: 'todo',
   })
-  const results: Array<{ permissions: string[]; status: number; creates: number }> = []
-  for (const permissions of [['work-items.write'], ['work-items.read', 'work-items.write']] as const) {
+  const results: Array<{ path: string; permissions: string[]; status: number; creates: number }> = []
+  const scenarios = [
+    { path: 'lookup', permissions: ['work-items.write'] },
+    { path: 'lookup', permissions: ['work-items.read', 'work-items.write'] },
+    { path: 'concurrent', permissions: ['work-items.write'] },
+    { path: 'concurrent', permissions: ['work-items.read', 'work-items.write'] },
+    { path: 'new', permissions: ['work-items.write'] },
+  ] as const
+  for (const { path, permissions } of scenarios) {
     configureFakeProjectClients(true)
-    const stored = await getTestAppDependencies().workItems.teamIssues.createTeamIssue(
+    const created = await getTestAppDependencies().workItems.teamIssues.createTeamIssue(
       'user#demo@example.com',
       'core-team',
       JSON.parse(body),
       'demo@example.com',
     )
-    const calls = configureFakeProjectClients(true, { idempotentCreateReplay: () => stored })
+    // Another member changed the stored row since it was created.
+    const stored = { issue: { ...created.issue, revision: 2 } }
+    const calls = configureFakeProjectClients(true, {
+      ...(path === 'lookup' ? { idempotentCreateReplay: () => stored } : {}),
+    })
+    if (path === 'concurrent') {
+      // The early lookup missed; the adapter's create then replays the row a concurrent send stored.
+      const base = getTestAppDependencies().workItems.teamIssues
+      setTestAppDependencies({ teamIssues: createTeamIssuesFake({ ...base, async createTeamIssue() { return stored } }) })
+    }
     const identity = new InMemoryEnterpriseIdentityClient()
     const readIdentity = identity.getSnapshot.bind(identity)
     identity.getSnapshot = async (workspaceId) => ({
@@ -2042,12 +2058,16 @@ test('returns a replayed Work Item only to a creator whose Enterprise role can r
       },
       body,
     })
-    results.push({ permissions: [...permissions], status: response.status, creates: calls.issueCreates.length })
+    results.push({ path, permissions: [...permissions], status: response.status, creates: calls.issueCreates.length })
   }
 
   expect(results).toEqual([
-    { permissions: ['work-items.write'], status: 403, creates: 0 },
-    { permissions: ['work-items.read', 'work-items.write'], status: 201, creates: 0 },
+    { path: 'lookup', permissions: ['work-items.write'], status: 403, creates: 0 },
+    { path: 'lookup', permissions: ['work-items.read', 'work-items.write'], status: 201, creates: 0 },
+    { path: 'concurrent', permissions: ['work-items.write'], status: 403, creates: 0 },
+    { path: 'concurrent', permissions: ['work-items.read', 'work-items.write'], status: 201, creates: 0 },
+    // A Work Item this send created holds only what it wrote, so a write-only role gets it back.
+    { path: 'new', permissions: ['work-items.write'], status: 201, creates: 1 },
   ])
 })
 

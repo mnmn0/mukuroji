@@ -4958,8 +4958,14 @@ export function registerWorkItemsRoutes(routeApp: Hono): void {
       // A retry with the same Idempotency-Key returns the Work Item as stored now, which may have
       // moved to a Project the member can no longer read since it was created.
       // A new Work Item holds only what this request wrote, so a write-only Enterprise role still
-      // gets it back. The viewer check covers the adapter's replay for a concurrent same-key send.
-      requireAssignedProjectPermission(principal, context, created.issue.assignedProjectId, 'viewer')
+      // gets it back. A concurrent same-key send can instead get the stored row back from the
+      // adapter; once anyone changed that row its revision is past 1, and it needs the read the
+      // detail GET requires.
+      if (created.issue.revision > 1) {
+        requireCreatedWorkItemReadable(principal, context, created.issue.assignedProjectId)
+      } else {
+        requireAssignedProjectPermission(principal, context, created.issue.assignedProjectId, 'viewer')
+      }
       const response = await hydrateCreateTeamIssueResponse(created, principal.directoryId)
       await projectWorkItemSearchDocumentBestEffort(
         principal.directoryId,
