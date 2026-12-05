@@ -12053,8 +12053,11 @@ test.describe('authenticated task page', () => {
     // The mismatch is not read again on its own.
     expect(workloadReads).toHaveLength(1)
 
-    await error.getByRole('button', { name: '再試行' }).click()
-    await expect.poll(() => calendarReads).toBe(2)
+    // Wait for the failed settings response itself, so the second retry follows the failure.
+    await Promise.all([
+      page.waitForResponse((response) => response.url().includes('/api/workspace/calendar-settings') && response.status() === 503),
+      error.getByRole('button', { name: '再試行' }).click(),
+    ])
     await expect(error).toBeVisible()
     await expect(page.getByTestId('team-capacity-table')).toBeHidden()
 
