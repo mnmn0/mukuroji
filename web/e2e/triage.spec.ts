@@ -177,15 +177,16 @@ function readTriageActionInput(value: unknown): TriageActionInput {
       ...(typeof value.projectId === 'string' ? { projectId: value.projectId } : {}),
     }
   }
-  if (value.action === 'duplicate' && typeof value.canonicalWorkItemId === 'string') {
+  if (value.action === 'accept' && value.mode === 'link' && typeof value.workItemId === 'string') {
     return {
-      action: 'duplicate',
-      canonicalWorkItemId: value.canonicalWorkItemId,
+      action: 'accept',
       expectedRevision: value.expectedRevision,
+      mode: 'link',
+      workItemId: value.workItemId,
     }
   }
-  if (value.action === 'snooze' && typeof value.until === 'string') {
-    return { action: 'snooze', expectedRevision: value.expectedRevision, until: value.until }
+  if (value.action === 'decline' && typeof value.reason === 'string') {
+    return { action: 'decline', expectedRevision: value.expectedRevision, reason: value.reason }
   }
   throw new Error('The Triage E2E action is unsupported.')
 }
@@ -214,34 +215,26 @@ function applyMockTriageAction(entry: TriageEntry, input: TriageActionInput): Tr
       updatedAt,
     }
   }
-  if (input.action === 'duplicate') {
+  if (input.action === 'accept' && input.mode === 'link') {
     return {
       ...entry,
       canonicalWorkItem: {
         teamId: entry.teamId,
-        workItemId: input.canonicalWorkItemId,
+        workItemId: input.workItemId,
         ...(entry.projectId ? { projectId: entry.projectId } : {}),
       },
       capabilities: terminalCapabilities(),
-      mergeReceipt: {
-        canonicalWorkItemId: input.canonicalWorkItemId,
-        completedAt: updatedAt,
-        mergedAttachmentCount: entry.sourcePreview.attachmentCount,
-        mergedCommentCount: entry.sourcePreview.commentCount,
-        mergedSourceCount: 1,
-        mergedWatcherCount: entry.sourcePreview.watcherCount,
-      },
       revision,
-      state: 'duplicate',
+      state: 'accepted',
       updatedAt,
     }
   }
-  if (input.action === 'snooze') {
+  if (input.action === 'decline') {
     return {
       ...entry,
+      capabilities: terminalCapabilities(),
       revision,
-      snoozedUntil: input.until,
-      state: 'snoozed',
+      state: 'declined',
       updatedAt,
     }
   }
@@ -272,7 +265,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
-test('deep links, roving keyboard navigation, and Accept confirmation survive reload', async ({
+test('deep links, roving keyboard navigation, and Create confirmation survive reload', async ({
   page,
 }) => {
   const state = await mockTriageApis(page)
@@ -292,16 +285,19 @@ test('deep links, roving keyboard navigation, and Accept confirmation survive re
   await page.getByTestId('triage-entry-triage-email-1').press('ArrowUp')
   await expect(page).toHaveURL(/entryId=triage-chat-1/)
 
-  const acceptButton = page.getByRole('button', { name: /Accept A/ })
-  await acceptButton.focus()
-  await acceptButton.press('a')
-  await expect(page.getByTestId('triage-action-accept')).toBeVisible()
+  const createButton = page.getByRole('button', { name: /Create A/ })
+  await createButton.focus()
+  await createButton.press('a')
+  await expect(page.getByTestId('triage-action-create')).toBeVisible()
+  await expect(page.getByTestId('triage-requester-outcome')).toContainText(
+    'Requests from this route have no requester-facing status.',
+  )
   expect(state.actionRequests).toBe(0)
   await page.getByLabel('Project ID').fill('refero')
-  await page.getByRole('button', { name: 'Review and apply' }).click()
+  await page.getByRole('button', { name: 'Run', exact: true }).click()
 
   await expect(firstRow).toBeFocused()
-  await expect(page.getByRole('status').filter({ hasText: 'The triage action was completed.' })).toHaveText('The triage action was completed.')
+  await expect(page.getByRole('status').filter({ hasText: 'Decision recorded.' })).toHaveText('Decision recorded.')
   await expect(page.getByTestId('triage-entry-detail')).toContainText('Accepted')
   await expect(page.getByRole('link', { name: 'Open canonical Work Item' })).toHaveAttribute(
     'href',
@@ -313,52 +309,42 @@ test('deep links, roving keyboard navigation, and Accept confirmation survive re
   await expect(page.getByTestId('triage-entry-detail')).toContainText('Accepted')
 })
 
-test('Duplicate preserves context and Snooze resurfaces after new source activity', async ({
+test('Add to existing and Decline show what the requester sees before running', async ({
   page,
 }) => {
   const state = await mockTriageApis(page)
   await page.goto('/teams/core-team/triage?entryId=triage-chat-1')
 
-  await page.getByRole('button', { name: /Merge as duplicate D/ }).click()
-  await page.getByLabel('Canonical Work Item ID').fill('canonical-42')
-  await page.getByRole('button', { name: 'Review and apply' }).click()
-  await expect(page.getByTestId('triage-entry-detail')).toContainText(
-    'Recorded 1 source snapshot with metadata counts for 8 comments, 2 attachments, and 4 watchers.',
-  )
+  await page.getByRole('button', { name: /Add to existing E/ }).click()
+  await expect(page.getByTestId('triage-requester-outcome')).toBeVisible()
+  await page.getByLabel('Work Item ID to add to').fill('canonical-42')
+  await page.getByRole('button', { name: 'Run', exact: true }).click()
   await expect(page.getByRole('link', { name: 'Open canonical Work Item' })).toHaveAttribute(
     'href',
     /issueId=canonical-42/,
   )
 
-  await page.goto('/teams/core-team/triage?entryId=triage-email-1')
-  const emailIndex = state.entries.findIndex((entry) => entry.id === 'triage-email-1')
-  const emailEntry = state.entries[emailIndex]
-  if (!emailEntry || emailIndex < 0) throw new Error('Missing email E2E fixture.')
-  state.entries[emailIndex] = {
-    ...emailEntry,
-    capabilities: { ...emailEntry.capabilities, canSnooze: true },
-  }
-  await page.reload()
-  await page.getByRole('button', { name: /Snooze S/ }).click()
-  const snoozeUntil = new Date(Date.now() + 48 * 60 * 60 * 1_000)
-    .toISOString()
-    .slice(0, 16)
-  await page.getByLabel('Resurface at').fill(snoozeUntil)
-  await page.getByRole('button', { name: 'Review and apply' }).click()
-  await expect(page.getByTestId('triage-entry-detail')).toContainText('Snoozed')
-
-  const snoozed = state.entries[emailIndex]
-  if (!snoozed) throw new Error('Missing snoozed E2E fixture.')
-  state.entries[emailIndex] = {
-    ...snoozed,
-    lastActivityAt: '2026-08-09T03:00:00.000Z',
-    revision: snoozed.revision + 1,
-    snoozedUntil: undefined,
+  const formIndex = state.entries.findIndex((entry) => entry.source.kind === 'form')
+  const formEntry = state.entries[formIndex]
+  const openEntry = triageEntryFixtures.find((entry) => entry.id === 'triage-chat-1')
+  if (!formEntry || formIndex < 0 || !openEntry) throw new Error('Missing form E2E fixture.')
+  state.entries[formIndex] = {
+    ...formEntry,
+    canonicalWorkItem: undefined,
+    capabilities: structuredClone(openEntry.capabilities),
     state: 'pending',
-    updatedAt: '2026-08-09T03:00:00.000Z',
   }
-  await page.reload()
-  await expect(page.getByTestId('triage-entry-detail')).toContainText('Pending')
+  await page.goto(`/teams/core-team/triage?entryId=${formEntry.id}`)
+  await page.getByRole('button', { name: /Decline X/ }).click()
+  await expect(page.getByTestId('triage-requester-outcome')).toContainText(
+    'Shows "Declined". Requesters who sent it while signed in also get a notification.',
+  )
+  await expect(page.getByTestId('triage-requester-outcome')).toContainText(
+    'The reason is not shared with the requester.',
+  )
+  await page.getByLabel('Reason for declining (team record)').fill('Out of scope')
+  await page.getByRole('button', { name: 'Run', exact: true }).click()
+  await expect(page.getByTestId('triage-entry-detail')).toContainText('Declined')
 })
 
 test('mobile drill-in hides denied source content and restores the queue', async ({ page }) => {
@@ -377,7 +363,7 @@ test('mobile drill-in hides denied source content and restores the queue', async
   await expect(page.getByTestId('triage-entry-detail')).not.toContainText(
     'This denied body must never render',
   )
-  await page.getByRole('button', { name: 'Back to queue' }).click()
+  await page.getByRole('button', { name: 'Back to list' }).click()
   await expect(page).toHaveURL('/teams/core-team/triage')
   await expect(page.getByTestId('triage-queue')).toBeVisible()
 })

@@ -1,8 +1,6 @@
 import {
   TRIAGE_CONFIGURATION_SCHEMA_VERSION,
   TRIAGE_ENTRY_SCHEMA_VERSION,
-  type TriageBulkActionResult,
-  type TriageBulkItemResult,
   type TriageBulkOperation,
   type TriageConfiguration,
   type TriageEntry,
@@ -138,17 +136,6 @@ export function readTriageMutationReceipt(value: unknown): TriageMutationReceipt
     entry: readTriageEntry(record.entry),
     replayed: requireBoolean(record.replayed),
   }
-}
-
-/**
- * Validates the result returned by a bounded bulk triage action.
- *
- * @param value - Unknown JSON response body.
- * @returns A validated bulk action result.
- */
-export function readTriageBulkActionResult(value: unknown): TriageBulkActionResult {
-  const record = requireRecord(value)
-  return { results: requireArray(record.results).map(readBulkItemResult) }
 }
 
 /**
@@ -369,23 +356,6 @@ function readEntryEvent(value: unknown): TriageEntryEvent {
     id: requireString(record.id),
     summary: requireString(record.summary),
     type,
-  }
-}
-
-/** Validates one independently evaluated bulk result. */
-function readBulkItemResult(value: unknown): TriageBulkItemResult {
-  const record = requireRecord(value)
-  const status = record.status
-  if (status !== 'succeeded' && status !== 'conflict' && status !== 'failed') {
-    throw invalidContractError()
-  }
-  const entry = record.entry === undefined ? undefined : readTriageEntry(record.entry)
-  const errorCode = readOptionalString(record.errorCode)
-  return {
-    entryId: requireString(record.entryId),
-    status,
-    ...(entry ? { entry } : {}),
-    ...(errorCode ? { errorCode } : {}),
   }
 }
 
