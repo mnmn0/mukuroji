@@ -57,7 +57,21 @@ export type HelpRoleOptions = {
  * @returns Roles in page order, each with at least one screen.
  */
 export function listHelpRoles({ teamId, softwareFactory }: HelpRoleOptions): HelpRole[] {
+  /**
+   * Builds a Team screen path for the chosen Team.
+   *
+   * @param build - Builds the path from a Team ID.
+   * @returns The path, or undefined without a Team.
+   */
   const team = (build: (id: string) => string) => (teamId === undefined ? undefined : build(teamId))
+  /**
+   * Describes one linked screen.
+   *
+   * @param id - Stable screen ID inside the role.
+   * @param to - Application path, or undefined to leave the screen out.
+   * @param key - Screen whose messages name and summarize it.
+   * @returns The screen, or undefined when it has no path.
+   */
   const screen = (id: string, to: string | undefined, key: HelpScreenKey): HelpScreen | undefined => {
     if (to === undefined) return undefined
     return { id, to, titleKey: helpScreenTitleKey(key), descriptionKey: helpScreenDescriptionKey(key) }
@@ -68,7 +82,7 @@ export function listHelpRoles({ teamId, softwareFactory }: HelpRoleOptions): Hel
       guideFile: 'member.md',
       screens: [
         screen('home', '/home', 'home'),
-        screen('tasks', team((id) => createTeamViewPath(id, 'issues')), 'tasks'),
+        screen('tasks', team((id) => createTeamViewPath(id, 'tasks')), 'tasks'),
         screen('time', team((id) => createTeamTimeTrackingPath(id)), 'time'),
         screen('ask', '/ask', 'ask'),
         screen('notifications', settingsPanelPath('notifications'), 'notifications'),
@@ -79,10 +93,10 @@ export function listHelpRoles({ teamId, softwareFactory }: HelpRoleOptions): Hel
       guideFile: 'pm.md',
       screens: [
         screen('projects', '/projects', 'projects'),
-        screen('plan', team((id) => createTeamViewPath(id, 'issues')), 'plan'),
+        screen('plan', team((id) => createTeamViewPath(id, 'tasks')), 'plan'),
         screen('triage', team((id) => createTeamViewPath(id, 'triage')), 'triage'),
         screen('weekly-reports', team((id) => createTeamTimeTrackingPath(id, 'team-weekly-reports')), 'weeklyReports'),
-        screen('analytics', '/reports', 'analytics'),
+        screen('analytics', team((id) => createTeamViewPath(id, 'analytics')), 'analytics'),
       ],
     },
     {

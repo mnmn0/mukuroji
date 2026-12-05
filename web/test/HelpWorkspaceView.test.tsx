@@ -60,7 +60,8 @@ describe('Help by role', () => {
       expect(html).toContain(`id="help-role-${role}"`)
     }
     for (const route of [
-      '/home', '/teams/core%20team/issues', '/teams/core%20team/timesheet', '/projects',
+      '/home', '/teams/core%20team/tasks', '/teams/core%20team/timesheet', '/projects',
+      '/teams/core%20team/analytics',
       '/teams/core%20team/triage', '/settings#settings-members', '/settings/security',
       '/teams/core%20team/factory', '/teams/core%20team/factory/history',
     ]) {
