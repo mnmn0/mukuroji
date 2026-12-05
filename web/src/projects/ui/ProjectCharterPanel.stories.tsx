@@ -1,4 +1,5 @@
 import type { Meta, StoryObj } from '@storybook/react-vite'
+import { MemoryRouter } from 'react-router'
 import { expect, userEvent, within } from 'storybook/test'
 import type { ProjectCharterState, UpdateProjectCharterInput } from '@mukuroji/contracts'
 import type { ProjectMember } from '../api'
@@ -38,9 +39,11 @@ const meta = {
   component: ProjectCharterPanel,
   decorators: [
     (Story) => (
-      <div className="max-w-3xl bg-[var(--workbench-bg)] p-6 max-[680px]:p-3">
-        <Story />
-      </div>
+      <MemoryRouter>
+        <div className="max-w-3xl bg-[var(--workbench-bg)] p-6 max-[680px]:p-3">
+          <Story />
+        </div>
+      </MemoryRouter>
     ),
   ],
   args: {
@@ -61,12 +64,12 @@ export default meta
 /** Story type for Project charter panel examples. */
 type Story = StoryObj<typeof meta>
 
-/** A Project manager edits an active Project and is asked to confirm before closing it. */
+/** A Project manager edits an active Project; closing links to the closure screen. */
 export const Editable: Story = {
   play: async ({ canvasElement }) => {
     const canvas = within(canvasElement)
-    await userEvent.click(canvas.getByTestId('project-lifecycle-closed'))
-    await expect(canvas.getByTestId('project-lifecycle-close-confirmation')).toBeVisible()
+    await expect(canvas.getByTestId('project-lifecycle-closed'))
+      .toHaveAttribute('href', '/projects/refero/closure?teamId=core-team')
   },
 }
 
