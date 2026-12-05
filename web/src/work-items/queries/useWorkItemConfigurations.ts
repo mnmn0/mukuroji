@@ -67,6 +67,25 @@ export function useTeamWorkItemConfigurations(
   return { ...query, key }
 }
 
+/** First element of every settings Work Item configuration cache key. */
+const workItemConfigurationSettingsKeyPrefix = 'work-item-configuration-settings'
+
+/**
+ * Matches the cache keys of every Work Item configuration query in this module, so a change made
+ * elsewhere, such as applying a workflow template, refreshes the configuration editor and every
+ * view that reads Team workflows, like the Agent settings status choices.
+ *
+ * @param key - SWR cache key.
+ * @returns Whether the key belongs to a Work Item configuration query.
+ */
+export function isWorkItemConfigurationKey(key: unknown): boolean {
+  if (!Array.isArray(key) || typeof key[0] !== 'string') return false
+  const [prefix] = key
+  return prefix === 'work-item-configuration' ||
+    prefix === workItemConfigurationSettingsKeyPrefix ||
+    prefix.endsWith('-work-item-configurations')
+}
+
 /**
  * WorkspaceまたはTeam scopeのWork Item configurationを取得します。
  *
@@ -82,7 +101,7 @@ export function useScopedWorkItemConfiguration(
 ) {
   const scopeId = scope.kind === 'team' ? scope.teamId : ''
   const key = accessToken && enabled
-    ? ['work-item-configuration-settings', accessToken, scope.kind, scopeId] as const
+    ? [workItemConfigurationSettingsKeyPrefix, accessToken, scope.kind, scopeId] as const
     : null
 
   const query = useSWR(
