@@ -858,6 +858,25 @@ describe('AutomationManagementPanel', () => {
     expect(html).not.toContain('data-testid="automation-rule-toggle-')
   })
 
+  test('gives two panels on the same page their own tab IDs', () => {
+    const panel = (
+      <AutomationManagementPanel
+        canViewWebhooks={false}
+        executions={[]}
+        locale="en"
+        readOnly
+        recurringWork={[]}
+        rules={[]}
+        teams={teams}
+        templates={[]}
+      />
+    )
+    const html = renderToStaticMarkup(<>{panel}{panel}</>)
+    const ids = [...html.matchAll(/\sid="([^"]*automation-tab-rules)"/g)].map((match) => match[1])
+    expect(ids).toHaveLength(2)
+    expect(new Set(ids).size).toBe(2)
+  })
+
   test('hides admin-only Webhook metadata and tab from non-managers', async () => {
     const html = renderToStaticMarkup(
       <AutomationManagementPanel
@@ -877,7 +896,7 @@ describe('AutomationManagementPanel', () => {
     expect(html).not.toContain('data-testid="automation-tab-webhooks"')
     expect(html).not.toContain('data-testid="automation-inbound-webhooks-panel"')
     expect(html).not.toContain(activeInboundWebhookEndpointFixture.endpointUrl)
-    expect(html).toContain('id="automation-panel-rules"')
+    expect(html).toMatch(/id="[^"]*automation-panel-rules"/)
 
     const originalFetch = globalThis.fetch
     const requestedUrls: string[] = []

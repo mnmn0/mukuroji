@@ -131,17 +131,14 @@ describe('settings panel links', () => {
     const html = renderToStaticMarkup(
       <MemoryRouter>
         <SettingsSectionNav
-          current="workspace"
-          panels={[
-            { panel: 'members', section: 'workspace' },
-            { panel: 'audit-log', section: 'workspace' },
-          ]}
+          groups={[{ section: 'workspace', readOnly: true, panels: ['members', 'audit-log'] }]}
           t={t}
         />
       </MemoryRouter>,
     )
-    expect(html).toContain('href="/settings/workspace#settings-members"')
-    expect(html).toContain('href="/settings/workspace#settings-audit-log"')
+    expect(html).toContain('href="/settings#settings-members"')
+    expect(html).toContain('href="/settings#settings-audit-log"')
+    expect(html).toContain('Read only')
   })
 })
 

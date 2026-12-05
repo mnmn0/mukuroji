@@ -5,6 +5,7 @@ import type {
   UpdateAutomationTemplateInput,
 } from '@mukuroji/contracts'
 import { useMemo, useRef, useState } from 'react'
+import { useLocation, useSearchParams } from 'react-router'
 import { createMutationRequestRunner, type MutationRequestContext } from '../../shared/api/mutationHeaders'
 import { createTranslator, type Locale } from '../../shared/i18n/i18n'
 import type { ProjectDirectoryTeam } from '../../projects/api'
@@ -36,8 +37,10 @@ import {
   updateRecurringWork,
 } from '../api'
 import { runAutomationManagementMutation } from '../mutations/runAutomationManagementMutation'
+import { useRevalidateAutomationManagement } from '../mutations/useRevalidateAutomationManagement'
+import { useOwnedAutomationExecutionHistory } from '../queries/useOwnedAutomationExecutionHistory'
 import {
-  loadMoreOwnedAutomationExecutions,
+  mergeOlderAutomationExecutions,
   useAutomationManagement,
 } from '../queries/useAutomationManagement'
 import {
@@ -83,10 +86,15 @@ export function AutomationManagementPanelContainer({
     canManage && !isTeamScope,
     ownerTeamId,
   )
-  const data = useMemo(
-    () => loadedData && isTeamScope ? selectOwnedAutomationData(loadedData, ownerTeamId) : loadedData,
-    [isTeamScope, loadedData, ownerTeamId],
-  )
+  const revalidateAutomationManagement = useRevalidateAutomationManagement()
+  const history = useOwnedAutomationExecutionHistory(accessToken, ownerTeamId, loadedData?.executionsNextCursor)
+  const olderExecutions = history.executions
+  const data = useMemo(() => {
+    const scoped = loadedData && isTeamScope ? selectOwnedAutomationData(loadedData, ownerTeamId) : loadedData
+    return scoped && olderExecutions.length > 0
+      ? { ...scoped, executions: mergeOlderAutomationExecutions(scoped.executions, olderExecutions) }
+      : scoped
+  }, [isTeamScope, loadedData, olderExecutions, ownerTeamId])
   const templateOptions = useMemo(
     () => loadedData
       ? isTeamScope
@@ -114,7 +122,12 @@ export function AutomationManagementPanelContainer({
         operationKey,
         JSON.stringify(input),
         request,
-        () => mutate(),
+        // Team and Workspace panels share rules and templates, so refresh every loaded scope. Older
+        // runs are loaded again on request, so a retried run never keeps its earlier result.
+        () => {
+          history.reset()
+          return revalidateAutomationManagement()
+        },
         (mutationError) => {
           setMutationErrorMessage(
             mutationError instanceof AutomationApiError && mutationError.code === 'AutomationTemplatePreviewStale'
@@ -129,24 +142,21 @@ export function AutomationManagementPanelContainer({
   }
 
   /** Searches older runs of the Team and appends them to the loaded history. */
-  async function loadMoreExecutions(teamId: string) {
-    setBusyOperation('execution:load-more')
+  async function loadMoreExecutions() {
     setMutationErrorMessage(undefined)
     try {
-      await mutate(
-        async (current) => current
-          ? await loadMoreOwnedAutomationExecutions(accessToken, teamId, current)
-          : current,
-        { revalidate: false },
-      )
+      await history.loadMore()
     } catch (loadError) {
       setMutationErrorMessage(readErrorMessage(loadError, t('automation.error.load')))
-    } finally {
-      setBusyOperation((current) => current === 'execution:load-more' ? undefined : current)
     }
   }
 
-  const initialTab = readInitialTab()
+  const [searchParams] = useSearchParams()
+  const location = useLocation()
+  const requestedTab = searchParams.get('automationTab')
+  const initialTab = readAutomationManagementTab(requestedTab)
+  // Each navigation that names a tab selects it again, even on the already mounted settings page.
+  const tabRequestKey = requestedTab === null ? undefined : location.key
   const workspaceAccess = useWorkspaceAccess(accessToken, canManage)
   const ruleEditorOptions = useMemo<AutomationRuleEditorOptions>(() => ({
     members: (workspaceAccess.data?.members ?? [])
@@ -189,12 +199,15 @@ export function AutomationManagementPanelContainer({
       busyOperation={busyOperation}
       errorMessage={error
         ? readErrorMessage(error, t('automation.error.load'))
-        : mutationErrorMessage}
+        : mutationErrorMessage ?? (history.error ? readErrorMessage(history.error, t('automation.error.load')) : undefined)}
       executions={data?.executions ?? []}
-      onLoadMoreExecutions={ownerTeamId !== undefined && loadedData?.executionsNextCursor
-        ? () => loadMoreExecutions(ownerTeamId)
+      // Tracked apart from busyOperation so a retry started meanwhile cannot re-enable load-more.
+      isLoadingMoreExecutions={history.isLoadingMore}
+      onLoadMoreExecutions={ownerTeamId !== undefined && history.hasMore
+        ? loadMoreExecutions
         : undefined}
       initialTab={initialTab}
+      tabRequestKey={tabRequestKey}
       isLoading={isLoading}
       locale={locale}
       canViewWebhooks={canManageWorkspace}
@@ -210,6 +223,7 @@ export function AutomationManagementPanelContainer({
       webhooks={data?.webhooks ?? []}
       workflowTargets={data?.workflowTargets ?? []}
       onRefresh={async () => {
+        history.reset()
         await mutate()
       }}
       onCreateRule={canManage ? (input) => runMutation(
@@ -414,12 +428,6 @@ function listProjectOptions(teams: ProjectDirectoryTeam[]) {
     seen.add(project.id)
     return [{ id: project.id, label: `${team.name} / ${project.name}` }]
   }))
-}
-
-function readInitialTab() {
-  return typeof window === 'undefined'
-    ? 'rules' as const
-    : readAutomationManagementTab(new URLSearchParams(window.location.search).get('automationTab'))
 }
 
 function readErrorMessage(error: unknown, fallback: string) {
