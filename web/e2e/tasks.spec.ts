@@ -9367,6 +9367,35 @@ test.describe('authenticated task page', () => {
     }))
   })
 
+  test('Issue #873: Work Item を読めない manager にも終結画面と再読み込みを出す', async ({ page }) => {
+    await page.route(/.*\/api\/teams\/core-team\/projects\/refero\/charter$/, async (route) => {
+      await route.fulfill({
+        json: { teamId: 'core-team', projectId: 'refero', lifecycleState: 'active', charter: { tags: [], repositoryUrls: [] }, revision: 1 },
+      })
+    })
+    await page.route(/.*\/api\/teams\/core-team\/projects\/refero\/retrospective$/, async (route) => {
+      await route.fulfill({ json: { teamId: 'core-team', projectId: 'refero', retrospective: null, viewer: { canEdit: true } } })
+    })
+    // The caller manages the Project but may not read its Work Items, from the first read on.
+    await page.route(/.*\/api\/projects\/refero\/issues(?:\?.*)?$/, async (route) => {
+      if (route.request().method() !== 'GET') {
+        await route.fallback()
+        return
+      }
+      await route.fulfill({ status: 403, json: { error: 'Forbidden', message: 'Forbidden.' } })
+    })
+
+    await page.goto('/projects/refero/closure?teamId=core-team')
+    await expect(page.getByTestId('project-closure')).toBeVisible()
+    await expect(page.getByTestId('project-closure-work-items-unavailable')).toBeVisible()
+    await expect(page.getByTestId('project-closure-unfinished-item')).toHaveCount(0)
+    // Reading again after another refusal keeps the form on screen.
+    await page.getByTestId('project-closure-add-change').click()
+    await page.getByTestId('project-closure-work-items-reload').click()
+    await expect(page.getByTestId('project-closure-work-items-unavailable')).toBeVisible()
+    await expect(page.getByTestId('project-closure-lesson')).toHaveCount(1)
+  })
+
   test('Issue #873: 終結画面で Work Item を読めなくなったら保存していない行を外し、一時的な失敗では前の一覧と再読み込みを出す', async ({ page }) => {
     await page.route(/.*\/api\/teams\/core-team\/projects\/refero\/charter$/, async (route) => {
       await route.fulfill({

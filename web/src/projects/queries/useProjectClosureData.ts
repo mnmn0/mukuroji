@@ -91,7 +91,8 @@ export function useProjectClosureData(
     /** Whether the last read of the Work Items failed while an earlier list is still shown. */
     workItemsStale: teamWorkItems !== undefined && Boolean(workItems.error),
     /** Whether the Work Items were read or failed, so the screen does not wait for them. */
-    workItemsSettled: teamWorkItems !== undefined || Boolean(workItems.error),
+    // Clearing the cache on a refusal also clears its error, so the recorded refusal settles too.
+    workItemsSettled: teamWorkItems !== undefined || Boolean(workItems.error) || refused,
     /** Errors the session guard inspects. */
     sessionErrors: [retrospective.error, workItems.error, raidLog.error, decisionLog.error],
     /** Reads the records and Work Items again. */
