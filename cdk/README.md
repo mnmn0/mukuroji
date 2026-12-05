@@ -1497,7 +1497,7 @@ Table は `PAY_PER_REQUEST`、`Retain`、PITR enabled で作成します。deplo
 
 ## Capacity planning data
 
-`CapacityPlanningTable` は `workspaceId` / `recordKey` を primary key とし、Team ごとの working schedule、holiday / time-off、resource request、resource assignment を一つの CAS 管理レコードへ保存します。API Lambda には `CAPACITY_PLANNING_TABLE_NAME` を設定し、capacity planning table への `GetItem` / 条件付き `PutItem` / `DescribeTable` だけを許可します。
+`CapacityPlanningTable` は `workspaceId` / `recordKey` を primary key とし、Team ごとの working schedule、holiday、resource request、resource assignment を一つの CAS 管理レコードへ保存します。同じ Workspace partition に、メンバーごとのカレンダーから読み取った休暇を `TIME_OFF#MEMBER#<memberId>` の CAS 管理レコードで保存します（ADR 0135）。API Lambda には `CAPACITY_PLANNING_TABLE_NAME` を設定し、capacity planning table への `GetItem` / 条件付き `PutItem` / `Query` / `DescribeTable` だけを許可します。
 
 Table は `PAY_PER_REQUEST`、`Retain`、PITR enabled で作成します。deploy 前後に `CapacityPlanningTableName` output と Lambda の `CAPACITY_PLANNING_TABLE_NAME` が同じ table を指すこと、table replacement がないこと、API role 以外へ workload の権限が付いていないことを確認してください。
 
