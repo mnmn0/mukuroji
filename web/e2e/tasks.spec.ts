@@ -5992,6 +5992,9 @@ test.describe('authenticated task page', () => {
 
     await page.getByTestId('precedent-billing-redesign').getByRole('link', { name: '請求画面のデザイン刷新' }).click()
     await expect(page).toHaveURL('/projects/billing-redesign/precedent?teamId=core-team')
+    // The procedure has its own page heading and browser title, not the Project tab's.
+    await expect(page.getByRole('heading', { level: 1, name: '過去のプロジェクトの手順' })).toBeVisible()
+    await expect(page).toHaveTitle('過去のプロジェクトの手順 | mukuroji')
     await expect(page.getByRole('heading', { level: 2, name: '請求画面のデザイン移行' })).toBeVisible()
     const steps = page.getByRole('region', { exact: true, name: '手順' })
     await expect(steps.getByRole('listitem').filter({ hasText: '手順 1' })).toContainText('古いブラウザは対象外にする')
