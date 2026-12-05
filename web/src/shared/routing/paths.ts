@@ -278,6 +278,12 @@ export function createGoalDocumentsPath(goalId: string) {
   return `/goals/${encodeURIComponent(goalId)}/documents`
 }
 
+/** Query parameter that switches a Project's plan tab from the plan to the editable list. */
+export const projectPlanViewParameter = 'mode'
+
+/** Value of {@link projectPlanViewParameter} that opens the editable Work Item list. */
+export const projectPlanListView = 'list'
+
 /**
  * プロジェクトの Issue 遂行画面 URL を生成します。
  *
@@ -286,7 +292,7 @@ export function createGoalDocumentsPath(goalId: string) {
  * @param issueId - 詳細を初期表示する任意の Work Item ID です。
  * @param commentId - 共同作業パネルで focus する任意の comment ID です。
  * @param rootCommentId - reply page を解決する任意の root comment ID です。
- * @returns Project Issue 一覧または指定詳細への URL です。
+ * @returns Project Issue 一覧または指定詳細への URL です。一覧は計画タブの `mode=list` で開きます。
  */
 export function createProjectIssuesPath(
   projectId: string,
@@ -310,6 +316,8 @@ export function createProjectIssuesPath(
   if (rootCommentId) {
     searchParams.set('rootCommentId', rootCommentId)
   }
+
+  searchParams.set(projectPlanViewParameter, projectPlanListView)
 
   return `/projects/${encodeURIComponent(projectId)}/plan?${searchParams.toString()}`
 }

@@ -46,6 +46,8 @@ export type PlanViewProps = {
   onOpenWorkItem: (workItem: CanonicalWorkItem) => void
   /** Starts a new Work Item in the scope; without it the create button is hidden. */
   onCreate?: () => void
+  /** Opens the editable Work Item list of the scope; without it the button is hidden. */
+  onOpenList?: () => void
   /** Short "Team · Project" text of a Work Item, shown when the scope spans Projects. */
   describeWorkItem?: (workItem: CanonicalWorkItem) => string | undefined
   /** Today as `YYYY-MM-DD`, marked on the timeline. */
@@ -74,6 +76,7 @@ export function PlanView({
   onIncludeCompletedChange,
   onOpenWorkItem,
   onCreate,
+  onOpenList,
   describeWorkItem,
   today,
   t,
@@ -144,6 +147,16 @@ export function PlanView({
           {t('plan.includeCompleted')}
         </label>
         <PlanLegend t={t} />
+        {onOpenList ? (
+          <button
+            className="workbench-button-secondary min-h-[44px] px-4 text-sm font-semibold"
+            data-testid="plan-open-list"
+            onClick={onOpenList}
+            type="button"
+          >
+            {t('plan.openList')}
+          </button>
+        ) : null}
         {onCreate ? (
           <button
             className="workbench-button-primary min-h-[44px] px-4 text-sm font-semibold"

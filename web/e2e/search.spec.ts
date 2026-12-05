@@ -37,7 +37,7 @@ const firstSearchResult = {
   teamId: 'core-team',
   title: 'Workspace launch review',
   updatedAt: '2026-07-12T08:00:00.000Z',
-  url: '/projects/refero/plan?teamId=core-team&issueId=launch-review',
+  url: '/projects/refero/plan?teamId=core-team&issueId=launch-review&mode=list',
 } satisfies WorkspaceSearchResult
 
 const secondSearchResult = {
@@ -57,7 +57,7 @@ const secondSearchResult = {
   title: 'Launch approval comment',
   body: 'Ready for launch',
   updatedAt: '2026-07-12T09:00:00.000Z',
-  url: '/projects/refero/plan?teamId=core-team&issueId=launch-review#comment-comment-2',
+  url: '/projects/refero/plan?teamId=core-team&issueId=launch-review&mode=list#comment-comment-2',
 } satisfies WorkspaceSearchResult
 
 /**

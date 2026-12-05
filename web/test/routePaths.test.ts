@@ -16,7 +16,7 @@ import { ProjectsPage } from '../src/pages/workspace/ProjectsPage'
 import { PROJECT_TABS } from '../src/projects/model/projectTabs'
 import { ReportsPage } from '../src/pages/workspace/ReportsPage'
 import { SettingsPage } from '../src/pages/workspace/SettingsPage'
-import { TaskPage } from '../src/pages/workspace/TaskPage'
+import { ProjectPlanRoute } from '../src/app/ProjectPlanRoute'
 import { TeamMembersPage } from '../src/pages/workspace/TeamMembersPage'
 import { TeamTriagePage } from '../src/pages/workspace/TeamTriagePage'
 import { TeamFactoryBoardPage } from '../src/pages/workspace/TeamFactoryBoardPage'
@@ -107,7 +107,7 @@ async function expectSharedWorkspaceShell(
 describe('Work Item detail paths', () => {
   test('keeps assigned Work Items scoped by project, team, and issue', () => {
     expect(createProjectIssuesPath('shared launch', 'design/team', 'issue/1')).toBe(
-      '/projects/shared%20launch/plan?teamId=design%2Fteam&issueId=issue%2F1',
+      '/projects/shared%20launch/plan?teamId=design%2Fteam&issueId=issue%2F1&mode=list',
     )
   })
 
@@ -137,7 +137,7 @@ describe('Work Item detail paths', () => {
 
   test('keeps a notification comment focus inside the selected Work Item', () => {
     expect(createProjectIssuesPath('project', 'team', 'issue', 'comment/1', 'root/1')).toBe(
-      '/projects/project/plan?teamId=team&issueId=issue&commentId=comment%2F1&rootCommentId=root%2F1',
+      '/projects/project/plan?teamId=team&issueId=issue&commentId=comment%2F1&rootCommentId=root%2F1&mode=list',
     )
     expect(createTeamIssuesPath('team', 'issue', 'comment/1', 'root/1')).toBe(
       '/teams/team/issues?issueId=issue&commentId=comment%2F1&rootCommentId=root%2F1',
@@ -214,7 +214,7 @@ describe('Planning paths', () => {
     ]
 
     expect(resolvePlanningProjectNavigationPath(teams, 'unique/project')).toBe(
-      '/projects/unique%2Fproject/plan?teamId=core%2Fteam',
+      '/projects/unique%2Fproject/plan?teamId=core%2Fteam&mode=list',
     )
     expect(resolvePlanningProjectNavigationPath(teams, 'shared project')).toBe(
       '/search?q=shared+project&type=project',
@@ -304,7 +304,7 @@ describe('Workspace route pages', () => {
       { component: ReportsPage, path: '/reports' },
       { component: TeamIssuePage, path: '/teams/core-team/issues' },
       {
-        component: TaskPage,
+        component: ProjectPlanRoute,
         path: '/projects/refero/plan?teamId=core-team',
       },
       { component: ProjectOverviewPage, path: '/projects/refero/overview?teamId=core-team' },
