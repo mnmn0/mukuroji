@@ -77,6 +77,7 @@ export function SettingsPage() {
     auditLog: workspace.canReadAuditLog || workspace.canExportAuditLog,
     workspaceConfiguration: workspace.canManageWorkspaceConfiguration,
     softwareFactory: workspace.softwareFactoryEnabled,
+    teamConfiguration: workspace.canMutateTeamConfiguration,
     teamManagement: workspace.canManageTeams,
     // Unknown until the scopes are read; a failed read is not taken as having none.
     teamAutomationManagement: automationScopes.data
@@ -361,6 +362,8 @@ type SettingsPanelAvailability = {
   workspaceConfiguration: boolean
   /** Whether the Software factory is enabled. */
   softwareFactory: boolean
+  /** Whether the member changes Team Work Item and Agent settings, which any non-guest member can. */
+  teamConfiguration: boolean
   /** Whether the member manages Teams, which shows the Team profile panel and makes the Team group editable. */
   teamManagement: boolean
   /**
@@ -407,9 +410,10 @@ function listSettingsGroups(available: SettingsPanelAvailability): SettingsGroup
   if (signedIn) {
     groups.push({
       section: 'team',
-      // Saving Team settings needs Team management or delegated Team Automation management; being
-      // able to write Work Items is not enough.
-      readOnly: !available.teamManagement && available.teamAutomationManagement === false,
+      // Members who write Work Items change Team Work Item and Agent settings; Team managers and
+      // delegated Team Automation managers change the rest.
+      readOnly: !available.teamConfiguration && !available.teamManagement &&
+        available.teamAutomationManagement === false,
       panels: keep([
         available.teamManagement && 'team-profile',
         'work-item-configuration',

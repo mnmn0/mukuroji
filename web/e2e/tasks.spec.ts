@@ -12772,8 +12772,9 @@ test.describe('authenticated task page', () => {
     await expect(page.locator('#settings-developer-platform')).toBeInViewport()
   })
 
-  test('Issue #874: Team の Automation を任された member にはチームの区分を見るだけと出さない', async ({ page }) => {
+  test('Issue #874: チームの区分は変えられる設定がない guest にだけ見るだけと出し、Automation を任された人や member には出さない', async ({ page }) => {
     let teamIds: string[] = []
+    let workspaceRole: 'guest' | 'member' = 'guest'
     await page.unroute('**/api/auth/me')
     await page.route('**/api/auth/me', (route) => route.fulfill({
       json: {
@@ -12782,24 +12783,37 @@ test.describe('authenticated task page', () => {
         groups: [],
         isSystemAdmin: false,
         workspaceMemberStatus: 'active',
-        workspaceRole: 'member',
+        workspaceRole,
       },
     }))
     await page.route('**/automation/management-scopes', (route) =>
       route.fulfill({ json: { workspace: false, teamIds } }))
-
     const teamSection = page.getByTestId('settings-section-nav').getByTestId('settings-section-team')
+
+    /**
+     * Opens the settings page again and waits until the Automation scopes were answered.
+     *
+     * @param reload - Whether the page is already open and is reloaded instead.
+     */
+    const openSettings = async (reload: boolean) => {
+      const scopes = page.waitForResponse('**/automation/management-scopes')
+      await (reload ? page.reload() : page.goto('/settings'))
+      await scopes
+      await expect(page.getByTestId('team-automation')).toBeVisible()
+    }
+
     // The badge waits for the scopes, so each check runs only after they were answered.
-    const noScopes = page.waitForResponse('**/automation/management-scopes')
-    await page.goto('/settings')
-    await noScopes
+    await openSettings(false)
     await expect(teamSection).toContainText('見るだけ')
 
     teamIds = ['core-team']
-    const delegatedScopes = page.waitForResponse('**/automation/management-scopes')
-    await page.reload()
-    await delegatedScopes
-    await expect(page.getByTestId('team-automation')).toBeVisible()
+    await openSettings(true)
+    await expect(teamSection).not.toContainText('見るだけ')
+
+    // A member changes the Team Work Item and Agent settings even without managing anything.
+    teamIds = []
+    workspaceRole = 'member'
+    await openSettings(true)
     await expect(teamSection).not.toContainText('見るだけ')
   })
 
@@ -12822,15 +12836,17 @@ test.describe('authenticated task page', () => {
 
     await team.getByTestId('team-automation-team').selectOption('design-team')
     await expect(team.getByTestId('automation-run-retry-run-newest-0')).toBeHidden()
+    // The other Team's first search also reads the older page while it looks for its own runs, so it
+    // is let finish before the count is compared.
+    await expect.poll(() => olderPageReads.length).toBe(3)
     await team.getByTestId('team-automation-team').selectOption('core-team')
     await expect(team.getByTestId('automation-run-retry-run-newest-0')).toBeVisible()
     // The pages read before switching are not shown again; the history starts over from the same cursor.
     await expect(team.getByTestId('automation-run-retry-run-older')).toBeHidden()
-    // The other Team's first search also reads the older page while it looks for its own runs.
-    const readsBeforeLoadMore = olderPageReads.length
+    expect(olderPageReads).toHaveLength(3)
     await team.getByTestId('automation-runs-load-more').click()
     await expect(team.getByTestId('automation-run-retry-run-older')).toHaveCount(1)
-    expect(olderPageReads).toHaveLength(readsBeforeLoadMore + 1)
+    expect(olderPageReads).toHaveLength(4)
   })
 
   test('Issue #874: 設定を開いたまま実行履歴へのリンクをたどると、Automation の実行履歴タブに切り替わる', async ({ page }) => {
