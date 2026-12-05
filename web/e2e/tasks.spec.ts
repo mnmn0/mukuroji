@@ -12631,7 +12631,7 @@ test.describe('authenticated task page', () => {
     expect(runs.olderPageReads).toHaveLength(1)
   })
 
-  test('Issue #874: Workspace の稼働曜日を保存すると読み直しを待たずに Team カレンダーの古いプレビューを消す', async ({ page }) => {
+  test('Issue #874: Workspace の稼働曜日を保存すると読み直しを待たずに Team カレンダーの古いプレビューを消し、読み直しに失敗したら再読み込みまで触れない', async ({ page }) => {
     const weekdays = ['monday', 'tuesday', 'wednesday', 'thursday', 'friday']
     const calendar = {
       fiscalYearStartMonth: 4,
@@ -12694,14 +12694,23 @@ test.describe('authenticated task page', () => {
       await route.fulfill({ json: { profile: { ...profile, calendar: saved, revision: 2 } } })
     })
     await page.route('**/api/workspace/calendar-settings', (route) => route.fulfill({ json: calendar }))
+    // The first read succeeds, the read after the Workspace save fails, and the retry sees Saturday.
+    const teamCalendarReads: Record<string, number> = {}
     await page.route((url) => /^\/api\/teams\/[^/]+\/work-calendar$/.test(url.pathname), async (route) => {
-      const teamId = new URL(route.request().url()).pathname.split('/')[3]
+      const teamId = new URL(route.request().url()).pathname.split('/')[3] ?? ''
+      teamCalendarReads[teamId] = (teamCalendarReads[teamId] ?? 0) + 1
+      const read = teamCalendarReads[teamId]
+      if (read === 2) {
+        await route.fulfill({ status: 500, json: { message: 'unavailable' } })
+        return
+      }
+      const inherited = read >= 3 ? [...weekdays, 'saturday'] : weekdays
       await route.fulfill({
         json: {
           scope: { kind: 'team', teamId },
           changeAdjustment: 'keep-duration',
-          resolvedPolicy: { timeZone: 'Asia/Tokyo', workingWeekdays: weekdays, holidays: [] },
-          inheritedPolicy: { timeZone: 'Asia/Tokyo', workingWeekdays: weekdays, holidays: [] },
+          resolvedPolicy: { timeZone: 'Asia/Tokyo', workingWeekdays: inherited, holidays: [] },
+          inheritedPolicy: { timeZone: 'Asia/Tokyo', workingWeekdays: inherited, holidays: [] },
           canManage: true,
         },
       })
@@ -12724,6 +12733,17 @@ test.describe('authenticated task page', () => {
     await expect(teamCalendar.getByTestId('work-calendar-impact')).toBeHidden()
     await expect(teamCalendar.getByTestId('work-calendar-save')).toBeDisabled()
     releaseReload()
+
+    // The failed reload keeps the old inherited weekdays on screen, so nothing can be changed from them.
+    const retry = teamCalendar.getByRole('alert').getByRole('button', { name: '再読み込み' })
+    await expect(retry).toBeVisible()
+    await expect(teamCalendar.getByTestId('work-calendar-inherit-weekdays')).toBeDisabled()
+    await expect(teamCalendar.getByTestId('work-calendar-preview')).toBeDisabled()
+    await retry.click()
+    await expect(retry).toBeHidden()
+    await expect(teamCalendar.getByTestId('work-calendar-inherit-weekdays')).toBeEnabled()
+    await expect(teamCalendar.getByTestId('work-calendar-weekday-saturday')).toBeChecked()
+    await expect(teamCalendar.getByTestId('work-calendar-preview')).toBeEnabled()
   })
 
   test('Issue #874: Team カレンダーは Workspace のカレンダー設定を読めないと知らせ、再試行で読み直す', async ({ page }) => {
