@@ -83,7 +83,6 @@ const updatesRouteMetadata: WorkspaceRouteMetadata = {
   titleKey: 'updates.title',
 }
 const askRouteMetadata: WorkspaceRouteMetadata = {
-  activeNavId: 'ask',
   titleKey: 'workspaceAsk.title',
 }
 const workspaceWorkloadRouteMetadata: WorkspaceRouteMetadata = {
