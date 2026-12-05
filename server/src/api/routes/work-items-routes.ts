@@ -4920,27 +4920,29 @@ export function registerWorkItemsRoutes(routeApp: Hono): void {
         [],
       )
       const acceptanceCriteria = readNewWorkItemAcceptanceCriteria(configuredBody.acceptanceCriteria)
-      const response = await hydrateCreateTeamIssueResponse(
-        await workItemDependencies.teamIssues.createTeamIssue(
-          principal.directoryId,
-          teamId,
-          {
-            ...configuredBody,
-            assigneeUserId,
-            ...withContributorAssignmentChange(configuredBody, contributorChange),
-            acceptanceCriteria,
-            ...(idempotentCreate
-              ? {
-                  idempotentIssueId: idempotentCreate.issueId,
-                  idempotentRequestDigest: idempotentCreate.requestDigest,
-                }
-              : {}),
-            ...newWorkItemProjectFence,
-          },
-          principal.userKey,
-          createApiMutationContext(c, principal, { teamId, ...configuredBody }),
-        ), principal.directoryId,
+      const created = await workItemDependencies.teamIssues.createTeamIssue(
+        principal.directoryId,
+        teamId,
+        {
+          ...configuredBody,
+          assigneeUserId,
+          ...withContributorAssignmentChange(configuredBody, contributorChange),
+          acceptanceCriteria,
+          ...(idempotentCreate
+            ? {
+                idempotentIssueId: idempotentCreate.issueId,
+                idempotentRequestDigest: idempotentCreate.requestDigest,
+              }
+            : {}),
+          ...newWorkItemProjectFence,
+        },
+        principal.userKey,
+        createApiMutationContext(c, principal, { teamId, ...configuredBody }),
       )
+      // A retry with the same Idempotency-Key returns the Work Item as stored now, which may have
+      // moved to a Project the member can no longer read since it was created.
+      requireAssignedProjectPermission(principal, context, created.issue.assignedProjectId, 'viewer')
+      const response = await hydrateCreateTeamIssueResponse(created, principal.directoryId)
       await projectWorkItemSearchDocumentBestEffort(
         principal.directoryId,
         response.issue,

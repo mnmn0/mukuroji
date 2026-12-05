@@ -1870,6 +1870,36 @@ test('gives a create with an Idempotency-Key a Work Item ID that a retry with th
   expect(withoutKey).not.toHaveProperty('idempotentIssueId')
 })
 
+test('does not return a replayed Work Item that has moved to a Project the member cannot read', async () => {
+  configureFakeProjectClients(true, {
+    projectAccesses: [{ projectId: 'refero', role: 'member', teamId: 'core-team' }],
+    issueCreateHook(input) {
+      // The replay returns the stored row, which another member moved since it was created.
+      input.assignedProjectId = 'confidential-project'
+    },
+  })
+
+  const response = await app.request('/api/teams/core-team/issues', {
+    method: 'POST',
+    headers: {
+      Authorization: 'Bearer test-token',
+      'Content-Type': 'application/json',
+      'Idempotency-Key': 'replayed-key',
+    },
+    body: JSON.stringify({
+      assignedProjectId: 'refero',
+      assigneeUserId: 'sato@example.com',
+      priority: 'medium',
+      schedule: createDefaultDueDateWorkItemSchedule('2026-06-20'),
+      title: 'Moved since',
+      workflowStatusId: 'todo',
+    }),
+  })
+
+  expect(response.status).toBe(403)
+  expect(await response.json()).toEqual({ message: 'Project access is denied.' })
+})
+
 test('rejects non-object Work Item create bodies before reading schedule fields', async () => {
   const calls = configureFakeProjectClients(true)
 
