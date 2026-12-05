@@ -149,6 +149,7 @@ export function ProjectMembersSection({
       userQuery={userQuery}
       users={users}
       usersErrorMessage={firstUsersPage.error ? t('workspace.permissions.usersError') : undefined}
+      onRetryUsers={() => void firstUsersPage.mutate()}
       usersNextToken={usersNextToken}
       onLoadMoreUsers={canManage ? loadMoreUsers : undefined}
       onRemoveMember={canManage ? removeMember : undefined}

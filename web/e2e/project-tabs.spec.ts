@@ -137,6 +137,38 @@ test('Issue #872: the members tab offers a reload when the member list fails to 
   await expect(page.locator('#permissions-user-search')).toHaveCount(0)
 })
 
+test('Issue #872: the members tab retries a failed member-candidate search', async ({ page }) => {
+  await prepareProjectTabs(page)
+  await page.route(/.*\/api\/projects\/refero\/members(?:\?.*)?$/, async (route) => {
+    await route.fulfill({
+      json: {
+        projectId: 'refero',
+        members: [
+          { id: 'sato@example.com', email: 'sato@example.com', name: '佐藤 花子', role: 'manager', updatedAt: '2026-11-01T00:00:00.000Z', workspaceStatus: 'active', workspaceRole: 'member' },
+        ],
+        viewerCanManage: true,
+      },
+    })
+  })
+  let usersFailed = false
+  await page.route(/.*\/api\/projects\/refero\/users(?:\?.*)?$/, async (route) => {
+    if (!usersFailed) {
+      usersFailed = true
+      await route.fulfill({ status: 500, json: { message: 'Directory is unavailable.' } })
+      return
+    }
+    await route.fulfill({ json: { users: [{ id: 'kato@example.com', username: 'kato', email: 'kato@example.com', name: '加藤 次郎' }] } })
+  })
+  await page.goto('/projects/refero/members?teamId=core-team')
+
+  await expect(page.getByTestId('permissions-users-error')).toBeVisible()
+  // A failed search is not shown as "no one to add".
+  await expect(page.getByText('追加できるメンバーがいません。')).toHaveCount(0)
+  await page.getByTestId('permissions-retry-users').click()
+  await expect(page.getByTestId('permissions-users-error')).toHaveCount(0)
+  await expect(page.getByTestId('permissions-retry-users')).toHaveCount(0)
+})
+
 test('Issue #872: the members tab tells a Project viewer that only members see the list', async ({ page }) => {
   await prepareProjectTabs(page)
   await page.route(/.*\/api\/projects\/refero\/members(?:\?.*)?$/, async (route) => {

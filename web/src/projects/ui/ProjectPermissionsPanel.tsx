@@ -85,6 +85,10 @@ type ProjectPermissionsPanelProps = {
    */
   usersErrorMessage?: string
   /**
+   * Retries the failed member-candidate search; shown next to `usersErrorMessage` when given.
+   */
+  onRetryUsers?: () => void
+  /**
    * i18n message 解決関数です。
    */
   t: (key: MessageKey) => string
@@ -178,6 +182,7 @@ export function ProjectPermissionsPanel({
   members,
   users,
   usersErrorMessage,
+  onRetryUsers,
   usersNextToken,
   userQuery,
   t,
@@ -344,8 +349,20 @@ export function ProjectPermissionsPanel({
                 </button>
                 <div className="col-span-full flex flex-wrap items-center gap-3 text-sm font-medium text-fg-5f6874">
                   {isUsersLoading ? <span>{t('workspace.permissions.usersLoading')}</span> : null}
-                  {usersErrorMessage ? <span className="font-semibold text-fg-red-700">{usersErrorMessage}</span> : null}
-                  {!isUsersLoading && assignmentCandidates.length === 0 ? <span>{t('workspace.permissions.usersEmpty')}</span> : null}
+                  {usersErrorMessage ? (
+                    <span className="font-semibold text-fg-red-700" data-testid="permissions-users-error" role="alert">{usersErrorMessage}</span>
+                  ) : null}
+                  {usersErrorMessage && onRetryUsers ? (
+                    <button
+                      className="min-h-9 rounded-md border border-tone-d3d8df bg-surface px-3 text-xs font-semibold text-fg-1c1d1f transition hover:border-[var(--workbench-primary)] hover:text-[var(--workbench-primary-text)]"
+                      data-testid="permissions-retry-users"
+                      type="button"
+                      onClick={onRetryUsers}
+                    >
+                      {t('workspace.permissions.retry')}
+                    </button>
+                  ) : null}
+                  {!isUsersLoading && !usersErrorMessage && assignmentCandidates.length === 0 ? <span>{t('workspace.permissions.usersEmpty')}</span> : null}
                   {usersNextToken && onLoadMoreUsers ? (
                     <button
                       className="min-h-9 rounded-md border border-tone-d3d8df bg-surface px-3 text-xs font-semibold text-fg-1c1d1f transition hover:border-[var(--workbench-primary)] hover:text-[var(--workbench-primary-text)] disabled:cursor-not-allowed disabled:text-fg-b5bdc9"
