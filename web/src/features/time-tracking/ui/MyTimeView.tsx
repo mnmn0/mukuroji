@@ -427,7 +427,8 @@ export function MyTimeView({
   const submitLabel = t(isSubmitting
     ? 'timeTracking.myTime.submitting'
     : isResubmit ? 'timeTracking.myTime.resubmit' : 'timeTracking.myTime.submit')
-  const isReportSubmitted = week !== undefined && plan !== undefined && isMyWeekReportSubmitted(week, plan)
+  // Until the questions are read, an answer the Team does not hold yet cannot be ruled out.
+  const isReportSubmitted = week !== undefined && plan !== undefined && questionReads !== undefined && isMyWeekReportSubmitted(week, plan)
   // A Team whose report could not be read still waits for it, so the week is not done.
   const hasReportToSubmit = (plan?.reports.length ?? 0) > 0 || (plan?.unreadTeamIds.length ?? 0) > 0
   // A Team whose questions failed is named by the questions, not as a report that failed.

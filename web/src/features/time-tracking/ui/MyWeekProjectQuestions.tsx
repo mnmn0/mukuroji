@@ -265,7 +265,7 @@ function QuestionInput({ disabled, field, hasProblem, idPrefix, onChange, t, val
       }
       case 'yes-no':
         return (
-          <div {...invalidProps} aria-labelledby={labelId} className="flex flex-wrap gap-x-4" role="radiogroup">
+          <div {...invalidProps} aria-labelledby={labelId} aria-required={field.required} className="flex flex-wrap gap-x-4" role="radiogroup">
             {([true, false] as const).map((answer) => (
               <label className={choiceClass} key={String(answer)}>
                 <input
