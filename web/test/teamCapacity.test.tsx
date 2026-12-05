@@ -2,7 +2,7 @@ import { describe, expect, test } from 'bun:test'
 import { renderToStaticMarkup } from 'react-dom/server'
 import type { ResourceAssignment, WorkloadCell, WorkloadMemberSummary, WorkloadSnapshot } from '@mukuroji/contracts'
 import { createTranslator } from '../src/shared/i18n/i18n'
-import { createTeamCapacityOverview, createTeamCapacityRange } from '../src/workload/model/teamCapacity'
+import { checkSnapshotWeekStart, createTeamCapacityOverview, createTeamCapacityRange } from '../src/workload/model/teamCapacity'
 import { TeamCapacityView } from '../src/workload/ui/TeamCapacityView'
 
 const t = createTranslator('en')
@@ -340,6 +340,19 @@ describe('Team capacity overview', () => {
     }), [])
 
     expect(overview.roles[0]?.shortMinutes).toBe(0)
+  })
+
+  test('refreshes a snapshot on another week start once and then reports it', () => {
+    expect(checkSnapshotWeekStart(1, 1, undefined)).toEqual({ refresh: false, failed: false })
+    expect(checkSnapshotWeekStart(undefined, 1, undefined)).toEqual({ refresh: false, failed: false })
+    // The first mismatch refreshes both reads.
+    expect(checkSnapshotWeekStart(1, 0, undefined)).toEqual({ key: '1:0', refresh: true, failed: false })
+    // The same mismatch after its refresh, such as when the settings read failed, is not refreshed again.
+    expect(checkSnapshotWeekStart(1, 0, '1:0')).toEqual({ key: '1:0', refresh: false, failed: true })
+    // Once the settings recover, the snapshot matches the columns again.
+    expect(checkSnapshotWeekStart(0, 0, '1:0')).toEqual({ refresh: false, failed: false })
+    // A different mismatch gets its own refresh.
+    expect(checkSnapshotWeekStart(0, 1, '1:0')).toEqual({ key: '0:1', refresh: true, failed: false })
   })
 
   test('says when work in other Teams is unknown', () => {

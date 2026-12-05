@@ -165,6 +165,39 @@ export function createTeamCapacityRange(today: string, weekStartDay: WorkspaceWe
   return { fromDate, toDate: addWorkloadCalendarDays(fromDate, TEAM_CAPACITY_WEEK_COUNT * 7 - 1) }
 }
 
+/** What to do with a snapshot whose weekly buckets may start on another day than the columns. */
+export type SnapshotWeekStartCheck = {
+  /** Key of the mismatch, so it is refreshed once; undefined when the week starts match or are unknown. */
+  key?: string
+  /** Whether the calendar settings and the snapshot should be read again now. */
+  refresh: boolean
+  /** Whether the mismatch stayed after its one refresh, so the screen shows a retry instead. */
+  failed: boolean
+}
+
+/**
+ * Compares the week start a snapshot was bucketed on with the week start of the columns.
+ *
+ * A mismatch means the Workspace week start changed between the two reads; every week would look empty.
+ * Each mismatch is refreshed once automatically, and a mismatch that stays is reported as a failure.
+ *
+ * @param snapshotWeekStart - Week start the snapshot was bucketed on, or undefined before it loads.
+ * @param columnsWeekStart - Week start the columns use, or undefined before the settings load.
+ * @param refreshedKey - Key of the mismatch already refreshed automatically, if any.
+ * @returns Whether to hide the snapshot, refresh, or show a failure.
+ */
+export function checkSnapshotWeekStart(
+  snapshotWeekStart: WorkspaceWeekStartDay | undefined,
+  columnsWeekStart: WorkspaceWeekStartDay | undefined,
+  refreshedKey: string | undefined,
+): SnapshotWeekStartCheck {
+  if (snapshotWeekStart === undefined || columnsWeekStart === undefined || snapshotWeekStart === columnsWeekStart) {
+    return { refresh: false, failed: false }
+  }
+  const key = `${snapshotWeekStart}:${columnsWeekStart}`
+  return { key, refresh: refreshedKey !== key, failed: refreshedKey === key }
+}
+
 /**
  * Builds the six-week view of a Team from a weekly workload snapshot.
  *

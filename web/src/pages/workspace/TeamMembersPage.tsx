@@ -9,6 +9,7 @@ import { useWorkspaceCalendarSettings } from '../../workspace/queries/useWorkspa
 import {
   createTeamCapacityOverview,
   createTeamCapacityRange,
+  checkSnapshotWeekStart,
   type CapacityDirectoryMember,
 } from '../../workload/model/teamCapacity'
 import { useTeamWorkload } from '../../workload/queries/useTeamWorkload'
@@ -52,19 +53,23 @@ export function TeamMembersPage() {
     return [...members.values()]
   }, [projectMembers.data?.members])
   // A snapshot bucketed on another week start than the columns would leave every week empty, so it is
-  // not shown; the week start setting changed in between, so both reads are refreshed once.
-  const isStaleWeekStart = workload.data !== undefined && weekStartDay !== undefined &&
-    workload.data.weekStartDay !== weekStartDay
-  const refreshedStaleKey = useRef<string | undefined>(undefined)
-  const staleKey = isStaleWeekStart ? `${workload.data?.generatedAt}:${weekStartDay}` : undefined
+  // not shown; the week start setting changed in between, so both reads are refreshed once per mismatch.
+  const refreshedWeekStartKey = useRef<string | undefined>(undefined)
+  const weekStartCheck = checkSnapshotWeekStart(workload.data?.weekStartDay, weekStartDay, refreshedWeekStartKey.current)
+  const isStaleWeekStart = weekStartCheck.key !== undefined
+  const weekStartError = weekStartCheck.failed && !workload.isValidating ? new Error('Workspace week start changed') : undefined
   const { retry: retryCalendar } = calendar
   const { mutate: refreshWorkload } = workload
   useEffect(() => {
-    if (staleKey === undefined || refreshedStaleKey.current === staleKey) return
-    refreshedStaleKey.current = staleKey
+    if (weekStartCheck.key === undefined) {
+      refreshedWeekStartKey.current = undefined
+      return
+    }
+    if (!weekStartCheck.refresh) return
+    refreshedWeekStartKey.current = weekStartCheck.key
     retryCalendar()
     void refreshWorkload()
-  }, [refreshWorkload, retryCalendar, staleKey])
+  }, [refreshWorkload, retryCalendar, weekStartCheck.key, weekStartCheck.refresh])
   const overview = useMemo(
     () => workload.data && !isStaleWeekStart ? createTeamCapacityOverview(workload.data, directoryMembers) : undefined,
     [directoryMembers, isStaleWeekStart, workload.data],
@@ -96,8 +101,9 @@ export function TeamMembersPage() {
         <TeamCapacityView
           canManage={workload.data?.viewer?.canManage !== false}
           directoryFailedCount={projectMembers.error ? projects.length : projectMembers.data?.failedProjectIds.length ?? 0}
-          error={calendar.error ?? workload.error}
-          isLoading={Boolean(workload.key && workload.isLoading) || (!range && !calendar.error) || isStaleWeekStart}
+          error={calendar.error ?? workload.error ?? weekStartError}
+          isLoading={Boolean(workload.key && workload.isLoading) || (!range && !calendar.error) ||
+            (isStaleWeekStart && !weekStartError)}
           isMutationPending={assignmentMutation.isPending}
           locale={workspace.locale}
           mutationError={assignmentMutation.error}
@@ -108,7 +114,11 @@ export function TeamMembersPage() {
           onMoveAssignment={assignmentMutation.move}
           onRetryDirectory={() => { void projectMembers.mutate() }}
           onRetry={() => {
-            if (calendar.error) calendar.retry()
+            // A mismatch that stayed is read again by hand; the check stays a failure if it still does not match.
+            if (weekStartError) {
+              calendar.retry()
+              void workload.mutate()
+            } else if (calendar.error) calendar.retry()
             else void workload.mutate()
           }}
         />
