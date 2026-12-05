@@ -5864,7 +5864,12 @@ test.describe('authenticated task page', () => {
 
   test('command menuから前例を探し、似ている理由と残っている記録を見てから現状を調べるへ切り替える', async ({ page }) => {
     const searched: string[] = []
+    let failSearches = false
     await page.route('**/precedents/search', async (route) => {
+      if (failSearches) {
+        await route.fulfill({ status: 500, json: { message: 'unavailable' } })
+        return
+      }
       const body: unknown = route.request().postDataJSON()
       if (typeof body === 'object' && body !== null && 'question' in body && typeof body.question === 'string') {
         searched.push(body.question)
@@ -5898,6 +5903,13 @@ test.describe('authenticated task page', () => {
     await expect(page.getByRole('textbox', { name: '探したいこと' })).toHaveValue('請求画面のデザイン移行')
     await expect.poll(() => searched.length).toBeGreaterThan(searchesBefore)
     await expect(precedent.getByRole('link', { name: '請求画面のデザイン刷新' })).toBeVisible()
+
+    // A failed repeat search drops the earlier precedents instead of showing them beside the error.
+    failSearches = true
+    await page.getByRole('button', { name: '前例を探す', exact: true }).click()
+    await expect(page.getByText('前例を探せませんでした。時間をおいてもう一度試してください。')).toBeVisible()
+    await expect(precedent).toHaveCount(0)
+    failSearches = false
 
     await page.getByRole('link', { name: '現状を調べる' }).click()
     await expect(page).toHaveURL(/\/ask\?q=/)

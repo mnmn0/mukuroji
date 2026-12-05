@@ -39,7 +39,8 @@ export function PrecedentSearchContainer({
   const search = usePrecedentSearch(accessToken, asked, onAuthenticatedApiError)
   // A result belongs to the question it was searched for; once the draft differs, it is not shown.
   const isDraftAsked = draft.trim() === asked
-  const result = isDraftAsked ? search.data : undefined
+  // A failed search never leaves earlier precedents on screen.
+  const result = isDraftAsked && search.error === undefined ? search.data : undefined
 
   return (
     <PrecedentSearchView
@@ -51,7 +52,8 @@ export function PrecedentSearchContainer({
       onSearch={() => {
         const next = draft.trim()
         if (!next) return
-        if (next === asked) void search.mutate()
+        // Drops the earlier precedents first, so a failed repeat search cannot leave them on screen.
+        if (next === asked) void search.mutate(undefined)
         else onSearch(next)
       }}
       question={draft}
