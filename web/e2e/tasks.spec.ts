@@ -4160,6 +4160,31 @@ test.describe('authenticated task page', () => {
     await expect(candidates.getByTestId('project-decision-candidate')).toHaveCount(0)
   })
 
+  test('Issue #871: ページ作成の応答が失われても、タブを離れて戻ったとき同じ key で送り直す', async ({ page }) => {
+    const createKeys: (string | null)[] = []
+    await page.route(/.*\/api\/documents$/, async (route) => {
+      if (route.request().method() !== 'POST') {
+        await route.fallback()
+        return
+      }
+      createKeys.push(await route.request().headerValue('idempotency-key'))
+      if (createKeys.length === 1) {
+        await route.abort('connectionreset')
+        return
+      }
+      await route.fallback()
+    })
+
+    await page.goto('/projects/refero/documents?teamId=core-team')
+    await page.getByRole('button', { name: 'ページを作成' }).click()
+    await expect(page.getByText('ページを作成できませんでした。')).toBeVisible()
+    await page.getByTestId('project-tab-records').click()
+    await page.getByTestId('project-tab-documents').click()
+    await page.getByRole('button', { name: 'ページを作成' }).click()
+    await expect.poll(() => createKeys.length).toBe(2)
+    expect(createKeys[1]).toBe(createKeys[0])
+  })
+
   test('Issue #871: ドキュメントタブでメンバーを読めないと知らせ、再読み込みできる', async ({ page }) => {
     let memberReads = 0
     await page.route(/.*\/api\/projects\/refero\/members(?:\?.*)?$/, async (route) => {

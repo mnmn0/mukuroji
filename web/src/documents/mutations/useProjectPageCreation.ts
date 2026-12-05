@@ -1,6 +1,31 @@
 import { useRef, useState } from 'react'
-import { createMutationRequestRunner } from '../../shared/api/mutationHeaders'
+import { readAccessTokenSubject } from '../../auth/session'
+import { onSessionDraftsDiscarded } from '../../auth/sessionDrafts'
+import { createMutationRequestRunner, type MutationRequestRunner } from '../../shared/api/mutationHeaders'
 import { createDocument, type CreateDocumentInput } from '../api'
+
+/**
+ * Runners of page creates, by signed-in account. A create whose response was lost keeps its
+ * idempotency context here until it is answered, so creating again after leaving the tab opens
+ * that page instead of making another. Signing out drops them.
+ */
+const pageCreateRunners = new Map<string, MutationRequestRunner>()
+onSessionDraftsDiscarded(() => pageCreateRunners.clear())
+
+/**
+ * Returns the page create runner of the account a token belongs to.
+ *
+ * @param accessToken - Workspace API token.
+ * @returns The account's runner, made on first use.
+ */
+function pageCreateRunnerFor(accessToken: string) {
+  const account = readAccessTokenSubject(accessToken) ?? accessToken
+  const existing = pageCreateRunners.get(account)
+  if (existing) return existing
+  const runner = createMutationRequestRunner()
+  pageCreateRunners.set(account, runner)
+  return runner
+}
 
 /**
  * Options for creating an empty page in one Project.
@@ -15,14 +40,14 @@ export type UseProjectPageCreationOptions = {
 /**
  * Creates an empty page owned by a Project, as the documents tab does.
  *
- * A retry after a lost response reuses the same idempotency key, because the
+ * A retry after a lost response reuses the same idempotency key, even after
+ * leaving and coming back, because the context is kept per account and the
  * create body only changes with the Project and the title.
  *
  * @param options - API token and what to do with the created page.
  * @returns The create action, whether a create is pending, and whether the last one failed.
  */
 export function useProjectPageCreation({ accessToken, onCreated }: UseProjectPageCreationOptions) {
-  const [mutationRunner] = useState(createMutationRequestRunner)
   const pendingRef = useRef(false)
   const [isCreating, setIsCreating] = useState(false)
   const [failed, setFailed] = useState(false)
@@ -45,7 +70,7 @@ export function useProjectPageCreation({ accessToken, onCreated }: UseProjectPag
       title,
     }
     try {
-      const created = await mutationRunner.run(
+      const created = await pageCreateRunnerFor(accessToken).run(
         `project-documents:create:${projectId}`,
         JSON.stringify(input),
         (context) => createDocument(accessToken, input, context),
