@@ -1236,6 +1236,7 @@ export const workspaceMessages = {
   'workspace.workCalendar.scope.team': '{team} (whole Team)',
   'workspace.workCalendar.scope.project': '{team} / {project}',
   'workspace.workCalendar.loading': 'Loading the calendar.',
+  'workspace.workCalendar.workspaceSettingsError': 'The Workspace calendar settings could not be loaded. Reload them before changing this calendar.',
   'workspace.workCalendar.retry': 'Reload',
   'workspace.workCalendar.readOnly': 'Members who manage the Team configuration and Project managers can change this calendar.',
   'workspace.workCalendar.inheritWeekdays': 'Use the inherited working weekdays',

@@ -8,7 +8,7 @@ import {
   type WorkCalendarDraft,
 } from '../model/workCalendarDraft'
 import { useWorkCalendar } from '../queries/useWorkCalendar'
-import { useWorkspaceCalendarSettings, workspaceCalendarErrorMessageKey } from '../queries/useWorkspaceCalendarSettings'
+import { useWorkspaceCalendarSettings } from '../queries/useWorkspaceCalendarSettings'
 import { WorkCalendarPanel, type WorkCalendarScopeOption } from './WorkCalendarPanel'
 
 /** Team as listed in the Workspace directory. */
@@ -78,10 +78,10 @@ export function WorkCalendarPanelContainer({ accessToken, locale, teams }: WorkC
     JSON.stringify(workspaceCalendarRules(workspaceCalendar.settings)),
   ].join('@')
   const [previewedTarget, setPreviewedTarget] = useState<string>()
-  // While the calendar is read again, or after that read failed, its inherited weekdays may still be
-  // the ones from before a Workspace save, so nothing is edited or saved from them meanwhile.
-  const isStale = query.isValidating || query.error !== undefined
-  const workspaceCalendarErrorKey = workspaceCalendarErrorMessageKey(workspaceCalendar)
+  // While the calendar is read again, or after that read or the Workspace calendar settings read
+  // failed, its inherited weekdays and the preview's Workspace rules may be out of date, so nothing is
+  // edited, previewed, or saved from them meanwhile.
+  const isStale = query.isValidating || query.error !== undefined || workspaceCalendar.error !== undefined
   const impact = previewedTarget === previewTarget ? change.impact : undefined
 
   /** Previews the drafted change. */
@@ -115,7 +115,7 @@ export function WorkCalendarPanelContainer({ accessToken, locale, teams }: WorkC
         ? t(change.errorKey)
         : query.error
           ? t(readWorkCalendarErrorKey(query.error))
-          : workspaceCalendarErrorKey ? t(workspaceCalendarErrorKey) : undefined}
+          : workspaceCalendar.error ? t('workspace.workCalendar.workspaceSettingsError') : undefined}
       impact={impact}
       isBusy={change.isBusy}
       isStale={isStale}

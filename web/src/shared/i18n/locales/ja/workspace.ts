@@ -1235,6 +1235,7 @@ export const workspaceMessages = {
   'workspace.workCalendar.scope.team': '{team}（Team 全体）',
   'workspace.workCalendar.scope.project': '{team} / {project}',
   'workspace.workCalendar.loading': 'カレンダーを読み込んでいます。',
+  'workspace.workCalendar.workspaceSettingsError': 'Workspace のカレンダー設定を読み込めませんでした。このカレンダーを変える前に再読み込みしてください。',
   'workspace.workCalendar.retry': '再読み込み',
   'workspace.workCalendar.readOnly': 'このカレンダーを変えられるのは Team の設定を管理するメンバーと Project の管理者です。',
   'workspace.workCalendar.inheritWeekdays': '引き継いだ稼働曜日を使う',

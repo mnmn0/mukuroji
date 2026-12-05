@@ -12774,9 +12774,13 @@ test.describe('authenticated task page', () => {
     const teamCalendar = page.getByTestId('work-calendar-panel')
     const alert = teamCalendar.getByRole('alert').getByRole('button', { name: '再読み込み' })
     await expect(alert).toBeVisible()
+    await expect(teamCalendar.getByRole('alert')).toContainText('Workspace のカレンダー設定を読み込めませんでした')
+    // Without the Workspace rules a preview could not be trusted, so nothing can be previewed or saved.
+    await expect(teamCalendar.getByTestId('work-calendar-preview')).toBeDisabled()
     await alert.click()
     await expect.poll(() => settingsReads).toBeGreaterThanOrEqual(2)
     await expect(alert).toBeHidden()
+    await expect(teamCalendar.getByTestId('work-calendar-preview')).toBeEnabled()
   })
 
   test('Issue #874: スマホ幅では設定のナビを横に並べ、どの区分にも移れる', async ({ page }) => {
