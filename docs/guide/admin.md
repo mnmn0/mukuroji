@@ -608,13 +608,13 @@ coding agent に任せる作業の範囲を Team ごとに決めます。**設�
 （変更は Team の管理者のみ）。仕組みは [`docs/software-factory.md`](../software-factory.md)。
 
 この欄は Software factory を有効にして deploy した環境（CDK context `mukuroji:softwareFactory=true`）にだけ
-表示されます。既定の deploy では Factory board、Work Item の「エージェントへ引き継ぐ」と Run 履歴も
+表示されます。既定の deploy ではエージェント画面、Work Item の「エージェントへ引き継ぐ」と Run 履歴も
 表示されず、API は Agent Run 系の操作を `503 SoftwareFactoryNotDeployed` で断ります
 （[`cdk/README.md`](../../cdk/README.md#optional-modules)）。**agent を接続** と自分用 token の発行は off でも使え、
 設定例は Team を固定しない Workspace profile になります。
 
 - 「新しい Agent Run を受け付ける」: 障害対応中やリリース前に off にすると、agent はタスクの着手・再開・引き継ぎが
-  できなくなり、理由（`not_ready`）が agent に返ります。実行中の Run は止まらないので、必要なら Factory board か
+  できなくなり、理由（`not_ready`）が agent に返ります。実行中の Run は止まらないので、必要ならエージェント画面か
   タスクの Run 欄から1件ずつ解放してください。既定は on です。
 - 「リース時間（分）」: agent が作業を確保しておける時間（5〜240分、既定30分）。
   期限切れ後に同じ担当者の別インスタンスが引き継ぐことを許可するかも選べます。
@@ -636,8 +636,8 @@ Workspace 管理者には、同じ画面に **Workspace の既定値** が表示
 既定値を変えても反映されません。**Workspace の既定ブリーフ** は、自分のブリーフがないすべての Team で agent に渡ります。
 ブリーフに秘密情報は書かないでください。変更は監査ログに「Workspace のエージェント既定値」として残ります。
 
-保存は **エージェント設定を保存**。agent の稼働状況は Team の **Factory board** で確認します
-（[coding agent 利用者ガイド](coding-agent.md#factory-board)）。Team の管理者には、Factory board とタスクの Run 欄に、
+保存は **エージェント設定を保存**。agent の稼働状況は Team の **エージェント** で確認します
+（[coding agent 利用者ガイド](coding-agent.md#エージェント画面)）。Team の管理者には、エージェント画面とタスクの Run 欄に、
 Run を開始した credential（API key の名前と ID）と agent のインスタンス（ID の hash の先頭 12 文字）も表示されます。
 
 ## ID・セキュリティ
@@ -749,7 +749,7 @@ Project）・ロールを選んで **割り当てを追加** します。SCIM �
   集計の「作業区分」別と CSV には、ここで付けた名前が出ます。
   「工程」では、要件定義・設計・実装・レビュー・評価のような工程の名前と、各作業区分がどの工程に数えられるかを決めます。
   既定の 5 工程は名前を変えられ、**工程を追加** で独自の工程も足せます（最大 30 工程）。使わなくなった工程は削除せず「使う」を外します。
-  工程は、工数の集計の「工程」別、Factory board の工程別のトークン、レポートの「ステータス滞在時間」の工程別に使います。
+  工程は、工数の集計の「工程」別、エージェント画面の工程別のトークン、レポートの「ステータス滞在時間」の工程別に使います。
   ワークフローの状態がどの工程かは **ワークフローとフィールド** で状態ごとに選びます。
   「投資区分」では、工数を新規開発・エンハンス・保守・運用・管理業務・その他のような投資の区分で分ける名前と、
   各区分が開発（Capex）か運用（Opex）かを決めます。既定の 5 区分は名前を変えられ、**区分を追加** で独自の区分も足せます（最大 30 区分）。

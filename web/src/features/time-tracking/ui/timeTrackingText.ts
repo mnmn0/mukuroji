@@ -19,6 +19,8 @@ export type TimeTrackingTranslator = (key: MessageKey) => string
 export type TimeTrackingFormatters = {
   /** Formats a local `YYYY-MM-DD` date as a short day with its weekday. */
   day: (localDate: string) => string
+  /** Formats a local `YYYY-MM-DD` date as its short weekday alone. */
+  weekday: (localDate: string) => string
   /** Formats an ISO instant as a local `HH:MM` time. */
   time: (instant: string) => string
   /** Formats an ISO instant as a local date. */
@@ -180,6 +182,17 @@ export function describeTimeEntryWarnings(
 }
 
 /**
+ * Reads a local `YYYY-MM-DD` date as a date at local midnight, for formatting its day.
+ *
+ * @param localDate - Local date.
+ * @returns The date.
+ */
+function toCalendarDate(localDate: string): Date {
+  const [year, month, day] = localDate.split('-').map(Number)
+  return new Date(year ?? 1970, (month ?? 1) - 1, day ?? 1)
+}
+
+/**
  * Creates the date and time formatters of a locale in the browser timezone.
  *
  * @param locale - Display locale.
@@ -188,13 +201,12 @@ export function describeTimeEntryWarnings(
 export function createTimeTrackingFormatters(locale: Locale): TimeTrackingFormatters {
   const tag = locale === 'ja' ? 'ja-JP' : 'en-US'
   const dayFormatter = new Intl.DateTimeFormat(tag, { month: 'numeric', day: 'numeric', weekday: 'short' })
+  const weekdayFormatter = new Intl.DateTimeFormat(tag, { weekday: 'short' })
   const timeFormatter = new Intl.DateTimeFormat(tag, { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' })
   const dateFormatter = new Intl.DateTimeFormat(tag, { dateStyle: 'medium' })
   return {
-    day: (localDate) => {
-      const [year, month, day] = localDate.split('-').map(Number)
-      return dayFormatter.format(new Date(year ?? 1970, (month ?? 1) - 1, day ?? 1))
-    },
+    day: (localDate) => dayFormatter.format(toCalendarDate(localDate)),
+    weekday: (localDate) => weekdayFormatter.format(toCalendarDate(localDate)),
     time: (instant) => timeFormatter.format(new Date(instant)),
     date: (instant) => dateFormatter.format(new Date(instant)),
   }
