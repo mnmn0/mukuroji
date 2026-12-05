@@ -2778,6 +2778,16 @@ function configureFakeProjectClients(
       async getProjectCharter(_directoryId, teamId, projectId) {
         return structuredClone(readProjectCharterState(teamId, projectId))
       },
+      /** Returns copies of the stored charter states of the Team's Projects that exist. */
+      async listProjectCharters(directoryId, teamId, projectIds) {
+        calls.directoryReads.push({ directoryId, locale: 'ja', consistentRead: true })
+        const projects = teamId === 'core-team'
+          ? options.teamProjects ?? [{ id: 'refero', name: 'Refero', tone: 'blue' }]
+          : (options.additionalTeams ?? []).find((team) => team.id === teamId)?.projects ?? []
+        const known = new Set(projects.map((project) => project.id))
+        return new Map(projectIds.filter((projectId) => known.has(projectId))
+          .map((projectId) => [projectId, structuredClone(readProjectCharterState(teamId, projectId))]))
+      },
       async getProjectSearchSource(directoryId, teamId, projectId) {
         calls.directoryReads.push({ directoryId, locale: 'ja', consistentRead: true })
         const projects = teamId === 'core-team'

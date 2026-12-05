@@ -1,5 +1,6 @@
 import { expect, test } from '@playwright/test'
 import { workspaceAskCandidatesFixture } from '../src/features/ai-assistance/workspaceAskFixtures'
+import { precedentSearchFixture } from '../src/features/precedents/precedentFixtures'
 import type { Dialog, Locator, Page } from '@playwright/test'
 import {
   COLLABORATION_CONTEXT_SCHEMA_VERSION,
@@ -5868,8 +5869,9 @@ test.describe('authenticated task page', () => {
     await expect(commandMenu.getByRole('option', { name: '「$& 予算」の現状を調べる' })).toBeVisible()
     // A question longer than the lookup accepts is explained instead of opening a screen that fails.
     await commandMenu.getByRole('combobox').fill('あ'.repeat(1_001))
-    await expect(commandMenu.getByText('質問は 1,000 文字以内にしてください（いま 1,001 文字）。短くしてから調べてください。')).toBeVisible()
+    await expect(commandMenu.getByText('質問は 1,000 文字以内にしてください（いま 1,001 文字）。短くしてから調べてください。')).toHaveCount(2)
     await expect(commandMenu.getByRole('option', { name: /の現状を調べる/ })).toBeDisabled()
+    await expect(commandMenu.getByRole('option', { name: /の前例を探す/ })).toBeDisabled()
     await commandMenu.getByRole('combobox').fill('MK-12 の進み具合')
     await commandMenu.getByRole('option', { name: '「MK-12 の進み具合」の現状を調べる' }).click()
 
@@ -5922,6 +5924,60 @@ test.describe('authenticated task page', () => {
     await page.keyboard.press('ControlOrMeta+K')
     await commandMenu.getByRole('option', { name: /^現状を調べる/ }).click()
     await expect(page.getByRole('textbox', { name: '質問' })).toHaveValue('')
+  })
+
+  test('command menuから前例を探し、似ている理由と残っている記録を見てから現状を調べるへ切り替える', async ({ page }) => {
+    const searched: string[] = []
+    let failSearches = false
+    await page.route('**/precedents/search', async (route) => {
+      if (failSearches) {
+        await route.fulfill({ status: 500, json: { message: 'unavailable' } })
+        return
+      }
+      const body: unknown = route.request().postDataJSON()
+      if (typeof body === 'object' && body !== null && 'question' in body && typeof body.question === 'string') {
+        searched.push(body.question)
+      }
+      await route.fulfill({ json: precedentSearchFixture })
+    })
+    await page.route('**/ask/candidates', (route) => route.fulfill({ json: workspaceAskCandidatesFixture }))
+    await page.goto('/home')
+
+    await expect(page.getByTestId('sidebar-search-trigger')).toBeVisible()
+    await page.keyboard.press('ControlOrMeta+K')
+    const commandMenu = page.getByRole('dialog', { name: 'Workspace command menu' })
+    await commandMenu.getByRole('combobox').fill('請求画面のデザイン移行')
+    await commandMenu.getByRole('option', { name: '「請求画面のデザイン移行」の前例を探す' }).click()
+
+    await expect(page).toHaveURL(/\/precedents\?q=/)
+    await expect(page.getByRole('link', { name: '前例を探す' })).toHaveAttribute('aria-current', 'page')
+    const precedent = page.getByTestId('precedent-billing-redesign')
+    await expect(precedent.getByRole('link', { name: '請求画面のデザイン刷新' })).toBeVisible()
+    await expect(precedent).toContainText('画面の移行より先にデザイントークンを固める')
+    await expect(precedent).toContainText('ふりかえり確認済み（教訓 4 件）')
+    await expect(page.getByTestId('precedent-admin-console')).toContainText('当時の確認なし')
+    expect([...new Set(searched)]).toEqual(['請求画面のデザイン移行'])
+
+    // Opening the same question again from the search menu drops an unsent draft and searches again.
+    const searchesBefore = searched.length
+    await page.getByRole('textbox', { name: '探したいこと' }).fill('送っていない下書き')
+    await page.keyboard.press('ControlOrMeta+K')
+    await commandMenu.getByRole('combobox').fill('請求画面のデザイン移行')
+    await commandMenu.getByRole('option', { name: '「請求画面のデザイン移行」の前例を探す' }).click()
+    await expect(page.getByRole('textbox', { name: '探したいこと' })).toHaveValue('請求画面のデザイン移行')
+    await expect.poll(() => searched.length).toBeGreaterThan(searchesBefore)
+    await expect(precedent.getByRole('link', { name: '請求画面のデザイン刷新' })).toBeVisible()
+
+    // A failed repeat search drops the earlier precedents instead of showing them beside the error.
+    failSearches = true
+    await page.getByRole('button', { name: '前例を探す', exact: true }).click()
+    await expect(page.getByText('前例を探せませんでした。時間をおいてもう一度試してください。')).toBeVisible()
+    await expect(precedent).toHaveCount(0)
+    failSearches = false
+
+    await page.getByRole('link', { name: '現状を調べる' }).click()
+    await expect(page).toHaveURL(/\/ask\?q=/)
+    await expect(page.getByRole('textbox', { name: '質問' })).toHaveValue('請求画面のデザイン移行')
   })
 
   test('タスク画面で検索、ステータス絞り込み、行選択が動作する', async ({ page }) => {
@@ -9241,7 +9297,7 @@ test.describe('authenticated task page', () => {
     await expect(page.locator('textarea[name="body"]')).toHaveValue('')
   })
 
-  test('Issue #340: 権限タブで憲章を保存し、遷移後も入力を保持して、確認後にプロジェクトを終結できる', async ({ page }) => {
+  test('Issue #340 #873: 権限タブで憲章を保存し、遷移後も入力を保持して、ふりかえりを確かめてからプロジェクトを終結できる', async ({ page }) => {
     let charterState = {
       teamId: 'core-team',
       projectId: 'refero',
@@ -9302,17 +9358,146 @@ test.describe('authenticated task page', () => {
     }])
     await expect(page.getByTestId('project-charter-code')).toHaveValue('OPS-1')
 
-    // Pressing the plain close button again only keeps the confirmation open.
-    await page.getByTestId('project-lifecycle-closed').dblclick()
-    await expect(page.getByTestId('project-lifecycle-close-confirmation')).toBeVisible()
+    // Closing goes through the closure screen, where the retrospective is checked first (ADR 0130).
+    let retrospective: Record<string, unknown> | null = null
+    const retrospectiveSaves: unknown[] = []
+    await page.route(/.*\/api\/teams\/core-team\/projects\/refero\/retrospective$/, async (route) => {
+      if (route.request().method() === 'PUT') {
+        const body = route.request().postDataJSON() as {
+          expectedRevision: number
+          retrospective: { summary: string; lessons: unknown[]; unfinishedWorkItems: unknown[]; confirmed: boolean }
+        }
+        retrospectiveSaves.push(body)
+        retrospective = {
+          teamId: 'core-team',
+          projectId: 'refero',
+          status: body.retrospective.confirmed ? 'confirmed' : 'draft',
+          summary: body.retrospective.summary,
+          lessons: body.retrospective.lessons.map((lesson) => ({ ...(lesson as object), evidence: [] })),
+          // The server stores every row it was sent, with the Work Item title copied in.
+          unfinishedWorkItems: body.retrospective.unfinishedWorkItems.map((item) => ({ ...(item as object), title: 'Work Item' })),
+          revision: body.expectedRevision + 1,
+          updatedAt: '2026-12-03T00:00:00.000Z',
+          ...(body.retrospective.confirmed
+            ? { confirmedAt: '2026-12-03T00:00:00.000Z', confirmedBy: { userId: 'demo@example.com', displayName: 'Demo User' } }
+            : {}),
+        }
+      }
+      await route.fulfill({ json: { teamId: 'core-team', projectId: 'refero', retrospective, viewer: { canEdit: true } } })
+    })
+    await page.getByTestId('project-lifecycle-closed').click()
+    await expect(page).toHaveURL(/\/projects\/refero\/closure\?teamId=core-team$/u)
+    const closure = page.getByTestId('project-closure')
+    await expect(closure).toContainText('終結とふりかえり')
+    await expect(page.getByTestId('project-closure-unreviewed-note')).toBeVisible()
+    await page.getByTestId('project-closure-add-change').click()
+    await page.getByTestId('project-closure-lesson').locator('textarea').fill('窓口の洗い出しを最初の週に終える')
+    await page.getByTestId('project-closure-summary-input').fill('窓口を 1 つにまとめた')
+    // Unsaved edits hold the close until they are saved.
+    await expect(page.getByTestId('project-closure-close')).toBeDisabled()
+    await page.getByTestId('project-closure-confirm').click()
+    await expect(page.getByTestId('project-closure-message')).toContainText('確認済みにしました。')
+    await expect(page.getByTestId('project-closure-status')).toContainText('Demo User')
+    expect(retrospectiveSaves).toEqual([expect.objectContaining({
+      expectedRevision: 0,
+      retrospective: expect.objectContaining({
+        summary: '窓口を 1 つにまとめた',
+        lessons: [{ kind: 'change', text: '窓口の洗い出しを最初の週に終える', evidence: [] }],
+        confirmed: true,
+      }),
+    })])
     expect(lifecycleTransitions).toEqual([{ expectedRevision: 0, state: 'on-hold' }])
-    await page.getByTestId('project-lifecycle-close-confirm').click()
-    await expect(panel).toContainText('このプロジェクトは終結しています。新しい Issue は作成できません。')
+    await page.getByTestId('project-closure-close').click()
+    await expect(page.getByTestId('project-closure-message')).toContainText('プロジェクトを終結しました。')
     expect(lifecycleTransitions).toEqual([
       { expectedRevision: 0, state: 'on-hold' },
       { expectedRevision: 2, state: 'closed' },
     ])
-    await expect(page.getByTestId('project-lifecycle-active')).toBeVisible()
+    // Tags edited after closing save against the charter revision the close produced.
+    await page.getByTestId('project-closure-tags').fill('問い合わせ')
+    await page.getByTestId('project-closure-save-draft').click()
+    await expect(page.getByTestId('project-closure-message')).toContainText('下書きを保存しました。')
+    expect(charterUpdates[1]).toEqual(expect.objectContaining({
+      expectedRevision: 3,
+      charter: expect.objectContaining({ tags: ['問い合わせ'] }),
+    }))
+  })
+
+  test('Issue #873: 終結画面で Work Item を読めなくなったら保存していない行を外し、保存した行と再読み込みを出す', async ({ page }) => {
+    await page.route(/.*\/api\/teams\/core-team\/projects\/refero\/charter$/, async (route) => {
+      await route.fulfill({
+        json: {
+          teamId: 'core-team',
+          projectId: 'refero',
+          lifecycleState: 'active',
+          charter: { tags: [], repositoryUrls: [] },
+          revision: 1,
+        },
+      })
+    })
+    await page.route(/.*\/api\/teams\/core-team\/projects\/refero\/retrospective$/, async (route) => {
+      await route.fulfill({
+        json: {
+          teamId: 'core-team',
+          projectId: 'refero',
+          retrospective: {
+            teamId: 'core-team',
+            projectId: 'refero',
+            status: 'draft',
+            summary: '途中まで書いた',
+            lessons: [],
+            unfinishedWorkItems: [{ workItemId: 'saved-work-item', title: '保存した行', disposition: 'left-open' }],
+            revision: 1,
+            updatedAt: '2026-12-03T00:00:00.000Z',
+          },
+          viewer: { canEdit: true },
+        },
+      })
+    })
+    // The first read is the Project's own Work Items; later reads are refused as if access was lost.
+    let accessLost = false
+    await page.route(/.*\/api\/projects\/refero\/issues(?:\?.*)?$/, async (route) => {
+      if (!accessLost || route.request().method() !== 'GET') {
+        await route.fallback()
+        return
+      }
+      await route.fulfill({ status: 403, json: { error: 'Forbidden', message: 'Forbidden.' } })
+    })
+
+    await page.goto('/projects/refero/closure?teamId=core-team')
+    const rows = page.getByTestId('project-closure-unfinished-item')
+    await expect(rows.filter({ hasText: '保存した行' })).toHaveCount(1)
+    // Unfinished Work Items the retrospective has not saved yet get rows of their own.
+    await expect.poll(() => rows.count()).toBeGreaterThan(1)
+    await expect(page.getByTestId('project-closure-work-items-unavailable')).toHaveCount(0)
+    // A decision on an unsaved row must outlive the time the row is hidden.
+    const unsavedRow = rows.filter({ hasNotText: '保存した行' }).first()
+    const unsavedTitle = (await unsavedRow.locator('span').first().textContent()) ?? ''
+    await unsavedRow.locator('select').first().selectOption('cancelled')
+
+    // The same screen reads the Work Items again (here on reconnect) and is refused this time.
+    accessLost = true
+    // SWR skips a reconnect read within two seconds of the last one.
+    await page.waitForTimeout(2_100)
+    const refused = page.waitForResponse((response) =>
+      new URL(response.url()).pathname === '/api/projects/refero/issues' && response.status() === 403)
+    await page.context().setOffline(true)
+    await page.context().setOffline(false)
+    await refused
+    await expect(page.getByTestId('project-closure-work-items-unavailable')).toBeVisible()
+    await expect(rows).toHaveCount(1)
+    await expect(rows).toContainText('保存した行')
+    // Editing the shown form while the row is hidden keeps the hidden row's decision.
+    await page.getByTestId('project-closure-add-change').click()
+
+    // Reading again once access is back brings the unsaved rows back, with their decisions.
+    accessLost = false
+    await page.getByTestId('project-closure-work-items-reload').click()
+    await expect(page.getByTestId('project-closure-work-items-unavailable')).toHaveCount(0)
+    await expect.poll(() => rows.count()).toBeGreaterThan(1)
+    await expect(rows.filter({ hasText: '保存した行' })).toHaveCount(1)
+    await expect(rows.filter({ hasText: unsavedTitle }).first().locator('select').first()).toHaveValue('cancelled')
+    await expect(page.getByTestId('project-closure-lesson')).toHaveCount(1)
   })
 
   for (const landing of ['after-return', 'while-away'] as const) {

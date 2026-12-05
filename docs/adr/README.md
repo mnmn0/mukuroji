@@ -151,8 +151,10 @@
 | [0127](0127-adopt-pstack-claude-code-plugin.md) | Claude Code の作業の土台に Cursor 公式の pstack plugin を commit 固定で採用する | 提案 |
 | [0128](0128-workspace-ask-github-sources-and-work-item-timeline.md) | 質問の根拠に GitHub の写しを Work Item key 経由で加えて link と写しの版で固定し、key の流れは読み取りの上限つきで返す | 提案 |
 | [0129](0129-triage-queue-deadline-order.md) | 受付キューの index を約束の期限順に並べ替え、属性名と index 名を queue 用に改める | 提案 |
+| [0130](0130-project-retrospective-as-precedent.md) | Project のふりかえりを Planning table の1 Project 1行で持ち、前例検索が Team 単位で読む | 提案 |
 | [0131](0131-project-weekly-report-forms.md) | 週報の項目を Project ごとに版で持ち、次の週から効かせる。Workspace のテンプレートは選んだ時点の内容を写す | 提案 |
 | [0132](0132-notification-three-categories.md) | 通知の種類を対応待ち・自分宛て・参考情報の 3 つにし、ミュート中に届ける切り替えも種類で持つ | 提案 |
 | [0133](0133-project-decision-candidates.md) | プロジェクトの決定の候補は、Slack と GitHub の写しから読むたびに選び、見送りは Project ごとの 1 行に残す | 提案 |
 | [0134](0134-time-entry-candidates-and-personal-week.md) | 工数の候補は本人の監査ログから毎回計算して保存せず、個人の「工数と週報」で Team をまたいで確定・提出する | 提案 |
 | [0135](0135-calendar-time-off-replaces-approval.md) | 休暇は申請・承認をやめ、メンバーのカレンダーから読み取ってメンバー単位に持つ | 提案 |
+| [0136](0136-precedent-search-from-closed-projects.md) | 前例を探す: 索引を作らず、読める終結 Project を読み取り時に語で照らして並べる | 提案 |
