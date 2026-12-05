@@ -10,7 +10,7 @@ import type {
 } from '@mukuroji/contracts'
 import { buildPersonalWeeklyReport, type PersonalWeeklyReport, type PersonalWeeklyReportItem } from './personalWeeklyReport'
 import { splitTimeEntryMinutesByDay } from './timeEntryLifecycle'
-import { readLocalNoon } from './timePeriod'
+import { readIndirectMinutes, readLocalNoon } from './timePeriod'
 
 /** One Team's stored weekly report of the week, as read. */
 export type MyWeekReportRead =
@@ -526,4 +526,47 @@ export function describeMyWeekSteps(week: MyWeek, hasReportToSubmit: boolean): M
   if (timeDone && !hasReportToSubmit) return { time: 'done', report: 'done', submit: 'done' }
   if (!timeDone) return { time: 'current', report: 'upcoming', submit: 'upcoming' }
   return { time: 'done', report: 'current', submit: 'upcoming' }
+}
+
+/** Candidates ready to confirm together, or the ones whose typed hours cannot be read. */
+export type CandidateConfirmationPlan =
+  | {
+    /** The hours of every candidate could be read. */
+    kind: 'ready'
+    /** Each candidate with the minutes to record. */
+    confirmations: Array<{
+      /** Candidate to confirm. */
+      candidate: TimeEntryCandidate
+      /** Minutes to record. */
+      minutes: number
+    }>
+  }
+  | {
+    /** Some typed hours could not be read, so nothing is confirmed. */
+    kind: 'invalid'
+    /** Candidates whose typed hours could not be read. */
+    candidates: TimeEntryCandidate[]
+  }
+
+/**
+ * Settles the minutes to record for candidates confirmed together: the hours typed in a candidate's
+ * editor when there are any, otherwise its suggested minutes.
+ *
+ * @param list - Candidates to confirm.
+ * @param typedHours - Hours typed per candidate ID.
+ * @returns The confirmations, or the candidates whose typed hours are invalid.
+ */
+export function planCandidateConfirmations(
+  list: readonly TimeEntryCandidate[],
+  typedHours: Readonly<Record<string, string>>,
+): CandidateConfirmationPlan {
+  const confirmations: Array<{ candidate: TimeEntryCandidate, minutes: number }> = []
+  const invalid: TimeEntryCandidate[] = []
+  for (const candidate of list) {
+    const typed = typedHours[candidate.id]
+    const minutes = typed === undefined ? candidate.minutes : readIndirectMinutes(typed)
+    if (minutes === undefined) invalid.push(candidate)
+    else confirmations.push({ candidate, minutes })
+  }
+  return invalid.length > 0 ? { kind: 'invalid', candidates: invalid } : { kind: 'ready', confirmations }
 }

@@ -540,6 +540,7 @@ export const timeTrackingMessages = {
   'timeTracking.myTime.candidates.confirmed': '候補を確定し、下書きとして記録しました。',
   'timeTracking.myTime.candidates.confirmedMany': '候補 {count} 件を確定し、下書きとして記録しました。',
   'timeTracking.myTime.candidates.partial': '候補 {count} 件を確定しました。{failed} 件は確定できませんでした。',
+  'timeTracking.myTime.candidates.invalidHoursMany': '時間数が正しくない候補があるため、まとめて確定しませんでした。',
   'timeTracking.myTime.candidates.failedItem': '{work}（{day}）: {message}',
   'timeTracking.myTime.candidates.dismissed': '候補を外しました。この画面を開き直すと、また出ます。',
 } as const

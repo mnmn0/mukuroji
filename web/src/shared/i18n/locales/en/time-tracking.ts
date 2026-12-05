@@ -540,6 +540,7 @@ export const timeTrackingMessages = {
   'timeTracking.myTime.candidates.confirmed': 'Confirmed the candidate and recorded it as a draft.',
   'timeTracking.myTime.candidates.confirmedMany': 'Confirmed {count} candidates and recorded them as drafts.',
   'timeTracking.myTime.candidates.partial': 'Confirmed {count} candidates. {failed} could not be confirmed.',
+  'timeTracking.myTime.candidates.invalidHoursMany': 'Some candidates have invalid hours, so none were confirmed.',
   'timeTracking.myTime.candidates.failedItem': '{work} ({day}): {message}',
   'timeTracking.myTime.candidates.dismissed': 'Dismissed the candidate. It comes back when you open this page again.',
 } as const

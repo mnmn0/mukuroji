@@ -5,7 +5,7 @@ import { hasPendingSessionDraft } from '../../../auth/useSessionDraft'
 import { createTeamIssuesPath, createWorkItemKeyPath } from '../../../shared/routing/paths'
 import { ChevronIcon } from '../../../shared/ui/icons'
 import type { IndirectTimeEntryInput, TimeEntryDraftInput } from '../api/timeEntries'
-import { chooseCandidateDay, type MyWeek, type MyWeekRow, type MyWeekTeam } from '../model/myWeek'
+import { chooseCandidateDay, planCandidateConfirmations, type MyWeek, type MyWeekRow, type MyWeekTeam } from '../model/myWeek'
 import { createTimeEntryFormSessionDraftKey } from '../model/timeEntryFormSessionDraft'
 import { formatHours, formatHoursInput } from '../model/timePeriod'
 import { IndirectTimeEntryForm, type IndirectTimeEntryTargets } from './IndirectTimeEntryForm'
@@ -266,14 +266,30 @@ export function MyWeekTimeSection({
   }
 
   /**
-   * Confirms candidates with their own hours and tells how it went, naming each that failed.
+   * Confirms candidates with the hours typed for them, or their suggested hours when none were typed,
+   * and tells how it went, naming each that failed. Nothing is confirmed while any typed hours are invalid.
    *
    * @param list - Candidates to confirm.
    */
   const confirmCandidates = async (list: readonly TimeEntryCandidate[]) => {
     if (candidateActions.isConfirming || candidateActions.isPaused || list.length === 0) return
+    const plan = planCandidateConfirmations(list, candidateHours)
+    if (plan.kind === 'invalid') {
+      setMessage({
+        tone: 'error',
+        text: t('timeTracking.myTime.candidates.invalidHoursMany'),
+        details: plan.candidates.map((candidate) => interpolate(t('timeTracking.myTime.candidates.failedItem'), {
+          work: describeCandidateWork(candidate),
+          day: formatters.day(candidate.date),
+          message: t('timeTracking.indirect.invalidHours'),
+        })),
+      })
+      return
+    }
     setEditingCandidateId(undefined)
-    const result = await candidateActions.confirm(list.map((candidate) => ({ candidate, minutes: candidate.minutes })))
+    const result = await candidateActions.confirm(plan.confirmations)
+    const failedIds = new Set(result.failures.map(({ candidate }) => candidate.id))
+    setCandidateHours((current) => Object.fromEntries(Object.entries(current).filter(([id]) => failedIds.has(id) || !list.some((candidate) => candidate.id === id))))
     const warnings = result.saved.map((saved) => describeTimeEntryWarnings(t, formatters, saved)).filter(Boolean)
     if (result.failures.length === 0) {
       setMessage({ tone: 'status', text: [interpolate(t('timeTracking.myTime.candidates.confirmedMany'), { count: result.saved.length }), ...warnings].join(' ') })

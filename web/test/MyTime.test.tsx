@@ -15,7 +15,7 @@ import {
   myTimeFixtureToday,
   myTimeFixtureWorkItems,
 } from '../src/features/time-tracking/myTimeFixtures'
-import { buildMyWeek, describeMyWeekSteps, type MyWeek, type MyWeekReportReads } from '../src/features/time-tracking/model/myWeek'
+import { buildMyWeek, describeMyWeekSteps, planCandidateConfirmations, type MyWeek, type MyWeekReportReads } from '../src/features/time-tracking/model/myWeek'
 import { mergeMyWeeklyReportHistory } from '../src/features/time-tracking/model/myWeeklyReportHistory'
 import { isMyWeekReportSubmitted, planMyWeekSubmission } from '../src/features/time-tracking/model/myWeekSubmission'
 import { createTimeEntryFormSessionDraftKey } from '../src/features/time-tracking/model/timeEntryFormSessionDraft'
@@ -671,6 +671,16 @@ describe('MyWeekTimeSection', () => {
       />,
     )
     expect(html).toContain('value="2.5"')
+  })
+
+  test('confirms candidates together with the hours typed for them, and the suggested hours otherwise', () => {
+    const [first, second] = candidateWeek().candidates.items
+    if (!first || !second) throw new Error('fixture has fewer than two candidates')
+    expect(planCandidateConfirmations([first, second], { [first.id]: '2' })).toEqual({
+      kind: 'ready',
+      confirmations: [{ candidate: first, minutes: 120 }, { candidate: second, minutes: second.minutes }],
+    })
+    expect(planCandidateConfirmations([first, second], { [second.id]: 'abc' })).toEqual({ kind: 'invalid', candidates: [second] })
   })
 
   test('holds confirming candidates while the week is being submitted', () => {
