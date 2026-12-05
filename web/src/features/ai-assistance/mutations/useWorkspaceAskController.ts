@@ -66,12 +66,14 @@ export function useWorkspaceAskController({
   })
   const ai = useAiAssistanceController({ accessToken, activityLabel, onAuthenticatedApiError })
   const { generate, reset } = ai
-  const candidates = lookup.data
   const { error, mutate } = lookup
+  // A failed lookup never leaves earlier sources on screen or in an answer.
+  const candidates = error === undefined ? lookup.data : undefined
 
   const retry = useCallback(() => {
     reset()
-    void mutate()
+    // Drops the earlier sources before looking up again, so a failed retry cannot reuse them.
+    void mutate(undefined)
   }, [mutate, reset])
 
   const answer = useCallback(() => {

@@ -5783,7 +5783,12 @@ test.describe('authenticated task page', () => {
 
   test('command menuから現状を調べると、入れた語で根拠を探した画面が開く', async ({ page }) => {
     const askedQuestions: string[] = []
+    let failLookups = false
     await page.route('**/ask/candidates', async (route) => {
+      if (failLookups) {
+        await route.fulfill({ status: 500, json: { message: 'unavailable' } })
+        return
+      }
       const body: unknown = route.request().postDataJSON()
       if (typeof body === 'object' && body !== null && 'question' in body && typeof body.question === 'string') {
         askedQuestions.push(body.question)
@@ -5838,6 +5843,14 @@ test.describe('authenticated task page', () => {
     await expect(page.getByRole('textbox', { name: '質問' })).toHaveValue('リリース手順')
     await expect(page.getByText('MK-12 ログイン画面の不具合を直す').first()).toBeVisible()
     expect(askedQuestions).toEqual(['MK-12 の進み具合', 'リリース手順', 'リリース手順', 'リリース手順'])
+
+    // A failed repeat lookup drops the earlier sources instead of showing them beside the error.
+    failLookups = true
+    await page.getByRole('button', { name: '根拠を探す' }).click()
+    await expect(page.getByText('根拠を探せませんでした。時間をおいてもう一度試してください。')).toBeVisible()
+    await expect(page.getByText('MK-12 ログイン画面の不具合を直す')).toHaveCount(0)
+    await expect(page.getByRole('button', { name: 'AI で答える' })).toHaveCount(0)
+    failLookups = false
 
     // The empty screen from the search menu also drops an unsent draft while already on it.
     await page.keyboard.press('ControlOrMeta+K')
