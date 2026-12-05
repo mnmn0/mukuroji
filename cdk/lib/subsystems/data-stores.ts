@@ -348,16 +348,16 @@ export function buildDataStores(
   });
 
   requestIntakeTable.addGlobalSecondaryIndex({
-    indexName: 'triage-team-activity-index',
+    indexName: 'triage-team-queue-index',
     partitionKey: { name: 'triageTeamKey', type: dynamodb.AttributeType.STRING },
-    sortKey: { name: 'triageActivityKey', type: dynamodb.AttributeType.STRING },
+    sortKey: { name: 'triageQueueKey', type: dynamodb.AttributeType.STRING },
     projectionType: dynamodb.ProjectionType.ALL,
   });
 
   requestIntakeTable.addGlobalSecondaryIndex({
-    indexName: 'triage-owner-activity-index',
+    indexName: 'triage-owner-queue-index',
     partitionKey: { name: 'triageOwnerKey', type: dynamodb.AttributeType.STRING },
-    sortKey: { name: 'triageActivityKey', type: dynamodb.AttributeType.STRING },
+    sortKey: { name: 'triageQueueKey', type: dynamodb.AttributeType.STRING },
     projectionType: dynamodb.ProjectionType.ALL,
   });
 
