@@ -5,7 +5,9 @@ import type {
   TeamIssueComment,
 } from './api'
 import {
+  AGENT_RUN_SCHEMA_VERSION,
   COLLABORATION_CONTEXT_SCHEMA_VERSION,
+  TIME_TRACKING_SCHEMA_VERSION,
   createDefaultDueDateWorkItemSchedule,
   WORK_ITEM_CONFIGURATION_SCHEMA_VERSION,
   WORK_ITEM_SCHEMA_VERSION,
@@ -17,6 +19,7 @@ import type {
 import type { WorkspaceMember } from '../workspace/api'
 import type { IssueCollaborationController } from './mutations/useIssueCollaboration'
 import type { IssueContextController } from './mutations/useIssueContext'
+import type { WorkItemTimelineRecords } from './queries/useWorkItemTimelineRecords'
 
 /**
  * TeamIssuePage の Storybook と E2E で共有する Issue fixture です。
@@ -473,3 +476,46 @@ export const issueCollaborationControllerFixture = {
   markTyping: () => undefined,
   refresh: async () => undefined,
 } satisfies IssueCollaborationController
+
+/** Agent Run and time entry placed on the Work Item timeline next to the comments and curated items. */
+export const workItemTimelineRecordsFixture: WorkItemTimelineRecords = {
+  runs: [{
+    schemaVersion: AGENT_RUN_SCHEMA_VERSION,
+    runId: 'run-1',
+    teamId: 'core-team',
+    workItemId: 'launch-review',
+    assigneeUserId: 'demo@example.com',
+    runtime: 'claude-code',
+    agentName: 'Claude Code',
+    state: 'finished',
+    outcome: 'completed',
+    startRevision: 1,
+    leaseMinutes: 30,
+    startedAt: '2026-06-08T00:10:00.000Z',
+    lastHeartbeatAt: '2026-06-08T01:40:00.000Z',
+    leaseExpiresAt: '2026-06-08T02:10:00.000Z',
+    finishedAt: '2026-06-08T01:40:00.000Z',
+    stalled: false,
+    reportCount: 0,
+    canRelease: false,
+  }],
+  timeEntries: [{
+    schemaVersion: TIME_TRACKING_SCHEMA_VERSION,
+    id: 'time-1',
+    workspaceId: 'workspace',
+    teamId: 'core-team',
+    workItemId: 'launch-review',
+    userId: 'demo@example.com',
+    startAt: '2026-06-08T00:20:00.000Z',
+    endAt: '2026-06-08T01:50:00.000Z',
+    durationMinutes: 90,
+    description: '空状態の文言を確認',
+    billable: false,
+    currency: 'JPY',
+    status: 'draft',
+    source: 'manual',
+    revision: 1,
+    createdAt: '2026-06-08T01:50:00.000Z',
+    updatedAt: '2026-06-08T01:50:00.000Z',
+  }],
+}

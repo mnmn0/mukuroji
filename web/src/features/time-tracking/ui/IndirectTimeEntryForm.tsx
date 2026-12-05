@@ -3,7 +3,7 @@ import { useId, useState, type FormEvent } from 'react'
 import type { IndirectTimeEntryInput } from '../api/timeEntries'
 import { selectSelectableTimeEntryCategories } from '../model/timeEntryCategories'
 import { useTimeEntryCategories } from './timeEntryCategoryContext'
-import { parseHoursInput, readIndirectMinutes, resolveBrowserTimeZone, toLocalDateKey } from '../model/timePeriod'
+import { formatHoursInput, parseHoursInput, readIndirectMinutes, resolveBrowserTimeZone, toLocalDateKey } from '../model/timePeriod'
 import { describeTimeEntryCategory, describeTimeTrackingFailure, type TimeTrackingTranslator } from './timeTrackingText'
 import { useTimeEntryFormSessionDraft } from './useTimeEntryFormSessionDraft'
 
@@ -42,16 +42,6 @@ export type IndirectTimeEntryFormProps = {
    * after the same account signs in again. Without it nothing is kept.
    */
   sessionDraftKey?: string
-}
-
-/**
- * Formats minutes as the hours shown in the form.
- *
- * @param minutes - Recorded minutes.
- * @returns Hours with at most two decimals, such as `1.5`.
- */
-function formatHoursInput(minutes: number): string {
-  return String(Math.round(minutes / 60 * 100) / 100)
 }
 
 /**
