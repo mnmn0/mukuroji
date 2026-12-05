@@ -6,6 +6,7 @@ import {
   findSoleProjectManager,
   resolveProjectMemberAccessEnd,
   resolveProjectMemberLastAccessDay,
+  waitUntilProjectMemberAccessChange,
   type ProjectMemberAccessEnd,
 } from '../model/projectMemberNotices'
 import type {
@@ -510,9 +511,6 @@ export function ProjectPermissionsPanel({
   )
 }
 
-/** Longest delay `setTimeout` accepts; a later change is reached in several steps. */
-const maxTimerDelayMs = 2_147_483_647
-
 /**
  * Keeps the time used for the access badges, and renders again when a member's access enters the
  * warning window or ends, so a tab left open does not keep an outdated badge.
@@ -527,11 +525,11 @@ function useAccessClock(members: readonly ProjectMember[], fixedNow: Date | unde
   const nextChange = fixedNow ? undefined : findNextProjectMemberAccessChange(members, now)
   useEffect(() => {
     if (nextChange === undefined) return undefined
-    const timer = window.setTimeout(
-      () => setClock(new Date()),
-      Math.min(Math.max(nextChange - Date.now(), 0), maxTimerDelayMs),
-    )
-    return () => window.clearTimeout(timer)
+    return waitUntilProjectMemberAccessChange(nextChange, () => setClock(new Date()), {
+      now: () => Date.now(),
+      setTimeout: (callback, delayMs) => window.setTimeout(callback, delayMs),
+      clearTimeout: (handle) => window.clearTimeout(handle),
+    })
   }, [nextChange])
   return now
 }

@@ -6,6 +6,7 @@ import {
   findSoleProjectManager,
   resolveProjectMemberAccessEnd,
   resolveProjectMemberLastAccessDay,
+  waitUntilProjectMemberAccessChange,
 } from '../src/projects/model/projectMemberNotices'
 import { ProjectPermissionsPanel } from '../src/projects/ui/ProjectPermissionsPanel'
 import { createTranslator } from '../src/shared/i18n/i18n'
@@ -77,6 +78,48 @@ describe('Project member notices', () => {
     // Already warning: the next change is the end itself.
     expect(findNextProjectMemberAccessChange([member({ id: 'a', accessExpiresAt: '2026-12-10T00:00:00.000Z' })], now))
       .toBe(Date.parse('2026-12-10T00:00:00.000Z'))
+  })
+
+  test('waits for a change further away than one timer in several steps, then reports it once', () => {
+    let clock = 0
+    const pending = new Map<number, { at: number; callback: () => void }>()
+    let nextHandle = 1
+    let reached = 0
+    const maxDelay = 2_147_483_647
+    // The warning starts 26 days ahead, longer than one timer can wait (about 24.8 days).
+    const target = 26 * 24 * 60 * 60 * 1000
+    waitUntilProjectMemberAccessChange(target, () => { reached += 1 }, {
+      now: () => clock,
+      setTimeout: (callback, delayMs) => {
+        expect(delayMs).toBeLessThanOrEqual(maxDelay)
+        const handle = nextHandle++
+        pending.set(handle, { at: clock + delayMs, callback })
+        return handle
+      },
+      clearTimeout: (handle) => { pending.delete(handle) },
+    })
+    let steps = 0
+    while (pending.size > 0) {
+      const [handle, timer] = [...pending.entries()][0]
+      pending.delete(handle)
+      clock = timer.at
+      timer.callback()
+      steps += 1
+    }
+    expect(steps).toBe(2)
+    expect(clock).toBe(target)
+    expect(reached).toBe(1)
+  })
+
+  test('stops waiting when cancelled', () => {
+    const cleared: number[] = []
+    const stop = waitUntilProjectMemberAccessChange(1_000, () => { throw new Error('should not be reached') }, {
+      now: () => 0,
+      setTimeout: () => 7,
+      clearTimeout: (handle) => { cleared.push(handle) },
+    })
+    stop()
+    expect(cleared).toEqual([7])
   })
 
   test('shows the last usable day, not the day access ends', () => {

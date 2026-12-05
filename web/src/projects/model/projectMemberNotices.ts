@@ -87,3 +87,46 @@ export function findSoleProjectManager(members: readonly ProjectMember[]): Proje
   const managers = members.filter((member) => member.role === 'manager')
   return managers.length === 1 ? managers[0] : undefined
 }
+
+/** Timer functions that {@link waitUntilProjectMemberAccessChange} schedules with. */
+export type ProjectMemberAccessTimers = {
+  /** Current time as epoch milliseconds. */
+  now: () => number
+  /** Starts a timer and returns its handle. */
+  setTimeout: (callback: () => void, delayMs: number) => number
+  /** Stops a timer by its handle. */
+  clearTimeout: (handle: number) => void
+}
+
+/** Longest delay `setTimeout` accepts; a later change is reached in several steps. */
+const MAX_TIMER_DELAY_MS = 2_147_483_647
+
+/**
+ * Calls `onReached` once the given time has come, waiting in several steps when the time is
+ * further away than one timer can wait.
+ *
+ * @param target - Time to wait for, as epoch milliseconds.
+ * @param onReached - Called once when the time has come.
+ * @param timers - Clock and timer functions.
+ * @returns A function that stops waiting.
+ */
+export function waitUntilProjectMemberAccessChange(
+  target: number,
+  onReached: () => void,
+  timers: ProjectMemberAccessTimers,
+): () => void {
+  let handle: number | undefined
+  const schedule = () => {
+    const remaining = target - timers.now()
+    if (remaining <= 0) {
+      handle = undefined
+      onReached()
+      return
+    }
+    handle = timers.setTimeout(schedule, Math.min(remaining, MAX_TIMER_DELAY_MS))
+  }
+  schedule()
+  return () => {
+    if (handle !== undefined) timers.clearTimeout(handle)
+  }
+}
