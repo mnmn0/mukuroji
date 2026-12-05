@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test'
 import { deadLetterAutomationExecutionFixture } from '../src/automation/fixtures'
-import { isWorkItemConfigurationSettingsKey } from '../src/work-items/queries/useWorkItemConfigurations'
+import { isWorkItemConfigurationKey } from '../src/work-items/queries/useWorkItemConfigurations'
 import {
   isAutomationManagementKey,
   mergeOlderAutomationExecutions,
@@ -18,10 +18,12 @@ describe('isAutomationManagementKey', () => {
   })
 })
 
-describe('isWorkItemConfigurationSettingsKey', () => {
-  test('matches the settings configuration editor so a workflow template application refreshes it', () => {
-    expect(isWorkItemConfigurationSettingsKey(['work-item-configuration-settings', 'token', 'workspace', ''])).toBe(true)
-    expect(isWorkItemConfigurationSettingsKey(['automation-management', 'token'])).toBe(false)
+describe('isWorkItemConfigurationKey', () => {
+  test('matches every configuration query so a workflow template application refreshes the editor and Agent settings', () => {
+    expect(isWorkItemConfigurationKey(['work-item-configuration-settings', 'token', 'workspace', ''])).toBe(true)
+    expect(isWorkItemConfigurationKey(['work-item-configuration', 'token', 'team-a'])).toBe(true)
+    expect(isWorkItemConfigurationKey(['agent-settings-work-item-configurations', 'token', 'team-a'])).toBe(true)
+    expect(isWorkItemConfigurationKey(['automation-management', 'token'])).toBe(false)
   })
 })
 

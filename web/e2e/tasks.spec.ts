@@ -2705,6 +2705,65 @@ function resolveMockNotificationState(
   return notification.readAt ? 'read' : 'unread'
 }
 
+/** Older-page reads and hold controls of {@link mockTeamAutomationRuns}. */
+type TeamAutomationRunsMock = {
+  /** Cursor of every read of the older execution page, in order. */
+  olderPageReads: string[]
+  /** Lets held older-page and retry responses through. */
+  release: () => void
+}
+
+/**
+ * Serves the Automation APIs behind the Team Automation runs tab: a full first search of 50 Team
+ * runs with a cursor, and one older page behind it.
+ *
+ * @param page - Page whose requests are served.
+ * @param hold - Whether older-page and retry responses wait for {@link TeamAutomationRunsMock.release}.
+ * @returns The recorded older-page reads and the release control.
+ */
+async function mockTeamAutomationRuns(page: Page, hold = false): Promise<TeamAutomationRunsMock> {
+  const olderPageReads: string[] = []
+  let release = () => {}
+  const released = hold ? new Promise<void>((resolve) => { release = resolve }) : Promise.resolve()
+  const execution = (id: string, ownerTeamId: string) => ({
+    schemaVersion: 1,
+    id,
+    workspaceId: 'workspace-1',
+    ruleId: 'rule-1',
+    ruleVersion: 1,
+    ownerTeamId,
+    triggerEventId: `event-${id}`,
+    status: 'failed',
+    attempts: 1,
+    actions: [],
+    startedAt: '2026-12-01T00:00:00.000Z',
+    retryable: true,
+  })
+  await page.route('**/automation/management-scopes', (route) =>
+    route.fulfill({ json: { workspace: true, teamIds: ['core-team', 'design-team'] } }))
+  await page.route('**/automation/rules', (route) => route.fulfill({ json: { rules: [] } }))
+  await page.route('**/automation/templates', (route) => route.fulfill({ json: { templates: [] } }))
+  await page.route('**/automation/inbound-webhooks', (route) => route.fulfill({ json: { endpoints: [] } }))
+  await page.route('**/recurring-work', (route) => route.fulfill({ json: { recurringWorks: [] } }))
+  await page.route('**/automation/executions/*/retry', async (route) => {
+    await released
+    await route.fulfill({ json: execution('run-retried', 'core-team') })
+  })
+  await page.route('**/automation/executions*', async (route) => {
+    const cursor = new URL(route.request().url()).searchParams.get('cursor')
+    if (cursor === 'older') {
+      olderPageReads.push(cursor)
+      await released
+      await route.fulfill({ json: { executions: [execution('run-older', 'core-team')] } })
+      return
+    }
+    // A full first search (50 runs of the Team) stops there and leaves the older page for later.
+    const newest = Array.from({ length: 50 }, (_, index) => execution(`run-newest-${index}`, 'core-team'))
+    await route.fulfill({ json: { executions: newest, nextCursor: 'older' } })
+  })
+  return { olderPageReads, release: () => release() }
+}
+
 function getMockRequestCounts(page: Page) {
   const requestCounts = mockRequestCountsByPage.get(page)
 
@@ -12517,37 +12576,7 @@ test.describe('authenticated task page', () => {
   })
 
   test('Issue #874: Team の古い実行履歴は Team を切り替えて戻ると同じ続きから読み直す', async ({ page }) => {
-    const olderPageReads: string[] = []
-    const execution = (id: string, ownerTeamId: string) => ({
-      schemaVersion: 1,
-      id,
-      workspaceId: 'workspace-1',
-      ruleId: 'rule-1',
-      ruleVersion: 1,
-      ownerTeamId,
-      triggerEventId: `event-${id}`,
-      status: 'failed',
-      attempts: 1,
-      actions: [],
-      startedAt: '2026-12-01T00:00:00.000Z',
-      retryable: true,
-    })
-    await page.route('**/automation/management-scopes', (route) =>
-      route.fulfill({ json: { workspace: true, teamIds: ['core-team', 'design-team'] } }))
-    await page.route('**/automation/rules', (route) => route.fulfill({ json: { rules: [] } }))
-    await page.route('**/automation/templates', (route) => route.fulfill({ json: { templates: [] } }))
-    await page.route('**/automation/inbound-webhooks', (route) => route.fulfill({ json: { endpoints: [] } }))
-    await page.route('**/recurring-work', (route) => route.fulfill({ json: { recurringWorks: [] } }))
-    await page.route('**/automation/executions*', (route) => {
-      const cursor = new URL(route.request().url()).searchParams.get('cursor')
-      if (cursor === 'older') {
-        olderPageReads.push(cursor)
-        return route.fulfill({ json: { executions: [execution('run-older', 'core-team')] } })
-      }
-      // A full first search (50 runs of the Team) stops there and leaves the older page for later.
-      const newest = Array.from({ length: 50 }, (_, index) => execution(`run-newest-${index}`, 'core-team'))
-      return route.fulfill({ json: { executions: newest, nextCursor: 'older' } })
-    })
+    const { olderPageReads } = await mockTeamAutomationRuns(page)
 
     await page.goto('/settings?automationTab=runs')
     const team = page.getByTestId('team-automation')
@@ -12567,6 +12596,25 @@ test.describe('authenticated task page', () => {
     await team.getByTestId('automation-runs-load-more').click()
     await expect(team.getByTestId('automation-run-retry-run-older')).toHaveCount(1)
     expect(olderPageReads).toHaveLength(readsBeforeLoadMore + 1)
+  })
+
+  test('Issue #874: Team の古い実行履歴の読み込み中に再試行しても追加読み込みは押せないまま', async ({ page }) => {
+    const runs = await mockTeamAutomationRuns(page, true)
+
+    await page.goto('/settings?automationTab=runs')
+    const team = page.getByTestId('team-automation')
+    const loadMore = team.getByTestId('automation-runs-load-more')
+    await loadMore.click()
+    await expect(loadMore).toBeDisabled()
+    await team.getByTestId('automation-run-retry-run-newest-0').click()
+    await expect(team.getByTestId('automation-run-retry-run-newest-0')).toBeDisabled()
+    // The retry has its own busy state, which must not re-enable the page that is still loading.
+    await expect(loadMore).toBeDisabled()
+    expect(runs.olderPageReads).toHaveLength(1)
+
+    runs.release()
+    await expect(team.getByTestId('automation-run-retry-run-newest-0')).toBeEnabled()
+    expect(runs.olderPageReads).toHaveLength(1)
   })
 
   test('Issue #874: スマホ幅では設定のナビを横に並べ、どの区分にも移れる', async ({ page }) => {
