@@ -330,9 +330,9 @@ pane を流用する。
   表示する。操作は「解放」と「Work Item を開く」だけとし、解放は Work Item の assignee と
   Team 管理権限を持つ member に限る。
 - Run のない `started` Work Item（旧 MCP build や人の操作で開始されたもの）は「Run なし」として
-  処理中 lane の末尾に区別して出す。
-- data は session 認証の内部 API `GET /api/teams/{teamId}/agent-runs` から取得し、更新は既存
-  画面と同じ再取得に従う。realtime 配信は後続 Phase で検討する。
+  ラインの「受付」に出す（#868 で lane の一覧はやめた。下の「ライン表示」）。
+- data は session 認証の内部 API `GET /api/teams/{teamId}/agent-runs` から取得し、画面の
+  「更新」ボタンで読み直す（#868 から自動では読み直さず、読んだ時刻を出す）。realtime 配信は後続 Phase で検討する。
 - 既存の AI activity board は AI draft の session 内状態を扱う別物であり、Phase 1 では統合しない。
 
 ### ライン表示
@@ -371,7 +371,7 @@ Factory board には、同じ data を工場のラインとして見せる「ラ
 
 ### 期間サマリー（analytics）
 
-Factory board の上部に、期間内に終わった Run の集計を出す。data は session 認証の内部 API
+Factory board の下部（#868 から「人が要る Run」と工程のラインの下）に、期間内に終わった Run の集計を出す。data は session 認証の内部 API
 `GET /api/teams/{teamId}/agent-runs/analytics?from=...&to=...`（`TeamFactoryAnalyticsResponse`）から取得し、
 保存済みの Run と構造化 report だけから read 時に計算する。新しい保存 field や audit の読み取りは足さない。
 
