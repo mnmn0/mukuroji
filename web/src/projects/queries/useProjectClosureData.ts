@@ -26,7 +26,20 @@ export function useProjectClosureData(
   projectId: string,
   enabled: boolean,
 ) {
-  const retrospective = useProjectRetrospective(accessToken, teamId, projectId, enabled)
+  // A refused read of the retrospective is recorded for its Team and Project until a later read
+  // succeeds, the same way as the Work Items below, so a transient failure after it does not show
+  // the retrospective SWR kept from before; the cache is dropped too.
+  const retrospectiveScope = `${teamId ?? ''}/${projectId}`
+  const [refusedRetrospectiveScope, setRefusedRetrospectiveScope] = useState<string>()
+  const retrospective = useProjectRetrospective(accessToken, teamId, projectId, enabled, {
+    onError: (error) => {
+      if (!isAccessDenied(error)) return
+      setRefusedRetrospectiveScope(retrospectiveScope)
+      void retrospective.mutate(undefined, { revalidate: false })
+    },
+    onSuccess: () => setRefusedRetrospectiveScope(undefined),
+  })
+  const retrospectiveDenied = refusedRetrospectiveScope === retrospectiveScope || isAccessDenied(retrospective.error)
   const raidLog = useProjectRaidLog(accessToken, teamId, projectId, enabled)
   const decisionLog = useProjectDecisionLog(accessToken, teamId, projectId, enabled)
   // The Work Items are read under a key of their own without keeping a previous key's data, so
@@ -76,15 +89,15 @@ export function useProjectClosureData(
   }
 
   return {
-    /** Retrospective response, once read. */
-    retrospective: retrospective.data,
+    /** Retrospective response, once read; withheld while the last refusal stands. */
+    retrospective: retrospectiveDenied ? undefined : retrospective.data,
     /** Whether reading the retrospective failed. */
     retrospectiveFailed: Boolean(retrospective.error),
     /**
-     * Whether the last read of the retrospective was refused. SWR keeps an earlier read next to
-     * the refusal, so the screen checks this before showing that read.
+     * Whether a read of the retrospective was refused and no read succeeded since. SWR keeps an
+     * earlier read next to the refusal, so the screen checks this before showing that read.
      */
-    retrospectiveDenied: isAccessDenied(retrospective.error),
+    retrospectiveDenied,
     /** Reads the retrospective again and resolves with the response, or `undefined` when it failed. */
     reloadRetrospective: async () => await retrospective.mutate(),
     /** Risk log entries, empty until read. */

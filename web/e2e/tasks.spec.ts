@@ -9422,10 +9422,14 @@ test.describe('authenticated task page', () => {
     })
     let retrospective: Record<string, unknown> | null = null
     const retrospectiveSaves: { expectedRevision: number; retrospective: { summary: string } }[] = []
-    let retrospectiveRefused = false
+    let retrospectiveRead: 'ok' | 'refused' | 'unavailable' = 'ok'
     await page.route(/.*\/api\/teams\/core-team\/projects\/refero\/retrospective$/, async (route) => {
-      if (retrospectiveRefused) {
+      if (retrospectiveRead === 'refused') {
         await route.fulfill({ status: 403, json: { error: 'Forbidden', message: 'Forbidden.' } })
+        return
+      }
+      if (retrospectiveRead === 'unavailable') {
+        await route.fulfill({ status: 503, json: { error: 'ServiceUnavailable', message: 'Try again.' } })
         return
       }
       if (route.request().method() === 'PUT') {
@@ -9493,13 +9497,76 @@ test.describe('authenticated task page', () => {
     await expect(page.getByTestId('project-closure-latest')).toHaveCount(0)
 
     // A later read that is refused replaces the retrospective read earlier.
-    retrospectiveRefused = true
+    retrospectiveRead = 'refused'
     // SWR skips a reconnect revalidation within 2 s of the last one.
     await page.waitForTimeout(2_100)
     await page.context().setOffline(true)
     await page.context().setOffline(false)
     await expect(page.getByTestId('project-closure-denied')).toBeVisible()
     await expect(page.getByTestId('project-closure')).toHaveCount(0)
+    // A transient failure after the refusal keeps the refusal instead of the earlier read.
+    retrospectiveRead = 'unavailable'
+    const failedAfterRefusal = page.waitForResponse((response) => response.url().endsWith('/retrospective') && response.status() === 503)
+    await page.getByTestId('project-closure-denied-reload').click()
+    await failedAfterRefusal
+    await expect(page.getByTestId('project-closure-denied')).toBeVisible()
+    await expect(page.getByTestId('project-closure')).toHaveCount(0)
+    // Leaving and coming back in the same app does not show the earlier read while reads fail.
+    await page.evaluate(() => {
+      window.history.pushState({}, '', '/projects/refero/overview?teamId=core-team')
+      window.dispatchEvent(new PopStateEvent('popstate'))
+    })
+    await expect(page).toHaveURL(/\/projects\/refero\/overview/u)
+    // SWR skips a read within two seconds of the last one.
+    await page.waitForTimeout(2_100)
+    const failedOnReturn = page.waitForResponse((response) => response.url().endsWith('/retrospective') && response.status() === 503)
+    await page.goBack()
+    await failedOnReturn
+    await expect(page.getByTestId('project-closure')).toHaveCount(0)
+    // Once a read succeeds the screen comes back.
+    retrospectiveRead = 'ok'
+    await page.getByRole('button', { name: '再読み込み' }).first().click()
+    await expect(page.getByTestId('project-closure')).toBeVisible()
+    await expect(page.getByTestId('project-closure-denied')).toHaveCount(0)
+  })
+
+  test('Issue #873: 保存前に処置を選んだ行が Work Item を読めなくなって隠れても、終結は保存を待つ', async ({ page }) => {
+    await page.route(/.*\/api\/teams\/core-team\/projects\/refero\/charter$/, async (route) => {
+      await route.fulfill({
+        json: { teamId: 'core-team', projectId: 'refero', lifecycleState: 'active', charter: { tags: [], repositoryUrls: [] }, revision: 1 },
+      })
+    })
+    await page.route(/.*\/api\/teams\/core-team\/projects\/refero\/retrospective$/, async (route) => {
+      await route.fulfill({ json: { teamId: 'core-team', projectId: 'refero', retrospective: null, viewer: { canEdit: true } } })
+    })
+    let refused = false
+    await page.route(/.*\/api\/projects\/refero\/issues(?:\?.*)?$/, async (route) => {
+      if (!refused || route.request().method() !== 'GET') {
+        await route.fallback()
+        return
+      }
+      await route.fulfill({ status: 403, json: { error: 'Forbidden', message: 'Forbidden.' } })
+    })
+
+    await page.goto('/projects/refero/closure?teamId=core-team')
+    const rows = page.getByTestId('project-closure-unfinished-item')
+    await expect.poll(() => rows.count()).toBeGreaterThan(0)
+    // Rows listed from the Work Items and left open do not hold the close.
+    await expect(page.getByTestId('project-closure-close')).toBeEnabled()
+    await rows.first().locator('select').first().selectOption('cancelled')
+    await expect(page.getByTestId('project-closure-close')).toBeDisabled()
+
+    refused = true
+    const refusedRead = page.waitForResponse((response) => new URL(response.url()).pathname === '/api/projects/refero/issues'
+      && response.status() === 403)
+    // SWR skips a reconnect read within two seconds of the last one.
+    await page.waitForTimeout(2_100)
+    await page.context().setOffline(true)
+    await page.context().setOffline(false)
+    await refusedRead
+    await expect(rows).toHaveCount(0)
+    // The decision on the hidden row is not saved yet, so closing still waits.
+    await expect(page.getByTestId('project-closure-close')).toBeDisabled()
   })
 
   test('Issue #873: 終結画面で Work Item を読めなくなったら保存していない行を外し、一時的な失敗では前の一覧と再読み込みを出す', async ({ page }) => {

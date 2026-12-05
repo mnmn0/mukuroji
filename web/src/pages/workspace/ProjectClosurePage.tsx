@@ -65,9 +65,17 @@ export function ProjectClosurePage() {
   if (data.retrospectiveDenied) {
     return (
       <WorkspaceRouteContent isLoading={false} sessionErrors={data.sessionErrors}>
-        <p className="px-[clamp(16px,3vw,34px)] py-5 text-sm font-semibold text-fg-red-700" data-testid="project-closure-denied" role="alert">
-          {t('projects.closure.error.forbidden')}
-        </p>
+        <div className="grid gap-2 px-[clamp(16px,3vw,34px)] py-5">
+          <p className="text-sm font-semibold text-fg-red-700" data-testid="project-closure-denied" role="alert">
+            {t('projects.closure.error.forbidden')}
+          </p>
+          <button className="workbench-button-secondary min-h-11 w-fit px-4" data-testid="project-closure-denied-reload" type="button" onClick={() => {
+            data.reloadAll()
+            charter.reload()
+          }}>
+            {t('projects.closure.reload')}
+          </button>
+        </div>
       </WorkspaceRouteContent>
     )
   }
