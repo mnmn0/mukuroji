@@ -27,7 +27,6 @@ function weeklyCells(overrides: Record<number, Partial<WorkloadCell>> = {}): Wor
     toDate: fromDate,
     label: fromDate,
     capacityMinutes: 2400,
-    pendingTimeOffMinutes: 0,
     allocatedMinutes: 0,
     tentativeAllocatedMinutes: 0,
     plannedEffortMinutes: 0,
@@ -57,7 +56,7 @@ function member(memberId: string, fields: Partial<WorkloadMemberSummary> = {}): 
     holidays: [],
     profileRevision: 1,
     tentativeAssignmentCells: {},
-    approvedAbsences: [],
+    absences: [],
     timeOff: [],
     cells: weeklyCells(),
     capacityMinutes: 14_400,
@@ -158,7 +157,7 @@ describe('Team capacity overview', () => {
   test('shows the absences the server joined and offers the overlapping assignments', () => {
     const overview = createTeamCapacityOverview(snapshot({
       members: [member('aoi', {
-        approvedAbsences: [{
+        absences: [{
           fromDate: '2026-12-18',
           toDate: '2026-12-21',
           minutes: 720,
@@ -210,10 +209,10 @@ describe('Team capacity overview', () => {
   })
 
   test('uses the server split of a tentative assignment across weeks', () => {
-    // The server put all 8h in the second week (the first is approved leave), where 36h are confirmed.
+    // The server put all 8h in the second week (the first is calendar leave), where 36h are confirmed.
     const overview = createTeamCapacityOverview(snapshot({
       members: [member('aoi', {
-        timeOff: [{ id: 'leave', fromDate: '2026-12-14', toDate: '2026-12-18', status: 'approved', revision: 1 }],
+        timeOff: ['2026-12-14', '2026-12-15', '2026-12-16', '2026-12-17', '2026-12-18'].map((date) => ({ date, minutes: 480 })),
         cells: weeklyCells({
           1: { capacityMinutes: 0 },
           2: { allocatedMinutes: 2640, tentativeAllocatedMinutes: 480 },

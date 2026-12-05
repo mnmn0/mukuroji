@@ -211,7 +211,7 @@ function listWeeks(fromDate: string): CapacityWeek[] {
  */
 function createWeekLoads(member: WorkloadMemberSummary, weeks: readonly CapacityWeek[]): CapacityWeekLoad[] {
   const cellsByStart = new Map(member.cells.map((cell) => [cell.fromDate, cell]))
-  const days = member.approvedAbsences.flatMap((absence) => absence.days)
+  const days = member.absences.flatMap((absence) => absence.days)
   return weeks.map((week) => toWeekLoad(
     cellsByStart.get(week.fromDate),
     days.reduce((sum, day) => day.date >= week.fromDate && day.date <= week.toDate ? sum + day.minutes : sum, 0),
@@ -424,8 +424,8 @@ function createImpacts(
   const impacts: CapacityImpact[] = []
   for (const member of members) {
     const loads = loadsByMember.get(member.memberId) ?? []
-    // The server joins approved time off on the member's effective calendar, so it is used as it is.
-    for (const absence of member.approvedAbsences.filter((item) => overlaps(item.fromDate, item.toDate))) {
+    // The server joins calendar time off on the member's effective calendar, so it is used as it is.
+    for (const absence of member.absences.filter((item) => overlaps(item.fromDate, item.toDate))) {
       impacts.push({
         kind: 'time-off',
         id: `time-off:${member.memberId}:${absence.fromDate}`,

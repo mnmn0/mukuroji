@@ -16,11 +16,11 @@ import {
   DynamoDbCapacityPlanningRepository,
   InMemoryCapacityPlanningRepository,
   pruneCapacityPlanningState,
-  upgradeLegacyTimeOff,
   WORKLOAD_ESTIMATES_LIMIT_EXCEEDED,
   type CapacityPlanningState,
   type WorkloadTimeEntry,
 } from './capacity-planning'
+import { InMemoryMemberTimeOffRepository, MemberTimeOffService } from './member-time-off'
 import type { MutationAuditContext } from '../audit'
 
 const profile = createProfile('member-1', 'UTC')
@@ -35,13 +35,6 @@ describe('capacity planning calculations', () => {
       skills: ['typescript'],
       schedule,
       holidays: [{ date: '2026-08-04', label: 'Company day' }],
-      timeOff: [{
-        id: 'pto-1',
-        fromDate: '2026-08-05',
-        toDate: '2026-08-05',
-        status: 'approved' as const,
-        revision: 1,
-      }],
     }
     const snapshot = buildWorkloadSnapshot(
       createState([member], [{
@@ -62,7 +55,11 @@ describe('capacity planning calculations', () => {
       }]),
       [],
       [],
-      createInput({ fromDate: '2026-08-03', toDate: '2026-08-06' }),
+      createInput({
+        fromDate: '2026-08-03',
+        toDate: '2026-08-06',
+        memberTimeOff: new Map([['member-1', [{ kind: 'all-day' as const, fromDate: '2026-08-05', toDate: '2026-08-05' }]]]),
+      }),
       '2026-08-01T00:00:00.000Z',
     )
 
@@ -237,17 +234,19 @@ describe('capacity planning calculations', () => {
   })
 
   test('returns how each tentative assignment is spread over the cells, skipping days on leave', () => {
-    const member = {
-      ...profile,
-      timeOff: [{ id: 'leave', fromDate: '2026-08-03', toDate: '2026-08-07', status: 'approved' as const, revision: 1 }],
-    }
     const tentative = { ...createAssignment('tentative', false, '2026-08-03', '2026-08-14', 600), status: 'tentative' as const }
     const confirmed = createAssignment('confirmed', false, '2026-08-03', '2026-08-14', 600)
     const snapshot = buildWorkloadSnapshot(
-      createState([member], [tentative, confirmed]),
+      createState([profile], [tentative, confirmed]),
       [],
       [],
-      createInput({ fromDate: '2026-08-03', toDate: '2026-08-16', granularity: 'week', weekStartDay: 1 }),
+      createInput({
+        fromDate: '2026-08-03',
+        toDate: '2026-08-16',
+        granularity: 'week',
+        weekStartDay: 1,
+      memberTimeOff: new Map([['member-1', [{ kind: 'all-day' as const, fromDate: '2026-08-03', toDate: '2026-08-07' }]]]),
+      }),
     )
 
     expect(snapshot.members[0]?.tentativeAssignmentCells).toEqual({ tentative: [0, 600] })
@@ -255,35 +254,27 @@ describe('capacity planning calculations', () => {
   })
 
   test('counts leave that ended before the range when spreading a tentative assignment into it', () => {
-    const member = {
-      ...profile,
-      timeOff: [{ id: 'leave', fromDate: '2026-08-03', toDate: '2026-08-07', status: 'approved' as const, revision: 1 }],
-    }
     const tentative = { ...createAssignment('tentative', false, '2026-08-03', '2026-08-14', 600), status: 'tentative' as const }
     const snapshot = buildWorkloadSnapshot(
-      createState([member], [tentative]),
+      createState([profile], [tentative]),
       [],
       [],
-      createInput({ fromDate: '2026-08-10', toDate: '2026-08-16', granularity: 'week', weekStartDay: 1 }),
+      createInput({
+        fromDate: '2026-08-10',
+        toDate: '2026-08-16',
+        granularity: 'week',
+        weekStartDay: 1,
+      memberTimeOff: new Map([['member-1', [{ kind: 'all-day' as const, fromDate: '2026-08-03', toDate: '2026-08-07' }]]]),
+      }),
     )
 
     // The first week is all leave and lies before the range, so the whole assignment lands in the shown week.
     expect(snapshot.members[0]?.tentativeAssignmentCells).toEqual({ tentative: [600] })
-    expect(snapshot.members[0]?.approvedAbsences).toEqual([])
+    expect(snapshot.members[0]?.absences).toEqual([])
   })
 
-  test('joins approved time off on the effective calendar into absences', () => {
-    const inheriting: WorkloadMemberProfile = {
-      ...createProfile('member-1', 'UTC'),
-      calendarSource: 'workspace',
-      timeOff: [
-        // Friday to Monday: the weekend does not split it, and the Workspace holiday on Monday adds nothing.
-        { id: 'long', fromDate: '2026-08-07', toDate: '2026-08-11', status: 'approved', revision: 1 },
-        // Thursday, with Wednesday worked in between: a separate absence.
-        { id: 'thu', fromDate: '2026-08-13', toDate: '2026-08-13', minutesPerDay: 240, status: 'approved', revision: 1 },
-        { id: 'pending', fromDate: '2026-08-14', toDate: '2026-08-14', status: 'planned', revision: 1 },
-      ],
-    }
+  test('joins calendar time off on the effective calendar into absences', () => {
+    const inheriting: WorkloadMemberProfile = { ...createProfile('member-1', 'UTC'), calendarSource: 'workspace' }
     const snapshot = buildWorkloadSnapshot(
       createState([inheriting]),
       [],
@@ -294,10 +285,16 @@ describe('capacity planning calculations', () => {
         granularity: 'week',
         weekStartDay: 1,
         workspaceCalendar: { timeZone: 'UTC', workingWeekdays: ['monday', 'tuesday', 'wednesday', 'thursday', 'friday'], holidays: ['2026-08-10'] },
+        memberTimeOff: new Map([['member-1', [
+          // Friday to Tuesday: the weekend does not split it, and the Workspace holiday on Monday adds nothing.
+          { kind: 'all-day' as const, fromDate: '2026-08-07', toDate: '2026-08-11' },
+          // Thursday morning, with Wednesday worked in between: a separate absence.
+          { kind: 'timed' as const, startAt: '2026-08-13T00:00:00.000Z', endAt: '2026-08-13T04:00:00.000Z' },
+        ]]]),
       }),
     )
 
-    expect(snapshot.members[0]?.approvedAbsences).toEqual([
+    expect(snapshot.members[0]?.absences).toEqual([
       {
         fromDate: '2026-08-07',
         toDate: '2026-08-11',
@@ -980,30 +977,74 @@ describe('capacity planning mutations', () => {
 
 
 describe('capacity planning reviews and retention', () => {
-  test('subtracts only approved time off and reports pending time off and tentative allocation', () => {
-    const member = {
-      ...profile,
-      timeOff: [
-        { id: 'approved', fromDate: '2026-08-03', toDate: '2026-08-03', minutesPerDay: 240, reason: 'Clinic', status: 'approved' as const, revision: 1 },
-        { id: 'pending', fromDate: '2026-08-03', toDate: '2026-08-04', reason: 'Trip', status: 'planned' as const, revision: 1 },
-        { id: 'rejected', fromDate: '2026-08-04', toDate: '2026-08-04', status: 'rejected' as const, revision: 2 },
-        { id: 'canceled', fromDate: '2026-08-04', toDate: '2026-08-04', status: 'canceled' as const, revision: 2 },
-      ],
-    }
+  test('subtracts calendar time off by the working minutes it covers and lists only dates and minutes', () => {
+    const tokyo = createProfile('member-1', 'Asia/Tokyo')
     const tentative = { ...createAssignment('tentative', false, '2026-08-04'), status: 'tentative' as const, allocationMinutes: 120 }
-    const state = createState([member], [createAssignment('confirmed', false, '2026-08-04', '2026-08-04', 60), tentative])
-    const managerView = buildWorkloadSnapshot(state, [], [], createInput({ toDate: '2026-08-04' }))
-    const otherView = buildWorkloadSnapshot(state, [], [], createInput({ toDate: '2026-08-04', canViewConfidential: false, viewerMemberId: 'member-2' }))
-    const [first, second] = managerView.members[0].cells
+    const state = createState([tokyo], [createAssignment('confirmed', false, '2026-08-04', '2026-08-04', 60), tentative])
+    const snapshot = buildWorkloadSnapshot(state, [], [], createInput({
+      toDate: '2026-08-08',
+      memberTimeOff: new Map([['member-1', [
+        // A morning off from 09:00 to 13:00 in Tokyo.
+        { kind: 'timed' as const, startAt: '2026-08-03T00:00:00.000Z', endAt: '2026-08-03T04:00:00.000Z' },
+        { kind: 'all-day' as const, fromDate: '2026-08-05', toDate: '2026-08-08' },
+      ]]]),
+    }))
+    const [monday, tuesday, wednesday] = snapshot.members[0].cells
 
-    expect(first).toMatchObject({ capacityMinutes: 240, pendingTimeOffMinutes: 240, tentativeAllocatedMinutes: 0 })
-    expect(second).toMatchObject({ capacityMinutes: 480, pendingTimeOffMinutes: 480, allocatedMinutes: 180, tentativeAllocatedMinutes: 120 })
-    expect(managerView.members[0].timeOff.map((timeOff) => [timeOff.id, timeOff.reason])).toEqual([
-      ['approved', 'Clinic'],
-      ['pending', 'Trip'],
-      ['rejected', undefined],
+    expect(monday).toMatchObject({ capacityMinutes: 240 })
+    expect(tuesday).toMatchObject({ capacityMinutes: 480, allocatedMinutes: 180, tentativeAllocatedMinutes: 120 })
+    expect(wednesday).toMatchObject({ capacityMinutes: 0 })
+    expect(snapshot.members[0].timeOff).toEqual([
+      { date: '2026-08-03', minutes: 240 },
+      { date: '2026-08-05', minutes: 480 },
+      { date: '2026-08-06', minutes: 480 },
+      { date: '2026-08-07', minutes: 480 },
     ])
-    expect(otherView.members[0].timeOff.every((timeOff) => timeOff.reason === undefined)).toBe(true)
+  })
+
+  test('starts a day without a local midnight at the first time after the clocks jump forward', () => {
+    // Santiago skips from 00:00 to 01:00 on 2026-09-06, so that day starts at 04:00 UTC.
+    const santiago = createProfile('member-1', 'America/Santiago')
+    santiago.schedule.saturday = { enabled: true, minutes: 480 }
+    santiago.schedule.sunday = { enabled: true, minutes: 480 }
+    const snapshot = buildWorkloadSnapshot(createState([santiago]), [], [], createInput({
+      fromDate: '2026-09-05',
+      toDate: '2026-09-06',
+      memberTimeOff: new Map([['member-1', [
+        { kind: 'timed' as const, startAt: '2026-08-10T13:00:00.000Z', endAt: '2026-08-10T15:00:00.000Z' },
+        // From 22:00 on Saturday to 03:00 on Sunday in Santiago.
+        { kind: 'timed' as const, startAt: '2026-09-06T02:00:00.000Z', endAt: '2026-09-06T06:00:00.000Z' },
+      ]]]),
+    }))
+
+    expect(snapshot.members[0].timeOff).toEqual([
+      { date: '2026-09-05', minutes: 120 },
+      { date: '2026-09-06', minutes: 120 },
+    ])
+  })
+
+  test('caps overlapping time off at the scheduled minutes of the day', () => {
+    const snapshot = buildWorkloadSnapshot(createState([profile]), [], [], createInput({
+      memberTimeOff: new Map([['member-1', [
+        { kind: 'timed' as const, startAt: '2026-08-03T00:00:00.000Z', endAt: '2026-08-03T06:00:00.000Z' },
+        { kind: 'timed' as const, startAt: '2026-08-03T04:00:00.000Z', endAt: '2026-08-03T12:00:00.000Z' },
+      ]]]),
+    }))
+
+    expect(snapshot.members[0].cells[0]?.capacityMinutes).toBe(0)
+    expect(snapshot.members[0].timeOff).toEqual([{ date: '2026-08-03', minutes: 480 }])
+  })
+
+  test('counts the same hours once when events overlap, such as one absence in both calendars', () => {
+    const snapshot = buildWorkloadSnapshot(createState([profile]), [], [], createInput({
+      memberTimeOff: new Map([['member-1', [
+        { kind: 'timed' as const, startAt: '2026-08-03T09:00:00.000Z', endAt: '2026-08-03T11:00:00.000Z' },
+        { kind: 'timed' as const, startAt: '2026-08-03T09:00:00.000Z', endAt: '2026-08-03T11:00:00.000Z' },
+        { kind: 'timed' as const, startAt: '2026-08-03T10:30:00.000Z', endAt: '2026-08-03T11:30:00.000Z' },
+      ]]]),
+    }))
+
+    expect(snapshot.members[0].timeOff).toEqual([{ date: '2026-08-03', minutes: 150 }])
   })
 
   test('records a workload profile change in the same write', async () => {
@@ -1027,51 +1068,6 @@ describe('capacity planning reviews and retention', () => {
       metadata: { memberId: 'member-2', teamId: 'team-1' },
     })
     expect(repository.auditLog[1].events[0].metadata).not.toHaveProperty('notificationCandidates')
-  })
-
-  test('reviews time off at its own revision and records who reviewed it', async () => {
-    const repository = new InMemoryCapacityPlanningRepository()
-    const service = createReviewService(repository)
-    await seedMember(service, 'member-2')
-    await service.saveTimeOff({
-      workspaceId: 'workspace-1', teamId: 'team-1', memberId: 'member-2', actorMemberId: 'member-2',
-      id: 'pto-1', fromDate: '2026-08-03', toDate: '2026-08-03', status: 'planned', expectedRevision: 1, expectedTeamRevision: 1,
-    }, { auditContext })
-    const review = { workspaceId: 'workspace-1', teamId: 'team-1', memberId: 'member-2', timeOffId: 'pto-1', actorMemberId: 'manager-1' }
-
-    await expect(service.reviewTimeOff({ ...review, status: 'approved', expectedRevision: 9, expectedTeamRevision: 2 }))
-      .rejects.toMatchObject({ code: 'WorkloadTimeOffRevisionConflict', status: 409 })
-    const approved = await service.reviewTimeOff({ ...review, status: 'approved', expectedRevision: 1, expectedTeamRevision: 2 }, { auditContext })
-    // The approval sent again after a lost response gets the saved result instead of a conflict,
-    // without another write; another reviewer or decision still conflicts.
-    const auditBatches = repository.auditLog.length
-    expect(await service.reviewTimeOff({ ...review, status: 'approved', expectedRevision: 1, expectedTeamRevision: 2 }, { auditContext }))
-      .toEqual(approved)
-    expect(repository.auditLog).toHaveLength(auditBatches)
-    await expect(service.reviewTimeOff({ ...review, actorMemberId: 'manager-2', status: 'approved', expectedRevision: 1, expectedTeamRevision: 2 }))
-      .rejects.toMatchObject({ code: 'CapacityPlanningRevisionConflict' })
-    await expect(service.reviewTimeOff({ ...review, status: 'rejected', expectedRevision: 1, expectedTeamRevision: 2 }))
-      .rejects.toMatchObject({ code: 'CapacityPlanningRevisionConflict' })
-    await expect(service.reviewTimeOff({ ...review, status: 'approved', expectedRevision: 1, expectedTeamRevision: 3 }))
-      .rejects.toMatchObject({ code: 'WorkloadTimeOffRevisionConflict' })
-    const reopened = await service.reviewTimeOff({ ...review, status: 'planned', expectedRevision: 2, expectedTeamRevision: 3 })
-
-    expect(approved).toMatchObject({ status: 'approved', reviewedBy: 'manager-1', reviewedAt: '2026-08-01T00:00:00.000Z', revision: 2 })
-    // Once the decision changed again, the old approval is no longer the saved result.
-    await expect(service.reviewTimeOff({ ...review, status: 'approved', expectedRevision: 1, expectedTeamRevision: 2 }))
-      .rejects.toMatchObject({ code: 'CapacityPlanningRevisionConflict' })
-    expect(reopened.reviewedBy).toBeUndefined()
-    expect(reopened.submittedAt).toBe('2026-08-01T00:00:00.000Z')
-    expect(upgradeLegacyTimeOff(reopened)).toEqual(reopened)
-    expect(repository.auditLog.map((audit) => audit.events[0].eventType)).toEqual([
-      'workload.time-off.requested',
-      'workload.time-off.approved',
-    ])
-    expect(repository.auditLog[0].events[0].metadata).not.toHaveProperty('notificationCandidates')
-    expect(repository.auditLog[1].events[0].metadata).toMatchObject({
-      teamId: 'team-1',
-      notificationCandidates: [{ memberKey: 'member-2', reason: 'time-off-review' }],
-    })
   })
 
   test('cancels a request together with its assignments and notifies each assigned member', async () => {
@@ -1235,14 +1231,10 @@ describe('capacity planning reviews and retention', () => {
     const before = await repository.getState('workspace-1', 'team-1')
 
     // 2026-08-01 minus 400 days is 2025-06-27, so these rows would be pruned by the same write.
-    await expect(service.saveTimeOff({
-      workspaceId: 'workspace-1', teamId: 'team-1', memberId: 'member-2', actorMemberId: 'member-2',
-      id: 'pto-old', fromDate: '2025-06-01', toDate: '2025-06-26', status: 'planned', expectedRevision: 1, expectedTeamRevision: before.revision,
-    })).rejects.toMatchObject({ code: 'WorkloadDateOutOfRetention', status: 400 })
     await expect(service.createRequest({
       workspaceId: 'workspace-1', teamId: 'team-1', title: 'Old', skillIds: [], fromDate: '2025-06-01', toDate: '2025-06-26',
       requestedMinutes: 60, confidential: false, expectedTeamRevision: before.revision, actorMemberId: 'manager-1',
-    })).rejects.toMatchObject({ code: 'WorkloadDateOutOfRetention' })
+    })).rejects.toMatchObject({ code: 'WorkloadDateOutOfRetention', status: 400 })
     const assignment = await service.createAssignment({
       workspaceId: 'workspace-1', teamId: 'team-1', memberId: 'member-2', skillIds: [], fromDate: '2025-06-27', toDate: '2025-06-27',
       allocationMinutes: 60, plannedEffortMinutes: 60, confidential: false, status: 'tentative',
@@ -1255,30 +1247,6 @@ describe('capacity planning reviews and retention', () => {
     expect((await repository.getState('workspace-1', 'team-1')).assignments.map((row) => row.id)).toEqual([assignment.id])
   })
 
-  test('refuses to reject time off that ended past the closed-row retention', async () => {
-    const repository = new InMemoryCapacityPlanningRepository()
-    const service = createReviewService(repository)
-    await seedMember(service, 'member-2')
-    // 2026-08-01 minus 30 days is 2026-07-02: a rejection would be pruned by the same write.
-    await service.saveTimeOff({
-      workspaceId: 'workspace-1', teamId: 'team-1', memberId: 'member-2', actorMemberId: 'member-2',
-      id: 'pto-old', fromDate: '2026-06-01', toDate: '2026-07-01', status: 'planned', expectedRevision: 1, expectedTeamRevision: 1,
-    })
-    const review = { workspaceId: 'workspace-1', teamId: 'team-1', memberId: 'member-2', timeOffId: 'pto-old', actorMemberId: 'manager-1', expectedRevision: 1, expectedTeamRevision: 2 }
-
-    await expect(service.reviewTimeOff({ ...review, status: 'rejected' })).rejects.toMatchObject({ code: 'WorkloadDateOutOfRetention', status: 400 })
-    expect(await service.reviewTimeOff({ ...review, status: 'approved' })).toMatchObject({ status: 'approved', revision: 2 })
-  })
-
-  test('reads time off saved before approval existed as approved so capacity does not change', () => {
-    const legacy = { id: 'legacy', fromDate: '2026-08-03', toDate: '2026-08-03', status: 'planned' as const, revision: 1 }
-    const submitted = { ...legacy, id: 'submitted', submittedAt: '2026-08-01T00:00:00.000Z' }
-
-    expect(upgradeLegacyTimeOff(legacy).status).toBe('approved')
-    expect(upgradeLegacyTimeOff(submitted).status).toBe('planned')
-    expect(upgradeLegacyTimeOff({ ...legacy, status: 'canceled' }).status).toBe('canceled')
-  })
-
   test('prunes closed rows after 30 days and any row after 400 days, keeping referenced requests', () => {
     const request = (id: string, toDate: string, status: 'open' | 'canceled') => ({
       id, workspaceId: 'workspace-1', teamId: 'team-1', title: id, skillIds: [], fromDate: toDate, toDate,
@@ -1287,15 +1255,7 @@ describe('capacity planning reviews and retention', () => {
     })
     const state: CapacityPlanningState = {
       revision: 3,
-      profiles: [{
-        ...profile,
-        timeOff: [
-          { id: 'recent-rejected', fromDate: '2026-07-10', toDate: '2026-07-10', status: 'rejected', revision: 1 },
-          { id: 'old-rejected', fromDate: '2026-06-01', toDate: '2026-06-01', status: 'rejected', revision: 1 },
-          { id: 'old-approved', fromDate: '2025-06-01', toDate: '2025-06-01', status: 'approved', revision: 1 },
-          { id: 'approved', fromDate: '2026-06-01', toDate: '2026-06-01', status: 'approved', revision: 1 },
-        ],
-      }],
+      profiles: [profile],
       requests: [
         request('old-canceled', '2026-06-01', 'canceled'),
         request('referenced-canceled', '2026-06-01', 'canceled'),
@@ -1311,7 +1271,6 @@ describe('capacity planning reviews and retention', () => {
 
     pruneCapacityPlanningState(state, '2026-08-01')
 
-    expect(state.profiles[0].timeOff.map((timeOff) => timeOff.id)).toEqual(['recent-rejected', 'approved'])
     expect(state.requests.map((value) => value.id)).toEqual(['referenced-canceled', 'open'])
     expect(state.assignments.map((value) => value.id)).toEqual(['kept'])
   })
@@ -1357,7 +1316,6 @@ function createProfile(memberId: string, timeZone: string): WorkloadMemberProfil
     timeZone,
     schedule: createDefaultWorkingSchedule(),
     holidays: [],
-    timeOff: [],
     revision: 1,
     updatedAt: '2026-08-01T00:00:00.000Z',
   }
@@ -1696,18 +1654,61 @@ describe('Workspace-wide workload', () => {
     })
   })
 
-  test('uses the smallest capacity of the member profiles, so time off in one Team counts everywhere', async () => {
+  test('uses the smallest capacity of the member profiles', async () => {
+    const shortMondays = createDefaultWorkingSchedule()
+    shortMondays.monday = { enabled: true, minutes: 240 }
     const service = await createWorkspaceService({
       'team-1': createState([profile]),
-      'team-2': createState([{
-        ...inTeam(profile, 'team-2'),
-        timeOff: [{ id: 'pto', fromDate: '2026-08-03', toDate: '2026-08-03', status: 'approved', revision: 1 }],
-      }]),
+      'team-2': createState([{ ...inTeam(profile, 'team-2'), schedule: shortMondays }]),
     })
 
     const snapshot = await service.getSnapshot(createInput({ teamId: 'team-1' }))
 
-    expect(snapshot.members[0]?.cells[0]).toMatchObject({ capacityMinutes: 480, workspaceCapacityMinutes: 0 })
+    expect(snapshot.members[0]?.cells[0]).toMatchObject({ capacityMinutes: 480, workspaceCapacityMinutes: 240 })
+  })
+
+  test('counts a member\'s calendar time off in every Team and in the availability outlook', async () => {
+    const timeOff = new MemberTimeOffService(new InMemoryMemberTimeOffRepository())
+    await timeOff.replaceSource('workspace-1', 'member-1', 'google-calendar', {
+      status: 'connected',
+      entries: [
+        { id: 'pto', source: 'google-calendar', title: '有休', detectedBy: 'keyword', span: { kind: 'all-day', fromDate: '2026-08-03', toDate: '2026-08-03' } },
+        { id: 'meeting', source: 'google-calendar', title: '休み明けの確認', detectedBy: 'keyword', span: { kind: 'all-day', fromDate: '2026-08-04', toDate: '2026-08-04' } },
+      ],
+    })
+    const mine = await timeOff.getMine('workspace-1', 'member-1')
+    await timeOff.setExclusion('workspace-1', 'member-1', 'meeting', { excluded: true, expectedRevision: mine.revision })
+    const repository = new InMemoryCapacityPlanningRepository()
+    await repository.saveState('workspace-1', 'team-1', createState([profile]), 0)
+    await repository.saveState('workspace-1', 'team-2', createState([inTeam(profile, 'team-2')]), 0)
+    const service = new CapacityPlanningService(
+      repository,
+      { listTimeEntries: async () => [], listEstimates: async () => [] },
+      { timeOff },
+    )
+
+    const snapshot = await service.getSnapshot(createInput({ teamId: 'team-1', toDate: '2026-08-04' }))
+    const outlook = await service.getAvailabilityOutlook({ workspaceId: 'workspace-1', memberId: 'member-1', weekStart: '2026-08-03' })
+    const newcomer = await service.getAvailabilityOutlook({ workspaceId: 'workspace-1', memberId: 'member-9', weekStart: '2026-08-03' })
+
+    expect(snapshot.members[0]?.cells.map((cell) => [cell.capacityMinutes, cell.workspaceCapacityMinutes])).toEqual([[0, 0], [480, 480]])
+    expect(outlook).toMatchObject({ weekStart: '2026-08-03', weekEnd: '2026-08-09', scheduledMinutes: 2_400, timeOffMinutes: 480, availableMinutes: 1_920 })
+    expect(outlook.days[0]).toEqual({ date: '2026-08-03', scheduledMinutes: 480, timeOffMinutes: 480, availableMinutes: 0 })
+    expect(newcomer).toMatchObject({ scheduledMinutes: 2_400, timeOffMinutes: 0 })
+  })
+
+  test('gives a member without a profile eight hours on each Workspace working day', async () => {
+    const service = new CapacityPlanningService(new InMemoryCapacityPlanningRepository(), { listTimeEntries: async () => [], listEstimates: async () => [] })
+
+    const outlook = await service.getAvailabilityOutlook({
+      workspaceId: 'workspace-1',
+      memberId: 'member-9',
+      weekStart: '2026-08-02',
+      workspaceCalendar: { timeZone: 'UTC', workingWeekdays: ['sunday', 'monday', 'tuesday', 'wednesday', 'thursday'], holidays: [] },
+    })
+
+    expect(outlook.scheduledMinutes).toBe(2_400)
+    expect(outlook.days.map((day) => day.scheduledMinutes)).toEqual([480, 480, 480, 480, 480, 0, 0])
   })
 
   test('hides the allocation of a Team whose member allowlist leaves the member out', async () => {

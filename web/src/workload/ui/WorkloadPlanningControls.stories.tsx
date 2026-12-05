@@ -82,7 +82,7 @@ function snapshotWithSavedProfile(
       },
       profileRevision: 3,
       tentativeAssignmentCells: {},
-      approvedAbsences: [],
+      absences: [],
       cells: [],
       capacityMinutes: 0,
       allocatedMinutes: 0,

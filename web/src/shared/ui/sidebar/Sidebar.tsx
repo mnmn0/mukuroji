@@ -90,7 +90,7 @@ export type SidebarNavId = 'home' | 'ask' | 'time' | 'reports' | 'help' | 'setti
 /**
  * チーム配下で選択できる固定ビューです。
  */
-export type SidebarTeamViewId = 'overview' | 'triage' | 'factory' | 'tasks' | 'timesheet' | 'decisions' | 'projects' | 'members'
+export type SidebarTeamViewId = 'overview' | 'triage' | 'factory' | 'tasks' | 'timesheet' | 'decisions' | 'projects' | 'members' | 'analytics'
 
 /**
  * 新規作成モーダルで選択できる作成対象です。
@@ -1203,12 +1203,12 @@ export function Sidebar({
                     onClick={() => updateActiveTeamView(currentTeam.id, 'members')}
                   />
                   <NavButton
-                    active={activeNavId === 'reports'}
+                    active={isTeamViewActive('analytics') || activeNavId === 'reports'}
                     collapsed={isCollapsed}
                     icon={ReportIcon}
                     label={resolvedLabels.nav.reports}
                     unreadCount={resolvedLabels.unreadCount}
-                    onClick={() => updateActiveNav('reports')}
+                    onClick={() => updateActiveTeamView(currentTeam.id, 'analytics')}
                   />
                 </div>
               </div>

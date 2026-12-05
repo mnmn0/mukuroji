@@ -16,7 +16,7 @@ const weekStarts = ['2026-12-07', '2026-12-14', '2026-12-21', '2026-12-28', '202
  */
 function cells(overrides: Record<number, Partial<WorkloadCell>>): WorkloadCell[] {
   return weekStarts.map((fromDate, index) => ({
-    fromDate, toDate: fromDate, label: fromDate, capacityMinutes: 2400, pendingTimeOffMinutes: 0, allocatedMinutes: 1200,
+    fromDate, toDate: fromDate, label: fromDate, capacityMinutes: 2400, allocatedMinutes: 1200,
     tentativeAllocatedMinutes: 0, plannedEffortMinutes: 0, actualMinutes: 0, remainingEffortMinutes: 0,
     utilizationPercent: 50, varianceMinutes: 0, status: 'under', ...overrides[index],
   }))
@@ -33,7 +33,7 @@ function cells(overrides: Record<number, Partial<WorkloadCell>>): WorkloadCell[]
  */
 function member(memberId: string, displayName: string, role: string, fields: Partial<WorkloadMemberSummary>): WorkloadMemberSummary {
   return {
-    memberId, displayName, role, skills: [], timeZone: 'Asia/Tokyo', holidays: [], profileRevision: 1, timeOff: [], tentativeAssignmentCells: {}, approvedAbsences: [],
+    memberId, displayName, role, skills: [], timeZone: 'Asia/Tokyo', holidays: [], profileRevision: 1, timeOff: [], tentativeAssignmentCells: {}, absences: [],
     schedule: { monday: day, tuesday: day, wednesday: day, thursday: day, friday: day, saturday: off, sunday: off },
     cells: cells({}), capacityMinutes: 14_400, allocatedMinutes: 7200, plannedEffortMinutes: 0, actualMinutes: 0,
     remainingEffortMinutes: 0, overloaded: false, ...fields,
@@ -67,7 +67,7 @@ const snapshot: WorkloadSnapshot = {
       tentativeAssignmentCells: { tentative: [600, 0, 0, 0, 0, 0] },
     }),
     member('ren', '田中 蓮', 'Dev', {
-      approvedAbsences: [{
+      absences: [{
         fromDate: '2026-12-17',
         toDate: '2026-12-18',
         minutes: 960,
