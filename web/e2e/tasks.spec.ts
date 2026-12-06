@@ -9869,6 +9869,12 @@ test.describe('authenticated task page', () => {
     const unsavedRow = rows.filter({ hasNotText: '保存した行' }).first()
     const unsavedTitle = (await unsavedRow.locator('span').first().textContent()) ?? ''
     await unsavedRow.locator('select').first().selectOption('cancelled')
+    // The saved row's Work Item is no longer among the Project's Work Items, so its saved decision
+    // is shown read-only with the reason.
+    const savedRow = rows.filter({ hasText: '保存した行' })
+    const savedSelect = savedRow.locator('select').first()
+    await expect(savedSelect).toBeDisabled()
+    await expect(savedRow.getByTestId('project-closure-unfinished-locked')).toBeVisible()
 
     // The same screen reads the Work Items again (here on reconnect) and is refused this time.
     readMode = 'refused'
@@ -9881,6 +9887,10 @@ test.describe('authenticated task page', () => {
     await expect(page.getByTestId('project-closure-work-items-unavailable')).toBeVisible()
     await expect(rows).toHaveCount(1)
     await expect(rows).toContainText('保存した行')
+    // While access is lost the saved row stays locked under the shared notice.
+    await expect(savedSelect).toHaveValue('left-open')
+    await expect(savedSelect).toBeDisabled()
+    await expect(savedRow.getByTestId('project-closure-unfinished-locked')).toHaveCount(0)
     // With a saved retrospective too, the hidden decision holds the close.
     await expect(page.getByTestId('project-closure-hidden-decision')).toBeVisible()
     await expect(page.getByTestId('project-closure-close')).toBeDisabled()

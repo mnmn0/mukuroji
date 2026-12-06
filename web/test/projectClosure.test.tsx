@@ -121,6 +121,18 @@ describe('retrospective form', () => {
     const changedRow = { ...edited, unfinished: edited.unfinished.map((row) => ({ ...row, disposition: 'cancelled' as const, destinationProjectId: '' })) }
     expect(keepLockedUnfinished(changedRow, saved, new Set(['open']))).toEqual(edited)
     expect(keepLockedUnfinished(changedRow, saved, new Set())).toBe(changedRow)
+    // An edit made before the Work Items became unreadable is held back: the shown form and the
+    // save keep the saved decision, the stored form keeps the edit, and closing waits for it.
+    const shown = keepLockedUnfinished(mergeUnfinishedWorkItems(changedRow, undefined, saved), saved, new Set(['open']))
+    expect(createRetrospectiveInput(shown, false).unfinishedWorkItems).toEqual([
+      { workItemId: 'open', disposition: 'moved', destinationProjectId: 'next' },
+    ])
+    expect(hasHiddenDecision(changedRow, shown)).toBe(true)
+    const afterSummaryEdit = keepHiddenUnfinished(changedRow, shown, { ...shown, summary: 'Edited again' })
+    expect(afterSummaryEdit.summary).toBe('Edited again')
+    expect(afterSummaryEdit.unfinished).toEqual(changedRow.unfinished)
+    // Discarding keeps the shown form, so nothing is held back any more.
+    expect(hasHiddenDecision(shown, shown)).toBe(false)
   })
 
   test('adds Work Items that load later without dropping edits, and counts those over the limit', () => {

@@ -156,19 +156,19 @@ export function ProjectClosureContainer(props: ProjectClosureContainerProps) {
   ))
   // Work Items that load or change after the form was built (a reload) are reconciled here, so
   // edits in progress stay; the changed rows count as unsaved changes until the next save.
-  // A saved row whose Work Item left the Project keeps its saved decision, because the server
+  // A saved row whose Work Item left the Project shows its saved decision, because the server
   // refuses a change to it.
-  const movedOutUnfinishedIds = findMovedOutUnfinished(baseline.retrospective, props.workItems)
+  // While the Work Items cannot be read, no row can be checked against the Project either, so
+  // every row shown is locked the same way. Only saved rows are shown then. An edit made earlier on
+  // a locked row is held back (not shown or saved) and closing waits for it, as for a hidden row.
+  const lockedUnfinishedIds = props.workItems === undefined
+    ? new Set((baseline.retrospective?.unfinishedWorkItems ?? []).map((item) => item.workItemId))
+    : findMovedOutUnfinished(baseline.retrospective, props.workItems)
   const form = keepLockedUnfinished(
     mergeUnfinishedWorkItems(storedForm, props.workItems, baseline.retrospective),
     baseline.retrospective,
-    movedOutUnfinishedIds,
+    lockedUnfinishedIds,
   )
-  // While the Work Items cannot be read, no row can be checked against the Project, so every row
-  // shown waits for the next read; decisions already entered are kept as they are.
-  const lockedUnfinishedIds = props.workItems === undefined
-    ? new Set(form.unfinished.map((row) => row.workItemId))
-    : movedOutUnfinishedIds
   const [charterRevision, setCharterRevision] = useState(props.initialCharterRevision)
   const [isBusy, setIsBusy] = useState(false)
   const [message, setMessage] = useState<ProjectClosureMessage>()
