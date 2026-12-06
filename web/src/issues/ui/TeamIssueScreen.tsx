@@ -1,4 +1,4 @@
-import { describeWorkflowRuleRejection } from '../model/workflowRuleErrors'
+import { describeWorkflowRuleRejection, isCompletionGateRejection } from '../model/workflowRuleErrors'
 import type {
   TeamTaskViewScope,
   WorkItemActionContext,
@@ -148,6 +148,7 @@ import { useWorkItemCreateTemplates } from '../../automation/queries/useWorkItem
 import { WORK_ITEM_BASELINE_END_DELAY_COLUMN } from '../../work-items/model/workItemScheduleBaselines'
 import { createWorkItemCreateSessionDraftKey } from '../../work-items/model/workItemCreateSessionDraft'
 import { hasPendingSessionDraft } from '../../auth/useSessionDraft'
+import type { WorkItemPageReveal } from './WorkItemPage'
 
 /** Message shown when a hierarchy move cannot be made. */
 const outlineMoveBlockMessageKeys = {
@@ -282,7 +283,8 @@ export function TeamIssueScreen({
     () => listWorkItemTemplatesForTeam(createTemplates.templates, teamId),
     [createTemplates.templates, teamId],
   )
-  const [detailUpdateError, setDetailUpdateError] = useState<readonly [string, string] | undefined>()
+  // Key of the Work Item, message, and the page part that needs attention (such as Criteria for a completion Gate rejection).
+  const [detailUpdateError, setDetailUpdateError] = useState<readonly [string, string, WorkItemPageReveal?] | undefined>()
   const [taskViewSelection, setTaskViewSelection] = useState<TaskViewSelectionState>(
     createTaskViewSelectionState,
   )
@@ -439,6 +441,9 @@ export function TeamIssueScreen({
     : undefined
   const detailErrorMessageLocal = detailUpdateError && detailUpdateError[0] === selectedIssueUpdateErrorKey
     ? detailUpdateError[1]
+    : undefined
+  const detailErrorRevealLocal = detailUpdateError && detailUpdateError[0] === selectedIssueUpdateErrorKey
+    ? detailUpdateError[2]
     : undefined
 
   /** Dismisses the Team create form without completing another invocation. */
@@ -908,7 +913,10 @@ export function TeamIssueScreen({
     }
     selectedIssueIdRef.current = issue.id
     onSelectIssueRef.current?.(issue.id)
-    if (controlSelector) focusTeamIssueDetailControl(controlSelector)
+    if (controlSelector) {
+      const targetIssueId = issue.id
+      focusTeamIssueDetailControl(controlSelector, () => selectedIssueIdRef.current === targetIssueId)
+    }
     return completion ?? createSucceededTaskActionResult(context.actionId, target)
   }, [clearSelectedIssueIfAllowed, onBeforeSelectIssue, t, taskActionCompletion, teamActionDisabledReasons.unavailable, visibleIssues])
 
@@ -1330,6 +1338,7 @@ export function TeamIssueScreen({
         setDetailUpdateError([
           selectedIssueUpdateErrorKey,
           error instanceof Error ? error.message : t('issues.error.update'),
+          isCompletionGateRejection(error) ? { view: 'criteria', source: {} } : undefined,
         ])
       }
     }
@@ -1726,6 +1735,7 @@ export function TeamIssueScreen({
       configuration={configuration}
       currentWorkspaceMemberKey={currentWorkspaceMemberKey}
       detailErrorMessage={detailErrorMessage ?? detailErrorMessageLocal}
+      detailErrorReveal={detailErrorMessage ? undefined : detailErrorRevealLocal}
       externalLinksAccessToken={externalLinksAccessToken}
       focusedCommentId={focusedCommentId}
       focusedRootCommentId={focusedRootCommentId}
@@ -1831,6 +1841,16 @@ export function TeamIssueScreen({
                 {configurationErrorMessage}
               </p>
             ) : null}
+            {/* The list under the page is hidden, so a failed action such as Duplicate reports here. */}
+            {taskActionErrorMessage ? (
+              <p
+                className="mx-[clamp(16px,3vw,34px)] mt-5 rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm font-bold text-fg-red-700"
+                data-testid="work-item-page-action-error"
+                role="alert"
+              >
+                {taskActionErrorMessage}
+              </p>
+            ) : null}
             {issueErrorMessage ? (
               <div className="grid gap-3 px-[clamp(16px,3vw,34px)] pt-5">
                 {/* Without the list, a failed read must not read as a missing Work Item. */}
@@ -1911,7 +1931,7 @@ export function TeamIssueScreen({
                   </p>
                 ) : null}
                 {isWorkItemPage ? null : renderScheduleAlerts()}
-                {taskActionErrorMessage ? (
+                {taskActionErrorMessage && !isWorkItemPage ? (
                   <p
                     className="mt-5 rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm font-bold text-fg-red-700"
                     role="alert"
@@ -2093,6 +2113,9 @@ export function TeamIssueScreen({
   )
 }
 
+/** Sequence number of the latest detail control focus request; older requests stop at their next frame. */
+let detailControlFocusRequest = 0
+
 /**
  * Focuses and reveals a control after React commits a selected Team Issue detail update.
  *
@@ -2100,12 +2123,23 @@ export function TeamIssueScreen({
  * at phone width the page also hides all but one part, so the control's part is shown first. Each
  * frame checks the control again until it is shown and focused, or the time runs out.
  *
+ * A newer focus request, or a move to another Work Item, ends the earlier one, so a slow retry never
+ * focuses a control of a Work Item opened after it.
+ *
  * @param selector - Selector scoped to the active Team Issue detail pane.
+ * @param isTargetShown - Tells whether the Work Item the request was made for is still the one shown.
  * @param deadline - `performance.now()` time after which the reveal gives up.
+ * @param request - Sequence number of this request; a newer one replaces it.
  * @returns Nothing.
  */
-function focusTeamIssueDetailControl(selector: string, deadline = performance.now() + 3000): void {
+function focusTeamIssueDetailControl(
+  selector: string,
+  isTargetShown: () => boolean,
+  deadline = performance.now() + 3000,
+  request = ++detailControlFocusRequest,
+): void {
   requestAnimationFrame(() => {
+    if (request !== detailControlFocusRequest || !isTargetShown()) return
     const detailPane = document.querySelector<HTMLElement>(
       '[data-testid="team-issue-detail-pane"]',
     )
@@ -2121,7 +2155,7 @@ function focusTeamIssueDetailControl(selector: string, deadline = performance.no
         : undefined
       if (partSwitch?.getAttribute('aria-pressed') !== 'true') partSwitch?.click()
     }
-    if (performance.now() < deadline) focusTeamIssueDetailControl(selector, deadline)
+    if (performance.now() < deadline) focusTeamIssueDetailControl(selector, isTargetShown, deadline, request)
   })
 }
 

@@ -16,6 +16,7 @@ import {
   Fragment,
   type FormEvent,
   useCallback,
+  useMemo,
   useRef,
   useState,
   useId,
@@ -137,6 +138,7 @@ export function IssueDetailPane({
   configuration,
   currentWorkspaceMemberKey,
   detailErrorMessage,
+  detailErrorReveal,
   externalLinksAccessToken,
   focusedCommentId,
   focusedRootCommentId,
@@ -184,6 +186,8 @@ export function IssueDetailPane({
   configuration?: WorkItemConfiguration
   currentWorkspaceMemberKey?: string
   detailErrorMessage?: string
+  /** Page part that the detail mutation error points to, such as Criteria for a completion Gate rejection. */
+  detailErrorReveal?: WorkItemPageReveal
   externalLinksAccessToken?: string
   focusedCommentId?: string
   focusedRootCommentId?: string
@@ -254,6 +258,7 @@ export function IssueDetailPane({
       configuration={configuration}
       currentWorkspaceMemberKey={currentWorkspaceMemberKey}
       detailErrorMessage={detailErrorMessage}
+      detailErrorReveal={detailErrorReveal}
       externalLinksAccessToken={externalLinksAccessToken}
       focusedCommentId={focusedCommentId}
       focusedRootCommentId={focusedRootCommentId}
@@ -300,6 +305,7 @@ function IssueDetailContent({
   configuration,
   currentWorkspaceMemberKey,
   detailErrorMessage,
+  detailErrorReveal,
   externalLinksAccessToken,
   focusedCommentId,
   focusedRootCommentId,
@@ -356,6 +362,8 @@ function IssueDetailContent({
   currentWorkspaceMemberKey?: string
   /** Detail mutation error の表示文言です。 */
   detailErrorMessage?: string
+  /** Detail mutation error が指す Work Item ページの部分です(完了 Gate の拒否なら条件)。 */
+  detailErrorReveal?: WorkItemPageReveal
   /** External link management API の Bearer token です。 */
   externalLinksAccessToken?: string
   /** notification deep link から focus する comment ID です。 */
@@ -501,6 +509,11 @@ function IssueDetailContent({
   const [fieldErrors, setFieldErrors] = useState<Readonly<Record<string, string | undefined>>>({})
   // Part of the page that holds the editor the latest failed save stopped at; a new object each time.
   const [saveFailureReveal, setSaveFailureReveal] = useState<WorkItemPageReveal>()
+  // One request per focused comment, so a notification link opens the timeline once at phone width.
+  const focusedCommentReveal = useMemo<WorkItemPageReveal | undefined>(
+    () => focusedCommentId ? { view: 'timeline', source: { focusedCommentId } } : undefined,
+    [focusedCommentId],
+  )
   const currentWorkItemTypeId = issue.workItemTypeId ?? DEFAULT_WORK_ITEM_TYPE_ID
   const workItemTypes = resolveWorkItemTypes(configuration)
   const typeChangeRequestSequenceRef = useRef(0)
@@ -1476,8 +1489,8 @@ function IssueDetailContent({
   )
 
   /**
-   * Lists the page parts that need the person: where the latest failed save stopped, and a decision
-   * drafted from a related document.
+   * Lists the page parts that need the person: where the latest failed save stopped, a comment a
+   * notification points to, and a decision drafted from a related document.
    *
    * @returns Reveal requests for the page.
    */
@@ -1485,6 +1498,8 @@ function IssueDetailContent({
     const contextDraft = documentContextPromotion.documentContextDraft
     return [
       ...(saveFailureReveal ? [saveFailureReveal] : []),
+      ...(detailErrorReveal ? [detailErrorReveal] : []),
+      ...(focusedCommentReveal ? [focusedCommentReveal] : []),
       ...(contextDraft ? [{ view: 'timeline', source: contextDraft } satisfies WorkItemPageReveal] : []),
     ]
   }
@@ -1535,7 +1550,7 @@ function IssueDetailContent({
       groups.push({ id: 'relations', content: renderDetailSection('relations') })
     }
     // Files, links, and documents all read through the artifacts controller or the session.
-    if (detailSectionOrder.includes('files') && (artifacts || accessToken)) {
+    if (detailSectionOrder.includes('files') && (artifacts || accessToken || externalLinksAccessToken)) {
       groups.push({ id: 'files', content: renderDetailSection('files') })
     }
     groups.push({

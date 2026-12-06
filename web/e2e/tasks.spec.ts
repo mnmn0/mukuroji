@@ -10348,6 +10348,86 @@ test.describe('authenticated task page', () => {
     await expect(preview.getByRole('checkbox', { name: 'legacy-field' })).toBeVisible()
   })
 
+  test('Work Item ページで複製の作成に失敗したら、ページに理由を出す', async ({ page }) => {
+    await page.route(/\/api\/teams\/core-team\/issues$/u, async (route) => {
+      if (route.request().method() !== 'POST') {
+        await route.fallback()
+        return
+      }
+      await route.fulfill({ status: 503, json: { code: 'Unavailable', message: 'Unavailable.' } })
+    })
+    await page.goto('/teams/core-team/issues?issueId=seo-research')
+    await page.getByTestId('team-issue-duplicate').click()
+    const form = page.getByTestId('create-issue-form')
+    const createRequest = page.waitForRequest((request) =>
+      request.method() === 'POST' && new URL(request.url()).pathname === '/api/teams/core-team/issues')
+    await form.locator('select[name="assigneeUserId"]').selectOption('sato@example.com')
+    await form.getByRole('button', { name: 'Issue を作成' }).click()
+    await createRequest
+
+    // The list under the page is hidden, so the failure has to show on the page itself.
+    await expect(page.getByTestId('work-item-page-action-error')).toBeVisible()
+  })
+
+  test('スマホ幅の Work Item ページは完了 Gate に止められた保存で条件を開く', async ({ page }) => {
+    await page.route(/\/api\/teams\/core-team\/issues\/wireframe$/u, async (route) => {
+      if (route.request().method() !== 'PATCH') {
+        await route.fallback()
+        return
+      }
+      await route.fulfill({
+        status: 409,
+        json: { code: 'WorkItemCompletionGateNotSatisfied', message: 'Completion gate is not satisfied.' },
+      })
+    })
+    await page.setViewportSize({ width: 390, height: 844 })
+    await page.goto('/teams/core-team/issues?issueId=wireframe')
+    const views = page.getByRole('group', { name: '表示する内容' })
+    await expect(views.getByRole('button', { name: '時系列' })).toHaveAttribute('aria-pressed', 'true')
+    await page.getByRole('button', { name: '変更を保存' }).click()
+
+    await expect(views.getByRole('button', { name: '条件' })).toHaveAttribute('aria-pressed', 'true')
+  })
+
+  test('スマホ幅の Work Item ページは通知のコメントへ移ると時系列を開く', async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 })
+    await page.goto('/teams/core-team/issues?issueId=wireframe')
+    const views = page.getByRole('group', { name: '表示する内容' })
+    await views.getByRole('button', { name: '詳細' }).click()
+
+    // A notification link moves to a comment of the same Work Item without reloading the page.
+    await page.evaluate(() => {
+      window.history.pushState({}, '', '/teams/core-team/issues?issueId=wireframe&commentId=reply-1&rootCommentId=root-1')
+      window.dispatchEvent(new PopStateEvent('popstate'))
+    })
+    await expect(views.getByRole('button', { name: '時系列' })).toHaveAttribute('aria-pressed', 'true')
+  })
+
+  test('Work Item ページの右側の欄で依存関係の編集欄が欄からはみ出さない', async ({ page }) => {
+    const dependency = {
+      id: 'dependency-page-column',
+      predecessor: { teamId: 'core-team', workItemId: 'wireframe' },
+      successor: { teamId: 'core-team', workItemId: 'brand-guideline' },
+      type: 'finish-to-start',
+      lagDays: 1,
+      createdAt: '2026-06-01T00:00:00.000Z',
+      updatedAt: '2026-06-01T00:00:00.000Z',
+    } satisfies WorkItemScheduleDependency
+    await mockAuthenticatedTaskPage(page, referoTaskFixtures, undefined, {
+      workItemScheduleDependencies: [dependency],
+    })
+    await page.setViewportSize({ width: 1050, height: 900 })
+    await page.goto('/teams/core-team/issues?issueId=wireframe')
+    const aside = page.getByTestId('work-item-page-aside')
+    const row = aside.getByTestId(`work-item-dependency-${dependency.id}`)
+    await expect(row).toBeVisible()
+    const asideBox = await aside.boundingBox()
+    const formBox = await row.locator('form').first().boundingBox()
+    if (!asideBox || !formBox) throw new Error('Expected the aside and the dependency form to have boxes.')
+    // The 320px column stacks the fields, so the form ends inside it.
+    expect(formBox.x + formBox.width).toBeLessThanOrEqual(asideBox.x + asideBox.width + 1)
+  })
+
   test('ページで複製して直した下書きは一覧に戻っても消えない', async ({ page }) => {
     await page.goto('/teams/core-team/issues?issueId=seo-research')
     await page.getByTestId('team-issue-duplicate').click()
