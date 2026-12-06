@@ -105,15 +105,19 @@ export class SecretsManagerGoogleCalendarConfigSource implements GoogleCalendarC
   /**
    * Reads the OAuth client. A missing or malformed secret means Google Calendar cannot be connected.
    *
+   * @param deadline - Epoch milliseconds by which the read must finish, if any; the call is
+   * aborted then, or after the usual request timeout.
    * @returns The OAuth client, or `undefined` when there is none.
    * @throws Error when Secrets Manager cannot be read; the message names no secret.
    */
-  async read(): Promise<GoogleCalendarClientConfig | undefined> {
+  async read(deadline?: number): Promise<GoogleCalendarClientConfig | undefined> {
     const now = this.nowMs()
     if (this.cached && now - this.cached.readAt < SECRET_CACHE_MS) return this.cached.value
     let value: GoogleCalendarClientConfig | undefined
     try {
-      const response = await this.client.send(new GetSecretValueCommand({ SecretId: this.secretId }))
+      const timeout = deadline === undefined ? REQUEST_TIMEOUT_MS : Math.min(REQUEST_TIMEOUT_MS, deadline - now)
+      if (timeout <= 0) throw new Error('No time is left to read the Google Calendar secret.')
+      const response = await this.client.send(new GetSecretValueCommand({ SecretId: this.secretId }), { abortSignal: AbortSignal.timeout(timeout) })
       value = typeof response.SecretString === 'string' ? parseGoogleCalendarSecret(response.SecretString) : undefined
       if (!value) console.warn(JSON.stringify({ message: 'The Google Calendar secret is not valid JSON with the expected fields.' }))
     } catch (error) {

@@ -29,8 +29,12 @@ export type GoogleCalendarClientConfig = {
 
 /** Source of the OAuth client; `undefined` means members cannot connect Google Calendar. */
 export interface GoogleCalendarConfigSource {
-  /** Reads the OAuth client. */
-  read(): Promise<GoogleCalendarClientConfig | undefined>
+  /**
+   * Reads the OAuth client.
+   *
+   * @param deadline - Epoch milliseconds by which the read must finish, if any.
+   */
+  read(deadline?: number): Promise<GoogleCalendarClientConfig | undefined>
 }
 
 /** Encrypts a member's calendar credential, bound to the Workspace and member. */
@@ -457,7 +461,7 @@ export class GoogleCalendarTimeOffReader implements CalendarTimeOffSourceReader 
     if (!credential) return 'not-connected'
     let config: GoogleCalendarClientConfig | undefined
     try {
-      config = await this.config.read()
+      config = await this.config.read(window.deadline)
     } catch (error) {
       console.warn(JSON.stringify({ message: 'The Google Calendar secret cannot be read now.', error: error instanceof Error ? error.name : 'Unknown' }))
       return undefined

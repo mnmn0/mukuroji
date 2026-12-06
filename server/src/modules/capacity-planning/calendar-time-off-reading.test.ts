@@ -60,6 +60,22 @@ describe('mapOutlookCalendarEvent', () => {
     })?.span).toEqual({ kind: 'timed', startAt: '2026-08-03T01:00:00.000Z', endAt: '2026-08-03T03:30:00.000Z' })
   })
 
+  test('reads the dates of an all-day event in the time zone it was created in', () => {
+    // 3 August in Tonga (UTC+13) starts at 11:00 UTC on 2 August, which rounding alone reads as 2 August.
+    const tonga = { subject: '休暇', isAllDay: true, start: { dateTime: '2026-08-02T11:00:00.0000000' }, end: { dateTime: '2026-08-03T11:00:00.0000000' } }
+    expect(mapOutlookCalendarEvent({ ...tonga, id: 'tonga', originalStartTimeZone: 'Tonga Standard Time' })?.span)
+      .toEqual({ kind: 'all-day', fromDate: '2026-08-03', toDate: '2026-08-03' })
+    expect(mapOutlookCalendarEvent({ ...tonga, id: 'tonga-iana', originalStartTimeZone: 'Pacific/Tongatapu' })?.span)
+      .toEqual({ kind: 'all-day', fromDate: '2026-08-03', toDate: '2026-08-03' })
+    // A zone the runtime does not know falls back to rounding.
+    expect(mapOutlookCalendarEvent({ ...tonga, id: 'tonga-unknown', originalStartTimeZone: 'Nowhere Standard Time' })?.span)
+      .toEqual({ kind: 'all-day', fromDate: '2026-08-02', toDate: '2026-08-02' })
+    expect(mapOutlookCalendarEvent({
+      id: 'tokyo-windows', subject: '休暇', isAllDay: true, originalStartTimeZone: 'Tokyo Standard Time',
+      start: { dateTime: '2026-08-02T15:00:00.0000000' }, end: { dateTime: '2026-08-03T15:00:00.0000000' },
+    })?.span).toEqual({ kind: 'all-day', fromDate: '2026-08-03', toDate: '2026-08-03' })
+  })
+
   test('skips cancelled, ordinary, and malformed events', () => {
     const base = { subject: '休暇', isAllDay: false, start: { dateTime: '2026-08-03T01:00:00' }, end: { dateTime: '2026-08-03T02:00:00' } }
     expect(mapOutlookCalendarEvent({ ...base, id: 'o3', isCancelled: true })).toBeUndefined()
