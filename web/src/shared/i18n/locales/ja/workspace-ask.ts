@@ -1,6 +1,6 @@
 /** Japanese copy for the question screen (#829, ADR 0124). */
 export const workspaceAskMessages = {
-  'workspaceAsk.title': '聞く',
+  'workspaceAsk.title': '現状を調べる',
   'workspaceAsk.question.label': '質問',
   'workspaceAsk.question.placeholder': '例: MK-12 はいつ終わる？ / ログイン画面の不具合はどうなった？',
   'workspaceAsk.question.hint': 'Work Item key（MK-12 など）を書くと、その Work Item と、Slack で触れた発言や GitHub の PR を先に探します。',

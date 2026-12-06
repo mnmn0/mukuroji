@@ -1,32 +1,29 @@
-import { useMemo, useState } from 'react'
-import { useParams } from 'react-router'
-import type { CanonicalWorkItem, CapacityPlanningGranularity } from '@mukuroji/contracts'
-import { useWorkspaceWorkItems } from '../../issues/queries/useWorkItems'
+import { useMemo } from 'react'
+import { Link, useParams } from 'react-router'
 import type { ProjectDirectoryProject } from '../../projects/api'
 import { useWorkspaceProjectMembers } from '../../projects/queries/useProjectMembers'
-import { TeamMembersView } from '../../projects/ui/TeamMembersView'
 import { createTranslator } from '../../shared/i18n/i18n'
-import { getUniqueWorkspaceProjectIds } from '../../work-items/model/workspaceWorkItems'
-import { WorkspaceTaskLoadNotice } from '../../workspace/ui/WorkspaceDataNotices'
 import { WorkspaceRouteContent } from '../../workspace/ui/WorkspaceRoute'
 import { useWorkspaceRouteContext } from '../../workspace/ui/WorkspaceRouteProvider'
-import { useTeamWorkload } from '../../workload/queries/useTeamWorkload'
-import { useMoveWorkloadAssignment } from '../../workload/mutations/useMoveWorkloadAssignment'
+import { useWorkspaceCalendarSettings } from '../../workspace/queries/useWorkspaceCalendarSettings'
 import {
-  WorkloadPlanningControls,
-  type WorkloadPlanningMemberOption,
-} from '../../workload/ui/WorkloadPlanningControls'
-import { TeamWorkloadView } from '../../workload/ui/TeamWorkloadView'
+  createTeamCapacityOverview,
+  createTeamCapacityRange,
+  type CapacityDirectoryMember,
+} from '../../workload/model/teamCapacity'
+import { useTeamWorkload, WorkloadWeekStartChangedError } from '../../workload/queries/useTeamWorkload'
+import { useMoveWorkloadAssignment } from '../../workload/mutations/useMoveWorkloadAssignment'
+import { TeamCapacityView } from '../../workload/ui/TeamCapacityView'
+import { WorkloadPlanningControls } from '../../workload/ui/WorkloadPlanningControls'
 import { useTeamReminderSettings } from '../../notifications/mutations/useTeamReminderSettings'
 import { TeamReminderSettingsPanel } from '../../notifications/ui/TeamReminderSettingsPanel'
 import { useSlackDestination } from '../../notifications/mutations/useSlackDestination'
 import { SlackDestinationPanel } from '../../notifications/ui/SlackDestinationPanel'
 
 const emptyTeamProjects: ProjectDirectoryProject[] = []
-const emptyWorkspaceTasks: CanonicalWorkItem[] = []
 
 /**
- * Renders the URL-specific Team member directory route.
+ * Renders the Team member screen: six weeks of load, what changes it, and the roles that lack time.
  *
  * @returns Team member content rendered inside the shared Workspace shell.
  */
@@ -36,35 +33,27 @@ export function TeamMembersPage() {
   const t = useMemo(() => createTranslator(workspace.locale), [workspace.locale])
   const activeTeam = workspace.teams.find((team) => team.id === params.teamId)
   const projects = activeTeam?.projects ?? emptyTeamProjects
-  const teamWorkItemFilter = useMemo(
-    () => (activeTeam ? { teamId: activeTeam.id } : {}),
-    [activeTeam],
+  const canLoad = workspace.canLoadWorkspaceData && Boolean(activeTeam)
+  const projectMembers = useWorkspaceProjectMembers(workspace.accessToken, activeTeam?.id, projects, canLoad)
+  const calendar = useWorkspaceCalendarSettings(workspace.accessToken, canLoad)
+  // The server buckets weeks by the Workspace week start, so the columns wait for it; a failed read shows a retry.
+  const weekStartDay = calendar.settings?.weekStartDay
+  const today = formatDeviceDate(new Date())
+  const range = useMemo(
+    () => weekStartDay === undefined ? undefined : createTeamCapacityRange(today, weekStartDay),
+    [today, weekStartDay],
   )
-  const workItems = useWorkspaceWorkItems(
-    workspace.accessToken,
-    workspace.canLoadWorkspaceData && Boolean(activeTeam),
-    false,
-    teamWorkItemFilter,
-  )
-  const tasks = workItems.data ?? emptyWorkspaceTasks
-  const projectMembers = useWorkspaceProjectMembers(
-    workspace.accessToken,
-    activeTeam?.id,
-    projects,
-    workspace.canLoadWorkspaceData && Boolean(activeTeam),
-  )
-  const [granularity, setGranularity] = useState<CapacityPlanningGranularity>('day')
-  const workload = useTeamWorkload(
-    workspace.accessToken,
-    activeTeam?.id,
-    granularity,
-    workspace.canLoadWorkspaceData && Boolean(activeTeam),
-  )
-  const slackChannelOwner = useMemo(() => activeTeam ? { teamId: activeTeam.id } : undefined, [activeTeam])
-  const slackChannel = useSlackDestination(
-    workspace.canLoadWorkspaceData ? workspace.accessToken : undefined,
-    slackChannelOwner,
-    workspace.locale,
+  const workload = useTeamWorkload(workspace.accessToken, activeTeam?.id, range, weekStartDay, canLoad)
+  const directoryMembers = useMemo<CapacityDirectoryMember[]>(() => {
+    const members = new Map<string, CapacityDirectoryMember>()
+    for (const { member } of projectMembers.data?.members ?? []) {
+      if (member.enabled !== false && !members.has(member.id)) members.set(member.id, { id: member.id, name: member.name ?? member.email })
+    }
+    return [...members.values()]
+  }, [projectMembers.data?.members])
+  const overview = useMemo(
+    () => workload.data ? createTeamCapacityOverview(workload.data, directoryMembers) : undefined,
+    [directoryMembers, workload.data],
   )
   const assignmentMutation = useMoveWorkloadAssignment({
     accessToken: workspace.accessToken,
@@ -72,85 +61,66 @@ export function TeamMembersPage() {
     snapshot: workload.data,
     teamId: activeTeam?.id,
   })
-  const workloadMembers = useMemo<WorkloadPlanningMemberOption[]>(() => {
-    const members = new Map<string, WorkloadPlanningMemberOption>()
-    for (const access of projectMembers.data?.members ?? []) {
-      const member = access.member
-      if (!members.has(member.id)) {
-        members.set(member.id, {
-          id: member.id,
-          name: member.name ?? member.email ?? member.id,
-          email: member.email,
-        })
-      }
-    }
-    return [...members.values()]
-  }, [projectMembers.data?.members])
-  const workloadProjects = useMemo(
-    () => projects.map((project) => ({ id: project.id, name: project.name })),
-    [projects],
+  const slackChannelOwner = useMemo(() => activeTeam ? { teamId: activeTeam.id } : undefined, [activeTeam])
+  const slackChannel = useSlackDestination(
+    workspace.canLoadWorkspaceData ? workspace.accessToken : undefined,
+    slackChannelOwner,
+    workspace.locale,
   )
-  const reminderSettings = useTeamReminderSettings(
-    workspace.accessToken,
-    activeTeam?.id,
-    workspace.canLoadWorkspaceData && Boolean(activeTeam),
-  )
-  const failedProjectCount = workItems.error
-    ? getUniqueWorkspaceProjectIds(workspace.teams).length
-    : 0
+  const reminderSettings = useTeamReminderSettings(workspace.accessToken, activeTeam?.id, canLoad)
 
   return (
     <WorkspaceRouteContent
-      isLoading={Boolean(workItems.key && workItems.isLoading)}
       sessionErrors={[
-        workItems.error,
         projectMembers.error,
         ...(projectMembers.data?.errors ?? []),
         workload.error,
+        calendar.error,
         ...reminderSettings.sessionErrors,
       ]}
     >
-      <div className="grid gap-5 px-[clamp(20px,3vw,34px)] py-5">
-        <WorkspaceTaskLoadNotice
-          error={workItems.error}
-          failedProjectCount={failedProjectCount}
+      <div className="grid gap-6 px-[clamp(16px,3vw,34px)] py-5">
+        <TeamCapacityView
+          canManage={workload.data?.viewer?.canManage !== false}
+          directoryFailedCount={projectMembers.error ? projects.length : projectMembers.data?.failedProjectIds.length ?? 0}
+          error={calendar.error ?? workload.error}
+          weekStartChanged={!calendar.error && workload.error instanceof WorkloadWeekStartChangedError}
+          isLoading={Boolean(workload.key && workload.isLoading) || (!range && !calendar.error)}
+          isMutationPending={assignmentMutation.isPending}
+          locale={workspace.locale}
+          mutationError={assignmentMutation.error}
+          overview={overview}
+          redactedAssignmentCount={workload.data?.redactedAssignmentCount ?? 0}
           t={t}
-        />
-        <TeamMembersView
-          isTeamProjectMembersLoading={Boolean(
-            projectMembers.key && projectMembers.isLoading,
-          )}
-          onSelectProject={workspace.onSelectProject}
-          t={t}
-          tasks={tasks}
-          team={activeTeam}
-          teamProjectMembers={projectMembers.data?.members ?? []}
-          teamProjectMembersFailedProjectIds={projectMembers.data?.failedProjectIds ?? []}
-        />
-        <WorkloadPlanningControls
-          accessToken={workspace.accessToken}
-          members={workloadMembers}
-          onSaved={async () => {
-            await workload.mutate()
-          }}
-          projects={workloadProjects}
-          snapshot={workload.data}
-          t={t}
-          teamId={activeTeam?.id}
-        />
-        <TeamWorkloadView
-          crossTeamPath="/workload"
-          error={workload.error ?? assignmentMutation.error}
-          granularity={granularity}
-          isLoading={Boolean(workload.key && workload.isLoading)}
-          isAssignmentMutationPending={assignmentMutation.isPending}
-          onGranularityChange={setGranularity}
-          onMoveAssignment={assignmentMutation.move}
           onChangeAssignmentStatus={assignmentMutation.setStatus}
-          onRetry={() => { void workload.mutate() }}
-          snapshot={workload.data}
-          t={t}
+          onMoveAssignment={assignmentMutation.move}
+          onRetryDirectory={() => { void projectMembers.mutate() }}
+          onRetry={() => {
+            // A snapshot on another week start means the setting changed, so the settings are read again too.
+            if (calendar.error || workload.error instanceof WorkloadWeekStartChangedError) calendar.retry()
+            if (!calendar.error) void workload.mutate()
+          }}
         />
+        <Link
+          className="mx-auto flex min-h-11 w-full max-w-[1120px] items-center text-app-body font-semibold text-[var(--workbench-primary-text)] underline"
+          to="/workload"
+        >
+          {t('workload.crossTeam.link')}
+        </Link>
+        <details className="mx-auto w-full max-w-[1120px]" data-testid="team-capacity-edit">
+          <summary className="flex min-h-11 cursor-pointer items-center text-app-body font-semibold text-[var(--workbench-text)]">
+            {t('workload.team.edit')}
+          </summary>
+          <WorkloadPlanningControls
+            accessToken={workspace.accessToken}
+            members={directoryMembers}
+            projects={projects.map((project) => ({ id: project.id, name: project.name }))}
+            snapshot={workload.data}
+            t={t}
+            teamId={activeTeam?.id}
+            onSaved={async () => { await workload.mutate() }}
+          />
+        </details>
         {activeTeam && !reminderSettings.isUnavailable
           ? <TeamReminderSettingsPanel controller={reminderSettings} t={t} />
           : null}
@@ -158,4 +128,14 @@ export function TeamMembersPage() {
       </div>
     </WorkspaceRouteContent>
   )
+}
+
+/**
+ * Formats the device's local date.
+ *
+ * @param date - Moment to format.
+ * @returns Local `YYYY-MM-DD` date.
+ */
+function formatDeviceDate(date: Date): string {
+  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`
 }

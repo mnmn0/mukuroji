@@ -26,6 +26,8 @@ export type ListTimeEntriesInput = {
   userId?: string
   /** Lifecycle state to keep. */
   status?: TimeEntryStatus
+  /** Work Item whose entries are read. */
+  workItemId?: string
 }
 
 /** Fields of a manual time entry. */
@@ -39,6 +41,20 @@ export type TimeEntryDraftInput = {
   /** Optional explanation; an empty string clears it on update. */
   description: string
   /** Whether the interval is chargeable. */
+  billable: boolean
+}
+
+/** Fields of time on a Work Item entered as a date and minutes, without times of day. */
+export type WorkItemDayTimeEntryInput = {
+  /** Canonical Work Item the time was spent on. */
+  workItemId: string
+  /** Local work date as `YYYY-MM-DD`. */
+  date: string
+  /** Worked minutes within the date. */
+  minutes: number
+  /** IANA timezone that defines the local date. */
+  timeZone: string
+  /** Whether the time is chargeable. */
   billable: boolean
 }
 
@@ -146,6 +162,7 @@ async function listTimeEntryPage(
   const query = new URLSearchParams({ from: input.from, to: input.to, limit: String(timeEntryPageSize) })
   if (input.userId) query.set('userId', input.userId)
   if (input.status) query.set('status', input.status)
+  if (input.workItemId) query.set('workItemId', input.workItemId)
   const data = await requestTimeTrackingJson(
     createTeamTimeTrackingUrl(teamId, `/time-entries?${query.toString()}`),
     accessToken,
@@ -179,6 +196,36 @@ export async function createTimeEntry(
       startAt: input.startAt,
       endAt: input.endAt,
       ...(description ? { description } : {}),
+      billable: input.billable,
+    }),
+  })
+  return readSavedEntryEnvelope(data, 'Time entry creation')
+}
+
+/**
+ * Records time on a Work Item as a draft of a date and minutes, which the server stores from
+ * local midnight and marks `durationOnly`.
+ *
+ * @param accessToken - Bearer token of the signed-in member.
+ * @param teamId - Team that owns the Work Item.
+ * @param input - Work Item, date, minutes, and timezone.
+ * @param context - Mutation identity shared by retries.
+ * @returns Created draft and the Team checks it broke.
+ */
+export async function createWorkItemDayTimeEntry(
+  accessToken: string,
+  teamId: string,
+  input: WorkItemDayTimeEntryInput,
+  context: MutationRequestContext,
+): Promise<SavedTimeEntry> {
+  const data = await requestTimeTrackingJson(createTeamTimeTrackingUrl(teamId, '/time-entries'), accessToken, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', ...createMutationHeaders(context) },
+    body: JSON.stringify({
+      workItemId: input.workItemId,
+      date: input.date,
+      minutes: input.minutes,
+      timeZone: input.timeZone,
       billable: input.billable,
     }),
   })

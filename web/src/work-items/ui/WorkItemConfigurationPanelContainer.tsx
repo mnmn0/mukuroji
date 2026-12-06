@@ -31,6 +31,8 @@ export type WorkItemConfigurationPanelContainerProps = {
   locale: Locale
   /** Teams available in the scope selector. */
   teams: readonly ProjectDirectoryTeam[]
+  /** Called after a save is stored, so other panels that read the configuration can refresh. */
+  onSaved?: () => void
 }
 
 /**
@@ -45,6 +47,7 @@ export function WorkItemConfigurationPanelContainer({
   canMutateTeamConfiguration,
   locale,
   teams,
+  onSaved,
 }: WorkItemConfigurationPanelContainerProps) {
   const t = useMemo(() => createTranslator(locale), [locale])
   const mutationRequestRunner = useRef(createMutationRequestRunner()).current
@@ -108,6 +111,7 @@ export function WorkItemConfigurationPanelContainer({
     )
 
     await mutate(saved, { revalidate: false })
+    onSaved?.()
   }
 
   return (

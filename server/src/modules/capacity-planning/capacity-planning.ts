@@ -19,12 +19,14 @@ import type {
   WorkloadCell,
   WorkloadCellStatus,
   WorkloadContributorShare,
+  WorkloadAbsence,
   WorkloadHoliday,
   WorkloadMemberProfile,
   WorkloadMemberSummary,
   WorkloadSnapshot,
   WorkloadSnapshotViewer,
   WorkloadTimeOffDay,
+  WorkloadUnassignedRequestCell,
   WorkingSchedule,
   WorkItemScheduleCalendarPolicy,
   WorkspaceWorkloadCell,
@@ -410,6 +412,16 @@ export function buildWorkloadSnapshot(
     !input.canViewConfidential &&
     assignment.memberId !== input.viewerMemberId
   ).length
+  // Every active assignment counts, visible or not, matching how request status is derived.
+  const activeAssignmentsByRequestId = new Map<string, ResourceAssignment[]>()
+  for (const assignment of state.assignments) {
+    if (!assignment.requestId || assignment.status === 'canceled') continue
+    activeAssignmentsByRequestId.set(assignment.requestId, [
+      ...(activeAssignmentsByRequestId.get(assignment.requestId) ?? []),
+      assignment,
+    ])
+  }
+  const snapshotDates = new Set(listCalendarDates(fromDate, toDate))
   const redactedRequestCount = state.requests.filter((request) =>
     isProjectVisible(request.projectId) && request.confidential && !input.canViewConfidential
   ).length
@@ -477,6 +489,7 @@ export function buildWorkloadSnapshot(
     fromDate,
     toDate,
     granularity: input.granularity,
+    weekStartDay: input.weekStartDay ?? DEFAULT_WORKSPACE_CALENDAR_SETTINGS.weekStartDay,
     members,
     requests: visibleRequests.map(clone),
     assignments: visibleAssignments.map(clone),
@@ -484,6 +497,16 @@ export function buildWorkloadSnapshot(
     redactedAssignmentCount,
     ...(input.workspaceTotalsUnavailable ? { workspaceTotalsUnavailable: true } : {}),
     redactedRequestCount,
+    unassignedRequestCells: Object.fromEntries(visibleRequests.map((request) => [
+      request.id,
+      calculateUnassignedRequestCells(
+        request,
+        activeAssignmentsByRequestId.get(request.id) ?? [],
+        snapshotDates,
+        input.granularity,
+        input.weekStartDay ?? DEFAULT_WORKSPACE_CALENDAR_SETTINGS.weekStartDay,
+      ),
+    ])),
     revision: state.revision,
     generatedAt,
     ...(input.viewer ? { viewer: { ...input.viewer } } : {}),
@@ -1593,6 +1616,7 @@ function calculateMemberSummary(
       remainingEffortMinutes: 0,
     })
   }
+  const tentativeMinutesByAssignment = new Map<string, Map<string, number>>()
   for (const assignment of assignments) {
     const assignmentDates = listCalendarDates(assignment.fromDate, assignment.toDate)
     if (!assignmentDates.some((date) => daily.has(date))) continue
@@ -1600,6 +1624,10 @@ function calculateMemberSummary(
     distributeMinutes(daily, distributionDates, assignment.allocationMinutes, 'allocatedMinutes')
     if (assignment.status === 'tentative') {
       distributeMinutes(daily, distributionDates, assignment.allocationMinutes, 'tentativeAllocatedMinutes')
+      tentativeMinutesByAssignment.set(
+        assignment.id,
+        distributeMinutesOverDates(distributionDates, assignment.allocationMinutes, daily),
+      )
     }
     distributeMinutes(daily, distributionDates, assignment.plannedEffortMinutes, 'plannedEffortMinutes')
     const remaining = assignment.workItemId
@@ -1608,6 +1636,15 @@ function calculateMemberSummary(
     distributeMinutes(daily, distributionDates, remaining, 'remainingEffortMinutes')
   }
   const cells = aggregateCells(daily, granularity, weekStartDay)
+  const cellIndexByFromDate = new Map(cells.map((cell, index) => [cell.fromDate, index]))
+  const tentativeAssignmentCells = Object.fromEntries([...tentativeMinutesByAssignment].map(([id, byDate]) => {
+    const minutes = cells.map(() => 0)
+    for (const [date, value] of byDate) {
+      const index = cellIndexByFromDate.get(bucketFor(date, granularity, weekStartDay).fromDate)
+      if (index !== undefined) minutes[index] = (minutes[index] ?? 0) + value
+    }
+    return [id, minutes]
+  }))
   return {
     memberId: profile.memberId,
     ...(profile.displayName ? { displayName: profile.displayName } : {}),
@@ -1621,6 +1658,8 @@ function calculateMemberSummary(
     profileRevision: profile.revision,
     timeOff,
     cells,
+    tentativeAssignmentCells,
+    absences: listAbsences(profile, dates, timeOff),
     capacityMinutes: sum(cells, (cell) => cell.capacityMinutes),
     allocatedMinutes: sum(cells, (cell) => cell.allocatedMinutes),
     plannedEffortMinutes: sum(cells, (cell) => cell.plannedEffortMinutes),
@@ -1628,6 +1667,41 @@ function calculateMemberSummary(
     remainingEffortMinutes: sum(cells, (cell) => cell.remainingEffortMinutes),
     overloaded: cells.some((cell) => cell.status === 'over'),
   }
+}
+
+/**
+ * Joins a member's calendar time off into absences on the effective calendar. Days without working time,
+ * such as weekends and holidays, neither add minutes nor split an absence; a working day at work does.
+ *
+ * @param profile - Effective profile of the snapshot.
+ * @param dates - Snapshot dates in order.
+ * @param timeOff - Time off on working days of the snapshot, in date order.
+ * @returns Absences in date order.
+ */
+function listAbsences(
+  profile: WorkloadMemberProfile,
+  dates: readonly string[],
+  timeOff: readonly WorkloadTimeOffDay[],
+): WorkloadAbsence[] {
+  const minutesByDate = new Map(timeOff.map((day) => [day.date, day.minutes]))
+  const absences: WorkloadAbsence[] = []
+  let current: WorkloadAbsence | undefined
+  for (const date of dates) {
+    if (calculateScheduledMinutes(profile, date) === 0) continue
+    const minutes = minutesByDate.get(date) ?? 0
+    if (minutes <= 0) {
+      current = undefined
+      continue
+    }
+    if (!current) {
+      current = { fromDate: date, toDate: date, minutes: 0, days: [] }
+      absences.push(current)
+    }
+    current.toDate = date
+    current.minutes += minutes
+    current.days.push({ date, minutes })
+  }
+  return absences
 }
 
 /** Converts daily metrics into the requested day, week, or month buckets. */
@@ -1826,7 +1900,7 @@ function buildMemberWorkspaceDaily(
 function distributeMinutesOverDates(
   dates: readonly string[],
   minutes: number,
-  selected: ReadonlyMap<string, number>,
+  selected: { has(date: string): boolean },
 ): Map<string, number> {
   const result = new Map<string, number>()
   if (dates.length === 0 || minutes === 0) return result
@@ -1841,7 +1915,70 @@ function distributeMinutesOverDates(
 }
 
 /**
- * Adds a member's Workspace-wide capacity, allocation, and status to each Team view cell.
+ * Spreads whole minutes over dates so that every stretch of days gets its share rounded down and
+ * the total is kept, such as 120 minutes over 42 days giving 20 minutes to each 7 days.
+ *
+ * @param dates - Dates the minutes are spread over.
+ * @param minutes - Minutes to spread.
+ * @param selected - Selected dates; minutes on other dates are dropped.
+ * @returns Minutes per selected date that gets any.
+ */
+function spreadMinutesEvenly(
+  dates: readonly string[],
+  minutes: number,
+  selected: { has(date: string): boolean },
+): Map<string, number> {
+  const result = new Map<string, number>()
+  for (const [index, date] of dates.entries()) {
+    const value = Math.floor(minutes * (index + 1) / dates.length) - Math.floor(minutes * index / dates.length)
+    if (selected.has(date) && value > 0) result.set(date, value)
+  }
+  return result
+}
+
+/**
+ * Splits the minutes of a request that its active assignments do not cover yet over the snapshot buckets.
+ *
+ * The request's minutes are spread evenly over its calendar days and each assignment's minutes over
+ * its own calendar days, so the total is kept, equal stretches of days get the same minutes, and an
+ * assignment only covers the weeks it runs in. A bucket where the assignments cover more than the request asks for counts as zero and
+ * does not lower the other buckets.
+ *
+ * @param request - Visible request.
+ * @param assignments - Active assignments of the request, confidential ones included.
+ * @param selected - Dates of the snapshot; minutes on other dates are left out.
+ * @param granularity - Bucket size of the snapshot.
+ * @param weekStartDay - Day weekly buckets start on.
+ * @returns The buckets with uncovered minutes, in date order.
+ */
+function calculateUnassignedRequestCells(
+  request: ResourceRequest,
+  assignments: readonly ResourceAssignment[],
+  selected: ReadonlySet<string>,
+  granularity: CapacityPlanningGranularity,
+  weekStartDay: WorkspaceWeekStartDay,
+): WorkloadUnassignedRequestCell[] {
+  const balanceByBucket = new Map<string, WorkloadUnassignedRequestCell>()
+  /** Adds minutes per date to the bucket balances. */
+  const add = (minutesByDate: ReadonlyMap<string, number>, sign: number) => {
+    for (const [date, minutes] of minutesByDate) {
+      const bucket = bucketFor(date, granularity, weekStartDay)
+      const current = balanceByBucket.get(bucket.fromDate) ?? { ...bucket, minutes: 0 }
+      current.minutes += sign * minutes
+      balanceByBucket.set(bucket.fromDate, current)
+    }
+  }
+  add(spreadMinutesEvenly(listCalendarDates(request.fromDate, request.toDate), request.requestedMinutes, selected), 1)
+  for (const assignment of assignments) {
+    add(spreadMinutesEvenly(listCalendarDates(assignment.fromDate, assignment.toDate), assignment.allocationMinutes, selected), -1)
+  }
+  return [...balanceByBucket.values()]
+    .filter((cell) => cell.minutes > 0)
+    .sort((left, right) => left.fromDate.localeCompare(right.fromDate))
+}
+
+/**
+ * Adds a member's Workspace-wide capacity, allocation, tentative allocation, and status to each Team view cell.
  *
  * @param member - Team view row, changed in place.
  * @param daily - The member's Workspace-wide daily values.
@@ -1854,18 +1991,21 @@ function applyWorkspaceTotals(
   granularity: CapacityPlanningGranularity,
   weekStartDay: WorkspaceWeekStartDay,
 ): void {
-  const totals = new Map<string, { capacityMinutes: number; allocatedMinutes: number }>()
+  const totals = new Map<string, { capacityMinutes: number; allocatedMinutes: number; tentativeAllocatedMinutes: number }>()
+  const tentativeLoads = daily.loads.filter((load) => load.assignment.status === 'tentative')
   for (const [date, capacityMinutes] of daily.capacityByDate) {
     const bucket = bucketFor(date, granularity, weekStartDay).fromDate
-    const current = totals.get(bucket) ?? { capacityMinutes: 0, allocatedMinutes: 0 }
+    const current = totals.get(bucket) ?? { capacityMinutes: 0, allocatedMinutes: 0, tentativeAllocatedMinutes: 0 }
     current.capacityMinutes += capacityMinutes
     current.allocatedMinutes += sum(daily.loads, (load) => load.minutesByDate.get(date) ?? 0)
+    current.tentativeAllocatedMinutes += sum(tentativeLoads, (load) => load.minutesByDate.get(date) ?? 0)
     totals.set(bucket, current)
   }
   for (const cell of member.cells) {
-    const total = totals.get(cell.fromDate) ?? { capacityMinutes: 0, allocatedMinutes: 0 }
+    const total = totals.get(cell.fromDate) ?? { capacityMinutes: 0, allocatedMinutes: 0, tentativeAllocatedMinutes: 0 }
     cell.workspaceCapacityMinutes = total.capacityMinutes
     cell.workspaceAllocatedMinutes = total.allocatedMinutes
+    cell.workspaceTentativeAllocatedMinutes = total.tentativeAllocatedMinutes
     cell.workspaceStatus = calculateCellStatus(total.capacityMinutes, total.allocatedMinutes)
   }
   member.workspaceOverloaded = member.cells.some((cell) => cell.workspaceStatus === 'over')

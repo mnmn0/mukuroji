@@ -7,7 +7,7 @@ import {
   PUBLIC_API_OPENAPI_DOCUMENT,
   isAgentRunArtifactUrl,
 } from '@mukuroji/contracts'
-import { QueryCommand, TransactWriteCommand, type GetCommand, type UpdateCommand } from '@aws-sdk/lib-dynamodb'
+import { GetCommand, QueryCommand, TransactWriteCommand, type UpdateCommand } from '@aws-sdk/lib-dynamodb'
 import { DynamoDbAgentRunStore, type AgentRunDocumentClient } from './adapter-out/dynamodb/agent-run-store'
 import { InMemoryAgentRunStore } from './adapter-out/in-memory/agent-run-store'
 import { createActiveAgentRun, readStartAgentRunRequest, type StoredAgentRun } from './domain/agent-run'
@@ -348,18 +348,37 @@ describe('DynamoDB Agent Run reports', () => {
 })
 
 describe('DynamoDB Agent Run report lookup', () => {
+  test('reads the last report by its key without querying earlier reports', async () => {
+    const run = createRun()
+    const builder = new DynamoDbAgentRunStore(createClient().client, 'AgentRuns')
+    const item = builder.createReportItems(run, createReport(run), now)[2]?.Put?.Item
+    if (!item) throw new Error('The report put must carry an item.')
+    const reported = { ...run, reportCount: 1, lastReportAt: now.toISOString() }
+    const { client, commands } = createClient([{ Item: item }])
+    const report = await new DynamoDbAgentRunStore(client, 'AgentRuns').getRunReport(reported, 1)
+    expect(report).toMatchObject({ runId: run.runId, sequence: 1, workItemId: 'task-1' })
+    expect(commands).toHaveLength(1)
+    const get = commands[0]
+    if (!(get instanceof GetCommand)) throw new Error('The last report must be read by its key.')
+    expect(get.input).toMatchObject({
+      Key: { directoryTeamId: 'workspace-1#team#core', recordKey: item.recordKey },
+      ConsistentRead: true,
+    })
+  })
+
   test('reads one report of a run within the run\'s time range, paging past filtered pages', async () => {
     const run = createRun()
     const builder = new DynamoDbAgentRunStore(createClient().client, 'AgentRuns')
     const item = builder.createReportItems(run, createReport(run), now)[2]?.Put?.Item
     if (!item) throw new Error('The report put must carry an item.')
     const reported = { ...run, reportCount: 1, lastReportAt: now.toISOString() }
-    // The first page holds only other reports, so the lookup continues after it.
-    const { client, commands } = createClient([{ Items: [], LastEvaluatedKey: { recordKey: 'k' } }, { Items: [item] }])
+    // The key read finds nothing, and the first page holds only other reports, so the lookup continues after it.
+    const { client, commands } = createClient([{}, { Items: [], LastEvaluatedKey: { recordKey: 'k' } }, { Items: [item] }])
     const report = await new DynamoDbAgentRunStore(client, 'AgentRuns').getRunReport(reported, 1)
     expect(report).toMatchObject({ runId: run.runId, sequence: 1, workItemId: 'task-1' })
-    expect(commands).toHaveLength(2)
-    const query = commands[0]
+    expect(commands).toHaveLength(3)
+    expect(commands[0]).toBeInstanceOf(GetCommand)
+    const query = commands[1]
     if (!(query instanceof QueryCommand)) throw new Error('The report must be queried.')
     expect(query.input).toMatchObject({
       KeyConditionExpression: '#directoryTeamId = :partition AND #recordKey BETWEEN :from AND :to',
@@ -374,7 +393,7 @@ describe('DynamoDB Agent Run report lookup', () => {
       },
       ConsistentRead: true,
     })
-    expect(commands[1]?.input).toMatchObject({ ExclusiveStartKey: { recordKey: 'k' } })
+    expect(commands[2]?.input).toMatchObject({ ExclusiveStartKey: { recordKey: 'k' } })
   })
 
   test('reads nothing for a sequence the run never reported', async () => {
