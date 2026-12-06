@@ -151,4 +151,37 @@ describe('CalendarTimeOffRefresher', () => {
     ])
     expect((await service.getMine('workspace-1', 'member-2')).connections[1]).toMatchObject({ status: 'failed' })
   })
+
+  test('stops reading and drops a finished read when the member loses access during the run', async () => {
+    const now = () => new Date('2026-08-01T00:00:00.000Z')
+    const service = new MemberTimeOffService(new InMemoryMemberTimeOffRepository(), { now })
+    const reads: string[] = []
+    let active = true
+    const reader = (source: 'outlook-calendar' | 'google-calendar') => ({
+      source,
+      read: async (_workspaceId: string, member: { memberId: string }) => {
+        reads.push(`${source} ${member.memberId}`)
+        // Access ends while the first provider answers.
+        if (member.memberId === 'leaving') active = false
+        return {
+          status: 'connected' as const,
+          entries: [{
+            id: `${source}-1`, source, title: '休暇', detectedBy: 'keyword' as const,
+            span: { kind: 'all-day' as const, fromDate: '2026-08-03', toDate: '2026-08-03' },
+          }],
+        }
+      },
+    })
+    const refresher = new CalendarTimeOffRefresher([reader('outlook-calendar'), reader('google-calendar')], service, { now })
+
+    const result = await refresher.refreshMembers('workspace-1', [
+      { memberId: 'leaving', email: 'leaving@example.com' },
+      { memberId: 'staying', email: 'staying@example.com' },
+    ], { memberMayRead: async (member) => member.memberId === 'staying' || active })
+
+    expect(reads).toEqual(['outlook-calendar leaving', 'outlook-calendar staying', 'google-calendar staying'])
+    expect(result).toEqual({ read: 2, failed: 0, deferred: 0 })
+    expect((await service.getMine('workspace-1', 'leaving')).entries).toEqual([])
+    expect((await service.getMine('workspace-1', 'staying')).entries).toHaveLength(2)
+  })
 })

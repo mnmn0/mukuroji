@@ -27,6 +27,11 @@ export type CalendarTimeOffRefreshRunPorts = {
     /** When access ends, in ISO 8601. */
     accessExpiresAt?: string
   }>>
+  /**
+   * Reports whether a member still has access now: active and not past their expiry. Read again
+   * before each provider read and before each store, because access can end during the run.
+   */
+  isMemberActive(workspaceId: string, memberKey: string): Promise<boolean>
   /** Reads and stores members' calendars. */
   refresher: Pick<CalendarTimeOffRefresher, 'refreshMembers'>
   /** Reports whether the Workspace is active; a closing or closed Workspace is not read. */
@@ -42,7 +47,8 @@ export type CalendarTimeOffRefreshRunPorts = {
  *
  * Only the Workspace named by the Outlook app registration is read, only while it is active (checked
  * before each member, so a closure stops the run), and only its active members, stalest first until
- * the budget runs out. The run fails when every read failed, so a broken registration reaches the
+ * the budget runs out. A member's access is checked again before each calendar read and before its
+ * result is stored, so a member deactivated or expired during the run is not read or stored. The run fails when every read failed, so a broken registration reaches the
  * DLQ alarm.
  *
  * @param ports - Registration, members, refresher, and clock.
@@ -53,12 +59,15 @@ export function createCalendarTimeOffRefreshRun(ports: CalendarTimeOffRefreshRun
     const config = await ports.outlookConfig.read()
     if (!config || !await ports.isWorkspaceActive(config.workspaceId)) return { read: 0, failed: 0 }
     const now = ports.now().getTime()
-    const members = (await ports.listMembers(config.workspaceId)).filter((member) =>
-      member.status === 'active' && !(member.accessExpiresAt && Date.parse(member.accessExpiresAt) <= now))
+    const members = (await ports.listMembers(config.workspaceId)).filter((member) => isActiveAt(member, now))
     const result = await ports.refresher.refreshMembers(
       config.workspaceId,
       members.map((member) => ({ memberId: member.memberKey, email: member.email })),
-      { deadline: now + ports.budgetMs, canContinue: async () => await ports.isWorkspaceActive(config.workspaceId) },
+      {
+        deadline: now + ports.budgetMs,
+        canContinue: async () => await ports.isWorkspaceActive(config.workspaceId),
+        memberMayRead: async (member) => await ports.isMemberActive(config.workspaceId, member.memberId),
+      },
     )
     if (result.failed > 0 || result.deferred > 0) {
       console.warn(JSON.stringify({ message: 'Some calendar time-off reads failed or were left for the next run.', ...result }))
@@ -71,6 +80,19 @@ export function createCalendarTimeOffRefreshRun(ports: CalendarTimeOffRefreshRun
     }
     return { read: result.read, failed: result.failed }
   }
+}
+
+/**
+ * Reports whether a member has access at a time.
+ *
+ * @param member - Access state and expiry of the member.
+ * @param member.status - Access state.
+ * @param member.accessExpiresAt - When access ends, in ISO 8601.
+ * @param at - Time in epoch milliseconds.
+ * @returns Whether the member is active and not past their expiry.
+ */
+function isActiveAt(member: { status: string, accessExpiresAt?: string | undefined }, at: number): boolean {
+  return member.status === 'active' && !(member.accessExpiresAt && Date.parse(member.accessExpiresAt) <= at)
 }
 
 /**
@@ -98,6 +120,11 @@ export function createProductionCalendarTimeOffRefreshRun(
   return createCalendarTimeOffRefreshRun({
     outlookConfig,
     listMembers: async (workspaceId) => await workspaceAccess.listMembers(workspaceId),
+    isMemberActive: async (workspaceId, memberKey) => {
+      // A strongly consistent read, so a deactivation just made is seen.
+      const member = await workspaceAccess.getMember(workspaceId, memberKey)
+      return member !== undefined && isActiveAt(member, Date.now())
+    },
     refresher: new CalendarTimeOffRefresher([new MicrosoftGraphOutlookCalendarReader(outlookConfig)], timeOff),
     isWorkspaceActive: async (workspaceId) => {
       try {

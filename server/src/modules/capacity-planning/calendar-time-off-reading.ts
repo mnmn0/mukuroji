@@ -197,19 +197,22 @@ export class CalendarTimeOffRefresher {
    * @param workspaceId - Workspace of the member.
    * @param member - Member to read.
    * @param options - Milliseconds all provider calls may take together, such as within an API
-   * request, or an absolute deadline in epoch milliseconds.
+   * request, or an absolute deadline in epoch milliseconds, and a check that the member may still be
+   * read. The check runs before each provider read and again before its result is stored, so a
+   * member who loses access during the run is neither read further nor stored.
    * @returns Counts of the reads, from the state that was stored.
    */
   async refreshMember(
     workspaceId: string,
     member: CalendarTimeOffMember,
-    options: { budgetMs?: number, deadline?: number } = {},
+    options: { budgetMs?: number, deadline?: number, mayRead?: () => Promise<boolean> } = {},
   ): Promise<CalendarTimeOffRefreshResult> {
     const now = this.now()
     const deadline = options.deadline ?? (options.budgetMs === undefined ? undefined : now.getTime() + options.budgetMs)
     const window: CalendarReadWindow = { ...calendarReadWindow(now), ...(deadline === undefined ? {} : { deadline }) }
     const result: CalendarTimeOffRefreshResult = { read: 0, failed: 0 }
     for (const reader of this.readers) {
+      if (options.mayRead && !await options.mayRead()) break
       let read: CalendarTimeOffReadResult | undefined
       const startedAt = this.now().toISOString()
       try {
@@ -221,6 +224,8 @@ export class CalendarTimeOffRefresher {
         read = { status: 'failed', entries: [] }
       }
       if (!read) continue
+      // Access may have ended while the provider answered; the private events are then dropped.
+      if (options.mayRead && !await options.mayRead()) break
       // The start time fences the write: a read that started earlier and finishes later is dropped.
       const stored = await this.timeOff.replaceSource(workspaceId, member.memberId, reader.source, { ...read, startedAt })
       // The stored state decides: a read that did not fit is stored as failed.
@@ -239,14 +244,19 @@ export class CalendarTimeOffRefresher {
    *
    * @param workspaceId - Workspace of the members.
    * @param members - Members to read.
-   * @param options - Deadline in epoch milliseconds, and a check made before each member, such as
-   * whether the Workspace is still active.
+   * @param options - Deadline in epoch milliseconds, a check made before each member, such as
+   * whether the Workspace is still active, and a check that one member may still be read, made
+   * before each provider read and before each store (see {@link refreshMember}).
    * @returns Summed counts of the reads, and how many members were left for a later run.
    */
   async refreshMembers(
     workspaceId: string,
     members: readonly CalendarTimeOffMember[],
-    options: { deadline?: number, canContinue?: () => Promise<boolean> } = {},
+    options: {
+      deadline?: number
+      canContinue?: () => Promise<boolean>
+      memberMayRead?: (member: CalendarTimeOffMember) => Promise<boolean>
+    } = {},
   ): Promise<CalendarTimeOffRefreshResult & { /** Members not read in this run. */ deferred: number }> {
     const readStarts = await this.timeOff.listReadStarts(workspaceId)
     const ordered = [...members].sort((left, right) =>
@@ -258,7 +268,11 @@ export class CalendarTimeOffRefresher {
         total.deferred = ordered.length - index
         break
       }
-      const result = await this.refreshMember(workspaceId, member, options.deadline === undefined ? {} : { deadline: options.deadline })
+      const memberMayRead = options.memberMayRead
+      const result = await this.refreshMember(workspaceId, member, {
+        ...(options.deadline === undefined ? {} : { deadline: options.deadline }),
+        ...(memberMayRead ? { mayRead: async () => await memberMayRead(member) } : {}),
+      })
       total.read += result.read
       total.failed += result.failed
     }
