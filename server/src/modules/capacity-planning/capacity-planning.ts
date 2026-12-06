@@ -1915,11 +1915,33 @@ function distributeMinutesOverDates(
 }
 
 /**
+ * Spreads whole minutes over dates so that every stretch of days gets its share rounded down and
+ * the total is kept, such as 120 minutes over 42 days giving 20 minutes to each 7 days.
+ *
+ * @param dates - Dates the minutes are spread over.
+ * @param minutes - Minutes to spread.
+ * @param selected - Selected dates; minutes on other dates are dropped.
+ * @returns Minutes per selected date that gets any.
+ */
+function spreadMinutesEvenly(
+  dates: readonly string[],
+  minutes: number,
+  selected: { has(date: string): boolean },
+): Map<string, number> {
+  const result = new Map<string, number>()
+  for (const [index, date] of dates.entries()) {
+    const value = Math.floor(minutes * (index + 1) / dates.length) - Math.floor(minutes * index / dates.length)
+    if (selected.has(date) && value > 0) result.set(date, value)
+  }
+  return result
+}
+
+/**
  * Splits the minutes of a request that its active assignments do not cover yet over the snapshot buckets.
  *
  * The request's minutes are spread evenly over its calendar days and each assignment's minutes over
- * its own calendar days, so the minutes are kept whole and an assignment only covers the weeks it
- * runs in. A bucket where the assignments cover more than the request asks for counts as zero and
+ * its own calendar days, so the total is kept, equal stretches of days get the same minutes, and an
+ * assignment only covers the weeks it runs in. A bucket where the assignments cover more than the request asks for counts as zero and
  * does not lower the other buckets.
  *
  * @param request - Visible request.
@@ -1946,9 +1968,9 @@ function calculateUnassignedRequestCells(
       balanceByBucket.set(bucket.fromDate, current)
     }
   }
-  add(distributeMinutesOverDates(listCalendarDates(request.fromDate, request.toDate), request.requestedMinutes, selected), 1)
+  add(spreadMinutesEvenly(listCalendarDates(request.fromDate, request.toDate), request.requestedMinutes, selected), 1)
   for (const assignment of assignments) {
-    add(distributeMinutesOverDates(listCalendarDates(assignment.fromDate, assignment.toDate), assignment.allocationMinutes, selected), -1)
+    add(spreadMinutesEvenly(listCalendarDates(assignment.fromDate, assignment.toDate), assignment.allocationMinutes, selected), -1)
   }
   return [...balanceByBucket.values()]
     .filter((cell) => cell.minutes > 0)

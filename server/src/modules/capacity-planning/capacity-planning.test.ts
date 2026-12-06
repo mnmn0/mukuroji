@@ -243,9 +243,10 @@ describe('capacity planning calculations', () => {
       createdAt: '2026-08-01T00:00:00.000Z', updatedAt: '2026-08-01T00:00:00.000Z',
     }
     const rounded = { ...request, id: 'request-2', toDate: '2026-09-13', requestedMinutes: 100 }
+    const even = { ...rounded, id: 'request-3', requestedMinutes: 120 }
     const firstWeek = { ...createAssignment('first-week', false, '2026-08-03', '2026-08-09', 2400), requestId: 'request-1' }
     const snapshot = buildWorkloadSnapshot(
-      { ...createState([profile], [firstWeek]), requests: [request, rounded] },
+      { ...createState([profile], [firstWeek]), requests: [request, rounded, even] },
       [],
       [],
       createInput({ fromDate: '2026-08-03', toDate: '2026-09-13', granularity: 'week', weekStartDay: 1 }),
@@ -256,8 +257,8 @@ describe('capacity planning calculations', () => {
       { fromDate: '2026-08-10', toDate: '2026-08-16', minutes: 2100 },
     ])
     const roundedCells = snapshot.unassignedRequestCells['request-2'] ?? []
-    expect(roundedCells).toHaveLength(6)
-    expect(roundedCells.reduce((total, cell) => total + cell.minutes, 0)).toBe(100)
+    expect(roundedCells.map((cell) => cell.minutes)).toEqual([16, 17, 17, 16, 17, 17])
+    expect(snapshot.unassignedRequestCells['request-3']?.map((cell) => cell.minutes)).toEqual([20, 20, 20, 20, 20, 20])
   })
 
   test('returns how each tentative assignment is spread over the cells, skipping days on leave', () => {
