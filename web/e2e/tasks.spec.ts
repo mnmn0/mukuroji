@@ -9682,7 +9682,7 @@ test.describe('authenticated task page', () => {
   })
 
   for (const log of ['raid-log', 'decision-log'] as const) {
-    test(`Issue #873: 終結画面で ${log} を読めなくなったら次に読めるまで下書きに使わず、一時的な失敗では前の記録を残す`, async ({ page }) => {
+    test(`Issue #873: 終結画面で ${log} を読めなくなったら次に読めるまで根拠と下書きに使わず、一時的な失敗では前の記録を残す`, async ({ page }) => {
       await page.route(/.*\/api\/teams\/core-team\/projects\/refero\/charter$/, async (route) => {
         await route.fulfill({
           json: { teamId: 'core-team', projectId: 'refero', lifecycleState: 'active', charter: { tags: [], repositoryUrls: [] }, revision: 1 },
@@ -9691,13 +9691,42 @@ test.describe('authenticated task page', () => {
       await page.route(/.*\/api\/teams\/core-team\/projects\/refero\/retrospective$/, async (route) => {
         await route.fulfill({ json: { teamId: 'core-team', projectId: 'refero', retrospective: null, viewer: { canEdit: true } } })
       })
+      const logs = {
+        'raid-log': [{
+          id: 'risk-vendor',
+          kind: 'risk',
+          title: 'ベンダー納期の遅れ',
+          probability: 4,
+          impact: 5,
+          status: 'open',
+          revision: 1,
+          createdAt: '2026-06-01T00:00:00.000Z',
+          updatedAt: '2026-06-01T00:00:00.000Z',
+        }],
+        'decision-log': [{
+          id: 'decision-weekly',
+          title: '毎週リリースする',
+          content: '週に 1 回出す',
+          status: 'active',
+          decidedAt: '2026-11-03T00:00:00.000Z',
+          origin: 'project',
+          recordedByMemberId: 'pm@example.com',
+          revision: 1,
+          createdAt: '2026-11-03T00:00:00.000Z',
+          updatedAt: '2026-11-03T00:00:00.000Z',
+        }],
+      }
+      const label = log === 'raid-log' ? 'ベンダー納期の遅れ' : '毎週リリースする'
+      const otherLabel = log === 'raid-log' ? '毎週リリースする' : 'ベンダー納期の遅れ'
       let read: 'ok' | 'refused' | 'unavailable' = 'ok'
       const logPath = `/api/teams/core-team/projects/refero/${log}`
-      // Both logs answer empty; the one under test fails as `read` says.
+      // Both logs hold one record; the one under test fails as `read` says.
       await page.route((url) => /^\/api\/teams\/core-team\/projects\/refero\/(?:raid|decision)-log$/u.test(url.pathname), async (route) => {
-        const failure = new URL(route.request().url()).pathname === logPath ? read : 'ok'
+        const pathname = new URL(route.request().url()).pathname
+        const failure = pathname === logPath ? read : 'ok'
+        const entries = pathname.endsWith('/raid-log') ? logs['raid-log'] : logs['decision-log']
         await route.fulfill(failure === 'ok'
-          ? { json: { teamId: 'core-team', projectId: 'refero', entries: [], viewer: { canEdit: true } } }
+          ? { json: { teamId: 'core-team', projectId: 'refero', entries, viewer: { canEdit: true } } }
           : failure === 'refused'
             ? { status: 403, json: { error: 'Forbidden', message: 'Forbidden.' } }
             : { status: 503, json: { error: 'ServiceUnavailable', message: 'Try again.' } })
@@ -9714,6 +9743,11 @@ test.describe('authenticated task page', () => {
       await page.goto('/projects/refero/closure?teamId=core-team')
       const draft = page.getByTestId('project-closure-draft')
       await expect(draft).toBeEnabled()
+      // A lesson offers both logs' records as evidence.
+      await page.getByTestId('project-closure-add-change').click()
+      const evidence = page.getByTestId('project-closure-lesson').getByRole('combobox', { name: '根拠を追加' })
+      await expect(evidence).toContainText(label)
+      await expect(evidence).toContainText(otherLabel)
 
       // A transient failure before any refusal keeps the log read earlier.
       read = 'unavailable'
@@ -9725,6 +9759,7 @@ test.describe('authenticated task page', () => {
       await unavailable
       await expect(page.getByTestId('project-closure-records-reload')).toBeVisible()
       await expect(draft).toBeEnabled()
+      await expect(evidence).toContainText(label)
 
       // A refusal withholds the log, and a transient failure after it does not bring it back.
       read = 'refused'
@@ -9732,12 +9767,28 @@ test.describe('authenticated task page', () => {
       await page.getByTestId('project-closure-records-reload').click()
       await refusedRead
       await expect(draft).toBeDisabled()
+      await expect(evidence).not.toContainText(label)
+      await expect(evidence).toContainText(otherLabel)
       read = 'unavailable'
       const unavailableAfter = nextRead(503)
       await page.getByTestId('project-closure-records-reload').click()
       await unavailableAfter
       await expect(draft).toBeDisabled()
-      await expect(page.getByTestId('project-closure-records-reload')).toBeVisible()
+      await expect(evidence).not.toContainText(label)
+
+      // Leaving and coming back in the same app does not offer the earlier read while reads fail.
+      await page.evaluate(() => {
+        window.history.pushState({}, '', '/projects/refero/overview?teamId=core-team')
+        window.dispatchEvent(new PopStateEvent('popstate'))
+      })
+      await expect(page).toHaveURL(/\/projects\/refero\/overview/u)
+      await page.goBack()
+      await expect(page.getByTestId('project-closure')).toBeVisible()
+      // Reads still fail (the overview may read the risk log too), so the earlier read stays withheld.
+      await expect(draft).toBeDisabled()
+      // The lesson in progress is still on the screen.
+      await expect(evidence).toContainText(otherLabel)
+      await expect(evidence).not.toContainText(label)
 
       // A successful read brings the log back.
       read = 'ok'
@@ -9745,6 +9796,7 @@ test.describe('authenticated task page', () => {
       await page.getByTestId('project-closure-records-reload').click()
       await okRead
       await expect(draft).toBeEnabled()
+      await expect(evidence).toContainText(label)
       await expect(page.getByTestId('project-closure-records-reload')).toHaveCount(0)
     })
   }
