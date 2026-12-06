@@ -100,7 +100,7 @@ Capacity planning state は Workspace / Team ごとに DynamoDB の一つの rec
 - 読む範囲は今日（UTC）の 35 日前から 119 日後までです。scheduled-jobs Lambda の `calendar-time-off-refresh` が 3 時間ごとに、secret の Workspace の有効なメンバーを、最後に読んだ時刻が古い順に読みます。1 回の実行は 12 分までで、残ったメンバーは次の実行で先に読みます。Workspace が閉鎖中・閉鎖済みなら読みません（メンバーごとに確かめます）。実行中に無効化・期限切れになったメンバーは、カレンダーごとの読み取りの前と保存の前に確かめ直し、読まず・保存しません。本人は `POST /api/me/calendar-time-off/refresh` で今すぐ読めます。
 - Microsoft が app を断ったとき（token の 400・401、Graph の 401・403）は `needs-reauth`、それ以外の失敗は `failed` にします。予定の id は provider の id を calendar ごとに SHA-256 で 32 文字にしたものです。
 - Outlook の終日の予定は UTC で返るので、予定の `originalStartTimeZone`（IANA 名、または UTC+12 を超える Windows の時間帯名）でその時間帯の日付に戻します。時間帯がわからないときは境界を最も近い UTC の 0 時に丸めます（UTC-11:59〜UTC+12:00 の時間帯で正しく、UTC+13・+14 では 1 日早くなります）。
-- 読み取りは 1 人 20 ページ（2,000 件）までで、それを超える予定がある場合は `failed` にして前の予定を残します。今すぐ読み直す API は API Lambda の 20 秒の上限に収めるため、Secrets Manager と Microsoft への呼び出しを合わせて 12 秒で打ち切り、超えたら `failed` にします。
+- 読み取りは 1 人 20 ページまでです（1 ページ最大 100 件なので 2,000 件が目安ですが、Graph が 100 件未満でページを分けると、それより少なくても届きます）。20 ページを読んでも次のページが残る場合は `failed` にして前の予定を残します。今すぐ読み直す API は API Lambda の 20 秒の上限に収めるため、Secrets Manager と Microsoft への呼び出しを合わせて 12 秒で打ち切ります。Microsoft への呼び出しが期限を超えたら `failed` にし、Secrets Manager の読み取りが期限を超えたら（secret が読めないときと同じく）何も記録せず前の状態を残します。
 - 読み取りはカレンダーごとに始めた時刻を保存し、それより前に始まった読み取り（定期と今すぐが重なったときの遅い方）は保存しません。
 - 定期の読み取りで全員の読み取りに失敗したとき（secret の期限切れ、同意の取り消しなど）は job を失敗にして `ScheduledJobsDlq` の alarm に載せます。一部のメンバーだけの失敗はログに件数を出し、本人の接続状態に残します。
 - 来週の稼働の見通しは、日ごとに Team の profile の最小の勤務時間から休暇を引きます。profile がないメンバーは Workspace の稼働曜日ごとに 1 日 8 時間を使います。
