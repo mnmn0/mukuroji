@@ -26,6 +26,7 @@ import type {
   WorkloadSnapshot,
   WorkloadSnapshotViewer,
   WorkloadTimeOffDay,
+  WorkloadUnassignedRequestCell,
   WorkingSchedule,
   WorkItemScheduleCalendarPolicy,
   WorkspaceWorkloadCell,
@@ -412,14 +413,15 @@ export function buildWorkloadSnapshot(
     assignment.memberId !== input.viewerMemberId
   ).length
   // Every active assignment counts, visible or not, matching how request status is derived.
-  const assignedMinutesByRequestId = new Map<string, number>()
+  const activeAssignmentsByRequestId = new Map<string, ResourceAssignment[]>()
   for (const assignment of state.assignments) {
     if (!assignment.requestId || assignment.status === 'canceled') continue
-    assignedMinutesByRequestId.set(
-      assignment.requestId,
-      (assignedMinutesByRequestId.get(assignment.requestId) ?? 0) + assignment.allocationMinutes,
-    )
+    activeAssignmentsByRequestId.set(assignment.requestId, [
+      ...(activeAssignmentsByRequestId.get(assignment.requestId) ?? []),
+      assignment,
+    ])
   }
+  const snapshotDates = new Set(listCalendarDates(fromDate, toDate))
   const redactedRequestCount = state.requests.filter((request) =>
     isProjectVisible(request.projectId) && request.confidential && !input.canViewConfidential
   ).length
@@ -495,9 +497,15 @@ export function buildWorkloadSnapshot(
     redactedAssignmentCount,
     ...(input.workspaceTotalsUnavailable ? { workspaceTotalsUnavailable: true } : {}),
     redactedRequestCount,
-    unassignedRequestMinutes: Object.fromEntries(visibleRequests.map((request) => [
+    unassignedRequestCells: Object.fromEntries(visibleRequests.map((request) => [
       request.id,
-      Math.max(0, request.requestedMinutes - (assignedMinutesByRequestId.get(request.id) ?? 0)),
+      calculateUnassignedRequestCells(
+        request,
+        activeAssignmentsByRequestId.get(request.id) ?? [],
+        snapshotDates,
+        input.granularity,
+        input.weekStartDay ?? DEFAULT_WORKSPACE_CALENDAR_SETTINGS.weekStartDay,
+      ),
     ])),
     revision: state.revision,
     generatedAt,
@@ -1904,6 +1912,47 @@ function distributeMinutesOverDates(
     if (selected.has(date) && value > 0) result.set(date, value)
   }
   return result
+}
+
+/**
+ * Splits the minutes of a request that its active assignments do not cover yet over the snapshot buckets.
+ *
+ * The request's minutes are spread evenly over its calendar days and each assignment's minutes over
+ * its own calendar days, so the minutes are kept whole and an assignment only covers the weeks it
+ * runs in. A bucket where the assignments cover more than the request asks for counts as zero and
+ * does not lower the other buckets.
+ *
+ * @param request - Visible request.
+ * @param assignments - Active assignments of the request, confidential ones included.
+ * @param selected - Dates of the snapshot; minutes on other dates are left out.
+ * @param granularity - Bucket size of the snapshot.
+ * @param weekStartDay - Day weekly buckets start on.
+ * @returns The buckets with uncovered minutes, in date order.
+ */
+function calculateUnassignedRequestCells(
+  request: ResourceRequest,
+  assignments: readonly ResourceAssignment[],
+  selected: ReadonlySet<string>,
+  granularity: CapacityPlanningGranularity,
+  weekStartDay: WorkspaceWeekStartDay,
+): WorkloadUnassignedRequestCell[] {
+  const balanceByBucket = new Map<string, WorkloadUnassignedRequestCell>()
+  /** Adds minutes per date to the bucket balances. */
+  const add = (minutesByDate: ReadonlyMap<string, number>, sign: number) => {
+    for (const [date, minutes] of minutesByDate) {
+      const bucket = bucketFor(date, granularity, weekStartDay)
+      const current = balanceByBucket.get(bucket.fromDate) ?? { ...bucket, minutes: 0 }
+      current.minutes += sign * minutes
+      balanceByBucket.set(bucket.fromDate, current)
+    }
+  }
+  add(distributeMinutesOverDates(listCalendarDates(request.fromDate, request.toDate), request.requestedMinutes, selected), 1)
+  for (const assignment of assignments) {
+    add(distributeMinutesOverDates(listCalendarDates(assignment.fromDate, assignment.toDate), assignment.allocationMinutes, selected), -1)
+  }
+  return [...balanceByBucket.values()]
+    .filter((cell) => cell.minutes > 0)
+    .sort((left, right) => left.fromDate.localeCompare(right.fromDate))
 }
 
 /**

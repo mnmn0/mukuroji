@@ -384,16 +384,29 @@ export type WorkloadSnapshot = {
   /** Number of requests hidden by confidential visibility. */
   redactedRequestCount: number
   /**
-   * Minutes of each visible request, by request id, that no active assignment covers yet. It counts
-   * confidential assignments the viewer cannot see, so a shortage is not overstated, without naming them.
+   * Minutes of each visible request, by request id, that no active assignment covers yet, per
+   * snapshot bucket that has some. A bucket holds the request's minutes spread evenly over its
+   * calendar days, less the minutes of its active assignments spread evenly over their own calendar
+   * days, and never goes below zero. It counts confidential assignments the viewer cannot see, so a
+   * shortage is not overstated, without naming them.
    */
-  unassignedRequestMinutes: Record<string, number>
+  unassignedRequestCells: Record<string, WorkloadUnassignedRequestCell[]>
   /** Team-level optimistic concurrency revision. */
   revision: number
   /** Snapshot creation timestamp. */
   generatedAt: string
   /** What the viewer may do with this snapshot, when the API knows the viewer. */
   viewer?: WorkloadSnapshotViewer
+}
+
+/** Minutes of one request that no active assignment covers yet in one snapshot bucket. */
+export type WorkloadUnassignedRequestCell = {
+  /** First local date of the bucket. */
+  fromDate: string
+  /** Last local date of the bucket. */
+  toDate: string
+  /** Uncovered minutes in the bucket; always above zero. */
+  minutes: number
 }
 
 /** The caller of a workload snapshot and the review actions they may take. */

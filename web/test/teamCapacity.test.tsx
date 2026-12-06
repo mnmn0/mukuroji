@@ -113,7 +113,7 @@ function snapshot(fields: Partial<WorkloadSnapshot> = {}): WorkloadSnapshot {
     assignments: [],
     redactedAssignmentCount: 0,
     redactedRequestCount: 0,
-    unassignedRequestMinutes: {},
+    unassignedRequestCells: {},
     revision: 1,
     generatedAt: '2026-12-07T00:00:00.000Z',
     viewer: { memberId: 'mika', canManage: true },
@@ -191,6 +191,27 @@ describe('Team capacity overview', () => {
     })
     expect(absence?.kind === 'time-off' ? absence.assignments.map((item) => item.id) : []).toEqual(['a-1'])
     expect(overview.rows[0]?.weeks?.map((week) => week.timeOffMinutes)).toEqual([0, 480, 240, 0, 0, 0])
+  })
+
+  test('ties an absence only to the weeks and assignments of the days it removes time from', () => {
+    // The server joins 12/11 and 12/21 across a week of holidays, so the week between loses no time to the absence.
+    const overview = createTeamCapacityOverview(snapshot({
+      members: [member('aoi', {
+        absences: [{
+          fromDate: '2026-12-11',
+          toDate: '2026-12-21',
+          minutes: 960,
+          days: [{ date: '2026-12-11', minutes: 480 }, { date: '2026-12-21', minutes: 480 }],
+        }],
+        cells: weeklyCells({ 1: { allocatedMinutes: 2500 } }),
+      })],
+      assignments: [assignment({ id: 'a-1', memberId: 'aoi' })],
+    }), [])
+
+    const absence = overview.impacts.find((impact) => impact.kind === 'time-off')
+    expect(absence).toMatchObject({ overWeekIndexes: [], overIfTentativeWeekIndexes: [] })
+    expect(absence?.kind === 'time-off' ? absence.assignments : undefined).toEqual([])
+    expect(overview.rows[0]?.weeks?.[1]?.state).toBe('over')
   })
 
   test('tells an absence week that is over only with tentative work', () => {
@@ -350,7 +371,7 @@ describe('Team capacity overview', () => {
         updatedAt: '2026-12-01T00:00:00.000Z',
       }],
       assignments: [assignment({ id: 'filled', memberId: 'qa-1', requestId: 'r-1', allocationMinutes: 600 })],
-      unassignedRequestMinutes: { 'r-1': 600 },
+      unassignedRequestCells: { 'r-1': [{ fromDate: '2026-12-07', toDate: '2026-12-13', minutes: 600 }] },
     }), [])
 
     expect(overview.roles.map((role) => [role.role, role.shortMinutes])).toEqual([['QA', 300], ['Dev', 0]])
@@ -365,10 +386,25 @@ describe('Team capacity overview', () => {
         fromDate: '2026-12-07', toDate: '2026-12-13', requestedMinutes: 1200, confidential: false, status: 'partially-filled',
         revision: 1, createdAt: '2026-12-01T00:00:00.000Z', updatedAt: '2026-12-01T00:00:00.000Z',
       }],
-      unassignedRequestMinutes: { 'r-1': 0 },
+      unassignedRequestCells: { 'r-1': [] },
     }), [])
 
     expect(overview.roles[0]?.shortMinutes).toBe(0)
+  })
+
+  test('puts the uncovered minutes of a request in the weeks the server returns them for', () => {
+    const overview = createTeamCapacityOverview(snapshot({
+      members: [member('qa-1', { role: 'QA' })],
+      requests: [{
+        id: 'r-1', workspaceId: 'workspace-1', teamId: 'team-1', title: 'Regression test', role: 'QA', skillIds: [],
+        fromDate: '2026-12-07', toDate: '2026-12-20', requestedMinutes: 4800, confidential: false, status: 'partially-filled',
+        revision: 1, createdAt: '2026-12-01T00:00:00.000Z', updatedAt: '2026-12-01T00:00:00.000Z',
+      }],
+      // The first week is already assigned, so only the second week still needs time.
+      unassignedRequestCells: { 'r-1': [{ fromDate: '2026-12-14', toDate: '2026-12-20', minutes: 2400 }] },
+    }), [])
+
+    expect(overview.roles[0]?.weeks.slice(0, 2).map((week) => week.demandMinutes)).toEqual([0, 2400])
   })
 
   test('tells a snapshot bucketed on another week start apart', () => {

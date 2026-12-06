@@ -6,7 +6,7 @@ import {
   type WorkloadSnapshot,
   type WorkspaceWeekStartDay,
 } from '@mukuroji/contracts'
-import { addWorkloadCalendarDays, countWorkloadCalendarDays } from './dateRange'
+import { addWorkloadCalendarDays } from './dateRange'
 
 /** Number of weeks the Team member screen shows. */
 export const TEAM_CAPACITY_WEEK_COUNT = 6
@@ -316,24 +316,6 @@ function readAssignmentWeeks(
 }
 
 /**
- * Lists the dates two inclusive ranges share.
- *
- * @param fromDate - First date of the first range.
- * @param toDate - Last date of the first range.
- * @param rangeFrom - First date of the second range.
- * @param rangeTo - Last date of the second range.
- * @returns Shared dates in order; empty when the ranges do not meet.
- */
-function listOverlapDates(fromDate: string, toDate: string, rangeFrom: string, rangeTo: string): string[] {
-  const dates: string[] = []
-  const last = toDate < rangeTo ? toDate : rangeTo
-  for (let date = fromDate > rangeFrom ? fromDate : rangeFrom; date <= last; date = addWorkloadCalendarDays(date, 1)) {
-    dates.push(date)
-  }
-  return dates
-}
-
-/**
  * Builds the member rows from profiled members and directory members.
  *
  * @param members - Members with a workload profile.
@@ -398,14 +380,13 @@ function createRoleShortages(
   for (const request of snapshot.requests) {
     const role = request.role?.trim()
     if (!role || (request.status !== 'open' && request.status !== 'partially-filled')) continue
-    // The server total also counts confidential assignments the viewer cannot see.
-    const unassigned = snapshot.unassignedRequestMinutes[request.id] ?? 0
-    if (unassigned === 0) continue
+    // The server splits the uncovered minutes by week, counting confidential assignments the viewer cannot see.
+    const cells = snapshot.unassignedRequestCells[request.id] ?? []
+    if (cells.length === 0) continue
     const entry = roleEntry(role)
-    const totalDays = countWorkloadCalendarDays(request.fromDate, request.toDate)
-    for (const [index, week] of weeks.entries()) {
-      const days = listOverlapDates(request.fromDate, request.toDate, week.fromDate, week.toDate).length
-      entry.demand[index] = (entry.demand[index] ?? 0) + Math.round(unassigned * days / totalDays)
+    for (const cell of cells) {
+      const index = weeks.findIndex((week) => cell.fromDate >= week.fromDate && cell.fromDate <= week.toDate)
+      if (index >= 0) entry.demand[index] = (entry.demand[index] ?? 0) + cell.minutes
     }
   }
   return [...roles.values()]
@@ -452,6 +433,11 @@ function createImpacts(
     const loads = loadsByMember.get(member.memberId) ?? []
     // The server joins calendar time off on the member's effective calendar, so it is used as it is.
     for (const absence of member.absences.filter((item) => overlaps(item.fromDate, item.toDate))) {
+      // An absence joins days across holidays, so only the days it removes time from count.
+      const awayDates = absence.days.map((day) => day.date)
+      /** Whether a date range has a day of this absence in it. */
+      const touchesAway = (fromDate: string, toDate: string) => awayDates.some((date) => date >= fromDate && date <= toDate)
+      const awayWeekIndexes = weeks.flatMap((week, index) => touchesAway(week.fromDate, week.toDate) ? [index] : [])
       impacts.push({
         kind: 'time-off',
         id: `time-off:${member.memberId}:${absence.fromDate}`,
@@ -459,14 +445,12 @@ function createImpacts(
         fromDate: absence.fromDate,
         toDate: absence.toDate,
         minutes: absence.minutes,
-        overWeekIndexes: weekIndexesOf(absence.fromDate, absence.toDate)
+        overWeekIndexes: awayWeekIndexes
           .filter((index) => loads[index]?.state === 'over' || loads[index]?.state === 'over-if-tentative'),
-        overIfTentativeWeekIndexes: weekIndexesOf(absence.fromDate, absence.toDate)
+        overIfTentativeWeekIndexes: awayWeekIndexes
           .filter((index) => loads[index]?.state === 'over-if-tentative'),
         assignments: assignments.filter((assignment) =>
-          assignment.memberId === member.memberId &&
-          assignment.fromDate <= absence.toDate &&
-          assignment.toDate >= absence.fromDate
+          assignment.memberId === member.memberId && touchesAway(assignment.fromDate, assignment.toDate)
         ),
       })
     }

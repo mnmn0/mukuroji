@@ -10,6 +10,7 @@ import {
   type WorkloadHoliday,
   type WorkloadSnapshot,
   type WorkloadTimeOffDay,
+  type WorkloadUnassignedRequestCell,
   type WorkingSchedule,
 } from '@mukuroji/contracts'
 import { isRecord } from '../shared/api/jsonValidation'
@@ -371,6 +372,12 @@ async function sendWorkloadMutation(
   if (!response.ok) throw new WorkloadApiError(response.status, readErrorMessage(data))
 }
 
+/** Checks one bucket of a request's uncovered minutes. */
+function isUnassignedRequestCell(value: unknown): value is WorkloadUnassignedRequestCell {
+  return isRecord(value) && isIsoDate(value.fromDate) && isIsoDate(value.toDate) && value.fromDate <= value.toDate &&
+    isNonNegativeSafeInteger(value.minutes) && value.minutes > 0
+}
+
 /** Checks whether a response has the minimum workload snapshot shape. */
 function isWorkloadSnapshot(value: unknown): value is WorkloadSnapshot {
   if (!isRecord(value) || value.schemaVersion !== CAPACITY_PLANNING_SCHEMA_VERSION ||
@@ -380,8 +387,8 @@ function isWorkloadSnapshot(value: unknown): value is WorkloadSnapshot {
     !Array.isArray(value.members) || !Array.isArray(value.requests) || !Array.isArray(value.assignments) ||
     !isNonNegativeSafeInteger(value.redactedAssignmentCount) ||
     !isNonNegativeSafeInteger(value.redactedRequestCount) ||
-    !isRecord(value.unassignedRequestMinutes) ||
-    !Object.values(value.unassignedRequestMinutes).every(isNonNegativeSafeInteger) ||
+    !isRecord(value.unassignedRequestCells) ||
+    !Object.values(value.unassignedRequestCells).every((cells) => Array.isArray(cells) && cells.every(isUnassignedRequestCell)) ||
     !isNonNegativeSafeInteger(value.revision) || typeof value.generatedAt !== 'string' ||
     (value.granularity !== 'day' && value.granularity !== 'week' && value.granularity !== 'month')) return false
   return value.members.every((member): member is WorkloadMemberSummary => isRecord(member) &&

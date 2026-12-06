@@ -16,7 +16,7 @@ const snapshot: WorkloadSnapshot = {
   assignments: [],
   redactedAssignmentCount: 0,
   redactedRequestCount: 0,
-  unassignedRequestMinutes: {},
+  unassignedRequestCells: {},
   revision: 4,
   generatedAt: '2026-08-02T00:00:00.000Z',
 }

@@ -230,7 +230,34 @@ describe('capacity planning calculations', () => {
     )
 
     expect(snapshot.assignments.map((assignment) => assignment.id)).not.toContain('secret')
-    expect(snapshot.unassignedRequestMinutes).toEqual({ 'request-1': 1200 })
+    // 960 a day requested, 480 + 240 a day assigned; the canceled assignment does not count.
+    expect(snapshot.unassignedRequestCells).toEqual({
+      'request-1': [{ fromDate: '2026-08-03', toDate: '2026-08-03', minutes: 240 }],
+    })
+  })
+
+  test('splits the unassigned minutes of a request by week, covering only the weeks an assignment runs in', () => {
+    const request = {
+      id: 'request-1', workspaceId: 'workspace-1', teamId: 'team-1', title: 'QA', skillIds: [], fromDate: '2026-08-03',
+      toDate: '2026-08-16', requestedMinutes: 4200, confidential: false, status: 'partially-filled' as const, revision: 1,
+      createdAt: '2026-08-01T00:00:00.000Z', updatedAt: '2026-08-01T00:00:00.000Z',
+    }
+    const rounded = { ...request, id: 'request-2', toDate: '2026-09-13', requestedMinutes: 100 }
+    const firstWeek = { ...createAssignment('first-week', false, '2026-08-03', '2026-08-09', 2400), requestId: 'request-1' }
+    const snapshot = buildWorkloadSnapshot(
+      { ...createState([profile], [firstWeek]), requests: [request, rounded] },
+      [],
+      [],
+      createInput({ fromDate: '2026-08-03', toDate: '2026-09-13', granularity: 'week', weekStartDay: 1 }),
+    )
+
+    // The first week is covered more than asked, which does not lower the second week.
+    expect(snapshot.unassignedRequestCells['request-1']).toEqual([
+      { fromDate: '2026-08-10', toDate: '2026-08-16', minutes: 2100 },
+    ])
+    const roundedCells = snapshot.unassignedRequestCells['request-2'] ?? []
+    expect(roundedCells).toHaveLength(6)
+    expect(roundedCells.reduce((total, cell) => total + cell.minutes, 0)).toBe(100)
   })
 
   test('returns how each tentative assignment is spread over the cells, skipping days on leave', () => {

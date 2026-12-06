@@ -49,7 +49,7 @@ function snapshotWithMondayOff(): WorkloadSnapshot {
     assignments: [],
     redactedAssignmentCount: 0,
     redactedRequestCount: 0,
-    unassignedRequestMinutes: {},
+    unassignedRequestCells: {},
     revision: 1,
     generatedAt: '2026-08-02T00:00:00.000Z',
   }

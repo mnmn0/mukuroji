@@ -88,7 +88,12 @@ const snapshot: WorkloadSnapshot = {
   ],
   redactedAssignmentCount: 0,
   redactedRequestCount: 0,
-  unassignedRequestMinutes: { qa: 3600 },
+  unassignedRequestCells: {
+    qa: [
+      { fromDate: '2026-12-21', toDate: '2026-12-27', minutes: 2100 },
+      { fromDate: '2026-12-28', toDate: '2027-01-03', minutes: 1500 },
+    ],
+  },
   revision: 1,
   generatedAt: '2026-12-07T00:00:00.000Z',
   viewer: { memberId: 'hana', canManage: true },

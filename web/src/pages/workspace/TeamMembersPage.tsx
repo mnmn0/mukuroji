@@ -75,6 +75,7 @@ export function TeamMembersPage() {
         projectMembers.error,
         ...(projectMembers.data?.errors ?? []),
         workload.error,
+        calendar.error,
         ...reminderSettings.sessionErrors,
       ]}
     >
