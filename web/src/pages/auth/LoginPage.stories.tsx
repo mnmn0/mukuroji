@@ -19,7 +19,7 @@ const meta = {
           element: <LoginPage {...args} />,
         },
         {
-          path: '/dashboard',
+          path: '/home',
           element: <div />,
         },
       ],
