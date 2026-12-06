@@ -23,6 +23,7 @@ import {
   copyWeeklyReportTemplateIntoDraft,
   createEmptyWeeklyReportFormDraft,
   createWeeklyReportFieldId,
+  findWeeklyReportFormDraftProblem,
   moveWeeklyReportField,
   removeWeeklyReportField,
   restartWeeklyReportTemplateDraft,
@@ -39,6 +40,7 @@ import {
 } from '../src/features/weekly-report-forms/model/weeklyReportFormDraft'
 import { ProjectWeeklyReportPanel } from '../src/features/weekly-report-forms/ui/ProjectWeeklyReportPanel'
 import { WeeklyReportTemplatesPanel } from '../src/features/weekly-report-forms/ui/WeeklyReportTemplatesPanel'
+import { ProjectWeeklyReportFormEditor } from '../src/features/weekly-report-forms/ui/ProjectWeeklyReportFormEditor'
 import { createTranslator } from '../src/shared/i18n/i18n'
 
 const originalFetch = globalThis.fetch
@@ -243,6 +245,33 @@ describe('weekly report item editor model', () => {
     expect(validateWeeklyReportFormDraft(complete).ok).toBe(true)
     // A select with no option is refused before the request is sent.
     expect(validateWeeklyReportFormDraft(changeWeeklyReportField(complete, 'one', { optionsText: '' })).ok).toBe(false)
+  })
+
+  test('explains a draft that cannot be saved in the display locale, by item position', () => {
+    const named = changeWeeklyReportField(twoFieldDraft(), 'one', { label: '進み具合', kind: 'select', optionsText: '' })
+    expect(findWeeklyReportFormDraftProblem(named)).toEqual({ kind: 'options-missing', item: 1 })
+    const repeated = changeWeeklyReportField(named, 'one', { optionsText: '順調\n順調' })
+    expect(findWeeklyReportFormDraftProblem(repeated)).toEqual({ kind: 'option-repeated', item: 1 })
+    const firstDone = changeWeeklyReportField(repeated, 'one', { optionsText: '順調\n遅れ' })
+    expect(findWeeklyReportFormDraftProblem(firstDone)).toEqual({ kind: 'label-missing', item: 2 })
+    const tooLong = changeWeeklyReportField(firstDone, 'two', { label: 'あ'.repeat(81) })
+    expect(findWeeklyReportFormDraftProblem(tooLong)).toEqual({ kind: 'item-invalid', item: 2 })
+    expect(findWeeklyReportFormDraftProblem(changeWeeklyReportField(firstDone, 'two', { label: '一言' }))).toBeUndefined()
+
+    // The editor shows the localized message, never the contract's text or the generated item ID.
+    const markup = renderToStaticMarkup(
+      <ProjectWeeklyReportFormEditor
+        initialDraft={firstDone}
+        locale="ja"
+        onRefreshTemplates={() => undefined}
+        onReload={() => undefined}
+        onSave={() => undefined}
+        saveState={{ kind: 'idle' }}
+        t={createTranslator('ja')}
+      />,
+    )
+    expect(markup).toContain('2 番目の項目に名前を入れてください。')
+    expect(markup).not.toContain('"two"')
   })
 
   test('copies a template and keeps the reference after a change', () => {

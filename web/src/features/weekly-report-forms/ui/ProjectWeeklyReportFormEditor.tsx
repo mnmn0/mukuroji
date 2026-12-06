@@ -3,13 +3,14 @@ import { useState } from 'react'
 import type { Locale } from '../../../shared/i18n/i18n'
 import {
   copyWeeklyReportTemplateIntoDraft,
-  validateWeeklyReportFormDraft,
+  findWeeklyReportFormDraftProblem,
   weeklyReportLatestTemplateNotice,
   type WeeklyReportFormDraft,
 } from '../model/weeklyReportFormDraft'
 import { fillWeeklyReportMessage, formatWeeklyReportWeek } from '../model/weeklyReportFormLabels'
 import type { WeeklyReportFormSaveState } from '../model/weeklyReportFormSaveState'
 import { WeeklyReportFieldsEditor } from './WeeklyReportFieldsEditor'
+import { describeWeeklyReportFormDraftProblem } from './weeklyReportFormProblem'
 import type { WeeklyReportFormTranslator } from './weeklyReportFormText'
 
 /** Inputs of the Project item editor. */
@@ -62,7 +63,7 @@ export function ProjectWeeklyReportFormEditor({
 }: ProjectWeeklyReportFormEditorProps) {
   const [draft, setDraft] = useState(initialDraft)
   const [selectedTemplateId, setSelectedTemplateId] = useState('')
-  const validation = validateWeeklyReportFormDraft(draft)
+  const problem = findWeeklyReportFormDraftProblem(draft)
   const saving = saveState.kind === 'saving'
   const latestNotice = weeklyReportLatestTemplateNotice(latestTemplate, templates)
   const selectedTemplate = templates?.find((template) => template.templateId === selectedTemplateId)
@@ -155,18 +156,18 @@ export function ProjectWeeklyReportFormEditor({
         t={t}
         testId="weekly-report-fields"
       />
-      {validation.ok
+      {problem === undefined
         ? null
         : (
           <p className="text-sm text-[var(--workbench-danger)]" data-testid="weekly-report-invalid" role="alert">
-            {validation.message}
+            {describeWeeklyReportFormDraftProblem(problem, t)}
           </p>
         )}
       <div className="grid gap-2 sm:flex sm:flex-wrap sm:items-center">
         <button
           className="workbench-button-primary inline-flex min-h-11 w-full items-center justify-center px-4 sm:w-auto"
           data-testid="weekly-report-save"
-          disabled={saving || !validation.ok}
+          disabled={saving || problem !== undefined}
           onClick={() => onSave(draft)}
           type="button"
         >

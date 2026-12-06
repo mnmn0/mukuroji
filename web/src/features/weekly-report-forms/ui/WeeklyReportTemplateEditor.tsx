@@ -1,6 +1,7 @@
 import { useState } from 'react'
-import { validateWeeklyReportFormDraft, type WeeklyReportTemplateDraft } from '../model/weeklyReportFormDraft'
+import { findWeeklyReportFormDraftProblem, type WeeklyReportTemplateDraft } from '../model/weeklyReportFormDraft'
 import { WeeklyReportFieldsEditor } from './WeeklyReportFieldsEditor'
+import { describeWeeklyReportFormDraftProblem } from './weeklyReportFormProblem'
 import type { WeeklyReportFormTranslator } from './weeklyReportFormText'
 
 /** Inputs of the template editor. */
@@ -30,7 +31,7 @@ export type WeeklyReportTemplateEditorProps = {
 export function WeeklyReportTemplateEditor({ draft, onCancel, onChange, onPublish, saving, t }: WeeklyReportTemplateEditorProps) {
   // The name is empty when a template is created, so it is only called missing once it was typed in.
   const [nameTouched, setNameTouched] = useState(false)
-  const validation = validateWeeklyReportFormDraft(draft.form)
+  const problem = findWeeklyReportFormDraftProblem(draft.form)
   const nameMissing = draft.name.trim().length === 0
 
   return (
@@ -63,14 +64,14 @@ export function WeeklyReportTemplateEditor({ draft, onCancel, onChange, onPublis
       {nameMissing && nameTouched
         ? <p className="text-sm text-[var(--workbench-danger)]" role="alert">{t('weeklyReportForms.templates.nameRequired')}</p>
         : null}
-      {validation.ok
+      {problem === undefined
         ? null
-        : <p className="text-sm text-[var(--workbench-danger)]" role="alert">{validation.message}</p>}
+        : <p className="text-sm text-[var(--workbench-danger)]" role="alert">{describeWeeklyReportFormDraftProblem(problem, t)}</p>}
       <div className="grid gap-2 sm:flex sm:flex-wrap sm:items-center">
         <button
           className="workbench-button-secondary inline-flex min-h-11 w-full items-center justify-center px-4 sm:w-auto"
           data-testid="weekly-report-template-publish"
-          disabled={saving || nameMissing || !validation.ok}
+          disabled={saving || nameMissing || problem !== undefined}
           onClick={onPublish}
           type="button"
         >

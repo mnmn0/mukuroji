@@ -250,6 +250,47 @@ export function validateWeeklyReportFormDraft(
   return parseWeeklyReportFormContent(toWeeklyReportFormContent(draft))
 }
 
+/** Why a draft cannot be saved yet, in terms the editor can show in the display locale. */
+export type WeeklyReportFormDraftProblem = {
+  /**
+   * What is wrong: an item without a name, a choice item without options, a repeated option, an
+   * item whose name or options are too long or hold characters that cannot be stored, or anything
+   * else the contract refuses.
+   */
+  kind: 'label-missing' | 'options-missing' | 'option-repeated' | 'item-invalid' | 'other'
+  /** Position of the item, counted from 1, or 0 when the problem is not tied to one item. */
+  item: number
+}
+
+/**
+ * Finds why a draft fails validation, so the editor shows a localized message instead of the
+ * contract parser's diagnostic text.
+ *
+ * Each item is checked on its own with the contract parser, so the rules stay the server's; the
+ * kind only chooses which message explains the failure.
+ *
+ * @param draft - Draft being edited.
+ * @returns The first problem, or `undefined` when the draft is valid.
+ */
+export function findWeeklyReportFormDraftProblem(
+  draft: WeeklyReportFormDraft,
+): WeeklyReportFormDraftProblem | undefined {
+  const content = toWeeklyReportFormContent(draft)
+  if (parseWeeklyReportFormContent(content).ok) return undefined
+  for (const [index, field] of content.fields.entries()) {
+    if (parseWeeklyReportFormContent({ fields: [field], autoItems: [] }).ok) continue
+    const item = index + 1
+    if (field.label.trim().length === 0) return { kind: 'label-missing', item }
+    const options = field.options
+    if (options !== undefined && options.length === 0) return { kind: 'options-missing', item }
+    if (options !== undefined && new Set(options).size !== options.length) {
+      return { kind: 'option-repeated', item }
+    }
+    return { kind: 'item-invalid', item }
+  }
+  return { kind: 'other', item: 0 }
+}
+
 /**
  * Builds the save body of a Project form version.
  *
