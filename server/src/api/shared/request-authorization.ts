@@ -723,6 +723,17 @@ const enterpriseRoutePermissionRules = [
     pathPattern: '/api/teams/:teamId/projects/:projectId/decision-log*',
     permission: 'projects.write',
   },
+  // Decision candidates are read and dismissed like the decision log (ADR 0133).
+  {
+    method: 'GET',
+    pathPattern: '/api/teams/:teamId/projects/:projectId/decision-candidates',
+    permission: 'projects.read',
+  },
+  {
+    method: 'POST',
+    pathPattern: '/api/teams/:teamId/projects/:projectId/decision-candidates/:candidateId/dismiss',
+    permission: 'projects.write',
+  },
   // The Team decision log lists only the Projects the caller may read, checked per Project.
   {
     method: 'GET',
@@ -877,6 +888,9 @@ const enterpriseRoutePermissionRules = [
   // Team-scoped grant reaches only its Teams and never needs a Workspace-wide permission.
   { method: 'GET', pathPattern: '/api/workload', permission: 'teams.read' },
   { method: 'GET', pathPattern: '/api/time-tracking/my-timesheet', permission: 'teams.read' },
+  // Candidates are only for Teams where the caller records time, so they need the write grant
+  // that recording needs; a Project-scoped role then resolves to the member role it allows.
+  { method: 'GET', pathPattern: '/api/time-tracking/my-candidates', permission: 'teams.write' },
   { method: 'POST', pathPattern: '/api/time-tracking/my-timesheet/submit', permission: 'teams.write' },
   { method: 'GET', pathPattern: '/api/projects*', permission: 'projects.read' },
   { method: '*', pathPattern: '/api/projects*', permission: 'projects.write' },
@@ -1917,7 +1931,7 @@ function shouldEvaluateEnterpriseProjectScopes(
   if (/^\/api\/collections(?:\/|$)/u.test(path)) {
     return /^\/api\/collections\/(?:candidates|[^/]+\/items)(?:\/|$)/u.test(path)
   }
-  if (/^\/api\/(?:workload|time-tracking\/my-timesheet)(?:\/|$)/u.test(path)) return true
+  if (/^\/api\/(?:workload|time-tracking\/my-(?:timesheet|candidates))(?:\/|$)/u.test(path)) return true
   // The review inbox lists pull requests of every Team the caller can read, Enterprise grants included.
   if (path === '/api/me/pull-requests') return true
   return /^\/api\/(?:analytics|approvals|bulk-operations|document-backlinks|documents|focus|notifications|planning|projects|realtime\/tickets|task-views|teams|work-item-configuration|work-items)(?:\/|$)/u

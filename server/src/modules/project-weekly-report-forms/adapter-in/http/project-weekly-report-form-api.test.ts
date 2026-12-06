@@ -293,6 +293,11 @@ test('lists the forms in force for the caller own Projects of the Team', async (
 
   const invalid = await request('/api/teams/core-team/weekly-report-forms?week=2026-13-01')
   expect(invalid.status).toBe(400)
+
+  // A week is named by its first day; a later day of the same week is refused, not moved.
+  const midWeek = await request(`/api/teams/core-team/weekly-report-forms?week=${addDays(current.weekStart, 2)}`)
+  expect(midWeek.status).toBe(400)
+  expect(await midWeek.json()).toMatchObject({ code: 'InvalidWeeklyReportForm' })
 })
 
 test('leaves out the Projects the caller is not a member of', async () => {

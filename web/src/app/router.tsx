@@ -86,6 +86,10 @@ export const appRoutes: RouteObject[] = [
                     lazy: lazyPage(async () => (await import('../pages/workspace/WorkspaceWorkloadPage')).WorkspaceWorkloadPage),
                   },
                   {
+                    path: '/time',
+                    lazy: lazyPage(async () => (await import('../pages/workspace/MyTimePage')).MyTimePage),
+                  },
+                  {
                     path: '/work-items',
                     lazy: lazyPage(async () => (await import('../pages/workspace/WorkItemsPage')).WorkItemsPage),
                   },
@@ -103,18 +107,6 @@ export const appRoutes: RouteObject[] = [
                   },
                   {
                     path: '/settings',
-                    lazy: lazyPage(async () => (await import('../pages/workspace/SettingsPage')).SettingsPage),
-                  },
-                  {
-                    path: '/settings/personal',
-                    lazy: lazyPage(async () => (await import('../pages/workspace/SettingsPage')).SettingsPage),
-                  },
-                  {
-                    path: '/settings/workspace',
-                    lazy: lazyPage(async () => (await import('../pages/workspace/SettingsPage')).SettingsPage),
-                  },
-                  {
-                    path: '/settings/team',
                     lazy: lazyPage(async () => (await import('../pages/workspace/SettingsPage')).SettingsPage),
                   },
                   {
@@ -136,6 +128,14 @@ export const appRoutes: RouteObject[] = [
                   {
                     path: '/teams/:teamId/members',
                     lazy: lazyPage(async () => (await import('../pages/workspace/TeamMembersPage')).TeamMembersPage),
+                  },
+                  {
+                    path: '/teams/:teamId/analytics',
+                    lazy: lazyPage(async () => (await import('../pages/workspace/TeamAnalyticsPage')).TeamAnalyticsPage),
+                  },
+                  {
+                    path: '/teams/:teamId/tasks',
+                    lazy: lazyPage(async () => (await import('../pages/workspace/TeamTasksPage')).TeamTasksPage),
                   },
                   {
                     path: '/teams/:teamId/triage',

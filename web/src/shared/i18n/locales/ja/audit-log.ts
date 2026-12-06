@@ -247,7 +247,6 @@ export const auditLogMessages = {
   'auditLog.resource.workload.assignment': '要員の割り当て',
   'auditLog.resource.workload.profile': '稼働プロフィール',
   'auditLog.resource.workload.request': 'リソース要求',
-  'auditLog.resource.workload.time-off': '休暇',
   'auditLog.action.approved': '承認',
   'auditLog.action.canceled': '取り消し',
   'auditLog.action.confirmed': '確定',

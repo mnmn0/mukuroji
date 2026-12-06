@@ -32,6 +32,13 @@
    #864 が回答を載せる週報の `weekStart` は同じ値になる。Project の最初の版も次の週からで、例外は作らない。
    走っている週の設問が途中で変わらないことを、1 つの規則で保証する。
    同じ週に何度保存しても version が増えるだけで、その週にはいちばん大きい version が効く。
+   ただし、次の週を待っている版（head）の `effectiveFromWeek` が次の週より後のとき（`weekStartDay` を変えたあとに起こる）は、
+   新しい版もその週から効かせる。版の週は version の順に戻らないので、あとから保存した版が古い待機中の版に負けることはない。
+   再送の判定も同じ規則で行い、保存済みの版の週が次の週より前（その版がもう効いている）なら再送とみなさず 409 にする。
+   保存は 1 つの時刻から今週・次の週・`updatedAt` を決める。transaction を送る直前に今週を読み直し、版の
+   `effectiveFromWeek` が今週以前になっていたら（処理の途中で週が変わった）409 `WeeklyReportFormWeekChanged` で拒む。
+   新しい週で計算し直さないのは、マネージャーが見ていた「次の週」と違う週へ黙って効かせないため。読み直してから保存し直してもらう。
+   DynamoDB の条件式は時刻を読めないので、読み直しと commit の間のわずかな時間は残る。
 3. 書いてもらう項目は 5 つまで。項目は `fieldId`（英数字・ハイフン・下線の 64 文字まで。client が付け、Project 内で一意。
    回答の key になるので版をまたいで同じ項目には同じ ID を使う）、項目名（80 文字まで、trim 済み）、入力形式、必須かどうか、
    選択肢（`select` / `checkbox` のときだけ 1〜20 件、各 80 文字まで、重複なし。ほかの形式では付けられない）を持つ。
@@ -47,8 +54,13 @@
    `false` と `0` は回答として残す。版が持たない項目 ID は落とさず 400 にして、古い版を見ている client に読み直させる。
 5. テンプレートは Workspace に 1 テンプレート 1 行で置く。record key は `WEEKLY_REPORT_TEMPLATE#<templateId>`、
    `entryType = weekly-report-template`。行は**最新の版だけ**を持ち、公開（`PUT`）は `version` を CAS にして 1 増やす。
-   1 Workspace 50 テンプレートまで、1 テンプレート 1,000 版まで。テンプレート ID は Idempotency-Key・actor・Workspace から
-   決まる hash にし、同じ request の再送は保存済みのテンプレートを返す（ADR 0114 と同じ）。
+   1 Workspace 50 テンプレートまで、1 テンプレート 1,000 版まで。50 件の上限は Workspace ごとの件数行
+   （`WEEKLY_REPORT_TEMPLATE_COUNT`、`entryType = weekly-report-template-count`）を「件数 < 50」を条件に 1 増やす Update を
+   作成と同じ transaction に入れて守る。テンプレートは削除しないので件数は減らない。テンプレート ID は Idempotency-Key・actor・
+   Workspace から決まる hash にする（ADR 0114 と同じ）。作成は同じ transaction で、書いたあと変えない receipt 行
+   （`WEEKLY_REPORT_TEMPLATE_RECEIPT#<templateId>`、`entryType = weekly-report-template-receipt`。request の fingerprint と
+   作成した version 1 の内容）も書く。同じ request の再送は receipt を読んで作成時のテンプレートを返し、件数は増やさない。
+   そのあと新しい版が公開されていても、上限に達していても同じものを返す。同じ ID で内容が違う request は 409。
    過去の版の内容は行として残さない。マネージャーが選んだ時点で内容は Project の版に写るので、Project 側が自分の写しを持ち、
    テンプレート側に古い内容が要らない。
 6. Project の版は「どのテンプレートのどの版から写したか」を `template`（`templateId`、`templateVersion`、写した時点で解決した
@@ -56,7 +68,10 @@
    そのまま保存する**（テンプレートを写したあとマネージャーが直せるのが仕様なので、server はテンプレートの内容と突き合わせない）。
    server はテンプレートが存在し `templateVersion` がその最新版以下であることだけを確かめる（違えば 400）。
    読み取りの応答は、`template` が指す版よりテンプレートの最新版が新しいとき `latestTemplate`（`templateId` と最新 version）を返し、
-   「新しい版がある」と出せるようにする。取り込むかはマネージャーが決め、取り込みは普通の保存として新しい版になる。
+   「新しい版がある」と出せるようにする。次の週を待っている版（`upcoming`）があるときは、その版の `template` で判定する。
+   `upcoming` が template を持たないときは、今週の版が template を持っていても `latestTemplate` を返さない
+   （マネージャーがテンプレートを外したので、その更新はもう関係がない）。
+   取り込むかはマネージャーが決め、取り込みは普通の保存として新しい版になる。
 7. 認可は次のとおり。
    - `GET /api/teams/:teamId/projects/:projectId/weekly-report-form`: Project の viewer（Enterprise は `projects.read`）。
      Team 外の Project と見えない Project は同じ 404 にする。
@@ -64,6 +79,7 @@
      Project の charter と同じ判定にする。`expectedVersion` の CAS で、ずれていれば 409。
    - `GET /api/teams/:teamId/weekly-report-forms?week=YYYY-MM-DD`: 呼び出し元が member 以上で参加している Team の Project の、
      その週に効いている版だけを返す。版のない Project は落とす。週は省略すると今週、1 週より先は 400。
+     週は Workspace の週の初日で指定し、初日でない日付は週の初日に直さず 400 にする（応答の `weekStart` が必ず週の初日になる）。
    - `GET /api/weekly-report-templates`: 業務データを読める Workspace の member（Enterprise は `workspace.read`）。
      マネージャーが選ぶために読むので、公開範囲は Workspace 全体にする。応答の `canEdit` で編集可否を伝える。
    - `POST /api/weekly-report-templates`、`PUT /api/weekly-report-templates/:templateId`: Workspace 管理者
@@ -95,6 +111,7 @@
   最初の版だけ即日効かせる例外は作らない。運用で困るようなら、その時に新しい ADR で変える。
 - Workspace が `weekStartDay` を変えると、保存済みの `effectiveFromWeek` は前の週の始まりのままになる。
   「その週に効いている版」は週の文字列の比較で引くので、直前の版がそのまま効き続け、設問が消えることはない。
+  待っている版の週が新しい「次の週」より後になったときは、決定 2 のとおり新しく保存する版もその週から効く。
   同じ扱いは ADR 0030 の週報にもあり、提出状況の読み取りが重なる週を拾っている。
 - テンプレートの過去の版の内容は残らないので、「写した当時のテンプレート」を画面で見せることはできない。
   Project の版が内容そのものを持つので、見たいのは Project の版である、と考えた。

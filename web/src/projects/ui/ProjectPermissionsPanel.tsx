@@ -1,9 +1,12 @@
-import { useState, type FormEvent } from 'react'
+import { useEffect, useState, type FormEvent } from 'react'
 import type { Locale, MessageKey } from '../../shared/i18n/i18n'
 import { isActiveProjectAssignmentCandidate } from '../api'
 import {
+  findNextProjectMemberAccessChange,
   findSoleProjectManager,
   resolveProjectMemberAccessEnd,
+  resolveProjectMemberLastAccessDay,
+  waitUntilProjectMemberAccessChange,
   type ProjectMemberAccessEnd,
 } from '../model/projectMemberNotices'
 import type {
@@ -37,7 +40,11 @@ type ProjectPermissionsPanelProps = {
    */
   loadErrorMessage?: string
   /**
-   * Loads the member list again after a failed load.
+   * Message shown above a member list that is still shown after reloading it failed.
+   */
+  reloadErrorMessage?: string
+  /**
+   * Loads the member list again after a failed load or reload.
    */
   onRetryLoad?: () => void
   /**
@@ -84,6 +91,10 @@ type ProjectPermissionsPanelProps = {
    * Cognito user 候補取得エラーです。
    */
   usersErrorMessage?: string
+  /**
+   * Retries the failed member-candidate search; shown next to `usersErrorMessage` when given.
+   */
+  onRetryUsers?: () => void
   /**
    * i18n message 解決関数です。
    */
@@ -168,9 +179,10 @@ export function ProjectPermissionsPanel({
   projectName,
   errorMessage,
   loadErrorMessage,
+  reloadErrorMessage,
   onRetryLoad,
   locale,
-  now = new Date(),
+  now: fixedNow,
   isLoading,
   isUsersLoading,
   isSystemAdmin,
@@ -178,6 +190,7 @@ export function ProjectPermissionsPanel({
   members,
   users,
   usersErrorMessage,
+  onRetryUsers,
   usersNextToken,
   userQuery,
   t,
@@ -193,6 +206,7 @@ export function ProjectPermissionsPanel({
   const [savingMemberKey, setSavingMemberKey] = useState<string | undefined>()
   const [isLoadingMoreUsers, setIsLoadingMoreUsers] = useState(false)
   const [localErrorMessage, setLocalErrorMessage] = useState<string | undefined>()
+  const now = useAccessClock(members, fixedNow)
   const assignmentCandidates = users.filter(isActiveProjectAssignmentCandidate)
   const selectedUserId = formState.userId && assignmentCandidates.some((user) => user.id === formState.userId)
     ? formState.userId
@@ -344,8 +358,20 @@ export function ProjectPermissionsPanel({
                 </button>
                 <div className="col-span-full flex flex-wrap items-center gap-3 text-sm font-medium text-fg-5f6874">
                   {isUsersLoading ? <span>{t('workspace.permissions.usersLoading')}</span> : null}
-                  {usersErrorMessage ? <span className="font-semibold text-fg-red-700">{usersErrorMessage}</span> : null}
-                  {!isUsersLoading && assignmentCandidates.length === 0 ? <span>{t('workspace.permissions.usersEmpty')}</span> : null}
+                  {usersErrorMessage ? (
+                    <span className="font-semibold text-fg-red-700" data-testid="permissions-users-error" role="alert">{usersErrorMessage}</span>
+                  ) : null}
+                  {usersErrorMessage && onRetryUsers ? (
+                    <button
+                      className="min-h-9 rounded-md border border-tone-d3d8df bg-surface px-3 text-xs font-semibold text-fg-1c1d1f transition hover:border-[var(--workbench-primary)] hover:text-[var(--workbench-primary-text)]"
+                      data-testid="permissions-retry-users"
+                      type="button"
+                      onClick={onRetryUsers}
+                    >
+                      {t('workspace.permissions.retry')}
+                    </button>
+                  ) : null}
+                  {!isUsersLoading && !usersErrorMessage && assignmentCandidates.length === 0 ? <span>{t('workspace.permissions.usersEmpty')}</span> : null}
                   {usersNextToken && onLoadMoreUsers ? (
                     <button
                       className="min-h-9 rounded-md border border-tone-d3d8df bg-surface px-3 text-xs font-semibold text-fg-1c1d1f transition hover:border-[var(--workbench-primary)] hover:text-[var(--workbench-primary-text)] disabled:cursor-not-allowed disabled:text-fg-b5bdc9"
@@ -413,6 +439,16 @@ export function ProjectPermissionsPanel({
           </div>
         ) : (
           <div className="grid divide-y divide-tone-e4e7ec">
+            {reloadErrorMessage ? (
+              <div className="flex flex-wrap items-center gap-3 px-4 py-3" data-testid="permissions-reload-error" role="alert">
+                <p className="text-sm font-semibold text-fg-red-700">{reloadErrorMessage}</p>
+                {onRetryLoad ? (
+                  <button className="workbench-button" type="button" onClick={onRetryLoad}>
+                    {t('workspace.permissions.retry')}
+                  </button>
+                ) : null}
+              </div>
+            ) : null}
             {members.map((member) => {
               const isLastManager = member.role === 'manager' && member.id === lastManagerId
 
@@ -433,6 +469,7 @@ export function ProjectPermissionsPanel({
                       locale={locale}
                       memberTestId={createProjectMemberTestId(member.id)}
                       t={t}
+                      workspaceStatus={member.workspaceStatus}
                     />
                   </div>
                   <RoleSelect
@@ -475,10 +512,33 @@ export function ProjectPermissionsPanel({
 }
 
 /**
- * Shows that a member is a guest and when their Workspace access ends.
+ * Keeps the time used for the access badges, and renders again when a member's access enters the
+ * warning window or ends, so a tab left open does not keep an outdated badge.
  *
- * @param props - Guest flag, access end, locale, translator, and row test ID.
- * @returns The badges, or nothing for a regular member without an end date.
+ * @param members - Project members whose access ends are shown.
+ * @param fixedNow - Time to use instead of the clock, such as in tests.
+ * @returns The time to classify access ends with.
+ */
+function useAccessClock(members: readonly ProjectMember[], fixedNow: Date | undefined): Date {
+  const [clock, setClock] = useState(() => new Date())
+  const now = fixedNow ?? clock
+  const nextChange = fixedNow ? undefined : findNextProjectMemberAccessChange(members, now)
+  useEffect(() => {
+    if (nextChange === undefined) return undefined
+    return waitUntilProjectMemberAccessChange(nextChange, () => setClock(new Date()), {
+      now: () => Date.now(),
+      setTimeout: (callback, delayMs) => window.setTimeout(callback, delayMs),
+      clearTimeout: (handle) => window.clearTimeout(handle),
+    })
+  }, [nextChange])
+  return now
+}
+
+/**
+ * Shows that a member is a guest, whether their Workspace access is stopped, and when it ends.
+ *
+ * @param props - Guest flag, access end, Workspace status, locale, translator, and row test ID.
+ * @returns The badges, or nothing for an active regular member without an end date.
  */
 function MemberAccessBadges({
   accessEnd,
@@ -486,6 +546,7 @@ function MemberAccessBadges({
   locale,
   memberTestId,
   t,
+  workspaceStatus,
 }: {
   /** When the member's access ends, if it does. */
   accessEnd?: ProjectMemberAccessEnd
@@ -497,10 +558,25 @@ function MemberAccessBadges({
   memberTestId: string
   /** Translator. */
   t: ProjectPermissionsTranslator
+  /** Workspace membership status; a deactivated member cannot use the Workspace whatever the end date. */
+  workspaceStatus?: ProjectMember['workspaceStatus']
 }) {
-  if (!isGuest && !accessEnd) return null
-  const date = accessEnd ? new Date(accessEnd.expiresAt).toLocaleDateString(locale) : undefined
-  const tone = accessEnd?.kind === 'ended' || accessEnd?.kind === 'soon'
+  const ended = accessEnd?.kind === 'ended'
+  // An expired member is reported as deactivated too, so the end date explains why.
+  const deactivated = workspaceStatus === 'deactivated' && !ended
+  if (!isGuest && !accessEnd && !deactivated) return null
+  const label = !accessEnd
+    ? undefined
+    : ended
+      ? t('workspace.permissions.accessEnded').replace('{date}', new Date(accessEnd.expiresAt).toLocaleDateString(locale))
+      : deactivated
+        ? undefined
+        // Access ends at the start of the day after the last usable day.
+        : t('workspace.permissions.accessUntil').replace(
+            '{date}',
+            resolveProjectMemberLastAccessDay(accessEnd.expiresAt).toLocaleDateString(locale),
+          )
+  const tone = ended || accessEnd?.kind === 'soon'
     ? 'border-[var(--workbench-danger-border)] bg-[var(--workbench-danger-surface)] text-[var(--workbench-danger)]'
     : 'border-tone-d3d8df bg-surface text-fg-505967'
   return (
@@ -508,9 +584,14 @@ function MemberAccessBadges({
       {isGuest ? (
         <span className="rounded-full border border-tone-d3d8df bg-surface px-2 py-0.5 text-fg-505967">{t('workspace.permissions.guest')}</span>
       ) : null}
-      {accessEnd && date ? (
-        <span className={`rounded-full border px-2 py-0.5 ${tone}`}>
-          {t(accessEnd.kind === 'ended' ? 'workspace.permissions.accessEnded' : 'workspace.permissions.accessUntil').replace('{date}', date)}
+      {deactivated ? (
+        <span className="rounded-full border border-[var(--workbench-danger-border)] bg-[var(--workbench-danger-surface)] px-2 py-0.5 text-[var(--workbench-danger)]">
+          {t('workspace.permissions.deactivated')}
+        </span>
+      ) : null}
+      {label ? (
+        <span className={`rounded-full border px-2 py-0.5 ${tone}`} data-access-state={accessEnd?.kind}>
+          {label}
         </span>
       ) : null}
     </p>

@@ -2,10 +2,10 @@ import {
   GetCommand,
   QueryCommand,
   TransactWriteCommand,
-  type DynamoDBDocumentClient,
   type TransactWriteCommandInput,
 } from '@aws-sdk/lib-dynamodb'
 import {
+  isWeeklyReportDate,
   parseProjectWeeklyReportForm,
   parseWeeklyReportTemplate,
   WEEKLY_REPORT_FORM_MAX_VERSION,
@@ -28,6 +28,24 @@ import {
 /** DynamoDB condition checks that pin the caller's authorization in the same transaction. */
 export type WeeklyReportFormCallerAuthorizationCheck = NonNullable<TransactWriteCommandInput['TransactItems']>[number]
 
+/** The DynamoDB document client calls the store makes: key reads, queries, and transactions. */
+export type WeeklyReportFormDocumentClient = {
+  /**
+   * Sends one key read, query, or transaction.
+   *
+   * @param command - Command to send.
+   * @returns The response fields the store reads.
+   */
+  send(command: GetCommand | QueryCommand | TransactWriteCommand): Promise<{
+    /** Row read by a key read, absent when it does not exist. */
+    Item?: Record<string, unknown>
+    /** Rows read by a query page. */
+    Items?: Record<string, unknown>[]
+    /** Key to continue a query from, absent on its last page. */
+    LastEvaluatedKey?: Record<string, unknown>
+  }>
+}
+
 /** Form persistence bound to DynamoDB authorization fences and the request audit context. */
 export type ProjectWeeklyReportFormStore = FormStore<WeeklyReportFormCallerAuthorizationCheck, MutationAuditContext>
 
@@ -44,6 +62,10 @@ const FORM_HEAD_TYPE = 'project-weekly-report-form'
 const FORM_VERSION_TYPE = 'project-weekly-report-form-version'
 /** Planning-table record type of one Workspace template at its latest version. */
 const TEMPLATE_TYPE = 'weekly-report-template'
+/** Planning-table record type of the immutable result of one template creation. */
+const TEMPLATE_RECEIPT_TYPE = 'weekly-report-template-receipt'
+/** Planning-table record type of the row counting a Workspace's templates. */
+const TEMPLATE_COUNT_TYPE = 'weekly-report-template-count'
 /** Schema version of the form and template rows. */
 const SCHEMA_VERSION = 1
 /** Digits a version number is padded to, so record keys sort in version order. */
@@ -113,6 +135,23 @@ function templateKey(templateId: string) {
 }
 
 /**
+ * Builds the record key of the receipt one template creation leaves. The prefix differs from
+ * {@link TEMPLATE_PREFIX} after `TEMPLATE`, so listing the templates never reads a receipt.
+ *
+ * @param templateId - Template ID.
+ * @returns The receipt record key.
+ */
+function templateReceiptKey(templateId: string) {
+  return `WEEKLY_REPORT_TEMPLATE_RECEIPT#${encodeURIComponent(templateId)}`
+}
+
+/** Record key of the row counting a Workspace's templates, which bounds creation atomically. */
+const TEMPLATE_COUNT_KEY = 'WEEKLY_REPORT_TEMPLATE_COUNT'
+
+/** Items of a creation transaction before the caller fences: template, receipt, and counter. */
+const CREATION_ITEMS = 3
+
+/**
  * Stores each form version as one Planning-table row next to a head row, and each template as
  * one row at its latest version (ADR 0131).
  */
@@ -120,7 +159,7 @@ export class DynamoDbProjectWeeklyReportFormStore implements ProjectWeeklyReport
   /** Existing Planning table name. */
   private readonly tableName: string
   /** Injected document client. */
-  private readonly client: DynamoDBDocumentClient
+  private readonly client: WeeklyReportFormDocumentClient
   /** Audit event table, when audit is configured. */
   private readonly auditTableName: string | undefined
 
@@ -131,7 +170,7 @@ export class DynamoDbProjectWeeklyReportFormStore implements ProjectWeeklyReport
    * @param client - Configured document client.
    * @param auditTableName - Audit event table written in the same transaction, when configured.
    */
-  constructor(tableName: string, client: DynamoDBDocumentClient, auditTableName?: string) {
+  constructor(tableName: string, client: WeeklyReportFormDocumentClient, auditTableName?: string) {
     this.tableName = tableName
     this.client = client
     this.auditTableName = auditTableName
@@ -261,10 +300,6 @@ export class DynamoDbProjectWeeklyReportFormStore implements ProjectWeeklyReport
    *
    * @param workspaceId - Workspace directory ID.
    * @returns Every validated template.
-   * The template limit is checked before each creation, not atomically, so two concurrent
-   * creations can leave a few templates over it; those are still listed rather than failing
-   * every read.
-   *
    * @throws ProjectDataError 502 when a row is malformed.
    */
   async listTemplates(workspaceId: string): Promise<WeeklyReportTemplate[]> {
@@ -299,7 +334,13 @@ export class DynamoDbProjectWeeklyReportFormStore implements ProjectWeeklyReport
   }
 
   /**
-   * Stores a new template at version 1.
+   * Stores a new template at version 1, with its creation receipt, while the Workspace holds
+   * fewer templates than the limit.
+   *
+   * The template row, the receipt, and the Workspace's template counter are written in one
+   * transaction, and the counter only increases while it is below the limit, so concurrent
+   * creations can never exceed it. A retried request finds its receipt first and gets the
+   * template as it was created, even after the limit was reached or a later version published.
    *
    * @param input - Creation input.
    * @returns The stored template, or the template an earlier identical request stored.
@@ -308,9 +349,8 @@ export class DynamoDbProjectWeeklyReportFormStore implements ProjectWeeklyReport
    */
   async createTemplate(input: CreateTemplateInput): Promise<WeeklyReportTemplate> {
     requireCallerAuthorization(input.callerAuthorization)
-    const existing = await this.getTemplate(input.workspaceId, input.template.templateId)
-    if (existing) return this.readCreationRetry(input)
-    if ((await this.listTemplates(input.workspaceId)).length >= WEEKLY_REPORT_TEMPLATES_MAX) throw templatesFull()
+    const receipt = await this.readRow(input.workspaceId, templateReceiptKey(input.template.templateId))
+    if (receipt) return readCreationReceipt(receipt, input)
     const audit = createMutationAuditEventPut(this.auditTableName, input.auditContext, {
       directoryId: input.workspaceId,
       eventType: 'workspace.weekly_report_template_published',
@@ -322,7 +362,7 @@ export class DynamoDbProjectWeeklyReportFormStore implements ProjectWeeklyReport
       changes: createAuditFieldChanges(undefined, { ...input.template }, TEMPLATE_AUDIT_FIELDS, AUDIT_REDACTED_FIELDS),
       metadata: { templateId: input.template.templateId },
     })
-    const transactionSize = 1 + input.callerAuthorization.length + (audit ? 1 : 0)
+    const transactionSize = CREATION_ITEMS + input.callerAuthorization.length + (audit ? 1 : 0)
     try {
       await this.client.send(new TransactWriteCommand({
         TransactItems: [
@@ -331,10 +371,38 @@ export class DynamoDbProjectWeeklyReportFormStore implements ProjectWeeklyReport
               TableName: this.tableName,
               Item: {
                 ...rowIdentity(input.workspaceId, templateKey(input.template.templateId), TEMPLATE_TYPE),
-                creationFingerprint: input.creationFingerprint,
                 ...input.template,
               },
               ConditionExpression: 'attribute_not_exists(recordKey)',
+            },
+          },
+          {
+            Put: {
+              TableName: this.tableName,
+              Item: {
+                ...rowIdentity(input.workspaceId, templateReceiptKey(input.template.templateId), TEMPLATE_RECEIPT_TYPE),
+                templateId: input.template.templateId,
+                creationFingerprint: input.creationFingerprint,
+                template: input.template,
+              },
+              ConditionExpression: 'attribute_not_exists(recordKey)',
+            },
+          },
+          {
+            Update: {
+              TableName: this.tableName,
+              Key: { workspaceId: input.workspaceId, recordKey: TEMPLATE_COUNT_KEY },
+              UpdateExpression: 'SET #type = :type, #schemaVersion = :schemaVersion ADD #count :one',
+              // A missing counter starts at zero; an existing one must be below the limit.
+              ConditionExpression:
+                'attribute_not_exists(recordKey) OR (#type = :type AND #schemaVersion = :schemaVersion AND #count < :max)',
+              ExpressionAttributeNames: { '#type': 'entryType', '#schemaVersion': 'schemaVersion', '#count': 'count' },
+              ExpressionAttributeValues: {
+                ':type': TEMPLATE_COUNT_TYPE,
+                ':schemaVersion': SCHEMA_VERSION,
+                ':one': 1,
+                ':max': WEEKLY_REPORT_TEMPLATES_MAX,
+              },
             },
           },
           ...input.callerAuthorization,
@@ -343,10 +411,16 @@ export class DynamoDbProjectWeeklyReportFormStore implements ProjectWeeklyReport
       }))
     } catch (error) {
       const reasons = readCancellationCodes(error)
-      if (callerFencesPassed(reasons, 1, input.callerAuthorization.length) && reasons?.[0] === 'ConditionalCheckFailed') {
-        // The ID comes from the request's idempotency key, so an existing row means this same
-        // request was already applied, unless it carried other content.
-        return this.readCreationRetry(input)
+      if (
+        reasons?.length === transactionSize &&
+        callerFencesPassed(reasons, CREATION_ITEMS, input.callerAuthorization.length)
+      ) {
+        if (reasons[0] === 'ConditionalCheckFailed' || reasons[1] === 'ConditionalCheckFailed') {
+          // The ID comes from the request's idempotency key, so an existing row means this same
+          // request was already applied, unless it carried other content.
+          return this.readCreationRetry(input)
+        }
+        if (reasons[2] === 'ConditionalCheckFailed' && reasons.every(isConditionOrNone)) throw templatesFull()
       }
       return storageFailure(error, transactionSize)
     }
@@ -358,13 +432,10 @@ export class DynamoDbProjectWeeklyReportFormStore implements ProjectWeeklyReport
    *
    * @param input - Publication input.
    * @returns The stored template.
+   * @throws ProjectDataError 409 when the template is missing or no longer at the previous version.
    */
   async publishTemplate(input: PublishTemplateInput): Promise<WeeklyReportTemplate> {
     requireCallerAuthorization(input.callerAuthorization)
-    const row = await this.readRow(input.workspaceId, templateKey(input.next.templateId))
-    if (!row) throw templateConflict()
-    const creationFingerprint = row.creationFingerprint
-    if (typeof creationFingerprint !== 'string') throw corruptForm()
     const audit = createMutationAuditEventPut(this.auditTableName, input.auditContext, {
       directoryId: input.workspaceId,
       eventType: 'workspace.weekly_report_template_published',
@@ -390,7 +461,6 @@ export class DynamoDbProjectWeeklyReportFormStore implements ProjectWeeklyReport
               TableName: this.tableName,
               Item: {
                 ...rowIdentity(input.workspaceId, templateKey(input.next.templateId), TEMPLATE_TYPE),
-                creationFingerprint,
                 ...input.next,
               },
               ConditionExpression: '#type = :type AND #version = :previousVersion',
@@ -403,23 +473,28 @@ export class DynamoDbProjectWeeklyReportFormStore implements ProjectWeeklyReport
         ],
       }))
     } catch (error) {
+      const reasons = readCancellationCodes(error)
+      if (reasons?.length === transactionSize && reasons[0] === 'ConditionalCheckFailed' && reasons.every(isConditionOrNone)) {
+        // The template row's version condition failed: another publication won the race.
+        throw templateConflict()
+      }
       return storageFailure(error, transactionSize)
     }
     return input.next
   }
 
   /**
-   * Reads the template a retried creation request already stored.
+   * Reads the receipt of a template a retried creation request already stored.
    *
    * @param input - Creation input.
-   * @returns The stored template.
-   * @throws ProjectDataError 409 when the stored template came from other content.
+   * @returns The template as the creation stored it.
+   * @throws ProjectDataError 409 when the receipt came from other content, and 502 when the
+   *   template exists without a receipt.
    */
   private async readCreationRetry(input: CreateTemplateInput): Promise<WeeklyReportTemplate> {
-    const row = await this.readRow(input.workspaceId, templateKey(input.template.templateId))
-    if (!row) throw templateConflict()
-    if (row.creationFingerprint !== input.creationFingerprint) throw creationKeyConflict()
-    return parseStoredTemplate(row, input.workspaceId)
+    const receipt = await this.readRow(input.workspaceId, templateReceiptKey(input.template.templateId))
+    if (!receipt) throw corruptForm()
+    return readCreationReceipt(receipt, input)
   }
 
   /**
@@ -489,14 +564,20 @@ export class InMemoryProjectWeeklyReportFormStore implements ProjectWeeklyReport
   /** Latest version of each Project's form, keyed by Workspace, Team, and Project. */
   private readonly formHeads = new Map<string, ProjectWeeklyReportFormHead>()
 
-  /** Templates and their creation fingerprints, keyed by Workspace and template ID. */
+  /** Templates at their latest version, keyed by Workspace and template ID. */
   private readonly templates = new Map<string, {
     /** Workspace the template belongs to. */
     workspaceId: string
     /** The stored template at its latest version. */
     template: WeeklyReportTemplate
-    /** Fingerprint of the creating request, kept through every publication. */
+  }>()
+
+  /** Creation receipts, keyed as the templates are and never changed after creation. */
+  private readonly creationReceipts = new Map<string, {
+    /** Fingerprint of the creating request. */
     creationFingerprint: string
+    /** The template as the creation stored it. */
+    template: WeeklyReportTemplate
   }>()
 
   /**
@@ -594,7 +675,11 @@ export class InMemoryProjectWeeklyReportFormStore implements ProjectWeeklyReport
   }
 
   /**
-   * Stores a new template at version 1.
+   * Stores a new template at version 1 while the Workspace holds fewer templates than the limit.
+   *
+   * The receipt check, the count, and both writes run without an await in between, so two
+   * concurrent creations with the same ID cannot both store theirs, as the DynamoDB transaction
+   * guarantees.
    *
    * @param input - Creation input.
    * @returns The stored template, or the template an earlier identical request stored.
@@ -602,18 +687,19 @@ export class InMemoryProjectWeeklyReportFormStore implements ProjectWeeklyReport
   async createTemplate(input: CreateTemplateInput): Promise<WeeklyReportTemplate> {
     requireCallerAuthorization(input.callerAuthorization)
     const key = memoryTemplateKey(input.workspaceId, input.template.templateId)
-    const existing = this.templates.get(key)
-    if (existing) {
-      if (existing.creationFingerprint === input.creationFingerprint) return structuredClone(existing.template)
+    const receipt = this.creationReceipts.get(key)
+    if (receipt) {
+      if (receipt.creationFingerprint === input.creationFingerprint) return structuredClone(receipt.template)
       throw creationKeyConflict()
     }
-    if ((await this.listTemplates(input.workspaceId)).length >= WEEKLY_REPORT_TEMPLATES_MAX) throw templatesFull()
-    this.templates.set(key, {
-      workspaceId: input.workspaceId,
-      template: structuredClone(input.template),
+    const count = [...this.templates.values()].filter((row) => row.workspaceId === input.workspaceId).length
+    if (count >= WEEKLY_REPORT_TEMPLATES_MAX) throw templatesFull()
+    this.templates.set(key, { workspaceId: input.workspaceId, template: structuredClone(input.template) })
+    this.creationReceipts.set(key, {
       creationFingerprint: input.creationFingerprint,
+      template: structuredClone(input.template),
     })
-    return input.template
+    return structuredClone(input.template)
   }
 
   /**
@@ -627,11 +713,7 @@ export class InMemoryProjectWeeklyReportFormStore implements ProjectWeeklyReport
     const key = memoryTemplateKey(input.workspaceId, input.next.templateId)
     const existing = this.templates.get(key)
     if (!existing || existing.template.version !== input.previous.version) throw templateConflict()
-    this.templates.set(key, {
-      workspaceId: existing.workspaceId,
-      template: structuredClone(input.next),
-      creationFingerprint: existing.creationFingerprint,
-    })
+    this.templates.set(key, { workspaceId: existing.workspaceId, template: structuredClone(input.next) })
     return input.next
   }
 
@@ -732,7 +814,7 @@ function readFormHead(row: Record<string, unknown>, scope: ProjectWeeklyReportFo
     !Number.isSafeInteger(version) ||
     version < 1 ||
     version > WEEKLY_REPORT_FORM_MAX_VERSION ||
-    typeof effectiveFromWeek !== 'string'
+    !isWeeklyReportDate(effectiveFromWeek)
   ) {
     throw corruptForm()
   }
@@ -778,11 +860,39 @@ function parseStoredTemplate(row: Record<string, unknown>, workspaceId: string):
     row.workspaceId !== workspaceId ||
     row.recordKey !== templateKey(template.templateId) ||
     row.entryType !== TEMPLATE_TYPE ||
+    row.schemaVersion !== SCHEMA_VERSION
+  ) {
+    throw corruptForm()
+  }
+  return template
+}
+
+/**
+ * Validates the receipt of a template creation and returns the template it recorded, when it
+ * was created by the same request.
+ *
+ * @param row - Raw receipt row.
+ * @param input - Creation input of the retried request.
+ * @returns The template as the creation stored it.
+ * @throws ProjectDataError 409 when the receipt came from other content, and 502 when the row is
+ *   malformed or belongs to another template.
+ */
+function readCreationReceipt(row: Record<string, unknown>, input: CreateTemplateInput): WeeklyReportTemplate {
+  const template = parseWeeklyReportTemplate(row.template)
+  if (
+    !template ||
+    row.workspaceId !== input.workspaceId ||
+    row.recordKey !== templateReceiptKey(input.template.templateId) ||
+    row.entryType !== TEMPLATE_RECEIPT_TYPE ||
     row.schemaVersion !== SCHEMA_VERSION ||
+    row.templateId !== input.template.templateId ||
+    template.templateId !== input.template.templateId ||
+    template.version !== 1 ||
     typeof row.creationFingerprint !== 'string'
   ) {
     throw corruptForm()
   }
+  if (row.creationFingerprint !== input.creationFingerprint) throw creationKeyConflict()
   return template
 }
 
@@ -872,6 +982,16 @@ function readCancellationCodes(error: unknown): (string | undefined)[] | undefin
     typeof reason === 'object' && reason !== null && 'Code' in reason ? String(reason.Code) : undefined)
 }
 
+/**
+ * Tells whether a transaction item passed or failed only its condition.
+ *
+ * @param code - Cancellation code of one item.
+ * @returns Whether the code is `None` or `ConditionalCheckFailed`.
+ */
+function isConditionOrNone(code: string | undefined): boolean {
+  return code === 'None' || code === 'ConditionalCheckFailed'
+}
+
 /** DynamoDB cancellation codes that mean the request may succeed if retried. */
 const TRANSIENT_CANCELLATION_CODES = ['TransactionConflict', 'ProvisionedThroughputExceeded', 'ThrottlingError']
 
@@ -890,7 +1010,6 @@ function storageFailure(error: unknown, transactionSize = 0): never {
   if (error instanceof ProjectDataError) throw error
   const codes = readCancellationCodes(error)
   if (codes && transactionSize > 0 && codes.length === transactionSize) {
-    const isConditionOrNone = (code: string | undefined) => code === 'None' || code === 'ConditionalCheckFailed'
     if (codes.includes('ConditionalCheckFailed') && codes.every(isConditionOrNone)) throw formConflict()
     if (
       codes.some((code) => code !== undefined && TRANSIENT_CANCELLATION_CODES.includes(code)) &&

@@ -274,7 +274,10 @@ function Outlook({ locale, report, t }: { locale: Locale; report: ProjectBudgetR
         })
       : cost.kind === 'unknown'
         ? t(`timeTracking.projectBudget.outlook.costUnknown${suffix}`)
-        : t(`timeTracking.projectBudget.outlook.within${suffix}`)
+        : cost.kind === 'within' && cost.basis === 'effort'
+          // Without a budget amount the verdict is about the baseline effort, not money.
+          ? t(`timeTracking.projectBudget.outlook.withinEffort${suffix}`)
+          : t(`timeTracking.projectBudget.outlook.within${suffix}`)
   const warns = schedule === 'behind' || (cost.kind !== 'within' && cost.kind !== 'unknown')
   return (
     <div className="grid gap-1" data-testid="project-budget-outlook">

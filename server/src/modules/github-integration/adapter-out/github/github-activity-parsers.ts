@@ -273,10 +273,30 @@ export function parseGitHubBlobDocument(
     branch,
     path,
     blobSha,
-    // A blob has no change time, so the read time orders documents.
+    // A blob has no change time: the gateway replaces the read time with the time of the last
+    // commit that touched the path, when GitHub names one.
     updatedAt: syncedAt,
     syncedAt,
   }
+}
+
+/**
+ * Reads when the last commit of a path's history was committed, from a commits listing of one
+ * commit.
+ *
+ * @param value - Commits listing.
+ * @returns The ISO commit time, or `undefined` when the listing names no commit.
+ * @throws GitHubIntegrationError when the listing or its commit is malformed.
+ */
+export function parseGitHubLastCommitTime(value: unknown): string | undefined {
+  if (!Array.isArray(value)) throw unexpected('commits')
+  const listing: unknown[] = value
+  if (listing.length === 0) return undefined
+  const commit = requireRecord(requireRecord(listing[0], 'commit').commit, 'commit')
+  const committer = requireRecord(commit.committer, 'committer')
+  const time = typeof committer.date === 'string' ? Date.parse(committer.date) : Number.NaN
+  if (!Number.isFinite(time)) throw unexpected('commit')
+  return new Date(time).toISOString()
 }
 
 /** Git mode of a symbolic link. */

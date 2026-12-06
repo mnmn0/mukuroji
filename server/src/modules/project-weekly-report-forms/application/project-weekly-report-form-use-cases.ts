@@ -283,10 +283,29 @@ export async function readProjectWeeklyReportFormUseCase<TCallerCheck, TAudit>(
 export type SaveProjectWeeklyReportFormOptions<TCallerCheck, TAudit> = WeeklyReportFormMutation<TCallerCheck, TAudit> & {
   /** First day of the Workspace week the request is made in. */
   weekStart: string
-  /** First day of the next Workspace week, which the saved version applies from. */
+  /** First day of the next Workspace week, the earliest week the saved version applies from. */
   nextWeekStart: string
+  /**
+   * Reads the first day of the Workspace week at the moment it is called, so the save can check
+   * just before it commits that the week it applies from has not started meanwhile.
+   */
+  readCurrentWeekStart: () => string
   /** Member key of the manager saving the version. */
   updatedBy: string
+}
+
+/**
+ * Decides the week a save applies from: the next Workspace week, but never earlier than the
+ * week of the version already waiting. A version waiting for a later week can come from an
+ * earlier `weekStartDay`; the new version must apply from that week too, or the waiting version
+ * would win every read from its week on although it is older.
+ *
+ * @param nextWeekStart - First day of the next Workspace week.
+ * @param head - Latest saved version, when the Project has one.
+ * @returns The week the saved version applies from, as `YYYY-MM-DD`.
+ */
+function effectiveWeekOfSave(nextWeekStart: string, head: ProjectWeeklyReportFormHead | null): string {
+  return head && head.effectiveFromWeek > nextWeekStart ? head.effectiveFromWeek : nextWeekStart
 }
 
 /**
@@ -294,6 +313,8 @@ export type SaveProjectWeeklyReportFormOptions<TCallerCheck, TAudit> = WeeklyRep
  *
  * A change never applies to the week that is already running, so the questions a member answers
  * cannot change while they answer them. The Project's first version starts the next week too.
+ * The version applies from {@link effectiveWeekOfSave}, and the save is refused when that week
+ * has started by the time it commits.
  *
  * @param store - Form persistence.
  * @param scope - Authorized Team and Project.
@@ -301,7 +322,8 @@ export type SaveProjectWeeklyReportFormOptions<TCallerCheck, TAudit> = WeeklyRep
  * @param options - Week boundaries, author, mutation time, caller fences, and audit context.
  * @returns The form response holding the version this request stored.
  * @throws ProjectDataError 400 for an invalid body or an unknown template version, 409 for a
- *   stale version, and 413 when the form reached its version limit.
+ *   stale version or a week that started during the save, and 413 when the form reached its
+ *   version limit.
  */
 export async function saveProjectWeeklyReportFormUseCase<TCallerCheck, TAudit>(
   store: ProjectWeeklyReportFormStore<TCallerCheck, TAudit>,
@@ -318,9 +340,13 @@ export async function saveProjectWeeklyReportFormUseCase<TCallerCheck, TAudit>(
     const retried = currentVersion === request.expectedVersion + 1 && head
       ? await store.getFormVersion(scope, head.effectiveFromWeek, head.version)
       : null
+    // The retried version applies from effectiveWeekOfSave(next week at that save, the version
+    // before it). The version before it never applies from a later week, so a save now would
+    // give the retried version's week exactly when that week is not before the next week; an
+    // earlier week means the version already applies and is not what this request asks for.
     if (
       retried &&
-      retried.effectiveFromWeek === options.nextWeekStart &&
+      retried.effectiveFromWeek >= options.nextWeekStart &&
       sameContent(retried, request) &&
       sameTemplateSelection(retried.template, request.template)
     ) {
@@ -337,11 +363,21 @@ export async function saveProjectWeeklyReportFormUseCase<TCallerCheck, TAudit>(
     )
   }
   const template = request.template === undefined ? undefined : await readSelectedTemplate(store, scope, request.template)
+  const effectiveFromWeek = effectiveWeekOfSave(options.nextWeekStart, head)
+  // The week may have turned since the request read it; a version for a week already running
+  // would change the questions members are answering, so the manager saves again instead.
+  if (effectiveFromWeek <= options.readCurrentWeekStart()) {
+    throw new ProjectDataError(
+      409,
+      'WeeklyReportFormWeekChanged',
+      'A new week started while the weekly report form was saved. Reload and try again.',
+    )
+  }
   const next: ProjectWeeklyReportForm = {
     teamId: scope.teamId,
     projectId: scope.projectId,
     version: currentVersion + 1,
-    effectiveFromWeek: options.nextWeekStart,
+    effectiveFromWeek,
     fields: request.fields,
     autoItems: request.autoItems,
     ...(template === undefined ? {} : { template }),

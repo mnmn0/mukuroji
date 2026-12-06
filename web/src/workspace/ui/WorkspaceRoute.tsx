@@ -83,11 +83,15 @@ const updatesRouteMetadata: WorkspaceRouteMetadata = {
   titleKey: 'updates.title',
 }
 const askRouteMetadata: WorkspaceRouteMetadata = {
-  activeNavId: 'ask',
   titleKey: 'workspaceAsk.title',
 }
 const workspaceWorkloadRouteMetadata: WorkspaceRouteMetadata = {
   titleKey: 'workspaceWorkload.title',
+}
+const myTimeRouteMetadata: WorkspaceRouteMetadata = {
+  activeNavId: 'time',
+  customHeader: true,
+  titleKey: 'timeTracking.myTime.title',
 }
 const workItemsRouteMetadata: WorkspaceRouteMetadata = {
   titleKey: 'workItems.crossProject.title',
@@ -122,6 +126,10 @@ const teamOverviewRouteMetadata: WorkspaceRouteMetadata = {
 const teamMembersRouteMetadata: WorkspaceRouteMetadata = {
   activeTeamViewId: 'members',
   titleKey: 'workspace.teamMembers.title',
+}
+const teamAnalyticsRouteMetadata: WorkspaceRouteMetadata = {
+  activeTeamViewId: 'analytics',
+  titleKey: 'analytics.team.title',
 }
 const projectsRouteMetadata: WorkspaceRouteMetadata = {
   customHeader: true,
@@ -170,8 +178,12 @@ const reportsRouteMetadata: WorkspaceRouteMetadata = {
   customHeader: true,
   titleKey: 'workspace.reports.title',
 }
+const teamTasksRouteMetadata: WorkspaceRouteMetadata = {
+  activeTeamViewId: 'tasks',
+  titleKey: 'plan.title',
+}
 const teamIssuesRouteMetadata: WorkspaceRouteMetadata = {
-  activeTeamViewId: 'issues',
+  activeTeamViewId: 'tasks',
   customHeader: true,
   titleKey: 'issues.title',
 }
@@ -311,7 +323,7 @@ function WorkspaceRouteShell({
   const mobileTasksTeamId = metadata?.activeTeamId ?? activeProjectTeamId ?? activeTeam?.id ?? workspace.teams[0]?.id
   const mobileTabLinks: Partial<Record<MobileTabId, string>> = {
     home: workspaceNavPaths.home,
-    tasks: mobileTasksTeamId ? createTeamViewPath(mobileTasksTeamId, 'issues') : undefined,
+    tasks: mobileTasksTeamId ? createTeamViewPath(mobileTasksTeamId, 'tasks') : undefined,
     projects: createProjectsPath(),
   }
   const onArchiveTeam = workspace.onArchiveTeam
@@ -679,6 +691,8 @@ function resolveWorkspaceRouteMetadata(
 
   if (matchPath('/workload', pathname)) return workspaceWorkloadRouteMetadata
 
+  if (matchPath('/time', pathname)) return myTimeRouteMetadata
+
   if (matchPath('/work-items', pathname)) {
     return workItemsRouteMetadata
   }
@@ -694,12 +708,7 @@ function resolveWorkspaceRouteMetadata(
     return shareRouteMetadata
   }
 
-  if (
-    matchPath('/settings', pathname) ||
-    matchPath('/settings/personal', pathname) ||
-    matchPath('/settings/workspace', pathname) ||
-    matchPath('/settings/team', pathname)
-  ) {
+  if (matchPath('/settings', pathname)) {
     return settingsRouteMetadata
   }
 
@@ -764,6 +773,15 @@ function resolveWorkspaceRouteMetadata(
     return {
       ...teamProjectsRouteMetadata,
       activeTeamId: decodeWorkspaceRouteParameter(teamProjectsMatch.params.teamId),
+    }
+  }
+
+  const teamTasksMatch = matchPath('/teams/:teamId/tasks', pathname)
+
+  if (teamTasksMatch?.params.teamId) {
+    return {
+      ...teamTasksRouteMetadata,
+      activeTeamId: decodeWorkspaceRouteParameter(teamTasksMatch.params.teamId),
     }
   }
 
@@ -840,6 +858,15 @@ function resolveWorkspaceRouteMetadata(
     return {
       ...teamOverviewRouteMetadata,
       activeTeamId: decodeWorkspaceRouteParameter(overviewTeamId),
+    }
+  }
+
+  const teamAnalyticsTeamId = matchPath('/teams/:teamId/analytics', pathname)?.params.teamId
+
+  if (teamAnalyticsTeamId) {
+    return {
+      ...teamAnalyticsRouteMetadata,
+      activeTeamId: decodeWorkspaceRouteParameter(teamAnalyticsTeamId),
     }
   }
 
@@ -946,7 +973,7 @@ function resolveMobileTab(
 ): MobileTabId | undefined {
   if (pathname === '/search') return 'search'
   if (metadata?.activeNavId === 'home') return 'home'
-  if (metadata?.activeTeamViewId === 'issues') return 'tasks'
+  if (metadata?.activeTeamViewId === 'tasks') return 'tasks'
   if (metadata?.activeProjectId || pathname === createProjectsPath()) return 'projects'
   return undefined
 }

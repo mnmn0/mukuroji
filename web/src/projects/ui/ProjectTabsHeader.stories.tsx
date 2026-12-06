@@ -5,6 +5,7 @@ import { createTranslator } from '../../shared/i18n/i18n'
 import { createProjectTabPath } from '../../shared/routing/paths'
 import { ProjectTabsHeader } from './ProjectTabsHeader'
 
+/** Storybook metadata for the Project tab header. */
 const meta = {
   title: 'Projects/ProjectTabsHeader',
   component: ProjectTabsHeader,
@@ -26,6 +27,7 @@ const meta = {
 
 export default meta
 
+/** A ProjectTabsHeader story. */
 type Story = StoryObj<typeof meta>
 
 /** The overview tab is open; the eight tabs sit under the Project name. */

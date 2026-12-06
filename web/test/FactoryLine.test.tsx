@@ -79,7 +79,7 @@ describe('Factory line stations', () => {
   })
 })
 
-describe('Factory line view', () => {
+describe('Factory line', () => {
   test('draws the line with a described scene, a station bar, and the chosen station panel', () => {
     const labels = createFactoryBoardLabels('ja')
     const markup = renderToStaticMarkup(
@@ -93,10 +93,8 @@ describe('Factory line view', () => {
         onNavigate={() => undefined}
         onRefresh={() => undefined}
         onSelect={() => undefined}
-        onViewChange={() => undefined}
         projectNames={factoryBoardFixtureProjectNames}
         reports={{ isLoading: false }}
-        view="line"
       />,
     )
     expect(markup).toContain('role="img"')
@@ -105,8 +103,6 @@ describe('Factory line view', () => {
     expect(markup).toContain(labels.line.stationDescriptions.build)
     expect(markup).toContain('返金一覧に取引 ID の検索を足す')
     expect(markup).toContain(labels.line.stalled)
-    // The lanes are not drawn in the line view.
-    expect(markup).not.toContain('data-factory-board-item')
   })
 
   test('says nothing matches instead of drawing an empty line when the filters leave no task', () => {
@@ -122,10 +118,8 @@ describe('Factory line view', () => {
         onNavigate={() => undefined}
         onRefresh={() => undefined}
         onSelect={() => undefined}
-        onViewChange={() => undefined}
         projectNames={factoryBoardFixtureProjectNames}
         reports={{ isLoading: false }}
-        view="line"
       />,
     )
     expect(markup).toContain(labels.noResults)
