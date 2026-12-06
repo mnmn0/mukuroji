@@ -16,6 +16,7 @@ import {
   type RuntimeControlResources,
 } from '../runtime-controls';
 import type { WorkerChannels } from './channels';
+import { NODE_LAMBDA_BUNDLING } from '../../config/lambda-bundling';
 
 /**
  * Inputs required by the durable Work Item import worker.
@@ -96,12 +97,7 @@ export function buildWorkItemImportWorker(
       // link before handing off, a job has at most its planned rows and links, and the queue's
       // redrive policy still moves a failing message to the DLQ.
       recursiveLoop: lambda.RecursiveLoop.ALLOW,
-      bundling: {
-        bundleAwsSDK: true,
-        minify: true,
-        sourceMap: true,
-        target: 'node22',
-      },
+      bundling: NODE_LAMBDA_BUNDLING,
       environment: {
         AUDIT_EVENTS_TABLE_NAME: auditEventsTable.tableName,
         AUDIT_RETENTION_DAYS: auditRetentionDays.valueAsString,

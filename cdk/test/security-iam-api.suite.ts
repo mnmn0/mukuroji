@@ -726,7 +726,12 @@ test('limits each role to its own purposes on the shared developer platform key'
   const grants = identityStatements.filter(({ statement }) =>
     JSON.stringify(statement.Resource).includes(`"${keyId}"`));
   expect(grants.length).toBeGreaterThan(0);
+  // A module worker reads its Secrets Manager secret through an identity statement instead of a
+  // key-policy entry (ADR 0141); it is still limited to kms:Decrypt through Secrets Manager.
+  const isSecretReadThroughSecretsManager = (statement: Record<string, unknown>): boolean =>
+    isSecretsManagerOnly(statement) && JSON.stringify(statement.Action) === '"kms:Decrypt"';
   const disallowedGrants = grants.filter(({ role, statement }) => {
+    if (isSecretReadThroughSecretsManager(statement)) return false;
     const rolePrefix = Object.keys(allowedPurposesByRolePrefix)
       .find((prefix) => role.startsWith(prefix));
     const purpose = readPurpose(statement);

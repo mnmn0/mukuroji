@@ -14,6 +14,7 @@ import {
   bindRuntimeControls,
   type RuntimeControlResources,
 } from '../runtime-controls';
+import { NODE_LAMBDA_BUNDLING } from '../../config/lambda-bundling';
 
 /**
  * Inputs required by asynchronous request email ingestion.
@@ -27,35 +28,38 @@ export interface RequestEmailWorkerInput {
   readonly parameters: StackParameters;
   /** Dynamic operational controls shared by application runtimes. */
   readonly runtimeControls: RuntimeControlResources;
+  /** Key secrets built in the root stack by `buildRequestEmailKeySecrets`. */
+  readonly keySecrets: RequestEmailKeySecrets;
 }
 
 /**
- * Request email ingestion resources exposed through stack outputs.
+ * Secrets Manager copies of the request email NoEcho parameters.
  */
-export type RequestEmailWorkerResources = {
-  /** Dead-letter queue for failed email envelopes. */
-  readonly requestEmailIngestionDlq: sqs.Queue;
-  /** Lambda that validates and ingests email envelopes. */
-  readonly requestEmailIngestionFunction: lambdaNodejs.NodejsFunction;
-};
+export interface RequestEmailKeySecrets {
+  /** Envelope signing key read by the ingestion worker. */
+  readonly requestEmailWebhookKeySecret: secretsmanager.ISecret;
+  /** Request capability token HMAC key read by the ingestion worker. */
+  readonly requestTokenHashKeySecret: secretsmanager.ISecret;
+}
 
 /**
- * Builds asynchronous request email ingestion and its failure alarms.
+ * Copies the request email NoEcho parameters into Secrets Manager in the root stack.
  *
- * @param scope Stack scope used directly to preserve existing construct paths.
- * @param input Request table, secrets, and Lambda build paths.
- * @returns Email ingestion resources used by stack outputs.
+ * The worker lives in a nested optional-module stack (ADR 0141). A nested-stack parameter
+ * has no NoEcho, so the secret values must not cross into it; only the secret ARNs do.
+ *
+ * @param scope Root stack that owns the NoEcho parameters.
+ * @param parameters Stack parameters holding the two secret values.
+ * @returns Secrets the worker reads by ARN at cold start.
  */
-export function buildRequestEmailWorker(
+export function buildRequestEmailKeySecrets(
   scope: cdk.Stack,
-  input: RequestEmailWorkerInput,
-): RequestEmailWorkerResources {
-  const { requestIntakeTable, tenantAdministrationTable } = input.dataStores;
-  const { requestEmailWebhookSecret, requestTokenHashSecret } = input.parameters;
+  parameters: StackParameters,
+): RequestEmailKeySecrets {
+  const { requestEmailWebhookSecret, requestTokenHashSecret } = parameters;
   if (!requestEmailWebhookSecret) {
     throw new Error('Request email ingestion requires the RequestEmailWebhookSecret parameter.');
   }
-  const { depsLockFilePath, projectRoot, serverHandlersDirectory } = input.lambdaBuildPaths;
   // NoEcho parameter values go into Secrets Manager, never into the Lambda
   // configuration; the worker reads them by ARN at cold start.
   const requestEmailWebhookKeySecret = new secretsmanager.Secret(
@@ -76,6 +80,33 @@ export function buildRequestEmailWorker(
       secretStringValue: cdk.SecretValue.cfnParameter(requestTokenHashSecret),
     },
   );
+  return { requestEmailWebhookKeySecret, requestTokenHashKeySecret };
+}
+
+/**
+ * Request email ingestion resources exposed through stack outputs.
+ */
+export type RequestEmailWorkerResources = {
+  /** Dead-letter queue for failed email envelopes. */
+  readonly requestEmailIngestionDlq: sqs.Queue;
+  /** Lambda that validates and ingests email envelopes. */
+  readonly requestEmailIngestionFunction: lambdaNodejs.NodejsFunction;
+};
+
+/**
+ * Builds asynchronous request email ingestion and its failure alarms.
+ *
+ * @param scope Nested optional-module stack that holds the worker.
+ * @param input Request table, key secrets, and Lambda build paths.
+ * @returns Email ingestion resources used by stack outputs.
+ */
+export function buildRequestEmailWorker(
+  scope: cdk.Stack,
+  input: RequestEmailWorkerInput,
+): RequestEmailWorkerResources {
+  const { requestIntakeTable, tenantAdministrationTable } = input.dataStores;
+  const { depsLockFilePath, projectRoot, serverHandlersDirectory } = input.lambdaBuildPaths;
+  const { requestEmailWebhookKeySecret, requestTokenHashKeySecret } = input.keySecrets;
 
   const requestEmailIngestionDlq = new sqs.Queue(scope, 'RequestEmailIngestionDlq', {
     encryption: sqs.QueueEncryption.SQS_MANAGED,
@@ -98,12 +129,7 @@ export function buildRequestEmailWorker(
       description: 'Validates signed email envelopes and appends them to request intake threads.',
       onFailure: new lambdaDestinations.SqsDestination(requestEmailIngestionDlq),
       retryAttempts: 2,
-      bundling: {
-        bundleAwsSDK: true,
-        minify: true,
-        sourceMap: true,
-        target: 'node22',
-      },
+      bundling: NODE_LAMBDA_BUNDLING,
       environment: {
         // A rotated secret keeps its ARN, so the revision changes the function
         // configuration and replaces warm environments that cached the old value.
