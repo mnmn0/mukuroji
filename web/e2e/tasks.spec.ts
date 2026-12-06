@@ -10422,10 +10422,14 @@ test.describe('authenticated task page', () => {
     const row = aside.getByTestId(`work-item-dependency-${dependency.id}`)
     await expect(row).toBeVisible()
     const asideBox = await aside.boundingBox()
-    const formBox = await row.locator('form').first().boundingBox()
-    if (!asideBox || !formBox) throw new Error('Expected the aside and the dependency form to have boxes.')
-    // The 320px column stacks the fields, so the form ends inside it.
-    expect(formBox.x + formBox.width).toBeLessThanOrEqual(asideBox.x + asideBox.width + 1)
+    if (!asideBox) throw new Error('Expected the aside to have a box.')
+    // The 320px column stacks the fields, so the form and each of its controls end inside it.
+    const controlRightEdges = await row.locator('form').first().locator('form, input, select, button')
+      .evaluateAll((elements) => elements.map((element) => element.getBoundingClientRect().right))
+    expect(controlRightEdges.length).toBeGreaterThan(1)
+    for (const right of controlRightEdges) {
+      expect(right).toBeLessThanOrEqual(asideBox.x + asideBox.width + 1)
+    }
   })
 
   test('ページで複製して直した下書きは一覧に戻っても消えない', async ({ page }) => {
