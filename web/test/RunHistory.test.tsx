@@ -1,8 +1,10 @@
 import { afterEach, describe, expect, test } from 'bun:test'
-import type { AgentRunHistoryEntry, TeamAgentRunHistoryResponse } from '@mukuroji/contracts'
+import type { AgentRunHistoryEntry, AgentRunReportKind, FactoryBoardReportSummary, TeamAgentRunHistoryResponse } from '@mukuroji/contracts'
 import { renderToStaticMarkup } from 'react-dom/server'
 import {
+  countRunHistoryStopReasons,
   createRunHistoryPeriod,
+  filterRunHistoryRows,
   mergeRunHistories,
   readRunHistoryPeriodDays,
   runDurationMinutes,
@@ -55,6 +57,35 @@ function entry(teamId: string, sequence: number, patch: Partial<AgentRunHistoryE
 }
 
 /**
+ * Creates the last report of a run.
+ *
+ * @param runId - Run the report belongs to.
+ * @param kind - Kind of report.
+ * @param excerpt - Start of the report's comment.
+ * @param failed - Number of failed verification commands.
+ * @returns The report summary.
+ */
+function report(runId: string, kind: AgentRunReportKind, excerpt: string, failed = 0): FactoryBoardReportSummary {
+  return {
+    runId, sequence: 2, kind, createdAt: '2026-11-20T00:00:00.000Z', excerpt,
+    verificationCounts: { passed: 1, failed, skipped: 0 }, artifactCount: 0,
+  }
+}
+
+/**
+ * Creates a failed run whose last report says a verification command failed.
+ *
+ * @param teamId - Team of the run.
+ * @param sequence - Distinguishes runs.
+ * @param excerpt - Start of the run's last report.
+ * @returns The run.
+ */
+function failedVerification(teamId: string, sequence: number, excerpt: string): AgentRunHistoryEntry {
+  const run = entry(teamId, sequence, { outcome: 'failed', reportCount: 2 })
+  return { ...run, latestReport: report(run.runId, 'verification', excerpt, 1), stopReason: 'verification-failed' }
+}
+
+/**
  * Wraps runs in a Team response.
  *
  * @param teamId - Team ID.
@@ -101,6 +132,32 @@ describe('Run history model', () => {
     expect(line).toContain(`"${labels.outcomes.failed}"`)
     expect(line).toContain('"90"')
     expect(csv.endsWith('\r\n')).toBe(true)
+  })
+
+  test('writes the stop reason and the report excerpt, escaped, and leaves them empty for a completed run', () => {
+    const labels = createRunHistoryLabels('ja')
+    const { rows } = mergeRunHistories([
+      response('team-a', [failedVerification('team-a', 2, '=cmd|"/c calc"'), entry('team-a', 1)]),
+    ], { 'team-a': 'Alpha' })
+    const [header, failed, completed] = toRunHistoryCsv(rows, labels, {}, {}).trimEnd().split('\r\n')
+    expect(header).toContain('"結果","理由","報告","開始日時"')
+    expect(failed).toContain(`"${labels.outcomes.failed}","検証が通らない","'=cmd|""/c calc""","`)
+    expect(completed).toContain(`"${labels.outcomes.completed}","","","`)
+  })
+
+  test('counts runs by stop reason in a fixed order and filters by one reason', () => {
+    const paused = entry('team-a', 4, { outcome: 'paused', stopReason: 'waiting-on-person' })
+    const released = entry('team-a', 3, { outcome: 'released', stopReason: 'released' })
+    const { rows } = mergeRunHistories([
+      response('team-a', [paused, released, failedVerification('team-a', 2, 'tests failed'), failedVerification('team-a', 5, 'lint failed'), entry('team-a', 1)]),
+    ], {})
+    expect(countRunHistoryStopReasons(rows)).toEqual([
+      { reason: 'waiting-on-person', count: 1 },
+      { reason: 'verification-failed', count: 2 },
+      { reason: 'released', count: 1 },
+    ])
+    expect(filterRunHistoryRows(rows, 'verification-failed').map((row) => row.workItemId)).toEqual(['task-5', 'task-2'])
+    expect(filterRunHistoryRows(rows, undefined)).toHaveLength(5)
   })
 
   test('names a Project by its own Team when two Teams share a Project ID', () => {
@@ -151,6 +208,27 @@ describe('Run history API', () => {
     expect(history.deniedTeamNames).toEqual(['Beta'])
     respond(500)
     await expect(readAgentRunHistories('token', ['team-a', 'team-b'], 7, {}, {})).rejects.toThrow()
+  })
+
+  test('reads the stop reason and last report, and rejects ones that disagree with the run', async () => {
+    const period = { from: '2026-11-13T00:00:00.000Z', to: '2026-11-20T00:00:00.000Z' }
+    const failed = failedVerification('team-a', 1, 'tests failed')
+    respondWith(response('team-a', [failed]))
+    expect((await getTeamAgentRunHistory('token', 'team-a', period)).runs[0]).toMatchObject({
+      stopReason: 'verification-failed', latestReport: { kind: 'verification', excerpt: 'tests failed' },
+    })
+    const malformed: AgentRunHistoryEntry[] = [
+      { ...failed, stopReason: 'other' },
+      { ...failed, stopReason: undefined },
+      { ...failed, latestReport: { ...report(failed.runId, 'verification', 'x', 1), runId: 'run_other' } },
+      { ...failed, latestReport: { ...report(failed.runId, 'verification', 'x', 1), sequence: 0 } },
+      { ...entry('team-a', 2), stopReason: 'other' },
+      { ...entry('team-a', 3), latestReport: report(entry('team-a', 3).runId, 'progress', 'done') },
+    ]
+    for (const run of malformed) {
+      respondWith(response('team-a', [run]))
+      await expect(getTeamAgentRunHistory('token', 'team-a', period)).rejects.toThrow()
+    }
   })
 
   test('rejects a response for another Team or with an active run', async () => {
@@ -212,6 +290,28 @@ describe('RunHistoryView', () => {
     const markup = render({ history: { rows: [], hasMore: false, deniedTeamNames: ['Beta', 'Gamma'] } })
     expect(markup).toContain('Beta, Gamma の Run 履歴を読む権限がないため、含めていません。')
     expect(render({ history: { rows: [], hasMore: false } })).not.toContain('run-history-denied-teams')
+  })
+
+  test('counts why runs did not succeed before the list and leads each run with its reason and report', () => {
+    const history = mergeRunHistories([
+      response('team-a', [failedVerification('team-a', 2, 'bun test: 3 failed'), entry('team-a', 1)]),
+    ], { 'team-a': 'Alpha' })
+    const markup = render({ history })
+    const reasons = markup.indexOf('data-testid="run-history-stop-reasons"')
+    expect(reasons).toBeGreaterThan(-1)
+    expect(reasons).toBeLessThan(markup.indexOf('data-testid="run-history-item"'))
+    expect(markup).toContain('うまくいかなかった理由')
+    expect(markup).toMatch(/aria-pressed="false"[^>]*>.*?検証が通らない.*?>1<\/span>/u)
+    expect(markup).not.toContain('絞り込みを解除')
+    const item = markup.slice(markup.indexOf('data-testid="run-history-item"'))
+    expect(item.indexOf('検証が通らない')).toBeLessThan(item.indexOf('bun test: 3 failed'))
+    expect(item.indexOf('bun test: 3 failed')).toBeLessThan(item.indexOf('href="/teams/team-a/issues?issueId=task-2"'))
+    expect(markup.match(/data-testid="run-history-item"/g)).toHaveLength(2)
+  })
+
+  test('leaves the reasons out when every run completed', () => {
+    const history = mergeRunHistories([response('team-a', [entry('team-a', 1)])], { 'team-a': 'Alpha' })
+    expect(render({ history })).not.toContain('run-history-stop-reasons')
   })
 
   test('disables the download until runs are shown', () => {

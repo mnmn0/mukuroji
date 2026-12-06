@@ -41,6 +41,7 @@ import { formatAiSummaryContextBody } from '../model/aiSummaryContextBody'
 import { IssueConversationTab } from './IssueConversationTab'
 import { IssueDecisionsTab } from './IssueDecisionsTab'
 import { IssueSourcesTab } from './IssueSourcesTab'
+import type { WorkItemTimelineRecords } from '../queries/useWorkItemTimelineRecords'
 import type { ProjectRiskPromotion } from '../../projects/mutations/usePromoteProjectRisk'
 
 /**
@@ -133,6 +134,8 @@ export type IssueCollaborationPanelProps = {
    * session and comes back after the same account signs in again.
    */
   commentSessionDraftKey?: string
+  /** Agent Runs and time entries the timeline places next to the comments, activity, and curated items. */
+  timelineRecords?: WorkItemTimelineRecords
 }
 
 /**
@@ -164,6 +167,7 @@ export function IssueCollaborationPanel({
   renderCommentDetails,
   riskPromotion,
   route,
+  timelineRecords,
 }: IssueCollaborationPanelProps) {
   const t = useMemo(() => createTranslator(locale), [locale])
   const markdownAttachments = useMemo(
@@ -176,6 +180,7 @@ export function IssueCollaborationPanel({
   const [selectedSource, setSelectedSource] = useState<IssueSourceTarget>()
   const [hasOverriddenDraftTab, setHasOverriddenDraftTab] = useState(false)
   const [hasConversationDraft, setHasConversationDraft] = useState(false)
+  const [openedDecisionId, setOpenedDecisionId] = useState<string>()
   const contextDraft = externalContextDraft ?? promotedContextDraft
   const panelIdPrefix = useId()
   const aiAssistantSessionKey = aiAssistance?.sessionKey
@@ -345,6 +350,22 @@ export function IssueCollaborationPanel({
   }
 
   /**
+   * Opens one curated item in the Decisions tab. A routed panel keeps the item in the URL, so
+   * browser history and later links stay the owner of the focus.
+   *
+   * @param itemId - Curated item to focus.
+   */
+  function openDecision(itemId: string) {
+    if (route?.onCollaborationDecisionChange) {
+      if (contextDraft) setHasOverriddenDraftTab(true)
+      route.onCollaborationDecisionChange(itemId)
+      return
+    }
+    setOpenedDecisionId(itemId)
+    selectTab('decisions')
+  }
+
+  /**
    * Selects a tab in controlled or uncontrolled mode.
    *
    * @param tab - Collaboration tab to display.
@@ -510,6 +531,8 @@ export function IssueCollaborationPanel({
           >
           <IssueConversationTab
             activityTimeline={{
+              ...(timelineRecords ? { records: timelineRecords } : {}),
+              onOpenDecision: openDecision,
               ...(selectedTab === 'conversation' && route?.focusedActivityEventId
                 ? { focusedActivityEventId: route.focusedActivityEventId }
                 : {}),
@@ -596,7 +619,9 @@ export function IssueCollaborationPanel({
             controller={contextController}
             decisionsTabId={createCollaborationTabId(panelIdPrefix, 'decisions')}
             draft={contextDraft}
-            focusedContextItemId={route?.focusedContextItemId}
+            focusedContextItemId={route?.onCollaborationDecisionChange
+              ? route.focusedContextItemId
+              : openedDecisionId ?? route?.focusedContextItemId}
             locale={locale}
             members={members}
             onDraftConsumed={() => {

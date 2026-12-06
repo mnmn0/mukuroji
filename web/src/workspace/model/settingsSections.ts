@@ -1,52 +1,33 @@
 /**
- * Settings area shown on one settings route.
+ * Group of panels on the settings page.
  */
-export type SettingsSectionId = 'personal' | 'workspace' | 'team'
+export type SettingsSectionId = 'personal' | 'team' | 'workspace'
 
 /**
- * Settings areas in tab order.
+ * Settings groups in page order: what only affects me, then my Team, then the whole Workspace.
  */
 export const settingsSectionIds: readonly SettingsSectionId[] = [
   'personal',
-  'workspace',
   'team',
+  'workspace',
 ]
 
-/**
- * URL of each settings area, so every area can be opened or shared directly.
- */
-export const settingsSectionPaths: Record<SettingsSectionId, string> = {
-  personal: '/settings/personal',
-  workspace: '/settings/workspace',
-  team: '/settings/team',
-}
+/** Path of the one settings page. */
+export const SETTINGS_PATH = '/settings'
 
 /**
- * Resolves the settings area for a settings URL.
+ * Builds the element ID, and URL fragment without `#`, of a settings group heading.
  *
- * `/settings` opens the personal area, except that the Developer Platform deep link
- * (`/settings?developerSection=...`, also returned by the server after connector OAuth)
- * opens the Workspace area where that panel lives.
- *
- * @param pathname - Current URL pathname.
- * @param search - Current URL query string, with or without the leading `?`.
- * @returns The settings area to render.
+ * @param section - Settings group.
+ * @returns The ID, prefixed so it does not collide with panel IDs.
  */
-export function resolveSettingsSection(
-  pathname: string,
-  search: string,
-): SettingsSectionId {
-  const normalizedPathname = pathname.length > 1 ? pathname.replace(/\/+$/, '') : pathname
-  const matched = settingsSectionIds.find(
-    (section) => settingsSectionPaths[section] === normalizedPathname,
-  )
-  if (matched) return matched
-  return new URLSearchParams(search).has('developerSection') ? 'workspace' : 'personal'
+export function settingsSectionAnchorId(section: SettingsSectionId): string {
+  return `settings-group-${section}`
 }
 
 /**
  * Settings panel that can be opened directly with a URL fragment, such as
- * `/settings/workspace#settings-members`.
+ * `/settings#settings-members`.
  */
 export type SettingsPanelId =
   | 'profile'
@@ -86,12 +67,11 @@ export function settingsPanelAnchorId(panel: SettingsPanelId): string {
 }
 
 /**
- * Builds the URL that opens a settings panel in its area.
+ * Builds the URL that opens a settings panel on the settings page.
  *
- * @param section - Settings area that holds the panel.
  * @param panel - Settings panel.
  * @returns Path with the panel's fragment.
  */
-export function settingsPanelPath(section: SettingsSectionId, panel: SettingsPanelId): string {
-  return `${settingsSectionPaths[section]}#${settingsPanelAnchorId(panel)}`
+export function settingsPanelPath(panel: SettingsPanelId): string {
+  return `${SETTINGS_PATH}#${settingsPanelAnchorId(panel)}`
 }

@@ -60,6 +60,14 @@ export type ProjectMember = {
    */
   workspaceStatus: WorkspaceMemberStatus
   /**
+   * Workspace role of the member; `guest` marks an outside collaborator. Absent when unknown.
+   */
+  workspaceRole?: ProjectMemberWorkspaceRole
+  /**
+   * When the member's Workspace access ends (ISO 8601); absent when it does not end.
+   */
+  accessExpiresAt?: string
+  /**
    * プロジェクト内の権限ロールです。
    */
   role: ProjectMemberRole
@@ -67,6 +75,22 @@ export type ProjectMember = {
    * 最終更新日時の ISO 8601 timestamp です。
    */
   updatedAt: string
+}
+
+/** Workspace roles a Project member can hold. */
+const projectMemberWorkspaceRoles = ['owner', 'admin', 'member', 'guest'] as const
+
+/** Workspace role of a Project member. */
+export type ProjectMemberWorkspaceRole = (typeof projectMemberWorkspaceRoles)[number]
+
+/**
+ * Checks whether a value is a Workspace role of a Project member.
+ *
+ * @param value - Untrusted value.
+ * @returns Whether it is a known Workspace role.
+ */
+function isProjectMemberWorkspaceRole(value: unknown): value is ProjectMemberWorkspaceRole {
+  return projectMemberWorkspaceRoles.some((role) => role === value)
 }
 
 /**
@@ -91,6 +115,18 @@ type ProjectMembersResponse = {
    * DynamoDB に保存された project member 一覧です。
    */
   members: ProjectMember[]
+  /**
+   * Whether the caller may change the members, by the same checks as the update and removal APIs.
+   */
+  viewerCanManage?: boolean
+}
+
+/** Members of one Project together with whether the caller may change them. */
+export type ProjectMemberList = {
+  /** Project members with their current roles. */
+  members: ProjectMember[]
+  /** Whether the caller may add, change, or remove members. */
+  viewerCanManage: boolean
 }
 
 /**
@@ -147,6 +183,24 @@ export async function getProjectMembers(
 ) {
   const teamId = typeof teamIdOrSignal === 'string' ? teamIdOrSignal : undefined
   const requestSignal = typeof teamIdOrSignal === 'string' ? signal : teamIdOrSignal ?? signal
+  return (await getProjectMemberList(accessToken, projectId, teamId, requestSignal)).members
+}
+
+/**
+ * Loads the members of one Project and whether the caller may change them.
+ *
+ * @param accessToken - Bearer token for the Project directory API.
+ * @param projectId - Project identifier to load.
+ * @param teamId - Optional Team that qualifies a Project ID shared by several Teams.
+ * @param signal - Optional request cancellation signal.
+ * @returns The members and the caller's permission to change them.
+ */
+export async function getProjectMemberList(
+  accessToken: string,
+  projectId: string,
+  teamId?: string,
+  signal?: AbortSignal,
+): Promise<ProjectMemberList> {
   const query = teamId ? `?teamId=${encodeURIComponent(teamId)}` : ''
   const response = await fetch(
     `${projectsApiBaseUrl}/projects/${encodeURIComponent(projectId)}/members${query}`,
@@ -154,7 +208,7 @@ export async function getProjectMembers(
       headers: {
         Authorization: `Bearer ${accessToken}`,
       },
-      signal: requestSignal,
+      signal,
     },
   )
   const data = await readJson<unknown>(response)
@@ -171,7 +225,7 @@ export async function getProjectMembers(
     throw new ProjectDirectoryApiError(response.status, 'projects.error.loading')
   }
 
-  return data.members
+  return { members: data.members, viewerCanManage: data.viewerCanManage === true }
 }
 
 /**
@@ -296,7 +350,8 @@ function isProjectMembersResponse(value: unknown): value is ProjectMembersRespon
     typeof value.projectId === 'string' &&
     'members' in value &&
     Array.isArray(value.members) &&
-    value.members.every(isProjectMember)
+    value.members.every(isProjectMember) &&
+    (!('viewerCanManage' in value) || typeof value.viewerCanManage === 'boolean')
   )
 }
 
@@ -316,6 +371,8 @@ function isProjectMember(value: unknown): value is ProjectMember {
     (!('enabled' in value) || typeof value.enabled === 'boolean') &&
     (!('status' in value) || typeof value.status === 'string') &&
     (!('workspaceStatus' in value) || isWorkspaceMemberStatus(value.workspaceStatus)) &&
+    (!('workspaceRole' in value) || isProjectMemberWorkspaceRole(value.workspaceRole)) &&
+    (!('accessExpiresAt' in value) || typeof value.accessExpiresAt === 'string') &&
     'role' in value &&
     isProjectMemberRole(value.role) &&
     'updatedAt' in value &&
