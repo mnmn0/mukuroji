@@ -34,6 +34,7 @@ import {
   isActiveWorkspaceNotificationMember,
   hasCurrentSystemAdminMembership,
   hasEligibleEnterpriseNotificationAccess,
+  canReadWorkloadMember,
   hasEligibleProjectAccess,
   isCurrentEscalationManager,
   mergeDeletedObjectTags,
@@ -2725,6 +2726,29 @@ describe('collaboration projection pure helpers', () => {
       { entryType: 'team', teamId: 'core', archivedAt: '2026-07-12T12:00:00.000Z' },
       ...activeDirectory.slice(1),
     ])).toBe(false)
+  })
+
+  test('tells a manager about an overloaded member only through a Project they share now', () => {
+    const directory: ProjectDirectoryItem[] = [
+      { entryType: 'team', teamId: 'core' },
+      { entryType: 'project', teamId: 'core', projectId: 'platform' },
+      { entryType: 'project', teamId: 'core', projectId: 'payments' },
+      { entryType: 'project-member', teamId: 'core', projectId: 'platform', memberKey: 'loaded@example.com', role: 'member' },
+      { entryType: 'project-member', teamId: 'core', projectId: 'platform', memberKey: 'manager@example.com', role: 'manager' },
+      { entryType: 'project-member', teamId: 'core', projectId: 'payments', memberKey: 'manager@example.com', role: 'manager' },
+    ]
+    const event = { teamId: 'core' }
+
+    expect(canReadWorkloadMember(event, 'Loaded@example.com', 'manager@example.com', directory)).toBe(true)
+    // The manager left the member's Project but still reads another Project of the Team.
+    const left = directory.filter((item) => !(item.projectId === 'platform' && item.memberKey === 'manager@example.com'))
+    expect(canReadWorkloadMember(event, 'loaded@example.com', 'manager@example.com', left)).toBe(false)
+    // An archived Project no longer shows the member.
+    const archived = directory.map((item) => item.entryType === 'project' && item.projectId === 'platform'
+      ? { ...item, archivedAt: '2026-08-01T00:00:00.000Z' }
+      : item)
+    expect(canReadWorkloadMember(event, 'loaded@example.com', 'manager@example.com', archived)).toBe(false)
+    expect(canReadWorkloadMember({}, 'loaded@example.com', 'manager@example.com', directory)).toBe(false)
   })
 
   test('fails closed for duplicate Project IDs unless membership is Team-qualified', () => {

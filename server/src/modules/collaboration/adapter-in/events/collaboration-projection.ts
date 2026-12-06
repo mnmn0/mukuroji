@@ -128,6 +128,11 @@ export type AuditProjectionEvent = {
   workspaceId: string
   /** event を起こした actor member key です。 */
   actorUserId?: string
+  /**
+   * Member whose overloaded workload a Team workload event names. A recipient must still read a
+   * Project of the Team that this member writes in.
+   */
+  workloadMemberKey?: string
   /** Workspace membership と同じ namespace の actor member key です。 */
   actorMemberKey?: string
   /** Inbox で actor を表示する安全なラベルです。 */
@@ -2680,6 +2685,34 @@ export function hasEligibleEnterpriseNotificationAccess(
 }
 
 /**
+ * Reports whether a recipient can still see a member in a Team's workload: some active Project of
+ * the Team is readable by the recipient and has the member as a writer.
+ *
+ * @param event - Workload event with its Team.
+ * @param workloadMemberKey - Member the event names.
+ * @param recipientMemberKey - Normalized recipient member key.
+ * @param directoryItems - Current Project directory rows.
+ * @returns Whether the recipient may be told about the member.
+ */
+export function canReadWorkloadMember(
+  event: Pick<AuditProjectionEvent, 'teamId'>,
+  workloadMemberKey: string,
+  recipientMemberKey: string,
+  directoryItems: ProjectDirectoryItem[],
+): boolean {
+  if (!event.teamId) return false
+  const member = normalizeMemberKey(workloadMemberKey)
+  const writerProjectIds = new Set(directoryItems
+    .filter((item) => item.entryType === 'project-member' && normalizeMemberKey(item.memberKey) === member &&
+      (item.role === 'member' || item.role === 'manager') && item.projectId &&
+      (item.teamId === undefined || item.teamId === event.teamId))
+    .map((item) => item.projectId))
+  return directoryItems.some((project) => project.entryType === 'project' && project.teamId === event.teamId &&
+    project.projectId !== undefined && !project.archivedAt && writerProjectIds.has(project.projectId) &&
+    hasEligibleProjectAccess(project, recipientMemberKey, directoryItems))
+}
+
+/**
  * 現在の active team/project/member snapshot から notification recipient の閲覧権限を判定します。
  */
 export function hasEligibleProjectAccess(
@@ -2908,6 +2941,12 @@ async function isEligibleRecipient(
   }
 
   if (!hasActiveNotificationScope(event, directoryItems)) {
+    return false
+  }
+
+  // The schedule chose the managers of the member's Projects, but access can change before the
+  // event is delivered, and reading the Team alone would expose the member's name and load.
+  if (event.workloadMemberKey && !canReadWorkloadMember(event, event.workloadMemberKey, memberKey, directoryItems)) {
     return false
   }
 
@@ -3599,6 +3638,7 @@ export function parseAuditProjectionEvent(
     notificationCandidates: readNotificationCandidates(metadata.notificationCandidates),
     deepLink: readString(metadata.deepLink),
     teamId: readString(metadata.teamId),
+    workloadMemberKey: readString(metadata.workloadMemberKey),
     issueId: readString(metadata.issueId),
     triageEntryId: readString(metadata.triageEntryId),
     projectId: readString(metadata.projectId),
