@@ -13326,7 +13326,7 @@ test.describe('authenticated task page', () => {
       await route.fulfill({ json: body() })
     })
 
-    await page.goto('/settings/personal#settings-calendar-integration')
+    await page.goto('/settings#settings-calendar-integration')
     const panel = page.getByTestId('calendar-time-off-panel')
     await expect(panel).toBeVisible()
     await expect(panel.getByTestId('calendar-time-off-connection-google-calendar')).toContainText('接続する')

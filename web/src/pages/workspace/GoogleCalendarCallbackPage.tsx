@@ -10,7 +10,7 @@ import { WorkspaceRouteContent } from '../../workspace/ui/WorkspaceRoute'
 import { useWorkspaceRouteContext } from '../../workspace/ui/WorkspaceRouteProvider'
 
 /** Settings panel the member returns to after connecting Google Calendar. */
-const calendarSettingsPath = settingsPanelPath('personal', 'calendar-integration')
+const calendarSettingsPath = settingsPanelPath('calendar-integration')
 
 /**
  * Renders the page Google returns to after the member approves reading their calendar.
