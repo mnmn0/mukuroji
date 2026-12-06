@@ -20,6 +20,7 @@ import {
   hasHiddenDecision,
   hasIncompleteLesson,
   hasRetrospectiveEntries,
+  hasTooManyUnfinished,
   keepHiddenUnfinished,
   mergeUnfinishedWorkItems,
 } from '../src/projects/model/projectRetrospectiveForm'
@@ -218,6 +219,23 @@ describe('retrospective form', () => {
     expect(merged).toHaveLength(PROJECT_RETROSPECTIVE_UNFINISHED_MAX)
     expect(merged.map((item) => item.workItemId)).toContain(`w${PROJECT_RETROSPECTIVE_UNFINISHED_MAX - 1}`)
     expect(merged.slice(-2).map((item) => item.workItemId)).toEqual(['open', 'elsewhere'])
+    expect(hasTooManyUnfinished({ ...full, unfinished: merged })).toBe(false)
+    // When every row holds a decision, nothing gives way: every row stays and the save is held.
+    const decidedFull = { ...full, unfinished: full.unfinished.map((item) => ({ ...item, disposition: 'cancelled' as const })) }
+    const overflow = addSavedUnfinished(decidedFull, latest)
+    expect(overflow.unfinished).toHaveLength(PROJECT_RETROSPECTIVE_UNFINISHED_MAX + 2)
+    expect(overflow.unfinished.slice(-2).map((item) => item.workItemId)).toEqual(['open', 'elsewhere'])
+    expect(hasTooManyUnfinished(overflow)).toBe(true)
+    // Listing the Work Items again never cuts off rows already on the form.
+    const savedAll: ProjectRetrospective = {
+      ...latest,
+      unfinishedWorkItems: overflow.unfinished.map((item) => ({ workItemId: item.workItemId, title: item.title, disposition: item.disposition })),
+    }
+    expect(mergeUnfinishedWorkItems(overflow, workItems, savedAll).unfinished).toHaveLength(PROJECT_RETROSPECTIVE_UNFINISHED_MAX + 2)
+    const held = renderView({ hasTooManyUnfinished: true })
+    expect(held).toContain('data-testid="project-closure-too-many-unfinished"')
+    expect(held).toMatch(/disabled=""[^>]*data-testid="project-closure-save-draft"|data-testid="project-closure-save-draft"[^>]*disabled=""/u)
+    expect(held).toMatch(/disabled=""[^>]*data-testid="project-closure-confirm"|data-testid="project-closure-confirm"[^>]*disabled=""/u)
   })
 
   test('treats rows listed from the Work Items as no entries before the first save', () => {
@@ -247,6 +265,7 @@ function renderView(overrides: Partial<ProjectClosureViewProps> = {}) {
     isDirty: false,
     isBusy: false,
     hasMissingDestination: false,
+    hasTooManyUnfinished: false,
     hasIncompleteLesson: false,
     evidenceOptions: [],
     destinationOptions: [],

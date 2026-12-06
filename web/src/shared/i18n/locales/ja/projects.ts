@@ -106,6 +106,8 @@ export const projectsMessages = {
   'projects.closure.unfinished.destination': '「{title}」の移し先',
   'projects.closure.unfinished.chooseDestination': '移し先を選択',
   'projects.closure.unfinished.missingDestination': '移し先が未選択の仕事があります。',
+  'projects.closure.unfinished.tooMany':
+    '最新の版と入力を合わせると、終わっていない仕事が 100 件を超えます。このまま保存すると処置の記録が消えるため、保存できません。入力した内容を控えてから画面を開き直してください。',
   'projects.closure.saveBeforeClose': '保存していない変更があります。保存してから終結します。',
   'projects.closure.unreviewedNote': '確認済みのふりかえりがない Project は、前例に「当時の確認なし」と出ます。終結したあとに確認済みにすると、この表示は消えます。',
   'projects.closure.saveDraft': '下書きを保存',

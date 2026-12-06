@@ -61,6 +61,11 @@ export type ProjectClosureViewProps = {
   isBusy: boolean
   /** Whether a moved Work Item still lacks a destination. */
   hasMissingDestination: boolean
+  /**
+   * Whether the form holds more unfinished rows than a save accepts, after rows of a later revision
+   * were added; saving waits until the screen is opened again.
+   */
+  hasTooManyUnfinished: boolean
   /** Whether a lesson cites records but has no text, so saving would drop its evidence. */
   hasIncompleteLesson: boolean
   /** Whether a row hidden while the Work Items cannot be read holds a decision not saved yet. */
@@ -447,6 +452,11 @@ export function ProjectClosureView(props: ProjectClosureViewProps) {
           {props.hasMissingDestination ? (
             <p className="text-sm font-semibold text-fg-red-700">{t('projects.closure.unfinished.missingDestination')}</p>
           ) : null}
+          {props.hasTooManyUnfinished ? (
+            <p className="text-sm font-semibold text-fg-red-700" data-testid="project-closure-too-many-unfinished" role="alert">
+              {t('projects.closure.unfinished.tooMany')}
+            </p>
+          ) : null}
           {!isClosed && props.hasHiddenDecision ? (
             <div className="grid gap-2" data-testid="project-closure-hidden-decision">
               <p className="text-sm font-semibold text-fg-red-700">{t('projects.closure.unfinished.hiddenDecision')}</p>
@@ -478,7 +488,7 @@ export function ProjectClosureView(props: ProjectClosureViewProps) {
             <button
               className="workbench-button-secondary min-h-11 px-4 disabled:opacity-50"
               data-testid="project-closure-save-draft"
-              disabled={disabled || props.hasMissingDestination || props.hasIncompleteLesson}
+              disabled={disabled || props.hasMissingDestination || props.hasIncompleteLesson || props.hasTooManyUnfinished}
               type="button"
               onClick={() => props.onSave(false)}
             >
@@ -487,7 +497,7 @@ export function ProjectClosureView(props: ProjectClosureViewProps) {
             <button
               className="workbench-button-secondary min-h-11 px-4 disabled:opacity-50"
               data-testid="project-closure-confirm"
-              disabled={disabled || props.hasMissingDestination || props.hasIncompleteLesson}
+              disabled={disabled || props.hasMissingDestination || props.hasIncompleteLesson || props.hasTooManyUnfinished}
               type="button"
               onClick={() => props.onSave(true)}
             >

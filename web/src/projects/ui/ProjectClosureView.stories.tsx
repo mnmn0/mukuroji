@@ -50,6 +50,7 @@ const meta = {
     isDirty: false,
     isBusy: false,
     hasMissingDestination: false,
+    hasTooManyUnfinished: false,
     hasIncompleteLesson: false,
     evidenceOptions: [
       { kind: 'raid', id: 'r1', label: '旧窓口の洗い出し漏れ' },

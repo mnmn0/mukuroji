@@ -108,6 +108,8 @@ export const projectsMessages = {
   'projects.closure.unfinished.destination': 'Project for "{title}"',
   'projects.closure.unfinished.chooseDestination': 'Choose a Project',
   'projects.closure.unfinished.missingDestination': 'Some moved work has no Project yet.',
+  'projects.closure.unfinished.tooMany':
+    'Together with the latest version, there are more than 100 unfinished items. Saving now would drop recorded decisions, so it is held. Note what you entered and open this screen again.',
   'projects.closure.saveBeforeClose': 'There are unsaved changes. Save before closing.',
   'projects.closure.unreviewedNote': 'A Project without a confirmed retrospective shows as "not reviewed at the time" in precedents. Confirming it after closing removes that mark.',
   'projects.closure.saveDraft': 'Save draft',

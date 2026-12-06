@@ -119,16 +119,19 @@ export function mergeUnfinishedWorkItems(
   // Without readable Work Items (none loaded yet, or access was lost) only saved rows stay, so the
   // form never shows Work Items the caller can no longer read.
   const kept = form.unfinished.filter((item) => savedIds.has(item.workItemId) || openIds.has(item.workItemId))
-  const added = kept.length >= PROJECT_RETROSPECTIVE_UNFINISHED_MAX ? [] : listNewUnfinished(kept, workItems)
+  // New rows fill only the room left, so rows already on the form are never cut off here.
+  const added = listNewUnfinished(kept, workItems).slice(0, Math.max(0, PROJECT_RETROSPECTIVE_UNFINISHED_MAX - kept.length))
   if (added.length === 0 && kept.length === form.unfinished.length) return form
-  return { ...form, unfinished: [...kept, ...added].slice(0, PROJECT_RETROSPECTIVE_UNFINISHED_MAX) }
+  return { ...form, unfinished: [...kept, ...added] }
 }
 
 /**
  * Adds the rows of a stored retrospective that the form does not have, with their saved decisions,
  * so saving the form on top of that retrospective does not drop them. Rows the form already has
  * keep the decision on the form. When the rows do not fit, rows that are only listed from the
- * Work Items and still left open give way first.
+ * Work Items and still left open give way; if that is not enough room, every row stays and the
+ * form holds more rows than a save accepts (see `hasTooManyUnfinished`), so nothing is dropped
+ * without the manager seeing it.
  *
  * @param form - Current form.
  * @param saved - Stored retrospective read after a conflict, or `null`.
@@ -145,7 +148,18 @@ export function addSavedUnfinished(form: RetrospectiveForm, saved: ProjectRetros
     excess -= 1
     return false
   }).reverse()
-  return { ...form, unfinished: [...kept, ...added].slice(0, PROJECT_RETROSPECTIVE_UNFINISHED_MAX) }
+  return { ...form, unfinished: [...kept, ...added] }
+}
+
+/**
+ * Tells whether the form holds more unfinished rows than a save accepts. This happens only when
+ * rows of a later revision were added after a conflict and no row could give way for them.
+ *
+ * @param form - Current form.
+ * @returns Whether the form has more rows than a retrospective can store.
+ */
+export function hasTooManyUnfinished(form: RetrospectiveForm): boolean {
+  return form.unfinished.length > PROJECT_RETROSPECTIVE_UNFINISHED_MAX
 }
 
 /**

@@ -9681,6 +9681,74 @@ test.describe('authenticated task page', () => {
     await expect(page.getByTestId('project-closure-close')).toBeEnabled()
   })
 
+  for (const log of ['raid-log', 'decision-log'] as const) {
+    test(`Issue #873: 終結画面で ${log} を読めなくなったら次に読めるまで下書きに使わず、一時的な失敗では前の記録を残す`, async ({ page }) => {
+      await page.route(/.*\/api\/teams\/core-team\/projects\/refero\/charter$/, async (route) => {
+        await route.fulfill({
+          json: { teamId: 'core-team', projectId: 'refero', lifecycleState: 'active', charter: { tags: [], repositoryUrls: [] }, revision: 1 },
+        })
+      })
+      await page.route(/.*\/api\/teams\/core-team\/projects\/refero\/retrospective$/, async (route) => {
+        await route.fulfill({ json: { teamId: 'core-team', projectId: 'refero', retrospective: null, viewer: { canEdit: true } } })
+      })
+      let read: 'ok' | 'refused' | 'unavailable' = 'ok'
+      const logPath = `/api/teams/core-team/projects/refero/${log}`
+      // Both logs answer empty; the one under test fails as `read` says.
+      await page.route((url) => /^\/api\/teams\/core-team\/projects\/refero\/(?:raid|decision)-log$/u.test(url.pathname), async (route) => {
+        const failure = new URL(route.request().url()).pathname === logPath ? read : 'ok'
+        await route.fulfill(failure === 'ok'
+          ? { json: { teamId: 'core-team', projectId: 'refero', entries: [], viewer: { canEdit: true } } }
+          : failure === 'refused'
+            ? { status: 403, json: { error: 'Forbidden', message: 'Forbidden.' } }
+            : { status: 503, json: { error: 'ServiceUnavailable', message: 'Try again.' } })
+      })
+      /**
+       * Waits for the next read of the log to answer with the status.
+       *
+       * @param status - Expected status.
+       * @returns The response promise.
+       */
+      const nextRead = (status: number) => page.waitForResponse((response) => new URL(response.url()).pathname === logPath
+        && response.request().method() === 'GET' && response.status() === status)
+
+      await page.goto('/projects/refero/closure?teamId=core-team')
+      const draft = page.getByTestId('project-closure-draft')
+      await expect(draft).toBeEnabled()
+
+      // A transient failure before any refusal keeps the log read earlier.
+      read = 'unavailable'
+      const unavailable = nextRead(503)
+      // SWR skips a reconnect read within two seconds of the last one.
+      await page.waitForTimeout(2_100)
+      await page.context().setOffline(true)
+      await page.context().setOffline(false)
+      await unavailable
+      await expect(page.getByTestId('project-closure-records-reload')).toBeVisible()
+      await expect(draft).toBeEnabled()
+
+      // A refusal withholds the log, and a transient failure after it does not bring it back.
+      read = 'refused'
+      const refusedRead = nextRead(403)
+      await page.getByTestId('project-closure-records-reload').click()
+      await refusedRead
+      await expect(draft).toBeDisabled()
+      read = 'unavailable'
+      const unavailableAfter = nextRead(503)
+      await page.getByTestId('project-closure-records-reload').click()
+      await unavailableAfter
+      await expect(draft).toBeDisabled()
+      await expect(page.getByTestId('project-closure-records-reload')).toBeVisible()
+
+      // A successful read brings the log back.
+      read = 'ok'
+      const okRead = nextRead(200)
+      await page.getByTestId('project-closure-records-reload').click()
+      await okRead
+      await expect(draft).toBeEnabled()
+      await expect(page.getByTestId('project-closure-records-reload')).toHaveCount(0)
+    })
+  }
+
   test('Issue #873: 終結画面で Work Item を読めなくなったら保存していない行を外し、一時的な失敗では前の一覧と再読み込みを出す', async ({ page }) => {
     await page.route(/.*\/api\/teams\/core-team\/projects\/refero\/charter$/, async (route) => {
       await route.fulfill({

@@ -19,6 +19,7 @@ import {
   hasHiddenDecision,
   hasIncompleteLesson,
   hasRetrospectiveEntries,
+  hasTooManyUnfinished,
   keepHiddenUnfinished,
   mergeUnfinishedWorkItems,
   type RetrospectiveForm,
@@ -303,6 +304,7 @@ export function ProjectClosureContainer(props: ProjectClosureContainerProps) {
       hasHiddenDecision={hiddenDecision}
       hasIncompleteLesson={incompleteLesson}
       hasMissingDestination={findRetrospectiveFormProblem(form) === 'missing-destination'}
+      hasTooManyUnfinished={hasTooManyUnfinished(form)}
       isBusy={isBusy}
       isClosed={props.isClosed}
       isDirty={isDirty}
