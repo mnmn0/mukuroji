@@ -15,6 +15,7 @@ import { workItemDependencies } from '../shared/app-dependencies'
 import { createPlanningCallerAuthorizationConditionChecks } from '../shared/planning-access'
 import {
   canWorkspaceBusinessWrite,
+  hasEnterprisePermissionAtResource,
   requireTeamPermission,
   requireWorkspaceBusinessRead,
   requireWorkspaceBusinessWrite,
@@ -43,7 +44,8 @@ function createProjectAgentPolicyForbiddenError(): ProjectDataError {
  * Reports whether the caller may save the policy, without refusing the read.
  *
  * A direct Team grant reports every Project role as viewer at viewer level, so the roles are read
- * again at manager level before the answer is `false`.
+ * again at manager level before the answer is `false`. An Enterprise grant is evaluated again for
+ * `projects.manage` at the Project, the permission a save is authorized with.
  *
  * @param principal - Authenticated principal.
  * @param context - Team permission context read at viewer level.
@@ -58,6 +60,19 @@ async function canEditProjectAgentPolicy(
   projectId: string,
 ): Promise<boolean> {
   if (!canWorkspaceBusinessWrite(principal)) return false
+  // The read was authorized for `projects.read`, so its Enterprise Project roles stop at viewer.
+  // A save is authorized for `projects.manage` at the same Project, which gives a manager role, so
+  // that permission is evaluated again at the Project resource here.
+  const resource = principal.enterpriseAuthorizationResource
+  if (
+    !principal.isSystemAdmin &&
+    principal.enterpriseAuthorizationEvaluation !== undefined &&
+    resource?.kind === 'project' &&
+    resource.targetId === projectId &&
+    resource.parentTeamId === teamId
+  ) {
+    return hasEnterprisePermissionAtResource(principal, 'projects.manage', resource)
+  }
   try {
     await requireTeamProjectManager(principal, context, teamId, projectId, createProjectAgentPolicyForbiddenError)
   } catch (error) {
