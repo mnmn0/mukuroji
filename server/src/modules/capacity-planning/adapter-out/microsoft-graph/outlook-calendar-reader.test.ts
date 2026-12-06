@@ -81,6 +81,25 @@ describe('MicrosoftGraphOutlookCalendarReader', () => {
     expect((await createReader([new Error('network')]).reader.read('workspace-1', member, window))).toEqual({ status: 'failed', entries: [] })
   })
 
+  test('looks up a member whose mail address is not their user principal name', async () => {
+    const { reader, requests } = createReader([
+      json(200, { access_token: 't', expires_in: 3600 }),
+      json(404, { error: { code: 'ResourceNotFound' } }),
+      json(200, { value: [{ id: 'user-object-1' }] }),
+      json(200, { value: [holiday] }),
+    ])
+    const result = await reader.read('workspace-1', { memberId: 'member-1', email: "o'neil@example.com" }, window)
+    expect(result?.status).toBe('connected')
+    expect(result?.entries).toHaveLength(1)
+    expect(new URL(requests[2]?.url ?? '').searchParams.get('$filter')).toBe("mail eq 'o''neil@example.com'")
+    expect(requests[3]?.url.split('?')[0]).toBe('https://graph.microsoft.com/v1.0/users/user-object-1/calendarView')
+
+    const ambiguous = createReader([json(200, { access_token: 't', expires_in: 3600 }), json(404, {}), json(200, { value: [{ id: 'a' }, { id: 'b' }] })])
+    expect((await ambiguous.reader.read('workspace-1', member, window))?.status).toBe('failed')
+    const notAllowed = createReader([json(200, { access_token: 't', expires_in: 3600 }), json(404, {}), json(403, {})])
+    expect((await notAllowed.reader.read('workspace-1', member, window))?.status).toBe('needs-reauth')
+  })
+
   test('fails a read that would stop with pages left, so stored events stay', async () => {
     const pages = Array.from({ length: 20 }, () => json(200, { value: [holiday], '@odata.nextLink': 'https://graph.microsoft.com/v1.0/next' }))
     const { reader } = createReader([json(200, { access_token: 't', expires_in: 3600 }), ...pages])

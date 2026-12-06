@@ -254,13 +254,24 @@ export class MicrosoftGraphOutlookCalendarReader implements CalendarTimeOffSourc
       $select: EVENT_FIELDS,
       $top: '100',
     })
-    let url: string | undefined = `${GRAPH_ORIGIN}/v1.0/users/${encodeURIComponent(email)}/calendarView?${query.toString()}`
+    const viewUrl = (user: string): string => `${GRAPH_ORIGIN}/v1.0/users/${encodeURIComponent(user)}/calendarView?${query.toString()}`
+    let url: string | undefined = viewUrl(email)
+    let resolvedByMail = false
     const entries: StoredCalendarTimeOffEntry[] = []
     for (let page = 0; url && page < MAX_PAGES; page += 1) {
-      const response = await this.request(window.deadline, url, {
+      let response = await this.request(window.deadline, url, {
         method: 'GET',
         headers: { authorization: `Bearer ${token}`, prefer: 'outlook.timezone="UTC"' },
       })
+      // Graph addresses a user by UPN, so a mail address that differs from it is looked up once.
+      if (response.status === 404 && page === 0 && !resolvedByMail) {
+        resolvedByMail = true
+        url = viewUrl(await this.findUserIdByMail(token, email, window.deadline))
+        response = await this.request(window.deadline, url, {
+          method: 'GET',
+          headers: { authorization: `Bearer ${token}`, prefer: 'outlook.timezone="UTC"' },
+        })
+      }
       // 401 and 403 mean the app lost its consent or the mailbox is out of its scope.
       if (response.status === 401 || response.status === 403) throw new OutlookReadError('needs-reauth', 'Microsoft Graph refused the calendar read.')
       if (!response.ok) throw new OutlookReadError('failed', `Microsoft Graph calendar read failed with ${response.status}.`)
@@ -283,6 +294,35 @@ export class MicrosoftGraphOutlookCalendarReader implements CalendarTimeOffSourc
     // A calendar cut short would drop the stored absences of the pages not read.
     if (url) throw new OutlookReadError('failed', 'The calendar has more pages than one read takes.')
     return entries
+  }
+
+  /**
+   * Finds the Microsoft Entra user whose mail address is the member's, for a member whose
+   * Workspace address is not their user principal name.
+   *
+   * @param token - App token.
+   * @param email - Member's mail address.
+   * @param deadline - Epoch milliseconds by which the read must finish, if any.
+   * @returns The user's object id.
+   * @throws OutlookReadError `needs-reauth` when the app may not list users, `failed` when no single
+   * user has that address or the lookup fails.
+   */
+  private async findUserIdByMail(token: string, email: string, deadline: number | undefined): Promise<string> {
+    // OData string literals escape a single quote by doubling it.
+    const query = new URLSearchParams({ $filter: `mail eq '${email.replaceAll("'", "''")}'`, $select: 'id', $top: '2' })
+    const response = await this.request(deadline, `${GRAPH_ORIGIN}/v1.0/users?${query.toString()}`, {
+      method: 'GET',
+      headers: { authorization: `Bearer ${token}` },
+    })
+    if (response.status === 401 || response.status === 403) throw new OutlookReadError('needs-reauth', 'Microsoft Graph refused the user lookup.')
+    if (!response.ok) throw new OutlookReadError('failed', `Microsoft Graph user lookup failed with ${response.status}.`)
+    const body: unknown = await response.json().catch(() => undefined)
+    const users = isRecord(body) && Array.isArray(body.value) ? body.value : []
+    const [user] = users
+    if (users.length !== 1 || !isRecord(user) || typeof user.id !== 'string' || !user.id) {
+      throw new OutlookReadError('failed', 'No single Microsoft Entra user has the member\'s mail address.')
+    }
+    return user.id
   }
 
   /**
