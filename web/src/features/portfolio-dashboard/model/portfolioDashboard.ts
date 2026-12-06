@@ -99,6 +99,8 @@ export type PortfolioDashboardModel = {
   tooLargeTeamNames: string[]
   /** Whether a Factory board read failed, so some Agent Run counts are missing. */
   agentRunsIncomplete: boolean
+  /** Whether a Factory board was read only up to its bound, so some Agent Run counts may be missing. */
+  agentRunsTruncated: boolean
 }
 
 /** Inputs of {@link createPortfolioDashboardModel}. */
@@ -126,6 +128,7 @@ export function createPortfolioDashboardModel(input: PortfolioDashboardModelInpu
   let hiddenProjectCount = 0
   let costHiddenProjectCount = 0
   let agentRunsIncomplete = false
+  let agentRunsTruncated = false
 
   for (const read of input.reads) {
     const team = teamsById.get(read.teamId)
@@ -151,6 +154,7 @@ export function createPortfolioDashboardModel(input: PortfolioDashboardModelInpu
       const agentRuns = read.agentBoard
         ? summarizeProjectOverviewAgentRuns(read.agentBoard, metrics.projectId)
         : undefined
+      if (agentRuns?.isIncomplete) agentRunsTruncated = true
       rows.push({
         key: `${read.teamId}/${metrics.projectId}`,
         teamId: read.teamId,
@@ -183,6 +187,7 @@ export function createPortfolioDashboardModel(input: PortfolioDashboardModelInpu
     failedTeamNames,
     tooLargeTeamNames,
     agentRunsIncomplete,
+    agentRunsTruncated,
   }
 }
 

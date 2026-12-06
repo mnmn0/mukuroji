@@ -5,6 +5,7 @@ import {
   listPortfolioDashboardErrors,
 } from '../src/features/portfolio-dashboard/model/portfolioDashboard'
 import type { ProjectDirectoryTeam } from '../src/projects/api'
+import { factoryBoardFixture } from '../src/features/factory-board/fixtures'
 
 /**
  * Builds Project metrics.
@@ -81,6 +82,7 @@ describe('createPortfolioDashboardModel', () => {
     expect(beta).toMatchObject({ projectName: 'Beta', lifecycleState: 'on-hold' })
     expect(beta?.budgetConsumption).toBeUndefined()
     expect(model.agentRunsIncomplete).toBe(false)
+    expect(model.agentRunsTruncated).toBe(false)
   })
 
   test('marks Agent Runs incomplete when a Team\'s Factory board read fails', () => {
@@ -90,6 +92,20 @@ describe('createPortfolioDashboardModel', () => {
     })
     expect(partial.agentRunsIncomplete).toBe(true)
     expect(partial.rows.map((row) => row.key)).toEqual(['core/alpha'])
+  })
+
+  test('marks Agent Runs truncated when a Factory board read stops at its bound', () => {
+    const truncated = createPortfolioDashboardModel({
+      teams,
+      reads: [{
+        teamId: 'core',
+        agentBoardFailed: false,
+        agentBoard: { ...factoryBoardFixture, activeRunsHasMore: true },
+        portfolio: portfolio('core', [metrics('alpha')]),
+      }],
+    })
+    expect(truncated.agentRunsTruncated).toBe(true)
+    expect(truncated.agentRunsIncomplete).toBe(false)
   })
 
 })

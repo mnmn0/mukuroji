@@ -22,6 +22,8 @@ export type ProjectListViewProps = {
   failedTeamNames: readonly string[]
   /** Whether a Team's Factory board could not be read, so Agent Run failures may be missing. */
   agentRunsFailed?: boolean | undefined
+  /** Whether a Team's Factory board was read only up to its bound, so Agent Run failures may be missing. */
+  agentRunsTruncated?: boolean | undefined
   /** Whether the health and update freshness of the Projects could not be read. */
   planningFailed?: boolean | undefined
   /** Teams with more Projects than one list reads. */
@@ -55,6 +57,7 @@ export type ProjectListViewProps = {
 export function ProjectListView({
   ArchiveImpactGate,
   agentRunsFailed = false,
+  agentRunsTruncated = false,
   failedTeamNames,
   hiddenProjectCount,
   locale,
@@ -126,7 +129,7 @@ export function ProjectListView({
           {t('projects.list.tooManyTeams')}
         </p>
       ) : null}
-      {failedTeamNames.length > 0 || tooLargeTeamNames.length > 0 || planningFailed || agentRunsFailed ? (
+      {failedTeamNames.length > 0 || tooLargeTeamNames.length > 0 || planningFailed || agentRunsFailed || agentRunsTruncated ? (
         <div
           className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-[var(--workbench-warning-border)] bg-[var(--workbench-warning-surface)] px-4 py-3"
           data-testid="project-list-team-errors"
@@ -138,6 +141,7 @@ export function ProjectListView({
             ) : null}
             {planningFailed ? <p>{t('projects.list.planningFailed')}</p> : null}
             {agentRunsFailed ? <p>{t('projects.list.agentRunsFailed')}</p> : null}
+            {agentRunsTruncated ? <p>{t('projects.list.agentRunsTruncated')}</p> : null}
             {tooLargeTeamNames.length > 0 ? (
               <p>{t('projects.list.tooLargeTeams').replace('{teams}', tooLargeTeamNames.join('、'))}</p>
             ) : null}

@@ -169,6 +169,7 @@ export const projectsMessages = {
   'projects.list.failedTeams': 'Could not load the projects of {teams}.',
   'projects.list.planningFailed': 'Could not load project health and updates, so the attention order may be incomplete.',
   'projects.list.agentRunsFailed': 'Could not load agent runs for some teams, so failed runs may be missing from the reasons.',
+  'projects.list.agentRunsTruncated': 'Some teams have more agent runs than one read covers, so failed runs may be missing from the reasons.',
   'projects.list.quickAccessTitle': 'Quick access projects',
   'projects.list.showAll': 'Show all projects',
   'projects.list.tooLargeTeams': '{teams} has too many projects to list.',

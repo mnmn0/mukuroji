@@ -113,6 +113,7 @@ export function ProjectsPage() {
               : undefined}
             onQueryChange={handleQueryChange}
             agentRunsFailed={model.agentRunsIncomplete}
+            agentRunsTruncated={model.agentRunsTruncated}
             planningFailed={Boolean(planning.error)}
             onRetry={() => {
               void reads.mutate()

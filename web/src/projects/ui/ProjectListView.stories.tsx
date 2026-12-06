@@ -167,6 +167,16 @@ export const AgentRunsFailed: Story = {
   args: { agentRunsFailed: true },
 }
 
+/** A Team's Factory board was read only up to its bound, so the list says failures may be missing without offering a retry. */
+export const AgentRunsTruncated: Story = {
+  args: { agentRunsTruncated: true },
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement)
+    await expect(canvas.getByText(/一部しか読めていない/)).toBeVisible()
+    await expect(canvas.queryByRole('button', { name: '再読み込み' })).toBeNull()
+  },
+}
+
 /** The filter text matches no Project. */
 export const NoMatch: Story = {
   args: { query: '存在しない' },
