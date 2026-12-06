@@ -5,16 +5,16 @@ import type {
   WorkspaceWeekStartDay,
   WorkloadCalendarSource,
   ResourceAssignmentStatus,
-  WorkloadTimeOff,
   WorkingSchedule,
   WorkingScheduleDay,
 } from '@mukuroji/contracts'
 import type { MutationAuditContext } from '../../../audit'
-import { isWorkloadCalendarSource } from '@mukuroji/contracts'
+import { isWorkloadCalendarSource, workspaceWeekContaining } from '@mukuroji/contracts'
 import {
   CapacityPlanningError,
   type CapacityPlanningService,
 } from '../../capacity-planning'
+import type { MemberTimeOffService } from '../../member-time-off'
 
 /** Minimum authenticated identity used by the capacity planning adapter. */
 export type CapacityPlanningPrincipal = {
@@ -73,7 +73,7 @@ export type CapacityPlanningRouterDependencies<Principal extends CapacityPlannin
   verifyMember(principal: Principal, teamId: string, memberId: string, permission: CapacityPlanningTeamPermission): Promise<void>
   /** Returns whether the principal may mutate another member's profile. */
   canManageMember(principal: Principal, teamId: string, memberId: string): Promise<boolean>
-  /** Returns whether the principal is a Team manager who may review time off and assignments. */
+  /** Returns whether the principal is a Team manager who may confirm assignments. */
   canManageTeam(principal: Principal, teamId: string): Promise<boolean>
   /** Creates the request audit context for a mutation, or undefined when audit is not recorded. */
   createAuditContext?(context: Context, principal: Principal, body: unknown): MutationAuditContext | undefined
@@ -83,6 +83,8 @@ export type CapacityPlanningRouterDependencies<Principal extends CapacityPlannin
   verifyWorkItem(principal: Principal, teamId: string, workItemId: string, minimum: 'viewer' | 'member' | 'manager'): Promise<string | undefined>
   /** Returns the service bound to the current app. */
   getCapacityPlanning(): CapacityPlanningService
+  /** Returns the calendar time-off service bound to the current app. */
+  getMemberTimeOff(): MemberTimeOffService
   /**
    * Reads the Workspace calendar that inheriting profiles follow; the default Workspace calendar
    * is used when omitted.
@@ -193,60 +195,47 @@ export function createCapacityPlanningRouter<Principal extends CapacityPlanningP
     })
   })
 
-  router.put('/api/teams/:teamId/workload/profiles/:memberId/time-off/:timeOffId', async (context) => {
-    return await withTeam(context, dependencies, 'member', async (principal, teamId, permission) => {
-      const memberId = readRequiredString(context.req.param('memberId'), 'Member ID')
-      await dependencies.verifyMember(principal, teamId, memberId, permission)
-      const canManage = await dependencies.canManageMember(principal, teamId, memberId)
-      if (!canManage && memberId !== principal.userKey) {
-        throw new CapacityPlanningError(403, 'WorkloadTimeOffDenied', 'Only the member or a Team manager may change this time off.')
-      }
-      const body = asRecord(await dependencies.readJson(context.req))
-      const status = readTimeOffStatus(body.status)
-      if (status === 'approved' || status === 'rejected') await requireTimeOffReviewer(dependencies, principal, teamId)
-      const timeOff: WorkloadTimeOff = {
-        id: readRequiredString(context.req.param('timeOffId'), 'Time-off ID'),
-        fromDate: readRequiredString(body.fromDate, 'Start date'),
-        toDate: readRequiredString(body.toDate, 'End date'),
-        ...(body.minutesPerDay === undefined ? {} : { minutesPerDay: readRequiredInteger(body.minutesPerDay, 'Time-off minutes') }),
-        ...(readOptionalString(body.reason) ? { reason: readOptionalString(body.reason) } : {}),
-        status,
-        revision: 0,
-      }
-      const result = await dependencies.getCapacityPlanning().saveTimeOff({
-        workspaceId: principal.directoryId,
-        teamId,
-        memberId,
-        ...timeOff,
-        expectedRevision: readRequiredInteger(body.expectedRevision, 'Expected profile revision'),
-        expectedTeamRevision: readRequiredInteger(body.expectedTeamRevision, 'Expected Team revision'),
-        actorMemberId: principal.userKey,
-      }, auditOptions(context, dependencies, principal, body))
-      return context.json({ timeOff: result })
+  router.get('/api/me/calendar-time-off', async (context) => {
+    return await withAuthenticated(context, dependencies, async (principal) => {
+      return context.json(await dependencies.getMemberTimeOff().getMine(principal.directoryId, principal.userKey))
     })
   })
 
-  router.patch('/api/teams/:teamId/workload/profiles/:memberId/time-off/:timeOffId', async (context) => {
-    return await withTeam(context, dependencies, 'member', async (principal, teamId, permission) => {
-      const memberId = readRequiredString(context.req.param('memberId'), 'Member ID')
-      await dependencies.verifyMember(principal, teamId, memberId, permission)
+  router.patch('/api/me/calendar-time-off/entries/:entryId', async (context) => {
+    return await withAuthenticated(context, dependencies, async (principal) => {
       const body = asRecord(await dependencies.readJson(context.req))
-      const status = readTimeOffStatus(body.status)
-      // The member may withdraw or resubmit their own absence; only a Team manager decides it.
-      if (status === 'approved' || status === 'rejected' || memberId !== principal.userKey) {
-        await requireTimeOffReviewer(dependencies, principal, teamId)
+      if (typeof body.excluded !== 'boolean') {
+        throw new CapacityPlanningError(400, 'InvalidRequest', 'excluded must be a boolean.')
       }
-      const result = await dependencies.getCapacityPlanning().reviewTimeOff({
-        workspaceId: principal.directoryId,
-        teamId,
-        memberId,
-        timeOffId: readRequiredString(context.req.param('timeOffId'), 'Time-off ID'),
-        status,
-        expectedRevision: readRequiredInteger(body.expectedRevision, 'Expected time-off revision'),
-        expectedTeamRevision: readRequiredInteger(body.expectedTeamRevision, 'Expected Team revision'),
-        actorMemberId: principal.userKey,
-      }, auditOptions(context, dependencies, principal, body))
-      return context.json({ timeOff: result })
+      const result = await dependencies.getMemberTimeOff().setExclusion(
+        principal.directoryId,
+        principal.userKey,
+        readRequiredString(context.req.param('entryId'), 'Time-off entry ID'),
+        { excluded: body.excluded, expectedRevision: readRequiredInteger(body.expectedRevision, 'Expected revision') },
+      )
+      return context.json(result)
+    })
+  })
+
+  router.get('/api/me/availability-outlook', async (context) => {
+    return await withAuthenticated(context, dependencies, async (principal) => {
+      const requested = context.req.query('weekStart')
+      const calendar = await readWorkspaceCalendarInput(principal, dependencies)
+      const weekStart = requested ?? workspaceWeekContaining(
+        localDateAfterDays(new Date(), calendar.workspaceCalendar?.timeZone ?? 'UTC', 7),
+        (await readWeekStartDayInput(principal, dependencies)).weekStartDay ?? 1,
+      ).from
+      const [outlook, mine] = await Promise.all([
+        dependencies.getCapacityPlanning().getAvailabilityOutlook({
+          workspaceId: principal.directoryId,
+          memberId: principal.userKey,
+          weekStart,
+          ...calendar,
+          ...await readActiveTeamIdsInput(principal, dependencies),
+        }),
+        dependencies.getMemberTimeOff().getMine(principal.directoryId, principal.userKey),
+      ])
+      return context.json({ ...outlook, connections: mine.connections })
     })
   })
 
@@ -431,22 +420,6 @@ export function createCapacityPlanningRouter<Principal extends CapacityPlanningP
   return router
 }
 
-/**
- * Requires a Team manager for approving or rejecting time off, or for changing another member's.
- *
- * @param dependencies - Router dependencies.
- * @param principal - Authenticated caller.
- * @param teamId - Team identifier.
- */
-async function requireTimeOffReviewer<Principal extends CapacityPlanningPrincipal>(
-  dependencies: CapacityPlanningRouterDependencies<Principal>,
-  principal: Principal,
-  teamId: string,
-): Promise<void> {
-  if (!await dependencies.canManageTeam(principal, teamId)) {
-    throw new CapacityPlanningError(403, 'WorkloadTimeOffReviewDenied', 'Only a Team manager may approve, reject, or change another member\'s time off.')
-  }
-}
 
 /**
  * Creates the audit options passed to a workload mutation.
@@ -494,6 +467,21 @@ async function readWorkspaceCalendarInput<Principal extends CapacityPlanningPrin
 ): Promise<{ workspaceCalendar?: WorkItemScheduleCalendarPolicy }> {
   if (!dependencies.readWorkspaceCalendar) return {}
   return { workspaceCalendar: await dependencies.readWorkspaceCalendar(principal) }
+}
+
+/**
+ * Returns the local date a number of days after an instant, in a time zone.
+ *
+ * @param now - Current instant.
+ * @param timeZone - IANA time zone.
+ * @param days - Days to add to the local date.
+ * @returns The local date in `YYYY-MM-DD` form.
+ */
+function localDateAfterDays(now: Date, timeZone: string, days: number): string {
+  const today = new Intl.DateTimeFormat('en-CA', { timeZone, year: 'numeric', month: '2-digit', day: '2-digit' }).format(now)
+  const date = new Date(`${today}T00:00:00.000Z`)
+  date.setUTCDate(date.getUTCDate() + days)
+  return date.toISOString().slice(0, 10)
 }
 
 /**
@@ -649,11 +637,6 @@ function readAssignmentStatus(value: unknown): ResourceAssignmentStatus {
   throw new CapacityPlanningError(400, 'InvalidRequest', 'assignment status is invalid.')
 }
 
-/** Reads a time-off lifecycle state. */
-function readTimeOffStatus(value: unknown): WorkloadTimeOff['status'] {
-  if (value === 'planned' || value === 'approved' || value === 'rejected' || value === 'canceled') return value
-  throw new CapacityPlanningError(400, 'InvalidRequest', 'time-off status is invalid.')
-}
 
 /** Reads the only request status a client may set; fill states are derived from assignments. */
 function readRequestCancelStatus(value: unknown): 'canceled' {

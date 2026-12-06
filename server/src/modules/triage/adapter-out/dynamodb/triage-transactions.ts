@@ -739,7 +739,7 @@ function createEntryUpdate(
     ':teamId': entry.teamId,
     ':sourceKind': entry.source.kind,
     ':teamKey': stored.triageTeamKey,
-    ':activityKey': stored.triageActivityKey,
+    ':queueKey': stored.triageQueueKey,
   }
   const sets = [
     '#entry = :entry',
@@ -748,7 +748,7 @@ function createEntryUpdate(
     'teamId = :teamId',
     'sourceKind = :sourceKind',
     'triageTeamKey = :teamKey',
-    'triageActivityKey = :activityKey',
+    'triageQueueKey = :queueKey',
   ]
   const removes: string[] = []
   if (stored.triageOwnerKey) {
@@ -786,6 +786,62 @@ function createEntryUpdate(
   }
 }
 
+/** States that still wait for a receiving decision and therefore sort by their promised deadline. */
+const OPEN_TRIAGE_STATES: ReadonlySet<TriageEntry['state']> = new Set([
+  'pending',
+  'needs-information',
+  'snoozed',
+])
+
+/**
+ * Largest epoch millisecond value a JavaScript Date can hold. Offsetting or inverting a time by it
+ * gives a non-negative value for every valid Date, so the numeric keys order the whole Date range,
+ * including expanded years such as `+010000`.
+ */
+const MAX_DATE_EPOCH_MS = 8_640_000_000_000_000n
+
+/** Digits of the numeric time keys; enough for twice the largest Date epoch value. */
+const QUEUE_TIME_KEY_WIDTH = 17
+
+/**
+ * Builds the ascending sort key shared by the Team and owner queue indexes.
+ *
+ * Open entries with an SLA come first by nearest promised deadline, open entries without an
+ * SLA follow by oldest receipt, and decided entries come last with the most recent activity first.
+ *
+ * @param entry The canonical entry being persisted.
+ * @returns A lexicographically ordered queue key unique to the entry.
+ */
+export function createTriageQueueKey(entry: TriageEntry): string {
+  if (OPEN_TRIAGE_STATES.has(entry.state)) {
+    return entry.sla
+      ? `0#${formatQueueTimeKey(MAX_DATE_EPOCH_MS + parseQueueTime(entry.sla.dueAt))}#${entry.id}`
+      : `1#${formatQueueTimeKey(MAX_DATE_EPOCH_MS + parseQueueTime(entry.receivedAt))}#${entry.id}`
+  }
+  return `2#${formatQueueTimeKey(MAX_DATE_EPOCH_MS - parseQueueTime(entry.lastActivityAt))}#${entry.id}`
+}
+
+/**
+ * Reads an instant as exact epoch milliseconds for queue key arithmetic.
+ *
+ * @param value The stored ISO instant; an unparseable value counts as the epoch.
+ * @returns The epoch milliseconds as a BigInt, exact beyond Number.MAX_SAFE_INTEGER.
+ */
+function parseQueueTime(value: string): bigint {
+  const time = Date.parse(value)
+  return BigInt(Number.isFinite(time) ? time : 0)
+}
+
+/**
+ * Pads a non-negative time key to a fixed width so string order matches numeric order.
+ *
+ * @param value A value between zero and twice the largest Date epoch value.
+ * @returns The zero-padded decimal digits.
+ */
+function formatQueueTimeKey(value: bigint): string {
+  return value.toString().padStart(QUEUE_TIME_KEY_WIDTH, '0')
+}
+
 /** Creates one persisted root item with sparse index attributes. */
 function createStoredEntry(entry: TriageEntry, wakeShardCount: number) {
   const nextWakeAt = calculateNextWakeAt(entry)
@@ -799,7 +855,7 @@ function createStoredEntry(entry: TriageEntry, wakeShardCount: number) {
     teamId: entry.teamId,
     sourceKind: entry.source.kind,
     triageTeamKey: `WORKSPACE#${entry.workspaceId}#TEAM#${entry.teamId}`,
-    triageActivityKey: `${entry.lastActivityAt}#${entry.id}`,
+    triageQueueKey: createTriageQueueKey(entry),
     ...(triageOwnerKey ? { triageOwnerKey } : {}),
     ...(nextWakeAt
       ? {

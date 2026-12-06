@@ -1342,12 +1342,53 @@ export const AGENT_RUN_HISTORY_MAX_RUNS = 200
 /** Most finished-run index entries one Run history request evaluates in each outcome group. */
 export const AGENT_RUN_HISTORY_MAX_EVALUATED_RUNS = 1000
 
+/**
+ * Reasons a finished run did not finish as `completed`, in the order the Run history lists them.
+ *
+ * - `waiting-on-person`: the run paused, or its last report asked a person (`blocker` or `handoff`).
+ * - `verification-failed`: its last report was a verification with a failed command.
+ * - `released`: a person released the run.
+ * - `stalled`: the lease expired and another agent took the Work Item over.
+ * - `no-report`: the run saved no report.
+ * - `other`: none of the above.
+ */
+export const AGENT_RUN_STOP_REASONS = ['waiting-on-person', 'verification-failed', 'released', 'stalled', 'no-report', 'other'] as const
+
+/** Why a finished run did not finish as `completed`. */
+export type AgentRunStopReason = (typeof AGENT_RUN_STOP_REASONS)[number]
+
+/**
+ * Says why a finished run did not finish as `completed`, from its outcome and its last report. The
+ * server sends the reason with each Run history entry, and the Web application checks it with the
+ * same rule.
+ *
+ * @param outcome - Outcome of the finished run.
+ * @param latestReport - Last report of the run, when it saved one.
+ * @returns The reason, or undefined for a completed run.
+ */
+export function classifyAgentRunStopReason(
+  outcome: AgentRunOutcome,
+  latestReport?: Pick<FactoryBoardReportSummary, 'kind' | 'verificationCounts'>,
+): AgentRunStopReason | undefined {
+  if (outcome === 'completed') return undefined
+  if (outcome === 'released') return 'released'
+  if (outcome === 'superseded') return 'stalled'
+  if (outcome === 'paused' || AGENT_RUN_QUESTION_REPORT_KINDS.some((kind) => kind === latestReport?.kind)) return 'waiting-on-person'
+  if (latestReport === undefined) return 'no-report'
+  if (latestReport.kind === 'verification' && latestReport.verificationCounts.failed > 0) return 'verification-failed'
+  return 'other'
+}
+
 /** One finished run in the Run history, with the Work Item it worked on. */
 export type AgentRunHistoryEntry = AgentRun & {
   /** Title of the run's Work Item. */
   workItemTitle: string
   /** Project of the run's Work Item, when it has one. */
   projectId?: string
+  /** Last report of a run that did not finish as `completed`; absent when that run saved no report. */
+  latestReport?: FactoryBoardReportSummary
+  /** Why the run did not finish as `completed`; absent for a completed run. */
+  stopReason?: AgentRunStopReason
 }
 
 /** Filters of a Run history request; every filter is optional. */

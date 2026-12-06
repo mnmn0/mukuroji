@@ -75,6 +75,8 @@ import { readRecord } from '../../shared/api/jsonValidation'
 import { isAnalyticsFlowVisualization, type AnalyticsFlowVisualization } from '../model/flowChart'
 import { AnalyticsFlowChart } from './AnalyticsFlowChart'
 import { AnalyticsMilestoneTrendChart } from './AnalyticsMilestoneTrendChart'
+import { formatMetricValue } from '../model/metricValue'
+import { formatAnalyticsWarning } from '../model/analyticsWarning'
 
 /**
  * Analytics workbench の表示と操作に必要な props です。
@@ -3392,54 +3394,6 @@ function readWidgetVisualization(widget?: AnalyticsWidget) {
 }
 
 /**
- * Formats a metric value with its unit for display.
- *
- * @param value - Metric value, or null when it could not be calculated.
- * @param unit - Unit of the metric definition.
- * @param locale - Display locale.
- * @param t - Translator.
- * @param currency - ISO 4217 currency of a `money` value (ADR 0126).
- * @returns The formatted value.
- */
-function formatMetricValue(
-  value: number | null,
-  unit: AnalyticsWidgetResult['definition']['unit'],
-  locale: Locale,
-  t: ReturnType<typeof createTranslator>,
-  currency?: string,
-) {
-  if (value === null || !Number.isFinite(value)) {
-    return t('analytics.value.unavailable')
-  }
-
-  if (unit === 'money' && currency !== undefined) {
-    try {
-      return new Intl.NumberFormat(locale, { style: 'currency', currency }).format(value)
-    } catch {
-      return `${new Intl.NumberFormat(locale, { maximumFractionDigits: 2 }).format(value)} ${currency}`
-    }
-  }
-
-  if (unit === 'usd') {
-    return new Intl.NumberFormat(locale, { style: 'currency', currency: 'USD', maximumFractionDigits: 2 }).format(value)
-  }
-  if (unit === 'index') {
-    return new Intl.NumberFormat(locale, { minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(value)
-  }
-  const formatter = new Intl.NumberFormat(locale, {
-    maximumFractionDigits: unit === 'count' || unit === 'tokens' ? 0 : 1,
-  })
-  const formatted = formatter.format(value)
-
-  if (unit === 'hours') return t('analytics.value.hours').replace('{value}', formatted)
-  if (unit === 'items-per-week') return t('analytics.value.perWeek').replace('{value}', formatted)
-  if (unit === 'hours-per-week') return t('analytics.value.hoursPerWeek').replace('{value}', formatted)
-  if (unit === 'percent') return `${formatted}%`
-  if (unit === 'tokens') return t('analytics.value.tokens').replace('{value}', formatted)
-  return formatted
-}
-
-/**
  * Copies a widget without its effort weighting, so it measures item counts.
  *
  * @param widget - Widget to copy.
@@ -3547,100 +3501,6 @@ function formatTableValue(value: string | number | boolean | null | undefined) {
   if (value === null || value === undefined || value === '') return '—'
   if (typeof value === 'boolean') return value ? '✓' : '—'
   return String(value)
-}
-
-function formatAnalyticsWarning(
-  warning: string,
-  t: ReturnType<typeof createTranslator>,
-) {
-  if (warning === 'No effective completions were recorded in this period.') {
-    return t('analytics.warning.noCompletions')
-  }
-  if (warning === 'No cycle time samples are available.') {
-    return t('analytics.warning.noCycleTime')
-  }
-  if (warning === 'No lead time samples are available.') {
-    return t('analytics.warning.noLeadTime')
-  }
-  if (warning === 'No Project scope changes were recorded in this period.') {
-    return t('analytics.warning.noScopeChanges')
-  }
-  if (warning === 'No SLA samples are available.') {
-    return t('analytics.warning.noSlaSamples')
-  }
-  if (warning === 'No Milestones match this report scope.') {
-    return t('analytics.warning.noMilestones')
-  }
-  if (warning === 'Milestone history is not available for this run.') {
-    return t('analytics.warning.milestoneHistoryUnavailable')
-  }
-  if (warning === 'Cycle and Milestone membership is not available for this run.') {
-    return t('analytics.warning.planningGroupsUnavailable')
-  }
-  if (warning === 'Agent Run usage is not available for this run.') {
-    return t('analytics.warning.agentUsageUnavailable')
-  }
-  if (warning === 'No Agent Runs with usage finished in this period.') {
-    return t('analytics.warning.noAgentUsage')
-  }
-  if (warning === 'No Agent Runs finished in this period.') {
-    return t('analytics.warning.noAgentRuns')
-  }
-  if (warning === 'Work Item cost is not available for this run.') {
-    return t('analytics.warning.workItemCostUnavailable')
-  }
-  if (warning === 'No Work Items were completed in this period.') {
-    return t('analytics.warning.noCompletedWorkItems')
-  }
-  if (warning === 'The AI cost is in US dollars and is not added to this currency; see the Work Item AI cost.') {
-    return t('analytics.warning.workItemAgentCostSeparate')
-  }
-  if (warning === 'Earned value is not available for this run.') {
-    return t('analytics.warning.earnedValueUnavailable')
-  }
-  if (warning === 'Earned value uses the Work Items\' current progress, so it is measured only when the as-of time is within the last day.') {
-    return t('analytics.warning.earnedValueAsOf')
-  }
-  if (warning === 'No Project you manage in this scope has a baseline with planned effort.') {
-    return t('analytics.warning.noEarnedValue')
-  }
-  const agentUsageWarnings = [
-    [/^(\d+) Agent Run\(s\) whose cost you may not see were left out of the estimated cost\.$/u, 'analytics.warning.agentCostHidden'],
-    [/^(\d+) Agent Run\(s\) reported no estimated cost and counted as zero\.$/u, 'analytics.warning.agentCostMissing'],
-    [/^(\d+) Agent Run\(s\) had more usage than one read returns, so the total is a lower bound\.$/u, 'analytics.warning.agentUsageTruncated'],
-    [/^(\d+) Agent Run\(s\) were left out because their Work Item has more runs or reports than one read returns\.$/u, 'analytics.warning.agentOutcomeUnknown'],
-    [/^(\d+) Work Item\(s\) of Teams whose costs you may not see were left out\.$/u, 'analytics.warning.workItemCostHidden'],
-    [/^(\d+) time entr\(ies\) recorded in another currency were left out\.$/u, 'analytics.warning.workItemCostOtherCurrency'],
-    [/^(\d+) Work Item\(s\) had more Agent Runs or usage than one read returns, so their AI cost is a lower bound\.$/u, 'analytics.warning.workItemAgentCostTruncated'],
-    [/^(\d+) Project\(s\) you do not manage were left out of the earned value\.$/u, 'analytics.warning.earnedValueUnmanaged'],
-    [/^(\d+) Project\(s\) have no baseline with planned effort and were left out\.$/u, 'analytics.warning.earnedValueWithoutBaseline'],
-  ] as const satisfies readonly (readonly [RegExp, MessageKey])[]
-  for (const [pattern, key] of agentUsageWarnings) {
-    const count = pattern.exec(warning)?.[1]
-    if (count) return t(key).replace('{count}', count)
-  }
-  const milestonesWithoutHistory = /^(\d+) Milestone\(s\) have no recorded date history; their current date is shown since creation\.$/u
-    .exec(warning)
-  if (milestonesWithoutHistory?.[1]) {
-    return t('analytics.warning.milestonesWithoutHistory').replace('{count}', milestonesWithoutHistory[1])
-  }
-  const unestimatedCompletions = /^(\d+) completed Work Item\(s\) had no estimate and counted as zero effort\.$/u
-    .exec(warning)
-  if (unestimatedCompletions?.[1]) {
-    return t('analytics.warning.unestimatedCompletions').replace(
-      '{count}',
-      unestimatedCompletions[1],
-    )
-  }
-  const invalidDueDates = /^(\d+) Work Item due date value\(s\) were invalid and excluded\.$/u
-    .exec(warning)
-  if (invalidDueDates?.[1]) {
-    return t('analytics.warning.invalidDueDates').replace(
-      '{count}',
-      invalidDueDates[1],
-    )
-  }
-  return warning
 }
 
 function splitValues(value: string) {

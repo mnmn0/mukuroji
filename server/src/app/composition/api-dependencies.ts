@@ -22,6 +22,10 @@ import {
   InMemoryProjectDecisionLogStore,
 } from '../../modules/project-decision-log'
 import {
+  DynamoDbProjectWeeklyReportFormStore,
+  InMemoryProjectWeeklyReportFormStore,
+} from '../../modules/project-weekly-report-forms'
+import {
   DynamoDbProjectExpenseStore,
   InMemoryProjectExpenseStore,
 } from '../../modules/project-budget'
@@ -68,6 +72,7 @@ import type {
   OperationalDependencies,
   WorkItemDependencies,
   WorkspaceDependencies,
+  CapacityPlanningDependencies,
 } from './app-dependencies'
 import {
   AI_ASSISTANCE_EXTERNAL_PROVIDERS,
@@ -264,7 +269,10 @@ import {
   CapacityPlanningService,
   DynamoDbCapacityPlanningRepository,
   WORKLOAD_ESTIMATES_LIMIT_EXCEEDED,
+  DynamoDbMemberTimeOffRepository,
   InMemoryCapacityPlanningRepository,
+  InMemoryMemberTimeOffRepository,
+  MemberTimeOffService,
   type CapacityPlanningDataSource,
 } from '../../modules/capacity-planning'
 import { createConfiguredAuditExportService } from './audit-export'
@@ -515,24 +523,49 @@ function createCapacityPlanningDataSource(
   }
 }
 
-/** Creates a capacity-planning service using durable state and shared time tracking. */
-export function createCapacityPlanningService(
+/**
+ * Creates in-memory capacity-planning services for isolated tests.
+ *
+ * @param timeTrackingService - Shared time tracking.
+ * @returns Services backed by in-memory stores.
+ */
+function createInMemoryCapacityPlanningDependencies(
   timeTrackingService: TimeTrackingService,
-): CapacityPlanningService {
+): CapacityPlanningDependencies {
+  const memberTimeOffService = new MemberTimeOffService(new InMemoryMemberTimeOffRepository())
+  return {
+    capacityPlanningService: new CapacityPlanningService(
+      new InMemoryCapacityPlanningRepository(),
+      createCapacityPlanningDataSource(timeTrackingService),
+      { timeOff: memberTimeOffService },
+    ),
+    memberTimeOffService,
+  }
+}
+
+/** Creates the capacity-planning services using durable state and shared time tracking. */
+export function createCapacityPlanningDependencies(
+  timeTrackingService: TimeTrackingService,
+): CapacityPlanningDependencies {
   const config = loadServerConfig()
   const dynamoDbClient = createDynamoDbClient()
   const tableName = config.environment.CAPACITY_PLANNING_TABLE_NAME
   if (config.production && !tableName) {
     throw new Error('CAPACITY_PLANNING_TABLE_NAME must be set for durable capacity planning storage.')
   }
-  return new CapacityPlanningService(
-    new DynamoDbCapacityPlanningRepository(
-      tableName ?? 'mukuroji-capacity-planning-local',
-      createDynamoDbDocumentClient(dynamoDbClient),
-      getConfiguredAuditTableName(),
-    ),
-    createCapacityPlanningDataSource(timeTrackingService),
+  const documentClient = createDynamoDbDocumentClient(dynamoDbClient)
+  const resolvedTableName = tableName ?? 'mukuroji-capacity-planning-local'
+  const memberTimeOffService = new MemberTimeOffService(
+    new DynamoDbMemberTimeOffRepository(resolvedTableName, documentClient),
   )
+  return {
+    capacityPlanningService: new CapacityPlanningService(
+      new DynamoDbCapacityPlanningRepository(resolvedTableName, documentClient, getConfiguredAuditTableName()),
+      createCapacityPlanningDataSource(timeTrackingService),
+      { timeOff: memberTimeOffService },
+    ),
+    memberTimeOffService,
+  }
 }
 
 /**
@@ -786,6 +819,11 @@ export function createProductionWorkItemDependencies(
     ),
     githubIntegration: createProductionGitHubIntegrationDependencies(),
     projectStatusShares: new DynamoDbProjectStatusShareStore(
+      loadServerConfig().environment.PLANNING_TABLE_NAME ?? 'mukuroji-planning-local',
+      createDynamoDbDocumentClient(),
+      getConfiguredAuditTableName(),
+    ),
+    projectWeeklyReportForms: new DynamoDbProjectWeeklyReportFormStore(
       loadServerConfig().environment.PLANNING_TABLE_NAME ?? 'mukuroji-planning-local',
       createDynamoDbDocumentClient(),
       getConfiguredAuditTableName(),
@@ -1961,9 +1999,7 @@ export function createProductionConnectorAppDependencies(): AppDependencies {
     ),
     automation: createProductionAutomationDependencies(),
     timeTracking: { timeTrackingService },
-    capacityPlanning: {
-      capacityPlanningService: createCapacityPlanningService(timeTrackingService),
-    },
+    capacityPlanning: createCapacityPlanningDependencies(timeTrackingService),
     aiAssistance: createProductionAiAssistanceDependencies(
       workspace.auditEvents,
       operational.runtimeControl,
@@ -2035,9 +2071,7 @@ export function createProductionAppDependencies(): AppDependencies {
     ),
     automation: createProductionAutomationDependencies(),
     timeTracking: { timeTrackingService },
-    capacityPlanning: {
-      capacityPlanningService: createCapacityPlanningService(timeTrackingService),
-    },
+    capacityPlanning: createCapacityPlanningDependencies(timeTrackingService),
     aiAssistance: createProductionAiAssistanceDependencies(
       workspace.auditEvents,
       operational.runtimeControl,
@@ -2140,6 +2174,7 @@ export function createTestAppDependencies(): AppDependencies {
       githubIntegration: createTestGitHubIntegrationDependencies(),
       projectStatusShares: new InMemoryProjectStatusShareStore(),
       weeklyReports: new InMemoryWeeklyReportStore(),
+      projectWeeklyReportForms: new InMemoryProjectWeeklyReportFormStore(),
       scheduleBaselines: new InMemoryProjectScheduleBaselineStore(),
       workItemWebLinks: new InMemoryWorkItemWebLinkStore(),
       portfolioSnapshots: new InMemoryTeamPortfolioSnapshotStore(),
@@ -2162,12 +2197,7 @@ export function createTestAppDependencies(): AppDependencies {
       rateLimits: createInMemoryDeveloperPlatformAdapters().rateLimits,
     },
     timeTracking: { timeTrackingService },
-    capacityPlanning: {
-      capacityPlanningService: new CapacityPlanningService(
-        new InMemoryCapacityPlanningRepository(),
-        createCapacityPlanningDataSource(timeTrackingService),
-      ),
-    },
+    capacityPlanning: createInMemoryCapacityPlanningDependencies(timeTrackingService),
     aiAssistance: production.aiAssistance,
   }
 }
@@ -2292,6 +2322,7 @@ export function overrideAppDependencies(
       ...(overrides.githubIntegration ? { githubIntegration: overrides.githubIntegration } : {}),
       ...(overrides.projectStatusShares ? { projectStatusShares: overrides.projectStatusShares } : {}),
       ...(overrides.weeklyReports ? { weeklyReports: overrides.weeklyReports } : {}),
+      ...(overrides.projectWeeklyReportForms ? { projectWeeklyReportForms: overrides.projectWeeklyReportForms } : {}),
       ...(overrides.scheduleBaselines ? { scheduleBaselines: overrides.scheduleBaselines } : {}),
       ...(overrides.workItemWebLinks ? { workItemWebLinks: overrides.workItemWebLinks } : {}),
       ...(overrides.portfolioSnapshots ? { portfolioSnapshots: overrides.portfolioSnapshots } : {}),

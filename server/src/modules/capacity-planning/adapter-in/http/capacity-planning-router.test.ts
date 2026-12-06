@@ -7,6 +7,7 @@ import {
   InMemoryCapacityPlanningRepository,
   type CapacityPlanningDataSource,
 } from '../../capacity-planning'
+import { InMemoryMemberTimeOffRepository, MemberTimeOffService } from '../../member-time-off'
 import {
   createCapacityPlanningRouter,
   type CapacityPlanningRouterDependencies,
@@ -41,10 +42,11 @@ const emptyDataSource: CapacityPlanningDataSource = {
 function createFixture(options: { allowManager?: boolean; canViewConfidential?: boolean; deniedProjectIds?: string[] } = {}) {
   const calls: string[] = []
   const repository = new InMemoryCapacityPlanningRepository()
+  const timeOff = new MemberTimeOffService(new InMemoryMemberTimeOffRepository())
   const service = new CapacityPlanningService(
     repository,
     emptyDataSource,
-    { now: () => new Date('2026-08-02T12:00:00.000Z'), createId: () => 'capacity-id-1' },
+    { now: () => new Date('2026-08-02T12:00:00.000Z'), createId: () => 'capacity-id-1', timeOff },
   )
   const dependencies: CapacityPlanningRouterDependencies<TestPrincipal> = {
     readBearerAccessToken: (context) => context.req.header('Authorization')?.replace(/^Bearer\s+/u, ''),
@@ -79,6 +81,7 @@ function createFixture(options: { allowManager?: boolean; canViewConfidential?: 
     },
     verifyWorkItem: async () => undefined,
     getCapacityPlanning: () => service,
+    getMemberTimeOff: () => timeOff,
     readWorkspaceCalendar: async () => ({ timeZone: 'Asia/Tokyo', workingWeekdays: ['monday', 'tuesday'], holidays: ['2026-08-04'] }),
     readWeekStartDay: async () => 0,
     readJson: async (request) => await request.json(),
@@ -86,7 +89,7 @@ function createFixture(options: { allowManager?: boolean; canViewConfidential?: 
       code: error instanceof CapacityPlanningError ? error.code : 'mapped',
     }, 503),
   }
-  return { calls, repository, router: createCapacityPlanningRouter(dependencies), service }
+  return { calls, repository, router: createCapacityPlanningRouter(dependencies), service, timeOff }
 }
 
 /** Creates one resource request through the service so routes can change it. */
@@ -107,30 +110,6 @@ async function seedRequest(
     expectedTeamRevision: 0,
     actorMemberId: principal.userKey,
   })
-}
-
-/** Creates a profile and one planned absence for a member through the service. */
-async function seedTimeOff(service: CapacityPlanningService, memberId = principal.userKey) {
-  const scope = { workspaceId: principal.directoryId, teamId: 'team-1', memberId, actorMemberId: memberId }
-  const profile = await service.saveMemberProfile({
-    ...scope,
-    skills: [],
-    timeZone: 'UTC',
-    schedule: createDefaultWorkingSchedule(),
-    holidays: [],
-    expectedRevision: 0,
-    expectedTeamRevision: 0,
-  })
-  const timeOff = await service.saveTimeOff({
-    ...scope,
-    id: 'time-off-1',
-    fromDate: '2026-08-03',
-    toDate: '2026-08-03',
-    status: 'planned',
-    expectedRevision: profile.revision,
-    expectedTeamRevision: 1,
-  })
-  return { profile, timeOff }
 }
 
 describe('createCapacityPlanningRouter', () => {
@@ -256,68 +235,6 @@ describe('createCapacityPlanningRouter', () => {
     })
   })
 
-  test('does not let a member approve their own time off', async () => {
-    const { calls, router } = createFixture({ allowManager: false })
-    const response = await router.request('/api/teams/team-1/workload/profiles/member-1/time-off/time-off-1', {
-      method: 'PUT',
-      headers: { Authorization: 'Bearer workload-token', 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        fromDate: '2026-08-03',
-        toDate: '2026-08-03',
-        status: 'approved',
-        expectedRevision: 1,
-        expectedTeamRevision: 0,
-      }),
-    })
-
-    expect(await response.json()).toEqual({ code: 'WorkloadTimeOffReviewDenied' })
-    expect(calls).toEqual([
-      'authenticate:workload-token',
-      'permission:team-1:member',
-      'manageTeam:team-1',
-    ])
-  })
-
-  test('lets only a Team manager approve or reject time off, and lets a member withdraw their own', async () => {
-    const member = createFixture({ allowManager: false })
-    const saved = await seedTimeOff(member.service)
-    const send = async (router: typeof member.router, memberId: string, body: Record<string, unknown>) =>
-      await router.request(`/api/teams/team-1/workload/profiles/${memberId}/time-off/${saved.timeOff.id}`, {
-        method: 'PATCH',
-        headers: { Authorization: 'Bearer workload-token', 'Content-Type': 'application/json' },
-        body: JSON.stringify(body),
-      })
-    const approvedByMember = await send(member.router, 'member-1', { status: 'approved', expectedRevision: 1, expectedTeamRevision: 2 })
-    const rejectedByMember = await send(member.router, 'member-1', { status: 'rejected', expectedRevision: 1, expectedTeamRevision: 2 })
-    const withdrawn = await send(member.router, 'member-1', { status: 'canceled', expectedRevision: 1, expectedTeamRevision: 2 })
-
-    expect(await approvedByMember.json()).toEqual({ code: 'WorkloadTimeOffReviewDenied' })
-    expect(await rejectedByMember.json()).toEqual({ code: 'WorkloadTimeOffReviewDenied' })
-    expect(await withdrawn.json()).toMatchObject({ timeOff: { status: 'canceled', revision: 2 } })
-
-    const manager = createFixture()
-    const reviewed = await seedTimeOff(manager.service, 'member-2')
-    const approved = await send(manager.router, 'member-2', { status: 'approved', expectedRevision: 1, expectedTeamRevision: 2 })
-    expect(approved.status).toBe(200)
-    expect(await approved.json()).toMatchObject({ timeOff: { id: reviewed.timeOff.id, status: 'approved', reviewedBy: 'member-1' } })
-    expect(manager.repository.auditLog.at(-1)?.events[0]).toMatchObject({
-      eventType: 'workload.time-off.approved',
-      metadata: { notificationCandidates: [{ memberKey: 'member-2', reason: 'time-off-review' }] },
-    })
-  })
-
-  test('does not let a member change another member\'s time off status', async () => {
-    const { router, service } = createFixture({ allowManager: false })
-    const saved = await seedTimeOff(service, 'member-2')
-    const response = await router.request(`/api/teams/team-1/workload/profiles/member-2/time-off/${saved.timeOff.id}`, {
-      method: 'PATCH',
-      headers: { Authorization: 'Bearer workload-token', 'Content-Type': 'application/json' },
-      body: JSON.stringify({ status: 'canceled', expectedRevision: 1, expectedTeamRevision: 2 }),
-    })
-
-    expect(await response.json()).toEqual({ code: 'WorkloadTimeOffReviewDenied' })
-  })
-
   test('lets a Project manager change and cancel a resource request', async () => {
     const { calls, router, service } = createFixture()
     const request = await seedRequest(service, { projectId: 'project-1' })
@@ -438,4 +355,60 @@ describe('createCapacityPlanningRouter', () => {
     expect((await hidden.service.getRequest(principal.directoryId, 'team-1', hiddenRequest.id)).status).toBe('open')
     expect(allowed.status).toBe(200)
   })
+
+  test('lets a member read and exclude only their own calendar time off', async () => {
+    const { router, timeOff } = createFixture()
+    await timeOff.replaceSource(principal.directoryId, principal.userKey, 'outlook-calendar', {
+      status: 'connected',
+      accountName: 'member-1@example.com',
+      entries: [{ id: 'event-1', source: 'outlook-calendar', title: '休暇', detectedBy: 'keyword', span: { kind: 'all-day', fromDate: '2026-08-03', toDate: '2026-08-03' } }],
+    })
+    await timeOff.replaceSource(principal.directoryId, 'member-2', 'outlook-calendar', {
+      status: 'connected',
+      entries: [{ id: 'event-2', source: 'outlook-calendar', title: '休暇', detectedBy: 'keyword', span: { kind: 'all-day', fromDate: '2026-08-03', toDate: '2026-08-03' } }],
+    })
+    const headers = { Authorization: 'Bearer token' }
+
+    const mine = await router.request('/api/me/calendar-time-off', { headers })
+    const body = await mine.json()
+    const other = await router.request('/api/me/calendar-time-off/entries/event-2', {
+      method: 'PATCH', headers, body: JSON.stringify({ excluded: true, expectedRevision: body.revision }),
+    })
+    const excluded = await router.request('/api/me/calendar-time-off/entries/event-1', {
+      method: 'PATCH', headers, body: JSON.stringify({ excluded: true, expectedRevision: body.revision }),
+    })
+    const stale = await router.request('/api/me/calendar-time-off/entries/event-1', {
+      method: 'PATCH', headers, body: JSON.stringify({ excluded: false, expectedRevision: body.revision }),
+    })
+
+    expect(mine.status).toBe(200)
+    expect(body.connections).toEqual([
+      { source: 'outlook-calendar', mode: 'organization', status: 'connected', readAt: expect.any(String), accountName: 'member-1@example.com' },
+      { source: 'google-calendar', mode: 'member', status: 'not-connected' },
+    ])
+    expect(body.entries).toEqual([expect.objectContaining({ id: 'event-1', title: '休暇', excluded: false })])
+    expect(await other.json()).toEqual({ code: 'CalendarTimeOffNotFound' })
+    expect((await excluded.json()).entries[0].excluded).toBe(true)
+    expect(await stale.json()).toEqual({ code: 'CalendarTimeOffRevisionConflict' })
+  })
+
+  test('reads next week\'s availability outlook in the Workspace calendar by default', async () => {
+    const { router, timeOff } = createFixture()
+    await timeOff.replaceSource(principal.directoryId, principal.userKey, 'google-calendar', {
+      status: 'connected',
+      entries: [{ id: 'half', source: 'google-calendar', title: '午前休', detectedBy: 'out-of-office', span: { kind: 'timed', startAt: '2026-08-10T00:00:00.000Z', endAt: '2026-08-10T04:00:00.000Z' } }],
+    })
+    const headers = { Authorization: 'Bearer token' }
+
+    const response = await router.request('/api/me/availability-outlook?weekStart=2026-08-09', { headers })
+    const outlook = await response.json()
+
+    // The Workspace works Monday and Tuesday; the member has no profile, so eight-hour days apply.
+    expect(outlook).toMatchObject({ weekStart: '2026-08-09', weekEnd: '2026-08-15', scheduledMinutes: 960, timeOffMinutes: 240, availableMinutes: 720 })
+    expect(outlook.connections[1]).toMatchObject({ source: 'google-calendar', status: 'connected' })
+    const defaulted = await router.request('/api/me/availability-outlook', { headers })
+    expect(defaulted.status).toBe(200)
+    expect((await defaulted.json()).days).toHaveLength(7)
+  })
+
 })

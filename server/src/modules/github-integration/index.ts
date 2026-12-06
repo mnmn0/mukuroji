@@ -36,6 +36,7 @@ export {
   saveGitHubRepositoryLink,
 } from './application/pull-request-inbox'
 export {
+  listProjectGitHubDocuments,
   listReadableWorkItemGitHubActivity,
   listWorkItemGitHubActivity,
   readGitHubActivitySource,

@@ -78,11 +78,21 @@ describe('Project budget report', () => {
       schedulePerformanceIndex: 0.72,
       costPerformanceIndex: 0.923,
     })
-    // Within the tolerance band the Project counts as on plan.
+    // Within the tolerance band the schedule counts as on plan, but a projected overrun is still
+    // shown with its amount rather than as within the budget.
     expect(describeProjectBudgetOutlook({
       ...fixture,
-      earnedValue: { ...ev, schedulePerformanceIndex: 0.96, money: { ...ev.money, costPerformanceIndex: 0.97 } },
-    })).toMatchObject({ cost: { kind: 'within' }, schedule: 'on-track' })
+      earnedValue: { ...ev, schedulePerformanceIndex: 0.96, money: { ...ev.money, costPerformanceIndex: 0.97, varianceAtCompletionMinor: -30_000 } },
+    })).toMatchObject({ cost: { kind: 'over-money', overrunMinor: 30_000 }, schedule: 'on-track' })
+    expect(describeProjectBudgetOutlook({
+      ...fixture,
+      earnedValue: { ...ev, money: { ...ev.money, costPerformanceIndex: 1, varianceAtCompletionMinor: 0 } },
+    })).toMatchObject({ cost: { kind: 'within', basis: 'money' } })
+    // Without an estimate at completion, the tolerance band decides.
+    expect(describeProjectBudgetOutlook({
+      ...fixture,
+      earnedValue: { ...ev, money: { ...ev.money, costPerformanceIndex: 0.97, varianceAtCompletionMinor: undefined } },
+    })).toMatchObject({ cost: { kind: 'within' } })
     // Without a budget the cost verdict falls back to baseline effort.
     const effortOnly = { ...ev, money: undefined }
     expect(describeProjectBudgetOutlook({ ...fixture, earnedValue: effortOnly })).toMatchObject({ cost: { kind: 'over-effort', overrunMinutes: 1_333 }, costPerformanceIndex: 0.9 })
@@ -125,6 +135,47 @@ describe('Project budget report', () => {
     expect(html).toContain('予算の 39% を消化')
     expect(html).toContain('単価のない工数 2:00')
     expect(html).toContain('終了日のないタスクの予定工数 4:00')
+  })
+
+  test('says within the baseline effort, not the budget, when no budget is set (#872)', () => {
+    const ev = projectBudgetReportFixture.earnedValue
+    if (!ev) throw new Error('fixture needs earned value')
+    const report = {
+      ...projectBudgetReportFixture,
+      budget: null,
+      earnedValue: {
+        ...ev,
+        budgetAtCompletionMinutes: 600,
+        plannedValueMinutes: 300,
+        earnedValueMinutes: 300,
+        actualMinutes: 300,
+        scheduleVarianceMinutes: 0,
+        costVarianceMinutes: 0,
+        schedulePerformanceIndex: 1,
+        costPerformanceIndex: 1,
+        estimateAtCompletionMinutes: 600,
+        estimateToCompleteMinutes: 300,
+        varianceAtCompletionMinutes: 0,
+        money: undefined,
+      },
+    }
+    expect(describeProjectBudgetOutlook(report)).toMatchObject({ cost: { kind: 'within', basis: 'effort' } })
+    const html = renderToStaticMarkup(
+      <ProjectBudgetReportPanel
+        budgetEditPath="/teams/core-team/timesheet?view=report"
+        locale="ja"
+        range={{ from: '2026-11-02', to: '2026-11-29' }}
+        renderLink={(path, children) => <a href={path}>{children}</a>}
+        report={report}
+        t={createTranslator('ja')}
+        onChangeRange={() => undefined}
+        onExport={() => undefined}
+        onRetry={() => undefined}
+      />,
+    )
+
+    expect(html).toContain('このままいくと、ベースラインの工数内で予定どおりに終わります。')
+    expect(html).not.toContain('予算内')
   })
 
   test('does not call the schedule on track when SPI is unknown', () => {

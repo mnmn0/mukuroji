@@ -7,8 +7,7 @@ import {
   type WorkloadMemberSummary,
   type WorkloadHoliday,
   type WorkloadSnapshot,
-  type WorkloadTimeOff,
-  type WorkloadTimeOffStatus,
+  type WorkloadTimeOffDay,
   type WorkingSchedule,
 } from '@mukuroji/contracts'
 import { isRecord } from '../shared/api/jsonValidation'
@@ -44,34 +43,6 @@ export type SaveWorkloadProfileRequest = {
   /** Local holidays that remove availability. */
   holidays: WorkloadHoliday[]
   /** Expected profile revision, or zero for a new profile. */
-  expectedRevision: number
-  /** Expected Team workload revision. */
-  expectedTeamRevision: number
-}
-
-/** Input sent when a member records planned time off. */
-export type SaveWorkloadTimeOffRequest = {
-  /** Local start date. */
-  fromDate: string
-  /** Local end date. */
-  toDate: string
-  /** Optional daily absence in minutes. */
-  minutesPerDay?: number
-  /** Optional explanation. */
-  reason?: string
-  /** Approval state. */
-  status: WorkloadTimeOffStatus
-  /** Expected profile revision. */
-  expectedRevision: number
-  /** Expected Team workload revision. */
-  expectedTeamRevision: number
-}
-
-/** Input sent when a manager approves or rejects time off, or a member withdraws their own. */
-export type ReviewWorkloadTimeOffRequest = {
-  /** New review state. */
-  status: WorkloadTimeOffStatus
-  /** Expected revision of the time off itself. */
   expectedRevision: number
   /** Expected Team workload revision. */
   expectedTeamRevision: number
@@ -266,53 +237,6 @@ export async function saveWorkloadProfile(
 }
 
 /**
- * Saves planned time off for one Team member.
- *
- * @param accessToken - Authenticated Workspace access token.
- * @param teamId - Team containing the member.
- * @param memberId - Member whose time off is saved.
- * @param timeOffId - Stable time-off identifier.
- * @param input - Time-off dates and optimistic-concurrency values.
- */
-export async function saveWorkloadTimeOff(
-  accessToken: string,
-  teamId: string,
-  memberId: string,
-  timeOffId: string,
-  input: SaveWorkloadTimeOffRequest,
-): Promise<void> {
-  await sendWorkloadMutation(
-    accessToken,
-    `/teams/${encodeURIComponent(teamId)}/workload/profiles/${encodeURIComponent(memberId)}/time-off/${encodeURIComponent(timeOffId)}`,
-    { id: timeOffId, ...input },
-  )
-}
-
-/**
- * Approves, rejects, reopens, or withdraws one member's time off without changing its dates.
- *
- * @param accessToken - Authenticated Workspace access token.
- * @param teamId - Team containing the member.
- * @param memberId - Member whose time off is reviewed.
- * @param timeOffId - Time-off identifier.
- * @param input - New status and optimistic-concurrency values.
- */
-export async function reviewWorkloadTimeOff(
-  accessToken: string,
-  teamId: string,
-  memberId: string,
-  timeOffId: string,
-  input: ReviewWorkloadTimeOffRequest,
-): Promise<void> {
-  await sendWorkloadMutation(
-    accessToken,
-    `/teams/${encodeURIComponent(teamId)}/workload/profiles/${encodeURIComponent(memberId)}/time-off/${encodeURIComponent(timeOffId)}`,
-    input,
-    'PATCH',
-  )
-}
-
-/**
  * Creates a resource request for a Team.
  *
  * @param accessToken - Authenticated Workspace access token.
@@ -465,7 +389,7 @@ function isWorkloadSnapshot(value: unknown): value is WorkloadSnapshot {
     Array.isArray(member.holidays) && member.holidays.every(isWorkloadHoliday) &&
     typeof member.profileRevision === 'number' &&
     Number.isSafeInteger(member.profileRevision) && member.profileRevision >= 0 &&
-    Array.isArray(member.timeOff) && member.timeOff.every(isWorkloadTimeOff) &&
+    Array.isArray(member.timeOff) && member.timeOff.every(isWorkloadTimeOffDay) &&
     Array.isArray(member.cells) && member.cells.every(isWorkloadCell) &&
     isNonNegativeSafeInteger(member.capacityMinutes) &&
     isNonNegativeSafeInteger(member.allocatedMinutes) &&
@@ -478,18 +402,9 @@ function isWorkloadSnapshot(value: unknown): value is WorkloadSnapshot {
       typeof value.viewer.memberId === 'string' && typeof value.viewer.canManage === 'boolean'))
 }
 
-/** Checks one time-off row returned in a member summary. */
-function isWorkloadTimeOff(value: unknown): value is WorkloadTimeOff {
-  if (!isRecord(value)) return false
-  return typeof value.id === 'string' && isIsoDate(value.fromDate) && isIsoDate(value.toDate) &&
-    value.fromDate <= value.toDate &&
-    (value.minutesPerDay === undefined || isNonNegativeSafeInteger(value.minutesPerDay)) &&
-    (value.reason === undefined || typeof value.reason === 'string') &&
-    (value.status === 'planned' || value.status === 'approved' || value.status === 'rejected' || value.status === 'canceled') &&
-    (value.submittedAt === undefined || typeof value.submittedAt === 'string') &&
-    (value.reviewedBy === undefined || typeof value.reviewedBy === 'string') &&
-    (value.reviewedAt === undefined || typeof value.reviewedAt === 'string') &&
-    isPositiveSafeInteger(value.revision)
+/** Checks one time-off day returned in a member summary. */
+function isWorkloadTimeOffDay(value: unknown): value is WorkloadTimeOffDay {
+  return isRecord(value) && isIsoDate(value.date) && isPositiveSafeInteger(value.minutes)
 }
 
 /** Checks the required numeric and date fields of one workload cell. */
@@ -498,7 +413,6 @@ function isWorkloadCell(value: unknown): boolean {
   return isIsoDate(value.fromDate) && isIsoDate(value.toDate) && value.fromDate <= value.toDate &&
     typeof value.label === 'string' &&
     isNonNegativeSafeInteger(value.capacityMinutes) &&
-    isNonNegativeSafeInteger(value.pendingTimeOffMinutes) &&
     isNonNegativeSafeInteger(value.allocatedMinutes) &&
     isNonNegativeSafeInteger(value.tentativeAllocatedMinutes) &&
     isNonNegativeSafeInteger(value.plannedEffortMinutes) &&
