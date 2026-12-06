@@ -53,6 +53,29 @@ describe('createCalendarTimeOffRefreshRun', () => {
     await expect(run()).rejects.toThrow('Every calendar time-off read failed (1).')
   })
 
+  test('reads the other provider when one registration cannot be read, then fails the run', async () => {
+    const refreshed: string[] = []
+    const run = createCalendarTimeOffRefreshRun({
+      outlookConfig: { read: async () => config },
+      googleConfig: { read: async () => { throw new Error('AccessDeniedException') } },
+      listMembers: async () => [{ memberKey: 'one@example.com', email: 'one@example.com', status: 'active' }],
+      refresher: {
+        refreshMembers: async (workspaceId, members) => {
+          refreshed.push(workspaceId)
+          return { read: members.length, failed: 0, deferred: 0 }
+        },
+      },
+      isWorkspaceActive: async () => true,
+      isMemberActive: async () => true,
+      budgetMs: 1_000,
+      now: () => new Date(),
+    })
+
+    // Outlook is still read and stored; the run then fails so the DLQ alarm sees the broken secret.
+    await expect(run()).rejects.toThrow('1 calendar registration(s) could not be read.')
+    expect(refreshed).toEqual(['workspace-1'])
+  })
+
   test('reads the Workspace of the Google OAuth client once, even when Outlook names it too', async () => {
     const read: string[] = []
     const google = { clientId: 'x.apps.googleusercontent.com', clientSecret: 'secret-value', redirectUri: 'https://example.com/cb', workspaceId: 'workspace-2' }
