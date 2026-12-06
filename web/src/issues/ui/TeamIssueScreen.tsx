@@ -915,7 +915,10 @@ export function TeamIssueScreen({
     onSelectIssueRef.current?.(issue.id)
     if (controlSelector) {
       const targetIssueId = issue.id
-      focusTeamIssueDetailControl(controlSelector, () => selectedIssueIdRef.current === targetIssueId)
+      const targetTeamId = issue.teamId
+      // The shown Team clears when the screen unmounts, so a retry never reaches a screen opened after it.
+      focusTeamIssueDetailControl(controlSelector, () => shownTeamIdRef.current === targetTeamId &&
+        selectedIssueIdRef.current === targetIssueId)
     }
     return completion ?? createSucceededTaskActionResult(context.actionId, target)
   }, [clearSelectedIssueIfAllowed, onBeforeSelectIssue, t, taskActionCompletion, teamActionDisabledReasons.unavailable, visibleIssues])
