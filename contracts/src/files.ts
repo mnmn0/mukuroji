@@ -664,6 +664,12 @@ export type ProjectDeliverablePage = {
    */
   pinnedVersionsTruncated?: true
   /**
+   * 固定した版の承認が属する Work Item を読み取りの上限まで読んだため、承認の状態を確かめられ
+   * なかった版があるときだけ `true` です。その版は「未依頼」と区別できないため、画面は承認の
+   * 状態が一部不完全であることを伝えます。固定した版と同じく 1 page 目にだけ付きます。
+   */
+  pinnedVersionApprovalsTruncated?: true
+  /**
    * この page のどれかの Work Item で、Run の報告を読み取りの上限まで読んでも PR が
    * {@link PROJECT_DELIVERABLE_PULL_REQUEST_LIMIT} 件に届かず、まだ読んでいない古い報告が
    * 残ったときだけ `true` です。その Work Item の PR が一覧から漏れている可能性を画面に伝えます。

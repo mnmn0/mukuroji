@@ -300,6 +300,16 @@ test('Issue #872: the members tab offers a reload when the member list fails to 
   await expect(page.locator('#permissions-user-search')).toHaveCount(0)
 })
 
+test('Issue #872: the deliverables tab sends an idle Enterprise session to sign in', async ({ page }) => {
+  await prepareProjectTabs(page)
+  await page.route(/.*\/api\/teams\/core-team\/projects\/refero\/deliverables(?:\?.*)?$/, async (route) => {
+    await route.fulfill({ status: 403, json: { code: 'EnterpriseSessionIdleTimeout', message: 'The Enterprise session is idle.' } })
+  })
+  await page.goto('/projects/refero/deliverables?teamId=core-team')
+
+  await expect(page).toHaveURL(/\/login\?returnTo=/)
+})
+
 test('Issue #872: the members tab sends an idle Enterprise session to sign in, not to a permission notice', async ({ page }) => {
   await prepareProjectTabs(page)
   await page.route(/.*\/api\/projects\/refero\/members(?:\?.*)?$/, async (route) => {

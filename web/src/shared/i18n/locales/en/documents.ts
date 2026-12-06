@@ -102,6 +102,7 @@ export const documentsMessages = {
   'files.deliverables.loadingMore': 'Loading…',
   'files.deliverables.moreHint': 'More tasks have deliverables.',
   'files.deliverables.pinnedVersionsTruncated': 'Some pinned versions are not shown, because the Project has many Documents.',
+  'files.deliverables.pinnedVersionApprovalsTruncated': 'The approval of some pinned versions could not be checked, because their Documents have many approvals.',
   'files.deliverables.pullRequestsTruncated': 'Some pull requests may not be shown, because a Work Item has many agent run reports.',
   'files.error.load': 'Could not load files and approvals.',
   'files.error.request': 'The file operation could not be completed.',

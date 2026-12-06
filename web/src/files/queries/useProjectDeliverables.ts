@@ -60,6 +60,10 @@ export type ProjectDeliverablesController = {
    */
   hasError: boolean
   /**
+   * Raw failure of the last read, so the shell can send an expired Enterprise session to sign-in.
+   */
+  loadError?: unknown
+  /**
    * Whether more Work Items remain to be read.
    */
   hasMore: boolean
@@ -73,6 +77,11 @@ export type ProjectDeliverablesController = {
    * the pull request limit was reached, so some of its pull requests may be missing.
    */
   hasTruncatedPullRequests: boolean
+  /**
+   * Whether the server could not check the approval of some pinned versions on the first page
+   * because a read bound stopped it, so their state may be wrong.
+   */
+  hasTruncatedPinnedVersionApprovals: boolean
   /**
    * Loads the next page.
    */
@@ -184,9 +193,11 @@ export function useProjectDeliverables(
     isLoading: Boolean(accessToken && scope) && query.isLoading,
     isLoadingMore: query.isValidating && pages !== undefined && query.size > pages.length,
     hasError: query.error !== undefined,
+    ...(query.error === undefined ? {} : { loadError: query.error }),
     hasMore: Boolean(lastPage?.nextCursor),
     // Pinned versions are read on the first page alone, so only that page can report the bound.
     hasTruncatedPinnedVersions: pages?.[0]?.pinnedVersionsTruncated === true,
+    hasTruncatedPinnedVersionApprovals: pages?.[0]?.pinnedVersionApprovalsTruncated === true,
     hasTruncatedPullRequests: pages?.some((page) => page.pullRequestsTruncated === true) === true,
     loadMore,
     refresh,

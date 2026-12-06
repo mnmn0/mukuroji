@@ -1634,6 +1634,55 @@ test('shows no approval of a pinned version whose Work Item the caller cannot re
   expect(body.deliverables[0]?.approvalId).toBeUndefined()
 })
 
+test('reports pinned version approvals the Work Item budget left unchecked', async () => {
+  const issueIds = Array.from({ length: 21 }, (_, index) => `approval-item-${index}`)
+  configureFakeProjectClients(true, { role: 'member', canonicalProjectIssueIds: issueIds })
+  /**
+   * Reads the pinned versions of the given number of Documents, each approved on its own Work Item.
+   *
+   * @param count - Number of Documents.
+   * @returns The response body.
+   */
+  const read = async (count: number) => {
+    setTestAppDependencies({
+      agentRuns: new InMemoryAgentRunStore(),
+      documents: createDocumentFake({
+        async list() {
+          return {
+            nodes: issueIds.slice(0, count).map((_, index) => createProjectDocumentNodeFixture(`doc-${index}`, `Doc ${index}`)),
+          }
+        },
+        async listPinnedVersions(input) {
+          return { versions: [createPinnedDocumentVersionFixture(input.documentId, 'v1.0', '2026-07-11T00:00:00.000Z')] }
+        },
+      }),
+      fileProofing: createFileProofingStub({
+        async listDeliverables() {
+          return []
+        },
+        async listDocumentApprovals(_workspaceId, documentId) {
+          return [createPinnedVersionApprovalFixture(documentId, `approval-item-${documentId.slice('doc-'.length)}`)]
+        },
+      }),
+    })
+    const response = await app.request('/api/teams/core-team/projects/refero/deliverables?kind=document-version', {
+      headers: { Authorization: 'Bearer test-token' },
+    })
+    expect(response.status).toBe(200)
+    return await response.json() as { deliverables: DeliverableRowBody[]; pinnedVersionApprovalsTruncated?: boolean }
+  }
+
+  // Twenty Work Items fit the budget, so every approval is checked and nothing is flagged.
+  const within = await read(20)
+  expect(within.deliverables).toHaveLength(20)
+  expect(within.pinnedVersionApprovalsTruncated).toBeUndefined()
+
+  // The 21st approval is left unread, which is not the same as an approval the caller may not see.
+  const over = await read(21)
+  expect(over.deliverables).toHaveLength(21)
+  expect(over.pinnedVersionApprovalsTruncated).toBe(true)
+})
+
 /** Body of a deliverables page read by the truncation and Document permission tests. */
 type DeliverablePageBody = {
   /** Rows of the page. */

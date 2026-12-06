@@ -393,6 +393,28 @@ describe('Project deliverables', () => {
       .not.toContain('Some pull requests may not be shown')
   })
 
+  test('says so when the approval of some pinned versions could not be checked', async () => {
+    globalThis.fetch = (async () => new Response(JSON.stringify({
+      deliverables: projectDeliverableFixtures,
+      pinnedVersionApprovalsTruncated: true,
+    }))) as typeof fetch
+
+    const page = await getProjectDeliverables('core', 'refero', 'token', {
+      approval: 'all',
+      kind: 'all',
+      unresolvedOnly: false,
+    })
+    expect(page.pinnedVersionApprovalsTruncated).toBe(true)
+    const html = renderDeliverablesPanel({
+      ...projectDeliverablesControllerFixture,
+      hasMore: false,
+      hasTruncatedPinnedVersionApprovals: true,
+    })
+    expect(html).toContain('data-testid="deliverables-pinned-version-approvals-truncated"')
+    expect(renderDeliverablesPanel({ ...projectDeliverablesControllerFixture, hasMore: false }))
+      .not.toContain('could not be checked')
+  })
+
   test('reloads the files and the deliverables after a new annotation', async () => {
     const requests: string[] = []
     globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
