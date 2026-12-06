@@ -8,6 +8,20 @@ const workCalendarQueryConfig = {
   shouldRetryOnError: false,
 } as const
 
+/** First element of every Team or Project calendar cache key. */
+const workCalendarKeyPrefix = 'work-calendar'
+
+/**
+ * Matches the cache keys of {@link useWorkCalendar}, so a Workspace calendar change can refresh
+ * every Team and Project calendar that inherits from it.
+ *
+ * @param key - SWR cache key.
+ * @returns Whether the key belongs to a Team or Project calendar query.
+ */
+export function isWorkCalendarKey(key: unknown): boolean {
+  return Array.isArray(key) && key[0] === workCalendarKeyPrefix
+}
+
 /**
  * Reads the calendar of a Team, or of one of its Projects, with the calendar new Work Items take.
  *
@@ -25,7 +39,7 @@ export function useWorkCalendar(
 ) {
   return useSWR(
     accessToken && teamId && enabled
-      ? ['work-calendar', accessToken, teamId, projectId ?? ''] as const
+      ? [workCalendarKeyPrefix, accessToken, teamId, projectId ?? ''] as const
       : null,
     ([, token, currentTeamId, currentProjectId]) =>
       getWorkCalendar(token, currentTeamId, currentProjectId || undefined),

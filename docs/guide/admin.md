@@ -4,18 +4,19 @@ Workspace の owner・admin、Team の管理者向けに、メンバーと権限
 coding agent の受け入れ、Enterprise のセキュリティ設定をまとめます。管理系の画面は
 サイドバーの **設定**（`/settings`）と **ID・セキュリティ**（`/settings/security`）に集まっています。
 
-**設定** は3つの区分に分かれ、それぞれ URL で直接開けます。
+**設定**（`/settings`）は 1 画面で、上から **個人**・**チーム**・**Workspace 管理** の順に並びます。
 
-| 区分 | URL | 主な内容 |
-| --- | --- | --- |
-| 個人 | `/settings/personal`（`/settings` も同じ） | 表示設定、通知設定、サインインとセキュリティ、AI の利用、agent の接続 |
-| Workspace 管理 | `/settings/workspace` | アクセス台帳、ID・セキュリティ管理への入口、テナント管理、チームとプロジェクトの管理、API と外部連携、Slack の取り込み、オートメーション |
-| Team | `/settings/team` | ワークフローとフィールド、Work Item key の prefix、Team のオートメーション、エージェント設定 |
+| 区分 | 主な内容 |
+| --- | --- |
+| 個人 | プロフィール、表示設定、通知設定、サインインとセキュリティ、GitHub、AI の利用、agent の接続 |
+| チーム | チームの設定、ワークフローとフィールド、稼働カレンダー、Work Item key の prefix、チームの自動化、エージェント設定 |
+| Workspace 管理 | ID・セキュリティ管理への入口、メンバーと招待、テナント管理、Team と Project の管理、月締め、API と外部連携、Slack の取り込み、GitHub リポジトリ、オートメーション、監査ログ |
 
-区分は画面の分け方だけで、操作できる範囲はこれまでどおりロールで決まります。
+操作できる範囲はこれまでどおりロールで決まります。区分の中に変えられる設定が 1 つもないときは、見出しに **見るだけ** と出ます。
+メンテナンスへの切り替えは運用の操作なので、設定画面には置いていません（[メンテナンスに切り替える](#メンテナンスに切り替える)）。
 
-区分の上にある「このページの設定」のリンクで、その区分の各設定へ移れます。リンクは
-`/settings/workspace#settings-members` のような URL なので、ブックマークしたりほかの人に送ったりできます。
+PC では左の一覧から各区分・各設定へ移れます。リンクは `/settings#settings-members` のような URL なので、
+ブックマークしたりほかの人に送ったりできます。スマホの幅では、一覧が画面の上に区分だけの横並びのボタンとして出ます。
 
 ## 権限のしくみ
 
@@ -62,7 +63,7 @@ Enterprise ロールは Directory group mapping のほか、メンバー個人�
 
 ## メンバーを招待する・外す
 
-**設定** → **Workspace 管理**（`/settings/workspace`）→ **アクセス台帳** で行います（owner / admin のみ。それ以外の人には読み取り専用で表示されます）。
+**設定** → **Workspace 管理**→ **アクセス台帳** で行います（owner / admin のみ。それ以外の人には読み取り専用で表示されます）。
 
 1. **メンバーを招待** に「メールアドレス」「表示名（任意）」とロールを入れ、**招待を作成** を押す。
    admin が選べるのは member と guest、owner はすべてのロールを選べます。
@@ -272,7 +273,7 @@ Team の作成・アーカイブもできます。初期 owner は deploy 時に
 
 ## Work Item の設定（ワークフローとフィールド）
 
-**設定** → **Team**（`/settings/team`）→ **ワークフローとフィールド** で、業務の種類・状態の流れ・入力項目を決めます。
+**設定** → **チーム**→ **ワークフローとフィールド** で、業務の種類・状態の流れ・入力項目を決めます。
 詳しい契約は [`docs/work-item-configuration.md`](../work-item-configuration.md) にあります。
 
 - **設定範囲**: 「Workspace 既定」（owner / admin）と「{Team} 固有」（Team の管理者）。
@@ -307,7 +308,7 @@ Team の作成・アーカイブもできます。初期 owner は deploy 時に
 
 ## Work Item key の prefix
 
-**設定** → **Team**（`/settings/team`）→ **Work Item key の prefix** で、Team の新しい Work Item の key
+**設定** → **チーム**→ **Work Item key の prefix** で、Team の新しい Work Item の key
 （例: `PT-12` の `PT`）を変えられます。変更できるのは Team の管理者です。
 
 - Team の Project に Project code があれば、候補のボタンから選べます（`-` や `_` を除き、先頭の 10 文字）。
@@ -324,7 +325,7 @@ Team の作成・アーカイブもできます。初期 owner は deploy 時に
 
 ### Team のオートメーション
 
-**設定** → **Team** → **Team のオートメーション** で Team を選ぶと、その Team が持つルール・テンプレート・繰り返し作業・実行履歴だけが出ます。
+**設定** → **チーム** → **Team のオートメーション** で Team を選ぶと、その Team が持つルール・テンプレート・繰り返し作業・実行履歴だけが出ます。
 Team の全 Project の manager（と owner / admin）は、ここで作成・編集・停止・削除・再試行と、ルールの試行ができ、作ったものはその Team の持ち物になります。
 
 - Team のルールはその Team の Work Item でだけ動き、その Team の Work Item だけを変更・作成します。別の Team の Project への移動や、別の Team に作るアクションは保存できません。
@@ -607,7 +608,7 @@ model は、運用者が設定した Amazon Bedrock の model に加えて、Cla
 
 ## エージェント設定（Software factory）
 
-coding agent に任せる作業の範囲を Team ごとに決めます。**設定** → **Team** → **エージェント設定**
+coding agent に任せる作業の範囲を Team ごとに決めます。**設定** → **チーム** → **エージェント設定**
 （変更は Team の管理者のみ）。仕組みは [`docs/software-factory.md`](../software-factory.md)。
 
 この欄は Software factory を有効にして deploy した環境（CDK context `mukuroji:softwareFactory=true`）にだけ
@@ -788,7 +789,7 @@ Project）・ロールを選んで **割り当てを追加** します。SCIM �
 
 ## Team・Project の稼働カレンダー
 
-**設定** → **Team**（`/settings/team`）→ **稼働カレンダー（Team・Project）** で、Team や Project ごとに
+**設定** → **チーム**→ **稼働カレンダー（Team・Project）** で、Team や Project ごとに
 稼働曜日・日本の祝日・追加の休日を決めます。決めていない項目は Workspace の稼働カレンダー（Project は Team のカレンダー）を引き継ぎます。
 追加の休日は引き継いだ休日に足されます（最大128日）。
 

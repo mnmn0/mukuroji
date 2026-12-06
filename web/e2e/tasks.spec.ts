@@ -2706,6 +2706,72 @@ function resolveMockNotificationState(
   return notification.readAt ? 'read' : 'unread'
 }
 
+/** Older-page reads and hold controls of {@link mockTeamAutomationRuns}. */
+type TeamAutomationRunsMock = {
+  /** Cursor of every read of the older execution page, in order. */
+  olderPageReads: string[]
+  /** Lets held older-page and retry responses through. */
+  release: () => void
+}
+
+/**
+ * Serves the Automation APIs behind the Team Automation runs tab: a full first search of 50 Team
+ * runs with a cursor, and one older page behind it.
+ *
+ * @param page - Page whose requests are served.
+ * @param hold - Whether older-page and retry responses wait for {@link TeamAutomationRunsMock.release}.
+ * @returns The recorded older-page reads and the release control.
+ */
+async function mockTeamAutomationRuns(page: Page, hold = false): Promise<TeamAutomationRunsMock> {
+  const olderPageReads: string[] = []
+  let release = () => {}
+  const released = hold ? new Promise<void>((resolve) => { release = resolve }) : Promise.resolve()
+  /**
+   * Builds one failed, retryable Automation run.
+   *
+   * @param id - Run ID.
+   * @param ownerTeamId - Team that owns the run's rule.
+   * @returns The run as the execution API returns it.
+   */
+  const execution = (id: string, ownerTeamId: string) => ({
+    schemaVersion: 1,
+    id,
+    workspaceId: 'workspace-1',
+    ruleId: 'rule-1',
+    ruleVersion: 1,
+    ownerTeamId,
+    triggerEventId: `event-${id}`,
+    status: 'failed',
+    attempts: 1,
+    actions: [],
+    startedAt: '2026-12-01T00:00:00.000Z',
+    retryable: true,
+  })
+  await page.route('**/automation/management-scopes', (route) =>
+    route.fulfill({ json: { workspace: true, teamIds: ['core-team', 'design-team'] } }))
+  await page.route('**/automation/rules', (route) => route.fulfill({ json: { rules: [] } }))
+  await page.route('**/automation/templates', (route) => route.fulfill({ json: { templates: [] } }))
+  await page.route('**/automation/inbound-webhooks', (route) => route.fulfill({ json: { endpoints: [] } }))
+  await page.route('**/recurring-work', (route) => route.fulfill({ json: { recurringWorks: [] } }))
+  await page.route('**/automation/executions/*/retry', async (route) => {
+    await released
+    await route.fulfill({ json: execution('run-retried', 'core-team') })
+  })
+  await page.route('**/automation/executions*', async (route) => {
+    const cursor = new URL(route.request().url()).searchParams.get('cursor')
+    if (cursor === 'older') {
+      olderPageReads.push(cursor)
+      await released
+      await route.fulfill({ json: { executions: [execution('run-older', 'core-team')] } })
+      return
+    }
+    // A full first search (50 runs of the Team) stops there and leaves the older page for later.
+    const newest = Array.from({ length: 50 }, (_, index) => execution(`run-newest-${index}`, 'core-team'))
+    await route.fulfill({ json: { executions: newest, nextCursor: 'older' } })
+  })
+  return { olderPageReads, release: () => release() }
+}
+
 function getMockRequestCounts(page: Page) {
   const requestCounts = mockRequestCountsByPage.get(page)
 
@@ -8096,7 +8162,7 @@ test.describe('authenticated task page', () => {
     await mockAuthenticatedTaskPage(page, referoTaskFixtures, undefined, {
       workspaceWorkItemConfiguration: workspaceWorkItemConfigurationFixture,
     })
-    await page.goto('/settings/team')
+    await page.goto('/settings')
     const requestCounts = getMockRequestCounts(page)
     const configurationPanel = page.getByTestId('work-item-configuration-panel')
 
@@ -12828,38 +12894,302 @@ test.describe('authenticated task page', () => {
     await expect(page.getByTestId('home-group-attention')).toBeVisible()
   })
 
-  test('Issue #431: 設定を個人・Workspace 管理・Team に分け、各区分を URL で直接開ける', async ({ page }) => {
+  test('Issue #874: 個人・チーム・Workspace 管理の設定を 1 画面に並べ、変えられない区分は見るだけと出す', async ({ page }) => {
     await page.goto('/settings')
 
     const nav = page.getByTestId('settings-section-nav')
-    await expect(nav.getByTestId('settings-section-personal')).toHaveAttribute('aria-current', 'page')
+    await expect(nav.getByTestId('settings-section-personal')).toBeVisible()
     await expect(page.getByTestId('font-size-preference-control')).toBeVisible()
     await expect(page.getByTestId('settings-profile')).toBeVisible()
-    await expect(page.getByTestId('workspace-access-panel')).toHaveCount(0)
-    await expect(page.getByTestId('work-item-configuration-panel')).toHaveCount(0)
-
-    await nav.getByTestId('settings-section-workspace').click()
-    await expect(page).toHaveURL('/settings/workspace')
-    await expect(nav.getByTestId('settings-section-workspace')).toHaveAttribute('aria-current', 'page')
+    await expect(page.getByTestId('work-item-configuration-panel')).toBeVisible()
     await expect(page.getByTestId('workspace-access-panel')).toBeVisible()
     await expect(page.getByTestId('enterprise-security-settings-link')).toBeVisible()
-    await expect(page.getByTestId('font-size-preference-control')).toHaveCount(0)
+    await expect(page.getByTestId('settings-group-personal')).not.toContainText('見るだけ')
 
-    await nav.getByTestId('settings-section-team').click()
-    await expect(page).toHaveURL('/settings/team')
-    await expect(page.getByTestId('work-item-configuration-panel')).toBeVisible()
-    await expect(page.getByTestId('workspace-access-panel')).toHaveCount(0)
-
-    await page.goto('/settings/workspace')
-    await expect(page.getByTestId('workspace-access-panel')).toBeVisible()
-
-    await page.goto('/settings/personal')
-    await expect(page.getByTestId('font-size-preference-control')).toBeVisible()
+    await nav.getByTestId('settings-section-workspace').click()
+    await expect(page).toHaveURL('/settings#settings-group-workspace')
+    await expect(page.getByTestId('settings-group-workspace')).toBeInViewport()
 
     // The server returns this URL after connector OAuth, so it must keep opening the Developer Platform.
     await page.goto('/settings?developerSection=connectors')
-    await expect(nav.getByTestId('settings-section-workspace')).toHaveAttribute('aria-current', 'page')
-    await expect(page.getByTestId('workspace-access-panel')).toBeVisible()
+    await expect(page.locator('#settings-developer-platform')).toBeInViewport()
+  })
+
+  test('Issue #874: チームの区分は変えられる設定がない guest にだけ見るだけと出し、Automation を任された人や member には出さない', async ({ page }) => {
+    let teamIds: string[] = []
+    let workspaceRole: 'guest' | 'member' = 'guest'
+    await page.unroute('**/api/auth/me')
+    await page.route('**/api/auth/me', (route) => route.fulfill({
+      json: {
+        username: 'demo@example.com',
+        attributes: { 'custom:workspace_id': 'workspace-demo', email: 'demo@example.com', name: 'Demo User' },
+        groups: [],
+        isSystemAdmin: false,
+        workspaceMemberStatus: 'active',
+        workspaceRole,
+      },
+    }))
+    await page.route('**/automation/management-scopes', (route) =>
+      route.fulfill({ json: { workspace: false, teamIds } }))
+    const teamSection = page.getByTestId('settings-section-nav').getByTestId('settings-section-team')
+
+    /**
+     * Opens the settings page again and waits until the Automation scopes were answered.
+     *
+     * @param reload - Whether the page is already open and is reloaded instead.
+     */
+    const openSettings = async (reload: boolean) => {
+      const scopes = page.waitForResponse('**/automation/management-scopes')
+      await (reload ? page.reload() : page.goto('/settings'))
+      await scopes
+      await expect(page.getByTestId('team-automation')).toBeVisible()
+    }
+
+    // The badge waits for the scopes, so each check runs only after they were answered.
+    await openSettings(false)
+    await expect(teamSection).toContainText('見るだけ')
+
+    teamIds = ['core-team']
+    await openSettings(true)
+    await expect(teamSection).not.toContainText('見るだけ')
+
+    // A member changes the Team Work Item and Agent settings even without managing anything.
+    teamIds = []
+    workspaceRole = 'member'
+    await openSettings(true)
+    await expect(teamSection).not.toContainText('見るだけ')
+  })
+
+  test('Issue #874: Team の古い実行履歴はリセット後も Team を切り替えて戻っても同じ続きから読み直す', async ({ page }) => {
+    const { olderPageReads } = await mockTeamAutomationRuns(page)
+
+    await page.goto('/settings?automationTab=runs')
+    const team = page.getByTestId('team-automation')
+    await expect(team.getByTestId('automation-run-retry-run-newest-0')).toBeVisible()
+    await team.getByTestId('automation-runs-load-more').click()
+    await expect(team.getByTestId('automation-run-retry-run-older')).toBeVisible()
+    expect(olderPageReads).toHaveLength(1)
+
+    // A successful retry resets the history; the older page is then read again for the same Team.
+    await team.getByTestId('automation-run-retry-run-newest-0').click()
+    await expect(team.getByTestId('automation-run-retry-run-older')).toBeHidden()
+    await team.getByTestId('automation-runs-load-more').click()
+    await expect(team.getByTestId('automation-run-retry-run-older')).toHaveCount(1)
+    expect(olderPageReads).toHaveLength(2)
+
+    await team.getByTestId('team-automation-team').selectOption('design-team')
+    await expect(team.getByTestId('automation-run-retry-run-newest-0')).toBeHidden()
+    // The other Team's first search also reads the older page while it looks for its own runs, so it
+    // is let finish before the count is compared.
+    await expect.poll(() => olderPageReads.length).toBe(3)
+    await team.getByTestId('team-automation-team').selectOption('core-team')
+    await expect(team.getByTestId('automation-run-retry-run-newest-0')).toBeVisible()
+    // The pages read before switching are not shown again; the history starts over from the same cursor.
+    await expect(team.getByTestId('automation-run-retry-run-older')).toBeHidden()
+    expect(olderPageReads).toHaveLength(3)
+    await team.getByTestId('automation-runs-load-more').click()
+    await expect(team.getByTestId('automation-run-retry-run-older')).toHaveCount(1)
+    expect(olderPageReads).toHaveLength(4)
+  })
+
+  test('Issue #874: 設定を開いたまま実行履歴へのリンクをたどると、Automation の実行履歴タブに切り替わる', async ({ page }) => {
+    await mockTeamAutomationRuns(page)
+
+    await page.goto('/settings')
+    const team = page.getByTestId('team-automation')
+    await expect(team.getByTestId('automation-tab-rules')).toHaveAttribute('aria-selected', 'true')
+
+    // A notification link moves within the mounted page, which React Router sees as a history change.
+    await page.evaluate(() => {
+      window.history.pushState({}, '', '/settings?automationTab=runs#settings-team-automation')
+      window.dispatchEvent(new PopStateEvent('popstate'))
+    })
+    await expect(team.getByTestId('automation-tab-runs')).toHaveAttribute('aria-selected', 'true')
+    await expect(team.getByTestId('automation-run-retry-run-newest-0')).toBeVisible()
+  })
+
+  test('Issue #874: Team の古い実行履歴の読み込み中に再試行しても追加読み込みは押せないまま', async ({ page }) => {
+    const runs = await mockTeamAutomationRuns(page, true)
+
+    await page.goto('/settings?automationTab=runs')
+    const team = page.getByTestId('team-automation')
+    const loadMore = team.getByTestId('automation-runs-load-more')
+    await loadMore.click()
+    await expect(loadMore).toBeDisabled()
+    await team.getByTestId('automation-run-retry-run-newest-0').click()
+    await expect(team.getByTestId('automation-run-retry-run-newest-0')).toBeDisabled()
+    // The retry has its own busy state, which must not re-enable the page that is still loading.
+    await expect(loadMore).toBeDisabled()
+    expect(runs.olderPageReads).toHaveLength(1)
+
+    runs.release()
+    await expect(team.getByTestId('automation-run-retry-run-newest-0')).toBeEnabled()
+    expect(runs.olderPageReads).toHaveLength(1)
+  })
+
+  test('Issue #874: Workspace の稼働曜日を保存すると読み直しを待たずに Team カレンダーの古いプレビューを消し、読み直しに失敗したら再読み込みまで触れない', async ({ page }) => {
+    const weekdays = ['monday', 'tuesday', 'wednesday', 'thursday', 'friday']
+    const calendar = {
+      fiscalYearStartMonth: 4,
+      weekStartDay: 1,
+      workingWeekdays: weekdays,
+      holidays: [],
+      publicHolidays: 'none',
+      timeZone: 'Asia/Tokyo',
+    }
+    const profile = {
+      workspaceId: 'workspace-1',
+      ownerMemberKey: 'demo@example.com',
+      region: 'ap-northeast-1',
+      locale: 'ja',
+      defaultPolicy: { defaultMemberRole: 'member' },
+      calendar,
+      status: 'active',
+      revision: 1,
+      createdAt: '2026-08-01T00:00:00.000Z',
+      updatedAt: '2026-08-02T00:00:00.000Z',
+    }
+    /**
+     * Builds the tenant administration response at one profile revision.
+     *
+     * @param revision - Profile revision.
+     * @returns The administration snapshot.
+     */
+    const snapshot = (revision: number) => ({
+      schemaVersion: 3,
+      profile: { ...profile, revision },
+      recentOperations: [],
+      governance: {
+        workspaceId: 'workspace-1',
+        auditRetentionDays: 365,
+        legalHold: false,
+        dataResidency: 'ap-northeast-1',
+        encryptionKeyPolicy: 'aws-managed',
+        revision: 1,
+        updatedAt: '2026-08-02T00:00:00.000Z',
+        updatedBy: 'demo@example.com',
+      },
+      governanceEnforcement: { dataResidency: 'ap-northeast-1', encryptionKeyPolicy: 'aws-managed' },
+    })
+    let administrationReads = 0
+    let releaseReload = () => {}
+    const reloadReleased = new Promise<void>((resolve) => { releaseReload = resolve })
+    await page.route('**/api/tenant/administration', async (route) => {
+      administrationReads += 1
+      if (administrationReads === 1) {
+        await route.fulfill({ json: snapshot(1) })
+        return
+      }
+      // The reload after the save is held, so the check below runs before it finishes.
+      await reloadReleased
+      await route.fulfill({ json: snapshot(2) })
+    })
+    await page.route('**/api/tenant/profile', async (route) => {
+      const body: unknown = route.request().postDataJSON()
+      const saved = typeof body === 'object' && body !== null && 'calendar' in body ? body.calendar : calendar
+      await route.fulfill({ json: { profile: { ...profile, calendar: saved, revision: 2 } } })
+    })
+    await page.route('**/api/workspace/calendar-settings', (route) => route.fulfill({ json: calendar }))
+    // The first read succeeds, the read after the Workspace save fails, and the retry sees Saturday.
+    const teamCalendarReads: Record<string, number> = {}
+    await page.route((url) => /^\/api\/teams\/[^/]+\/work-calendar$/.test(url.pathname), async (route) => {
+      const teamId = new URL(route.request().url()).pathname.split('/')[3] ?? ''
+      teamCalendarReads[teamId] = (teamCalendarReads[teamId] ?? 0) + 1
+      const read = teamCalendarReads[teamId]
+      if (read === 2) {
+        await route.fulfill({ status: 500, json: { message: 'unavailable' } })
+        return
+      }
+      const inherited = read >= 3 ? [...weekdays, 'saturday'] : weekdays
+      await route.fulfill({
+        json: {
+          scope: { kind: 'team', teamId },
+          changeAdjustment: 'keep-duration',
+          resolvedPolicy: { timeZone: 'Asia/Tokyo', workingWeekdays: inherited, holidays: [] },
+          inheritedPolicy: { timeZone: 'Asia/Tokyo', workingWeekdays: inherited, holidays: [] },
+          canManage: true,
+        },
+      })
+    })
+    await page.route((url) => /^\/api\/teams\/[^/]+\/work-calendar\/preview$/.test(url.pathname), (route) =>
+      route.fulfill({
+        json: { adjustment: 'keep-duration', followingCount: 2, changedCount: 0, examples: [], fallbackToKeepDurationCount: 0 },
+      }))
+
+    await page.goto('/settings')
+    const teamCalendar = page.getByTestId('work-calendar-panel')
+    await teamCalendar.getByTestId('work-calendar-preview').click()
+    await expect(teamCalendar.getByTestId('work-calendar-impact')).toBeVisible()
+    await expect(teamCalendar.getByTestId('work-calendar-save')).toBeEnabled()
+
+    await page.getByTestId('tenant-working-weekday-saturday').check()
+    await page.getByRole('button', { name: 'profile を保存' }).click()
+    await expect.poll(() => administrationReads).toBe(2)
+    // The Workspace rules the preview was made from changed, so it is dropped while the reload is pending.
+    await expect(teamCalendar.getByTestId('work-calendar-impact')).toBeHidden()
+    await expect(teamCalendar.getByTestId('work-calendar-save')).toBeDisabled()
+    releaseReload()
+
+    // The failed reload keeps the old inherited weekdays on screen, so nothing can be changed from them.
+    const retry = teamCalendar.getByRole('alert').getByRole('button', { name: '再読み込み' })
+    await expect(retry).toBeVisible()
+    await expect(teamCalendar.getByTestId('work-calendar-inherit-weekdays')).toBeDisabled()
+    await expect(teamCalendar.getByTestId('work-calendar-preview')).toBeDisabled()
+    await retry.click()
+    await expect(retry).toBeHidden()
+    await expect(teamCalendar.getByTestId('work-calendar-inherit-weekdays')).toBeEnabled()
+    await expect(teamCalendar.getByTestId('work-calendar-weekday-saturday')).toBeChecked()
+    await expect(teamCalendar.getByTestId('work-calendar-preview')).toBeEnabled()
+  })
+
+  test('Issue #874: Team カレンダーは Workspace のカレンダー設定を読めないと知らせ、再試行で読み直す', async ({ page }) => {
+    let settingsReads = 0
+    await page.route('**/api/workspace/calendar-settings', async (route) => {
+      settingsReads += 1
+      if (settingsReads === 1) {
+        await route.fulfill({ status: 500, json: { message: 'unavailable' } })
+        return
+      }
+      await route.fulfill({ json: { fiscalYearStartMonth: 4, weekStartDay: 1 } })
+    })
+    await page.route((url) => /^\/api\/teams\/[^/]+\/work-calendar$/.test(url.pathname), async (route) => {
+      const teamId = new URL(route.request().url()).pathname.split('/')[3]
+      const policy = { timeZone: 'Asia/Tokyo', workingWeekdays: ['monday'], holidays: [] }
+      await route.fulfill({
+        json: {
+          scope: { kind: 'team', teamId },
+          changeAdjustment: 'keep-duration',
+          resolvedPolicy: policy,
+          inheritedPolicy: policy,
+          canManage: true,
+        },
+      })
+    })
+
+    await page.goto('/settings')
+    const teamCalendar = page.getByTestId('work-calendar-panel')
+    const alert = teamCalendar.getByRole('alert').getByRole('button', { name: '再読み込み' })
+    await expect(alert).toBeVisible()
+    await expect(teamCalendar.getByRole('alert')).toContainText('Workspace のカレンダー設定を読み込めませんでした')
+    // Without the Workspace rules a preview could not be trusted, so nothing can be previewed or saved.
+    await expect(teamCalendar.getByTestId('work-calendar-preview')).toBeDisabled()
+    await alert.click()
+    await expect.poll(() => settingsReads).toBeGreaterThanOrEqual(2)
+    await expect(alert).toBeHidden()
+    await expect(teamCalendar.getByTestId('work-calendar-preview')).toBeEnabled()
+  })
+
+  test('Issue #874: スマホ幅では設定のナビを横に並べ、どの区分にも移れる', async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 })
+    await page.goto('/settings')
+    const nav = page.getByTestId('settings-section-nav')
+    await expect(nav.getByTestId('settings-section-team')).toBeVisible()
+    await expect(nav.getByTestId('settings-panel-link-profile')).toBeHidden()
+    const box = await nav.getByTestId('settings-section-personal').boundingBox()
+    expect(box?.height ?? 0).toBeGreaterThanOrEqual(44)
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true)
+    await nav.getByTestId('settings-section-team').click()
+    await expect(page.getByTestId('settings-group-team')).toBeInViewport()
   })
 
   test('Issue #431: 自分の表示名を変更でき、各設定へ URL の fragment で直接移動できる', async ({ page }) => {
@@ -12883,7 +13213,7 @@ test.describe('authenticated task page', () => {
       await route.fulfill({ json: { profile } })
     })
 
-    await page.goto('/settings/personal')
+    await page.goto('/settings')
     const nameInput = page.getByTestId('settings-profile-name')
     await expect(nameInput).toHaveValue('Demo User')
     await nameInput.fill('デモ 太郎')
@@ -12891,16 +13221,15 @@ test.describe('authenticated task page', () => {
     await expect(page.getByTestId('settings-profile')).toContainText('表示名を保存しました。')
     expect(savedBodies).toEqual([{ name: 'デモ 太郎', expectedVersion: 1 }])
 
-    const panelLinks = page.getByTestId('settings-panel-links')
-    await expect(panelLinks.getByTestId('settings-panel-link-notifications')).toHaveAttribute(
+    await expect(page.getByTestId('settings-panel-link-notifications')).toHaveAttribute(
       'href',
-      '/settings/personal#settings-notifications',
+      '/settings#settings-notifications',
     )
 
-    await page.goto('/settings/workspace#settings-audit-log')
+    await page.goto('/settings#settings-audit-log')
     await expect(page.locator('#settings-members')).toBeVisible()
     await page.getByTestId('settings-panel-link-members').click()
-    await expect(page).toHaveURL('/settings/workspace#settings-members')
+    await expect(page).toHaveURL('/settings#settings-members')
     await expect(page.locator('#settings-members')).toBeInViewport()
 
     // Following the same link again scrolls back to the panel.
@@ -12945,7 +13274,7 @@ test.describe('authenticated task page', () => {
   })
 
   test('設定画面で自分の Slack 送信先を登録・テスト送信・削除でき、URL は表示されない', async ({ page }) => {
-    await page.goto('/settings/personal')
+    await page.goto('/settings')
     const panel = page.getByTestId('slack-destination-personal')
     await expect(panel.getByTestId('slack-destination-status')).toHaveText('Webhook は登録されていません')
     const urlInput = panel.getByLabel('Slack Incoming Webhook URL')
@@ -12972,7 +13301,7 @@ test.describe('authenticated task page', () => {
       await route.fulfill({ json: { member: {} } })
     })
 
-    await page.goto('/settings/workspace')
+    await page.goto('/settings')
     const row = page.getByTestId('workspace-member-sato-example-com')
     await expect(row).toBeVisible()
     await expect(page.getByTestId('workspace-member-demo-example-com')
@@ -12985,7 +13314,7 @@ test.describe('authenticated task page', () => {
   })
 
   test('Issue #432: 管理者がメンバーの最終ログインを見て、古い順に並べ替えられる', async ({ page }) => {
-    await page.goto('/settings/workspace')
+    await page.goto('/settings')
     const firstRow = page.getByTestId('workspace-member-ledger').locator('tbody tr').first()
     await expect(page.getByTestId('workspace-member-last-sign-in-demo-example-com'))
       .toContainText('最終ログイン: 2026/07/10')
@@ -13053,7 +13382,7 @@ test.describe('authenticated task page', () => {
       await route.fulfill({ json: { member: {} } })
     })
 
-    await page.goto('/settings/workspace')
+    await page.goto('/settings')
 
     await expect(page.getByTestId('workspace-access-panel')).toBeVisible()
     await expect(page.getByTestId('workspace-invitation-invitation-failed')).toContainText('配信失敗')
@@ -13133,7 +13462,7 @@ test.describe('authenticated task page', () => {
       })
     })
 
-    await page.goto('/settings/workspace')
+    await page.goto('/settings')
     await page.getByTestId('workspace-member-handover-sato-example-com').click()
     const dialog = page.getByTestId('member-work-handover-dialog')
     await expect(dialog).toBeVisible()
@@ -13167,7 +13496,7 @@ test.describe('authenticated task page', () => {
         })
       }
     })
-    await page.goto('/settings/workspace')
+    await page.goto('/settings')
 
     const input = page.getByTestId('workspace-bulk-invite-input')
     await input.fill('kept@example.com')
@@ -13202,7 +13531,7 @@ test.describe('authenticated task page', () => {
       await route.fulfill({ status: 202, json: { sent: true } })
     })
 
-    await page.goto('/settings/workspace')
+    await page.goto('/settings')
 
     const member = page.getByTestId('workspace-member-sato-example-com')
     await member.getByRole('button', { name: 'パスワード再設定を送る' }).click()
@@ -13234,7 +13563,7 @@ test.describe('authenticated task page', () => {
       await route.fulfill({ json: { reset: true } })
     })
 
-    await page.goto('/settings/workspace')
+    await page.goto('/settings')
 
     const member = page.getByTestId('workspace-member-sato-example-com')
     await member.getByRole('button', { name: 'MFAをリセット' }).click()

@@ -1,7 +1,8 @@
 import { afterEach, expect, test } from 'bun:test'
 import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
-import type { TenantOperation } from '@mukuroji/contracts'
+import type { TenantOperation, TenantProfile, WorkspaceCalendarSettings } from '@mukuroji/contracts'
+import { SWRConfig, unstable_serialize } from 'swr'
 import { getTenantAdministration, WorkspaceAccessApiError } from '../src/workspace/api'
 import { useTenantAdministrationMutations } from '../src/workspace/mutations/useTenantAdministrationMutations'
 
@@ -141,3 +142,63 @@ function createSnapshot() {
     },
   }
 }
+
+test('writes the saved Workspace calendar to the cache before the profile reload finishes', async () => {
+  const savedCalendar: WorkspaceCalendarSettings = {
+    fiscalYearStartMonth: 4,
+    weekStartDay: 1,
+    workingWeekdays: ['monday', 'tuesday', 'wednesday', 'thursday'],
+    holidays: [],
+    publicHolidays: 'none',
+    timeZone: 'Asia/Tokyo',
+  }
+  const profile: TenantProfile = {
+    workspaceId: 'workspace-1',
+    ownerMemberKey: 'owner-1',
+    region: 'ap-northeast-1',
+    locale: 'ja',
+    defaultPolicy: { defaultMemberRole: 'member' },
+    calendar: savedCalendar,
+    status: 'active',
+    revision: 1,
+    createdAt: '2026-08-01T00:00:00.000Z',
+    updatedAt: '2026-08-02T00:00:00.000Z',
+  }
+  Object.defineProperty(globalThis, 'fetch', {
+    configurable: true,
+    value: async () => new Response(JSON.stringify({ profile: { ...profile, revision: 2 } }), {
+      headers: { 'Content-Type': 'application/json' },
+      status: 200,
+    }),
+  })
+  const cache = new Map<string, { data?: unknown; _k?: unknown }>()
+  const settingsKey = ['workspace-calendar-settings', 'access-token']
+  let releaseRefresh = () => {}
+  let markRefreshStarted = () => {}
+  const refreshStarted = new Promise<void>((resolve) => { markRefreshStarted = resolve })
+  let controls: ReturnType<typeof useTenantAdministrationMutations> | undefined
+
+  /** Captures the hook commands from one server-rendered component under the test cache. */
+  function MutationHarness() {
+    controls = useTenantAdministrationMutations({
+      accessToken: 'access-token',
+      refresh() {
+        markRefreshStarted()
+        return new Promise<void>((resolve) => { releaseRefresh = resolve })
+      },
+    })
+    return null
+  }
+
+  renderToStaticMarkup(createElement(SWRConfig, { value: { provider: () => cache } }, createElement(MutationHarness)))
+  if (!controls) throw new Error('Tenant mutation controls were not rendered.')
+  // A mounted settings query records its original key, which key predicates are matched against.
+  cache.set(unstable_serialize(settingsKey), { data: { ...savedCalendar, workingWeekdays: ['monday'] }, _k: settingsKey })
+
+  const saving = controls.saveProfile(profile)
+  await refreshStarted
+  // Calendar previews compare against this cache entry, so it changes while the reload is still pending.
+  expect(cache.get(unstable_serialize(settingsKey))?.data).toEqual(savedCalendar)
+  releaseRefresh()
+  expect(await saving).toBe(true)
+})
