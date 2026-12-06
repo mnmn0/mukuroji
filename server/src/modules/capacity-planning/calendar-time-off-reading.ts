@@ -120,14 +120,65 @@ export function mapOutlookCalendarEvent(value: unknown): StoredCalendarTimeOffEn
   if (!start?.[1] || !start[2] || !end?.[1] || !end[2]) return undefined
   const startAt = Date.parse(`${start[1]}T${start[2]}Z`)
   const endAt = Date.parse(`${end[1]}T${end[2]}Z`)
+  const zone = resolveTimeZone(value.originalStartTimeZone)
   const span = value.isAllDay === true
-    ? allDaySpan(nearestUtcDate(startAt), nearestUtcDate(endAt))
+    ? allDaySpan(localDate(startAt, zone), localDate(endAt, zone))
     : timedSpan(startAt, endAt)
   return span ? { id: calendarTimeOffEntryId('outlook-calendar', value.id), source: 'outlook-calendar', title, detectedBy, span } : undefined
 }
 
 /**
- * Recovers the local date of an all-day event boundary returned in UTC.
+ * Windows time zones that Outlook may name for an event and that lie beyond UTC+12, where rounding
+ * to the nearest UTC midnight gives the wrong date. Other Windows names round correctly.
+ */
+const FAR_EAST_WINDOWS_TIME_ZONES: Readonly<Record<string, string>> = {
+  'New Zealand Standard Time': 'Pacific/Auckland',
+  'Chatham Islands Standard Time': 'Pacific/Chatham',
+  'Fiji Standard Time': 'Pacific/Fiji',
+  'Kamchatka Standard Time': 'Asia/Kamchatka',
+  'Russia Time Zone 11': 'Asia/Kamchatka',
+  'UTC+12': 'Etc/GMT-12',
+  'UTC+13': 'Etc/GMT-13',
+  'Tonga Standard Time': 'Pacific/Tongatapu',
+  'Samoa Standard Time': 'Pacific/Apia',
+  'Line Islands Standard Time': 'Pacific/Kiritimati',
+}
+
+/**
+ * Resolves the time zone an Outlook event was created in to an IANA name.
+ *
+ * Outlook names the zone either in IANA form or by its Windows name; only the Windows names beyond
+ * UTC+12 are mapped, because every other offset already rounds to the right date.
+ *
+ * @param value - The event's `originalStartTimeZone`.
+ * @returns An IANA time zone the runtime knows, or `undefined`.
+ */
+function resolveTimeZone(value: unknown): string | undefined {
+  if (typeof value !== 'string' || !value) return undefined
+  const candidate = FAR_EAST_WINDOWS_TIME_ZONES[value] ?? value
+  try {
+    new Intl.DateTimeFormat('en-CA', { timeZone: candidate })
+    return candidate
+  } catch {
+    return undefined
+  }
+}
+
+/**
+ * Returns the local date of an all-day event boundary returned in UTC.
+ *
+ * @param instant - Boundary in epoch milliseconds.
+ * @param timeZone - IANA time zone the event was created in, if known.
+ * @returns The date in that zone, or the nearest UTC midnight's date when the zone is unknown.
+ */
+function localDate(instant: number, timeZone: string | undefined): string {
+  if (!timeZone || !Number.isFinite(instant)) return nearestUtcDate(instant)
+  // en-CA formats a date as YYYY-MM-DD.
+  return new Intl.DateTimeFormat('en-CA', { timeZone, year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date(instant))
+}
+
+/**
+ * Recovers the local date of an all-day event boundary returned in UTC, when its zone is unknown.
  *
  * An all-day event runs between local midnights of the time zone it was created in, so its UTC
  * boundary lies within twelve hours of that date's UTC midnight: Tokyo's 3 August starts at
