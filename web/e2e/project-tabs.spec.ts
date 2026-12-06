@@ -1,5 +1,6 @@
 import { expect, test, type Page } from '@playwright/test'
 import type { AuthSession } from '../src/auth/session'
+import { projectAgentPolicyFixture } from '../src/features/project-agent-policy/fixtures'
 import { projectBudgetReportFixture, projectExpensesFixture } from '../src/features/time-tracking/reportFixtures'
 import { projectDirectoryFixtures } from '../src/projects/fixtures'
 
@@ -14,8 +15,9 @@ const authSession = {
  * Signs in a Project manager and stubs the APIs every Project tab reads.
  *
  * @param page - Playwright page to prepare.
+ * @param softwareFactoryEnabled - Whether the deployment serves Software factory.
  */
-async function prepareProjectTabs(page: Page) {
+async function prepareProjectTabs(page: Page, softwareFactoryEnabled = true) {
   await page.addInitScript((session) => {
     window.localStorage.setItem('mukuroji.auth', JSON.stringify(session))
     window.localStorage.setItem('mukuroji.locale', 'ja')
@@ -26,6 +28,7 @@ async function prepareProjectTabs(page: Page) {
         attributes: { 'custom:workspace_id': 'workspace-demo', email: 'sato@example.com', name: '佐藤 花子' },
         groups: [],
         isSystemAdmin: false,
+        softwareFactoryEnabled,
         username: 'sato@example.com',
         workspaceMemberStatus: 'active',
         workspaceRole: 'member',
@@ -94,6 +97,13 @@ test('Issue #872: the members tab warns about a sole manager and shows guest acc
   await page.route(/.*\/api\/projects\/refero\/users(?:\?.*)?$/, async (route) => {
     await route.fulfill({ json: { users: [] } })
   })
+  await page.route(/.*\/api\/teams\/core-team\/projects\/refero\/agent-policy(?:\?.*)?$/, async (route) => {
+    await route.fulfill({ json: { ...projectAgentPolicyFixture, teamId: 'core-team', projectId: 'refero' } })
+  })
+  await page.route(/.*\/api\/teams\/core-team\/agent-runs\/history(?:\?.*)?$/, async (route) => {
+    // The history read stopped at its bounds, so an empty result is not shown as no activity.
+    await route.fulfill({ json: { teamId: 'core-team', from: '2026-11-01T00:00:00.000Z', to: '2026-12-01T00:00:00.000Z', runs: [], hasMore: true } })
+  })
   await page.goto('/projects/refero/members?teamId=core-team')
 
   await expect(page.getByTestId('permissions-sole-manager')).toContainText('マネージャーは 田中 一郎 の 1 人だけです。')
@@ -105,6 +115,9 @@ test('Issue #872: the members tab warns about a sole manager and shows guest acc
   await expect(page.getByTestId('permissions-sole-manager')).toBeVisible()
   await page.goto('/projects/refero/members?teamId=core-team')
   await expect(page.getByTestId('permission-access-partner-example-net')).toContainText('ゲスト')
+  // Which agent runtimes may work on the Project sits on the same tab (ADR 0137).
+  await expect(page.getByTestId('project-agent-policy-runtimes')).toBeVisible()
+  await expect(page.getByTestId('project-agent-policy-activity-empty')).toContainText('なかったとは限りません')
   await page.screenshot({ path: 'test-results/project-tabs/members.png', fullPage: true })
 
   await page.setViewportSize({ width: 390, height: 844 })
@@ -217,7 +230,13 @@ test('Issue #872: the members tab retries a failed member-candidate search', asy
 })
 
 test('Issue #872: the members tab tells a Project viewer that only members see the list', async ({ page }) => {
-  await prepareProjectTabs(page)
+  // Without Software factory the agent runtime policy is neither shown nor requested.
+  await prepareProjectTabs(page, false)
+  let agentPolicyRequested = false
+  await page.route(/.*\/agent-policy(?:\?.*)?$/, async (route) => {
+    agentPolicyRequested = true
+    await route.fulfill({ status: 404, json: {} })
+  })
   await page.route(/.*\/api\/projects\/refero\/members(?:\?.*)?$/, async (route) => {
     await route.fulfill({ status: 403, json: { message: 'Project access is denied.' } })
   })
@@ -225,6 +244,8 @@ test('Issue #872: the members tab tells a Project viewer that only members see t
 
   await expect(page.getByTestId('permissions-load-error')).toContainText('この Project のメンバーとマネージャーだけが見られます。')
   await expect(page.getByTestId('permissions-load-error').getByRole('button')).toHaveCount(0)
+  await expect(page.getByTestId('project-agent-policy-runtimes')).toHaveCount(0)
+  expect(agentPolicyRequested).toBe(false)
 })
 
 test('Issue #872: the members tab keeps the list and offers a reload when reloading it fails', async ({ page }) => {
