@@ -230,6 +230,7 @@ import {
   canWorkspaceBusinessWrite,
   createApiMutationContext,
   createCuratedContextActorSnapshot,
+  getEffectiveProjectScopeAccessList,
   hasEnterprisePermissionAtResource,
   type ProjectPrincipal,
   requireAssignedProjectPermission,
@@ -237,6 +238,7 @@ import {
   requireTeamPermission,
   requireWorkspaceAdministration,
   requireWorkspaceBusinessWrite,
+  selectTeamProjectScopeAccesses,
   toProjectDataErrorResponse,
   type WorkspacePrincipal,
 } from '../shared/project-access'
@@ -6436,8 +6438,19 @@ async function requireCreatedWorkItemReadable(
   teamId: string,
   assignedProjectId: string | undefined,
 ) {
+  // The Team itself is checked with the creator's own Team grant; only the Project list is
+  // rebuilt from `work-items.read`, which keeps a Team without Projects readable.
+  const teamContext = await requireTeamPermission(principal, teamId, 'viewer')
   const readPrincipal = await createWorkItemScheduleScopedPrincipal(principal, 'viewer')
-  const readContext = await requireTeamPermission(readPrincipal, teamId, 'viewer')
+  const readContext: TeamPermissionContext = principal.isSystemAdmin || teamContext.directTeamGrant
+    ? teamContext
+    : {
+        ...teamContext,
+        projectAccesses: selectTeamProjectScopeAccesses(
+          await getEffectiveProjectScopeAccessList(readPrincipal),
+          teamContext.team,
+        ),
+      }
   requireAssignedProjectPermission(readPrincipal, readContext, assignedProjectId, 'viewer')
   if (!createProjectReadCheck(readPrincipal, readContext)(assignedProjectId)) {
     throw new ProjectDataError(403, 'ProjectAccessDenied', 'Work Item read access is denied.')

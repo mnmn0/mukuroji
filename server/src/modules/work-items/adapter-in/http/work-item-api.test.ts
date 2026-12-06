@@ -2143,6 +2143,69 @@ test('checks a replay against the Projects the creator may read, not only those 
   expect(statuses).toEqual({ archive: 201, other: 403 })
 })
 
+test('returns a replayed Team-level Work Item in a Team without Projects', async () => {
+  const statuses: number[] = []
+  const body = JSON.stringify({
+    assigneeUserId: 'sato@example.com',
+    priority: 'medium',
+    schedule: createDefaultDueDateWorkItemSchedule('2026-06-20'),
+    title: 'Team-level work',
+    workflowStatusId: 'todo',
+  })
+  for (const permissions of [
+    ['teams.read', 'teams.write', 'work-items.read', 'work-items.write'],
+    ['teams.read', 'teams.write', 'work-items.write'],
+  ] as const) {
+    configureFakeProjectClients(true, { teamProjects: [] })
+    const created = await getTestAppDependencies().workItems.teamIssues.createTeamIssue(
+      'user#demo@example.com',
+      'core-team',
+      JSON.parse(body),
+      'demo@example.com',
+    )
+    configureFakeProjectClients(true, { teamProjects: [], idempotentCreateReplay: () => created })
+    const identity = new InMemoryEnterpriseIdentityClient()
+    const readIdentity = identity.getSnapshot.bind(identity)
+    identity.getSnapshot = async (workspaceId) => ({
+      ...await readIdentity(workspaceId),
+      customRoles: [{
+        workspaceId,
+        roleId: 'custom:team-worker',
+        name: 'Team worker',
+        permissions: [...permissions],
+        guestAssignable: false,
+        revision: 1,
+        createdAt: '2026-06-01T00:00:00.000Z',
+        updatedAt: '2026-06-01T00:00:00.000Z',
+      }],
+      roleAssignments: [{
+        workspaceId,
+        assignmentId: 'demo-team-worker',
+        principalKind: 'member',
+        principalId: 'demo@example.com',
+        roleId: 'custom:team-worker',
+        scope: { workspaceId, kind: 'team', targetId: 'core-team' },
+        source: 'direct',
+      }],
+    })
+    setTestAppDependencies({ enterpriseIdentity: identity })
+
+    const response = await app.request('/api/teams/core-team/issues', {
+      method: 'POST',
+      headers: {
+        Authorization: 'Bearer test-token',
+        'Content-Type': 'application/json',
+        'Idempotency-Key': 'team-level-replay-key',
+      },
+      body,
+    })
+    statuses.push(response.status)
+  }
+
+  // The Team grant covers the Team; reading the replayed Work Item still needs work-items.read.
+  expect(statuses).toEqual([201, 403])
+})
+
 test('does not return a replayed Work Item that has moved to a Project the member cannot read', async () => {
   configureFakeProjectClients(true, {
     projectAccesses: [{ projectId: 'refero', role: 'member', teamId: 'core-team' }],
