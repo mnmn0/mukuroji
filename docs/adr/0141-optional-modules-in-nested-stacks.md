@@ -22,7 +22,8 @@ template 900KB（上限 1MB の 90%）になり、CDK が template サイズの�
   `requestEmail`（`RequestEmailModule`）。module を無効にすると nested stack ごと作らないので、既定構成の
   template は変わらない。
 - root stack の resource への参照は、CDK が nested stack の parameter と output として配線する。
-  `@aws-cdk/core:defaultCrossStackReferences` は `strong` にする。
+  stack 間の参照が生まれると CDK が参照の強さの未設定を警告するので、`@aws-cdk/core:defaultCrossStackReferences` を
+  既定と同じ `strong` に明示する（この値が効くのは region をまたぐ参照だけで、nested stack の配線は変わらない）。
 - NoEcho の parameter は nested stack に渡さない。nested stack の parameter は CloudFormation 上で平文として
   扱われるため、`requestEmail` の Webhook 署名鍵と token hash 鍵の secret は root stack に作り、module には
   secret だけを渡す。テストで「NoEcho の root parameter を nested stack に渡さない」ことを固定する。
