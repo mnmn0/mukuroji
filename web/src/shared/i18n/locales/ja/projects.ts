@@ -284,6 +284,8 @@ export const projectsMessages = {
   'projects.tabs.members': 'メンバーと権限',
   'projects.tabs.aria': 'プロジェクトのタブ',
   'projects.tabs.placeholder': 'このタブはまだ準備中です。',
+  'projects.tabs.targetMissing': 'このリンクからはプロジェクトを特定できません。同じ ID のプロジェクトが複数のチームにあるか、見られるプロジェクトの中にありません。プロジェクト一覧から開き直してください。',
+  'projects.tabs.openProjects': 'プロジェクト一覧を開く',
   'projects.overview.eyebrow': 'プロジェクト',
   'projects.overview.title': 'プロジェクト概要',
   'projects.overview.description': '健全性、マイルストーン、進捗、要員をひと目で確認します。',

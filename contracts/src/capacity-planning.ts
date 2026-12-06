@@ -1,3 +1,5 @@
+import type { WorkspaceWeekStartDay } from './workspace-calendar'
+
 /** Capacity planning contract schema version. */
 export const CAPACITY_PLANNING_SCHEMA_VERSION = 1 as const
 
@@ -49,6 +51,21 @@ export type WorkloadTimeOffDay = {
   date: string
   /** Minutes removed from the day's working time; a whole day removes all its scheduled minutes. */
   minutes: number
+}
+
+/**
+ * Calendar time off joined across days without working time, counted on the member's effective
+ * calendar (the Workspace calendar while inheriting it), so holidays and days off add nothing.
+ */
+export type WorkloadAbsence = {
+  /** First working day away. */
+  fromDate: string
+  /** Last working day away. */
+  toDate: string
+  /** Working minutes removed across the absence. */
+  minutes: number
+  /** Working days away in date order. */
+  days: WorkloadTimeOffDay[]
 }
 
 /**
@@ -231,6 +248,11 @@ export type WorkloadCell = {
    * assignments the viewer cannot see. Older servers leave it out.
    */
   workspaceAllocatedMinutes?: number
+  /**
+   * Part of `workspaceAllocatedMinutes` reserved by tentative assignments in every Team, including
+   * assignments the viewer cannot see. Older servers leave it out.
+   */
+  workspaceTentativeAllocatedMinutes?: number
   /** Status of the Workspace-wide totals; `over` when all Teams together overload the member. */
   workspaceStatus?: WorkloadCellStatus
 }
@@ -270,6 +292,17 @@ export type WorkloadMemberSummary = {
   timeOff: WorkloadTimeOffDay[]
   /** Daily, weekly, or monthly cells. */
   cells: WorkloadCell[]
+  /**
+   * Minutes of each visible tentative assignment in each cell, by assignment id, in cell order. They are
+   * spread over the member's days the same way as `allocatedMinutes`, so confirming one assignment can be
+   * judged on its own.
+   */
+  tentativeAssignmentCells: Record<string, number[]>
+  /**
+   * The same calendar time off as `timeOff`, joined into absences across days without working time,
+   * in date order.
+   */
+  absences: WorkloadAbsence[]
   /** Total capacity across the selected range. */
   capacityMinutes: number
   /** Total visible allocation across the selected range. */
@@ -311,6 +344,7 @@ export type WorkloadContributorShare = {
   plannedEffortMinutes: number
 }
 
+/** Workload of a Team over a date range: member rows, requests, assignments, and what the viewer may do. */
 export type WorkloadSnapshot = {
   /** Contract schema version. */
   schemaVersion: typeof CAPACITY_PLANNING_SCHEMA_VERSION
@@ -324,6 +358,11 @@ export type WorkloadSnapshot = {
   toDate: string
   /** Requested aggregation granularity. */
   granularity: CapacityPlanningGranularity
+  /**
+   * Day the weekly buckets start on, read from the Workspace calendar when the snapshot was built, so a
+   * client can tell that its week columns no longer match.
+   */
+  weekStartDay: WorkspaceWeekStartDay
   /** Visible member rows. */
   members: WorkloadMemberSummary[]
   /** Visible resource requests. */
@@ -344,12 +383,30 @@ export type WorkloadSnapshot = {
   redactedAssignmentCount: number
   /** Number of requests hidden by confidential visibility. */
   redactedRequestCount: number
+  /**
+   * Minutes of each visible request, by request id, that no active assignment covers yet, per
+   * snapshot bucket that has some. A bucket holds the request's minutes spread evenly over its
+   * calendar days, less the minutes of its active assignments spread evenly over their own calendar
+   * days, and never goes below zero. It counts confidential assignments the viewer cannot see, so a
+   * shortage is not overstated, without naming them.
+   */
+  unassignedRequestCells: Record<string, WorkloadUnassignedRequestCell[]>
   /** Team-level optimistic concurrency revision. */
   revision: number
   /** Snapshot creation timestamp. */
   generatedAt: string
   /** What the viewer may do with this snapshot, when the API knows the viewer. */
   viewer?: WorkloadSnapshotViewer
+}
+
+/** Minutes of one request that no active assignment covers yet in one snapshot bucket. */
+export type WorkloadUnassignedRequestCell = {
+  /** First local date of the bucket. */
+  fromDate: string
+  /** Last local date of the bucket. */
+  toDate: string
+  /** Uncovered minutes in the bucket; always above zero. */
+  minutes: number
 }
 
 /** The caller of a workload snapshot and the review actions they may take. */
