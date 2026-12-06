@@ -36,7 +36,7 @@ Work Item の Contributor（#239）の予定工数は、capacity planning の st
 - その member が同じ Work Item の canceled でない resource assignment を持つ場合は（confidential を含め）、assignment が正本なので分担は数えません。
 - Work Item の残工数は従来どおり Work Item ごとに1つの source から決め、resource assignment と Contributor の分担に planned effort で加重配分します。分担を足しても見積は二重に数えません。
 - workload profile のない member、閲覧できない Project の Work Item の分担は数えません。
-- snapshot の `contributorShares` に数えた分担を返します。`assignments` には入らず、heatmap で移動できません。
+- snapshot の `contributorShares` に数えた分担を返します。`assignments` には入らず、画面から移動できません。
 - Workspace 全体の合計（Team view の `workspaceAllocatedMinutes` と `/api/workload`）にも、全 Team の分担を同じ重複除外で数えます。合計は閲覧範囲によらず全件を数え、閲覧できない分は内訳で非表示の割当に入ります。そのため snapshot のたびに、archive されていない全 Team の見積を読みます。capacity planning の state をまだ保存していない Team も、空の state として読みます。Team の snapshot で別 Team の見積を読めない（Work Item の読み取り上限を超えるなど）ときは、Workspace 合計を返さずに Team の値だけを返し、snapshot に `workspaceTotalsUnavailable: true` を付けます。画面にはその旨を表示します。それ以外の失敗は Team の snapshot も失敗にします。`/api/workload` は失敗として返し、分担を黙って落としません。
 
 ## Resource requests and assignments
@@ -45,7 +45,7 @@ Work Item の Contributor（#239）の予定工数は、capacity planning の st
 
 `ResourceAssignment` は member、project / Work Item（必要に応じて Cycle / recurring-work の識別子も保持）、期間、allocation、planned effort、status を持ちます。drag/drop の reschedule / reassign は assignment の `expectedRevision` と Team の `expectedTeamRevision` を同時に検証し、stale write を `409` で拒否します。`POST /api/teams/:teamId/workload/what-if` は同じ計算を使いますが保存しません。
 
-Team member 画面では、稼働プロファイル、resource request、assignment の作成と what-if preview を実行できます。休暇の申請・承認はなく、メンバーのカレンダーの休暇がキャパシティから引かれます（下の「Calendar time off」）。heatmap は仮の assignment を破線で示し、Team manager は assignment の詳細から確定・仮に戻す・取消を行えます。resource request の一覧では、status と request ID を確認し、request を編集・取消できます。保存済み assignment は元の期間を保ったまま heatmap のセル間で drag/drop して reschedule / reassign できます。assignment の詳細メニューにはキーボードで実行できる移動フォームもあります。
+Team member 画面は 6 週間の weekly snapshot を読み、先に休暇と仮の assignment の影響（超過する週）、次にメンバー × 週の負荷、最後に role ごとの不足（role 付き resource request の未割り当て分と同じ role のメンバーの空き時間の差）を出します。計算は Web の `web/src/workload/model/teamCapacity.ts` で、`workspaceAllocatedMinutes` との差は、ほかの Team の割り当てに viewer から見えないこの Team の割り当てを加えた合計として「ほかの Team・非公開」に出します。影響の行から仮の assignment の確定・取消と、休暇と重なる assignment の担当変更ができます。Team manager には確定済みの assignment も並び、仮に戻す・取消・担当変更ができます。休暇の申請・承認はなく、メンバーのカレンダーの休暇がキャパシティから引かれます（下の「Calendar time off」）。折りたたんだ編集欄では、稼働プロファイル、resource request、assignment の作成と what-if preview を実行できます。resource request の一覧では、status と request ID を確認し、request を編集・取消できます。担当変更は元の期間を保ったまま assignment を別のメンバーへ移します。
 
 ## Visibility
 
@@ -54,7 +54,7 @@ Team member 画面では、稼働プロファイル、resource request、assignm
 - member は自分の schedule を変更できます。Team manager と Workspace owner / admin は他の member も変更できます。
 - 休暇の予定は本人だけが件名つきで読み、除外できます。ほかの人には workload の行の日付と分だけが見えます。
 - snapshot の `viewer` は viewer の member ID と Team manager かどうかを示します。
-- confidential assignment / request は Team manager と assignment の本人だけが内容を見られます。非許可 viewer には行を返さず、snapshot の `redactedAssignmentCount` / `redactedRequestCount` だけを返します。
+- confidential assignment / request は Team manager と assignment の本人だけが内容を見られます。非許可 viewer には行を返さず、snapshot の `redactedAssignmentCount` / `redactedRequestCount` だけを返します。見える request には、見えない assignment も含めてまだ割り当てられていない分を、snapshot のバケットごとに `unassignedRequestCells` で返すので、役割ごとの不足を見えない分だけ多く見積もりません。バケットごとの分は、request の分を期間の暦日に均等に配った値から、有効な assignment の分をそれぞれの期間の暦日に均等に配った値を引いたものです（日ごとに累計を切り捨てて配るので合計は変わらず、同じ日数の週には同じ分が入ります）。割り当てが request より多いバケットは 0 とし、ほかのバケットからは引きません。メンバーの行には、見える仮の assignment ごとにセルへ配った分を `tentativeAssignmentCells` で返します。配り方は `allocatedMinutes` と同じ（実効カレンダーとカレンダーの休暇で稼働が残る日に均等）なので、画面は 1 件だけ確定したときに超過するかをサーバーと同じ数で判断できます。`timeOff` と同じ休暇は、実効カレンダー（Workspace カレンダーを継承するメンバーは Workspace の勤務曜日と休日）で勤務のない日をはさむ日をつないだ `absences`（日ごとの分つき）でも返します。snapshot はバケットに使った週の開始曜日を `weekStartDay` で返し、Team member 画面は列の開始曜日と違う snapshot を表示せずに読み込みエラーとし、再読み込みでカレンダー設定と snapshot を読み直します。
 - guest は workload API の Team access を持たず、capacity planning の mutation は実行できません。
 
 ## Workspace-wide totals
@@ -63,6 +63,7 @@ A member can have a profile and assignments in several Teams. Every Team view ce
 
 - `workspaceCapacityMinutes`: on each local date, the smallest capacity any of the member's Team profiles gives (after the Workspace calendar for inheriting profiles), so time off or a day off saved in one Team lowers the capacity everywhere.
 - `workspaceAllocatedMinutes`: the allocation of every non-canceled assignment of the member in every Team, spread the way its own Team spreads it (over the dates that Team's profile makes available). It includes confidential assignments and assignments in Teams the viewer cannot see, as totals only.
+- `workspaceTentativeAllocatedMinutes`: the part of `workspaceAllocatedMinutes` reserved by tentative assignments, counted the same way. The Team member screen keeps this part tentative, so another Team's tentative work does not make a week look over on confirmed work.
 - `workspaceStatus` uses the same rule as `status` on those totals, and the member's `workspaceOverloaded` is true when any cell is `over`. The Web colors a Team view cell as over and shows Workspace 全体では超過 when only the Workspace totals are over. The label does not name the cause: the Workspace totals also count confidential and other hidden allocation in the same Team.
 
 `GET /api/workload?from&to&granularity` reads every Team record of the Workspace partition with a Query, sending the next Query from `LastEvaluatedKey` while one is returned (each Query returns at most 1 MB). It includes the Teams the caller may view (`teams.read` / Project viewer, as for the Team route; Workspace guests are denied) and, in each, the members that Team's workload visibility allows; Workspace owners / admins see every Team and member. Each cell returns the Workspace-wide capacity and total allocation, the allocation per viewable Team and per Project (`projects[].projectId` absent for Team-wide work), and `hiddenAllocatedMinutes`: allocation the caller may not see in detail, which is confidential assignments they are not allowed to see, Projects they cannot view, Teams they cannot view, and Teams whose member visibility leaves the member out. Archived Teams keep their record but count in no total, here or in the Team view's Workspace-wide fields. Actual time is not part of this view; each Team view still reports it. When a member's profiles use different time zones, each Team's dates are compared as local dates without conversion.

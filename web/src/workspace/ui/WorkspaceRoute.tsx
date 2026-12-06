@@ -83,7 +83,6 @@ const updatesRouteMetadata: WorkspaceRouteMetadata = {
   titleKey: 'updates.title',
 }
 const askRouteMetadata: WorkspaceRouteMetadata = {
-  activeNavId: 'ask',
   titleKey: 'workspaceAsk.title',
 }
 const workspaceWorkloadRouteMetadata: WorkspaceRouteMetadata = {
@@ -127,6 +126,10 @@ const teamOverviewRouteMetadata: WorkspaceRouteMetadata = {
 const teamMembersRouteMetadata: WorkspaceRouteMetadata = {
   activeTeamViewId: 'members',
   titleKey: 'workspace.teamMembers.title',
+}
+const teamAnalyticsRouteMetadata: WorkspaceRouteMetadata = {
+  activeTeamViewId: 'analytics',
+  titleKey: 'analytics.team.title',
 }
 const projectsRouteMetadata: WorkspaceRouteMetadata = {
   customHeader: true,
@@ -705,12 +708,7 @@ function resolveWorkspaceRouteMetadata(
     return shareRouteMetadata
   }
 
-  if (
-    matchPath('/settings', pathname) ||
-    matchPath('/settings/personal', pathname) ||
-    matchPath('/settings/workspace', pathname) ||
-    matchPath('/settings/team', pathname)
-  ) {
+  if (matchPath('/settings', pathname)) {
     return settingsRouteMetadata
   }
 
@@ -860,6 +858,15 @@ function resolveWorkspaceRouteMetadata(
     return {
       ...teamOverviewRouteMetadata,
       activeTeamId: decodeWorkspaceRouteParameter(overviewTeamId),
+    }
+  }
+
+  const teamAnalyticsTeamId = matchPath('/teams/:teamId/analytics', pathname)?.params.teamId
+
+  if (teamAnalyticsTeamId) {
+    return {
+      ...teamAnalyticsRouteMetadata,
+      activeTeamId: decodeWorkspaceRouteParameter(teamAnalyticsTeamId),
     }
   }
 

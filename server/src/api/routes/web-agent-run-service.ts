@@ -5,7 +5,6 @@ import {
   FACTORY_BOARD_MAX_ACTIVE_RUNS,
   FACTORY_BOARD_MAX_EVALUATED_FINISHED_RUNS,
   FACTORY_BOARD_MAX_EVALUATED_WORK_ITEMS,
-  FACTORY_BOARD_REPORT_EXCERPT_MAX_LENGTH,
   classifyFactoryBoardItem,
   type AgentRunReport,
   type AgentRunActivity,
@@ -26,7 +25,6 @@ import {
   combineAgentRunUsage,
   createAgentRunIntegrityError,
   createAgentRunNotActiveError,
-  createAgentRunReportCommentBody,
   finishAgentRun,
   assertAgentSettingsBriefLimits,
   readUpdateAgentSettingsRequest,
@@ -43,7 +41,6 @@ import {
   getConfiguredAuditTableName,
   type MutationAuditContext,
 } from '../../modules/audit/audit'
-import { createWorkItemCollaborationEntityKey } from '../../modules/collaboration'
 import { ProjectDataError } from '../../modules/directory'
 import { isTeamIssueNotFoundError, type TeamIssueResponseItem } from '../../modules/work-items'
 import {
@@ -69,6 +66,7 @@ import {
 } from '../shared/project-access'
 import { getTeamIssuesTableName, loadAuthorizedTeamIssue } from '../shared/work-item-access'
 import { readAgentRunCostAccess } from '../shared/agent-run-cost-access'
+import { summarizeAgentRunReport } from '../shared/agent-run-report-summary'
 import { readAgentRunActivity, readAgentRunUsage } from '../shared/agent-run-usage-access'
 import { isRecord } from '../shared/value-guards'
 import { readWorkspaceMemberNamesForDisplay, type TeamPermissionContext } from '../shared/workspace-access'
@@ -568,22 +566,7 @@ async function readStartedWorkItemIds(
 }
 
 /**
- * Removes the agent label the server put in front of a report message and shortens the rest.
- *
- * @param body - Current comment body.
- * @param agentName - Agent name of the run.
- * @returns Excerpt, or undefined when nothing remains.
- */
-function toReportExcerpt(body: string, agentName: string): string | undefined {
-  const label = createAgentRunReportCommentBody(agentName, '')
-  const message = (body.startsWith(label) ? body.slice(label.length) : body).trim()
-  if (message === '') return undefined
-  return [...message].slice(0, FACTORY_BOARD_REPORT_EXCERPT_MAX_LENGTH).join('')
-}
-
-/**
- * Summarizes the latest report of a run with the start of its comment. The comment is read at request
- * time, so an edited or deleted comment never shows its earlier text on the board.
+ * Summarizes the latest report of a board run with the start of its comment.
  *
  * @param principal - Viewer.
  * @param teamId - Team ID.
@@ -600,24 +583,7 @@ async function readBoardReportSummary(
   const latest = page.reports[0]
   // The newest report of the Work Item belongs to its newest run whenever that run has reports.
   if (!latest || latest.runId !== run.runId) return undefined
-  const report = toAgentRunReport(latest)
-  const comment = await workItemDependencies.collaboration.getCommentSnapshot({
-    entityKey: createWorkItemCollaborationEntityKey(principal.directoryId, teamId, run.workItemId),
-    commentId: report.commentId,
-  })
-  const excerpt = comment && comment.deletedAt === undefined ? toReportExcerpt(comment.bodyMarkdown, run.agentName) : undefined
-  const verificationCounts = { passed: 0, failed: 0, skipped: 0 }
-  for (const verification of report.verifications) verificationCounts[verification.status] += 1
-  return {
-    runId: report.runId,
-    sequence: report.sequence,
-    kind: report.kind,
-    createdAt: report.createdAt,
-    ...(excerpt === undefined ? {} : { excerpt }),
-    verificationCounts,
-    artifactCount: report.artifacts.length,
-    ...(report.changedFileCount === undefined ? {} : { changedFileCount: report.changedFileCount }),
-  }
+  return summarizeAgentRunReport(run, latest)
 }
 
 /** Longest time the board waits for assignee profiles before it shows the rest by member ID. */

@@ -16,7 +16,6 @@ import {
 import { focusQueueResponseFixture } from '../../features/focus-queue/fixtures'
 import { projectDirectoryFixtures } from '../../projects/fixtures'
 import type { TeamProjectMemberAccess } from '../../projects/model/teamInsights'
-import { TeamMembersView } from '../../projects/ui/TeamMembersView'
 import { TeamOverviewView } from '../../projects/ui/TeamOverviewView'
 import { enterpriseSecuritySnapshotFixture } from '../../security/fixtures'
 import { createWorkspaceSecurityScopeOptions } from '../../security/model/workspaceSecurityScopes'
@@ -523,28 +522,21 @@ export const HelpRoute: Story = {
   render: () => <HelpWorkspaceView t={t} />,
 }
 
-/** The navigation between personal, Workspace admin, and Team settings, on the Team area. */
+/** The settings page navigation, with the Team and Workspace groups read only. */
 export const SettingsSectionNavigation: Story = {
-  render: () => <SettingsSectionNav current="team" t={t} />,
-}
-
-/** The settings navigation with in-page links to each panel of the personal settings. */
-export const SettingsSectionNavigationWithPanels: Story = {
   render: () => (
     <SettingsSectionNav
-      current="personal"
-      panels={[
-        { panel: 'profile', section: 'personal' },
-        { panel: 'display', section: 'personal' },
-        { panel: 'notifications', section: 'personal' },
-        { panel: 'agent-connection', section: 'personal' },
+      groups={[
+        { section: 'personal', readOnly: false, panels: ['profile', 'display', 'notifications', 'agent-connection'] },
+        { section: 'team', readOnly: true, panels: ['work-item-configuration', 'work-calendar'] },
+        { section: 'workspace', readOnly: true, panels: ['enterprise-security', 'members', 'automation'] },
       ]}
       t={t}
     />
   ),
 }
 
-/** The `/settings/personal` route display preferences without authenticated feature requests. */
+/** The personal group of `/settings`: display preferences without authenticated feature requests. */
 export const SettingsRoute: Story = {
   render: () => (
     <WorkspaceSettingsView
@@ -621,46 +613,3 @@ export const TeamOverviewRoute: Story = {
   ),
 }
 
-/** The `/teams/:teamId/members` route with searchable member workload rows. */
-export const TeamMembersRoute: Story = {
-  render: () => (
-    <TeamMembersView
-      isTeamProjectMembersLoading={false}
-      team={coreTeam}
-      teamProjectMembers={storyTeamProjectMembers}
-      teamProjectMembersFailedProjectIds={[]}
-      t={t}
-      tasks={storyTasks}
-    />
-  ),
-}
-
-/** The Team members route when one Project membership request fails. */
-export const TeamMembersPartialFailure: Story = {
-  render: () => (
-    <TeamMembersView
-      isTeamProjectMembersLoading={false}
-      team={coreTeam}
-      teamProjectMembers={storyTeamProjectMembers.filter(
-        (access) => access.projectId !== 'product-roadmap',
-      )}
-      teamProjectMembersFailedProjectIds={['product-roadmap']}
-      t={t}
-      tasks={storyTasks}
-    />
-  ),
-}
-
-/** The Team members route with the English message dictionary. */
-export const EnglishTeamMembersRoute: Story = {
-  render: () => (
-    <TeamMembersView
-      isTeamProjectMembersLoading={false}
-      team={coreTeam}
-      teamProjectMembers={storyTeamProjectMembers}
-      teamProjectMembersFailedProjectIds={[]}
-      t={englishTranslator}
-      tasks={storyTasks}
-    />
-  ),
-}
