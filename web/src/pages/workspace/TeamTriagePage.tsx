@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { useMemo } from 'react'
 import { useParams, useSearchParams } from 'react-router'
 import { CustomerApiError } from '../../customers/api'
 import { useCustomers } from '../../customers/queries/useCustomers'
@@ -17,7 +17,6 @@ import {
   type TriageRouteView,
 } from '../../triage/model/queryState'
 import {
-  countTriageEntryViews,
   createTriageEntryView,
   filterTriageEntryViews,
 } from '../../triage/model/triageView'
@@ -42,7 +41,6 @@ export function TeamTriagePage() {
   const workspace = useWorkspaceRouteContext()
   const params = useParams()
   const [searchParams, setSearchParams] = useSearchParams()
-  const [selectedEntryIds, setSelectedEntryIds] = useState<readonly string[]>([])
   const teamId = params.teamId
   const activeTeam = workspace.teams.find((team) => team.id === teamId)
   const teamProjects = activeTeam?.projects ?? []
@@ -66,7 +64,6 @@ export function TeamTriagePage() {
     teamId,
     routeState.filters,
     workspace.canLoadWorkspaceData && Boolean(activeTeam),
-    workspace.userKey,
   )
   const loadedEntries = useMemo(() => Array.from(new Map(
     (queue.data ?? [])
@@ -76,8 +73,7 @@ export function TeamTriagePage() {
   const entryViews = useMemo(() => filterTriageEntryViews(
     loadedEntries,
     routeState.filters,
-    workspace.userIdentityAliases,
-  ), [loadedEntries, routeState.filters, workspace.userIdentityAliases])
+  ), [loadedEntries, routeState.filters])
   const selectedEntryId = routeState.entryId ?? entryViews[0]?.entry.id
   const detail = useTriageEntry(
     workspace.accessToken,
@@ -156,7 +152,6 @@ export function TeamTriagePage() {
     updateSettings: (configuration) => settings.mutate(configuration, { revalidate: false }),
   })
   const lastQueuePage = queue.data?.at(-1)
-  const allowedBulkActions = queue.data?.[0]?.allowedBulkActions ?? []
   const canManageConfiguration = queue.data?.[0]?.canManageConfiguration === true
   const isLoadingMore = Boolean(
     queue.data && queue.data.length < queue.size && queue.isValidating,
@@ -200,8 +195,6 @@ export function TeamTriagePage() {
     >
       <TriageWorkbench
         accessToken={workspace.accessToken}
-        allowedBulkActions={allowedBulkActions}
-        bulkResults={mutation.bulkResults}
         canManageConfiguration={canManageConfiguration}
         aiAssistanceEnabled={aiEnabled}
         configuration={settings.data}
@@ -212,7 +205,6 @@ export function TeamTriagePage() {
           name: customer.name,
         }))}
         customerOptionsErrorMessage={customerDirectory.error ? t('customers.loadError') : undefined}
-        counts={countTriageEntryViews(entryViews)}
         detailErrorMessage={detailErrorMessage}
         didSaveConfiguration={mutation.didSaveSettings}
         entries={entryViews}
@@ -220,7 +212,6 @@ export function TeamTriagePage() {
         filters={routeState.filters}
         hasMore={Boolean(lastQueuePage?.nextCursor)}
         hasMoreCustomerOptions={customerDirectory.hasMore}
-        isBulkPending={mutation.isBulkPending}
         isCustomerOptionsLoading={customerDirectory.isLoading}
         isLoadingMoreCustomerOptions={customerDirectory.isLoadingMore}
         isConfigurationLoading={settings.isLoading}
@@ -238,31 +229,18 @@ export function TeamTriagePage() {
         queueErrorMessage={queueErrorMessage}
         routeView={routeState.view}
         selectedEntry={selectedEntry}
-        selectedEntryIds={selectedEntryIds}
         t={t}
         teamId={teamId ?? ''}
-        teamName={activeTeam?.name ?? t('workspace.team.missing')}
         visibleProjectIds={activeTeam?.projects.map((project) => project.id)}
         eligibleAssigneeIdsByProject={eligibleAssigneeIdsByProject}
         workItemPersonOptions={workItemPersonOptions}
         initialAcceptCustomFieldValues={initialAcceptCustomFieldValues}
         onAction={mutation.applyAction}
         onBackToQueue={() => replaceRouteState('queue', null)}
-        onBulkAction={mutation.applyBulkAction}
         onCreateCustomerRequest={workspace.canManageCustomerRequests
           ? mutation.createCustomerRequest
           : undefined}
-        onClearSelection={() => {
-          setSelectedEntryIds([])
-          mutation.clearFeedback()
-        }}
-        onEntrySelectionChange={(entryId, selected) => setSelectedEntryIds((current) =>
-          selected
-            ? current.includes(entryId) ? current : [...current, entryId]
-            : current.filter((candidate) => candidate !== entryId)
-        )}
         onFiltersChange={(filters) => {
-          setSelectedEntryIds([])
           mutation.clearFeedback()
           replaceRouteState('queue', null, filters)
         }}
@@ -278,14 +256,6 @@ export function TeamTriagePage() {
           mutation.clearFeedback()
           replaceRouteState(view, view === 'queue' ? routeState.entryId ?? null : null)
         }}
-        onVisibleSelectionChange={(entryIds, selected) => setSelectedEntryIds((current) => {
-          const next = new Set(current)
-          for (const entryId of entryIds) {
-            if (selected) next.add(entryId)
-            else next.delete(entryId)
-          }
-          return [...next]
-        })}
       />
     </WorkspaceRouteContent>
   )
