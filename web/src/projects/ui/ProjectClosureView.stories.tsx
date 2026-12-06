@@ -51,6 +51,7 @@ const meta = {
     isBusy: false,
     hasMissingDestination: false,
     hasTooManyUnfinished: false,
+    lockedUnfinishedIds: new Set<string>(),
     hasIncompleteLesson: false,
     evidenceOptions: [
       { kind: 'raid', id: 'r1', label: '旧窓口の洗い出し漏れ' },

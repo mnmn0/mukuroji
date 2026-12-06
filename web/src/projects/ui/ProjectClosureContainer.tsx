@@ -15,12 +15,14 @@ import {
   createRetrospectiveForm,
   createRetrospectiveInput,
   draftRetrospectiveLessons,
+  findMovedOutUnfinished,
   findRetrospectiveFormProblem,
   hasHiddenDecision,
   hasIncompleteLesson,
   hasRetrospectiveEntries,
   hasTooManyUnfinished,
   keepHiddenUnfinished,
+  keepLockedUnfinished,
   mergeUnfinishedWorkItems,
   type RetrospectiveForm,
 } from '../model/projectRetrospectiveForm'
@@ -154,7 +156,14 @@ export function ProjectClosureContainer(props: ProjectClosureContainerProps) {
   ))
   // Work Items that load or change after the form was built (a reload) are reconciled here, so
   // edits in progress stay; the changed rows count as unsaved changes until the next save.
-  const form = mergeUnfinishedWorkItems(storedForm, props.workItems, baseline.retrospective)
+  // A saved row whose Work Item left the Project keeps its saved decision, because the server
+  // refuses a change to it.
+  const lockedUnfinishedIds = findMovedOutUnfinished(baseline.retrospective, props.workItems)
+  const form = keepLockedUnfinished(
+    mergeUnfinishedWorkItems(storedForm, props.workItems, baseline.retrospective),
+    baseline.retrospective,
+    lockedUnfinishedIds,
+  )
   const [charterRevision, setCharterRevision] = useState(props.initialCharterRevision)
   const [isBusy, setIsBusy] = useState(false)
   const [message, setMessage] = useState<ProjectClosureMessage>()
@@ -317,6 +326,7 @@ export function ProjectClosureContainer(props: ProjectClosureContainerProps) {
       recordsUnavailable={props.recordsUnavailable}
       unlistedUnfinishedCount={countUnlistedUnfinished(form, props.workItems)}
       workItemsUnavailable={props.workItems === undefined}
+      lockedUnfinishedIds={lockedUnfinishedIds}
       workItemsStale={props.workItemsStale === true}
       onReloadRecords={props.onReloadRecords}
       savedStatus={describeSavedStatus(baseline.retrospective, props.locale)}

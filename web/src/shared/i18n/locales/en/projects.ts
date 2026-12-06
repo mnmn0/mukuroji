@@ -101,6 +101,7 @@ export const projectsMessages = {
   'projects.closure.tags': 'Tags (comma-separated)',
   'projects.closure.unfinished': 'Unfinished work ({count})',
   'projects.closure.unfinished.empty': 'No unfinished Work Items.',
+  'projects.closure.unfinished.locked': 'This Work Item is no longer in this Project, so its saved decision cannot be changed.',
   'projects.closure.unfinished.leftOpen': 'Leave as is',
   'projects.closure.unfinished.moved': 'Move to another Project',
   'projects.closure.unfinished.cancelled': 'Drop',

@@ -99,6 +99,7 @@ export const projectsMessages = {
   'projects.closure.tags': 'タグ（カンマ区切り）',
   'projects.closure.unfinished': '終わっていない仕事（{count} 件）',
   'projects.closure.unfinished.empty': '終わっていない Work Item はありません。',
+  'projects.closure.unfinished.locked': 'この Work Item はもうこの Project にないため、保存した行き先は変えられません。',
   'projects.closure.unfinished.leftOpen': 'このまま残す',
   'projects.closure.unfinished.moved': '別のプロジェクトへ移す',
   'projects.closure.unfinished.cancelled': 'やめる',

@@ -9595,6 +9595,9 @@ test.describe('authenticated task page', () => {
     await expect(page.getByTestId('project-closure-message')).toContainText('ふりかえりの版 2')
     // The latest saved content is shown next to the form, which keeps what was typed.
     await expect(page.getByTestId('project-closure-latest-summary')).toHaveText('別の人のまとめ')
+    // Each row shows its own saved decision, including the row the other manager added.
+    await expect(page.getByTestId('project-closure-latest-unfinished').getByRole('listitem').filter({ hasText: otherRow.title }))
+      .toHaveText(`${otherRow.title}: やめる`)
     await expect(page.getByTestId('project-closure-latest-unfinished')).toContainText('このまま残す')
     await expect(page.getByTestId('project-closure-summary-input')).toHaveValue('窓口を 1 つにまとめ、FAQ を作った')
     await page.getByTestId('project-closure-save-draft').click()

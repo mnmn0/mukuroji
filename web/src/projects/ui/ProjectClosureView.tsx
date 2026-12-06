@@ -84,6 +84,11 @@ export type ProjectClosureViewProps = {
   unlistedUnfinishedCount: number
   /** Whether the Project's current Work Items could not be read, so only saved rows are listed. */
   workItemsUnavailable: boolean
+  /**
+   * Saved rows whose Work Item no longer belongs to the Project. The server refuses a changed
+   * decision for such a row, so its saved decision is shown read-only.
+   */
+  lockedUnfinishedIds: ReadonlySet<string>
   /** Whether the last read of the Work Items failed while an earlier list is still shown. */
   workItemsStale: boolean
   /** Loads the records and Work Items again. */
@@ -367,7 +372,10 @@ export function ProjectClosureView(props: ProjectClosureViewProps) {
           </p>
         ) : null}
         {form.unfinished.length === 0 ? (
-          <p className="text-sm font-medium text-fg-505967">{t('projects.closure.unfinished.empty')}</p>
+          // A list that could not be read is not shown as an empty one.
+          props.workItemsUnavailable ? null : (
+            <p className="text-sm font-medium text-fg-505967" data-testid="project-closure-unfinished-empty">{t('projects.closure.unfinished.empty')}</p>
+          )
         ) : (
           <ul className="grid gap-2">
             {form.unfinished.map((item) => (
@@ -376,11 +384,18 @@ export function ProjectClosureView(props: ProjectClosureViewProps) {
                 data-testid="project-closure-unfinished-item"
                 key={item.workItemId}
               >
-                <span className="min-w-0 break-words text-sm font-semibold text-fg-1c1d1f">{item.title}</span>
+                <span className="grid min-w-0 gap-1">
+                  <span className="break-words text-sm font-semibold text-fg-1c1d1f">{item.title}</span>
+                  {props.lockedUnfinishedIds.has(item.workItemId) ? (
+                    <span className="text-xs font-medium text-fg-505967" data-testid="project-closure-unfinished-locked">
+                      {t('projects.closure.unfinished.locked')}
+                    </span>
+                  ) : null}
+                </span>
                 <select
                   aria-label={t('projects.closure.unfinished.disposition').replace('{title}', item.title)}
                   className={inputClassName}
-                  disabled={disabled}
+                  disabled={disabled || props.lockedUnfinishedIds.has(item.workItemId)}
                   value={item.disposition}
                   onChange={(event) => {
                     const disposition = readDisposition(event.target.value)
@@ -400,7 +415,7 @@ export function ProjectClosureView(props: ProjectClosureViewProps) {
                   <select
                     aria-label={t('projects.closure.unfinished.destination').replace('{title}', item.title)}
                     className={inputClassName}
-                    disabled={disabled}
+                    disabled={disabled || props.lockedUnfinishedIds.has(item.workItemId)}
                     value={item.destinationProjectId}
                     onChange={(event) => props.onFormChange({
                       ...form,

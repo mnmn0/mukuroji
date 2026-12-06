@@ -214,6 +214,50 @@ export function countUnlistedUnfinished(
 }
 
 /**
+ * Finds the saved rows whose Work Item is no longer in the Project's current Work Items. The server
+ * accepts a changed decision only for a Work Item that still belongs to the Project, so these rows
+ * keep their saved decision.
+ *
+ * @param saved - Stored retrospective, or `null`.
+ * @param workItems - The Project's Work Items, or `undefined` when they could not be read.
+ * @returns IDs of the saved rows that can no longer be changed; empty while the Work Items are unread.
+ */
+export function findMovedOutUnfinished(
+  saved: ProjectRetrospective | null,
+  workItems: readonly CanonicalWorkItem[] | undefined,
+): ReadonlySet<string> {
+  if (!saved || workItems === undefined) return new Set()
+  const current = new Set(workItems.map((workItem) => workItem.id))
+  return new Set(saved.unfinishedWorkItems.map((item) => item.workItemId).filter((id) => !current.has(id)))
+}
+
+/**
+ * Puts the saved decision back on each locked row, so an edit made before its Work Item left the
+ * Project is neither shown nor sent to a save the server would refuse.
+ *
+ * @param form - Form shown on the screen.
+ * @param saved - Stored retrospective, or `null`.
+ * @param locked - IDs of the rows that can no longer be changed (see `findMovedOutUnfinished`).
+ * @returns The form with the locked rows as saved, or the same form when nothing differs.
+ */
+export function keepLockedUnfinished(
+  form: RetrospectiveForm,
+  saved: ProjectRetrospective | null,
+  locked: ReadonlySet<string>,
+): RetrospectiveForm {
+  if (!saved || locked.size === 0) return form
+  const savedRows = new Map(saved.unfinishedWorkItems.map((item) => [item.workItemId, toFormUnfinished(item)]))
+  let changed = false
+  const unfinished = form.unfinished.map((row) => {
+    const savedRow = locked.has(row.workItemId) ? savedRows.get(row.workItemId) : undefined
+    if (!savedRow || (savedRow.disposition === row.disposition && savedRow.destinationProjectId === row.destinationProjectId)) return row
+    changed = true
+    return savedRow
+  })
+  return changed ? { ...form, unfinished } : form
+}
+
+/**
  * Builds the form from the stored retrospective and the Project's current Work Items. Every saved
  * row stays with its decision, even after the Work Item was moved, cancelled, or completed as
  * recorded; every other unfinished Work Item of the Team's Project gets a new row left open.

@@ -1,8 +1,8 @@
 import {
+  parseProjectDecisionEntryResponse,
+  parseProjectRaidEntryResponse,
   parseProjectRetrospective,
   type EnterprisePermissionId,
-  type ProjectDecisionEntryResponse,
-  type ProjectRaidEntryResponse,
   type ProjectRetrospective,
 } from '@mukuroji/contracts'
 import { afterEach, expect, test } from 'bun:test'
@@ -70,7 +70,7 @@ test('saves a draft, confirms it with titles read from the records, and refuses 
   expect(empty.status).toBe(200)
   expect(await empty.json()).toEqual({ teamId: 'core-team', projectId, retrospective: null, viewer: { canEdit: true } })
 
-  const decision = (await (await request(`/api/teams/core-team/projects/${projectId}/decision-log/entries`, 'POST', {
+  const createdDecision = parseProjectDecisionEntryResponse(await (await request(`/api/teams/core-team/projects/${projectId}/decision-log/entries`, 'POST', {
     entry: {
       title: 'Ship weekly',
       content: 'Release every Friday.',
@@ -78,7 +78,9 @@ test('saves a draft, confirms it with titles read from the records, and refuses 
       status: 'active',
       origin: 'project',
     },
-  }, 'decision-1')).json() as ProjectDecisionEntryResponse).entry
+  }, 'decision-1')).json())
+  if (!createdDecision) throw new Error('The decision log did not return an entry.')
+  const decision = createdDecision.entry
 
   const retrospective = {
     summary: ' Closed on time. ',
@@ -157,27 +159,41 @@ test('lets a viewer read but not save the retrospective', async () => {
   expect(save.status).toBe(403)
 })
 
+/** A Team besides the Project's own, whose Project exists in the Workspace but not in that Team. */
+const otherTeam = { id: 'other-team', name: 'Other Team', projects: [{ id: 'other-team-project', name: 'Other', tone: 'green' as const }] }
+
 test('refuses a destination outside the Team even for a Workspace administrator', async () => {
-  configureFakeProjectClients(true, { role: 'manager', workspaceRole: 'member', systemAdminMemberKeys: ['demo@example.com'] })
+  configureFakeProjectClients(true, {
+    role: 'manager',
+    workspaceRole: 'member',
+    systemAdminMemberKeys: ['demo@example.com'],
+    additionalTeams: [otherTeam],
+  })
   const { projectId, workItem } = await readProject()
   const path = `/api/teams/core-team/projects/${projectId}/retrospective`
-  const save = await request(path, 'PUT', {
-    expectedRevision: 0,
-    retrospective: {
-      summary: '',
-      lessons: [],
-      unfinishedWorkItems: [{ workItemId: workItem.id, disposition: 'moved', destinationProjectId: 'no-such-project' }],
-      confirmed: false,
-    },
-  })
-  expect(save.status).toBe(400)
+  // A missing Project and a Project of another Team are refused alike.
+  for (const destinationProjectId of ['no-such-project', 'other-team-project']) {
+    const save = await request(path, 'PUT', {
+      expectedRevision: 0,
+      retrospective: {
+        summary: '',
+        lessons: [],
+        unfinishedWorkItems: [{ workItemId: workItem.id, disposition: 'moved', destinationProjectId }],
+        confirmed: false,
+      },
+    })
+    expect(save.status).toBe(400)
+  }
 })
 
 test('answers 404 to a Workspace administrator reading a Project of another Team', async () => {
-  configureFakeProjectClients(true, { role: 'manager', workspaceRole: 'admin' })
+  configureFakeProjectClients(true, { role: 'manager', workspaceRole: 'admin', additionalTeams: [otherTeam] })
   const { projectId } = await readProject()
   expect((await request(`/api/teams/core-team/projects/${projectId}/retrospective`)).status).toBe(200)
   expect((await request('/api/teams/core-team/projects/no-such-project/retrospective')).status).toBe(404)
+  expect((await request('/api/teams/core-team/projects/other-team-project/retrospective')).status).toBe(404)
+  // The same Project is found under its own Team, so the 404 above comes from the Team scope.
+  expect((await request('/api/teams/other-team/projects/other-team-project/retrospective')).status).toBe(200)
 })
 
 test('lets a Workspace administrator move a Work Item to a Project without a role there', async () => {
@@ -297,7 +313,9 @@ test('copies a risk log title only for an Enterprise manager who can read the lo
       entry: { kind: 'issue', title: 'Hidden scope', impact: 3, status: 'open' },
     })
     expect(created.status).toBe(201)
-    const entry = (await created.json() as ProjectRaidEntryResponse).entry
+    const createdEntry = parseProjectRaidEntryResponse(await created.json())
+    if (!createdEntry) throw new Error('The risk log did not return an entry.')
+    const entry = createdEntry.entry
     const body = {
       expectedRevision: 0,
       retrospective: {

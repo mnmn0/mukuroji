@@ -16,12 +16,14 @@ import {
   createRetrospectiveForm,
   createRetrospectiveInput,
   draftRetrospectiveLessons,
+  findMovedOutUnfinished,
   findRetrospectiveFormProblem,
   hasHiddenDecision,
   hasIncompleteLesson,
   hasRetrospectiveEntries,
   hasTooManyUnfinished,
   keepHiddenUnfinished,
+  keepLockedUnfinished,
   mergeUnfinishedWorkItems,
 } from '../src/projects/model/projectRetrospectiveForm'
 import { ProjectDirectoryApiError } from '../src/projects/api/errors'
@@ -109,6 +111,16 @@ describe('retrospective form', () => {
     expect(afterMove.unfinished).toEqual(saved.unfinishedWorkItems.map((item) => ({ ...item, destinationProjectId: 'next' })))
     // Without Work Item read access only the saved rows are listed.
     expect(createRetrospectiveForm(saved, undefined).unfinished).toHaveLength(1)
+    // A saved row whose Work Item left the Project can no longer be changed; unread Work Items lock nothing.
+    expect([...findMovedOutUnfinished(saved, workItems.filter((item) => item.id !== 'open'))]).toEqual(['open'])
+    expect([...findMovedOutUnfinished(saved, workItems)]).toEqual([])
+    expect([...findMovedOutUnfinished(saved, undefined)]).toEqual([])
+    expect([...findMovedOutUnfinished(null, [])]).toEqual([])
+    // An edit made on a locked row before its Work Item left is replaced by the saved decision.
+    const edited = { ...createRetrospectiveForm(saved, workItems), summary: 'Edited' }
+    const changedRow = { ...edited, unfinished: edited.unfinished.map((row) => ({ ...row, disposition: 'cancelled' as const, destinationProjectId: '' })) }
+    expect(keepLockedUnfinished(changedRow, saved, new Set(['open']))).toEqual(edited)
+    expect(keepLockedUnfinished(changedRow, saved, new Set())).toBe(changedRow)
   })
 
   test('adds Work Items that load later without dropping edits, and counts those over the limit', () => {
@@ -266,6 +278,7 @@ function renderView(overrides: Partial<ProjectClosureViewProps> = {}) {
     isBusy: false,
     hasMissingDestination: false,
     hasTooManyUnfinished: false,
+    lockedUnfinishedIds: new Set<string>(),
     hasIncompleteLesson: false,
     evidenceOptions: [],
     destinationOptions: [],
@@ -365,6 +378,25 @@ describe('ProjectClosureView', () => {
     expect(html).toContain('残りの移行: 別のプロジェクトへ移す（Other）')
     expect(html).toContain('サポート')
     expect(renderView()).not.toContain('data-testid="project-closure-latest"')
+  })
+
+  test('shows a saved row whose Work Item left the Project read-only', () => {
+    const form = createRetrospectiveForm(null, workItems)
+    const workItemId = form.unfinished[0]?.workItemId ?? ''
+    const locked = renderView({ form, lockedUnfinishedIds: new Set([workItemId]) })
+    expect(locked).toContain('data-testid="project-closure-unfinished-locked"')
+    expect(locked).toMatch(/<select[^>]*aria-label="[^"]*の行き先"[^>]*disabled=""/u)
+    const open = renderView({ form })
+    expect(open).not.toContain('data-testid="project-closure-unfinished-locked"')
+    expect(open).not.toMatch(/<select[^>]*disabled=""/u)
+  })
+
+  test('does not show a list that could not be read as an empty one', () => {
+    const empty = { ...createRetrospectiveForm(null, []), unfinished: [] }
+    const unread = renderView({ form: empty, workItemsUnavailable: true })
+    expect(unread).toContain('data-testid="project-closure-work-items-unavailable"')
+    expect(unread).not.toContain('data-testid="project-closure-unfinished-empty"')
+    expect(renderView({ form: empty })).toContain('data-testid="project-closure-unfinished-empty"')
   })
 
   test('lets a viewer read without actions', () => {
