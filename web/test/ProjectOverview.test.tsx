@@ -373,6 +373,8 @@ describe('ProjectOverviewView', () => {
     expect(html).toContain('href="/planning/portfolio?targetType=project&amp;teamId=core-team&amp;projectId=refero"')
     expect(html).toContain('href="/teams/core-team/factory"')
     expect(html).toContain('data-testid="project-overview-raid"')
+    // Risks, issues, and change requests live on the records tab (#871).
+    expect(html).toContain('href="/projects/refero/records?teamId=core-team"')
     expect(html).toContain('data-testid="project-overview-documents"')
     expect(html).toContain('href="/documents?projectId=refero"')
     expect(html).toContain('href="/documents/project-brief"')

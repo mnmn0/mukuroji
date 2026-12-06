@@ -232,6 +232,7 @@ export const documentsMessages = {
   'documents.checklistWorkItem.linkError': 'The Work Item was created, but linking it to the item failed. Use Retry link to retry only the link.',
   'documents.checklistWorkItem.linkOnly': 'The Work Item already exists. Only the link to this item is retried.',
   'documents.checklistWorkItem.retryLink': 'Retry link',
+  'documents.checklistWorkItem.retryCreate': 'The last create may have gone through, so the same details are sent again. You can change them on the Work Item afterwards.',
   'documents.noteWorkItem.create': 'Make Work Item',
   'documents.noteWorkItem.open': 'Open Work Item',
   'documents.noteWorkItem.title': 'Create a Work Item from a sticky note',

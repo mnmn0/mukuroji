@@ -232,6 +232,7 @@ export const documentsMessages = {
   'documents.checklistWorkItem.linkError': 'Work Item は作成しましたが、項目へのリンクに失敗しました。「リンクをやり直す」でリンクだけを再実行できます。',
   'documents.checklistWorkItem.linkOnly': 'Work Item は作成済みです。項目へのリンクだけをやり直します。',
   'documents.checklistWorkItem.retryLink': 'リンクをやり直す',
+  'documents.checklistWorkItem.retryCreate': '前回の作成が届いたか分からないため、同じ内容で送り直します。作ったあと Work Item で直せます。',
   'documents.noteWorkItem.create': 'Work Item にする',
   'documents.noteWorkItem.open': 'Work Item を開く',
   'documents.noteWorkItem.title': '付箋から Work Item を作成',
