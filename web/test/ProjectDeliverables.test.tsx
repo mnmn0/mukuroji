@@ -369,6 +369,30 @@ describe('Project deliverables', () => {
       .not.toContain('Some pinned versions are not shown')
   })
 
+  test('says so when a Work Item has run reports the pull request read left unread', async () => {
+    globalThis.fetch = (async () => new Response(JSON.stringify({
+      deliverables: projectDeliverableFixtures,
+      pullRequestsTruncated: true,
+    }))) as typeof fetch
+
+    const page = await getProjectDeliverables('core', 'refero', 'token', {
+      approval: 'all',
+      kind: 'all',
+      unresolvedOnly: false,
+    })
+    expect(page.pullRequestsTruncated).toBe(true)
+
+    const html = renderDeliverablesPanel({
+      ...projectDeliverablesControllerFixture,
+      hasMore: false,
+      hasTruncatedPullRequests: true,
+    })
+    expect(html).toContain('data-testid="deliverables-pull-requests-truncated"')
+    expect(html).toContain('Some pull requests may not be shown')
+    expect(renderDeliverablesPanel({ ...projectDeliverablesControllerFixture, hasMore: false }))
+      .not.toContain('Some pull requests may not be shown')
+  })
+
   test('reloads the files and the deliverables after a new annotation', async () => {
     const requests: string[] = []
     globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {

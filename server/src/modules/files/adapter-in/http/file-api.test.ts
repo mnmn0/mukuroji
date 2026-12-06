@@ -1528,6 +1528,66 @@ test('filters deliverables by kind and keeps pull requests out of the decided ap
   expect(invalid.status).toBe(400)
 })
 
+test('reports pull requests the bounded run report read may have left out', async () => {
+  configureFakeProjectClients(true, { role: 'member', canonicalProjectIssueIds: ['visible-item'] })
+  /**
+   * Reads the pull request page with the given reports seeded.
+   *
+   * @param seed - Seeds the run reports of the Work Item.
+   * @returns The response body.
+   */
+  const read = async (seed: (store: InMemoryAgentRunStore) => void) => {
+    const agentRuns = new InMemoryAgentRunStore()
+    seed(agentRuns)
+    setTestAppDependencies({ agentRuns })
+    const response = await app.request('/api/teams/core-team/projects/refero/deliverables?kind=pull-request', {
+      headers: { Authorization: 'Bearer test-token' },
+    })
+    expect(response.status).toBe(200)
+    return await response.json() as { deliverables: DeliverableRowBody[]; pullRequestsTruncated?: boolean }
+  }
+  /**
+   * Seeds reports that name no pull request, newer than the oldest one.
+   *
+   * @param store - In-memory Agent Run store.
+   * @param count - Number of reports to seed.
+   */
+  const seedReportsWithoutPullRequests = (store: InMemoryAgentRunStore, count: number) => {
+    for (let index = 0; index < count; index += 1) {
+      store.state.reports.set(`user#demo@example.com|core-team|run-noise|${index}`, {
+        schemaVersion: 1,
+        runId: 'run-noise',
+        directoryId: 'user#demo@example.com',
+        teamId: 'core-team',
+        workItemId: 'visible-item',
+        sequence: index,
+        kind: 'verification',
+        commentId: `cmt-noise-${index}`,
+        verifications: [],
+        artifacts: [],
+        createdAt: `2026-07-09T00:00:${String(index % 60).padStart(2, '0')}.${String(index).padStart(3, '0')}Z`,
+        createdBy: 'demo@example.com',
+      })
+    }
+  }
+
+  // An older pull request sits past the newest 100 reports, so the list says it may be incomplete.
+  const bounded = await read((store) => {
+    seedPullRequestReport(store, 'visible-item', 'https://github.com/example/repo/pull/9', '2026-07-08T00:00:00.000Z')
+    seedReportsWithoutPullRequests(store, 100)
+  })
+  expect(bounded.deliverables).toEqual([])
+  expect(bounded.pullRequestsTruncated).toBe(true)
+
+  // Every report was read, so the list is complete and carries no flag.
+  const complete = await read((store) => {
+    seedPullRequestReport(store, 'visible-item', 'https://github.com/example/repo/pull/9', '2026-07-08T00:00:00.000Z')
+    seedReportsWithoutPullRequests(store, 99)
+  })
+  expect(complete.deliverables.map((deliverable) => deliverable.kind)).toEqual(['pull-request'])
+  expect(complete.pullRequestsTruncated).toBeUndefined()
+})
+
 test('shows no approval of a pinned version whose Work Item the caller cannot read', async () => {
   configureFakeProjectClients(true, {
     role: 'viewer',
