@@ -9,6 +9,7 @@ import { resolveProjectTabsTarget } from '../../projects/model/projectTabs'
 import { triggerDeveloperExportDownload } from '../../shared/lib/files/fileDownload'
 import type { WorkspaceMember } from '../../workspace/api'
 import { useWorkspaceAccess } from '../../workspace/queries/useWorkspaceAccess'
+import { WorkspaceRouteContent } from '../../workspace/ui/WorkspaceRoute'
 import { useWorkspaceRouteContext } from '../../workspace/ui/WorkspaceRouteProvider'
 
 /** Shared empty member list, so the file panel keeps a stable prop while members load. */
@@ -45,20 +46,24 @@ export function ProjectDeliverablesPage() {
   const projectFiles = useFileArtifacts({ accessToken, onRefreshed: deliverables.refresh, scope })
   if (!team || !project) return null
   return (
-    <div className="grid grid-cols-[minmax(0,1fr)] gap-5 px-[clamp(16px,3vw,32px)] py-5" data-testid="project-deliverables-tab">
-      <ProjectDeliverablesPanel
-        controller={deliverables}
-        exportFileName={`${project.id}-deliverables`}
-        locale={workspace.locale}
-        onDownloadCsv={downloadCsv}
-      />
-      <ProjectFilesPanel
-        controller={projectFiles}
-        currentMemberKey={currentMemberKey}
-        locale={workspace.locale}
-        members={workspaceAccess?.members ?? emptyWorkspaceMembers}
-      />
-    </div>
+    // Failed reads and file actions go to the shared session handling, so an idle or expired
+    // Enterprise session leads to sign-in instead of a panel error.
+    <WorkspaceRouteContent sessionErrors={[deliverables.loadError, ...(projectFiles.sessionErrors ?? [])]}>
+      <div className="grid grid-cols-[minmax(0,1fr)] gap-5 px-[clamp(16px,3vw,32px)] py-5" data-testid="project-deliverables-tab">
+        <ProjectDeliverablesPanel
+          controller={deliverables}
+          exportFileName={`${project.id}-deliverables`}
+          locale={workspace.locale}
+          onDownloadCsv={downloadCsv}
+        />
+        <ProjectFilesPanel
+          controller={projectFiles}
+          currentMemberKey={currentMemberKey}
+          locale={workspace.locale}
+          members={workspaceAccess?.members ?? emptyWorkspaceMembers}
+        />
+      </div>
+    </WorkspaceRouteContent>
   )
 }
 

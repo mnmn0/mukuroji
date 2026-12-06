@@ -135,7 +135,8 @@ export function readProjectDeliverableQuery(
  * with the Documents permissions re-evaluated at the Document's own scope, because this route is
  * authorized with `files.read`.
  *
- * The pinned versions a bounded read leaves out are reported as `pinnedVersionsTruncated`, and a
+ * The pinned versions a bounded read leaves out are reported as `pinnedVersionsTruncated`, pinned
+ * version approvals the bounded Work Item read left unread as `pinnedVersionApprovalsTruncated`, and a
  * Work Item whose bounded report read stops before it found every pull request is reported as
  * `pullRequestsTruncated`, instead of being presented as the whole list.
  *
@@ -184,17 +185,19 @@ export async function listProjectDeliverables(
     },
   )
   const issues = canonical.filter((issue) => issue !== undefined)
-  const pinnedVersions = query.cursor || !includesDeliverableKind(query.kind, 'document-version')
-    ? { candidates: [], truncated: false }
-    : await readPinnedDocumentVersionDeliverables(
+  const readsPinnedVersions = !query.cursor && includesDeliverableKind(query.kind, 'document-version')
+  const approvalWorkItems = readsPinnedVersions && canReadWorkItems
+    ? createDocumentApprovalWorkItemReader(principal.directoryId, teamId, isReadable)
+    : undefined
+  const pinnedVersions = readsPinnedVersions
+    ? await readPinnedDocumentVersionDeliverables(
         principal,
         context,
         projectOwner,
         actor,
-        canReadWorkItems
-          ? createDocumentApprovalWorkItemReader(principal.directoryId, teamId, isReadable)
-          : undefined,
+        approvalWorkItems?.read,
       )
+    : { candidates: [], truncated: false }
   const documentVersions = pinnedVersions.candidates
   const milestones = await readDeliverableMilestoneIds(principal, [
     ...issues,
@@ -213,6 +216,7 @@ export async function listProjectDeliverables(
     ], query),
     ...(page.nextCursor ? { nextCursor: page.nextCursor } : {}),
     ...(pinnedVersions.truncated ? { pinnedVersionsTruncated: true as const } : {}),
+    ...(approvalWorkItems?.isExhausted() ? { pinnedVersionApprovalsTruncated: true as const } : {}),
     ...(workItemDeliverables.some((deliverables) => deliverables.pullRequestsTruncated)
       ? { pullRequestsTruncated: true as const }
       : {}),
@@ -619,31 +623,49 @@ async function toPinnedDocumentVersionCandidate(
  *
  * Each Work Item is read at most once per page, and at most
  * {@link DELIVERABLE_DOCUMENT_APPROVAL_WORK_ITEM_LIMIT} Work Items are read, so a Project whose
- * Documents carry many approvals stays bounded.
+ * Documents carry many approvals stays bounded. An approval left unread by that bound is not the
+ * same as one the principal may not see, so the reader remembers it and the page reports that the
+ * approval states are incomplete.
  *
  * @param workspaceId - Workspace that owns the Work Items.
  * @param teamId - Team that owns the Project.
  * @param isReadable - The page's readability rule.
- * @returns The reader, which returns `undefined` when the approval must not be shown.
+ * @returns The reader, which returns `undefined` when the approval must not be shown, and whether
+ *   the Work Item budget left an approval unread.
  */
 function createDocumentApprovalWorkItemReader(
   workspaceId: string,
   teamId: string,
   isReadable: (issue: TeamIssueResponseItem) => boolean,
-): (approval: ApprovalRequest) => Promise<TeamIssueResponseItem | undefined> {
+): DocumentApprovalWorkItemReader {
   const read = new Map<string, Promise<TeamIssueResponseItem | undefined>>()
-  return async (approval) => {
-    const { issueId } = approval
-    if (!issueId || approval.teamId !== teamId) return undefined
-    let pending = read.get(issueId)
-    if (pending === undefined) {
-      if (read.size >= DELIVERABLE_DOCUMENT_APPROVAL_WORK_ITEM_LIMIT) return undefined
-      pending = readCanonicalWorkItem(workspaceId, teamId, issueId)
-        .then((issue) => issue && isReadable(issue) ? issue : undefined)
-      read.set(issueId, pending)
-    }
-    return await pending
+  let exhausted = false
+  return {
+    read: async (approval) => {
+      const { issueId } = approval
+      if (!issueId || approval.teamId !== teamId) return undefined
+      let pending = read.get(issueId)
+      if (pending === undefined) {
+        if (read.size >= DELIVERABLE_DOCUMENT_APPROVAL_WORK_ITEM_LIMIT) {
+          exhausted = true
+          return undefined
+        }
+        pending = readCanonicalWorkItem(workspaceId, teamId, issueId)
+          .then((issue) => issue && isReadable(issue) ? issue : undefined)
+        read.set(issueId, pending)
+      }
+      return await pending
+    },
+    isExhausted: () => exhausted,
   }
+}
+
+/** Bounded reader of the Work Items that Document version approvals belong to. */
+type DocumentApprovalWorkItemReader = {
+  /** Authorizes the Work Item of one approval, or returns `undefined` when it must not be shown. */
+  read: (approval: ApprovalRequest) => Promise<TeamIssueResponseItem | undefined>
+  /** Whether the Work Item budget left an approval unread. */
+  isExhausted: () => boolean
 }
 
 /**

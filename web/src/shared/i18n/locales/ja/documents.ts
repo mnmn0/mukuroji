@@ -102,6 +102,7 @@ export const documentsMessages = {
   'files.deliverables.loadingMore': '読み込んでいます…',
   'files.deliverables.moreHint': 'ほかのタスクの成果物があります。',
   'files.deliverables.pinnedVersionsTruncated': 'ドキュメントが多いため、固定した版の一部を表示していません。',
+  'files.deliverables.pinnedVersionApprovalsTruncated': '承認が多いため、固定した版の一部は承認の状態を確かめられていません。',
   'files.deliverables.pullRequestsTruncated': 'エージェントの実行報告が多い Work Item があるため、PR の一部を表示していない可能性があります。',
   'files.error.load': 'ファイルと承認を取得できませんでした。',
   'files.error.request': 'ファイル操作を完了できませんでした。',

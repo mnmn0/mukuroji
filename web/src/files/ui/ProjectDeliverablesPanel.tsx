@@ -224,6 +224,14 @@ function ProjectDeliverablesBody({
           {t('files.deliverables.pinnedVersionsTruncated')}
         </p>
       ) : null}
+      {controller.hasTruncatedPinnedVersionApprovals ? (
+        <p
+          className="mb-3 text-sm font-medium text-[var(--workbench-muted)]"
+          data-testid="deliverables-pinned-version-approvals-truncated"
+        >
+          {t('files.deliverables.pinnedVersionApprovalsTruncated')}
+        </p>
+      ) : null}
       {controller.hasTruncatedPullRequests ? (
         <p
           className="mb-3 text-sm font-medium text-[var(--workbench-muted)]"
