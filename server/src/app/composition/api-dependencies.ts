@@ -295,6 +295,7 @@ function createTimeTrackingIdempotencyPort(
     reserveIdempotency: (request) => idempotency.reserveIdempotency(request),
     completeIdempotency: (request) => idempotency.completeIdempotency(request),
     releaseIdempotency: (request) => idempotency.releaseIdempotency(request),
+    readIdempotencyOutcome: (request) => idempotency.readIdempotencyOutcome(request),
     ...(prepareCompletion
       ? {
           prepareIdempotencyCompletion: async (request) =>
