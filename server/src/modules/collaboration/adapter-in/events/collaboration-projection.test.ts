@@ -2793,6 +2793,11 @@ describe('collaboration projection pure helpers', () => {
       ? { ...item, archivedAt: '2026-08-01T00:00:00.000Z' }
       : item)
     expect(listWorkloadMemberProjects(event, 'loaded@example.com', archived)).toEqual([])
+    // An archived membership no longer shows the member either, as the workload screen omits it.
+    const leftProject = directory.map((item) => item.entryType === 'project-member' && item.memberKey === 'loaded@example.com'
+      ? { ...item, archivedAt: '2026-08-01T00:00:00.000Z' }
+      : item)
+    expect(listWorkloadMemberProjects(event, 'loaded@example.com', leftProject)).toEqual([])
     expect(listWorkloadMemberProjects({}, 'loaded@example.com', directory)).toEqual([])
     expect(listWorkloadMemberProjects({ teamId: 'core', projectId: 'payments' }, 'loaded@example.com', directory)).toEqual([])
   })

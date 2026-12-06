@@ -2705,7 +2705,7 @@ export function listWorkloadMemberProjects(
   const member = normalizeMemberKey(workloadMemberKey)
   const writerProjectIds = new Set(directoryItems
     .filter((item) => item.entryType === 'project-member' && normalizeMemberKey(item.memberKey) === member &&
-      (item.role === 'member' || item.role === 'manager') && item.projectId &&
+      (item.role === 'member' || item.role === 'manager') && item.projectId && !item.archivedAt &&
       (item.teamId === undefined || item.teamId === event.teamId))
     .map((item) => item.projectId))
   return directoryItems.filter((project) => project.entryType === 'project' && project.teamId === event.teamId &&
