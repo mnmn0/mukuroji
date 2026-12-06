@@ -7,6 +7,7 @@ import { DeveloperPlatformSettingsPanelContainer } from '../../developer-platfor
 import { AccountSecurityPanelContainer } from '../../features/account-security/ui/AccountSecurityPanel'
 import { AuditLogPanelContainer } from '../../features/audit-log/ui/AuditLogPanelContainer'
 import { CalendarFeedsPanelContainer } from '../../features/calendar-feeds/ui/CalendarFeedsPanelContainer'
+import { CalendarTimeOffPanelContainer } from '../../features/calendar-time-off/ui/CalendarTimeOffPanelContainer'
 import {
   GitHubLoginPanelContainer,
   GitHubRepositoryLinksPanelContainer,
@@ -157,11 +158,20 @@ export function SettingsPage() {
               />
             )}
             calendarFeedsSection={workspace.accessToken ? (
-              <CalendarFeedsPanelContainer
-                accessToken={workspace.accessToken}
-                locale={workspace.locale}
-                teams={workspace.teams}
-              />
+              <>
+                <SettingsPanelAnchor panel="calendar-integration">
+                  <CalendarTimeOffPanelContainer
+                    accessToken={workspace.accessToken}
+                    locale={workspace.locale}
+                    {...(workspace.timeZone ? { timeZone: workspace.timeZone } : {})}
+                  />
+                </SettingsPanelAnchor>
+                <CalendarFeedsPanelContainer
+                  accessToken={workspace.accessToken}
+                  locale={workspace.locale}
+                  teams={workspace.teams}
+                />
+              </>
             ) : undefined}
             fontSizePreference={workspace.fontSizePreference}
             themePreference={workspace.themePreference}
@@ -401,6 +411,7 @@ function listSettingsGroups(available: SettingsPanelAvailability): SettingsGroup
       'display',
       // The install card hides itself where the browser cannot install the app, so it is not linked.
       signedIn && 'notifications',
+      signedIn && 'calendar-integration',
       signedIn && 'account-security',
       signedIn && 'github',
       signedIn && available.aiAssistance && 'ai-assistance',

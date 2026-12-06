@@ -607,6 +607,7 @@ export const workspaceMessages = {
   'workspace.settings.panel.display': '表示',
   'workspace.settings.panel.install': 'アプリのインストール',
   'workspace.settings.panel.notifications': '通知',
+  'workspace.settings.panel.calendar-integration': 'カレンダーの休暇',
   'workspace.settings.panel.account-security': 'サインインとセキュリティ',
   'workspace.settings.panel.ai-assistance': 'AI アシスト',
   'workspace.settings.panel.agent-connection': 'エージェント接続',

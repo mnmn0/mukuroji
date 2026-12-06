@@ -607,6 +607,7 @@ export const workspaceMessages = {
   'workspace.settings.panel.display': 'Display',
   'workspace.settings.panel.install': 'Install the app',
   'workspace.settings.panel.notifications': 'Notifications',
+  'workspace.settings.panel.calendar-integration': 'Calendar time off',
   'workspace.settings.panel.account-security': 'Sign-in and security',
   'workspace.settings.panel.ai-assistance': 'AI assistance',
   'workspace.settings.panel.agent-connection': 'Agent connection',
