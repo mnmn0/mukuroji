@@ -113,7 +113,7 @@ describe('connector OAuth callback secrets', () => {
 
 describe('Google Calendar callback secrets', () => {
   const callbackPath = '/settings/calendar-time-off/google-callback#state=pending-state&code=google-code'
-  const restartPath = '/settings/personal#settings-calendar-integration'
+  const restartPath = '/settings#settings-calendar-integration'
 
   test('never carry the callback fragment into a login return path', () => {
     for (const path of [

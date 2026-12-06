@@ -4,7 +4,7 @@ import { CONNECTOR_OAUTH_CALLBACK_APP_PATH, GOOGLE_CALENDAR_TIME_OFF_CALLBACK_AP
 const connectorOAuthRestartPath = '/settings?developerSection=connectors'
 
 /** Settings path where a member restarts a Google Calendar connection after signing in again. */
-const googleCalendarRestartPath = '/settings/personal#settings-calendar-integration'
+const googleCalendarRestartPath = '/settings#settings-calendar-integration'
 
 /**
  * Web pages that receive OAuth callback secrets, each with the settings path that restarts the
