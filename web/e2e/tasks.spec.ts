@@ -5738,9 +5738,16 @@ test.describe('authenticated task page', () => {
     await page.getByRole('tab', { name: '期限順', exact: true }).click()
 
     const display = page.getByTestId('task-gantt-display')
+    // Each change rewrites the view from the last rendered settings, so wait for it to render
+    // before the next one; otherwise a slow render drops an earlier change.
     await display.getByLabel('表示倍率').selectOption('month')
-    await display.getByRole('button', { name: '1 行表示', exact: true }).click()
-    await display.getByRole('button', { name: '進捗線', exact: true }).click()
+    await expect(display.getByLabel('表示倍率')).toHaveValue('month')
+    const compact = display.getByRole('button', { name: '1 行表示', exact: true })
+    await compact.click()
+    await expect(compact).toHaveAttribute('aria-pressed', 'true')
+    const progressLine = display.getByRole('button', { name: '進捗線', exact: true })
+    await progressLine.click()
+    await expect(progressLine).toHaveAttribute('aria-pressed', 'true')
     await expect(page.getByTestId('task-gantt-progress-line')).toBeVisible()
 
     await page.reload()
