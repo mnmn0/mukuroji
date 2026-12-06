@@ -96,6 +96,8 @@ describe('MicrosoftGraphOutlookCalendarReader', () => {
 
     const ambiguous = createReader([json(200, { access_token: 't', expires_in: 3600 }), json(404, {}), json(200, { value: [{ id: 'a' }, { id: 'b' }] })])
     expect((await ambiguous.reader.read('workspace-1', member, window))?.status).toBe('failed')
+    const paged = createReader([json(200, { access_token: 't', expires_in: 3600 }), json(404, {}), json(200, { value: [{ id: 'a' }], '@odata.nextLink': 'https://graph.microsoft.com/v1.0/users?page=2' })])
+    expect((await paged.reader.read('workspace-1', member, window))?.status).toBe('failed')
     const notAllowed = createReader([json(200, { access_token: 't', expires_in: 3600 }), json(404, {}), json(403, {})])
     expect((await notAllowed.reader.read('workspace-1', member, window))?.status).toBe('needs-reauth')
   })
