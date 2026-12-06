@@ -1881,6 +1881,8 @@ export function createNotificationProjectionItem(
     // External channels reread the member's expiry before they send, so a cleared or moved expiry is not announced.
     accessExpiryMemberKey: event.accessExpiryMemberKey,
     accessExpiresAt: event.accessExpiresAt,
+    // External channels recheck that the recipient may still read this member's workload before they send.
+    workloadMemberKey: event.workloadMemberKey,
     // External channels reread these entries before they send, so a submitted timesheet is not reminded.
     timeEntryIds: event.timeEntryIds,
     timesheetDueBefore: event.timesheetDueBefore,
@@ -2946,6 +2948,8 @@ async function isEligibleRecipient(
 
   // The schedule chose the managers of the member's Projects, but access can change before the
   // event is delivered, and reading the Team alone would expose the member's name and load.
+  // An overload event without its member cannot be checked, so it is not delivered.
+  if (event.eventType === 'workload.overloaded' && !event.workloadMemberKey) return false
   if (event.workloadMemberKey && !canReadWorkloadMember(event, event.workloadMemberKey, memberKey, directoryItems)) {
     return false
   }

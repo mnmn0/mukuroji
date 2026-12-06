@@ -41,6 +41,8 @@ export type ChannelDelivery = {
   accessExpiryMemberKey?: string
   /** Access expiry an access expiry notice announces, when this is one. */
   accessExpiresAt?: string
+  /** Member whose utilization a workload overload notification names, when this is one. */
+  workloadMemberKey?: string
   /** Unsubmitted time entries a timesheet reminder was scanned for, when this is one. */
   timeEntryIds?: string[]
   /** Instant at or before which a timesheet reminder's entries had to end, when this is one. */
