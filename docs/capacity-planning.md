@@ -123,6 +123,6 @@ profile 以外の変更（request、assignment）は Team の record と同じ T
 割り当てが稼働可能時間を超えた週（`status` が `over`）ごとに、そのメンバーが profile を持つ Team と、その週に割り当てのある Team ごとに、その Team でメンバーが入っている（manager か member の）
 Project の manager（有効なメンバーだけ。workload 画面で Project manager に見えるのは見られる Project のメンバーだけなので）へ、`workload.overloaded` の audit event を1件書きます（reason `workload-overload`、通知の種類は「対応待ち」）。
 event ID は Workspace・Team・メンバー・週から作るので、同じ週は翌日以降の回で重複になり、超過が最初に見つかったときに1回だけ届きます。
-event には `teamId` と `workloadMemberKey` を付け、配信の時点でもそのメンバーが書き手として入っている Team の Project（アーカイブしていないもの）を読める受信者にだけ配信します。job のあとで Project から外れた管理者には、Team のほかの Project を読めても届きません。Slack・メール・プッシュに待たせた通知（ダイジェストや通知しない時間帯）も `workloadMemberKey` を持ち続け、送る直前に同じ確認をします。`workloadMemberKey` のない `workload.overloaded` は配信しません。通知はメンバー名・週・稼働率だけを持ち、リンク先は Team の **メンバー** です。
+event には `teamId` と `workloadMemberKey` を付け、配信の時点でもそのメンバーが書き手として入っている Team の Project（アーカイブしていないもの）を読める受信者にだけ配信します。job のあとで Project から外れた管理者には、Team のほかの Project を読めても届きません。Enterprise のロールがある Workspace では、その Project への付与で判断し、Team のほかの Project への付与と古い Project メンバーの行を組み合わせては許しません。Slack・メール・プッシュに待たせた通知（ダイジェストや通知しない時間帯）も `workloadMemberKey` を持ち続け、送る直前に同じ確認をします。`workloadMemberKey` のない `workload.overloaded` は配信しません。通知はメンバー名・週・稼働率だけを持ち、リンク先は Team の **メンバー** です。
 Enterprise ロールだけで Team を管理する人と、Project のない Team の管理者には届きません。読む Team は `/workload` と同じくアーカイブしていない全 Team で、workload の状態を保存していない Team の予定工数も数え、アーカイブした Team は数えません。予算の閾値通知が失敗した回でもこの確認は行い、失敗は両方の確認のあとで job の失敗にします。
 

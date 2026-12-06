@@ -34,7 +34,7 @@ import {
   isActiveWorkspaceNotificationMember,
   hasCurrentSystemAdminMembership,
   hasEligibleEnterpriseNotificationAccess,
-  canReadWorkloadMember,
+  listWorkloadMemberProjects,
   hasEligibleProjectAccess,
   isCurrentEscalationManager,
   mergeDeletedObjectTags,
@@ -761,6 +761,51 @@ describe('collaboration projection pure helpers', () => {
       expect(await authorizeNotificationDelivery(workload, memberKey, identity, cache)).toBe(true)
       // A workload event for one Project still needs that Project.
       expect(await authorizeNotificationDelivery({ ...workload, projectId: 'private' }, memberKey, identity, cache)).toBe(false)
+      // An overload event names a member, so only that member's Projects count, for a legacy
+      // membership and for an Enterprise grant alike.
+      const overloaded = { ...workload, eventType: 'workload.overloaded', workloadMemberKey: 'loaded@example.com' }
+      cache.directories.set('workspace-1', Promise.resolve([
+        { entryType: 'team', teamId: 'core' }, { entryType: 'project', teamId: 'core', projectId: 'platform' },
+        { entryType: 'project', teamId: 'core', projectId: 'private' },
+        { entryType: 'project-member', teamId: 'core', projectId: 'platform', memberKey, role: 'viewer' },
+        { entryType: 'project-member', teamId: 'core', projectId: 'private', memberKey: 'loaded@example.com', role: 'member' },
+      ]))
+      expect(await authorizeNotificationDelivery(overloaded, memberKey, identity, cache)).toBe(false)
+      const grant = (projectId: string) => createRealtimeEnterpriseSnapshot({
+        roleAssignments: [{ workspaceId: 'workspace-1', assignmentId: 'assignment-w', principalKind: 'member', principalId: memberKey,
+          roleId: 'custom:reader', source: 'direct', scope: { workspaceId: 'workspace-1', kind: 'project', targetId: projectId } }],
+        customRoles: [{ workspaceId: 'workspace-1', roleId: 'custom:reader', name: 'Reader', permissions: ['work-items.read'],
+          guestAssignable: true, revision: 1, createdAt: shared.occurredAt, updatedAt: shared.occurredAt }],
+      })
+      // An Enterprise grant on another Project of the Team does not reveal the member.
+      cache.enterpriseSnapshots.clear()
+      expect(await authorizeNotificationDelivery(overloaded, memberKey, { getSnapshot: async () => grant('platform') }, cache)).toBe(false)
+      cache.enterpriseSnapshots.clear()
+      expect(await authorizeNotificationDelivery(overloaded, memberKey, { getSnapshot: async () => grant('private') }, cache)).toBe(true)
+      cache.enterpriseSnapshots.clear()
+      // A retained legacy membership in the member's Project and an Enterprise grant on another
+      // Project do not combine: the authoritative Enterprise check decides.
+      cache.directories.set('workspace-1', Promise.resolve([
+        { entryType: 'team', teamId: 'core' }, { entryType: 'project', teamId: 'core', projectId: 'platform' },
+        { entryType: 'project', teamId: 'core', projectId: 'private' },
+        { entryType: 'project-member', teamId: 'core', projectId: 'private', memberKey, role: 'manager' },
+        { entryType: 'project-member', teamId: 'core', projectId: 'private', memberKey: 'loaded@example.com', role: 'member' },
+      ]))
+      expect(await authorizeNotificationDelivery(overloaded, memberKey, { getSnapshot: async () => grant('platform') }, cache)).toBe(false)
+      cache.enterpriseSnapshots.clear()
+      // A legacy membership in the member's Project is enough without Enterprise roles.
+      cache.directories.set('workspace-1', Promise.resolve([
+        { entryType: 'team', teamId: 'core' }, { entryType: 'project', teamId: 'core', projectId: 'private' },
+        { entryType: 'project-member', teamId: 'core', projectId: 'private', memberKey, role: 'manager' },
+        { entryType: 'project-member', teamId: 'core', projectId: 'private', memberKey: 'loaded@example.com', role: 'member' },
+      ]))
+      expect(await authorizeNotificationDelivery(overloaded, memberKey, identity, cache)).toBe(true)
+      expect(await authorizeNotificationDelivery({ ...overloaded, workloadMemberKey: undefined }, memberKey, identity, cache)).toBe(false)
+      cache.directories.set('workspace-1', Promise.resolve([
+        { entryType: 'team', teamId: 'core' }, { entryType: 'project', teamId: 'core', projectId: 'platform' },
+        { entryType: 'project', teamId: 'core', projectId: 'private' },
+        { entryType: 'project-member', teamId: 'core', projectId: 'platform', memberKey, role: 'viewer' },
+      ]))
       // An Enterprise recipient whose Work Item read covers one Project reads shared reports, as
       // the Analytics routes and Inbox allow; the generic rule needs a Workspace-wide grant.
       let scoped = createRealtimeEnterpriseSnapshot({
@@ -2728,27 +2773,28 @@ describe('collaboration projection pure helpers', () => {
     ])).toBe(false)
   })
 
-  test('tells a manager about an overloaded member only through a Project they share now', () => {
+  test('lists only the active Projects of the Team where the overloaded member writes', () => {
     const directory: ProjectDirectoryItem[] = [
       { entryType: 'team', teamId: 'core' },
       { entryType: 'project', teamId: 'core', projectId: 'platform' },
       { entryType: 'project', teamId: 'core', projectId: 'payments' },
+      { entryType: 'project', teamId: 'core', projectId: 'docs' },
       { entryType: 'project-member', teamId: 'core', projectId: 'platform', memberKey: 'loaded@example.com', role: 'member' },
-      { entryType: 'project-member', teamId: 'core', projectId: 'platform', memberKey: 'manager@example.com', role: 'manager' },
+      { entryType: 'project-member', teamId: 'core', projectId: 'docs', memberKey: 'loaded@example.com', role: 'viewer' },
       { entryType: 'project-member', teamId: 'core', projectId: 'payments', memberKey: 'manager@example.com', role: 'manager' },
     ]
     const event = { teamId: 'core' }
+    /** Returns the listed Project IDs for comparison. */
+    const ids = (items: ProjectDirectoryItem[]) => items.map((item) => item.projectId)
 
-    expect(canReadWorkloadMember(event, 'Loaded@example.com', 'manager@example.com', directory)).toBe(true)
-    // The manager left the member's Project but still reads another Project of the Team.
-    const left = directory.filter((item) => !(item.projectId === 'platform' && item.memberKey === 'manager@example.com'))
-    expect(canReadWorkloadMember(event, 'loaded@example.com', 'manager@example.com', left)).toBe(false)
+    expect(ids(listWorkloadMemberProjects(event, 'Loaded@example.com', directory))).toEqual(['platform'])
     // An archived Project no longer shows the member.
     const archived = directory.map((item) => item.entryType === 'project' && item.projectId === 'platform'
       ? { ...item, archivedAt: '2026-08-01T00:00:00.000Z' }
       : item)
-    expect(canReadWorkloadMember(event, 'loaded@example.com', 'manager@example.com', archived)).toBe(false)
-    expect(canReadWorkloadMember({}, 'loaded@example.com', 'manager@example.com', directory)).toBe(false)
+    expect(listWorkloadMemberProjects(event, 'loaded@example.com', archived)).toEqual([])
+    expect(listWorkloadMemberProjects({}, 'loaded@example.com', directory)).toEqual([])
+    expect(listWorkloadMemberProjects({ teamId: 'core', projectId: 'payments' }, 'loaded@example.com', directory)).toEqual([])
   })
 
   test('fails closed for duplicate Project IDs unless membership is Team-qualified', () => {

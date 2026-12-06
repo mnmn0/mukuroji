@@ -2687,31 +2687,30 @@ export function hasEligibleEnterpriseNotificationAccess(
 }
 
 /**
- * Reports whether a recipient can still see a member in a Team's workload: some active Project of
- * the Team is readable by the recipient and has the member as a writer.
+ * Lists the active Projects of a workload event's Team that have the named member as a writer.
+ * A recipient may be told about the member only through one of these Projects, so both the
+ * legacy and the Enterprise checks are evaluated against them rather than the whole Team.
  *
- * @param event - Workload event with its Team.
+ * @param event - Workload event with its Team, and its Project when it names one.
  * @param workloadMemberKey - Member the event names.
- * @param recipientMemberKey - Normalized recipient member key.
  * @param directoryItems - Current Project directory rows.
- * @returns Whether the recipient may be told about the member.
+ * @returns The member's active Projects in the Team, empty when there are none.
  */
-export function canReadWorkloadMember(
-  event: Pick<AuditProjectionEvent, 'teamId'>,
+export function listWorkloadMemberProjects(
+  event: Pick<AuditProjectionEvent, 'teamId' | 'projectId'>,
   workloadMemberKey: string,
-  recipientMemberKey: string,
   directoryItems: ProjectDirectoryItem[],
-): boolean {
-  if (!event.teamId) return false
+): ProjectDirectoryItem[] {
+  if (!event.teamId) return []
   const member = normalizeMemberKey(workloadMemberKey)
   const writerProjectIds = new Set(directoryItems
     .filter((item) => item.entryType === 'project-member' && normalizeMemberKey(item.memberKey) === member &&
       (item.role === 'member' || item.role === 'manager') && item.projectId &&
       (item.teamId === undefined || item.teamId === event.teamId))
     .map((item) => item.projectId))
-  return directoryItems.some((project) => project.entryType === 'project' && project.teamId === event.teamId &&
+  return directoryItems.filter((project) => project.entryType === 'project' && project.teamId === event.teamId &&
     project.projectId !== undefined && !project.archivedAt && writerProjectIds.has(project.projectId) &&
-    hasEligibleProjectAccess(project, recipientMemberKey, directoryItems))
+    (event.projectId === undefined || project.projectId === event.projectId))
 }
 
 /**
@@ -2950,13 +2949,19 @@ async function isEligibleRecipient(
   // event is delivered, and reading the Team alone would expose the member's name and load.
   // An overload event without its member cannot be checked, so it is not delivered.
   if (event.eventType === 'workload.overloaded' && !event.workloadMemberKey) return false
-  if (event.workloadMemberKey && !canReadWorkloadMember(event, event.workloadMemberKey, memberKey, directoryItems)) {
-    return false
-  }
-
-  const analyticsScopes = isReadableThroughAnyCoveredScope(event)
-    ? listAnalyticsDeliveryAuthorizationScopes(event, directoryItems)
+  const workloadMemberProjects = event.workloadMemberKey
+    ? listWorkloadMemberProjects(event, event.workloadMemberKey, directoryItems)
     : undefined
+  if (workloadMemberProjects?.length === 0) return false
+
+  // A workload event that names a member is readable only through that member's Projects, for
+  // the Enterprise grant as well as the legacy membership, so access to another Project of the
+  // Team cannot admit it.
+  const analyticsScopes = workloadMemberProjects
+    ? workloadMemberProjects.map((project) => ({ teamId: project.teamId, projectId: project.projectId }))
+    : isReadableThroughAnyCoveredScope(event)
+      ? listAnalyticsDeliveryAuthorizationScopes(event, directoryItems)
+      : undefined
   let cognitoGroupIds: string[] = []
   let permissionCeiling: EnterprisePermissionId[] | undefined
   const readOnlyRecipient = event.notificationCandidates.length > 0 &&
@@ -3078,8 +3083,9 @@ async function isEligibleRecipient(
     if (analyticsScopes && event.teamId) {
       // A Team report or workload event is readable through any readable Project of its Team, as
       // in the Analytics, workload, and Inbox checks, while the generic Team rule requires every
-      // Project of the Team.
-      if (teamProjects.some((project) => hasEligibleProjectAccess(project, memberKey, directoryItems))) return true
+      // Project of the Team. An event naming a member needs one of that member's Projects.
+      const readableProjects = workloadMemberProjects ?? teamProjects
+      if (readableProjects.some((project) => hasEligibleProjectAccess(project, memberKey, directoryItems))) return true
     } else if (legacyAllowed && (!enforceContentAuthorization || event.projectId || !event.teamId ||
       teamProjects.length > 0 && teamProjects.every((project) => hasEligibleProjectAccess(project, memberKey, directoryItems)))) return true
   }
