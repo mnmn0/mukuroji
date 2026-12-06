@@ -366,6 +366,13 @@ describe('Project weekly report screen', () => {
     expect(failed).toContain('読み込み直す')
   })
 
+  test('keeps the loaded items and the open editor when a read again fails', () => {
+    const markup = renderPanel({ hasLoadError: true })
+    expect(markup).toContain('週報の項目を読み込めませんでした。')
+    expect(markup).toContain('data-testid="weekly-report-editor"')
+    expect(markup).toContain('今週の項目')
+  })
+
   test('lists the templates with their version and item count for an administrator', () => {
     const markup = renderTemplatesPanel({ saveState: { kind: 'published', name: '標準', version: 3 } })
     expect(markup).toContain('テンプレート')

@@ -9,6 +9,7 @@ import {
   type WeeklyReportTemplateDraft,
 } from '../model/weeklyReportFormDraft'
 import type { WeeklyReportTemplateSaveState } from '../model/weeklyReportFormSaveState'
+import { passThroughSession, type GuardEnterpriseSession } from '../model/enterpriseSessionGuard'
 import { useWeeklyReportTemplates } from '../queries/useWeeklyReportTemplates'
 
 /** The Workspace templates, their load state, and the publish an administrator runs. */
@@ -21,6 +22,8 @@ export type WeeklyReportTemplateEditor = {
   isLoading: boolean
   /** Whether the templates failed to load. */
   hasLoadError: boolean
+  /** Failure of the last read, kept for the shared session handling. */
+  loadError?: unknown
   /** Outcome of the last publish. */
   saveState: WeeklyReportTemplateSaveState
   /**
@@ -58,11 +61,14 @@ function isRetryable(error: unknown): boolean {
  *
  * @param accessToken - Bearer token, or `undefined` while signed out.
  * @param enabled - Whether the templates may load.
+ * @param guardEnterpriseSession - Wraps the publish so an expired Enterprise session is reported
+ *   the same way as elsewhere.
  * @returns The templates, their load state, and the publish.
  */
 export function useWeeklyReportTemplateEditor(
   accessToken: string | undefined,
   enabled = true,
+  guardEnterpriseSession: GuardEnterpriseSession = passThroughSession,
 ): WeeklyReportTemplateEditor {
   const { data, error, isLoading, mutate } = useWeeklyReportTemplates(accessToken, enabled)
   const requestRunner = useMemo(() => createMutationRequestRunner(), [])
@@ -101,7 +107,7 @@ export function useWeeklyReportTemplateEditor(
     const items = toWeeklyReportFormContent(draft.form)
     setSaveState({ kind: 'saving' })
     try {
-      const published = await requestRunner.run(
+      const published = await guardEnterpriseSession(requestRunner.run(
         `publish:${templateId ?? 'new'}`,
         JSON.stringify([templateId, draft.expectedVersion, name, items]),
         (context) => templateId === undefined
@@ -113,7 +119,7 @@ export function useWeeklyReportTemplateEditor(
             context,
           ),
         isRetryable,
-      )
+      ))
       // The templates are read again before the outcome is reported, so the editor stays held
       // until it closes; a second publish would otherwise create one more template.
       try {
@@ -134,6 +140,7 @@ export function useWeeklyReportTemplateEditor(
     canEdit: data?.canEdit ?? false,
     isLoading,
     hasLoadError: Boolean(error),
+    ...(error === undefined ? {} : { loadError: error }),
     saveState,
     reload,
     publish,

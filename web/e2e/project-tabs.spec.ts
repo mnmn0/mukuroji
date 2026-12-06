@@ -156,6 +156,32 @@ test('Issue #872: the weekly report tab saves the items a manager adds for next 
   await page.screenshot({ path: 'test-results/project-tabs/weekly-report-mobile.png', fullPage: true })
 })
 
+test('Issue #872: the weekly report tab gives a template administrator who may not edit the Project the templates', async ({ page }) => {
+  await prepareProjectTabs(page)
+  await page.route(/.*\/api\/teams\/core-team\/projects\/refero\/weekly-report-form(?:\?.*)?$/, async (route) => {
+    await route.fulfill({ json: { ...weeklyReportFormResponseFixture, canEdit: false } })
+  })
+  await page.route(/.*\/api\/weekly-report-templates(?:\?.*)?$/, async (route) => {
+    await route.fulfill({ json: { templates: weeklyReportTemplateFixtures, canEdit: true } })
+  })
+  await page.goto('/projects/refero/weekly-report?teamId=core-team')
+
+  // Publishing templates is a Workspace permission, apart from editing this Project's items.
+  await expect(page.getByTestId('weekly-report-templates')).toBeVisible()
+  await expect(page.getByTestId('weekly-report-template-create')).toBeVisible()
+  await expect(page.getByTestId('weekly-report-editor')).toHaveCount(0)
+})
+
+test('Issue #872: the weekly report tab sends an idle Enterprise session to sign in', async ({ page }) => {
+  await prepareProjectTabs(page)
+  await page.route(/.*\/api\/teams\/core-team\/projects\/refero\/weekly-report-form(?:\?.*)?$/, async (route) => {
+    await route.fulfill({ status: 403, json: { code: 'EnterpriseSessionIdleTimeout', message: 'The Enterprise session is idle.' } })
+  })
+  await page.goto('/projects/refero/weekly-report?teamId=core-team')
+
+  await expect(page).toHaveURL(/\/login\?returnTo=/)
+})
+
 test('Issue #872: the members tab warns about a sole manager and shows guest access ends', async ({ page }) => {
   await prepareProjectTabs(page)
   await page.route(/.*\/api\/projects\/refero\/members(?:\?.*)?$/, async (route) => {

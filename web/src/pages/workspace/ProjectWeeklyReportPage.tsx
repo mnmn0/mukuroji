@@ -1,3 +1,4 @@
+import { useCallback } from 'react'
 import { useParams, useSearchParams } from 'react-router'
 import { ProjectWeeklyReportSection } from '../../features/weekly-report-forms/ui/ProjectWeeklyReportSection'
 import { resolveProjectTabsTarget } from '../../projects/model/projectTabs'
@@ -13,6 +14,12 @@ export function ProjectWeeklyReportPage() {
   const workspace = useWorkspaceRouteContext()
   const params = useParams()
   const [searchParams] = useSearchParams()
+  const { onSessionErrorAction, resolveSessionErrors } = workspace
+  /** Sends the user to sign in again when a weekly report read failed on the Enterprise session. */
+  const handleSessionErrors = useCallback((errors: readonly unknown[]) => {
+    const action = resolveSessionErrors(errors)
+    if (action) onSessionErrorAction(action)
+  }, [onSessionErrorAction, resolveSessionErrors])
   // A link without `teamId` still opens when only one Team lists the Project, as in the layout.
   const target = resolveProjectTabsTarget(workspace.teams, params.projectId ?? '', searchParams.get('teamId') ?? undefined)
   if (!target) return null
@@ -23,7 +30,9 @@ export function ProjectWeeklyReportPage() {
         key={`${team.id}/${project.id}`}
         accessToken={workspace.accessToken}
         enabled={workspace.canLoadWorkspaceData}
+        guardEnterpriseSession={workspace.guardEnterpriseSession}
         locale={workspace.locale}
+        onAuthenticatedApiErrors={handleSessionErrors}
         projectId={project.id}
         teamId={team.id}
       />

@@ -51,8 +51,8 @@ export function ProjectWeeklyReportPanel({
   t,
   templates,
 }: ProjectWeeklyReportPanelProps) {
-  if (hasLoadError) {
-    return (
+  const loadErrorNotice = hasLoadError
+    ? (
       <section className="workbench-panel grid gap-2 p-4 sm:p-5" data-testid="weekly-report-load-error">
         <p className="text-sm text-[var(--workbench-danger)]" role="alert">{t('weeklyReportForms.error.loading')}</p>
         <button
@@ -64,7 +64,10 @@ export function ProjectWeeklyReportPanel({
         </button>
       </section>
     )
-  }
+    : null
+  // A failed read again after a successful one keeps the loaded items and the open editor, so a
+  // manager's unsaved draft survives a transient failure; the notice offers the retry.
+  if (!response && loadErrorNotice) return loadErrorNotice
   if (!response) {
     // The items have not arrived, which also covers a session that may not read them yet.
     return (
@@ -77,6 +80,7 @@ export function ProjectWeeklyReportPanel({
   const showsUpcoming = upcoming !== null && !sameWeeklyReportFormItems(current, upcoming)
   return (
     <>
+      {loadErrorNotice}
       {current === null && upcoming === null
         ? (
           <p className="workbench-panel px-4 py-4 text-sm text-[var(--workbench-muted)] sm:px-5" data-testid="weekly-report-empty" role="status">

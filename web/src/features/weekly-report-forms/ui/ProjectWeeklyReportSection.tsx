@@ -1,5 +1,6 @@
-import { useMemo } from 'react'
+import { useEffect, useMemo } from 'react'
 import { createTranslator, type Locale } from '../../../shared/i18n/i18n'
+import type { GuardEnterpriseSession } from '../model/enterpriseSessionGuard'
 import { useProjectWeeklyReportFormEditor } from '../mutations/useProjectWeeklyReportFormEditor'
 import { useWeeklyReportTemplateEditor } from '../mutations/useWeeklyReportTemplateEditor'
 import { ProjectWeeklyReportPanel } from './ProjectWeeklyReportPanel'
@@ -17,6 +18,13 @@ export type ProjectWeeklyReportSectionProps = {
   locale: Locale
   /** Whether loading is allowed for the current session. */
   enabled: boolean
+  /** Wraps a save or publish so an expired Enterprise session is reported the same way as elsewhere. */
+  guardEnterpriseSession?: GuardEnterpriseSession
+  /**
+   * Hands failures of the items and template reads to the shared session handling, so an expired
+   * or idle Enterprise session leads to sign-in instead of a load error.
+   */
+  onAuthenticatedApiErrors?: (errors: readonly unknown[]) => void
 }
 
 /**
@@ -24,8 +32,9 @@ export type ProjectWeeklyReportSectionProps = {
  * for next week, the editor a manager decides them in, and the Workspace templates an
  * administrator keeps.
  *
- * The templates load only for a member who may change the Project's items, because they are read
- * to copy one into the Project; a Workspace administrator also gets the template section.
+ * The templates load once the Project's items have loaded, apart from whether the member may change
+ * the items: a manager reads them to copy one into the Project, and a Workspace administrator gets
+ * the template section, which the template read itself decides.
  *
  * The template section is also shown after a failed template read, because the permission to
  * publish is only known from a read that succeeded, and a failure must not read as a member who
@@ -34,11 +43,24 @@ export type ProjectWeeklyReportSectionProps = {
  * @param props - Session, Project identity, and the locale.
  * @returns The section.
  */
-export function ProjectWeeklyReportSection({ accessToken, enabled, locale, projectId, teamId }: ProjectWeeklyReportSectionProps) {
+export function ProjectWeeklyReportSection({
+  accessToken,
+  enabled,
+  guardEnterpriseSession,
+  locale,
+  onAuthenticatedApiErrors,
+  projectId,
+  teamId,
+}: ProjectWeeklyReportSectionProps) {
   const t = useMemo(() => createTranslator(locale), [locale])
-  const form = useProjectWeeklyReportFormEditor(accessToken, teamId, projectId, enabled)
-  const canEditForm = form.response?.canEdit === true
-  const templates = useWeeklyReportTemplateEditor(accessToken, enabled && canEditForm)
+  const form = useProjectWeeklyReportFormEditor(accessToken, teamId, projectId, enabled, guardEnterpriseSession)
+  const templates = useWeeklyReportTemplateEditor(accessToken, enabled && form.response !== undefined, guardEnterpriseSession)
+  const formLoadError = form.loadError
+  const templatesLoadError = templates.loadError
+  useEffect(() => {
+    if (!onAuthenticatedApiErrors || (!formLoadError && !templatesLoadError)) return
+    onAuthenticatedApiErrors([formLoadError, templatesLoadError].filter(Boolean))
+  }, [formLoadError, onAuthenticatedApiErrors, templatesLoadError])
   return (
     <>
       <ProjectWeeklyReportPanel
