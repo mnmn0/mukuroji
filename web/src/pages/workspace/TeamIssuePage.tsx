@@ -60,6 +60,7 @@ import { useTeamWorkItemHierarchyMove } from '../../issues/mutations/useTeamWork
 import { useTeamWorkItemHierarchyRefresh } from '../../issues/mutations/useTeamWorkItemHierarchyRefresh'
 import {
   applyIssueCollaborationTabToSearchParams,
+  applyIssueCollaborationDecisionToSearchParams,
   applyIssueCollaborationSourceToSearchParams,
   resolveIssueCollaborationTab,
   type IssueCollaborationRoute,
@@ -985,6 +986,14 @@ export function TeamIssuePage() {
     )
   }
 
+  /** Persists the Decisions tab with one curated item selected in the Work Item route. */
+  const handleCollaborationDecisionChange = (contextItemId: string) => {
+    const nextSearchParams = applyIssueCollaborationDecisionToSearchParams(searchParams, contextItemId)
+    // Without an issueId the pane shows the first Work Item, so the link names it to keep pointing at it.
+    if (resolvedSelectedIssueId && requestedIssueId !== resolvedSelectedIssueId) nextSearchParams.set('issueId', resolvedSelectedIssueId)
+    setSearchParams(nextSearchParams, { replace: true })
+  }
+
   /** Persists a source provenance target in the selected Work Item route. */
   const handleCollaborationSourceChange = (target: Parameters<NonNullable<IssueCollaborationRoute['onCollaborationSourceChange']>>[0]) => {
     setSearchParams(
@@ -1104,6 +1113,7 @@ export function TeamIssuePage() {
         focusedActivityEventId,
         onCollaborationTabChange: handleCollaborationTabChange,
         onCollaborationSourceChange: handleCollaborationSourceChange,
+        onCollaborationDecisionChange: handleCollaborationDecisionChange,
       }}
       onAuthenticatedApiError={setAuthenticatedApiError}
       onBeforeSelectIssue={confirmCommentDraftIssueChange}

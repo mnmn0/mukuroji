@@ -10,6 +10,7 @@ import {
   workspaceAskNotFoundGenerationFixture,
 } from '../src/features/ai-assistance/workspaceAskFixtures'
 import { workspaceAskSearchAnnouncement } from '../src/features/ai-assistance/model/workspaceAskAnnouncement'
+import { createAskPath } from '../src/features/ai-assistance/model/askPath'
 import { AskWorkspaceView } from '../src/features/ai-assistance/ui/AskWorkspaceView'
 import { createTranslator } from '../src/shared/i18n/i18n'
 
@@ -212,3 +213,11 @@ describe('AskWorkspaceView', () => {
 function escapeRegExp(text: string): string {
   return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 }
+
+describe('createAskPath', () => {
+  test('opens the empty screen for a blank question and carries a question in the address', () => {
+    expect(createAskPath()).toBe('/ask')
+    expect(createAskPath('   ')).toBe('/ask')
+    expect(createAskPath(' MK-12 & リリース ')).toBe(`/ask?q=${encodeURIComponent('MK-12 & リリース').replace(/%20/g, '+')}`)
+  })
+})

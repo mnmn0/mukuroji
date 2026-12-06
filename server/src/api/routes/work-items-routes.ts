@@ -226,8 +226,10 @@ import {
 } from '../shared/planning-access'
 import {
   canAccessAssignedProject,
+  canWorkspaceBusinessWrite,
   createApiMutationContext,
   createCuratedContextActorSnapshot,
+  hasEnterprisePermissionAtResource,
   type ProjectPrincipal,
   requireAssignedProjectPermission,
   requireProjectPermission,
@@ -2388,6 +2390,39 @@ function enforceCollaborationCommentResponseBudget(
   }
 }
 
+/**
+ * Checks whether the principal may change a Project's members, with the same checks as the
+ * member update and removal endpoints.
+ *
+ * @param principal - Authenticated Workspace principal.
+ * @param projectId - Project whose members would change.
+ * @returns Whether member changes are allowed.
+ */
+async function canManageProjectMembers(principal: WorkspacePrincipal, projectId: string) {
+  if (!canWorkspaceBusinessWrite(principal)) return false
+  // The list request was authorized for `projects.write`, so its Enterprise Project roles stop at
+  // member. The change endpoints are authorized for `projects.manage` on the same Project, so that
+  // permission is evaluated again against the Project resource (#872).
+  const resource = principal.enterpriseAuthorizationResource
+  if (
+    !principal.isSystemAdmin &&
+    principal.enterpriseAuthorizationEvaluation !== undefined &&
+    resource?.kind === 'project' &&
+    resource.targetId === projectId
+  ) {
+    if (!hasEnterprisePermissionAtResource(principal, 'projects.manage', resource)) return false
+    // With a known owner Team, the change endpoints get a manager Project role from this grant.
+    if (resource.parentTeamId !== undefined) return true
+  }
+  try {
+    await requireProjectPermission(principal, projectId, 'manager')
+    return true
+  } catch (error) {
+    if (error instanceof ProjectDataError && error.status === 403) return false
+    throw error
+  }
+}
+
 async function hydrateProjectMembersResponse(
   response: ProjectMembersResponse,
   directoryId: string,
@@ -2427,6 +2462,13 @@ async function hydrateProjectMember(member: ProjectMemberResponseItem, directory
   const workspaceStatus: WorkspaceMemberStatus = workspaceMember && isWorkspaceMemberRowActive(workspaceMember, new Date())
     ? 'active'
     : 'deactivated'
+  // Guests and access expiry are shown on the Project's members tab (#872).
+  const membership = workspaceMember
+    ? {
+        workspaceRole: workspaceMember.role,
+        ...(workspaceMember.accessExpiresAt === undefined ? {} : { accessExpiresAt: workspaceMember.accessExpiresAt }),
+      }
+    : {}
 
   try {
     const profile = await authenticationDependencies.cognito.getUserProfile(member.id)
@@ -2443,6 +2485,7 @@ async function hydrateProjectMember(member: ProjectMemberResponseItem, directory
       enabled: profile.enabled,
       status: profile.status,
       workspaceStatus,
+      ...membership,
     } satisfies ProjectMemberResponseItem
   } catch (error) {
     if (isCognitoUserNotFoundError(error)) {
@@ -2450,6 +2493,7 @@ async function hydrateProjectMember(member: ProjectMemberResponseItem, directory
         ...member,
         ...(workspaceMember ? { name: workspaceMember.name?.trim() || undefined } : {}),
         workspaceStatus,
+        ...membership,
       }
     }
 
@@ -2458,6 +2502,7 @@ async function hydrateProjectMember(member: ProjectMemberResponseItem, directory
       ...member,
       ...(workspaceMember ? { name: workspaceMember.name?.trim() || undefined } : {}),
       workspaceStatus,
+      ...membership,
     }
   }
 }
@@ -4562,8 +4607,8 @@ export function registerWorkItemsRoutes(routeApp: Hono): void {
         await requirePlanningUpdateProjectPermission(principal, teamId, projectId, 'member')
       }
 
-      return c.json(
-        await hydrateProjectMembersResponse(
+      const [response, viewerCanManage] = await Promise.all([
+        hydrateProjectMembersResponse(
           await workspaceDependencies.projectDirectory.getProjectMembers(
             principal.directoryId,
             projectId,
@@ -4571,7 +4616,12 @@ export function registerWorkItemsRoutes(routeApp: Hono): void {
           ),
           principal.directoryId,
         ),
-      )
+        canManageProjectMembers(principal, projectId),
+      ])
+
+      // The members tab shows the editing controls from this flag, so Enterprise roles that grant
+      // Project management count the same as a legacy manager row (#872).
+      return c.json({ ...response, viewerCanManage })
     } catch (error) {
       if (error instanceof CognitoServiceError) {
         return toCognitoDirectoryErrorResponse(c, error)

@@ -213,6 +213,126 @@ describe('capacity planning calculations', () => {
     expect(snapshot.members[0]?.allocatedMinutes).toBe(0)
   })
 
+  test('counts confidential assignments in the unassigned minutes of a visible request', () => {
+    const request = {
+      id: 'request-1', workspaceId: 'workspace-1', teamId: 'team-1', title: 'QA', skillIds: [], fromDate: '2026-08-03',
+      toDate: '2026-08-07', requestedMinutes: 4800, confidential: false, status: 'partially-filled' as const, revision: 1,
+      createdAt: '2026-08-01T00:00:00.000Z', updatedAt: '2026-08-01T00:00:00.000Z',
+    }
+    const hidden = { ...createAssignment('secret', true, '2026-08-03', '2026-08-07', 2400), requestId: 'request-1' }
+    const shown = { ...createAssignment('shown', false, '2026-08-03', '2026-08-07', 1200), requestId: 'request-1' }
+    const canceled = { ...createAssignment('canceled', false, '2026-08-03', '2026-08-07', 600), requestId: 'request-1', status: 'canceled' as const }
+    const snapshot = buildWorkloadSnapshot(
+      { ...createState([profile], [hidden, shown, canceled]), requests: [request] },
+      [],
+      [],
+      createInput({ canViewConfidential: false }),
+    )
+
+    expect(snapshot.assignments.map((assignment) => assignment.id)).not.toContain('secret')
+    // 960 a day requested, 480 + 240 a day assigned; the canceled assignment does not count.
+    expect(snapshot.unassignedRequestCells).toEqual({
+      'request-1': [{ fromDate: '2026-08-03', toDate: '2026-08-03', minutes: 240 }],
+    })
+  })
+
+  test('splits the unassigned minutes of a request by week, covering only the weeks an assignment runs in', () => {
+    const request = {
+      id: 'request-1', workspaceId: 'workspace-1', teamId: 'team-1', title: 'QA', skillIds: [], fromDate: '2026-08-03',
+      toDate: '2026-08-16', requestedMinutes: 4200, confidential: false, status: 'partially-filled' as const, revision: 1,
+      createdAt: '2026-08-01T00:00:00.000Z', updatedAt: '2026-08-01T00:00:00.000Z',
+    }
+    const rounded = { ...request, id: 'request-2', toDate: '2026-09-13', requestedMinutes: 100 }
+    const even = { ...rounded, id: 'request-3', requestedMinutes: 120 }
+    const firstWeek = { ...createAssignment('first-week', false, '2026-08-03', '2026-08-09', 2400), requestId: 'request-1' }
+    const snapshot = buildWorkloadSnapshot(
+      { ...createState([profile], [firstWeek]), requests: [request, rounded, even] },
+      [],
+      [],
+      createInput({ fromDate: '2026-08-03', toDate: '2026-09-13', granularity: 'week', weekStartDay: 1 }),
+    )
+
+    // The first week is covered more than asked, which does not lower the second week.
+    expect(snapshot.unassignedRequestCells['request-1']).toEqual([
+      { fromDate: '2026-08-10', toDate: '2026-08-16', minutes: 2100 },
+    ])
+    const roundedCells = snapshot.unassignedRequestCells['request-2'] ?? []
+    expect(roundedCells.map((cell) => cell.minutes)).toEqual([16, 17, 17, 16, 17, 17])
+    expect(snapshot.unassignedRequestCells['request-3']?.map((cell) => cell.minutes)).toEqual([20, 20, 20, 20, 20, 20])
+  })
+
+  test('returns how each tentative assignment is spread over the cells, skipping days on leave', () => {
+    const tentative = { ...createAssignment('tentative', false, '2026-08-03', '2026-08-14', 600), status: 'tentative' as const }
+    const confirmed = createAssignment('confirmed', false, '2026-08-03', '2026-08-14', 600)
+    const snapshot = buildWorkloadSnapshot(
+      createState([profile], [tentative, confirmed]),
+      [],
+      [],
+      createInput({
+        fromDate: '2026-08-03',
+        toDate: '2026-08-16',
+        granularity: 'week',
+        weekStartDay: 1,
+      memberTimeOff: new Map([['member-1', [{ kind: 'all-day' as const, fromDate: '2026-08-03', toDate: '2026-08-07' }]]]),
+      }),
+    )
+
+    expect(snapshot.members[0]?.tentativeAssignmentCells).toEqual({ tentative: [0, 600] })
+    expect(snapshot.members[0]?.cells.map((cell) => cell.tentativeAllocatedMinutes)).toEqual([0, 600])
+  })
+
+  test('counts leave that ended before the range when spreading a tentative assignment into it', () => {
+    const tentative = { ...createAssignment('tentative', false, '2026-08-03', '2026-08-14', 600), status: 'tentative' as const }
+    const snapshot = buildWorkloadSnapshot(
+      createState([profile], [tentative]),
+      [],
+      [],
+      createInput({
+        fromDate: '2026-08-10',
+        toDate: '2026-08-16',
+        granularity: 'week',
+        weekStartDay: 1,
+      memberTimeOff: new Map([['member-1', [{ kind: 'all-day' as const, fromDate: '2026-08-03', toDate: '2026-08-07' }]]]),
+      }),
+    )
+
+    // The first week is all leave and lies before the range, so the whole assignment lands in the shown week.
+    expect(snapshot.members[0]?.tentativeAssignmentCells).toEqual({ tentative: [600] })
+    expect(snapshot.members[0]?.absences).toEqual([])
+  })
+
+  test('joins calendar time off on the effective calendar into absences', () => {
+    const inheriting: WorkloadMemberProfile = { ...createProfile('member-1', 'UTC'), calendarSource: 'workspace' }
+    const snapshot = buildWorkloadSnapshot(
+      createState([inheriting]),
+      [],
+      [],
+      createInput({
+        fromDate: '2026-08-03',
+        toDate: '2026-08-16',
+        granularity: 'week',
+        weekStartDay: 1,
+        workspaceCalendar: { timeZone: 'UTC', workingWeekdays: ['monday', 'tuesday', 'wednesday', 'thursday', 'friday'], holidays: ['2026-08-10'] },
+        memberTimeOff: new Map([['member-1', [
+          // Friday to Tuesday: the weekend does not split it, and the Workspace holiday on Monday adds nothing.
+          { kind: 'all-day' as const, fromDate: '2026-08-07', toDate: '2026-08-11' },
+          // Thursday morning, with Wednesday worked in between: a separate absence.
+          { kind: 'timed' as const, startAt: '2026-08-13T00:00:00.000Z', endAt: '2026-08-13T04:00:00.000Z' },
+        ]]]),
+      }),
+    )
+
+    expect(snapshot.members[0]?.absences).toEqual([
+      {
+        fromDate: '2026-08-07',
+        toDate: '2026-08-11',
+        minutes: 960,
+        days: [{ date: '2026-08-07', minutes: 480 }, { date: '2026-08-11', minutes: 480 }],
+      },
+      { fromDate: '2026-08-13', toDate: '2026-08-13', minutes: 240, days: [{ date: '2026-08-13', minutes: 240 }] },
+    ])
+  })
+
   test('filters project-scoped assignments from a restricted workload view', () => {
     const assignment = { ...createAssignment('project-secret', false), projectId: 'project-secret' }
     const snapshot = buildWorkloadSnapshot(
@@ -1317,6 +1437,24 @@ describe('Workspace-wide workload', () => {
       })
       expect(snapshot.members[0]?.workspaceOverloaded).toBe(true)
     }
+  })
+
+  test('returns the tentative part of the Workspace-wide allocation and the week start of the buckets', async () => {
+    const states = twoTeams()
+    const tentative: ResourceAssignment = {
+      ...inTeam(createAssignment('assignment-3', true, '2026-08-03', '2026-08-03', 120), 'team-2'),
+      status: 'tentative',
+    }
+    states['team-2'] = createState([inTeam(profile, 'team-2')], [tentative])
+    const service = await createWorkspaceService(states)
+
+    const snapshot = await service.getSnapshot(createInput({ weekStartDay: 0 }))
+    expect(snapshot.weekStartDay).toBe(0)
+    expect(snapshot.members[0]?.cells[0]).toMatchObject({
+      allocatedMinutes: 300,
+      workspaceAllocatedMinutes: 420,
+      workspaceTentativeAllocatedMinutes: 120,
+    })
   })
 
   test('counts contributor shares of every Team in Workspace-wide totals', async () => {

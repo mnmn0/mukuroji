@@ -19,6 +19,7 @@ const meta = {
     isProjectMembersLoading: false,
     isProjectUsersLoading: false,
     isSystemAdmin: false,
+    locale: 'ja',
     projectId: 'refero',
     projectMembers: taskViewStoryProjectMembers,
     projectName: 'Refero',

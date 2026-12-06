@@ -875,7 +875,7 @@ export const workItemsMessages = {
   'workItems.agentRuns.state.running': '処理中',
   'workItems.agentRuns.state.stalled': '停滞',
   'workItems.agentRuns.state.completed': '完了',
-  'workItems.agentRuns.state.paused': '中断',
+  'workItems.agentRuns.state.paused': '一時停止',
   'workItems.agentRuns.state.failed': '失敗',
   'workItems.agentRuns.state.released': '解放済み',
   'workItems.agentRuns.state.superseded': '引き継ぎ済み',

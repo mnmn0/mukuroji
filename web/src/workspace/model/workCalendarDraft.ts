@@ -58,6 +58,27 @@ export function toWorkCalendarOverrides(draft: WorkCalendarDraft): WorkCalendarO
 }
 
 /**
+ * Switches between inheriting the working weekdays and setting them on the calendar.
+ *
+ * Leaving inheritance starts from the weekdays inherited now, which a Workspace save may have
+ * changed since the draft was made, so the override never brings back older weekdays.
+ *
+ * @param draft - Form values.
+ * @param inherit - Whether the calendar now inherits its working weekdays.
+ * @param inheritedWeekdays - Weekdays the calendar currently inherits.
+ * @returns The new form values.
+ */
+export function setWorkCalendarWeekdayInheritance(
+  draft: WorkCalendarDraft,
+  inherit: boolean,
+  inheritedWeekdays: readonly WorkspaceCalendarWeekday[],
+): WorkCalendarDraft {
+  return inherit
+    ? { ...draft, inheritWorkingWeekdays: true }
+    : { ...draft, inheritWorkingWeekdays: false, workingWeekdays: [...inheritedWeekdays] }
+}
+
+/**
  * Turns one working weekday on or off, keeping at least one.
  *
  * @param draft - Form values.

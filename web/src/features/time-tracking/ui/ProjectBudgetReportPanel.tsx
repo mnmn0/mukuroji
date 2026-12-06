@@ -1,7 +1,13 @@
 import type { ProjectBudgetReport, ProjectBudgetReportPoint } from '@mukuroji/contracts'
 import { useId, type ReactNode } from 'react'
 import type { Locale } from '../../../shared/i18n/i18n'
-import { formatPerformanceIndex, isProjectBudgetReportRangeValid, listIsolatedPoints } from '../model/projectBudgetReport'
+import {
+  describeProjectBudgetOutlook,
+  formatPerformanceIndex,
+  isProjectBudgetReportRangeValid,
+  listIsolatedPoints,
+  type ProjectBudgetScheduleOutlook,
+} from '../model/projectBudgetReport'
 import { formatMinutes } from '../model/timePeriod'
 import { formatCostsByCurrency, formatMinorAmount, type TimeReportRange } from '../model/timeReport'
 import { interpolate, type TimeTrackingTranslator } from './timeTrackingText'
@@ -63,10 +69,7 @@ export function ProjectBudgetReportPanel({
   return (
     <section className="workbench-panel grid gap-4 px-5 py-4" data-testid="project-budget-report">
       <div className="flex flex-wrap items-start justify-between gap-3">
-        <div className="min-w-0">
-          <h2 className="text-base font-semibold text-[var(--workbench-text)]">{t('timeTracking.projectBudget.title')}</h2>
-          <p className="mt-1 text-sm text-[var(--workbench-muted)]">{t('timeTracking.projectBudget.description')}</p>
-        </div>
+        <h2 className="min-w-0 text-base font-semibold text-[var(--workbench-text)]">{t('timeTracking.projectBudget.title')}</h2>
         <div className="flex flex-wrap items-center gap-2">
           {renderLink(budgetEditPath, t('timeTracking.projectBudget.editBudget'))}
           <button
@@ -143,6 +146,7 @@ function ReportContent({ locale, report, t }: { locale: Locale; report: ProjectB
     amount === undefined || !budget ? '—' : formatMinorAmount(amount, budget.currency, locale)
   return (
     <div className="grid gap-4">
+      <Outlook locale={locale} report={report} t={t} />
       <p className="text-xs text-[var(--workbench-muted)]">
         {interpolate(t('timeTracking.projectBudget.asOf'), { date: report.asOf })}
       </p>
@@ -246,6 +250,54 @@ function ReportContent({ locale, report, t }: { locale: Locale; report: ProjectB
     </div>
   )
 }
+
+/**
+ * Leads the report with what happens if nothing changes, and the indices behind it.
+ *
+ * @param props - Report, locale, and translator.
+ * @returns The outlook sentence and its reason.
+ */
+function Outlook({ locale, report, t }: { locale: Locale; report: ProjectBudgetReport; t: TimeTrackingTranslator }) {
+  const outlook = describeProjectBudgetOutlook(report)
+  if (outlook.kind === 'unknown') {
+    return <p className="text-base font-semibold text-[var(--workbench-text)]" data-testid="project-budget-outlook">{t('timeTracking.projectBudget.outlook.unknown')}</p>
+  }
+  const { cost, schedule } = outlook
+  const suffix = OUTLOOK_SCHEDULE_SUFFIX[schedule]
+  const sentence = cost.kind === 'over-money'
+    ? interpolate(t(`timeTracking.projectBudget.outlook.overMoney${suffix}`), {
+        amount: formatMinorAmount(cost.overrunMinor, cost.currency, locale),
+      })
+    : cost.kind === 'over-effort'
+      ? interpolate(t(`timeTracking.projectBudget.outlook.overEffort${suffix}`), {
+          minutes: formatMinutes(cost.overrunMinutes),
+        })
+      : cost.kind === 'unknown'
+        ? t(`timeTracking.projectBudget.outlook.costUnknown${suffix}`)
+        : cost.kind === 'within' && cost.basis === 'effort'
+          // Without a budget amount the verdict is about the baseline effort, not money.
+          ? t(`timeTracking.projectBudget.outlook.withinEffort${suffix}`)
+          : t(`timeTracking.projectBudget.outlook.within${suffix}`)
+  const warns = schedule === 'behind' || (cost.kind !== 'within' && cost.kind !== 'unknown')
+  return (
+    <div className="grid gap-1" data-testid="project-budget-outlook">
+      <p className={`text-base font-semibold ${warns ? 'text-[var(--workbench-danger)]' : 'text-[var(--workbench-text)]'}`}>{sentence}</p>
+      <p className="text-xs text-[var(--workbench-muted)]">
+        {interpolate(t('timeTracking.projectBudget.outlook.reason'), {
+          spi: formatPerformanceIndex(outlook.schedulePerformanceIndex),
+          cpi: formatPerformanceIndex(outlook.costPerformanceIndex),
+        })}
+      </p>
+    </div>
+  )
+}
+
+/** Message key suffix of the outlook sentence for each schedule verdict. */
+const OUTLOOK_SCHEDULE_SUFFIX = {
+  'on-track': '',
+  behind: 'Behind',
+  unknown: 'ScheduleUnknown',
+} as const satisfies Record<ProjectBudgetScheduleOutlook, string>
 
 /**
  * Adds two per-currency amounts.
