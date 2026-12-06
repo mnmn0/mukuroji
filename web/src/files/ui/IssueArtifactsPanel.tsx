@@ -10,6 +10,7 @@ import type { WorkspaceMember } from '../../workspace/api'
 import { FilePreviewDialog } from './FilePreviewDialog'
 import type { ApprovalDecision } from '../api'
 import { describeFileTypeRejection } from '../model/fileTypeRejection'
+import { createDocumentVersionReviewPath } from '../model/projectDeliverables'
 import type { FileArtifactsController } from '../mutations/useFileArtifacts'
 
 const maximumApprovalReviewerCount = 20
@@ -601,18 +602,6 @@ function ApprovalRequestForm({
       </div>
     </form>
   )
-}
-
-/**
- * Builds the Document page path that opens a version's review.
- *
- * @param documentId - Document that owns the version.
- * @param versionId - Version under approval.
- * @returns The Document path with the version review deep link.
- */
-function createDocumentVersionReviewPath(documentId: string, versionId: string) {
-  const query = new URLSearchParams({ context: 'versions', versionId })
-  return `/documents/${encodeURIComponent(documentId)}?${query.toString()}`
 }
 
 function ApprovalCard({

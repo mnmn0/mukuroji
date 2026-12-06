@@ -76,8 +76,10 @@ import type {
   ListDocumentCommentsRequest,
   ListDocumentVersionsRequest,
   ListDocumentsRequest,
+  ListPinnedDocumentVersionsRequest,
   ListRecentDocumentsRequest,
   PinDocumentVersionRequest,
+  PinnedDocumentVersionsResponse,
   PrepareDocumentVersionApprovalRequest,
   PrepareDocumentOperationsResponse,
   PrepareDocumentWorkItemDeletionFenceRequest,
@@ -170,6 +172,9 @@ import { loadServerConfig } from '../../../../infrastructure/config/server-confi
 
 /** Work Item backlink target fence の schema version です。 */
 const DOCUMENT_BACKLINK_TARGET_FENCE_SCHEMA_VERSION = 1
+
+/** 固定 version を探すときに読む version metadata の page 数の上限です。 */
+const PINNED_VERSION_QUERY_MAX_PAGES = 4
 
 /** Conditional retry を行う最大回数です。 */
 const DOCUMENT_CONDITIONAL_RETRY_LIMIT = 6
@@ -2308,6 +2313,54 @@ export class DynamoDbDocumentsClient implements DocumentApplicationClient {
           } satisfies DocumentVersionCursor)
         : undefined,
     }
+  }
+
+  /** @inheritdoc */
+  async listPinnedVersions(
+    input: ListPinnedDocumentVersionsRequest,
+  ): Promise<PinnedDocumentVersionsResponse> {
+    await this.ensureTable()
+    await this.get({
+      workspaceId: input.workspaceId,
+      documentId: input.documentId,
+      access: input.access,
+      includeArchived: true,
+    })
+    const limit = boundedLimit(input.limit, 20, 100)
+    const nowEpoch = Math.floor(this.now().getTime() / 1_000)
+    const versions: DocumentVersion[] = []
+    let startKey: Record<string, unknown> | undefined
+    // Pinned versions are rare in a long history, so the newest metadata rows are read page by
+    // page and only the pinned ones are kept. The page budget bounds the read of a Document
+    // whose history holds no pinned version at all. One version past `limit` is collected to tell
+    // a history that ends inside the budget from one the budget or the limit cut short.
+    for (let page = 0; page < PINNED_VERSION_QUERY_MAX_PAGES; page += 1) {
+      const result = await this.client.send(new QueryCommand({
+        TableName: this.tableName,
+        KeyConditionExpression: 'workspaceId = :workspaceId AND begins_with(recordKey, :prefix)',
+        FilterExpression: 'attribute_exists(#version.#pinnedAt)',
+        ExpressionAttributeNames: { '#version': 'version', '#pinnedAt': 'pinnedAt' },
+        ExpressionAttributeValues: {
+          ':workspaceId': input.workspaceId,
+          ':prefix': `VERSION#${input.documentId}#`,
+        },
+        ExclusiveStartKey: startKey,
+        ScanIndexForward: false,
+        ConsistentRead: true,
+      }))
+      for (const item of result.Items ?? []) {
+        const stored = item as StoredDocumentVersionItem
+        if (stored.expiresAtEpoch !== undefined && stored.expiresAtEpoch <= nowEpoch) continue
+        if (stored.version.pinnedAt === undefined) continue
+        versions.push(stored.version)
+        if (versions.length > limit) {
+          return { versions: versions.slice(0, limit), truncated: true }
+        }
+      }
+      startKey = result.LastEvaluatedKey
+      if (startKey === undefined) return { versions }
+    }
+    return { versions, truncated: true }
   }
 
   /** 過去 version snapshot を新しい revision として復元します。 */
