@@ -79,9 +79,20 @@ export type TimeTrackingIdempotencyDecision =
 
 /** What a key holds, read without comparing request fingerprints. */
 export type TimeTrackingIdempotencyOutcome =
-  | { status: 'absent' }
-  | { status: 'in-progress' }
-  | { status: 'completed'; response: unknown }
+  | {
+      /** No live receipt holds the key. */
+      status: 'absent'
+    }
+  | {
+      /** The request that holds the key is still running. */
+      status: 'in-progress'
+    }
+  | {
+      /** The request that holds the key completed. */
+      status: 'completed'
+      /** JSON-safe response it stored. */
+      response: unknown
+    }
 
 /** Minimal idempotency port used by time-tracking mutations. */
 export interface TimeTrackingIdempotencyPort {
