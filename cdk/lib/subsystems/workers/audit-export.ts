@@ -14,6 +14,7 @@ import {
   type RuntimeControlResources,
 } from '../runtime-controls';
 import type { WorkerChannels } from './channels';
+import { NODE_LAMBDA_BUNDLING } from '../../config/lambda-bundling';
 
 /**
  * Inputs required by the asynchronous audit export worker.
@@ -61,12 +62,7 @@ export function buildAuditExportWorker(
     memorySize: 1024,
     description: 'Writes asynchronous audit exports one NDJSON part per queue message.',
     logGroup,
-    bundling: {
-      bundleAwsSDK: true,
-      minify: true,
-      sourceMap: true,
-      target: 'node22',
-    },
+    bundling: NODE_LAMBDA_BUNDLING,
     environment: {
       AUDIT_EVENTS_TABLE_NAME: auditEventsTable.tableName,
       AUDIT_EXPORT_BUCKET_NAME: auditExportBucket.bucketName,

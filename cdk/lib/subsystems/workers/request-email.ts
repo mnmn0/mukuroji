@@ -14,6 +14,7 @@ import {
   bindRuntimeControls,
   type RuntimeControlResources,
 } from '../runtime-controls';
+import { NODE_LAMBDA_BUNDLING } from '../../config/lambda-bundling';
 
 /**
  * Inputs required by asynchronous request email ingestion.
@@ -98,12 +99,7 @@ export function buildRequestEmailWorker(
       description: 'Validates signed email envelopes and appends them to request intake threads.',
       onFailure: new lambdaDestinations.SqsDestination(requestEmailIngestionDlq),
       retryAttempts: 2,
-      bundling: {
-        bundleAwsSDK: true,
-        minify: true,
-        sourceMap: true,
-        target: 'node22',
-      },
+      bundling: NODE_LAMBDA_BUNDLING,
       environment: {
         // A rotated secret keeps its ARN, so the revision changes the function
         // configuration and replaces warm environments that cached the old value.

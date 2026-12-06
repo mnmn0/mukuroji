@@ -20,6 +20,7 @@ import {
   bindRuntimeControls,
   type RuntimeControlResources,
 } from '../runtime-controls';
+import { NODE_LAMBDA_BUNDLING } from '../../config/lambda-bundling';
 
 /** Path of the webhook endpoint under the app origin. */
 export const GITHUB_APP_WEBHOOK_PATH = '/api/integrations/github/webhook';
@@ -104,8 +105,6 @@ export function buildGitHubAppWorkers(
     // A closing or closed tenant is not synchronized.
     TENANT_ADMINISTRATION_TABLE_NAME: tenantAdministrationTable.tableName,
   };
-  const bundling = { bundleAwsSDK: true, minify: true, sourceMap: true, target: 'node22' };
-
   const syncLogGroup = new logs.LogGroup(scope, 'GitHubSyncLogGroup', {
     removalPolicy: cdk.RemovalPolicy.RETAIN,
     retention: logs.RetentionDays.THREE_MONTHS,
@@ -123,7 +122,7 @@ export function buildGitHubAppWorkers(
     memorySize: 512,
     description: 'Reads GitHub pull requests and activity named by App webhooks and stores their snapshots and copies.',
     logGroup: syncLogGroup,
-    bundling,
+    bundling: NODE_LAMBDA_BUNDLING,
     environment: { ...environment, MUKUROJI_RUNTIME_ROLE: 'github-sync' },
   });
   bindRuntimeControls(input.runtimeControls, gitHubSyncFunction, 'connector-sync');
@@ -149,7 +148,7 @@ export function buildGitHubAppWorkers(
     logGroup: reconcileLogGroup,
     onFailure: new lambdaDestinations.SqsDestination(gitHubSyncDlq),
     retryAttempts: 2,
-    bundling,
+    bundling: NODE_LAMBDA_BUNDLING,
     environment: { ...environment, MUKUROJI_RUNTIME_ROLE: 'github-reconcile' },
   });
   bindRuntimeControls(input.runtimeControls, gitHubReconcileFunction, 'connector-poll');

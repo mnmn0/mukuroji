@@ -18,6 +18,7 @@ import {
 } from '../config/lambda-build-paths';
 import type { DataStoreResources } from './data-stores';
 import type { FileStorageResources } from './file-storage';
+import { NODE_LAMBDA_BUNDLING } from '../config/lambda-bundling';
 
 const evidenceRetentionDays = 400;
 const evidenceDigestEncryptionPurpose = 'restore-drill-evidence-digest-v1';
@@ -725,12 +726,7 @@ export function buildRestoreDrill(
     scope,
     'RestoreDrillRunnerFunction',
     {
-      bundling: {
-        bundleAwsSDK: true,
-        minify: true,
-        sourceMap: true,
-        target: 'node22',
-      },
+      bundling: NODE_LAMBDA_BUNDLING,
       depsLockFilePath: input.lambdaBuildPaths.depsLockFilePath,
       description:
         'Advances durable isolated DynamoDB and exact-version S3 restore drills.',
@@ -779,12 +775,7 @@ export function buildRestoreDrill(
     scope,
     'RestoreDrillCleanupFunction',
     {
-      bundling: {
-        bundleAwsSDK: true,
-        minify: true,
-        sourceMap: true,
-        target: 'node22',
-      },
+      bundling: NODE_LAMBDA_BUNDLING,
       depsLockFilePath: input.lambdaBuildPaths.depsLockFilePath,
       description:
         'Advances approval-gated cleanup of isolated restore-drill resources.',
