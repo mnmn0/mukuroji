@@ -136,6 +136,7 @@ export function ProjectClosurePage() {
           recordsLoaded={data.recordsLoaded}
           recordsUnavailable={data.recordsUnavailable}
           workItems={data.workItems}
+          projectWorkItemIds={data.projectWorkItemIds}
           workItemsStale={data.workItemsStale}
           onReloadRecords={data.reloadRecords}
           onClose={async () => {

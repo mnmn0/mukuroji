@@ -112,10 +112,11 @@ describe('retrospective form', () => {
     // Without Work Item read access only the saved rows are listed.
     expect(createRetrospectiveForm(saved, undefined).unfinished).toHaveLength(1)
     // A saved row whose Work Item left the Project can no longer be changed; unread Work Items lock nothing.
-    expect([...findMovedOutUnfinished(saved, workItems.filter((item) => item.id !== 'open'))]).toEqual(['open'])
-    expect([...findMovedOutUnfinished(saved, workItems)]).toEqual([])
+    const ids = (items: readonly { id: string }[]) => new Set(items.map((item) => item.id))
+    expect([...findMovedOutUnfinished(saved, ids(workItems.filter((item) => item.id !== 'open')))]).toEqual(['open'])
+    expect([...findMovedOutUnfinished(saved, ids(workItems))]).toEqual([])
     expect([...findMovedOutUnfinished(saved, undefined)]).toEqual([])
-    expect([...findMovedOutUnfinished(null, [])]).toEqual([])
+    expect([...findMovedOutUnfinished(null, new Set())]).toEqual([])
     // An edit made on a locked row before its Work Item left is replaced by the saved decision.
     const edited = { ...createRetrospectiveForm(saved, workItems), summary: 'Edited' }
     const changedRow = { ...edited, unfinished: edited.unfinished.map((row) => ({ ...row, disposition: 'cancelled' as const, destinationProjectId: '' })) }
@@ -131,6 +132,18 @@ describe('retrospective form', () => {
     const afterSummaryEdit = keepHiddenUnfinished(changedRow, shown, { ...shown, summary: 'Edited again' })
     expect(afterSummaryEdit.summary).toBe('Edited again')
     expect(afterSummaryEdit.unfinished).toEqual(changedRow.unfinished)
+    // A save response keeps the held decision even when it returns another decision for the row,
+    // and the row takes the returned title.
+    const response = {
+      ...shown,
+      unfinished: shown.unfinished.map((row) => ({ ...row, title: 'Renamed', disposition: 'left-open' as const, destinationProjectId: '' })),
+    }
+    expect(keepHiddenUnfinished(changedRow, shown, response).unfinished).toEqual([
+      { workItemId: 'open', title: 'Renamed', disposition: 'cancelled', destinationProjectId: '' },
+    ])
+    // A row that is not held takes the returned title with its decision.
+    expect(keepHiddenUnfinished(shown, shown, { ...shown, unfinished: shown.unfinished.map((row) => ({ ...row, title: 'Renamed' })) }).unfinished)
+      .toEqual([{ workItemId: 'open', title: 'Renamed', disposition: 'moved', destinationProjectId: 'next' }])
     // Discarding keeps the shown form, so nothing is held back any more.
     expect(hasHiddenDecision(shown, shown)).toBe(false)
   })
@@ -428,11 +441,13 @@ describe('ProjectClosureContainer', () => {
    *
    * @param initialRetrospective - Saved retrospective, or null before the first save.
    * @param currentWorkItems - The Project's Work Items, or `'unread'` when they could not be read.
+   * @param projectWorkItemIds - IDs of the Project's Work Items with archived ones, when given.
    * @returns Static HTML.
    */
   const renderContainer = (
     initialRetrospective: ProjectRetrospective | null,
     currentWorkItems: readonly CanonicalWorkItem[] | 'unread' = workItems,
+    projectWorkItemIds?: ReadonlySet<string>,
   ) => {
     const props: ProjectClosureContainerProps = {
       projectName: 'Refero',
@@ -440,6 +455,7 @@ describe('ProjectClosureContainer', () => {
       canEdit: true,
       initialRetrospective,
       workItems: currentWorkItems === 'unread' ? undefined : currentWorkItems,
+      ...(projectWorkItemIds ? { projectWorkItemIds } : {}),
       recordsUnavailable: false,
       recordsLoaded: true,
       onReloadRecords: () => undefined,
@@ -483,6 +499,10 @@ describe('ProjectClosureContainer', () => {
     expect(unread).toContain('data-testid="project-closure-work-items-unavailable"')
     expect(unread).not.toContain('data-testid="project-closure-unfinished-locked"')
     expect(disabledSelects(unread)).toBe(2)
+    // An archived Work Item is not listed but still belongs to the Project, so its row stays changeable.
+    const archived = renderContainer(saved, workItems, new Set([...workItems.map((item) => item.id), 'gone']))
+    expect(archived).not.toContain('data-testid="project-closure-unfinished-locked"')
+    expect(disabledSelects(archived)).toBe(0)
   })
 
   test('holds closing until unfinished Work Items added since the last save are saved', () => {

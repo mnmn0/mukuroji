@@ -46,6 +46,11 @@ export type ProjectClosureContainerProps = {
   initialRetrospective: ProjectRetrospective | null
   /** The Project's Work Items in this Team, or `undefined` when the caller cannot read them. */
   workItems: readonly CanonicalWorkItem[] | undefined
+  /**
+   * IDs of the Project's Work Items in this Team, archived ones included. Defaults to the IDs of
+   * `workItems`; `undefined` when the caller cannot read them.
+   */
+  projectWorkItemIds?: ReadonlySet<string> | undefined
   /** Whether the last read of the Work Items failed while an earlier list is still shown. */
   workItemsStale?: boolean
   /** Whether the risk or decision log failed to load. */
@@ -157,13 +162,17 @@ export function ProjectClosureContainer(props: ProjectClosureContainerProps) {
   // Work Items that load or change after the form was built (a reload) are reconciled here, so
   // edits in progress stay; the changed rows count as unsaved changes until the next save.
   // A saved row whose Work Item left the Project shows its saved decision, because the server
-  // refuses a change to it.
+  // refuses a change to it. An archived Work Item still belongs to the Project, so its row stays
+  // changeable.
   // While the Work Items cannot be read, no row can be checked against the Project either, so
   // every row shown is locked the same way. Only saved rows are shown then. An edit made earlier on
   // a locked row is held back (not shown or saved) and closing waits for it, as for a hidden row.
   const lockedUnfinishedIds = props.workItems === undefined
     ? new Set((baseline.retrospective?.unfinishedWorkItems ?? []).map((item) => item.workItemId))
-    : findMovedOutUnfinished(baseline.retrospective, props.workItems)
+    : findMovedOutUnfinished(
+        baseline.retrospective,
+        props.projectWorkItemIds ?? new Set(props.workItems.map((workItem) => workItem.id)),
+      )
   const form = keepLockedUnfinished(
     mergeUnfinishedWorkItems(storedForm, props.workItems, baseline.retrospective),
     baseline.retrospective,

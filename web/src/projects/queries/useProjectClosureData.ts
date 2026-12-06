@@ -65,7 +65,7 @@ export function useProjectClosureData(
   const refused = refusedProjectId === projectId
   const workItems = useSWR(
     accessToken && enabled ? ['project-closure-work-items', accessToken, projectId] as const : null,
-    async ([, token, currentProjectId]) => (await loadProjectIssues(currentProjectId, token)).issues,
+    async ([, token, currentProjectId]) => (await loadProjectIssues(currentProjectId, token, true)).issues,
     {
       shouldRetryOnError: false,
       revalidateOnFocus: false,
@@ -83,9 +83,20 @@ export function useProjectClosureData(
   // SWR keeps the last list next to a later error. When the caller lost access the list is not
   // handed over; a transient failure keeps it so edits in progress stay.
   const accessLost = refused || isAccessDenied(workItems.error)
-  const teamWorkItems = useMemo(
+  // Archived Work Items are read too, because they still belong to the Project: a saved row whose
+  // Work Item was archived stays changeable. Only the IDs keep them; the screen lists and cites the
+  // Work Items that are not archived.
+  const allTeamWorkItems = useMemo(
     () => accessLost ? undefined : workItems.data?.filter((workItem) => workItem.teamId === teamId),
     [accessLost, teamId, workItems.data],
+  )
+  const teamWorkItems = useMemo(
+    () => allTeamWorkItems?.filter((workItem) => workItem.archivedAt === undefined),
+    [allTeamWorkItems],
+  )
+  const projectWorkItemIds = useMemo(
+    () => allTeamWorkItems && new Set(allTeamWorkItems.map((workItem) => workItem.id)),
+    [allTeamWorkItems],
   )
   // Work Items are offered only while they can be read, under the same rule as the unfinished list.
   const evidenceOptions = useMemo(() => [
@@ -133,6 +144,11 @@ export function useProjectClosureData(
     recordsUnavailable: Boolean(raidLog.error || decisionLog.error) || raidLog.refused || decisionLog.refused,
     /** The Project's Work Items of the Team, or undefined until read or when they cannot be read. */
     workItems: teamWorkItems,
+    /**
+     * IDs of the Project's Work Items of the Team, archived ones included, or undefined until read
+     * or when they cannot be read.
+     */
+    projectWorkItemIds,
     /** Whether the last read of the Work Items failed while an earlier list is still shown. */
     workItemsStale: teamWorkItems !== undefined && Boolean(workItems.error),
     /** Whether the Work Items were read or failed, so the screen does not wait for them. */

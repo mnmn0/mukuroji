@@ -178,10 +178,12 @@ function toFormUnfinished(item: ProjectRetrospective['unfinishedWorkItems'][numb
 }
 
 /**
- * Applies an edit made on the shown form to the stored form. Rows the shown form hides while the
- * Work Items cannot be read stay in the stored form, and so does a decision held back while a
- * locked row shows its saved decision, so both come back once the Work Items are read again. Rows
- * the edit itself changed are taken from the edit.
+ * Applies an edit or a save response made on the shown form to the stored form. Rows the shown
+ * form hides while the Work Items cannot be read stay in the stored form, and so does a decision
+ * held back while a locked row shows its saved decision, even when a save response returns another
+ * decision for that row, so both come back once the Work Items are read again or until the manager
+ * discards them. Other rows the edit changed are taken from the edit. A kept decision takes its
+ * title from the edit, so a renamed Work Item shows its current title.
  *
  * @param stored - Form as held, including rows that are hidden or held back now.
  * @param shown - Form the edit was made on.
@@ -196,11 +198,15 @@ export function keepHiddenUnfinished(
   const storedRows = new Map(stored.unfinished.map((item) => [item.workItemId, item]))
   const shownRows = new Map(shown.unfinished.map((item) => [item.workItemId, item]))
   const nextIds = new Set(next.unfinished.map((item) => item.workItemId))
-  // A row the edit left as shown keeps the decision held in the stored form.
+  // A held row, and a row the edit left as shown, keep the decision of the stored form.
   const unfinished = next.unfinished.map((item) => {
     const shownRow = shownRows.get(item.workItemId)
     const storedRow = storedRows.get(item.workItemId)
-    return storedRow && shownRow && sameDecision(shownRow, item) ? storedRow : item
+    if (!storedRow || !shownRow) return item
+    const held = !sameDecision(storedRow, shownRow)
+    return held || sameDecision(shownRow, item)
+      ? { ...item, disposition: storedRow.disposition, destinationProjectId: storedRow.destinationProjectId }
+      : item
   })
   const hidden = stored.unfinished.filter((item) => !shownRows.has(item.workItemId) && !nextIds.has(item.workItemId))
   return { ...next, unfinished: [...unfinished, ...hidden] }
@@ -233,21 +239,21 @@ export function countUnlistedUnfinished(
 }
 
 /**
- * Finds the saved rows whose Work Item is no longer in the Project's current Work Items. The server
- * accepts a changed decision only for a Work Item that still belongs to the Project, so these rows
- * keep their saved decision.
+ * Finds the saved rows whose Work Item no longer belongs to the Project. The server accepts a
+ * changed decision only for a Work Item that still belongs to the Project, so these rows keep their
+ * saved decision. An archived Work Item still belongs to the Project, so the IDs include them.
  *
  * @param saved - Stored retrospective, or `null`.
- * @param workItems - The Project's Work Items, or `undefined` when they could not be read.
+ * @param projectWorkItemIds - IDs of every Work Item of the Project, archived ones included, or
+ *   `undefined` when they could not be read.
  * @returns IDs of the saved rows that can no longer be changed; empty while the Work Items are unread.
  */
 export function findMovedOutUnfinished(
   saved: ProjectRetrospective | null,
-  workItems: readonly CanonicalWorkItem[] | undefined,
+  projectWorkItemIds: ReadonlySet<string> | undefined,
 ): ReadonlySet<string> {
-  if (!saved || workItems === undefined) return new Set()
-  const current = new Set(workItems.map((workItem) => workItem.id))
-  return new Set(saved.unfinishedWorkItems.map((item) => item.workItemId).filter((id) => !current.has(id)))
+  if (!saved || projectWorkItemIds === undefined) return new Set()
+  return new Set(saved.unfinishedWorkItems.map((item) => item.workItemId).filter((id) => !projectWorkItemIds.has(id)))
 }
 
 /**
