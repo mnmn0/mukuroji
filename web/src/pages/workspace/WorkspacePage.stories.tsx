@@ -12,7 +12,6 @@ import {
 import { focusQueueResponseFixture } from '../../features/focus-queue/fixtures'
 import { projectDirectoryFixtures } from '../../projects/fixtures'
 import type { TeamProjectMemberAccess } from '../../projects/model/teamInsights'
-import { TeamMembersView } from '../../projects/ui/TeamMembersView'
 import { TeamOverviewView } from '../../projects/ui/TeamOverviewView'
 import { enterpriseSecuritySnapshotFixture } from '../../security/fixtures'
 import { createWorkspaceSecurityScopeOptions } from '../../security/model/workspaceSecurityScopes'
@@ -449,46 +448,3 @@ export const TeamOverviewRoute: Story = {
   ),
 }
 
-/** The `/teams/:teamId/members` route with searchable member workload rows. */
-export const TeamMembersRoute: Story = {
-  render: () => (
-    <TeamMembersView
-      isTeamProjectMembersLoading={false}
-      team={coreTeam}
-      teamProjectMembers={storyTeamProjectMembers}
-      teamProjectMembersFailedProjectIds={[]}
-      t={t}
-      tasks={storyTasks}
-    />
-  ),
-}
-
-/** The Team members route when one Project membership request fails. */
-export const TeamMembersPartialFailure: Story = {
-  render: () => (
-    <TeamMembersView
-      isTeamProjectMembersLoading={false}
-      team={coreTeam}
-      teamProjectMembers={storyTeamProjectMembers.filter(
-        (access) => access.projectId !== 'product-roadmap',
-      )}
-      teamProjectMembersFailedProjectIds={['product-roadmap']}
-      t={t}
-      tasks={storyTasks}
-    />
-  ),
-}
-
-/** The Team members route with the English message dictionary. */
-export const EnglishTeamMembersRoute: Story = {
-  render: () => (
-    <TeamMembersView
-      isTeamProjectMembersLoading={false}
-      team={coreTeam}
-      teamProjectMembers={storyTeamProjectMembers}
-      teamProjectMembersFailedProjectIds={[]}
-      t={englishTranslator}
-      tasks={storyTasks}
-    />
-  ),
-}

@@ -1,5 +1,5 @@
 import type { ReactNode } from 'react'
-import type { MessageKey } from '../../shared/i18n/i18n'
+import type { Locale, MessageKey } from '../../shared/i18n/i18n'
 import type {
   ProjectMember,
   ProjectUser,
@@ -22,6 +22,8 @@ export type TaskPermissionsViewProps = {
   isProjectUsersLoading: boolean
   /** Whether the current user is a system administrator. */
   isSystemAdmin: boolean
+  /** Locale used to format access end dates. */
+  locale: Locale
   /** Project identifier whose membership is managed. */
   projectId: string
   /** Members currently assigned to the project. */
@@ -66,6 +68,7 @@ export function TaskPermissionsView({
   isProjectMembersLoading,
   isProjectUsersLoading,
   isSystemAdmin,
+  locale,
   projectId,
   projectMembers,
   projectMembersErrorMessage,
@@ -88,6 +91,7 @@ export function TaskPermissionsView({
         errorMessage={projectMembersErrorMessage}
         isLoading={isProjectMembersLoading}
         isSystemAdmin={isSystemAdmin}
+        locale={locale}
         isUsersLoading={isProjectUsersLoading}
         members={projectMembers}
         projectId={projectId}

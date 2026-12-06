@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { useMemo, useState, type ReactNode } from 'react'
 import { Link } from 'react-router'
 import { createTranslator, type Locale } from '../../../shared/i18n/i18n'
 import { createTeamTimeTrackingPath } from '../../../shared/routing/paths'
@@ -27,6 +27,8 @@ export type ProjectBudgetReportSectionProps = {
   locale: Locale
   /** Whether loading is allowed for the current session. */
   enabled: boolean
+  /** Shown instead of the section to a viewer who may not read the report; nothing when omitted. */
+  forbiddenFallback?: ReactNode
 }
 
 /** A report range together with the Team and Project it was chosen for. */
@@ -42,12 +44,19 @@ type ScopedRange = {
  *
  * The first read uses the 90 days up to today; when the Project budget has a period, the section
  * then shows that period until the viewer picks a range. The report is for Project managers
- * only, so a 403 hides the section instead of showing an error.
+ * only, so a 403 shows `forbiddenFallback` instead of an error.
  *
  * @param props - Session and Project identity.
  * @returns The section, or nothing for a viewer who may not read it.
  */
-export function ProjectBudgetReportSection({ accessToken, enabled, locale, projectId, teamId }: ProjectBudgetReportSectionProps) {
+export function ProjectBudgetReportSection({
+  accessToken,
+  enabled,
+  forbiddenFallback = null,
+  locale,
+  projectId,
+  teamId,
+}: ProjectBudgetReportSectionProps) {
   const t = useMemo(() => createTranslator(locale), [locale])
   const timeZone = resolveBrowserTimeZone()
   const today = toLocalDateKey(new Date())
@@ -73,7 +82,7 @@ export function ProjectBudgetReportSection({ accessToken, enabled, locale, proje
   }
 
   if (!teamId || !projectId) return null
-  if (report.error instanceof TimeTrackingApiError && (report.error.status === 403 || report.error.status === 404)) return null
+  if (report.error instanceof TimeTrackingApiError && (report.error.status === 403 || report.error.status === 404)) return forbiddenFallback
   return (
     <>
       <ProjectBudgetReportPanel

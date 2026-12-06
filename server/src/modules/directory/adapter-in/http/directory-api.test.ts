@@ -182,10 +182,23 @@ test('keeps project members available when Cognito profile hydration fails', asy
         role: 'manager',
         updatedAt: '2026-06-08T00:00:00.000Z',
         workspaceStatus: 'active',
+        workspaceRole: 'owner',
       },
     ],
+    viewerCanManage: true,
   })
   expect(calls.userProfiles).toEqual(['demo@example.com'])
+})
+
+test('tells a Project member without the manager role that they cannot change members (#872)', async () => {
+  configureFakeProjectClients(true, { role: 'member' })
+
+  const response = await app.request('/api/projects/refero/members', {
+    headers: { Authorization: 'Bearer test-token' },
+  })
+
+  expect(response.status).toBe(200)
+  expect(await response.json()).toMatchObject({ viewerCanManage: false })
 })
 
 test('reports a Project member whose access expired as deactivated, so pickers do not offer them (ADR 0095)', async () => {
@@ -226,7 +239,8 @@ test('reports a Project member whose access expired as deactivated, so pickers d
   expect(body).toMatchObject({
     members: [
       { id: 'demo@example.com', workspaceStatus: 'active' },
-      { id: 'sato@example.com', workspaceStatus: 'deactivated' },
+      // The members tab shows when access ends (#872).
+      { id: 'sato@example.com', workspaceStatus: 'deactivated', accessExpiresAt: '2020-01-01T00:00:00.000Z' },
     ],
   })
 })
@@ -798,6 +812,7 @@ test('updates a project member role when the current user is project manager', a
       role: 'member',
       updatedAt: '2026-06-08T00:00:00.000Z',
       workspaceStatus: 'active',
+      workspaceRole: 'member',
     },
   })
   expect(calls.memberUpdates).toEqual([
@@ -881,6 +896,7 @@ test('lets a system admin update project members without a project role', async 
       role: 'viewer',
       updatedAt: '2026-06-08T00:00:00.000Z',
       workspaceStatus: 'active',
+      workspaceRole: 'member',
     },
   })
   expect(calls.roleChecks).toEqual([])

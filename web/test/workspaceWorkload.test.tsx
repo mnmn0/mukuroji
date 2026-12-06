@@ -1,10 +1,9 @@
 import { afterEach, describe, expect, test } from 'bun:test'
 import { renderToStaticMarkup } from 'react-dom/server'
-import { CAPACITY_PLANNING_SCHEMA_VERSION, type WorkloadSnapshot, type WorkspaceWorkloadSnapshot } from '@mukuroji/contracts'
+import { CAPACITY_PLANNING_SCHEMA_VERSION, type WorkspaceWorkloadSnapshot } from '@mukuroji/contracts'
 import { getMyTimesheet, submitMyTimesheet } from '../src/features/time-tracking/api/myTimesheet'
 import { createTranslator } from '../src/shared/i18n/i18n'
 import { getWorkspaceWorkload } from '../src/workload/api/workspaceWorkload'
-import { TeamWorkloadView } from '../src/workload/ui/TeamWorkloadView'
 import { WorkspaceWorkloadView } from '../src/workload/ui/WorkspaceWorkloadView'
 
 const originalFetch = globalThis.fetch
@@ -76,66 +75,6 @@ describe('workload across Teams', () => {
     expect(html).toContain('非公開 5h')
   })
 
-  test('marks a Team view cell over when only the Teams together exceed capacity', () => {
-    const snapshot: WorkloadSnapshot = {
-      schemaVersion: CAPACITY_PLANNING_SCHEMA_VERSION,
-      workspaceId: 'workspace-1',
-      teamId: 'team-1',
-      fromDate: '2026-08-03',
-      toDate: '2026-08-03',
-      granularity: 'day',
-      members: [{
-        memberId: 'member-1',
-        skills: [],
-        timeZone: 'UTC',
-        schedule: {
-          monday: { enabled: true, minutes: 480 },
-          tuesday: { enabled: true, minutes: 480 },
-          wednesday: { enabled: true, minutes: 480 },
-          thursday: { enabled: true, minutes: 480 },
-          friday: { enabled: true, minutes: 480 },
-          saturday: { enabled: false, minutes: 0 },
-          sunday: { enabled: false, minutes: 0 },
-        },
-        holidays: [],
-        profileRevision: 1,
-        cells: [{
-          fromDate: '2026-08-03',
-          toDate: '2026-08-03',
-          label: '2026-08-03',
-          capacityMinutes: 480,
-          allocatedMinutes: 300,
-          plannedEffortMinutes: 300,
-          actualMinutes: 0,
-          remainingEffortMinutes: 300,
-          utilizationPercent: 63,
-          varianceMinutes: 180,
-          status: 'under',
-          workspaceCapacityMinutes: 480,
-          workspaceAllocatedMinutes: 600,
-          workspaceStatus: 'over',
-        }],
-        capacityMinutes: 480,
-        allocatedMinutes: 300,
-        plannedEffortMinutes: 300,
-        actualMinutes: 0,
-        remainingEffortMinutes: 300,
-        overloaded: false,
-        workspaceOverloaded: true,
-      }],
-      requests: [],
-      assignments: [],
-      redactedAssignmentCount: 0,
-      redactedRequestCount: 0,
-      revision: 1,
-      generatedAt: '2026-08-01T00:00:00.000Z',
-    }
-    const html = renderToStaticMarkup(
-      <TeamWorkloadView granularity="day" isLoading={false} onGranularityChange={() => {}} onRetry={() => {}} snapshot={snapshot} t={t} />,
-    )
-    expect(html).toContain('Workspace 全体では超過')
-    expect(html).toContain('全 Team の割り当て 10h / キャパシティ 8h')
-  })
 })
 
 describe('the member time across Teams', () => {
