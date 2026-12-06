@@ -2015,9 +2015,7 @@ test('returns a replayed Work Item only to a creator whose Enterprise role can r
     )
     // Another member changed the stored row since it was created.
     const stored = { issue: { ...created.issue, revision: 2 } }
-    const calls = configureFakeProjectClients(true, {
-      ...(path === 'lookup' ? { idempotentCreateReplay: () => stored } : {}),
-    })
+    const calls = configureFakeProjectClients(true, path === 'lookup' ? { idempotentCreateReplay: () => stored } : {})
     if (path === 'concurrent') {
       // The early lookup missed; the adapter's create then replays the row a concurrent send stored.
       const base = getTestAppDependencies().workItems.teamIssues
