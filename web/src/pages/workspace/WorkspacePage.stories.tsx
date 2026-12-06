@@ -34,7 +34,6 @@ import { SettingsSectionNav } from '../../workspace/ui/SettingsSectionNav'
 import { WorkspaceSettingsView } from '../../workspace/ui/WorkspaceSettingsView'
 
 const t = createTranslator('ja')
-const englishTranslator = createTranslator('en')
 const coreTeam = projectDirectoryFixtures[0]
 const storyTasks: CanonicalWorkItem[] = referoTaskFixtures.map((task) => ({
   ...task,
