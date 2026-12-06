@@ -47,7 +47,8 @@ const emptyDataSource: CapacityPlanningDataSource = {
 }
 
 /** Creates a router with deterministic authentication and an in-memory service. */
-function createFixture(options: { allowManager?: boolean; canViewConfidential?: boolean; deniedProjectIds?: string[]; memberEmail?: string; google?: boolean; webOrigin?: string } = {}) {
+function createFixture(options: { allowManager?: boolean; canViewConfidential?: boolean; deniedProjectIds?: string[]; memberEmail?: string; membershipReadsBeforeEnd?: number; google?: boolean; webOrigin?: string } = {}) {
+  let membershipReads = 0
   const calls: string[] = []
   const googleConfig = {
     clientId: 'client.apps.googleusercontent.com',
@@ -129,7 +130,11 @@ function createFixture(options: { allowManager?: boolean; canViewConfidential?: 
       },
     }, new GoogleCalendarTimeOffReader(googlePorts)], timeOff),
     getGoogleCalendarConnection: () => new GoogleCalendarConnectionService({ ...googlePorts, timeOff }),
-    readMemberEmail: async () => 'memberEmail' in options ? options.memberEmail : 'member-1@example.com',
+    readMemberEmail: async () => {
+      membershipReads += 1
+      if (options.membershipReadsBeforeEnd !== undefined && membershipReads > options.membershipReadsBeforeEnd) return undefined
+      return 'memberEmail' in options ? options.memberEmail : 'member-1@example.com'
+    },
     readWorkspaceCalendar: async () => ({ timeZone: 'Asia/Tokyo', workingWeekdays: ['monday', 'tuesday'], holidays: ['2026-08-04'] }),
     readWeekStartDay: async () => 0,
     readJson: async (request) => await request.json(),
@@ -461,6 +466,21 @@ describe('createCapacityPlanningRouter', () => {
 
     expect(await response.json()).toEqual({ code: 'WorkspaceMembershipRequired' })
     expect(calls.some((call) => call.startsWith('read:'))).toBe(false)
+  })
+
+  test('does not read or store the new Google Calendar once the membership ends during the connection', async () => {
+    // The first membership read admits the request; access ends before the calendar read.
+    const { calls, router } = createFixture({ google: true, membershipReadsBeforeEnd: 2 })
+    const headers = { Authorization: 'Bearer token' }
+    const started = await router.request('/api/me/calendar-time-off/google/authorization', { method: 'POST', headers })
+    const state = new URL((await started.json()).authorizationUrl).searchParams.get('state') ?? ''
+
+    await router.request('/api/me/calendar-time-off/google/connection', {
+      method: 'POST', headers, body: JSON.stringify({ state, code: 'code-1' }),
+    })
+
+    expect(calls).toContain('exchange:code-1')
+    expect(calls.some((call) => call.startsWith('refresh:'))).toBe(false)
   })
 
   test('connects a member\'s Google Calendar once per started connection and disconnects it', async () => {
