@@ -2,6 +2,7 @@ import { useId, useRef, useState, type ComponentType } from 'react'
 import { Link } from 'react-router'
 import type { Locale, MessageKey } from '../../shared/i18n/i18n'
 import type { ArchiveImpactGateProps } from '../../shared/ui/archive-impact'
+import { ArchiveIcon } from '../../shared/ui/icons'
 import { createProjectTabPath } from '../../shared/routing/paths'
 import {
   isProjectAttentionThreshold,
@@ -242,6 +243,7 @@ type ProjectListItemProps = {
  * @returns The list item.
  */
 function ProjectListItem({ locale, onArchive, row, t }: ProjectListItemProps) {
+  /** Tells whether the row crosses the threshold of the given kind, so its value is shown strongly. */
   const crosses = (kind: ProjectAttentionReason['kind']) => row.reasons.some((reason) => reason.kind === kind)
   const isStrong = row.reasons.some(isProjectAttentionThreshold)
   return (
@@ -280,7 +282,7 @@ function ProjectListItem({ locale, onArchive, row, t }: ProjectListItemProps) {
         <Metric
           label={t('projects.list.metric.update')}
           strong={crosses('update')}
-          value={row.latestUpdateAt ? formatDate(row.latestUpdateAt, locale) : t('projects.list.noUpdate')}
+          value={row.latestUpdateAt ? formatDate(row.latestUpdateAt, locale) : row.updateUnknown ? '—' : t('projects.list.noUpdate')}
         />
       </dl>
       {onArchive ? (
@@ -290,7 +292,7 @@ function ProjectListItem({ locale, onArchive, row, t }: ProjectListItemProps) {
           type="button"
           onClick={() => onArchive(row)}
         >
-          <ArchiveIcon />
+          <ArchiveIcon className="h-5 w-5 fill-none stroke-current [stroke-linecap:round] [stroke-linejoin:round] [stroke-width:1.7]" />
         </button>
       ) : null}
     </li>
@@ -362,18 +364,4 @@ function formatDate(value: string, locale: Locale): string {
   return Number.isFinite(date.getTime())
     ? new Intl.DateTimeFormat(locale, { month: 'numeric', day: 'numeric' }).format(date)
     : '—'
-}
-
-/**
- * Renders the archive icon of a row.
- *
- * @returns A decorative archive box icon.
- */
-function ArchiveIcon() {
-  return (
-    <svg aria-hidden="true" className="h-5 w-5" fill="none" viewBox="0 0 24 24">
-      <path d="M5 8.5h14v10H5z" stroke="currentColor" strokeLinejoin="round" strokeWidth="1.7" />
-      <path d="M4 5h16v3.5H4zM9.5 12h5" stroke="currentColor" strokeLinecap="round" strokeLinejoin="round" strokeWidth="1.7" />
-    </svg>
-  )
 }

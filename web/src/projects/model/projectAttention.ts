@@ -18,13 +18,48 @@ export const PROJECT_ATTENTION_BUDGET_PERCENT = 90
  * signals that raise a Project within its group but are not shown strongly.
  */
 export type ProjectAttentionReason =
-  | { kind: 'delay'; days: number }
-  | { kind: 'budget'; percent: number }
-  | { kind: 'update'; state: Extract<PlanningUpdateState, 'missing' | 'overdue' | 'stale'> }
-  | { kind: 'health'; health: Extract<PlanningHealth, 'at-risk' | 'off-track'> }
-  | { kind: 'overdue'; count: number }
-  | { kind: 'risk'; severity: Extract<ProjectRaidSeverity, 'critical' | 'high'> }
-  | { kind: 'agent-failed'; count: number }
+  | {
+      /** The schedule is late against its baseline. */
+      kind: 'delay'
+      /** Largest delay, in days. */
+      days: number
+    }
+  | {
+      /** The budget is nearly or fully consumed. */
+      kind: 'budget'
+      /** Budget consumed, in whole percent. */
+      percent: number
+    }
+  | {
+      /** The latest update is past due or old. */
+      kind: 'update'
+      /** Freshness of the latest update. */
+      state: Extract<PlanningUpdateState, 'overdue' | 'stale'>
+    }
+  | {
+      /** The latest update reports trouble. */
+      kind: 'health'
+      /** Reported health. */
+      health: Extract<PlanningHealth, 'at-risk' | 'off-track'>
+    }
+  | {
+      /** Open Work Items are past their due date. */
+      kind: 'overdue'
+      /** Number of such Work Items. */
+      count: number
+    }
+  | {
+      /** A severe risk or issue is open. */
+      kind: 'risk'
+      /** Highest open severity. */
+      severity: Extract<ProjectRaidSeverity, 'critical' | 'high'>
+    }
+  | {
+      /** Agent Runs of the Project failed. */
+      kind: 'agent-failed'
+      /** Number of Work Items whose latest run failed. */
+      count: number
+    }
 
 /** Kinds of {@link ProjectAttentionReason} that cross a threshold. */
 const THRESHOLD_KINDS: ReadonlySet<ProjectAttentionReason['kind']> = new Set(['delay', 'budget', 'update'])
@@ -61,6 +96,8 @@ export type ProjectListRow = {
   budgetPercent?: number
   /** Freshness of the latest update. */
   updateState: PlanningUpdateState
+  /** Whether updates could not be read yet, so a missing date means unknown rather than none. */
+  updateUnknown?: boolean
   /** Date of the latest update, when any. */
   latestUpdateAt?: string
   /** Every reason the Project needs attention, thresholds first. */
@@ -91,17 +128,18 @@ export function listProjectAttentionReasons(
   updateState: PlanningUpdateState,
 ): ProjectAttentionReason[] {
   const reasons: ProjectAttentionReason[] = []
-  const delay = row.metrics.schedule.maxDelayDays
+  const delay = row.metrics?.schedule.maxDelayDays
   if (delay !== undefined && delay >= PROJECT_ATTENTION_DELAY_DAYS) reasons.push({ kind: 'delay', days: delay })
   if (row.budgetConsumption !== undefined && row.budgetConsumption >= PROJECT_ATTENTION_BUDGET_PERCENT) {
     reasons.push({ kind: 'budget', percent: row.budgetConsumption })
   }
-  if (updateState === 'missing' || updateState === 'overdue' || updateState === 'stale') {
+  if (updateState === 'overdue' || updateState === 'stale') {
     reasons.push({ kind: 'update', state: updateState })
   }
   if (row.health === 'at-risk' || row.health === 'off-track') reasons.push({ kind: 'health', health: row.health })
-  if (row.metrics.workItems.overdueOpen > 0) reasons.push({ kind: 'overdue', count: row.metrics.workItems.overdueOpen })
-  const severity = row.metrics.raid.highestOpenSeverity
+  const overdueOpen = row.metrics?.workItems.overdueOpen ?? 0
+  if (overdueOpen > 0) reasons.push({ kind: 'overdue', count: overdueOpen })
+  const severity = row.metrics?.raid.highestOpenSeverity
   if (severity === 'critical' || severity === 'high') reasons.push({ kind: 'risk', severity })
   if (row.agentRuns && row.agentRuns.failed > 0) reasons.push({ kind: 'agent-failed', count: row.agentRuns.failed })
   return reasons
@@ -130,7 +168,7 @@ export function createProjectListRows(
     const updateState = target?.updateState ?? 'not-configured'
     const isRunning = row.lifecycleState === 'active' || row.lifecycleState === 'approved'
     const reasons = isRunning ? listProjectAttentionReasons(row, updateState) : []
-    const delay = row.metrics.schedule.maxDelayDays
+    const delay = row.metrics?.schedule.maxDelayDays
     listRows.push({
       key: row.key,
       teamId: row.teamId,
@@ -144,6 +182,7 @@ export function createProjectListRows(
       ...(delay === undefined || delay <= 0 ? {} : { delayDays: delay }),
       ...(row.budgetConsumption === undefined ? {} : { budgetPercent: row.budgetConsumption }),
       updateState,
+      ...(updateTargets === undefined ? { updateUnknown: true } : {}),
       ...(target?.latestUpdate ? { latestUpdateAt: target.latestUpdate.createdAt } : {}),
       reasons,
       group: resolveGroup(row.lifecycleState, reasons),

@@ -27,7 +27,6 @@ function portfolioRow(
     projectId,
     projectName: projectId,
     lifecycleState: 'active',
-    portfolios: [],
     health: 'on-track',
     metrics: {
       projectId,
@@ -95,6 +94,12 @@ describe('listProjectAttentionReasons', () => {
     ])
     expect(reasons.some(isProjectAttentionThreshold)).toBe(false)
   })
+
+  test('leaves out a missing update that is not due yet, and reads a row without metrics', () => {
+    expect(listProjectAttentionReasons(portfolioRow('a'), 'missing')).toEqual([])
+    const { metrics: _metrics, countProgress: _progress, ...withoutMetrics } = portfolioRow('guest')
+    expect(listProjectAttentionReasons(withoutMetrics, 'overdue')).toEqual([{ kind: 'update', state: 'overdue' }])
+  })
 })
 
 describe('createProjectListRows', () => {
@@ -125,6 +130,13 @@ describe('createProjectListRows', () => {
       ['closed', 'closed'],
     ])
     expect(rows.find((row) => row.projectId === 'closed')?.reasons).toEqual([])
+    expect(rows.every((row) => row.updateUnknown === undefined)).toBe(true)
+  })
+
+  test('marks the update unknown while updates are not read', () => {
+    const [row] = createProjectListRows([portfolioRow('a')], undefined)
+    expect(row).toMatchObject({ updateUnknown: true, updateState: 'not-configured' })
+    expect(row?.latestUpdateAt).toBeUndefined()
   })
 
   test('keeps the latest update date and leaves out a delay that is not late', () => {

@@ -94,6 +94,38 @@ describe('createPortfolioDashboardModel', () => {
     expect(partial.rows.map((row) => row.key)).toEqual(['core/alpha'])
   })
 
+  test('rounds budget consumption down so 89.5% stays under the 90% threshold', () => {
+    const rounded = createPortfolioDashboardModel({
+      teams,
+      reads: [{
+        teamId: 'core',
+        agentBoardFailed: false,
+        portfolio: portfolio('core', [metrics('alpha', {
+          budget: { amountMinor: 1_000, currency: 'JPY', periodFrom: '2026-11-01', periodTo: '2026-11-30', actualCostMinor: 895, hasOtherCurrencyCost: false },
+        })]),
+      }],
+    })
+    expect(rounded.rows[0]?.budgetConsumption).toBe(89)
+  })
+
+  test('lists the directory Projects without metrics when the portfolio is denied, as for a guest', () => {
+    const guest = createPortfolioDashboardModel({
+      teams,
+      reads: [{ teamId: 'core', agentBoardFailed: false, error: Object.assign(new Error('denied'), { status: 403, code: 'WorkspaceRoleDenied' }) }],
+    })
+    expect(guest.failedTeamNames).toEqual([])
+    const otherDenial = createPortfolioDashboardModel({
+      teams,
+      reads: [{ teamId: 'core', agentBoardFailed: false, error: Object.assign(new Error('denied'), { status: 403, code: 'EnterprisePermissionDenied' }) }],
+    })
+    expect(otherDenial.rows).toEqual([])
+    expect(otherDenial.failedTeamNames).toEqual(['Core'])
+    expect(guest.rows).toEqual([
+      { key: 'core/alpha', teamId: 'core', teamName: 'Core', projectId: 'alpha', projectName: 'Alpha', lifecycleState: 'active', health: 'unknown' },
+      { key: 'core/beta', teamId: 'core', teamName: 'Core', projectId: 'beta', projectName: 'Beta', lifecycleState: 'on-hold', health: 'unknown' },
+    ])
+  })
+
   test('marks Agent Runs truncated when a Factory board read stops at its bound', () => {
     const truncated = createPortfolioDashboardModel({
       teams,

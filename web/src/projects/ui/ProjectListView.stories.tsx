@@ -1,4 +1,5 @@
 import type { Meta, StoryObj } from '@storybook/react-vite'
+import { useState, type ComponentProps } from 'react'
 import { MemoryRouter } from 'react-router'
 import { expect, fn, userEvent, within } from 'storybook/test'
 import { createTranslator } from '../../shared/i18n/i18n'
@@ -87,9 +88,33 @@ const rows: ProjectListRow[] = [
   },
 ]
 
+/**
+ * Keeps the filter text in story state so typing in the search box filters the rows, while the
+ * `onQueryChange` spy still records every change.
+ *
+ * @param props - List props; `query` is the initial filter text.
+ * @returns The list with controlled filter text.
+ */
+function ProjectListViewHarness(props: ComponentProps<typeof ProjectListView>) {
+  const { onQueryChange } = props
+  const [query, setQuery] = useState(props.query)
+  return (
+    <ProjectListView
+      {...props}
+      onQueryChange={(next) => {
+        setQuery(next)
+        onQueryChange(next)
+      }}
+      query={query}
+    />
+  )
+}
+
+/** Storybook metadata of the Project list, with one row per group and no failures. */
 const meta = {
   title: 'Projects/ProjectListView',
   component: ProjectListView,
+  render: (args) => <ProjectListViewHarness {...args} />,
   decorators: [
     (Story) => (
       <MemoryRouter>
@@ -113,6 +138,7 @@ const meta = {
 
 export default meta
 
+/** A story of the Project list. */
 type Story = StoryObj<typeof meta>
 
 /** Projects that cross a threshold come first and show the crossed values strongly. */
@@ -177,9 +203,22 @@ export const AgentRunsTruncated: Story = {
   },
 }
 
+/** Updates could not be read yet, so a Project without a date shows a dash instead of "none". */
+export const UpdatesUnknown: Story = {
+  args: { rows: rows.filter((row) => row.latestUpdateAt === undefined).map((row) => ({ ...row, updateUnknown: true })) },
+}
+
 /** The filter text matches no Project. */
 export const NoMatch: Story = {
   args: { query: '存在しない' },
+  play: async ({ args, canvasElement }) => {
+    const canvas = within(canvasElement)
+    const search = canvas.getByRole('searchbox')
+    await expect(search).toHaveValue('存在しない')
+    await userEvent.clear(search)
+    await expect(args.onQueryChange).toHaveBeenLastCalledWith('')
+    await expect(canvas.getByRole('link', { name: 'Refero' })).toBeVisible()
+  },
 }
 
 /** The Workspace has no Project yet. */

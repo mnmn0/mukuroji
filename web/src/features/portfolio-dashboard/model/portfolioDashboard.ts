@@ -1,9 +1,9 @@
 import {
   DEFAULT_PROJECT_LIFECYCLE_STATE,
-  derivePortfolioBudgetConsumption,
   derivePortfolioCountProgress,
   type PlanningHealth,
   type PlanningUpdateTargetSummary,
+  type PortfolioProjectBudget,
   type PortfolioProjectMetrics,
   type ProjectLifecycleState,
   type TeamAgentRunBoardResponse,
@@ -75,11 +75,11 @@ export type PortfolioDashboardRow = {
   ownerName?: string
   /** Health reported by the latest Planning update. */
   health: PlanningHealth
-  /** Current metrics. */
-  metrics: PortfolioProjectMetrics
+  /** Current metrics; absent when the reader may read the Project but not the portfolio, as a guest. */
+  metrics?: PortfolioProjectMetrics
   /** Progress by Work Item count, in percent. */
   countProgress?: number
-  /** Budget consumed so far, in percent. */
+  /** Budget consumed so far, in whole percent rounded down so 89.5% never reads as 90%. */
   budgetConsumption?: number
   /** Agent Run counts, when Software factory is on and the board was read. */
   agentRuns?: PortfolioDashboardAgentRuns
@@ -134,6 +134,10 @@ export function createPortfolioDashboardModel(input: PortfolioDashboardModelInpu
     const team = teamsById.get(read.teamId)
     const teamName = team?.name ?? read.teamId
     if (!read.portfolio) {
+      if (isGuestDenied(read.error) && team) {
+        rows.push(...team.projects.map((project) => createDirectoryRow(team, project.id, project.name, project.lifecycleState, project.charter?.owner?.displayName)))
+        continue
+      }
       if (isTooLarge(read.error)) tooLargeTeamNames.push(teamName)
       else failedTeamNames.push(teamName)
       continue
@@ -149,7 +153,7 @@ export function createPortfolioDashboardModel(input: PortfolioDashboardModelInpu
         candidate.target.teamId === read.teamId &&
         candidate.target.projectId === metrics.projectId)
       const countProgress = derivePortfolioCountProgress(metrics.workItems)
-      const budgetConsumption = metrics.budget ? derivePortfolioBudgetConsumption(metrics.budget) : undefined
+      const budgetConsumption = metrics.budget ? floorBudgetConsumption(metrics.budget) : undefined
       const ownerName = directoryProject?.charter?.owner?.displayName
       const agentRuns = read.agentBoard
         ? summarizeProjectOverviewAgentRuns(read.agentBoard, metrics.projectId)
@@ -199,4 +203,56 @@ export function createPortfolioDashboardModel(input: PortfolioDashboardModelInpu
  */
 function isTooLarge(error: unknown) {
   return typeof error === 'object' && error !== null && Reflect.get(error, 'status') === 413
+}
+
+/**
+ * Tells whether a Team read was denied because the reader is a guest, who may read Projects but
+ * not the business data of the portfolio.
+ *
+ * @param error - Read failure.
+ * @returns Whether the server answered 403 with the guest denial code.
+ */
+function isGuestDenied(error: unknown) {
+  return typeof error === 'object' && error !== null &&
+    Reflect.get(error, 'status') === 403 && Reflect.get(error, 'code') === 'WorkspaceRoleDenied'
+}
+
+/**
+ * Builds a row from the directory alone, for a Project the reader may read without its metrics.
+ *
+ * @param team - Directory Team that owns the Project.
+ * @param projectId - Team-local Project ID.
+ * @param projectName - Project name.
+ * @param lifecycleState - Lifecycle state, when the directory has one.
+ * @param ownerName - Accountable Project manager, when the charter names one.
+ * @returns The row without metrics.
+ */
+function createDirectoryRow(
+  team: ProjectDirectoryTeam,
+  projectId: string,
+  projectName: string,
+  lifecycleState: ProjectLifecycleState | undefined,
+  ownerName: string | undefined,
+): PortfolioDashboardRow {
+  return {
+    key: `${team.id}/${projectId}`,
+    teamId: team.id,
+    teamName: team.name,
+    projectId,
+    projectName,
+    lifecycleState: lifecycleState ?? DEFAULT_PROJECT_LIFECYCLE_STATE,
+    ...(ownerName ? { ownerName } : {}),
+    health: 'unknown',
+  }
+}
+
+/**
+ * Derives how much of a budget the recorded cost consumed, rounded down so the shown value and
+ * the 90% threshold agree.
+ *
+ * @param budget - Budget and cost.
+ * @returns A whole percentage, or `undefined` for a zero budget.
+ */
+function floorBudgetConsumption(budget: PortfolioProjectBudget): number | undefined {
+  return budget.amountMinor <= 0 ? undefined : Math.floor((budget.actualCostMinor * 100) / budget.amountMinor)
 }
