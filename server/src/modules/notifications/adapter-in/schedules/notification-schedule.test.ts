@@ -2236,3 +2236,134 @@ describe('budget threshold check failures', () => {
     expect(alerts).toHaveLength(1)
   })
 })
+
+describe('workload overload alerts', () => {
+  test('tells Team managers once a day at 9:00 about a week over capacity, once per member and week', async () => {
+    const reads: string[] = []
+    let overloads = [
+      {
+        teamId: 'core-team',
+        memberKey: 'Dev@Example.com',
+        displayName: 'Dev',
+        weekStart: '2026-11-30',
+        utilizationPercent: 125,
+        managerMemberKeys: ['pm@example.com', 'PM@example.com', 'lead@example.com'],
+      },
+      // Exactly full is not over capacity.
+      { teamId: 'core-team', memberKey: 'full@example.com', weekStart: '2026-11-30', utilizationPercent: 100, managerMemberKeys: ['pm@example.com'] },
+      // Nobody manages this Team, so nobody is told.
+      { teamId: 'lonely-team', memberKey: 'dev@example.com', weekStart: '2026-11-30', utilizationPercent: 150, managerMemberKeys: [] },
+    ]
+    const workloadOverloadReader = {
+      async listOverloads(workspaceId: string, now: Date) {
+        reads.push(`${workspaceId}@${now.toISOString()}`)
+        return overloads
+      },
+    }
+    const run = async (now: string) => {
+      const recording = createRecordingDocumentClient((name, input) => {
+        if (name !== 'ScanCommand') return {}
+        return input.TableName === 'ProjectDirectoryTable'
+          ? { Items: [{ directoryId: 'workspace-1', entryType: 'team', teamId: 'core-team' }] }
+          : { Items: [] }
+      })
+      await runNotificationSchedule(createRunOptions(recording.client, { now: new Date(now), workloadOverloadReader, workspaceAuditPseudonymKey: '0'.repeat(64) }))
+      return recording.commands
+        .filter(({ name }) => name === 'PutCommand')
+        .map(({ input }) => readPutItem(input))
+        .filter((event) => event.eventType === 'workload.overloaded')
+    }
+
+    // 10:00 in Japan checks nothing.
+    expect(await run('2026-12-01T01:00:00.000Z')).toEqual([])
+    expect(reads).toEqual([])
+
+    const alerts = await run('2026-12-01T00:00:00.000Z')
+    expect(reads).toEqual(['workspace-1@2026-12-01T00:00:00.000Z'])
+    expect(alerts.map((alert) => alert.metadata)).toEqual([
+      expect.objectContaining({
+        teamId: 'core-team',
+        deepLink: '/teams/core-team/members',
+        workloadMemberKey: 'dev@example.com',
+        workloadWeekStart: '2026-11-30',
+        workloadUtilizationPercent: 125,
+        notificationMessage: { code: 'workload.overloaded', params: { member: 'Dev', weekStart: '2026-11-30', percent: '125' } },
+        notificationCandidates: [
+          { memberKey: 'lead@example.com', reason: 'workload-overload' },
+          { memberKey: 'pm@example.com', reason: 'workload-overload' },
+        ],
+      }),
+    ])
+    expect(alerts[0]).toMatchObject({ outboxStatus: 'pending', summary: 'Dev is planned at 125% of their working time in the week of 2026-11-30.' })
+    // Audit views and exports show the entity, so it names the member by pseudonym, not by address.
+    expect(alerts[0]?.entity).toMatchObject({ type: 'workload-member-week', id: expect.stringMatching(/^team\/core-team\/workload\/.+\/2026-11-30$/u) })
+    expect(JSON.stringify([alerts[0]?.entity, alerts[0]?.target, alerts[0]?.entityKey])).not.toContain('dev@example.com')
+
+    // The same week stays the same event on later days, even when its percentage changes.
+    overloads = [{ ...overloads[0]!, utilizationPercent: 140 }]
+    const nextDay = await run('2026-12-02T00:00:00.000Z')
+    expect(nextDay.map((alert) => alert.eventId)).toEqual(alerts.map((alert) => alert.eventId))
+    overloads = [{ ...overloads[0]!, weekStart: '2026-12-07' }]
+    const nextWeek = await run('2026-12-03T00:00:00.000Z')
+    expect(nextWeek[0]?.eventId).not.toBe(alerts[0]?.eventId)
+  })
+
+  test('checks the other Workspaces when one fails, then fails the run', async () => {
+    const workloadOverloadReader = {
+      async listOverloads(workspaceId: string) {
+        if (workspaceId === 'workspace-a') throw new Error('capacity row is corrupt')
+        return [{ teamId: 'core-team', memberKey: 'dev@example.com', weekStart: '2026-11-30', utilizationPercent: 120, managerMemberKeys: ['pm@example.com'] }]
+      },
+    }
+    const recording = createRecordingDocumentClient((name, input) => {
+      if (name !== 'ScanCommand') return {}
+      return input.TableName === 'ProjectDirectoryTable'
+        ? {
+            Items: [
+              { directoryId: 'workspace-a', entryType: 'team', teamId: 'core-team' },
+              { directoryId: 'workspace-b', entryType: 'team', teamId: 'core-team' },
+            ],
+          }
+        : { Items: [] }
+    })
+    await expect(runNotificationSchedule(createRunOptions(recording.client, {
+      now: new Date('2026-12-01T00:00:00.000Z'),
+      workloadOverloadReader,
+      workspaceAuditPseudonymKey: '0'.repeat(64),
+    }))).rejects.toThrow('capacity row is corrupt')
+    const alerts = recording.commands
+      .filter(({ name }) => name === 'PutCommand')
+      .map(({ input }) => readPutItem(input))
+      .filter((event) => event.eventType === 'workload.overloaded')
+    expect(alerts.map((alert) => alert.workspaceId ?? alert.directoryId)).toEqual(['workspace-b'])
+    expect(alerts[0]?.metadata).toMatchObject({ notificationMessage: { code: 'workload.overloaded-unnamed' } })
+  })
+
+  test('still tells Team managers when the budget check of the same run fails', async () => {
+    const recording = createRecordingDocumentClient((name, input) => {
+      if (name !== 'ScanCommand') return {}
+      return input.TableName === 'ProjectDirectoryTable'
+        ? { Items: [{ directoryId: 'workspace-1', entryType: 'team', teamId: 'core-team' }] }
+        : { Items: [] }
+    })
+    await expect(runNotificationSchedule(createRunOptions(recording.client, {
+      now: new Date('2026-12-01T00:00:00.000Z'),
+      workspaceAuditPseudonymKey: '0'.repeat(64),
+      budgetThresholdReader: {
+        async listProjectBudgetStatuses() {
+          throw new Error('budget read failed')
+        },
+      },
+      workloadOverloadReader: {
+        async listOverloads() {
+          return [{ teamId: 'core-team', memberKey: 'dev@example.com', weekStart: '2026-11-30', utilizationPercent: 120, managerMemberKeys: ['pm@example.com'] }]
+        },
+      },
+    }))).rejects.toThrow('budget read failed')
+    const alerts = recording.commands
+      .filter(({ name }) => name === 'PutCommand')
+      .map(({ input }) => readPutItem(input))
+      .filter((event) => event.eventType === 'workload.overloaded')
+    expect(alerts).toHaveLength(1)
+  })
+})
