@@ -2861,7 +2861,14 @@ export class TimeTrackingService {
       idempotencyKey: normalizedKey,
       requestFingerprint,
     }
-    const reservation = await this.idempotency.reserveIdempotency(receiptRequest)
+    const reservation = await this.idempotency.reserveIdempotency(receiptRequest).catch((error: unknown) => {
+      // The shared store reports a key reused with another request in its own error type, which
+      // the time tracking routes would answer as unavailable instead of as a conflict.
+      if (!(error instanceof TimeTrackingError) && readErrorCode(error) === 'IdempotencyKeyConflict') {
+        throw new TimeTrackingError(409, 'IdempotencyKeyConflict', 'The Idempotency-Key was already used with another request.')
+      }
+      throw error
+    })
     if (reservation.status === 'replay') {
       const replayed = decode(reservation.response)
       await checkReplay?.(replayed)
@@ -5757,4 +5764,15 @@ function sortRequestValue(value: unknown): unknown {
       .sort(([left], [right]) => left.localeCompare(right))
       .map(([key, child]) => [key, sortRequestValue(child)]),
   )
+}
+
+/**
+ * Reads the `code` of an error from another module without depending on its error type.
+ *
+ * @param error - Thrown value.
+ * @returns The code, or `undefined` when the value has none.
+ */
+function readErrorCode(error: unknown): string | undefined {
+  if (typeof error !== 'object' || error === null || !('code' in error)) return undefined
+  return typeof error.code === 'string' ? error.code : undefined
 }

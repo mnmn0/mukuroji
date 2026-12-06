@@ -1,5 +1,6 @@
 import type { TimeEntryCandidate } from '@mukuroji/contracts'
 import { useCallback, useRef, useState } from 'react'
+import { getMyTimeEntryCandidates } from '../api/timeEntryCandidates'
 import { createWorkItemDayTimeEntry, type SavedTimeEntry } from '../api/timeEntries'
 import { TimeTrackingApiError } from '../api/timeTrackingRequest'
 import { useRefreshTimeTrackingQueries } from './refreshTimeTrackingQueries'
@@ -53,6 +54,38 @@ function isStaleCreationReplay(error: unknown): boolean {
 }
 
 /**
+ * Tells whether the server refused a key because it was used with other minutes.
+ *
+ * @param error - Failure of a candidate request.
+ * @returns True when the key's first request had other minutes.
+ */
+function isReusedKey(error: unknown): boolean {
+  return error instanceof TimeTrackingApiError && error.status === 409 && error.code === 'IdempotencyKeyConflict'
+}
+
+/**
+ * Tells whether the server still offers a candidate. It offers none for a Work Item that already
+ * has time that day, so an offered candidate means the entry an earlier key created is gone and a
+ * new key records no second entry.
+ *
+ * @param accessToken - Bearer token of the signed-in member.
+ * @param timeZone - Timezone the candidates' dates were split in.
+ * @param candidate - Candidate whose key was refused.
+ * @returns Whether a fresh read still offers it.
+ */
+async function isStillOffered(accessToken: string, timeZone: string, candidate: TimeEntryCandidate): Promise<boolean> {
+  // A day on each side covers the candidate's local day in any timezone.
+  const day = Date.parse(`${candidate.date}T00:00:00.000Z`)
+  const dayMilliseconds = 24 * 60 * 60 * 1000
+  const read = await getMyTimeEntryCandidates(accessToken, {
+    from: new Date(day - dayMilliseconds).toISOString(),
+    to: new Date(day + 2 * dayMilliseconds).toISOString(),
+    timeZone,
+  })
+  return read.candidates.some((offered) => offered.id === candidate.id)
+}
+
+/**
  * Records candidates as ordinary draft entries of a date and minutes, one request per candidate
  * and one after another, so the Team's daily checks see each in turn. A failed candidate does not
  * stop the rest.
@@ -79,7 +112,12 @@ export async function confirmTimeEntryCandidates(
         ))
         break
       } catch (error) {
-        if (isStaleCreationReplay(error) && generation < MAX_CANDIDATE_KEY_GENERATIONS) continue
+        if (generation < MAX_CANDIDATE_KEY_GENERATIONS) {
+          if (isStaleCreationReplay(error)) continue
+          // A key first sent with other minutes is refused before the server can tell whether its
+          // entry was deleted, so a fresh read of the candidates decides instead.
+          if (isReusedKey(error) && await isStillOffered(accessToken, timeZone, candidate).catch(() => false)) continue
+        }
         result.failures.push({ candidate, error })
         break
       }
