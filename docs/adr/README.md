@@ -99,7 +99,7 @@
 | [0079](0079-github-app-pull-request-review-inbox.md) | GitHub の pull request は GitHub App の webhook を合図に読み直し、Planning table に snapshot として置いて Team の閲覧権限で見せる | 提案 |
 | [0080](0080-team-grant-request-receipt.md) | Team の管理操作の冪等キーを、Project Directory table の sidecar 受付行で入力に結び付ける | 提案 |
 | [0074](0074-member-display-name-on-member-row.md) | メンバーの表示名を member row に保存し、本人と管理者が version 条件付きの更新で変える。SCIM の member と Cognito の `name` は変えない | 提案 |
-| [0075](0075-workload-time-off-approval-and-row-retention.md) | 要員計画の休暇は承認済みだけを capacity から引き、取消済みと古い row を書き込みのたびに整理する | 提案 |
+| [0075](0075-workload-time-off-approval-and-row-retention.md) | 要員計画の休暇は承認済みだけを capacity から引き、取消済みと古い row を書き込みのたびに整理する | 一部を置き換え済み（0135） |
 | [0076](0076-workspace-wide-time-period-close.md) | Workspace 単位の月の締めは Team ごとの締め row をまとめて作る | 提案 |
 | [0077](0077-time-budget-per-period.md) | 期間ごとの予算は、期間を key に含めた別の予算 row として保存する | 提案 |
 | [0081](0081-notification-web-push-transport.md) | 通知の Web Push を自前の RFC 8291 暗号化と VAPID で送り、Email と同じ配信 queue に push channel を足す | 提案 |
@@ -155,4 +155,5 @@
 | [0132](0132-notification-three-categories.md) | 通知の種類を対応待ち・自分宛て・参考情報の 3 つにし、ミュート中に届ける切り替えも種類で持つ | 提案 |
 | [0133](0133-project-decision-candidates.md) | プロジェクトの決定の候補は、Slack と GitHub の写しから読むたびに選び、見送りは Project ごとの 1 行に残す | 提案 |
 | [0134](0134-time-entry-candidates-and-personal-week.md) | 工数の候補は本人の監査ログから毎回計算して保存せず、個人の「工数と週報」で Team をまたいで確定・提出する | 提案 |
+| [0135](0135-calendar-time-off-replaces-approval.md) | 休暇は申請・承認をやめ、メンバーのカレンダーから読み取ってメンバー単位に持つ | 提案 |
 | [0138](0138-triage-form-submission-team-read.md) | フォームの依頼の回答・やりとり・添付を、Team の受付の読み取り権限で読めるようにする | 提案 |

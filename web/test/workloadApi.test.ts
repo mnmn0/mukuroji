@@ -3,9 +3,7 @@ import {
   createWorkloadAssignment,
   createWorkloadRequest,
   previewWorkloadAssignment,
-  reviewWorkloadTimeOff,
   saveWorkloadProfile,
-  saveWorkloadTimeOff,
   updateWorkloadAssignment,
   updateWorkloadRequest,
 } from '../src/workload/api'
@@ -40,13 +38,6 @@ describe('workload API', () => {
       expectedRevision: 0,
       expectedTeamRevision: 4,
     })
-    await saveWorkloadTimeOff('token', 'team/1', 'member/1', 'time-off/1', {
-      fromDate: '2026-08-10',
-      toDate: '2026-08-10',
-      status: 'approved',
-      expectedRevision: 1,
-      expectedTeamRevision: 5,
-    })
     await createWorkloadRequest('token', 'team/1', {
       title: 'Release support',
       skillIds: ['typescript'],
@@ -79,38 +70,26 @@ describe('workload API', () => {
       expectedRevision: 2,
       expectedTeamRevision: 9,
     })
-    await reviewWorkloadTimeOff('token', 'team/1', 'member/1', 'time-off/1', {
-      status: 'rejected',
-      expectedRevision: 2,
-      expectedTeamRevision: 10,
-    })
 
     expect(requests.map((request) => [request.method, request.url])).toEqual([
       ['PUT', '/api/teams/team%2F1/workload/profiles/member%2F1'],
-      ['PUT', '/api/teams/team%2F1/workload/profiles/member%2F1/time-off/time-off%2F1'],
       ['POST', '/api/teams/team%2F1/workload/requests'],
       ['POST', '/api/teams/team%2F1/workload/assignments'],
       ['PATCH', '/api/teams/team%2F1/workload/assignments/assignment%2F1'],
       ['PATCH', '/api/teams/team%2F1/workload/requests/request%2F1'],
-      ['PATCH', '/api/teams/team%2F1/workload/profiles/member%2F1/time-off/time-off%2F1'],
     ])
-    expect(JSON.parse(requests[6]?.body ?? '{}')).toEqual({
-      status: 'rejected',
-      expectedRevision: 2,
-      expectedTeamRevision: 10,
-    })
-    expect(JSON.parse(requests[5]?.body ?? '{}')).toEqual({
+    expect(JSON.parse(requests[4]?.body ?? '{}')).toEqual({
       status: 'canceled',
       expectedRevision: 2,
       expectedTeamRevision: 9,
     })
-    expect(JSON.parse(requests[4]?.body ?? '{}')).toMatchObject({
+    expect(JSON.parse(requests[3]?.body ?? '{}')).toMatchObject({
       expectedRevision: 1,
       expectedTeamRevision: 8,
     })
   })
 
-  test('rejects a snapshot whose cells lack the pending time-off and tentative totals', async () => {
+  test('rejects a snapshot whose cells lack the tentative totals', async () => {
     installFetchRecorder([], {
       schemaVersion: 1,
       workspaceId: 'workspace-1',
@@ -118,6 +97,7 @@ describe('workload API', () => {
       fromDate: '2026-08-10',
       toDate: '2026-08-10',
       granularity: 'day',
+      weekStartDay: 1,
       members: [{
         memberId: 'member-1',
         skills: [],
@@ -126,7 +106,9 @@ describe('workload API', () => {
           .map((day) => [day, { enabled: true, minutes: 480 }])),
         holidays: [],
         profileRevision: 1,
-        timeOff: [{ id: 'pto-1', fromDate: '2026-08-10', toDate: '2026-08-10', status: 'planned', revision: 1 }],
+        tentativeAssignmentCells: {},
+        absences: [{ fromDate: '2026-08-10', toDate: '2026-08-10', minutes: 480, days: [{ date: '2026-08-10', minutes: 480 }] }],
+        timeOff: [{ date: '2026-08-10', minutes: 480 }],
         cells: [{
           fromDate: '2026-08-10', toDate: '2026-08-10', label: '2026-08-10', capacityMinutes: 480,
           allocatedMinutes: 0, plannedEffortMinutes: 0, actualMinutes: 0, remainingEffortMinutes: 0,
@@ -143,6 +125,7 @@ describe('workload API', () => {
       assignments: [],
       redactedAssignmentCount: 0,
       redactedRequestCount: 0,
+      unassignedRequestCells: {},
       revision: 1,
       generatedAt: '2026-08-02T00:00:00.000Z',
     })
@@ -168,11 +151,13 @@ describe('workload API', () => {
       fromDate: '2026-08-10',
       toDate: '2026-08-10',
       granularity: 'day',
+      weekStartDay: 1,
       members: [],
       requests: [],
       assignments: [],
       redactedAssignmentCount: 0,
       redactedRequestCount: 0,
+      unassignedRequestCells: {},
       revision: 1,
       generatedAt: '2026-08-02T00:00:00.000Z',
     })

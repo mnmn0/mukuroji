@@ -1736,6 +1736,15 @@ describe('DynamoDbTriageClient queue indexes', () => {
   })
 
   test('orders queue keys by promised deadline, then undated open entries, then recent decisions', () => {
+    /**
+     * Builds an entry that still waits for a decision.
+     *
+     * @param id - Entry ID.
+     * @param state - Undecided state of the entry.
+     * @param dueAt - Promised deadline; omitted for an entry without SLA.
+     * @param receivedAt - When the request arrived.
+     * @returns The entry to derive a queue key from.
+     */
     const open = (id: string, state: TriageEntry['state'], dueAt?: string, receivedAt = NOW) => {
       const entry = { ...createEntry(), id, state, receivedAt }
       if (dueAt) {
@@ -1745,6 +1754,13 @@ describe('DynamoDbTriageClient queue indexes', () => {
       }
       return entry
     }
+    /**
+     * Builds a declined entry whose order depends on its latest activity.
+     *
+     * @param id - Entry ID.
+     * @param lastActivityAt - Time of the latest activity.
+     * @returns The entry to derive a queue key from.
+     */
     const decided = (id: string, lastActivityAt: string) => ({
       ...createEntry(),
       id,
@@ -1771,6 +1787,37 @@ describe('DynamoDbTriageClient queue indexes', () => {
       'undated-new',
       'declined-new',
       'declined-old',
+    ])
+
+    const wideRange = [
+      decided('a-1960', '1960-01-01T00:00:00.000Z'),
+      decided('z-1950', '1950-01-01T00:00:00.000Z'),
+      decided('a-2300', '2300-01-01T00:00:00.000Z'),
+      decided('z-2301', '2301-01-01T00:00:00.000Z'),
+      decided('recent', '2026-08-08T00:00:00.000Z'),
+    ]
+    const keys = wideRange.map(createTriageQueueKey)
+    expect(keys.every((key) => /^2#\d{17}#/.test(key))).toBe(true)
+    expect([...wideRange]
+      .sort((left, right) => createTriageQueueKey(left).localeCompare(createTriageQueueKey(right)))
+      .map(({ id }) => id)).toEqual(['z-2301', 'a-2300', 'recent', 'a-1960', 'z-1950'])
+
+    const expandedYears = [
+      open('due-10000', 'pending', '+010000-01-01T00:00:00.000Z'),
+      open('due-9999', 'pending', '9999-12-31T00:00:00.000Z'),
+      open('due-1960', 'pending', '1960-01-01T00:00:00.000Z'),
+      open('received-10000', 'pending', undefined, '+010000-01-01T00:00:00.000Z'),
+      open('received-9999', 'pending', undefined, '9999-12-31T00:00:00.000Z'),
+    ]
+    expect(expandedYears.map(createTriageQueueKey).every((key) => /^[01]#\d{17}#/.test(key))).toBe(true)
+    expect([...expandedYears]
+      .sort((left, right) => createTriageQueueKey(left).localeCompare(createTriageQueueKey(right)))
+      .map(({ id }) => id)).toEqual([
+      'due-1960',
+      'due-9999',
+      'due-10000',
+      'received-9999',
+      'received-10000',
     ])
   })
 

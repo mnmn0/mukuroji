@@ -180,7 +180,7 @@ export const documentRecordFixture: DocumentRecord = {
       provider: 'mukuroji',
       title: 'Launch readiness review',
       type: 'embed',
-      url: '/projects/refero/issues?teamId=core-team&issueId=launch-review',
+      url: '/projects/refero/plan?teamId=core-team&issueId=launch-review',
     },
     {
       format: 'text',

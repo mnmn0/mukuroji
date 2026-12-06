@@ -28,12 +28,14 @@ import { WorkItemKeyPrefixPanelContainer } from '../../work-items/ui/WorkItemKey
 import { WorkspaceAccessPanelContainer } from '../../workspace/ui/WorkspaceAccessPanel'
 import { WorkspaceRouteContent } from '../../workspace/ui/WorkspaceRoute'
 import { useWorkspaceRouteContext } from '../../workspace/ui/WorkspaceRouteProvider'
-import { resolveSettingsSection } from '../../workspace/model/settingsSections'
+import { settingsPanelAnchorId, type SettingsPanelId, type SettingsSectionId } from '../../workspace/model/settingsSections'
 import { EnterpriseSecuritySettingsLink } from '../../workspace/ui/EnterpriseSecuritySettingsLink'
-import { SettingsSectionNav, type SettingsPanelLink } from '../../workspace/ui/SettingsSectionNav'
+import { SettingsGroupSection, SettingsSectionNav, type SettingsGroup } from '../../workspace/ui/SettingsSectionNav'
 import { MemberProfileSectionContainer } from '../../workspace/ui/MemberProfileSection'
 import { SlackIngestPanelContainer } from '../../features/slack-ingest/ui/SlackIngestPanelContainer'
 import { SettingsPanelAnchor } from '../../workspace/ui/SettingsPanelAnchor'
+import { useRevalidateAutomationManagement } from '../../automation/mutations/useRevalidateAutomationManagement'
+import { useAutomationManagementScopes } from '../../automation/queries/useAutomationManagementScopes'
 import { useSettingsPanelScroll } from '../../workspace/ui/useSettingsPanelScroll'
 import { WorkspaceSettingsView } from '../../workspace/ui/WorkspaceSettingsView'
 import { TenantAdministrationPanelContainer } from '../../workspace/ui/TenantAdministrationPanel'
@@ -41,43 +43,58 @@ import { WorkCalendarPanelContainer } from '../../workspace/ui/WorkCalendarPanel
 import { WorkspaceWorkCalendarAdjustment } from '../../workspace/ui/WorkspaceWorkCalendarAdjustment'
 
 /**
- * Renders the settings routes: `/settings` and `/settings/personal` for personal settings,
- * `/settings/workspace` for Workspace administration, and `/settings/team` for Team settings.
+ * Renders the one settings page (`/settings`): personal, Team, and Workspace administration
+ * settings in that order, with in-page links to every panel. Groups the member can only read are
+ * marked as read only.
  *
- * @returns Settings content for the area in the URL, inside the shared Workspace shell.
+ * @returns Every settings group, inside the shared Workspace shell.
  */
 export function SettingsPage() {
   const workspace = useWorkspaceRouteContext()
   const location = useLocation()
   const [searchParams] = useSearchParams()
-  const section = resolveSettingsSection(location.pathname, location.search)
   const t = useMemo(() => createTranslator(workspace.locale), [workspace.locale])
+  // Automation snapshots statuses, fields and configuration revisions, and both stay on this page.
+  const revalidateAutomationManagement = useRevalidateAutomationManagement()
   const appInstall = useAppInstallPrompt()
   const badgePermission = useAppBadgePermission()
   const [installOutcome, setInstallOutcome] = useState<'accepted' | 'dismissed' | 'failed'>()
-  useSettingsPanelScroll(location.hash, location.key)
   const developerPlatformInitialSection =
     searchParams.get('developerSection') === 'connectors'
       ? 'connectors'
       : undefined
+  // The Developer Platform deep link (returned by the server after connector OAuth) has no
+  // fragment, so it scrolls to its panel on the long page.
+  useSettingsPanelScroll(
+    location.hash || (searchParams.has('developerSection') ? `#${settingsPanelAnchorId('developer-platform')}` : ''),
+    location.key,
+  )
+  // Team Automation can be delegated per Team, so a delegated manager can change part of the Team group.
+  const automationScopes = useAutomationManagementScopes(workspace.accessToken)
+  const groups = listSettingsGroups({
+    accessToken: Boolean(workspace.accessToken),
+    aiAssistance: aiAssistanceUiEnabled,
+    auditLog: workspace.canReadAuditLog || workspace.canExportAuditLog,
+    workspaceConfiguration: workspace.canManageWorkspaceConfiguration,
+    softwareFactory: workspace.softwareFactoryEnabled,
+    teamConfiguration: workspace.canMutateTeamConfiguration,
+    teamManagement: workspace.canManageTeams,
+    // Unknown until the scopes are read; a failed read is not taken as having none.
+    teamAutomationManagement: automationScopes.data
+      ? automationScopes.data.workspace || automationScopes.data.teamIds.length > 0
+      : undefined,
+    workspaceTimePeriods: workspace.canManageWorkspaceTimePeriods,
+  })
+  const personalGroup = findSettingsGroup(groups, 'personal')
+  const teamGroup = groups.find((group) => group.section === 'team')
+  const workspaceGroup = findSettingsGroup(groups, 'workspace')
 
   return (
     <WorkspaceRouteContent>
-      <div className="grid gap-5 px-[clamp(20px,3vw,34px)] py-5">
-        <SettingsSectionNav
-          current={section}
-          panels={listSettingsPanels(section, {
-            accessToken: Boolean(workspace.accessToken),
-            aiAssistance: aiAssistanceUiEnabled,
-            auditLog: workspace.canReadAuditLog || workspace.canExportAuditLog,
-            workspaceConfiguration: workspace.canManageWorkspaceConfiguration,
-            softwareFactory: workspace.softwareFactoryEnabled,
-            teamManagement: workspace.canManageTeams,
-            workspaceTimePeriods: workspace.canManageWorkspaceTimePeriods,
-          })}
-          t={t}
-        />
-        {section === 'personal' ? (
+      <div className="grid gap-6 px-[clamp(20px,3vw,34px)] py-5 min-[1280px]:grid-cols-[220px_minmax(0,1fr)]">
+        <SettingsSectionNav groups={groups} t={t} />
+        <div className="grid min-w-0 gap-10">
+        <SettingsGroupSection group={personalGroup} t={t}>
           <WorkspaceSettingsView
             accountSections={workspace.accessToken ? (
               <>
@@ -176,9 +193,61 @@ export function SettingsPage() {
             t={t}
             userLabel={workspace.userLabel}
           />
+        </SettingsGroupSection>
+        {teamGroup && workspace.accessToken ? (
+          <SettingsGroupSection group={teamGroup} t={t}>
+            {workspace.canManageTeams ? (
+              <SettingsPanelAnchor panel="team-profile">
+                <TeamProfilePanelContainer accessToken={workspace.accessToken} locale={workspace.locale} />
+              </SettingsPanelAnchor>
+            ) : null}
+            <SettingsPanelAnchor panel="work-item-configuration">
+              <WorkItemConfigurationPanelContainer
+                accessToken={workspace.accessToken}
+                canManageWorkspaceConfiguration={
+                  workspace.canManageWorkspaceConfiguration
+                }
+                canMutateTeamConfiguration={workspace.canMutateTeamConfiguration}
+                locale={workspace.locale}
+                onSaved={() => { void revalidateAutomationManagement() }}
+                teams={workspace.teams}
+              />
+            </SettingsPanelAnchor>
+            <SettingsPanelAnchor panel="work-calendar">
+              <WorkCalendarPanelContainer
+                accessToken={workspace.accessToken}
+                locale={workspace.locale}
+                teams={workspace.teams}
+              />
+            </SettingsPanelAnchor>
+            <SettingsPanelAnchor panel="work-item-key-prefix">
+              <WorkItemKeyPrefixPanelContainer
+                accessToken={workspace.accessToken}
+                locale={workspace.locale}
+                teams={workspace.teams}
+              />
+            </SettingsPanelAnchor>
+            <SettingsPanelAnchor panel="team-automation">
+              <TeamAutomationPanelContainer
+                accessToken={workspace.accessToken}
+                locale={workspace.locale}
+                teams={workspace.teams}
+              />
+            </SettingsPanelAnchor>
+            {workspace.softwareFactoryEnabled ? (
+              <SettingsPanelAnchor panel="agent-settings">
+                <AgentSettingsPanelContainer
+                  accessToken={workspace.accessToken}
+                  canManageWorkspaceConfiguration={workspace.canManageWorkspaceConfiguration}
+                  canMutateTeamConfiguration={workspace.canMutateTeamConfiguration}
+                  locale={workspace.locale}
+                  teams={workspace.teams}
+                />
+              </SettingsPanelAnchor>
+            ) : null}
+          </SettingsGroupSection>
         ) : null}
-        {section === 'workspace' ? (
-          <>
+        <SettingsGroupSection group={workspaceGroup} t={t}>
             <SettingsPanelAnchor panel="enterprise-security">
               <EnterpriseSecuritySettingsLink t={t} />
             </SettingsPanelAnchor>
@@ -274,60 +343,8 @@ export function SettingsPage() {
                 ) : null}
               </>
             ) : null}
-          </>
-        ) : null}
-        {section === 'team' && workspace.accessToken ? (
-          <>
-            {workspace.canManageTeams ? (
-              <SettingsPanelAnchor panel="team-profile">
-                <TeamProfilePanelContainer accessToken={workspace.accessToken} locale={workspace.locale} />
-              </SettingsPanelAnchor>
-            ) : null}
-            <SettingsPanelAnchor panel="work-item-configuration">
-              <WorkItemConfigurationPanelContainer
-                accessToken={workspace.accessToken}
-                canManageWorkspaceConfiguration={
-                  workspace.canManageWorkspaceConfiguration
-                }
-                canMutateTeamConfiguration={workspace.canMutateTeamConfiguration}
-                locale={workspace.locale}
-                teams={workspace.teams}
-              />
-            </SettingsPanelAnchor>
-            <SettingsPanelAnchor panel="work-calendar">
-              <WorkCalendarPanelContainer
-                accessToken={workspace.accessToken}
-                locale={workspace.locale}
-                teams={workspace.teams}
-              />
-            </SettingsPanelAnchor>
-            <SettingsPanelAnchor panel="work-item-key-prefix">
-              <WorkItemKeyPrefixPanelContainer
-                accessToken={workspace.accessToken}
-                locale={workspace.locale}
-                teams={workspace.teams}
-              />
-            </SettingsPanelAnchor>
-            <SettingsPanelAnchor panel="team-automation">
-              <TeamAutomationPanelContainer
-                accessToken={workspace.accessToken}
-                locale={workspace.locale}
-                teams={workspace.teams}
-              />
-            </SettingsPanelAnchor>
-            {workspace.softwareFactoryEnabled ? (
-              <SettingsPanelAnchor panel="agent-settings">
-                <AgentSettingsPanelContainer
-                  accessToken={workspace.accessToken}
-                  canManageWorkspaceConfiguration={workspace.canManageWorkspaceConfiguration}
-                  canMutateTeamConfiguration={workspace.canMutateTeamConfiguration}
-                  locale={workspace.locale}
-                  teams={workspace.teams}
-                />
-              </SettingsPanelAnchor>
-            ) : null}
-          </>
-        ) : null}
+        </SettingsGroupSection>
+        </div>
       </div>
     </WorkspaceRouteContent>
   )
@@ -345,55 +362,98 @@ type SettingsPanelAvailability = {
   workspaceConfiguration: boolean
   /** Whether the Software factory is enabled. */
   softwareFactory: boolean
-  /** Whether the member manages Teams, which shows the Team profile panel. */
+  /** Whether the member changes Team Work Item and Agent settings, which any non-guest member can. */
+  teamConfiguration: boolean
+  /** Whether the member manages Teams, which shows the Team profile panel and makes the Team group editable. */
   teamManagement: boolean
+  /**
+   * Whether the member changes Automation for at least one Team, which also makes the Team group
+   * editable; undefined while that is not known, when the group is not marked read only.
+   */
+  teamAutomationManagement: boolean | undefined
   /** Whether the member closes months for every Team. */
   workspaceTimePeriods: boolean
 }
 
 /**
- * Lists the panels shown in a settings area, in page order, for the in-page links.
+ * Lists the groups of the settings page with the panels each shows, in page order.
  *
- * @param section - Settings area on the page.
- * @param available - Which conditional panels are shown.
- * @returns Links to the panels on the page.
+ * The Team group needs a signed-in member and is left out otherwise. A group is read only when
+ * the member can change none of its settings.
+ *
+ * @param available - Which conditional panels are shown and what the member can change.
+ * @returns The groups on the page.
  */
-function listSettingsPanels(
-  section: ReturnType<typeof resolveSettingsSection>,
-  available: SettingsPanelAvailability,
-): SettingsPanelLink[] {
+function listSettingsGroups(available: SettingsPanelAvailability): SettingsGroup[] {
   const signedIn = available.accessToken
-  const panels: Array<SettingsPanelLink['panel'] | false> = section === 'personal'
-    ? [
-        'profile',
-        'display',
-        // The install card hides itself where the browser cannot install the app, so it is not linked.
-        signedIn && 'notifications',
-        signedIn && 'account-security',
-        signedIn && 'github',
-        signedIn && available.aiAssistance && 'ai-assistance',
-        'agent-connection',
-      ]
-    : section === 'workspace'
-      ? [
-          'enterprise-security',
-          signedIn && 'members',
-          signedIn && available.workspaceConfiguration && 'tenant',
-          signedIn && available.workspaceConfiguration && 'directory',
-          signedIn && available.workspaceTimePeriods && 'time-periods',
-          signedIn && 'developer-platform',
-          signedIn && available.workspaceConfiguration && 'slack-ingest',
-          signedIn && available.workspaceConfiguration && 'github-repositories',
-          signedIn && 'automation',
-          signedIn && available.auditLog && 'audit-log',
-        ]
-      : [
-          signedIn && available.teamManagement && 'team-profile',
-          signedIn && 'work-item-configuration',
-          signedIn && 'work-calendar',
-          signedIn && 'work-item-key-prefix',
-          signedIn && 'team-automation',
-          signedIn && available.softwareFactory && 'agent-settings',
-        ]
-  return panels.filter((panel) => panel !== false).map((panel) => ({ panel, section }))
+  /**
+   * Drops the panels that are not available.
+   *
+   * @param panels - Panels, with `false` for those left out.
+   * @returns The available panels in order.
+   */
+  const keep = (panels: Array<SettingsPanelId | false>) => panels.filter((panel) => panel !== false)
+  const groups: SettingsGroup[] = [{
+    section: 'personal',
+    readOnly: false,
+    panels: keep([
+      'profile',
+      'display',
+      // The install card hides itself where the browser cannot install the app, so it is not linked.
+      signedIn && 'notifications',
+      signedIn && 'account-security',
+      signedIn && 'github',
+      signedIn && available.aiAssistance && 'ai-assistance',
+      'agent-connection',
+    ]),
+  }]
+  if (signedIn) {
+    groups.push({
+      section: 'team',
+      // Members who write Work Items change Team Work Item and Agent settings; Team managers and
+      // delegated Team Automation managers change the rest.
+      readOnly: !available.teamConfiguration && !available.teamManagement &&
+        available.teamAutomationManagement === false,
+      panels: keep([
+        available.teamManagement && 'team-profile',
+        'work-item-configuration',
+        'work-calendar',
+        'work-item-key-prefix',
+        'team-automation',
+        available.softwareFactory && 'agent-settings',
+      ]),
+    })
+  }
+  groups.push({
+    section: 'workspace',
+    // Month-end close can be granted on its own, so it alone makes the group editable.
+    readOnly: !available.workspaceConfiguration && !available.workspaceTimePeriods,
+    panels: keep([
+      'enterprise-security',
+      signedIn && 'members',
+      signedIn && available.workspaceConfiguration && 'tenant',
+      signedIn && available.workspaceConfiguration && 'directory',
+      signedIn && available.workspaceTimePeriods && 'time-periods',
+      signedIn && 'developer-platform',
+      signedIn && available.workspaceConfiguration && 'slack-ingest',
+      signedIn && available.workspaceConfiguration && 'github-repositories',
+      signedIn && 'automation',
+      signedIn && available.auditLog && 'audit-log',
+    ]),
+  })
+  return groups
+}
+
+/**
+ * Finds a group that {@link listSettingsGroups} always lists.
+ *
+ * @param groups - Groups on the page.
+ * @param section - Group to find.
+ * @returns The group.
+ * @throws Error when the group is missing, which would be a bug in {@link listSettingsGroups}.
+ */
+function findSettingsGroup(groups: readonly SettingsGroup[], section: SettingsSectionId): SettingsGroup {
+  const group = groups.find((item) => item.section === section)
+  if (!group) throw new Error(`Settings group ${section} is missing.`)
+  return group
 }

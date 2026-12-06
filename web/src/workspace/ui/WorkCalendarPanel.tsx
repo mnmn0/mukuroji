@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useId, useState } from 'react'
 import {
   WORKSPACE_CALENDAR_WEEKDAYS,
   WORK_CALENDAR_ADJUSTMENTS,
@@ -14,6 +14,7 @@ import {
   canAddWorkCalendarHoliday,
   removeWorkCalendarHoliday,
   setWorkCalendarWeekday,
+  setWorkCalendarWeekdayInheritance,
   type WorkCalendarDraft,
   type WorkCalendarPublicHolidayChoice,
 } from '../model/workCalendarDraft'
@@ -70,6 +71,11 @@ export type WorkCalendarPanelProps = {
   result: WorkCalendarChangeResult | undefined
   /** Whether a preview or save is running. */
   isBusy: boolean
+  /**
+   * Whether the loaded calendar may be out of date, because it is being read again or the last read
+   * failed; editing, previewing, and saving wait until it is current.
+   */
+  isStale?: boolean
   /** Translator. */
   t: (key: MessageKey) => string
   /** Picks another calendar. */
@@ -92,9 +98,9 @@ export type WorkCalendarPanelProps = {
  * @returns The calendar panel.
  */
 export function WorkCalendarPanel(props: WorkCalendarPanelProps) {
-  const { calendar, draft, impact, isBusy, result, t } = props
+  const { calendar, draft, impact, isBusy, isStale = false, result, t } = props
   const [holidayDraft, setHolidayDraft] = useState('')
-  const readOnly = !calendar?.canManage || isBusy
+  const readOnly = !calendar?.canManage || isBusy || isStale
 
   /** Adds the drafted day off and clears the input. */
   function addHoliday() {
@@ -151,7 +157,11 @@ export function WorkCalendarPanel(props: WorkCalendarPanelProps) {
                 checked={draft.inheritWorkingWeekdays}
                 data-testid="work-calendar-inherit-weekdays"
                 disabled={readOnly}
-                onChange={(event) => props.onDraftChange({ ...draft, inheritWorkingWeekdays: event.target.checked })}
+                onChange={(event) => props.onDraftChange(setWorkCalendarWeekdayInheritance(
+                  draft,
+                  event.target.checked,
+                  calendar.inheritedPolicy.workingWeekdays,
+                ))}
                 type="checkbox"
               />
               {t('workspace.workCalendar.inheritWeekdays')}
@@ -262,7 +272,7 @@ export function WorkCalendarPanel(props: WorkCalendarPanelProps) {
               <button
                 className="workbench-button-secondary"
                 data-testid="work-calendar-preview"
-                disabled={isBusy}
+                disabled={isBusy || isStale}
                 onClick={props.onPreview}
                 type="button"
               >
@@ -271,7 +281,7 @@ export function WorkCalendarPanel(props: WorkCalendarPanelProps) {
               <button
                 className="workbench-button-primary"
                 data-testid="work-calendar-save"
-                disabled={isBusy || !impact}
+                disabled={isBusy || isStale || !impact}
                 onClick={props.onSave}
                 type="button"
               >
@@ -306,6 +316,8 @@ export type WorkCalendarAdjustmentFieldsProps = {
  * @returns The radio group.
  */
 export function WorkCalendarAdjustmentFields({ adjustment, disabled, onChange, t }: WorkCalendarAdjustmentFieldsProps) {
+  // Team and Workspace calendars can share one settings page, so each group needs its own name.
+  const radioName = useId()
   return (
     <fieldset className="grid gap-1">
       <legend className="text-sm font-semibold text-[var(--workbench-text)]">{t('workspace.workCalendar.adjustment')}</legend>
@@ -315,7 +327,7 @@ export function WorkCalendarAdjustmentFields({ adjustment, disabled, onChange, t
             checked={adjustment === choice}
             data-testid={`work-calendar-adjustment-${choice}`}
             disabled={disabled}
-            name="work-calendar-adjustment"
+            name={radioName}
             onChange={() => onChange(choice)}
             type="radio"
           />

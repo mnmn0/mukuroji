@@ -1,6 +1,10 @@
 import type { Locale, MessageKey } from '../../shared/i18n/i18n'
 import type { WorkspaceMember } from '../../workspace/api'
 import type { WorkItemRelationActivityEndpoint } from '@mukuroji/contracts'
+import { formatMinutes } from '../../features/time-tracking/model/timePeriod'
+import { readAgentRunDisplayState } from '../../work-items/model/agentRunDisplay'
+import { createWorkItemAgentRunsLabels } from '../../work-items/ui/agentRunLabels'
+import type { WorkItemTimelineDecision, WorkItemTimelineRun, WorkItemTimelineTime } from '../model/workItemTimeline'
 import type { TeamIssueActivityEvent } from '../api'
 import type { IssueActivityGroup } from '../model/activityGroups'
 import { createActivityAnchorId } from '../model/activityAnchor'
@@ -113,6 +117,139 @@ export function IssueActivityGroupRow({ group, locale, members, onPromote, t }: 
       t={t}
     />
   )
+}
+
+/** Props of {@link WorkItemTimelineRecordRow}. */
+export type WorkItemTimelineRecordRowProps = {
+  /** Curated item, Agent Run moment, or time entry to show. */
+  record: WorkItemTimelineDecision | WorkItemTimelineRun | WorkItemTimelineTime
+  /** Locale used for timestamps and run states. */
+  locale: Locale
+  /** Workspace members used to resolve who recorded time. */
+  members: WorkspaceMember[]
+  /** Opens a curated item in the Decisions tab; absent hides the action. */
+  onOpenDecision?: (itemId: string) => void
+  /** Collaboration translator. */
+  t: (key: MessageKey) => string
+}
+
+/**
+ * Renders one curated item, Agent Run start or end, or time entry on the Work Item timeline.
+ *
+ * Agent rows carry the agent color, so they stand apart from what people did.
+ *
+ * @param props - Record and actions.
+ * @returns One list item.
+ */
+export function WorkItemTimelineRecordRow({ locale, members, onOpenDecision, record, t }: WorkItemTimelineRecordRowProps) {
+  const content = describeTimelineRecord(record, locale, members, t)
+  return (
+    <li
+      className="grid min-w-0 grid-cols-[auto_minmax(0,1fr)_auto] items-start gap-3 py-3 text-sm"
+      data-record-kind={record.kind}
+    >
+      <span
+        aria-hidden="true"
+        className={`mt-1.5 h-2.5 w-2.5 rounded-full ${record.kind === 'run'
+          ? 'bg-[var(--workbench-agent)]'
+          : 'border-2 border-[var(--workbench-muted-soft)] bg-surface'}`}
+      />
+      <div className="min-w-0">
+        <p className="font-medium leading-5 text-[var(--workbench-text)]">{content.label}</p>
+        {content.detail ? (
+          <p className="mt-0.5 text-xs leading-5 text-[var(--workbench-muted)] [overflow-wrap:anywhere]">{content.detail}</p>
+        ) : null}
+        <time
+          className="mt-1 block text-[0.68rem] text-[var(--workbench-muted-soft)]"
+          dateTime={content.at}
+          title={formatActivityDate(content.at, locale, true)}
+        >
+          {content.workDate ? formatActivityDay(content.workDate, locale) : formatActivityDate(content.at, locale, false)}
+        </time>
+      </div>
+      {record.kind === 'decision' && onOpenDecision ? (
+        <button
+          aria-label={t('collaboration.timeline.openDecisionLabel').replace('{title}', record.item.title)}
+          className="min-h-[44px] whitespace-nowrap px-1 text-xs font-semibold text-[var(--workbench-primary-text)]"
+          onClick={() => onOpenDecision(record.item.id)}
+          type="button"
+        >
+          {t('collaboration.timeline.openDecision')}
+        </button>
+      ) : null}
+    </li>
+  )
+}
+
+/** Text of one timeline record. */
+type TimelineRecordContent = {
+  /** Sentence naming who did what. */
+  label: string
+  /** Title, note, or other detail under the sentence. */
+  detail?: string
+  /** Time the row is placed at. */
+  at: string
+  /** Start of the work day, for time recorded as a duration, whose times of day carry no meaning. */
+  workDate?: string
+}
+
+/**
+ * Describes one timeline record in words.
+ *
+ * @param record - Record to describe.
+ * @param locale - Display locale.
+ * @param members - Workspace members used to resolve who recorded time.
+ * @param t - Collaboration translator.
+ * @returns Sentence, detail, and placement time.
+ */
+function describeTimelineRecord(
+  record: WorkItemTimelineDecision | WorkItemTimelineRun | WorkItemTimelineTime,
+  locale: Locale,
+  members: WorkspaceMember[],
+  t: (key: MessageKey) => string,
+): TimelineRecordContent {
+  switch (record.kind) {
+    case 'decision':
+      return {
+        label: t('collaboration.timeline.decisionCreated')
+          .replace('{actor}', record.item.createdBy.displayName)
+          .replace('{kind}', t(`collaboration.decisions.kind.${record.item.kind}`)),
+        detail: record.item.title,
+        at: record.item.createdAt,
+      }
+    case 'run': {
+      const labels = createWorkItemAgentRunsLabels(locale)
+      if (record.phase === 'started' || !record.run.finishedAt) {
+        return {
+          label: t('collaboration.timeline.runStarted').replace('{agent}', record.run.agentName),
+          at: record.run.startedAt,
+        }
+      }
+      return {
+        label: t('collaboration.timeline.runFinished')
+          .replace('{agent}', record.run.agentName)
+          .replace('{state}', labels.states[readAgentRunDisplayState(record.run)]),
+        at: record.run.finishedAt,
+      }
+    }
+    case 'time': {
+      const { entry } = record
+      const member = formatMemberName(
+        members.find((candidate) => candidate.memberKey === entry.userId || candidate.id === entry.userId || candidate.email === entry.userId),
+        entry.userId,
+      )
+      const detail = entry.description?.trim()
+      return {
+        label: t('collaboration.timeline.timeRecorded')
+          .replace('{member}', member)
+          .replace('{duration}', formatMinutes(entry.durationMinutes)),
+        ...(detail ? { detail } : {}),
+        // A full-day duration ends at the next midnight, so it sits and reads at the start of its day.
+        at: entry.durationOnly ? entry.startAt : entry.endAt,
+        ...(entry.durationOnly ? { workDate: entry.startAt } : {}),
+      }
+    }
+  }
 }
 
 /**
@@ -397,6 +534,19 @@ function formatActivityDate(
     locale === 'ja' ? 'ja-JP' : 'en-US',
     options,
   ).format(date)
+}
+
+/**
+ * Formats the date of a timestamp without its time, for time recorded as a duration.
+ *
+ * @param value - ISO timestamp.
+ * @param locale - Application locale.
+ * @returns Localized date.
+ */
+function formatActivityDay(value: string, locale: Locale): string {
+  const date = new Date(value)
+  if (Number.isNaN(date.getTime())) return value
+  return new Intl.DateTimeFormat(locale === 'ja' ? 'ja-JP' : 'en-US', { day: 'numeric', month: 'short' }).format(date)
 }
 
 /**

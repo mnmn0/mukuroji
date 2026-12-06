@@ -494,7 +494,7 @@ export function TriageEntryDetail({
         </div>
       </div>
 
-      <div className={`grid gap-6 p-5 max-[860px]:p-4 ${hasAnyDecision(entry) ? 'max-[860px]:pb-36' : ''}`}>
+      <div className="grid gap-6 p-5 max-[860px]:p-4 max-[860px]:pb-36">
         <p aria-live="polite" className="sr-only" role="status">
           {actionAnnouncement}
         </p>

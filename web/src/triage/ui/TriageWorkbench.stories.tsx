@@ -10,6 +10,7 @@ import { useState } from 'react'
 import { expect, fn, userEvent, within } from 'storybook/test'
 import type { AiAssistanceController } from '../../features/ai-assistance/mutations/useAiAssistanceController'
 import { aiTriageGenerationFixture } from '../../features/ai-assistance/fixtures'
+import { agentSettingsConfigurationFixture } from '../../features/agent-settings/fixtures'
 import { createTranslator } from '../../shared/i18n/i18n'
 import {
   triageConfigurationFixture,
@@ -81,6 +82,7 @@ const meta = {
     onSelectEntry: fn(),
     onViewChange: fn(),
     routeView: 'queue',
+    workItemConfiguration: agentSettingsConfigurationFixture,
     selectedEntry: entryViews[0],
     t: createTranslator('en'),
     teamId: 'core-team',

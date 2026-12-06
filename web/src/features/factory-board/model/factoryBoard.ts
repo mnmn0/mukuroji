@@ -40,6 +40,20 @@ export type FactoryBoardLaneGroup = {
   items: FactoryBoardItem[]
 }
 
+/** Lanes whose runs need a person, in the order the board lists them first. */
+export const FACTORY_BOARD_ATTENTION_LANES = ['decision', 'stalled', 'failed'] as const satisfies readonly FactoryBoardLane[]
+
+/** Lane of a run that needs a person: a decision, an expired lease, or a failure. */
+export type FactoryBoardAttentionLane = (typeof FACTORY_BOARD_ATTENTION_LANES)[number]
+
+/** One run that needs a person, with the lane that says why. */
+export type FactoryBoardAttentionEntry = {
+  /** Board item of the run. */
+  item: FactoryBoardItem
+  /** Why the run needs a person. */
+  lane: FactoryBoardAttentionLane
+}
+
 /** One assignee the filter can offer. */
 export type FactoryBoardAssigneeOption = {
   /** Member ID the filter compares with. */
@@ -111,6 +125,20 @@ export function groupFactoryBoardItems(items: readonly FactoryBoardItem[], now: 
     lane,
     items: [...(groups.get(lane) ?? [])].sort((left, right) => compareLaneItems(lane, left, right)),
   }))
+}
+
+/**
+ * Lists the runs that need a person at a given time: runs waiting for a decision first, then stalled
+ * runs, then failed runs, each lane in its board order.
+ *
+ * @param items - Board items.
+ * @param now - Time the lanes are evaluated at, normally the board's read time.
+ * @returns Runs that need a person, in display order.
+ */
+export function listFactoryBoardAttention(items: readonly FactoryBoardItem[], now: Date): FactoryBoardAttentionEntry[] {
+  const groups = groupFactoryBoardItems(items, now)
+  return FACTORY_BOARD_ATTENTION_LANES.flatMap((lane) =>
+    (groups.find((group) => group.lane === lane)?.items ?? []).map((item) => ({ item, lane })))
 }
 
 /**

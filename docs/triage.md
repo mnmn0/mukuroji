@@ -257,8 +257,8 @@ source association を介して Triage Entry へ戻れるようにする。
   sparse wake query。
 
 `triageQueueKey` は昇順で読むと受付の順になる（ADR 0129）。判断待ち（`pending`、`needs-information`、
-`snoozed`）で SLA があるものは `0#<sla.dueAt>#<entryId>`、SLA がないものは `1#<receivedAt>#<entryId>`、
-判断済みは `2#<反転した lastActivityAt>#<entryId>` で、期限が近い依頼、期限のない古い依頼、最近判断した依頼の順に
+`snoozed`）で SLA があるものは `0#<sla.dueAt の 17 桁の数字>#<entryId>`、SLA がないものは
+`1#<receivedAt の 17 桁の数字>#<entryId>`、判断済みは `2#<反転した lastActivityAt の 17 桁の数字>#<entryId>` で、期限が近い依頼、期限のない古い依頼、最近動いた判断済みの依頼の順に
 並ぶ。キーは entry を保存するたびに同じ transaction で作り直す。
 
 Owner filter 付きの queue は常に owner index を query し、Team index へ切り替えない。Queue cursor は

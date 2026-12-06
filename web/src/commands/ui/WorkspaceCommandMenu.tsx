@@ -7,9 +7,10 @@ import {
   type KeyboardEvent,
 } from 'react'
 import { Outlet, useLocation, useNavigate } from 'react-router'
-import type { SearchEntityType, WorkspaceSearchResult } from '@mukuroji/contracts'
+import { AI_ASK_MAX_QUESTION_LENGTH, type SearchEntityType, type WorkspaceSearchResult } from '@mukuroji/contracts'
 import { getAuthSession } from '../../auth/session'
 import { createTranslator, getInitialLocale, type Locale, type MessageKey } from '../../shared/i18n/i18n'
+import { createAskPath } from '../../features/ai-assistance/model/askPath'
 import { resolveSearchResultPath } from '../../search/api'
 import { searchWorkspaceForCommandMenu } from '../../search/queries/commandMenuSearch'
 import {
@@ -70,6 +71,10 @@ type CommandMenuItem = {
    * Optional same-origin navigation destination.
    */
   path?: string
+  /**
+   * Reason the row cannot be run right now; set rows are shown but skipped by keyboard and click.
+   */
+  disabledReason?: string
   /**
    * 検索結果由来の行です。
    */
@@ -229,9 +234,7 @@ export function WorkspaceCommandMenu({
 
   const navigationItems = useMemo<CommandMenuItem[]>(() => [
     { id: 'nav-home', label: t('sidebar.nav.home'), path: '/home' },
-    { id: 'nav-work-items', label: t('sidebar.nav.workItems'), path: '/work-items' },
     { id: 'nav-time', label: t('sidebar.timeTracking'), path: '/time' },
-    { id: 'nav-ask', label: t('sidebar.nav.ask'), path: '/ask' },
     { id: 'nav-request-forms', label: t('requests.forms.title'), path: '/request-forms' },
     { id: 'nav-my-requests', label: t('requests.mine.title'), path: '/my-requests' },
     { id: 'nav-customers', label: t('sidebar.nav.customers'), path: '/customers' },
@@ -240,11 +243,11 @@ export function WorkspaceCommandMenu({
     { id: 'nav-updates', label: t('sidebar.nav.updates'), path: '/updates' },
     { id: 'nav-search', label: t('search.title'), path: '/search' },
     { id: 'nav-dashboard', label: t('sidebar.nav.dashboard'), path: '/dashboard' },
-    { id: 'nav-planning', label: t('sidebar.nav.planning'), path: '/planning/timeline' },
     { id: 'nav-reports', label: t('sidebar.nav.reports'), path: '/reports' },
   ], [t])
   const createPath = createQuickCreatePath(currentLocation)
   const quickItems = useMemo<CommandMenuItem[]>(() => [
+    { id: 'quick-investigate-status', label: t('sidebar.nav.ask'), path: createAskPath() },
     {
       id: 'quick-search',
       label: t('command.quick.search'),
@@ -302,9 +305,25 @@ export function WorkspaceCommandMenu({
   const matchingNavigationItems = normalizedQuery
     ? navigationItems.filter((item) => `${item.label} ${item.meta ?? ''}`.toLocaleLowerCase().includes(normalizedQuery))
     : navigationItems
+  const trimmedQuery = query.trim()
+  const isQuestionTooLong = trimmedQuery.length > AI_ASK_MAX_QUESTION_LENGTH
+  const investigateItems: CommandMenuItem[] = trimmedQuery
+    ? [{
+        id: 'investigate-status',
+        label: t('command.investigate.status').replace('{query}', () => trimmedQuery),
+        ...(isQuestionTooLong
+          ? {
+              disabledReason: t('command.investigate.tooLong')
+                .replace('{max}', () => AI_ASK_MAX_QUESTION_LENGTH.toLocaleString(locale))
+                .replace('{length}', () => trimmedQuery.length.toLocaleString(locale)),
+            }
+          : { path: createAskPath(trimmedQuery) }),
+      }]
+    : []
   const itemSections = normalizedQuery
     ? [
         { id: 'results', label: t('command.section.results'), items: resultItems },
+        { id: 'investigate', label: t('command.section.investigate'), items: investigateItems },
         { id: 'work-item-actions', label: t('tasks.action.more'), items: matchingWorkItemCommandItems },
         { id: 'navigation', label: t('command.section.navigation'), items: matchingNavigationItems },
       ]
@@ -394,9 +413,9 @@ export function WorkspaceCommandMenu({
   }
 
   const executeItem = (item: CommandMenuItem) => {
-    if (item.workItemAction) {
-      if (item.workItemAction.disabledReason !== undefined) return
+    if (getCommandMenuItemDisabledReason(item) !== undefined) return
 
+    if (item.workItemAction) {
       setQuery('')
       onClose()
       executeWorkspaceCommandMenuWorkItemAction(item.workItemAction)
@@ -560,7 +579,7 @@ export function WorkspaceCommandMenu({
                 {section.items.map((item) => {
                   itemIndex += 1
                   const currentIndex = itemIndex
-                  const disabledReason = item.workItemAction?.disabledReason
+                  const disabledReason = getCommandMenuItemDisabledReason(item)
                   const disabledReasonId = disabledReason
                     ? `command-option-${item.id}-disabled-reason`
                     : undefined
@@ -678,10 +697,21 @@ function findEnabledCommandIndex(
   for (let offset = 0; offset < items.length; offset += 1) {
     const rawIndex = startIndex + offset * step
     const index = ((rawIndex % items.length) + items.length) % items.length
-    if (items[index]?.workItemAction?.disabledReason === undefined) return index
+    const item = items[index]
+    if (item && getCommandMenuItemDisabledReason(item) === undefined) return index
   }
 
   return -1
+}
+
+/**
+ * Returns why a command menu row cannot be run, whichever kind of row it is.
+ *
+ * @param item - Row to inspect.
+ * @returns The reason shown under the row, or `undefined` when the row can be run.
+ */
+function getCommandMenuItemDisabledReason(item: CommandMenuItem): string | undefined {
+  return item.disabledReason ?? item.workItemAction?.disabledReason
 }
 
 function HighlightedCommandField({
@@ -708,7 +738,7 @@ function HighlightedCommandField({
 
 function createQuickCreatePath(currentLocation: string) {
   const url = new URL(currentLocation, 'http://localhost')
-  const isWorkItemView = /^\/projects\/[^/]+\/issues$/.test(url.pathname) || /^\/teams\/[^/]+\/issues$/.test(url.pathname)
+  const isWorkItemView = /^\/projects\/[^/]+\/plan$/.test(url.pathname) || /^\/teams\/[^/]+\/issues$/.test(url.pathname)
 
   if (!isWorkItemView) {
     return undefined

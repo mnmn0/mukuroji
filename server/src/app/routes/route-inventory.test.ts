@@ -9,8 +9,8 @@ test('preserves the complete HTTP method and canonical path inventory', () => {
     .map(({ method, path }) => `${method} ${path}`)
     .sort()
 
-  expect(inventory).toHaveLength(728)
-  expect(new Set(inventory).size).toBe(724)
+  expect(inventory).toHaveLength(729)
+  expect(new Set(inventory).size).toBe(725)
   expect(inventory).toContain('POST /api/client-errors')
   expect(inventory).toContain('GET /api/customers/project-links')
   expect(inventory).toContain('GET /api/v1/projects/:projectId/charter')
@@ -46,7 +46,11 @@ test('preserves the complete HTTP method and canonical path inventory', () => {
   expect(inventory).toContain('GET /api/ai-assistance/usage')
   expect(inventory).toContain('GET /api/workspace/calendar-settings')
   expect(inventory).toContain('GET /api/planning/updates/template')
-  expect(inventory).toContain('PATCH /api/teams/:teamId/workload/profiles/:memberId/time-off/:timeOffId')
+  // Calendar time off replaces the time-off request and approval routes (ADR 0135).
+  expect(inventory).not.toContain('PATCH /api/teams/:teamId/workload/profiles/:memberId/time-off/:timeOffId')
+  expect(inventory).toContain('GET /api/me/calendar-time-off')
+  expect(inventory).toContain('PATCH /api/me/calendar-time-off/entries/:entryId')
+  expect(inventory).toContain('GET /api/me/availability-outlook')
   expect(inventory).toContain('GET /api/workspace/time-entry-categories')
   expect(inventory).toContain('GET /api/workspace/work-phases')
   expect(inventory).toContain('GET /api/workspace/investment-categories')
@@ -286,6 +290,6 @@ test('preserves the complete HTTP method and canonical path inventory', () => {
     'POST /api/teams/:teamId/triage-entries/:entryId/form-submission/attachments/:attachmentId/access',
   )
   expect(createHash('sha256').update(inventory.join('\n')).digest('hex')).toBe(
-    '2aba5b89a92c625af3ff19227e5101c9ae68f245d7940ba50187d4b31ec8ea4b',
+    '3db99b95894a19e61deb597494b1b23f39f37ac1da2f8c4edd706a0dee03781f',
   )
 })

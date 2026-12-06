@@ -1,4 +1,5 @@
 import { expect, test } from '@playwright/test'
+import { workspaceAskCandidatesFixture } from '../src/features/ai-assistance/workspaceAskFixtures'
 import type { Dialog, Locator, Page } from '@playwright/test'
 import {
   COLLABORATION_CONTEXT_SCHEMA_VERSION,
@@ -2705,6 +2706,72 @@ function resolveMockNotificationState(
   return notification.readAt ? 'read' : 'unread'
 }
 
+/** Older-page reads and hold controls of {@link mockTeamAutomationRuns}. */
+type TeamAutomationRunsMock = {
+  /** Cursor of every read of the older execution page, in order. */
+  olderPageReads: string[]
+  /** Lets held older-page and retry responses through. */
+  release: () => void
+}
+
+/**
+ * Serves the Automation APIs behind the Team Automation runs tab: a full first search of 50 Team
+ * runs with a cursor, and one older page behind it.
+ *
+ * @param page - Page whose requests are served.
+ * @param hold - Whether older-page and retry responses wait for {@link TeamAutomationRunsMock.release}.
+ * @returns The recorded older-page reads and the release control.
+ */
+async function mockTeamAutomationRuns(page: Page, hold = false): Promise<TeamAutomationRunsMock> {
+  const olderPageReads: string[] = []
+  let release = () => {}
+  const released = hold ? new Promise<void>((resolve) => { release = resolve }) : Promise.resolve()
+  /**
+   * Builds one failed, retryable Automation run.
+   *
+   * @param id - Run ID.
+   * @param ownerTeamId - Team that owns the run's rule.
+   * @returns The run as the execution API returns it.
+   */
+  const execution = (id: string, ownerTeamId: string) => ({
+    schemaVersion: 1,
+    id,
+    workspaceId: 'workspace-1',
+    ruleId: 'rule-1',
+    ruleVersion: 1,
+    ownerTeamId,
+    triggerEventId: `event-${id}`,
+    status: 'failed',
+    attempts: 1,
+    actions: [],
+    startedAt: '2026-12-01T00:00:00.000Z',
+    retryable: true,
+  })
+  await page.route('**/automation/management-scopes', (route) =>
+    route.fulfill({ json: { workspace: true, teamIds: ['core-team', 'design-team'] } }))
+  await page.route('**/automation/rules', (route) => route.fulfill({ json: { rules: [] } }))
+  await page.route('**/automation/templates', (route) => route.fulfill({ json: { templates: [] } }))
+  await page.route('**/automation/inbound-webhooks', (route) => route.fulfill({ json: { endpoints: [] } }))
+  await page.route('**/recurring-work', (route) => route.fulfill({ json: { recurringWorks: [] } }))
+  await page.route('**/automation/executions/*/retry', async (route) => {
+    await released
+    await route.fulfill({ json: execution('run-retried', 'core-team') })
+  })
+  await page.route('**/automation/executions*', async (route) => {
+    const cursor = new URL(route.request().url()).searchParams.get('cursor')
+    if (cursor === 'older') {
+      olderPageReads.push(cursor)
+      await released
+      await route.fulfill({ json: { executions: [execution('run-older', 'core-team')] } })
+      return
+    }
+    // A full first search (50 runs of the Team) stops there and leaves the older page for later.
+    const newest = Array.from({ length: 50 }, (_, index) => execution(`run-newest-${index}`, 'core-team'))
+    await route.fulfill({ json: { executions: newest, nextCursor: 'older' } })
+  })
+  return { olderPageReads, release: () => release() }
+}
+
 function getMockRequestCounts(page: Page) {
   const requestCounts = mockRequestCountsByPage.get(page)
 
@@ -3830,7 +3897,7 @@ test.describe('authenticated task page', () => {
     await expect(attention.getByTestId('home-item-core-team-WI-194')).toBeVisible()
 
     await mentionItem.getByRole('button', { name: '返信する', exact: true }).click()
-    await expect(page).toHaveURL('/projects/refero/issues?teamId=core-team&issueId=WI-202')
+    await expect(page).toHaveURL('/projects/refero/plan?teamId=core-team&issueId=WI-202')
   })
 
   test('ホームは自分のタスクで動いているエージェントを判断待ちから並べ、押すとタスクを開く', async ({ page }) => {
@@ -3898,7 +3965,71 @@ test.describe('authenticated task page', () => {
     await expect(group).not.toContainText('既読の通知')
     await group.getByTestId('home-notification-notification-home-assigned').getByRole('button').click()
     await expect.poll(() => requestCounts.notificationUpdates).toBe(1)
-    await expect(page).toHaveURL('/projects/refero/issues?teamId=core-team&issueId=wireframe')
+    await expect(page).toHaveURL('/projects/refero/plan?teamId=core-team&issueId=wireframe')
+  })
+
+  test('Issue #869: チームの分析でスコアカードと保存したレポートを確認できる', async ({ page }) => {
+    const analytics = await mockAnalyticsReportsPage(page)
+    await page.route('**/api/analytics/query', async (route) => {
+      const input = route.request().postDataJSON() as AnalyticsQueryInput
+      analytics.queryInputs.push(structuredClone(input))
+      await route.fulfill({
+        json: {
+          snapshot: {
+            ...structuredClone(analyticsSnapshotFixture),
+            asOf: input.asOf,
+            filter: input.filter,
+            timeZone: input.timeZone,
+            widgets: input.widgets.map((widget) => ({
+              widgetId: widget.id,
+              metric: widget.metric,
+              definition: { key: widget.metric, version: 1, label: widget.title, unit: 'hours', description: '' },
+              value: widget.id === 'lead-time' ? 52.5 : null,
+              sampleSize: widget.id === 'lead-time' ? 18 : 0,
+              series: [],
+              groups: [],
+              rows: [],
+              warnings: [],
+            })),
+          },
+        },
+      })
+    })
+
+    await page.goto('/home')
+    const sidebar = page.getByTestId('sidebar-team-core-team')
+    await sidebar.getByRole('button', { name: '分析', exact: true }).click()
+    await expect(page).toHaveURL(/\/teams\/core-team\/analytics$/)
+    await expect(sidebar.getByRole('button', { name: '分析', exact: true })).toHaveAttribute('aria-current', 'page')
+
+    const flow = page.getByTestId('team-scorecard-flow')
+    await expect(flow).toContainText('依頼から完了までどれくらいかかったか')
+    await expect(page.getByTestId('team-scorecard-answer-lead-time')).toContainText('18 件')
+    await expect(page.getByTestId('team-scorecard').getByRole('alert')).toHaveCount(0)
+    await expect(page.getByTestId('team-scorecard-economics')).toContainText('Work Item 1 件にいくらかかったか（中央値）')
+    await expect.poll(() => analytics.queryInputs.at(-1)?.filter.teamIds).toEqual(['core-team'])
+
+    await page.getByText('直近 90 日').click()
+    await expect(page).toHaveURL(/days=90/)
+    await expect.poll(() => analytics.queryInputs.length).toBeGreaterThanOrEqual(2)
+
+    await page.getByTestId('team-analytics-tab-reports').click()
+    await expect(page).toHaveURL(/view=reports/)
+    const report = page.getByTestId('team-saved-report').first()
+    await expect(report).toContainText('指標:')
+    await report.getByRole('link', { name: '開いてスナップショットを見る' }).click()
+    await expect(page).toHaveURL(/\/reports\?.*report=/)
+
+    await page.goto('/teams/core-team/analytics?view=reports')
+    await page.getByRole('link', { name: 'レポートを作成' }).click()
+    await expect(page.getByTestId('analytics-builder')).toBeVisible()
+    await expect(page).toHaveURL(/edit=1/)
+    await expect(page).not.toHaveURL(/report=/)
+
+    await page.goto('/teams/core-team/analytics?view=reports')
+    await page.setViewportSize({ width: 390, height: 844 })
+    await expect(page.getByTestId('team-saved-report').first()).toBeVisible()
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true)
   })
 
   test('Issue #344: ホームに担当の見直し期限切れと判断待ちの変更要求を出し、登録簿を開ける', async ({ page }) => {
@@ -3915,7 +4046,7 @@ test.describe('authenticated task page', () => {
           title: 'CSV 出力を範囲に追加',
           severity: 'medium',
           reason: 'decision-pending',
-          deepLink: '/projects/refero/issues?teamId=core-team&tab=permissions',
+          deepLink: '/projects/refero/plan?teamId=core-team&tab=permissions',
         },
         {
           id: 'project-log:core-team:refero:risk-vendor',
@@ -3928,7 +4059,7 @@ test.describe('authenticated task page', () => {
           severity: 'high',
           reason: 'review-overdue',
           reviewDueDate: '2026-06-01',
-          deepLink: '/projects/refero/issues?teamId=core-team&tab=permissions',
+          deepLink: '/projects/refero/plan?teamId=core-team&tab=permissions',
         },
       ],
     }
@@ -3942,7 +4073,7 @@ test.describe('authenticated task page', () => {
     await projectLog.getByRole('link', { name: '主要部品のベンダー納期遅延' }).click()
     await expect(page.getByTestId('project-raid-log')).toBeVisible()
     // The tab request is consumed once the screen switches, so the URL keeps only the Project.
-    await expect(page).toHaveURL('/projects/refero/issues?teamId=core-team')
+    await expect(page).toHaveURL('/projects/refero/plan?teamId=core-team')
 
     // A link opened before the current user loads still opens the log: the screen is keyed by the
     // user's scope, so the request is kept until that scope is known.
@@ -3950,9 +4081,9 @@ test.describe('authenticated task page', () => {
       await new Promise((resolve) => setTimeout(resolve, 500))
       await route.fallback()
     })
-    await page.goto('/projects/refero/issues?teamId=core-team&tab=permissions')
+    await page.goto('/projects/refero/plan?teamId=core-team&tab=permissions')
     await expect(page.getByTestId('project-raid-log')).toBeVisible()
-    await expect(page).toHaveURL('/projects/refero/issues?teamId=core-team')
+    await expect(page).toHaveURL('/projects/refero/plan?teamId=core-team')
   })
 
   test('Issue #341: サイドバーで Project を開くと概要を既定表示し、Agent Run のレーン件数を表示する', async ({ page }) => {
@@ -4020,7 +4151,7 @@ test.describe('authenticated task page', () => {
     await expect(agentRuns.getByTestId('project-overview-agent-lane-processing')).toContainText('1')
     await expect(agentRuns.getByTestId('project-overview-agent-lane-decision')).toContainText('2')
     await expect(agentRuns.getByTestId('project-overview-agent-lane-failed')).toContainText('1')
-    await expect(agentRuns.getByRole('link', { name: 'Factory board を開く' }))
+    await expect(agentRuns.getByRole('link', { name: 'エージェントを開く' }))
       .toHaveAttribute('href', '/teams/core-team/factory')
 
     const raid = page.getByTestId('project-overview-raid')
@@ -4031,10 +4162,10 @@ test.describe('authenticated task page', () => {
       .toHaveAttribute('href', '/documents/refero-brief')
 
     await page.getByRole('link', { name: 'Work Item 一覧を開く' }).click()
-    await expect(page).toHaveURL('/projects/refero/issues?teamId=core-team')
-    await expect(page.getByTestId('task-header-project-overview')).toBeVisible()
+    await expect(page).toHaveURL('/projects/refero/plan?teamId=core-team')
+    await expect(page.getByTestId('project-tab-overview')).toBeVisible()
 
-    await page.getByTestId('task-header-project-overview').click()
+    await page.getByTestId('project-tab-overview').click()
     await expect(page).toHaveURL('/projects/refero/overview?teamId=core-team')
   })
 
@@ -4245,7 +4376,7 @@ test.describe('authenticated task page', () => {
   })
 
   test('主要タスクビューの読み上げ構造とキーボードタブ操作を維持する', async ({ page }) => {
-    await page.goto('/projects/refero/issues')
+    await page.goto('/projects/refero/plan')
 
     const tablist = page.getByRole('tablist', { name: 'タスクビュー' })
     await expect(tablist).toMatchAriaSnapshot(`
@@ -4295,7 +4426,7 @@ test.describe('authenticated task page', () => {
       planningFailureCount: 1,
       workItemScheduleDependencies: [dependency],
     })
-    await page.goto('/projects/refero/issues')
+    await page.goto('/projects/refero/plan')
 
     await expect(page.getByTestId('task-row-wireframe')).toBeVisible()
     const planningError = page.getByTestId('project-planning-error')
@@ -4327,13 +4458,13 @@ test.describe('authenticated task page', () => {
     await dependencyPanel.getByRole('button', {
       name: '影響する Project 2 件: design-team / shared-launch',
     }).click()
-    await expect(page).toHaveURL('/projects/shared-launch/issues?teamId=design-team')
+    await expect(page).toHaveURL('/projects/shared-launch/plan?teamId=design-team')
 
     await page.goto('/planning/timeline')
     await dependencyPanel.getByRole('button', {
       name: '影響する Project 2 件: core-team / refero',
     }).click()
-    await expect(page).toHaveURL('/projects/refero/issues?teamId=core-team')
+    await expect(page).toHaveURL('/projects/refero/plan?teamId=core-team')
   })
 
   test('Issue #190: filter で隠れた同一 Project endpoint を外部扱いしない', async ({ page }) => {
@@ -4350,7 +4481,7 @@ test.describe('authenticated task page', () => {
     await mockAuthenticatedTaskPage(page, referoTaskFixtures, undefined, {
       workItemScheduleDependencies: [dependency],
     })
-    await page.goto('/projects/refero/issues')
+    await page.goto('/projects/refero/plan')
 
     await page.getByRole('searchbox', { name: '検索...' }).fill('ワイヤーフレーム')
     await page.getByRole('tab', { name: '期限順', exact: true }).click()
@@ -4380,7 +4511,7 @@ test.describe('authenticated task page', () => {
     })
     await mockAuthenticatedTaskPage(page, fixtures)
     const requestCounts = getMockRequestCounts(page)
-    await page.goto('/projects/refero/issues')
+    await page.goto('/projects/refero/plan')
 
     await expect(page.getByRole('columnheader', { name: '実績開始' })).toBeVisible()
     await expect(page.getByRole('columnheader', { name: '実績終了' })).toBeVisible()
@@ -4393,7 +4524,7 @@ test.describe('authenticated task page', () => {
     await expect(page.getByTestId('task-row-seo-research')).toBeHidden()
     await expect(page.getByTestId('tasks-count')).toContainText('1')
 
-    await page.goto('/projects/refero/issues?teamId=core-team&issueId=wireframe')
+    await page.goto('/projects/refero/plan?teamId=core-team&issueId=wireframe')
     const actualDates = page.getByTestId('task-detail-pane').getByTestId('task-detail-actual-dates')
     await expect(actualDates.getByTestId('task-detail-completion-delay')).toHaveText('2 日遅れ')
     await actualDates.getByLabel('実績開始').fill('2026-05-29')
@@ -4401,7 +4532,7 @@ test.describe('authenticated task page', () => {
     await expect.poll(() => requestCounts.issueUpdates).toBe(1)
     await expect(actualDates.getByTestId('task-detail-actual-start')).toHaveText('2026-05-29')
 
-    await page.goto('/projects/refero/issues')
+    await page.goto('/projects/refero/plan')
     await page.getByRole('tab', { name: '期限順', exact: true }).click()
     await expect(page.getByTestId('task-gantt-actual-bar-wireframe'))
       .toHaveAccessibleName('実績: 2026-05-29 – 2026-06-05')
@@ -4423,7 +4554,7 @@ test.describe('authenticated task page', () => {
     await mockAuthenticatedTaskPage(page, referoTaskFixtures, undefined, {
       workItemScheduleDependencies: [dependency],
     })
-    await page.goto('/projects/refero/issues')
+    await page.goto('/projects/refero/plan')
     const requestCounts = getMockRequestCounts(page)
 
     await page.getByRole('tab', { name: '期限順', exact: true }).click()
@@ -4477,7 +4608,7 @@ test.describe('authenticated task page', () => {
       postConfirmProjectIssueFailureCount: 1,
       workItemScheduleDependencies: [dependency],
     })
-    await page.goto('/projects/refero/issues')
+    await page.goto('/projects/refero/plan')
     const requestCounts = getMockRequestCounts(page)
 
     await page.getByRole('tab', { name: '期限順', exact: true }).click()
@@ -4553,7 +4684,7 @@ test.describe('authenticated task page', () => {
       workItemScheduleDependencies: [dependency],
       workItemScheduleDependencyConflicts: [conflict],
     })
-    await page.goto('/projects/refero/issues')
+    await page.goto('/projects/refero/plan')
     const requestCounts = getMockRequestCounts(page)
 
     await page.getByRole('tab', { name: '期限順', exact: true }).click()
@@ -4632,7 +4763,7 @@ test.describe('authenticated task page', () => {
       teamIssuesByTeam: { 'core-team': [externalIssue] },
       workItemScheduleDependencies: [dependency],
     })
-    await page.goto('/projects/refero/issues')
+    await page.goto('/projects/refero/plan')
 
     await page.getByRole('tab', { name: '期限順', exact: true }).click()
     const dependencySummary = page.getByTestId(`task-gantt-dependency-${dependency.id}`)
@@ -4794,7 +4925,7 @@ test.describe('authenticated task page', () => {
   })
 
   test('Issue #188: Table の期限編集も共通 preview を確認してから保存する', async ({ page }) => {
-    await page.goto('/projects/refero/issues')
+    await page.goto('/projects/refero/plan')
     const requestCounts = getMockRequestCounts(page)
     const dueDateField = page.getByTestId('task-inline-due-date-seo-research')
 
@@ -4825,7 +4956,7 @@ test.describe('authenticated task page', () => {
 
   test('Issue #188: Gantt はキーボード移動を事前確認し undo・redo・resize できる', async ({ page }) => {
     await setScheduleFixtureClock(page)
-    await page.goto('/projects/refero/issues')
+    await page.goto('/projects/refero/plan')
     const requestCounts = getMockRequestCounts(page)
 
     await page.getByRole('tab', { name: '期限順', exact: true }).click()
@@ -4909,7 +5040,7 @@ test.describe('authenticated task page', () => {
 
   test('Issue #188: Gantt は既存 bar と重なる日へ pointer drag で移動・短縮できる', async ({ page }) => {
     await setScheduleFixtureClock(page)
-    await page.goto('/projects/refero/issues')
+    await page.goto('/projects/refero/plan')
     const requestCounts = getMockRequestCounts(page)
 
     await page.getByRole('tab', { name: '期限順', exact: true }).click()
@@ -4952,7 +5083,7 @@ test.describe('authenticated task page', () => {
 
   test('Issue #188: Gantt は未計画 row の明示日付から bar を作成し再読込後も保持する', async ({ page }) => {
     await setScheduleFixtureClock(page)
-    await page.goto('/projects/refero/issues')
+    await page.goto('/projects/refero/plan')
     const requestCounts = getMockRequestCounts(page)
 
     await page.getByRole('tab', { name: '期限順', exact: true }).click()
@@ -4989,7 +5120,7 @@ test.describe('authenticated task page', () => {
 
   test('Issue #188: Calendar は日付と未計画 bucket の間を drag and drop できる', async ({ page }) => {
     await setScheduleFixtureClock(page)
-    await page.goto('/projects/refero/issues')
+    await page.goto('/projects/refero/plan')
     const requestCounts = getMockRequestCounts(page)
 
     await page.getByRole('tab', { name: '期限カレンダー', exact: true }).click()
@@ -5045,7 +5176,7 @@ test.describe('authenticated task page', () => {
   test('Issue #379: Gantt の倍率・今日線・1 行表示・進捗線を切り替え、チャートだけを横向きで印刷する', async ({ page }) => {
     await setScheduleFixtureClock(page)
     await mockAuthenticatedTaskPage(page, referoTaskFixtures)
-    await page.goto('/projects/refero/issues')
+    await page.goto('/projects/refero/plan')
     await page.getByRole('tab', { name: '期限順', exact: true }).click()
 
     const display = page.getByTestId('task-gantt-display')
@@ -5114,7 +5245,7 @@ test.describe('authenticated task page', () => {
   test('Issue #379: Gantt の倍率・1 行表示・進捗線は表示中のビューに入り、再読み込み後も残る', async ({ page }) => {
     await setScheduleFixtureClock(page)
     await mockAuthenticatedTaskPage(page, referoTaskFixtures)
-    await page.goto('/projects/refero/issues')
+    await page.goto('/projects/refero/plan')
     await page.getByRole('tab', { name: '期限順', exact: true }).click()
 
     const display = page.getByTestId('task-gantt-display')
@@ -5142,7 +5273,7 @@ test.describe('authenticated task page', () => {
       title: `Print task ${index}`,
     }))
     await mockAuthenticatedTaskPage(page, tasks)
-    await page.goto('/projects/refero/issues')
+    await page.goto('/projects/refero/plan')
     await expect(page.getByTestId('task-row-print-0')).toBeVisible()
     await page.getByRole('tab', { name: '期限順', exact: true }).click()
     await expect(page.getByRole('tab', { name: '期限順', exact: true })).toHaveAttribute('aria-selected', 'true')
@@ -5174,7 +5305,7 @@ test.describe('authenticated task page', () => {
       title: `Image task ${index}`,
     }))
     await mockAuthenticatedTaskPage(page, tasks)
-    await page.goto('/projects/refero/issues')
+    await page.goto('/projects/refero/plan')
     await expect(page.getByTestId('task-row-image-0')).toBeVisible()
     await page.getByRole('tab', { name: '期限順', exact: true }).click()
     await expect(page.getByTestId('task-gantt-bar-image-0')).toBeVisible()
@@ -5211,7 +5342,7 @@ test.describe('authenticated task page', () => {
       title: `Scroll task ${String(index).padStart(3, '0')}`,
     }))
     await mockAuthenticatedTaskPage(page, tasks)
-    await page.goto('/projects/refero/issues')
+    await page.goto('/projects/refero/plan')
     await expect(page.getByTestId('task-row-scroll-0')).toBeVisible()
     await page.getByRole('tab', { name: '期限順', exact: true }).click()
     await page.getByTestId('task-gantt-compact').click()
@@ -5245,7 +5376,7 @@ test.describe('authenticated task page', () => {
       title: `Print task ${index}`,
     }))
     await mockAuthenticatedTaskPage(page, tasks)
-    await page.goto('/projects/refero/issues')
+    await page.goto('/projects/refero/plan')
     const tableRows = page.locator('[data-print-root="task-table"] tbody tr[data-testid^="task-row-"]')
     await expect(page.getByTestId('task-row-print-0')).toBeVisible()
     await expect(page.getByTestId('task-table-show-more')).toBeVisible()
@@ -5323,12 +5454,12 @@ test.describe('authenticated task page', () => {
         roadmapListRequests.push(url.search)
       }
     })
-    await page.goto('/projects/refero/issues')
+    await page.goto('/projects/refero/plan')
     await expect(page.getByTestId('task-row-wireframe')).toBeVisible()
 
     // Client-side navigation keeps the page mounted, as a sidebar link does.
     await page.evaluate(() => {
-      window.history.pushState(window.history.state, '', '/projects/product-roadmap/issues')
+      window.history.pushState(window.history.state, '', '/projects/product-roadmap/plan')
       window.dispatchEvent(new PopStateEvent('popstate'))
     })
     await roadmapViewsSeen
@@ -5347,7 +5478,7 @@ test.describe('authenticated task page', () => {
   test('Issue #463: 期限カレンダーでも teamId なしの issueId リンクで期間外の Work Item を開ける', async ({ page }) => {
     // The June fixtures lie outside the September calendar that opens by default.
     await page.clock.setFixedTime(new Date('2026-09-15T03:00:00.000Z'))
-    await page.goto('/projects/refero/issues')
+    await page.goto('/projects/refero/plan')
     await page.getByRole('tab', { name: '期限カレンダー', exact: true }).click()
     await expect(page.getByTestId('task-calendar-month-navigation-period')).toHaveText(
       '2026-09-01 – 2026-09-30',
@@ -5369,7 +5500,7 @@ test.describe('authenticated task page', () => {
 
   test('Issue #463: teamId なしリンクの Work Item 参照が一時的に失敗しても再試行で開ける', async ({ page }) => {
     await page.clock.setFixedTime(new Date('2026-09-15T03:00:00.000Z'))
-    await page.goto('/projects/refero/issues')
+    await page.goto('/projects/refero/plan')
     await page.getByRole('tab', { name: '期限カレンダー', exact: true }).click()
     await expect(page.getByTestId('task-calendar-month-navigation')).toBeVisible()
     const calendarUrl = new URL(page.url())
@@ -5401,7 +5532,7 @@ test.describe('authenticated task page', () => {
 
   test('Issue #463: teamId なしリンクの参照で session が失効したらログインへ戻す', async ({ page }) => {
     await page.clock.setFixedTime(new Date('2026-09-15T03:00:00.000Z'))
-    await page.goto('/projects/refero/issues')
+    await page.goto('/projects/refero/plan')
     await page.getByRole('tab', { name: '期限カレンダー', exact: true }).click()
     await expect(page.getByTestId('task-calendar-month-navigation')).toBeVisible()
     const calendarUrl = new URL(page.url())
@@ -5421,7 +5552,7 @@ test.describe('authenticated task page', () => {
 
   test('Issue #463: 表示中の月の外へ移したカードの後は月ナビゲーションへフォーカスを移す', async ({ page }) => {
     await setScheduleFixtureClock(page)
-    await page.goto('/projects/refero/issues')
+    await page.goto('/projects/refero/plan')
 
     await page.getByRole('tab', { name: '期限カレンダー', exact: true }).click()
     const calendarCard = page.getByTestId('task-calendar-item-wireframe')
@@ -5443,7 +5574,7 @@ test.describe('authenticated task page', () => {
   })
 
   test('Issue #383: 行メニューの複製で写した下書きを直してから作成する', async ({ page }) => {
-    await page.goto('/projects/refero/issues')
+    await page.goto('/projects/refero/plan')
     const requestCounts = getMockRequestCounts(page)
     const createRequest = page.waitForRequest((request) =>
       request.method() === 'POST' &&
@@ -5478,7 +5609,7 @@ test.describe('authenticated task page', () => {
 
   test('Issue #188: Calendar は2日を選んだ期間 task を作成し再読込後も保持する', async ({ page }) => {
     await setScheduleFixtureClock(page)
-    await page.goto('/projects/refero/issues')
+    await page.goto('/projects/refero/plan')
     const requestCounts = getMockRequestCounts(page)
 
     await page.getByRole('tab', { name: '期限カレンダー', exact: true }).click()
@@ -5528,7 +5659,7 @@ test.describe('authenticated task page', () => {
     })
     await setScheduleFixtureClock(page)
     const calendarSettingsResponse = page.waitForResponse('**/api/workspace/calendar-settings')
-    await page.goto('/projects/refero/issues')
+    await page.goto('/projects/refero/plan')
     await calendarSettingsResponse
 
     await page.getByRole('tab', { name: '期限カレンダー', exact: true }).click()
@@ -5586,7 +5717,7 @@ test.describe('authenticated task page', () => {
       })
     })
     await setScheduleFixtureClock(page)
-    await page.goto('/projects/refero/issues')
+    await page.goto('/projects/refero/plan')
 
     const calendarError = page.getByTestId('project-workspace-calendar-error')
     await expect(calendarError).toContainText('Workspace の稼働カレンダーを取得できませんでした。')
@@ -5602,7 +5733,7 @@ test.describe('authenticated task page', () => {
         createIssueCollaborationKey('core-team', 'wireframe'),
       ],
     })
-    await page.goto('/projects/refero/issues')
+    await page.goto('/projects/refero/plan')
     const requestCounts = getMockRequestCounts(page)
 
     await page.getByRole('tab', { name: '期限順', exact: true }).click()
@@ -5625,7 +5756,7 @@ test.describe('authenticated task page', () => {
     await mockAuthenticatedTaskPage(page, referoTaskFixtures, undefined, {
       revisionConflictIssueKeys: [createIssueCollaborationKey('core-team', 'wireframe')],
     })
-    await page.goto('/projects/refero/issues')
+    await page.goto('/projects/refero/plan')
     const requestCounts = getMockRequestCounts(page)
 
     await page.getByRole('tab', { name: '期限順', exact: true }).click()
@@ -5703,7 +5834,7 @@ test.describe('authenticated task page', () => {
     })
 
     try {
-      await page.goto('/projects/refero/issues')
+      await page.goto('/projects/refero/plan')
       await taskRequestStarted
 
       const taskMain = page.locator('main.workbench-shell > section.workbench-main')
@@ -5744,7 +5875,7 @@ test.describe('authenticated task page', () => {
   })
 
   test('command menuのquick createは同じ画面から繰り返し作成フォームを開く', async ({ page }) => {
-    await page.goto('/projects/refero/issues?teamId=core-team')
+    await page.goto('/projects/refero/plan?teamId=core-team')
 
     const searchTrigger = page.getByTestId('sidebar-search-trigger')
     await expect(searchTrigger).toBeVisible()
@@ -5779,8 +5910,88 @@ test.describe('authenticated task page', () => {
     await expect(page).not.toHaveURL(/(?:\?|&)create=1(?:&|$)/)
   })
 
+  test('command menuから現状を調べると、入れた語で根拠を探した画面が開く', async ({ page }) => {
+    const askedQuestions: string[] = []
+    let failLookups = false
+    await page.route('**/ask/candidates', async (route) => {
+      if (failLookups) {
+        await route.fulfill({ status: 500, json: { message: 'unavailable' } })
+        return
+      }
+      const body: unknown = route.request().postDataJSON()
+      if (typeof body === 'object' && body !== null && 'question' in body && typeof body.question === 'string') {
+        askedQuestions.push(body.question)
+      }
+      await route.fulfill({ json: workspaceAskCandidatesFixture })
+    })
+    await page.goto('/home')
+
+    await expect(page.getByTestId('sidebar-search-trigger')).toBeVisible()
+    await page.keyboard.press('ControlOrMeta+K')
+    const commandMenu = page.getByRole('dialog', { name: 'Workspace command menu' })
+    // A replacement pattern in the question is shown as typed, not expanded.
+    await commandMenu.getByRole('combobox').fill('$& 予算')
+    await expect(commandMenu.getByRole('option', { name: '「$& 予算」の現状を調べる' })).toBeVisible()
+    // A question longer than the lookup accepts is explained instead of opening a screen that fails.
+    await commandMenu.getByRole('combobox').fill('あ'.repeat(1_001))
+    await expect(commandMenu.getByText('質問は 1,000 文字以内にしてください（いま 1,001 文字）。短くしてから調べてください。')).toBeVisible()
+    await expect(commandMenu.getByRole('option', { name: /の現状を調べる/ })).toBeDisabled()
+    await commandMenu.getByRole('combobox').fill('MK-12 の進み具合')
+    await commandMenu.getByRole('option', { name: '「MK-12 の進み具合」の現状を調べる' }).click()
+
+    await expect(page).toHaveURL(/\/ask\?q=MK-12/)
+    await expect(page.getByRole('textbox', { name: '質問' })).toHaveValue('MK-12 の進み具合')
+    await expect(page.getByText('MK-12 ログイン画面の不具合を直す').first()).toBeVisible()
+    expect(askedQuestions).toEqual(['MK-12 の進み具合'])
+
+    await page.getByRole('textbox', { name: '質問' }).fill('リリース手順')
+    await page.getByRole('button', { name: '根拠を探す' }).click()
+    await expect(page).toHaveURL(/\/ask\?q=%E3%83%AA/)
+    await expect(page.getByText('MK-12 ログイン画面の不具合を直す').first()).toBeVisible()
+    expect(askedQuestions).toEqual(['MK-12 の進み具合', 'リリース手順'])
+
+    // Opening the empty screen from the search menu drops the question and its sources.
+    await page.keyboard.press('ControlOrMeta+K')
+    await commandMenu.getByRole('option', { name: /^現状を調べる/ }).click()
+    await expect(page).toHaveURL(/\/ask$/)
+    await expect(page.getByRole('textbox', { name: '質問' })).toHaveValue('')
+    await expect(page.getByText('MK-12 ログイン画面の不具合を直す')).toHaveCount(0)
+
+    // Back returns to the earlier question, looked up again so access revoked meanwhile is checked.
+    await page.goBack()
+    await expect(page.getByRole('textbox', { name: '質問' })).toHaveValue('リリース手順')
+    await expect(page.getByText('MK-12 ログイン画面の不具合を直す').first()).toBeVisible()
+    expect(askedQuestions).toEqual(['MK-12 の進み具合', 'リリース手順', 'リリース手順'])
+
+    // Asking the same question again from the search menu drops an unsent draft and looks it up again.
+    await page.getByRole('textbox', { name: '質問' }).fill('送っていない下書き')
+    await page.keyboard.press('ControlOrMeta+K')
+    await commandMenu.getByRole('combobox').fill('リリース手順')
+    await commandMenu.getByRole('option', { name: '「リリース手順」の現状を調べる' }).click()
+    await expect(page.getByRole('textbox', { name: '質問' })).toHaveValue('リリース手順')
+    await expect(page.getByText('MK-12 ログイン画面の不具合を直す').first()).toBeVisible()
+    expect(askedQuestions).toEqual(['MK-12 の進み具合', 'リリース手順', 'リリース手順', 'リリース手順'])
+
+    // A failed repeat lookup drops the earlier sources instead of showing them beside the error.
+    failLookups = true
+    await page.getByRole('button', { name: '根拠を探す' }).click()
+    await expect(page.getByText('根拠を探せませんでした。時間をおいてもう一度試してください。')).toBeVisible()
+    await expect(page.getByText('MK-12 ログイン画面の不具合を直す')).toHaveCount(0)
+    await expect(page.getByRole('button', { name: 'AI で答える' })).toHaveCount(0)
+    failLookups = false
+
+    // The empty screen from the search menu also drops an unsent draft while already on it.
+    await page.keyboard.press('ControlOrMeta+K')
+    await commandMenu.getByRole('option', { name: /^現状を調べる/ }).click()
+    await expect(page).toHaveURL(/\/ask$/)
+    await page.getByRole('textbox', { name: '質問' }).fill('もう一つの下書き')
+    await page.keyboard.press('ControlOrMeta+K')
+    await commandMenu.getByRole('option', { name: /^現状を調べる/ }).click()
+    await expect(page.getByRole('textbox', { name: '質問' })).toHaveValue('')
+  })
+
   test('タスク画面で検索、ステータス絞り込み、行選択が動作する', async ({ page }) => {
-    await page.goto('/projects/refero/issues')
+    await page.goto('/projects/refero/plan')
 
     await expect(page.getByTestId('tasks-heading')).toBeVisible()
     await expect(page.getByTestId('task-row-wireframe')).toBeVisible()
@@ -5844,7 +6055,7 @@ test.describe('authenticated task page', () => {
     })
     await mockAuthenticatedTaskPage(page, syntheticTasks)
     await page.setViewportSize({ width: 390, height: 844 })
-    await page.goto('/projects/refero/issues')
+    await page.goto('/projects/refero/plan')
 
     const mainScroll = page.getByTestId('task-main-scroll')
     const searchbox = page.getByRole('searchbox', { name: '検索...' })
@@ -5906,7 +6117,7 @@ test.describe('authenticated task page', () => {
     })
     await mockAuthenticatedTaskPage(page, syntheticTasks)
     await page.setViewportSize({ width: 390, height: 844 })
-    await page.goto('/projects/refero/issues')
+    await page.goto('/projects/refero/plan')
 
     const mainScroll = page.getByTestId('task-main-scroll')
     const searchbox = page.getByRole('searchbox', { name: '検索...' })
@@ -5970,7 +6181,7 @@ test.describe('authenticated task page', () => {
     })
     await mockAuthenticatedTaskPage(page, syntheticTasks)
     await page.setViewportSize({ width: 390, height: 844 })
-    await page.goto('/projects/refero/issues')
+    await page.goto('/projects/refero/plan')
 
     const mainScroll = page.getByTestId('task-main-scroll')
     const searchbox = page.getByRole('searchbox', { name: '検索...' })
@@ -6037,7 +6248,7 @@ test.describe('authenticated task page', () => {
     })
     await mockAuthenticatedTaskPage(page, syntheticTasks)
     await page.setViewportSize({ width: 390, height: 844 })
-    await page.goto('/projects/refero/issues')
+    await page.goto('/projects/refero/plan')
 
     const mainScroll = page.getByTestId('task-main-scroll')
     const searchbox = page.getByRole('searchbox', { name: '検索...' })
@@ -6119,7 +6330,7 @@ test.describe('authenticated task page', () => {
     })
     await mockAuthenticatedTaskPage(page, syntheticTasks)
     await page.setViewportSize({ width: 390, height: 844 })
-    await page.goto('/projects/refero/issues')
+    await page.goto('/projects/refero/plan')
 
     const mainScroll = page.getByTestId('task-main-scroll')
     const searchbox = page.getByRole('searchbox', { name: '検索...' })
@@ -6171,7 +6382,7 @@ test.describe('authenticated task page', () => {
       test(`${viewport.label} ${taskView.key} のキーボード詳細遷移は同じ開く操作へフォーカスを戻す`, async ({ page }) => {
         await setScheduleFixtureClock(page)
         await page.setViewportSize({ width: viewport.width, height: viewport.height })
-        await page.goto('/projects/refero/issues')
+        await page.goto('/projects/refero/plan')
         await page.getByRole('tab', { name: taskView.tabName, exact: true }).click()
 
         const opener = taskView.opener === 'board'
@@ -6221,7 +6432,7 @@ test.describe('authenticated task page', () => {
       }
       await route.fallback()
     })
-    await page.goto('/projects/refero/issues')
+    await page.goto('/projects/refero/plan')
     const taskViewResponse = page.waitForResponse((response) => {
       const url = new URL(response.url())
       // Other endpoints on this page, such as the Document tree, use a plain
@@ -6251,7 +6462,7 @@ test.describe('authenticated task page', () => {
 
   test('Issue #239: 責任者の説明を支援技術にも伝える', async ({ page }) => {
     const ownerHelp = '結果に最終責任を持つ 1 人です。作業の分担は Contributor に設定します。'
-    await page.goto('/projects/refero/issues?teamId=core-team&issueId=wireframe')
+    await page.goto('/projects/refero/plan?teamId=core-team&issueId=wireframe')
     const taskOwner = page.getByTestId('task-detail-pane').getByRole('combobox', { name: '責任者', exact: true })
     await expect(taskOwner).toHaveAccessibleDescription(ownerHelp)
     await page.goto('/teams/core-team/issues?issueId=wireframe')
@@ -6327,7 +6538,7 @@ test.describe('authenticated task page', () => {
         patchBodies.push(request.postDataJSON())
       }
     })
-    await page.goto('/projects/refero/issues?teamId=core-team&issueId=wireframe')
+    await page.goto('/projects/refero/plan?teamId=core-team&issueId=wireframe')
     const detailPane = page.getByTestId('task-detail-pane')
     const contributors = detailPane.getByTestId('work-item-contributors')
 
@@ -6371,7 +6582,7 @@ test.describe('authenticated task page', () => {
         }],
       },
     })
-    await page.goto('/projects/refero/issues?teamId=core-team&issueId=wireframe')
+    await page.goto('/projects/refero/plan?teamId=core-team&issueId=wireframe')
     const detailPane = page.getByTestId('task-detail-pane')
     await expect(detailPane.getByRole('combobox', { name: '責任者', exact: true })).toHaveCount(0)
     const contributors = detailPane.getByTestId('work-item-contributors')
@@ -6409,7 +6620,7 @@ test.describe('authenticated task page', () => {
         targetWorkItemTypeId: 'compact',
       },
     }))
-    await page.goto('/projects/refero/issues?teamId=core-team&issueId=wireframe')
+    await page.goto('/projects/refero/plan?teamId=core-team&issueId=wireframe')
     const detailPane = page.getByTestId('task-detail-pane')
     const contributors = detailPane.getByTestId('work-item-contributors')
     await contributors.getByRole('button', { name: 'Contributor を編集' }).click()
@@ -6430,7 +6641,7 @@ test.describe('authenticated task page', () => {
     await mockAuthenticatedTaskPage(page, referoTaskFixtures, undefined, {
       workspaceWorkItemConfiguration: { ...defaultWorkItemConfiguration, jobRoles: [{ id: 'designer', name: 'デザイナー' }] },
     })
-    await page.goto('/projects/refero/issues?teamId=core-team&issueId=wireframe')
+    await page.goto('/projects/refero/plan?teamId=core-team&issueId=wireframe')
     const detailPane = page.getByTestId('task-detail-pane')
     const contributors = detailPane.getByTestId('work-item-contributors')
     await contributors.getByRole('button', { name: 'Contributor を編集' }).click()
@@ -6508,7 +6719,7 @@ test.describe('authenticated task page', () => {
         patches.push(request.postDataJSON())
       }
     })
-    await page.goto('/projects/refero/issues?teamId=core-team&issueId=wireframe')
+    await page.goto('/projects/refero/plan?teamId=core-team&issueId=wireframe')
     const detailPane = page.getByTestId('task-detail-pane')
     const titleInput = detailPane.locator('input[name="title"]')
     const projectSelect = detailPane.locator('select[name="assignedProjectId"]')
@@ -6554,7 +6765,7 @@ test.describe('authenticated task page', () => {
   })
 
   test('詳細の編集失敗でもコメント下書きと詳細paneを保持する', async ({ page }) => {
-    await page.goto('/projects/refero/issues?teamId=core-team&issueId=wireframe')
+    await page.goto('/projects/refero/plan?teamId=core-team&issueId=wireframe')
     const detailPane = page.getByTestId('task-detail-pane')
     const commentBody = page.locator('textarea[name="body"]')
     await commentBody.fill('編集失敗後も保持するコメント下書き')
@@ -6655,7 +6866,7 @@ test.describe('authenticated task page', () => {
       })
     })
 
-    await page.goto('/projects/refero/issues?teamId=core-team&issueId=wireframe')
+    await page.goto('/projects/refero/plan?teamId=core-team&issueId=wireframe')
     const commentBody = page.locator('textarea[name="body"]')
     await commentBody.fill('session 切れでも残すコメント')
     await page.route(/\/api\/teams\/core-team\/issues\/wireframe\/comments$/u, async (route) => {
@@ -6674,7 +6885,7 @@ test.describe('authenticated task page', () => {
     await page.getByLabel('パスワード', { exact: true }).fill('MemberA123!')
     await page.getByRole('button', { name: 'ログイン', exact: true }).click()
 
-    await expect(page).toHaveURL('/projects/refero/issues?teamId=core-team&issueId=wireframe')
+    await expect(page).toHaveURL('/projects/refero/plan?teamId=core-team&issueId=wireframe')
     await expect(commentBody).toHaveValue('session 切れでも残すコメント')
     await expect(page.getByText('セッションが切れる前に書いていたコメントを戻しました。')).toBeVisible()
 
@@ -6695,7 +6906,7 @@ test.describe('authenticated task page', () => {
     await page.getByLabel('パスワード', { exact: true }).fill('MemberB123!')
     await page.getByRole('button', { name: 'ログイン', exact: true }).click()
 
-    await expect(page).toHaveURL('/projects/refero/issues?teamId=core-team&issueId=wireframe')
+    await expect(page).toHaveURL('/projects/refero/plan?teamId=core-team&issueId=wireframe')
     await expect(commentBody).toBeVisible()
     await expect(commentBody).toHaveValue('')
     await expect.poll(() => page.evaluate(() => window.sessionStorage.getItem('mukuroji.auth.sessionDrafts'))).toBeNull()
@@ -6724,7 +6935,7 @@ test.describe('authenticated task page', () => {
       })
     })
 
-    await page.goto('/projects/refero/issues?teamId=core-team&issueId=wireframe')
+    await page.goto('/projects/refero/plan?teamId=core-team&issueId=wireframe')
     const commentBody = page.locator('textarea[name="body"]')
     await commentBody.fill('裏の再検証で切れても残すコメント')
     await page.route('**/api/auth/me', async (route) => {
@@ -6746,12 +6957,12 @@ test.describe('authenticated task page', () => {
     await page.getByLabel('パスワード', { exact: true }).fill('MemberA123!')
     await page.getByRole('button', { name: 'ログイン', exact: true }).click()
 
-    await expect(page).toHaveURL('/projects/refero/issues?teamId=core-team&issueId=wireframe')
+    await expect(page).toHaveURL('/projects/refero/plan?teamId=core-team&issueId=wireframe')
     await expect(commentBody).toHaveValue('裏の再検証で切れても残すコメント')
   })
 
   test('コメント下書き中の Project 移動保存は確認拒否で API を送らず保持する', async ({ page }) => {
-    await page.goto('/projects/refero/issues?teamId=core-team&issueId=wireframe')
+    await page.goto('/projects/refero/plan?teamId=core-team&issueId=wireframe')
     const detailPane = page.getByTestId('task-detail-pane')
     const commentBody = page.locator('textarea[name="body"]')
     const assignment = detailPane.locator('select[name="assignedProjectId"]')
@@ -6828,13 +7039,13 @@ test.describe('authenticated task page', () => {
       name: 'ブランド刷新',
       exact: true,
     }).click()
-    await expect(page).toHaveURL('/projects/brand-refresh/issues?teamId=design-team')
+    await expect(page).toHaveURL('/projects/brand-refresh/plan?teamId=design-team')
     expect(unexpectedDialogCount).toBe(0)
     page.off('dialog', unexpectedDialogHandler)
   })
 
   test('詳細アクションが新規作成でキャンセルされてもコメント下書きを保持する', async ({ page }) => {
-    await page.goto('/projects/refero/issues?teamId=core-team&issueId=wireframe')
+    await page.goto('/projects/refero/plan?teamId=core-team&issueId=wireframe')
     const detailPane = page.getByTestId('task-detail-pane')
     const commentBody = page.locator('textarea[name="body"]')
     await commentBody.fill('詳細アクションのキャンセル後も保持するコメント')
@@ -6850,7 +7061,7 @@ test.describe('authenticated task page', () => {
 
   test('詳細の関連更新失敗でもコメント下書きと詳細paneを保持する', async ({ page }) => {
     await mockAuthenticatedTaskPage(page, referoTaskFixtures)
-    await page.goto('/projects/refero/issues?teamId=core-team&issueId=wireframe')
+    await page.goto('/projects/refero/plan?teamId=core-team&issueId=wireframe')
     const detailPane = page.getByTestId('task-detail-pane')
     const commentBody = page.locator('textarea[name="body"]')
     await commentBody.fill('関連更新失敗後も保持するコメント下書き')
@@ -6884,7 +7095,7 @@ test.describe('authenticated task page', () => {
   ]) {
     test(`${viewport.label} Board のコンテキスト編集から戻ると同じメニュー操作へフォーカスを戻す`, async ({ page }) => {
       await page.setViewportSize({ width: viewport.width, height: viewport.height })
-      await page.goto('/projects/refero/issues')
+      await page.goto('/projects/refero/plan')
       await expect(page.getByTestId('tasks-heading')).toBeVisible()
       const initialDetailClose = page.getByTestId('task-detail-close')
       await expect(page.getByTestId('task-detail-pane')).toBeVisible()
@@ -6911,7 +7122,7 @@ test.describe('authenticated task page', () => {
   }
 
   test('Table のポインターメニュー編集から戻ると元の行へフォーカスを戻す', async ({ page }) => {
-    await page.goto('/projects/refero/issues')
+    await page.goto('/projects/refero/plan')
 
     const menuTrigger = page.getByTestId('task-row-actions-wireframe')
     const listUrl = page.url()
@@ -6938,7 +7149,7 @@ test.describe('authenticated task page', () => {
 
   test('Gantt の bar を Table 再表示後に閉じると新しい bar へフォーカスを戻す', async ({ page }) => {
     await setScheduleFixtureClock(page)
-    await page.goto('/projects/refero/issues')
+    await page.goto('/projects/refero/plan')
     await page.getByTestId('task-detail-close').click()
     await page.getByRole('tab', { name: '期限順', exact: true }).click()
 
@@ -6980,7 +7191,7 @@ test.describe('authenticated task page', () => {
       }
       await route.fallback()
     })
-    await page.goto('/projects/refero/issues')
+    await page.goto('/projects/refero/plan')
     const detailResponse = page.waitForResponse((response) =>
       response.request().method() === 'GET' && /\/api\/teams\/core-team\/issues\/wireframe(?:\?.*)?$/u.test(response.url()),
     )
@@ -7017,7 +7228,7 @@ test.describe('authenticated task page', () => {
       }
       await route.fallback()
     })
-    await page.goto('/projects/refero/issues')
+    await page.goto('/projects/refero/plan')
     const detailResponse = page.waitForResponse((response) =>
       response.request().method() === 'GET' && /\/api\/teams\/core-team\/issues\/wireframe(?:\?.*)?$/u.test(response.url()),
     )
@@ -7042,14 +7253,14 @@ test.describe('authenticated task page', () => {
 
   test('プロジェクト切り替え時に bulk 選択を引き継がない', async ({ page }) => {
     await mockCurrentUser(page, 'demo@example.com', 'Demo User', 'workspace-demo')
-    await page.goto('/projects/refero/issues?teamId=core-team')
+    await page.goto('/projects/refero/plan?teamId=core-team')
 
     await page.getByRole('checkbox', { name: 'SEO キーワードリサーチ' }).check()
     await expect(page.getByTestId('bulk-selected-count')).toHaveText('1件を選択中')
 
     await page.getByRole('button', { name: 'ブランド刷新', exact: true }).click()
 
-    await expect(page).toHaveURL('/projects/brand-refresh/issues?teamId=design-team')
+    await expect(page).toHaveURL('/projects/brand-refresh/plan?teamId=design-team')
     await expect(page.getByTestId('bulk-selected-count')).toHaveText('0件を選択中')
   })
 
@@ -7163,7 +7374,7 @@ test.describe('authenticated task page', () => {
       })
     })
 
-    await page.goto('/projects/refero/issues?teamId=core-team&issueId=wireframe')
+    await page.goto('/projects/refero/plan?teamId=core-team&issueId=wireframe')
     const body = page.locator('textarea[name="body"]')
     await body.fill('一括操作前も残すコメント本文')
     await page.getByTestId('task-row-wireframe').getByRole('checkbox').check()
@@ -7194,9 +7405,9 @@ test.describe('authenticated task page', () => {
     await expect(page.locator('textarea[name="body"]')).toHaveCount(0)
 
     await page.getByRole('button', { name: 'プロダクトロードマップ', exact: true }).click()
-    await expect(page).toHaveURL('/projects/product-roadmap/issues?teamId=core-team')
+    await expect(page).toHaveURL('/projects/product-roadmap/plan?teamId=core-team')
     await page.getByRole('button', { name: 'Refero', exact: true }).click()
-    await expect(page).toHaveURL('/projects/refero/issues?teamId=core-team')
+    await expect(page).toHaveURL('/projects/refero/plan?teamId=core-team')
     await page.getByTestId('task-row-wireframe').click()
     await expect(page).toHaveURL(/issueId=wireframe/u)
 
@@ -7410,7 +7621,7 @@ test.describe('authenticated task page', () => {
       })
     })
 
-    await page.goto('/projects/refero/issues?teamId=core-team&issueId=wireframe')
+    await page.goto('/projects/refero/plan?teamId=core-team&issueId=wireframe')
     const body = page.locator('textarea[name="body"]')
     await body.fill('部分失敗した対象だけ保持するコメント本文')
     await page.getByTestId('task-row-wireframe').getByRole('checkbox').check()
@@ -7513,7 +7724,7 @@ test.describe('authenticated task page', () => {
       })
     })
 
-    await page.goto('/projects/refero/issues?teamId=core-team&issueId=wireframe')
+    await page.goto('/projects/refero/plan?teamId=core-team&issueId=wireframe')
     const body = page.locator('textarea[name="body"]')
     await body.fill('再開前のコメント本文')
     await page.getByTestId('task-row-wireframe').getByRole('checkbox').check()
@@ -7633,7 +7844,7 @@ test.describe('authenticated task page', () => {
       })
     })
 
-    await page.goto('/projects/refero/issues?teamId=core-team&issueId=wireframe')
+    await page.goto('/projects/refero/plan?teamId=core-team&issueId=wireframe')
     const body = page.locator('textarea[name="body"]')
     await body.fill('409失敗後も保持するコメント本文')
     await page.getByTestId('task-row-wireframe').getByRole('checkbox').check()
@@ -7789,7 +8000,7 @@ test.describe('authenticated task page', () => {
     await expect(issueRow).toBeVisible()
     await page.locator('#team-issues-custom-field-value-filter').fill('does-not-match')
     await expect(issueRow).toBeHidden()
-    await page.goto('/projects/refero/issues?teamId=core-team&issueId=configurable-delivery')
+    await page.goto('/projects/refero/plan?teamId=core-team&issueId=configurable-delivery')
     await page.getByTestId('project-tasks-category-filter').selectOption('started')
     await page.getByTestId('project-tasks-custom-field-filter').selectOption('story-points')
     await page.locator('#project-tasks-custom-field-value-filter').fill('8')
@@ -7797,7 +8008,7 @@ test.describe('authenticated task page', () => {
     await page.locator('#project-tasks-custom-field-value-filter').fill('5')
     await expect(page.getByTestId('task-row-configurable-delivery')).toBeHidden()
     await page.getByRole('button', { name: 'ブランド刷新', exact: true }).click()
-    await expect(page).toHaveURL('/projects/brand-refresh/issues?teamId=design-team')
+    await expect(page).toHaveURL('/projects/brand-refresh/plan?teamId=design-team')
     await expect(page.getByTestId('project-tasks-custom-field-filter')).toHaveValue('')
     await expect(page.getByTestId('tasks-empty')).toBeVisible()
     expect(requestCounts.issueCreates).toBe(1)
@@ -7882,7 +8093,7 @@ test.describe('authenticated task page', () => {
     await expect(page.getByTestId('work-item-relation-blocks-wireframe')).toBeVisible()
     await expect.poll(() => requestCounts.workItemRelationDeletes).toBe(1)
 
-    await page.goto('/projects/refero/issues?teamId=core-team&issueId=relation-source')
+    await page.goto('/projects/refero/plan?teamId=core-team&issueId=relation-source')
     await expect(
       page.getByTestId('work-item-relations-editor').getByLabel('対象 Work Item'),
     ).toHaveValue('relation-target')
@@ -7951,7 +8162,7 @@ test.describe('authenticated task page', () => {
     await mockAuthenticatedTaskPage(page, referoTaskFixtures, undefined, {
       workspaceWorkItemConfiguration: workspaceWorkItemConfigurationFixture,
     })
-    await page.goto('/settings/team')
+    await page.goto('/settings')
     const requestCounts = getMockRequestCounts(page)
     const configurationPanel = page.getByTestId('work-item-configuration-panel')
 
@@ -8031,7 +8242,7 @@ test.describe('authenticated task page', () => {
         ],
       },
     })
-    await page.goto(`/projects/refero/issues?teamId=core-team&issueId=${issueId}`)
+    await page.goto(`/projects/refero/plan?teamId=core-team&issueId=${issueId}`)
     const requestCounts = getMockRequestCounts(page)
     const detailPane = page.getByTestId('task-detail-pane')
 
@@ -8055,7 +8266,7 @@ test.describe('authenticated task page', () => {
       updateAttempts += 1
       return updateAttempts === 1 ? 'fail' : undefined
     })
-    await page.goto('/projects/refero/issues?teamId=core-team&issueId=wireframe')
+    await page.goto('/projects/refero/plan?teamId=core-team&issueId=wireframe')
     const detailPane = page.getByTestId('task-detail-pane')
     const requestCounts = getMockRequestCounts(page)
 
@@ -8078,7 +8289,7 @@ test.describe('authenticated task page', () => {
       await new Promise((resolve) => setTimeout(resolve, 500))
       return undefined
     })
-    await page.goto('/projects/refero/issues?teamId=core-team&issueId=wireframe')
+    await page.goto('/projects/refero/plan?teamId=core-team&issueId=wireframe')
     const requestCounts = getMockRequestCounts(page)
     const detailPane = page.getByTestId('task-detail-pane')
 
@@ -8125,7 +8336,7 @@ test.describe('authenticated task page', () => {
   })
 
   test('タスク画面で担当者、優先度、期限、並び替え、詳細コメントが動作する', async ({ page }) => {
-    await page.goto('/projects/refero/issues?teamId=core-team&issueId=wireframe')
+    await page.goto('/projects/refero/plan?teamId=core-team&issueId=wireframe')
     const requestCounts = getMockRequestCounts(page)
 
     const initialDetailPane = page.getByTestId('task-detail-pane')
@@ -8188,7 +8399,7 @@ test.describe('authenticated task page', () => {
     await createIssueForm.getByRole('button', { name: 'Issue を作成' }).click()
     await expect(page.getByTestId('issue-row-execution-detail-check')).toBeVisible()
 
-    await page.goto('/projects/refero/issues?teamId=core-team&issueId=execution-detail-check')
+    await page.goto('/projects/refero/plan?teamId=core-team&issueId=execution-detail-check')
 
     await expect(page.getByTestId('task-detail-pane')).toContainText('Execution detail check')
     await expect(page.getByRole('button', { name: '変更を保存' })).toBeEnabled()
@@ -8208,7 +8419,7 @@ test.describe('authenticated task page', () => {
     await expect(page.getByTestId('task-detail-pane')).toContainText('SEO キーワードリサーチ')
     await expect(page.getByRole('button', { name: '変更を保存' })).toBeEnabled()
 
-    await page.goto('/projects/refero/issues?teamId=core-team&issueId=execution-detail-check')
+    await page.goto('/projects/refero/plan?teamId=core-team&issueId=execution-detail-check')
 
     await page.locator('textarea[name="body"]').fill('プロジェクト画面から確認します。')
     await page.getByRole('button', { name: 'コメントを追加' }).click()
@@ -8220,7 +8431,7 @@ test.describe('authenticated task page', () => {
   })
 
   test('コメント保存後の一覧再取得失敗は保存済み本文を再送しない', async ({ page }) => {
-    await page.goto('/projects/refero/issues?teamId=core-team&issueId=wireframe')
+    await page.goto('/projects/refero/plan?teamId=core-team&issueId=wireframe')
     await expect(page.getByRole('button', { name: 'コメントを追加' })).toBeVisible()
     const requestCounts = getMockRequestCounts(page)
     let failNextCollaborationRead = true
@@ -8253,7 +8464,7 @@ test.describe('authenticated task page', () => {
 
   test('コメント POST 500 は本文と mention を保持し、再試行を一度だけ送信する', async ({ page }) => {
     await page.setViewportSize({ width: 390, height: 844 })
-    await page.goto('/projects/refero/issues?teamId=core-team&issueId=wireframe')
+    await page.goto('/projects/refero/plan?teamId=core-team&issueId=wireframe')
     let postCount = 0
     let shouldFail = true
     const requestBodies: string[] = []
@@ -8299,7 +8510,7 @@ test.describe('authenticated task page', () => {
 
   test('コメントの送信中は同時送信を抑止し、IME の Enter は送信しない', async ({ page }) => {
     await page.setViewportSize({ width: 390, height: 844 })
-    await page.goto('/projects/refero/issues?teamId=core-team&issueId=wireframe')
+    await page.goto('/projects/refero/plan?teamId=core-team&issueId=wireframe')
     let postCount = 0
     let releasePost: (() => void) | undefined
     let postArrived: (() => void) | undefined
@@ -8350,7 +8561,7 @@ test.describe('authenticated task page', () => {
   })
 
   test('コメント POST 403 は本文を保持し、権限エラーを表示する', async ({ page }) => {
-    await page.goto('/projects/refero/issues?teamId=core-team&issueId=wireframe')
+    await page.goto('/projects/refero/plan?teamId=core-team&issueId=wireframe')
     let postCount = 0
     await page.route('**/api/teams/core-team/issues/wireframe/comments', async (route) => {
       if (route.request().method() !== 'POST') {
@@ -8373,7 +8584,7 @@ test.describe('authenticated task page', () => {
   })
 
   test('コメント編集 409 は元の version で再試行し、明示確認後だけ最新版で保存する', async ({ page }) => {
-    await page.goto('/projects/refero/issues?teamId=core-team&issueId=wireframe')
+    await page.goto('/projects/refero/plan?teamId=core-team&issueId=wireframe')
     let canonicalBody = '背景を確認します。'
     let canonicalVersion = 1
     let patchCount = 0
@@ -8456,7 +8667,7 @@ test.describe('authenticated task page', () => {
   })
 
   test('旧 Issue のコメント保存完了は A→B→A の新しい下書きを消さない', async ({ page }) => {
-    await page.goto('/projects/refero/issues?teamId=core-team&issueId=wireframe')
+    await page.goto('/projects/refero/plan?teamId=core-team&issueId=wireframe')
     let collaborationReadCount = 0
     await page.route(
       '**/api/teams/core-team/issues/wireframe/collaboration**',
@@ -8532,7 +8743,7 @@ test.describe('authenticated task page', () => {
   })
 
   test('旧 Issue のコメント認証失効は A→B→A の新しい下書きとセッションを変更しない', async ({ page }) => {
-    await page.goto('/projects/refero/issues?teamId=core-team&issueId=wireframe')
+    await page.goto('/projects/refero/plan?teamId=core-team&issueId=wireframe')
     let releaseOldComment: (() => void) | undefined
     let oldCommentArrived: (() => void) | undefined
     const oldCommentRelease = new Promise<void>((resolve) => {
@@ -8602,7 +8813,7 @@ test.describe('authenticated task page', () => {
   })
 
   test('A→B→A の同一本文は新しいスコープで再送できる', async ({ page }) => {
-    await page.goto('/projects/refero/issues?teamId=core-team&issueId=wireframe')
+    await page.goto('/projects/refero/plan?teamId=core-team&issueId=wireframe')
     await expect(page.getByTestId('task-detail-pane')).toContainText('新しいランディングページのワイヤーフレーム作成')
     await page.getByRole('tab', { name: /タイムライン/ }).click()
     let postCount = 0
@@ -8699,7 +8910,7 @@ test.describe('authenticated task page', () => {
   })
 
   test('現在の Issue のコメント認証失効はログインへ戻す', async ({ page }) => {
-    await page.goto('/projects/refero/issues?teamId=core-team&issueId=wireframe')
+    await page.goto('/projects/refero/plan?teamId=core-team&issueId=wireframe')
     let commentRequestCount = 0
     await page.route('**/api/teams/core-team/issues/wireframe/comments', async (route) => {
       if (route.request().method() !== 'POST') {
@@ -8765,7 +8976,7 @@ test.describe('authenticated task page', () => {
   })
 
   test('コメント下書きは同一 Issue のタブ移動を許可し、別 Issue への移動は確認する', async ({ page }) => {
-    await page.goto('/projects/refero/issues?teamId=core-team&issueId=wireframe')
+    await page.goto('/projects/refero/plan?teamId=core-team&issueId=wireframe')
     const body = page.locator('textarea[name="body"]')
     await expect(body).toBeVisible()
     await body.fill('移動確認まで保持するコメント下書き')
@@ -8824,7 +9035,7 @@ test.describe('authenticated task page', () => {
   })
 
   test('Project のデフォルト詳細で同じ Work Item を選び直しても下書きを確認しない', async ({ page }) => {
-    await page.goto('/projects/refero/issues?teamId=core-team')
+    await page.goto('/projects/refero/plan?teamId=core-team')
     const body = page.locator('textarea[name="body"]')
     await expect(body).toBeVisible()
     await body.fill('デフォルト詳細のまま保持するコメント下書き')
@@ -8892,7 +9103,7 @@ test.describe('authenticated task page', () => {
   })
 
   test('コメント下書き中のキーボード Files 移動は拒否時に選択とフォーカスを保持する', async ({ page }) => {
-    await page.goto('/projects/refero/issues?teamId=core-team&issueId=wireframe')
+    await page.goto('/projects/refero/plan?teamId=core-team&issueId=wireframe')
     const body = page.locator('textarea[name="body"]')
     await body.fill('キーボード移動を拒否して保持するコメント下書き')
 
@@ -8941,7 +9152,7 @@ test.describe('authenticated task page', () => {
       })
     })
 
-    await page.goto('/projects/refero/issues?teamId=core-team&issueId=wireframe')
+    await page.goto('/projects/refero/plan?teamId=core-team&issueId=wireframe')
     const detailPane = page.getByTestId('task-detail-pane')
     const commentBody = page.locator('textarea[name="body"]')
     const typeSelect = detailPane.getByRole('combobox', { name: 'Work Item Type' })
@@ -8988,13 +9199,13 @@ test.describe('authenticated task page', () => {
       name: 'ブランド刷新',
       exact: true,
     }).click()
-    await expect(page).toHaveURL('/projects/brand-refresh/issues?teamId=design-team')
+    await expect(page).toHaveURL('/projects/brand-refresh/plan?teamId=design-team')
     expect(unexpectedDialogCount).toBe(0)
     page.off('dialog', unexpectedDialogHandler)
   })
 
   test('作成とコメントの下書きを同時に離れると一度だけまとめて確認する', async ({ page }) => {
-    await page.goto('/projects/refero/issues?teamId=core-team&issueId=wireframe')
+    await page.goto('/projects/refero/plan?teamId=core-team&issueId=wireframe')
     const commentBody = page.locator('textarea[name="body"]')
     await commentBody.fill('作成と同時に保持するコメント下書き')
     await page.getByRole('button', { name: '新規タスク', exact: true }).click()
@@ -9017,7 +9228,7 @@ test.describe('authenticated task page', () => {
       }).click(),
       firstDialogPromise,
     ])
-    await expect(page).toHaveURL(/\/projects\/refero\/issues\?teamId=core-team&issueId=wireframe/)
+    await expect(page).toHaveURL(/\/projects\/refero\/plan\?teamId=core-team&issueId=wireframe/)
     await expect(createTitle).toHaveValue('同時に保持する作成下書き')
     await expect(commentBody).toHaveValue('作成と同時に保持するコメント下書き')
 
@@ -9034,11 +9245,11 @@ test.describe('authenticated task page', () => {
       }).click(),
       secondDialogPromise,
     ])
-    await expect(page).toHaveURL('/projects/brand-refresh/issues?teamId=design-team')
+    await expect(page).toHaveURL('/projects/brand-refresh/plan?teamId=design-team')
   })
 
   test('Files and Permissions はコメントだけを確認し、作成下書きを保持する', async ({ page }) => {
-    await page.goto('/projects/refero/issues?teamId=core-team&issueId=wireframe')
+    await page.goto('/projects/refero/plan?teamId=core-team&issueId=wireframe')
     const commentBody = page.locator('textarea[name="body"]')
     await commentBody.fill('Files 遷移後も保持するコメント下書き')
     await page.getByRole('button', { name: '新規タスク', exact: true }).click()
@@ -9130,7 +9341,7 @@ test.describe('authenticated task page', () => {
       await route.fulfill({ json: charterState })
     })
 
-    await page.goto('/projects/refero/issues?teamId=core-team')
+    await page.goto('/projects/refero/plan?teamId=core-team')
     await page.getByRole('tab', { name: '権限' }).click()
     const panel = page.getByTestId('project-charter-panel')
     await expect(panel).toContainText('プロジェクト憲章')
@@ -9231,7 +9442,7 @@ test.describe('authenticated task page', () => {
         await expect(page.getByTestId('project-charter-panel')).toContainText('プロジェクト憲章')
       }
 
-      await page.goto('/projects/refero/issues?teamId=core-team')
+      await page.goto('/projects/refero/plan?teamId=core-team')
       await page.getByRole('tab', { name: '権限' }).click()
       const purpose = page.getByTestId('project-charter-purpose')
       await purpose.fill('保存中の目的')
@@ -9242,20 +9453,20 @@ test.describe('authenticated task page', () => {
       if (landing === 'while-away') {
         // The edit typed during the save must outlive a save that lands while another Project is shown.
         await purpose.fill('保存中に続けた編集')
-        await showProject('/projects/shared-launch/issues?teamId=core-team')
+        await showProject('/projects/shared-launch/plan?teamId=core-team')
         await expect(purpose).toHaveValue('')
         releaseSave()
         await savedResponse
-        await showProject('/projects/refero/issues?teamId=core-team')
+        await showProject('/projects/refero/plan?teamId=core-team')
         await expect(purpose).toHaveValue('保存中に続けた編集')
         // The kept edit moved onto the revision that save committed.
         await expect(page.getByTestId('project-charter-stale-draft')).toHaveCount(0)
         return
       }
 
-      await showProject('/projects/shared-launch/issues?teamId=core-team')
+      await showProject('/projects/shared-launch/plan?teamId=core-team')
       await expect(purpose).toHaveValue('')
-      await showProject('/projects/refero/issues?teamId=core-team')
+      await showProject('/projects/refero/plan?teamId=core-team')
       await expect(purpose).toHaveValue('保存中の目的')
       await purpose.fill('戻って続けた編集')
 
@@ -9291,7 +9502,7 @@ test.describe('authenticated task page', () => {
       await route.fulfill({ json: { teamId: 'core-team', projectId: 'refero', entries, viewer: { canEdit: true } } })
     })
 
-    await page.goto('/projects/refero/issues?teamId=core-team')
+    await page.goto('/projects/refero/plan?teamId=core-team')
     await page.getByRole('tab', { name: '権限' }).click()
     const panel = page.getByTestId('project-raid-log')
     await panel.getByTestId('project-raid-log-add').click()
@@ -9391,7 +9602,7 @@ test.describe('authenticated task page', () => {
       })
     })
 
-    await page.goto('/projects/refero/issues?teamId=core-team')
+    await page.goto('/projects/refero/plan?teamId=core-team')
     const requestCounts = getMockRequestCounts(page)
     await page.getByRole('tab', { name: '権限' }).click()
     const panel = page.getByTestId('project-raid-log')
@@ -9413,7 +9624,7 @@ test.describe('authenticated task page', () => {
 
   test('タスク split-pane の作成フォームと詳細ペインが長いラベルでも崩れない', async ({ page }) => {
     await page.setViewportSize({ width: 1440, height: 860 })
-    await page.goto('/projects/refero/issues?teamId=core-team&issueId=wireframe')
+    await page.goto('/projects/refero/plan?teamId=core-team&issueId=wireframe')
 
     await expect(page.getByTestId('task-detail-pane')).toContainText('新しいランディングページのワイヤーフレーム作成')
     await page.getByRole('button', { name: '新規タスク' }).click()
@@ -9437,7 +9648,7 @@ test.describe('authenticated task page', () => {
       test(`フィルター外になった詳細から一覧の検索欄へ戻る (${viewport.name}, ${navigation})`, async ({ page }) => {
         await mockAuthenticatedTaskPage(page, referoTaskFixtures)
         await page.setViewportSize(viewport)
-        await page.goto('/projects/refero/issues?teamId=core-team')
+        await page.goto('/projects/refero/plan?teamId=core-team')
 
         const searchbox = page.getByRole('searchbox', { name: '検索...' })
         await searchbox.fill('ワイヤーフレーム')
@@ -9471,7 +9682,7 @@ test.describe('authenticated task page', () => {
   }
 
   test('タブ切り替えとサイドバーの折りたたみが動作する', async ({ page }) => {
-    await page.goto('/projects/refero/issues')
+    await page.goto('/projects/refero/plan')
 
     await page.getByRole('tab', { name: 'ボード' }).click()
 
@@ -9501,7 +9712,7 @@ test.describe('authenticated task page', () => {
 
     await expectDesktopAppShellScrollsInsideMain(page)
 
-    await page.goto('/projects/refero/issues')
+    await page.goto('/projects/refero/plan')
     await expect(page.getByTestId('tasks-heading')).toBeVisible()
 
     await expectDesktopAppShellScrollsInsideMain(page)
@@ -9568,7 +9779,7 @@ test.describe('authenticated task page', () => {
   test('390px 幅で Task と Issue の主要操作が viewport 内で使える', async ({ page }) => {
     await page.setViewportSize({ width: 390, height: 844 })
 
-    await page.goto('/projects/refero/issues?teamId=core-team&issueId=wireframe')
+    await page.goto('/projects/refero/plan?teamId=core-team&issueId=wireframe')
     await expect(page.getByTestId('tasks-heading')).toBeVisible()
     await page.getByTestId('task-open-detail-brand-guideline').click()
     await expect(page.getByTestId('task-detail-pane')).toContainText('ブランドガイドラインの更新')
@@ -9607,7 +9818,7 @@ test.describe('authenticated task page', () => {
     // Opening a Project from outside its Work Item list starts at its overview (#341).
     await expect(page).toHaveURL('/projects/brand-refresh/overview?teamId=design-team')
     await page.getByRole('link', { name: 'Work Item 一覧を開く' }).click()
-    await expect(page).toHaveURL('/projects/brand-refresh/issues?teamId=design-team')
+    await expect(page).toHaveURL('/projects/brand-refresh/plan?teamId=design-team')
     await expect(page.getByTestId('tasks-heading')).toHaveText('ブランド刷新')
     await expect(page.getByTestId('tasks-empty')).toBeVisible()
     expect(requestCounts.projectDirectory).toBe(1)
@@ -9617,9 +9828,10 @@ test.describe('authenticated task page', () => {
     await page.goto('/dashboard')
     const requestCounts = getMockRequestCounts(page)
 
+    // The sidebar's Tasks opens the plan (#866); the Team's Work Item list stays at its own URL.
     await page.getByLabel('メインサイドバー').getByRole('button', { name: 'タスク', exact: true }).first().click()
-
-    await expect(page).toHaveURL('/teams/core-team/issues')
+    await expect(page).toHaveURL('/teams/core-team/tasks')
+    await page.goto('/teams/core-team/issues')
     await expect(page.getByTestId('team-issues-heading')).toHaveText('コアチーム')
     await expect(page.getByTestId('issue-row-wireframe')).toBeVisible()
 
@@ -9656,7 +9868,7 @@ test.describe('authenticated task page', () => {
     ).toBeVisible()
     expect(requestCounts.issueComments).toBe(1)
 
-    await page.goto('/projects/refero/issues?teamId=core-team')
+    await page.goto('/projects/refero/plan?teamId=core-team')
 
     await expect(page.getByTestId('task-row-割当待ち-issue')).toContainText('割当待ち Issue')
   })
@@ -9857,7 +10069,7 @@ test.describe('authenticated task page', () => {
     // Opening a Project from outside its Work Item list starts at its overview (#341).
     await expect(page).toHaveURL('/projects/brand-refresh/overview?teamId=design-team')
     await page.getByRole('link', { name: 'Work Item 一覧を開く' }).click()
-    await expect(page).toHaveURL('/projects/brand-refresh/issues?teamId=design-team')
+    await expect(page).toHaveURL('/projects/brand-refresh/plan?teamId=design-team')
     expect(unexpectedDialogCount).toBe(0)
     page.off('dialog', unexpectedDialogHandler)
   })
@@ -10336,7 +10548,7 @@ test.describe('authenticated task page', () => {
       },
     )
 
-    await page.goto('/projects/refero/issues?teamId=core-team&issueId=proofing-issue')
+    await page.goto('/projects/refero/plan?teamId=core-team&issueId=proofing-issue')
     await page.getByTestId('file-upload-input').setInputFiles([
       {
         buffer: Buffer.from('proof'),
@@ -10512,7 +10724,7 @@ test.describe('authenticated task page', () => {
       },
     )
 
-    await page.goto('/projects/refero/issues?teamId=core-team&issueId=file-scope-first')
+    await page.goto('/projects/refero/plan?teamId=core-team&issueId=file-scope-first')
     const firstPanel = page.getByTestId('issue-artifacts-panel')
     await expect(firstPanel.getByText('scope-first.png')).toBeVisible()
     await firstPanel.getByLabel('Guest 閲覧を許可').check()
@@ -10538,7 +10750,7 @@ test.describe('authenticated task page', () => {
     // Correcting actual dates needs Project management, so the Team screen shows them read-only.
     await expect(teamPane.getByTestId('task-detail-actual-dates').getByRole('button')).toHaveCount(0)
 
-    await page.goto('/projects/refero/issues?teamId=core-team&issueId=wireframe')
+    await page.goto('/projects/refero/plan?teamId=core-team&issueId=wireframe')
     const projectPane = page.getByTestId('task-detail-pane')
     await expect(projectPane.getByTestId('task-detail-actual-dates')).toBeVisible()
     await expect(projectPane.getByTestId('work-item-external-links-panel')).toBeVisible()
@@ -10674,7 +10886,7 @@ test.describe('authenticated task page', () => {
         },
       })
     })
-    await page.goto('/projects/refero/issues?teamId=core-team')
+    await page.goto('/projects/refero/plan?teamId=core-team')
     const requestCounts = getMockRequestCounts(page)
 
     await expect(page.getByRole('button', { name: '権限管理', exact: true })).toHaveCount(0)
@@ -10732,7 +10944,7 @@ test.describe('authenticated task page', () => {
     // Opening a Project from outside its Work Item list starts at its overview (#341).
     await expect(page).toHaveURL('/projects/new-project/overview?teamId=core-team')
     await page.getByRole('link', { name: 'Work Item 一覧を開く' }).click()
-    await expect(page).toHaveURL('/projects/new-project/issues?teamId=core-team')
+    await expect(page).toHaveURL('/projects/new-project/plan?teamId=core-team')
     await page.getByRole('tab', { name: /権限/ }).click()
     await expect(page.getByTestId('permission-member-row-demo-example-com')).toBeVisible()
     await expect(page.getByTestId('permission-role-select-demo-example-com')).toHaveValue('manager')
@@ -10816,7 +11028,7 @@ test.describe('authenticated task page', () => {
     // Opening a Project from outside its Work Item list starts at its overview (#341).
     await expect(page).toHaveURL('/projects/shared-launch/overview?teamId=design-team')
     await page.getByRole('link', { name: 'Work Item 一覧を開く' }).click()
-    await expect(page).toHaveURL('/projects/shared-launch/issues?teamId=design-team')
+    await expect(page).toHaveURL('/projects/shared-launch/plan?teamId=design-team')
     await expect(page.getByTestId('tasks-heading')).toHaveText('共通ローンチ')
     await expect(page.getByLabel('プロジェクトのパンくずリスト')).toContainText(
       'デザインチーム',
@@ -10849,13 +11061,13 @@ test.describe('authenticated task page', () => {
       },
     })
 
-    await page.goto('/projects/shared-launch/issues?teamId=design-team&issueId=duplicate-issue')
+    await page.goto('/projects/shared-launch/plan?teamId=design-team&issueId=duplicate-issue')
 
     await expect(page.getByTestId('tasks-heading')).toHaveText('共通ローンチ')
     await expect(page.getByLabel('プロジェクトのパンくずリスト')).toContainText('デザインチーム')
     await expect(page.getByTestId('task-detail-pane').locator('textarea[name="description"]')).toHaveValue('design team detail')
 
-    await page.goto('/projects/shared-launch/issues?teamId=core-team&issueId=duplicate-issue')
+    await page.goto('/projects/shared-launch/plan?teamId=core-team&issueId=duplicate-issue')
 
     await expect(page.getByLabel('プロジェクトのパンくずリスト')).toContainText('コアチーム')
     await expect(page.getByTestId('task-detail-pane').locator('textarea[name="description"]')).toHaveValue('core team detail')
@@ -10883,7 +11095,7 @@ test.describe('authenticated task page', () => {
       },
     })
 
-    await page.goto('/projects/shared-launch/issues?teamId=core-team')
+    await page.goto('/projects/shared-launch/plan?teamId=core-team')
     await page.getByRole('button', { name: '新規タスク', exact: true }).click()
     const coreForm = page.getByTestId('create-task-form')
     const coreTitle = coreForm.locator('input[name="title"]')
@@ -10921,11 +11133,11 @@ test.describe('authenticated task page', () => {
         resolve()
       })
     })
-    await pushRouteEntry('/projects/shared-launch/issues')
+    await pushRouteEntry('/projects/shared-launch/plan')
     await firstScopeDialogHandled
     expect(firstScopeDialogType).toBe('confirm')
     expect(firstScopeDialogMessage).toContain('破棄')
-    await expect(page).toHaveURL('/projects/shared-launch/issues?teamId=core-team')
+    await expect(page).toHaveURL('/projects/shared-launch/plan?teamId=core-team')
     await expect(coreTitle).toHaveValue('core-scope-draft')
 
     let secondScopeDialogType: string | undefined
@@ -10938,11 +11150,11 @@ test.describe('authenticated task page', () => {
         resolve()
       })
     })
-    await pushRouteEntry('/projects/shared-launch/issues?teamId=design-team')
+    await pushRouteEntry('/projects/shared-launch/plan?teamId=design-team')
     await secondScopeDialogHandled
     expect(secondScopeDialogType).toBe('confirm')
     expect(secondScopeDialogMessage).toContain('破棄')
-    await expect(page).toHaveURL('/projects/shared-launch/issues?teamId=design-team')
+    await expect(page).toHaveURL('/projects/shared-launch/plan?teamId=design-team')
     await expect(page.getByTestId('create-task-form')).toHaveCount(0)
     await expect(page.getByText('core-scope-draft', { exact: true })).toHaveCount(0)
 
@@ -10951,8 +11163,8 @@ test.describe('authenticated task page', () => {
     const designTitle = designForm.locator('input[name="title"]')
     await designTitle.fill('design-scope-draft')
 
-    await pushRouteEntry('/projects/shared-launch/issues?teamId=design-team&view=board')
-    await expect(page).toHaveURL('/projects/shared-launch/issues?teamId=design-team&view=board')
+    await pushRouteEntry('/projects/shared-launch/plan?teamId=design-team&view=board')
+    await expect(page).toHaveURL('/projects/shared-launch/plan?teamId=design-team&view=board')
     await expect(designTitle).toHaveValue('design-scope-draft')
   })
 
@@ -11038,7 +11250,7 @@ test.describe('authenticated task page', () => {
         await route.fallback()
       })
 
-      await page.goto('/projects/shared-launch/issues?teamId=core-team')
+      await page.goto('/projects/shared-launch/plan?teamId=core-team')
       await page.getByRole('button', { name: '新規タスク', exact: true }).click()
       const createForm = page.getByTestId('create-task-form')
       await createForm.locator('input[name="title"]').fill(`old-${responseKind}-create`)
@@ -11056,10 +11268,10 @@ test.describe('authenticated task page', () => {
           ...state,
           idx: (typeof state?.idx === 'number' ? state.idx : 0) + 1,
           key: 'create-scope-switch',
-        }, '', '/projects/shared-launch/issues?teamId=design-team')
+        }, '', '/projects/shared-launch/plan?teamId=design-team')
         window.dispatchEvent(new PopStateEvent('popstate'))
       }, { state: historyState })
-      await expect(page).toHaveURL('/projects/shared-launch/issues?teamId=design-team')
+      await expect(page).toHaveURL('/projects/shared-launch/plan?teamId=design-team')
       await page.getByRole('button', { name: '新規タスク', exact: true }).click()
       const replacementForm = page.getByTestId('create-task-form')
       await replacementForm.locator('input[name="title"]').fill(`new-${responseKind}-create`)
@@ -11082,7 +11294,7 @@ test.describe('authenticated task page', () => {
         requestAnimationFrame(() => requestAnimationFrame(() => resolve()))
       }))
 
-      await expect(page).toHaveURL('/projects/shared-launch/issues?teamId=design-team')
+      await expect(page).toHaveURL('/projects/shared-launch/plan?teamId=design-team')
       await expect(page).not.toHaveURL(/\/login\?returnTo=/u)
       await expect(page.getByText(`old-${responseKind}-create`, { exact: true })).toHaveCount(0)
       await expect(page.getByTestId('task-action-feedback')).toHaveCount(0)
@@ -11138,7 +11350,7 @@ test.describe('authenticated task page', () => {
         await route.fallback()
       })
 
-      await page.goto('/projects/shared-launch/issues')
+      await page.goto('/projects/shared-launch/plan')
       const duplicateRows = page.getByTestId('task-row-duplicate-issue')
       const coreRow = duplicateRows.filter({ hasText: coreIssue.title })
       const coreOpener = coreRow.getByTestId('task-open-detail-duplicate-issue')
@@ -11169,7 +11381,7 @@ test.describe('authenticated task page', () => {
         }, '', path)
         window.dispatchEvent(new PopStateEvent('popstate'))
       }, {
-        path: '/projects/shared-launch/issues?issueId=duplicate-issue&teamId=design-team',
+        path: '/projects/shared-launch/plan?issueId=duplicate-issue&teamId=design-team',
         state: currentHistoryState,
       })
       await expect(page).toHaveURL(/(?=.*teamId=design-team)(?=.*issueId=duplicate-issue)/u)
@@ -11249,9 +11461,9 @@ test.describe('authenticated task page', () => {
       },
     })
 
-    await page.goto('/projects/shared-launch/issues?issueId=ambiguous-issue')
+    await page.goto('/projects/shared-launch/plan?issueId=ambiguous-issue')
 
-    await expect(page).toHaveURL('/projects/shared-launch/issues')
+    await expect(page).toHaveURL('/projects/shared-launch/plan')
     await expect(page.getByTestId('task-row-ambiguous-issue')).toHaveCount(2)
     await expect(
       page.getByRole('button', { exact: true, name: 'タスク詳細: Core ambiguous issue' }),
@@ -11276,7 +11488,7 @@ test.describe('authenticated task page', () => {
       }
     }).toEqual({
       issueId: 'ambiguous-issue',
-      pathname: '/projects/shared-launch/issues',
+      pathname: '/projects/shared-launch/plan',
       teamId: 'design-team',
     })
     await expect(
@@ -11334,7 +11546,7 @@ test.describe('authenticated task page', () => {
       },
     })
 
-    await page.goto('/projects/shared-launch/issues')
+    await page.goto('/projects/shared-launch/plan')
 
     await expect(page.getByTestId('task-row-core-shared-issue')).toBeVisible()
     await expect(page.getByTestId('task-row-design-shared-issue')).toBeVisible()
@@ -11388,7 +11600,7 @@ test.describe('authenticated task page', () => {
       },
     })
 
-    await page.goto('/projects/shared-launch/issues')
+    await page.goto('/projects/shared-launch/plan')
 
     await expect(page.getByTestId('task-row-core-configuration-unavailable')).toBeVisible()
     await expect(page.getByTestId('task-row-design-configuration-available')).toBeVisible()
@@ -11424,7 +11636,7 @@ test.describe('authenticated task page', () => {
       },
     })
 
-    await page.goto('/projects/shared-launch/issues')
+    await page.goto('/projects/shared-launch/plan')
 
     const detailPane = page.getByTestId('task-detail-pane')
 
@@ -11471,7 +11683,7 @@ test.describe('authenticated task page', () => {
       },
     })
 
-    await page.goto('/projects/shared-launch/issues')
+    await page.goto('/projects/shared-launch/plan')
 
     const duplicateRows = page.getByTestId('task-row-same-local-id')
     const coreRow = duplicateRows.filter({ hasText: 'Core same local ID' })
@@ -11496,7 +11708,7 @@ test.describe('authenticated task page', () => {
       },
     })
 
-    await page.goto('/projects/shared-launch/issues')
+    await page.goto('/projects/shared-launch/plan')
     await page.getByRole('tab', { name: 'ボード', exact: true }).click()
 
     await expect(page.getByTestId('project-task-column-core-team-default-todo')).toContainText(
@@ -11627,7 +11839,7 @@ test.describe('authenticated task page', () => {
       },
     })
 
-    await page.goto('/projects/shared-launch/issues?issueId=design-selected-issue')
+    await page.goto('/projects/shared-launch/plan?issueId=design-selected-issue')
 
     const coreRow = page.getByTestId('task-row-core-shared-issue')
     const designRow = page.getByTestId('task-row-design-selected-issue')
@@ -11742,42 +11954,185 @@ test.describe('authenticated task page', () => {
     await expect(page).toHaveURL(/\/projects\/brand-refresh\/overview\?teamId=design-team$/)
   })
 
-  test('チームメンバー画面ではプロジェクト横断の権限と負荷を確認できる', async ({ page }) => {
-    const requestCounts = getMockRequestCounts(page)
+  test('Issue #869: チームメンバー画面で休暇と仮の割り当ての影響、6 週間の稼働、役割の不足を確認できる', async ({ page }) => {
+    const statusChanges: unknown[] = []
+    await page.route('**/api/workspace/calendar-settings', async (route) => {
+      await route.fulfill({ json: { fiscalYearStartMonth: 4, weekStartDay: 1 } })
+    })
+    await page.route(/.*\/api\/teams\/core-team\/workload(?:\?.*)?$/, async (route) => {
+      const url = new URL(route.request().url())
+      const fromDate = url.searchParams.get('from') ?? ''
+      /** Returns the first date of a shown week. */
+      const weekStart = (index: number) => {
+        const date = new Date(`${fromDate}T12:00:00Z`)
+        date.setUTCDate(date.getUTCDate() + index * 7)
+        return date.toISOString().slice(0, 10)
+      }
+      const day = { enabled: true, minutes: 480 }
+      const off = { enabled: false, minutes: 0 }
+      /** Creates six weekly cells with 40h capacity, overriding some weeks. */
+      const cells = (overrides: Record<number, object>) => Array.from({ length: 6 }, (_, index) => ({
+        fromDate: weekStart(index), toDate: weekStart(index), label: weekStart(index),
+        capacityMinutes: 2400, allocatedMinutes: 600, tentativeAllocatedMinutes: 0,
+        plannedEffortMinutes: 0, actualMinutes: 0, remainingEffortMinutes: 0, utilizationPercent: 25,
+        varianceMinutes: 0, status: 'under', ...overrides[index],
+      }))
+      /** Creates a member summary for the mocked workload. */
+      const member = (memberId: string, displayName: string, role: string, overrides: Record<number, object>, absences: object[] = []) => ({
+        memberId, displayName, role, skills: [], timeZone: 'Asia/Tokyo',
+        schedule: { monday: day, tuesday: day, wednesday: day, thursday: day, friday: day, saturday: off, sunday: off },
+        holidays: [], profileRevision: 1, timeOff: [], tentativeAssignmentCells: {}, cells: cells(overrides),
+        absences,
+        capacityMinutes: 14_400, allocatedMinutes: 3600, plannedEffortMinutes: 0, actualMinutes: 0, remainingEffortMinutes: 0, overloaded: false,
+      })
+      const assignmentBase = {
+        workspaceId: 'workspace-1', teamId: 'core-team', skillIds: [], plannedEffortMinutes: 0, confidential: false,
+        revision: 1, createdAt: '2026-12-01T00:00:00.000Z', updatedAt: '2026-12-01T00:00:00.000Z',
+      }
+      await route.fulfill({
+        json: {
+          schemaVersion: 1, workspaceId: 'workspace-1', teamId: 'core-team', fromDate, toDate: weekStart(6),
+          granularity: 'week',
+          weekStartDay: 1,
+          members: [
+            member('demo@example.com', 'Demo User', 'Dev', { 1: { capacityMinutes: 1920, allocatedMinutes: 2100 } }, [
+              { fromDate: weekStart(1), toDate: weekStart(1), minutes: 480, days: [{ date: weekStart(1), minutes: 480 }] },
+            ]),
+            {
+              ...member('sato@example.com', '佐藤 花子', 'QA', { 0: { allocatedMinutes: 2700, tentativeAllocatedMinutes: 600 } }),
+              tentativeAssignmentCells: { 'tentative-work': [600, 0, 0, 0, 0, 0] },
+            },
+          ],
+          requests: [{
+            id: 'qa-request', workspaceId: 'workspace-1', teamId: 'core-team', title: '回帰テスト', role: 'QA', skillIds: [],
+            fromDate: weekStart(2), toDate: weekStart(2), requestedMinutes: 2400, confidential: false, status: 'open',
+            revision: 1, createdAt: '2026-12-01T00:00:00.000Z', updatedAt: '2026-12-01T00:00:00.000Z',
+          }],
+          assignments: [
+            { ...assignmentBase, id: 'leave-work', memberId: 'demo@example.com', workItemId: 'CORE-7', fromDate: weekStart(1), toDate: weekStart(1), allocationMinutes: 480, status: 'confirmed' },
+            { ...assignmentBase, id: 'tentative-work', memberId: 'sato@example.com', workItemId: 'CORE-9', fromDate: weekStart(0), toDate: weekStart(0), allocationMinutes: 600, status: 'tentative' },
+          ],
+          redactedAssignmentCount: 0, redactedRequestCount: 0, unassignedRequestCells: { 'qa-request': [{ fromDate: weekStart(2), toDate: weekStart(2), minutes: 2400 }] },
+          revision: 3, generatedAt: '2026-12-01T00:00:00.000Z',
+          viewer: { memberId: 'demo@example.com', canManage: true },
+        },
+      })
+    })
+    await page.route(/.*\/api\/teams\/core-team\/workload\/assignments\/tentative-work$/, async (route) => {
+      statusChanges.push(route.request().postDataJSON())
+      await route.fulfill({ status: 500, json: { message: 'stop here' } })
+    })
 
     await page.goto('/teams/core-team/members')
     const sidebar = await expectWorkspaceRouteShell(page, 'コアチーム のメンバー')
-
     await expect(
       sidebar
         .getByTestId('sidebar-team-core-team')
         .getByRole('button', { name: 'メンバー', exact: true }),
     ).toHaveAttribute('aria-current', 'page')
 
-    await expect(page.getByTestId('team-members-directory')).toBeVisible()
-    await expect.poll(() => requestCounts.projectMemberReads).toBeGreaterThanOrEqual(3)
+    const impacts = page.getByTestId('team-capacity-impact')
+    await expect(impacts).toHaveCount(2)
+    const timeOff = impacts.filter({ hasText: 'Demo User' })
+    await expect(timeOff).toContainText('休暇')
+    await expect(timeOff).toContainText('の週が超過。割り当てを見直す')
+    await expect(timeOff).toContainText('CORE-7')
+    await expect(timeOff.getByRole('button', { name: '担当を変える' })).toBeVisible()
+    const tentative = impacts.filter({ hasText: 'CORE-9' })
+    await expect(tentative).toContainText('確定すると')
 
-    const demoRow = page.getByTestId('team-member-row-demo-example-com')
-    const satoRow = page.getByTestId('team-member-row-sato-example-com')
+    const table = page.getByTestId('team-capacity-table')
+    await expect(table.getByTestId('team-capacity-row')).toHaveCount(3)
+    // Directory members without working hours still get a row, after the members with a schedule.
+    await expect(table.getByTestId('team-capacity-row').nth(2)).toContainText('勤務時間が未設定')
+    await expect(table.getByTestId('team-capacity-row').filter({ hasText: '佐藤 花子' })).toContainText('45 / 40h')
+    await expect(table.getByTestId('team-capacity-time-off')).toContainText('休暇 8h')
 
-    await expect(demoRow).toContainText('Demo User')
-    await expect(demoRow).toContainText('manager')
-    await expect(demoRow).toContainText('Refero')
-    await expect(demoRow).toContainText('プロダクトロードマップ')
-    await expect(satoRow).toContainText('佐藤 花子')
-    await expect(satoRow).toContainText('未完了 1 件')
-    await expect(satoRow).toContainText('要確認 1 件')
+    const qa = page.getByTestId('team-capacity-role').first()
+    await expect(qa).toContainText('QA')
+    await expect(qa).toContainText('6 週間で 10h 不足')
 
-    await page.getByTestId('team-members-search').fill('viewer')
-    await expect(page.getByTestId('team-member-row-viewer2-example-com')).toBeVisible()
-    await expect(page.getByTestId('team-member-row-sato-example-com')).toHaveCount(0)
+    await tentative.getByRole('button', { name: '確定する' }).click()
+    await expect.poll(() => statusChanges.length).toBe(1)
+    await expect(page.getByRole('alert').filter({ hasText: '割り当てを保存できませんでした。' })).toBeVisible()
 
-    await page.getByTestId('team-members-role-filter').selectOption('viewer')
-    await expect(page.getByTestId('team-member-row-viewer2-example-com')).toContainText('viewer')
+    await page.setViewportSize({ width: 390, height: 844 })
+    await expect(table).toBeHidden()
+    await expect(page.getByTestId('team-capacity-list')).toBeVisible()
+    await expect(timeOff.getByRole('button', { name: '担当を変える' })).toBeVisible()
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true)
+  })
 
-    await page.getByTestId('team-member-project-viewer2-example-com-product-roadmap').click()
-    // Opening a Project from a Team view starts at its overview (#341).
-    await expect(page).toHaveURL(/\/projects\/product-roadmap\/overview\?teamId=core-team$/)
+  test('Issue #869: 週の開始曜日が読み込みの間に変わったら、空の週を出さずに再試行で読み直し、設定の読み取り失敗からも戻れる', async ({ page }) => {
+    // The Workspace week start changed to Sunday after the page read Monday from the settings.
+    let calendarReads = 0
+    const workloadReads: string[] = []
+    await page.route('**/api/workspace/calendar-settings', async (route) => {
+      calendarReads += 1
+      // The second read fails, so the screen keeps offering a retry until the settings load again.
+      if (calendarReads === 2) {
+        await route.fulfill({ status: 503, json: { message: 'unavailable' } })
+        return
+      }
+      await route.fulfill({ json: { fiscalYearStartMonth: 4, weekStartDay: calendarReads === 1 ? 1 : 0 } })
+    })
+    await page.route(/.*\/api\/teams\/core-team\/workload(?:\?.*)?$/, async (route) => {
+      const url = new URL(route.request().url())
+      const fromDate = url.searchParams.get('from') ?? ''
+      workloadReads.push(fromDate)
+      const day = { enabled: true, minutes: 480 }
+      const off = { enabled: false, minutes: 0 }
+      await route.fulfill({
+        json: {
+          schemaVersion: 1, workspaceId: 'workspace-1', teamId: 'core-team', fromDate, toDate: url.searchParams.get('to') ?? '',
+          granularity: 'week',
+          weekStartDay: 0,
+          members: [{
+            memberId: 'demo@example.com', displayName: 'Demo User', role: 'Dev', skills: [], timeZone: 'Asia/Tokyo',
+            schedule: { monday: day, tuesday: day, wednesday: day, thursday: day, friday: day, saturday: off, sunday: off },
+            holidays: [], profileRevision: 1, timeOff: [], tentativeAssignmentCells: {}, absences: [],
+            cells: Array.from({ length: 6 }, (_, index) => {
+              const date = new Date(`${fromDate}T12:00:00Z`)
+              date.setUTCDate(date.getUTCDate() + index * 7)
+              const weekFrom = date.toISOString().slice(0, 10)
+              return {
+                fromDate: weekFrom, toDate: weekFrom, label: weekFrom, capacityMinutes: 2400, allocatedMinutes: 600,
+                tentativeAllocatedMinutes: 0, plannedEffortMinutes: 0, actualMinutes: 0, remainingEffortMinutes: 0,
+                utilizationPercent: 25, varianceMinutes: 1800, status: 'under',
+              }
+            }),
+            capacityMinutes: 14_400, allocatedMinutes: 3600, plannedEffortMinutes: 0, actualMinutes: 0, remainingEffortMinutes: 0, overloaded: false,
+          }],
+          requests: [], assignments: [], redactedAssignmentCount: 0, redactedRequestCount: 0, unassignedRequestCells: {},
+          revision: 1, generatedAt: '2026-12-01T00:00:00.000Z',
+          viewer: { memberId: 'demo@example.com', canManage: true },
+        },
+      })
+    })
+
+    await page.goto('/teams/core-team/members')
+    await expectWorkspaceRouteShell(page, 'コアチーム のメンバー')
+
+    const error = page.getByRole('alert').filter({ hasText: 'Workspace の週の始まりが変わりました。' })
+    await expect(error).toBeVisible()
+    await expect(page.getByTestId('team-capacity-table')).toBeHidden()
+    // The mismatch is not read again on its own.
+    expect(workloadReads).toHaveLength(1)
+
+    await error.getByRole('button', { name: '再試行' }).click()
+    // The failed settings read replaces the week start message, so the second retry follows the failure.
+    const settingsError = page.getByRole('alert').filter({ hasText: '負荷データを読み込めませんでした。' })
+    await expect(settingsError).toBeVisible()
+    await expect(error).toBeHidden()
+    await expect(page.getByTestId('team-capacity-table')).toBeHidden()
+
+    await settingsError.getByRole('button', { name: '再試行' }).click()
+    const table = page.getByTestId('team-capacity-table')
+    await expect(table.getByTestId('team-capacity-row').filter({ hasText: 'Demo User' })).toContainText('10 / 40h')
+    await expect(settingsError).toBeHidden()
+    expect(calendarReads).toBe(3)
+    // After the settings are read again, the six weeks start on Sunday.
+    expect(workloadReads.some((fromDate) => new Date(`${fromDate}T12:00:00Z`).getUTCDay() === 0)).toBe(true)
   })
 
   test('Issue #344: 登録簿を編集できない人には Work Item のリスクの登録を出さず、確認できないときは再読み込みを出す', async ({ page }) => {
@@ -11820,7 +12175,7 @@ test.describe('authenticated task page', () => {
       await route.fulfill({ json: { teamId: 'core-team', projectId: 'refero', entries: [], viewer: { canEdit: answer.canEdit } } })
     })
 
-    await page.goto('/projects/refero/issues?teamId=core-team&issueId=wireframe')
+    await page.goto('/projects/refero/plan?teamId=core-team&issueId=wireframe')
     const panel = page.getByTestId('issue-collaboration-panel')
     await panel.getByRole('tab', { name: /判断/ }).click()
     await expect(panel.getByText('デザイン確認が遅れる')).toBeVisible()
@@ -11875,7 +12230,7 @@ test.describe('authenticated task page', () => {
       await route.fulfill({ json: { teamId: 'core-team', projectId: 'refero', entries, viewer: { canEdit: true } } })
     })
 
-    await page.goto('/projects/refero/issues?teamId=core-team&issueId=wireframe')
+    await page.goto('/projects/refero/plan?teamId=core-team&issueId=wireframe')
     const panel = page.getByTestId('issue-collaboration-panel')
     await panel.getByRole('tab', { name: /判断/ }).click()
     await panel.getByTestId('context-promote-risk').click()
@@ -12190,7 +12545,7 @@ test.describe('authenticated task page', () => {
       },
     )
 
-    await page.goto('/projects/refero/issues?teamId=core-team&issueId=wireframe')
+    await page.goto('/projects/refero/plan?teamId=core-team&issueId=wireframe')
     const panel = page.getByTestId('issue-collaboration-panel')
     const conversationTab = panel.getByRole('tab', { name: /タイムライン/ })
     const briefTab = panel.getByRole('tab', { name: /Brief/ })
@@ -12303,8 +12658,53 @@ test.describe('authenticated task page', () => {
     }
   })
 
+  test('issueId のない Team 画面で判断を開くと、表示中の Work Item を URL に残す', async ({ page }) => {
+    await page.route(
+      /.*\/api\/teams\/core-team\/issues\/([^/]+)\/context-items(?:\?.*)?$/,
+      async (route) => {
+        if (route.request().method() !== 'GET') {
+          await route.fallback()
+          return
+        }
+        const workItemId = /issues\/([^/]+)\/context-items/.exec(route.request().url())?.[1] ?? ''
+        await route.fulfill({
+          json: {
+            schemaVersion: COLLABORATION_CONTEXT_SCHEMA_VERSION,
+            items: [{
+              schemaVersion: COLLABORATION_CONTEXT_SCHEMA_VERSION,
+              id: 'context-shown',
+              teamId: 'core-team',
+              workItemId,
+              kind: 'decision',
+              state: 'accepted',
+              title: '表示中の Work Item の判断',
+              body: '共有リンクでも同じ Work Item を開く。',
+              mentionMemberKeys: [],
+              createdBy: { id: 'demo@example.com', displayName: 'Demo User' },
+              createdAt: new Date().toISOString(),
+              updatedBy: { id: 'demo@example.com', displayName: 'Demo User' },
+              updatedAt: new Date().toISOString(),
+              revision: 1,
+            }],
+            capabilities: { canCreate: true, canEdit: true, canReplace: true, canAcceptResolution: true },
+          },
+        })
+      },
+    )
+
+    await page.goto('/teams/core-team/issues')
+    await page.getByRole('button', { name: '判断で開く' }).first().click()
+
+    await expect(page).toHaveURL(/contextItemId=context-shown/)
+    const shownIssueId = new URL(page.url()).searchParams.get('issueId')
+    expect(shownIssueId).toBeTruthy()
+    await page.reload()
+    await expect(page.getByTestId('issue-collaboration-panel').getByText('表示中の Work Item の判断')).toBeVisible()
+    expect(new URL(page.url()).searchParams.get('issueId')).toBe(shownIssueId)
+  })
+
   test('Project と Team 画面のサイドバーもホームの対応待ち件数を表示する', async ({ page }) => {
-    await page.goto('/projects/refero/issues?teamId=core-team&issueId=wireframe')
+    await page.goto('/projects/refero/plan?teamId=core-team&issueId=wireframe')
     await expect(page.getByLabel('対応待ち 2件')).toBeVisible()
 
     await page.goto('/teams/core-team/issues?issueId=wireframe')
@@ -12494,38 +12894,302 @@ test.describe('authenticated task page', () => {
     await expect(page.getByTestId('home-group-attention')).toBeVisible()
   })
 
-  test('Issue #431: 設定を個人・Workspace 管理・Team に分け、各区分を URL で直接開ける', async ({ page }) => {
+  test('Issue #874: 個人・チーム・Workspace 管理の設定を 1 画面に並べ、変えられない区分は見るだけと出す', async ({ page }) => {
     await page.goto('/settings')
 
     const nav = page.getByTestId('settings-section-nav')
-    await expect(nav.getByTestId('settings-section-personal')).toHaveAttribute('aria-current', 'page')
+    await expect(nav.getByTestId('settings-section-personal')).toBeVisible()
     await expect(page.getByTestId('font-size-preference-control')).toBeVisible()
     await expect(page.getByTestId('settings-profile')).toBeVisible()
-    await expect(page.getByTestId('workspace-access-panel')).toHaveCount(0)
-    await expect(page.getByTestId('work-item-configuration-panel')).toHaveCount(0)
-
-    await nav.getByTestId('settings-section-workspace').click()
-    await expect(page).toHaveURL('/settings/workspace')
-    await expect(nav.getByTestId('settings-section-workspace')).toHaveAttribute('aria-current', 'page')
+    await expect(page.getByTestId('work-item-configuration-panel')).toBeVisible()
     await expect(page.getByTestId('workspace-access-panel')).toBeVisible()
     await expect(page.getByTestId('enterprise-security-settings-link')).toBeVisible()
-    await expect(page.getByTestId('font-size-preference-control')).toHaveCount(0)
+    await expect(page.getByTestId('settings-group-personal')).not.toContainText('見るだけ')
 
-    await nav.getByTestId('settings-section-team').click()
-    await expect(page).toHaveURL('/settings/team')
-    await expect(page.getByTestId('work-item-configuration-panel')).toBeVisible()
-    await expect(page.getByTestId('workspace-access-panel')).toHaveCount(0)
-
-    await page.goto('/settings/workspace')
-    await expect(page.getByTestId('workspace-access-panel')).toBeVisible()
-
-    await page.goto('/settings/personal')
-    await expect(page.getByTestId('font-size-preference-control')).toBeVisible()
+    await nav.getByTestId('settings-section-workspace').click()
+    await expect(page).toHaveURL('/settings#settings-group-workspace')
+    await expect(page.getByTestId('settings-group-workspace')).toBeInViewport()
 
     // The server returns this URL after connector OAuth, so it must keep opening the Developer Platform.
     await page.goto('/settings?developerSection=connectors')
-    await expect(nav.getByTestId('settings-section-workspace')).toHaveAttribute('aria-current', 'page')
-    await expect(page.getByTestId('workspace-access-panel')).toBeVisible()
+    await expect(page.locator('#settings-developer-platform')).toBeInViewport()
+  })
+
+  test('Issue #874: チームの区分は変えられる設定がない guest にだけ見るだけと出し、Automation を任された人や member には出さない', async ({ page }) => {
+    let teamIds: string[] = []
+    let workspaceRole: 'guest' | 'member' = 'guest'
+    await page.unroute('**/api/auth/me')
+    await page.route('**/api/auth/me', (route) => route.fulfill({
+      json: {
+        username: 'demo@example.com',
+        attributes: { 'custom:workspace_id': 'workspace-demo', email: 'demo@example.com', name: 'Demo User' },
+        groups: [],
+        isSystemAdmin: false,
+        workspaceMemberStatus: 'active',
+        workspaceRole,
+      },
+    }))
+    await page.route('**/automation/management-scopes', (route) =>
+      route.fulfill({ json: { workspace: false, teamIds } }))
+    const teamSection = page.getByTestId('settings-section-nav').getByTestId('settings-section-team')
+
+    /**
+     * Opens the settings page again and waits until the Automation scopes were answered.
+     *
+     * @param reload - Whether the page is already open and is reloaded instead.
+     */
+    const openSettings = async (reload: boolean) => {
+      const scopes = page.waitForResponse('**/automation/management-scopes')
+      await (reload ? page.reload() : page.goto('/settings'))
+      await scopes
+      await expect(page.getByTestId('team-automation')).toBeVisible()
+    }
+
+    // The badge waits for the scopes, so each check runs only after they were answered.
+    await openSettings(false)
+    await expect(teamSection).toContainText('見るだけ')
+
+    teamIds = ['core-team']
+    await openSettings(true)
+    await expect(teamSection).not.toContainText('見るだけ')
+
+    // A member changes the Team Work Item and Agent settings even without managing anything.
+    teamIds = []
+    workspaceRole = 'member'
+    await openSettings(true)
+    await expect(teamSection).not.toContainText('見るだけ')
+  })
+
+  test('Issue #874: Team の古い実行履歴はリセット後も Team を切り替えて戻っても同じ続きから読み直す', async ({ page }) => {
+    const { olderPageReads } = await mockTeamAutomationRuns(page)
+
+    await page.goto('/settings?automationTab=runs')
+    const team = page.getByTestId('team-automation')
+    await expect(team.getByTestId('automation-run-retry-run-newest-0')).toBeVisible()
+    await team.getByTestId('automation-runs-load-more').click()
+    await expect(team.getByTestId('automation-run-retry-run-older')).toBeVisible()
+    expect(olderPageReads).toHaveLength(1)
+
+    // A successful retry resets the history; the older page is then read again for the same Team.
+    await team.getByTestId('automation-run-retry-run-newest-0').click()
+    await expect(team.getByTestId('automation-run-retry-run-older')).toBeHidden()
+    await team.getByTestId('automation-runs-load-more').click()
+    await expect(team.getByTestId('automation-run-retry-run-older')).toHaveCount(1)
+    expect(olderPageReads).toHaveLength(2)
+
+    await team.getByTestId('team-automation-team').selectOption('design-team')
+    await expect(team.getByTestId('automation-run-retry-run-newest-0')).toBeHidden()
+    // The other Team's first search also reads the older page while it looks for its own runs, so it
+    // is let finish before the count is compared.
+    await expect.poll(() => olderPageReads.length).toBe(3)
+    await team.getByTestId('team-automation-team').selectOption('core-team')
+    await expect(team.getByTestId('automation-run-retry-run-newest-0')).toBeVisible()
+    // The pages read before switching are not shown again; the history starts over from the same cursor.
+    await expect(team.getByTestId('automation-run-retry-run-older')).toBeHidden()
+    expect(olderPageReads).toHaveLength(3)
+    await team.getByTestId('automation-runs-load-more').click()
+    await expect(team.getByTestId('automation-run-retry-run-older')).toHaveCount(1)
+    expect(olderPageReads).toHaveLength(4)
+  })
+
+  test('Issue #874: 設定を開いたまま実行履歴へのリンクをたどると、Automation の実行履歴タブに切り替わる', async ({ page }) => {
+    await mockTeamAutomationRuns(page)
+
+    await page.goto('/settings')
+    const team = page.getByTestId('team-automation')
+    await expect(team.getByTestId('automation-tab-rules')).toHaveAttribute('aria-selected', 'true')
+
+    // A notification link moves within the mounted page, which React Router sees as a history change.
+    await page.evaluate(() => {
+      window.history.pushState({}, '', '/settings?automationTab=runs#settings-team-automation')
+      window.dispatchEvent(new PopStateEvent('popstate'))
+    })
+    await expect(team.getByTestId('automation-tab-runs')).toHaveAttribute('aria-selected', 'true')
+    await expect(team.getByTestId('automation-run-retry-run-newest-0')).toBeVisible()
+  })
+
+  test('Issue #874: Team の古い実行履歴の読み込み中に再試行しても追加読み込みは押せないまま', async ({ page }) => {
+    const runs = await mockTeamAutomationRuns(page, true)
+
+    await page.goto('/settings?automationTab=runs')
+    const team = page.getByTestId('team-automation')
+    const loadMore = team.getByTestId('automation-runs-load-more')
+    await loadMore.click()
+    await expect(loadMore).toBeDisabled()
+    await team.getByTestId('automation-run-retry-run-newest-0').click()
+    await expect(team.getByTestId('automation-run-retry-run-newest-0')).toBeDisabled()
+    // The retry has its own busy state, which must not re-enable the page that is still loading.
+    await expect(loadMore).toBeDisabled()
+    expect(runs.olderPageReads).toHaveLength(1)
+
+    runs.release()
+    await expect(team.getByTestId('automation-run-retry-run-newest-0')).toBeEnabled()
+    expect(runs.olderPageReads).toHaveLength(1)
+  })
+
+  test('Issue #874: Workspace の稼働曜日を保存すると読み直しを待たずに Team カレンダーの古いプレビューを消し、読み直しに失敗したら再読み込みまで触れない', async ({ page }) => {
+    const weekdays = ['monday', 'tuesday', 'wednesday', 'thursday', 'friday']
+    const calendar = {
+      fiscalYearStartMonth: 4,
+      weekStartDay: 1,
+      workingWeekdays: weekdays,
+      holidays: [],
+      publicHolidays: 'none',
+      timeZone: 'Asia/Tokyo',
+    }
+    const profile = {
+      workspaceId: 'workspace-1',
+      ownerMemberKey: 'demo@example.com',
+      region: 'ap-northeast-1',
+      locale: 'ja',
+      defaultPolicy: { defaultMemberRole: 'member' },
+      calendar,
+      status: 'active',
+      revision: 1,
+      createdAt: '2026-08-01T00:00:00.000Z',
+      updatedAt: '2026-08-02T00:00:00.000Z',
+    }
+    /**
+     * Builds the tenant administration response at one profile revision.
+     *
+     * @param revision - Profile revision.
+     * @returns The administration snapshot.
+     */
+    const snapshot = (revision: number) => ({
+      schemaVersion: 3,
+      profile: { ...profile, revision },
+      recentOperations: [],
+      governance: {
+        workspaceId: 'workspace-1',
+        auditRetentionDays: 365,
+        legalHold: false,
+        dataResidency: 'ap-northeast-1',
+        encryptionKeyPolicy: 'aws-managed',
+        revision: 1,
+        updatedAt: '2026-08-02T00:00:00.000Z',
+        updatedBy: 'demo@example.com',
+      },
+      governanceEnforcement: { dataResidency: 'ap-northeast-1', encryptionKeyPolicy: 'aws-managed' },
+    })
+    let administrationReads = 0
+    let releaseReload = () => {}
+    const reloadReleased = new Promise<void>((resolve) => { releaseReload = resolve })
+    await page.route('**/api/tenant/administration', async (route) => {
+      administrationReads += 1
+      if (administrationReads === 1) {
+        await route.fulfill({ json: snapshot(1) })
+        return
+      }
+      // The reload after the save is held, so the check below runs before it finishes.
+      await reloadReleased
+      await route.fulfill({ json: snapshot(2) })
+    })
+    await page.route('**/api/tenant/profile', async (route) => {
+      const body: unknown = route.request().postDataJSON()
+      const saved = typeof body === 'object' && body !== null && 'calendar' in body ? body.calendar : calendar
+      await route.fulfill({ json: { profile: { ...profile, calendar: saved, revision: 2 } } })
+    })
+    await page.route('**/api/workspace/calendar-settings', (route) => route.fulfill({ json: calendar }))
+    // The first read succeeds, the read after the Workspace save fails, and the retry sees Saturday.
+    const teamCalendarReads: Record<string, number> = {}
+    await page.route((url) => /^\/api\/teams\/[^/]+\/work-calendar$/.test(url.pathname), async (route) => {
+      const teamId = new URL(route.request().url()).pathname.split('/')[3] ?? ''
+      teamCalendarReads[teamId] = (teamCalendarReads[teamId] ?? 0) + 1
+      const read = teamCalendarReads[teamId]
+      if (read === 2) {
+        await route.fulfill({ status: 500, json: { message: 'unavailable' } })
+        return
+      }
+      const inherited = read >= 3 ? [...weekdays, 'saturday'] : weekdays
+      await route.fulfill({
+        json: {
+          scope: { kind: 'team', teamId },
+          changeAdjustment: 'keep-duration',
+          resolvedPolicy: { timeZone: 'Asia/Tokyo', workingWeekdays: inherited, holidays: [] },
+          inheritedPolicy: { timeZone: 'Asia/Tokyo', workingWeekdays: inherited, holidays: [] },
+          canManage: true,
+        },
+      })
+    })
+    await page.route((url) => /^\/api\/teams\/[^/]+\/work-calendar\/preview$/.test(url.pathname), (route) =>
+      route.fulfill({
+        json: { adjustment: 'keep-duration', followingCount: 2, changedCount: 0, examples: [], fallbackToKeepDurationCount: 0 },
+      }))
+
+    await page.goto('/settings')
+    const teamCalendar = page.getByTestId('work-calendar-panel')
+    await teamCalendar.getByTestId('work-calendar-preview').click()
+    await expect(teamCalendar.getByTestId('work-calendar-impact')).toBeVisible()
+    await expect(teamCalendar.getByTestId('work-calendar-save')).toBeEnabled()
+
+    await page.getByTestId('tenant-working-weekday-saturday').check()
+    await page.getByRole('button', { name: 'profile を保存' }).click()
+    await expect.poll(() => administrationReads).toBe(2)
+    // The Workspace rules the preview was made from changed, so it is dropped while the reload is pending.
+    await expect(teamCalendar.getByTestId('work-calendar-impact')).toBeHidden()
+    await expect(teamCalendar.getByTestId('work-calendar-save')).toBeDisabled()
+    releaseReload()
+
+    // The failed reload keeps the old inherited weekdays on screen, so nothing can be changed from them.
+    const retry = teamCalendar.getByRole('alert').getByRole('button', { name: '再読み込み' })
+    await expect(retry).toBeVisible()
+    await expect(teamCalendar.getByTestId('work-calendar-inherit-weekdays')).toBeDisabled()
+    await expect(teamCalendar.getByTestId('work-calendar-preview')).toBeDisabled()
+    await retry.click()
+    await expect(retry).toBeHidden()
+    await expect(teamCalendar.getByTestId('work-calendar-inherit-weekdays')).toBeEnabled()
+    await expect(teamCalendar.getByTestId('work-calendar-weekday-saturday')).toBeChecked()
+    await expect(teamCalendar.getByTestId('work-calendar-preview')).toBeEnabled()
+  })
+
+  test('Issue #874: Team カレンダーは Workspace のカレンダー設定を読めないと知らせ、再試行で読み直す', async ({ page }) => {
+    let settingsReads = 0
+    await page.route('**/api/workspace/calendar-settings', async (route) => {
+      settingsReads += 1
+      if (settingsReads === 1) {
+        await route.fulfill({ status: 500, json: { message: 'unavailable' } })
+        return
+      }
+      await route.fulfill({ json: { fiscalYearStartMonth: 4, weekStartDay: 1 } })
+    })
+    await page.route((url) => /^\/api\/teams\/[^/]+\/work-calendar$/.test(url.pathname), async (route) => {
+      const teamId = new URL(route.request().url()).pathname.split('/')[3]
+      const policy = { timeZone: 'Asia/Tokyo', workingWeekdays: ['monday'], holidays: [] }
+      await route.fulfill({
+        json: {
+          scope: { kind: 'team', teamId },
+          changeAdjustment: 'keep-duration',
+          resolvedPolicy: policy,
+          inheritedPolicy: policy,
+          canManage: true,
+        },
+      })
+    })
+
+    await page.goto('/settings')
+    const teamCalendar = page.getByTestId('work-calendar-panel')
+    const alert = teamCalendar.getByRole('alert').getByRole('button', { name: '再読み込み' })
+    await expect(alert).toBeVisible()
+    await expect(teamCalendar.getByRole('alert')).toContainText('Workspace のカレンダー設定を読み込めませんでした')
+    // Without the Workspace rules a preview could not be trusted, so nothing can be previewed or saved.
+    await expect(teamCalendar.getByTestId('work-calendar-preview')).toBeDisabled()
+    await alert.click()
+    await expect.poll(() => settingsReads).toBeGreaterThanOrEqual(2)
+    await expect(alert).toBeHidden()
+    await expect(teamCalendar.getByTestId('work-calendar-preview')).toBeEnabled()
+  })
+
+  test('Issue #874: スマホ幅では設定のナビを横に並べ、どの区分にも移れる', async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 })
+    await page.goto('/settings')
+    const nav = page.getByTestId('settings-section-nav')
+    await expect(nav.getByTestId('settings-section-team')).toBeVisible()
+    await expect(nav.getByTestId('settings-panel-link-profile')).toBeHidden()
+    const box = await nav.getByTestId('settings-section-personal').boundingBox()
+    expect(box?.height ?? 0).toBeGreaterThanOrEqual(44)
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true)
+    await nav.getByTestId('settings-section-team').click()
+    await expect(page.getByTestId('settings-group-team')).toBeInViewport()
   })
 
   test('Issue #431: 自分の表示名を変更でき、各設定へ URL の fragment で直接移動できる', async ({ page }) => {
@@ -12549,7 +13213,7 @@ test.describe('authenticated task page', () => {
       await route.fulfill({ json: { profile } })
     })
 
-    await page.goto('/settings/personal')
+    await page.goto('/settings')
     const nameInput = page.getByTestId('settings-profile-name')
     await expect(nameInput).toHaveValue('Demo User')
     await nameInput.fill('デモ 太郎')
@@ -12557,16 +13221,15 @@ test.describe('authenticated task page', () => {
     await expect(page.getByTestId('settings-profile')).toContainText('表示名を保存しました。')
     expect(savedBodies).toEqual([{ name: 'デモ 太郎', expectedVersion: 1 }])
 
-    const panelLinks = page.getByTestId('settings-panel-links')
-    await expect(panelLinks.getByTestId('settings-panel-link-notifications')).toHaveAttribute(
+    await expect(page.getByTestId('settings-panel-link-notifications')).toHaveAttribute(
       'href',
-      '/settings/personal#settings-notifications',
+      '/settings#settings-notifications',
     )
 
-    await page.goto('/settings/workspace#settings-audit-log')
+    await page.goto('/settings#settings-audit-log')
     await expect(page.locator('#settings-members')).toBeVisible()
     await page.getByTestId('settings-panel-link-members').click()
-    await expect(page).toHaveURL('/settings/workspace#settings-members')
+    await expect(page).toHaveURL('/settings#settings-members')
     await expect(page.locator('#settings-members')).toBeInViewport()
 
     // Following the same link again scrolls back to the panel.
@@ -12611,7 +13274,7 @@ test.describe('authenticated task page', () => {
   })
 
   test('設定画面で自分の Slack 送信先を登録・テスト送信・削除でき、URL は表示されない', async ({ page }) => {
-    await page.goto('/settings/personal')
+    await page.goto('/settings')
     const panel = page.getByTestId('slack-destination-personal')
     await expect(panel.getByTestId('slack-destination-status')).toHaveText('Webhook は登録されていません')
     const urlInput = panel.getByLabel('Slack Incoming Webhook URL')
@@ -12638,7 +13301,7 @@ test.describe('authenticated task page', () => {
       await route.fulfill({ json: { member: {} } })
     })
 
-    await page.goto('/settings/workspace')
+    await page.goto('/settings')
     const row = page.getByTestId('workspace-member-sato-example-com')
     await expect(row).toBeVisible()
     await expect(page.getByTestId('workspace-member-demo-example-com')
@@ -12651,7 +13314,7 @@ test.describe('authenticated task page', () => {
   })
 
   test('Issue #432: 管理者がメンバーの最終ログインを見て、古い順に並べ替えられる', async ({ page }) => {
-    await page.goto('/settings/workspace')
+    await page.goto('/settings')
     const firstRow = page.getByTestId('workspace-member-ledger').locator('tbody tr').first()
     await expect(page.getByTestId('workspace-member-last-sign-in-demo-example-com'))
       .toContainText('最終ログイン: 2026/07/10')
@@ -12719,7 +13382,7 @@ test.describe('authenticated task page', () => {
       await route.fulfill({ json: { member: {} } })
     })
 
-    await page.goto('/settings/workspace')
+    await page.goto('/settings')
 
     await expect(page.getByTestId('workspace-access-panel')).toBeVisible()
     await expect(page.getByTestId('workspace-invitation-invitation-failed')).toContainText('配信失敗')
@@ -12799,7 +13462,7 @@ test.describe('authenticated task page', () => {
       })
     })
 
-    await page.goto('/settings/workspace')
+    await page.goto('/settings')
     await page.getByTestId('workspace-member-handover-sato-example-com').click()
     const dialog = page.getByTestId('member-work-handover-dialog')
     await expect(dialog).toBeVisible()
@@ -12833,7 +13496,7 @@ test.describe('authenticated task page', () => {
         })
       }
     })
-    await page.goto('/settings/workspace')
+    await page.goto('/settings')
 
     const input = page.getByTestId('workspace-bulk-invite-input')
     await input.fill('kept@example.com')
@@ -12868,7 +13531,7 @@ test.describe('authenticated task page', () => {
       await route.fulfill({ status: 202, json: { sent: true } })
     })
 
-    await page.goto('/settings/workspace')
+    await page.goto('/settings')
 
     const member = page.getByTestId('workspace-member-sato-example-com')
     await member.getByRole('button', { name: 'パスワード再設定を送る' }).click()
@@ -12900,7 +13563,7 @@ test.describe('authenticated task page', () => {
       await route.fulfill({ json: { reset: true } })
     })
 
-    await page.goto('/settings/workspace')
+    await page.goto('/settings')
 
     const member = page.getByTestId('workspace-member-sato-example-com')
     await member.getByRole('button', { name: 'MFAをリセット' }).click()
@@ -12913,7 +13576,7 @@ test.describe('authenticated task page', () => {
   })
 
   test('タスク画面から新規タスクを登録できる', async ({ page }) => {
-    await page.goto('/projects/refero/issues')
+    await page.goto('/projects/refero/plan')
     const requestCounts = getMockRequestCounts(page)
 
     await page.getByRole('button', { name: '新規タスク' }).click()
@@ -12936,7 +13599,7 @@ test.describe('authenticated task page', () => {
         'core-team': teamWorkItemConfigurationFixture,
       },
     })
-    await page.goto('/projects/refero/issues')
+    await page.goto('/projects/refero/plan')
     const requestCounts = getMockRequestCounts(page)
     let createBody: unknown
     await page.route(/.*\/api\/teams\/core-team\/issues(?:\?.*)?$/, async (route) => {
@@ -13011,7 +13674,7 @@ test.describe('authenticated task page', () => {
   })
 
   test('入力済みの作成パネルから既存タスクを開く操作は破棄確認を待つ', async ({ page }) => {
-    await page.goto('/projects/refero/issues')
+    await page.goto('/projects/refero/plan')
     await page.getByRole('button', { name: '新規タスク' }).click()
 
     const createTaskForm = page.getByTestId('create-task-form')
@@ -13056,7 +13719,7 @@ test.describe('authenticated task page', () => {
 
   test('入力済みの作成パネルはブラウザ戻るの破棄確認を待つ', async ({ page }) => {
     await page.goto('/dashboard')
-    await page.goto('/projects/refero/issues')
+    await page.goto('/projects/refero/plan')
     await page.getByRole('button', { name: '新規タスク' }).click()
     const createTaskForm = page.getByTestId('create-task-form')
     const titleInput = createTaskForm.locator('input[name="title"]')
@@ -13066,7 +13729,7 @@ test.describe('authenticated task page', () => {
       await dialog.dismiss()
     })
     await page.evaluate(() => window.history.back())
-    await expect(page).toHaveURL('/projects/refero/issues')
+    await expect(page).toHaveURL('/projects/refero/plan')
     await expect(titleInput).toHaveValue('keep-before-browser-back')
 
     page.once('dialog', async (dialog) => {
@@ -13075,7 +13738,7 @@ test.describe('authenticated task page', () => {
     await page.evaluate(() => window.history.back())
     await expect(page).toHaveURL('/dashboard')
 
-    await page.goto('/projects/refero/issues')
+    await page.goto('/projects/refero/plan')
     await expect(page.getByTestId('create-task-form')).toHaveCount(0)
     await expect.poll(() => page.evaluate(() => {
       const event = new Event('beforeunload', { cancelable: true })
@@ -13085,7 +13748,7 @@ test.describe('authenticated task page', () => {
   })
 
   test('Project切り替えで破棄を承認した後は空のフォームをbeforeunloadで保護しない', async ({ page }) => {
-    await page.goto('/projects/refero/issues')
+    await page.goto('/projects/refero/plan')
     await page.getByRole('button', { name: '新規タスク' }).click()
     await page.getByTestId('create-task-form').locator('input[name="title"]').fill('discarded-project-draft')
 
@@ -13094,9 +13757,9 @@ test.describe('authenticated task page', () => {
     })
     const sidebar = page.getByLabel('メインサイドバー')
     await sidebar.getByRole('button', { name: 'ブランド刷新', exact: true }).click()
-    await expect(page).toHaveURL('/projects/brand-refresh/issues?teamId=design-team')
+    await expect(page).toHaveURL('/projects/brand-refresh/plan?teamId=design-team')
     await sidebar.getByRole('button', { name: 'Refero', exact: true }).click()
-    await expect(page).toHaveURL('/projects/refero/issues?teamId=core-team')
+    await expect(page).toHaveURL('/projects/refero/plan?teamId=core-team')
     await expect(page.getByTestId('create-task-form')).toHaveCount(0)
     await expect.poll(() => page.evaluate(() => {
       const event = new Event('beforeunload', { cancelable: true })
@@ -13106,7 +13769,7 @@ test.describe('authenticated task page', () => {
   })
 
   test('作成フォームを破棄して共有ヘッダーからログアウトできる', async ({ page }) => {
-    await page.goto('/projects/refero/issues')
+    await page.goto('/projects/refero/plan')
     await page.getByRole('button', { name: '新規タスク' }).click()
     await page.getByTestId('create-task-form').locator('input[name="title"]').fill('logout-draft')
     const commentBody = page.locator('textarea[name="body"]')
@@ -13145,7 +13808,7 @@ test.describe('authenticated task page', () => {
     // Opening a Project from outside its Work Item list starts at its overview (#341).
     await expect(page).toHaveURL('/projects/refero/overview?teamId=core-team')
     await page.getByRole('link', { name: 'Work Item 一覧を開く' }).click()
-    await expect(page).toHaveURL('/projects/refero/issues?teamId=core-team')
+    await expect(page).toHaveURL('/projects/refero/plan?teamId=core-team')
     await page.getByRole('button', { name: '新規タスク', exact: true }).click()
     const nextUserCreateForm = page.getByTestId('create-task-form')
     await expect(nextUserCreateForm.locator('input[name="title"]')).toHaveValue('')
@@ -13159,7 +13822,7 @@ test.describe('authenticated task page', () => {
   })
 
   test('認証 principal と Workspace の再検証でコメント下書きを別 scope へ持ち越さない', async ({ page }) => {
-    await page.goto('/projects/refero/issues?teamId=core-team&issueId=wireframe')
+    await page.goto('/projects/refero/plan?teamId=core-team&issueId=wireframe')
     const body = page.locator('textarea[name="body"]')
     await expect(body).toBeVisible()
     await body.fill('旧 Workspace に残さないコメント下書き')
@@ -13173,7 +13836,7 @@ test.describe('authenticated task page', () => {
     await page.evaluate(() => window.dispatchEvent(new Event('focus')))
     const completedCurrentUserResponse = await currentUserResponse
     await completedCurrentUserResponse.finished()
-    await expect(page).toHaveURL(/\/projects\/refero\/issues\?teamId=core-team&issueId=wireframe/)
+    await expect(page).toHaveURL(/\/projects\/refero\/plan\?teamId=core-team&issueId=wireframe/)
     await expect(page.locator('textarea[name="body"]')).toHaveValue('')
     await expect.poll(() => page.evaluate(() => {
       const event = new Event('beforeunload', { cancelable: true })
@@ -13226,7 +13889,7 @@ test.describe('authenticated task page', () => {
         })
       })
 
-      await page.goto('/projects/refero/issues')
+      await page.goto('/projects/refero/plan')
       await page.getByRole('button', { name: '新規タスク', exact: true }).click()
       const oldForm = page.getByTestId('create-task-form')
       await oldForm.locator('input[name="title"]').fill(`old-auth-${oldPostStatus}`)
@@ -13254,7 +13917,7 @@ test.describe('authenticated task page', () => {
       // Opening a Project from outside its Work Item list starts at its overview (#341).
       await expect(page).toHaveURL('/projects/refero/overview?teamId=core-team')
       await page.getByRole('link', { name: 'Work Item 一覧を開く' }).click()
-      await expect(page).toHaveURL('/projects/refero/issues?teamId=core-team')
+      await expect(page).toHaveURL('/projects/refero/plan?teamId=core-team')
       await page.getByRole('button', { name: '新規タスク', exact: true }).click()
       const newForm = page.getByTestId('create-task-form')
       const newTitle = newForm.locator('input[name="title"]')
@@ -13268,7 +13931,7 @@ test.describe('authenticated task page', () => {
         requestAnimationFrame(() => requestAnimationFrame(() => resolve()))
       }))
 
-      await expect(page).toHaveURL('/projects/refero/issues?teamId=core-team')
+      await expect(page).toHaveURL('/projects/refero/plan?teamId=core-team')
       await expect(newTitle).toHaveValue(`new-auth-${oldPostStatus}`)
       await expect.poll(() => page.evaluate(() => Boolean(localStorage.getItem('mukuroji.auth')))).toBe(true)
       expect(oldCreateRequestCount).toBe(1)
@@ -13279,7 +13942,7 @@ test.describe('authenticated task page', () => {
     await mockAuthenticatedTaskPage(page, referoTaskFixtures, undefined, {
       createIssueFailureCount: 1,
     })
-    await page.goto('/projects/refero/issues')
+    await page.goto('/projects/refero/plan')
     const requestCounts = getMockRequestCounts(page)
     await page.getByRole('button', { name: '新規タスク' }).click()
 
@@ -13336,7 +13999,7 @@ test.describe('authenticated task page', () => {
       })
     })
 
-    await page.goto('/projects/refero/issues')
+    await page.goto('/projects/refero/plan')
     await page.getByRole('button', { name: '新規タスク' }).click()
     const createTaskForm = page.getByTestId('create-task-form')
     await createTaskForm.locator('input[name="title"]').fill('closed-failure')
@@ -13388,7 +14051,7 @@ test.describe('authenticated task page', () => {
       }
       await route.fallback()
     })
-    await page.goto('/projects/refero/issues')
+    await page.goto('/projects/refero/plan')
     await page.getByRole('button', { name: '新規タスク' }).click()
     const createTaskForm = page.getByTestId('create-task-form')
     await createTaskForm.locator('input[name="title"]').fill('delayed-retry-create')
@@ -13446,7 +14109,7 @@ test.describe('authenticated task page', () => {
         json: { message: '先行する登録に失敗しました。' },
       })
     })
-    await page.goto('/projects/refero/issues')
+    await page.goto('/projects/refero/plan')
     const requestCounts = getMockRequestCounts(page)
     const firstResponse = page.waitForResponse((response) =>
       response.request().method() === 'POST' &&
@@ -13519,7 +14182,7 @@ test.describe('authenticated task page', () => {
       await route.fallback()
     })
 
-    await page.goto('/projects/refero/issues')
+    await page.goto('/projects/refero/plan')
     await page.getByRole('button', { name: '新規タスク' }).click()
     const firstForm = page.getByTestId('create-task-form')
     await firstForm.locator('input[name="title"]').fill('same-project-old-success')
@@ -13580,7 +14243,7 @@ test.describe('authenticated task page', () => {
       await route.fallback()
     })
 
-    await page.goto('/projects/refero/issues')
+    await page.goto('/projects/refero/plan')
     await page.getByRole('button', { name: '新規タスク' }).click()
     const createTaskForm = page.getByTestId('create-task-form')
     await createTaskForm.locator('input[name="title"]').fill('scope-delayed-create')
@@ -13596,9 +14259,9 @@ test.describe('authenticated task page', () => {
     })
     const sidebar = page.getByLabel('メインサイドバー')
     await sidebar.getByRole('button', { name: 'ブランド刷新', exact: true }).click()
-    await expect(page).toHaveURL('/projects/brand-refresh/issues?teamId=design-team')
+    await expect(page).toHaveURL('/projects/brand-refresh/plan?teamId=design-team')
     await sidebar.getByRole('button', { name: 'Refero', exact: true }).click()
-    await expect(page).toHaveURL('/projects/refero/issues?teamId=core-team')
+    await expect(page).toHaveURL('/projects/refero/plan?teamId=core-team')
     await page.getByRole('button', { name: '新規タスク', exact: true }).click()
     const replacementForm = page.getByTestId('create-task-form')
     await replacementForm.locator('input[name="title"]').fill('new-scope-draft')
@@ -13608,7 +14271,7 @@ test.describe('authenticated task page', () => {
     await page.evaluate(() => new Promise<void>((resolve) => {
       requestAnimationFrame(() => requestAnimationFrame(() => resolve()))
     }))
-    await expect(page).toHaveURL('/projects/refero/issues?teamId=core-team')
+    await expect(page).toHaveURL('/projects/refero/plan?teamId=core-team')
     await expect(replacementForm.locator('input[name="title"]')).toHaveValue('new-scope-draft')
   })
 
@@ -13637,7 +14300,7 @@ test.describe('authenticated task page', () => {
       })
     })
 
-    await page.goto('/projects/refero/issues')
+    await page.goto('/projects/refero/plan')
     await page.getByRole('button', { name: '新規タスク' }).click()
     const createTaskForm = page.getByTestId('create-task-form')
     await createTaskForm.locator('input[name="title"]').fill('scope-delayed-auth-create')
@@ -13653,9 +14316,9 @@ test.describe('authenticated task page', () => {
     })
     const sidebar = page.getByLabel('メインサイドバー')
     await sidebar.getByRole('button', { name: 'ブランド刷新', exact: true }).click()
-    await expect(page).toHaveURL('/projects/brand-refresh/issues?teamId=design-team')
+    await expect(page).toHaveURL('/projects/brand-refresh/plan?teamId=design-team')
     await sidebar.getByRole('button', { name: 'Refero', exact: true }).click()
-    await expect(page).toHaveURL('/projects/refero/issues?teamId=core-team')
+    await expect(page).toHaveURL('/projects/refero/plan?teamId=core-team')
     await page.getByRole('button', { name: '新規タスク', exact: true }).click()
     const replacementForm = page.getByTestId('create-task-form')
     await replacementForm.locator('input[name="title"]').fill('new-auth-scope-draft')
@@ -13665,7 +14328,7 @@ test.describe('authenticated task page', () => {
     await page.evaluate(() => new Promise<void>((resolve) => {
       requestAnimationFrame(() => requestAnimationFrame(() => resolve()))
     }))
-    await expect(page).toHaveURL('/projects/refero/issues?teamId=core-team')
+    await expect(page).toHaveURL('/projects/refero/plan?teamId=core-team')
     await expect(page).not.toHaveURL(/\/login\?returnTo=/)
     await expect(replacementForm.locator('input[name="title"]')).toHaveValue('new-auth-scope-draft')
     await expect.poll(() => page.evaluate(() => Boolean(localStorage.getItem('mukuroji.auth')))).toBe(true)
@@ -13699,7 +14362,7 @@ test.describe('authenticated task page', () => {
         await route.fallback()
       })
 
-      await page.goto('/projects/refero/issues')
+      await page.goto('/projects/refero/plan')
       await page.getByRole('button', { name: '新規タスク', exact: true }).click()
       const createTaskForm = page.getByTestId('create-task-form')
       await createTaskForm.locator('input[name="title"]').fill(`discarded-${oldPostStatus}`)
@@ -13729,7 +14392,7 @@ test.describe('authenticated task page', () => {
         requestAnimationFrame(() => requestAnimationFrame(() => resolve()))
       }))
 
-      await expect(page).toHaveURL('/projects/brand-refresh/issues?teamId=design-team')
+      await expect(page).toHaveURL('/projects/brand-refresh/plan?teamId=design-team')
       await expect(page.getByText(`discarded-${oldPostStatus}`, { exact: true })).toHaveCount(0)
       await expect(page).not.toHaveURL(/\/login\?returnTo=/)
       await expect(page.getByTestId('task-action-feedback')).toHaveCount(0)
@@ -13766,7 +14429,7 @@ test.describe('authenticated task page', () => {
         await route.fallback()
       })
 
-      await page.goto('/projects/refero/issues')
+      await page.goto('/projects/refero/plan')
       await page.getByRole('button', { name: '新規タスク', exact: true }).click()
       const createTaskForm = page.getByTestId('create-task-form')
       await createTaskForm.locator('input[name="title"]').fill(`closed-pending-${oldPostStatus}`)
@@ -13799,7 +14462,7 @@ test.describe('authenticated task page', () => {
         requestAnimationFrame(() => requestAnimationFrame(() => resolve()))
       }))
 
-      await expect(page).toHaveURL('/projects/brand-refresh/issues?teamId=design-team')
+      await expect(page).toHaveURL('/projects/brand-refresh/plan?teamId=design-team')
       await expect(page).not.toHaveURL(/issueId=/)
       await expect(page).not.toHaveURL(/\/login\?returnTo=/)
       await expect(page.getByText(`closed-pending-${oldPostStatus}`, { exact: true })).toHaveCount(0)
@@ -13830,7 +14493,7 @@ test.describe('authenticated task page', () => {
       await route.fallback()
     })
 
-    await page.goto('/projects/refero/issues?teamId=core-team&issueId=wireframe')
+    await page.goto('/projects/refero/plan?teamId=core-team&issueId=wireframe')
     const commentBody = page.locator('textarea[name="body"]')
     await commentBody.fill('作成保存中も保持するコメント下書き')
     await page.getByRole('button', { name: '新規タスク', exact: true }).click()
@@ -13865,7 +14528,7 @@ test.describe('authenticated task page', () => {
         exact: true,
       }).click(),
     ])
-    await expect(page).toHaveURL('/projects/refero/issues?teamId=core-team&issueId=wireframe')
+    await expect(page).toHaveURL('/projects/refero/plan?teamId=core-team&issueId=wireframe')
     await expect(commentBody).toHaveValue('作成保存中も保持するコメント下書き')
 
     const createdDetailDialog = page.waitForEvent('dialog').then(async (dialog) => {
@@ -13890,7 +14553,7 @@ test.describe('authenticated task page', () => {
     await mockAuthenticatedTaskPage(page, referoTaskFixtures, undefined, {
       postCreateProjectIssueFailureCount: 1,
     })
-    await page.goto('/projects/refero/issues')
+    await page.goto('/projects/refero/plan')
     const requestCounts = getMockRequestCounts(page)
     await page.getByRole('button', { name: '新規タスク' }).click()
 
@@ -13922,7 +14585,7 @@ test.describe('authenticated task page', () => {
     await mockAuthenticatedTaskPage(page, referoTaskFixtures, undefined, {
       postCreateProjectIssueStaleResponseCount: 1,
     })
-    await page.goto('/projects/refero/issues')
+    await page.goto('/projects/refero/plan')
     const requestCounts = getMockRequestCounts(page)
     await page.getByRole('button', { name: '新規タスク' }).click()
 
@@ -13944,7 +14607,7 @@ test.describe('authenticated task page', () => {
       postCreateProjectIssueFailureCount: 1,
       postCreateProjectIssueStaleResponseCount: 2,
     })
-    await page.goto('/projects/refero/issues')
+    await page.goto('/projects/refero/plan')
     const requestCounts = getMockRequestCounts(page)
     await page.getByRole('button', { name: '新規タスク' }).click()
 
@@ -14005,7 +14668,7 @@ test.describe('authenticated task page', () => {
       },
     })
 
-    await page.goto(`/projects/refero/issues?issueId=${olderListIssue.id}&teamId=core-team`)
+    await page.goto(`/projects/refero/plan?issueId=${olderListIssue.id}&teamId=core-team`)
     const taskRow = page.getByTestId(`task-row-${olderListIssue.id}`)
     const taskDetailPane = page.getByTestId('task-detail-pane')
     await expect(taskRow).toContainText(canonicalIssue.title)
@@ -14084,7 +14747,7 @@ test.describe('authenticated task page', () => {
           pathname === `/api/teams/core-team/issues/${listIssue.id}` &&
           response.status() === 200
       })
-      await page.goto(`/projects/refero/issues?issueId=${listIssue.id}&teamId=core-team`)
+      await page.goto(`/projects/refero/plan?issueId=${listIssue.id}&teamId=core-team`)
       const completedDetailResponse = await detailResponse
       await completedDetailResponse.finished()
       await page.evaluate(() => new Promise<void>((resolve) => {
@@ -14112,7 +14775,7 @@ test.describe('authenticated task page', () => {
         [createIssueCollaborationKey('core-team', createdTitle)]: detailOverride,
       },
     })
-    await page.goto('/projects/refero/issues')
+    await page.goto('/projects/refero/plan')
     const requestCounts = getMockRequestCounts(page)
     await page.getByRole('button', { name: '新規タスク' }).click()
     const createTaskForm = page.getByTestId('create-task-form')
@@ -14164,12 +14827,12 @@ test.describe('authenticated task page', () => {
         detailReads += 1
       }
     })
-    await page.goto('/projects/refero/issues?issueId=wireframe&teamId=core-team')
+    await page.goto('/projects/refero/plan?issueId=wireframe&teamId=core-team')
     await expect(page.getByTestId('task-detail-pane').getByRole('heading', {
       name: '新しいランディングページのワイヤーフレーム作成',
     })).toBeVisible()
 
-    const detailOnlyPath = `/projects/refero/issues?issueId=${detailOnlyIssue.id}&teamId=core-team`
+    const detailOnlyPath = `/projects/refero/plan?issueId=${detailOnlyIssue.id}&teamId=core-team`
     const currentHistoryState = await page.evaluate(() => window.history.state)
     const requestCounts = getMockRequestCounts(page)
     const projectReadsBeforeHistory = requestCounts.projectIssues.refero ?? 0
@@ -14228,7 +14891,7 @@ test.describe('authenticated task page', () => {
       }
     })
 
-    await page.goto(`/projects/refero/issues?issueId=${detailOnlyIssue.id}&teamId=core-team`)
+    await page.goto(`/projects/refero/plan?issueId=${detailOnlyIssue.id}&teamId=core-team`)
     const taskDetailPane = page.getByTestId('task-detail-pane')
     await expect(taskDetailPane.getByRole('heading', { name: detailOnlyIssue.title })).toBeVisible()
     const issueInput = taskDetailPane.getByRole('textbox', { name: 'Issue' })
@@ -14247,7 +14910,7 @@ test.describe('authenticated task page', () => {
     await expect(taskDetailPane.getByRole('heading', { name: detailOnlyIssue.title })).toBeVisible()
     await expect(issueInput).toHaveValue('未保存の Issue 入力')
     await expect(page).toHaveURL(
-      `/projects/refero/issues?issueId=${detailOnlyIssue.id}&teamId=core-team`,
+      `/projects/refero/plan?issueId=${detailOnlyIssue.id}&teamId=core-team`,
     )
     expect(getMockRequestCounts(page).issueCreates).toBe(0)
 
@@ -14302,15 +14965,15 @@ test.describe('authenticated task page', () => {
   for (const selection of [
     {
       label: '明示 URL',
-      path: '/projects/refero/issues?issueId=wireframe&teamId=core-team',
+      path: '/projects/refero/plan?issueId=wireframe&teamId=core-team',
     },
     {
       label: '暗黙の初期選択',
-      path: '/projects/refero/issues',
+      path: '/projects/refero/plan',
     },
     {
       label: 'Team 指定の暗黙選択',
-      path: '/projects/refero/issues?teamId=core-team',
+      path: '/projects/refero/plan?teamId=core-team',
     },
   ]) {
     test(`${selection.label}で範囲外になった detail のコメント下書きを保持する`, async ({ page }) => {
@@ -14506,9 +15169,9 @@ test.describe('authenticated task page', () => {
         name: 'ブランド刷新',
         exact: true,
       }).click()
-      await expect(page).toHaveURL('/projects/brand-refresh/issues?teamId=design-team')
+      await expect(page).toHaveURL('/projects/brand-refresh/plan?teamId=design-team')
       await page.getByRole('button', { name: 'Refero', exact: true }).click()
-      await expect(page).toHaveURL('/projects/refero/issues?teamId=core-team')
+      await expect(page).toHaveURL('/projects/refero/plan?teamId=core-team')
       if (!hasFreshReturn) {
         await page.waitForTimeout(10_100)
         const restoredProjectListResponse = page.waitForResponse((response) =>
@@ -14549,7 +15212,7 @@ test.describe('authenticated task page', () => {
           [createIssueCollaborationKey('core-team', createdTitle)]: detailOverride,
         },
       })
-      await page.goto('/projects/refero/issues')
+      await page.goto('/projects/refero/plan')
       const requestCounts = getMockRequestCounts(page)
       let detailReads = 0
       page.on('request', (request) => {
@@ -14601,7 +15264,7 @@ test.describe('authenticated task page', () => {
           [createIssueCollaborationKey('core-team', createdTitle)]: detailOverride,
         },
       })
-      await page.goto('/projects/refero/issues')
+      await page.goto('/projects/refero/plan')
       const requestCounts = getMockRequestCounts(page)
       await page.getByRole('button', { name: '新規タスク' }).click()
       const createTaskForm = page.getByTestId('create-task-form')
@@ -14635,7 +15298,7 @@ test.describe('authenticated task page', () => {
         },
       },
     })
-    await page.goto('/projects/refero/issues?issueId=wireframe&teamId=core-team')
+    await page.goto('/projects/refero/plan?issueId=wireframe&teamId=core-team')
 
     await expect(page.getByTestId('task-row-wireframe')).toBeVisible()
     const detailPane = page.getByTestId('task-detail-pane')
@@ -14669,7 +15332,7 @@ test.describe('authenticated task page', () => {
           detailReads += 1
         }
       })
-      await page.goto(`/projects/refero/issues?issueId=${detailOnlyIssue.id}&teamId=core-team`)
+      await page.goto(`/projects/refero/plan?issueId=${detailOnlyIssue.id}&teamId=core-team`)
       for (const taskId of ['wireframe', 'brand-guideline', 'seo-research', 'competitor-report']) {
         await expect(page.getByTestId(`task-row-${taskId}`).first()).toBeVisible()
       }
@@ -14704,7 +15367,7 @@ test.describe('authenticated task page', () => {
         [createIssueCollaborationKey('core-team', 'wireframe')]: detailOverride,
       },
     })
-    await page.goto('/projects/refero/issues')
+    await page.goto('/projects/refero/plan')
     await expect(page.getByTestId('task-row-wireframe').first()).toBeVisible()
     await expect(page.getByTestId('task-detail-pane')).toContainText(
       'タスク詳細を取得できませんでした',
@@ -14733,7 +15396,7 @@ test.describe('authenticated task page', () => {
         },
       })
       await page.setViewportSize(viewport)
-      await page.goto('/projects/refero/issues')
+      await page.goto('/projects/refero/plan')
 
       await page.getByTestId('task-open-detail-wireframe').first().click()
       const detailPane = page.getByTestId('task-detail-pane')
@@ -14773,7 +15436,7 @@ test.describe('authenticated task page', () => {
         })
       })
       await page.setViewportSize(viewport)
-      await page.goto('/projects/refero/issues')
+      await page.goto('/projects/refero/plan')
 
       await page.getByTestId('task-open-detail-wireframe').first().click()
       await detailRequestSeen
@@ -14794,7 +15457,7 @@ test.describe('authenticated task page', () => {
       postCreateProjectIssueFailureStatus: 401,
       postCreateProjectIssueFailureCode: 'EnterpriseSessionExpired',
     })
-    await page.goto('/projects/refero/issues')
+    await page.goto('/projects/refero/plan')
     const requestCounts = getMockRequestCounts(page)
     await page.getByRole('button', { name: '新規タスク' }).click()
 
@@ -14810,14 +15473,14 @@ test.describe('authenticated task page', () => {
     await refreshResponse
     await expect(page).toHaveURL(/\/login\?returnTo=/)
     expect(new URL(page.url()).searchParams.get('returnTo')).toBe(
-      '/projects/refero/issues?issueId=refresh-auth-expired&teamId=core-team',
+      '/projects/refero/plan?issueId=refresh-auth-expired&teamId=core-team',
     )
     expect(requestCounts.issueCreates).toBe(1)
   })
 
   test('タスク本文をスクロール後に新規タスクを開いても作成パネルを表示する', async ({ page }) => {
     await page.setViewportSize({ width: 1440, height: 520 })
-    await page.goto('/projects/refero/issues')
+    await page.goto('/projects/refero/plan')
 
     const mainScroll = page.getByTestId('task-main-scroll')
 
@@ -14854,7 +15517,7 @@ test.describe('authenticated task page', () => {
         },
       })
     })
-    await page.goto('/projects/refero/issues')
+    await page.goto('/projects/refero/plan')
     const requestCounts = getMockRequestCounts(page)
     await page.getByRole('button', { name: '新規タスク', exact: true }).click()
     const createTaskForm = page.getByTestId('create-task-form')
@@ -14902,7 +15565,7 @@ test.describe('authenticated task page', () => {
         workspaceRole: 'owner',
       },
     })
-    await page.goto('/projects/refero/issues')
+    await page.goto('/projects/refero/plan')
     const requestCounts = getMockRequestCounts(page)
 
     await page.getByRole('button', { name: '新規タスク' }).click()
@@ -14927,7 +15590,7 @@ test.describe('authenticated task page', () => {
         workspaceRole: 'owner',
       },
     })
-    await page.goto('/projects/refero/issues')
+    await page.goto('/projects/refero/plan')
 
     await page.getByRole('button', { name: '新規タスク' }).click()
     const createTaskForm = page.getByTestId('create-task-form')
@@ -14947,7 +15610,7 @@ test.describe('authenticated task page', () => {
       })
     })
 
-    await page.goto('/projects/refero/issues')
+    await page.goto('/projects/refero/plan')
     await page.getByRole('button', { name: '新規タスク' }).click()
 
     await expect(page.getByText('担当者候補を取得できませんでした')).toBeVisible()
@@ -14956,7 +15619,7 @@ test.describe('authenticated task page', () => {
   })
 
   test('利用停止中の Workspace member を project と担当者の追加候補から除外する', async ({ page }) => {
-    await page.goto('/projects/refero/issues?teamId=core-team')
+    await page.goto('/projects/refero/plan?teamId=core-team')
     await page.getByRole('button', { name: '新規タスク' }).click()
 
     const assigneeSelect = page.getByTestId('create-task-form').locator('select[name="assigneeUserId"]')
@@ -14980,7 +15643,7 @@ test.describe('authenticated task page', () => {
       })
     })
 
-    await page.goto('/projects/refero/issues')
+    await page.goto('/projects/refero/plan')
 
     await expect(page.getByTestId('tasks-error')).toHaveText(
       'タスク一覧を取得できませんでした: Lambda returned 500.',
@@ -14998,7 +15661,7 @@ test.describe('authenticated task page', () => {
       })
     })
 
-    await page.goto('/projects/refero/issues')
+    await page.goto('/projects/refero/plan')
 
     await expect(page.getByTestId('tasks-empty')).toBeVisible()
     await expect(page.getByTestId('tasks-count')).toContainText('0')
@@ -15033,7 +15696,7 @@ test.describe('authenticated task page with an account-identifying session', () 
       })
     })
 
-    await page.goto('/projects/refero/issues?teamId=core-team&issueId=wireframe')
+    await page.goto('/projects/refero/plan?teamId=core-team&issueId=wireframe')
     await page.getByRole('button', { name: '返信', exact: true }).first().click()
     const replyBody = page.getByLabel('返信本文')
     await replyBody.fill('session 切れでも残す返信')
@@ -15053,7 +15716,7 @@ test.describe('authenticated task page with an account-identifying session', () 
     await page.getByLabel('パスワード', { exact: true }).fill('MemberA123!')
     await page.getByRole('button', { name: 'ログイン', exact: true }).click()
 
-    await expect(page).toHaveURL('/projects/refero/issues?teamId=core-team&issueId=wireframe')
+    await expect(page).toHaveURL('/projects/refero/plan?teamId=core-team&issueId=wireframe')
     await expect(replyBody).toHaveValue('session 切れでも残す返信')
     // Once the comment it answers has loaded, the reply opens under it, ready to send again.
     await expect(replyBody).toBeEditable()
@@ -15066,9 +15729,9 @@ test('未認証の場合はログイン画面へ戻す', async ({ page }) => {
     window.localStorage.setItem('mukuroji.locale', 'ja')
   })
 
-  await page.goto('/projects/refero/issues')
+  await page.goto('/projects/refero/plan')
 
-  await expect(page).toHaveURL('/?returnTo=%2Fprojects%2Frefero%2Fissues')
+  await expect(page).toHaveURL('/?returnTo=%2Fprojects%2Frefero%2Fplan')
   await expect(page.getByRole('heading', { name: 'ログイン' })).toBeVisible()
 })
 
@@ -15198,7 +15861,7 @@ test.describe('Issue #458: 2,000 件の Team / Project 一覧', () => {
       }
     })
 
-    await page.goto('/projects/refero/issues')
+    await page.goto('/projects/refero/plan')
 
     await expect(page.getByTestId('task-table-show-more')).toBeVisible({ timeout: 60_000 })
     expect(listRequests).toHaveLength(10)
@@ -15242,7 +15905,7 @@ test.describe('Issue #458: 2,000 件の Team / Project 一覧', () => {
     test.setTimeout(120_000)
     await mockAuthenticatedTaskPage(page, createSyntheticTasks())
 
-    await page.goto('/projects/refero/issues?teamId=core-team&issueId=synthetic-1500')
+    await page.goto('/projects/refero/plan?teamId=core-team&issueId=synthetic-1500')
 
     await expect(page.getByTestId('task-row-synthetic-1500')).toHaveCount(1, { timeout: 60_000 })
     const renderedRowCount = await page.locator('tr[data-testid^="task-row-synthetic-"]').count()
@@ -15283,7 +15946,7 @@ test.describe('Issue #458: 2,000 件の Team / Project 一覧', () => {
       })
     })
 
-    await page.goto('/projects/refero/issues')
+    await page.goto('/projects/refero/plan')
 
     await expect(page.getByTestId('tasks-error')).toContainText(
       'この一覧の Work Item が多すぎるため読み込めませんでした。',
@@ -15363,7 +16026,7 @@ test.describe('Issue #463: 10,000 件を超える Project の期限カレンダ�
     const decemberIndex = tasks.findIndex((task) => task.dueDate === '2026-12-10')
     const unscheduledIndex = tasks.findIndex((task) => task.schedule.mode === 'unscheduled')
 
-    await page.goto('/projects/refero/issues')
+    await page.goto('/projects/refero/plan')
     await expect(page.getByTestId('tasks-error')).toContainText('原因: More than 10000 Work Items')
     const tablist = page.getByRole('tablist').first()
     await tablist.getByRole('tab', { name: '期限カレンダー', exact: true }).click()
