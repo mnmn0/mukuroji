@@ -77,6 +77,12 @@ export type TimeTrackingIdempotencyDecision =
   | { status: 'in-progress' }
   | { status: 'replay'; response: unknown }
 
+/** What a key holds, read without comparing request fingerprints. */
+export type TimeTrackingIdempotencyOutcome =
+  | { status: 'absent' }
+  | { status: 'in-progress' }
+  | { status: 'completed'; response: unknown }
+
 /** Minimal idempotency port used by time-tracking mutations. */
 export interface TimeTrackingIdempotencyPort {
   /** Reserves a request key or returns a replayable response. */
@@ -103,6 +109,15 @@ export interface TimeTrackingIdempotencyPort {
     requestFingerprint: string
     reservationId: string
   }): Promise<void>
+  /**
+   * Reads what a key holds without comparing request fingerprints. Without it, a key reused with
+   * another request is always refused as a conflict.
+   */
+  readIdempotencyOutcome?(request: {
+    workspaceId: string
+    credentialId: string
+    idempotencyKey: string
+  }): Promise<TimeTrackingIdempotencyOutcome>
   /** Prepares a receipt completion item for the domain transaction. */
   prepareIdempotencyCompletion?(request: {
     workspaceId: string
@@ -2861,13 +2876,10 @@ export class TimeTrackingService {
       idempotencyKey: normalizedKey,
       requestFingerprint,
     }
-    const reservation = await this.idempotency.reserveIdempotency(receiptRequest).catch((error: unknown) => {
-      // The shared store reports a key reused with another request in its own error type, which
-      // the time tracking routes would answer as unavailable instead of as a conflict.
-      if (!(error instanceof TimeTrackingError) && readErrorCode(error) === 'IdempotencyKeyConflict') {
-        throw new TimeTrackingError(409, 'IdempotencyKeyConflict', 'The Idempotency-Key was already used with another request.')
-      }
-      throw error
+    const reservation = await this.idempotency.reserveIdempotency(receiptRequest).catch(async (error: unknown) => {
+      if (readErrorCode(error) !== 'IdempotencyKeyConflict') throw error
+      await this.explainReusedKey(receiptRequest, decode, checkReplay)
+      throw new TimeTrackingError(409, 'IdempotencyKeyConflict', 'The Idempotency-Key was already used with another request.')
     })
     if (reservation.status === 'replay') {
       const replayed = decode(reservation.response)
@@ -2899,6 +2911,37 @@ export class TimeTrackingService {
       }
       throw error
     }
+  }
+
+  /**
+   * Tells a caller who reused a key with another request whether the key is still busy or its
+   * result is gone. The store refuses such a request before reading the key's state, so without
+   * this a key whose entry was deleted could never be told apart from one whose entry still holds.
+   *
+   * @param receiptRequest - Workspace, credential namespace, and key of the refused request.
+   * @param decode - Reads a stored response.
+   * @param checkReplay - Checks a stored response still describes the current state.
+   * @throws TimeTrackingError When the key's request is still running, or `checkReplay` finds its
+   * result gone; returns when the key's result still holds, so the caller reports the conflict.
+   */
+  private async explainReusedKey<T>(
+    receiptRequest: { workspaceId: string; credentialId: string; idempotencyKey: string },
+    decode: (value: unknown) => T,
+    checkReplay: ((value: T) => Promise<void>) | undefined,
+  ): Promise<void> {
+    const outcome = await this.idempotency?.readIdempotencyOutcome?.(receiptRequest)
+    if (outcome?.status === 'in-progress') {
+      throw new TimeTrackingError(409, 'TimeTrackingMutationInProgress', 'The same time tracking mutation is still in progress.')
+    }
+    if (outcome?.status !== 'completed' || !checkReplay) return
+    let stored: T
+    try {
+      stored = decode(outcome.response)
+    } catch {
+      // A response of another operation under the same key is a plain conflict.
+      return
+    }
+    await checkReplay(stored)
   }
 
   /** Requires an entry and optionally checks its Team partition. */
@@ -5767,7 +5810,7 @@ function sortRequestValue(value: unknown): unknown {
 }
 
 /**
- * Reads the `code` of an error from another module without depending on its error type.
+ * Reads the `code` of an error, from this module or another, without depending on its error type.
  *
  * @param error - Thrown value.
  * @returns The code, or `undefined` when the value has none.

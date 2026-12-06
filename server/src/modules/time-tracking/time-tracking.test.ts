@@ -33,6 +33,11 @@ function createIdempotencyStore(): TimeTrackingIdempotencyPort {
     async releaseIdempotency(request) {
       receipts.delete(request.reservationId)
     },
+    async readIdempotencyOutcome(request) {
+      const receipt = receipts.get(`${request.credentialId}\0${request.idempotencyKey}`)
+      if (!receipt) return { status: 'absent' }
+      return receipt.response === undefined ? { status: 'in-progress' } : { status: 'completed', response: receipt.response }
+    },
   }
 }
 
@@ -536,11 +541,15 @@ describe('TimeTrackingService', () => {
     expect(retry).toEqual(first)
   })
 
-  test('answers a key reused with another request as a conflict, whatever error type the store uses', async () => {
+  test('tells a key reused with other minutes apart by what its first request left, whatever error type the store uses', async () => {
     const store = createIdempotencyStore()
+    let holdReservation = false
     const service = new TimeTrackingService(new InMemoryTimeTrackingRepository(), {
       now: () => new Date('2026-08-02T12:00:00.000Z'),
-      createId: () => 'id-1',
+      createId: (() => {
+        let id = 0
+        return () => `id-${++id}`
+      })(),
       idempotency: {
         ...store,
         async reserveIdempotency(request) {
@@ -551,6 +560,9 @@ describe('TimeTrackingService', () => {
             throw Object.assign(new Error('Idempotency key was already used for a different request.'), { code: 'IdempotencyKeyConflict' })
           }
         },
+        async readIdempotencyOutcome(request) {
+          return holdReservation ? { status: 'in-progress' } : await store.readIdempotencyOutcome!(request)
+        },
       },
     })
     const request = {
@@ -558,17 +570,27 @@ describe('TimeTrackingService', () => {
       teamId: 'team-1',
       workItemId: 'work-item-1',
       userId: 'member-1',
-      startAt: '2026-08-02T09:00:00.000Z',
-      endAt: '2026-08-02T10:00:00.000Z',
+      duration: { date: '2026-08-02', minutes: 60, timeZone: 'Asia/Tokyo' },
       billable: false,
-      source: 'manual' as const,
-      idempotencyKey: 'candidate-1',
       currency: 'JPY',
+      source: 'manual' as const,
+      idempotencyKey: 'time-entry-candidate:tec_1',
     }
-    await service.createEntry(request, false)
-    const changed = service.createEntry({ ...request, endAt: '2026-08-02T11:00:00.000Z' }, false)
-    await expect(changed).rejects.toBeInstanceOf(TimeTrackingError)
-    await expect(changed).rejects.toMatchObject({ status: 409, code: 'IdempotencyKeyConflict' })
+    const changed = { ...request, duration: { ...request.duration, minutes: 90 } }
+    const first = await service.createEntry(request, false)
+    // The first entry still holds: a plain conflict, never a reason to try the next key.
+    const conflict = service.createEntry(changed, false)
+    await expect(conflict).rejects.toBeInstanceOf(TimeTrackingError)
+    await expect(conflict).rejects.toMatchObject({ status: 409, code: 'IdempotencyKeyConflict' })
+    // While the key's first request is still running, the caller waits instead of moving on.
+    holdReservation = true
+    await expect(service.createEntry(changed, false)).rejects.toMatchObject({ status: 409, code: 'TimeTrackingMutationInProgress' })
+    holdReservation = false
+    // Once the first entry is deleted, the key is stale for other minutes too.
+    await service.deleteEntry({ workspaceId: 'workspace-1', teamId: 'team-1', entryId: first.id, actorUserId: 'member-1', expectedRevision: first.revision })
+    await expect(service.createEntry(changed, false)).rejects.toMatchObject({ status: 409, code: 'TimeEntryCreationReplayStale' })
+    const again = await service.createEntry({ ...changed, idempotencyKey: 'time-entry-candidate:tec_1:2' }, false)
+    expect(again.durationMinutes).toBe(90)
   })
 
   test('replays an entry whose currency came from a Workspace default that changed between retries', async () => {
