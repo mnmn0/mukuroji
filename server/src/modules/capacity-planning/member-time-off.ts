@@ -53,6 +53,11 @@ export type MemberTimeOffRecord = {
   excludedIds: string[]
   /** Connection state of each calendar that was read. */
   connections: StoredCalendarConnection[]
+  /**
+   * When each calendar was last forgotten, in ISO 8601. A read that started before it is dropped,
+   * so a read in flight at a disconnect cannot store the calendar again.
+   */
+  forgottenAt?: Partial<Record<CalendarTimeOffSource, string>>
   /** Optimistic concurrency revision; zero means never saved. */
   revision: number
   /** Last update timestamp. */
@@ -185,6 +190,8 @@ export class MemberTimeOffService implements MemberTimeOffReader {
       const timestamp = this.now().toISOString()
       const previous = record.connections.find((connection) => connection.source === source)
       if (result.startedAt && previous?.readStartedAt && previous.readStartedAt > result.startedAt) return record
+      const forgottenAt = record.forgottenAt?.[source]
+      if (forgottenAt && (!result.startedAt || result.startedAt < forgottenAt)) return record
       const kept = record.entries.filter((entry) => entry.source !== source).length
       // A read that would not fit is refused as a failed read, so no stored absence is dropped.
       const entries = read && kept + read.length <= MAX_ENTRIES ? read : undefined
@@ -219,16 +226,36 @@ export class MemberTimeOffService implements MemberTimeOffReader {
   }
 
   /**
-   * Forgets one calendar of a member, such as after the member disconnects it.
+   * Forgets one calendar of a member, such as after the member disconnects it, and remembers when,
+   * so that a read already in flight cannot store the calendar again.
    *
    * @param workspaceId - Workspace identifier.
    * @param memberId - Member whose calendar is forgotten.
    * @param source - Calendar to forget.
+   * @param when - `notConnectedSince`: when a read that found the calendar not connected started,
+   *   in ISO 8601; nothing is written when nothing is stored. `disconnectedAt`: when the calendar was
+   *   disconnected, if not now. Either way, data stored by a read that started after the time is
+   *   kept, and a disconnect always records the time.
    */
-  async forgetSource(workspaceId: string, memberId: string, source: CalendarTimeOffSource): Promise<void> {
+  async forgetSource(
+    workspaceId: string,
+    memberId: string,
+    source: CalendarTimeOffSource,
+    when: { notConnectedSince?: string, disconnectedAt?: string } = {},
+  ): Promise<void> {
+    // Fixed before the first attempt: a retry after a conflict must not move the fence past a read
+    // that a newer connection stored in between.
+    const forgottenAt = when.notConnectedSince ?? when.disconnectedAt ?? this.now().toISOString()
     for (let attempt = 1; ; attempt += 1) {
       const record = await this.repository.get(workspaceId, memberId)
-      if (record.revision === 0) return
+      const previous = record.connections.find((connection) => connection.source === source)
+      // A read that started after the calendar was found disconnected belongs to a new connection.
+      if (previous?.readStartedAt && previous.readStartedAt > forgottenAt) return
+      const stored = previous !== undefined || record.entries.some((entry) => entry.source === source)
+      const fenced = (record.forgottenAt?.[source] ?? '') >= forgottenAt
+      // A read that found the calendar not connected only drops what is stored: the disconnect
+      // already fenced reads in flight, and a member who never connected needs no write each run.
+      if (!stored && (fenced || when.notConnectedSince !== undefined)) return
       const entries = record.entries.filter((entry) => entry.source !== source)
       const ids = new Set(entries.map((entry) => entry.id))
       const next: MemberTimeOffRecord = {
@@ -236,6 +263,7 @@ export class MemberTimeOffService implements MemberTimeOffReader {
         entries,
         excludedIds: record.excludedIds.filter((id) => ids.has(id)),
         connections: record.connections.filter((connection) => connection.source !== source),
+        forgottenAt: { ...record.forgottenAt, ...(fenced ? {} : { [source]: forgottenAt }) },
         revision: record.revision + 1,
         updatedAt: this.now().toISOString(),
       }
@@ -264,13 +292,19 @@ export class MemberTimeOffService implements MemberTimeOffReader {
    * Lists when each member's calendars were last read, so a bounded run can read the stalest first.
    *
    * @param workspaceId - Workspace identifier.
-   * @returns The earliest read start of each member that has a record; members without one are absent.
+   * @returns The latest read start of each member with a calendar stored; members without one,
+   * including those whose every calendar was disconnected, are absent and count as never read.
    */
   async listReadStarts(workspaceId: string): Promise<ReadonlyMap<string, string>> {
     const records = await this.repository.list(workspaceId)
-    return new Map(records.map((record) => [
+    // A disconnect keeps the record for its fence but leaves no calendar, and a later read that
+    // finds nothing connected writes nothing, so such a member would stay stalest in every run.
+    // Every calendar of a member is read in the same turn, so the latest read is when the member
+    // was last read. A calendar that cannot be read now, such as one whose OAuth client the
+    // Workspace removed, keeps an old time and would otherwise hold the member at the front.
+    return new Map(records.filter((record) => record.connections.length > 0).map((record) => [
       record.memberId,
-      record.connections.map((connection) => connection.readStartedAt ?? '').sort()[0] ?? '',
+      record.connections.map((connection) => connection.readStartedAt ?? '').sort().at(-1) ?? '',
     ]))
   }
 
@@ -497,8 +531,9 @@ function revisionConflict(): CapacityPlanningError {
  * @throws CapacityPlanningError 500 `CalendarTimeOffCorrupt` when any field is malformed.
  */
 function readRecord(item: Record<string, unknown>, workspaceId: string, memberId: string): MemberTimeOffRecord {
-  const { revision, entries, connections, excludedIds, updatedAt } = item
+  const { revision, entries, connections, excludedIds, forgottenAt, updatedAt } = item
   if (
+    (forgottenAt !== undefined && !isForgottenAt(forgottenAt)) ||
     typeof revision !== 'number' || !Number.isSafeInteger(revision) || revision < 1 ||
     !Array.isArray(entries) || !entries.every(isStoredEntry) ||
     !Array.isArray(connections) || !connections.every(isStoredConnection) ||
@@ -513,6 +548,7 @@ function readRecord(item: Record<string, unknown>, workspaceId: string, memberId
     entries,
     excludedIds,
     connections,
+    ...(forgottenAt === undefined ? {} : { forgottenAt }),
     revision,
     ...(typeof updatedAt === 'string' ? { updatedAt } : {}),
   }
@@ -536,6 +572,11 @@ function isStoredConnection(value: unknown): value is StoredCalendarConnection {
     (value.readAt === undefined || typeof value.readAt === 'string') &&
     (value.readStartedAt === undefined || typeof value.readStartedAt === 'string') &&
     (value.accountName === undefined || typeof value.accountName === 'string')
+}
+
+/** Checks the stored forget times: ISO 8601 strings keyed by calendar. */
+function isForgottenAt(value: unknown): value is Partial<Record<CalendarTimeOffSource, string>> {
+  return isRecord(value) && Object.entries(value).every(([source, at]) => isCalendarTimeOffSource(source) && typeof at === 'string')
 }
 
 /** Checks for a plain object. */

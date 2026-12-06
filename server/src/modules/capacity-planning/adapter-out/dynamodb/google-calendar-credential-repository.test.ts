@@ -1,0 +1,49 @@
+import { describe, expect, spyOn, test } from 'bun:test'
+import { DynamoDBClient } from '@aws-sdk/client-dynamodb'
+import { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb'
+import { DynamoDbGoogleCalendarCredentialRepository } from './google-calendar-credential-repository'
+
+/** Creates the repository over a DocumentClient whose `send` answers from a script. */
+function createRepository(answer: (input: Record<string, unknown>, index: number) => unknown) {
+  const inputs: Array<Record<string, unknown>> = []
+  const documentClient = DynamoDBDocumentClient.from(new DynamoDBClient({ region: 'ap-northeast-1' }))
+  spyOn(documentClient, 'send').mockImplementation(async (command: { input: Record<string, unknown> }) => {
+    inputs.push(command.input)
+    return answer(command.input, inputs.length - 1)
+  })
+  return { inputs, repository: new DynamoDbGoogleCalendarCredentialRepository('capacity', documentClient) }
+}
+
+const credential = { refreshToken: 'kms-v1.a.b.c.d', accountName: 'one@gmail.com', connectedAt: '2026-08-01T00:00:00.000Z' }
+
+describe('DynamoDbGoogleCalendarCredentialRepository', () => {
+  test('keeps one item per member apart from the time-off records and fences writes by revision', async () => {
+    const { inputs, repository } = createRepository((_input, index) => {
+      if (index === 1) throw Object.assign(new Error('conflict'), { name: 'ConditionalCheckFailedException' })
+      return {}
+    })
+    const record = { workspaceId: 'workspace-1', memberId: 'member-1', credential, revision: 1 }
+
+    await repository.save(record, 0)
+    await expect(repository.save({ ...record, revision: 2 }, 1)).rejects.toMatchObject({ status: 409, code: 'GoogleCalendarConnectionConflict' })
+
+    expect(inputs[0]).toMatchObject({ ConditionExpression: 'attribute_not_exists(recordKey)', Item: { recordKey: 'GOOGLE_CALENDAR#MEMBER#member-1' } })
+    expect(inputs[1]).toMatchObject({ ConditionExpression: 'revision = :expectedRevision', ExpressionAttributeValues: { ':expectedRevision': 1 } })
+  })
+
+  test('reads a stored connection, an empty one, and refuses a malformed item', async () => {
+    const items: unknown[] = [
+      { Item: { workspaceId: 'workspace-1', memberId: 'member-1', recordKey: 'GOOGLE_CALENDAR#MEMBER#member-1', credential, revision: 2 } },
+      {},
+      { Item: { workspaceId: 'workspace-1', memberId: 'member-1', credential: { ...credential, refreshToken: 1 }, revision: 2 } },
+      { Item: { workspaceId: 'workspace-1', memberId: 'member-1', pending: { stateDigest: 'short', codeVerifier: 'x', expiresAt: '2026-08-01T00:00:00.000Z' }, revision: 2 } },
+    ]
+    const { inputs, repository } = createRepository((_input, index) => items[index])
+
+    expect(await repository.get('workspace-1', 'member-1')).toEqual({ workspaceId: 'workspace-1', memberId: 'member-1', credential, revision: 2 })
+    expect(await repository.get('workspace-1', 'member-1')).toEqual({ workspaceId: 'workspace-1', memberId: 'member-1', revision: 0 })
+    await expect(repository.get('workspace-1', 'member-1')).rejects.toMatchObject({ code: 'GoogleCalendarConnectionCorrupt' })
+    await expect(repository.get('workspace-1', 'member-1')).rejects.toMatchObject({ code: 'GoogleCalendarConnectionCorrupt' })
+    expect(inputs[0]).toMatchObject({ ConsistentRead: true })
+  })
+})

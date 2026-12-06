@@ -829,6 +829,41 @@ Mukuroji はメンバーの Workspace のメールアドレスで Outlook の予
 Microsoft が app を断ると（同意の取り消し、シークレットの期限切れなど）、それ以降は読み取れず、前に読み取った休暇が残ります。
 secret を消すと読み取りは止まり、読み取り済みの休暇はそのまま残ります。
 
+## Google カレンダーの予定から休暇を読み取る
+
+Google カレンダーは、メンバーが各自で自分のカレンダーを接続します。接続できるようにするには、組織で 1 回だけ
+Google Cloud に OAuth client を作ります。接続したメンバーのカレンダーは 3 時間ごとに読み取り、Outlook と同じ基準で
+休暇を数えます。Mukuroji が読めるのは予定の読み取りだけで、予定を書き換えることはありません
+（[ADR 0135](../adr/0135-calendar-time-off-replaces-approval.md)）。
+
+### OAuth client を作る（Google Workspace の管理者と運用担当、最初の1回）
+
+1. [Google Cloud コンソール](https://console.cloud.google.com/) で project を選び（なければ作り）、
+   **API とサービス** → **ライブラリ** で **Google Calendar API** を有効にします。
+2. **OAuth 同意画面** を設定します。組織の中だけで使うなら User Type は「内部」にします。
+   scope に `https://www.googleapis.com/auth/calendar.events.readonly` を追加します。
+3. **認証情報** → **認証情報を作成** → **OAuth クライアント ID** で、種類「ウェブ アプリケーション」の client を作ります。
+   **承認済みのリダイレクト URI** に `https://<Mukuroji のドメイン>/api/public/calendar-time-off/google/callback` を追加し、
+   **クライアント ID** と **クライアント シークレット** を控えます。
+4. Mukuroji を deploy した AWS アカウント・region の Secrets Manager に、名前 `mukuroji/google-calendar` の secret を作り、
+   次の JSON を保存します。`workspaceId` は Outlook と同じく Workspace ID です。
+
+   ```json
+   {
+     "clientId": "<クライアント ID>",
+     "clientSecret": "<クライアント シークレット>",
+     "redirectUri": "https://<Mukuroji のドメイン>/api/public/calendar-time-off/google/callback",
+     "workspaceId": "<Workspace ID>"
+   }
+   ```
+
+   値を変えたときは、5 分以内に反映されます。
+5. メンバーに、**設定** → **個人** の **カレンダー連携** から Google カレンダーを接続するよう伝えます。
+
+クライアント シークレットを作り直したら secret の `clientSecret` を更新してください。OAuth client を消したり secret を消したりすると、
+接続済みのメンバーは「再接続が必要」になり、前に読み取った休暇が残ります。メンバーの refresh token は暗号化して保存し、
+メンバーが接続を外すと Google で取り消してから消します。
+
 ## Team・Project の稼働カレンダー
 
 **設定** → **チーム**→ **稼働カレンダー（Team・Project）** で、Team や Project ごとに
