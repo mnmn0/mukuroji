@@ -13,6 +13,7 @@ import {
   createTriageAdmissionValidator,
   createTriageConfigurationReferenceValidator,
 } from './api-dependencies'
+import { createProductionAiModelGateway } from './ai-model-gateway'
 import type { AuditEventsClient } from './app-dependencies'
 
 const NOW = '2026-08-09T00:00:00.000Z'
@@ -97,6 +98,20 @@ const CONFIGURATION = {
   updatedAt: NOW,
 } satisfies TriageConfiguration
 
+test('configured AI fails closed in a runtime built without a provider gateway', async () => {
+  const originalModel = Bun.env.AI_ASSISTANCE_DEFAULT_MODEL_ID
+  Bun.env.AI_ASSISTANCE_DEFAULT_MODEL_ID = 'jp.anthropic.claude-sonnet-4-6'
+  try {
+    // Workers reuse the dependency graph without the provider SDKs and never receive AI settings.
+    const dependencies = createProductionAiAssistanceDependencies(TEST_AUDIT_EVENTS)
+    expect(() => dependencies.getAiAssistanceAvailableModels?.())
+      .toThrow('AI assistance is configured, but this runtime was built without a provider gateway.')
+  } finally {
+    if (originalModel === undefined) delete Bun.env.AI_ASSISTANCE_DEFAULT_MODEL_ID
+    else Bun.env.AI_ASSISTANCE_DEFAULT_MODEL_ID = originalModel
+  }
+})
+
 test('omitted model disables AI even with stale provider and budget settings', async () => {
   const model = Bun.env.AI_ASSISTANCE_DEFAULT_MODEL_ID
   const budget = Bun.env.AI_ASSISTANCE_MEMBER_GENERATIONS_PER_MINUTE
@@ -106,7 +121,7 @@ test('omitted model disables AI even with stale provider and budget settings', a
   Bun.env.AWS_BEARER_TOKEN_BEDROCK = 'unused-when-disabled'
   try {
     const { aiAssistanceService, aiProviderCredentialService } =
-      createProductionAiAssistanceDependencies(TEST_AUDIT_EVENTS)
+      createProductionAiAssistanceDependencies(TEST_AUDIT_EVENTS, undefined, createProductionAiModelGateway)
     const actor = {
       workspaceId: 'workspace-1',
       memberId: 'member-1',
@@ -157,7 +172,7 @@ test('lazily rejects Bedrock bearer-token authentication before creating a provi
   Bun.env.AI_ASSISTANCE_DEFAULT_MODEL_ID = 'jp.anthropic.claude-sonnet-4-6'
   Bun.env.AWS_BEARER_TOKEN_BEDROCK = 'must-not-be-used'
   try {
-    const dependencies = createProductionAiAssistanceDependencies(TEST_AUDIT_EVENTS)
+    const dependencies = createProductionAiAssistanceDependencies(TEST_AUDIT_EVENTS, undefined, createProductionAiModelGateway)
     expect(() => dependencies.aiAssistanceService.getPolicy({
       workspaceId: 'workspace-1',
       memberId: 'member-1',
@@ -184,7 +199,7 @@ test('lazily rejects a non-positive AI generation budget setting', () => {
   const originalModel = Bun.env.AI_ASSISTANCE_DEFAULT_MODEL_ID
   Bun.env.AI_ASSISTANCE_DEFAULT_MODEL_ID = 'jp.anthropic.claude-sonnet-4-6'
   try {
-    const dependencies = createProductionAiAssistanceDependencies(TEST_AUDIT_EVENTS)
+    const dependencies = createProductionAiAssistanceDependencies(TEST_AUDIT_EVENTS, undefined, createProductionAiModelGateway)
     expect(() => dependencies.aiAssistanceService.getPolicy({
       workspaceId: 'workspace-1',
       memberId: 'member-1',
@@ -214,7 +229,7 @@ test('lazily rejects incomplete or invalid Bedrock pricing configuration', () =>
   try {
     Bun.env[inputName] = '3'
     delete Bun.env[outputName]
-    const incomplete = createProductionAiAssistanceDependencies(TEST_AUDIT_EVENTS)
+    const incomplete = createProductionAiAssistanceDependencies(TEST_AUDIT_EVENTS, undefined, createProductionAiModelGateway)
     expect(() => incomplete.aiAssistanceService.getPolicy({
       workspaceId: 'workspace-1',
       memberId: 'member-1',
@@ -226,7 +241,7 @@ test('lazily rejects incomplete or invalid Bedrock pricing configuration', () =>
 
     Bun.env[inputName] = 'not-a-price'
     Bun.env[outputName] = '15'
-    const invalid = createProductionAiAssistanceDependencies(TEST_AUDIT_EVENTS)
+    const invalid = createProductionAiAssistanceDependencies(TEST_AUDIT_EVENTS, undefined, createProductionAiModelGateway)
     expect(() => invalid.aiAssistanceService.getPolicy({
       workspaceId: 'workspace-1',
       memberId: 'member-1',
@@ -544,7 +559,7 @@ test('lazily rejects a deployment that lists more models than Web accepts', () =
   Bun.env.AI_ASSISTANCE_ALLOWED_MODEL_IDS = bedrockModelIds.join(',')
   Bun.env.AI_ASSISTANCE_EXTERNAL_PROVIDERS = 'anthropic'
   try {
-    const dependencies = createProductionAiAssistanceDependencies(TEST_AUDIT_EVENTS)
+    const dependencies = createProductionAiAssistanceDependencies(TEST_AUDIT_EVENTS, undefined, createProductionAiModelGateway)
     expect(() => dependencies.aiAssistanceService.getPolicy({
       workspaceId: 'workspace-1',
       memberId: 'member-1',
