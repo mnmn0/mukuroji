@@ -9,6 +9,7 @@ import {
   type ProjectRetrospectiveEvidence,
   type ProjectRetrospectiveLessonKind,
 } from '@mukuroji/contracts'
+import { useState } from 'react'
 import { Link } from 'react-router'
 import type { MessageKey } from '../../shared/i18n/i18n'
 import type { RetrospectiveForm, RetrospectiveFormLesson } from '../model/projectRetrospectiveForm'
@@ -98,7 +99,7 @@ export type ProjectClosureViewProps = {
   onAddLesson: (kind: ProjectRetrospectiveLessonKind) => void
   /** Saves the retrospective, confirming it or keeping it a draft. */
   onSave: (confirmed: boolean) => void
-  /** Closes the Project. */
+  /** Closes the Project; the view calls it only after the viewer confirmed. */
   onClose: () => void
   /** Loads the latest retrospective and charter after a conflict. */
   onLoadLatest: () => void
@@ -141,6 +142,8 @@ const EVIDENCE_KIND_KEYS: Record<ProjectRetrospectiveEvidence['kind'], MessageKe
 export function ProjectClosureView(props: ProjectClosureViewProps) {
   const { form, t, canEdit, isBusy, isClosed } = props
   const disabled = !canEdit || isBusy
+  // Closing asks once more before the Project stops taking new Work Items.
+  const [isConfirmingClose, setIsConfirmingClose] = useState(false)
   /**
    * Replaces or removes one lesson of the form.
    *
@@ -496,12 +499,47 @@ export function ProjectClosureView(props: ProjectClosureViewProps) {
                 data-testid="project-closure-close"
                 disabled={disabled || props.isDirty}
                 type="button"
-                onClick={props.onClose}
+                onClick={() => setIsConfirmingClose(true)}
               >
                 {t('projects.closure.close')}
               </button>
             ) : null}
           </div>
+          {!isClosed && isConfirmingClose ? (
+            <div
+              aria-labelledby="project-closure-close-title"
+              className="grid gap-2 rounded-md border border-amber-200 bg-amber-50 p-3"
+              data-testid="project-closure-close-confirmation"
+              role="alertdialog"
+            >
+              <p className="text-sm font-semibold text-fg-amber-800" id="project-closure-close-title">
+                {t('projects.closure.closeTitle')}
+              </p>
+              <p className="text-sm font-medium text-fg-amber-800">{t('projects.closure.closeDescription')}</p>
+              <div className="flex flex-wrap gap-2">
+                <button
+                  className="workbench-button-primary min-h-11 px-4 disabled:opacity-50"
+                  data-testid="project-closure-close-confirm"
+                  disabled={disabled || props.isDirty}
+                  type="button"
+                  onClick={() => {
+                    setIsConfirmingClose(false)
+                    props.onClose()
+                  }}
+                >
+                  {t('projects.closure.closeConfirm')}
+                </button>
+                <button
+                  className="workbench-button-secondary min-h-11 px-4"
+                  data-testid="project-closure-close-cancel"
+                  type="button"
+                  onClick={() => setIsConfirmingClose(false)}
+                >
+                  {t('projects.closure.closeCancel')}
+                </button>
+              </div>
+            </div>
+          ) : null}
         </div>
       ) : null}
     </div>

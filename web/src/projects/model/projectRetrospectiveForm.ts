@@ -125,6 +125,45 @@ export function mergeUnfinishedWorkItems(
 }
 
 /**
+ * Adds the rows of a stored retrospective that the form does not have, with their saved decisions,
+ * so saving the form on top of that retrospective does not drop them. Rows the form already has
+ * keep the decision on the form. When the rows do not fit, rows that are only listed from the
+ * Work Items and still left open give way first.
+ *
+ * @param form - Current form.
+ * @param saved - Stored retrospective read after a conflict, or `null`.
+ * @returns The form, or the same object when nothing was added.
+ */
+export function addSavedUnfinished(form: RetrospectiveForm, saved: ProjectRetrospective | null): RetrospectiveForm {
+  const formIds = new Set(form.unfinished.map((item) => item.workItemId))
+  const added = (saved?.unfinishedWorkItems ?? []).filter((item) => !formIds.has(item.workItemId)).map(toFormUnfinished)
+  if (added.length === 0) return form
+  const savedIds = new Set((saved?.unfinishedWorkItems ?? []).map((item) => item.workItemId))
+  let excess = form.unfinished.length + added.length - PROJECT_RETROSPECTIVE_UNFINISHED_MAX
+  const kept = [...form.unfinished].reverse().filter((item) => {
+    if (excess <= 0 || savedIds.has(item.workItemId) || item.disposition !== 'left-open') return true
+    excess -= 1
+    return false
+  }).reverse()
+  return { ...form, unfinished: [...kept, ...added].slice(0, PROJECT_RETROSPECTIVE_UNFINISHED_MAX) }
+}
+
+/**
+ * Builds the form row of a stored unfinished Work Item.
+ *
+ * @param item - Stored row.
+ * @returns The form row with the saved decision.
+ */
+function toFormUnfinished(item: ProjectRetrospective['unfinishedWorkItems'][number]): RetrospectiveFormUnfinished {
+  return {
+    workItemId: item.workItemId,
+    title: item.title,
+    disposition: item.disposition,
+    destinationProjectId: item.destinationProjectId ?? '',
+  }
+}
+
+/**
  * Applies an edit made on the shown form to the stored form. Rows the shown form hides while the
  * Work Items cannot be read stay in the stored form, so their decisions come back once the Work
  * Items are read again; rows the edit itself shows are taken from the edit.
@@ -176,12 +215,7 @@ export function createRetrospectiveForm(
   return mergeUnfinishedWorkItems({
     summary: retrospective?.summary ?? '',
     lessons: (retrospective?.lessons ?? []).map((lesson) => ({ ...lesson, key: createLessonKey() })),
-    unfinished: (retrospective?.unfinishedWorkItems ?? []).map((item): RetrospectiveFormUnfinished => ({
-      workItemId: item.workItemId,
-      title: item.title,
-      disposition: item.disposition,
-      destinationProjectId: item.destinationProjectId ?? '',
-    })),
+    unfinished: (retrospective?.unfinishedWorkItems ?? []).map(toFormUnfinished),
   }, workItems, retrospective)
 }
 

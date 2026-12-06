@@ -1,5 +1,5 @@
 import { useCallback } from 'react'
-import { useSWRConfig } from 'swr'
+import { unstable_serialize, useSWRConfig } from 'swr'
 import type { ProjectCharterState, ProjectLifecycleState, UpdateProjectCharterInput } from '@mukuroji/contracts'
 import { createMutationRequestContext } from '../../shared/api/mutationHeaders'
 import { transitionProjectLifecycle, updateProjectCharter } from '../api'
@@ -51,7 +51,7 @@ export function useProjectCharterActions({
   enabled,
   onSessionError,
 }: UseProjectCharterActionsOptions) {
-  const { mutate: mutateGlobal } = useSWRConfig()
+  const { cache, mutate: mutateGlobal } = useSWRConfig()
   const charter = useProjectCharter({ accessToken, teamId, projectId, enabled, onError: onSessionError })
   const { key, mutate } = charter
 
@@ -103,7 +103,13 @@ export function useProjectCharterActions({
   }, [mutate])
 
   /** Reads the charter again and resolves with it, or `undefined` when the read failed. */
-  const refresh = useCallback(async () => await mutate(), [mutate])
+  const refresh = useCallback(async () => {
+    if (!key) return undefined
+    const state = await mutate()
+    // A failed read still resolves with the state cached before it, so the error the read left in
+    // the cache tells whether this read succeeded.
+    return cache.get(unstable_serialize(key))?.error === undefined ? state : undefined
+  }, [cache, key, mutate])
 
   return {
     state: charter.data,

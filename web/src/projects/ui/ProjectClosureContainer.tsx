@@ -9,6 +9,7 @@ import type {
 import { useState } from 'react'
 import type { MessageKey } from '../../shared/i18n/i18n'
 import {
+  addSavedUnfinished,
   createEmptyRetrospectiveLesson,
   countUnlistedUnfinished,
   createRetrospectiveForm,
@@ -250,6 +251,9 @@ export function ProjectClosureContainer(props: ProjectClosureContainerProps) {
     try {
       const loaded = await props.onLoadLatest()
       setBaseline(createBaseline(loaded.retrospective, createRetrospectiveForm(loaded.retrospective, undefined), loaded.tags))
+      // Rows only the latest revision has join the form with their saved decisions, so saving the
+      // form on top of it does not drop what the other manager decided for them.
+      setForm(addSavedUnfinished(storedForm, loaded.retrospective))
       setCharterRevision(loaded.charterRevision)
       setLatest({ retrospective: loaded.retrospective, tags: loaded.tags })
       setMessage({

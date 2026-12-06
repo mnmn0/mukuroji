@@ -113,6 +113,11 @@ export const projectsMessages = {
   'projects.closure.saveDraft': 'Save draft',
   'projects.closure.confirm': 'Confirm',
   'projects.closure.close': 'Close Project',
+  'projects.closure.closeTitle': 'Close this Project?',
+  'projects.closure.closeDescription':
+    'After closing, no new Work Items can be created in this Project. Open Work Items remain and can still be viewed and edited.',
+  'projects.closure.closeConfirm': 'Close Project',
+  'projects.closure.closeCancel': 'Cancel',
   'projects.closure.evidence': 'Evidence',
   'projects.closure.evidence.none': 'None',
   'projects.closure.evidence.decision': 'Decision',

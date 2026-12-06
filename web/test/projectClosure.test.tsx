@@ -1,14 +1,16 @@
 import { describe, expect, test } from 'bun:test'
-import type {
-  CanonicalWorkItem,
-  ProjectDecisionEntry,
-  ProjectRaidEntry,
-  ProjectRetrospective,
+import {
+  PROJECT_RETROSPECTIVE_UNFINISHED_MAX,
+  type CanonicalWorkItem,
+  type ProjectDecisionEntry,
+  type ProjectRaidEntry,
+  type ProjectRetrospective,
 } from '@mukuroji/contracts'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { MemoryRouter } from 'react-router'
 import { SWRConfig, unstable_serialize } from 'swr'
 import {
+  addSavedUnfinished,
   countUnlistedUnfinished,
   createEmptyRetrospectiveLesson,
   createRetrospectiveForm,
@@ -179,6 +181,43 @@ describe('retrospective form', () => {
     const decided = { ...form, unfinished: form.unfinished.map((item) => ({ ...item, disposition: 'cancelled' as const })) }
     expect(hasHiddenDecision(decided, shown)).toBe(true)
     expect(hasHiddenDecision(decided, decided)).toBe(false)
+  })
+
+  test('adds rows only a later revision has, with their saved decisions, and keeps the form decisions', () => {
+    const form = createRetrospectiveForm(null, workItems)
+    const decided = { ...form, unfinished: form.unfinished.map((item) => ({ ...item, disposition: 'cancelled' as const })) }
+    const latest: ProjectRetrospective = {
+      teamId: 't',
+      projectId: 'p',
+      status: 'draft',
+      summary: 'Other.',
+      lessons: [],
+      unfinishedWorkItems: [
+        { workItemId: 'open', title: 'Write the manual', disposition: 'left-open' },
+        { workItemId: 'elsewhere', title: 'Other row', disposition: 'moved', destinationProjectId: 'next' },
+      ],
+      revision: 2,
+      updatedAt: '2026-12-06T00:00:00.000Z',
+    }
+    expect(addSavedUnfinished(decided, latest).unfinished).toEqual([
+      { workItemId: 'open', title: 'Write the manual', disposition: 'cancelled', destinationProjectId: '' },
+      { workItemId: 'elsewhere', title: 'Other row', disposition: 'moved', destinationProjectId: 'next' },
+    ])
+    expect(addSavedUnfinished(decided, null)).toBe(decided)
+    // A full form makes room by dropping rows only listed from the Work Items and left open.
+    const full = {
+      ...form,
+      unfinished: Array.from({ length: PROJECT_RETROSPECTIVE_UNFINISHED_MAX }, (_, index) => ({
+        workItemId: `w${index}`,
+        title: `W${index}`,
+        disposition: index === PROJECT_RETROSPECTIVE_UNFINISHED_MAX - 1 ? 'cancelled' as const : 'left-open' as const,
+        destinationProjectId: '',
+      })),
+    }
+    const merged = addSavedUnfinished(full, latest).unfinished
+    expect(merged).toHaveLength(PROJECT_RETROSPECTIVE_UNFINISHED_MAX)
+    expect(merged.map((item) => item.workItemId)).toContain(`w${PROJECT_RETROSPECTIVE_UNFINISHED_MAX - 1}`)
+    expect(merged.slice(-2).map((item) => item.workItemId)).toEqual(['open', 'elsewhere'])
   })
 
   test('treats rows listed from the Work Items as no entries before the first save', () => {
@@ -437,6 +476,34 @@ describe('closure data session boundary', () => {
     expect(readable).toContain('work-item:mine')
     expect(readable).not.toContain('work-item:other-team')
     expect(renderEvidence({ data: [teamItem], error: new ProjectDirectoryApiError(403, 'forbidden') })).not.toContain('work-item:')
+  })
+
+  test('stops offering a log read earlier once a read of it is refused, but keeps it through a transient failure', () => {
+    /** Shows the logged evidence and whether the logs are available. */
+    function ClosureLogs() {
+      const data = useProjectClosureData('token-b', 'core-team', 'refero', true)
+      return <p>{data.recordsUnavailable ? 'unavailable' : 'available'}:{data.evidenceOptions.map((option) => `${option.kind}:${option.id}`).join(',')}:{data.raidEntries.length}</p>
+    }
+    /**
+     * Renders the logs against a seeded risk log read and a readable decision log.
+     *
+     * @param state - Cached risk log read of the session.
+     * @returns Static HTML.
+     */
+    const renderLogs = (state: object) => {
+      const cache = new Map<string, object>([
+        [unstable_serialize(['project-raid-log', 'token-b', 'core-team', 'refero']), state],
+        [unstable_serialize(['project-decision-log', 'token-b', 'core-team', 'refero']), { data: { entries: decisions } }],
+      ])
+      return renderToStaticMarkup(<SWRConfig value={{ provider: () => cache }}><ClosureLogs /></SWRConfig>)
+    }
+    const log = { entries: raidEntries }
+    expect(renderLogs({ data: log })).toContain('raid:issue-1')
+    const refused = renderLogs({ data: log, error: new ProjectDirectoryApiError(403, 'forbidden') })
+    expect(refused).toContain('unavailable:')
+    expect(refused).not.toContain('raid:')
+    expect(refused).toContain(`:0</p>`)
+    expect(renderLogs({ data: log, error: new ProjectDirectoryApiError(503, 'retry') })).toContain('raid:issue-1')
   })
 
   test('keeps only saved rows when the Work Items cannot be read', () => {

@@ -111,6 +111,11 @@ export const projectsMessages = {
   'projects.closure.saveDraft': '下書きを保存',
   'projects.closure.confirm': '確認済みにする',
   'projects.closure.close': '終結する',
+  'projects.closure.closeTitle': 'プロジェクトを終結しますか？',
+  'projects.closure.closeDescription':
+    '終結すると、このプロジェクトに新しい Work Item を作成できなくなります。未完了の Work Item は残り、閲覧と編集は引き続きできます。',
+  'projects.closure.closeConfirm': '終結する',
+  'projects.closure.closeCancel': 'キャンセル',
   'projects.closure.evidence': '根拠',
   'projects.closure.evidence.none': 'なし',
   'projects.closure.evidence.decision': '決定',

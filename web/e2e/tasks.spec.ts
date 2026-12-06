@@ -9417,7 +9417,14 @@ test.describe('authenticated task page', () => {
       }),
     })])
     expect(lifecycleTransitions).toEqual([{ expectedRevision: 0, state: 'on-hold' }])
+    // Closing asks once more; cancelling sends nothing.
     await page.getByTestId('project-closure-close').click()
+    await expect(page.getByTestId('project-closure-close-confirmation')).toContainText('プロジェクトを終結しますか？')
+    await page.getByTestId('project-closure-close-cancel').click()
+    await expect(page.getByTestId('project-closure-close-confirmation')).toHaveCount(0)
+    expect(lifecycleTransitions).toEqual([{ expectedRevision: 0, state: 'on-hold' }])
+    await page.getByTestId('project-closure-close').click()
+    await page.getByTestId('project-closure-close-confirm').click()
     await expect(page.getByTestId('project-closure-message')).toContainText('プロジェクトを終結しました。')
     expect(lifecycleTransitions).toEqual([
       { expectedRevision: 0, state: 'on-hold' },
@@ -9487,7 +9494,7 @@ test.describe('authenticated task page', () => {
       await route.fulfill({ json: charterState })
     })
     let retrospective: Record<string, unknown> | null = null
-    const retrospectiveSaves: { expectedRevision: number; retrospective: { summary: string } }[] = []
+    const retrospectiveSaves: { expectedRevision: number; retrospective: { summary: string; unfinishedWorkItems: unknown[] } }[] = []
     let retrospectiveRead: 'ok' | 'refused' | 'unavailable' = 'ok'
     await page.route(/.*\/api\/teams\/core-team\/projects\/refero\/retrospective$/, async (route) => {
       if (retrospectiveRead === 'refused') {
@@ -9543,11 +9550,20 @@ test.describe('authenticated task page', () => {
     expect(retrospectiveSaves).toHaveLength(1)
     expect(charterUpdates.map((update) => [update.expectedRevision, update.charter.tags])).toEqual([[1, ['問い合わせ']], [2, ['問い合わせ']]])
 
-    // Another manager saves the retrospective first; the screen loads it and saves on top of it.
-    retrospective = { ...retrospective, summary: '別の人のまとめ', revision: 2 }
+    // Another manager saves the retrospective first, with a decision on a row this form does not
+    // have; the screen loads it and saves on top of it without dropping that decision.
+    const otherRow = { workItemId: 'other-row', title: '別の人が決めた仕事', disposition: 'cancelled' }
+    const earlierRows: unknown[] = Array.isArray(retrospective?.unfinishedWorkItems) ? retrospective.unfinishedWorkItems : []
+    retrospective = { ...retrospective, summary: '別の人のまとめ', unfinishedWorkItems: [...earlierRows, otherRow], revision: 2 }
     await page.getByTestId('project-closure-summary-input').fill('窓口を 1 つにまとめ、FAQ を作った')
     await page.getByTestId('project-closure-save-draft').click()
     await expect(page.getByTestId('project-closure-message')).toContainText('最新の内容を読み込んでから')
+    // A failed read is not shown as the latest revision.
+    retrospectiveRead = 'unavailable'
+    await page.getByTestId('project-closure-load-latest').click()
+    await expect(page.getByTestId('project-closure-message')).toContainText('最新の内容を読み込めませんでした。')
+    await expect(page.getByTestId('project-closure-latest')).toHaveCount(0)
+    retrospectiveRead = 'ok'
     await page.getByTestId('project-closure-load-latest').click()
     await expect(page.getByTestId('project-closure-message')).toContainText('ふりかえりの版 2')
     // The latest saved content is shown next to the form, which keeps what was typed.
@@ -9561,6 +9577,7 @@ test.describe('authenticated task page', () => {
       [1, '窓口を 1 つにまとめ、FAQ を作った'],
       [2, '窓口を 1 つにまとめ、FAQ を作った'],
     ])
+    expect(retrospectiveSaves[2]?.retrospective.unfinishedWorkItems).toContainEqual({ workItemId: 'other-row', disposition: 'cancelled' })
     await expect(page.getByTestId('project-closure-latest')).toHaveCount(0)
 
     // A later read that is refused replaces the retrospective read earlier.

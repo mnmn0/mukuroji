@@ -1,10 +1,12 @@
 import type { ProjectRetrospectiveEvidence } from '@mukuroji/contracts'
 import { useMemo, useState } from 'react'
-import useSWR from 'swr'
+import useSWR, { unstable_serialize, useSWRConfig } from 'swr'
 import { loadProjectIssues } from '../../issues/queries/scopedWorkItemLoader'
-import { useProjectDecisionLog } from './useProjectDecisionLog'
-import { useProjectRaidLog } from './useProjectRaidLog'
-import { useProjectRetrospective } from './useProjectRetrospective'
+import { getProjectDecisionLog } from '../api/decisionLog'
+import { getProjectRaidLog } from '../api/raidLog'
+import { projectDecisionLogKey } from './useProjectDecisionLog'
+import { projectRaidLogKey } from './useProjectRaidLog'
+import { projectRetrospectiveKey, useProjectRetrospective } from './useProjectRetrospective'
 
 /**
  * Reads everything the Project closure screen shows besides the charter (ADR 0130): the
@@ -40,8 +42,19 @@ export function useProjectClosureData(
     onSuccess: () => setRefusedRetrospectiveScope(undefined),
   })
   const retrospectiveDenied = refusedRetrospectiveScope === retrospectiveScope || isAccessDenied(retrospective.error)
-  const raidLog = useProjectRaidLog(accessToken, teamId, projectId, enabled)
-  const decisionLog = useProjectDecisionLog(accessToken, teamId, projectId, enabled)
+  const { cache } = useSWRConfig()
+  // The logs are withheld after a refused read the same way, so a log read before the refusal is
+  // neither offered as evidence nor drafted from.
+  const raidLog = useRecordWithheldOnRefusal(
+    accessToken && teamId && enabled ? projectRaidLogKey(accessToken, teamId, projectId) : null,
+    retrospectiveScope,
+    async ([, token, currentTeamId, currentProjectId]) => await getProjectRaidLog(token, currentTeamId, currentProjectId),
+  )
+  const decisionLog = useRecordWithheldOnRefusal(
+    accessToken && teamId && enabled ? projectDecisionLogKey(accessToken, teamId, projectId) : null,
+    retrospectiveScope,
+    async ([, token, currentTeamId, currentProjectId]) => await getProjectDecisionLog(token, currentTeamId, currentProjectId),
+  )
   // The Work Items are read under a key of their own without keeping a previous key's data, so
   // the list always comes from the current session's read (or its error), never an earlier one.
   // A refusal stays recorded until a later read succeeds, so a transient failure after it does
@@ -99,7 +112,15 @@ export function useProjectClosureData(
      */
     retrospectiveDenied,
     /** Reads the retrospective again and resolves with the response, or `undefined` when it failed. */
-    reloadRetrospective: async () => await retrospective.mutate(),
+    reloadRetrospective: async () => {
+      if (!accessToken || !teamId) return undefined
+      const response = await retrospective.mutate()
+      // A failed read still resolves with the response cached before it, so the error the read
+      // left in the cache tells whether this read succeeded.
+      return cache.get(unstable_serialize(projectRetrospectiveKey(accessToken, teamId, projectId)))?.error === undefined
+        ? response
+        : undefined
+    },
     /** Risk log entries, empty until read. */
     raidEntries: raidLog.data?.entries ?? [],
     /** Decision log entries, empty until read. */
@@ -109,7 +130,7 @@ export function useProjectClosureData(
     /** Whether both logs were read. */
     recordsLoaded: raidLog.data !== undefined && decisionLog.data !== undefined,
     /** Whether reading either log failed. */
-    recordsUnavailable: Boolean(raidLog.error || decisionLog.error),
+    recordsUnavailable: Boolean(raidLog.error || decisionLog.error) || raidLog.refused || decisionLog.refused,
     /** The Project's Work Items of the Team, or undefined until read or when they cannot be read. */
     workItems: teamWorkItems,
     /** Whether the last read of the Work Items failed while an earlier list is still shown. */
@@ -129,9 +150,48 @@ export function useProjectClosureData(
   }
 }
 
+/**
+ * Reads one log of the closure screen and withholds it from the screen once a read of it is
+ * refused, until a later read succeeds. SWR keeps an earlier read next to a later error, so
+ * without this a log read before the refusal would still be offered after it. A transient
+ * failure without a refusal keeps the earlier read.
+ *
+ * @param key - SWR key of the log, or null to skip reading.
+ * @param scope - Team and Project the refusal is recorded for.
+ * @param fetcher - Reads the log for the key.
+ * @returns The log while it may be shown, the last error, whether it is refused, and its reload.
+ */
+function useRecordWithheldOnRefusal<Key extends readonly [string, string, string, string], Data>(
+  key: Key | null,
+  scope: string,
+  fetcher: (key: Key) => Promise<Data>,
+) {
+  const [refusedScope, setRefusedScope] = useState<string>()
+  const read = useSWR(key, fetcher, {
+    shouldRetryOnError: false,
+    // SWR calls these only while the key they answer is still the current one.
+    onError: (error: unknown) => {
+      if (!isAccessDenied(error)) return
+      setRefusedScope(scope)
+      void read.mutate(undefined, { revalidate: false })
+    },
+    onSuccess: () => setRefusedScope(undefined),
+  })
+  const refused = refusedScope === scope || isAccessDenied(read.error)
+  return {
+    /** The log, withheld while the last refusal stands. */
+    data: refused ? undefined : read.data,
+    /** Error of the last read, if any. */
+    error: read.error,
+    /** Whether a read was refused and no read succeeded since. */
+    refused,
+    /** Reads the log again. */
+    mutate: read.mutate,
+  }
+}
 
 /**
- * Tells whether a read failed because the caller may not read the Work Items.
+ * Tells whether a read failed because the caller may not read what it asked for.
  *
  * @param error - Error of the last read, if any.
  * @returns Whether the error carries status 401, 403, or 404.
