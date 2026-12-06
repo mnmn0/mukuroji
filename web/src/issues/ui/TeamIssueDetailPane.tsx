@@ -40,6 +40,7 @@ import type { WorkspaceMember } from '../../workspace/api'
 import { WorkItemExternalLinksPanelContainer } from '../../work-items/ui/WorkItemExternalLinksPanel'
 import { WorkItemWebLinksPanelContainer } from '../../work-items/ui/WorkItemWebLinksPanel'
 import { WorkItemGitHubActivityPanelContainer } from '../../features/github-reviews/ui/WorkItemGitHubActivityPanel'
+import { useWorkItemTimelineRecords } from '../queries/useWorkItemTimelineRecords'
 import { useAgentRunReportCommentDetails } from '../../work-items/ui/useAgentRunReportCommentDetails'
 import { WorkItemAgentRunsPanelContainer } from '../../work-items/ui/WorkItemAgentRunsPanel'
 import { TaskHandoffPanel } from '../../work-items/ui/TaskHandoffPanel'
@@ -52,7 +53,7 @@ import {
   type WorkItemEffortProgressChange,
 } from '../../work-items/model/workItemEffort'
 import { WorkItemEffortProgressEditor } from '../../work-items/ui/WorkItemEffortProgressEditor'
-import { createTeamTimeTrackingPath, createWorkItemKeyPath } from '../../shared/routing/paths'
+import { createMyTimePath, createWorkItemKeyPath } from '../../shared/routing/paths'
 import { findWorkItemKeys } from '../../work-items/model/workItemKeys'
 import { useWorkItemKeyPrefixes } from '../queries/workItemKeyPrefixesContext'
 import { WorkItemArchiveButton } from './WorkItemArchiveButton'
@@ -412,6 +413,13 @@ function IssueDetailContent({
     setIsCommentDraftDirty(isDirty)
     onCommentDraftDirtyChange?.(isDirty, issue.id)
   }, [issue.id, onCommentDraftDirtyChange])
+  const timelineRecords = useWorkItemTimelineRecords({
+    // The timeline is part of the collaboration panel, so nothing is read without it.
+    accessToken: collaboration ? accessToken : undefined,
+    includeRuns: softwareFactoryEnabled,
+    teamId: issue.teamId,
+    workItemId: issue.id,
+  })
   const agentRunReports = useAgentRunReportCommentDetails({
     accessToken: softwareFactoryEnabled ? accessToken : undefined,
     canAnswer: collaboration?.capabilities.canComment ?? false,
@@ -1257,7 +1265,7 @@ function IssueDetailContent({
             readOnly={isIssueReadOnly}
             remainingEffortMinutes={resolveRecordedRemainingEffortMinutes(issue)}
             teamId={issue.teamId}
-            timesheetHref={createTeamTimeTrackingPath(issue.teamId)}
+            timesheetHref={createMyTimePath()}
             workItemId={issue.id}
           />
         ) : null
@@ -1283,6 +1291,7 @@ function IssueDetailContent({
             onContextDraftConsumed={documentContextPromotion.onContextDraftConsumed}
             readOnlyMessage={collaborationReadOnlyMessage}
             renderCommentDetails={agentRunReports.renderCommentDetails}
+            timelineRecords={timelineRecords}
             {...(riskPromotion && !collaborationReadOnlyMessage ? { riskPromotion } : {})}
           />
           </>

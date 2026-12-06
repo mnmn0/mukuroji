@@ -261,6 +261,32 @@ export function formatMinutes(minutes: number): string {
 }
 
 /**
+ * Formats minutes as hours with one decimal, such as `31.5` or `6.0`.
+ *
+ * @param minutes - Duration in minutes.
+ * @returns Hours text without a unit.
+ */
+export function formatHours(minutes: number): string {
+  return (minutes / 60).toFixed(1)
+}
+
+/**
+ * Returns the ISO 8601 week number of a local date, so a week reads as "week 48".
+ *
+ * @param date - Local `YYYY-MM-DD` date.
+ * @returns Week number from 1 to 53, or undefined for invalid text.
+ */
+export function readIsoWeekNumber(date: string): number | undefined {
+  const local = parseLocalDate(date)
+  if (!local) return undefined
+  // The ISO week belongs to the year of its Thursday.
+  const thursday = new Date(Date.UTC(local.getFullYear(), local.getMonth(), local.getDate()))
+  thursday.setUTCDate(thursday.getUTCDate() + 4 - (thursday.getUTCDay() || 7))
+  const yearStart = Date.UTC(thursday.getUTCFullYear(), 0, 1)
+  return Math.ceil(((thursday.getTime() - yearStart) / 86_400_000 + 1) / 7)
+}
+
+/**
  * Formats elapsed milliseconds as `H:MM:SS` for a running timer.
  *
  * @param milliseconds - Elapsed time.
@@ -283,6 +309,16 @@ export function parseHoursInput(value: string): number | undefined {
   if (clock) return Number(clock[1]) * 60 + Number(clock[2])
   if (!/^\d+(?:\.\d+)?$/u.test(text)) return undefined
   return Math.round(Number(text) * 60)
+}
+
+/**
+ * Formats minutes as hours typed into a form, the reverse of {@link parseHoursInput}.
+ *
+ * @param minutes - Minutes.
+ * @returns Hours with at most two decimals, such as `1.5`.
+ */
+export function formatHoursInput(minutes: number): string {
+  return String(Math.round(minutes / 60 * 100) / 100)
 }
 
 /**

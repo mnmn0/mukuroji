@@ -64,7 +64,7 @@ import type { PlanningClient } from '../../modules/planning/planning'
 import type { CycleScheduleBaselineStore } from '../../modules/planning'
 import type { CollectionsPersistence } from '../../modules/collections'
 import type { SavedUpdateFeedsPersistence, UpdateFeedReadStatePersistence, UpdateFeedDigestPersistence } from '../../modules/update-feed'
-import type { CapacityPlanningService } from '../../modules/capacity-planning'
+import type { CapacityPlanningService, MemberTimeOffService } from '../../modules/capacity-planning'
 import type { RealtimeTicketsClient } from '../../modules/realtime/realtime-ticket'
 import type { RequestIntakeClient } from '../../modules/request-intake/request-intake'
 import type { TriageClient } from '../../modules/triage'
@@ -72,6 +72,7 @@ import type { ProjectScheduleBaselineStore, TeamIssuesClient, WorkItemWebLinkSto
 import type { TeamPortfolioSnapshotStore } from '../../modules/portfolio-dashboard'
 import type { ProjectRaidLogStore } from '../../modules/project-raid-log'
 import type { ProjectDecisionLogStore } from '../../modules/project-decision-log'
+import type { ProjectWeeklyReportFormStore } from '../../modules/project-weekly-report-forms'
 import type { ProjectExpenseStore } from '../../modules/project-budget'
 import type { CalendarFeedStore } from '../../modules/calendar-feeds'
 import type { SlackIngestDependencies } from './slack-ingest'
@@ -251,6 +252,8 @@ export interface WorkItemDependencies {
   projectStatusShares: ProjectStatusShareStore
   /** Provides members' saved and submitted weekly reports. */
   weeklyReports: WeeklyReportStore
+  /** Provides each Project's weekly report questions and the Workspace templates (ADR 0131). */
+  projectWeeklyReportForms: ProjectWeeklyReportFormStore
   /** Provides the latest schedule baseline of each Project. */
   scheduleBaselines: ProjectScheduleBaselineStore
   /** Provides the web links (URLs) attached to each Work Item. */
@@ -337,6 +340,8 @@ export interface TimeTrackingDependencies {
 export interface CapacityPlanningDependencies {
   /** Provides the application service for workload and resource allocation. */
   capacityPlanningService: CapacityPlanningService
+  /** Reads and changes the time off read from members' calendars. */
+  memberTimeOffService: MemberTimeOffService
 }
 
 /** Dependencies required by permission-fenced AI assistance routes. */

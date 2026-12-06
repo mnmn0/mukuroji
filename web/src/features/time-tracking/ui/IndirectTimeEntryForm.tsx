@@ -3,7 +3,7 @@ import { useId, useState, type FormEvent } from 'react'
 import type { IndirectTimeEntryInput } from '../api/timeEntries'
 import { selectSelectableTimeEntryCategories } from '../model/timeEntryCategories'
 import { useTimeEntryCategories } from './timeEntryCategoryContext'
-import { parseHoursInput, readIndirectMinutes, resolveBrowserTimeZone, toLocalDateKey } from '../model/timePeriod'
+import { formatHoursInput, parseHoursInput, readIndirectMinutes, resolveBrowserTimeZone, toLocalDateKey } from '../model/timePeriod'
 import { describeTimeEntryCategory, describeTimeTrackingFailure, type TimeTrackingTranslator } from './timeTrackingText'
 import { useTimeEntryFormSessionDraft } from './useTimeEntryFormSessionDraft'
 
@@ -42,16 +42,6 @@ export type IndirectTimeEntryFormProps = {
    * after the same account signs in again. Without it nothing is kept.
    */
   sessionDraftKey?: string
-}
-
-/**
- * Formats minutes as the hours shown in the form.
- *
- * @param minutes - Recorded minutes.
- * @returns Hours with at most two decimals, such as `1.5`.
- */
-function formatHoursInput(minutes: number): string {
-  return String(Math.round(minutes / 60 * 100) / 100)
 }
 
 /**
@@ -167,7 +157,7 @@ export function IndirectTimeEntryForm({
         <label className="grid min-w-0 gap-1 text-sm font-semibold text-[var(--workbench-text)]" htmlFor={`${id}-category`}>
           {t('timeTracking.indirect.category')}
           <select
-            className="workbench-input h-9 w-full min-w-0 px-3"
+            className="workbench-input h-9 w-full min-w-0 px-3 max-[980px]:h-[44px]"
             defaultValue={defaultCategory}
             id={`${id}-category`}
             name="category"
@@ -180,7 +170,7 @@ export function IndirectTimeEntryForm({
         <label className="grid min-w-0 gap-1 text-sm font-semibold text-[var(--workbench-text)]" htmlFor={`${id}-project`}>
           {t('timeTracking.indirect.project')}
           <select
-            className="workbench-input h-9 w-full min-w-0 px-3"
+            className="workbench-input h-9 w-full min-w-0 px-3 max-[980px]:h-[44px]"
             defaultValue={defaultProjectId}
             id={`${id}-project`}
             name="projectId"
@@ -195,7 +185,7 @@ export function IndirectTimeEntryForm({
         <label className="grid min-w-0 gap-1 text-sm font-semibold text-[var(--workbench-text)]" htmlFor={`${id}-date`}>
           {t('timeTracking.form.date')}
           <input
-            className="workbench-input h-9 w-full min-w-0 px-3"
+            className="workbench-input h-9 w-full min-w-0 px-3 max-[980px]:h-[44px]"
             defaultValue={defaultDateText}
             id={`${id}-date`}
             name="date"
@@ -206,7 +196,7 @@ export function IndirectTimeEntryForm({
         <label className="grid min-w-0 gap-1 text-sm font-semibold text-[var(--workbench-text)]" htmlFor={`${id}-hours`}>
           {t('timeTracking.indirect.hours')}
           <input
-            className="workbench-input h-9 w-full min-w-0 px-3"
+            className="workbench-input h-9 w-full min-w-0 px-3 max-[980px]:h-[44px]"
             defaultValue={defaultHoursText}
             id={`${id}-hours`}
             inputMode="decimal"
@@ -232,10 +222,10 @@ export function IndirectTimeEntryForm({
       </label>
       {error ? <p className="text-sm font-semibold text-fg-red-700" role="alert">{error}</p> : null}
       <div className="flex flex-wrap gap-2">
-        <button className="workbench-button-primary min-h-9 px-4" disabled={isSaving} type="submit">
+        <button className="workbench-button-primary min-h-9 px-4 max-[980px]:min-h-[44px]" disabled={isSaving} type="submit">
           {entry ? t('timeTracking.form.saveChanges') : t('timeTracking.form.create')}
         </button>
-        <button className="workbench-button-secondary min-h-9 px-4" disabled={isSaving} onClick={() => { sessionDraft.forget(); onCancel() }} type="button">
+        <button className="workbench-button-secondary min-h-9 px-4 max-[980px]:min-h-[44px]" disabled={isSaving} onClick={() => { sessionDraft.forget(); onCancel() }} type="button">
           {t('timeTracking.form.cancel')}
         </button>
       </div>

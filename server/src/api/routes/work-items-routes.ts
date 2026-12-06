@@ -229,6 +229,7 @@ import {
   canWorkspaceBusinessWrite,
   createApiMutationContext,
   createCuratedContextActorSnapshot,
+  hasEnterprisePermissionAtResource,
   type ProjectPrincipal,
   requireAssignedProjectPermission,
   requireProjectPermission,
@@ -2399,6 +2400,20 @@ function enforceCollaborationCommentResponseBudget(
  */
 async function canManageProjectMembers(principal: WorkspacePrincipal, projectId: string) {
   if (!canWorkspaceBusinessWrite(principal)) return false
+  // The list request was authorized for `projects.write`, so its Enterprise Project roles stop at
+  // member. The change endpoints are authorized for `projects.manage` on the same Project, so that
+  // permission is evaluated again against the Project resource (#872).
+  const resource = principal.enterpriseAuthorizationResource
+  if (
+    !principal.isSystemAdmin &&
+    principal.enterpriseAuthorizationEvaluation !== undefined &&
+    resource?.kind === 'project' &&
+    resource.targetId === projectId
+  ) {
+    if (!hasEnterprisePermissionAtResource(principal, 'projects.manage', resource)) return false
+    // With a known owner Team, the change endpoints get a manager Project role from this grant.
+    if (resource.parentTeamId !== undefined) return true
+  }
   try {
     await requireProjectPermission(principal, projectId, 'manager')
     return true

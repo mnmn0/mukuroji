@@ -99,7 +99,7 @@
 | [0079](0079-github-app-pull-request-review-inbox.md) | GitHub の pull request は GitHub App の webhook を合図に読み直し、Planning table に snapshot として置いて Team の閲覧権限で見せる | 提案 |
 | [0080](0080-team-grant-request-receipt.md) | Team の管理操作の冪等キーを、Project Directory table の sidecar 受付行で入力に結び付ける | 提案 |
 | [0074](0074-member-display-name-on-member-row.md) | メンバーの表示名を member row に保存し、本人と管理者が version 条件付きの更新で変える。SCIM の member と Cognito の `name` は変えない | 提案 |
-| [0075](0075-workload-time-off-approval-and-row-retention.md) | 要員計画の休暇は承認済みだけを capacity から引き、取消済みと古い row を書き込みのたびに整理する | 提案 |
+| [0075](0075-workload-time-off-approval-and-row-retention.md) | 要員計画の休暇は承認済みだけを capacity から引き、取消済みと古い row を書き込みのたびに整理する | 一部を置き換え済み（0135） |
 | [0076](0076-workspace-wide-time-period-close.md) | Workspace 単位の月の締めは Team ごとの締め row をまとめて作る | 提案 |
 | [0077](0077-time-budget-per-period.md) | 期間ごとの予算は、期間を key に含めた別の予算 row として保存する | 提案 |
 | [0081](0081-notification-web-push-transport.md) | 通知の Web Push を自前の RFC 8291 暗号化と VAPID で送り、Email と同じ配信 queue に push channel を足す | 提案 |
@@ -150,5 +150,10 @@
 | [0126](0126-ai-driven-development-scorecard.md) | AI 駆動開発スコアカードを Analytics の metric と定型で作り、Run の結果は Agent Run から読み、Work Item 単価は Team manager にだけ出す | 提案 |
 | [0127](0127-adopt-pstack-claude-code-plugin.md) | Claude Code の作業の土台に Cursor 公式の pstack plugin を commit 固定で採用する | 提案 |
 | [0128](0128-workspace-ask-github-sources-and-work-item-timeline.md) | 質問の根拠に GitHub の写しを Work Item key 経由で加えて link と写しの版で固定し、key の流れは読み取りの上限つきで返す | 提案 |
+| [0129](0129-triage-queue-deadline-order.md) | 受付キューの index を約束の期限順に並べ替え、属性名と index 名を queue 用に改める | 提案 |
+| [0131](0131-project-weekly-report-forms.md) | 週報の項目を Project ごとに版で持ち、次の週から効かせる。Workspace のテンプレートは選んだ時点の内容を写す | 提案 |
 | [0132](0132-notification-three-categories.md) | 通知の種類を対応待ち・自分宛て・参考情報の 3 つにし、ミュート中に届ける切り替えも種類で持つ | 提案 |
+| [0133](0133-project-decision-candidates.md) | プロジェクトの決定の候補は、Slack と GitHub の写しから読むたびに選び、見送りは Project ごとの 1 行に残す | 提案 |
+| [0134](0134-time-entry-candidates-and-personal-week.md) | 工数の候補は本人の監査ログから毎回計算して保存せず、個人の「工数と週報」で Team をまたいで確定・提出する | 提案 |
+| [0135](0135-calendar-time-off-replaces-approval.md) | 休暇は申請・承認をやめ、メンバーのカレンダーから読み取ってメンバー単位に持つ | 提案 |
 | [0137](0137-project-agent-runtime-policy.md) | 任せてよい agent runtime を Project ごとに決め、Agent Run の開始・再開・引き継ぎの transaction で policy の revision を固定する | 提案 |

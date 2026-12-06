@@ -2194,6 +2194,22 @@ export class DynamoDbAgentRunStore implements AgentRunStore, AgentRunTriageStore
   async getRunReport(run: StoredAgentRun, sequence: number): Promise<StoredAgentRunReport | undefined> {
     if (!Number.isSafeInteger(sequence) || sequence < 1 || sequence > run.reportCount) return undefined
     const partition = createAgentRunPartition(run.directoryId, run.teamId)
+    const scope = { directoryId: run.directoryId, teamId: run.teamId, workItemId: run.workItemId }
+    if (sequence === run.reportCount && run.lastReportAt !== undefined) {
+      // The run row records when its last report was written, which fixes that report's key.
+      const response = await this.#client.send(new GetCommand({
+        TableName: this.#tableName,
+        Key: {
+          directoryTeamId: partition,
+          recordKey: reportRecordKey({ workItemId: run.workItemId, createdAt: run.lastReportAt, runId: run.runId, sequence }),
+        },
+        ConsistentRead: true,
+      }))
+      if (response.Item !== undefined) {
+        const report = parseReport(response.Item, scope)
+        if (report.runId === run.runId && report.sequence === sequence) return report
+      }
+    }
     const prefix = reportRecordKeyPrefix(run.workItemId)
     // Report keys sort by creation time, and every report of the run was written between its start and
     // its last report, so only that range is read. '~' sorts after every run ID character.
@@ -2225,7 +2241,7 @@ export class DynamoDbAgentRunStore implements AgentRunStore, AgentRunTriageStore
       }))
       const item = response.Items?.[0]
       if (item !== undefined) {
-        return parseReport(item, { directoryId: run.directoryId, teamId: run.teamId, workItemId: run.workItemId })
+        return parseReport(item, scope)
       }
       next = response.LastEvaluatedKey
     } while (next !== undefined)

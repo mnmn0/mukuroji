@@ -18,4 +18,15 @@ export {
   type WorkloadSnapshotInput,
   type WorkloadTimeEntry,
   type WorkloadWhatIfInput,
+  type MemberTimeOffReader,
 } from './capacity-planning'
+export {
+  detectCalendarTimeOff,
+  DynamoDbMemberTimeOffRepository,
+  InMemoryMemberTimeOffRepository,
+  MemberTimeOffService,
+  type CalendarTimeOffReadResult,
+  type MemberTimeOffRecord,
+  type MemberTimeOffRepository,
+  type StoredCalendarTimeOffEntry,
+} from './member-time-off'
