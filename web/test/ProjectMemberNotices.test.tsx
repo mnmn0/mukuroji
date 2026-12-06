@@ -125,8 +125,9 @@ describe('Project member notices', () => {
       },
       clearTimeout: () => {},
     }
-    /** Mirrors the panel: re-render on each change, then wait for the next one. */
+    /** Badge kinds seen at each render. */
     const kinds: string[] = []
+    /** Mirrors the panel: records the badge kind, then waits for the next change. */
     const render = () => {
       const nowDate = new Date(clock)
       kinds.push(resolveProjectMemberAccessEnd(members[0], nowDate)?.kind ?? 'none')

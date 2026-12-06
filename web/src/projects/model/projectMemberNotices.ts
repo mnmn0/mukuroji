@@ -116,6 +116,7 @@ export function waitUntilProjectMemberAccessChange(
   timers: ProjectMemberAccessTimers,
 ): () => void {
   let handle: number | undefined
+  /** Waits up to one timer's limit and calls itself again until the target time is reached. */
   const schedule = () => {
     const remaining = target - timers.now()
     if (remaining <= 0) {
