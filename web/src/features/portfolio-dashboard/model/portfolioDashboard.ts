@@ -67,7 +67,7 @@ export type PortfolioDashboardRow = {
   teamName: string
   /** Team-local Project ID. */
   projectId: string
-  /** Project name, or its ID when the directory does not list it. */
+  /** Project name from the directory. */
   projectName: string
   /** Lifecycle state of the Project. */
   lifecycleState: ProjectLifecycleState
@@ -75,7 +75,7 @@ export type PortfolioDashboardRow = {
   ownerName?: string
   /** Health reported by the latest Planning update. */
   health: PlanningHealth
-  /** Current metrics; absent when the reader may read the Project but not the portfolio, as a guest. */
+  /** Current metrics; absent when they could not be read, as for a guest or a Team whose portfolio failed. */
   metrics?: PortfolioProjectMetrics
   /** Progress by Work Item count, in percent. */
   countProgress?: number
@@ -87,15 +87,15 @@ export type PortfolioDashboardRow = {
 
 /** Rows of the portfolio and what the reader could not see. */
 export type PortfolioDashboardModel = {
-  /** One row per readable Project across the read Teams. */
+  /** One row per Project the directory lists for the given Teams. */
   rows: PortfolioDashboardRow[]
   /** Projects left out because the reader may not read them. */
   hiddenProjectCount: number
   /** Listed Projects whose budget and cost the reader may not see. */
   costHiddenProjectCount: number
-  /** Teams whose portfolio could not be read. */
+  /** Teams whose portfolio could not be read, so their metrics are missing. */
   failedTeamNames: string[]
-  /** Teams whose portfolio is too large to list. */
+  /** Teams whose portfolio answered that it is over a read bound, so their metrics are missing. */
   tooLargeTeamNames: string[]
   /** Whether a Factory board read failed, so some Agent Run counts are missing. */
   agentRunsIncomplete: boolean
@@ -114,14 +114,16 @@ export type PortfolioDashboardModelInput = {
 }
 
 /**
- * Joins the Team portfolio reads with the directory, Planning, and Factory boards into one row
- * per Project.
+ * Joins the directory with the Team portfolio reads, Planning, and Factory boards into one row
+ * per Project. Rows come from the directory, so a Project the reader may read stays listed when
+ * its metrics could not be read, and a Project the directory no longer lists never comes back
+ * from an older portfolio.
  *
  * @param input - Reads and directory.
  * @returns The rows and what the reader could not see.
  */
 export function createPortfolioDashboardModel(input: PortfolioDashboardModelInput): PortfolioDashboardModel {
-  const teamsById = new Map(input.teams.map((team) => [team.id, team] as const))
+  const readsByTeamId = new Map(input.reads.map((read) => [read.teamId, read] as const))
   const rows: PortfolioDashboardRow[] = []
   const failedTeamNames: string[] = []
   const tooLargeTeamNames: string[] = []
@@ -130,44 +132,41 @@ export function createPortfolioDashboardModel(input: PortfolioDashboardModelInpu
   let agentRunsIncomplete = false
   let agentRunsTruncated = false
 
-  for (const read of input.reads) {
-    const team = teamsById.get(read.teamId)
-    const teamName = team?.name ?? read.teamId
-    if (!read.portfolio) {
-      if (isGuestDenied(read.error) && team) {
-        rows.push(...team.projects.map((project) => createDirectoryRow(team, project.id, project.name, project.lifecycleState, project.charter?.owner?.displayName)))
-        continue
-      }
-      if (isTooLarge(read.error)) tooLargeTeamNames.push(teamName)
-      else failedTeamNames.push(teamName)
-      continue
+  for (const team of input.teams) {
+    const read = readsByTeamId.get(team.id)
+    const portfolio = read?.portfolio
+    if (read && !portfolio && !isGuestDenied(read.error)) {
+      if (isTooLarge(read.error)) tooLargeTeamNames.push(team.name)
+      else failedTeamNames.push(team.name)
     }
-    hiddenProjectCount += read.portfolio.hiddenProjectCount
-    costHiddenProjectCount += read.portfolio.costHiddenProjectCount
-    if (read.agentBoardFailed) agentRunsIncomplete = true
+    if (portfolio) {
+      hiddenProjectCount += portfolio.hiddenProjectCount
+      costHiddenProjectCount += portfolio.costHiddenProjectCount
+      if (read.agentBoardFailed) agentRunsIncomplete = true
+    }
+    const metricsByProjectId = new Map(portfolio?.projects.map((metrics) => [metrics.projectId, metrics] as const))
 
-    for (const metrics of read.portfolio.projects) {
-      const directoryProject = team?.projects.find((project) => project.id === metrics.projectId)
+    for (const project of team.projects) {
+      const row = createDirectoryRow(team, project.id, project.name, project.lifecycleState, project.charter?.owner?.displayName)
       const updateTarget = input.updateTargets?.find((candidate) =>
         candidate.target.type === 'project' &&
-        candidate.target.teamId === read.teamId &&
-        candidate.target.projectId === metrics.projectId)
+        candidate.target.teamId === team.id &&
+        candidate.target.projectId === project.id)
+      const health = updateTarget?.latestUpdate?.health ?? 'unknown'
+      const metrics = metricsByProjectId.get(project.id)
+      if (!metrics) {
+        rows.push({ ...row, health })
+        continue
+      }
       const countProgress = derivePortfolioCountProgress(metrics.workItems)
       const budgetConsumption = metrics.budget ? floorBudgetConsumption(metrics.budget) : undefined
-      const ownerName = directoryProject?.charter?.owner?.displayName
-      const agentRuns = read.agentBoard
-        ? summarizeProjectOverviewAgentRuns(read.agentBoard, metrics.projectId)
+      const agentRuns = read?.agentBoard
+        ? summarizeProjectOverviewAgentRuns(read.agentBoard, project.id)
         : undefined
       if (agentRuns?.isIncomplete) agentRunsTruncated = true
       rows.push({
-        key: `${read.teamId}/${metrics.projectId}`,
-        teamId: read.teamId,
-        teamName,
-        projectId: metrics.projectId,
-        projectName: directoryProject?.name ?? metrics.projectId,
-        lifecycleState: directoryProject?.lifecycleState ?? DEFAULT_PROJECT_LIFECYCLE_STATE,
-        ...(ownerName ? { ownerName } : {}),
-        health: updateTarget?.latestUpdate?.health ?? 'unknown',
+        ...row,
+        health,
         metrics,
         ...(countProgress === undefined ? {} : { countProgress }),
         ...(budgetConsumption === undefined ? {} : { budgetConsumption }),

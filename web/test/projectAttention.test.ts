@@ -99,7 +99,7 @@ describe('listProjectAttentionReasons', () => {
         { health: 'off-track', agentRuns: { failed: 2, stalled: 0, isIncomplete: false } },
         {
           workItems: { total: 4, open: 2, completed: 2, overdueOpen: 1 },
-          raid: { openRisks: 1, openIssues: 0, openChangeRequests: 0, highestOpenSeverity: 'critical' },
+          raid: { openRisks: 1, openIssues: 0, openChangeRequests: 0, highestOpenSeverity: 'critical', highestOpenRiskSeverity: 'critical' },
         },
       ),
       'not-configured',
@@ -113,6 +113,13 @@ describe('listProjectAttentionReasons', () => {
     expect(reasons.some(isProjectAttentionThreshold)).toBe(false)
   })
 
+  test('does not report a severe change request as a severe risk', () => {
+    expect(listProjectAttentionReasons(
+      portfolioRow('a', {}, { raid: { openRisks: 1, openIssues: 0, openChangeRequests: 1, highestOpenSeverity: 'critical', highestOpenRiskSeverity: 'low' } }),
+      'current',
+    )).toEqual([])
+  })
+
   test('leaves out a missing update that is not due yet, and reads a row without metrics', () => {
     expect(listProjectAttentionReasons(portfolioRow('a'), 'missing')).toEqual([])
     expect(listProjectAttentionReasons(guestRow('guest'), 'overdue')).toEqual([{ kind: 'update', state: 'overdue' }])
@@ -120,7 +127,7 @@ describe('listProjectAttentionReasons', () => {
 })
 
 describe('createProjectListRows', () => {
-  test('orders running Projects by attention, then proposed, on-hold, and closed, and drops archived ones', () => {
+  test('puts only threshold crossings in attention, orders the rest of the running ones by signals, then proposed, on-hold, and closed, and drops archived ones', () => {
     const rows = createProjectListRows(
       [
         portfolioRow('closed', { lifecycleState: 'closed', health: 'off-track' }),
@@ -139,7 +146,7 @@ describe('createProjectListRows', () => {
     expect(rows.map((row) => [row.projectId, row.group])).toEqual([
       ['late-and-over', 'attention'],
       ['late', 'attention'],
-      ['at-risk', 'attention'],
+      ['at-risk', 'running'],
       ['approved', 'running'],
       ['calm', 'running'],
       ['proposed', 'proposed'],

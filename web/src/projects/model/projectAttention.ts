@@ -139,7 +139,7 @@ export function listProjectAttentionReasons(
   if (row.health === 'at-risk' || row.health === 'off-track') reasons.push({ kind: 'health', health: row.health })
   const overdueOpen = row.metrics?.workItems.overdueOpen ?? 0
   if (overdueOpen > 0) reasons.push({ kind: 'overdue', count: overdueOpen })
-  const severity = row.metrics?.raid.highestOpenSeverity
+  const severity = row.metrics?.raid.highestOpenRiskSeverity
   if (severity === 'critical' || severity === 'high') reasons.push({ kind: 'risk', severity })
   if (row.agentRuns && row.agentRuns.failed > 0) reasons.push({ kind: 'agent-failed', count: row.agentRuns.failed })
   return reasons
@@ -147,8 +147,8 @@ export function listProjectAttentionReasons(
 
 /**
  * Builds the Project list: one row per readable, non-archived Project, ordered by how much
- * attention it needs. Running Projects that cross a threshold or report trouble come first;
- * proposed, on-hold, and closed Projects follow.
+ * attention it needs. Running Projects that cross a threshold come first, then the rest of the
+ * running ones ordered by their trouble signals, then proposed, on-hold, and closed Projects.
  *
  * @param rows - Portfolio rows of every read Team.
  * @param updateTargets - Planning update projections, when they could be read.
@@ -202,7 +202,7 @@ function resolveGroup(lifecycleState: ProjectLifecycleState, reasons: readonly P
   if (lifecycleState === 'proposed') return 'proposed'
   if (lifecycleState === 'on-hold') return 'on-hold'
   if (lifecycleState === 'closed') return 'closed'
-  return reasons.length > 0 ? 'attention' : 'running'
+  return reasons.some(isProjectAttentionThreshold) ? 'attention' : 'running'
 }
 
 /**

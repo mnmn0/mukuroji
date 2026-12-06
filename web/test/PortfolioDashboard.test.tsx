@@ -91,7 +91,39 @@ describe('createPortfolioDashboardModel', () => {
       reads: [{ teamId: 'core', agentBoardFailed: true, portfolio: portfolio('core', [metrics('alpha')]) }],
     })
     expect(partial.agentRunsIncomplete).toBe(true)
-    expect(partial.rows.map((row) => row.key)).toEqual(['core/alpha'])
+    expect(partial.rows.map((row) => row.key)).toEqual(['core/alpha', 'core/beta'])
+    expect(partial.rows[1]?.metrics).toBeUndefined()
+  })
+
+  test('takes rows from the directory, so a Project it no longer lists does not come back from an older portfolio', () => {
+    const stale = createPortfolioDashboardModel({
+      teams: [{ id: 'core', name: 'Core', projects: [{ id: 'alpha', name: 'Alpha renamed', lifecycleState: 'approved' }] }],
+      reads: [{ teamId: 'core', agentBoardFailed: false, portfolio: portfolio('core', [metrics('alpha'), metrics('archived-now')]) }],
+    })
+    expect(stale.rows.map((row) => [row.key, row.projectName, row.lifecycleState])).toEqual([['core/alpha', 'Alpha renamed', 'approved']])
+    expect(stale.rows[0]?.metrics?.projectId).toBe('alpha')
+  })
+
+  test('keeps the directory Projects of a Team whose portfolio is over a read bound or failed, without metrics', () => {
+    const bounded = createPortfolioDashboardModel({
+      teams: [
+        { id: 'big', name: 'Big', projects: [{ id: 'one', name: 'One' }] },
+        { id: 'down', name: 'Down', projects: [{ id: 'two', name: 'Two' }] },
+      ],
+      reads: [
+        { teamId: 'big', agentBoardFailed: false, error: Object.assign(new Error('x'), { status: 413 }) },
+        { teamId: 'down', agentBoardFailed: false, error: Object.assign(new Error('x'), { status: 500 }) },
+      ],
+    })
+    expect(bounded.rows.map((row) => [row.key, row.metrics])).toEqual([['big/one', undefined], ['down/two', undefined]])
+    expect(bounded.tooLargeTeamNames).toEqual(['Big'])
+    expect(bounded.failedTeamNames).toEqual(['Down'])
+  })
+
+  test('lists the directory Projects of Teams that were not read, as when the Workspace has too many Teams', () => {
+    const unread = createPortfolioDashboardModel({ teams, reads: [] })
+    expect(unread.rows.map((row) => row.key)).toEqual(['core/alpha', 'core/beta'])
+    expect(unread.failedTeamNames).toEqual([])
   })
 
   test('rounds budget consumption down so 89.5% stays under the 90% threshold', () => {
@@ -118,7 +150,7 @@ describe('createPortfolioDashboardModel', () => {
       teams,
       reads: [{ teamId: 'core', agentBoardFailed: false, error: Object.assign(new Error('denied'), { status: 403, code: 'EnterprisePermissionDenied' }) }],
     })
-    expect(otherDenial.rows).toEqual([])
+    expect(otherDenial.rows.map((row) => [row.key, row.metrics])).toEqual([['core/alpha', undefined], ['core/beta', undefined]])
     expect(otherDenial.failedTeamNames).toEqual(['Core'])
     expect(guest.rows).toEqual([
       { key: 'core/alpha', teamId: 'core', teamName: 'Core', projectId: 'alpha', projectName: 'Alpha', lifecycleState: 'active', health: 'unknown' },

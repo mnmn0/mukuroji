@@ -215,6 +215,8 @@ export const NoMatch: Story = {
     const canvas = within(canvasElement)
     const search = canvas.getByRole('searchbox')
     await expect(search).toHaveValue('存在しない')
+    await expect(canvas.queryByRole('link', { name: 'Refero' })).toBeNull()
+    await expect(canvas.getByText('条件に合うプロジェクトはありません。')).toBeVisible()
     await userEvent.clear(search)
     await expect(args.onQueryChange).toHaveBeenLastCalledWith('')
     await expect(canvas.getByRole('link', { name: 'Refero' })).toBeVisible()

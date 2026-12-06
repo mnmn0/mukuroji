@@ -41,21 +41,27 @@ export function ProjectsPage() {
   const reads = usePortfolioDashboard(accessToken, teamIds, timeZone, workspace.softwareFactoryEnabled)
   const planning = usePlanningSnapshot(workspace.accessToken, workspace.canLoadWorkspaceData)
   const planningDenied = isGuestDenied(planning.error)
+  // A revoked guest keeps the last snapshot in SWR next to the denial, so a denial drops it.
+  const updateTargets = planningDenied ? undefined : planning.data?.updateTargets
   const model = useMemo(
     () => createPortfolioDashboardModel({
       teams,
       reads: reads.data?.teams ?? [],
-      ...(planning.data ? { updateTargets: planning.data.updateTargets } : {}),
+      ...(updateTargets ? { updateTargets } : {}),
     }),
-    [planning.data, reads.data, teams],
+    [reads.data, teams, updateTargets],
+  )
+  const failedTeamNames = useMemo(
+    () => (reads.error ? teams.map((team) => team.name) : model.failedTeamNames),
+    [model.failedTeamNames, reads.error, teams],
   )
   const { isProjectQuickAccess } = workspace
   const rows = useMemo(() => {
-    const listRows = createProjectListRows(model.rows, planning.data?.updateTargets)
+    const listRows = createProjectListRows(model.rows, updateTargets)
     return quickAccessOnly
       ? listRows.filter((row) => isProjectQuickAccess({ teamId: row.teamId, projectId: row.projectId }))
       : listRows
-  }, [isProjectQuickAccess, model.rows, planning.data?.updateTargets, quickAccessOnly])
+  }, [isProjectQuickAccess, model.rows, quickAccessOnly, updateTargets])
   const title = routeTeamId
     ? t('projects.directory.teamTitle').replace('{team}', teams[0]?.name ?? t('workspace.team.missing'))
     : t(quickAccessOnly ? 'projects.list.quickAccessTitle' : 'projects.list.title')
@@ -100,7 +106,7 @@ export function ProjectsPage() {
           ) : (
             <ProjectListView
               ArchiveImpactGate={workspace.onArchiveProject ? DirectoryArchiveImpactGate : undefined}
-              failedTeamNames={model.failedTeamNames}
+              failedTeamNames={failedTeamNames}
               hiddenProjectCount={model.hiddenProjectCount}
               locale={workspace.locale}
               onArchiveProject={workspace.onArchiveProject

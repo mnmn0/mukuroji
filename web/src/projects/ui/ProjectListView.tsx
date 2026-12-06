@@ -19,7 +19,7 @@ export type ProjectListViewProps = {
   rows: readonly ProjectListRow[]
   /** Projects the reader may not read, shown only as a count. */
   hiddenProjectCount: number
-  /** Teams whose Projects could not be read. */
+  /** Teams whose metrics could not be read; their Projects stay listed without them. */
   failedTeamNames: readonly string[]
   /** Whether a Team's Factory board could not be read, so Agent Run failures may be missing. */
   agentRunsFailed?: boolean | undefined
@@ -27,9 +27,9 @@ export type ProjectListViewProps = {
   agentRunsTruncated?: boolean | undefined
   /** Whether the health and update freshness of the Projects could not be read. */
   planningFailed?: boolean | undefined
-  /** Teams with more Projects than one list reads. */
+  /** Teams whose metrics are over a read bound; their Projects stay listed without them. */
   tooLargeTeamNames: readonly string[]
-  /** Whether the Workspace has more Teams than the list reads. */
+  /** Whether the Workspace has more Teams than the metrics read at once; the Projects stay listed. */
   tooManyTeams: boolean
   /** Text the rows are filtered by. */
   query: string
