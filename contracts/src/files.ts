@@ -663,4 +663,10 @@ export type ProjectDeliverablePage = {
    * だけで読むため、この項目も 1 page 目にだけ付きます。
    */
   pinnedVersionsTruncated?: true
+  /**
+   * この page のどれかの Work Item で、Run の報告を読み取りの上限まで読んでも PR が
+   * {@link PROJECT_DELIVERABLE_PULL_REQUEST_LIMIT} 件に届かず、まだ読んでいない古い報告が
+   * 残ったときだけ `true` です。その Work Item の PR が一覧から漏れている可能性を画面に伝えます。
+   */
+  pullRequestsTruncated?: true
 }

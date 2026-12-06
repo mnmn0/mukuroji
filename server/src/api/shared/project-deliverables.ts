@@ -135,8 +135,9 @@ export function readProjectDeliverableQuery(
  * with the Documents permissions re-evaluated at the Document's own scope, because this route is
  * authorized with `files.read`.
  *
- * The pinned versions a bounded read leaves out are reported as `pinnedVersionsTruncated` instead
- * of being presented as the whole list.
+ * The pinned versions a bounded read leaves out are reported as `pinnedVersionsTruncated`, and a
+ * Work Item whose bounded report read stops before it found every pull request is reported as
+ * `pullRequestsTruncated`, instead of being presented as the whole list.
  *
  * Reads of the provider are never made here: a pull request carries the verification stored by the
  * Work Item's own artifact status read, or an unverified status when none is stored yet.
@@ -208,10 +209,13 @@ export async function listProjectDeliverables(
     deliverables: filterAndSortDeliverables([
       ...projectFiles,
       ...documentVersions.map((candidate) => withMilestoneId(candidate.row, candidate.approvalWorkItem, milestones)),
-      ...workItemDeliverables.flat(),
+      ...workItemDeliverables.flatMap((deliverables) => deliverables.rows),
     ], query),
     ...(page.nextCursor ? { nextCursor: page.nextCursor } : {}),
     ...(pinnedVersions.truncated ? { pinnedVersionsTruncated: true as const } : {}),
+    ...(workItemDeliverables.some((deliverables) => deliverables.pullRequestsTruncated)
+      ? { pullRequestsTruncated: true as const }
+      : {}),
   }
 }
 
@@ -224,7 +228,7 @@ export async function listProjectDeliverables(
  * @param projectId - Project whose deliverables are listed.
  * @param query - Validated page query.
  * @param milestones - Milestone ID of each readable Work Item.
- * @returns The Work Item's deliverable rows.
+ * @returns The Work Item's deliverable rows, and whether the bounded pull request read left some out.
  */
 async function readWorkItemDeliverables(
   principal: WorkspacePrincipal,
@@ -233,7 +237,7 @@ async function readWorkItemDeliverables(
   projectId: string,
   query: ProjectDeliverableQuery,
   milestones: ReadonlyMap<string, string>,
-): Promise<ProjectDeliverable[]> {
+): Promise<WorkItemDeliverables> {
   const owner = toWorkItemOwner(issue)
   const files = includesDeliverableKind(query.kind, 'file')
     ? (await workItemDependencies.fileProofing.listDeliverables(
@@ -255,8 +259,30 @@ async function readWorkItemDeliverables(
     : []
   const pullRequests = includesDeliverableKind(query.kind, 'pull-request')
     ? await readWorkItemPullRequestDeliverables(principal.directoryId, issue, owner)
-    : []
-  return [...files, ...pullRequests].map((row) => withMilestoneId(row, issue, milestones))
+    : { rows: [], truncated: false }
+  return {
+    rows: [...files, ...pullRequests.rows].map((row) => withMilestoneId(row, issue, milestones)),
+    pullRequestsTruncated: pullRequests.truncated,
+  }
+}
+
+/** Deliverables read for one Work Item of the Project. */
+interface WorkItemDeliverables {
+  /** Files and pull requests of the Work Item. */
+  rows: ProjectDeliverable[]
+  /** Whether unread run reports remained when fewer than the pull request limit were found. */
+  pullRequestsTruncated: boolean
+}
+
+/** Pull requests read for one Work Item, with whether the bounded report read stopped early. */
+interface WorkItemPullRequestDeliverables {
+  /** Pull request rows, newest report first. */
+  rows: ProjectPullRequestDeliverable[]
+  /**
+   * Whether older run reports were left unread while fewer than
+   * {@link PROJECT_DELIVERABLE_PULL_REQUEST_LIMIT} pull requests were found, so some may be missing.
+   */
+  truncated: boolean
 }
 
 /**
@@ -266,18 +292,20 @@ async function readWorkItemDeliverables(
  * The read is bounded: at most {@link DELIVERABLE_PULL_REQUEST_REPORT_PAGE_SIZE} newest reports are
  * scanned and at most {@link PROJECT_DELIVERABLE_PULL_REQUEST_LIMIT} distinct pull requests are
  * returned, so a Work Item with a long run history costs one Query and a few reads. The provider
- * is never called; an artifact whose status is not stored yet is reported as unverified.
+ * is never called; an artifact whose status is not stored yet is reported as unverified. When
+ * older reports remain unread and fewer than the limit were found, the result is marked truncated
+ * so the list does not present the bounded read as complete.
  *
  * @param workspaceId - Workspace that owns the Work Item.
  * @param issue - Canonical Work Item that passed the page's authorization.
  * @param owner - Work Item owner shown in the list.
- * @returns The pull request rows, newest report first.
+ * @returns The pull request rows, newest report first, and whether the read stopped early.
  */
 async function readWorkItemPullRequestDeliverables(
   workspaceId: string,
   issue: TeamIssueResponseItem,
   owner: ProjectDeliverableOwner,
-): Promise<ProjectPullRequestDeliverable[]> {
+): Promise<WorkItemPullRequestDeliverables> {
   const page = await workItemDependencies.agentRuns.listWorkItemReports(
     workspaceId,
     issue.teamId,
@@ -307,7 +335,8 @@ async function readWorkItemPullRequestDeliverables(
     }
     if (reported.size >= PROJECT_DELIVERABLE_PULL_REQUEST_LIMIT) break
   }
-  if (reported.size === 0) return []
+  const truncated = page.nextCursor !== undefined && reported.size < PROJECT_DELIVERABLE_PULL_REQUEST_LIMIT
+  if (reported.size === 0) return { rows: [], truncated }
   const { artifactRepositories } = await workItemDependencies.agentRuns.getSettings(workspaceId, issue.teamId)
   const stored = new Map((await workItemDependencies.agentRunArtifactStatuses.getStatuses(
     workspaceId,
@@ -316,7 +345,7 @@ async function readWorkItemPullRequestDeliverables(
     [...reported.keys()],
   )).map((status) => [status.url, status]))
   const checkedAt = new Date()
-  return [...reported.values()].map(({ label, reference, reportedAt }) => {
+  const rows = [...reported.values()].map(({ label, reference, reportedAt }): ProjectPullRequestDeliverable => {
     const status = isArtifactRepositoryAllowed(artifactRepositories, reference.repository)
       ? stored.get(reference.url) ?? createUnverifiedArtifactStatus(reference, 'unavailable', checkedAt)
       : createUnverifiedArtifactStatus(reference, 'repository-not-allowed', checkedAt)
@@ -329,6 +358,7 @@ async function readWorkItemPullRequestDeliverables(
       ...(label ? { title: label } : {}),
     }
   })
+  return { rows, truncated }
 }
 
 /**

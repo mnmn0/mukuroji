@@ -82,6 +82,8 @@ export async function getProjectDeliverables(
     ...(typeof data.nextCursor === 'string' && data.nextCursor ? { nextCursor: data.nextCursor } : {}),
     // The server sets the flag only when a read bound left pinned versions out of the page.
     ...(data.pinnedVersionsTruncated === true ? { pinnedVersionsTruncated: true as const } : {}),
+    // Any page may carry it: a Work Item on that page has older run reports the bounded read skipped.
+    ...(data.pullRequestsTruncated === true ? { pullRequestsTruncated: true as const } : {}),
   }
 }
 

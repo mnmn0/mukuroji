@@ -69,6 +69,11 @@ export type ProjectDeliverablesController = {
    */
   hasTruncatedPinnedVersions: boolean
   /**
+   * Whether a loaded page reported a Work Item whose older run reports were left unread before
+   * the pull request limit was reached, so some of its pull requests may be missing.
+   */
+  hasTruncatedPullRequests: boolean
+  /**
    * Loads the next page.
    */
   loadMore: () => void
@@ -182,6 +187,7 @@ export function useProjectDeliverables(
     hasMore: Boolean(lastPage?.nextCursor),
     // Pinned versions are read on the first page alone, so only that page can report the bound.
     hasTruncatedPinnedVersions: pages?.[0]?.pinnedVersionsTruncated === true,
+    hasTruncatedPullRequests: pages?.some((page) => page.pullRequestsTruncated === true) === true,
     loadMore,
     refresh,
     loadAll,

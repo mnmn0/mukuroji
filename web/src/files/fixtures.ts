@@ -334,6 +334,7 @@ export const projectDeliverablesControllerFixture = {
   hasError: false,
   hasMore: true,
   hasTruncatedPinnedVersions: false,
+  hasTruncatedPullRequests: false,
   loadMore: () => undefined,
   refresh: async () => undefined,
   loadAll: async () => projectDeliverableFixtures,
