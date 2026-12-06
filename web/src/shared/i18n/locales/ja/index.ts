@@ -37,6 +37,7 @@ import { timeTrackingMessages } from './time-tracking'
 import { accountSecurityMessages } from './account-security'
 import { auditLogMessages } from './audit-log'
 import { portfolioDashboardMessages } from './portfolio-dashboard'
+import { weeklyReportFormsMessages } from './weekly-report-forms'
 
 /**
  * Complete Japanese message dictionary assembled from domain modules.
@@ -82,6 +83,7 @@ export const jaMessages = {
   ...accountSecurityMessages,
   ...auditLogMessages,
   ...portfolioDashboardMessages,
+  ...weeklyReportFormsMessages,
 } as const
 
 /**

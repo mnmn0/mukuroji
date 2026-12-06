@@ -3,6 +3,10 @@ import type { AuthSession } from '../src/auth/session'
 import { projectBudgetReportFixture, projectExpensesFixture } from '../src/features/time-tracking/reportFixtures'
 import { projectDeliverableFixtures } from '../src/files/fixtures'
 import { projectDirectoryFixtures } from '../src/projects/fixtures'
+import {
+  weeklyReportFormResponseFixture,
+  weeklyReportTemplateFixtures,
+} from '../src/features/weekly-report-forms/fixtures'
 
 const authSession = {
   accessToken: 'project-tabs-access-token',
@@ -74,6 +78,108 @@ test('Issue #872: the budget tab tells other viewers that only managers see it',
   await page.goto('/projects/refero/budget?teamId=core-team')
 
   await expect(page.getByTestId('project-budget-tab')).toContainText('この Project のマネージャーだけが見られます')
+})
+
+/** Body of the request that saves a Project's weekly report items. */
+type SavedWeeklyReportForm = {
+  /** Head version the client read before the change. */
+  expectedVersion: number
+  /** Written items in display order. */
+  fields: {
+    /** Item name. */
+    label: string
+    /** Input kind of the answer. */
+    kind: string
+    /** Whether the member must answer. */
+    required: boolean
+  }[]
+  /** Automatic items in display order. */
+  autoItems: string[]
+  /** Template version the items were copied from. */
+  template?: {
+    /** Template the items came from. */
+    templateId: string
+    /** Template version the items came from. */
+    templateVersion: number
+  }
+}
+
+test('Issue #872: the weekly report tab saves the items a manager adds for next week', async ({ page }) => {
+  await prepareProjectTabs(page)
+  const savedBodies: SavedWeeklyReportForm[] = []
+  await page.route(/.*\/api\/teams\/core-team\/projects\/refero\/weekly-report-form(?:\?.*)?$/, async (route) => {
+    if (route.request().method() === 'PUT') {
+      savedBodies.push(route.request().postDataJSON())
+      await route.fulfill({
+        json: {
+          ...weeklyReportFormResponseFixture,
+          upcoming: { ...weeklyReportFormResponseFixture.upcoming, version: 5, effectiveFromWeek: '2026-12-07' },
+        },
+      })
+      return
+    }
+    await route.fulfill({ json: weeklyReportFormResponseFixture })
+  })
+  await page.route(/.*\/api\/weekly-report-templates(?:\?.*)?$/, async (route) => {
+    await route.fulfill({ json: { templates: weeklyReportTemplateFixtures, canEdit: true } })
+  })
+  await page.goto('/projects/refero/weekly-report?teamId=core-team')
+
+  const tab = page.getByTestId('project-weekly-report-tab')
+  await expect(tab).toContainText('今週の項目')
+  await expect(tab).toContainText('来週からの項目')
+  await expect(page.getByTestId('weekly-report-current-template')).toContainText('テンプレート「標準」v2 から')
+  await expect(page.getByTestId('weekly-report-latest-template')).toContainText('新しい版 v3')
+  await page.screenshot({ path: 'test-results/project-tabs/weekly-report.png', fullPage: true })
+
+  // A manager adds one written item and uses it from next week.
+  await page.getByTestId('weekly-report-fields-add').click()
+  const labels = page.getByTestId('weekly-report-editor').locator('input[type="text"]')
+  await labels.last().fill('来週の懸念')
+  await page.getByTestId('weekly-report-save').click()
+
+  await expect(page.getByTestId('weekly-report-saved')).toContainText('の週から使います')
+  expect(savedBodies).toHaveLength(1)
+  const saved = savedBodies[0]
+  expect(saved).toMatchObject({
+    expectedVersion: 4,
+    autoItems: ['completed-work', 'started-work', 'overdue-work', 'upcoming-work', 'recorded-time'],
+    template: { templateId: 'tpl-standard', templateVersion: 2 },
+  })
+  expect(saved?.fields).toHaveLength(4)
+  expect(saved?.fields.at(-1)).toMatchObject({ label: '来週の懸念', kind: 'short-text', required: false })
+
+  // Phone width: the editor stacks and nothing overflows sideways.
+  await page.setViewportSize({ width: 390, height: 844 })
+  await expect(page.getByTestId('weekly-report-save')).toBeVisible()
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390)
+  await page.screenshot({ path: 'test-results/project-tabs/weekly-report-mobile.png', fullPage: true })
+})
+
+test('Issue #872: the weekly report tab gives a template administrator who may not edit the Project the templates', async ({ page }) => {
+  await prepareProjectTabs(page)
+  await page.route(/.*\/api\/teams\/core-team\/projects\/refero\/weekly-report-form(?:\?.*)?$/, async (route) => {
+    await route.fulfill({ json: { ...weeklyReportFormResponseFixture, canEdit: false } })
+  })
+  await page.route(/.*\/api\/weekly-report-templates(?:\?.*)?$/, async (route) => {
+    await route.fulfill({ json: { templates: weeklyReportTemplateFixtures, canEdit: true } })
+  })
+  await page.goto('/projects/refero/weekly-report?teamId=core-team')
+
+  // Publishing templates is a Workspace permission, apart from editing this Project's items.
+  await expect(page.getByTestId('weekly-report-templates')).toBeVisible()
+  await expect(page.getByTestId('weekly-report-template-create')).toBeVisible()
+  await expect(page.getByTestId('weekly-report-editor')).toHaveCount(0)
+})
+
+test('Issue #872: the weekly report tab sends an idle Enterprise session to sign in', async ({ page }) => {
+  await prepareProjectTabs(page)
+  await page.route(/.*\/api\/teams\/core-team\/projects\/refero\/weekly-report-form(?:\?.*)?$/, async (route) => {
+    await route.fulfill({ status: 403, json: { code: 'EnterpriseSessionIdleTimeout', message: 'The Enterprise session is idle.' } })
+  })
+  await page.goto('/projects/refero/weekly-report?teamId=core-team')
+
+  await expect(page).toHaveURL(/\/login\?returnTo=/)
 })
 
 test('Issue #872: the members tab warns about a sole manager and shows guest access ends', async ({ page }) => {
