@@ -1,6 +1,8 @@
 import { describe, expect, test } from 'bun:test'
+import { SecretsManagerClient } from '@aws-sdk/client-secrets-manager'
 import {
   MicrosoftGraphOutlookCalendarReader,
+  SecretsManagerOutlookCalendarConfigSource,
   parseOutlookCalendarSecret,
   type OutlookCalendarConfig,
 } from './outlook-calendar-reader'
@@ -93,14 +95,17 @@ describe('MicrosoftGraphOutlookCalendarReader', () => {
     expect(requests).toHaveLength(0)
   })
 
-  test('ignores next-page links that leave Microsoft Graph', async () => {
-    const { reader, requests } = createReader([
-      json(200, { access_token: 't', expires_in: 3600 }),
-      json(200, { value: [holiday], '@odata.nextLink': 'https://attacker.example/steal' }),
-    ])
+  test('fails without following a next-page link that leaves Microsoft Graph or is not a string', async () => {
+    for (const next of ['https://attacker.example/steal', 42]) {
+      const { reader, requests } = createReader([
+        json(200, { access_token: 't', expires_in: 3600 }),
+        json(200, { value: [holiday], '@odata.nextLink': next }),
+      ])
 
-    expect((await reader.read('workspace-1', member, window))?.entries).toHaveLength(1)
-    expect(requests).toHaveLength(2)
+      // Keeping only the first page would drop the stored absences of the pages after it.
+      expect(await reader.read('workspace-1', member, window)).toEqual({ status: 'failed', entries: [] })
+      expect(requests).toHaveLength(2)
+    }
   })
 
   test('reads nothing for another Workspace, without a registration, or while it cannot be read', async () => {
@@ -109,5 +114,12 @@ describe('MicrosoftGraphOutlookCalendarReader', () => {
     expect(await new MicrosoftGraphOutlookCalendarReader({ read: async () => undefined }).read('workspace-1', member, window)).toBeUndefined()
     expect(await new MicrosoftGraphOutlookCalendarReader({ read: async () => { throw new Error('unavailable') } }).read('workspace-1', member, window)).toBeUndefined()
     expect(requests).toHaveLength(0)
+  })
+})
+
+describe('SecretsManagerOutlookCalendarConfigSource', () => {
+  test('does not call Secrets Manager once the deadline has passed', async () => {
+    const source = new SecretsManagerOutlookCalendarConfigSource(new SecretsManagerClient({ region: 'ap-northeast-1' }), 'mukuroji/outlook-calendar', () => 5_000)
+    await expect(source.read(5_000)).rejects.toThrow('The Outlook calendar secret cannot be read now.')
   })
 })
