@@ -43,6 +43,24 @@ function portfolioRow(
 }
 
 /**
+ * Builds the row of a Project a guest may read, which has no metrics.
+ *
+ * @param projectId - Project ID, also used as its name.
+ * @returns The row.
+ */
+function guestRow(projectId: string): PortfolioDashboardRow {
+  return {
+    key: `core/${projectId}`,
+    teamId: 'core',
+    teamName: 'Core',
+    projectId,
+    projectName: projectId,
+    lifecycleState: 'active',
+    health: 'unknown',
+  }
+}
+
+/**
  * Builds the update projection of one Project.
  *
  * @param projectId - Project ID.
@@ -97,8 +115,7 @@ describe('listProjectAttentionReasons', () => {
 
   test('leaves out a missing update that is not due yet, and reads a row without metrics', () => {
     expect(listProjectAttentionReasons(portfolioRow('a'), 'missing')).toEqual([])
-    const { metrics: _metrics, countProgress: _progress, ...withoutMetrics } = portfolioRow('guest')
-    expect(listProjectAttentionReasons(withoutMetrics, 'overdue')).toEqual([{ kind: 'update', state: 'overdue' }])
+    expect(listProjectAttentionReasons(guestRow('guest'), 'overdue')).toEqual([{ kind: 'update', state: 'overdue' }])
   })
 })
 
@@ -134,8 +151,7 @@ describe('createProjectListRows', () => {
   })
 
   test('shows a guest row without metrics and with an unknown update, since Planning is denied too', () => {
-    const { metrics: _metrics, countProgress: _progress, ...guestRow } = portfolioRow('guest', { health: 'unknown' })
-    const [row] = createProjectListRows([guestRow], undefined)
+    const [row] = createProjectListRows([guestRow('guest')], undefined)
     expect(row).toMatchObject({ projectId: 'guest', updateUnknown: true, reasons: [], group: 'running' })
     expect(row?.progress).toBeUndefined()
     expect(row?.delayDays).toBeUndefined()
