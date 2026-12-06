@@ -1,3 +1,4 @@
+import type { WorkspaceCalendarSettingsResponse } from '@mukuroji/contracts'
 import { useMemo, useState } from 'react'
 import { createTranslator, type Locale, type MessageKey } from '../../shared/i18n/i18n'
 import { readWorkCalendarErrorKey, useWorkCalendarChange } from '../mutations/useWorkCalendarChange'
@@ -7,6 +8,7 @@ import {
   type WorkCalendarDraft,
 } from '../model/workCalendarDraft'
 import { useWorkCalendar } from '../queries/useWorkCalendar'
+import { useWorkspaceCalendarSettings } from '../queries/useWorkspaceCalendarSettings'
 import { WorkCalendarPanel, type WorkCalendarScopeOption } from './WorkCalendarPanel'
 
 /** Team as listed in the Workspace directory. */
@@ -57,21 +59,35 @@ export function WorkCalendarPanelContainer({ accessToken, locale, teams }: WorkC
   const scope = scopeOptions.find((option) => option.value === selectedScope) ?? scopeOptions[0]
   const [teamId, projectId] = splitScope(scope?.value)
   const query = useWorkCalendar(accessToken, teamId, projectId)
+  const workspaceCalendar = useWorkspaceCalendarSettings(accessToken)
   const [draftState, setDraftState] = useState<DraftState>()
   const change = useWorkCalendarChange(accessToken, () => query.mutate())
   const calendar = query.data
   const ownDraft = draftState && draftState.scope === scope?.value ? draftState : undefined
   const draft = calendar ? ownDraft?.value ?? createWorkCalendarDraft(calendar) : undefined
   const baseRevision = ownDraft?.baseRevision ?? calendar?.calendar?.revision ?? 0
-  // A preview stands only for the calendar and revision it was made from: a scope that falls back
-  // to another Team, or a reloaded revision under an unedited draft, hides it and blocks the save.
-  const previewTarget = `${scope?.value ?? ''}@${baseRevision}`
+  // A preview stands only for the calendar, revision and inherited rules it was made from: a scope
+  // that falls back to another Team, a reloaded revision under an unedited draft, or a Workspace
+  // calendar saved on the same page since then hides it and blocks the save until a new preview.
+  const previewTarget = [
+    scope?.value ?? '',
+    baseRevision,
+    JSON.stringify(calendar?.inheritedPolicy ?? null),
+    // A Workspace save writes its settings here at once, so the preview is dropped even before the
+    // calendar is read again.
+    JSON.stringify(workspaceCalendarRules(workspaceCalendar.settings)),
+  ].join('@')
   const [previewedTarget, setPreviewedTarget] = useState<string>()
+  // While the calendar is read again, before the Workspace calendar settings are first read, or after
+  // either read failed, its inherited weekdays and the preview's Workspace rules may be missing or out
+  // of date, so nothing is edited, previewed, or saved from them meanwhile.
+  const isStale = query.isValidating || query.error !== undefined ||
+    workspaceCalendar.settings === undefined || workspaceCalendar.error !== undefined
   const impact = previewedTarget === previewTarget ? change.impact : undefined
 
   /** Previews the drafted change. */
   function preview() {
-    if (!teamId || !draft) return
+    if (!teamId || !draft || isStale) return
     setPreviewedTarget(previewTarget)
     void change.preview(teamId, {
       ...(projectId ? { projectId } : {}),
@@ -82,7 +98,7 @@ export function WorkCalendarPanelContainer({ accessToken, locale, teams }: WorkC
 
   /** Saves the previewed change and applies it to the Work Items that follow the calendar. */
   async function save() {
-    if (!teamId || !draft || !impact) return
+    if (!teamId || !draft || !impact || isStale) return
     const saved = await change.save(teamId, {
       ...(projectId ? { projectId } : {}),
       overrides: toWorkCalendarOverrides(draft),
@@ -98,9 +114,12 @@ export function WorkCalendarPanelContainer({ accessToken, locale, teams }: WorkC
       draft={draft}
       errorMessage={change.errorKey
         ? t(change.errorKey)
-        : query.error ? t(readWorkCalendarErrorKey(query.error)) : undefined}
+        : query.error
+          ? t(readWorkCalendarErrorKey(query.error))
+          : workspaceCalendar.error ? t('workspace.workCalendar.workspaceSettingsError') : undefined}
       impact={impact}
       isBusy={change.isBusy}
+      isStale={isStale}
       isLoading={query.isLoading}
       onDraftChange={(value) => {
         if (!scope || !calendar) return
@@ -110,6 +129,9 @@ export function WorkCalendarPanelContainer({ accessToken, locale, teams }: WorkC
       onPreview={preview}
       onRetry={() => {
         change.reset()
+        if (workspaceCalendar.error) workspaceCalendar.retry()
+        // When only the Workspace settings failed, the calendar and the draft made from it still stand.
+        if (workspaceCalendar.error && query.error === undefined) return
         // Reloading starts again from the stored calendar, so a later save uses its new revision.
         setDraftState(undefined)
         void query.mutate()
@@ -160,4 +182,16 @@ function splitScope(value: string | undefined): [string | undefined, string | un
   if (!value) return [undefined, undefined]
   const separator = value.indexOf('/')
   return separator < 0 ? [value, undefined] : [value.slice(0, separator), value.slice(separator + 1)]
+}
+
+/**
+ * Picks the Workspace calendar rules that Team and Project calendars can inherit.
+ *
+ * @param settings - Workspace calendar settings, once loaded.
+ * @returns The working weekdays, days off and public holiday calendar, or null before loading.
+ */
+function workspaceCalendarRules(settings: WorkspaceCalendarSettingsResponse | undefined) {
+  return settings
+    ? { workingWeekdays: settings.workingWeekdays, holidays: settings.holidays, publicHolidays: settings.publicHolidays }
+    : null
 }

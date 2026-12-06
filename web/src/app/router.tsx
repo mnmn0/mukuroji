@@ -110,18 +110,6 @@ export const appRoutes: RouteObject[] = [
                     lazy: lazyPage(async () => (await import('../pages/workspace/SettingsPage')).SettingsPage),
                   },
                   {
-                    path: '/settings/personal',
-                    lazy: lazyPage(async () => (await import('../pages/workspace/SettingsPage')).SettingsPage),
-                  },
-                  {
-                    path: '/settings/workspace',
-                    lazy: lazyPage(async () => (await import('../pages/workspace/SettingsPage')).SettingsPage),
-                  },
-                  {
-                    path: '/settings/team',
-                    lazy: lazyPage(async () => (await import('../pages/workspace/SettingsPage')).SettingsPage),
-                  },
-                  {
                     path: '/settings/agent-connection',
                     lazy: lazyPage(async () => (await import('../pages/workspace/AgentConnectionPage')).AgentConnectionPage),
                   },
@@ -140,6 +128,10 @@ export const appRoutes: RouteObject[] = [
                   {
                     path: '/teams/:teamId/members',
                     lazy: lazyPage(async () => (await import('../pages/workspace/TeamMembersPage')).TeamMembersPage),
+                  },
+                  {
+                    path: '/teams/:teamId/analytics',
+                    lazy: lazyPage(async () => (await import('../pages/workspace/TeamAnalyticsPage')).TeamAnalyticsPage),
                   },
                   {
                     path: '/teams/:teamId/tasks',
@@ -252,9 +244,15 @@ export const appRoutes: RouteObject[] = [
                       { path: 'records', lazy: projectTabPlaceholder },
                       { path: 'documents', lazy: projectTabPlaceholder },
                       { path: 'weekly-report', lazy: projectTabPlaceholder },
-                      { path: 'budget', lazy: projectTabPlaceholder },
+                      {
+                        path: 'budget',
+                        lazy: lazyPage(async () => (await import('../pages/workspace/ProjectBudgetPage')).ProjectBudgetPage),
+                      },
                       { path: 'deliverables', lazy: projectTabPlaceholder },
-                      { path: 'members', lazy: projectTabPlaceholder },
+                      {
+                        path: 'members',
+                        lazy: lazyPage(async () => (await import('../pages/workspace/ProjectMembersPage')).ProjectMembersPage),
+                      },
                     ],
                   },
                 ],

@@ -486,6 +486,7 @@ export function TaskWorkspace({
     return (
       <TaskPermissionsView
         canManageProjectMembers={canManageProjectMembers}
+        locale={locale}
         charterPanel={projectCharterPanel}
         isProjectMembersLoading={isProjectMembersLoading}
         isProjectUsersLoading={isProjectUsersLoading}

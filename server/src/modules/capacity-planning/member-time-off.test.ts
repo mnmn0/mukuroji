@@ -1,0 +1,156 @@
+import { describe, expect, spyOn, test } from 'bun:test'
+import { DynamoDBClient } from '@aws-sdk/client-dynamodb'
+import { DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb'
+import type { StoredCalendarTimeOffEntry } from './member-time-off'
+import {
+  detectCalendarTimeOff,
+  DynamoDbMemberTimeOffRepository,
+  InMemoryMemberTimeOffRepository,
+  MemberTimeOffService,
+} from './member-time-off'
+
+/**
+ * Creates a stored all-day time-off event of one date.
+ *
+ * @param id - Event identifier.
+ * @param date - The event's date.
+ * @param source - Calendar the event was read from.
+ * @returns The stored event.
+ */
+const allDay = (id: string, date: string, source: StoredCalendarTimeOffEntry['source'] = 'google-calendar'): StoredCalendarTimeOffEntry => ({
+  id, source, title: `休暇 ${id}`, detectedBy: 'keyword', span: { kind: 'all-day', fromDate: date, toDate: date },
+})
+
+/** Creates a service with a fixed clock over an in-memory store. */
+function createService() {
+  return new MemberTimeOffService(new InMemoryMemberTimeOffRepository(), { now: () => new Date('2026-08-01T00:00:00.000Z') })
+}
+
+describe('detectCalendarTimeOff', () => {
+  test('counts out-of-office events and titles with a time-off keyword', () => {
+    expect(detectCalendarTimeOff({ title: '外出', outOfOffice: true })).toBe('out-of-office')
+    expect(detectCalendarTimeOff({ title: '夏季休暇', outOfOffice: false })).toBe('keyword')
+    expect(detectCalendarTimeOff({ title: '午後 有休', outOfOffice: false })).toBe('keyword')
+    expect(detectCalendarTimeOff({ title: '定例', outOfOffice: false })).toBeUndefined()
+  })
+})
+
+describe('MemberTimeOffService', () => {
+  test('replaces one calendar\'s events, keeps the other calendar, and drops exclusions of vanished events', async () => {
+    const service = createService()
+    await service.replaceSource('workspace-1', 'member-1', 'google-calendar', { status: 'connected', entries: [allDay('a', '2026-08-03'), allDay('b', '2026-08-04')] })
+    await service.replaceSource('workspace-1', 'member-1', 'outlook-calendar', { status: 'connected', entries: [allDay('c', '2026-08-05', 'outlook-calendar')] })
+    const before = await service.getMine('workspace-1', 'member-1')
+    await service.setExclusion('workspace-1', 'member-1', 'b', { excluded: true, expectedRevision: before.revision })
+
+    await service.replaceSource('workspace-1', 'member-1', 'google-calendar', { status: 'connected', entries: [allDay('a', '2026-08-03')] })
+    const after = await service.getMine('workspace-1', 'member-1')
+
+    expect(after.entries.map((entry) => [entry.id, entry.excluded])).toEqual([['a', false], ['c', false]])
+    expect((await service.listSpans('workspace-1')).get('member-1')).toHaveLength(2)
+  })
+
+  test('keeps the earlier events when a read fails and records the new state', async () => {
+    const service = createService()
+    await service.replaceSource('workspace-1', 'member-1', 'google-calendar', { status: 'connected', entries: [allDay('a', '2026-08-03')] })
+
+    await service.replaceSource('workspace-1', 'member-1', 'google-calendar', { status: 'needs-reauth', entries: [] })
+    const mine = await service.getMine('workspace-1', 'member-1')
+
+    expect(mine.entries.map((entry) => entry.id)).toEqual(['a'])
+    expect(mine.connections[1]).toEqual({ source: 'google-calendar', mode: 'member', status: 'needs-reauth', readAt: '2026-08-01T00:00:00.000Z' })
+  })
+
+  test('ignores events of another calendar or with malformed spans and leaves excluded events out of the spans', async () => {
+    const service = createService()
+    await service.replaceSource('workspace-1', 'member-1', 'google-calendar', {
+      status: 'connected',
+      entries: [
+        allDay('a', '2026-08-03'),
+        allDay('other', '2026-08-03', 'outlook-calendar'),
+        { ...allDay('backwards', '2026-08-03'), span: { kind: 'timed', startAt: '2026-08-03T10:00:00.000Z', endAt: '2026-08-03T09:00:00.000Z' } },
+      ],
+    })
+    const mine = await service.getMine('workspace-1', 'member-1')
+    await service.setExclusion('workspace-1', 'member-1', 'a', { excluded: true, expectedRevision: mine.revision })
+
+    expect(mine.entries.map((entry) => entry.id)).toEqual(['a'])
+    expect(await service.listMemberSpans('workspace-1', 'member-1')).toEqual([])
+    await expect(service.setExclusion('workspace-1', 'member-1', 'missing', { excluded: true, expectedRevision: mine.revision + 1 }))
+      .rejects.toMatchObject({ status: 404, code: 'CalendarTimeOffNotFound' })
+  })
+
+  test('lists timed events by when they start, whatever offset the calendar wrote them in', async () => {
+    const service = createService()
+    await service.replaceSource('workspace-1', 'member-1', 'google-calendar', {
+      status: 'connected',
+      entries: [
+        { ...allDay('utc', '2026-08-03'), span: { kind: 'timed', startAt: '2026-08-03T01:00:00Z', endAt: '2026-08-03T02:00:00Z' } },
+        { ...allDay('tokyo', '2026-08-03'), span: { kind: 'timed', startAt: '2026-08-03T09:00:00+09:00', endAt: '2026-08-03T10:00:00+09:00' } },
+        { ...allDay('not-a-day', '2026-02-31') },
+      ],
+    })
+
+    expect((await service.getMine('workspace-1', 'member-1')).entries.map((entry) => entry.id)).toEqual(['tokyo', 'utc'])
+  })
+
+  test('refuses a read that would not fit and keeps every stored event', async () => {
+    const service = createService()
+    await service.replaceSource('workspace-1', 'member-1', 'outlook-calendar', { status: 'connected', entries: [allDay('late', '2026-12-01', 'outlook-calendar')] })
+    const many = Array.from({ length: 300 }, (_, index) => allDay(`g${index}`, '2026-08-03'))
+
+    await service.replaceSource('workspace-1', 'member-1', 'google-calendar', { status: 'connected', entries: many })
+    const mine = await service.getMine('workspace-1', 'member-1')
+
+    expect(mine.entries.map((entry) => entry.id)).toEqual(['late'])
+    expect(mine.connections[1]).toMatchObject({ source: 'google-calendar', status: 'failed' })
+  })
+
+  test('forgets a disconnected calendar', async () => {
+    const service = createService()
+    await service.replaceSource('workspace-1', 'member-1', 'google-calendar', { status: 'connected', entries: [allDay('a', '2026-08-03')] })
+
+    await service.forgetSource('workspace-1', 'member-1', 'google-calendar')
+
+    expect(await service.getMine('workspace-1', 'member-1')).toMatchObject({
+      entries: [],
+      connections: [{ source: 'outlook-calendar', status: 'not-connected' }, { source: 'google-calendar', status: 'not-connected' }],
+    })
+  })
+})
+
+describe('DynamoDbMemberTimeOffRepository', () => {
+  test('writes with a revision condition and maps a lost race to a conflict', async () => {
+    const commands: Array<{ input: unknown }> = []
+    const documentClient = DynamoDBDocumentClient.from(new DynamoDBClient({ region: 'ap-northeast-1' }))
+    spyOn(documentClient, 'send').mockImplementation(async (command: { input: unknown }) => {
+      commands.push(command)
+      if (commands.length === 2) throw Object.assign(new Error('conflict'), { name: 'ConditionalCheckFailedException' })
+      return {}
+    })
+    const repository = new DynamoDbMemberTimeOffRepository('capacity', documentClient)
+    const record = { workspaceId: 'workspace-1', memberId: 'member-1', entries: [], excludedIds: [], connections: [], revision: 1 }
+
+    await repository.save(record, 0)
+    await expect(repository.save({ ...record, revision: 2 }, 1)).rejects.toMatchObject({ status: 409 })
+
+    expect(commands[0]?.input).toMatchObject({ ConditionExpression: 'attribute_not_exists(recordKey)', Item: { recordKey: 'TIME_OFF#MEMBER#member-1' } })
+    expect(commands[1]?.input).toMatchObject({ ConditionExpression: 'revision = :expectedRevision', ExpressionAttributeValues: { ':expectedRevision': 1 } })
+  })
+
+  test('refuses a stored record with a malformed event instead of dropping it', async () => {
+    const documentClient = DynamoDBDocumentClient.from(new DynamoDBClient({ region: 'ap-northeast-1' }))
+    const send = spyOn(documentClient, 'send')
+    send.mockImplementation(async () => ({
+      Item: { revision: 1, entries: [{ id: 'a', source: 'google-calendar', title: '休暇', detectedBy: 'keyword', span: { kind: 'all-day', fromDate: 'bad', toDate: 'bad' } }], excludedIds: [], connections: [] },
+    }))
+
+    await expect(new DynamoDbMemberTimeOffRepository('capacity', documentClient).get('workspace-1', 'member-1'))
+      .rejects.toMatchObject({ status: 500, code: 'CalendarTimeOffCorrupt' })
+    send.mockImplementation(async () => ({
+      Item: { revision: 1, entries: [{ id: 'a', source: 'google-calendar', title: '休暇', detectedBy: 'keyword', span: { kind: 'all-day', fromDate: '2026-02-31', toDate: '2026-02-31' } }], excludedIds: [], connections: [] },
+    }))
+    await expect(new DynamoDbMemberTimeOffRepository('capacity', documentClient).get('workspace-1', 'member-1'))
+      .rejects.toMatchObject({ status: 500, code: 'CalendarTimeOffCorrupt' })
+  })
+})
