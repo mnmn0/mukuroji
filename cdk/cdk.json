@@ -19,6 +19,7 @@
   },
   "context": {
     "@aws-cdk/core:suppressTemplateIndentation": true,
+    "@aws-cdk/core:defaultCrossStackReferences": "strong",
     "mukuroji:webDomainName": "",
     "mukuroji:webCertificateArn": "",
     "mukuroji:webHostedZoneId": "",

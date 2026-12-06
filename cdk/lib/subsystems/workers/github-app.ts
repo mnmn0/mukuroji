@@ -21,6 +21,7 @@ import {
   type RuntimeControlResources,
 } from '../runtime-controls';
 import { NODE_LAMBDA_BUNDLING } from '../../config/lambda-bundling';
+import { rootStackOf } from '../../config/root-stack';
 
 /** Path of the webhook endpoint under the app origin. */
 export const GITHUB_APP_WEBHOOK_PATH = '/api/integrations/github/webhook';
@@ -213,11 +214,12 @@ export function buildGitHubAppWorkers(
     treatMissingData: cloudwatch.TreatMissingData.NOT_BREACHING,
   });
 
-  new cdk.CfnOutput(scope, 'GitHubAppSecretArn', {
+  // Outputs stay on the root stack so operators read them where they did before ADR 0141.
+  new cdk.CfnOutput(rootStackOf(scope), 'GitHubAppSecretArn', {
     description: 'Secret to fill with the GitHub App ID, private key, and webhook secret.',
     value: gitHubAppSecret.secretArn,
   });
-  new cdk.CfnOutput(scope, 'GitHubAppWebhookUrl', {
+  new cdk.CfnOutput(rootStackOf(scope), 'GitHubAppWebhookUrl', {
     description: 'Webhook URL to enter in the GitHub App settings.',
     value: `${input.webOrigin}${GITHUB_APP_WEBHOOK_PATH}`,
   });

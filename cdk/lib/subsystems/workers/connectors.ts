@@ -21,6 +21,10 @@ import {
 } from '../runtime-controls';
 import type { WorkerChannels } from './channels';
 import { NODE_LAMBDA_BUNDLING } from '../../config/lambda-bundling';
+import {
+  grantKeyActionsToModulePrincipal,
+  grantSecretReadToModulePrincipal,
+} from '../../policies/module-grants';
 
 /**
  * Inputs required by connector synchronization and polling workers.
@@ -180,7 +184,7 @@ export function buildConnectorWorkers(
   );
   connectorSyncQueue.grants.consumeMessages(connectorSyncFunction);
   connectorSyncQueue.grants.sendMessages(connectorSyncFunction);
-  connectorRuntimeSecret.grantRead(connectorSyncFunction);
+  grantSecretReadToModulePrincipal(connectorRuntimeSecret, connectorSyncFunction);
   enterpriseIdentityTokenHashKeySecret.grantRead(connectorSyncFunction);
   developerPlatformTable.grants.readWriteData(connectorSyncFunction);
   workItemsTable.grants.readWriteData(connectorSyncFunction);
@@ -202,7 +206,8 @@ export function buildConnectorWorkers(
   }));
   workItemConfigurationTable.grants.readData(connectorSyncFunction);
   restrictKmsGrantToDeveloperPlatformPurpose(
-    developerPlatformKey.grants.actions(
+    grantKeyActionsToModulePrincipal(
+      developerPlatformKey,
       connectorSyncFunction,
       'kms:Decrypt',
       'kms:GenerateDataKey',
@@ -210,7 +215,8 @@ export function buildConnectorWorkers(
     'connector',
   );
   restrictKmsGrantToDeveloperPlatformPurpose(
-    developerPlatformKey.grants.actions(
+    grantKeyActionsToModulePrincipal(
+      developerPlatformKey,
       connectorSyncFunction,
       'kms:Decrypt',
       'kms:GenerateDataKey',

@@ -408,7 +408,14 @@ export function bindRuntimeControls(
     throw new Error('Runtime-controlled Lambda resource was not created.');
   }
 
-  resources.readPolicy.attachToRole(targetFunction.role);
+  if (cdk.Stack.of(targetFunction) === cdk.Stack.of(resources.readPolicy)) {
+    resources.readPolicy.attachToRole(targetFunction.role);
+  } else {
+    // A function in an optional-module nested stack (ADR 0141) names the policy on its own
+    // role. Listing a nested role on the root policy would make the root policy wait for the
+    // nested stack while the function already waits for the policy, a dependency cycle.
+    targetFunction.role.addManagedPolicy(resources.readPolicy);
+  }
   targetResource.node.addDependency(
     resources.initialDeployment,
     resources.readPolicy,

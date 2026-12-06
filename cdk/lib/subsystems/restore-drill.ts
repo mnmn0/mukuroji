@@ -19,6 +19,7 @@ import {
 import type { DataStoreResources } from './data-stores';
 import type { FileStorageResources } from './file-storage';
 import { NODE_LAMBDA_BUNDLING } from '../config/lambda-bundling';
+import { rootStackOf } from '../config/root-stack';
 
 const evidenceRetentionDays = 400;
 const evidenceDigestEncryptionPurpose = 'restore-drill-evidence-digest-v1';
@@ -339,11 +340,11 @@ function restoreDrillMetric(
 /**
  * Creates the bounded physical cleanup workflow name without a resource reference.
  *
- * @param scope Stack whose deployment identity scopes the workflow name.
+ * @param scope Stack or nested module stack; the top-level stack identity scopes the workflow name.
  * @returns Stable Step Functions name safe to reuse in exact IAM execution ARNs.
  */
 export function createRestoreDrillCleanupWorkflowName(scope: cdk.Stack): string {
-  return `${cdk.Names.uniqueResourceName(scope, {
+  return `${cdk.Names.uniqueResourceName(rootStackOf(scope), {
     allowedSpecialCharacters: '-',
     maxLength: 48,
     separator: '-',
@@ -1543,25 +1544,27 @@ export function buildRestoreDrill(
     1,
   );
 
-  new cdk.CfnOutput(scope, 'RestoreDrillStateMachineArn', {
+  // Outputs stay on the root stack so operators read them where they did before ADR 0141.
+  const outputScope = rootStackOf(scope);
+  new cdk.CfnOutput(outputScope, 'RestoreDrillStateMachineArn', {
     value: workflow.stateMachineArn,
   });
-  new cdk.CfnOutput(scope, 'RestoreDrillCleanupStateMachineArn', {
+  new cdk.CfnOutput(outputScope, 'RestoreDrillCleanupStateMachineArn', {
     value: cleanupWorkflow.stateMachineArn,
   });
-  new cdk.CfnOutput(scope, 'RestoreDrillEvidenceBucketName', {
+  new cdk.CfnOutput(outputScope, 'RestoreDrillEvidenceBucketName', {
     value: evidenceBucket.bucketName,
   });
-  new cdk.CfnOutput(scope, 'RestoreDrillScratchBucketName', {
+  new cdk.CfnOutput(outputScope, 'RestoreDrillScratchBucketName', {
     value: scratchBucket.bucketName,
   });
-  new cdk.CfnOutput(scope, 'RestoreDrillStateTableName', {
+  new cdk.CfnOutput(outputScope, 'RestoreDrillStateTableName', {
     value: stateTable.tableName,
   });
-  new cdk.CfnOutput(scope, 'RestoreDrillCleanupApprovalPolicyArn', {
+  new cdk.CfnOutput(outputScope, 'RestoreDrillCleanupApprovalPolicyArn', {
     value: cleanupApprovalPolicy.managedPolicyArn,
   });
-  new cdk.CfnOutput(scope, 'RestoreDrillScheduleDlqUrl', {
+  new cdk.CfnOutput(outputScope, 'RestoreDrillScheduleDlqUrl', {
     value: scheduleDlq.queueUrl,
   });
 
