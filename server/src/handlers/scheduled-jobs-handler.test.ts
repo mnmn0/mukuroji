@@ -17,6 +17,7 @@ test('keeps the cadence and retry policy each scheduled worker had as its own La
       { name: 'member-access-expiry', everyMinutes: 60, attempts: 3 },
       { name: 'inbox-digest', everyMinutes: 15, attempts: 1 },
       { name: 'japanese-public-holiday-sync', everyMinutes: 360, attempts: 2 },
+      { name: 'calendar-time-off-refresh', everyMinutes: 180, attempts: 1 },
       { name: 'agent-analytics-export', everyMinutes: 1_440, attempts: 2 },
     ])
 })
@@ -30,6 +31,7 @@ test('runs each job through its runtime-control guarded entrypoint', async () =>
     'agent-run-triage-handler',
     'analytics-schedule-handler',
     'automation-schedule-handler',
+    'calendar-time-off-refresh-handler',
     'cycle-schedule-handler',
     'email-feedback-handler',
     'email-notifications-handler',
@@ -60,5 +62,6 @@ test('leaves the Agent Run triage and analytics export jobs out when Software fa
     'member-access-expiry',
     'inbox-digest',
     'japanese-public-holiday-sync',
+    'calendar-time-off-refresh',
   ])
 })

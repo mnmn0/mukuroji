@@ -45,7 +45,7 @@ Work Item の Contributor（#239）の予定工数は、capacity planning の st
 
 `ResourceAssignment` は member、project / Work Item（必要に応じて Cycle / recurring-work の識別子も保持）、期間、allocation、planned effort、status を持ちます。drag/drop の reschedule / reassign は assignment の `expectedRevision` と Team の `expectedTeamRevision` を同時に検証し、stale write を `409` で拒否します。`POST /api/teams/:teamId/workload/what-if` は同じ計算を使いますが保存しません。
 
-Team member 画面は 6 週間の weekly snapshot を読み、先に休暇と仮の assignment の影響（超過する週）、次にメンバー × 週の負荷、最後に role ごとの不足（role 付き resource request の未割り当て分と同じ role のメンバーの空き時間の差）を出します。計算は Web の `web/src/workload/model/teamCapacity.ts` で、`workspaceAllocatedMinutes` との差は、ほかの Team の割り当てに viewer から見えないこの Team の割り当てを加えた合計として「ほかの Team・非公開」に出します。影響の行から仮の assignment の確定・取消と、休暇と重なる assignment の担当変更ができます。Team manager には確定済みの assignment も並び、仮に戻す・取消・担当変更ができます。休暇の申請・承認はなく、メンバーのカレンダーの休暇がキャパシティから引かれます（下の「Calendar time off」）。カレンダーの読み取りは後続の PR で入るため、それまではカレンダーに入れた休暇は引かれません。折りたたんだ編集欄では、稼働プロファイル、resource request、assignment の作成と what-if preview を実行できます。resource request の一覧では、status と request ID を確認し、request を編集・取消できます。担当変更は元の期間を保ったまま assignment を別のメンバーへ移します。
+Team member 画面は 6 週間の weekly snapshot を読み、先に休暇と仮の assignment の影響（超過する週）、次にメンバー × 週の負荷、最後に role ごとの不足（role 付き resource request の未割り当て分と同じ role のメンバーの空き時間の差）を出します。計算は Web の `web/src/workload/model/teamCapacity.ts` で、`workspaceAllocatedMinutes` との差は、ほかの Team の割り当てに viewer から見えないこの Team の割り当てを加えた合計として「ほかの Team・非公開」に出します。影響の行から仮の assignment の確定・取消と、休暇と重なる assignment の担当変更ができます。Team manager には確定済みの assignment も並び、仮に戻す・取消・担当変更ができます。休暇の申請・承認はなく、メンバーのカレンダーの休暇がキャパシティから引かれます（下の「Calendar time off」）。折りたたんだ編集欄では、稼働プロファイル、resource request、assignment の作成と what-if preview を実行できます。resource request の一覧では、status と request ID を確認し、request を編集・取消できます。担当変更は元の期間を保ったまま assignment を別のメンバーへ移します。
 
 ## Visibility
 
@@ -77,6 +77,7 @@ Changing an assignment still happens in its own Team. Assigning a member of anot
 - `PUT /api/teams/:teamId/workload/profiles/:memberId`
 - `GET /api/me/calendar-time-off`（本人のカレンダーの接続状態と、休暇として読み取った予定。件名つき）
 - `PATCH /api/me/calendar-time-off/entries/:entryId`（`excluded`、`expectedRevision`。誤って拾った予定を除外する、または戻す）
+- `POST /api/me/calendar-time-off/refresh`（本人のカレンダーを今すぐ読み直して、`GET` と同じ形を返す。読み取りに成功してから 1 分以内は `429 CalendarTimeOffRefreshTooSoon`）
 - `GET /api/me/availability-outlook?weekStart=YYYY-MM-DD`（週報の「来週の稼働の見通し」。省略時は来週）
 - `POST /api/teams/:teamId/workload/requests`
 - `PATCH /api/teams/:teamId/workload/requests/:requestId`
@@ -88,15 +89,20 @@ Capacity planning state は Workspace / Team ごとに DynamoDB の一つの rec
 
 ## Calendar time off
 
-この節の保存と計算はできていますが、カレンダーから予定を読み取る部分は後続の PR で入ります。読み取りが入るまでは record が空なので、キャパシティから休暇は引かれません。
-
 休暇はメンバー単位に、capacity planning table の Workspace partition の `TIME_OFF#MEMBER#<memberId>` に 1 件の record で持ちます（[ADR 0135](adr/0135-calendar-time-off-replaces-approval.md)）。record はカレンダーごとに読み取った予定（終日はローカル日付の範囲、時刻つきは開始・終了の instant、件名、休暇と判断した理由）、本人が除外した予定の id、カレンダーごとの接続状態と最後に読み取った時刻を持ち、revision で CAS します。
 
 - 休暇とみなすのは、カレンダーで「不在」（Outlook の `showAs = oof`、Google の `eventType = outOfOffice`）の予定と、件名に「休暇」「休み」「有休」を含む予定です。
-- カレンダーを読み直すとそのカレンダーの予定を丸ごと置き換え、消えた予定の除外も消します。読み取りに失敗したときは前の予定を残して状態だけ変えます。2 つのカレンダーで合わせて 300 件を超える読み取りは失敗として扱い、保存済みの予定を残します。形の壊れた record は `500 CalendarTimeOffCorrupt` で断ります。
+- カレンダーを読み直すとそのカレンダーの予定を丸ごと置き換え、消えた予定の除外も消します。読み取りに失敗したときは前の予定を残して状態だけ変えます。secret が一時的に読めないときは、そのカレンダーの予定も状態も変えません。2 つのカレンダーで合わせて 300 件を超える読み取りは失敗として扱い、保存済みの予定を残します。形の壊れた record は `500 CalendarTimeOffCorrupt` で断ります。
 - 時刻つきの予定が重なるときは、重なった時間を 1 回だけ引きます。
 - 休暇の予定はメンバー単位で、どの Team の計算にも同じ予定を使います。引く分は各 Team の profile の勤務時間と、1 日の勤務時間を超えない上限に従うので、Team によって違うことがあります。Workspace の合計は日ごとに各 profile の空き時間の最小値を使います。
 - 時刻つきの予定はメンバーの時間帯の 1 日（0 時から翌 0 時）と重なる分を引きます。夏時間で 0 時がない日は、その日の最初の時刻から数えます。
+- Outlook は組織で 1 回接続します。運用担当が Microsoft Entra に app を登録し（application 権限 `Calendars.ReadBasic.All` と `User.ReadBasic.All`、管理者の同意）、Secrets Manager の `mukuroji/outlook-calendar` に `tenantId`・`clientId`・`clientSecret`・`workspaceId` を保存します。client credentials で token を取り、メンバーの Workspace のメールアドレスで `GET /users/{address}/calendarView` を読みます（`Prefer: outlook.timezone="UTC"`）。Graph はここで UPN を受け付けるので、404 のときは 1 回だけ `GET /users?$filter=mail eq '<address>'` で利用者の id を引いて読み直します。1 人に決まらなければ `failed`、一覧を断られたら `needs-reauth` です。secret がない間は何も読みません。
+- 読む範囲は今日（UTC）の 35 日前から 119 日後までです。scheduled-jobs Lambda の `calendar-time-off-refresh` が 3 時間ごとに、secret の Workspace の有効なメンバーを、最後に読んだ時刻が古い順に読みます。1 回の実行は 12 分までで、残ったメンバーは次の実行で先に読みます。Workspace が閉鎖中・閉鎖済みなら読みません（メンバーごとに確かめます）。実行中に無効化・期限切れになったメンバーは、カレンダーごとの読み取りの前と保存の前に確かめ直し、読まず・保存しません。本人は `POST /api/me/calendar-time-off/refresh` で今すぐ読めます。
+- Microsoft が app を断ったとき（token の 400・401、Graph の 401・403）は `needs-reauth`、それ以外の失敗は `failed` にします。予定の id は provider の id を calendar ごとに SHA-256 で 32 文字にしたものです。
+- Outlook の終日の予定は UTC で返るので、予定の `originalStartTimeZone`（IANA 名、または UTC+12 を超える Windows の時間帯名）でその時間帯の日付に戻します。時間帯がわからないときは境界を最も近い UTC の 0 時に丸めます（UTC-11:59〜UTC+12:00 の時間帯で正しく、UTC+13・+14 では 1 日早くなります）。
+- 読み取りは 1 人 20 ページまでです（1 ページ最大 100 件なので 2,000 件が目安ですが、Graph が 100 件未満でページを分けると、それより少なくても届きます）。20 ページを読んでも次のページが残る場合は `failed` にして前の予定を残します。今すぐ読み直す API は API Lambda の 20 秒の上限に収めるため、Secrets Manager と Microsoft への呼び出しを合わせて 12 秒で打ち切ります。Microsoft への呼び出しが期限を超えたら `failed` にし、Secrets Manager の読み取りが期限を超えたら（secret が読めないときと同じく）何も記録せず前の状態を残します。
+- 読み取りはカレンダーごとに始めた時刻を保存し、それより前に始まった読み取り（定期と今すぐが重なったときの遅い方）は保存しません。
+- 定期の読み取りで全員の読み取りに失敗したとき（secret の期限切れ、同意の取り消しなど）は job を失敗にして `ScheduledJobsDlq` の alarm に載せます。一部のメンバーだけの失敗はログに件数を出し、本人の接続状態に残します。
 - 来週の稼働の見通しは、日ごとに Team の profile の最小の勤務時間から休暇を引きます。profile がないメンバーは Workspace の稼働曜日ごとに 1 日 8 時間を使います。
 
 ## Audit and notifications
