@@ -4937,7 +4937,7 @@ export function registerWorkItemsRoutes(routeApp: Hono): void {
           )
         : undefined
       if (replayed) {
-        requireCreatedWorkItemReadable(principal, context, replayed.issue.assignedProjectId)
+        await requireCreatedWorkItemReadable(principal, teamId, replayed.issue.assignedProjectId)
         return c.json(await hydrateCreateTeamIssueResponse(replayed, principal.directoryId), 201)
       }
       const normalizedBody = normalizeTeamIssueInput(
@@ -5006,13 +5006,12 @@ export function registerWorkItemsRoutes(routeApp: Hono): void {
         createApiMutationContext(c, principal, { teamId, ...configuredBody }),
       )
       // A retry with the same Idempotency-Key returns the Work Item as stored now, which may have
-      // moved to a Project the member can no longer read since it was created.
-      // A new Work Item holds only what this request wrote, so a write-only Enterprise role still
-      // gets it back. A concurrent same-key send can instead get the stored row back from the
-      // adapter; once anyone changed that row its revision is past 1, and it needs the read the
-      // detail GET requires.
-      if (created.issue.revision > 1) {
-        requireCreatedWorkItemReadable(principal, context, created.issue.assignedProjectId)
+      // moved to a Project the member can no longer read since it was created, or gained
+      // relations that do not change its revision. A concurrent same-key send gets that stored
+      // row back from the adapter and needs the read the detail GET requires. A new Work Item
+      // holds only what this request wrote, so a write-only Enterprise role still gets it back.
+      if (created.idempotentReplay) {
+        await requireCreatedWorkItemReadable(principal, teamId, created.issue.assignedProjectId)
       } else {
         requireAssignedProjectPermission(principal, context, created.issue.assignedProjectId, 'viewer')
       }
@@ -6419,6 +6418,33 @@ type WebWorkItemCreateIdentity = {
 }
 
 /**
+ * Requires that the creator may read a Work Item a retry returns, as the detail GET does.
+ *
+ * A create route is authorized with `work-items.write`, which under Enterprise roles can grant
+ * Project membership without `work-items.read`, and its Team context lists only the Projects
+ * the creator may write. A retry returns the stored row as it is now, possibly in another
+ * Project, so it is checked against a context built from the creator's read permission.
+ *
+ * @param principal - Creator, as authorized for the create route.
+ * @param teamId - Team that owns the Work Item.
+ * @param assignedProjectId - Project the Work Item is assigned to now, if any.
+ * @returns Nothing once the creator may read the Work Item.
+ * @throws ProjectDataError 403 when the creator may not read the Work Item.
+ */
+async function requireCreatedWorkItemReadable(
+  principal: WorkspacePrincipal,
+  teamId: string,
+  assignedProjectId: string | undefined,
+) {
+  const readPrincipal = await createWorkItemScheduleScopedPrincipal(principal, 'viewer')
+  const readContext = await requireTeamPermission(readPrincipal, teamId, 'viewer')
+  requireAssignedProjectPermission(readPrincipal, readContext, assignedProjectId, 'viewer')
+  if (!createProjectReadCheck(readPrincipal, readContext)(assignedProjectId)) {
+    throw new ProjectDataError(403, 'ProjectAccessDenied', 'Work Item read access is denied.')
+  }
+}
+
+/**
  * Derives the Work Item ID and request digest of a create retried with the same Idempotency-Key.
  *
  * A retry after a lost response then finds the Work Item the first request created and
@@ -6431,29 +6457,6 @@ type WebWorkItemCreateIdentity = {
  * @param input - Public create fields as the client sent them.
  * @returns The identity, or undefined when the request has no Idempotency-Key.
  */
-/**
- * Requires that the creator may read a Work Item a retry returns, as the detail GET does.
- *
- * A create route is authorized with `work-items.write`, which under Enterprise roles can grant
- * Project membership without `work-items.read`; a retry returns the stored row as it is now, so
- * it needs the read permission the detail GET requires, not only the Project viewer role.
- *
- * @param principal - Creator.
- * @param context - Creator's Team context.
- * @param assignedProjectId - Project the Work Item is assigned to now, if any.
- * @throws ProjectDataError 403 when the creator may not read the Work Item.
- */
-function requireCreatedWorkItemReadable(
-  principal: WorkspacePrincipal,
-  context: TeamPermissionContext,
-  assignedProjectId: string | undefined,
-) {
-  requireAssignedProjectPermission(principal, context, assignedProjectId, 'viewer')
-  if (!createProjectReadCheck(principal, context)(assignedProjectId)) {
-    throw new ProjectDataError(403, 'ProjectAccessDenied', 'Work Item read access is denied.')
-  }
-}
-
 function createWebWorkItemCreateIdentity(
   workspaceId: string,
   actorUserId: string,

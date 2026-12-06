@@ -1813,7 +1813,7 @@ test('DynamoDB Work Item creation commits a deterministic Triage acceptance cont
     id: `triage-${'a'.repeat(48)}`,
     sourceTriageEntryId: entryId,
   })
-  expect(replay).toEqual(response)
+  expect(replay).toEqual({ ...response, idempotentReplay: true })
   const transaction = sentCommands.find((command) =>
     command.name === 'TransactWriteCommand'
   )
@@ -4885,7 +4885,7 @@ test('DynamoDB Work Item creation replays a committed deterministic create after
   const created = await client.createTeamIssue('workspace-1', 'core-team', input, 'demo@example.com')
   const replay = await client.createTeamIssue('workspace-1', 'core-team', input, 'demo@example.com')
 
-  expect(replay).toEqual(created)
+  expect(replay).toEqual({ ...created, idempotentReplay: true })
 })
 
 /**

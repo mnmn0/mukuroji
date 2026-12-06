@@ -2019,7 +2019,9 @@ test('returns a replayed Work Item only to a creator whose Enterprise role can r
     if (path === 'concurrent') {
       // The early lookup missed; the adapter's create then replays the row a concurrent send stored.
       const base = getTestAppDependencies().workItems.teamIssues
-      setTestAppDependencies({ teamIssues: createTeamIssuesFake({ ...base, async createTeamIssue() { return stored } }) })
+      // A relation added since does not change the revision, so only the replay flag tells.
+      const replayed = { issue: created.issue, idempotentReplay: true }
+      setTestAppDependencies({ teamIssues: createTeamIssuesFake({ ...base, async createTeamIssue() { return replayed } }) })
     }
     const identity = new InMemoryEnterpriseIdentityClient()
     const readIdentity = identity.getSnapshot.bind(identity)
@@ -2067,6 +2069,78 @@ test('returns a replayed Work Item only to a creator whose Enterprise role can r
     // A Work Item this send created holds only what it wrote, so a write-only role gets it back.
     { path: 'new', permissions: ['work-items.write'], status: 201, creates: 1 },
   ])
+})
+
+test('checks a replay against the Projects the creator may read, not only those it may write', async () => {
+  const statuses: Record<string, number> = {}
+  const teamProjects = [
+    { id: 'refero', name: 'Refero', tone: 'blue' },
+    { id: 'archive', name: 'Archive', tone: 'green' },
+    { id: 'other', name: 'Other', tone: 'yellow' },
+  ] as const
+  const body = JSON.stringify({
+    assignedProjectId: 'refero',
+    assigneeUserId: 'sato@example.com',
+    priority: 'medium',
+    schedule: createDefaultDueDateWorkItemSchedule('2026-06-20'),
+    title: 'Moved since it was created',
+    workflowStatusId: 'todo',
+  })
+  for (const readProjectId of ['archive', 'other']) {
+    configureFakeProjectClients(true, { teamProjects: [...teamProjects] })
+    const created = await getTestAppDependencies().workItems.teamIssues.createTeamIssue(
+      'user#demo@example.com',
+      'core-team',
+      JSON.parse(body),
+      'demo@example.com',
+    )
+    // The Work Item was created in refero and has since moved to archive.
+    configureFakeProjectClients(true, {
+      teamProjects: [...teamProjects],
+      idempotentCreateReplay: () => ({ issue: { ...created.issue, assignedProjectId: 'archive', revision: 2 } }),
+    })
+    const identity = new InMemoryEnterpriseIdentityClient()
+    const readIdentity = identity.getSnapshot.bind(identity)
+    identity.getSnapshot = async (workspaceId) => ({
+      ...await readIdentity(workspaceId),
+      customRoles: (['write', 'read'] as const).map((kind) => ({
+        workspaceId,
+        roleId: `custom:work-item-${kind}`,
+        name: `Work Item ${kind}`,
+        permissions: [kind === 'write' ? 'work-items.write' : 'work-items.read'],
+        guestAssignable: false,
+        revision: 1,
+        createdAt: '2026-06-01T00:00:00.000Z',
+        updatedAt: '2026-06-01T00:00:00.000Z',
+      })),
+      roleAssignments: [
+        { kind: 'write', projectId: 'refero' },
+        { kind: 'read', projectId: readProjectId },
+      ].map(({ kind, projectId }) => ({
+        workspaceId,
+        assignmentId: `demo-${kind}`,
+        principalKind: 'member' as const,
+        principalId: 'demo@example.com',
+        roleId: `custom:work-item-${kind}`,
+        scope: { workspaceId, kind: 'project' as const, targetId: projectId, parentTeamId: 'core-team' },
+        source: 'direct' as const,
+      })),
+    })
+    setTestAppDependencies({ enterpriseIdentity: identity })
+
+    const response = await app.request('/api/teams/core-team/issues', {
+      method: 'POST',
+      headers: {
+        Authorization: 'Bearer test-token',
+        'Content-Type': 'application/json',
+        'Idempotency-Key': 'moved-replay-key',
+      },
+      body,
+    })
+    statuses[readProjectId] = response.status
+  }
+
+  expect(statuses).toEqual({ archive: 201, other: 403 })
 })
 
 test('does not return a replayed Work Item that has moved to a Project the member cannot read', async () => {

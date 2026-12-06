@@ -1517,6 +1517,15 @@ export type CreateSourceRequesterCompletionTransactionItemsInput = {
   correlationId?: string
 }
 
+/** Result of creating a Work Item, telling whether it was stored by an earlier send. */
+export type CreateTeamIssueResult = CreateTeamIssueResponse & {
+  /**
+   * True when a concurrent send with the same idempotency key stored the Work Item first and
+   * this create returned that stored row instead of writing one.
+   */
+  idempotentReplay?: boolean
+}
+
 export type TeamIssuesClient = {
   /** Prepares de-identified duplicate-source context for an atomic Triage merge.
    *
@@ -1712,7 +1721,7 @@ export type TeamIssuesClient = {
     auditContext?: MutationAuditContext,
     requestConversion?: RequestConversionTransactionInput,
     triageAcceptance?: TriageAcceptanceTransactionInput,
-  ): Promise<CreateTeamIssueResponse>
+  ): Promise<CreateTeamIssueResult>
   /**
    * DynamoDB の team issue を更新します。
    */
@@ -3134,7 +3143,7 @@ export class DynamoDbTeamIssuesClient {
             idempotentIssueId,
             idempotentRequestDigest,
           )
-          if (replayed) return replayed
+          if (replayed) return { ...replayed, idempotentReplay: true }
         }
         if (sourceRequestId) {
           const existingSourceIssue = await this.findTeamIssueItem(
