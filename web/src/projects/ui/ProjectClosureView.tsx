@@ -9,7 +9,7 @@ import {
   type ProjectRetrospectiveEvidence,
   type ProjectRetrospectiveLessonKind,
 } from '@mukuroji/contracts'
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Link } from 'react-router'
 import type { MessageKey } from '../../shared/i18n/i18n'
 import type { RetrospectiveForm, RetrospectiveFormLesson } from '../model/projectRetrospectiveForm'
@@ -149,6 +149,12 @@ export function ProjectClosureView(props: ProjectClosureViewProps) {
   const disabled = !canEdit || isBusy
   // Closing asks once more before the Project stops taking new Work Items.
   const [isConfirmingClose, setIsConfirmingClose] = useState(false)
+  const closeButtonRef = useRef<HTMLButtonElement>(null)
+  const closeCancelRef = useRef<HTMLButtonElement>(null)
+  // The confirmation takes the focus when it opens, so a keyboard or screen reader user meets it.
+  useEffect(() => {
+    if (isConfirmingClose) closeCancelRef.current?.focus()
+  }, [isConfirmingClose])
   /**
    * Replaces or removes one lesson of the form.
    *
@@ -508,6 +514,7 @@ export function ProjectClosureView(props: ProjectClosureViewProps) {
                 className="workbench-button-primary min-h-11 px-4 disabled:opacity-50 max-[980px]:col-span-2"
                 data-testid="project-closure-close"
                 disabled={disabled || props.isDirty}
+                ref={closeButtonRef}
                 type="button"
                 onClick={() => setIsConfirmingClose(true)}
               >
@@ -542,8 +549,13 @@ export function ProjectClosureView(props: ProjectClosureViewProps) {
                 <button
                   className="workbench-button-secondary min-h-11 px-4"
                   data-testid="project-closure-close-cancel"
+                  ref={closeCancelRef}
                   type="button"
-                  onClick={() => setIsConfirmingClose(false)}
+                  onClick={() => {
+                    setIsConfirmingClose(false)
+                    // The focus goes back to the button that opened the confirmation.
+                    closeButtonRef.current?.focus()
+                  }}
                 >
                   {t('projects.closure.closeCancel')}
                 </button>

@@ -9447,8 +9447,11 @@ test.describe('authenticated task page', () => {
     // Closing asks once more; cancelling sends nothing.
     await page.getByTestId('project-closure-close').click()
     await expect(page.getByTestId('project-closure-close-confirmation')).toContainText('プロジェクトを終結しますか？')
+    // The confirmation takes the focus, and cancelling gives it back to the button that opened it.
+    await expect(page.getByTestId('project-closure-close-cancel')).toBeFocused()
     await page.getByTestId('project-closure-close-cancel').click()
     await expect(page.getByTestId('project-closure-close-confirmation')).toHaveCount(0)
+    await expect(page.getByTestId('project-closure-close')).toBeFocused()
     expect(lifecycleTransitions).toEqual([{ expectedRevision: 0, state: 'on-hold' }])
     await page.getByTestId('project-closure-close').click()
     await page.getByTestId('project-closure-close-confirm').click()
@@ -9782,11 +9785,14 @@ test.describe('authenticated task page', () => {
         window.dispatchEvent(new PopStateEvent('popstate'))
       })
       await expect(page).toHaveURL(/\/projects\/refero\/overview/u)
+      // The closure screen is gone, so its unsaved lesson is gone too.
+      await expect(page.getByTestId('project-closure')).toHaveCount(0)
       await page.goBack()
       await expect(page.getByTestId('project-closure')).toBeVisible()
       // Reads still fail (the overview may read the risk log too), so the earlier read stays withheld.
       await expect(draft).toBeDisabled()
-      // The lesson in progress is still on the screen.
+      await expect(page.getByTestId('project-closure-lesson')).toHaveCount(0)
+      await page.getByTestId('project-closure-add-change').click()
       await expect(evidence).toContainText(otherLabel)
       await expect(evidence).not.toContainText(label)
 

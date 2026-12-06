@@ -387,6 +387,9 @@ async function readRetrospectiveResponse(response: Response): Promise<{
   if (body.retrospective === null) return { retrospective: null, viewer: { canEdit: body.viewer.canEdit } }
   const retrospective = parseProjectRetrospective(body.retrospective)
   if (!retrospective) throw new Error('The response holds an invalid retrospective.')
+  // Parsing trims text, so the body must already equal its parsed form: a response the API failed
+  // to normalize is caught here.
+  expect(body.retrospective).toEqual(retrospective)
   return { retrospective, viewer: { canEdit: body.viewer.canEdit } }
 }
 
