@@ -319,7 +319,9 @@ export class MicrosoftGraphOutlookCalendarReader implements CalendarTimeOffSourc
     const body: unknown = await response.json().catch(() => undefined)
     const users = isRecord(body) && Array.isArray(body.value) ? body.value : []
     const [user] = users
-    if (users.length !== 1 || !isRecord(user) || typeof user.id !== 'string' || !user.id) {
+    // A next page means more users may share the address, so it is not a single match either.
+    const morePages = isRecord(body) && body['@odata.nextLink'] !== undefined
+    if (morePages || users.length !== 1 || !isRecord(user) || typeof user.id !== 'string' || !user.id) {
       throw new OutlookReadError('failed', 'No single Microsoft Entra user has the member\'s mail address.')
     }
     return user.id
