@@ -172,6 +172,7 @@ export const projectsMessages = {
   'projects.list.quickAccessTitle': 'クイックアクセスのプロジェクト',
   'projects.list.showAll': 'すべてのプロジェクトを表示',
   'projects.list.tooLargeTeams': '{teams} は集計の上限に達したため、進捗・遅れ・予算を出せません。',
+  'projects.list.budgetOtherCurrency': '他通貨のコストは含みません',
   'projects.list.noMatch': '条件に合うプロジェクトはありません。',
   'projects.list.empty': 'プロジェクトはまだありません。',
   'projects.list.group.attention': '要注意',

@@ -278,6 +278,7 @@ function ProjectListItem({ locale, onArchive, row, t }: ProjectListItemProps) {
           label={t('projects.list.metric.budget')}
           strong={crosses('budget')}
           value={row.budgetPercent === undefined ? '—' : `${row.budgetPercent}%`}
+          {...(row.budgetHasOtherCurrencyCost ? { note: t('projects.list.budgetOtherCurrency') } : {})}
         />
         <Metric
           label={t('projects.list.metric.update')}
@@ -307,6 +308,8 @@ type MetricProps = {
   value: string
   /** Whether the value crosses a threshold. */
   strong?: boolean
+  /** Short caveat shown under the value, when the value leaves something out. */
+  note?: string
 }
 
 /**
@@ -315,13 +318,14 @@ type MetricProps = {
  * @param props - Label and value.
  * @returns A description list entry.
  */
-function Metric({ label, strong = false, value }: MetricProps) {
+function Metric({ label, note, strong = false, value }: MetricProps) {
   return (
     <div className="min-w-0">
       <dt className="text-[var(--workbench-muted)]">{label}</dt>
       <dd className={`mt-0.5 tabular-nums ${strong ? 'font-bold text-[var(--workbench-danger)]' : 'font-semibold text-[var(--workbench-text)]'}`}>
         {value}
       </dd>
+      {note ? <dd className="mt-0.5 text-[var(--workbench-warning)]">{note}</dd> : null}
     </div>
   )
 }

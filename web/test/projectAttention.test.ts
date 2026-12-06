@@ -157,6 +157,13 @@ describe('createProjectListRows', () => {
     expect(rows.every((row) => row.updateUnknown === undefined)).toBe(true)
   })
 
+  test('carries the flag that costs in another currency were left out of the budget', () => {
+    const [row] = createProjectListRows([portfolioRow('a', { budgetConsumption: 0 }, {
+      budget: { amountMinor: 1_000, currency: 'JPY', actualCostMinor: 0, hasOtherCurrencyCost: true },
+    })], [])
+    expect(row).toMatchObject({ budgetPercent: 0, budgetHasOtherCurrencyCost: true })
+  })
+
   test('shows a guest row without metrics and with an unknown update, since Planning is denied too', () => {
     const [row] = createProjectListRows([guestRow('guest')], undefined)
     expect(row).toMatchObject({ projectId: 'guest', updateUnknown: true, reasons: [], group: 'running' })

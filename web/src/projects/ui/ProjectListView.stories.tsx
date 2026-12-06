@@ -208,6 +208,15 @@ export const UpdatesUnknown: Story = {
   args: { rows: rows.filter((row) => row.latestUpdateAt === undefined).map((row) => ({ ...row, updateUnknown: true })) },
 }
 
+/** Costs in another currency were left out of a budget, so the budget cell says so. */
+export const BudgetOtherCurrency: Story = {
+  args: { rows: rows.map((row) => (row.budgetPercent === undefined ? row : { ...row, budgetHasOtherCurrencyCost: true })) },
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement)
+    await expect(canvas.getAllByText('他通貨のコストは含みません').length).toBeGreaterThan(0)
+  },
+}
+
 /** The filter text matches no Project. */
 export const NoMatch: Story = {
   args: { query: '存在しない' },

@@ -174,6 +174,7 @@ export const projectsMessages = {
   'projects.list.quickAccessTitle': 'Quick access projects',
   'projects.list.showAll': 'Show all projects',
   'projects.list.tooLargeTeams': '{teams} reached a read limit, so progress, delay, and budget are not shown.',
+  'projects.list.budgetOtherCurrency': 'Costs in other currencies are not included',
   'projects.list.noMatch': 'No projects match.',
   'projects.list.empty': 'There are no projects yet.',
   'projects.list.group.attention': 'Needs attention',

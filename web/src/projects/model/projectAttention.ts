@@ -94,6 +94,8 @@ export type ProjectListRow = {
   delayDays?: number
   /** Budget consumed so far, in percent; absent when hidden from the reader or unset. */
   budgetPercent?: number
+  /** Whether costs recorded in another currency were left out of the budget consumption. */
+  budgetHasOtherCurrencyCost?: boolean
   /** Freshness of the latest update. */
   updateState: PlanningUpdateState
   /** Whether updates could not be read yet, so a missing date means unknown rather than none. */
@@ -181,6 +183,7 @@ export function createProjectListRows(
       ...(row.countProgress === undefined ? {} : { progress: row.countProgress }),
       ...(delay === undefined || delay <= 0 ? {} : { delayDays: delay }),
       ...(row.budgetConsumption === undefined ? {} : { budgetPercent: row.budgetConsumption }),
+      ...(row.metrics?.budget?.hasOtherCurrencyCost ? { budgetHasOtherCurrencyCost: true } : {}),
       updateState,
       ...(updateTargets === undefined ? { updateUnknown: true } : {}),
       ...(target?.latestUpdate ? { latestUpdateAt: target.latestUpdate.createdAt } : {}),
