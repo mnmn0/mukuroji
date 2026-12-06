@@ -32,6 +32,11 @@ export type CalendarTimeOffRefreshRunPorts = {
     /** When access ends, in ISO 8601. */
     accessExpiresAt?: string
   }>>
+  /**
+   * Reports whether a member still has access now: active and not past their expiry. Read again
+   * before each provider read and before each store, because access can end during the run.
+   */
+  isMemberActive(workspaceId: string, memberKey: string): Promise<boolean>
   /** Reads and stores members' calendars. */
   refresher: Pick<CalendarTimeOffRefresher, 'refreshMembers'>
   /** Reports whether the Workspace is active; a closing or closed Workspace is not read. */
@@ -49,8 +54,10 @@ export type CalendarTimeOffRefreshRunPorts = {
  * only while they are active (checked before each member, so a closure stops the run), and only
  * their active members, stalest first until the budget runs out. Each Workspace gets an equal
  * share of the budget that is left, so a large Workspace cannot use it all and leave another
- * unread; time a Workspace does not use goes to the ones after it. The run fails when every read
- * failed, so a broken registration reaches the DLQ alarm.
+ * unread; time a Workspace does not use goes to the ones after it. A member's access is checked
+ * again before each calendar read and before its result is stored, so a member deactivated or
+ * expired during the run is not read or stored. The run fails when every read failed, so a broken
+ * registration reaches the DLQ alarm.
  *
  * @param ports - Registrations, members, refresher, and clock.
  * @returns A run that reports how many calendars were read.
@@ -67,12 +74,15 @@ export function createCalendarTimeOffRefreshRun(ports: CalendarTimeOffRefreshRun
       const started = ports.now().getTime()
       // Whole milliseconds: the deadline becomes an AbortSignal timeout, which refuses fractions.
       const workspaceDeadline = started + Math.floor(Math.max(0, deadline - started) / (workspaceIds.length - index))
-      const members = (await ports.listMembers(workspaceId)).filter((member) =>
-        member.status === 'active' && !(member.accessExpiresAt && Date.parse(member.accessExpiresAt) <= now))
+      const members = (await ports.listMembers(workspaceId)).filter((member) => isActiveAt(member, now))
       const read = await ports.refresher.refreshMembers(
         workspaceId,
         members.map((member) => ({ memberId: member.memberKey, email: member.email })),
-        { deadline: workspaceDeadline, canContinue: async () => await ports.isWorkspaceActive(workspaceId) },
+        {
+          deadline: workspaceDeadline,
+          canContinue: async () => await ports.isWorkspaceActive(workspaceId),
+          memberMayRead: async (member) => await ports.isMemberActive(workspaceId, member.memberId),
+        },
       )
       result.read += read.read
       result.failed += read.failed
@@ -89,6 +99,19 @@ export function createCalendarTimeOffRefreshRun(ports: CalendarTimeOffRefreshRun
     }
     return { read: result.read, failed: result.failed }
   }
+}
+
+/**
+ * Reports whether a member has access at a time.
+ *
+ * @param member - Access state and expiry of the member.
+ * @param member.status - Access state.
+ * @param member.accessExpiresAt - When access ends, in ISO 8601.
+ * @param at - Time in epoch milliseconds.
+ * @returns Whether the member is active and not past their expiry.
+ */
+function isActiveAt(member: { status: string, accessExpiresAt?: string | undefined }, at: number): boolean {
+  return member.status === 'active' && !(member.accessExpiresAt && Date.parse(member.accessExpiresAt) <= at)
 }
 
 /**
@@ -118,6 +141,11 @@ export function createProductionCalendarTimeOffRefreshRun(
     outlookConfig,
     googleConfig: google.config,
     listMembers: async (workspaceId) => await workspaceAccess.listMembers(workspaceId),
+    isMemberActive: async (workspaceId, memberKey) => {
+      // A strongly consistent read, so a deactivation just made is seen.
+      const member = await workspaceAccess.getMember(workspaceId, memberKey)
+      return member !== undefined && isActiveAt(member, Date.now())
+    },
     refresher: new CalendarTimeOffRefresher([new MicrosoftGraphOutlookCalendarReader(outlookConfig), new GoogleCalendarTimeOffReader(google)], timeOff),
     isWorkspaceActive: async (workspaceId) => {
       try {

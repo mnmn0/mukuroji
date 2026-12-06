@@ -29,6 +29,7 @@ describe('createCalendarTimeOffRefreshRun', () => {
         },
       },
       isWorkspaceActive: async () => true,
+      isMemberActive: async () => true,
       budgetMs: 1_000,
       now: () => new Date('2026-08-02T00:00:00.000Z'),
     })
@@ -44,6 +45,7 @@ describe('createCalendarTimeOffRefreshRun', () => {
       listMembers: async () => [{ memberKey: 'one@example.com', email: 'one@example.com', status: 'active' }],
       refresher: { refreshMembers: async () => ({ read: 0, failed: 1, deferred: 0 }) },
       isWorkspaceActive: async () => true,
+      isMemberActive: async () => true,
       budgetMs: 1_000,
       now: () => new Date(),
     })
@@ -59,6 +61,7 @@ describe('createCalendarTimeOffRefreshRun', () => {
       googleConfig: { read: async () => google },
       listMembers: async () => [{ memberKey: 'one', email: 'one@example.com', status: 'active' }],
       refresher: { refreshMembers: async (workspaceId, members) => { read.push(workspaceId); return { read: members.length, failed: 0, deferred: 0 } } },
+      isMemberActive: async () => true,
       isWorkspaceActive: async () => true,
       budgetMs: 1_000,
       now: () => new Date(),
@@ -70,6 +73,7 @@ describe('createCalendarTimeOffRefreshRun', () => {
       googleConfig: { read: async () => google },
       listMembers: async () => [{ memberKey: 'one', email: 'one@example.com', status: 'active' }],
       refresher: { refreshMembers: async (workspaceId, members) => { read.push(workspaceId); return { read: members.length, failed: 0, deferred: 0 } } },
+      isMemberActive: async () => true,
       isWorkspaceActive: async () => true,
       budgetMs: 1_000,
       now: () => new Date(),
@@ -94,6 +98,7 @@ describe('createCalendarTimeOffRefreshRun', () => {
           return { read: 1, failed: 0, deferred: 0 }
         },
       },
+      isMemberActive: async () => true,
       isWorkspaceActive: async () => true,
       budgetMs: 1_001,
       now: () => new Date(clock),
@@ -112,6 +117,7 @@ describe('createCalendarTimeOffRefreshRun', () => {
       listMembers: async () => { throw new Error('not expected') },
       refresher: { refreshMembers: async () => { throw new Error('not expected') } },
       isWorkspaceActive: async () => true,
+      isMemberActive: async () => true,
       budgetMs: 1_000,
       now: () => new Date(),
     })
@@ -126,10 +132,39 @@ describe('createCalendarTimeOffRefreshRun', () => {
       listMembers: async () => { throw new Error('not expected') },
       refresher: { refreshMembers: async () => { throw new Error('not expected') } },
       isWorkspaceActive: async () => false,
+      isMemberActive: async () => true,
       budgetMs: 1_000,
       now: () => new Date(),
     })
 
     expect(await run()).toEqual({ read: 0, failed: 0 })
+  })
+
+  test('passes a per-member access check that asks again for the member being read', async () => {
+    const asked: string[] = []
+    let memberMayRead: ((member: { memberId: string, email: string }) => Promise<boolean>) | undefined
+    const run = createCalendarTimeOffRefreshRun({
+      outlookConfig: { read: async () => config },
+      googleConfig: { read: async () => undefined },
+      listMembers: async () => [{ memberKey: 'one@example.com', email: 'one@example.com', status: 'active' }],
+      isMemberActive: async (workspaceId, memberKey) => {
+        asked.push(`${workspaceId} ${memberKey}`)
+        return false
+      },
+      refresher: {
+        refreshMembers: async (_workspaceId, members, options) => {
+          memberMayRead = options?.memberMayRead
+          return { read: members.length, failed: 0, deferred: 0 }
+        },
+      },
+      isWorkspaceActive: async () => true,
+      budgetMs: 1_000,
+      now: () => new Date('2026-08-02T00:00:00.000Z'),
+    })
+
+    await run()
+
+    expect(await memberMayRead?.({ memberId: 'one@example.com', email: 'one@example.com' })).toBe(false)
+    expect(asked).toEqual(['workspace-1 one@example.com'])
   })
 })
