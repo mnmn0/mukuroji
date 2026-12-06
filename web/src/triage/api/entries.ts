@@ -1,6 +1,5 @@
 import type {
   CreateManualTriageEntryInput,
-  TriageBulkActionInput,
   TriageActionInput,
   TriageEntryListInput,
   UpdateTriageConfigurationInput,
@@ -10,7 +9,6 @@ import {
   type MutationRequestContext,
 } from '../../shared/api/mutationHeaders'
 import {
-  readTriageBulkActionResult,
   readTriageConfiguration,
   readTriageEntry,
   readTriageEntryPage,
@@ -134,31 +132,6 @@ export function applyTriageEntryAction(
 }
 
 /**
- * Applies one explicit action to multiple revision-fenced entries.
- *
- * @param teamId - Team whose queue owns every selected entry.
- * @param input - Selected entries and bulk transition parameters.
- * @param accessToken - Access token used by the triage API.
- * @param context - Idempotency and correlation context retained across retries.
- * @returns Per-entry bulk transition results.
- */
-export function applyTriageBulkAction(
-  teamId: string,
-  input: TriageBulkActionInput,
-  accessToken: string,
-  context: MutationRequestContext,
-) {
-  return requestJson(
-    `${triageTeamPath(teamId)}/triage-entries/bulk-actions`,
-    {
-      accessToken,
-      init: createMutationInit(input, context),
-    },
-    readTriageBulkActionResult,
-  )
-}
-
-/**
  * Hands off caller-provided content to a Team triage queue as a new entry.
  *
  * The server derives the owner, SLA, and retention from the Team configuration, so those
@@ -266,7 +239,6 @@ function createMutationInit(
   input:
     | CreateManualTriageEntryInput
     | TriageActionInput
-    | TriageBulkActionInput
     | UpdateTriageConfigurationInput,
   context: MutationRequestContext,
 ): RequestInit {

@@ -1,13 +1,13 @@
 import type { TriageEntryCapabilities } from '@mukuroji/contracts'
+import {
+  isTriageDecisionAvailable,
+  TRIAGE_DECISIONS,
+  triageDecisionShortcuts,
+  type TriageDecision,
+} from './decisions'
 
-/** Action form that may be opened by a keyboard shortcut. */
-export type TriageActionMode =
-  | 'assign'
-  | 'accept'
-  | 'duplicate'
-  | 'decline'
-  | 'request-information'
-  | 'snooze'
+/** Action form opened in the detail pane: one of the four decisions, or a routing change. */
+export type TriageActionMode = TriageDecision | 'assign'
 
 /**
  * Resolves the next queue row index for supported navigation keys.
@@ -31,7 +31,7 @@ export function resolveTriageNavigationIndex(
 }
 
 /**
- * Resolves a non-destructive action-form shortcut allowed by server capabilities.
+ * Resolves a decision-form shortcut allowed by server capabilities.
  *
  * @param key - Browser keyboard event key.
  * @param target - Event target used to suppress shortcuts while editing.
@@ -42,21 +42,12 @@ export function resolveTriageActionShortcut(
   key: string,
   target: EventTarget | null,
   capabilities: TriageEntryCapabilities,
-): TriageActionMode | undefined {
+): TriageDecision | undefined {
   if (isEditableKeyboardTarget(target)) return undefined
-  const normalizedKey = key.toLocaleLowerCase()
-  if (normalizedKey === 'a' && (capabilities.canAcceptCreate || capabilities.canAcceptLink)) {
-    return 'accept'
-  }
-  if (normalizedKey === 'd' && capabilities.canMarkDuplicate) return 'duplicate'
-  if (normalizedKey === 'x' && capabilities.canDecline) return 'decline'
-  if (
-    normalizedKey === 'i' &&
-    capabilities.canRequestInformation &&
-    capabilities.canReply
-  ) return 'request-information'
-  if (normalizedKey === 's' && capabilities.canSnooze) return 'snooze'
-  return undefined
+  const normalizedKey = key.toUpperCase()
+  return TRIAGE_DECISIONS.find((decision) =>
+    triageDecisionShortcuts[decision] === normalizedKey &&
+    isTriageDecisionAvailable(decision, capabilities))
 }
 
 /**
