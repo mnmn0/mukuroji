@@ -133,6 +133,15 @@ describe('createProjectListRows', () => {
     expect(rows.every((row) => row.updateUnknown === undefined)).toBe(true)
   })
 
+  test('shows a guest row without metrics and with an unknown update, since Planning is denied too', () => {
+    const { metrics: _metrics, countProgress: _progress, ...guestRow } = portfolioRow('guest', { health: 'unknown' })
+    const [row] = createProjectListRows([guestRow], undefined)
+    expect(row).toMatchObject({ projectId: 'guest', updateUnknown: true, reasons: [], group: 'running' })
+    expect(row?.progress).toBeUndefined()
+    expect(row?.delayDays).toBeUndefined()
+    expect(row?.budgetPercent).toBeUndefined()
+  })
+
   test('marks the update unknown while updates are not read', () => {
     const [row] = createProjectListRows([portfolioRow('a')], undefined)
     expect(row).toMatchObject({ updateUnknown: true, updateState: 'not-configured' })

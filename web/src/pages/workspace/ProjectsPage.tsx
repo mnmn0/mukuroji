@@ -51,11 +51,11 @@ export function ProjectsPage() {
   )
   const { isProjectQuickAccess } = workspace
   const rows = useMemo(() => {
-    const listRows = createProjectListRows(model.rows, planning.data?.updateTargets ?? (planningDenied ? [] : undefined))
+    const listRows = createProjectListRows(model.rows, planning.data?.updateTargets)
     return quickAccessOnly
       ? listRows.filter((row) => isProjectQuickAccess({ teamId: row.teamId, projectId: row.projectId }))
       : listRows
-  }, [isProjectQuickAccess, model.rows, planning.data?.updateTargets, planningDenied, quickAccessOnly])
+  }, [isProjectQuickAccess, model.rows, planning.data?.updateTargets, quickAccessOnly])
   const title = routeTeamId
     ? t('projects.directory.teamTitle').replace('{team}', teams[0]?.name ?? t('workspace.team.missing'))
     : t(quickAccessOnly ? 'projects.list.quickAccessTitle' : 'projects.list.title')
