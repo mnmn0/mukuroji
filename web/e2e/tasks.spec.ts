@@ -41,6 +41,8 @@ import {
   type WorkItemScheduleImpact,
   type WorkItemScheduleOperation,
   type CanonicalWorkItem,
+  parseProjectRetrospectiveInput,
+  type SaveProjectRetrospectiveRequest,
 } from '@mukuroji/contracts'
 import { readFile } from 'node:fs/promises'
 import {
@@ -2389,6 +2391,34 @@ function readMockFocusItemRoute(url: string): { teamId: string; workItemId: stri
  */
 function createMockFocusItemKey(teamId: string, workItemId: string): string {
   return `${teamId}\0${workItemId}`
+}
+
+/**
+ * Reads a retrospective save sent to a mocked route and validates it with the shared parser.
+ *
+ * @param value - Request body.
+ * @returns The expected revision and the normalized retrospective.
+ */
+function readMockRetrospectiveSave(value: unknown): SaveProjectRetrospectiveRequest {
+  if (!isMockRecord(value) || typeof value.expectedRevision !== 'number') throw new Error('Invalid retrospective save.')
+  const parsed = parseProjectRetrospectiveInput(value.retrospective)
+  if (!parsed.ok) throw new Error(parsed.message)
+  return { expectedRevision: value.expectedRevision, retrospective: parsed.value }
+}
+
+/**
+ * Reads a charter update sent to a mocked route that only the tags of are checked.
+ *
+ * @param value - Request body.
+ * @returns The expected revision and the sent tags.
+ */
+function readMockCharterTagsUpdate(value: unknown): { expectedRevision: number; charter: { tags: string[] } } {
+  if (!isMockRecord(value) || typeof value.expectedRevision !== 'number' || !isMockRecord(value.charter)) {
+    throw new Error('Invalid charter update.')
+  }
+  const tags = value.charter.tags
+  if (!Array.isArray(tags) || !tags.every((tag): tag is string => typeof tag === 'string')) throw new Error('Invalid charter tags.')
+  return { expectedRevision: value.expectedRevision, charter: { tags } }
 }
 
 /**
@@ -9373,19 +9403,16 @@ test.describe('authenticated task page', () => {
     const retrospectiveSaves: unknown[] = []
     await page.route(/.*\/api\/teams\/core-team\/projects\/refero\/retrospective$/, async (route) => {
       if (route.request().method() === 'PUT') {
-        const body = route.request().postDataJSON() as {
-          expectedRevision: number
-          retrospective: { summary: string; lessons: unknown[]; unfinishedWorkItems: unknown[]; confirmed: boolean }
-        }
+        const body = readMockRetrospectiveSave(route.request().postDataJSON())
         retrospectiveSaves.push(body)
         retrospective = {
           teamId: 'core-team',
           projectId: 'refero',
           status: body.retrospective.confirmed ? 'confirmed' : 'draft',
           summary: body.retrospective.summary,
-          lessons: body.retrospective.lessons.map((lesson) => ({ ...(lesson as object), evidence: [] })),
+          lessons: body.retrospective.lessons.map((lesson) => ({ ...lesson, evidence: [] })),
           // The server stores every row it was sent, with the Work Item title copied in.
-          unfinishedWorkItems: body.retrospective.unfinishedWorkItems.map((item) => ({ ...(item as object), title: 'Work Item' })),
+          unfinishedWorkItems: body.retrospective.unfinishedWorkItems.map((item) => ({ ...item, title: 'Work Item' })),
           revision: body.expectedRevision + 1,
           updatedAt: '2026-12-03T00:00:00.000Z',
           ...(body.retrospective.confirmed
@@ -9483,7 +9510,7 @@ test.describe('authenticated task page', () => {
     const charterUpdates: { expectedRevision: number; charter: { tags: string[] } }[] = []
     await page.route(/.*\/api\/teams\/core-team\/projects\/refero\/charter$/, async (route) => {
       if (route.request().method() === 'PUT') {
-        const body = route.request().postDataJSON() as { expectedRevision: number; charter: { tags: string[] } }
+        const body = readMockCharterTagsUpdate(route.request().postDataJSON())
         charterUpdates.push(body)
         if (body.expectedRevision !== charterState.revision) {
           await route.fulfill({ status: 409, json: { error: 'Conflict', message: 'The charter changed.' } })
@@ -9494,7 +9521,7 @@ test.describe('authenticated task page', () => {
       await route.fulfill({ json: charterState })
     })
     let retrospective: Record<string, unknown> | null = null
-    const retrospectiveSaves: { expectedRevision: number; retrospective: { summary: string; unfinishedWorkItems: unknown[] } }[] = []
+    const retrospectiveSaves: SaveProjectRetrospectiveRequest[] = []
     let retrospectiveRead: 'ok' | 'refused' | 'unavailable' = 'ok'
     await page.route(/.*\/api\/teams\/core-team\/projects\/refero\/retrospective$/, async (route) => {
       if (retrospectiveRead === 'refused') {
@@ -9506,10 +9533,7 @@ test.describe('authenticated task page', () => {
         return
       }
       if (route.request().method() === 'PUT') {
-        const body = route.request().postDataJSON() as {
-          expectedRevision: number
-          retrospective: { summary: string; unfinishedWorkItems: unknown[] }
-        }
+        const body = readMockRetrospectiveSave(route.request().postDataJSON())
         retrospectiveSaves.push(body)
         const revision = typeof retrospective?.revision === 'number' ? retrospective.revision : 0
         if (body.expectedRevision !== revision) {
@@ -9523,7 +9547,7 @@ test.describe('authenticated task page', () => {
           summary: body.retrospective.summary,
           lessons: [],
           // The server stores every row it was sent, with the Work Item title copied in.
-          unfinishedWorkItems: body.retrospective.unfinishedWorkItems.map((item) => ({ ...(item as object), title: 'Work Item' })),
+          unfinishedWorkItems: body.retrospective.unfinishedWorkItems.map((item) => ({ ...item, title: 'Work Item' })),
           revision: revision + 1,
           updatedAt: '2026-12-05T00:00:00.000Z',
         }

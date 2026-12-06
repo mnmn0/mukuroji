@@ -1,8 +1,9 @@
-import type {
-  EnterprisePermissionId,
-  ProjectDecisionEntryResponse,
-  ProjectRaidEntryResponse,
-  ProjectRetrospectiveResponse,
+import {
+  parseProjectRetrospective,
+  type EnterprisePermissionId,
+  type ProjectDecisionEntryResponse,
+  type ProjectRaidEntryResponse,
+  type ProjectRetrospective,
 } from '@mukuroji/contracts'
 import { afterEach, expect, test } from 'bun:test'
 import { createApiTestHarness } from '../../../../api/test-support/api-test-harness'
@@ -90,7 +91,7 @@ test('saves a draft, confirms it with titles read from the records, and refuses 
   }
   const draft = await request(path, 'PUT', { expectedRevision: 0, retrospective })
   expect(draft.status).toBe(200)
-  const saved = (await draft.json() as ProjectRetrospectiveResponse).retrospective
+  const saved = (await readRetrospectiveResponse(draft)).retrospective
   expect(saved).toMatchObject({
     status: 'draft',
     summary: 'Closed on time.',
@@ -129,12 +130,12 @@ test('saves a draft, confirms it with titles read from the records, and refuses 
 
   const confirmed = await request(path, 'PUT', { expectedRevision: 1, retrospective: { ...retrospective, confirmed: true } })
   expect(confirmed.status).toBe(200)
-  const confirmedBody = (await confirmed.json() as ProjectRetrospectiveResponse).retrospective
+  const confirmedBody = (await readRetrospectiveResponse(confirmed)).retrospective
   expect(confirmedBody).toMatchObject({ status: 'confirmed', revision: 2, confirmedBy: { userId: 'demo@example.com' } })
   expect(typeof confirmedBody?.confirmedAt).toBe('string')
 
   const read = await request(path)
-  expect((await read.json() as ProjectRetrospectiveResponse).retrospective).toEqual(confirmedBody)
+  expect((await readRetrospectiveResponse(read)).retrospective).toEqual(confirmedBody)
   // The precedent search reads every retrospective of the Team (ADR 0130).
   expect(await getTestAppDependencies().workItems.projectRetrospectives.listTeam('user#demo@example.com', 'core-team'))
     .toEqual(confirmedBody ? [confirmedBody] : [])
@@ -147,7 +148,7 @@ test('lets a viewer read but not save the retrospective', async () => {
 
   const read = await request(path)
   expect(read.status).toBe(200)
-  expect((await read.json() as ProjectRetrospectiveResponse).viewer).toEqual({ canEdit: false })
+  expect((await readRetrospectiveResponse(read)).viewer).toEqual({ canEdit: false })
 
   const save = await request(path, 'PUT', {
     expectedRevision: 0,
@@ -200,7 +201,7 @@ test('lets a Workspace administrator move a Work Item to a Project without a rol
   configureFakeProjectClients(true, { workspaceRole: 'admin', projectAccesses: [{ projectId, role: 'manager' }], teamProjects })
   const accepted = await request(path, 'PUT', body)
   expect(accepted.status).toBe(200)
-  expect((await accepted.json() as ProjectRetrospectiveResponse).retrospective?.unfinishedWorkItems[0]?.destinationProjectId)
+  expect((await readRetrospectiveResponse(accepted)).retrospective?.unfinishedWorkItems[0]?.destinationProjectId)
     .toBe('next-phase')
 })
 
@@ -315,7 +316,7 @@ test('copies a risk log title only for an Enterprise manager who can read the lo
     grantEnterpriseProjectPermissions(['projects.read', 'projects.manage'])
     const accepted = await requestAsEnterprise(path, 'PUT', body)
     expect(accepted.status).toBe(200)
-    expect((await accepted.json() as ProjectRetrospectiveResponse).retrospective?.lessons[0]?.evidence[0]?.label).toBe('Hidden scope')
+    expect((await readRetrospectiveResponse(accepted)).retrospective?.lessons[0]?.evidence[0]?.label).toBe('Hidden scope')
   })
 })
 
@@ -346,7 +347,7 @@ test('moves an unfinished Work Item for an Enterprise manager who can read the d
     grantEnterpriseProjectPermissions(role, [projectId, 'next-phase'])
     const accepted = await requestAsEnterprise(path, 'PUT', body)
     expect(accepted.status).toBe(200)
-    expect((await accepted.json() as ProjectRetrospectiveResponse).retrospective?.unfinishedWorkItems)
+    expect((await readRetrospectiveResponse(accepted)).retrospective?.unfinishedWorkItems)
       .toEqual([{ workItemId: workItem.id, disposition: 'moved', destinationProjectId: 'next-phase', title: workItem.title }])
   })
 })
@@ -367,3 +368,34 @@ test('answers a retried save with the same Idempotency-Key instead of a conflict
   expect(reused.status).toBe(409)
   expect((await request(path, 'PUT', body, 'save-2')).status).toBe(409)
 })
+
+/**
+ * Reads a retrospective response body and checks its shape at run time, so a test never trusts
+ * a body it did not validate.
+ *
+ * @param response - Response of a retrospective read or save.
+ * @returns The validated retrospective and viewer.
+ */
+async function readRetrospectiveResponse(response: Response): Promise<{
+  retrospective: ProjectRetrospective | null
+  viewer: { canEdit: boolean }
+}> {
+  const body: unknown = await response.json()
+  if (!isObject(body) || !isObject(body.viewer) || typeof body.viewer.canEdit !== 'boolean') {
+    throw new Error('The response is not a retrospective response.')
+  }
+  if (body.retrospective === null) return { retrospective: null, viewer: { canEdit: body.viewer.canEdit } }
+  const retrospective = parseProjectRetrospective(body.retrospective)
+  if (!retrospective) throw new Error('The response holds an invalid retrospective.')
+  return { retrospective, viewer: { canEdit: body.viewer.canEdit } }
+}
+
+/**
+ * Tells whether a value is a plain object whose fields can be read.
+ *
+ * @param value - Value to check.
+ * @returns Whether the value is a non-null object.
+ */
+function isObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null
+}
