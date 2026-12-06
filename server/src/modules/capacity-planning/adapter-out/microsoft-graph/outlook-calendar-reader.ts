@@ -9,7 +9,7 @@ export const OUTLOOK_CALENDAR_SECRET_NAME = 'mukuroji/outlook-calendar'
 /** Microsoft Graph origin; next-page links must stay on it. */
 const GRAPH_ORIGIN = 'https://graph.microsoft.com'
 /** Fields read from each event. */
-const EVENT_FIELDS = 'id,subject,showAs,isAllDay,isCancelled,start,end'
+const EVENT_FIELDS = 'id,subject,showAs,isAllDay,isCancelled,start,end,originalStartTimeZone'
 /** Most pages read for one member, 100 events each. */
 const MAX_PAGES = 20
 /** Milliseconds one provider request may take. */
@@ -35,8 +35,12 @@ export type OutlookCalendarConfig = {
 
 /** Source of the app registration; `undefined` means Outlook is not connected. */
 export interface OutlookCalendarConfigSource {
-  /** Reads the app registration. */
-  read(): Promise<OutlookCalendarConfig | undefined>
+  /**
+   * Reads the app registration.
+   *
+   * @param deadline - Epoch milliseconds by which the read must finish, if any.
+   */
+  read(deadline?: number): Promise<OutlookCalendarConfig | undefined>
 }
 
 /** Fetch function the reader calls, replaced in tests. */
@@ -100,15 +104,19 @@ export class SecretsManagerOutlookCalendarConfigSource implements OutlookCalenda
    *
    * A missing or malformed secret means Outlook is not connected, so it is logged and read as `undefined`.
    *
+   * @param deadline - Epoch milliseconds by which the read must finish, if any; the call is
+   * aborted then, or after the usual request timeout.
    * @returns The app registration, or `undefined` when there is none.
    * @throws Error when Secrets Manager cannot be read; the message names no secret.
    */
-  async read(): Promise<OutlookCalendarConfig | undefined> {
+  async read(deadline?: number): Promise<OutlookCalendarConfig | undefined> {
     const now = this.nowMs()
     if (this.cached && now - this.cached.readAt < SECRET_CACHE_MS) return this.cached.value
     let value: OutlookCalendarConfig | undefined
     try {
-      const response = await this.client.send(new GetSecretValueCommand({ SecretId: this.secretId }))
+      const timeout = deadline === undefined ? REQUEST_TIMEOUT_MS : Math.min(REQUEST_TIMEOUT_MS, deadline - now)
+      if (timeout <= 0) throw new Error('No time is left to read the Outlook calendar secret.')
+      const response = await this.client.send(new GetSecretValueCommand({ SecretId: this.secretId }), { abortSignal: AbortSignal.timeout(timeout) })
       value = typeof response.SecretString === 'string' ? parseOutlookCalendarSecret(response.SecretString) : undefined
       if (!value) console.warn(JSON.stringify({ message: 'The Outlook calendar secret is not valid JSON with the expected fields.' }))
     } catch (error) {
@@ -181,7 +189,7 @@ export class MicrosoftGraphOutlookCalendarReader implements CalendarTimeOffSourc
   async read(workspaceId: string, member: CalendarTimeOffMember, window: CalendarReadWindow): Promise<CalendarTimeOffReadResult | undefined> {
     let config: OutlookCalendarConfig | undefined
     try {
-      config = await this.config.read()
+      config = await this.config.read(window.deadline)
     } catch (error) {
       // Without the registration it is unknown whether this Workspace uses Outlook, so nothing is
       // recorded; the scheduled run reads the secret itself and fails visibly.
@@ -263,7 +271,14 @@ export class MicrosoftGraphOutlookCalendarReader implements CalendarTimeOffSourc
         if (entry) entries.push(entry)
       }
       const next = body['@odata.nextLink']
-      url = typeof next === 'string' && next.startsWith(`${GRAPH_ORIGIN}/`) ? next : undefined
+      if (next === undefined) {
+        url = undefined
+      } else if (typeof next === 'string' && next.startsWith(`${GRAPH_ORIGIN}/`)) {
+        url = next
+      } else {
+        // Stopping here would replace the stored absences with only the pages read so far.
+        throw new OutlookReadError('failed', 'Microsoft Graph returned a next page link that is not Graph.')
+      }
     }
     // A calendar cut short would drop the stored absences of the pages not read.
     if (url) throw new OutlookReadError('failed', 'The calendar has more pages than one read takes.')

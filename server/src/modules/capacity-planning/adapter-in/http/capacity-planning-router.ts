@@ -93,7 +93,10 @@ export type CapacityPlanningRouterDependencies<Principal extends CapacityPlannin
   getMemberTimeOff(): MemberTimeOffService
   /** Returns the reader of members' calendars. */
   getCalendarTimeOffRefresher(): CalendarTimeOffRefresher
-  /** Reads the mail address of the principal's membership, or `undefined` when there is none. */
+  /**
+   * Reads the mail address of the principal's membership, or `undefined` when there is none or it
+   * is not active now. Read again before each calendar read and before its result is stored.
+   */
   readMemberEmail(principal: Principal): Promise<string | undefined>
   /**
    * Reads the Workspace calendar that inheriting profiles follow; the default Workspace calendar
@@ -224,7 +227,11 @@ export function createCapacityPlanningRouter<Principal extends CapacityPlanningP
       await dependencies.getCalendarTimeOffRefresher().refreshMember(
         principal.directoryId,
         { memberId: principal.userKey, email },
-        { budgetMs: CALENDAR_REFRESH_BUDGET_MS },
+        {
+          budgetMs: CALENDAR_REFRESH_BUDGET_MS,
+          // Access can end while Microsoft answers; the read is then neither continued nor stored.
+          mayRead: async () => await dependencies.readMemberEmail(principal) !== undefined,
+        },
       )
       return context.json(await timeOff.getMine(principal.directoryId, principal.userKey))
     })

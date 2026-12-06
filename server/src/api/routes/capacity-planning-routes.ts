@@ -237,7 +237,10 @@ export function registerCapacityPlanningRoutes(routeApp: Hono): void {
     getCalendarTimeOffRefresher: () => capacityPlanningDependencies.calendarTimeOffRefresher,
     readMemberEmail: async (principal) => {
       const member = await workspaceDependencies.workspaceAccess.getMember(principal.directoryId, principal.userKey)
-      return member?.status === 'active' ? member.email : undefined
+      // A strongly consistent read, so a deactivation or an expiry during a calendar read is seen.
+      const active = member?.status === 'active' &&
+        !(member.accessExpiresAt && Date.parse(member.accessExpiresAt) <= Date.now())
+      return active ? member.email : undefined
     },
     readJson,
     mapError: toCapacityPlanningErrorResponse,
