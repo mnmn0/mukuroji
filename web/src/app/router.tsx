@@ -102,18 +102,6 @@ export const appRoutes: RouteObject[] = [
                     lazy: lazyPage(async () => (await import('../pages/workspace/SettingsPage')).SettingsPage),
                   },
                   {
-                    path: '/settings/personal',
-                    lazy: lazyPage(async () => (await import('../pages/workspace/SettingsPage')).SettingsPage),
-                  },
-                  {
-                    path: '/settings/workspace',
-                    lazy: lazyPage(async () => (await import('../pages/workspace/SettingsPage')).SettingsPage),
-                  },
-                  {
-                    path: '/settings/team',
-                    lazy: lazyPage(async () => (await import('../pages/workspace/SettingsPage')).SettingsPage),
-                  },
-                  {
                     path: '/settings/agent-connection',
                     lazy: lazyPage(async () => (await import('../pages/workspace/AgentConnectionPage')).AgentConnectionPage),
                   },
@@ -132,6 +120,14 @@ export const appRoutes: RouteObject[] = [
                   {
                     path: '/teams/:teamId/members',
                     lazy: lazyPage(async () => (await import('../pages/workspace/TeamMembersPage')).TeamMembersPage),
+                  },
+                  {
+                    path: '/teams/:teamId/analytics',
+                    lazy: lazyPage(async () => (await import('../pages/workspace/TeamAnalyticsPage')).TeamAnalyticsPage),
+                  },
+                  {
+                    path: '/teams/:teamId/tasks',
+                    lazy: lazyPage(async () => (await import('../pages/workspace/TeamTasksPage')).TeamTasksPage),
                   },
                   {
                     path: '/teams/:teamId/triage',

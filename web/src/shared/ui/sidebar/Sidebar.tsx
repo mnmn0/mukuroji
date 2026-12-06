@@ -13,7 +13,7 @@ import {
   type ArchiveImpactState,
 } from '../archive-impact'
 import { BrandMark } from '../BrandMark'
-import { ChatIcon, HandoffIcon } from '../icons'
+import { HandoffIcon } from '../icons'
 
 /**
  * サイドバー内の SVG アイコンに渡す共通 props です。
@@ -85,12 +85,12 @@ export type SidebarTeam = {
 }
 
 /** Identifiers for the primary sidebar navigation items. */
-export type SidebarNavId = 'home' | 'ask' | 'time' | 'reports' | 'help' | 'settings'
+export type SidebarNavId = 'home' | 'time' | 'reports' | 'help' | 'settings'
 
 /**
  * チーム配下で選択できる固定ビューです。
  */
-export type SidebarTeamViewId = 'overview' | 'triage' | 'factory' | 'issues' | 'timesheet' | 'decisions' | 'projects' | 'members'
+export type SidebarTeamViewId = 'overview' | 'triage' | 'factory' | 'tasks' | 'timesheet' | 'decisions' | 'projects' | 'members' | 'analytics'
 
 /**
  * 新規作成モーダルで選択できる作成対象です。
@@ -583,11 +583,6 @@ function TriageSidebarIcon({ className }: SidebarIconProps) {
   return <HandoffIcon className={`${className ?? ''} fill-none stroke-current stroke-[1.8]`} />
 }
 
-/** Marks the question screen with the shared chat outline. */
-function AskSidebarIcon({ className }: SidebarIconProps) {
-  return <ChatIcon className={`${className ?? ''} fill-none stroke-current stroke-[1.8]`} />
-}
-
 const utilityNavItems: MainNavItem[] = [
   { id: 'settings', icon: SettingsIcon },
   { id: 'help', icon: HelpCircleIcon },
@@ -672,7 +667,6 @@ const defaultLabels: SidebarLabels = {
     home: 'ホーム',
     time: '工数と週報',
     reports: '分析',
-    ask: '聞く',
     help: 'ヘルプ',
     settings: '設定',
   },
@@ -1048,14 +1042,6 @@ export function Sidebar({
               onClick={() => updateActiveNav('home')}
             />
             <NavButton
-              active={activeNavId === 'ask'}
-              collapsed={isCollapsed}
-              icon={AskSidebarIcon}
-              label={resolvedLabels.nav.ask}
-              unreadCount={resolvedLabels.unreadCount}
-              onClick={() => updateActiveNav('ask')}
-            />
-            <NavButton
               active={activeNavId === 'time'}
               collapsed={isCollapsed}
               icon={ClockIcon}
@@ -1131,7 +1117,7 @@ export function Sidebar({
                           className={`flex min-h-9 w-full items-center gap-2 rounded-md px-2 text-left text-sm transition hover:bg-[var(--workbench-primary-surface)] ${team.id === currentTeam.id ? 'bg-[var(--workbench-sidebar-active)] font-semibold' : ''}`}
                           key={team.id}
                           onClick={() => {
-                            updateActiveTeamView(team.id, 'issues')
+                            updateActiveTeamView(team.id, 'tasks')
                             setIsTeamSwitcherOpen(false)
                             setTeamSearchQuery('')
                             window.requestAnimationFrame(() => {
@@ -1169,12 +1155,12 @@ export function Sidebar({
                 ) : null}
                 <div className="mt-0.5 space-y-0.5" data-testid={`sidebar-team-${currentTeam.id}`}>
                   <NavButton
-                    active={isTeamViewActive('issues')}
+                    active={isTeamViewActive('tasks')}
                     collapsed={isCollapsed}
                     icon={ListIcon}
                     label={resolvedLabels.issues}
                     unreadCount={resolvedLabels.unreadCount}
-                    onClick={() => updateActiveTeamView(currentTeam.id, 'issues')}
+                    onClick={() => updateActiveTeamView(currentTeam.id, 'tasks')}
                   />
                   <NavButton
                     active={isTeamViewActive('triage')}
@@ -1203,12 +1189,12 @@ export function Sidebar({
                     onClick={() => updateActiveTeamView(currentTeam.id, 'members')}
                   />
                   <NavButton
-                    active={activeNavId === 'reports'}
+                    active={isTeamViewActive('analytics') || activeNavId === 'reports'}
                     collapsed={isCollapsed}
                     icon={ReportIcon}
                     label={resolvedLabels.nav.reports}
                     unreadCount={resolvedLabels.unreadCount}
-                    onClick={() => updateActiveNav('reports')}
+                    onClick={() => updateActiveTeamView(currentTeam.id, 'analytics')}
                   />
                 </div>
               </div>

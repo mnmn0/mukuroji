@@ -24,6 +24,7 @@ import {
   type WeeklyReportNotesBase,
 } from '../model/weeklyReportNotesEditor'
 import type { IndirectTimeEntryTargets } from './IndirectTimeEntryForm'
+import { candidateMarkClass, type MyWeekCandidateActions } from './MyWeekCandidates'
 import { joinNames } from './myTimeText'
 import { MyWeeklyReportHistoryPanel } from './MyWeeklyReportHistoryPanel'
 import { MyWeeklyReportSection, type WeeklyReportNotesStatus } from './MyWeeklyReportSection'
@@ -62,8 +63,6 @@ export type MyTimeHistory = {
 
 /** Parts later work adds to the page; each renders nothing while absent. */
 export type MyTimeSlots = {
-  /** Time candidates read from status changes, comments, and calendars. */
-  timeCandidates?: ReactNode
   /** Questions from the member's Projects. */
   projectQuestions?: ReactNode
   /** Next week's expected working time. */
@@ -92,6 +91,10 @@ export type MyTimeViewProps = {
   hasFactsError: boolean
   /** Whether the member's own Work Items are still loading. */
   isLoadingFacts: boolean
+  /** Whether the time candidates of the week could not be read. */
+  hasCandidateError: boolean
+  /** Confirming and setting aside the week's time candidates. */
+  candidateActions: MyWeekCandidateActions
   /** Reads everything again. */
   onRetry: () => void
   /** Project names per Team, keyed by Team ID and then Project ID. */
@@ -202,6 +205,8 @@ type MyWeekStepperProps = {
   t: TimeTrackingTranslator
   /** Status of each step. */
   steps: MyWeekSteps
+  /** Time candidates still to confirm, counted on the time step. */
+  candidateCount: number
 }
 
 /**
@@ -210,7 +215,7 @@ type MyWeekStepperProps = {
  * @param props - Steps.
  * @returns Step list.
  */
-function MyWeekStepper({ steps, t }: MyWeekStepperProps) {
+function MyWeekStepper({ candidateCount, steps, t }: MyWeekStepperProps) {
   const items: ReadonlyArray<{ id: string; label: string; status: MyWeekStepStatus }> = [
     { id: 'time', label: t('timeTracking.myTime.step.time'), status: steps.time },
     { id: 'report', label: t('timeTracking.myTime.step.report'), status: steps.report },
@@ -242,6 +247,12 @@ function MyWeekStepper({ steps, t }: MyWeekStepperProps) {
             {item.label}
             {item.status === 'done' ? <span className="sr-only"> {t('timeTracking.myTime.step.done')}</span> : null}
           </span>
+          {item.id === 'time' && candidateCount > 0 ? (
+            // A phone counts them in its list of the day's candidates instead, so the steps stay on one line.
+            <span className={`rounded-full px-2 py-0.5 text-app-caption font-semibold max-[600px]:hidden ${candidateMarkClass}`} data-testid="my-time-step-candidates">
+              {interpolate(t('timeTracking.myTime.step.candidates'), { count: candidateCount })}
+            </span>
+          ) : null}
         </li>
       ))}
     </ol>
@@ -292,6 +303,10 @@ function SubmitOutcomeNotice({ outcome, t, teams }: SubmitOutcomeNoticeProps) {
     failures.push(interpolate(t('timeTracking.myTime.outcome.timePartial'), { count: outcome.time.count, failed: outcome.time.failed }))
   }
   if (outcome.time?.kind === 'error') failures.push(t('timeTracking.myTime.outcome.timeError'))
+  if (outcome.unconfirmedCandidates) {
+    done.push(interpolate(t('timeTracking.myTime.outcome.candidatesLeft'), { count: outcome.unconfirmedCandidates }))
+  }
+  if (outcome.candidatesUnread) done.push(t('timeTracking.myTime.outcome.candidatesUnread'))
   const reported = outcome.reports.filter((report) => report.result === 'done').map((report) => name(report.teamId))
   if (reported.length > 0) done.push(interpolate(t('timeTracking.myTime.outcome.reports'), { teams: joinNames(t, reported) }))
   for (const report of outcome.reports) {
@@ -350,9 +365,11 @@ function RetryNotice({ onRetry, t, text }: RetryNoticeProps) {
  */
 export function MyTimeView({
   backHref,
+  candidateActions,
   createManageHref,
   days,
   formatters,
+  hasCandidateError,
   hasFactsError,
   hasLookupError,
   hasTimeError,
@@ -389,6 +406,8 @@ export function MyTimeView({
   const hasSomethingToSend = sendable !== undefined && (sendable.entries.length > 0 || sendable.reports.length > 0)
   const canSubmit = hasSomethingToSend &&
     !isSubmitting &&
+    // A confirmation and its refresh add drafts the plan does not hold yet.
+    !candidateActions.isConfirming &&
     !isLoadingFacts &&
     notesStatus !== 'saving' &&
     editor?.externalChange === undefined
@@ -494,7 +513,13 @@ export function MyTimeView({
 
       <div className="min-w-0 flex-1 px-[clamp(16px,3vw,32px)] pb-8 pt-2">
         <div className="mx-auto grid w-full max-w-[1080px] min-w-0 content-start gap-5">
-          {week ? <MyWeekStepper steps={describeMyWeekSteps(week, hasReportToSubmit)} t={t} /> : null}
+          {week ? (
+            <MyWeekStepper
+              candidateCount={week.candidates.items.length}
+              steps={describeMyWeekSteps(week, hasReportToSubmit)}
+              t={t}
+            />
+          ) : null}
           {history.isOpen ? (
             <MyWeeklyReportHistoryPanel
               currentWeekStart={days[0] ?? ''}
@@ -510,6 +535,7 @@ export function MyTimeView({
           {outcome && week ? <SubmitOutcomeNotice outcome={outcome} t={t} teams={week.teams} /> : null}
           {hasTimeError ? <RetryNotice onRetry={onRetry} t={t} text={t('timeTracking.myTime.time.loadError')} /> : null}
           {hasLookupError ? <RetryNotice onRetry={onRetry} t={t} text={t('timeTracking.myTime.time.lookupError')} /> : null}
+          {hasCandidateError ? <RetryNotice onRetry={onRetry} t={t} text={t('timeTracking.myTime.candidates.loadError')} /> : null}
 
           {!week ? (
             hasTimeError ? null : <p className="text-app-meta text-[var(--workbench-muted)]" role="status">{t('timeTracking.loading')}</p>
@@ -517,7 +543,7 @@ export function MyTimeView({
             <>
               <MyWeekTimeSection
                 actions={timeActions}
-                {...(slots?.timeCandidates ? { candidates: slots.timeCandidates } : {})}
+                candidateActions={candidateActions}
                 formatters={formatters}
                 indirectTargets={indirectTargets}
                 projectNames={projectNames}

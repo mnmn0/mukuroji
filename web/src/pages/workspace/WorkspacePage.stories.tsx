@@ -358,28 +358,21 @@ export const HelpRoute: Story = {
   render: () => <HelpWorkspaceView t={t} />,
 }
 
-/** The navigation between personal, Workspace admin, and Team settings, on the Team area. */
+/** The settings page navigation, with the Team and Workspace groups read only. */
 export const SettingsSectionNavigation: Story = {
-  render: () => <SettingsSectionNav current="team" t={t} />,
-}
-
-/** The settings navigation with in-page links to each panel of the personal settings. */
-export const SettingsSectionNavigationWithPanels: Story = {
   render: () => (
     <SettingsSectionNav
-      current="personal"
-      panels={[
-        { panel: 'profile', section: 'personal' },
-        { panel: 'display', section: 'personal' },
-        { panel: 'notifications', section: 'personal' },
-        { panel: 'agent-connection', section: 'personal' },
+      groups={[
+        { section: 'personal', readOnly: false, panels: ['profile', 'display', 'notifications', 'agent-connection'] },
+        { section: 'team', readOnly: true, panels: ['work-item-configuration', 'work-calendar'] },
+        { section: 'workspace', readOnly: true, panels: ['enterprise-security', 'members', 'automation'] },
       ]}
       t={t}
     />
   ),
 }
 
-/** The `/settings/personal` route display preferences without authenticated feature requests. */
+/** The personal group of `/settings`: display preferences without authenticated feature requests. */
 export const SettingsRoute: Story = {
   render: () => (
     <WorkspaceSettingsView

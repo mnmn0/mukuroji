@@ -95,7 +95,7 @@ Outbound webhook は HTTPS の既定 port のみを許可し、credential 付き
 
 ### 失敗の通知（#393）
 
-Rule の execution が dead-letter になったとき、または rate limit で skip されたとき、rule の作成者（active な member のとき）と active な owner / admin（最大 `AUTOMATION_FAILURE_NOTIFICATION_ADMIN_LIMIT` = 20 人）に Inbox 通知を送る。通知は audit event（`automation.execution.dead-lettered` / `automation.rule.rate-limited`、entity は `automation-rule`）を outbox にし、collaboration projection が `notificationCandidates`（理由 `automation`）から Inbox を作る。リンク先は実行履歴タブ（`/settings/workspace?automationTab=runs`）。
+Rule の execution が dead-letter になったとき、または rate limit で skip されたとき、rule の作成者（active な member のとき）と active な owner / admin（最大 `AUTOMATION_FAILURE_NOTIFICATION_ADMIN_LIMIT` = 20 人）に Inbox 通知を送る。通知は audit event（`automation.execution.dead-lettered` / `automation.rule.rate-limited`、entity は `automation-rule`）を outbox にし、collaboration projection が `notificationCandidates`（理由 `automation`）から Inbox を作る。リンク先は実行履歴タブ（`/settings?automationTab=runs#settings-automation`）。
 
 重複を避けるため、event ID の元になる idempotency key は dead-letter では execution ID と attempt 数、rate limit では rule ID と UTC の 1 時間単位にする（同じ rule の連続 skip は 1 時間に 1 通）。通知は best effort で、失敗しても保存済みの execution は変えずにログだけ残す。Recurring work の dead-letter は rule を持たないため、今は通知しない。
 

@@ -12,6 +12,19 @@ export type TeamAwareAutomationManagementData = AutomationManagementData & {
   executionsNextCursor?: string
 }
 
+/** First element of every Automation management SWR key. */
+const automationManagementKeyPrefix = 'automation-management'
+
+/**
+ * Tells whether an SWR key belongs to an Automation management view.
+ *
+ * @param key - SWR key as passed to the cache filter.
+ * @returns True for keys created by {@link useAutomationManagement}.
+ */
+export function isAutomationManagementKey(key: unknown): boolean {
+  return Array.isArray(key) && key[0] === automationManagementKeyPrefix
+}
+
 /**
  * Automation management panelに必要なrules・templates・executionsを取得します。
  *
@@ -28,7 +41,7 @@ export function useAutomationManagement(
   ownerTeamId?: string,
 ) {
   return useSWR<TeamAwareAutomationManagementData>(
-    ['automation-management', accessToken, canManage, teams.map((team) => team.id).join('\0'), ownerTeamId ?? ''],
+    [automationManagementKeyPrefix, accessToken, canManage, teams.map((team) => team.id).join('\0'), ownerTeamId ?? ''],
     () => ownerTeamId === undefined
       ? loadAutomationManagementData(accessToken, teams, canManage)
       : loadTeamAutomationManagementData(accessToken, teams, ownerTeamId),
@@ -57,24 +70,20 @@ async function loadTeamAutomationManagementData(
 }
 
 /**
- * Continues the search for older runs of the Team and appends them to the loaded data.
+ * Places older Team runs after the first page kept in the management cache.
  *
- * @param accessToken - Automation API access token.
- * @param ownerTeamId - Team whose runs are collected.
- * @param data - Loaded Team management data that carries the continuation cursor.
- * @returns The data with the older runs appended and the next cursor, if any.
+ * The older runs are held apart from the cache, so refreshing the cache after a change elsewhere
+ * on the page never competes with loading more history. A run on both lists keeps its first-page
+ * version, which is the fresher one.
+ *
+ * @param executions - Runs of the first page from the management cache.
+ * @param olderExecutions - Older runs loaded afterwards.
+ * @returns The runs to show, newest first.
  */
-export async function loadMoreOwnedAutomationExecutions(
-  accessToken: string,
-  ownerTeamId: string,
-  data: TeamAwareAutomationManagementData,
-): Promise<TeamAwareAutomationManagementData> {
-  if (!data.executionsNextCursor) return data
-  const page = await loadOwnedAutomationExecutions(accessToken, ownerTeamId, data.executionsNextCursor)
-  const seen = new Set(data.executions.map((execution) => execution.id))
-  return {
-    ...data,
-    executions: [...data.executions, ...page.executions.filter((execution) => !seen.has(execution.id))],
-    executionsNextCursor: page.nextCursor,
-  }
+export function mergeOlderAutomationExecutions<T extends { id: string }>(
+  executions: readonly T[],
+  olderExecutions: readonly T[],
+): T[] {
+  const seen = new Set(executions.map((execution) => execution.id))
+  return [...executions, ...olderExecutions.filter((execution) => !seen.has(execution.id))]
 }

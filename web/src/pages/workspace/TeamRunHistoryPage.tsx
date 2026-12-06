@@ -37,7 +37,7 @@ function downloadCsv(csv: string, fileName: string) {
 }
 
 /**
- * Renders the Run history across the Teams the viewer can view, opened from a Team's Factory board.
+ * Renders the Run history across the Teams the viewer can view, opened from a Team's agent screen.
  *
  * @returns Run history content.
  */
@@ -52,14 +52,14 @@ export function TeamRunHistoryPage() {
 
 /** Props of the Run history content. */
 type TeamRunHistoryContentProps = {
-  /** Team whose Factory board opened the history; the back link returns to it. */
+  /** Team whose agent screen opened the history; the back link returns to it. */
   teamId: string | undefined
 }
 
 /**
  * Reads and shows the Run history with its filters and CSV download.
  *
- * @param props - Team whose board opened the history.
+ * @param props - Team whose agent screen opened the history.
  * @returns Run history content.
  */
 function TeamRunHistoryContent({ teamId }: TeamRunHistoryContentProps) {
@@ -116,7 +116,7 @@ function TeamRunHistoryContent({ teamId }: TeamRunHistoryContentProps) {
     <WorkspaceRouteContent isLoading={false} sessionErrors={[history.error]}>
       <div className="flex flex-col gap-4 px-[clamp(16px,3vw,34px)] py-5">
         {teamId ? (
-          <Link className="w-fit text-sm text-[var(--workbench-primary-text)] underline-offset-2 hover:underline" to={createTeamViewPath(teamId, 'factory')}>
+          <Link className="inline-flex min-h-[44px] w-fit items-center text-sm font-semibold text-[var(--workbench-primary-text)] underline-offset-2 hover:underline" to={createTeamViewPath(teamId, 'factory')}>
             {labels.backToBoard}
           </Link>
         ) : null}
@@ -130,10 +130,9 @@ function TeamRunHistoryContent({ teamId }: TeamRunHistoryContentProps) {
           history={history.data}
           isLoading={history.isLoading}
           labels={labels}
-          onDownload={() => {
-            if (!history.data) return
+          onDownload={(rows) => {
             const memberNames: Record<string, string> = workspace.userKey ? { [workspace.userKey]: workspace.userLabel } : {}
-            const csv = toRunHistoryCsv(history.data.rows, labels, projectNames, memberNames)
+            const csv = toRunHistoryCsv(rows, labels, projectNames, memberNames)
             downloadCsv(csv, `run-history-${new Date().toISOString().slice(0, 10)}.csv`)
           }}
           onFiltersChange={setFilters}

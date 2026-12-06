@@ -1,6 +1,6 @@
 import type { Meta, StoryObj } from '@storybook/react-vite'
 import { useState } from 'react'
-import { expect, fn, userEvent, within } from 'storybook/test'
+import { expect, fn, userEvent, waitFor, within } from 'storybook/test'
 import {
   factoryBoardFixture,
   factoryBoardFixtureProjectNames,
@@ -45,6 +45,7 @@ const meta = {
     onRelease: fn(async () => undefined),
     onNavigate: fn(),
     getWorkItemHref: (item) => `/teams/core/issues?issueId=${encodeURIComponent(item.workItem.id)}`,
+    historyHref: '/teams/core/factory/history',
     reports: { items: factoryBoardFixtureReports, isLoading: false, onRetry: fn() },
   },
   render: (args) => <StatefulFactoryBoard {...args} />,
@@ -54,13 +55,31 @@ export default meta
 /** Typed Factory board story. */
 type Story = StoryObj<typeof meta>
 
-/** Every lane is populated, with run-less Work Items at the end of the processing lane. */
-export const PopulatedLanes: Story = {
-  play: async ({ canvasElement }) => {
+/**
+ * Runs that need a person lead, decisions first, then stalled runs, then failures; the factory line
+ * follows, and the header shows when the board was read with the refresh and Run history actions.
+ */
+export const Populated: Story = {
+  play: async ({ args, canvasElement }) => {
     const canvas = within(canvasElement)
-    await expect(canvas.getByRole('region', { name: '処理中' })).toBeInTheDocument()
-    await expect(canvas.getByTestId('factory-board-no-run')).toBeInTheDocument()
+    const attention = canvas.getByRole('region', { name: '人が要る Run' })
+    const lanes = within(attention).getAllByRole('button').map((tile) => tile.textContent?.match(/^(判断待ち|停滞|失敗)/u)?.[0])
+    await expect(lanes).toEqual(['判断待ち', '判断待ち', '停滞', '失敗'])
+    await expect(canvas.getByRole('region', { name: '工程のライン' })).toBeInTheDocument()
+    await expect(canvas.getByTestId('factory-board-last-updated')).toHaveTextContent('最終更新')
+    await userEvent.click(canvas.getByRole('button', { name: '更新' }))
+    await expect(args.onRefresh).toHaveBeenCalled()
+    await userEvent.click(canvas.getByRole('link', { name: 'Run 履歴' }))
+    await expect(args.onNavigate).toHaveBeenCalledWith('/teams/core/factory/history')
     await expect(canvas.queryByText(/%/u)).not.toBeInTheDocument()
+  },
+}
+
+/** No run needs a person, so the top section says so in one line and the line follows. */
+export const NothingNeedsPerson: Story = {
+  args: { board: { ...factoryBoardFixture, items: factoryBoardFixture.items.filter((item) => ['auth-flow', 'release-notes', 'manual-start', 'docs-link'].includes(item.workItem.id)) } },
+  play: async ({ canvasElement }) => {
+    await expect(within(canvasElement).getByRole('region', { name: '人が要る Run' })).toHaveTextContent('人が要る Run はありません')
   },
 }
 
@@ -96,9 +115,10 @@ export const StalledAndBlocked: Story = {
   args: { board: { ...factoryBoardFixture, items: factoryBoardFixture.items.filter((item) => ['schema-change', 'stalled-import'].includes(item.workItem.id)) } },
   play: async ({ canvasElement }) => {
     const canvas = within(canvasElement)
-    await expect(canvas.getByRole('region', { name: '判断待ち' })).toHaveTextContent('ブロッカー')
-    await expect(canvas.getByRole('region', { name: '停滞' })).toHaveTextContent('期限切れから 20 分')
-    await userEvent.click(canvas.getByRole('button', { name: /CSV インポート/u }))
+    const attention = canvas.getByRole('region', { name: '人が要る Run' })
+    await expect(attention).toHaveTextContent('ブロッカー')
+    await expect(attention).toHaveTextContent('期限切れから 20 分')
+    await userEvent.click(within(attention).getByRole('button', { name: /CSV インポート/u }))
     await expect(canvas.getByRole('complementary')).toHaveTextContent('期限内に操作がありません')
   },
 }
@@ -121,14 +141,20 @@ export const DetailReportsError: Story = {
   args: { selectedWorkItemId: 'auth-flow', reports: { isLoading: false, errorMessage: createFactoryBoardLabels('ja').reportsError, onRetry: fn() } },
 }
 
-/** Phone width stacks the lanes; selecting a tile switches to the detail with a back action. */
+/**
+ * Phone width stacks the sections; selecting a tile replaces them with the detail, and going back
+ * returns focus to the tile.
+ */
 export const Phone: Story = {
   globals: { viewport: { value: 'mobile1', isRotated: false } },
   play: async ({ canvasElement }) => {
     const canvas = within(canvasElement)
-    const tile = canvas.getByRole('button', { name: /API の認証フロー/u })
-    await userEvent.click(tile)
+    const attention = canvas.getByRole('region', { name: '人が要る Run' })
+    await userEvent.click(within(attention).getByRole('button', { name: /Work Item schema の移行方針/u }))
     await expect(canvas.getByRole('complementary')).toHaveTextContent('報告の時系列')
+    await waitFor(() => expect(canvas.getByRole('complementary')).toHaveFocus())
+    await userEvent.click(canvas.getByRole('button', { name: '戻る' }))
+    await waitFor(() => expect(within(canvas.getByRole('region', { name: '人が要る Run' })).getByRole('button', { name: /Work Item schema の移行方針/u })).toHaveFocus())
   },
 }
 

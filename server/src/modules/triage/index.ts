@@ -76,8 +76,8 @@ export type {
 
 /** DynamoDB-backed triage application client. */
 export {
-  TRIAGE_OWNER_ACTIVITY_INDEX_NAME,
-  TRIAGE_TEAM_ACTIVITY_INDEX_NAME,
+  TRIAGE_OWNER_QUEUE_INDEX_NAME,
+  TRIAGE_TEAM_QUEUE_INDEX_NAME,
   DynamoDbTriageClient,
   type DynamoDbTriageClientOptions,
   type TriageAdmissionTransactionContribution,
