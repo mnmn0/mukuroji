@@ -120,6 +120,20 @@ describe('createPortfolioDashboardModel', () => {
     expect(bounded.failedTeamNames).toEqual(['Down'])
   })
 
+  test('keeps the Agent Run counts of a Team whose portfolio failed but whose Factory board was read', () => {
+    const boardOnly = createPortfolioDashboardModel({
+      teams,
+      reads: [{
+        teamId: 'core',
+        agentBoardFailed: false,
+        agentBoard: factoryBoardFixture,
+        error: Object.assign(new Error('x'), { status: 500 }),
+      }],
+    })
+    expect(boardOnly.failedTeamNames).toEqual(['Core'])
+    expect(boardOnly.rows.every((row) => row.metrics === undefined && row.agentRuns !== undefined)).toBe(true)
+  })
+
   test('lists the directory Projects of Teams that were not read, as when the Workspace has too many Teams', () => {
     const unread = createPortfolioDashboardModel({ teams, reads: [] })
     expect(unread.rows.map((row) => row.key)).toEqual(['core/alpha', 'core/beta'])

@@ -142,8 +142,8 @@ export function createPortfolioDashboardModel(input: PortfolioDashboardModelInpu
     if (portfolio) {
       hiddenProjectCount += portfolio.hiddenProjectCount
       costHiddenProjectCount += portfolio.costHiddenProjectCount
-      if (read.agentBoardFailed) agentRunsIncomplete = true
     }
+    if (read?.agentBoardFailed) agentRunsIncomplete = true
     const metricsByProjectId = new Map(portfolio?.projects.map((metrics) => [metrics.projectId, metrics] as const))
 
     for (const project of team.projects) {
@@ -153,32 +153,34 @@ export function createPortfolioDashboardModel(input: PortfolioDashboardModelInpu
         candidate.target.teamId === team.id &&
         candidate.target.projectId === project.id)
       const health = updateTarget?.latestUpdate?.health ?? 'unknown'
-      const metrics = metricsByProjectId.get(project.id)
-      if (!metrics) {
-        rows.push({ ...row, health })
-        continue
-      }
-      const countProgress = derivePortfolioCountProgress(metrics.workItems)
-      const budgetConsumption = metrics.budget ? floorBudgetConsumption(metrics.budget) : undefined
+      // The Factory board is read apart from the portfolio, so its counts stay when the metrics fail.
       const agentRuns = read?.agentBoard
         ? summarizeProjectOverviewAgentRuns(read.agentBoard, project.id)
         : undefined
       if (agentRuns?.isIncomplete) agentRunsTruncated = true
+      const agentRunsField = agentRuns
+        ? {
+            agentRuns: {
+              failed: agentRuns.laneCounts.failed,
+              stalled: agentRuns.laneCounts.stalled,
+              isIncomplete: agentRuns.isIncomplete,
+            },
+          }
+        : {}
+      const metrics = metricsByProjectId.get(project.id)
+      if (!metrics) {
+        rows.push({ ...row, health, ...agentRunsField })
+        continue
+      }
+      const countProgress = derivePortfolioCountProgress(metrics.workItems)
+      const budgetConsumption = metrics.budget ? floorBudgetConsumption(metrics.budget) : undefined
       rows.push({
         ...row,
         health,
         metrics,
         ...(countProgress === undefined ? {} : { countProgress }),
         ...(budgetConsumption === undefined ? {} : { budgetConsumption }),
-        ...(agentRuns
-          ? {
-              agentRuns: {
-                failed: agentRuns.laneCounts.failed,
-                stalled: agentRuns.laneCounts.stalled,
-                isIncomplete: agentRuns.isIncomplete,
-              },
-            }
-          : {}),
+        ...agentRunsField,
       })
     }
   }
