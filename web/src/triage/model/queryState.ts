@@ -78,10 +78,16 @@ function readEntryState(value: string | null): TriageEntryState | undefined {
     : undefined
 }
 
-/** Narrows a URL value to a supported source kind. */
+/**
+ * Narrows a URL value to one of the four receiving routes offered by the source filter.
+ * Retired routes such as `chat` and `manual-handoff` are dropped so the list never applies a
+ * filter the screen cannot show.
+ *
+ * @param value - Raw `source` search parameter.
+ * @returns The route to filter by, or undefined when the value is missing or not offered.
+ */
 function readSourceKind(value: string | null): TriageSourceKind | undefined {
-  return value === 'form' || value === 'chat' || value === 'email' ||
-    value === 'webhook' || value === 'manual-handoff' || value === 'agent-run'
+  return value === 'form' || value === 'email' || value === 'webhook' || value === 'agent-run'
     ? value
     : undefined
 }

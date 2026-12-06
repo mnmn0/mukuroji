@@ -1,4 +1,4 @@
-import { useRef, type KeyboardEvent, type ReactNode } from 'react'
+import { useId, useRef, type KeyboardEvent, type ReactNode } from 'react'
 import type { TriageEntryState, TriageSourceKind } from '@mukuroji/contracts'
 import type { MessageKey } from '../../shared/i18n/i18n'
 import { ClockIcon, ShieldIcon } from '../../shared/ui/icons'
@@ -7,6 +7,7 @@ import { resolveTriageNavigationIndex } from '../model/keyboard'
 import type { TriageQueueFilters } from '../model/queryState'
 import type { TriageEntryView } from '../model/triageView'
 import { TriageSourceIcon } from './TriageSourceIcon'
+import { useMinuteClock } from './useMinuteClock'
 
 /** Props accepted by the receiving list and its filters. */
 export type TriageQueueProps = {
@@ -99,7 +100,9 @@ export function TriageQueue({
   t,
 }: TriageQueueProps) {
   const rowButtons = useRef(new Map<string, HTMLButtonElement>())
-  const currentTime = now ?? new Date()
+  const rowStatusIdPrefix = useId()
+  const clock = useMinuteClock(!now)
+  const currentTime = now ?? clock
 
   /** Moves selection with arrow, Home, and End keys. */
   const handleRowKeyDown = (event: KeyboardEvent<HTMLButtonElement>, index: number) => {
@@ -210,6 +213,7 @@ export function TriageQueue({
             const entry = view.entry
             const isSelected = entry.id === selectedEntryId
             const deadline = resolveTriageDeadline(entry, currentTime)
+            const statusId = `${rowStatusIdPrefix}-status-${index}`
             return (
               <li
                 className={isSelected ? 'bg-[var(--workbench-sidebar-active)]' : 'bg-surface hover:bg-[var(--workbench-surface-muted)]'}
@@ -217,6 +221,7 @@ export function TriageQueue({
               >
                 <button
                   aria-current={isSelected ? 'true' : undefined}
+                  aria-describedby={statusId}
                   aria-label={t('triage.queue.openEntry').replace('{title}', view.title ?? entry.id)}
                   className="flex min-h-11 w-full items-start gap-3 px-3 py-3 text-left outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--workbench-focus)]"
                   data-testid={`triage-entry-${entry.id}`}
@@ -235,7 +240,7 @@ export function TriageQueue({
                     <TriageSourceIcon className="h-4 w-4 fill-none stroke-current stroke-2 [stroke-linecap:round] [stroke-linejoin:round]" source={entry.source.kind} />
                   </span>
                   <span className="min-w-0 flex-1">
-                    <span className="flex items-center justify-between gap-2">
+                    <span className="flex items-center justify-between gap-2" id={statusId}>
                       <DeadlineLabel deadline={deadline} locale={locale} t={t} />
                       {entry.state !== 'pending' ? (
                         <span className="flex-none text-xs font-semibold text-[var(--workbench-muted)]">

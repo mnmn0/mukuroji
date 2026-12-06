@@ -1,6 +1,7 @@
 import { useState, type FormEvent } from 'react'
 import type {
   TriageConfiguration,
+  TriageBulkOperation,
   TriageOwnerRotation,
   TriageOwnerStrategy,
   TriageRoutingRule,
@@ -14,6 +15,15 @@ import {
   parseOwnerStrategy,
   replaceTriageRotationMembers,
 } from '../model/configurationDraft'
+
+const bulkActionOptions = [
+  { action: 'assign', labelKey: 'triage.bulk.assign' },
+  { action: 'decline', labelKey: 'triage.bulk.decline' },
+  { action: 'snooze', labelKey: 'triage.bulk.snooze' },
+] satisfies ReadonlyArray<{
+  action: TriageBulkOperation['action']
+  labelKey: MessageKey
+}>
 
 /** Props accepted by the Team triage configuration surface. */
 export type TriageSettingsPanelProps = {
@@ -147,6 +157,9 @@ function TriageSettingsEditor({
       policy.sourceKinds.join(', '),
     ])),
   )
+  const [allowedBulkActions, setAllowedBulkActions] = useState<
+    TriageBulkOperation['action'][]
+  >(() => [...configuration.allowedBulkActions])
   const [retentionDays, setRetentionDays] = useState(configuration.retentionDays)
   const [localError, setLocalError] = useState<MessageKey | undefined>()
 
@@ -212,7 +225,7 @@ function TriageSettingsEditor({
         ),
       }))
       await onSave({
-        allowedBulkActions: [...configuration.allowedBulkActions],
+        allowedBulkActions,
         expectedRevision: configuration.revision,
         retentionDays,
         rotations: submittedRotations,
@@ -315,6 +328,37 @@ function TriageSettingsEditor({
             </div>
           ))}
         </div>
+      </SettingsSection>
+
+      <SettingsSection
+        description={t('triage.settings.bulkActionsDescription')}
+        title={t('triage.settings.bulkActions')}
+      >
+        <fieldset
+          className="grid grid-cols-3 border-y border-[var(--workbench-border)] max-[720px]:grid-cols-1"
+          disabled={!canManage}
+        >
+          <legend className="sr-only">{t('triage.settings.bulkActions')}</legend>
+          {bulkActionOptions.map(({ action, labelKey }) => (
+            <label
+              className="inline-flex min-h-12 items-center gap-3 border-r border-[var(--workbench-border)] px-3 text-sm font-semibold text-[var(--workbench-text)] last:border-r-0 max-[720px]:border-b max-[720px]:border-r-0 max-[720px]:last:border-b-0"
+              key={action}
+            >
+              <input
+                checked={allowedBulkActions.includes(action)}
+                name="allowedBulkActions"
+                onChange={(event) => setAllowedBulkActions(toggleBulkAction(
+                  allowedBulkActions,
+                  action,
+                  event.target.checked,
+                ))}
+                type="checkbox"
+                value={action}
+              />
+              {t(labelKey)}
+            </label>
+          ))}
+        </fieldset>
       </SettingsSection>
 
       <SettingsSection
@@ -448,6 +492,20 @@ function TriageSettingsEditor({
       ) : null}
     </form>
   )
+}
+
+/** Adds or removes one bulk action while preserving the canonical display order. */
+function toggleBulkAction(
+  current: readonly TriageBulkOperation['action'][],
+  action: TriageBulkOperation['action'],
+  enabled: boolean,
+): TriageBulkOperation['action'][] {
+  const selected = new Set(current)
+  if (enabled) selected.add(action)
+  else selected.delete(action)
+  return bulkActionOptions
+    .map((option) => option.action)
+    .filter((candidate) => selected.has(candidate))
 }
 
 /** Renders one configuration section with an optional section action. */

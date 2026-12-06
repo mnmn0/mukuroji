@@ -44,7 +44,7 @@ export function resolveTriageActionShortcut(
   capabilities: TriageEntryCapabilities,
 ): TriageDecision | undefined {
   if (isEditableKeyboardTarget(target)) return undefined
-  const normalizedKey = key.toLocaleUpperCase()
+  const normalizedKey = key.toUpperCase()
   return TRIAGE_DECISIONS.find((decision) =>
     triageDecisionShortcuts[decision] === normalizedKey &&
     isTriageDecisionAvailable(decision, capabilities))
