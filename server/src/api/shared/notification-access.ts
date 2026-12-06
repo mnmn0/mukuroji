@@ -1,7 +1,7 @@
 import { type EnterprisePermissionId } from '@mukuroji/contracts'
 import type { Context } from 'hono'
 import { CognitoServiceError } from '../../modules/authentication'
-import { normalizeProjectMemberKey, type ProjectAccessEntry } from '../../modules/directory'
+import { normalizeProjectMemberKey, ProjectDataError, type ProjectAccessEntry } from '../../modules/directory'
 import { isTeamIssueNotFoundError } from '../../modules/work-items'
 import {
   createPlanningEntityCollaborationEntityKey,
@@ -9,7 +9,11 @@ import {
   createPlanningUpdatePublicTargetKey,
 } from '../../modules/collaboration/collaboration'
 import { NotificationError, type NotificationItem } from '../../modules/notifications/notifications'
-import { requiresCurrentWorkItemAssignee, requiresCurrentWorkItemContributor } from '../../modules/notifications'
+import {
+  requiresCurrentWorkItemAssignee,
+  requiresCurrentWorkItemContributor,
+  WORKLOAD_OVERLOADED_EVENT_TYPE,
+} from '../../modules/notifications'
 import { TriageError } from '../../modules/triage'
 import {
   REQUEST_REQUESTER_EVENT_TYPE_PREFIX,
@@ -675,7 +679,64 @@ export async function createNotificationVisibilityFilter(
     return visibility
   }
 
+  const projectWriterKeys = new Map<string, Promise<Set<string>>>()
+  /**
+   * Reads the active members who write in a Project (members and managers), once per Project.
+   *
+   * @param teamId - Owner Team of the Project.
+   * @param projectId - Project identifier.
+   * @returns Normalized member keys of the Project's writers.
+   */
+  const readProjectWriterKeys = (teamId: string, projectId: string) => {
+    const scopeKey = `${teamId}\0${projectId}`
+    let writers = projectWriterKeys.get(scopeKey)
+    if (!writers) {
+      writers = workspaceDependencies.projectDirectory
+        .getProjectMembers(principal.directoryId, projectId, teamId)
+        .then((response) => new Set(response.members
+          .filter((member) => member.role === 'member' || member.role === 'manager')
+          .map((member) => normalizeProjectMemberKey(member.id))))
+        .catch((error: unknown) => {
+          // A Project archived after the directory read has no writers to reveal.
+          if (error instanceof ProjectDataError && error.status === 404) return new Set<string>()
+          throw error
+        })
+      projectWriterKeys.set(scopeKey, writers)
+    }
+    return writers
+  }
+  /**
+   * Reports whether the principal can still read the member an overload notification names.
+   *
+   * The projection delivered it only through a Project of the Team that has the member as a
+   * writer and that the recipient could read, so the Inbox applies the same check again: access
+   * to another Project of the Team does not reveal this member's name and load.
+   *
+   * @param notification - Stored workload overload notification.
+   * @returns Whether one of the member's current Projects in the Team is readable.
+   */
+  const isWorkloadMemberReadable = async (notification: NotificationItem) => {
+    const teamId = notification.teamId
+    const workloadMemberKey = notification.workloadMemberKey
+    if (!teamId || !workloadMemberKey || !activeTeamIds.has(teamId)) return false
+    const member = normalizeProjectMemberKey(workloadMemberKey)
+    const teamGranted = isEnterpriseContentPrincipal &&
+      (enterpriseWorkItemReadableTeamIds.has(teamId) || enterpriseWorkItemWorkspaceReadable)
+    const projects = (directory.teams.find((team) => team.id === teamId)?.projects ?? [])
+      .filter((project) =>
+        (!notification.projectId || project.id === notification.projectId) &&
+        (teamGranted || workItemReadableProjectScopeKeys.has(`${teamId}\0${project.id}`))
+      )
+    for (const project of projects) {
+      if ((await readProjectWriterKeys(teamId, project.id)).has(member)) return true
+    }
+    return false
+  }
+
   return async (notification: NotificationItem) => {
+    if (notification.eventType === WORKLOAD_OVERLOADED_EVENT_TYPE) {
+      return await isWorkloadMemberReadable(notification)
+    }
     if (notification.eventType.startsWith(REQUEST_REQUESTER_EVENT_TYPE_PREFIX)) {
       // The event carries no Team or Project, so only the request's own requester may see it.
       return notification.entityId !== undefined &&

@@ -262,9 +262,10 @@ function toPublicPreferences(
 /** Removes persistence-only authorization metadata before a notification is serialized. */
 function toPublicNotification(
   notification: NotificationItem,
-): Omit<NotificationItem, 'planningTargetRecordKey'> {
+): Omit<NotificationItem, 'planningTargetRecordKey' | 'workloadMemberKey'> {
   const publicNotification = { ...notification }
   delete publicNotification.planningTargetRecordKey
+  delete publicNotification.workloadMemberKey
   return publicNotification
 }
 

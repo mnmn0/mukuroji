@@ -47,6 +47,7 @@ describe('createNotificationRouter', () => {
         return {
           id: input.notificationId, eventId: `event-${input.notificationId}`, eventType: 'comment.created', reasons: [],
           occurredAt: '2026-11-22T00:00:00.000Z', state: 'archived', planningTargetRecordKey: 'internal',
+          workloadMemberKey: 'member@example.com',
         } satisfies NotificationItem
       },
     }
@@ -60,6 +61,7 @@ describe('createNotificationRouter', () => {
     expect(updated.sort()).toEqual(['a', 'b'])
     expect(body.notifications.map((notification: { id: string }) => notification.id)).toEqual(['a', 'b'])
     expect(body.notifications[0]).not.toHaveProperty('planningTargetRecordKey')
+    expect(body.notifications[0]).not.toHaveProperty('workloadMemberKey')
     expect(body.failures).toEqual([{ id: 'gone', status: 404, code: 'NotificationNotFound' }])
     expect(body.unreadCount).toBe(1)
 

@@ -20,6 +20,7 @@ import {
 import type { TriageCompositionClient } from '../app/composition/app-dependencies'
 import type {
   NotificationClient,
+  NotificationItem,
 } from '../modules/notifications'
 import { InMemoryEnterpriseIdentityClient } from '../modules/enterprise-identity/enterprise-identity'
 import { ANALYTICS_REPORT_DELIVERED_EVENT_TYPE } from '../modules/analytics'
@@ -1704,6 +1705,65 @@ test('shows a Team update reminder to an Enterprise owner with only Team Plannin
   expect(response.status).toBe(200)
   // The Team target has no Work Item to read, so Work Item read access is not required.
   expect(probe.visibility.get(reminder.id)).toBe(true)
+})
+
+test('shows an overload notification only through a readable Project that has the named member', async () => {
+  /**
+   * Builds one stored Team workload overload notification for the demo recipient.
+   *
+   * @param id - Notification ID.
+   * @param overrides - Member and scope fields for the scenario.
+   * @returns The notification row as the projection stores it.
+   */
+  const overload = (id: string, overrides: Partial<NotificationItem>) => createNotificationItem({
+    id,
+    eventType: 'workload.overloaded',
+    reasons: ['workload-overload'],
+    teamId: 'core-team',
+    projectId: undefined,
+    issueId: undefined,
+    ...overrides,
+  })
+  // The fake directory lists only demo@example.com as a writer of each Project.
+  const named = overload('overload-named', { workloadMemberKey: 'Demo@example.com' })
+  const otherMember = overload('overload-other-member', { workloadMemberKey: 'someone@example.com' })
+  const missingMember = overload('overload-missing-member', {})
+  const otherProject = overload('overload-other-project', { workloadMemberKey: 'demo@example.com', projectId: 'other' })
+  const teamProjects = [
+    { id: 'refero', name: 'Refero', tone: 'blue' as const },
+    { id: 'other', name: 'Other', tone: 'green' as const },
+  ]
+
+  configureFakeProjectClients(true, {
+    workspaceRole: 'member',
+    teamProjects,
+    projectAccesses: [{ projectId: 'refero', role: 'viewer' }],
+  })
+  const readable = createNotificationVisibilityProbe([named, otherMember, missingMember, otherProject])
+  setTestAppDependencies({ notifications: readable.client })
+  const response = await app.request('/api/notifications', {
+    headers: { Authorization: 'Bearer test-token' },
+  })
+
+  expect(response.status).toBe(200)
+  expect(readable.visibility).toEqual(new Map([
+    [named.id, true],
+    [otherMember.id, false],
+    [missingMember.id, false],
+    // Reading another Project of the Team does not admit a notification scoped to this one.
+    [otherProject.id, false],
+  ]))
+  // The member key is persistence-only and never reaches the response.
+  expect(JSON.stringify(await response.json())).not.toContain('workloadMemberKey')
+
+  // Without a readable Project of the Team, the member's overload is hidden.
+  configureFakeProjectClients(true, { workspaceRole: 'member', teamProjects, projectAccesses: [] })
+  const afterLoss = createNotificationVisibilityProbe([named])
+  setTestAppDependencies({ notifications: afterLoss.client })
+  expect((await app.request('/api/notifications', {
+    headers: { Authorization: 'Bearer test-token' },
+  })).status).toBe(200)
+  expect(afterLoss.visibility).toEqual(new Map([[named.id, false]]))
 })
 
 test('shows a scheduled report delivery only while its recipient can still read the report', async () => {

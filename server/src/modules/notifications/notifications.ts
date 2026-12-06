@@ -169,6 +169,12 @@ export type NotificationItem = {
   planningTargetId?: string
   /** Current Planning target を再検証する record key です。 */
   planningTargetRecordKey?: string
+  /**
+   * Member whose overloaded workload a Team workload notification names. It is persistence-only:
+   * the Inbox rechecks that the recipient can still read one of this member's Projects, and the
+   * API removes it before the notification is serialized.
+   */
+  workloadMemberKey?: string
   /** Scheduled health update が対象にした cadence deadline です。 */
   planningNextDueAt?: string
   /** Scheduled health update の notification stage です。 */
@@ -1196,6 +1202,7 @@ export function toNotificationItem(
     isInvalidStoredScopeText(value.triageEntryId) ||
     isInvalidStoredScopeText(value.planningTargetId) ||
     isInvalidStoredScopeText(value.planningTargetRecordKey) ||
+    isInvalidStoredScopeText(value.workloadMemberKey) ||
     isInvalidStoredReasons(value.reasons) ||
     (value.planningTargetType !== undefined &&
       readPlanningTargetType(value.planningTargetType) === undefined) ||
@@ -1281,6 +1288,9 @@ export function toNotificationItem(
       : {}),
     ...(readText(value.planningTargetRecordKey)
       ? { planningTargetRecordKey: readText(value.planningTargetRecordKey) }
+      : {}),
+    ...(readText(value.workloadMemberKey)
+      ? { workloadMemberKey: readText(value.workloadMemberKey) }
       : {}),
     ...(readTimestamp(value.planningNextDueAt)
       ? { planningNextDueAt: readTimestamp(value.planningNextDueAt) }
