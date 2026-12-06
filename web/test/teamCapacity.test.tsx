@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test'
 import { renderToStaticMarkup } from 'react-dom/server'
-import type { ResourceAssignment, WorkloadCell, WorkloadMemberSummary, WorkloadSnapshot } from '@mukuroji/contracts'
+import type { ResourceAssignment, ResourceRequest, WorkloadCell, WorkloadMemberSummary, WorkloadSnapshot } from '@mukuroji/contracts'
 import { createTranslator } from '../src/shared/i18n/i18n'
 import { createTeamCapacityOverview, createTeamCapacityRange, isSnapshotOnWeekStart } from '../src/workload/model/teamCapacity'
 import { TeamCapacityView } from '../src/workload/ui/TeamCapacityView'
@@ -405,6 +405,22 @@ describe('Team capacity overview', () => {
     }), [])
 
     expect(overview.roles[0]?.weeks.slice(0, 2).map((week) => week.demandMinutes)).toEqual([0, 2400])
+  })
+
+  test('keeps the uncovered week of a filled request whose assignments sit in another week, and leaves out canceled requests', () => {
+    const request: ResourceRequest = {
+      id: 'r-1', workspaceId: 'workspace-1', teamId: 'team-1', title: 'Regression test', role: 'QA', skillIds: [],
+      fromDate: '2026-12-07', toDate: '2026-12-20', requestedMinutes: 4800, confidential: false, status: 'filled',
+      revision: 1, createdAt: '2026-12-01T00:00:00.000Z', updatedAt: '2026-12-01T00:00:00.000Z',
+    }
+    const cells = [{ fromDate: '2026-12-14', toDate: '2026-12-20', minutes: 2400 }]
+    const overview = createTeamCapacityOverview(snapshot({
+      members: [member('qa-1', { role: 'QA' })],
+      requests: [request, { ...request, id: 'r-2', status: 'canceled' }],
+      unassignedRequestCells: { 'r-1': cells, 'r-2': cells },
+    }), [])
+
+    expect(overview.roles[0]?.weeks[1]?.demandMinutes).toBe(2400)
   })
 
   test('tells a snapshot bucketed on another week start apart', () => {

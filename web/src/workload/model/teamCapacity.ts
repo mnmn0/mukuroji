@@ -379,7 +379,8 @@ function createRoleShortages(
   }
   for (const request of snapshot.requests) {
     const role = request.role?.trim()
-    if (!role || (request.status !== 'open' && request.status !== 'partially-filled')) continue
+    // A filled request can still lack time in a week when its assignments sit in other weeks.
+    if (!role || request.status === 'canceled') continue
     // The server splits the uncovered minutes by week, counting confidential assignments the viewer cannot see.
     const cells = snapshot.unassignedRequestCells[request.id] ?? []
     if (cells.length === 0) continue
