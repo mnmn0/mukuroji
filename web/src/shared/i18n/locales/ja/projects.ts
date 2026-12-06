@@ -148,7 +148,7 @@ export const projectsMessages = {
   'projects.closure.reload': '再読み込み',
   'projects.closure.recordsUnavailable': 'リスクログか意思決定ログを読み込めませんでした。根拠と下書きに足りない記録があります。',
   'projects.closure.unfinished.overflow': 'ほかに {count} 件の終わっていない仕事は、ふりかえりに残せる 100 件を超えるため一覧にありません。Work Item の画面で片付けてから、この画面を開き直してください。',
-  'projects.closure.unfinished.unavailable': 'この Project の今の Work Item を読む権限がないか、読み込めませんでした。保存済みの行き先だけを表示しています。',
+  'projects.closure.unfinished.unavailable': 'この Project の今の Work Item を読む権限がないか、読み込めませんでした。保存済みの行き先だけを表示し、読めるようになるまで変えられません。',
   'projects.closure.unfinished.stale': '最新の Work Item を読み込めませんでした。前に読んだ一覧を表示しています。',
   'projects.closure.unfinished.destinationUnavailable': '{id}（今は選べない Project）',
   'projects.closure.open': '終結とふりかえり',

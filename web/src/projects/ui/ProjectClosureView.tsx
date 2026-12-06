@@ -85,8 +85,8 @@ export type ProjectClosureViewProps = {
   /** Whether the Project's current Work Items could not be read, so only saved rows are listed. */
   workItemsUnavailable: boolean
   /**
-   * Saved rows whose Work Item no longer belongs to the Project. The server refuses a changed
-   * decision for such a row, so its saved decision is shown read-only.
+   * Rows whose decision cannot be changed now: saved rows whose Work Item no longer belongs to the
+   * Project (the server refuses a change to them), and every row while the Work Items are unread.
    */
   lockedUnfinishedIds: ReadonlySet<string>
   /** Whether the last read of the Work Items failed while an earlier list is still shown. */
@@ -386,7 +386,8 @@ export function ProjectClosureView(props: ProjectClosureViewProps) {
               >
                 <span className="grid min-w-0 gap-1">
                   <span className="break-words text-sm font-semibold text-fg-1c1d1f">{item.title}</span>
-                  {props.lockedUnfinishedIds.has(item.workItemId) ? (
+                  {/* While the Work Items are unread, the notice above already says why. */}
+                  {props.lockedUnfinishedIds.has(item.workItemId) && !props.workItemsUnavailable ? (
                     <span className="text-xs font-medium text-fg-505967" data-testid="project-closure-unfinished-locked">
                       {t('projects.closure.unfinished.locked')}
                     </span>

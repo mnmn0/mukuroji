@@ -158,12 +158,17 @@ export function ProjectClosureContainer(props: ProjectClosureContainerProps) {
   // edits in progress stay; the changed rows count as unsaved changes until the next save.
   // A saved row whose Work Item left the Project keeps its saved decision, because the server
   // refuses a change to it.
-  const lockedUnfinishedIds = findMovedOutUnfinished(baseline.retrospective, props.workItems)
+  const movedOutUnfinishedIds = findMovedOutUnfinished(baseline.retrospective, props.workItems)
   const form = keepLockedUnfinished(
     mergeUnfinishedWorkItems(storedForm, props.workItems, baseline.retrospective),
     baseline.retrospective,
-    lockedUnfinishedIds,
+    movedOutUnfinishedIds,
   )
+  // While the Work Items cannot be read, no row can be checked against the Project, so every row
+  // shown waits for the next read; decisions already entered are kept as they are.
+  const lockedUnfinishedIds = props.workItems === undefined
+    ? new Set(form.unfinished.map((row) => row.workItemId))
+    : movedOutUnfinishedIds
   const [charterRevision, setCharterRevision] = useState(props.initialCharterRevision)
   const [isBusy, setIsBusy] = useState(false)
   const [message, setMessage] = useState<ProjectClosureMessage>()

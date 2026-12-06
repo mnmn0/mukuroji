@@ -386,6 +386,10 @@ describe('ProjectClosureView', () => {
     const locked = renderView({ form, lockedUnfinishedIds: new Set([workItemId]) })
     expect(locked).toContain('data-testid="project-closure-unfinished-locked"')
     expect(locked).toMatch(/<select[^>]*aria-label="[^"]*の行き先"[^>]*disabled=""/u)
+    // While the Work Items are unread, the row is locked under the shared notice only.
+    const unread = renderView({ form, workItemsUnavailable: true, lockedUnfinishedIds: new Set([workItemId]) })
+    expect(unread).toMatch(/<select[^>]*aria-label="[^"]*の行き先"[^>]*disabled=""/u)
+    expect(unread).not.toContain('data-testid="project-closure-unfinished-locked"')
     const open = renderView({ form })
     expect(open).not.toContain('data-testid="project-closure-unfinished-locked"')
     expect(open).not.toMatch(/<select[^>]*disabled=""/u)
@@ -411,15 +415,19 @@ describe('ProjectClosureContainer', () => {
    * Renders the container with a fixed set of loaded data.
    *
    * @param initialRetrospective - Saved retrospective, or null before the first save.
+   * @param currentWorkItems - The Project's Work Items, or `'unread'` when they could not be read.
    * @returns Static HTML.
    */
-  const renderContainer = (initialRetrospective: ProjectRetrospective | null) => {
+  const renderContainer = (
+    initialRetrospective: ProjectRetrospective | null,
+    currentWorkItems: readonly CanonicalWorkItem[] | 'unread' = workItems,
+  ) => {
     const props: ProjectClosureContainerProps = {
       projectName: 'Refero',
       isClosed: false,
       canEdit: true,
       initialRetrospective,
-      workItems,
+      workItems: currentWorkItems === 'unread' ? undefined : currentWorkItems,
       recordsUnavailable: false,
       recordsLoaded: true,
       onReloadRecords: () => undefined,
@@ -440,6 +448,30 @@ describe('ProjectClosureContainer', () => {
     }
     return renderToStaticMarkup(<MemoryRouter><ProjectClosureContainer {...props} /></MemoryRouter>)
   }
+
+  test('locks a saved row whose Work Item left the Project, and every row while Work Items are unread', () => {
+    const saved: ProjectRetrospective = {
+      teamId: 'core-team',
+      projectId: 'refero',
+      status: 'draft',
+      summary: '',
+      lessons: [],
+      unfinishedWorkItems: [{ workItemId: 'gone', title: 'Moved away', disposition: 'moved', destinationProjectId: 'next' }],
+      revision: 1,
+      updatedAt: '2026-12-03T00:00:00.000Z',
+    }
+    const disabledSelects = (html: string) => [...html.matchAll(/<select[^>]*disabled=""/gu)].length
+    // The saved row left the Project; the listed Work Item can still be decided.
+    const listed = renderContainer(saved)
+    expect(listed).toContain('data-testid="project-closure-unfinished-locked"')
+    expect(disabledSelects(listed)).toBe(2)
+    expect(listed.match(/<select/gu)?.length).toBe(3)
+    // Unread Work Items lock every row shown, under the shared notice.
+    const unread = renderContainer(saved, 'unread')
+    expect(unread).toContain('data-testid="project-closure-work-items-unavailable"')
+    expect(unread).not.toContain('data-testid="project-closure-unfinished-locked"')
+    expect(disabledSelects(unread)).toBe(2)
+  })
 
   test('holds closing until unfinished Work Items added since the last save are saved', () => {
     const saved: ProjectRetrospective = {

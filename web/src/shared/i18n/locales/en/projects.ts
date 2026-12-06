@@ -150,7 +150,7 @@ export const projectsMessages = {
   'projects.closure.reload': 'Reload',
   'projects.closure.recordsUnavailable': 'The risk log or decision log could not be loaded, so evidence and drafts may be missing records.',
   'projects.closure.unfinished.overflow': '{count} more unfinished Work Items are not listed because a retrospective holds at most 100. Settle them on the Work Item screen, then open this screen again.',
-  'projects.closure.unfinished.unavailable': 'The Project\'s current Work Items could not be read, so only saved decisions are listed.',
+  'projects.closure.unfinished.unavailable': 'The Project\'s current Work Items could not be read, so only saved decisions are listed, and they cannot be changed until the Work Items can be read.',
   'projects.closure.unfinished.stale': 'The latest Work Items could not be loaded. The list read earlier is shown.',
   'projects.closure.unfinished.destinationUnavailable': '{id} (no longer available)',
   'projects.closure.open': 'Closure and retrospective',
