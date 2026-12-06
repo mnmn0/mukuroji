@@ -303,7 +303,12 @@ export function createCapacityPlanningRouter<Principal extends CapacityPlanningP
         await dependencies.getCalendarTimeOffRefresher().refreshMember(
           principal.directoryId,
           { memberId: principal.userKey, email },
-          { budgetMs: GOOGLE_CONNECT_BUDGET_MS, sources: ['google-calendar'] },
+          {
+            budgetMs: GOOGLE_CONNECT_BUDGET_MS,
+            sources: ['google-calendar'],
+            // Access can end while Google answers; the read is then neither continued nor stored.
+            mayRead: async () => await dependencies.readMemberEmail(principal) !== undefined,
+          },
         )
       }
       return context.json(await readMyCalendarTimeOff(principal, dependencies))
