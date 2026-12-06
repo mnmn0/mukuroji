@@ -56,16 +56,21 @@ export type CalendarTimeOffRefreshRunPorts = {
  * share of the budget that is left, so a large Workspace cannot use it all and leave another
  * unread; time a Workspace does not use goes to the ones after it. A member's access is checked
  * again before each calendar read and before its result is stored, so a member deactivated or
- * expired during the run is not read or stored. The run fails when every read failed, so a broken
- * registration reaches the DLQ alarm.
+ * expired during the run is not read or stored. The run fails when every read failed, or when a
+ * registration could not be read after the other one was used, so a broken registration reaches the
+ * DLQ alarm.
  *
  * @param ports - Registrations, members, refresher, and clock.
  * @returns A run that reports how many calendars were read.
  */
 export function createCalendarTimeOffRefreshRun(ports: CalendarTimeOffRefreshRunPorts): () => Promise<CalendarTimeOffRefreshResult> {
   return async () => {
-    const [outlook, google] = await Promise.all([ports.outlookConfig.read(), ports.googleConfig.read()])
-    const workspaceIds = [...new Set([outlook?.workspaceId, google?.workspaceId].filter((id) => id !== undefined))]
+    // Each registration is read on its own, so a secret that cannot be read for one provider does
+    // not stop the other provider's calendars from being read.
+    const configs = await Promise.allSettled([ports.outlookConfig.read(), ports.googleConfig.read()])
+    const unreadableConfigs = configs.filter((config) => config.status === 'rejected').length
+    const workspaceIds = [...new Set(configs.map((config) => config.status === 'fulfilled' ? config.value?.workspaceId : undefined)
+      .filter((id) => id !== undefined))]
     const now = ports.now().getTime()
     const deadline = now + ports.budgetMs
     const result = { read: 0, failed: 0, deferred: 0 }
@@ -96,6 +101,11 @@ export function createCalendarTimeOffRefreshRun(ports: CalendarTimeOffRefreshRun
     // stay visible on the members' connections and in the log above.
     if (result.read === 0 && result.failed > 0) {
       throw new Error(`Every calendar time-off read failed (${result.failed}).`)
+    }
+    // A registration that could not be read fails the run after the other provider's reads are
+    // stored, so it still reaches the DLQ alarm.
+    if (unreadableConfigs > 0) {
+      throw new Error(`${unreadableConfigs} calendar registration(s) could not be read.`)
     }
     return { read: result.read, failed: result.failed }
   }
