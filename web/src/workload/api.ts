@@ -1,13 +1,16 @@
 import {
   CAPACITY_PLANNING_SCHEMA_VERSION,
   isWorkloadCalendarSource,
+  isWorkspaceWeekStartDay,
   type CapacityPlanningGranularity,
   type WorkloadCalendarSource,
   type ResourceAssignmentStatus,
+  type WorkloadAbsence,
   type WorkloadMemberSummary,
   type WorkloadHoliday,
   type WorkloadSnapshot,
   type WorkloadTimeOffDay,
+  type WorkloadUnassignedRequestCell,
   type WorkingSchedule,
 } from '@mukuroji/contracts'
 import { isRecord } from '../shared/api/jsonValidation'
@@ -369,14 +372,23 @@ async function sendWorkloadMutation(
   if (!response.ok) throw new WorkloadApiError(response.status, readErrorMessage(data))
 }
 
+/** Checks one bucket of a request's uncovered minutes. */
+function isUnassignedRequestCell(value: unknown): value is WorkloadUnassignedRequestCell {
+  return isRecord(value) && isIsoDate(value.fromDate) && isIsoDate(value.toDate) && value.fromDate <= value.toDate &&
+    isNonNegativeSafeInteger(value.minutes) && value.minutes > 0
+}
+
 /** Checks whether a response has the minimum workload snapshot shape. */
 function isWorkloadSnapshot(value: unknown): value is WorkloadSnapshot {
   if (!isRecord(value) || value.schemaVersion !== CAPACITY_PLANNING_SCHEMA_VERSION ||
     typeof value.workspaceId !== 'string' || typeof value.teamId !== 'string' ||
     !isIsoDate(value.fromDate) || !isIsoDate(value.toDate) || value.fromDate > value.toDate ||
+    !isWorkspaceWeekStartDay(value.weekStartDay) ||
     !Array.isArray(value.members) || !Array.isArray(value.requests) || !Array.isArray(value.assignments) ||
     !isNonNegativeSafeInteger(value.redactedAssignmentCount) ||
     !isNonNegativeSafeInteger(value.redactedRequestCount) ||
+    !isRecord(value.unassignedRequestCells) ||
+    !Object.values(value.unassignedRequestCells).every((cells) => Array.isArray(cells) && cells.every(isUnassignedRequestCell)) ||
     !isNonNegativeSafeInteger(value.revision) || typeof value.generatedAt !== 'string' ||
     (value.granularity !== 'day' && value.granularity !== 'week' && value.granularity !== 'month')) return false
   return value.members.every((member): member is WorkloadMemberSummary => isRecord(member) &&
@@ -391,6 +403,10 @@ function isWorkloadSnapshot(value: unknown): value is WorkloadSnapshot {
     Number.isSafeInteger(member.profileRevision) && member.profileRevision >= 0 &&
     Array.isArray(member.timeOff) && member.timeOff.every(isWorkloadTimeOffDay) &&
     Array.isArray(member.cells) && member.cells.every(isWorkloadCell) &&
+    isRecord(member.tentativeAssignmentCells) &&
+    Object.values(member.tentativeAssignmentCells).every((minutes) =>
+      Array.isArray(minutes) && minutes.every(isNonNegativeSafeInteger)) &&
+    Array.isArray(member.absences) && member.absences.every(isWorkloadAbsence) &&
     isNonNegativeSafeInteger(member.capacityMinutes) &&
     isNonNegativeSafeInteger(member.allocatedMinutes) &&
     isNonNegativeSafeInteger(member.plannedEffortMinutes) &&
@@ -405,6 +421,19 @@ function isWorkloadSnapshot(value: unknown): value is WorkloadSnapshot {
 /** Checks one time-off day returned in a member summary. */
 function isWorkloadTimeOffDay(value: unknown): value is WorkloadTimeOffDay {
   return isRecord(value) && isIsoDate(value.date) && isPositiveSafeInteger(value.minutes)
+}
+
+/**
+ * Checks one calendar absence returned with a member row.
+ *
+ * @param value - Unknown JSON value.
+ * @returns Whether the value has dates, minutes, and working days away.
+ */
+function isWorkloadAbsence(value: unknown): value is WorkloadAbsence {
+  return isRecord(value) &&
+    isIsoDate(value.fromDate) && isIsoDate(value.toDate) &&
+    isNonNegativeSafeInteger(value.minutes) &&
+    Array.isArray(value.days) && value.days.every(isWorkloadTimeOffDay)
 }
 
 /** Checks the required numeric and date fields of one workload cell. */
@@ -423,6 +452,8 @@ function isWorkloadCell(value: unknown): boolean {
     isCellStatus(value.status) &&
     (value.workspaceCapacityMinutes === undefined || isNonNegativeSafeInteger(value.workspaceCapacityMinutes)) &&
     (value.workspaceAllocatedMinutes === undefined || isNonNegativeSafeInteger(value.workspaceAllocatedMinutes)) &&
+    (value.workspaceTentativeAllocatedMinutes === undefined ||
+      isNonNegativeSafeInteger(value.workspaceTentativeAllocatedMinutes)) &&
     isCellStatus(value.workspaceStatus, true)
 }
 

@@ -11954,42 +11954,185 @@ test.describe('authenticated task page', () => {
     await expect(page).toHaveURL(/\/projects\/brand-refresh\/overview\?teamId=design-team$/)
   })
 
-  test('チームメンバー画面ではプロジェクト横断の権限と負荷を確認できる', async ({ page }) => {
-    const requestCounts = getMockRequestCounts(page)
+  test('Issue #869: チームメンバー画面で休暇と仮の割り当ての影響、6 週間の稼働、役割の不足を確認できる', async ({ page }) => {
+    const statusChanges: unknown[] = []
+    await page.route('**/api/workspace/calendar-settings', async (route) => {
+      await route.fulfill({ json: { fiscalYearStartMonth: 4, weekStartDay: 1 } })
+    })
+    await page.route(/.*\/api\/teams\/core-team\/workload(?:\?.*)?$/, async (route) => {
+      const url = new URL(route.request().url())
+      const fromDate = url.searchParams.get('from') ?? ''
+      /** Returns the first date of a shown week. */
+      const weekStart = (index: number) => {
+        const date = new Date(`${fromDate}T12:00:00Z`)
+        date.setUTCDate(date.getUTCDate() + index * 7)
+        return date.toISOString().slice(0, 10)
+      }
+      const day = { enabled: true, minutes: 480 }
+      const off = { enabled: false, minutes: 0 }
+      /** Creates six weekly cells with 40h capacity, overriding some weeks. */
+      const cells = (overrides: Record<number, object>) => Array.from({ length: 6 }, (_, index) => ({
+        fromDate: weekStart(index), toDate: weekStart(index), label: weekStart(index),
+        capacityMinutes: 2400, allocatedMinutes: 600, tentativeAllocatedMinutes: 0,
+        plannedEffortMinutes: 0, actualMinutes: 0, remainingEffortMinutes: 0, utilizationPercent: 25,
+        varianceMinutes: 0, status: 'under', ...overrides[index],
+      }))
+      /** Creates a member summary for the mocked workload. */
+      const member = (memberId: string, displayName: string, role: string, overrides: Record<number, object>, absences: object[] = []) => ({
+        memberId, displayName, role, skills: [], timeZone: 'Asia/Tokyo',
+        schedule: { monday: day, tuesday: day, wednesday: day, thursday: day, friday: day, saturday: off, sunday: off },
+        holidays: [], profileRevision: 1, timeOff: [], tentativeAssignmentCells: {}, cells: cells(overrides),
+        absences,
+        capacityMinutes: 14_400, allocatedMinutes: 3600, plannedEffortMinutes: 0, actualMinutes: 0, remainingEffortMinutes: 0, overloaded: false,
+      })
+      const assignmentBase = {
+        workspaceId: 'workspace-1', teamId: 'core-team', skillIds: [], plannedEffortMinutes: 0, confidential: false,
+        revision: 1, createdAt: '2026-12-01T00:00:00.000Z', updatedAt: '2026-12-01T00:00:00.000Z',
+      }
+      await route.fulfill({
+        json: {
+          schemaVersion: 1, workspaceId: 'workspace-1', teamId: 'core-team', fromDate, toDate: weekStart(6),
+          granularity: 'week',
+          weekStartDay: 1,
+          members: [
+            member('demo@example.com', 'Demo User', 'Dev', { 1: { capacityMinutes: 1920, allocatedMinutes: 2100 } }, [
+              { fromDate: weekStart(1), toDate: weekStart(1), minutes: 480, days: [{ date: weekStart(1), minutes: 480 }] },
+            ]),
+            {
+              ...member('sato@example.com', '佐藤 花子', 'QA', { 0: { allocatedMinutes: 2700, tentativeAllocatedMinutes: 600 } }),
+              tentativeAssignmentCells: { 'tentative-work': [600, 0, 0, 0, 0, 0] },
+            },
+          ],
+          requests: [{
+            id: 'qa-request', workspaceId: 'workspace-1', teamId: 'core-team', title: '回帰テスト', role: 'QA', skillIds: [],
+            fromDate: weekStart(2), toDate: weekStart(2), requestedMinutes: 2400, confidential: false, status: 'open',
+            revision: 1, createdAt: '2026-12-01T00:00:00.000Z', updatedAt: '2026-12-01T00:00:00.000Z',
+          }],
+          assignments: [
+            { ...assignmentBase, id: 'leave-work', memberId: 'demo@example.com', workItemId: 'CORE-7', fromDate: weekStart(1), toDate: weekStart(1), allocationMinutes: 480, status: 'confirmed' },
+            { ...assignmentBase, id: 'tentative-work', memberId: 'sato@example.com', workItemId: 'CORE-9', fromDate: weekStart(0), toDate: weekStart(0), allocationMinutes: 600, status: 'tentative' },
+          ],
+          redactedAssignmentCount: 0, redactedRequestCount: 0, unassignedRequestCells: { 'qa-request': [{ fromDate: weekStart(2), toDate: weekStart(2), minutes: 2400 }] },
+          revision: 3, generatedAt: '2026-12-01T00:00:00.000Z',
+          viewer: { memberId: 'demo@example.com', canManage: true },
+        },
+      })
+    })
+    await page.route(/.*\/api\/teams\/core-team\/workload\/assignments\/tentative-work$/, async (route) => {
+      statusChanges.push(route.request().postDataJSON())
+      await route.fulfill({ status: 500, json: { message: 'stop here' } })
+    })
 
     await page.goto('/teams/core-team/members')
     const sidebar = await expectWorkspaceRouteShell(page, 'コアチーム のメンバー')
-
     await expect(
       sidebar
         .getByTestId('sidebar-team-core-team')
         .getByRole('button', { name: 'メンバー', exact: true }),
     ).toHaveAttribute('aria-current', 'page')
 
-    await expect(page.getByTestId('team-members-directory')).toBeVisible()
-    await expect.poll(() => requestCounts.projectMemberReads).toBeGreaterThanOrEqual(3)
+    const impacts = page.getByTestId('team-capacity-impact')
+    await expect(impacts).toHaveCount(2)
+    const timeOff = impacts.filter({ hasText: 'Demo User' })
+    await expect(timeOff).toContainText('休暇')
+    await expect(timeOff).toContainText('の週が超過。割り当てを見直す')
+    await expect(timeOff).toContainText('CORE-7')
+    await expect(timeOff.getByRole('button', { name: '担当を変える' })).toBeVisible()
+    const tentative = impacts.filter({ hasText: 'CORE-9' })
+    await expect(tentative).toContainText('確定すると')
 
-    const demoRow = page.getByTestId('team-member-row-demo-example-com')
-    const satoRow = page.getByTestId('team-member-row-sato-example-com')
+    const table = page.getByTestId('team-capacity-table')
+    await expect(table.getByTestId('team-capacity-row')).toHaveCount(3)
+    // Directory members without working hours still get a row, after the members with a schedule.
+    await expect(table.getByTestId('team-capacity-row').nth(2)).toContainText('勤務時間が未設定')
+    await expect(table.getByTestId('team-capacity-row').filter({ hasText: '佐藤 花子' })).toContainText('45 / 40h')
+    await expect(table.getByTestId('team-capacity-time-off')).toContainText('休暇 8h')
 
-    await expect(demoRow).toContainText('Demo User')
-    await expect(demoRow).toContainText('マネージャー')
-    await expect(demoRow).toContainText('Refero')
-    await expect(demoRow).toContainText('プロダクトロードマップ')
-    await expect(satoRow).toContainText('佐藤 花子')
-    await expect(satoRow).toContainText('未完了 1 件')
-    await expect(satoRow).toContainText('要確認 1 件')
+    const qa = page.getByTestId('team-capacity-role').first()
+    await expect(qa).toContainText('QA')
+    await expect(qa).toContainText('6 週間で 10h 不足')
 
-    await page.getByTestId('team-members-search').fill('viewer')
-    await expect(page.getByTestId('team-member-row-viewer2-example-com')).toBeVisible()
-    await expect(page.getByTestId('team-member-row-sato-example-com')).toHaveCount(0)
+    await tentative.getByRole('button', { name: '確定する' }).click()
+    await expect.poll(() => statusChanges.length).toBe(1)
+    await expect(page.getByRole('alert').filter({ hasText: '割り当てを保存できませんでした。' })).toBeVisible()
 
-    await page.getByTestId('team-members-role-filter').selectOption('viewer')
-    await expect(page.getByTestId('team-member-row-viewer2-example-com')).toContainText('閲覧者')
+    await page.setViewportSize({ width: 390, height: 844 })
+    await expect(table).toBeHidden()
+    await expect(page.getByTestId('team-capacity-list')).toBeVisible()
+    await expect(timeOff.getByRole('button', { name: '担当を変える' })).toBeVisible()
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true)
+  })
 
-    await page.getByTestId('team-member-project-viewer2-example-com-product-roadmap').click()
-    // Opening a Project from a Team view starts at its overview (#341).
-    await expect(page).toHaveURL(/\/projects\/product-roadmap\/overview\?teamId=core-team$/)
+  test('Issue #869: 週の開始曜日が読み込みの間に変わったら、空の週を出さずに再試行で読み直し、設定の読み取り失敗からも戻れる', async ({ page }) => {
+    // The Workspace week start changed to Sunday after the page read Monday from the settings.
+    let calendarReads = 0
+    const workloadReads: string[] = []
+    await page.route('**/api/workspace/calendar-settings', async (route) => {
+      calendarReads += 1
+      // The second read fails, so the screen keeps offering a retry until the settings load again.
+      if (calendarReads === 2) {
+        await route.fulfill({ status: 503, json: { message: 'unavailable' } })
+        return
+      }
+      await route.fulfill({ json: { fiscalYearStartMonth: 4, weekStartDay: calendarReads === 1 ? 1 : 0 } })
+    })
+    await page.route(/.*\/api\/teams\/core-team\/workload(?:\?.*)?$/, async (route) => {
+      const url = new URL(route.request().url())
+      const fromDate = url.searchParams.get('from') ?? ''
+      workloadReads.push(fromDate)
+      const day = { enabled: true, minutes: 480 }
+      const off = { enabled: false, minutes: 0 }
+      await route.fulfill({
+        json: {
+          schemaVersion: 1, workspaceId: 'workspace-1', teamId: 'core-team', fromDate, toDate: url.searchParams.get('to') ?? '',
+          granularity: 'week',
+          weekStartDay: 0,
+          members: [{
+            memberId: 'demo@example.com', displayName: 'Demo User', role: 'Dev', skills: [], timeZone: 'Asia/Tokyo',
+            schedule: { monday: day, tuesday: day, wednesday: day, thursday: day, friday: day, saturday: off, sunday: off },
+            holidays: [], profileRevision: 1, timeOff: [], tentativeAssignmentCells: {}, absences: [],
+            cells: Array.from({ length: 6 }, (_, index) => {
+              const date = new Date(`${fromDate}T12:00:00Z`)
+              date.setUTCDate(date.getUTCDate() + index * 7)
+              const weekFrom = date.toISOString().slice(0, 10)
+              return {
+                fromDate: weekFrom, toDate: weekFrom, label: weekFrom, capacityMinutes: 2400, allocatedMinutes: 600,
+                tentativeAllocatedMinutes: 0, plannedEffortMinutes: 0, actualMinutes: 0, remainingEffortMinutes: 0,
+                utilizationPercent: 25, varianceMinutes: 1800, status: 'under',
+              }
+            }),
+            capacityMinutes: 14_400, allocatedMinutes: 3600, plannedEffortMinutes: 0, actualMinutes: 0, remainingEffortMinutes: 0, overloaded: false,
+          }],
+          requests: [], assignments: [], redactedAssignmentCount: 0, redactedRequestCount: 0, unassignedRequestCells: {},
+          revision: 1, generatedAt: '2026-12-01T00:00:00.000Z',
+          viewer: { memberId: 'demo@example.com', canManage: true },
+        },
+      })
+    })
+
+    await page.goto('/teams/core-team/members')
+    await expectWorkspaceRouteShell(page, 'コアチーム のメンバー')
+
+    const error = page.getByRole('alert').filter({ hasText: 'Workspace の週の始まりが変わりました。' })
+    await expect(error).toBeVisible()
+    await expect(page.getByTestId('team-capacity-table')).toBeHidden()
+    // The mismatch is not read again on its own.
+    expect(workloadReads).toHaveLength(1)
+
+    await error.getByRole('button', { name: '再試行' }).click()
+    // The failed settings read replaces the week start message, so the second retry follows the failure.
+    const settingsError = page.getByRole('alert').filter({ hasText: '負荷データを読み込めませんでした。' })
+    await expect(settingsError).toBeVisible()
+    await expect(error).toBeHidden()
+    await expect(page.getByTestId('team-capacity-table')).toBeHidden()
+
+    await settingsError.getByRole('button', { name: '再試行' }).click()
+    const table = page.getByTestId('team-capacity-table')
+    await expect(table.getByTestId('team-capacity-row').filter({ hasText: 'Demo User' })).toContainText('10 / 40h')
+    await expect(settingsError).toBeHidden()
+    expect(calendarReads).toBe(3)
+    // After the settings are read again, the six weeks start on Sunday.
+    expect(workloadReads.some((fromDate) => new Date(`${fromDate}T12:00:00Z`).getUTCDay() === 0)).toBe(true)
   })
 
   test('Issue #344: 登録簿を編集できない人には Work Item のリスクの登録を出さず、確認できないときは再読み込みを出す', async ({ page }) => {
