@@ -118,6 +118,12 @@ describe('retrospective form', () => {
     // Without Work Item read access only the saved rows are listed.
     expect(createRetrospectiveForm(saved, undefined).unfinished).toHaveLength(1)
     // A saved row whose Work Item left the Project can no longer be changed; unread Work Items lock nothing.
+    /**
+     * Builds the set of Work Item IDs that belong to the Project.
+     *
+     * @param items - Work Items of the Project.
+     * @returns Their IDs.
+     */
     const ids = (items: readonly { id: string }[]) => new Set(items.map((item) => item.id))
     expect([...findMovedOutUnfinished(saved, ids(workItems.filter((item) => item.id !== 'open')))]).toEqual(['open'])
     expect([...findMovedOutUnfinished(saved, ids(workItems))]).toEqual([])
@@ -494,6 +500,12 @@ describe('ProjectClosureContainer', () => {
       revision: 1,
       updatedAt: '2026-12-03T00:00:00.000Z',
     }
+    /**
+     * Counts the disabled select boxes in rendered markup.
+     *
+     * @param html - Rendered markup.
+     * @returns The number of disabled select boxes.
+     */
     const disabledSelects = (html: string) => [...html.matchAll(/<select[^>]*disabled=""/gu)].length
     // The saved row left the Project; the listed Work Item can still be decided.
     const listed = renderContainer(saved)

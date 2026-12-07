@@ -1,5 +1,5 @@
 import type { ProjectRetrospectiveEvidence } from '@mukuroji/contracts'
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import useSWR, { unstable_serialize, useSWRConfig } from 'swr'
 import { loadProjectIssues } from '../../issues/queries/scopedWorkItemLoader'
 import { getProjectDecisionLog } from '../api/decisionLog'
@@ -70,6 +70,11 @@ export function useProjectClosureData(
       setRefusedRetrospectiveScope(undefined)
       noteSuccess('retrospective')
     },
+  })
+  useRefusalKeptFromCache(retrospective.error, refusedRetrospectiveScope === retrospectiveScope, (error) => {
+    noteRefusal('retrospective', error)
+    setRefusedRetrospectiveScope(retrospectiveScope)
+    void retrospective.mutate(undefined, { revalidate: false })
   })
   const retrospectiveDenied = refusedRetrospectiveScope === retrospectiveScope || isAccessDenied(retrospective.error)
   const { cache } = useSWRConfig()
@@ -242,6 +247,11 @@ function useRecordWithheldOnRefusal<Key extends readonly [string, string, string
       onSuccess()
     },
   })
+  useRefusalKeptFromCache(read.error, refusedScope === scope, (error) => {
+    onRefusal(error)
+    setRefusedScope(scope)
+    void read.mutate(undefined, { revalidate: false })
+  })
   const refused = refusedScope === scope || isAccessDenied(read.error)
   return {
     /** The log, withheld while the last refusal stands. */
@@ -253,6 +263,25 @@ function useRecordWithheldOnRefusal<Key extends readonly [string, string, string
     /** Reads the log again. */
     mutate: read.mutate,
   }
+}
+
+/**
+ * Records a refusal the closure screen finds already in the SWR cache. Another screen reading the
+ * same key (the Project overview reads the risk log) may have left a refused read there without
+ * dropping the earlier data, and SWR does not call this screen's `onError` for it. Without this a
+ * later transient failure would show that earlier data again.
+ *
+ * @param error - Current error of the read, if any.
+ * @param recorded - Whether a refusal is already recorded for the current scope.
+ * @param record - Records the refusal and drops the cached data.
+ */
+function useRefusalKeptFromCache(error: unknown, recorded: boolean, record: (error: unknown) => void) {
+  const pending = !recorded && isAccessDenied(error)
+  useEffect(() => {
+    // Recording sets `recorded`, so the refusal is recorded once although `record` is rebuilt on
+    // each render.
+    if (pending) record(error)
+  }, [pending, error, record])
 }
 
 /**
