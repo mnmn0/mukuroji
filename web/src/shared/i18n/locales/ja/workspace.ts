@@ -525,7 +525,7 @@ export const workspaceMessages = {
   'workspace.help.screen.projects.title': 'プロジェクト',
   'workspace.help.screen.projects.description': '遅れ・予算・古い近況を、目を向ける順に見る。',
   'workspace.help.screen.plan.title': '計画',
-  'workspace.help.screen.plan.description': 'WBS・ガント・ベースラインを同じ行で読み、日程を直す。',
+  'workspace.help.screen.plan.description': 'WBS とベースラインを同じ行で読み、日程を直す。',
   'workspace.help.screen.triage.title': '受付',
   'workspace.help.screen.triage.description': '届いた依頼を、起票・追加・依頼・見送りのどれかに決める。',
   'workspace.help.screen.weeklyReports.title': '週報の提出状況',

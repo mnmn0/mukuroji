@@ -525,7 +525,7 @@ export const workspaceMessages = {
   'workspace.help.screen.projects.title': 'Projects',
   'workspace.help.screen.projects.description': 'See delays, budgets, and stale updates in the order they need attention.',
   'workspace.help.screen.plan.title': 'Plan',
-  'workspace.help.screen.plan.description': 'Read the WBS, Gantt, and baseline on the same rows and fix the schedule.',
+  'workspace.help.screen.plan.description': 'Read the WBS and baseline on the same rows and fix the schedule.',
   'workspace.help.screen.triage.title': 'Intake',
   'workspace.help.screen.triage.description': 'Decide each incoming request: create, add, ask for more, or decline.',
   'workspace.help.screen.weeklyReports.title': 'Weekly report status',
