@@ -7,7 +7,7 @@ import {
   type PlanningUpdateTemplateSettings,
   type ProjectLinkedCustomer,
 } from '@mukuroji/contracts'
-import type { ReactNode } from 'react'
+import { useState, type ReactNode } from 'react'
 import { Link } from 'react-router'
 import { formatPlanningUpdateDate } from '../../planning/model/date'
 import type { PlanningStatusUpdateDraft } from '../../planning/model/statusUpdateView'
@@ -65,6 +65,8 @@ export type ProjectOverviewUpdateComposer = {
   errorMessage?: string | undefined
   /** Every Phase, Milestone, and Release of the Project, so the next action is not cut by the display limit. */
   draftSchedule?: ProjectOverviewSchedule | undefined
+  /** Whether the Project has an update schedule; without one nobody can publish until it is set up. */
+  hasCadence?: boolean | undefined
 }
 
 /** Props for the pure Project overview view. */
@@ -430,6 +432,7 @@ export function ProjectOverviewView({
 
       <OverviewSection testId="project-overview-draft" title={t('projects.overview.draft.title')}>
         <UpdateDraftContent
+          key={`${team.id}/${project.id}`}
           composer={updateComposer}
           draftPhrases={draftPhrases}
           isLoading={problemSourcesLoading}
@@ -1023,8 +1026,16 @@ function UpdateDraftContent({
   t,
   workItemSummary,
 }: UpdateDraftContentProps) {
-  if (isUnavailable) return <StatusText isError>{t('projects.overview.draft.unavailable')}</StatusText>
-  if (isLoading || !composer) return <StatusText>{t('projects.overview.loading')}</StatusText>
+  // The draft is written once, when every source is in. After that the composer stays, so a
+  // failed background read never throws away what the manager has edited.
+  const [hasStarted, setHasStarted] = useState(false)
+  const canStart = !isUnavailable && !isLoading && composer !== undefined
+  if (canStart && !hasStarted) setHasStarted(true)
+  if (!composer || (!hasStarted && !canStart)) {
+    return isUnavailable
+      ? <StatusText isError>{t('projects.overview.draft.unavailable')}</StatusText>
+      : <StatusText>{t('projects.overview.loading')}</StatusText>
+  }
   const draft = draftProjectOverviewUpdate({
     phrases: draftPhrases,
     problems,
@@ -1035,7 +1046,11 @@ function UpdateDraftContent({
   return (
     <div className="grid gap-3">
       <p className="text-sm font-medium text-[var(--workbench-muted)]">
-        {t(composer.onPublish ? 'projects.overview.draft.hint' : 'projects.overview.draft.readOnly')}
+        {t(composer.onPublish
+          ? 'projects.overview.draft.hint'
+          : composer.hasCadence === false
+            ? 'projects.overview.draft.noCadence'
+            : 'projects.overview.draft.readOnly')}
       </p>
       {composer.errorMessage ? (
         <p className="text-sm font-semibold text-fg-red-700" data-testid="project-overview-draft-error" role="alert">

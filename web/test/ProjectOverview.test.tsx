@@ -268,6 +268,11 @@ describe('Project overview log', () => {
     expect(raid.attention).toHaveLength(1)
     expect(raid.hiddenAttentionCount).toBe(2)
     expect(raid.recentDecisions).toHaveLength(1)
+    const vendorRisk = projectRaidLogFixtures.find((entry) => entry.id === 'risk-vendor')
+    if (!vendorRisk) throw new Error('fixture risk-vendor is missing')
+    const moreSevere = summarizeProjectOverviewRaid([...projectRaidLogFixtures, { ...vendorRisk, id: 'risk-extra' }], '2026-06-10', 1)
+    expect(moreSevere.attention).toHaveLength(1)
+    expect(moreSevere.severeOpenCount).toBe(raid.severeOpenCount + 1)
   })
 })
 
@@ -399,6 +404,12 @@ describe('ProjectOverviewView', () => {
     })
 
     expect(html).toContain('Launch after six done rows')
+  })
+
+  test('tells the reader to set up the update schedule when the Project has none', () => {
+    const html = renderOverview({ updateComposer: { labels: createPlanningLabels('en'), hasCadence: false } })
+
+    expect(html).toContain('has no update schedule')
   })
 
   test('says why the last publish failed above the composer', () => {

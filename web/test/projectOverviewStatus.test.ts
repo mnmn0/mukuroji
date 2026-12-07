@@ -36,6 +36,7 @@ const raid: ProjectOverviewRaid = {
     { id: 'r2', kind: 'risk', title: 'Key person leave', severity: 'medium', isReviewOverdue: false },
   ],
   hiddenAttentionCount: 0,
+  severeOpenCount: 1,
   recentDecisions: [
     { id: 'c1', kind: 'change-request', title: 'Move launch', severity: 'low', isReviewOverdue: false, decidedAt: '2026-12-01T00:00:00.000Z' },
   ],
@@ -86,6 +87,12 @@ describe('listProjectOverviewProblems', () => {
       updateState: 'current',
       workItems: { ...workItems, overdueCount: 0, blockedCount: 0 },
     })).toEqual([])
+  })
+
+  test('counts every severe open risk, not only those within the display limit', () => {
+    const problems = listProjectOverviewProblems({ raid: { ...raid, severeOpenCount: 5, hiddenAttentionCount: 3 } })
+
+    expect(problems.find((problem) => problem.kind === 'risk')).toMatchObject({ count: 5, severity: 'high' })
   })
 
   test('does not count a Project with no update yet, like the Project list', () => {

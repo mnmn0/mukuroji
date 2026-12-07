@@ -1,17 +1,18 @@
-import { derivePortfolioBudgetConsumption, type PlanningUpdateTarget } from '@mukuroji/contracts'
-import { useMemo, useRef, useState } from 'react'
+import type { PlanningUpdateTarget } from '@mukuroji/contracts'
+import { useMemo, useState } from 'react'
 import { useParams, useSearchParams } from 'react-router'
 import { useCurrentUser } from '../../auth/queries/useCurrentUser'
 import { DocumentsApiError } from '../../documents/api/errors'
 import { useProjectActionItems } from '../../documents/queries/useProjectActionItems'
 import { useProjectDocuments } from '../../documents/queries/useProjectDocuments'
 import { useTeamAgentRunBoard } from '../../features/factory-board/queries/useFactoryBoard'
-import { listPortfolioDashboardErrors } from '../../features/portfolio-dashboard/model/portfolioDashboard'
+import { floorPortfolioBudgetConsumption, listPortfolioDashboardErrors } from '../../features/portfolio-dashboard/model/portfolioDashboard'
 import { usePortfolioDashboard } from '../../features/portfolio-dashboard/queries/usePortfolioDashboard'
 import { TeamIssuesApiError } from '../../issues/api'
 import { useProjectIssues } from '../../issues/queries/useWorkItems'
-import { PlanningApiError, resolvePlanningErrorMessageKey } from '../../planning/api/errors'
-import { publishPlanningUpdate } from '../../planning/api/updates'
+import { PlanningApiError } from '../../planning/api/errors'
+import { canPublishPlanningUpdateTarget, createPlanningAccessSnapshot } from '../../planning/model/permissions'
+import { usePublishPlanningUpdate } from '../../planning/mutations/usePublishPlanningUpdate'
 import { usePlanningSnapshot } from '../../planning/queries/usePlanningSnapshot'
 import { usePlanningUpdateTemplate } from '../../planning/queries/usePlanningUpdates'
 import { createPlanningLabels } from '../../planning/ui/labels'
@@ -39,7 +40,6 @@ import {
   type ProjectOverviewUpdateComposer,
   type ProjectOverviewWorkItemsError,
 } from '../../projects/ui/ProjectOverviewView'
-import { createMutationRequestRunner } from '../../shared/api/mutationHeaders'
 import { createTranslator } from '../../shared/i18n/i18n'
 import { useSlackDestination } from '../../notifications/mutations/useSlackDestination'
 import { SlackDestinationPanel } from '../../notifications/ui/SlackDestinationPanel'
@@ -115,7 +115,6 @@ export function ProjectOverviewPage() {
   const isPortfolioError = Boolean(portfolio.error) || portfolioRead?.error !== undefined ||
     portfolio.data?.tooManyTeams === true
   const updateTemplate = usePlanningUpdateTemplate(workspace.accessToken, canRead)
-  const mutationRequestRunner = useRef(createMutationRequestRunner()).current
   const agentRunBoard = useTeamAgentRunBoard(
     canRead && workspace.softwareFactoryEnabled ? workspace.accessToken : undefined,
     team?.id,
@@ -173,7 +172,6 @@ export function ProjectOverviewPage() {
       : undefined,
     [planning.data, projectId, team],
   )
-  const [publishFailure, setPublishFailure] = useState<{ scope: string, error: unknown }>()
   const slackChannelOwner = useMemo(
     () => team && projectId && canRead ? { teamId: team.id, projectId } : undefined,
     [canRead, projectId, team],
@@ -183,41 +181,46 @@ export function ProjectOverviewPage() {
   const planningLabels = useMemo(() => createPlanningLabels(workspace.locale), [workspace.locale])
   const planningSnapshot = planning.data
   const accessToken = workspace.accessToken
-  const updateTargetRef: PlanningUpdateTarget | undefined = team && projectId
-    ? { type: 'project', teamId: team.id, projectId }
-    : undefined
-  const updateComposer: ProjectOverviewUpdateComposer | undefined = planningSnapshot && updateTargetRef && team && projectId
+  const updateTargetRef = useMemo<PlanningUpdateTarget | undefined>(
+    () => team && projectId ? { type: 'project', teamId: team.id, projectId } : undefined,
+    [projectId, team],
+  )
+  // The current user's role on this Project, from its members, decides publishing the same way
+  // the Planning screen does: the cadence owner as a member, anyone else as a manager.
+  const planningAccess = useMemo(() => {
+    const role = (members.data ?? []).find((member) => member.id === workspace.userKey)?.role
+    return createPlanningAccessSnapshot(
+      workspace.teams,
+      role && projectId ? { [projectId]: role } : {},
+      planningSnapshot?.viewerTeamGrants,
+    )
+  }, [members.data, planningSnapshot?.viewerTeamGrants, projectId, workspace.teams, workspace.userKey])
+  const canPublishUpdate = Boolean(
+    workspace.canMutateTeamConfiguration &&
+    planningSnapshot &&
+    updateTargetRef &&
+    canPublishPlanningUpdateTarget(
+      currentUser.data,
+      updateTargetRef,
+      planningSnapshot.entities,
+      planningSnapshot.updateTargets,
+      planningAccess,
+    ),
+  )
+  const updatePublisher = usePublishPlanningUpdate({
+    accessToken,
+    canPublish: canPublishUpdate,
+    expectedRevision: planningSnapshot?.revision,
+    refresh: () => planning.mutate(),
+    target: updateTargetRef,
+  })
+  const updateComposer: ProjectOverviewUpdateComposer | undefined = planningSnapshot && updateTargetRef
     ? {
         labels: planningLabels,
-        onPublish: workspace.canMutateTeamConfiguration && accessToken
-          ? async (draft) => {
-              const input = {
-                ...draft,
-                expectedRevision: planningSnapshot.revision,
-                id: createClientId('planning-update'),
-                target: updateTargetRef,
-              }
-              const scope = `${team.id}/${projectId}`
-              setPublishFailure(undefined)
-              try {
-                await mutationRequestRunner.run(
-                  `project-overview:update:${team.id}:${projectId}:${input.id}`,
-                  JSON.stringify(input),
-                  (context) => publishPlanningUpdate(accessToken, input, context),
-                )
-              } catch (error) {
-                // The composer keeps the draft; the message says why, and a conflict reads the plan again.
-                setPublishFailure({ scope, error })
-                if (resolvePlanningErrorMessageKey(error, 'mutation') === 'planning.conflict') await planning.mutate()
-                throw error
-              }
-              await planning.mutate()
-            }
-          : undefined,
+        onPublish: updatePublisher.publish,
         draftSchedule,
-        errorMessage: publishFailure && publishFailure.scope === `${team.id}/${projectId}`
-          ? t(resolvePlanningErrorMessageKey(publishFailure.error, 'mutation'))
-          : undefined,
+        errorMessage: updatePublisher.errorMessageKey ? t(updatePublisher.errorMessageKey) : undefined,
+        hasCadence: updateTarget?.cadence !== undefined,
         template: updateTemplate.data,
         templateLoadState: updateTemplate.data !== undefined
           ? undefined
@@ -229,7 +232,7 @@ export function ProjectOverviewPage() {
       }
     : undefined
   // Budget is shown only to readers who may see the Project's costs; the portfolio hides it otherwise.
-  const budgetPercent = portfolioMetrics?.budget ? derivePortfolioBudgetConsumption(portfolioMetrics.budget) : undefined
+  const budgetPercent = portfolioMetrics?.budget ? floorPortfolioBudgetConsumption(portfolioMetrics.budget) : undefined
   // A failed read must not turn into a report that silently lacks the section, so the report
   // waits for a retry. Only a denied read (and the Work Item list limit) leaves its section out,
   // because those do not change on a retry and the creator cannot see that data either.
@@ -326,7 +329,7 @@ export function ProjectOverviewPage() {
         projectDocuments.error,
         actionItemsQuery.error,
         portfolio.error,
-        publishFailure?.error,
+        updatePublisher.error,
         ...listPortfolioDashboardErrors(portfolio.data?.teams ?? []),
       ]}
     >
@@ -412,17 +415,6 @@ export function ProjectOverviewPage() {
       </div>
     </WorkspaceRouteContent>
   )
-}
-
-/**
- * Creates an ID for a new update, unique to this client.
- *
- * @param prefix - Kind of record.
- * @returns The ID.
- */
-function createClientId(prefix: string) {
-  const suffix = globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${Math.random().toString(16).slice(2)}`
-  return `${prefix}-${suffix}`
 }
 
 /**

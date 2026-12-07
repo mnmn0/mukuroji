@@ -270,6 +270,7 @@ export const projectsMessages = {
   'projects.overview.activity.hidden': '{count} more in progress.',
   'projects.overview.draft.title': "This week's update draft",
   'projects.overview.draft.unavailable': 'Some of the information the draft uses could not be loaded, so no draft was written. Reload it in the problems above, or write the update from the progress report.',
+  'projects.overview.draft.noCadence': 'This Project has no update schedule, so the update cannot be published. Open the progress report and set the schedule.',
   'projects.overview.draft.hint': 'Drafted from Work Items, records, and the plan. Check and correct it, then publish.',
   'projects.overview.draft.readOnly': "Drafted from Work Items, records, and the plan. The Project's update owner and managers can publish it.",
   'projects.overview.draft.progress': '{done} of {total} Work Items are done ({percent}%).',

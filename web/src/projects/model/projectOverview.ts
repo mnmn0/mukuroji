@@ -328,6 +328,8 @@ export type ProjectOverviewRaid = {
   attention: ProjectOverviewRaidItem[]
   /** Open risks and issues left out because of the overview limit. */
   hiddenAttentionCount: number
+  /** Open risks and issues of high or critical severity, counted before the overview limit. */
+  severeOpenCount: number
   /** Closed change requests, most recently decided first, within the overview limit. */
   recentDecisions: ProjectOverviewRaidItem[]
 }
@@ -370,6 +372,7 @@ export function summarizeProjectOverviewRaid(
   return {
     attention: attention.slice(0, boundedLimit),
     hiddenAttentionCount: Math.max(0, attention.length - boundedLimit),
+    severeOpenCount: attention.filter((item) => item.severity === 'critical' || item.severity === 'high').length,
     openIssueCount: summary.openCounts.issue,
     openRiskCount: summary.openCounts.risk,
     overdueReviewCount: summary.overdueReviewCount,

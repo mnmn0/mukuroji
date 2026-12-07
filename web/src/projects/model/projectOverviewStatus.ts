@@ -68,7 +68,7 @@ export type ProjectOverviewProblem =
   | {
       /** Discriminator: open risks or issues of high or critical severity. */
       kind: 'risk'
-      /** Number of such entries among those the overview read. */
+      /** Number of such open entries, before the overview's display limit. */
       count: number
       /** Highest severity among them. */
       severity: Extract<ProjectRaidSeverity, 'critical' | 'high'>
@@ -143,9 +143,10 @@ export function listProjectOverviewProblems(sources: ProjectOverviewProblemSourc
   if (workItems && workItems.overdueCount > 0) problems.push({ kind: 'overdue', count: workItems.overdueCount, tab: 'plan' })
   if (workItems && workItems.blockedCount > 0) problems.push({ kind: 'blocked', count: workItems.blockedCount, tab: 'plan' })
   if (raid) {
-    const severe = raid.attention.filter((item) => item.severity === 'critical' || item.severity === 'high')
-    const highest = severe.some((item) => item.severity === 'critical') ? 'critical' : 'high'
-    if (severe.length > 0) problems.push({ kind: 'risk', count: severe.length, severity: highest, tab: 'plan' })
+    // The attention list is sorted most severe first, so its first entry gives the highest severity
+    // even when the list is cut; the count comes from every open entry.
+    const highest = raid.attention[0]?.severity === 'critical' ? 'critical' : 'high'
+    if (raid.severeOpenCount > 0) problems.push({ kind: 'risk', count: raid.severeOpenCount, severity: highest, tab: 'plan' })
     if (raid.pendingDecisionCount > 0) problems.push({ kind: 'decision', count: raid.pendingDecisionCount, tab: 'plan' })
     if (raid.overdueReviewCount > 0) problems.push({ kind: 'review', count: raid.overdueReviewCount, tab: 'plan' })
   }

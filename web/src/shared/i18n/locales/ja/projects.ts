@@ -268,6 +268,7 @@ export const projectsMessages = {
   'projects.overview.activity.hidden': 'ほかに {count} 件が進行中です。',
   'projects.overview.draft.title': '今週の近況の下書き',
   'projects.overview.draft.unavailable': '下書きに使う情報の一部を読み込めなかったため、下書きを作っていません。上の問題の欄で読み込み直すか、進捗報告から近況を書いてください。',
+  'projects.overview.draft.noCadence': 'このプロジェクトには近況の更新スケジュールがないため、公開できません。進捗報告を開いて更新スケジュールを決めてください。',
   'projects.overview.draft.hint': 'Work Item・記録・計画から下書きしました。確かめて直してから公開してください。',
   'projects.overview.draft.readOnly': 'Work Item・記録・計画から下書きしました。公開できるのはこの Project の更新担当とマネージャーです。',
   'projects.overview.draft.progress': 'Work Item {total} 件のうち {done} 件が完了しました（{percent}%）。',
