@@ -1,6 +1,5 @@
 import type {
   TriageEntryState,
-  TriageQueueSlaFilter,
   TriageSourceKind,
 } from '@mukuroji/contracts'
 
@@ -12,12 +11,6 @@ export type TriageQueueFilters = {
   readonly state?: TriageEntryState
   /** Exact source channel sent to the queue API. */
   readonly source?: TriageSourceKind
-  /** Ownership scope applied to the queue. */
-  readonly owner?: 'all' | 'mine' | 'unowned'
-  /** SLA condition applied to the visible queue projection. */
-  readonly sla?: TriageQueueSlaFilter
-  /** Canonical Work Item Type used to filter accepted or duplicate entries. */
-  readonly workItemTypeId?: string
 }
 
 /** Top-level surface selected inside the Team triage route. */
@@ -44,18 +37,12 @@ export function readTriageRouteState(searchParams: URLSearchParams): TriageRoute
   const query = readTrimmed(searchParams.get('q'))
   const state = readEntryState(searchParams.get('state'))
   const source = readSourceKind(searchParams.get('source'))
-  const owner = readOwnerFilter(searchParams.get('owner'))
-  const sla = readSlaFilter(searchParams.get('sla'))
-  const workItemTypeId = readTrimmed(searchParams.get('workItemTypeId'))
 
   return {
     filters: {
-      ...(owner ? { owner } : {}),
       ...(query ? { query } : {}),
-      ...(sla ? { sla } : {}),
       ...(source ? { source } : {}),
       ...(state ? { state } : {}),
-      ...(workItemTypeId ? { workItemTypeId } : {}),
     },
     view: searchParams.get('view') === 'settings' ? 'settings' : 'queue',
     ...(entryId ? { entryId } : {}),
@@ -75,11 +62,6 @@ export function createTriageSearchParams(state: TriageRouteState) {
   if (state.filters.query) searchParams.set('q', state.filters.query)
   if (state.filters.state) searchParams.set('state', state.filters.state)
   if (state.filters.source) searchParams.set('source', state.filters.source)
-  if (state.filters.owner && state.filters.owner !== 'all') {
-    searchParams.set('owner', state.filters.owner)
-  }
-  if (state.filters.sla) searchParams.set('sla', state.filters.sla)
-  if (state.filters.workItemTypeId) searchParams.set('workItemTypeId', state.filters.workItemTypeId)
   return searchParams
 }
 
@@ -96,22 +78,16 @@ function readEntryState(value: string | null): TriageEntryState | undefined {
     : undefined
 }
 
-/** Narrows a URL value to a supported source kind. */
+/**
+ * Narrows a URL value to one of the four receiving routes offered by the source filter.
+ * Retired routes such as `chat` and `manual-handoff` are dropped so the list never applies a
+ * filter the screen cannot show.
+ *
+ * @param value - Raw `source` search parameter.
+ * @returns The route to filter by, or undefined when the value is missing or not offered.
+ */
 function readSourceKind(value: string | null): TriageSourceKind | undefined {
-  return value === 'form' || value === 'chat' || value === 'email' ||
-    value === 'webhook' || value === 'manual-handoff' || value === 'agent-run'
-    ? value
-    : undefined
-}
-
-/** Narrows a URL value to a non-default owner filter. */
-function readOwnerFilter(value: string | null): TriageQueueFilters['owner'] {
-  return value === 'mine' || value === 'unowned' ? value : undefined
-}
-
-/** Narrows a URL value to a supported SLA filter. */
-function readSlaFilter(value: string | null): TriageQueueSlaFilter | undefined {
-  return value === 'on-track' || value === 'due-soon' || value === 'breached' || value === 'paused'
+  return value === 'form' || value === 'email' || value === 'webhook' || value === 'agent-run'
     ? value
     : undefined
 }

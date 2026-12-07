@@ -49,9 +49,9 @@ describe('TriageEntryDetail', () => {
     expect(html).toContain('Workspace provisioning blocks customer launch')
     expect(html).toContain('Open original source')
     expect(html).toContain('rel="noreferrer noopener"')
-    expect(html).toContain('Accept')
-    expect(html).toContain('Change routing')
-    expect(html).toContain('Request information')
+    expect(html).toContain('Create')
+    expect(html).toContain('Change owner and project')
+    expect(html).toContain('Ask for details')
     expect(html).toContain('data-testid="ai-triage-composer"')
     expect(html).toContain('Unblock customer Workspace provisioning')
     expect(html).toContain('Provisioning intake source')
@@ -74,7 +74,7 @@ describe('TriageEntryDetail', () => {
 
     expect(html).not.toContain('This body must not be rendered')
     expect(html).not.toContain('Billing mailbox default route')
-    expect(html).not.toContain('Request information')
+    expect(html).not.toContain('Ask for details')
     expect(html).not.toContain('data-testid="ai-triage-composer"')
     expect(html).not.toContain('Unblock customer Workspace provisioning')
     expect(html).not.toContain('Provisioning intake source')
@@ -118,7 +118,7 @@ describe('TriageEntryDetail', () => {
     )
 
     expect(html).toContain('Entry unavailable')
-    expect(html).toContain('Back to queue')
+    expect(html).toContain('Back to list')
   })
 
   test('does not enable Work Item creation before the Team configuration loads', () => {
@@ -141,7 +141,7 @@ describe('TriageEntryDetail', () => {
       />,
     )
 
-    const acceptLabel = createTranslator('en')('triage.action.accept')
+    const acceptLabel = createTranslator('en')('triage.decision.create')
     const acceptButton = html.match(new RegExp(`<button[^>]*>${acceptLabel} `))?.[0]
     expect(acceptButton).toBeDefined()
     expect(acceptButton).toContain('disabled=""')
@@ -277,6 +277,6 @@ describe('TriageEntryDetail', () => {
     )?.[0]
     expect(generateButton).toBeDefined()
     expect(generateButton).not.toContain('disabled=""')
-    expect(html).toContain('disabled="" type="button">Change routing')
+    expect(html).toContain('disabled="" type="button">Change owner and project')
   })
 })

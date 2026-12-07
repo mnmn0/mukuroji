@@ -83,7 +83,6 @@ const updatesRouteMetadata: WorkspaceRouteMetadata = {
   titleKey: 'updates.title',
 }
 const askRouteMetadata: WorkspaceRouteMetadata = {
-  activeNavId: 'ask',
   titleKey: 'workspaceAsk.title',
 }
 const workspaceWorkloadRouteMetadata: WorkspaceRouteMetadata = {
@@ -709,12 +708,7 @@ function resolveWorkspaceRouteMetadata(
     return shareRouteMetadata
   }
 
-  if (
-    matchPath('/settings', pathname) ||
-    matchPath('/settings/personal', pathname) ||
-    matchPath('/settings/workspace', pathname) ||
-    matchPath('/settings/team', pathname)
-  ) {
+  if (matchPath('/settings', pathname)) {
     return settingsRouteMetadata
   }
 
