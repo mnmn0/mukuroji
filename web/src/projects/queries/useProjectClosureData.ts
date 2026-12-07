@@ -4,6 +4,12 @@ import useSWR, { unstable_serialize, useSWRConfig } from 'swr'
 import { loadProjectIssues } from '../../issues/queries/scopedWorkItemLoader'
 import { getProjectDecisionLog } from '../api/decisionLog'
 import { getProjectRaidLog } from '../api/raidLog'
+import {
+  clearClosureRefusal,
+  type ClosureReadSource,
+  type ClosureUnauthorizedErrors,
+  recordClosureRefusal,
+} from '../model/closureSessionErrors'
 import { projectDecisionLogKey } from './useProjectDecisionLog'
 import { projectRaidLogKey } from './useProjectRaidLog'
 import { projectRetrospectiveKey, useProjectRetrospective } from './useProjectRetrospective'
@@ -35,27 +41,22 @@ export function useProjectClosureData(
   // Dropping the cache on a refusal clears the read's error too, so the last 401 of each read is
   // kept here for the session guard, which sends the caller to sign in again. Only a later
   // successful read of the same source clears it, so another read succeeding meanwhile does not.
-  const [unauthorizedErrors, setUnauthorizedErrors] = useState<Readonly<Partial<Record<ClosureReadSource, unknown>>>>({})
+  const [unauthorizedErrors, setUnauthorizedErrors] = useState<ClosureUnauthorizedErrors>({})
   /**
    * Records a refused read: keeps a 401 for the session guard.
    *
    * @param source - Read that was refused.
    * @param error - Error of the refused read.
    */
-  const noteRefusal = (source: ClosureReadSource, error: unknown) => {
-    if (isUnauthorized(error)) setUnauthorizedErrors((current) => ({ ...current, [source]: error }))
-  }
+  const noteRefusal = (source: ClosureReadSource, error: unknown) =>
+    setUnauthorizedErrors((current) => recordClosureRefusal(current, source, error))
   /**
    * Clears the recorded 401 of a read once it succeeds.
    *
    * @param source - Read that succeeded.
    */
-  const noteSuccess = (source: ClosureReadSource) => setUnauthorizedErrors((current) => {
-    if (!(source in current)) return current
-    const rest = { ...current }
-    delete rest[source]
-    return rest
-  })
+  const noteSuccess = (source: ClosureReadSource) =>
+    setUnauthorizedErrors((current) => clearClosureRefusal(current, source))
   const [refusedRetrospectiveScope, setRefusedRetrospectiveScope] = useState<string>()
   const retrospective = useProjectRetrospective(accessToken, teamId, projectId, enabled, {
     onError: (error) => {
@@ -202,9 +203,6 @@ export function useProjectClosureData(
   }
 }
 
-/** One read of the closure screen, for keeping its last 401. */
-type ClosureReadSource = 'retrospective' | 'raid-log' | 'decision-log' | 'work-items'
-
 /**
  * Reads one log of the closure screen and withholds it from the screen once a read of it is
  * refused, until a later read succeeds. SWR keeps an earlier read next to a later error, so
@@ -262,14 +260,4 @@ function useRecordWithheldOnRefusal<Key extends readonly [string, string, string
 function isAccessDenied(error: unknown): boolean {
   if (typeof error !== 'object' || error === null || !('status' in error)) return false
   return error.status === 401 || error.status === 403 || error.status === 404
-}
-
-/**
- * Tells whether a read failed because the session is no longer signed in.
- *
- * @param error - Error of the last read, if any.
- * @returns Whether the error carries status 401.
- */
-function isUnauthorized(error: unknown): boolean {
-  return typeof error === 'object' && error !== null && 'status' in error && error.status === 401
 }

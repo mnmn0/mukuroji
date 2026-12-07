@@ -9520,11 +9520,6 @@ test.describe('authenticated task page', () => {
       }
       await route.fulfill({ status: 401, json: { code: 'Unauthorized', message: 'Unauthorized' } })
     })
-    // The logs answer after the refusal, so a later successful read must not clear the 401.
-    await page.route(/.*\/api\/teams\/core-team\/projects\/refero\/(?:raid-log|decision-log)(?:\?.*)?$/, async (route) => {
-      await new Promise((resolve) => setTimeout(resolve, 300))
-      await route.fallback()
-    })
 
     await page.goto('/projects/refero/closure?teamId=core-team')
     await expect(page).toHaveURL(/\/login\?returnTo=/u)

@@ -29,6 +29,11 @@ import {
 import { ProjectDirectoryApiError } from '../src/projects/api/errors'
 import { shouldRetainRetrospectiveSaveContext } from '../src/projects/mutations/useSaveProjectRetrospective'
 import { useProjectClosureData } from '../src/projects/queries/useProjectClosureData'
+import {
+  clearClosureRefusal,
+  type ClosureUnauthorizedErrors,
+  recordClosureRefusal,
+} from '../src/projects/model/closureSessionErrors'
 import { ProjectClosureContainer, type ProjectClosureContainerProps } from '../src/projects/ui/ProjectClosureContainer'
 import { ProjectClosureView, type ProjectClosureViewProps } from '../src/projects/ui/ProjectClosureView'
 import { createTranslator } from '../src/shared/i18n/i18n'
@@ -671,6 +676,31 @@ describe('closure data session boundary', () => {
     const restored = mergeUnfinishedWorkItems(held, readable, saved)
     expect(restored.summary).toBe('edited while denied')
     expect(restored.unfinished.map((row) => [row.workItemId, row.disposition])).toEqual([['kept', 'left-open'], ['mine', 'cancelled']])
+  })
+})
+
+describe('closure session errors', () => {
+  const unauthorized = new ProjectDirectoryApiError(401, 'Unauthorized')
+
+  test('keeps a 401 when another read succeeds in the same update', () => {
+    // React applies the queued updates of one batch in order: the Work Items refusal, then the
+    // decision log success.
+    const batch = [
+      (current: ClosureUnauthorizedErrors) => recordClosureRefusal(current, 'work-items', unauthorized),
+      (current: ClosureUnauthorizedErrors) => clearClosureRefusal(current, 'decision-log'),
+    ]
+    const kept = batch.reduce<ClosureUnauthorizedErrors>((current, update) => update(current), {})
+    expect(Object.values(kept)).toEqual([unauthorized])
+    // Only a success of the same read clears it.
+    expect(clearClosureRefusal(kept, 'work-items')).toEqual({})
+  })
+
+  test('keeps only a 401, and leaves the state as it is otherwise', () => {
+    const empty: ClosureUnauthorizedErrors = {}
+    expect(recordClosureRefusal(empty, 'raid-log', new ProjectDirectoryApiError(403, 'Forbidden'))).toBe(empty)
+    expect(recordClosureRefusal(empty, 'raid-log', new ProjectDirectoryApiError(404, 'Not found'))).toBe(empty)
+    expect(clearClosureRefusal(empty, 'raid-log')).toBe(empty)
+    expect(recordClosureRefusal(empty, 'retrospective', unauthorized)).toEqual({ retrospective: unauthorized })
   })
 })
 
