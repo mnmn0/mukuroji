@@ -1,270 +1,148 @@
-import { DirectoryArchiveImpactGate } from '../../workspace/ui/DirectoryArchiveImpactGate'
 import { useCallback, useEffect, useMemo } from 'react'
-import { useNavigate, useParams, useSearchParams } from 'react-router'
+import { Link, useParams, useSearchParams } from 'react-router'
+import {
+  createPortfolioDashboardModel,
+  listPortfolioDashboardErrors,
+} from '../../features/portfolio-dashboard/model/portfolioDashboard'
+import { usePortfolioDashboard } from '../../features/portfolio-dashboard/queries/usePortfolioDashboard'
+import { resolveBrowserTimeZone } from '../../features/time-tracking/model/timePeriod'
 import { usePlanningSnapshot } from '../../planning/queries/usePlanningSnapshot'
-import { useProjectCustomerLinks } from '../../customers/queries/useCustomers'
-import {
-  createProjectDirectoryAssigneeOptions,
-  createProjectDirectoryRows,
-  filterProjectDirectoryRows,
-  parseProjectDirectoryLifecycleFilter,
-  parseProjectDirectoryStatusFilter,
-  paginateProjectDirectoryRows,
-  parseProjectDirectoryPage,
-} from '../../projects/model/projectDirectoryView'
-import { ProjectDirectoryView } from '../../projects/ui/ProjectDirectoryView'
-import { useWorkspaceWorkItemSummary } from '../../issues/queries/useWorkItems'
-import { TeamIssuesApiError } from '../../issues/api/errors'
+import { createProjectListRows } from '../../projects/model/projectAttention'
+import { ProjectListView } from '../../projects/ui/ProjectListView'
 import { createTranslator } from '../../shared/i18n/i18n'
-import { createPlanningProjectUpdatePath } from '../../shared/routing/paths'
-import {
-} from '../../shared/ui/sidebar'
 import { WorkspaceRouteContent } from '../../workspace/ui/WorkspaceRoute'
+import { DirectoryArchiveImpactGate } from '../../workspace/ui/DirectoryArchiveImpactGate'
 import { useWorkspaceRouteContext } from '../../workspace/ui/WorkspaceRouteProvider'
 
 /**
- * Renders the searchable Project directory for the Workspace or one selected Team.
+ * Renders the Project list of the Workspace, or of one Team when the route names it, in the
+ * order the Projects need attention.
  *
- * @returns URL-backed Project discovery inside the persistent Workspace shell.
+ * @returns The Project list inside the Workspace shell.
  */
 export function ProjectsPage() {
   const workspace = useWorkspaceRouteContext()
-  const navigate = useNavigate()
   const { teamId: routeTeamId } = useParams()
   const [searchParams, setSearchParams] = useSearchParams()
   const t = useMemo(() => createTranslator(workspace.locale), [workspace.locale])
-  const workItems = useWorkspaceWorkItemSummary(
-    workspace.accessToken,
-    workspace.canLoadWorkspaceData,
-  )
-  const planning = usePlanningSnapshot(
-    workspace.accessToken,
-    workspace.canLoadWorkspaceData,
-  )
-  // Customer links are an addition to the list: a failed read leaves the rows without them.
-  const customerLinks = useProjectCustomerLinks(
-    workspace.accessToken,
-    workspace.canLoadWorkspaceData,
-  )
-  const routeTeam = workspace.teams.find((team) => team.id === routeTeamId)
-  const selectedTeamId = routeTeamId ?? searchParams.get('teamId') ?? undefined
-  const status = parseProjectDirectoryStatusFilter(searchParams.get('status'))
-  const lifecycle = parseProjectDirectoryLifecycleFilter(searchParams.get('lifecycle'))
-  const assigneeId = searchParams.get('assignee') ?? undefined
+  const timeZone = useMemo(() => workspace.timeZone ?? resolveBrowserTimeZone(), [workspace.timeZone])
   const query = searchParams.get('q') ?? ''
   const quickAccessValue = searchParams.get('quickAccess')
-  const quickAccessOnly = quickAccessValue === 'true' || quickAccessValue === '1'
-  const filters = useMemo(() => ({
-    assigneeId,
-    lifecycle,
-    query,
-    quickAccessOnly,
-    status,
-    teamId: selectedTeamId,
-  }), [assigneeId, lifecycle, query, quickAccessOnly, selectedTeamId, status])
-  const rows = useMemo(
-    () => workItems.data
-      ? createProjectDirectoryRows(
-          workspace.teams,
-          workItems.data,
-          workspace.isProjectQuickAccess,
-        )
-      : [],
-    [
-      workItems.data,
-      workspace.isProjectQuickAccess,
-      workspace.teams,
-    ],
+  const quickAccessOnly = quickAccessValue === '1' || quickAccessValue === 'true'
+  const { quickAccessItems } = workspace
+  const teams = useMemo(() => {
+    if (routeTeamId) return workspace.teams.filter((team) => team.id === routeTeamId)
+    if (!quickAccessOnly) return workspace.teams
+    const quickAccessTeamIds = new Set(quickAccessItems.map((item) => item.teamId))
+    return workspace.teams.filter((team) => quickAccessTeamIds.has(team.id))
+  }, [quickAccessItems, quickAccessOnly, routeTeamId, workspace.teams])
+  const teamIds = useMemo(() => teams.map((team) => team.id), [teams])
+  const accessToken = workspace.canLoadWorkspaceData ? workspace.accessToken : undefined
+  const reads = usePortfolioDashboard(accessToken, teamIds, timeZone, workspace.softwareFactoryEnabled)
+  const planning = usePlanningSnapshot(workspace.accessToken, workspace.canLoadWorkspaceData)
+  const planningDenied = isGuestDenied(planning.error)
+  // A revoked guest keeps the last snapshot in SWR next to the denial, so a denial drops it.
+  const updateTargets = planningDenied ? undefined : planning.data?.updateTargets
+  const model = useMemo(
+    () => createPortfolioDashboardModel({
+      teams,
+      reads: reads.data?.teams ?? [],
+      ...(updateTargets ? { updateTargets } : {}),
+    }),
+    [reads.data, teams, updateTargets],
   )
-  const routeRows = useMemo(
-    () => routeTeamId
-      ? rows.filter((row) => row.teamId === routeTeamId)
-      : rows,
-    [routeTeamId, rows],
+  const failedTeamNames = useMemo(
+    () => (reads.error ? teams.map((team) => team.name) : model.failedTeamNames),
+    [model.failedTeamNames, reads.error, teams],
   )
-  const filteredRows = useMemo(
-    () => filterProjectDirectoryRows(routeRows, filters),
-    [filters, routeRows],
-  )
-  const assigneeOptions = useMemo(
-    () => createProjectDirectoryAssigneeOptions(selectedTeamId
-      ? routeRows.filter((row) => row.teamId === selectedTeamId)
-      : routeRows),
-    [routeRows, selectedTeamId],
-  )
-  const page = paginateProjectDirectoryRows(
-    filteredRows,
-    parseProjectDirectoryPage(searchParams.get('page')),
-  )
-  const teamLabel = routeTeam?.name ?? t('workspace.team.missing')
+  const { isProjectQuickAccess } = workspace
+  const rows = useMemo(() => {
+    const listRows = createProjectListRows(model.rows, updateTargets)
+    return quickAccessOnly
+      ? listRows.filter((row) => isProjectQuickAccess({ teamId: row.teamId, projectId: row.projectId }))
+      : listRows
+  }, [isProjectQuickAccess, model.rows, quickAccessOnly, updateTargets])
   const title = routeTeamId
-    ? t('projects.directory.teamTitle').replace('{team}', teamLabel)
-    : t('projects.directory.title')
-  const description = routeTeamId
-    ? t('projects.directory.teamDescription').replace('{team}', teamLabel)
-    : t('projects.directory.description')
+    ? t('projects.directory.teamTitle').replace('{team}', teams[0]?.name ?? t('workspace.team.missing'))
+    : t(quickAccessOnly ? 'projects.list.quickAccessTitle' : 'projects.list.title')
 
   useEffect(() => {
     document.title = `${title} | ${t('app.title')}`
   }, [t, title])
 
-  /** Replaces one URL-backed filter and returns to the first result page. */
-  const replaceFilter = useCallback((key: string, value?: string) => {
+  /** Keeps the filter text in the URL so a reload or a shared link shows the same rows. */
+  const handleQueryChange = useCallback((nextQuery: string) => {
     setSearchParams((current) => {
       const next = new URLSearchParams(current)
-      if (value) {
-        next.set(key, value)
-      } else {
-        next.delete(key)
-      }
-      next.delete('page')
+      if (nextQuery) next.set('q', nextQuery)
+      else next.delete('q')
       return next
     }, { replace: true })
-  }, [setSearchParams])
-
-  /** Changes only the bounded page while preserving active filters. */
-  const replacePage = useCallback((nextPage: number) => {
-    setSearchParams((current) => {
-      const next = new URLSearchParams(current)
-      if (nextPage <= 1) {
-        next.delete('page')
-      } else {
-        next.set('page', String(nextPage))
-      }
-      return next
-    }, { replace: true })
-  }, [setSearchParams])
-
-  /** Clears optional facets while retaining the Team encoded in the route itself. */
-  const clearFilters = useCallback(() => {
-    setSearchParams(new URLSearchParams(), { replace: true })
   }, [setSearchParams])
 
   return (
     <>
-      <header className="workbench-header flex-none px-[clamp(20px,3vw,34px)] py-4">
-        <div className="flex min-w-0 items-start gap-3">
-          <div className="min-w-0">
-            <p className="workbench-eyebrow">{t('projects.directory.eyebrow')}</p>
-            <h1 className="workbench-title mt-2 text-page-title" id="project-directory-title">
-              {title}
-            </h1>
-            <p className="workbench-description mt-2 max-w-[760px]">{description}</p>
-          </div>
-        </div>
+      <header className="workbench-header flex-none px-[clamp(16px,3vw,32px)] pb-2 pt-6 max-[600px]:pt-4">
+        <h1 className="workbench-title break-words text-page-title" id="project-list-title">{title}</h1>
+        {quickAccessOnly ? (
+          <Link className="mt-1 inline-flex min-h-[44px] items-center text-sm font-semibold text-[var(--workbench-primary-text)] underline-offset-4 hover:underline focus-visible:underline" to="/projects">
+            {t('projects.list.showAll')}
+          </Link>
+        ) : null}
       </header>
-
       <WorkspaceRouteContent
-        isLoading={Boolean(
-          workItems.key && workItems.isLoading || planning.key && planning.isLoading,
-        )}
-        sessionErrors={[workItems.error]}
+        isLoading={Boolean(accessToken && reads.data === undefined && !reads.error) || (quickAccessOnly && workspace.isQuickAccessLoading)}
+        sessionErrors={[
+          reads.error,
+          planning.error,
+          ...listPortfolioDashboardErrors(reads.data?.teams ?? []),
+        ]}
       >
-        <div className="grid gap-5 px-[clamp(20px,3vw,34px)] py-5">
-          {workItems.error ? (
-            <div
-              className="grid justify-items-start gap-3 rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm font-semibold text-fg-red-700"
-              data-testid="project-directory-work-items-error"
-            >
-              <p role="alert">
-                {workItems.error instanceof TeamIssuesApiError &&
-                    workItems.error.code === 'WorkItemListLimitExceeded'
-                  ? t('tasks.error.limitExceeded')
-                  : t('tasks.error.loading')}
-              </p>
-              {workItems.error instanceof Error && workItems.error.message ? (
-                <p className="text-xs font-medium">
-                  {t('tasks.error.reason').replace('{reason}', workItems.error.message)}
-                </p>
-              ) : null}
-              <button
-                className="workbench-button-secondary min-h-10 px-4"
-                onClick={() => void workItems.mutate()}
-                type="button"
-              >
-                {t('workspace.error.retry')}
-              </button>
-            </div>
+        <div className="px-[clamp(16px,3vw,32px)] py-5">
+          {quickAccessOnly && workspace.hasQuickAccessLoadError ? (
+            <p className="mx-auto w-full max-w-[1080px] rounded-lg border border-[var(--workbench-warning-border)] bg-[var(--workbench-warning-surface)] px-4 py-3 text-app-body font-semibold text-[var(--workbench-warning)]" role="status">
+              {t('projects.list.quickAccessFailed')}
+            </p>
           ) : (
-            <>
-              {planning.error ? (
-                <p
-                  className="rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-sm font-semibold text-fg-amber-800"
-                  role="status"
-                >
-                  {t('workspace.planningUpdate.error.loading')}
-                </p>
-              ) : null}
-              {customerLinks.error ? (
-                <div
-                  className="flex flex-wrap items-center gap-3 rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-sm font-semibold text-fg-amber-800"
-                  data-testid="project-directory-customer-links-error"
-                >
-                  <p role="status">{t('projects.directory.customerLinksError')}</p>
-                  <button
-                    className="workbench-button-secondary min-h-10 px-4"
-                    onClick={() => void customerLinks.mutate()}
-                    type="button"
-                  >
-                    {t('workspace.error.retry')}
-                  </button>
-                </div>
-              ) : null}
-              <ProjectDirectoryView
-              assignees={assigneeOptions.assignees}
-              filteredCount={filteredRows.length}
-              filters={filters}
-              hasUnassignedProjects={assigneeOptions.hasUnassignedProjects}
-              isQuickAccessSaving={workspace.isQuickAccessSaving}
-              isQuickAccessUnavailable={
-                workspace.hasQuickAccessLoadError || workspace.isQuickAccessLoading
-              }
-              isTeamFilterLocked={routeTeamId !== undefined}
-              page={page.page}
-              pageCount={page.pageCount}
-              planningUpdateTargets={planning.data?.updateTargets}
-              projectCustomerLinks={customerLinks.data?.items}
-              rows={page.rows}
-              t={t}
-              teams={routeTeamId
-                ? routeTeam
-                  ? [routeTeam]
-                  : []
-                : workspace.teams}
-              totalCount={routeRows.length}
-              onArchiveProject={workspace.onArchiveProject
-                ? async (project) => workspace.onArchiveProject?.(
-                    project.teamId,
-                    project.projectId,
-                  )
-                : undefined}
+            <ProjectListView
               ArchiveImpactGate={workspace.onArchiveProject ? DirectoryArchiveImpactGate : undefined}
-              onAssigneeChange={(assigneeId) => replaceFilter('assignee', assigneeId)}
-              onClearFilters={clearFilters}
-              onOpenProject={(project) => workspace.onSelectProject(
-                project.projectId,
-                project.teamId,
-              )}
-              onOpenPlanningUpdate={(project) => navigate(
-                createPlanningProjectUpdatePath(project.teamId, project.projectId),
-              )}
-              onPageChange={replacePage}
-              onQuickAccessOnlyChange={(quickAccessOnly) =>
-                replaceFilter('quickAccess', quickAccessOnly ? 'true' : undefined)}
-              onSearchChange={(query) => replaceFilter('q', query)}
-              onStatusChange={(nextStatus) =>
-                replaceFilter('status', nextStatus === 'all' ? undefined : nextStatus)}
-              onLifecycleChange={(nextLifecycle) => replaceFilter('lifecycle', nextLifecycle)}
-              onTeamChange={(teamId) => replaceFilter('teamId', teamId)}
-              onToggleQuickAccess={(project) => workspace.onToggleProjectQuickAccess(
-                { projectId: project.projectId, teamId: project.teamId },
-                project.projectName,
-              )}
-              />
-            </>
+              failedTeamNames={failedTeamNames}
+              hiddenProjectCount={model.hiddenProjectCount}
+              locale={workspace.locale}
+              onArchiveProject={workspace.onArchiveProject
+                ? async (row) => {
+                    await workspace.onArchiveProject?.(row.teamId, row.projectId)
+                  }
+                : undefined}
+              onQueryChange={handleQueryChange}
+              agentRunsFailed={model.agentRunsIncomplete}
+              agentRunsTruncated={model.agentRunsTruncated}
+              planningFailed={Boolean(planning.error) && !planningDenied}
+              onRetry={() => {
+                void reads.mutate()
+                if (planning.error) void planning.mutate()
+              }}
+              query={query}
+              rows={rows}
+              t={t}
+              tooLargeTeamNames={model.tooLargeTeamNames}
+              tooManyTeams={reads.data?.tooManyTeams === true}
+            />
           )}
         </div>
       </WorkspaceRouteContent>
     </>
   )
+}
+
+/**
+ * Tells whether a read was denied because the reader is a guest, as Planning is, so the list
+ * leaves its values out instead of reporting a failure.
+ *
+ * @param error - Read failure.
+ * @returns Whether the server answered 403 with the guest denial code.
+ */
+function isGuestDenied(error: unknown): boolean {
+  return typeof error === 'object' && error !== null &&
+    Reflect.get(error, 'status') === 403 && Reflect.get(error, 'code') === 'WorkspaceRoleDenied'
 }

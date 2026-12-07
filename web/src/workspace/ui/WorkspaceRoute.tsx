@@ -68,12 +68,6 @@ export type WorkspaceRouteContentProps = {
   sessionErrors?: readonly unknown[]
 }
 
-const dashboardRouteMetadata: WorkspaceRouteMetadata = {
-  titleKey: 'workspace.dashboard.title',
-}
-const portfolioDashboardRouteMetadata: WorkspaceRouteMetadata = {
-  titleKey: 'portfolioDashboard.title',
-}
 const homeRouteMetadata: WorkspaceRouteMetadata = {
   activeNavId: 'home',
   titleKey: 'workspace.home.title',
@@ -673,14 +667,6 @@ function resolveWorkspaceRouteMetadata(
 
   if (matchPath(CONNECTOR_OAUTH_CALLBACK_APP_PATH, pathname)) {
     return connectorOAuthCallbackRouteMetadata
-  }
-
-  if (matchPath('/dashboard', pathname)) {
-    return dashboardRouteMetadata
-  }
-
-  if (matchPath('/dashboard/portfolio', pathname)) {
-    return portfolioDashboardRouteMetadata
   }
 
   if (matchPath('/home', pathname)) {
