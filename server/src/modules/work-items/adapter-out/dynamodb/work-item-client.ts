@@ -4595,7 +4595,11 @@ export class DynamoDbTeamIssuesClient {
     requestDigest: string,
   ): Promise<CreateTeamIssueResponse | undefined> {
     await this.ensureLocalTables()
-    const existing = await this.findTeamIssueItem(directoryId, teamId, issueId)
+    // The route calls this lookup directly, so an AWS SDK error is classified here as the
+    // create path classifies it.
+    const existing = await this.findTeamIssueItem(directoryId, teamId, issueId).catch((error: unknown) => {
+      throw error instanceof ProjectDataError ? error : toProjectDataError(error)
+    })
     if (!existing) return undefined
     if (existing.importRequestDigest === requestDigest) {
       return { issue: toTeamIssueResponseItem(existing) } satisfies CreateTeamIssueResponse

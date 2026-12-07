@@ -1708,7 +1708,7 @@ test('does not copy expired Form answers during Request conversion', async () =>
   expect(createdInput?.title).not.toBe('Expired source answer')
 })
 
-test('projects a converted Work Item into search only when this conversion stored it', async () => {
+test('projects a replayed conversion with the relations stored now instead of none', async () => {
   for (const idempotentReplay of [false, true]) {
     const submission = createRequestSubmission()
     const entry = createFormTriageEntry(submission)
@@ -1744,8 +1744,7 @@ test('projects a converted Work Item into search only when this conversion store
               workflowStatusId: 'todo',
               statusCategory: 'unstarted',
               customFieldValues: {},
-              // A replayed row may hold relations that a new projection with none would erase.
-              relationIds: idempotentReplay ? ['related-work-item'] : [],
+              relationIds: [],
               dueDate: '',
               schedule: createDefaultUnscheduledWorkItemSchedule(),
               priority: 'medium',
@@ -1754,6 +1753,14 @@ test('projects a converted Work Item into search only when this conversion store
               source: 'dynamodb',
             },
             idempotentReplay,
+          }
+        },
+      }),
+      workItemConfigurations: createFakeWorkItemConfigurationClient({
+        async listRelations(_workspaceId, _teamId, workItemId) {
+          return {
+            relations: [{ sourceWorkItemId: workItemId, targetWorkItemId: 'related-work-item', type: 'blocks' }],
+            graphRevision: 2,
           }
         },
       }),
@@ -1774,19 +1781,22 @@ test('projects a converted Work Item into search only when this conversion store
     )
 
     expect(response.status).toBe(200)
-    expect(projected).toEqual(idempotentReplay ? [] : ['team/core-team/issue/converted-work-item'])
+    // A new Work Item has no relations yet; a replay reads the relations stored since.
+    expect(projected).toEqual([
+      `team/core-team/issue/converted-work-item ${idempotentReplay ? 'blocks:related-work-item' : ''}`,
+    ])
   }
 })
 
 /** Workspace Search client that records which documents a request projects. */
 class RecordingWorkspaceSearchClient extends DynamoDbWorkspaceSearchClient {
-  /** Entity IDs of the documents projected so far. */
+  /** Entity ID and relation IDs of each document projected so far. */
   private readonly projected: string[]
 
   /**
    * Creates a client that never touches a table.
    *
-   * @param projected - List that receives each projected document's entity ID.
+   * @param projected - List that receives each projected document's entity and relation IDs.
    */
   constructor(projected: string[]) {
     super('recording-workspace-search', undefined, undefined, false)
@@ -1801,7 +1811,7 @@ class RecordingWorkspaceSearchClient extends DynamoDbWorkspaceSearchClient {
    */
   override async upsertDocument(input: Parameters<DynamoDbWorkspaceSearchClient['upsertDocument']>[0]) {
     const document = createWorkspaceSearchDocument(input)
-    this.projected.push(document.entityId)
+    this.projected.push(`${document.entityId} ${(document.relationIds ?? []).join(',')}`)
     return document
   }
 }

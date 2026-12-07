@@ -4121,15 +4121,14 @@ export function registerWorkItemsRoutes(routeApp: Hono): void {
         },
       )
       const created = await hydrateCreateTeamIssueResponse(stored, principal.directoryId)
-      // A returned stored row keeps the relations its search document already holds.
-      if (!stored.idempotentReplay) {
-        await projectWorkItemSearchDocumentBestEffort(
-          principal.directoryId,
-          created.issue,
-          'Request conversion',
-          [],
-        )
-      }
+      // A replay reads the relations stored now instead of writing none, so it restores a
+      // projection the first send missed without erasing relations added since.
+      await projectWorkItemSearchDocumentBestEffort(
+        principal.directoryId,
+        created.issue,
+        'Request conversion',
+        stored.idempotentReplay ? undefined : [],
+      )
       return c.json(await workItemDependencies.requestIntake.completeConversion(
         principal.directoryId,
         submissionId,
@@ -4944,7 +4943,14 @@ export function registerWorkItemsRoutes(routeApp: Hono): void {
         : undefined
       if (replayed) {
         await requireCreatedWorkItemReadable(principal, teamId, replayed.issue.assignedProjectId)
-        return c.json(await hydrateCreateTeamIssueResponse(replayed, principal.directoryId), 201)
+        const replayedResponse = await hydrateCreateTeamIssueResponse(replayed, principal.directoryId)
+        // The retry restores a projection the first send missed, with the relations stored now.
+        await projectWorkItemSearchDocumentBestEffort(
+          principal.directoryId,
+          replayedResponse.issue,
+          'Work Item creation',
+        )
+        return c.json(replayedResponse, 201)
       }
       const normalizedBody = normalizeTeamIssueInput(
         requestBody,
@@ -5022,16 +5028,14 @@ export function registerWorkItemsRoutes(routeApp: Hono): void {
         requireAssignedProjectPermission(principal, context, created.issue.assignedProjectId, 'viewer')
       }
       const response = await hydrateCreateTeamIssueResponse(created, principal.directoryId)
-      // Only a Work Item this request stored is projected with no relations; a returned stored
-      // row may have gained relations whose search document must stay as it is.
-      if (!created.idempotentReplay) {
-        await projectWorkItemSearchDocumentBestEffort(
-          principal.directoryId,
-          response.issue,
-          'Work Item creation',
-          [],
-        )
-      }
+      // A replay reads the relations stored now instead of writing none, so it restores a
+      // projection the first send missed without erasing relations added since.
+      await projectWorkItemSearchDocumentBestEffort(
+        principal.directoryId,
+        response.issue,
+        'Work Item creation',
+        created.idempotentReplay ? undefined : [],
+      )
       return c.json(response, 201)
     } catch (error) {
       return toWorkItemConfigurationErrorResponse(c, error)

@@ -4753,6 +4753,33 @@ test('DynamoDB idempotent create lookup returns the stored Work Item only for th
   )).rejects.toMatchObject({ status: 409, code: 'IdempotentWorkItemCreateConflict' })
 })
 
+test('DynamoDB idempotent create lookup classifies a DynamoDB failure as a Project data error', async () => {
+  const documentClient = {
+    async send() {
+      throw Object.assign(new Error('Rate of requests exceeds the allowed throughput.'), {
+        name: 'ProvisionedThroughputExceededException',
+        $metadata: { httpStatusCode: 503 },
+      })
+    },
+  } as unknown as DynamoDBDocumentClient
+  const client = new DynamoDbTeamIssuesClient(
+    'WorkItemsTable',
+    'IssueEventsTable',
+    documentClient,
+    {} as DynamoDBClient,
+    false,
+  )
+
+  const failure = await client.findIdempotentTeamIssueCreate(
+    'workspace-1',
+    'core-team',
+    `web-${'e'.repeat(48)}`,
+    'f'.repeat(64),
+  ).catch((error: unknown) => error)
+  expect(failure).toBeInstanceOf(ProjectDataError)
+  expect(failure).toMatchObject({ status: 503, code: 'ProvisionedThroughputExceededException' })
+})
+
 test('DynamoDB Work Item creation fences the assigned Project against a concurrent closure', async () => {
   const transactions: Array<Record<string, unknown>> = []
   const documentClient = {

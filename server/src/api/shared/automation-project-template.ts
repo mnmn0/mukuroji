@@ -271,15 +271,14 @@ export async function createProjectTemplateWorkItems(
       ),
     )
     createdIds.push(response.issue.id)
-    // A returned stored row keeps the relations its search document already holds.
-    if (!response.idempotentReplay) {
-      await projectWorkItemSearchDocumentBestEffort(
-        directoryId,
-        response.issue,
-        'template Work Item creation',
-        [],
-      )
-    }
+    // A replay reads the relations stored now instead of writing none, so it restores a
+    // projection the first send missed without erasing relations added since.
+    await projectWorkItemSearchDocumentBestEffort(
+      directoryId,
+      response.issue,
+      'template Work Item creation',
+      response.idempotentReplay ? undefined : [],
+    )
   }
 
   const ranks = await createTemplateWorkItemRanks(directoryId, teamId, workItems, createdIds)

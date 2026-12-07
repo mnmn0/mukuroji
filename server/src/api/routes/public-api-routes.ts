@@ -997,15 +997,14 @@ async function createCanonicalPublicWorkItem(
       body: { teamId, ...input },
     }),
   )
-  // A returned stored row keeps the relations its search document already holds.
-  if (!response.idempotentReplay) {
-    await projectWorkItemSearchDocumentBestEffort(
-      principal.directoryId,
-      response.issue,
-      'Public Work Item creation',
-      [],
-    )
-  }
+  // A replay reads the relations stored now instead of writing none, so it restores a
+  // projection the first send missed without erasing relations added since.
+  await projectWorkItemSearchDocumentBestEffort(
+    principal.directoryId,
+    response.issue,
+    'Public Work Item creation',
+    response.idempotentReplay ? undefined : [],
+  )
   return response.issue
 }
 

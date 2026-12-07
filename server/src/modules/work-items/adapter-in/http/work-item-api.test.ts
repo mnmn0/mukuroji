@@ -45,6 +45,10 @@ import {
 import { createInMemoryDeveloperPlatformAdapters } from '../../../developer-platform/adapter-out/in-memory/developer-platform-adapters'
 import type { AuthenticatedDeveloperCredential } from '../../../developer-platform/application/ports'
 import { InMemoryCollectionsStore } from '../../../collections'
+import {
+  createWorkspaceSearchDocument,
+  DynamoDbWorkspaceSearchClient,
+} from '../../../workspace-search/workspace-search'
 import { createAuditEvent, createMutationAuditContext } from '../../../audit/audit'
 import {
   afterEach,
@@ -2205,6 +2209,82 @@ test('returns a replayed Team-level Work Item in a Team without Projects', async
   // The Team grant covers the Team; reading the replayed Work Item still needs work-items.read.
   expect(statuses).toEqual([201, 403])
 })
+
+test('reprojects a Work Item found by a same-key retry with the relations stored now', async () => {
+  configureFakeProjectClients(true)
+  const created = await getTestAppDependencies().workItems.teamIssues.createTeamIssue(
+    'user#demo@example.com',
+    'core-team',
+    {
+      assigneeUserId: 'sato@example.com',
+      priority: 'medium',
+      schedule: createDefaultDueDateWorkItemSchedule('2026-06-20'),
+      title: 'Projection lost on the first send',
+      workflowStatusId: 'todo',
+    },
+    'demo@example.com',
+  )
+  configureFakeProjectClients(true, { idempotentCreateReplay: () => created })
+  const projected: string[] = []
+  setTestAppDependencies({
+    workItemConfigurations: createFakeWorkItemConfigurationClient({
+      async listRelations(_workspaceId, _teamId, workItemId) {
+        return {
+          relations: [{ sourceWorkItemId: workItemId, targetWorkItemId: 'related-work-item', type: 'blocks' }],
+          graphRevision: 2,
+        }
+      },
+    }),
+    workspaceSearch: new RecordingWorkspaceSearchClient(projected),
+  })
+
+  const response = await app.request('/api/teams/core-team/issues', {
+    method: 'POST',
+    headers: {
+      Authorization: 'Bearer test-token',
+      'Content-Type': 'application/json',
+      'Idempotency-Key': 'lost-projection-key',
+    },
+    body: JSON.stringify({
+      assigneeUserId: 'sato@example.com',
+      priority: 'medium',
+      schedule: createDefaultDueDateWorkItemSchedule('2026-06-20'),
+      title: 'Projection lost on the first send',
+      workflowStatusId: 'todo',
+    }),
+  })
+
+  expect(response.status).toBe(201)
+  expect(projected).toEqual([`team/core-team/issue/${created.issue.id} blocks:related-work-item`])
+})
+
+/** Workspace Search client that records which documents a request projects. */
+class RecordingWorkspaceSearchClient extends DynamoDbWorkspaceSearchClient {
+  /** Work Item ID and relation IDs of each document projected so far. */
+  private readonly projected: string[]
+
+  /**
+   * Creates a client that never touches a table.
+   *
+   * @param projected - List that receives each projected document's Work Item and relation IDs.
+   */
+  constructor(projected: string[]) {
+    super('recording-workspace-search', undefined, undefined, false)
+    this.projected = projected
+  }
+
+  /**
+   * Records the projected document instead of writing it.
+   *
+   * @param input - Document to project.
+   * @returns The document as it would be stored.
+   */
+  override async upsertDocument(input: Parameters<DynamoDbWorkspaceSearchClient['upsertDocument']>[0]) {
+    const document = createWorkspaceSearchDocument(input)
+    this.projected.push(`${document.entityId} ${(document.relationIds ?? []).join(',')}`)
+    return document
+  }
+}
 
 test('does not return a replayed Work Item that has moved to a Project the member cannot read', async () => {
   configureFakeProjectClients(true, {
