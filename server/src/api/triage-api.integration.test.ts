@@ -28,6 +28,10 @@ import {
   TriageError,
 } from '../modules/triage/domain/triage-entry'
 import { InMemoryEnterpriseIdentityClient } from '../modules/enterprise-identity/enterprise-identity'
+import {
+  createWorkspaceSearchDocument,
+  DynamoDbWorkspaceSearchClient,
+} from '../modules/workspace-search/workspace-search'
 
 const {
   app,
@@ -1368,6 +1372,58 @@ describe('Team Triage API composition', () => {
 
     expect(response.status).toBe(200)
     expect(createdTitle).toBe(`${'界'.repeat(WORK_ITEM_TITLE_MAX_LENGTH - 1)}…`)
+  })
+
+  test('accept-create restores the projection of a Work Item its stored receipt returns', async () => {
+    const accepted = createEntry({
+      state: 'accepted',
+      canonicalWorkItem: { teamId: 'core-team', workItemId: 'accepted-work-item' },
+    })
+    const projected: string[] = []
+    const creates: string[] = []
+    configureFakeProjectClients(true, {
+      role: 'member',
+      workspaceRole: 'member',
+      projectAccesses: [{ projectId: 'refero', role: 'member' }],
+    })
+    setTestAppDependencies({
+      triage: {
+        ...createTriageClient(createEntry()),
+        getActionReceipt: async () => ({ entry: accepted, replayed: true }),
+      },
+      teamIssues: createTeamIssuesFake({
+        async createTeamIssue(_workspaceId, teamId) {
+          creates.push(teamId)
+          throw new Error('A replayed acceptance must not create again.')
+        },
+        async getTeamIssueDetail(_workspaceId, _teamId, issueId) {
+          return { issue: createAcceptedWorkItem(issueId, accepted.id), activity: [] }
+        },
+      }),
+      workspaceSearch: new (class extends DynamoDbWorkspaceSearchClient {
+        /**
+         * Records the projected document instead of writing it.
+         *
+         * @param input - Document to project.
+         * @returns The document as it would be stored.
+         */
+        override async upsertDocument(input: Parameters<DynamoDbWorkspaceSearchClient['upsertDocument']>[0]) {
+          const document = createWorkspaceSearchDocument(input)
+          projected.push(document.entityId)
+          return document
+        }
+      })('recording-workspace-search', undefined, undefined, false),
+    })
+
+    const response = await app.request('/api/teams/core-team/triage-entries/triage-api-1/actions', {
+      method: 'POST',
+      headers: createHeaders('accept-replayed-projection'),
+      body: JSON.stringify({ action: 'accept', mode: 'create', expectedRevision: 1 }),
+    })
+
+    expect(response.status).toBe(200)
+    expect(creates).toEqual([])
+    expect(projected).toEqual(['team/core-team/issue/accepted-work-item'])
   })
 
   test('accept-create does not copy an expired Form submission body', async () => {

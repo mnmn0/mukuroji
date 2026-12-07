@@ -262,6 +262,7 @@ import {
   isWorkspaceSearchProjectionEnabled,
   projectWorkItemMutationSearchDocumentBestEffort,
   projectWorkspaceSearchDocumentBestEffort,
+  repairReplayedWorkItemSearchDocumentBestEffort,
 } from '../shared/search-access'
 import { isRecord, stableDigestStringify } from '../shared/value-guards'
 import {
@@ -3944,6 +3945,14 @@ export function registerWorkItemsRoutes(routeApp: Hono): void {
       }
       const submission = await workItemDependencies.requestIntake.getSubmission(principal.directoryId, submissionId)
       if (submission.status === 'converted' && submission.workItem) {
+        // The conversion committed with its Work Item; only a projection the first send missed
+        // is restored, without converting again.
+        await repairReplayedWorkItemSearchDocumentBestEffort(
+          principal.directoryId,
+          submission.workItem.teamId,
+          submission.workItem.workItemId,
+          'Request conversion replay',
+        )
         return c.json(submission)
       }
       const triageEntry = await readRequestTriageEntry(principal.directoryId, submission)

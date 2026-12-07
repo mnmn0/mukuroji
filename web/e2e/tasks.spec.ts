@@ -4532,6 +4532,17 @@ test.describe('authenticated task page', () => {
       }
       await route.fallback()
     })
+    const servedDetails: string[] = []
+    await page.route(/.*\/api\/documents\/doc-created-\d+$/, async (route) => {
+      const id = new URL(route.request().url()).pathname.split('/').at(-1) ?? ''
+      const node = created.find((entry) => entry.id === id)
+      if (!node) {
+        await route.fulfill({ status: 404, json: { code: 'DocumentNotFound' } })
+        return
+      }
+      if (!servedDetails.includes(id)) servedDetails.push(id)
+      await route.fulfill({ json: { document: { ...documentRecordFixture, ...node } } })
+    })
 
     await page.goto('/projects/refero/documents?teamId=core-team')
     const rows = page.getByTestId('project-documents-row')
@@ -4539,6 +4550,8 @@ test.describe('authenticated task page', () => {
     await page.getByRole('button', { name: 'ページを作成' }).click()
     await expect(page).toHaveURL(/\/documents\/doc-created-1/)
     expect(created.map(({ scope }) => scope)).toEqual([{ type: 'project', projectId: 'refero' }])
+    // The new page itself is read; this suite does not mock the rest of the editor's requests.
+    await expect.poll(() => servedDetails).toEqual(['doc-created-1'])
     // Going straight back still shows the new page, without waiting for the list to be read again.
     await page.goBack()
     await expect(page).toHaveURL(/\/projects\/refero\/documents/)

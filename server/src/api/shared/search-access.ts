@@ -75,6 +75,36 @@ export async function projectWorkItemMutationSearchDocumentBestEffort(
   await projectWorkItemSearchDocumentBestEffort(workspaceId, issue, operation)
 }
 
+/**
+ * Restores the search document of a Work Item a replay returns without reaching the storage
+ * adapter, such as a stored receipt or an already converted Request.
+ *
+ * The first send may have committed the Work Item and then failed to project it. The Work Item is
+ * read as stored now, with its current relations, and an archived one stays out of search. Failures
+ * only log, as for the first send.
+ *
+ * @param workspaceId - Workspace that owns the Team.
+ * @param teamId - Team that owns the Work Item.
+ * @param workItemId - Work Item the replay returns.
+ * @param operation - Operation name used in logs.
+ * @returns Nothing; the projection is best-effort.
+ */
+export async function repairReplayedWorkItemSearchDocumentBestEffort(
+  workspaceId: string,
+  teamId: string,
+  workItemId: string,
+  operation: string,
+) {
+  try {
+    const detail = await workItemDependencies.teamIssues.getTeamIssueDetail(workspaceId, teamId, workItemId, {
+      includeEvents: false,
+    })
+    await projectWorkItemMutationSearchDocumentBestEffort(workspaceId, detail.issue, operation)
+  } catch (error) {
+    console.error(`Workspace search projection failed after ${operation}.`, error)
+  }
+}
+
 /** Search と saved view authorization に使う current directory snapshot です。 */
 export type WorkspaceSearchContext = {
   /** Active Team/Project hierarchy です。 */

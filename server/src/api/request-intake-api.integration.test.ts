@@ -1788,6 +1788,81 @@ test('projects a replayed conversion with the relations stored now instead of no
   }
 })
 
+test('restores the projection of an already converted Request without converting it again', async () => {
+  const submission = {
+    ...createRequestSubmission(),
+    status: 'converted' as const,
+    workItem: { teamId: 'core-team', workItemId: 'converted-work-item', projectId: 'refero' },
+  }
+  const projected: string[] = []
+  const creates: string[] = []
+  configureFakeProjectClients(true, {
+    workspaceRole: 'owner',
+    projectAccesses: [{ projectId: 'refero', role: 'manager' }],
+  })
+  setTestAppDependencies({
+    requestIntake: createRequestIntakeClient({ getSubmission: async () => submission }),
+    teamIssues: createTeamIssuesFake({
+      async createTeamIssue(_directoryId, teamId) {
+        creates.push(teamId)
+        throw new Error('A converted Request must not be converted again.')
+      },
+      async getTeamIssueDetail(_directoryId, teamId, issueId) {
+        return {
+          issue: {
+            schemaVersion: WORK_ITEM_SCHEMA_VERSION,
+            revision: 2,
+            id: issueId,
+            teamId,
+            assignedProjectId: 'refero',
+            title: 'Converted request',
+            assigneeUserId: 'demo@example.com',
+            creatorMemberKey: 'demo@example.com',
+            workflowSchemaVersion: 1,
+            workflowStatusId: 'todo',
+            statusCategory: 'unstarted',
+            customFieldValues: {},
+            relationIds: [],
+            dueDate: '',
+            schedule: createDefaultUnscheduledWorkItemSchedule(),
+            priority: 'medium',
+            createdAt: TRIAGE_NOW,
+            updatedAt: TRIAGE_NOW,
+            source: 'dynamodb',
+          },
+          activity: [],
+        }
+      },
+    }),
+    workItemConfigurations: createFakeWorkItemConfigurationClient({
+      async listRelations(_workspaceId, _teamId, workItemId) {
+        return {
+          relations: [{ sourceWorkItemId: workItemId, targetWorkItemId: 'related-work-item', type: 'blocks' }],
+          graphRevision: 2,
+        }
+      },
+    }),
+    workspaceSearch: new RecordingWorkspaceSearchClient(projected),
+  })
+
+  const response = await app.request(
+    `/api/request-submissions/${submission.id}/actions`,
+    {
+      method: 'POST',
+      headers: {
+        Authorization: 'Bearer test-token',
+        'Content-Type': 'application/json',
+        'Idempotency-Key': 'converted-projection',
+      },
+      body: JSON.stringify({ action: 'convert', expectedRevision: 1 }),
+    },
+  )
+
+  expect(response.status).toBe(200)
+  expect(creates).toEqual([])
+  expect(projected).toEqual(['team/core-team/issue/converted-work-item blocks:related-work-item'])
+})
+
 /** Workspace Search client that records which documents a request projects. */
 class RecordingWorkspaceSearchClient extends DynamoDbWorkspaceSearchClient {
   /** Entity ID and relation IDs of each document projected so far. */

@@ -207,8 +207,8 @@ import { authenticateWorkspacePrincipal } from '../shared/request-authorization'
 import { createCanonicalPublicAskService } from './workspace-ask-routes'
 import {
   deleteWorkspaceSearchDocumentBestEffort,
-  projectWorkItemMutationSearchDocumentBestEffort,
   projectWorkspaceSearchDocumentBestEffort,
+  repairReplayedWorkItemSearchDocumentBestEffort,
 } from '../shared/search-access'
 import { isRecord, stableDigestStringify } from '../shared/value-guards'
 import {
@@ -1020,35 +1020,6 @@ function withoutPublicWorkItemTemplate(
 ): PublicCreateWorkItemInput {
   const { templateId: _templateId, priority, ...fields } = input
   return { ...fields, priority: priority ?? 'medium' }
-}
-
-/**
- * Restores the search document of the Work Item a stored create receipt returns.
- *
- * A receipt replay never reaches the storage adapter, so a projection the first create missed
- * would otherwise stay missing until the next update. The Work Item is read as stored now, with
- * its current relations, and an archived one stays out of search. Failures only log, as for the
- * first create.
- *
- * @param workspaceId - Workspace that owns the Team.
- * @param teamId - Team of the create request.
- * @param storedBody - Body of the stored create response.
- * @returns Nothing; the projection is best-effort.
- */
-async function repairReplayedPublicWorkItemProjection(workspaceId: string, teamId: string, storedBody: unknown) {
-  if (!isRecord(storedBody) || typeof storedBody.id !== 'string' || storedBody.teamId !== teamId) return
-  try {
-    const detail = await workItemDependencies.teamIssues.getTeamIssueDetail(workspaceId, teamId, storedBody.id, {
-      includeEvents: false,
-    })
-    await projectWorkItemMutationSearchDocumentBestEffort(
-      workspaceId,
-      detail.issue,
-      'Public Work Item creation replay',
-    )
-  } catch (error) {
-    console.error('Workspace search projection failed after Public Work Item creation replay.', error)
-  }
 }
 
 /**
@@ -2030,8 +2001,15 @@ export function createCanonicalPublicWorkItemService(): PublicWorkItemService {
         readAssignedProjectId(body.assignedProjectId),
         'member',
       )
-      if (storedBody !== undefined) {
-        await repairReplayedPublicWorkItemProjection(principal.directoryId, teamId, storedBody)
+      // A receipt replay never reaches the storage adapter, so it restores a projection the first
+      // create may have missed from the Work Item as stored now.
+      if (isRecord(storedBody) && typeof storedBody.id === 'string' && storedBody.teamId === teamId) {
+        await repairReplayedWorkItemSearchDocumentBestEffort(
+          principal.directoryId,
+          teamId,
+          storedBody.id,
+          'Public Work Item creation replay',
+        )
       }
     },
 

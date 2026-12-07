@@ -58,6 +58,7 @@ import { canMemberViewWorkItemScope } from '../shared/member-work-item-visibilit
 import { TRIAGE_NON_GUEST_MEMBER_CONDITION_OPTIONS } from '../shared/constants'
 import { requireTriageTeamAccess } from '../shared/customer-access'
 import { projectWorkItemSearchDocumentBestEffort } from '../shared/document-access'
+import { repairReplayedWorkItemSearchDocumentBestEffort } from '../shared/search-access'
 import { readBearerAccessToken, readJson } from '../shared/http'
 import { resolveTrustedRequestSource } from '../../infrastructure/http/trusted-request-source'
 import { readOptionalPositiveQueryInteger } from '../shared/input-parsing'
@@ -1108,7 +1109,20 @@ async function acceptTriageEntryAsNewWorkItem(
     request.entryId,
     request.idempotency,
   )
-  if (replay) return replay
+  if (replay) {
+    // The acceptance committed with its Work Item; only a projection the first send missed is
+    // restored, without accepting again.
+    const workItem = replay.entry.canonicalWorkItem
+    if (workItem) {
+      await repairReplayedWorkItemSearchDocumentBestEffort(
+        request.workspaceId,
+        workItem.teamId,
+        workItem.workItemId,
+        'Triage acceptance replay',
+      )
+    }
+    return replay
+  }
 
   const entry = await workItemDependencies.triage.getEntryForMutation(
     request.workspaceId,
