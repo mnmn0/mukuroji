@@ -652,6 +652,14 @@ export function TeamIssueScreen({
         : outlineRows ? outlineRows.map((row) => row.item) : visibleIssues,
     [calendarMonth, ganttGroup, ganttOutline, outlineRows, viewMode, visibleIssues],
   )
+  // A page keeps its Work Item open even when the hidden list's filters no longer match it, so
+  // commands on the page resolve against the shown item as well as the filtered rows.
+  const actionIssues = useMemo(
+    () => isWorkItemPage && selectedIssue && !visibleIssues.some((issue) => issue.id === selectedIssue.id)
+      ? [...visibleIssues, selectedIssue]
+      : visibleIssues,
+    [isWorkItemPage, selectedIssue, visibleIssues],
+  )
   const visibleIssueActionTargets = useMemo(
     () => navigableIssues.map((issue) => ({
       expectedRevision: issue.revision,
@@ -892,7 +900,7 @@ export function TeamIssueScreen({
       )
     }
     const issue = target
-      ? visibleIssues.find((candidate) =>
+      ? actionIssues.find((candidate) =>
           candidate.teamId === target.teamId && candidate.id === target.workItemId
         )
       : undefined
@@ -932,7 +940,7 @@ export function TeamIssueScreen({
         selectedIssueIdRef.current === targetIssueId)
     }
     return completion ?? createSucceededTaskActionResult(context.actionId, target)
-  }, [clearSelectedIssueIfAllowed, onBeforeSelectIssue, t, taskActionCompletion, teamActionDisabledReasons.unavailable, visibleIssues])
+  }, [clearSelectedIssueIfAllowed, onBeforeSelectIssue, t, taskActionCompletion, teamActionDisabledReasons.unavailable, actionIssues])
 
   const currentTeamActionTarget = teamActionSelection.targets.length === 1
     ? teamActionSelection.targets[0]
@@ -968,7 +976,7 @@ export function TeamIssueScreen({
     return executeTeamIssueDirectStatusMove(
       context,
       requestSlot,
-      visibleIssues,
+      actionIssues,
       configuration,
       onUpdateIssue,
       {
@@ -992,7 +1000,7 @@ export function TeamIssueScreen({
     t,
     taskActionCompletion,
     teamActionDisabledReasons.unavailable,
-    visibleIssues,
+    actionIssues,
   ])
 
   const teamActionHandlers = useMemo<TaskSurfaceActionHandlers>(() => ({
@@ -1103,12 +1111,12 @@ export function TeamIssueScreen({
       return denyTaskAction(teamActionDisabledReasons.singleSelectionRequired)
     }
     const target = targets[0]
-    return target && visibleIssues.some((issue) =>
+    return target && actionIssues.some((issue) =>
       issue.teamId === target.teamId && issue.id === target.workItemId
     )
       ? allowTaskAction()
       : denyTaskAction(teamActionDisabledReasons.unavailable)
-  }, [teamActionDisabledReasons, visibleIssues])
+  }, [teamActionDisabledReasons, actionIssues])
 
   /** Evaluates one canonical mutation against the current Team-qualified Work Item scope. */
   const evaluateTeamIssueMutationPermission = useCallback((context: WorkItemActionContext) => {
@@ -1122,7 +1130,7 @@ export function TeamIssueScreen({
     }
     const target = targets[0]
     const issue = target
-      ? visibleIssues.find((candidate) =>
+      ? actionIssues.find((candidate) =>
           candidate.teamId === target.teamId && candidate.id === target.workItemId
         )
       : undefined
@@ -1132,7 +1140,7 @@ export function TeamIssueScreen({
   }, [
     canMutateTeamIssueAction,
     teamActionDisabledReasons,
-    visibleIssues,
+    actionIssues,
   ])
 
   const teamActionPermissions = useMemo<TaskSurfaceActionPermissions>(() => ({
@@ -1149,7 +1157,7 @@ export function TeamIssueScreen({
       }
       const target = targets[0]
       const issue = target
-        ? visibleIssues.find((candidate) =>
+        ? actionIssues.find((candidate) =>
             candidate.teamId === target.teamId && candidate.id === target.workItemId
           )
         : undefined
@@ -1178,7 +1186,7 @@ export function TeamIssueScreen({
     selectedIssue,
     teamActionDisabledReasons,
     toggleIssueWatch,
-    visibleIssues,
+    actionIssues,
   ])
 
   /**

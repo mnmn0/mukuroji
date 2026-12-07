@@ -10379,6 +10379,28 @@ test.describe('authenticated task page', () => {
     await expect(toolbar.getByLabel('項目')).toHaveValue('priority')
   })
 
+  test('一覧の絞り込みに合わない Work Item のページでもコマンドで編集できる', async ({ page }) => {
+    await page.goto('/teams/core-team/issues')
+    await page.getByTestId('team-issues-category-filter').selectOption('completed')
+    await expect(page.getByTestId('issue-row-wireframe')).toBeHidden()
+    // A notification link opens the Work Item while the hidden list keeps its filter.
+    await page.evaluate(() => {
+      const url = new URL(window.location.href)
+      url.searchParams.set('issueId', 'wireframe')
+      window.history.pushState({}, '', url)
+      window.dispatchEvent(new PopStateEvent('popstate'))
+    })
+    await expect(page.getByRole('heading', { level: 1 })).toHaveText(/ワイヤーフレーム/u)
+
+    await page.keyboard.press('ControlOrMeta+K')
+    const commandMenu = page.getByRole('dialog', { name: 'Workspace command menu' })
+    await commandMenu.getByRole('combobox').fill('Work Item を編集')
+    const editCommand = commandMenu.getByRole('option', { name: /^Work Item を編集/u })
+    await expect(editCommand).toBeEnabled()
+    await editCommand.click()
+    await expect(page.getByTestId('team-issue-detail-pane').locator(':focus')).toBeVisible()
+  })
+
   test('Work Item のページのコマンドは、一覧で選んだ項目ではなく開いている項目に効く', async ({ page }) => {
     const watchedIssueIds: string[] = []
     page.on('request', (request) => {
