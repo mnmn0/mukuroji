@@ -67,6 +67,8 @@ export type ProjectOverviewUpdateComposer = {
   draftSchedule?: ProjectOverviewSchedule | undefined
   /** Whether the Project has an update schedule; without one nobody can publish until it is set up. */
   hasCadence?: boolean | undefined
+  /** Set when the reader's Project role could not be read, so whether they may publish is unknown. */
+  permissionError?: { onRetry: () => void } | undefined
 }
 
 /** Props for the pure Project overview view. */
@@ -441,6 +443,7 @@ export function ProjectOverviewView({
           key={`${team.id}/${project.id}`}
           composer={updateComposer}
           draftPhrases={draftPhrases}
+          isIncomplete={showAgentRuns && agentRuns?.isIncomplete === true}
           isLoading={problemSourcesLoading}
           isUnavailable={isPlanningError || isPortfolioError || workItemsError !== undefined ||
             raidError !== undefined || (showAgentRuns && agentRunsError !== undefined)}
@@ -999,6 +1002,8 @@ type UpdateDraftContentProps = {
   isLoading: boolean
   /** Whether a source of the draft failed or is not readable, so the draft would assert unknown facts. */
   isUnavailable: boolean
+  /** Whether a source was read only in part, so the draft does not propose on track. */
+  isIncomplete: boolean
   /** Team and Project the draft is for, so another Project starts a fresh composer. */
   scopeKey: string
   /** Problems collected for the overview. */
@@ -1023,6 +1028,7 @@ type UpdateDraftContentProps = {
 function UpdateDraftContent({
   composer,
   draftPhrases,
+  isIncomplete,
   isLoading,
   isUnavailable,
   problems,
@@ -1043,6 +1049,7 @@ function UpdateDraftContent({
       : <StatusText>{t('projects.overview.loading')}</StatusText>
   }
   const draft = draftProjectOverviewUpdate({
+    isIncomplete,
     phrases: draftPhrases,
     problems,
     raid,
@@ -1058,6 +1065,11 @@ function UpdateDraftContent({
             ? 'projects.overview.draft.noCadence'
             : 'projects.overview.draft.readOnly')}
       </p>
+      {composer.permissionError ? (
+        <StatusText isError onRetry={composer.permissionError.onRetry} t={t}>
+          {t('projects.overview.draft.permissionFailed')}
+        </StatusText>
+      ) : null}
       {composer.errorMessage ? (
         <p className="text-sm font-semibold text-fg-red-700" data-testid="project-overview-draft-error" role="alert">
           {composer.errorMessage}

@@ -158,4 +158,10 @@ describe('draftProjectOverviewUpdate', () => {
     const problems = listProjectOverviewProblems({ updateState: 'stale' })
     expect(draftProjectOverviewUpdate({ phrases, problems }).health).toBe('on-track')
   })
+
+  test('proposes unknown health instead of on track when a source was read only in part', () => {
+    expect(draftProjectOverviewUpdate({ phrases, problems: [], isIncomplete: true }).health).toBe('unknown')
+    const problems = listProjectOverviewProblems({ workItems })
+    expect(draftProjectOverviewUpdate({ phrases, problems, isIncomplete: true }).health).toBe('at-risk')
+  })
 })

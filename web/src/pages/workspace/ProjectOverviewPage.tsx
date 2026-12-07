@@ -225,6 +225,7 @@ export function ProjectOverviewPage() {
         draftSchedule,
         errorMessage: updatePublisher.errorMessageKey ? t(updatePublisher.errorMessageKey) : undefined,
         hasCadence: updateTarget?.cadence !== undefined,
+        permissionError: members.error ? { onRetry: () => void members.mutate() } : undefined,
         template: updateTemplate.data,
         templateLoadState: updateTemplate.data !== undefined
           ? undefined

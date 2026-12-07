@@ -428,6 +428,15 @@ describe('ProjectOverviewView', () => {
     expect(html).toContain('has no update schedule')
   })
 
+  test('offers to read the role again when whether the reader may publish is unknown', () => {
+    const html = renderOverview({
+      updateComposer: { labels: createPlanningLabels('en'), permissionError: { onRetry: () => undefined } },
+    })
+
+    expect(html).toContain('Could not load your role on this Project')
+    expect(html).toContain('>Reload</button>')
+  })
+
   test('says why the last publish failed above the composer', () => {
     const html = renderOverview({
       updateComposer: { labels: createPlanningLabels('en'), onPublish: async () => undefined, errorMessage: 'Someone else changed the plan.' },

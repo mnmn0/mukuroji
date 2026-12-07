@@ -288,6 +288,8 @@ export type ProjectOverviewDraftSources = {
   schedule?: ProjectOverviewSchedule | undefined
   /** Problems collected for the overview. */
   problems: readonly ProjectOverviewProblem[]
+  /** Whether a source was read only in part, so finding no problem does not mean on track. */
+  isIncomplete?: boolean | undefined
   /** Phrases in the reader's locale. */
   phrases: ProjectOverviewDraftPhrases
 }
@@ -303,7 +305,7 @@ export type ProjectOverviewDraftSources = {
  * @returns A draft for the update composer.
  */
 export function draftProjectOverviewUpdate(sources: ProjectOverviewDraftSources): AiPlanningStatusUpdateDraft {
-  const { phrases, problems, raid, schedule, workItems } = sources
+  const { isIncomplete = false, phrases, problems, raid, schedule, workItems } = sources
   const summary: string[] = []
   if (workItems && workItems.totalCount > 0) {
     summary.push(fill(phrases.progress, { done: workItems.doneCount, total: workItems.totalCount, percent: workItems.completionRate }))
@@ -320,7 +322,7 @@ export function draftProjectOverviewUpdate(sources: ProjectOverviewDraftSources)
   ]
   const nextItem = schedule?.items.find((item) => item.status !== 'completed' && item.status !== 'canceled')
   return {
-    health: resolveDraftHealth(problems),
+    health: resolveDraftHealth(problems, isIncomplete),
     risk: resolveDraftRisk(raid),
     summary: summary.join('\n'),
     riskSummary: raid && raid.attention.length > 0
@@ -338,11 +340,13 @@ export function draftProjectOverviewUpdate(sources: ProjectOverviewDraftSources)
  * Proposes the health of the draft from the problems found.
  *
  * @param problems - Problems collected for the overview.
- * @returns Off track for a crossed threshold, at risk for any other problem, on track otherwise.
+ * @param isIncomplete - Whether a source was read only in part.
+ * @returns Off track for a crossed threshold, at risk for any other problem, on track otherwise, or unknown when a source was read only in part.
  */
-function resolveDraftHealth(problems: readonly ProjectOverviewProblem[]): PlanningHealth {
+function resolveDraftHealth(problems: readonly ProjectOverviewProblem[], isIncomplete: boolean): PlanningHealth {
   if (problems.some((problem) => problem.kind === 'delay' || problem.kind === 'budget')) return 'off-track'
-  return problems.some((problem) => problem.kind !== 'update') ? 'at-risk' : 'on-track'
+  if (problems.some((problem) => problem.kind !== 'update')) return 'at-risk'
+  return isIncomplete ? 'unknown' : 'on-track'
 }
 
 /**
