@@ -174,6 +174,7 @@ async function mockTimeTracking(page: Page, options: TimeTrackingMockOptions = {
           totalMinutes: latest.totalMinutes ?? 0,
           timeIsPartial: false,
           notes: latest.notes,
+          projectAnswers: [],
         } } : {}),
       } })
     }
