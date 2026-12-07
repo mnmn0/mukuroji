@@ -10458,6 +10458,7 @@ test.describe('authenticated task page', () => {
     const views = page.getByRole('group', { name: '表示する内容' })
     await expect(views.getByRole('button', { name: '条件' })).toHaveAttribute('aria-pressed', 'true')
     await expect(page).toHaveURL(/issueId=seo-research/)
+    await expect(page.getByRole('alert').filter({ hasText: '完了 Gate の条件を満たしていない' })).toHaveCount(1)
   })
 
   test('スマホ幅の Work Item ページは通知のコメントへ移ると時系列を開く', async ({ page }) => {
