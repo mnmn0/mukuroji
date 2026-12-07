@@ -1,25 +1,16 @@
-import { isWeeklyReportDate, type WeeklyReportParseResult, type WeeklyReportSectionName } from './weekly-reports'
-
-/** Input kind of one written weekly report question. */
-export type WeeklyReportFieldKind =
-  | 'short-text'
-  | 'long-text'
-  | 'select'
-  | 'checkbox'
-  | 'number'
-  | 'date'
-  | 'yes-no'
-
-/** Every input kind a written question may use, in the order the editor lists them. */
-export const WEEKLY_REPORT_FIELD_KINDS: readonly WeeklyReportFieldKind[] = [
-  'short-text',
-  'long-text',
-  'select',
-  'checkbox',
-  'number',
-  'date',
-  'yes-no',
-]
+import {
+  isWeeklyReportDate,
+  isWeeklyReportFieldKind,
+  WEEKLY_REPORT_FIELD_KINDS,
+  WEEKLY_REPORT_MAX_PROJECT_ANSWERS,
+  type WeeklyReportAnswerValue,
+  type WeeklyReportAnswerValues,
+  type WeeklyReportAnsweredField,
+  type WeeklyReportFieldKind,
+  type WeeklyReportParseResult,
+  type WeeklyReportProjectAnswers,
+  type WeeklyReportSectionName,
+} from './weekly-reports'
 
 /** Kinds whose answer is picked from the question's options. */
 const OPTION_FIELD_KINDS: readonly WeeklyReportFieldKind[] = ['select', 'checkbox']
@@ -238,12 +229,6 @@ export type MemberWeeklyReportFormsResponse = {
   forms: ProjectWeeklyReportForm[]
 }
 
-/** Answer of one written question, as its input kind decides. */
-export type WeeklyReportAnswerValue = string | number | boolean | string[]
-
-/** Answers of one member for one Project form version, keyed by question ID. */
-export type WeeklyReportAnswerValues = Record<string, WeeklyReportAnswerValue>
-
 /**
  * Returns the weekly report section an automatic item lists Work Items from.
  *
@@ -314,16 +299,6 @@ function readText(value: unknown, maxLength: number): string | undefined {
   const text = value.trim()
   if (text.length === 0 || text.length > maxLength || !hasStorableCharacters(text)) return undefined
   return text
-}
-
-/**
- * Checks whether a value is a weekly report input kind.
- *
- * @param value - Value to check.
- * @returns Whether the value is a known kind.
- */
-export function isWeeklyReportFieldKind(value: unknown): value is WeeklyReportFieldKind {
-  return WEEKLY_REPORT_FIELD_KINDS.some((kind) => kind === value)
 }
 
 /**
@@ -768,4 +743,54 @@ export function parseWeeklyReportAnswerValues(
     answers[field.fieldId] = answer.value
   }
   return { ok: true, value: answers }
+}
+
+/**
+ * Reads stored or returned answers to Project questions, checking each answer against the
+ * questions kept with it.
+ *
+ * @param value - Untrusted answers.
+ * @returns The answers, or `undefined` when any part is malformed.
+ */
+export function readWeeklyReportProjectAnswers(value: unknown): WeeklyReportProjectAnswers[] | undefined {
+  if (!Array.isArray(value) || value.length > WEEKLY_REPORT_MAX_PROJECT_ANSWERS) return undefined
+  const answers: WeeklyReportProjectAnswers[] = []
+  for (const entry of value) {
+    if (
+      !isRecord(entry) ||
+      typeof entry.projectId !== 'string' ||
+      typeof entry.formVersion !== 'number' ||
+      !Number.isSafeInteger(entry.formVersion) ||
+      entry.formVersion < 1 ||
+      !Array.isArray(entry.fields)
+    ) {
+      return undefined
+    }
+    const fields: WeeklyReportAnsweredField[] = []
+    for (const field of entry.fields) {
+      const read = readAnsweredField(field)
+      if (!read) return undefined
+      fields.push(read)
+    }
+    const values = parseWeeklyReportAnswerValues(fields.map((field) => ({ ...field, required: false })), entry.values)
+    if (!values.ok) return undefined
+    answers.push({ projectId: entry.projectId, formVersion: entry.formVersion, fields, values: values.value })
+  }
+  return answers
+}
+
+/**
+ * Reads one question kept with submitted answers.
+ *
+ * @param value - Untrusted question.
+ * @returns The question, or `undefined` when malformed.
+ */
+function readAnsweredField(value: unknown): WeeklyReportAnsweredField | undefined {
+  if (!isRecord(value) || typeof value.fieldId !== 'string' || typeof value.label !== 'string' || !isWeeklyReportFieldKind(value.kind)) {
+    return undefined
+  }
+  if (value.options === undefined) return { fieldId: value.fieldId, label: value.label, kind: value.kind }
+  const options = value.options
+  if (!Array.isArray(options) || !options.every((option): option is string => typeof option === 'string')) return undefined
+  return { fieldId: value.fieldId, label: value.label, kind: value.kind, options: [...options] }
 }
