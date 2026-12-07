@@ -27,6 +27,8 @@ Mukuroji が配布する coding agent MCP（`mcp.mjs`）と、MCP が使う serv
 - `get_configuration` の `agentSettings` に `projectAllowedRuntimes`（Project ID ごとに、その Project の manager が許したランタイム。
   載っていない Project はどのランタイムでも許します）を追加しました。許されないランタイムで `start_task`・`resume_task`・`take_over_task` を
   呼ぶと `runtime_not_allowed` で失敗します（#872、ADR 0137）。
+- `get_next_task` は、Project が自分のランタイムを許していないタスクを開始・再開の候補から外し、`skipped` に
+  `runtime_not_allowed` として返します（#872、ADR 0137）。
 - server API: `GET /api/v1/agent-context` の response に `projectAllowedRuntimes`（caller が見られる Project のうち、
   ランタイムを絞っている Project だけ）を追加しました。`POST /api/v1/work-items/{workItemId}/agent-runs`・
   `.../agent-runs/resume`・`.../agent-runs/{runId}/take-over` は、Project が許さないランタイムを `403 forbidden` の

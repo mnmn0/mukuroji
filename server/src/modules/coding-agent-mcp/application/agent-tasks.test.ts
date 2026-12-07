@@ -295,6 +295,28 @@ function fixture(initial: AgentTask[] = [task()], overrides: Partial<AgentWorkIt
 }
 
 describe('agent task lifecycle', () => {
+  test('skips tasks whose Project does not allow this runtime and selects the next eligible one (#872)', async () => {
+    const rows = [
+      task('codex-only', { priority: 'high', assignedProjectId: 'locked' }),
+      task('open', { priority: 'low', assignedProjectId: 'open-project' }),
+    ]
+    const { service } = fixture(rows, {
+      async agentSettings() {
+        return {
+          schemaVersion: 1, teamId: 'team', revision: 1, leaseMinutes: 30, allowTakeoverAfterLeaseExpiry: false, acceptNewRuns: true,
+          readyStatusIds: [], resumableStatusIds: [], requireAcceptanceCriteria: false, projectBriefs: {},
+          projectAllowedRuntimes: { locked: ['codex'] },
+        }
+      },
+    })
+    // The higher-ranked task would be refused with runtime_not_allowed, so it is reported and skipped.
+    expect(await service.next({})).toMatchObject({
+      action: 'start',
+      task: { id: 'open' },
+      skipped: [{ taskId: 'codex-only', reason: 'runtime_not_allowed' }],
+    })
+  })
+
   test('offers a paused started task for resume before new work and resumes it with a linked run', async () => {
     const rows = [task('paused', { priority: 'low' }), task('fresh', { priority: 'high' })]
     const { service, records } = fixture(rows, {

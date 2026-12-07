@@ -56,7 +56,7 @@ export type AgentTaskScope = {
 export type OtherAgentRun = Pick<AgentRunRecord, 'runId' | 'workItemId' | 'runtime' | 'agentName' | 'startedAt' | 'leaseExpiresAt' | 'stalled'>
 
 /** Why a candidate task was not selected. */
-export type SkippedTaskReason = 'blocked' | 'active_run' | 'not_ready' | 'resume_unchecked'
+export type SkippedTaskReason = 'blocked' | 'active_run' | 'not_ready' | 'resume_unchecked' | 'runtime_not_allowed'
 
 /**
  * Outcomes of a task's newest run that make a started task a resume candidate: the agent paused it,
@@ -547,6 +547,19 @@ export function createAgentTasks(api: AgentWorkItemApi, scope: AgentTaskScope) {
         // The one task a stopped resume search did not check is always reported.
         if (skipped.length < maximumSkippedReports || reason === 'resume_unchecked') skipped.push({ taskId, reason })
       }
+      /**
+       * Tells whether the task's Project lets this instance's runtime start or resume it. A Project
+       * that narrows nothing is not listed and allows every runtime (ADR 0137).
+       *
+       * @param task - Candidate task.
+       * @returns Whether a start or resume would pass the Project's agent policy.
+       */
+      const runtimeAllowed = (task: AgentTask) => {
+        const allowed = task.assignedProjectId === undefined
+          ? undefined
+          : settings.projectAllowedRuntimes[task.assignedProjectId]
+        return allowed === undefined || allowed.includes(scope.runtime)
+      }
       let blockedCount = 0
       let dependencyReads = 0
       let resumeReads = 0
@@ -561,6 +574,8 @@ export function createAgentTasks(api: AgentWorkItemApi, scope: AgentTaskScope) {
         // The server rejects a resume from any other status, so such tasks cost no read and are never
         // offered; tasks waiting for people in an excluded status cannot use up the read budget.
         if (!resumableStatusIds.has(task.workflowStatusId)) continue
+        // The server would refuse the resume, so a Project that disallows this runtime costs no read.
+        if (!runtimeAllowed(task)) { skip(task.id, 'runtime_not_allowed'); continue }
         const blockerReads = task.relationIds.filter((relation) => relation.startsWith('blockedBy:')).length
         if (resumeReads + 1 > maximumResumeReads) { skip(task.id, 'resume_unchecked'); break }
         const offer = await rateLimitedAsUndefined(async () => {
@@ -583,6 +598,7 @@ export function createAgentTasks(api: AgentWorkItemApi, scope: AgentTaskScope) {
         if (claimed.has(task.id)) { skip(task.id, 'active_run'); continue }
         // The server rejects a start from any other status, so such tasks are never offered.
         if (readyStatusIds.size > 0 && !readyStatusIds.has(task.workflowStatusId)) { skip(task.id, 'not_ready'); continue }
+        if (!runtimeAllowed(task)) { skip(task.id, 'runtime_not_allowed'); continue }
         if (settings.requireAcceptanceCriteria && !hasWorkItemAcceptanceCriteria(task, settings.acceptanceCriteriaFieldId)) {
           // The custom field is checked first; only then are the canonical criteria read.
           dependencyReads += 1
