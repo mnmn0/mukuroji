@@ -39,7 +39,7 @@ import {
   readSummaryWorkItems,
 } from '../shared/team-project-read'
 import { readWorkspaceMemberNames, type TeamPermissionContext } from '../shared/workspace-access'
-import { listOwnProjectIds, readCurrentWorkspaceWeekStart } from './project-weekly-report-form-routes'
+import { listOwnProjectIds, readWorkspaceToday } from './project-weekly-report-form-routes'
 
 /** Most Work Items read at once while a report is submitted or read. */
 const RESOLVE_CONCURRENCY = 8
@@ -410,8 +410,10 @@ async function readAuthorAnswerForms(
   projectIds: readonly string[],
 ): Promise<ReadonlyMap<string, WeeklyReportAnswerForm>> {
   // A manager may still save a form for a week that has not started, and the submission carries
-  // no fence on the form, so answers wait until their week's form can no longer change.
-  if (weekStart > await readCurrentWorkspaceWeekStart(principal)) {
+  // no fence on the form, so answers wait until their week's form can no longer change. A saved
+  // version applies from the next week after today, so any week whose first day has come is
+  // fixed, also one that started under a week start day the Workspace has since changed.
+  if (weekStart > await readWorkspaceToday(principal)) {
     throw new ProjectDataError(400, 'InvalidWeeklyReport', 'Project questions can be answered once their week has started.')
   }
   const own = new Set(await listOwnProjectIds(principal, scope.teamId))

@@ -280,6 +280,17 @@ test('checks Project answers against the form in force for the week and keeps th
   } finally {
     setSystemTime()
   }
+  // A week whose first day has come is fixed, even one the current week start day would not start,
+  // as after the Workspace changed it: a week from Thursday 11-19, read on Friday 11-20, is past
+  // the week check and meets the form check instead.
+  setSystemTime(new Date('2026-11-20T03:00:00.000Z'))
+  try {
+    const started = await request(OWN_PATH.replace(WEEK, '2026-11-19') + '/submissions', 'POST', { ...submission(0), projectAnswers: [answer('refero', { risk: false }, 2)] }, 'a-7')
+    expect(started.status).toBe(409)
+    expect(await started.json()).toMatchObject({ code: 'WeeklyReportFormChanged' })
+  } finally {
+    setSystemTime()
+  }
 
   const submitted = await request(`${OWN_PATH}/submissions`, 'POST', { ...submission(0), projectAnswers: [answer('refero', { risk: false, mood: '' })] }, 'a-5')
   expect(submitted.status).toBe(201)

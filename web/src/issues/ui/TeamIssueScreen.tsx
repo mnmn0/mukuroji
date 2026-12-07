@@ -1,4 +1,4 @@
-import { describeWorkflowRuleRejection } from '../model/workflowRuleErrors'
+import { describeWorkflowRuleRejection, isCompletionGateRejection } from '../model/workflowRuleErrors'
 import type {
   TeamTaskViewScope,
   WorkItemActionContext,
@@ -16,6 +16,7 @@ import {
   useMemo,
   useRef,
   useState,
+  type ReactNode,
 } from 'react'
 import { createTranslator } from '../../shared/i18n/i18n'
 import { type TeamIssue, type UpdateTeamIssueInput } from '../api'
@@ -103,7 +104,7 @@ import {
   type WorkItemDuplicateDraft,
 } from '../model/workItemDuplicate'
 import { IssueBoard } from './TeamIssueBoard'
-import { IssueDetailPane } from './TeamIssueDetailPane'
+import { IssueDetailPane, type WorkItemDetailLayout } from './TeamIssueDetailPane'
 import {
   emptyWorkspaceMembers,
   type IssueViewMode,
@@ -147,6 +148,7 @@ import { useWorkItemCreateTemplates } from '../../automation/queries/useWorkItem
 import { WORK_ITEM_BASELINE_END_DELAY_COLUMN } from '../../work-items/model/workItemScheduleBaselines'
 import { createWorkItemCreateSessionDraftKey } from '../../work-items/model/workItemCreateSessionDraft'
 import { hasPendingSessionDraft } from '../../auth/useSessionDraft'
+import type { WorkItemPageReveal } from './WorkItemPage'
 
 /** Message shown when a hierarchy move cannot be made. */
 const outlineMoveBlockMessageKeys = {
@@ -242,6 +244,8 @@ export function TeamIssueScreen({
   relations = [],
   resolvedConfiguration,
   selectedIssueId,
+  presentation = 'split',
+  listBackLink,
   teamId,
   teamName,
   teams,
@@ -279,7 +283,8 @@ export function TeamIssueScreen({
     () => listWorkItemTemplatesForTeam(createTemplates.templates, teamId),
     [createTemplates.templates, teamId],
   )
-  const [detailUpdateError, setDetailUpdateError] = useState<readonly [string, string] | undefined>()
+  // Key of the Work Item, message, and the page part that needs attention (such as Criteria for a completion Gate rejection).
+  const [detailUpdateError, setDetailUpdateError] = useState<readonly [string, string, WorkItemPageReveal?] | undefined>()
   const [taskViewSelection, setTaskViewSelection] = useState<TaskViewSelectionState>(
     createTaskViewSelectionState,
   )
@@ -378,6 +383,8 @@ export function TeamIssueScreen({
   }
   const activeTeam = teams.find((team) => team.id === teamId)
   const selectedIssue = issues.find((issue) => issue.id === selectedIssueId)
+  // A page shows one Work Item in place of the list, so it opens only once one is asked for.
+  const isWorkItemPage = presentation === 'pages' && selectedIssueId !== undefined
   /** Reports Team-local comment dirtiness while retaining its exact Issue owner. */
   const handleCommentDraftDirtyChange = useCallback((isDirty: boolean, issueId?: string) => {
     const reportedIssueId = issueId ?? selectedIssue?.id
@@ -434,6 +441,9 @@ export function TeamIssueScreen({
     : undefined
   const detailErrorMessageLocal = detailUpdateError && detailUpdateError[0] === selectedIssueUpdateErrorKey
     ? detailUpdateError[1]
+    : undefined
+  const detailErrorRevealLocal = detailUpdateError && detailUpdateError[0] === selectedIssueUpdateErrorKey
+    ? detailUpdateError[2]
     : undefined
 
   /** Dismisses the Team create form without completing another invocation. */
@@ -642,6 +652,14 @@ export function TeamIssueScreen({
         : outlineRows ? outlineRows.map((row) => row.item) : visibleIssues,
     [calendarMonth, ganttGroup, ganttOutline, outlineRows, viewMode, visibleIssues],
   )
+  // A page keeps its Work Item open even when the hidden list's filters no longer match it, so
+  // commands on the page resolve against the shown item as well as the filtered rows.
+  const actionIssues = useMemo(
+    () => isWorkItemPage && selectedIssue && !visibleIssues.some((issue) => issue.id === selectedIssue.id)
+      ? [...visibleIssues, selectedIssue]
+      : visibleIssues,
+    [isWorkItemPage, selectedIssue, visibleIssues],
+  )
   const visibleIssueActionTargets = useMemo(
     () => navigableIssues.map((issue) => ({
       expectedRevision: issue.revision,
@@ -713,9 +731,20 @@ export function TeamIssueScreen({
     ),
     [visibleIssueActionTargets],
   )
-  const teamActionSelection = useMemo(
-    () => createTaskViewActionSelection(taskViewSelection, visibleIssueActionTargets),
-    [taskViewSelection, visibleIssueActionTargets],
+  const shownPageIssueTarget = useMemo(
+    () => isWorkItemPage && selectedIssue
+      ? { expectedRevision: selectedIssue.revision, teamId: selectedIssue.teamId, workItemId: selectedIssue.id }
+      : undefined,
+    [isWorkItemPage, selectedIssue],
+  )
+  // The hidden list keeps its selection for the way back, but commands on a page act on the shown Work Item only.
+  const teamActionSelection = useMemo<WorkItemActionSelection>(
+    () => isWorkItemPage
+      ? shownPageIssueTarget
+        ? { anchorTarget: shownPageIssueTarget, focusedTarget: shownPageIssueTarget, mode: 'single', targets: [shownPageIssueTarget] }
+        : { mode: 'none', targets: [] }
+      : createTaskViewActionSelection(taskViewSelection, visibleIssueActionTargets),
+    [isWorkItemPage, shownPageIssueTarget, taskViewSelection, visibleIssueActionTargets],
   )
   useEffect(() => {
     const pendingContext = taskActionCompletion.current()
@@ -871,7 +900,7 @@ export function TeamIssueScreen({
       )
     }
     const issue = target
-      ? visibleIssues.find((candidate) =>
+      ? actionIssues.find((candidate) =>
           candidate.teamId === target.teamId && candidate.id === target.workItemId
         )
       : undefined
@@ -903,9 +932,15 @@ export function TeamIssueScreen({
     }
     selectedIssueIdRef.current = issue.id
     onSelectIssueRef.current?.(issue.id)
-    if (controlSelector) focusTeamIssueDetailControl(controlSelector)
+    if (controlSelector) {
+      const targetIssueId = issue.id
+      const targetTeamId = issue.teamId
+      // The shown Team clears when the screen unmounts, so a retry never reaches a screen opened after it.
+      focusTeamIssueDetailControl(controlSelector, () => shownTeamIdRef.current === targetTeamId &&
+        selectedIssueIdRef.current === targetIssueId)
+    }
     return completion ?? createSucceededTaskActionResult(context.actionId, target)
-  }, [clearSelectedIssueIfAllowed, onBeforeSelectIssue, t, taskActionCompletion, teamActionDisabledReasons.unavailable, visibleIssues])
+  }, [clearSelectedIssueIfAllowed, onBeforeSelectIssue, t, taskActionCompletion, teamActionDisabledReasons.unavailable, actionIssues])
 
   const currentTeamActionTarget = teamActionSelection.targets.length === 1
     ? teamActionSelection.targets[0]
@@ -919,6 +954,8 @@ export function TeamIssueScreen({
       collaboration.capabilities.canWatch
     ? collaboration.toggleWatch
     : undefined
+  // The page list selects nothing, so its row Watch opens the Work Item at its Watch control.
+  const opensWatchOnPage = presentation === 'pages' && selectedIssue === undefined && canOpenIssueAction
   const canMutateSelectedIssue = selectedIssue !== undefined &&
     canMutateTeamIssueAction(selectedIssue)
 
@@ -939,7 +976,7 @@ export function TeamIssueScreen({
     return executeTeamIssueDirectStatusMove(
       context,
       requestSlot,
-      visibleIssues,
+      actionIssues,
       configuration,
       onUpdateIssue,
       {
@@ -963,7 +1000,7 @@ export function TeamIssueScreen({
     t,
     taskActionCompletion,
     teamActionDisabledReasons.unavailable,
-    visibleIssues,
+    actionIssues,
   ])
 
   const teamActionHandlers = useMemo<TaskSurfaceActionHandlers>(() => ({
@@ -1041,7 +1078,11 @@ export function TeamIssueScreen({
                 )
           },
         }
-      : {}),
+      : opensWatchOnPage
+        ? {
+            watch: (context) => executeTeamIssueDetailAction(context, '[data-testid="issue-watch-toggle"]'),
+          }
+        : {}),
   }), [
     canAssignIssueAction,
     canCreateIssueAction,
@@ -1051,6 +1092,7 @@ export function TeamIssueScreen({
     dismissCreateIssueEditor,
     executeTeamIssueDetailAction,
     executeTeamIssueMoveAction,
+    opensWatchOnPage,
     selectedIssue,
     showCreateIssueEditor,
     t,
@@ -1069,12 +1111,12 @@ export function TeamIssueScreen({
       return denyTaskAction(teamActionDisabledReasons.singleSelectionRequired)
     }
     const target = targets[0]
-    return target && visibleIssues.some((issue) =>
+    return target && actionIssues.some((issue) =>
       issue.teamId === target.teamId && issue.id === target.workItemId
     )
       ? allowTaskAction()
       : denyTaskAction(teamActionDisabledReasons.unavailable)
-  }, [teamActionDisabledReasons, visibleIssues])
+  }, [teamActionDisabledReasons, actionIssues])
 
   /** Evaluates one canonical mutation against the current Team-qualified Work Item scope. */
   const evaluateTeamIssueMutationPermission = useCallback((context: WorkItemActionContext) => {
@@ -1088,7 +1130,7 @@ export function TeamIssueScreen({
     }
     const target = targets[0]
     const issue = target
-      ? visibleIssues.find((candidate) =>
+      ? actionIssues.find((candidate) =>
           candidate.teamId === target.teamId && candidate.id === target.workItemId
         )
       : undefined
@@ -1098,7 +1140,7 @@ export function TeamIssueScreen({
   }, [
     canMutateTeamIssueAction,
     teamActionDisabledReasons,
-    visibleIssues,
+    actionIssues,
   ])
 
   const teamActionPermissions = useMemo<TaskSurfaceActionPermissions>(() => ({
@@ -1115,7 +1157,7 @@ export function TeamIssueScreen({
       }
       const target = targets[0]
       const issue = target
-        ? visibleIssues.find((candidate) =>
+        ? actionIssues.find((candidate) =>
             candidate.teamId === target.teamId && candidate.id === target.workItemId
           )
         : undefined
@@ -1129,6 +1171,7 @@ export function TeamIssueScreen({
       if (isAiSummaryOperationPendingRef.current) {
         return denyTaskAction(teamActionDisabledReasons.unavailable)
       }
+      if (opensWatchOnPage) return evaluateTeamIssueTargetPermission(context)
       const target = resolveTaskSurfaceActionTarget(context)
       return target && selectedIssue && toggleIssueWatch &&
           selectedIssue.teamId === target.teamId && selectedIssue.id === target.workItemId
@@ -1139,10 +1182,11 @@ export function TeamIssueScreen({
     canMoveTeamIssueAction,
     evaluateTeamIssueMutationPermission,
     evaluateTeamIssueTargetPermission,
+    opensWatchOnPage,
     selectedIssue,
     teamActionDisabledReasons,
     toggleIssueWatch,
-    visibleIssues,
+    actionIssues,
   ])
 
   /**
@@ -1304,11 +1348,12 @@ export function TeamIssueScreen({
             : describeWorkflowRuleRejection(error, t) ?? t('taskViews.action.failed'),
           isConflict,
         ))
-        if (canDismissOwner) clearSelectedIssueIfAllowed(issueId)
+        // A page has no list beside it, so a failed save keeps the page open with its reason on it.
+        if (canDismissOwner && !isWorkItemPage) clearSelectedIssueIfAllowed(issueId)
       }
       if (
         selectedIssueUpdateErrorKey &&
-        (!claimedContext || canDismissCompletedTaskActionOwner(
+        (isWorkItemPage || !claimedContext || canDismissCompletedTaskActionOwner(
           taskActionCompletion,
           claimedContext,
         ))
@@ -1316,6 +1361,7 @@ export function TeamIssueScreen({
         setDetailUpdateError([
           selectedIssueUpdateErrorKey,
           error instanceof Error ? error.message : t('issues.error.update'),
+          isCompletionGateRejection(error) ? { view: 'criteria', source: {} } : undefined,
         ])
       }
     }
@@ -1327,6 +1373,7 @@ export function TeamIssueScreen({
     taskActionCompletion,
     teamId,
     clearSelectedIssueIfAllowed,
+    isWorkItemPage,
   ])
 
   /**
@@ -1537,10 +1584,13 @@ export function TeamIssueScreen({
       )
     }
 
+    // A Work Item page hides the list, so list shortcuts would act on rows nobody can see.
+    if (isWorkItemPage) return undefined
     document.addEventListener('keydown', handleTeamKeyboard)
     return () => document.removeEventListener('keydown', handleTeamKeyboard)
   }, [
     isCreateOpen,
+    isWorkItemPage,
     moveIssueInOutline,
     outlineRows,
     taskActionContextMenuState,
@@ -1550,8 +1600,228 @@ export function TeamIssueScreen({
     visibleIssueKeys,
   ])
 
+  // A pending AI operation fences navigation away from its Work Item, and the back link is one way out.
+  const fencedListBackLink = listBackLink ? (
+    <span
+      aria-disabled={isAiSummaryOperationPending || undefined}
+      className="contents"
+      onClickCapture={(event) => {
+        if (isAiSummaryOperationPendingRef.current) event.preventDefault()
+      }}
+    >
+      {listBackLink}
+    </span>
+  ) : listBackLink
+
+  /**
+   * Renders the calendar and planning read failures, which the create form and the schedule editors
+   * both depend on.
+   *
+   * @returns The alerts, or nothing while both reads are fine.
+   */
+  const renderScheduleAlerts = (): ReactNode => (
+    <>
+      {workingCalendarErrorMessage ? (
+        <div
+          className="mt-5 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-[var(--workbench-warning-border)] bg-[var(--workbench-warning-surface)] px-4 py-3"
+          data-testid="team-issue-workspace-calendar-error"
+          role="alert"
+        >
+          <p className="text-sm font-semibold text-[var(--workbench-warning)]">{workingCalendarErrorMessage}</p>
+          {onRetryWorkingCalendar ? (
+            <button className="workbench-button-secondary min-h-9 px-3" onClick={onRetryWorkingCalendar} type="button">
+              {t('tasks.workspaceCalendar.retry')}
+            </button>
+          ) : null}
+        </div>
+      ) : null}
+      {planningErrorMessage ? (
+        <div className="mt-5 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-red-200 bg-red-50 px-4 py-3" role="alert">
+          <p className="text-sm font-bold text-fg-red-700">{planningErrorMessage}</p>
+          {onRetryPlanning ? (
+            <button className="workbench-button-secondary min-h-9 px-3" onClick={onRetryPlanning} type="button">
+              {t('planning.action.retry')}
+            </button>
+          ) : null}
+        </div>
+      ) : isPlanningLoading ? (
+        <p className="mt-5 text-sm font-semibold text-[var(--workbench-muted)]">
+          {t('planning.loading')}
+        </p>
+      ) : null}
+    </>
+  )
+
+  /**
+   * Renders the create form while it is open; a duplicate asked for on a Work Item page opens it there.
+   *
+   * @returns The create form, or nothing while it is closed.
+   */
+  const renderCreatePanel = (): ReactNode => isCreateOpen && onCreateIssue ? (
+    <CreateIssuePanel
+      // A Team switch starts a new form, so text typed for one Team is never kept for another.
+      key={`create-issue-${teamId}-${createWorkItemTypeId ?? ''}-${createWorkflowStatusId ?? ''}-${createDuplicateDraft?.sourceWorkItemId ?? ''}`}
+      assigneeOptions={assigneeOptions}
+      calendarPolicy={workingCalendar}
+      canCreateUnassignedIssue={canCreateUnassignedIssue}
+      configuration={configuration}
+      duplicateDraft={createDuplicateDraft}
+      initialDueDate={createKeptDueDate}
+      errorMessage={createErrorMessage}
+      onApplyTemplate={(template, dueDate) => {
+        setCreateErrorMessage(undefined)
+        // The restarted form keeps the due date the member entered, with or without a template.
+        setCreateKeptDueDate(dueDate)
+        setCreateDuplicateDraft(template ? createWorkItemTemplateDraft(template) : undefined)
+      }}
+      templateLoadFailed={createTemplates.hasLoadError}
+      onRetryTemplates={createTemplates.retry}
+      templates={teamCreateTemplates}
+      workItemTypeId={createWorkItemTypeId}
+      workflowStatusId={createWorkflowStatusId}
+      locale={locale}
+      onCancel={() => {
+        closeCreateIssue()
+      }}
+      onSubmit={async (input) => {
+        if (!onCreateIssue || isAiSummaryOperationPendingRef.current) {
+          return
+        }
+
+        setCreateErrorMessage(undefined)
+
+        const pendingContext = resolvePendingTaskActionContext(
+          taskActionCompletion,
+          ['create'],
+        )
+        const claimedContext = pendingContext &&
+            taskActionCompletion.claim(pendingContext)
+          ? pendingContext
+          : undefined
+        try {
+          const createdMutation = await onCreateIssue(input)
+          const canDismissOwner = claimedContext
+            ? canDismissCompletedTaskActionOwner(
+                taskActionCompletion,
+                claimedContext,
+              )
+            : true
+          if (claimedContext) {
+            taskActionCompletion.settle(claimedContext, createSucceededTaskCreateActionResult(
+              createdMutation
+                ? {
+                    expectedRevision: createdMutation.issue.revision,
+                    teamId: createdMutation.issue.teamId,
+                    workItemId: createdMutation.issue.id,
+                  }
+                : undefined,
+              createdMutation?.navigationPath,
+            ))
+          }
+          if (canDismissOwner) dismissCreateIssueEditor()
+        } catch (error) {
+          if (claimedContext) {
+            const canDismissOwner = canDismissCompletedTaskActionOwner(
+              taskActionCompletion,
+              claimedContext,
+            )
+            taskActionCompletion.settle(claimedContext, createFailedTaskActionResult(
+              claimedContext.actionId,
+              undefined,
+              'TeamTaskCreateFailed',
+              'unknown',
+              describeWorkflowRuleRejection(error, t) ?? t('issues.error.create'),
+            ))
+            if (canDismissOwner) dismissCreateIssueEditor()
+          }
+          if (!claimedContext) {
+            setCreateErrorMessage(
+              describeWorkflowRuleRejection(error, t)
+                ?? (error instanceof Error ? error.message : t('issues.error.create')),
+            )
+          }
+        }
+      }}
+      sessionDraftKey={createSessionDraftKey}
+      projects={createIssueProjects ?? activeTeam?.projects ?? []}
+      t={t}
+      workspaceMembers={workspaceMembers}
+    />
+  ) : null
+
+  /**
+   * Renders the selected Work Item beside the list or as its own page.
+   *
+   * @param layout - Whether the Work Item sits beside the list or fills the page.
+   * @returns The Work Item detail.
+   */
+  const renderIssueDetail = (layout: WorkItemDetailLayout): ReactNode => (
+    <IssueDetailPane
+      backLink={fencedListBackLink}
+      layout={layout}
+      aiAssistanceEnabled={aiAssistanceEnabled}
+      aiPlanningAssistanceEnabled={aiPlanningAssistanceEnabled}
+      softwareFactoryEnabled={softwareFactoryEnabled}
+      accessToken={accessToken}
+      assigneeOptions={assigneeOptions}
+      artifacts={artifacts}
+      canManageDependencyEndpoint={canManageDependencyEndpoint}
+      canManageExternalLinks={canManageExternalLinks}
+      collaboration={collaboration}
+      collaborationRoute={collaborationRoute}
+      configuration={configuration}
+      currentWorkspaceMemberKey={currentWorkspaceMemberKey}
+      detailErrorMessage={detailErrorMessage ?? detailErrorMessageLocal}
+      detailErrorReveal={detailErrorRevealLocal}
+      externalLinksAccessToken={externalLinksAccessToken}
+      focusedCommentId={focusedCommentId}
+      focusedRootCommentId={focusedRootCommentId}
+      issue={selectedIssue}
+      isAiSummaryOperationPending={isAiSummaryOperationPending}
+      isRelationsLoading={isRelationsLoading}
+      locale={locale}
+      onAuthenticatedApiError={onAuthenticatedApiError}
+      onAiSummaryOperationPendingChange={reportAiSummaryOperationPending}
+      onCommentDraftDirtyChange={handleCommentDraftDirtyChange}
+      onDuplicateIssue={onCreateIssue ? handleDuplicateIssue : undefined}
+      onArchiveIssue={canMutateSelectedIssue ? onArchiveIssue : undefined}
+      onAddRelation={canMutateSelectedIssue && onAddRelation
+        ? (issueId, input) => handleTeamIssueActionRelation(
+            issueId,
+            () => onAddRelation(issueId, input),
+          )
+        : undefined}
+      onCreateScheduleDependency={canMutateSelectedIssue
+        ? onCreateScheduleDependency
+        : undefined}
+      onDeleteRelation={canMutateSelectedIssue && onDeleteRelation
+        ? (issueId, relation) => handleTeamIssueActionRelation(
+            issueId,
+            () => onDeleteRelation(issueId, relation),
+          )
+        : undefined}
+      onDeleteScheduleDependency={canMutateSelectedIssue
+        ? onDeleteScheduleDependency
+        : undefined}
+      onUpdateIssue={canMutateSelectedIssue && onUpdateIssue
+        ? handleTeamIssueActionUpdate
+        : undefined}
+      onUpdateScheduleDependency={canMutateSelectedIssue
+        ? onUpdateScheduleDependency
+        : undefined}
+      planningSnapshot={planningSnapshot}
+      canAssignUnassigned={canCreateUnassignedIssue}
+      projects={createIssueProjects ?? activeTeam?.projects ?? []}
+      relationCandidates={issues}
+      relations={relations}
+      t={t}
+      workspaceMembers={workspaceMembers}
+    />
+  )
+
   return (
     <>
+        {isWorkItemPage ? null : (
         <header className="workbench-header flex-none px-[clamp(20px,3vw,34px)] py-4">
           <div className="flex min-w-0 flex-wrap items-start justify-between gap-4">
             <div className="flex min-w-0 items-start gap-3">
@@ -1588,14 +1858,61 @@ export function TeamIssueScreen({
             </div>
           </div>
         </header>
+        )}
 
+        {presentation === 'pages' && !isLoading ? (
+          // One mount point for the list and the page keeps an unsaved create draft across both.
+          // It waits for the configuration, because the form picks its first Work Item Type when it mounts.
+          <div className="px-[clamp(16px,3vw,34px)] pt-5 empty:hidden">{renderCreatePanel()}</div>
+        ) : null}
         {isLoading ? (
           <div className="grid min-h-0 flex-1 place-items-center px-6 text-sm font-medium text-[var(--workbench-muted)]">
             {t('issues.loading')}
           </div>
-        ) : (
+        ) : isWorkItemPage ? (
           <div className="min-h-0 flex-1">
-            <div className="grid min-h-full grid-cols-[minmax(0,1fr)_minmax(360px,440px)] gap-0 max-[1080px]:grid-cols-1">
+            {configurationErrorMessage ? (
+              <p
+                className="mx-[clamp(16px,3vw,34px)] mt-5 rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm font-bold text-fg-red-700"
+                role="alert"
+              >
+                {configurationErrorMessage}
+              </p>
+            ) : null}
+            {/* The list under the page is hidden, so a failed action such as Duplicate reports here. */}
+            {taskActionErrorMessage ? (
+              <p
+                className="mx-[clamp(16px,3vw,34px)] mt-5 rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm font-bold text-fg-red-700"
+                data-testid="work-item-page-action-error"
+                role="alert"
+              >
+                {taskActionErrorMessage}
+              </p>
+            ) : null}
+            {issueErrorMessage ? (
+              <div className="grid gap-3 px-[clamp(16px,3vw,34px)] pt-5">
+                {/* Without the list, a failed read must not read as a missing Work Item. */}
+                {selectedIssue ? null : listBackLink}
+                <p
+                  className="rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm font-bold text-fg-red-700"
+                  data-testid="work-item-page-list-error"
+                  role="alert"
+                >
+                  {issueErrorMessage}
+                </p>
+              </div>
+            ) : null}
+            <div className="px-[clamp(16px,3vw,34px)] empty:hidden">{renderScheduleAlerts()}</div>
+            {selectedIssue || !issueErrorMessage ? renderIssueDetail('page') : null}
+          </div>
+        ) : null}
+        {isLoading ? null : (
+          // The list stays mounted under a page, so its bulk operation result and Undo survive a look at one item.
+          <div className="min-h-0 flex-1" hidden={isWorkItemPage}>
+            <div className={presentation === 'pages'
+              ? 'grid min-h-full grid-cols-1'
+              : 'grid min-h-full grid-cols-[minmax(0,1fr)_minmax(360px,440px)] gap-0 max-[1080px]:grid-cols-1'}
+            >
               <section className="min-w-0 px-[clamp(20px,3vw,34px)] py-5">
                 {configurationErrorMessage ? (
                   <p
@@ -1605,97 +1922,7 @@ export function TeamIssueScreen({
                     {configurationErrorMessage}
                   </p>
                 ) : null}
-                {isCreateOpen && onCreateIssue ? (
-                  <CreateIssuePanel
-                    // A Team switch starts a new form, so text typed for one Team is never kept for another.
-                    key={`create-issue-${teamId}-${createWorkItemTypeId ?? ''}-${createWorkflowStatusId ?? ''}-${createDuplicateDraft?.sourceWorkItemId ?? ''}`}
-                    assigneeOptions={assigneeOptions}
-                    calendarPolicy={workingCalendar}
-                    canCreateUnassignedIssue={canCreateUnassignedIssue}
-                    configuration={configuration}
-                    duplicateDraft={createDuplicateDraft}
-                    initialDueDate={createKeptDueDate}
-                    errorMessage={createErrorMessage}
-                    onApplyTemplate={(template, dueDate) => {
-                      setCreateErrorMessage(undefined)
-                      // The restarted form keeps the due date the member entered, with or without a template.
-                      setCreateKeptDueDate(dueDate)
-                      setCreateDuplicateDraft(template ? createWorkItemTemplateDraft(template) : undefined)
-                    }}
-                    templateLoadFailed={createTemplates.hasLoadError}
-                    onRetryTemplates={createTemplates.retry}
-                    templates={teamCreateTemplates}
-                    workItemTypeId={createWorkItemTypeId}
-                    workflowStatusId={createWorkflowStatusId}
-                    locale={locale}
-                    onCancel={() => {
-                      closeCreateIssue()
-                    }}
-                    onSubmit={async (input) => {
-                      if (!onCreateIssue || isAiSummaryOperationPendingRef.current) {
-                        return
-                      }
-
-                      setCreateErrorMessage(undefined)
-
-                      const pendingContext = resolvePendingTaskActionContext(
-                        taskActionCompletion,
-                        ['create'],
-                      )
-                      const claimedContext = pendingContext &&
-                          taskActionCompletion.claim(pendingContext)
-                        ? pendingContext
-                        : undefined
-                      try {
-                        const createdMutation = await onCreateIssue(input)
-                        const canDismissOwner = claimedContext
-                          ? canDismissCompletedTaskActionOwner(
-                              taskActionCompletion,
-                              claimedContext,
-                            )
-                          : true
-                        if (claimedContext) {
-                          taskActionCompletion.settle(claimedContext, createSucceededTaskCreateActionResult(
-                            createdMutation
-                              ? {
-                                  expectedRevision: createdMutation.issue.revision,
-                                  teamId: createdMutation.issue.teamId,
-                                  workItemId: createdMutation.issue.id,
-                                }
-                              : undefined,
-                            createdMutation?.navigationPath,
-                          ))
-                        }
-                        if (canDismissOwner) dismissCreateIssueEditor()
-                      } catch (error) {
-                        if (claimedContext) {
-                          const canDismissOwner = canDismissCompletedTaskActionOwner(
-                            taskActionCompletion,
-                            claimedContext,
-                          )
-                          taskActionCompletion.settle(claimedContext, createFailedTaskActionResult(
-                            claimedContext.actionId,
-                            undefined,
-                            'TeamTaskCreateFailed',
-                            'unknown',
-                            describeWorkflowRuleRejection(error, t) ?? t('issues.error.create'),
-                          ))
-                          if (canDismissOwner) dismissCreateIssueEditor()
-                        }
-                        if (!claimedContext) {
-                          setCreateErrorMessage(
-                            describeWorkflowRuleRejection(error, t)
-                              ?? (error instanceof Error ? error.message : t('issues.error.create')),
-                          )
-                        }
-                      }
-                    }}
-                    sessionDraftKey={createSessionDraftKey}
-                    projects={createIssueProjects ?? activeTeam?.projects ?? []}
-                    t={t}
-                    workspaceMembers={workspaceMembers}
-                  />
-                ) : null}
+                {presentation === 'pages' ? null : renderCreatePanel()}
                 {taskViewToolbar}
                 <IssueToolbar
                   onSearchQueryChange={(nextSearchQuery) => commitViewState({
@@ -1741,35 +1968,8 @@ export function TeamIssueScreen({
                     {issueErrorMessage}
                   </p>
                 ) : null}
-                {workingCalendarErrorMessage ? (
-                  <div
-                    className="mt-5 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-[var(--workbench-warning-border)] bg-[var(--workbench-warning-surface)] px-4 py-3"
-                    data-testid="team-issue-workspace-calendar-error"
-                    role="alert"
-                  >
-                    <p className="text-sm font-semibold text-[var(--workbench-warning)]">{workingCalendarErrorMessage}</p>
-                    {onRetryWorkingCalendar ? (
-                      <button className="workbench-button-secondary min-h-9 px-3" onClick={onRetryWorkingCalendar} type="button">
-                        {t('tasks.workspaceCalendar.retry')}
-                      </button>
-                    ) : null}
-                  </div>
-                ) : null}
-                {planningErrorMessage ? (
-                  <div className="mt-5 flex flex-wrap items-center justify-between gap-3 rounded-lg border border-red-200 bg-red-50 px-4 py-3" role="alert">
-                    <p className="text-sm font-bold text-fg-red-700">{planningErrorMessage}</p>
-                    {onRetryPlanning ? (
-                      <button className="workbench-button-secondary min-h-9 px-3" onClick={onRetryPlanning} type="button">
-                        {t('planning.action.retry')}
-                      </button>
-                    ) : null}
-                  </div>
-                ) : isPlanningLoading ? (
-                  <p className="mt-5 text-sm font-semibold text-[var(--workbench-muted)]">
-                    {t('planning.loading')}
-                  </p>
-                ) : null}
-                {taskActionErrorMessage ? (
+                {isWorkItemPage ? null : renderScheduleAlerts()}
+                {taskActionErrorMessage && !isWorkItemPage ? (
                   <p
                     className="mt-5 rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm font-bold text-fg-red-700"
                     role="alert"
@@ -1929,64 +2129,7 @@ export function TeamIssueScreen({
                   )}
                 </div>
               </section>
-              <IssueDetailPane
-                aiAssistanceEnabled={aiAssistanceEnabled}
-                aiPlanningAssistanceEnabled={aiPlanningAssistanceEnabled}
-                softwareFactoryEnabled={softwareFactoryEnabled}
-                accessToken={accessToken}
-                assigneeOptions={assigneeOptions}
-                artifacts={artifacts}
-                canManageDependencyEndpoint={canManageDependencyEndpoint}
-                canManageExternalLinks={canManageExternalLinks}
-                collaboration={collaboration}
-                collaborationRoute={collaborationRoute}
-                configuration={configuration}
-                currentWorkspaceMemberKey={currentWorkspaceMemberKey}
-                detailErrorMessage={detailErrorMessage ?? detailErrorMessageLocal}
-                externalLinksAccessToken={externalLinksAccessToken}
-                focusedCommentId={focusedCommentId}
-                focusedRootCommentId={focusedRootCommentId}
-                issue={selectedIssue}
-                isAiSummaryOperationPending={isAiSummaryOperationPending}
-                isRelationsLoading={isRelationsLoading}
-                locale={locale}
-                onAuthenticatedApiError={onAuthenticatedApiError}
-                onAiSummaryOperationPendingChange={reportAiSummaryOperationPending}
-                onCommentDraftDirtyChange={handleCommentDraftDirtyChange}
-                onDuplicateIssue={onCreateIssue ? handleDuplicateIssue : undefined}
-                onArchiveIssue={canMutateSelectedIssue ? onArchiveIssue : undefined}
-                onAddRelation={canMutateSelectedIssue && onAddRelation
-                  ? (issueId, input) => handleTeamIssueActionRelation(
-                      issueId,
-                      () => onAddRelation(issueId, input),
-                    )
-                  : undefined}
-                onCreateScheduleDependency={canMutateSelectedIssue
-                  ? onCreateScheduleDependency
-                  : undefined}
-                onDeleteRelation={canMutateSelectedIssue && onDeleteRelation
-                  ? (issueId, relation) => handleTeamIssueActionRelation(
-                      issueId,
-                      () => onDeleteRelation(issueId, relation),
-                    )
-                  : undefined}
-                onDeleteScheduleDependency={canMutateSelectedIssue
-                  ? onDeleteScheduleDependency
-                  : undefined}
-                onUpdateIssue={canMutateSelectedIssue && onUpdateIssue
-                  ? handleTeamIssueActionUpdate
-                  : undefined}
-                onUpdateScheduleDependency={canMutateSelectedIssue
-                  ? onUpdateScheduleDependency
-                  : undefined}
-                planningSnapshot={planningSnapshot}
-                canAssignUnassigned={canCreateUnassignedIssue}
-                projects={createIssueProjects ?? activeTeam?.projects ?? []}
-                relationCandidates={issues}
-                relations={relations}
-                t={t}
-                workspaceMembers={workspaceMembers}
-              />
+              {presentation === 'pages' ? null : renderIssueDetail('pane')}
             </div>
           </div>
         )}
@@ -2008,20 +2151,49 @@ export function TeamIssueScreen({
   )
 }
 
+/** Sequence number of the latest detail control focus request; older requests stop at their next frame. */
+let detailControlFocusRequest = 0
+
 /**
  * Focuses and reveals a control after React commits a selected Team Issue detail update.
  *
+ * A Work Item page replaces the list after navigation, so the control may appear some frames later;
+ * at phone width the page also hides all but one part, so the control's part is shown first. Each
+ * frame checks the control again until it is shown and focused, or the time runs out.
+ *
+ * A newer focus request, or a move to another Work Item, ends the earlier one, so a slow retry never
+ * focuses a control of a Work Item opened after it.
+ *
  * @param selector - Selector scoped to the active Team Issue detail pane.
+ * @param isTargetShown - Tells whether the Work Item the request was made for is still the one shown.
+ * @param deadline - `performance.now()` time after which the reveal gives up.
+ * @param request - Sequence number of this request; a newer one replaces it.
  * @returns Nothing.
  */
-function focusTeamIssueDetailControl(selector: string): void {
+function focusTeamIssueDetailControl(
+  selector: string,
+  isTargetShown: () => boolean,
+  deadline = performance.now() + 3000,
+  request = ++detailControlFocusRequest,
+): void {
   requestAnimationFrame(() => {
+    if (request !== detailControlFocusRequest || !isTargetShown()) return
     const detailPane = document.querySelector<HTMLElement>(
       '[data-testid="team-issue-detail-pane"]',
     )
     const control = detailPane?.querySelector<HTMLElement>(selector)
-    control?.focus()
-    control?.scrollIntoView({ block: 'nearest' })
+    if (control && control.getClientRects().length > 0) {
+      control.focus()
+      control.scrollIntoView({ block: 'nearest' })
+      if (document.activeElement === control) return
+    } else if (control) {
+      const part = control.closest('[data-work-item-page-part]')?.getAttribute('data-work-item-page-part')
+      const partSwitch = part
+        ? detailPane?.querySelector<HTMLElement>(`[data-work-item-page-view="${part}"]`)
+        : undefined
+      if (partSwitch?.getAttribute('aria-pressed') !== 'true') partSwitch?.click()
+    }
+    if (performance.now() < deadline) focusTeamIssueDetailControl(selector, isTargetShown, deadline, request)
   })
 }
 

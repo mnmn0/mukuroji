@@ -165,7 +165,7 @@ export function SecurityRecoveryPage({
           <Link
             aria-label="mukuroji"
             className="inline-flex shrink-0 items-center gap-2.5 text-lg font-bold tracking-[-0.01em] text-[var(--workbench-text)] no-underline"
-            to="/dashboard"
+            to="/home"
           >
             <BrandMark small />
             <span>mukuroji</span>
@@ -351,7 +351,7 @@ export function SecurityRecoveryPage({
             )}
             <Link
               className="text-center text-sm font-semibold text-[var(--workbench-muted)] underline-offset-4 hover:underline"
-              to="/dashboard"
+              to="/home"
             >
               {t('security.recovery.cancel')}
             </Link>

@@ -68,12 +68,6 @@ export type WorkspaceRouteContentProps = {
   sessionErrors?: readonly unknown[]
 }
 
-const dashboardRouteMetadata: WorkspaceRouteMetadata = {
-  titleKey: 'workspace.dashboard.title',
-}
-const portfolioDashboardRouteMetadata: WorkspaceRouteMetadata = {
-  titleKey: 'portfolioDashboard.title',
-}
 const homeRouteMetadata: WorkspaceRouteMetadata = {
   activeNavId: 'home',
   titleKey: 'workspace.home.title',
@@ -83,7 +77,6 @@ const updatesRouteMetadata: WorkspaceRouteMetadata = {
   titleKey: 'updates.title',
 }
 const askRouteMetadata: WorkspaceRouteMetadata = {
-  activeNavId: 'ask',
   titleKey: 'workspaceAsk.title',
 }
 const workspaceWorkloadRouteMetadata: WorkspaceRouteMetadata = {
@@ -676,14 +669,6 @@ function resolveWorkspaceRouteMetadata(
     return connectorOAuthCallbackRouteMetadata
   }
 
-  if (matchPath('/dashboard', pathname)) {
-    return dashboardRouteMetadata
-  }
-
-  if (matchPath('/dashboard/portfolio', pathname)) {
-    return portfolioDashboardRouteMetadata
-  }
-
   if (matchPath('/home', pathname)) {
     return homeRouteMetadata
   }
@@ -709,12 +694,7 @@ function resolveWorkspaceRouteMetadata(
     return shareRouteMetadata
   }
 
-  if (
-    matchPath('/settings', pathname) ||
-    matchPath('/settings/personal', pathname) ||
-    matchPath('/settings/workspace', pathname) ||
-    matchPath('/settings/team', pathname)
-  ) {
+  if (matchPath('/settings', pathname)) {
     return settingsRouteMetadata
   }
 

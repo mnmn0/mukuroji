@@ -225,6 +225,16 @@ export const taskViewStoryProjectMembers = [
     updatedAt: '2026-06-08T00:00:00.000Z',
     workspaceStatus: 'active',
   },
+  {
+    id: 'partner@example.net',
+    email: 'partner@example.net',
+    name: '外部 パートナー',
+    role: 'viewer',
+    updatedAt: '2026-06-08T00:00:00.000Z',
+    workspaceStatus: 'active',
+    workspaceRole: 'guest',
+    accessExpiresAt: '2099-12-31T00:00:00.000Z',
+  },
 ] satisfies ProjectMember[]
 
 /** Project user candidates shared by the permission-view story. */
