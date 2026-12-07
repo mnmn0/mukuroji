@@ -3,6 +3,7 @@ import { createTranslator } from '../../shared/i18n/i18n'
 import { HelpWorkspaceView } from '../../workspace/ui/HelpWorkspaceView'
 import { WorkspaceRouteContent } from '../../workspace/ui/WorkspaceRoute'
 import { useWorkspaceRouteContext } from '../../workspace/ui/WorkspaceRouteProvider'
+import { useWorkspaceLastTeamId } from '../../workspace/ui/workspaceLastTeam'
 
 /**
  * Renders the URL-specific Workspace help route.
@@ -12,6 +13,9 @@ import { useWorkspaceRouteContext } from '../../workspace/ui/WorkspaceRouteProvi
 export function HelpPage() {
   const workspace = useWorkspaceRouteContext()
   const t = useMemo(() => createTranslator(workspace.locale), [workspace.locale])
+  const lastTeamId = useWorkspaceLastTeamId()
+  // Team links open the Team the sidebar shows as selected, or the first Team before any is chosen.
+  const teamId = workspace.teams.find((team) => team.id === lastTeamId)?.id ?? workspace.teams[0]?.id
 
   return (
     <WorkspaceRouteContent>
@@ -19,7 +23,7 @@ export function HelpPage() {
         <HelpWorkspaceView
           showCodingAgentGuide={workspace.softwareFactoryEnabled}
           t={t}
-          teamId={workspace.teams[0]?.id}
+          teamId={teamId}
         />
       </div>
     </WorkspaceRouteContent>

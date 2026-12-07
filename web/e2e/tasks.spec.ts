@@ -13197,6 +13197,22 @@ test.describe('authenticated task page', () => {
     await expect(page).toHaveURL('/home')
   })
 
+  test('Issue #874: ヘルプの Team の画面は、サイドバーで最後に選んだ Team を開く', async ({ page }) => {
+    await page.goto('/home')
+    const homeSidebar = await expectWorkspaceRouteShell(page, 'ホーム')
+    await homeSidebar.getByRole('button', { name: 'ヘルプ', exact: true }).click()
+    await expect(page).toHaveURL('/help')
+    const firstTeamTasks = await page.getByTestId('help-screen-member-tasks').getAttribute('href')
+    expect(firstTeamTasks).not.toBe('/teams/design-team/tasks')
+
+    await page.goto('/teams/design-team/tasks')
+    const sidebar = await expectWorkspaceRouteShell(page, 'タスク')
+    await sidebar.getByRole('button', { name: 'ヘルプ', exact: true }).click()
+    await expect(page).toHaveURL('/help')
+    await expect(page.getByTestId('help-screen-member-tasks')).toHaveAttribute('href', '/teams/design-team/tasks')
+    await expect(page.getByTestId('help-screen-pm-analytics')).toHaveAttribute('href', '/teams/design-team/analytics')
+  })
+
   test('Issue #874: スマホ幅では設定のナビを横に並べ、どの区分にも移れる', async ({ page }) => {
     await page.setViewportSize({ width: 390, height: 844 })
     await page.goto('/settings')

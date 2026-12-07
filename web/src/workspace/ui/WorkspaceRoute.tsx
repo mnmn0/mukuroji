@@ -34,6 +34,7 @@ import {
   type SidebarTeamViewId,
 } from '../../shared/ui/sidebar'
 import { useWorkspaceRouteContext } from './WorkspaceRouteProvider'
+import { WorkspaceLastTeamContext } from './workspaceLastTeam'
 import { AiActivityProvider } from '../../features/ai-assistance/ui/AiActivityProvider'
 import { WorkItemKeyPrefixesProvider } from '../../issues/queries/WorkItemKeyPrefixesProvider'
 import { AiActivityLauncher } from '../../features/ai-assistance/ui/AiActivityLauncher'
@@ -319,6 +320,13 @@ function WorkspaceRouteShell({
     metadata?.activeProjectId,
     metadata?.activeProjectTeamId,
   ) ?? routeState.activeProjectTeamId
+  const routeTeamId = metadata?.activeTeamId ?? activeProjectTeamId ?? undefined
+  const [lastTeamId, setLastTeamId] = useState(routeTeamId)
+  // Remember the Team of the last Team or Project screen so screens without a Team, such as
+  // Help, open the Team the sidebar still shows as selected.
+  if (routeTeamId !== undefined && routeTeamId !== lastTeamId) {
+    setLastTeamId(routeTeamId)
+  }
   // On a Project screen the Project's Team wins over the first-Team fallback of activeTeam.
   const mobileTasksTeamId = metadata?.activeTeamId ?? activeProjectTeamId ?? activeTeam?.id ?? workspace.teams[0]?.id
   const mobileTabLinks: Partial<Record<MobileTabId, string>> = {
@@ -551,7 +559,9 @@ function WorkspaceRouteShell({
         ) : (
           <div className="flex min-h-0 flex-1 flex-col overflow-auto overscroll-contain">
             {/* Child screens use this shell-owned container as their sole page scroller. */}
-            <Outlet context={workspace} />
+            <WorkspaceLastTeamContext.Provider value={lastTeamId}>
+              <Outlet context={workspace} />
+            </WorkspaceLastTeamContext.Provider>
           </div>
         )}
         <MobileTabBar
