@@ -32,30 +32,41 @@ export function useProjectClosureData(
   // succeeds, the same way as the Work Items below, so a transient failure after it does not show
   // the retrospective SWR kept from before; the cache is dropped too.
   const retrospectiveScope = `${teamId ?? ''}/${projectId}`
-  // Dropping the cache on a refusal clears the read's error too, so the last 401 is kept here for
-  // the session guard, which sends the caller to sign in again. A later successful read clears it.
-  const [unauthorizedError, setUnauthorizedError] = useState<unknown>()
+  // Dropping the cache on a refusal clears the read's error too, so the last 401 of each read is
+  // kept here for the session guard, which sends the caller to sign in again. Only a later
+  // successful read of the same source clears it, so another read succeeding meanwhile does not.
+  const [unauthorizedErrors, setUnauthorizedErrors] = useState<Readonly<Partial<Record<ClosureReadSource, unknown>>>>({})
   /**
    * Records a refused read: keeps a 401 for the session guard.
    *
+   * @param source - Read that was refused.
    * @param error - Error of the refused read.
    */
-  const noteRefusal = (error: unknown) => {
-    if (isUnauthorized(error)) setUnauthorizedError(error)
+  const noteRefusal = (source: ClosureReadSource, error: unknown) => {
+    if (isUnauthorized(error)) setUnauthorizedErrors((current) => ({ ...current, [source]: error }))
   }
-  /** Clears the recorded 401 once a read succeeds. */
-  const noteSuccess = () => setUnauthorizedError(undefined)
+  /**
+   * Clears the recorded 401 of a read once it succeeds.
+   *
+   * @param source - Read that succeeded.
+   */
+  const noteSuccess = (source: ClosureReadSource) => setUnauthorizedErrors((current) => {
+    if (!(source in current)) return current
+    const rest = { ...current }
+    delete rest[source]
+    return rest
+  })
   const [refusedRetrospectiveScope, setRefusedRetrospectiveScope] = useState<string>()
   const retrospective = useProjectRetrospective(accessToken, teamId, projectId, enabled, {
     onError: (error) => {
       if (!isAccessDenied(error)) return
-      noteRefusal(error)
+      noteRefusal('retrospective', error)
       setRefusedRetrospectiveScope(retrospectiveScope)
       void retrospective.mutate(undefined, { revalidate: false })
     },
     onSuccess: () => {
       setRefusedRetrospectiveScope(undefined)
-      noteSuccess()
+      noteSuccess('retrospective')
     },
   })
   const retrospectiveDenied = refusedRetrospectiveScope === retrospectiveScope || isAccessDenied(retrospective.error)
@@ -66,15 +77,15 @@ export function useProjectClosureData(
     accessToken && teamId && enabled ? projectRaidLogKey(accessToken, teamId, projectId) : null,
     retrospectiveScope,
     async ([, token, currentTeamId, currentProjectId]) => await getProjectRaidLog(token, currentTeamId, currentProjectId),
-    noteRefusal,
-    noteSuccess,
+    (error) => noteRefusal('raid-log', error),
+    () => noteSuccess('raid-log'),
   )
   const decisionLog = useRecordWithheldOnRefusal(
     accessToken && teamId && enabled ? projectDecisionLogKey(accessToken, teamId, projectId) : null,
     retrospectiveScope,
     async ([, token, currentTeamId, currentProjectId]) => await getProjectDecisionLog(token, currentTeamId, currentProjectId),
-    noteRefusal,
-    noteSuccess,
+    (error) => noteRefusal('decision-log', error),
+    () => noteSuccess('decision-log'),
   )
   // The Work Items are read under a key of their own without keeping a previous key's data, so
   // the list always comes from the current session's read (or its error), never an earlier one.
@@ -94,13 +105,13 @@ export function useProjectClosureData(
       // here is the Project the read was for.
       onError: (error: unknown) => {
         if (!isAccessDenied(error)) return
-        noteRefusal(error)
+        noteRefusal('work-items', error)
         setRefusedProjectId(projectId)
         void workItems.mutate(undefined, { revalidate: false })
       },
       onSuccess: () => {
         setRefusedProjectId(undefined)
-        noteSuccess()
+        noteSuccess('work-items')
       },
     },
   )
@@ -180,7 +191,7 @@ export function useProjectClosureData(
     // Clearing the cache on a refusal also clears its error, so the recorded refusal settles too.
     workItemsSettled: teamWorkItems !== undefined || Boolean(workItems.error) || refused,
     /** Errors the session guard inspects. */
-    sessionErrors: [retrospective.error, workItems.error, raidLog.error, decisionLog.error, unauthorizedError],
+    sessionErrors: [retrospective.error, workItems.error, raidLog.error, decisionLog.error, ...Object.values(unauthorizedErrors)],
     /** Reads the records and Work Items again. */
     reloadRecords,
     /** Reads everything again. */
@@ -190,6 +201,9 @@ export function useProjectClosureData(
     },
   }
 }
+
+/** One read of the closure screen, for keeping its last 401. */
+type ClosureReadSource = 'retrospective' | 'raid-log' | 'decision-log' | 'work-items'
 
 /**
  * Reads one log of the closure screen and withholds it from the screen once a read of it is
