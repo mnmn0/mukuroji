@@ -736,6 +736,13 @@ test('limits each role to its own purposes on the shared developer platform key'
       },
     },
   };
+  /**
+   * Reports whether a statement is the connector worker's read of its root-stack secret.
+   *
+   * @param role - Logical ID of the role the statement reaches.
+   * @param statement - IAM statement on the shared key.
+   * @returns Whether the statement only allows kms:Decrypt through Secrets Manager for that role.
+   */
   const isModuleSecretRead = (role: string, statement: Record<string, unknown>): boolean =>
     role.startsWith('ConnectorSyncFunctionServiceRole') &&
     statement.Action === 'kms:Decrypt' &&
