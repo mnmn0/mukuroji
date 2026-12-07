@@ -1340,11 +1340,12 @@ export function TeamIssueScreen({
             : describeWorkflowRuleRejection(error, t) ?? t('taskViews.action.failed'),
           isConflict,
         ))
-        if (canDismissOwner) clearSelectedIssueIfAllowed(issueId)
+        // A page has no list beside it, so a failed save keeps the page open with its reason on it.
+        if (canDismissOwner && !isWorkItemPage) clearSelectedIssueIfAllowed(issueId)
       }
       if (
         selectedIssueUpdateErrorKey &&
-        (!claimedContext || canDismissCompletedTaskActionOwner(
+        (isWorkItemPage || !claimedContext || canDismissCompletedTaskActionOwner(
           taskActionCompletion,
           claimedContext,
         ))
@@ -1364,6 +1365,7 @@ export function TeamIssueScreen({
     taskActionCompletion,
     teamId,
     clearSelectedIssueIfAllowed,
+    isWorkItemPage,
   ])
 
   /**

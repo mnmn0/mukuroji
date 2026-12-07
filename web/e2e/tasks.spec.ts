@@ -10436,6 +10436,30 @@ test.describe('authenticated task page', () => {
     await expect(views.getByRole('button', { name: '条件' })).toHaveAttribute('aria-pressed', 'true')
   })
 
+  test('スマホ幅で一覧の行から編集した Work Item が完了 Gate に止められても、ページを閉じずに条件を開く', async ({ page }) => {
+    await page.route(/\/api\/teams\/core-team\/issues\/seo-research$/u, async (route) => {
+      if (route.request().method() !== 'PATCH') {
+        await route.fallback()
+        return
+      }
+      await route.fulfill({
+        status: 409,
+        json: { code: 'WorkItemCompletionGateNotSatisfied', message: 'Completion gate is not satisfied.' },
+      })
+    })
+    await page.setViewportSize({ width: 390, height: 844 })
+    await page.goto('/teams/core-team/issues')
+    await page.getByTestId('team-issue-row-actions-seo-research').click()
+    await page.getByTestId('team-issue-action-context-menu')
+      .getByRole('menuitem', { name: /Work Item を編集/u }).click()
+    await expect(page).toHaveURL(/issueId=seo-research/)
+    await page.getByRole('button', { name: '変更を保存' }).click()
+
+    const views = page.getByRole('group', { name: '表示する内容' })
+    await expect(views.getByRole('button', { name: '条件' })).toHaveAttribute('aria-pressed', 'true')
+    await expect(page).toHaveURL(/issueId=seo-research/)
+  })
+
   test('スマホ幅の Work Item ページは通知のコメントへ移ると時系列を開く', async ({ page }) => {
     await page.setViewportSize({ width: 390, height: 844 })
     await page.goto('/teams/core-team/issues?issueId=wireframe')
