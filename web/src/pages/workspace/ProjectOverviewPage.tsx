@@ -10,7 +10,7 @@ import { listPortfolioDashboardErrors } from '../../features/portfolio-dashboard
 import { usePortfolioDashboard } from '../../features/portfolio-dashboard/queries/usePortfolioDashboard'
 import { TeamIssuesApiError } from '../../issues/api'
 import { useProjectIssues } from '../../issues/queries/useWorkItems'
-import { PlanningApiError } from '../../planning/api/errors'
+import { PlanningApiError, resolvePlanningErrorMessageKey } from '../../planning/api/errors'
 import { publishPlanningUpdate } from '../../planning/api/updates'
 import { usePlanningSnapshot } from '../../planning/queries/usePlanningSnapshot'
 import { usePlanningUpdateTemplate } from '../../planning/queries/usePlanningUpdates'
@@ -166,6 +166,14 @@ export function ProjectOverviewPage() {
       : undefined,
     [planning.data, projectId, team],
   )
+  // The draft's next action reads every schedule item, so finished ones shown first never hide it.
+  const draftSchedule = useMemo(
+    () => team && projectId && planning.data
+      ? selectProjectOverviewSchedule(planning.data.entities, team.id, projectId, Number.MAX_SAFE_INTEGER)
+      : undefined,
+    [planning.data, projectId, team],
+  )
+  const [publishFailure, setPublishFailure] = useState<{ scope: string, error: unknown }>()
   const slackChannelOwner = useMemo(
     () => team && projectId && canRead ? { teamId: team.id, projectId } : undefined,
     [canRead, projectId, team],
@@ -189,13 +197,26 @@ export function ProjectOverviewPage() {
                 id: createClientId('planning-update'),
                 target: updateTargetRef,
               }
-              await mutationRequestRunner.run(
-                `project-overview:update:${team.id}:${projectId}:${input.id}`,
-                JSON.stringify(input),
-                (context) => publishPlanningUpdate(accessToken, input, context),
-              )
+              const scope = `${team.id}/${projectId}`
+              setPublishFailure(undefined)
+              try {
+                await mutationRequestRunner.run(
+                  `project-overview:update:${team.id}:${projectId}:${input.id}`,
+                  JSON.stringify(input),
+                  (context) => publishPlanningUpdate(accessToken, input, context),
+                )
+              } catch (error) {
+                // The composer keeps the draft; the message says why, and a conflict reads the plan again.
+                setPublishFailure({ scope, error })
+                if (resolvePlanningErrorMessageKey(error, 'mutation') === 'planning.conflict') await planning.mutate()
+                throw error
+              }
               await planning.mutate()
             }
+          : undefined,
+        draftSchedule,
+        errorMessage: publishFailure && publishFailure.scope === `${team.id}/${projectId}`
+          ? t(resolvePlanningErrorMessageKey(publishFailure.error, 'mutation'))
           : undefined,
         template: updateTemplate.data,
         templateLoadState: updateTemplate.data !== undefined
@@ -305,6 +326,7 @@ export function ProjectOverviewPage() {
         projectDocuments.error,
         actionItemsQuery.error,
         portfolio.error,
+        publishFailure?.error,
         ...listPortfolioDashboardErrors(portfolio.data?.teams ?? []),
       ]}
     >

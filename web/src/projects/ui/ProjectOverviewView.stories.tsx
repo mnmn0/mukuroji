@@ -106,6 +106,29 @@ export const PartialFailure: Story = {
   },
 }
 
+/** The Project log failed to load, so the overview writes no draft rather than claim there is no risk. */
+export const DraftUnavailable: Story = {
+  args: {
+    raid: undefined,
+    raidError: 'load',
+  },
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement)
+    await expect(canvas.queryByRole('button', { name: '更新を公開' })).toBeNull()
+  },
+}
+
+/** The last publish failed, so the reason stays above the draft the manager can publish again. */
+export const PublishFailed: Story = {
+  args: {
+    updateComposer: {
+      labels: createPlanningLabels('ja'),
+      onPublish: fn(async () => undefined),
+      errorMessage: 'ほかの人が先に計画を変更しました。内容を確かめてからもう一度公開してください。',
+    },
+  },
+}
+
 /** A reader who may not see the Project's costs gets no budget value, and nothing crosses a threshold. */
 export const OnTrack: Story = {
   args: {

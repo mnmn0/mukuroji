@@ -61,6 +61,10 @@ export type ProjectOverviewUpdateComposer = {
   template?: PlanningUpdateTemplateSettings | undefined
   /** Load state of the Workspace template, when it is not ready. */
   templateLoadState?: PlanningUpdateTemplateLoadState | undefined
+  /** Why the last publish failed, shown above the composer until the next attempt. */
+  errorMessage?: string | undefined
+  /** Every Phase, Milestone, and Release of the Project, so the next action is not cut by the display limit. */
+  draftSchedule?: ProjectOverviewSchedule | undefined
 }
 
 /** Props for the pure Project overview view. */
@@ -429,9 +433,12 @@ export function ProjectOverviewView({
           composer={updateComposer}
           draftPhrases={draftPhrases}
           isLoading={problemSourcesLoading}
+          isUnavailable={isPlanningError || isPortfolioError || workItemsError !== undefined ||
+            raidError !== undefined || (showAgentRuns && agentRunsError !== undefined)}
           problems={problems}
           raid={raid}
           schedule={schedule}
+          scopeKey={`${team.id}/${project.id}`}
           t={t}
           workItemSummary={workItemSummary}
         />
@@ -981,6 +988,10 @@ type UpdateDraftContentProps = {
   draftPhrases: ProjectOverviewDraftPhrases
   /** Whether a source of the draft is still loading. */
   isLoading: boolean
+  /** Whether a source of the draft failed or is not readable, so the draft would assert unknown facts. */
+  isUnavailable: boolean
+  /** Team and Project the draft is for, so another Project starts a fresh composer. */
+  scopeKey: string
   /** Problems collected for the overview. */
   problems: readonly ProjectOverviewProblem[]
   /** Project log summary. */
@@ -1004,20 +1015,35 @@ function UpdateDraftContent({
   composer,
   draftPhrases,
   isLoading,
+  isUnavailable,
   problems,
   raid,
   schedule,
+  scopeKey,
   t,
   workItemSummary,
 }: UpdateDraftContentProps) {
+  if (isUnavailable) return <StatusText isError>{t('projects.overview.draft.unavailable')}</StatusText>
   if (isLoading || !composer) return <StatusText>{t('projects.overview.loading')}</StatusText>
-  const draft = draftProjectOverviewUpdate({ phrases: draftPhrases, problems, raid, schedule, workItems: workItemSummary })
+  const draft = draftProjectOverviewUpdate({
+    phrases: draftPhrases,
+    problems,
+    raid,
+    schedule: composer.draftSchedule ?? schedule,
+    workItems: workItemSummary,
+  })
   return (
     <div className="grid gap-3">
       <p className="text-sm font-medium text-[var(--workbench-muted)]">
         {t(composer.onPublish ? 'projects.overview.draft.hint' : 'projects.overview.draft.readOnly')}
       </p>
+      {composer.errorMessage ? (
+        <p className="text-sm font-semibold text-fg-red-700" data-testid="project-overview-draft-error" role="alert">
+          {composer.errorMessage}
+        </p>
+      ) : null}
       <PlanningStatusUpdateComposer
+        key={scopeKey}
         health={draft.health}
         initialDraft={draft}
         labels={composer.labels}

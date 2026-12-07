@@ -4164,7 +4164,7 @@ test.describe('authenticated task page', () => {
     const problems = page.getByTestId('project-overview-problems')
     await expect(problems.getByTestId('project-overview-problem-risk')).toContainText('重大なリスク・課題が 1 件')
     await expect(problems.getByTestId('project-overview-problem-risk'))
-      .toHaveAttribute('href', '/projects/refero/records?teamId=core-team')
+      .toHaveAttribute('href', '/projects/refero/plan?teamId=core-team')
     await expect(problems.getByTestId('project-overview-problem-decision')).toContainText('判断待ちの変更要求が 1 件')
     await expect(page.getByTestId('project-overview-draft')).toBeVisible()
 

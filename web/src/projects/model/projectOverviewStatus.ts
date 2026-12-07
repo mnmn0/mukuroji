@@ -72,24 +72,24 @@ export type ProjectOverviewProblem =
       count: number
       /** Highest severity among them. */
       severity: Extract<ProjectRaidSeverity, 'critical' | 'high'>
-      /** Tab that keeps the risks and issues. */
-      tab: 'records'
+      /** Tab that hosts the Project log until the records tab has its own screen. */
+      tab: 'plan'
     }
   | {
       /** Discriminator: change requests waiting for a decision. */
       kind: 'decision'
       /** Number of such change requests. */
       count: number
-      /** Tab that keeps the change requests. */
-      tab: 'records'
+      /** Tab that hosts the Project log until the records tab has its own screen. */
+      tab: 'plan'
     }
   | {
       /** Discriminator: open log entries whose review date has passed. */
       kind: 'review'
       /** Number of such entries. */
       count: number
-      /** Tab that keeps the entries. */
-      tab: 'records'
+      /** Tab that hosts the Project log until the records tab has its own screen. */
+      tab: 'plan'
     }
   | {
       /** Discriminator: Work Items whose latest Agent Run failed or stalled. */
@@ -145,9 +145,9 @@ export function listProjectOverviewProblems(sources: ProjectOverviewProblemSourc
   if (raid) {
     const severe = raid.attention.filter((item) => item.severity === 'critical' || item.severity === 'high')
     const highest = severe.some((item) => item.severity === 'critical') ? 'critical' : 'high'
-    if (severe.length > 0) problems.push({ kind: 'risk', count: severe.length, severity: highest, tab: 'records' })
-    if (raid.pendingDecisionCount > 0) problems.push({ kind: 'decision', count: raid.pendingDecisionCount, tab: 'records' })
-    if (raid.overdueReviewCount > 0) problems.push({ kind: 'review', count: raid.overdueReviewCount, tab: 'records' })
+    if (severe.length > 0) problems.push({ kind: 'risk', count: severe.length, severity: highest, tab: 'plan' })
+    if (raid.pendingDecisionCount > 0) problems.push({ kind: 'decision', count: raid.pendingDecisionCount, tab: 'plan' })
+    if (raid.overdueReviewCount > 0) problems.push({ kind: 'review', count: raid.overdueReviewCount, tab: 'plan' })
   }
   if (agentRuns && (agentRuns.laneCounts.failed > 0 || agentRuns.laneCounts.stalled > 0)) {
     problems.push({ kind: 'agent', failed: agentRuns.laneCounts.failed, stalled: agentRuns.laneCounts.stalled, tab: 'factory' })

@@ -373,6 +373,43 @@ describe('ProjectOverviewView', () => {
     expect(html).not.toContain('Drafted from Work Items')
   })
 
+  test('writes no draft when a source of the draft failed, instead of asserting nothing is wrong', () => {
+    const failedRaid = renderOverview({ raid: undefined, raidError: 'load', onRetryRaid: () => undefined })
+    const failedPortfolio = renderOverview({ isPortfolioError: true })
+
+    for (const html of [failedRaid, failedPortfolio]) {
+      expect(html).toContain('so no draft was written')
+      expect(html).not.toContain('Drafted from Work Items')
+    }
+  })
+
+  test('takes the next action from the whole schedule, not the displayed rows', () => {
+    const html = renderOverview({
+      updateComposer: {
+        labels: createPlanningLabels('en'),
+        onPublish: async () => undefined,
+        draftSchedule: {
+          items: [
+            { id: 'late', type: 'milestone', title: 'Launch after six done rows', status: 'active', health: 'on-track', progress: 0, forecastEndDate: '2026-12-20', baselineEndDate: '2026-12-20', delayDays: 0 },
+          ],
+          hiddenCount: 0,
+          delayedCount: 0,
+        },
+      },
+    })
+
+    expect(html).toContain('Launch after six done rows')
+  })
+
+  test('says why the last publish failed above the composer', () => {
+    const html = renderOverview({
+      updateComposer: { labels: createPlanningLabels('en'), onPublish: async () => undefined, errorMessage: 'Someone else changed the plan.' },
+    })
+
+    expect(html).toContain('data-testid="project-overview-draft-error"')
+    expect(html).toContain('Someone else changed the plan.')
+  })
+
   test('asks for the owning Team when the route does not name a readable one', () => {
     const html = renderOverview({ team: undefined, project: undefined })
 
