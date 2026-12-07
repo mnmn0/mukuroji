@@ -13659,8 +13659,8 @@ test.describe('authenticated task page', () => {
     const homeSidebar = await expectWorkspaceRouteShell(page, 'ホーム')
     await homeSidebar.getByRole('button', { name: 'ヘルプ', exact: true }).click()
     await expect(page).toHaveURL('/help')
-    const firstTeamTasks = await page.getByTestId('help-screen-member-tasks').getAttribute('href')
-    expect(firstTeamTasks).not.toBe('/teams/design-team/tasks')
+    // Before any Team is chosen, Team links open the first Team of the fixture.
+    await expect(page.getByTestId('help-screen-member-tasks')).toHaveAttribute('href', '/teams/core-team/tasks')
 
     await page.goto('/teams/design-team/tasks')
     const sidebar = await expectWorkspaceRouteShell(page, 'タスク')
