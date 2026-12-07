@@ -3,8 +3,6 @@ import type {
   CreateCustomerRequestFromTriageInput,
   CustomerRequest,
   TriageActionInput,
-  TriageBulkActionInput,
-  TriageBulkItemResult,
   TriageConfiguration,
   TriageEntry,
   UpdateTriageConfigurationInput,
@@ -18,7 +16,6 @@ import {
   createMutationRequestRunner,
 } from '../../shared/api/mutationHeaders'
 import {
-  applyTriageBulkAction,
   applyTriageEntryAction,
   TriageApiError,
   updateTriageSettings,
@@ -54,14 +51,10 @@ export type TriageMutationController = {
   readonly error?: unknown
   /** Entry currently running a single-entry action. */
   readonly pendingEntryId?: string
-  /** Whether a bulk action is running. */
-  readonly isBulkPending: boolean
   /** Whether settings are being saved. */
   readonly isSavingSettings: boolean
   /** Whether the latest settings replacement completed successfully. */
   readonly didSaveSettings: boolean
-  /** Latest per-entry bulk results. */
-  readonly bulkResults: readonly TriageBulkItemResult[]
   /** Clears current mutation feedback. */
   readonly clearFeedback: () => void
   /** Applies one explicit entry action. */
@@ -69,10 +62,6 @@ export type TriageMutationController = {
     entryId: string,
     input: TriageActionInput,
   ) => Promise<TriageEntry>
-  /** Applies one bulk action to selected entries. */
-  readonly applyBulkAction: (
-    input: TriageBulkActionInput,
-  ) => Promise<readonly TriageBulkItemResult[]>
   /** Persists versioned Team triage settings. */
   readonly saveSettings: (
     input: UpdateTriageConfigurationInput,
@@ -85,7 +74,7 @@ export type TriageMutationController = {
 }
 
 /**
- * Creates an idempotent mutation controller for entry, bulk, and settings operations.
+ * Creates an idempotent mutation controller for entry and settings operations.
  *
  * @param options - Team scope, credentials, and cache refresh callbacks.
  * @returns Mutation commands and feedback state for the Team triage page.
@@ -101,10 +90,8 @@ export function useTriageMutations(
   const [stateTeamId, setStateTeamId] = useState(options.teamId)
   const [error, setError] = useState<unknown>()
   const [pendingEntryId, setPendingEntryId] = useState<string>()
-  const [isBulkPending, setIsBulkPending] = useState(false)
   const [isSavingSettings, setIsSavingSettings] = useState(false)
   const [didSaveSettings, setDidSaveSettings] = useState(false)
-  const [bulkResults, setBulkResults] = useState<readonly TriageBulkItemResult[]>([])
 
   useEffect(() => {
     const scope = { teamId: options.teamId, active: true }
@@ -128,10 +115,8 @@ export function useTriageMutations(
 
     setStateTeamId(teamId)
     setError(undefined)
-    setIsBulkPending(false)
     setIsSavingSettings(false)
     setDidSaveSettings(false)
-    setBulkResults([])
     setPendingEntryId(entryId)
     try {
       const fingerprint = await createMutationFingerprint(
@@ -172,53 +157,6 @@ export function useTriageMutations(
     }
   }, [options, runner])
 
-  const applyBulkAction = useCallback(async (input: TriageBulkActionInput) => {
-    if (!options.accessToken || !options.teamId) {
-      throw new TriageApiError(401, 'Team triage requires an authenticated session.')
-    }
-    const teamId = options.teamId
-    const scope = activeScope.current
-    const isCurrentScope = () => activeScope.current === scope && scope.active && scope.teamId === teamId
-
-    setStateTeamId(teamId)
-    setError(undefined)
-    setPendingEntryId(undefined)
-    setBulkResults([])
-    setIsSavingSettings(false)
-    setDidSaveSettings(false)
-    setIsBulkPending(true)
-    try {
-      const fingerprint = await createMutationFingerprint(
-        teamId,
-        JSON.stringify(input),
-      )
-      const results = await runner.run(
-        `triage-bulk:${teamId}:${input.operation.action}`,
-        fingerprint,
-        (context) => applyTriageBulkAction(
-          teamId,
-          input,
-          options.accessToken ?? '',
-          context,
-        ),
-        shouldRetainMutationContext,
-      )
-      if (isCurrentScope()) setBulkResults(results.results)
-      if (isCurrentScope()) {
-        await Promise.allSettled([
-          options.refreshQueue(),
-          options.refreshEntry(),
-        ])
-      }
-      return results.results
-    } catch (bulkError) {
-      if (isCurrentScope()) setError(bulkError)
-      throw bulkError
-    } finally {
-      if (isCurrentScope()) setIsBulkPending(false)
-    }
-  }, [options, runner])
-
   const saveSettings = useCallback(async (input: UpdateTriageConfigurationInput) => {
     if (!options.accessToken || !options.teamId) {
       throw new TriageApiError(401, 'Team triage requires an authenticated session.')
@@ -230,9 +168,7 @@ export function useTriageMutations(
     setStateTeamId(teamId)
     setError(undefined)
     setPendingEntryId(undefined)
-    setIsBulkPending(false)
     setDidSaveSettings(false)
-    setBulkResults([])
     setIsSavingSettings(true)
     try {
       const fingerprint = await createMutationFingerprint(
@@ -277,10 +213,8 @@ export function useTriageMutations(
 
     setStateTeamId(teamId)
     setError(undefined)
-    setIsBulkPending(false)
     setIsSavingSettings(false)
     setDidSaveSettings(false)
-    setBulkResults([])
     setPendingEntryId(entryId)
     try {
       const fingerprint = await createMutationFingerprint(
@@ -324,18 +258,14 @@ export function useTriageMutations(
 
   return {
     applyAction,
-    applyBulkAction,
-    bulkResults: stateTeamId === options.teamId ? bulkResults : [],
     clearFeedback: () => {
       setStateTeamId(options.teamId)
-      setBulkResults([])
-      setDidSaveSettings(false)
+        setDidSaveSettings(false)
       setError(undefined)
       runner.discardRetainedContexts()
     },
     error: stateTeamId === options.teamId ? error : undefined,
     didSaveSettings: stateTeamId === options.teamId && didSaveSettings,
-    isBulkPending: stateTeamId === options.teamId && isBulkPending,
     isSavingSettings: stateTeamId === options.teamId && isSavingSettings,
     pendingEntryId: stateTeamId === options.teamId ? pendingEntryId : undefined,
     createCustomerRequest,

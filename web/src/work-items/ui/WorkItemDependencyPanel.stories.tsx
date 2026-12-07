@@ -59,6 +59,29 @@ export const CurrentWorkItem: Story = {
   },
 }
 
+/**
+ * Narrow 320px column, like the right column of a Work Item page, where the edit, create, and
+ * delete confirmation controls switch to their stacked layout by panel width rather than screen width.
+ */
+export const NarrowColumn: Story = {
+  args: {
+    currentEndpoint: { teamId: 'core-team', workItemId: 'journey-events' },
+  },
+  decorators: [
+    (Story) => (
+      <div className="w-[320px]">
+        <Story />
+      </div>
+    ),
+  ],
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement)
+
+    await userEvent.click(canvas.getAllByRole('button', { name: /^削除:/u })[0])
+    await expect(canvas.getByRole('status')).toHaveTextContent('依存関係を削除しますか？')
+  },
+}
+
 /** Read-only projection used when the current user lacks manager permissions. */
 export const ReadOnly: Story = {
   args: {
