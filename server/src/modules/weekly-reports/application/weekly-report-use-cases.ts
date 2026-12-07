@@ -299,6 +299,7 @@ function toItemView(
  * @param submission - Stored version.
  * @param canRead - Reader check.
  * @param locations - Where the Work Items are now, when known.
+ * @param canReadAnswers - Reader check for the Project answers; no answers are shown when omitted.
  * @returns The version as the reader sees it.
  */
 export function toWeeklyReportSubmissionView(
