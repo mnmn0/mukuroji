@@ -97,6 +97,7 @@ export async function repairReplayedWorkItemSearchDocumentBestEffort(
 ) {
   try {
     const detail = await workItemDependencies.teamIssues.getTeamIssueDetail(workspaceId, teamId, workItemId, {
+      consistentIssueRead: true,
       includeEvents: false,
     })
     await projectWorkItemMutationSearchDocumentBestEffort(workspaceId, detail.issue, operation)

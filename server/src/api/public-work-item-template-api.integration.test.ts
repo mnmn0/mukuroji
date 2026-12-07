@@ -153,6 +153,23 @@ class RecordingWorkspaceSearchClient extends DynamoDbWorkspaceSearchClient {
     this.projected.push(document.entityId)
     return document
   }
+
+  /**
+   * Records the deleted document instead of deleting it.
+   *
+   * @param _workspaceId - Workspace of the document.
+   * @param _entityType - Entity type of the document.
+   * @param entityId - Entity ID of the document.
+   * @returns Always true.
+   */
+  override async deleteDocument(
+    _workspaceId: string,
+    _entityType: Parameters<DynamoDbWorkspaceSearchClient['deleteDocument']>[1],
+    entityId: string,
+  ) {
+    this.projected.push(`deleted:${entityId}`)
+    return true
+  }
 }
 
 /**
@@ -260,6 +277,58 @@ test('restores the search document of the Work Item a stored receipt replay retu
   ))
 
   expect(projected).toEqual([`team/core-team/issue/${created.id}`])
+})
+
+test('reads the replayed Work Item strongly right after it is created', async () => {
+  configureTemplates([])
+  const created = await createWorkItem({}, 'receipt-replay-consistent')
+  const teamIssues = getTestAppDependencies().workItems.teamIssues
+  const readOptions: unknown[] = []
+  const projected: string[] = []
+  setTestAppDependencies({
+    workspaceSearch: new RecordingWorkspaceSearchClient(projected),
+    teamIssues: {
+      ...teamIssues,
+      async getTeamIssueDetail(workspaceId, teamId, issueId, options) {
+        readOptions.push(options)
+        return await teamIssues.getTeamIssueDetail(workspaceId, teamId, issueId, options)
+      },
+    },
+  })
+
+  await runWithTestAppDependencies(() => createCanonicalPublicWorkItemService().authorizeCreate(
+    credential,
+    { teamId: 'core-team', title: 'Ship 1.2', assigneeUserId: 'demo@example.com' },
+    { id: created.id, teamId: 'core-team' },
+  ))
+
+  expect(readOptions).toContainEqual(expect.objectContaining({ consistentIssueRead: true }))
+  expect(projected).toEqual([`team/core-team/issue/${created.id}`])
+})
+
+test('removes the search document when a stored receipt replay returns an archived Work Item', async () => {
+  configureTemplates([])
+  const created = await createWorkItem({}, 'receipt-replay-archived')
+  const teamIssues = getTestAppDependencies().workItems.teamIssues
+  const projected: string[] = []
+  setTestAppDependencies({
+    workspaceSearch: new RecordingWorkspaceSearchClient(projected),
+    teamIssues: {
+      ...teamIssues,
+      async getTeamIssueDetail(workspaceId, teamId, issueId, options) {
+        const detail = await teamIssues.getTeamIssueDetail(workspaceId, teamId, issueId, options)
+        return { ...detail, issue: { ...detail.issue, archivedAt: '2026-12-07T00:00:00.000Z' } }
+      },
+    },
+  })
+
+  await runWithTestAppDependencies(() => createCanonicalPublicWorkItemService().authorizeCreate(
+    credential,
+    { teamId: 'core-team', title: 'Ship 1.2', assigneeUserId: 'demo@example.com' },
+    { id: created.id, teamId: 'core-team' },
+  ))
+
+  expect(projected).toEqual([`deleted:team/core-team/issue/${created.id}`])
 })
 
 test('returns an already-created Work Item on retry after its template is disabled', async () => {

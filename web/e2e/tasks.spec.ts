@@ -479,6 +479,62 @@ async function mockLostDocumentCreate(page: Page, loss: 'lost' | 'unreadable'): 
   return creates
 }
 
+/** Requests a mocked Work Item create received, and the Work Item it stored. */
+type LostWorkItemCreates = {
+  /** Idempotency-Key of each create request. */
+  keys: (string | null)[]
+  /** Body of each create request. */
+  bodies: (string | null)[]
+  /** Work Items stored; a same-key retry returns the stored Work Item instead of storing another. */
+  stored: number
+  /** Short ID of the Work Item the first create stored. */
+  storedId: string
+}
+
+/**
+ * Mocks a Work Item create whose first response is lost after the Work Item was stored, as the
+ * server would: a retry with the same key and body gets the stored Work Item, and any other create
+ * is refused.
+ *
+ * @param page - Playwright page.
+ * @param loss - Whether the first response is cut off or arrives without a readable Work Item.
+ * @returns The requests received and the stored Work Item, filled in as they arrive.
+ */
+async function mockLostWorkItemCreate(page: Page, loss: 'lost' | 'unreadable'): Promise<LostWorkItemCreates> {
+  const creates: LostWorkItemCreates = { keys: [], bodies: [], stored: 0, storedId: 'web-stored-item-1' }
+  let storedIssue: TeamIssue | undefined
+  await page.route(/.*\/api\/teams\/core-team\/issues$/, async (route) => {
+    if (route.request().method() !== 'POST') {
+      await route.fallback()
+      return
+    }
+    const key = await route.request().headerValue('idempotency-key')
+    const body = route.request().postData()
+    creates.keys.push(key)
+    creates.bodies.push(body)
+    if (creates.keys.length === 1) {
+      const input: { title?: string; description?: string; priority?: TeamIssue['priority'] } =
+        route.request().postDataJSON()
+      storedIssue = createStoredTeamIssue({
+        id: creates.storedId,
+        title: input.title ?? '',
+        description: input.description,
+        priority: input.priority ?? 'medium',
+      })
+      creates.stored += 1
+      if (loss === 'lost') await route.abort('connectionreset')
+      else await route.fulfill({ status: 201, json: {} })
+      return
+    }
+    if (key !== creates.keys[0] || body !== creates.bodies[0] || !storedIssue) {
+      await route.fulfill({ status: 409, json: { code: 'IdempotentWorkItemCreateConflict' } })
+      return
+    }
+    await route.fulfill({ status: 201, json: { issue: storedIssue } })
+  })
+  return creates
+}
+
 async function mockAuthenticatedTaskPage(
   page: Page,
   taskResponse = referoTaskFixtures,
@@ -4198,8 +4254,13 @@ test.describe('authenticated task page', () => {
     await candidates.getByRole('button', { name: '見送る' }).click()
     await expect.poll(() => dismissedIds).toEqual(['cand-slack-1'])
     await expect(candidates).toHaveCount(0)
-    // Read again, the dismissed candidate stays away.
+    // Read again, the server returns no candidate and none is shown.
+    const reread = page.waitForResponse((response) =>
+      response.request().method() === 'GET' &&
+      new URL(response.url()).pathname.endsWith('/projects/refero/decision-candidates'))
     await page.reload()
+    const rereadBody: { candidates?: unknown[] } = await (await reread).json()
+    expect(rereadBody.candidates).toEqual([])
     await expect(page.getByTestId('project-raid-log')).toBeVisible()
     await expect(candidates).toHaveCount(0)
 
@@ -4228,38 +4289,7 @@ test.describe('authenticated task page', () => {
     // Like the server, the first create commits the Work Item under its key and body, and its
     // response is lost on the way back. A send with that key and body gets the same Work Item back;
     // any other send would be a second Work Item, which the mock refuses.
-    let issueCreates = 0
-    const createKeys: (string | null)[] = []
-    const createBodies: (string | null)[] = []
-    let createdWorkItemId: string | undefined
-    page.on('response', async (response) => {
-      if (
-        response.request().method() === 'POST' &&
-        new URL(response.url()).pathname.endsWith('/api/teams/core-team/issues') &&
-        response.status() === 201
-      ) {
-        const created: { issue?: { id?: unknown } } = await response.json()
-        if (typeof created.issue?.id === 'string') createdWorkItemId = created.issue.id
-      }
-    })
-    await page.route(/.*\/api\/teams\/core-team\/issues$/, async (route) => {
-      if (route.request().method() === 'POST') {
-        const key = await route.request().headerValue('idempotency-key')
-        const body = route.request().postData()
-        createKeys.push(key)
-        createBodies.push(body)
-        if (createKeys.length === 1) {
-          await route.abort('connectionreset')
-          return
-        }
-        if (key !== createKeys[0] || body !== createBodies[0]) {
-          await route.fulfill({ status: 409, json: { code: 'IdempotentWorkItemCreateConflict' } })
-          return
-        }
-        issueCreates += 1
-      }
-      await route.fallback()
-    })
+    const creates = await mockLostWorkItemCreate(page, 'lost')
     let linkAttempts = 0
     const linkedWorkItemIds: (string | undefined)[] = []
     await page.route(/.*\/api\/documents\/refero-weekly\/operations$/, async (route) => {
@@ -4309,11 +4339,11 @@ test.describe('authenticated task page', () => {
     await expect(dialog.getByLabel('タイトル', { exact: true })).toBeDisabled()
     await dialog.getByRole('button', { name: '作成', exact: true }).click()
     await expect(dialog.getByRole('alert')).toContainText('リンクに失敗しました')
-    expect(createKeys).toHaveLength(2)
-    expect(createKeys[0]).toEqual(expect.stringMatching(/\S/))
-    expect(createKeys[1]).toBe(createKeys[0])
-    expect(createBodies[1]).toBe(createBodies[0])
-    expect(issueCreates).toBe(1)
+    expect(creates.keys).toHaveLength(2)
+    expect(creates.keys[0]).toEqual(expect.stringMatching(/\S/))
+    expect(creates.keys[1]).toBe(creates.keys[0])
+    expect(creates.bodies[1]).toBe(creates.bodies[0])
+    expect(creates.stored).toBe(1)
 
     // Leaving the tab and coming back only links the Work Item made before.
     await dialog.getByRole('button', { name: 'キャンセル' }).click()
@@ -4323,13 +4353,13 @@ test.describe('authenticated task page', () => {
     await expect(dialog).toContainText('項目へのリンクだけをやり直します')
     await dialog.getByRole('button', { name: 'リンクをやり直す' }).click()
     await expect.poll(() => linkAttempts).toBe(2)
-    expect(issueCreates).toBe(1)
-    // The retried link names the Work Item the create returned, and the item now opens it.
-    if (!createdWorkItemId) throw new Error('The retried create must return the stored Work Item.')
-    expect(linkedWorkItemIds).toEqual([`team/core-team/issue/${createdWorkItemId}`])
+    expect(creates.keys).toHaveLength(2)
+    expect(creates.stored).toBe(1)
+    // The retried link names the Work Item the first create stored, and the item now opens it.
+    expect(linkedWorkItemIds).toEqual([`team/core-team/issue/${creates.storedId}`])
     const openWorkItem = pending.getByRole('link', { name: 'Work Item を開く' })
     await expect(openWorkItem).toBeVisible()
-    expect(await openWorkItem.getAttribute('href')).toContain(encodeURIComponent(createdWorkItemId))
+    expect(await openWorkItem.getAttribute('href')).toContain(encodeURIComponent(creates.storedId))
   })
 
   test('Issue #871: teamId のない記録タブを開け、メンバーを読めないと知らせ、決定ログに記録した候補を消す', async ({ page }) => {
@@ -4653,37 +4683,7 @@ test.describe('authenticated task page', () => {
     })
     // The server stored the Work Item under the first key and body, but its success body cannot be
     // read. A send with that key and body gets the same Work Item back; any other send is refused.
-    const createKeys: (string | null)[] = []
-    const createBodies: (string | null)[] = []
-    let createdWorkItemId: string | undefined
-    page.on('response', async (response) => {
-      if (
-        response.request().method() === 'POST' &&
-        new URL(response.url()).pathname.endsWith('/api/teams/core-team/issues') &&
-        response.status() === 201 &&
-        createKeys.length > 1
-      ) {
-        const created: { issue?: { id?: unknown } } = await response.json()
-        if (typeof created.issue?.id === 'string') createdWorkItemId = created.issue.id
-      }
-    })
-    await page.route(/.*\/api\/teams\/core-team\/issues$/, async (route) => {
-      if (route.request().method() === 'POST') {
-        const key = await route.request().headerValue('idempotency-key')
-        const body = route.request().postData()
-        createKeys.push(key)
-        createBodies.push(body)
-        if (createKeys.length === 1) {
-          await route.fulfill({ status: 201, json: {} })
-          return
-        }
-        if (key !== createKeys[0] || body !== createBodies[0]) {
-          await route.fulfill({ status: 409, json: { code: 'IdempotentWorkItemCreateConflict' } })
-          return
-        }
-      }
-      await route.fallback()
-    })
+    const creates = await mockLostWorkItemCreate(page, 'unreadable')
     const linkedWorkItemIds: (string | undefined)[] = []
     await page.route(/.*\/api\/documents\/refero-weekly\/operations$/, async (route) => {
       const input: ApplyDocumentOperationsInput = route.request().postDataJSON()
@@ -4722,18 +4722,18 @@ test.describe('authenticated task page', () => {
     await pending.getByTestId('project-documents-make-work-item').click()
     await expect(dialog.getByRole('status')).toContainText('同じ内容で送り直します')
     await dialog.getByRole('button', { name: '作成', exact: true }).click()
-    await expect.poll(() => createKeys.length).toBe(2)
+    await expect.poll(() => creates.keys.length).toBe(2)
     await expect(dialog.getByText('Work Item を作成できませんでした')).toHaveCount(0)
-    expect(createKeys[0]).toEqual(expect.stringMatching(/\S/))
-    expect(createKeys[1]).toBe(createKeys[0])
-    expect(createBodies[1]).toBe(createBodies[0])
-    // The item is linked to the Work Item the retry returned, and opens it.
+    expect(creates.keys[0]).toEqual(expect.stringMatching(/\S/))
+    expect(creates.keys[1]).toBe(creates.keys[0])
+    expect(creates.bodies[1]).toBe(creates.bodies[0])
+    expect(creates.stored).toBe(1)
+    // The item is linked to the Work Item the first create stored, and opens it.
     await expect.poll(() => linkedWorkItemIds.length).toBe(1)
-    if (!createdWorkItemId) throw new Error('The retried create must return the stored Work Item.')
-    expect(linkedWorkItemIds).toEqual([`team/core-team/issue/${createdWorkItemId}`])
+    expect(linkedWorkItemIds).toEqual([`team/core-team/issue/${creates.storedId}`])
     const openWorkItem = pending.getByRole('link', { name: 'Work Item を開く' })
     await expect(openWorkItem).toBeVisible()
-    expect(await openWorkItem.getAttribute('href')).toContain(encodeURIComponent(createdWorkItemId))
+    expect(await openWorkItem.getAttribute('href')).toContain(encodeURIComponent(creates.storedId))
   })
 
   test('Issue #871: ドキュメントタブでメンバーを読めないと知らせ、再読み込みできる', async ({ page }) => {
