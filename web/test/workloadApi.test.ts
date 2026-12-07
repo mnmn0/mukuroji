@@ -97,6 +97,7 @@ describe('workload API', () => {
       fromDate: '2026-08-10',
       toDate: '2026-08-10',
       granularity: 'day',
+      weekStartDay: 1,
       members: [{
         memberId: 'member-1',
         skills: [],
@@ -105,6 +106,8 @@ describe('workload API', () => {
           .map((day) => [day, { enabled: true, minutes: 480 }])),
         holidays: [],
         profileRevision: 1,
+        tentativeAssignmentCells: {},
+        absences: [{ fromDate: '2026-08-10', toDate: '2026-08-10', minutes: 480, days: [{ date: '2026-08-10', minutes: 480 }] }],
         timeOff: [{ date: '2026-08-10', minutes: 480 }],
         cells: [{
           fromDate: '2026-08-10', toDate: '2026-08-10', label: '2026-08-10', capacityMinutes: 480,
@@ -122,6 +125,7 @@ describe('workload API', () => {
       assignments: [],
       redactedAssignmentCount: 0,
       redactedRequestCount: 0,
+      unassignedRequestCells: {},
       revision: 1,
       generatedAt: '2026-08-02T00:00:00.000Z',
     })
@@ -147,11 +151,13 @@ describe('workload API', () => {
       fromDate: '2026-08-10',
       toDate: '2026-08-10',
       granularity: 'day',
+      weekStartDay: 1,
       members: [],
       requests: [],
       assignments: [],
       redactedAssignmentCount: 0,
       redactedRequestCount: 0,
+      unassignedRequestCells: {},
       revision: 1,
       generatedAt: '2026-08-02T00:00:00.000Z',
     })

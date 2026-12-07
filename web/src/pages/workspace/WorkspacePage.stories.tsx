@@ -2,13 +2,9 @@ import { factoryBoardFixture } from '../../features/factory-board/fixtures'
 import { createHomeAgentRuns } from '../../features/factory-board/model/homeAgentRuns'
 import { HomeAgentRuns } from '../../features/factory-board/ui/HomeAgentRuns'
 import type { Meta, StoryObj } from '@storybook/react-vite'
-import {
-  type CanonicalWorkItem,
-  type PlanningUpdateTargetSummary,
-} from '@mukuroji/contracts'
+import type { CanonicalWorkItem } from '@mukuroji/contracts'
 import { useState, type ReactElement } from 'react'
 import { MemoryRouter, Outlet, Route, Routes } from 'react-router'
-import { expect, userEvent, within } from 'storybook/test'
 import {
   WorkspaceCommandMenuContext,
   type WorkspaceCommandMenuContextValue,
@@ -16,7 +12,6 @@ import {
 import { focusQueueResponseFixture } from '../../features/focus-queue/fixtures'
 import { projectDirectoryFixtures } from '../../projects/fixtures'
 import type { TeamProjectMemberAccess } from '../../projects/model/teamInsights'
-import { TeamMembersView } from '../../projects/ui/TeamMembersView'
 import { TeamOverviewView } from '../../projects/ui/TeamOverviewView'
 import { enterpriseSecuritySnapshotFixture } from '../../security/fixtures'
 import { createWorkspaceSecurityScopeOptions } from '../../security/model/workspaceSecurityScopes'
@@ -24,8 +19,6 @@ import { EnterpriseSecurityPanel } from '../../security/ui/EnterpriseSecurityPan
 import { createTranslator } from '../../shared/i18n/i18n'
 import { referoTaskFixtures } from '../../tasks/fixtures'
 import { inheritedWorkItemConfigurationFixture } from '../../work-items/fixtures'
-import type { WorkspaceSummary } from '../../work-items/model/workspaceWorkItems'
-import { DashboardWorkspaceView } from '../../workspace/ui/DashboardWorkspaceView'
 import { HelpWorkspaceView } from '../../workspace/ui/HelpWorkspaceView'
 import { createHomeQueue } from '../../features/focus-queue/model/homeQueue'
 import { createdInboxFixture, toReviewInboxFixture } from '../../features/github-reviews/fixtures'
@@ -39,10 +32,8 @@ import {
 import type { WorkspaceRouteContextValue } from '../../workspace/ui/WorkspaceRouteProvider'
 import { SettingsSectionNav } from '../../workspace/ui/SettingsSectionNav'
 import { WorkspaceSettingsView } from '../../workspace/ui/WorkspaceSettingsView'
-import { createWorkItemSummaryFromWorkItems } from '../../work-items/model/workItemSummary'
 
 const t = createTranslator('ja')
-const englishTranslator = createTranslator('en')
 const coreTeam = projectDirectoryFixtures[0]
 const storyTasks: CanonicalWorkItem[] = referoTaskFixtures.map((task) => ({
   ...task,
@@ -52,42 +43,6 @@ const storyTasks: CanonicalWorkItem[] = referoTaskFixtures.map((task) => ({
       ? 'active'
       : task.workflowStatusId,
 }))
-const storyWorkItemSummary = createWorkItemSummaryFromWorkItems(
-  storyTasks,
-  new Date('2026-06-10T00:00:00.000Z'),
-)
-
-const storySummary: WorkspaceSummary = {
-  blocked: 2,
-  projects: 5,
-  tasks: storyTasks.length,
-}
-
-const storyPlanningUpdateTargets: PlanningUpdateTargetSummary[] = [{
-  target: { type: 'project', teamId: 'core-team', projectId: 'refero' },
-  cadence: {
-    updateOwnerMemberKey: 'demo@example.com',
-    cadence: { unit: 'week', count: 1 },
-    timeZone: 'Asia/Tokyo',
-    nextDueAt: '2026-08-14T08:00:00.000Z',
-    reminderHoursBefore: 24,
-  },
-  updateState: 'overdue',
-  latestVersion: 3,
-  latestUpdate: {
-    id: 'story-project-update-3',
-    version: 3,
-    health: 'on-track',
-    risk: 'low',
-    summary: 'Release scope is stable; final evidence review remains.',
-    progressSnapshot: { percent: 78, linkedWorkItemCount: 6 },
-    authorMemberKey: 'demo@example.com',
-    coveredDueAt: '2026-08-07T08:00:00.000Z',
-    createdAt: '2026-08-07T07:30:00.000Z',
-  },
-  updatedAt: '2026-08-07T07:30:00.000Z',
-}]
-
 const storyWorkItemConfigurations = {
   'core-team': inheritedWorkItemConfigurationFixture,
   'design-team': inheritedWorkItemConfigurationFixture,
@@ -396,128 +351,6 @@ export const HomeRouteLoading: Story = {
   ),
 }
 
-/** The `/dashboard` route portfolio and decision queue. */
-export const DashboardRoute: Story = {
-  render: () => (
-    <DashboardWorkspaceView
-      focusQueue={focusQueueResponseFixture}
-      planningUpdateTargets={storyPlanningUpdateTargets}
-      summary={storySummary}
-      t={t}
-      teams={projectDirectoryFixtures}
-      workItemConfigurationsByTeam={storyWorkItemConfigurations}
-      workItemSummary={storyWorkItemSummary}
-    />
-  ),
-}
-
-/** The dashboard preserves separate health and reporting freshness on a narrow viewport. */
-export const DashboardRouteMobile: Story = {
-  globals: {
-    viewport: { isRotated: false, value: 'mobile1' },
-  },
-  render: () => (
-    <DashboardWorkspaceView
-      planningUpdateTargets={storyPlanningUpdateTargets}
-      focusQueue={focusQueueResponseFixture}
-      summary={storySummary}
-      t={t}
-      teams={projectDirectoryFixtures}
-      workItemConfigurationsByTeam={storyWorkItemConfigurations}
-      workItemSummary={storyWorkItemSummary}
-    />
-  ),
-}
-
-/** Twelve Projects with mixed reported health, more than the former six-row limit. */
-const storyLargePortfolioTeams = [{
-  id: 'core-team',
-  name: 'Core team',
-  projects: Array.from({ length: 12 }, (_, index) => ({
-    id: `portfolio-${String(index + 1).padStart(2, '0')}`,
-    name: `Portfolio project ${String(index + 1).padStart(2, '0')}`,
-  })),
-}]
-
-/** Planning update projections that give the large portfolio one off-track and one at-risk Project. */
-const storyLargePortfolioUpdateTargets: PlanningUpdateTargetSummary[] = (
-  [['portfolio-12', 'off-track'], ['portfolio-07', 'at-risk'], ['portfolio-01', 'on-track']] as const
-).map(([projectId, health], index) => ({
-  target: { type: 'project', teamId: 'core-team', projectId },
-  updateState: 'current',
-  latestVersion: 1,
-  latestUpdate: {
-    id: `story-large-portfolio-${projectId}`,
-    version: 1,
-    health,
-    risk: 'low',
-    summary: `Story update for ${projectId}.`,
-    progressSnapshot: { percent: 40, linkedWorkItemCount: 3 },
-    authorMemberKey: 'demo@example.com',
-    coveredDueAt: '2026-08-07T08:00:00.000Z',
-    createdAt: `2026-08-0${index + 1}T07:30:00.000Z`,
-  },
-  updatedAt: `2026-08-0${index + 1}T07:30:00.000Z`,
-}))
-
-/** The `/dashboard` portfolio lists every Project, puts off-track first, and filters by reported health. */
-export const DashboardRouteLargePortfolio: Story = {
-  render: () => (
-    <DashboardWorkspaceView
-      planningUpdateTargets={storyLargePortfolioUpdateTargets}
-      summary={{ blocked: 0, projects: 12, tasks: 0 }}
-      t={englishTranslator}
-      teams={storyLargePortfolioTeams}
-      workItemConfigurationsByTeam={storyWorkItemConfigurations}
-    />
-  ),
-  play: async ({ canvasElement }) => {
-    const canvas = within(canvasElement)
-    const projectRows = () => canvasElement.querySelectorAll('[data-testid^="dashboard-update-summary-"]')
-
-    await expect(canvas.getByText('Showing 12 of 12 projects')).toBeInTheDocument()
-    await expect(projectRows()).toHaveLength(12)
-    await expect(projectRows()[0]).toHaveAttribute('data-testid', 'dashboard-update-summary-core-team-portfolio-12')
-
-    await userEvent.selectOptions(canvas.getByTestId('dashboard-portfolio-health-filter'), 'at-risk')
-    await expect(canvas.getByText('Showing 1 of 12 projects')).toBeInTheDocument()
-    await expect(projectRows()).toHaveLength(1)
-  },
-}
-
-/** The `/dashboard` portfolio when no Project matches the selected reported health. */
-export const DashboardRoutePortfolioFilterEmpty: Story = {
-  render: () => (
-    <DashboardWorkspaceView
-      planningUpdateTargets={storyLargePortfolioUpdateTargets.slice(0, 1)}
-      summary={{ blocked: 0, projects: 12, tasks: 0 }}
-      t={englishTranslator}
-      teams={storyLargePortfolioTeams}
-      workItemConfigurationsByTeam={storyWorkItemConfigurations}
-    />
-  ),
-  play: async ({ canvasElement }) => {
-    const canvas = within(canvasElement)
-
-    await userEvent.selectOptions(canvas.getByTestId('dashboard-portfolio-health-filter'), 'on-track')
-    await expect(canvas.getByTestId('dashboard-portfolio-empty')).toHaveTextContent('No projects match the selected health.')
-  },
-}
-
-/** The `/dashboard` route when Focus metrics and previews cannot be loaded. */
-export const DashboardRouteFocusUnavailable: Story = {
-  render: () => (
-    <DashboardWorkspaceView
-      isFocusUnavailable
-      summary={{ ...storySummary, blocked: 0 }}
-      t={t}
-      teams={projectDirectoryFixtures}
-      workItemConfigurationsByTeam={storyWorkItemConfigurations}
-      workItemSummary={storyWorkItemSummary}
-    />
-  ),
-}
-
 /** The `/help` route navigation cards. */
 export const HelpRoute: Story = {
   render: () => <HelpWorkspaceView t={t} />,
@@ -614,46 +447,3 @@ export const TeamOverviewRoute: Story = {
   ),
 }
 
-/** The `/teams/:teamId/members` route with searchable member workload rows. */
-export const TeamMembersRoute: Story = {
-  render: () => (
-    <TeamMembersView
-      isTeamProjectMembersLoading={false}
-      team={coreTeam}
-      teamProjectMembers={storyTeamProjectMembers}
-      teamProjectMembersFailedProjectIds={[]}
-      t={t}
-      tasks={storyTasks}
-    />
-  ),
-}
-
-/** The Team members route when one Project membership request fails. */
-export const TeamMembersPartialFailure: Story = {
-  render: () => (
-    <TeamMembersView
-      isTeamProjectMembersLoading={false}
-      team={coreTeam}
-      teamProjectMembers={storyTeamProjectMembers.filter(
-        (access) => access.projectId !== 'product-roadmap',
-      )}
-      teamProjectMembersFailedProjectIds={['product-roadmap']}
-      t={t}
-      tasks={storyTasks}
-    />
-  ),
-}
-
-/** The Team members route with the English message dictionary. */
-export const EnglishTeamMembersRoute: Story = {
-  render: () => (
-    <TeamMembersView
-      isTeamProjectMembersLoading={false}
-      team={coreTeam}
-      teamProjectMembers={storyTeamProjectMembers}
-      teamProjectMembersFailedProjectIds={[]}
-      t={englishTranslator}
-      tasks={storyTasks}
-    />
-  ),
-}

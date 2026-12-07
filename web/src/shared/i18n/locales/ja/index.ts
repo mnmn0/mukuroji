@@ -36,7 +36,6 @@ import { factoryBoardMessages } from './factory-board'
 import { timeTrackingMessages } from './time-tracking'
 import { accountSecurityMessages } from './account-security'
 import { auditLogMessages } from './audit-log'
-import { portfolioDashboardMessages } from './portfolio-dashboard'
 import { weeklyReportFormsMessages } from './weekly-report-forms'
 
 /**
@@ -82,7 +81,6 @@ export const jaMessages = {
   ...timeTrackingMessages,
   ...accountSecurityMessages,
   ...auditLogMessages,
-  ...portfolioDashboardMessages,
   ...weeklyReportFormsMessages,
 } as const
 

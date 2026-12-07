@@ -72,7 +72,10 @@ describe('buildTeamPortfolioProjects', () => {
         ] }],
         ['beta', null],
       ]),
-      raidEntries: new Map([['alpha', [raidEntry('r1', 'risk', 2), raidEntry('i1', 'issue', 5)]]]),
+      raidEntries: new Map([
+        ['alpha', [raidEntry('r1', 'risk', 2), raidEntry('i1', 'issue', 5)]],
+        ['beta', [raidEntry('r2', 'risk', 1), raidEntry('c1', 'change-request', 5)]],
+      ]),
       budgets: new Map([['alpha', { budget: { amountMinor: 1_000, currency: 'JPY' }, actualCostMinor: 400, hasOtherCurrencyCost: false }]]),
       canSeeCost: (projectId) => projectId === 'alpha',
       today: '2026-11-23',
@@ -85,7 +88,7 @@ describe('buildTeamPortfolioProjects', () => {
       effort: { estimatedCount: 2, plannedMinutes: 360, remainingMinutes: 60 },
       schedule: { hasBaseline: true, delayedOpenCount: 1, maxDelayDays: 9 },
       nextMilestone: { workItemId: 'm1', title: 'm1', dueDate: '2026-12-05' },
-      raid: { openRisks: 1, openIssues: 1, openChangeRequests: 0, highestOpenSeverity: 'critical' },
+      raid: { openRisks: 1, openIssues: 1, openChangeRequests: 0, highestOpenSeverity: 'critical', highestOpenRiskSeverity: 'critical' },
       budget: { amountMinor: 1_000, currency: 'JPY', actualCostMinor: 400, hasOtherCurrencyCost: false },
       costHidden: false,
     })
@@ -93,6 +96,7 @@ describe('buildTeamPortfolioProjects', () => {
       projectId: 'beta',
       workItems: { total: 1, open: 1 },
       schedule: { hasBaseline: false, delayedOpenCount: 0 },
+      raid: { openRisks: 1, openIssues: 0, openChangeRequests: 1, highestOpenSeverity: 'critical', highestOpenRiskSeverity: 'low' },
       costHidden: true,
     })
     expect(beta?.budget).toBeUndefined()

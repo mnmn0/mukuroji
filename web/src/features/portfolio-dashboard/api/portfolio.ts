@@ -1,11 +1,8 @@
 import {
   parseTeamPortfolioResponse,
-  parseTeamPortfolioSnapshotResponse,
   type TeamPortfolioResponse,
-  type TeamPortfolioSnapshotResponse,
 } from '@mukuroji/contracts'
 import { resolveApiBaseUrl } from '../../../shared/api/apiBaseUrl'
-import { createMutationHeaders, type MutationRequestContext } from '../../../shared/api/mutationHeaders'
 
 const portfolioApiBaseUrl = resolveApiBaseUrl('projects')
 
@@ -60,67 +57,6 @@ export async function getTeamPortfolio(
   })
   const parsed = parseTeamPortfolioResponse(await readResponse(response))
   if (!parsed || parsed.teamId !== teamId) throw new PortfolioApiError(502, 'The portfolio response is malformed.')
-  return parsed
-}
-
-/**
- * Reads one month's saved portfolio snapshot of a Team.
- *
- * @param accessToken - Bearer token of the current session.
- * @param teamId - Team ID.
- * @param month - Month as `YYYY-MM`.
- * @returns The snapshot response; its snapshot is `null` when none was saved.
- * @throws PortfolioApiError when the request fails or the response is malformed.
- */
-export async function getTeamPortfolioSnapshot(
-  accessToken: string,
-  teamId: string,
-  month: string,
-): Promise<TeamPortfolioSnapshotResponse> {
-  const response = await fetch(
-    `${portfolioApiBaseUrl}${createPortfolioPath(teamId)}/snapshots/${encodeURIComponent(month)}`,
-    { headers: { Authorization: `Bearer ${accessToken}` } },
-  )
-  const parsed = parseTeamPortfolioSnapshotResponse(await readResponse(response))
-  if (!parsed || (parsed.snapshot !== null && (parsed.snapshot.teamId !== teamId || parsed.snapshot.month !== month))) {
-    throw new PortfolioApiError(502, 'The portfolio snapshot response is malformed.')
-  }
-  return parsed
-}
-
-/**
- * Saves the current month's portfolio snapshot of a Team.
- *
- * @param accessToken - Bearer token of the current session.
- * @param teamId - Team ID.
- * @param month - Current month as `YYYY-MM` in `timeZone`.
- * @param timeZone - IANA timezone of the month and budget periods.
- * @param mutationContext - Idempotency and correlation identifiers.
- * @returns The saved snapshot as the caller may see it.
- * @throws PortfolioApiError when the request fails or the response is malformed.
- */
-export async function saveTeamPortfolioSnapshot(
-  accessToken: string,
-  teamId: string,
-  month: string,
-  timeZone: string,
-  mutationContext: MutationRequestContext,
-): Promise<TeamPortfolioSnapshotResponse> {
-  const query = new URLSearchParams({ timeZone })
-  const response = await fetch(
-    `${portfolioApiBaseUrl}${createPortfolioPath(teamId)}/snapshots/${encodeURIComponent(month)}?${query.toString()}`,
-    {
-      method: 'PUT',
-      headers: {
-        Authorization: `Bearer ${accessToken}`,
-        'Content-Type': 'application/json',
-        ...createMutationHeaders(mutationContext),
-      },
-      body: '{}',
-    },
-  )
-  const parsed = parseTeamPortfolioSnapshotResponse(await readResponse(response))
-  if (!parsed?.snapshot) throw new PortfolioApiError(502, 'The portfolio snapshot response is malformed.')
   return parsed
 }
 

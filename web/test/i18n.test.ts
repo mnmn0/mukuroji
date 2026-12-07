@@ -26,7 +26,7 @@ const representativeMessages: ReadonlyArray<{
   { key: 'analytics.title', ja: 'レポート', en: 'Reports' },
   { key: 'planning.title', ja: 'プランニング', en: 'Planning' },
   { key: 'requests.title', ja: 'リクエスト', en: 'Requests' },
-  { key: 'triage.tab.queue', ja: 'キュー', en: 'Queue' },
+  { key: 'triage.tab.queue', ja: '依頼', en: 'Requests' },
   {
     key: 'public.nav.aria',
     ja: '公開ページナビゲーション',

@@ -215,7 +215,9 @@ export function buildTeamPortfolioProjects<TWorkItem extends PortfolioWorkItem>(
   return input.projectIds.map((projectId) => {
     const project = accumulators.get(projectId)
     if (!project) throw new Error(`Project "${projectId}" has no accumulator.`)
-    const raid = summarizeProjectRaidLog(input.raidEntries.get(projectId) ?? [], input.today)
+    const raidEntries = input.raidEntries.get(projectId) ?? []
+    const raid = summarizeProjectRaidLog(raidEntries, input.today)
+    const riskRaid = summarizeProjectRaidLog(raidEntries.filter((entry) => entry.kind !== 'change-request'), input.today)
     const costHidden = !input.canSeeCost(projectId)
     const budgetSource = costHidden ? undefined : input.budgets.get(projectId)
     return {
@@ -233,6 +235,7 @@ export function buildTeamPortfolioProjects<TWorkItem extends PortfolioWorkItem>(
         openIssues: raid.openCounts.issue,
         openChangeRequests: raid.openCounts['change-request'],
         ...(raid.highestOpenSeverity === undefined ? {} : { highestOpenSeverity: raid.highestOpenSeverity }),
+        ...(riskRaid.highestOpenSeverity === undefined ? {} : { highestOpenRiskSeverity: riskRaid.highestOpenSeverity }),
       },
       ...(budgetSource ? { budget: toPortfolioBudget(budgetSource) } : {}),
       costHidden,
