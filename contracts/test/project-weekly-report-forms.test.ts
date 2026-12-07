@@ -8,16 +8,16 @@ import {
   parseWeeklyReportAnswerValues,
   parseWeeklyReportFormContent,
   parseWeeklyReportTemplate,
+  readWeeklyReportProjectAnswers,
   weeklyReportAutoItemSection,
   WEEKLY_REPORT_AUTO_ITEMS,
-  WEEKLY_REPORT_FIELD_KINDS,
   WEEKLY_REPORT_LONG_TEXT_ANSWER_MAX_LENGTH,
   WEEKLY_REPORT_SHORT_TEXT_ANSWER_MAX_LENGTH,
   type ProjectWeeklyReportForm,
   type WeeklyReportFormField,
   type WeeklyReportTemplate,
 } from '../src/project-weekly-report-forms'
-import { WEEKLY_REPORT_SECTION_NAMES } from '../src/weekly-reports'
+import { parseWeeklyReportProjectAnswersInputs, WEEKLY_REPORT_FIELD_KINDS, WEEKLY_REPORT_SECTION_NAMES } from '../src/weekly-reports'
 
 /**
  * Builds one written question for tests.
@@ -258,5 +258,30 @@ describe('parseWeeklyReportAnswerValues', () => {
     expect(answer({ detail: 'a\u0000b' })).toBe(false)
     expect(parseWeeklyReportAnswerValues([field({ fieldId: 'day', kind: 'date' })], { day: '2026-13-01' }).ok).toBe(false)
     expect(parseWeeklyReportAnswerValues([field({ fieldId: 'ok', kind: 'yes-no' })], { ok: 'yes' }).ok).toBe(false)
+  })
+})
+
+describe('weekly report Project answers', () => {
+  test('checks the shape and size of the answers a submission sends', () => {
+    expect(parseWeeklyReportProjectAnswersInputs([{ projectId: 'p', formVersion: 1, values: { a: 'x' } }]))
+      .toEqual({ ok: true, value: [{ projectId: 'p', formVersion: 1, values: { a: 'x' } }] })
+    expect(parseWeeklyReportProjectAnswersInputs([{ projectId: 'p', formVersion: 1, values: {} }, { projectId: 'p', formVersion: 1, values: {} }]).ok).toBe(false)
+    expect(parseWeeklyReportProjectAnswersInputs([{ projectId: 'p', formVersion: 0, values: {} }]).ok).toBe(false)
+    expect(parseWeeklyReportProjectAnswersInputs([{ projectId: 'p', formVersion: 1, values: [] }]).ok).toBe(false)
+    expect(parseWeeklyReportProjectAnswersInputs(Array.from({ length: 21 }, (_, index) => ({ projectId: `p${index}`, formVersion: 1, values: {} }))).ok).toBe(false)
+    expect(parseWeeklyReportProjectAnswersInputs([{ projectId: 'p', formVersion: 1, values: { a: 'x'.repeat(64_000) } }]).ok).toBe(false)
+  })
+
+  test('reads returned answers against the questions kept with them', () => {
+    const answers = [{
+      projectId: 'p',
+      formVersion: 2,
+      fields: [{ fieldId: 'mood', label: 'Mood', kind: 'select', options: ['good', 'bad'] }, { fieldId: 'risk', label: 'Risks?', kind: 'yes-no' }],
+      values: { mood: 'good', risk: false },
+    }]
+    expect(readWeeklyReportProjectAnswers(answers)).toEqual(answers)
+    expect(readWeeklyReportProjectAnswers([{ ...answers[0], values: { mood: 'fine' } }])).toBeUndefined()
+    expect(readWeeklyReportProjectAnswers([{ ...answers[0], fields: [{ fieldId: 'mood', label: 'Mood', kind: 'color' }] }])).toBeUndefined()
+    expect(readWeeklyReportProjectAnswers(undefined)).toBeUndefined()
   })
 })

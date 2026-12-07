@@ -43,6 +43,12 @@ const submission: StoredWeeklyReportSubmission = {
   totalMinutes: 30,
   timeIsPartial: false,
   notes: { issues: 'Blocked', reflection: 'Fine' },
+  projectAnswers: [{
+    projectId: 'p',
+    formVersion: 2,
+    fields: [{ fieldId: 'risk', label: 'Any risks?', kind: 'yes-no' }, { fieldId: 'mood', label: 'Mood', kind: 'select', options: ['good', 'bad'] }],
+    values: { risk: false, mood: 'good' },
+  }],
 }
 
 /** Receipt of the test submission request. */
