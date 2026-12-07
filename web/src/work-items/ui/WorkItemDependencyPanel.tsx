@@ -150,7 +150,7 @@ export function WorkItemDependencyPanel({
   }
 
   return (
-    <section className="grid gap-4" data-testid="work-item-dependency-panel">
+    <section className="@container grid gap-4" data-testid="work-item-dependency-panel">
       <div>
         <h2 className="text-base font-semibold text-[var(--workbench-text)]">
           {t('workItems.dependencies.title')}
@@ -164,7 +164,7 @@ export function WorkItemDependencyPanel({
       </div>
 
       {!currentEndpoint && !scopeEndpointKeys && snapshot ? (
-        <div className="grid grid-cols-4 gap-2 max-[760px]:grid-cols-2">
+        <div className="grid grid-cols-4 gap-2 @max-[760px]:grid-cols-2">
           <DependencyMetric
             label={t('workItems.dependencies.unresolved').replace(
               '{count}',
@@ -455,7 +455,7 @@ function DependencyRow({
         </div>
       </div>
       <form
-        className="mt-3 grid grid-cols-[minmax(150px,1fr)_110px_minmax(160px,1fr)_auto] items-end gap-2 max-[760px]:grid-cols-1"
+        className="mt-3 grid grid-cols-[minmax(150px,1fr)_110px_minmax(160px,1fr)_auto] items-end gap-2 @max-[760px]:grid-cols-1"
         onSubmit={(event) => {
           event.preventDefault()
           const rule = readDependencyRule(new FormData(event.currentTarget))
@@ -593,7 +593,7 @@ function DependencyCreateForm({
       <h3 className="text-sm font-semibold text-[var(--workbench-text)]">
         {t('workItems.dependencies.add')}
       </h3>
-      <div className="grid grid-cols-2 gap-3 max-[680px]:grid-cols-1">
+      <div className="grid grid-cols-2 gap-3 @max-[680px]:grid-cols-1">
         {currentEndpoint ? (
           <>
             <label className="grid gap-1.5 text-sm font-semibold">
@@ -709,7 +709,7 @@ function DependencyConstraintFields({
   t,
 }: DependencyConstraintFieldsProps) {
   return (
-    <fieldset className={`grid gap-2 ${compact ? 'grid-cols-1' : 'grid-cols-3 max-[680px]:grid-cols-1'}`}>
+    <fieldset className={`grid gap-2 ${compact ? 'grid-cols-1' : 'grid-cols-3 @max-[680px]:grid-cols-1'}`}>
       <legend className="sr-only">{t('workItems.dependencies.constraint')}</legend>
       <label className="grid gap-1.5 text-sm font-semibold">
         {t('workItems.dependencies.constraint.kind')}
