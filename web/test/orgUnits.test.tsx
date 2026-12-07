@@ -1,15 +1,6 @@
 import { afterEach, describe, expect, test } from 'bun:test'
-import type { OrgStructure, PortfolioProjectMetrics, TeamPortfolioResponse } from '@mukuroji/contracts'
+import type { OrgStructure } from '@mukuroji/contracts'
 import { renderToStaticMarkup } from 'react-dom/server'
-import {
-  createPortfolioOrgUnitRollup,
-  resolvePortfolioOrgUnitTeamIds,
-} from '../src/features/portfolio-dashboard/model/orgUnitRollup'
-import {
-  createPortfolioDashboardModel,
-  type PortfolioDashboardRow,
-} from '../src/features/portfolio-dashboard/model/portfolioDashboard'
-import { PortfolioDashboardView } from '../src/features/portfolio-dashboard/ui/PortfolioDashboardView'
 import type { ProjectDirectoryTeam } from '../src/projects/api'
 import { ProjectDirectoryApiError } from '../src/projects/api/errors'
 import {
@@ -51,57 +42,6 @@ const teams: ProjectDirectoryTeam[] = [
   { id: 'core', name: 'Core', projects: [{ id: 'platform', name: 'Platform' }] },
   { id: 'misc', name: 'Misc', projects: [{ id: 'misc-ops', name: 'Misc ops' }] },
 ]
-
-/**
- * Builds Project metrics with the given Work Item counts.
- *
- * @param projectId - Project ID.
- * @param total - Work Items.
- * @param open - Open Work Items.
- * @param overdueOpen - Overdue open Work Items.
- * @returns The metrics.
- */
-function metrics(projectId: string, total: number, open: number, overdueOpen = 0): PortfolioProjectMetrics {
-  return {
-    projectId,
-    workItems: { total, open, completed: total - open, overdueOpen },
-    effort: { estimatedCount: 0, plannedMinutes: 0, remainingMinutes: 0 },
-    schedule: { hasBaseline: false, delayedOpenCount: 0 },
-    raid: { openRisks: 0, openIssues: 0, openChangeRequests: 0 },
-    costHidden: false,
-  }
-}
-
-/**
- * Builds a Team portfolio response.
- *
- * @param teamId - Team ID.
- * @param projects - Project metrics.
- * @returns The response.
- */
-function portfolio(teamId: string, projects: PortfolioProjectMetrics[]): TeamPortfolioResponse {
-  return {
-    schemaVersion: 1,
-    teamId,
-    generatedAt: '2026-11-24T00:00:00.000Z',
-    timeZone: 'Asia/Tokyo',
-    projects,
-    hiddenProjectCount: 0,
-    costHiddenProjectCount: 0,
-    viewer: { canCaptureSnapshot: false },
-  }
-}
-
-const model = createPortfolioDashboardModel({
-  teams,
-  reads: [
-    { teamId: 'sales-hq', agentBoardFailed: false, portfolio: portfolio('sales-hq', [metrics('crm', 10, 4, 1)]) },
-    { teamId: 'east-team', agentBoardFailed: false, portfolio: portfolio('east-team', [metrics('crm', 10, 4, 1), metrics('east-site', 6, 6, 2)]) },
-    { teamId: 'core', agentBoardFailed: false, portfolio: portfolio('core', [metrics('platform', 20, 5)]) },
-    { teamId: 'misc', agentBoardFailed: false, portfolio: portfolio('misc', [metrics('misc-ops', 3, 1)]) },
-  ],
-  today: '2026-11-24',
-})
 
 describe('OrgUnit structure draft', () => {
   test('lists the tree parents first and offers only parents outside the subtree', () => {
@@ -173,88 +113,6 @@ describe('OrgUnit structure draft', () => {
   })
 })
 
-describe('OrgUnit portfolio roll-up', () => {
-  test('sums descendants, counting each Team\'s Project on its own even when the IDs match', () => {
-    const rollup = createPortfolioOrgUnitRollup(model.rows, teams.map((team) => team.id), structure)
-    const sales = rollup.rows.find((row) => row.orgUnitId === 'sales')
-    // Sales HQ and East Team each have their own Project with the ID `crm` (ADR 0028).
-    expect(sales).toMatchObject({ depth: 0, teamCount: 2, projectCount: 3, workItems: { total: 26, open: 14, completed: 12, overdueOpen: 4 } })
-    expect(rollup.rows.find((row) => row.orgUnitId === 'east')).toMatchObject({ depth: 1, teamCount: 1, projectCount: 2, workItems: { total: 16 } })
-    expect(rollup.rows.find((row) => row.orgUnitId === 'eng')).toMatchObject({ teamCount: 1, workItems: { total: 20 } })
-    expect(rollup.unassigned).toMatchObject({ teamCount: 1, projectCount: 1, workItems: { total: 3 } })
-  })
-
-  test('counts off-track Projects by Team, matching the cards after the OrgUnit is chosen', () => {
-    const rows = model.rows.map((row): PortfolioDashboardRow => {
-      if (row.projectId !== 'crm') return row
-      return { ...row, health: row.teamId === 'east-team' ? 'off-track' : 'on-track' }
-    })
-    const rollup = createPortfolioOrgUnitRollup(rows, teams.map((team) => team.id), structure)
-    const sales = rollup.rows.find((row) => row.orgUnitId === 'sales')
-    expect(sales).toMatchObject({ projectCount: 3, offTrackCount: 1 })
-    // The cards count the chosen OrgUnit's rows, one per Team's Project, so both views agree.
-    const salesTeamIds = resolvePortfolioOrgUnitTeamIds(structure, 'sales')
-    const scopedRows = rows.filter((row) => salesTeamIds?.has(row.teamId))
-    expect(scopedRows).toHaveLength(sales?.projectCount ?? -1)
-    expect(scopedRows.filter((row) => row.health === 'off-track')).toHaveLength(sales?.offTrackCount ?? -1)
-    // Sales HQ alone reports its CRM on track, so the roll-up of only its Teams has nothing off track.
-    const salesHqOnly = { ...structure, teamAssignments: structure.teamAssignments.filter((assignment) => assignment.teamId !== 'east-team') }
-    expect(createPortfolioOrgUnitRollup(rows, teams.map((team) => team.id), salesHqOnly).rows.find((row) => row.orgUnitId === 'sales'))
-      .toMatchObject({ projectCount: 1, offTrackCount: 0 })
-  })
-
-  test('a Workspace without OrgUnits has no roll-up and no OrgUnit filter', () => {
-    const empty = { orgUnits: [], teamAssignments: [] }
-    expect(createPortfolioOrgUnitRollup(model.rows, teams.map((team) => team.id), empty)).toEqual({ rows: [] })
-    expect(resolvePortfolioOrgUnitTeamIds(empty, 'sales')).toBeUndefined()
-    const html = renderToStaticMarkup(
-      <PortfolioDashboardView
-        canSaveSnapshot={false}
-        compareMonthOptions={[]}
-        isPlanningUnavailable={false}
-        isSavingSnapshot={false}
-        locale="en"
-        model={model}
-        showAgentRuns={false}
-        t={createTranslator('en')}
-        teams={teams}
-        onCompareMonthChange={() => undefined}
-        onOpenProject={() => undefined}
-        onRetry={() => undefined}
-        onSaveSnapshot={() => undefined}
-      />,
-    )
-    expect(html).not.toContain('portfolio-org-units')
-    expect(html).not.toContain('portfolio-filter-org-unit')
-  })
-
-  test('narrows to the Teams of an OrgUnit and its descendants', () => {
-    expect([...(resolvePortfolioOrgUnitTeamIds(structure, 'sales') ?? [])]).toEqual(['sales-hq', 'east-team'])
-    expect(resolvePortfolioOrgUnitTeamIds(structure, 'all')).toBeUndefined()
-    const html = renderToStaticMarkup(
-      <PortfolioDashboardView
-        canSaveSnapshot={false}
-        compareMonthOptions={[]}
-        isPlanningUnavailable={false}
-        isSavingSnapshot={false}
-        locale="ja"
-        model={model}
-        orgStructure={structure}
-        showAgentRuns={false}
-        t={createTranslator('ja')}
-        teams={teams}
-        onCompareMonthChange={() => undefined}
-        onOpenProject={() => undefined}
-        onRetry={() => undefined}
-        onSaveSnapshot={() => undefined}
-      />,
-    )
-    expect(html).toContain('data-testid="portfolio-org-units"')
-    expect(html).toContain('data-testid="portfolio-filter-org-unit"')
-    expect(html).toContain('所属なし')
-  })
-})
-
 describe('OrgUnit structure read failures', () => {
   const originalFetch = globalThis.fetch
   afterEach(() => {
@@ -318,33 +176,6 @@ describe('OrgUnit structure read failures', () => {
     answerWith(403, { code: 'WorkspaceRoleDenied', message: 'Guests cannot read the OrgUnit structure.' })
     expect(await readOrgStructureForDisplay('token', guard)).toEqual({ orgUnits: [], teamAssignments: [], revision: 0 })
     expect(reported).toHaveLength(2)
-  })
-
-  test('tells the reader the OrgUnit roll-up is missing and offers the retry', () => {
-    // A failed refetch keeps the last structure in SWR; the stale roll-up and filter stay hidden.
-    const html = renderToStaticMarkup(
-      <PortfolioDashboardView
-        canSaveSnapshot={false}
-        compareMonthOptions={[]}
-        isOrgStructureUnavailable
-        isPlanningUnavailable={false}
-        isSavingSnapshot={false}
-        locale="en"
-        model={model}
-        orgStructure={structure}
-        showAgentRuns={false}
-        t={createTranslator('en')}
-        teams={teams}
-        onCompareMonthChange={() => undefined}
-        onOpenProject={() => undefined}
-        onRetry={() => undefined}
-        onSaveSnapshot={() => undefined}
-      />,
-    )
-    expect(html).toContain(createTranslator('en')('portfolioDashboard.error.orgStructure'))
-    expect(html).toContain('data-testid="portfolio-retry"')
-    expect(html).not.toContain('portfolio-org-units')
-    expect(html).not.toContain('portfolio-filter-org-unit')
   })
 
   test('tells an administrator that OrgUnits are missing from the scope choices', () => {

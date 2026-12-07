@@ -84,6 +84,8 @@ export type PortfolioProjectRaid = {
   openChangeRequests: number
   /** Severity of the most severe open entry; absent when nothing is open. */
   highestOpenSeverity?: ProjectRaidSeverity
+  /** Severity of the most severe open risk or issue, leaving change requests out; absent when none is open. */
+  highestOpenRiskSeverity?: ProjectRaidSeverity
 }
 
 /** Budget of one Project and the confidential cost recorded against it. */
@@ -420,15 +422,18 @@ function parsePortfolioProjectList(value: Record<string, unknown>) {
  */
 function parseRaid(value: unknown): PortfolioProjectRaid | undefined {
   if (!isRecord(value)) return undefined
-  const { openRisks, openIssues, openChangeRequests, highestOpenSeverity } = value
+  const { openRisks, openIssues, openChangeRequests, highestOpenSeverity, highestOpenRiskSeverity } = value
   if (!isCount(openRisks) || !isCount(openIssues) || !isCount(openChangeRequests)) return undefined
   const severity = PROJECT_RAID_SEVERITIES.find((candidate) => candidate === highestOpenSeverity)
   if (highestOpenSeverity !== undefined && severity === undefined) return undefined
+  const riskSeverity = PROJECT_RAID_SEVERITIES.find((candidate) => candidate === highestOpenRiskSeverity)
+  if (highestOpenRiskSeverity !== undefined && riskSeverity === undefined) return undefined
   return {
     openRisks,
     openIssues,
     openChangeRequests,
     ...(severity === undefined ? {} : { highestOpenSeverity: severity }),
+    ...(riskSeverity === undefined ? {} : { highestOpenRiskSeverity: riskSeverity }),
   }
 }
 
