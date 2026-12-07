@@ -710,7 +710,8 @@ export async function createNotificationVisibilityFilter(
    *
    * The projection delivered it only through a Project of the Team that has the member as a
    * writer and that the recipient could read, so the Inbox applies the same check again: access
-   * to another Project of the Team does not reveal this member's name and load.
+   * to another Project of the Team does not reveal this member's name and load. Workspace guests,
+   * whom the workload API rejects, never see it.
    *
    * @param notification - Stored workload overload notification.
    * @returns Whether one of the member's current Projects in the Team is readable.
@@ -718,6 +719,8 @@ export async function createNotificationVisibilityFilter(
   const isWorkloadMemberReadable = async (notification: NotificationItem) => {
     const teamId = notification.teamId
     const workloadMemberKey = notification.workloadMemberKey
+    // Guests cannot open workload planning, so a member's load is not shown to them here either.
+    if (principal.workspaceRole === 'guest') return false
     if (!teamId || !workloadMemberKey || !activeTeamIds.has(teamId)) return false
     const member = normalizeProjectMemberKey(workloadMemberKey)
     const teamGranted = isEnterpriseContentPrincipal &&

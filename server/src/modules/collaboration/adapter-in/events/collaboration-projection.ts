@@ -2949,6 +2949,9 @@ async function isEligibleRecipient(
   // event is delivered, and reading the Team alone would expose the member's name and load.
   // An overload event without its member cannot be checked, so it is not delivered.
   if (event.eventType === 'workload.overloaded' && !event.workloadMemberKey) return false
+  // The workload API rejects Workspace guests, so a recipient downgraded to guest after the
+  // schedule chose them does not receive the member's load either.
+  if (event.eventType === 'workload.overloaded' && readWorkspaceNotificationRole(member.role) === 'guest') return false
   const workloadMemberProjects = event.workloadMemberKey
     ? listWorkloadMemberProjects(event, event.workloadMemberKey, directoryItems)
     : undefined

@@ -1764,6 +1764,19 @@ test('shows an overload notification only through a readable Project that has th
     headers: { Authorization: 'Bearer test-token' },
   })).status).toBe(200)
   expect(afterLoss.visibility).toEqual(new Map([[named.id, false]]))
+
+  // A Workspace guest cannot open workload planning, so a readable Project does not admit it.
+  configureFakeProjectClients(true, {
+    workspaceRole: 'guest',
+    teamProjects,
+    projectAccesses: [{ projectId: 'refero', role: 'viewer' }],
+  })
+  const asGuest = createNotificationVisibilityProbe([named])
+  setTestAppDependencies({ notifications: asGuest.client })
+  expect((await app.request('/api/notifications', {
+    headers: { Authorization: 'Bearer test-token' },
+  })).status).toBe(200)
+  expect(asGuest.visibility).toEqual(new Map([[named.id, false]]))
 })
 
 test('shows a scheduled report delivery only while its recipient can still read the report', async () => {

@@ -801,6 +801,10 @@ describe('collaboration projection pure helpers', () => {
       ]))
       expect(await authorizeNotificationDelivery(overloaded, memberKey, identity, cache)).toBe(true)
       expect(await authorizeNotificationDelivery({ ...overloaded, workloadMemberKey: undefined }, memberKey, identity, cache)).toBe(false)
+      // A recipient downgraded to Workspace guest loses it, as the workload API rejects guests.
+      role = 'guest'
+      expect(await authorizeNotificationDelivery(overloaded, memberKey, identity, cache)).toBe(false)
+      role = 'member'
       cache.directories.set('workspace-1', Promise.resolve([
         { entryType: 'team', teamId: 'core' }, { entryType: 'project', teamId: 'core', projectId: 'platform' },
         { entryType: 'project', teamId: 'core', projectId: 'private' },
