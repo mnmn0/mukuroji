@@ -43,6 +43,16 @@ function readApiErrorCode(error: unknown): string | undefined {
 }
 
 /**
+ * Tells whether a mutation failed because the completion Gate (acceptance criteria) is not met.
+ *
+ * @param error - Unknown mutation failure.
+ * @returns Whether the failure is a completion Gate rejection.
+ */
+export function isCompletionGateRejection(error: unknown): boolean {
+  return readApiErrorCode(error) === 'WorkItemCompletionGateNotSatisfied'
+}
+
+/**
  * Explains a workflow rule or completion Gate rejection in the person's language.
  *
  * @param error - Unknown mutation failure.
