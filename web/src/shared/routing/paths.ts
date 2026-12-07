@@ -21,7 +21,6 @@ export type WorkspacePageId =
   | 'customers'
   | 'collections'
   | 'documents'
-  | 'dashboard'
   | 'planning'
   | 'reports'
   | 'help'
@@ -40,7 +39,6 @@ export const workspaceNavPaths: Record<WorkspacePageId, string> = {
   customers: '/customers',
   collections: '/collections',
   documents: '/documents',
-  dashboard: '/dashboard',
   planning: '/planning/timeline',
   reports: '/reports',
   help: '/help',
