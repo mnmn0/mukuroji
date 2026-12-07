@@ -1852,8 +1852,9 @@ export function TeamIssueScreen({
         </header>
         )}
 
-        {presentation === 'pages' ? (
+        {presentation === 'pages' && !isLoading ? (
           // One mount point for the list and the page keeps an unsaved create draft across both.
+          // It waits for the configuration, because the form picks its first Work Item Type when it mounts.
           <div className="px-[clamp(16px,3vw,34px)] pt-5 empty:hidden">{renderCreatePanel()}</div>
         ) : null}
         {isLoading ? (

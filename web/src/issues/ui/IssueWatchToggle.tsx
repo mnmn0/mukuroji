@@ -54,6 +54,40 @@ export function IssueWatchToggle({ controller, disabled = false, t }: IssueWatch
 }
 
 /**
+ * Renders the watch button outside the timeline, with the read and change failures that the
+ * timeline would otherwise show, so a failed watch is not mistaken for an unresponsive button.
+ *
+ * @param props - Watch controller and translator.
+ * @returns The watch button with its failure and retry messages.
+ */
+export function StandaloneIssueWatch({ controller, t }: Omit<IssueWatchToggleProps, 'disabled'>) {
+  return (
+    <span className="inline-flex min-w-0 flex-wrap items-center gap-2">
+      <IssueWatchToggle controller={controller} t={t} />
+      {controller.hasLoadError ? (
+        <span className="inline-flex items-center gap-2 text-xs font-semibold text-fg-red-700" role="alert">
+          {t('collaboration.error.load')}
+          <button
+            className="min-h-[44px] font-bold underline underline-offset-2"
+            onClick={() => void controller.refresh()}
+            type="button"
+          >
+            {t('collaboration.retry')}
+          </button>
+        </span>
+      ) : null}
+      {controller.hasMutationError ? (
+        <span className="text-xs font-semibold text-fg-red-700" role="alert">
+          {t(controller.mutationErrorStatus === 409
+            ? 'collaboration.error.conflict'
+            : 'collaboration.error.mutation')}
+        </span>
+      ) : null}
+    </span>
+  )
+}
+
+/**
  * Formats an accessible explanation for automatic watch reasons.
  *
  * @param reasons - Server-provided automatic watch reasons.

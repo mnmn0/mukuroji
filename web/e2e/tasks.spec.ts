@@ -10227,6 +10227,58 @@ test.describe('authenticated task page', () => {
     await expect(backLink).toBeVisible()
   })
 
+  test('Activity のない種別のページでウォッチに失敗したら、ボタンの横に理由を出す', async ({ page }) => {
+    await mockAuthenticatedTaskPage(page, referoTaskFixtures, undefined, {
+      teamWorkItemConfigurations: {
+        'core-team': {
+          ...teamWorkItemConfigurationFixture,
+          workItemTypes: [{
+            ...DEFAULT_WORK_ITEM_TYPE,
+            detailSections: DEFAULT_WORK_ITEM_TYPE.detailSections.filter((section) => section !== 'activity'),
+          }],
+        },
+      },
+    })
+    await page.route(/\/api\/teams\/core-team\/issues\/seo-research\/watch$/u, async (route) => {
+      if (route.request().method() === 'GET') {
+        await route.fallback()
+        return
+      }
+      await route.fulfill({ status: 500, json: { message: 'Watch failed.' } })
+    })
+    await page.goto('/teams/core-team/issues?issueId=seo-research')
+    await page.getByTestId('issue-watch-toggle').click()
+
+    await expect(page.getByRole('alert').filter({ hasText: '操作を保存できませんでした' })).toBeVisible()
+  })
+
+  test('設定の読み込みが遅くても、作成フォームは Team の最初の種別で開く', async ({ page }) => {
+    await mockAuthenticatedTaskPage(page, referoTaskFixtures, undefined, {
+      teamWorkItemConfigurations: {
+        'core-team': {
+          ...teamWorkItemConfigurationFixture,
+          workItemTypes: [
+            { ...DEFAULT_WORK_ITEM_TYPE, id: 'story', name: 'Story' },
+            DEFAULT_WORK_ITEM_TYPE,
+          ],
+        },
+      },
+    })
+    let releaseConfiguration: () => void = () => undefined
+    const configurationGate = new Promise<void>((resolve) => {
+      releaseConfiguration = resolve
+    })
+    await page.route(/\/api\/teams\/core-team\/work-item-configuration$/u, async (route) => {
+      await configurationGate
+      await route.fallback()
+    })
+    await page.goto('/teams/core-team/issues?create=1')
+    await expect(page.getByText('Issue を確認しています。')).toBeVisible()
+    releaseConfiguration()
+
+    await expect(page.getByTestId('create-issue-work-item-type')).toHaveValue('story')
+  })
+
   test('スマホ幅で一覧の行から Work Item を編集すると詳細を開いて入力欄に移る', async ({ page }) => {
     await page.setViewportSize({ width: 390, height: 844 })
     await page.goto('/teams/core-team/issues')

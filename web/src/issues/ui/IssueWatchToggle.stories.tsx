@@ -2,7 +2,7 @@ import type { Meta, StoryObj } from '@storybook/react-vite'
 import { expect, within } from 'storybook/test'
 import { createTranslator } from '../../shared/i18n/i18n'
 import { issueCollaborationControllerFixture } from '../fixtures'
-import { IssueWatchToggle } from './IssueWatchToggle'
+import { IssueWatchToggle, StandaloneIssueWatch } from './IssueWatchToggle'
 
 const t = createTranslator('ja')
 
@@ -43,4 +43,23 @@ export const NotWatching: Story = {
 /** Disabled while the surrounding panel is read-only. */
 export const Disabled: Story = {
   args: { disabled: true },
+}
+
+/** Outside the timeline, a failed watch change shows its reason beside the button. */
+export const StandaloneWithMutationError: Story = {
+  args: {
+    controller: { ...issueCollaborationControllerFixture, hasMutationError: true },
+  },
+  render: (args) => <StandaloneIssueWatch controller={args.controller} t={args.t} />,
+  play: async ({ canvasElement }) => {
+    await expect(within(canvasElement).getByRole('alert')).toHaveTextContent('操作を保存できませんでした')
+  },
+}
+
+/** Outside the timeline, a failed read hides the button and offers a retry instead. */
+export const StandaloneWithLoadError: Story = {
+  args: {
+    controller: { ...issueCollaborationControllerFixture, hasLoadError: true, watch: undefined },
+  },
+  render: (args) => <StandaloneIssueWatch controller={args.controller} t={args.t} />,
 }
