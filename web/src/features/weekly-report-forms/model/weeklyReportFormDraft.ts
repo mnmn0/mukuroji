@@ -469,8 +469,9 @@ export function toWeeklyReportTemplateDraft(template?: WeeklyReportTemplate): We
  *
  * A publish that lost to another administrator leaves the draft holding the version read before
  * the change, so publishing it again would conflict again; the editor therefore restarts from the
- * version that came back. A draft of a template being created, a read that failed, and a template
- * the read no longer returns keep what the administrator has in the editor.
+ * version that came back. A draft of a template being created, a read that failed, a template
+ * the read no longer returns, and a template still at the version the draft started from (a retry
+ * after a failed read) keep what the administrator has in the editor, so unsaved changes survive.
  *
  * @param editing - Draft open in the editor, or `undefined` when none is open.
  * @param templates - Templates that came back, or `undefined` when the read failed.
@@ -483,5 +484,6 @@ export function restartWeeklyReportTemplateDraft(
   const templateId = editing?.templateId
   if (templateId === undefined) return editing
   const published = templates?.find((template) => template.templateId === templateId)
-  return published ? toWeeklyReportTemplateDraft(published) : editing
+  if (published === undefined || published.version === editing?.expectedVersion) return editing
+  return toWeeklyReportTemplateDraft(published)
 }

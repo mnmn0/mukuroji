@@ -341,6 +341,9 @@ describe('weekly report item editor model', () => {
     const creating = toWeeklyReportTemplateDraft()
     expect(restartWeeklyReportTemplateDraft(creating, [published])).toBe(creating)
     expect(restartWeeklyReportTemplateDraft(undefined, [published])).toBeUndefined()
+    // A retry after a failed read returns the version the draft started from, so unsaved edits stay.
+    const edited = { ...editing, name: '軽量（編集中）' }
+    expect(restartWeeklyReportTemplateDraft(edited, [template])).toBe(edited)
   })
 
   test('starts a template draft from nothing or from a published version', () => {
