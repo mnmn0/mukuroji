@@ -6,6 +6,7 @@ export {
   saveWeeklyReportDraftUseCase,
   submitWeeklyReportUseCase,
   toWeeklyReportSubmissionView,
+  type WeeklyReportAnswerForm,
   type WeeklyReportItemLocation,
   type WeeklyReportItemLocator,
   type WeeklyReportItemReadCheck,
