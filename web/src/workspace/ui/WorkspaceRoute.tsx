@@ -68,12 +68,6 @@ export type WorkspaceRouteContentProps = {
   sessionErrors?: readonly unknown[]
 }
 
-const dashboardRouteMetadata: WorkspaceRouteMetadata = {
-  titleKey: 'workspace.dashboard.title',
-}
-const portfolioDashboardRouteMetadata: WorkspaceRouteMetadata = {
-  titleKey: 'portfolioDashboard.title',
-}
 const homeRouteMetadata: WorkspaceRouteMetadata = {
   activeNavId: 'home',
   titleKey: 'workspace.home.title',
@@ -681,14 +675,6 @@ function resolveWorkspaceRouteMetadata(
 
   if (matchPath(GOOGLE_CALENDAR_TIME_OFF_CALLBACK_APP_PATH, pathname)) {
     return googleCalendarCallbackRouteMetadata
-  }
-
-  if (matchPath('/dashboard', pathname)) {
-    return dashboardRouteMetadata
-  }
-
-  if (matchPath('/dashboard/portfolio', pathname)) {
-    return portfolioDashboardRouteMetadata
   }
 
   if (matchPath('/home', pathname)) {

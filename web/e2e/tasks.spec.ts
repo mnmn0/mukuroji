@@ -903,6 +903,32 @@ async function mockAuthenticatedTaskPage(
     })
   })
 
+  // The Project list reads each Team's portfolio; every directory Project is listed with empty metrics.
+  await page.route(/.*\/api\/teams\/[^/]+\/portfolio(?:\?.*)?$/, async (route) => {
+    const teamId = decodeURIComponent(new URL(route.request().url()).pathname.split('/')[3] ?? '')
+    const team = projectDirectory.find((candidate) => candidate.id === teamId)
+
+    await route.fulfill({
+      json: {
+        schemaVersion: 1,
+        teamId,
+        generatedAt: '2026-06-08T00:00:00.000Z',
+        timeZone: 'Asia/Tokyo',
+        projects: (team?.projects ?? []).map((project) => ({
+          projectId: project.id,
+          workItems: { total: 0, open: 0, completed: 0, overdueOpen: 0 },
+          effort: { estimatedCount: 0, plannedMinutes: 0, remainingMinutes: 0 },
+          schedule: { hasBaseline: false, delayedOpenCount: 0 },
+          raid: { openRisks: 0, openIssues: 0, openChangeRequests: 0 },
+          costHidden: false,
+        })),
+        hiddenProjectCount: 0,
+        costHiddenProjectCount: 0,
+        viewer: { canCaptureSnapshot: false },
+      },
+    })
+  })
+
   await page.route('**/api/teams', async (route) => {
     if (route.request().method() !== 'POST') {
       await route.fallback()
@@ -9687,7 +9713,7 @@ test.describe('authenticated task page', () => {
 
   test('サイドバーと main 領域のスクロール境界がずれない', async ({ page }) => {
     await page.setViewportSize({ width: 1280, height: 640 })
-    await page.goto('/dashboard')
+    await page.goto('/home')
 
     await expectDesktopAppShellScrollsInsideMain(page)
 
@@ -9705,7 +9731,7 @@ test.describe('authenticated task page', () => {
 
   test('モバイルサイドバーは viewport 内に収まり body をスクロールさせない', async ({ page }) => {
     await page.setViewportSize({ width: 390, height: 844 })
-    await page.goto('/dashboard')
+    await page.goto('/home')
 
     await page.getByRole('navigation', { name: '下のタブ' }).getByRole('button', { name: 'メニュー' }).click()
 
@@ -9781,7 +9807,7 @@ test.describe('authenticated task page', () => {
   test('DB の Quick Access と現在の Team をサイドバーに表示し、選択したプロジェクトのタスクへ遷移する', async ({
     page,
   }) => {
-    await page.goto('/dashboard')
+    await page.goto('/work-items')
     const requestCounts = getMockRequestCounts(page)
     const sidebar = page.getByLabel('メインサイドバー')
 
@@ -9804,7 +9830,7 @@ test.describe('authenticated task page', () => {
   })
 
   test('チーム所有 Issue を作成し、プロジェクトへ割り当ててコメントできる', async ({ page }) => {
-    await page.goto('/dashboard')
+    await page.goto('/home')
     const requestCounts = getMockRequestCounts(page)
 
     // The sidebar's Tasks opens the plan (#866); the Team's Work Item list stays at its own URL.
@@ -11375,8 +11401,8 @@ test.describe('authenticated task page', () => {
     await expect.poll(() => requestCounts.projectMemberRemoves).toBe(1)
   })
 
-  test('ダッシュボードからチームとプロジェクトを新規登録できる', async ({ page }) => {
-    await page.goto('/dashboard')
+  test('サイドバーからチームとプロジェクトを新規登録できる', async ({ page }) => {
+    await page.goto('/home')
     const requestCounts = getMockRequestCounts(page)
 
     await openSidebarCreatePanel(page)
@@ -11395,7 +11421,7 @@ test.describe('authenticated task page', () => {
     expect(requestCounts.projectCreates).toBe(1)
 
     await page.getByLabel('メインサイドバー').getByRole('button', { name: '一覧', exact: true }).click()
-    await page.getByRole('button', { name: '新規プロジェクトを開く' }).click()
+    await page.getByTestId('project-list').getByRole('link', { name: '新規プロジェクト', exact: true }).click()
     // Opening a Project from outside its Work Item list starts at its overview (#341).
     await expect(page).toHaveURL('/projects/new-project/overview?teamId=core-team')
     await page.getByRole('link', { name: 'Work Item 一覧を開く' }).click()
@@ -11407,16 +11433,44 @@ test.describe('authenticated task page', () => {
     await expect(page.getByTestId('permission-remove-demo-example-com')).toBeDisabled()
   })
 
-  test('ダッシュボードからプロジェクトをアーカイブできる', async ({ page }) => {
+  test('プロジェクト一覧は 390px 幅でも横にはみ出さない', async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 })
+    await page.goto('/projects')
+
+    const projectList = page.getByTestId('project-list')
+    await expect(projectList.getByRole('link', { name: 'Refero', exact: true })).toBeVisible()
+    await expect(page.getByRole('heading', { level: 1, name: 'プロジェクト' })).toBeVisible()
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390)
+  })
+
+  test('クイックアクセスの「すべて表示」ではクイックアクセスのプロジェクトだけを並べる', async ({ page }) => {
+    await page.route('**/api/projects/quick-access', async (route) => {
+      if (route.request().method() !== 'GET') return route.fallback()
+      await route.fulfill({ json: { items: [{ projectId: 'refero', teamId: 'core-team' }], revision: 1 } })
+    })
+    await page.goto('/projects?quickAccess=1')
+
+    const projectList = page.getByTestId('project-list')
+    await expect(page.getByRole('heading', { level: 1, name: 'クイックアクセスのプロジェクト' })).toBeVisible()
+    await expect(projectList.getByRole('link')).toHaveText(['Refero'])
+
+    await page.getByRole('link', { name: 'すべてのプロジェクトを表示' }).click()
+    await expect(page).toHaveURL('/projects')
+    await expect(page.getByRole('heading', { level: 1, name: 'プロジェクト' })).toBeVisible()
+    await expect.poll(() => projectList.getByRole('link').count()).toBeGreaterThan(1)
+  })
+
+  test('プロジェクト一覧からプロジェクトをアーカイブできる', async ({ page }) => {
     await page.goto('/projects')
     const requestCounts = getMockRequestCounts(page)
+    const projectList = page.getByTestId('project-list')
 
     await page.getByRole('button', { name: 'Referoをアーカイブ' }).click()
     await expect(page.getByRole('dialog', { name: 'プロジェクトをアーカイブ' })).toBeVisible()
     expect(requestCounts.projectArchives).toBe(0)
 
     await page.getByRole('button', { name: 'キャンセル', exact: true }).click()
-    await expect(page.getByRole('button', { name: 'Referoを開く' })).toHaveCount(1)
+    await expect(projectList.getByRole('link', { name: 'Refero', exact: true })).toHaveCount(1)
 
     await page.getByRole('button', { name: 'Referoをアーカイブ' }).click()
     const archiveDialog = page.getByRole('dialog', { name: 'プロジェクトをアーカイブ' })
@@ -11425,12 +11479,12 @@ test.describe('authenticated task page', () => {
     await expect(archiveDialog).toHaveAttribute('aria-busy', 'true')
     await expect(archiveDialog.getByRole('button', { name: 'キャンセル' })).toBeDisabled()
 
-    await expect(page.getByRole('button', { name: 'Referoを開く' })).toHaveCount(0)
+    await expect(projectList.getByRole('link', { name: 'Refero', exact: true })).toHaveCount(0)
     expect(requestCounts.projectArchives).toBe(1)
   })
 
-  test('ダッシュボードからチームをアーカイブできる', async ({ page }) => {
-    await page.goto('/dashboard')
+  test('サイドバーからチームをアーカイブできる', async ({ page }) => {
+    await page.goto('/home')
     const requestCounts = getMockRequestCounts(page)
 
     const sidebar = page.locator('aside[aria-label="メインサイドバー"]')
@@ -11446,8 +11500,8 @@ test.describe('authenticated task page', () => {
     expect(requestCounts.teamArchives).toBe(1)
   })
 
-  test('ダッシュボードの登録フォームは空白のみの名前を API に送信しない', async ({ page }) => {
-    await page.goto('/dashboard')
+  test('サイドバーの登録フォームは空白のみの名前を API に送信しない', async ({ page }) => {
+    await page.goto('/home')
     const requestCounts = getMockRequestCounts(page)
 
     await openSidebarCreatePanel(page)
@@ -11468,11 +11522,10 @@ test.describe('authenticated task page', () => {
   test('同じプロジェクトが複数チームにある場合、選択元チームを Issue 画面へ引き継ぐ', async ({
     page,
   }) => {
-    await page.goto('/dashboard')
+    await page.goto('/home')
 
-    // The dashboard portfolio now exposes the same project labels as links to
-    // Planning updates. Scope this assertion to the sidebar shortcuts so the
-    // test continues to exercise the team-qualified navigation target.
+    // Scope this assertion to the sidebar shortcuts so the test exercises the
+    // team-qualified navigation target.
     const sharedLaunchButtons = page
       .locator('aside[aria-label="メインサイドバー"]')
       .getByRole('button', { name: '共通ローンチ', exact: true })
@@ -14222,7 +14275,7 @@ test.describe('authenticated task page', () => {
   })
 
   test('入力済みの作成パネルはブラウザ戻るの破棄確認を待つ', async ({ page }) => {
-    await page.goto('/dashboard')
+    await page.goto('/home')
     await page.goto('/projects/refero/plan')
     await page.getByRole('button', { name: '新規タスク' }).click()
     const createTaskForm = page.getByTestId('create-task-form')
@@ -14240,7 +14293,7 @@ test.describe('authenticated task page', () => {
       await dialog.accept()
     })
     await page.evaluate(() => window.history.back())
-    await expect(page).toHaveURL('/dashboard')
+    await expect(page).toHaveURL('/home')
 
     await page.goto('/projects/refero/plan')
     await expect(page.getByTestId('create-task-form')).toHaveCount(0)
@@ -14306,7 +14359,7 @@ test.describe('authenticated task page', () => {
     await page.getByRole('button', { name: '続行', exact: true }).click()
     await page.getByLabel('パスワード', { exact: true }).fill('NextUser123!')
     await page.getByRole('button', { name: 'ログイン', exact: true }).click()
-    await expect(page).toHaveURL('/dashboard')
+    await expect(page).toHaveURL('/home')
     await expect(page.getByLabel('メインサイドバー').getByRole('button', { name: /^ホーム/ })).toBeVisible()
     await page.getByLabel('メインサイドバー').getByRole('button', { name: 'Refero', exact: true }).click()
     // Opening a Project from outside its Work Item list starts at its overview (#341).
@@ -14416,7 +14469,7 @@ test.describe('authenticated task page', () => {
       await page.getByRole('button', { name: '続行', exact: true }).click()
       await page.getByLabel('パスワード', { exact: true }).fill('NextUser123!')
       await page.getByRole('button', { name: 'ログイン', exact: true }).click()
-      await expect(page).toHaveURL('/dashboard')
+      await expect(page).toHaveURL('/home')
       await page.getByLabel('メインサイドバー').getByRole('button', { name: 'Refero', exact: true }).click()
       // Opening a Project from outside its Work Item list starts at its overview (#341).
       await expect(page).toHaveURL('/projects/refero/overview?teamId=core-team')

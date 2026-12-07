@@ -69,14 +69,6 @@ export const appRoutes: RouteObject[] = [
                 element: <WorkspaceRoute />,
                 children: [
                   {
-                    path: '/dashboard',
-                    lazy: lazyPage(async () => (await import('../pages/workspace/DashboardPage')).DashboardPage),
-                  },
-                  {
-                    path: '/dashboard/portfolio',
-                    lazy: lazyPage(async () => (await import('../pages/workspace/PortfolioDashboardPage')).PortfolioDashboardPage),
-                  },
-                  {
                     path: '/home',
                     lazy: lazyPage(async () => (await import('../pages/workspace/HomePage')).HomePage),
                   },

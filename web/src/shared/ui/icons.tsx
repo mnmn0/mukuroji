@@ -385,3 +385,18 @@ export function MoreHorizontalIcon({ className = iconClass }: IconProps) {
     </svg>
   )
 }
+
+/**
+ * Renders the shared archive box icon.
+ *
+ * @param props - Optional icon presentation props.
+ * @returns Decorative archive box icon markup.
+ */
+export function ArchiveIcon({ className = iconClass }: IconProps) {
+  return (
+    <svg aria-hidden="true" className={className} viewBox="0 0 24 24">
+      <path d="M5 8.5h14v10H5z" />
+      <path d="M4 5h16v3.5H4zM9.5 12h5" />
+    </svg>
+  )
+}
