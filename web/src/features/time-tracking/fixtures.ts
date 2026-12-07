@@ -244,6 +244,7 @@ export const weeklyReportFixtureSubmission: WeeklyReportSubmission = {
   totalMinutes: 285,
   timeIsPartial: false,
   notes: { issues: 'Waiting for the pricing review.', reflection: 'Onboarding shipped on time.' },
+  projectAnswers: [],
 }
 
 /** The member's saved notes and first submission of the fixture week. */
