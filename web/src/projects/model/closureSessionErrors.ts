@@ -40,6 +40,21 @@ export function clearClosureRefusal(
 }
 
 /**
+ * Lists the errors the session guard inspects for the closure screen: the current error of each
+ * read, then the 401s kept after their reads were dropped from the cache.
+ *
+ * @param readErrors - Current error of each read, if any.
+ * @param kept - 401s kept so far.
+ * @returns The errors to hand to the session guard.
+ */
+export function listClosureSessionErrors(
+  readErrors: readonly unknown[],
+  kept: ClosureUnauthorizedErrors,
+): unknown[] {
+  return [...readErrors, ...Object.values(kept)]
+}
+
+/**
  * Tells whether a read failed because the session is no longer signed in.
  *
  * @param error - Error of the read.

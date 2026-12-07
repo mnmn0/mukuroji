@@ -8,6 +8,7 @@ import {
   clearClosureRefusal,
   type ClosureReadSource,
   type ClosureUnauthorizedErrors,
+  listClosureSessionErrors,
   recordClosureRefusal,
 } from '../model/closureSessionErrors'
 import { projectDecisionLogKey } from './useProjectDecisionLog'
@@ -192,7 +193,10 @@ export function useProjectClosureData(
     // Clearing the cache on a refusal also clears its error, so the recorded refusal settles too.
     workItemsSettled: teamWorkItems !== undefined || Boolean(workItems.error) || refused,
     /** Errors the session guard inspects. */
-    sessionErrors: [retrospective.error, workItems.error, raidLog.error, decisionLog.error, ...Object.values(unauthorizedErrors)],
+    sessionErrors: listClosureSessionErrors(
+      [retrospective.error, workItems.error, raidLog.error, decisionLog.error],
+      unauthorizedErrors,
+    ),
     /** Reads the records and Work Items again. */
     reloadRecords,
     /** Reads everything again. */

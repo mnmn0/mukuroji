@@ -32,6 +32,7 @@ import { useProjectClosureData } from '../src/projects/queries/useProjectClosure
 import {
   clearClosureRefusal,
   type ClosureUnauthorizedErrors,
+  listClosureSessionErrors,
   recordClosureRefusal,
 } from '../src/projects/model/closureSessionErrors'
 import { ProjectClosureContainer, type ProjectClosureContainerProps } from '../src/projects/ui/ProjectClosureContainer'
@@ -690,9 +691,13 @@ describe('closure session errors', () => {
       (current: ClosureUnauthorizedErrors) => clearClosureRefusal(current, 'decision-log'),
     ]
     const kept = batch.reduce<ClosureUnauthorizedErrors>((current, update) => update(current), {})
-    expect(Object.values(kept)).toEqual([unauthorized])
+    // The reads' own errors are gone once the refused read's cache is dropped; the guard still
+    // gets the kept 401.
+    expect(listClosureSessionErrors([undefined, undefined, undefined, undefined], kept)).toContain(unauthorized)
     // Only a success of the same read clears it.
-    expect(clearClosureRefusal(kept, 'work-items')).toEqual({})
+    const cleared = clearClosureRefusal(kept, 'work-items')
+    expect(cleared).toEqual({})
+    expect(listClosureSessionErrors([undefined, undefined, undefined, undefined], cleared)).not.toContain(unauthorized)
   })
 
   test('keeps only a 401, and leaves the state as it is otherwise', () => {
