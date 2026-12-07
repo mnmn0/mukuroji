@@ -26,7 +26,7 @@ const meta = {
         },
         {
           element: <div>Dashboard</div>,
-          path: '/dashboard',
+          path: '/home',
         },
       ],
       {

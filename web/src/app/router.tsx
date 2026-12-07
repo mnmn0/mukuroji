@@ -69,14 +69,6 @@ export const appRoutes: RouteObject[] = [
                 element: <WorkspaceRoute />,
                 children: [
                   {
-                    path: '/dashboard',
-                    lazy: lazyPage(async () => (await import('../pages/workspace/DashboardPage')).DashboardPage),
-                  },
-                  {
-                    path: '/dashboard/portfolio',
-                    lazy: lazyPage(async () => (await import('../pages/workspace/PortfolioDashboardPage')).PortfolioDashboardPage),
-                  },
-                  {
                     path: '/home',
                     lazy: lazyPage(async () => (await import('../pages/workspace/HomePage')).HomePage),
                   },
@@ -244,9 +236,15 @@ export const appRoutes: RouteObject[] = [
                       { path: 'records', lazy: projectTabPlaceholder },
                       { path: 'documents', lazy: projectTabPlaceholder },
                       { path: 'weekly-report', lazy: projectTabPlaceholder },
-                      { path: 'budget', lazy: projectTabPlaceholder },
+                      {
+                        path: 'budget',
+                        lazy: lazyPage(async () => (await import('../pages/workspace/ProjectBudgetPage')).ProjectBudgetPage),
+                      },
                       { path: 'deliverables', lazy: projectTabPlaceholder },
-                      { path: 'members', lazy: projectTabPlaceholder },
+                      {
+                        path: 'members',
+                        lazy: lazyPage(async () => (await import('../pages/workspace/ProjectMembersPage')).ProjectMembersPage),
+                      },
                     ],
                   },
                 ],

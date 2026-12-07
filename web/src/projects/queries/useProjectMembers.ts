@@ -1,5 +1,5 @@
 import useSWR from 'swr'
-import { getProjectMembers } from '../api/members'
+import { getProjectMemberList, getProjectMembers } from '../api/members'
 import { getProjectUsers } from '../api/users'
 import {
   loadActiveDirectoryMembers,
@@ -44,6 +44,32 @@ export function useProjectMembers(
   )
 
   return { ...queryResult, key }
+}
+
+/**
+ * Loads one Project's members with whether the caller may change them, for the members tab.
+ *
+ * @param accessToken - Project API access token.
+ * @param projectId - Project to load.
+ * @param enabled - Whether the query runs.
+ * @param teamId - Team that owns the Project.
+ * @returns SWR state of the member list.
+ */
+export function useProjectMemberList(
+  accessToken: string | undefined,
+  projectId: string | undefined,
+  enabled: boolean,
+  teamId: string,
+) {
+  const key = accessToken && projectId && enabled
+    ? ['project-member-list', accessToken, projectId, teamId] as const
+    : null
+
+  return useSWR(
+    key,
+    ([, token, currentProjectId, currentTeamId]) => getProjectMemberList(token, currentProjectId, currentTeamId),
+    projectMemberQueryConfig,
+  )
 }
 
 /**

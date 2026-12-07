@@ -30,7 +30,6 @@ const triageQueueQueryConfig = {
  * @param teamId - Team whose queue should be loaded.
  * @param filters - URL-backed queue filters.
  * @param enabled - Whether the authenticated query may run.
- * @param currentUserKey - Canonical owner key used by the Mine filter.
  * @returns SWR Infinite state for the filtered queue.
  */
 export function useTriageQueue(
@@ -38,12 +37,10 @@ export function useTriageQueue(
   teamId: string | undefined,
   filters: TriageQueueFilters,
   enabled = true,
-  currentUserKey?: string,
 ) {
   return useSWRInfinite(
     (pageIndex, previousPage: TriageEntryPage | null) => {
       if (!accessToken || !teamId || !enabled) return null
-      if (filters.owner === 'mine' && !currentUserKey) return null
       if (pageIndex > 0 && !previousPage?.nextCursor) return null
 
       return [
@@ -53,26 +50,17 @@ export function useTriageQueue(
         filters.query ?? '',
         filters.state ?? '',
         filters.source ?? '',
-        filters.owner ?? 'all',
-        currentUserKey ?? '',
-        filters.sla ?? '',
-        filters.workItemTypeId ?? '',
         pageIndex === 0 ? '' : previousPage?.nextCursor ?? '',
       ] as const
     },
-    ([, token, currentTeamId, , state, source, owner, ownerKey, , workItemTypeId, cursor]) =>
+    ([, token, currentTeamId, , state, source, cursor]) =>
       getTriageEntries(currentTeamId, token, {
         cursor: cursor || undefined,
         limit: 50,
         query: filters.query,
-        sla: filters.sla,
-        ownerUserId: owner === 'mine'
-          ? ownerKey || undefined
-          : owner === 'unowned' ? 'unowned' : undefined,
         sourceKind: source === 'form' || source === 'chat' || source === 'email' || source === 'webhook' || source === 'manual-handoff' || source === 'agent-run'
           ? source
           : undefined,
-        workItemTypeId: workItemTypeId || undefined,
         state: state === 'pending' || state === 'accepted' || state === 'duplicate' || state === 'declined' || state === 'snoozed' || state === 'needs-information'
           ? state
           : undefined,
