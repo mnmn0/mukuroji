@@ -705,6 +705,13 @@ export async function requireWorkspaceMemberHasNoManagedProjects(
   }
 }
 
+/** DynamoDB error names that mean the request was throttled, not that it was invalid. */
+const DYNAMODB_THROTTLING_ERROR_CODES: ReadonlySet<string> = new Set([
+  'ProvisionedThroughputExceededException',
+  'RequestLimitExceeded',
+  'ThrottlingException',
+])
+
 /**
  * Converts project and Work Item data failures into an HTTP error response.
  *
@@ -768,6 +775,12 @@ export function toProjectDataErrorResponse(c: Context, error: unknown) {
 
   if (error.code === 'WorkItemListReadStalled') {
     return c.json({ code: error.code, message: error.message }, 503)
+  }
+
+  // DynamoDB reports throttling as HTTP 400; once the SDK has used its retries it is still a
+  // temporary failure, so the client may retry instead of treating it as unavailable.
+  if (DYNAMODB_THROTTLING_ERROR_CODES.has(error.code)) {
+    return c.json({ code: 'ProjectDataThrottled', message: 'Project data is temporarily busy.' }, 503)
   }
 
   if (

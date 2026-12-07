@@ -2147,6 +2147,79 @@ test('checks a replay against the Projects the creator may read, not only those 
   expect(statuses).toEqual({ archive: 201, other: 403 })
 })
 
+test('requires read access to the Project a concurrent replay returns, even one the creator may write', async () => {
+  const statuses: Record<string, number> = {}
+  const teamProjects = [{ id: 'refero', name: 'Refero', tone: 'blue' }] as const
+  const body = JSON.stringify({
+    assignedProjectId: 'refero',
+    assigneeUserId: 'sato@example.com',
+    priority: 'medium',
+    schedule: createDefaultDueDateWorkItemSchedule('2026-06-20'),
+    title: 'Stored by a concurrent send',
+    workflowStatusId: 'todo',
+  })
+  for (const access of ['write-only', 'read-and-write'] as const) {
+    configureFakeProjectClients(true, { teamProjects: [...teamProjects] })
+    const created = await getTestAppDependencies().workItems.teamIssues.createTeamIssue(
+      'user#demo@example.com',
+      'core-team',
+      JSON.parse(body),
+      'demo@example.com',
+    )
+    const calls = configureFakeProjectClients(true, { teamProjects: [...teamProjects] })
+    // The early lookup misses; the adapter's create then returns the row a concurrent same-key
+    // send stored in the Project this member may write.
+    const base = getTestAppDependencies().workItems.teamIssues
+    setTestAppDependencies({
+      teamIssues: createTeamIssuesFake({
+        ...base,
+        async createTeamIssue() {
+          return { issue: created.issue, idempotentReplay: true }
+        },
+      }),
+    })
+    const identity = new InMemoryEnterpriseIdentityClient()
+    const readIdentity = identity.getSnapshot.bind(identity)
+    identity.getSnapshot = async (workspaceId) => ({
+      ...await readIdentity(workspaceId),
+      customRoles: [{
+        workspaceId,
+        roleId: 'custom:work-item-creator',
+        name: 'Work Item creator',
+        permissions: access === 'write-only' ? ['work-items.write'] : ['work-items.read', 'work-items.write'],
+        guestAssignable: false,
+        revision: 1,
+        createdAt: '2026-06-01T00:00:00.000Z',
+        updatedAt: '2026-06-01T00:00:00.000Z',
+      }],
+      roleAssignments: [{
+        workspaceId,
+        assignmentId: 'demo-creator',
+        principalKind: 'member',
+        principalId: 'demo@example.com',
+        roleId: 'custom:work-item-creator',
+        scope: { workspaceId, kind: 'project', targetId: 'refero', parentTeamId: 'core-team' },
+        source: 'direct',
+      }],
+    })
+    setTestAppDependencies({ enterpriseIdentity: identity })
+
+    const response = await app.request('/api/teams/core-team/issues', {
+      method: 'POST',
+      headers: {
+        Authorization: 'Bearer test-token',
+        'Content-Type': 'application/json',
+        'Idempotency-Key': 'concurrent-project-replay-key',
+      },
+      body,
+    })
+    statuses[access] = response.status
+    expect(calls.issueCreates).toHaveLength(0)
+  }
+
+  expect(statuses).toEqual({ 'write-only': 403, 'read-and-write': 201 })
+})
+
 test('returns a replayed Team-level Work Item in a Team without Projects', async () => {
   const statuses: number[] = []
   const body = JSON.stringify({
@@ -2256,6 +2329,46 @@ test('reprojects a Work Item found by a same-key retry with the relations stored
 
   expect(response.status).toBe(201)
   expect(projected).toEqual([`team/core-team/issue/${created.issue.id} blocks:related-work-item`])
+})
+
+test('does not bring back the search document of an archived Work Item a same-key retry finds', async () => {
+  configureFakeProjectClients(true)
+  const created = await getTestAppDependencies().workItems.teamIssues.createTeamIssue(
+    'user#demo@example.com',
+    'core-team',
+    {
+      assigneeUserId: 'sato@example.com',
+      priority: 'medium',
+      schedule: createDefaultDueDateWorkItemSchedule('2026-06-20'),
+      title: 'Archived since',
+      workflowStatusId: 'todo',
+    },
+    'demo@example.com',
+  )
+  configureFakeProjectClients(true, {
+    idempotentCreateReplay: () => ({ issue: { ...created.issue, archivedAt: '2026-06-02T00:00:00.000Z' } }),
+  })
+  const projected: string[] = []
+  setTestAppDependencies({ workspaceSearch: new RecordingWorkspaceSearchClient(projected) })
+
+  const response = await app.request('/api/teams/core-team/issues', {
+    method: 'POST',
+    headers: {
+      Authorization: 'Bearer test-token',
+      'Content-Type': 'application/json',
+      'Idempotency-Key': 'archived-replay-key',
+    },
+    body: JSON.stringify({
+      assigneeUserId: 'sato@example.com',
+      priority: 'medium',
+      schedule: createDefaultDueDateWorkItemSchedule('2026-06-20'),
+      title: 'Archived since',
+      workflowStatusId: 'todo',
+    }),
+  })
+
+  expect(response.status).toBe(201)
+  expect(projected).toEqual([])
 })
 
 /** Workspace Search client that records which documents a request projects. */

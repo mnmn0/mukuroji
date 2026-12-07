@@ -7,6 +7,10 @@ import {
 } from '@mukuroji/contracts'
 import { createApiTestHarness } from './test-support/api-test-harness'
 import { createCanonicalPublicWorkItemService } from './api-router'
+import {
+  createWorkspaceSearchDocument,
+  DynamoDbWorkspaceSearchClient,
+} from '../modules/workspace-search/workspace-search'
 import type { AuthenticatedDeveloperCredential } from '../modules/developer-platform/application/ports'
 
 const {
@@ -123,6 +127,34 @@ function configureTemplates(
   return creates
 }
 
+/** Workspace Search client that records the entity of each projected document. */
+class RecordingWorkspaceSearchClient extends DynamoDbWorkspaceSearchClient {
+  /** Entity IDs of the documents projected so far. */
+  private readonly projected: string[]
+
+  /**
+   * Creates a client that never touches a table.
+   *
+   * @param projected - List that receives each projected document's entity ID.
+   */
+  constructor(projected: string[]) {
+    super('recording-workspace-search', undefined, undefined, false)
+    this.projected = projected
+  }
+
+  /**
+   * Records the projected document instead of writing it.
+   *
+   * @param input - Document to project.
+   * @returns The document as it would be stored.
+   */
+  override async upsertDocument(input: Parameters<DynamoDbWorkspaceSearchClient['upsertDocument']>[0]) {
+    const document = createWorkspaceSearchDocument(input)
+    this.projected.push(document.entityId)
+    return document
+  }
+}
+
 /**
  * Creates a Work Item through the Public API service.
  *
@@ -213,6 +245,21 @@ test('authorizes a replay from the request as sent, even after its template is g
     credential,
     { teamId: 'core-team', title: 'Ship 1.2', assigneeUserId: 'demo@example.com', templateId: 'release-check' },
   ))).resolves.toBeUndefined()
+})
+
+test('restores the search document of the Work Item a stored receipt replay returns', async () => {
+  configureTemplates([])
+  const created = await createWorkItem({}, 'receipt-replay')
+  const projected: string[] = []
+  setTestAppDependencies({ workspaceSearch: new RecordingWorkspaceSearchClient(projected) })
+
+  await runWithTestAppDependencies(() => createCanonicalPublicWorkItemService().authorizeCreate(
+    credential,
+    { teamId: 'core-team', title: 'Ship 1.2', assigneeUserId: 'demo@example.com' },
+    { id: created.id, teamId: 'core-team' },
+  ))
+
+  expect(projected).toEqual([`team/core-team/issue/${created.id}`])
 })
 
 test('returns an already-created Work Item on retry after its template is disabled', async () => {

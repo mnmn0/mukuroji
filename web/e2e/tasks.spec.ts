@@ -14,6 +14,7 @@ import {
   WORK_ITEM_SCHEMA_VERSION,
   type AnalyticsExportInput,
   type AnalyticsQueryInput,
+  type ApplyDocumentOperationsInput,
   type ApprovalRequest,
   type BulkOperationAction,
   type ConfirmWorkItemScheduleChangeInput,
@@ -421,6 +422,63 @@ type MockAuthenticatedTaskPageOptions = {
  * 認証済みタスク画面を開くため、localStorage に session を注入し、
  * `/api/auth/me` と canonical Work Item API を stub します。
  */
+/** Requests a mocked Document create received, and how many pages it stored. */
+type LostDocumentCreates = {
+  /** Idempotency-Key of each create request. */
+  keys: (string | null)[]
+  /** Body of each create request. */
+  bodies: (string | null)[]
+  /** Pages stored; a same-key retry returns the stored page instead of storing another. */
+  stored: number
+}
+
+/**
+ * Mocks a Document create whose first response is lost after the page was stored, as the server
+ * would: a retry with the same key and body gets the stored page, and any other create is refused.
+ *
+ * @param page - Playwright page.
+ * @param loss - Whether the first response is cut off or arrives unreadable.
+ * @returns The requests received, filled in as they arrive.
+ */
+async function mockLostDocumentCreate(page: Page, loss: 'lost' | 'unreadable'): Promise<LostDocumentCreates> {
+  const creates: LostDocumentCreates = { keys: [], bodies: [], stored: 0 }
+  const storedPage = {
+    ...documentRecordFixture,
+    id: 'doc-created-1',
+    title: '無題のページ',
+    scope: { type: 'project', projectId: 'refero' },
+  }
+  await page.route(/.*\/api\/documents\/doc-created-1$/, async (route) => {
+    if (creates.stored === 0) {
+      await route.fulfill({ status: 404, json: { code: 'DocumentNotFound' } })
+      return
+    }
+    await route.fulfill({ json: { document: storedPage } })
+  })
+  await page.route(/.*\/api\/documents$/, async (route) => {
+    if (route.request().method() !== 'POST') {
+      await route.fallback()
+      return
+    }
+    const key = await route.request().headerValue('idempotency-key')
+    const body = route.request().postData()
+    creates.keys.push(key)
+    creates.bodies.push(body)
+    if (creates.keys.length === 1) {
+      creates.stored += 1
+      if (loss === 'lost') await route.abort('connectionreset')
+      else await route.fulfill({ status: 201, contentType: 'application/json', body: '{"document":' })
+      return
+    }
+    if (key !== creates.keys[0] || body !== creates.bodies[0]) {
+      await route.fulfill({ status: 409, json: { code: 'IdempotencyConflict' } })
+      return
+    }
+    await route.fulfill({ status: 201, json: { document: storedPage } })
+  })
+  return creates
+}
+
 async function mockAuthenticatedTaskPage(
   page: Page,
   taskResponse = referoTaskFixtures,
@@ -4099,10 +4157,17 @@ test.describe('authenticated task page', () => {
     await page.route(/.*\/api\/teams\/core-team\/projects\/refero\/decision-log$/, async (route) => {
       await route.fulfill({ json: { teamId: 'core-team', projectId: 'refero', entries: [], viewer: { canEdit: true } } })
     })
-    let dismissed = 0
+    // Like the server, a dismissal is kept under the ID in its URL, and a dismissed candidate is
+    // not read again; a dismissal of any other ID is refused.
+    const dismissedIds: string[] = []
     await page.route(/.*\/api\/teams\/core-team\/projects\/refero\/decision-candidates(\/[^/]+\/dismiss)?$/, async (route) => {
       if (route.request().method() === 'POST') {
-        dismissed += 1
+        const dismissedId = /decision-candidates\/([^/]+)\/dismiss$/u.exec(new URL(route.request().url()).pathname)?.[1]
+        if (dismissedId !== 'cand-slack-1') {
+          await route.fulfill({ status: 404, json: { code: 'DecisionCandidateNotFound' } })
+          return
+        }
+        dismissedIds.push(dismissedId)
         await route.fulfill({ status: 204 })
         return
       }
@@ -4112,7 +4177,7 @@ test.describe('authenticated task page', () => {
           projectId: 'refero',
           canEdit: true,
           truncated: false,
-          candidates: [{
+          candidates: dismissedIds.includes('cand-slack-1') ? [] : [{
             id: 'cand-slack-1',
             kind: 'slack-message',
             title: 'リリースは 7 月 1 日に決定しました',
@@ -4131,7 +4196,11 @@ test.describe('authenticated task page', () => {
     await expect(page.getByTestId('project-raid-log')).toBeVisible()
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390)
     await candidates.getByRole('button', { name: '見送る' }).click()
-    await expect.poll(() => dismissed).toBe(1)
+    await expect.poll(() => dismissedIds).toEqual(['cand-slack-1'])
+    await expect(candidates).toHaveCount(0)
+    // Read again, the dismissed candidate stays away.
+    await page.reload()
+    await expect(page.getByTestId('project-raid-log')).toBeVisible()
     await expect(candidates).toHaveCount(0)
 
     const meetingNotes = {
@@ -4142,11 +4211,13 @@ test.describe('authenticated task page', () => {
       capabilities: editableDocumentCapabilities,
       updatedAt: '2026-06-09T00:00:00.000Z',
     }
+    // The Document as stored now; a saved link adds its relation.
+    let storedNotes = meetingNotes
     await page.route(/.*\/api\/documents\?.*projectId=refero.*$/, async (route) => {
-      await route.fulfill({ json: { nodes: [meetingNotes] } })
+      await route.fulfill({ json: { nodes: [storedNotes] } })
     })
     await page.route(/.*\/api\/documents\/refero-weekly$/, async (route) => {
-      await route.fulfill({ json: { document: meetingNotes } })
+      await route.fulfill({ json: { document: storedNotes } })
     })
     await page.getByTestId('project-tab-documents').click()
     await expect(page).toHaveURL('/projects/refero/documents?teamId=core-team')
@@ -4154,16 +4225,35 @@ test.describe('authenticated task page', () => {
     await expect(pending.getByTestId('project-documents-action-item')).toContainText('Confirm rollout owner')
     await expect(page.getByTestId('project-documents-row')).toContainText('Refero 定例')
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390)
+    // Like the server, the first create commits the Work Item under its key and body, and its
+    // response is lost on the way back. A send with that key and body gets the same Work Item back;
+    // any other send would be a second Work Item, which the mock refuses.
     let issueCreates = 0
     const createKeys: (string | null)[] = []
     const createBodies: (string | null)[] = []
+    let createdWorkItemId: string | undefined
+    page.on('response', async (response) => {
+      if (
+        response.request().method() === 'POST' &&
+        new URL(response.url()).pathname.endsWith('/api/teams/core-team/issues') &&
+        response.status() === 201
+      ) {
+        const created: { issue?: { id?: unknown } } = await response.json()
+        if (typeof created.issue?.id === 'string') createdWorkItemId = created.issue.id
+      }
+    })
     await page.route(/.*\/api\/teams\/core-team\/issues$/, async (route) => {
       if (route.request().method() === 'POST') {
-        createKeys.push(await route.request().headerValue('idempotency-key'))
-        createBodies.push(route.request().postData())
-        // The first create's response is lost on the way back.
+        const key = await route.request().headerValue('idempotency-key')
+        const body = route.request().postData()
+        createKeys.push(key)
+        createBodies.push(body)
         if (createKeys.length === 1) {
           await route.abort('connectionreset')
+          return
+        }
+        if (key !== createKeys[0] || body !== createBodies[0]) {
+          await route.fulfill({ status: 409, json: { code: 'IdempotentWorkItemCreateConflict' } })
           return
         }
         issueCreates += 1
@@ -4171,13 +4261,33 @@ test.describe('authenticated task page', () => {
       await route.fallback()
     })
     let linkAttempts = 0
+    const linkedWorkItemIds: (string | undefined)[] = []
     await page.route(/.*\/api\/documents\/refero-weekly\/operations$/, async (route) => {
       linkAttempts += 1
       if (linkAttempts === 1) {
         await route.fulfill({ status: 503, json: { code: 'Unavailable' } })
         return
       }
-      await route.fallback()
+      const input: ApplyDocumentOperationsInput = route.request().postDataJSON()
+      const operation = input.operations[0]
+      if (operation?.type !== 'upsert-relation') {
+        await route.fulfill({ status: 400, json: { code: 'InvalidDocumentOperation' } })
+        return
+      }
+      linkedWorkItemIds.push(operation.relation.target.kind === 'work-item' ? operation.relation.target.workItemId : undefined)
+      storedNotes = {
+        ...storedNotes,
+        revision: storedNotes.revision + 1,
+        relations: [...storedNotes.relations, operation.relation],
+      }
+      await route.fulfill({
+        json: {
+          documentId: storedNotes.id,
+          revision: storedNotes.revision,
+          appliedOperationIds: [operation.operationId],
+          updatedAt: '2026-06-10T00:00:00.000Z',
+        },
+      })
     })
     await pending.getByTestId('project-documents-make-work-item').click()
     const dialog = page.getByRole('dialog')
@@ -4214,6 +4324,12 @@ test.describe('authenticated task page', () => {
     await dialog.getByRole('button', { name: 'リンクをやり直す' }).click()
     await expect.poll(() => linkAttempts).toBe(2)
     expect(issueCreates).toBe(1)
+    // The retried link names the Work Item the create returned, and the item now opens it.
+    if (!createdWorkItemId) throw new Error('The retried create must return the stored Work Item.')
+    expect(linkedWorkItemIds).toEqual([`team/core-team/issue/${createdWorkItemId}`])
+    const openWorkItem = pending.getByRole('link', { name: 'Work Item を開く' })
+    await expect(openWorkItem).toBeVisible()
+    expect(await openWorkItem.getAttribute('href')).toContain(encodeURIComponent(createdWorkItemId))
   })
 
   test('Issue #871: teamId のない記録タブを開け、メンバーを読めないと知らせ、決定ログに記録した候補を消す', async ({ page }) => {
@@ -4221,32 +4337,38 @@ test.describe('authenticated task page', () => {
       await route.fulfill({ json: { teamId: 'core-team', projectId: 'refero', entries: [], viewer: { canEdit: true } } })
     })
     // Like the server, a candidate drops out only once a saved decision names its URL as a source.
+    // Saves go to `/decision-log/entries` only; the log itself is read from `/decision-log`.
     const savedSourceUrls: string[] = []
+    const savedEntries: Record<string, unknown>[] = []
     let saves = 0
     let candidateReads = 0
-    await page.route(/.*\/api\/teams\/core-team\/projects\/refero\/decision-log(?:\/entries)?$/, async (route) => {
-      if (route.request().method() === 'POST') {
-        const body: { entry: { sources?: { url: string }[] } } = route.request().postDataJSON()
-        savedSourceUrls.push(...(body.entry.sources ?? []).map((source) => source.url))
-        saves += 1
-        await route.fulfill({
-          status: 201,
-          json: {
-            teamId: 'core-team',
-            projectId: 'refero',
-            entry: {
-              ...body.entry,
-              id: `decision-${saves}`,
-              recordedByMemberId: 'demo@example.com',
-              revision: 1,
-              createdAt: '2026-06-10T00:00:00.000Z',
-              updatedAt: '2026-06-10T00:00:00.000Z',
-            },
-          },
-        })
+    await page.route(/.*\/api\/teams\/core-team\/projects\/refero\/decision-log\/entries$/, async (route) => {
+      if (route.request().method() !== 'POST') {
+        await route.fulfill({ status: 405, json: { code: 'MethodNotAllowed' } })
         return
       }
-      await route.fulfill({ json: { teamId: 'core-team', projectId: 'refero', entries: [], viewer: { canEdit: true } } })
+      const body: { entry: Record<string, unknown> & { sources?: { url: string }[] } } = route.request().postDataJSON()
+      savedSourceUrls.push(...(body.entry.sources ?? []).map((source) => source.url))
+      saves += 1
+      const entry = {
+        ...body.entry,
+        id: `decision-${saves}`,
+        recordedByMemberId: 'demo@example.com',
+        revision: 1,
+        createdAt: '2026-06-10T00:00:00.000Z',
+        updatedAt: '2026-06-10T00:00:00.000Z',
+      }
+      savedEntries.push(entry)
+      await route.fulfill({ status: 201, json: { teamId: 'core-team', projectId: 'refero', entry } })
+    })
+    await page.route(/.*\/api\/teams\/core-team\/projects\/refero\/decision-log$/, async (route) => {
+      if (route.request().method() !== 'GET') {
+        await route.fulfill({ status: 405, json: { code: 'MethodNotAllowed' } })
+        return
+      }
+      await route.fulfill({
+        json: { teamId: 'core-team', projectId: 'refero', entries: savedEntries, viewer: { canEdit: true } },
+      })
     })
     await page.route(/.*\/api\/teams\/core-team\/projects\/refero\/decision-candidates$/, async (route) => {
       candidateReads += 1
@@ -4297,6 +4419,7 @@ test.describe('authenticated task page', () => {
     await expect.poll(() => saves).toBe(1)
     await expect.poll(() => candidateReads).toBeGreaterThan(readsBeforeUnrelated)
     await expect(candidates.getByTestId('project-decision-candidate')).toHaveCount(1)
+    await expect(log).toContainText('別の決定')
 
     // Saved with the candidate's URL as a source, the candidate drops out.
     await log.getByTestId('project-decision-log-add').click()
@@ -4307,22 +4430,14 @@ test.describe('authenticated task page', () => {
     await log.getByRole('button', { name: '保存', exact: true }).click()
     await expect.poll(() => saves).toBe(2)
     await expect(candidates.getByTestId('project-decision-candidate')).toHaveCount(0)
+    await expect(log).toContainText('リリースは 7 月 1 日')
+    // Read again, the saved decision is still in the log.
+    await page.reload()
+    await expect(page.getByTestId('project-decision-log')).toContainText('リリースは 7 月 1 日')
   })
 
-  test('Issue #871: ページ作成の応答が失われても、タブを離れて戻ったとき同じ key で送り直す', async ({ page }) => {
-    const createKeys: (string | null)[] = []
-    await page.route(/.*\/api\/documents$/, async (route) => {
-      if (route.request().method() !== 'POST') {
-        await route.fallback()
-        return
-      }
-      createKeys.push(await route.request().headerValue('idempotency-key'))
-      if (createKeys.length === 1) {
-        await route.abort('connectionreset')
-        return
-      }
-      await route.fallback()
-    })
+  test('Issue #871: ページ作成の応答が失われても、タブを離れて戻ったとき同じ key で送り直し、作られたページを開く', async ({ page }) => {
+    const creates = await mockLostDocumentCreate(page, 'lost')
 
     await page.goto('/projects/refero/documents?teamId=core-team')
     await page.getByRole('button', { name: 'ページを作成' }).click()
@@ -4330,28 +4445,16 @@ test.describe('authenticated task page', () => {
     await page.getByTestId('project-tab-records').click()
     await page.getByTestId('project-tab-documents').click()
     await page.getByRole('button', { name: 'ページを作成' }).click()
-    await expect.poll(() => createKeys.length).toBe(2)
-    expect(createKeys[0]).toEqual(expect.stringMatching(/\S/))
-    expect(createKeys[1]).toBe(createKeys[0])
+    await expect(page).toHaveURL(/\/documents\/doc-created-1/)
+    expect(creates.keys).toHaveLength(2)
+    expect(creates.keys[0]).toEqual(expect.stringMatching(/\S/))
+    expect(creates.keys[1]).toBe(creates.keys[0])
+    expect(creates.bodies[1]).toBe(creates.bodies[0])
+    expect(creates.stored).toBe(1)
   })
 
-  test('Issue #871: ページ作成が読めない 201 応答を返しても、同じ内容と key で送り直す', async ({ page }) => {
-    const createKeys: (string | null)[] = []
-    const createBodies: (string | null)[] = []
-    await page.route(/.*\/api\/documents$/, async (route) => {
-      if (route.request().method() !== 'POST') {
-        await route.fallback()
-        return
-      }
-      createKeys.push(await route.request().headerValue('idempotency-key'))
-      createBodies.push(route.request().postData())
-      // The server made the page, but the success body cannot be read.
-      if (createKeys.length === 1) {
-        await route.fulfill({ status: 201, contentType: 'application/json', body: '{"document":' })
-        return
-      }
-      await route.fallback()
-    })
+  test('Issue #871: ページ作成が読めない 201 応答を返しても、同じ内容と key で送り直し、作られたページを開く', async ({ page }) => {
+    const creates = await mockLostDocumentCreate(page, 'unreadable')
 
     await page.goto('/projects/refero/documents?teamId=core-team')
     await page.getByRole('button', { name: 'ページを作成' }).click()
@@ -4359,10 +4462,12 @@ test.describe('authenticated task page', () => {
     await page.getByTestId('project-tab-records').click()
     await page.getByTestId('project-tab-documents').click()
     await page.getByRole('button', { name: 'ページを作成' }).click()
-    await expect.poll(() => createKeys.length).toBe(2)
-    expect(createKeys[0]).toEqual(expect.stringMatching(/\S/))
-    expect(createKeys[1]).toBe(createKeys[0])
-    expect(createBodies[1]).toBe(createBodies[0])
+    await expect(page).toHaveURL(/\/documents\/doc-created-1/)
+    expect(creates.keys).toHaveLength(2)
+    expect(creates.keys[0]).toEqual(expect.stringMatching(/\S/))
+    expect(creates.keys[1]).toBe(creates.keys[0])
+    expect(creates.bodies[1]).toBe(creates.bodies[0])
+    expect(creates.stored).toBe(1)
   })
 
   test('Issue #871: ページ作成の応答が失われたあと言語を変えたり断られたりしても、最初の内容と同じ key で送り直す', async ({ page }) => {
@@ -4401,20 +4506,27 @@ test.describe('authenticated task page', () => {
   })
 
   test('Issue #871: ページを作ってタブに戻ると、作ったページが一覧に出る', async ({ page }) => {
-    const created: { id: string; title: string }[] = []
+    // Like the server, each page keeps the scope its create named, and a Project's list holds only
+    // the pages of that Project.
+    const created: { id: string; title: string; scope: unknown }[] = []
     await page.route(/.*\/api\/documents(?:\?.*)?$/, async (route) => {
       const request = route.request()
       if (request.method() === 'POST') {
-        const body: unknown = request.postDataJSON()
-        const title = typeof body === 'object' && body !== null && 'title' in body && typeof body.title === 'string' ? body.title : ''
-        const document = { ...documentRecordFixture, id: `doc-created-${created.length + 1}`, title }
-        created.push({ id: document.id, title: document.title })
+        const body: { title?: unknown; scope?: unknown } = request.postDataJSON()
+        const title = typeof body.title === 'string' ? body.title : ''
+        const document = { ...documentRecordFixture, id: `doc-created-${created.length + 1}`, title, scope: body.scope }
+        created.push({ id: document.id, title: document.title, scope: body.scope })
         await route.fulfill({ status: 201, json: { document } })
         return
       }
-      if (new URL(request.url()).searchParams.get('projectId') === 'refero') {
+      const projectId = new URL(request.url()).searchParams.get('projectId')
+      if (projectId) {
         await route.fulfill({
-          json: { nodes: created.map(({ id, title }) => ({ ...documentRecordFixture, id, title })) },
+          json: {
+            nodes: created
+              .filter(({ scope }) => JSON.stringify(scope) === JSON.stringify({ type: 'project', projectId }))
+              .map((node) => ({ ...documentRecordFixture, ...node })),
+          },
         })
         return
       }
@@ -4426,8 +4538,8 @@ test.describe('authenticated task page', () => {
     await expect(page.getByText('このプロジェクトのドキュメントはまだありません。')).toBeVisible()
     await page.getByRole('button', { name: 'ページを作成' }).click()
     await expect(page).toHaveURL(/\/documents\/doc-created-1/)
-    // Stay on the new page past SWR's 2-second deduping window, as a person writing it would.
-    await page.waitForTimeout(2_500)
+    expect(created.map(({ scope }) => scope)).toEqual([{ type: 'project', projectId: 'refero' }])
+    // Going straight back still shows the new page, without waiting for the list to be read again.
     await page.goBack()
     await expect(page).toHaveURL(/\/projects\/refero\/documents/)
     await expect(rows).toHaveCount(1)
@@ -4519,25 +4631,68 @@ test.describe('authenticated task page', () => {
       capabilities: editableDocumentCapabilities,
       updatedAt: '2026-06-09T00:00:00.000Z',
     }
+    let storedNotes = meetingNotes
     await page.route(/.*\/api\/documents\?.*projectId=refero.*$/, async (route) => {
-      await route.fulfill({ json: { nodes: [meetingNotes] } })
+      await route.fulfill({ json: { nodes: [storedNotes] } })
     })
     await page.route(/.*\/api\/documents\/refero-weekly$/, async (route) => {
-      await route.fulfill({ json: { document: meetingNotes } })
+      await route.fulfill({ json: { document: storedNotes } })
     })
+    // The server stored the Work Item under the first key and body, but its success body cannot be
+    // read. A send with that key and body gets the same Work Item back; any other send is refused.
     const createKeys: (string | null)[] = []
     const createBodies: (string | null)[] = []
+    let createdWorkItemId: string | undefined
+    page.on('response', async (response) => {
+      if (
+        response.request().method() === 'POST' &&
+        new URL(response.url()).pathname.endsWith('/api/teams/core-team/issues') &&
+        response.status() === 201 &&
+        createKeys.length > 1
+      ) {
+        const created: { issue?: { id?: unknown } } = await response.json()
+        if (typeof created.issue?.id === 'string') createdWorkItemId = created.issue.id
+      }
+    })
     await page.route(/.*\/api\/teams\/core-team\/issues$/, async (route) => {
       if (route.request().method() === 'POST') {
-        createKeys.push(await route.request().headerValue('idempotency-key'))
-        createBodies.push(route.request().postData())
-        // The server made the Work Item, but the success body cannot be read.
+        const key = await route.request().headerValue('idempotency-key')
+        const body = route.request().postData()
+        createKeys.push(key)
+        createBodies.push(body)
         if (createKeys.length === 1) {
           await route.fulfill({ status: 201, json: {} })
           return
         }
+        if (key !== createKeys[0] || body !== createBodies[0]) {
+          await route.fulfill({ status: 409, json: { code: 'IdempotentWorkItemCreateConflict' } })
+          return
+        }
       }
       await route.fallback()
+    })
+    const linkedWorkItemIds: (string | undefined)[] = []
+    await page.route(/.*\/api\/documents\/refero-weekly\/operations$/, async (route) => {
+      const input: ApplyDocumentOperationsInput = route.request().postDataJSON()
+      const operation = input.operations[0]
+      if (operation?.type !== 'upsert-relation') {
+        await route.fulfill({ status: 400, json: { code: 'InvalidDocumentOperation' } })
+        return
+      }
+      linkedWorkItemIds.push(operation.relation.target.kind === 'work-item' ? operation.relation.target.workItemId : undefined)
+      storedNotes = {
+        ...storedNotes,
+        revision: storedNotes.revision + 1,
+        relations: [...storedNotes.relations, operation.relation],
+      }
+      await route.fulfill({
+        json: {
+          documentId: storedNotes.id,
+          revision: storedNotes.revision,
+          appliedOperationIds: [operation.operationId],
+          updatedAt: '2026-06-10T00:00:00.000Z',
+        },
+      })
     })
 
     await page.goto('/projects/refero/documents?teamId=core-team')
@@ -4559,6 +4714,13 @@ test.describe('authenticated task page', () => {
     expect(createKeys[0]).toEqual(expect.stringMatching(/\S/))
     expect(createKeys[1]).toBe(createKeys[0])
     expect(createBodies[1]).toBe(createBodies[0])
+    // The item is linked to the Work Item the retry returned, and opens it.
+    await expect.poll(() => linkedWorkItemIds.length).toBe(1)
+    if (!createdWorkItemId) throw new Error('The retried create must return the stored Work Item.')
+    expect(linkedWorkItemIds).toEqual([`team/core-team/issue/${createdWorkItemId}`])
+    const openWorkItem = pending.getByRole('link', { name: 'Work Item を開く' })
+    await expect(openWorkItem).toBeVisible()
+    expect(await openWorkItem.getAttribute('href')).toContain(encodeURIComponent(createdWorkItemId))
   })
 
   test('Issue #871: ドキュメントタブでメンバーを読めないと知らせ、再読み込みできる', async ({ page }) => {

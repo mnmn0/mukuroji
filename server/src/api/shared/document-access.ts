@@ -294,6 +294,7 @@ export function createProjectSearchDocument(
 
 /**
  * Projects a Work Item and its current relation graph into Workspace Search.
+ * An archived Work Item is skipped, since archiving removes its document.
  *
  * @param workspaceId - Owning Workspace identifier.
  * @param issue - Canonical Work Item snapshot.
@@ -311,6 +312,9 @@ export async function projectWorkItemSearchDocumentBestEffort(
     ambientAutomationActionExecutorDependencies,
 ) {
   if (!dependencies.workspaceSearchProjectionEnabled) return
+  // The search document has no archive state, so an archived Work Item would come back as active;
+  // archiving already removed its document, which stays removed.
+  if (issue.archivedAt) return
   try {
     const currentRelationIds = relationIds ?? createWorkItemRelationIds(
       (await dependencies.workItemConfigurations.listRelations(

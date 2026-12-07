@@ -110,7 +110,10 @@ export function ProjectDocumentsPage() {
   const [workItemTarget, setWorkItemTarget] = useState<ProjectActionItem>()
   const pageCreation = useProjectPageCreation({
     accessToken: workspace.accessToken,
-    onCreated: (documentId) => navigate(createDocumentPath(documentId)),
+    onCreated: async (document) => {
+      await projectDocuments.addCreated(document)
+      return navigate(createDocumentPath(document.id))
+    },
   })
 
   const actionItemsData = actionItemsQuery.data

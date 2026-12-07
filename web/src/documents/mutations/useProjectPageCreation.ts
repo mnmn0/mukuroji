@@ -2,7 +2,7 @@ import { useRef, useState } from 'react'
 import { readAccessTokenSubject } from '../../auth/session'
 import { onSessionDraftsDiscarded } from '../../auth/sessionDrafts'
 import { createMutationRequestRunner, type MutationRequestRunner } from '../../shared/api/mutationHeaders'
-import { createDocument, DocumentsApiError, type CreateDocumentInput } from '../api'
+import { createDocument, DocumentsApiError, type CreateDocumentInput, type DocumentRecord } from '../api'
 
 /**
  * Runners of page creates, by signed-in account. A create whose response was lost keeps its
@@ -53,8 +53,8 @@ function pageCreateRunnerFor(accessToken: string) {
 export type UseProjectPageCreationOptions = {
   /** Workspace API token; omission makes every create a no-op. */
   accessToken?: string
-  /** Opens the created page. Creation stays pending until it settles. */
-  onCreated: (documentId: string) => Promise<unknown> | void
+  /** Shows and opens the created page. Creation stays pending until it settles. */
+  onCreated: (document: DocumentRecord) => Promise<unknown> | void
 }
 
 /**
@@ -103,7 +103,7 @@ export function useProjectPageCreation({ accessToken, onCreated }: UseProjectPag
         throw error
       })
       uncertainPageCreates.delete(uncertainKey)
-      await onCreated(created.id)
+      await onCreated(created)
     } catch {
       setFailed(true)
     } finally {

@@ -238,6 +238,9 @@ export async function createProjectTemplateWorkItems(
     const existing = await readTemplateWorkItem(directoryId, teamId, idempotencyResourceId)
     if (existing) {
       createdIds.push(existing.id)
+      // An earlier attempt may have stopped before projecting it; reading the relations stored
+      // now restores the document without erasing relations added since.
+      await projectWorkItemSearchDocumentBestEffort(directoryId, existing, 'template Work Item creation')
       continue
     }
     const body = normalizeTeamIssueInput(
