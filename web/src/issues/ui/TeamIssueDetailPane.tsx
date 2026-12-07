@@ -32,6 +32,7 @@ import { type FileArtifactsController } from '../../files/mutations/useFileArtif
 import { type Locale, type MessageKey } from '../../shared/i18n/i18n'
 import { previewTeamIssueWorkItemType, type TeamIssue, type UpdateTeamIssueInput } from '../api'
 import { IssueCollaborationPanel, type IssueSummaryAiAssistance } from './IssueCollaborationPanel'
+import { IssueWatchToggle } from './IssueWatchToggle'
 import { createIssueCommentSessionDraftKey } from '../model/commentSessionDraft'
 import { type IssueCollaborationController } from '../mutations/useIssueCollaboration'
 import { useDocumentContextPromotion } from '../mutations/useDocumentContextPromotion'
@@ -1598,9 +1599,17 @@ function IssueDetailContent({
           <WorkItemPageHeader
             actions={renderHeaderActions()}
             backLink={backLink}
-            keyActions={issue.key && hasWorkItemDetailPanel('team', 'key-actions')
-              ? <WorkItemKeyActions key={issue.key} t={t} workItemKey={issue.key} />
-              : null}
+            keyActions={(
+              <>
+                {issue.key && hasWorkItemDetailPanel('team', 'key-actions')
+                  ? <WorkItemKeyActions key={issue.key} t={t} workItemKey={issue.key} />
+                  : null}
+                {/* The watch button lives in the timeline, so a type without it keeps one in the header. */}
+                {collaboration && !renderedDetailSectionOrder.includes('activity')
+                  ? <IssueWatchToggle controller={collaboration} t={t} />
+                  : null}
+              </>
+            )}
             ownerName={resolveWorkItemAssignee(issue)}
             priorityBadge={<IssuePriorityBadge priority={issue.priority} t={t} />}
             saveControls={renderSaveControls()}

@@ -10187,6 +10187,46 @@ test.describe('authenticated task page', () => {
     await expect(page.getByTestId('issue-watch-toggle')).toBeFocused()
   })
 
+  test('Activity のない種別でも、一覧の行のウォッチは Work Item のページのウォッチのボタンに移る', async ({ page }) => {
+    await mockAuthenticatedTaskPage(page, referoTaskFixtures, undefined, {
+      teamWorkItemConfigurations: {
+        'core-team': {
+          ...teamWorkItemConfigurationFixture,
+          workItemTypes: [{
+            ...DEFAULT_WORK_ITEM_TYPE,
+            detailSections: DEFAULT_WORK_ITEM_TYPE.detailSections.filter((section) => section !== 'activity'),
+          }],
+        },
+      },
+    })
+    await page.goto('/teams/core-team/issues')
+    await page.getByTestId('team-issue-row-actions-seo-research').click()
+    await page.getByTestId('team-issue-action-context-menu')
+      .getByRole('menuitem', { name: /ウォッチ/u }).click()
+
+    await expect(page).toHaveURL(/issueId=seo-research/)
+    // The type has no timeline, so the page header carries the watch button.
+    await expect(page.getByTestId('issue-watch-toggle')).toBeFocused()
+  })
+
+  test('Brief の生成中は Work Item のページから一覧に戻らない', async ({ page }) => {
+    await page.route('**/api/ai-assistance/preferences/me', (route) => route.fulfill({ json: aiAssistancePreferenceFixture }))
+    await page.route('**/api/ai-assistance/policy', (route) => route.fulfill({ json: aiAssistancePolicyFixture }))
+    // The generation never answers, so the Brief stays in progress for the rest of the test.
+    await page.route('**/api/ai-assistance/generations', () => new Promise<void>(() => undefined))
+    await page.goto('/teams/core-team/issues?issueId=wireframe')
+    await page.getByRole('tab', { name: /^Brief/u }).click()
+    await page.getByRole('button', { name: 'Brief を生成' }).click()
+    await expect(page.getByRole('button', { name: 'Brief 生成を中止' })).toBeVisible()
+
+    const backLink = page.getByTestId('work-item-page-back')
+    await expect(backLink).toBeDisabled()
+    // A click that still reaches the link must not leave the Work Item while its Brief runs.
+    await backLink.click({ force: true })
+    await expect(page).toHaveURL(/issueId=wireframe/)
+    await expect(backLink).toBeVisible()
+  })
+
   test('スマホ幅で一覧の行から Work Item を編集すると詳細を開いて入力欄に移る', async ({ page }) => {
     await page.setViewportSize({ width: 390, height: 844 })
     await page.goto('/teams/core-team/issues')

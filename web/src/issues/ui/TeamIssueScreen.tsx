@@ -1592,6 +1592,19 @@ export function TeamIssueScreen({
     visibleIssueKeys,
   ])
 
+  // A pending AI operation fences navigation away from its Work Item, and the back link is one way out.
+  const fencedListBackLink = listBackLink ? (
+    <span
+      aria-disabled={isAiSummaryOperationPending || undefined}
+      className="contents"
+      onClickCapture={(event) => {
+        if (isAiSummaryOperationPendingRef.current) event.preventDefault()
+      }}
+    >
+      {listBackLink}
+    </span>
+  ) : listBackLink
+
   /**
    * Renders the calendar and planning read failures, which the create form and the schedule editors
    * both depend on.
@@ -1736,7 +1749,7 @@ export function TeamIssueScreen({
    */
   const renderIssueDetail = (layout: WorkItemDetailLayout): ReactNode => (
     <IssueDetailPane
-      backLink={listBackLink}
+      backLink={fencedListBackLink}
       layout={layout}
       aiAssistanceEnabled={aiAssistanceEnabled}
       aiPlanningAssistanceEnabled={aiPlanningAssistanceEnabled}
