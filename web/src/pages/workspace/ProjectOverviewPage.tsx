@@ -2,6 +2,7 @@ import type { PlanningUpdateTarget } from '@mukuroji/contracts'
 import { useMemo, useState } from 'react'
 import { useParams, useSearchParams } from 'react-router'
 import { useCurrentUser } from '../../auth/queries/useCurrentUser'
+import { getAuthSession, isSameAuthSessionToken } from '../../auth/session'
 import { DocumentsApiError } from '../../documents/api/errors'
 import { useProjectActionItems } from '../../documents/queries/useProjectActionItems'
 import { useProjectDocuments } from '../../documents/queries/useProjectDocuments'
@@ -86,6 +87,8 @@ export function ProjectOverviewPage() {
   const currentUser = useCurrentUser(workspace.accessToken)
   const workspaceAccess = useWorkspaceAccess(workspace.accessToken, canRead)
   const [projectCharterDraftStore] = useState(createProjectCharterDraftStore)
+  // A charter save that failed on an expired session goes to the shared session guard below.
+  const [charterSessionError, setCharterSessionError] = useState<unknown>()
   const canMutateContent = workspace.canMutateTeamConfiguration
   const isWorkspaceAdministrator = workspaceAccess.data?.currentMember.status === 'active' && (
     workspaceAccess.data.currentMember.role === 'owner' ||
@@ -189,12 +192,13 @@ export function ProjectOverviewPage() {
   // the Planning screen does: the cadence owner as a member, anyone else as a manager.
   const planningAccess = useMemo(() => {
     const role = (members.data ?? []).find((member) => member.id === workspace.userKey)?.role
+    // Team-qualified, so a Project ID that another Team also uses still resolves to this Project.
     return createPlanningAccessSnapshot(
       workspace.teams,
-      role && projectId ? { [projectId]: role } : {},
+      role && team && projectId ? { [`${team.id}\0${projectId}`]: role } : {},
       planningSnapshot?.viewerTeamGrants,
     )
-  }, [members.data, planningSnapshot?.viewerTeamGrants, projectId, workspace.teams, workspace.userKey])
+  }, [members.data, planningSnapshot?.viewerTeamGrants, projectId, team, workspace.teams, workspace.userKey])
   const canPublishUpdate = Boolean(
     workspace.canMutateTeamConfiguration &&
     planningSnapshot &&
@@ -330,6 +334,7 @@ export function ProjectOverviewPage() {
         actionItemsQuery.error,
         portfolio.error,
         updatePublisher.error,
+        charterSessionError,
         ...listPortfolioDashboardErrors(portfolio.data?.teams ?? []),
       ]}
     >
@@ -351,6 +356,10 @@ export function ProjectOverviewPage() {
               projectId={projectId}
               t={t}
               teamId={team.id}
+              onSessionError={(error, requestAccessToken) => {
+                // A late failure of a request sent with a replaced token must not end the current session.
+                if (isSameAuthSessionToken(getAuthSession()?.accessToken, requestAccessToken)) setCharterSessionError(error)
+              }}
             />
           ) : undefined}
           draftPhrases={draftPhrases}

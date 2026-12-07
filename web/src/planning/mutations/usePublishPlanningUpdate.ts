@@ -1,7 +1,7 @@
-import type { PlanningUpdateTarget } from '@mukuroji/contracts'
+import type { PlanningUpdateTarget, PublishPlanningUpdateInput } from '@mukuroji/contracts'
 import { useRef, useState } from 'react'
 import { createMutationRequestRunner } from '../../shared/api/mutationHeaders'
-import { resolvePlanningErrorMessageKey } from '../api/errors'
+import { PlanningApiError, resolvePlanningErrorMessageKey } from '../api/errors'
 import { publishPlanningUpdate } from '../api/updates'
 import type { PlanningStatusUpdateDraft } from '../model/statusUpdateView'
 
@@ -45,11 +45,20 @@ export function usePublishPlanningUpdate({
 }: UsePublishPlanningUpdateOptions): PublishPlanningUpdateController {
   const runner = useRef(createMutationRequestRunner()).current
   const [failure, setFailure] = useState<{ scope: string, error: unknown }>()
+  // After a failure with no server answer the update may have been saved, so publishing the same
+  // draft again reuses its ID and request, and the server replays the first result.
+  const uncertainAttempt = useRef<UncertainPublishAttempt>(undefined)
   const scope = target ? createTargetScope(target) : undefined
   const currentFailure = failure && failure.scope === scope ? failure : undefined
   const publish = canPublish && accessToken && target && scope && expectedRevision !== undefined
     ? async (draft: PlanningStatusUpdateDraft) => {
-        const input = { ...draft, expectedRevision, id: createClientId('planning-update'), target }
+        const draftJson = JSON.stringify(draft)
+        const input = selectPublishPlanningUpdateInput(
+          uncertainAttempt.current,
+          scope,
+          draftJson,
+          () => ({ ...draft, expectedRevision, id: createClientId('planning-update'), target }),
+        )
         setFailure(undefined)
         try {
           await runner.run(
@@ -57,7 +66,9 @@ export function usePublishPlanningUpdate({
             JSON.stringify(input),
             (context) => publishPlanningUpdate(accessToken, input, context),
           )
+          uncertainAttempt.current = undefined
         } catch (error) {
+          uncertainAttempt.current = error instanceof PlanningApiError ? undefined : { scope, draftJson, input }
           setFailure({ scope, error })
           if (resolvePlanningErrorMessageKey(error, 'mutation') === 'planning.conflict') await refresh()
           throw error
@@ -70,6 +81,36 @@ export function usePublishPlanningUpdate({
     errorMessageKey: currentFailure ? resolvePlanningErrorMessageKey(currentFailure.error, 'mutation') : undefined,
     error: currentFailure?.error,
   }
+}
+
+/** A publish that failed without a server answer, so it may have been saved. */
+export type UncertainPublishAttempt = {
+  /** Target scope the attempt was for. */
+  scope: string
+  /** The draft as it was sent, serialized. */
+  draftJson: string
+  /** The request body, ID included. */
+  input: PublishPlanningUpdateInput
+}
+
+/**
+ * Chooses the body of the next publish: the same body as an unanswered attempt when the reader
+ * publishes the same draft for the same target again, so the server replays the first result
+ * instead of saving a second update; a new body otherwise.
+ *
+ * @param previous - The last unanswered attempt, if any.
+ * @param scope - Target scope of this publish.
+ * @param draftJson - The draft being published, serialized.
+ * @param createInput - Builds a new body with a new ID.
+ * @returns The body to send.
+ */
+export function selectPublishPlanningUpdateInput(
+  previous: UncertainPublishAttempt | undefined,
+  scope: string,
+  draftJson: string,
+  createInput: () => PublishPlanningUpdateInput,
+): PublishPlanningUpdateInput {
+  return previous && previous.scope === scope && previous.draftJson === draftJson ? previous.input : createInput()
 }
 
 /**
