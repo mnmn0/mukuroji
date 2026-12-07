@@ -271,12 +271,15 @@ export async function createProjectTemplateWorkItems(
       ),
     )
     createdIds.push(response.issue.id)
-    await projectWorkItemSearchDocumentBestEffort(
-      directoryId,
-      response.issue,
-      'template Work Item creation',
-      [],
-    )
+    // A returned stored row keeps the relations its search document already holds.
+    if (!response.idempotentReplay) {
+      await projectWorkItemSearchDocumentBestEffort(
+        directoryId,
+        response.issue,
+        'template Work Item creation',
+        [],
+      )
+    }
   }
 
   const ranks = await createTemplateWorkItemRanks(directoryId, teamId, workItems, createdIds)

@@ -4087,7 +4087,7 @@ export function registerWorkItemsRoutes(routeApp: Hono): void {
         now: triageOccurredAt,
         idempotency: triageIdempotency,
       })
-      const created = await hydrateCreateTeamIssueResponse(await workItemDependencies.teamIssues.createTeamIssue(
+      const stored = await workItemDependencies.teamIssues.createTeamIssue(
         principal.directoryId,
         conversion.target.teamId,
         guardedConfigured,
@@ -4119,13 +4119,17 @@ export function registerWorkItemsRoutes(routeApp: Hono): void {
           occurredAt: triageOccurredAt,
           transactItems: triageAcceptance.transactItems,
         },
-      ), principal.directoryId)
-      await projectWorkItemSearchDocumentBestEffort(
-        principal.directoryId,
-        created.issue,
-        'Request conversion',
-        [],
       )
+      const created = await hydrateCreateTeamIssueResponse(stored, principal.directoryId)
+      // A returned stored row keeps the relations its search document already holds.
+      if (!stored.idempotentReplay) {
+        await projectWorkItemSearchDocumentBestEffort(
+          principal.directoryId,
+          created.issue,
+          'Request conversion',
+          [],
+        )
+      }
       return c.json(await workItemDependencies.requestIntake.completeConversion(
         principal.directoryId,
         submissionId,

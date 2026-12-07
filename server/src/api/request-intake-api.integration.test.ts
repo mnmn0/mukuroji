@@ -34,6 +34,10 @@ import {
 } from '../modules/triage'
 import type { AutomationEvent } from '../modules/automation'
 import { redactExpiredTriageEntry } from '../modules/triage/domain/triage-entry'
+import {
+  createWorkspaceSearchDocument,
+  DynamoDbWorkspaceSearchClient,
+} from '../modules/workspace-search/workspace-search'
 import type { CreateTeamIssueRequestBody } from '../modules/work-items'
 import type {
   DynamoDBClient,
@@ -1703,6 +1707,104 @@ test('does not copy expired Form answers during Request conversion', async () =>
   expect(createdInput?.description).toBeUndefined()
   expect(createdInput?.title).not.toBe('Expired source answer')
 })
+
+test('projects a converted Work Item into search only when this conversion stored it', async () => {
+  for (const idempotentReplay of [false, true]) {
+    const submission = createRequestSubmission()
+    const entry = createFormTriageEntry(submission)
+    const projected: string[] = []
+    configureFakeProjectClients(true, {
+      workspaceRole: 'owner',
+      projectAccesses: [{ projectId: 'refero', role: 'manager' }],
+    })
+    setTestAppDependencies({
+      triage: createFormTriageClient(entry),
+      requestIntake: createRequestIntakeClient({
+        getSubmission: async () => submission,
+        completeConversion: async () => ({
+          ...submission,
+          status: 'converted',
+          revision: submission.revision + 1,
+          workItem: { teamId: 'core-team', workItemId: 'converted-work-item', projectId: 'refero' },
+        }),
+      }),
+      teamIssues: createTeamIssuesFake({
+        async createTeamIssue(_directoryId, teamId, input, actorUserId) {
+          return {
+            issue: {
+              schemaVersion: WORK_ITEM_SCHEMA_VERSION,
+              revision: 1,
+              id: 'converted-work-item',
+              teamId,
+              assignedProjectId: 'refero',
+              title: String(input.title),
+              assigneeUserId: String(input.assigneeUserId),
+              creatorMemberKey: actorUserId,
+              workflowSchemaVersion: 1,
+              workflowStatusId: 'todo',
+              statusCategory: 'unstarted',
+              customFieldValues: {},
+              // A replayed row may hold relations that a new projection with none would erase.
+              relationIds: idempotentReplay ? ['related-work-item'] : [],
+              dueDate: '',
+              schedule: createDefaultUnscheduledWorkItemSchedule(),
+              priority: 'medium',
+              createdAt: TRIAGE_NOW,
+              updatedAt: TRIAGE_NOW,
+              source: 'dynamodb',
+            },
+            idempotentReplay,
+          }
+        },
+      }),
+      workspaceSearch: new RecordingWorkspaceSearchClient(projected),
+    })
+
+    const response = await app.request(
+      `/api/request-submissions/${submission.id}/actions`,
+      {
+        method: 'POST',
+        headers: {
+          Authorization: 'Bearer test-token',
+          'Content-Type': 'application/json',
+          'Idempotency-Key': `conversion-projection-${idempotentReplay}`,
+        },
+        body: JSON.stringify({ action: 'convert', expectedRevision: 1 }),
+      },
+    )
+
+    expect(response.status).toBe(200)
+    expect(projected).toEqual(idempotentReplay ? [] : ['team/core-team/issue/converted-work-item'])
+  }
+})
+
+/** Workspace Search client that records which documents a request projects. */
+class RecordingWorkspaceSearchClient extends DynamoDbWorkspaceSearchClient {
+  /** Entity IDs of the documents projected so far. */
+  private readonly projected: string[]
+
+  /**
+   * Creates a client that never touches a table.
+   *
+   * @param projected - List that receives each projected document's entity ID.
+   */
+  constructor(projected: string[]) {
+    super('recording-workspace-search', undefined, undefined, false)
+    this.projected = projected
+  }
+
+  /**
+   * Records the projected document instead of writing it.
+   *
+   * @param input - Document to project.
+   * @returns The document as it would be stored.
+   */
+  override async upsertDocument(input: Parameters<DynamoDbWorkspaceSearchClient['upsertDocument']>[0]) {
+    const document = createWorkspaceSearchDocument(input)
+    this.projected.push(document.entityId)
+    return document
+  }
+}
 
 test('uses the selected Work Item Type initial status when routing status is not in its workflow', async () => {
   const submission = createRequestSubmission()
