@@ -659,6 +659,14 @@ describe('closure data session boundary', () => {
     expect(shown.unfinished.map((row) => row.workItemId)).toEqual(['kept'])
     const held = keepHiddenUnfinished(stored, shown, { ...shown, summary: 'edited while denied' })
     expect(mergeUnfinishedWorkItems(held, undefined, saved).unfinished.map((row) => row.workItemId)).toEqual(['kept'])
+    // A save response that brings the hidden row back (another manager saved it meanwhile) keeps
+    // the held decision and takes the returned title.
+    const response = {
+      ...shown,
+      unfinished: [...shown.unfinished, { workItemId: 'mine', title: 'Renamed', disposition: 'left-open' as const, destinationProjectId: '' }],
+    }
+    expect(keepHiddenUnfinished(stored, shown, response).unfinished.find((row) => row.workItemId === 'mine'))
+      .toEqual({ workItemId: 'mine', title: 'Renamed', disposition: 'cancelled', destinationProjectId: '' })
     // Access is back: the hidden row returns with its decision, next to the edit.
     const restored = mergeUnfinishedWorkItems(held, readable, saved)
     expect(restored.summary).toBe('edited while denied')

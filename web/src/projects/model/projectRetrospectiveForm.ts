@@ -198,13 +198,15 @@ export function keepHiddenUnfinished(
   const storedRows = new Map(stored.unfinished.map((item) => [item.workItemId, item]))
   const shownRows = new Map(shown.unfinished.map((item) => [item.workItemId, item]))
   const nextIds = new Set(next.unfinished.map((item) => item.workItemId))
-  // A held row, and a row the edit left as shown, keep the decision of the stored form.
+  // A held row, and a row the edit left as shown, keep the decision of the stored form. A hidden
+  // row holds a decision unless it is left open (see `hasHiddenDecision`), including when a save
+  // response brings it back.
   const unfinished = next.unfinished.map((item) => {
     const shownRow = shownRows.get(item.workItemId)
     const storedRow = storedRows.get(item.workItemId)
-    if (!storedRow || !shownRow) return item
-    const held = !sameDecision(storedRow, shownRow)
-    return held || sameDecision(shownRow, item)
+    if (!storedRow) return item
+    const held = shownRow ? !sameDecision(storedRow, shownRow) : storedRow.disposition !== 'left-open'
+    return held || (shownRow && sameDecision(shownRow, item))
       ? { ...item, disposition: storedRow.disposition, destinationProjectId: storedRow.destinationProjectId }
       : item
   })

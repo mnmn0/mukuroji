@@ -32,14 +32,31 @@ export function useProjectClosureData(
   // succeeds, the same way as the Work Items below, so a transient failure after it does not show
   // the retrospective SWR kept from before; the cache is dropped too.
   const retrospectiveScope = `${teamId ?? ''}/${projectId}`
+  // Dropping the cache on a refusal clears the read's error too, so the last 401 is kept here for
+  // the session guard, which sends the caller to sign in again. A later successful read clears it.
+  const [unauthorizedError, setUnauthorizedError] = useState<unknown>()
+  /**
+   * Records a refused read: keeps a 401 for the session guard.
+   *
+   * @param error - Error of the refused read.
+   */
+  const noteRefusal = (error: unknown) => {
+    if (isUnauthorized(error)) setUnauthorizedError(error)
+  }
+  /** Clears the recorded 401 once a read succeeds. */
+  const noteSuccess = () => setUnauthorizedError(undefined)
   const [refusedRetrospectiveScope, setRefusedRetrospectiveScope] = useState<string>()
   const retrospective = useProjectRetrospective(accessToken, teamId, projectId, enabled, {
     onError: (error) => {
       if (!isAccessDenied(error)) return
+      noteRefusal(error)
       setRefusedRetrospectiveScope(retrospectiveScope)
       void retrospective.mutate(undefined, { revalidate: false })
     },
-    onSuccess: () => setRefusedRetrospectiveScope(undefined),
+    onSuccess: () => {
+      setRefusedRetrospectiveScope(undefined)
+      noteSuccess()
+    },
   })
   const retrospectiveDenied = refusedRetrospectiveScope === retrospectiveScope || isAccessDenied(retrospective.error)
   const { cache } = useSWRConfig()
@@ -49,11 +66,15 @@ export function useProjectClosureData(
     accessToken && teamId && enabled ? projectRaidLogKey(accessToken, teamId, projectId) : null,
     retrospectiveScope,
     async ([, token, currentTeamId, currentProjectId]) => await getProjectRaidLog(token, currentTeamId, currentProjectId),
+    noteRefusal,
+    noteSuccess,
   )
   const decisionLog = useRecordWithheldOnRefusal(
     accessToken && teamId && enabled ? projectDecisionLogKey(accessToken, teamId, projectId) : null,
     retrospectiveScope,
     async ([, token, currentTeamId, currentProjectId]) => await getProjectDecisionLog(token, currentTeamId, currentProjectId),
+    noteRefusal,
+    noteSuccess,
   )
   // The Work Items are read under a key of their own without keeping a previous key's data, so
   // the list always comes from the current session's read (or its error), never an earlier one.
@@ -73,10 +94,14 @@ export function useProjectClosureData(
       // here is the Project the read was for.
       onError: (error: unknown) => {
         if (!isAccessDenied(error)) return
+        noteRefusal(error)
         setRefusedProjectId(projectId)
         void workItems.mutate(undefined, { revalidate: false })
       },
-      onSuccess: () => setRefusedProjectId(undefined),
+      onSuccess: () => {
+        setRefusedProjectId(undefined)
+        noteSuccess()
+      },
     },
   )
 
@@ -155,7 +180,7 @@ export function useProjectClosureData(
     // Clearing the cache on a refusal also clears its error, so the recorded refusal settles too.
     workItemsSettled: teamWorkItems !== undefined || Boolean(workItems.error) || refused,
     /** Errors the session guard inspects. */
-    sessionErrors: [retrospective.error, workItems.error, raidLog.error, decisionLog.error],
+    sessionErrors: [retrospective.error, workItems.error, raidLog.error, decisionLog.error, unauthorizedError],
     /** Reads the records and Work Items again. */
     reloadRecords,
     /** Reads everything again. */
@@ -175,12 +200,16 @@ export function useProjectClosureData(
  * @param key - SWR key of the log, or null to skip reading.
  * @param scope - Team and Project the refusal is recorded for.
  * @param fetcher - Reads the log for the key.
+ * @param onRefusal - Called with the error of a refused read.
+ * @param onSuccess - Called after a successful read.
  * @returns The log while it may be shown, the last error, whether it is refused, and its reload.
  */
 function useRecordWithheldOnRefusal<Key extends readonly [string, string, string, string], Data>(
   key: Key | null,
   scope: string,
   fetcher: (key: Key) => Promise<Data>,
+  onRefusal: (error: unknown) => void,
+  onSuccess: () => void,
 ) {
   const [refusedScope, setRefusedScope] = useState<string>()
   const read = useSWR(key, fetcher, {
@@ -188,10 +217,14 @@ function useRecordWithheldOnRefusal<Key extends readonly [string, string, string
     // SWR calls these only while the key they answer is still the current one.
     onError: (error: unknown) => {
       if (!isAccessDenied(error)) return
+      onRefusal(error)
       setRefusedScope(scope)
       void read.mutate(undefined, { revalidate: false })
     },
-    onSuccess: () => setRefusedScope(undefined),
+    onSuccess: () => {
+      setRefusedScope(undefined)
+      onSuccess()
+    },
   })
   const refused = refusedScope === scope || isAccessDenied(read.error)
   return {
@@ -215,4 +248,14 @@ function useRecordWithheldOnRefusal<Key extends readonly [string, string, string
 function isAccessDenied(error: unknown): boolean {
   if (typeof error !== 'object' || error === null || !('status' in error)) return false
   return error.status === 401 || error.status === 403 || error.status === 404
+}
+
+/**
+ * Tells whether a read failed because the session is no longer signed in.
+ *
+ * @param error - Error of the last read, if any.
+ * @returns Whether the error carries status 401.
+ */
+function isUnauthorized(error: unknown): boolean {
+  return typeof error === 'object' && error !== null && 'status' in error && error.status === 401
 }

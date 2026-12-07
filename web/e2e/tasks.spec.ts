@@ -9502,6 +9502,29 @@ test.describe('authenticated task page', () => {
     await expect(page.getByTestId('project-closure-lesson')).toHaveCount(1)
   })
 
+  test('Issue #873: 終結画面の読み込みで session が切れていたらログインへ移る', async ({ page }) => {
+    await page.route(/.*\/api\/teams\/core-team\/projects\/refero\/charter$/, async (route) => {
+      await route.fulfill({
+        json: { teamId: 'core-team', projectId: 'refero', lifecycleState: 'active', charter: { tags: [], repositoryUrls: [] }, revision: 1 },
+      })
+    })
+    await page.route(/.*\/api\/teams\/core-team\/projects\/refero\/retrospective$/, async (route) => {
+      await route.fulfill({ json: { teamId: 'core-team', projectId: 'refero', retrospective: null, viewer: { canEdit: true } } })
+    })
+    // The Work Items read finds the session expired. The screen withholds the list, and the
+    // session guard still sees the 401 and asks the caller to sign in again.
+    await page.route(/.*\/api\/projects\/refero\/issues(?:\?.*)?$/, async (route) => {
+      if (route.request().method() !== 'GET') {
+        await route.fallback()
+        return
+      }
+      await route.fulfill({ status: 401, json: { code: 'Unauthorized', message: 'Unauthorized' } })
+    })
+
+    await page.goto('/projects/refero/closure?teamId=core-team')
+    await expect(page).toHaveURL(/\/login\?returnTo=/u)
+  })
+
   test('Issue #873: 終結画面でタグや ふりかえりの競合のあとに最新の内容を読み込み、入力を残したまま保存し直す', async ({ page }) => {
     let charterState = {
       teamId: 'core-team',
