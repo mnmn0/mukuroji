@@ -360,6 +360,22 @@ describe('ProjectOverviewView', () => {
     expect(html).not.toContain('Nothing stands out right now.')
   })
 
+  test('says which sources were not checked when reading them again would not help', () => {
+    const html = renderOverview({
+      agentRuns: undefined,
+      agentRunsError: 'denied',
+      raid: undefined,
+      raidError: 'denied',
+      workItemSummary: undefined,
+      workItemsError: 'limit',
+    })
+
+    expect(html).toContain('Your role cannot view the records')
+    expect(html).toContain('Your role cannot view agent runs')
+    expect(html).toContain('more Work Items than one read covers, so late and blocked work is unchecked')
+    expect(html).not.toContain('Nothing stands out right now.')
+  })
+
   test('shows the Agent Run read state in its own place', () => {
     const denied = renderOverview({ agentRuns: undefined, agentRunsError: 'denied', onRetryAgentRuns: () => undefined })
     const bounded = renderOverview({

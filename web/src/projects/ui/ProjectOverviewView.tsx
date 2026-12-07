@@ -243,12 +243,18 @@ export function ProjectOverviewView({
   if (isPortfolioError) {
     failedSources.push({ messageKey: 'projects.overview.problems.failed.portfolio', onRetry: onRetryPortfolio })
   }
+  // A denied read or a list over the read limit is unchecked too, but reading again does not help.
   if (workItemsError === 'load') {
     failedSources.push({ messageKey: 'projects.overview.problems.failed.workItems', onRetry: onRetryWorkItems })
+  } else if (workItemsError === 'limit') {
+    failedSources.push({ messageKey: 'projects.overview.problems.unchecked.workItemsLimit' })
   }
   if (raidError === 'load') failedSources.push({ messageKey: 'projects.overview.problems.failed.raid', onRetry: onRetryRaid })
+  else if (raidError === 'denied') failedSources.push({ messageKey: 'projects.overview.problems.unchecked.raidDenied' })
   if (showAgentRuns && agentRunsError === 'load') {
     failedSources.push({ messageKey: 'projects.overview.problems.failed.agentRuns', onRetry: onRetryAgentRuns })
+  } else if (showAgentRuns && agentRunsError === 'denied') {
+    failedSources.push({ messageKey: 'projects.overview.problems.unchecked.agentRunsDenied' })
   }
   const createProblemHref = (target: ProjectOverviewProblemTarget) =>
     target === 'factory' ? createTeamViewPath(team.id, 'factory') : createProjectTabPath(project.id, team.id, target)
