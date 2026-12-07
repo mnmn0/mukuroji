@@ -126,12 +126,21 @@ describe('createPortfolioDashboardModel', () => {
       reads: [{
         teamId: 'core',
         agentBoardFailed: false,
-        agentBoard: factoryBoardFixture,
+        agentBoard: {
+          ...factoryBoardFixture,
+          items: factoryBoardFixture.items.map((item) => ({
+            ...item,
+            workItem: { ...item.workItem, assignedProjectId: item.workItem.id === 'flaky-test' ? 'alpha' : 'elsewhere' },
+          })),
+        },
         error: Object.assign(new Error('x'), { status: 500 }),
       }],
     })
     expect(boardOnly.failedTeamNames).toEqual(['Core'])
-    expect(boardOnly.rows.every((row) => row.metrics === undefined && row.agentRuns !== undefined)).toBe(true)
+    const [alpha, beta] = boardOnly.rows
+    expect(alpha?.metrics).toBeUndefined()
+    expect(alpha?.agentRuns?.failed).toBe(1)
+    expect(beta?.agentRuns?.failed).toBe(0)
   })
 
   test('lists the directory Projects of Teams that were not read, as when the Workspace has too many Teams', () => {
