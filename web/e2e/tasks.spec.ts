@@ -13715,10 +13715,17 @@ test.describe('authenticated task page', () => {
     // Before any Team is chosen, Team links open the first Team of the fixture.
     await expect(page.getByTestId('help-screen-member-tasks')).toHaveAttribute('href', '/teams/core-team/tasks')
 
-    await page.goto('/teams/design-team/tasks')
+    // Choose the second Team in the sidebar's Team switcher, as a member would.
+    const teamSwitcher = homeSidebar.getByTitle('チームを切り替える')
+    await teamSwitcher.click()
+    await homeSidebar.getByRole('button', { name: 'デザインチーム' }).click()
+    await expect(page).toHaveURL('/teams/design-team/tasks')
     const sidebar = await expectWorkspaceRouteShell(page, 'タスク')
+    const designTeamLabel = await teamSwitcher.innerText()
     await sidebar.getByRole('button', { name: 'ヘルプ', exact: true }).click()
     await expect(page).toHaveURL('/help')
+    // The sidebar keeps showing the Team that Help's Team links open.
+    await expect(teamSwitcher).toHaveText(designTeamLabel)
     await expect(page.getByTestId('help-screen-member-tasks')).toHaveAttribute('href', '/teams/design-team/tasks')
     await expect(page.getByTestId('help-screen-pm-analytics')).toHaveAttribute('href', '/teams/design-team/analytics')
   })

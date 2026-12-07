@@ -380,6 +380,11 @@ export type SidebarProps = {
    */
   activeTeamId?: string
   /**
+   * 現在のチームが決まらない画面（ホームやヘルプなど）で、チーム切り替えに表示するチーム ID です。
+   * 未指定、または一覧にない場合は先頭のチームを表示します。
+   */
+  fallbackTeamId?: string
+  /**
    * 非制御時に初期選択するチーム ID です。
    */
   defaultActiveTeamId?: string
@@ -737,6 +742,7 @@ export function Sidebar({
   defaultActiveTeamViewId,
   activeTeamId: controlledActiveTeamId,
   defaultActiveTeamId,
+  fallbackTeamId,
   activeProjectId: controlledActiveProjectId,
   activeProjectTeamId: controlledActiveProjectTeamId,
   defaultActiveProjectId,
@@ -854,7 +860,9 @@ export function Sidebar({
     ? ensureIncludes(controlledExpandedTeamIds ?? uncontrolledExpandedTeamIds, projectTeamId)
     : controlledExpandedTeamIds ?? uncontrolledExpandedTeamIds
 
-  const currentTeam = teams.find((team) => team.id === activeTeamId) ?? teams[0]
+  const currentTeam = teams.find((team) => team.id === activeTeamId)
+    ?? teams.find((team) => team.id === fallbackTeamId)
+    ?? teams[0]
   const normalizedTeamSearchQuery = teamSearchQuery.trim().toLocaleLowerCase()
   const filteredTeams = normalizedTeamSearchQuery
     ? teams.filter((team) =>

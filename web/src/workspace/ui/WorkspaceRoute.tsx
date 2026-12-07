@@ -316,8 +316,8 @@ function WorkspaceRouteShell({
   ) ?? routeState.activeProjectTeamId
   const routeTeamId = metadata?.activeTeamId ?? activeProjectTeamId ?? undefined
   const [lastTeamId, setLastTeamId] = useState(routeTeamId)
-  // Remember the Team of the last Team or Project screen so screens without a Team, such as
-  // Help, open the Team the sidebar still shows as selected.
+  // Remember the Team of the last Team or Project screen. On screens without a Team, such as
+  // Help, the sidebar shows this Team and Help's Team links open it.
   if (routeTeamId !== undefined && routeTeamId !== lastTeamId) {
     setLastTeamId(routeTeamId)
   }
@@ -440,6 +440,7 @@ function WorkspaceRouteShell({
           autoSelectInitialProject={false}
           activeNavId={metadata?.activeNavId}
           activeTeamId={metadata?.activeTeamViewId ? activeTeam?.id : undefined}
+          fallbackTeamId={lastTeamId}
           activeTeamViewId={metadata?.activeTeamViewId}
           activeProjectId={metadata?.activeProjectId}
           activeProjectTeamId={metadata?.activeProjectId
