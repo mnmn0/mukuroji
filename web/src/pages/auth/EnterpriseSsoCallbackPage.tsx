@@ -27,7 +27,7 @@ export function EnterpriseSsoCallbackPage() {
   const navigate = useNavigate()
   const [searchParams] = useSearchParams()
   const [failed, setFailed] = useState(false)
-  const [retryReturnTo, setRetryReturnTo] = useState('/dashboard')
+  const [retryReturnTo, setRetryReturnTo] = useState('/home')
   const startedRef = useRef(false)
   const [mutationRequestRunner] = useState(() =>
     createMutationRequestRunner(),
