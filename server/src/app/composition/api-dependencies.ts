@@ -2100,12 +2100,28 @@ export function createProductionAppDependencies(
 }
 
 /**
+ * Builds the provider gateway of the test dependency graph.
+ *
+ * Tests never call an AI provider, even when the shell exports AI settings for local use, and
+ * this composition file must not link the provider SDKs that worker bundles leave out.
+ *
+ * @returns Gateway that rejects every generation.
+ */
+const createUnavailableTestAiModelGateway: ProductionAiModelGatewayFactory = () => ({
+  generate: async () => {
+    throw new Error('AI providers are not available in the test dependency graph.')
+  },
+})
+
+/**
  * Creates an isolated dependency graph for server tests.
  *
  * @returns Test dependencies with in-memory Planning and Analytics adapters.
  */
 export function createTestAppDependencies(): AppDependencies {
-  const production = createProductionAppDependencies()
+  const production = createProductionAppDependencies({
+    createAiModelGateway: createUnavailableTestAiModelGateway,
+  })
   const requestIntake = new Proxy(production.workItems.requestIntake, {
     get(target, property, receiver) {
       if (property === 'listCurrentPublishedFormVersions') {

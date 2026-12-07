@@ -9,6 +9,7 @@ import {
 import { ProjectDataError } from '../../modules/directory'
 import {
   createProductionAiAssistanceDependencies,
+  createTestAppDependencies,
   createTriageActionReferenceValidator,
   createTriageAdmissionValidator,
   createTriageConfigurationReferenceValidator,
@@ -106,6 +107,18 @@ test('configured AI fails closed in a runtime built without a provider gateway',
     const dependencies = createProductionAiAssistanceDependencies(TEST_AUDIT_EVENTS)
     expect(() => dependencies.getAiAssistanceAvailableModels?.())
       .toThrow('AI assistance is configured, but this runtime was built without a provider gateway.')
+  } finally {
+    if (originalModel === undefined) delete Bun.env.AI_ASSISTANCE_DEFAULT_MODEL_ID
+    else Bun.env.AI_ASSISTANCE_DEFAULT_MODEL_ID = originalModel
+  }
+})
+
+test('the test dependency graph builds and lists models when the shell exports AI settings', async () => {
+  const originalModel = Bun.env.AI_ASSISTANCE_DEFAULT_MODEL_ID
+  Bun.env.AI_ASSISTANCE_DEFAULT_MODEL_ID = 'jp.anthropic.claude-sonnet-4-6'
+  try {
+    const dependencies = createTestAppDependencies()
+    expect(() => dependencies.aiAssistance.getAiAssistanceAvailableModels?.()).not.toThrow()
   } finally {
     if (originalModel === undefined) delete Bun.env.AI_ASSISTANCE_DEFAULT_MODEL_ID
     else Bun.env.AI_ASSISTANCE_DEFAULT_MODEL_ID = originalModel
