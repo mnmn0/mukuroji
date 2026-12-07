@@ -1,13 +1,25 @@
 import { PORTFOLIO_WORKSPACE_TEAM_LIMIT } from '@mukuroji/contracts'
 import useSWR from 'swr'
 import { getTeamAgentRunBoard } from '../../../work-items/api/agentRuns'
-import { getWorkspaceWorkload } from '../../../workload/api/workspaceWorkload'
-import { getTeamPortfolio, getTeamPortfolioSnapshot } from '../api/portfolio'
+import { getTeamPortfolio } from '../api/portfolio'
 import type {
   PortfolioDashboardReads,
   TeamPortfolioRead,
-  TeamPortfolioSnapshotRead,
 } from '../model/portfolioDashboard'
+
+/** First element of every portfolio list cache key. */
+const portfolioDashboardKeyPrefix = 'portfolio-dashboard'
+
+/**
+ * Tells whether an SWR key belongs to a portfolio list read, so a mutation that adds or removes
+ * Projects can read the list again.
+ *
+ * @param key - SWR cache key.
+ * @returns Whether the key is a portfolio list read.
+ */
+export function isPortfolioDashboardKey(key: unknown): boolean {
+  return Array.isArray(key) && key[0] === portfolioDashboardKeyPrefix
+}
 
 /** Team reads in flight at once. */
 const TEAM_READ_CONCURRENCY = 6
@@ -47,7 +59,7 @@ export function usePortfolioDashboard(
   includeAgentRuns: boolean,
 ) {
   return useSWR(
-    accessToken ? ['portfolio-dashboard', accessToken, teamIds.join('\n'), timeZone, includeAgentRuns] as const : null,
+    accessToken ? [portfolioDashboardKeyPrefix, accessToken, teamIds.join('\n'), timeZone, includeAgentRuns] as const : null,
     async ([, token]): Promise<PortfolioDashboardReads> => {
       if (teamIds.length > PORTFOLIO_WORKSPACE_TEAM_LIMIT) return { tooManyTeams: true, teams: [] }
       const teams = await mapWithConcurrency(teamIds, async (teamId): Promise<TeamPortfolioRead> => {
@@ -73,79 +85,6 @@ export function usePortfolioDashboard(
       })
       return { tooManyTeams: false, teams }
     },
-    { revalidateOnFocus: false, shouldRetryOnError: false },
-  )
-}
-
-/** First element of the cache key of the saved snapshot reads. */
-const PORTFOLIO_SNAPSHOTS_KEY = 'portfolio-snapshots'
-
-/**
- * Tells whether an SWR cache key reads the saved snapshots of a month, whichever selection
- * the page shows now.
- *
- * @param key - SWR cache key.
- * @param month - Month as `YYYY-MM`.
- * @returns Whether the key reads that month's snapshots.
- */
-export function isPortfolioSnapshotsKeyOfMonth(key: unknown, month: string): boolean {
-  return Array.isArray(key) && key[0] === PORTFOLIO_SNAPSHOTS_KEY && key[3] === month
-}
-
-/**
- * Reads every Team's saved snapshot of one month.
- *
- * @param accessToken - Session access token; reading is skipped without it.
- * @param teamIds - Teams to read.
- * @param month - Month as `YYYY-MM`; reading is skipped without it.
- * @returns SWR state of the reads.
- */
-export function usePortfolioSnapshots(
-  accessToken: string | undefined,
-  teamIds: readonly string[],
-  month: string | undefined,
-) {
-  return useSWR(
-    accessToken && month && teamIds.length <= PORTFOLIO_WORKSPACE_TEAM_LIMIT
-      ? [PORTFOLIO_SNAPSHOTS_KEY, accessToken, teamIds.join('\n'), month] as const
-      : null,
-    async ([, token, , currentMonth]): Promise<TeamPortfolioSnapshotRead[]> =>
-      await mapWithConcurrency(teamIds, async (teamId) => {
-        try {
-          const { snapshot } = await getTeamPortfolioSnapshot(token, teamId, currentMonth)
-          return { teamId, snapshot, failed: false }
-        } catch (error) {
-          return { teamId, failed: true, error }
-        }
-      }),
-    { revalidateOnFocus: false, shouldRetryOnError: false },
-  )
-}
-
-/**
- * Returns the first and last day of a month.
- *
- * @param month - Month as `YYYY-MM`.
- * @returns Inclusive dates as `YYYY-MM-DD`.
- */
-function monthRange(month: string) {
-  const [year, monthNumber] = month.split('-').map(Number)
-  const lastDay = new Date(Date.UTC(year ?? 1970, monthNumber ?? 1, 0)).getUTCDate()
-  return { fromDate: `${month}-01`, toDate: `${month}-${String(lastDay).padStart(2, '0')}` }
-}
-
-/**
- * Reads the Workspace workload of one month at month granularity, for the utilization column.
- *
- * @param accessToken - Session access token; reading is skipped without it.
- * @param month - Month as `YYYY-MM`.
- * @returns SWR state of the read.
- */
-export function usePortfolioWorkload(accessToken: string | undefined, month: string) {
-  return useSWR(
-    accessToken ? ['portfolio-workload', accessToken, month] as const : null,
-    async ([, token, currentMonth]) =>
-      await getWorkspaceWorkload(token, { ...monthRange(currentMonth), granularity: 'month' }),
     { revalidateOnFocus: false, shouldRetryOnError: false },
   )
 }

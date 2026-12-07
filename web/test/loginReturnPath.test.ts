@@ -46,14 +46,14 @@ describe('resolveSafeLoginReturnPath', () => {
   })
 
   test('rejects external, protocol-relative, and unrelated paths', () => {
-    expect(resolveSafeLoginReturnPath('https://attacker.example/request/token')).toBe('/dashboard')
-    expect(resolveSafeLoginReturnPath('//attacker.example/request/token')).toBe('/dashboard')
-    expect(resolveSafeLoginReturnPath('/auth/sso/callback?code=secret')).toBe('/dashboard')
-    expect(resolveSafeLoginReturnPath('/request\\attacker.example/token')).toBe('/dashboard')
+    expect(resolveSafeLoginReturnPath('https://attacker.example/request/token')).toBe('/home')
+    expect(resolveSafeLoginReturnPath('//attacker.example/request/token')).toBe('/home')
+    expect(resolveSafeLoginReturnPath('/auth/sso/callback?code=secret')).toBe('/home')
+    expect(resolveSafeLoginReturnPath('/request\\attacker.example/token')).toBe('/home')
   })
 
-  test('uses the dashboard when no return path was provided', () => {
-    expect(resolveSafeLoginReturnPath(null)).toBe('/dashboard')
+  test('uses home when no return path was provided', () => {
+    expect(resolveSafeLoginReturnPath(null)).toBe('/home')
   })
 })
 
