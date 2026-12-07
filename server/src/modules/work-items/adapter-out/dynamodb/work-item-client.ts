@@ -2883,7 +2883,7 @@ export class DynamoDbTeamIssuesClient {
           sourceRequestIssueId,
         )
         if (existingSourceIssue?.sourceRequestId === sourceRequestId) {
-          return { issue: toTeamIssueResponseItem(existingSourceIssue) } satisfies CreateTeamIssueResponse
+          return { issue: toTeamIssueResponseItem(existingSourceIssue), idempotentReplay: true } satisfies CreateTeamIssueResult
         }
       }
 
@@ -3152,7 +3152,7 @@ export class DynamoDbTeamIssuesClient {
             createResourceId(`request-${sourceRequestId}`),
           )
           if (existingSourceIssue?.sourceRequestId === sourceRequestId) {
-            return { issue: toTeamIssueResponseItem(existingSourceIssue) } satisfies CreateTeamIssueResponse
+            return { issue: toTeamIssueResponseItem(existingSourceIssue), idempotentReplay: true } satisfies CreateTeamIssueResult
           }
         }
         if (idempotencyResourceId) {
@@ -3179,7 +3179,7 @@ export class DynamoDbTeamIssuesClient {
             workflowSchemaVersion,
             workflowStatusId,
           })) {
-            return { issue: existing.issue } satisfies CreateTeamIssueResponse
+            return { issue: existing.issue, idempotentReplay: true } satisfies CreateTeamIssueResult
           }
         }
         throw createProjectDataConflictError()

@@ -997,12 +997,15 @@ async function createCanonicalPublicWorkItem(
       body: { teamId, ...input },
     }),
   )
-  await projectWorkItemSearchDocumentBestEffort(
-    principal.directoryId,
-    response.issue,
-    'Public Work Item creation',
-    [],
-  )
+  // A returned stored row keeps the relations its search document already holds.
+  if (!response.idempotentReplay) {
+    await projectWorkItemSearchDocumentBestEffort(
+      principal.directoryId,
+      response.issue,
+      'Public Work Item creation',
+      [],
+    )
+  }
   return response.issue
 }
 

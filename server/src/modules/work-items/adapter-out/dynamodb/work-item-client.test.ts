@@ -1937,7 +1937,7 @@ test('DynamoDB idempotent Work Item create replays when only assignment IDs and 
     'demo@example.com',
   )
 
-  expect(replay).toEqual(created)
+  expect(replay).toEqual({ ...created, idempotentReplay: true })
 })
 
 test('DynamoDB idempotent Work Item create conflicts when the contributor list differs', async () => {
@@ -1987,7 +1987,7 @@ test('DynamoDB idempotent Work Item create compares acceptance criteria by text 
     body([{ id: 'b'.repeat(32), text: 'Tests pass', satisfied: false }]),
     'demo@example.com',
   )
-  expect(replay).toEqual(created)
+  expect(replay).toEqual({ ...created, idempotentReplay: true })
   await expect(client.createTeamIssue(
     'workspace-1',
     'core-team',
@@ -2016,7 +2016,7 @@ test('DynamoDB idempotent Work Item create replays a shared-calendar schedule af
   // The retry resolves the shared calendar again after a day off was added to it (ADR 0058).
   const replay = await client.createTeamIssue('workspace-1', 'core-team', body(['2026-08-10']), 'demo@example.com')
 
-  expect(replay).toEqual(created)
+  expect(replay).toEqual({ ...created, idempotentReplay: true })
   await expect(client.createTeamIssue(
     'workspace-1',
     'core-team',
@@ -2056,7 +2056,7 @@ test('DynamoDB idempotent Work Item create replays a shared date range whose end
     'demo@example.com',
   )
 
-  expect(replay).toEqual(created)
+  expect(replay).toEqual({ ...created, idempotentReplay: true })
   await expect(client.createTeamIssue(
     'workspace-1',
     'core-team',

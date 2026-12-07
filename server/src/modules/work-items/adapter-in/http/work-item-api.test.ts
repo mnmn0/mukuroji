@@ -2209,10 +2209,20 @@ test('returns a replayed Team-level Work Item in a Team without Projects', async
 test('does not return a replayed Work Item that has moved to a Project the member cannot read', async () => {
   configureFakeProjectClients(true, {
     projectAccesses: [{ projectId: 'refero', role: 'member', teamId: 'core-team' }],
-    issueCreateHook(input) {
-      // The replay returns the stored row, which another member moved since it was created.
-      input.assignedProjectId = 'confidential-project'
-    },
+  })
+  // The early lookup misses; the adapter's create then returns the row a concurrent same-key
+  // send stored, which another member has since moved to a Project this member cannot read.
+  const base = getTestAppDependencies().workItems.teamIssues
+  const createCalls: string[] = []
+  setTestAppDependencies({
+    teamIssues: createTeamIssuesFake({
+      ...base,
+      async createTeamIssue(directoryId, teamId, input, actorUserId) {
+        createCalls.push(teamId)
+        const stored = await base.createTeamIssue(directoryId, teamId, input, actorUserId)
+        return { issue: { ...stored.issue, assignedProjectId: 'confidential-project' }, idempotentReplay: true }
+      },
+    }),
   })
 
   const response = await app.request('/api/teams/core-team/issues', {
@@ -2232,8 +2242,61 @@ test('does not return a replayed Work Item that has moved to a Project the membe
     }),
   })
 
+  expect(createCalls).toEqual(['core-team'])
   expect(response.status).toBe(403)
   expect(await response.json()).toEqual({ message: 'Project access is denied.' })
+})
+
+test('rejects a keyed Work Item create whose schedule is nested too deeply with 400', async () => {
+  const calls = configureFakeProjectClients(true)
+  let nested: unknown = 'leaf'
+  for (let depth = 0; depth < 5_000; depth += 1) nested = { nested }
+
+  const response = await app.request('/api/teams/core-team/issues', {
+    method: 'POST',
+    headers: {
+      Authorization: 'Bearer test-token',
+      'Content-Type': 'application/json',
+      'Idempotency-Key': 'deep-key',
+    },
+    body: JSON.stringify({
+      assigneeUserId: 'sato@example.com',
+      priority: 'medium',
+      schedule: { ...createDefaultDueDateWorkItemSchedule('2026-06-20'), extra: nested },
+      title: 'Deep schedule',
+      workflowStatusId: 'todo',
+    }),
+  })
+
+  expect(response.status).toBe(400)
+  expect(await response.json()).toEqual({ message: 'Work Item body is nested too deeply.' })
+  expect(calls.issueCreates).toEqual([])
+})
+
+test('rejects a keyed Work Item create whose other fields are nested too deeply', async () => {
+  const calls = configureFakeProjectClients(true)
+  let nested: unknown = 'leaf'
+  for (let depth = 0; depth < 5_000; depth += 1) nested = [nested]
+
+  const response = await app.request('/api/teams/core-team/issues', {
+    method: 'POST',
+    headers: {
+      Authorization: 'Bearer test-token',
+      'Content-Type': 'application/json',
+      'Idempotency-Key': 'deep-key',
+    },
+    body: JSON.stringify({
+      assigneeUserId: 'sato@example.com',
+      customFieldValues: { deep: nested },
+      priority: 'medium',
+      schedule: createDefaultDueDateWorkItemSchedule('2026-06-20'),
+      title: 'Deep labels',
+      workflowStatusId: 'todo',
+    }),
+  })
+
+  expect(response.status).toBe(400)
+  expect(calls.issueCreates).toEqual([])
 })
 
 test('rejects non-object Work Item create bodies before reading schedule fields', async () => {

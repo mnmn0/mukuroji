@@ -5018,12 +5018,16 @@ export function registerWorkItemsRoutes(routeApp: Hono): void {
         requireAssignedProjectPermission(principal, context, created.issue.assignedProjectId, 'viewer')
       }
       const response = await hydrateCreateTeamIssueResponse(created, principal.directoryId)
-      await projectWorkItemSearchDocumentBestEffort(
-        principal.directoryId,
-        response.issue,
-        'Work Item creation',
-        [],
-      )
+      // Only a Work Item this request stored is projected with no relations; a returned stored
+      // row may have gained relations whose search document must stay as it is.
+      if (!created.idempotentReplay) {
+        await projectWorkItemSearchDocumentBestEffort(
+          principal.directoryId,
+          response.issue,
+          'Work Item creation',
+          [],
+        )
+      }
       return c.json(response, 201)
     } catch (error) {
       return toWorkItemConfigurationErrorResponse(c, error)
@@ -6457,6 +6461,22 @@ async function requireCreatedWorkItemReadable(
   }
 }
 
+/** Deepest nesting a Work Item create body may have; real bodies stay far below it. */
+const MAX_WEB_WORK_ITEM_CREATE_DEPTH = 32
+
+/**
+ * Checks whether a create body nests deeper than the request digest walks.
+ *
+ * @param value - Part of the untrusted create body.
+ * @param depth - Nesting depth of `value`.
+ * @returns True when some array or object lies deeper than the limit.
+ */
+function exceedsWebWorkItemCreateDepth(value: unknown, depth: number): boolean {
+  if (typeof value !== 'object' || value === null) return false
+  if (depth >= MAX_WEB_WORK_ITEM_CREATE_DEPTH) return true
+  return Object.values(value).some((entry) => exceedsWebWorkItemCreateDepth(entry, depth + 1))
+}
+
 /**
  * Derives the Work Item ID and request digest of a create retried with the same Idempotency-Key.
  *
@@ -6478,6 +6498,11 @@ function createWebWorkItemCreateIdentity(
   input: unknown,
 ): WebWorkItemCreateIdentity | undefined {
   if (!idempotencyKey) return undefined
+  // The digest walks the body recursively, so a body no valid create nests this deeply is
+  // rejected with 400 before it can exhaust the stack.
+  if (exceedsWebWorkItemCreateDepth(input, 0)) {
+    throw new ProjectDataError(400, 'InvalidProjectWrite', 'Work Item body is nested too deeply.')
+  }
   const requestIdentity = `web-work-item-v1\n${workspaceId}\n${actorUserId}\n${idempotencyKey}\n${teamId}`
   const identityDigest = createHash('sha256').update(requestIdentity).digest('hex')
   const requestDigest = createHash('sha256')

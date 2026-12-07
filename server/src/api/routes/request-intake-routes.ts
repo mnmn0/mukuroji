@@ -1271,12 +1271,15 @@ async function acceptTriageEntryAsNewWorkItem(
       transactItems: acceptance.transactItems,
     },
   )
-  await projectWorkItemSearchDocumentBestEffort(
-    request.workspaceId,
-    created.issue,
-    'Triage acceptance',
-    [],
-  )
+  // A returned stored row keeps the relations its search document already holds.
+  if (!created.idempotentReplay) {
+    await projectWorkItemSearchDocumentBestEffort(
+      request.workspaceId,
+      created.issue,
+      'Triage acceptance',
+      [],
+    )
+  }
   return { entry: acceptance.entry, replayed: false }
 }
 
