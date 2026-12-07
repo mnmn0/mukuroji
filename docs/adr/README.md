@@ -156,3 +156,4 @@
 | [0133](0133-project-decision-candidates.md) | プロジェクトの決定の候補は、Slack と GitHub の写しから読むたびに選び、見送りは Project ごとの 1 行に残す | 提案 |
 | [0134](0134-time-entry-candidates-and-personal-week.md) | 工数の候補は本人の監査ログから毎回計算して保存せず、個人の「工数と週報」で Team をまたいで確定・提出する | 提案 |
 | [0135](0135-calendar-time-off-replaces-approval.md) | 休暇は申請・承認をやめ、メンバーのカレンダーから読み取ってメンバー単位に持つ | 提案 |
+| [0142](0142-web-work-item-create-idempotency.md) | Web の Work Item 作成を Idempotency-Key で決まる ID で冪等にし、リプレイは今の閲覧権限で返す | 提案 |
