@@ -10287,6 +10287,28 @@ test.describe('authenticated task page', () => {
     await expect(toolbar.getByLabel('項目')).toHaveValue('priority')
   })
 
+  test('Work Item のページのコマンドは、一覧で選んだ項目ではなく開いている項目に効く', async ({ page }) => {
+    const watchedIssueIds: string[] = []
+    page.on('request', (request) => {
+      const match = /\/api\/teams\/core-team\/issues\/([^/]+)\/watch$/u.exec(request.url())
+      if (match?.[1] && request.method() !== 'GET') watchedIssueIds.push(match[1])
+    })
+    await page.goto('/teams/core-team/issues')
+    await page.getByRole('checkbox', { name: 'SEO キーワードリサーチ' }).check()
+    await page.getByTestId('issue-row-wireframe').click()
+    await expect(page).toHaveURL(/issueId=wireframe/)
+    await expect(page.getByRole('heading', { level: 1 })).toHaveText(/ワイヤーフレーム/u)
+
+    await page.keyboard.press('ControlOrMeta+K')
+    const commandMenu = page.getByRole('dialog', { name: 'Workspace command menu' })
+    await commandMenu.getByRole('combobox').fill('ウォッチを切り替え')
+    await commandMenu.getByRole('option', { name: /Work Item のウォッチを切り替え/u }).click()
+
+    // The checked list row stays hidden under the page, so the command must not reach it.
+    await expect.poll(() => watchedIssueIds).toEqual(['wireframe'])
+    await expect(page).toHaveURL(/issueId=wireframe/)
+  })
+
   test('スマホ幅の Work Item ページは前の保存エラーではなく今回の保存エラーの部分を開く', async ({ page }) => {
     await page.setViewportSize({ width: 390, height: 844 })
     await page.goto('/teams/core-team/issues?issueId=wireframe')
@@ -10386,6 +10408,31 @@ test.describe('authenticated task page', () => {
     await expect(views.getByRole('button', { name: '時系列' })).toHaveAttribute('aria-pressed', 'true')
     await page.getByRole('button', { name: '変更を保存' }).click()
 
+    await expect(views.getByRole('button', { name: '条件' })).toHaveAttribute('aria-pressed', 'true')
+  })
+
+  test('スマホ幅の Work Item ページは詳細を読めなくても、完了 Gate に止められた保存で条件を開く', async ({ page }) => {
+    await page.route(/\/api\/teams\/core-team\/issues\/wireframe$/u, async (route) => {
+      if (route.request().method() === 'GET') {
+        await route.fulfill({ status: 503, json: { message: 'Detail is unavailable.' } })
+        return
+      }
+      if (route.request().method() !== 'PATCH') {
+        await route.fallback()
+        return
+      }
+      await route.fulfill({
+        status: 409,
+        json: { code: 'WorkItemCompletionGateNotSatisfied', message: 'Completion gate is not satisfied.' },
+      })
+    })
+    await page.setViewportSize({ width: 390, height: 844 })
+    await page.goto('/teams/core-team/issues?issueId=wireframe')
+    const views = page.getByRole('group', { name: '表示する内容' })
+    await expect(views.getByRole('button', { name: '時系列' })).toHaveAttribute('aria-pressed', 'true')
+    await page.getByRole('button', { name: '変更を保存' }).click()
+
+    // The detail read failure stays on the page, and the save rejection still opens the criteria.
     await expect(views.getByRole('button', { name: '条件' })).toHaveAttribute('aria-pressed', 'true')
   })
 

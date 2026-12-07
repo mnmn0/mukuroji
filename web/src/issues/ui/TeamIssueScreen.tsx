@@ -723,9 +723,20 @@ export function TeamIssueScreen({
     ),
     [visibleIssueActionTargets],
   )
-  const teamActionSelection = useMemo(
-    () => createTaskViewActionSelection(taskViewSelection, visibleIssueActionTargets),
-    [taskViewSelection, visibleIssueActionTargets],
+  const shownPageIssueTarget = useMemo(
+    () => isWorkItemPage && selectedIssue
+      ? { expectedRevision: selectedIssue.revision, teamId: selectedIssue.teamId, workItemId: selectedIssue.id }
+      : undefined,
+    [isWorkItemPage, selectedIssue],
+  )
+  // The hidden list keeps its selection for the way back, but commands on a page act on the shown Work Item only.
+  const teamActionSelection = useMemo<WorkItemActionSelection>(
+    () => isWorkItemPage
+      ? shownPageIssueTarget
+        ? { anchorTarget: shownPageIssueTarget, focusedTarget: shownPageIssueTarget, mode: 'single', targets: [shownPageIssueTarget] }
+        : { mode: 'none', targets: [] }
+      : createTaskViewActionSelection(taskViewSelection, visibleIssueActionTargets),
+    [isWorkItemPage, shownPageIssueTarget, taskViewSelection, visibleIssueActionTargets],
   )
   useEffect(() => {
     const pendingContext = taskActionCompletion.current()
@@ -1738,7 +1749,7 @@ export function TeamIssueScreen({
       configuration={configuration}
       currentWorkspaceMemberKey={currentWorkspaceMemberKey}
       detailErrorMessage={detailErrorMessage ?? detailErrorMessageLocal}
-      detailErrorReveal={detailErrorMessage ? undefined : detailErrorRevealLocal}
+      detailErrorReveal={detailErrorRevealLocal}
       externalLinksAccessToken={externalLinksAccessToken}
       focusedCommentId={focusedCommentId}
       focusedRootCommentId={focusedRootCommentId}
