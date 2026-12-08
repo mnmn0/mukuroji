@@ -159,7 +159,7 @@ export const appRoutes: RouteObject[] = [
                   },
                   {
                     path: '/request-forms',
-                    lazy: lazyPage(async () => (await import('../requests/RequestFormsPage')).RequestFormsPage),
+                    lazy: lazyPage(async () => (await import('../pages/workspace/RequestFormsPage')).RequestFormsPage),
                   },
                   {
                     path: '/my-requests',

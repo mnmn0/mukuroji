@@ -101,6 +101,8 @@ export function TeamTriagePage() {
   const isFormSubmissionLoading = formSubmissionQuery.isLoading
   const retryFormSubmission = formSubmissionQuery.mutate
   const accessToken = workspace.accessToken
+  const resolveSessionErrors = workspace.resolveSessionErrors
+  const onSessionErrorAction = workspace.onSessionErrorAction
   const formThread = useMemo<TriageFormThreadState | undefined>(() => {
     if (!formEntryId || !accessToken || !teamId) return undefined
     if (formSubmissionError) {
@@ -116,7 +118,13 @@ export function TeamTriagePage() {
       formDefaultLocale: formSubmission.formDefaultLocale,
       messages: formSubmission.messages,
       onOpenAttachment: async (attachmentId) => {
-        openInNewTab(await createFormAttachmentUrl(attachmentId))
+        try {
+          openInNewTab(await createFormAttachmentUrl(attachmentId))
+        } catch (error) {
+          const action = resolveSessionErrors([error])
+          if (action) onSessionErrorAction(action)
+          throw error
+        }
       },
     }
   }, [
@@ -127,6 +135,8 @@ export function TeamTriagePage() {
     formSubmissionError,
     formSubmissionId,
     isFormSubmissionLoading,
+    onSessionErrorAction,
+    resolveSessionErrors,
     retryFormSubmission,
     teamId,
   ])
@@ -221,6 +231,7 @@ export function TeamTriagePage() {
       sessionErrors={[
         queue.error,
         detail.error,
+        formSubmissionError,
         settings.error,
         workItemConfigurationQuery.error,
         workspaceAccessError,

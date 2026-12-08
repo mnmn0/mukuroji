@@ -1,31 +1,31 @@
 import type { RequestForm } from '@mukuroji/contracts'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useLocation, useNavigate, useSearchParams } from 'react-router'
-import { createMutationRequestRunner } from '../shared/api/mutationHeaders'
-import { canManageWorkspaceStructure } from '../auth/api'
-import { useCurrentUser } from '../auth/queries/useCurrentUser'
-import { resolveEnterpriseSessionErrorsAction } from '../auth/enterpriseSessionErrors'
-import { clearAuthSession, getAuthSession } from '../auth/session'
+import { createMutationRequestRunner } from '../../shared/api/mutationHeaders'
+import { canManageWorkspaceStructure } from '../../auth/api'
+import { useCurrentUser } from '../../auth/queries/useCurrentUser'
+import { resolveEnterpriseSessionErrorsAction } from '../../auth/enterpriseSessionErrors'
+import { clearAuthSession, getAuthSession } from '../../auth/session'
 import {
   createTranslator,
   getInitialLocale,
   type Locale,
-} from '../shared/i18n/i18n'
-import { type ProjectDirectoryTeam } from '../projects/api'
-import { useProjectDirectory } from '../projects/queries/useProjectDirectory'
-import { useTeamWorkItemConfigurations } from '../work-items/queries/useWorkItemConfigurations'
+} from '../../shared/i18n/i18n'
+import { type ProjectDirectoryTeam } from '../../projects/api'
+import { useProjectDirectory } from '../../projects/queries/useProjectDirectory'
+import { useTeamWorkItemConfigurations } from '../../work-items/queries/useWorkItemConfigurations'
 import {
   createRequestForm,
   publishRequestForm,
   updateRequestForm,
-} from './api'
+} from '../../requests/api'
 import {
   useRequestForm,
   useRequestFormManagementScopes,
   useRequestForms,
-} from './queries/useRequestIntakeQueries'
-import { getRequestFormEditorInstanceKey } from './model/editorState'
-import { RequestFormBuilder } from './ui/RequestFormBuilder'
+} from '../../requests/queries/useRequestIntakeQueries'
+import { getRequestFormEditorInstanceKey } from '../../requests/model/editorState'
+import { RequestFormBuilder } from '../../requests/ui/RequestFormBuilder'
 import {
   createEmptyRequestFormDraftForScope,
   createRequestFormInput,
@@ -33,7 +33,7 @@ import {
   persistAndPublishRequestForm,
   updateRequestFormInput,
   type RequestFormDraftModel,
-} from './model/requestForm'
+} from '../../requests/model/requestForm'
 
 const emptyTeams: ProjectDirectoryTeam[] = []
 const emptyForms: RequestForm[] = []
@@ -67,6 +67,7 @@ export function RequestFormsPage() {
     data: teams = emptyTeams,
     error: projectDirectoryError,
     isLoading: isProjectDirectoryLoading,
+    mutate: mutateProjectDirectory,
   } = useProjectDirectory({
     accessToken,
     dedupingInterval: apiSWRConfig.dedupingInterval,
@@ -92,6 +93,10 @@ export function RequestFormsPage() {
     [canManageWorkspaceForms, managementScopes, teams],
   )
   const canManageForms = canManageWorkspaceForms || formTeams.length > 0
+  // A failed directory or scope read is not proof of missing permission: show the error and a retry instead.
+  const isPermissionUnknown = !canManageForms && Boolean(
+    projectDirectoryError || (!isWorkspaceStructureManager && managementScopesError),
+  )
   const {
     data: forms = emptyForms,
     error: formsError,
@@ -189,8 +194,19 @@ export function RequestFormsPage() {
               </button>
             </div>
           ) : null}
+          {projectDirectoryError ? (
+            <div
+              className="mb-5 flex flex-wrap items-center gap-3 rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm font-semibold text-fg-red-700"
+              role="alert"
+            >
+              <span>{t('requests.forms.teamsLoadError')}</span>
+              <button className="workbench-button-secondary min-h-11 px-3" type="button" onClick={() => void mutateProjectDirectory()}>
+                {t('requests.forms.scopeRetry')}
+              </button>
+            </div>
+          ) : null}
 
-          {!canManageForms ? (
+          {isPermissionUnknown ? null : !canManageForms ? (
             <div className="workbench-panel grid min-h-64 place-items-center p-8 text-sm font-semibold text-[var(--workbench-muted)]">
               {t('requests.forms.noPermission')}
             </div>

@@ -20,6 +20,7 @@ export const requestsMessages = {
   'requests.detail.attachmentError': '添付を開けませんでした。',
   'requests.forms.scopeLoadError': 'Team の依頼フォームを管理できるかどうかを読み込めませんでした。',
   'requests.forms.scopeRetry': '再読み込み',
+  'requests.forms.teamsLoadError': 'Team を読み込めませんでした。再読み込みすると、管理できる依頼フォームを表示します。',
   'requests.forms.title': '依頼フォーム',
   'requests.forms.new': '新しいフォーム',
   'requests.forms.noPermission': '依頼フォームを管理する権限がありません。届いた依頼は各チームの受付で確認します。',

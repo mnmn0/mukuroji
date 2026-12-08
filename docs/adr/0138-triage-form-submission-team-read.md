@@ -28,8 +28,11 @@
   ルール（ほかの Project や担当者を含む）や Work Item への対応づけの設定は返さない。1 つの Project だけを読める人に、
   ほかの Project の振り分け設定が見えないようにするため。添付の取り出しは、既存の scan 済みだけを許す短命 URL 発行を
   そのまま使う。
-- 添付の取り出しは POST だが何も書き換えないため、Enterprise の route 権限表で `teams.write` ではなく
-  `teams.read` に対応づける（受付の route の既定の対応づけより前に置く）。
+- 添付の取り出しは POST で、短命 URL を発行する前に既存の `createAttachmentAccess` が scan 済みの object に
+  upload 完了の S3 tag（`mukuroji-upload=completed`）を付け直す。これは object の保持のための印で、submission・
+  受付の項目・Work Item など利用者から見えるデータは何も変えない。受付の項目を読める人がその添付を読むための操作なので、
+  Enterprise の route 権限表で `teams.write` ではなく `teams.read` に対応づける（受付の route の既定の対応づけより
+  前に置く）。
 - triage module は request-intake module に依存しない。読み取りと URL 発行は、API 層で request-intake の client を
   依存として渡す（`readFormSubmission`・`createFormAttachmentAccess`）。
 - Workspace 管理者向けの `/api/request-submissions/*` は残す。Web からは使わない。

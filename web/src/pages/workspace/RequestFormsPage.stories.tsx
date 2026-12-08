@@ -1,11 +1,12 @@
 import type { Meta, StoryObj } from '@storybook/react-vite'
 import { MemoryRouter } from 'react-router'
+import { expect, within } from 'storybook/test'
 import { SWRConfig } from 'swr'
-import type { CurrentUser } from '../auth/api'
-import { clearAuthSession, saveAuthSession } from '../auth/session'
-import { projectDirectoryFixtures } from '../projects/fixtures'
-import { teamWorkItemConfigurationFixture } from '../work-items/fixtures'
-import { requestFormFixture } from './fixtures'
+import type { CurrentUser } from '../../auth/api'
+import { clearAuthSession, saveAuthSession } from '../../auth/session'
+import { projectDirectoryFixtures } from '../../projects/fixtures'
+import { teamWorkItemConfigurationFixture } from '../../work-items/fixtures'
+import { requestFormFixture } from '../../requests/fixtures'
 import { RequestFormsPage } from './RequestFormsPage'
 
 /** Request forms page Story が再現する API / permission 状態です。 */
@@ -14,6 +15,7 @@ type RequestFormsStoryScenario =
   | 'forms-admin'
   | 'loading'
   | 'forms-error'
+  | 'directory-error'
 
 const storyAccessToken = 'storybook-request-forms-token'
 
@@ -78,6 +80,18 @@ export const FormsError: Story = {
 }
 
 /**
+ * A Team manager whose Team list failed to load sees the error and a retry, not a missing-permission notice.
+ */
+export const TeamsLoadError: Story = {
+  beforeEach: () => installRequestFormsStory('directory-error'),
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement)
+    await expect(await canvas.findByText(/Team を読み込めませんでした|Could not load the Teams/u)).toBeVisible()
+    await expect(canvas.queryByText(/依頼フォームを管理する権限がありません|You cannot manage request forms/u)).toBeNull()
+  },
+}
+
+/**
  * Signs in a story session and answers the page's API calls for one scenario.
  *
  * @param scenario - Permission and API state to reproduce.
@@ -101,15 +115,20 @@ function installRequestFormsStory(scenario: RequestFormsStoryScenario) {
 
     if (url.pathname === '/api/auth/me') {
       if (scenario === 'loading') return new Promise<Response>(() => undefined)
-      return jsonResponse(createStoryUser(scenario === 'member' ? 'member' : 'admin'))
+      return jsonResponse(createStoryUser(scenario === 'member' || scenario === 'directory-error' ? 'member' : 'admin'))
     }
 
     if (url.pathname === '/api/teams/projects') {
-      return jsonResponse({ teams: projectDirectoryFixtures })
+      return scenario === 'directory-error'
+        ? jsonResponse({ message: 'Team を読み込めませんでした。' }, 503)
+        : jsonResponse({ teams: projectDirectoryFixtures })
     }
 
     if (url.pathname === '/api/request-forms/management-scopes') {
-      return jsonResponse({ teamIds: [], workspace: false })
+      return jsonResponse({
+        teamIds: scenario === 'directory-error' ? ['core-team'] : [],
+        workspace: false,
+      })
     }
 
     if (url.pathname === '/api/request-forms') {

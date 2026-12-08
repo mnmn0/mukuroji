@@ -43,9 +43,10 @@
 移行前に解消すべき具体的な差分は次のとおりです。
 
 1. **route component が `pages/` の外にある。**
-   `documents/DocumentPage.tsx`、`documents/SharedDocumentPage.tsx`、`requests/PublicRequestFormPage.tsx`、`requests/RequestIntakePage.tsx`、`search/SearchPage.tsx` は router が直接参照する画面です。
+   `documents/DocumentPage.tsx`、`documents/SharedDocumentPage.tsx`、`requests/PublicRequestFormPage.tsx`、`search/SearchPage.tsx` は router が直接参照する画面です。
+   （`requests/RequestIntakePage.tsx` は #867 で削除し、その後継の `RequestFormsPage.tsx` は `pages/workspace/` に置きました。）
    `web/AGENTS.md` では route component は `pages/` に置きます。
-   このうち 4 file には隣接する `*.stories.tsx` があり、story も page を import するため、移動は story と一緒に行います。
+   このうち 3 file には隣接する `*.stories.tsx` があり、story も page を import するため、移動は story と一緒に行います。
 2. **領域直下に責務の分からない file がある。**
    次の 3 file は既存の layer へそのまま移せます。
    - `auth/enterpriseSessionErrors.ts` は Enterprise session の error を画面の操作に分類する純粋な処理で、`model/loginReturnPath` だけに依存するため、`auth/model/enterpriseSessionErrors.ts` へ移します。
@@ -101,13 +102,12 @@
 0. **`getProjectDirectory` を分離する（完了済み）。**
    `web/AGENTS.md` の「移行方針」の最初の対象で、fetch は `projects/api/directory.ts`、`useSWR` と SWR key は `projects/queries/useProjectDirectory.ts` へ分離済みです。新しい PR は不要です。
 1. **route component を `pages/` へ移す。**
-   差分 1 の 5 file と隣接する story を、route の認証境界に合わせて既存の `pages/workspace/` と `pages/public/` へ移します。
+   差分 1 の 4 file と隣接する story を、route の認証境界に合わせて既存の `pages/workspace/` と `pages/public/` へ移します。
 
    | 移動元 | route | 移動先 |
    | --- | --- | --- |
    | `documents/DocumentPage.tsx` と `DocumentPage.stories.tsx` | `/documents`、`/documents/:documentId`（workspace layout 内） | `pages/workspace/DocumentPage.tsx` と `.stories.tsx` |
    | `documents/SharedDocumentPage.tsx` と `SharedDocumentPage.stories.tsx` | `/share/documents/:shareToken`（未認証） | `pages/public/SharedDocumentPage.tsx` と `.stories.tsx` |
-   | `requests/RequestFormsPage.tsx` と `RequestFormsPage.stories.tsx` | `/request-forms`（workspace layout 内） | `pages/workspace/RequestFormsPage.tsx` と `.stories.tsx` |
    | `requests/PublicRequestFormPage.tsx` と `PublicRequestFormPage.stories.tsx` | `/request/:linkToken`（未認証） | `pages/public/PublicRequestFormPage.tsx` と `.stories.tsx` |
    | `search/SearchPage.tsx`（story なし） | `/search`（workspace layout 内） | `pages/workspace/SearchPage.tsx` |
 

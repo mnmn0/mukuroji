@@ -23,7 +23,7 @@ import { TeamIssuePage } from '../src/pages/workspace/TeamIssuePage'
 import { TeamOverviewPage } from '../src/pages/workspace/TeamOverviewPage'
 import { ProjectOverviewPage } from '../src/pages/workspace/ProjectOverviewPage'
 import { DocumentPage } from '../src/documents/DocumentPage'
-import { RequestFormsPage } from '../src/requests/RequestFormsPage'
+import { RequestFormsPage } from '../src/pages/workspace/RequestFormsPage'
 import { SearchPage } from '../src/search/SearchPage'
 import {
   createPlanningDependencyAnchorId,

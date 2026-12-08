@@ -20,6 +20,7 @@ export const requestsMessages = {
   'requests.detail.attachmentError': 'The attachment could not be opened.',
   'requests.forms.scopeLoadError': 'Could not load which Team request forms you can manage.',
   'requests.forms.scopeRetry': 'Retry',
+  'requests.forms.teamsLoadError': 'Could not load the Teams. Retry to see the request forms you can manage.',
   'requests.forms.title': 'Request forms',
   'requests.forms.new': 'New form',
   'requests.forms.noPermission': 'You cannot manage request forms. Incoming requests are handled on each team’s intake screen.',

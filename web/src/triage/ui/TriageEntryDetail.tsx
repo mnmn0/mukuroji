@@ -271,6 +271,15 @@ export function TriageEntryDetail({
     }
   }
 
+  /**
+   * Fixes the 起票 type to the one shown when the form opens, so a routed type that arrives later
+   * does not swap the type and drop fields the operator already filled in.
+   */
+  const pinWorkItemType = () => {
+    if (selectedWorkItemTypeId === undefined && selectedWorkItemType) {
+      setSelectedWorkItemTypeId(selectedWorkItemType.id)
+    }
+  }
   const closeAction = () => {
     setActionMode(undefined)
     setActionError(false)
@@ -291,6 +300,7 @@ export function TriageEntryDetail({
     const cleanState = { owner: false, project: false }
     routingDirtyRef.current = cleanState
     setRoutingDirty(cleanState)
+    if (mode === 'create') pinWorkItemType()
     setActionMode(mode)
   }
   const handleKeyDown = (event: KeyboardEvent<HTMLElement>) => {
@@ -383,6 +393,7 @@ export function TriageEntryDetail({
       return
     }
     if (canCreateWorkItemFromTriage) {
+      pinWorkItemType()
       setActionMode('create')
       return
     }

@@ -120,7 +120,8 @@ owner、escalation owner を再検証して割当を再評価する。Requester 
 `needs-information` を一度だけ `pending` へ戻す。Web の Request queue 画面はなく（#867）、Team の
 受入判断は Triage で行う。Form Entry の回答全文・やりとり・添付は、Entry を `full` で読める Team の
 Triage 読み取り権限で `form-submission` route から読む（ADR 0138）。この route はフォームの振り分けルールや
-Work Item への対応づけの設定を返さず、添付の取り出し（POST）も `teams.read` で通る。
+Work Item への対応づけの設定を返さず、添付の取り出し（POST）も `teams.read` で通る（取り出しは object の
+upload 完了 tag を付け直すだけで、利用者から見えるデータは変えない）。
 
 ### Chat
 

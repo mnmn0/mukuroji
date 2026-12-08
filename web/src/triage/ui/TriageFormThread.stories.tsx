@@ -56,6 +56,7 @@ function readyThread(openAttachment: (attachmentId: string) => Promise<void>): T
   }
 }
 
+/** Storybook metadata for the intake form thread. */
 const meta = {
   title: 'Application/Triage/Form Thread',
   component: TriageFormThread,
@@ -73,8 +74,10 @@ const meta = {
   ],
 } satisfies Meta<typeof TriageFormThread>
 
+/** Storybook metadata for the intake form thread. */
 export default meta
 
+/** Story type of the intake form thread stories. */
 type Story = StoryObj<typeof meta>
 
 /** Answers, attachments, and replies are loaded; only the scan-approved file can be opened. */
