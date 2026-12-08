@@ -148,6 +148,9 @@ export const workItemDependencies: WorkItemDependencies = {
   get projectDecisionLogs() {
     return requireAppDependencies().workItems.projectDecisionLogs
   },
+  get projectRetrospectives() {
+    return requireAppDependencies().workItems.projectRetrospectives
+  },
   get projectExpenses() {
     return requireAppDependencies().workItems.projectExpenses
   },
