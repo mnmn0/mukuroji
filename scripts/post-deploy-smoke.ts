@@ -552,6 +552,22 @@ export function selectDeadLetterQueues(resources: unknown): readonly (readonly [
 }
 
 /**
+ * Picks the optional-module nested stacks out of a stack's resources (ADR 0141).
+ *
+ * @param resources - Output of `cloudformation list-stack-resources`.
+ * @returns Stack ID (ARN) of each nested stack.
+ */
+export function selectModuleStacks(resources: unknown): readonly string[] {
+  const stacks: string[] = []
+  for (const resource of arrayField(resources, 'StackResourceSummaries')) {
+    if (stringField(resource, 'ResourceType') !== 'AWS::CloudFormation::Stack') continue
+    const stackId = stringField(resource, 'PhysicalResourceId')
+    if (stackId !== undefined) stacks.push(stackId)
+  }
+  return stacks
+}
+
+/**
  * Checks alarms that are firing.
  *
  * @param alarms - Output of `cloudwatch describe-alarms --state-value ALARM`.
@@ -846,9 +862,13 @@ async function runAwsChecks(
 
   checks.push(guarded('dead-letter-queues', async () => {
     // Not every DLQ has a stack output (for example the audit export DLQ), so list the stack's queues.
-    const queues = selectDeadLetterQueues(await awsJson(dependencies, [
+    const rootResources = await awsJson(dependencies, [
       'cloudformation', 'list-stack-resources', '--region', region, '--stack-name', environment.stackName,
-    ]))
+    ])
+    // Optional modules keep their queues in nested stacks (ADR 0141).
+    const moduleResources = await Promise.all(selectModuleStacks(rootResources).map((stackId) =>
+      awsJson(dependencies, ['cloudformation', 'list-stack-resources', '--region', region, '--stack-name', stackId])))
+    const queues = [rootResources, ...moduleResources].flatMap((resources) => selectDeadLetterQueues(resources))
     const depths = await Promise.all(queues.map(async ([key, url]): Promise<readonly [string, number | undefined]> => {
       try {
         const attributes = await awsJson(dependencies, [

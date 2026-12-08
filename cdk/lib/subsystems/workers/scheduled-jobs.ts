@@ -16,6 +16,7 @@ import {
   type RuntimeControlResources,
   type RuntimeControlScope,
 } from '../runtime-controls';
+import { NODE_LAMBDA_BUNDLING } from '../../config/lambda-bundling';
 
 /**
  * What one periodic job adds to the shared scheduled-jobs Lambda.
@@ -179,12 +180,7 @@ export function buildScheduledJobsWorker(
       'Runs the periodic Automation, Triage, Agent Run, Slack, analytics, notification, and Cycle jobs.',
     onFailure: new lambdaDestinations.SqsDestination(scheduledJobsDlq),
     retryAttempts: 0,
-    bundling: {
-      bundleAwsSDK: true,
-      minify: true,
-      sourceMap: true,
-      target: 'node22',
-    },
+    bundling: NODE_LAMBDA_BUNDLING,
     environment: {
       ...mergeJobEnvironments(scope, input.jobs),
       MUKUROJI_RUNTIME_ROLE: 'scheduled-jobs-worker',

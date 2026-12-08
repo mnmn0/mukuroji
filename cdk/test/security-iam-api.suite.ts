@@ -729,7 +729,31 @@ test('limits each role to its own purposes on the shared developer platform key'
   const grants = identityStatements.filter(({ statement }) =>
     JSON.stringify(statement.Resource).includes(`"${keyId}"`));
   expect(grants.length).toBeGreaterThan(0);
+  // A module worker reads its root-stack secret through an identity statement instead of a
+  // key-policy entry (ADR 0141). Only the connector worker does so, and only with kms:Decrypt
+  // conditioned on exactly one kms:ViaService value: Secrets Manager in the stack region.
+  const moduleSecretReadCondition = {
+    StringEquals: {
+      'kms:ViaService': {
+        'Fn::Join': ['', ['secretsmanager.', { Ref: 'AWS::Region' }, '.amazonaws.com']],
+      },
+    },
+  };
+  /**
+   * Reports whether a statement is the connector worker's read of its root-stack secret.
+   *
+   * @param role - Logical ID of the role the statement reaches.
+   * @param statement - IAM statement on the shared key.
+   * @returns Whether the statement only allows kms:Decrypt through Secrets Manager for that role.
+   */
+  const isModuleSecretRead = (role: string, statement: Record<string, unknown>): boolean =>
+    role.startsWith('ConnectorSyncFunctionServiceRole') &&
+    statement.Action === 'kms:Decrypt' &&
+    JSON.stringify(statement.Condition) === JSON.stringify(moduleSecretReadCondition);
+  expect(grants.filter(({ role, statement }) => isModuleSecretRead(role, statement)))
+    .toHaveLength(1);
   const disallowedGrants = grants.filter(({ role, statement }) => {
+    if (isModuleSecretRead(role, statement)) return false;
     const rolePrefix = Object.keys(allowedPurposesByRolePrefix)
       .find((prefix) => role.startsWith(prefix));
     const purpose = readPurpose(statement);

@@ -19,6 +19,7 @@ import {
 } from '../runtime-controls';
 import type { ScheduledJobGrant } from './scheduled-jobs';
 import { skipRuntimeControlAuditEvents } from './audit-stream-filters';
+import { NODE_LAMBDA_BUNDLING } from '../../config/lambda-bundling';
 
 /**
  * Inputs required by automation event and schedule workers.
@@ -102,12 +103,7 @@ export function buildAutomationWorkers(
       timeout: cdk.Duration.minutes(2),
       memorySize: 512,
       description: 'Executes versioned automation rules from durable audit outbox events.',
-      bundling: {
-        bundleAwsSDK: true,
-        minify: true,
-        sourceMap: true,
-        target: 'node22',
-      },
+      bundling: NODE_LAMBDA_BUNDLING,
       environment: {
         AUTOMATION_TABLE_NAME: automationTable.tableName,
         AUTOMATION_WEBHOOK_SECRET_PREFIX: automationWebhookSecretPrefix,
