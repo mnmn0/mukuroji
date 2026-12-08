@@ -615,6 +615,7 @@ function applyDocumentOperation(document: DocumentDetail, operation: DocumentOpe
     }
     case 'upsert-relation':
       validateRelation(operation.relation, document)
+      assertLinkedChecklistItemExists(operation.relation, document)
       upsertById(document.relations, operation.relation)
       return
     case 'delete-relation':
@@ -1111,6 +1112,33 @@ function validateBounds(bounds: WhiteboardObject['bounds']): void {
   }
   if (bounds.width <= 0 || bounds.height <= 0) {
     throw new DocumentError(400, 'InvalidWhiteboardBounds', 'Whiteboard width and height must be positive.')
+  }
+}
+
+/** Relation ID prefix of a checklist item turned into a Work Item, as `checklist-item:<blockId>:<itemId>`. */
+const CHECKLIST_ITEM_RELATION_ID_PREFIX = 'checklist-item:'
+
+/**
+ * Refuses a new link from a checklist item that is no longer in its block.
+ *
+ * The relation source names only the block, so a link saved after another editor removed the
+ * item would point at nothing the page shows. The check runs on the Document the operation is
+ * applied to, so it holds at the write. Stored relations are not checked, since removing a linked
+ * item keeps its relation.
+ *
+ * @param relation - Relation being saved.
+ * @param document - Document the operation is applied to.
+ */
+function assertLinkedChecklistItemExists(relation: DocumentRelation, document: DocumentDetail): void {
+  if (relation.source.kind !== 'block') return
+  const prefix = `${CHECKLIST_ITEM_RELATION_ID_PREFIX}${relation.source.blockId}:`
+  if (!relation.id.startsWith(prefix)) return
+  const itemId = relation.id.slice(prefix.length)
+  const blockId = relation.source.blockId
+  const blocks = document.kind === 'page' || document.kind === 'template' ? document.blocks : []
+  const block = blocks.find(({ id }) => id === blockId)
+  if (block?.type !== 'checklist' || !block.items.some(({ id }) => id === itemId)) {
+    throw new DocumentError(409, 'DocumentRelationSourceMissing', 'Relation references a missing checklist item.')
   }
 }
 

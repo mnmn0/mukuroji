@@ -510,6 +510,8 @@ type LostWorkItemCreates = {
   keys: (string | null)[]
   /** Body of each create request. */
   bodies: (string | null)[]
+  /** Project the first create named, which the stored Work Item belongs to. */
+  projectIds: (string | undefined)[]
   /** Work Items stored; a same-key retry returns the stored Work Item instead of storing another. */
   stored: number
   /** Short ID of the Work Item the first create stored. */
@@ -531,7 +533,7 @@ async function mockLostWorkItemCreate(
   loss: 'lost' | 'unreadable',
   beforeReplay: () => void = () => {},
 ): Promise<LostWorkItemCreates> {
-  const creates: LostWorkItemCreates = { keys: [], bodies: [], stored: 0, storedId: 'web-stored-item-1' }
+  const creates: LostWorkItemCreates = { keys: [], bodies: [], projectIds: [], stored: 0, storedId: 'web-stored-item-1' }
   let storedIssue: TeamIssue | undefined
   await page.route(/.*\/api\/teams\/core-team\/issues$/, async (route) => {
     if (route.request().method() !== 'POST') {
@@ -543,13 +545,21 @@ async function mockLostWorkItemCreate(
     creates.keys.push(key)
     creates.bodies.push(body)
     if (creates.keys.length === 1) {
-      const input: { title?: string; description?: string; priority?: TeamIssue['priority'] } =
-        route.request().postDataJSON()
+      const input: {
+        title?: string
+        description?: string
+        priority?: TeamIssue['priority']
+        assignedProjectId?: string
+      } = route.request().postDataJSON()
+      // The server does not fill in a Project the request leaves out, so the stored Work Item
+      // belongs only to the Project the create names.
+      creates.projectIds.push(input.assignedProjectId)
       storedIssue = createStoredTeamIssue({
         id: creates.storedId,
         title: input.title ?? '',
         description: input.description,
         priority: input.priority ?? 'medium',
+        assignedProjectId: input.assignedProjectId,
       })
       creates.stored += 1
       if (loss === 'lost') await route.abort('connectionreset')
@@ -4360,6 +4370,8 @@ test.describe('authenticated task page', () => {
       const sent: ApplyDocumentOperationsInput = route.request().postDataJSON()
       linkBaseRevisions.push(sent.baseRevision)
       if (linkAttempts === 1) {
+        // Another editor changes the notes after the failed link, so the retry must read them again.
+        storedNotes = { ...storedNotes, revision: storedNotes.revision + 1 }
         await route.fulfill({ status: 503, json: { code: 'Unavailable' } })
         return
       }
@@ -4414,6 +4426,7 @@ test.describe('authenticated task page', () => {
     expect(creates.keys[1]).toBe(creates.keys[0])
     expect(creates.bodies[1]).toBe(creates.bodies[0])
     expect(creates.stored).toBe(1)
+    expect(creates.projectIds).toEqual(['refero'])
 
     // Leaving the tab and coming back only links the Work Item made before.
     await dialog.getByRole('button', { name: 'キャンセル' }).click()
@@ -4423,8 +4436,9 @@ test.describe('authenticated task page', () => {
     await expect(dialog).toContainText('項目へのリンクだけをやり直します')
     await dialog.getByRole('button', { name: 'リンクをやり直す' }).click()
     await expect.poll(() => linkAttempts).toBe(2)
-    // Both links, the failed one too, name the revision the notes reached after the create.
-    expect(linkBaseRevisions).toEqual([meetingNotes.revision + 1, meetingNotes.revision + 1])
+    // The failed link names the revision the notes reached after the create, and the retry the
+    // one after the other editor's change.
+    expect(linkBaseRevisions).toEqual([meetingNotes.revision + 1, meetingNotes.revision + 2])
     expect(creates.keys).toHaveLength(2)
     expect(creates.stored).toBe(1)
     // The retried link names the Work Item the first create stored, and the item now opens it.
@@ -4662,6 +4676,9 @@ test.describe('authenticated task page', () => {
     // Like the server, each page keeps the scope its create named, and a Project's list holds only
     // the pages of that Project.
     const created: { id: string; title: string; scope: unknown }[] = []
+    // Once set, the Project's list is answered only after the test lets it go.
+    let listHeld: Promise<void> | undefined
+    let releaseList = () => {}
     await page.route(/.*\/api\/documents(?:\?.*)?$/, async (route) => {
       const request = route.request()
       if (request.method() === 'POST') {
@@ -4674,6 +4691,7 @@ test.describe('authenticated task page', () => {
       }
       const projectId = new URL(request.url()).searchParams.get('projectId')
       if (projectId) {
+        if (listHeld) await listHeld
         await route.fulfill({
           json: {
             nodes: created
@@ -4708,9 +4726,17 @@ test.describe('authenticated task page', () => {
     expect(created.map(({ scope }) => scope)).toEqual([{ type: 'project', projectId: 'refero' }])
     // The new page itself is read; this suite does not mock the rest of the editor's requests.
     await expect.poll(() => servedDetails).toEqual(['doc-created-1'])
-    // Going straight back still shows the new page, without waiting for the list to be read again.
+    // Going straight back shows the new page while the list is still being read again.
+    listHeld = new Promise((resolve) => {
+      releaseList = resolve
+    })
     await page.goBack()
     await expect(page).toHaveURL(/\/projects\/refero\/documents/)
+    await expect(rows).toHaveCount(1)
+    await expect(rows).toContainText(created[0]?.title ?? 'missing')
+    // Any list read made on the way back is still held, so the row came from the created page.
+    releaseList()
+    listHeld = undefined
     await expect(rows).toHaveCount(1)
   })
 
@@ -4866,6 +4892,7 @@ test.describe('authenticated task page', () => {
     expect(creates.keys[1]).toBe(creates.keys[0])
     expect(creates.bodies[1]).toBe(creates.bodies[0])
     expect(creates.stored).toBe(1)
+    expect(creates.projectIds).toEqual(['refero'])
     // The item is linked to the Work Item the first create stored, and opens it.
     await expect.poll(() => linkedWorkItemIds.length).toBe(1)
     expect(linkedWorkItemIds).toEqual([`team/core-team/issue/${creates.storedId}`])
@@ -5063,6 +5090,104 @@ test.describe('authenticated task page', () => {
     releaseCreate()
     await expect.poll(() => linkAttempts).toBeGreaterThanOrEqual(2)
     await expect.poll(() => linkedWorkItemIds).toEqual(['team/core-team/issue/web-stored-item-1'])
+    expect(keys).toHaveLength(1)
+  })
+
+  test('Issue #871: ドキュメントタブで作ってリンクだけ失敗した宿題は、エディターでもリンクだけをやり直す', async ({ page }) => {
+    const meetingNotes = {
+      ...documentRecordFixture,
+      id: 'refero-weekly',
+      title: 'Refero 定例',
+      scope: { type: 'project', projectId: 'refero' },
+      capabilities: editableDocumentCapabilities,
+      updatedAt: '2026-06-09T00:00:00.000Z',
+    }
+    let storedNotes = meetingNotes
+    await page.route(/.*\/api\/documents\?.*projectId=refero.*$/, async (route) => {
+      await route.fulfill({ json: { nodes: [storedNotes] } })
+    })
+    await page.route(/.*\/api\/documents\/refero-weekly$/, async (route) => {
+      await route.fulfill({ json: { document: storedNotes } })
+    })
+    // The editor's own reads of the notes.
+    const documentPath = '/api/documents/refero-weekly'
+    await page.route((url) => url.pathname === `${documentPath}/versions`, (route) => route.fulfill({ json: { versions: [] } }))
+    await page.route((url) => url.pathname === `${documentPath}/comments`, (route) => route.fulfill({ json: { comments: [] } }))
+    await page.route((url) => url.pathname === `${documentPath}/shares`, (route) =>
+      route.fulfill({ json: { memberShares: [], publicShares: [] } }))
+    await page.route((url) => url.pathname.startsWith(`${documentPath}/presence`), (route) =>
+      route.fulfill({ json: { presences: [] } }))
+    await page.route((url) => url.pathname === `${documentPath}/recent`, (route) => route.fulfill({ status: 204 }))
+    await page.route((url) => url.pathname === `${documentPath}/realtime/tickets`, (route) =>
+      route.fulfill({ status: 503, json: { code: 'RealtimeUnavailable', message: 'Unavailable.' } }))
+    await page.route((url) => url.pathname === '/api/documents/recent', (route) => route.fulfill({ json: { documents: [] } }))
+    await page.route(
+      (url) => url.pathname === '/api/documents' && !url.searchParams.has('projectId'),
+      async (route) => {
+        if (route.request().method() !== 'GET') {
+          await route.fallback()
+          return
+        }
+        await route.fulfill({ json: { nodes: [storedNotes] } })
+      },
+    )
+    // Every create is answered and stored; a second one would be a second Work Item.
+    const keys: (string | null)[] = []
+    await page.route(/.*\/api\/teams\/core-team\/issues$/, async (route) => {
+      if (route.request().method() !== 'POST') {
+        await route.fallback()
+        return
+      }
+      keys.push(await route.request().headerValue('idempotency-key'))
+      const input: { title?: string } = route.request().postDataJSON()
+      await route.fulfill({
+        status: 201,
+        json: { issue: createStoredTeamIssue({ id: `web-item-${keys.length}`, title: input.title ?? '', priority: 'medium' }) },
+      })
+    })
+    let linkFails = true
+    const linkedWorkItemIds: (string | undefined)[] = []
+    await page.route(/.*\/api\/documents\/refero-weekly\/operations$/, async (route) => {
+      if (linkFails) {
+        await route.fulfill({ status: 503, json: { code: 'Unavailable' } })
+        return
+      }
+      const input: ApplyDocumentOperationsInput = route.request().postDataJSON()
+      const operation = input.operations[0]
+      if (operation?.type !== 'upsert-relation' || input.baseRevision !== storedNotes.revision) {
+        await route.fulfill({ status: 409, json: { code: 'DocumentRevisionAhead' } })
+        return
+      }
+      linkedWorkItemIds.push(operation.relation.target.kind === 'work-item' ? operation.relation.target.workItemId : undefined)
+      storedNotes = { ...storedNotes, revision: storedNotes.revision + 1, relations: [...storedNotes.relations, operation.relation] }
+      await route.fulfill({
+        json: {
+          documentId: storedNotes.id,
+          revision: storedNotes.revision,
+          appliedOperationIds: [operation.operationId],
+          updatedAt: '2026-06-10T00:00:00.000Z',
+        },
+      })
+    })
+
+    await page.goto('/projects/refero/documents?teamId=core-team')
+    const pending = page.getByTestId('project-documents-pending')
+    await pending.getByTestId('project-documents-make-work-item').click()
+    const dialog = page.getByRole('dialog')
+    await dialog.getByRole('button', { name: '作成', exact: true }).click()
+    await expect(dialog.getByRole('alert')).toContainText('リンクに失敗しました')
+    await dialog.getByRole('button', { name: 'キャンセル' }).click()
+    expect(keys).toHaveLength(1)
+
+    // The editor offers only the link for the Work Item the documents tab made.
+    linkFails = false
+    await pending.getByRole('link', { name: 'Refero 定例' }).click()
+    await expect(page).toHaveURL(/\/documents\/refero-weekly/)
+    // The second item of the checklist is the one the documents tab made the Work Item for.
+    await page.getByRole('button', { name: 'Work Item にする' }).nth(1).click()
+    await expect(dialog).toContainText('項目へのリンクだけをやり直します')
+    await dialog.getByRole('button', { name: 'リンクをやり直す' }).click()
+    await expect.poll(() => linkedWorkItemIds).toEqual(['team/core-team/issue/web-item-1'])
     expect(keys).toHaveLength(1)
   })
 

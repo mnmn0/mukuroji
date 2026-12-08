@@ -130,6 +130,11 @@ import {
   useChecklistAssigneeOptions,
   type ChecklistAssigneeOptionsState,
 } from './queries/useChecklistAssigneeOptions'
+import {
+  sharedChecklistWorkItemCreateOptions,
+  unlinkedKey,
+  unlinkedWorkItems,
+} from './mutations/checklistWorkItemCreateState'
 import { useChecklistWorkItemCreation } from './mutations/useChecklistWorkItemCreation'
 import type {
   BuiltInDocumentTemplateKey,
@@ -639,9 +644,12 @@ export function DocumentPage() {
     ])
   }
   const t = useMemo(() => createTranslator(locale), [locale])
+  // Shared with the Project's documents tab, so a create in doubt or a Work Item made but not
+  // linked there is reused here instead of making a second one.
   const checklistWorkItemCreation = useChecklistWorkItemCreation({
     accessToken,
     errorMessage: t('documents.checklistWorkItem.error'),
+    ...(accessToken ? sharedChecklistWorkItemCreateOptions(accessToken) : {}),
   })
   const {
     data: user,
@@ -1939,7 +1947,9 @@ export function DocumentScreen({
     const messageKeys = documentWorkItemMessageKeys[target.kind]
     const flushedRevision = await requireSavedDraft()
     const key = createDocumentWorkItemSourceKey(target)
-    const unlinkedWorkItemId = unlinkedChecklistWorkItems[key]
+    const sharedKey = accessToken ? unlinkedKey(accessToken, target) : undefined
+    const unlinkedWorkItemId = unlinkedChecklistWorkItems[key] ??
+      (sharedKey ? unlinkedWorkItems.get(sharedKey) : undefined)
     // Another editor may have converted the element while this dialog was
     // open. Its link is kept rather than replaced by a second Work Item.
     const linkedWorkItemId = findDocumentWorkItemId(
@@ -1951,6 +1961,8 @@ export function DocumentScreen({
     }
     const workItemId =
       unlinkedWorkItemId ?? (await actions.createWorkItem(target, input))
+    // Remembered until linked, so a failed link here or on the documents tab only links it later.
+    if (sharedKey) unlinkedWorkItems.set(sharedKey, workItemId)
     try {
       await actions.applyOperations(
         selectedDocument.id,
@@ -1977,6 +1989,7 @@ export function DocumentScreen({
       }))
       throw new Error(t(messageKeys.linkError))
     }
+    if (sharedKey) unlinkedWorkItems.delete(sharedKey)
     setUnlinkedChecklistWorkItems((current) =>
       Object.fromEntries(
         Object.entries(current).filter(([entryKey]) => entryKey !== key),
@@ -2624,7 +2637,9 @@ export function DocumentScreen({
           linkOnly={
             unlinkedChecklistWorkItems[
               createDocumentWorkItemSourceKey(checklistWorkItemTarget)
-            ] !== undefined
+            ] !== undefined ||
+            (accessToken !== undefined &&
+              unlinkedWorkItems.has(unlinkedKey(accessToken, checklistWorkItemTarget)))
           }
           source={checklistWorkItemTarget.kind}
           t={t}

@@ -3066,6 +3066,74 @@ test('remembers an already-done note when the same completion event is retried',
     .toEqual({ updatedDocumentIds: [whiteboard.id] })
 })
 
+test('refuses a new checklist item link once the item is gone and keeps the item\'s old link', async () => {
+  const memory = createMemoryDocumentClient()
+  const client = createClient(memory)
+  const workItemId = 'team/team-a/issue/work-item-1'
+  const page = await client.create({
+    workspaceId: 'workspace-1',
+    access: ownerAccess,
+    kind: 'page',
+    scope: { type: 'workspace' },
+    title: 'Minutes',
+    blocks: [{
+      id: 'actions',
+      type: 'checklist',
+      items: [
+        { id: 'open', text: 'Send the estimate', checked: false },
+        { id: 'kept', text: 'Book the room', checked: false },
+      ],
+    }],
+  })
+  /**
+   * Builds the link of one checklist item.
+   *
+   * @param itemId - Checklist item ID.
+   * @returns The upsert-relation operation.
+   */
+  const link = (itemId: string) => ({
+    type: 'upsert-relation' as const,
+    operationId: `link-${itemId}`,
+    relation: {
+      id: `checklist-item:actions:${itemId}`,
+      source: { kind: 'block' as const, blockId: 'actions' },
+      target: { kind: 'work-item' as const, workItemId },
+      createdAt: '2026-07-18T00:00:00.000Z',
+      createdByUserId: 'owner@example.com',
+    },
+  })
+  const linked = await client.applyOperations({
+    workspaceId: 'workspace-1',
+    documentId: page.id,
+    access: ownerAccess,
+    input: { baseRevision: page.revision, clientId: 'editor-1', operations: [link('kept')] },
+  })
+  // Another editor removes both items; the stored link of the removed item stays valid.
+  const edited = await client.applyOperations({
+    workspaceId: 'workspace-1',
+    documentId: page.id,
+    access: ownerAccess,
+    input: {
+      baseRevision: linked.revision,
+      clientId: 'editor-2',
+      operations: [{
+        type: 'update-block' as const,
+        operationId: 'remove-items',
+        blockId: 'actions',
+        block: { id: 'actions', type: 'checklist' as const, items: [] },
+      }],
+    },
+  })
+  await expect(client.applyOperations({
+    workspaceId: 'workspace-1',
+    documentId: page.id,
+    access: ownerAccess,
+    input: { baseRevision: edited.revision, clientId: 'editor-1', operations: [link('open')] },
+  })).rejects.toMatchObject({ status: 409, code: 'DocumentRelationSourceMissing' })
+  const current = await client.get({ workspaceId: 'workspace-1', documentId: page.id, access: ownerAccess })
+  expect(current.relations.map(({ id }) => id)).toEqual(['checklist-item:actions:kept'])
+})
+
 test('checks only the items the first attempt planned when a retry rewrites the block', async () => {
   const memory = createMemoryDocumentClient()
   const client = createClient(memory)
