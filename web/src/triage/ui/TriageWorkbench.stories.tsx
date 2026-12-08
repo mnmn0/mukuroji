@@ -407,6 +407,10 @@ export const RoutedTypeArrivesLate: Story = {
     await userEvent.selectOptions(canvas.getByRole('combobox', { name: 'Routed type (story control)' }), routedType)
     await expect(typeSelect).toHaveValue(openedType)
     await expect(canvas.getByRole('textbox', { name: /Customer impact/ })).toHaveValue('Typed before the form arrived')
+    createButton.focus()
+    await userEvent.keyboard('a')
+    await expect(canvas.getByRole('combobox', { name: 'Work Item Type' })).toHaveValue(openedType)
+    await expect(canvas.getByRole('textbox', { name: /Customer impact/ })).toHaveValue('Typed before the form arrived')
   },
 }
 

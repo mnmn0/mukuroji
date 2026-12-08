@@ -283,8 +283,11 @@ export function TriageEntryDetail({
   /**
    * Fixes the 起票 type and the form-mapped field values to what is shown when the form opens, so
    * a form submission that arrives later does not swap the type or reset fields the operator filled in.
+   * While the 起票 form is already open the existing pin is kept, so choosing 起票 again does not remount
+   * the field editor and discard what was typed.
    */
   const pinCreateForm = () => {
+    if (actionMode === 'create' && pinnedAcceptValues) return
     if (selectedWorkItemTypeId === undefined && selectedWorkItemType) {
       setSelectedWorkItemTypeId(selectedWorkItemType.id)
     }
