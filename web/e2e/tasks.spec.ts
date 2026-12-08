@@ -9943,6 +9943,64 @@ test.describe('authenticated task page', () => {
     await expect(evidence).toContainText('ベンダー納期の遅れ')
   })
 
+  test('Issue #873: 概要で risk ログを読めなかったあとでも、読めるようになっていれば終結画面はそのまま記録を出す', async ({ page }) => {
+    await page.route(/.*\/api\/teams\/core-team\/projects\/refero\/charter$/, async (route) => {
+      await route.fulfill({
+        json: { teamId: 'core-team', projectId: 'refero', lifecycleState: 'active', charter: { tags: [], repositoryUrls: [] }, revision: 1 },
+      })
+    })
+    await page.route(/.*\/api\/teams\/core-team\/projects\/refero\/retrospective$/, async (route) => {
+      await route.fulfill({ json: { teamId: 'core-team', projectId: 'refero', retrospective: null, viewer: { canEdit: true } } })
+    })
+    await page.route(/.*\/api\/teams\/core-team\/projects\/refero\/decision-log$/, async (route) => {
+      await route.fulfill({ json: { teamId: 'core-team', projectId: 'refero', entries: [], viewer: { canEdit: true } } })
+    })
+    let refused = true
+    await page.route(/.*\/api\/teams\/core-team\/projects\/refero\/raid-log$/, async (route) => {
+      await route.fulfill(refused
+        ? { status: 403, json: { error: 'Forbidden', message: 'Forbidden.' } }
+        : {
+          json: {
+            teamId: 'core-team',
+            projectId: 'refero',
+            entries: [{
+              id: 'risk-vendor',
+              kind: 'risk',
+              title: 'ベンダー納期の遅れ',
+              probability: 4,
+              impact: 5,
+              status: 'open',
+              revision: 1,
+              createdAt: '2026-06-01T00:00:00.000Z',
+              updatedAt: '2026-06-01T00:00:00.000Z',
+            }],
+            viewer: { canEdit: true },
+          },
+        })
+    })
+
+    // The overview's read of the risk log is refused, so the cache holds the refusal and no log.
+    const refusedRead = page.waitForResponse((response) => new URL(response.url()).pathname === '/api/teams/core-team/projects/refero/raid-log'
+      && response.status() === 403)
+    await page.goto('/projects/refero/overview?teamId=core-team')
+    await refusedRead
+
+    // Access comes back; the closure screen opened in the same app shows the log without a reload.
+    refused = false
+    // SWR skips a read within two seconds of the last one of the same key.
+    await page.waitForTimeout(2_100)
+    await page.evaluate(() => {
+      window.history.pushState({}, '', '/projects/refero/closure?teamId=core-team')
+      window.dispatchEvent(new PopStateEvent('popstate'))
+    })
+    await expect(page.getByTestId('project-closure')).toBeVisible()
+    await expect(page.getByTestId('project-closure-draft')).toBeEnabled()
+    await expect(page.getByTestId('project-closure-records-reload')).toHaveCount(0)
+    await page.getByTestId('project-closure-add-change').click()
+    const evidence = page.getByTestId('project-closure-lesson').getByRole('combobox', { name: '根拠を追加' })
+    await expect(evidence).toContainText('ベンダー納期の遅れ')
+  })
+
   test('Issue #873: 終結画面で Work Item を読めなくなったら保存していない行を外し、一時的な失敗では前の一覧と再読み込みを出す', async ({ page }) => {
     await page.route(/.*\/api\/teams\/core-team\/projects\/refero\/charter$/, async (route) => {
       await route.fulfill({

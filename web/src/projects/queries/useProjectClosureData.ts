@@ -74,7 +74,7 @@ export function useProjectClosureData(
   useRefusalKeptFromCache(retrospective.error, refusedRetrospectiveScope === retrospectiveScope, (error) => {
     noteRefusal('retrospective', error)
     setRefusedRetrospectiveScope(retrospectiveScope)
-    void retrospective.mutate(undefined, { revalidate: false })
+    void retrospective.mutate(undefined)
   })
   const retrospectiveDenied = refusedRetrospectiveScope === retrospectiveScope || isAccessDenied(retrospective.error)
   const { cache } = useSWRConfig()
@@ -250,7 +250,7 @@ function useRecordWithheldOnRefusal<Key extends readonly [string, string, string
   useRefusalKeptFromCache(read.error, refusedScope === scope, (error) => {
     onRefusal(error)
     setRefusedScope(scope)
-    void read.mutate(undefined, { revalidate: false })
+    void read.mutate(undefined)
   })
   const refused = refusedScope === scope || isAccessDenied(read.error)
   return {
@@ -270,6 +270,10 @@ function useRecordWithheldOnRefusal<Key extends readonly [string, string, string
  * same key (the Project overview reads the risk log) may have left a refused read there without
  * dropping the earlier data, and SWR does not call this screen's `onError` for it. Without this a
  * later transient failure would show that earlier data again.
+ *
+ * `record` drops the cached data and reads again: dropping it cancels the read this screen started
+ * on mount, so without the new read a caller whose access came back would stay withheld until
+ * reloading.
  *
  * @param error - Current error of the read, if any.
  * @param recorded - Whether a refusal is already recorded for the current scope.
