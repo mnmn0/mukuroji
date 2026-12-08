@@ -158,7 +158,7 @@ function readProjectRoute(c: Context) {
  * @param teamId - Team that owns the Project.
  * @param projectId - Project whose charter is changed.
  */
-async function requireProjectCharterManagement(
+export async function requireProjectCharterManagement(
   principal: WorkspacePrincipal,
   teamId: string,
   projectId: string,
@@ -182,7 +182,7 @@ async function requireProjectCharterManagement(
  * @param teamId - Team that owns the Project.
  * @param projectId - Project whose charter is read.
  */
-async function requireProjectCharterRead(
+export async function requireProjectCharterRead(
   principal: WorkspacePrincipal,
   teamId: string,
   projectId: string,
@@ -229,7 +229,7 @@ function createCharterCallerAuthorization(
  * @param projectId - Project whose charter is shown.
  * @returns The viewer's charter capabilities.
  */
-async function describeProjectCharterViewer(
+export async function describeProjectCharterViewer(
   principal: WorkspacePrincipal,
   teamId: string,
   projectId: string,
