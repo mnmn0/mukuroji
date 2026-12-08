@@ -2140,6 +2140,7 @@ test('offers Project file approval reviewers to an Enterprise role that cannot l
     ...reviewerRole, roleId: 'custom:file-reader', name: 'File reader',
     permissions: ['teams.read', 'projects.read', 'files.read'],
   }
+  /** Builds a Project-scoped role assignment of one member. */
   const assignment = (memberKey: string, roleId: EnterpriseCustomRole['roleId']) => ({
     workspaceId, assignmentId: `${memberKey}-${roleId}`,
     principalKind: 'member' as const, principalId: memberKey, roleId,

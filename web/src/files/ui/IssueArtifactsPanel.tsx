@@ -818,6 +818,13 @@ function ApprovalCard({
   )
 }
 
+/**
+ * Finds the label to show for a member in the approval panel.
+ *
+ * @param memberKey - Member to name.
+ * @param members - Members the panel knows, with their display names.
+ * @returns The member's name, then email, then the bare member key.
+ */
 function resolveMemberName(memberKey: string, members: readonly ApprovalMemberOption[]) {
   const member = members.find((candidate) => candidate.memberKey === memberKey)
 

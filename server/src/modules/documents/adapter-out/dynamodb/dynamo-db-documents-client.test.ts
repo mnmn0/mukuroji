@@ -1898,6 +1898,7 @@ test('fails closed on a broken pinned version row and classifies a failed pinned
     name: 'v1.0',
     access: ownerAccess,
   })
+  /** Reads the Document's pinned versions as its owner. */
   const read = () => client.listPinnedVersions({
     workspaceId: 'workspace-1',
     documentId: created.id,
