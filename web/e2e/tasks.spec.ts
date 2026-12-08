@@ -13746,6 +13746,23 @@ test.describe('authenticated task page', () => {
     await expect(page).toHaveURL('/help')
     await expect(teamSwitcher).toHaveText(designTeamLabel)
     await expect(page.getByTestId('help-screen-member-tasks')).toHaveAttribute('href', '/teams/design-team/tasks')
+
+    // The same holds when the screen after Help was a Project of another Team.
+    await teamSwitcher.click()
+    await sidebar.getByRole('dialog', { name: 'チームを切り替える' })
+      .getByRole('button', { name: 'デザインチーム', exact: true }).click()
+    await expect(page).toHaveURL('/teams/design-team/tasks')
+    await sidebar.getByRole('button', { name: 'ヘルプ', exact: true }).click()
+    await expect(page).toHaveURL('/help')
+    await sidebar.getByRole('button', { name: 'Refero', exact: true }).click()
+    await expect(page).toHaveURL('/projects/refero/overview?teamId=core-team')
+    await page.goBack()
+    await page.goBack()
+    await expect(page).toHaveURL('/teams/design-team/tasks')
+    await page.goBack()
+    await expect(page).toHaveURL('/help')
+    await expect(teamSwitcher).toHaveText(designTeamLabel)
+    await expect(page.getByTestId('help-screen-member-tasks')).toHaveAttribute('href', '/teams/design-team/tasks')
   })
 
   test('Issue #874: スマホ幅では設定のナビを横に並べ、どの区分にも移れる', async ({ page }) => {

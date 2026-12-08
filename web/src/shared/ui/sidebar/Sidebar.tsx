@@ -861,8 +861,9 @@ export function Sidebar({
     : controlledExpandedTeamIds ?? uncontrolledExpandedTeamIds
 
   // The route's Team wins; on a screen without one the shell's fallback wins over the internal
-  // selection, which history navigation can leave behind.
-  const routeTeamId = controlledActiveTeamId ?? (isAggregateProjectScope ? undefined : projectTeamId)
+  // Team and Project selection, which history navigation can leave behind.
+  const routeProjectTeamId = controlledActiveProjectId !== undefined ? projectTeamId : undefined
+  const routeTeamId = controlledActiveTeamId ?? routeProjectTeamId
   const currentTeam = teams.find((team) => team.id === routeTeamId)
     ?? teams.find((team) => team.id === fallbackTeamId)
     ?? teams.find((team) => team.id === activeTeamId)
