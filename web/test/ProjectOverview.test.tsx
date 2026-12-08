@@ -16,6 +16,7 @@ import {
 import { createProjectOverviewDraftPhrases, selectProjectOverviewActivity } from '../src/projects/model/projectOverviewStatus'
 import { createPlanningLabels } from '../src/planning/ui/labels'
 import { resolveWorkflowStatusCategory } from '../src/work-items/model/workItemDisplay'
+import { ProjectCharterSection } from '../src/projects/ui/ProjectCharterSection'
 import { ProjectOverviewView, type ProjectOverviewViewProps } from '../src/projects/ui/ProjectOverviewView'
 import { createTranslator } from '../src/shared/i18n/i18n'
 import { referoTaskFixtures } from '../src/tasks/fixtures'
@@ -504,5 +505,28 @@ describe('ProjectOverviewView', () => {
 
     expect(html).toContain('data-testid="project-overview-missing"')
     expect(html).not.toContain('data-testid="project-overview-state"')
+  })
+})
+
+describe('ProjectCharterSection', () => {
+  test('says why the owner and sponsor cannot be chosen when the members failed to load', () => {
+    const render = (onRetryMembers?: () => void) => renderToStaticMarkup(
+      <MemoryRouter>
+        <ProjectCharterSection
+          canDecideProposal={false}
+          canEdit
+          canMutate
+          enabled={false}
+          members={[]}
+          onRetryMembers={onRetryMembers}
+          projectId="refero"
+          t={createTranslator('en')}
+          teamId="core-team"
+        />
+      </MemoryRouter>,
+    )
+
+    expect(render(() => undefined)).toContain('Could not load the Workspace members')
+    expect(render()).not.toContain('Could not load the Workspace members')
   })
 })

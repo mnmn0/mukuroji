@@ -135,6 +135,7 @@ export const projectsMessages = {
   'projects.charter.error.conflict': 'Someone else updated it first. Reload and try again.',
   'projects.charter.error.codeUsed': 'This Project code is already in use.',
   'projects.charter.error.invalid': 'Check the values: {reason}',
+  'projects.charter.error.members': 'Could not load the Workspace members, so the owner and sponsor cannot be chosen.',
   'projects.charter.error.person': 'Choose active Workspace members as the owner and sponsor.',
   'projects.charter.error.authorization': 'Your access to this Project changed. Reload and try again.',
   'projects.charter.error.transition': 'The lifecycle could not be changed.',

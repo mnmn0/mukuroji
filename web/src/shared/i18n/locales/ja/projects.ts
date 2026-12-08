@@ -133,6 +133,7 @@ export const projectsMessages = {
   'projects.charter.error.conflict': '他のユーザーが先に更新しました。再読み込みしてからもう一度お試しください。',
   'projects.charter.error.codeUsed': 'このプロジェクトコードは既に使われています。',
   'projects.charter.error.invalid': '入力内容を確認してください: {reason}',
+  'projects.charter.error.members': 'Workspace のメンバーを読み込めなかったため、責任者とスポンサーを選べません。',
   'projects.charter.error.person': '責任者とスポンサーには有効な Workspace メンバーを指定してください。',
   'projects.charter.error.authorization': 'このプロジェクトへの権限が変わりました。再読み込みしてからもう一度お試しください。',
   'projects.charter.error.transition': 'ライフサイクルを変更できませんでした。',

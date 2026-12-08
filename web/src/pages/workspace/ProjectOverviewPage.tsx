@@ -344,6 +344,7 @@ export function ProjectOverviewPage() {
           isSameAuthSessionToken,
         ),
         charterSessionError,
+        workspaceAccess.error,
         ...listPortfolioDashboardErrors(portfolio.data?.teams ?? []),
       ]}
     >
@@ -363,6 +364,7 @@ export function ProjectOverviewPage() {
               draftStore={projectCharterDraftStore}
               enabled={canRead}
               members={projectCharterCandidates}
+              onRetryMembers={workspaceAccess.error ? () => void workspaceAccess.mutate() : undefined}
               projectId={projectId}
               t={t}
               teamId={team.id}
