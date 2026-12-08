@@ -738,6 +738,15 @@ export type ProjectMemberResponseItem = {
    */
   workspaceStatus?: WorkspaceMemberStatus
   /**
+   * Workspace role of the member, so the Project screen can tell guests apart; absent when the
+   * Workspace member row is missing.
+   */
+  workspaceRole?: 'owner' | 'admin' | 'member' | 'guest'
+  /**
+   * When the member's Workspace access ends (ISO 8601); absent when it does not end.
+   */
+  accessExpiresAt?: string
+  /**
    * プロジェクト内の権限ロールです。
    */
   role: ProjectRole

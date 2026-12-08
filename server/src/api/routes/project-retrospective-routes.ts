@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto'
 import type { Context, Hono } from 'hono'
 import type { ProjectRetrospectiveResponse } from '@mukuroji/contracts'
 import { CognitoServiceError } from '../../modules/authentication'
-import { createProjectCharterPerson, ProjectDataError } from '../../modules/directory'
+import { createProjectCharterPerson, type ProjectAccessEntry, ProjectDataError } from '../../modules/directory'
 import type { EnterpriseAuthorizationResource } from '../../modules/enterprise-identity'
 import {
   readProjectRetrospectiveUseCase,
@@ -16,6 +16,7 @@ import { readBearerAccessToken, readJson, toAuthErrorResponse } from '../shared/
 import { createPlanningCallerAuthorizationConditionChecks } from '../shared/planning-access'
 import {
   createApiMutationContext,
+  getEffectiveProjectScopeAccessList,
   hasEnterprisePermissionAtResource,
   requireWorkspaceBusinessRead,
   requireWorkspaceBusinessWrite,
@@ -24,6 +25,7 @@ import {
 } from '../shared/project-access'
 import { authenticateWorkspacePrincipal } from '../shared/request-authorization'
 import { loadAuthorizedTeamIssue } from '../shared/work-item-access'
+import type { TeamPermissionReadContext } from '../shared/workspace-access'
 import {
   describeProjectCharterViewer,
   requireProjectCharterManagement,
@@ -48,6 +50,9 @@ export function registerProjectRetrospectiveRoutes(routeApp: Hono): void {
       const principal = await authenticateWorkspacePrincipal(accessToken, undefined, c)
       requireWorkspaceBusinessRead(principal)
       await requireProjectCharterRead(principal, teamId, projectId)
+      // A Workspace administrator passes the read check without a directory lookup, so a Project
+      // of another Team would otherwise read as one with no retrospective yet.
+      await requireProjectInTeam(principal.directoryId, teamId, projectId)
       const { canEdit } = await describeProjectCharterViewer(principal, teamId, projectId)
       return c.json(await readProjectRetrospectiveUseCase(
         workItemDependencies.projectRetrospectives,
@@ -71,6 +76,9 @@ export function registerProjectRetrospectiveRoutes(routeApp: Hono): void {
       const body = await readJson<unknown>(c.req)
       const scope = { workspaceId: principal.directoryId, teamId, projectId }
       const auditContext = createApiMutationContext(c, principal, body)
+      // The response's capabilities are read before the save, so a failed read after the commit
+      // never reports a stored retrospective as a failed save.
+      const { canEdit } = await describeProjectCharterViewer(principal, teamId, projectId)
       const retrospective = await saveProjectRetrospectiveUseCase(
         workItemDependencies.projectRetrospectives,
         scope,
@@ -95,7 +103,6 @@ export function registerProjectRetrospectiveRoutes(routeApp: Hono): void {
           resolveReferences: (request) => resolveReferences(principal, scope, request),
         },
       )
-      const { canEdit } = await describeProjectCharterViewer(principal, teamId, projectId)
       return c.json({ teamId, projectId, retrospective, viewer: { canEdit } } satisfies ProjectRetrospectiveResponse)
     } catch (error) {
       return toRetrospectiveErrorResponse(c, error)
@@ -113,6 +120,20 @@ export function registerProjectRetrospectiveRoutes(routeApp: Hono): void {
  */
 function createSaveReceipt(parts: readonly string[]) {
   return createHash('sha256').update(JSON.stringify(['project-retrospective-save', ...parts])).digest('hex')
+}
+
+/**
+ * Requires the Project to be an active Project of the Team.
+ *
+ * @param workspaceId - Workspace that owns the Team.
+ * @param teamId - Team in the path.
+ * @param projectId - Project in the path.
+ * @throws ProjectDataError 404 when the Team has no such Project.
+ */
+async function requireProjectInTeam(workspaceId: string, teamId: string, projectId: string) {
+  const directory = await workspaceDependencies.projectDirectory.getProjectDirectory(workspaceId, 'ja')
+  const inTeam = directory.teams.find((team) => team.id === teamId)?.projects.some((project) => project.id === projectId)
+  if (!inTeam) throw new ProjectDataError(404, 'ProjectNotFound', `Project "${projectId}" was not found.`)
 }
 
 /**
@@ -217,9 +238,18 @@ async function resolveReferences(
   ) {
     throw refused()
   }
+  // One directory read and one ACL read serve every Work Item; each item is still checked on its own.
+  const readContext = workItemIds.length > 0 ? await createReadContext(principal, scope.workspaceId) : undefined
   const titles = await Promise.all(workItemIds.map(async (workItemId) => {
     try {
-      const { detail } = await loadAuthorizedTeamIssue(principal, scope.teamId, workItemId, 'viewer')
+      const { detail } = await loadAuthorizedTeamIssue(
+        principal,
+        scope.teamId,
+        workItemId,
+        'viewer',
+        { consistentIssueRead: true, includeEvents: false },
+        readContext,
+      )
       return detail.issue.assignedProjectId === scope.projectId ? detail.issue.title : undefined
     } catch (error) {
       if (isHiddenOrMissing(error)) return undefined
@@ -299,4 +329,20 @@ function toRetrospectiveErrorResponse(c: Context, error: unknown) {
     return c.json({ code: error.code, message: error.message }, status)
   }
   return toProjectDataErrorResponse(c, error)
+}
+
+/**
+ * Reads the directory and the caller's Project ACL once for the Work Items one save names.
+ *
+ * @param principal - Caller saving the retrospective.
+ * @param workspaceId - Workspace of the Project.
+ * @returns Request-local context that resolves the ACL at most once.
+ */
+async function createReadContext(principal: WorkspacePrincipal, workspaceId: string): Promise<TeamPermissionReadContext> {
+  const directory = await workspaceDependencies.projectDirectory.getProjectDirectory(workspaceId, 'ja')
+  let projectAccesses: Promise<ProjectAccessEntry[]> | undefined
+  return {
+    directory,
+    readProjectAccesses: () => projectAccesses ??= getEffectiveProjectScopeAccessList(principal, directory),
+  }
 }

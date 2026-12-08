@@ -17,7 +17,7 @@ import type {
   UpdateAutomationRuleInput,
   UpdateAutomationTemplateInput,
 } from '@mukuroji/contracts'
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useId, useMemo, useRef, useState } from 'react'
 import { createTranslator, type Locale, type MessageKey } from '../../shared/i18n/i18n'
 import {
   AutomationRuleEditor,
@@ -129,12 +129,19 @@ export type AutomationManagementPanelProps = {
   executions: AutomationExecution[]
   /** Searches older runs when the shown history is not complete; omitted when nothing remains. */
   onLoadMoreExecutions?: () => Promise<unknown> | unknown
+  /** Whether older runs are being read; disables the load-more control independently of other operations. */
+  isLoadingMoreExecutions?: boolean
   /** Recurring Work の Team selector に表示する Team です。 */
   teams: RecurringTeamOption[]
   /** Workflow template の保存先と expected revision です。 */
   workflowTargets?: AutomationWorkflowTargetOption[]
   /** 最初に選択する tab です。 */
   initialTab?: AutomationManagementTab
+  /**
+   * Identifies the navigation that asked for `initialTab`; when it changes on the mounted panel,
+   * that tab is selected again. Undefined when no tab was asked for.
+   */
+  tabRequestKey?: string
   /** API の初回読み込み中かどうかです。 */
   isLoading?: boolean
   /** Mutation 実行中の operation key です。 */
@@ -221,7 +228,9 @@ export function AutomationManagementPanel({
   errorMessage,
   executions,
   onLoadMoreExecutions,
+  isLoadingMoreExecutions = false,
   initialTab = 'rules',
+  tabRequestKey,
   isLoading = false,
   locale,
   onCreateRecurringWork,
@@ -262,7 +271,30 @@ export function AutomationManagementPanel({
 }: AutomationManagementPanelProps) {
   const t = useMemo(() => createTranslator(locale), [locale])
   const [selectedTab, setSelectedTab] = useState<AutomationManagementTab>(initialTab)
+  // A link followed while the settings page stays mounted (a notification, for example) asks for its
+  // tab again, so the tab follows each request rather than only the first render.
+  const [appliedTabRequestKey, setAppliedTabRequestKey] = useState(tabRequestKey)
+  if (tabRequestKey !== appliedTabRequestKey) {
+    setAppliedTabRequestKey(tabRequestKey)
+    if (tabRequestKey !== undefined) setSelectedTab(initialTab)
+  }
   const pendingTabFocus = useRef<AutomationManagementTab | undefined>(undefined)
+  // The settings page shows the Team and Workspace panels together, so tab IDs are per instance.
+  const idPrefix = useId()
+  /**
+   * Builds the element ID of a tab button in this panel instance.
+   *
+   * @param tab - Tab whose button is named.
+   * @returns ID unique on the page.
+   */
+  const tabId = (tab: AutomationManagementTab) => `${idPrefix}automation-tab-${tab}`
+  /**
+   * Builds the element ID of a tab panel in this panel instance.
+   *
+   * @param tab - Tab whose panel is named.
+   * @returns ID unique on the page.
+   */
+  const tabPanelId = (tab: AutomationManagementTab) => `${idPrefix}automation-panel-${tab}`
   const visibleTabs = canViewWebhooks
     ? automationManagementTabs
     : automationManagementTabs.filter((tab) => tab !== 'webhooks')
@@ -270,9 +302,9 @@ export function AutomationManagementPanel({
 
   useEffect(() => {
     if (pendingTabFocus.current !== activeTab) return
-    document.getElementById(`automation-tab-${activeTab}`)?.focus()
+    document.getElementById(`${idPrefix}automation-tab-${activeTab}`)?.focus()
     pendingTabFocus.current = undefined
-  }, [activeTab])
+  }, [activeTab, idPrefix])
 
   function handleTabKeyDown(
     event: React.KeyboardEvent<HTMLButtonElement>,
@@ -311,7 +343,7 @@ export function AutomationManagementPanel({
         <div aria-label={t('automation.tabsAria')} className="flex min-w-0 gap-1 overflow-x-auto" role="tablist">
           {visibleTabs.map((tab) => (
             <button
-              aria-controls={`automation-panel-${tab}`}
+              aria-controls={tabPanelId(tab)}
               aria-selected={activeTab === tab}
               className={`min-h-10 whitespace-nowrap border-b-2 px-4 text-sm font-semibold transition-colors ${
                 activeTab === tab
@@ -319,7 +351,7 @@ export function AutomationManagementPanel({
                   : 'border-transparent text-[var(--workbench-muted)] hover:text-[var(--workbench-text)]'
               }`}
               data-testid={`automation-tab-${tab}`}
-              id={`automation-tab-${tab}`}
+              id={tabId(tab)}
               key={tab}
               role="tab"
               tabIndex={activeTab === tab ? 0 : -1}
@@ -345,9 +377,9 @@ export function AutomationManagementPanel({
       ) : null}
 
       <div
-        aria-labelledby={`automation-tab-${activeTab}`}
+        aria-labelledby={tabId(activeTab)}
         className="grid gap-5 p-5"
-        id={`automation-panel-${activeTab}`}
+        id={tabPanelId(activeTab)}
         role="tabpanel"
       >
         {activeTab === 'rules' ? (
@@ -418,6 +450,7 @@ export function AutomationManagementPanel({
           <RunsTab
             busyOperation={busyOperation}
             executions={executions}
+            isLoadingMore={isLoadingMoreExecutions}
             locale={locale}
             readOnly={readOnly}
             onLoadMore={onLoadMoreExecutions}
@@ -1530,6 +1563,8 @@ type RunsTabProps = {
   onRetry?: (execution: AutomationExecution) => Promise<unknown> | unknown
   /** Searches older runs; shown as a button while older history remains unsearched. */
   onLoadMore?: () => Promise<unknown> | unknown
+  /** Whether older runs are being read; the load-more control stays disabled meanwhile. */
+  isLoadingMore: boolean
 }
 
 /**
@@ -1538,13 +1573,13 @@ type RunsTabProps = {
  * @param props - Runs, locale, and callbacks.
  * @returns The run history, with a control to search older runs when some remain.
  */
-function RunsTab({ busyOperation, executions, locale, onLoadMore, onRetry, readOnly }: RunsTabProps) {
+function RunsTab({ busyOperation, executions, isLoadingMore, locale, onLoadMore, onRetry, readOnly }: RunsTabProps) {
   const t = useMemo(() => createTranslator(locale), [locale])
   const loadMore = onLoadMore ? (
     <button
       className="workbench-button-secondary min-h-9 justify-self-start px-3 disabled:cursor-not-allowed disabled:opacity-55"
       data-testid="automation-runs-load-more"
-      disabled={busyOperation === 'execution:load-more'}
+      disabled={isLoadingMore}
       type="button"
       onClick={() => void onLoadMore()}
     >

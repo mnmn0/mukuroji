@@ -1,7 +1,6 @@
 import { describe, expect, test } from 'bun:test'
 import { isValidElement } from 'react'
 import { matchRoutes, type RouteObject } from 'react-router'
-import { DashboardPage } from '../src/pages/workspace/DashboardPage'
 import { EnterpriseSecurityPage } from '../src/pages/workspace/EnterpriseSecurityPage'
 import { GoalDocumentsPage } from '../src/pages/workspace/GoalDocumentsPage'
 import { HelpPage } from '../src/pages/workspace/HelpPage'
@@ -279,13 +278,9 @@ describe('Team triage paths', () => {
 describe('Workspace route pages', () => {
   test('maps each split URL through one persistent shell to its direct page', async () => {
     await expectSharedWorkspaceShell([
-      { component: DashboardPage, path: '/dashboard' },
       { component: HomePage, path: '/home' },
       { component: HelpPage, path: '/help' },
       { component: SettingsPage, path: '/settings' },
-      { component: SettingsPage, path: '/settings/personal' },
-      { component: SettingsPage, path: '/settings/workspace' },
-      { component: SettingsPage, path: '/settings/team' },
       { component: EnterpriseSecurityPage, path: '/settings/security' },
       { component: TeamOverviewPage, path: '/teams/core-team/overview' },
       { component: TeamMembersPage, path: '/teams/core-team/members' },

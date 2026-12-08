@@ -111,7 +111,7 @@ describe('TeamProfilePanel', () => {
 
     expect(markup).toContain('基盤を担当するチーム')
     expect(markup).toContain('<option value="sato" selected="">佐藤</option>')
-    expect(markup).toContain('アルファ（manager）')
+    expect(markup).toContain('アルファ（マネージャー）')
     expect(markup).toContain(t('projects.teamProfile.membersPartial'))
     expect(markup).toContain('data-testid="team-profile-members-partial"')
     expect(markup).toContain(t('projects.teamProfile.addMember'))

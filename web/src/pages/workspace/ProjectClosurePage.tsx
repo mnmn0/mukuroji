@@ -60,6 +60,25 @@ export function ProjectClosurePage() {
       </WorkspaceRouteContent>
     )
   }
+  // A refused read wins over a retrospective SWR kept from before, so a viewer who lost access
+  // does not keep seeing it.
+  if (data.retrospectiveDenied) {
+    return (
+      <WorkspaceRouteContent isLoading={false} sessionErrors={data.sessionErrors}>
+        <div className="grid gap-2 px-[clamp(16px,3vw,34px)] py-5">
+          <p className="text-sm font-semibold text-fg-red-700" data-testid="project-closure-denied" role="alert">
+            {t('projects.closure.error.forbidden')}
+          </p>
+          <button className="workbench-button-secondary min-h-11 w-fit px-4" data-testid="project-closure-denied-reload" type="button" onClick={() => {
+            data.reloadAll()
+            charter.reload()
+          }}>
+            {t('projects.closure.reload')}
+          </button>
+        </div>
+      </WorkspaceRouteContent>
+    )
+  }
   const charterState = charter.state
   const retrospective = data.retrospective
   if (!charterState || !retrospective || !data.workItemsSettled) {
@@ -117,10 +136,21 @@ export function ProjectClosurePage() {
           recordsLoaded={data.recordsLoaded}
           recordsUnavailable={data.recordsUnavailable}
           workItems={data.workItems}
+          projectWorkItemIds={data.projectWorkItemIds}
+          workItemsStale={data.workItemsStale}
           onReloadRecords={data.reloadRecords}
           onClose={async () => {
             const closed = await charter.transition(charterState.revision, 'closed')
             return closed ? { tags: closed.charter.tags.join(', '), charterRevision: closed.revision } : undefined
+          }}
+          onLoadLatest={async () => {
+            const [latestRetrospective, latestCharter] = await Promise.all([data.reloadRetrospective(), charter.refresh()])
+            if (!latestRetrospective || !latestCharter) throw new Error('The latest retrospective or charter could not be read.')
+            return {
+              retrospective: latestRetrospective.retrospective,
+              tags: latestCharter.charter.tags.join(', '),
+              charterRevision: latestCharter.revision,
+            }
           }}
           onSaveRetrospective={(request) => guardEnterpriseSession(saveRetrospectiveRequest(request))}
           onSaveTags={saveTags}

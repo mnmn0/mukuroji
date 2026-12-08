@@ -198,7 +198,7 @@ export function EnterpriseSecurityPanelContainer({
           ),
         'none',
       )
-      window.location.assign('/dashboard')
+      window.location.assign('/home')
     } catch {
       // runMutation が localized error と retry context を保持します。
     }

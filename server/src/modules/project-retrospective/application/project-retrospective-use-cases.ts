@@ -208,7 +208,13 @@ export async function saveProjectRetrospectiveUseCase<TCallerCheck, TAudit>(
   if ((previous?.revision ?? 0) !== expectedRevision) {
     throw new ProjectDataError(409, 'ProjectRetrospectiveConflict', 'The retrospective changed. Reload and try again.')
   }
+  // Evidence saved before keeps its snapshot, like an unchanged unfinished row below: a cited
+  // Work Item may have moved on as recorded, and a cited record is history once saved. Only
+  // evidence the save adds is checked against the Project.
+  const savedLabels = new Map((previous?.lessons ?? []).flatMap((lesson) =>
+    lesson.evidence.map((ref) => [`${ref.kind}:${ref.id}`, ref.label] as const)))
   const evidence = uniqueEvidence(input.lessons.flatMap((lesson) => lesson.evidence))
+    .filter((ref) => !savedLabels.has(`${ref.kind}:${ref.id}`))
   // A row saved before keeps its snapshot while its decision is unchanged: once the Work Item was
   // moved or cancelled as recorded, it is no longer an unfinished item of this Project to resolve.
   const kept = new Map((previous?.unfinishedWorkItems ?? []).map((item) => [item.workItemId, item]))
@@ -232,7 +238,10 @@ export async function saveProjectRetrospectiveUseCase<TCallerCheck, TAudit>(
     summary: input.summary,
     lessons: input.lessons.map((lesson) => ({
       ...lesson,
-      evidence: lesson.evidence.map((ref) => ({ ...ref, label: requireLabel(references.evidenceLabels, `${ref.kind}:${ref.id}`, ref.id) })),
+      evidence: lesson.evidence.map((ref) => ({
+        ...ref,
+        label: savedLabels.get(`${ref.kind}:${ref.id}`) ?? requireLabel(references.evidenceLabels, `${ref.kind}:${ref.id}`, ref.id),
+      })),
     })),
     unfinishedWorkItems: input.unfinishedWorkItems.map((item) => ({
       ...item,
