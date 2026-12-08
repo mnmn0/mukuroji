@@ -146,6 +146,22 @@ describe('Project deliverables', () => {
     globalThis.fetch = (async () => new Response(JSON.stringify({ reviewers: [], nextCursor: '100' }))) as typeof fetch
     await expect(loadAllProjectFileApprovalReviewers('core', 'refero', 'token')).rejects.toThrow('repeated cursor')
 
+    // A member list that changed between pages makes the reader start over from the first page.
+    const restartUrls: string[] = []
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      restartUrls.push(String(input))
+      const cursor = new URL(String(input), 'https://app.example.test').searchParams.get('cursor')
+      if (cursor && restartUrls.length === 2) {
+        return new Response(JSON.stringify({ code: 'ReviewerCandidatesChanged', message: 'Changed.' }), { status: 409 })
+      }
+      return new Response(JSON.stringify(cursor
+        ? { reviewers: [{ memberKey: 'zz-late@example.com', email: 'zz-late@example.com' }] }
+        : { reviewers: [{ memberKey: 'sato@example.com', email: 'sato@example.com' }], nextCursor: '100.v2' }))
+    }) as typeof fetch
+    expect((await loadAllProjectFileApprovalReviewers('core', 'refero', 'token')).reviewers.map(({ memberKey }) => memberKey))
+      .toEqual(['sato@example.com', 'zz-late@example.com'])
+    expect(restartUrls).toHaveLength(4)
+
     // A row without the member key the request would send fails the list instead of the request.
     globalThis.fetch = (async () => new Response(JSON.stringify({
       reviewers: [{ email: 'sato@example.com' }],

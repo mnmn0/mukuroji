@@ -58,14 +58,15 @@ export function ProjectDeliverablesPage() {
     scope,
     projectFiles.capabilities.canRequestApproval,
   )
-  // A failed read is shown with a retry in the picker instead of reading as an empty list.
+  // A failed read is shown with a retry in the picker instead of reading as an empty list. A failed
+  // reload wins over the list SWR still holds, so stale candidates are not offered as current.
   const reviewerCandidates: ApprovalReviewerCandidatesState | undefined = !projectFiles.capabilities.canRequestApproval
     ? undefined
-    : reviewers.data
-      ? { status: 'ready', reviewers: reviewers.data.reviewers }
-      : reviewers.error === undefined
-        ? { status: 'loading' }
-        : { status: 'error', retry: () => void reviewers.mutate() }
+    : reviewers.error !== undefined
+      ? { status: 'error', retry: () => void reviewers.mutate() }
+      : reviewers.data
+        ? { status: 'ready', reviewers: reviewers.data.reviewers }
+        : { status: 'loading' }
   if (!team || !project) {
     // The Teams are still loading; once they are in, a link naming no single Team gets a way out.
     if (workspace.isLoading) return null

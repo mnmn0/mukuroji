@@ -2323,12 +2323,24 @@ export class DynamoDbDocumentsClient implements DocumentApplicationClient {
     input: ListPinnedDocumentVersionsRequest,
   ): Promise<PinnedDocumentVersionsResponse> {
     await this.ensureTable()
-    await this.get({
-      workspaceId: input.workspaceId,
-      documentId: input.documentId,
-      access: input.access,
-      includeArchived: true,
-    })
+    let document: DocumentDetail
+    try {
+      document = await this.get({
+        workspaceId: input.workspaceId,
+        documentId: input.documentId,
+        access: input.access,
+        // A caller listing one Project's deliverables reads only a live Document of that Project.
+        includeArchived: input.projectId === undefined,
+      })
+    } catch (error) {
+      throw normalizeDynamoError(error)
+    }
+    if (
+      input.projectId !== undefined &&
+      (document.scope.type !== 'project' || document.scope.projectId !== input.projectId)
+    ) {
+      return { versions: [] }
+    }
     const limit = boundedLimit(input.limit, 20, 100)
     const nowEpoch = Math.floor(this.now().getTime() / 1_000)
     const versions: DocumentVersion[] = []

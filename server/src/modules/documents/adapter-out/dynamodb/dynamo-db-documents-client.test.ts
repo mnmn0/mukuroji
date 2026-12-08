@@ -1926,7 +1926,24 @@ test('fails closed on a broken pinned version row and classifies a failed pinned
     return await send(command)
   }
   await expect(read()).rejects.toMatchObject({ status: 503, code: 'DocumentsStoreError' })
+
+  // The Document read that authorizes the list is classified the same way.
+  memory.client.send = async (command) => {
+    if (!('FilterExpression' in command.input) && 'Key' in command.input) {
+      throw Object.assign(new Error('Throttled'), { name: 'ProvisionedThroughputExceededException' })
+    }
+    return await send(command)
+  }
+  await expect(read()).rejects.toMatchObject({ status: 503, code: 'DocumentsStoreError' })
   memory.client.send = send
+
+  // A caller listing one Project's deliverables reads no versions of a Document outside it.
+  expect(await client.listPinnedVersions({
+    workspaceId: 'workspace-1',
+    projectId: 'refero',
+    documentId: created.id,
+    access: ownerAccess,
+  })).toEqual({ versions: [] })
 })
 
 test('replays a retried version pin without overwriting a later rename', async () => {

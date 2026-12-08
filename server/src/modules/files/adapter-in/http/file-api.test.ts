@@ -1717,6 +1717,45 @@ test('reports pinned version approvals the Work Item budget left unchecked', asy
   expect(over.pinnedVersionApprovalsTruncated).toBe(true)
 })
 
+test('does not fall back to an older approval when the Work Item budget leaves the newest unread', async () => {
+  const issueIds = Array.from({ length: 21 }, (_, index) => `approval-item-${index}`)
+  configureFakeProjectClients(true, { role: 'member', canonicalProjectIssueIds: issueIds })
+  setTestAppDependencies({
+    agentRuns: new InMemoryAgentRunStore(),
+    documents: createDocumentFake({
+      async list() {
+        return { nodes: issueIds.map((_, index) => createProjectDocumentNodeFixture(`doc-${index}`, `Doc ${index}`)) }
+      },
+      async listPinnedVersions(input) {
+        return { versions: [createPinnedDocumentVersionFixture(input.documentId, 'v1.0', '2026-07-11T00:00:00.000Z')] }
+      },
+    }),
+    fileProofing: createFileProofingStub({
+      async listDeliverables() {
+        return []
+      },
+      async listDocumentApprovals(_workspaceId, documentId) {
+        // Each version's newest approval is pending on its own Work Item; an older approved one
+        // shares a Work Item that is read early, so it is always in the cache.
+        const index = documentId.slice('doc-'.length)
+        return [
+          { ...createPinnedVersionApprovalFixture(documentId, `approval-item-${index}`), id: `pending-${index}`, status: 'pending' },
+          { ...createPinnedVersionApprovalFixture(documentId, 'approval-item-0'), id: `older-${index}` },
+        ]
+      },
+    }),
+  })
+  const response = await app.request('/api/teams/core-team/projects/refero/deliverables?kind=document-version', {
+    headers: { Authorization: 'Bearer test-token' },
+  })
+  expect(response.status).toBe(200)
+  const body = await response.json() as { deliverables: DeliverableRowBody[]; pinnedVersionApprovalsTruncated?: boolean }
+  expect(body.pinnedVersionApprovalsTruncated).toBe(true)
+  // The version whose newest approval was left unread is not shown as approved by the older one.
+  expect(body.deliverables.filter((row) => row.approvalState === 'approved')).toEqual([])
+  expect(body.deliverables.filter((row) => row.approvalState === 'none')).toHaveLength(1)
+})
+
 /** Body of a deliverables page read by the truncation and Document permission tests. */
 type DeliverablePageBody = {
   /** Rows of the page. */
@@ -2185,8 +2224,8 @@ test('pages Project file approval reviewer candidates past the member scan bound
   expect(first.status).toBe(200)
   const firstBody = await first.json() as { reviewers: Array<{ memberKey: string }>; nextCursor?: string }
   expect(firstBody.reviewers.map(({ memberKey }) => memberKey)).toEqual(['demo@example.com'])
-  // The cursor is a position in the member list, so it names no member.
-  expect(firstBody.nextCursor).toBe('100')
+  // The cursor is a position in the member list plus a fingerprint of that list, so it names no member.
+  expect(firstBody.nextCursor).toMatch(/^100\.[0-9a-f]{16}$/)
 
   const second = await read(`?cursor=${firstBody.nextCursor}`)
   expect(second.status).toBe(200)
@@ -2195,6 +2234,11 @@ test('pages Project file approval reviewer candidates past the member scan bound
   })
 
   expect((await read('?cursor=member-001%40example.com')).status).toBe(400)
+  expect((await read('?cursor=100')).status).toBe(400)
+  // A cursor issued for another member list is refused instead of skipping members.
+  const changed = await read('?cursor=100.0000000000000000')
+  expect(changed.status).toBe(409)
+  expect(await changed.json()).toMatchObject({ code: 'ReviewerCandidatesChanged' })
 })
 
 test('refuses Project file approval reviewer candidates without Project file access', async () => {

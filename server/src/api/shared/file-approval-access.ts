@@ -20,6 +20,7 @@ import {
   type WorkItemConfiguration,
   type WorkflowStatusCategory,
 } from '@mukuroji/contracts'
+import { createHash } from 'node:crypto'
 import type { Context } from 'hono'
 import { type WorkItemDependencies } from '../../app/composition/app-dependencies'
 import { CognitoServiceError } from '../../modules/authentication'
@@ -157,15 +158,17 @@ export async function requireProjectFileApprovalReviewers(
  * Each member costs a membership read and an access read, so one page checks at most
  * {@link PROJECT_FILE_APPROVAL_REVIEWER_CANDIDATE_SCAN_LIMIT} active members, in member-key
  * order and with bounded concurrency. When more remain, the page carries a cursor to read on.
- * The cursor is the position in the ordered member list, so it names no member the caller
- * could not otherwise see.
+ * The cursor is the position in the ordered member list plus a fingerprint of that list, so it
+ * names no member, and a page read after the list changed is refused with `409` instead of
+ * skipping a member.
  * @param workspaceId - Owning Workspace identifier.
  * @param teamId - Team that owns the Project.
  * @param projectId - Project whose files are approved.
  * @param cursor - Cursor a previous page returned, or undefined for the first page.
  * @param dependencies - Ports used for membership and access checks.
  * @returns The reviewer candidates of the page, and the cursor of the next page.
- * @throws FileProofingError `400` for a malformed cursor.
+ * @throws FileProofingError `400` for a malformed cursor, and `409` when the member list changed
+ *   since the cursor was issued.
  */
 export async function listProjectFileApprovalReviewerCandidates(
   workspaceId: string,
@@ -175,12 +178,23 @@ export async function listProjectFileApprovalReviewerCandidates(
   dependencies: AutomationActionExecutorDependencies =
     ambientAutomationActionExecutorDependencies,
 ): Promise<ProjectFileApprovalReviewerCandidates> {
-  const offset = readReviewerCandidateCursor(cursor)
+  const position = readReviewerCandidateCursor(cursor)
   const scope = createProjectFileApprovalReviewerScope(workspaceId, teamId, projectId)
   const visibilityReads = createMemberWorkItemVisibilityReads(workspaceId, dependencies)
   const activeMembers = (await dependencies.workspaceAccess.listActiveMembers(workspaceId))
     .filter((member) => member.status === 'active')
     .sort((left, right) => left.memberKey.localeCompare(right.memberKey))
+  const listVersion = createReviewerCandidateListVersion(activeMembers)
+  // A position only means the same member when the list has not changed since the first page,
+  // so a changed list makes the caller start over instead of silently skipping a member.
+  if (position !== undefined && position.listVersion !== listVersion) {
+    throw new FileProofingError(
+      409,
+      'ReviewerCandidatesChanged',
+      'The member list changed while the reviewer candidates were read. Read them again from the first page.',
+    )
+  }
+  const offset = position?.offset ?? 0
   const end = offset + PROJECT_FILE_APPROVAL_REVIEWER_CANDIDATE_SCAN_LIMIT
   const checkedMembers = activeMembers.slice(offset, end)
   const reviewers: ProjectFileApprovalReviewerCandidate[] = []
@@ -207,23 +221,39 @@ export async function listProjectFileApprovalReviewerCandidates(
   }
   return {
     reviewers,
-    ...(activeMembers.length > end ? { nextCursor: String(end) } : {}),
+    ...(activeMembers.length > end ? { nextCursor: `${end}.${listVersion}` } : {}),
   }
 }
 
 /**
- * Reads the member-list position a reviewer candidate cursor carries.
+ * Fingerprints the ordered active member keys, so a cursor can tell whether its position still
+ * points into the same list.
+ *
+ * @param members - Active members in member-key order.
+ * @returns A short hex digest of the member keys.
+ */
+function createReviewerCandidateListVersion(members: readonly { memberKey: string }[]): string {
+  const hash = createHash('sha256')
+  for (const member of members) hash.update(`${member.memberKey}\0`)
+  return hash.digest('hex').slice(0, 16)
+}
+
+/**
+ * Reads the member-list position and list version a reviewer candidate cursor carries.
  *
  * @param cursor - Untrusted cursor from the query string.
- * @returns The position to start the page at; `0` without a cursor.
- * @throws FileProofingError `400` when the cursor is not a non-negative whole number.
+ * @returns The position and the list version it belongs to, or undefined for the first page.
+ * @throws FileProofingError `400` when the cursor is malformed.
  */
-function readReviewerCandidateCursor(cursor: string | undefined): number {
-  if (cursor === undefined) return 0
-  if (!/^(0|[1-9][0-9]{0,6})$/.test(cursor)) {
+function readReviewerCandidateCursor(
+  cursor: string | undefined,
+): { offset: number; listVersion: string } | undefined {
+  if (cursor === undefined) return undefined
+  const match = /^(0|[1-9][0-9]{0,6})\.([0-9a-f]{16})$/.exec(cursor)
+  if (!match?.[1] || !match[2]) {
     throw new FileProofingError(400, 'InvalidReviewerCandidateCursor', 'The reviewer candidate cursor is invalid.')
   }
-  return Number(cursor)
+  return { offset: Number(match[1]), listVersion: match[2] }
 }
 
 /**

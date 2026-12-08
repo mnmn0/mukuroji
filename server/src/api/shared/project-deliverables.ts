@@ -423,7 +423,7 @@ async function readPinnedDocumentVersionDeliverables(
   context: TeamPermissionContext,
   owner: ProjectDeliverableOwner & { kind: 'project' },
   actor: FileProofingActor,
-  readApprovalWorkItem: ((approval: ApprovalRequest) => Promise<TeamIssueResponseItem | undefined>) | undefined,
+  readApprovalWorkItem: ((approval: ApprovalRequest) => Promise<ApprovalWorkItemRead>) | undefined,
 ): Promise<PinnedDocumentVersionDeliverables> {
   const access = await readDeliverableDocumentAccess(principal, context)
   const documents = await readProjectDocuments(principal.directoryId, owner.projectId, access)
@@ -431,7 +431,7 @@ async function readPinnedDocumentVersionDeliverables(
     documents.nodes,
     DELIVERABLE_SCOPE_READ_CONCURRENCY,
     async (document) => {
-      const pinned = await readPinnedVersions(principal.directoryId, document.id, access)
+      const pinned = await readPinnedVersions(principal.directoryId, owner.projectId, document.id, access)
       if (pinned.versions.length === 0) return { rows: [], truncated: pinned.truncated === true }
       const approvals = await workItemDependencies.fileProofing.listDocumentApprovals(
         principal.directoryId,
@@ -550,19 +550,25 @@ async function readProjectDocuments(
  * Reads one Document's pinned versions, treating a Document that the principal can no longer read
  * as having none, because the tree page it came from may be a moment old.
  *
+ * A Document moved to another Project or archived since the tree page was read has none either,
+ * so another Project's versions never join this Project's list.
+ *
  * @param workspaceId - Workspace that owns the Document.
+ * @param projectId - Project whose deliverables are listed.
  * @param documentId - Document whose pinned versions are read.
  * @param access - Documents access context of the principal.
  * @returns The pinned versions, newest revision first, and whether older ones stayed unread.
  */
 async function readPinnedVersions(
   workspaceId: string,
+  projectId: string,
   documentId: string,
   access: DocumentAccessContext,
 ): Promise<PinnedDocumentVersionsResponse> {
   try {
     return await workItemDependencies.documents.listPinnedVersions({
       workspaceId,
+      projectId,
       documentId,
       access,
       limit: PROJECT_DELIVERABLE_PINNED_VERSION_LIMIT,
@@ -590,7 +596,7 @@ async function toPinnedDocumentVersionCandidate(
   title: string,
   version: DocumentVersion,
   approvals: readonly ApprovalRequest[],
-  readApprovalWorkItem: ((approval: ApprovalRequest) => Promise<TeamIssueResponseItem | undefined>) | undefined,
+  readApprovalWorkItem: ((approval: ApprovalRequest) => Promise<ApprovalWorkItemRead>) | undefined,
 ): Promise<PinnedDocumentVersionCandidate> {
   const pinnedAt = version.pinnedAt ?? version.createdAt
   const row = {
@@ -609,7 +615,10 @@ async function toPinnedDocumentVersionCandidate(
   for (const approval of approvals) {
     if (approval.subjectType !== 'document-version' || approval.versionId !== version.id) continue
     const issue = await readApprovalWorkItem(approval)
-    if (issue === undefined) continue
+    if (issue === 'hidden') continue
+    // The budget left this approval unread, so an older approval cannot stand in for it: the state
+    // stays unconfirmed and the page reports that the approval states are incomplete.
+    if (issue === 'unread') return { row }
     const approvalState = toDeliverableApprovalState(approval.status)
     return {
       row: {
@@ -637,28 +646,28 @@ async function toPinnedDocumentVersionCandidate(
  * @param workspaceId - Workspace that owns the Work Items.
  * @param teamId - Team that owns the Project.
  * @param isReadable - The page's readability rule.
- * @returns The reader, which returns `undefined` when the approval must not be shown, and whether
- *   the Work Item budget left an approval unread.
+ * @returns The reader, which returns `hidden` when the approval must not be shown and `unread`
+ *   when the budget left it unchecked, and whether the Work Item budget left an approval unread.
  */
 function createDocumentApprovalWorkItemReader(
   workspaceId: string,
   teamId: string,
   isReadable: (issue: TeamIssueResponseItem) => boolean,
 ): DocumentApprovalWorkItemReader {
-  const read = new Map<string, Promise<TeamIssueResponseItem | undefined>>()
+  const read = new Map<string, Promise<TeamIssueResponseItem | 'hidden'>>()
   let exhausted = false
   return {
     read: async (approval) => {
       const { issueId } = approval
-      if (!issueId || approval.teamId !== teamId) return undefined
+      if (!issueId || approval.teamId !== teamId) return 'hidden'
       let pending = read.get(issueId)
       if (pending === undefined) {
         if (read.size >= DELIVERABLE_DOCUMENT_APPROVAL_WORK_ITEM_LIMIT) {
           exhausted = true
-          return undefined
+          return 'unread'
         }
         pending = readCanonicalWorkItem(workspaceId, teamId, issueId)
-          .then((issue) => issue && isReadable(issue) ? issue : undefined)
+          .then((issue) => issue && isReadable(issue) ? issue : 'hidden')
         read.set(issueId, pending)
       }
       return await pending
@@ -667,10 +676,17 @@ function createDocumentApprovalWorkItemReader(
   }
 }
 
+/**
+ * Result of authorizing one approval's Work Item: the readable Work Item, `hidden` when the
+ * approval must not be shown, or `unread` when the read budget ran out before the Work Item was
+ * checked.
+ */
+type ApprovalWorkItemRead = TeamIssueResponseItem | 'hidden' | 'unread'
+
 /** Bounded reader of the Work Items that Document version approvals belong to. */
 type DocumentApprovalWorkItemReader = {
-  /** Authorizes the Work Item of one approval, or returns `undefined` when it must not be shown. */
-  read: (approval: ApprovalRequest) => Promise<TeamIssueResponseItem | undefined>
+  /** Authorizes the Work Item of one approval, telling a hidden approval from an unread one. */
+  read: (approval: ApprovalRequest) => Promise<ApprovalWorkItemRead>
   /** Whether the Work Item budget left an approval unread. */
   isExhausted: () => boolean
 }

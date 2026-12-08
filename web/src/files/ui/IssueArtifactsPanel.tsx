@@ -559,7 +559,11 @@ function ApprovalRequestForm({
   reviewerCandidates?: ApprovalReviewerCandidatesState
   t: ReturnType<typeof createTranslator>
 }) {
-  const [selectedMemberKeys, setSelectedMemberKeys] = useState<string[]>([])
+  const [pickedMemberKeys, setPickedMemberKeys] = useState<string[]>([])
+  // Only members still offered count as chosen: a reviewer who left the candidates after a reload
+  // has no checkbox to clear, so the selection, its limit, and the request follow the list.
+  const offeredMemberKeys = new Set(members.map((member) => member.memberKey))
+  const selectedMemberKeys = pickedMemberKeys.filter((key) => offeredMemberKeys.has(key))
 
   return (
     <form
@@ -623,7 +627,8 @@ function ApprovalRequestForm({
                   !selectedMemberKeys.includes(member.memberKey) &&
                   selectedMemberKeys.length >= maximumApprovalReviewerCount
                 }
-                onChange={(event) => setSelectedMemberKeys((current) => {
+                onChange={(event) => setPickedMemberKeys((picked) => {
+                  const current = picked.filter((key) => offeredMemberKeys.has(key))
                   if (!event.target.checked) {
                     return current.filter((key) => key !== member.memberKey)
                   }

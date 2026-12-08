@@ -328,6 +328,12 @@ export type ListPinnedDocumentVersionsRequest = {
   access: DocumentAccessContext
   /** 返す固定 version の最大数です。 */
   limit?: number
+  /**
+   * 呼び出し元が Document を見つけた Project の ID です。指定すると、Document がいまこの Project に
+   * 属し archive されていないときだけ固定 version を返し、別の Project へ移った Document や archive
+   * 済みの Document は固定 version なしとして扱います。
+   */
+  projectId?: string
 }
 
 /**
