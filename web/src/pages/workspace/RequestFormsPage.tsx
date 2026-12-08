@@ -1,7 +1,6 @@
 import type { RequestForm } from '@mukuroji/contracts'
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 import { useLocation, useNavigate, useSearchParams } from 'react-router'
-import { createMutationRequestRunner } from '../../shared/api/mutationHeaders'
 import { canManageWorkspaceStructure } from '../../auth/api'
 import { useCurrentUser } from '../../auth/queries/useCurrentUser'
 import { resolveEnterpriseSessionErrorsAction } from '../../auth/enterpriseSessionErrors'
@@ -14,11 +13,7 @@ import {
 import { type ProjectDirectoryTeam } from '../../projects/api'
 import { useProjectDirectory } from '../../projects/queries/useProjectDirectory'
 import { useTeamWorkItemConfigurations } from '../../work-items/queries/useWorkItemConfigurations'
-import {
-  createRequestForm,
-  publishRequestForm,
-  updateRequestForm,
-} from '../../requests/api'
+import { useRequestFormEditorMutations } from '../../requests/mutations/useRequestFormEditorMutations'
 import {
   useRequestForm,
   useRequestFormManagementScopes,
@@ -28,10 +23,7 @@ import { getRequestFormEditorInstanceKey } from '../../requests/model/editorStat
 import { RequestFormBuilder } from '../../requests/ui/RequestFormBuilder'
 import {
   createEmptyRequestFormDraftForScope,
-  createRequestFormInput,
   normalizeRequestForm,
-  persistAndPublishRequestForm,
-  updateRequestFormInput,
   type RequestFormDraftModel,
 } from '../../requests/model/requestForm'
 
@@ -268,7 +260,7 @@ export function RequestFormsPage() {
 }
 
 /**
- * Holds one form draft and saves or publishes it through the request form API.
+ * Holds one form draft and saves or publishes it with the request form editor mutations.
  *
  * @param props - Access token, the form being edited, scope options, and change callbacks.
  * @returns The form builder bound to the draft.
@@ -301,14 +293,12 @@ function RequestFormEditorContainer({
   teams: ProjectDirectoryTeam[]
 }) {
   const t = useMemo(() => createTranslator(locale), [locale])
-  const mutationRunner = useRef(createMutationRequestRunner()).current
+  const mutations = useRequestFormEditorMutations(accessToken)
   const [model, setModel] = useState<RequestFormDraftModel>(() =>
     initialForm
       ? normalizeRequestForm(initialForm)
       : createEmptyRequestFormDraftForScope(allowWorkspaceScope ? undefined : teams[0]?.id),
   )
-  const [isSaving, setIsSaving] = useState(false)
-  const [isPublishing, setIsPublishing] = useState(false)
   const [errorMessage, setErrorMessage] = useState<string>()
   const canEdit = initialForm?.capabilities.canEdit ?? true
   const canPublish = initialForm?.capabilities.canPublish ?? false
@@ -335,82 +325,35 @@ function RequestFormEditorContainer({
 
   /** Saves the draft, creating the form on first save. */
   const save = async () => {
-    setIsSaving(true)
     setErrorMessage(undefined)
     try {
-      if (initialForm) {
-        const updated = await mutationRunner.run(
-          `request-form:update:${initialForm.id}`,
-          JSON.stringify(updateRequestFormInput(model)),
-          (context) => updateRequestForm(
-            initialForm.id,
-            updateRequestFormInput(model),
-            accessToken,
-            context,
-          ),
-        )
-        setModel(normalizeRequestForm(updated))
-        onUpdated(updated)
-      } else {
-        const created = await mutationRunner.run(
-          'request-form:create',
-          JSON.stringify(createRequestFormInput(model)),
-          (context) => createRequestForm(
-            createRequestFormInput(model),
-            accessToken,
-            context,
-          ),
-        )
-        setModel(normalizeRequestForm(created))
-        onCreated(created)
-      }
+      const saved = await mutations.save(model, initialForm?.id)
+      setModel(normalizeRequestForm(saved))
+      if (initialForm) onUpdated(saved)
+      else onCreated(saved)
     } catch (error) {
       onAuthenticatedApiError(error)
       setErrorMessage(error instanceof Error ? error.message : t('requests.builder.saveError'))
       throw error
-    } finally {
-      setIsSaving(false)
     }
   }
 
   /** Saves pending edits and publishes a new immutable form version. */
   const publish = async () => {
-    if (!initialForm && !model.id) return
     const formId = initialForm?.id ?? model.id
-    setIsPublishing(true)
+    if (!formId) return
     setErrorMessage(undefined)
     try {
-      const published = await persistAndPublishRequestForm(
-        model,
-        canEdit,
-        (input) => mutationRunner.run(
-          `request-form:update:${formId}`,
-          JSON.stringify(input),
-          (context) => updateRequestForm(formId, input, accessToken, context),
-        ),
-        (expectedRevision) => mutationRunner.run(
-          `request-form:publish:${formId}`,
-          String(expectedRevision),
-          (context) => publishRequestForm(
-            formId,
-            { expectedRevision },
-            accessToken,
-            context,
-          ),
-        ),
-        (persisted) => {
-          setModel(normalizeRequestForm(persisted))
-          onUpdated(persisted)
-        },
-      )
+      const published = await mutations.publish(model, formId, canEdit, (persisted) => {
+        setModel(normalizeRequestForm(persisted))
+        onUpdated(persisted)
+      })
       setModel(normalizeRequestForm(published))
       onUpdated(published)
     } catch (error) {
       onAuthenticatedApiError(error)
       setErrorMessage(error instanceof Error ? error.message : t('requests.builder.publishError'))
       throw error
-    } finally {
-      setIsPublishing(false)
     }
   }
 
@@ -419,8 +362,8 @@ function RequestFormEditorContainer({
       canEdit={canEdit}
       canPublish={canPublish}
       errorMessage={errorMessage}
-      isPublishing={isPublishing}
-      isSaving={isSaving}
+      isPublishing={mutations.isPublishing}
+      isSaving={mutations.isSaving}
       locale={locale}
       allowWorkspaceScope={allowWorkspaceScope}
       model={model}
