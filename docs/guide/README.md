@@ -8,7 +8,7 @@ mukuroji は、社内のプロジェクトを WBS で管理し、週次の進捗
 
 | ガイド | 対象 | 主な内容 |
 | --- | --- | --- |
-| [PM ガイド](pm.md) | Project を進める人 | Project の立ち上げ、WBS、日程と依存関係、計画、週次の近況報告、レポート、終結 |
+| [PM ガイド](pm.md) | Project を進める人 | Project の立ち上げ、WBS、日程と依存関係、計画、週次の近況報告、レポート、ふりかえりと終結 |
 | [メンバーガイド](member.md) | タスクを担当する人 | ホーム、タスク、タスク詳細、通知、工数、依頼 |
 | [管理者ガイド](admin.md) | Workspace の owner・admin、Team の管理者 | 招待と権限、Work Item の設定、オートメーション、リクエスト受付、API、エージェント設定、ID・セキュリティ |
 | [coding agent 利用者ガイド](coding-agent.md) | agent に作業させる開発者 | token の発行、接続設定、作業の流れ、エージェント画面 |

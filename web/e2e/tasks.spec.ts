@@ -41,6 +41,8 @@ import {
   type WorkItemScheduleImpact,
   type WorkItemScheduleOperation,
   type CanonicalWorkItem,
+  parseProjectRetrospectiveInput,
+  type SaveProjectRetrospectiveRequest,
 } from '@mukuroji/contracts'
 import { readFile } from 'node:fs/promises'
 import {
@@ -2415,6 +2417,34 @@ function readMockFocusItemRoute(url: string): { teamId: string; workItemId: stri
  */
 function createMockFocusItemKey(teamId: string, workItemId: string): string {
   return `${teamId}\0${workItemId}`
+}
+
+/**
+ * Reads a retrospective save sent to a mocked route and validates it with the shared parser.
+ *
+ * @param value - Request body.
+ * @returns The expected revision and the normalized retrospective.
+ */
+function readMockRetrospectiveSave(value: unknown): SaveProjectRetrospectiveRequest {
+  if (!isMockRecord(value) || typeof value.expectedRevision !== 'number') throw new Error('Invalid retrospective save.')
+  const parsed = parseProjectRetrospectiveInput(value.retrospective)
+  if (!parsed.ok) throw new Error(parsed.message)
+  return { expectedRevision: value.expectedRevision, retrospective: parsed.value }
+}
+
+/**
+ * Reads a charter update sent to a mocked route that only the tags of are checked.
+ *
+ * @param value - Request body.
+ * @returns The expected revision and the sent tags.
+ */
+function readMockCharterTagsUpdate(value: unknown): { expectedRevision: number; charter: { tags: string[] } } {
+  if (!isMockRecord(value) || typeof value.expectedRevision !== 'number' || !isMockRecord(value.charter)) {
+    throw new Error('Invalid charter update.')
+  }
+  const tags = value.charter.tags
+  if (!Array.isArray(tags) || !tags.every((tag): tag is string => typeof tag === 'string')) throw new Error('Invalid charter tags.')
+  return { expectedRevision: value.expectedRevision, charter: { tags } }
 }
 
 /**
@@ -9312,7 +9342,7 @@ test.describe('authenticated task page', () => {
     await expect(page.locator('textarea[name="body"]')).toHaveValue('')
   })
 
-  test('Issue #340: 権限タブで憲章を保存し、遷移後も入力を保持して、確認後にプロジェクトを終結できる', async ({ page }) => {
+  test('Issue #340 #873: 権限タブで憲章を保存し、遷移後も入力を保持して、ふりかえりを確かめてからプロジェクトを終結できる', async ({ page }) => {
     let charterState = {
       teamId: 'core-team',
       projectId: 'refero',
@@ -9373,17 +9403,745 @@ test.describe('authenticated task page', () => {
     }])
     await expect(page.getByTestId('project-charter-code')).toHaveValue('OPS-1')
 
-    // Pressing the plain close button again only keeps the confirmation open.
-    await page.getByTestId('project-lifecycle-closed').dblclick()
-    await expect(page.getByTestId('project-lifecycle-close-confirmation')).toBeVisible()
+    // Closing goes through the closure screen, where the retrospective is checked first (ADR 0130).
+    let retrospective: Record<string, unknown> | null = null
+    const retrospectiveSaves: unknown[] = []
+    await page.route(/.*\/api\/teams\/core-team\/projects\/refero\/retrospective$/, async (route) => {
+      if (route.request().method() === 'PUT') {
+        const body = readMockRetrospectiveSave(route.request().postDataJSON())
+        retrospectiveSaves.push(body)
+        retrospective = {
+          teamId: 'core-team',
+          projectId: 'refero',
+          status: body.retrospective.confirmed ? 'confirmed' : 'draft',
+          summary: body.retrospective.summary,
+          lessons: body.retrospective.lessons.map((lesson) => ({ ...lesson, evidence: [] })),
+          // The server stores every row it was sent, with the Work Item title copied in.
+          unfinishedWorkItems: body.retrospective.unfinishedWorkItems.map((item) => ({ ...item, title: 'Work Item' })),
+          revision: body.expectedRevision + 1,
+          updatedAt: '2026-12-03T00:00:00.000Z',
+          ...(body.retrospective.confirmed
+            ? { confirmedAt: '2026-12-03T00:00:00.000Z', confirmedBy: { userId: 'demo@example.com', displayName: 'Demo User' } }
+            : {}),
+        }
+      }
+      await route.fulfill({ json: { teamId: 'core-team', projectId: 'refero', retrospective, viewer: { canEdit: true } } })
+    })
+    await page.getByTestId('project-lifecycle-closed').click()
+    await expect(page).toHaveURL(/\/projects\/refero\/closure\?teamId=core-team$/u)
+    const closure = page.getByTestId('project-closure')
+    await expect(closure).toContainText('終結とふりかえり')
+    await expect(page.getByTestId('project-closure-unreviewed-note')).toBeVisible()
+    await page.getByTestId('project-closure-add-change').click()
+    await page.getByTestId('project-closure-lesson').locator('textarea').fill('窓口の洗い出しを最初の週に終える')
+    await page.getByTestId('project-closure-summary-input').fill('窓口を 1 つにまとめた')
+    // Unsaved edits hold the close until they are saved.
+    await expect(page.getByTestId('project-closure-close')).toBeDisabled()
+    await page.getByTestId('project-closure-confirm').click()
+    await expect(page.getByTestId('project-closure-message')).toContainText('確認済みにしました。')
+    await expect(page.getByTestId('project-closure-status')).toContainText('Demo User')
+    expect(retrospectiveSaves).toEqual([expect.objectContaining({
+      expectedRevision: 0,
+      retrospective: expect.objectContaining({
+        summary: '窓口を 1 つにまとめた',
+        lessons: [{ kind: 'change', text: '窓口の洗い出しを最初の週に終える', evidence: [] }],
+        confirmed: true,
+      }),
+    })])
     expect(lifecycleTransitions).toEqual([{ expectedRevision: 0, state: 'on-hold' }])
-    await page.getByTestId('project-lifecycle-close-confirm').click()
-    await expect(panel).toContainText('このプロジェクトは終結しています。新しい Issue は作成できません。')
+    // Closing asks once more; cancelling sends nothing.
+    await page.getByTestId('project-closure-close').click()
+    await expect(page.getByTestId('project-closure-close-confirmation')).toContainText('プロジェクトを終結しますか？')
+    // The confirmation takes the focus, and cancelling gives it back to the button that opened it.
+    await expect(page.getByTestId('project-closure-close-cancel')).toBeFocused()
+    await page.getByTestId('project-closure-close-cancel').click()
+    await expect(page.getByTestId('project-closure-close-confirmation')).toHaveCount(0)
+    await expect(page.getByTestId('project-closure-close')).toBeFocused()
+    expect(lifecycleTransitions).toEqual([{ expectedRevision: 0, state: 'on-hold' }])
+    await page.getByTestId('project-closure-close').click()
+    await page.getByTestId('project-closure-close-confirm').click()
+    await expect(page.getByTestId('project-closure-message')).toContainText('プロジェクトを終結しました。')
     expect(lifecycleTransitions).toEqual([
       { expectedRevision: 0, state: 'on-hold' },
       { expectedRevision: 2, state: 'closed' },
     ])
-    await expect(page.getByTestId('project-lifecycle-active')).toBeVisible()
+    // Tags edited after closing save against the charter revision the close produced.
+    await page.getByTestId('project-closure-tags').fill('問い合わせ')
+    await page.getByTestId('project-closure-save-draft').click()
+    await expect(page.getByTestId('project-closure-message')).toContainText('下書きを保存しました。')
+    expect(charterUpdates[1]).toEqual(expect.objectContaining({
+      expectedRevision: 3,
+      charter: expect.objectContaining({ tags: ['問い合わせ'] }),
+    }))
+  })
+
+  test('Issue #873: Work Item を読めない manager にも終結画面と再読み込みを出す', async ({ page }) => {
+    await page.route(/.*\/api\/teams\/core-team\/projects\/refero\/charter$/, async (route) => {
+      await route.fulfill({
+        json: { teamId: 'core-team', projectId: 'refero', lifecycleState: 'active', charter: { tags: [], repositoryUrls: [] }, revision: 1 },
+      })
+    })
+    await page.route(/.*\/api\/teams\/core-team\/projects\/refero\/retrospective$/, async (route) => {
+      await route.fulfill({ json: { teamId: 'core-team', projectId: 'refero', retrospective: null, viewer: { canEdit: true } } })
+    })
+    // The caller manages the Project but may not read its Work Items, from the first read on.
+    await page.route(/.*\/api\/projects\/refero\/issues(?:\?.*)?$/, async (route) => {
+      if (route.request().method() !== 'GET') {
+        await route.fallback()
+        return
+      }
+      await route.fulfill({ status: 403, json: { error: 'Forbidden', message: 'Forbidden.' } })
+    })
+
+    await page.goto('/projects/refero/closure?teamId=core-team')
+    await expect(page.getByTestId('project-closure')).toBeVisible()
+    await expect(page.getByTestId('project-closure-work-items-unavailable')).toBeVisible()
+    await expect(page.getByTestId('project-closure-unfinished-item')).toHaveCount(0)
+    // Reading again after another refusal keeps the form on screen.
+    await page.getByTestId('project-closure-add-change').click()
+    const reread = page.waitForResponse((response) => /\/api\/projects\/refero\/issues(?:\?.*)?$/u.test(response.url())
+      && response.request().method() === 'GET')
+    await page.getByTestId('project-closure-work-items-reload').click()
+    expect((await reread).status()).toBe(403)
+    await expect(page.getByTestId('project-closure-work-items-unavailable')).toBeVisible()
+    await expect(page.getByTestId('project-closure-lesson')).toHaveCount(1)
+  })
+
+  test('Issue #873: 終結画面の読み込みで session が切れていたらログインへ移る', async ({ page }) => {
+    await page.route(/.*\/api\/teams\/core-team\/projects\/refero\/charter$/, async (route) => {
+      await route.fulfill({
+        json: { teamId: 'core-team', projectId: 'refero', lifecycleState: 'active', charter: { tags: [], repositoryUrls: [] }, revision: 1 },
+      })
+    })
+    await page.route(/.*\/api\/teams\/core-team\/projects\/refero\/retrospective$/, async (route) => {
+      await route.fulfill({ json: { teamId: 'core-team', projectId: 'refero', retrospective: null, viewer: { canEdit: true } } })
+    })
+    // The Work Items read finds the session expired. The screen withholds the list, and the
+    // session guard still sees the 401 and asks the caller to sign in again.
+    await page.route(/.*\/api\/projects\/refero\/issues(?:\?.*)?$/, async (route) => {
+      if (route.request().method() !== 'GET') {
+        await route.fallback()
+        return
+      }
+      await route.fulfill({ status: 401, json: { code: 'Unauthorized', message: 'Unauthorized' } })
+    })
+
+    await page.goto('/projects/refero/closure?teamId=core-team')
+    await expect(page).toHaveURL(/\/login\?returnTo=/u)
+  })
+
+  test('Issue #873: 終結画面でタグや ふりかえりの競合のあとに最新の内容を読み込み、入力を残したまま保存し直す', async ({ page }) => {
+    let charterState: {
+      teamId: string
+      projectId: string
+      lifecycleState: string
+      charter: { tags: string[]; repositoryUrls: string[] }
+      revision: number
+    } = {
+      teamId: 'core-team',
+      projectId: 'refero',
+      lifecycleState: 'active',
+      charter: { tags: [], repositoryUrls: [] },
+      revision: 1,
+    }
+    const charterUpdates: { expectedRevision: number; charter: { tags: string[] } }[] = []
+    await page.route(/.*\/api\/teams\/core-team\/projects\/refero\/charter$/, async (route) => {
+      if (route.request().method() === 'PUT') {
+        const body = readMockCharterTagsUpdate(route.request().postDataJSON())
+        charterUpdates.push(body)
+        if (body.expectedRevision !== charterState.revision) {
+          await route.fulfill({ status: 409, json: { error: 'Conflict', message: 'The charter changed.' } })
+          return
+        }
+        charterState = { ...charterState, charter: { ...charterState.charter, tags: body.charter.tags }, revision: charterState.revision + 1 }
+      }
+      await route.fulfill({ json: charterState })
+    })
+    let retrospective: Record<string, unknown> | null = null
+    const retrospectiveSaves: SaveProjectRetrospectiveRequest[] = []
+    let retrospectiveRead: 'ok' | 'refused' | 'unavailable' = 'ok'
+    await page.route(/.*\/api\/teams\/core-team\/projects\/refero\/retrospective$/, async (route) => {
+      if (retrospectiveRead === 'refused') {
+        await route.fulfill({ status: 403, json: { error: 'Forbidden', message: 'Forbidden.' } })
+        return
+      }
+      if (retrospectiveRead === 'unavailable') {
+        await route.fulfill({ status: 503, json: { error: 'ServiceUnavailable', message: 'Try again.' } })
+        return
+      }
+      if (route.request().method() === 'PUT') {
+        const body = readMockRetrospectiveSave(route.request().postDataJSON())
+        retrospectiveSaves.push(body)
+        const revision = typeof retrospective?.revision === 'number' ? retrospective.revision : 0
+        if (body.expectedRevision !== revision) {
+          await route.fulfill({ status: 409, json: { error: 'Conflict', message: 'The retrospective changed.' } })
+          return
+        }
+        retrospective = {
+          teamId: 'core-team',
+          projectId: 'refero',
+          status: 'draft',
+          summary: body.retrospective.summary,
+          lessons: [],
+          // The server stores every row it was sent, with the Work Item title copied in.
+          unfinishedWorkItems: body.retrospective.unfinishedWorkItems.map((item) => ({ ...item, title: 'Work Item' })),
+          revision: revision + 1,
+          updatedAt: '2026-12-05T00:00:00.000Z',
+        }
+      }
+      await route.fulfill({ json: { teamId: 'core-team', projectId: 'refero', retrospective, viewer: { canEdit: true } } })
+    })
+
+    await page.goto('/projects/refero/closure?teamId=core-team')
+    await expect(page.getByTestId('project-closure')).toBeVisible()
+    await page.getByTestId('project-closure-summary-input').fill('窓口を 1 つにまとめた')
+    await page.getByTestId('project-closure-tags').fill('問い合わせ')
+    // Another manager changes the tags after this screen read them.
+    charterState = { ...charterState, charter: { ...charterState.charter, tags: ['サポート'] }, revision: 2 }
+    await page.getByTestId('project-closure-save-draft').click()
+    await expect(page.getByTestId('project-closure-message')).toContainText('タグは別の人が先に変更したため保存できませんでした')
+    expect(retrospectiveSaves).toHaveLength(1)
+
+    await page.getByTestId('project-closure-load-latest').click()
+    await expect(page.getByTestId('project-closure-message')).toContainText('タグ「サポート」')
+    await expect(page.getByTestId('project-closure-tags')).toHaveValue('問い合わせ')
+    await page.getByTestId('project-closure-save-draft').click()
+    await expect(page.getByTestId('project-closure-message')).toContainText('下書きを保存しました。')
+    // Only the tags are sent again, on the latest charter revision; the retrospective stays as saved.
+    expect(retrospectiveSaves).toHaveLength(1)
+    expect(charterUpdates.map((update) => [update.expectedRevision, update.charter.tags])).toEqual([[1, ['問い合わせ']], [2, ['問い合わせ']]])
+
+    // Another manager saves the retrospective first, with a decision on a row this form does not
+    // have; the screen loads it and saves on top of it without dropping that decision.
+    const otherRow = { workItemId: 'other-row', title: '別の人が決めた仕事', disposition: 'cancelled' }
+    const earlierRows: unknown[] = Array.isArray(retrospective?.unfinishedWorkItems) ? retrospective.unfinishedWorkItems : []
+    retrospective = { ...retrospective, summary: '別の人のまとめ', unfinishedWorkItems: [...earlierRows, otherRow], revision: 2 }
+    await page.getByTestId('project-closure-summary-input').fill('窓口を 1 つにまとめ、FAQ を作った')
+    await page.getByTestId('project-closure-save-draft').click()
+    await expect(page.getByTestId('project-closure-message')).toContainText('最新の内容を読み込んでから')
+    // A failed read is not shown as the latest revision.
+    retrospectiveRead = 'unavailable'
+    await page.getByTestId('project-closure-load-latest').click()
+    await expect(page.getByTestId('project-closure-message')).toContainText('最新の内容を読み込めませんでした。')
+    await expect(page.getByTestId('project-closure-latest')).toHaveCount(0)
+    retrospectiveRead = 'ok'
+    await page.getByTestId('project-closure-load-latest').click()
+    await expect(page.getByTestId('project-closure-message')).toContainText('ふりかえりの版 2')
+    // The latest saved content is shown next to the form, which keeps what was typed.
+    await expect(page.getByTestId('project-closure-latest-summary')).toHaveText('別の人のまとめ')
+    // Each row shows its own saved decision, including the row the other manager added.
+    await expect(page.getByTestId('project-closure-latest-unfinished').getByRole('listitem').filter({ hasText: otherRow.title }))
+      .toHaveText(`${otherRow.title}: やめる`)
+    await expect(page.getByTestId('project-closure-latest-unfinished')).toContainText('このまま残す')
+    await expect(page.getByTestId('project-closure-summary-input')).toHaveValue('窓口を 1 つにまとめ、FAQ を作った')
+    await page.getByTestId('project-closure-save-draft').click()
+    await expect(page.getByTestId('project-closure-message')).toContainText('下書きを保存しました。')
+    expect(retrospectiveSaves.map((save) => [save.expectedRevision, save.retrospective.summary])).toEqual([
+      [0, '窓口を 1 つにまとめた'],
+      [1, '窓口を 1 つにまとめ、FAQ を作った'],
+      [2, '窓口を 1 つにまとめ、FAQ を作った'],
+    ])
+    expect(retrospectiveSaves[2]?.retrospective.unfinishedWorkItems).toContainEqual({ workItemId: 'other-row', disposition: 'cancelled' })
+    await expect(page.getByTestId('project-closure-latest')).toHaveCount(0)
+
+    // A later read that is refused replaces the retrospective read earlier.
+    retrospectiveRead = 'refused'
+    // SWR skips a reconnect revalidation within 2 s of the last one.
+    await page.waitForTimeout(2_100)
+    await page.context().setOffline(true)
+    await page.context().setOffline(false)
+    await expect(page.getByTestId('project-closure-denied')).toBeVisible()
+    await expect(page.getByTestId('project-closure')).toHaveCount(0)
+    // A transient failure after the refusal keeps the refusal instead of the earlier read.
+    retrospectiveRead = 'unavailable'
+    const failedAfterRefusal = page.waitForResponse((response) => response.url().endsWith('/retrospective') && response.status() === 503)
+    await page.getByTestId('project-closure-denied-reload').click()
+    await failedAfterRefusal
+    await expect(page.getByTestId('project-closure-denied')).toBeVisible()
+    await expect(page.getByTestId('project-closure')).toHaveCount(0)
+    // Leaving and coming back in the same app does not show the earlier read while reads fail.
+    await page.evaluate(() => {
+      window.history.pushState({}, '', '/projects/refero/overview?teamId=core-team')
+      window.dispatchEvent(new PopStateEvent('popstate'))
+    })
+    await expect(page).toHaveURL(/\/projects\/refero\/overview/u)
+    // SWR skips a read within two seconds of the last one.
+    await page.waitForTimeout(2_100)
+    const failedOnReturn = page.waitForResponse((response) => response.url().endsWith('/retrospective') && response.status() === 503)
+    await page.goBack()
+    await failedOnReturn
+    await expect(page.getByTestId('project-closure')).toHaveCount(0)
+    // Once a read succeeds the screen comes back.
+    retrospectiveRead = 'ok'
+    await page.getByRole('button', { name: '再読み込み' }).first().click()
+    await expect(page.getByTestId('project-closure')).toBeVisible()
+    await expect(page.getByTestId('project-closure-denied')).toHaveCount(0)
+  })
+
+  test('Issue #873: 保存前に処置を選んだ行が Work Item を読めなくなって隠れても、終結は保存を待つ', async ({ page }) => {
+    await page.route(/.*\/api\/teams\/core-team\/projects\/refero\/charter$/, async (route) => {
+      await route.fulfill({
+        json: { teamId: 'core-team', projectId: 'refero', lifecycleState: 'active', charter: { tags: [], repositoryUrls: [] }, revision: 1 },
+      })
+    })
+    await page.route(/.*\/api\/teams\/core-team\/projects\/refero\/retrospective$/, async (route) => {
+      await route.fulfill({ json: { teamId: 'core-team', projectId: 'refero', retrospective: null, viewer: { canEdit: true } } })
+    })
+    let refused = false
+    await page.route(/.*\/api\/projects\/refero\/issues(?:\?.*)?$/, async (route) => {
+      if (!refused || route.request().method() !== 'GET') {
+        await route.fallback()
+        return
+      }
+      await route.fulfill({ status: 403, json: { error: 'Forbidden', message: 'Forbidden.' } })
+    })
+
+    await page.goto('/projects/refero/closure?teamId=core-team')
+    const rows = page.getByTestId('project-closure-unfinished-item')
+    await expect.poll(() => rows.count()).toBeGreaterThan(0)
+    // Rows listed from the Work Items and left open do not hold the close.
+    await expect(page.getByTestId('project-closure-close')).toBeEnabled()
+    await rows.first().locator('select').first().selectOption('cancelled')
+    await expect(page.getByTestId('project-closure-close')).toBeDisabled()
+
+    refused = true
+    const refusedRead = page.waitForResponse((response) => new URL(response.url()).pathname === '/api/projects/refero/issues'
+      && response.status() === 403)
+    // SWR skips a reconnect read within two seconds of the last one.
+    await page.waitForTimeout(2_100)
+    await page.context().setOffline(true)
+    await page.context().setOffline(false)
+    await refusedRead
+    await expect(rows).toHaveCount(0)
+    // The decision on the hidden row is not saved yet, so closing still waits until it is discarded.
+    await expect(page.getByTestId('project-closure-close')).toBeDisabled()
+    await expect(page.getByTestId('project-closure-hidden-decision')).toBeVisible()
+    await page.getByTestId('project-closure-discard-hidden').click()
+    await expect(page.getByTestId('project-closure-hidden-decision')).toHaveCount(0)
+    await expect(page.getByTestId('project-closure-close')).toBeEnabled()
+  })
+
+  for (const log of ['raid-log', 'decision-log'] as const) {
+    test(`Issue #873: 終結画面で ${log} を読めなくなったら次に読めるまで根拠と下書きに使わず、一時的な失敗では前の記録を残す`, async ({ page }) => {
+      await page.route(/.*\/api\/teams\/core-team\/projects\/refero\/charter$/, async (route) => {
+        await route.fulfill({
+          json: { teamId: 'core-team', projectId: 'refero', lifecycleState: 'active', charter: { tags: [], repositoryUrls: [] }, revision: 1 },
+        })
+      })
+      await page.route(/.*\/api\/teams\/core-team\/projects\/refero\/retrospective$/, async (route) => {
+        await route.fulfill({ json: { teamId: 'core-team', projectId: 'refero', retrospective: null, viewer: { canEdit: true } } })
+      })
+      const logs = {
+        'raid-log': [{
+          id: 'risk-vendor',
+          kind: 'risk',
+          title: 'ベンダー納期の遅れ',
+          probability: 4,
+          impact: 5,
+          status: 'open',
+          revision: 1,
+          createdAt: '2026-06-01T00:00:00.000Z',
+          updatedAt: '2026-06-01T00:00:00.000Z',
+        }],
+        'decision-log': [{
+          id: 'decision-weekly',
+          title: '毎週リリースする',
+          content: '週に 1 回出す',
+          status: 'active',
+          decidedAt: '2026-11-03T00:00:00.000Z',
+          origin: 'project',
+          recordedByMemberId: 'pm@example.com',
+          revision: 1,
+          createdAt: '2026-11-03T00:00:00.000Z',
+          updatedAt: '2026-11-03T00:00:00.000Z',
+        }],
+      }
+      const label = log === 'raid-log' ? 'ベンダー納期の遅れ' : '毎週リリースする'
+      const otherLabel = log === 'raid-log' ? '毎週リリースする' : 'ベンダー納期の遅れ'
+      let read: 'ok' | 'refused' | 'unavailable' = 'ok'
+      const logPath = `/api/teams/core-team/projects/refero/${log}`
+      // Both logs hold one record; the one under test fails as `read` says.
+      await page.route((url) => /^\/api\/teams\/core-team\/projects\/refero\/(?:raid|decision)-log$/u.test(url.pathname), async (route) => {
+        const pathname = new URL(route.request().url()).pathname
+        const failure = pathname === logPath ? read : 'ok'
+        const entries = pathname.endsWith('/raid-log') ? logs['raid-log'] : logs['decision-log']
+        await route.fulfill(failure === 'ok'
+          ? { json: { teamId: 'core-team', projectId: 'refero', entries, viewer: { canEdit: true } } }
+          : failure === 'refused'
+            ? { status: 403, json: { error: 'Forbidden', message: 'Forbidden.' } }
+            : { status: 503, json: { error: 'ServiceUnavailable', message: 'Try again.' } })
+      })
+      /**
+       * Waits for the next read of the log to answer with the status.
+       *
+       * @param status - Expected status.
+       * @returns The response promise.
+       */
+      const nextRead = (status: number) => page.waitForResponse((response) => new URL(response.url()).pathname === logPath
+        && response.request().method() === 'GET' && response.status() === status)
+
+      await page.goto('/projects/refero/closure?teamId=core-team')
+      const draft = page.getByTestId('project-closure-draft')
+      await expect(draft).toBeEnabled()
+      // A lesson offers both logs' records as evidence.
+      await page.getByTestId('project-closure-add-change').click()
+      const evidence = page.getByTestId('project-closure-lesson').getByRole('combobox', { name: '根拠を追加' })
+      await expect(evidence).toContainText(label)
+      await expect(evidence).toContainText(otherLabel)
+
+      // A transient failure before any refusal keeps the log read earlier.
+      read = 'unavailable'
+      const unavailable = nextRead(503)
+      // SWR skips a reconnect read within two seconds of the last one.
+      await page.waitForTimeout(2_100)
+      await page.context().setOffline(true)
+      await page.context().setOffline(false)
+      await unavailable
+      await expect(page.getByTestId('project-closure-records-reload')).toBeVisible()
+      await expect(draft).toBeEnabled()
+      await expect(evidence).toContainText(label)
+
+      // A refusal withholds the log, and a transient failure after it does not bring it back.
+      read = 'refused'
+      const refusedRead = nextRead(403)
+      await page.getByTestId('project-closure-records-reload').click()
+      await refusedRead
+      await expect(draft).toBeDisabled()
+      await expect(evidence).not.toContainText(label)
+      await expect(evidence).toContainText(otherLabel)
+      read = 'unavailable'
+      const unavailableAfter = nextRead(503)
+      await page.getByTestId('project-closure-records-reload').click()
+      await unavailableAfter
+      await expect(draft).toBeDisabled()
+      await expect(evidence).not.toContainText(label)
+
+      // Leaving and coming back in the same app does not offer the earlier read while reads fail.
+      await page.evaluate(() => {
+        window.history.pushState({}, '', '/projects/refero/overview?teamId=core-team')
+        window.dispatchEvent(new PopStateEvent('popstate'))
+      })
+      await expect(page).toHaveURL(/\/projects\/refero\/overview/u)
+      // The closure screen is gone, so its unsaved lesson is gone too.
+      await expect(page.getByTestId('project-closure')).toHaveCount(0)
+      await page.goBack()
+      await expect(page.getByTestId('project-closure')).toBeVisible()
+      // Reads still fail (the overview may read the risk log too), so the earlier read stays withheld.
+      await expect(draft).toBeDisabled()
+      await expect(page.getByTestId('project-closure-lesson')).toHaveCount(0)
+      await page.getByTestId('project-closure-add-change').click()
+      await expect(evidence).toContainText(otherLabel)
+      await expect(evidence).not.toContainText(label)
+
+      // A successful read brings the log back.
+      read = 'ok'
+      const okRead = nextRead(200)
+      await page.getByTestId('project-closure-records-reload').click()
+      await okRead
+      await expect(draft).toBeEnabled()
+      await expect(evidence).toContainText(label)
+      await expect(page.getByTestId('project-closure-records-reload')).toHaveCount(0)
+    })
+  }
+
+  test('Issue #873: 概要で risk ログを読めなくなったあとに終結画面を開くと、一時的な失敗でも前の記録を根拠に出さない', async ({ page }) => {
+    await page.route(/.*\/api\/teams\/core-team\/projects\/refero\/charter$/, async (route) => {
+      await route.fulfill({
+        json: { teamId: 'core-team', projectId: 'refero', lifecycleState: 'active', charter: { tags: [], repositoryUrls: [] }, revision: 1 },
+      })
+    })
+    await page.route(/.*\/api\/teams\/core-team\/projects\/refero\/retrospective$/, async (route) => {
+      await route.fulfill({ json: { teamId: 'core-team', projectId: 'refero', retrospective: null, viewer: { canEdit: true } } })
+    })
+    await page.route(/.*\/api\/teams\/core-team\/projects\/refero\/decision-log$/, async (route) => {
+      await route.fulfill({ json: { teamId: 'core-team', projectId: 'refero', entries: [], viewer: { canEdit: true } } })
+    })
+    let read: 'ok' | 'refused' | 'unavailable' = 'ok'
+    await page.route(/.*\/api\/teams\/core-team\/projects\/refero\/raid-log$/, async (route) => {
+      await route.fulfill(read === 'ok'
+        ? {
+          json: {
+            teamId: 'core-team',
+            projectId: 'refero',
+            entries: [{
+              id: 'risk-vendor',
+              kind: 'risk',
+              title: 'ベンダー納期の遅れ',
+              probability: 4,
+              impact: 5,
+              status: 'open',
+              revision: 1,
+              createdAt: '2026-06-01T00:00:00.000Z',
+              updatedAt: '2026-06-01T00:00:00.000Z',
+            }],
+            viewer: { canEdit: true },
+          },
+        }
+        : read === 'refused'
+          ? { status: 403, json: { error: 'Forbidden', message: 'Forbidden.' } }
+          : { status: 503, json: { error: 'ServiceUnavailable', message: 'Try again.' } })
+    })
+    /**
+     * Waits for the next read of the risk log to answer with the status.
+     *
+     * @param status - Expected status.
+     * @returns The response promise.
+     */
+    const nextRead = (status: number) => page.waitForResponse((response) => new URL(response.url()).pathname === '/api/teams/core-team/projects/refero/raid-log'
+      && response.request().method() === 'GET' && response.status() === status)
+
+    /**
+     * Moves to another screen of the app without reloading it, so the SWR cache stays.
+     *
+     * @param path - Path to open.
+     */
+    const openInApp = async (path: string) => {
+      await page.evaluate((target) => {
+        window.history.pushState({}, '', target)
+        window.dispatchEvent(new PopStateEvent('popstate'))
+      }, path)
+    }
+
+    // The closure screen reads the risk log first.
+    const firstRead = nextRead(200)
+    await page.goto('/projects/refero/closure?teamId=core-team')
+    await firstRead
+    await expect(page.getByTestId('project-closure-draft')).toBeEnabled()
+
+    // The overview reads it again and is refused; it keeps the earlier read in the cache.
+    read = 'refused'
+    const refusedRead = nextRead(403)
+    // SWR skips a read within two seconds of the last one of the same key.
+    await page.waitForTimeout(2_100)
+    await openInApp('/projects/refero/overview?teamId=core-team')
+    await refusedRead
+    await expect(page.getByTestId('project-closure')).toHaveCount(0)
+
+    // The closure screen opened again finds the refusal in the cache, then its own read fails for
+    // a while.
+    await openInApp('/projects/refero/closure?teamId=core-team')
+    await expect(page.getByTestId('project-closure')).toBeVisible()
+    await expect(page.getByTestId('project-closure-records-reload')).toBeVisible()
+    read = 'unavailable'
+    const unavailable = nextRead(503)
+    // SWR skips a read within two seconds of the last one of the same key.
+    await page.waitForTimeout(2_100)
+    await page.getByTestId('project-closure-records-reload').click()
+    await unavailable
+    await expect(page.getByTestId('project-closure-records-reload')).toBeVisible()
+    await expect(page.getByTestId('project-closure-draft')).toBeDisabled()
+    await page.getByTestId('project-closure-add-change').click()
+    const evidence = page.getByTestId('project-closure-lesson').getByRole('combobox', { name: '根拠を追加' })
+    await expect(evidence).not.toContainText('ベンダー納期の遅れ')
+
+    // A successful read brings the log back.
+    read = 'ok'
+    const okRead = nextRead(200)
+    await page.getByTestId('project-closure-records-reload').click()
+    await okRead
+    await expect(page.getByTestId('project-closure-draft')).toBeEnabled()
+    await expect(evidence).toContainText('ベンダー納期の遅れ')
+  })
+
+  test('Issue #873: 概要で risk ログを読めなかったあとでも、読めるようになっていれば終結画面はそのまま記録を出す', async ({ page }) => {
+    await page.route(/.*\/api\/teams\/core-team\/projects\/refero\/charter$/, async (route) => {
+      await route.fulfill({
+        json: { teamId: 'core-team', projectId: 'refero', lifecycleState: 'active', charter: { tags: [], repositoryUrls: [] }, revision: 1 },
+      })
+    })
+    await page.route(/.*\/api\/teams\/core-team\/projects\/refero\/retrospective$/, async (route) => {
+      await route.fulfill({ json: { teamId: 'core-team', projectId: 'refero', retrospective: null, viewer: { canEdit: true } } })
+    })
+    await page.route(/.*\/api\/teams\/core-team\/projects\/refero\/decision-log$/, async (route) => {
+      await route.fulfill({ json: { teamId: 'core-team', projectId: 'refero', entries: [], viewer: { canEdit: true } } })
+    })
+    let refused = true
+    await page.route(/.*\/api\/teams\/core-team\/projects\/refero\/raid-log$/, async (route) => {
+      await route.fulfill(refused
+        ? { status: 403, json: { error: 'Forbidden', message: 'Forbidden.' } }
+        : {
+          json: {
+            teamId: 'core-team',
+            projectId: 'refero',
+            entries: [{
+              id: 'risk-vendor',
+              kind: 'risk',
+              title: 'ベンダー納期の遅れ',
+              probability: 4,
+              impact: 5,
+              status: 'open',
+              revision: 1,
+              createdAt: '2026-06-01T00:00:00.000Z',
+              updatedAt: '2026-06-01T00:00:00.000Z',
+            }],
+            viewer: { canEdit: true },
+          },
+        })
+    })
+
+    // The overview's read of the risk log is refused, so the cache holds the refusal and no log.
+    const refusedRead = page.waitForResponse((response) => new URL(response.url()).pathname === '/api/teams/core-team/projects/refero/raid-log'
+      && response.status() === 403)
+    await page.goto('/projects/refero/overview?teamId=core-team')
+    await refusedRead
+
+    // Access comes back; the closure screen opened in the same app shows the log without a reload.
+    refused = false
+    // SWR skips a read within two seconds of the last one of the same key.
+    await page.waitForTimeout(2_100)
+    await page.evaluate(() => {
+      window.history.pushState({}, '', '/projects/refero/closure?teamId=core-team')
+      window.dispatchEvent(new PopStateEvent('popstate'))
+    })
+    await expect(page.getByTestId('project-closure')).toBeVisible()
+    await expect(page.getByTestId('project-closure-draft')).toBeEnabled()
+    await expect(page.getByTestId('project-closure-records-reload')).toHaveCount(0)
+    await page.getByTestId('project-closure-add-change').click()
+    const evidence = page.getByTestId('project-closure-lesson').getByRole('combobox', { name: '根拠を追加' })
+    await expect(evidence).toContainText('ベンダー納期の遅れ')
+  })
+
+  test('Issue #873: 終結画面で Work Item を読めなくなったら保存していない行を外し、一時的な失敗では前の一覧と再読み込みを出す', async ({ page }) => {
+    await page.route(/.*\/api\/teams\/core-team\/projects\/refero\/charter$/, async (route) => {
+      await route.fulfill({
+        json: {
+          teamId: 'core-team',
+          projectId: 'refero',
+          lifecycleState: 'active',
+          charter: { tags: [], repositoryUrls: [] },
+          revision: 1,
+        },
+      })
+    })
+    await page.route(/.*\/api\/teams\/core-team\/projects\/refero\/retrospective$/, async (route) => {
+      await route.fulfill({
+        json: {
+          teamId: 'core-team',
+          projectId: 'refero',
+          retrospective: {
+            teamId: 'core-team',
+            projectId: 'refero',
+            status: 'draft',
+            summary: '途中まで書いた',
+            lessons: [],
+            unfinishedWorkItems: [{ workItemId: 'saved-work-item', title: '保存した行', disposition: 'left-open' }],
+            revision: 1,
+            updatedAt: '2026-12-03T00:00:00.000Z',
+          },
+          viewer: { canEdit: true },
+        },
+      })
+    })
+    // The first read is the Project's own Work Items; later reads are refused as if access was
+    // lost, or fail for a while as if the service were unavailable.
+    let readMode: 'ok' | 'refused' | 'unavailable' = 'ok'
+    await page.route(/.*\/api\/projects\/refero\/issues(?:\?.*)?$/, async (route) => {
+      if (readMode === 'ok' || route.request().method() !== 'GET') {
+        await route.fallback()
+        return
+      }
+      if (readMode === 'unavailable') {
+        await route.fulfill({ status: 503, json: { error: 'ServiceUnavailable', message: 'Try again.' } })
+        return
+      }
+      await route.fulfill({ status: 403, json: { error: 'Forbidden', message: 'Forbidden.' } })
+    })
+    /** Waits for the next read of the Work Items to answer with the given status. */
+    const nextRead = (status: number) => page.waitForResponse((response) =>
+      new URL(response.url()).pathname === '/api/projects/refero/issues' && response.status() === status)
+
+    await page.goto('/projects/refero/closure?teamId=core-team')
+    const rows = page.getByTestId('project-closure-unfinished-item')
+    await expect(rows.filter({ hasText: '保存した行' })).toHaveCount(1)
+    // Unfinished Work Items the retrospective has not saved yet get rows of their own.
+    await expect.poll(() => rows.count()).toBeGreaterThan(1)
+    await expect(page.getByTestId('project-closure-work-items-unavailable')).toHaveCount(0)
+    // A decision on an unsaved row must outlive the time the row is hidden.
+    const unsavedRow = rows.filter({ hasNotText: '保存した行' }).first()
+    const unsavedTitle = (await unsavedRow.locator('span').first().textContent()) ?? ''
+    await unsavedRow.locator('select').first().selectOption('cancelled')
+    // The saved row's Work Item is no longer among the Project's Work Items, so its saved decision
+    // is shown read-only with the reason.
+    const savedRow = rows.filter({ hasText: '保存した行' })
+    const savedSelect = savedRow.locator('select').first()
+    await expect(savedSelect).toBeDisabled()
+    await expect(savedRow.getByTestId('project-closure-unfinished-locked')).toBeVisible()
+
+    // The same screen reads the Work Items again (here on reconnect) and is refused this time.
+    readMode = 'refused'
+    // SWR skips a reconnect read within two seconds of the last one.
+    await page.waitForTimeout(2_100)
+    const refused = nextRead(403)
+    await page.context().setOffline(true)
+    await page.context().setOffline(false)
+    await refused
+    await expect(page.getByTestId('project-closure-work-items-unavailable')).toBeVisible()
+    await expect(rows).toHaveCount(1)
+    await expect(rows).toContainText('保存した行')
+    // While access is lost the saved row stays locked under the shared notice.
+    await expect(savedSelect).toHaveValue('left-open')
+    await expect(savedSelect).toBeDisabled()
+    await expect(savedRow.getByTestId('project-closure-unfinished-locked')).toHaveCount(0)
+    // With a saved retrospective too, the hidden decision holds the close.
+    await expect(page.getByTestId('project-closure-hidden-decision')).toBeVisible()
+    await expect(page.getByTestId('project-closure-close')).toBeDisabled()
+    // Editing the shown form while the row is hidden keeps the hidden row's decision.
+    await page.getByTestId('project-closure-add-change').click()
+
+    // A transient failure after the refusal does not bring back the list read before it.
+    readMode = 'unavailable'
+    const failedAfterRefusal = nextRead(503)
+    await page.getByTestId('project-closure-work-items-reload').click()
+    await failedAfterRefusal
+    await expect(page.getByTestId('project-closure-work-items-unavailable')).toBeVisible()
+    await expect(page.getByTestId('project-closure-work-items-stale')).toHaveCount(0)
+    await expect(rows).toHaveCount(1)
+
+    // Reading again once access is back brings the unsaved rows back, with their decisions.
+    readMode = 'ok'
+    await page.getByTestId('project-closure-work-items-reload').click()
+    await expect(page.getByTestId('project-closure-work-items-unavailable')).toHaveCount(0)
+    await expect.poll(() => rows.count()).toBeGreaterThan(1)
+    await expect(rows.filter({ hasText: '保存した行' })).toHaveCount(1)
+    await expect(rows.filter({ hasText: unsavedTitle }).first().locator('select').first()).toHaveValue('cancelled')
+    await expect(page.getByTestId('project-closure-lesson')).toHaveCount(1)
+
+    // A transient failure after a successful read keeps the list and says it may be out of date.
+    readMode = 'unavailable'
+    await page.waitForTimeout(2_100)
+    const failedAfterRead = nextRead(503)
+    await page.context().setOffline(true)
+    await page.context().setOffline(false)
+    await failedAfterRead
+    await expect(page.getByTestId('project-closure-work-items-stale')).toBeVisible()
+    await expect(page.getByTestId('project-closure-work-items-unavailable')).toHaveCount(0)
+    await expect.poll(() => rows.count()).toBeGreaterThan(1)
+    readMode = 'ok'
+    await page.getByTestId('project-closure-work-items-stale-reload').click()
+    await expect(page.getByTestId('project-closure-work-items-stale')).toHaveCount(0)
+    await expect(rows.filter({ hasText: unsavedTitle }).first().locator('select').first()).toHaveValue('cancelled')
+
+    // After a refusal and a transient failure, leaving the screen and coming back in the same app
+    // does not show the list read before the refusal while the new read fails.
+    readMode = 'refused'
+    await page.waitForTimeout(2_100)
+    const refusedAgain = nextRead(403)
+    await page.context().setOffline(true)
+    await page.context().setOffline(false)
+    await refusedAgain
+    await expect(rows).toHaveCount(1)
+    readMode = 'unavailable'
+    const failedAgain = nextRead(503)
+    await page.getByTestId('project-closure-work-items-reload').click()
+    await failedAgain
+    await page.getByTestId('project-closure').getByRole('link').first().click()
+    await expect(page.getByTestId('project-closure')).toHaveCount(0)
+    const failedOnReturn = nextRead(503)
+    await page.goBack()
+    await failedOnReturn
+    await expect(page.getByTestId('project-closure-work-items-unavailable')).toBeVisible()
+    await expect(rows).toHaveCount(1)
+    await expect(rows).toContainText('保存した行')
   })
 
   for (const landing of ['after-return', 'while-away'] as const) {

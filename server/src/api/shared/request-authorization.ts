@@ -702,6 +702,17 @@ const enterpriseRoutePermissionRules = [
     pathPattern: '/api/teams/:teamId/projects/:projectId/lifecycle',
     permission: 'projects.manage',
   },
+  // The retrospective is read like the charter and saved by whoever closes the Project (ADR 0130).
+  {
+    method: 'GET',
+    pathPattern: '/api/teams/:teamId/projects/:projectId/retrospective',
+    permission: 'projects.read',
+  },
+  {
+    method: '*',
+    pathPattern: '/api/teams/:teamId/projects/:projectId/retrospective',
+    permission: 'projects.manage',
+  },
   {
     method: 'GET',
     pathPattern: '/api/teams/:teamId/projects/:projectId/raid-log*',
