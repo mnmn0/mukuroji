@@ -321,8 +321,11 @@ function WorkspaceRouteShell({
   if (routeTeamId !== undefined && routeTeamId !== lastTeamId) {
     setLastTeamId(routeTeamId)
   }
-  // On a Project screen the Project's Team wins over the first-Team fallback of activeTeam.
-  const mobileTasksTeamId = metadata?.activeTeamId ?? activeProjectTeamId ?? activeTeam?.id ?? workspace.teams[0]?.id
+  // On a Project screen the Project's Team wins; elsewhere the remembered Team, the one the sidebar
+  // shows, wins over the first-Team fallback of activeTeam.
+  const rememberedTeamId = workspace.teams.find((team) => team.id === lastTeamId)?.id
+  const mobileTasksTeamId = metadata?.activeTeamId ?? activeProjectTeamId ?? rememberedTeamId
+    ?? activeTeam?.id ?? workspace.teams[0]?.id
   const mobileTabLinks: Partial<Record<MobileTabId, string>> = {
     home: workspaceNavPaths.home,
     tasks: mobileTasksTeamId ? createTeamViewPath(mobileTasksTeamId, 'tasks') : undefined,

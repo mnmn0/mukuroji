@@ -860,8 +860,12 @@ export function Sidebar({
     ? ensureIncludes(controlledExpandedTeamIds ?? uncontrolledExpandedTeamIds, projectTeamId)
     : controlledExpandedTeamIds ?? uncontrolledExpandedTeamIds
 
-  const currentTeam = teams.find((team) => team.id === activeTeamId)
+  // The route's Team wins; on a screen without one the shell's fallback wins over the internal
+  // selection, which history navigation can leave behind.
+  const routeTeamId = controlledActiveTeamId ?? (isAggregateProjectScope ? undefined : projectTeamId)
+  const currentTeam = teams.find((team) => team.id === routeTeamId)
     ?? teams.find((team) => team.id === fallbackTeamId)
+    ?? teams.find((team) => team.id === activeTeamId)
     ?? teams[0]
   const normalizedTeamSearchQuery = teamSearchQuery.trim().toLocaleLowerCase()
   const filteredTeams = normalizedTeamSearchQuery
@@ -1355,7 +1359,7 @@ export function Sidebar({
       {canCreate && isCreateModalOpen ? (
         <SidebarRegistrationModal
           defaultMode={createModalDefaultMode}
-          defaultProjectTeamId={activeTeamId}
+          defaultProjectTeamId={currentTeam?.id}
           dialogId={createDialogId}
           labels={resolvedLabels.create}
           teams={teams}
