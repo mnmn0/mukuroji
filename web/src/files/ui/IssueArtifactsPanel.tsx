@@ -3,6 +3,7 @@ import { Link } from 'react-router'
 import type {
   ApprovalRequest,
   FileAttachment,
+  ProjectFileApprovalReviewerCandidates,
   WorkflowStatusDefinition,
 } from '@mukuroji/contracts'
 import { createTranslator, type Locale } from '../../shared/i18n/i18n'
@@ -17,6 +18,25 @@ const maximumApprovalReviewerCount = 20
 const maximumApprovalCommentLength = 2_000
 
 /**
+ * Approval の reviewer として選べる、または名前を表示する member です。Workspace member と
+ * reviewer candidate の両方がこの形を満たします。
+ */
+export type ApprovalMemberOption = {
+  /**
+   * Approval request が reviewer として指定する安定した member key です。
+   */
+  memberKey: string
+  /**
+   * 表示名がないときに表示するメールアドレスです。
+   */
+  email: string
+  /**
+   * Member の表示名です。
+   */
+  name?: string
+}
+
+/**
  * IssueArtifactsPanel の props です。
  */
 export type IssueArtifactsPanelProps = {
@@ -28,6 +48,12 @@ export type IssueArtifactsPanelProps = {
    * reviewer/actor 表示と reviewer picker に使う Workspace member 一覧です。
    */
   members: WorkspaceMember[]
+  /**
+   * Project file の approval request で reviewer に選べる member です。Workspace の member 一覧を
+   * 読めない member でも依頼先を選べるよう、これを渡した場合は {@link members} ではなくこちらを
+   * picker に表示します。
+   */
+  reviewerCandidates?: ProjectFileApprovalReviewerCandidates
   /**
    * 現在の Workspace member key です。
    */
@@ -88,6 +114,7 @@ function IssueArtifactsPanelContent({
   expanded = false,
   locale,
   members,
+  reviewerCandidates,
 }: IssueArtifactsPanelProps) {
   const t = useMemo(() => createTranslator(locale), [locale])
   const uploadInputRef = useRef<HTMLInputElement>(null)
@@ -246,6 +273,7 @@ function IssueArtifactsPanelContent({
           members={members}
           onErrorChange={setApprovalError}
           onFormOpenChange={setIsApprovalFormOpen}
+          reviewerCandidates={reviewerCandidates}
           t={t}
         />
       ) : null}
@@ -400,6 +428,7 @@ function ApprovalSection({
   members,
   onErrorChange,
   onFormOpenChange,
+  reviewerCandidates,
   t,
 }: {
   approvals: ApprovalRequest[]
@@ -412,9 +441,20 @@ function ApprovalSection({
   members: WorkspaceMember[]
   onErrorChange: (error: boolean) => void
   onFormOpenChange: (open: boolean) => void
+  reviewerCandidates?: ProjectFileApprovalReviewerCandidates
   t: ReturnType<typeof createTranslator>
 }) {
-  const activeMembers = members.filter((member) => member.status === 'active')
+  // Reviewer candidates come from the approval API, which needs no Workspace member-list
+  // permission, so they replace the member list in the picker and add the names it misses.
+  const reviewerOptions: readonly ApprovalMemberOption[] = reviewerCandidates
+    ? reviewerCandidates.reviewers
+    : members.filter((member) => member.status === 'active')
+  const namedMembers: readonly ApprovalMemberOption[] = [
+    ...members,
+    ...(reviewerCandidates?.reviewers ?? []).filter((candidate) =>
+      !members.some((member) => member.memberKey === candidate.memberKey)
+    ),
+  ]
 
   return (
     <div className="border-t border-[var(--workbench-border)] px-5 py-4" data-testid="approval-panel">
@@ -442,10 +482,11 @@ function ApprovalSection({
           completionTransitions={completionTransitions}
           controller={controller}
           files={files}
-          members={activeMembers}
+          members={reviewerOptions}
           onCancel={() => onFormOpenChange(false)}
           onErrorChange={onErrorChange}
           onSuccess={() => onFormOpenChange(false)}
+          reviewersIncomplete={reviewerCandidates?.truncated === true}
           t={t}
         />
       ) : null}
@@ -459,7 +500,7 @@ function ApprovalSection({
             currentMemberKey={currentMemberKey}
             file={files.find((candidate) => candidate.id === approval.fileId)}
             key={approval.id}
-            members={members}
+            members={namedMembers}
             onErrorChange={onErrorChange}
             t={t}
           />
@@ -482,15 +523,17 @@ function ApprovalRequestForm({
   onCancel,
   onErrorChange,
   onSuccess,
+  reviewersIncomplete,
   t,
 }: {
   completionTransitions: readonly WorkflowStatusDefinition[]
   controller: FileArtifactsController
   files: FileAttachment[]
-  members: WorkspaceMember[]
+  members: readonly ApprovalMemberOption[]
   onCancel: () => void
   onErrorChange: (error: boolean) => void
   onSuccess: () => void
+  reviewersIncomplete: boolean
   t: ReturnType<typeof createTranslator>
 }) {
   const [selectedMemberKeys, setSelectedMemberKeys] = useState<string[]>([])
@@ -572,7 +615,17 @@ function ApprovalRequestForm({
               {member.name ?? member.email ?? member.memberKey}
             </label>
           ))}
+          {members.length === 0 ? (
+            <p className="text-xs font-medium text-[var(--workbench-muted)]" data-testid="approval-reviewers-empty">
+              {t('approval.reviewers.empty')}
+            </p>
+          ) : null}
         </div>
+        {reviewersIncomplete ? (
+          <p className="text-xs font-medium text-[var(--workbench-muted)]" data-testid="approval-reviewers-truncated">
+            {t('approval.reviewers.truncated')}
+          </p>
+        ) : null}
       </fieldset>
       <label className="grid gap-1.5 text-xs font-semibold text-[var(--workbench-text)]">
         {t('approval.dueAt')}
@@ -617,7 +670,7 @@ function ApprovalCard({
   controller: FileArtifactsController
   currentMemberKey?: string
   file?: FileAttachment
-  members: WorkspaceMember[]
+  members: readonly ApprovalMemberOption[]
   onErrorChange: (error: boolean) => void
   t: ReturnType<typeof createTranslator>
 }) {
@@ -731,7 +784,7 @@ function ApprovalCard({
   )
 }
 
-function resolveMemberName(memberKey: string, members: WorkspaceMember[]) {
+function resolveMemberName(memberKey: string, members: readonly ApprovalMemberOption[]) {
   const member = members.find((candidate) => candidate.memberKey === memberKey)
 
   return member?.name ?? member?.email ?? memberKey

@@ -3,6 +3,7 @@ import { useParams, useSearchParams } from 'react-router'
 import { useCurrentUser } from '../../auth/queries/useCurrentUser'
 import { useFileArtifacts, type FileArtifactScope } from '../../files/mutations/useFileArtifacts'
 import { useProjectDeliverables } from '../../files/queries/useProjectDeliverables'
+import { useProjectFileApprovalReviewers } from '../../files/queries/useProjectFileApprovalReviewers'
 import { ProjectDeliverablesPanel } from '../../files/ui/ProjectDeliverablesPanel'
 import { ProjectFilesPanel } from '../../files/ui/ProjectFilesPanel'
 import { resolveProjectTabsTarget } from '../../projects/model/projectTabs'
@@ -49,6 +50,13 @@ export function ProjectDeliverablesPage() {
   const currentMemberKey = workspaceAccess?.currentMember.memberKey ?? (signedInEmail || undefined)
   const deliverables = useProjectDeliverables(accessToken, scope)
   const projectFiles = useFileArtifacts({ accessToken, onRefreshed: deliverables.refresh, scope })
+  // Picking a reviewer needs no `members.read`: the approval API lists the members who can read
+  // and approve this Project's files. It is read only once the panel offers the request form.
+  const reviewers = useProjectFileApprovalReviewers(
+    accessToken,
+    scope,
+    projectFiles.capabilities.canRequestApproval,
+  )
   if (!team || !project) {
     // The Teams are still loading; once they are in, a link naming no single Team gets a way out.
     if (workspace.isLoading) return null
@@ -61,7 +69,14 @@ export function ProjectDeliverablesPage() {
   return (
     // Failed reads, CSV exports, and file actions go to the shared session handling, so an idle or
     // expired Enterprise session leads to sign-in instead of a panel error.
-    <WorkspaceRouteContent sessionErrors={[deliverables.loadError, exportError, ...(projectFiles.sessionErrors ?? [])]}>
+    <WorkspaceRouteContent
+      sessionErrors={[
+        deliverables.loadError,
+        exportError,
+        reviewers.error,
+        ...(projectFiles.sessionErrors ?? []),
+      ]}
+    >
       <div className="grid grid-cols-[minmax(0,1fr)] gap-5 px-[clamp(16px,3vw,32px)] py-5" data-testid="project-deliverables-tab">
         <ProjectDeliverablesPanel
           controller={deliverables}
@@ -75,6 +90,7 @@ export function ProjectDeliverablesPage() {
           currentMemberKey={currentMemberKey}
           locale={workspace.locale}
           members={workspaceAccess?.members ?? emptyWorkspaceMembers}
+          reviewerCandidates={reviewers.data}
         />
       </div>
     </WorkspaceRouteContent>

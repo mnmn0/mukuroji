@@ -1,3 +1,4 @@
+import type { ProjectFileApprovalReviewerCandidates } from '@mukuroji/contracts'
 import type { Locale } from '../../shared/i18n/i18n'
 import type { WorkspaceMember } from '../../workspace/api'
 import { IssueArtifactsPanel } from './IssueArtifactsPanel'
@@ -16,6 +17,11 @@ export type ProjectFilesPanelProps = {
    */
   members: WorkspaceMember[]
   /**
+   * Approval request で reviewer に選べる member です。Workspace の member 一覧を読めない member
+   * でも依頼先を選べるよう、picker はこちらを表示します。
+   */
+  reviewerCandidates?: ProjectFileApprovalReviewerCandidates
+  /**
    * 現在の Workspace member key です。
    */
   currentMemberKey?: string
@@ -33,6 +39,7 @@ export function ProjectFilesPanel({
   currentMemberKey,
   locale,
   members,
+  reviewerCandidates,
 }: ProjectFilesPanelProps) {
   return (
     <IssueArtifactsPanel
@@ -42,6 +49,7 @@ export function ProjectFilesPanel({
       expanded
       locale={locale}
       members={members}
+      reviewerCandidates={reviewerCandidates}
     />
   )
 }

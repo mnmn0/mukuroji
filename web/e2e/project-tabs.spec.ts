@@ -1,7 +1,7 @@
 import { expect, test, type Page } from '@playwright/test'
 import type { AuthSession } from '../src/auth/session'
 import { projectBudgetReportFixture, projectExpensesFixture } from '../src/features/time-tracking/reportFixtures'
-import { projectDeliverableFixtures } from '../src/files/fixtures'
+import { imageFileFixture, projectDeliverableFixtures } from '../src/files/fixtures'
 import { projectDirectoryFixtures } from '../src/projects/fixtures'
 
 const authSession = {
@@ -134,6 +134,70 @@ test('Issue #872: the deliverables tab lists files, pinned versions, and pull re
   await expect(tab).toContainText('project-plan.pdf')
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390)
   await page.screenshot({ path: 'test-results/project-tabs/deliverables-mobile.png', fullPage: true })
+})
+
+test('Issue #872: the deliverables tab offers approval reviewers without the Workspace member list', async ({ page }) => {
+  await prepareProjectTabs(page)
+  await page.route(/.*\/api\/teams\/core-team\/projects\/refero\/deliverables(?:\?.*)?$/, async (route) => {
+    await route.fulfill({ json: { teamId: 'core-team', projectId: 'refero', deliverables: [] } })
+  })
+  await page.route(/.*\/api\/teams\/core-team\/projects\/refero\/files(?:\?.*)?$/, async (route) => {
+    await route.fulfill({
+      json: {
+        files: [{ ...imageFileFixture, targetType: 'project', targetId: 'refero' }],
+        approvals: [],
+        capabilities: { canUpload: true, canRequestApproval: true, canGrantGuestAccess: false },
+      },
+    })
+  })
+  // A file-only Enterprise reviewer holds no `members.read`, so the member snapshot is refused.
+  await page.route(/.*\/api\/workspace\/access$/, async (route) => {
+    await route.fulfill({ status: 403, json: { code: 'Forbidden', message: 'Forbidden.' } })
+  })
+  await page.route(/.*\/api\/teams\/core-team\/projects\/refero\/approvals\/reviewer-candidates$/, async (route) => {
+    await route.fulfill({
+      json: {
+        reviewers: [
+          { memberKey: 'sato@example.com', email: 'sato@example.com', name: '佐藤 花子' },
+          { memberKey: 'suzuki@example.com', email: 'suzuki@example.com', name: '鈴木 太郎' },
+        ],
+      },
+    })
+  })
+  const requests: unknown[] = []
+  await page.route(/.*\/api\/teams\/core-team\/projects\/refero\/approvals$/, async (route) => {
+    requests.push(route.request().postDataJSON())
+    await route.fulfill({ json: { approval: { id: 'approval-1' } } })
+  })
+  await page.goto('/projects/refero/deliverables?teamId=core-team')
+
+  await page.getByRole('button', { name: '承認を依頼' }).click()
+  const form = page.getByTestId('approval-request-form')
+  await expect(form).toContainText('佐藤 花子')
+  await expect(form).toContainText('鈴木 太郎')
+  await expect(page.getByTestId('approval-reviewers-empty')).toHaveCount(0)
+  await expect(page.getByTestId('approval-reviewers-truncated')).toHaveCount(0)
+
+  await form.getByRole('checkbox').first().check()
+  await form.locator('input[name="dueAt"]').fill('2099-07-20')
+  await form.getByRole('button', { name: 'Request を作成' }).click()
+
+  await expect(form).toHaveCount(0)
+  expect(requests).toEqual([expect.objectContaining({
+    fileId: imageFileFixture.id,
+    reviewerMemberKeys: ['sato@example.com'],
+    versionId: imageFileFixture.currentVersion.id,
+  })])
+
+  // A Workspace with more members than the candidate scan checks says the list is partial.
+  await page.unroute(/.*\/api\/teams\/core-team\/projects\/refero\/approvals\/reviewer-candidates$/)
+  await page.route(/.*\/api\/teams\/core-team\/projects\/refero\/approvals\/reviewer-candidates$/, async (route) => {
+    await route.fulfill({ json: { reviewers: [], truncated: true } })
+  })
+  await page.reload()
+  await page.getByRole('button', { name: '承認を依頼' }).click()
+  await expect(page.getByTestId('approval-reviewers-truncated')).toBeVisible()
+  await expect(page.getByTestId('approval-reviewers-empty')).toBeVisible()
 })
 
 test('Issue #872: the deliverables CSV export warns when a later page was cut short', async ({ page }) => {

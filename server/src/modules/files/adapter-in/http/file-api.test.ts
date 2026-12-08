@@ -2081,6 +2081,78 @@ test('accepts a Project file reviewer whose Enterprise role reads and approves f
   expect(created).toEqual([['sato@example.com']])
 })
 
+test('offers Project file approval reviewers to an Enterprise role that cannot list Workspace members', async () => {
+  configureFakeProjectClients(true, {
+    role: 'member',
+    workspaceRole: 'member',
+    // Nobody reaches the Project through legacy membership, so only Enterprise roles decide.
+    projectAccessesByMember: { 'viewer@example.com': [] },
+  })
+  const workspaceId = 'user#demo@example.com'
+  const identity = new InMemoryEnterpriseIdentityClient()
+  const readIdentity = identity.getSnapshot.bind(identity)
+  const reviewerRole: EnterpriseCustomRole = {
+    workspaceId, roleId: 'custom:file-reviewer', name: 'File reviewer',
+    permissions: ['teams.read', 'projects.read', 'files.read', 'files.approve'],
+    guestAssignable: false, revision: 1,
+    createdAt: '2026-08-01T00:00:00.000Z', updatedAt: '2026-08-01T00:00:00.000Z',
+  }
+  const readOnlyRole: EnterpriseCustomRole = {
+    ...reviewerRole, roleId: 'custom:file-reader', name: 'File reader',
+    permissions: ['teams.read', 'projects.read', 'files.read'],
+  }
+  const assignment = (memberKey: string, roleId: EnterpriseCustomRole['roleId']) => ({
+    workspaceId, assignmentId: `${memberKey}-${roleId}`,
+    principalKind: 'member' as const, principalId: memberKey, roleId,
+    scope: { workspaceId, kind: 'project' as const, targetId: 'refero', parentTeamId: 'core-team' },
+    source: 'direct' as const,
+  })
+  identity.getSnapshot = async (id) => ({
+    ...await readIdentity(id),
+    roleAssignments: [
+      assignment('demo@example.com', reviewerRole.roleId),
+      assignment('sato@example.com', reviewerRole.roleId),
+      assignment('suzuki@example.com', readOnlyRole.roleId),
+    ],
+    customRoles: [reviewerRole, readOnlyRole],
+  })
+  setTestAppDependencies({ enterpriseIdentity: identity })
+
+  // The signed-in reviewer holds no `members.read`, so the Workspace access snapshot is refused.
+  const snapshot = await app.request('/api/workspace/access', {
+    headers: { Authorization: 'Bearer test-token' },
+  })
+  expect(snapshot.status).toBe(403)
+
+  const response = await app.request(
+    '/api/teams/core-team/projects/refero/approvals/reviewer-candidates',
+    { headers: { Authorization: 'Bearer test-token' } },
+  )
+
+  expect(response.status).toBe(200)
+  // Only the members who can read and approve the Project's files, never the whole member list.
+  expect(await response.json()).toEqual({
+    reviewers: [
+      { memberKey: 'demo@example.com', email: 'demo@example.com', name: 'Demo User' },
+      { memberKey: 'sato@example.com', email: 'sato@example.com', name: '佐藤 花子' },
+    ],
+  })
+})
+
+test('refuses Project file approval reviewer candidates without Project file access', async () => {
+  configureFakeProjectClients(true, {
+    role: 'viewer',
+    projectAccesses: [{ projectId: 'other-project', role: 'viewer' }],
+  })
+
+  const response = await app.request(
+    '/api/teams/core-team/projects/refero/approvals/reviewer-candidates',
+    { headers: { Authorization: 'Bearer test-token' } },
+  )
+
+  expect(response.status).toBe(403)
+})
+
 test('keeps Project file approvals in the reviewer Inbox only while the Project is readable', async () => {
   const { issueId: _issueId, ...projectApproval } = createApprovalRequestFixture({ projectId: 'refero' })
   for (const [hasAccess, expectedIds] of [[true, ['approval-1']], [false, []]] as const) {

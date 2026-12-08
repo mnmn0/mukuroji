@@ -331,6 +331,8 @@ export const workItemsMessages = {
   'approval.empty': 'Approval request はまだありません。',
   'approval.file': '承認対象',
   'approval.reviewers': 'Reviewer',
+  'approval.reviewers.empty': 'この Project の file を読んで承認できる member がいません。Project の権限を見直してください。',
+  'approval.reviewers.truncated': 'Workspace の member が多いため、候補の一部だけを表示しています。',
   'approval.dueAt': '判断期限',
   'approval.dueValue': '期限: {date}',
   'approval.requestedByValue': '依頼元: {name}',

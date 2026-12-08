@@ -3,6 +3,7 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import { MemoryRouter } from 'react-router'
 import { SWRConfig } from 'swr'
 import type { ProjectDeliverable } from '@mukuroji/contracts'
+import { getProjectFileApprovalReviewers } from '../src/files/api/approvalReviewers'
 import { getProjectDeliverables } from '../src/files/api/deliverables'
 import {
   fileAnnotationFixtures,
@@ -100,6 +101,46 @@ describe('Project deliverables', () => {
       kind: 'all',
       unresolvedOnly: false,
     })).rejects.toMatchObject({ status: 502 })
+  })
+
+  test('reads approval reviewer candidates and rejects a malformed candidate', async () => {
+    const urls: string[] = []
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      urls.push(String(input))
+      return new Response(JSON.stringify({
+        reviewers: [
+          { memberKey: 'sato@example.com', email: 'sato@example.com', name: '佐藤 花子' },
+          { memberKey: 'suzuki@example.com', email: 'suzuki@example.com' },
+        ],
+        truncated: true,
+      }))
+    }) as typeof fetch
+
+    const candidates = await getProjectFileApprovalReviewers('core', 'project/1', 'token')
+
+    expect(urls).toEqual(['/api/teams/core/projects/project%2F1/approvals/reviewer-candidates'])
+    expect(candidates).toEqual({
+      reviewers: [
+        { memberKey: 'sato@example.com', email: 'sato@example.com', name: '佐藤 花子' },
+        { memberKey: 'suzuki@example.com', email: 'suzuki@example.com' },
+      ],
+      truncated: true,
+    })
+
+    // A row without the member key the request would send fails the list instead of the request.
+    globalThis.fetch = (async () => new Response(JSON.stringify({
+      reviewers: [{ email: 'sato@example.com' }],
+    }))) as typeof fetch
+    await expect(getProjectFileApprovalReviewers('core', 'refero', 'token'))
+      .rejects.toMatchObject({ status: 502, code: 'InvalidApprovalReviewerCandidatesResponse' })
+
+    // A member without file write access keeps the API status, so the shell can stay on the page.
+    globalThis.fetch = (async () => new Response(
+      JSON.stringify({ code: 'FileWriteDenied', message: 'File write access is required.' }),
+      { status: 403 },
+    )) as typeof fetch
+    await expect(getProjectFileApprovalReviewers('core', 'refero', 'token'))
+      .rejects.toMatchObject({ status: 403, code: 'FileWriteDenied' })
   })
 
   test('reads every page for the CSV export', async () => {
