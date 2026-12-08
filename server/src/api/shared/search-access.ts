@@ -3,6 +3,10 @@ import { loadServerConfig } from '../../infrastructure/config/server-config'
 import { CognitoServiceError } from '../../modules/authentication'
 import { type ProjectDirectoryResponse } from '../../modules/directory'
 import { type TeamIssueResponseItem } from '../../modules/work-items'
+import {
+  createWorkItemRelationIds,
+  WORK_ITEM_PROJECTED_RELATION_TYPES,
+} from '../../modules/work-items/work-item-configuration'
 import { WorkspaceAccessError } from '../../modules/workspace-access/workspace-access'
 import {
   WorkspaceSearchError,
@@ -25,6 +29,7 @@ import {
   workspaceDependencies,
 } from './app-dependencies'
 import {
+  createWorkItemSearchDocument,
   projectWorkItemSearchDocumentBestEffort,
   readDocumentAuthorizationSnapshot,
   resolveEnterpriseDocumentScopeAccess,
@@ -102,21 +107,48 @@ export async function repairReplayedWorkItemSearchDocumentBestEffort(
   operation: string,
   correlationId: string | undefined,
 ) {
+  if (!isWorkspaceSearchProjectionEnabled()) return
   try {
     let issue = await readReplayedWorkItem(workspaceId, teamId, workItemId)
     for (let read = 1; read < REPLAY_SEARCH_REPAIR_MAX_READS; read += 1) {
-      await projectWorkItemMutationSearchDocumentBestEffort(workspaceId, issue, operation)
+      await writeReplayedWorkItemSearchDocument(workspaceId, issue)
       const current = await readReplayedWorkItem(workspaceId, teamId, workItemId)
       if (current.revision === issue.revision && current.archivedAt === issue.archivedAt) return
       issue = current
     }
-    await projectWorkItemMutationSearchDocumentBestEffort(workspaceId, issue, operation)
+    await writeReplayedWorkItemSearchDocument(workspaceId, issue)
   } catch (error) {
     console.error(`Workspace search projection failed after ${operation}.`, {
       correlationId,
       ...describeSafeError(error),
     })
   }
+}
+
+/**
+ * Writes the search document of a replayed Work Item as read, letting a failure reach the repair
+ * so it is logged with the replayed request's correlation ID.
+ *
+ * @param workspaceId - Workspace that owns the Team.
+ * @param issue - Work Item as read.
+ * @returns Nothing once the document is written or removed.
+ */
+async function writeReplayedWorkItemSearchDocument(workspaceId: string, issue: TeamIssueResponseItem) {
+  const entityId = `team/${issue.teamId}/issue/${issue.id}`
+  // The search document has no archive state, so an archived Work Item stays out of search.
+  if (issue.archivedAt) {
+    await workItemDependencies.workspaceSearch.deleteDocument(workspaceId, 'work-item', entityId)
+    return
+  }
+  const { relations } = await workItemDependencies.workItemConfigurations.listRelations(
+    workspaceId,
+    issue.teamId,
+    issue.id,
+    { types: WORK_ITEM_PROJECTED_RELATION_TYPES },
+  )
+  await workItemDependencies.workspaceSearch.upsertDocument(
+    createWorkItemSearchDocument(workspaceId, issue, createWorkItemRelationIds(relations, issue.id)),
+  )
 }
 
 /**

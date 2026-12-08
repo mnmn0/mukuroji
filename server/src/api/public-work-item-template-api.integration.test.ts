@@ -1,4 +1,4 @@
-import { afterEach, expect, test } from 'bun:test'
+import { afterEach, expect, spyOn, test } from 'bun:test'
 import {
   AUTOMATION_SCHEMA_VERSION,
   createDefaultUnscheduledWorkItemSchedule,
@@ -366,6 +366,33 @@ test('projects the newer state when the replayed Work Item is archived during th
     `deleted:team/core-team/issue/${created.id}`,
   ])
   expect(reads).toBe(3)
+})
+
+test('logs a failed replay repair write with the request ID and no error message', async () => {
+  configureTemplates([])
+  const created = await createWorkItem({}, 'receipt-replay-failure')
+  const failing = new RecordingWorkspaceSearchClient([])
+  failing.upsertDocument = async () => {
+    throw Object.assign(new Error('stored title: Ship 1.2'), { name: 'ProvisionedThroughputExceededException' })
+  }
+  setTestAppDependencies({ workspaceSearch: failing })
+  const errors = spyOn(console, 'error').mockImplementation(() => {})
+
+  try {
+    await runWithTestAppDependencies(() => createCanonicalPublicWorkItemService().authorizeCreate(
+      credential,
+      { teamId: 'core-team', title: 'Ship 1.2', assigneeUserId: 'demo@example.com' },
+      { id: created.id, teamId: 'core-team' },
+      'request-1',
+    ))
+
+    expect(errors.mock.calls).toEqual([[
+      'Workspace search projection failed after Public Work Item creation replay.',
+      { correlationId: 'request-1', errorName: 'ProvisionedThroughputExceededException' },
+    ]])
+  } finally {
+    errors.mockRestore()
+  }
 })
 
 test('returns an already-created Work Item on retry after its template is disabled', async () => {
