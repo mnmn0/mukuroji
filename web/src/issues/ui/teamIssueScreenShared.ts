@@ -302,6 +302,13 @@ export type TeamIssueScreenProps = {
    */
   selectedIssueId?: string
   /**
+   * How a selected Work Item opens: beside the list (`split`, the default), or as its own page in
+   * place of the list (`pages`), where the list shows only while nothing is selected.
+   */
+  presentation?: 'split' | 'pages'
+  /** Link back to the list, shown in the header of a Work Item page. */
+  listBackLink?: ReactNode
+  /**
    * Issue を選択したときの callback です。
    */
   onSelectIssue?: (issueId: string) => void

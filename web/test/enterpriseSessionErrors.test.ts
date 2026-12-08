@@ -55,13 +55,13 @@ describe('resolveEnterpriseSessionErrorAction', () => {
     })
   })
 
-  test('falls back to the dashboard when a return path is unsafe', () => {
+  test('falls back to home when a return path is unsafe', () => {
     expect(
       resolveEnterpriseSessionErrorAction(
         new ApiError(401, 'Session expired.'),
         '//attacker.example/session',
       ).redirectTo,
-    ).toBe('/login?returnTo=%2Fdashboard')
+    ).toBe('/login?returnTo=%2Fhome')
   })
 
   test.each([
@@ -85,13 +85,13 @@ describe('resolveEnterpriseSessionErrorAction', () => {
     const error = new ApiError(403, 'Workspace access denied.', 'WorkspaceAccessDenied')
 
     expect(
-      resolveEnterpriseSessionErrorAction(error, '/dashboard', 'current-user'),
+      resolveEnterpriseSessionErrorAction(error, '/home', 'current-user'),
     ).toEqual({
       clearSession: true,
       kind: 'reauthenticate',
-      redirectTo: '/login?returnTo=%2Fdashboard',
+      redirectTo: '/login?returnTo=%2Fhome',
     })
-    expect(resolveEnterpriseSessionErrorAction(error, '/dashboard')).toEqual({
+    expect(resolveEnterpriseSessionErrorAction(error, '/home')).toEqual({
       clearSession: false,
       kind: 'stay',
     })
@@ -119,7 +119,7 @@ describe('resolveEnterpriseSessionErrorAction', () => {
           new ApiError(401, 'Session expired.'),
           new ApiError(403, 'Network denied.', 'EnterpriseSessionIpDenied'),
         ],
-        '/dashboard',
+        '/home',
       )?.kind,
     ).toBe('ip-denied')
   })
