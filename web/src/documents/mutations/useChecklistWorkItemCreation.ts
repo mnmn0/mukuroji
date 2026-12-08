@@ -57,7 +57,8 @@ export type UseChecklistWorkItemCreationOptions = {
    */
   mutationRunner?: MutationRequestRunner
   /**
-   * Requests of creates whose result is unknown, by operation key. A retry sends the kept request
+   * Requests of creates that are unanswered or whose result is unknown, by operation key. A retry
+   * or a second attempt while the first is pending sends the kept request
    * instead of building one from the current Team configuration, so a configuration change in
    * between cannot give it a new idempotency key. Without it, each attempt builds its request.
    */
@@ -141,6 +142,9 @@ export function useChecklistWorkItemCreation({
       request: await buildRequest(accessToken, input),
       teamId: input.teamId,
     }
+    // Kept before sending, so an attempt made while this one is still unanswered, even from a
+    // remounted dialog, sends the same request under the same idempotency key.
+    retainedRequests?.set(operationKey, sent)
     const workItemId = await mutationRunner.run(
       operationKey,
       JSON.stringify([sent.teamId, sent.request]),
@@ -158,7 +162,7 @@ export function useChecklistWorkItemCreation({
       // Only a first attempt refused with a 4xx is known to have made nothing; once a create is
       // in doubt, a later refusal does not settle it, so its request is kept.
       const refused = error instanceof TeamIssuesApiError && error.status >= 400 && error.status < 500
-      if (retained || !refused) retainedRequests?.set(operationKey, sent)
+      if (!retained && refused) retainedRequests?.delete(operationKey)
       throw error
     })
     retainedRequests?.delete(operationKey)

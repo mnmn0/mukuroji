@@ -200,12 +200,15 @@ export function useActionItemWorkItemCreation({ accessToken, clientId }: UseActi
       // A link to a checklist item that is gone is refused, so no Work Item is made for it.
       if ((current.kind !== 'page' && current.kind !== 'template') || !hasChecklistItem(current.blocks, source)) throw new ActionItemWorkItemError('item-gone')
       const sent = uncertainCreates.get(key) ?? input
+      // Kept before sending, so a dialog opened again while the create is unanswered shows this
+      // input locked and sends it again rather than a changed one. The open dialog is not
+      // rerendered for it, so it does not call its own pending create a retry.
+      uncertainCreates.set(key, sent)
       workItemId = await createWorkItem(source, sent).catch(() => {
-        // The create hook keeps the request of a create in doubt; the dialog then shows its input locked.
-        if (retainedCreatesFor(accessToken).has(checklistWorkItemCreateKey(source)) && !uncertainCreates.has(key)) {
-          uncertainCreates.set(key, sent)
-          setUnlinkedVersion((version) => version + 1)
-        }
+        // The create hook drops the request only when it is known to have made nothing; the
+        // dialog then lets the input be changed again, and otherwise shows it locked.
+        if (!retainedCreatesFor(accessToken).has(checklistWorkItemCreateKey(source))) uncertainCreates.delete(key)
+        setUnlinkedVersion((version) => version + 1)
         throw new ActionItemWorkItemError('create')
       })
       uncertainCreates.delete(key)
