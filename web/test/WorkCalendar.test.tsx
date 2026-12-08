@@ -7,9 +7,11 @@ import {
   createWorkCalendarDraft,
   removeWorkCalendarHoliday,
   setWorkCalendarWeekday,
+  setWorkCalendarWeekdayInheritance,
   toWorkCalendarOverrides,
 } from '../src/workspace/model/workCalendarDraft'
 import { WorkCalendarPanel } from '../src/workspace/ui/WorkCalendarPanel'
+import { isWorkCalendarKey } from '../src/workspace/queries/useWorkCalendar'
 import { createTranslator } from '../src/shared/i18n/i18n'
 import { replaceTaskDeadlineSchedule, unscheduleTaskSchedule } from '../src/tasks/model/taskSchedule'
 
@@ -62,6 +64,12 @@ const impact: WorkCalendarChangeImpact = {
 }
 
 describe('Team and Project calendars', () => {
+  test('matches every Team and Project calendar key so a Workspace calendar save refreshes them', () => {
+    expect(isWorkCalendarKey(['work-calendar', 'token', 'team-1', ''])).toBe(true)
+    expect(isWorkCalendarKey(['work-calendar', 'token', 'team-1', 'project-1'])).toBe(true)
+    expect(isWorkCalendarKey(['workspace-calendar-settings', 'token'])).toBe(false)
+  })
+
   test('reads a calendar and rejects responses of another shape', async () => {
     const urls: string[] = []
     globalThis.fetch = Object.assign(
@@ -78,6 +86,13 @@ describe('Team and Project calendars', () => {
     expect(readWorkCalendarResponse({ ...teamResponse, canManage: 'yes' })).toBeUndefined()
     expect(readWorkCalendarChangeImpact(impact)).toEqual(impact)
     expect(readWorkCalendarChangeImpact({ ...impact, changedCount: -1 })).toBeUndefined()
+  })
+
+  test('leaving inherited weekdays starts from the weekdays inherited now', () => {
+    const draft = createWorkCalendarDraft(teamResponse)
+    const own = setWorkCalendarWeekdayInheritance(draft, false, ['monday', 'tuesday', 'saturday'])
+    expect(own).toMatchObject({ inheritWorkingWeekdays: false, workingWeekdays: ['monday', 'tuesday', 'saturday'] })
+    expect(setWorkCalendarWeekdayInheritance(own, true, ['monday'])).toMatchObject({ inheritWorkingWeekdays: true })
   })
 
   test('edits the inherited and overridden rules of a calendar', () => {
@@ -130,6 +145,14 @@ describe('Team and Project calendars', () => {
       <WorkCalendarPanel {...props} calendar={{ ...teamResponse, canManage: false }} impact={undefined} />,
     )
     expect(readOnly).toContain(t('workspace.workCalendar.readOnly'))
+
+    // A calendar that is being read again, or whose last read failed, may still carry the inherited
+    // weekdays from before a Workspace save, so it cannot be edited, previewed, or saved.
+    const stale = renderToStaticMarkup(<WorkCalendarPanel {...props} isStale />)
+    expect(stale).toMatch(/data-testid="work-calendar-inherit-weekdays"[^>]*disabled=""/)
+    expect(stale).toMatch(/data-testid="work-calendar-preview"[^>]*disabled=""/)
+    expect(stale).toMatch(/data-testid="work-calendar-save"[^>]*disabled=""/)
+    expect(markup).not.toMatch(/data-testid="work-calendar-preview"[^>]*disabled=""/)
   })
 
   test('keeps a Work Item on the shared calendar through ordinary schedule edits', () => {

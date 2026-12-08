@@ -119,17 +119,73 @@ export function mergeUnfinishedWorkItems(
   // Without readable Work Items (none loaded yet, or access was lost) only saved rows stay, so the
   // form never shows Work Items the caller can no longer read.
   const kept = form.unfinished.filter((item) => savedIds.has(item.workItemId) || openIds.has(item.workItemId))
-  const added = kept.length >= PROJECT_RETROSPECTIVE_UNFINISHED_MAX ? [] : listNewUnfinished(kept, workItems)
+  // New rows fill only the room left, so rows already on the form are never cut off here.
+  const added = listNewUnfinished(kept, workItems).slice(0, Math.max(0, PROJECT_RETROSPECTIVE_UNFINISHED_MAX - kept.length))
   if (added.length === 0 && kept.length === form.unfinished.length) return form
-  return { ...form, unfinished: [...kept, ...added].slice(0, PROJECT_RETROSPECTIVE_UNFINISHED_MAX) }
+  return { ...form, unfinished: [...kept, ...added] }
 }
 
 /**
- * Applies an edit made on the shown form to the stored form. Rows the shown form hides while the
- * Work Items cannot be read stay in the stored form, so their decisions come back once the Work
- * Items are read again; rows the edit itself shows are taken from the edit.
+ * Adds the rows of a stored retrospective that the form does not have, with their saved decisions,
+ * so saving the form on top of that retrospective does not drop them. Rows the form already has
+ * keep the decision on the form. When the rows do not fit, rows that are only listed from the
+ * Work Items and still left open give way; if that is not enough room, every row stays and the
+ * form holds more rows than a save accepts (see `hasTooManyUnfinished`), so nothing is dropped
+ * without the manager seeing it.
  *
- * @param stored - Form as held, including rows that are hidden now.
+ * @param form - Current form.
+ * @param saved - Stored retrospective read after a conflict, or `null`.
+ * @returns The form, or the same object when nothing was added.
+ */
+export function addSavedUnfinished(form: RetrospectiveForm, saved: ProjectRetrospective | null): RetrospectiveForm {
+  const formIds = new Set(form.unfinished.map((item) => item.workItemId))
+  const added = (saved?.unfinishedWorkItems ?? []).filter((item) => !formIds.has(item.workItemId)).map(toFormUnfinished)
+  if (added.length === 0) return form
+  const savedIds = new Set((saved?.unfinishedWorkItems ?? []).map((item) => item.workItemId))
+  let excess = form.unfinished.length + added.length - PROJECT_RETROSPECTIVE_UNFINISHED_MAX
+  const kept = [...form.unfinished].reverse().filter((item) => {
+    if (excess <= 0 || savedIds.has(item.workItemId) || item.disposition !== 'left-open') return true
+    excess -= 1
+    return false
+  }).reverse()
+  return { ...form, unfinished: [...kept, ...added] }
+}
+
+/**
+ * Tells whether the form holds more unfinished rows than a save accepts. This happens only when
+ * rows of a later revision were added after a conflict and no row could give way for them.
+ *
+ * @param form - Current form.
+ * @returns Whether the form has more rows than a retrospective can store.
+ */
+export function hasTooManyUnfinished(form: RetrospectiveForm): boolean {
+  return form.unfinished.length > PROJECT_RETROSPECTIVE_UNFINISHED_MAX
+}
+
+/**
+ * Builds the form row of a stored unfinished Work Item.
+ *
+ * @param item - Stored row.
+ * @returns The form row with the saved decision.
+ */
+function toFormUnfinished(item: ProjectRetrospective['unfinishedWorkItems'][number]): RetrospectiveFormUnfinished {
+  return {
+    workItemId: item.workItemId,
+    title: item.title,
+    disposition: item.disposition,
+    destinationProjectId: item.destinationProjectId ?? '',
+  }
+}
+
+/**
+ * Applies an edit or a save response made on the shown form to the stored form. Rows the shown
+ * form hides while the Work Items cannot be read stay in the stored form, and so does a decision
+ * held back while a locked row shows its saved decision, even when a save response returns another
+ * decision for that row, so both come back once the Work Items are read again or until the manager
+ * discards them. Other rows the edit changed are taken from the edit. A kept decision takes its
+ * title from the edit, so a renamed Work Item shows its current title.
+ *
+ * @param stored - Form as held, including rows that are hidden or held back now.
  * @param shown - Form the edit was made on.
  * @param next - Form after the edit.
  * @returns The form to hold.
@@ -139,10 +195,34 @@ export function keepHiddenUnfinished(
   shown: RetrospectiveForm,
   next: RetrospectiveForm,
 ): RetrospectiveForm {
-  const shownIds = new Set(shown.unfinished.map((item) => item.workItemId))
+  const storedRows = new Map(stored.unfinished.map((item) => [item.workItemId, item]))
+  const shownRows = new Map(shown.unfinished.map((item) => [item.workItemId, item]))
   const nextIds = new Set(next.unfinished.map((item) => item.workItemId))
-  const hidden = stored.unfinished.filter((item) => !shownIds.has(item.workItemId) && !nextIds.has(item.workItemId))
-  return hidden.length === 0 ? next : { ...next, unfinished: [...next.unfinished, ...hidden] }
+  // A held row, and a row the edit left as shown, keep the decision of the stored form. A hidden
+  // row holds a decision unless it is left open (see `hasHiddenDecision`), including when a save
+  // response brings it back.
+  const unfinished = next.unfinished.map((item) => {
+    const shownRow = shownRows.get(item.workItemId)
+    const storedRow = storedRows.get(item.workItemId)
+    if (!storedRow) return item
+    const held = shownRow ? !sameDecision(storedRow, shownRow) : storedRow.disposition !== 'left-open'
+    return held || (shownRow && sameDecision(shownRow, item))
+      ? { ...item, disposition: storedRow.disposition, destinationProjectId: storedRow.destinationProjectId }
+      : item
+  })
+  const hidden = stored.unfinished.filter((item) => !shownRows.has(item.workItemId) && !nextIds.has(item.workItemId))
+  return { ...next, unfinished: [...unfinished, ...hidden] }
+}
+
+/**
+ * Tells whether two rows hold the same decision.
+ *
+ * @param left - One row.
+ * @param right - The other row.
+ * @returns Whether the disposition and the destination match.
+ */
+function sameDecision(left: RetrospectiveFormUnfinished, right: RetrospectiveFormUnfinished): boolean {
+  return left.disposition === right.disposition && left.destinationProjectId === right.destinationProjectId
 }
 
 /**
@@ -161,6 +241,51 @@ export function countUnlistedUnfinished(
 }
 
 /**
+ * Finds the saved rows whose Work Item no longer belongs to the Project. The server accepts a
+ * changed decision only for a Work Item that still belongs to the Project, so these rows keep their
+ * saved decision. An archived Work Item still belongs to the Project, so the IDs include them.
+ *
+ * @param saved - Stored retrospective, or `null`.
+ * @param projectWorkItemIds - IDs of every Work Item of the Project, archived ones included, or
+ *   `undefined` when they could not be read.
+ * @returns IDs of the saved rows that can no longer be changed; empty while the Work Items are unread.
+ */
+export function findMovedOutUnfinished(
+  saved: ProjectRetrospective | null,
+  projectWorkItemIds: ReadonlySet<string> | undefined,
+): ReadonlySet<string> {
+  if (!saved || projectWorkItemIds === undefined) return new Set()
+  return new Set(saved.unfinishedWorkItems.map((item) => item.workItemId).filter((id) => !projectWorkItemIds.has(id)))
+}
+
+/**
+ * Shows the saved decision on each locked row, so an edit that cannot be checked against the
+ * Project now is not sent to a save the server could refuse. The edit stays in the stored form
+ * (see `keepHiddenUnfinished`) and counts as a held decision (see `hasHiddenDecision`).
+ *
+ * @param form - Form shown on the screen.
+ * @param saved - Stored retrospective, or `null`.
+ * @param locked - IDs of the rows that can no longer be changed (see `findMovedOutUnfinished`).
+ * @returns The form with the locked rows as saved, or the same form when nothing differs.
+ */
+export function keepLockedUnfinished(
+  form: RetrospectiveForm,
+  saved: ProjectRetrospective | null,
+  locked: ReadonlySet<string>,
+): RetrospectiveForm {
+  if (!saved || locked.size === 0) return form
+  const savedRows = new Map(saved.unfinishedWorkItems.map((item) => [item.workItemId, toFormUnfinished(item)]))
+  let changed = false
+  const unfinished = form.unfinished.map((row) => {
+    const savedRow = locked.has(row.workItemId) ? savedRows.get(row.workItemId) : undefined
+    if (!savedRow || sameDecision(savedRow, row)) return row
+    changed = true
+    return savedRow
+  })
+  return changed ? { ...form, unfinished } : form
+}
+
+/**
  * Builds the form from the stored retrospective and the Project's current Work Items. Every saved
  * row stays with its decision, even after the Work Item was moved, cancelled, or completed as
  * recorded; every other unfinished Work Item of the Team's Project gets a new row left open.
@@ -176,12 +301,7 @@ export function createRetrospectiveForm(
   return mergeUnfinishedWorkItems({
     summary: retrospective?.summary ?? '',
     lessons: (retrospective?.lessons ?? []).map((lesson) => ({ ...lesson, key: createLessonKey() })),
-    unfinished: (retrospective?.unfinishedWorkItems ?? []).map((item): RetrospectiveFormUnfinished => ({
-      workItemId: item.workItemId,
-      title: item.title,
-      disposition: item.disposition,
-      destinationProjectId: item.destinationProjectId ?? '',
-    })),
+    unfinished: (retrospective?.unfinishedWorkItems ?? []).map(toFormUnfinished),
   }, workItems, retrospective)
 }
 
@@ -257,4 +377,48 @@ export function findRetrospectiveFormProblem(form: RetrospectiveForm): 'missing-
   return form.unfinished.some((item) => item.disposition === 'moved' && item.destinationProjectId === '')
     ? 'missing-destination'
     : undefined
+}
+
+/**
+ * Tells whether a lesson cites records but has no text yet. Saving drops a lesson without text, so
+ * its evidence would be lost; the manager writes the lesson or removes it first.
+ *
+ * @param form - Current form.
+ * @returns Whether any lesson has evidence and no text.
+ */
+export function hasIncompleteLesson(form: RetrospectiveForm): boolean {
+  return form.lessons.some((lesson) => lesson.text.trim().length === 0 && lesson.evidence.length > 0)
+}
+
+/**
+ * Tells whether a form that was never saved holds anything the manager entered: a summary, a
+ * lesson, or a decision other than leaving a Work Item open. Rows listed from the Work Items and
+ * left open are not entries, so they may come and go with the Work Items without asking for a save.
+ *
+ * @param form - Current form.
+ * @returns Whether the form holds entries.
+ */
+export function hasRetrospectiveEntries(form: RetrospectiveForm): boolean {
+  const input = createRetrospectiveInput(form, false)
+  return input.summary.length > 0
+    || input.lessons.length > 0
+    || input.unfinishedWorkItems.some((item) => item.disposition !== 'left-open')
+}
+
+/**
+ * Tells whether the stored form holds a decision the shown form leaves out: a row hidden while the
+ * Work Items cannot be read with a decision other than leaving the Work Item open, or a locked row
+ * whose edit is held back while its saved decision is shown. A save sends the shown form, so such
+ * a decision is not saved yet.
+ *
+ * @param stored - Form as held, including rows that are hidden or held back now.
+ * @param shown - Form on screen.
+ * @returns Whether a decision is held back from the shown form.
+ */
+export function hasHiddenDecision(stored: RetrospectiveForm, shown: RetrospectiveForm): boolean {
+  const shownRows = new Map(shown.unfinished.map((item) => [item.workItemId, item]))
+  return stored.unfinished.some((item) => {
+    const shownRow = shownRows.get(item.workItemId)
+    return shownRow ? !sameDecision(shownRow, item) : item.disposition !== 'left-open'
+  })
 }

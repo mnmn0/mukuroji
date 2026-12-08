@@ -42,6 +42,7 @@ async function submitWeek(store: InMemoryWeeklyReportStore, memberKey: string, w
       totalMinutes: 0,
       timeIsPartial: false,
       notes: { issues: '', reflection: '' },
+      projectAnswers: [],
     },
   })
 }

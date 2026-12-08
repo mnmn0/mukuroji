@@ -21,11 +21,11 @@ function isConnectorOAuthCallbackPath(pathname: string) {
  * Resolves a safe same-origin application path to use after login.
  *
  * @param value - The `returnTo` query value from the login URL.
- * @returns An allowed request path, or the default dashboard path.
+ * @returns An allowed request path, or the default home path.
  */
 export function resolveSafeLoginReturnPath(value: string | null | undefined) {
   if (!value || !value.startsWith('/') || value.startsWith('//') || value.includes('\\')) {
-    return '/dashboard'
+    return '/home'
   }
 
   try {
@@ -42,7 +42,6 @@ export function resolveSafeLoginReturnPath(value: string | null | undefined) {
       candidate.pathname.startsWith('/request/') ||
       candidate.pathname === '/security/recovery' ||
       [
-        '/dashboard',
         '/browse',
         // Unsaved Document edits kept across an ended session come back on the Document itself.
         '/documents',
@@ -70,12 +69,12 @@ export function resolveSafeLoginReturnPath(value: string | null | undefined) {
       candidate.pathname.startsWith('/projects/')
 
     if (candidate.origin !== baseUrl.origin || !allowedPath) {
-      return '/dashboard'
+      return '/home'
     }
 
     return `${candidate.pathname}${candidate.search}${candidate.hash}`
   } catch {
-    return '/dashboard'
+    return '/home'
   }
 }
 
