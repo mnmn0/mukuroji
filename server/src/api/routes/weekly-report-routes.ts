@@ -11,6 +11,7 @@ import {
   readWeeklyReportWeekStart,
   saveWeeklyReportDraftUseCase,
   submitWeeklyReportUseCase,
+  type WeeklyReportAnswerForm,
   type WeeklyReportItemLocation,
   type WeeklyReportItemLocator,
   type WeeklyReportItemReadCheck,
@@ -38,6 +39,7 @@ import {
   readSummaryWorkItems,
 } from '../shared/team-project-read'
 import { readWorkspaceMemberNames, type TeamPermissionContext } from '../shared/workspace-access'
+import { listOwnProjectIds, readWorkspaceToday } from './project-weekly-report-form-routes'
 
 /** Most Work Items read at once while a report is submitted or read. */
 const RESOLVE_CONCURRENCY = 8
@@ -159,6 +161,7 @@ export function registerWeeklyReportRoutes(routeApp: Hono): void {
       return c.json(await readWeeklyReportUseCase(workItemDependencies.weeklyReports, scope, weekStart, {
         includeDraft: isAuthor,
         canReadItem: createItemReadCheck(principal, readerContext),
+        canReadProjectAnswers: isAuthor ? () => true : await createProjectAnswersReadCheck(principal, scope.teamId),
         locateItems: createItemLocator(principal, scope.teamId),
         ...(version === undefined ? {} : { version }),
       }))
@@ -200,6 +203,7 @@ export function registerWeeklyReportRoutes(routeApp: Hono): void {
         resolveItems: async (workItemIds) => await resolveAuthorItems(principal, scope.teamId, workItemIds, canReadItem),
         canReadItem,
         locateItems: createItemLocator(principal, scope.teamId),
+        readAnswerForms: async (projectIds) => await readAuthorAnswerForms(principal, scope, weekStart, projectIds),
       })
       return c.json(response, 201)
     })
@@ -371,6 +375,54 @@ async function readManagerContext(principal: WorkspacePrincipal, teamId: string)
     if (error instanceof ProjectDataError && error.status === 403) return undefined
     throw error
   }
+}
+
+/**
+ * Builds the check of which Projects' answers a manager reads: every Project for a manager of the
+ * whole Team, otherwise the Projects the manager manages (ADR 0140).
+ *
+ * @param principal - Authenticated principal, who is not the author.
+ * @param teamId - Team ID.
+ * @returns The check.
+ */
+async function createProjectAnswersReadCheck(principal: WorkspacePrincipal, teamId: string) {
+  const access = await readManagerContext(principal, teamId)
+  if (!access) return () => false
+  if (access.wholeTeam) return () => true
+  return (projectId: string) => canAccessAssignedProject(principal, access.context, projectId, 'manager')
+}
+
+/**
+ * Reads the form in force for the week in each given Project the author is a member of.
+ *
+ * @param principal - Authenticated author.
+ * @param scope - Author scope.
+ * @param weekStart - First day of the week the report covers.
+ * @param projectIds - Projects the submission answers.
+ * @returns The forms keyed by Project ID; Projects the author is not a member of, or with no form
+ *   for the week, are absent.
+ * @throws ProjectDataError 400 when the week has not started yet.
+ */
+async function readAuthorAnswerForms(
+  principal: WorkspacePrincipal,
+  scope: { workspaceId: string; teamId: string },
+  weekStart: string,
+  projectIds: readonly string[],
+): Promise<ReadonlyMap<string, WeeklyReportAnswerForm>> {
+  // A manager may still save a form for a week that has not started, and the submission carries
+  // no fence on the form, so answers wait until their week's form can no longer change. A saved
+  // version applies from the next week after today, so any week whose first day has come is
+  // fixed, also one that started under a week start day the Workspace has since changed.
+  if (weekStart > await readWorkspaceToday(principal)) {
+    throw new ProjectDataError(400, 'InvalidWeeklyReport', 'Project questions can be answered once their week has started.')
+  }
+  const own = new Set(await listOwnProjectIds(principal, scope.teamId))
+  const forms = new Map<string, WeeklyReportAnswerForm>()
+  await Promise.all(projectIds.filter((projectId) => own.has(projectId)).map(async (projectId) => {
+    const form = await workItemDependencies.projectWeeklyReportForms.getEffectiveForm({ ...scope, projectId }, weekStart)
+    if (form) forms.set(projectId, { version: form.version, fields: form.fields })
+  }))
+  return forms
 }
 
 /**

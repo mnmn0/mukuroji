@@ -957,3 +957,29 @@ export const BoardWithWorkItemKeys: Story = {
     await expect(await canvas.findByRole('button', { name: /^PT-14\s*リリース準備の判断材料を揃える/ })).toBeVisible()
   },
 }
+
+/** Opens one Work Item as its own page, with the body and timeline beside the right column. */
+export const WorkItemPage: Story = {
+  args: {
+    listBackLink: <a className="inline-flex min-h-[44px] items-center font-semibold text-[var(--workbench-primary-text)]" href="#list">← 一覧に戻る</a>,
+    presentation: 'pages',
+    selectedIssueId: 'onboarding-friction',
+  },
+}
+
+/** Shows the Team list alone while no Work Item is open. */
+export const WorkItemPagesList: Story = {
+  args: {
+    presentation: 'pages',
+    selectedIssueId: undefined,
+  },
+}
+
+/** Names a Work Item the Team does not have, so the page says so instead of opening another one. */
+export const WorkItemPageNotFound: Story = {
+  args: {
+    listBackLink: <a href="#list">← 一覧に戻る</a>,
+    presentation: 'pages',
+    selectedIssueId: 'missing-work-item',
+  },
+}

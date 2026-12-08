@@ -75,6 +75,7 @@ import {
 } from '../../projects/model/projectQuickAccess'
 import { findProjectTab } from '../../projects/model/projectTabs'
 import { isDirectoryAdministrationKey } from '../../projects/queries/useDirectoryAdministration'
+import { isPortfolioDashboardKey } from '../../features/portfolio-dashboard/queries/usePortfolioDashboard'
 import { useProjectDirectory } from '../../projects/queries/useProjectDirectory'
 import { useProjectQuickAccess } from '../../projects/queries/useProjectQuickAccess'
 import type { MemberPreferenceValues } from '@mukuroji/contracts'
@@ -779,6 +780,7 @@ export function WorkspaceRouteProvider() {
     await Promise.all([
       mutateProjectDirectory(),
       mutateDirectoryAdministration(isDirectoryAdministrationKey),
+      mutateDirectoryAdministration(isPortfolioDashboardKey),
     ])
   }, [
     accessToken,
@@ -842,6 +844,7 @@ export function WorkspaceRouteProvider() {
       mutateProjectDirectory(),
       mutateProjectQuickAccess(),
       mutateDirectoryAdministration(isDirectoryAdministrationKey),
+      mutateDirectoryAdministration(isPortfolioDashboardKey),
     ])
   }, [
     accessToken,

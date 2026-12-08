@@ -6508,7 +6508,7 @@ test('notifies the rule creator and administrators once per dead-letter attempt 
       eventType: 'automation.execution.dead-lettered',
       entity: { type: 'automation-rule', id: 'rule-1' },
       metadata: {
-        deepLink: '/settings/workspace?automationTab=runs',
+        deepLink: '/settings?automationTab=runs#settings-automation',
         executionId: 'execution-1',
         errorCode: 'StillFailing',
         notificationMessage: {

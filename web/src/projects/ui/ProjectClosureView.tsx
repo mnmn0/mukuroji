@@ -4,10 +4,12 @@ import {
   PROJECT_RETROSPECTIVE_LESSON_TEXT_MAX_LENGTH,
   PROJECT_RETROSPECTIVE_LESSONS_MAX,
   PROJECT_RETROSPECTIVE_SUMMARY_MAX_LENGTH,
+  type ProjectRetrospective,
   type ProjectRetrospectiveDisposition,
   type ProjectRetrospectiveEvidence,
   type ProjectRetrospectiveLessonKind,
 } from '@mukuroji/contracts'
+import { useEffect, useRef, useState } from 'react'
 import { Link } from 'react-router'
 import type { MessageKey } from '../../shared/i18n/i18n'
 import type { RetrospectiveForm, RetrospectiveFormLesson } from '../model/projectRetrospectiveForm'
@@ -35,6 +37,8 @@ export type ProjectClosureMessage = {
   kind: 'success' | 'error'
   /** Message text. */
   text: string
+  /** Action offered with the message: loading the latest revision after a conflict. */
+  action?: 'load-latest'
 }
 
 /** Props of the Project closure and retrospective screen. */
@@ -57,6 +61,17 @@ export type ProjectClosureViewProps = {
   isBusy: boolean
   /** Whether a moved Work Item still lacks a destination. */
   hasMissingDestination: boolean
+  /**
+   * Whether the form holds more unfinished rows than a save accepts, after rows of a later revision
+   * were added; saving waits until the screen is opened again.
+   */
+  hasTooManyUnfinished: boolean
+  /** Whether a lesson cites records but has no text, so saving would drop its evidence. */
+  hasIncompleteLesson: boolean
+  /** Whether a row hidden while the Work Items cannot be read holds a decision not saved yet. */
+  hasHiddenDecision?: boolean
+  /** Drops the decisions on rows hidden while the Work Items cannot be read. */
+  onDiscardHiddenDecisions?: () => void
   /** Records a lesson can cite. */
   evidenceOptions: readonly ProjectClosureEvidenceOption[]
   /** Projects an unfinished Work Item can move to. */
@@ -69,6 +84,13 @@ export type ProjectClosureViewProps = {
   unlistedUnfinishedCount: number
   /** Whether the Project's current Work Items could not be read, so only saved rows are listed. */
   workItemsUnavailable: boolean
+  /**
+   * Rows whose decision cannot be changed now: saved rows whose Work Item no longer belongs to the
+   * Project (the server refuses a change to them), and every row while the Work Items are unread.
+   */
+  lockedUnfinishedIds: ReadonlySet<string>
+  /** Whether the last read of the Work Items failed while an earlier list is still shown. */
+  workItemsStale: boolean
   /** Loads the records and Work Items again. */
   onReloadRecords: () => void
   /** Result of the last action. */
@@ -87,8 +109,17 @@ export type ProjectClosureViewProps = {
   onAddLesson: (kind: ProjectRetrospectiveLessonKind) => void
   /** Saves the retrospective, confirming it or keeping it a draft. */
   onSave: (confirmed: boolean) => void
-  /** Closes the Project. */
+  /** Closes the Project; the view calls it only after the viewer confirmed. */
   onClose: () => void
+  /** Loads the latest retrospective and charter after a conflict. */
+  onLoadLatest: () => void
+  /**
+   * Retrospective as stored by the latest read after a conflict, shown next to the form so the
+   * manager compares it before saving; `null` when nobody saved one, `undefined` when not loaded.
+   */
+  latestRetrospective?: ProjectRetrospective | null
+  /** Comma-separated charter tags of that latest read. */
+  latestTags?: string
 }
 
 /** Lesson groups in display order. */
@@ -121,6 +152,14 @@ const EVIDENCE_KIND_KEYS: Record<ProjectRetrospectiveEvidence['kind'], MessageKe
 export function ProjectClosureView(props: ProjectClosureViewProps) {
   const { form, t, canEdit, isBusy, isClosed } = props
   const disabled = !canEdit || isBusy
+  // Closing asks once more before the Project stops taking new Work Items.
+  const [isConfirmingClose, setIsConfirmingClose] = useState(false)
+  const closeButtonRef = useRef<HTMLButtonElement>(null)
+  const closeCancelRef = useRef<HTMLButtonElement>(null)
+  // The confirmation takes the focus when it opens, so a keyboard or screen reader user meets it.
+  useEffect(() => {
+    if (isConfirmingClose) closeCancelRef.current?.focus()
+  }, [isConfirmingClose])
   /**
    * Replaces or removes one lesson of the form.
    *
@@ -160,6 +199,66 @@ export function ProjectClosureView(props: ProjectClosureViewProps) {
       ) : null}
       {!canEdit ? (
         <p className="text-sm font-medium text-fg-505967">{t('projects.closure.readOnly')}</p>
+      ) : null}
+
+      {props.latestRetrospective !== undefined ? (
+        <section
+          aria-labelledby="project-closure-latest"
+          className="grid gap-2 rounded-md border border-amber-200 bg-amber-50 p-4"
+          data-testid="project-closure-latest"
+        >
+          <h2 className="text-base font-semibold text-fg-1c1d1f" id="project-closure-latest">{t('projects.closure.latest.title')}</h2>
+          <p className="text-sm font-medium text-fg-505967">{t('projects.closure.latest.description')}</p>
+          <dl className="grid gap-2 text-sm text-fg-1c1d1f">
+            <div>
+              <dt className="font-semibold">{t('projects.closure.summary')}</dt>
+              <dd className="whitespace-pre-wrap break-words" data-testid="project-closure-latest-summary">
+                {props.latestRetrospective?.summary || t('projects.closure.evidence.none')}
+              </dd>
+            </div>
+            <div>
+              <dt className="font-semibold">{t('projects.closure.lessons')}</dt>
+              <dd>
+                {(props.latestRetrospective?.lessons.length ?? 0) > 0 ? (
+                  <ul className="grid gap-1" data-testid="project-closure-latest-lessons">
+                    {props.latestRetrospective?.lessons.map((lesson, index) => (
+                      <li className="break-words" key={`${lesson.kind}-${index}`}>
+                        {t(lesson.kind === 'change' ? 'projects.closure.lessons.change' : 'projects.closure.lessons.keep')}: {lesson.text}
+                        {lesson.evidence.length > 0 ? (
+                          <span className="block text-fg-505967">
+                            {t('projects.closure.evidence')}: {lesson.evidence.map((ref) => `${t(EVIDENCE_KIND_KEYS[ref.kind])} ${ref.label}`).join('、')}
+                          </span>
+                        ) : null}
+                      </li>
+                    ))}
+                  </ul>
+                ) : t('projects.closure.evidence.none')}
+              </dd>
+            </div>
+            <div>
+              <dt className="font-semibold">{t('projects.closure.unfinished').replace('{count}', String(props.latestRetrospective?.unfinishedWorkItems.length ?? 0))}</dt>
+              <dd>
+                {(props.latestRetrospective?.unfinishedWorkItems.length ?? 0) > 0 ? (
+                  <ul className="grid gap-1" data-testid="project-closure-latest-unfinished">
+                    {props.latestRetrospective?.unfinishedWorkItems.map((item) => (
+                      <li className="break-words" key={item.workItemId}>
+                        {item.title}: {t(DISPOSITION_KEYS[item.disposition])}
+                        {item.disposition === 'moved' && item.destinationProjectId
+                          ? `（${props.destinationOptions.find((option) => option.id === item.destinationProjectId)?.name
+                            ?? t('projects.closure.unfinished.destinationUnavailable').replace('{id}', item.destinationProjectId)}）`
+                          : null}
+                      </li>
+                    ))}
+                  </ul>
+                ) : t('projects.closure.evidence.none')}
+              </dd>
+            </div>
+            <div>
+              <dt className="font-semibold">{t('projects.closure.tags')}</dt>
+              <dd className="break-words">{props.latestTags || t('projects.closure.evidence.none')}</dd>
+            </div>
+          </dl>
+        </section>
       ) : null}
 
       <section aria-labelledby="project-closure-lessons" className="grid gap-3 rounded-md border border-tone-d3d8df bg-surface p-4">
@@ -259,13 +358,24 @@ export function ProjectClosureView(props: ProjectClosureViewProps) {
             </button>
           </div>
         ) : null}
+        {props.workItemsStale ? (
+          <div className="flex flex-wrap items-center gap-2" data-testid="project-closure-work-items-stale" role="status">
+            <p className="text-sm font-medium text-fg-505967">{t('projects.closure.unfinished.stale')}</p>
+            <button className="workbench-button-secondary min-h-11 px-3" data-testid="project-closure-work-items-stale-reload" type="button" onClick={props.onReloadRecords}>
+              {t('projects.closure.reload')}
+            </button>
+          </div>
+        ) : null}
         {props.unlistedUnfinishedCount > 0 ? (
           <p className="rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-sm font-semibold text-fg-amber-900" data-testid="project-closure-unfinished-overflow" role="status">
             {t('projects.closure.unfinished.overflow').replace('{count}', String(props.unlistedUnfinishedCount))}
           </p>
         ) : null}
         {form.unfinished.length === 0 ? (
-          <p className="text-sm font-medium text-fg-505967">{t('projects.closure.unfinished.empty')}</p>
+          // A list that could not be read is not shown as an empty one.
+          props.workItemsUnavailable ? null : (
+            <p className="text-sm font-medium text-fg-505967" data-testid="project-closure-unfinished-empty">{t('projects.closure.unfinished.empty')}</p>
+          )
         ) : (
           <ul className="grid gap-2">
             {form.unfinished.map((item) => (
@@ -274,11 +384,19 @@ export function ProjectClosureView(props: ProjectClosureViewProps) {
                 data-testid="project-closure-unfinished-item"
                 key={item.workItemId}
               >
-                <span className="min-w-0 break-words text-sm font-semibold text-fg-1c1d1f">{item.title}</span>
+                <span className="grid min-w-0 gap-1">
+                  <span className="break-words text-sm font-semibold text-fg-1c1d1f">{item.title}</span>
+                  {/* While the Work Items are unread, the notice above already says why. */}
+                  {props.lockedUnfinishedIds.has(item.workItemId) && !props.workItemsUnavailable ? (
+                    <span className="text-xs font-medium text-fg-505967" data-testid="project-closure-unfinished-locked">
+                      {t('projects.closure.unfinished.locked')}
+                    </span>
+                  ) : null}
+                </span>
                 <select
                   aria-label={t('projects.closure.unfinished.disposition').replace('{title}', item.title)}
                   className={inputClassName}
-                  disabled={disabled}
+                  disabled={disabled || props.lockedUnfinishedIds.has(item.workItemId)}
                   value={item.disposition}
                   onChange={(event) => {
                     const disposition = readDisposition(event.target.value)
@@ -298,7 +416,7 @@ export function ProjectClosureView(props: ProjectClosureViewProps) {
                   <select
                     aria-label={t('projects.closure.unfinished.destination').replace('{title}', item.title)}
                     className={inputClassName}
-                    disabled={disabled}
+                    disabled={disabled || props.lockedUnfinishedIds.has(item.workItemId)}
                     value={item.destinationProjectId}
                     onChange={(event) => props.onFormChange({
                       ...form,
@@ -311,6 +429,12 @@ export function ProjectClosureView(props: ProjectClosureViewProps) {
                     {props.destinationOptions.map((option) => (
                       <option key={option.id} value={option.id}>{option.name}</option>
                     ))}
+                    {item.destinationProjectId !== '' && !props.destinationOptions.some((option) => option.id === item.destinationProjectId) ? (
+                      // A saved destination that is archived or not readable now stays visible, but cannot be picked anew.
+                      <option disabled value={item.destinationProjectId}>
+                        {t('projects.closure.unfinished.destinationUnavailable').replace('{id}', item.destinationProjectId)}
+                      </option>
+                    ) : null}
                   </select>
                 ) : <span aria-hidden="true" />}
               </li>
@@ -328,6 +452,17 @@ export function ProjectClosureView(props: ProjectClosureViewProps) {
           role={props.message.kind === 'error' ? 'alert' : 'status'}
         >
           {props.message.text}
+          {props.message.action === 'load-latest' && canEdit ? (
+            <button
+              className="workbench-button-secondary mt-2 block min-h-11 px-4 disabled:opacity-50"
+              data-testid="project-closure-load-latest"
+              disabled={isBusy}
+              type="button"
+              onClick={props.onLoadLatest}
+            >
+              {t('projects.closure.loadLatest')}
+            </button>
+          ) : null}
         </p>
       ) : null}
 
@@ -338,6 +473,30 @@ export function ProjectClosureView(props: ProjectClosureViewProps) {
         >
           {props.hasMissingDestination ? (
             <p className="text-sm font-semibold text-fg-red-700">{t('projects.closure.unfinished.missingDestination')}</p>
+          ) : null}
+          {props.hasTooManyUnfinished ? (
+            <p className="text-sm font-semibold text-fg-red-700" data-testid="project-closure-too-many-unfinished" role="alert">
+              {t('projects.closure.unfinished.tooMany')}
+            </p>
+          ) : null}
+          {!isClosed && props.hasHiddenDecision ? (
+            <div className="grid gap-2" data-testid="project-closure-hidden-decision">
+              <p className="text-sm font-semibold text-fg-red-700">{t('projects.closure.unfinished.hiddenDecision')}</p>
+              <button
+                className="workbench-button-secondary min-h-11 w-fit px-4 disabled:opacity-50"
+                data-testid="project-closure-discard-hidden"
+                disabled={disabled}
+                type="button"
+                onClick={props.onDiscardHiddenDecisions}
+              >
+                {t('projects.closure.unfinished.discardHidden')}
+              </button>
+            </div>
+          ) : null}
+          {props.hasIncompleteLesson ? (
+            <p className="text-sm font-semibold text-fg-red-700" data-testid="project-closure-incomplete-lesson">
+              {t('projects.closure.lessons.incomplete')}
+            </p>
           ) : null}
           {!isClosed && props.isDirty ? (
             <p className="text-sm font-medium text-fg-505967">{t('projects.closure.saveBeforeClose')}</p>
@@ -351,7 +510,7 @@ export function ProjectClosureView(props: ProjectClosureViewProps) {
             <button
               className="workbench-button-secondary min-h-11 px-4 disabled:opacity-50"
               data-testid="project-closure-save-draft"
-              disabled={disabled || props.hasMissingDestination}
+              disabled={disabled || props.hasMissingDestination || props.hasIncompleteLesson || props.hasTooManyUnfinished}
               type="button"
               onClick={() => props.onSave(false)}
             >
@@ -360,7 +519,7 @@ export function ProjectClosureView(props: ProjectClosureViewProps) {
             <button
               className="workbench-button-secondary min-h-11 px-4 disabled:opacity-50"
               data-testid="project-closure-confirm"
-              disabled={disabled || props.hasMissingDestination}
+              disabled={disabled || props.hasMissingDestination || props.hasIncompleteLesson || props.hasTooManyUnfinished}
               type="button"
               onClick={() => props.onSave(true)}
             >
@@ -371,13 +530,54 @@ export function ProjectClosureView(props: ProjectClosureViewProps) {
                 className="workbench-button-primary min-h-11 px-4 disabled:opacity-50 max-[980px]:col-span-2"
                 data-testid="project-closure-close"
                 disabled={disabled || props.isDirty}
+                ref={closeButtonRef}
                 type="button"
-                onClick={props.onClose}
+                onClick={() => setIsConfirmingClose(true)}
               >
                 {t('projects.closure.close')}
               </button>
             ) : null}
           </div>
+          {!isClosed && isConfirmingClose ? (
+            <div
+              aria-labelledby="project-closure-close-title"
+              className="grid gap-2 rounded-md border border-amber-200 bg-amber-50 p-3"
+              data-testid="project-closure-close-confirmation"
+              role="alertdialog"
+            >
+              <p className="text-sm font-semibold text-fg-amber-800" id="project-closure-close-title">
+                {t('projects.closure.closeTitle')}
+              </p>
+              <p className="text-sm font-medium text-fg-amber-800">{t('projects.closure.closeDescription')}</p>
+              <div className="flex flex-wrap gap-2">
+                <button
+                  className="workbench-button-primary min-h-11 px-4 disabled:opacity-50"
+                  data-testid="project-closure-close-confirm"
+                  disabled={disabled || props.isDirty}
+                  type="button"
+                  onClick={() => {
+                    setIsConfirmingClose(false)
+                    props.onClose()
+                  }}
+                >
+                  {t('projects.closure.closeConfirm')}
+                </button>
+                <button
+                  className="workbench-button-secondary min-h-11 px-4"
+                  data-testid="project-closure-close-cancel"
+                  ref={closeCancelRef}
+                  type="button"
+                  onClick={() => {
+                    setIsConfirmingClose(false)
+                    // The focus goes back to the button that opened the confirmation.
+                    closeButtonRef.current?.focus()
+                  }}
+                >
+                  {t('projects.closure.closeCancel')}
+                </button>
+              </div>
+            </div>
+          ) : null}
         </div>
       ) : null}
     </div>

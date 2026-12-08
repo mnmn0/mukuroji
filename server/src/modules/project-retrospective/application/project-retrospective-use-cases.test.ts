@@ -89,6 +89,58 @@ test('keeps a saved row as recorded once its Work Item left the Project, and res
   expect(asked[2]?.workItemIds).toEqual(['w1'])
 })
 
+test('keeps saved evidence as recorded once its Work Item moved on, and resolves only new evidence', async () => {
+  const store = createStore()
+  const asked: Parameters<ProjectRetrospectiveReferenceResolver>[0][] = []
+  /**
+   * Builds a mutation whose resolver knows the given evidence labels.
+   *
+   * @param labels - Evidence labels by `kind:id`.
+   * @returns The mutation inputs.
+   */
+  const withLabels = (labels: Record<string, string>) => ({
+    ...createMutation(asked, {}),
+    resolveReferences: async (request: Parameters<ProjectRetrospectiveReferenceResolver>[0]) => {
+      asked.push(request)
+      const evidenceLabels = new Map(request.evidence.flatMap((ref) => {
+        const label = labels[`${ref.kind}:${ref.id}`]
+        return label === undefined ? [] : [[`${ref.kind}:${ref.id}`, label] as const]
+      }))
+      return { evidenceLabels, workItemTitles: new Map<string, string>() }
+    },
+  })
+  const cited = { kind: 'work-item' as const, id: 'w1' }
+  await saveProjectRetrospectiveUseCase(store, scope, {
+    expectedRevision: 0,
+    retrospective: { summary: '', lessons: [{ kind: 'change', text: 'Split earlier', evidence: [cited] }], unfinishedWorkItems: [], confirmed: false },
+  }, withLabels({ 'work-item:w1': 'Manual' }))
+
+  // w1 moved to another Project, so the resolver no longer knows it; the saved citation stays.
+  const added = { kind: 'decision' as const, id: 'd1' }
+  const saved = await saveProjectRetrospectiveUseCase(store, scope, {
+    expectedRevision: 1,
+    retrospective: {
+      summary: 'Done',
+      lessons: [{ kind: 'change', text: 'Split earlier', evidence: [cited, added] }],
+      unfinishedWorkItems: [],
+      confirmed: true,
+    },
+  }, withLabels({ 'decision:d1': 'Ship weekly' }))
+  expect(asked[1]?.evidence).toEqual([added])
+  expect(saved.lessons[0]?.evidence).toEqual([{ ...cited, label: 'Manual' }, { ...added, label: 'Ship weekly' }])
+
+  // New evidence the Project does not have is still refused.
+  await expect(saveProjectRetrospectiveUseCase(store, scope, {
+    expectedRevision: 2,
+    retrospective: {
+      summary: 'Done',
+      lessons: [{ kind: 'change', text: 'Split earlier', evidence: [cited, { kind: 'work-item', id: 'elsewhere' }] }],
+      unfinishedWorkItems: [],
+      confirmed: true,
+    },
+  }, withLabels({}))).rejects.toMatchObject({ status: 400 })
+})
+
 test('answers a retry of an applied save with the stored retrospective, and refuses a reused key with other content', async () => {
   const store = createStore()
   const asked: Parameters<ProjectRetrospectiveReferenceResolver>[0][] = []

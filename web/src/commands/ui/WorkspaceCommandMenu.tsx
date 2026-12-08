@@ -243,7 +243,6 @@ export function WorkspaceCommandMenu({
     { id: 'nav-collections', label: t('sidebar.nav.collections'), path: '/collections' },
     { id: 'nav-updates', label: t('sidebar.nav.updates'), path: '/updates' },
     { id: 'nav-search', label: t('search.title'), path: '/search' },
-    { id: 'nav-dashboard', label: t('sidebar.nav.dashboard'), path: '/dashboard' },
     { id: 'nav-reports', label: t('sidebar.nav.reports'), path: '/reports' },
   ], [t])
   const createPath = createQuickCreatePath(currentLocation)

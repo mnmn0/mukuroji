@@ -5,16 +5,6 @@ import type {
 } from '@mukuroji/contracts'
 import type { TriageQueueFilters } from './queryState'
 
-/** Queue metrics derived from the visible permission-filtered projection. */
-export type TriageQueueCounts = {
-  /** Number of pending visible entries. */
-  readonly pending: number
-  /** Number of visible entries without an owner. */
-  readonly unowned: number
-  /** Number of visible entries with a recorded SLA breach. */
-  readonly breached: number
-}
-
 /** Permission-safe presentation model used by the triage queue and detail pane. */
 export type TriageEntryView = {
   /** Original validated contract entry used by action callbacks. */
@@ -65,18 +55,15 @@ export function createTriageEntryView(
  *
  * @param entries - Validated entries from loaded cursor pages.
  * @param filters - Active URL-backed filters.
- * @param currentUserAliases - Stable current-user identifiers used for the Mine filter.
  * @param now - Current time used for SLA derivation.
  * @returns Permission-safe entry views matching every active filter.
  */
 export function filterTriageEntryViews(
   entries: readonly TriageEntry[],
   filters: TriageQueueFilters,
-  currentUserAliases: readonly string[],
   now: Date = new Date(),
 ) {
   const normalizedQuery = filters.query?.trim().toLocaleLowerCase() ?? ''
-  const currentUserIds = new Set(currentUserAliases.map((value) => value.toLocaleLowerCase()))
 
   return entries
     .map((entry) => createTriageEntryView(entry, now))
@@ -84,17 +71,6 @@ export function filterTriageEntryViews(
       const entry = view.entry
       if (filters.state && entry.state !== filters.state) return false
       if (filters.source && entry.source.kind !== filters.source) return false
-      if (filters.owner === 'unowned' && entry.ownerUserId) return false
-      if (
-        filters.owner === 'mine' &&
-        (!entry.ownerUserId || !currentUserIds.has(entry.ownerUserId.toLocaleLowerCase()))
-      ) return false
-      if (filters.sla && view.slaState !== filters.sla) return false
-      if (
-        filters.workItemTypeId &&
-        (!entry.canonicalWorkItem ||
-          (entry.canonicalWorkItem.workItemTypeId ?? 'default') !== filters.workItemTypeId)
-      ) return false
       if (!normalizedQuery) return true
 
       return [
@@ -112,22 +88,6 @@ export function filterTriageEntryViews(
           : []),
       ].some((value) => value?.toLocaleLowerCase().includes(normalizedQuery))
     })
-}
-
-/**
- * Derives queue summary counts from the permission-filtered loaded projection.
- *
- * @param views - Visible triage entry views.
- * @returns Pending, unowned, and breached counts.
- */
-export function countTriageEntryViews(
-  views: readonly TriageEntryView[],
-): TriageQueueCounts {
-  return {
-    breached: views.filter((view) => view.slaState === 'breached').length,
-    pending: views.filter((view) => view.entry.state === 'pending').length,
-    unowned: views.filter((view) => !view.entry.ownerUserId).length,
-  }
 }
 
 /**

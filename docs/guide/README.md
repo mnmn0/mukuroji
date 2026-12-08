@@ -18,7 +18,7 @@ mukuroji は、社内のプロジェクトを WBS で管理し、週次の進捗
 ## 基本の考え方
 
 - **Workspace**: 会社全体の作業場所。メンバーは owner / admin / member / guest のいずれかのロールを持ちます。
-- **Team**: タスク（Work Item）を持つ単位。状態の流れや入力項目、Triage、エージェント設定は Team ごとに決められます。
+- **Team**: タスク（Work Item）を持つ単位。状態の流れや入力項目、受付、エージェント設定は Team ごとに決められます。
 - **Project**: Team の中で期限と目的を持って進める単位。Project ごとに manager / member / viewer のロールがあります。
 - **Work Item**: タスク・課題の1件。`PT-12` のようなキーで参照でき、親子にすると WBS になります。
 
