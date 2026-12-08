@@ -1,8 +1,6 @@
 import type { WorkspaceSearchFilters } from '@mukuroji/contracts'
-import type {
-  AiBedrockModelPricing,
-  AiModelGenerationInput,
-} from '../../src/modules/ai-assistance'
+import type { AiModelGenerationInput } from '../../src/modules/ai-assistance'
+import type { AiBedrockModelPricing } from '../../src/modules/ai-assistance/adapter-out/mastra/mastra-bedrock-ai-model-gateway'
 
 /** Safety and quality limits applied to one recorded model result. */
 export type AiAssistanceOfflineEvalBudgets = {

@@ -88,8 +88,6 @@ import {
   createAiAssistanceEmfObservability,
   createKmsAiProviderCredentialCipher,
   createLocalAiProviderCredentialCipher,
-  createMastraBedrockAiModelGateway,
-  createRoutingAiModelGateway,
   DynamoDbAiAssistanceStore,
   findAiAssistanceExternalModel,
   listAiAssistanceExternalModels,
@@ -101,6 +99,7 @@ import {
   type AiProviderCredentialCipher,
   type AiProviderCredentialService,
 } from '../../modules/ai-assistance'
+import type { ProductionAiModelGatewayFactory } from './ai-model-gateway'
 import {
   createDynamoDbClient,
   createDynamoDbDocumentClient,
@@ -1163,11 +1162,13 @@ type ProductionAiAssistanceRuntime = {
  *
  * @param auditEvents - Existing Workspace audit persistence boundary.
  * @param runtimeControl - Runtime control whose AI switch pauses generation; always on when omitted.
+ * @param createGateway - Provider gateway factory; only the API runtime links the provider SDKs.
  * @returns Service, provider key service, and model list backed by the existing Workspace Search table.
  */
 function createProductionAiAssistanceRuntime(
   auditEvents: AuditEventsClient,
   runtimeControl?: RuntimeControlProvider,
+  createGateway?: ProductionAiModelGatewayFactory,
 ): ProductionAiAssistanceRuntime {
   if (!auditEvents) {
     throw new TypeError('AI assistance audit events dependency is required.')
@@ -1181,6 +1182,12 @@ function createProductionAiAssistanceRuntime(
   const externalModels = listAiAssistanceExternalModels(enabledExternalProviders)
   if (!configuredDefaultModelId && externalModels.length === 0) {
     return { service: createDisabledAiAssistanceService(), availableModels: [] }
+  }
+  if (createGateway === undefined) {
+    // Only the API runtime links the provider SDKs; a worker never receives AI settings.
+    throw new TypeError(
+      'AI assistance is configured, but this runtime was built without a provider gateway.',
+    )
   }
   if (environment.AWS_BEARER_TOKEN_BEDROCK !== undefined) {
     throw new TypeError(
@@ -1303,9 +1310,9 @@ function createProductionAiAssistanceRuntime(
         enabledProviders: enabledExternalProviders,
         createAuditEvent: createAiProviderCredentialAuditEvent,
       })
-  const bedrockGateway = configuredDefaultModelId === undefined
+  const bedrock = configuredDefaultModelId === undefined
     ? undefined
-    : createMastraBedrockAiModelGateway({
+    : {
         region: environment.AI_ASSISTANCE_BEDROCK_REGION?.trim() || config.awsRegion,
         credentialProvider: fromNodeProviderChain(),
         ...(inputTokenPrice === undefined || outputTokenPrice === undefined
@@ -1318,10 +1325,10 @@ function createProductionAiAssistanceRuntime(
                 },
               },
             }),
-      })
+      }
   const service = createAiAssistanceService({
-    gateway: createRoutingAiModelGateway({
-      ...(bedrockGateway === undefined ? {} : { bedrock: bedrockGateway }),
+    gateway: createGateway({
+      ...(bedrock === undefined ? {} : { bedrock }),
       resolveApiKey: async (workspaceId, provider) =>
         await providerCredentials?.resolveApiKey(workspaceId, provider),
     }),
@@ -1443,16 +1450,18 @@ function createAiProviderCredentialAuditEvent(
  *
  * @param auditEvents - Existing audit event client used for policy-transition persistence.
  * @param runtimeControl - Runtime control whose AI switch pauses generation; always on when omitted.
+ * @param createGateway - Provider gateway factory; omitted by workers, which never receive AI settings.
  * @returns AI assistance dependencies that defer provider configuration until use.
  */
 export function createProductionAiAssistanceDependencies(
   auditEvents: AuditEventsClient,
   runtimeControl?: RuntimeControlProvider,
+  createGateway?: ProductionAiModelGatewayFactory,
 ): AiAssistanceDependencies {
   let runtime: ProductionAiAssistanceRuntime | undefined
   /** Resolves the runtime once for this dependency graph. */
   const resolveRuntime = () => {
-    runtime ??= createProductionAiAssistanceRuntime(auditEvents, runtimeControl)
+    runtime ??= createProductionAiAssistanceRuntime(auditEvents, runtimeControl, createGateway)
     return runtime
   }
   return {
@@ -2040,12 +2049,21 @@ export function createProductionConnectorAppDependencies(): AppDependencies {
   }
 }
 
+/** Options for the production dependency graph. */
+export interface ProductionAppDependencyOptions {
+  /** Provider gateway factory; the API runtime passes it, workers leave it out. */
+  readonly createAiModelGateway?: ProductionAiModelGatewayFactory
+}
+
 /**
  * Creates all production dependency bundles for one API application instance.
  *
+ * @param options - Runtime-specific factories; workers that reuse the graph pass none.
  * @returns A nested, domain-owned dependency graph.
  */
-export function createProductionAppDependencies(): AppDependencies {
+export function createProductionAppDependencies(
+  options: ProductionAppDependencyOptions = {},
+): AppDependencies {
   const developerPlatform = createProductionDeveloperPlatformDependencies()
   const workspace = createProductionWorkspaceDependencies()
   const timeTrackingService = createTimeTrackingService(
@@ -2098,10 +2116,25 @@ export function createProductionAppDependencies(): AppDependencies {
     aiAssistance: createProductionAiAssistanceDependencies(
       workspace.auditEvents,
       operational.runtimeControl,
+      options.createAiModelGateway,
     ),
     developerPlatform,
   }
 }
+
+/**
+ * Builds the provider gateway of the test dependency graph.
+ *
+ * Tests never call an AI provider, even when the shell exports AI settings for local use, and
+ * this composition file must not link the provider SDKs that worker bundles leave out.
+ *
+ * @returns Gateway that rejects every generation.
+ */
+const createUnavailableTestAiModelGateway: ProductionAiModelGatewayFactory = () => ({
+  generate: async () => {
+    throw new Error('AI providers are not available in the test dependency graph.')
+  },
+})
 
 /**
  * Creates an isolated dependency graph for server tests.
@@ -2109,7 +2142,9 @@ export function createProductionAppDependencies(): AppDependencies {
  * @returns Test dependencies with in-memory Planning and Analytics adapters.
  */
 export function createTestAppDependencies(): AppDependencies {
-  const production = createProductionAppDependencies()
+  const production = createProductionAppDependencies({
+    createAiModelGateway: createUnavailableTestAiModelGateway,
+  })
   const requestIntake = new Proxy(production.workItems.requestIntake, {
     get(target, property, receiver) {
       if (property === 'listCurrentPublishedFormVersions') {

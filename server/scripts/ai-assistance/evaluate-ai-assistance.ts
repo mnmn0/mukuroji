@@ -5,10 +5,7 @@ import {
   type AiAssistanceDraft,
 } from '@mukuroji/contracts'
 import {
-  AI_ASSISTANCE_SYSTEM_INSTRUCTIONS,
   AiAssistanceError,
-  createAiAssistanceGenerationPrompt,
-  createMastraBedrockAiModelGateway,
   redactAiAssistanceCitation,
   redactAiAssistanceDraft,
   redactAiAssistanceText,
@@ -17,8 +14,13 @@ import {
   validateAiAssistanceDraftForApplication,
   type AiAssistanceAllowedValues,
   type AiModelGenerationResult,
-  type MastraStructuredGenerationInput,
 } from '../../src/modules/ai-assistance'
+import {
+  AI_ASSISTANCE_SYSTEM_INSTRUCTIONS,
+  createAiAssistanceGenerationPrompt,
+  createMastraBedrockAiModelGateway,
+  type MastraStructuredGenerationInput,
+} from '../../src/modules/ai-assistance/adapter-out/mastra/mastra-bedrock-ai-model-gateway'
 import { aiAssistanceOfflineBaseline } from './offline-baseline'
 import type {
   AiAssistanceOfflineBaseline,

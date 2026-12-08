@@ -9,6 +9,7 @@ import * as sqs from 'aws-cdk-lib/aws-sqs';
 import { deployOnlyWhen } from '../../config/conditional-resources';
 import type { LambdaBuildPaths } from '../../config/lambda-build-paths';
 import type { DataStoreResources } from '../data-stores';
+import { NODE_LAMBDA_BUNDLING } from '../../config/lambda-bundling';
 
 /** Inputs required by the durable AI assistance observation worker. */
 export type AiAssistanceObservabilityWorkerInput = {
@@ -87,12 +88,7 @@ export function buildAiAssistanceObservabilityWorker(
       environment: {
         MUKUROJI_APPLICATION_COMMIT_SHA: input.applicationCommitSha,
       },
-      bundling: {
-        bundleAwsSDK: true,
-        minify: true,
-        sourceMap: true,
-        target: 'node22',
-      },
+      bundling: NODE_LAMBDA_BUNDLING,
     },
   );
 
