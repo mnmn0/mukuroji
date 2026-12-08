@@ -67,6 +67,11 @@ wiring も stack に含めません。Context は `bin/cdk.ts` だけが読み�
 | `mukuroji:softwareFactory` | 追加の resource はありません。API と scheduled-jobs Lambda に `SOFTWARE_FACTORY=enabled` を渡し、scheduled-jobs Lambda に Agent Run triage job（毎分）とその IAM policy を足します。 | API は Agent Run（Web の Factory board・Work Item の Run 履歴と報告・期間サマリー・release、Public API の Agent Run 系と `/v1/agent-settings`・`/v1/agent-context`）と Team の agent 設定を認証前に `503 SoftwareFactoryNotDeployed` で断ります（`SOFTWARE_FACTORY=disabled`）。Agent Run triage job は動きません。Web は `/api/auth/me` の `softwareFactoryEnabled` を見て Factory board、Team の agent 設定、Work Item の「エージェントへ引き継ぐ」と Run 履歴、Project 概要の Agent Run 欄、ヘルプの coding agent ガイドを出しません。Public API の Work Item の読み書きと本人用 token（発行・rotate・失効）は使えます。Web の agent 接続は MCP の Workspace profile の設定例を出します。 |
 | `mukuroji:agentAnalytics` | coding agent の telemetry 分析ストア：`AgentAnalyticsBucket`、Glue database と table 3 つ（partition projection）、Firehose stream 3 本（Parquet 変換・dynamic partitioning）、scan 上限 1 GiB の Athena workgroup。API に events・runs stream への `PutRecordBatch`、scheduled-jobs Lambda に日次の書き出し job（UTC 0 時）を足します。`mukuroji:softwareFactory` が必要です（[ADR 0118](../docs/adr/0118-agent-telemetry-analytics-store.md)）。 | API と job は Firehose に何も送りません。画面の集計（ADR 0117）はそのまま使えます。 |
 
+`restoreDrill`、`connectors`、`githubApp`、`requestEmail` は、有効にするとモジュールごとの nested stack
+（`RestoreDrillModule` など）に resource を作ります。deploy する stack は `Mukuroji` 1 本のままで、output も
+root stack に出ます。秘密値の parameter は nested stack に渡さず、root stack の secret だけを渡します
+（[ADR 0141](../docs/adr/0141-optional-modules-in-nested-stacks.md)）。
+
 有効にするときは、`cdk diff` / `cdk deploy` に context と、そのモジュールの parameter を足します。
 
 ```sh

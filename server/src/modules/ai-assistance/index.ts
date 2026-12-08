@@ -114,19 +114,6 @@ export {
   DynamoDbAiAssistanceStore,
 } from './adapter-out/dynamodb/dynamo-db-ai-assistance-store'
 
-/** Mastra Bedrock Runtime model adapter. */
-export {
-  AI_ASSISTANCE_SYSTEM_INSTRUCTIONS,
-  createAiAssistanceGenerationPrompt,
-  createMastraBedrockAiModelGateway,
-  type AiBedrockCredentials,
-  type AiBedrockModelPricing,
-  type MastraBedrockAiModelGatewayOptions,
-  type MastraStructuredGenerationInput,
-  type MastraStructuredGenerationResult,
-  type MastraStructuredGenerationRunner,
-} from './adapter-out/mastra/mastra-bedrock-ai-model-gateway'
-
 /** Safe Embedded Metric Format observations for AI assistance operations. */
 export {
   createAiAssistanceEmfObservability,
@@ -158,9 +145,3 @@ export {
   createKmsAiProviderCredentialCipher,
   createLocalAiProviderCredentialCipher,
 } from './adapter-out/kms/kms-ai-provider-credential-cipher'
-
-/** Provider-routing gateway for Bedrock, Claude API, and OpenAI. */
-export {
-  createRoutingAiModelGateway,
-  type RoutingAiModelGatewayOptions,
-} from './adapter-out/providers/routing-ai-model-gateway'
