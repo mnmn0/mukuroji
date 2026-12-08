@@ -17,6 +17,7 @@ import {
   bindRuntimeControls,
   type RuntimeControlResources,
 } from '../runtime-controls';
+import { NODE_LAMBDA_BUNDLING } from '../../config/lambda-bundling';
 
 /** Inputs required to build the trusted tenant operation executor. */
 export interface TenantOperationWorkerInput {
@@ -143,12 +144,7 @@ export function buildTenantOperationWorker(
       description: input.lifecycleEnabled
         ? 'Trusted tenant lifecycle executor and audit-retention reconciliation worker.'
         : 'Trusted audit-retention reconciliation worker.',
-      bundling: {
-        bundleAwsSDK: true,
-        minify: true,
-        sourceMap: true,
-        target: 'node22',
-      },
+      bundling: NODE_LAMBDA_BUNDLING,
       environment: {
         AUDIT_EVENTS_TABLE_NAME: auditEventsTable.tableName,
         TENANT_ADMINISTRATION_TABLE_NAME:
@@ -420,12 +416,7 @@ function buildTenantOperationCapabilityFunction(
     memorySize: 512,
     reservedConcurrentExecutions: 1,
     description: spec.description,
-    bundling: {
-      bundleAwsSDK: true,
-      minify: true,
-      sourceMap: true,
-      target: 'node22',
-    },
+    bundling: NODE_LAMBDA_BUNDLING,
     environment: {
       ANALYTICS_TABLE_NAME: input.dataStores.analyticsTable.tableName,
       AUDIT_EVENTS_TABLE_NAME: input.dataStores.auditEventsTable.tableName,

@@ -41,7 +41,10 @@ import { buildWorkerChannels } from '../subsystems/workers/channels';
 import { buildConnectorWorkers } from '../subsystems/workers/connectors';
 import { buildGitHubAppWorkers } from '../subsystems/workers/github-app';
 import { buildEnterpriseIdentityWorkers } from '../subsystems/workers/enterprise-identity';
-import { buildRequestEmailWorker } from '../subsystems/workers/request-email';
+import {
+  buildRequestEmailKeySecrets,
+  buildRequestEmailWorker,
+} from '../subsystems/workers/request-email';
 import { buildScheduledJobsWorker } from '../subsystems/workers/scheduled-jobs';
 import {
   defineAnalyticsScheduleJob,
@@ -65,6 +68,7 @@ import { buildAuditExportWorker } from '../subsystems/workers/audit-export';
 import { defineAgentRunTriageJob } from '../subsystems/workers/agent-run-triage';
 import { defineAgentAnalyticsExportJob } from '../subsystems/workers/agent-analytics-export';
 import { buildAgentAnalytics, grantAgentAnalyticsPut } from '../subsystems/agent-analytics';
+import { createOptionalModuleStack } from './optional-module-stack';
 
 /** Stack configuration, including the optional modules the stack deploys. */
 export type MukurojiStackProps = cdk.StackProps & Readonly<{
@@ -218,7 +222,7 @@ export class MukurojiStack extends cdk.Stack {
       ],
     });
     const restoreDrill = parameters.restoreDrillCleanupApproverRoleArn
-      ? buildRestoreDrill(this, {
+      ? buildRestoreDrill(createOptionalModuleStack(this, 'RestoreDrillModule', 'restore drill'), {
         dataStores,
         fileStorage,
         lambdaBuildPaths,
@@ -332,7 +336,7 @@ export class MukurojiStack extends cdk.Stack {
       workerChannels,
     });
     if (connectorsEnabled) {
-      buildConnectorWorkers(this, {
+      buildConnectorWorkers(createOptionalModuleStack(this, 'ConnectorsModule', 'connector workers'), {
         dataStores,
         lambdaBuildPaths,
         parameters,
@@ -341,7 +345,7 @@ export class MukurojiStack extends cdk.Stack {
       });
     }
     if (githubAppEnabled) {
-      buildGitHubAppWorkers(this, {
+      buildGitHubAppWorkers(createOptionalModuleStack(this, 'GitHubAppModule', 'GitHub App workers'), {
         apiFunction: apiRuntime.apiFunction,
         dataStores,
         lambdaBuildPaths,
@@ -351,8 +355,9 @@ export class MukurojiStack extends cdk.Stack {
       });
     }
     const requestEmailWorker = requestEmailEnabled
-      ? buildRequestEmailWorker(this, {
+      ? buildRequestEmailWorker(createOptionalModuleStack(this, 'RequestEmailModule', 'request email ingestion'), {
         dataStores,
+        keySecrets: buildRequestEmailKeySecrets(this, parameters),
         lambdaBuildPaths,
         parameters,
         runtimeControls,
