@@ -254,6 +254,12 @@ export class MicrosoftGraphOutlookCalendarReader implements CalendarTimeOffSourc
       $select: EVENT_FIELDS,
       $top: '100',
     })
+    /**
+     * Builds the calendarView URL for one user.
+     *
+     * @param user - User principal name, mail address, or Microsoft Entra user id.
+     * @returns The calendarView URL with the read window and selected fields.
+     */
     const viewUrl = (user: string): string => `${GRAPH_ORIGIN}/v1.0/users/${encodeURIComponent(user)}/calendarView?${query.toString()}`
     let url: string | undefined = viewUrl(email)
     let resolvedByMail = false
