@@ -3,7 +3,6 @@ import { Link } from 'react-router'
 import type {
   ApprovalRequest,
   FileAttachment,
-  ProjectFileApprovalReviewerCandidates,
   WorkflowStatusDefinition,
 } from '@mukuroji/contracts'
 import { createTranslator, type Locale } from '../../shared/i18n/i18n'
@@ -37,6 +36,28 @@ export type ApprovalMemberOption = {
 }
 
 /**
+ * Reviewer candidates read from the approval API, with their loading state, so the picker never
+ * mistakes a failed or pending read for an empty list.
+ */
+export type ApprovalReviewerCandidatesState =
+  | {
+    /** The candidates are being read. */
+    status: 'loading'
+  }
+  | {
+    /** The candidates could not be read. */
+    status: 'error'
+    /** Reads the candidates again. */
+    retry: () => void
+  }
+  | {
+    /** The candidates were read. */
+    status: 'ready'
+    /** Members who can review the Project's files. */
+    reviewers: readonly ApprovalMemberOption[]
+  }
+
+/**
  * IssueArtifactsPanel の props です。
  */
 export type IssueArtifactsPanelProps = {
@@ -51,9 +72,9 @@ export type IssueArtifactsPanelProps = {
   /**
    * Project file の approval request で reviewer に選べる member です。Workspace の member 一覧を
    * 読めない member でも依頼先を選べるよう、これを渡した場合は {@link members} ではなくこちらを
-   * picker に表示します。
+   * picker に表示します。読み込み中と失敗も伝え、失敗時は picker に再読み込みを出します。
    */
-  reviewerCandidates?: ProjectFileApprovalReviewerCandidates
+  reviewerCandidates?: ApprovalReviewerCandidatesState
   /**
    * 現在の Workspace member key です。
    */
@@ -441,17 +462,19 @@ function ApprovalSection({
   members: WorkspaceMember[]
   onErrorChange: (error: boolean) => void
   onFormOpenChange: (open: boolean) => void
-  reviewerCandidates?: ProjectFileApprovalReviewerCandidates
+  reviewerCandidates?: ApprovalReviewerCandidatesState
   t: ReturnType<typeof createTranslator>
 }) {
   // Reviewer candidates come from the approval API, which needs no Workspace member-list
-  // permission, so they replace the member list in the picker and add the names it misses.
+  // permission, so they replace the member list in the picker and add the names it misses. A
+  // pending or failed read offers nobody rather than falling back to the unfiltered member list.
+  const candidateReviewers = reviewerCandidates?.status === 'ready' ? reviewerCandidates.reviewers : []
   const reviewerOptions: readonly ApprovalMemberOption[] = reviewerCandidates
-    ? reviewerCandidates.reviewers
+    ? candidateReviewers
     : members.filter((member) => member.status === 'active')
   const namedMembers: readonly ApprovalMemberOption[] = [
     ...members,
-    ...(reviewerCandidates?.reviewers ?? []).filter((candidate) =>
+    ...candidateReviewers.filter((candidate) =>
       !members.some((member) => member.memberKey === candidate.memberKey)
     ),
   ]
@@ -486,6 +509,7 @@ function ApprovalSection({
           onCancel={() => onFormOpenChange(false)}
           onErrorChange={onErrorChange}
           onSuccess={() => onFormOpenChange(false)}
+          reviewerCandidates={reviewerCandidates}
           t={t}
         />
       ) : null}
@@ -522,6 +546,7 @@ function ApprovalRequestForm({
   onCancel,
   onErrorChange,
   onSuccess,
+  reviewerCandidates,
   t,
 }: {
   completionTransitions: readonly WorkflowStatusDefinition[]
@@ -531,6 +556,7 @@ function ApprovalRequestForm({
   onCancel: () => void
   onErrorChange: (error: boolean) => void
   onSuccess: () => void
+  reviewerCandidates?: ApprovalReviewerCandidatesState
   t: ReturnType<typeof createTranslator>
 }) {
   const [selectedMemberKeys, setSelectedMemberKeys] = useState<string[]>([])
@@ -612,7 +638,18 @@ function ApprovalRequestForm({
               {member.name ?? member.email ?? member.memberKey}
             </label>
           ))}
-          {members.length === 0 ? (
+          {reviewerCandidates?.status === 'loading' ? (
+            <p className="text-xs font-medium text-[var(--workbench-muted)]" data-testid="approval-reviewers-loading" role="status">
+              {t('approval.reviewers.loading')}
+            </p>
+          ) : reviewerCandidates?.status === 'error' ? (
+            <div className="grid justify-items-start gap-1.5" data-testid="approval-reviewers-error">
+              <p className="text-xs font-semibold text-fg-red-700" role="alert">{t('approval.reviewers.error')}</p>
+              <button className="workbench-button-secondary h-8 px-3 text-xs" onClick={reviewerCandidates.retry} type="button">
+                {t('approval.reviewers.retry')}
+              </button>
+            </div>
+          ) : members.length === 0 ? (
             <p className="text-xs font-medium text-[var(--workbench-muted)]" data-testid="approval-reviewers-empty">
               {t('approval.reviewers.empty')}
             </p>

@@ -5,6 +5,7 @@ import { useFileArtifacts, type FileArtifactScope } from '../../files/mutations/
 import { useProjectDeliverables } from '../../files/queries/useProjectDeliverables'
 import { useProjectFileApprovalReviewers } from '../../files/queries/useProjectFileApprovalReviewers'
 import { ProjectDeliverablesPanel } from '../../files/ui/ProjectDeliverablesPanel'
+import type { ApprovalReviewerCandidatesState } from '../../files/ui/IssueArtifactsPanel'
 import { ProjectFilesPanel } from '../../files/ui/ProjectFilesPanel'
 import { resolveProjectTabsTarget } from '../../projects/model/projectTabs'
 import { ProjectTabTargetMissing } from '../../projects/ui/ProjectTabTargetMissing'
@@ -57,6 +58,14 @@ export function ProjectDeliverablesPage() {
     scope,
     projectFiles.capabilities.canRequestApproval,
   )
+  // A failed read is shown with a retry in the picker instead of reading as an empty list.
+  const reviewerCandidates: ApprovalReviewerCandidatesState | undefined = !projectFiles.capabilities.canRequestApproval
+    ? undefined
+    : reviewers.data
+      ? { status: 'ready', reviewers: reviewers.data.reviewers }
+      : reviewers.error === undefined
+        ? { status: 'loading' }
+        : { status: 'error', retry: () => void reviewers.mutate() }
   if (!team || !project) {
     // The Teams are still loading; once they are in, a link naming no single Team gets a way out.
     if (workspace.isLoading) return null
@@ -90,7 +99,7 @@ export function ProjectDeliverablesPage() {
           currentMemberKey={currentMemberKey}
           locale={workspace.locale}
           members={workspaceAccess?.members ?? emptyWorkspaceMembers}
-          reviewerCandidates={reviewers.data}
+          reviewerCandidates={reviewerCandidates}
         />
       </div>
     </WorkspaceRouteContent>

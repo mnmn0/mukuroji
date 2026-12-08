@@ -1,7 +1,6 @@
-import type { ProjectFileApprovalReviewerCandidates } from '@mukuroji/contracts'
 import type { Locale } from '../../shared/i18n/i18n'
 import type { WorkspaceMember } from '../../workspace/api'
-import { IssueArtifactsPanel } from './IssueArtifactsPanel'
+import { IssueArtifactsPanel, type ApprovalReviewerCandidatesState } from './IssueArtifactsPanel'
 import type { FileArtifactsController } from '../mutations/useFileArtifacts'
 
 /**
@@ -18,9 +17,9 @@ export type ProjectFilesPanelProps = {
   members: WorkspaceMember[]
   /**
    * Approval request で reviewer に選べる member です。Workspace の member 一覧を読めない member
-   * でも依頼先を選べるよう、picker はこちらを表示します。
+   * でも依頼先を選べるよう、picker はこちらを表示します。読み込み中と失敗も含みます。
    */
-  reviewerCandidates?: ProjectFileApprovalReviewerCandidates
+  reviewerCandidates?: ApprovalReviewerCandidatesState
   /**
    * 現在の Workspace member key です。
    */

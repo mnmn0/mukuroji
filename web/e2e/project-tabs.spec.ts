@@ -188,6 +188,26 @@ test('Issue #872: the deliverables tab offers approval reviewers without the Wor
     versionId: imageFileFixture.currentVersion.id,
   })])
 
+  // A failed candidate read shows a retry instead of an empty or unfiltered list.
+  await page.unroute(/.*\/api\/teams\/core-team\/projects\/refero\/approvals\/reviewer-candidates$/)
+  let candidateReads = 0
+  await page.route(/.*\/api\/teams\/core-team\/projects\/refero\/approvals\/reviewer-candidates$/, async (route) => {
+    candidateReads += 1
+    if (candidateReads === 1) {
+      await route.fulfill({ status: 502, json: { code: 'DocumentsStoreError', message: 'Failed.' } })
+      return
+    }
+    await route.fulfill({ json: { reviewers: [{ memberKey: 'sato@example.com', email: 'sato@example.com', name: '佐藤 花子' }] } })
+  })
+  await page.reload()
+  await page.getByRole('button', { name: '承認を依頼' }).click()
+  const retryForm = page.getByTestId('approval-request-form')
+  await expect(retryForm.getByTestId('approval-reviewers-error')).toBeVisible()
+  await expect(retryForm.getByTestId('approval-reviewers-empty')).toHaveCount(0)
+  await retryForm.getByRole('button', { name: '再読み込み', exact: true }).click()
+  await expect(retryForm).toContainText('佐藤 花子')
+  await expect(retryForm.getByTestId('approval-reviewers-error')).toHaveCount(0)
+
   // A reviewer on a later page of a large Workspace is still offered.
   await page.unroute(/.*\/api\/teams\/core-team\/projects\/refero\/approvals\/reviewer-candidates$/)
   await page.route(/.*\/api\/teams\/core-team\/projects\/refero\/approvals\/reviewer-candidates(?:\?.*)?$/, async (route) => {
