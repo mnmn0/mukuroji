@@ -1854,13 +1854,17 @@ test('leaves a pinned version unconfirmed when its newest approvals exceed the r
       async listDeliverables() {
         return []
       },
-      async listDocumentApprovals(_workspaceId, documentId, _actor, bound) {
+      async listNewestDocumentApprovals(_workspaceId, documentId, _actor, bound) {
         bounds.push(bound)
-        // One past the bound, all on a Work Item that moved away, so none of them decides the state.
-        return Array.from({ length: 21 }, (_, index) => ({
-          ...createPinnedVersionApprovalFixture(documentId, 'moved-item'),
-          id: `approval-${index}`,
-        }))
+        // Older approvals remain unread, and the read ones are all on a Work Item that moved away,
+        // so none of them decides the state.
+        return {
+          approvals: Array.from({ length: 20 }, (_, index) => ({
+            ...createPinnedVersionApprovalFixture(documentId, 'moved-item'),
+            id: `approval-${index}`,
+          })),
+          complete: false,
+        }
       },
     }),
   })
@@ -1911,7 +1915,7 @@ test('reads no approvals for a role that reads Documents but not Work Items', as
       async listDeliverables() {
         return []
       },
-      async listDocumentApprovals() {
+      async listNewestDocumentApprovals() {
         throw new Error('The approval store must not be read without work-items.read.')
       },
     }),

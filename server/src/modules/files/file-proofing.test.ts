@@ -101,14 +101,14 @@ class MemoryDocumentClient {
         ? item.fileId === values[':fileId']
         : item.scopeKey === scopeKey &&
           (!prefix || String(item.recordKey).startsWith(prefix)))
-      const exclusiveKey = input.ExclusiveStartKey as Record<string, unknown> | undefined
-      const startIndex = exclusiveKey
-        ? matchingItems.findIndex((item) => createMemoryKey(item) === createMemoryKey(exclusiveKey)) + 1
-        : 0
       // A newest-first Query reads the sort keys in descending order, like DynamoDB.
       if (input.ScanIndexForward === false) {
         matchingItems.sort((left, right) => String(right.recordKey).localeCompare(String(left.recordKey)))
       }
+      const exclusiveKey = input.ExclusiveStartKey as Record<string, unknown> | undefined
+      const startIndex = exclusiveKey
+        ? matchingItems.findIndex((item) => createMemoryKey(item) === createMemoryKey(exclusiveKey)) + 1
+        : 0
       const pageSize = this.queryPageSize ?? input.Limit ?? matchingItems.length
       const items = matchingItems.slice(startIndex, startIndex + pageSize)
       const hasMore = startIndex + items.length < matchingItems.length
@@ -649,19 +649,43 @@ describe('file proofing domain', () => {
       expect.objectContaining({ id: approval.id, status: 'approved', subjectType: 'document-version' }),
     ])
     expect(await client.listDocumentApprovals(scope.workspaceId, 'doc-other', manager)).toEqual([])
-    // A bounded read keeps the newest approvals of the named versions, one past the limit.
-    expect((await client.listDocumentApprovals(
+    // A bounded read keeps the newest approvals of the named versions and says when more remain.
+    expect(await client.listNewestDocumentApprovals(
       scope.workspaceId,
       'doc-1',
       manager,
       { versionIds: ['doc-1:3'], limit: 0 },
-    )).map(({ id }) => id)).toEqual([approval.id])
-    expect(await client.listDocumentApprovals(
+    )).toEqual({ approvals: [], complete: false })
+    expect(await client.listNewestDocumentApprovals(
+      scope.workspaceId,
+      'doc-1',
+      manager,
+      { versionIds: ['doc-1:3'], limit: 20 },
+    )).toEqual({ approvals: [expect.objectContaining({ id: approval.id })], complete: true })
+    expect(await client.listNewestDocumentApprovals(
       scope.workspaceId,
       'doc-1',
       manager,
       { versionIds: ['doc-1:2'], limit: 20 },
-    )).toEqual([])
+    )).toEqual({ approvals: [], complete: true })
+    // Newer pointers of other approvals fill the Query budget, so the read stops before the pinned
+    // version's approval and reports itself incomplete instead of reading the whole history.
+    for (const index of [1, 2, 3]) {
+      const filler = {
+        scopeKey: 'WORKSPACE#workspace-1#DOCUMENT#doc-1',
+        recordKey: `APPROVAL#2100-01-0${index}T00:00:00.000Z#filler-${index}`,
+        entryType: 'unrelated',
+      }
+      documentClient.items.set(createMemoryKey(filler), filler)
+    }
+    documentClient.queryPageSize = 1
+    expect(await client.listNewestDocumentApprovals(
+      scope.workspaceId,
+      'doc-1',
+      manager,
+      { versionIds: ['doc-1:3'], limit: 20 },
+    )).toEqual({ approvals: [], complete: false })
+    documentClient.queryPageSize = undefined
     expect(await client.listDocumentApprovals(
       scope.workspaceId,
       'doc-1',

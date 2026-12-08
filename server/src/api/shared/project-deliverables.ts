@@ -444,9 +444,9 @@ async function readPinnedDocumentVersionDeliverables(
       const pinned = await readPinnedVersions(principal.directoryId, owner.projectId, document.id, access)
       if (pinned.versions.length === 0) return { rows: [], truncated: pinned.truncated === true }
       // Without Work Item access no approval is shown, so the approval store is not read at all.
-      const approvals = readApprovalWorkItem === undefined
-        ? []
-        : await workItemDependencies.fileProofing.listDocumentApprovals(
+      const { approvals, complete } = readApprovalWorkItem === undefined
+        ? { approvals: [], complete: true }
+        : await workItemDependencies.fileProofing.listNewestDocumentApprovals(
             principal.directoryId,
             document.id,
             actor,
@@ -455,7 +455,6 @@ async function readPinnedDocumentVersionDeliverables(
               limit: DELIVERABLE_DOCUMENT_APPROVAL_READ_LIMIT,
             },
           )
-      const approvalsTruncated = approvals.length > DELIVERABLE_DOCUMENT_APPROVAL_READ_LIMIT
       return {
         rows: await mapInOrderWithConcurrency(
           pinned.versions,
@@ -464,7 +463,7 @@ async function readPinnedDocumentVersionDeliverables(
             owner,
             document.title,
             version,
-            { approvals: approvals.slice(0, DELIVERABLE_DOCUMENT_APPROVAL_READ_LIMIT), truncated: approvalsTruncated },
+            { approvals, truncated: !complete },
             readApprovalWorkItem,
           ),
         ),

@@ -648,6 +648,20 @@ function createFileProofingStub(
       }
     },
     listReviewerApprovals: unsupported,
+    /**
+     * Reads the newest approvals through the stub's full list, so a test that overrides the full
+     * list also drives the bounded read.
+     *
+     * @param workspaceId - Workspace that owns the Document.
+     * @param documentId - Document whose approvals are read.
+     * @param actor - Viewer passed through to the full list.
+     * @param bounds - How many approvals to keep.
+     * @returns At most `limit` approvals, incomplete when the full list held more.
+     */
+    async listNewestDocumentApprovals(workspaceId, documentId, actor, bounds) {
+      const approvals = await stub.listDocumentApprovals(workspaceId, documentId, actor)
+      return { approvals: approvals.slice(0, bounds.limit), complete: approvals.length <= bounds.limit }
+    },
     ...overrides,
   } as FileProofingClient
   return stub
