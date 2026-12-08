@@ -8,6 +8,7 @@ import {
   resolveLambdaHandlerEntry,
   type LambdaBuildPaths,
 } from '../config/lambda-build-paths';
+import { NODE_LAMBDA_BUNDLING } from '../config/lambda-bundling';
 
 /**
  * One table a data migration may rewrite, by the logical name that
@@ -114,12 +115,7 @@ export function buildDataMigration(
     scope,
     'DataMigrationFunction',
     {
-      bundling: {
-        bundleAwsSDK: true,
-        minify: true,
-        sourceMap: true,
-        target: 'node22',
-      },
+      bundling: NODE_LAMBDA_BUNDLING,
       depsLockFilePath: input.lambdaBuildPaths.depsLockFilePath,
       description:
         'Operator-invoked, resumable data migration runner; never scheduled.',
