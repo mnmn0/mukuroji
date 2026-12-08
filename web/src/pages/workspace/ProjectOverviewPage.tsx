@@ -13,7 +13,7 @@ import { TeamIssuesApiError } from '../../issues/api'
 import { useProjectIssues } from '../../issues/queries/useWorkItems'
 import { PlanningApiError } from '../../planning/api/errors'
 import { canPublishPlanningUpdateTarget, createPlanningAccessSnapshot } from '../../planning/model/permissions'
-import { usePublishPlanningUpdate } from '../../planning/mutations/usePublishPlanningUpdate'
+import { selectCurrentSessionPublishError, usePublishPlanningUpdate } from '../../planning/mutations/usePublishPlanningUpdate'
 import { usePlanningSnapshot } from '../../planning/queries/usePlanningSnapshot'
 import { usePlanningUpdateTemplate } from '../../planning/queries/usePlanningUpdates'
 import { createPlanningLabels } from '../../planning/ui/labels'
@@ -334,7 +334,12 @@ export function ProjectOverviewPage() {
         projectDocuments.error,
         actionItemsQuery.error,
         portfolio.error,
-        updatePublisher.error,
+        selectCurrentSessionPublishError(
+          updatePublisher.error,
+          updatePublisher.errorAccessToken,
+          getAuthSession()?.accessToken,
+          isSameAuthSessionToken,
+        ),
         charterSessionError,
         ...listPortfolioDashboardErrors(portfolio.data?.teams ?? []),
       ]}

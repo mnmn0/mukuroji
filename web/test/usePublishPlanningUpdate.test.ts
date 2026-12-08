@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test'
 import type { PublishPlanningUpdateInput } from '@mukuroji/contracts'
-import { selectPublishPlanningUpdateInput } from '../src/planning/mutations/usePublishPlanningUpdate'
+import { selectCurrentSessionPublishError, selectPublishPlanningUpdateInput } from '../src/planning/mutations/usePublishPlanningUpdate'
 
 /**
  * Builds a complete publish body for the tests.
@@ -36,5 +36,20 @@ describe('selectPublishPlanningUpdateInput', () => {
     expect(selectPublishPlanningUpdateInput(previous, 'scope-a', '{"summary":"Edited"}', () => createInput('new')).id).toBe('new')
     expect(selectPublishPlanningUpdateInput(previous, 'scope-b', previous.draftJson, () => createInput('new')).id).toBe('new')
     expect(selectPublishPlanningUpdateInput(undefined, 'scope-a', previous.draftJson, () => createInput('new')).id).toBe('new')
+  })
+})
+
+describe('selectCurrentSessionPublishError', () => {
+  const sameToken = (left: string | undefined, right: string | undefined) => left !== undefined && left === right
+
+  test('passes a failure of the signed-in session on, so an expired session can redirect', () => {
+    const error = new Error('unauthorized')
+    expect(selectCurrentSessionPublishError(error, 'token-a', 'token-a', sameToken)).toBe(error)
+  })
+
+  test('drops a late failure sent with a replaced session, so the new session stays signed in', () => {
+    expect(selectCurrentSessionPublishError(new Error('unauthorized'), 'token-a', 'token-b', sameToken)).toBeUndefined()
+    expect(selectCurrentSessionPublishError(new Error('unauthorized'), 'token-a', undefined, sameToken)).toBeUndefined()
+    expect(selectCurrentSessionPublishError(undefined, 'token-a', 'token-a', sameToken)).toBeUndefined()
   })
 })

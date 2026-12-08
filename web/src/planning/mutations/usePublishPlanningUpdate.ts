@@ -27,6 +27,8 @@ export type PublishPlanningUpdateController = {
   errorMessageKey?: ReturnType<typeof resolvePlanningErrorMessageKey> | undefined
   /** The last failure itself for the current target, so an expired session can redirect. */
   error?: unknown
+  /** Access token the failed request was sent with, so a failure from a replaced session can be ignored. */
+  errorAccessToken?: string | undefined
 }
 
 /**
@@ -44,7 +46,7 @@ export function usePublishPlanningUpdate({
   target,
 }: UsePublishPlanningUpdateOptions): PublishPlanningUpdateController {
   const runner = useRef(createMutationRequestRunner()).current
-  const [failure, setFailure] = useState<{ scope: string, error: unknown }>()
+  const [failure, setFailure] = useState<{ scope: string, error: unknown, accessToken: string }>()
   // After a failure with no server answer the update may have been saved, so publishing the same
   // draft again reuses its ID and request, and the server replays the first result.
   const uncertainAttempt = useRef<UncertainPublishAttempt>(undefined)
@@ -69,7 +71,7 @@ export function usePublishPlanningUpdate({
           uncertainAttempt.current = undefined
         } catch (error) {
           uncertainAttempt.current = error instanceof PlanningApiError ? undefined : { scope, draftJson, input }
-          setFailure({ scope, error })
+          setFailure({ scope, error, accessToken })
           if (resolvePlanningErrorMessageKey(error, 'mutation') === 'planning.conflict') await refresh()
           throw error
         }
@@ -80,7 +82,27 @@ export function usePublishPlanningUpdate({
     publish,
     errorMessageKey: currentFailure ? resolvePlanningErrorMessageKey(currentFailure.error, 'mutation') : undefined,
     error: currentFailure?.error,
+    errorAccessToken: currentFailure?.accessToken,
   }
+}
+
+/**
+ * Keeps a publish failure for session handling only while it came from the signed-in session, so a
+ * late authentication failure of a replaced session does not sign the new session out.
+ *
+ * @param error - The publish failure, if any.
+ * @param requestAccessToken - Access token the failed request was sent with.
+ * @param currentAccessToken - Access token of the session signed in now.
+ * @param isSameSession - Tells whether two tokens stand for the same session.
+ * @returns The failure when it belongs to the current session, otherwise undefined.
+ */
+export function selectCurrentSessionPublishError(
+  error: unknown,
+  requestAccessToken: string | undefined,
+  currentAccessToken: string | undefined,
+  isSameSession: (left: string | undefined, right: string | undefined) => boolean,
+): unknown {
+  return error !== undefined && isSameSession(currentAccessToken, requestAccessToken) ? error : undefined
 }
 
 /** A publish that failed without a server answer, so it may have been saved. */
