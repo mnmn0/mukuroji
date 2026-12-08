@@ -254,3 +254,38 @@ export const CreateProposedProject: Story = {
     })
   },
 }
+
+/**
+ * On a screen without a Team, the shell's remembered Team wins over the Project left in the
+ * sidebar's own selection, and new Projects start in that Team.
+ */
+export const RememberedTeamOverInternalSelection: Story = {
+  args: {
+    fallbackTeamId: 'design-team',
+    onCreateProject: fn(async () => undefined),
+  },
+  play: async ({ args, canvasElement }) => {
+    const page = within(canvasElement.ownerDocument.body)
+    await expect(page.getByTitle('チームを切り替える')).toHaveTextContent('Design Team')
+    await userEvent.click(page.getByRole('button', { name: '新規登録' }))
+    await userEvent.click(page.getByRole('button', { name: 'プロジェクト' }))
+    await userEvent.type(page.getByLabelText('プロジェクト名'), '新しい計画')
+    await userEvent.click(page.getByRole('button', { name: 'プロジェクトを登録' }))
+    await expect(args.onCreateProject).toHaveBeenCalledWith('design-team', expect.objectContaining({
+      name: '新しい計画',
+    }))
+  },
+}
+
+/** The Team of the route's Project still wins over the shell's remembered Team. */
+export const RouteProjectTeamOverRememberedTeam: Story = {
+  args: {
+    activeProjectId: 'refero',
+    activeProjectTeamId: 'johns-first-team',
+    fallbackTeamId: 'design-team',
+  },
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement)
+    await expect(canvas.getByTitle('チームを切り替える')).toHaveTextContent("John's First Team")
+  },
+}
