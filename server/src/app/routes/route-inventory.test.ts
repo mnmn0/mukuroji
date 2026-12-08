@@ -9,8 +9,8 @@ test('preserves the complete HTTP method and canonical path inventory', () => {
     .map(({ method, path }) => `${method} ${path}`)
     .sort()
 
-  expect(inventory).toHaveLength(728)
-  expect(new Set(inventory).size).toBe(724)
+  expect(inventory).toHaveLength(730)
+  expect(new Set(inventory).size).toBe(726)
   expect(inventory).toContain('POST /api/client-errors')
   expect(inventory).toContain('GET /api/customers/project-links')
   expect(inventory).toContain('GET /api/v1/projects/:projectId/charter')
@@ -72,6 +72,8 @@ test('preserves the complete HTTP method and canonical path inventory', () => {
   expect(inventory).toContain('POST /api/teams/:teamId/projects/:projectId/raid-log/entries')
   expect(inventory).toContain('PUT /api/teams/:teamId/projects/:projectId/raid-log/entries/:entryId')
   expect(inventory).toContain('GET /api/teams/:teamId/decision-log')
+  expect(inventory).toContain('GET /api/teams/:teamId/projects/:projectId/retrospective')
+  expect(inventory).toContain('PUT /api/teams/:teamId/projects/:projectId/retrospective')
   expect(inventory).toContain('GET /api/teams/:teamId/projects/:projectId/decision-log')
   expect(inventory).toContain('POST /api/teams/:teamId/projects/:projectId/decision-log/entries')
   expect(inventory).toContain('GET /api/teams/:teamId/projects/:projectId/decision-candidates')
@@ -287,6 +289,6 @@ test('preserves the complete HTTP method and canonical path inventory', () => {
   expect(inventory).toContain('GET /api/teams/:teamId/issues/:issueId/github-activity')
   expect(inventory).toContain('GET /api/teams/:teamId/projects/:projectId/approvals/reviewer-candidates')
   expect(createHash('sha256').update(inventory.join('\n')).digest('hex')).toBe(
-    '8b83d3882a58d9e773c3962ff416e877b9066476b1918d70dd09544b7b6be8f0',
+    'f025187d581b1dc3e8ad3739f2dabdc8169aaf6d3c98ea22bbe7fa374fe21e06',
   )
 })
