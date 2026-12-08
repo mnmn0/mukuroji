@@ -15,6 +15,7 @@ import {
   createUpdateProjectAgentPolicyRequest,
   isProjectAgentPolicyDraftChanged,
   listProjectAgentRuntimeOptions,
+  readProjectAgentActivityState,
   summarizeProjectAgentActivity,
   toggleProjectAgentRuntime,
 } from '../src/features/project-agent-policy/model/projectAgentPolicyForm'
@@ -180,6 +181,13 @@ describe('Project agent policy form', () => {
     // An empty allowlist is a save that allows every runtime.
     expect(createUpdateProjectAgentPolicyRequest({ allowedRuntimes: [] }, 0))
       .toEqual({ expectedRevision: 0, allowedRuntimes: [] })
+  })
+
+  test('shows a failed recent-runs read even when earlier runs are kept', () => {
+    expect(readProjectAgentActivityState({ data: projectAgentActivityRunsFixture, error: new Error('502') })).toBe('error')
+    expect(readProjectAgentActivityState({ data: undefined, error: new Error('502') })).toBe('error')
+    expect(readProjectAgentActivityState({ data: projectAgentActivityRunsFixture, error: undefined })).toBe('ready')
+    expect(readProjectAgentActivityState({ data: undefined, error: undefined })).toBe('loading')
   })
 
   test('groups recent runs by runtime, newest finish first', () => {

@@ -4,6 +4,7 @@ import {
   createProjectAgentPolicyDraft,
   createUpdateProjectAgentPolicyRequest,
   isProjectAgentPolicyDraftChanged,
+  readProjectAgentActivityState,
   summarizeProjectAgentActivity,
   type ProjectAgentPolicyDraft,
 } from '../model/projectAgentPolicyForm'
@@ -77,9 +78,7 @@ export function ProjectAgentPolicySection({
   const policy = policyQuery.data
   const draft = policy ? draftState?.value ?? createProjectAgentPolicyDraft(policy) : undefined
   const baseRevision = draftState?.baseRevision ?? policy?.revision
-  const activityState: ProjectAgentActivityState = activityQuery.data
-    ? 'ready'
-    : activityQuery.error ? 'error' : 'loading'
+  const activityState: ProjectAgentActivityState = readProjectAgentActivityState(activityQuery)
 
   if (!enabled) return null
 

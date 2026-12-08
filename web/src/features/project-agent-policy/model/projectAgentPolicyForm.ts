@@ -157,3 +157,19 @@ export function summarizeProjectAgentActivity(
     }))
     .sort((left, right) => Date.parse(right.lastFinishedAt) - Date.parse(left.lastFinishedAt))
 }
+
+/**
+ * Picks what the recent-runs list shows from its read.
+ * A failed read wins over runs kept from an earlier read, so the retry action stays reachable.
+ * @param read - The latest data and error of the recent-runs read.
+ * @returns `error` when the latest read failed, `ready` when runs are loaded, otherwise `loading`.
+ */
+export function readProjectAgentActivityState(read: {
+  /** Runs kept from the last successful read. */
+  data: unknown
+  /** Error of the latest read, if it failed. */
+  error: unknown
+}): 'error' | 'ready' | 'loading' {
+  if (read.error) return 'error'
+  return read.data ? 'ready' : 'loading'
+}
