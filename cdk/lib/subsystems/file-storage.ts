@@ -11,6 +11,7 @@ import {
   resolveCdkLambdaHandlerEntry,
   type LambdaBuildPaths,
 } from '../config/lambda-build-paths';
+import { NODE_LAMBDA_BUNDLING } from '../config/lambda-bundling';
 
 /** Fixed object key reserved for the immutable file-bucket incarnation marker. */
 export const FILE_BUCKET_INCARNATION_MARKER_KEY =
@@ -177,12 +178,7 @@ export function buildFileStorage(
     scope,
     'FileBucketIncarnationMarkerFunction',
     {
-      bundling: {
-        bundleAwsSDK: true,
-        minify: true,
-        sourceMap: true,
-        target: 'node22',
-      },
+      bundling: NODE_LAMBDA_BUNDLING,
       depsLockFilePath: configuration.lambdaBuildPaths.depsLockFilePath,
       description:
         'Creates or reconciles the immutable file-bucket incarnation marker.',
