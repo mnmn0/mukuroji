@@ -3,10 +3,8 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import { MemoryRouter } from 'react-router'
 import { SWRConfig } from 'swr'
 import type { ProjectDeliverable } from '@mukuroji/contracts'
-import {
-  getProjectFileApprovalReviewers,
-  loadAllProjectFileApprovalReviewers,
-} from '../src/files/api/approvalReviewers'
+import { getProjectFileApprovalReviewers } from '../src/files/api/approvalReviewers'
+import { loadAllProjectFileApprovalReviewers } from '../src/files/queries/useProjectFileApprovalReviewers'
 import { getProjectDeliverables } from '../src/files/api/deliverables'
 import {
   fileAnnotationFixtures,

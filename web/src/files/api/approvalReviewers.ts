@@ -52,37 +52,6 @@ export async function getProjectFileApprovalReviewers(
 }
 
 /**
- * Reads every page of the reviewer candidates, so a reviewer late in member-key order is still
- * offered.
- *
- * @param teamId - Team that owns the Project.
- * @param projectId - Project whose files are approved.
- * @param accessToken - Files API access token.
- * @returns Every reviewer candidate.
- * @throws FilesApiError when a page fails, and Error when the server repeats a cursor.
- */
-export async function loadAllProjectFileApprovalReviewers(
-  teamId: string,
-  projectId: string,
-  accessToken: string,
-): Promise<ProjectFileApprovalReviewerCandidates> {
-  const reviewers: ProjectFileApprovalReviewerCandidate[] = []
-  // Only a cursor that comes back a second time is a loop; a long member list is read to its end.
-  const seenCursors = new Set<string>()
-  let cursor: string | undefined
-  for (;;) {
-    const page = await getProjectFileApprovalReviewers(teamId, projectId, accessToken, cursor)
-    reviewers.push(...page.reviewers)
-    if (page.nextCursor === undefined) return { reviewers }
-    if (seenCursors.has(page.nextCursor)) {
-      throw new Error('Approval reviewer candidates returned a repeated cursor.')
-    }
-    seenCursors.add(page.nextCursor)
-    cursor = page.nextCursor
-  }
-}
-
-/**
  * Checks the fields of one reviewer candidate that the picker sends back and shows, so a
  * malformed row fails the list instead of sending an unusable reviewer key later.
  *
