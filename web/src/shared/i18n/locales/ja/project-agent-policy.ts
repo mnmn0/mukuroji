@@ -31,6 +31,7 @@ export const projectAgentPolicyMessages = {
   'projectAgentPolicy.activity.partial': '読み取りの上限までの Run から集計しているため、実際より少ないことがあります。',
   'projectAgentPolicy.activity.loading': '最近の Agent Run を読み込んでいます。',
   'projectAgentPolicy.activity.loadError': '最近の Agent Run を読み込めませんでした。',
+  'projectAgentPolicy.activity.retry': '最近の実行を再読み込み',
   'projectAgentPolicy.activity.runs': '{count} 件',
   'projectAgentPolicy.activity.lastFinishedAt': '最終終了 {time}',
 } as const

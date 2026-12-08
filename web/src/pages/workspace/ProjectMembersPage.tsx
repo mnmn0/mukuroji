@@ -57,6 +57,7 @@ export function ProjectMembersPage() {
         enabled={workspace.canLoadWorkspaceData && workspace.softwareFactoryEnabled && Boolean(workspace.accessToken)}
         guardEnterpriseSession={workspace.guardEnterpriseSession}
         locale={workspace.locale}
+        onAuthenticatedApiErrors={handleSessionErrors}
         projectId={project.id}
         teamId={team.id}
       />

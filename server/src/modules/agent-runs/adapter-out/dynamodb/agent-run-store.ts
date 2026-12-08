@@ -801,6 +801,10 @@ function readStoredProjectAgentPolicy(
   }
   const storedProjectId = storedString(item, 'projectId')
   if (projectId !== undefined && storedProjectId !== projectId) throw createAgentRunIntegrityError()
+  // A policy row must sit under its own Project's key; a save receipt has its own key shape and is not checked.
+  if (item.entityType === 'project-agent-policy' && item.recordKey !== projectAgentPolicyRecordKey(storedProjectId)) {
+    throw createAgentRunIntegrityError()
+  }
   const revision = storedInteger(item, 'revision')
   if (revision < 1) throw createAgentRunIntegrityError()
   const allowedRuntimes = item.allowedRuntimes
@@ -1312,6 +1316,24 @@ function isLeadingConditionalFailure(error: unknown, count: number): boolean {
 }
 
 /**
+ * Checks whether a transaction was cancelled by one of the caller-supplied condition checks.
+ *
+ * @param error - Thrown value.
+ * @param offset - Index of the first caller-supplied item in the transaction.
+ * @param items - Caller-supplied items, in transaction order.
+ * @returns True when a ConditionCheck item among them failed its condition.
+ */
+function isConditionCheckFailure(error: unknown, offset: number, items: readonly AgentRunTransactItem[]): boolean {
+  if (!isAwsNamedError(error, 'TransactionCanceledException') || !isRecord(error)) return false
+  const reasons = error.CancellationReasons
+  if (!Array.isArray(reasons)) return false
+  return items.some((item, index) => {
+    const reason: unknown = reasons[offset + index]
+    return item.ConditionCheck !== undefined && isRecord(reason) && reason.Code === 'ConditionalCheckFailed'
+  })
+}
+
+/**
  * Reads stored settings values from a settings row or a save receipt.
  *
  * @param item - Stored row.
@@ -1774,6 +1796,10 @@ export class DynamoDbAgentRunStore implements AgentRunStore, AgentRunTriageStore
         }
         if (receipt.projectId === projectId && isSameProjectAgentPolicySave(receipt, update)) return receipt
         throw new AgentRunError('conflict', 'This Idempotency-Key was already used for a different Project agent policy save.')
+      }
+      if (isConditionCheckFailure(error, 2, extraItems)) {
+        // The caller's membership or Enterprise control changed before the save committed.
+        throw new AgentRunError('conflict', 'Your access to this Project changed during the save. Reload it and try again.')
       }
       throw error
     }

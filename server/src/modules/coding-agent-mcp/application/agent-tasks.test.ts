@@ -317,6 +317,27 @@ describe('agent task lifecycle', () => {
     })
   })
 
+  test('reads only own Project entries, so a Project named like an inherited member is unrestricted (#872)', async () => {
+    const rows = [
+      task('codex-only', { priority: 'high', assignedProjectId: 'locked' }),
+      task('inherited-name', { priority: 'low', assignedProjectId: 'constructor' }),
+    ]
+    const { service } = fixture(rows, {
+      async agentSettings() {
+        return {
+          schemaVersion: 1, teamId: 'team', revision: 1, leaseMinutes: 30, allowTakeoverAfterLeaseExpiry: false, acceptNewRuns: true,
+          readyStatusIds: [], resumableStatusIds: [], requireAcceptanceCriteria: false, projectBriefs: {},
+          projectAllowedRuntimes: { locked: ['codex'] },
+        }
+      },
+    })
+    expect(await service.next({})).toMatchObject({
+      action: 'start',
+      task: { id: 'inherited-name' },
+      skipped: [{ taskId: 'codex-only', reason: 'runtime_not_allowed' }],
+    })
+  })
+
   test('offers a paused started task for resume before new work and resumes it with a linked run', async () => {
     const rows = [task('paused', { priority: 'low' }), task('fresh', { priority: 'high' })]
     const { service, records } = fixture(rows, {

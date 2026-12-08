@@ -555,10 +555,11 @@ export function createAgentTasks(api: AgentWorkItemApi, scope: AgentTaskScope) {
        * @returns Whether a start or resume would pass the Project's agent policy.
        */
       const runtimeAllowed = (task: AgentTask) => {
-        const allowed = task.assignedProjectId === undefined
-          ? undefined
-          : settings.projectAllowedRuntimes[task.assignedProjectId]
-        return allowed === undefined || allowed.includes(scope.runtime)
+        const projectId = task.assignedProjectId
+        // Only an own entry narrows the runtimes, so a Project ID such as `constructor` never reads an
+        // inherited member as its allow list.
+        if (projectId === undefined || !Object.hasOwn(settings.projectAllowedRuntimes, projectId)) return true
+        return settings.projectAllowedRuntimes[projectId]?.includes(scope.runtime) ?? true
       }
       let blockedCount = 0
       let dependencyReads = 0

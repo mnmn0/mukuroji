@@ -52,6 +52,8 @@ export type ProjectAgentPolicyPanelProps = {
   onReload: () => void
   /** Reads the policy again after a failure. */
   onRetry: () => void
+  /** Reads the recent Agent Runs again after a failure, leaving the policy form as it is. */
+  onRetryActivity: () => void
 }
 
 /**
@@ -76,6 +78,7 @@ export function ProjectAgentPolicyPanel({
   onDraftChange,
   onReload,
   onRetry,
+  onRetryActivity,
   onSave,
   policy,
   readOnly,
@@ -204,9 +207,14 @@ export function ProjectAgentPolicyPanel({
                 {t('projectAgentPolicy.activity.loading')}
               </p>
             ) : activityState === 'error' ? (
-              <p className="text-sm font-medium text-[var(--workbench-muted)]" role="note">
-                {t('projectAgentPolicy.activity.loadError')}
-              </p>
+              <div className="flex flex-wrap items-center gap-3" data-testid="project-agent-policy-activity-error">
+                <p className="text-sm font-medium text-[var(--workbench-muted)]" role="note">
+                  {t('projectAgentPolicy.activity.loadError')}
+                </p>
+                <button className="workbench-button-secondary min-h-[44px] px-4" onClick={onRetryActivity} type="button">
+                  {t('projectAgentPolicy.activity.retry')}
+                </button>
+              </div>
             ) : activityRows.length === 0 ? (
               <p className="text-sm font-medium text-[var(--workbench-muted)]" data-testid="project-agent-policy-activity-empty">
                 {format(activityPartial ? 'projectAgentPolicy.activity.partialEmpty' : 'projectAgentPolicy.activity.empty', { days: activityDays })}

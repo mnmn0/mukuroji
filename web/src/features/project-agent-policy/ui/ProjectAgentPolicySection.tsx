@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { createTranslator, type Locale } from '../../../shared/i18n/i18n'
 import {
   createProjectAgentPolicyDraft,
@@ -26,6 +26,11 @@ export type ProjectAgentPolicySectionProps = {
   enabled: boolean
   /** Reports session failures to the Workspace session guard. */
   guardEnterpriseSession: <Result>(request: Promise<Result>) => Promise<Result>
+  /**
+   * Hands failures of the policy and activity reads to the shared session handling, so an expired or
+   * idle Enterprise session leads to sign-in instead of a load failure notice.
+   */
+  onAuthenticatedApiErrors?: (errors: readonly unknown[]) => void
 }
 
 /** Form values edited from one loaded revision of the policy. */
@@ -39,7 +44,8 @@ type ProjectAgentPolicyDraftState = {
 /**
  * Connects the Project agent policy panel to the Project's policy, its recent Agent Runs, and the save.
  *
- * @param props - Authentication, Project, locale, deployment switch, and the session guard.
+ * @param props - Authentication, Project, locale, deployment switch, the session guard, and the
+ *   session error handler.
  * @returns The policy panel, or nothing without Software factory.
  */
 export function ProjectAgentPolicySection({
@@ -47,6 +53,7 @@ export function ProjectAgentPolicySection({
   enabled,
   guardEnterpriseSession,
   locale,
+  onAuthenticatedApiErrors,
   projectId,
   teamId,
 }: ProjectAgentPolicySectionProps) {
@@ -61,6 +68,12 @@ export function ProjectAgentPolicySection({
     projectId,
     teamId,
   })
+  const policyError: unknown = policyQuery.error
+  const activityError: unknown = activityQuery.error
+  useEffect(() => {
+    if (!onAuthenticatedApiErrors || (!policyError && !activityError)) return
+    onAuthenticatedApiErrors([policyError, activityError].filter(Boolean))
+  }, [activityError, onAuthenticatedApiErrors, policyError])
   const policy = policyQuery.data
   const draft = policy ? draftState?.value ?? createProjectAgentPolicyDraft(policy) : undefined
   const baseRevision = draftState?.baseRevision ?? policy?.revision
@@ -108,6 +121,7 @@ export function ProjectAgentPolicySection({
         void policyQuery.mutate()
       }}
       onRetry={() => void policyQuery.mutate()}
+      onRetryActivity={() => void activityQuery.mutate()}
       onSave={handleSave}
     />
   )

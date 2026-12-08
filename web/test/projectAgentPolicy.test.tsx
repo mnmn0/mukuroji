@@ -84,6 +84,7 @@ function renderPanel(overrides: Partial<Parameters<typeof ProjectAgentPolicyPane
       onDraftChange={() => undefined}
       onReload={() => undefined}
       onRetry={() => undefined}
+      onRetryActivity={() => undefined}
       onSave={() => undefined}
       {...overrides}
     />,

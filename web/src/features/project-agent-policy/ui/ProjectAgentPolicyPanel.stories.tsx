@@ -44,6 +44,7 @@ const meta = {
     onDraftChange: fn(),
     onReload: fn(),
     onRetry: fn(),
+    onRetryActivity: fn(),
     onSave: fn(),
     policy: projectAgentPolicyFixture,
     readOnly: false,

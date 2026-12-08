@@ -194,6 +194,43 @@ test('Issue #872: the members tab sends an idle Enterprise session to sign in, n
   await expect(page).toHaveURL(/\/login\?returnTo=/)
 })
 
+test('Issue #872: an idle Enterprise session on the agent policy read leads to sign-in', async ({ page }) => {
+  await prepareProjectTabs(page)
+  await page.route(/.*\/api\/projects\/refero\/members(?:\?.*)?$/, async (route) => {
+    await route.fulfill({ json: { projectId: 'refero', members: [], viewerCanManage: false } })
+  })
+  await page.route(/.*\/api\/teams\/core-team\/projects\/refero\/agent-policy(?:\?.*)?$/, async (route) => {
+    await route.fulfill({ status: 403, json: { code: 'EnterpriseSessionIdleTimeout', message: 'The Enterprise session is idle.' } })
+  })
+  await page.goto('/projects/refero/members?teamId=core-team')
+
+  await expect(page).toHaveURL(/\/login\?returnTo=/)
+})
+
+test('Issue #872: a failed recent-runs read can be retried while the policy stays editable', async ({ page }) => {
+  await prepareProjectTabs(page)
+  await page.route(/.*\/api\/teams\/core-team\/projects\/refero\/agent-policy(?:\?.*)?$/, async (route) => {
+    await route.fulfill({ json: { ...projectAgentPolicyFixture, teamId: 'core-team', projectId: 'refero' } })
+  })
+  let historyReads = 0
+  await page.route(/.*\/api\/teams\/core-team\/agent-runs\/history(?:\?.*)?$/, async (route) => {
+    historyReads += 1
+    if (historyReads === 1) {
+      await route.fulfill({ status: 502, json: { code: 'Unavailable', message: 'Unavailable.' } })
+      return
+    }
+    await route.fulfill({ json: { teamId: 'core-team', from: '2026-11-01T00:00:00.000Z', to: '2026-12-01T00:00:00.000Z', runs: [], hasMore: false } })
+  })
+  await page.goto('/projects/refero/members?teamId=core-team')
+
+  const activityError = page.getByTestId('project-agent-policy-activity-error')
+  await expect(activityError).toContainText('最近の Agent Run を読み込めませんでした。')
+  await expect(page.getByTestId('project-agent-policy-runtimes')).toBeVisible()
+  await activityError.getByRole('button', { name: '最近の実行を再読み込み' }).click()
+  await expect(page.getByTestId('project-agent-policy-activity-empty')).toBeVisible()
+  await expect(activityError).toHaveCount(0)
+})
+
 test('Issue #872: the members tab retries a failed member-candidate search', async ({ page }) => {
   await prepareProjectTabs(page)
   await page.route(/.*\/api\/projects\/refero\/members(?:\?.*)?$/, async (route) => {

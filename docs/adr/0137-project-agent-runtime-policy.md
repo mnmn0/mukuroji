@@ -2,7 +2,7 @@
 
 - 状態: 提案
 - 日付: 2026-12-03
-- 関連: Issue #872、ADR 0029（Software factory の deploy 単位）、ADR 0052（Software factory を外した deploy）、ADR 0099（Agent Run の整合性チェック）、ADR 0111（coding agent の費用の見せ方）
+- 関連: Issue #872、ADR 0029（Software factory の deploy 単位）、ADR 0052（Software factory を外した deploy）、[docs/software-factory.md](../software-factory.md)「Agent Run の整合性検査と手動修復」、ADR 0111（coding agent の費用の見せ方）
 
 ## 背景
 
@@ -40,7 +40,7 @@ Public API の application 層 1 か所で、MCP はその Public API の HTTP c
 6. 許可の一覧は `GET /api/v1/agent-context` の `projectAllowedRuntimes`（Project ID → runtime、caller が見られる Project の
    うちランタイムを絞っている Project だけ）として `projectBriefs` と同じ形で返し、MCP は `get_configuration` の
    `agentSettings.projectAllowedRuntimes` として見せる。agent が始める前に見分けられるので、無駄な `409` が減る。
-7. Agent Run の整合性チェック（ADR 0099）は Team partition を走査して知らない sort key を
+7. Agent Run の整合性検査（`docs/software-factory.md`「Agent Run の整合性検査と手動修復」）は Team partition を走査して知らない sort key を
    `AGENT_RUN_ROW_UNRECOGNIZED` に挙げるので、この2種類の行を `project-agent-policy` / `project-agent-policy-mutation` として
    見分け、Team の Agent settings と同じ「数えるが検査しない」扱いにする（evidence の形は変えない）。
 
@@ -67,6 +67,6 @@ Public API の application 層 1 か所で、MCP はその Public API の HTTP c
   （`attribute_not_exists`）。run の開始ごとに policy 行の強い整合性の読み取りが1回増える。
 - policy を保存した Project が増えると `agent-context` の map が伸びる。Team の Project 数は数十の想定で、応答の上限に
   収まる。伸びるようなら Project ごとの読み取りに変える新しい ADR を作る。
-- Web の panel（`ProjectAgentPolicySection`）は Project の「メンバーと権限」tab に置く前提で export だけし、画面への
-  組み込みは #872 の tab 本体の変更で行う。
+- Web の panel（`ProjectAgentPolicySection`）は Project の「メンバーと権限」tab（`ProjectMembersPage`）に組み込み済みで、
+  人のメンバー一覧の下にエージェントの欄として描画する。
 - 更新した文書: `docs/software-factory.md`、`docs/guide/coding-agent.md`、`CHANGELOG.md`（`## [Unreleased]`）、`contracts/openapi/public-api-v1.json`。

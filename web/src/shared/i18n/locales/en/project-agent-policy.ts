@@ -31,6 +31,7 @@ export const projectAgentPolicyMessages = {
   'projectAgentPolicy.activity.partial': 'Counted from the runs read up to the limit, so the numbers may be lower than they are.',
   'projectAgentPolicy.activity.loading': 'Loading recent Agent Runs.',
   'projectAgentPolicy.activity.loadError': 'Recent Agent Runs could not be loaded.',
+  'projectAgentPolicy.activity.retry': 'Load recent runs again',
   'projectAgentPolicy.activity.runs': 'Runs: {count}',
   'projectAgentPolicy.activity.lastFinishedAt': 'Last finished {time}',
 } as const

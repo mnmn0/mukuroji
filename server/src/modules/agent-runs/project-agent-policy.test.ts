@@ -190,6 +190,19 @@ describe('DynamoDB Project agent policy store', () => {
     expect(paged.commands[1]?.input).toMatchObject({ ExclusiveStartKey: { recordKey: 'project-agent-policy#alpha' } })
   })
 
+  test('fails closed when a listed policy row sits under another Project key', async () => {
+    const moved = createClient([{
+      Items: [{
+        directoryTeamId: 'workspace-1#team#core', recordKey: projectAgentPolicyRecordKey('alpha'),
+        entityType: 'project-agent-policy', workspaceId: 'workspace-1', schemaVersion: 1,
+        teamId: 'core', projectId: 'beta', revision: 1, allowedRuntimes: ['codex'],
+        updatedAt: now.toISOString(), updatedBy: 'pm@example.com',
+      }],
+    }])
+    await expect(new DynamoDbAgentRunStore(moved.client, 'AgentRuns').listProjectAgentPolicies('workspace-1', 'core'))
+      .rejects.toMatchObject({ category: 'temporarily_unavailable' })
+  })
+
   test('saves with revision CAS and a receipt, and replays only the same save', async () => {
     const update: UpdateProjectAgentPolicyRequest = { expectedRevision: 0, allowedRuntimes: ['codex'] }
     const first = createClient([{}])
@@ -225,6 +238,22 @@ describe('DynamoDB Project agent policy store', () => {
     await expect(new DynamoDbAgentRunStore(lostUpdate.client, 'AgentRuns')
       .saveProjectAgentPolicy('workspace-1', 'core', 'refero', update, 'pm@example.com', now, 'key-2', []))
       .rejects.toMatchObject({ category: 'conflict', pointer: '/expectedRevision' })
+
+    const authorizationCheck = { ConditionCheck: {
+      TableName: 'Members',
+      Key: { pk: 'member' },
+      ConditionExpression: 'attribute_exists(pk)',
+    } }
+    const accessChanged = createClient([() => {
+      throw Object.assign(new Error('cancelled'), {
+        name: 'TransactionCanceledException',
+        CancellationReasons: [{ Code: 'None' }, { Code: 'None' }, { Code: 'ConditionalCheckFailed' }],
+      })
+    }])
+    // A lost membership is a conflict the caller can reload from, not a storage failure.
+    await expect(new DynamoDbAgentRunStore(accessChanged.client, 'AgentRuns')
+      .saveProjectAgentPolicy('workspace-1', 'core', 'refero', update, 'pm@example.com', now, 'key-4', [authorizationCheck]))
+      .rejects.toMatchObject({ category: 'conflict', message: expect.stringContaining('access to this Project changed') })
 
     const next = createClient([{}])
     await new DynamoDbAgentRunStore(next.client, 'AgentRuns').saveProjectAgentPolicy(
