@@ -75,6 +75,7 @@ describe('isPublishRejected', () => {
   test('keeps the request while the outcome is unknown, so a retry replays the first result', () => {
     expect(isPublishRejected(new PlanningApiError(409, 'in progress', 'PlanningUpdatePublishIdempotencyInProgress'))).toBe(false)
     expect(isPublishRejected(new PlanningApiError(503, 'unavailable'))).toBe(false)
+    expect(isPublishRejected(new PlanningApiError(409, 'unreadable conflict'))).toBe(false)
     expect(isPublishRejected(new PlanningApiError(201, 'unreadable', 'InvalidPlanningUpdateResponse'))).toBe(false)
     expect(isPublishRejected(new TypeError('Failed to fetch'))).toBe(false)
   })

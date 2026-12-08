@@ -91,17 +91,18 @@ const publishInProgressCode = 'PlanningUpdatePublishIdempotencyInProgress'
 
 /**
  * Tells whether the server answered that it did not save the update. A server error, an answer
- * that the same request is still in progress, a success whose body could not be read, or no answer
- * at all leaves the outcome unknown, so the next publish of the same draft must reuse the request.
+ * that the same request is still in progress, a 409 whose code cannot be read, a success whose
+ * body could not be read, or no answer at all leaves the outcome unknown, so the next publish of
+ * the same draft must reuse the request.
  *
  * @param error - The publish failure.
  * @returns Whether the update is known not to be saved.
  */
 export function isPublishRejected(error: unknown): boolean {
-  return error instanceof PlanningApiError &&
-    error.status >= 400 &&
-    error.status < 500 &&
-    error.code !== publishInProgressCode
+  if (!(error instanceof PlanningApiError) || error.status < 400 || error.status >= 500) return false
+  // A 409 without a readable code may be the in-progress answer, so only a named conflict counts.
+  if (error.status === 409) return error.code !== undefined && error.code !== publishInProgressCode
+  return true
 }
 
 /**
