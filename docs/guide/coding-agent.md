@@ -3,7 +3,7 @@
 手元の coding agent（Claude Code、Codex、Kiro など）を mukuroji に接続し、Team のタスクを
 agent に取得・着手・報告・完了させるための手順です。接続設定の詳細と全ツールの仕様は
 [`docs/coding-agent-mcp.md`](../coding-agent-mcp.md)、運用モデルは
-[`docs/software-factory.md`](../software-factory.md) にあります。アプリの **ヘルプ**（`/help#coding-agent`）
+[`docs/software-factory.md`](../software-factory.md) にあります。アプリの **ヘルプ**（`/help#coding-agent`、「エージェントを使う人」の下）
 にも設定のテンプレートがあります。
 
 Software factory は deploy 時に選ぶ任意の機能です（CDK context `mukuroji:softwareFactory`、既定は off）。
