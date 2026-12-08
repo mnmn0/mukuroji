@@ -53,6 +53,7 @@ describe('Coding agent connection guide', () => {
     )
     expect(html).not.toContain('id="coding-agent"')
     expect(html).not.toContain('href="/settings/agent-connection"')
+    expect(html).not.toContain('id="help-role-agent"')
     expect(html).toContain('id="role-guides"')
   })
 })
