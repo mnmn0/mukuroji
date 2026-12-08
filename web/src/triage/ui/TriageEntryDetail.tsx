@@ -306,6 +306,8 @@ export function TriageEntryDetail({
   ) => {
     if (actionIsPending) return
     actionTrigger.current = trigger ?? null
+    // Choosing the action that is already open keeps its form as typed, including owner and Project.
+    if (mode === actionMode) return
     setActionError(false)
     setAcceptFieldErrors({})
     setActionAnnouncement('')

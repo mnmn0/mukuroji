@@ -370,16 +370,24 @@ const twoTypeWorkItemConfiguration = {
   ...agentSettingsConfigurationFixture,
   customFields: [
     { id: 'customer-impact', name: 'Customer impact', type: 'text', sortOrder: 0, required: false },
+    {
+      id: 'release-note',
+      name: 'Release note',
+      type: 'text',
+      sortOrder: 1,
+      required: false,
+      projectIds: ['project-late'],
+    },
   ],
   workItemTypes: [
     {
       ...DEFAULT_WORK_ITEM_TYPE,
-      customFieldIds: ['customer-impact'],
+      customFieldIds: ['customer-impact', 'release-note'],
       defaultWorkflowId: agentSettingsConfigurationFixture.workflow.id,
     },
     {
       ...DEFAULT_WORK_ITEM_TYPE,
-      customFieldIds: ['customer-impact'],
+      customFieldIds: ['customer-impact', 'release-note'],
       defaultWorkflowId: agentSettingsConfigurationFixture.workflow.id,
       id: 'bug',
       name: 'Bug',
@@ -388,7 +396,10 @@ const twoTypeWorkItemConfiguration = {
   ],
 } satisfies WorkItemConfiguration
 
-/** The form submission arrives after 起票 opened; the type and the text the operator typed stay put. */
+/**
+ * The form submission arrives after 起票 opened, and 起票 is chosen again; the type, the Project and
+ * the text the operator typed, including a Project-only field, stay put.
+ */
 export const RoutedTypeArrivesLate: Story = {
   args: { workItemConfiguration: twoTypeWorkItemConfiguration },
   render: (args) => <LateRoutedTypeStory {...args} />,
@@ -407,10 +418,16 @@ export const RoutedTypeArrivesLate: Story = {
     await userEvent.selectOptions(canvas.getByRole('combobox', { name: 'Routed type (story control)' }), routedType)
     await expect(typeSelect).toHaveValue(openedType)
     await expect(canvas.getByRole('textbox', { name: /Customer impact/ })).toHaveValue('Typed before the form arrived')
+    const projectInput = canvas.getByRole('textbox', { name: 'Project ID' })
+    await userEvent.clear(projectInput)
+    await userEvent.type(projectInput, 'project-late')
+    await userEvent.type(canvas.getByRole('textbox', { name: /Release note/ }), 'Project-only note')
     createButton.focus()
     await userEvent.keyboard('a')
     await expect(canvas.getByRole('combobox', { name: 'Work Item Type' })).toHaveValue(openedType)
+    await expect(canvas.getByRole('textbox', { name: 'Project ID' })).toHaveValue('project-late')
     await expect(canvas.getByRole('textbox', { name: /Customer impact/ })).toHaveValue('Typed before the form arrived')
+    await expect(canvas.getByRole('textbox', { name: /Release note/ })).toHaveValue('Project-only note')
   },
 }
 
