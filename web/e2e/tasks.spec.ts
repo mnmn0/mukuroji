@@ -521,9 +521,14 @@ type LostWorkItemCreates = {
  *
  * @param page - Playwright page.
  * @param loss - Whether the first response is cut off or arrives without a readable Work Item.
+ * @param beforeReplay - Runs just before a same-key retry gets the stored Work Item back.
  * @returns The requests received and the stored Work Item, filled in as they arrive.
  */
-async function mockLostWorkItemCreate(page: Page, loss: 'lost' | 'unreadable'): Promise<LostWorkItemCreates> {
+async function mockLostWorkItemCreate(
+  page: Page,
+  loss: 'lost' | 'unreadable',
+  beforeReplay: () => void = () => {},
+): Promise<LostWorkItemCreates> {
   const creates: LostWorkItemCreates = { keys: [], bodies: [], stored: 0, storedId: 'web-stored-item-1' }
   let storedIssue: TeamIssue | undefined
   await page.route(/.*\/api\/teams\/core-team\/issues$/, async (route) => {
@@ -553,6 +558,7 @@ async function mockLostWorkItemCreate(page: Page, loss: 'lost' | 'unreadable'): 
       await route.fulfill({ status: 409, json: { code: 'IdempotentWorkItemCreateConflict' } })
       return
     }
+    beforeReplay()
     await route.fulfill({ status: 201, json: { issue: storedIssue } })
   })
   return creates
@@ -4311,12 +4317,18 @@ test.describe('authenticated task page', () => {
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390)
     // Like the server, the first create commits the Work Item under its key and body, and its
     // response is lost on the way back. A send with that key and body gets the same Work Item back;
-    // any other send would be a second Work Item, which the mock refuses.
-    const creates = await mockLostWorkItemCreate(page, 'lost')
+    // any other send would be a second Work Item, which the mock refuses. The notes change just
+    // before the retry returns, so every link must read their revision again.
+    const creates = await mockLostWorkItemCreate(page, 'lost', () => {
+      storedNotes = { ...storedNotes, revision: storedNotes.revision + 1 }
+    })
     let linkAttempts = 0
+    const linkBaseRevisions: number[] = []
     const linkedWorkItemIds: (string | undefined)[] = []
     await page.route(/.*\/api\/documents\/refero-weekly\/operations$/, async (route) => {
       linkAttempts += 1
+      const sent: ApplyDocumentOperationsInput = route.request().postDataJSON()
+      linkBaseRevisions.push(sent.baseRevision)
       if (linkAttempts === 1) {
         await route.fulfill({ status: 503, json: { code: 'Unavailable' } })
         return
@@ -4347,8 +4359,6 @@ test.describe('authenticated task page', () => {
         },
       })
     })
-    // The notes change after the tab read them, so the link must read their revision again.
-    storedNotes = { ...storedNotes, revision: storedNotes.revision + 1 }
     await pending.getByTestId('project-documents-make-work-item').click()
     const dialog = page.getByRole('dialog')
     await expect(dialog).toBeVisible()
@@ -4383,6 +4393,8 @@ test.describe('authenticated task page', () => {
     await expect(dialog).toContainText('項目へのリンクだけをやり直します')
     await dialog.getByRole('button', { name: 'リンクをやり直す' }).click()
     await expect.poll(() => linkAttempts).toBe(2)
+    // Both links, the failed one too, name the revision the notes reached after the create.
+    expect(linkBaseRevisions).toEqual([meetingNotes.revision + 1, meetingNotes.revision + 1])
     expect(creates.keys).toHaveLength(2)
     expect(creates.stored).toBe(1)
     // The retried link names the Work Item the first create stored, and the item now opens it.
@@ -4770,7 +4782,10 @@ test.describe('authenticated task page', () => {
     })
     // The server stored the Work Item under the first key and body, but its success body cannot be
     // read. A send with that key and body gets the same Work Item back; any other send is refused.
-    const creates = await mockLostWorkItemCreate(page, 'unreadable')
+    // The notes change just before the retry returns, so the link must read their revision again.
+    const creates = await mockLostWorkItemCreate(page, 'unreadable', () => {
+      storedNotes = { ...storedNotes, revision: storedNotes.revision + 1 }
+    })
     const linkedWorkItemIds: (string | undefined)[] = []
     await page.route(/.*\/api\/documents\/refero-weekly\/operations$/, async (route) => {
       const input: ApplyDocumentOperationsInput = route.request().postDataJSON()
@@ -4803,8 +4818,6 @@ test.describe('authenticated task page', () => {
     await page.goto('/projects/refero/documents?teamId=core-team')
     const pending = page.getByTestId('project-documents-pending')
     await expect(pending.getByTestId('project-documents-make-work-item')).toBeVisible()
-    // The notes change after the tab read them, so the link must read their revision again.
-    storedNotes = { ...storedNotes, revision: storedNotes.revision + 1 }
     await pending.getByTestId('project-documents-make-work-item').click()
     const dialog = page.getByRole('dialog')
     await dialog.getByRole('button', { name: '作成', exact: true }).click()
