@@ -799,9 +799,10 @@ Project）・ロールを選んで **割り当てを追加** します。SCIM �
 1. [Microsoft Entra 管理センター](https://entra.microsoft.com/) の **アプリの登録** → **新規登録** で app を作ります。
    アカウントの種類は「この組織ディレクトリのみ」、リダイレクト URI は空のままにします。
 2. **API のアクセス許可** → **アクセス許可の追加** → **Microsoft Graph** → **アプリケーションの許可** で
-   `Calendars.ReadBasic.All` と `User.ReadBasic.All` を追加し、**管理者の同意を与えます** を押します。
+   `Calendars.ReadBasic.All` と `User.Read.All` を追加し、**管理者の同意を与えます** を押します。
    読み取るのは予定の件名・日時・表示方法（不在かどうか）だけで、本文や出席者は読みません。
-   `User.ReadBasic.All` は、UPN と違うメールアドレスのメンバーを探すのにだけ使います。
+   `User.Read.All` は、UPN と違うメールアドレスのメンバーを探すのにだけ使います。Microsoft Graph で利用者を検索できる
+   最小の application 権限ですが、テナントの全利用者のプロフィールを読めるので、範囲を確かめてから同意してください。
 3. **証明書とシークレット** → **新しいクライアント シークレット** で secret を作り、**値** を控えます。
    **概要** の **ディレクトリ (テナント) ID** と **アプリケーション (クライアント) ID** も控えます。
 4. Mukuroji を deploy した AWS アカウント・region の Secrets Manager に、名前 `mukuroji/outlook-calendar` の secret を作り、
@@ -821,7 +822,7 @@ Project）・ロールを選んで **割り当てを追加** します。SCIM �
    残ったメンバーは次の回に読みます。
 
 Mukuroji はメンバーの Workspace のメールアドレスで Outlook の予定を開きます。Microsoft Graph がこの宛先として受け付けるのは
-ユーザー プリンシパル名（UPN）なので、Workspace のメールアドレスが UPN と違うメンバーは、`User.ReadBasic.All` で
+ユーザー プリンシパル名（UPN）なので、Workspace のメールアドレスが UPN と違うメンバーは、`User.Read.All` で
 そのメールアドレスを持つ利用者を探してから読みます。同じメールアドレスの利用者が見つからない、または複数いるときは
 読み取れず、そのメンバーの **設定** → **個人** の「カレンダーの休暇」に「読み取りに失敗」と出ます。
 
