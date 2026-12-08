@@ -47,6 +47,11 @@ export type ProjectDeliverablesPanelProps = {
    * @param fileName - Offered file name.
    */
   onDownloadCsv: (csv: string, fileName: string) => void
+  /**
+   * Receives the error a CSV export failed with, or `undefined` when an export starts, so the
+   * page can send an expired session to sign-in.
+   */
+  onExportErrorChange?: (error: unknown) => void
 }
 
 /**
@@ -54,7 +59,7 @@ export type ProjectDeliverablesPanelProps = {
  * the pinned versions of its Documents, and the pull requests its Agent Runs reported. Receiving a
  * deliverable is the approval shown here; merging a pull request stays on the provider.
  *
- * @param props - List controller, locale, and CSV export.
+ * @param props - List controller, locale, CSV export, and export error handler.
  * @returns The deliverables section.
  */
 export function ProjectDeliverablesPanel({
@@ -62,6 +67,7 @@ export function ProjectDeliverablesPanel({
   exportFileName,
   locale,
   onDownloadCsv,
+  onExportErrorChange,
 }: ProjectDeliverablesPanelProps) {
   const t = useMemo(() => createTranslator(locale), [locale])
   const [isExporting, setIsExporting] = useState(false)
@@ -74,6 +80,7 @@ export function ProjectDeliverablesPanel({
     setIsExporting(true)
     setExportFailed(false)
     setExportIncomplete(false)
+    onExportErrorChange?.(undefined)
     try {
       const { deliverables, isIncomplete } = await controller.loadAll()
       onDownloadCsv(createProjectDeliverablesCsv(deliverables, {
@@ -100,6 +107,7 @@ export function ProjectDeliverablesPanel({
     } catch (error) {
       console.error('Project deliverables export failed:', error)
       setExportFailed(true)
+      onExportErrorChange?.(error)
     } finally {
       setIsExporting(false)
     }

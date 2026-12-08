@@ -1880,6 +1880,55 @@ test('reads the pinned versions of a Document within a bounded page budget', asy
   })).versions.map(({ revision }) => revision)).toEqual([2])
 })
 
+test('fails closed on a broken pinned version row and classifies a failed pinned version read', async () => {
+  const memory = createMemoryDocumentClient()
+  const client = createClient(memory)
+  const created = await client.create({
+    workspaceId: 'workspace-1',
+    access: ownerAccess,
+    kind: 'page',
+    scope: { type: 'workspace' },
+    title: 'Design spec',
+    blocks: [],
+  })
+  await client.pinVersion({
+    workspaceId: 'workspace-1',
+    documentId: created.id,
+    versionId: `${created.id}:1`,
+    name: 'v1.0',
+    access: ownerAccess,
+  })
+  const read = () => client.listPinnedVersions({
+    workspaceId: 'workspace-1',
+    documentId: created.id,
+    access: ownerAccess,
+  })
+  expect((await read()).versions.map(({ name }) => name)).toEqual(['v1.0'])
+
+  // A pinned version row of an unknown schema is not listed as a valid deliverable.
+  const versionRow = memory.items().find((item) =>
+    item.entryType === 'document-version' &&
+    typeof item.recordKey === 'string' &&
+    item.recordKey.startsWith(`VERSION#${created.id}#`))
+  if (versionRow === undefined || typeof versionRow.version !== 'object' || versionRow.version === null) {
+    throw new Error('Expected the stored version row.')
+  }
+  memory.put({ ...versionRow, version: { ...versionRow.version, schemaVersion: 999 } })
+  await expect(read()).rejects.toMatchObject({ status: 503, code: 'InvalidStoredDocumentData' })
+  memory.put(versionRow)
+
+  // A failed Query is reported as a Documents store failure, not as a raw SDK error.
+  const send = memory.client.send
+  memory.client.send = async (command) => {
+    if ('FilterExpression' in command.input && command.input.FilterExpression === 'attribute_exists(#version.#pinnedAt)') {
+      throw Object.assign(new Error('Throttled'), { name: 'ProvisionedThroughputExceededException' })
+    }
+    return await send(command)
+  }
+  await expect(read()).rejects.toMatchObject({ status: 503, code: 'DocumentsStoreError' })
+  memory.client.send = send
+})
+
 test('replays a retried version pin without overwriting a later rename', async () => {
   const memory = createMemoryDocumentClient()
   let currentTime = new Date('2026-07-18T00:00:00.000Z')

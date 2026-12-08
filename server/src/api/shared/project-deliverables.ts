@@ -297,8 +297,9 @@ interface WorkItemPullRequestDeliverables {
  * scanned and at most {@link PROJECT_DELIVERABLE_PULL_REQUEST_LIMIT} distinct pull requests are
  * returned, so a Work Item with a long run history costs one Query and a few reads. The provider
  * is never called; an artifact whose status is not stored yet is reported as unverified. When
- * older reports remain unread and fewer than the limit were found, the result is marked truncated
- * so the list does not present the bounded read as complete.
+ * the reports read name more distinct pull requests than the limit, or older reports remain
+ * unread, the result is marked truncated so the list does not present the bounded read as
+ * complete.
  *
  * @param workspaceId - Workspace that owns the Work Item.
  * @param issue - Canonical Work Item that passed the page's authorization.
@@ -325,21 +326,27 @@ async function readWorkItemPullRequestDeliverables(
     /** Time the newest report that names the pull request was saved. */
     reportedAt: string
   }>()
+  // A distinct pull request past the limit in the reports already read means some are left out.
+  let overflowed = false
   for (const report of page.reports) {
     for (const artifact of report.artifacts) {
       if (artifact.type !== 'pull-request' || reported.has(artifact.url)) continue
       const reference = readPullRequestArtifactReference(artifact.url)
       if (reference === undefined) continue
+      if (reported.size >= PROJECT_DELIVERABLE_PULL_REQUEST_LIMIT) {
+        overflowed = true
+        break
+      }
       reported.set(artifact.url, {
         reference,
         reportedAt: report.createdAt,
         ...(artifact.label ? { label: artifact.label } : {}),
       })
-      if (reported.size >= PROJECT_DELIVERABLE_PULL_REQUEST_LIMIT) break
     }
-    if (reported.size >= PROJECT_DELIVERABLE_PULL_REQUEST_LIMIT) break
+    if (overflowed) break
   }
-  const truncated = page.nextCursor !== undefined && reported.size < PROJECT_DELIVERABLE_PULL_REQUEST_LIMIT
+  // Unread older reports may name more pull requests, so the bounded read is not complete either.
+  const truncated = overflowed || page.nextCursor !== undefined
   if (reported.size === 0) return { rows: [], truncated }
   const { artifactRepositories } = await workItemDependencies.agentRuns.getSettings(workspaceId, issue.teamId)
   const stored = new Map((await workItemDependencies.agentRunArtifactStatuses.getStatuses(

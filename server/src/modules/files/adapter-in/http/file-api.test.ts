@@ -1586,6 +1586,40 @@ test('reports pull requests the bounded run report read may have left out', asyn
   })
   expect(complete.deliverables.map((deliverable) => deliverable.kind)).toEqual(['pull-request'])
   expect(complete.pullRequestsTruncated).toBeUndefined()
+
+  /**
+   * Seeds one report that names the given number of distinct pull requests.
+   *
+   * @param store - In-memory Agent Run store.
+   * @param count - Number of distinct pull requests in the report.
+   */
+  const seedReportWithPullRequests = (store: InMemoryAgentRunStore, count: number) => {
+    store.state.reports.set('user#demo@example.com|core-team|run-many|1', {
+      schemaVersion: 1,
+      runId: 'run-many',
+      directoryId: 'user#demo@example.com',
+      teamId: 'core-team',
+      workItemId: 'visible-item',
+      sequence: 1,
+      kind: 'verification',
+      commentId: 'cmt-many',
+      verifications: [],
+      artifacts: Array.from({ length: count }, (_, index) => ({
+        type: 'pull-request' as const,
+        url: `https://github.com/example/repo/pull/${index + 1}`,
+      })),
+      createdAt: '2026-07-08T00:00:00.000Z',
+      createdBy: 'demo@example.com',
+    })
+  }
+  // A sixth distinct pull request in a report already read is left out, so the list says so.
+  const overflowed = await read((store) => seedReportWithPullRequests(store, 6))
+  expect(overflowed.deliverables).toHaveLength(5)
+  expect(overflowed.pullRequestsTruncated).toBe(true)
+  // A history that names exactly the limit is complete.
+  const exact = await read((store) => seedReportWithPullRequests(store, 5))
+  expect(exact.deliverables).toHaveLength(5)
+  expect(exact.pullRequestsTruncated).toBeUndefined()
 })
 
 test('shows no approval of a pinned version whose Work Item the caller cannot read', async () => {

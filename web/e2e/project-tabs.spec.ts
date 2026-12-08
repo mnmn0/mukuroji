@@ -228,6 +228,28 @@ test('Issue #872: the deliverables tab sends an idle Enterprise session to sign 
   await expect(page).toHaveURL(/\/login\?returnTo=/)
 })
 
+test('Issue #872: a deliverables CSV export sends an idle Enterprise session to sign in', async ({ page }) => {
+  await prepareProjectTabs(page)
+  await page.route(/.*\/api\/teams\/core-team\/projects\/refero\/deliverables(?:\?.*)?$/, async (route) => {
+    const cursor = new URL(route.request().url()).searchParams.get('cursor')
+    if (cursor) {
+      await route.fulfill({ status: 403, json: { code: 'EnterpriseSessionIdleTimeout', message: 'The Enterprise session is idle.' } })
+      return
+    }
+    await route.fulfill({
+      json: { teamId: 'core-team', projectId: 'refero', deliverables: projectDeliverableFixtures.slice(0, 1), nextCursor: 'page-2' },
+    })
+  })
+  await page.route(/.*\/api\/teams\/core-team\/projects\/refero\/files(?:\?.*)?$/, async (route) => {
+    await route.fulfill({ json: { files: [] } })
+  })
+  await page.goto('/projects/refero/deliverables?teamId=core-team')
+  await expect(page.getByTestId('project-deliverables-tab')).toContainText('launch-hero.png')
+
+  await page.getByRole('button', { name: 'CSV で書き出す' }).click()
+  await expect(page).toHaveURL(/\/login\?returnTo=/)
+})
+
 test('Issue #872: the members tab sends an idle Enterprise session to sign in, not to a permission notice', async ({ page }) => {
   await prepareProjectTabs(page)
   await page.route(/.*\/api\/projects\/refero\/members(?:\?.*)?$/, async (route) => {
@@ -328,5 +350,7 @@ test('Issue #872: a Project tab whose link names no single Project links to the 
   await expect(notice).toContainText('このリンクからはプロジェクトを特定できません。')
   await expect(notice.getByRole('link', { name: 'プロジェクト一覧を開く' })).toHaveAttribute('href', '/projects')
   await page.goto('/projects/missing-project/budget')
+  await expect(page.getByTestId('project-tab-target-missing')).toBeVisible()
+  await page.goto('/projects/missing-project/deliverables')
   await expect(page.getByTestId('project-tab-target-missing')).toBeVisible()
 })
