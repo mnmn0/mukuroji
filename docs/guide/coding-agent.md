@@ -3,7 +3,7 @@
 手元の coding agent（Claude Code、Codex、Kiro など）を mukuroji に接続し、Team のタスクを
 agent に取得・着手・報告・完了させるための手順です。接続設定の詳細と全ツールの仕様は
 [`docs/coding-agent-mcp.md`](../coding-agent-mcp.md)、運用モデルは
-[`docs/software-factory.md`](../software-factory.md) にあります。アプリの **ヘルプ**（`/help#coding-agent`）
+[`docs/software-factory.md`](../software-factory.md) にあります。アプリの **ヘルプ**（`/help#coding-agent`、「エージェントを使う人」の下）
 にも設定のテンプレートがあります。
 
 Software factory は deploy 時に選ぶ任意の機能です（CDK context `mukuroji:softwareFactory`、既定は off）。
@@ -293,7 +293,7 @@ Team のメニューの **エージェント**（`/teams/:teamId/factory`）で�
 Claude Code などで hooks を設定すると、agent が MCP tool を呼ばずに長く作業している間も heartbeat が届き、停滞と表示されにくくなります（設定は [MCP の説明](../coding-agent-mcp.md) の「hooks からの heartbeat」）。
 Run を開いて状況を確認し、続けられない場合は **解放** してタスクを人や別の agent に戻します。
 解放できるのは Team の管理者、その Run を始めた人、現在の担当者です。失敗・停滞した Run を
-Triage に自動で起票する設定もあります。Team のエージェント設定で「通知」を有効にすると、blocker や引き継ぎの
+受付に自動で起票する設定もあります。Team のエージェント設定で「通知」を有効にすると、blocker や引き継ぎの
 report、失敗、停滞があったときに担当者の Inbox と有効な通知先に届きます。
 
 ### Run 履歴

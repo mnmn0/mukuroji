@@ -21,7 +21,6 @@ export type WorkspacePageId =
   | 'customers'
   | 'collections'
   | 'documents'
-  | 'dashboard'
   | 'planning'
   | 'reports'
   | 'help'
@@ -40,7 +39,6 @@ export const workspaceNavPaths: Record<WorkspacePageId, string> = {
   customers: '/customers',
   collections: '/collections',
   documents: '/documents',
-  dashboard: '/dashboard',
   planning: '/planning/timeline',
   reports: '/reports',
   help: '/help',
@@ -336,6 +334,18 @@ export function createProjectOverviewPath(projectId: string, teamId: string) {
 export function createProjectTabPath(projectId: string, teamId: string, tab: ProjectTabSlug) {
   const searchParams = new URLSearchParams({ teamId })
   return `/projects/${encodeURIComponent(projectId)}/${tab}?${searchParams.toString()}`
+}
+
+/**
+ * Creates the URL of the screen that comes before closing a Project.
+ *
+ * @param projectId - Project identifier.
+ * @param teamId - Team that owns the Project.
+ * @returns Same-origin Project closure path.
+ */
+export function createProjectClosurePath(projectId: string, teamId: string) {
+  const searchParams = new URLSearchParams({ teamId })
+  return `/projects/${encodeURIComponent(projectId)}/closure?${searchParams.toString()}`
 }
 
 /**

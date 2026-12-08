@@ -8,7 +8,7 @@ mukuroji は、社内のプロジェクトを WBS で管理し、週次の進捗
 
 | ガイド | 対象 | 主な内容 |
 | --- | --- | --- |
-| [PM ガイド](pm.md) | Project を進める人 | Project の立ち上げ、WBS、日程と依存関係、計画、週次の近況報告、レポート、終結 |
+| [PM ガイド](pm.md) | Project を進める人 | Project の立ち上げ、WBS、日程と依存関係、計画、週次の近況報告、レポート、ふりかえりと終結 |
 | [メンバーガイド](member.md) | タスクを担当する人 | ホーム、タスク、タスク詳細、通知、工数、依頼 |
 | [管理者ガイド](admin.md) | Workspace の owner・admin、Team の管理者 | 招待と権限、Work Item の設定、オートメーション、リクエスト受付、API、エージェント設定、ID・セキュリティ |
 | [coding agent 利用者ガイド](coding-agent.md) | agent に作業させる開発者 | token の発行、接続設定、作業の流れ、エージェント画面 |
@@ -18,7 +18,7 @@ mukuroji は、社内のプロジェクトを WBS で管理し、週次の進捗
 ## 基本の考え方
 
 - **Workspace**: 会社全体の作業場所。メンバーは owner / admin / member / guest のいずれかのロールを持ちます。
-- **Team**: タスク（Work Item）を持つ単位。状態の流れや入力項目、Triage、エージェント設定は Team ごとに決められます。
+- **Team**: タスク（Work Item）を持つ単位。状態の流れや入力項目、受付、エージェント設定は Team ごとに決められます。
 - **Project**: Team の中で期限と目的を持って進める単位。Project ごとに manager / member / viewer のロールがあります。
 - **Work Item**: タスク・課題の1件。`PT-12` のようなキーで参照でき、親子にすると WBS になります。
 

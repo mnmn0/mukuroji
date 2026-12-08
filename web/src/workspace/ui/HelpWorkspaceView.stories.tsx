@@ -6,6 +6,8 @@ import { HelpWorkspaceView } from './HelpWorkspaceView'
 const meta = {
   args: {
     t: createTranslator('ja'),
+    teamId: 'core-team',
+    showCodingAgentGuide: true,
     webBuild: { commitSha: '0123456789abcdef0123456789abcdef01234567' },
   },
   component: HelpWorkspaceView,
@@ -32,10 +34,10 @@ export default meta
 /** Story type for the Workspace help navigation view. */
 type Story = StoryObj<typeof meta>
 
-/** Japanese MCP connection guide, Workspace help destinations, and the recorded build SHA. */
+/** Japanese Help page by role with Team-linked screens, the coding agent role, and the recorded build SHA. */
 export const Default: Story = {}
 
-/** English MCP connection guide followed by Workspace help destinations. */
+/** English Help page by role with Team-linked screens. */
 export const English: Story = {
   args: {
     t: createTranslator('en'),
@@ -46,5 +48,19 @@ export const English: Story = {
 export const UnrecordedBuild: Story = {
   args: {
     webBuild: { commitSha: undefined },
+  },
+}
+
+/** Member who belongs to no Team: Team-linked screens are left out of each role. */
+export const WithoutTeam: Story = {
+  args: {
+    teamId: undefined,
+  },
+}
+
+/** Workspace without the Software factory: the coding agent role is left out. */
+export const WithoutSoftwareFactory: Story = {
+  args: {
+    showCodingAgentGuide: false,
   },
 }

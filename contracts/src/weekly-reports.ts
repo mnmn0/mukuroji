@@ -7,6 +7,83 @@ export type WeeklyReportSectionName = 'completed' | 'started' | 'overdue' | 'upc
 /** Every Work Item section of a weekly report in display order. */
 export const WEEKLY_REPORT_SECTION_NAMES: readonly WeeklyReportSectionName[] = ['completed', 'started', 'overdue', 'upcoming']
 
+/** Input kind of one written weekly report question. */
+export type WeeklyReportFieldKind =
+  | 'short-text'
+  | 'long-text'
+  | 'select'
+  | 'checkbox'
+  | 'number'
+  | 'date'
+  | 'yes-no'
+
+/** Every input kind a written question may use, in the order the editor lists them. */
+export const WEEKLY_REPORT_FIELD_KINDS: readonly WeeklyReportFieldKind[] = [
+  'short-text',
+  'long-text',
+  'select',
+  'checkbox',
+  'number',
+  'date',
+  'yes-no',
+]
+
+/** Answer of one written question, as its input kind decides. */
+export type WeeklyReportAnswerValue = string | number | boolean | string[]
+
+/** Answers of one member for one Project form version, keyed by question ID. */
+export type WeeklyReportAnswerValues = Record<string, WeeklyReportAnswerValue>
+
+/**
+ * Checks whether a value is a weekly report input kind.
+ *
+ * @param value - Value to check.
+ * @returns Whether the value is a known kind.
+ */
+export function isWeeklyReportFieldKind(value: unknown): value is WeeklyReportFieldKind {
+  return WEEKLY_REPORT_FIELD_KINDS.some((kind) => kind === value)
+}
+
+/** Most Projects whose questions one submission may answer. */
+export const WEEKLY_REPORT_MAX_PROJECT_ANSWERS = 20
+
+/** Most UTF-8 bytes the answers of one submission may take as JSON, so a version stays within one stored row. */
+export const WEEKLY_REPORT_MAX_PROJECT_ANSWERS_BYTES = 64_000
+
+/** Answers to one Project's questions as a submission sends them; the server checks them against the form. */
+export type WeeklyReportProjectAnswersInput = {
+  /** Project whose questions were answered. */
+  projectId: string
+  /** Version of the Project's form the member answered. */
+  formVersion: number
+  /** Untrusted answers keyed by question ID. */
+  values: Record<string, unknown>
+}
+
+/** A written question as it was asked when the answers were submitted. */
+export type WeeklyReportAnsweredField = {
+  /** ID the answer is stored under. */
+  fieldId: string
+  /** Question shown to the member. */
+  label: string
+  /** Input kind of the answer. */
+  kind: WeeklyReportFieldKind
+  /** Options of a select or checkbox question; absent for every other kind. */
+  options?: string[]
+}
+
+/** Answers to one Project's questions in a submitted version. */
+export type WeeklyReportProjectAnswers = {
+  /** Project whose questions were answered. */
+  projectId: string
+  /** Version of the Project's form that was answered. */
+  formVersion: number
+  /** Questions of that version as they were asked, in display order. */
+  fields: WeeklyReportAnsweredField[]
+  /** Answers keyed by question ID; unanswered optional questions are absent. */
+  values: WeeklyReportAnswerValues
+}
+
 /** Maximum length of each free-text note of a weekly report. */
 export const WEEKLY_REPORT_NOTE_MAX_LENGTH = 4_000
 /** Most distinct Work Items one submitted weekly report may reference. */
@@ -84,6 +161,8 @@ export type SubmitWeeklyReportRequest = {
   timeIsPartial: boolean
   /** Notes submitted with this version; also saved as the week's draft. */
   notes: WeeklyReportNotes
+  /** Answers to the questions of the member's Projects; treated as empty when omitted. */
+  projectAnswers?: WeeklyReportProjectAnswersInput[]
 }
 
 /** A Work Item of a stored report, as the server resolved it when the report was submitted. */
@@ -145,6 +224,11 @@ export type WeeklyReportSubmission = {
   timeIsPartial: boolean
   /** Notes submitted with this version. */
   notes: WeeklyReportNotes
+  /**
+   * Answers to Project questions; only the Projects whose answers the reader may read (the author,
+   * and a manager of the Project or of the Team).
+   */
+  projectAnswers: WeeklyReportProjectAnswers[]
 }
 
 /** The member's unsubmitted notes for a week, returned only to the member. */
@@ -414,9 +498,12 @@ export function parseSubmitWeeklyReportRequest(value: unknown): WeeklyReportPars
   }
   const notes = parseWeeklyReportNotes(value.notes)
   if (!notes.ok) return notes
+  const projectAnswers = parseWeeklyReportProjectAnswersInputs(value.projectAnswers ?? [])
+  if (!projectAnswers.ok) return projectAnswers
   return {
     ok: true,
     value: {
+      projectAnswers: projectAnswers.value,
       expectedSubmissionCount: expected,
       expectedRevision,
       sections,
@@ -427,4 +514,37 @@ export function parseSubmitWeeklyReportRequest(value: unknown): WeeklyReportPars
       notes: notes.value,
     },
   }
+}
+
+/**
+ * Checks the shape and size of the Project answers a submission sends. The answers themselves are
+ * checked against the Project's form by the server, which knows the form.
+ *
+ * @param value - Untrusted `projectAnswers` value.
+ * @returns The answers in the order sent, or the first problem found.
+ */
+export function parseWeeklyReportProjectAnswersInputs(value: unknown): WeeklyReportParseResult<WeeklyReportProjectAnswersInput[]> {
+  if (!Array.isArray(value)) return { ok: false, message: 'projectAnswers must be an array.' }
+  if (value.length > WEEKLY_REPORT_MAX_PROJECT_ANSWERS) {
+    return { ok: false, message: `A weekly report may answer the questions of at most ${WEEKLY_REPORT_MAX_PROJECT_ANSWERS} Projects.` }
+  }
+  if (new TextEncoder().encode(JSON.stringify(value)).length > WEEKLY_REPORT_MAX_PROJECT_ANSWERS_BYTES) {
+    return { ok: false, message: `projectAnswers may take at most ${WEEKLY_REPORT_MAX_PROJECT_ANSWERS_BYTES} bytes.` }
+  }
+  const seen = new Set<string>()
+  const answers: WeeklyReportProjectAnswersInput[] = []
+  for (const entry of value) {
+    if (!isRecord(entry) || typeof entry.projectId !== 'string' || entry.projectId.length === 0 || entry.projectId.length > 200) {
+      return { ok: false, message: 'Each projectAnswers entry needs a projectId.' }
+    }
+    if (seen.has(entry.projectId)) return { ok: false, message: `Project "${entry.projectId}" is answered more than once.` }
+    seen.add(entry.projectId)
+    const formVersion = entry.formVersion
+    if (typeof formVersion !== 'number' || !Number.isSafeInteger(formVersion) || formVersion < 1) {
+      return { ok: false, message: 'Each projectAnswers entry needs a positive formVersion.' }
+    }
+    if (!isRecord(entry.values)) return { ok: false, message: 'Each projectAnswers entry needs values as an object.' }
+    answers.push({ projectId: entry.projectId, formVersion, values: entry.values })
+  }
+  return { ok: true, value: answers }
 }

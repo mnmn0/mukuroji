@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'bun:test'
 import type { ProjectCharterState } from '@mukuroji/contracts'
 import { renderToStaticMarkup } from 'react-dom/server'
-import type { ProjectDirectoryTeam } from '../src/projects/api/directory'
+import { MemoryRouter } from 'react-router'
 import {
   createProjectCharterDraftStore,
   createProjectCharterFormValues,
@@ -9,112 +9,8 @@ import {
   createProjectCharterUpdateInput,
   newerProjectCharterState,
 } from '../src/projects/model/projectCharterView'
-import {
-  createProjectDirectoryRows,
-  filterProjectDirectoryRows,
-  parseProjectDirectoryLifecycleFilter,
-} from '../src/projects/model/projectDirectoryView'
 import { ProjectCharterPanel } from '../src/projects/ui/ProjectCharterPanel'
-import { ProjectDirectoryView } from '../src/projects/ui/ProjectDirectoryView'
 import { createTranslator } from '../src/shared/i18n/i18n'
-
-const teams: ProjectDirectoryTeam[] = [{
-  id: 'core-team',
-  name: 'Core Team',
-  projects: [
-    {
-      id: 'refero',
-      name: 'Refero',
-      tone: 'blue',
-      lifecycleState: 'on-hold',
-      charter: {
-        code: 'OPS-1',
-        owner: { userId: 'sato@example.com', displayName: '佐藤 花子' },
-        plannedStartDate: '2026-04-01',
-        plannedEndDate: '2027-03-31',
-      },
-    },
-    { id: 'legacy', name: 'Legacy', tone: 'green' },
-  ],
-}]
-const emptySummary = { buckets: [], generatedAt: '2026-06-10T00:00:00.000Z' }
-const rows = createProjectDirectoryRows(teams, emptySummary)
-
-describe('Project directory charter columns', () => {
-  test('reads lifecycle and charter summary, defaulting legacy Projects to active', () => {
-    expect(rows.map((row) => ({
-      projectId: row.projectId,
-      lifecycleState: row.lifecycleState,
-      code: row.code,
-      owner: row.owner?.displayName,
-      plannedEndDate: row.plannedEndDate,
-    }))).toEqual([
-      {
-        projectId: 'refero',
-        lifecycleState: 'on-hold',
-        code: 'OPS-1',
-        owner: '佐藤 花子',
-        plannedEndDate: '2027-03-31',
-      },
-      {
-        projectId: 'legacy',
-        lifecycleState: 'active',
-        code: undefined,
-        owner: undefined,
-        plannedEndDate: undefined,
-      },
-    ])
-  })
-
-  test('filters by lifecycle and searches by code and owner', () => {
-    const base = { query: '', quickAccessOnly: false, status: 'all' as const }
-    expect(filterProjectDirectoryRows(rows, { ...base, lifecycle: 'active' }).map((row) => row.projectId))
-      .toEqual(['legacy'])
-    expect(filterProjectDirectoryRows(rows, { ...base, query: 'ops-1' }).map((row) => row.projectId))
-      .toEqual(['refero'])
-    expect(filterProjectDirectoryRows(rows, { ...base, query: '佐藤' }).map((row) => row.projectId))
-      .toEqual(['refero'])
-    expect(parseProjectDirectoryLifecycleFilter('closed')).toBe('closed')
-    expect(parseProjectDirectoryLifecycleFilter('done')).toBeUndefined()
-    // The directory lists only unarchived Projects, so an archived deep link shows everything.
-    expect(parseProjectDirectoryLifecycleFilter('archived')).toBeUndefined()
-  })
-
-  test('renders the lifecycle badge, code, owner, and planned period', () => {
-    const html = renderToStaticMarkup(
-      <ProjectDirectoryView
-        assignees={[]}
-        filteredCount={rows.length}
-        filters={{ query: '', quickAccessOnly: false, status: 'all' }}
-        hasUnassignedProjects
-        page={1}
-        pageCount={1}
-        rows={rows}
-        t={createTranslator('ja')}
-        teams={teams}
-        totalCount={rows.length}
-        onAssigneeChange={() => undefined}
-        onClearFilters={() => undefined}
-        onOpenProject={() => undefined}
-        onPageChange={() => undefined}
-        onQuickAccessOnlyChange={() => undefined}
-        onSearchChange={() => undefined}
-        onStatusChange={() => undefined}
-        onLifecycleChange={() => undefined}
-        onTeamChange={() => undefined}
-        onToggleQuickAccess={() => undefined}
-      />,
-    )
-
-    expect(html).toContain('data-testid="project-lifecycle-core-team-refero"')
-    expect(html).toContain('保留')
-    expect(html).toContain('OPS-1')
-    expect(html).toContain('佐藤 花子')
-    expect(html).toContain('2026-04-01 – 2027-03-31')
-    expect(html).toContain('責任者未設定')
-    expect(html).toContain('data-testid="project-directory-lifecycle-filter"')
-  })
-})
 
 /**
  * Creates a charter state fixture.
@@ -145,15 +41,17 @@ function renderPanel(
   permissions: { canEdit: boolean; canDecideProposal: boolean },
 ) {
   return renderToStaticMarkup(
-    <ProjectCharterPanel
-      {...permissions}
-      members={[{ id: 'sato@example.com', email: 'sato@example.com', name: '佐藤 花子', role: 'manager' }]}
-      state={state}
-      t={createTranslator('ja')}
-      onReload={() => undefined}
-      onSave={async () => undefined}
-      onTransition={async () => undefined}
-    />,
+    <MemoryRouter>
+      <ProjectCharterPanel
+        {...permissions}
+        members={[{ id: 'sato@example.com', email: 'sato@example.com', name: '佐藤 花子', role: 'manager' }]}
+        state={state}
+        t={createTranslator('ja')}
+        onReload={() => undefined}
+        onSave={async () => undefined}
+        onTransition={async () => undefined}
+      />
+    </MemoryRouter>,
   )
 }
 
@@ -162,7 +60,8 @@ describe('ProjectCharterPanel', () => {
     const html = renderPanel(createState(), { canEdit: true, canDecideProposal: false })
 
     expect(html).toContain('data-testid="project-lifecycle-on-hold"')
-    expect(html).toContain('data-testid="project-lifecycle-closed"')
+    // Closing goes through the closure screen (ADR 0130).
+    expect(html).toContain('href="/projects/refero/closure?teamId=core-team"')
     expect(html).not.toContain('data-testid="project-lifecycle-proposed"')
     expect(html).toContain('data-testid="project-charter-save"')
   })
@@ -196,6 +95,8 @@ describe('ProjectCharterPanel', () => {
     expect(html).toContain('元 PM')
     expect(html).not.toContain('data-testid="project-charter-save"')
     expect(html).not.toContain('data-testid="project-lifecycle-active"')
+    // A viewer still reaches the retrospective of a closed Project.
+    expect(html).toMatch(/data-testid="project-closure-link"[^>]*href="\/projects\/[^"]+\/closure\?teamId=/u)
   })
 
   test('builds a complete replacement from the form values', () => {
@@ -238,17 +139,19 @@ describe('ProjectCharterPanel', () => {
     expect(store.read('core-team', 'refero')).toEqual({ revision: 2, values })
     expect(store.read('other-team', 'refero')).toBeUndefined()
     const html = renderToStaticMarkup(
-      <ProjectCharterPanel
-        canDecideProposal={false}
-        canEdit
-        initialDraft={store.read('core-team', 'refero')}
-        members={[]}
-        state={createState()}
-        t={createTranslator('ja')}
-        onReload={() => undefined}
-        onSave={async () => undefined}
-        onTransition={async () => undefined}
-      />,
+      <MemoryRouter>
+        <ProjectCharterPanel
+          canDecideProposal={false}
+          canEdit
+          initialDraft={store.read('core-team', 'refero')}
+          members={[]}
+          state={createState()}
+          t={createTranslator('ja')}
+          onReload={() => undefined}
+          onSave={async () => undefined}
+          onTransition={async () => undefined}
+        />
+      </MemoryRouter>,
     )
     expect(html).toContain('下書きの目的')
 

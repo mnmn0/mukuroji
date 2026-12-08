@@ -5,9 +5,6 @@ import type {
   CustomerRequest,
   CustomFieldValue,
   TriageActionInput,
-  TriageBulkActionInput,
-  TriageBulkItemResult,
-  TriageBulkOperation,
   TriageConfiguration,
   TriageEntry,
   UpdateTriageConfigurationInput,
@@ -17,8 +14,7 @@ import type { AiAssistanceController } from '../../features/ai-assistance/mutati
 import type { MessageKey } from '../../shared/i18n/i18n'
 import { ShieldIcon } from '../../shared/ui/icons'
 import type { TriageQueueFilters, TriageRouteView } from '../model/queryState'
-import type { TriageEntryView, TriageQueueCounts } from '../model/triageView'
-import { TriageBulkToolbar } from './TriageBulkToolbar'
+import type { TriageEntryView } from '../model/triageView'
 import { TriageEntryDetail } from './TriageEntryDetail'
 import type { WorkItemPersonOption } from '../../work-items/ui/WorkItemFieldsEditor'
 import { TriageQueue } from './TriageQueue'
@@ -36,10 +32,6 @@ export type TriageWorkbenchProps = {
   readonly onAuthenticatedApiError?: (error: unknown) => void
   /** Team route identifier used for permission-scoped generation references. */
   readonly teamId: string
-  /** Permission-safe bulk operation kinds enabled for the Team queue. */
-  readonly allowedBulkActions: readonly TriageBulkOperation['action'][]
-  /** Team display name shown in the surface label. */
-  readonly teamName: string
   /** Project IDs currently visible to the viewer in this Team directory. */
   readonly visibleProjectIds?: readonly string[]
   /** Active non-guest members keyed by their current Team-qualified Project. */
@@ -56,12 +48,8 @@ export type TriageWorkbenchProps = {
   readonly selectedEntry?: TriageEntryView
   /** Entry ID explicitly represented in the URL for mobile drill-in. */
   readonly explicitEntryId?: string
-  /** Entry IDs selected for bulk operations. */
-  readonly selectedEntryIds: readonly string[]
   /** Active URL-backed filters. */
   readonly filters: TriageQueueFilters
-  /** Derived queue summary counts. */
-  readonly counts: TriageQueueCounts
   /** Whether the queue is loading. */
   readonly isQueueLoading?: boolean
   /** Whether another queue page is loading. */
@@ -78,10 +66,6 @@ export type TriageWorkbenchProps = {
   readonly detailErrorMessage?: string
   /** Entry currently running a single-entry action. */
   readonly pendingEntryId?: string
-  /** Whether a bulk action is running. */
-  readonly isBulkPending?: boolean
-  /** Latest per-entry bulk results. */
-  readonly bulkResults?: readonly TriageBulkItemResult[]
   /** Loaded Team triage configuration. */
   readonly configuration?: TriageConfiguration
   /** Loaded Work Item configuration used by type-aware queue surfaces. */
@@ -108,12 +92,6 @@ export type TriageWorkbenchProps = {
   readonly onSelectEntry: (entryId: string) => void
   /** Returns from mobile detail to the queue. */
   readonly onBackToQueue: () => void
-  /** Adds or removes one entry from bulk selection. */
-  readonly onEntrySelectionChange: (entryId: string, selected: boolean) => void
-  /** Adds or removes all visible bulk-capable entries. */
-  readonly onVisibleSelectionChange: (entryIds: readonly string[], selected: boolean) => void
-  /** Clears bulk selection. */
-  readonly onClearSelection: () => void
   /** Loads another queue page. */
   readonly onLoadMore?: () => void
   /** Retries queue loading. */
@@ -146,10 +124,6 @@ export type TriageWorkbenchProps = {
   readonly onRetryCustomerOptions?: () => void
   /** Loads exactly one additional Customer picker page. */
   readonly onLoadMoreCustomerOptions?: () => void
-  /** Applies one explicit bounded bulk action. */
-  readonly onBulkAction?: (
-    input: TriageBulkActionInput,
-  ) => Promise<readonly TriageBulkItemResult[]>
   /** Persists revision-fenced Team triage configuration. */
   readonly onSaveConfiguration?: (
     input: UpdateTriageConfigurationInput,
@@ -165,13 +139,10 @@ export type TriageWorkbenchProps = {
 export function TriageWorkbench({
   accessToken,
   aiAssistanceEnabled = true,
-  allowedBulkActions,
   aiAssistanceController,
-  bulkResults = [],
   canManageConfiguration,
   configuration,
   configurationErrorMessage,
-  counts,
   detailErrorMessage,
   didSaveConfiguration = false,
   entries,
@@ -179,7 +150,6 @@ export function TriageWorkbench({
   filters,
   hasMore = false,
   hasMoreCustomerOptions = false,
-  isBulkPending = false,
   isCustomerOptionsLoading = false,
   isLoadingMoreCustomerOptions = false,
   customerOptionsErrorMessage,
@@ -193,10 +163,7 @@ export function TriageWorkbench({
   onAuthenticatedApiError,
   onAction,
   onBackToQueue,
-  onBulkAction,
   onCreateCustomerRequest,
-  onClearSelection,
-  onEntrySelectionChange,
   onFiltersChange,
   onLoadMore,
   onRetryConfiguration,
@@ -207,15 +174,12 @@ export function TriageWorkbench({
   onSaveConfiguration,
   onSelectEntry,
   onViewChange,
-  onVisibleSelectionChange,
   pendingEntryId,
   queueErrorMessage,
   routeView,
   selectedEntry,
-  selectedEntryIds,
   t,
   teamId,
-  teamName,
   customerOptions,
   eligibleAssigneeIdsByProject,
   visibleProjectIds,
@@ -226,8 +190,6 @@ export function TriageWorkbench({
   const queueRegion = useRef<HTMLDivElement>(null)
   const [isAiOperationPending, setIsAiOperationPending] = useState(false)
   const isAiOperationPendingRef = useRef(false)
-  const selectedIds = new Set(selectedEntryIds)
-  const selectedBulkEntries = entries.filter((view) => selectedIds.has(view.entry.id))
 
   /** Keeps the triage source fence synchronized before React renders. */
   const reportAiOperationPending = (pending: boolean) => {
@@ -277,18 +239,14 @@ export function TriageWorkbench({
 
   return (
     <div className="grid gap-4 px-[clamp(16px,3vw,34px)] py-5">
-      <div className="flex flex-wrap items-end justify-between gap-3 border-b border-[var(--workbench-border)] pb-3">
-        <div>
-          <p className="text-xs font-bold uppercase tracking-[0.08em] text-[var(--workbench-muted)]">{teamName}</p>
-          <p className="mt-1 text-sm font-medium text-[var(--workbench-muted)]">{t('triage.surface.description')}</p>
-        </div>
+      <div className="flex flex-wrap items-end justify-between gap-3 border-b border-[var(--workbench-border)]">
         <div className="flex gap-1" role="tablist" aria-label={t('triage.tabs.aria')}>
           <ViewTab active={routeView === 'queue'} disabled={isAiOperationPending} label={t('triage.tab.queue')} onClick={() => changeView('queue')} />
           <ViewTab active={routeView === 'settings'} disabled={isAiOperationPending} label={t('triage.tab.settings')} onClick={() => changeView('settings')} />
         </div>
       </div>
 
-      <section className="workbench-panel min-h-[620px] overflow-hidden" data-testid="triage-workbench">
+      <section className="workbench-panel min-h-[620px] overflow-hidden max-[860px]:min-h-0 max-[860px]:overflow-visible" data-testid="triage-workbench">
         {routeView === 'settings' ? (
           <TriageSettingsPanel
             canManage={canManageConfiguration}
@@ -306,28 +264,13 @@ export function TriageWorkbench({
           <PermissionDeniedState message={t('triage.queue.permissionDenied')} t={t} />
         ) : (
           <>
-            {selectedBulkEntries.length > 0 && onBulkAction ? (
-              <TriageBulkToolbar
-                allowedActions={allowedBulkActions}
-                entries={selectedBulkEntries}
-                errorMessage={detailErrorMessage}
-                isAiOperationPending={isAiOperationPending}
-                isPending={isBulkPending}
-                onApply={onBulkAction}
-                onClear={onClearSelection}
-                results={bulkResults}
-                t={t}
-              />
-            ) : null}
-            <div className="grid min-h-[620px] grid-cols-[minmax(320px,390px)_minmax(0,1fr)] max-[860px]:grid-cols-1">
+            <div className="grid min-h-[620px] grid-cols-[minmax(320px,390px)_minmax(0,1fr)] max-[860px]:min-h-0 max-[860px]:grid-cols-1">
               <div
                 className={explicitEntryId ? 'max-[860px]:hidden' : ''}
                 ref={queueRegion}
                 tabIndex={-1}
               >
                 <TriageQueue
-                  allowedBulkActions={allowedBulkActions}
-                  counts={counts}
                   entries={entries}
                   errorMessage={queueErrorMessage}
                   filters={filters}
@@ -336,16 +279,12 @@ export function TriageWorkbench({
                   isLoading={isQueueLoading}
                   isLoadingMore={isQueueLoadingMore}
                   locale={locale}
-                  onEntrySelectionChange={onEntrySelectionChange}
                   onFiltersChange={onFiltersChange}
                   onLoadMore={onLoadMore}
                   onRetry={onRetryQueue}
                   onSelectEntry={selectEntry}
-                  onVisibleSelectionChange={onVisibleSelectionChange}
                   selectedEntryId={selectedEntry?.entry.id}
-                  selectedEntryIds={selectedEntryIds}
                   t={t}
-                  workItemConfiguration={workItemConfiguration}
                 />
               </div>
               <div className={explicitEntryId ? '' : 'max-[860px]:hidden'}>
