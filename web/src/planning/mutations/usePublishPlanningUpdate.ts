@@ -75,7 +75,7 @@ export function usePublishPlanningUpdate({
           if (resolvePlanningErrorMessageKey(error, 'mutation') === 'planning.conflict') await refresh()
           throw error
         }
-        await refresh()
+        await refreshAfterPublish(refresh)
       }
     : undefined
   return {
@@ -103,6 +103,22 @@ export function selectCurrentSessionPublishError(
   isSameSession: (left: string | undefined, right: string | undefined) => boolean,
 ): unknown {
   return error !== undefined && isSameSession(currentAccessToken, requestAccessToken) ? error : undefined
+}
+
+/**
+ * Reads the plan again after a saved publish. The update is already saved, so a failed read must
+ * not reject the publish: the composer would keep the draft and invite a second, duplicate update.
+ * The read failure stays on the Planning query, where the screen shows it with a retry.
+ *
+ * @param refresh - Reads the Planning snapshot again.
+ * @returns Resolves once the read settles, whether it succeeded or not.
+ */
+export async function refreshAfterPublish(refresh: () => Promise<unknown>): Promise<void> {
+  try {
+    await refresh()
+  } catch {
+    // The Planning query keeps its own error state and retry; the publish itself succeeded.
+  }
 }
 
 /** A publish that failed without a server answer, so it may have been saved. */

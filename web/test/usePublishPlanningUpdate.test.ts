@@ -1,6 +1,6 @@
 import { describe, expect, test } from 'bun:test'
 import type { PublishPlanningUpdateInput } from '@mukuroji/contracts'
-import { selectCurrentSessionPublishError, selectPublishPlanningUpdateInput } from '../src/planning/mutations/usePublishPlanningUpdate'
+import { refreshAfterPublish, selectCurrentSessionPublishError, selectPublishPlanningUpdateInput } from '../src/planning/mutations/usePublishPlanningUpdate'
 
 /**
  * Builds a complete publish body for the tests.
@@ -51,5 +51,16 @@ describe('selectCurrentSessionPublishError', () => {
     expect(selectCurrentSessionPublishError(new Error('unauthorized'), 'token-a', 'token-b', sameToken)).toBeUndefined()
     expect(selectCurrentSessionPublishError(new Error('unauthorized'), 'token-a', undefined, sameToken)).toBeUndefined()
     expect(selectCurrentSessionPublishError(undefined, 'token-a', 'token-a', sameToken)).toBeUndefined()
+  })
+})
+
+describe('refreshAfterPublish', () => {
+  test('resolves when the read after a saved publish fails, so the saved update is not reported as failed', async () => {
+    let reads = 0
+    await refreshAfterPublish(async () => {
+      reads += 1
+      throw new Error('snapshot unavailable')
+    })
+    expect(reads).toBe(1)
   })
 })
