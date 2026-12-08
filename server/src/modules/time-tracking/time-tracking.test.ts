@@ -591,6 +591,17 @@ describe('TimeTrackingService', () => {
     await expect(service.createEntry(changed, false)).rejects.toMatchObject({ status: 409, code: 'TimeEntryCreationReplayStale' })
     const again = await service.createEntry({ ...changed, idempotencyKey: 'time-entry-candidate:tec_1:2' }, false)
     expect(again.durationMinutes).toBe(90)
+    // The day is read in the time zone the key's creation used, not the reusing device's: an entry
+    // moved to 01:00 UTC on the same Tokyo day still holds when a UTC device reuses the key.
+    await service.updateEntry({ workspaceId: 'workspace-1', teamId: 'team-1', entryId: again.id, actorUserId: 'member-1', canManageRates: false, expectedRevision: again.revision, startAt: '2026-08-02T01:00:00.000Z', endAt: '2026-08-02T02:30:00.000Z' })
+    await expect(service.createEntry({ ...changed, duration: { ...changed.duration, minutes: 30, timeZone: 'UTC' }, idempotencyKey: 'time-entry-candidate:tec_1:2' }, false))
+      .rejects.toMatchObject({ status: 409, code: 'IdempotencyKeyConflict' })
+    // A key another operation used first is never told stale, even once that entry is gone.
+    const other = await service.createEntry({ ...request, idempotencyKey: 'create-other' }, false)
+    const edited = await service.updateEntry({ workspaceId: 'workspace-1', teamId: 'team-1', entryId: other.id, actorUserId: 'member-1', canManageRates: false, expectedRevision: other.revision, duration: { date: '2026-08-02', minutes: 45, timeZone: 'Asia/Tokyo' }, idempotencyKey: 'update-1' })
+    await service.deleteEntry({ workspaceId: 'workspace-1', teamId: 'team-1', entryId: other.id, actorUserId: 'member-1', expectedRevision: edited.revision })
+    await expect(service.createEntry({ ...request, idempotencyKey: 'update-1' }, false))
+      .rejects.toMatchObject({ status: 409, code: 'IdempotencyKeyConflict' })
   })
 
   test('replays an entry whose currency came from a Workspace default that changed between retries', async () => {
