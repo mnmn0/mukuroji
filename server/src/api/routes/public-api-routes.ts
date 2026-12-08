@@ -1978,7 +1978,7 @@ export function createCanonicalPublicWorkItemService(): PublicWorkItemService {
       }, accessibleProjectIds)
     },
 
-    async authorizeCreate(credential, input, storedBody) {
+    async authorizeCreate(credential, input, storedBody, requestId) {
       // A replay returns the stored Work Item, so it checks the request as sent: a template that was
       // disabled or changed since the first create does not change the answer.
       const { teamId, ...requestInput } = input
@@ -2009,6 +2009,7 @@ export function createCanonicalPublicWorkItemService(): PublicWorkItemService {
           teamId,
           storedBody.id,
           'Public Work Item creation replay',
+          requestId,
         )
       }
     },

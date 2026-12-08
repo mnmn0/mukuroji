@@ -331,6 +331,43 @@ test('removes the search document when a stored receipt replay returns an archiv
   expect(projected).toEqual([`deleted:team/core-team/issue/${created.id}`])
 })
 
+test('projects the newer state when the replayed Work Item is archived during the repair', async () => {
+  configureTemplates([])
+  const created = await createWorkItem({}, 'receipt-replay-race')
+  const teamIssues = getTestAppDependencies().workItems.teamIssues
+  const projected: string[] = []
+  let reads = 0
+  setTestAppDependencies({
+    workspaceSearch: new RecordingWorkspaceSearchClient(projected),
+    teamIssues: {
+      ...teamIssues,
+      async getTeamIssueDetail(workspaceId, teamId, issueId, options) {
+        reads += 1
+        const detail = await teamIssues.getTeamIssueDetail(workspaceId, teamId, issueId, options)
+        // The archive lands after the first read, so every later read sees it.
+        return reads === 1
+          ? detail
+          : {
+              ...detail,
+              issue: { ...detail.issue, revision: detail.issue.revision + 1, archivedAt: '2026-12-08T00:00:00.000Z' },
+            }
+      },
+    },
+  })
+
+  await runWithTestAppDependencies(() => createCanonicalPublicWorkItemService().authorizeCreate(
+    credential,
+    { teamId: 'core-team', title: 'Ship 1.2', assigneeUserId: 'demo@example.com' },
+    { id: created.id, teamId: 'core-team' },
+  ))
+
+  expect(projected).toEqual([
+    `team/core-team/issue/${created.id}`,
+    `deleted:team/core-team/issue/${created.id}`,
+  ])
+  expect(reads).toBe(3)
+})
+
 test('returns an already-created Work Item on retry after its template is disabled', async () => {
   const templates = [workItemTemplate()]
   const creates = configureTemplates(templates)

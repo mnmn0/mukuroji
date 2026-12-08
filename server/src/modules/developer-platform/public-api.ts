@@ -432,12 +432,14 @@ export interface PublicWorkItemService {
    * @param credential - Caller credential.
    * @param input - Create request as sent.
    * @param storedBody - Body of the stored response, on a receipt replay.
+   * @param requestId - Request ID of the replayed request, for logs.
    * @returns Nothing once the caller may still create the Work Item.
    */
   authorizeCreate(
     credential: AuthenticatedDeveloperCredential,
     input: CreatePublicWorkItemRequest,
     storedBody?: unknown,
+    requestId?: string,
   ): Promise<void>
   /** Current RBAC/configuration validation を通して Work Item を作成します。 */
   create(
@@ -2296,7 +2298,8 @@ export function createPublicApiRouter(dependencies: PublicApiDependencies) {
         body: await dependencies.workItems.create(credential, body, mutationContext),
       }),
       {
-        authorizeReplay: (storedBody) => dependencies.workItems.authorizeCreate(credential, body, storedBody),
+        authorizeReplay: (storedBody) =>
+          dependencies.workItems.authorizeCreate(credential, body, storedBody, c.get('requestId')),
       },
     )
   })

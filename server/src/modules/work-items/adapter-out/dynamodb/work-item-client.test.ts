@@ -4738,7 +4738,11 @@ test('DynamoDB idempotent create lookup returns the stored Work Item only for th
     existing.importRequestDigest,
   )
   expect(replay?.issue).toMatchObject({ id: existing.issueId, key: 'CT-12' })
-  expect(reads[0]).toMatchObject({ ConsistentRead: true })
+  expect(reads[0]).toMatchObject({
+    TableName: 'WorkItemsTable',
+    Key: { directoryTeamId: 'workspace-1#team#core-team', issueId: existing.issueId },
+    ConsistentRead: true,
+  })
   expect(await client.findIdempotentTeamIssueCreate(
     'workspace-1',
     'core-team',
@@ -4778,6 +4782,50 @@ test('DynamoDB idempotent create lookup keeps a throttling failure classifiable 
   ).catch((error: unknown) => error)
   expect(failure).toBeInstanceOf(ProjectDataError)
   expect(failure).toMatchObject({ status: 400, code: 'ProvisionedThroughputExceededException' })
+})
+
+test('DynamoDB Work Item creation reports a throttled transaction as throttling', async () => {
+  const documentClient = {
+    async send(command: { input: Record<string, unknown>; constructor: { name: string } }) {
+      if (command.constructor.name === 'QueryCommand') return { Items: [] }
+      if (command.constructor.name === 'TransactWriteCommand') {
+        const transactItems = command.input.TransactItems as Array<Record<string, unknown>>
+        const error = new Error('Transaction cancelled.')
+        error.name = 'TransactionCanceledException'
+        Object.assign(error, {
+          $metadata: { httpStatusCode: 400 },
+          CancellationReasons: transactItems.map((_, index) => ({ Code: index === 0 ? 'ThrottlingError' : 'None' })),
+        })
+        throw error
+      }
+      return {}
+    },
+  } as unknown as DynamoDBDocumentClient
+  const client = new DynamoDbTeamIssuesClient(
+    'WorkItemsTable',
+    'IssueEventsTable',
+    withWorkItemKeyCounter(documentClient),
+    {} as DynamoDBClient,
+    false,
+  )
+
+  const failure = await client.createTeamIssue(
+    'workspace-1',
+    'core-team',
+    {
+      title: 'Created while the table is throttled',
+      assigneeUserId: 'demo@example.com',
+      workflowSchemaVersion: 1,
+      workflowStatusId: 'todo',
+      statusCategory: 'unstarted',
+      customFieldValues: {},
+      schedule: createDueDateSchedule('2026-08-14'),
+      priority: 'high',
+    },
+    'demo@example.com',
+  ).catch((error: unknown) => error)
+  expect(failure).toBeInstanceOf(ProjectDataError)
+  expect(failure).toMatchObject({ status: 400, code: 'ThrottlingException' })
 })
 
 test('DynamoDB Work Item creation fences the assigned Project against a concurrent closure', async () => {

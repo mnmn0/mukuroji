@@ -1119,6 +1119,7 @@ async function acceptTriageEntryAsNewWorkItem(
         workItem.teamId,
         workItem.workItemId,
         'Triage acceptance replay',
+        request.auditContext.correlationId,
       )
     }
     return replay

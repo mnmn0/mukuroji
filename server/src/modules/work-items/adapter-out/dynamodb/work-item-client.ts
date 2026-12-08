@@ -5219,6 +5219,23 @@ function hasTransactionConditionalFailure(error: unknown) {
   return reasonCodes.includes('ConditionalCheckFailed')
 }
 
+/**
+ * Determines whether a cancelled transaction failed only because a participant was throttled.
+ *
+ * @param error - Error the DynamoDB client threw.
+ * @returns Whether every cancellation reason is `None` or `ThrottlingError` and one is throttling.
+ */
+function hasTransactionThrottlingCancellation(error: unknown) {
+  if (!isAwsNamedError(error, 'TransactionCanceledException') || !isRecord(error)) {
+    return false
+  }
+  const reasons = error.CancellationReasons
+  if (!Array.isArray(reasons)) return false
+  const reasonCodes = reasons.map((reason) => isRecord(reason) ? reason.Code : undefined)
+  return reasonCodes.every((code) => code === 'None' || code === 'ThrottlingError') &&
+    reasonCodes.includes('ThrottlingError')
+}
+
 function isTransactionConditionalFailureAt(error: unknown, index: number) {
   if (!hasTransactionConditionalFailure(error) || !isRecord(error)) {
     return false
@@ -5332,6 +5349,11 @@ async function sleep(ms: number) {
 }
 
 function toProjectDataError(error: unknown) {
+  // A transaction cancelled only because a participant was throttled is a temporary failure, the
+  // same as a throttled single request; conditional failures stay with their own handling.
+  if (hasTransactionThrottlingCancellation(error)) {
+    return new ProjectDataError(400, 'ThrottlingException', 'A DynamoDB transaction was throttled.')
+  }
   const awsError = error as {
     $metadata?: {
       httpStatusCode?: number

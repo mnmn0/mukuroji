@@ -84,12 +84,16 @@ export function useProjectPageCreation({ accessToken, onCreated }: UseProjectPag
     setIsCreating(true)
     setFailed(false)
     const uncertainKey = JSON.stringify([accountOf(accessToken), projectId])
-    const input: CreateDocumentInput = uncertainPageCreates.get(uncertainKey) ?? {
+    const earlier = uncertainPageCreates.get(uncertainKey)
+    const input: CreateDocumentInput = earlier ?? {
       blocks: [],
       kind: 'page',
       scope: { projectId, type: 'project' },
       title,
     }
+    // Kept from before it is sent, so a run started while this one is still waiting, such as after
+    // leaving the tab and changing the language, sends the same input under the same key.
+    uncertainPageCreates.set(uncertainKey, input)
     try {
       const created = await pageCreateRunnerFor(accessToken).run(
         `project-documents:create:${projectId}`,
@@ -99,7 +103,7 @@ export function useProjectPageCreation({ accessToken, onCreated }: UseProjectPag
         // Only a first attempt the API refused as a client error is known to have made nothing.
         // Once a create is in doubt, a later refusal does not settle it, so its input is kept.
         const refused = error instanceof DocumentsApiError && error.status >= 400 && error.status < 500
-        if (!refused) uncertainPageCreates.set(uncertainKey, input)
+        if (refused && !earlier) uncertainPageCreates.delete(uncertainKey)
         throw error
       })
       uncertainPageCreates.delete(uncertainKey)

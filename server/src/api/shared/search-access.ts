@@ -75,18 +75,24 @@ export async function projectWorkItemMutationSearchDocumentBestEffort(
   await projectWorkItemSearchDocumentBestEffort(workspaceId, issue, operation)
 }
 
+/** Reads of the replayed Work Item a repair makes at most before it gives up on settling. */
+const REPLAY_SEARCH_REPAIR_MAX_READS = 3
+
 /**
  * Restores the search document of a Work Item a replay returns without reaching the storage
  * adapter, such as a stored receipt or an already converted Request.
  *
  * The first send may have committed the Work Item and then failed to project it. The Work Item is
- * read as stored now, with its current relations, and an archived one stays out of search. Failures
- * only log, as for the first send.
+ * read strongly as stored now, with its current relations, and an archived one stays out of search.
+ * The search document carries no archive state, so an archive or restore that lands between the
+ * read and the write would leave it wrong; the Work Item is read again after the write, and a
+ * changed revision projects that state instead. Failures only log, as for the first send.
  *
  * @param workspaceId - Workspace that owns the Team.
  * @param teamId - Team that owns the Work Item.
  * @param workItemId - Work Item the replay returns.
  * @param operation - Operation name used in logs.
+ * @param correlationId - Correlation ID of the replayed request, for the failure log.
  * @returns Nothing; the projection is best-effort.
  */
 export async function repairReplayedWorkItemSearchDocumentBestEffort(
@@ -94,15 +100,55 @@ export async function repairReplayedWorkItemSearchDocumentBestEffort(
   teamId: string,
   workItemId: string,
   operation: string,
+  correlationId: string | undefined,
 ) {
   try {
-    const detail = await workItemDependencies.teamIssues.getTeamIssueDetail(workspaceId, teamId, workItemId, {
-      consistentIssueRead: true,
-      includeEvents: false,
-    })
-    await projectWorkItemMutationSearchDocumentBestEffort(workspaceId, detail.issue, operation)
+    let issue = await readReplayedWorkItem(workspaceId, teamId, workItemId)
+    for (let read = 1; read < REPLAY_SEARCH_REPAIR_MAX_READS; read += 1) {
+      await projectWorkItemMutationSearchDocumentBestEffort(workspaceId, issue, operation)
+      const current = await readReplayedWorkItem(workspaceId, teamId, workItemId)
+      if (current.revision === issue.revision && current.archivedAt === issue.archivedAt) return
+      issue = current
+    }
+    await projectWorkItemMutationSearchDocumentBestEffort(workspaceId, issue, operation)
   } catch (error) {
-    console.error(`Workspace search projection failed after ${operation}.`, error)
+    console.error(`Workspace search projection failed after ${operation}.`, {
+      correlationId,
+      ...describeSafeError(error),
+    })
+  }
+}
+
+/**
+ * Reads a replayed Work Item strongly, so one committed just before is seen.
+ *
+ * @param workspaceId - Workspace that owns the Team.
+ * @param teamId - Team that owns the Work Item.
+ * @param workItemId - Work Item the replay returns.
+ * @returns The Work Item as stored now.
+ */
+async function readReplayedWorkItem(workspaceId: string, teamId: string, workItemId: string) {
+  return (await workItemDependencies.teamIssues.getTeamIssueDetail(workspaceId, teamId, workItemId, {
+    consistentIssueRead: true,
+    includeEvents: false,
+  })).issue
+}
+
+/**
+ * Classifies a failure for a log without its message, which may carry stored values.
+ *
+ * @param error - Failure to classify.
+ * @returns The error name, code, and status when present.
+ */
+function describeSafeError(error: unknown) {
+  if (typeof error !== 'object' || error === null) return { errorName: typeof error }
+  const name = 'name' in error && typeof error.name === 'string' ? error.name : undefined
+  const code = 'code' in error && typeof error.code === 'string' ? error.code : undefined
+  const status = 'status' in error && typeof error.status === 'number' ? error.status : undefined
+  return {
+    ...(name ? { errorName: name } : {}),
+    ...(code ? { errorCode: code } : {}),
+    ...(status === undefined ? {} : { errorStatus: status }),
   }
 }
 

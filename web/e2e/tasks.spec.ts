@@ -448,6 +448,29 @@ async function mockLostDocumentCreate(page: Page, loss: 'lost' | 'unreadable'): 
     title: '無題のページ',
     scope: { type: 'project', projectId: 'refero' },
   }
+  // The editor's own reads of the stored page, so it opens as it would against the server.
+  const documentPath = '/api/documents/doc-created-1'
+  await page.route((url) => url.pathname === `${documentPath}/versions`, (route) => route.fulfill({ json: { versions: [] } }))
+  await page.route((url) => url.pathname === `${documentPath}/comments`, (route) => route.fulfill({ json: { comments: [] } }))
+  await page.route((url) => url.pathname === `${documentPath}/shares`, (route) =>
+    route.fulfill({ json: { memberShares: [], publicShares: [] } }))
+  await page.route((url) => url.pathname.startsWith(`${documentPath}/presence`), (route) =>
+    route.fulfill({ json: { presences: [] } }))
+  await page.route((url) => url.pathname === `${documentPath}/recent`, (route) => route.fulfill({ status: 204 }))
+  await page.route((url) => url.pathname === `${documentPath}/realtime/tickets`, (route) =>
+    route.fulfill({ status: 503, json: { code: 'RealtimeUnavailable', message: 'Unavailable.' } }))
+  await page.route((url) => url.pathname === '/api/documents/recent', (route) => route.fulfill({ json: { documents: [] } }))
+  await page.route(
+    (url) => url.pathname === '/api/documents' && !url.searchParams.has('projectId'),
+    async (route) => {
+      if (route.request().method() !== 'GET') {
+        await route.fallback()
+        return
+      }
+      const archived = new URL(route.request().url()).searchParams.get('archived') === 'true'
+      await route.fulfill({ json: { nodes: creates.stored > 0 && !archived ? [storedPage] : [] } })
+    },
+  )
   await page.route(/.*\/api\/documents\/doc-created-1$/, async (route) => {
     if (creates.stored === 0) {
       await route.fulfill({ status: 404, json: { code: 'DocumentNotFound' } })
@@ -4304,6 +4327,11 @@ test.describe('authenticated task page', () => {
         await route.fulfill({ status: 400, json: { code: 'InvalidDocumentOperation' } })
         return
       }
+      // Like the server, a link based on any other revision than the stored one is refused.
+      if (input.baseRevision !== storedNotes.revision) {
+        await route.fulfill({ status: 409, json: { code: 'DocumentRevisionAhead' } })
+        return
+      }
       linkedWorkItemIds.push(operation.relation.target.kind === 'work-item' ? operation.relation.target.workItemId : undefined)
       storedNotes = {
         ...storedNotes,
@@ -4319,6 +4347,8 @@ test.describe('authenticated task page', () => {
         },
       })
     })
+    // The notes change after the tab read them, so the link must read their revision again.
+    storedNotes = { ...storedNotes, revision: storedNotes.revision + 1 }
     await pending.getByTestId('project-documents-make-work-item').click()
     const dialog = page.getByRole('dialog')
     await expect(dialog).toBeVisible()
@@ -4451,19 +4481,20 @@ test.describe('authenticated task page', () => {
     await expect(candidates.getByTestId('project-decision-candidate')).toHaveCount(1)
     await expect(log).toContainText('別の決定')
 
-    // Saved with the candidate's URL as a source, the candidate drops out.
-    await log.getByTestId('project-decision-log-add').click()
-    await log.getByLabel('決定の要約').fill('リリースは 7 月 1 日')
-    await log.getByLabel('決めた内容').fill('Slack で決まった')
-    await log.getByRole('button', { name: '出典を追加' }).click()
-    await log.getByLabel('URL', { exact: true }).fill('https://acme.slack.com/archives/C1/p1')
-    await log.getByRole('button', { name: '保存', exact: true }).click()
+    // Recorded from the candidate, the decision carries its URL as a source, and the candidate
+    // drops out.
+    await candidates.getByRole('button', { name: '確かめて記録' }).click()
+    const recordDialog = page.getByRole('dialog')
+    await expect(recordDialog.getByLabel('URL', { exact: true })).toHaveValue('https://acme.slack.com/archives/C1/p1')
+    await expect(recordDialog.getByLabel('決定の要約')).toHaveValue('リリースは 7 月 1 日に決定しました')
+    await recordDialog.getByRole('button', { name: '保存', exact: true }).click()
     await expect.poll(() => saves).toBe(2)
+    expect(savedSourceUrls).toEqual(['https://acme.slack.com/archives/C1/p1'])
     await expect(candidates.getByTestId('project-decision-candidate')).toHaveCount(0)
-    await expect(log).toContainText('リリースは 7 月 1 日')
+    await expect(log).toContainText('リリースは 7 月 1 日に決定しました')
     // Read again, the saved decision is still in the log.
     await page.reload()
-    await expect(page.getByTestId('project-decision-log')).toContainText('リリースは 7 月 1 日')
+    await expect(page.getByTestId('project-decision-log')).toContainText('リリースは 7 月 1 日に決定しました')
   })
 
   test('Issue #871: ページ作成の応答が失われても、タブを離れて戻ったとき同じ key で送り直し、作られたページを開く', async ({ page }) => {
@@ -4474,8 +4505,15 @@ test.describe('authenticated task page', () => {
     await expect(page.getByText('ページを作成できませんでした。')).toBeVisible()
     await page.getByTestId('project-tab-records').click()
     await page.getByTestId('project-tab-documents').click()
+    const opened = page.waitForResponse((response) =>
+      new URL(response.url()).pathname.endsWith('/api/documents/doc-created-1') && response.status() === 200)
     await page.getByRole('button', { name: 'ページを作成' }).click()
     await expect(page).toHaveURL(/\/documents\/doc-created-1/)
+    // The stored page is read and shown, not an error.
+    const openedBody: { document?: { id?: unknown } } = await (await opened).json()
+    expect(openedBody.document?.id).toBe('doc-created-1')
+    await expect(page.getByTestId('document-editor')).toBeVisible()
+    await expect(page.getByRole('heading', { name: 'ドキュメントを開けませんでした' })).toHaveCount(0)
     expect(creates.keys).toHaveLength(2)
     expect(creates.keys[0]).toEqual(expect.stringMatching(/\S/))
     expect(creates.keys[1]).toBe(creates.keys[0])
@@ -4491,8 +4529,15 @@ test.describe('authenticated task page', () => {
     await expect(page.getByText('ページを作成できませんでした。')).toBeVisible()
     await page.getByTestId('project-tab-records').click()
     await page.getByTestId('project-tab-documents').click()
+    const opened = page.waitForResponse((response) =>
+      new URL(response.url()).pathname.endsWith('/api/documents/doc-created-1') && response.status() === 200)
     await page.getByRole('button', { name: 'ページを作成' }).click()
     await expect(page).toHaveURL(/\/documents\/doc-created-1/)
+    // The stored page is read and shown, not an error.
+    const openedBody: { document?: { id?: unknown } } = await (await opened).json()
+    expect(openedBody.document?.id).toBe('doc-created-1')
+    await expect(page.getByTestId('document-editor')).toBeVisible()
+    await expect(page.getByRole('heading', { name: 'ドキュメントを開けませんでした' })).toHaveCount(0)
     expect(creates.keys).toHaveLength(2)
     expect(creates.keys[0]).toEqual(expect.stringMatching(/\S/))
     expect(creates.keys[1]).toBe(creates.keys[0])
@@ -4535,6 +4580,42 @@ test.describe('authenticated task page', () => {
     expect(creates[0]?.title).toBe('無題のページ')
   })
 
+  test('Issue #871: ページ作成の応答を待つ間に言語を変えて送り直しても、最初の内容と同じ key のまま', async ({ page }) => {
+    const creates: { key: string | null, title: unknown }[] = []
+    let releaseFirst: (() => void) | undefined
+    await page.route(/.*\/api\/documents$/, async (route) => {
+      if (route.request().method() !== 'POST') {
+        await route.fallback()
+        return
+      }
+      const body: unknown = route.request().postDataJSON()
+      creates.push({
+        key: await route.request().headerValue('idempotency-key'),
+        title: typeof body === 'object' && body !== null && 'title' in body ? body.title : undefined,
+      })
+      // The first response is held until the language was changed and the create started again.
+      if (creates.length === 1) await new Promise<void>((resolve) => { releaseFirst = resolve })
+      await route.fulfill({ status: 503, json: { code: 'Unavailable', message: 'Unavailable.' } })
+    })
+
+    await page.goto('/projects/refero/documents?teamId=core-team')
+    await page.getByRole('button', { name: 'ページを作成' }).click()
+    await expect.poll(() => creates.length).toBe(1)
+    await page.getByRole('button', { name: '設定' }).click()
+    await page.locator('select').filter({ has: page.locator('option[value="en"]') }).first().selectOption('en')
+    await page.goBack()
+    await expect(page).toHaveURL(/\/projects\/refero\/documents/)
+    await page.getByRole('button', { name: 'Create page' }).click()
+    releaseFirst?.()
+    await expect(page.getByText('The page could not be created.')).toBeVisible()
+    await page.getByRole('button', { name: 'Create page' }).click()
+    await expect.poll(() => creates.length).toBeGreaterThanOrEqual(2)
+    await expect(page.getByText('The page could not be created.')).toBeVisible()
+    expect(creates[0]?.key).toEqual(expect.stringMatching(/\S/))
+    expect(creates[0]?.title).toBe('無題のページ')
+    for (const create of creates) expect(create).toEqual(creates[0])
+  })
+
   test('Issue #871: ページを作ってタブに戻ると、作ったページが一覧に出る', async ({ page }) => {
     // Like the server, each page keeps the scope its create named, and a Project's list holds only
     // the pages of that Project.
@@ -4554,7 +4635,10 @@ test.describe('authenticated task page', () => {
         await route.fulfill({
           json: {
             nodes: created
-              .filter(({ scope }) => JSON.stringify(scope) === JSON.stringify({ type: 'project', projectId }))
+              .filter(({ scope }) =>
+                typeof scope === 'object' && scope !== null &&
+                'type' in scope && scope.type === 'project' &&
+                'projectId' in scope && scope.projectId === projectId)
               .map((node) => ({ ...documentRecordFixture, ...node })),
           },
         })
@@ -4624,6 +4708,9 @@ test.describe('authenticated task page', () => {
     await dismissA.click()
     await dismissB.click()
     await expect.poll(() => releases.size).toBe(2)
+    // While both are being sent, neither can be pressed again.
+    await expect(dismissA).toBeDisabled()
+    await expect(dismissB).toBeDisabled()
     releases.get('cand-b')?.()
     await expect(rows.filter({ hasText: '候補 B' })).toHaveCount(0)
     await expect(dismissA).toBeDisabled()
@@ -4658,11 +4745,11 @@ test.describe('authenticated task page', () => {
 
     await page.goto('/projects/refero/documents?teamId=core-team')
     const partial = page.getByTestId('project-documents-action-items-partial')
-    await expect(partial).toContainText('1 件')
+    await expect(partial.locator('p')).toHaveText('読めなかった・読まなかったページが 1 件あり、その宿題は出ていません。')
     await expect(page.getByTestId('project-documents-action-items-unscanned')).toBeVisible()
     await page.getByRole('button', { name: 'さらに読み込む' }).click()
     await expect(page.getByTestId('project-documents-action-items-unscanned')).toHaveCount(0)
-    await expect(partial).toContainText('2 件')
+    await expect(partial.locator('p')).toHaveText('読めなかった・読まなかったページが 2 件あり、その宿題は出ていません。')
   })
 
   test('Issue #871: Work Item 作成が読めない応答を返しても、同じ内容と key で送り直す', async ({ page }) => {
@@ -4692,6 +4779,11 @@ test.describe('authenticated task page', () => {
         await route.fulfill({ status: 400, json: { code: 'InvalidDocumentOperation' } })
         return
       }
+      // Like the server, a link based on any other revision than the stored one is refused.
+      if (input.baseRevision !== storedNotes.revision) {
+        await route.fulfill({ status: 409, json: { code: 'DocumentRevisionAhead' } })
+        return
+      }
       linkedWorkItemIds.push(operation.relation.target.kind === 'work-item' ? operation.relation.target.workItemId : undefined)
       storedNotes = {
         ...storedNotes,
@@ -4710,6 +4802,9 @@ test.describe('authenticated task page', () => {
 
     await page.goto('/projects/refero/documents?teamId=core-team')
     const pending = page.getByTestId('project-documents-pending')
+    await expect(pending.getByTestId('project-documents-make-work-item')).toBeVisible()
+    // The notes change after the tab read them, so the link must read their revision again.
+    storedNotes = { ...storedNotes, revision: storedNotes.revision + 1 }
     await pending.getByTestId('project-documents-make-work-item').click()
     const dialog = page.getByRole('dialog')
     await dialog.getByRole('button', { name: '作成', exact: true }).click()

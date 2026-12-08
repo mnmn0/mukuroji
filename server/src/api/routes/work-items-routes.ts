@@ -3952,6 +3952,7 @@ export function registerWorkItemsRoutes(routeApp: Hono): void {
           submission.workItem.teamId,
           submission.workItem.workItemId,
           'Request conversion replay',
+          c.req.header('X-Correlation-Id'),
         )
         return c.json(submission)
       }
