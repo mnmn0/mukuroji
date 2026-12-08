@@ -72,6 +72,7 @@ import type { ProjectScheduleBaselineStore, TeamIssuesClient, WorkItemWebLinkSto
 import type { TeamPortfolioSnapshotStore } from '../../modules/portfolio-dashboard'
 import type { ProjectRaidLogStore } from '../../modules/project-raid-log'
 import type { ProjectDecisionLogStore } from '../../modules/project-decision-log'
+import type { ProjectRetrospectiveStore } from '../../modules/project-retrospective'
 import type { ProjectWeeklyReportFormStore } from '../../modules/project-weekly-report-forms'
 import type { ProjectExpenseStore } from '../../modules/project-budget'
 import type { CalendarFeedStore } from '../../modules/calendar-feeds'
@@ -242,6 +243,8 @@ export interface WorkItemDependencies {
   projectRaidLogs: ProjectRaidLogStore
   /** Provides each Project's decision log (ADR 0114). */
   projectDecisionLogs: ProjectDecisionLogStore
+  /** Provides each Project's retrospective, read later as a precedent (ADR 0130). */
+  projectRetrospectives: ProjectRetrospectiveStore
   /** Provides each Project's expenses other than people's time (ADR 0104). */
   projectExpenses: ProjectExpenseStore
   /** Provides members' signed calendar feeds and their token lookup rows. */
