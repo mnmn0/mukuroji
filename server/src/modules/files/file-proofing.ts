@@ -564,6 +564,17 @@ type StoredFileApprovalIndexItem = {
   expiresAt?: number
 }
 
+/** Pointer rows read per Query when the newest Document approvals are looked up. */
+const DOCUMENT_APPROVAL_POINTER_PAGE_SIZE = 100
+
+/** Limits a Document approval read to the newest approvals of some versions. */
+export type DocumentApprovalReadBounds = {
+  /** Versions whose approvals are wanted. */
+  versionIds: readonly string[]
+  /** Approvals kept; one more is read to show that older ones exist. */
+  limit: number
+}
+
 /** Document ID から approval を列挙する逆引き pointer row です。 */
 type StoredDocumentApprovalIndexItem = {
   /** `WORKSPACE#<workspaceId>#DOCUMENT#<documentId>` 形式の partition key です。 */
@@ -925,12 +936,16 @@ export interface FileProofingClient {
    * @param workspaceId - Workspace that owns the Document.
    * @param documentId - Document whose version approvals are listed.
    * @param actor - Viewer used for capabilities and guest filtering.
-   * @returns Approval requests for the Document's versions.
+   * @param bounds - Limits the read to the newest approvals of some versions; omitted, every
+   *   approval of the Document is read.
+   * @returns Approval requests for the Document's versions. With `bounds`, at most `limit + 1`
+   *   newest matching approvals, so a result longer than `limit` shows that older ones stayed unread.
    */
   listDocumentApprovals(
     workspaceId: string,
     documentId: string,
     actor: FileProofingActor,
+    bounds?: DocumentApprovalReadBounds,
   ): Promise<ApprovalRequest[]>
   /**
    * Reads pending Work Item approvals that carry a completion transition.
@@ -2435,18 +2450,23 @@ export class DynamoDbFileProofingClient implements FileProofingClient {
    * @param workspaceId - Workspace that owns the Document.
    * @param documentId - Document whose version approvals are listed.
    * @param actor - Viewer used for capabilities and guest filtering.
-   * @returns Approval requests for the Document's versions.
+   * @param bounds - Limits the read to the newest approvals of some versions.
+   * @returns Approval requests for the Document's versions, newest first.
    */
   async listDocumentApprovals(
     workspaceId: string,
     documentId: string,
     actor: FileProofingActor,
+    bounds?: DocumentApprovalReadBounds,
   ): Promise<ApprovalRequest[]> {
     if (actor.guest) return []
     await this.ensureReady()
-    const pointers = (await this.queryScope(createDocumentApprovalScopeKey(workspaceId, documentId), 'APPROVAL#'))
-      .filter(isStoredDocumentApprovalIndexItem)
-      .filter((pointer) => pointer.documentId === documentId)
+    const scopeKey = createDocumentApprovalScopeKey(workspaceId, documentId)
+    const pointers = bounds === undefined
+      ? (await this.queryScope(scopeKey, 'APPROVAL#'))
+          .filter(isStoredDocumentApprovalIndexItem)
+          .filter((pointer) => pointer.documentId === documentId)
+      : await this.queryNewestDocumentApprovalPointers(scopeKey, documentId, bounds)
     const approvals = await this.batchGetApprovalItems(pointers)
     return [...approvals.values()]
       .filter((approval) => readDocumentApprovalSubject(approval)?.documentId === documentId)
@@ -3205,6 +3225,45 @@ export class DynamoDbFileProofingClient implements FileProofingClient {
   /** Compact reviewer pointers が参照する main approval rows を batch read します。 */
   private async batchGetReviewerApprovalItems(items: readonly StoredReviewerApprovalItem[]) {
     return this.batchGetApprovalItems(items)
+  }
+
+  /**
+   * Reads the newest Document approval pointers of the given versions, newest first, and stops as
+   * soon as one pointer past the limit is found, so the approval rows read later stay bounded.
+   *
+   * @param scopeKey - Document approval index partition.
+   * @param documentId - Document whose pointers are read.
+   * @param bounds - Versions whose approvals are wanted and how many of them to keep.
+   * @returns At most `limit + 1` matching pointers, newest first.
+   */
+  private async queryNewestDocumentApprovalPointers(
+    scopeKey: string,
+    documentId: string,
+    bounds: DocumentApprovalReadBounds,
+  ) {
+    const versionIds = new Set(bounds.versionIds)
+    const pointers: StoredDocumentApprovalIndexItem[] = []
+    if (versionIds.size === 0) return pointers
+    let exclusiveStartKey: QueryCommandInput['ExclusiveStartKey']
+    do {
+      const response = await this.documentClient.send(new QueryCommand({
+        TableName: this.tableName,
+        KeyConditionExpression: 'scopeKey = :scopeKey AND begins_with(recordKey, :recordPrefix)',
+        ConsistentRead: true,
+        ScanIndexForward: false,
+        Limit: DOCUMENT_APPROVAL_POINTER_PAGE_SIZE,
+        ExpressionAttributeValues: { ':scopeKey': scopeKey, ':recordPrefix': 'APPROVAL#' },
+        ...(exclusiveStartKey ? { ExclusiveStartKey: exclusiveStartKey } : {}),
+      }))
+      for (const item of response.Items ?? []) {
+        if (!isStoredDocumentApprovalIndexItem(item) || item.documentId !== documentId) continue
+        if (typeof item.versionId !== 'string' || !versionIds.has(item.versionId)) continue
+        pointers.push(item)
+        if (pointers.length > bounds.limit) return pointers
+      }
+      exclusiveStartKey = response.LastEvaluatedKey
+    } while (exclusiveStartKey)
+    return pointers
   }
 
   /**

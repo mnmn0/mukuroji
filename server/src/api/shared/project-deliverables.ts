@@ -65,6 +65,12 @@ const DELIVERABLE_PULL_REQUEST_REPORT_PAGE_SIZE = 100
  */
 const DELIVERABLE_DOCUMENT_APPROVAL_WORK_ITEM_LIMIT = 20
 
+/**
+ * Newest approvals of a Document's pinned versions read for one page. A version whose state these
+ * do not decide stays unconfirmed instead of being decided by an older approval.
+ */
+const DELIVERABLE_DOCUMENT_APPROVAL_READ_LIMIT = 20
+
 /** Validated query of one Project deliverables page. */
 export type ProjectDeliverableQuery = {
   /** Work Items read for the page. */
@@ -162,8 +168,7 @@ export async function listProjectDeliverables(
     issue.assignedProjectId === projectId &&
     issue.archivedAt === undefined &&
     canAccessAssignedProject(principal, context, issue.assignedProjectId, 'viewer')
-  const readsWorkItems = canReadWorkItems &&
-    (includesDeliverableKind(query.kind, 'file') || includesDeliverableKind(query.kind, 'pull-request'))
+  const readsWorkItems = canReadWorkItems && (includesDeliverableKind(query.kind, 'file') || canListPullRequests(query))
   const projectFiles = query.cursor || !includesDeliverableKind(query.kind, 'file')
     ? []
     : (await workItemDependencies.fileProofing.listDeliverables(scope, actor))
@@ -216,7 +221,9 @@ export async function listProjectDeliverables(
     ], query),
     ...(page.nextCursor ? { nextCursor: page.nextCursor } : {}),
     ...(pinnedVersions.truncated ? { pinnedVersionsTruncated: true as const } : {}),
-    ...(approvalWorkItems?.isExhausted() ? { pinnedVersionApprovalsTruncated: true as const } : {}),
+    ...(approvalWorkItems?.isExhausted() || documentVersions.some((candidate) => candidate.approvalUnconfirmed)
+      ? { pinnedVersionApprovalsTruncated: true as const }
+      : {}),
     ...(workItemDeliverables.some((deliverables) => deliverables.pullRequestsTruncated)
       ? { pullRequestsTruncated: true as const }
       : {}),
@@ -261,7 +268,7 @@ async function readWorkItemDeliverables(
         },
       )).map((summary) => toFileDeliverable(summary, owner))
     : []
-  const pullRequests = includesDeliverableKind(query.kind, 'pull-request')
+  const pullRequests = canListPullRequests(query)
     ? await readWorkItemPullRequestDeliverables(principal.directoryId, issue, owner)
     : { rows: [], truncated: false }
   return {
@@ -317,6 +324,7 @@ async function readWorkItemPullRequestDeliverables(
     issue.id,
     undefined,
     DELIVERABLE_PULL_REQUEST_REPORT_PAGE_SIZE,
+    { singleQuery: true },
   )
   const reported = new Map<string, {
     /** Pull request the reported URL points at. */
@@ -390,6 +398,8 @@ type PinnedDocumentVersionCandidate = {
   row: ProjectDocumentVersionDeliverable
   /** Work Item of the approval that decided the state, when the principal may read it. */
   approvalWorkItem?: TeamIssueResponseItem
+  /** Whether a read bound left the approval that decides the state unconfirmed. */
+  approvalUnconfirmed?: true
 }
 
 /** The Project's pinned version rows and whether a read bound left some of them out. */
@@ -433,11 +443,19 @@ async function readPinnedDocumentVersionDeliverables(
     async (document) => {
       const pinned = await readPinnedVersions(principal.directoryId, owner.projectId, document.id, access)
       if (pinned.versions.length === 0) return { rows: [], truncated: pinned.truncated === true }
-      const approvals = await workItemDependencies.fileProofing.listDocumentApprovals(
-        principal.directoryId,
-        document.id,
-        actor,
-      )
+      // Without Work Item access no approval is shown, so the approval store is not read at all.
+      const approvals = readApprovalWorkItem === undefined
+        ? []
+        : await workItemDependencies.fileProofing.listDocumentApprovals(
+            principal.directoryId,
+            document.id,
+            actor,
+            {
+              versionIds: pinned.versions.map((version) => version.id),
+              limit: DELIVERABLE_DOCUMENT_APPROVAL_READ_LIMIT,
+            },
+          )
+      const approvalsTruncated = approvals.length > DELIVERABLE_DOCUMENT_APPROVAL_READ_LIMIT
       return {
         rows: await mapInOrderWithConcurrency(
           pinned.versions,
@@ -446,7 +464,7 @@ async function readPinnedDocumentVersionDeliverables(
             owner,
             document.title,
             version,
-            approvals,
+            { approvals: approvals.slice(0, DELIVERABLE_DOCUMENT_APPROVAL_READ_LIMIT), truncated: approvalsTruncated },
             readApprovalWorkItem,
           ),
         ),
@@ -531,6 +549,8 @@ async function readProjectDocuments(
       scope: { type: 'project', projectId },
       limit: PROJECT_DELIVERABLE_DOCUMENT_LIMIT,
       ...(cursor ? { cursor } : {}),
+    }).catch((error: unknown) => {
+      throw toDeliverableDocumentsError(error)
     })
     for (const node of tree.nodes) {
       if (node.kind === 'folder' || node.archivedAt !== undefined) continue
@@ -577,8 +597,25 @@ async function readPinnedVersions(
     if (error instanceof DocumentError && (error.status === 403 || error.status === 404)) {
       return { versions: [] }
     }
-    throw error
+    throw toDeliverableDocumentsError(error)
   }
+}
+
+/**
+ * Turns a Documents store failure into the error the files route reports, so a throttled or broken
+ * Document read answers with a stable code instead of a generic failure.
+ *
+ * @param error - Error thrown by a Documents read.
+ * @returns A {@link FileProofingError} for a Documents failure, or the error unchanged.
+ */
+function toDeliverableDocumentsError(error: unknown): unknown {
+  if (!(error instanceof DocumentError)) return error
+  return new FileProofingError(
+    error.status === 503 ? 503 : 502,
+    'DeliverableDocumentsUnavailable',
+    'The Project Documents could not be read. Try again.',
+    { cause: error },
+  )
 }
 
 /**
@@ -587,7 +624,8 @@ async function readPinnedVersions(
  * @param owner - Project the Document is scoped to.
  * @param title - Document title.
  * @param version - Pinned version.
- * @param approvals - Approvals of the Document's versions, newest first.
+ * @param approvals - Newest approvals of the Document's pinned versions, newest first, and whether
+ *   older ones stayed unread.
  * @param readApprovalWorkItem - Authorizes the Work Item of one approval, if approvals are shown.
  * @returns The row and the approval's Work Item.
  */
@@ -595,7 +633,12 @@ async function toPinnedDocumentVersionCandidate(
   owner: ProjectDeliverableOwner & { kind: 'project' },
   title: string,
   version: DocumentVersion,
-  approvals: readonly ApprovalRequest[],
+  approvals: {
+    /** Approvals read, newest first. */
+    approvals: readonly ApprovalRequest[]
+    /** Whether older approvals stayed unread. */
+    truncated: boolean
+  },
   readApprovalWorkItem: ((approval: ApprovalRequest) => Promise<ApprovalWorkItemRead>) | undefined,
 ): Promise<PinnedDocumentVersionCandidate> {
   const pinnedAt = version.pinnedAt ?? version.createdAt
@@ -612,13 +655,13 @@ async function toPinnedDocumentVersionCandidate(
     approvalState: 'none',
   } satisfies ProjectDocumentVersionDeliverable
   if (readApprovalWorkItem === undefined) return { row }
-  for (const approval of approvals) {
+  for (const approval of approvals.approvals) {
     if (approval.subjectType !== 'document-version' || approval.versionId !== version.id) continue
     const issue = await readApprovalWorkItem(approval)
     if (issue === 'hidden') continue
     // The budget left this approval unread, so an older approval cannot stand in for it: the state
     // stays unconfirmed and the page reports that the approval states are incomplete.
-    if (issue === 'unread') return { row }
+    if (issue === 'unread') return { row, approvalUnconfirmed: true }
     const approvalState = toDeliverableApprovalState(approval.status)
     return {
       row: {
@@ -629,7 +672,8 @@ async function toPinnedDocumentVersionCandidate(
       approvalWorkItem: issue,
     }
   }
-  return { row }
+  // Older approvals stayed unread, so the version may still carry one: its state is unconfirmed.
+  return approvals.truncated ? { row, approvalUnconfirmed: true } : { row }
 }
 
 /**
@@ -765,6 +809,19 @@ function filterAndSortDeliverables(deliverables: readonly ProjectDeliverable[], 
   return deliverables
     .filter((deliverable) => matchesProjectDeliverableQuery(deliverable, query))
     .sort((left, right) => right.updatedAt.localeCompare(left.updatedAt))
+}
+
+/**
+ * Checks whether a pull request row can pass the page's filters, so the run reports are read only
+ * when a pull request can be returned.
+ *
+ * @param query - Page query with the filters.
+ * @returns Whether pull requests are read for the page.
+ */
+function canListPullRequests(query: Pick<ProjectDeliverableQuery, 'approval' | 'kind' | 'unresolvedOnly'>) {
+  return includesDeliverableKind(query.kind, 'pull-request') &&
+    !query.unresolvedOnly &&
+    (query.approval === 'all' || query.approval === 'unapproved')
 }
 
 /**

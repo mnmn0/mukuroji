@@ -105,6 +105,10 @@ class MemoryDocumentClient {
       const startIndex = exclusiveKey
         ? matchingItems.findIndex((item) => createMemoryKey(item) === createMemoryKey(exclusiveKey)) + 1
         : 0
+      // A newest-first Query reads the sort keys in descending order, like DynamoDB.
+      if (input.ScanIndexForward === false) {
+        matchingItems.sort((left, right) => String(right.recordKey).localeCompare(String(left.recordKey)))
+      }
       const pageSize = this.queryPageSize ?? input.Limit ?? matchingItems.length
       const items = matchingItems.slice(startIndex, startIndex + pageSize)
       const hasMore = startIndex + items.length < matchingItems.length
@@ -645,6 +649,19 @@ describe('file proofing domain', () => {
       expect.objectContaining({ id: approval.id, status: 'approved', subjectType: 'document-version' }),
     ])
     expect(await client.listDocumentApprovals(scope.workspaceId, 'doc-other', manager)).toEqual([])
+    // A bounded read keeps the newest approvals of the named versions, one past the limit.
+    expect((await client.listDocumentApprovals(
+      scope.workspaceId,
+      'doc-1',
+      manager,
+      { versionIds: ['doc-1:3'], limit: 0 },
+    )).map(({ id }) => id)).toEqual([approval.id])
+    expect(await client.listDocumentApprovals(
+      scope.workspaceId,
+      'doc-1',
+      manager,
+      { versionIds: ['doc-1:2'], limit: 20 },
+    )).toEqual([])
     expect(await client.listDocumentApprovals(
       scope.workspaceId,
       'doc-1',

@@ -87,7 +87,10 @@ Request は最大 20 人の active Workspace reviewer と期限を必須にし�
 GET /api/teams/{teamId}/projects/{projectId}/deliverables?approval=all|unapproved|pending|approved&kind=all|file|document-version|pull-request&unresolvedOnly=true&limit=50&cursor=<opaque>
 ```
 
-Project の成果物を 1 つの一覧で返す。行は `kind` の discriminated union で、どの行も添付先（Project または Work Item の key・タイトル）、更新日、Work Item に節目があればその `milestoneId` を持つ。
+Project の成果物を 1 つの一覧で返す。行は `kind` の discriminated union で、どの行も添付先 `owner`、更新日、Work Item に節目があればその `milestoneId` を持つ。`owner` は種別で持つ項目が違う。
+
+- `owner.kind: 'project'`: `teamId` と `projectId` だけを持つ。Project に直接添付した file と、固定した版（Document の scope である Project）がこれになる。key とタイトルは持たない。
+- `owner.kind: 'work-item'`: `teamId`、`issueId`、Work Item の `title` を持ち、表示用の `key` は付いていれば持つ（任意）。
 
 - `kind: 'file'`: Project に直接添付した file と、Project の Work Item（comment 添付を含む）の file。最新 version と scan 状態、現在 version の承認状態（取り消されていない最新の file-version approval。なければ `none`）、現在 version の未解決 annotation 件数を持つ。
 - `kind: 'document-version'`: Project の Document で固定した版。Document ID とタイトル、version ID と revision、版の名前、固定した時刻、その版の承認状態を持つ。
@@ -100,12 +103,15 @@ Project の成果物を 1 つの一覧で返す。行は `kind` の discriminate
 - 1 page は Project の Work Item 一覧（`assignedProjectId` index）の順に `limit`（既定 50、最大 100）件の Work Item を読む。`nextCursor` は Work Item 一覧の opaque cursor をそのまま使う。page 内は更新日の新しい順に並べる。
 - 読む Work Item は、URL の Team が所有し、現在の `assignedProjectId` が URL の Project で、archive されておらず、呼び出し元が Project を閲覧できるものに限る。index は結果整合のため、候補の canonical Work Item を strongly consistent read で読み直し、その現在の割り当て・archive・閲覧権限で判定してから添付を読む。file row に保存された作成時の Project ではなく Work Item の現在の割り当てで判定するため、別 Project へ移した Work Item の添付は出ない。Enterprise role で Project の `work-items.read` を持たない人には Work Item を読まず、Project 自体の file と、読める固定した版だけを返す。Guest には `guestAccess` の file だけを返す。
 - Work Item ごとの partition は `FILE#` を先に Query し、表示できる file がある partition だけ `APPROVAL#` と `ANNOTATION#` を Query する。同時に読む Work Item は 8 件までにする。
-- pull request は Work Item ごとに agent run report を 1 回 Query（新しい 100 件）し、重複を除いた先頭 5 件の URL だけを対象にする。状態は保存済みの verification を GetItem で読むだけで、provider へは問い合わせない。保存がない URL は `unverified` の `unavailable`、allowlist 外の repository は `repository-not-allowed` として返す。
+- pull request は、`approval` が `all` か `unapproved` で、`unresolvedOnly` を指定していないときだけ読む（ほかの絞り込みでは pull request の行が残らないため、report を読まない）。Work Item ごとに agent run report を 1 回だけ Query（新しい 100 件。1 MB で止まった場合もそれ以上 Query しない）し、重複を除いた先頭 5 件の URL だけを対象にする。状態は保存済みの verification を GetItem で読むだけで、provider へは問い合わせない。保存がない URL は `unverified` の `unavailable`、allowlist 外の repository は `repository-not-allowed` として返す。
   読んだ report に 6 件目の別の URL があるか、読んでいない古い report が残る Work Item があれば、その page に `pullRequestsTruncated: true` を付ける。
-- 固定した版は 1 page 目だけで読む。Document 一覧は Workspace 全体の `DOCUMENT#` partition を読んでから scope と ACL で絞るため、Project の Document が最大 50 件そろうか一覧が終わるまで `nextCursor` を追い、読む page は最大 10 page にする。folder と archive 済みを除き、Document ごとに `VERSION#<documentId>#` を最大 4 page Query して `version.pinnedAt` のある版を最大 20 件取る。固定した版がある Document だけ approval を Query する。403 / 404 はその Document の行なしとして扱う。
+- 固定した版は 1 page 目だけで読む。Document 一覧は Workspace 全体の `DOCUMENT#` partition を読んでから scope と ACL で絞るため、Project の Document が最大 50 件そろうか一覧が終わるまで `nextCursor` を追い、読む page は最大 10 page にする。folder と archive 済みを除き、Document ごとに `VERSION#<documentId>#` を最大 4 page Query して `version.pinnedAt` のある版を最大 20 件取る。固定した版がある Document だけ approval を Query する。403 / 404 はその Document の行なしとして扱う。Documents の保存先が一時的に読めないときは、page 全体を `503`（`DeliverableDocumentsUnavailable`）、壊れた保存データなどそれ以外の Documents の失敗は `502`（同じ code）で返す。
 - Document の可視性は Documents の ACL と、Document の scope で再評価した Documents permission で判定する。この endpoint は `files.read` で認可するため、Enterprise の principal には Workspace search と同じ `resolveEnterpriseDocumentScopeAccess` を通し、固定した版には Project の `documents.read` を要求する。Project の file は読めるが Document は読めない role には、file とプルリクエストだけを返す。
 - 上の上限（Document 50 件、Document 一覧 10 page、1 Document の固定した版 4 page・20 版）のいずれかで読み切れなかった場合は、response に `pinnedVersionsTruncated: true` を付ける。上限到達を完了として隠さず、Web は一覧に「固定した版の一部を表示していません」と注記する。固定した版は 1 page 目だけで読むため、この項目も 1 page 目にだけ付く。
-- 固定した版の approval は deliverable Work Item に紐づくため、1 page で canonical Work Item を読み直すのは 20 件までにする。同じ Team かつ閲覧できる Work Item でないときは、その approval を飛ばして古い approval を見る。20 件を読み終えて最新の approval の Work Item を確かめられなかったときは、古い approval で代用せず、その版の承認状態を `none`（未確認）として返し、page に `pinnedVersionApprovalsTruncated: true` を付ける。Project の Document が別の Project へ移った、または archive されたときは、その Document の固定した版を返さない。
+- 固定した版の approval は deliverable Work Item に紐づく。Document ごとに approval の index を新しい順に Query し、その Document の固定した版の approval だけを新しいものから 20 件まで読む（本体の BatchGet も 20 件まで）。1 page で canonical Work Item を読み直すのは 20 件までにする。
+- approval の Work Item が別の Team にある、別の Project へ移った、archive された、または呼び出し元が閲覧できないときは、その approval を飛ばして古い approval を見る。
+- 呼び出し元が Project の `work-items.read` を持たないときは approval を一切読まず（approval の保存先も呼ばない）、固定した版の承認状態はすべて `none` を返す。この場合は承認を確かめていないが、`pinnedVersionApprovalsTruncated` は付けない。`none` は「承認依頼がない」だけでなく「その人には承認を見せない」も含む。
+- 読んだ 20 件で版の承認状態が決まらず古い approval が残るとき、または 20 件の Work Item を読み終えて最新の approval の Work Item を確かめられなかったときは、古い approval で代用せず、その版の承認状態を `none`（未確認）として返し、page に `pinnedVersionApprovalsTruncated: true` を付ける。Project の Document が別の Project へ移った、または archive されたときは、その Document の固定した版を返さない。
 - 節目は page ごとに planning graph を 1 回読み、Work Item link の `milestoneId` を ACL で絞った結果から引く。
 - 絞り込みは page 内で行うため、条件に合う行がない page もある。CSV 出力は Web が全 page を読んで作り、`nextCursor` がなくなるまで読む（同じ cursor が再び返ったときだけ失敗にする）。読んだ page のどれかに上の上限の項目があれば、Web は書き出した CSV に一部が入っていない可能性を表示する。
 - 一覧と CSV の範囲は URL の 1 Team に限る。Web は選択した Team、なければ Project を持つ唯一の Team を使い、表示中の Work Item の順序には依存しない。同じ Project ID が複数の Team にあり Team を選んでいないときは読まず、Team を選ぶよう案内する。Work Item の Project 変更・archive・復元・一括操作の後は一覧を背景で再取得する。

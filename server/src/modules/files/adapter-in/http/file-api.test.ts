@@ -29,6 +29,7 @@ import type {
   EnterprisePermissionId,
 } from '@mukuroji/contracts'
 import { resolveDocumentCapabilities } from '../../../documents/domain/document-access'
+import { DocumentError } from '../../../documents/errors'
 import {
   InMemoryAgentRunArtifactStatusStore,
   InMemoryAgentRunStore,
@@ -1215,7 +1216,7 @@ function createPinnedDocumentVersionFixture(
 ): DocumentVersion {
   return {
     schemaVersion: DOCUMENT_SCHEMA_VERSION,
-    id: `${documentId}-version`,
+    id: `${documentId}:3`,
     documentId,
     revision: 3,
     kind: 'page',
@@ -1248,7 +1249,7 @@ function createPinnedVersionApprovalFixture(
     subjectType: 'document-version',
     revision: 1,
     documentId,
-    versionId: `${documentId}-version`,
+    versionId: `${documentId}:3`,
     status: 'approved',
     reviewers: [{ memberKey: 'sato@example.com', status: 'approved' }],
     dueAt: '2099-07-20T00:00:00.000Z',
@@ -1314,6 +1315,73 @@ type DeliverableRowBody = {
   status?: { url: string; verification: string; pullRequest?: { state: string } }
   /** Reported label of a pull request row. */
   title?: string
+}
+
+/**
+ * Checks that a JSON value is a plain object.
+ *
+ * @param value - Parsed JSON value.
+ * @returns Whether the value is an object that is not an array.
+ */
+function isJsonObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+/**
+ * Checks that an object holds a string, or nothing, under each key.
+ *
+ * @param value - Object to check.
+ * @param keys - Keys that are optional strings.
+ * @returns Whether every key is absent or a string.
+ */
+function hasOptionalStrings(value: Record<string, unknown>, keys: readonly string[]) {
+  return keys.every((key) => value[key] === undefined || typeof value[key] === 'string')
+}
+
+/**
+ * Checks that a JSON value has the shape of a deliverables row the assertions read.
+ *
+ * @param value - Parsed JSON value.
+ * @returns Whether the value is a deliverables row.
+ */
+function isDeliverableRowBody(value: unknown): value is DeliverableRowBody {
+  if (!isJsonObject(value) || typeof value.kind !== 'string' || typeof value.updatedAt !== 'string') return false
+  if (!isJsonObject(value.owner) || typeof value.owner.kind !== 'string') return false
+  if (!hasOptionalStrings(value.owner, ['issueId', 'projectId'])) return false
+  if (!hasOptionalStrings(value, ['milestoneId', 'documentId', 'name', 'approvalState', 'approvalId', 'title'])) {
+    return false
+  }
+  if (value.file !== undefined && (!isJsonObject(value.file) || typeof value.file.id !== 'string')) return false
+  const { status } = value
+  if (status === undefined) return true
+  if (!isJsonObject(status) || typeof status.url !== 'string' || typeof status.verification !== 'string') return false
+  return status.pullRequest === undefined ||
+    (isJsonObject(status.pullRequest) && typeof status.pullRequest.state === 'string')
+}
+
+/**
+ * Reads a deliverables page response, validating the fields the assertions read.
+ *
+ * @param response - Deliverables page response.
+ * @returns The page body.
+ * @throws Error when the body does not have the page's shape.
+ */
+async function readDeliverablePageJson(response: Response): Promise<DeliverablePageBody> {
+  const body: unknown = await response.json()
+  if (!isJsonObject(body) || !Array.isArray(body.deliverables)) throw new Error('Expected a deliverables page.')
+  const rows: unknown[] = body.deliverables
+  const deliverables = rows.filter(isDeliverableRowBody)
+  if (deliverables.length !== rows.length) throw new Error('Expected every row to be a deliverable.')
+  const flags = ['pinnedVersionsTruncated', 'pinnedVersionApprovalsTruncated', 'pullRequestsTruncated'] as const
+  for (const flag of flags) {
+    if (body[flag] !== undefined && body[flag] !== true) throw new Error(`Expected ${flag} to be true when set.`)
+  }
+  return {
+    deliverables,
+    ...(body.pinnedVersionsTruncated === true ? { pinnedVersionsTruncated: true } : {}),
+    ...(body.pinnedVersionApprovalsTruncated === true ? { pinnedVersionApprovalsTruncated: true } : {}),
+    ...(body.pullRequestsTruncated === true ? { pullRequestsTruncated: true } : {}),
+  }
 }
 
 test('lists files, pinned Document versions, and reported pull requests in one page', async () => {
@@ -1431,7 +1499,7 @@ test('lists files, pinned Document versions, and reported pull requests in one p
   })
 
   expect(response.status).toBe(200)
-  const body = await response.json() as { deliverables: DeliverableRowBody[] }
+  const body = await readDeliverablePageJson(response)
   // Only the Project's own readable pages are read; the folder and the archived Document are not.
   expect(documentReads).toEqual(['design-doc'])
   expect(body.deliverables.map((deliverable) => deliverable.kind))
@@ -1448,7 +1516,7 @@ test('lists files, pinned Document versions, and reported pull requests in one p
     documentId: 'design-doc',
     title: '設計書',
     name: 'v1.0 承認版',
-    versionId: 'design-doc-version',
+    versionId: 'design-doc:3',
     approvalState: 'approved',
     owner: { kind: 'project', projectId: 'refero' },
     milestoneId: 'launch-milestone',
@@ -1470,6 +1538,12 @@ test('filters deliverables by kind and keeps pull requests out of the decided ap
   const agentRuns = new InMemoryAgentRunStore()
   seedPullRequestReport(agentRuns, 'visible-item', 'https://github.com/example/repo/pull/8', '2026-07-08T00:00:00.000Z')
   const reads: string[] = []
+  let reportReads = 0
+  const listReports = agentRuns.listWorkItemReports.bind(agentRuns)
+  agentRuns.listWorkItemReports = async (...args) => {
+    reportReads += 1
+    return await listReports(...args)
+  }
   setTestAppDependencies({
     agentRuns,
     documents: createDocumentFake({
@@ -1504,7 +1578,7 @@ test('filters deliverables by kind and keeps pull requests out of the decided ap
       headers: { Authorization: 'Bearer test-token' },
     })
     expect(response.status).toBe(200)
-    return (await response.json() as { deliverables: DeliverableRowBody[] }).deliverables
+    return (await readDeliverablePageJson(response)).deliverables
   }
 
   // The kind filter also bounds the reads: only the Documents are read.
@@ -1514,6 +1588,7 @@ test('filters deliverables by kind and keeps pull requests out of the decided ap
   expect((await read('?kind=file')).map((deliverable) => deliverable.file?.id))
     .toEqual(['visible-item-file', 'project-file'])
   // Merging stays on the provider, so a pull request is never approved and never awaiting a decision.
+  const reportReadsBefore = reportReads
   expect((await read('?approval=approved')).map((deliverable) => deliverable.kind)).toEqual(['file'])
   expect((await read('?approval=pending')).map((deliverable) => deliverable.kind)).toEqual(['file'])
   expect((await read('?approval=unapproved')).map((deliverable) => deliverable.kind))
@@ -1521,6 +1596,8 @@ test('filters deliverables by kind and keeps pull requests out of the decided ap
   // Only files carry unresolved annotations.
   expect((await read('?unresolvedOnly=true')).map((deliverable) => deliverable.file?.id))
     .toEqual(['visible-item-file'])
+  // Filters that no pull request can pass do not read the run reports at all.
+  expect(reportReads).toBe(reportReadsBefore + 1)
 
   const invalid = await app.request('/api/teams/core-team/projects/refero/deliverables?kind=document', {
     headers: { Authorization: 'Bearer test-token' },
@@ -1544,7 +1621,7 @@ test('reports pull requests the bounded run report read may have left out', asyn
       headers: { Authorization: 'Bearer test-token' },
     })
     expect(response.status).toBe(200)
-    return await response.json() as { deliverables: DeliverableRowBody[]; pullRequestsTruncated?: boolean }
+    return await readDeliverablePageJson(response)
   }
   /**
    * Seeds reports that name no pull request, newer than the oldest one.
@@ -1660,7 +1737,7 @@ test('shows no approval of a pinned version whose Work Item the caller cannot re
   })
 
   expect(response.status).toBe(200)
-  const body = await response.json() as { deliverables: DeliverableRowBody[] }
+  const body = await readDeliverablePageJson(response)
   // The approval belongs to a Work Item that moved to another Project, and the other approval is
   // of another version, so the version is shown without an approval.
   expect(body.deliverables).toHaveLength(1)
@@ -1703,7 +1780,7 @@ test('reports pinned version approvals the Work Item budget left unchecked', asy
       headers: { Authorization: 'Bearer test-token' },
     })
     expect(response.status).toBe(200)
-    return await response.json() as { deliverables: DeliverableRowBody[]; pinnedVersionApprovalsTruncated?: boolean }
+    return await readDeliverablePageJson(response)
   }
 
   // Twenty Work Items fit the budget, so every approval is checked and nothing is flagged.
@@ -1749,11 +1826,125 @@ test('does not fall back to an older approval when the Work Item budget leaves t
     headers: { Authorization: 'Bearer test-token' },
   })
   expect(response.status).toBe(200)
-  const body = await response.json() as { deliverables: DeliverableRowBody[]; pinnedVersionApprovalsTruncated?: boolean }
+  const body = await readDeliverablePageJson(response)
   expect(body.pinnedVersionApprovalsTruncated).toBe(true)
   // The version whose newest approval was left unread is not shown as approved by the older one.
   expect(body.deliverables.filter((row) => row.approvalState === 'approved')).toEqual([])
   expect(body.deliverables.filter((row) => row.approvalState === 'none')).toHaveLength(1)
+})
+
+test('leaves a pinned version unconfirmed when its newest approvals exceed the read bound', async () => {
+  configureFakeProjectClients(true, {
+    role: 'member',
+    canonicalProjectIssueIds: ['visible-item'],
+    detailAssignedProjectIds: { 'moved-item': 'other-project' },
+  })
+  const bounds: unknown[] = []
+  setTestAppDependencies({
+    agentRuns: new InMemoryAgentRunStore(),
+    documents: createDocumentFake({
+      async list() {
+        return { nodes: [createProjectDocumentNodeFixture('design-doc', '設計書')] }
+      },
+      async listPinnedVersions(input) {
+        return { versions: [createPinnedDocumentVersionFixture(input.documentId, 'v1.0', '2026-07-11T00:00:00.000Z')] }
+      },
+    }),
+    fileProofing: createFileProofingStub({
+      async listDeliverables() {
+        return []
+      },
+      async listDocumentApprovals(_workspaceId, documentId, _actor, bound) {
+        bounds.push(bound)
+        // One past the bound, all on a Work Item that moved away, so none of them decides the state.
+        return Array.from({ length: 21 }, (_, index) => ({
+          ...createPinnedVersionApprovalFixture(documentId, 'moved-item'),
+          id: `approval-${index}`,
+        }))
+      },
+    }),
+  })
+  const { status, body } = await readDeliverablePage()
+  expect(status).toBe(200)
+  // Only the newest approvals of the pinned versions are read, so an old history stays bounded.
+  expect(bounds).toEqual([{ versionIds: ['design-doc:3'], limit: 20 }])
+  expect(body.deliverables).toEqual([expect.objectContaining({ kind: 'document-version', approvalState: 'none' })])
+  expect(body.pinnedVersionApprovalsTruncated).toBe(true)
+})
+
+test('reads no approvals for a role that reads Documents but not Work Items', async () => {
+  configureFakeProjectClients(true, {
+    role: 'manager',
+    workspaceRole: 'member',
+    canonicalProjectIssueIds: ['visible-item'],
+  })
+  const workspaceId = 'user#demo@example.com'
+  const identity = new InMemoryEnterpriseIdentityClient()
+  const readIdentity = identity.getSnapshot.bind(identity)
+  const customRole: EnterpriseCustomRole = {
+    workspaceId, roleId: 'custom:files-documents', name: 'Files and Documents',
+    permissions: ['teams.read', 'projects.read', 'files.read', 'documents.read'],
+    guestAssignable: false, revision: 1,
+    createdAt: '2026-08-01T00:00:00.000Z', updatedAt: '2026-08-01T00:00:00.000Z',
+  }
+  identity.getSnapshot = async (id) => ({
+    ...await readIdentity(id),
+    roleAssignments: [{
+      workspaceId, assignmentId: 'files-documents',
+      principalKind: 'member', principalId: 'demo@example.com', roleId: customRole.roleId,
+      scope: { workspaceId, kind: 'team', targetId: 'core-team' }, source: 'direct',
+    }],
+    customRoles: [customRole],
+  })
+  setTestAppDependencies({
+    enterpriseIdentity: identity,
+    agentRuns: new InMemoryAgentRunStore(),
+    documents: createDocumentFake({
+      async list() {
+        return { nodes: [createProjectDocumentNodeFixture('design-doc', '設計書')] }
+      },
+      async listPinnedVersions(input) {
+        return { versions: [createPinnedDocumentVersionFixture(input.documentId, 'v1.0', '2026-07-11T00:00:00.000Z')] }
+      },
+    }),
+    fileProofing: createFileProofingStub({
+      async listDeliverables() {
+        return []
+      },
+      async listDocumentApprovals() {
+        throw new Error('The approval store must not be read without work-items.read.')
+      },
+    }),
+  })
+  const { status, body } = await readDeliverablePage()
+  expect(status).toBe(200)
+  expect(body.deliverables).toEqual([expect.objectContaining({ kind: 'document-version', approvalState: 'none' })])
+  expect(body.pinnedVersionApprovalsTruncated).toBeUndefined()
+})
+
+test('answers a Documents store failure with a stable code', async () => {
+  configureFakeProjectClients(true, { role: 'member', canonicalProjectIssueIds: [] })
+  setTestAppDependencies({
+    agentRuns: new InMemoryAgentRunStore(),
+    documents: createDocumentFake({
+      async list() {
+        return { nodes: [createProjectDocumentNodeFixture('design-doc', '設計書')] }
+      },
+      async listPinnedVersions() {
+        throw new DocumentError(503, 'DocumentsStoreError', 'Documents data is temporarily unavailable.')
+      },
+    }),
+    fileProofing: createFileProofingStub({
+      async listDeliverables() {
+        return []
+      },
+    }),
+  })
+  const response = await app.request('/api/teams/core-team/projects/refero/deliverables?kind=document-version', {
+    headers: { Authorization: 'Bearer test-token' },
+  })
+  expect(response.status).toBe(503)
+  expect(await response.json()).toMatchObject({ code: 'DeliverableDocumentsUnavailable' })
 })
 
 /** Body of a deliverables page read by the truncation and Document permission tests. */
@@ -1761,7 +1952,11 @@ type DeliverablePageBody = {
   /** Rows of the page. */
   deliverables: DeliverableRowBody[]
   /** Whether a read bound left pinned versions out. */
-  pinnedVersionsTruncated?: boolean
+  pinnedVersionsTruncated?: true
+  /** Whether a read bound left pinned version approvals unconfirmed. */
+  pinnedVersionApprovalsTruncated?: true
+  /** Whether a read bound left pull requests out. */
+  pullRequestsTruncated?: true
 }
 
 /**
@@ -1774,7 +1969,7 @@ async function readDeliverablePage(query = '?kind=document-version') {
   const response = await app.request(`/api/teams/core-team/projects/refero/deliverables${query}`, {
     headers: { Authorization: 'Bearer test-token' },
   })
-  return { status: response.status, body: await response.json() as DeliverablePageBody }
+  return { status: response.status, body: await readDeliverablePageJson(response) }
 }
 
 test('follows the Document tree cursor instead of dropping a Project whose Documents sit on a later page', async () => {
@@ -2179,6 +2374,24 @@ test('offers Project file approval reviewers to an Enterprise role that cannot l
   })
 })
 
+/**
+ * Reads a reviewer candidates page response, validating the fields the assertions read.
+ *
+ * @param response - Reviewer candidates response.
+ * @returns The member keys of the page and its cursor.
+ * @throws Error when the body does not have the page's shape.
+ */
+async function readReviewerCandidatePageJson(response: Response) {
+  const body: unknown = await response.json()
+  if (!isJsonObject(body) || !Array.isArray(body.reviewers)) throw new Error('Expected a reviewer page.')
+  const rows: unknown[] = body.reviewers
+  const reviewers = rows.filter((row): row is { memberKey: string } =>
+    isJsonObject(row) && typeof row.memberKey === 'string')
+  if (reviewers.length !== rows.length) throw new Error('Expected every reviewer to have a member key.')
+  if (body.nextCursor !== undefined && typeof body.nextCursor !== 'string') throw new Error('Expected a string cursor.')
+  return { reviewers, ...(typeof body.nextCursor === 'string' ? { nextCursor: body.nextCursor } : {}) }
+}
+
 test('pages Project file approval reviewer candidates past the member scan bound', async () => {
   // 120 more members put the only other reviewer past the first page of 100 checked members.
   const fillerMemberKeys = Array.from({ length: 120 }, (_, index) => `member-${String(index).padStart(3, '0')}@example.com`)
@@ -2223,7 +2436,7 @@ test('pages Project file approval reviewer candidates past the member scan bound
 
   const first = await read('')
   expect(first.status).toBe(200)
-  const firstBody = await first.json() as { reviewers: Array<{ memberKey: string }>; nextCursor?: string }
+  const firstBody = await readReviewerCandidatePageJson(first)
   expect(firstBody.reviewers.map(({ memberKey }) => memberKey)).toEqual(['demo@example.com'])
   // The cursor is a position in the member list plus a fingerprint of that list, so it names no member.
   expect(firstBody.nextCursor).toMatch(/^100\.[0-9a-f]{16}$/)

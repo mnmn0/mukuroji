@@ -10107,7 +10107,10 @@ function readStoredPinnedDocumentVersionItem(
     !isCanonicalIsoTimestamp(version.createdAt) ||
     (version.name !== undefined && typeof version.name !== 'string') ||
     (version.pinnedAt !== undefined && !isCanonicalIsoTimestamp(version.pinnedAt)) ||
-    (version.pinnedByUserId !== undefined && typeof version.pinnedByUserId !== 'string')
+    (version.pinnedByUserId !== undefined && typeof version.pinnedByUserId !== 'string') ||
+    // A version ID or key that names another revision would link the row to a different version.
+    version.id !== `${documentId}:${version.revision}` ||
+    item.recordKey !== versionKey(documentId, version.revision)
   ) {
     throw invalidStoredDocumentData()
   }

@@ -1916,6 +1916,9 @@ test('fails closed on a broken pinned version row and classifies a failed pinned
   }
   memory.put({ ...versionRow, version: { ...versionRow.version, schemaVersion: 999 } })
   await expect(read()).rejects.toMatchObject({ status: 503, code: 'InvalidStoredDocumentData' })
+  // A version ID that names another revision would link the row to a different version.
+  memory.put({ ...versionRow, version: { ...versionRow.version, id: `${created.id}:4` } })
+  await expect(read()).rejects.toMatchObject({ status: 503, code: 'InvalidStoredDocumentData' })
   memory.put(versionRow)
 
   // A failed Query is reported as a Documents store failure, not as a raw SDK error.
