@@ -22,6 +22,10 @@ import {
   InMemoryProjectDecisionLogStore,
 } from '../../modules/project-decision-log'
 import {
+  DynamoDbProjectRetrospectiveStore,
+  InMemoryProjectRetrospectiveStore,
+} from '../../modules/project-retrospective'
+import {
   DynamoDbProjectWeeklyReportFormStore,
   InMemoryProjectWeeklyReportFormStore,
 } from '../../modules/project-weekly-report-forms'
@@ -399,6 +403,23 @@ export function createPlanningClient(): DynamoDbPlanningClient {
   )
 }
 
+/**
+ * Builds the Project retrospective store on the Planning table (ADR 0130).
+ *
+ * @returns The DynamoDB-backed store.
+ */
+function createProjectRetrospectiveStore() {
+  const config = loadServerConfig()
+  const auditTableName = getConfiguredAuditTableName()
+  if (config.production && !auditTableName) {
+    throw new Error('AUDIT_EVENTS_TABLE_NAME must be set for retrospective audit writes.')
+  }
+  return new DynamoDbProjectRetrospectiveStore(
+    config.environment.PLANNING_TABLE_NAME ?? 'mukuroji-planning-local',
+    createDynamoDbDocumentClient(),
+    auditTableName,
+  )
+}
 
 /**
  * Builds the decision log store. Every decision write carries its audit event in the same
@@ -806,6 +827,7 @@ export function createProductionWorkItemDependencies(
       getConfiguredAuditTableName(),
     ),
     projectDecisionLogs: createProjectDecisionLogStore(),
+    projectRetrospectives: createProjectRetrospectiveStore(),
     projectExpenses: new DynamoDbProjectExpenseStore(
       loadServerConfig().environment.PLANNING_TABLE_NAME ?? 'mukuroji-planning-local',
       createDynamoDbDocumentClient(),
@@ -2169,6 +2191,7 @@ export function createTestAppDependencies(): AppDependencies {
       savedUpdateFeeds: new InMemorySavedUpdateFeedsStore(),
       projectRaidLogs: new InMemoryProjectRaidLogStore(),
       projectDecisionLogs: new InMemoryProjectDecisionLogStore(),
+      projectRetrospectives: new InMemoryProjectRetrospectiveStore(),
       projectExpenses: new InMemoryProjectExpenseStore(),
       calendarFeeds: new InMemoryCalendarFeedStore(),
       githubIntegration: createTestGitHubIntegrationDependencies(),
@@ -2317,6 +2340,7 @@ export function overrideAppDependencies(
       ...(overrides.savedUpdateFeeds ? { savedUpdateFeeds: overrides.savedUpdateFeeds } : {}),
       ...(overrides.projectRaidLogs ? { projectRaidLogs: overrides.projectRaidLogs } : {}),
       ...(overrides.projectDecisionLogs ? { projectDecisionLogs: overrides.projectDecisionLogs } : {}),
+      ...(overrides.projectRetrospectives ? { projectRetrospectives: overrides.projectRetrospectives } : {}),
       ...(overrides.projectExpenses ? { projectExpenses: overrides.projectExpenses } : {}),
       ...(overrides.calendarFeeds ? { calendarFeeds: overrides.calendarFeeds } : {}),
       ...(overrides.githubIntegration ? { githubIntegration: overrides.githubIntegration } : {}),
