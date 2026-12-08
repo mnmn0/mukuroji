@@ -1,5 +1,5 @@
 import useSWR from 'swr'
-import { getProjectFileApprovalReviewers } from '../api/approvalReviewers'
+import { loadAllProjectFileApprovalReviewers } from '../api/approvalReviewers'
 
 const projectFileApprovalReviewersQueryConfig = {
   dedupingInterval: 10_000,
@@ -17,7 +17,7 @@ export type ProjectFileApprovalReviewersScope = {
 }
 
 /**
- * Reads the members a Project file approval request may name as reviewers.
+ * Reads every member a Project file approval request may name as a reviewer, page by page.
  *
  * @param accessToken - Files API access token.
  * @param scope - Team and Project to read, or undefined while the link names no single Project.
@@ -36,7 +36,7 @@ export function useProjectFileApprovalReviewers(
 
   return useSWR(
     key,
-    ([, token, teamId, projectId]) => getProjectFileApprovalReviewers(teamId, projectId, token),
+    ([, token, teamId, projectId]) => loadAllProjectFileApprovalReviewers(teamId, projectId, token),
     projectFileApprovalReviewersQueryConfig,
   )
 }

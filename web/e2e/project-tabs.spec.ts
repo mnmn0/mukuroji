@@ -176,7 +176,6 @@ test('Issue #872: the deliverables tab offers approval reviewers without the Wor
   await expect(form).toContainText('佐藤 花子')
   await expect(form).toContainText('鈴木 太郎')
   await expect(page.getByTestId('approval-reviewers-empty')).toHaveCount(0)
-  await expect(page.getByTestId('approval-reviewers-truncated')).toHaveCount(0)
 
   await form.getByRole('checkbox').first().check()
   await form.locator('input[name="dueAt"]').fill('2099-07-20')
@@ -189,15 +188,20 @@ test('Issue #872: the deliverables tab offers approval reviewers without the Wor
     versionId: imageFileFixture.currentVersion.id,
   })])
 
-  // A Workspace with more members than the candidate scan checks says the list is partial.
+  // A reviewer on a later page of a large Workspace is still offered.
   await page.unroute(/.*\/api\/teams\/core-team\/projects\/refero\/approvals\/reviewer-candidates$/)
-  await page.route(/.*\/api\/teams\/core-team\/projects\/refero\/approvals\/reviewer-candidates$/, async (route) => {
-    await route.fulfill({ json: { reviewers: [], truncated: true } })
+  await page.route(/.*\/api\/teams\/core-team\/projects\/refero\/approvals\/reviewer-candidates(?:\?.*)?$/, async (route) => {
+    const cursor = new URL(route.request().url()).searchParams.get('cursor')
+    await route.fulfill({
+      json: cursor
+        ? { reviewers: [{ memberKey: 'zz-late@example.com', email: 'zz-late@example.com', name: '渡辺 次郎' }] }
+        : { reviewers: [], nextCursor: '100' },
+    })
   })
   await page.reload()
   await page.getByRole('button', { name: '承認を依頼' }).click()
-  await expect(page.getByTestId('approval-reviewers-truncated')).toBeVisible()
-  await expect(page.getByTestId('approval-reviewers-empty')).toBeVisible()
+  await expect(page.getByTestId('approval-request-form')).toContainText('渡辺 次郎')
+  await expect(page.getByTestId('approval-reviewers-empty')).toHaveCount(0)
 })
 
 test('Issue #872: the deliverables CSV export warns when a later page was cut short', async ({ page }) => {

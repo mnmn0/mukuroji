@@ -154,32 +154,35 @@ export async function requireProjectFileApprovalReviewers(
  * the chosen file.
  *
  * @remarks
- * Each member costs a membership read and an access read, so at most
- * {@link PROJECT_FILE_APPROVAL_REVIEWER_CANDIDATE_SCAN_LIMIT} active members are checked, in
- * member-key order and with bounded concurrency. A Workspace with more active members reports
- * the bound instead of hiding it.
+ * Each member costs a membership read and an access read, so one page checks at most
+ * {@link PROJECT_FILE_APPROVAL_REVIEWER_CANDIDATE_SCAN_LIMIT} active members, in member-key
+ * order and with bounded concurrency. When more remain, the page carries a cursor to read on.
+ * The cursor is the position in the ordered member list, so it names no member the caller
+ * could not otherwise see.
  * @param workspaceId - Owning Workspace identifier.
  * @param teamId - Team that owns the Project.
  * @param projectId - Project whose files are approved.
+ * @param cursor - Cursor a previous page returned, or undefined for the first page.
  * @param dependencies - Ports used for membership and access checks.
- * @returns The reviewer candidates, and whether the member scan hit its bound.
+ * @returns The reviewer candidates of the page, and the cursor of the next page.
+ * @throws FileProofingError `400` for a malformed cursor.
  */
 export async function listProjectFileApprovalReviewerCandidates(
   workspaceId: string,
   teamId: string,
   projectId: string,
+  cursor: string | undefined,
   dependencies: AutomationActionExecutorDependencies =
     ambientAutomationActionExecutorDependencies,
 ): Promise<ProjectFileApprovalReviewerCandidates> {
+  const offset = readReviewerCandidateCursor(cursor)
   const scope = createProjectFileApprovalReviewerScope(workspaceId, teamId, projectId)
   const visibilityReads = createMemberWorkItemVisibilityReads(workspaceId, dependencies)
   const activeMembers = (await dependencies.workspaceAccess.listActiveMembers(workspaceId))
     .filter((member) => member.status === 'active')
     .sort((left, right) => left.memberKey.localeCompare(right.memberKey))
-  const checkedMembers = activeMembers.slice(
-    0,
-    PROJECT_FILE_APPROVAL_REVIEWER_CANDIDATE_SCAN_LIMIT,
-  )
+  const end = offset + PROJECT_FILE_APPROVAL_REVIEWER_CANDIDATE_SCAN_LIMIT
+  const checkedMembers = activeMembers.slice(offset, end)
   const reviewers: ProjectFileApprovalReviewerCandidate[] = []
   for (
     let start = 0;
@@ -204,8 +207,23 @@ export async function listProjectFileApprovalReviewerCandidates(
   }
   return {
     reviewers,
-    ...(activeMembers.length > checkedMembers.length ? { truncated: true as const } : {}),
+    ...(activeMembers.length > end ? { nextCursor: String(end) } : {}),
   }
+}
+
+/**
+ * Reads the member-list position a reviewer candidate cursor carries.
+ *
+ * @param cursor - Untrusted cursor from the query string.
+ * @returns The position to start the page at; `0` without a cursor.
+ * @throws FileProofingError `400` when the cursor is not a non-negative whole number.
+ */
+function readReviewerCandidateCursor(cursor: string | undefined): number {
+  if (cursor === undefined) return 0
+  if (!/^(0|[1-9][0-9]{0,6})$/.test(cursor)) {
+    throw new FileProofingError(400, 'InvalidReviewerCandidateCursor', 'The reviewer candidate cursor is invalid.')
+  }
+  return Number(cursor)
 }
 
 /**

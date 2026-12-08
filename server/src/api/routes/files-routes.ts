@@ -319,6 +319,7 @@ export function registerFilesRoutes(routeApp: Hono): void {
         principal.directoryId,
         scope.teamId,
         readRequiredRouteId(c.req.param('projectId'), 'Project ID'),
+        c.req.query('cursor'),
       ))
     } catch (error) {
       return toFileProofingErrorResponse(c, error)

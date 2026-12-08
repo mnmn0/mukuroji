@@ -486,7 +486,6 @@ function ApprovalSection({
           onCancel={() => onFormOpenChange(false)}
           onErrorChange={onErrorChange}
           onSuccess={() => onFormOpenChange(false)}
-          reviewersIncomplete={reviewerCandidates?.truncated === true}
           t={t}
         />
       ) : null}
@@ -523,7 +522,6 @@ function ApprovalRequestForm({
   onCancel,
   onErrorChange,
   onSuccess,
-  reviewersIncomplete,
   t,
 }: {
   completionTransitions: readonly WorkflowStatusDefinition[]
@@ -533,7 +531,6 @@ function ApprovalRequestForm({
   onCancel: () => void
   onErrorChange: (error: boolean) => void
   onSuccess: () => void
-  reviewersIncomplete: boolean
   t: ReturnType<typeof createTranslator>
 }) {
   const [selectedMemberKeys, setSelectedMemberKeys] = useState<string[]>([])
@@ -621,11 +618,6 @@ function ApprovalRequestForm({
             </p>
           ) : null}
         </div>
-        {reviewersIncomplete ? (
-          <p className="text-xs font-medium text-[var(--workbench-muted)]" data-testid="approval-reviewers-truncated">
-            {t('approval.reviewers.truncated')}
-          </p>
-        ) : null}
       </fieldset>
       <label className="grid gap-1.5 text-xs font-semibold text-[var(--workbench-text)]">
         {t('approval.dueAt')}

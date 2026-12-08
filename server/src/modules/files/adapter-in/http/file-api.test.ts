@@ -2139,6 +2139,64 @@ test('offers Project file approval reviewers to an Enterprise role that cannot l
   })
 })
 
+test('pages Project file approval reviewer candidates past the member scan bound', async () => {
+  // 120 more members put the only other reviewer past the first page of 100 checked members.
+  const fillerMemberKeys = Array.from({ length: 120 }, (_, index) => `member-${String(index).padStart(3, '0')}@example.com`)
+  configureFakeProjectClients(true, {
+    role: 'member',
+    workspaceRole: 'member',
+    additionalActiveMemberKeys: [...fillerMemberKeys, 'zz-late@example.com'],
+    projectAccessesByMember: Object.fromEntries(
+      [...fillerMemberKeys, 'zz-late@example.com', 'viewer@example.com', 'sato@example.com', 'suzuki@example.com'].map((memberKey) => [memberKey, []]),
+    ),
+  })
+  const workspaceId = 'user#demo@example.com'
+  const identity = new InMemoryEnterpriseIdentityClient()
+  const readIdentity = identity.getSnapshot.bind(identity)
+  const reviewerRole: EnterpriseCustomRole = {
+    workspaceId, roleId: 'custom:file-reviewer', name: 'File reviewer',
+    permissions: ['teams.read', 'projects.read', 'files.read', 'files.approve'],
+    guestAssignable: false, revision: 1,
+    createdAt: '2026-08-01T00:00:00.000Z', updatedAt: '2026-08-01T00:00:00.000Z',
+  }
+  identity.getSnapshot = async (id) => ({
+    ...await readIdentity(id),
+    roleAssignments: ['demo@example.com', 'zz-late@example.com'].map((memberKey) => ({
+      workspaceId, assignmentId: memberKey,
+      principalKind: 'member' as const, principalId: memberKey, roleId: reviewerRole.roleId,
+      scope: { workspaceId, kind: 'project' as const, targetId: 'refero', parentTeamId: 'core-team' },
+      source: 'direct' as const,
+    })),
+    customRoles: [reviewerRole],
+  })
+  setTestAppDependencies({ enterpriseIdentity: identity })
+  /**
+   * Reads one page of the reviewer candidates.
+   *
+   * @param query - Query string of the request.
+   * @returns The response.
+   */
+  const read = (query: string) => app.request(
+    `/api/teams/core-team/projects/refero/approvals/reviewer-candidates${query}`,
+    { headers: { Authorization: 'Bearer test-token' } },
+  )
+
+  const first = await read('')
+  expect(first.status).toBe(200)
+  const firstBody = await first.json() as { reviewers: Array<{ memberKey: string }>; nextCursor?: string }
+  expect(firstBody.reviewers.map(({ memberKey }) => memberKey)).toEqual(['demo@example.com'])
+  // The cursor is a position in the member list, so it names no member.
+  expect(firstBody.nextCursor).toBe('100')
+
+  const second = await read(`?cursor=${firstBody.nextCursor}`)
+  expect(second.status).toBe(200)
+  expect(await second.json()).toEqual({
+    reviewers: [{ memberKey: 'zz-late@example.com', email: 'zz-late@example.com' }],
+  })
+
+  expect((await read('?cursor=member-001%40example.com')).status).toBe(400)
+})
+
 test('refuses Project file approval reviewer candidates without Project file access', async () => {
   configureFakeProjectClients(true, {
     role: 'viewer',

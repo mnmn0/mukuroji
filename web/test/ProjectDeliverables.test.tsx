@@ -3,7 +3,10 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import { MemoryRouter } from 'react-router'
 import { SWRConfig } from 'swr'
 import type { ProjectDeliverable } from '@mukuroji/contracts'
-import { getProjectFileApprovalReviewers } from '../src/files/api/approvalReviewers'
+import {
+  getProjectFileApprovalReviewers,
+  loadAllProjectFileApprovalReviewers,
+} from '../src/files/api/approvalReviewers'
 import { getProjectDeliverables } from '../src/files/api/deliverables'
 import {
   fileAnnotationFixtures,
@@ -112,7 +115,7 @@ describe('Project deliverables', () => {
           { memberKey: 'sato@example.com', email: 'sato@example.com', name: '佐藤 花子' },
           { memberKey: 'suzuki@example.com', email: 'suzuki@example.com' },
         ],
-        truncated: true,
+        nextCursor: '100',
       }))
     }) as typeof fetch
 
@@ -124,8 +127,26 @@ describe('Project deliverables', () => {
         { memberKey: 'sato@example.com', email: 'sato@example.com', name: '佐藤 花子' },
         { memberKey: 'suzuki@example.com', email: 'suzuki@example.com' },
       ],
-      truncated: true,
+      nextCursor: '100',
     })
+
+    // Every page is read, so a reviewer late in member-key order is still offered.
+    const pageUrls: string[] = []
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      pageUrls.push(String(input))
+      const cursor = new URL(String(input), 'https://app.example.test').searchParams.get('cursor')
+      return new Response(JSON.stringify(cursor
+        ? { reviewers: [{ memberKey: 'zz-late@example.com', email: 'zz-late@example.com' }] }
+        : { reviewers: [{ memberKey: 'sato@example.com', email: 'sato@example.com' }], nextCursor: '100' }))
+    }) as typeof fetch
+    expect((await loadAllProjectFileApprovalReviewers('core', 'refero', 'token')).reviewers.map(({ memberKey }) => memberKey))
+      .toEqual(['sato@example.com', 'zz-late@example.com'])
+    expect(pageUrls).toEqual([
+      '/api/teams/core/projects/refero/approvals/reviewer-candidates',
+      '/api/teams/core/projects/refero/approvals/reviewer-candidates?cursor=100',
+    ])
+    globalThis.fetch = (async () => new Response(JSON.stringify({ reviewers: [], nextCursor: '100' }))) as typeof fetch
+    await expect(loadAllProjectFileApprovalReviewers('core', 'refero', 'token')).rejects.toThrow('repeated cursor')
 
     // A row without the member key the request would send fails the list instead of the request.
     globalThis.fetch = (async () => new Response(JSON.stringify({

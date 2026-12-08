@@ -678,10 +678,10 @@ export type ProjectDeliverablePage = {
 }
 
 /**
- * How many active Workspace members are checked for one Project file approval reviewer
- * candidate list. Each member costs a membership and an access read, so the list is bounded
+ * How many active Workspace members are checked for one page of a Project file approval reviewer
+ * candidate list. Each member costs a membership and an access read, so one request is bounded
  * instead of fanning out over every member of a large Workspace. A Workspace with more active
- * members than this returns {@link ProjectFileApprovalReviewerCandidates.truncated}.
+ * members than this returns {@link ProjectFileApprovalReviewerCandidates.nextCursor} to read on.
  */
 export const PROJECT_FILE_APPROVAL_REVIEWER_CANDIDATE_SCAN_LIMIT = 100
 
@@ -706,9 +706,9 @@ export type ProjectFileApprovalReviewerCandidates = {
   /** Members who can review the Project's files, ordered by member key. */
   reviewers: ProjectFileApprovalReviewerCandidate[]
   /**
-   * `true` only when the Workspace has more active members than
-   * {@link PROJECT_FILE_APPROVAL_REVIEWER_CANDIDATE_SCAN_LIMIT}, so members beyond the bound were
-   * not checked. The list is incomplete, and the screen says so instead of hiding the bound.
+   * Cursor of the next page, present only when active members remain unchecked past
+   * {@link PROJECT_FILE_APPROVAL_REVIEWER_CANDIDATE_SCAN_LIMIT}. The request form reads every
+   * page, so a reviewer late in member-key order is still offered.
    */
-  truncated?: true
+  nextCursor?: string
 }

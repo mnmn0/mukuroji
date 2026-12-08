@@ -332,7 +332,6 @@ export const workItemsMessages = {
   'approval.file': 'Version to approve',
   'approval.reviewers': 'Reviewers',
   'approval.reviewers.empty': 'No member can read and approve this Project\'s files. Check the Project permissions.',
-  'approval.reviewers.truncated': 'This Workspace has many members, so only part of the candidates is listed.',
   'approval.dueAt': 'Decision due date',
   'approval.dueValue': 'Due: {date}',
   'approval.requestedByValue': 'Requested by: {name}',

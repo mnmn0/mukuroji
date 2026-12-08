@@ -1525,6 +1525,8 @@ function configureFakeProjectClients(
       /** Canonical owner Team when the test exercises duplicate Project IDs. */
       teamId?: string
     }>
+    /** Further active Workspace members the fake member list returns after the default ones. */
+    additionalActiveMemberKeys?: string[]
     /** Access entries returned for other members, keyed by member key, instead of {@link projectAccesses}. */
     projectAccessesByMember?: Record<string, Array<{
       /** Project identifier returned by the fake access directory. */
@@ -2895,6 +2897,7 @@ function configureFakeProjectClients(
           createWorkspaceMember('sato@example.com'),
           createWorkspaceMember('suzuki@example.com'),
           createWorkspaceMember('viewer@example.com'),
+          ...(options.additionalActiveMemberKeys ?? []).map(createWorkspaceMember),
         ].filter((member) => member.status === 'active')
       },
       async listMembers() {
