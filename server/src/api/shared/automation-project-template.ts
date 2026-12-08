@@ -38,7 +38,7 @@ import {
 } from '../../modules/planning'
 import { WorkspaceAccessError } from '../../modules/workspace-access/workspace-access'
 import { workItemDependencies, workspaceDependencies } from './app-dependencies'
-import { projectWorkItemSearchDocumentBestEffort } from './document-access'
+import { projectCreatedWorkItemSearchDocumentBestEffort } from './search-access'
 import {
   createPlanningCallerAuthorizationConditionChecks,
   readPlanningWorkItemState,
@@ -240,7 +240,13 @@ export async function createProjectTemplateWorkItems(
       createdIds.push(existing.id)
       // An earlier attempt may have stopped before projecting it; reading the relations stored
       // now restores the document without erasing relations added since.
-      await projectWorkItemSearchDocumentBestEffort(directoryId, existing, 'template Work Item creation')
+      await projectCreatedWorkItemSearchDocumentBestEffort(
+        directoryId,
+        existing,
+        true,
+        'template Work Item creation',
+        c.req.header('X-Correlation-Id'),
+      )
       continue
     }
     const body = normalizeTeamIssueInput(
@@ -274,13 +280,14 @@ export async function createProjectTemplateWorkItems(
       ),
     )
     createdIds.push(response.issue.id)
-    // A replay reads the relations stored now instead of writing none, so it restores a
-    // projection the first send missed without erasing relations added since.
-    await projectWorkItemSearchDocumentBestEffort(
+    // A replay is repaired from the row stored now instead of writing no relations, so it
+    // restores a projection the first send missed without erasing what changed since.
+    await projectCreatedWorkItemSearchDocumentBestEffort(
       directoryId,
       response.issue,
+      response.idempotentReplay === true,
       'template Work Item creation',
-      response.idempotentReplay ? undefined : [],
+      c.req.header('X-Correlation-Id'),
     )
   }
 

@@ -2345,11 +2345,22 @@ test('does not bring back the search document of an archived Work Item a same-ke
     },
     'demo@example.com',
   )
+  const archived = { ...created.issue, revision: created.issue.revision + 1, archivedAt: '2026-06-02T00:00:00.000Z' }
   configureFakeProjectClients(true, {
-    idempotentCreateReplay: () => ({ issue: { ...created.issue, archivedAt: '2026-06-02T00:00:00.000Z' } }),
+    idempotentCreateReplay: () => ({ issue: archived }),
   })
+  const base = getTestAppDependencies().workItems.teamIssues
   const projected: string[] = []
-  setTestAppDependencies({ workspaceSearch: new RecordingWorkspaceSearchClient(projected) })
+  setTestAppDependencies({
+    workspaceSearch: new RecordingWorkspaceSearchClient(projected),
+    // The Work Item is stored archived, as the repair reads it.
+    teamIssues: createTeamIssuesFake({
+      ...base,
+      async getTeamIssueDetail() {
+        return { issue: archived, activity: [] }
+      },
+    }),
+  })
 
   const response = await app.request('/api/teams/core-team/issues', {
     method: 'POST',
@@ -2368,7 +2379,66 @@ test('does not bring back the search document of an archived Work Item a same-ke
   })
 
   expect(response.status).toBe(201)
-  expect(projected).toEqual([])
+  // Nothing brings it back; its document is removed again instead.
+  expect(projected).toEqual([`deleted team/core-team/issue/${created.issue.id}`])
+})
+
+test('removes the search document again when a same-key retry races an archive', async () => {
+  configureFakeProjectClients(true)
+  const created = await getTestAppDependencies().workItems.teamIssues.createTeamIssue(
+    'user#demo@example.com',
+    'core-team',
+    {
+      assigneeUserId: 'sato@example.com',
+      priority: 'medium',
+      schedule: createDefaultDueDateWorkItemSchedule('2026-06-20'),
+      title: 'Archived meanwhile',
+      workflowStatusId: 'todo',
+    },
+    'demo@example.com',
+  )
+  configureFakeProjectClients(true, { idempotentCreateReplay: () => ({ issue: created.issue }) })
+  const base = getTestAppDependencies().workItems.teamIssues
+  const projected: string[] = []
+  let reads = 0
+  setTestAppDependencies({
+    workspaceSearch: new RecordingWorkspaceSearchClient(projected),
+    // The archive lands after the repair's first read.
+    teamIssues: createTeamIssuesFake({
+      ...base,
+      async getTeamIssueDetail() {
+        reads += 1
+        return reads === 1
+          ? { issue: created.issue, activity: [] }
+          : {
+              issue: { ...created.issue, revision: created.issue.revision + 1, archivedAt: '2026-06-02T00:00:00.000Z' },
+              activity: [],
+            }
+      },
+    }),
+  })
+
+  const response = await app.request('/api/teams/core-team/issues', {
+    method: 'POST',
+    headers: {
+      Authorization: 'Bearer test-token',
+      'Content-Type': 'application/json',
+      'Idempotency-Key': 'archive-race-key',
+    },
+    body: JSON.stringify({
+      assigneeUserId: 'sato@example.com',
+      priority: 'medium',
+      schedule: createDefaultDueDateWorkItemSchedule('2026-06-20'),
+      title: 'Archived meanwhile',
+      workflowStatusId: 'todo',
+    }),
+  })
+
+  expect(response.status).toBe(201)
+  expect(projected).toEqual([
+    `team/core-team/issue/${created.issue.id} `,
+    `deleted team/core-team/issue/${created.issue.id}`,
+  ])
 })
 
 /** Workspace Search client that records which documents a request projects. */
@@ -2396,6 +2466,23 @@ class RecordingWorkspaceSearchClient extends DynamoDbWorkspaceSearchClient {
     const document = createWorkspaceSearchDocument(input)
     this.projected.push(`${document.entityId} ${(document.relationIds ?? []).join(',')}`)
     return document
+  }
+
+  /**
+   * Records the removed document instead of deleting it.
+   *
+   * @param _workspaceId - Workspace of the document.
+   * @param _entityType - Entity type of the document.
+   * @param entityId - Entity ID of the document.
+   * @returns Always true.
+   */
+  override async deleteDocument(
+    _workspaceId: string,
+    _entityType: Parameters<DynamoDbWorkspaceSearchClient['deleteDocument']>[1],
+    entityId: string,
+  ) {
+    this.projected.push(`deleted ${entityId}`)
+    return true
   }
 }
 

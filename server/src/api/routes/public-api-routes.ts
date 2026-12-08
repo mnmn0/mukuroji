@@ -208,6 +208,7 @@ import { createCanonicalPublicAskService } from './workspace-ask-routes'
 import {
   deleteWorkspaceSearchDocumentBestEffort,
   projectWorkspaceSearchDocumentBestEffort,
+  projectCreatedWorkItemSearchDocumentBestEffort,
   repairReplayedWorkItemSearchDocumentBestEffort,
 } from '../shared/search-access'
 import { isRecord, stableDigestStringify } from '../shared/value-guards'
@@ -998,13 +999,14 @@ async function createCanonicalPublicWorkItem(
       body: { teamId, ...input },
     }),
   )
-  // A replay reads the relations stored now instead of writing none, so it restores a
-  // projection the first send missed without erasing relations added since.
-  await projectWorkItemSearchDocumentBestEffort(
+  // A replay is repaired from the row stored now instead of writing no relations, so it restores
+  // a projection the first send missed without erasing what changed since.
+  await projectCreatedWorkItemSearchDocumentBestEffort(
     principal.directoryId,
     response.issue,
+    response.idempotentReplay === true,
     'Public Work Item creation',
-    response.idempotentReplay ? undefined : [],
+    context.requestId,
   )
   return response.issue
 }

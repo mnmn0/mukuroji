@@ -184,10 +184,7 @@ import {
   WORK_ITEMS_RESPONSE_LIMIT,
 } from '../shared/constants'
 import { hasCustomerManagementAccess, hasCustomerReadAccess } from '../shared/customer-access'
-import {
-  createWorkItemSearchDocument,
-  projectWorkItemSearchDocumentBestEffort,
-} from '../shared/document-access'
+import { createWorkItemSearchDocument } from '../shared/document-access'
 import {
   type EnterpriseTeamAccess,
   toCognitoDirectoryErrorResponse,
@@ -262,6 +259,7 @@ import {
   isWorkspaceSearchProjectionEnabled,
   projectWorkItemMutationSearchDocumentBestEffort,
   projectWorkspaceSearchDocumentBestEffort,
+  projectCreatedWorkItemSearchDocumentBestEffort,
   repairReplayedWorkItemSearchDocumentBestEffort,
 } from '../shared/search-access'
 import { isRecord, stableDigestStringify } from '../shared/value-guards'
@@ -4131,13 +4129,14 @@ export function registerWorkItemsRoutes(routeApp: Hono): void {
         },
       )
       const created = await hydrateCreateTeamIssueResponse(stored, principal.directoryId)
-      // A replay reads the relations stored now instead of writing none, so it restores a
-      // projection the first send missed without erasing relations added since.
-      await projectWorkItemSearchDocumentBestEffort(
+      // A replay is repaired from the row stored now instead of writing no relations, so it
+      // restores a projection the first send missed without erasing what changed since.
+      await projectCreatedWorkItemSearchDocumentBestEffort(
         principal.directoryId,
         created.issue,
+        stored.idempotentReplay === true,
         'Request conversion',
-        stored.idempotentReplay ? undefined : [],
+        c.req.header('X-Correlation-Id'),
       )
       return c.json(await workItemDependencies.requestIntake.completeConversion(
         principal.directoryId,
@@ -4954,11 +4953,13 @@ export function registerWorkItemsRoutes(routeApp: Hono): void {
       if (replayed) {
         await requireCreatedWorkItemReadable(principal, teamId, replayed.issue.assignedProjectId)
         const replayedResponse = await hydrateCreateTeamIssueResponse(replayed, principal.directoryId)
-        // The retry restores a projection the first send missed, with the relations stored now.
-        await projectWorkItemSearchDocumentBestEffort(
+        // The retry restores a projection the first send missed from the Work Item as stored now.
+        await repairReplayedWorkItemSearchDocumentBestEffort(
           principal.directoryId,
-          replayedResponse.issue,
+          teamId,
+          replayedResponse.issue.id,
           'Work Item creation',
+          c.req.header('X-Correlation-Id'),
         )
         return c.json(replayedResponse, 201)
       }
@@ -5038,13 +5039,14 @@ export function registerWorkItemsRoutes(routeApp: Hono): void {
         requireAssignedProjectPermission(principal, context, created.issue.assignedProjectId, 'viewer')
       }
       const response = await hydrateCreateTeamIssueResponse(created, principal.directoryId)
-      // A replay reads the relations stored now instead of writing none, so it restores a
-      // projection the first send missed without erasing relations added since.
-      await projectWorkItemSearchDocumentBestEffort(
+      // A replay is repaired from the row stored now instead of writing no relations, so it
+      // restores a projection the first send missed without erasing what changed since.
+      await projectCreatedWorkItemSearchDocumentBestEffort(
         principal.directoryId,
         response.issue,
+        created.idempotentReplay === true,
         'Work Item creation',
-        created.idempotentReplay ? undefined : [],
+        c.req.header('X-Correlation-Id'),
       )
       return c.json(response, 201)
     } catch (error) {

@@ -80,6 +80,34 @@ export async function projectWorkItemMutationSearchDocumentBestEffort(
   await projectWorkItemSearchDocumentBestEffort(workspaceId, issue, operation)
 }
 
+/**
+ * Projects a Work Item a create returned without failing the request.
+ *
+ * A new Work Item has no relations yet, so it is projected without reading them. A replay returns
+ * a row stored earlier, which may have gained relations or been archived since; it is repaired from
+ * the row as stored now, settling an archive or restore that lands meanwhile.
+ *
+ * @param workspaceId - Workspace that owns the Team.
+ * @param issue - Work Item the create returned.
+ * @param replayed - Whether the create returned a row stored earlier.
+ * @param operation - Operation name used in logs.
+ * @param correlationId - Correlation ID of the request, for the failure log.
+ * @returns Nothing; the projection is best-effort.
+ */
+export async function projectCreatedWorkItemSearchDocumentBestEffort(
+  workspaceId: string,
+  issue: TeamIssueResponseItem,
+  replayed: boolean,
+  operation: string,
+  correlationId: string | undefined,
+) {
+  if (replayed) {
+    await repairReplayedWorkItemSearchDocumentBestEffort(workspaceId, issue.teamId, issue.id, operation, correlationId)
+    return
+  }
+  await projectWorkItemSearchDocumentBestEffort(workspaceId, issue, operation, [])
+}
+
 /** Reads of the replayed Work Item a repair makes at most before it gives up on settling. */
 const REPLAY_SEARCH_REPAIR_MAX_READS = 3
 

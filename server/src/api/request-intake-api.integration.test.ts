@@ -38,7 +38,7 @@ import {
   createWorkspaceSearchDocument,
   DynamoDbWorkspaceSearchClient,
 } from '../modules/workspace-search/workspace-search'
-import type { CreateTeamIssueRequestBody } from '../modules/work-items'
+import type { CreateTeamIssueRequestBody, TeamIssueResponseItem } from '../modules/work-items'
 import type {
   DynamoDBClient,
 } from '@aws-sdk/client-dynamodb'
@@ -1713,6 +1713,7 @@ test('projects a replayed conversion with the relations stored now instead of no
     const submission = createRequestSubmission()
     const entry = createFormTriageEntry(submission)
     const projected: string[] = []
+    let storedIssue: TeamIssueResponseItem | undefined
     configureFakeProjectClients(true, {
       workspaceRole: 'owner',
       projectAccesses: [{ projectId: 'refero', role: 'manager' }],
@@ -1730,30 +1731,33 @@ test('projects a replayed conversion with the relations stored now instead of no
       }),
       teamIssues: createTeamIssuesFake({
         async createTeamIssue(_directoryId, teamId, input, actorUserId) {
-          return {
-            issue: {
-              schemaVersion: WORK_ITEM_SCHEMA_VERSION,
-              revision: 1,
-              id: 'converted-work-item',
-              teamId,
-              assignedProjectId: 'refero',
-              title: String(input.title),
-              assigneeUserId: String(input.assigneeUserId),
-              creatorMemberKey: actorUserId,
-              workflowSchemaVersion: 1,
-              workflowStatusId: 'todo',
-              statusCategory: 'unstarted',
-              customFieldValues: {},
-              relationIds: [],
-              dueDate: '',
-              schedule: createDefaultUnscheduledWorkItemSchedule(),
-              priority: 'medium',
-              createdAt: TRIAGE_NOW,
-              updatedAt: TRIAGE_NOW,
-              source: 'dynamodb',
-            },
-            idempotentReplay,
+          storedIssue = {
+            schemaVersion: WORK_ITEM_SCHEMA_VERSION,
+            revision: 1,
+            id: 'converted-work-item',
+            teamId,
+            assignedProjectId: 'refero',
+            title: String(input.title),
+            assigneeUserId: String(input.assigneeUserId),
+            creatorMemberKey: actorUserId,
+            workflowSchemaVersion: 1,
+            workflowStatusId: 'todo',
+            statusCategory: 'unstarted',
+            customFieldValues: {},
+            relationIds: [],
+            dueDate: '',
+            schedule: createDefaultUnscheduledWorkItemSchedule(),
+            priority: 'medium',
+            createdAt: TRIAGE_NOW,
+            updatedAt: TRIAGE_NOW,
+            source: 'dynamodb',
           }
+          return { issue: storedIssue, idempotentReplay }
+        },
+        // A replay is repaired from the Work Item as stored now.
+        async getTeamIssueDetail() {
+          if (!storedIssue) throw new Error('The Work Item was not stored.')
+          return { issue: storedIssue, activity: [] }
         },
       }),
       workItemConfigurations: createFakeWorkItemConfigurationClient({
