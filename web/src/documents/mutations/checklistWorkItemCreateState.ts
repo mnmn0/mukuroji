@@ -6,7 +6,7 @@ import {
   type ChecklistWorkItemInput,
   type DocumentWorkItemSource,
 } from '../model/checklistWorkItems'
-import type { RetainedChecklistWorkItemCreate } from './useChecklistWorkItemCreation'
+import { checklistWorkItemCreateKey, type RetainedChecklistWorkItemCreate } from './useChecklistWorkItemCreation'
 
 /**
  * Work Items created for a checklist item or note but not linked to it yet, by signed-in account
@@ -34,15 +34,15 @@ const createRunners = new Map<string, MutationRequestRunner>()
 const retainedCreates = new Map<string, Map<string, RetainedChecklistWorkItemCreate>>()
 
 /**
- * What the documents tab's dialog showed for those creates, by signed-in account and item, so it
- * shows them locked. Signing out drops them.
+ * What the dialog showed for those creates, by signed-in account and element, so the dialog on
+ * either screen shows them locked. Signing out drops them.
  */
 export const uncertainCreates = new Map<string, ChecklistWorkItemInput>()
 
 /**
- * Creates still running from the documents tab, by signed-in account and item, from the read of
- * the Document until the Work Item is remembered as not linked. An attempt made meanwhile joins
- * it. Signing out drops them.
+ * Creates still running, by signed-in account and element, from the documents tab's read of the
+ * Document or the editor's request until the Work Item is remembered as not linked. An attempt
+ * made meanwhile on either screen joins it. Signing out drops them.
  */
 export const runningCreates = new Map<string, Promise<string>>()
 
@@ -114,4 +114,57 @@ export function sharedChecklistWorkItemCreateOptions(accessToken: string) {
  */
 export function unlinkedKey(accessToken: string, source: DocumentWorkItemSource) {
   return JSON.stringify([accountKey(accessToken), createDocumentWorkItemSourceKey(source)])
+}
+
+/**
+ * Joins the create still running for an element, or starts one that later attempts on either
+ * screen join until it settles.
+ *
+ * @param key - The element's key from {@link unlinkedKey}, or undefined when signed out.
+ * @param create - Starts the create and resolves to the Work Item ID.
+ * @returns The Work Item ID of the running or started create.
+ */
+export function joinOrStartChecklistWorkItemCreate(key: string | undefined, create: () => Promise<string>) {
+  if (key === undefined) return create()
+  const running = runningCreates.get(key)
+  if (running) return running
+  const phase = create()
+  runningCreates.set(key, phase)
+  const clear = () => {
+    if (runningCreates.get(key) === phase) runningCreates.delete(key)
+  }
+  phase.then(clear, clear)
+  return phase
+}
+
+/**
+ * Sends a create while keeping its input as the element's create in doubt, so the dialog on
+ * either screen shows it locked until the create is known to have made nothing or a Work Item.
+ * An input already kept for the element is sent instead of the given one.
+ *
+ * @param accessToken - Workspace API token.
+ * @param source - Checklist item or Whiteboard note.
+ * @param input - Input from the dialog.
+ * @param create - Sends the create for the input and resolves to the Work Item ID.
+ * @returns The Work Item ID.
+ */
+export async function createKeepingUncertainInput(
+  accessToken: string,
+  source: DocumentWorkItemSource,
+  input: ChecklistWorkItemInput,
+  create: (sent: ChecklistWorkItemInput) => Promise<string>,
+) {
+  const key = unlinkedKey(accessToken, source)
+  const sent = uncertainCreates.get(key) ?? input
+  uncertainCreates.set(key, sent)
+  try {
+    const workItemId = await create(sent)
+    uncertainCreates.delete(key)
+    return workItemId
+  } catch (error) {
+    // The create hook drops the request only when it is known to have made nothing; the dialog
+    // then lets the input be changed again, and otherwise shows it locked.
+    if (!retainedCreatesFor(accessToken).has(checklistWorkItemCreateKey(source))) uncertainCreates.delete(key)
+    throw error
+  }
 }

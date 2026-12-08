@@ -131,10 +131,14 @@ import {
   type ChecklistAssigneeOptionsState,
 } from './queries/useChecklistAssigneeOptions'
 import {
+  createKeepingUncertainInput,
+  joinOrStartChecklistWorkItemCreate,
   sharedChecklistWorkItemCreateOptions,
+  uncertainCreates,
   unlinkedKey,
   unlinkedWorkItems,
 } from './mutations/checklistWorkItemCreateState'
+import { ActionItemWorkItemError } from './mutations/useActionItemWorkItemCreation'
 import { useChecklistWorkItemCreation } from './mutations/useChecklistWorkItemCreation'
 import type {
   BuiltInDocumentTemplateKey,
@@ -1773,6 +1777,9 @@ export function DocumentScreen({
   // Work Items created for an item whose link failed, keyed by source item.
   const [unlinkedChecklistWorkItems, setUnlinkedChecklistWorkItems] =
     useState<Readonly<Record<string, string>>>({})
+  // Creates in doubt live outside React; this count rerenders the dialog into its locked retry
+  // after one fails.
+  const [, setUncertainCreateVersion] = useState(0)
   const selectedDocument = data.selectedDocument
   const checklistAssigneeState = useChecklistAssigneeOptions(
     accessToken,
@@ -1959,8 +1966,20 @@ export function DocumentScreen({
     if (linkedWorkItemId && linkedWorkItemId !== unlinkedWorkItemId) {
       throw new Error(t(messageKeys.alreadyLinked))
     }
+    const createWorkItem = actions.createWorkItem
     const workItemId =
-      unlinkedWorkItemId ?? (await actions.createWorkItem(target, input))
+      unlinkedWorkItemId ??
+      (await joinOrStartChecklistWorkItemCreate(sharedKey, () =>
+        accessToken
+          ? createKeepingUncertainInput(accessToken, target, input, (sent) =>
+            createWorkItem(target, sent))
+          : createWorkItem(target, input)).catch((error: unknown) => {
+        setUncertainCreateVersion((version) => version + 1)
+        // A create joined from the documents tab fails with that tab's failure kind.
+        throw error instanceof ActionItemWorkItemError
+          ? new Error(t('documents.checklistWorkItem.error'))
+          : error
+      }))
     // Remembered until linked, so a failed link here or on the documents tab only links it later.
     if (sharedKey) unlinkedWorkItems.set(sharedKey, workItemId)
     try {
@@ -2640,6 +2659,11 @@ export function DocumentScreen({
             ] !== undefined ||
             (accessToken !== undefined &&
               unlinkedWorkItems.has(unlinkedKey(accessToken, checklistWorkItemTarget)))
+          }
+          retryInput={
+            accessToken === undefined
+              ? undefined
+              : uncertainCreates.get(unlinkedKey(accessToken, checklistWorkItemTarget))
           }
           source={checklistWorkItemTarget.kind}
           t={t}

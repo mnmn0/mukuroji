@@ -12,14 +12,14 @@ import { createDocumentOperationId } from '../model/document'
 import { createMutationRequestRunner } from '../../shared/api/mutationHeaders'
 import { DocumentsApiError } from '../api/errors'
 import {
-  retainedCreatesFor,
-  runningCreates,
+  createKeepingUncertainInput,
+  joinOrStartChecklistWorkItemCreate,
   sharedChecklistWorkItemCreateOptions,
   uncertainCreates,
   unlinkedKey,
   unlinkedWorkItems,
 } from './checklistWorkItemCreateState'
-import { checklistWorkItemCreateKey, useChecklistWorkItemCreation } from './useChecklistWorkItemCreation'
+import { useChecklistWorkItemCreation } from './useChecklistWorkItemCreation'
 
 /** Why making a Work Item from an action item failed. */
 export type ActionItemWorkItemFailure = 'create' | 'link' | 'already-linked' | 'item-gone' | 'read-only'
@@ -128,19 +128,14 @@ export function useActionItemWorkItemCreation({ accessToken, clientId }: UseActi
     if (!current.capabilities.canEdit) throw new ActionItemWorkItemError('read-only')
     // A link to a checklist item that is gone is refused, so no Work Item is made for it.
     if ((current.kind !== 'page' && current.kind !== 'template') || !hasChecklistItem(current.blocks, source)) throw new ActionItemWorkItemError('item-gone')
-    const sent = uncertainCreates.get(key) ?? input
-    // Kept before sending, so a dialog opened again while the create is unanswered shows this
-    // input locked and sends it again rather than a changed one. The open dialog is not
+    // The input is kept before sending, so a dialog opened again while the create is unanswered
+    // shows it locked and sends it again rather than a changed one. The open dialog is not
     // rerendered for it, so it does not call its own pending create a retry.
-    uncertainCreates.set(key, sent)
-    const workItemId = await createWorkItem(source, sent).catch(() => {
-      // The create hook drops the request only when it is known to have made nothing; the
-      // dialog then lets the input be changed again, and otherwise shows it locked.
-      if (!retainedCreatesFor(token).has(checklistWorkItemCreateKey(source))) uncertainCreates.delete(key)
-      setUnlinkedVersion((version) => version + 1)
-      throw new ActionItemWorkItemError('create')
-    })
-    uncertainCreates.delete(key)
+    const workItemId = await createKeepingUncertainInput(token, source, input, (sent) => createWorkItem(source, sent))
+      .catch(() => {
+        setUnlinkedVersion((version) => version + 1)
+        throw new ActionItemWorkItemError('create')
+      })
     rememberUnlinked(key, workItemId)
     return workItemId
   }
@@ -158,17 +153,9 @@ export function useActionItemWorkItemCreation({ accessToken, clientId }: UseActi
     const key = unlinkedKey(accessToken, source)
     let workItemId = unlinkedWorkItems.get(key)
     if (!workItemId) {
-      // A create still running for the item, from this screen or one left meanwhile, is joined
-      // rather than started again, so its Work Item is linked instead of a second one made.
-      const running = runningCreates.get(key)
-      const phase = running ?? createForItem(accessToken, key, source, input)
-      if (!running) {
-        runningCreates.set(key, phase)
-        void phase.catch(() => undefined).finally(() => {
-          if (runningCreates.get(key) === phase) runningCreates.delete(key)
-        })
-      }
-      workItemId = await phase
+      // A create still running for the item, from this screen, one left meanwhile, or the editor,
+      // is joined rather than started again, so its Work Item is linked instead of a second one made.
+      workItemId = await joinOrStartChecklistWorkItemCreate(key, () => createForItem(accessToken, key, source, input))
     }
     const linkedWorkItemId = workItemId
     try {
