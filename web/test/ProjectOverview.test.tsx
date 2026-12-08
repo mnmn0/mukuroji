@@ -6,6 +6,7 @@ import { factoryBoardFixture } from '../src/features/factory-board/fixtures'
 import { planningSnapshotFixture } from '../src/planning/fixtures'
 import { projectDirectoryFixtures, projectRaidLogFixtures } from '../src/projects/fixtures'
 import {
+  estimatePublishedProgressPercent,
   findProjectOverviewUpdateTarget,
   selectProjectOverviewSchedule,
   summarizeProjectOverviewAgentRuns,
@@ -132,6 +133,16 @@ describe('Project overview model', () => {
     expect(schedule.items.map((item) => item.id)).toEqual(['a', 'b'])
     expect(schedule.hiddenCount).toBe(1)
     expect(schedule.delayedCount).toBe(3)
+  })
+
+  test('counts progress the way a published update records it', () => {
+    const summary = summarizeProjectOverviewWorkItems(referoTaskFixtures, 'core-team', referenceDate)
+    const base = { ...summary, totalCount: 3, openCount: 1, inProgressCount: 1, doneCount: 1 }
+
+    // One done (100) and one started (50) of two counted; the third, canceled, is left out.
+    expect(estimatePublishedProgressPercent(base)).toBe(75)
+    expect(estimatePublishedProgressPercent({ ...base, openCount: 1, doneCount: 0, totalCount: 1 })).toBe(50)
+    expect(estimatePublishedProgressPercent({ ...base, openCount: 0, doneCount: 0, inProgressCount: 0 })).toBe(0)
   })
 
   test('finds the update target only for the same Team and Project', () => {
@@ -374,6 +385,40 @@ describe('ProjectOverviewView', () => {
     expect(html).toContain('Your role cannot view agent runs')
     expect(html).toContain('more Work Items than one read covers, so late and blocked work is unchecked')
     expect(html).not.toContain('Nothing stands out right now.')
+  })
+
+  test('leaves the delay unchecked when the portfolio left the Project out', () => {
+    const html = renderOverview({ budgetPercent: undefined, isPortfolioUnchecked: true, maxDelayDays: undefined })
+
+    expect(html).toMatch(/data-testid="project-overview-state-delay".*Not checked</)
+    expect(html).toContain('the delay and budget were not checked')
+    expect(html).not.toContain('Nothing stands out right now.')
+    expect(html).toContain('Open the progress report and write the update there.')
+    expect(html).not.toContain('Reload it in the problems above')
+  })
+
+  test('does not call a Project without a baseline on schedule', () => {
+    const html = renderOverview({ hasScheduleBaseline: false, maxDelayDays: undefined })
+
+    expect(html).toMatch(/data-testid="project-overview-state-delay".*No baseline to compare with</)
+    expect(html).not.toMatch(/data-testid="project-overview-state-delay".*On schedule</)
+  })
+
+  test('names Agent Runs past the read limit among the problems', () => {
+    const html = renderOverview({
+      agentRuns: summarizeProjectOverviewAgentRuns({ ...factoryBoardFixture, activeRunsHasMore: true }, 'refero'),
+    })
+
+    expect(html).toContain('There are more Agent Runs than can be read at once')
+  })
+
+  test('links a stale update to the draft on the same page', () => {
+    const html = renderOverview({
+      updateTarget: findProjectOverviewUpdateTarget(planningSnapshotFixture.updateTargets, 'core-team', 'refero'),
+    })
+
+    expect(html).toContain('id="project-overview-draft"')
+    expect(html).toMatch(/href="#project-overview-draft"[^>]*data-testid="project-overview-problem-update"|data-testid="project-overview-problem-update"[^>]*href="#project-overview-draft"/)
   })
 
   test('shows the Agent Run read state in its own place', () => {

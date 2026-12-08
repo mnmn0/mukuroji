@@ -117,6 +117,9 @@ export function ProjectOverviewPage() {
   // A failed read, or a Team the portfolio cannot cover, leaves the delay and budget unknown.
   const isPortfolioError = Boolean(portfolio.error) || portfolioRead?.error !== undefined ||
     portfolio.data?.tooManyTeams === true
+  // A read that succeeded but left this Project out (Enterprise readers without Work Item access)
+  // checks nothing, so the delay is unchecked rather than on schedule.
+  const isPortfolioUnchecked = !isPortfolioError && portfolioRead?.portfolio !== undefined && portfolioMetrics === undefined
   const updateTemplate = usePlanningUpdateTemplate(workspace.accessToken, canRead)
   const agentRunBoard = useTeamAgentRunBoard(
     canRead && workspace.softwareFactoryEnabled ? workspace.accessToken : undefined,
@@ -391,6 +394,8 @@ export function ProjectOverviewPage() {
           locale={workspace.locale}
           isPortfolioError={isPortfolioError}
           isPortfolioLoading={portfolio.isLoading}
+          isPortfolioUnchecked={isPortfolioUnchecked}
+          hasScheduleBaseline={portfolioMetrics?.schedule.hasBaseline}
           maxDelayDays={portfolioMetrics?.schedule.maxDelayDays}
           onRetryPortfolio={() => void portfolio.mutate()}
           onRetryAgentRuns={() => void agentRunBoard.mutate()}

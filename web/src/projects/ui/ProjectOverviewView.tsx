@@ -26,11 +26,12 @@ import {
 import { ProgressBar } from '../../shared/ui/WorkbenchPrimitives'
 import type { ProjectDirectoryProject, ProjectDirectoryTeam } from '../api/directory'
 import { PROJECT_ATTENTION_BUDGET_PERCENT, PROJECT_ATTENTION_DELAY_DAYS } from '../model/projectAttention'
-import type {
-  ProjectOverviewAgentRuns,
-  ProjectOverviewRaid,
-  ProjectOverviewSchedule,
-  ProjectOverviewWorkItemSummary,
+import {
+  estimatePublishedProgressPercent,
+  type ProjectOverviewAgentRuns,
+  type ProjectOverviewRaid,
+  type ProjectOverviewSchedule,
+  type ProjectOverviewWorkItemSummary,
 } from '../model/projectOverview'
 import {
   draftProjectOverviewUpdate,
@@ -107,6 +108,10 @@ export type ProjectOverviewViewProps = {
   isPortfolioLoading?: boolean
   /** Whether the Team portfolio failed to load, so the delay and budget are unknown. */
   isPortfolioError?: boolean
+  /** Whether the portfolio was read but left this Project out (the reader may not read its Work Items). */
+  isPortfolioUnchecked?: boolean
+  /** Whether the Project has an active schedule baseline; false means the delay cannot be measured. */
+  hasScheduleBaseline?: boolean
   /** Reads the Team portfolio again after a failure. */
   onRetryPortfolio?: () => void
   /** Budget consumed so far, in percent; absent unless the reader manages the Project's costs. */
@@ -190,6 +195,8 @@ export function ProjectOverviewView({
   isPlanningLoading,
   isPortfolioError = false,
   isPortfolioLoading = false,
+  isPortfolioUnchecked = false,
+  hasScheduleBaseline,
   isWorkItemsLoading,
   linkedCustomers,
   linkedCustomersError = false,
@@ -244,6 +251,8 @@ export function ProjectOverviewView({
   if (isPlanningError) failedSources.push({ messageKey: 'projects.overview.problems.failed.planning', onRetry: onRetryPlanning })
   if (isPortfolioError) {
     failedSources.push({ messageKey: 'projects.overview.problems.failed.portfolio', onRetry: onRetryPortfolio })
+  } else if (isPortfolioUnchecked) {
+    failedSources.push({ messageKey: 'projects.overview.problems.unchecked.portfolio' })
   }
   // A denied read or a list over the read limit is unchecked too, but reading again does not help.
   if (workItemsError === 'load') {
@@ -257,6 +266,8 @@ export function ProjectOverviewView({
     failedSources.push({ messageKey: 'projects.overview.problems.failed.agentRuns', onRetry: onRetryAgentRuns })
   } else if (showAgentRuns && agentRunsError === 'denied') {
     failedSources.push({ messageKey: 'projects.overview.problems.unchecked.agentRunsDenied' })
+  } else if (showAgentRuns && agentRuns?.isIncomplete === true) {
+    failedSources.push({ messageKey: 'projects.overview.problems.unchecked.agentRunsLimit' })
   }
   const createProblemHref = (target: ProjectOverviewProblemTarget) =>
     target === 'factory' ? createTeamViewPath(team.id, 'factory') : createProjectTabPath(project.id, team.id, target)
@@ -331,9 +342,13 @@ export function ProjectOverviewView({
                   ? t('projects.overview.state.unknown')
                   : isPortfolioLoading
                     ? t('projects.overview.loading')
-                    : maxDelayDays === undefined || maxDelayDays <= 0
-                      ? t('projects.overview.schedule.onTime')
-                      : t('projects.list.days').replace('{count}', String(maxDelayDays))}
+                    : isPortfolioUnchecked
+                      ? t('projects.overview.state.unchecked')
+                      : hasScheduleBaseline === false
+                        ? t('projects.overview.schedule.noBaseline')
+                        : maxDelayDays === undefined || maxDelayDays <= 0
+                          ? t('projects.overview.schedule.onTime')
+                          : t('projects.list.days').replace('{count}', String(maxDelayDays))}
               />
               {budgetPercent === undefined ? null : (
                 <StateValue
@@ -385,20 +400,20 @@ export function ProjectOverviewView({
             <ul className="grid gap-2">
               {problems.map((problem) => (
                 <li key={problem.kind}>
-                  <Link
+                  <ProblemLink
                     className={`flex min-h-11 items-center justify-between gap-3 rounded-md border px-3 py-2 text-sm font-semibold underline-offset-4 hover:underline focus-visible:underline ${
                       isProjectOverviewThresholdProblem(problem)
                         ? 'border-red-200 bg-red-50 text-fg-red-700'
                         : 'border-[var(--workbench-border)] text-[var(--workbench-text)]'
                     }`}
                     data-testid={`project-overview-problem-${problem.kind}`}
-                    to={createProblemHref(problem.tab)}
+                    to={problem.tab === 'overview' ? `#${draftSectionId}` : createProblemHref(problem.tab)}
                   >
                     <span className="min-w-0 break-words">{formatProblem(problem, t)}</span>
                     <span className="flex-none text-xs font-semibold text-[var(--workbench-muted)]">
                       {t(problemTargetLabelKeys[problem.tab])}
                     </span>
-                  </Link>
+                  </ProblemLink>
                 </li>
               ))}
             </ul>
@@ -438,14 +453,15 @@ export function ProjectOverviewView({
         </OverviewSection>
       </div>
 
-      <OverviewSection testId="project-overview-draft" title={t('projects.overview.draft.title')}>
+      <OverviewSection testId={draftSectionId} title={t('projects.overview.draft.title')}>
         <UpdateDraftContent
           key={`${team.id}/${project.id}`}
           composer={updateComposer}
           draftPhrases={draftPhrases}
           isIncomplete={showAgentRuns && agentRuns?.isIncomplete === true}
           isLoading={problemSourcesLoading}
-          isUnavailable={isPlanningError || isPortfolioError || workItemsError !== undefined ||
+          canRetry={failedSources.some((source) => source.onRetry !== undefined)}
+          isUnavailable={isPlanningError || isPortfolioError || isPortfolioUnchecked || workItemsError !== undefined ||
             raidError !== undefined || (showAgentRuns && agentRunsError !== undefined)}
           problems={problems}
           raid={raid}
@@ -485,6 +501,34 @@ function ProfileItem({ children, label }: ProfileItemProps) {
   )
 }
 
+/** Element ID of the draft section, which the stale-update problem links to on the same page. */
+const draftSectionId = 'project-overview-draft'
+
+/** Props for one problem row link. */
+type ProblemLinkProps = {
+  /** Row content. */
+  children: ReactNode
+  /** Row classes. */
+  className: string
+  /** Stable test identifier. */
+  'data-testid': string
+  /** A path to another screen, or `#id` of a section on this page. */
+  to: string
+}
+
+/**
+ * Links a problem row to its screen, or with a plain anchor to a section of this page so the
+ * browser scrolls to it.
+ *
+ * @param props - Destination and content.
+ * @returns The link.
+ */
+function ProblemLink({ children, className, 'data-testid': testId, to }: ProblemLinkProps) {
+  return to.startsWith('#')
+    ? <a className={className} data-testid={testId} href={to}>{children}</a>
+    : <Link className={className} data-testid={testId} to={to}>{children}</Link>
+}
+
 /** Props for one overview widget. */
 type OverviewSectionProps = {
   /** Widget content. */
@@ -510,6 +554,7 @@ function OverviewSection({ children, meta, testId, title }: OverviewSectionProps
       aria-labelledby={headingId}
       className="workbench-panel grid min-w-0 content-start gap-3 px-5 py-4"
       data-testid={testId}
+      id={testId}
     >
       <div className="flex flex-wrap items-baseline justify-between gap-2">
         <h3 className="text-base font-semibold text-[var(--workbench-text)]" id={headingId}>{title}</h3>
@@ -1002,6 +1047,8 @@ type UpdateDraftContentProps = {
   isLoading: boolean
   /** Whether a source of the draft failed or is not readable, so the draft would assert unknown facts. */
   isUnavailable: boolean
+  /** Whether a source that failed can be read again from the problems section. */
+  canRetry: boolean
   /** Whether a source was read only in part, so the draft does not propose on track. */
   isIncomplete: boolean
   /** Team and Project the draft is for, so another Project starts a fresh composer. */
@@ -1026,6 +1073,7 @@ type UpdateDraftContentProps = {
  * @returns Draft content.
  */
 function UpdateDraftContent({
+  canRetry,
   composer,
   draftPhrases,
   isIncomplete,
@@ -1045,7 +1093,11 @@ function UpdateDraftContent({
   if (canStart && !hasStarted) setHasStarted(true)
   if (!composer || (!hasStarted && !canStart)) {
     return isUnavailable
-      ? <StatusText isError>{t('projects.overview.draft.unavailable')}</StatusText>
+      ? (
+          <StatusText isError>
+            {t(canRetry ? 'projects.overview.draft.unavailable' : 'projects.overview.draft.unavailableManual')}
+          </StatusText>
+        )
       : <StatusText>{t('projects.overview.loading')}</StatusText>
   }
   const draft = draftProjectOverviewUpdate({
@@ -1081,7 +1133,7 @@ function UpdateDraftContent({
         initialDraft={draft}
         labels={composer.labels}
         onPublish={composer.onPublish}
-        progress={workItemSummary?.completionRate ?? 0}
+        progress={workItemSummary ? estimatePublishedProgressPercent(workItemSummary) : 0}
         template={composer.template}
         templateLoadState={composer.templateLoadState}
       />

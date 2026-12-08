@@ -179,6 +179,21 @@ function hasOpenBlocker(workItem: CanonicalWorkItem, statusById: ReadonlyMap<str
 }
 
 /**
+ * Computes the progress a published update records for the Project, the way the server does:
+ * completed Work Items count 100, started ones 50, others 0, and canceled ones are left out.
+ *
+ * @param summary - Work Item summary of the Project.
+ * @returns Progress in percent, rounded to two decimals; 0 when no Work Item counts.
+ */
+export function estimatePublishedProgressPercent(summary: ProjectOverviewWorkItemSummary): number {
+  // Open and completed Work Items are every one that is not canceled.
+  const countedTotal = summary.openCount + summary.doneCount
+  if (countedTotal === 0) return 0
+  const score = (summary.doneCount * 100 + summary.inProgressCount * 50) / countedTotal
+  return Math.round(score * 100) / 100
+}
+
+/**
  * Finds the update target of one Team-qualified Project.
  *
  * @param targets - Update target summaries from the Planning snapshot.

@@ -4192,7 +4192,7 @@ test.describe('authenticated task page', () => {
       .toHaveAttribute('href', '/teams/core-team/factory')
 
     const problems = page.getByTestId('project-overview-problems')
-    await expect(problems.getByTestId('project-overview-problem-risk')).toContainText('重大なリスク・課題が 1 件')
+    await expect(problems.getByTestId('project-overview-problem-risk')).toContainText('重大度が高以上のリスク・課題が 1 件（最も高い重大度：重大）')
     await expect(problems.getByTestId('project-overview-problem-risk'))
       .toHaveAttribute('href', '/projects/refero/plan?teamId=core-team')
     await expect(problems.getByTestId('project-overview-problem-decision')).toContainText('判断待ちの変更要求が 1 件')
@@ -12220,12 +12220,20 @@ test.describe('authenticated task page', () => {
 
   test('プロジェクトの概要は 390px 幅でも状態・問題・いまの動き・下書きを横にはみ出さず出す', async ({ page }) => {
     await page.setViewportSize({ width: 390, height: 844 })
+    // Every source of the draft must read, or the draft is withheld and the composer is not drawn.
+    await page.route(/.*\/api\/teams\/core-team\/projects\/refero\/raid-log$/, async (route) => {
+      await route.fulfill({ json: { teamId: 'core-team', projectId: 'refero', entries: [], viewer: { canEdit: true } } })
+    })
     await page.goto('/projects/refero/overview?teamId=core-team')
 
     await expect(page.getByTestId('project-tabs-name')).toHaveText('Refero')
     for (const section of ['state', 'problems', 'activity', 'draft']) {
       await expect(page.getByTestId(`project-overview-${section}`)).toBeVisible()
     }
+    // The composer is the widest part, so measure once it is drawn, not while the draft still loads.
+    const composer = page.getByTestId('project-overview-draft').getByTestId('planning-update-composer')
+    await expect(composer).toBeVisible()
+    await expect(composer.getByRole('textbox').first()).toBeVisible()
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390)
   })
 

@@ -1,6 +1,7 @@
 import { describe, expect, test } from 'bun:test'
 import type { PublishPlanningUpdateInput } from '@mukuroji/contracts'
-import { refreshAfterPublish, selectCurrentSessionPublishError, selectPublishPlanningUpdateInput } from '../src/planning/mutations/usePublishPlanningUpdate'
+import { PlanningApiError } from '../src/planning/api/errors'
+import { isPublishRejected, refreshAfterPublish, selectCurrentSessionPublishError, selectPublishPlanningUpdateInput } from '../src/planning/mutations/usePublishPlanningUpdate'
 
 /**
  * Builds a complete publish body for the tests.
@@ -62,5 +63,19 @@ describe('refreshAfterPublish', () => {
       throw new Error('snapshot unavailable')
     })
     expect(reads).toBe(1)
+  })
+})
+
+describe('isPublishRejected', () => {
+  test('forgets the request only when the server said it did not save the update', () => {
+    expect(isPublishRejected(new PlanningApiError(409, 'conflict', 'PlanningRevisionConflict'))).toBe(true)
+    expect(isPublishRejected(new PlanningApiError(403, 'forbidden'))).toBe(true)
+  })
+
+  test('keeps the request while the outcome is unknown, so a retry replays the first result', () => {
+    expect(isPublishRejected(new PlanningApiError(409, 'in progress', 'PlanningUpdatePublishIdempotencyInProgress'))).toBe(false)
+    expect(isPublishRejected(new PlanningApiError(503, 'unavailable'))).toBe(false)
+    expect(isPublishRejected(new PlanningApiError(201, 'unreadable', 'InvalidPlanningUpdateResponse'))).toBe(false)
+    expect(isPublishRejected(new TypeError('Failed to fetch'))).toBe(false)
   })
 })

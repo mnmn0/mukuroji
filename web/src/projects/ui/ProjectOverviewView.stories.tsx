@@ -72,6 +72,7 @@ export const Desktop: Story = {
     await expect(canvas.getByTestId('project-overview-problem-delay')).toHaveAttribute('href', '/projects/refero/plan?teamId=core-team')
     await expect(canvas.getByTestId('project-overview-problem-budget')).toHaveAttribute('href', '/projects/refero/budget?teamId=core-team')
     await expect(canvas.getByTestId('project-overview-state-budget')).toHaveTextContent('92%')
+    await expect(canvas.getByTestId('project-overview-problem-update')).toHaveAttribute('href', '#project-overview-draft')
     await expect(canvas.getByRole('link', { name: '進捗報告を開く' }))
       .toHaveAttribute('href', '/planning/portfolio?targetType=project&teamId=core-team&projectId=refero')
     await expect(canvas.getByRole('link', { name: 'エージェントを開く' }))
@@ -129,11 +130,43 @@ export const PublishFailed: Story = {
   },
 }
 
-/** A reader who may not see the Project's costs gets no budget value, and nothing crosses a threshold. */
+/** Refero's update target from the Planning fixture. */
+const referoUpdateTarget = findProjectOverviewUpdateTarget(planningSnapshotFixture.updateTargets, 'core-team', 'refero')
+
+/** Refero's Work Item summary from the task fixtures. */
+const referoWorkItemSummary = summarizeProjectOverviewWorkItems(
+  referoTaskFixtures,
+  'core-team',
+  new Date('2026-06-10T00:00:00.000Z'),
+)
+
+/** A reader who may not see the Project's costs gets no budget value, and no source shows a problem. */
 export const OnTrack: Story = {
   args: {
     budgetPercent: undefined,
+    hasScheduleBaseline: true,
     maxDelayDays: 0,
+    raid: undefined,
+    showAgentRuns: false,
+    updateTarget: referoUpdateTarget ? { ...referoUpdateTarget, updateState: 'current' } : undefined,
+    workItemSummary: { ...referoWorkItemSummary, overdueCount: 0, blockedCount: 0 },
+  },
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement)
+    await expect(canvas.getByTestId('project-overview-state-delay')).toHaveTextContent('予定どおり')
+    await expect(canvas.getByText('いま目立った問題はありません。')).toBeVisible()
+  },
+}
+
+/** Without a schedule baseline the delay cannot be measured, so it is not shown as on schedule. */
+export const NoBaseline: Story = {
+  args: {
+    hasScheduleBaseline: false,
+    maxDelayDays: undefined,
+  },
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement)
+    await expect(canvas.getByTestId('project-overview-state-delay')).toHaveTextContent('ベースライン未設定のため比べられません')
   },
 }
 

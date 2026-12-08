@@ -70,7 +70,7 @@ export function usePublishPlanningUpdate({
           )
           uncertainAttempt.current = undefined
         } catch (error) {
-          uncertainAttempt.current = error instanceof PlanningApiError ? undefined : { scope, draftJson, input }
+          uncertainAttempt.current = isPublishRejected(error) ? undefined : { scope, draftJson, input }
           setFailure({ scope, error, accessToken })
           if (resolvePlanningErrorMessageKey(error, 'mutation') === 'planning.conflict') await refresh()
           throw error
@@ -84,6 +84,24 @@ export function usePublishPlanningUpdate({
     error: currentFailure?.error,
     errorAccessToken: currentFailure?.accessToken,
   }
+}
+
+/** Error code the server returns while the first request with the same ID is still being saved. */
+const publishInProgressCode = 'PlanningUpdatePublishIdempotencyInProgress'
+
+/**
+ * Tells whether the server answered that it did not save the update. A server error, an answer
+ * that the same request is still in progress, a success whose body could not be read, or no answer
+ * at all leaves the outcome unknown, so the next publish of the same draft must reuse the request.
+ *
+ * @param error - The publish failure.
+ * @returns Whether the update is known not to be saved.
+ */
+export function isPublishRejected(error: unknown): boolean {
+  return error instanceof PlanningApiError &&
+    error.status >= 400 &&
+    error.status < 500 &&
+    error.code !== publishInProgressCode
 }
 
 /**
