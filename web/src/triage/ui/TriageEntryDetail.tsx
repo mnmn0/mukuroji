@@ -238,12 +238,21 @@ export function TriageEntryDetail({
     ),
     [acceptCustomFieldDefinitions, projectId],
   )
+  const [pinnedAcceptValues, setPinnedAcceptValues] = useState<{
+    /** Form-mapped custom field values seen when the 起票 form opened. */
+    readonly values?: Readonly<Record<string, CustomFieldValue>>
+  }>()
+  // While the 起票 form is open, keep the values it opened with so a late form-submission response
+  // does not remount the field editor and drop what the operator typed.
+  const createInitialCustomFieldValues = actionMode === 'create' && pinnedAcceptValues
+    ? pinnedAcceptValues.values
+    : initialAcceptCustomFieldValues
   const acceptCustomFieldValues = useMemo(
     () => ({
       ...acceptDefaultCustomFieldValues,
-      ...initialAcceptCustomFieldValues,
+      ...createInitialCustomFieldValues,
     }),
-    [acceptDefaultCustomFieldValues, initialAcceptCustomFieldValues],
+    [acceptDefaultCustomFieldValues, createInitialCustomFieldValues],
   )
   const hasAcceptCustomFields = acceptCustomFieldDefinitions.some((definition) =>
     isCustomFieldApplicable(definition, projectId || undefined),
@@ -272,16 +281,18 @@ export function TriageEntryDetail({
   }
 
   /**
-   * Fixes the 起票 type to the one shown when the form opens, so a routed type that arrives later
-   * does not swap the type and drop fields the operator already filled in.
+   * Fixes the 起票 type and the form-mapped field values to what is shown when the form opens, so
+   * a form submission that arrives later does not swap the type or reset fields the operator filled in.
    */
-  const pinWorkItemType = () => {
+  const pinCreateForm = () => {
     if (selectedWorkItemTypeId === undefined && selectedWorkItemType) {
       setSelectedWorkItemTypeId(selectedWorkItemType.id)
     }
+    setPinnedAcceptValues({ values: initialAcceptCustomFieldValues })
   }
   const closeAction = () => {
     setActionMode(undefined)
+    setPinnedAcceptValues(undefined)
     setActionError(false)
     setAcceptFieldErrors({})
     actionTrigger.current?.focus()
@@ -300,7 +311,8 @@ export function TriageEntryDetail({
     const cleanState = { owner: false, project: false }
     routingDirtyRef.current = cleanState
     setRoutingDirty(cleanState)
-    if (mode === 'create') pinWorkItemType()
+    if (mode === 'create') pinCreateForm()
+    else setPinnedAcceptValues(undefined)
     setActionMode(mode)
   }
   const handleKeyDown = (event: KeyboardEvent<HTMLElement>) => {
@@ -393,7 +405,7 @@ export function TriageEntryDetail({
       return
     }
     if (canCreateWorkItemFromTriage) {
-      pinWorkItemType()
+      pinCreateForm()
       setActionMode('create')
       return
     }
@@ -426,7 +438,7 @@ export function TriageEntryDetail({
       setAcceptFieldErrors({})
       customFieldValues = createCustomFieldValuePatch(
         acceptCustomFieldDefinitions,
-        initialAcceptCustomFieldValues,
+        createInitialCustomFieldValues,
         parsedCustomFields.values,
         readFormValue(formData, 'projectId') || undefined,
       )
@@ -649,7 +661,7 @@ export function TriageEntryDetail({
                       disabled={actionIsPending}
                       errors={acceptFieldErrors}
                       // Keep uncontrolled shared fields mounted while scope applicability changes.
-                      key={`${entry.revision}:${JSON.stringify(initialAcceptCustomFieldValues)}`}
+                      key={`${entry.revision}:${JSON.stringify(createInitialCustomFieldValues)}`}
                       locale={locale}
                       personOptions={workItemPersonOptions}
                       projectId={projectId || undefined}

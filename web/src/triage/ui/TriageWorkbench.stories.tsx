@@ -368,10 +368,18 @@ function AiTriageWorkbenchStory(props: TriageWorkbenchProps) {
 /** Team configuration with two active Work Item types, so a late routed type could swap the form. */
 const twoTypeWorkItemConfiguration = {
   ...agentSettingsConfigurationFixture,
+  customFields: [
+    { id: 'customer-impact', name: 'Customer impact', type: 'text', sortOrder: 0, required: false },
+  ],
   workItemTypes: [
-    { ...DEFAULT_WORK_ITEM_TYPE, defaultWorkflowId: agentSettingsConfigurationFixture.workflow.id },
     {
       ...DEFAULT_WORK_ITEM_TYPE,
+      customFieldIds: ['customer-impact'],
+      defaultWorkflowId: agentSettingsConfigurationFixture.workflow.id,
+    },
+    {
+      ...DEFAULT_WORK_ITEM_TYPE,
+      customFieldIds: ['customer-impact'],
       defaultWorkflowId: agentSettingsConfigurationFixture.workflow.id,
       id: 'bug',
       name: 'Bug',
@@ -380,7 +388,7 @@ const twoTypeWorkItemConfiguration = {
   ],
 } satisfies WorkItemConfiguration
 
-/** The form's routed type arrives after 起票 opened, and the type the operator sees stays put. */
+/** The form submission arrives after 起票 opened; the type and the text the operator typed stay put. */
 export const RoutedTypeArrivesLate: Story = {
   args: { workItemConfiguration: twoTypeWorkItemConfiguration },
   render: (args) => <LateRoutedTypeStory {...args} />,
@@ -394,13 +402,16 @@ export const RoutedTypeArrivesLate: Story = {
     const openedType = typeSelect.value
     const routedType = Array.from(typeSelect.options).find((option) => option.value !== openedType)?.value
     if (!routedType) throw new Error('The fixture needs two Work Item types.')
+    const impact = canvas.getByRole('textbox', { name: /Customer impact/ })
+    await userEvent.type(impact, 'Typed before the form arrived')
     await userEvent.selectOptions(canvas.getByRole('combobox', { name: 'Routed type (story control)' }), routedType)
     await expect(typeSelect).toHaveValue(openedType)
+    await expect(canvas.getByRole('textbox', { name: /Customer impact/ })).toHaveValue('Typed before the form arrived')
   },
 }
 
 /**
- * Renders the workbench with a story control that delivers the form's routed Work Item type late.
+ * Renders the workbench with a story control that delivers the form's routed type and mapped values late.
  *
  * @param props - Workbench props from the story args.
  * @returns The workbench and the story control.
@@ -421,7 +432,11 @@ function LateRoutedTypeStory(props: TriageWorkbenchProps) {
           ))}
         </select>
       </label>
-      <TriageWorkbench {...props} preferredWorkItemTypeId={preferredWorkItemTypeId} />
+      <TriageWorkbench
+        {...props}
+        initialAcceptCustomFieldValues={preferredWorkItemTypeId ? { 'customer-impact': 'From the form' } : undefined}
+        preferredWorkItemTypeId={preferredWorkItemTypeId}
+      />
     </>
   )
 }
