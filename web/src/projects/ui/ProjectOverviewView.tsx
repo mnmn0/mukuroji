@@ -112,6 +112,8 @@ export type ProjectOverviewViewProps = {
   isPortfolioUnchecked?: boolean
   /** Whether the Project has an active schedule baseline; false means the delay cannot be measured. */
   hasScheduleBaseline?: boolean
+  /** Whether costs in other currencies were left out of the budget consumption. */
+  budgetHasOtherCurrencyCost?: boolean
   /** Reads the Team portfolio again after a failure. */
   onRetryPortfolio?: () => void
   /** Budget consumed so far, in percent; absent unless the reader manages the Project's costs. */
@@ -197,6 +199,7 @@ export function ProjectOverviewView({
   isPortfolioLoading = false,
   isPortfolioUnchecked = false,
   hasScheduleBaseline,
+  budgetHasOtherCurrencyCost = false,
   isWorkItemsLoading,
   linkedCustomers,
   linkedCustomersError = false,
@@ -356,6 +359,7 @@ export function ProjectOverviewView({
                   strong={budgetPercent >= PROJECT_ATTENTION_BUDGET_PERCENT}
                   testId="project-overview-state-budget"
                   value={`${budgetPercent}%`}
+                  {...(budgetHasOtherCurrencyCost ? { note: t('projects.list.budgetOtherCurrency') } : {})}
                 />
               )}
             </dl>
@@ -956,6 +960,8 @@ type StateValueProps = {
   strong: boolean
   /** Stable test identifier. */
   testId: string
+  /** Qualification shown under the value, such as what the figure leaves out. */
+  note?: string
 }
 
 /**
@@ -964,13 +970,14 @@ type StateValueProps = {
  * @param props - Label, value, and emphasis.
  * @returns A description list entry.
  */
-function StateValue({ label, strong, testId, value }: StateValueProps) {
+function StateValue({ label, note, strong, testId, value }: StateValueProps) {
   return (
     <div className="min-w-0" data-testid={testId}>
       <dt className="text-xs font-medium text-[var(--workbench-muted)]">{label}</dt>
       <dd className={`text-lg tabular-nums ${strong ? 'font-bold text-fg-red-700' : 'font-semibold text-[var(--workbench-text)]'}`}>
         {value}
       </dd>
+      {note ? <dd className="text-xs font-medium text-[var(--workbench-muted)]">{note}</dd> : null}
     </div>
   )
 }

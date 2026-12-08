@@ -320,6 +320,14 @@ describe('ProjectOverviewView', () => {
     expect(renderOverview({ budgetPercent: undefined })).not.toContain('data-testid="project-overview-state-budget"')
   })
 
+  test('says beside the budget when costs in other currencies are left out', () => {
+    const mixed = renderOverview({ budgetPercent: 40, budgetHasOtherCurrencyCost: true })
+    const single = renderOverview({ budgetPercent: 40 })
+
+    expect(mixed).toContain('Costs in other currencies are not included')
+    expect(single).not.toContain('Costs in other currencies are not included')
+  })
+
   test('hides the Agent Run lanes and the Factory board link without Software factory', () => {
     const html = renderOverview({ showAgentRuns: false })
 

@@ -353,6 +353,7 @@ export function ProjectOverviewPage() {
           agentRuns={agentRuns}
           agentRunsError={agentRunsError}
           budgetPercent={budgetPercent}
+          budgetHasOtherCurrencyCost={budgetPercent !== undefined && portfolioMetrics?.budget?.hasOtherCurrencyCost === true}
           charterPanel={team && projectId ? (
             <ProjectCharterSection
               accessToken={workspace.accessToken}
