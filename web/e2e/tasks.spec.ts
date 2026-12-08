@@ -4942,6 +4942,100 @@ test.describe('authenticated task page', () => {
     expect(JSON.parse(bodies[0] ?? '{}')).toMatchObject({ title: 'ロールアウトの担当を決める' })
   })
 
+  test('Issue #871: 作成中に開き直した宿題は、最初の作成が終わってリンクだけ失敗しても2件目を作らない', async ({ page }) => {
+    const meetingNotes = {
+      ...documentRecordFixture,
+      id: 'refero-weekly',
+      title: 'Refero 定例',
+      scope: { type: 'project', projectId: 'refero' },
+      capabilities: editableDocumentCapabilities,
+      updatedAt: '2026-06-09T00:00:00.000Z',
+    }
+    let storedNotes = meetingNotes
+    await page.route(/.*\/api\/documents\?.*projectId=refero.*$/, async (route) => {
+      await route.fulfill({ json: { nodes: [storedNotes] } })
+    })
+    // The second read of the notes answers only after the first link has failed, so a read made by
+    // the reopened dialog would see the first create already finished.
+    let releaseLateRead = () => {}
+    const lateReadReleased = new Promise<void>((resolve) => {
+      releaseLateRead = resolve
+    })
+    let holdNextRead = false
+    await page.route(/.*\/api\/documents\/refero-weekly$/, async (route) => {
+      if (holdNextRead) {
+        holdNextRead = false
+        await Promise.race([lateReadReleased, new Promise((resolve) => setTimeout(resolve, 1500))])
+      }
+      await route.fulfill({ json: { document: storedNotes } })
+    })
+    const keys: (string | null)[] = []
+    let releaseCreate = () => {}
+    const createReleased = new Promise<void>((resolve) => {
+      releaseCreate = resolve
+    })
+    let storedIssue: TeamIssue | undefined
+    await page.route(/.*\/api\/teams\/core-team\/issues$/, async (route) => {
+      if (route.request().method() !== 'POST') {
+        await route.fallback()
+        return
+      }
+      keys.push(await route.request().headerValue('idempotency-key'))
+      if (keys.length > 1 && keys.at(-1) !== keys[0]) {
+        await route.fulfill({ status: 201, json: { issue: createStoredTeamIssue({ id: 'web-second-item', title: 'second', priority: 'medium' }) } })
+        return
+      }
+      const input: { title?: string } = route.request().postDataJSON()
+      storedIssue ??= createStoredTeamIssue({ id: 'web-stored-item-1', title: input.title ?? '', priority: 'medium' })
+      await createReleased
+      await route.fulfill({ status: 201, json: { issue: storedIssue } })
+    })
+    let linkAttempts = 0
+    const linkedWorkItemIds: (string | undefined)[] = []
+    await page.route(/.*\/api\/documents\/refero-weekly\/operations$/, async (route) => {
+      linkAttempts += 1
+      if (linkAttempts === 1) {
+        await route.fulfill({ status: 503, json: { code: 'Unavailable' } })
+        releaseLateRead()
+        return
+      }
+      const input: ApplyDocumentOperationsInput = route.request().postDataJSON()
+      const operation = input.operations[0]
+      if (operation?.type !== 'upsert-relation' || input.baseRevision !== storedNotes.revision) {
+        await route.fulfill({ status: 409, json: { code: 'DocumentRevisionAhead' } })
+        return
+      }
+      linkedWorkItemIds.push(operation.relation.target.kind === 'work-item' ? operation.relation.target.workItemId : undefined)
+      storedNotes = { ...storedNotes, revision: storedNotes.revision + 1, relations: [...storedNotes.relations, operation.relation] }
+      await route.fulfill({
+        json: {
+          documentId: storedNotes.id,
+          revision: storedNotes.revision,
+          appliedOperationIds: [operation.operationId],
+          updatedAt: '2026-06-10T00:00:00.000Z',
+        },
+      })
+    })
+
+    await page.goto('/projects/refero/records?teamId=core-team')
+    await page.getByTestId('project-tab-documents').click()
+    const pending = page.getByTestId('project-documents-pending')
+    await pending.getByTestId('project-documents-make-work-item').click()
+    const dialog = page.getByRole('dialog')
+    await dialog.getByRole('button', { name: '作成', exact: true }).click()
+    await expect.poll(() => keys.length).toBe(1)
+    await page.goBack()
+    await page.goForward()
+    await pending.getByTestId('project-documents-make-work-item').click()
+    holdNextRead = true
+    await dialog.getByRole('button', { name: '作成', exact: true }).click()
+    // The first create finishes and its link fails while the reopened dialog is waiting.
+    releaseCreate()
+    await expect.poll(() => linkAttempts).toBeGreaterThanOrEqual(2)
+    await expect.poll(() => linkedWorkItemIds).toEqual(['team/core-team/issue/web-stored-item-1'])
+    expect(keys).toHaveLength(1)
+  })
+
   test('Issue #871: ドキュメントタブでメンバーを読めないと知らせ、再読み込みできる', async ({ page }) => {
     let memberReads = 0
     await page.route(/.*\/api\/projects\/refero\/members(?:\?.*)?$/, async (route) => {

@@ -331,6 +331,60 @@ test('removes the search document when a stored receipt replay returns an archiv
   expect(projected).toEqual([`deleted:team/core-team/issue/${created.id}`])
 })
 
+test('keeps a restored search document when the archived replay repair cannot read again', async () => {
+  configureTemplates([])
+  const created = await createWorkItem({}, 'receipt-replay-restored')
+  const teamIssues = getTestAppDependencies().workItems.teamIssues
+  const entityId = `team/core-team/issue/${created.id}`
+  const projected: string[] = []
+  const deleteFences: (number | undefined)[] = []
+  const archived = await teamIssues.getTeamIssueDetail(credential.workspaceId, 'core-team', created.id, { includeEvents: false })
+  // A restore already projected the document from a newer revision than the archive the repair reads.
+  const storedRevision = archived.issue.revision + 1
+  let reads = 0
+  setTestAppDependencies({
+    workspaceSearch: new (class extends RecordingWorkspaceSearchClient {
+      /**
+       * Refuses a delete fenced below the stored revision, like the table's condition.
+       *
+       * @param workspaceId - Workspace of the document.
+       * @param entityType - Entity type of the document.
+       * @param id - Entity ID of the document.
+       * @param options - Write options with the fencing revision.
+       * @returns Whether the document was deleted.
+       */
+      override async deleteDocument(
+        workspaceId: string,
+        entityType: Parameters<DynamoDbWorkspaceSearchClient['deleteDocument']>[1],
+        id: string,
+        options?: Parameters<DynamoDbWorkspaceSearchClient['deleteDocument']>[3],
+      ) {
+        deleteFences.push(options?.sourceRevision)
+        if (options?.sourceRevision !== undefined && options.sourceRevision < storedRevision) return false
+        return await super.deleteDocument(workspaceId, entityType, id)
+      }
+    })(projected),
+    teamIssues: {
+      ...teamIssues,
+      async getTeamIssueDetail() {
+        reads += 1
+        if (reads > 1) throw new Error('ProvisionedThroughputExceededException')
+        return { ...archived, issue: { ...archived.issue, archivedAt: '2026-12-07T00:00:00.000Z' } }
+      },
+    },
+  })
+
+  await runWithTestAppDependencies(() => createCanonicalPublicWorkItemService().authorizeCreate(
+    credential,
+    { teamId: 'core-team', title: 'Ship 1.2', assigneeUserId: 'demo@example.com' },
+    { id: created.id, teamId: 'core-team' },
+  ))
+
+  // The delete names the archived revision, so the restored document stays.
+  expect(deleteFences).toEqual([archived.issue.revision])
+  expect(projected).not.toContain(`deleted:${entityId}`)
+})
+
 test('projects the newer state when the replayed Work Item is archived during the repair', async () => {
   configureTemplates([])
   const created = await createWorkItem({}, 'receipt-replay-race')

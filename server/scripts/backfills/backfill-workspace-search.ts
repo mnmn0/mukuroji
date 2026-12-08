@@ -910,9 +910,12 @@ export function mapWorkItem(item: Record<string, unknown>): SearchProjectionOper
   }
 
   const entityId = createWorkItemEntityId(teamId, issueId)
+  // Like the API's writes, the Work Item's revision fences the backfill, so a scan taken before a
+  // restore or edit does not replace or remove the newer document.
+  const sourceRevision = item.revision
 
   if (readOptionalString(item.deletedAt) || item.archivedAt) {
-    return createDeleteOperation(workspaceId, 'work-item', entityId)
+    return createDeleteOperation(workspaceId, 'work-item', entityId, sourceRevision)
   }
 
   const title = item.title
@@ -940,7 +943,9 @@ export function mapWorkItem(item: Record<string, unknown>): SearchProjectionOper
       dueDate: item.dueDate,
       createdAt: item.createdAt,
       updatedAt: item.updatedAt,
+      sourceRevision,
     }),
+    sourceRevision,
   }
 }
 

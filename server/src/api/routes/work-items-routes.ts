@@ -184,7 +184,7 @@ import {
   WORK_ITEMS_RESPONSE_LIMIT,
 } from '../shared/constants'
 import { hasCustomerManagementAccess, hasCustomerReadAccess } from '../shared/customer-access'
-import { createWorkItemSearchDocument } from '../shared/document-access'
+import { createWorkItemSearchDocument, workItemSearchWriteOptions } from '../shared/document-access'
 import {
   type EnterpriseTeamAccess,
   toCognitoDirectoryErrorResponse,
@@ -2617,7 +2617,7 @@ async function refreshWorkItemSearchDocumentBestEffort(
       workspaceId,
       detail.issue,
       createWorkItemRelationIds(relationPage.relations, issueId),
-    ))
+    ), workItemSearchWriteOptions(detail.issue))
   } catch (error) {
     console.error(`Workspace search projection failed after ${operation}.`, error)
   }

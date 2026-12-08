@@ -30,6 +30,7 @@ import {
 } from './app-dependencies'
 import {
   createWorkItemSearchDocument,
+  workItemSearchWriteOptions,
   projectWorkItemSearchDocumentBestEffort,
   readDocumentAuthorizationSnapshot,
   resolveEnterpriseDocumentScopeAccess,
@@ -163,9 +164,10 @@ export async function repairReplayedWorkItemSearchDocumentBestEffort(
  */
 async function writeReplayedWorkItemSearchDocument(workspaceId: string, issue: TeamIssueResponseItem) {
   const entityId = `team/${issue.teamId}/issue/${issue.id}`
-  // The search document has no archive state, so an archived Work Item stays out of search.
+  // The search document has no archive state, so an archived Work Item stays out of search. The
+  // delete is fenced by the archived revision, so a restore projected meanwhile is not removed.
   if (issue.archivedAt) {
-    await workItemDependencies.workspaceSearch.deleteDocument(workspaceId, 'work-item', entityId)
+    await workItemDependencies.workspaceSearch.deleteDocument(workspaceId, 'work-item', entityId, workItemSearchWriteOptions(issue))
     return
   }
   const { relations } = await workItemDependencies.workItemConfigurations.listRelations(
@@ -176,6 +178,7 @@ async function writeReplayedWorkItemSearchDocument(workspaceId: string, issue: T
   )
   await workItemDependencies.workspaceSearch.upsertDocument(
     createWorkItemSearchDocument(workspaceId, issue, createWorkItemRelationIds(relations, issue.id)),
+    workItemSearchWriteOptions(issue),
   )
 }
 
