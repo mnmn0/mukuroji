@@ -73,6 +73,7 @@ export const documentsMessages = {
   'files.deliverables.exportCsv': 'Export CSV',
   'files.deliverables.exporting': 'Exporting…',
   'files.deliverables.exportError': 'Could not export the CSV.',
+  'files.deliverables.exportIncomplete': 'The CSV may be missing some pinned versions, approvals, or pull requests, because the Project has many of them.',
   'files.deliverables.column.kind': 'Kind',
   'files.deliverables.column.name': 'Deliverable',
   'files.deliverables.column.owner': 'Attached to',

@@ -93,7 +93,17 @@ export type ProjectDeliverablesController = {
   /**
    * Reads every page with the current filters, for an export.
    */
-  loadAll: () => Promise<ProjectDeliverable[]>
+  loadAll: () => Promise<ProjectDeliverableExport>
+}
+
+/**
+ * Every deliverable an export read, and whether a server read bound left some out.
+ */
+export type ProjectDeliverableExport = {
+  /** Every matching deliverable, page by page. */
+  deliverables: ProjectDeliverable[]
+  /** Whether any page reported that pinned versions, their approvals, or pull requests were cut off. */
+  isIncomplete: boolean
 }
 
 /**
@@ -103,7 +113,7 @@ export type ProjectDeliverablesController = {
  * @param projectId - Project whose deliverables are listed.
  * @param accessToken - Files API access token.
  * @param filters - Filters of the list.
- * @returns Every matching deliverable, page by page.
+ * @returns Every matching deliverable, page by page, and whether a read bound cut any page short.
  * @throws Error when the server returns a cursor it already returned, which would loop forever.
  */
 export async function loadAllProjectDeliverables(
@@ -111,8 +121,9 @@ export async function loadAllProjectDeliverables(
   projectId: string,
   accessToken: string,
   filters: ProjectDeliverableFilters,
-): Promise<ProjectDeliverable[]> {
+): Promise<ProjectDeliverableExport> {
   const deliverables: ProjectDeliverable[] = []
+  let isIncomplete = false
   // A healthy continuation is read to its end however long it is; only a cursor that comes back
   // a second time is a loop, and it fails the export instead of writing a partial CSV.
   const seenCursors = new Set<string>()
@@ -123,7 +134,14 @@ export async function loadAllProjectDeliverables(
       ...(cursor ? { cursor } : {}),
     })
     deliverables.push(...result.deliverables)
-    if (!result.nextCursor) return deliverables
+    if (
+      result.pinnedVersionsTruncated === true
+      || result.pinnedVersionApprovalsTruncated === true
+      || result.pullRequestsTruncated === true
+    ) {
+      isIncomplete = true
+    }
+    if (!result.nextCursor) return { deliverables, isIncomplete }
     if (seenCursors.has(result.nextCursor)) {
       throw new Error('Project deliverables returned a repeated cursor.')
     }
@@ -181,7 +199,7 @@ export function useProjectDeliverables(
     void setSize((size) => size + 1)
   }, [setSize])
   const loadAll = useCallback(async () => {
-    if (!accessToken || !scope) return []
+    if (!accessToken || !scope) return { deliverables: [], isIncomplete: false }
     return await loadAllProjectDeliverables(scope.teamId, scope.projectId, accessToken, filters)
   }, [accessToken, filters, scope])
 

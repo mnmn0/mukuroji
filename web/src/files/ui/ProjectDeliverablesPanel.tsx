@@ -66,14 +66,16 @@ export function ProjectDeliverablesPanel({
   const t = useMemo(() => createTranslator(locale), [locale])
   const [isExporting, setIsExporting] = useState(false)
   const [exportFailed, setExportFailed] = useState(false)
+  const [exportIncomplete, setExportIncomplete] = useState(false)
   const { filters } = controller
 
   /** Reads every page with the current filters and offers them as CSV. */
   const exportCsv = async () => {
     setIsExporting(true)
     setExportFailed(false)
+    setExportIncomplete(false)
     try {
-      const deliverables = await controller.loadAll()
+      const { deliverables, isIncomplete } = await controller.loadAll()
       onDownloadCsv(createProjectDeliverablesCsv(deliverables, {
         headers: {
           kind: t('files.deliverables.column.kind'),
@@ -94,6 +96,7 @@ export function ProjectDeliverablesPanel({
         approval: (state) => t(`files.deliverables.approval.${state}`),
         pullRequest: (status) => t(resolvePullRequestStateKey(status)),
       }), `${exportFileName}.csv`)
+      setExportIncomplete(isIncomplete)
     } catch (error) {
       console.error('Project deliverables export failed:', error)
       setExportFailed(true)
@@ -166,6 +169,15 @@ export function ProjectDeliverablesPanel({
       {exportFailed ? (
         <p className="px-5 pt-3 text-sm font-semibold text-fg-red-700" role="alert">
           {t('files.deliverables.exportError')}
+        </p>
+      ) : null}
+      {exportIncomplete ? (
+        <p
+          className="px-5 pt-3 text-sm font-semibold text-[var(--workbench-text)]"
+          data-testid="deliverables-export-incomplete"
+          role="status"
+        >
+          {t('files.deliverables.exportIncomplete')}
         </p>
       ) : null}
       <ProjectDeliverablesBody controller={controller} locale={locale} t={t} />

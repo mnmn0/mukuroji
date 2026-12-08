@@ -136,6 +136,30 @@ test('Issue #872: the deliverables tab lists files, pinned versions, and pull re
   await page.screenshot({ path: 'test-results/project-tabs/deliverables-mobile.png', fullPage: true })
 })
 
+test('Issue #872: the deliverables CSV export warns when a later page was cut short', async ({ page }) => {
+  await prepareProjectTabs(page)
+  await page.route(/.*\/api\/teams\/core-team\/projects\/refero\/deliverables(?:\?.*)?$/, async (route) => {
+    const cursor = new URL(route.request().url()).searchParams.get('cursor')
+    await route.fulfill({
+      json: cursor
+        ? { teamId: 'core-team', projectId: 'refero', deliverables: projectDeliverableFixtures.slice(1), pullRequestsTruncated: true }
+        : { teamId: 'core-team', projectId: 'refero', deliverables: projectDeliverableFixtures.slice(0, 1), nextCursor: 'page-2' },
+    })
+  })
+  await page.route(/.*\/api\/teams\/core-team\/projects\/refero\/files(?:\?.*)?$/, async (route) => {
+    await route.fulfill({ json: { files: [] } })
+  })
+  await page.goto('/projects/refero/deliverables?teamId=core-team')
+
+  const tab = page.getByTestId('project-deliverables-tab')
+  await expect(tab).toContainText('launch-hero.png')
+  await expect(page.getByTestId('deliverables-pull-requests-truncated')).toHaveCount(0)
+  const download = page.waitForEvent('download')
+  await page.getByRole('button', { name: 'CSV で書き出す' }).click()
+  await download
+  await expect(page.getByTestId('deliverables-export-incomplete')).toBeVisible()
+})
+
 test('Issue #872: an open members tab moves a guest badge to the warning and then to ended', async ({ page }) => {
   const start = Date.parse('2026-12-03T00:00:00.000Z')
   const day = 24 * 60 * 60 * 1000

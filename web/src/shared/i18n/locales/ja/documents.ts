@@ -73,6 +73,7 @@ export const documentsMessages = {
   'files.deliverables.exportCsv': 'CSV で書き出す',
   'files.deliverables.exporting': '書き出しています…',
   'files.deliverables.exportError': 'CSV を書き出せませんでした。',
+  'files.deliverables.exportIncomplete': '件数が多いため、書き出した CSV には固定した版・承認の状態・PR の一部が入っていない可能性があります。',
   'files.deliverables.column.kind': '種別',
   'files.deliverables.column.name': '成果物',
   'files.deliverables.column.owner': '添付先',

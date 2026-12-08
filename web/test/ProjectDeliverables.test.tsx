@@ -112,15 +112,35 @@ describe('Project deliverables', () => {
         : { deliverables: projectDeliverableFixtures.slice(0, 1), nextCursor: 'page-2' }))
     }) as typeof fetch
 
-    const deliverables = await loadAllProjectDeliverables('core', 'refero', 'token', {
+    const exported = await loadAllProjectDeliverables('core', 'refero', 'token', {
       approval: 'all',
       kind: 'all',
       unresolvedOnly: false,
     })
 
     expect(cursors).toEqual([null, 'page-2'])
-    expect(deliverables.map(createProjectDeliverableKey))
+    expect(exported.deliverables.map(createProjectDeliverableKey))
       .toEqual(projectDeliverableFixtures.map(createProjectDeliverableKey))
+    expect(exported.isIncomplete).toBe(false)
+  })
+
+  test('marks the CSV export incomplete when any page reports a read bound', async () => {
+    for (const flag of ['pinnedVersionsTruncated', 'pinnedVersionApprovalsTruncated', 'pullRequestsTruncated']) {
+      globalThis.fetch = (async (input: RequestInfo | URL) => {
+        const cursor = new URL(String(input), 'https://app.example.test').searchParams.get('cursor')
+        return new Response(JSON.stringify(cursor
+          ? { deliverables: projectDeliverableFixtures.slice(1), [flag]: true }
+          : { deliverables: projectDeliverableFixtures.slice(0, 1), nextCursor: 'page-2' }))
+      }) as typeof fetch
+
+      const exported = await loadAllProjectDeliverables('core', 'refero', 'token', {
+        approval: 'all',
+        kind: 'all',
+        unresolvedOnly: false,
+      })
+      expect(exported.deliverables).toHaveLength(projectDeliverableFixtures.length)
+      expect(exported.isIncomplete).toBe(true)
+    }
   })
 
   test('rejects a page whose row lacks a field the list or the CSV reads', async () => {
@@ -195,7 +215,7 @@ describe('Project deliverables', () => {
       unresolvedOnly: false,
     })
     expect(requests).toBe(pageCount)
-    expect(deliverables).toHaveLength(1)
+    expect(deliverables.deliverables).toHaveLength(1)
 
     requests = 0
     globalThis.fetch = (async (input: RequestInfo | URL) => {
