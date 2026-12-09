@@ -2824,6 +2824,7 @@ test('returns the created entity instead of a second one when the create receipt
         throw new Error('receipt lost')
       },
       releaseIdempotency: (request) => platform.idempotency.releaseIdempotency(request),
+      readIdempotencyOutcome: (request) => platform.idempotency.readIdempotencyOutcome(request),
     },
   })
   const input = createServerAssignedPortfolioInput(0)
@@ -3098,6 +3099,7 @@ test('returns stable validation and in-progress errors for dependency idempotenc
       reserveIdempotency: async () => ({ status: 'in-progress' }),
       completeIdempotency: (request) => currentIdempotency.completeIdempotency(request),
       releaseIdempotency: (request) => currentIdempotency.releaseIdempotency(request),
+      readIdempotencyOutcome: (request) => currentIdempotency.readIdempotencyOutcome(request),
     },
   })
   const inProgress = await planningApiRequest(

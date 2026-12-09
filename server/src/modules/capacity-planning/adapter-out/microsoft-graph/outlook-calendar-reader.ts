@@ -326,13 +326,14 @@ export class MicrosoftGraphOutlookCalendarReader implements CalendarTimeOffSourc
    * @param url - Request URL.
    * @param init - Request options.
    * @returns The response.
-   * @throws OutlookReadError `failed` when the request cannot be sent, times out, or no time is left.
+   * @throws OutlookReadError `failed` when the request cannot be sent, is redirected, times out, or no time is left.
    */
   private async request(deadline: number | undefined, url: string, init: RequestInit): Promise<Response> {
     const timeout = deadline === undefined ? REQUEST_TIMEOUT_MS : Math.min(REQUEST_TIMEOUT_MS, deadline - this.nowMs())
     if (timeout <= 0) throw new OutlookReadError('failed', 'The read ran out of time.')
     try {
-      return await this.fetch(url, { ...init, signal: AbortSignal.timeout(timeout) })
+      // A redirect is refused so the client secret and app token never follow it to another host.
+      return await this.fetch(url, { ...init, redirect: 'error', signal: AbortSignal.timeout(timeout) })
     } catch {
       throw new OutlookReadError('failed', 'Microsoft could not be reached.')
     }

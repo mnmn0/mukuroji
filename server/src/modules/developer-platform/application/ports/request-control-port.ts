@@ -57,6 +57,26 @@ export type IdempotencyDecision =
       response: unknown
     }
 
+/** Request used to read what a key holds, whatever request first used it. */
+export type ReadIdempotencyOutcomeRequest = Omit<ReserveIdempotencyRequest, 'requestFingerprint' | 'ttlSeconds'>
+
+/** What an idempotency key holds, read without comparing request fingerprints. */
+export type IdempotencyOutcome =
+  | {
+      /** No live receipt holds the key, so a reservation would take it. */
+      status: 'absent'
+    }
+  | {
+      /** The request that holds the key is still processing. */
+      status: 'in-progress'
+    }
+  | {
+      /** The request that holds the key completed. */
+      status: 'completed'
+      /** JSON-safe response it stored. */
+      response: unknown
+    }
+
 /** Request used to complete an idempotency reservation. */
 export type CompleteIdempotencyRequest = ReserveIdempotencyRequest & {
   /** Ownership token returned by the reservation. */
@@ -107,6 +127,8 @@ export interface IdempotencyPort {
   completeIdempotency(request: CompleteIdempotencyRequest): Promise<void>
   /** Releases an incomplete reservation owned by the caller. */
   releaseIdempotency(request: ReleaseIdempotencyRequest): Promise<void>
+  /** Reads what a key holds without comparing request fingerprints. */
+  readIdempotencyOutcome(request: ReadIdempotencyOutcomeRequest): Promise<IdempotencyOutcome>
 }
 
 /** Application port for credential-scoped fixed-window rate limiting. */

@@ -2,6 +2,7 @@ import { z } from 'zod'
 import {
   isCanonicalWorkItemKey,
   type PublicProjectCharter,
+  AGENT_RUN_RUNTIMES,
   AGENT_SETTINGS_BRIEF_MAX_BYTES, AGENT_SETTINGS_MAX_PROJECT_BRIEFS, AGENT_SETTINGS_MAX_READY_STATUSES,
   AGENT_SETTINGS_MAX_RESUMABLE_STATUSES, AGENT_RUN_QUESTIONS_MAX_ITEMS, AGENT_RUN_REPORT_ANSWER_READ_MAX_LENGTH,
   WORK_ITEM_ACCEPTANCE_CRITERIA_LIMIT, WORK_ITEM_ACCEPTANCE_CRITERION_TEXT_MAX_LENGTH, WORK_ITEM_COMPLETION_GATE_CONDITIONS,
@@ -184,6 +185,9 @@ const contextSchema = z.object({
   acceptanceCriteriaFieldId: identifier.optional(),
   brief: briefText.optional(),
   projectBriefs: z.record(identifier, briefText).refine((briefs) => Object.keys(briefs).length <= AGENT_SETTINGS_MAX_PROJECT_BRIEFS),
+  // Servers older than the Project agent policy omit it, and then every Project allows every runtime.
+  // Every Project of the Team may narrow its runtimes, so only the response size bounds the map.
+  projectAllowedRuntimes: z.record(identifier, z.array(z.enum(AGENT_RUN_RUNTIMES)).min(1).max(AGENT_RUN_RUNTIMES.length)).default({}),
 })
 /** Linked Document entry of `GET work-items/{id}/documents`. */
 export const linkedDocumentSchema: z.ZodType<AgentTaskDocument> = z.object({ id: identifier, title: z.string() })
@@ -371,6 +375,7 @@ export function createAgentWorkItemApi(
         ...(context?.acceptanceCriteriaFieldId === undefined ? {} : { acceptanceCriteriaFieldId: context.acceptanceCriteriaFieldId }),
         ...(context?.brief === undefined ? {} : { brief: context.brief }),
         projectBriefs: context?.projectBriefs ?? {},
+        projectAllowedRuntimes: context?.projectAllowedRuntimes ?? {},
       }
     },
     /** Reads a task's acceptance criteria; a server older than the endpoint has none. */

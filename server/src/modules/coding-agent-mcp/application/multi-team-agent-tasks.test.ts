@@ -98,7 +98,7 @@ function teamApi(teamId: string, tasks: AgentTask[], runs: AgentRunRecord[] = []
       return {
         schemaVersion: 1, teamId, revision: 0, leaseMinutes: 30, allowTakeoverAfterLeaseExpiry: false,
         readyStatusIds: [], resumableStatusIds: [], requireAcceptanceCriteria: false, acceptNewRuns: true,
-        brief: `${teamId} brief`, projectBriefs,
+        brief: `${teamId} brief`, projectBriefs, projectAllowedRuntimes: {},
       }
     },
     async acceptanceCriteria() { return [] },
