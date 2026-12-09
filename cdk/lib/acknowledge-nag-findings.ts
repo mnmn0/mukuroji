@@ -1,5 +1,4 @@
-import { Validations } from 'aws-cdk-lib';
-import type { Stack } from 'aws-cdk-lib';
+import { CfnElement, Names, NestedStack, Stack, Validations } from 'aws-cdk-lib';
 import type { IConstruct } from 'constructs';
 import { createRestoreDrillCleanupWorkflowName } from './subsystems/restore-drill';
 
@@ -101,6 +100,7 @@ const iam5FindingScopePaths = new Map<string, readonly string[]>([
       'CollaborationProjectionFunction/ServiceRole/DefaultPolicy/Resource',
       'TenantExportCapabilityFunction/ServiceRole/DefaultPolicy/Resource',
       'TenantDataCapabilityFunction/ServiceRole/DefaultPolicy/Resource',
+      'RestoreDrillRunnerRole/DefaultPolicy/Resource',
     ],
   ],
   [
@@ -562,7 +562,8 @@ const acknowledgedFindings = [
  * finding unacknowledged.
  */
 export function acknowledgeKnownNagFindings(stack: Stack): void {
-  const restoreDrillDeployed = stack.node.tryFindChild('RestoreDrillWorkflow') !== undefined;
+  const restoreDrillDeployed = findConstruct(stack, 'RestoreDrillWorkflow') !== undefined;
+  const rootElementIds = collectRootElementIds(stack);
   for (const finding of acknowledgedFindings) {
     const id = `AwsSolutions::${finding.id}`;
     const declaredScopePaths: readonly string[] | undefined =
@@ -581,7 +582,7 @@ export function acknowledgeKnownNagFindings(stack: Stack): void {
         // CDK 2.261.0 rejects nested `::` delimiters in Validations.acknowledge,
         // while cdk-nag uses them in granular finding IDs such as Resource::.
         scope.node.addMetadata(Validations.ACKNOWLEDGED_RULES_METADATA_KEY, {
-          [id]: finding.reason,
+          [Stack.of(scope) === stack ? id : toNestedFindingId(id, rootElementIds)]: finding.reason,
         });
         continue;
       }
@@ -606,14 +607,34 @@ export function acknowledgeKnownNagFindings(stack: Stack): void {
 }
 
 /**
- * Finds a construct by its path below the stack.
+ * Finds a construct by its path below the stack or below one of its optional-module stacks.
  *
- * @param stack - Stack that owns the construct.
- * @param relativePath - Construct path relative to the stack.
+ * Optional modules live in nested stacks (ADR 0141), so a path is looked up first in the
+ * root stack and then in each nested stack directly below it.
+ *
+ * @param stack - Stack that owns the construct or its optional-module stack.
+ * @param relativePath - Construct path relative to the stack that holds it.
  * @returns The construct, or `undefined` when an optional module did not create it.
  */
 function findConstruct(stack: Stack, relativePath: string): IConstruct | undefined {
-  let current: IConstruct | undefined = stack;
+  const moduleStacks = stack.node.children.filter((child) => NestedStack.isNestedStack(child));
+  for (const owner of [stack, ...moduleStacks]) {
+    const found = findConstructBelow(owner, relativePath);
+    if (found) return found;
+  }
+
+  return undefined;
+}
+
+/**
+ * Follows a construct path below one stack.
+ *
+ * @param owner - Stack or nested stack to start from.
+ * @param relativePath - Construct path relative to `owner`.
+ * @returns The construct, or `undefined` when a segment is missing.
+ */
+function findConstructBelow(owner: IConstruct, relativePath: string): IConstruct | undefined {
+  let current: IConstruct | undefined = owner;
 
   for (const segment of relativePath.split('/')) {
     current = current.node.tryFindChild(segment);
@@ -621,4 +642,39 @@ function findConstruct(stack: Stack, relativePath: string): IConstruct | undefin
   }
 
   return current;
+}
+
+/**
+ * Maps each CloudFormation logical ID of the root stack to the construct's unique ID.
+ *
+ * @param stack - Root stack.
+ * @returns Unique construct ID keyed by logical ID.
+ */
+function collectRootElementIds(stack: Stack): ReadonlyMap<string, string> {
+  const ids = new Map<string, string>();
+  for (const construct of stack.node.findAll()) {
+    if (!CfnElement.isCfnElement(construct) || Stack.of(construct) !== stack) continue;
+    ids.set(stack.getLogicalId(construct), Names.nodeUniqueId(construct.node));
+  }
+
+  return ids;
+}
+
+/**
+ * Rewrites a reviewed finding ID for a resource that now sits in an optional-module stack.
+ *
+ * Inside a nested stack, a reference to a root-stack resource becomes a nested-stack parameter
+ * that CDK names `referenceto<unique ID><attribute>`, so cdk-nag reports `<RootLogicalId.Arn>`
+ * as `<referencetoUniqueIdArn>` and `<RootLogicalId>` as `<referencetoUniqueIdRef>`. The
+ * reviewed wildcard stays the same; only the name of the referenced value changes.
+ *
+ * @param id - Finding ID written against root-stack logical IDs.
+ * @param rootElementIds - Unique construct IDs keyed by root-stack logical ID.
+ * @returns The finding ID as cdk-nag reports it inside the nested stack.
+ */
+function toNestedFindingId(id: string, rootElementIds: ReadonlyMap<string, string>): string {
+  return id.replace(/<([A-Za-z0-9]+)(?:\.([A-Za-z0-9]+))?>/gu, (whole, logicalId: string, attribute?: string) => {
+    const uniqueId = rootElementIds.get(logicalId);
+    return uniqueId === undefined ? whole : `<referenceto${uniqueId}${attribute ?? 'Ref'}>`;
+  });
 }
