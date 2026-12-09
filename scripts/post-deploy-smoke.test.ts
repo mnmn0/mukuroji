@@ -11,6 +11,7 @@ import {
   checkRuntimeMode,
   checkWebRoot,
   selectDeadLetterQueues,
+  selectModuleStacks,
   formatSmokeReport,
   nextHolidaySyncAt,
   parseSmokeArguments,
@@ -193,6 +194,17 @@ describe('AWS checks', () => {
     ])
   })
 
+  test('finds the optional-module nested stacks whose queues are also checked', () => {
+    const resources = {
+      StackResourceSummaries: [
+        { LogicalResourceId: 'ConnectorsModuleNestedStackResource', ResourceType: 'AWS::CloudFormation::Stack', PhysicalResourceId: 'arn:aws:cloudformation:ap-northeast-1:1:stack/Mukuroji-ConnectorsModule/1' },
+        { LogicalResourceId: 'AuditExportDlq1A2B', ResourceType: 'AWS::SQS::Queue', PhysicalResourceId: 'https://sqs/audit-dlq' },
+      ],
+    }
+    expect(selectModuleStacks(resources)).toEqual(['arn:aws:cloudformation:ap-northeast-1:1:stack/Mukuroji-ConnectorsModule/1'])
+    expect(selectModuleStacks({ StackResourceSummaries: [] })).toEqual([])
+  })
+
   test('needs a confirmed subscription on each alarm topic', () => {
     const confirmed = { Subscriptions: [{ SubscriptionArn: 'arn:aws:sns:ap-northeast-1:1:t:1' }] }
     expect(checkAlarmSubscriptions([['p', confirmed], ['s', confirmed]]).status).toBe('pass')
@@ -217,6 +229,8 @@ interface FakeOptions {
   readonly scheduledJobsDlqDepth?: string
   /** Whether `/api/ready` answers 200. */
   readonly ready?: boolean
+  /** Messages in a DLQ of an optional-module nested stack; no module stack when omitted. */
+  readonly moduleDlqDepth?: string
 }
 
 /**
@@ -239,15 +253,14 @@ function fakeDependencies(options: FakeOptions = {}): { readonly dependencies: S
     ['ScheduledJobsDlqUrl', 'https://sqs/scheduled-dlq'],
     ['WebhookDeliveryDlqUrl', 'https://sqs/webhook-dlq'],
   ].map(([OutputKey, OutputValue]) => ({ OutputKey, OutputValue }))
+  const rootSummaries = [
+    { LogicalResourceId: 'ScheduledJobsDlqA1', ResourceType: 'AWS::SQS::Queue', PhysicalResourceId: 'https://sqs/scheduled-dlq' },
+    { LogicalResourceId: 'AuditExportDlqB2', ResourceType: 'AWS::SQS::Queue', PhysicalResourceId: 'https://sqs/audit-dlq' },
+    { LogicalResourceId: 'AuditExportQueueC3', ResourceType: 'AWS::SQS::Queue', PhysicalResourceId: 'https://sqs/audit' },
+  ]
   const answers: Readonly<Record<string, unknown>> = {
     'cloudformation describe-stacks': { Stacks: [{ StackStatus: 'CREATE_COMPLETE', Outputs: outputs }] },
-    'cloudformation list-stack-resources': {
-      StackResourceSummaries: [
-        { LogicalResourceId: 'ScheduledJobsDlqA1', ResourceType: 'AWS::SQS::Queue', PhysicalResourceId: 'https://sqs/scheduled-dlq' },
-        { LogicalResourceId: 'AuditExportDlqB2', ResourceType: 'AWS::SQS::Queue', PhysicalResourceId: 'https://sqs/audit-dlq' },
-        { LogicalResourceId: 'AuditExportQueueC3', ResourceType: 'AWS::SQS::Queue', PhysicalResourceId: 'https://sqs/audit' },
-      ],
-    },
+    'cloudformation list-stack-resources': { StackResourceSummaries: rootSummaries },
     's3api head-object': { ContentType: 'text/html' },
     'appconfig list-deployments': { Items: [{ DeploymentNumber: 1, State: 'COMPLETE' }] },
     'cognito-idp get-user-pool-mfa-config': { MfaConfiguration: 'OPTIONAL', SoftwareTokenMfaConfiguration: { Enabled: true } },
@@ -269,9 +282,22 @@ function fakeDependencies(options: FakeOptions = {}): { readonly dependencies: S
         const value = name.endsWith('initial-owner-email') ? 'owner@example.com' : name.split('/').at(-1)
         return JSON.stringify({ Parameter: { Value: value } })
       }
+      if (command === 'cloudformation list-stack-resources' && options.moduleDlqDepth !== undefined) {
+        const stackName = args[args.indexOf('--stack-name') + 1]
+        const moduleStackId = 'arn:aws:cloudformation:ap-northeast-1:123456789012:stack/Mukuroji-ConnectorsModule/1'
+        const summaries = stackName === moduleStackId
+          ? [{ LogicalResourceId: 'ConnectorSyncDlqD4', ResourceType: 'AWS::SQS::Queue', PhysicalResourceId: 'https://sqs/connector-dlq' }]
+          : [
+            ...rootSummaries,
+            { LogicalResourceId: 'ConnectorsModuleNestedStackResource', ResourceType: 'AWS::CloudFormation::Stack', PhysicalResourceId: moduleStackId },
+          ]
+        return JSON.stringify({ StackResourceSummaries: summaries })
+      }
       if (command === 'sqs get-queue-attributes') {
         const url = args[args.indexOf('--queue-url') + 1]
-        const depth = url === 'https://sqs/scheduled-dlq' ? options.scheduledJobsDlqDepth ?? '0' : '0'
+        const depth = url === 'https://sqs/scheduled-dlq'
+          ? options.scheduledJobsDlqDepth ?? '0'
+          : url === 'https://sqs/connector-dlq' ? options.moduleDlqDepth ?? '0' : '0'
         return JSON.stringify({ Attributes: { ApproximateNumberOfMessages: depth, ApproximateNumberOfMessagesNotVisible: '0' } })
       }
       if (!(command in answers)) throw new Error(`unexpected aws ${command}`)
@@ -323,6 +349,13 @@ describe('runPostDeploySmoke', () => {
     const results = await runPostDeploySmoke(parseSmokeArguments([]), environment, fake.dependencies)
     expect(find(results, 'dead-letter-queues').detail).toContain('ScheduledJobsDlqA1=2')
     expect(find(results, 'runtime-control').status).toBe('fail')
+  })
+
+  test('checks the dead-letter queues of optional-module nested stacks', async () => {
+    const fake = fakeDependencies({ moduleDlqDepth: '4' })
+    const results = await runPostDeploySmoke(parseSmokeArguments([]), environment, fake.dependencies)
+    expect(find(results, 'dead-letter-queues').status).toBe('fail')
+    expect(find(results, 'dead-letter-queues').detail).toContain('ConnectorSyncDlqD4=4')
   })
 
   test('runs only HTTP checks with --skip-aws', async () => {

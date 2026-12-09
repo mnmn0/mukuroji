@@ -11,6 +11,9 @@ export interface LambdaTracingConfiguration {
   readonly tracingActive: cdk.CfnCondition;
 }
 
+/** Construct ID of the tracing condition copied into a nested stack. */
+const NESTED_TRACING_ACTIVE_CONDITION_ID = 'LambdaTracingActive';
+
 /**
  * Narrows a synthesized tracing property to a literal `Active` Lambda configuration.
  *
@@ -69,12 +72,35 @@ class LambdaTracingAspect implements cdk.IAspect {
     ) {
       node.tracingConfiguration = {
         enabled: cdk.Fn.conditionIf(
-          this.configuration.tracingActive.logicalId,
+          this.tracingActiveConditionFor(cdk.Stack.of(node)).logicalId,
           true,
           false,
         ),
       };
     }
+  }
+
+  /**
+   * Returns the `Active` condition that a resource in the given stack can reference.
+   *
+   * A condition cannot cross templates, so an optional-module nested stack (ADR 0141) gets
+   * its own copy built from the same tracing parameter, which CDK passes into the nested stack.
+   *
+   * @param stack - Stack that holds the state machine.
+   * @returns The root condition, or the nested stack's copy of it.
+   */
+  private tracingActiveConditionFor(stack: cdk.Stack): cdk.CfnCondition {
+    const rootCondition = this.configuration.tracingActive;
+    if (stack === cdk.Stack.of(rootCondition)) {
+      return rootCondition;
+    }
+    const existing = stack.node.tryFindChild(NESTED_TRACING_ACTIVE_CONDITION_ID);
+    if (existing instanceof cdk.CfnCondition) {
+      return existing;
+    }
+    return new cdk.CfnCondition(stack, NESTED_TRACING_ACTIVE_CONDITION_ID, {
+      expression: cdk.Fn.conditionEquals(this.configuration.tracingMode.valueAsString, 'Active'),
+    });
   }
 }
 

@@ -13,12 +13,21 @@ import {
   AGENT_SETTINGS_SCHEMA_VERSION,
   AGENT_RUN_HEARTBEAT_INTERVAL_SECONDS,
   AGENT_SETTINGS_ARTIFACT_REPOSITORIES_MAX,
+  PROJECT_AGENT_POLICY_SCHEMA_VERSION,
+  isAgentRunRuntime,
   isArtifactRepositoryPath,
   type AgentRunOutcome,
   type AgentRunReportAnswer,
   type AgentSettings,
+  type ProjectAgentPolicy,
+  type UpdateProjectAgentPolicyRequest,
   type WorkspaceAgentDefaults,
 } from '@mukuroji/contracts'
+import {
+  createDefaultProjectAgentPolicy,
+  createSavedProjectAgentPolicy,
+  isSameProjectAgentPolicySave,
+} from '../../domain/project-agent-policy'
 import {
   applyWorkspaceAgentDefaults,
   calculateLeaseExpiry,
@@ -335,6 +344,59 @@ export interface AgentRunStore {
     mutationKey: string,
     extraItems: readonly AgentRunTransactItem[],
   ): Promise<AgentSettings>
+  /**
+   * Strongly reads one Project's agent runtime policy (ADR 0137).
+   * @param directoryId - Workspace ID.
+   * @param teamId - Team that owns the Project.
+   * @param projectId - Project ID.
+   * @returns The saved policy, or the default at revision 0 that allows every runtime.
+   */
+  getProjectAgentPolicy(directoryId: string, teamId: string, projectId: string): Promise<ProjectAgentPolicy>
+  /**
+   * Strongly reads every saved Project agent runtime policy of one Team, reading every page.
+   * @param directoryId - Workspace ID.
+   * @param teamId - Team ID.
+   * @returns Saved policies, one per Project that has one, in sort key order.
+   */
+  listProjectAgentPolicies(directoryId: string, teamId: string): Promise<ProjectAgentPolicy[]>
+  /**
+   * Replaces one Project's agent runtime policy with revision CAS.
+   * @param directoryId - Workspace ID.
+   * @param teamId - Team that owns the Project.
+   * @param projectId - Project ID.
+   * @param update - Validated update including the expected revision.
+   * @param actorMemberKey - Editor.
+   * @param now - Save time.
+   * @param mutationKey - Opaque key of this save. Every committed key keeps a receipt: a retry with
+   * the same key and values returns the policy that save committed, and any other reuse is a conflict.
+   * @param extraItems - Audit writes committed with the policy.
+   * @returns The saved policy.
+   */
+  saveProjectAgentPolicy(
+    directoryId: string,
+    teamId: string,
+    projectId: string,
+    update: UpdateProjectAgentPolicyRequest,
+    actorMemberKey: string,
+    now: Date,
+    mutationKey: string,
+    extraItems: readonly AgentRunTransactItem[],
+  ): Promise<ProjectAgentPolicy>
+  /**
+   * Builds the check that a Project's agent runtime policy is still at the revision a run read, so a
+   * policy saved after the read fails the run's transaction instead of being missed.
+   * @param directoryId - Workspace ID.
+   * @param teamId - Team that owns the Project.
+   * @param projectId - Project ID.
+   * @param revision - Revision that was read; `0` means no policy row exists.
+   * @returns ConditionCheck on the policy row.
+   */
+  createProjectAgentPolicyRevisionCheck(
+    directoryId: string,
+    teamId: string,
+    projectId: string,
+    revision: number,
+  ): AgentRunTransactItem
   /**
    * Lists one Work Item's runs, newest first.
    * @param directoryId - Workspace ID.
@@ -703,6 +765,83 @@ export function isSameWorkspaceDefaultsSave(
     saved.allowTakeoverAfterLeaseExpiry === update.allowTakeoverAfterLeaseExpiry &&
     saved.requireAcceptanceCriteria === update.requireAcceptanceCriteria &&
     saved.brief === update.brief
+}
+
+/**
+ * Sort key prefix of the per-Project agent runtime policy rows of a Team (ADR 0137). The receipt
+ * prefix separates the two with `-`, so a `begins_with` query on this prefix never reads a receipt.
+ */
+const projectAgentPolicyKeyPrefix = 'project-agent-policy#'
+
+/**
+ * Builds the sort key of one Project's agent runtime policy.
+ *
+ * @param projectId - Project ID.
+ * @returns Sort key.
+ */
+export function projectAgentPolicyRecordKey(projectId: string): string {
+  return `${projectAgentPolicyKeyPrefix}${projectId}`
+}
+
+/**
+ * Builds the sort key of a Project agent policy save receipt.
+ *
+ * @param mutationKey - Opaque key of the save.
+ * @returns Sort key.
+ */
+function projectAgentPolicyMutationRecordKey(mutationKey: string): string {
+  return `project-agent-policy-mutation#${mutationKey}`
+}
+
+/**
+ * Reads a stored Project agent policy from the policy row or a save receipt.
+ *
+ * @param item - Stored row.
+ * @param directoryId - Expected Workspace ID.
+ * @param teamId - Expected Team ID.
+ * @param projectId - Expected Project ID, or undefined to read it from the row.
+ * @returns The policy.
+ */
+function readStoredProjectAgentPolicy(
+  item: Record<string, unknown>,
+  directoryId: string,
+  teamId: string,
+  projectId?: string,
+): ProjectAgentPolicy {
+  if (
+    item.schemaVersion !== PROJECT_AGENT_POLICY_SCHEMA_VERSION ||
+    item.workspaceId !== directoryId ||
+    item.teamId !== teamId ||
+    !Array.isArray(item.allowedRuntimes)
+  ) {
+    throw createAgentRunIntegrityError()
+  }
+  const storedProjectId = storedString(item, 'projectId')
+  if (projectId !== undefined && storedProjectId !== projectId) throw createAgentRunIntegrityError()
+  // A policy row must sit under its own Project's key; a save receipt has its own key shape and is not checked.
+  if (item.entityType === 'project-agent-policy' && item.recordKey !== projectAgentPolicyRecordKey(storedProjectId)) {
+    throw createAgentRunIntegrityError()
+  }
+  const revision = storedInteger(item, 'revision')
+  if (revision < 1) throw createAgentRunIntegrityError()
+  const allowedRuntimes = item.allowedRuntimes
+  if (
+    allowedRuntimes.length > AGENT_RUN_RUNTIMES.length ||
+    !allowedRuntimes.every(isAgentRunRuntime) ||
+    new Set(allowedRuntimes).size !== allowedRuntimes.length
+  ) {
+    throw createAgentRunIntegrityError()
+  }
+  return {
+    schemaVersion: PROJECT_AGENT_POLICY_SCHEMA_VERSION,
+    teamId,
+    projectId: storedProjectId,
+    revision,
+    // A row saved in another order still reads in contract order, so responses stay comparable.
+    allowedRuntimes: AGENT_RUN_RUNTIMES.filter((runtime) => allowedRuntimes.includes(runtime)),
+    updatedAt: storedTimestamp(item, 'updatedAt'),
+    updatedBy: storedString(item, 'updatedBy'),
+  }
 }
 
 /**
@@ -1194,6 +1333,24 @@ function isLeadingConditionalFailure(error: unknown, count: number): boolean {
 }
 
 /**
+ * Checks whether a transaction was cancelled by one of the caller-supplied condition checks.
+ *
+ * @param error - Thrown value.
+ * @param offset - Index of the first caller-supplied item in the transaction.
+ * @param items - Caller-supplied items, in transaction order.
+ * @returns True when a ConditionCheck item among them failed its condition.
+ */
+function isConditionCheckFailure(error: unknown, offset: number, items: readonly AgentRunTransactItem[]): boolean {
+  if (!isAwsNamedError(error, 'TransactionCanceledException') || !isRecord(error)) return false
+  const reasons = error.CancellationReasons
+  if (!Array.isArray(reasons)) return false
+  return items.some((item, index) => {
+    const reason: unknown = reasons[offset + index]
+    return item.ConditionCheck !== undefined && isRecord(reason) && reason.Code === 'ConditionalCheckFailed'
+  })
+}
+
+/**
  * Reads stored settings values from a settings row or a save receipt.
  *
  * @param item - Stored row.
@@ -1555,6 +1712,142 @@ export class DynamoDbAgentRunStore implements AgentRunStore, AgentRunTriageStore
     if (item === undefined) return undefined
     if (item.entityType !== 'agent-settings-mutation') throw createAgentRunIntegrityError()
     return readStoredSettings(item, directoryId, teamId)
+  }
+
+  /** @inheritdoc */
+  async getProjectAgentPolicy(directoryId: string, teamId: string, projectId: string): Promise<ProjectAgentPolicy> {
+    const response = await this.#client.send(new GetCommand({
+      TableName: this.#tableName,
+      Key: { directoryTeamId: createAgentRunPartition(directoryId, teamId), recordKey: projectAgentPolicyRecordKey(projectId) },
+      ConsistentRead: true,
+    }))
+    const item = response.Item
+    if (item === undefined) return createDefaultProjectAgentPolicy(teamId, projectId)
+    if (item.entityType !== 'project-agent-policy') throw createAgentRunIntegrityError()
+    return readStoredProjectAgentPolicy(item, directoryId, teamId, projectId)
+  }
+
+  /** @inheritdoc */
+  async listProjectAgentPolicies(directoryId: string, teamId: string): Promise<ProjectAgentPolicy[]> {
+    const partition = createAgentRunPartition(directoryId, teamId)
+    const policies: ProjectAgentPolicy[] = []
+    let startKey: Record<string, unknown> | undefined
+    // One row per Project with a saved policy, so every page is read instead of stopping at a bound.
+    do {
+      const response = await this.#client.send(new QueryCommand({
+        TableName: this.#tableName,
+        KeyConditionExpression: '#partition = :partition AND begins_with(#recordKey, :prefix)',
+        ExpressionAttributeNames: { '#partition': 'directoryTeamId', '#recordKey': 'recordKey' },
+        ExpressionAttributeValues: { ':partition': partition, ':prefix': projectAgentPolicyKeyPrefix },
+        ConsistentRead: true,
+        ...(startKey === undefined ? {} : { ExclusiveStartKey: startKey }),
+      }))
+      for (const item of response.Items ?? []) {
+        if (item.entityType !== 'project-agent-policy') throw createAgentRunIntegrityError()
+        policies.push(readStoredProjectAgentPolicy(item, directoryId, teamId))
+      }
+      startKey = response.LastEvaluatedKey
+    } while (startKey !== undefined)
+    return policies
+  }
+
+  /** @inheritdoc */
+  async saveProjectAgentPolicy(
+    directoryId: string,
+    teamId: string,
+    projectId: string,
+    update: UpdateProjectAgentPolicyRequest,
+    actorMemberKey: string,
+    now: Date,
+    mutationKey: string,
+    extraItems: readonly AgentRunTransactItem[],
+  ): Promise<ProjectAgentPolicy> {
+    const policy = createSavedProjectAgentPolicy(teamId, projectId, update, actorMemberKey, now)
+    const partition = createAgentRunPartition(directoryId, teamId)
+    try {
+      await this.#client.send(new TransactWriteCommand({
+        TransactItems: [
+          {
+            Put: {
+              TableName: this.#tableName,
+              Item: {
+                directoryTeamId: partition,
+                recordKey: projectAgentPolicyRecordKey(projectId),
+                entityType: 'project-agent-policy',
+                workspaceId: directoryId,
+                ...policy,
+              },
+              ConditionExpression: update.expectedRevision === 0 ? 'attribute_not_exists(recordKey)' : '#revision = :expectedRevision',
+              ...(update.expectedRevision === 0
+                ? {}
+                : {
+                    ExpressionAttributeNames: { '#revision': 'revision' },
+                    ExpressionAttributeValues: { ':expectedRevision': update.expectedRevision },
+                  }),
+            },
+          },
+          {
+            // A durable receipt per key: a committed key may only ever replay the save that used it.
+            Put: {
+              TableName: this.#tableName,
+              Item: {
+                directoryTeamId: partition,
+                recordKey: projectAgentPolicyMutationRecordKey(mutationKey),
+                entityType: 'project-agent-policy-mutation',
+                workspaceId: directoryId,
+                ...policy,
+              },
+              ConditionExpression: 'attribute_not_exists(recordKey)',
+            },
+          },
+          ...extraItems,
+        ],
+      }))
+    } catch (error) {
+      if (isLeadingConditionalFailure(error, 2)) {
+        const receipt = await this.#readProjectAgentPolicyReceipt(directoryId, teamId, mutationKey)
+        if (receipt === undefined) {
+          throw new AgentRunError('conflict', 'The Project agent policy changed. Reload it before saving.', {
+            pointer: '/expectedRevision',
+          })
+        }
+        if (receipt.projectId === projectId && isSameProjectAgentPolicySave(receipt, update)) return receipt
+        throw new AgentRunError('conflict', 'This Idempotency-Key was already used for a different Project agent policy save.')
+      }
+      if (isConditionCheckFailure(error, 2, extraItems)) {
+        // The caller's membership or Enterprise control changed before the save committed.
+        throw new AgentRunError('conflict', 'Your access to this Project changed during the save. Reload it and try again.')
+      }
+      throw error
+    }
+    return policy
+  }
+
+  /**
+   * Reads the Project agent policy an earlier save with this key committed.
+   * @param directoryId - Workspace ID.
+   * @param teamId - Team ID.
+   * @param mutationKey - Opaque key of the save.
+   * @returns The policy that save committed, with the Project it named, or undefined when no save
+   * used the key.
+   */
+  async #readProjectAgentPolicyReceipt(
+    directoryId: string,
+    teamId: string,
+    mutationKey: string,
+  ): Promise<ProjectAgentPolicy | undefined> {
+    const response = await this.#client.send(new GetCommand({
+      TableName: this.#tableName,
+      Key: {
+        directoryTeamId: createAgentRunPartition(directoryId, teamId),
+        recordKey: projectAgentPolicyMutationRecordKey(mutationKey),
+      },
+      ConsistentRead: true,
+    }))
+    const item = response.Item
+    if (item === undefined) return undefined
+    if (item.entityType !== 'project-agent-policy-mutation') throw createAgentRunIntegrityError()
+    return readStoredProjectAgentPolicy(item, directoryId, teamId)
   }
 
   /** @inheritdoc */
@@ -2207,6 +2500,19 @@ export class DynamoDbAgentRunStore implements AgentRunStore, AgentRunTriageStore
         settings.workspaceDefaultsRevision,
       ),
     ]
+  }
+
+  /** @inheritdoc */
+  createProjectAgentPolicyRevisionCheck(
+    directoryId: string,
+    teamId: string,
+    projectId: string,
+    revision: number,
+  ): AgentRunTransactItem {
+    return this.#createRevisionCheck(
+      { directoryTeamId: createAgentRunPartition(directoryId, teamId), recordKey: projectAgentPolicyRecordKey(projectId) },
+      revision,
+    )
   }
 
   /**

@@ -13,6 +13,7 @@ import {
   type RuntimeControlResources,
 } from '../runtime-controls';
 import type { WorkerChannels } from './channels';
+import { NODE_LAMBDA_BUNDLING } from '../../config/lambda-bundling';
 
 /** Inputs of the Slack ingest worker. */
 export interface SlackIngestWorkerInput {
@@ -62,12 +63,7 @@ export function buildSlackIngestWorker(
     // bounded: a load stops at 2,000 messages or when its mapping changes, and the redrive
     // policy moves a failing job to the DLQ.
     recursiveLoop: lambda.RecursiveLoop.ALLOW,
-    bundling: {
-      bundleAwsSDK: true,
-      minify: true,
-      sourceMap: true,
-      target: 'node22',
-    },
+    bundling: NODE_LAMBDA_BUNDLING,
     environment: {
       DEVELOPER_PLATFORM_TABLE_NAME: developerPlatformTable.tableName,
       MUKUROJI_RUNTIME_ROLE: 'slack-ingest-worker',

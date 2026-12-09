@@ -9,8 +9,8 @@ test('preserves the complete HTTP method and canonical path inventory', () => {
     .map(({ method, path }) => `${method} ${path}`)
     .sort()
 
-  expect(inventory).toHaveLength(730)
-  expect(new Set(inventory).size).toBe(726)
+  expect(inventory).toHaveLength(733)
+  expect(new Set(inventory).size).toBe(729)
   expect(inventory).toContain('POST /api/client-errors')
   expect(inventory).toContain('GET /api/customers/project-links')
   expect(inventory).toContain('GET /api/v1/projects/:projectId/charter')
@@ -207,6 +207,9 @@ test('preserves the complete HTTP method and canonical path inventory', () => {
   expect(inventory).toContain('POST /api/teams/:teamId/agent-runs/:runId/release')
   expect(inventory).toContain('GET /api/teams/:teamId/agent-settings')
   expect(inventory).toContain('PUT /api/teams/:teamId/agent-settings')
+  // Per-Project agent runtime policy (#872, ADR 0137).
+  expect(inventory).toContain('GET /api/teams/:teamId/projects/:projectId/agent-policy')
+  expect(inventory).toContain('PUT /api/teams/:teamId/projects/:projectId/agent-policy')
   expect(inventory).toContain('GET /api/workspace/agent-defaults')
   expect(inventory).toContain('PUT /api/workspace/agent-defaults')
   expect(inventory).toContain('GET /api/developer/me/agent-connection')
@@ -258,6 +261,7 @@ test('preserves the complete HTTP method and canonical path inventory', () => {
   expect(inventory).toContain('ALL /api/v1/agent-runs/*')
   expect(inventory).toContain('ALL /api/v1/agent-telemetry/*')
   expect(inventory).toContain('ALL /api/teams/:teamId/agent-settings')
+  expect(inventory).toContain('ALL /api/teams/:teamId/projects/:projectId/agent-policy')
   expect(inventory).toContain('ALL /api/workspace/agent-defaults')
   // Reported pull request status (#353, ADR 0103) is part of Software factory.
   expect(inventory).toContain('GET /api/teams/:teamId/work-items/:workItemId/artifact-statuses')
@@ -289,6 +293,6 @@ test('preserves the complete HTTP method and canonical path inventory', () => {
   expect(inventory).toContain('GET /api/teams/:teamId/issues/:issueId/github-activity')
   expect(inventory).toContain('GET /api/teams/:teamId/projects/:projectId/approvals/reviewer-candidates')
   expect(createHash('sha256').update(inventory.join('\n')).digest('hex')).toBe(
-    'f025187d581b1dc3e8ad3739f2dabdc8169aaf6d3c98ea22bbe7fa374fe21e06',
+    '4823bd3e87ae5a70932b29090935f10e82c67fb80a278dc7def5aab97a562094',
   )
 })
