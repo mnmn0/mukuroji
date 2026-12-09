@@ -1162,7 +1162,11 @@ function UpdateDraftContent({
           </span>
           <button
             className="workbench-button-secondary min-h-9 px-3"
-            onClick={() => setIsPublished(false)}
+            onClick={() => {
+              // The next draft is written afresh, so its sources are checked again like the first one.
+              setHasStarted(false)
+              setIsPublished(false)
+            }}
             type="button"
           >
             {t('projects.overview.draft.startNext')}
