@@ -4182,7 +4182,7 @@ test.describe('authenticated task page', () => {
 
     await page.getByLabel('メインサイドバー').getByRole('button', { name: 'Refero', exact: true }).click()
     await expect(page).toHaveURL('/projects/refero/overview?teamId=core-team')
-    await expect(page.getByTestId('project-overview-name')).toHaveText('Refero')
+    await expect(page.getByTestId('project-tabs-name')).toHaveText('Refero')
 
     const agentRuns = page.getByTestId('project-overview-agent-runs')
     await expect(agentRuns.getByTestId('project-overview-agent-lane-processing')).toContainText('1')
@@ -4191,14 +4191,14 @@ test.describe('authenticated task page', () => {
     await expect(agentRuns.getByRole('link', { name: 'エージェントを開く' }))
       .toHaveAttribute('href', '/teams/core-team/factory')
 
-    const raid = page.getByTestId('project-overview-raid')
-    await expect(raid.getByTestId('project-overview-raid-count-risks')).toContainText('1')
-    await expect(raid.getByTestId('project-overview-raid-count-pending-decisions')).toContainText('1')
-    await expect(raid.getByTestId('project-overview-raid-risk-vendor')).toContainText('重大')
-    await expect(page.getByTestId('project-overview-documents').getByRole('link', { name: 'Refero プロジェクト概要書' }))
-      .toHaveAttribute('href', '/documents/refero-brief')
+    const problems = page.getByTestId('project-overview-problems')
+    await expect(problems.getByTestId('project-overview-problem-risk')).toContainText('重大度が高以上のリスク・課題が 1 件（最も高い重大度：重大）')
+    await expect(problems.getByTestId('project-overview-problem-risk'))
+      .toHaveAttribute('href', '/projects/refero/plan?teamId=core-team')
+    await expect(problems.getByTestId('project-overview-problem-decision')).toContainText('判断待ちの変更要求が 1 件')
+    await expect(page.getByTestId('project-overview-draft')).toBeVisible()
 
-    await page.getByRole('link', { name: 'Work Item 一覧を開く' }).click()
+    await page.getByTestId('project-tab-plan').click()
     await expect(page).toHaveURL('/projects/refero/plan?teamId=core-team')
     await expect(page.getByTestId('project-tab-overview')).toBeVisible()
 
@@ -4238,7 +4238,7 @@ test.describe('authenticated task page', () => {
       await route.fulfill({ json: { shares } })
     })
     await page.goto('/projects/refero/overview?teamId=core-team')
-    await expect(page.getByTestId('project-overview-name')).toHaveText('Refero')
+    await expect(page.getByTestId('project-tabs-name')).toHaveText('Refero')
 
     await page.getByTestId('project-overview-status-report').click()
     const dialog = page.getByTestId('project-status-report-dialog')
@@ -4278,7 +4278,7 @@ test.describe('authenticated task page', () => {
       await route.fulfill({ json: { shares: [] } })
     })
     await page.goto('/projects/refero/overview?teamId=core-team')
-    await expect(page.getByTestId('project-overview-name')).toHaveText('Refero')
+    await expect(page.getByTestId('project-tabs-name')).toHaveText('Refero')
 
     await page.getByTestId('project-overview-status-report').click()
     const dialog = page.getByTestId('project-status-report-dialog')
@@ -4310,7 +4310,7 @@ test.describe('authenticated task page', () => {
       await route.fulfill({ json: { shares: [] } })
     })
     await page.goto('/projects/refero/overview?teamId=core-team')
-    await expect(page.getByTestId('project-overview-name')).toHaveText('Refero')
+    await expect(page.getByTestId('project-tabs-name')).toHaveText('Refero')
     await page.getByTestId('project-overview-status-report').click()
     const dialog = page.getByTestId('project-status-report-dialog')
     await expect(dialog.getByTestId('project-status-report-schedule')).toBeVisible()
@@ -4352,7 +4352,7 @@ test.describe('authenticated task page', () => {
       await route.fulfill({ json: { shares: [] } })
     })
     await page.goto('/projects/refero/overview?teamId=core-team')
-    await expect(page.getByTestId('project-overview-name')).toHaveText('Refero')
+    await expect(page.getByTestId('project-tabs-name')).toHaveText('Refero')
 
     await page.getByTestId('project-overview-status-report').click()
     const dialog = page.getByTestId('project-status-report-dialog')
@@ -4385,8 +4385,8 @@ test.describe('authenticated task page', () => {
     })
 
     await page.goto('/projects/refero/overview?teamId=core-team')
-    await expect(page.getByTestId('project-overview-name')).toHaveText('Refero')
-    await expect(page.getByTestId('project-overview-members')).toBeVisible()
+    await expect(page.getByTestId('project-tabs-name')).toHaveText('Refero')
+    await expect(page.getByTestId('project-overview-problems')).toBeVisible()
     await expect(page.getByTestId('project-overview-agent-runs')).toHaveCount(0)
     await expect(page.getByLabel('メインサイドバー').getByRole('button', { name: 'エージェント', exact: true }))
       .toHaveCount(0)
@@ -10580,7 +10580,7 @@ test.describe('authenticated task page', () => {
 
     // Opening a Project from outside its Work Item list starts at its overview (#341).
     await expect(page).toHaveURL('/projects/brand-refresh/overview?teamId=design-team')
-    await page.getByRole('link', { name: 'Work Item 一覧を開く' }).click()
+    await page.getByTestId('project-tab-plan').click()
     await expect(page).toHaveURL('/projects/brand-refresh/plan?teamId=design-team')
     await expect(page.getByTestId('tasks-heading')).toHaveText('ブランド刷新')
     await expect(page.getByTestId('tasks-empty')).toBeVisible()
@@ -10825,7 +10825,7 @@ test.describe('authenticated task page', () => {
     }).click()
     // Opening a Project from outside its Work Item list starts at its overview (#341).
     await expect(page).toHaveURL('/projects/brand-refresh/overview?teamId=design-team')
-    await page.getByRole('link', { name: 'Work Item 一覧を開く' }).click()
+    await page.getByTestId('project-tab-plan').click()
     await expect(page).toHaveURL('/projects/brand-refresh/plan?teamId=design-team')
     expect(unexpectedDialogCount).toBe(0)
     page.off('dialog', unexpectedDialogHandler)
@@ -12182,7 +12182,7 @@ test.describe('authenticated task page', () => {
     await page.getByTestId('project-list').getByRole('link', { name: '新規プロジェクト', exact: true }).click()
     // Opening a Project from outside its Work Item list starts at its overview (#341).
     await expect(page).toHaveURL('/projects/new-project/overview?teamId=core-team')
-    await page.getByRole('link', { name: 'Work Item 一覧を開く' }).click()
+    await page.getByTestId('project-tab-plan').click()
     await expect(page).toHaveURL('/projects/new-project/plan?teamId=core-team')
     await page.getByRole('tab', { name: /権限/ }).click()
     await expect(page.getByTestId('permission-member-row-demo-example-com')).toBeVisible()
@@ -12216,6 +12216,25 @@ test.describe('authenticated task page', () => {
     await expect(page).toHaveURL('/projects')
     await expect(page.getByRole('heading', { level: 1, name: 'プロジェクト' })).toBeVisible()
     await expect.poll(() => projectList.getByRole('link').count()).toBeGreaterThan(1)
+  })
+
+  test('プロジェクトの概要は 390px 幅でも状態・問題・いまの動き・下書きを横にはみ出さず出す', async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 })
+    // Every source of the draft must read, or the draft is withheld and the composer is not drawn.
+    await page.route(/.*\/api\/teams\/core-team\/projects\/refero\/raid-log$/, async (route) => {
+      await route.fulfill({ json: { teamId: 'core-team', projectId: 'refero', entries: [], viewer: { canEdit: true } } })
+    })
+    await page.goto('/projects/refero/overview?teamId=core-team')
+
+    await expect(page.getByTestId('project-tabs-name')).toHaveText('Refero')
+    for (const section of ['state', 'problems', 'activity', 'draft']) {
+      await expect(page.getByTestId(`project-overview-${section}`)).toBeVisible()
+    }
+    // The composer is the widest part, so measure once it is drawn, not while the draft still loads.
+    const composer = page.getByTestId('project-overview-draft').getByTestId('planning-update-composer')
+    await expect(composer).toBeVisible()
+    await expect(composer.getByRole('textbox').first()).toBeVisible()
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390)
   })
 
   test('プロジェクト一覧からプロジェクトをアーカイブできる', async ({ page }) => {
@@ -12293,7 +12312,7 @@ test.describe('authenticated task page', () => {
 
     // Opening a Project from outside its Work Item list starts at its overview (#341).
     await expect(page).toHaveURL('/projects/shared-launch/overview?teamId=design-team')
-    await page.getByRole('link', { name: 'Work Item 一覧を開く' }).click()
+    await page.getByTestId('project-tab-plan').click()
     await expect(page).toHaveURL('/projects/shared-launch/plan?teamId=design-team')
     await expect(page.getByTestId('tasks-heading')).toHaveText('共通ローンチ')
     await expect(page.getByLabel('プロジェクトのパンくずリスト')).toContainText(
@@ -15198,7 +15217,7 @@ test.describe('authenticated task page', () => {
     await page.getByLabel('メインサイドバー').getByRole('button', { name: 'Refero', exact: true }).click()
     // Opening a Project from outside its Work Item list starts at its overview (#341).
     await expect(page).toHaveURL('/projects/refero/overview?teamId=core-team')
-    await page.getByRole('link', { name: 'Work Item 一覧を開く' }).click()
+    await page.getByTestId('project-tab-plan').click()
     await expect(page).toHaveURL('/projects/refero/plan?teamId=core-team')
     await page.getByRole('button', { name: '新規タスク', exact: true }).click()
     const nextUserCreateForm = page.getByTestId('create-task-form')
@@ -15307,7 +15326,7 @@ test.describe('authenticated task page', () => {
       await page.getByLabel('メインサイドバー').getByRole('button', { name: 'Refero', exact: true }).click()
       // Opening a Project from outside its Work Item list starts at its overview (#341).
       await expect(page).toHaveURL('/projects/refero/overview?teamId=core-team')
-      await page.getByRole('link', { name: 'Work Item 一覧を開く' }).click()
+      await page.getByTestId('project-tab-plan').click()
       await expect(page).toHaveURL('/projects/refero/plan?teamId=core-team')
       await page.getByRole('button', { name: '新規タスク', exact: true }).click()
       const newForm = page.getByTestId('create-task-form')
