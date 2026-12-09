@@ -391,6 +391,19 @@ describe('time tracking API', () => {
     expect(result.failures).toEqual([])
   })
 
+  test('reports a key first sent with other minutes as failed while its entry still holds', async () => {
+    const keys: Array<string | null> = []
+    const candidate: TimeEntryCandidate = { id: 'tec_1', teamId: 'core-team', workItemId: 'wi-1', date: '2026-11-10', minutes: 60, sources: ['status'] }
+    globalThis.fetch = Object.assign(async (_input: RequestInfo | URL, init?: RequestInit) => {
+      keys.push(new Headers(init?.headers).get('Idempotency-Key'))
+      return new Response(JSON.stringify({ code: 'IdempotencyKeyConflict', message: 'Used.' }), { status: 409 })
+    }, { preconnect: originalFetch.preconnect })
+    const result = await confirmTimeEntryCandidates('token', 'Asia/Tokyo', [{ candidate, minutes: 90 }])
+    expect(keys).toEqual(['time-entry-candidate:tec_1'])
+    expect(result.saved).toEqual([])
+    expect(result.failures.map((failure) => failure.candidate.id)).toEqual(['tec_1'])
+  })
+
   test('reports the entries a period-wide action could not change', async () => {
     const requests = respondWith({ count: 1, failedEntryIds: ['entry-ren-submitted'], partialFailure: true, entries: [timeTrackingFixtureEntries[2]] })
     const result = await transitionTimesheet('token', 'core-team', 'approve', week, context)
