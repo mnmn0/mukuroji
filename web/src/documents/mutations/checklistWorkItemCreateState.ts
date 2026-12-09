@@ -159,12 +159,16 @@ export async function createKeepingUncertainInput(
   uncertainCreates.set(key, sent)
   try {
     const workItemId = await create(sent)
-    uncertainCreates.delete(key)
+    // Only this attempt's input is dropped; one kept by a later attempt, such as after signing
+    // out and in again, stays.
+    if (uncertainCreates.get(key) === sent) uncertainCreates.delete(key)
     return workItemId
   } catch (error) {
     // The create hook drops the request only when it is known to have made nothing; the dialog
     // then lets the input be changed again, and otherwise shows it locked.
-    if (!retainedCreatesFor(accessToken).has(checklistWorkItemCreateKey(source))) uncertainCreates.delete(key)
+    if (!retainedCreatesFor(accessToken).has(checklistWorkItemCreateKey(source)) && uncertainCreates.get(key) === sent) {
+      uncertainCreates.delete(key)
+    }
     throw error
   }
 }

@@ -3130,8 +3130,34 @@ test('refuses a new checklist item link once the item is gone and keeps the item
     access: ownerAccess,
     input: { baseRevision: edited.revision, clientId: 'editor-1', operations: [link('open')] },
   })).rejects.toMatchObject({ status: 409, code: 'DocumentRelationSourceMissing' })
+  // Saving the removed item's link again unchanged, as a retry after a lost response does,
+  // succeeds; pointing it at another Work Item does not.
+  const resent = {
+    ...link('kept'),
+    operationId: 'link-kept-again',
+    relation: { ...link('kept').relation, createdAt: '2026-07-18T00:05:00.000Z' },
+  }
+  const saved = await client.applyOperations({
+    workspaceId: 'workspace-1',
+    documentId: page.id,
+    access: ownerAccess,
+    input: { baseRevision: edited.revision, clientId: 'editor-1', operations: [resent] },
+  })
+  const moved = {
+    ...link('kept'),
+    operationId: 'link-kept-elsewhere',
+    relation: { ...link('kept').relation, target: { kind: 'work-item' as const, workItemId: 'team/team-a/issue/work-item-2' } },
+  }
+  await expect(client.applyOperations({
+    workspaceId: 'workspace-1',
+    documentId: page.id,
+    access: ownerAccess,
+    input: { baseRevision: saved.revision, clientId: 'editor-1', operations: [moved] },
+  })).rejects.toMatchObject({ status: 409, code: 'DocumentRelationSourceMissing' })
   const current = await client.get({ workspaceId: 'workspace-1', documentId: page.id, access: ownerAccess })
-  expect(current.relations.map(({ id }) => id)).toEqual(['checklist-item:actions:kept'])
+  expect(current.relations.map(({ id, target }) => [id, target])).toEqual([
+    ['checklist-item:actions:kept', { kind: 'work-item', workItemId }],
+  ])
 })
 
 test('checks only the items the first attempt planned when a retry rewrites the block', async () => {

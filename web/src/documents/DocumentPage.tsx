@@ -133,6 +133,7 @@ import {
 import {
   createKeepingUncertainInput,
   joinOrStartChecklistWorkItemCreate,
+  runningCreates,
   sharedChecklistWorkItemCreateOptions,
   uncertainCreates,
   unlinkedKey,
@@ -1957,12 +1958,21 @@ export function DocumentScreen({
     const sharedKey = accessToken ? unlinkedKey(accessToken, target) : undefined
     const unlinkedWorkItemId = unlinkedChecklistWorkItems[key] ??
       (sharedKey ? unlinkedWorkItems.get(sharedKey) : undefined)
-    // Another editor may have converted the element while this dialog was
-    // open. Its link is kept rather than replaced by a second Work Item.
+    // Another editor, or the documents tab, may have converted the element
+    // while this dialog was open. Before a new create the latest Document is
+    // read, since the one shown may not have that link yet; the link is kept
+    // rather than replaced by a second Work Item.
+    const startsCreate = unlinkedWorkItemId === undefined &&
+      !(sharedKey && runningCreates.has(sharedKey))
     const linkedWorkItemId = findDocumentWorkItemId(
       selectedDocument.relations,
       target,
-    )
+    ) ?? (startsCreate && accessToken
+      ? await getDocument(accessToken, selectedDocument.id).then(
+        (latest) => findDocumentWorkItemId(latest.relations, target),
+        () => undefined,
+      )
+      : undefined)
     if (linkedWorkItemId && linkedWorkItemId !== unlinkedWorkItemId) {
       throw new Error(t(messageKeys.alreadyLinked))
     }
@@ -2000,13 +2010,23 @@ export function DocumentScreen({
         }],
       )
     } catch {
-      // Lock the dialog to a link-only retry so changed values are never
-      // silently dropped in favor of the Work Item that already exists.
-      setUnlinkedChecklistWorkItems((current) => ({
-        ...current,
-        [key]: workItemId,
-      }))
-      throw new Error(t(messageKeys.linkError))
+      // The link may already be saved, by the documents tab sharing this
+      // create or by this request whose response was lost; then it is done.
+      const savedWorkItemId = accessToken
+        ? await getDocument(accessToken, selectedDocument.id).then(
+          (latest) => findDocumentWorkItemId(latest.relations, target),
+          () => undefined,
+        )
+        : undefined
+      if (savedWorkItemId !== workItemId) {
+        // Lock the dialog to a link-only retry so changed values are never
+        // silently dropped in favor of the Work Item that already exists.
+        setUnlinkedChecklistWorkItems((current) => ({
+          ...current,
+          [key]: workItemId,
+        }))
+        throw new Error(t(messageKeys.linkError))
+      }
     }
     if (sharedKey) unlinkedWorkItems.delete(sharedKey)
     setUnlinkedChecklistWorkItems((current) =>

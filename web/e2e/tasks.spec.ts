@@ -5243,19 +5243,29 @@ test.describe('authenticated task page', () => {
       })
     })
     const linkedWorkItemIds: (string | undefined)[] = []
+    // The first link, the editor's, is held until the documents tab's own link is saved.
+    let linkRequests = 0
+    let releaseFirstLink = () => {}
+    const firstLinkHeld = new Promise<void>((resolve) => {
+      releaseFirstLink = resolve
+    })
     await page.route(/.*\/api\/documents\/refero-weekly\/operations$/, async (route) => {
+      linkRequests += 1
+      if (linkRequests === 1) await firstLinkHeld
       const input: ApplyDocumentOperationsInput = route.request().postDataJSON()
       const operation = input.operations[0]
       if (operation?.type !== 'upsert-relation') {
         await route.fulfill({ status: 409, json: { code: 'DocumentRevisionAhead' } })
         return
       }
-      linkedWorkItemIds.push(operation.relation.target.kind === 'work-item' ? operation.relation.target.workItemId : undefined)
-      storedNotes = {
-        ...storedNotes,
-        revision: storedNotes.revision + 1,
-        relations: [...storedNotes.relations.filter(({ id }) => id !== operation.relation.id), operation.relation],
+      // As on the server, a link sent on a revision older than the saved one is refused.
+      if (input.baseRevision !== storedNotes.revision) {
+        await route.fulfill({ status: 409, json: { code: 'DocumentOperationConflict', message: 'Changed.' } })
+        return
       }
+      linkedWorkItemIds.push(operation.relation.target.kind === 'work-item' ? operation.relation.target.workItemId : undefined)
+      storedNotes = { ...storedNotes, revision: storedNotes.revision + 1, relations: [...storedNotes.relations, operation.relation] }
+      releaseFirstLink()
       await route.fulfill({
         json: {
           documentId: storedNotes.id,
@@ -5287,13 +5297,82 @@ test.describe('authenticated task page', () => {
     await dialog.getByRole('button', { name: '作成', exact: true }).click()
     releaseRead()
 
-    // Both screens link the one Work Item the documents tab made.
-    await expect.poll(() => linkedWorkItemIds).toEqual([
-      'team/core-team/issue/web-item-1',
-      'team/core-team/issue/web-item-1',
-    ])
+    // The documents tab links the one Work Item; the editor finds that link saved and closes
+    // without a link error.
+    await expect.poll(() => linkedWorkItemIds).toEqual(['team/core-team/issue/web-item-1'])
+    await expect(dialog).toHaveCount(0)
+    expect(linkedWorkItemIds).toHaveLength(1)
+    expect(keys).toHaveLength(1)
+  })
+
+  test('Issue #871: ドキュメントタブでリンクした宿題は、エディターの表示が古くても作り直さない', async ({ page }) => {
+    const meetingNotes = {
+      ...documentRecordFixture,
+      id: 'refero-weekly',
+      title: 'Refero 定例',
+      scope: { type: 'project', projectId: 'refero' },
+      capabilities: editableDocumentCapabilities,
+      updatedAt: '2026-06-09T00:00:00.000Z',
+    }
+    let storedNotes = meetingNotes
+    await routeNotesForEditor(page, () => storedNotes)
+    // The editor's first read is answered with the notes as they were before the link.
+    let staleReads = 0
+    await page.route(/.*\/api\/documents\/refero-weekly$/, async (route) => {
+      if (staleReads > 0) {
+        staleReads -= 1
+        await route.fulfill({ json: { document: meetingNotes } })
+        return
+      }
+      await route.fallback()
+    })
+    const keys: (string | null)[] = []
+    await page.route(/.*\/api\/teams\/core-team\/issues$/, async (route) => {
+      if (route.request().method() !== 'POST') {
+        await route.fallback()
+        return
+      }
+      keys.push(await route.request().headerValue('idempotency-key'))
+      const input: { title?: string } = route.request().postDataJSON()
+      await route.fulfill({
+        status: 201,
+        json: { issue: createStoredTeamIssue({ id: `web-item-${keys.length}`, title: input.title ?? '', priority: 'medium' }) },
+      })
+    })
+    await page.route(/.*\/api\/documents\/refero-weekly\/operations$/, async (route) => {
+      const input: ApplyDocumentOperationsInput = route.request().postDataJSON()
+      const operation = input.operations[0]
+      if (operation?.type !== 'upsert-relation' || input.baseRevision !== storedNotes.revision) {
+        await route.fulfill({ status: 409, json: { code: 'DocumentOperationConflict', message: 'Changed.' } })
+        return
+      }
+      storedNotes = { ...storedNotes, revision: storedNotes.revision + 1, relations: [...storedNotes.relations, operation.relation] }
+      await route.fulfill({
+        json: {
+          documentId: storedNotes.id,
+          revision: storedNotes.revision,
+          appliedOperationIds: [operation.operationId],
+          updatedAt: '2026-06-10T00:00:00.000Z',
+        },
+      })
+    })
+
+    await page.goto('/projects/refero/documents?teamId=core-team')
+    const pending = page.getByTestId('project-documents-pending')
+    await pending.getByTestId('project-documents-make-work-item').click()
+    const dialog = page.getByRole('dialog')
+    await dialog.getByRole('button', { name: '作成', exact: true }).click()
     await expect(dialog).toHaveCount(0)
     expect(keys).toHaveLength(1)
+
+    // The editor still shows the item unlinked; creating reads the notes again and keeps the link.
+    staleReads = 1
+    await page.goto('/documents/refero-weekly')
+    await page.getByRole('button', { name: 'Work Item にする' }).nth(1).click()
+    await dialog.getByRole('button', { name: '作成', exact: true }).click()
+    await expect(dialog.getByRole('alert')).toContainText('リンク済みです')
+    expect(keys).toHaveLength(1)
+    expect(storedNotes.relations).toHaveLength(meetingNotes.relations.length + 1)
   })
 
   test('Issue #871: エディターで結果の分からない作成は、入力を固定して同じ内容で送り直す', async ({ page }) => {
