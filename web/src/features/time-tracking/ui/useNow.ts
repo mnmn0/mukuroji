@@ -1,3 +1,4 @@
+import { toWorkspaceLocalDate } from '@mukuroji/contracts'
 import { useEffect, useState } from 'react'
 import { readLocalDayRange, toLocalDateKey } from '../model/timePeriod'
 
@@ -33,4 +34,20 @@ export function useLocalToday(): string {
     return () => window.clearTimeout(timeout)
   }, [today])
   return today
+}
+
+/**
+ * Returns today's date in a Workspace's time zone, re-read every minute, so a screen left open
+ * across the Workspace's midnight learns that a new day, and maybe a new week, has started.
+ *
+ * @param timeZone - IANA time zone of the Workspace.
+ * @returns Workspace-local `YYYY-MM-DD` date of today.
+ */
+export function useWorkspaceToday(timeZone: string): string {
+  const [now, setNow] = useState(() => new Date())
+  useEffect(() => {
+    const interval = window.setInterval(() => setNow(new Date()), 60_000)
+    return () => window.clearInterval(interval)
+  }, [])
+  return toWorkspaceLocalDate(now, timeZone)
 }

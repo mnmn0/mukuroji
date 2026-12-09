@@ -1,8 +1,8 @@
 import {
   DEFAULT_WORKSPACE_TIME_ENTRY_CATEGORY_SETTINGS,
+  DEFAULT_WORKSPACE_TIME_ZONE,
   isWeeklyReportDate,
   isWorkspaceWeekStartDay,
-  toWorkspaceLocalDate,
   type WorkspaceWeekStartDay,
 } from '@mukuroji/contracts'
 import { useEffect, useMemo, useState } from 'react'
@@ -11,6 +11,7 @@ import type { MyWeekAnswerDrafts } from '../../features/time-tracking/model/myWe
 import { createWeekPeriod, resolveBrowserTimeZone, resolveWeekStart, shiftWeek } from '../../features/time-tracking/model/timePeriod'
 import { useMyWeekReads } from '../../features/time-tracking/queries/useMyWeekReads'
 import { MyTimeContainer } from '../../features/time-tracking/ui/MyTimeContainer'
+import { useWorkspaceToday } from '../../features/time-tracking/ui/useNow'
 import { TimeEntryCategoryContext } from '../../features/time-tracking/ui/timeEntryCategoryContext'
 import { createTranslator } from '../../shared/i18n/i18n'
 import { createMyTimePath, createTeamTimeTrackingPath, workspaceNavPaths } from '../../shared/routing/paths'
@@ -61,6 +62,8 @@ export function MyTimePage() {
   const weekStartDay = exactWeekDay ?? workspaceWeekStartDay
   const weekStart = resolveWeekStart(requestedWeek, undefined, weekStartDay)
   const isCurrentWeek = weekStart === resolveWeekStart(null, undefined, weekStartDay)
+  // Answers go only once their week has started in the Workspace, which can differ from the browser.
+  const workspaceToday = useWorkspaceToday(calendarSettings.settings?.timeZone ?? DEFAULT_WORKSPACE_TIME_ZONE)
   // Answers to the Project questions are kept per week above the week's content, which is rebuilt
   // for each week, so moving between weeks keeps them for this visit of the page (ADR 0140).
   const [answerDraftsByWeek, setAnswerDraftsByWeek] = useState<Readonly<Record<string, MyWeekAnswerDrafts>>>({})
@@ -107,7 +110,7 @@ export function MyTimePage() {
               backHref={workspaceNavPaths.home}
               createManageHref={(teamId) => createTeamTimeTrackingPath(teamId, 'team-weekly-reports', weekStart)}
               hasCategories={categories.settings !== undefined}
-              hasWeekStarted={weekStart <= toWorkspaceLocalDate(Date.now(), calendarSettings.settings.timeZone)}
+              hasWeekStarted={weekStart <= workspaceToday}
               isCurrentWeek={isCurrentWeek}
               key={weekStart}
               locale={workspace.locale}
