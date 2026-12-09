@@ -119,8 +119,9 @@ const REPLAY_SEARCH_REPAIR_MAX_READS = 3
  * The first send may have committed the Work Item and then failed to project it. The Work Item is
  * read strongly as stored now, with its current relations, and an archived one stays out of search.
  * The search document carries no archive state, so an archive or restore that lands between the
- * read and the write would leave it wrong; the Work Item is read again after the write, and a
- * changed revision projects that state instead. Failures only log, as for the first send.
+ * read and the write would leave it wrong; the Work Item and its relations are read again after
+ * the write, and a changed revision or relation projects that state instead. Failures only log,
+ * as for the first send.
  *
  * @param workspaceId - Workspace that owns the Team.
  * @param teamId - Team that owns the Work Item.
@@ -140,9 +141,18 @@ export async function repairReplayedWorkItemSearchDocumentBestEffort(
   try {
     let issue = await readReplayedWorkItem(workspaceId, teamId, workItemId)
     for (let read = 1; read < REPLAY_SEARCH_REPAIR_MAX_READS; read += 1) {
-      await writeReplayedWorkItemSearchDocument(workspaceId, issue)
+      const projectedRelationIds = await writeReplayedWorkItemSearchDocument(workspaceId, issue)
       const current = await readReplayedWorkItem(workspaceId, teamId, workItemId)
-      if (current.revision === issue.revision && current.archivedAt === issue.archivedAt) return
+      // A relation added or removed meanwhile does not advance the revision, so the relations
+      // projected are read again too before the repair counts as settled.
+      if (
+        current.revision === issue.revision &&
+        current.archivedAt === issue.archivedAt &&
+        (projectedRelationIds === undefined ||
+          sameRelationIds(projectedRelationIds, await readProjectedRelationIds(workspaceId, current)))
+      ) {
+        return
+      }
       issue = current
     }
     await writeReplayedWorkItemSearchDocument(workspaceId, issue)
@@ -160,7 +170,7 @@ export async function repairReplayedWorkItemSearchDocumentBestEffort(
  *
  * @param workspaceId - Workspace that owns the Team.
  * @param issue - Work Item as read.
- * @returns Nothing once the document is written or removed.
+ * @returns The relation IDs written, or undefined once an archived Work Item's document is removed.
  */
 async function writeReplayedWorkItemSearchDocument(workspaceId: string, issue: TeamIssueResponseItem) {
   const entityId = `team/${issue.teamId}/issue/${issue.id}`
@@ -168,18 +178,44 @@ async function writeReplayedWorkItemSearchDocument(workspaceId: string, issue: T
   // delete is fenced by the archived revision, so a restore projected meanwhile is not removed.
   if (issue.archivedAt) {
     await workItemDependencies.workspaceSearch.deleteDocument(workspaceId, 'work-item', entityId, workItemSearchWriteOptions(issue))
-    return
+    return undefined
   }
+  const relationIds = await readProjectedRelationIds(workspaceId, issue)
+  await workItemDependencies.workspaceSearch.upsertDocument(
+    createWorkItemSearchDocument(workspaceId, issue, relationIds),
+    workItemSearchWriteOptions(issue),
+  )
+  return relationIds
+}
+
+/**
+ * Reads the relations of a Work Item that its search document carries.
+ *
+ * @param workspaceId - Workspace that owns the Team.
+ * @param issue - Work Item as read.
+ * @returns The projected relation IDs.
+ */
+async function readProjectedRelationIds(workspaceId: string, issue: TeamIssueResponseItem) {
   const { relations } = await workItemDependencies.workItemConfigurations.listRelations(
     workspaceId,
     issue.teamId,
     issue.id,
     { types: WORK_ITEM_PROJECTED_RELATION_TYPES },
   )
-  await workItemDependencies.workspaceSearch.upsertDocument(
-    createWorkItemSearchDocument(workspaceId, issue, createWorkItemRelationIds(relations, issue.id)),
-    workItemSearchWriteOptions(issue),
-  )
+  return createWorkItemRelationIds(relations, issue.id)
+}
+
+/**
+ * Compares two lists of relation IDs regardless of order.
+ *
+ * @param left - First list.
+ * @param right - Second list.
+ * @returns Whether both hold the same IDs.
+ */
+function sameRelationIds(left: readonly string[], right: readonly string[]) {
+  if (left.length !== right.length) return false
+  const remaining = new Set(right)
+  return left.every((id) => remaining.has(id))
 }
 
 /**

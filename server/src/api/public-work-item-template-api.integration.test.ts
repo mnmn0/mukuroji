@@ -422,6 +422,51 @@ test('projects the newer state when the replayed Work Item is archived during th
   expect(reads).toBe(3)
 })
 
+test('projects the relations again when one is added during the repair', async () => {
+  configureTemplates([])
+  const created = await createWorkItem({}, 'receipt-replay-relation-race')
+  const projectedRelationIds: (string[] | undefined)[] = []
+  setTestAppDependencies({
+    workspaceSearch: new (class extends RecordingWorkspaceSearchClient {
+      /**
+       * Records the relation IDs of each projected document.
+       *
+       * @param input - Document to project.
+       * @returns The document as it would be stored.
+       */
+      override async upsertDocument(input: Parameters<DynamoDbWorkspaceSearchClient['upsertDocument']>[0]) {
+        const document = await super.upsertDocument(input)
+        projectedRelationIds.push(document.relationIds)
+        return document
+      }
+    })([]),
+  })
+  const configurations = getTestAppDependencies().workItems.workItemConfigurations
+  const listRelations = configurations.listRelations.bind(configurations)
+  let relationReads = 0
+  // A relation is added right after the repair read the relations for its first write; it does not
+  // advance the Work Item revision.
+  spyOn(configurations, 'listRelations').mockImplementation(async (workspaceId, teamId, workItemId, options) => {
+    relationReads += 1
+    const response = await listRelations(workspaceId, teamId, workItemId, options)
+    return relationReads === 1
+      ? response
+      : {
+          ...response,
+          relations: [...response.relations, { sourceWorkItemId: workItemId, type: 'blocks', targetWorkItemId: 'WI-900' }],
+        }
+  })
+
+  await runWithTestAppDependencies(() => createCanonicalPublicWorkItemService().authorizeCreate(
+    credential,
+    { teamId: 'core-team', title: 'Ship 1.2', assigneeUserId: 'demo@example.com' },
+    { id: created.id, teamId: 'core-team' },
+  ))
+
+  expect(projectedRelationIds.at(-1)).toEqual(['blocks:WI-900'])
+  expect(projectedRelationIds).toHaveLength(2)
+})
+
 test('logs a failed replay repair write with the request ID and no error message', async () => {
   configureTemplates([])
   const created = await createWorkItem({}, 'receipt-replay-failure')
