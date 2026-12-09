@@ -344,6 +344,24 @@
             "minLength": 1,
             "type": "string"
           },
+          "projectAllowedRuntimes": {
+            "additionalProperties": {
+              "items": {
+                "enum": [
+                  "claude-code",
+                  "codex",
+                  "kiro",
+                  "other"
+                ],
+                "type": "string"
+              },
+              "minItems": 1,
+              "type": "array",
+              "uniqueItems": true
+            },
+            "description": "Agent runtimes each Project of the Team allows, keyed by Project ID, in the order of the runtime enumeration. Only Projects the caller can view whose managers saved a non-empty allowlist are included; a Project that is absent allows every runtime. Starting, resuming, or taking over a Work Item of a listed Project with another runtime is rejected with `403 forbidden` and `errors[].code` `runtime_not_allowed`.",
+            "type": "object"
+          },
           "projectBriefs": {
             "additionalProperties": {
               "minLength": 1,
@@ -398,7 +416,8 @@
           "revision",
           "readyStatusIds",
           "projectBriefs",
-          "requireAcceptanceCriteria"
+          "requireAcceptanceCriteria",
+          "projectAllowedRuntimes"
         ],
         "type": "object"
       },
@@ -15181,7 +15200,7 @@
         ]
       },
       "post": {
-        "description": "Starts a run only from a backlog or unstarted status into a started status (`invalid_transition` otherwise). When the Team's Agent settings list `readyStatusIds`, the Work Item must be in one of them, or the start is rejected with `409 conflict` and `errors[].code` `not_ready`. When `requireAcceptanceCriteria` is set in the Agent context, a Work Item without acceptance criteria (or a non-empty value in `acceptanceCriteriaFieldId`) is rejected with `not_ready` too.",
+        "description": "Starts a run only from a backlog or unstarted status into a started status (`invalid_transition` otherwise). When the Team's Agent settings list `readyStatusIds`, the Work Item must be in one of them, or the start is rejected with `409 conflict` and `errors[].code` `not_ready`. When `requireAcceptanceCriteria` is set in the Agent context, a Work Item without acceptance criteria (or a non-empty value in `acceptanceCriteriaFieldId`) is rejected with `not_ready` too. When the Work Item's Project allows only some agent runtimes (`projectAllowedRuntimes` in the Agent context), a request with another runtime is rejected with `403 forbidden` and `errors[].code` `runtime_not_allowed`.",
         "operationId": "startPublicAgentRun",
         "parameters": [
           {
@@ -15294,7 +15313,7 @@
     },
     "/api/v1/work-items/{workItemId}/agent-runs/resume": {
       "post": {
-        "description": "Starts a new run on a `started` Work Item whose assignee is the credential's member and that no active run claims, for example after the agent finished its run as `paused` or a reviewer sent the Work Item back. The new run is linked to the Work Item's newest earlier run, which the response returns as `resumedFromRun`; a `started` Work Item with no earlier run can be resumed too, and then the response has `run` but no `resumedFromRun`. The Work Item status does not change. A Work Item that is not `started` is rejected with `409 conflict` and `errors[].code` `invalid_transition`, a claim by another run with `agent_run_conflict`, and a status outside the Agent context's non-empty `resumableStatusIds` with `not_resumable`.",
+        "description": "Starts a new run on a `started` Work Item whose assignee is the credential's member and that no active run claims, for example after the agent finished its run as `paused` or a reviewer sent the Work Item back. The new run is linked to the Work Item's newest earlier run, which the response returns as `resumedFromRun`; a `started` Work Item with no earlier run can be resumed too, and then the response has `run` but no `resumedFromRun`. The Work Item status does not change. A Work Item that is not `started` is rejected with `409 conflict` and `errors[].code` `invalid_transition`, a claim by another run with `agent_run_conflict`, and a status outside the Agent context's non-empty `resumableStatusIds` with `not_resumable`. When the Work Item's Project allows only some agent runtimes (`projectAllowedRuntimes` in the Agent context), a request with another runtime is rejected with `403 forbidden` and `errors[].code` `runtime_not_allowed`.",
         "operationId": "resumePublicAgentRun",
         "parameters": [
           {
@@ -15407,6 +15426,7 @@
     },
     "/api/v1/work-items/{workItemId}/agent-runs/{runId}/take-over": {
       "post": {
+        "description": "Takes a stalled run over for the credential's member when the Team allows it. When the Work Item's Project allows only some agent runtimes (`projectAllowedRuntimes` in the Agent context), a request with another runtime is rejected with `403 forbidden` and `errors[].code` `runtime_not_allowed`.",
         "operationId": "takeOverPublicAgentRun",
         "parameters": [
           {

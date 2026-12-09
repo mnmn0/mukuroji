@@ -1,4 +1,4 @@
-import type { AgentRunProblemReason } from '@mukuroji/contracts'
+import type { AgentRunProblemReason, AgentRunRuntime } from '@mukuroji/contracts'
 
 /** Generic Public API problem category an Agent Run error maps to. */
 export type AgentRunErrorCategory =
@@ -99,6 +99,25 @@ export function createAgentRunTakeoverDisabledError(): AgentRunError {
     'forbidden',
     'This Team does not allow taking over stalled Agent Runs. Ask a person to release the run instead.',
     { reason: 'agent_run_takeover_disabled' },
+  )
+}
+
+/**
+ * Reports that the Work Item's Project does not trust the caller's runtime with its work (ADR 0137).
+ *
+ * @param runtime - Runtime the caller asked to run with.
+ * @param allowedRuntimes - Runtimes the Project allows; never empty, because an empty allowlist
+ * allows every runtime.
+ * @returns Forbidden error with the `runtime_not_allowed` reason.
+ */
+export function createAgentRunRuntimeNotAllowedError(
+  runtime: AgentRunRuntime,
+  allowedRuntimes: readonly AgentRunRuntime[],
+): AgentRunError {
+  return new AgentRunError(
+    'forbidden',
+    `This Work Item's Project does not allow Agent Runs from the ${runtime} runtime; it allows ${allowedRuntimes.join(', ')}. Tell the user instead of retrying or switching runtime on your own.`,
+    { reason: 'runtime_not_allowed', pointer: '/runtime' },
   )
 }
 
