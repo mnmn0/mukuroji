@@ -82,6 +82,8 @@ export type AgentRunIntegrityRecordKind =
   | 'watermark'
   | 'settings'
   | 'settings-mutation'
+  | 'project-agent-policy'
+  | 'project-agent-policy-mutation'
   | 'artifact-status'
   | 'artifact-refresh'
   | 'unknown'
@@ -122,7 +124,11 @@ export type AgentRunIntegrityCounts = {
   reports: number
   /** Stall sweep watermark rows. */
   watermarks: number
-  /** Settings and settings receipt rows; counted, not checked. */
+  /**
+   * Settings, Project agent policy (ADR 0137), and their receipt rows; counted, not checked. The
+   * check reads them so that they are not reported as unrecognized, and leaves their own revision
+   * invariants to the stores that write them.
+   */
   settings: number
   /** Pull request artifact status and refresh claim rows (ADR 0103). */
   artifactStatuses: number
@@ -361,6 +367,8 @@ function classifyRecordKey(recordKey: unknown): AgentRunIntegrityRecordKind {
   if (recordKey === stallWatermarkRecordKey) return 'watermark'
   if (recordKey === 'agent-settings') return 'settings'
   if (recordKey.startsWith('agent-settings-mutation#')) return 'settings-mutation'
+  if (recordKey.startsWith('project-agent-policy-mutation#')) return 'project-agent-policy-mutation'
+  if (recordKey.startsWith('project-agent-policy#')) return 'project-agent-policy'
   if (recordKey.startsWith('agent-run-artifact-refresh#')) return 'artifact-refresh'
   if (recordKey.startsWith('agent-run-artifact#')) return 'artifact-status'
   return 'unknown'
@@ -633,6 +641,8 @@ export function checkAgentRunPartition(team: AgentRunIntegrityTeam, rows: readon
         break
       case 'settings':
       case 'settings-mutation':
+      case 'project-agent-policy':
+      case 'project-agent-policy-mutation':
         counts.settings += 1
         break
       case 'artifact-status':

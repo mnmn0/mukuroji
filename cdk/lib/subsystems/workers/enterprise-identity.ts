@@ -16,6 +16,7 @@ import {
   bindRuntimeControls,
   type RuntimeControlResources,
 } from '../runtime-controls';
+import { NODE_LAMBDA_BUNDLING } from '../../config/lambda-bundling';
 
 /**
  * Inputs required by enterprise identity background workers.
@@ -102,12 +103,7 @@ export function buildEnterpriseIdentityWorkers(
       reservedConcurrentExecutions: 5,
       description:
         'Dedicated bounded worker for asynchronous enterprise SCIM group reconciliation.',
-      bundling: {
-        bundleAwsSDK: true,
-        minify: true,
-        sourceMap: true,
-        target: 'node22',
-      },
+      bundling: NODE_LAMBDA_BUNDLING,
       environment: {
         AUDIT_EVENTS_TABLE_NAME: auditEventsTable.tableName,
         AUDIT_RETENTION_DAYS: auditRetentionDays.valueAsString,
@@ -286,12 +282,7 @@ export function buildEnterpriseIdentityWorkers(
       memorySize: 1024,
       description:
         'Compacts enterprise identity generations and applies grace-period TTL retirement.',
-      bundling: {
-        bundleAwsSDK: true,
-        minify: true,
-        sourceMap: true,
-        target: 'node22',
-      },
+      bundling: NODE_LAMBDA_BUNDLING,
       environment: {
         ENTERPRISE_IDENTITY_TABLE_NAME: enterpriseIdentityTable.tableName,
       },
