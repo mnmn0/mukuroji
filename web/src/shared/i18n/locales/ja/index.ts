@@ -32,6 +32,7 @@ import { connectorCatalogMessages } from './connector-catalog'
 import { developerPlatformMessages } from './developer-platform'
 import { collectionsMessages } from './collections'
 import { agentSettingsMessages } from './agent-settings'
+import { projectAgentPolicyMessages } from './project-agent-policy'
 import { factoryBoardMessages } from './factory-board'
 import { timeTrackingMessages } from './time-tracking'
 import { accountSecurityMessages } from './account-security'
@@ -76,6 +77,7 @@ export const jaMessages = {
   ...developerPlatformMessages,
   ...collectionsMessages,
   ...agentSettingsMessages,
+  ...projectAgentPolicyMessages,
   ...factoryBoardMessages,
   ...timeTrackingMessages,
   ...accountSecurityMessages,

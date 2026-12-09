@@ -3,6 +3,7 @@ import type {
   ConsumeRateLimitRequest,
   IdempotencyPort,
   RateLimitPort,
+  ReadIdempotencyOutcomeRequest,
   ReleaseIdempotencyRequest,
   ReserveIdempotencyRequest,
 } from '../../application/ports'
@@ -30,6 +31,11 @@ export class IdempotencyAdapter implements IdempotencyPort {
   /** Releases an idempotency reservation. */
   releaseIdempotency(request: ReleaseIdempotencyRequest) {
     return this.#source.releaseIdempotency(request)
+  }
+
+  /** Reads what an idempotency key holds. */
+  readIdempotencyOutcome(request: ReadIdempotencyOutcomeRequest) {
+    return this.#source.readIdempotencyOutcome(request)
   }
 }
 
