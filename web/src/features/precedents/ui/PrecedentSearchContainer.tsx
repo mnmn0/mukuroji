@@ -18,6 +18,8 @@ export type PrecedentSearchContainerProps = {
   question?: string
   /** Puts a newly submitted question in the address, which searches it. */
   onSearch: (question: string) => void
+  /** Reports each edit of the question, so the search tabs can carry an unsent question. */
+  onDraftChange?: (draft: string) => void
 }
 
 /**
@@ -30,6 +32,7 @@ export function PrecedentSearchContainer({
   accessToken,
   locale,
   onAuthenticatedApiError,
+  onDraftChange,
   onSearch,
   question,
 }: PrecedentSearchContainerProps) {
@@ -48,7 +51,10 @@ export function PrecedentSearchContainer({
       hasSearchError={isDraftAsked && search.error !== undefined}
       isSearching={isDraftAsked && search.isValidating}
       locale={locale}
-      onQuestionChange={setDraft}
+      onQuestionChange={(next) => {
+        setDraft(next)
+        onDraftChange?.(next)
+      }}
       onSearch={() => {
         const next = draft.trim()
         if (!next) return
