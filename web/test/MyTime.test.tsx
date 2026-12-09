@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test'
-import { WEEKLY_REPORT_MAX_PROJECT_ANSWERS_BYTES, WEEKLY_REPORT_NOTE_MAX_LENGTH, type MyTimesheet, type ProjectWeeklyReportForm, type TimeEntry, type TimeEntryCandidate, type TimeEntryCandidates, type WeeklyReportProjectAnswers } from '@mukuroji/contracts'
+import { WEEKLY_REPORT_MAX_PROJECT_ANSWERS, WEEKLY_REPORT_MAX_PROJECT_ANSWERS_BYTES, WEEKLY_REPORT_NOTE_MAX_LENGTH, type MyTimesheet, type ProjectWeeklyReportForm, type TimeEntry, type TimeEntryCandidate, type TimeEntryCandidates, type WeeklyReportProjectAnswers } from '@mukuroji/contracts'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { MemoryRouter } from 'react-router'
 import { clearAuthSession, resetAuthSessionTabAccount, saveAuthSession } from '../src/auth/session'
@@ -951,6 +951,17 @@ describe('planMyWeekSubmission with Project questions', () => {
     expect(plan.entries).toHaveLength(14)
   })
 
+  test('holds a Team report that answers more Projects than one report may', () => {
+    const forms = Array.from({ length: WEEKLY_REPORT_MAX_PROJECT_ANSWERS + 1 }, (_, index) => ({ ...billingForm, projectId: `p${index}` }))
+    const drafts = Object.fromEntries(forms.map((form) => [answerDraftKey('dev-team', form.projectId, 2), { risk: 'low' }]))
+    const plan = planMyWeekSubmission(fixtureWeek('draft'), notes, revisions, {
+      reads: { ...billingQuestions, 'dev-team': { status: 'loaded', forms } },
+      drafts,
+    })
+    expect(plan.answerProblems).toEqual([{ teamId: 'dev-team', message: `At most ${WEEKLY_REPORT_MAX_PROJECT_ANSWERS} Projects may be answered in one report.` }])
+    expect(plan.reports.map((report) => report.teamId)).toEqual(['core-team'])
+  })
+
   test('holds a Team report whose answers together are larger than the server keeps', () => {
     // Each answer fits on its own; six of them, three bytes a character, do not fit together.
     const fieldIds = ['a', 'b', 'c', 'd', 'e', 'f']
@@ -982,7 +993,7 @@ describe('planMyWeekSubmission with Project questions', () => {
         t={en}
       />,
     )
-    expect(html).toContain('The answers for 開発チーム are too long to submit together.')
+    expect(html).toContain('The answers for 開発チーム are too many or too long to submit together.')
   })
 
   test('sends the answers with the report and skips a report whose answers the Team already holds', () => {

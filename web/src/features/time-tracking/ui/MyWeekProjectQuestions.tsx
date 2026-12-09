@@ -43,7 +43,7 @@ export type MyWeekProjectQuestionsProps = {
   failedTeamNames: readonly string[]
   /** Teams whose report waits for an answer to be given or fixed. */
   blockedTeamNames: readonly string[]
-  /** Teams whose answers with their questions are too large to submit. */
+  /** Teams whose answers are too many or, with their questions, too large to submit together. */
   oversizedTeamNames: readonly string[]
   /** Whether some Team's questions are still being read. */
   isLoading: boolean

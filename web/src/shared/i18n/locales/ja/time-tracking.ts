@@ -534,7 +534,7 @@ export const timeTrackingMessages = {
   'timeTracking.myTime.questions.choose': '選んでください',
   'timeTracking.myTime.questions.loadError': '{teams}のプロジェクトの質問を読み込めませんでした。',
   'timeTracking.myTime.questions.loading': 'プロジェクトの質問を読み込んでいます…',
-  'timeTracking.myTime.questions.tooLarge': '{teams}への回答が長すぎて一度に提出できません。長い回答を短くしてください。',
+  'timeTracking.myTime.questions.tooLarge': '{teams}への回答が多すぎるか長すぎて一度に提出できません。任意の質問を空けるか、長い回答を短くしてください。',
   'timeTracking.myTime.questions.blocked': '必須の質問に答えるか入力を直すと、{teams}の週報を提出できます。',
   'timeTracking.myTime.report.saving': '保存しています…',
   'timeTracking.myTime.outcome.time': '工数 {count} 件を提出しました。',

@@ -1,4 +1,5 @@
 import {
+  WEEKLY_REPORT_MAX_PROJECT_ANSWERS,
   WEEKLY_REPORT_MAX_PROJECT_ANSWERS_BYTES,
   type MyTimesheetSubmitEntry,
   type SubmitWeeklyReportRequest,
@@ -40,7 +41,7 @@ export type MyWeekSubmissionPlan = {
   answerProblems: Array<{
     /** Team of the Project. */
     teamId: string
-    /** Project whose answers need fixing; absent when the Team's answers together are too large. */
+    /** Project whose answers need fixing; absent when the Team's answers together are too many or too large. */
     projectId?: string
     /** Problem, from the shared contract check. */
     message: string
@@ -159,6 +160,11 @@ export function planMyWeekSubmission(
         }
       }
       if (!ready) continue
+      // The server refuses a report that answers too many Projects at once.
+      if (projectAnswers.length > WEEKLY_REPORT_MAX_PROJECT_ANSWERS) {
+        plan.answerProblems.push({ teamId: team.teamId, message: `At most ${WEEKLY_REPORT_MAX_PROJECT_ANSWERS} Projects may be answered in one report.` })
+        continue
+      }
       // The server stores the questions with the answers and refuses a report whose whole is too large.
       if (measureStoredProjectAnswers(read.forms, projectAnswers) > WEEKLY_REPORT_MAX_PROJECT_ANSWERS_BYTES) {
         plan.answerProblems.push({ teamId: team.teamId, message: `The answers with their questions may take at most ${WEEKLY_REPORT_MAX_PROJECT_ANSWERS_BYTES} bytes.` })
