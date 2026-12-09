@@ -81,10 +81,12 @@ import type {
   PrepareWebhookDeliveryRequest,
   RateLimitDecision,
   ReadConnectorCredentialRequest,
+  ReadIdempotencyOutcomeRequest,
   ReadConnectorLifecycleSnapshotRequest,
   RecordWebhookDeliveryAttemptRequest,
   RecoverConnectorRequest,
   ReleaseConnectorCredentialRefreshRequest,
+  IdempotencyOutcome,
   ReleaseIdempotencyRequest,
   ReplayWebhookDeliveryRequest,
   ReserveIdempotencyRequest,
@@ -5029,29 +5031,10 @@ abstract class IdempotencyCapabilityStorage extends ImportCapabilityStorage {
         )
       }
       if (value.state === 'completed') {
-        if (!value.responseCiphertext) {
-          throw persistenceInvalid('Completed idempotency response is missing.')
-        }
-        let response: unknown
-        try {
-          const plaintext = await this.secretProtector.unprotect(
-            value.responseCiphertext,
-            createIdempotencyResponseContext(workspaceId, credentialId, keyDigest),
-          )
-          response = cloneJsonValue(JSON.parse(plaintext))
-        } catch {
-          throw persistenceInvalid('Completed idempotency response is invalid.')
-        }
+        const response = await this.readIdempotencyResponse(value, workspaceId, credentialId, keyDigest)
         return { status: 'replay', response } satisfies IdempotencyDecision
       }
-      const createdAt = Date.parse(value.createdAt)
-      if (!Number.isFinite(createdAt)) {
-        throw persistenceInvalid('Idempotency reservation timestamp is invalid.')
-      }
-      if (
-        createdAt + IDEMPOTENCY_RESERVATION_LEASE_SECONDS * 1_000 >
-          now.getTime()
-      ) {
+      if (isIdempotencyLeaseLive(value, now)) {
         return { status: 'in-progress' } satisfies IdempotencyDecision
       }
     }
@@ -5159,6 +5142,60 @@ abstract class IdempotencyCapabilityStorage extends ImportCapabilityStorage {
     }
     const saved = await this.putRecord(completedRecord, { expectedVersion: record.version })
     if (!saved) throw persistenceConflict()
+  }
+
+  /**
+   * Reads what a key holds without comparing request fingerprints, so a caller refused for a
+   * different request can tell a key still being processed from one that completed.
+   *
+   * @param request - Workspace, credential namespace, and key.
+   * @returns Absent when no live receipt holds the key, otherwise its state and stored response.
+   */
+  async readIdempotencyOutcome(request: ReadIdempotencyOutcomeRequest): Promise<IdempotencyOutcome> {
+    const workspaceId = readDeveloperWorkspaceId(request.workspaceId)
+    const credentialId = readIdentifier(request.credentialId, 'Credential ID')
+    const idempotencyKey = readIdempotencyKey(request.idempotencyKey)
+    const keyDigest = digestText(
+      `developer-idempotency-v1\0${workspaceId}\0${credentialId}\0${idempotencyKey}`,
+    )
+    const now = this.clock()
+    const existing = await this.getRecord(workspaceId, `IDEMPOTENCY#${credentialId}#${keyDigest}`)
+    if (!existing || (existing.expiresAt ?? 0) <= Math.floor(now.getTime() / 1_000)) return { status: 'absent' }
+    const value = readRecordValue<StoredIdempotencyValue>(existing, 'idempotency')
+    if (value.state === 'completed') {
+      return { status: 'completed', response: await this.readIdempotencyResponse(value, workspaceId, credentialId, keyDigest) }
+    }
+    // A reservation past its lease is taken over by the next reservation, as if absent.
+    return isIdempotencyLeaseLive(value, now) ? { status: 'in-progress' } : { status: 'absent' }
+  }
+
+  /**
+   * Decrypts the response a completed receipt stored.
+   *
+   * @param value - Completed receipt value.
+   * @param workspaceId - Workspace of the receipt.
+   * @param credentialId - Credential namespace of the receipt.
+   * @param keyDigest - Digest of the key, bound into the encryption context.
+   * @returns The JSON-safe response.
+   */
+  private async readIdempotencyResponse(
+    value: StoredIdempotencyValue,
+    workspaceId: string,
+    credentialId: string,
+    keyDigest: string,
+  ): Promise<unknown> {
+    if (!value.responseCiphertext) {
+      throw persistenceInvalid('Completed idempotency response is missing.')
+    }
+    try {
+      const plaintext = await this.secretProtector.unprotect(
+        value.responseCiphertext,
+        createIdempotencyResponseContext(workspaceId, credentialId, keyDigest),
+      )
+      return cloneJsonValue(JSON.parse(plaintext))
+    } catch {
+      throw persistenceInvalid('Completed idempotency response is invalid.')
+    }
   }
 
   /** 失敗した処理の Reserve owner だけが未完了 reservation を解放できます。 */
@@ -9019,6 +9056,21 @@ function assertImportTransition(
       `Import job cannot transition from ${current} to ${next}.`,
     )
   }
+}
+
+/**
+ * Tells whether an unfinished reservation still holds its lease.
+ *
+ * @param value - Stored receipt value in the reserved state.
+ * @param now - Current time.
+ * @returns Whether another request must wait for it.
+ */
+function isIdempotencyLeaseLive(value: StoredIdempotencyValue, now: Date): boolean {
+  const createdAt = Date.parse(value.createdAt)
+  if (!Number.isFinite(createdAt)) {
+    throw persistenceInvalid('Idempotency reservation timestamp is invalid.')
+  }
+  return createdAt + IDEMPOTENCY_RESERVATION_LEASE_SECONDS * 1_000 > now.getTime()
 }
 
 function readIdempotencyKey(value: string) {

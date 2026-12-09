@@ -4,6 +4,7 @@ export {
   createAgentRunConflictError,
   createAgentRunForbiddenError,
   createAgentRunTakeoverDisabledError,
+  createAgentRunRuntimeNotAllowedError,
   createAgentRunIntegrityError,
   createAgentRunNotActiveError,
   createAgentUsageUnavailableError,

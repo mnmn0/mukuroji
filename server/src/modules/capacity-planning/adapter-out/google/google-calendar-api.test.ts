@@ -92,6 +92,8 @@ describe('HttpGoogleCalendarApi', () => {
     expect(first.searchParams.getAll('eventTypes')).toEqual(['default', 'outOfOffice'])
     expect(new URL(requests[1]?.url ?? '').searchParams.get('pageToken')).toBe('p2')
     expect(requests[0]?.init.headers).toMatchObject({ authorization: 'Bearer a1' })
+    // No request follows a redirect, so tokens stay with Google.
+    expect(requests.every((request) => request.init.redirect === 'error')).toBe(true)
   })
 
   test('fails a read that would stop with pages left', async () => {

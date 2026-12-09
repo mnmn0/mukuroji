@@ -59,6 +59,7 @@ const expectedCapabilityMethods = {
   imports: ['createImportJob', 'listImportJobs', 'updateImportJob'],
   idempotency: [
     'completeIdempotency',
+    'readIdempotencyOutcome',
     'releaseIdempotency',
     'reserveIdempotency',
   ],

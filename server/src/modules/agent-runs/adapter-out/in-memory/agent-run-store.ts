@@ -2,8 +2,15 @@ import {
   AGENT_RUN_HEARTBEAT_INTERVAL_SECONDS,
   type AgentRunReportAnswer,
   type AgentSettings,
+  type ProjectAgentPolicy,
+  type UpdateProjectAgentPolicyRequest,
   type WorkspaceAgentDefaults,
 } from '@mukuroji/contracts'
+import {
+  createDefaultProjectAgentPolicy,
+  createSavedProjectAgentPolicy,
+  isSameProjectAgentPolicySave,
+} from '../../domain/project-agent-policy'
 import {
   applyWorkspaceAgentDefaults,
   calculateLeaseExpiry,
@@ -56,6 +63,8 @@ type InMemoryAgentRunState = {
   revocations: Set<string>
   /** Settings by `<directoryId>|<teamId>`. */
   settings: Map<string, AgentSettings>
+  /** Project agent runtime policies by `<directoryId>|<teamId>|<projectId>`. */
+  projectAgentPolicies: Map<string, ProjectAgentPolicy>
   /** Workspace agent defaults by `<directoryId>`. */
   workspaceDefaults: Map<string, WorkspaceAgentDefaults>
   /** Structured reports by `<directoryId>|<teamId>|<runId>|<sequence>`. */
@@ -136,7 +145,7 @@ export class InMemoryAgentRunStore implements AgentRunStore, AgentRunTriageStore
   /** Current state. */
   readonly state: InMemoryAgentRunState = {
     runs: new Map(), claims: new Map(), latestRuns: new Map(), revocations: new Set(), settings: new Map(), workspaceDefaults: new Map(), reports: new Map(),
-    triageOutbox: new Set(), triageOutboxDeferrals: new Map(), stallWatermarks: new Map(), stallResumes: new Map(),
+    triageOutbox: new Set(), triageOutboxDeferrals: new Map(), stallWatermarks: new Map(), stallResumes: new Map(), projectAgentPolicies: new Map(),
   }
   /** Builder that produces DynamoDB-shaped items. */
   readonly #builder = new DynamoDbAgentRunStore({
@@ -150,6 +159,8 @@ export class InMemoryAgentRunStore implements AgentRunStore, AgentRunTriageStore
   readonly #settingsReceipts = new Map<string, AgentSettings>()
   /** Workspace defaults each committed save key produced, by Workspace and key. */
   readonly #workspaceDefaultsReceipts = new Map<string, WorkspaceAgentDefaults>()
+  /** Project agent policy each committed save key produced, by Team and key. */
+  readonly #projectAgentPolicyReceipts = new Map<string, ProjectAgentPolicy>()
 
   /**
    * Seeds a run as the Work Item's newest run and, for an active run, its claim.
@@ -255,6 +266,51 @@ export class InMemoryAgentRunStore implements AgentRunStore, AgentRunTriageStore
     this.state.settings.set(settingsKey, settings)
     this.#settingsReceipts.set(receiptKey, settings)
     return structuredClone(settings)
+  }
+
+  /** @inheritdoc */
+  async getProjectAgentPolicy(directoryId: string, teamId: string, projectId: string): Promise<ProjectAgentPolicy> {
+    const policy = this.state.projectAgentPolicies.get(key(directoryId, teamId, projectId))
+    return structuredClone(policy ?? createDefaultProjectAgentPolicy(teamId, projectId))
+  }
+
+  /** @inheritdoc */
+  async listProjectAgentPolicies(directoryId: string, teamId: string): Promise<ProjectAgentPolicy[]> {
+    const prefix = `${key(directoryId, teamId, '')}`
+    return [...this.state.projectAgentPolicies.entries()]
+      .filter(([policyKey]) => policyKey.startsWith(prefix))
+      .sort(([left], [right]) => left.localeCompare(right))
+      .map(([, policy]) => structuredClone(policy))
+  }
+
+  /** @inheritdoc */
+  async saveProjectAgentPolicy(
+    directoryId: string,
+    teamId: string,
+    projectId: string,
+    update: UpdateProjectAgentPolicyRequest,
+    actorMemberKey: string,
+    now: Date,
+    mutationKey: string,
+  ): Promise<ProjectAgentPolicy> {
+    const receiptKey = `${directoryId}|${teamId}|${mutationKey}`
+    const receipt = this.#projectAgentPolicyReceipts.get(receiptKey)
+    if (receipt) {
+      if (receipt.projectId === projectId && isSameProjectAgentPolicySave(receipt, update)) return structuredClone(receipt)
+      throw new AgentRunError('conflict', 'This Idempotency-Key was already used for a different Project agent policy save.')
+    }
+    // No await between the receipt and revision checks and the write, so concurrent saves see each other.
+    const policyKey = key(directoryId, teamId, projectId)
+    const currentRevision = this.state.projectAgentPolicies.get(policyKey)?.revision ?? 0
+    if (currentRevision !== update.expectedRevision) {
+      throw new AgentRunError('conflict', 'The Project agent policy changed. Reload it before saving.', {
+        pointer: '/expectedRevision',
+      })
+    }
+    const policy = createSavedProjectAgentPolicy(teamId, projectId, update, actorMemberKey, now)
+    this.state.projectAgentPolicies.set(policyKey, policy)
+    this.#projectAgentPolicyReceipts.set(receiptKey, policy)
+    return structuredClone(policy)
   }
 
   /** @inheritdoc */
@@ -564,6 +620,20 @@ export class InMemoryAgentRunStore implements AgentRunStore, AgentRunTriageStore
           })]
         : []),
     ]
+  }
+
+  /** @inheritdoc */
+  createProjectAgentPolicyRevisionCheck(
+    directoryId: string,
+    teamId: string,
+    projectId: string,
+    revision: number,
+  ): AgentRunTransactItem {
+    const policyKey = key(directoryId, teamId, projectId)
+    return this.#register(this.#builder.createProjectAgentPolicyRevisionCheck(directoryId, teamId, projectId, revision), {
+      check: (state) => (state.projectAgentPolicies.get(policyKey)?.revision ?? 0) === revision,
+      apply: () => undefined,
+    })
   }
 
   /** @inheritdoc */
