@@ -1335,19 +1335,21 @@ async function createTriageAcceptanceReferenceConditionChecks(
   return [...referenceChecks, memberCheck]
 }
 
-/** Merges explicit Triage custom-field overrides without mutating Request mappings. */
+/**
+ * Merges explicit Triage custom-field overrides without mutating Request mappings.
+ * A null override is kept, so the created Work Item leaves that field empty instead of taking the
+ * form answer or the field's default.
+ *
+ * @param baseValues - Values mapped from the form submission, if any.
+ * @param overrides - Values the operator chose when accepting, where null means "leave empty".
+ * @returns The merged values, or undefined when neither side has any.
+ */
 function mergeTriageCustomFieldValues(
   baseValues: Record<string, CustomFieldValue> | undefined,
   overrides: Readonly<Record<string, CustomFieldValue | null>> | undefined,
-): Record<string, CustomFieldValue> | undefined {
+): Record<string, CustomFieldValue | null> | undefined {
   if (baseValues === undefined && overrides === undefined) return undefined
-
-  const values = new Map(Object.entries(baseValues ?? {}))
-  for (const [fieldId, value] of Object.entries(overrides ?? {})) {
-    if (value === null) values.delete(fieldId)
-    else values.set(fieldId, value)
-  }
-  return Object.fromEntries(values)
+  return { ...baseValues, ...overrides }
 }
 
 /**
