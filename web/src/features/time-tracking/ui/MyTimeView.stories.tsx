@@ -61,6 +61,8 @@ const meta = {
     t: createTranslator('ja'),
     formatters: createTimeTrackingFormatters('ja'),
     days,
+    answerDrafts: {},
+    onAnswerDraftChange: fn(),
     isCurrentWeek: true,
     today,
     week: draftWeek,

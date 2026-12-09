@@ -11,7 +11,7 @@ import {
   type WeeklyReportActionResult,
 } from '../model/myWeekSubmission'
 import type { MyWeeklyReportHistoryWeek } from '../model/myWeeklyReportHistory'
-import { answerDraftKey, type MyWeekAnswerDrafts, type MyWeekQuestionReads } from '../model/myWeekQuestions'
+import { answerDraftKey, type MyWeekAnswerDrafts, type MyWeekAnswerInput, type MyWeekQuestionReads } from '../model/myWeekQuestions'
 import type { PersonalWeeklyReportNotes } from '../model/personalWeeklyReport'
 import { readIsoWeekNumber } from '../model/timePeriod'
 import {
@@ -101,6 +101,15 @@ export type MyTimeViewProps = {
   projectNames: Readonly<Record<string, Readonly<Record<string, string>>>>
   /** Questions the member's Projects ask this week, per Team; undefined while they load. */
   questionReads: MyWeekQuestionReads | undefined
+  /** Answers typed this week, kept by the page so they survive moving between weeks (ADR 0140). */
+  answerDrafts: MyWeekAnswerDrafts
+  /**
+   * Keeps the answers typed for one Project.
+   *
+   * @param key - Key from {@link answerDraftKey}.
+   * @param inputs - Every input of the Project after the change.
+   */
+  onAnswerDraftChange: (key: string, inputs: Readonly<Record<string, MyWeekAnswerInput>>) => void
   /** Work Items offered per Team when adding time; a Team is absent while they are unknown. */
   workItemOptions: Readonly<Record<string, readonly TimeEntryWorkItemOption[]>>
   /** Where indirect work may be recorded per Team; a Team is absent while it is unknown. */
@@ -366,6 +375,7 @@ function RetryNotice({ onRetry, t, text }: RetryNoticeProps) {
  * @returns Page content.
  */
 export function MyTimeView({
+  answerDrafts,
   backHref,
   candidateActions,
   createManageHref,
@@ -380,6 +390,7 @@ export function MyTimeView({
   isCurrentWeek,
   isLoadingFacts,
   isSubmitting,
+  onAnswerDraftChange,
   onMoveWeek,
   onRetry,
   onSaveNotes,
@@ -400,10 +411,6 @@ export function MyTimeView({
   const [notesStatus, setNotesStatus] = useState<WeeklyReportNotesStatus>('idle')
   // When a submit button that carries the notes was last pressed, in epoch milliseconds.
   const submitPressedAt = useRef(0)
-  // Answers are kept per week, for this visit of the page only (ADR 0140).
-  const [answerDraftsByWeek, setAnswerDraftsByWeek] = useState<Readonly<Record<string, MyWeekAnswerDrafts>>>({})
-  const weekStart = days[0] ?? ''
-  const answerDrafts = answerDraftsByWeek[weekStart] ?? {}
   const plan = week && editor
     ? planMyWeekSubmission(week, editor.notes, editor.base.revisions, { reads: questionReads, drafts: answerDrafts })
     : undefined
@@ -627,10 +634,8 @@ export function MyTimeView({
                       failedTeamNames={failedQuestionTeamNames}
                       groups={questionGroups}
                       isLoading={isLoadingQuestions}
-                      onChange={(teamId, projectId, formVersion, submissionCount, inputs) => setAnswerDraftsByWeek((current) => ({
-                        ...current,
-                        [weekStart]: { ...current[weekStart], [answerDraftKey(teamId, projectId, formVersion, submissionCount)]: inputs },
-                      }))}
+                      onChange={(teamId, projectId, formVersion, submissionCount, inputs) =>
+                        onAnswerDraftChange(answerDraftKey(teamId, projectId, formVersion, submissionCount), inputs)}
                       onRetry={onRetry}
                       oversizedTeamNames={oversizedTeamNames}
                       projectNames={projectNames}

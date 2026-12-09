@@ -2,6 +2,7 @@ import { useMemo, useState } from 'react'
 import type { Locale } from '../../../shared/i18n/i18n'
 import { createTranslator } from '../../../shared/i18n/i18n'
 import { buildMyWeek } from '../model/myWeek'
+import type { MyWeekAnswerDrafts, MyWeekAnswerInput } from '../model/myWeekQuestions'
 import { resolveBrowserTimeZone, type TimeWeekPeriod } from '../model/timePeriod'
 import { selectIndirectTimeEntryTargets, selectTimeEntryWorkItemChoices } from '../model/timeEntryWorkItemOptions'
 import { useConfirmTimeEntryCandidates } from '../mutations/useConfirmTimeEntryCandidates'
@@ -71,6 +72,15 @@ export type MyTimeContainerProps = {
    * @returns Same-origin path.
    */
   createManageHref: (teamId: string) => string
+  /** Answers typed for the week's Project questions, kept by the page across weeks (ADR 0140). */
+  answerDrafts: MyWeekAnswerDrafts
+  /**
+   * Keeps the answers typed for one Project.
+   *
+   * @param key - Key the answers are kept under, as `answerDraftKey` builds it.
+   * @param inputs - Every input of the Project after the change.
+   */
+  onAnswerDraftChange: (key: string, inputs: Readonly<Record<string, MyWeekAnswerInput>>) => void
   /** Parts later work adds. */
   slots?: MyTimeSlots
 }
@@ -84,12 +94,14 @@ export type MyTimeContainerProps = {
  */
 export function MyTimeContainer({
   accessToken,
+  answerDrafts,
   backHref,
   createManageHref,
   hasCategories,
   isCurrentWeek,
   locale,
   memberKey,
+  onAnswerDraftChange,
   onMoveWeek,
   onOpenWeek,
   reads,
@@ -180,6 +192,7 @@ export function MyTimeContainer({
 
   return (
     <MyTimeView
+      answerDrafts={answerDrafts}
       backHref={backHref}
       candidateActions={candidateActions}
       createManageHref={createManageHref}
@@ -202,6 +215,7 @@ export function MyTimeContainer({
       isCurrentWeek={isCurrentWeek}
       isLoadingFacts={(workItems.data === undefined && !workItems.error) || reads.isLoadingOtherWorkItems}
       isSubmitting={submission.isSubmitting}
+      onAnswerDraftChange={onAnswerDraftChange}
       onMoveWeek={onMoveWeek}
       onRetry={retry}
       onSaveNotes={reportMutations.saveDrafts}

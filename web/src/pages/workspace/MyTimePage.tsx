@@ -4,8 +4,9 @@ import {
   isWorkspaceWeekStartDay,
   type WorkspaceWeekStartDay,
 } from '@mukuroji/contracts'
-import { useEffect, useMemo } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { useNavigate, useSearchParams } from 'react-router'
+import type { MyWeekAnswerDrafts } from '../../features/time-tracking/model/myWeekQuestions'
 import { createWeekPeriod, resolveBrowserTimeZone, resolveWeekStart, shiftWeek } from '../../features/time-tracking/model/timePeriod'
 import { useMyWeekReads } from '../../features/time-tracking/queries/useMyWeekReads'
 import { MyTimeContainer } from '../../features/time-tracking/ui/MyTimeContainer'
@@ -28,6 +29,9 @@ function readDateWeekday(date: string | undefined): WorkspaceWeekStartDay | unde
   const weekday = new Date(`${date}T00:00:00.000Z`).getUTCDay()
   return isWorkspaceWeekStartDay(weekday) ? weekday : undefined
 }
+
+/** Answers of a week nothing has been typed for, shared so the week's content sees a stable value. */
+const noAnswerDrafts: MyWeekAnswerDrafts = {}
 
 /**
  * Renders the member's own time and weekly report of one week across every Team.
@@ -56,6 +60,9 @@ export function MyTimePage() {
   const weekStartDay = exactWeekDay ?? workspaceWeekStartDay
   const weekStart = resolveWeekStart(requestedWeek, undefined, weekStartDay)
   const isCurrentWeek = weekStart === resolveWeekStart(null, undefined, weekStartDay)
+  // Answers to the Project questions are kept per week above the week's content, which is rebuilt
+  // for each week, so moving between weeks keeps them for this visit of the page (ADR 0140).
+  const [answerDraftsByWeek, setAnswerDraftsByWeek] = useState<Readonly<Record<string, MyWeekAnswerDrafts>>>({})
   // Days are local to the browser, so the server splits time in the same time zone.
   const week = useMemo(
     () => ({ ...createWeekPeriod(weekStart, weekStartDay), timeZone: resolveBrowserTimeZone() }),
@@ -95,6 +102,7 @@ export function MyTimePage() {
             ) : null}
             <MyTimeContainer
               accessToken={accessToken}
+              answerDrafts={answerDraftsByWeek[weekStart] ?? noAnswerDrafts}
               backHref={workspaceNavPaths.home}
               createManageHref={(teamId) => createTeamTimeTrackingPath(teamId, 'team-weekly-reports', weekStart)}
               hasCategories={categories.settings !== undefined}
@@ -102,6 +110,10 @@ export function MyTimePage() {
               key={weekStart}
               locale={workspace.locale}
               memberKey={workspace.userKey}
+              onAnswerDraftChange={(key, inputs) => setAnswerDraftsByWeek((current) => ({
+                ...current,
+                [weekStart]: { ...current[weekStart], [key]: inputs },
+              }))}
               onMoveWeek={moveWeek}
               onOpenWeek={(nextWeekStart) => {
                 void navigate(createMyTimePath(nextWeekStart, true), { replace: true })

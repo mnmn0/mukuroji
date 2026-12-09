@@ -730,6 +730,7 @@ function renderMyTime(overrides: Partial<MyTimeViewProps> = {}) {
   return renderToStaticMarkup(
     <MemoryRouter>
       <MyTimeView
+        answerDrafts={{}}
         backHref="/home"
         candidateActions={noCandidateActions}
         createManageHref={(teamId) => createTeamTimeTrackingPath(teamId, 'team-weekly-reports', '2026-11-23')}
@@ -744,6 +745,7 @@ function renderMyTime(overrides: Partial<MyTimeViewProps> = {}) {
         isCurrentWeek
         isLoadingFacts={false}
         isSubmitting={false}
+        onAnswerDraftChange={() => undefined}
         onMoveWeek={() => undefined}
         onRetry={() => undefined}
         onSaveNotes={async () => 'done'}
@@ -1026,6 +1028,12 @@ describe('planMyWeekSubmission with Project questions', () => {
       drafts: { [answerDraftKey('dev-team', 'billing', 2, 0)]: { risk: 'high' } },
     })
     expect(typedBefore.reports).toEqual([])
+    // A Project the member no longer answers for keeps its answers in the earlier versions only.
+    const leftBilling = planMyWeekSubmission(submitted, notes, { 'dev-team': 2, 'core-team': 2 }, {
+      reads: { ...billingQuestions, 'dev-team': { status: 'loaded', forms: [] } },
+      drafts: {},
+    })
+    expect(leftBilling.reports).toEqual([])
   })
 })
 

@@ -141,6 +141,7 @@ export function planMyWeekSubmission(
       expectedRevision: revisions[team.teamId] ?? stored.draft?.revision ?? 0,
     })
     let request: SubmitWeeklyReportRequest = base
+    let askedProjectIds: ReadonlySet<string> | undefined
     if (questions) {
       const read = questions.reads?.[team.teamId]
       // A report sent before its questions are known would leave them unanswered.
@@ -148,6 +149,7 @@ export function planMyWeekSubmission(
         if (read?.status === 'failed') plan.unreadTeamIds.push(team.teamId)
         continue
       }
+      askedProjectIds = new Set(read.forms.map((form) => form.projectId))
       const projectAnswers: WeeklyReportProjectAnswersInput[] = []
       let ready = true
       for (const form of read.forms) {
@@ -172,7 +174,7 @@ export function planMyWeekSubmission(
       }
       request = { ...base, projectAnswers }
     }
-    if (stored.submission && sameSubmissionContent(stored.submission, request, team.facts)) continue
+    if (stored.submission && sameSubmissionContent(stored.submission, request, team.facts, askedProjectIds)) continue
     plan.reports.push({ teamId: team.teamId, request })
   }
   return plan
@@ -219,9 +221,16 @@ function sectionRowText(row: WeeklyReportItemView | PersonalWeeklyReportItem): s
  * @param stored - The Team's latest submitted version.
  * @param request - Submission built from what the member sees now.
  * @param shown - Report facts the request was built from, with the Work Item titles and dates.
+ * @param answeredProjectIds - Projects whose questions the member is asked now; stored answers of
+ *   other Projects are left out of the comparison. Absent compares every stored answer.
  * @returns Whether both say the same.
  */
-export function sameSubmissionContent(stored: WeeklyReportSubmission, request: SubmitWeeklyReportRequest, shown: PersonalWeeklyReport): boolean {
+export function sameSubmissionContent(
+  stored: WeeklyReportSubmission,
+  request: SubmitWeeklyReportRequest,
+  shown: PersonalWeeklyReport,
+  answeredProjectIds?: ReadonlySet<string>,
+): boolean {
   const unresolved = new Set(shown.time.flatMap((row) => row.unresolved ? [row.workItemId] : []))
   // A row the Team did store still counts, so a Work Item only not named here is compared as usual.
   const storedTimeIds = new Set(stored.time.flatMap((row) => 'workItemId' in row ? [row.workItemId] : []))
@@ -241,7 +250,12 @@ export function sameSubmissionContent(stored: WeeklyReportSubmission, request: S
     // counts as a change once the rest was submitted.
     rowsText(stored.time) === rowsText(request.time.filter((row) => !unresolved.has(row.workItemId) || storedTimeIds.has(row.workItemId))) &&
     indirect(stored.indirectTime) === indirect(request.indirectTime ?? []) &&
-    sameProjectAnswers(stored.projectAnswers, request.projectAnswers ?? []) &&
+    sameProjectAnswers(
+      // A Project the member no longer answers for, such as one they left, is not asked again, so
+      // its stored answers stay in the earlier versions and do not make the week look changed.
+      answeredProjectIds ? stored.projectAnswers.filter((answers) => answeredProjectIds.has(answers.projectId)) : stored.projectAnswers,
+      request.projectAnswers ?? [],
+    ) &&
     (['completed', 'started', 'overdue', 'upcoming'] as const).every((section) =>
       rowsText(stored.sections[section]) === rowsText(request.sections[section]) &&
       stored.sections[section].map(sectionRowText).sort().join('\n') === shown[section].map(sectionRowText).sort().join('\n'))
