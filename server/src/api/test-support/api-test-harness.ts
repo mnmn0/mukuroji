@@ -1656,6 +1656,8 @@ function configureFakeProjectClients(
     teamProjects?: Array<{ id: string; name: string; tone: 'blue' | 'purple' | 'green' | 'yellow' }>
     /** Initial lifecycle states keyed by `teamId/projectId`; other Projects are `active`. */
     projectLifecycleStates?: Readonly<Record<string, ProjectLifecycleState>>
+    /** Lifecycle states, keyed by `teamId/projectId`, that only the batched charter read sees, as if changed after the directory listing. */
+    chartersReadLifecycleStates?: Readonly<Record<string, ProjectLifecycleState>>
     /** owner Team ambiguity を再現する追加 Team です。 */
     additionalTeams?: Array<{
       /** Team ID です。 */
@@ -2786,7 +2788,11 @@ function configureFakeProjectClients(
           : (options.additionalTeams ?? []).find((team) => team.id === teamId)?.projects ?? []
         const known = new Set(projects.map((project) => project.id))
         return new Map(projectIds.filter((projectId) => known.has(projectId))
-          .map((projectId) => [projectId, structuredClone(readProjectCharterState(teamId, projectId))]))
+          .map((projectId) => {
+            const state = structuredClone(readProjectCharterState(teamId, projectId))
+            const changed = options.chartersReadLifecycleStates?.[`${teamId}/${projectId}`]
+            return [projectId, changed ? { ...state, lifecycleState: changed } : state]
+          }))
       },
       async getProjectSearchSource(directoryId, teamId, projectId) {
         calls.directoryReads.push({ directoryId, locale: 'ja', consistentRead: true })

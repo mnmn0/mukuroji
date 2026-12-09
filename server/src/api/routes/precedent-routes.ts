@@ -7,13 +7,14 @@ import {
   type ProjectRetrospective,
 } from '@mukuroji/contracts'
 import { CognitoServiceError } from '../../modules/authentication'
-import { ProjectDataError, type ProjectDirectoryTeamResponse } from '../../modules/directory'
+import { ProjectDataError, type ProjectAccessEntry, type ProjectDirectoryTeamResponse } from '../../modules/directory'
 import { rankPrecedents, type PrecedentCandidate, type PrecedentWorkItemSource } from '../../modules/precedent-search'
 import { mapInOrderWithConcurrency } from '../shared/agent-run-access'
 import { workItemDependencies, workspaceDependencies } from '../shared/app-dependencies'
 import { readBearerAccessToken, readJson, toAuthErrorResponse } from '../shared/http'
 import {
   hasEnterprisePermissionAtResource,
+  readLegacyProjectScopeAccesses,
   requireTeamPermission,
   requireWorkspaceBusinessRead,
   toProjectDataErrorResponse,
@@ -85,11 +86,19 @@ export function toPrecedentErrorResponse(c: Context, error: unknown) {
  * @returns The precedents.
  */
 async function searchPrecedents(principal: WorkspacePrincipal, question: string): Promise<PrecedentSearchResponse> {
-  const terms = extractWorkspaceAskTerms(question)
+  // Precedent search has no Work Item key lookup, so words such as ISO-27001 stay search terms.
+  const terms = extractWorkspaceAskTerms(question, { keepKeyShapedWords: true })
   if (terms.length === 0) return { schemaVersion: PRECEDENT_SEARCH_SCHEMA_VERSION, terms, precedents: [] }
   const directory = await workspaceDependencies.projectDirectory.getProjectDirectory(principal.directoryId, 'ja')
   const teams = directory.teams.filter((team) => team.projects.some((project) => project.lifecycleState === 'closed'))
-  const reads = await mapInOrderWithConcurrency(teams, TEAM_READ_CONCURRENCY, (team) => readTeamPrecedents(principal, team))
+  // The caller's legacy Project ACLs are read once per search and shared by every candidate check.
+  let legacyAccesses: Promise<ProjectAccessEntry[]> | undefined
+  const readLegacyAccesses = () => (legacyAccesses ??= readLegacyProjectScopeAccesses(principal))
+  const reads = await mapInOrderWithConcurrency(
+    teams,
+    TEAM_READ_CONCURRENCY,
+    (team) => readTeamPrecedents(principal, team, readLegacyAccesses),
+  )
   const precedents = rankPrecedents(reads.flatMap((read) => read.candidates), terms)
   return {
     schemaVersion: PRECEDENT_SEARCH_SCHEMA_VERSION,
@@ -105,14 +114,19 @@ async function searchPrecedents(principal: WorkspacePrincipal, question: string)
  *
  * @param principal - Caller.
  * @param team - Team with at least one closed Project.
+ * @param readLegacyAccesses - Returns the caller's legacy Project ACLs, read once per search.
  * @returns The Team's candidates.
  */
-async function readTeamPrecedents(principal: WorkspacePrincipal, team: ProjectDirectoryTeamResponse): Promise<TeamPrecedentRead> {
+async function readTeamPrecedents(
+  principal: WorkspacePrincipal,
+  team: ProjectDirectoryTeamResponse,
+  readLegacyAccesses: () => Promise<ProjectAccessEntry[]>,
+): Promise<TeamPrecedentRead> {
   const closed = team.projects.filter((project) => project.lifecycleState === 'closed')
   const readable = (await mapInOrderWithConcurrency(closed, PERMISSION_CHECK_CONCURRENCY, async (project) => {
     try {
       if (!hasEnterpriseProjectRead(principal, team.id, project.id)) return undefined
-      await requireProjectCharterRead(principal, team.id, project.id)
+      await requireProjectCharterRead(principal, team.id, project.id, readLegacyAccesses)
       return project
     } catch (error) {
       if (isHiddenOrMissing(error)) return undefined
@@ -128,7 +142,8 @@ async function readTeamPrecedents(principal: WorkspacePrincipal, team: ProjectDi
   )
   const charters = readable.flatMap((project) => {
     const state = states.get(project.id)
-    return state ? [{ project, state }] : []
+    // The directory listing may be stale; a Project reopened since then is not a precedent.
+    return state?.lifecycleState === 'closed' ? [{ project, state }] : []
   })
   if (charters.length === 0) return { candidates: [], incomplete: false }
 
