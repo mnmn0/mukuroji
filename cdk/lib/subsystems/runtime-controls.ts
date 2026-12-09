@@ -11,6 +11,7 @@ import {
   type LambdaBuildPaths,
   resolveLambdaHandlerEntry,
 } from '../config/lambda-build-paths';
+import { NODE_LAMBDA_BUNDLING } from '../config/lambda-bundling';
 
 /**
  * Stable application surfaces that consume dynamic runtime controls.
@@ -205,12 +206,7 @@ export function buildRuntimeControls(
     scope,
     'RuntimeControlAlarmReadinessOnEventFunction',
     {
-      bundling: {
-        bundleAwsSDK: true,
-        minify: true,
-        sourceMap: true,
-        target: 'node22',
-      },
+      bundling: NODE_LAMBDA_BUNDLING,
       depsLockFilePath: input.lambdaBuildPaths.depsLockFilePath,
       description:
         'Starts the read-only wait for a naturally evaluated runtime-control alarm.',
@@ -240,12 +236,7 @@ export function buildRuntimeControls(
     scope,
     'RuntimeControlAlarmReadinessPollFunction',
     {
-      bundling: {
-        bundleAwsSDK: true,
-        minify: true,
-        sourceMap: true,
-        target: 'node22',
-      },
+      bundling: NODE_LAMBDA_BUNDLING,
       depsLockFilePath: input.lambdaBuildPaths.depsLockFilePath,
       description:
         'Polls CloudWatch until the runtime-control alarm is OK and actionable.',
@@ -417,7 +408,14 @@ export function bindRuntimeControls(
     throw new Error('Runtime-controlled Lambda resource was not created.');
   }
 
-  resources.readPolicy.attachToRole(targetFunction.role);
+  if (cdk.Stack.of(targetFunction) === cdk.Stack.of(resources.readPolicy)) {
+    resources.readPolicy.attachToRole(targetFunction.role);
+  } else {
+    // A function in an optional-module nested stack (ADR 0141) names the policy on its own
+    // role. Listing a nested role on the root policy would make the root policy wait for the
+    // nested stack while the function already waits for the policy, a dependency cycle.
+    targetFunction.role.addManagedPolicy(resources.readPolicy);
+  }
   targetResource.node.addDependency(
     resources.initialDeployment,
     resources.readPolicy,

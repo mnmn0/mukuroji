@@ -1681,6 +1681,7 @@ test('classifies an in-progress schedule confirmation with a stable conflict cod
       reserveIdempotency: async () => ({ status: 'in-progress' }),
       completeIdempotency: (request) => currentIdempotency.completeIdempotency(request),
       releaseIdempotency: (request) => currentIdempotency.releaseIdempotency(request),
+      readIdempotencyOutcome: (request) => currentIdempotency.readIdempotencyOutcome(request),
     },
   })
   const response = await app.request(

@@ -14597,6 +14597,82 @@ test.describe('authenticated task page', () => {
     await expect(teamCalendar.getByTestId('work-calendar-preview')).toBeEnabled()
   })
 
+  test('Issue #874: ヘルプは役割ごとに画面への 1 行のリンクを並べ、スマホ幅でも横にはみ出さない', async ({ page }) => {
+    await page.goto('/help')
+    const member = page.getByTestId('help-role-member')
+    await expect(member).toContainText('メンバー')
+    await expect(page.getByTestId('help-role-pm')).toBeVisible()
+    await expect(page.getByTestId('help-role-admin')).toBeVisible()
+    await expect(page.getByTestId('help-trouble-notifications')).toHaveAttribute('href', /docs\/guide\/member\.md#/)
+    await expect(page.getByTestId('web-build')).toBeVisible()
+
+    await page.setViewportSize({ width: 390, height: 844 })
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true)
+    await page.getByTestId('help-role-link-admin').click()
+    await expect(page.getByTestId('help-role-admin')).toBeInViewport()
+
+    await page.getByTestId('help-screen-member-home').click()
+    await expect(page).toHaveURL('/home')
+  })
+
+  test('Issue #874: ヘルプの Team の画面は、サイドバーで最後に選んだ Team を開く', async ({ page }) => {
+    await page.goto('/home')
+    const homeSidebar = await expectWorkspaceRouteShell(page, 'ホーム')
+    await homeSidebar.getByRole('button', { name: 'ヘルプ', exact: true }).click()
+    await expect(page).toHaveURL('/help')
+    // Before any Team is chosen, Team links open the first Team of the fixture.
+    await expect(page.getByTestId('help-screen-member-tasks')).toHaveAttribute('href', '/teams/core-team/tasks')
+
+    // Choose the second Team in the sidebar's Team switcher, as a member would.
+    const teamSwitcher = homeSidebar.getByTitle('チームを切り替える')
+    await teamSwitcher.click()
+    await homeSidebar.getByRole('button', { name: 'デザインチーム' }).click()
+    await expect(page).toHaveURL('/teams/design-team/tasks')
+    const sidebar = await expectWorkspaceRouteShell(page, 'タスク')
+    const designTeamLabel = await teamSwitcher.innerText()
+    await sidebar.getByRole('button', { name: 'ヘルプ', exact: true }).click()
+    await expect(page).toHaveURL('/help')
+    // The sidebar keeps showing the Team that Help's Team links open.
+    await expect(teamSwitcher).toHaveText(designTeamLabel)
+    await expect(page.getByTestId('help-screen-member-tasks')).toHaveAttribute('href', '/teams/design-team/tasks')
+    await expect(page.getByTestId('help-screen-pm-analytics')).toHaveAttribute('href', '/teams/design-team/analytics')
+    // The phone Tasks tab opens the same Team.
+    await page.setViewportSize({ width: 390, height: 844 })
+    await expect(page.getByTestId('mobile-tab-bar').getByRole('link', { name: 'タスク' }))
+      .toHaveAttribute('href', '/teams/design-team/tasks')
+    await page.setViewportSize({ width: 1280, height: 800 })
+
+    // Choose another Team, then go back through history to Help: the sidebar and Help's links
+    // follow the Team of the screen before Help, not the last click in the switcher.
+    await teamSwitcher.click()
+    await sidebar.getByRole('button', { name: 'コアチーム' }).click()
+    await expect(page).toHaveURL('/teams/core-team/tasks')
+    await page.goBack()
+    await page.goBack()
+    await expect(page).toHaveURL('/teams/design-team/tasks')
+    await page.goBack()
+    await expect(page).toHaveURL('/help')
+    await expect(teamSwitcher).toHaveText(designTeamLabel)
+    await expect(page.getByTestId('help-screen-member-tasks')).toHaveAttribute('href', '/teams/design-team/tasks')
+
+    // The same holds when the screen after Help was a Project of another Team.
+    await teamSwitcher.click()
+    await sidebar.getByRole('dialog', { name: 'チームを切り替える' })
+      .getByRole('button', { name: 'デザインチーム', exact: true }).click()
+    await expect(page).toHaveURL('/teams/design-team/tasks')
+    await sidebar.getByRole('button', { name: 'ヘルプ', exact: true }).click()
+    await expect(page).toHaveURL('/help')
+    await sidebar.getByRole('button', { name: 'Refero', exact: true }).click()
+    await expect(page).toHaveURL('/projects/refero/overview?teamId=core-team')
+    await page.goBack()
+    await page.goBack()
+    await expect(page).toHaveURL('/teams/design-team/tasks')
+    await page.goBack()
+    await expect(page).toHaveURL('/help')
+    await expect(teamSwitcher).toHaveText(designTeamLabel)
+    await expect(page.getByTestId('help-screen-member-tasks')).toHaveAttribute('href', '/teams/design-team/tasks')
+  })
+
   test('Issue #874: スマホ幅では設定のナビを横に並べ、どの区分にも移れる', async ({ page }) => {
     await page.setViewportSize({ width: 390, height: 844 })
     await page.goto('/settings')
