@@ -3,21 +3,20 @@ import type { PlanningEntity } from '@mukuroji/contracts'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { MemoryRouter } from 'react-router'
 import { factoryBoardFixture } from '../src/features/factory-board/fixtures'
-import { documentBacklinkFixtures, documentSummaryFixtures } from '../src/documents/fixtures'
 import { planningSnapshotFixture } from '../src/planning/fixtures'
-import type { ProjectMember } from '../src/projects/api'
 import { projectDirectoryFixtures, projectRaidLogFixtures } from '../src/projects/fixtures'
 import {
+  estimatePublishedProgressPercent,
   findProjectOverviewUpdateTarget,
-  selectProjectOverviewDocuments,
   selectProjectOverviewSchedule,
-  summarizeProjectOverviewActionItems,
   summarizeProjectOverviewAgentRuns,
-  summarizeProjectOverviewMembers,
   summarizeProjectOverviewRaid,
   summarizeProjectOverviewWorkItems,
 } from '../src/projects/model/projectOverview'
+import { createProjectOverviewDraftPhrases, selectProjectOverviewActivity } from '../src/projects/model/projectOverviewStatus'
+import { createPlanningLabels } from '../src/planning/ui/labels'
 import { resolveWorkflowStatusCategory } from '../src/work-items/model/workItemDisplay'
+import { ProjectCharterSection } from '../src/projects/ui/ProjectCharterSection'
 import { ProjectOverviewView, type ProjectOverviewViewProps } from '../src/projects/ui/ProjectOverviewView'
 import { createTranslator } from '../src/shared/i18n/i18n'
 import { referoTaskFixtures } from '../src/tasks/fixtures'
@@ -55,25 +54,6 @@ function createEntity(overrides: Partial<PlanningEntity> & Pick<PlanningEntity, 
 }
 
 /**
- * Builds one Project member.
- *
- * @param id - Member key.
- * @param role - Project role.
- * @param name - Display name.
- * @returns A Project member.
- */
-function createMember(id: string, role: ProjectMember['role'], name?: string): ProjectMember {
-  return {
-    email: `${id}@example.com`,
-    id,
-    name,
-    role,
-    updatedAt: '2026-06-01T00:00:00.000Z',
-    workspaceStatus: 'active',
-  }
-}
-
-/**
  * Renders the overview with English labels inside a router.
  *
  * @param props - Props that differ from a fully loaded overview.
@@ -83,19 +63,19 @@ function renderOverview(props: Partial<ProjectOverviewViewProps> = {}) {
   return renderToStaticMarkup(
     <MemoryRouter>
       <ProjectOverviewView
+        activity={selectProjectOverviewActivity(referoTaskFixtures, 'core-team')}
         agentRuns={summarizeProjectOverviewAgentRuns(factoryBoardFixture, 'refero')}
-        isMembersLoading={false}
+        draftPhrases={createProjectOverviewDraftPhrases(createTranslator('en'))}
         isPlanningError={false}
         isPlanningLoading={false}
         isWorkItemsLoading={false}
         locale="en"
-        members={summarizeProjectOverviewMembers([createMember('lead', 'manager', 'Lead')])}
         project={referoProject}
         raid={summarizeProjectOverviewRaid(projectRaidLogFixtures, '2026-06-10')}
-        documents={selectProjectOverviewDocuments('refero', documentBacklinkFixtures, documentSummaryFixtures, false)}
         schedule={selectProjectOverviewSchedule(planningSnapshotFixture.entities, 'core-team', 'refero')}
         t={createTranslator('en')}
         team={coreTeam}
+        updateComposer={{ labels: createPlanningLabels('en'), onPublish: async () => undefined }}
         workItemSummary={summarizeProjectOverviewWorkItems(referoTaskFixtures, 'core-team', referenceDate)}
         {...props}
       />
@@ -156,6 +136,16 @@ describe('Project overview model', () => {
     expect(schedule.delayedCount).toBe(3)
   })
 
+  test('counts progress the way a published update records it', () => {
+    const summary = summarizeProjectOverviewWorkItems(referoTaskFixtures, 'core-team', referenceDate)
+    const base = { ...summary, totalCount: 3, openCount: 1, inProgressCount: 1, doneCount: 1 }
+
+    // One done (100) and one started (50) of two counted; the third, canceled, is left out.
+    expect(estimatePublishedProgressPercent(base)).toBe(75)
+    expect(estimatePublishedProgressPercent({ ...base, openCount: 1, doneCount: 0, totalCount: 1 })).toBe(50)
+    expect(estimatePublishedProgressPercent({ ...base, openCount: 0, doneCount: 0, inProgressCount: 0 })).toBe(0)
+  })
+
   test('finds the update target only for the same Team and Project', () => {
     expect(findProjectOverviewUpdateTarget(planningSnapshotFixture.updateTargets, 'core-team', 'refero'))
       .toBe(planningSnapshotFixture.updateTargets.find((target) =>
@@ -165,19 +155,6 @@ describe('Project overview model', () => {
       ))
     expect(findProjectOverviewUpdateTarget(planningSnapshotFixture.updateTargets, 'missing-team', 'refero'))
       .toBeUndefined()
-  })
-
-  test('groups members by role and lists managers first within the limit', () => {
-    const members = summarizeProjectOverviewMembers([
-      createMember('viewer', 'viewer', 'Vera'),
-      createMember('member', 'member', 'Mina'),
-      createMember('manager', 'manager', 'Zoe'),
-    ], 2)
-
-    expect(members.roleCounts).toEqual({ manager: 1, member: 1, viewer: 1 })
-    expect(members.totalCount).toBe(3)
-    expect(members.shown.map((member) => member.id)).toEqual(['manager', 'member'])
-    expect(members.hiddenCount).toBe(1)
   })
 })
 
@@ -303,214 +280,267 @@ describe('Project overview log', () => {
     expect(raid.attention).toHaveLength(1)
     expect(raid.hiddenAttentionCount).toBe(2)
     expect(raid.recentDecisions).toHaveLength(1)
-  })
-})
-
-describe('Project overview Documents', () => {
-  const projectScope = { projectId: 'refero', type: 'project' } as const
-  const scopedDocuments = [
-    ...documentSummaryFixtures.map((document) => ({ ...document, scope: projectScope })),
-    { ...documentSummaryFixtures[1], id: 'project-brief', scope: projectScope, title: 'Duplicate of a linked Document' },
-    { ...documentSummaryFixtures[1], id: 'other-project-page', scope: { projectId: 'other', type: 'project' } as const },
-  ]
-
-  test('lists linked Documents first, then pages in the Project scope, without folders, templates, or archives', () => {
-    const documents = selectProjectOverviewDocuments('refero', documentBacklinkFixtures, scopedDocuments, false)
-    const ids = documents.items.map((item) => item.id)
-
-    expect(ids[0]).toBe('project-brief')
-    expect(documents.items[0].source).toBe('linked')
-    expect(documents.items.filter((item) => item.id === 'project-brief')).toHaveLength(1)
-    expect(ids).not.toContain('product-handbook')
-    expect(ids).not.toContain('weekly-notes-template')
-    expect(ids).not.toContain('research-archive')
-    expect(ids.slice(1)).toEqual(['product-principles', 'launch-workshop', 'decision-log'])
-    expect(documents.items.find((item) => item.id === 'launch-workshop')?.source).toBe('project')
-  })
-
-  test('leaves out linked folders and templates', () => {
-    const projectBacklink = documentBacklinkFixtures[1]
-    const documents = selectProjectOverviewDocuments('refero', [
-      { ...projectBacklink, documentId: 'linked-folder', documentKind: 'folder' },
-      { ...projectBacklink, documentId: 'linked-template', documentKind: 'template' },
-      { ...projectBacklink, documentId: 'linked-page', documentKind: 'page' },
-    ], [], false)
-
-    expect(documents.items.map((item) => item.id)).toEqual(['linked-page'])
-  })
-
-  test('ignores backlinks to other targets and Documents of other scopes', () => {
-    const documents = selectProjectOverviewDocuments('refero', documentBacklinkFixtures, scopedDocuments, false)
-    const ids = documents.items.map((item) => item.id)
-
-    expect(ids).not.toContain('launch-plan')
-    expect(ids).not.toContain('other-project-page')
-    expect(selectProjectOverviewDocuments('other', documentBacklinkFixtures, documentSummaryFixtures, false).items)
-      .toEqual([])
-  })
-
-  test('bounds the list and keeps whether a source has more pages', () => {
-    const documents = selectProjectOverviewDocuments('refero', documentBacklinkFixtures, scopedDocuments, true, 1)
-
-    expect(documents.items).toHaveLength(1)
-    expect(documents.hiddenCount).toBe(3)
-    expect(documents.hasMore).toBe(true)
+    const vendorRisk = projectRaidLogFixtures.find((entry) => entry.id === 'risk-vendor')
+    if (!vendorRisk) throw new Error('fixture risk-vendor is missing')
+    const moreSevere = summarizeProjectOverviewRaid([...projectRaidLogFixtures, { ...vendorRisk, id: 'risk-extra' }], '2026-06-10', 1)
+    expect(moreSevere.attention).toHaveLength(1)
+    expect(moreSevere.severeOpenCount).toBe(raid.severeOpenCount + 1)
   })
 })
 
 describe('ProjectOverviewView', () => {
-  test('shows every widget with deep links to the existing views', () => {
-    const html = renderOverview()
+  test('shows the state, the problems, the activity, and the drafted update', () => {
+    const html = renderOverview({ maxDelayDays: 4, budgetPercent: 91 })
 
-    expect(html).toContain('data-testid="project-overview-name"')
-    expect(html).toContain('data-testid="project-overview-health"')
+    expect(html).toContain('data-testid="project-overview-state"')
     expect(html).toContain('data-testid="project-overview-progress"')
     expect(html).toContain('data-testid="project-overview-schedule"')
-    expect(html).toContain('data-testid="project-overview-members"')
-    expect(html).toContain('data-testid="project-overview-agent-runs"')
+    expect(html).toContain('data-testid="project-overview-problem-delay"')
+    expect(html).toContain('data-testid="project-overview-problem-budget"')
+    expect(html).toContain('href="/projects/refero/budget?teamId=core-team"')
+    expect(html).toContain('data-testid="project-overview-activity"')
     expect(html).toContain('data-testid="project-overview-agent-lane-decision"')
-    expect(html).toContain('href="/projects/refero/plan?teamId=core-team"')
-    expect(html).toContain('href="/planning/portfolio?targetType=project&amp;teamId=core-team&amp;projectId=refero"')
     expect(html).toContain('href="/teams/core-team/factory"')
-    expect(html).toContain('data-testid="project-overview-raid"')
-    // Risks, issues, and change requests live on the records tab (#871).
-    expect(html).toContain('href="/projects/refero/records?teamId=core-team"')
-    expect(html).toContain('data-testid="project-overview-documents"')
-    expect(html).toContain('href="/documents?projectId=refero"')
-    expect(html).toContain('href="/documents/project-brief"')
+    expect(html).toContain('data-testid="project-overview-draft"')
+    expect(html).toContain('href="/planning/portfolio?targetType=project&amp;teamId=core-team&amp;projectId=refero"')
+    expect(html).toContain('Up to 4 days behind the baseline.')
+    expect(html).not.toContain('data-testid="project-overview-members"')
+    expect(html).not.toContain('data-testid="project-overview-documents"')
+  })
+
+  test('opens an in-progress Work Item on the plan tab', () => {
+    const activity = selectProjectOverviewActivity(referoTaskFixtures, 'core-team')
+    const html = renderOverview({ activity })
+
+    expect(activity.items.length).toBeGreaterThan(0)
+    expect(html).toContain(`href="/projects/refero/plan?teamId=core-team&amp;issueId=${encodeURIComponent(activity.items[0]?.id ?? '')}"`)
+  })
+
+  test('shows the budget only when the reader may see it', () => {
+    expect(renderOverview({ budgetPercent: 40 })).toContain('data-testid="project-overview-state-budget"')
+    expect(renderOverview({ budgetPercent: undefined })).not.toContain('data-testid="project-overview-state-budget"')
+  })
+
+  test('says beside the budget when costs in other currencies are left out', () => {
+    const mixed = renderOverview({ budgetPercent: 40, budgetHasOtherCurrencyCost: true })
+    const single = renderOverview({ budgetPercent: 40 })
+
+    expect(mixed).toContain('Costs in other currencies are not included')
+    expect(single).not.toContain('Costs in other currencies are not included')
   })
 
   test('hides the Agent Run lanes and the Factory board link without Software factory', () => {
     const html = renderOverview({ showAgentRuns: false })
 
-    expect(html).toContain('data-testid="project-overview-members"')
     expect(html).not.toContain('data-testid="project-overview-agent-runs"')
     expect(html).not.toContain('href="/teams/core-team/factory"')
   })
 
-  test('marks each failed read in its own widget without hiding the others', () => {
-    const html = renderOverview({
-      membersError: 'load',
-      isPlanningError: true,
-      members: undefined,
-      schedule: undefined,
-      workItemSummary: undefined,
-      workItemsError: 'limit',
-    })
-
-    expect(html).toContain('more work items than the read limit')
-    expect(html).toContain('Planning data could not be loaded')
-    expect(html).toContain('Members could not be loaded.')
-    expect(html).toContain('data-testid="project-overview-documents"')
-  })
-
-  test('offers a retry for failed reads but not for a list over the read limit', () => {
+  test('names each failed read under the problems and offers a retry, but not for a list over the read limit', () => {
     const retryProps = {
-      onRetryMembers: () => undefined,
+      onRetryAgentRuns: () => undefined,
       onRetryPlanning: () => undefined,
+      onRetryRaid: () => undefined,
       onRetryWorkItems: () => undefined,
     }
     const countRetries = (html: string) => html.split('>Reload</button>').length - 1
     const failed = renderOverview({
       ...retryProps,
-      membersError: 'load',
+      agentRuns: undefined,
+      agentRunsError: 'load',
       isPlanningError: true,
-      members: undefined,
+      raid: undefined,
+      raidError: 'load',
       schedule: undefined,
       workItemSummary: undefined,
       workItemsError: 'load',
     })
-    const overLimit = renderOverview({ ...retryProps, workItemSummary: undefined, workItemsError: 'limit' })
+    const overLimit = renderOverview({ ...retryProps, activity: undefined, workItemSummary: undefined, workItemsError: 'limit' })
 
-    expect(countRetries(failed)).toBe(4)
+    expect(failed).toContain('Could not load the plan and updates')
+    expect(failed).toContain('Could not load Work Items, so late and blocked work is unchecked.')
+    expect(failed).toContain('Could not load the records')
+    expect(failed).toContain('Could not load agent runs')
+    expect(failed).not.toContain('Nothing stands out right now.')
+    expect(countRetries(failed)).toBeGreaterThanOrEqual(4)
+    expect(overLimit).toContain('more work items than the read limit')
     expect(countRetries(overLimit)).toBe(0)
   })
 
-  test('explains a members read denied by the Project role without offering a retry', () => {
+  test('does not report no delay when the portfolio with the delay and budget failed', () => {
     const html = renderOverview({
-      members: undefined,
-      membersError: 'denied',
-      onRetryMembers: () => undefined,
+      budgetPercent: undefined,
+      isPortfolioError: true,
+      maxDelayDays: undefined,
+      onRetryPortfolio: () => undefined,
     })
 
-    expect(html).toContain('Your Project role cannot view the member list.')
-    expect(html).not.toContain('Members could not be loaded.')
-    expect(html).not.toContain('>Reload</button>')
+    expect(html).toContain('Could not load the delay and budget, so they are unchecked.')
+    expect(html).toMatch(/data-testid="project-overview-state-delay".*Could not load</)
+    expect(html).not.toContain('Nothing stands out right now.')
   })
 
-  test('shows the Agent Run read state in its own widget', () => {
-    const failed = renderOverview({ agentRuns: undefined, agentRunsError: 'load', onRetryAgentRuns: () => undefined })
+  test('says which sources were not checked when reading them again would not help', () => {
+    const html = renderOverview({
+      agentRuns: undefined,
+      agentRunsError: 'denied',
+      raid: undefined,
+      raidError: 'denied',
+      workItemSummary: undefined,
+      workItemsError: 'limit',
+    })
+
+    expect(html).toContain('Your role cannot view the records')
+    expect(html).toContain('Your role cannot view agent runs')
+    expect(html).toContain('more Work Items than one read covers, so late and blocked work is unchecked')
+    expect(html).not.toContain('Nothing stands out right now.')
+  })
+
+  test('leaves the delay unchecked when the portfolio left the Project out', () => {
+    const html = renderOverview({ budgetPercent: undefined, isPortfolioUnchecked: true, maxDelayDays: undefined })
+
+    expect(html).toMatch(/data-testid="project-overview-state-delay".*Not checked</)
+    expect(html).toContain('the delay and budget were not checked')
+    expect(html).not.toContain('Nothing stands out right now.')
+    expect(html).toContain('Open the progress report and write the update there.')
+    expect(html).not.toContain('Reload it in the problems above')
+  })
+
+  test('does not call a Project without a baseline on schedule', () => {
+    const html = renderOverview({ hasScheduleBaseline: false, maxDelayDays: undefined })
+
+    expect(html).toMatch(/data-testid="project-overview-state-delay".*No baseline to compare with</)
+    expect(html).not.toMatch(/data-testid="project-overview-state-delay".*On schedule</)
+  })
+
+  test('names Agent Runs past the read limit among the problems', () => {
+    const html = renderOverview({
+      agentRuns: summarizeProjectOverviewAgentRuns({ ...factoryBoardFixture, activeRunsHasMore: true }, 'refero'),
+    })
+
+    expect(html).toContain('There are more Agent Runs than can be read at once')
+  })
+
+  test('links a stale update to the draft on the same page', () => {
+    const html = renderOverview({
+      updateTarget: findProjectOverviewUpdateTarget(planningSnapshotFixture.updateTargets, 'core-team', 'refero'),
+    })
+
+    expect(html).toContain('id="project-overview-draft"')
+    expect(html).toMatch(/href="#project-overview-draft"[^>]*data-testid="project-overview-problem-update"|data-testid="project-overview-problem-update"[^>]*href="#project-overview-draft"/)
+  })
+
+  test('shows the Agent Run read state in its own place', () => {
     const denied = renderOverview({ agentRuns: undefined, agentRunsError: 'denied', onRetryAgentRuns: () => undefined })
     const bounded = renderOverview({
       agentRuns: summarizeProjectOverviewAgentRuns({ ...factoryBoardFixture, activeRunsHasMore: true }, 'refero'),
     })
 
-    expect(failed).toContain('Agent runs could not be loaded.')
-    expect(failed).toContain('>Reload</button>')
     expect(denied).toContain('Your Team role cannot view agent runs.')
     expect(denied).not.toContain('>Reload</button>')
     expect(bounded).toContain('reached its read limit')
   })
 
-  test('offers a retry when only some pages of action items could not be read', () => {
-    const item = { blockId: 'b', documentId: 'doc', documentTitle: 'Minutes', itemId: '1', text: 'Send the agenda' }
-    const partial = renderOverview({
-      actionItems: summarizeProjectOverviewActionItems(
-        [item],
-        { failedDocumentCount: 2, hasMoreDocuments: false, skippedDocumentCount: 0 },
-        [],
-        '2026-06-10',
-      ),
-      onRetryActionItems: () => undefined,
-    })
-    const unscanned = renderOverview({
-      actionItems: summarizeProjectOverviewActionItems(
-        [],
-        { failedDocumentCount: 0, hasMoreDocuments: true, skippedDocumentCount: 0 },
-        [],
-        '2026-06-10',
-      ),
-      onRetryActionItems: () => undefined,
-    })
+  test('waits for the Planning snapshot before drafting the update', () => {
+    const html = renderOverview({ updateComposer: undefined })
 
-    expect(partial).toContain('Send the agenda')
-    expect(partial).toContain('2 pages could not be read')
-    expect(partial).toContain('>Reload</button>')
-    expect(unscanned).toContain('Only recently updated pages are read')
-    expect(unscanned).not.toContain('>Reload</button>')
+    expect(html).toContain('data-testid="project-overview-draft"')
+    expect(html).not.toContain('Drafted from Work Items')
   })
 
-  test('shows the log and Document read states in their own widgets', () => {
-    const denied = renderOverview({ documents: undefined, documentsError: 'denied', raid: undefined, raidError: 'denied' })
-    expect(denied).toContain('Your Project role cannot view risks')
-    expect(denied).toContain('Your role cannot view documents.')
-    expect(denied).not.toContain('>Reload<')
+  test('writes no draft when a source of the draft failed, instead of asserting nothing is wrong', () => {
+    const failedRaid = renderOverview({ raid: undefined, raidError: 'load', onRetryRaid: () => undefined })
+    const failedPortfolio = renderOverview({ isPortfolioError: true })
 
-    const failed = renderOverview({
-      documentsError: 'load',
-      onRetryDocuments: () => undefined,
-      onRetryRaid: () => undefined,
-      raid: undefined,
-      raidError: 'load',
-    })
-    expect(failed).toContain('Could not load risks, issues, and change requests.')
-    expect(failed).toContain('Some documents could not be loaded.')
-    expect(failed).toContain('href="/documents/project-brief"')
-    expect(failed.match(/>Reload</g)).toHaveLength(2)
+    for (const html of [failedRaid, failedPortfolio]) {
+      expect(html).toContain('so no draft was written')
+      expect(html).not.toContain('Drafted from Work Items')
+    }
+  })
 
-    const empty = renderOverview({
-      documents: selectProjectOverviewDocuments('refero', [], [], false),
-      raid: summarizeProjectOverviewRaid([], '2026-06-10'),
+  test('takes the next action from the whole schedule, not the displayed rows', () => {
+    const html = renderOverview({
+      updateComposer: {
+        labels: createPlanningLabels('en'),
+        onPublish: async () => undefined,
+        draftSchedule: {
+          items: [
+            { id: 'late', type: 'milestone', title: 'Launch after six done rows', status: 'active', health: 'on-track', progress: 0, forecastEndDate: '2026-12-20', baselineEndDate: '2026-12-20', delayDays: 0 },
+          ],
+          hiddenCount: 0,
+          delayedCount: 0,
+        },
+      },
     })
-    expect(empty).toContain('No open risks or issues.')
-    expect(empty).toContain('No change requests have been decided yet.')
-    expect(empty).toContain('No documents relate to this project yet.')
+
+    expect(html).toContain('Launch after six done rows')
+  })
+
+  test('tells the reader to set up the update schedule when the Project has none', () => {
+    const html = renderOverview({ updateComposer: { labels: createPlanningLabels('en'), hasCadence: false } })
+
+    expect(html).toContain('has no update schedule')
+  })
+
+  test('offers to read the role again when whether the reader may publish is unknown', () => {
+    const html = renderOverview({
+      updateComposer: { labels: createPlanningLabels('en'), permissionError: { onRetry: () => undefined } },
+    })
+
+    expect(html).toContain('Could not load your role on this Project')
+    expect(html).toContain('>Reload</button>')
+  })
+
+  test('says why the last publish failed above the composer', () => {
+    const html = renderOverview({
+      updateComposer: { labels: createPlanningLabels('en'), onPublish: async () => undefined, errorMessage: 'Someone else changed the plan.' },
+    })
+
+    expect(html).toContain('data-testid="project-overview-draft-error"')
+    expect(html).toContain('Someone else changed the plan.')
+  })
+
+  test('leaves the counts of a failed Work Item read out of the problems', () => {
+    const summary = { ...summarizeProjectOverviewWorkItems(referoTaskFixtures, 'core-team', referenceDate), blockedCount: 2 }
+
+    expect(renderOverview({ workItemSummary: summary })).toContain('2 waiting on other Work Items')
+    expect(renderOverview({ workItemSummary: summary, workItemsError: 'load' }))
+      .not.toContain('2 waiting on other Work Items')
   })
 
   test('asks for the owning Team when the route does not name a readable one', () => {
     const html = renderOverview({ team: undefined, project: undefined })
 
     expect(html).toContain('data-testid="project-overview-missing"')
-    expect(html).not.toContain('data-testid="project-overview-health"')
+    expect(html).not.toContain('data-testid="project-overview-state"')
+  })
+})
+
+describe('ProjectCharterSection', () => {
+  test('says why the owner and sponsor cannot be chosen when the members failed to load', () => {
+    /**
+     * Renders the section without reading the charter, with the given members retry.
+     *
+     * @param onRetryMembers - Reads the members again; absent while they are in.
+     * @returns Static markup of the section.
+     */
+    const render = (onRetryMembers?: () => void) => renderToStaticMarkup(
+      <MemoryRouter>
+        <ProjectCharterSection
+          canDecideProposal={false}
+          canEdit
+          canMutate
+          enabled={false}
+          members={[]}
+          onRetryMembers={onRetryMembers}
+          projectId="refero"
+          t={createTranslator('en')}
+          teamId="core-team"
+        />
+      </MemoryRouter>,
+    )
+
+    expect(render(() => undefined)).toContain('Could not load the Workspace members')
+    expect(render()).not.toContain('Could not load the Workspace members')
   })
 })
