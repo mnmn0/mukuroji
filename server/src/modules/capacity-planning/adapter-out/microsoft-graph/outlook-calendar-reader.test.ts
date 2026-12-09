@@ -76,6 +76,8 @@ describe('MicrosoftGraphOutlookCalendarReader', () => {
     ])
     expect(new URL(requests[2]?.url ?? '').searchParams.get('startDateTime')).toBe('2026-07-01T00:00:00.000Z')
     expect(requests[2]?.init.headers).toMatchObject({ authorization: 'Bearer token-1', prefer: 'outlook.timezone="UTC"' })
+    // No request follows a redirect, so the client secret and token stay with Microsoft.
+    expect(requests.every((request) => request.init.redirect === 'error')).toBe(true)
   })
 
   test('maps a refused registration or read to needs-reauth and other failures to failed', async () => {
