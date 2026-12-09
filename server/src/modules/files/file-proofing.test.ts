@@ -668,13 +668,17 @@ describe('file proofing domain', () => {
       manager,
       { versionIds: ['doc-1:2'], limit: 20 },
     )).toEqual({ approvals: [], complete: true })
-    // Newer pointers of other approvals fill the Query budget, so the read stops before the pinned
+    // Newer pointers of another version's approvals fill the Query budget, so the read stops before the pinned
     // version's approval and reports itself incomplete instead of reading the whole history.
     for (const index of [1, 2, 3]) {
       const filler = {
         scopeKey: 'WORKSPACE#workspace-1#DOCUMENT#doc-1',
         recordKey: `APPROVAL#2100-01-0${index}T00:00:00.000Z#filler-${index}`,
-        entryType: 'unrelated',
+        entryType: 'document-approval-index',
+        documentId: 'doc-1',
+        versionId: 'doc-1:2',
+        approvalId: `filler-${index}`,
+        sourceScopeKey: 'filler-scope',
       }
       documentClient.items.set(createMemoryKey(filler), filler)
     }
@@ -721,6 +725,15 @@ describe('file proofing domain', () => {
     documentClient.items.set(createMemoryKey(brokenPointer), brokenPointer)
     await expect(readNewest()).rejects.toMatchObject({ status: 503, code: 'InvalidApprovalState' })
     documentClient.items.delete(createMemoryKey(brokenPointer))
+    // A pointer without its approval row's scope, or one of another Document, fails closed too.
+    for (const malformed of [
+      { ...brokenPointer, versionId: 'doc-1:3', sourceScopeKey: undefined },
+      { ...brokenPointer, versionId: 'doc-1:3', documentId: 'doc-2' },
+    ]) {
+      documentClient.items.set(createMemoryKey(malformed), malformed)
+      await expect(readNewest()).rejects.toMatchObject({ status: 503, code: 'InvalidApprovalState' })
+      documentClient.items.delete(createMemoryKey(malformed))
+    }
     expect(await client.listDocumentApprovals(
       scope.workspaceId,
       'doc-1',

@@ -3321,13 +3321,13 @@ export class DynamoDbFileProofingClient implements FileProofingClient {
         )
       })
       for (const item of response.Items ?? []) {
-        if (!isStoredDocumentApprovalIndexItem(item) || item.documentId !== documentId) continue
-        // A pointer of this Document without its version would hide an approval, so it fails closed.
-        if (typeof item.versionId !== 'string' || item.versionId.length === 0) {
+        // The partition holds only this Document's pointers, so any other row would hide an
+        // approval and fails closed instead of reading as no approval.
+        if (!isCompleteDocumentApprovalPointer(item, documentId)) {
           throw new FileProofingError(
             503,
             'InvalidApprovalState',
-            'A stored Document approval pointer is missing its version.',
+            'A stored Document approval pointer is malformed.',
           )
         }
         if (!versionIds.has(item.versionId)) continue
@@ -5171,6 +5171,22 @@ function isStoredDocumentApprovalIndexItem(value: unknown): value is StoredDocum
     'documentId' in value && typeof value.documentId === 'string' &&
     'approvalId' in value && typeof value.approvalId === 'string' && value.approvalId.length > 0 &&
     'sourceScopeKey' in value && typeof value.sourceScopeKey === 'string' && value.sourceScopeKey.length > 0
+}
+
+/**
+ * Tells a complete approval pointer of the given Document from a malformed or misplaced row.
+ *
+ * @param value - Row read from the Document approval index partition.
+ * @param documentId - Document whose partition was read.
+ * @returns Whether the row is a pointer of this Document with its version and approval row.
+ */
+function isCompleteDocumentApprovalPointer(
+  value: unknown,
+  documentId: string,
+): value is StoredDocumentApprovalIndexItem {
+  return isStoredDocumentApprovalIndexItem(value) &&
+    value.documentId === documentId &&
+    typeof value.versionId === 'string' && value.versionId.length > 0
 }
 
 /** DynamoDB error names that a later retry can succeed after. */
