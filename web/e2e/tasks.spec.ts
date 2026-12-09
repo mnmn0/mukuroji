@@ -5427,7 +5427,7 @@ test.describe('authenticated task page', () => {
     // finished creating. Its requests carry the client ID it announces its presence with.
     const editorClientIds = new Set<string>()
     page.on('request', (request) => {
-      if (request.method() !== 'PUT' || !/\/api\/documents\/refero-weekly\/presence$/.test(request.url())) return
+      if (request.method() !== 'PUT' || !new URL(request.url()).pathname.endsWith('/api/documents/refero-weekly/presence')) return
       const body: { clientId?: unknown } = request.postDataJSON()
       if (typeof body.clientId === 'string') editorClientIds.add(body.clientId)
     })
