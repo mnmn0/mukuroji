@@ -33,6 +33,8 @@ export type ProjectCharterSectionProps = {
   draftStore?: ProjectCharterDraftStore
   /** Receives every failed charter request, so the page can handle an expired session. */
   onSessionError?: (error: unknown, requestAccessToken: string) => void
+  /** Reads the Workspace members again; present only while that read failed, so the owner and sponsor lists are empty. */
+  onRetryMembers?: () => void
 }
 
 /**
@@ -53,6 +55,7 @@ export function ProjectCharterSection({
   t,
   draftStore,
   onSessionError,
+  onRetryMembers,
 }: ProjectCharterSectionProps) {
   const charter = useProjectCharterActions({ accessToken, teamId, projectId, enabled, onSessionError })
   // The server decides with the effective permissions, including Enterprise roles the client
@@ -73,7 +76,7 @@ export function ProjectCharterSection({
   if (!teamId) return null
 
   // A draft belongs to one Team and Project, so another pair always starts a fresh panel.
-  return (
+  const panel = (
     <ProjectCharterPanel
       key={JSON.stringify([teamId, projectId])}
       canDecideProposal={viewer ? canMutate && viewer.canDecideProposal : canDecideProposal}
@@ -90,5 +93,25 @@ export function ProjectCharterSection({
       onSave={charter.save}
       onTransition={charter.transition}
     />
+  )
+  // Without the member list the owner and sponsor cannot be changed, so say why instead of
+  // showing an empty directory. The panel keeps the same parent either way, so the warning coming
+  // or going never remounts it in the middle of a save.
+  return (
+    <div className="grid gap-2">
+      {onRetryMembers ? (
+        <p
+          className="flex flex-wrap items-center gap-2 text-sm font-semibold text-fg-red-700"
+          data-testid="project-charter-members-error"
+          role="alert"
+        >
+          {t('projects.charter.error.members')}
+          <button className="underline underline-offset-4" onClick={onRetryMembers} type="button">
+            {t('workspace.error.retry')}
+          </button>
+        </p>
+      ) : null}
+      {panel}
+    </div>
   )
 }
