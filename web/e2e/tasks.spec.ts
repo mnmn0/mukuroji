@@ -6091,6 +6091,18 @@ test.describe('authenticated task page', () => {
     await page.getByRole('link', { name: '現状を調べる' }).click()
     await expect(page).toHaveURL(/\/ask\?q=/)
     await expect(page.getByRole('textbox', { name: '質問' })).toHaveValue('明細画面の移行')
+
+    // Going back through the history shows that entry's question in both the box and the tabs.
+    await page.getByRole('link', { name: '前例を探す' }).click()
+    await expect(page.getByRole('textbox', { name: '探したいこと' })).toHaveValue('明細画面の移行')
+    await page.getByRole('textbox', { name: '探したいこと' }).fill('帳票画面の移行')
+    await page.getByRole('button', { name: '前例を探す', exact: true }).click()
+    await expect(page).toHaveURL(/q=%E5%B8%B3%E7%A5%A8/)
+    await expect(precedent.getByRole('link', { name: '請求画面のデザイン刷新' })).toBeVisible()
+    await page.goBack()
+    await expect(page.getByRole('textbox', { name: '探したいこと' })).toHaveValue('明細画面の移行')
+    await page.getByRole('link', { name: '現状を調べる' }).click()
+    await expect(page.getByRole('textbox', { name: '質問' })).toHaveValue('明細画面の移行')
   })
 
   test('前例から過去のプロジェクトの手順を開き、スマホの幅でも手順と聞ける人を読める', async ({ page }) => {

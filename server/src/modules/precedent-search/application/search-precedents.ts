@@ -83,6 +83,7 @@ async function readTeamPrecedents(reader: PrecedentSearchReader, team: Precedent
       teamId: team.id,
       projectId: project.id,
       name: project.name,
+      ...(project.otherNames?.length ? { otherNames: project.otherNames } : {}),
       tags: charter.tags,
       ...(charter.purpose ? { purpose: charter.purpose } : {}),
       ...(charter.description ? { description: charter.description } : {}),

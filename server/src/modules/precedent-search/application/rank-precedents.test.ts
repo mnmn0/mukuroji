@@ -87,3 +87,11 @@ test('keeps the term in the excerpt when whitespace or full-width letters shift 
 test('returns nothing without terms', () => {
   expect(rankPrecedents([candidate({ projectId: 'p', name: 'P' })], [])).toEqual([])
 })
+
+test('finds a Project by its name in another language and shows the name of the results', () => {
+  const ranked = rankPrecedents([
+    candidate({ projectId: 'billing', name: '請求基盤', otherNames: ['Billing migration'] }),
+  ], ['billing'])
+  expect(ranked.map((precedent) => [precedent.projectId, precedent.name])).toEqual([['billing', '請求基盤']])
+  expect(ranked[0]?.matches.map((match) => [match.field, match.text])).toEqual([['name', 'Billing migration']])
+})
