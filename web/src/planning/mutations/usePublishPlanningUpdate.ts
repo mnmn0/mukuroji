@@ -48,15 +48,17 @@ export function usePublishPlanningUpdate({
   const runner = useRef(createMutationRequestRunner()).current
   const [failure, setFailure] = useState<{ scope: string, error: unknown, accessToken: string }>()
   // After a failure with no server answer the update may have been saved, so publishing the same
-  // draft again reuses its ID and request, and the server replays the first result.
-  const uncertainAttempt = useRef<UncertainPublishAttempt>(undefined)
+  // draft again reuses its ID and request, and the server replays the first result. Each target
+  // keeps its own attempt, so a publish for one Project never drops another Project's attempt.
+  const uncertainAttempts = useRef(new Map<string, UncertainPublishAttempt>()).current
   const scope = target ? createTargetScope(target) : undefined
   const currentFailure = failure && failure.scope === scope ? failure : undefined
   const publish = canPublish && accessToken && target && scope && expectedRevision !== undefined
     ? async (draft: PlanningStatusUpdateDraft) => {
         const draftJson = JSON.stringify(draft)
+        const previous = uncertainAttempts.get(scope)
         const input = selectPublishPlanningUpdateInput(
-          uncertainAttempt.current,
+          previous,
           scope,
           draftJson,
           () => ({ ...draft, expectedRevision, id: createClientId('planning-update'), target }),
@@ -68,9 +70,10 @@ export function usePublishPlanningUpdate({
             JSON.stringify(input),
             (context) => publishPlanningUpdate(accessToken, input, context),
           )
-          uncertainAttempt.current = undefined
+          uncertainAttempts.delete(scope)
         } catch (error) {
-          uncertainAttempt.current = isPublishRejected(error) ? undefined : { scope, draftJson, input }
+          if (isPublishRejected(error, input === previous?.input)) uncertainAttempts.delete(scope)
+          else uncertainAttempts.set(scope, { scope, draftJson, input })
           setFailure({ scope, error, accessToken })
           if (resolvePlanningErrorMessageKey(error, 'mutation') === 'planning.conflict') await refresh()
           throw error
@@ -93,13 +96,17 @@ const publishInProgressCode = 'PlanningUpdatePublishIdempotencyInProgress'
  * Tells whether the server answered that it did not save the update. A server error, an answer
  * that the same request is still in progress, a 409 whose code cannot be read, a success whose
  * body could not be read, or no answer at all leaves the outcome unknown, so the next publish of
- * the same draft must reuse the request.
+ * the same draft must reuse the request. A retry of a request whose outcome is unknown is also
+ * left unknown on 401, 403, or 404: the server checks the session and access before it replays
+ * a saved result, so those answers do not say whether the first request was saved.
  *
  * @param error - The publish failure.
+ * @param isRetry - Whether the request repeated an earlier request whose outcome is unknown.
  * @returns Whether the update is known not to be saved.
  */
-export function isPublishRejected(error: unknown): boolean {
+export function isPublishRejected(error: unknown, isRetry = false): boolean {
   if (!(error instanceof PlanningApiError) || error.status < 400 || error.status >= 500) return false
+  if (isRetry && (error.status === 401 || error.status === 403 || error.status === 404)) return false
   // A 409 without a readable code may be the in-progress answer, so only a named conflict counts.
   if (error.status === 409) return error.code !== undefined && error.code !== publishInProgressCode
   return true

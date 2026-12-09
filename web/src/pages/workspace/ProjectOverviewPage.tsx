@@ -53,8 +53,9 @@ import { useWorkspaceRouteContext } from '../../workspace/ui/WorkspaceRouteProvi
  * Renders the Team-qualified Project overview route.
  *
  * The overview reads the Project's Work Items, the Planning snapshot, the Team portfolio, the
- * Project log, and the Factory board in parallel, so each section shows its own loading or failure
- * state and a failed read never hides the others. The Project's members and Documents are read
+ * Project log, the Factory board, and the Project's members in parallel, so each section shows its
+ * own loading or failure state and a failed read never hides the others. Members decide who may
+ * edit the charter and publish the update. The Project's Documents and their action items are read
  * only for the status report, once it is opened.
  *
  * @returns Project overview content rendered inside the shared Workspace shell.
@@ -80,9 +81,10 @@ export function ProjectOverviewPage() {
   const raidLog = useProjectRaidLog(workspace.accessToken, team?.id, projectId ?? '', canRead && Boolean(projectId))
   const customerLinks = useProjectCustomerLinks(canRead ? workspace.accessToken : undefined, Boolean(projectId))
   const [isReportOpen, setIsReportOpen] = useState(false)
-  // Members and Documents feed only the status report, so they are read once it opens.
+  // Documents and their action items feed only the status report, so they are read once it opens.
   const readsReport = canRead && isReportOpen
-  // Members decide who may edit the charter, and the status report lists them.
+  // Members are read with the overview: they decide who may edit the charter and publish the
+  // update, and the status report lists them.
   const members = useProjectMembers(workspace.accessToken, projectId, canRead, team?.id)
   const currentUser = useCurrentUser(workspace.accessToken)
   const workspaceAccess = useWorkspaceAccess(workspace.accessToken, canRead)

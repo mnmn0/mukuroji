@@ -240,11 +240,14 @@ export function ProjectOverviewView({
   const period = charter?.plannedStartDate || charter?.plannedEndDate
     ? `${charter.plannedStartDate ?? '—'} – ${charter.plannedEndDate ?? '—'}`
     : t('projects.overview.profile.periodUnset')
+  // After a failed read the list hook keeps the previous Work Items, so their counts are not
+  // current and stay out of the problems until a read succeeds.
+  const currentWorkItemSummary = workItemsError === undefined ? workItemSummary : undefined
   const problems = listProjectOverviewProblems({
     maxDelayDays,
     budgetPercent,
     updateState: updateTarget?.updateState,
-    workItems: workItemSummary,
+    workItems: currentWorkItemSummary,
     raid,
     agentRuns: showAgentRuns ? agentRuns : undefined,
   })
@@ -272,6 +275,12 @@ export function ProjectOverviewView({
   } else if (showAgentRuns && agentRuns?.isIncomplete === true) {
     failedSources.push({ messageKey: 'projects.overview.problems.unchecked.agentRunsLimit' })
   }
+  /**
+   * Builds the link of a problem: the Team's Factory screen, or a tab of this Project.
+   *
+   * @param target - Where the problem is handled.
+   * @returns Path of that screen or tab.
+   */
   const createProblemHref = (target: ProjectOverviewProblemTarget) =>
     target === 'factory' ? createTeamViewPath(team.id, 'factory') : createProjectTabPath(project.id, team.id, target)
 
@@ -473,6 +482,7 @@ export function ProjectOverviewView({
           scopeKey={`${team.id}/${project.id}`}
           t={t}
           workItemSummary={workItemSummary}
+          isWorkItemsStale={workItemsError !== undefined}
         />
         <Link className={linkClassName} to={createPlanningProjectUpdatePath(team.id, project.id)}>
           {t('projects.overview.health.openUpdate')}
@@ -1070,6 +1080,8 @@ type UpdateDraftContentProps = {
   t: (key: MessageKey) => string
   /** Work Item counts. */
   workItemSummary?: ProjectOverviewWorkItemSummary | undefined
+  /** Whether the last Work Item read failed, so the counts are from an earlier read. */
+  isWorkItemsStale: boolean
 }
 
 /**
@@ -1092,12 +1104,17 @@ function UpdateDraftContent({
   scopeKey,
   t,
   workItemSummary,
+  isWorkItemsStale,
 }: UpdateDraftContentProps) {
   // The draft is written once, when every source is in. After that the composer stays, so a
   // failed background read never throws away what the manager has edited.
   const [hasStarted, setHasStarted] = useState(false)
   const canStart = !isUnavailable && !isLoading && composer !== undefined
   if (canStart && !hasStarted) setHasStarted(true)
+  // A published update is not offered again: the composer would keep the text and send it as a
+  // second update. The manager starts the next draft on purpose, which writes it afresh.
+  const [publishedCount, setPublishedCount] = useState(0)
+  const [isPublished, setIsPublished] = useState(false)
   if (!composer || (!hasStarted && !canStart)) {
     return isUnavailable
       ? (
@@ -1107,6 +1124,7 @@ function UpdateDraftContent({
         )
       : <StatusText>{t('projects.overview.loading')}</StatusText>
   }
+  const publish = composer.onPublish
   const draft = draftProjectOverviewUpdate({
     isIncomplete,
     phrases: draftPhrases,
@@ -1134,16 +1152,38 @@ function UpdateDraftContent({
           {composer.errorMessage}
         </p>
       ) : null}
-      <PlanningStatusUpdateComposer
-        key={scopeKey}
-        health={draft.health}
-        initialDraft={draft}
-        labels={composer.labels}
-        onPublish={composer.onPublish}
-        progress={workItemSummary ? estimatePublishedProgressPercent(workItemSummary) : 0}
-        template={composer.template}
-        templateLoadState={composer.templateLoadState}
-      />
+      {isWorkItemsStale && !isPublished ? (
+        <StatusText isError>{t('projects.overview.draft.progressStale')}</StatusText>
+      ) : null}
+      {isPublished ? (
+        <div className="flex flex-wrap items-center gap-3" data-testid="project-overview-draft-published" role="status">
+          <span className="text-sm font-semibold text-[var(--workbench-text)]">
+            {t('projects.overview.draft.published')}
+          </span>
+          <button
+            className="workbench-button-secondary min-h-9 px-3"
+            onClick={() => setIsPublished(false)}
+            type="button"
+          >
+            {t('projects.overview.draft.startNext')}
+          </button>
+        </div>
+      ) : (
+        <PlanningStatusUpdateComposer
+          key={`${scopeKey}/${publishedCount}`}
+          health={draft.health}
+          initialDraft={draft}
+          labels={composer.labels}
+          onPublish={publish ? async (update) => {
+            await publish(update)
+            setPublishedCount((count) => count + 1)
+            setIsPublished(true)
+          } : undefined}
+          progress={workItemSummary ? estimatePublishedProgressPercent(workItemSummary) : 0}
+          template={composer.template}
+          templateLoadState={composer.templateLoadState}
+        />
+      )}
     </div>
   )
 }

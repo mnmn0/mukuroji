@@ -130,6 +130,22 @@ export const PublishFailed: Story = {
   },
 }
 
+/** A published update is not offered again; the manager starts the next draft on purpose. */
+export const Published: Story = {
+  args: {
+    updateComposer: { labels: createPlanningLabels('ja'), onPublish: fn(async () => undefined) },
+  },
+  play: async ({ args, canvasElement }) => {
+    const canvas = within(canvasElement)
+    await userEvent.click(canvas.getByRole('button', { name: '更新を公開' }))
+    await expect(await canvas.findByTestId('project-overview-draft-published')).toHaveTextContent('近況を公開しました。')
+    await expect(args.updateComposer?.onPublish).toHaveBeenCalledTimes(1)
+    await expect(canvas.queryByRole('button', { name: '更新を公開' })).toBeNull()
+    await userEvent.click(canvas.getByRole('button', { name: '次の下書きを始める' }))
+    await expect(canvas.getByRole('button', { name: '更新を公開' })).toBeVisible()
+  },
+}
+
 /** Refero's update target from the Planning fixture. */
 const referoUpdateTarget = findProjectOverviewUpdateTarget(planningSnapshotFixture.updateTargets, 'core-team', 'refero')
 

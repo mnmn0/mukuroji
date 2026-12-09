@@ -94,21 +94,23 @@ export function ProjectCharterSection({
       onTransition={charter.transition}
     />
   )
-  if (!onRetryMembers) return panel
   // Without the member list the owner and sponsor cannot be changed, so say why instead of
-  // showing an empty directory.
+  // showing an empty directory. The panel keeps the same parent either way, so the warning coming
+  // or going never remounts it in the middle of a save.
   return (
     <div className="grid gap-2">
-      <p
-        className="flex flex-wrap items-center gap-2 text-sm font-semibold text-fg-red-700"
-        data-testid="project-charter-members-error"
-        role="alert"
-      >
-        {t('projects.charter.error.members')}
-        <button className="underline underline-offset-4" onClick={onRetryMembers} type="button">
-          {t('workspace.error.retry')}
-        </button>
-      </p>
+      {onRetryMembers ? (
+        <p
+          className="flex flex-wrap items-center gap-2 text-sm font-semibold text-fg-red-700"
+          data-testid="project-charter-members-error"
+          role="alert"
+        >
+          {t('projects.charter.error.members')}
+          <button className="underline underline-offset-4" onClick={onRetryMembers} type="button">
+            {t('workspace.error.retry')}
+          </button>
+        </p>
+      ) : null}
       {panel}
     </div>
   )

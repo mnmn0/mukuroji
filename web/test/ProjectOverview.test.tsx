@@ -500,6 +500,14 @@ describe('ProjectOverviewView', () => {
     expect(html).toContain('Someone else changed the plan.')
   })
 
+  test('leaves the counts of a failed Work Item read out of the problems', () => {
+    const summary = { ...summarizeProjectOverviewWorkItems(referoTaskFixtures, 'core-team', referenceDate), blockedCount: 2 }
+
+    expect(renderOverview({ workItemSummary: summary })).toContain('2 waiting on other Work Items')
+    expect(renderOverview({ workItemSummary: summary, workItemsError: 'load' }))
+      .not.toContain('2 waiting on other Work Items')
+  })
+
   test('asks for the owning Team when the route does not name a readable one', () => {
     const html = renderOverview({ team: undefined, project: undefined })
 
@@ -510,6 +518,12 @@ describe('ProjectOverviewView', () => {
 
 describe('ProjectCharterSection', () => {
   test('says why the owner and sponsor cannot be chosen when the members failed to load', () => {
+    /**
+     * Renders the section without reading the charter, with the given members retry.
+     *
+     * @param onRetryMembers - Reads the members again; absent while they are in.
+     * @returns Static markup of the section.
+     */
     const render = (onRetryMembers?: () => void) => renderToStaticMarkup(
       <MemoryRouter>
         <ProjectCharterSection

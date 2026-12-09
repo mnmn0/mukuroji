@@ -41,6 +41,13 @@ describe('selectPublishPlanningUpdateInput', () => {
 })
 
 describe('selectCurrentSessionPublishError', () => {
+  /**
+   * Tells whether two tokens are both set and equal.
+   *
+   * @param left - One access token.
+   * @param right - The other access token.
+   * @returns Whether both are set and equal.
+   */
   const sameToken = (left: string | undefined, right: string | undefined) => left !== undefined && left === right
 
   test('passes a failure of the signed-in session on, so an expired session can redirect', () => {
@@ -78,5 +85,12 @@ describe('isPublishRejected', () => {
     expect(isPublishRejected(new PlanningApiError(409, 'unreadable conflict'))).toBe(false)
     expect(isPublishRejected(new PlanningApiError(201, 'unreadable', 'InvalidPlanningUpdateResponse'))).toBe(false)
     expect(isPublishRejected(new TypeError('Failed to fetch'))).toBe(false)
+  })
+
+  test('keeps a retried request on an access answer, which the server gives before it replays', () => {
+    expect(isPublishRejected(new PlanningApiError(403, 'forbidden'), true)).toBe(false)
+    expect(isPublishRejected(new PlanningApiError(401, 'unauthorized'), true)).toBe(false)
+    expect(isPublishRejected(new PlanningApiError(404, 'not found'), true)).toBe(false)
+    expect(isPublishRejected(new PlanningApiError(409, 'conflict', 'PlanningRevisionConflict'), true)).toBe(true)
   })
 })
