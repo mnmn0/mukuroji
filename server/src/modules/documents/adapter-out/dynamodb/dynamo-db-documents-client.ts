@@ -1282,7 +1282,10 @@ export class DynamoDbDocumentsClient implements DocumentApplicationClient {
         : { workspaceId: input.workspaceId, recordKey: cursor.recordKey },
       Limit: limit,
       ConsistentRead: true,
-    }))
+    })).catch((error: unknown) => {
+      // A throttled tree read is a store failure the caller can retry, not an unknown error.
+      throw normalizeDynamoError(error)
+    })
     const rows = (result.Items ?? []) as StoredDocumentItem[]
     const projectionContext: DocumentProjectionContext = {
       documentRows: new Map(
@@ -1298,6 +1301,9 @@ export class DynamoDbDocumentsClient implements DocumentApplicationClient {
       8,
       async (row): Promise<DocumentNode | undefined> => {
         const document = row.document
+        if (input.documentsOnly === true && document.kind === 'folder') {
+          return undefined
+        }
         if (
           input.scope !== undefined &&
           !scopesEqual(document.scope, input.scope)
@@ -10108,6 +10114,10 @@ function readStoredPinnedDocumentVersionItem(
     (version.name !== undefined && typeof version.name !== 'string') ||
     (version.pinnedAt !== undefined && !isCanonicalIsoTimestamp(version.pinnedAt)) ||
     (version.pinnedByUserId !== undefined && typeof version.pinnedByUserId !== 'string') ||
+    // Pinning stores the name and the pinning member together, so a pinned row without them is broken.
+    (version.pinnedAt !== undefined &&
+      (typeof version.name !== 'string' || version.name.length === 0 ||
+        typeof version.pinnedByUserId !== 'string' || version.pinnedByUserId.length === 0)) ||
     // A version ID or key that names another revision would link the row to a different version.
     version.id !== `${documentId}:${version.revision}` ||
     item.recordKey !== versionKey(documentId, version.revision)

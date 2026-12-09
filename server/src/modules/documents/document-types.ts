@@ -89,6 +89,11 @@ export type ListDocumentsRequest = {
   parentId?: string
   /** Archive 済み node を取得するかどうかです。 */
   archived?: boolean
+  /**
+   * Leaves folders out of the page, so their visible child counts are never computed. A folder
+   * still bounds the scope, archive, and ACL checks of the Documents under it.
+   */
+  documentsOnly?: boolean
   /** 一 page の最大 node 数です。 */
   limit?: number
   /** 前 page が返した opaque cursor です。 */

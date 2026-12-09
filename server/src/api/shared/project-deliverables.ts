@@ -47,7 +47,11 @@ import {
 } from './collaboration-access'
 import { resolveEnterpriseDocumentScopeAccess } from './document-access'
 import { toDocumentApiPrincipal } from './document-principal'
-import { canAccessAssignedProject, type WorkspacePrincipal } from './project-access'
+import {
+  canAccessAssignedProject,
+  hasEnterprisePermissionAtResource,
+  type WorkspacePrincipal,
+} from './project-access'
 import { readScopedWorkItemPage } from './scoped-work-item-page'
 import { createProjectReadCheck } from './team-project-read'
 import { canWriteTeamIssue } from './work-item-access'
@@ -190,7 +194,11 @@ export async function listProjectDeliverables(
     },
   )
   const issues = canonical.filter((issue) => issue !== undefined)
-  const readsPinnedVersions = !query.cursor && includesDeliverableKind(query.kind, 'document-version')
+  // A pinned version never has unresolved annotations, so an unresolved-only page reads none.
+  const readsPinnedVersions = !query.cursor &&
+    !query.unresolvedOnly &&
+    includesDeliverableKind(query.kind, 'document-version') &&
+    canReadProjectDocuments(principal, teamId, projectId)
   const approvalWorkItems = readsPinnedVersions && canReadWorkItems
     ? createDocumentApprovalWorkItemReader(principal.directoryId, teamId, isReadable)
     : undefined
@@ -478,6 +486,26 @@ async function readPinnedDocumentVersionDeliverables(
 }
 
 /**
+ * Checks `documents.read` at the Project for an Enterprise principal, as ADR 0139 requires for a
+ * pinned version. The Document ACL ranks a write-only role as a reader, so the read permission is
+ * checked on its own before any Document is read.
+ *
+ * @param principal - Authenticated Workspace principal.
+ * @param teamId - Team that owns the Project.
+ * @param projectId - Project whose Documents would be read.
+ * @returns Whether the Project's pinned versions may be listed.
+ */
+function canReadProjectDocuments(principal: WorkspacePrincipal, teamId: string, projectId: string) {
+  if (principal.enterpriseAuthorizationEvaluation === undefined || principal.isSystemAdmin) return true
+  return hasEnterprisePermissionAtResource(principal, 'documents.read', {
+    workspaceId: principal.directoryId,
+    kind: 'project',
+    targetId: projectId,
+    parentTeamId: teamId,
+  })
+}
+
+/**
  * Builds the Documents access context of the deliverables page.
  *
  * The route is authorized with `files.read`, so an Enterprise principal's Project access entries
@@ -546,6 +574,8 @@ async function readProjectDocuments(
       workspaceId,
       access,
       scope: { type: 'project', projectId },
+      // A folder carries no pinned version, and leaving it out skips its child count reads.
+      documentsOnly: true,
       limit: PROJECT_DELIVERABLE_DOCUMENT_LIMIT,
       ...(cursor ? { cursor } : {}),
     }).catch((error: unknown) => {

@@ -3312,10 +3312,25 @@ export class DynamoDbFileProofingClient implements FileProofingClient {
         Limit: DOCUMENT_APPROVAL_POINTER_PAGE_SIZE,
         ExpressionAttributeValues: { ':scopeKey': scopeKey, ':recordPrefix': 'APPROVAL#' },
         ...(exclusiveStartKey ? { ExclusiveStartKey: exclusiveStartKey } : {}),
-      }))
+      })).catch((error: unknown) => {
+        throw new FileProofingError(
+          isTransientDynamoDbError(error) ? 503 : 502,
+          'DocumentApprovalsUnavailable',
+          'The Document approvals could not be read. Try again.',
+          { cause: error },
+        )
+      })
       for (const item of response.Items ?? []) {
         if (!isStoredDocumentApprovalIndexItem(item) || item.documentId !== documentId) continue
-        if (typeof item.versionId !== 'string' || !versionIds.has(item.versionId)) continue
+        // A pointer of this Document without its version would hide an approval, so it fails closed.
+        if (typeof item.versionId !== 'string' || item.versionId.length === 0) {
+          throw new FileProofingError(
+            503,
+            'InvalidApprovalState',
+            'A stored Document approval pointer is missing its version.',
+          )
+        }
+        if (!versionIds.has(item.versionId)) continue
         if (items.length === bounds.limit) return { items, complete: false }
         items.push(item)
       }
@@ -5156,6 +5171,26 @@ function isStoredDocumentApprovalIndexItem(value: unknown): value is StoredDocum
     'documentId' in value && typeof value.documentId === 'string' &&
     'approvalId' in value && typeof value.approvalId === 'string' && value.approvalId.length > 0 &&
     'sourceScopeKey' in value && typeof value.sourceScopeKey === 'string' && value.sourceScopeKey.length > 0
+}
+
+/** DynamoDB error names that a later retry can succeed after. */
+const TRANSIENT_DYNAMODB_ERROR_NAMES = new Set([
+  'InternalServerError',
+  'ProvisionedThroughputExceededException',
+  'RequestLimitExceeded',
+  'ServiceUnavailable',
+  'ThrottlingException',
+  'TimeoutError',
+])
+
+/**
+ * Tells a throttled or briefly unavailable DynamoDB request from a lasting failure.
+ *
+ * @param error - Error thrown by a DynamoDB request.
+ * @returns Whether a retry can succeed.
+ */
+function isTransientDynamoDbError(error: unknown) {
+  return error instanceof Error && TRANSIENT_DYNAMODB_ERROR_NAMES.has(error.name)
 }
 
 /** Reviewer projection row を判定します。 */

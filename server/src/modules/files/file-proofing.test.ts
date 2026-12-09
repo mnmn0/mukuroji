@@ -686,6 +686,41 @@ describe('file proofing domain', () => {
       { versionIds: ['doc-1:3'], limit: 20 },
     )).toEqual({ approvals: [], complete: false })
     documentClient.queryPageSize = undefined
+    for (const index of [1, 2, 3]) {
+      documentClient.items.delete(createMemoryKey({
+        scopeKey: 'WORKSPACE#workspace-1#DOCUMENT#doc-1',
+        recordKey: `APPROVAL#2100-01-0${index}T00:00:00.000Z#filler-${index}`,
+      }))
+    }
+    /** Reads the newest approvals of the pinned version. */
+    const readNewest = () => client.listNewestDocumentApprovals(
+      scope.workspaceId,
+      'doc-1',
+      manager,
+      { versionIds: ['doc-1:3'], limit: 20 },
+    )
+    // A throttled pointer Query is a retryable store failure with a stable code.
+    const originalSend = documentClient.send.bind(documentClient)
+    documentClient.send = async (command: unknown) => {
+      if (command instanceof QueryCommand) {
+        throw Object.assign(new Error('Throttled'), { name: 'ProvisionedThroughputExceededException' })
+      }
+      return await originalSend(command)
+    }
+    await expect(readNewest()).rejects.toMatchObject({ status: 503, code: 'DocumentApprovalsUnavailable' })
+    documentClient.send = originalSend
+    // A pointer of this Document without its version fails closed instead of reading as no approval.
+    const brokenPointer = {
+      scopeKey: 'WORKSPACE#workspace-1#DOCUMENT#doc-1',
+      recordKey: 'APPROVAL#2100-01-04T00:00:00.000Z#broken',
+      entryType: 'document-approval-index',
+      documentId: 'doc-1',
+      approvalId: 'broken',
+      sourceScopeKey: 'broken-scope',
+    }
+    documentClient.items.set(createMemoryKey(brokenPointer), brokenPointer)
+    await expect(readNewest()).rejects.toMatchObject({ status: 503, code: 'InvalidApprovalState' })
+    documentClient.items.delete(createMemoryKey(brokenPointer))
     expect(await client.listDocumentApprovals(
       scope.workspaceId,
       'doc-1',

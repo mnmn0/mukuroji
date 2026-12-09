@@ -3,6 +3,7 @@ import {
 } from '../../../../api/test-support/api-test-harness'
 const {
   app,
+  canViewInheritedProjectDocument,
   configureFakeProjectClients,
   createApprovalRequestFixture,
   createCollaborationStub,
@@ -11,6 +12,7 @@ const {
   createFakeWorkItemConfigurationClient,
   createFileProofingStub,
   createFileUploadSessionFixture,
+  createPlanningClient,
   createTestWorkItemConfiguration,
   resetTestApp,
   setTestAppDependencies,
@@ -28,14 +30,13 @@ import type {
   EnterpriseCustomRole,
   EnterprisePermissionId,
 } from '@mukuroji/contracts'
-import { resolveDocumentCapabilities } from '../../../documents/domain/document-access'
-import { DocumentError } from '../../../documents/errors'
+import { DocumentError } from '../../../documents'
 import {
   InMemoryAgentRunArtifactStatusStore,
   InMemoryAgentRunStore,
 } from '../../../agent-runs'
 import { InMemoryEnterpriseIdentityClient } from '../../../enterprise-identity/enterprise-identity'
-import { InMemoryPlanningClient, type PlanningWorkItemState } from '../../../planning/planning'
+import type { PlanningWorkItemState } from '../../../planning'
 import {
   DynamoDbTeamIssuesClient,
 } from '../../../work-items'
@@ -1398,7 +1399,7 @@ test('lists files, pinned Document versions, and reported pull requests in one p
       schedule: createDefaultDueDateWorkItemSchedule('2026-06-18'),
     }],
   }
-  const planning = new InMemoryPlanningClient()
+  const planning = createPlanningClient()
   // A Milestone hangs under a roadmap, which hangs under a Workspace portfolio.
   await planning.create('user#demo@example.com', {
     ...createCyclePlanningInput('deliverable-portfolio', 0),
@@ -1539,9 +1540,11 @@ test('filters deliverables by kind and keeps pull requests out of the decided ap
   seedPullRequestReport(agentRuns, 'visible-item', 'https://github.com/example/repo/pull/8', '2026-07-08T00:00:00.000Z')
   const reads: string[] = []
   let reportReads = 0
+  const reportReadOptions: unknown[] = []
   const listReports = agentRuns.listWorkItemReports.bind(agentRuns)
   agentRuns.listWorkItemReports = async (...args) => {
     reportReads += 1
+    reportReadOptions.push(args[5])
     return await listReports(...args)
   }
   setTestAppDependencies({
@@ -1585,17 +1588,21 @@ test('filters deliverables by kind and keeps pull requests out of the decided ap
   expect((await read('?kind=document-version')).map((deliverable) => deliverable.name)).toEqual(['v1.0'])
   expect(reads).toEqual(['documents'])
   expect((await read('?kind=pull-request')).map((deliverable) => deliverable.kind)).toEqual(['pull-request'])
+  // Each Work Item's run reports are read with one Query.
+  expect(reportReadOptions).toEqual([{ singleQuery: true }])
   expect((await read('?kind=file')).map((deliverable) => deliverable.file?.id))
     .toEqual(['visible-item-file', 'project-file'])
   // Merging stays on the provider, so a pull request is never approved and never awaiting a decision.
   const reportReadsBefore = reportReads
-  expect((await read('?approval=approved')).map((deliverable) => deliverable.kind)).toEqual(['file'])
-  expect((await read('?approval=pending')).map((deliverable) => deliverable.kind)).toEqual(['file'])
+  expect((await read('?approval=approved')).map((deliverable) => deliverable.file?.id)).toEqual(['project-file'])
+  expect((await read('?approval=pending')).map((deliverable) => deliverable.file?.id)).toEqual(['visible-item-file'])
   expect((await read('?approval=unapproved')).map((deliverable) => deliverable.kind))
     .toEqual(['file', 'document-version', 'pull-request'])
-  // Only files carry unresolved annotations.
+  // Only files carry unresolved annotations, so the Documents are not read at all.
+  const documentReadsBefore = reads.filter((source) => source === 'documents').length
   expect((await read('?unresolvedOnly=true')).map((deliverable) => deliverable.file?.id))
     .toEqual(['visible-item-file'])
+  expect(reads.filter((source) => source === 'documents')).toHaveLength(documentReadsBefore)
   // Filters that no pull request can pass do not read the run reports at all.
   expect(reportReads).toBe(reportReadsBefore + 1)
 
@@ -1631,13 +1638,13 @@ test('reports pull requests the bounded run report read may have left out', asyn
    */
   const seedReportsWithoutPullRequests = (store: InMemoryAgentRunStore, count: number) => {
     for (let index = 0; index < count; index += 1) {
-      store.state.reports.set(`user#demo@example.com|core-team|run-noise|${index}`, {
+      store.state.reports.set(`user#demo@example.com|core-team|run-noise|${index + 1}`, {
         schemaVersion: 1,
         runId: 'run-noise',
         directoryId: 'user#demo@example.com',
         teamId: 'core-team',
         workItemId: 'visible-item',
-        sequence: index,
+        sequence: index + 1,
         kind: 'verification',
         commentId: `cmt-noise-${index}`,
         verifications: [],
@@ -2027,24 +2034,41 @@ test('reports the pinned versions the Document, page, and version budgets leave 
     },
   })
 
-  // The Document budget stops the read while the tree still holds Documents of the Project.
-  configureFakeProjectClients(true, { role: 'member' })
-  setTestAppDependencies({
-    agentRuns: new InMemoryAgentRunStore(),
-    documents: createDocumentFake({
-      async list() {
-        return { nodes: documentNodes }
-      },
-      async listPinnedVersions(input) {
-        return { versions: [createPinnedDocumentVersionFixture(input.documentId, 'v1.0', '2026-07-11T00:00:00.000Z')] }
-      },
-    }),
-    fileProofing,
-  })
-  const overBudget = await readDeliverablePage()
+  /**
+   * Reads the deliverables with the Project's Documents served like the store does: a full first
+   * page with a cursor, then the rest on the next page.
+   *
+   * @param nodes - Documents of the Project across both tree pages.
+   * @returns The deliverables page.
+   */
+  const readWithTwoTreePages = async (nodes: typeof documentNodes) => {
+    configureFakeProjectClients(true, { role: 'member' })
+    setTestAppDependencies({
+      agentRuns: new InMemoryAgentRunStore(),
+      documents: createDocumentFake({
+        async list(input) {
+          return input.cursor === undefined
+            ? { nodes: nodes.slice(0, PROJECT_DELIVERABLE_DOCUMENT_LIMIT), nextCursor: 'tree-page-2' }
+            : { nodes: nodes.slice(PROJECT_DELIVERABLE_DOCUMENT_LIMIT) }
+        },
+        async listPinnedVersions(input) {
+          return { versions: [createPinnedDocumentVersionFixture(input.documentId, 'v1.0', '2026-07-11T00:00:00.000Z')] }
+        },
+      }),
+      fileProofing,
+    })
+    const page = await readDeliverablePage()
+    resetTestApp()
+    return page
+  }
+  // A Document past the budget on the next tree page stops the read, and the page says so.
+  const overBudget = await readWithTwoTreePages(documentNodes)
   expect(overBudget.body.deliverables).toHaveLength(PROJECT_DELIVERABLE_DOCUMENT_LIMIT)
   expect(overBudget.body.pinnedVersionsTruncated).toBe(true)
-  resetTestApp()
+  // Exactly the budget, with an empty last page, is the whole list.
+  const atBudget = await readWithTwoTreePages(documentNodes.slice(0, PROJECT_DELIVERABLE_DOCUMENT_LIMIT))
+  expect(atBudget.body.deliverables).toHaveLength(PROJECT_DELIVERABLE_DOCUMENT_LIMIT)
+  expect(atBudget.body.pinnedVersionsTruncated).toBeUndefined()
 
   // A tree that never ends costs the page budget, and the short result is not reported as complete.
   configureFakeProjectClients(true, { role: 'member' })
@@ -2132,6 +2156,8 @@ test('hides pinned versions from an Enterprise role that reads files but not Doc
   const cases = [
     { permissions: filePermissions, documentIds: [] },
     { permissions: [...filePermissions, 'documents.read'], documentIds: ['design-doc'] },
+    // The Document ACL ranks a write-only role as a reader, but a pinned version needs documents.read.
+    { permissions: [...filePermissions, 'documents.write'], documentIds: [] },
   ] as ReadonlyArray<{
     /** Permissions of the caller's Enterprise custom role. */
     permissions: EnterprisePermissionId[]
@@ -2147,25 +2173,10 @@ test('hides pinned versions from an Enterprise role that reads files but not Doc
       documents: createDocumentFake({
         async list(input) {
           // The Document inherits the Project ACL, so it is read with the same rule as the store.
-          const capabilities = resolveDocumentCapabilities({
-            principal: {
-              memberKey: input.access.memberKey,
-              workspaceRole: input.access.workspaceRole,
-              isSystemAdmin: input.access.isSystemAdmin === true,
-            },
-            document: {
-              permission: { mode: 'inherit', memberGrants: [] },
-              scope: { type: 'project', projectId: 'refero' },
-            },
-            ...(input.access.projectRoles?.refero === undefined
-              ? {}
-              : { projectRole: input.access.projectRoles.refero }),
-            ...(input.access.restrictToAuthorizedScopes === undefined
-              ? {}
-              : { restrictToAuthorizedScopes: input.access.restrictToAuthorizedScopes }),
-          })
           return {
-            nodes: capabilities.canView ? [createProjectDocumentNodeFixture('design-doc', '設計書')] : [],
+            nodes: canViewInheritedProjectDocument(input.access, 'refero')
+              ? [createProjectDocumentNodeFixture('design-doc', '設計書')]
+              : [],
           }
         },
         async listPinnedVersions(input) {

@@ -104,7 +104,8 @@ import {
   normalizeWorkItemMemberIndexKey,
 } from '../../modules/work-items'
 import { workspaceDependencies as ambientWorkspaceDependencies } from '../shared/app-dependencies'
-import { type DocumentClient } from '../../modules/documents'
+import { type DocumentAccessContext, type DocumentClient } from '../../modules/documents'
+import { resolveDocumentCapabilities } from '../../modules/documents/domain/document-access'
 import { InMemoryPlanningClient } from '../../modules/planning/planning'
 import {
   InMemoryEnterpriseIdentityClient,
@@ -655,11 +656,14 @@ function createFileProofingStub(
      * @param workspaceId - Workspace that owns the Document.
      * @param documentId - Document whose approvals are read.
      * @param actor - Viewer passed through to the full list.
-     * @param bounds - How many approvals to keep.
-     * @returns At most `limit` approvals, incomplete when the full list held more.
+     * @param bounds - Versions whose approvals are kept, and how many of them.
+     * @returns At most `limit` approvals of the named versions, incomplete when more of them remain.
      */
     async listNewestDocumentApprovals(workspaceId, documentId, actor, bounds) {
-      const approvals = await stub.listDocumentApprovals(workspaceId, documentId, actor)
+      const versionIds = new Set(bounds.versionIds)
+      // Like the store, the bound counts only the named versions' approvals.
+      const approvals = (await stub.listDocumentApprovals(workspaceId, documentId, actor))
+        .filter((approval) => approval.subjectType === 'document-version' && versionIds.has(approval.versionId))
       return { approvals: approvals.slice(0, bounds.limit), complete: approvals.length <= bounds.limit }
     },
     ...overrides,
@@ -759,6 +763,42 @@ function createWorkspaceAccessFake(
     deprovisionDirectoryMember: unsupported,
     ...overrides,
   } satisfies Required<WorkspaceAccessClient>
+}
+
+/**
+ * Tells whether a Document that inherits its Project's ACL is visible to the given access, with
+ * the same rule the Documents store applies, so a Documents fake can filter like the store.
+ *
+ * @param access - Documents access context a Documents read was made with.
+ * @param projectId - Project the Document is scoped to.
+ * @returns Whether the Document would be listed.
+ */
+function canViewInheritedProjectDocument(access: DocumentAccessContext, projectId: string) {
+  const projectRole = access.projectRoles?.[projectId]
+  return resolveDocumentCapabilities({
+    principal: {
+      memberKey: access.memberKey,
+      workspaceRole: access.workspaceRole,
+      isSystemAdmin: access.isSystemAdmin === true,
+    },
+    document: {
+      permission: { mode: 'inherit', memberGrants: [] },
+      scope: { type: 'project', projectId },
+    },
+    ...(projectRole === undefined ? {} : { projectRole }),
+    ...(access.restrictToAuthorizedScopes === undefined
+      ? {}
+      : { restrictToAuthorizedScopes: access.restrictToAuthorizedScopes }),
+  }).canView
+}
+
+/**
+ * Creates the in-memory Planning client a test seeds its own Planning items into.
+ *
+ * @returns An empty in-memory Planning client.
+ */
+function createPlanningClient() {
+  return new InMemoryPlanningClient()
 }
 
 /**
@@ -4227,6 +4267,7 @@ export function createApiTestHarness() {
     createBulkRecoveryIssue,
     createCognitoSdkTestError,
     createCollaborationStub,
+    canViewInheritedProjectDocument,
     createCyclePlanningInput,
     createDirectoryMutationAuditContext,
     createDocumentFake,
@@ -4235,6 +4276,7 @@ export function createApiTestHarness() {
     createFakeCognitoProfile,
     createFakeRelationMutationResponse,
     createFakeWorkItemConfigurationClient,
+    createPlanningClient,
     createFileProofingStub,
     createFileUploadSessionFixture,
     createHeadlessWorkItem: (
