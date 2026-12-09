@@ -1,43 +1,50 @@
 import {
   FACTORY_BOARD_LANES,
   type FactoryBoardLane,
-  type ProjectRaidEntryKind,
-  type ProjectRaidSeverity,
   type PlanningHealth,
   type PlanningUpdateState,
   type PlanningUpdateTargetSummary,
+  type PlanningUpdateTemplateSettings,
   type ProjectLinkedCustomer,
 } from '@mukuroji/contracts'
-import type { ReactNode } from 'react'
+import { useState, type ReactNode } from 'react'
 import { Link } from 'react-router'
 import { formatPlanningUpdateDate } from '../../planning/model/date'
+import type { PlanningStatusUpdateDraft } from '../../planning/model/statusUpdateView'
+import {
+  PlanningStatusUpdateComposer,
+  type PlanningUpdateLabels,
+  type PlanningUpdateTemplateLoadState,
+} from '../../planning/ui/PlanningUpdatePrimitives'
 import type { Locale, MessageKey } from '../../shared/i18n/i18n'
 import {
-  createDocumentPath,
   createPlanningPath,
   createPlanningProjectUpdatePath,
-  createProjectIssuesPath,
+  createProjectTabPath,
   createTeamViewPath,
 } from '../../shared/routing/paths'
 import { ProgressBar } from '../../shared/ui/WorkbenchPrimitives'
 import type { ProjectDirectoryProject, ProjectDirectoryTeam } from '../api/directory'
+import { PROJECT_ATTENTION_BUDGET_PERCENT, PROJECT_ATTENTION_DELAY_DAYS } from '../model/projectAttention'
 import {
-  resolveProjectOverviewMemberName,
-  type ProjectOverviewActionItems,
+  estimatePublishedProgressPercent,
   type ProjectOverviewAgentRuns,
-  type ProjectOverviewDocuments,
-  type ProjectOverviewMembers,
   type ProjectOverviewRaid,
-  type ProjectOverviewRaidItem,
   type ProjectOverviewSchedule,
   type ProjectOverviewWorkItemSummary,
 } from '../model/projectOverview'
+import {
+  draftProjectOverviewUpdate,
+  isProjectOverviewThresholdProblem,
+  listProjectOverviewProblems,
+  type ProjectOverviewActivity,
+  type ProjectOverviewDraftPhrases,
+  type ProjectOverviewProblem,
+  type ProjectOverviewProblemTarget,
+} from '../model/projectOverviewStatus'
 
 /** Why the Project's Work Item counts are not shown. */
 export type ProjectOverviewWorkItemsError = 'load' | 'limit'
-
-/** Why the Project members could not be shown: a failed read, or a role that may not read them. */
-export type ProjectOverviewMembersError = 'load' | 'denied'
 
 /** Why the Agent Run lane counts could not be shown: a failed read, or a role that may not read the board. */
 export type ProjectOverviewAgentRunsError = 'load' | 'denied'
@@ -45,13 +52,32 @@ export type ProjectOverviewAgentRunsError = 'load' | 'denied'
 /** Why the Project log could not be shown: a failed read, or a role that may not read it. */
 export type ProjectOverviewRaidError = 'load' | 'denied'
 
-/** Why the related Documents could not be shown: a failed read, or a role that may not read them. */
-export type ProjectOverviewDocumentsError = 'load' | 'denied'
+/** What the overview needs to let a manager check and publish this week's drafted update. */
+export type ProjectOverviewUpdateComposer = {
+  /** Planning labels the composer is written in. */
+  labels: PlanningUpdateLabels
+  /** Publishes the checked update; absent when the reader may not publish. */
+  onPublish?: ((draft: PlanningStatusUpdateDraft) => Promise<void>) | undefined
+  /** Workspace required fields and starting text. */
+  template?: PlanningUpdateTemplateSettings | undefined
+  /** Load state of the Workspace template, when it is not ready. */
+  templateLoadState?: PlanningUpdateTemplateLoadState | undefined
+  /** Why the last publish failed, shown above the composer until the next attempt. */
+  errorMessage?: string | undefined
+  /** Every Phase, Milestone, and Release of the Project, so the next action is not cut by the display limit. */
+  draftSchedule?: ProjectOverviewSchedule | undefined
+  /** Whether the Project has an update schedule; without one nobody can publish until it is set up. */
+  hasCadence?: boolean | undefined
+  /** Set when the reader's Project role could not be read, so whether they may publish is unknown. */
+  permissionError?: { onRetry: () => void } | undefined
+}
 
 /** Props for the pure Project overview view. */
 export type ProjectOverviewViewProps = {
-  /** Actions shown next to the Project name, such as opening the status report. */
+  /** Actions shown at the top of the overview, such as opening the status report. */
   headerActions?: ReactNode
+  /** The charter and lifecycle controls, shown under the profile. */
+  charterPanel?: ReactNode
   /** Locale used to format dates. */
   locale: Locale
   /** Resolves localized labels. */
@@ -66,6 +92,8 @@ export type ProjectOverviewViewProps = {
   workItemsError?: ProjectOverviewWorkItemsError
   /** Whether the Work Item counts are still loading. */
   isWorkItemsLoading: boolean
+  /** In-progress Work Items, absent while loading or after a failed read. */
+  activity?: ProjectOverviewActivity
   /** The Project's update target from the Planning snapshot. */
   updateTarget?: PlanningUpdateTargetSummary
   /** The Project's Phases, Milestones, and Releases, absent while loading or after a failure. */
@@ -74,12 +102,22 @@ export type ProjectOverviewViewProps = {
   isPlanningError: boolean
   /** Whether the Planning snapshot is still loading. */
   isPlanningLoading: boolean
-  /** Project members grouped by role, absent while loading or after a failure. */
-  members?: ProjectOverviewMembers
-  /** Why the Project members could not be shown, absent when they loaded or are loading. */
-  membersError?: ProjectOverviewMembersError
-  /** Whether the Project members are still loading. */
-  isMembersLoading: boolean
+  /** Largest delay of an open Work Item against the schedule baseline, in days. */
+  maxDelayDays?: number
+  /** Whether the Team portfolio, which carries the delay and budget, is still loading. */
+  isPortfolioLoading?: boolean
+  /** Whether the Team portfolio failed to load, so the delay and budget are unknown. */
+  isPortfolioError?: boolean
+  /** Whether the portfolio was read but left this Project out (the reader may not read its Work Items). */
+  isPortfolioUnchecked?: boolean
+  /** Whether the Project has an active schedule baseline; false means the delay cannot be measured. */
+  hasScheduleBaseline?: boolean
+  /** Whether costs in other currencies were left out of the budget consumption. */
+  budgetHasOtherCurrencyCost?: boolean
+  /** Reads the Team portfolio again after a failure. */
+  onRetryPortfolio?: () => void
+  /** Budget consumed so far, in percent; absent unless the reader manages the Project's costs. */
+  budgetPercent?: number
   /** Whether to show the Agent Run lane counts, which only Software factory deployments serve. */
   showAgentRuns?: boolean
   /** Agent Run lane counts of the Project, absent while loading or after a failure. */
@@ -94,30 +132,16 @@ export type ProjectOverviewViewProps = {
   raidError?: ProjectOverviewRaidError
   /** Whether the Project log is still loading. */
   isRaidLoading?: boolean
-  /** Documents related to the Project, absent while loading or after every source failed. */
-  documents?: ProjectOverviewDocuments
-  /** Why some related Documents could not be shown, absent when every source loaded or is loading. */
-  documentsError?: ProjectOverviewDocumentsError
-  /** Whether the related Documents are still loading. */
-  isDocumentsLoading?: boolean
+  /** Phrases this week's update is drafted in. */
+  draftPhrases: ProjectOverviewDraftPhrases
+  /** Composer of this week's update; absent while the Planning snapshot is not ready. */
+  updateComposer?: ProjectOverviewUpdateComposer
   /** Reads the Project Work Items again after a failure. */
   onRetryWorkItems?: () => void
   /** Reads the Project log again after a failure. */
   onRetryRaid?: () => void
-  /** Reads the related Documents again after a failure. */
-  onRetryDocuments?: () => void
-  /** Open checklist items in the Project's pages, absent while loading or after a failure. */
-  actionItems?: ProjectOverviewActionItems
-  /** Why the open action items could not be shown, absent when they loaded or are loading. */
-  actionItemsError?: ProjectOverviewDocumentsError
-  /** Whether the open action items are still loading. */
-  isActionItemsLoading?: boolean
-  /** Reads the open action items again after a failure. */
-  onRetryActionItems?: () => void
   /** Reads the Planning snapshot again after a failure. */
   onRetryPlanning?: () => void
-  /** Reads the Project members again after a failure. */
-  onRetryMembers?: () => void
   /** Reads the Team's Factory board again after a failure. */
   onRetryAgentRuns?: () => void
   /**
@@ -148,57 +172,43 @@ const updateStateClassNames: Record<PlanningUpdateState, string> = {
   overdue: 'border-red-200 bg-red-50 text-fg-red-700',
 }
 
-/** Badge tokens for the severity of a log entry. */
-const severityClassNames: Record<ProjectRaidSeverity, string> = {
-  low: 'border-slate-200 bg-slate-50 text-fg-slate-700',
-  medium: 'border-amber-200 bg-amber-50 text-fg-amber-800',
-  high: 'border-orange-200 bg-orange-50 text-fg-orange-700',
-  critical: 'border-red-200 bg-red-50 text-fg-red-700',
-}
-
-/** Message keys of the log entry kinds. */
-const raidKindMessageKeys: Record<ProjectRaidEntryKind, MessageKey> = {
-  risk: 'projects.raidLog.kind.risk',
-  issue: 'projects.raidLog.kind.issue',
-  'change-request': 'projects.raidLog.kind.changeRequest',
-}
-
 const linkClassName =
   'inline-flex min-h-9 items-center text-sm font-semibold text-[var(--workbench-primary-text)] underline-offset-4 hover:underline focus-visible:underline'
 
 /**
- * Renders one Project's profile, health, progress, schedule, members, and related views.
+ * Renders one Project's overview: the profile, the overall state, the problems collected from the
+ * Project's records, the work under way, and this week's update drafted from those records. Work
+ * Item lists, the Project log, Documents, and members live on their own tabs.
  *
  * @param props - Data already read for the Project, its load states, and labels.
  * @returns The pure Project overview.
  */
 export function ProjectOverviewView({
-  actionItems,
-  actionItemsError,
+  activity,
   agentRuns,
   agentRunsError,
-  documents,
-  documentsError,
+  budgetPercent,
+  charterPanel,
+  draftPhrases,
   headerActions,
-  isActionItemsLoading = false,
   isAgentRunsLoading = false,
-  isDocumentsLoading = false,
   isRaidLoading = false,
-  isMembersLoading,
   isPlanningError,
   isPlanningLoading,
+  isPortfolioError = false,
+  isPortfolioLoading = false,
+  isPortfolioUnchecked = false,
+  hasScheduleBaseline,
+  budgetHasOtherCurrencyCost = false,
   isWorkItemsLoading,
   linkedCustomers,
   linkedCustomersError = false,
   onRetryLinkedCustomers,
   locale,
-  members,
-  membersError,
-  onRetryActionItems,
+  maxDelayDays,
   onRetryAgentRuns,
-  onRetryDocuments,
-  onRetryMembers,
   onRetryPlanning,
+  onRetryPortfolio,
   onRetryRaid,
   onRetryWorkItems,
   project,
@@ -208,6 +218,7 @@ export function ProjectOverviewView({
   showAgentRuns = true,
   t,
   team,
+  updateComposer,
   updateTarget,
   workItemSummary,
   workItemsError,
@@ -229,100 +240,152 @@ export function ProjectOverviewView({
   const period = charter?.plannedStartDate || charter?.plannedEndDate
     ? `${charter.plannedStartDate ?? '—'} – ${charter.plannedEndDate ?? '—'}`
     : t('projects.overview.profile.periodUnset')
+  // After a failed read the list hook keeps the previous Work Items, so their counts are not
+  // current and stay out of the problems until a read succeeds.
+  const currentWorkItemSummary = workItemsError === undefined ? workItemSummary : undefined
+  const problems = listProjectOverviewProblems({
+    maxDelayDays,
+    budgetPercent,
+    updateState: updateTarget?.updateState,
+    workItems: currentWorkItemSummary,
+    raid,
+    agentRuns: showAgentRuns ? agentRuns : undefined,
+  })
+  const problemSourcesLoading = isPlanningLoading || isPortfolioLoading || isWorkItemsLoading || isRaidLoading ||
+    (showAgentRuns && isAgentRunsLoading)
+  const failedSources: FailedProblemSource[] = []
+  if (isPlanningError) failedSources.push({ messageKey: 'projects.overview.problems.failed.planning', onRetry: onRetryPlanning })
+  if (isPortfolioError) {
+    failedSources.push({ messageKey: 'projects.overview.problems.failed.portfolio', onRetry: onRetryPortfolio })
+  } else if (isPortfolioUnchecked) {
+    failedSources.push({ messageKey: 'projects.overview.problems.unchecked.portfolio' })
+  }
+  // A denied read or a list over the read limit is unchecked too, but reading again does not help.
+  if (workItemsError === 'load') {
+    failedSources.push({ messageKey: 'projects.overview.problems.failed.workItems', onRetry: onRetryWorkItems })
+  } else if (workItemsError === 'limit') {
+    failedSources.push({ messageKey: 'projects.overview.problems.unchecked.workItemsLimit' })
+  }
+  if (raidError === 'load') failedSources.push({ messageKey: 'projects.overview.problems.failed.raid', onRetry: onRetryRaid })
+  else if (raidError === 'denied') failedSources.push({ messageKey: 'projects.overview.problems.unchecked.raidDenied' })
+  if (showAgentRuns && agentRunsError === 'load') {
+    failedSources.push({ messageKey: 'projects.overview.problems.failed.agentRuns', onRetry: onRetryAgentRuns })
+  } else if (showAgentRuns && agentRunsError === 'denied') {
+    failedSources.push({ messageKey: 'projects.overview.problems.unchecked.agentRunsDenied' })
+  } else if (showAgentRuns && agentRuns?.isIncomplete === true) {
+    failedSources.push({ messageKey: 'projects.overview.problems.unchecked.agentRunsLimit' })
+  }
+  /**
+   * Builds the link of a problem: the Team's Factory screen, or a tab of this Project.
+   *
+   * @param target - Where the problem is handled.
+   * @returns Path of that screen or tab.
+   */
+  const createProblemHref = (target: ProjectOverviewProblemTarget) =>
+    target === 'factory' ? createTeamViewPath(team.id, 'factory') : createProjectTabPath(project.id, team.id, target)
 
   return (
     <div className="grid gap-5" data-testid="project-overview">
       <section className="workbench-panel grid gap-4 px-5 py-4">
-        <div className="flex flex-wrap items-start gap-3">
-          <div className="min-w-0 flex-1">
-            <p className="text-xs font-semibold text-[var(--workbench-muted)]">{team.name}</p>
-            <h2
-              className="mt-1 break-words text-xl font-semibold text-[var(--workbench-text)]"
-              data-testid="project-overview-name"
-            >
-              {project.name}
-            </h2>
-          </div>
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <dl className="grid min-w-0 flex-1 grid-cols-1 gap-3 text-sm min-[600px]:grid-cols-2 min-[1000px]:grid-cols-4">
+            <ProfileItem label={t('projects.overview.profile.code')}>
+              {charter?.code ?? '—'}
+            </ProfileItem>
+            <ProfileItem label={t('projects.overview.profile.owner')}>
+              {charter?.owner?.displayName ?? t('projects.overview.profile.ownerUnset')}
+            </ProfileItem>
+            <ProfileItem label={t('projects.overview.profile.period')}>{period}</ProfileItem>
+            <ProfileItem label={t('projects.overview.profile.lifecycle')}>
+              {t(`projects.lifecycle.${lifecycleState}`)}
+            </ProfileItem>
+            {linkedCustomersError ? (
+              <ProfileItem label={t('projects.overview.profile.customers')}>
+                <span className="flex flex-wrap items-center gap-2" data-testid="project-overview-customers-error">
+                  <span role="alert">{t('projects.directory.customerLinksError')}</span>
+                  {onRetryLinkedCustomers ? (
+                    <button className={linkClassName} onClick={onRetryLinkedCustomers} type="button">
+                      {t('workspace.error.retry')}
+                    </button>
+                  ) : null}
+                </span>
+              </ProfileItem>
+            ) : linkedCustomers ? (
+              <ProfileItem label={t('projects.overview.profile.customers')}>
+                {linkedCustomers.length > 0 ? (
+                  <span className="flex flex-wrap gap-x-3" data-testid="project-overview-customers">
+                    {linkedCustomers.map((customer) => (
+                      <Link
+                        className={linkClassName}
+                        key={customer.customerId}
+                        to={`/customers/${encodeURIComponent(customer.customerId)}`}
+                      >
+                        {customer.name}
+                      </Link>
+                    ))}
+                  </span>
+                ) : t('projects.overview.profile.customersUnset')}
+              </ProfileItem>
+            ) : null}
+          </dl>
           {headerActions}
         </div>
-        <dl className="grid grid-cols-1 gap-3 text-sm min-[600px]:grid-cols-2 min-[1000px]:grid-cols-4">
-          <ProfileItem label={t('projects.overview.profile.code')}>
-            {charter?.code ?? '—'}
-          </ProfileItem>
-          <ProfileItem label={t('projects.overview.profile.owner')}>
-            {charter?.owner?.displayName ?? t('projects.overview.profile.ownerUnset')}
-          </ProfileItem>
-          <ProfileItem label={t('projects.overview.profile.period')}>{period}</ProfileItem>
-          <ProfileItem label={t('projects.overview.profile.lifecycle')}>
-            {t(`projects.lifecycle.${lifecycleState}`)}
-          </ProfileItem>
-          {linkedCustomersError ? (
-            <ProfileItem label={t('projects.overview.profile.customers')}>
-              <span className="flex flex-wrap items-center gap-2" data-testid="project-overview-customers-error">
-                <span role="alert">{t('projects.directory.customerLinksError')}</span>
-                {onRetryLinkedCustomers ? (
-                  <button className={linkClassName} onClick={onRetryLinkedCustomers} type="button">
-                    {t('workspace.error.retry')}
-                  </button>
-                ) : null}
-              </span>
-            </ProfileItem>
-          ) : linkedCustomers ? (
-            <ProfileItem label={t('projects.overview.profile.customers')}>
-              {linkedCustomers.length > 0 ? (
-                <span className="flex flex-wrap gap-x-3" data-testid="project-overview-customers">
-                  {linkedCustomers.map((customer) => (
-                    <Link
-                      className={linkClassName}
-                      key={customer.customerId}
-                      to={`/customers/${encodeURIComponent(customer.customerId)}`}
-                    >
-                      {customer.name}
-                    </Link>
-                  ))}
-                </span>
-              ) : t('projects.overview.profile.customersUnset')}
-            </ProfileItem>
-          ) : null}
-        </dl>
       </section>
 
-      <div className="grid gap-5 min-[1000px]:grid-cols-2">
-        <OverviewSection testId="project-overview-health" title={t('projects.overview.health.title')}>
-          <HealthContent
-            isError={isPlanningError}
-            isLoading={isPlanningLoading}
-            locale={locale}
-            onRetry={onRetryPlanning}
-            t={t}
-            updateTarget={updateTarget}
-          />
-          <Link className={linkClassName} to={createPlanningProjectUpdatePath(team.id, project.id)}>
-            {t('projects.overview.health.openUpdate')}
-          </Link>
-        </OverviewSection>
+      {charterPanel}
 
-        <OverviewSection testId="project-overview-progress" title={t('projects.overview.progress.title')}>
-          <ProgressContent
-            error={workItemsError}
-            isLoading={isWorkItemsLoading}
-            onRetry={onRetryWorkItems}
-            projectName={project.name}
-            summary={workItemSummary}
-            t={t}
-          />
-          <Link className={linkClassName} to={createProjectIssuesPath(project.id, team.id)}>
-            {t('projects.overview.progress.openWorkItems')}
-          </Link>
-        </OverviewSection>
-
-        <OverviewSection
-          meta={schedule && schedule.delayedCount > 0
-            ? t('projects.overview.schedule.delayedCount').replace('{count}', String(schedule.delayedCount))
-            : undefined}
-          testId="project-overview-schedule"
-          title={t('projects.overview.schedule.title')}
-        >
+      <OverviewSection testId="project-overview-state" title={t('projects.overview.state.title')}>
+        <div className="grid gap-5 min-[1000px]:grid-cols-2">
+          <div className="grid content-start gap-3">
+            <HealthContent
+              isError={isPlanningError}
+              isLoading={isPlanningLoading}
+              locale={locale}
+              onRetry={onRetryPlanning}
+              t={t}
+              updateTarget={updateTarget}
+            />
+            <dl className="grid grid-cols-2 gap-x-4 gap-y-2 text-sm">
+              <StateValue
+                label={t('projects.overview.state.delay')}
+                strong={maxDelayDays !== undefined && maxDelayDays >= PROJECT_ATTENTION_DELAY_DAYS}
+                testId="project-overview-state-delay"
+                value={isPortfolioError
+                  ? t('projects.overview.state.unknown')
+                  : isPortfolioLoading
+                    ? t('projects.overview.loading')
+                    : isPortfolioUnchecked
+                      ? t('projects.overview.state.unchecked')
+                      : hasScheduleBaseline === false
+                        ? t('projects.overview.schedule.noBaseline')
+                        : maxDelayDays === undefined || maxDelayDays <= 0
+                          ? t('projects.overview.schedule.onTime')
+                          : t('projects.list.days').replace('{count}', String(maxDelayDays))}
+              />
+              {budgetPercent === undefined ? null : (
+                <StateValue
+                  label={t('projects.overview.state.budget')}
+                  strong={budgetPercent >= PROJECT_ATTENTION_BUDGET_PERCENT}
+                  testId="project-overview-state-budget"
+                  value={`${budgetPercent}%`}
+                  {...(budgetHasOtherCurrencyCost ? { note: t('projects.list.budgetOtherCurrency') } : {})}
+                />
+              )}
+            </dl>
+          </div>
+          <div className="grid content-start gap-3" data-testid="project-overview-progress">
+            <ProgressContent
+              error={workItemsError}
+              isLoading={isWorkItemsLoading}
+              onRetry={onRetryWorkItems}
+              projectName={project.name}
+              summary={workItemSummary}
+              t={t}
+            />
+          </div>
+        </div>
+        <div className="grid gap-2" data-testid="project-overview-schedule">
+          <h4 className="text-sm font-semibold text-[var(--workbench-text)]">{t('projects.overview.schedule.title')}</h4>
           <ScheduleContent
             isError={isPlanningError}
             isLoading={isPlanningLoading}
@@ -330,93 +393,101 @@ export function ProjectOverviewView({
             schedule={schedule}
             t={t}
           />
-          <Link className={linkClassName} to={createPlanningPath('timeline')}>
-            {t('projects.overview.schedule.openTimeline')}
-          </Link>
-        </OverviewSection>
+        </div>
+      </OverviewSection>
 
+      <div className="grid gap-5 min-[1000px]:grid-cols-2">
         <OverviewSection
-          meta={members
-            ? t('projects.overview.members.total').replace('{count}', String(members.totalCount))
+          meta={problems.length > 0
+            ? t('projects.overview.problems.total').replace('{count}', String(problems.length))
             : undefined}
-          testId="project-overview-members"
-          title={t('projects.overview.members.title')}
+          testId="project-overview-problems"
+          title={t('projects.overview.problems.title')}
         >
-          <MembersContent
-            error={membersError}
-            isLoading={isMembersLoading}
-            members={members}
-            onRetry={onRetryMembers}
-            t={t}
-          />
+          {failedSources.map((source) => (
+            <StatusText isError key={source.messageKey} onRetry={source.onRetry} t={t}>
+              {t(source.messageKey)}
+            </StatusText>
+          ))}
+          {problems.length > 0 ? (
+            <ul className="grid gap-2">
+              {problems.map((problem) => (
+                <li key={problem.kind}>
+                  <ProblemLink
+                    className={`flex min-h-11 items-center justify-between gap-3 rounded-md border px-3 py-2 text-sm font-semibold underline-offset-4 hover:underline focus-visible:underline ${
+                      isProjectOverviewThresholdProblem(problem)
+                        ? 'border-red-200 bg-red-50 text-fg-red-700'
+                        : 'border-[var(--workbench-border)] text-[var(--workbench-text)]'
+                    }`}
+                    data-testid={`project-overview-problem-${problem.kind}`}
+                    to={problem.tab === 'overview' ? `#${draftSectionId}` : createProblemHref(problem.tab)}
+                  >
+                    <span className="min-w-0 break-words">{formatProblem(problem, t)}</span>
+                    <span className="flex-none text-xs font-semibold text-[var(--workbench-muted)]">
+                      {t(problemTargetLabelKeys[problem.tab])}
+                    </span>
+                  </ProblemLink>
+                </li>
+              ))}
+            </ul>
+          ) : problemSourcesLoading ? (
+            <StatusText>{t('projects.overview.loading')}</StatusText>
+          ) : failedSources.length === 0 ? (
+            <StatusText>{t('projects.overview.problems.empty')}</StatusText>
+          ) : null}
         </OverviewSection>
 
-        <OverviewSection testId="project-overview-raid" title={t('projects.overview.raid.title')}>
-          <RaidContent
-            error={raidError}
-            isLoading={isRaidLoading}
+        <OverviewSection testId="project-overview-activity" title={t('projects.overview.activity.title')}>
+          <ActivityContent
+            activity={activity}
+            error={workItemsError}
+            isLoading={isWorkItemsLoading}
             locale={locale}
-            onRetry={onRetryRaid}
-            raid={raid}
+            onRetry={onRetryWorkItems}
+            projectId={project.id}
             t={t}
+            teamId={team.id}
           />
-          <p className="text-xs font-medium text-[var(--workbench-muted)]">{t('projects.overview.raid.manageHint')}</p>
-          <Link className={linkClassName} to={createProjectIssuesPath(project.id, team.id)}>
-            {t('projects.overview.raid.openLog')}
-          </Link>
+          {showAgentRuns ? (
+            <div className="grid gap-2" data-testid="project-overview-agent-runs">
+              <h4 className="text-sm font-semibold text-[var(--workbench-text)]">{t('projects.overview.agentRuns.title')}</h4>
+              <AgentRunsContent
+                agentRuns={agentRuns}
+                error={agentRunsError}
+                isLoading={isAgentRunsLoading}
+                onRetry={onRetryAgentRuns}
+                t={t}
+              />
+              <Link className={linkClassName} to={createTeamViewPath(team.id, 'factory')}>
+                {t('projects.overview.agentRuns.openFactory')}
+              </Link>
+            </div>
+          ) : null}
         </OverviewSection>
-
-        <OverviewSection testId="project-overview-documents" title={t('projects.overview.documents.title')}>
-          <DocumentsContent
-            documents={documents}
-            error={documentsError}
-            isLoading={isDocumentsLoading}
-            onRetry={onRetryDocuments}
-            t={t}
-          />
-          <Link className={linkClassName} to={createDocumentPath(undefined, project.id)}>
-            {t('projects.overview.documents.openDocuments')}
-          </Link>
-        </OverviewSection>
-
-        <OverviewSection
-          meta={actionItems && actionItems.items.length > 0
-            ? t('projects.overview.actionItems.total')
-              .replace('{count}', String(actionItems.items.length + actionItems.hiddenCount))
-            : undefined}
-          testId="project-overview-action-items"
-          title={t('projects.overview.actionItems.title')}
-        >
-          <ActionItemsContent
-            actionItems={actionItems}
-            error={actionItemsError}
-            isLoading={isActionItemsLoading}
-            onRetry={onRetryActionItems}
-            t={t}
-          />
-        </OverviewSection>
-
-        {showAgentRuns ? (
-          <OverviewSection
-            meta={agentRuns
-              ? t('projects.overview.agentRuns.total').replace('{count}', String(agentRuns.totalCount))
-              : undefined}
-            testId="project-overview-agent-runs"
-            title={t('projects.overview.agentRuns.title')}
-          >
-            <AgentRunsContent
-              agentRuns={agentRuns}
-              error={agentRunsError}
-              isLoading={isAgentRunsLoading}
-              onRetry={onRetryAgentRuns}
-              t={t}
-            />
-            <Link className={linkClassName} to={createTeamViewPath(team.id, 'factory')}>
-              {t('projects.overview.agentRuns.openFactory')}
-            </Link>
-          </OverviewSection>
-        ) : null}
       </div>
+
+      <OverviewSection testId={draftSectionId} title={t('projects.overview.draft.title')}>
+        <UpdateDraftContent
+          key={`${team.id}/${project.id}`}
+          composer={updateComposer}
+          draftPhrases={draftPhrases}
+          isIncomplete={showAgentRuns && agentRuns?.isIncomplete === true}
+          isLoading={problemSourcesLoading}
+          canRetry={failedSources.some((source) => source.onRetry !== undefined)}
+          isUnavailable={isPlanningError || isPortfolioError || isPortfolioUnchecked || workItemsError !== undefined ||
+            raidError !== undefined || (showAgentRuns && agentRunsError !== undefined)}
+          problems={problems}
+          raid={raid}
+          schedule={schedule}
+          scopeKey={`${team.id}/${project.id}`}
+          t={t}
+          workItemSummary={workItemSummary}
+          isWorkItemsStale={workItemsError !== undefined}
+        />
+        <Link className={linkClassName} to={createPlanningProjectUpdatePath(team.id, project.id)}>
+          {t('projects.overview.health.openUpdate')}
+        </Link>
+      </OverviewSection>
     </div>
   )
 }
@@ -444,6 +515,34 @@ function ProfileItem({ children, label }: ProfileItemProps) {
   )
 }
 
+/** Element ID of the draft section, which the stale-update problem links to on the same page. */
+const draftSectionId = 'project-overview-draft'
+
+/** Props for one problem row link. */
+type ProblemLinkProps = {
+  /** Row content. */
+  children: ReactNode
+  /** Row classes. */
+  className: string
+  /** Stable test identifier. */
+  'data-testid': string
+  /** A path to another screen, or `#id` of a section on this page. */
+  to: string
+}
+
+/**
+ * Links a problem row to its screen, or with a plain anchor to a section of this page so the
+ * browser scrolls to it.
+ *
+ * @param props - Destination and content.
+ * @returns The link.
+ */
+function ProblemLink({ children, className, 'data-testid': testId, to }: ProblemLinkProps) {
+  return to.startsWith('#')
+    ? <a className={className} data-testid={testId} href={to}>{children}</a>
+    : <Link className={className} data-testid={testId} to={to}>{children}</Link>
+}
+
 /** Props for one overview widget. */
 type OverviewSectionProps = {
   /** Widget content. */
@@ -469,6 +568,7 @@ function OverviewSection({ children, meta, testId, title }: OverviewSectionProps
       aria-labelledby={headingId}
       className="workbench-panel grid min-w-0 content-start gap-3 px-5 py-4"
       data-testid={testId}
+      id={testId}
     >
       <div className="flex flex-wrap items-baseline justify-between gap-2">
         <h3 className="text-base font-semibold text-[var(--workbench-text)]" id={headingId}>{title}</h3>
@@ -738,62 +838,6 @@ function ScheduleContent({ isError, isLoading, onRetry, schedule, t }: ScheduleC
   )
 }
 
-/** Props for the members widget content. */
-type MembersContentProps = {
-  /** Why the members could not be shown. */
-  error?: ProjectOverviewMembersError
-  /** Whether the members are loading. */
-  isLoading: boolean
-  /** Members grouped by role. */
-  members?: ProjectOverviewMembers
-  /** Reads the members again after a failure. */
-  onRetry?: () => void
-  /** Resolves localized labels. */
-  t: (key: MessageKey) => string
-}
-
-/**
- * Renders the member count per role and the bounded member list.
- *
- * @param props - Member summary and load state.
- * @returns Members widget content.
- */
-function MembersContent({ error, isLoading, members, onRetry, t }: MembersContentProps) {
-  if (error === 'denied') return <StatusText>{t('projects.overview.error.membersDenied')}</StatusText>
-  if (error) {
-    return <StatusText isError onRetry={onRetry} t={t}>{t('projects.overview.error.members')}</StatusText>
-  }
-  if (isLoading || !members) return <StatusText>{t('projects.overview.loading')}</StatusText>
-  if (members.totalCount === 0) return <StatusText>{t('projects.overview.members.empty')}</StatusText>
-
-  return (
-    <div className="grid gap-3">
-      <p className="flex flex-wrap gap-x-4 gap-y-1 text-xs font-semibold text-[var(--workbench-muted)]">
-        <span>{t('workspace.permissions.role.manager')}: {members.roleCounts.manager}</span>
-        <span>{t('workspace.permissions.role.member')}: {members.roleCounts.member}</span>
-        <span>{t('workspace.permissions.role.viewer')}: {members.roleCounts.viewer}</span>
-      </p>
-      <ul className="grid gap-1.5">
-        {members.shown.map((member) => (
-          <li className="flex min-w-0 items-center justify-between gap-3 text-sm" key={member.id}>
-            <span className="min-w-0 truncate font-medium text-[var(--workbench-text)]">
-              {resolveProjectOverviewMemberName(member)}
-            </span>
-            <span className="flex-none text-xs font-semibold text-[var(--workbench-muted)]">
-              {t(`workspace.permissions.role.${member.role}`)}
-            </span>
-          </li>
-        ))}
-      </ul>
-      {members.hiddenCount > 0 ? (
-        <StatusText>
-          {t('projects.overview.members.hidden').replace('{count}', String(members.hiddenCount))}
-        </StatusText>
-      ) : null}
-    </div>
-  )
-}
-
 /** Lanes whose non-zero count asks for a person's attention. */
 const attentionLanes: ReadonlySet<FactoryBoardLane> = new Set<FactoryBoardLane>(['decision', 'stalled', 'failed'])
 
@@ -850,138 +894,6 @@ function AgentRunsContent({ agentRuns, error, isLoading, onRetry, t }: AgentRuns
   )
 }
 
-/** Props for the Project log widget content. */
-type RaidContentProps = {
-  /** Why the log could not be shown. */
-  error?: ProjectOverviewRaidError
-  /** Whether the log is loading. */
-  isLoading: boolean
-  /** Locale used to format decision dates. */
-  locale: Locale
-  /** Reads the log again after a failure. */
-  onRetry?: () => void
-  /** Open counts and the listed entries. */
-  raid?: ProjectOverviewRaid
-  /** Resolves localized labels. */
-  t: (key: MessageKey) => string
-}
-
-/**
- * Renders the open log counts, the most severe open risks and issues, and the recent decisions.
- *
- * @param props - Log summary and load state.
- * @returns Project log widget content.
- */
-function RaidContent({ error, isLoading, locale, onRetry, raid, t }: RaidContentProps) {
-  if (error === 'denied') return <StatusText>{t('projects.overview.error.raidDenied')}</StatusText>
-  if (error) {
-    return <StatusText isError onRetry={onRetry} t={t}>{t('projects.overview.error.raid')}</StatusText>
-  }
-  if (isLoading || !raid) return <StatusText>{t('projects.overview.loading')}</StatusText>
-
-  const counts: ReadonlyArray<readonly [MessageKey, number, string]> = [
-    ['projects.overview.raid.openRisks', raid.openRiskCount, 'risks'],
-    ['projects.overview.raid.openIssues', raid.openIssueCount, 'issues'],
-    ['projects.overview.raid.pendingDecisions', raid.pendingDecisionCount, 'pending-decisions'],
-    ['projects.overview.raid.overdueReviews', raid.overdueReviewCount, 'overdue-reviews'],
-  ]
-
-  return (
-    <div className="grid gap-3">
-      <dl className="grid grid-cols-2 gap-x-4 gap-y-2 text-sm min-[600px]:grid-cols-4">
-        {counts.map(([labelKey, value, token]) => (
-          <div className="min-w-0" data-testid={`project-overview-raid-count-${token}`} key={token}>
-            <dt className="text-xs font-medium text-[var(--workbench-muted)]">{t(labelKey)}</dt>
-            <dd
-              className={`text-lg font-semibold tabular-nums ${
-                token === 'overdue-reviews' && value > 0 ? 'text-fg-red-700' : 'text-[var(--workbench-text)]'
-              }`}
-            >
-              {value}
-            </dd>
-          </div>
-        ))}
-      </dl>
-      <div className="grid gap-2">
-        <h4 className="text-xs font-semibold text-[var(--workbench-muted)]">{t('projects.overview.raid.attentionTitle')}</h4>
-        {raid.attention.length === 0
-          ? <StatusText>{t('projects.overview.raid.attentionEmpty')}</StatusText>
-          : (
-            <ul className="grid gap-2">
-              {raid.attention.map((item) => (
-                <RaidItemRow item={item} key={item.id} locale={locale} t={t} />
-              ))}
-            </ul>
-          )}
-        {raid.hiddenAttentionCount > 0 ? (
-          <StatusText>
-            {t('projects.overview.raid.attentionHidden').replace('{count}', String(raid.hiddenAttentionCount))}
-          </StatusText>
-        ) : null}
-      </div>
-      <div className="grid gap-2">
-        <h4 className="text-xs font-semibold text-[var(--workbench-muted)]">{t('projects.overview.raid.decisionsTitle')}</h4>
-        {raid.recentDecisions.length === 0
-          ? <StatusText>{t('projects.overview.raid.decisionsEmpty')}</StatusText>
-          : (
-            <ul className="grid gap-2">
-              {raid.recentDecisions.map((item) => (
-                <RaidItemRow item={item} key={item.id} locale={locale} t={t} />
-              ))}
-            </ul>
-          )}
-      </div>
-    </div>
-  )
-}
-
-/** Props for one listed log entry. */
-type RaidItemRowProps = {
-  /** Entry shown by the row. */
-  item: ProjectOverviewRaidItem
-  /** Locale used to format the decision date. */
-  locale: Locale
-  /** Resolves localized labels. */
-  t: (key: MessageKey) => string
-}
-
-/**
- * Renders one open risk or issue, or one decided change request.
- *
- * @param props - Entry and labels.
- * @returns A list item.
- */
-function RaidItemRow({ item, locale, t }: RaidItemRowProps) {
-  return (
-    <li
-      className="grid gap-1 rounded-md border border-[var(--workbench-border)] px-3 py-2"
-      data-testid={`project-overview-raid-${item.id}`}
-    >
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <span className="min-w-0 break-words text-sm font-semibold text-[var(--workbench-text)]">{item.title}</span>
-        {item.decidedAt === undefined ? (
-          <span className={`rounded-full border px-2 py-0.5 text-xs font-semibold ${severityClassNames[item.severity]}`}>
-            {t(`projects.raidLog.severity.${item.severity}`)}
-          </span>
-        ) : null}
-      </div>
-      {item.decidedAt !== undefined && item.response ? (
-        <p className="line-clamp-2 break-words text-xs font-medium text-[var(--workbench-text)]">{item.response}</p>
-      ) : null}
-      <p className="flex flex-wrap gap-x-3 text-xs font-medium text-[var(--workbench-muted)]">
-        <span>{t(raidKindMessageKeys[item.kind])}</span>
-        {item.decidedAt !== undefined ? (
-          <span>{t('projects.overview.raid.decidedAt').replace('{date}', formatOverviewDate(item.decidedAt, locale))}</span>
-        ) : item.reviewDueDate ? (
-          <span className={item.isReviewOverdue ? 'font-semibold text-fg-red-700' : undefined}>
-            {t('projects.raidLog.reviewDue').replace('{date}', item.reviewDueDate)}
-          </span>
-        ) : null}
-      </p>
-    </li>
-  )
-}
-
 /**
  * Formats an ISO timestamp as a calendar date in the viewer's time zone.
  *
@@ -995,147 +907,288 @@ function formatOverviewDate(value: string, locale: Locale) {
   return new Intl.DateTimeFormat(locale, { dateStyle: 'medium' }).format(date)
 }
 
-/** Props for the related Documents widget content. */
-type DocumentsContentProps = {
-  /** Listed Documents. */
-  documents?: ProjectOverviewDocuments
-  /** Why some Documents could not be shown. */
-  error?: ProjectOverviewDocumentsError
-  /** Whether the Documents are loading. */
-  isLoading: boolean
-  /** Reads the Documents again after a failure. */
-  onRetry?: () => void
-  /** Resolves localized labels. */
-  t: (key: MessageKey) => string
+/** A source of problems that could not be read, so its problems are unchecked. */
+type FailedProblemSource = {
+  /** Message that names what could not be checked. */
+  messageKey: MessageKey
+  /** Reads the source again. */
+  onRetry?: (() => void) | undefined
+}
+
+/** Label of each place a problem opens. */
+const problemTargetLabelKeys: Record<ProjectOverviewProblemTarget, MessageKey> = {
+  overview: 'projects.overview.problems.target.draft',
+  plan: 'projects.tabs.plan',
+  records: 'projects.tabs.records',
+  documents: 'projects.tabs.documents',
+  'weekly-report': 'projects.tabs.weeklyReport',
+  budget: 'projects.tabs.budget',
+  deliverables: 'projects.tabs.deliverables',
+  members: 'projects.tabs.members',
+  factory: 'projects.overview.problems.target.factory',
 }
 
 /**
- * Renders the Documents that link to the Project or sit in its scope.
+ * Says one problem in a few words.
  *
- * A failure of one source is shown beside the Documents read from the other source.
- *
- * @param props - Document list and load state.
- * @returns Related Documents widget content.
+ * @param problem - Problem to describe.
+ * @param t - Translator.
+ * @returns The phrase.
  */
-function DocumentsContent({ documents, error, isLoading, onRetry, t }: DocumentsContentProps) {
-  const errorText = error === 'denied'
-    ? <StatusText>{t('projects.overview.error.documentsDenied')}</StatusText>
-    : error
-      ? <StatusText isError onRetry={onRetry} t={t}>{t('projects.overview.error.documents')}</StatusText>
-      : null
-  if (!documents) {
-    return errorText ?? <StatusText>{t('projects.overview.loading')}</StatusText>
+function formatProblem(problem: ProjectOverviewProblem, t: (key: MessageKey) => string): string {
+  switch (problem.kind) {
+    case 'delay':
+      return t('projects.list.reason.delay').replace('{count}', String(problem.days))
+    case 'budget':
+      return t('projects.list.reason.budget').replace('{percent}', String(problem.percent))
+    case 'update':
+      return t(`projects.list.reason.update.${problem.state}`)
+    case 'overdue':
+      return t('projects.list.reason.overdue').replace('{count}', String(problem.count))
+    case 'blocked':
+      return t('projects.overview.problems.blocked').replace('{count}', String(problem.count))
+    case 'risk':
+      return t(`projects.overview.problems.risk.${problem.severity}`).replace('{count}', String(problem.count))
+    case 'decision':
+      return t('projects.overview.problems.decision').replace('{count}', String(problem.count))
+    case 'review':
+      return t('projects.overview.problems.review').replace('{count}', String(problem.count))
+    case 'agent':
+      return t('projects.overview.problems.agent')
+        .replace('{failed}', String(problem.failed))
+        .replace('{stalled}', String(problem.stalled))
   }
+}
 
+/** Props for one value of the state section. */
+type StateValueProps = {
+  /** Visible label. */
+  label: string
+  /** Formatted value. */
+  value: string
+  /** Whether the value crosses one of the list's thresholds. */
+  strong: boolean
+  /** Stable test identifier. */
+  testId: string
+  /** Qualification shown under the value, such as what the figure leaves out. */
+  note?: string
+}
+
+/**
+ * Renders one labeled value, strongly when it crosses a threshold.
+ *
+ * @param props - Label, value, and emphasis.
+ * @returns A description list entry.
+ */
+function StateValue({ label, note, strong, testId, value }: StateValueProps) {
   return (
-    <div className="grid gap-2">
-      {errorText}
-      {documents.items.length === 0 && !error && !isLoading
-        ? <StatusText>{t('projects.overview.documents.empty')}</StatusText>
-        : null}
-      {documents.items.length > 0 ? (
-        <ul className="grid gap-1.5">
-          {documents.items.map((document) => (
-            <li className="flex min-w-0 items-center justify-between gap-3 text-sm" key={document.id}>
-              <Link
-                className="min-w-0 truncate font-semibold text-[var(--workbench-text)] underline-offset-4 hover:underline focus-visible:underline"
-                to={createDocumentPath(document.id)}
-              >
-                {document.title}
-              </Link>
-              <span className="flex-none text-xs font-semibold text-[var(--workbench-muted)]">
-                {t(document.source === 'linked'
-                  ? 'projects.overview.documents.linked'
-                  : 'projects.overview.documents.inProject')}
-              </span>
-            </li>
-          ))}
-        </ul>
-      ) : null}
-      {isLoading ? <StatusText>{t('projects.overview.loading')}</StatusText> : null}
-      {documents.hiddenCount > 0 || documents.hasMore ? (
-        <StatusText>{t('projects.overview.documents.more')}</StatusText>
-      ) : null}
+    <div className="min-w-0" data-testid={testId}>
+      <dt className="text-xs font-medium text-[var(--workbench-muted)]">{label}</dt>
+      <dd className={`text-lg tabular-nums ${strong ? 'font-bold text-fg-red-700' : 'font-semibold text-[var(--workbench-text)]'}`}>
+        {value}
+      </dd>
+      {note ? <dd className="text-xs font-medium text-[var(--workbench-muted)]">{note}</dd> : null}
     </div>
   )
 }
 
-/** Props for the open action items widget content. */
-type ActionItemsContentProps = {
-  /** Open action items, absent while loading or after a failure. */
-  actionItems?: ProjectOverviewActionItems
-  /** Why the action items could not be shown. */
-  error?: ProjectOverviewDocumentsError
-  /** Whether the action items are loading. */
+/** Props for the current activity content. */
+type ActivityContentProps = {
+  /** In-progress Work Items. */
+  activity?: ProjectOverviewActivity | undefined
+  /** Why the Work Items are missing, when they failed. */
+  error?: ProjectOverviewWorkItemsError | undefined
+  /** Whether the Work Items are loading. */
   isLoading: boolean
-  /** Reads the action items again after a full or partial failure. */
-  onRetry?: () => void
+  /** Locale used to format dates. */
+  locale: Locale
+  /** Reads the Work Items again after a retryable failure. */
+  onRetry?: (() => void) | undefined
+  /** Project whose plan tab opens a Work Item. */
+  projectId: string
   /** Resolves localized labels. */
   t: (key: MessageKey) => string
+  /** Team that owns the Project. */
+  teamId: string
 }
 
 /**
- * Renders the unchecked checklist items of the Project's pages with their
- * owner, deadline, and the page they come from.
+ * Lists the Work Items being worked on now, each opening on the plan tab.
  *
- * @param props - Action items and load state.
- * @returns Open action items widget content.
+ * @param props - Activity and load state.
+ * @returns Activity content.
  */
-function ActionItemsContent({ actionItems, error, isLoading, onRetry, t }: ActionItemsContentProps) {
-  if (error === 'denied') {
-    return <StatusText>{t('projects.overview.error.documentsDenied')}</StatusText>
-  }
+function ActivityContent({ activity, error, isLoading, locale, onRetry, projectId, t, teamId }: ActivityContentProps) {
   if (error) {
-    return <StatusText isError onRetry={onRetry} t={t}>{t('projects.overview.error.actionItems')}</StatusText>
+    return (
+      <StatusText isError onRetry={error === 'load' ? onRetry : undefined} t={t}>
+        {t(error === 'limit' ? 'projects.overview.error.workItemsLimit' : 'projects.overview.error.workItems')}
+      </StatusText>
+    )
   }
-  if (!actionItems) {
-    return isLoading ? <StatusText>{t('projects.overview.loading')}</StatusText> : null
-  }
+  if (isLoading || !activity) return <StatusText>{t('projects.overview.loading')}</StatusText>
+  if (activity.items.length === 0) return <StatusText>{t('projects.overview.activity.empty')}</StatusText>
   return (
     <div className="grid gap-2">
-      {actionItems.items.length === 0
-        ? <StatusText>{t('projects.overview.actionItems.empty')}</StatusText>
-        : (
-            <ul className="grid gap-2">
-              {actionItems.items.map((item) => (
-                <li className="grid min-w-0 gap-0.5 text-sm" key={`${item.documentId}/${item.blockId}/${item.itemId}`}>
-                  <span className="min-w-0 break-words font-semibold text-[var(--workbench-text)]">{item.text}</span>
-                  <span className="flex min-w-0 flex-wrap gap-x-3 gap-y-0.5 text-xs font-medium text-[var(--workbench-muted)]">
-                    <span>
-                      {item.ownerLabel
-                        ? t('projects.overview.actionItems.owner').replace('{name}', item.ownerLabel)
-                        : t('projects.overview.actionItems.noOwner')}
-                    </span>
-                    {item.dueDate ? (
-                      <span className={item.overdue ? 'font-semibold text-[var(--workbench-danger)]' : undefined}>
-                        {t(item.overdue ? 'projects.overview.actionItems.dueOverdue' : 'projects.overview.actionItems.due')
-                          .replace('{date}', item.dueDate)}
-                      </span>
-                    ) : null}
-                    <Link
-                      className="min-w-0 truncate underline-offset-4 hover:underline focus-visible:underline"
-                      to={createDocumentPath(item.documentId)}
-                    >
-                      {item.documentTitle}
-                    </Link>
-                  </span>
-                </li>
-              ))}
-            </ul>
-          )}
-      {actionItems.hiddenCount > 0 ? (
-        <StatusText>
-          {t('projects.overview.actionItems.more').replace('{count}', String(actionItems.hiddenCount))}
-        </StatusText>
-      ) : null}
-      {actionItems.failedDocumentCount > 0 ? (
-        <StatusText isError onRetry={onRetry} t={t}>
-          {t('projects.overview.actionItems.partialFailure').replace('{count}', String(actionItems.failedDocumentCount))}
-        </StatusText>
-      ) : null}
-      {actionItems.hasUnscannedDocuments ? (
-        <StatusText>{t('projects.overview.actionItems.unscanned')}</StatusText>
+      <ul className="grid gap-1">
+        {activity.items.map((item) => (
+          <li key={item.id}>
+            <Link
+              className="flex min-h-11 flex-wrap items-center gap-x-3 gap-y-1 rounded-md px-2 py-1.5 text-sm hover:bg-[var(--workbench-surface-muted)]"
+              data-testid={`project-overview-activity-${item.id}`}
+              to={`${createProjectTabPath(projectId, teamId, 'plan')}&issueId=${encodeURIComponent(item.id)}`}
+            >
+              {item.key ? <span className="text-xs font-semibold text-[var(--workbench-muted)]">{item.key}</span> : null}
+              <span className="min-w-0 flex-1 break-words font-semibold text-[var(--workbench-text)]">{item.title}</span>
+              <span className="text-xs font-medium text-[var(--workbench-muted)]">
+                {[item.assigneeName, formatOverviewDate(item.updatedAt, locale)].filter(Boolean).join(' · ')}
+              </span>
+            </Link>
+          </li>
+        ))}
+      </ul>
+      {activity.hiddenCount > 0 ? (
+        <StatusText>{t('projects.overview.activity.hidden').replace('{count}', String(activity.hiddenCount))}</StatusText>
       ) : null}
     </div>
   )
 }
+
+/** Props for this week's drafted update. */
+type UpdateDraftContentProps = {
+  /** Composer settings, absent while the Planning snapshot is not ready. */
+  composer?: ProjectOverviewUpdateComposer | undefined
+  /** Phrases the draft is written in. */
+  draftPhrases: ProjectOverviewDraftPhrases
+  /** Whether a source of the draft is still loading. */
+  isLoading: boolean
+  /** Whether a source of the draft failed or is not readable, so the draft would assert unknown facts. */
+  isUnavailable: boolean
+  /** Whether a source that failed can be read again from the problems section. */
+  canRetry: boolean
+  /** Whether a source was read only in part, so the draft does not propose on track. */
+  isIncomplete: boolean
+  /** Team and Project the draft is for, so another Project starts a fresh composer. */
+  scopeKey: string
+  /** Problems collected for the overview. */
+  problems: readonly ProjectOverviewProblem[]
+  /** Project log summary. */
+  raid?: ProjectOverviewRaid | undefined
+  /** Phases, Milestones, and Releases. */
+  schedule?: ProjectOverviewSchedule | undefined
+  /** Resolves localized labels. */
+  t: (key: MessageKey) => string
+  /** Work Item counts. */
+  workItemSummary?: ProjectOverviewWorkItemSummary | undefined
+  /** Whether the last Work Item read failed, so the counts are from an earlier read. */
+  isWorkItemsStale: boolean
+}
+
+/**
+ * Shows this week's update drafted from the Project's records in the update composer, so a
+ * manager only checks it and publishes. The draft is written once its sources have loaded.
+ *
+ * @param props - Sources of the draft and the composer.
+ * @returns Draft content.
+ */
+function UpdateDraftContent({
+  canRetry,
+  composer,
+  draftPhrases,
+  isIncomplete,
+  isLoading,
+  isUnavailable,
+  problems,
+  raid,
+  schedule,
+  scopeKey,
+  t,
+  workItemSummary,
+  isWorkItemsStale,
+}: UpdateDraftContentProps) {
+  // The draft is written once, when every source is in. After that the composer stays, so a
+  // failed background read never throws away what the manager has edited.
+  const [hasStarted, setHasStarted] = useState(false)
+  const canStart = !isUnavailable && !isLoading && composer !== undefined
+  if (canStart && !hasStarted) setHasStarted(true)
+  // A published update is not offered again: the composer would keep the text and send it as a
+  // second update. The manager starts the next draft on purpose, which writes it afresh.
+  const [publishedCount, setPublishedCount] = useState(0)
+  const [isPublished, setIsPublished] = useState(false)
+  if (!composer || (!hasStarted && !canStart)) {
+    return isUnavailable
+      ? (
+          <StatusText isError>
+            {t(canRetry ? 'projects.overview.draft.unavailable' : 'projects.overview.draft.unavailableManual')}
+          </StatusText>
+        )
+      : <StatusText>{t('projects.overview.loading')}</StatusText>
+  }
+  const publish = composer.onPublish
+  const draft = draftProjectOverviewUpdate({
+    isIncomplete,
+    phrases: draftPhrases,
+    problems,
+    raid,
+    schedule: composer.draftSchedule ?? schedule,
+    workItems: workItemSummary,
+  })
+  return (
+    <div className="grid gap-3">
+      <p className="text-sm font-medium text-[var(--workbench-muted)]">
+        {t(composer.onPublish
+          ? 'projects.overview.draft.hint'
+          : composer.hasCadence === false
+            ? 'projects.overview.draft.noCadence'
+            : 'projects.overview.draft.readOnly')}
+      </p>
+      {composer.permissionError ? (
+        <StatusText isError onRetry={composer.permissionError.onRetry} t={t}>
+          {t('projects.overview.draft.permissionFailed')}
+        </StatusText>
+      ) : null}
+      {composer.errorMessage ? (
+        <p className="text-sm font-semibold text-fg-red-700" data-testid="project-overview-draft-error" role="alert">
+          {composer.errorMessage}
+        </p>
+      ) : null}
+      {isWorkItemsStale && !isPublished ? (
+        <StatusText isError>{t('projects.overview.draft.progressStale')}</StatusText>
+      ) : null}
+      {isPublished ? (
+        <div className="flex flex-wrap items-center gap-3" data-testid="project-overview-draft-published" role="status">
+          <span className="text-sm font-semibold text-[var(--workbench-text)]">
+            {t('projects.overview.draft.published')}
+          </span>
+          <button
+            className="workbench-button-secondary min-h-9 px-3"
+            onClick={() => {
+              // The next draft is written afresh, so its sources are checked again like the first one.
+              setHasStarted(false)
+              setIsPublished(false)
+            }}
+            type="button"
+          >
+            {t('projects.overview.draft.startNext')}
+          </button>
+        </div>
+      ) : (
+        <PlanningStatusUpdateComposer
+          key={`${scopeKey}/${publishedCount}`}
+          health={draft.health}
+          initialDraft={draft}
+          labels={composer.labels}
+          onPublish={publish ? async (update) => {
+            await publish(update)
+            setPublishedCount((count) => count + 1)
+            setIsPublished(true)
+          } : undefined}
+          progress={workItemSummary ? estimatePublishedProgressPercent(workItemSummary) : 0}
+          template={composer.template}
+          templateLoadState={composer.templateLoadState}
+        />
+      )}
+    </div>
+  )
+}
+
