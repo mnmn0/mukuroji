@@ -46,13 +46,57 @@ export const uncertainCreates = new Map<string, ChecklistWorkItemInput>()
  */
 const runningCreates = new Map<string, Promise<string>>()
 
+/**
+ * Counts sign-outs, so an attempt that settles after one does not touch the maps of the session
+ * that follows, even for the same account.
+ */
+let sessionGeneration = 0
+
 onSessionDraftsDiscarded(() => {
+  sessionGeneration += 1
   unlinkedWorkItems.clear()
   runningCreates.clear()
   createRunners.clear()
   retainedCreates.clear()
   uncertainCreates.clear()
 })
+
+/**
+ * Returns the current sign-in session, to be passed back when an attempt that began in it
+ * remembers or forgets its unlinked Work Item.
+ *
+ * @returns The session's generation.
+ */
+export function currentChecklistWorkItemSession() {
+  return sessionGeneration
+}
+
+/**
+ * Remembers a Work Item created for an element but not linked to it yet, unless the attempt
+ * began before a sign-out.
+ *
+ * @param key - The element's key from {@link unlinkedKey}.
+ * @param workItemId - Created Work Item.
+ * @param session - Session the attempt began in, from {@link currentChecklistWorkItemSession}.
+ * @returns Whether it was remembered.
+ */
+export function rememberUnlinkedWorkItem(key: string, workItemId: string, session: number) {
+  if (session !== sessionGeneration) return false
+  unlinkedWorkItems.set(key, workItemId)
+  return true
+}
+
+/**
+ * Forgets the unlinked Work Item of an element once it is linked, unless the attempt began
+ * before a sign-out.
+ *
+ * @param key - The element's key from {@link unlinkedKey}.
+ * @param session - Session the attempt began in, from {@link currentChecklistWorkItemSession}.
+ * @returns Whether one was forgotten.
+ */
+export function forgetUnlinkedWorkItem(key: string, session: number) {
+  return session === sessionGeneration && unlinkedWorkItems.delete(key)
+}
 
 /**
  * Names the signed-in account a token belongs to.

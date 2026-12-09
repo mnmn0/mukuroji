@@ -132,13 +132,19 @@ import {
 } from './queries/useChecklistAssigneeOptions'
 import {
   createKeepingUncertainInput,
+  currentChecklistWorkItemSession,
+  forgetUnlinkedWorkItem,
   joinOrStartChecklistWorkItemCreate,
+  rememberUnlinkedWorkItem,
   sharedChecklistWorkItemCreateOptions,
   uncertainCreates,
   unlinkedKey,
   unlinkedWorkItems,
 } from './mutations/checklistWorkItemCreateState'
-import { ActionItemWorkItemError } from './mutations/useActionItemWorkItemCreation'
+import {
+  ActionItemWorkItemError,
+  type ActionItemWorkItemFailure,
+} from './mutations/useActionItemWorkItemCreation'
 import { useChecklistWorkItemCreation } from './mutations/useChecklistWorkItemCreation'
 import type {
   BuiltInDocumentTemplateKey,
@@ -160,6 +166,7 @@ import {
   createDocumentWorkItemRelation,
   createDocumentWorkItemSourceKey,
   findDocumentWorkItemId,
+  hasDocumentWorkItemSource,
   type ChecklistWorkItemInput,
   type DocumentWorkItemSource,
 } from './model/checklistWorkItems'
@@ -1647,7 +1654,22 @@ export function DocumentPage() {
           ? checklistWorkItemCreation.createWorkItem
           : undefined,
         readDocument: accessToken
-          ? (documentId) => getDocument(accessToken, documentId)
+          ? async (readId) => {
+              const latest = await getDocument(accessToken, readId)
+              // The read may show a save whose response was lost, such as
+              // a link, so the open Document takes it unless it already has
+              // a later revision.
+              if (readId === documentId) {
+                await mutateSelectedDocument(
+                  (current) =>
+                    current && current.revision > latest.revision
+                      ? current
+                      : latest,
+                  { revalidate: false },
+                )
+              }
+              return latest
+            }
           : undefined,
         importMarkdown: markdownImport.importMarkdown,
         importMarkdownFolder: markdownImport.importMarkdownFolder,
@@ -1960,6 +1982,7 @@ export function DocumentScreen({
       throw new Error(t('documents.checklistWorkItem.error'))
     }
     const messageKeys = documentWorkItemMessageKeys[target.kind]
+    const session = currentChecklistWorkItemSession()
     const flushedRevision = await requireSavedDraft()
     const key = createDocumentWorkItemSourceKey(target)
     const sharedKey = accessToken ? unlinkedKey(accessToken, target) : undefined
@@ -1993,6 +2016,14 @@ export function DocumentScreen({
         if (findDocumentWorkItemId(latest.relations, target)) {
           throw new ActionItemWorkItemError('already-linked')
         }
+        // Without edit access, or once the element is gone, the link would be
+        // refused, so no Work Item is made for it.
+        if (!latest.capabilities.canEdit) {
+          throw new ActionItemWorkItemError('read-only')
+        }
+        if (!hasDocumentWorkItemSource(latest, target)) {
+          throw new ActionItemWorkItemError('item-gone')
+        }
         return createKeepingUncertainInput(accessToken, target, input, (sent) =>
           createWorkItem(target, sent))
       }).catch((error: unknown) => {
@@ -2000,12 +2031,10 @@ export function DocumentScreen({
         // This create's checks, and a create joined from the documents tab,
         // fail with that tab's failure kinds.
         if (!(error instanceof ActionItemWorkItemError)) throw error
-        throw new Error(t(error.failure === 'already-linked'
-          ? messageKeys.alreadyLinked
-          : 'documents.checklistWorkItem.error'))
+        throw new Error(t(documentWorkItemFailureMessageKey(error.failure, messageKeys)))
       }))
     // Remembered until linked, so a failed link here or on the documents tab only links it later.
-    if (sharedKey) unlinkedWorkItems.set(sharedKey, workItemId)
+    if (sharedKey) rememberUnlinkedWorkItem(sharedKey, workItemId, session)
     try {
       await actions.applyOperations(
         selectedDocument.id,
@@ -2042,7 +2071,7 @@ export function DocumentScreen({
         throw new Error(t(messageKeys.linkError))
       }
     }
-    if (sharedKey) unlinkedWorkItems.delete(sharedKey)
+    if (sharedKey) forgetUnlinkedWorkItem(sharedKey, session)
     setUnlinkedChecklistWorkItems((current) =>
       Object.fromEntries(
         Object.entries(current).filter(([entryKey]) => entryKey !== key),
@@ -2761,16 +2790,37 @@ type ChecklistWorkItemTarget = DocumentWorkItemSource & {
  */
 const documentWorkItemMessageKeys: Readonly<Record<
   DocumentWorkItemSource['kind'],
-  Readonly<Record<'alreadyLinked' | 'linkError', MessageKey>>
+  Readonly<Record<'alreadyLinked' | 'itemGone' | 'linkError' | 'readOnly', MessageKey>>
 >> = {
   'checklist-item': {
     alreadyLinked: 'documents.checklistWorkItem.alreadyLinked',
+    itemGone: 'documents.checklistWorkItem.itemGone',
     linkError: 'documents.checklistWorkItem.linkError',
+    readOnly: 'documents.checklistWorkItem.readOnly',
   },
   'whiteboard-note': {
     alreadyLinked: 'documents.noteWorkItem.alreadyLinked',
+    itemGone: 'documents.noteWorkItem.itemGone',
     linkError: 'documents.noteWorkItem.linkError',
+    readOnly: 'documents.noteWorkItem.readOnly',
   },
+}
+
+/**
+ * Picks the message for a failed Work Item create from a Document element.
+ *
+ * @param failure - Why the create, or the documents tab's create it joined, stopped.
+ * @param messageKeys - Messages of the element's kind.
+ * @returns Message key to show in the dialog.
+ */
+function documentWorkItemFailureMessageKey(
+  failure: ActionItemWorkItemFailure,
+  messageKeys: (typeof documentWorkItemMessageKeys)[DocumentWorkItemSource['kind']],
+): MessageKey {
+  if (failure === 'already-linked') return messageKeys.alreadyLinked
+  if (failure === 'item-gone') return messageKeys.itemGone
+  if (failure === 'read-only') return messageKeys.readOnly
+  return 'documents.checklistWorkItem.error'
 }
 
 /**

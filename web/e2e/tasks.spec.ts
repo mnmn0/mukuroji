@@ -5423,11 +5423,18 @@ test.describe('authenticated task page', () => {
       })
     })
     const linkedWorkItemIds: (string | undefined)[] = []
-    // The editor always sends its link once its create settles, so a link request after the read
-    // is released shows the editor has finished creating.
-    let linkRequestsAfterRelease = 0
+    // The editor always sends its link once its create settles, so its link request shows it has
+    // finished creating. Its requests carry the client ID it announces its presence with.
+    const editorClientIds = new Set<string>()
+    page.on('request', (request) => {
+      if (request.method() !== 'PUT' || !/\/api\/documents\/refero-weekly\/presence$/.test(request.url())) return
+      const body: { clientId?: unknown } = request.postDataJSON()
+      if (typeof body.clientId === 'string') editorClientIds.add(body.clientId)
+    })
+    let editorLinkRequests = 0
     await page.route(/.*\/api\/documents\/refero-weekly\/operations$/, async (route) => {
-      if (readReleasedFlag) linkRequestsAfterRelease += 1
+      const sent: ApplyDocumentOperationsInput = route.request().postDataJSON()
+      if (readReleasedFlag && editorClientIds.has(sent.clientId)) editorLinkRequests += 1
       const input: ApplyDocumentOperationsInput = route.request().postDataJSON()
       const operation = input.operations[0]
       if (operation?.type !== 'upsert-relation' || input.baseRevision !== storedNotes.revision) {
@@ -5474,9 +5481,112 @@ test.describe('authenticated task page', () => {
 
     await expect.poll(() => linkedWorkItemIds).toEqual(['team/core-team/issue/web-item-1'])
     await expect(dialog).toHaveCount(0)
-    await expect.poll(() => linkRequestsAfterRelease).toBeGreaterThanOrEqual(1)
+    expect(editorClientIds.size).toBeGreaterThan(0)
+    await expect.poll(() => editorLinkRequests).toBeGreaterThanOrEqual(1)
     expect(keys).toHaveLength(1)
     expect(linkedWorkItemIds).toHaveLength(1)
+  })
+
+  for (const change of [
+    {
+      label: '宿題が消えていた',
+      message: 'この項目はドキュメントから消えていたため',
+      apply: (notes: typeof documentRecordFixture) => ({
+        ...notes,
+        blocks: notes.blocks.map((block) => block.type === 'checklist' ? { ...block, items: [] } : block),
+      }),
+    },
+    {
+      label: '編集できなくなっていた',
+      message: 'このドキュメントはもう編集できないため',
+      apply: (notes: typeof documentRecordFixture) => ({
+        ...notes,
+        capabilities: { ...notes.capabilities, canEdit: false },
+      }),
+    },
+  ]) {
+    test(`Issue #871: エディターで作成前に${change.label}ときは、Work Item を作らずに知らせる`, async ({ page }) => {
+      const meetingNotes = {
+        ...documentRecordFixture,
+        id: 'refero-weekly',
+        title: 'Refero 定例',
+        scope: { type: 'project', projectId: 'refero' },
+        capabilities: editableDocumentCapabilities,
+        updatedAt: '2026-06-09T00:00:00.000Z',
+      }
+      let storedNotes = meetingNotes
+      await routeNotesForEditor(page, () => storedNotes)
+      const keys: (string | null)[] = []
+      await page.route(/.*\/api\/teams\/core-team\/issues$/, async (route) => {
+        if (route.request().method() !== 'POST') {
+          await route.fallback()
+          return
+        }
+        keys.push(await route.request().headerValue('idempotency-key'))
+        await route.fulfill({ status: 201, json: { issue: createStoredTeamIssue({ id: 'web-item-1', title: 'item', priority: 'medium' }) } })
+      })
+
+      await page.goto('/documents/refero-weekly')
+      await page.getByRole('button', { name: 'Work Item にする' }).nth(1).click()
+      const dialog = page.getByRole('dialog')
+      // Changed elsewhere after the dialog opened.
+      storedNotes = change.apply(meetingNotes)
+      await dialog.getByRole('button', { name: '作成', exact: true }).click()
+      await expect(dialog.getByRole('alert')).toContainText(change.message)
+      expect(keys).toHaveLength(0)
+    })
+  }
+
+  test('Issue #871: エディターでリンクの応答が届かなくても、保存済みのリンクを確かめたらすぐ表示する', async ({ page }) => {
+    const meetingNotes = {
+      ...documentRecordFixture,
+      id: 'refero-weekly',
+      title: 'Refero 定例',
+      scope: { type: 'project', projectId: 'refero' },
+      capabilities: editableDocumentCapabilities,
+      updatedAt: '2026-06-09T00:00:00.000Z',
+    }
+    let storedNotes = meetingNotes
+    await routeNotesForEditor(page, () => storedNotes)
+    // After the lost link response, the editor's own refresh of the notes fails once.
+    let failNextReads = 0
+    await page.route(/.*\/api\/documents\/refero-weekly$/, async (route) => {
+      if (failNextReads > 0) {
+        failNextReads -= 1
+        await route.fulfill({ status: 503, json: { code: 'Unavailable' } })
+        return
+      }
+      await route.fallback()
+    })
+    await page.route(/.*\/api\/teams\/core-team\/issues$/, async (route) => {
+      if (route.request().method() !== 'POST') {
+        await route.fallback()
+        return
+      }
+      await route.fulfill({ status: 201, json: { issue: createStoredTeamIssue({ id: 'web-item-1', title: 'item', priority: 'medium' }) } })
+    })
+    await page.route(/.*\/api\/documents\/refero-weekly\/operations$/, async (route) => {
+      const input: ApplyDocumentOperationsInput = route.request().postDataJSON()
+      const operation = input.operations[0]
+      if (operation?.type !== 'upsert-relation') {
+        await route.fallback()
+        return
+      }
+      // Saved, but the response is lost.
+      storedNotes = { ...storedNotes, revision: storedNotes.revision + 1, relations: [...storedNotes.relations, operation.relation] }
+      failNextReads = 1
+      await route.fulfill({ status: 503, json: { code: 'Unavailable' } })
+    })
+
+    await page.goto('/documents/refero-weekly')
+    const createButtons = page.getByRole('button', { name: 'Work Item にする' })
+    await expect(createButtons.nth(1)).toBeVisible()
+    const before = await createButtons.count()
+    await createButtons.nth(1).click()
+    const dialog = page.getByRole('dialog')
+    await dialog.getByRole('button', { name: '作成', exact: true }).click()
+    await expect(dialog).toHaveCount(0)
+    await expect(createButtons).toHaveCount(before - 1, { timeout: 1000 })
   })
 
   test('Issue #871: エディターで作成前の確認に失敗すると、Work Item を作らずに知らせる', async ({ page }) => {
@@ -5516,6 +5626,35 @@ test.describe('authenticated task page', () => {
     await expect(dialog.getByRole('alert')).toBeVisible()
     expect(failNextRead).toBe(false)
     expect(keys).toHaveLength(0)
+  })
+
+  test('Issue #871: 本文で選んだ文は一度だけ決定のフォームに入り、選び直さずに開き直すとタイトルから始まる', async ({ page }) => {
+    const meetingNotes = {
+      ...documentRecordFixture,
+      id: 'refero-weekly',
+      title: 'Refero 定例',
+      scope: { type: 'project', projectId: 'refero' },
+      capabilities: editableDocumentCapabilities,
+      updatedAt: '2026-06-09T00:00:00.000Z',
+    }
+    await routeNotesForEditor(page, () => meetingNotes)
+
+    await page.goto('/documents/refero-weekly')
+    const field = page.getByTestId('document-editor').locator('textarea').first()
+    await field.selectText()
+    const selected = await field.evaluate((element) => {
+      if (!(element instanceof HTMLTextAreaElement)) return ''
+      return element.value.slice(element.selectionStart, element.selectionEnd).split('\n')[0]?.trim() ?? ''
+    })
+    expect(selected).not.toBe('')
+    await page.getByTestId('record-decision-open').click()
+    const dialog = page.getByRole('dialog')
+    await expect(dialog.getByLabel('決定の要約')).toHaveValue(selected)
+    await dialog.getByRole('button', { name: 'キャンセル' }).click()
+    await expect(dialog).toHaveCount(0)
+
+    await page.getByTestId('record-decision-open').click()
+    await expect(dialog.getByLabel('決定の要約')).toHaveValue('Refero 定例')
   })
 
   test('Issue #871: エディターで結果の分からない作成は、入力を固定して同じ内容で送り直す', async ({ page }) => {
@@ -5585,7 +5724,8 @@ test.describe('authenticated task page', () => {
     await expect.poll(() => linkedWorkItemIds).toEqual(['team/core-team/issue/web-item-1'])
     await expect(dialog).toHaveCount(0)
     expect(keys).toHaveLength(2)
-    expect(new Set(keys)).toEqual(new Set([keys[0]]))
+    expect(keys[0]).toEqual(expect.stringMatching(/\S/))
+    expect(keys[1]).toBe(keys[0])
     expect(new Set(bodies)).toEqual(new Set([bodies[0]]))
   })
 

@@ -1,10 +1,10 @@
-import type { DocumentBlock } from '@mukuroji/contracts'
 import { useState } from 'react'
 import { applyDocumentOperations, getDocument } from '../api'
 import {
   createDocumentWorkItemRelation,
   createDocumentWorkItemSourceKey,
   findDocumentWorkItemId,
+  hasDocumentWorkItemSource,
   type ChecklistItemSource,
   type ChecklistWorkItemInput,
 } from '../model/checklistWorkItems'
@@ -13,7 +13,10 @@ import { createMutationRequestRunner } from '../../shared/api/mutationHeaders'
 import { DocumentsApiError } from '../api/errors'
 import {
   createKeepingUncertainInput,
+  currentChecklistWorkItemSession,
+  forgetUnlinkedWorkItem,
   joinOrStartChecklistWorkItemCreate,
+  rememberUnlinkedWorkItem,
   sharedChecklistWorkItemCreateOptions,
   uncertainCreates,
   unlinkedKey,
@@ -39,18 +42,6 @@ export class ActionItemWorkItemError extends Error {
     this.name = 'ActionItemWorkItemError'
     this.failure = failure
   }
-}
-
-/**
- * Tells whether a Document still has the checklist item an action item was read from.
- *
- * @param blocks - Blocks of the Document as read now.
- * @param source - Checklist item.
- * @returns Whether the block and its item exist.
- */
-function hasChecklistItem(blocks: readonly DocumentBlock[], source: ChecklistItemSource) {
-  return blocks.some((block) =>
-    block.id === source.blockId && block.type === 'checklist' && block.items.some((item) => item.id === source.itemId))
 }
 
 /** Options of {@link useActionItemWorkItemCreation}. */
@@ -85,23 +76,25 @@ export function useActionItemWorkItemCreation({ accessToken, clientId }: UseActi
   const [, setUnlinkedVersion] = useState(0)
 
   /**
-   * Remembers a Work Item created for an item but not linked to it yet.
+   * Remembers a Work Item created for an item but not linked to it yet, unless the attempt began
+   * before a sign-out.
    *
    * @param key - Checklist item key.
    * @param workItemId - Created Work Item.
+   * @param session - Session the attempt began in.
    */
-  const rememberUnlinked = (key: string, workItemId: string) => {
-    unlinkedWorkItems.set(key, workItemId)
-    setUnlinkedVersion((version) => version + 1)
+  const rememberUnlinked = (key: string, workItemId: string, session: number) => {
+    if (rememberUnlinkedWorkItem(key, workItemId, session)) setUnlinkedVersion((version) => version + 1)
   }
 
   /**
-   * Forgets the unlinked Work Item of an item.
+   * Forgets the unlinked Work Item of an item, unless the attempt began before a sign-out.
    *
    * @param key - Checklist item key.
+   * @param session - Session the attempt began in.
    */
-  const forgetUnlinked = (key: string) => {
-    if (unlinkedWorkItems.delete(key)) setUnlinkedVersion((version) => version + 1)
+  const forgetUnlinked = (key: string, session: number) => {
+    if (forgetUnlinkedWorkItem(key, session)) setUnlinkedVersion((version) => version + 1)
   }
 
   /**
@@ -120,6 +113,7 @@ export function useActionItemWorkItemCreation({ accessToken, clientId }: UseActi
     source: ChecklistItemSource,
     input: ChecklistWorkItemInput,
   ): Promise<string> => {
+    const session = currentChecklistWorkItemSession()
     const current = await getDocument(token, source.documentId).catch(() => {
       throw new ActionItemWorkItemError('create')
     })
@@ -127,7 +121,7 @@ export function useActionItemWorkItemCreation({ accessToken, clientId }: UseActi
     // Without edit access the link would be refused, so no Work Item is made for it.
     if (!current.capabilities.canEdit) throw new ActionItemWorkItemError('read-only')
     // A link to a checklist item that is gone is refused, so no Work Item is made for it.
-    if ((current.kind !== 'page' && current.kind !== 'template') || !hasChecklistItem(current.blocks, source)) throw new ActionItemWorkItemError('item-gone')
+    if (!hasDocumentWorkItemSource(current, source)) throw new ActionItemWorkItemError('item-gone')
     // The input is kept before sending, so a dialog opened again while the create is unanswered
     // shows it locked and sends it again rather than a changed one. The open dialog is not
     // rerendered for it, so it does not call its own pending create a retry.
@@ -136,7 +130,7 @@ export function useActionItemWorkItemCreation({ accessToken, clientId }: UseActi
         setUnlinkedVersion((version) => version + 1)
         throw new ActionItemWorkItemError('create')
       })
-    rememberUnlinked(key, workItemId)
+    rememberUnlinked(key, workItemId, session)
     return workItemId
   }
 
@@ -150,6 +144,7 @@ export function useActionItemWorkItemCreation({ accessToken, clientId }: UseActi
    */
   const createFromActionItem = async (source: ChecklistItemSource, input: ChecklistWorkItemInput): Promise<string> => {
     if (!accessToken) throw new ActionItemWorkItemError('create')
+    const session = currentChecklistWorkItemSession()
     const key = unlinkedKey(accessToken, source)
     let workItemId = unlinkedWorkItems.get(key)
     if (!workItemId) {
@@ -162,12 +157,12 @@ export function useActionItemWorkItemCreation({ accessToken, clientId }: UseActi
       const latest = await getDocument(accessToken, source.documentId)
       const existing = findDocumentWorkItemId(latest.relations, source)
       if (existing && existing !== linkedWorkItemId) {
-        forgetUnlinked(key)
+        forgetUnlinked(key, session)
         throw new ActionItemWorkItemError('already-linked')
       }
       // The item may have been removed since the Work Item was made; the Work Item is kept for
       // the next attempt rather than linked to an item that no longer shows it.
-      if (!existing && ((latest.kind !== 'page' && latest.kind !== 'template') || !hasChecklistItem(latest.blocks, source))) {
+      if (!existing && !hasDocumentWorkItemSource(latest, source)) {
         throw new ActionItemWorkItemError('item-gone')
       }
       if (!existing) {
@@ -201,7 +196,7 @@ export function useActionItemWorkItemCreation({ accessToken, clientId }: UseActi
       )
       if (saved !== linkedWorkItemId) throw new ActionItemWorkItemError('link')
     }
-    forgetUnlinked(key)
+    forgetUnlinked(key, session)
     return linkedWorkItemId
   }
 

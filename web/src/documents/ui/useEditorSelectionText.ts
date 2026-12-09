@@ -29,7 +29,8 @@ function readEditorSelection(): string | undefined {
  * use it after focus has moved to that action's button.
  *
  * @param documentId - Open Document; the selection is forgotten when it changes.
- * @returns A function that returns the remembered selection, trimmed, or undefined when none.
+ * @returns A function that takes the remembered selection, trimmed, or undefined when none. It is
+ *   taken once, so an action used again without a new selection does not reuse the old text.
  */
 export function useEditorSelectionText(documentId: string | undefined) {
   const selected = useRef('')
@@ -47,5 +48,9 @@ export function useEditorSelectionText(documentId: string | undefined) {
       for (const event of events) document.removeEventListener(event, update, true)
     }
   }, [documentId])
-  return () => selected.current.trim() || undefined
+  return () => {
+    const text = selected.current.trim()
+    selected.current = ''
+    return text || undefined
+  }
 }
