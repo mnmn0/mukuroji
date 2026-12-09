@@ -45,6 +45,8 @@ export type MyWeekProjectQuestionsProps = {
   blockedTeamNames: readonly string[]
   /** Teams whose answers are too many or, with their questions, too large to submit together. */
   oversizedTeamNames: readonly string[]
+  /** Teams whose answers wait for their week to start in the Workspace. */
+  notStartedTeamNames: readonly string[]
   /** Whether some Team's questions are still being read. */
   isLoading: boolean
   /** Whether the inputs are turned off, such as while the week is being submitted. */
@@ -77,6 +79,7 @@ export function MyWeekProjectQuestions({
   failedTeamNames,
   groups,
   isLoading,
+  notStartedTeamNames,
   onChange,
   onRetry,
   oversizedTeamNames,
@@ -133,6 +136,11 @@ export function MyWeekProjectQuestions({
         )
       }))}
       {isLoading ? <p className="text-app-meta text-[var(--workbench-muted)]" role="status">{t('timeTracking.myTime.questions.loading')}</p> : null}
+      {notStartedTeamNames.length > 0 ? (
+        <p className="text-app-meta text-[var(--workbench-muted)]" role="status">
+          {interpolate(t('timeTracking.myTime.questions.notStarted'), { teams: joinNames(t, notStartedTeamNames) })}
+        </p>
+      ) : null}
       {oversizedTeamNames.length > 0 ? (
         <p className="text-app-meta text-[var(--workbench-warning)]" role="status">
           {interpolate(t('timeTracking.myTime.questions.tooLarge'), { teams: joinNames(t, oversizedTeamNames) })}

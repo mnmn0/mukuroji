@@ -740,6 +740,7 @@ function renderMyTime(overrides: Partial<MyTimeViewProps> = {}) {
         hasFactsError={false}
         hasLookupError={false}
         hasTimeError={false}
+        hasWeekStarted
         history={{ isOpen: false, onToggle: () => undefined, failedTeamNames: [], hasError: false, onRetry: () => undefined, onOpenWeek: () => undefined }}
         indirectTargets={{}}
         isCurrentWeek
@@ -948,9 +949,33 @@ describe('planMyWeekSubmission with Project questions', () => {
 
   test('holds a Team report until its required questions are answered, while time still goes', () => {
     const plan = planMyWeekSubmission(fixtureWeek('draft'), notes, revisions, { reads: billingQuestions, drafts: {} })
-    expect(plan.answerProblems).toEqual([{ teamId: 'dev-team', projectId: 'billing', message: '"risk" must be answered.' }])
+    expect(plan.answerProblems).toEqual([{ kind: 'answer', teamId: 'dev-team', projectId: 'billing', message: '"risk" must be answered.' }])
     expect(plan.reports.map((report) => report.teamId)).toEqual(['core-team'])
     expect(plan.entries).toHaveLength(14)
+  })
+
+  test('holds answers to a week that has not started in the Workspace, but not a report without answers', () => {
+    const drafts = { [answerDraftKey('dev-team', 'billing', 2)]: { risk: 'low' } }
+    const plan = planMyWeekSubmission(fixtureWeek('draft'), notes, revisions, { reads: billingQuestions, drafts, hasWeekStarted: false })
+    expect(plan.answerProblems).toEqual([{ kind: 'not-started', teamId: 'dev-team', message: 'Project questions can be answered once their week has started.' }])
+    expect(plan.reports.map((report) => report.teamId)).toEqual(['core-team'])
+    const html = renderToStaticMarkup(
+      <MyWeekProjectQuestions
+        blockedTeamNames={[]}
+        disabled={false}
+        drafts={drafts}
+        failedTeamNames={[]}
+        groups={[{ teamId: 'dev-team', teamName: '開発チーム', forms: [billingForm], stored: [], submissionCount: 0 }]}
+        isLoading={false}
+        notStartedTeamNames={['開発チーム']}
+        onChange={() => undefined}
+        onRetry={() => undefined}
+        oversizedTeamNames={[]}
+        projectNames={{}}
+        t={en}
+      />,
+    )
+    expect(html).toContain('Answers for 開発チーム can be submitted once this week starts.')
   })
 
   test('holds a Team report that answers more Projects than one report may', () => {
@@ -960,7 +985,7 @@ describe('planMyWeekSubmission with Project questions', () => {
       reads: { ...billingQuestions, 'dev-team': { status: 'loaded', forms } },
       drafts,
     })
-    expect(plan.answerProblems).toEqual([{ teamId: 'dev-team', message: `At most ${WEEKLY_REPORT_MAX_PROJECT_ANSWERS} Projects may be answered in one report.` }])
+    expect(plan.answerProblems).toEqual([{ kind: 'too-large', teamId: 'dev-team', message: `At most ${WEEKLY_REPORT_MAX_PROJECT_ANSWERS} Projects may be answered in one report.` }])
     expect(plan.reports.map((report) => report.teamId)).toEqual(['core-team'])
   })
 
@@ -978,7 +1003,7 @@ describe('planMyWeekSubmission with Project questions', () => {
       drafts: { [answerDraftKey('dev-team', 'billing', 2)]: Object.fromEntries(fieldIds.map((fieldId) => [fieldId, longNotes])) },
     })
     expect(plan.answerProblems).toHaveLength(1)
-    expect(plan.answerProblems[0]?.projectId).toBeUndefined()
+    expect(plan.answerProblems[0]?.kind).toBe('too-large')
     expect(plan.reports.map((report) => report.teamId)).toEqual(['core-team'])
     const html = renderToStaticMarkup(
       <MyWeekProjectQuestions
@@ -988,6 +1013,7 @@ describe('planMyWeekSubmission with Project questions', () => {
         failedTeamNames={[]}
         groups={[{ teamId: 'dev-team', teamName: '開発チーム', forms: [notesForm], stored: [], submissionCount: 0 }]}
         isLoading={false}
+        notStartedTeamNames={[]}
         onChange={() => undefined}
         onRetry={() => undefined}
         oversizedTeamNames={['開発チーム']}

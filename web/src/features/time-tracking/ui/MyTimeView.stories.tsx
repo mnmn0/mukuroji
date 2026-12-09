@@ -63,6 +63,7 @@ const meta = {
     days,
     answerDrafts: {},
     onAnswerDraftChange: fn(),
+    hasWeekStarted: true,
     isCurrentWeek: true,
     today,
     week: draftWeek,

@@ -39,9 +39,15 @@ export type MyWeekSubmissionPlan = {
   unconfirmedCandidates: number | undefined
   /** Projects whose answers are missing or do not fit their questions; their Team's report waits. */
   answerProblems: Array<{
+    /**
+     * What holds the report: `answer` for one Project's answers to give or fix, `too-large` for
+     * the Team's answers together being more than one report holds, and `not-started` for answers
+     * to a week that has not started in the Workspace yet.
+     */
+    kind: 'answer' | 'too-large' | 'not-started'
     /** Team of the Project. */
     teamId: string
-    /** Project whose answers need fixing; absent when the Team's answers together are too many or too large. */
+    /** Project whose answers need fixing; set only for the `answer` kind. */
     projectId?: string
     /** Problem, from the shared contract check. */
     message: string
@@ -54,6 +60,11 @@ export type MyWeekQuestionsInput = {
   reads: MyWeekQuestionReads | undefined
   /** Answers as typed. */
   drafts: MyWeekAnswerDrafts
+  /**
+   * Whether the week has started in the Workspace's time zone. The server takes answers only once
+   * their week's questions can no longer change; absent counts as started.
+   */
+  hasWeekStarted?: boolean
 }
 
 /** Outcome of submitting a weekly report to one Team. */
@@ -155,21 +166,26 @@ export function planMyWeekSubmission(
       for (const form of read.forms) {
         const check = checkMyWeekAnswers(team.teamId, form, questions.drafts, stored.submission?.projectAnswers, stored.submissionCount)
         if (!check.ok) {
-          plan.answerProblems.push({ teamId: team.teamId, projectId: form.projectId, message: check.message })
+          plan.answerProblems.push({ kind: 'answer', teamId: team.teamId, projectId: form.projectId, message: check.message })
           ready = false
         } else if (check.input) {
           projectAnswers.push(check.input)
         }
       }
       if (!ready) continue
+      // The server takes answers only once their week has started in the Workspace.
+      if (projectAnswers.length > 0 && questions.hasWeekStarted === false) {
+        plan.answerProblems.push({ kind: 'not-started', teamId: team.teamId, message: 'Project questions can be answered once their week has started.' })
+        continue
+      }
       // The server refuses a report that answers too many Projects at once.
       if (projectAnswers.length > WEEKLY_REPORT_MAX_PROJECT_ANSWERS) {
-        plan.answerProblems.push({ teamId: team.teamId, message: `At most ${WEEKLY_REPORT_MAX_PROJECT_ANSWERS} Projects may be answered in one report.` })
+        plan.answerProblems.push({ kind: 'too-large', teamId: team.teamId, message: `At most ${WEEKLY_REPORT_MAX_PROJECT_ANSWERS} Projects may be answered in one report.` })
         continue
       }
       // The server stores the questions with the answers and refuses a report whose whole is too large.
       if (measureStoredProjectAnswers(read.forms, projectAnswers) > WEEKLY_REPORT_MAX_PROJECT_ANSWERS_BYTES) {
-        plan.answerProblems.push({ teamId: team.teamId, message: `The answers with their questions may take at most ${WEEKLY_REPORT_MAX_PROJECT_ANSWERS_BYTES} bytes.` })
+        plan.answerProblems.push({ kind: 'too-large', teamId: team.teamId, message: `The answers with their questions may take at most ${WEEKLY_REPORT_MAX_PROJECT_ANSWERS_BYTES} bytes.` })
         continue
       }
       request = { ...base, projectAnswers }

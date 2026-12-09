@@ -72,6 +72,8 @@ export type MyTimeContainerProps = {
    * @returns Same-origin path.
    */
   createManageHref: (teamId: string) => string
+  /** Whether the week has started in the Workspace's time zone, so its answers can be submitted. */
+  hasWeekStarted: boolean
   /** Answers typed for the week's Project questions, kept by the page across weeks (ADR 0140). */
   answerDrafts: MyWeekAnswerDrafts
   /**
@@ -98,6 +100,7 @@ export function MyTimeContainer({
   backHref,
   createManageHref,
   hasCategories,
+  hasWeekStarted,
   isCurrentWeek,
   locale,
   memberKey,
@@ -202,6 +205,7 @@ export function MyTimeContainer({
       hasFactsError={Boolean(workItems.error || otherWorkItems.error)}
       hasLookupError={Boolean(capabilities.error ?? otherWorkItems.error ?? rejectionReasons.error ?? choiceWorkItems.error)}
       hasTimeError={Boolean(timesheet.error)}
+      hasWeekStarted={hasWeekStarted}
       history={{
         isOpen: isHistoryOpen,
         onToggle: () => setHistoryOpen((open) => !open),

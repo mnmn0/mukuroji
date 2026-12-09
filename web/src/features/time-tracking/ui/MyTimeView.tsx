@@ -101,6 +101,8 @@ export type MyTimeViewProps = {
   projectNames: Readonly<Record<string, Readonly<Record<string, string>>>>
   /** Questions the member's Projects ask this week, per Team; undefined while they load. */
   questionReads: MyWeekQuestionReads | undefined
+  /** Whether the week has started in the Workspace's time zone, so its answers can be submitted. */
+  hasWeekStarted: boolean
   /** Answers typed this week, kept by the page so they survive moving between weeks (ADR 0140). */
   answerDrafts: MyWeekAnswerDrafts
   /**
@@ -385,6 +387,7 @@ export function MyTimeView({
   hasFactsError,
   hasLookupError,
   hasTimeError,
+  hasWeekStarted,
   history,
   indirectTargets,
   isCurrentWeek,
@@ -412,7 +415,7 @@ export function MyTimeView({
   // When a submit button that carries the notes was last pressed, in epoch milliseconds.
   const submitPressedAt = useRef(0)
   const plan = week && editor
-    ? planMyWeekSubmission(week, editor.notes, editor.base.revisions, { reads: questionReads, drafts: answerDrafts })
+    ? planMyWeekSubmission(week, editor.notes, editor.base.revisions, { reads: questionReads, drafts: answerDrafts, hasWeekStarted })
     : undefined
   // Without the member's Work Items or a fresh read of their time the report would be wrong, so
   // only time goes.
@@ -460,10 +463,13 @@ export function MyTimeView({
     .filter((team) => questionReads?.[team.teamId]?.status === 'failed')
     .map((team) => team.name)
   const blockedTeamNames = recordableTeams
-    .filter((team) => plan?.answerProblems.some((problem) => problem.teamId === team.teamId && problem.projectId !== undefined))
+    .filter((team) => plan?.answerProblems.some((problem) => problem.teamId === team.teamId && problem.kind === 'answer'))
     .map((team) => team.name)
   const oversizedTeamNames = recordableTeams
-    .filter((team) => plan?.answerProblems.some((problem) => problem.teamId === team.teamId && problem.projectId === undefined))
+    .filter((team) => plan?.answerProblems.some((problem) => problem.teamId === team.teamId && problem.kind === 'too-large'))
+    .map((team) => team.name)
+  const notStartedTeamNames = recordableTeams
+    .filter((team) => plan?.answerProblems.some((problem) => problem.teamId === team.teamId && problem.kind === 'not-started'))
     .map((team) => team.name)
   const managedTeams = (week?.teams ?? []).filter((team) => team.canManageTeam)
   // What each Team received, as stored, so the member can see it after Work Items change.
@@ -634,6 +640,7 @@ export function MyTimeView({
                       failedTeamNames={failedQuestionTeamNames}
                       groups={questionGroups}
                       isLoading={isLoadingQuestions}
+                      notStartedTeamNames={notStartedTeamNames}
                       onChange={(teamId, projectId, formVersion, submissionCount, inputs) =>
                         onAnswerDraftChange(answerDraftKey(teamId, projectId, formVersion, submissionCount), inputs)}
                       onRetry={onRetry}

@@ -2,6 +2,7 @@ import {
   DEFAULT_WORKSPACE_TIME_ENTRY_CATEGORY_SETTINGS,
   isWeeklyReportDate,
   isWorkspaceWeekStartDay,
+  toWorkspaceLocalDate,
   type WorkspaceWeekStartDay,
 } from '@mukuroji/contracts'
 import { useEffect, useMemo, useState } from 'react'
@@ -106,6 +107,7 @@ export function MyTimePage() {
               backHref={workspaceNavPaths.home}
               createManageHref={(teamId) => createTeamTimeTrackingPath(teamId, 'team-weekly-reports', weekStart)}
               hasCategories={categories.settings !== undefined}
+              hasWeekStarted={weekStart <= toWorkspaceLocalDate(Date.now(), calendarSettings.settings.timeZone)}
               isCurrentWeek={isCurrentWeek}
               key={weekStart}
               locale={workspace.locale}
