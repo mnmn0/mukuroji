@@ -54,8 +54,10 @@ import {
   AGENT_RUN_AUDIT_SEQUENCE_WITH_WORK_ITEM,
   commitProgressFencedClose,
   createAgentRunAuditPut,
+  explainProjectAgentRuntimePolicyChange,
   isAgentRunFenceConflict,
   mapInOrderWithConcurrency,
+  prepareProjectAgentRuntimePolicyFence,
   retryProgressFencedClose,
   withVisibleProjectBriefs,
 } from '../shared/agent-run-access'
@@ -527,6 +529,11 @@ export function createCanonicalPublicAgentRunService(): PublicAgentRunService {
                   { reason: 'not_ready', pointer: '/acceptanceCriteria' },
                 )
               }
+              // Every transport decides a start here, so the Project's runtime policy is applied once
+              // for the Web, the Public API, and MCP alike (ADR 0137).
+              const runtimePolicy = await prepareProjectAgentRuntimePolicyFence(
+                principal.directoryId, teamId, current.assignedProjectId, input.runtime,
+              )
               // A run that started on a server whose clock was ahead must still sort before this one, so the
               // history and the latest-run record agree on which run came last. The Work Item revision check
               // fails this start if another run starts meanwhile.
@@ -560,6 +567,8 @@ export function createCanonicalPublicAgentRunService(): PublicAgentRunService {
                   ...store.createStartItems(run),
                   // The lease length is fixed for the run, so settings saved meanwhile must not be missed.
                   ...store.createSettingsRevisionChecks(principal.directoryId, teamId, settings),
+                  // The Project's runtime allowlist as it was read must still hold at the commit.
+                  ...runtimePolicy.conditionChecks,
                   ...(auditPut ? [auditPut] : []),
                 ],
                 createReceipt: (workItem) => ({ status: 201, body: { run: toAgentRun(run, now), workItem } }),
@@ -578,6 +587,10 @@ export function createCanonicalPublicAgentRunService(): PublicAgentRunService {
                   if (haveAgentSettingsChanged(latestSettings, settings)) {
                     return new AgentRunError('conflict', 'Agent settings changed during the request. Retry the start.')
                   }
+                  const policyChange = await explainProjectAgentRuntimePolicyChange(
+                    principal.directoryId, teamId, runtimePolicy, input.runtime,
+                  )
+                  if (policyChange) return policyChange
                   return new AgentRunError('conflict', 'The Agent Run claim changed during the request. Reload the task and retry.')
                 },
               }
@@ -884,6 +897,10 @@ export function createCanonicalPublicAgentRunService(): PublicAgentRunService {
       // A Team that stopped accepting runs reports that first, even when take over is also disabled.
       requireAcceptingNewRuns(settings)
       if (!settings.allowTakeoverAfterLeaseExpiry) throw createAgentRunTakeoverDisabledError()
+      // A take over starts a run of the caller's runtime, so the Project's allowlist applies (ADR 0137).
+      const runtimePolicy = await prepareProjectAgentRuntimePolicyFence(
+        principal.directoryId, teamId, detail.issue.assignedProjectId, input.runtime,
+      )
       if (detail.issue.statusCategory !== 'started') {
         throw new AgentRunError('conflict', 'Only a run on a started Work Item can be taken over. Ask a person to release it.', {
           reason: 'invalid_transition',
@@ -946,6 +963,8 @@ export function createCanonicalPublicAgentRunService(): PublicAgentRunService {
           // The take over was authorized against this assignment and these settings.
           createWorkItemRevisionConditionCheck(getTeamIssuesTableName(), principal.directoryId, teamId, workItemId, detail.issue.revision),
           ...store.createSettingsRevisionChecks(principal.directoryId, teamId, settings),
+          // The Project's runtime allowlist as it was read must still hold at the commit.
+          ...runtimePolicy.conditionChecks,
           // The caller's membership and Team and Project access must not have changed since authorization.
           ...createAuthorizationSnapshotConditionChecks(authorizationSnapshot),
           ...(supersededAudit ? [supersededAudit] : []),
@@ -975,6 +994,10 @@ export function createCanonicalPublicAgentRunService(): PublicAgentRunService {
         if (haveAgentSettingsChanged(latestSettings, settings)) {
           throw new AgentRunError('conflict', 'Agent settings changed during the request. Retry the take over.')
         }
+        const policyChange = await explainProjectAgentRuntimePolicyChange(
+          principal.directoryId, teamId, runtimePolicy, input.runtime,
+        )
+        if (policyChange) throw policyChange
         if (await hasAuthorizationChanged(current, authorizationSnapshot)) throw createWorkItemAuthorizationChangedError()
         throw error
       }
@@ -1006,6 +1029,10 @@ export function createCanonicalPublicAgentRunService(): PublicAgentRunService {
       const settings = await store.getSettings(principal.directoryId, teamId)
       requireAcceptingNewRuns(settings)
       requireResumable(principal, detail.issue, input.expectedRevision, settings.resumableStatusIds)
+      // A resume starts a run of the caller's runtime, so the Project's allowlist applies (ADR 0137).
+      const runtimePolicy = await prepareProjectAgentRuntimePolicyFence(
+        principal.directoryId, teamId, detail.issue.assignedProjectId, input.runtime,
+      )
       // A run that finished just after its claim was read has released the claim, so that is not a conflict.
       const holder = await readClaimedRun(principal, teamId, workItemId)
       if (holder) throw createAgentRunConflictError(describeHoldingRun(holder, new Date()), '/instanceId')
@@ -1077,6 +1104,8 @@ export function createCanonicalPublicAgentRunService(): PublicAgentRunService {
           // The resume was authorized against this status, assignment, and these settings.
           createWorkItemRevisionConditionCheck(getTeamIssuesTableName(), principal.directoryId, teamId, workItemId, detail.issue.revision),
           ...store.createSettingsRevisionChecks(principal.directoryId, teamId, settings),
+          // The Project's runtime allowlist as it was read must still hold at the commit.
+          ...runtimePolicy.conditionChecks,
           // The caller's membership and Team and Project access must not have changed since authorization.
           ...createAuthorizationSnapshotConditionChecks(authorizationSnapshot),
           ...(auditPut ? [auditPut] : []),
@@ -1103,6 +1132,10 @@ export function createCanonicalPublicAgentRunService(): PublicAgentRunService {
         if (haveAgentSettingsChanged(latestSettings, settings)) {
           throw new AgentRunError('conflict', 'Agent settings changed during the request. Retry the resume.')
         }
+        const policyChange = await explainProjectAgentRuntimePolicyChange(
+          principal.directoryId, teamId, runtimePolicy, input.runtime,
+        )
+        if (policyChange) throw policyChange
         if (await store.getLatestRunId(principal.directoryId, teamId, workItemId) !== latestRunId) {
           throw new AgentRunError('conflict', 'Another run started on the Work Item during the request. Reload the task and retry.')
         }
@@ -1129,14 +1162,22 @@ export function createCanonicalPublicAgentRunService(): PublicAgentRunService {
       }
     },
 
-    /** Reads the Ready statuses and briefs for a Team the caller can see, keeping only visible Project briefs. */
+    /** Reads the Ready statuses, briefs, and Project runtime policies for a Team the caller can see. */
     async getContext(credential, teamId) {
       const principal = await resolveReader(credential, teamId)
       const permission = await requireTeamPermission(principal, teamId, 'viewer')
-      const settings = withVisibleProjectBriefs(
-        principal, permission, await workItemDependencies.agentRuns.getSettings(principal.directoryId, teamId),
-      )
+      const [resolved, policies] = await Promise.all([
+        workItemDependencies.agentRuns.getSettings(principal.directoryId, teamId),
+        workItemDependencies.agentRuns.listProjectAgentPolicies(principal.directoryId, teamId),
+      ])
+      const settings = withVisibleProjectBriefs(principal, permission, resolved)
       const brief = resolveTeamAgentBrief(settings)
+      // Like the Project briefs, only Projects the caller can view are named. A Project that allows
+      // every runtime is left out, so the map stays the list of Projects that narrow their runtimes.
+      const projectAllowedRuntimes = Object.fromEntries(policies
+        .filter((policy) => policy.allowedRuntimes.length > 0 &&
+          canAccessAssignedProject(principal, permission, policy.projectId, 'viewer'))
+        .map((policy) => [policy.projectId, policy.allowedRuntimes]))
       return {
         schemaVersion: settings.schemaVersion,
         teamId: settings.teamId,
@@ -1149,6 +1190,7 @@ export function createCanonicalPublicAgentRunService(): PublicAgentRunService {
         // A Team without a brief of its own passes the Workspace default brief to its agents.
         ...(brief === undefined ? {} : { brief }),
         projectBriefs: settings.projectBriefs,
+        projectAllowedRuntimes,
       }
     },
   }

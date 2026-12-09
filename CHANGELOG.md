@@ -24,6 +24,15 @@ Mukuroji が配布する coding agent MCP（`mcp.mjs`）と、MCP が使う serv
 
 ### Added
 
+- `get_configuration` の `agentSettings` に `projectAllowedRuntimes`（Project ID ごとに、その Project の manager が許したランタイム。
+  載っていない Project はどのランタイムでも許します）を追加しました。許されないランタイムで `start_task`・`resume_task`・`take_over_task` を
+  呼ぶと `runtime_not_allowed` で失敗します（#872、ADR 0137）。
+- `get_next_task` は、Project が自分のランタイムを許していないタスクを開始・再開の候補から外し、`skipped` に
+  `runtime_not_allowed` として返します（#872、ADR 0137）。
+- server API: `GET /api/v1/agent-context` の response に `projectAllowedRuntimes`（caller が見られる Project のうち、
+  ランタイムを絞っている Project だけ）を追加しました。`POST /api/v1/work-items/{workItemId}/agent-runs`・
+  `.../agent-runs/resume`・`.../agent-runs/{runId}/take-over` は、Project が許さないランタイムを `403 forbidden` の
+  `errors[].code` `runtime_not_allowed` で拒みます（#872、ADR 0137）。
 - Workspace profile に `search_sources`（質問の答えになりそうな Work Item・コメント・Document・取り込んだ Slack の発言と GitHub の
   pull request・issue・review・CI の結果を、読めるものだけ抜粋と link つきで返す。質問に Work Item key があればその Work Item と、
   key に触れた Slack の発言と GitHub の item が先に来る。AI は呼ばない。検索が読み取りや件数の上限で止まったときは
