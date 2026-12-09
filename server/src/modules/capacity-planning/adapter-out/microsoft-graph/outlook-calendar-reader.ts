@@ -255,8 +255,8 @@ export class MicrosoftGraphOutlookCalendarReader implements CalendarTimeOffSourc
       $top: '100',
     })
     // Graph also takes a UPN in the path, but one user's UPN can be another user's mail, so the
-    // member's address is matched to exactly one user before any calendar is read.
-    const userId = await this.findUserIdByAddress(token, email, window.deadline)
+    // calendar is read only for the one user whose mail address is the member's.
+    const userId = await this.findUserIdByMail(token, email, window.deadline)
     let url: string | undefined = `${GRAPH_ORIGIN}/v1.0/users/${encodeURIComponent(userId)}/calendarView?${query.toString()}`
     const entries: StoredCalendarTimeOffEntry[] = []
     for (let page = 0; url && page < MAX_PAGES; page += 1) {
@@ -289,41 +289,20 @@ export class MicrosoftGraphOutlookCalendarReader implements CalendarTimeOffSourc
   }
 
   /**
-   * Finds the one Microsoft Entra user whose mail or user principal name is the member's address.
+   * Finds the one Microsoft Entra user whose mail address is the member's address.
    *
    * @param token - App token.
    * @param email - Member's Workspace address.
    * @param deadline - Epoch milliseconds by which the read must finish, if any.
    * @returns The user's object id.
    * @throws OutlookReadError `needs-reauth` when the app may not list users, `failed` when no user or
-   * more than one user has that address, or the lookup fails.
+   * more than one user has that mail address, or the lookup fails.
    */
-  private async findUserIdByAddress(token: string, email: string, deadline: number | undefined): Promise<string> {
-    // Each property is matched with its own plain `eq` filter, which Graph supports without advanced queries.
-    const ids = new Set([
-      ...await this.findUserIdsWhere(token, 'mail', email, deadline),
-      ...await this.findUserIdsWhere(token, 'userPrincipalName', email, deadline),
-    ])
-    // Two users match when one's UPN is another's mail; neither is then read.
-    const [id] = ids
-    if (ids.size !== 1 || !id) throw new OutlookReadError('failed', 'No single Microsoft Entra user has the member\'s address.')
-    return id
-  }
-
-  /**
-   * Lists the ids of the users whose given property equals the address, at most two.
-   *
-   * @param token - App token.
-   * @param property - User property to match.
-   * @param address - Address to match.
-   * @param deadline - Epoch milliseconds by which the read must finish, if any.
-   * @returns The matching user ids.
-   * @throws OutlookReadError `needs-reauth` when the app may not list users, `failed` when the lookup
-   * fails, returns a malformed user, or has more than one page.
-   */
-  private async findUserIdsWhere(token: string, property: 'mail' | 'userPrincipalName', address: string, deadline: number | undefined): Promise<string[]> {
+  private async findUserIdByMail(token: string, email: string, deadline: number | undefined): Promise<string> {
+    // Only `mail` is matched: a user principal name is a sign-in name, not proof that the address is that
+    // user's mailbox, and every Exchange Online mailbox has its primary address in `mail`.
     // OData string literals escape a single quote by doubling it.
-    const query = new URLSearchParams({ $filter: `${property} eq '${address.replaceAll("'", "''")}'`, $select: 'id', $top: '2' })
+    const query = new URLSearchParams({ $filter: `mail eq '${email.replaceAll("'", "''")}'`, $select: 'id', $top: '2' })
     const response = await this.request(deadline, `${GRAPH_ORIGIN}/v1.0/users?${query.toString()}`, {
       method: 'GET',
       headers: { authorization: `Bearer ${token}` },
@@ -332,12 +311,12 @@ export class MicrosoftGraphOutlookCalendarReader implements CalendarTimeOffSourc
     if (!response.ok) throw new OutlookReadError('failed', `Microsoft Graph user lookup failed with ${response.status}.`)
     const body: unknown = await response.json().catch(() => undefined)
     if (!isRecord(body) || !Array.isArray(body.value)) throw new OutlookReadError('failed', 'Microsoft Graph returned a malformed user list.')
+    const [user, ...others] = body.value
     // A next page means more users may share the address, so it is not a single match either.
-    if (body['@odata.nextLink'] !== undefined) throw new OutlookReadError('failed', 'More than one Microsoft Entra user has the member\'s address.')
-    return body.value.map((user) => {
-      if (!isRecord(user) || typeof user.id !== 'string' || !user.id) throw new OutlookReadError('failed', 'Microsoft Graph returned a user without an id.')
-      return user.id
-    })
+    if (body['@odata.nextLink'] !== undefined || others.length > 0 || !isRecord(user) || typeof user.id !== 'string' || !user.id) {
+      throw new OutlookReadError('failed', 'No single Microsoft Entra user has the member\'s mail address.')
+    }
+    return user.id
   }
 
   /**
