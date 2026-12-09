@@ -159,3 +159,4 @@
 | [0135](0135-calendar-time-off-replaces-approval.md) | 休暇は申請・承認をやめ、メンバーのカレンダーから読み取ってメンバー単位に持つ | 提案 |
 | [0137](0137-project-agent-runtime-policy.md) | 任せてよい agent runtime を Project ごとに決め、Agent Run の開始・再開・引き継ぎの transaction で policy の revision を固定する | 提案 |
 | [0140](0140-weekly-report-project-answers.md) | 週報の提出版に Project の質問への回答を持たせ、その Project のマネージャーと Team の管理者だけに見せる | 提案 |
+| [0141](0141-optional-modules-in-nested-stacks.md) | 任意 module を module ごとの NestedStack に置き、秘密値と root の参照は root に残す | 提案 |
