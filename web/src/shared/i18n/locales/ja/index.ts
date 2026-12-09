@@ -23,6 +23,7 @@ import { codingAgentMessages } from './coding-agent'
 import { codingAgentGuideMessages } from './coding-agent-guide'
 import { agentConnectionMessages } from './agent-connection'
 import { calendarFeedsMessages } from './calendar-feeds'
+import { calendarTimeOffMessages } from './calendar-time-off'
 import { slackIngestMessages } from './slack-ingest'
 import { githubReviewsMessages } from './github-reviews'
 import { planMessages } from './plan'
@@ -68,6 +69,7 @@ export const jaMessages = {
   ...codingAgentGuideMessages,
   ...agentConnectionMessages,
   ...calendarFeedsMessages,
+  ...calendarTimeOffMessages,
   ...slackIngestMessages,
   ...githubReviewsMessages,
   ...planMessages,

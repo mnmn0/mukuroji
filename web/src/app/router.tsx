@@ -1,5 +1,5 @@
 import type { ComponentType } from 'react'
-import { CONNECTOR_OAUTH_CALLBACK_APP_PATH } from '@mukuroji/contracts'
+import { CONNECTOR_OAUTH_CALLBACK_APP_PATH, GOOGLE_CALENDAR_TIME_OFF_CALLBACK_APP_PATH } from '@mukuroji/contracts'
 import { Navigate, createBrowserRouter, type LazyRouteFunction, type RouteObject } from 'react-router'
 import { LoginPage } from '../pages/auth/LoginPage'
 import { LogoutPage } from '../pages/auth/LogoutPage'
@@ -108,6 +108,10 @@ export const appRoutes: RouteObject[] = [
                   {
                     path: CONNECTOR_OAUTH_CALLBACK_APP_PATH,
                     lazy: lazyPage(async () => (await import('../pages/workspace/ConnectorOAuthCallbackPage')).ConnectorOAuthCallbackPage),
+                  },
+                  {
+                    path: GOOGLE_CALENDAR_TIME_OFF_CALLBACK_APP_PATH,
+                    lazy: lazyPage(async () => (await import('../pages/workspace/GoogleCalendarCallbackPage')).GoogleCalendarCallbackPage),
                   },
                   {
                     path: '/settings/security',
