@@ -125,7 +125,6 @@ export function MyWeekProjectQuestions({
                 disabled={disabled}
                 field={field}
                 hasProblem={problems[field.fieldId] === 'invalid'}
-                idPrefix={`${id}-${group.teamId}-${form.projectId}`}
                 key={field.fieldId}
                 onChange={(value) => onChange(group.teamId, form.projectId, form.version, group.submissionCount, { ...inputs, [field.fieldId]: value })}
                 t={t}
@@ -167,8 +166,6 @@ type QuestionInputProps = {
   hasProblem: boolean
   /** Whether the input is turned off. */
   disabled: boolean
-  /** Prefix of the element IDs, unique to the Project. */
-  idPrefix: string
   /**
    * Replaces the answer.
    *
@@ -183,8 +180,9 @@ type QuestionInputProps = {
  * @param props - Question, answer, and change handler.
  * @returns Labelled input.
  */
-function QuestionInput({ disabled, field, hasProblem, idPrefix, onChange, t, value }: QuestionInputProps) {
-  const inputId = `${idPrefix}-${field.fieldId}`
+function QuestionInput({ disabled, field, hasProblem, onChange, t, value }: QuestionInputProps) {
+  // Question IDs are free text, so one may end in another's suffix; the DOM IDs come from React.
+  const inputId = useId()
   const labelId = `${inputId}-label`
   const errorId = `${inputId}-error`
   const text = typeof value === 'string' ? value : ''
