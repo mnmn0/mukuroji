@@ -1,0 +1,71 @@
+import {
+  PROJECT_PRECEDENT_MAX_LINK_READS,
+  PROJECT_PRECEDENT_MAX_UPDATES,
+  PROJECT_PRECEDENT_SCHEMA_VERSION,
+  type ProjectPrecedentResponse,
+} from '@mukuroji/contracts'
+import { buildProjectProcedure } from './build-project-procedure'
+import type { ProjectPrecedentReader } from './ports/project-precedent-reader'
+
+/** Identifies the Project a procedure is read for. */
+export type ProjectPrecedentTarget = {
+  /** Team that owns the Project. */
+  teamId: string
+  /** Project ID. */
+  projectId: string
+}
+
+/**
+ * Rebuilds a past Project's procedure from the records the caller can see (#865, ADR 0136).
+ *
+ * The caller is authorized first; a Team the caller cannot read and a Project the caller may not
+ * see fail before any record is read. The procedure is marked incomplete when the Work Items, the
+ * links, or the status updates were over their read limits.
+ *
+ * @param reader - Reads bound to the caller and the Project.
+ * @param target - Team and Project.
+ * @returns The procedure.
+ */
+export async function readProjectPrecedent(
+  reader: ProjectPrecedentReader,
+  target: ProjectPrecedentTarget,
+): Promise<ProjectPrecedentResponse> {
+  const project = await reader.requireProject()
+  const [charter, retrospective, decisions, stumbles, updates, workItems, members] = await Promise.all([
+    reader.readCharter(),
+    reader.readRetrospective(),
+    reader.listDecisions(),
+    reader.listStumbles(),
+    reader.readUpdates(PROJECT_PRECEDENT_MAX_UPDATES),
+    reader.readWorkItems(),
+    reader.readMembers(),
+  ])
+  const linkedWorkItems = workItems.value.slice(0, PROJECT_PRECEDENT_MAX_LINK_READS)
+  const links = await reader.readLinks(linkedWorkItems)
+  const procedure = buildProjectProcedure({
+    teamId: target.teamId,
+    projectId: target.projectId,
+    workItems: workItems.value,
+    decisions: decisions.filter((decision) => !decision.withdrawn),
+    stumbles,
+    updates: updates.value,
+    links,
+    members,
+  })
+  const { purpose, tags } = charter.charter
+  const incomplete = workItems.incomplete || updates.incomplete || workItems.value.length > linkedWorkItems.length
+  return {
+    schemaVersion: PROJECT_PRECEDENT_SCHEMA_VERSION,
+    teamId: target.teamId,
+    projectId: target.projectId,
+    name: project.name,
+    tags: [...tags],
+    ...(purpose ? { purpose } : {}),
+    closed: project.lifecycleState === 'closed',
+    retrospective: retrospective?.status === 'confirmed' ? 'confirmed' : 'unconfirmed',
+    ...(retrospective?.summary ? { summary: retrospective.summary } : {}),
+    lessons: (retrospective?.lessons ?? []).map((lesson) => ({ kind: lesson.kind, text: lesson.text })),
+    ...procedure,
+    ...(incomplete ? { incomplete: true as const } : {}),
+  }
+}
