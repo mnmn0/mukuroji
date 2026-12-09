@@ -5,8 +5,10 @@ import type { PrecedentWorkItemSource } from '../rank-precedents'
 export type PrecedentProjectEntry = {
   /** Project ID. */
   id: string
-  /** Project name. */
+  /** Project name, as shown in the results. */
   name: string
+  /** The Project's names in the other languages, which a question may use too. */
+  otherNames?: readonly string[]
   /** Lifecycle state in the directory listing, which may be stale. */
   lifecycleState?: string
 }
@@ -34,7 +36,7 @@ export type PrecedentWorkItemRead = {
  */
 export interface PrecedentSearchReader {
   /**
-   * Lists the Workspace's Teams and their Projects.
+   * Lists the Workspace's Teams and their Projects, with each Project's names in every language.
    *
    * @returns Teams in directory order.
    */
