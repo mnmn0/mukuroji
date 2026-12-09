@@ -1,4 +1,4 @@
-import { useMemo } from 'react'
+import { useMemo, useState } from 'react'
 import { useLocation, useSearchParams } from 'react-router'
 import { ASK_QUESTION_PARAM } from '../../features/ai-assistance/model/askPath'
 import { AskWorkspaceContainer } from '../../features/ai-assistance/ui/AskWorkspaceContainer'
@@ -20,11 +20,15 @@ export function AskPage() {
   const t = useMemo(() => createTranslator(workspace.locale), [workspace.locale])
   const location = useLocation()
   const [searchParams, setSearchParams] = useSearchParams()
+  // The question being edited, tied to the navigation it was typed in, so a new address starts over.
+  const [draft, setDraft] = useState<{ locationKey: string, value: string }>()
   const question = searchParams.get(ASK_QUESTION_PARAM)?.trim() ?? ''
+  // The tabs carry what is in the question box, sent or not (#865).
+  const tabQuestion = draft?.locationKey === location.key ? draft.value.trim() : question
   return (
     <WorkspaceRouteContent>
       <div className="grid gap-5 px-[clamp(20px,3vw,34px)] py-5">
-        <SearchModeTabs active="status" t={t} {...(question ? { question } : {})} />
+        <SearchModeTabs active="status" t={t} {...(tabQuestion ? { question: tabQuestion } : {})} />
         <AskWorkspaceContainer
           accessToken={workspace.canLoadWorkspaceData ? workspace.accessToken : undefined}
           answerEnabled={workspace.isAiAssistanceTaskEnabled?.('ask') ?? false}
@@ -33,6 +37,7 @@ export function AskPage() {
           key={location.key}
           locale={workspace.locale}
           onAsk={(next) => setSearchParams({ [ASK_QUESTION_PARAM]: next })}
+          onDraftChange={(value) => setDraft({ locationKey: location.key, value })}
           onAuthenticatedApiError={(error) => {
             const action = workspace.resolveSessionErrors([error])
             if (action) workspace.onSessionErrorAction(action)

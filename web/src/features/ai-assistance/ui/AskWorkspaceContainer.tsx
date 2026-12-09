@@ -22,6 +22,8 @@ export type AskWorkspaceContainerProps = {
   question?: string
   /** Puts a newly submitted question in the address, which looks it up. */
   onAsk: (question: string) => void
+  /** Reports each edit of the question, so the search tabs can carry an unsent question. */
+  onDraftChange?: (draft: string) => void
 }
 
 /**
@@ -40,6 +42,7 @@ export function AskWorkspaceContainer({
   locale,
   onAsk,
   onAuthenticatedApiError,
+  onDraftChange,
   question,
 }: AskWorkspaceContainerProps) {
   const t = useMemo(() => createTranslator(locale), [locale])
@@ -93,6 +96,7 @@ export function AskWorkspaceContainer({
       onFeedback={ai.sendFeedback}
       onQuestionChange={(next) => {
         setDraft(next)
+        onDraftChange?.(next)
         if (ai.generation || ai.isGenerating) ai.reset()
       }}
       onSearch={() => {

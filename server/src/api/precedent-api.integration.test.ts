@@ -184,7 +184,7 @@ function grantEnterpriseRoles(projectPermissions: EnterprisePermissionId[]) {
 
 test('shows an Enterprise reader only the closed Projects granted projects.read', async () => {
   await withTestEnvironment(enterpriseEnvironment, async () => {
-    configureFakeProjectClients(true, {
+    const calls = configureFakeProjectClients(true, {
       workspaceRole: 'member',
       projectAccesses: [],
       teamProjects,
@@ -203,7 +203,10 @@ test('shows an Enterprise reader only the closed Projects granted projects.read'
       return await response.json() as PrecedentSearchResponse
     }
     grantEnterpriseRoles(['projects.read'])
+    calls.issueReads.length = 0
     const withoutWorkItems = await searchAsEnterprise()
+    // No Project's Work Items may be read, so the Team's Work Items are not read at all.
+    expect(calls.issueReads).toEqual([])
     expect(withoutWorkItems.precedents.map((precedent) => precedent.projectId)).toEqual(['refero'])
     // Without work-items.read the Work Items were not compared, which is not the same as none.
     expect(withoutWorkItems.precedents[0]?.records.workItemCount).toBeUndefined()
