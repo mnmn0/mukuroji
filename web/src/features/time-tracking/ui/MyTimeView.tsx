@@ -429,13 +429,19 @@ export function MyTimeView({
     : isResubmit ? 'timeTracking.myTime.resubmit' : 'timeTracking.myTime.submit')
   // Until the questions are read, an answer the Team does not hold yet cannot be ruled out.
   const isReportSubmitted = week !== undefined && plan !== undefined && questionReads !== undefined && isMyWeekReportSubmitted(week, plan)
-  // A Team whose report could not be read still waits for it, so the week is not done.
-  const hasReportToSubmit = (plan?.reports.length ?? 0) > 0 || (plan?.unreadTeamIds.length ?? 0) > 0
+  const recordableTeams = (week?.teams ?? []).filter((team) => team.canRecordTime)
+  // A report waits for its Team's questions, so they hold the week open until read.
+  const isLoadingQuestions = recordableTeams.some((team) => questionReads?.[team.teamId] === undefined)
+  // A Team whose report could not be read, or whose answers wait to be given or fixed, still
+  // waits for it, so the week is not done.
+  const hasReportToSubmit = (plan?.reports.length ?? 0) > 0 ||
+    (plan?.unreadTeamIds.length ?? 0) > 0 ||
+    (plan?.answerProblems.length ?? 0) > 0 ||
+    isLoadingQuestions
   // A Team whose questions failed is named by the questions, not as a report that failed.
   const unreadTeamNames = (week?.teams ?? [])
     .filter((team) => plan?.unreadTeamIds.includes(team.teamId) && team.report?.status === 'failed')
     .map((team) => team.name)
-  const recordableTeams = (week?.teams ?? []).filter((team) => team.canRecordTime)
   const questionGroups: MyWeekQuestionGroup[] = recordableTeams.flatMap((team) => {
     const read = questionReads?.[team.teamId]
     // The answers already submitted open the inputs, so they wait for the Team's report too.
@@ -447,7 +453,10 @@ export function MyTimeView({
     .filter((team) => questionReads?.[team.teamId]?.status === 'failed')
     .map((team) => team.name)
   const blockedTeamNames = recordableTeams
-    .filter((team) => plan?.answerProblems.some((problem) => problem.teamId === team.teamId))
+    .filter((team) => plan?.answerProblems.some((problem) => problem.teamId === team.teamId && problem.projectId !== undefined))
+    .map((team) => team.name)
+  const oversizedTeamNames = recordableTeams
+    .filter((team) => plan?.answerProblems.some((problem) => problem.teamId === team.teamId && problem.projectId === undefined))
     .map((team) => team.name)
   const managedTeams = (week?.teams ?? []).filter((team) => team.canManageTeam)
   // What each Team received, as stored, so the member can see it after Work Items change.
@@ -617,11 +626,13 @@ export function MyTimeView({
                       drafts={answerDrafts}
                       failedTeamNames={failedQuestionTeamNames}
                       groups={questionGroups}
-                      onChange={(teamId, projectId, submissionCount, inputs) => setAnswerDraftsByWeek((current) => ({
+                      isLoading={isLoadingQuestions}
+                      onChange={(teamId, projectId, formVersion, submissionCount, inputs) => setAnswerDraftsByWeek((current) => ({
                         ...current,
-                        [weekStart]: { ...current[weekStart], [answerDraftKey(teamId, projectId, submissionCount)]: inputs },
+                        [weekStart]: { ...current[weekStart], [answerDraftKey(teamId, projectId, formVersion, submissionCount)]: inputs },
                       }))}
                       onRetry={onRetry}
+                      oversizedTeamNames={oversizedTeamNames}
                       projectNames={projectNames}
                       t={t}
                     />

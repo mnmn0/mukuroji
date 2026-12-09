@@ -47,17 +47,46 @@ export type MyWeekAnswerCheck =
     }
 
 /**
- * Builds the key one Project's answers are kept under. The key names the submission count the
- * answers were typed against, so once the Team holds a newer version, from this page or another,
- * the typed answers give way to the stored ones instead of bringing back older ones.
+ * Builds the key one Project's answers are kept under. The key names the form version and the
+ * submission count the answers were typed against, so once a manager saves new questions or the
+ * Team holds a newer version, from this page or another, the typed answers give way instead of
+ * filling questions they were not typed for.
  *
  * @param teamId - Team of the Project.
  * @param projectId - Project ID.
+ * @param formVersion - Version of the Project's form the answers were typed for.
  * @param submissionCount - Versions the Team held when the answers were typed.
  * @returns The key.
  */
-export function answerDraftKey(teamId: string, projectId: string, submissionCount = 0): string {
-  return `${teamId}\u0000${projectId}\u0000${submissionCount}`
+export function answerDraftKey(teamId: string, projectId: string, formVersion: number, submissionCount = 0): string {
+  return `${teamId}\u0000${projectId}\u0000${formVersion}\u0000${submissionCount}`
+}
+
+/**
+ * Measures the answers of one submission as the server stores them, with each answered form's
+ * questions copied in, so the page can stop a report the server would refuse as too large.
+ *
+ * @param forms - Forms the answers were given to.
+ * @param answers - Answers the submission would send.
+ * @returns Size in UTF-8 bytes of the stored answers.
+ */
+export function measureStoredProjectAnswers(
+  forms: readonly ProjectWeeklyReportForm[],
+  answers: readonly WeeklyReportProjectAnswersInput[],
+): number {
+  const byProject = new Map(forms.map((form) => [form.projectId, form]))
+  const stored = answers.map((answer) => ({
+    projectId: answer.projectId,
+    formVersion: answer.formVersion,
+    fields: (byProject.get(answer.projectId)?.fields ?? []).map((field) => ({
+      fieldId: field.fieldId,
+      label: field.label,
+      kind: field.kind,
+      ...(field.options ? { options: [...field.options] } : {}),
+    })),
+    values: answer.values,
+  }))
+  return new TextEncoder().encode(JSON.stringify(stored)).length
 }
 
 /**
@@ -100,7 +129,7 @@ export function readMyWeekAnswerInputs(
   stored: readonly WeeklyReportProjectAnswers[] = [],
   submissionCount = 0,
 ): Readonly<Record<string, MyWeekAnswerInput>> {
-  const typed = drafts[answerDraftKey(teamId, form.projectId, submissionCount)]
+  const typed = drafts[answerDraftKey(teamId, form.projectId, form.version, submissionCount)]
   if (typed) return typed
   const kept = stored.find((answers) => answers.projectId === form.projectId && answers.formVersion === form.version)
   if (!kept) return {}

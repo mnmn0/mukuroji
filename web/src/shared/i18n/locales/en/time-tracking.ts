@@ -533,6 +533,8 @@ export const timeTrackingMessages = {
   'timeTracking.myTime.questions.unanswered': 'No answer',
   'timeTracking.myTime.questions.choose': 'Choose one',
   'timeTracking.myTime.questions.loadError': 'Could not load the Project questions of {teams}.',
+  'timeTracking.myTime.questions.loading': 'Loading the Project questions…',
+  'timeTracking.myTime.questions.tooLarge': 'The answers for {teams} are too long to submit together. Shorten the longer answers.',
   'timeTracking.myTime.questions.blocked': 'Answer the required questions or fix the answers to submit the weekly report to {teams}.',
   'timeTracking.myTime.report.saving': 'Saving…',
   'timeTracking.myTime.outcome.time': 'Submitted {count} time entries.',

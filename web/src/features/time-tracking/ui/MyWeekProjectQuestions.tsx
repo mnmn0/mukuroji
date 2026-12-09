@@ -43,6 +43,10 @@ export type MyWeekProjectQuestionsProps = {
   failedTeamNames: readonly string[]
   /** Teams whose report waits for an answer to be given or fixed. */
   blockedTeamNames: readonly string[]
+  /** Teams whose answers with their questions are too large to submit. */
+  oversizedTeamNames: readonly string[]
+  /** Whether some Team's questions are still being read. */
+  isLoading: boolean
   /** Whether the inputs are turned off, such as while the week is being submitted. */
   disabled: boolean
   /** Reads everything again. */
@@ -52,10 +56,11 @@ export type MyWeekProjectQuestionsProps = {
    *
    * @param teamId - Team of the Project.
    * @param projectId - Project ID.
+   * @param formVersion - Version of the form the answers were typed for.
    * @param submissionCount - Versions the Team holds, which the answers were typed against.
    * @param inputs - Every input of the Project after the change.
    */
-  onChange: (teamId: string, projectId: string, submissionCount: number, inputs: Readonly<Record<string, MyWeekAnswerInput>>) => void
+  onChange: (teamId: string, projectId: string, formVersion: number, submissionCount: number, inputs: Readonly<Record<string, MyWeekAnswerInput>>) => void
 }
 
 /**
@@ -71,13 +76,19 @@ export function MyWeekProjectQuestions({
   drafts,
   failedTeamNames,
   groups,
+  isLoading,
   onChange,
   onRetry,
+  oversizedTeamNames,
   projectNames,
   t,
 }: MyWeekProjectQuestionsProps) {
   const id = useId()
   const asking = groups.filter((group) => group.forms.some((form) => form.fields.length > 0))
+  if (isLoading && asking.length === 0) {
+    // Until the questions are read the report cannot be submitted, so say why.
+    return <p className="text-app-meta text-[var(--workbench-muted)]" data-testid="my-week-project-questions-loading" role="status">{t('timeTracking.myTime.questions.loading')}</p>
+  }
   if (asking.length === 0 && failedTeamNames.length === 0) return null
   // A Team name tells Projects apart only when more than one Team asks.
   const namesTeams = asking.length > 1
@@ -113,7 +124,7 @@ export function MyWeekProjectQuestions({
                 hasProblem={problems[field.fieldId] === 'invalid'}
                 idPrefix={`${id}-${group.teamId}-${form.projectId}`}
                 key={field.fieldId}
-                onChange={(value) => onChange(group.teamId, form.projectId, group.submissionCount, { ...inputs, [field.fieldId]: value })}
+                onChange={(value) => onChange(group.teamId, form.projectId, form.version, group.submissionCount, { ...inputs, [field.fieldId]: value })}
                 t={t}
                 value={Object.hasOwn(inputs, field.fieldId) ? inputs[field.fieldId] : undefined}
               />
@@ -121,6 +132,12 @@ export function MyWeekProjectQuestions({
           </fieldset>
         )
       }))}
+      {isLoading ? <p className="text-app-meta text-[var(--workbench-muted)]" role="status">{t('timeTracking.myTime.questions.loading')}</p> : null}
+      {oversizedTeamNames.length > 0 ? (
+        <p className="text-app-meta text-[var(--workbench-warning)]" role="status">
+          {interpolate(t('timeTracking.myTime.questions.tooLarge'), { teams: joinNames(t, oversizedTeamNames) })}
+        </p>
+      ) : null}
       {blockedTeamNames.length > 0 ? (
         <p className="text-app-meta text-[var(--workbench-warning)]" role="status">
           {interpolate(t('timeTracking.myTime.questions.blocked'), { teams: joinNames(t, blockedTeamNames) })}

@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test'
-import type { MyTimesheet, ProjectWeeklyReportForm, TimeEntry, TimeEntryCandidate, TimeEntryCandidates, WeeklyReportProjectAnswers } from '@mukuroji/contracts'
+import { WEEKLY_REPORT_MAX_PROJECT_ANSWERS_BYTES, WEEKLY_REPORT_NOTE_MAX_LENGTH, type MyTimesheet, type ProjectWeeklyReportForm, type TimeEntry, type TimeEntryCandidate, type TimeEntryCandidates, type WeeklyReportProjectAnswers } from '@mukuroji/contracts'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { MemoryRouter } from 'react-router'
 import { clearAuthSession, resetAuthSessionTabAccount, saveAuthSession } from '../src/auth/session'
@@ -20,6 +20,7 @@ import { mergeMyWeeklyReportHistory } from '../src/features/time-tracking/model/
 import {
   answerDraftKey,
   checkMyWeekAnswers,
+  measureStoredProjectAnswers,
   readMyWeekAnswerInputs,
   readMyWeekAnswerProblems,
   sameProjectAnswers,
@@ -29,6 +30,7 @@ import { isMyWeekReportSubmitted, planMyWeekSubmission } from '../src/features/t
 import { createTimeEntryFormSessionDraftKey } from '../src/features/time-tracking/model/timeEntryFormSessionDraft'
 import { createWeekPeriod, formatHours, readIsoWeekNumber, shiftWeek } from '../src/features/time-tracking/model/timePeriod'
 import { MyTimeView, type MyTimeViewProps } from '../src/features/time-tracking/ui/MyTimeView'
+import { MyWeekProjectQuestions } from '../src/features/time-tracking/ui/MyWeekProjectQuestions'
 import { SubmittedWeeklyReport } from '../src/features/time-tracking/ui/SubmittedWeeklyReport'
 import { TimeEntryCandidateEditor } from '../src/features/time-tracking/ui/MyWeekCandidates'
 import { MyWeekTimeSection, type MyWeekTimeSectionProps } from '../src/features/time-tracking/ui/MyWeekTimeSection'
@@ -880,14 +882,25 @@ const billingQuestions: MyWeekQuestionReads = { 'dev-team': { status: 'loaded', 
 
 describe('myWeekQuestions', () => {
   test('opens a Project with the answers held for the same version until the member types', () => {
-    const key = answerDraftKey('dev-team', 'billing')
+    const key = answerDraftKey('dev-team', 'billing', 2)
     expect(readMyWeekAnswerInputs('dev-team', billingForm, {}, [storedBillingAnswers])).toEqual({ risk: 'low', hours: '12' })
     expect(readMyWeekAnswerInputs('dev-team', billingForm, {}, [{ ...storedBillingAnswers, formVersion: 1 }])).toEqual({})
     expect(readMyWeekAnswerInputs('dev-team', billingForm, { [key]: { risk: 'high' } }, [storedBillingAnswers])).toEqual({ risk: 'high' })
   })
 
+  test('drops answers typed for an earlier version of the form', () => {
+    const typedForOne = { [answerDraftKey('dev-team', 'billing', 1)]: { risk: 'high' } }
+    expect(readMyWeekAnswerInputs('dev-team', billingForm, typedForOne, [])).toEqual({})
+    expect(readMyWeekAnswerInputs('dev-team', { ...billingForm, version: 1 }, typedForOne, [])).toEqual({ risk: 'high' })
+  })
+
+  test('measures the answers with their questions copied in, as the server stores them', () => {
+    const answers = [{ projectId: 'billing', formVersion: 2, values: { risk: 'low', hours: 12 } }]
+    expect(measureStoredProjectAnswers([billingForm], answers)).toBe(new TextEncoder().encode(JSON.stringify([storedBillingAnswers])).length)
+  })
+
   test('reads number text as a number and leaves out empty answers', () => {
-    const drafts = { [answerDraftKey('dev-team', 'billing')]: { risk: 'high', hours: ' 3.5 ', demo: false } }
+    const drafts = { [answerDraftKey('dev-team', 'billing', 2)]: { risk: 'high', hours: ' 3.5 ', demo: false } }
     expect(checkMyWeekAnswers('dev-team', billingForm, drafts)).toEqual({
       ok: true,
       input: { projectId: 'billing', formVersion: 2, values: { risk: 'high', hours: 3.5, demo: false } },
@@ -903,7 +916,7 @@ describe('myWeekQuestions', () => {
 
   test('reads no inherited property as an answer', () => {
     const form = { ...billingForm, fields: [{ fieldId: 'constructor', label: 'Notes', kind: 'short-text' as const, required: false }] }
-    expect(checkMyWeekAnswers('dev-team', form, { [answerDraftKey('dev-team', 'billing')]: {} })).toEqual({ ok: true })
+    expect(checkMyWeekAnswers('dev-team', form, { [answerDraftKey('dev-team', 'billing', 2)]: {} })).toEqual({ ok: true })
     expect(readMyWeekAnswerProblems(form, {})).toEqual({})
   })
 
@@ -925,7 +938,7 @@ describe('planMyWeekSubmission with Project questions', () => {
     expect(loading.unreadTeamIds).toEqual([])
     const failed = planMyWeekSubmission(fixtureWeek('draft'), notes, revisions, {
       reads: { ...billingQuestions, 'core-team': { status: 'failed', error: new Error('offline') } },
-      drafts: { [answerDraftKey('dev-team', 'billing')]: { risk: 'low' } },
+      drafts: { [answerDraftKey('dev-team', 'billing', 2)]: { risk: 'low' } },
     })
     expect(failed.reports.map((report) => report.teamId)).toEqual(['dev-team'])
     expect(failed.unreadTeamIds).toEqual(['core-team'])
@@ -938,8 +951,42 @@ describe('planMyWeekSubmission with Project questions', () => {
     expect(plan.entries).toHaveLength(14)
   })
 
+  test('holds a Team report whose answers together are larger than the server keeps', () => {
+    // Each answer fits on its own; six of them, three bytes a character, do not fit together.
+    const fieldIds = ['a', 'b', 'c', 'd', 'e', 'f']
+    const notesForm: ProjectWeeklyReportForm = {
+      ...billingForm,
+      fields: fieldIds.map((fieldId) => ({ fieldId, label: `Notes ${fieldId}`, kind: 'long-text' as const, required: false })),
+    }
+    const longNotes = 'あ'.repeat(WEEKLY_REPORT_NOTE_MAX_LENGTH)
+    expect(fieldIds.length * longNotes.length * 3).toBeGreaterThan(WEEKLY_REPORT_MAX_PROJECT_ANSWERS_BYTES)
+    const plan = planMyWeekSubmission(fixtureWeek('draft'), notes, revisions, {
+      reads: { ...billingQuestions, 'dev-team': { status: 'loaded', forms: [notesForm] } },
+      drafts: { [answerDraftKey('dev-team', 'billing', 2)]: Object.fromEntries(fieldIds.map((fieldId) => [fieldId, longNotes])) },
+    })
+    expect(plan.answerProblems).toHaveLength(1)
+    expect(plan.answerProblems[0]?.projectId).toBeUndefined()
+    expect(plan.reports.map((report) => report.teamId)).toEqual(['core-team'])
+    const html = renderToStaticMarkup(
+      <MyWeekProjectQuestions
+        blockedTeamNames={[]}
+        disabled={false}
+        drafts={{}}
+        failedTeamNames={[]}
+        groups={[{ teamId: 'dev-team', teamName: '開発チーム', forms: [notesForm], stored: [], submissionCount: 0 }]}
+        isLoading={false}
+        onChange={() => undefined}
+        onRetry={() => undefined}
+        oversizedTeamNames={['開発チーム']}
+        projectNames={{}}
+        t={en}
+      />,
+    )
+    expect(html).toContain('The answers for 開発チーム are too long to submit together.')
+  })
+
   test('sends the answers with the report and skips a report whose answers the Team already holds', () => {
-    const drafts = { [answerDraftKey('dev-team', 'billing')]: { risk: 'high', hours: '' } }
+    const drafts = { [answerDraftKey('dev-team', 'billing', 2)]: { risk: 'high', hours: '' } }
     const plan = planMyWeekSubmission(fixtureWeek('draft'), notes, revisions, { reads: billingQuestions, drafts })
     expect(plan.reports.find((report) => report.teamId === 'dev-team')?.request.projectAnswers).toEqual([
       { projectId: 'billing', formVersion: 2, values: { risk: 'high' } },
@@ -959,13 +1006,13 @@ describe('planMyWeekSubmission with Project questions', () => {
     expect(isMyWeekReportSubmitted(submitted, unchanged)).toBe(true)
     const changed = planMyWeekSubmission(submitted, notes, { 'dev-team': 2, 'core-team': 2 }, {
       reads: billingQuestions,
-      drafts: { [answerDraftKey('dev-team', 'billing', 1)]: { risk: 'high', hours: '12' } },
+      drafts: { [answerDraftKey('dev-team', 'billing', 2, 1)]: { risk: 'high', hours: '12' } },
     })
     expect(changed.reports.map((report) => report.teamId)).toEqual(['dev-team'])
     // Answers typed before the Team took the version now stored give way to it.
     const typedBefore = planMyWeekSubmission(submitted, notes, { 'dev-team': 2, 'core-team': 2 }, {
       reads: billingQuestions,
-      drafts: { [answerDraftKey('dev-team', 'billing', 0)]: { risk: 'high' } },
+      drafts: { [answerDraftKey('dev-team', 'billing', 2, 0)]: { risk: 'high' } },
     })
     expect(typedBefore.reports).toEqual([])
   })
@@ -998,6 +1045,7 @@ describe('Project questions on the page', () => {
     expect(failed).toContain('Could not load the Project questions of コアチーム.')
     expect(failed).not.toContain('Could not load the weekly report')
     const loading = renderMyTime({ questionReads: undefined })
+    expect(loading).toContain('Loading the Project questions…')
     expect(loading.match(/<button[^>]*workbench-button-primary[^>]*>/gu)?.every((button) => button.includes('disabled'))).toBe(true)
   })
 
