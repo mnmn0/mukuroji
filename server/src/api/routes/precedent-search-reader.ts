@@ -22,9 +22,11 @@ export function createPrecedentSearchReader(principal: WorkspacePrincipal): Prec
   /** Reads the caller's legacy Project ACLs once per search. */
   const readLegacyAccesses = () => (legacyAccesses ??= readLegacyProjectScopeAccesses(principal))
   return {
+    /** Lists the Workspace's Teams from the directory. */
     async listTeams() {
       return (await workspaceDependencies.projectDirectory.getProjectDirectory(principal.directoryId, 'ja')).teams
     },
+    /** Checks Enterprise `projects.read` and the charter read; hidden or missing Projects are unreadable. */
     async canReadProject(teamId, projectId) {
       try {
         if (!hasEnterpriseProjectRead(principal, teamId, projectId)) return false
@@ -35,12 +37,15 @@ export function createPrecedentSearchReader(principal: WorkspacePrincipal): Prec
         throw error
       }
     },
+    /** Reads the current charters of a Team's Projects in one directory read. */
     readProjectCharters(teamId, projectIds) {
       return workspaceDependencies.projectDirectory.listProjectCharters(principal.directoryId, teamId, projectIds)
     },
+    /** Lists the Team's saved retrospectives (ADR 0130). */
     listRetrospectives(teamId) {
       return workItemDependencies.projectRetrospectives.listTeam(principal.directoryId, teamId)
     },
+    /** Reads the Work Items of the given closed Projects that the caller may read. */
     readWorkItems(teamId, projectIds) {
       return readClosedProjectWorkItems(principal, teamId, projectIds)
     },

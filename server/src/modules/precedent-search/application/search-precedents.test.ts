@@ -44,22 +44,27 @@ function charterState(teamId: string, projectId: string, lifecycleState: Project
 function createFakeReader(options: FakeReaderOptions): { reader: PrecedentSearchReader; calls: FakeReaderCalls } {
   const calls: FakeReaderCalls = { permissionChecks: [], workItemReads: new Map() }
   const reader: PrecedentSearchReader = {
+    /** Returns the configured Teams. */
     async listTeams() {
       return options.teams
     },
+    /** Records the check and answers from the readable set. */
     async canReadProject(teamId, projectId) {
       calls.permissionChecks.push(`${teamId}/${projectId}`)
       return options.readable.has(`${teamId}/${projectId}`)
     },
+    /** Returns each Project as closed unless a current state is configured. */
     async readProjectCharters(teamId, projectIds) {
       return new Map(projectIds.map((projectId) => [
         projectId,
         charterState(teamId, projectId, options.currentStates?.[`${teamId}/${projectId}`] ?? 'closed'),
       ]))
     },
+    /** Returns no retrospectives. */
     async listRetrospectives() {
       return []
     },
+    /** Records the read and returns the configured result. */
     async readWorkItems(teamId, projectIds) {
       calls.workItemReads.set(teamId, [...projectIds])
       return options.workItems?.[teamId] ?? { byProject: new Map() }
