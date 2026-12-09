@@ -77,6 +77,23 @@ export type TimeTrackingIdempotencyDecision =
   | { status: 'in-progress' }
   | { status: 'replay'; response: unknown }
 
+/** What a key holds, read without comparing request fingerprints. */
+export type TimeTrackingIdempotencyOutcome =
+  | {
+      /** No live receipt holds the key. */
+      status: 'absent'
+    }
+  | {
+      /** The request that holds the key is still running. */
+      status: 'in-progress'
+    }
+  | {
+      /** The request that holds the key completed. */
+      status: 'completed'
+      /** JSON-safe response it stored. */
+      response: unknown
+    }
+
 /** Minimal idempotency port used by time-tracking mutations. */
 export interface TimeTrackingIdempotencyPort {
   /** Reserves a request key or returns a replayable response. */
@@ -103,6 +120,15 @@ export interface TimeTrackingIdempotencyPort {
     requestFingerprint: string
     reservationId: string
   }): Promise<void>
+  /**
+   * Reads what a key holds without comparing request fingerprints. Without it, a key reused with
+   * another request is always refused as a conflict.
+   */
+  readIdempotencyOutcome?(request: {
+    workspaceId: string
+    credentialId: string
+    idempotencyKey: string
+  }): Promise<TimeTrackingIdempotencyOutcome>
   /** Prepares a receipt completion item for the domain transaction. */
   prepareIdempotencyCompletion?(request: {
     workspaceId: string
@@ -116,6 +142,16 @@ export interface TimeTrackingIdempotencyPort {
 
 /** Callback used to attach an idempotency completion to a domain transaction. */
 type TimeTrackingIdempotencyCompletion = (response: unknown) => Promise<AuditTransactWriteItem>
+
+/** Receipt a time-entry creation stores under its key, naming the operation and its day's time zone. */
+type TimeEntryCreationReceipt = {
+  /** Operation that stored the receipt; only a creation may be told stale. */
+  operation: 'time-entry.create'
+  /** Entry the creation saved. */
+  entry: TimeEntry
+  /** Date-and-minutes time zone of the creation request; absent when it used the Workspace's. */
+  timeZone?: string
+}
 
 /** JSON-safe response used to persist a void timer-cancellation result. */
 type CompletedTimeTrackingMutation = { completed: true }
@@ -1111,38 +1147,51 @@ export class TimeTrackingService {
    */
   async createEntryWithWarnings(input: CreateTimeEntryInput, canManageRates: boolean): Promise<TimeEntryWithWarnings> {
     let warnings: TimeEntryPolicyWarning[] = []
-    const entry = await this.withIdempotency(
+    const timeZone = input.duration?.timeZone
+    const receipt = await this.withIdempotency(
       input.workspaceId,
       input.userId,
       input.idempotencyKey,
       'time-entry.create',
       input,
-      (completion) => this.createEntryInternal(input, canManageRates, completion, (found) => { warnings = found }),
-      readStoredEntry,
+      async (completion) => {
+        const entry = await this.createEntryInternal(
+          input,
+          canManageRates,
+          completion ? async (created) => await completion(toCreationReceipt(created, timeZone)) : undefined,
+          (found) => { warnings = found },
+        )
+        return toCreationReceipt(entry, timeZone)
+      },
+      readCreationReceipt,
       async (replayed) => {
         // A replay must not report time as saved where it no longer is: the entry was deleted, or
         // moved to another Work Item or day. A change of its time of day, length or description keeps it.
-        const current = await this.repository.getEntry(replayed.workspaceId, replayed.teamId, replayed.id)
-        if (!current || current.workItemId !== replayed.workItemId || !await this.startsOnSameDay(input, current, replayed)) {
+        // The receipt names the creation and its time zone, so a key first used by another
+        // operation, or reused from a device in another time zone, is judged by what it first did.
+        const created = replayed.entry
+        const current = await this.repository.getEntry(created.workspaceId, created.teamId, created.id)
+        if (!current || current.workItemId !== created.workItemId || !await this.startsOnSameDay(created.workspaceId, replayed.timeZone, current, created)) {
           throw new TimeTrackingError(409, 'TimeEntryCreationReplayStale', 'The entry this request created was deleted or moved; send it with another Idempotency-Key.')
         }
       },
     )
-    return { entry, warnings }
+    return { entry: receipt.entry, warnings }
   }
 
   /**
    * Tells whether an entry still starts on the local day the creation request recorded it on.
    *
-   * @param input - Creation request; its date-and-minutes time zone sets the day, otherwise the Workspace's.
+   * @param workspaceId - Workspace whose time zone applies when the creation named none.
+   * @param creationTimeZone - Date-and-minutes time zone of the creation request, if it had one.
    * @param current - Entry as stored now.
    * @param replayed - Entry as the request created it.
    * @returns Whether both start on the same local date.
    */
-  private async startsOnSameDay(input: CreateTimeEntryInput, current: TimeEntry, replayed: TimeEntry): Promise<boolean> {
+  private async startsOnSameDay(workspaceId: string, creationTimeZone: string | undefined, current: TimeEntry, replayed: TimeEntry): Promise<boolean> {
     if (current.startAt === replayed.startAt) return true
-    const timeZone = input.duration?.timeZone
-      ?? await this.categories?.readTimeZone?.(input.workspaceId)
+    const timeZone = creationTimeZone
+      ?? await this.categories?.readTimeZone?.(workspaceId)
       ?? DEFAULT_WORKSPACE_TIME_ZONE
     return localDateAt(Date.parse(current.startAt), timeZone) === localDateAt(Date.parse(replayed.startAt), timeZone)
   }
@@ -1151,7 +1200,7 @@ export class TimeTrackingService {
   private async createEntryInternal(
     input: CreateTimeEntryInput,
     canManageRates: boolean,
-    completion?: TimeTrackingIdempotencyCompletion,
+    completion?: (entry: TimeEntry) => Promise<AuditTransactWriteItem>,
     onWarnings?: (warnings: TimeEntryPolicyWarning[]) => void,
   ): Promise<TimeEntry> {
     const requested = normalizeCreateInput(input, canManageRates)
@@ -2861,7 +2910,11 @@ export class TimeTrackingService {
       idempotencyKey: normalizedKey,
       requestFingerprint,
     }
-    const reservation = await this.idempotency.reserveIdempotency(receiptRequest)
+    const reservation = await this.idempotency.reserveIdempotency(receiptRequest).catch(async (error: unknown) => {
+      if (readErrorCode(error) !== 'IdempotencyKeyConflict') throw error
+      await this.explainReusedKey(receiptRequest, decode, checkReplay)
+      throw new TimeTrackingError(409, 'IdempotencyKeyConflict', 'The Idempotency-Key was already used with another request.')
+    })
     if (reservation.status === 'replay') {
       const replayed = decode(reservation.response)
       await checkReplay?.(replayed)
@@ -2892,6 +2945,37 @@ export class TimeTrackingService {
       }
       throw error
     }
+  }
+
+  /**
+   * Tells a caller who reused a key with another request whether the key is still busy or its
+   * result is gone. The store refuses such a request before reading the key's state, so without
+   * this a key whose entry was deleted could never be told apart from one whose entry still holds.
+   *
+   * @param receiptRequest - Workspace, credential namespace, and key of the refused request.
+   * @param decode - Reads a stored response.
+   * @param checkReplay - Checks a stored response still describes the current state.
+   * @throws TimeTrackingError When the key's request is still running, or `checkReplay` finds its
+   * result gone; returns when the key's result still holds, so the caller reports the conflict.
+   */
+  private async explainReusedKey<T>(
+    receiptRequest: { workspaceId: string; credentialId: string; idempotencyKey: string },
+    decode: (value: unknown) => T,
+    checkReplay: ((value: T) => Promise<void>) | undefined,
+  ): Promise<void> {
+    const outcome = await this.idempotency?.readIdempotencyOutcome?.(receiptRequest)
+    if (outcome?.status === 'in-progress') {
+      throw new TimeTrackingError(409, 'TimeTrackingMutationInProgress', 'The same time tracking mutation is still in progress.')
+    }
+    if (outcome?.status !== 'completed' || !checkReplay) return
+    let stored: T
+    try {
+      stored = decode(outcome.response)
+    } catch {
+      // A response of another operation under the same key is a plain conflict.
+      return
+    }
+    await checkReplay(stored)
   }
 
   /** Requires an entry and optionally checks its Team partition. */
@@ -5057,6 +5141,32 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
+/**
+ * Builds the receipt a time-entry creation stores under its key.
+ *
+ * @param entry - Entry the creation saved.
+ * @param timeZone - Date-and-minutes time zone of the request, if it had one.
+ * @returns The JSON-safe receipt.
+ */
+function toCreationReceipt(entry: TimeEntry, timeZone: string | undefined): TimeEntryCreationReceipt {
+  return { operation: 'time-entry.create', entry, ...(timeZone === undefined ? {} : { timeZone }) }
+}
+
+/**
+ * Reads a stored time-entry creation receipt.
+ *
+ * @param value - Stored response.
+ * @returns The receipt.
+ * @throws TimeTrackingError When the response is not a creation receipt, such as another operation's entry.
+ */
+function readCreationReceipt(value: unknown): TimeEntryCreationReceipt {
+  const record = readRecord(value)
+  if (record.operation !== 'time-entry.create') {
+    throw new TimeTrackingError(500, 'InvalidStoredTimeTrackingRecord', 'Stored response is not a time entry creation.')
+  }
+  return toCreationReceipt(readStoredEntry(record.entry), readOptionalString(record.timeZone))
+}
+
 /** Reads a stored time entry; an entry without both a Work Item and a category is invalid. */
 function readStoredEntry(value: unknown): TimeEntry {
   const record = readRecord(value)
@@ -5757,4 +5867,15 @@ function sortRequestValue(value: unknown): unknown {
       .sort(([left], [right]) => left.localeCompare(right))
       .map(([key, child]) => [key, sortRequestValue(child)]),
   )
+}
+
+/**
+ * Reads the `code` of an error, from this module or another, without depending on its error type.
+ *
+ * @param error - Thrown value.
+ * @returns The code, or `undefined` when the value has none.
+ */
+function readErrorCode(error: unknown): string | undefined {
+  if (typeof error !== 'object' || error === null || !('code' in error)) return undefined
+  return typeof error.code === 'string' ? error.code : undefined
 }

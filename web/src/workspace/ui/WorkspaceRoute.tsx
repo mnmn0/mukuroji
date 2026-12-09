@@ -34,6 +34,7 @@ import {
   type SidebarTeamViewId,
 } from '../../shared/ui/sidebar'
 import { useWorkspaceRouteContext } from './WorkspaceRouteProvider'
+import { WorkspaceLastTeamContext } from './workspaceLastTeam'
 import { AiActivityProvider } from '../../features/ai-assistance/ui/AiActivityProvider'
 import { WorkItemKeyPrefixesProvider } from '../../issues/queries/WorkItemKeyPrefixesProvider'
 import { AiActivityLauncher } from '../../features/ai-assistance/ui/AiActivityLauncher'
@@ -314,8 +315,18 @@ function WorkspaceRouteShell({
     metadata?.activeProjectId,
     metadata?.activeProjectTeamId,
   ) ?? routeState.activeProjectTeamId
-  // On a Project screen the Project's Team wins over the first-Team fallback of activeTeam.
-  const mobileTasksTeamId = metadata?.activeTeamId ?? activeProjectTeamId ?? activeTeam?.id ?? workspace.teams[0]?.id
+  const routeTeamId = metadata?.activeTeamId ?? activeProjectTeamId ?? undefined
+  const [lastTeamId, setLastTeamId] = useState(routeTeamId)
+  // Remember the Team of the last Team or Project screen. On screens without a Team, such as
+  // Help, the sidebar shows this Team and Help's Team links open it.
+  if (routeTeamId !== undefined && routeTeamId !== lastTeamId) {
+    setLastTeamId(routeTeamId)
+  }
+  // On a Project screen the Project's Team wins; elsewhere the remembered Team, the one the sidebar
+  // shows, wins over the first-Team fallback of activeTeam.
+  const rememberedTeamId = workspace.teams.find((team) => team.id === lastTeamId)?.id
+  const mobileTasksTeamId = metadata?.activeTeamId ?? activeProjectTeamId ?? rememberedTeamId
+    ?? activeTeam?.id ?? workspace.teams[0]?.id
   const mobileTabLinks: Partial<Record<MobileTabId, string>> = {
     home: workspaceNavPaths.home,
     tasks: mobileTasksTeamId ? createTeamViewPath(mobileTasksTeamId, 'tasks') : undefined,
@@ -433,6 +444,7 @@ function WorkspaceRouteShell({
           autoSelectInitialProject={false}
           activeNavId={metadata?.activeNavId}
           activeTeamId={metadata?.activeTeamViewId ? activeTeam?.id : undefined}
+          fallbackTeamId={lastTeamId}
           activeTeamViewId={metadata?.activeTeamViewId}
           activeProjectId={metadata?.activeProjectId}
           activeProjectTeamId={metadata?.activeProjectId
@@ -546,7 +558,9 @@ function WorkspaceRouteShell({
         ) : (
           <div className="flex min-h-0 flex-1 flex-col overflow-auto overscroll-contain">
             {/* Child screens use this shell-owned container as their sole page scroller. */}
-            <Outlet context={workspace} />
+            <WorkspaceLastTeamContext.Provider value={lastTeamId}>
+              <Outlet context={workspace} />
+            </WorkspaceLastTeamContext.Provider>
           </div>
         )}
         <MobileTabBar

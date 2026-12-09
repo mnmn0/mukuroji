@@ -4509,6 +4509,29 @@ describe('request safety primitives', () => {
     })).resolves.toMatchObject({ status: 'reserved' })
   })
 
+  test('reads what a key holds whatever request first used it', async () => {
+    const { client, clock } = createClient()
+    const request = {
+      workspaceId: 'workspace-outcome',
+      credentialId: 'credential-outcome',
+      idempotencyKey: 'time-entry-candidate:tec_1',
+      requestFingerprint: 'time-entry.create:60-minutes',
+    }
+    const key = { workspaceId: request.workspaceId, credentialId: request.credentialId, idempotencyKey: request.idempotencyKey }
+    await expect(client.readIdempotencyOutcome(key)).resolves.toEqual({ status: 'absent' })
+    const reserved = await client.reserveIdempotency(request)
+    if (reserved.status !== 'reserved') throw new Error('Reservation was not created.')
+    await expect(client.readIdempotencyOutcome(key)).resolves.toEqual({ status: 'in-progress' })
+    // A reservation past its lease would be taken over, so it reads as absent.
+    clock.advanceSeconds(120)
+    await expect(client.readIdempotencyOutcome(key)).resolves.toEqual({ status: 'absent' })
+    const takeover = await client.reserveIdempotency(request)
+    if (takeover.status !== 'reserved') throw new Error('Reservation was not taken over.')
+    await client.completeIdempotency({ ...request, reservationId: takeover.reservationId, response: { entry: { id: 'entry-1' } } })
+    await expect(client.readIdempotencyOutcome(key)).resolves.toEqual({ status: 'completed', response: { entry: { id: 'entry-1' } } })
+    await expect(client.readIdempotencyOutcome({ ...key, credentialId: 'credential-other' })).resolves.toEqual({ status: 'absent' })
+  })
+
   test('bounds idempotency reservation retries after repeated CAS conflicts', async () => {
     const memory = createMemoryDocumentClient(4)
     let now = new Date(START)

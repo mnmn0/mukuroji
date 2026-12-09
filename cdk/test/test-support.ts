@@ -18,15 +18,32 @@ export const WORKSPACE_AUDIT_PSEUDONYM_SECRET_LOGICAL_ID =
  * Synthesizes the application stack for infrastructure assertions.
  *
  * The shared template turns on every optional module so each suite can assert its resources.
+ * Optional modules live in nested stacks (ADR 0141); the returned template is the flattened
+ * deployment view from `flattenStackTemplate`, so suites assert each resource with the same
+ * references whether it sits in the root stack or in a module stack.
  *
  * @param props - Optional modules to deploy; every module is on by default.
  * @param extraContext - Additional feature flags, such as those set in `cdk.json`.
- * @returns The synthesized CloudFormation template.
+ * @returns The flattened CloudFormation template of the deployment.
  */
 export function createTemplate(
   props: MukurojiStackProps = ALL_STACK_MODULE_PROPS,
   extraContext: Record<string, unknown> = {},
 ): Template {
+  return flattenStackTemplate(synthesizeStack(props, extraContext));
+}
+
+/**
+ * Builds the application stack in a fresh app with the test feature flags and cdk-nag.
+ *
+ * @param props - Optional modules to deploy.
+ * @param extraContext - Additional feature flags.
+ * @returns The root stack.
+ */
+export function synthesizeStack(
+  props: MukurojiStackProps = ALL_STACK_MODULE_PROPS,
+  extraContext: Record<string, unknown> = {},
+): MukurojiStack {
   const app = new cdk.App({
     context: {
       '@aws-cdk/aws-iam:minimizePolicies': true,
@@ -40,7 +57,174 @@ export function createTemplate(
   const stack = new MukurojiStack(app, 'Test', props);
   acknowledgeKnownNagFindings(stack);
 
-  return Template.fromStack(stack);
+  return stack;
+}
+
+/**
+ * Narrows a synthesized CloudFormation fragment to a string-keyed record.
+ *
+ * @param value - Synthesized value.
+ * @returns Whether the value is a non-array object.
+ */
+function isTemplateRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+/**
+ * Narrows a rewritten template section back to a record.
+ *
+ * @param value - Rewritten section.
+ * @returns The section as a record.
+ */
+function asTemplateRecord(value: unknown): Record<string, unknown> {
+  if (!isTemplateRecord(value)) throw new Error('Template section is not an object.');
+  return value;
+}
+
+/**
+ * Reads one top-level section of a template as a record.
+ *
+ * @param template - Template JSON.
+ * @param section - Section name such as `Resources`.
+ * @returns The section, or an empty record when the template has none.
+ */
+function templateSection(template: unknown, section: string): Record<string, unknown> {
+  if (!isTemplateRecord(template)) throw new Error('Template is not an object.');
+  const value = template[section];
+  if (value === undefined) return {};
+  if (!isTemplateRecord(value)) throw new Error(`Template section ${section} is not an object.`);
+  return value;
+}
+
+/**
+ * Copies a template fragment, replacing every value that `replace` maps to something else.
+ *
+ * @param value - Fragment to copy.
+ * @param replace - Returns a replacement, or `undefined` to keep and descend into the value.
+ * @returns The rewritten copy.
+ */
+function rewriteFragment(value: unknown, replace: (fragment: unknown) => unknown): unknown {
+  const replacement = replace(value);
+  if (replacement !== undefined) return replacement;
+  if (Array.isArray(value)) return value.map((item) => rewriteFragment(item, replace));
+  if (!isTemplateRecord(value)) return value;
+  return Object.fromEntries(
+    Object.entries(value).map(([key, item]) => [key, rewriteFragment(item, replace)]),
+  );
+}
+
+/**
+ * Adds entries to a template section, refusing a logical ID that would mean two things.
+ *
+ * @param target - Section being built.
+ * @param entries - Entries to add.
+ * @param section - Section name for the error message.
+ */
+function mergeSection(
+  target: Record<string, unknown>,
+  entries: Record<string, unknown>,
+  section: string,
+): void {
+  for (const [logicalId, entry] of Object.entries(entries)) {
+    const existing = target[logicalId];
+    if (existing !== undefined && JSON.stringify(existing) !== JSON.stringify(entry)) {
+      if (section === 'Resources' && logicalId === 'CDKMetadata') continue;
+      throw new Error(`${section} ${logicalId} differs between the root and a module stack.`);
+    }
+    target[logicalId] = entry;
+  }
+}
+
+/**
+ * Flattens the root stack and its optional-module nested stacks into one deployment template.
+ *
+ * Each nested-stack parameter is replaced by the value the root passes to it, each root
+ * reference to a nested-stack output by that output's value, and each module resource inherits
+ * the root dependencies of its nested-stack resource. The nested-stack resources then
+ * reference root resources exactly as they did before the modules moved (ADR 0141), and a
+ * parameter the root does not pass, or an output the module does not declare, fails here.
+ *
+ * @param stack - Synthesized root stack.
+ * @returns Template with the module resources merged into the root resources.
+ */
+export function flattenStackTemplate(stack: cdk.Stack): Template {
+  const root = Template.fromStack(stack).toJSON();
+  const resources = { ...templateSection(root, 'Resources') };
+  const conditions = { ...templateSection(root, 'Conditions') };
+  const outputValues = new Map<string, Map<string, unknown>>();
+
+  for (const child of stack.node.children) {
+    if (!cdk.NestedStack.isNestedStack(child) || child.nestedStackResource === undefined) continue;
+    const nestedLogicalId = stack.getLogicalId(child.nestedStackResource);
+    const nestedResource = resources[nestedLogicalId];
+    if (!isTemplateRecord(nestedResource)) {
+      throw new Error(`Nested stack resource ${nestedLogicalId} was not synthesized.`);
+    }
+    const passed = templateSection(nestedResource, 'Properties').Parameters;
+    const passedParameters = isTemplateRecord(passed) ? passed : {};
+    const nested = Template.fromStack(child).toJSON();
+    for (const parameter of Object.keys(templateSection(nested, 'Parameters'))) {
+      if (!(parameter in passedParameters)) {
+        throw new Error(`Root stack does not pass nested parameter ${parameter}.`);
+      }
+    }
+    /**
+     * Replaces `{ Ref: <nested parameter> }` with the value the root passes.
+     *
+     * @param fragment - Template fragment.
+     * @returns The passed value, or `undefined` to keep the fragment.
+     */
+    const resolveParameter = (fragment: unknown): unknown => {
+      if (!isTemplateRecord(fragment) || Object.keys(fragment).length !== 1) return undefined;
+      const ref = fragment.Ref;
+      return typeof ref === 'string' && ref in passedParameters ? passedParameters[ref] : undefined;
+    };
+    // A root resource that a module resource depends on becomes a dependency of the whole
+    // module stack, so every module resource inherits the nested-stack resource's DependsOn.
+    const moduleDependsOn = [nestedResource.DependsOn ?? []].flat();
+    const moduleResources = asTemplateRecord(
+      rewriteFragment(templateSection(nested, 'Resources'), resolveParameter),
+    );
+    for (const [logicalId, resource] of Object.entries(moduleResources)) {
+      if (!isTemplateRecord(resource) || moduleDependsOn.length === 0) continue;
+      const own = [resource.DependsOn ?? []].flat();
+      moduleResources[logicalId] = { ...resource, DependsOn: [...new Set([...own, ...moduleDependsOn])] };
+    }
+    mergeSection(resources, moduleResources, 'Resources');
+    mergeSection(
+      conditions,
+      asTemplateRecord(rewriteFragment(templateSection(nested, 'Conditions'), resolveParameter)),
+      'Conditions',
+    );
+    const values = new Map<string, unknown>();
+    for (const [name, output] of Object.entries(templateSection(nested, 'Outputs'))) {
+      values.set(name, rewriteFragment(templateSection({ output }, 'output').Value, resolveParameter));
+    }
+    outputValues.set(nestedLogicalId, values);
+    delete resources[nestedLogicalId];
+  }
+
+  /**
+   * Replaces `{ 'Fn::GetAtt': [<nested stack>, 'Outputs.<name>'] }` with the output's value.
+   *
+   * @param fragment - Template fragment.
+   * @returns The output value, or `undefined` to keep the fragment.
+   */
+  const resolveOutput = (fragment: unknown): unknown => {
+    if (!isTemplateRecord(fragment) || Object.keys(fragment).length !== 1) return undefined;
+    const getAtt = fragment['Fn::GetAtt'];
+    if (!Array.isArray(getAtt) || getAtt.length !== 2) return undefined;
+    const [logicalId, attribute] = getAtt;
+    if (typeof logicalId !== 'string' || typeof attribute !== 'string') return undefined;
+    const values = outputValues.get(logicalId);
+    if (values === undefined) return undefined;
+    const name = attribute.replace(/^Outputs\./u, '');
+    if (!values.has(name)) throw new Error(`Module stack ${logicalId} has no output ${name}.`);
+    return values.get(name);
+  };
+  const flattened = rewriteFragment({ ...root, Resources: resources, Conditions: conditions }, resolveOutput);
+  if (!isTemplateRecord(flattened)) throw new Error('Flattened template is not an object.');
+  return Template.fromJSON(flattened);
 }
 
 /**

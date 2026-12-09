@@ -6,6 +6,7 @@ import {
 import type { LambdaContext, LambdaEvent } from 'hono/aws-lambda'
 import { loadServerConfig } from '../../infrastructure/config/server-config'
 import { createApiHandler, createApp } from '../createApp'
+import { createProductionAiModelGateway } from './ai-model-gateway'
 import { createProductionAppDependencies } from './api-dependencies'
 import { hydrateApiRuntimeEnvironment } from './api-runtime-environment'
 
@@ -16,7 +17,9 @@ import { hydrateApiRuntimeEnvironment } from './api-runtime-environment'
  */
 async function createProductionRuntime() {
   await getApiRuntimeEnvironmentHydration()
-  const productionDependencies = createProductionAppDependencies()
+  const productionDependencies = createProductionAppDependencies({
+    createAiModelGateway: createProductionAiModelGateway,
+  })
   const application = createApp(productionDependencies)
   validateApiServerConfig()
   return {

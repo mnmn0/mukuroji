@@ -13,6 +13,16 @@ export const AGENT_RUN_RUNTIMES = ['claude-code', 'codex', 'kiro', 'other'] as c
 /** Client runtime that drives one coding agent instance. */
 export type AgentRunRuntime = (typeof AGENT_RUN_RUNTIMES)[number]
 
+/**
+ * Reports whether a value names a client runtime.
+ *
+ * @param value - Untrusted value.
+ * @returns Whether the value is one of {@link AGENT_RUN_RUNTIMES}.
+ */
+export function isAgentRunRuntime(value: unknown): value is AgentRunRuntime {
+  return typeof value === 'string' && AGENT_RUN_RUNTIMES.some((runtime) => runtime === value)
+}
+
 /** Lifecycle state of an Agent Run. Stalled runs stay `active` and are derived at read time. */
 export type AgentRunState = 'active' | 'finished'
 
@@ -76,6 +86,7 @@ export const AGENT_RUN_PROBLEM_REASONS = [
   'invalid_artifact_url',
   'not_ready',
   'not_resumable',
+  'runtime_not_allowed',
 ] as const
 
 /** Stable Agent Run fence reason carried in a problem violation code. */
@@ -750,6 +761,13 @@ export type AgentContext = {
   brief?: string
   /** Agent briefs per Project ID the caller can view. */
   projectBriefs: Record<string, string>
+  /**
+   * Runtimes each Project allows, per Project ID the caller can view, in {@link AGENT_RUN_RUNTIMES}
+   * order. Only Projects whose managers saved a non-empty allowlist appear; a Project that is absent
+   * allows every runtime. Starting, resuming, or taking over with another runtime is rejected with
+   * `runtime_not_allowed`.
+   */
+  projectAllowedRuntimes: Record<string, AgentRunRuntime[]>
 }
 
 /** Request body that replaces the Team Agent settings. */

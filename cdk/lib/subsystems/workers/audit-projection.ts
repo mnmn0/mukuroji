@@ -17,6 +17,7 @@ import {
 } from '../runtime-controls';
 import type { WorkerChannels } from './channels';
 import { skipRuntimeControlAuditEvents } from './audit-stream-filters';
+import { NODE_LAMBDA_BUNDLING } from '../../config/lambda-bundling';
 
 /**
  * Inputs required by the audit outbox projection worker.
@@ -101,12 +102,7 @@ export function buildAuditProjectionWorker(
       memorySize: 512,
       description:
         'Projects audit outbox events into collaboration, Webhook, connector deliveries, tenant retention, and Analytics history.',
-      bundling: {
-        bundleAwsSDK: true,
-        minify: true,
-        sourceMap: true,
-        target: 'node22',
-      },
+      bundling: NODE_LAMBDA_BUNDLING,
       environment: {
         ANALYTICS_TABLE_NAME: analyticsTable.tableName,
         // Tenant retention runs in this fan-out, so it writes audit event expiry.

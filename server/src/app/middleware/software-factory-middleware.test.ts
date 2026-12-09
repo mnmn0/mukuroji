@@ -15,6 +15,8 @@ const SOFTWARE_FACTORY_REQUESTS: readonly (readonly [method: string, path: strin
   ['POST', '/api/teams/team-1/agent-runs/run-1/release'],
   ['GET', '/api/teams/team-1/agent-settings'],
   ['PUT', '/api/teams/team-1/agent-settings'],
+  ['GET', '/api/teams/team-1/projects/project-1/agent-policy'],
+  ['PUT', '/api/teams/team-1/projects/project-1/agent-policy'],
   ['POST', '/api/v1/work-items/item-1/agent-runs'],
   ['GET', '/api/v1/work-items/item-1/agent-runs'],
   ['GET', '/api/v1/work-items/item-1/agent-run-questions'],
