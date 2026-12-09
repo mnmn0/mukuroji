@@ -1,0 +1,275 @@
+import type {
+  PartialRead,
+  PrecedentProcedureWorkItem,
+  ProcedureMemberSource,
+  ProcedureUpdateSource,
+  ProjectPrecedentReader,
+} from '../../modules/precedent-search'
+import { ProjectDataError } from '../../modules/directory'
+import { currentWorkItemWebLinks, type TeamIssueResponseItem } from '../../modules/work-items'
+import { mapInOrderWithConcurrency } from '../shared/agent-run-access'
+import { workItemDependencies, workspaceDependencies } from '../shared/app-dependencies'
+import {
+  canAccessAssignedProject,
+  hasEnterprisePermissionAtResource,
+  requireTeamPermission,
+  type WorkspacePrincipal,
+} from '../shared/project-access'
+import { createProjectReadCheck, readSummaryWorkItems } from '../shared/team-project-read'
+import { readTeamWorkItemHierarchy } from '../shared/work-item-hierarchy'
+import { listPlanningUpdatesAsPrincipal } from './planning-routes'
+import { hasEnterpriseProjectRead, isHiddenOrMissing } from './precedent-search-reader'
+
+/** Work Item links read at the same time for one procedure. */
+const LINK_READ_CONCURRENCY = 8
+
+/** Caller's Team context at viewer level. */
+type TeamContext = Awaited<ReturnType<typeof requireTeamPermission>>
+
+/**
+ * Creates the reads a past Project's procedure needs, bound to one caller and Project (#865).
+ *
+ * `requireProject` authorizes the caller: a Team the caller cannot read answers 403; a Project
+ * outside the Team and a Project the caller may not see both answer 404, so the response does not
+ * reveal which Projects exist. The other reads use the Team context it resolved.
+ *
+ * @param principal - Caller.
+ * @param teamId - Team that owns the Project.
+ * @param projectId - Project ID.
+ * @returns Reads limited to what the caller may see.
+ */
+export function createProjectPrecedentReader(
+  principal: WorkspacePrincipal,
+  teamId: string,
+  projectId: string,
+): ProjectPrecedentReader {
+  const workspaceId = principal.directoryId
+  const scope = { workspaceId, teamId, projectId }
+  let authorized: TeamContext | undefined
+  /** Returns the Team context resolved by `requireProject`, which must run first. */
+  const requireContext = (): TeamContext => {
+    if (!authorized) throw new Error('The Project must be authorized before its records are read.')
+    return authorized
+  }
+  return {
+    /** Authorizes the caller at the Team and the Project. */
+    async requireProject() {
+      const context = await requireTeamPermission(principal, teamId, 'viewer')
+      const project = context.team.projects.find((candidate) => candidate.id === projectId)
+      if (
+        !project ||
+        !canAccessAssignedProject(principal, context, projectId, 'viewer') ||
+        !hasEnterpriseProjectRead(principal, teamId, projectId)
+      ) {
+        throw new ProjectDataError(404, 'ProjectNotFound', `Project "${projectId}" was not found.`)
+      }
+      authorized = context
+      return { name: project.name, ...(project.lifecycleState ? { lifecycleState: project.lifecycleState } : {}) }
+    },
+    /** Reads the Project's charter from the directory. */
+    readCharter() {
+      requireContext()
+      return workspaceDependencies.projectDirectory.getProjectCharter(workspaceId, teamId, projectId)
+    },
+    /** Reads the Project's saved retrospective. */
+    async readRetrospective() {
+      requireContext()
+      return (await workItemDependencies.projectRetrospectives.get(scope)) ?? undefined
+    },
+    /** Lists the Project's decisions with whether each was withdrawn. */
+    async listDecisions() {
+      requireContext()
+      return (await workItemDependencies.projectDecisionLogs.list(scope)).map((decision) => ({
+        id: decision.id,
+        title: decision.title,
+        ...(decision.rationale ? { rationale: decision.rationale } : {}),
+        decidedAt: decision.decidedAt,
+        relatedWorkItemIds: decision.relatedWorkItemIds ?? [],
+        deciderKeys: decision.deciderMemberIds ?? [],
+        withdrawn: decision.status === 'withdrawn',
+      }))
+    },
+    /** Lists the Project's risks, issues, and change requests. */
+    async listStumbles() {
+      requireContext()
+      return (await workItemDependencies.projectRaidLogs.list(scope)).map((entry) => ({
+        id: entry.id,
+        kind: entry.kind,
+        title: entry.title,
+        ...(entry.response ? { response: entry.response } : {}),
+        createdAt: entry.createdAt,
+        relatedWorkItemIds: entry.relatedWorkItemIds ?? [],
+        ...(entry.ownerMemberId ? { ownerKey: entry.ownerMemberId } : {}),
+      }))
+    },
+    /** Reads the Project's latest status updates the caller can see. */
+    readUpdates(limit) {
+      requireContext()
+      return readProjectUpdates(principal, teamId, projectId, limit)
+    },
+    /** Reads the Project's readable Work Items in WBS order. */
+    readWorkItems() {
+      return readProjectWorkItems(principal, requireContext(), projectId)
+    },
+    /** Reads the current links of the given Work Items. */
+    async readLinks(workItems) {
+      requireContext()
+      const entries = await mapInOrderWithConcurrency(workItems, LINK_READ_CONCURRENCY, async (workItem) => {
+        const state = await workItemDependencies.workItemWebLinks.get(workspaceId, teamId, workItem.id)
+        const links = currentWorkItemWebLinks(state, workItem.createdAt).links.map((link) => ({
+          url: link.url,
+          ...(link.title ? { title: link.title } : {}),
+        }))
+        return [workItem.id, links] as const
+      })
+      return new Map(entries)
+    },
+    /** Reads the Workspace's members, deactivated ones included. */
+    readMembers() {
+      requireContext()
+      return readMembers(workspaceId)
+    },
+  }
+}
+
+/**
+ * Reads the Project's Work Items in WBS order.
+ *
+ * When the Team is too large for its WBS to be read at once, the Work Items are read without it
+ * and each becomes its own step; when even that is too large, the procedure has no steps. Both
+ * mark the procedure incomplete.
+ *
+ * @param principal - Caller.
+ * @param context - Caller's Team context at viewer level.
+ * @param projectId - Project ID.
+ * @returns The Work Items as the procedure reads them, and whether some were left out.
+ */
+async function readProjectWorkItems(
+  principal: WorkspacePrincipal,
+  context: TeamContext,
+  projectId: string,
+): Promise<PartialRead<PrecedentProcedureWorkItem[]>> {
+  const canRead = createProjectReadCheck(principal, context)
+  /** Whether a Work Item belongs to the Project and the caller may read it. */
+  const isReadable = (issue: TeamIssueResponseItem) => issue.assignedProjectId === projectId && canRead(projectId)
+  let issues: TeamIssueResponseItem[]
+  try {
+    issues = await readSummaryWorkItems(principal, context, (assigned) => assigned === projectId)
+  } catch (error) {
+    if (error instanceof ProjectDataError && error.status === 413) return { value: [], incomplete: true }
+    throw error
+  }
+  issues = issues.filter(isReadable)
+  const byId = new Map(issues.map((issue) => [issue.id, issue]))
+  let nodes: { workItemId: string, parentWorkItemId: string | null, wbsNumber: string }[]
+  let incomplete = false
+  try {
+    nodes = (await readTeamWorkItemHierarchy(principal.directoryId, context.team.id, isReadable)).nodes
+  } catch (error) {
+    if (!(error instanceof ProjectDataError) || (error.status !== 413 && error.status !== 503)) throw error
+    incomplete = true
+    nodes = issues.map((issue) => ({ workItemId: issue.id, parentWorkItemId: null, wbsNumber: '' }))
+  }
+  const workItems = nodes.flatMap((node): PrecedentProcedureWorkItem[] => {
+    const issue = byId.get(node.workItemId)
+    if (!issue) return []
+    return [{
+      id: issue.id,
+      title: issue.title,
+      createdAt: issue.createdAt,
+      parentId: node.parentWorkItemId !== null && byId.has(node.parentWorkItemId) ? node.parentWorkItemId : null,
+      wbsNumber: node.wbsNumber,
+      statusCategory: issue.statusCategory,
+      ...(issue.actualStartDate ? { actualStartDate: issue.actualStartDate } : {}),
+      ...(issue.actualEndDate ? { actualEndDate: issue.actualEndDate } : {}),
+      assigneeKey: issue.assigneeUserId,
+      ...(issue.assigneeName ? { assigneeName: issue.assigneeName } : {}),
+      contributorKeys: (issue.contributorAssignments ?? []).flatMap((assignment) =>
+        assignment.memberUserId ? [assignment.memberUserId] : []),
+      hasAcceptanceCriteria: (issue.acceptanceCriteria?.length ?? 0) > 0,
+    }]
+  })
+  return { value: workItems, incomplete }
+}
+
+/**
+ * Reads the Project's latest status updates the caller can see.
+ *
+ * A Project the caller cannot read updates of, or one that has none, gives no updates. Only the
+ * Project's own Team is read, so the size of other Teams does not fail the procedure.
+ *
+ * @param principal - Caller.
+ * @param teamId - Team ID.
+ * @param projectId - Project ID.
+ * @param limit - Most updates read, newest first.
+ * @returns The updates, and whether older ones were left out.
+ */
+async function readProjectUpdates(
+  principal: WorkspacePrincipal,
+  teamId: string,
+  projectId: string,
+  limit: number,
+): Promise<PartialRead<ProcedureUpdateSource[]>> {
+  // The status-update API needs `planning.read`; the procedure route is authorized with
+  // `projects.read`, so an Enterprise reader without it sees no updates.
+  if (principal.enterprisePermissions !== undefined && !hasEnterprisePermissionAtResource(principal, 'planning.read', {
+    workspaceId: principal.directoryId,
+    kind: 'project',
+    targetId: projectId,
+    parentTeamId: teamId,
+  })) {
+    return { value: [], incomplete: false }
+  }
+  try {
+    const { page } = await listPlanningUpdatesAsPrincipal(principal, {
+      target: { type: 'project', teamId, projectId },
+      limit,
+    })
+    const updates = page.updates.map((update): ProcedureUpdateSource => ({
+      id: update.id,
+      createdAt: update.createdAt,
+      health: update.health,
+      summary: update.summary,
+    }))
+    return { value: updates, incomplete: page.nextCursor !== undefined }
+  } catch (error) {
+    if (isHiddenOrMissing(error)) return { value: [], incomplete: false }
+    // The update read authorizes against the Project's Work Items; too many to read leaves the
+    // updates out and marks the procedure incomplete instead of failing it.
+    if (hasStatus(error, 413)) return { value: [], incomplete: true }
+    throw error
+  }
+}
+
+/**
+ * Reads the Workspace's members, deactivated ones included, so the procedure can tell who is still here.
+ *
+ * @param workspaceId - Workspace ID.
+ * @returns Members by lower-cased member key.
+ */
+async function readMembers(workspaceId: string): Promise<Map<string, ProcedureMemberSource>> {
+  const { workspaceAccess } = workspaceDependencies
+  const members = workspaceAccess.listMembers
+    ? await workspaceAccess.listMembers(workspaceId)
+    : await workspaceAccess.listActiveMembers(workspaceId)
+  const now = Date.now()
+  return new Map(members.map((member) => {
+    const expired = member.accessExpiresAt !== undefined && Date.parse(member.accessExpiresAt) <= now
+    const name = member.name?.trim()
+    return [member.memberKey.trim().toLowerCase(), {
+      ...(name ? { name } : {}),
+      active: member.status === 'active' && !expired,
+    }] as const
+  }))
+}
+
+/**
+ * Reports whether an error carries an HTTP status.
+ *
+ * @param error - Error from a read.
+ * @param status - HTTP status to look for.
+ * @returns Whether the error has that status.
+ */
+function hasStatus(error: unknown, status: number): boolean {
+  return typeof error === 'object' && error !== null && 'status' in error && error.status === status
+}

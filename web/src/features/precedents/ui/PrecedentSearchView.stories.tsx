@@ -18,6 +18,7 @@ const meta = {
 } satisfies Meta<typeof PrecedentSearchView>
 
 export default meta
+/** Story type for the precedent search view. */
 type Story = StoryObj<typeof meta>
 
 /** Two precedents: one with a confirmed retrospective, one closed without a review. */

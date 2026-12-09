@@ -10,7 +10,7 @@ export type SearchMode = 'status' | 'precedents'
 export type SearchModeTabsProps = {
   /** Search shown now. */
   active: SearchMode
-  /** Question in the address, carried to the other search so switching does not lose it. */
+  /** Question in the question box, sent or not, carried to the other search so switching does not lose it. */
   question?: string
   /** Localized message resolver. */
   t: (key: MessageKey) => string

@@ -6081,6 +6081,16 @@ test.describe('authenticated task page', () => {
     await page.getByRole('link', { name: '現状を調べる' }).click()
     await expect(page).toHaveURL(/\/ask\?q=/)
     await expect(page.getByRole('textbox', { name: '質問' })).toHaveValue('請求画面のデザイン移行')
+
+    // A question typed but not sent goes with the tab, in either direction.
+    await page.getByRole('textbox', { name: '質問' }).fill('決済画面の移行')
+    await page.getByRole('link', { name: '前例を探す' }).click()
+    await expect(page).toHaveURL(/\/precedents\?q=/)
+    await expect(page.getByRole('textbox', { name: '探したいこと' })).toHaveValue('決済画面の移行')
+    await page.getByRole('textbox', { name: '探したいこと' }).fill('明細画面の移行')
+    await page.getByRole('link', { name: '現状を調べる' }).click()
+    await expect(page).toHaveURL(/\/ask\?q=/)
+    await expect(page.getByRole('textbox', { name: '質問' })).toHaveValue('明細画面の移行')
   })
 
   test('前例から過去のプロジェクトの手順を開き、スマホの幅でも手順と聞ける人を読める', async ({ page }) => {
