@@ -5,7 +5,6 @@ import {
   PROJECT_RAID_SEVERITIES,
   summarizeProjectRaidLog,
   type CanonicalWorkItem,
-  type DocumentKind,
   type FactoryBoardLane,
   type PlanningEntity,
   type PlanningEntityType,
@@ -17,10 +16,8 @@ import {
   type TeamAgentRunBoardResponse,
   type WorkflowStatusCategory,
 } from '@mukuroji/contracts'
-import type { DocumentBacklink } from '../../documents/api/backlinks'
-import type { DocumentSummary } from '../../documents/api/documents'
 import type { ProjectActionItem } from '../../documents/model/projectActionItems'
-import type { ProjectMember, ProjectMemberRole } from '../api/members'
+import type { ProjectMember } from '../api/members'
 import { resolveWorkflowStatusCategory } from '../../work-items/model/workItemDisplay'
 import { isWorkspaceTaskOverdue } from '../../work-items/model/workspaceWorkItems'
 
@@ -30,14 +27,8 @@ export const PROJECT_OVERVIEW_SCHEDULE_LIMIT = 6
 /** Most open Document action items listed on the Project overview. */
 export const PROJECT_OVERVIEW_ACTION_ITEM_LIMIT = 15
 
-/** Most Project members listed by name on the Project overview. */
-export const PROJECT_OVERVIEW_MEMBER_LIMIT = 8
-
 /** Most open risks and issues, and most recent decisions, listed on the Project overview. */
 export const PROJECT_OVERVIEW_RAID_LIMIT = 3
-
-/** Most related Documents listed on the Project overview. */
-export const PROJECT_OVERVIEW_DOCUMENT_LIMIT = 6
 
 /** Planning entity types shown as the Project schedule on the overview. */
 const projectOverviewScheduleTypes: ReadonlySet<PlanningEntityType> = new Set<PlanningEntityType>([
@@ -96,18 +87,6 @@ export type ProjectOverviewSchedule = {
   hiddenCount: number
   /** Rows whose forecast end is after their baseline end, counted over every row. */
   delayedCount: number
-}
-
-/** Project members grouped by role, with a bounded named list. */
-export type ProjectOverviewMembers = {
-  /** Number of members for each Project role. */
-  roleCounts: Record<ProjectMemberRole, number>
-  /** Every member counted by the summary. */
-  totalCount: number
-  /** Members shown by name, managers first. */
-  shown: ProjectMember[]
-  /** Members left out because of the overview limit. */
-  hiddenCount: number
 }
 
 /**
@@ -200,6 +179,21 @@ function hasOpenBlocker(workItem: CanonicalWorkItem, statusById: ReadonlyMap<str
 }
 
 /**
+ * Computes the progress a published update records for the Project, the way the server does:
+ * completed Work Items count 100, started ones 50, others 0, and canceled ones are left out.
+ *
+ * @param summary - Work Item summary of the Project.
+ * @returns Progress in percent, rounded to two decimals; 0 when no Work Item counts.
+ */
+export function estimatePublishedProgressPercent(summary: ProjectOverviewWorkItemSummary): number {
+  // Open and completed Work Items are every one that is not canceled.
+  const countedTotal = summary.openCount + summary.doneCount
+  if (countedTotal === 0) return 0
+  const score = (summary.doneCount * 100 + summary.inProgressCount * 50) / countedTotal
+  return Math.round(score * 100) / 100
+}
+
+/**
  * Finds the update target of one Team-qualified Project.
  *
  * @param targets - Update target summaries from the Planning snapshot.
@@ -263,37 +257,6 @@ export function selectProjectOverviewSchedule(
     delayedCount: rows.filter((row) => row.delayDays > 0).length,
     hiddenCount: Math.max(0, rows.length - boundedLimit),
     items: rows.slice(0, boundedLimit),
-  }
-}
-
-/**
- * Groups Project members by role and keeps a bounded list, managers first.
- *
- * @param members - Project members returned by the member API.
- * @param limit - Most members to list by name.
- * @returns Role counts and the bounded member list.
- */
-export function summarizeProjectOverviewMembers(
-  members: readonly ProjectMember[],
-  limit = PROJECT_OVERVIEW_MEMBER_LIMIT,
-): ProjectOverviewMembers {
-  const roleOrder: Record<ProjectMemberRole, number> = { manager: 0, member: 1, viewer: 2 }
-  const roleCounts: Record<ProjectMemberRole, number> = { manager: 0, member: 0, viewer: 0 }
-  for (const member of members) {
-    roleCounts[member.role] += 1
-  }
-  const sorted = [...members].sort((left, right) =>
-    roleOrder[left.role] - roleOrder[right.role] ||
-    resolveProjectOverviewMemberName(left).localeCompare(resolveProjectOverviewMemberName(right)) ||
-    left.id.localeCompare(right.id)
-  )
-  const boundedLimit = Math.max(0, limit)
-
-  return {
-    hiddenCount: Math.max(0, sorted.length - boundedLimit),
-    roleCounts,
-    shown: sorted.slice(0, boundedLimit),
-    totalCount: members.length,
   }
 }
 
@@ -380,6 +343,8 @@ export type ProjectOverviewRaid = {
   attention: ProjectOverviewRaidItem[]
   /** Open risks and issues left out because of the overview limit. */
   hiddenAttentionCount: number
+  /** Open risks and issues of high or critical severity, counted before the overview limit. */
+  severeOpenCount: number
   /** Closed change requests, most recently decided first, within the overview limit. */
   recentDecisions: ProjectOverviewRaidItem[]
 }
@@ -422,6 +387,7 @@ export function summarizeProjectOverviewRaid(
   return {
     attention: attention.slice(0, boundedLimit),
     hiddenAttentionCount: Math.max(0, attention.length - boundedLimit),
+    severeOpenCount: attention.filter((item) => item.severity === 'critical' || item.severity === 'high').length,
     openIssueCount: summary.openCounts.issue,
     openRiskCount: summary.openCounts.risk,
     overdueReviewCount: summary.overdueReviewCount,
@@ -465,89 +431,6 @@ function compareOptionalDates(left: string | undefined, right: string | undefine
   if (left === undefined) return 1
   if (right === undefined) return -1
   return left.localeCompare(right)
-}
-
-/**
- * Tells whether a Document kind holds content listed on the Project overview.
- *
- * @param kind - Document kind.
- * @returns Whether the kind is a page or a whiteboard, not a folder or a template.
- */
-function isListedDocumentKind(kind: DocumentKind) {
-  return kind === 'page' || kind === 'whiteboard'
-}
-
-/** One Document listed on the Project overview. */
-export type ProjectOverviewDocument = {
-  /** Document ID. */
-  id: string
-  /** Document title. */
-  title: string
-  /** Whether the Document links to the Project, or only sits in the Project's scope. */
-  source: 'linked' | 'project'
-}
-
-/** Bounded list of the Documents related to one Project. */
-export type ProjectOverviewDocuments = {
-  /** Documents shown, linked ones first. */
-  items: ProjectOverviewDocument[]
-  /** Documents read but left out because of the overview limit. */
-  hiddenCount: number
-  /** Whether a source has more pages that the overview did not read. */
-  hasMore: boolean
-}
-
-/**
- * Lists the Documents related to a Project: the ones that link to it, then the pages in its scope.
- *
- * A Document that both links to the Project and sits in its scope is listed once, as linked.
- * Folders, templates, and archived Documents are left out. Pages in the scope are ordered by their latest change.
- * Backlinks to another target and Documents of another scope are ignored, so a response for a
- * different Project never shows up here.
- *
- * @param projectId - Project whose Documents are listed.
- * @param backlinks - Readable Documents that link to the Project, in the API order.
- * @param projectDocuments - Readable Documents in the Project's scope.
- * @param hasMore - Whether either source returned a continuation cursor.
- * @param limit - Most Documents to list.
- * @returns The bounded Document list.
- */
-export function selectProjectOverviewDocuments(
-  projectId: string,
-  backlinks: readonly DocumentBacklink[],
-  projectDocuments: readonly DocumentSummary[],
-  hasMore: boolean,
-  limit = PROJECT_OVERVIEW_DOCUMENT_LIMIT,
-): ProjectOverviewDocuments {
-  const seen = new Set<string>()
-  const rows: ProjectOverviewDocument[] = []
-  for (const backlink of backlinks) {
-    const target = backlink.relation.target
-    if (target.kind !== 'project' || target.projectId !== projectId) continue
-    if (backlink.documentKind !== undefined && !isListedDocumentKind(backlink.documentKind)) continue
-    if (seen.has(backlink.documentId)) continue
-    seen.add(backlink.documentId)
-    rows.push({ id: backlink.documentId, source: 'linked', title: backlink.documentTitle })
-  }
-  const scoped = projectDocuments
-    .filter((document) =>
-      document.scope.type === 'project' &&
-      document.scope.projectId === projectId &&
-      isListedDocumentKind(document.kind) &&
-      document.archivedAt === undefined
-    )
-    .sort((left, right) => right.updatedAt.localeCompare(left.updatedAt) || left.id.localeCompare(right.id))
-  for (const document of scoped) {
-    if (seen.has(document.id)) continue
-    seen.add(document.id)
-    rows.push({ id: document.id, source: 'project', title: document.title })
-  }
-  const boundedLimit = Math.max(0, limit)
-  return {
-    hasMore,
-    hiddenCount: Math.max(0, rows.length - boundedLimit),
-    items: rows.slice(0, boundedLimit),
-  }
 }
 
 /**

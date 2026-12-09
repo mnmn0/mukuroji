@@ -1,22 +1,20 @@
 import type { Meta, StoryObj } from '@storybook/react-vite'
 import { MemoryRouter } from 'react-router'
 import { expect, fn, userEvent, within } from 'storybook/test'
-import { documentBacklinkFixtures, documentSummaryFixtures } from '../../documents/fixtures'
 import { factoryBoardFixture } from '../../features/factory-board/fixtures'
 import { planningSnapshotFixture } from '../../planning/fixtures'
+import { createPlanningLabels } from '../../planning/ui/labels'
 import { createTranslator } from '../../shared/i18n/i18n'
 import { referoTaskFixtures } from '../../tasks/fixtures'
 import { projectDirectoryFixtures, projectRaidLogFixtures } from '../fixtures'
 import {
   findProjectOverviewUpdateTarget,
-  selectProjectOverviewDocuments,
   selectProjectOverviewSchedule,
-  summarizeProjectOverviewActionItems,
   summarizeProjectOverviewAgentRuns,
-  summarizeProjectOverviewMembers,
   summarizeProjectOverviewRaid,
   summarizeProjectOverviewWorkItems,
 } from '../model/projectOverview'
+import { createProjectOverviewDraftPhrases, selectProjectOverviewActivity } from '../model/projectOverviewStatus'
 import { ProjectOverviewView } from './ProjectOverviewView'
 
 const coreTeam = projectDirectoryFixtures[0]
@@ -25,54 +23,15 @@ const meta = {
   title: 'Application/Projects/Project Overview',
   component: ProjectOverviewView,
   args: {
-    actionItems: summarizeProjectOverviewActionItems(
-      [
-        {
-          assigneeMemberKey: 'dev',
-          blockId: 'actions',
-          documentId: 'doc-roadmap',
-          documentTitle: '定例 2026-06-05',
-          dueDate: '2026-06-08',
-          itemId: 'item-1',
-          text: 'ベンダーに納期を再確認する',
-        },
-        {
-          assigneeMemberKey: 'lead',
-          blockId: 'actions',
-          documentId: 'doc-roadmap',
-          documentTitle: '定例 2026-06-05',
-          dueDate: '2026-06-12',
-          itemId: 'item-2',
-          text: '次フェーズの見積もりを共有する',
-          workItemId: 'team/core-team/issue/REF-12',
-        },
-        {
-          blockId: 'actions',
-          documentId: 'doc-design',
-          documentTitle: '設計レビュー',
-          itemId: 'item-3',
-          text: 'API の命名を決める',
-        },
-      ],
-      { failedDocumentCount: 0, hasMoreDocuments: false, skippedDocumentCount: 1 },
-      [
-        { id: 'lead', email: 'lead@example.com', name: '佐藤 リード', role: 'manager', updatedAt: '2026-06-01T00:00:00.000Z', workspaceStatus: 'active' },
-        { id: 'dev', email: 'dev@example.com', name: '鈴木 開発', role: 'member', updatedAt: '2026-06-01T00:00:00.000Z', workspaceStatus: 'active' },
-      ],
-      '2026-06-10',
-    ),
+    activity: selectProjectOverviewActivity(referoTaskFixtures, 'core-team'),
     agentRuns: summarizeProjectOverviewAgentRuns(factoryBoardFixture, 'refero'),
-    documents: selectProjectOverviewDocuments('refero', documentBacklinkFixtures, documentSummaryFixtures, false),
-    isMembersLoading: false,
+    budgetPercent: 92,
+    draftPhrases: createProjectOverviewDraftPhrases(createTranslator('ja')),
+    maxDelayDays: 4,
     isPlanningError: false,
     isPlanningLoading: false,
     isWorkItemsLoading: false,
     locale: 'ja',
-    members: summarizeProjectOverviewMembers([
-      { id: 'lead', email: 'lead@example.com', name: '佐藤 リード', role: 'manager', updatedAt: '2026-06-01T00:00:00.000Z', workspaceStatus: 'active' },
-      { id: 'dev', email: 'dev@example.com', name: '鈴木 開発', role: 'member', updatedAt: '2026-06-01T00:00:00.000Z', workspaceStatus: 'active' },
-      { id: 'guest', email: 'guest@example.com', role: 'viewer', updatedAt: '2026-06-01T00:00:00.000Z', workspaceStatus: 'active' },
-    ]),
     project: {
       ...coreTeam.projects[0],
       lifecycleState: 'active',
@@ -87,6 +46,7 @@ const meta = {
     schedule: selectProjectOverviewSchedule(planningSnapshotFixture.entities, 'core-team', 'refero'),
     t: createTranslator('ja'),
     team: coreTeam,
+    updateComposer: { labels: createPlanningLabels('ja'), onPublish: fn(async () => undefined) },
     updateTarget: findProjectOverviewUpdateTarget(planningSnapshotFixture.updateTargets, 'core-team', 'refero'),
     workItemSummary: summarizeProjectOverviewWorkItems(referoTaskFixtures, 'core-team', new Date('2026-06-10T00:00:00.000Z')),
   },
@@ -99,55 +59,137 @@ const meta = {
   )],
 } satisfies Meta<typeof ProjectOverviewView>
 
-/** Project overview with health, schedule, progress, members, and related views. */
+/** Project overview with the overall state, collected problems, current activity, and the drafted update. */
 export default meta
 
 /** Story variants of the Project overview. */
 type Story = StoryObj<typeof meta>
 
-/** Every widget loaded on a desktop width. */
+/** Every section loaded on a desktop width; crossed thresholds lead the problems. */
 export const Desktop: Story = {
   play: async ({ canvasElement }) => {
     const canvas = within(canvasElement)
-    await expect(canvas.getByRole('link', { name: 'Work Item 一覧を開く' }))
-      .toHaveAttribute('href', '/projects/refero/plan?teamId=core-team')
+    await expect(canvas.getByTestId('project-overview-problem-delay')).toHaveAttribute('href', '/projects/refero/plan?teamId=core-team')
+    await expect(canvas.getByTestId('project-overview-problem-budget')).toHaveAttribute('href', '/projects/refero/budget?teamId=core-team')
+    await expect(canvas.getByTestId('project-overview-state-budget')).toHaveTextContent('92%')
+    await expect(canvas.getByTestId('project-overview-problem-update')).toHaveAttribute('href', '#project-overview-draft')
     await expect(canvas.getByRole('link', { name: '進捗報告を開く' }))
       .toHaveAttribute('href', '/planning/portfolio?targetType=project&teamId=core-team&projectId=refero')
     await expect(canvas.getByRole('link', { name: 'エージェントを開く' }))
       .toHaveAttribute('href', '/teams/core-team/factory')
-    await expect(canvas.getByRole('link', { name: 'ドキュメントを開く' }))
-      .toHaveAttribute('href', '/documents?projectId=refero')
-    await expect(canvas.getByText('主要部品のベンダー納期遅延')).toBeVisible()
-    await expect(canvas.getByText('次フェーズで対応することで合意。')).toBeVisible()
-    await expect(canvas.getByText('ベンダーに納期を再確認する')).toBeVisible()
-    await expect(canvas.getByText('期限: 2026-06-08（期限切れ）')).toBeVisible()
+    await expect(canvas.getByRole('button', { name: '更新を公開' })).toBeEnabled()
   },
 }
 
-/** Every widget loaded on a desktop width, without interaction checks, for the visual regression suite. */
+/** Every section loaded on a desktop width, without interaction checks, for the visual regression suite. */
 export const AllWidgets: Story = {}
 
-/** Every widget loaded on a 390px phone width. */
+/** Every section loaded on a 390px phone width. */
 export const Phone: Story = {
   globals: { viewport: { value: 'mobile1', isRotated: false } },
 }
 
-/** Each failed read is shown in its own widget. */
+/** Failed reads are named under the problems, each with a retry, so nothing looks fine by mistake. */
 export const PartialFailure: Story = {
   args: {
-    actionItems: undefined,
-    actionItemsError: 'load',
+    activity: undefined,
     agentRuns: undefined,
     agentRunsError: 'load',
-    documentsError: 'load',
-    membersError: 'load',
+    budgetPercent: undefined,
+    maxDelayDays: undefined,
     raid: undefined,
     raidError: 'load',
     isPlanningError: true,
-    members: undefined,
     schedule: undefined,
+    updateComposer: undefined,
     workItemSummary: undefined,
     workItemsError: 'limit',
+  },
+}
+
+/** The Project log failed to load, so the overview writes no draft rather than claim there is no risk. */
+export const DraftUnavailable: Story = {
+  args: {
+    raid: undefined,
+    raidError: 'load',
+  },
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement)
+    await expect(canvas.queryByRole('button', { name: '更新を公開' })).toBeNull()
+  },
+}
+
+/** The last publish failed, so the reason stays above the draft the manager can publish again. */
+export const PublishFailed: Story = {
+  args: {
+    updateComposer: {
+      labels: createPlanningLabels('ja'),
+      onPublish: fn(async () => undefined),
+      errorMessage: 'ほかの人が先に計画を変更しました。内容を確かめてからもう一度公開してください。',
+    },
+  },
+}
+
+/** A published update is not offered again; the manager starts the next draft on purpose. */
+export const Published: Story = {
+  args: {
+    updateComposer: { labels: createPlanningLabels('ja'), onPublish: fn(async () => undefined) },
+  },
+  play: async ({ args, canvasElement }) => {
+    const canvas = within(canvasElement)
+    await userEvent.click(canvas.getByRole('button', { name: '更新を公開' }))
+    await expect(await canvas.findByTestId('project-overview-draft-published')).toHaveTextContent('近況を公開しました。')
+    await expect(args.updateComposer?.onPublish).toHaveBeenCalledTimes(1)
+    await expect(canvas.queryByRole('button', { name: '更新を公開' })).toBeNull()
+    await userEvent.click(canvas.getByRole('button', { name: '次の下書きを始める' }))
+    await expect(canvas.getByRole('button', { name: '更新を公開' })).toBeVisible()
+  },
+}
+
+/** Refero's update target from the Planning fixture. */
+const referoUpdateTarget = findProjectOverviewUpdateTarget(planningSnapshotFixture.updateTargets, 'core-team', 'refero')
+
+/** Refero's Work Item summary from the task fixtures. */
+const referoWorkItemSummary = summarizeProjectOverviewWorkItems(
+  referoTaskFixtures,
+  'core-team',
+  new Date('2026-06-10T00:00:00.000Z'),
+)
+
+/** A reader who may not see the Project's costs gets no budget value, and no source shows a problem. */
+export const OnTrack: Story = {
+  args: {
+    budgetPercent: undefined,
+    hasScheduleBaseline: true,
+    maxDelayDays: 0,
+    raid: undefined,
+    showAgentRuns: false,
+    updateTarget: referoUpdateTarget ? { ...referoUpdateTarget, updateState: 'current' } : undefined,
+    workItemSummary: { ...referoWorkItemSummary, overdueCount: 0, blockedCount: 0 },
+  },
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement)
+    await expect(canvas.getByTestId('project-overview-state-delay')).toHaveTextContent('予定どおり')
+    await expect(canvas.getByText('いま目立った問題はありません。')).toBeVisible()
+  },
+}
+
+/** Without a schedule baseline the delay cannot be measured, so it is not shown as on schedule. */
+export const NoBaseline: Story = {
+  args: {
+    hasScheduleBaseline: false,
+    maxDelayDays: undefined,
+  },
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement)
+    await expect(canvas.getByTestId('project-overview-state-delay')).toHaveTextContent('ベースライン未設定のため比べられません')
+  },
+}
+
+/** A reader who may not publish sees the draft but cannot publish it. */
+export const ReadOnlyDraft: Story = {
+  args: {
+    updateComposer: { labels: createPlanningLabels('ja') },
   },
 }
 
