@@ -100,6 +100,7 @@ export function toDeliveryProjectionEvent(delivery: ChannelDelivery): AuditProje
     weeklyReportWeekStart: delivery.weeklyReportWeekStart,
     accessExpiryMemberKey: delivery.accessExpiryMemberKey,
     accessExpiresAt: delivery.accessExpiresAt,
+    workloadMemberKey: delivery.workloadMemberKey,
     timeEntryIds: delivery.timeEntryIds,
     timesheetDueBefore: delivery.timesheetDueBefore,
     targetId: delivery.targetId,

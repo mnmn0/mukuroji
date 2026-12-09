@@ -628,6 +628,33 @@
     "timeToLiveAttribute": "expiresAt"
   },
   {
+    "constructId": "CapacityPlanningTable",
+    "tableName": "mukuroji-capacity-planning-local",
+    "tableNameVariable": "CAPACITY_PLANNING_TABLE_NAME",
+    "attributeDefinitions": [
+      {
+        "AttributeName": "workspaceId",
+        "AttributeType": "S"
+      },
+      {
+        "AttributeName": "recordKey",
+        "AttributeType": "S"
+      }
+    ],
+    "keySchema": [
+      {
+        "AttributeName": "workspaceId",
+        "KeyType": "HASH"
+      },
+      {
+        "AttributeName": "recordKey",
+        "KeyType": "RANGE"
+      }
+    ],
+    "globalSecondaryIndexes": [],
+    "timeToLiveAttribute": null
+  },
+  {
     "constructId": "DeveloperPlatformTable",
     "tableName": "mukuroji-developer-platform-local",
     "tableNameVariable": "DEVELOPER_PLATFORM_TABLE_NAME",

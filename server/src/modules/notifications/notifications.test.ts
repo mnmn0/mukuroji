@@ -1146,4 +1146,10 @@ describe('Notification row Work Item key', () => {
       expect(toNotificationItem(row(value), 'workspace-1#member@example.com', now)).not.toHaveProperty('workItemKey')
     }
   })
+
+  test('keeps the overloaded member so the Inbox can recheck access to them', () => {
+    const now = new Date('2026-07-12T13:00:00.000Z')
+    const overload = { ...row(undefined), eventType: 'workload.overloaded', teamId: 'core', workloadMemberKey: 'one@example.com' }
+    expect(toNotificationItem(overload, 'workspace-1#member@example.com', now)?.workloadMemberKey).toBe('one@example.com')
+  })
 })

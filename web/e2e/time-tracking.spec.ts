@@ -1,5 +1,6 @@
 import { expect, test, type Page } from '@playwright/test'
 import { DEFAULT_WORKSPACE_TIME_ENTRY_CATEGORY_SETTINGS, type TimeEntry, type TimeEntryStatus } from '@mukuroji/contracts'
+import { availabilityOutlookFixture } from '../src/features/calendar-time-off/fixtures'
 import { projectDirectoryFixtures } from '../src/projects/fixtures'
 
 /** Canonical Work Items the member can record time on. */
@@ -487,6 +488,24 @@ test.describe('Time tracking', () => {
     await expect(page).toHaveURL(/week=2026-11-01/u)
     await page.getByRole('button', { name: 'This week' }).click()
     await expect(page).toHaveURL('/time')
+  })
+
+  test('fills in the availability of the week after the one shown from calendar time off', async ({ page }) => {
+    await mockTimeTracking(page)
+    const requested: (string | null)[] = []
+    await page.route((url) => url.pathname === '/api/me/availability-outlook', (route) => {
+      requested.push(new URL(route.request().url()).searchParams.get('weekStart'))
+      return route.fulfill({ json: availabilityOutlookFixture })
+    })
+    await page.goto('/time')
+    const field = page.getByTestId('availability-outlook-field')
+    await expect(field).toContainText('Availability next week')
+    await expect(field).toContainText('20 h')
+    expect(requested).toContain('2026-11-16')
+
+    await page.getByRole('button', { name: 'Previous week' }).click()
+    await expect(page).toHaveURL(/week=2026-11-02/u)
+    await expect.poll(() => requested).toContain('2026-11-09')
   })
 
   test('waits for the week start and recovers when it fails to load', async ({ page }) => {

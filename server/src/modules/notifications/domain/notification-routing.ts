@@ -54,7 +54,7 @@ const reasonCategories: ReadonlyArray<readonly [NotificationCategory, ReadonlySe
     'approval-requested', 'review-requested', ...AGENT_RUN_NOTIFICATION_REASONS,
     'due', 'due-soon', 'overdue', 'overdue-reminder', 'stale',
     'escalation', 'triage-escalation', 'triage-sla',
-    'timesheet', 'weekly-report', 'weekly-report-escalation', 'member-access-expiry',
+    'timesheet', 'weekly-report', 'weekly-report-escalation', 'member-access-expiry', 'workload-overload',
   ])],
   ['direct', new Set([
     'mention', 'reply', 'assignee', 'assignment', 'contributor', 'triage-assignment', 'workload-assignment',

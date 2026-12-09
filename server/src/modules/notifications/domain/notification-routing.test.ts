@@ -23,6 +23,7 @@ const classificationCases: Array<[{ eventType: string, reasons: string[] }, Noti
     [{ eventType: 'planning-update.escalation', reasons: ['escalation'] }, 'action'],
     [{ eventType: 'timesheet.submission-reminder', reasons: ['timesheet'] }, 'action'],
     [{ eventType: 'weekly-report.submission-escalation', reasons: ['weekly-report-escalation'] }, 'action'],
+    [{ eventType: 'workload.overloaded', reasons: ['workload-overload'] }, 'action'],
     [{ eventType: 'comment.created', reasons: ['mention', 'watcher'] }, 'direct'],
     [{ eventType: 'comment.replied', reasons: ['reply'] }, 'direct'],
     [{ eventType: 'comment.created', reasons: ['assignee', 'watcher'] }, 'direct'],
