@@ -14,6 +14,7 @@ import {
   type RuntimeControlResources,
 } from '../runtime-controls';
 import type { WorkerChannels } from './channels';
+import { NODE_LAMBDA_BUNDLING } from '../../config/lambda-bundling';
 
 /**
  * Inputs required by Webhook delivery processing.
@@ -105,12 +106,7 @@ export function buildWebhookDeliveryWorkers(
       memorySize: 512,
       description: 'Delivers signed Webhooks from the durable SQS queue.',
       logGroup: webhookDeliveryLogGroup,
-      bundling: {
-        bundleAwsSDK: true,
-        minify: true,
-        sourceMap: true,
-        target: 'node22',
-      },
+      bundling: NODE_LAMBDA_BUNDLING,
       environment: {
         AUDIT_EVENTS_TABLE_NAME: auditEventsTable.tableName,
         COGNITO_USER_POOL_ID: cognitoUserPoolId,

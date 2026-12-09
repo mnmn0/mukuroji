@@ -322,6 +322,9 @@ function createSingleCompletionFailure(
     releaseIdempotency(request: Parameters<typeof delegate.releaseIdempotency>[0]) {
       return delegate.releaseIdempotency(request)
     },
+    readIdempotencyOutcome(request: Parameters<typeof delegate.readIdempotencyOutcome>[0]) {
+      return delegate.readIdempotencyOutcome(request)
+    },
   }
 }
 
@@ -2183,6 +2186,9 @@ test('rejects unknown fields in a compact Focus replay outcome', async () => {
       },
       releaseIdempotency(request) {
         return developerPlatform.idempotency.releaseIdempotency(request)
+      },
+      readIdempotencyOutcome(request) {
+        return developerPlatform.idempotency.readIdempotencyOutcome(request)
       },
     },
   })
