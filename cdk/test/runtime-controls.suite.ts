@@ -528,8 +528,17 @@ test('grants every controlled data-plane role only the exact configuration ARN',
     }],
     Version: '2012-10-17',
   });
-  expect(readPolicy.Roles).toHaveLength(23);
-  expect(readPolicy.Roles).toEqual(
+  // Roles in optional-module stacks attach the root policy by ARN instead of being listed on it
+  // (ADR 0141), so count both kinds of attachment.
+  const attachedByArn = Object.entries(synthesizedTemplate.findResources('AWS::IAM::Role'))
+    .filter(([, resource]) =>
+      JSON.stringify(resource.Properties?.ManagedPolicyArns ?? []).includes(
+        '{"Ref":"RuntimeControlReadPolicyF2A31863"}',
+      ))
+    .map(([logicalId]) => ({ Ref: logicalId }));
+  const attachedRoles = [...readPolicy.Roles, ...attachedByArn];
+  expect(attachedRoles).toHaveLength(23);
+  expect(attachedRoles).toEqual(
     expect.arrayContaining(controlledRoleReferences),
   );
 });

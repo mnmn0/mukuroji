@@ -1,283 +1,177 @@
 import { Link } from 'react-router'
 import { readWebBuildInfo, type WebBuildInfo } from '../../shared/release/webBuild'
 import type { MessageKey } from '../../shared/i18n/i18n'
+import {
+  HELP_GUIDE_BASE_URL,
+  helpTroubleshootingTopics,
+  listHelpRoles,
+  type HelpRole,
+} from '../model/helpTopics'
 import { CodingAgentGuide } from './CodingAgentGuide'
-
-/**
- * A destination displayed by the Workspace help view.
- */
-type HelpDestination = {
-  /** Translation key for the destination description. */
-  descriptionKey: MessageKey
-  /** Translation key for the destination title. */
-  titleKey: MessageKey
-  /** Application route opened by the destination card. */
-  to: string
-}
-
-const helpDestinations: readonly HelpDestination[] = [
-  {
-    descriptionKey: 'workspace.help.guideDescription',
-    titleKey: 'workspace.help.guideTitle',
-    to: '/home',
-  },
-  {
-    descriptionKey: 'workspace.help.runbookDescription',
-    titleKey: 'workspace.help.runbookTitle',
-    to: '/reports',
-  },
-  {
-    descriptionKey: 'workspace.help.supportDescription',
-    titleKey: 'workspace.help.supportTitle',
-    to: '/support',
-  },
-  {
-    descriptionKey: 'workspace.help.statusDescription',
-    titleKey: 'workspace.help.statusTitle',
-    to: '/support?topic=work',
-  },
-]
-
-/**
- * A role-specific user guide published in the repository's `docs/guide/` directory.
- */
-type RoleGuide = {
-  /** Translation key for the guide summary. */
-  descriptionKey: MessageKey
-  /** File name of the guide inside `docs/guide/`. */
-  fileName: string
-  /** Translation key for the guide title. */
-  titleKey: MessageKey
-}
-
-/** Base URL of the user guides on the repository's default branch. */
-const roleGuideBaseUrl = 'https://github.com/mnmn0/mukuroji/blob/main/docs/guide/'
-
-const roleGuides: readonly RoleGuide[] = [
-  {
-    descriptionKey: 'workspace.help.pmGuideDescription',
-    fileName: 'pm.md',
-    titleKey: 'workspace.help.pmGuideTitle',
-  },
-  {
-    descriptionKey: 'workspace.help.memberGuideDescription',
-    fileName: 'member.md',
-    titleKey: 'workspace.help.memberGuideTitle',
-  },
-  {
-    descriptionKey: 'workspace.help.adminGuideDescription',
-    fileName: 'admin.md',
-    titleKey: 'workspace.help.adminGuideTitle',
-  },
-  {
-    descriptionKey: 'workspace.help.agentGuideDescription',
-    fileName: 'coding-agent.md',
-    titleKey: 'workspace.help.agentGuideTitle',
-  },
-]
-
-/**
- * A Workspace feature explained on the help view with a short summary, its screen, and its guide section.
- */
-type FeatureGuide = {
-  /** Translation key for the one-line feature summary. */
-  descriptionKey: MessageKey
-  /** Guide file and heading anchor inside `docs/guide/`, such as `member.md#フォーカス`. */
-  guidePath: string
-  /** Translation key for the feature name. */
-  titleKey: MessageKey
-  /** Application route that opens the feature. */
-  to: string
-}
-
-const featureGuides: readonly FeatureGuide[] = [
-  {
-    descriptionKey: 'workspace.help.featureProjectsDescription',
-    guidePath: 'pm.md#1-project-を作る',
-    titleKey: 'workspace.help.featureProjectsTitle',
-    to: '/projects',
-  },
-  {
-    descriptionKey: 'workspace.help.featurePlanningDescription',
-    guidePath: 'pm.md#5-計画phasemilestonecycleを置く',
-    titleKey: 'workspace.help.featurePlanningTitle',
-    to: '/planning',
-  },
-  {
-    descriptionKey: 'workspace.help.featureUpdatesDescription',
-    guidePath: 'pm.md#7-毎週近況を公開する',
-    titleKey: 'workspace.help.featureUpdatesTitle',
-    to: '/updates',
-  },
-  {
-    descriptionKey: 'workspace.help.featureReportsDescription',
-    guidePath: 'pm.md#8-レポートで振り返る',
-    titleKey: 'workspace.help.featureReportsTitle',
-    to: '/reports',
-  },
-  {
-    descriptionKey: 'workspace.help.featureHomeDescription',
-    guidePath: 'member.md#ホーム',
-    titleKey: 'workspace.help.featureHomeTitle',
-    to: '/home',
-  },
-  {
-    descriptionKey: 'workspace.help.featureSettingsDescription',
-    guidePath: 'admin.md#権限のしくみ',
-    titleKey: 'workspace.help.featureSettingsTitle',
-    to: '/settings',
-  },
-]
 
 /**
  * Props for the Workspace help view.
  */
 export type HelpWorkspaceViewProps = {
-  /** Translator used for help destination labels. */
+  /** Translator used for help labels. */
   t: (key: MessageKey) => string
   /** Identity of the running Web build. Defaults to the values embedded at build time. */
   webBuild?: WebBuildInfo
-  /** Whether to show the coding-agent setup guide, which only Software factory deployments serve. */
+  /**
+   * Whether the Software factory is enabled, which adds the coding agent role and its setup
+   * guide.
+   */
   showCodingAgentGuide?: boolean
+  /** Team whose screens the Team links open; Team screens are left out without one. */
+  teamId?: string
 }
 
 /**
- * Renders coding-agent setup, role-specific user guides, per-feature summaries linked to their
- * screens and guide sections, and Workspace support destinations.
+ * Renders the Help page by role: each role lists the screens it uses with a one-line summary
+ * and a link, and links its user guide. Beside it are the troubleshooting topics from the user
+ * guide and the running build number for problem reports.
  *
- * @param props - Translator, running build identity, and whether to show the coding-agent guide.
- * @returns The Workspace help navigation view.
+ * @param props - Translator, running build identity, Software factory switch, and Team.
+ * @returns The Workspace help view.
  */
 export function HelpWorkspaceView({
   t,
   webBuild = readWebBuildInfo(),
   showCodingAgentGuide = true,
+  teamId,
 }: HelpWorkspaceViewProps) {
+  const roles = listHelpRoles({ teamId, softwareFactory: showCodingAgentGuide })
   return (
-    <div className="grid min-w-0 gap-6">
-      {showCodingAgentGuide ? <CodingAgentGuide t={t} /> : null}
-      <section aria-labelledby="role-guides-title" className="grid min-w-0 gap-4" id="role-guides">
-        <header>
-          <h2 className="text-xl font-semibold tracking-tight text-[var(--workbench-text)]" id="role-guides-title">
-            {t('workspace.help.roleGuidesTitle')}
-          </h2>
-          <p className="mt-2 max-w-3xl text-sm leading-6 text-[var(--workbench-muted)]">
-            {t('workspace.help.roleGuidesDescription')}
-          </p>
-        </header>
-        <ul className="grid list-none grid-cols-2 gap-4 p-0 max-[820px]:grid-cols-1">
-          {roleGuides.map((guide) => (
-            <li className="min-w-0" key={guide.fileName}>
-              <a
-                className="workbench-panel grid h-full gap-2 p-5 no-underline transition-[border-color,background-color] duration-150 hover:border-tone-99d7cf hover:bg-[var(--workbench-surface-muted)]"
-                href={`${roleGuideBaseUrl}${guide.fileName}`}
-                rel="noopener noreferrer"
-                target="_blank"
-              >
-                <strong className="text-base font-semibold text-[var(--workbench-text)]">
-                  {t(guide.titleKey)}
-                  <span aria-hidden="true"> ↗</span>
-                </strong>
-                <span className="text-sm font-medium leading-6 text-[var(--workbench-muted)]">
-                  {t(guide.descriptionKey)}
-                </span>
-              </a>
-            </li>
-          ))}
-        </ul>
-      </section>
-      <section aria-labelledby="feature-guides-title" className="grid min-w-0 gap-4" id="feature-guides">
-        <header>
-          <h2 className="text-xl font-semibold tracking-tight text-[var(--workbench-text)]" id="feature-guides-title">
-            {t('workspace.help.featureGuidesTitle')}
-          </h2>
-          <p className="mt-2 max-w-3xl text-sm leading-6 text-[var(--workbench-muted)]">
-            {t('workspace.help.featureGuidesDescription')}
-          </p>
-        </header>
-        <ul className="grid list-none grid-cols-2 gap-4 p-0 max-[820px]:grid-cols-1">
-          {featureGuides.map((feature, index) => (
-            <li className="workbench-panel grid min-w-0 gap-2 p-5" key={feature.to}>
-              <strong className="text-base font-semibold text-[var(--workbench-text)]" id={`feature-guide-${index}`}>
-                {t(feature.titleKey)}
-              </strong>
-              <span className="text-sm font-medium leading-6 text-[var(--workbench-muted)]">
-                {t(feature.descriptionKey)}
-              </span>
-              <span className="flex flex-wrap gap-x-4 gap-y-1 text-sm font-semibold">
-                <Link
-                  aria-describedby={`feature-guide-${index}`}
-                  className="text-[var(--workbench-primary-text)]"
-                  to={feature.to}
-                >
-                  {t('workspace.help.featureOpen')}
-                </Link>
+    <div className="grid min-w-0 gap-6 min-[981px]:grid-cols-[minmax(0,1fr)_300px]">
+      <div className="grid min-w-0 content-start gap-6">
+        <nav aria-label={t('workspace.help.rolesAria')} className="min-w-0">
+          <ul className="-mx-1 flex gap-2 overflow-x-auto px-1 pb-1">
+            {roles.map((role) => (
+              <li className="flex-none" key={role.id}>
                 <a
-                  aria-describedby={`feature-guide-${index}`}
-                  className="text-[var(--workbench-primary-text)]"
-                  href={`${roleGuideBaseUrl}${feature.guidePath}`}
+                  className="flex min-h-[44px] items-center rounded-lg border border-[var(--workbench-border-strong)] bg-surface px-4 text-sm font-semibold text-[var(--workbench-text)] hover:bg-[var(--workbench-surface-muted)] focus-visible:outline-2 focus-visible:outline-offset-2"
+                  data-testid={`help-role-link-${role.id}`}
+                  href={`#help-role-${role.id}`}
+                >
+                  {t(role.titleKey)}
+                </a>
+              </li>
+            ))}
+          </ul>
+        </nav>
+        <div className="grid min-w-0 gap-6" id="role-guides">
+          {roles.map((role) => <HelpRoleSection key={role.id} role={role} t={t} />)}
+        </div>
+        {showCodingAgentGuide ? <CodingAgentGuide t={t} /> : null}
+      </div>
+      <aside className="grid min-w-0 content-start gap-4 min-[981px]:sticky min-[981px]:top-4 min-[981px]:self-start">
+        <section aria-labelledby="help-trouble-title" className="workbench-panel grid gap-3 p-5" id="help-troubleshooting">
+          <h2 className="text-base font-semibold text-[var(--workbench-text)]" id="help-trouble-title">
+            {t('workspace.help.troubleTitle')}
+          </h2>
+          <ul className="grid gap-1">
+            {helpTroubleshootingTopics.map((topic) => (
+              <li key={topic.id}>
+                <a
+                  className="flex min-h-[44px] items-center justify-between gap-3 rounded-md px-2 text-sm font-medium text-[var(--workbench-text)] hover:bg-[var(--workbench-surface-muted)] focus-visible:outline-2 focus-visible:outline-offset-2"
+                  data-testid={`help-trouble-${topic.id}`}
+                  href={`${HELP_GUIDE_BASE_URL}${topic.guidePath}`}
                   rel="noopener noreferrer"
                   target="_blank"
                 >
-                  {t('workspace.help.featureGuide')}
-                  <span aria-hidden="true"> ↗</span>
+                  {t(topic.titleKey)}
+                  <span aria-hidden="true" className="text-[var(--workbench-muted)]">↗</span>
                 </a>
-              </span>
-            </li>
-          ))}
-        </ul>
-      </section>
-      <nav
-        aria-label={t('workspace.help.title')}
-        className="grid grid-cols-2 gap-4 max-[820px]:grid-cols-1"
-      >
-        {helpDestinations.map((destination) => (
+              </li>
+            ))}
+          </ul>
           <Link
-            className="group workbench-panel grid min-h-[168px] grid-cols-[1fr_auto] gap-5 p-5 no-underline transition-[border-color,background-color,transform] duration-150 hover:-translate-y-0.5 hover:border-tone-99d7cf hover:bg-[var(--workbench-surface-muted)]"
-            key={destination.titleKey}
-            to={destination.to}
+            className="text-sm font-semibold text-[var(--workbench-primary-text)] underline-offset-4 hover:underline"
+            to="/support"
           >
-            <span>
-              <strong className="block text-lg font-semibold text-[var(--workbench-text)]">
-                {t(destination.titleKey)}
-              </strong>
-              <span className="mt-3 block text-sm font-medium leading-6 text-[var(--workbench-muted)]">
-                {t(destination.descriptionKey)}
-              </span>
-            </span>
-            <span
-              aria-hidden="true"
-              className="grid h-10 w-10 place-items-center self-end rounded-full border border-[var(--workbench-border-strong)] bg-surface text-lg text-[var(--workbench-primary-text)] transition-transform duration-150 group-hover:translate-x-0.5"
-            >
-              →
-            </span>
+            {t('workspace.help.supportLink')}
           </Link>
-        ))}
-      </nav>
-      <section
-        aria-labelledby="web-build-title"
-        className="workbench-panel grid gap-2 p-5"
-        data-testid="web-build"
-        id="web-build"
-      >
-        <h2 className="text-base font-semibold text-[var(--workbench-text)]" id="web-build-title">
-          {t('workspace.help.buildTitle')}
-        </h2>
-        <p className="text-sm leading-6 text-[var(--workbench-muted)]">
-          {t('workspace.help.buildDescription')}
-        </p>
-        {webBuild.commitSha === undefined ? (
-          <p className="text-sm font-medium text-[var(--workbench-text)]">
-            {t('workspace.help.buildUnknown')}
+        </section>
+        <section
+          aria-labelledby="web-build-title"
+          className="workbench-panel grid gap-2 p-5"
+          data-testid="web-build"
+          id="web-build"
+        >
+          <h2 className="text-base font-semibold text-[var(--workbench-text)]" id="web-build-title">
+            {t('workspace.help.buildTitle')}
+          </h2>
+          <p className="text-sm leading-6 text-[var(--workbench-muted)]">
+            {t('workspace.help.buildDescription')}
           </p>
-        ) : (
-          <code
-            className="w-fit max-w-full select-all break-all rounded border border-[var(--workbench-border-strong)] px-2 py-1 font-mono text-sm text-[var(--workbench-text)]"
-          >
-            {webBuild.commitSha}
-          </code>
-        )}
-      </section>
+          {webBuild.commitSha === undefined ? (
+            <p className="text-sm font-medium text-[var(--workbench-text)]">
+              {t('workspace.help.buildUnknown')}
+            </p>
+          ) : (
+            <code
+              className="w-fit max-w-full select-all break-all rounded border border-[var(--workbench-border-strong)] px-2 py-1 font-mono text-sm text-[var(--workbench-text)]"
+            >
+              {webBuild.commitSha}
+            </code>
+          )}
+        </section>
+      </aside>
     </div>
+  )
+}
+
+/** Props for one role on the Help page. */
+type HelpRoleSectionProps = {
+  /** Role and its screens. */
+  role: HelpRole
+  /** Translator used for help labels. */
+  t: (key: MessageKey) => string
+}
+
+/**
+ * Renders one role: its name, a link to its user guide, and its screens as one-line rows.
+ *
+ * @param props - Role and translator.
+ * @returns The role section, addressable by `#help-role-<id>`.
+ */
+function HelpRoleSection({ role, t }: HelpRoleSectionProps) {
+  const headingId = `help-role-${role.id}-title`
+  return (
+    <section
+      aria-labelledby={headingId}
+      className="workbench-panel grid min-w-0 scroll-mt-4"
+      data-testid={`help-role-${role.id}`}
+      id={`help-role-${role.id}`}
+    >
+      <header className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--workbench-border)] px-5 py-3">
+        <h2 className="text-base font-semibold text-[var(--workbench-text)]" id={headingId}>
+          {t(role.titleKey)}
+        </h2>
+        <a
+          className="inline-flex min-h-[44px] items-center text-sm font-semibold text-[var(--workbench-primary-text)] underline-offset-4 hover:underline"
+          href={`${HELP_GUIDE_BASE_URL}${role.guideFile}`}
+          rel="noopener noreferrer"
+          target="_blank"
+        >
+          {t('workspace.help.roleGuide')}
+          <span aria-hidden="true"> ↗</span>
+        </a>
+      </header>
+      <ul className="divide-y divide-[var(--workbench-border)]">
+        {role.screens.map((screen) => (
+          <li key={screen.id}>
+            <Link
+              className="grid min-h-[44px] gap-0.5 px-5 py-3 no-underline hover:bg-[var(--workbench-surface-muted)] focus-visible:outline-2 focus-visible:-outline-offset-2 min-[641px]:grid-cols-[180px_minmax(0,1fr)] min-[641px]:items-baseline min-[641px]:gap-4"
+              data-testid={`help-screen-${role.id}-${screen.id}`}
+              to={screen.to}
+            >
+              <span className="text-sm font-semibold text-[var(--workbench-text)]">{t(screen.titleKey)}</span>
+              <span className="text-sm text-[var(--workbench-muted)]">{t(screen.descriptionKey)}</span>
+            </Link>
+          </li>
+        ))}
+      </ul>
+    </section>
   )
 }

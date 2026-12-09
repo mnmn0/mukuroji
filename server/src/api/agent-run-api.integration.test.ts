@@ -2709,7 +2709,7 @@ describe('Web Agent Run routes', () => {
     const service = createCanonicalPublicAgentRunService()
     expect((await runWithTestAppDependencies(() => service.getContext(credential, 'core-team')))).toEqual({
       schemaVersion: 1, teamId: 'core-team', revision: 1, acceptNewRuns: true, readyStatusIds: [], resumableStatusIds: [], requireAcceptanceCriteria: false,
-      brief: 'Team brief', projectBriefs: { refero: 'Visible brief' },
+      brief: 'Team brief', projectBriefs: { refero: 'Visible brief' }, projectAllowedRuntimes: {},
     })
     // The closed run-settings schema keeps its original fields.
     expect(Object.keys(await runWithTestAppDependencies(() => service.getSettings(credential, 'core-team'))).sort()).toEqual([

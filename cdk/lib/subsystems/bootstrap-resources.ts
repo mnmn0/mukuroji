@@ -22,6 +22,7 @@ import {
 } from '../config/lambda-build-paths';
 import type { StackParameters } from '../config/stack-parameters';
 import type { DataStoreResources } from './data-stores';
+import { NODE_LAMBDA_BUNDLING } from '../config/lambda-bundling';
 
 /**
  * Inputs required to build Cognito validation and deterministic workspace bootstrap resources.
@@ -417,12 +418,7 @@ function buildCognitoClientContractCheck(
     retention: logs.RetentionDays.THREE_MONTHS,
   });
   const checkFunction = new NodejsFunction(scope, 'CognitoClientContractFunction', {
-    bundling: {
-      bundleAwsSDK: true,
-      minify: true,
-      sourceMap: true,
-      target: 'node22',
-    },
+    bundling: NODE_LAMBDA_BUNDLING,
     depsLockFilePath: input.lambdaBuildPaths.depsLockFilePath,
     description: 'Checks that users cannot rewrite the Cognito attributes the API authorizes by.',
     entry: resolveLambdaHandlerEntry(input.lambdaBuildPaths, 'cognito-client-contract-handler.ts'),

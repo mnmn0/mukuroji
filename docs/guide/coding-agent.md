@@ -3,7 +3,7 @@
 手元の coding agent（Claude Code、Codex、Kiro など）を mukuroji に接続し、Team のタスクを
 agent に取得・着手・報告・完了させるための手順です。接続設定の詳細と全ツールの仕様は
 [`docs/coding-agent-mcp.md`](../coding-agent-mcp.md)、運用モデルは
-[`docs/software-factory.md`](../software-factory.md) にあります。アプリの **ヘルプ**（`/help#coding-agent`）
+[`docs/software-factory.md`](../software-factory.md) にあります。アプリの **ヘルプ**（`/help#coding-agent`、「エージェントを使う人」の下）
 にも設定のテンプレートがあります。
 
 Software factory は deploy 時に選ぶ任意の機能です（CDK context `mukuroji:softwareFactory`、既定は off）。
@@ -258,6 +258,13 @@ agent が報告に pull request の URL を載せると、タスクの会話で�
 - 受け入れ条件が必須なのに書かれていない
 - 別の Agent Run がすでに動いている
 - Team の管理者が新しい Agent Run の受付を止めている（エージェント設定の「新しい Agent Run を受け付ける」が off）
+
+### ランタイムが許されていない（`runtime_not_allowed`）とき
+
+Project の管理者は、その Project で任せてよいランタイム（Claude Code・Codex・Kiro・その他）を決められます。
+許されていないランタイムでタスクの着手・再開・引き継ぎを行うと `runtime_not_allowed` で拒否されます。
+`get_configuration` の `agentSettings.projectAllowedRuntimes` に Project ごとの許可が出るので、着手する前に確認できます。
+載っていない Project はどのランタイムでも使えます。ランタイムを自分で切り替えず、Project の管理者に相談してください。
 
 ## エージェント画面
 

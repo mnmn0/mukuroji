@@ -20,6 +20,11 @@ import {
   type RuntimeControlResources,
 } from '../runtime-controls';
 import type { WorkerChannels } from './channels';
+import { NODE_LAMBDA_BUNDLING } from '../../config/lambda-bundling';
+import {
+  grantKeyActionsToModulePrincipal,
+  grantSecretReadToModulePrincipal,
+} from '../../policies/module-grants';
 
 /**
  * Inputs required by connector synchronization and polling workers.
@@ -133,12 +138,7 @@ export function buildConnectorWorkers(
       description:
         'Processes provider-neutral connector synchronization jobs with current Work Item RBAC.',
       logGroup: connectorSyncLogGroup,
-      bundling: {
-        bundleAwsSDK: true,
-        minify: true,
-        sourceMap: true,
-        target: 'node22',
-      },
+      bundling: NODE_LAMBDA_BUNDLING,
       environment: {
         AUDIT_EVENTS_TABLE_NAME: auditEventsTable.tableName,
         AUDIT_RETENTION_DAYS: auditRetentionDays.valueAsString,
@@ -184,7 +184,7 @@ export function buildConnectorWorkers(
   );
   connectorSyncQueue.grants.consumeMessages(connectorSyncFunction);
   connectorSyncQueue.grants.sendMessages(connectorSyncFunction);
-  connectorRuntimeSecret.grantRead(connectorSyncFunction);
+  grantSecretReadToModulePrincipal(connectorRuntimeSecret, connectorSyncFunction);
   enterpriseIdentityTokenHashKeySecret.grantRead(connectorSyncFunction);
   developerPlatformTable.grants.readWriteData(connectorSyncFunction);
   workItemsTable.grants.readWriteData(connectorSyncFunction);
@@ -206,7 +206,8 @@ export function buildConnectorWorkers(
   }));
   workItemConfigurationTable.grants.readData(connectorSyncFunction);
   restrictKmsGrantToDeveloperPlatformPurpose(
-    developerPlatformKey.grants.actions(
+    grantKeyActionsToModulePrincipal(
+      developerPlatformKey,
       connectorSyncFunction,
       'kms:Decrypt',
       'kms:GenerateDataKey',
@@ -214,7 +215,8 @@ export function buildConnectorWorkers(
     'connector',
   );
   restrictKmsGrantToDeveloperPlatformPurpose(
-    developerPlatformKey.grants.actions(
+    grantKeyActionsToModulePrincipal(
+      developerPlatformKey,
       connectorSyncFunction,
       'kms:Decrypt',
       'kms:GenerateDataKey',
@@ -267,12 +269,7 @@ export function buildConnectorWorkers(
       logGroup: connectorPollLogGroup,
       onFailure: new lambdaDestinations.SqsDestination(connectorPollDlq),
       retryAttempts: 2,
-      bundling: {
-        bundleAwsSDK: true,
-        minify: true,
-        sourceMap: true,
-        target: 'node22',
-      },
+      bundling: NODE_LAMBDA_BUNDLING,
       environment: {
         CONNECTOR_SYNC_QUEUE_URL: connectorSyncQueue.queueUrl,
         DEVELOPER_PLATFORM_LOOKUP_INDEX_NAME: 'LookupKeyIndex',
