@@ -431,6 +431,28 @@ export const RoutedTypeArrivesLate: Story = {
   },
 }
 
+/** A field left blank stays blank when the form's mapped values arrive after 起票 opened. */
+export const LateFormValueLeftBlank: Story = {
+  args: { workItemConfiguration: twoTypeWorkItemConfiguration },
+  render: (args) => <LateRoutedTypeStory {...args} />,
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement)
+    const createButton = canvas.getByRole('button', { name: /Create/ })
+    createButton.focus()
+    await userEvent.keyboard('a')
+    await userEvent.selectOptions(canvas.getByRole('combobox', { name: 'Routed type (story control)' }), 'bug')
+    await expect(canvas.getByRole('textbox', { name: /Customer impact/ })).toHaveValue('')
+    onAction.mockClear()
+    await userEvent.click(canvas.getByRole('button', { name: 'Run' }))
+    await expect(onAction).toHaveBeenCalledWith(
+      expect.any(String),
+      expect.objectContaining({
+        customFieldValues: expect.objectContaining({ 'customer-impact': null }),
+      }),
+    )
+  },
+}
+
 /**
  * Renders the workbench with a story control that delivers the form's routed type and mapped values late.
  *

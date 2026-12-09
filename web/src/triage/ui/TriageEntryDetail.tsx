@@ -441,12 +441,24 @@ export function TriageEntryDetail({
         return
       }
       setAcceptFieldErrors({})
+      const submittedProjectId = readFormValue(formData, 'projectId') || undefined
       customFieldValues = createCustomFieldValuePatch(
         acceptCustomFieldDefinitions,
         createInitialCustomFieldValues,
         parsedCustomFields.values,
-        readFormValue(formData, 'projectId') || undefined,
+        submittedProjectId,
       )
+      // The server fills omitted fields from the form answers, which may have arrived after the
+      // form opened and are not shown. Clearing every blank field saves exactly what is on screen.
+      for (const definition of acceptCustomFieldDefinitions) {
+        if (
+          definition.type !== 'formula'
+          && isCustomFieldApplicable(definition, submittedProjectId)
+          && !Object.hasOwn(customFieldValues, definition.id)
+        ) {
+          customFieldValues[definition.id] = null
+        }
+      }
     } else {
       setAcceptFieldErrors({})
     }
