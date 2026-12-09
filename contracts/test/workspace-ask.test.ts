@@ -20,6 +20,11 @@ describe('extractWorkspaceAskTerms', () => {
     expect(extractWorkspaceAskTerms('What blocks MK-12? mk-12 a Deploy deploy')).toEqual(['blocks', 'deploy', 'what'])
   })
 
+  it('keeps words shaped like Work Item keys when asked to', () => {
+    expect(extractWorkspaceAskTerms('ISO-27001 の監査', { keepKeyShapedWords: true })).toEqual(['27001', 'iso', '監査'])
+    expect(extractWorkspaceAskTerms('ISO-27001 の監査')).toEqual(['監査'])
+  })
+
   it('caps the number of terms', () => {
     const terms = extractWorkspaceAskTerms('alpha bravo charlie delta echo foxtrot golf hotel')
     expect(terms).toHaveLength(WORKSPACE_ASK_MAX_TERMS)

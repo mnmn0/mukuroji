@@ -360,3 +360,41 @@ test('shows a past Project status updates to an Enterprise reader only with plan
     expect(await readUpdates()).toEqual(['Weekly report'])
   })
 })
+
+test('reads the caller Project ACLs once for a search over several closed Projects', async () => {
+  const projects = Array.from({ length: 4 }, (_, index) => ({ id: `closed-${index}`, name: `Closed ${index}`, tone: 'blue' as const }))
+  const calls = configureFakeProjectClients(true, {
+    workspaceRole: 'member',
+    teamProjects: projects,
+    projectAccesses: projects.map((project) => ({ projectId: project.id, role: 'viewer' as const })),
+    projectLifecycleStates: Object.fromEntries(projects.map((project) => [`core-team/${project.id}`, 'closed' as const])),
+  })
+  calls.accessChecks.length = 0
+  const result = await search('Closed')
+  expect(result.precedents).toHaveLength(projects.length)
+  // Once for the charter checks and once for the Team's Work Item read, not once per Project.
+  expect(calls.accessChecks.filter((check) => check.projectId === '*')).toHaveLength(2)
+})
+
+test('leaves out a Project reopened after the directory listing was read', async () => {
+  configureFakeProjectClients(true, {
+    role: 'viewer',
+    workspaceRole: 'member',
+    teamProjects,
+    projectLifecycleStates: { 'core-team/refero': 'closed' },
+    chartersReadLifecycleStates: { 'core-team/refero': 'active' },
+  })
+  expect((await search('Refero')).precedents).toEqual([])
+})
+
+test('keeps words shaped like Work Item keys as search terms', async () => {
+  configureFakeProjectClients(true, {
+    workspaceRole: 'member',
+    teamProjects: [{ id: 'iso-audit', name: 'ISO-27001 audit', tone: 'blue' as const }],
+    projectAccesses: [{ projectId: 'iso-audit', role: 'viewer' }],
+    projectLifecycleStates: { 'core-team/iso-audit': 'closed' },
+  })
+  const result = await search('ISO-27001')
+  expect(result.terms).toEqual(['27001', 'iso'])
+  expect(result.precedents.map((precedent) => precedent.projectId)).toEqual(['iso-audit'])
+})
