@@ -6,6 +6,7 @@ import {
   ProjectDataError,
   transitionProjectLifecycleUseCase,
   updateProjectCharterUseCase,
+  type ProjectAccessEntry,
   type ProjectCharterCallerAuthorization,
   type ProjectSearchSource,
   type ResolvedProjectCharterPerson,
@@ -217,11 +218,14 @@ export async function requireProjectCharterManagement(
  * @param principal - Authenticated Workspace principal.
  * @param teamId - Team that owns the Project.
  * @param projectId - Project whose charter is read.
+ * @param readLegacyAccesses - Returns the caller's legacy Project ACLs when a caller checking many
+ *   Projects has already read them; omitted, they are read for this check.
  */
 export async function requireProjectCharterRead(
   principal: WorkspacePrincipal,
   teamId: string,
   projectId: string,
+  readLegacyAccesses?: () => Promise<ProjectAccessEntry[]>,
 ) {
   try {
     requireWorkspaceAdministration(principal)
@@ -229,7 +233,7 @@ export async function requireProjectCharterRead(
   } catch (error) {
     if (!(error instanceof WorkspaceAccessError)) throw error
   }
-  await requireProjectPermission(principal, projectId, 'viewer', teamId)
+  await requireProjectPermission(principal, projectId, 'viewer', teamId, readLegacyAccesses)
 }
 
 /**

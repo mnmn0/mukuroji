@@ -953,12 +953,15 @@ export function toProjectDataErrorResponse(c: Context, error: unknown) {
  * @param projectId - Project that scopes the operation.
  * @param minimumRole - Minimum role the principal must hold.
  * @param teamId - Team that owns the Project, when the route names it.
+ * @param readLegacyAccesses - Returns the caller's legacy Project ACLs when a caller checking many
+ *   Projects has already read them; omitted, they are read for this check.
  */
 export async function requireProjectPermission(
   principal: ProjectPrincipal,
   projectId: string,
   minimumRole: ProjectRole,
   teamId?: string,
+  readLegacyAccesses?: () => Promise<ProjectAccessEntry[]>,
 ) {
   if (principal.isSystemAdmin) {
     return
@@ -977,7 +980,7 @@ export async function requireProjectPermission(
 
   const projectAccess = principal.enterpriseLegacyProjectAccessSuppressed
     ? undefined
-    : (await readLegacyProjectScopeAccesses(principal)).find((access) =>
+    : (await (readLegacyAccesses ? readLegacyAccesses() : readLegacyProjectScopeAccesses(principal))).find((access) =>
         access.projectId === projectId &&
         (teamId === undefined || access.teamId === teamId)
       )
