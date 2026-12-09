@@ -193,7 +193,13 @@ export function useActionItemWorkItemCreation({ accessToken, clientId }: UseActi
       if (error instanceof DocumentsApiError && error.code === 'DocumentRelationSourceMissing') {
         throw new ActionItemWorkItemError('item-gone')
       }
-      throw new ActionItemWorkItemError('link')
+      // The link may already be saved, by the editor sharing this create or by this request whose
+      // response was lost; then it is done.
+      const saved = await getDocument(accessToken, source.documentId).then(
+        (latest) => findDocumentWorkItemId(latest.relations, source),
+        () => undefined,
+      )
+      if (saved !== linkedWorkItemId) throw new ActionItemWorkItemError('link')
     }
     forgetUnlinked(key)
     return linkedWorkItemId

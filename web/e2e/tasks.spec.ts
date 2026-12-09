@@ -5375,6 +5375,149 @@ test.describe('authenticated task page', () => {
     expect(storedNotes.relations).toHaveLength(meetingNotes.relations.length + 1)
   })
 
+  test('Issue #871: エディターが作成前の確認で待つあいだにドキュメントタブで作っても、作成は1つにまとまる', async ({ page }) => {
+    const meetingNotes = {
+      ...documentRecordFixture,
+      id: 'refero-weekly',
+      title: 'Refero 定例',
+      scope: { type: 'project', projectId: 'refero' },
+      capabilities: editableDocumentCapabilities,
+      updatedAt: '2026-06-09T00:00:00.000Z',
+    }
+    let storedNotes = meetingNotes
+    await routeNotesForEditor(page, () => storedNotes)
+    // The editor's read before its create is held, and then answered with the notes as they were
+    // when it was sent, as a slow response would be.
+    let holdNextRead = false
+    let readHeld = false
+    let readReleasedFlag = false
+    let releaseRead = () => {}
+    const readReleased = new Promise<void>((resolve) => {
+      releaseRead = () => {
+        readReleasedFlag = true
+        resolve()
+      }
+    })
+    await page.route(/.*\/api\/documents\/refero-weekly$/, async (route) => {
+      if (!holdNextRead) {
+        await route.fallback()
+        return
+      }
+      holdNextRead = false
+      const sent = storedNotes
+      readHeld = true
+      await readReleased
+      await route.fulfill({ json: { document: sent } })
+    })
+    const keys: (string | null)[] = []
+    await page.route(/.*\/api\/teams\/core-team\/issues$/, async (route) => {
+      if (route.request().method() !== 'POST') {
+        await route.fallback()
+        return
+      }
+      keys.push(await route.request().headerValue('idempotency-key'))
+      const input: { title?: string } = route.request().postDataJSON()
+      await route.fulfill({
+        status: 201,
+        json: { issue: createStoredTeamIssue({ id: `web-item-${keys.length}`, title: input.title ?? '', priority: 'medium' }) },
+      })
+    })
+    const linkedWorkItemIds: (string | undefined)[] = []
+    // The editor always sends its link once its create settles, so a link request after the read
+    // is released shows the editor has finished creating.
+    let linkRequestsAfterRelease = 0
+    await page.route(/.*\/api\/documents\/refero-weekly\/operations$/, async (route) => {
+      if (readReleasedFlag) linkRequestsAfterRelease += 1
+      const input: ApplyDocumentOperationsInput = route.request().postDataJSON()
+      const operation = input.operations[0]
+      if (operation?.type !== 'upsert-relation' || input.baseRevision !== storedNotes.revision) {
+        await route.fulfill({ status: 409, json: { code: 'DocumentOperationConflict', message: 'Changed.' } })
+        return
+      }
+      linkedWorkItemIds.push(operation.relation.target.kind === 'work-item' ? operation.relation.target.workItemId : undefined)
+      storedNotes = { ...storedNotes, revision: storedNotes.revision + 1, relations: [...storedNotes.relations, operation.relation] }
+      await route.fulfill({
+        json: {
+          documentId: storedNotes.id,
+          revision: storedNotes.revision,
+          appliedOperationIds: [operation.operationId],
+          updatedAt: '2026-06-10T00:00:00.000Z',
+        },
+      })
+    })
+
+    // The browser would otherwise hold the documents tab's read of the same notes until the
+    // editor's held read is answered.
+    const cdp = await page.context().newCDPSession(page)
+    await cdp.send('Network.enable')
+    await cdp.send('Network.setCacheDisabled', { cacheDisabled: true })
+    await page.goto('/projects/refero/documents?teamId=core-team')
+    const pending = page.getByTestId('project-documents-pending')
+    await pending.getByRole('link', { name: 'Refero 定例' }).click()
+    await expect(page).toHaveURL(/\/documents\/refero-weekly/)
+    await page.getByRole('button', { name: 'Work Item にする' }).nth(1).click()
+    const dialog = page.getByRole('dialog')
+    holdNextRead = true
+    await dialog.getByRole('button', { name: '作成', exact: true }).click()
+    await expect.poll(() => readHeld).toBe(true)
+
+    // The documents tab's create for the same item joins the editor's instead of making another,
+    // even with a changed title that would otherwise be sent as a new create.
+    await page.goBack()
+    await pending.getByTestId('project-documents-make-work-item').click()
+    await dialog.getByLabel('タイトル', { exact: true }).fill('タブで直した宿題')
+    await dialog.getByRole('button', { name: '作成', exact: true }).click()
+    // A tab create of its own would be linked meanwhile; the editor's read is answered after it,
+    // still without that link.
+    await expect.poll(() => linkedWorkItemIds.length, { timeout: 1500 }).toBe(1).catch(() => {})
+    releaseRead()
+
+    await expect.poll(() => linkedWorkItemIds).toEqual(['team/core-team/issue/web-item-1'])
+    await expect(dialog).toHaveCount(0)
+    await expect.poll(() => linkRequestsAfterRelease).toBeGreaterThanOrEqual(1)
+    expect(keys).toHaveLength(1)
+    expect(linkedWorkItemIds).toHaveLength(1)
+  })
+
+  test('Issue #871: エディターで作成前の確認に失敗すると、Work Item を作らずに知らせる', async ({ page }) => {
+    const meetingNotes = {
+      ...documentRecordFixture,
+      id: 'refero-weekly',
+      title: 'Refero 定例',
+      scope: { type: 'project', projectId: 'refero' },
+      capabilities: editableDocumentCapabilities,
+      updatedAt: '2026-06-09T00:00:00.000Z',
+    }
+    await routeNotesForEditor(page, () => meetingNotes)
+    let failNextRead = false
+    await page.route(/.*\/api\/documents\/refero-weekly$/, async (route) => {
+      if (!failNextRead) {
+        await route.fallback()
+        return
+      }
+      failNextRead = false
+      await route.fulfill({ status: 503, json: { code: 'Unavailable' } })
+    })
+    const keys: (string | null)[] = []
+    await page.route(/.*\/api\/teams\/core-team\/issues$/, async (route) => {
+      if (route.request().method() !== 'POST') {
+        await route.fallback()
+        return
+      }
+      keys.push(await route.request().headerValue('idempotency-key'))
+      await route.fulfill({ status: 201, json: { issue: createStoredTeamIssue({ id: 'web-item-1', title: 'item', priority: 'medium' }) } })
+    })
+
+    await page.goto('/documents/refero-weekly')
+    await page.getByRole('button', { name: 'Work Item にする' }).nth(1).click()
+    const dialog = page.getByRole('dialog')
+    failNextRead = true
+    await dialog.getByRole('button', { name: '作成', exact: true }).click()
+    await expect(dialog.getByRole('alert')).toBeVisible()
+    expect(failNextRead).toBe(false)
+    expect(keys).toHaveLength(0)
+  })
+
   test('Issue #871: エディターで結果の分からない作成は、入力を固定して同じ内容で送り直す', async ({ page }) => {
     const meetingNotes = {
       ...documentRecordFixture,

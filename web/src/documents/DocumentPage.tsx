@@ -133,7 +133,6 @@ import {
 import {
   createKeepingUncertainInput,
   joinOrStartChecklistWorkItemCreate,
-  runningCreates,
   sharedChecklistWorkItemCreateOptions,
   uncertainCreates,
   unlinkedKey,
@@ -349,6 +348,11 @@ export type DocumentScreenActions = {
   importMarkdownFolder?: (
     request: MarkdownFolderImportRequest,
   ) => Promise<MarkdownFolderImportFailure | undefined>
+  /**
+   * Reads the latest saved Document, such as before creating a Work Item for
+   * one of its elements or after a link whose result is unknown.
+   */
+  readDocument?: (documentId: string) => Promise<DocumentRecord>
   /**
    * Creates a Work Item and returns its canonical ID.
    */
@@ -1642,6 +1646,9 @@ export function DocumentPage() {
         createWorkItem: canCreateDocuments
           ? checklistWorkItemCreation.createWorkItem
           : undefined,
+        readDocument: accessToken
+          ? (documentId) => getDocument(accessToken, documentId)
+          : undefined,
         importMarkdown: markdownImport.importMarkdown,
         importMarkdownFolder: markdownImport.importMarkdownFolder,
         createShare: handleCreateShare,
@@ -1958,37 +1965,44 @@ export function DocumentScreen({
     const sharedKey = accessToken ? unlinkedKey(accessToken, target) : undefined
     const unlinkedWorkItemId = unlinkedChecklistWorkItems[key] ??
       (sharedKey ? unlinkedWorkItems.get(sharedKey) : undefined)
-    // Another editor, or the documents tab, may have converted the element
-    // while this dialog was open. Before a new create the latest Document is
-    // read, since the one shown may not have that link yet; the link is kept
-    // rather than replaced by a second Work Item.
-    const startsCreate = unlinkedWorkItemId === undefined &&
-      !(sharedKey && runningCreates.has(sharedKey))
     const linkedWorkItemId = findDocumentWorkItemId(
       selectedDocument.relations,
       target,
-    ) ?? (startsCreate && accessToken
-      ? await getDocument(accessToken, selectedDocument.id).then(
-        (latest) => findDocumentWorkItemId(latest.relations, target),
-        () => undefined,
-      )
-      : undefined)
+    )
     if (linkedWorkItemId && linkedWorkItemId !== unlinkedWorkItemId) {
       throw new Error(t(messageKeys.alreadyLinked))
     }
     const createWorkItem = actions.createWorkItem
+    const readDocument = actions.readDocument
+    const documentId = selectedDocument.id
     const workItemId =
       unlinkedWorkItemId ??
-      (await joinOrStartChecklistWorkItemCreate(sharedKey, () =>
-        accessToken
-          ? createKeepingUncertainInput(accessToken, target, input, (sent) =>
-            createWorkItem(target, sent))
-          : createWorkItem(target, input)).catch((error: unknown) => {
+      (await joinOrStartChecklistWorkItemCreate(sharedKey, async () => {
+        // Another editor, or the documents tab, may have converted the
+        // element while this dialog was open, so the latest Document is read
+        // before a new create; the link is kept rather than replaced by a
+        // second Work Item. The read runs inside the shared create, so an
+        // attempt on either screen meanwhile joins it instead of racing it.
+        if (!accessToken || !readDocument) return createWorkItem(target, input)
+        // Failures use the documents tab's kinds, since it may join this create.
+        const latest = await readDocument(documentId).catch(() => {
+          // Without the check a link saved elsewhere could be missed, so
+          // nothing is created.
+          throw new ActionItemWorkItemError('create')
+        })
+        if (findDocumentWorkItemId(latest.relations, target)) {
+          throw new ActionItemWorkItemError('already-linked')
+        }
+        return createKeepingUncertainInput(accessToken, target, input, (sent) =>
+          createWorkItem(target, sent))
+      }).catch((error: unknown) => {
         setUncertainCreateVersion((version) => version + 1)
-        // A create joined from the documents tab fails with that tab's failure kind.
-        throw error instanceof ActionItemWorkItemError
-          ? new Error(t('documents.checklistWorkItem.error'))
-          : error
+        // This create's checks, and a create joined from the documents tab,
+        // fail with that tab's failure kinds.
+        if (!(error instanceof ActionItemWorkItemError)) throw error
+        throw new Error(t(error.failure === 'already-linked'
+          ? messageKeys.alreadyLinked
+          : 'documents.checklistWorkItem.error'))
       }))
     // Remembered until linked, so a failed link here or on the documents tab only links it later.
     if (sharedKey) unlinkedWorkItems.set(sharedKey, workItemId)
@@ -2012,8 +2026,8 @@ export function DocumentScreen({
     } catch {
       // The link may already be saved, by the documents tab sharing this
       // create or by this request whose response was lost; then it is done.
-      const savedWorkItemId = accessToken
-        ? await getDocument(accessToken, selectedDocument.id).then(
+      const savedWorkItemId = readDocument
+        ? await readDocument(documentId).then(
           (latest) => findDocumentWorkItemId(latest.relations, target),
           () => undefined,
         )

@@ -40,11 +40,11 @@ const retainedCreates = new Map<string, Map<string, RetainedChecklistWorkItemCre
 export const uncertainCreates = new Map<string, ChecklistWorkItemInput>()
 
 /**
- * Creates still running, by signed-in account and element, from the documents tab's read of the
- * Document or the editor's request until the Work Item is remembered as not linked. An attempt
- * made meanwhile on either screen joins it. Signing out drops them.
+ * Creates still running, by signed-in account and element, from either screen's read of the
+ * Document before creating until the Work Item is created. An attempt made meanwhile on either
+ * screen joins it. Signing out drops them.
  */
-export const runningCreates = new Map<string, Promise<string>>()
+const runningCreates = new Map<string, Promise<string>>()
 
 onSessionDraftsDiscarded(() => {
   unlinkedWorkItems.clear()
