@@ -1,3 +1,4 @@
+import { useState, type ReactNode } from 'react'
 import { Link } from 'react-router'
 import { createAskPath } from '../../features/ai-assistance/model/askPath'
 import { createPrecedentsPath } from '../../features/precedents/model/precedentsPath'
@@ -46,5 +47,37 @@ export function SearchModeTabs({ active, question, t }: SearchModeTabsProps) {
         </Link>
       ))}
     </nav>
+  )
+}
+
+/** Props of a search screen with its mode tabs. */
+export type SearchModeScreenProps = {
+  /** Search shown now. */
+  active: SearchMode
+  /** Question in the address. */
+  question: string
+  /** Localized message resolver. */
+  t: (key: MessageKey) => string
+  /** Renders the search, given the handler it reports each edit of the question box to. */
+  children: (onDraftChange: (draft: string) => void) => ReactNode
+}
+
+/**
+ * Lays out a search under its mode tabs, which carry what is in the question box, sent or not.
+ *
+ * Key it by the navigation, so that each navigation, back through the history included, starts
+ * over from the question in the address and the tabs never carry a question the box no longer shows.
+ *
+ * @param props - Active search, address question, copy, and the search.
+ * @returns The tabs and the search.
+ */
+export function SearchModeScreen({ active, children, question, t }: SearchModeScreenProps) {
+  const [draft, setDraft] = useState<string>()
+  const tabQuestion = (draft ?? question).trim()
+  return (
+    <div className="grid gap-5 px-[clamp(20px,3vw,34px)] py-5">
+      <SearchModeTabs active={active} t={t} {...(tabQuestion ? { question: tabQuestion } : {})} />
+      {children(setDraft)}
+    </div>
   )
 }

@@ -22,9 +22,26 @@ export function createPrecedentSearchReader(principal: WorkspacePrincipal): Prec
   /** Reads the caller's legacy Project ACLs once per search. */
   const readLegacyAccesses = () => (legacyAccesses ??= readLegacyProjectScopeAccesses(principal))
   return {
-    /** Lists the Workspace's Teams from the directory. */
+    /** Lists the Workspace's Teams from the directory, with each Project's English name as another name. */
     async listTeams() {
-      return (await workspaceDependencies.projectDirectory.getProjectDirectory(principal.directoryId, 'ja')).teams
+      const [japanese, english] = await Promise.all([
+        workspaceDependencies.projectDirectory.getProjectDirectory(principal.directoryId, 'ja'),
+        workspaceDependencies.projectDirectory.getProjectDirectory(principal.directoryId, 'en'),
+      ])
+      const englishNames = new Map(english.teams.flatMap((team) =>
+        team.projects.map((project) => [`${team.id}/${project.id}`, project.name] as const)))
+      return japanese.teams.map((team) => ({
+        id: team.id,
+        projects: team.projects.map((project) => {
+          const englishName = englishNames.get(`${team.id}/${project.id}`)
+          return {
+            id: project.id,
+            name: project.name,
+            ...(project.lifecycleState ? { lifecycleState: project.lifecycleState } : {}),
+            ...(englishName && englishName !== project.name ? { otherNames: [englishName] } : {}),
+          }
+        }),
+      }))
     },
     /** Checks Enterprise `projects.read` and the charter read; hidden or missing Projects are unreadable. */
     async canReadProject(teamId, projectId) {

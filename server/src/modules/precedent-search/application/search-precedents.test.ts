@@ -123,3 +123,12 @@ test('reads nothing for a question without search terms', async () => {
   expect(response.precedents).toEqual([])
   expect(calls.permissionChecks).toEqual([])
 })
+
+test('compares a Project by its names in the other languages too', async () => {
+  const { reader } = createFakeReader({
+    teams: [{ id: 'core', projects: [{ id: 'billing', name: '請求基盤', otherNames: ['Billing migration'], lifecycleState: 'closed' }] }],
+    readable: new Set(['core/billing']),
+  })
+  const response = await searchPrecedents(reader, 'Billing')
+  expect(response.precedents.map((precedent) => [precedent.projectId, precedent.name])).toEqual([['billing', '請求基盤']])
+})

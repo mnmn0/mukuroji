@@ -33,8 +33,10 @@ export type PrecedentCandidate = {
   teamId: string
   /** Project ID. */
   projectId: string
-  /** Project name. */
+  /** Project name, as shown in the results. */
   name: string
+  /** The Project's names in the other languages, compared like its name. */
+  otherNames?: readonly string[]
   /** Charter tags. */
   tags: readonly string[]
   /** Charter purpose. */
@@ -102,6 +104,9 @@ function excerpt(text: string, term: string): string {
  */
 function listTexts(candidate: PrecedentCandidate): { field: PrecedentMatchField, text: string }[] {
   const texts: { field: PrecedentMatchField, text: string }[] = [{ field: 'name', text: candidate.name }]
+  for (const name of candidate.otherNames ?? []) {
+    if (name !== candidate.name) texts.push({ field: 'name', text: name })
+  }
   for (const tag of candidate.tags) texts.push({ field: 'tag', text: tag })
   if (candidate.purpose) texts.push({ field: 'purpose', text: candidate.purpose })
   if (candidate.description) texts.push({ field: 'description', text: candidate.description })
