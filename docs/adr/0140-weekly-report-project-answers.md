@@ -26,6 +26,8 @@ Project の質問への回答は、その Project の運営のために書かれ
    - 作成者がその Project の member であること、その週（週報の `weekStart`）に効いている版があり、その version が `formVersion` と同じこと。
      どれかが違えば 409 `WeeklyReportFormChanged` にして、client に読み直させる。週報の `weekStart` と版の `effectiveFromWeek` は
      ADR 0131 決定 2 のとおり同じ Workspace の週なので、版の判定に別の換算は要らない。
+     週の開始曜日を変える前に保存した週報は前の初日のまま開くので、画面が質問を読む
+     `GET /api/teams/:teamId/weekly-report-forms?week=` も週の初日でない日付を直さずに読む（ADR 0131 決定 7 を変える）。
    - 回答値を `contracts` の `parseWeeklyReportAnswerValues` で検証する（必須・入力形式・選択肢。ADR 0131 決定 4）。違えば 400。
    - 何も答えていない Project は保存しない。
    - まだ始まっていない週（`weekStart` が Workspace の timezone の今日より後）の回答は 400 で拒む。マネージャーは来週以降の版を
