@@ -19,6 +19,7 @@ import {
   RequestIntakeError,
   createRequestWorkItemInput,
   evaluateRequestConditionGroup,
+  projectTriageFormSubmission,
   resolveRequestRouting,
   validateRequestAnswers,
   validateRequestFormDefinition,
@@ -2121,6 +2122,31 @@ test('restores complete append-only event history in submission detail across ev
   expect(detail.events.map(({ id }) => id)).toEqual(['event-submitted', 'event-assigned'])
   expect(eventPage).toBe(2)
   expect(JSON.stringify(detail.events)).not.toContain('scopeKey')
+})
+
+test('projects a submission for Team intake readers without the form routing configuration', async () => {
+  const client = createClient(createDocumentClient((command) => {
+    const key = command.input.Key as { recordKey?: string } | undefined
+    if (key?.recordKey === 'SUBMISSION#req-1') return { Item: createStoredSubmission() }
+    if (command.input.KeyConditionExpression) return { Items: [] }
+    throw new Error(`Unexpected command: ${JSON.stringify(command.input)}`)
+  }))
+  const submission = await client.getSubmission('workspace-1', 'req-1')
+
+  const view = projectTriageFormSubmission(submission)
+
+  expect(view.id).toBe('req-1')
+  expect(view.formDefaultLocale).toBe(submission.formSnapshot.snapshot.definition.defaultLocale)
+  expect(view.answers.map(({ fieldId }) => fieldId)).toEqual(
+    submission.formSnapshot.snapshot.definition.sections
+      .flatMap((section) => section.fields)
+      .map((field) => field.id)
+      .filter((fieldId) => submission.answers[fieldId] !== undefined),
+  )
+  expect(view.answers.length).toBeGreaterThan(0)
+  expect(Object.keys(view).sort()).toEqual(expect.arrayContaining(['answers', 'attachments', 'customFieldValues', 'formDefaultLocale', 'id', 'messages']))
+  expect(view.workItemTypeId).toBe(submission.routingTarget.workItemTypeId)
+  expect(JSON.stringify(view)).not.toContain('routing')
 })
 
 test('applies explicit triage transitions and rejects mutation after a terminal state', async () => {
