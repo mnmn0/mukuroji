@@ -421,6 +421,8 @@ describe('selectWeeklyReportSubmission', () => {
   test('sends changed content, or content for another week, as a new submission', () => {
     const edited = { ...first, expectedSubmissionCount: 1, expectedRevision: 2, notes: { issues: 'Unblocked', reflection: '' } }
     expect(selectWeeklyReportSubmission(pending, pending.scope, edited)).toBe(edited)
+    const answered = { ...first, projectAnswers: [{ projectId: 'refero', formVersion: 1, values: { risk: 'low' } }] }
+    expect(selectWeeklyReportSubmission(pending, pending.scope, answered)).toBe(answered)
     expect(selectWeeklyReportSubmission(pending, 'submit:core-team:2026-11-16', first)).toBe(first)
     expect(selectWeeklyReportSubmission(null, pending.scope, first)).toBe(first)
   })
