@@ -748,8 +748,11 @@ describe('file proofing domain', () => {
       item.entryType === 'approval' && item.id === approval.id) ?? []
     if (approvalKey === undefined || approvalRow === undefined) throw new Error('Approval row is missing.')
     const { entryType: _entryType, ...malformedRow } = approvalRow
-    documentClient.items.set(approvalKey, malformedRow)
-    await expect(readNewest()).rejects.toMatchObject({ status: 503, code: 'InvalidApprovalState' })
+    const { reviewers: _reviewers, ...rowWithoutReviewers } = approvalRow
+    for (const brokenRow of [malformedRow, rowWithoutReviewers, { ...approvalRow, status: 'archived' }]) {
+      documentClient.items.set(approvalKey, brokenRow)
+      await expect(readNewest()).rejects.toMatchObject({ status: 503, code: 'InvalidApprovalState' })
+    }
     // A pointer whose approval row is missing fails closed too.
     documentClient.items.delete(approvalKey)
     await expect(readNewest()).rejects.toMatchObject({ status: 503, code: 'InvalidApprovalState' })

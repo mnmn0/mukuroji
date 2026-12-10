@@ -3419,14 +3419,15 @@ export class DynamoDbFileProofingClient implements FileProofingClient {
         },
       }))
       for (const item of response.Responses?.[this.tableName] ?? []) {
-        if (isStoredApprovalItem(item)) {
-          approvals.set(`${item.scopeKey}\0${item.id}`, item)
-        } else if (options.rejectMalformed) {
+        if (options.rejectMalformed && !isCompleteStoredApprovalItem(item)) {
           throw new FileProofingError(
             503,
             'InvalidApprovalState',
             'A stored approval row is malformed.',
           )
+        }
+        if (isStoredApprovalItem(item)) {
+          approvals.set(`${item.scopeKey}\0${item.id}`, item)
         }
       }
       keys = response.UnprocessedKeys?.[this.tableName]?.Keys ?? []
@@ -5147,6 +5148,57 @@ function isStoredAnnotationDeleteReceiptItem(
 function isStoredApprovalItem(value: unknown): value is StoredApprovalItem {
   return typeof value === 'object' && value !== null &&
     'entryType' in value && value.entryType === 'approval'
+}
+
+/** Request states a stored approval row may hold. */
+const STORED_APPROVAL_STATUSES = new Set<unknown>(['pending', 'approved', 'rejected', 'changes-requested', 'cancelled'])
+
+/** Decision states a stored approval reviewer may hold. */
+const STORED_APPROVAL_REVIEWER_STATUSES = new Set<unknown>(['pending', 'approved', 'rejected', 'changes-requested'])
+
+/**
+ * Tells an approval row with every field a reader relies on from a malformed one, for reads that
+ * fail closed instead of skipping or crashing on a broken row.
+ *
+ * @param value - Row returned by DynamoDB.
+ * @returns Whether the row is an approval with its keys, state, reviewers, and timestamps.
+ */
+function isCompleteStoredApprovalItem(value: unknown): value is StoredApprovalItem {
+  if (!isStoredApprovalItem(value)) return false
+  const row: Record<string, unknown> = { ...value }
+  return isNonEmptyString(row.scopeKey) &&
+    isNonEmptyString(row.id) &&
+    isNonEmptyString(row.teamId) &&
+    typeof row.revision === 'number' && Number.isInteger(row.revision) &&
+    STORED_APPROVAL_STATUSES.has(row.status) &&
+    Array.isArray(row.reviewers) &&
+    row.reviewers.every(isCompleteStoredApprovalReviewer) &&
+    isNonEmptyString(row.dueAt) &&
+    isNonEmptyString(row.requestedByMemberKey) &&
+    isNonEmptyString(row.createdAt) &&
+    isNonEmptyString(row.updatedAt)
+}
+
+/**
+ * Tells a stored reviewer entry with its member key and a known decision state.
+ *
+ * @param value - One entry of a stored approval's reviewers.
+ * @returns Whether the entry is a complete reviewer.
+ */
+function isCompleteStoredApprovalReviewer(value: unknown) {
+  return typeof value === 'object' && value !== null &&
+    'memberKey' in value && isNonEmptyString(value.memberKey) &&
+    'status' in value && STORED_APPROVAL_REVIEWER_STATUSES.has(value.status)
+}
+
+/**
+ * Tells a non-empty string.
+ *
+ * @param value - Value to check.
+ * @returns Whether the value is a non-empty string.
+ */
+function isNonEmptyString(value: unknown): value is string {
+  return typeof value === 'string' && value.length > 0
 }
 
 /** File approval reverse projection row を判定します。 */
