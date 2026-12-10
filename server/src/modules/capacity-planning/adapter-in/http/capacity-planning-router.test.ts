@@ -8,6 +8,7 @@ import {
   type CapacityPlanningDataSource,
 } from '../../capacity-planning'
 import { InMemoryMemberTimeOffRepository, MemberTimeOffService } from '../../member-time-off'
+import { CalendarTimeOffRefresher } from '../../calendar-time-off-reading'
 import {
   createCapacityPlanningRouter,
   type CapacityPlanningRouterDependencies,
@@ -39,7 +40,7 @@ const emptyDataSource: CapacityPlanningDataSource = {
 }
 
 /** Creates a router with deterministic authentication and an in-memory service. */
-function createFixture(options: { allowManager?: boolean; canViewConfidential?: boolean; deniedProjectIds?: string[] } = {}) {
+function createFixture(options: { allowManager?: boolean; canViewConfidential?: boolean; deniedProjectIds?: string[]; memberEmail?: string } = {}) {
   const calls: string[] = []
   const repository = new InMemoryCapacityPlanningRepository()
   const timeOff = new MemberTimeOffService(new InMemoryMemberTimeOffRepository())
@@ -82,6 +83,18 @@ function createFixture(options: { allowManager?: boolean; canViewConfidential?: 
     verifyWorkItem: async () => undefined,
     getCapacityPlanning: () => service,
     getMemberTimeOff: () => timeOff,
+    getCalendarTimeOffRefresher: () => new CalendarTimeOffRefresher([{
+      source: 'outlook-calendar',
+      read: async (_workspaceId, member) => {
+        calls.push(`read:${member.memberId}:${member.email}`)
+        return {
+          status: 'connected',
+          accountName: member.email,
+          entries: [{ id: 'event-9', source: 'outlook-calendar', title: '休暇', detectedBy: 'keyword', span: { kind: 'all-day', fromDate: '2026-08-05', toDate: '2026-08-05' } }],
+        }
+      },
+    }], timeOff),
+    readMemberEmail: async () => 'memberEmail' in options ? options.memberEmail : 'member-1@example.com',
     readWorkspaceCalendar: async () => ({ timeZone: 'Asia/Tokyo', workingWeekdays: ['monday', 'tuesday'], holidays: ['2026-08-04'] }),
     readWeekStartDay: async () => 0,
     readJson: async (request) => await request.json(),
@@ -390,6 +403,28 @@ describe('createCapacityPlanningRouter', () => {
     expect(await other.json()).toEqual({ code: 'CalendarTimeOffNotFound' })
     expect((await excluded.json()).entries[0].excluded).toBe(true)
     expect(await stale.json()).toEqual({ code: 'CalendarTimeOffRevisionConflict' })
+  })
+
+  test('reads the member\'s calendars now, once a minute at most', async () => {
+    const { calls, router } = createFixture()
+    const headers = { Authorization: 'Bearer token' }
+
+    const first = await router.request('/api/me/calendar-time-off/refresh', { method: 'POST', headers })
+    const again = await router.request('/api/me/calendar-time-off/refresh', { method: 'POST', headers })
+
+    expect(first.status).toBe(200)
+    expect((await first.json()).entries).toEqual([expect.objectContaining({ title: '休暇', source: 'outlook-calendar' })])
+    expect(await again.json()).toEqual({ code: 'CalendarTimeOffRefreshTooSoon' })
+    expect(calls.filter((call) => call.startsWith('read:'))).toEqual([`read:${principal.userKey}:member-1@example.com`])
+  })
+
+  test('refuses to read calendars without an active membership', async () => {
+    const { calls, router } = createFixture({ memberEmail: undefined })
+
+    const response = await router.request('/api/me/calendar-time-off/refresh', { method: 'POST', headers: { Authorization: 'Bearer token' } })
+
+    expect(await response.json()).toEqual({ code: 'WorkspaceMembershipRequired' })
+    expect(calls.some((call) => call.startsWith('read:'))).toBe(false)
   })
 
   test('reads next week\'s availability outlook in the Workspace calendar by default', async () => {

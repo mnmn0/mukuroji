@@ -9,8 +9,8 @@ test('preserves the complete HTTP method and canonical path inventory', () => {
     .map(({ method, path }) => `${method} ${path}`)
     .sort()
 
-  expect(inventory).toHaveLength(734)
-  expect(new Set(inventory).size).toBe(730)
+  expect(inventory).toHaveLength(735)
+  expect(new Set(inventory).size).toBe(731)
   expect(inventory).toContain('POST /api/client-errors')
   expect(inventory).toContain('GET /api/customers/project-links')
   expect(inventory).toContain('GET /api/v1/projects/:projectId/charter')
@@ -50,6 +50,7 @@ test('preserves the complete HTTP method and canonical path inventory', () => {
   expect(inventory).not.toContain('PATCH /api/teams/:teamId/workload/profiles/:memberId/time-off/:timeOffId')
   expect(inventory).toContain('GET /api/me/calendar-time-off')
   expect(inventory).toContain('PATCH /api/me/calendar-time-off/entries/:entryId')
+  expect(inventory).toContain('POST /api/me/calendar-time-off/refresh')
   expect(inventory).toContain('GET /api/me/availability-outlook')
   expect(inventory).toContain('GET /api/workspace/time-entry-categories')
   expect(inventory).toContain('GET /api/workspace/work-phases')
@@ -296,6 +297,6 @@ test('preserves the complete HTTP method and canonical path inventory', () => {
     'POST /api/teams/:teamId/triage-entries/:entryId/form-submission/attachments/:attachmentId/access',
   )
   expect(createHash('sha256').update(inventory.join('\n')).digest('hex')).toBe(
-    'd1f00f08548b7faa935ada367b5c75026362510320a677b2aacd7fd2a986ca73',
+    'bf69fe47b61c7effb798b937ffefad9a9e4b5412966b96864df998ac5450cb20',
   )
 })
