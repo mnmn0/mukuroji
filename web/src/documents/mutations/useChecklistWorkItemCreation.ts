@@ -129,8 +129,9 @@ export function useChecklistWorkItemCreation({
    *
    * @param source - Checklist item or Whiteboard note the Work Item is created from.
    * @param input - Team, Project, title, owner, and optional deadline.
-   * @param shouldSend - Asked right before sending, after the Team's configuration is read; when
-   *   it answers false, such as after a sign-out meanwhile, nothing is kept or sent.
+   * @param shouldSend - Asked after the Team's configuration is read and again right before the
+   *   request goes out; when it answers false, such as after a sign-out meanwhile, nothing is
+   *   sent.
    * @returns Canonical ID of the created Work Item.
    */
   const createWorkItem = async (
@@ -153,6 +154,8 @@ export function useChecklistWorkItemCreation({
       operationKey,
       JSON.stringify([sent.teamId, sent.request]),
       async (context) => {
+        // The runner sends on a later tick, so a sign-out after the check above still stops it.
+        if (shouldSend && !shouldSend()) throw new Error(errorMessage)
         const issue: unknown = await createTeamIssue(sent.teamId, accessToken, sent.request, context)
         // A success whose body cannot be read may still have made the Work Item, so it fails
         // inside the run and keeps both the idempotency key and the request for the retry.

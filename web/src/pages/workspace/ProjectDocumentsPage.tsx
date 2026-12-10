@@ -1,6 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate, useParams, useSearchParams } from 'react-router'
-import { useCurrentUser } from '../../auth/queries/useCurrentUser'
 import type { ChecklistItemSource } from '../../documents/model/checklistWorkItems'
 import type { ProjectActionItem } from '../../documents/model/projectActionItems'
 import {
@@ -92,16 +91,8 @@ export function ProjectDocumentsPage() {
   )
   const decisionLog = useProjectDecisionLog(workspace.accessToken, team?.id, projectId, canRead)
   const members = useProjectMembers(workspace.accessToken, projectId, canRead, team?.id)
-  const currentUser = useCurrentUser(workspace.accessToken)
-  // As the server's create check: Workspace owners and admins, and the Project's members and
-  // managers, may create pages here; Project viewers may not.
-  const canCreatePage = workspace.canMutateTeamConfiguration && (
-    Boolean(currentUser.data?.isSystemAdmin) ||
-    currentUser.data?.workspaceRole === 'owner' ||
-    currentUser.data?.workspaceRole === 'admin' ||
-    (members.data ?? []).some((member) =>
-      member.id === workspace.userKey && (member.role === 'manager' || member.role === 'member'))
-  )
+  // The server says, with the Project's list, whether this viewer may create a page there.
+  const canCreatePage = workspace.canMutateTeamConfiguration && projectDocuments.canCreate
   const memberNames = useMemo(
     () => new Map((members.data ?? []).map((member) => [member.id, member.name || member.email])),
     [members.data],
@@ -120,10 +111,14 @@ export function ProjectDocumentsPage() {
   const [clientId] = useState(createClientId)
   const { createFromActionItem, isLinkPending, uncertainCreateInput } = useActionItemWorkItemCreation({ accessToken: workspace.accessToken, clientId })
   const [workItemTarget, setWorkItemTarget] = useState<ProjectActionItem>()
-  // A create that settles after moving to another Project's tab leaves that tab as it is.
-  const shownProjectIdRef = useRef(projectId)
+  // A create that settles after moving to another Project's tab, or after leaving this tab,
+  // leaves the screen shown by then as it is.
+  const shownProjectIdRef = useRef<string | undefined>(projectId)
   useEffect(() => {
     shownProjectIdRef.current = projectId
+    return () => {
+      shownProjectIdRef.current = undefined
+    }
   }, [projectId])
   const pageCreation = useProjectPageCreation({
     accessToken: workspace.accessToken,

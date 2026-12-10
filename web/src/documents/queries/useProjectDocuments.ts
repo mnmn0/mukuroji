@@ -11,8 +11,8 @@ import {
  *
  * @param accessToken - Workspace API token; omission disables the query.
  * @param projectId - Project whose Documents are listed; omission disables it.
- * @returns Documents read so far, loading and error state, and pagination and
- *   retry entry points.
+ * @returns Documents read so far, whether the viewer may create one, loading and error state,
+ *   and pagination and retry entry points.
  */
 export function useProjectDocuments(
   accessToken: string | undefined,
@@ -39,6 +39,8 @@ export function useProjectDocuments(
   const isEnabled = Boolean(accessToken && projectId)
 
   return {
+    /** Whether the viewer may create a page in the Project, from the first page read. */
+    canCreate: pages?.[0]?.canCreate === true,
     documents: pages?.flatMap((page) => page.documents) ?? [],
     error: query.error,
     hasMore: Boolean(pages?.at(-1)?.nextCursor),

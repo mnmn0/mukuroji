@@ -897,6 +897,18 @@ async function mockAuthenticatedTaskPage(
     window.localStorage.setItem('mukuroji.auth', JSON.stringify(session))
   }, options.authSession ?? authSession)
 
+  // A Project's pages are listed empty unless a test answers them, and this viewer may create
+  // pages there, as a Project member may.
+  await page.route(
+    (url) => url.pathname === '/api/documents' && url.searchParams.get('scope') === 'project',
+    async (route) => {
+      if (route.request().method() !== 'GET') {
+        await route.fallback()
+        return
+      }
+      await route.fulfill({ json: { nodes: [], canCreate: true } })
+    },
+  )
   await page.route('**/api/auth/me', async (route) => {
     await route.fulfill({
       json: {
@@ -4745,6 +4757,7 @@ test.describe('authenticated task page', () => {
                 'type' in scope && scope.type === 'project' &&
                 'projectId' in scope && scope.projectId === projectId)
               .map((node) => ({ ...documentRecordFixture, ...node })),
+            canCreate: true,
           },
         })
         return
@@ -4783,6 +4796,54 @@ test.describe('authenticated task page', () => {
     releaseList()
     listHeld = undefined
     await expect(rows).toHaveCount(1)
+  })
+
+  test('Issue #871: ページを作れない閲覧者にはページ作成を出さない', async ({ page }) => {
+    await page.route(
+      (url) => url.pathname === '/api/documents' && url.searchParams.get('projectId') === 'refero',
+      async (route) => {
+        await route.fulfill({ json: { nodes: [], canCreate: false } })
+      },
+    )
+
+    const listed = page.waitForResponse((response) => {
+      const url = new URL(response.url())
+      return url.pathname === '/api/documents' && url.searchParams.get('projectId') === 'refero'
+    })
+    await page.goto('/projects/refero/documents?teamId=core-team')
+    await listed
+    await expect(page.getByTestId('project-documents')).toBeVisible()
+    await page.waitForTimeout(300)
+    await expect(page.getByRole('button', { name: 'ページを作成' })).toHaveCount(0)
+  })
+
+  test('Issue #871: ページ作成の途中でタブを離れると、作成が終わっても作ったページへ移らない', async ({ page }) => {
+    let releaseCreate = () => {}
+    const createReleased = new Promise<void>((resolve) => {
+      releaseCreate = resolve
+    })
+    let answered = false
+    await page.route(/.*\/api\/documents$/, async (route) => {
+      if (route.request().method() !== 'POST') {
+        await route.fallback()
+        return
+      }
+      await createReleased
+      await route.fulfill({
+        status: 201,
+        json: { document: { ...documentRecordFixture, id: 'doc-created-1', title: '無題のページ', scope: { type: 'project', projectId: 'refero' } } },
+      })
+      answered = true
+    })
+
+    await page.goto('/projects/refero/documents?teamId=core-team')
+    await page.getByRole('button', { name: 'ページを作成' }).click()
+    await page.getByTestId('project-tab-records').click()
+    await expect(page).toHaveURL(/\/projects\/refero\/records/)
+    releaseCreate()
+    await expect.poll(() => answered).toBe(true)
+    await page.waitForTimeout(300)
+    await expect(page).toHaveURL(/\/projects\/refero\/records/)
   })
 
   test('Issue #871: 候補を続けて見送ると、送り終わるまでどちらのボタンも押せない', async ({ page }) => {
