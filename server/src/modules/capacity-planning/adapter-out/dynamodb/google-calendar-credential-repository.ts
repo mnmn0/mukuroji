@@ -1,9 +1,10 @@
 import { GetCommand, PutCommand, TransactWriteCommand, type DynamoDBDocumentClient, type TransactWriteCommandInput } from '@aws-sdk/lib-dynamodb'
 import { CapacityPlanningError } from '../../capacity-planning'
+import { calendarTimeOffRevisionConflict, memberTimeOffPut } from '../../member-time-off'
 import {
   googleCalendarConnectionForbidden,
   googleCalendarRevisionConflict,
-  type GoogleCalendarMemberCondition,
+  type GoogleCalendarCredentialSaveOptions,
   type GoogleCalendarCredential,
   type GoogleCalendarCredentialRecord,
   type GoogleCalendarCredentialRepository,
@@ -56,19 +57,22 @@ export class DynamoDbGoogleCalendarCredentialRepository implements GoogleCalenda
 
   /**
    * Saves a record when the stored one is still at `expectedRevision`, and, when a member condition
-   * is given, only while it holds, in one transaction.
+   * or a time-off write is given, only while the condition holds and together with the time-off
+   * record, in one transaction.
    *
    * @param record - Next record; its `revision` is the revision stored with it, normally one more
    *   than `expectedRevision`.
    * @param expectedRevision - Revision of the stored record this write is based on; zero means no
    *   record is stored yet.
-   * @param memberCondition - Condition that the member is still active, checked in the same write;
-   *   its check must be a DynamoDB condition check item.
-   * @throws CapacityPlanningError 409 when the stored revision differs; 403 when the member
+   * @param options - Condition that the member is still active, whose check must be a DynamoDB
+   *   condition check item, and the time-off record, saved in the same table and transaction.
+   * @throws CapacityPlanningError 409 when the stored revision differs; 409
+   * `CalendarTimeOffRevisionConflict` when the time-off record changed; 403 when the member
    * condition no longer holds.
    * @throws Error when the member condition is not a DynamoDB condition check.
    */
-  async save(record: GoogleCalendarCredentialRecord, expectedRevision: number, memberCondition?: GoogleCalendarMemberCondition): Promise<void> {
+  async save(record: GoogleCalendarCredentialRecord, expectedRevision: number, options: GoogleCalendarCredentialSaveOptions = {}): Promise<void> {
+    const { memberCondition, timeOff } = options
     const put = {
       TableName: this.tableName,
       Item: { ...record, recordKey: `${RECORD_PREFIX}${record.memberId}` },
@@ -79,7 +83,7 @@ export class DynamoDbGoogleCalendarCredentialRepository implements GoogleCalenda
             ExpressionAttributeValues: { ':expectedRevision': expectedRevision },
           }),
     }
-    if (!memberCondition) {
+    if (!memberCondition && !timeOff) {
       try {
         await this.documentClient.send(new PutCommand(put))
       } catch (error) {
@@ -88,15 +92,20 @@ export class DynamoDbGoogleCalendarCredentialRepository implements GoogleCalenda
       }
       return
     }
-    const check = memberCondition.check
-    if (!isConditionCheckItem(check)) throw new Error('The member condition is not a DynamoDB condition check.')
+    const check = memberCondition?.check
+    if (memberCondition && !isConditionCheckItem(check)) throw new Error('The member condition is not a DynamoDB condition check.')
+    const items: NonNullable<TransactWriteCommandInput['TransactItems']> = [{ Put: put }]
+    if (timeOff) items.push({ Put: memberTimeOffPut(this.tableName, timeOff) })
+    const memberIndex = items.length
+    if (isConditionCheckItem(check)) items.push({ ConditionCheck: check.ConditionCheck })
     try {
-      await this.documentClient.send(new TransactWriteCommand({ TransactItems: [{ Put: put }, { ConditionCheck: check.ConditionCheck }] }))
+      await this.documentClient.send(new TransactWriteCommand({ TransactItems: items }))
     } catch (error) {
       const codes = readCancellationCodes(error)
-      // A lost revision race is reported first: the member check then decides nothing.
+      // A lost revision race is reported first: the other checks then decide nothing.
       if (codes[0] === 'ConditionalCheckFailed') throw googleCalendarRevisionConflict()
-      if (codes[1] === 'ConditionalCheckFailed') throw googleCalendarConnectionForbidden()
+      if (timeOff && codes[1] === 'ConditionalCheckFailed') throw calendarTimeOffRevisionConflict()
+      if (memberCondition && codes[memberIndex] === 'ConditionalCheckFailed') throw googleCalendarConnectionForbidden()
       throw error
     }
   }

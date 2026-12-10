@@ -10,7 +10,7 @@ import {
   type GoogleCalendarApi,
   type GoogleCalendarClientConfig,
   type GoogleCalendarCredentialRecord,
-  type GoogleCalendarMemberCondition,
+  type GoogleCalendarCredentialSaveOptions,
 } from './google-calendar-connection'
 import { InMemoryMemberTimeOffRepository, MemberTimeOffService } from './member-time-off'
 
@@ -25,9 +25,10 @@ const window = { from: new Date('2026-07-01T00:00:00.000Z'), to: new Date('2026-
 /** Builds the connection service, reader, and recorded Google calls over in-memory stores. */
 function createFixture(overrides: Partial<GoogleCalendarApi> = {}, options: { config?: GoogleCalendarClientConfig, now?: () => Date } = {}) {
   const calls: string[] = []
-  const repository = new InMemoryGoogleCalendarCredentialRepository()
+  const timeOffRepository = new InMemoryMemberTimeOffRepository()
+  const repository = new InMemoryGoogleCalendarCredentialRepository(timeOffRepository)
   const cipher = createLocalCalendarCredentialCipher(new Uint8Array(32).fill(3))
-  const timeOff = new MemberTimeOffService(new InMemoryMemberTimeOffRepository())
+  const timeOff = new MemberTimeOffService(timeOffRepository)
   let random = 0
   const api: GoogleCalendarApi = {
     authorizationUrl: (_config, input) => `https://accounts.example/auth?state=${input.state}&code_challenge=${input.codeChallenge}`,
@@ -184,8 +185,8 @@ describe('GoogleCalendarConnectionService', () => {
     await fixture.service.complete('workspace-1', 'member-1', { state: await begin(fixture.service), code: 'code-1' }, Date.now() + 1_000)
     await fixture.timeOff.replaceSource('workspace-1', 'member-1', 'google-calendar', { status: 'connected', entries: [entry('old')], startedAt: '2026-07-31T23:00:00.000Z', generation: await generationOf(fixture.repository) })
     const save = fixture.repository.save.bind(fixture.repository)
-    spyOn(fixture.repository, 'save').mockImplementation(async (record, expectedRevision) => {
-      await save(record, expectedRevision)
+    spyOn(fixture.repository, 'save').mockImplementation(async (record: GoogleCalendarCredentialRecord, expectedRevision: number, options?: GoogleCalendarCredentialSaveOptions) => {
+      await save(record, expectedRevision, options)
       // The replacement is saved, but its answer is slow: a scheduled read of the new account finishes.
       if (record.credential && expectedRevision > 1) {
         await fixture.timeOff.replaceSource('workspace-1', 'member-1', 'google-calendar', { status: 'connected', entries: [entry('new')], startedAt: '2026-08-01T00:00:30.000Z', generation: record.credential.generation })
@@ -305,8 +306,8 @@ describe('GoogleCalendarConnectionService', () => {
     await fixture.timeOff.replaceSource('workspace-1', 'member-1', 'google-calendar', { status: 'connected', entries: [entry('old')], startedAt: '2026-07-31T23:00:00.000Z', generation: await generationOf(fixture.repository) })
     const save = fixture.repository.save.bind(fixture.repository)
     let raced = false
-    spyOn(fixture.repository, 'save').mockImplementation(async (record, expectedRevision) => {
-      await save(record, expectedRevision)
+    spyOn(fixture.repository, 'save').mockImplementation(async (record: GoogleCalendarCredentialRecord, expectedRevision: number, options?: GoogleCalendarCredentialSaveOptions) => {
+      await save(record, expectedRevision, options)
       if (raced || record.credential || record.pending) return
       raced = true
       // The emptied record is saved, but its answer is slow: another tab connects and reads.
@@ -326,8 +327,8 @@ describe('GoogleCalendarConnectionService', () => {
     const removedGeneration = await generationOf(fixture.repository)
     const save = fixture.repository.save.bind(fixture.repository)
     let raced = false
-    spyOn(fixture.repository, 'save').mockImplementation(async (record, expectedRevision) => {
-      await save(record, expectedRevision)
+    spyOn(fixture.repository, 'save').mockImplementation(async (record: GoogleCalendarCredentialRecord, expectedRevision: number, options?: GoogleCalendarCredentialSaveOptions) => {
+      await save(record, expectedRevision, options)
       if (raced || record.credential || record.pending) return
       raced = true
       // Another tab starts a connection, which holds no token until Google answers.
@@ -371,12 +372,10 @@ describe('GoogleCalendarConnectionService', () => {
     await fixture.repository.save({ workspaceId: 'workspace-1', memberId: 'member-1', credential: { refreshToken: await fixture.cipherEncrypt('refresh-1'), accountName: 'one@gmail.com', connectedAt: '2026-07-31T00:00:00.000Z', generation: 1 }, revision: 1 }, 0)
     await fixture.timeOff.replaceSource('workspace-1', 'member-1', 'google-calendar', { status: 'connected', entries: [entry('old')], startedAt: '2026-07-31T23:00:00.000Z', generation: 1 })
     holder.service = fixture.service
-    const forget = spyOn(fixture.timeOff, 'forgetGeneration')
 
     await expect(fixture.service.complete('workspace-1', 'member-1', { state: await begin(fixture.service), code: 'code-2' }, Date.now() + 1_000))
       .rejects.toMatchObject({ status: 409, code: 'GoogleCalendarConnectionSuperseded' })
 
-    expect(forget).not.toHaveBeenCalled()
     expect(await generationOf(fixture.repository)).toBe(1)
     expect((await fixture.timeOff.getMine('workspace-1', 'member-1')).entries.map((item) => item.id)).toEqual(['old'])
     // The current account is still read and stored.
@@ -385,23 +384,45 @@ describe('GoogleCalendarConnectionService', () => {
     expect(fixture.calls.filter((call) => call.startsWith('revoke:'))).toEqual([])
   })
 
-  test('connects the new account when the old account\'s events cannot be dropped, and its first read replaces them', async () => {
+  test('connects nothing and keeps the shared grant when the old account\'s events cannot be read to drop them', async () => {
     const fixture = createFixture()
     const entry = (id: string) => ({ id, source: 'google-calendar' as const, title: '休暇', detectedBy: 'keyword' as const, span: { kind: 'all-day' as const, fromDate: '2026-08-04', toDate: '2026-08-04' } })
     await fixture.service.complete('workspace-1', 'member-1', { state: await begin(fixture.service), code: 'code-1' }, Date.now() + 1_000)
     const oldGeneration = await generationOf(fixture.repository)
     await fixture.timeOff.replaceSource('workspace-1', 'member-1', 'google-calendar', { status: 'connected', entries: [entry('old')], startedAt: '2026-07-31T23:00:00.000Z', generation: oldGeneration })
-    const forget = spyOn(fixture.timeOff, 'forgetGeneration').mockRejectedValue(new Error('unavailable'))
+    const plan = spyOn(fixture.timeOff, 'planForgetGeneration').mockRejectedValue(new Error('unavailable'))
+
+    await expect(fixture.service.complete('workspace-1', 'member-1', { state: await begin(fixture.service), code: 'code-2' }, Date.now() + 1_000)).rejects.toThrow('unavailable')
+    plan.mockRestore()
+
+    // The old account stays connected with its events; the same Google account may have been
+    // chosen again, so the grant it shares is not revoked.
+    expect(await generationOf(fixture.repository)).toBe(oldGeneration)
+    expect((await fixture.timeOff.getMine('workspace-1', 'member-1')).entries.map((item) => item.id)).toEqual(['old'])
+    expect(fixture.calls.filter((call) => call.startsWith('revoke:'))).toEqual([])
+  })
+
+  test('saves the new account and the dropped events together, building the drop again when a read lands in between', async () => {
+    const fixture = createFixture()
+    const entry = (id: string) => ({ id, source: 'google-calendar' as const, title: '休暇', detectedBy: 'keyword' as const, span: { kind: 'all-day' as const, fromDate: '2026-08-04', toDate: '2026-08-04' } })
+    await fixture.service.complete('workspace-1', 'member-1', { state: await begin(fixture.service), code: 'code-1' }, Date.now() + 1_000)
+    const oldGeneration = await generationOf(fixture.repository)
+    const plan = fixture.timeOff.planForgetGeneration.bind(fixture.timeOff)
+    let landed = false
+    spyOn(fixture.timeOff, 'planForgetGeneration').mockImplementation(async (...args) => {
+      const write = await plan(...args)
+      if (!landed) {
+        landed = true
+        // A read of the old account is stored after the drop was built and before it is saved.
+        await fixture.timeOff.replaceSource('workspace-1', 'member-1', 'google-calendar', { status: 'connected', entries: [entry('old')], startedAt: '2026-08-01T00:00:10.000Z', generation: oldGeneration })
+      }
+      return write
+    })
 
     expect(await fixture.service.complete('workspace-1', 'member-1', { state: await begin(fixture.service), code: 'code-2' }, Date.now() + 1_000)).toMatchObject({ connected: true })
-    forget.mockRestore()
 
-    const newGeneration = await generationOf(fixture.repository)
-    expect(newGeneration).toBeGreaterThan(oldGeneration ?? 0)
-    await fixture.timeOff.replaceSource('workspace-1', 'member-1', 'google-calendar', { status: 'connected', entries: [entry('new')], startedAt: '2026-08-01T00:00:20.000Z', generation: newGeneration })
-    await fixture.timeOff.replaceSource('workspace-1', 'member-1', 'google-calendar', { status: 'connected', entries: [entry('old')], startedAt: '2026-08-01T00:00:40.000Z', generation: oldGeneration })
-    expect((await fixture.timeOff.getMine('workspace-1', 'member-1')).entries.map((item) => item.id)).toEqual(['new'])
-    expect(fixture.calls.filter((call) => call.startsWith('revoke:'))).toEqual([])
+    expect(await generationOf(fixture.repository)).toBeGreaterThan(oldGeneration ?? 0)
+    expect((await fixture.timeOff.getMine('workspace-1', 'member-1')).entries).toEqual([])
   })
   test('keeps a new token while any account stays connected, since its title cannot tell accounts apart', async () => {
     const fixture = createFixture()
@@ -410,9 +431,9 @@ describe('GoogleCalendarConnectionService', () => {
     spyOn(fixture.api, 'exchangeCode').mockResolvedValue({ refreshToken: 'refresh-2', accessToken: 'access-1' })
     spyOn(fixture.api, 'readAccountName').mockResolvedValue('two@gmail.com')
     const save = fixture.repository.save.bind(fixture.repository)
-    spyOn(fixture.repository, 'save').mockImplementation(async (record: GoogleCalendarCredentialRecord, expectedRevision: number) => {
+    spyOn(fixture.repository, 'save').mockImplementation(async (record: GoogleCalendarCredentialRecord, expectedRevision: number, options?: GoogleCalendarCredentialSaveOptions) => {
       if (record.credential && record.credential.generation !== oldGeneration) throw new Error('unavailable')
-      await save(record, expectedRevision)
+      await save(record, expectedRevision, options)
     })
 
     await expect(fixture.service.complete('workspace-1', 'member-1', { state: await begin(fixture.service), code: 'code-2' }, Date.now() + 1_000)).rejects.toThrow('unavailable')
@@ -424,9 +445,9 @@ describe('GoogleCalendarConnectionService', () => {
   test('revokes the token of a first connection whose save failed without saving it', async () => {
     const fixture = createFixture()
     const save = fixture.repository.save.bind(fixture.repository)
-    spyOn(fixture.repository, 'save').mockImplementation(async (record: GoogleCalendarCredentialRecord, expectedRevision: number) => {
+    spyOn(fixture.repository, 'save').mockImplementation(async (record: GoogleCalendarCredentialRecord, expectedRevision: number, options?: GoogleCalendarCredentialSaveOptions) => {
       if (record.credential) throw new Error('unavailable')
-      await save(record, expectedRevision)
+      await save(record, expectedRevision, options)
     })
 
     await expect(fixture.service.complete('workspace-1', 'member-1', { state: await begin(fixture.service), code: 'code-1' }, Date.now() + 1_000)).rejects.toThrow('unavailable')
@@ -438,8 +459,8 @@ describe('GoogleCalendarConnectionService', () => {
   test('keeps the token when a save reported as failed was in fact written', async () => {
     const fixture = createFixture()
     const save = fixture.repository.save.bind(fixture.repository)
-    spyOn(fixture.repository, 'save').mockImplementation(async (record: GoogleCalendarCredentialRecord, expectedRevision: number) => {
-      await save(record, expectedRevision)
+    spyOn(fixture.repository, 'save').mockImplementation(async (record: GoogleCalendarCredentialRecord, expectedRevision: number, options?: GoogleCalendarCredentialSaveOptions) => {
+      await save(record, expectedRevision, options)
       if (record.credential) throw new Error('timeout')
     })
 
@@ -466,8 +487,8 @@ describe('GoogleCalendarConnectionService', () => {
     const oldGeneration = await generationOf(fixture.repository)
     await fixture.timeOff.replaceSource('workspace-1', 'member-1', 'google-calendar', { status: 'connected', entries: [entry('old')], startedAt: '2026-07-31T23:00:00.000Z', generation: oldGeneration })
     const save = fixture.repository.save.bind(fixture.repository)
-    spyOn(fixture.repository, 'save').mockImplementation(async (record: GoogleCalendarCredentialRecord, expectedRevision: number) => {
-      await save(record, expectedRevision)
+    spyOn(fixture.repository, 'save').mockImplementation(async (record: GoogleCalendarCredentialRecord, expectedRevision: number, options?: GoogleCalendarCredentialSaveOptions) => {
+      await save(record, expectedRevision, options)
       // A read of the old account that passed its last check before the save is stored right after it.
       if (record.credential && record.credential.generation !== oldGeneration) {
         await fixture.timeOff.replaceSource('workspace-1', 'member-1', 'google-calendar', { status: 'connected', entries: [entry('old')], startedAt: '2026-08-01T00:00:10.000Z', generation: oldGeneration })
@@ -495,13 +516,13 @@ describe('GoogleCalendarConnectionService', () => {
     const condition = { check: { ConditionCheck: { TableName: 'access', Key: { workspaceId: 'workspace-1', recordKey: 'MEMBER#member-1' }, ConditionExpression: 'version = :version' } } }
     const save = fixture.repository.save.bind(fixture.repository)
     const conditions: unknown[] = []
-    spyOn(fixture.repository, 'save').mockImplementation(async (record: GoogleCalendarCredentialRecord, expectedRevision: number, memberCondition?: GoogleCalendarMemberCondition) => {
+    spyOn(fixture.repository, 'save').mockImplementation(async (record: GoogleCalendarCredentialRecord, expectedRevision: number, options?: GoogleCalendarCredentialSaveOptions) => {
       if (record.credential) {
-        conditions.push(memberCondition)
+        conditions.push(options?.memberCondition)
         // The member was deactivated after the condition was read.
         throw new CapacityPlanningError(403, 'GoogleCalendarConnectionForbidden', 'gone')
       }
-      await save(record, expectedRevision)
+      await save(record, expectedRevision, options)
     })
 
     await expect(fixture.service.complete('workspace-1', 'member-1', { state: await begin(fixture.service), code: 'code-1' }, Date.now() + 1_000, { activeMember: async () => ({ condition }) }))
@@ -516,9 +537,9 @@ describe('GoogleCalendarConnectionService', () => {
     const fixture = createFixture()
     await fixture.service.complete('workspace-1', 'member-1', { state: await begin(fixture.service), code: 'code-1' }, Date.now() + 1_000)
     const save = fixture.repository.save.bind(fixture.repository)
-    spyOn(fixture.repository, 'save').mockImplementation(async (record: GoogleCalendarCredentialRecord, expectedRevision: number, memberCondition?: GoogleCalendarMemberCondition) => {
-      if (memberCondition) throw new CapacityPlanningError(403, 'GoogleCalendarConnectionForbidden', 'gone')
-      await save(record, expectedRevision)
+    spyOn(fixture.repository, 'save').mockImplementation(async (record: GoogleCalendarCredentialRecord, expectedRevision: number, options?: GoogleCalendarCredentialSaveOptions) => {
+      if (options?.memberCondition) throw new CapacityPlanningError(403, 'GoogleCalendarConnectionForbidden', 'gone')
+      await save(record, expectedRevision, options)
     })
     const condition = { check: { ConditionCheck: { TableName: 'access', Key: { workspaceId: 'workspace-1', recordKey: 'MEMBER#member-1' }, ConditionExpression: 'version = :version' } } }
 

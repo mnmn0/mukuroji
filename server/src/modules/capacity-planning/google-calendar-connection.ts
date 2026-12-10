@@ -2,7 +2,7 @@ import { createHash, randomBytes, timingSafeEqual } from 'node:crypto'
 import type { CalendarNotConnected, CalendarReadWindow, CalendarTimeOffMember, CalendarTimeOffSourceReader } from './calendar-time-off-reading'
 import { mapGoogleCalendarEvent } from './calendar-time-off-reading'
 import { CapacityPlanningError } from './capacity-planning'
-import type { CalendarTimeOffReadResult, MemberTimeOffService, StoredCalendarTimeOffEntry } from './member-time-off'
+import { calendarTimeOffRevisionConflict, type CalendarTimeOffReadResult, type InMemoryMemberTimeOffRepository, type MemberTimeOffService, type MemberTimeOffWrite, type StoredCalendarTimeOffEntry } from './member-time-off'
 
 /**
  * Condition that the member is still an active Workspace member, checked in the same write as their
@@ -12,6 +12,14 @@ import type { CalendarTimeOffReadResult, MemberTimeOffService, StoredCalendarTim
 export type GoogleCalendarMemberCondition = {
   /** Store-specific check, opaque to the application. */
   readonly check: unknown
+}
+
+/** Writes saved in the same transaction as a member's Google Calendar connection record. */
+export type GoogleCalendarCredentialSaveOptions = {
+  /** Condition that the member is still active. */
+  memberCondition?: GoogleCalendarMemberCondition
+  /** The member's time-off record with the older accounts forgotten, saved only over its revision. */
+  timeOff?: MemberTimeOffWrite
 }
 
 /** API path Google returns to after consent; the OAuth client must register it as a redirect URI. */
@@ -124,11 +132,12 @@ export interface GoogleCalendarCredentialRepository {
    *
    * @param record - Next record; its `revision` is the one stored with it.
    * @param expectedRevision - Revision of the stored record this write is based on; zero means none.
-   * @param memberCondition - Condition that the member is still active, checked in the same write.
-   * @throws CapacityPlanningError 409 when the stored revision differs; 403
+   * @param options - Member condition checked, and time-off record saved, in the same transaction.
+   * @throws CapacityPlanningError 409 `GoogleCalendarConnectionConflict` when the stored revision
+   * differs; 409 `CalendarTimeOffRevisionConflict` when the time-off record changed; 403
    * `GoogleCalendarConnectionForbidden` when the member condition no longer holds.
    */
-  save(record: GoogleCalendarCredentialRecord, expectedRevision: number, memberCondition?: GoogleCalendarMemberCondition): Promise<void>
+  save(record: GoogleCalendarCredentialRecord, expectedRevision: number, options?: GoogleCalendarCredentialSaveOptions): Promise<void>
 }
 
 /** Tokens Google returned for an authorization code. */
@@ -226,7 +235,7 @@ export type GoogleCalendarConnectionPorts = {
   /** Google calls. */
   api: GoogleCalendarApi
   /** Time-off store, cleared of an account's Google events when it is disconnected or replaced. */
-  timeOff: Pick<MemberTimeOffService, 'forgetGeneration'>
+  timeOff: Pick<MemberTimeOffService, 'forgetGeneration' | 'planForgetGeneration'>
   /** Clock. */
   now?: () => Date
   /** Random bytes, replaced in tests. */
@@ -367,38 +376,40 @@ export class GoogleCalendarConnectionService {
     }
     // The account is saved only over the record this attempt used up. A disconnect or a new
     // attempt while Google answered changed it, and this attempt must not connect the member again;
-    // the account connected now, and the events read from it, then stay as they are.
-    try {
-      await this.ports.repository.save({ workspaceId, memberId, credential, revision: generation }, consumedRevision, memberCondition)
-    } catch (error) {
-      if (!(error instanceof CapacityPlanningError && error.status === 409)) {
-        // A refused member condition, or a write whose outcome is unknown: the token is revoked when
-        // the record shows that nothing was saved and no other account may share the grant.
-        await this.revokeUnsavedQuietly(workspaceId, memberId, consumedRevision, tokens.refreshToken, deadline)
-        throw error
+    // the account connected now, and the events read from it, then stay as they are. Every older
+    // account's events are dropped and its reads fenced in the same transaction, whether the old
+    // account is replaced now or was removed by a disconnect whose own fence failed, so no read of
+    // an older account is written once the new one is connected; reads of the new account carry a
+    // newer generation and are kept.
+    for (let attempt = 1; ; attempt += 1) {
+      try {
+        const timeOff = await this.ports.timeOff.planForgetGeneration(workspaceId, memberId, 'google-calendar', consumedRevision)
+        await this.ports.repository.save({ workspaceId, memberId, credential, revision: generation }, consumedRevision, {
+          ...(memberCondition ? { memberCondition } : {}),
+          ...(timeOff ? { timeOff } : {}),
+        })
+        return { connected: true, accountName }
+      } catch (error) {
+        // A read stored meanwhile changed the time-off record; the fence is built again from it.
+        if (isCalendarTimeOffConflict(error) && attempt < MAX_WRITE_ATTEMPTS) continue
+        if (!(error instanceof CapacityPlanningError && error.code === 'GoogleCalendarConnectionConflict')) {
+          // A refused member condition, a time-off record that kept changing, or a write whose outcome
+          // is unknown: the token is revoked when the record shows that nothing was saved and no
+          // other account may share the grant.
+          await this.revokeUnsavedQuietly(workspaceId, memberId, consumedRevision, tokens.refreshToken, deadline)
+          throw error
+        }
+        // Google revokes the whole grant, not only this token, so the token is revoked only when
+        // nothing else may hold the same grant: the one write since this attempt was a disconnect.
+        // Another attempt shows as a second write even while it exchanges its code without a pending
+        // connection left in the record.
+        const current = await this.ports.repository.get(workspaceId, memberId)
+        if (current.revision === consumedRevision + 1 && !current.credential && !current.pending) {
+          await this.revokeQuietly(tokens.refreshToken, deadline)
+        }
+        throw new CapacityPlanningError(409, 'GoogleCalendarConnectionSuperseded', 'The Google Calendar connection changed while it was being completed. Try again.')
       }
-      // Google revokes the whole grant, not only this token, so the token is revoked only when
-      // nothing else may hold the same grant: the one write since this attempt was a disconnect.
-      // Another attempt shows as a second write even while it exchanges its code without a pending
-      // connection left in the record.
-      const current = await this.ports.repository.get(workspaceId, memberId)
-      if (current.revision === consumedRevision + 1 && !current.credential && !current.pending) {
-        await this.revokeQuietly(tokens.refreshToken, deadline)
-      }
-      throw new CapacityPlanningError(409, 'GoogleCalendarConnectionSuperseded', 'The Google Calendar connection changed while it was being completed. Try again.')
     }
-    // Once the new account is saved, every older account's events are dropped and its reads fenced,
-    // whether the old account was replaced now or removed by a disconnect whose own fence failed.
-    // A read of an older account that is stored before this fence is dropped by it, and one that
-    // finishes after it is refused. Reads of the new account carry a newer generation and are kept.
-    // When the fence cannot be written, the first read of the new account still replaces whatever an
-    // older account stored, and a read of an older account cannot replace it afterwards.
-    try {
-      await this.ports.timeOff.forgetGeneration(workspaceId, memberId, 'google-calendar', consumedRevision)
-    } catch (error) {
-      console.warn(JSON.stringify({ message: 'The events of the earlier Google account could not be dropped.', error: error instanceof Error ? error.name : 'Unknown' }))
-    }
-    return { connected: true, accountName }
   }
 
   /**
@@ -643,6 +654,17 @@ async function decryptRefreshToken(cipher: CalendarCredentialCipher, workspaceId
 export class InMemoryGoogleCalendarCredentialRepository implements GoogleCalendarCredentialRepository {
   /** Records by Workspace and member. */
   private readonly records = new Map<string, GoogleCalendarCredentialRecord>()
+  /** Time-off store that a connection's time-off write is saved to, together with the connection. */
+  private readonly timeOff: InMemoryMemberTimeOffRepository | undefined
+
+  /**
+   * Creates the store.
+   *
+   * @param timeOff - Time-off store of the same members, needed to save a time-off write.
+   */
+  constructor(timeOff?: InMemoryMemberTimeOffRepository) {
+    this.timeOff = timeOff
+  }
 
   /**
    * Reads one member's record.
@@ -660,15 +682,23 @@ export class InMemoryGoogleCalendarCredentialRepository implements GoogleCalenda
    * Saves a record when the stored one is still at `expectedRevision`.
    *
    * The member condition is not checked: this store has no member table; the service still
-   * checks that the member is active right before the write.
+   * checks that the member is active right before the write. A time-off write is saved together
+   * with the record, or neither is.
    *
    * @param record - Next record; its `revision` is the one stored with it.
    * @param expectedRevision - Revision of the stored record this write is based on; zero means none.
-   * @throws CapacityPlanningError 409 when the stored revision differs.
+   * @param options - Time-off write saved with the record.
+   * @throws CapacityPlanningError 409 when either stored revision differs.
+   * @throws Error when a time-off write is given but this store has no time-off store.
    */
-  async save(record: GoogleCalendarCredentialRecord, expectedRevision: number): Promise<void> {
+  async save(record: GoogleCalendarCredentialRecord, expectedRevision: number, options: GoogleCalendarCredentialSaveOptions = {}): Promise<void> {
     const key = `${record.workspaceId}\u0000${record.memberId}`
     if ((this.records.get(key)?.revision ?? 0) !== expectedRevision) throw googleCalendarRevisionConflict()
+    if (options.timeOff) {
+      if (!this.timeOff) throw new Error('This store cannot save a time-off write.')
+      this.timeOff.assertRevision(options.timeOff.record, options.timeOff.expectedRevision)
+      await this.timeOff.save(options.timeOff.record, options.timeOff.expectedRevision)
+    }
     this.records.set(key, structuredClone(record))
   }
 }
@@ -689,6 +719,16 @@ export function googleCalendarConnectionForbidden(): CapacityPlanningError {
  */
 export function googleCalendarRevisionConflict(): CapacityPlanningError {
   return new CapacityPlanningError(409, 'GoogleCalendarConnectionConflict', 'The Google Calendar connection was changed by another request.')
+}
+
+/**
+ * Checks for a lost revision race on a member's time-off record.
+ *
+ * @param error - Thrown value.
+ * @returns Whether it is that conflict.
+ */
+function isCalendarTimeOffConflict(error: unknown): boolean {
+  return error instanceof CapacityPlanningError && error.code === calendarTimeOffRevisionConflict().code
 }
 
 /**

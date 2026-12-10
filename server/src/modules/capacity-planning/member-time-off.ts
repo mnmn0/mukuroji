@@ -84,6 +84,14 @@ export interface MemberTimeOffRepository {
   save(record: MemberTimeOffRecord, expectedRevision: number): Promise<void>
 }
 
+/** A write of one member's time-off record, saved only over the revision it was built from. */
+export type MemberTimeOffWrite = {
+  /** Next record; its `revision` is the one stored with it. */
+  record: MemberTimeOffRecord
+  /** Revision of the stored record the write was built from; zero means none is stored. */
+  expectedRevision: number
+}
+
 /** What one calendar read returned for a member. */
 export type CalendarTimeOffReadResult = {
   /** Connection state after the read. */
@@ -316,15 +324,44 @@ export class MemberTimeOffService implements MemberTimeOffReader {
     generationThrough: number,
   ): Promise<void> {
     for (let attempt = 1; ; attempt += 1) {
-      const record = await this.repository.get(workspaceId, memberId)
-      const stored = record.connections.find((connection) => connection.source === source)
-      const keepStored = stored?.generation !== undefined && stored.generation > generationThrough
-      const hasStored = stored !== undefined || record.entries.some((entry) => entry.source === source)
-      const fenced = (record.forgottenGeneration?.[source] ?? -1) >= generationThrough
-      if (fenced && (keepStored || !hasStored)) return
-      const entries = keepStored ? record.entries : record.entries.filter((entry) => entry.source !== source)
-      const ids = new Set(entries.map((entry) => entry.id))
-      const next: MemberTimeOffRecord = {
+      const write = await this.planForgetGeneration(workspaceId, memberId, source, generationThrough)
+      if (!write) return
+      try {
+        await this.repository.save(write.record, write.expectedRevision)
+        return
+      } catch (error) {
+        if (!(error instanceof CapacityPlanningError && error.status === 409) || attempt >= MAX_WRITE_ATTEMPTS) throw error
+      }
+    }
+  }
+
+  /**
+   * Builds the write of {@link forgetGeneration} without saving it, so a caller can save it in the
+   * same transaction as another write, such as the account that replaces the forgotten ones.
+   *
+   * @param workspaceId - Workspace identifier.
+   * @param memberId - Member whose calendar is forgotten.
+   * @param source - Calendar connected per member, such as Google Calendar.
+   * @param generationThrough - Newest connection generation to forget; every older one is forgotten too.
+   * @returns The next record and the revision it must be saved over, or `undefined` when nothing
+   * needs to be written.
+   */
+  async planForgetGeneration(
+    workspaceId: string,
+    memberId: string,
+    source: CalendarTimeOffSource,
+    generationThrough: number,
+  ): Promise<MemberTimeOffWrite | undefined> {
+    const record = await this.repository.get(workspaceId, memberId)
+    const stored = record.connections.find((connection) => connection.source === source)
+    const keepStored = stored?.generation !== undefined && stored.generation > generationThrough
+    const hasStored = stored !== undefined || record.entries.some((entry) => entry.source === source)
+    const fenced = (record.forgottenGeneration?.[source] ?? -1) >= generationThrough
+    if (fenced && (keepStored || !hasStored)) return undefined
+    const entries = keepStored ? record.entries : record.entries.filter((entry) => entry.source !== source)
+    const ids = new Set(entries.map((entry) => entry.id))
+    return {
+      record: {
         ...record,
         entries,
         excludedIds: record.excludedIds.filter((id) => ids.has(id)),
@@ -332,13 +369,8 @@ export class MemberTimeOffService implements MemberTimeOffReader {
         forgottenGeneration: { ...record.forgottenGeneration, ...(fenced ? {} : { [source]: generationThrough }) },
         revision: record.revision + 1,
         updatedAt: this.now().toISOString(),
-      }
-      try {
-        await this.repository.save(next, record.revision)
-        return
-      } catch (error) {
-        if (!(error instanceof CapacityPlanningError && error.status === 409) || attempt >= MAX_WRITE_ATTEMPTS) throw error
-      }
+      },
+      expectedRevision: record.revision,
     }
   }
 
@@ -496,9 +528,20 @@ export class InMemoryMemberTimeOffRepository implements MemberTimeOffRepository 
 
   /** Saves a record with a revision condition. */
   async save(record: MemberTimeOffRecord, expectedRevision: number): Promise<void> {
-    const key = recordId(record.workspaceId, record.memberId)
-    if ((this.records.get(key)?.revision ?? 0) !== expectedRevision) throw revisionConflict()
-    this.records.set(key, structuredClone(record))
+    this.assertRevision(record, expectedRevision)
+    this.records.set(recordId(record.workspaceId, record.memberId), structuredClone(record))
+  }
+
+  /**
+   * Checks that a write can be saved, without saving it, for a store that saves it together with
+   * another write.
+   *
+   * @param record - Next record.
+   * @param expectedRevision - Revision the write was built from.
+   * @throws CapacityPlanningError 409 `CalendarTimeOffRevisionConflict` when the stored revision differs.
+   */
+  assertRevision(record: MemberTimeOffRecord, expectedRevision: number): void {
+    if ((this.records.get(recordId(record.workspaceId, record.memberId))?.revision ?? 0) !== expectedRevision) throw calendarTimeOffRevisionConflict()
   }
 }
 
@@ -555,20 +598,32 @@ export class DynamoDbMemberTimeOffRepository implements MemberTimeOffRepository 
   /** Saves a record with a revision condition. */
   async save(record: MemberTimeOffRecord, expectedRevision: number): Promise<void> {
     try {
-      await this.documentClient.send(new PutCommand({
-        TableName: this.tableName,
-        Item: { ...record, recordKey: `${RECORD_PREFIX}${record.memberId}` },
-        ...(expectedRevision === 0
-          ? { ConditionExpression: 'attribute_not_exists(recordKey)' }
-          : {
-              ConditionExpression: 'revision = :expectedRevision',
-              ExpressionAttributeValues: { ':expectedRevision': expectedRevision },
-            }),
-      }))
+      await this.documentClient.send(new PutCommand(memberTimeOffPut(this.tableName, { record, expectedRevision })))
     } catch (error) {
-      if (isRecord(error) && error.name === 'ConditionalCheckFailedException') throw revisionConflict()
+      if (isRecord(error) && error.name === 'ConditionalCheckFailedException') throw calendarTimeOffRevisionConflict()
       throw error
     }
+  }
+}
+
+/**
+ * Builds the conditional put of a member's time-off record, for this store or for a transaction
+ * that saves it with another item of the same table.
+ *
+ * @param tableName - Capacity planning table.
+ * @param write - Record and the revision it must be saved over.
+ * @returns The put input.
+ */
+export function memberTimeOffPut(tableName: string, write: MemberTimeOffWrite) {
+  return {
+    TableName: tableName,
+    Item: { ...write.record, recordKey: `${RECORD_PREFIX}${write.record.memberId}` },
+    ...(write.expectedRevision === 0
+      ? { ConditionExpression: 'attribute_not_exists(recordKey)' }
+      : {
+          ConditionExpression: 'revision = :expectedRevision',
+          ExpressionAttributeValues: { ':expectedRevision': write.expectedRevision },
+        }),
   }
 }
 
@@ -582,8 +637,12 @@ function recordId(workspaceId: string, memberId: string): string {
   return `${workspaceId}\u0000${memberId}`
 }
 
-/** Returns the error of a lost revision race. */
-function revisionConflict(): CapacityPlanningError {
+/**
+ * Returns the error of a lost revision race on a member's time-off record.
+ *
+ * @returns A 409 capacity-planning error with code `CalendarTimeOffRevisionConflict`.
+ */
+export function calendarTimeOffRevisionConflict(): CapacityPlanningError {
   return new CapacityPlanningError(409, 'CalendarTimeOffRevisionConflict', 'The time off was changed by another request.')
 }
 

@@ -50,6 +50,7 @@ const emptyDataSource: CapacityPlanningDataSource = {
 function createFixture(options: { allowManager?: boolean; canViewConfidential?: boolean; deniedProjectIds?: string[]; memberEmail?: string; membershipReadsBeforeEnd?: number; google?: boolean; webOrigin?: string } = {}) {
   let membershipReads = 0
   const calls: string[] = []
+  const timeOffRepository = new InMemoryMemberTimeOffRepository()
   const googleConfig = {
     clientId: 'client.apps.googleusercontent.com',
     clientSecret: 'secret-value',
@@ -58,7 +59,7 @@ function createFixture(options: { allowManager?: boolean; canViewConfidential?: 
   }
   const googlePorts = {
     config: { read: async () => options.google ? googleConfig : undefined },
-    repository: new InMemoryGoogleCalendarCredentialRepository(),
+    repository: new InMemoryGoogleCalendarCredentialRepository(timeOffRepository),
     cipher: createLocalCalendarCredentialCipher(new Uint8Array(32).fill(7)),
     api: {
       authorizationUrl: (_config, input) => `https://accounts.example/auth?state=${input.state}&challenge=${input.codeChallenge}`,
@@ -78,7 +79,7 @@ function createFixture(options: { allowManager?: boolean; canViewConfidential?: 
     } satisfies GoogleCalendarApi,
   }
   const repository = new InMemoryCapacityPlanningRepository()
-  const timeOff = new MemberTimeOffService(new InMemoryMemberTimeOffRepository())
+  const timeOff = new MemberTimeOffService(timeOffRepository)
   const service = new CapacityPlanningService(
     repository,
     emptyDataSource,
