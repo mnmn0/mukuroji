@@ -5325,6 +5325,10 @@ function approvalRowMatchesPointer(
   if (!isNonBlankString(approval.issueId)) return false
   if (approval.workspaceId !== workspaceId || approval.id !== pointer.approvalId) return false
   if (approval.scopeKey !== pointer.sourceScopeKey) return false
+  // Compare the stored values as they are: the scope key builder trims its input, which would let
+  // an ID padded with whitespace pass as the one the partition names.
+  const ownership = [approval.workspaceId, approval.teamId, approval.issueId]
+  if (ownership.some((id) => id !== id.trim())) return false
   if (approval.scopeKey !== createFileProofingScopeKey({
     kind: 'work-item',
     workspaceId: approval.workspaceId,
