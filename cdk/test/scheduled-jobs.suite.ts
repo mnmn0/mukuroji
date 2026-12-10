@@ -142,6 +142,19 @@ test('lets the national holiday sync write only its shared tenant administration
   });
 });
 
+test('lets the calendar time-off job list, read, and write the capacity planning rows it orders by', () => {
+  const template = synthesizedTemplate;
+
+  template.hasResourceProperties('AWS::IAM::ManagedPolicy', {
+    PolicyDocument: {
+      Statement: Match.arrayWith([Match.objectLike({
+        Action: ['dynamodb:GetItem', 'dynamodb:PutItem', 'dynamodb:Query'],
+        Resource: { 'Fn::GetAtt': [Match.stringLikeRegexp('^CapacityPlanningTable'), 'Arn'] },
+      })]),
+    },
+  });
+});
+
 test('lets the Inbox digest job find due members through its sparse index only', () => {
   const template = synthesizedTemplate;
   const functionLogicalId = findScheduledJobsFunctionLogicalId(template);
