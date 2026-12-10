@@ -56,7 +56,7 @@ describe('ChecklistWorkItemDialog', () => {
       },
     })
 
-    expect(html).toContain('同じ内容で送り直します')
+    expect(html).toContain('同じ内容で送ります')
     expect(html).toContain('value="前回のタイトル"')
     expect(html).toContain('value="2026-07-01"')
     expect(html).toContain('<option value="2" selected="">コアチーム / 共通ローンチ</option>')

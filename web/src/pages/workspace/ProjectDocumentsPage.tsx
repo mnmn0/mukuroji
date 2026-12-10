@@ -30,6 +30,7 @@ const workItemErrorKeys: Readonly<Record<ActionItemWorkItemError['failure'], Mes
   'already-linked': 'documents.checklistWorkItem.alreadyLinked',
   'item-gone': 'projects.documentsTab.itemGone',
   'read-only': 'projects.documentsTab.readOnly',
+  'in-progress': 'documents.checklistWorkItem.inProgress',
 }
 
 /**

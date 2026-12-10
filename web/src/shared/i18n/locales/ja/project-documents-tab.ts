@@ -15,7 +15,7 @@ export const projectDocumentsTabMessages = {
   'projects.documentsTab.actionItemsPartial': '読めなかった・読まなかったページが {count} 件あり、その宿題は出ていません。',
   'projects.documentsTab.actionItemsUnscanned': 'まだ読んでいないドキュメントがあるため、ほかにも宿題があるかもしれません。下の「さらに読み込む」で続きを読めます。',
   'projects.documentsTab.itemGone': 'この宿題はドキュメントから消えていました。一覧を読み直しました。',
-  'projects.documentsTab.readOnly': 'このドキュメントはもう編集できないため、Work Item を作りませんでした。',
+  'projects.documentsTab.readOnly': 'このドキュメントはもう編集できないため、宿題を Work Item にできません。',
   'projects.documentsTab.list': 'ドキュメント',
   'projects.documentsTab.createPage': 'ページを作成',
   'projects.documentsTab.createError': 'ページを作成できませんでした。',

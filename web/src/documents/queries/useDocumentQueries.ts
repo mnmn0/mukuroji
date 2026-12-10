@@ -58,6 +58,18 @@ export function useDocumentCollection(accessToken?: string, enabled = true) {
 }
 
 /**
+ * Builds the SWR key of a Document's detail, so a read made outside {@link useDocument} can
+ * update the cache of the Document it read rather than whichever one is open by then.
+ *
+ * @param accessToken - Documents API access token.
+ * @param documentId - Document ID.
+ * @returns The cache key.
+ */
+export function documentDetailKey(accessToken: string, documentId: string) {
+  return ['document', accessToken, documentId] as const
+}
+
+/**
  * 編集対象 Document の最新detailをpolling取得します。
  *
  * @param accessToken - Documents API の access token です。
@@ -73,7 +85,7 @@ export function useDocument(
   realtime = false,
 ) {
   const key = accessToken && documentId && enabled
-    ? ['document', accessToken, documentId] as const
+    ? documentDetailKey(accessToken, documentId)
     : null
 
   return useSWR(

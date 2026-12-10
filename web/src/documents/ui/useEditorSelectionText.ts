@@ -4,6 +4,17 @@ import { useEffect, useRef } from 'react'
 const EDITOR_SELECTOR = '[data-testid="document-editor"]'
 
 /**
+ * Finds the Document editor root a selection end is inside.
+ *
+ * @param node - Anchor or focus node of the selection.
+ * @returns The editor root element, or null when the node is outside every editor.
+ */
+function editorRootOf(node: Node | null | undefined) {
+  const element = node instanceof Element ? node : node?.parentElement
+  return element?.closest(EDITOR_SELECTOR) ?? null
+}
+
+/**
  * Reads the text selected inside the Document editor, from a text field or from rendered text.
  *
  * @returns Selected text, or an empty string when nothing in the editor is selected.
@@ -16,9 +27,11 @@ function readEditorSelection(): string | undefined {
     }
   }
   const selection = window.getSelection()
-  const anchor = selection?.anchorNode
-  const anchorElement = anchor instanceof Element ? anchor : anchor?.parentElement
-  if (anchorElement?.closest(EDITOR_SELECTOR)) return selection?.toString() ?? ''
+  const anchorRoot = editorRootOf(selection?.anchorNode)
+  if (anchorRoot) {
+    // A selection dragged out of the editor also covers text outside it, so it is not taken.
+    return editorRootOf(selection?.focusNode) === anchorRoot ? selection?.toString() ?? '' : ''
+  }
   // Focus moved outside the editor, such as to the button that reads the selection: keep the
   // last selection, unless other text outside the editor is now selected.
   return selection && !selection.isCollapsed ? '' : undefined

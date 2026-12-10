@@ -220,12 +220,12 @@ export function findDocumentWorkItemId(
  *
  * @param document - Document as read now.
  * @param source - Checklist item or Whiteboard note.
- * @returns Whether the element exists.
+ * @returns Whether the element exists, as a note for a Whiteboard note.
  */
 export function hasDocumentWorkItemSource(document: DocumentDetail, source: DocumentWorkItemSource) {
   if (source.kind === 'whiteboard-note') {
     return document.kind === 'whiteboard' &&
-      document.whiteboard.objects.some((object) => object.id === source.objectId)
+      document.whiteboard.objects.some((object) => object.id === source.objectId && object.type === 'note')
   }
   return (document.kind === 'page' || document.kind === 'template') &&
     document.blocks.some((block) =>

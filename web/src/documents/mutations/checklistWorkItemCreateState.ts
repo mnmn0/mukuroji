@@ -42,9 +42,22 @@ export const uncertainCreates = new Map<string, ChecklistWorkItemInput>()
 /**
  * Creates still running, by signed-in account and element, from either screen's read of the
  * Document before creating until the Work Item is created. An attempt made meanwhile on either
- * screen joins it. Signing out drops them.
+ * screen with the same values joins it. Signing out drops them.
  */
 const runningCreates = new Map<string, Promise<string>>()
+
+/**
+ * Error of an attempt whose values differ from those of a create of the same element still
+ * running on either screen. The attempt is not joined to that create, so its values are never
+ * silently replaced; the dialog then shows the running create's values locked.
+ */
+export class ChecklistWorkItemCreateRunningError extends Error {
+  /** Creates the error. */
+  constructor() {
+    super('A Work Item create with other values is running for this element')
+    this.name = 'ChecklistWorkItemCreateRunningError'
+  }
+}
 
 /**
  * Counts sign-outs, so an attempt that settles after one does not touch the maps of the session
@@ -69,6 +82,17 @@ onSessionDraftsDiscarded(() => {
  */
 export function currentChecklistWorkItemSession() {
   return sessionGeneration
+}
+
+/**
+ * Tells whether an attempt began in the sign-in session still current, so one that waited
+ * across a sign-out stops before keeping its values or creating anything.
+ *
+ * @param session - Session the attempt began in, from {@link currentChecklistWorkItemSession}.
+ * @returns Whether no sign-out happened since.
+ */
+export function isCurrentChecklistWorkItemSession(session: number) {
+  return session === sessionGeneration
 }
 
 /**
@@ -161,17 +185,46 @@ export function unlinkedKey(accessToken: string, source: DocumentWorkItemSource)
 }
 
 /**
+ * Tells whether two dialog inputs would send the same create.
+ *
+ * @param left - One input.
+ * @param right - The other input.
+ * @returns Whether every value matches.
+ */
+function sameChecklistWorkItemInput(left: ChecklistWorkItemInput, right: ChecklistWorkItemInput) {
+  return left.teamId === right.teamId &&
+    left.projectId === right.projectId &&
+    left.title === right.title &&
+    left.assigneeUserId === right.assigneeUserId &&
+    (left.dueDate ?? '') === (right.dueDate ?? '')
+}
+
+/**
  * Joins the create still running for an element, or starts one that later attempts on either
- * screen join until it settles.
+ * screen join until it settles. An attempt whose values differ from those the running create
+ * sends is refused rather than joined.
  *
  * @param key - The element's key from {@link unlinkedKey}, or undefined when signed out.
- * @param create - Starts the create and resolves to the Work Item ID.
+ * @param input - Values of this attempt.
+ * @param create - Starts the create and resolves to the Work Item ID. It keeps its values with
+ *   {@link createKeepingUncertainInput} before anything it awaits.
  * @returns The Work Item ID of the running or started create.
+ * @throws ChecklistWorkItemCreateRunningError when a create with other values is running.
  */
-export function joinOrStartChecklistWorkItemCreate(key: string | undefined, create: () => Promise<string>) {
+export function joinOrStartChecklistWorkItemCreate(
+  key: string | undefined,
+  input: ChecklistWorkItemInput,
+  create: () => Promise<string>,
+) {
   if (key === undefined) return create()
   const running = runningCreates.get(key)
-  if (running) return running
+  if (running) {
+    const sent = uncertainCreates.get(key)
+    if (sent && !sameChecklistWorkItemInput(sent, input)) {
+      return Promise.reject(new ChecklistWorkItemCreateRunningError())
+    }
+    return running
+  }
   const phase = create()
   runningCreates.set(key, phase)
   const clear = () => {
@@ -182,14 +235,17 @@ export function joinOrStartChecklistWorkItemCreate(key: string | undefined, crea
 }
 
 /**
- * Sends a create while keeping its input as the element's create in doubt, so the dialog on
- * either screen shows it locked until the create is known to have made nothing or a Work Item.
- * An input already kept for the element is sent instead of the given one.
+ * Runs a create while keeping its input as the element's create in doubt, so the dialog on
+ * either screen shows it locked, and an attempt there sends or joins it unchanged, until the
+ * create is known to have made nothing or a Work Item. The input is kept at once, before the
+ * create's own checks, so it is shown locked while they run too. An input already kept for the
+ * element is sent instead of the given one.
  *
  * @param accessToken - Workspace API token.
  * @param source - Checklist item or Whiteboard note.
  * @param input - Input from the dialog.
- * @param create - Sends the create for the input and resolves to the Work Item ID.
+ * @param create - Checks the element and sends the create for the input, resolving to the Work
+ *   Item ID.
  * @returns The Work Item ID.
  */
 export async function createKeepingUncertainInput(
@@ -208,8 +264,9 @@ export async function createKeepingUncertainInput(
     if (uncertainCreates.get(key) === sent) uncertainCreates.delete(key)
     return workItemId
   } catch (error) {
-    // The create hook drops the request only when it is known to have made nothing; the dialog
-    // then lets the input be changed again, and otherwise shows it locked.
+    // The create hook drops the request only when it is known to have made nothing, and a check
+    // that stops the create sends none; the dialog then lets the input be changed again, and
+    // otherwise shows it locked.
     if (!retainedCreatesFor(accessToken).has(checklistWorkItemCreateKey(source)) && uncertainCreates.get(key) === sent) {
       uncertainCreates.delete(key)
     }

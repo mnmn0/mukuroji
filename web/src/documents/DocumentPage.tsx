@@ -7,6 +7,7 @@ import {
   type ReactNode,
 } from 'react'
 import { createPortal, flushSync } from 'react-dom'
+import { useSWRConfig } from 'swr'
 import type {
   DocumentChecklistItem,
   DocumentMention,
@@ -106,6 +107,7 @@ import {
   type WhiteboardObject,
 } from './api'
 import {
+  documentDetailKey,
   useDocument,
   useDocumentBacklinksBatch,
   useDocumentCollection,
@@ -131,9 +133,11 @@ import {
   type ChecklistAssigneeOptionsState,
 } from './queries/useChecklistAssigneeOptions'
 import {
+  ChecklistWorkItemCreateRunningError,
   createKeepingUncertainInput,
   currentChecklistWorkItemSession,
   forgetUnlinkedWorkItem,
+  isCurrentChecklistWorkItemSession,
   joinOrStartChecklistWorkItemCreate,
   rememberUnlinkedWorkItem,
   sharedChecklistWorkItemCreateOptions,
@@ -747,6 +751,7 @@ export function DocumentPage() {
     Boolean(user && !currentUserError),
     isRealtimeConnected,
   )
+  const { mutate: mutateCache } = useSWRConfig()
   const {
     data: latestCommentsPage,
     isLoading: isCommentsLoading,
@@ -1657,17 +1662,18 @@ export function DocumentPage() {
           ? async (readId) => {
               const latest = await getDocument(accessToken, readId)
               // The read may show a save whose response was lost, such as
-              // a link, so the open Document takes it unless it already has
-              // a later revision.
-              if (readId === documentId) {
-                await mutateSelectedDocument(
-                  (current) =>
-                    current && current.revision > latest.revision
-                      ? current
-                      : latest,
-                  { revalidate: false },
-                )
-              }
+              // a link, so the Document read takes it unless it already has
+              // a later revision. Its own cache key is named, so a read
+              // that returns after moving to another Document leaves that
+              // one alone.
+              await mutateCache(
+                documentDetailKey(accessToken, readId),
+                (current: DocumentRecord | undefined) =>
+                  current && current.revision > latest.revision
+                    ? current
+                    : latest,
+                { revalidate: false },
+              )
               return latest
             }
           : undefined,
@@ -2000,34 +2006,53 @@ export function DocumentScreen({
     const documentId = selectedDocument.id
     const workItemId =
       unlinkedWorkItemId ??
-      (await joinOrStartChecklistWorkItemCreate(sharedKey, async () => {
-        // Another editor, or the documents tab, may have converted the
-        // element while this dialog was open, so the latest Document is read
-        // before a new create; the link is kept rather than replaced by a
-        // second Work Item. The read runs inside the shared create, so an
-        // attempt on either screen meanwhile joins it instead of racing it.
+      (await joinOrStartChecklistWorkItemCreate(sharedKey, input, async () => {
         if (!accessToken || !readDocument) return createWorkItem(target, input)
-        // Failures use the documents tab's kinds, since it may join this create.
-        const latest = await readDocument(documentId).catch(() => {
-          // Without the check a link saved elsewhere could be missed, so
-          // nothing is created.
+        // A sign-out while the draft was saved ends the attempt before it
+        // keeps its values or creates anything.
+        if (!isCurrentChecklistWorkItemSession(session)) {
           throw new ActionItemWorkItemError('create')
+        }
+        // The values are kept before the read, so a dialog opened meanwhile
+        // on either screen shows them locked and sends them unchanged.
+        return createKeepingUncertainInput(accessToken, target, input, async (sent) => {
+          // Another editor, or the documents tab, may have converted the
+          // element while this dialog was open, so the latest Document is
+          // read before a new create; the link is kept rather than replaced
+          // by a second Work Item. The read runs inside the shared create, so
+          // an attempt on either screen meanwhile joins it instead of racing
+          // it. Failures use the documents tab's kinds, since it may join
+          // this create.
+          const latest = await readDocument(documentId).catch(() => {
+            // Without the check a link saved elsewhere could be missed, so
+            // nothing is created.
+            throw new ActionItemWorkItemError('create')
+          })
+          if (findDocumentWorkItemId(latest.relations, target)) {
+            throw new ActionItemWorkItemError('already-linked')
+          }
+          // Without edit access, or once the element is gone, the link
+          // would be refused, so no Work Item is made for it.
+          if (!latest.capabilities.canEdit) {
+            throw new ActionItemWorkItemError('read-only')
+          }
+          if (!hasDocumentWorkItemSource(latest, target)) {
+            throw new ActionItemWorkItemError('item-gone')
+          }
+          // A sign-out during the read ends the attempt before it creates
+          // anything.
+          if (!isCurrentChecklistWorkItemSession(session)) {
+            throw new ActionItemWorkItemError('create')
+          }
+          return createWorkItem(target, sent)
         })
-        if (findDocumentWorkItemId(latest.relations, target)) {
-          throw new ActionItemWorkItemError('already-linked')
-        }
-        // Without edit access, or once the element is gone, the link would be
-        // refused, so no Work Item is made for it.
-        if (!latest.capabilities.canEdit) {
-          throw new ActionItemWorkItemError('read-only')
-        }
-        if (!hasDocumentWorkItemSource(latest, target)) {
-          throw new ActionItemWorkItemError('item-gone')
-        }
-        return createKeepingUncertainInput(accessToken, target, input, (sent) =>
-          createWorkItem(target, sent))
       }).catch((error: unknown) => {
         setUncertainCreateVersion((version) => version + 1)
+        // A create with other values is running on either screen; the
+        // dialog now shows its values locked.
+        if (error instanceof ChecklistWorkItemCreateRunningError) {
+          throw new Error(t(messageKeys.inProgress))
+        }
         // This create's checks, and a create joined from the documents tab,
         // fail with that tab's failure kinds.
         if (!(error instanceof ActionItemWorkItemError)) throw error
@@ -2055,20 +2080,27 @@ export function DocumentScreen({
     } catch {
       // The link may already be saved, by the documents tab sharing this
       // create or by this request whose response was lost; then it is done.
-      const savedWorkItemId = readDocument
-        ? await readDocument(documentId).then(
-          (latest) => findDocumentWorkItemId(latest.relations, target),
-          () => undefined,
-        )
+      const latest = readDocument
+        ? await readDocument(documentId).catch(() => undefined)
         : undefined
-      if (savedWorkItemId !== workItemId) {
+      if (
+        !latest ||
+        findDocumentWorkItemId(latest.relations, target) !== workItemId
+      ) {
         // Lock the dialog to a link-only retry so changed values are never
         // silently dropped in favor of the Work Item that already exists.
         setUnlinkedChecklistWorkItems((current) => ({
           ...current,
           [key]: workItemId,
         }))
-        throw new Error(t(messageKeys.linkError))
+        // Once the element is gone a retry cannot link it, so that is said
+        // instead; the Work Item stays remembered.
+        throw new Error(t(
+          latest && !findDocumentWorkItemId(latest.relations, target) &&
+            !hasDocumentWorkItemSource(latest, target)
+            ? messageKeys.linkItemGone
+            : messageKeys.linkError,
+        ))
       }
     }
     if (sharedKey) forgetUnlinkedWorkItem(sharedKey, session)
@@ -2790,18 +2822,22 @@ type ChecklistWorkItemTarget = DocumentWorkItemSource & {
  */
 const documentWorkItemMessageKeys: Readonly<Record<
   DocumentWorkItemSource['kind'],
-  Readonly<Record<'alreadyLinked' | 'itemGone' | 'linkError' | 'readOnly', MessageKey>>
+  Readonly<Record<'alreadyLinked' | 'inProgress' | 'itemGone' | 'linkError' | 'linkItemGone' | 'readOnly', MessageKey>>
 >> = {
   'checklist-item': {
     alreadyLinked: 'documents.checklistWorkItem.alreadyLinked',
+    inProgress: 'documents.checklistWorkItem.inProgress',
     itemGone: 'documents.checklistWorkItem.itemGone',
     linkError: 'documents.checklistWorkItem.linkError',
+    linkItemGone: 'documents.checklistWorkItem.linkItemGone',
     readOnly: 'documents.checklistWorkItem.readOnly',
   },
   'whiteboard-note': {
     alreadyLinked: 'documents.noteWorkItem.alreadyLinked',
+    inProgress: 'documents.noteWorkItem.inProgress',
     itemGone: 'documents.noteWorkItem.itemGone',
     linkError: 'documents.noteWorkItem.linkError',
+    linkItemGone: 'documents.noteWorkItem.linkItemGone',
     readOnly: 'documents.noteWorkItem.readOnly',
   },
 }
@@ -2820,6 +2856,7 @@ function documentWorkItemFailureMessageKey(
   if (failure === 'already-linked') return messageKeys.alreadyLinked
   if (failure === 'item-gone') return messageKeys.itemGone
   if (failure === 'read-only') return messageKeys.readOnly
+  if (failure === 'in-progress') return messageKeys.inProgress
   return 'documents.checklistWorkItem.error'
 }
 

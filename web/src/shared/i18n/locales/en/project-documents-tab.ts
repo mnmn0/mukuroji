@@ -17,7 +17,7 @@ export const projectDocumentsTabMessages = {
   'projects.documentsTab.actionItemsPartial': '{count} pages could not be read or were left out, so their action items are not shown.',
   'projects.documentsTab.actionItemsUnscanned': 'Some Documents are not read yet, so there may be more action items. Use "Load more" below to read them.',
   'projects.documentsTab.itemGone': 'This action item is no longer in the Document. The list was read again.',
-  'projects.documentsTab.readOnly': 'You can no longer edit this Document, so no Work Item was made.',
+  'projects.documentsTab.readOnly': 'You can no longer edit this Document, so this action item can’t be made into a Work Item.',
   'projects.documentsTab.list': 'Documents',
   'projects.documentsTab.createPage': 'Create page',
   'projects.documentsTab.createError': 'The page could not be created.',

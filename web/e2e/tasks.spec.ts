@@ -4455,7 +4455,7 @@ test.describe('authenticated task page', () => {
     await page.getByTestId('project-tab-documents').click()
     await pending.getByTestId('project-documents-make-work-item').click()
     // The first create may have gone through, so its details are locked and sent again unchanged.
-    await expect(dialog.getByRole('status')).toContainText('同じ内容で送り直します')
+    await expect(dialog.getByRole('status')).toContainText('同じ内容で送ります')
     await expect(dialog.getByLabel('タイトル', { exact: true })).toBeDisabled()
     await dialog.getByRole('button', { name: '作成', exact: true }).click()
     await expect(dialog.getByRole('alert')).toContainText('リンクに失敗しました')
@@ -4922,7 +4922,7 @@ test.describe('authenticated task page', () => {
     })
     await dialog.getByRole('button', { name: 'キャンセル' }).click()
     await pending.getByTestId('project-documents-make-work-item').click()
-    await expect(dialog.getByRole('status')).toContainText('同じ内容で送り直します')
+    await expect(dialog.getByRole('status')).toContainText('同じ内容で送ります')
     await dialog.getByRole('button', { name: '作成', exact: true }).click()
     await expect.poll(() => creates.keys.length).toBe(2)
     await expect(dialog.getByText('Work Item を作成できませんでした')).toHaveCount(0)
@@ -5021,7 +5021,7 @@ test.describe('authenticated task page', () => {
     await expect(page).toHaveURL('/projects/refero/records?teamId=core-team')
     await page.goForward()
     await pending.getByTestId('project-documents-make-work-item').click()
-    await expect(dialog.getByRole('status')).toContainText('同じ内容で送り直します')
+    await expect(dialog.getByRole('status')).toContainText('同じ内容で送ります')
     await expect(dialog.getByLabel('タイトル', { exact: true })).toHaveValue('ロールアウトの担当を決める')
     await expect(dialog.getByLabel('タイトル', { exact: true })).toBeDisabled()
     // Creating again sends the same request under the same key, so it cannot make a second one.
@@ -5243,16 +5243,23 @@ test.describe('authenticated task page', () => {
       })
     })
     const linkedWorkItemIds: (string | undefined)[] = []
-    // The first link, the editor's, is held until the documents tab's own link is saved.
-    let linkRequests = 0
-    let releaseFirstLink = () => {}
-    const firstLinkHeld = new Promise<void>((resolve) => {
-      releaseFirstLink = resolve
+    // The editor's requests carry the client ID it announces its presence with.
+    const editorClientIds = new Set<string>()
+    page.on('request', (request) => {
+      if (request.method() !== 'PUT' || !new URL(request.url()).pathname.endsWith('/api/documents/refero-weekly/presence')) return
+      const body: { clientId?: unknown } = request.postDataJSON()
+      if (typeof body.clientId === 'string') editorClientIds.add(body.clientId)
     })
+    // The editor's link is held until the documents tab's own link is saved, so it is refused.
+    let tabLinkSaved = () => {}
+    const tabLinkHeld = new Promise<void>((resolve) => {
+      tabLinkSaved = resolve
+    })
+    let editorConflicts = 0
     await page.route(/.*\/api\/documents\/refero-weekly\/operations$/, async (route) => {
-      linkRequests += 1
-      if (linkRequests === 1) await firstLinkHeld
       const input: ApplyDocumentOperationsInput = route.request().postDataJSON()
+      const fromEditor = editorClientIds.has(input.clientId)
+      if (fromEditor) await tabLinkHeld
       const operation = input.operations[0]
       if (operation?.type !== 'upsert-relation') {
         await route.fulfill({ status: 409, json: { code: 'DocumentRevisionAhead' } })
@@ -5260,12 +5267,13 @@ test.describe('authenticated task page', () => {
       }
       // As on the server, a link sent on a revision older than the saved one is refused.
       if (input.baseRevision !== storedNotes.revision) {
+        if (fromEditor) editorConflicts += 1
         await route.fulfill({ status: 409, json: { code: 'DocumentOperationConflict', message: 'Changed.' } })
         return
       }
       linkedWorkItemIds.push(operation.relation.target.kind === 'work-item' ? operation.relation.target.workItemId : undefined)
       storedNotes = { ...storedNotes, revision: storedNotes.revision + 1, relations: [...storedNotes.relations, operation.relation] }
-      releaseFirstLink()
+      if (!fromEditor) tabLinkSaved()
       await route.fulfill({
         json: {
           documentId: storedNotes.id,
@@ -5292,14 +5300,15 @@ test.describe('authenticated task page', () => {
     await page.goForward()
     await expect(page).toHaveURL(/\/documents\/refero-weekly/)
     await page.getByRole('button', { name: 'Work Item にする' }).nth(1).click()
-    await expect(dialog.getByRole('status')).toContainText('同じ内容で送り直します')
+    await expect(dialog.getByRole('status')).toContainText('同じ内容で送ります')
     await expect(dialog.getByLabel('タイトル', { exact: true })).toBeDisabled()
     await dialog.getByRole('button', { name: '作成', exact: true }).click()
     releaseRead()
 
-    // The documents tab links the one Work Item; the editor finds that link saved and closes
-    // without a link error.
+    // The documents tab links the one Work Item; the editor's own link is refused, and it finds
+    // that link saved and closes without a link error.
     await expect.poll(() => linkedWorkItemIds).toEqual(['team/core-team/issue/web-item-1'])
+    await expect.poll(() => editorConflicts).toBe(1)
     await expect(dialog).toHaveCount(0)
     expect(linkedWorkItemIds).toHaveLength(1)
     expect(keys).toHaveLength(1)
@@ -5468,11 +5477,12 @@ test.describe('authenticated task page', () => {
     await dialog.getByRole('button', { name: '作成', exact: true }).click()
     await expect.poll(() => readHeld).toBe(true)
 
-    // The documents tab's create for the same item joins the editor's instead of making another,
-    // even with a changed title that would otherwise be sent as a new create.
+    // The documents tab shows the editor's create locked while that create still reads the
+    // notes, and its create for the same item joins it instead of making another.
     await page.goBack()
     await pending.getByTestId('project-documents-make-work-item').click()
-    await dialog.getByLabel('タイトル', { exact: true }).fill('タブで直した宿題')
+    await expect(dialog.getByRole('status')).toContainText('同じ内容で送ります')
+    await expect(dialog.getByLabel('タイトル', { exact: true })).toBeDisabled()
     await dialog.getByRole('button', { name: '作成', exact: true }).click()
     // A tab create of its own would be linked meanwhile; the editor's read is answered after it,
     // still without that link.
@@ -5716,7 +5726,7 @@ test.describe('authenticated task page', () => {
     await expect(dialog.getByRole('alert')).toBeVisible()
 
     // The create may have made the Work Item, so the dialog shows what was sent, locked.
-    await expect(dialog.getByRole('status')).toContainText('同じ内容で送り直します')
+    await expect(dialog.getByRole('status')).toContainText('同じ内容で送ります')
     await expect(dialog.getByLabel('タイトル', { exact: true })).toHaveValue('ロールアウトの担当を決める')
     await expect(dialog.getByLabel('タイトル', { exact: true })).toBeDisabled()
     await dialog.getByRole('button', { name: '作成', exact: true }).click()

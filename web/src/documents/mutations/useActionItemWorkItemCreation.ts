@@ -12,9 +12,11 @@ import { createDocumentOperationId } from '../model/document'
 import { createMutationRequestRunner } from '../../shared/api/mutationHeaders'
 import { DocumentsApiError } from '../api/errors'
 import {
+  ChecklistWorkItemCreateRunningError,
   createKeepingUncertainInput,
   currentChecklistWorkItemSession,
   forgetUnlinkedWorkItem,
+  isCurrentChecklistWorkItemSession,
   joinOrStartChecklistWorkItemCreate,
   rememberUnlinkedWorkItem,
   sharedChecklistWorkItemCreateOptions,
@@ -25,7 +27,7 @@ import {
 import { useChecklistWorkItemCreation } from './useChecklistWorkItemCreation'
 
 /** Why making a Work Item from an action item failed. */
-export type ActionItemWorkItemFailure = 'create' | 'link' | 'already-linked' | 'item-gone' | 'read-only'
+export type ActionItemWorkItemFailure = 'create' | 'link' | 'already-linked' | 'item-gone' | 'read-only' | 'in-progress'
 
 /** Error carrying why making a Work Item from an action item failed. */
 export class ActionItemWorkItemError extends Error {
@@ -104,6 +106,7 @@ export function useActionItemWorkItemCreation({ accessToken, clientId }: UseActi
    * @param key - Checklist item key for the account.
    * @param source - Checklist item.
    * @param input - Team, Project, title, owner, and deadline.
+   * @param session - Sign-in session the attempt began in.
    * @returns Canonical ID of the created Work Item.
    * @throws ActionItemWorkItemError for each failure kind.
    */
@@ -112,24 +115,28 @@ export function useActionItemWorkItemCreation({ accessToken, clientId }: UseActi
     key: string,
     source: ChecklistItemSource,
     input: ChecklistWorkItemInput,
+    session: number,
   ): Promise<string> => {
-    const session = currentChecklistWorkItemSession()
-    const current = await getDocument(token, source.documentId).catch(() => {
-      throw new ActionItemWorkItemError('create')
-    })
-    if (findDocumentWorkItemId(current.relations, source)) throw new ActionItemWorkItemError('already-linked')
-    // Without edit access the link would be refused, so no Work Item is made for it.
-    if (!current.capabilities.canEdit) throw new ActionItemWorkItemError('read-only')
-    // A link to a checklist item that is gone is refused, so no Work Item is made for it.
-    if (!hasDocumentWorkItemSource(current, source)) throw new ActionItemWorkItemError('item-gone')
-    // The input is kept before sending, so a dialog opened again while the create is unanswered
-    // shows it locked and sends it again rather than a changed one. The open dialog is not
-    // rerendered for it, so it does not call its own pending create a retry.
-    const workItemId = await createKeepingUncertainInput(token, source, input, (sent) => createWorkItem(source, sent))
-      .catch(() => {
-        setUnlinkedVersion((version) => version + 1)
+    if (!isCurrentChecklistWorkItemSession(session)) throw new ActionItemWorkItemError('create')
+    // The input is kept before the check, so a dialog opened meanwhile on either screen shows it
+    // locked and sends it unchanged rather than other values. The open dialog is not rerendered
+    // for it, so it does not call its own pending create a retry.
+    const workItemId = await createKeepingUncertainInput(token, source, input, async (sent) => {
+      const current = await getDocument(token, source.documentId).catch(() => {
         throw new ActionItemWorkItemError('create')
       })
+      if (findDocumentWorkItemId(current.relations, source)) throw new ActionItemWorkItemError('already-linked')
+      // Without edit access the link would be refused, so no Work Item is made for it.
+      if (!current.capabilities.canEdit) throw new ActionItemWorkItemError('read-only')
+      // A link to a checklist item that is gone is refused, so no Work Item is made for it.
+      if (!hasDocumentWorkItemSource(current, source)) throw new ActionItemWorkItemError('item-gone')
+      // A sign-out during the read ends the attempt before it creates anything.
+      if (!isCurrentChecklistWorkItemSession(session)) throw new ActionItemWorkItemError('create')
+      return createWorkItem(source, sent)
+    }).catch((error: unknown) => {
+      setUnlinkedVersion((version) => version + 1)
+      throw error instanceof ActionItemWorkItemError ? error : new ActionItemWorkItemError('create')
+    })
     rememberUnlinked(key, workItemId, session)
     return workItemId
   }
@@ -150,7 +157,13 @@ export function useActionItemWorkItemCreation({ accessToken, clientId }: UseActi
     if (!workItemId) {
       // A create still running for the item, from this screen, one left meanwhile, or the editor,
       // is joined rather than started again, so its Work Item is linked instead of a second one made.
-      workItemId = await joinOrStartChecklistWorkItemCreate(key, () => createForItem(accessToken, key, source, input))
+      workItemId = await joinOrStartChecklistWorkItemCreate(key, input, () =>
+        createForItem(accessToken, key, source, input, session)).catch((error: unknown) => {
+        if (!(error instanceof ChecklistWorkItemCreateRunningError)) throw error
+        // The dialog then shows the running create's values locked.
+        setUnlinkedVersion((version) => version + 1)
+        throw new ActionItemWorkItemError('in-progress')
+      })
     }
     const linkedWorkItemId = workItemId
     try {
@@ -165,6 +178,9 @@ export function useActionItemWorkItemCreation({ accessToken, clientId }: UseActi
       if (!existing && !hasDocumentWorkItemSource(latest, source)) {
         throw new ActionItemWorkItemError('item-gone')
       }
+      // Edit access may have been taken away since the Work Item was made; it is kept for a link
+      // once access is back.
+      if (!existing && !latest.capabilities.canEdit) throw new ActionItemWorkItemError('read-only')
       if (!existing) {
         const operations = [{
           operationId: createDocumentOperationId(),
@@ -187,6 +203,10 @@ export function useActionItemWorkItemCreation({ accessToken, clientId }: UseActi
       // The item was removed after the read; the Work Item is kept for the next attempt.
       if (error instanceof DocumentsApiError && error.code === 'DocumentRelationSourceMissing') {
         throw new ActionItemWorkItemError('item-gone')
+      }
+      // Edit access was taken away after the read; the Work Item is kept for a link once it is back.
+      if (error instanceof DocumentsApiError && error.code === 'DocumentEditDenied') {
+        throw new ActionItemWorkItemError('read-only')
       }
       // The link may already be saved, by the editor sharing this create or by this request whose
       // response was lost; then it is done.
