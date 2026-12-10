@@ -58,12 +58,21 @@ export type SearchModeScreenProps = {
   question: string
   /** Localized message resolver. */
   t: (key: MessageKey) => string
-  /** Renders the search, given the handler it reports each edit of the question box to. */
-  children: (onDraftChange: (draft: string) => void) => ReactNode
+  /** Renders the search with the question box's text and the handler for its edits. */
+  children: (draft: SearchDraft) => ReactNode
+}
+
+/** Text of the question box, sent or not, which the search screen owns for the search and the tabs. */
+export type SearchDraft = {
+  /** What the question box shows now. */
+  draft: string
+  /** Replaces what the question box shows. */
+  onDraftChange: (draft: string) => void
 }
 
 /**
- * Lays out a search under its mode tabs, which carry what is in the question box, sent or not.
+ * Lays out a search under its mode tabs and owns what is in the question box, sent or not,
+ * so the search shows it and the tabs carry it.
  *
  * Key it by the navigation, so that each navigation, back through the history included, starts
  * over from the question in the address and the tabs never carry a question the box no longer shows.
@@ -72,12 +81,12 @@ export type SearchModeScreenProps = {
  * @returns The tabs and the search.
  */
 export function SearchModeScreen({ active, children, question, t }: SearchModeScreenProps) {
-  const [draft, setDraft] = useState<string>()
-  const tabQuestion = (draft ?? question).trim()
+  const [draft, setDraft] = useState(question)
+  const tabQuestion = draft.trim()
   return (
     <div className="grid gap-5 px-[clamp(20px,3vw,34px)] py-5">
       <SearchModeTabs active={active} t={t} {...(tabQuestion ? { question: tabQuestion } : {})} />
-      {children(setDraft)}
+      {children({ draft, onDraftChange: setDraft })}
     </div>
   )
 }
