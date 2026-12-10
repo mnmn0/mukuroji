@@ -2158,10 +2158,14 @@ export function DocumentScreen({
           !latest ||
           findDocumentWorkItemId(latest.relations, target) !== workItemId
         ) {
+          // The save wraps the API error with the operations it kept.
+          const cause = error instanceof DocumentOperationChunkSaveError
+            ? error.originalError
+            : error
           failLink(
             latest,
-            error instanceof DocumentsApiError &&
-              error.code === 'DocumentEditDenied',
+            cause instanceof DocumentsApiError &&
+              cause.code === 'DocumentEditDenied',
           )
         }
       }

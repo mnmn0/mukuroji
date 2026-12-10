@@ -5742,6 +5742,47 @@ test.describe('authenticated task page', () => {
     })
   }
 
+  test('Issue #871: エディターでリンクが編集権限なしで断られ、読み直しも失敗したときは、編集できなくなったと知らせる', async ({ page }) => {
+    const meetingNotes = {
+      ...documentRecordFixture,
+      id: 'refero-weekly',
+      title: 'Refero 定例',
+      scope: { type: 'project', projectId: 'refero' },
+      capabilities: editableDocumentCapabilities,
+      updatedAt: '2026-06-09T00:00:00.000Z',
+    }
+    await routeNotesForEditor(page, () => meetingNotes)
+    let linkDenied = false
+    // After the refused link the notes can no longer be read either.
+    await page.route(/.*\/api\/documents\/refero-weekly$/, async (route) => {
+      if (linkDenied) {
+        await route.fulfill({ status: 503, json: { code: 'Unavailable', message: 'Unavailable.' } })
+        return
+      }
+      await route.fallback()
+    })
+    await page.route(/.*\/api\/teams\/core-team\/issues$/, async (route) => {
+      if (route.request().method() !== 'POST') {
+        await route.fallback()
+        return
+      }
+      await route.fulfill({ status: 201, json: { issue: createStoredTeamIssue({ id: 'web-item-1', title: 'item', priority: 'medium' }) } })
+    })
+    let linkAttempts = 0
+    await page.route(/.*\/api\/documents\/refero-weekly\/operations$/, async (route) => {
+      linkAttempts += 1
+      linkDenied = true
+      await route.fulfill({ status: 403, json: { code: 'DocumentEditDenied', message: 'Denied.' } })
+    })
+
+    await page.goto('/documents/refero-weekly')
+    await page.getByRole('button', { name: 'Work Item にする' }).nth(1).click()
+    const dialog = page.getByRole('dialog')
+    await dialog.getByRole('button', { name: '作成', exact: true }).click()
+    await expect(dialog.getByRole('alert')).toContainText('ドキュメントを編集できなくなったため')
+    expect(linkAttempts).toBe(1)
+  })
+
   test('Issue #871: エディターでリンクの応答が届かなくても、保存済みのリンクを確かめたらすぐ表示する', async ({ page }) => {
     const meetingNotes = {
       ...documentRecordFixture,
