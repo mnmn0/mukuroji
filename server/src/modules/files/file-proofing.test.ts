@@ -734,6 +734,24 @@ describe('file proofing domain', () => {
       await expect(readNewest()).rejects.toMatchObject({ status: 503, code: 'InvalidApprovalState' })
       documentClient.items.delete(createMemoryKey(malformed))
     }
+    // A throttled approval row read is a retryable store failure with the same stable code.
+    documentClient.send = async (command: unknown) => {
+      if (command instanceof BatchGetCommand) {
+        throw Object.assign(new Error('Throttled'), { name: 'ProvisionedThroughputExceededException' })
+      }
+      return await originalSend(command)
+    }
+    await expect(readNewest()).rejects.toMatchObject({ status: 503, code: 'DocumentApprovalsUnavailable' })
+    documentClient.send = originalSend
+    // An approval row read through a valid pointer but malformed fails closed instead of reading as none.
+    const [approvalKey, approvalRow] = [...documentClient.items.entries()].find(([, item]) =>
+      item.entryType === 'approval' && item.id === approval.id) ?? []
+    if (approvalKey === undefined || approvalRow === undefined) throw new Error('Approval row is missing.')
+    const { entryType: _entryType, ...malformedRow } = approvalRow
+    documentClient.items.set(approvalKey, malformedRow)
+    await expect(readNewest()).rejects.toMatchObject({ status: 503, code: 'InvalidApprovalState' })
+    documentClient.items.set(approvalKey, approvalRow)
+    expect((await readNewest()).approvals).toEqual([expect.objectContaining({ id: approval.id })])
     expect(await client.listDocumentApprovals(
       scope.workspaceId,
       'doc-1',

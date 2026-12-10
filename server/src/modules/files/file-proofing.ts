@@ -604,6 +604,12 @@ type StoredDocumentApprovalIndexItem = {
   sourceScopeKey: string
 }
 
+/** How approval rows read through pointers treat a malformed row. */
+type ApprovalRowReadOptions = {
+  /** Whether a malformed row fails the read with `InvalidApprovalState` instead of being skipped. */
+  rejectMalformed?: boolean
+}
+
 /** Main approval row を指す pointer です。 */
 type ApprovalRowPointer = {
   /** Main approval row を持つ Work Item scope key です。 */
@@ -2507,8 +2513,26 @@ export class DynamoDbFileProofingClient implements FileProofingClient {
     await this.ensureReady()
     const scopeKey = createDocumentApprovalScopeKey(workspaceId, documentId)
     const pointers = await this.queryNewestDocumentApprovalPointers(scopeKey, documentId, bounds)
-    const approvals = await this.readDocumentApprovalsThroughPointers(pointers.items, documentId, actor)
-    return { approvals: approvals.slice(0, bounds.limit), complete: pointers.complete }
+    const rows = await this.batchGetApprovalItems(pointers.items, { rejectMalformed: true })
+      .catch((error: unknown) => {
+        throw toDocumentApprovalsReadError(error)
+      })
+    const approvals = [...rows.values()]
+    // A pointer of this Document whose approval row names another subject is inconsistent storage.
+    if (approvals.some((approval) => readDocumentApprovalSubject(approval)?.documentId !== documentId)) {
+      throw new FileProofingError(
+        503,
+        'InvalidApprovalState',
+        'A stored Document approval does not match its pointer.',
+      )
+    }
+    return {
+      approvals: approvals
+        .map((approval) => toApprovalRequest(approval, actor))
+        .sort((left, right) => right.createdAt.localeCompare(left.createdAt))
+        .slice(0, bounds.limit),
+      complete: pointers.complete,
+    }
   }
 
   /**
@@ -3349,7 +3373,10 @@ export class DynamoDbFileProofingClient implements FileProofingClient {
    * @param items - Pointers to the Work Item scope and approval ID of each row.
    * @returns Approval rows that still exist.
    */
-  private async batchGetApprovalItems(items: readonly ApprovalRowPointer[]) {
+  private async batchGetApprovalItems(
+    items: readonly ApprovalRowPointer[],
+    options: ApprovalRowReadOptions = {},
+  ) {
     const approvals = new Map<string, StoredApprovalItem>()
     const allKeys: Record<string, unknown>[] = [...new Map(items.map((item) => [
       createReviewerApprovalPointerKey(item),
@@ -3359,7 +3386,7 @@ export class DynamoDbFileProofingClient implements FileProofingClient {
       },
     ])).values()]
     for (let index = 0; index < allKeys.length; index += BATCH_GET_MAX_KEYS) {
-      await this.batchGetApprovalChunk(allKeys.slice(index, index + BATCH_GET_MAX_KEYS), approvals)
+      await this.batchGetApprovalChunk(allKeys.slice(index, index + BATCH_GET_MAX_KEYS), approvals, options)
     }
     return approvals
   }
@@ -3369,10 +3396,12 @@ export class DynamoDbFileProofingClient implements FileProofingClient {
    *
    * @param chunk - At most {@link BATCH_GET_MAX_KEYS} approval row keys.
    * @param approvals - Rows read so far, keyed by scope key and approval ID; filled in place.
+   * @param options - Whether a malformed row fails the read instead of being skipped.
    */
   private async batchGetApprovalChunk(
     chunk: Record<string, unknown>[],
     approvals: Map<string, StoredApprovalItem>,
+    options: ApprovalRowReadOptions,
   ) {
     let keys = chunk
     for (let attempt = 0; keys.length > 0 && attempt < 5; attempt += 1) {
@@ -3387,6 +3416,12 @@ export class DynamoDbFileProofingClient implements FileProofingClient {
       for (const item of response.Responses?.[this.tableName] ?? []) {
         if (isStoredApprovalItem(item)) {
           approvals.set(`${item.scopeKey}\0${item.id}`, item)
+        } else if (options.rejectMalformed) {
+          throw new FileProofingError(
+            503,
+            'InvalidApprovalState',
+            'A stored approval row is malformed.',
+          )
         }
       }
       keys = response.UnprocessedKeys?.[this.tableName]?.Keys ?? []
@@ -5187,6 +5222,28 @@ function isCompleteDocumentApprovalPointer(
   return isStoredDocumentApprovalIndexItem(value) &&
     value.documentId === documentId &&
     typeof value.versionId === 'string' && value.versionId.length > 0
+}
+
+/**
+ * Turns a failed read of Document approval rows into the error the deliverables route reports.
+ *
+ * `InvalidApprovalState` is kept as it is, and every other failure, including an AWS SDK error or
+ * approval rows left unprocessed, becomes `DocumentApprovalsUnavailable`.
+ *
+ * @param error - Error thrown while reading approval rows.
+ * @returns The error to throw.
+ */
+function toDocumentApprovalsReadError(error: unknown) {
+  if (error instanceof FileProofingError && error.code === 'InvalidApprovalState') return error
+  const transient = error instanceof FileProofingError
+    ? error.status === 503
+    : isTransientDynamoDbError(error)
+  return new FileProofingError(
+    transient ? 503 : 502,
+    'DocumentApprovalsUnavailable',
+    'The Document approvals could not be read. Try again.',
+    { cause: error },
+  )
 }
 
 /** DynamoDB error names that a later retry can succeed after. */
