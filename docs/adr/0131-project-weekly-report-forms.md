@@ -79,7 +79,8 @@
      Project の charter と同じ判定にする。`expectedVersion` の CAS で、ずれていれば 409。
    - `GET /api/teams/:teamId/weekly-report-forms?week=YYYY-MM-DD`: 呼び出し元が member 以上で参加している Team の Project の、
      その週に効いている版だけを返す。版のない Project は落とす。週は省略すると今週、1 週より先は 400。
-     週は Workspace の週の初日で指定し、初日でない日付は週の初日に直さず 400 にする（応答の `weekStart` が必ず週の初日になる）。
+     週は週報の `weekStart` をそのまま指定する。週の開始曜日を変える前に保存した週報は前の初日のままなので、
+     初日でない日付も直さずに読む（ADR 0140）。
    - `GET /api/weekly-report-templates`: 業務データを読める Workspace の member（Enterprise は `workspace.read`）。
      マネージャーが選ぶために読むので、公開範囲は Workspace 全体にする。応答の `canEdit` で編集可否を伝える。
    - `POST /api/weekly-report-templates`、`PUT /api/weekly-report-templates/:templateId`: Workspace 管理者

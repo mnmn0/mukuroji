@@ -147,6 +147,9 @@ async function mockTimeTracking(page: Page, options: TimeTrackingMockOptions = {
   await page.route((url) => url.pathname === '/api/time-tracking/timers/active', (route) => route.fulfill({ json: { timer: null } }))
   await page.route((url) => url.pathname === '/api/workspace/calendar-settings', (route) => route.fulfill({ json: { fiscalYearStartMonth: 4, weekStartDay: state.weekStartDay } }))
   await page.route((url) => url.pathname === '/api/workspace/time-entry-categories', (route) => route.fulfill({ json: DEFAULT_WORKSPACE_TIME_ENTRY_CATEGORY_SETTINGS }))
+  // No Project of the Team asks written questions unless a test says so.
+  await page.route((url) => url.pathname === '/api/teams/core-team/weekly-report-forms', (route) =>
+    route.fulfill({ json: { teamId: 'core-team', weekStart: new URL(route.request().url()).searchParams.get('week'), forms: [] } }))
   await page.route((url) => url.pathname.startsWith('/api/teams/core-team/weekly-reports'), async (route) => {
     const request = route.request()
     const url = new URL(request.url())
