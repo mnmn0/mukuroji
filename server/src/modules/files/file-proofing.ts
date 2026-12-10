@@ -2524,6 +2524,7 @@ export class DynamoDbFileProofingClient implements FileProofingClient {
     if (pointers.items.some((pointer) => !approvalRowMatchesPointer(
       rows.get(`${pointer.sourceScopeKey}\0${pointer.approvalId}`),
       pointer,
+      workspaceId,
     ))) {
       throw new FileProofingError(
         503,
@@ -5308,16 +5309,28 @@ function toDocumentApprovalsReadError(error: unknown) {
  *
  * @param approval - Row read for the pointer, if any.
  * @param pointer - Pointer that named the row.
- * @returns Whether the row exists, names its Work Item, and approves the pointer's Document version.
+ * @param workspaceId - Workspace the Document approvals were read for.
+ * @returns Whether the row exists, is stored in the partition of the Workspace, Team, and Work Item
+ *   it names, and approves the pointer's Document version.
  */
 function approvalRowMatchesPointer(
   approval: StoredApprovalItem | undefined,
   pointer: StoredDocumentApprovalIndexItem,
+  workspaceId: string,
 ) {
   if (approval === undefined) return false
-  // A Document approval always belongs to a Work Item; without one its visibility cannot be
-  // decided, and reading it as hidden would let an older approval stand in for it.
+  // A Document approval always belongs to a Work Item; without one, or with ownership fields that
+  // disagree with the partition it is stored in, its visibility cannot be decided, and reading it
+  // as hidden would let an older approval stand in for it.
   if (!isNonBlankString(approval.issueId)) return false
+  if (approval.workspaceId !== workspaceId || approval.id !== pointer.approvalId) return false
+  if (approval.scopeKey !== pointer.sourceScopeKey) return false
+  if (approval.scopeKey !== createFileProofingScopeKey({
+    kind: 'work-item',
+    workspaceId: approval.workspaceId,
+    teamId: approval.teamId,
+    issueId: approval.issueId,
+  })) return false
   const subject = readDocumentApprovalSubject(approval)
   return subject?.documentId === pointer.documentId && subject.versionId === pointer.versionId
 }
