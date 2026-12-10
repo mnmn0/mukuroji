@@ -240,21 +240,18 @@ export class CalendarTimeOffRefresher {
   private readonly timeOff: MemberTimeOffService
   /** Clock. */
   private readonly now: () => Date
-  /** Random number in [0, 1), which picks where each run starts among the members never read. */
-  private readonly random: () => number
 
   /**
    * Creates the refresher.
    *
    * @param readers - Calendar readers, one per calendar.
    * @param timeOff - Store of member time off.
-   * @param options - Clock, and random numbers replaced in tests.
+   * @param options - Clock.
    */
-  constructor(readers: readonly CalendarTimeOffSourceReader[], timeOff: MemberTimeOffService, options: { now?: () => Date, random?: () => number } = {}) {
+  constructor(readers: readonly CalendarTimeOffSourceReader[], timeOff: MemberTimeOffService, options: { now?: () => Date } = {}) {
     this.readers = readers
     this.timeOff = timeOff
     this.now = options.now ?? (() => new Date())
-    this.random = options.random ?? Math.random
   }
 
   /**
@@ -345,11 +342,14 @@ export class CalendarTimeOffRefresher {
     // Members never read include those with no calendar at all, which a read leaves without a
     // record, so they would come first in every run. Taking them in turn with the stalest read
     // members keeps the read members moving through the rotation however many there are.
-    // Members never read have no read time to rotate by, so each run starts among them at a random
-    // place: a run that stops early leaves a different part of them to later runs, so a member who
-    // connected a calendar but whose first read was never stored is reached without a write per run
-    // for every member with no calendar.
-    const unread = rotate(members.filter((member) => !readStarts.has(member.memberId)).sort(byId), this.random())
+    // Members never read have no read time to rotate by, so each run starts among them after the
+    // last one the previous run reached: a member who connected a calendar but whose first read was
+    // never stored is reached in turn, with one write per run rather than one per member with no
+    // calendar.
+    const cursor = await this.timeOff.getUnreadCursor(workspaceId)
+    const unread = startAfter(members.filter((member) => !readStarts.has(member.memberId)).sort(byId), cursor)
+    const unreadIds = new Set(unread.map((member) => member.memberId))
+    let lastUnread: string | undefined
     const stale = members.filter((member) => readStarts.has(member.memberId)).sort((left, right) =>
       (readStarts.get(left.memberId) ?? '').localeCompare(readStarts.get(right.memberId) ?? '') || byId(left, right))
     const ordered = interleave(unread, stale)
@@ -366,21 +366,31 @@ export class CalendarTimeOffRefresher {
       })
       total.read += result.read
       total.failed += result.failed
+      if (unreadIds.has(member.memberId)) lastUnread = member.memberId
+    }
+    if (lastUnread !== undefined) {
+      try {
+        await this.timeOff.saveUnreadCursor(workspaceId, lastUnread)
+      } catch (error) {
+        // The next run then starts where this one did, as if it had stopped before them.
+        console.warn(JSON.stringify({ message: 'The place among never-read members could not be saved.', error: describeError(error) }))
+      }
     }
     return total
   }
 }
 
 /**
- * Starts a list at a place picked by a random number, wrapping around to its beginning.
+ * Starts a list of members, ordered by identifier, after the given member, wrapping around.
  *
- * @param items - List to rotate.
- * @param random - Random number in [0, 1).
- * @returns The rotated list.
+ * @param members - Members ordered by identifier.
+ * @param cursor - Last member reached before, if any; it need not be in the list any more.
+ * @returns The members after the cursor, then those up to and including it.
  */
-function rotate<T>(items: readonly T[], random: number): T[] {
-  const start = Math.min(items.length - 1, Math.max(0, Math.floor(random * items.length)))
-  return items.length === 0 ? [] : [...items.slice(start), ...items.slice(0, start)]
+function startAfter(members: readonly CalendarTimeOffMember[], cursor: string | undefined): CalendarTimeOffMember[] {
+  if (cursor === undefined) return [...members]
+  const start = members.findIndex((member) => member.memberId.localeCompare(cursor) > 0)
+  return start <= 0 ? [...members] : [...members.slice(start), ...members.slice(0, start)]
 }
 
 /**

@@ -199,6 +199,22 @@ describe('DynamoDbMemberTimeOffRepository', () => {
     expect(commands[1]?.input).toMatchObject({ ConditionExpression: 'revision = :expectedRevision', ExpressionAttributeValues: { ':expectedRevision': 1 } })
   })
 
+  test('keeps the place among never-read members apart from the member records', async () => {
+    const commands: Array<{ input: unknown }> = []
+    const documentClient = DynamoDBDocumentClient.from(new DynamoDBClient({ region: 'ap-northeast-1' }))
+    spyOn(documentClient, 'send').mockImplementation(async (command: { input: unknown }) => {
+      commands.push(command)
+      return commands.length === 2 ? { Item: { workspaceId: 'workspace-1', recordKey: 'TIME_OFF#UNREAD_CURSOR', memberId: 'member-3' } } : {}
+    })
+    const repository = new DynamoDbMemberTimeOffRepository('capacity', documentClient)
+
+    await repository.saveUnreadCursor('workspace-1', 'member-3')
+
+    expect(await repository.getUnreadCursor('workspace-1')).toBe('member-3')
+    expect(commands[0]?.input).toMatchObject({ Item: { workspaceId: 'workspace-1', recordKey: 'TIME_OFF#UNREAD_CURSOR', memberId: 'member-3' } })
+    expect(commands[1]?.input).toMatchObject({ Key: { workspaceId: 'workspace-1', recordKey: 'TIME_OFF#UNREAD_CURSOR' }, ConsistentRead: true })
+  })
+
   test('refuses a stored record with a malformed event instead of dropping it', async () => {
     const documentClient = DynamoDBDocumentClient.from(new DynamoDBClient({ region: 'ap-northeast-1' }))
     const send = spyOn(documentClient, 'send')

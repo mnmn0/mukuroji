@@ -13,6 +13,8 @@ import { CALENDAR_TIME_OFF_KEYWORDS, CALENDAR_TIME_OFF_SOURCES, isCalendarTimeOf
 import { CapacityPlanningError, type MemberTimeOffReader } from './capacity-planning'
 
 const RECORD_PREFIX = 'TIME_OFF#MEMBER#'
+/** Sort key of the Workspace's place among never-read members, outside the member records' prefix. */
+const UNREAD_CURSOR_KEY = 'TIME_OFF#UNREAD_CURSOR'
 /**
  * Most events kept per member. A read window of a few months stays far below it, and even 300
  * events with the longest titles keep the item under DynamoDB's 400 KB limit.
@@ -82,6 +84,10 @@ export interface MemberTimeOffRepository {
   list(workspaceId: string): Promise<MemberTimeOffRecord[]>
   /** Saves a record when its stored revision still equals `expectedRevision`. */
   save(record: MemberTimeOffRecord, expectedRevision: number): Promise<void>
+  /** Reads the last never-read member a scheduled run of the Workspace reached, if any. */
+  getUnreadCursor(workspaceId: string): Promise<string | undefined>
+  /** Remembers the last never-read member a scheduled run of the Workspace reached. */
+  saveUnreadCursor(workspaceId: string, memberId: string): Promise<void>
 }
 
 /** A write of one member's time-off record, saved only over the revision it was built from. */
@@ -407,6 +413,26 @@ export class MemberTimeOffService implements MemberTimeOffReader {
   }
 
   /**
+   * Reads the last never-read member a scheduled run reached, so the next run starts after it.
+   *
+   * @param workspaceId - Workspace identifier.
+   * @returns The member identifier, or `undefined` when no run has reached one.
+   */
+  async getUnreadCursor(workspaceId: string): Promise<string | undefined> {
+    return await this.repository.getUnreadCursor(workspaceId)
+  }
+
+  /**
+   * Remembers the last never-read member a scheduled run reached.
+   *
+   * @param workspaceId - Workspace identifier.
+   * @param memberId - Member identifier.
+   */
+  async saveUnreadCursor(workspaceId: string, memberId: string): Promise<void> {
+    await this.repository.saveUnreadCursor(workspaceId, memberId)
+  }
+
+  /**
    * Lists one member's counted time off.
    *
    * @param workspaceId - Workspace identifier.
@@ -514,6 +540,18 @@ function isCalendarDate(value: string): boolean {
 export class InMemoryMemberTimeOffRepository implements MemberTimeOffRepository {
   /** Records by Workspace and member. */
   private readonly records = new Map<string, MemberTimeOffRecord>()
+  /** Last never-read member reached, by Workspace. */
+  private readonly unreadCursors = new Map<string, string>()
+
+  /** Reads the last never-read member a run of the Workspace reached. */
+  async getUnreadCursor(workspaceId: string): Promise<string | undefined> {
+    return this.unreadCursors.get(workspaceId)
+  }
+
+  /** Remembers the last never-read member a run of the Workspace reached. */
+  async saveUnreadCursor(workspaceId: string, memberId: string): Promise<void> {
+    this.unreadCursors.set(workspaceId, memberId)
+  }
 
   /** Reads one member's record, or an empty record. */
   async get(workspaceId: string, memberId: string): Promise<MemberTimeOffRecord> {
@@ -571,6 +609,25 @@ export class DynamoDbMemberTimeOffRepository implements MemberTimeOffRepository 
       ConsistentRead: true,
     }))
     return response.Item ? readRecord(response.Item, workspaceId, memberId) : emptyRecord(workspaceId, memberId)
+  }
+
+  /** Reads the last never-read member a run of the Workspace reached. */
+  async getUnreadCursor(workspaceId: string): Promise<string | undefined> {
+    const response = await this.documentClient.send(new GetCommand({
+      TableName: this.tableName,
+      Key: { workspaceId, recordKey: UNREAD_CURSOR_KEY },
+      ConsistentRead: true,
+    }))
+    const memberId = response.Item?.memberId
+    return typeof memberId === 'string' ? memberId : undefined
+  }
+
+  /** Remembers the last never-read member a run of the Workspace reached; the last run wins. */
+  async saveUnreadCursor(workspaceId: string, memberId: string): Promise<void> {
+    await this.documentClient.send(new PutCommand({
+      TableName: this.tableName,
+      Item: { workspaceId, recordKey: UNREAD_CURSOR_KEY, memberId, updatedAt: new Date().toISOString() },
+    }))
   }
 
   /** Reads every member record of the Workspace, following pagination. */
