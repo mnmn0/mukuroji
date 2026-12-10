@@ -1,4 +1,4 @@
-import { readAccessTokenSubject } from '../../auth/session'
+import { hasStoredAuthSession, readAccessTokenSubject } from '../../auth/session'
 import { onSessionDraftsDiscarded } from '../../auth/sessionDrafts'
 import { createMutationRequestRunner, type MutationRequestRunner } from '../../shared/api/mutationHeaders'
 import {
@@ -93,6 +93,19 @@ export function currentChecklistWorkItemSession() {
  */
 export function isCurrentChecklistWorkItemSession(session: number) {
   return session === sessionGeneration
+}
+
+/**
+ * Tells whether a create or link may still be sent: no sign-out happened since the attempt
+ * began, and storage still holds the session of its token. A session ended by a refused refresh
+ * of another request is removed from storage without a sign-out, so both are checked.
+ *
+ * @param session - Session the attempt began in, from {@link currentChecklistWorkItemSession}.
+ * @param accessToken - Token the request is sent with.
+ * @returns Whether the request may be sent.
+ */
+export function canSendChecklistWorkItemRequest(session: number, accessToken: string) {
+  return isCurrentChecklistWorkItemSession(session) && hasStoredAuthSession(accessToken)
 }
 
 /**

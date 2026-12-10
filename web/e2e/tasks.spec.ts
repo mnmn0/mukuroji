@@ -4898,6 +4898,37 @@ test.describe('authenticated task page', () => {
     await expect(page).toHaveURL(/\/projects\/refero\/records/)
   })
 
+  test('Issue #871: ページ作成の途中でタブを開き直し、一覧を読んだあとに作成が終わっても、作ったページが一覧に出る', async ({ page }) => {
+    let releaseCreate = () => {}
+    const createReleased = new Promise<void>((resolve) => {
+      releaseCreate = resolve
+    })
+    await page.route(/.*\/api\/documents$/, async (route) => {
+      if (route.request().method() !== 'POST') {
+        await route.fallback()
+        return
+      }
+      await createReleased
+      await route.fulfill({
+        status: 201,
+        json: { document: { ...documentRecordFixture, id: 'doc-created-1', title: '後から届いたページ', scope: { type: 'project', projectId: 'refero' } } },
+      })
+    })
+
+    await page.goto('/projects/refero/documents?teamId=core-team')
+    await page.getByRole('button', { name: 'ページを作成' }).click()
+    await page.getByTestId('project-tab-records').click()
+    await expect(page).toHaveURL(/\/projects\/refero\/records/)
+    // The list is read again, before the create answers, when the tab opens again.
+    const listRead = page.waitForResponse((response) =>
+      response.url().includes('/api/documents?') && response.url().includes('scope=project'))
+    await page.getByTestId('project-tab-documents').click()
+    await listRead
+    releaseCreate()
+    await expect(page.getByText('後から届いたページ')).toBeVisible()
+    await expect(page).toHaveURL(/\/projects\/refero\/documents/)
+  })
+
   test('Issue #871: 候補を続けて見送ると、送り終わるまでどちらのボタンも押せない', async ({ page }) => {
     const releases = new Map<string, () => void>()
     const candidate = (id: string, title: string) => ({
@@ -5396,6 +5427,21 @@ test.describe('authenticated task page', () => {
       const body: { clientId?: unknown } = request.postDataJSON()
       if (typeof body.clientId === 'string') editorClientIds.add(body.clientId)
     })
+    // Once the shared create is answered, the documents tab and the editor each read the notes
+    // before linking. The tab's link is held until both reads are answered, so the editor reads
+    // the notes before that link is saved and its own link names the older revision.
+    let countLinkReads = false
+    let linkReads = 0
+    let bothLinkReadsAnswered = () => {}
+    const linkReadsAnswered = new Promise<void>((resolve) => {
+      bothLinkReadsAnswered = resolve
+    })
+    page.on('requestfinished', (request) => {
+      if (!countLinkReads || request.method() !== 'GET') return
+      if (!new URL(request.url()).pathname.endsWith('/api/documents/refero-weekly')) return
+      linkReads += 1
+      if (linkReads >= 2) bothLinkReadsAnswered()
+    })
     // The editor's link is held until the documents tab's own link is saved, so it is refused.
     let tabLinkSaved = () => {}
     const tabLinkHeld = new Promise<void>((resolve) => {
@@ -5406,6 +5452,7 @@ test.describe('authenticated task page', () => {
       const input: ApplyDocumentOperationsInput = route.request().postDataJSON()
       const fromEditor = editorClientIds.has(input.clientId)
       if (fromEditor) await tabLinkHeld
+      else await linkReadsAnswered
       const operation = input.operations[0]
       if (operation?.type !== 'upsert-relation') {
         await route.fulfill({ status: 409, json: { code: 'DocumentRevisionAhead' } })
@@ -5449,12 +5496,14 @@ test.describe('authenticated task page', () => {
     await expect(dialog.getByRole('status')).toContainText('同じ内容で送ります')
     await expect(dialog.getByLabel('タイトル', { exact: true })).toBeDisabled()
     await dialog.getByRole('button', { name: '作成', exact: true }).click()
+    countLinkReads = true
     releaseRead()
 
     // The documents tab links the one Work Item; the editor's own link is refused, and it finds
     // that link saved and closes without a link error.
     await expect.poll(() => linkedWorkItemIds).toEqual(['team/core-team/issue/web-item-1'])
     await expect.poll(() => editorConflicts).toBe(1)
+    expect(linkReads).toBeGreaterThanOrEqual(2)
     await expect(dialog).toHaveCount(0)
     expect(linkedWorkItemIds).toHaveLength(1)
     expect(keys).toHaveLength(1)
@@ -5827,14 +5876,28 @@ test.describe('authenticated task page', () => {
     let storedNotes = meetingNotes
     await routeNotesForEditor(page, () => storedNotes)
     // Like the server, the first create stores the Work Item and its response is lost; only a
-    // send with the same key and body gets that Work Item back.
-    const creates = await mockLostWorkItemCreate(page, 'lost')
+    // send with the same key and body gets that Work Item back. Someone else saves the notes just
+    // before the resend is answered, so the link must name that newer revision.
+    const creates = await mockLostWorkItemCreate(page, 'lost', () => {
+      storedNotes = { ...storedNotes, revision: storedNotes.revision + 1 }
+    })
+    const linkRevisions: number[] = []
     const linkedWorkItemIds: (string | undefined)[] = []
     await page.route(/.*\/api\/documents\/refero-weekly\/operations$/, async (route) => {
       const input: ApplyDocumentOperationsInput = route.request().postDataJSON()
       const operation = input.operations[0]
       if (operation?.type !== 'upsert-relation') {
         await route.fulfill({ status: 409, json: { code: 'DocumentRevisionAhead' } })
+        return
+      }
+      linkRevisions.push(input.baseRevision)
+      // As on the server, a link sent on another revision than the saved one is refused.
+      if (input.baseRevision > storedNotes.revision) {
+        await route.fulfill({ status: 409, json: { code: 'DocumentRevisionAhead' } })
+        return
+      }
+      if (input.baseRevision < storedNotes.revision) {
+        await route.fulfill({ status: 409, json: { code: 'DocumentOperationConflict', message: 'Changed.' } })
         return
       }
       linkedWorkItemIds.push(operation.relation.target.kind === 'work-item' ? operation.relation.target.workItemId : undefined)
@@ -5865,6 +5928,7 @@ test.describe('authenticated task page', () => {
     // The Work Item the first send stored is the one linked.
     await expect.poll(() => linkedWorkItemIds).toEqual(['team/core-team/issue/web-stored-item-1'])
     await expect(dialog).toHaveCount(0)
+    expect(linkRevisions).toEqual([meetingNotes.revision + 1])
     expect(creates.keys).toHaveLength(2)
     expect(creates.keys[0]).toEqual(expect.stringMatching(/\S/))
     expect(creates.keys[1]).toBe(creates.keys[0])

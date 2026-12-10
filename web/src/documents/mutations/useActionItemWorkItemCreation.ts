@@ -16,6 +16,7 @@ import {
   createKeepingUncertainInput,
   currentChecklistWorkItemSession,
   forgetUnlinkedWorkItem,
+  canSendChecklistWorkItemRequest,
   isCurrentChecklistWorkItemSession,
   joinOrStartChecklistWorkItemCreate,
   rememberUnlinkedWorkItem,
@@ -133,7 +134,7 @@ export function useActionItemWorkItemCreation({ accessToken, clientId }: UseActi
       // A sign-out during the read, or while the Team's configuration is read before sending, ends
       // the attempt before it creates anything.
       if (!isCurrentChecklistWorkItemSession(session)) throw new ActionItemWorkItemError('create')
-      return createWorkItem(source, sent, () => isCurrentChecklistWorkItemSession(session))
+      return createWorkItem(source, sent, () => canSendChecklistWorkItemRequest(session, token))
     }).catch((error: unknown) => {
       setUnlinkedVersion((version) => version + 1)
       throw error instanceof ActionItemWorkItemError ? error : new ActionItemWorkItemError('create')
@@ -165,6 +166,9 @@ export function useActionItemWorkItemCreation({ accessToken, clientId }: UseActi
         setUnlinkedVersion((version) => version + 1)
         throw new ActionItemWorkItemError('in-progress')
       })
+      // A create joined from the editor was remembered there, not by this screen, so the dialog is
+      // drawn again to offer only the link should the link below fail.
+      setUnlinkedVersion((version) => version + 1)
     }
     const linkedWorkItemId = workItemId
     try {
@@ -183,7 +187,7 @@ export function useActionItemWorkItemCreation({ accessToken, clientId }: UseActi
       // once access is back.
       if (!existing && !latest.capabilities.canEdit) throw new ActionItemWorkItemError('read-only')
       // A sign-out while the Document was read ends the attempt before the link is sent.
-      if (!existing && !isCurrentChecklistWorkItemSession(session)) throw new ActionItemWorkItemError('create')
+      if (!existing && !canSendChecklistWorkItemRequest(session, accessToken)) throw new ActionItemWorkItemError('create')
       if (!existing) {
         const operations = [{
           operationId: createDocumentOperationId(),
@@ -195,7 +199,7 @@ export function useActionItemWorkItemCreation({ accessToken, clientId }: UseActi
           linkedWorkItemId,
           (context) => {
             // The runner sends on a later tick, so a sign-out after the check above still stops it.
-            if (!isCurrentChecklistWorkItemSession(session)) throw new ActionItemWorkItemError('create')
+            if (!canSendChecklistWorkItemRequest(session, accessToken)) throw new ActionItemWorkItemError('create')
             return applyDocumentOperations(
               accessToken,
               source.documentId,

@@ -125,8 +125,9 @@ function ProjectDocumentsScreen({ projectId }: { readonly projectId: string }) {
   const [clientId] = useState(createClientId)
   const { createFromActionItem, isLinkPending, uncertainCreateInput } = useActionItemWorkItemCreation({ accessToken: workspace.accessToken, clientId })
   const [workItemTarget, setWorkItemTarget] = useState<ProjectActionItem>()
-  // A create that settles after leaving this screen, for another Project or another tab, leaves
-  // the screen shown by then as it is.
+  // A create that settles after leaving this screen, for another Project or another tab, still
+  // lists the page in this Project's cached list, which a screen opened again shows, but does not
+  // move away from the screen shown by then.
   const isShownRef = useRef(true)
   useEffect(() => {
     isShownRef.current = true
@@ -137,7 +138,7 @@ function ProjectDocumentsScreen({ projectId }: { readonly projectId: string }) {
   const pageCreation = useProjectPageCreation({
     accessToken: workspace.accessToken,
     onCreated: async (document) => {
-      if (!isShownRef.current || document.scope.type !== 'project' || document.scope.projectId !== projectId) return
+      if (document.scope.type !== 'project' || document.scope.projectId !== projectId) return
       await projectDocuments.addCreated(document)
       if (!isShownRef.current) return
       return navigate(createDocumentPath(document.id))

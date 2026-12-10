@@ -136,6 +136,7 @@ import {
   createKeepingUncertainInput,
   currentChecklistWorkItemSession,
   forgetUnlinkedWorkItem,
+  canSendChecklistWorkItemRequest,
   isCurrentChecklistWorkItemSession,
   joinOrStartChecklistWorkItemCreate,
   rememberUnlinkedWorkItem,
@@ -1672,8 +1673,13 @@ export function DocumentPage() {
               // The read may show a save whose response was lost, such as
               // a link, so the Document read takes it unless it already has
               // a later revision, even after moving to another Document;
-              // the caller checks whichever of the two is newer.
-              return keepLatestDocument(accessToken, latest)
+              // the caller checks whichever of the two is newer. Edit access
+              // comes from its own read, so a read that says the Document
+              // can no longer be edited is kept even over a newer body.
+              const kept = await keepLatestDocument(accessToken, latest)
+              return latest.capabilities.canEdit || !kept.capabilities.canEdit
+                ? kept
+                : { ...kept, capabilities: { ...kept.capabilities, canEdit: false } }
             }
           : undefined,
         importMarkdown: markdownImport.importMarkdown,
@@ -2044,7 +2050,7 @@ export function DocumentScreen({
           if (!isCurrentChecklistWorkItemSession(session)) {
             throw new ActionItemWorkItemError('create')
           }
-          return createWorkItem(target, sent, () => isCurrentChecklistWorkItemSession(session))
+          return createWorkItem(target, sent, () => canSendChecklistWorkItemRequest(session, accessToken))
         })
       }).catch((error: unknown) => {
         setUncertainCreateVersion((version) => version + 1)
@@ -2058,7 +2064,8 @@ export function DocumentScreen({
         if (!(error instanceof ActionItemWorkItemError)) throw error
         throw new Error(t(documentWorkItemFailureMessageKey(error.failure, messageKeys)))
       }))
-    const isCurrentSession = () => isCurrentChecklistWorkItemSession(session)
+    const isCurrentSession = () => accessToken !== undefined &&
+      canSendChecklistWorkItemRequest(session, accessToken)
     // Remembered until linked, so a failed link here or on the documents tab
     // only links it later. A sign-out while the Work Item was created ends the
     // attempt before its link is sent.
@@ -2071,20 +2078,27 @@ export function DocumentScreen({
      * fails with the message for the element's state.
      *
      * @param latest - The Document as last read, when it could be read.
+     * @param editDenied - Whether the link save was refused for lack of edit access.
      * @returns Never; it always throws.
      */
-    const failLink = (latest: DocumentRecord | undefined): never => {
+    const failLink = (
+      latest: DocumentRecord | undefined,
+      editDenied = false,
+    ): never => {
       setUnlinkedChecklistWorkItems((current) => ({
         ...current,
         [key]: workItemId,
       }))
       // Once the element is gone a retry cannot link it, so that is said
-      // instead; the Work Item stays remembered.
+      // instead; without edit access that is said, as a retry only links it
+      // once access is back. The Work Item stays remembered either way.
       throw new Error(t(
         latest && !findDocumentWorkItemId(latest.relations, target) &&
           !hasDocumentWorkItemSource(latest, target)
           ? messageKeys.linkItemGone
-          : messageKeys.linkError,
+          : editDenied || (latest && !latest.capabilities.canEdit)
+            ? messageKeys.linkReadOnly
+            : messageKeys.linkError,
       ))
     }
     // The link is checked against the latest Document, also for a Work Item
@@ -2107,7 +2121,11 @@ export function DocumentScreen({
       throw new Error(t(messageKeys.alreadyLinked))
     }
     if (!linkedBeforeLink) {
-      if (beforeLink && !hasDocumentWorkItemSource(beforeLink, target)) {
+      if (
+        beforeLink &&
+        (!hasDocumentWorkItemSource(beforeLink, target) ||
+          !beforeLink.capabilities.canEdit)
+      ) {
         failLink(beforeLink)
       }
       if (!isCurrentSession()) throw new Error(t(messageKeys.linkError))
@@ -2130,7 +2148,7 @@ export function DocumentScreen({
           undefined,
           isCurrentSession,
         )
-      } catch {
+      } catch (error) {
         // The link may already be saved, by the documents tab sharing this
         // create or by this request whose response was lost; then it is done.
         const latest = readDocument && isCurrentSession()
@@ -2140,7 +2158,11 @@ export function DocumentScreen({
           !latest ||
           findDocumentWorkItemId(latest.relations, target) !== workItemId
         ) {
-          failLink(latest)
+          failLink(
+            latest,
+            error instanceof DocumentsApiError &&
+              error.code === 'DocumentEditDenied',
+          )
         }
       }
     }
@@ -2863,7 +2885,7 @@ type ChecklistWorkItemTarget = DocumentWorkItemSource & {
  */
 const documentWorkItemMessageKeys: Readonly<Record<
   DocumentWorkItemSource['kind'],
-  Readonly<Record<'alreadyLinked' | 'inProgress' | 'itemGone' | 'linkError' | 'linkItemGone' | 'readOnly', MessageKey>>
+  Readonly<Record<'alreadyLinked' | 'inProgress' | 'itemGone' | 'linkError' | 'linkItemGone' | 'linkReadOnly' | 'readOnly', MessageKey>>
 >> = {
   'checklist-item': {
     alreadyLinked: 'documents.checklistWorkItem.alreadyLinked',
@@ -2871,6 +2893,7 @@ const documentWorkItemMessageKeys: Readonly<Record<
     itemGone: 'documents.checklistWorkItem.itemGone',
     linkError: 'documents.checklistWorkItem.linkError',
     linkItemGone: 'documents.checklistWorkItem.linkItemGone',
+    linkReadOnly: 'documents.checklistWorkItem.linkReadOnly',
     readOnly: 'documents.checklistWorkItem.readOnly',
   },
   'whiteboard-note': {
@@ -2879,6 +2902,7 @@ const documentWorkItemMessageKeys: Readonly<Record<
     itemGone: 'documents.noteWorkItem.itemGone',
     linkError: 'documents.noteWorkItem.linkError',
     linkItemGone: 'documents.noteWorkItem.linkItemGone',
+    linkReadOnly: 'documents.noteWorkItem.linkReadOnly',
     readOnly: 'documents.noteWorkItem.readOnly',
   },
 }
