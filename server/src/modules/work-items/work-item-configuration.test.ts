@@ -571,6 +571,25 @@ test('applies defaults only on create and does not resurrect removed values on u
     .toThrow('is required')
 })
 
+test('keeps an optional field empty on create when its value is explicitly null', () => {
+  const configuration = createConfiguration({
+    customFields: [
+      field('note', 'text', { defaultValue: 'default note' }),
+      field('required', 'text', { required: true, defaultValue: 'default' }),
+    ],
+  })
+
+  expect(normalizeCustomFieldValues(configuration, { note: null }, { mode: 'create' })).toEqual({
+    required: 'default',
+  })
+  expect(() => normalizeCustomFieldValues(configuration, { required: null }, { mode: 'create' }))
+    .toThrow('is required')
+  expect(normalizeCustomFieldValues(configuration, { required: null }, {
+    allowRequiredMissing: true,
+    mode: 'create',
+  })).toEqual({ note: 'default note' })
+})
+
 test('allows required fields to be completed after a quick capture', () => {
   const configuration = createConfiguration({
     customFields: [field('required', 'text', { required: true })],

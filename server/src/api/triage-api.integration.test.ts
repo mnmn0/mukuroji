@@ -1224,7 +1224,18 @@ describe('Team Triage API composition', () => {
     })
   })
 
-  test('accept-create preserves every Work Item field mapped by its Form submission', async () => {
+  test.each([
+    {
+      name: 'preserves every Work Item field mapped by its Form submission',
+      overrides: undefined,
+      expectedCustomFieldValues: { 'request-channel': 'customer-success', estimate: 8 },
+    },
+    {
+      name: 'leaves fields the operator cleared empty instead of using the form answer or default',
+      overrides: { 'request-channel': null, estimate: null },
+      expectedCustomFieldValues: {},
+    },
+  ])('accept-create $name', async ({ overrides, expectedCustomFieldValues }) => {
     const submission = createMappedFormSubmission()
     const pendingEntry = createEntry({
       id: 'triage-form-mapped-1',
@@ -1259,6 +1270,7 @@ describe('Team Triage API composition', () => {
           type: 'text' as const,
           sortOrder: 10,
           required: false,
+          defaultValue: 'web',
         },
         {
           id: 'estimate',
@@ -1310,6 +1322,7 @@ describe('Team Triage API composition', () => {
           action: 'accept',
           mode: 'create',
           expectedRevision: 1,
+          ...(overrides ? { customFieldValues: overrides } : {}),
         }),
       },
     )
@@ -1321,10 +1334,9 @@ describe('Team Triage API composition', () => {
       assignedProjectId: 'refero',
       workflowStatusId: 'todo',
       statusCategory: 'unstarted',
-      customFieldValues: {
-        'request-channel': 'customer-success',
-        estimate: 8,
-      },
+    })
+    expect(createdInput?.customFieldValues).toEqual(expectedCustomFieldValues)
+    expect(createdInput).toMatchObject({
       schedule: { mode: 'due-date', dueDate: '2026-08-12' },
       priority: 'high',
     })

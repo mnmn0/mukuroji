@@ -32,7 +32,10 @@ import {
 import { createWorkItemDependencyKey, isTeamIssueNotFoundError } from '../../modules/work-items'
 import { WorkspaceAccessError } from '../../modules/workspace-access/workspace-access'
 import { createDocumentWorkspaceSearchBody } from '../../modules/workspace-search/workspace-search'
-import { RequestIntakeError } from '../../modules/request-intake/request-intake'
+import {
+  createFormTriageEntryId,
+  RequestIntakeError,
+} from '../../modules/request-intake/request-intake'
 import {
   isTriageEntryVisible,
   projectTriageEntryForPrincipal,
@@ -2282,7 +2285,7 @@ async function resolveAiRequestSubmissionSource(
       id: citationId,
       sourceType: source.type,
       label: truncateAiAssistanceText(title, 500, state.privacyAliases),
-      href: `/requests?submissionId=${encodeURIComponent(source.submissionId)}`,
+      href: `/teams/${encodeURIComponent(submission.routingTarget.teamId)}/triage?entryId=${encodeURIComponent(createFormTriageEntryId(source.submissionId))}`,
       ...(typeof titleExcerpt === 'string' && titleExcerpt.trim()
         ? {
             excerpt: truncateAiAssistanceText(
