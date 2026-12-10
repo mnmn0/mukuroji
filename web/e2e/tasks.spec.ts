@@ -5064,14 +5064,20 @@ test.describe('authenticated task page', () => {
     const lateReadReleased = new Promise<void>((resolve) => {
       releaseLateRead = resolve
     })
+    let markLateReadHeld = () => {}
+    const lateReadArrived = new Promise<void>((resolve) => {
+      markLateReadHeld = resolve
+    })
     let readsAfterCreate: number | undefined
     let lateReadHeld = false
+    let lateReadHeldBeforeLink = false
     let lateReadTimedOut = false
     await page.route(/.*\/api\/documents\/refero-weekly$/, async (route) => {
       if (readsAfterCreate !== undefined) {
         readsAfterCreate += 1
         if (readsAfterCreate === 2) {
           lateReadHeld = true
+          markLateReadHeld()
           lateReadTimedOut = await Promise.race([
             lateReadReleased.then(() => false),
             new Promise<boolean>((resolve) => setTimeout(() => resolve(true), 5000)),
@@ -5106,6 +5112,11 @@ test.describe('authenticated task page', () => {
     await page.route(/.*\/api\/documents\/refero-weekly\/operations$/, async (route) => {
       linkAttempts += 1
       if (linkAttempts === 1) {
+        // The reopened dialog's read must already be held when the first link fails.
+        lateReadHeldBeforeLink = await Promise.race([
+          lateReadArrived.then(() => true),
+          new Promise<boolean>((resolve) => setTimeout(() => resolve(false), 5000)),
+        ])
         await route.fulfill({ status: 503, json: { code: 'Unavailable' } })
         releaseLateRead()
         return
@@ -5145,6 +5156,7 @@ test.describe('authenticated task page', () => {
     await expect.poll(() => linkAttempts).toBeGreaterThanOrEqual(2)
     await expect.poll(() => linkedWorkItemIds).toEqual(['team/core-team/issue/web-stored-item-1'])
     expect(lateReadHeld).toBe(true)
+    expect(lateReadHeldBeforeLink).toBe(true)
     expect(lateReadTimedOut).toBe(false)
     expect(keys).toHaveLength(1)
   })
