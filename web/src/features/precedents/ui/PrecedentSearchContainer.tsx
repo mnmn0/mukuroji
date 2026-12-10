@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { useMemo } from 'react'
 import { createTranslator, type Locale } from '../../../shared/i18n/i18n'
 import { usePrecedentSearch } from '../queries/usePrecedentSearch'
 import { PrecedentSearchView } from './PrecedentSearchView'
@@ -11,15 +11,14 @@ export type PrecedentSearchContainerProps = {
   locale: Locale
   /** Reports authentication failures to the Workspace session guard. */
   onAuthenticatedApiError?: (error: unknown) => void
-  /**
-   * Question in the address, which is searched. The route keys this container by it,
-   * so another question starts with a fresh draft and search.
-   */
+  /** Question in the address, which is searched. */
   question?: string
   /** Puts a newly submitted question in the address, which searches it. */
   onSearch: (question: string) => void
-  /** Reports each edit of the question, so the search tabs can carry an unsent question. */
-  onDraftChange?: (draft: string) => void
+  /** What the question box shows, sent or not; the search screen owns it so its tabs can carry it. */
+  draft: string
+  /** Reports each edit of the question box. */
+  onDraftChange: (draft: string) => void
 }
 
 /**
@@ -32,13 +31,13 @@ export function PrecedentSearchContainer({
   accessToken,
   locale,
   onAuthenticatedApiError,
+  draft,
   onDraftChange,
   onSearch,
   question,
 }: PrecedentSearchContainerProps) {
   const t = useMemo(() => createTranslator(locale), [locale])
   const asked = question?.trim() ?? ''
-  const [draft, setDraft] = useState(asked)
   const search = usePrecedentSearch(accessToken, asked, onAuthenticatedApiError)
   // A result belongs to the question it was searched for; once the draft differs, it is not shown.
   const isDraftAsked = draft.trim() === asked
@@ -52,8 +51,7 @@ export function PrecedentSearchContainer({
       isSearching={isDraftAsked && search.isValidating}
       locale={locale}
       onQuestionChange={(next) => {
-        setDraft(next)
-        onDraftChange?.(next)
+        onDraftChange(next)
       }}
       onSearch={() => {
         const next = draft.trim()

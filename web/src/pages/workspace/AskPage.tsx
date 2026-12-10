@@ -31,12 +31,13 @@ export function AskPage() {
         question={question}
         t={t}
       >
-        {(onDraftChange) => (
+        {({ draft, onDraftChange }) => (
           <AskWorkspaceContainer
             accessToken={workspace.canLoadWorkspaceData ? workspace.accessToken : undefined}
             answerEnabled={workspace.isAiAssistanceTaskEnabled?.('ask') ?? false}
             locale={workspace.locale}
             onAsk={(next) => setSearchParams({ [ASK_QUESTION_PARAM]: next })}
+            draft={draft}
             onDraftChange={onDraftChange}
             onAuthenticatedApiError={(error) => {
               const action = workspace.resolveSessionErrors([error])

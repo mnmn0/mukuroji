@@ -30,10 +30,11 @@ export function PrecedentsPage() {
         question={question}
         t={t}
       >
-        {(onDraftChange) => (
+        {({ draft, onDraftChange }) => (
           <PrecedentSearchContainer
             accessToken={workspace.canLoadWorkspaceData ? workspace.accessToken : undefined}
             locale={workspace.locale}
+            draft={draft}
             onDraftChange={onDraftChange}
             onAuthenticatedApiError={(error) => {
               const action = workspace.resolveSessionErrors([error])
