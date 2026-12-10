@@ -7,7 +7,6 @@ import {
   type ReactNode,
 } from 'react'
 import { createPortal, flushSync } from 'react-dom'
-import { useSWRConfig } from 'swr'
 import type {
   DocumentChecklistItem,
   DocumentMention,
@@ -107,7 +106,6 @@ import {
   type WhiteboardObject,
 } from './api'
 import {
-  documentDetailKey,
   useDocument,
   useDocumentBacklinksBatch,
   useDocumentCollection,
@@ -116,6 +114,7 @@ import {
   useDocumentPresence,
   useDocumentShares,
   useDocumentVersions,
+  useLatestDocumentCacheWriter,
 } from './queries/useDocumentQueries'
 import {
   DocumentContextPanel,
@@ -370,6 +369,7 @@ export type DocumentScreenActions = {
   createWorkItem?: (
     source: DocumentWorkItemSource,
     input: ChecklistWorkItemInput,
+    shouldSend?: () => boolean,
   ) => Promise<string>
   /**
    * Document metadata/permission を更新する action です。
@@ -751,7 +751,7 @@ export function DocumentPage() {
     Boolean(user && !currentUserError),
     isRealtimeConnected,
   )
-  const { mutate: mutateCache } = useSWRConfig()
+  const keepLatestDocument = useLatestDocumentCacheWriter()
   const {
     data: latestCommentsPage,
     isLoading: isCommentsLoading,
@@ -1663,17 +1663,8 @@ export function DocumentPage() {
               const latest = await getDocument(accessToken, readId)
               // The read may show a save whose response was lost, such as
               // a link, so the Document read takes it unless it already has
-              // a later revision. Its own cache key is named, so a read
-              // that returns after moving to another Document leaves that
-              // one alone.
-              await mutateCache(
-                documentDetailKey(accessToken, readId),
-                (current: DocumentRecord | undefined) =>
-                  current && current.revision > latest.revision
-                    ? current
-                    : latest,
-                { revalidate: false },
-              )
+              // a later revision, even after moving to another Document.
+              await keepLatestDocument(accessToken, latest)
               return latest
             }
           : undefined,
@@ -2039,12 +2030,13 @@ export function DocumentScreen({
           if (!hasDocumentWorkItemSource(latest, target)) {
             throw new ActionItemWorkItemError('item-gone')
           }
-          // A sign-out during the read ends the attempt before it creates
+          // A sign-out during the read, or while the Team's configuration
+          // is read before sending, ends the attempt before it creates
           // anything.
           if (!isCurrentChecklistWorkItemSession(session)) {
             throw new ActionItemWorkItemError('create')
           }
-          return createWorkItem(target, sent)
+          return createWorkItem(target, sent, () => isCurrentChecklistWorkItemSession(session))
         })
       }).catch((error: unknown) => {
         setUncertainCreateVersion((version) => version + 1)

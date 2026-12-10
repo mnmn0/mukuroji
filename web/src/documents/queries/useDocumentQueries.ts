@@ -1,5 +1,5 @@
 import type { DocumentRelationTarget } from '@mukuroji/contracts'
-import useSWR from 'swr'
+import useSWR, { useSWRConfig } from 'swr'
 import {
   getDocumentBacklinks,
   getDocumentBacklinksBatch,
@@ -58,15 +58,31 @@ export function useDocumentCollection(accessToken?: string, enabled = true) {
 }
 
 /**
- * Builds the SWR key of a Document's detail, so a read made outside {@link useDocument} can
- * update the cache of the Document it read rather than whichever one is open by then.
+ * Builds the SWR key of a Document's detail.
  *
  * @param accessToken - Documents API access token.
  * @param documentId - Document ID.
  * @returns The cache key.
  */
-export function documentDetailKey(accessToken: string, documentId: string) {
+function documentDetailKey(accessToken: string, documentId: string) {
   return ['document', accessToken, documentId] as const
+}
+
+/**
+ * Returns a function that puts a Document read outside {@link useDocument} into the cache of that
+ * Document, unless the cache already holds a later revision. The read Document names its own
+ * cache entry, so a read that returns after moving to another Document leaves that one alone.
+ *
+ * @returns The cache writer.
+ */
+export function useLatestDocumentCacheWriter() {
+  const { mutate } = useSWRConfig()
+  return (accessToken: string, latest: Awaited<ReturnType<typeof getDocument>>) => mutate(
+    documentDetailKey(accessToken, latest.id),
+    (current: Awaited<ReturnType<typeof getDocument>> | undefined) =>
+      current && current.revision > latest.revision ? current : latest,
+    { revalidate: false },
+  )
 }
 
 /**

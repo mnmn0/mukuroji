@@ -2,7 +2,7 @@ import type { Context } from 'hono'
 import { loadServerConfig } from '../../infrastructure/config/server-config'
 import { CognitoServiceError } from '../../modules/authentication'
 import { type ProjectDirectoryResponse } from '../../modules/directory'
-import { type TeamIssueResponseItem } from '../../modules/work-items'
+import { isTeamIssueNotFoundError, type TeamIssueResponseItem } from '../../modules/work-items'
 import {
   createWorkItemRelationIds,
   WORK_ITEM_PROJECTED_RELATION_TYPES,
@@ -120,8 +120,8 @@ const REPLAY_SEARCH_REPAIR_MAX_READS = 3
  * read strongly as stored now, with its current relations, and an archived one stays out of search.
  * The search document carries no archive state, so an archive or restore that lands between the
  * read and the write would leave it wrong; the Work Item and its relations are read again after
- * the write, and a changed revision or relation projects that state instead. Failures only log,
- * as for the first send.
+ * the write, and a changed revision or relation projects that state instead. A Work Item deleted
+ * meanwhile has its document removed again. Other failures only log, as for the first send.
  *
  * @param workspaceId - Workspace that owns the Team.
  * @param teamId - Team that owns the Work Item.
@@ -157,6 +157,12 @@ export async function repairReplayedWorkItemSearchDocumentBestEffort(
     }
     await writeReplayedWorkItemSearchDocument(workspaceId, issue)
   } catch (error) {
+    // The Work Item was deleted meanwhile, and its deletion removed the search document before the
+    // repair may have written it back, so the document is removed again.
+    if (isTeamIssueNotFoundError(error)) {
+      await deleteWorkspaceSearchDocumentBestEffort(workspaceId, 'work-item', `team/${teamId}/issue/${workItemId}`, operation)
+      return
+    }
     console.error(`Workspace search projection failed after ${operation}.`, {
       correlationId,
       ...describeSafeError(error),

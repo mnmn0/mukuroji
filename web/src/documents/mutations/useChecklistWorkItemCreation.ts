@@ -129,11 +129,14 @@ export function useChecklistWorkItemCreation({
    *
    * @param source - Checklist item or Whiteboard note the Work Item is created from.
    * @param input - Team, Project, title, owner, and optional deadline.
+   * @param shouldSend - Asked right before sending, after the Team's configuration is read; when
+   *   it answers false, such as after a sign-out meanwhile, nothing is kept or sent.
    * @returns Canonical ID of the created Work Item.
    */
   const createWorkItem = async (
     source: DocumentWorkItemSource,
     input: ChecklistWorkItemInput,
+    shouldSend?: () => boolean,
   ): Promise<string> => {
     if (!accessToken) throw new Error(errorMessage)
     const operationKey = checklistWorkItemCreateKey(source)
@@ -142,6 +145,7 @@ export function useChecklistWorkItemCreation({
       request: await buildRequest(accessToken, input),
       teamId: input.teamId,
     }
+    if (shouldSend && !shouldSend()) throw new Error(errorMessage)
     // Kept before sending, so an attempt made while this one is still unanswered, even from a
     // remounted dialog, sends the same request under the same idempotency key.
     retainedRequests?.set(operationKey, sent)

@@ -88,6 +88,7 @@ const meta = {
     failedActionItemPages: 0,
     decisions,
     decisionsFailed: false,
+    decisionsLoading: false,
     documents,
     documentsState: 'ready',
     hasMoreDocuments: false,
@@ -138,6 +139,11 @@ export const Empty: Story = {
 /** Some pages could not be read, with a retry. */
 export const PartialActionItems: Story = {
   args: { missingActionItemPages: 3, failedActionItemPages: 2 },
+}
+
+/** The decisions are still being read after the Documents and action items. */
+export const DecisionsLoading: Story = {
+  args: { decisions: [], decisionsLoading: true },
 }
 
 /** Reading the Documents and the decisions failed. */

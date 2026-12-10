@@ -385,6 +385,36 @@ test('keeps a restored search document when the archived replay repair cannot re
   expect(projected).not.toContain(`deleted:${entityId}`)
 })
 
+test('removes the search document again when the replayed Work Item is deleted during the repair', async () => {
+  configureTemplates([])
+  const created = await createWorkItem({}, 'receipt-replay-deleted')
+  const teamIssues = getTestAppDependencies().workItems.teamIssues
+  const entityId = `team/core-team/issue/${created.id}`
+  const projected: string[] = []
+  let reads = 0
+  setTestAppDependencies({
+    workspaceSearch: new RecordingWorkspaceSearchClient(projected),
+    teamIssues: {
+      ...teamIssues,
+      async getTeamIssueDetail(workspaceId, teamId, issueId, options) {
+        reads += 1
+        // The deletion lands after the repair read the Work Item and before it read it again.
+        if (reads > 1) throw Object.assign(new Error('Not found'), { status: 404, code: 'TeamIssueNotFound' })
+        return await teamIssues.getTeamIssueDetail(workspaceId, teamId, issueId, options)
+      },
+    },
+  })
+
+  await runWithTestAppDependencies(() => createCanonicalPublicWorkItemService().authorizeCreate(
+    credential,
+    { teamId: 'core-team', title: 'Ship 1.2', assigneeUserId: 'demo@example.com' },
+    { id: created.id, teamId: 'core-team' },
+  ))
+
+  // The document written back from the earlier read is removed again.
+  expect(projected).toEqual([entityId, `deleted:${entityId}`])
+})
+
 test('projects the newer state when the replayed Work Item is archived during the repair', async () => {
   configureTemplates([])
   const created = await createWorkItem({}, 'receipt-replay-race')

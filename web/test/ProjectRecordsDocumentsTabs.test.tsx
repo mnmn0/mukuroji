@@ -87,6 +87,7 @@ function renderDocuments(overrides: Partial<ProjectDocumentsViewProps> = {}) {
         actionItemsState="ready"
         decisions={[]}
         decisionsFailed={false}
+        decisionsLoading={false}
         documents={[]}
         documentsState="ready"
         formatDate={(value) => value.slice(0, 10)}

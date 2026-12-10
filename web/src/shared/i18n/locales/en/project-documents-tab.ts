@@ -9,6 +9,7 @@ export const projectDocumentsTabMessages = {
   'projects.documentsTab.actionItemsLoading': 'Reading action items from the documents',
   'projects.documentsTab.decisions': 'Decisions recorded from documents',
   'projects.documentsTab.decisionsError': 'Decisions recorded from documents could not be loaded.',
+  'projects.documentsTab.decisionsLoading': 'Loading decisions recorded from documents',
   'projects.documentsTab.membersError': 'Project members could not be loaded, so action item owners are shown by ID.',
   'projects.documentsTab.noOwner': 'No owner',
   'projects.documentsTab.overdue': 'Overdue',

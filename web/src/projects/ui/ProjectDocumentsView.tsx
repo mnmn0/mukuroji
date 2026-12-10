@@ -21,6 +21,8 @@ export type ProjectDocumentsViewProps = {
   decisions: readonly ProjectDecisionEntry[]
   /** Whether reading the decisions failed, so decisions from Documents may be missing. */
   decisionsFailed: boolean
+  /** Whether the decisions are still being read for the first time. */
+  decisionsLoading: boolean
   /** Documents of the Project the viewer can read. */
   documents: readonly DocumentNode[]
   /** Load state of the Documents. */
@@ -78,6 +80,7 @@ export function ProjectDocumentsView({
   failedActionItemPages,
   decisions,
   decisionsFailed,
+  decisionsLoading,
   documents,
   documentsState,
   hasMoreDocuments,
@@ -200,6 +203,12 @@ export function ProjectDocumentsView({
             </div>
           ) : null}
         </section>
+      ) : null}
+
+      {decisionsLoading ? (
+        <p className="text-sm text-fg-505967" data-testid="project-documents-decisions-loading" role="status">
+          {t('projects.documentsTab.decisionsLoading')}
+        </p>
       ) : null}
 
       {decisionsFailed ? (

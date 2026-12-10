@@ -130,9 +130,10 @@ export function useActionItemWorkItemCreation({ accessToken, clientId }: UseActi
       if (!current.capabilities.canEdit) throw new ActionItemWorkItemError('read-only')
       // A link to a checklist item that is gone is refused, so no Work Item is made for it.
       if (!hasDocumentWorkItemSource(current, source)) throw new ActionItemWorkItemError('item-gone')
-      // A sign-out during the read ends the attempt before it creates anything.
+      // A sign-out during the read, or while the Team's configuration is read before sending, ends
+      // the attempt before it creates anything.
       if (!isCurrentChecklistWorkItemSession(session)) throw new ActionItemWorkItemError('create')
-      return createWorkItem(source, sent)
+      return createWorkItem(source, sent, () => isCurrentChecklistWorkItemSession(session))
     }).catch((error: unknown) => {
       setUnlinkedVersion((version) => version + 1)
       throw error instanceof ActionItemWorkItemError ? error : new ActionItemWorkItemError('create')

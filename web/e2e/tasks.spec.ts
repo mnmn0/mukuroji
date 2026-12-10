@@ -4699,15 +4699,22 @@ test.describe('authenticated task page', () => {
     await page.locator('select').filter({ has: page.locator('option[value="en"]') }).first().selectOption('en')
     await page.goBack()
     await expect(page).toHaveURL(/\/projects\/refero\/documents/)
-    await page.getByRole('button', { name: 'Create page' }).click()
+    // Pressed again while the first create is unanswered, it waits for that create instead of
+    // sending another.
+    const createPage = page.getByRole('button', { name: 'Create page' })
+    await createPage.click()
+    await expect(createPage).toBeDisabled()
+    await page.waitForTimeout(300)
+    expect(creates).toHaveLength(1)
     releaseFirst?.()
     await expect(page.getByText('The page could not be created.')).toBeVisible()
-    await page.getByRole('button', { name: 'Create page' }).click()
-    await expect.poll(() => creates.length).toBeGreaterThanOrEqual(2)
+    await createPage.click()
+    await expect.poll(() => creates.length).toBe(2)
     await expect(page.getByText('The page could not be created.')).toBeVisible()
+    expect(creates).toHaveLength(2)
     expect(creates[0]?.key).toEqual(expect.stringMatching(/\S/))
     expect(creates[0]?.title).toBe('無題のページ')
-    for (const create of creates) expect(create).toEqual(creates[0])
+    expect(creates[1]).toEqual(creates[0])
   })
 
   test('Issue #871: ページを作ってタブに戻ると、作ったページが一覧に出る', async ({ page }) => {
@@ -5050,17 +5057,26 @@ test.describe('authenticated task page', () => {
     await page.route(/.*\/api\/documents\?.*projectId=refero.*$/, async (route) => {
       await route.fulfill({ json: { nodes: [storedNotes] } })
     })
-    // The second read of the notes answers only after the first link has failed, so a read made by
-    // the reopened dialog would see the first create already finished.
+    // Once the create is answered, the first attempt reads the notes first, since it waited on the
+    // create first; the reopened dialog's read comes second and is answered only after the first
+    // link has failed.
     let releaseLateRead = () => {}
     const lateReadReleased = new Promise<void>((resolve) => {
       releaseLateRead = resolve
     })
-    let holdNextRead = false
+    let readsAfterCreate: number | undefined
+    let lateReadHeld = false
+    let lateReadTimedOut = false
     await page.route(/.*\/api\/documents\/refero-weekly$/, async (route) => {
-      if (holdNextRead) {
-        holdNextRead = false
-        await Promise.race([lateReadReleased, new Promise((resolve) => setTimeout(resolve, 1500))])
+      if (readsAfterCreate !== undefined) {
+        readsAfterCreate += 1
+        if (readsAfterCreate === 2) {
+          lateReadHeld = true
+          lateReadTimedOut = await Promise.race([
+            lateReadReleased.then(() => false),
+            new Promise<boolean>((resolve) => setTimeout(() => resolve(true), 5000)),
+          ])
+        }
       }
       await route.fulfill({ json: { document: storedNotes } })
     })
@@ -5122,12 +5138,14 @@ test.describe('authenticated task page', () => {
     await page.goBack()
     await page.goForward()
     await pending.getByTestId('project-documents-make-work-item').click()
-    holdNextRead = true
     await dialog.getByRole('button', { name: '作成', exact: true }).click()
-    // The first create finishes and its link fails while the reopened dialog is waiting.
+    // The first create finishes and its link fails while the reopened dialog's read is held.
+    readsAfterCreate = 0
     releaseCreate()
     await expect.poll(() => linkAttempts).toBeGreaterThanOrEqual(2)
     await expect.poll(() => linkedWorkItemIds).toEqual(['team/core-team/issue/web-stored-item-1'])
+    expect(lateReadHeld).toBe(true)
+    expect(lateReadTimedOut).toBe(false)
     expect(keys).toHaveLength(1)
   })
 
@@ -5646,20 +5664,22 @@ test.describe('authenticated task page', () => {
       scope: { type: 'project', projectId: 'refero' },
       capabilities: editableDocumentCapabilities,
       updatedAt: '2026-06-09T00:00:00.000Z',
+      blocks: [
+        { id: 'paragraph-decision', type: 'paragraph' as const, text: '保存は 7 日にする\n理由は監査の求めに合わせるため' },
+        ...documentRecordFixture.blocks,
+      ],
     }
     await routeNotesForEditor(page, () => meetingNotes)
 
     await page.goto('/documents/refero-weekly')
     const field = page.getByTestId('document-editor').locator('textarea').first()
+    await expect(field).toHaveValue('保存は 7 日にする\n理由は監査の求めに合わせるため')
     await field.selectText()
-    const selected = await field.evaluate((element) => {
-      if (!(element instanceof HTMLTextAreaElement)) return ''
-      return element.value.slice(element.selectionStart, element.selectionEnd).split('\n')[0]?.trim() ?? ''
-    })
-    expect(selected).not.toBe('')
     await page.getByTestId('record-decision-open').click()
     const dialog = page.getByRole('dialog')
-    await expect(dialog.getByLabel('決定の要約')).toHaveValue(selected)
+    // The first line becomes the summary, and the whole selection becomes the content.
+    await expect(dialog.getByLabel('決定の要約')).toHaveValue('保存は 7 日にする')
+    await expect(dialog.getByLabel('決めた内容')).toHaveValue('保存は 7 日にする\n理由は監査の求めに合わせるため')
     await dialog.getByRole('button', { name: 'キャンセル' }).click()
     await expect(dialog).toHaveCount(0)
 
