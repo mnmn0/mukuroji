@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef } from 'react'
 import { createTranslator, type Locale } from '../../../shared/i18n/i18n'
 import { announce } from '../../../shared/lib/liveAnnouncements'
 import { useWorkspaceAskController } from '../mutations/useWorkspaceAskController'
@@ -15,13 +15,14 @@ export type AskWorkspaceContainerProps = {
   answerEnabled: boolean
   /** Reports authentication failures to the Workspace session guard. */
   onAuthenticatedApiError?: (error: unknown) => void
-  /**
-   * Question in the address, whose sources are looked up. The route keys this container by it,
-   * so another question starts with a fresh draft, lookup, and answer.
-   */
+  /** Question in the address, whose sources are looked up. */
   question?: string
   /** Puts a newly submitted question in the address, which looks it up. */
   onAsk: (question: string) => void
+  /** What the question box shows, sent or not; the search screen owns it so its tabs can carry it. */
+  draft: string
+  /** Reports each edit of the question box. */
+  onDraftChange: (draft: string) => void
 }
 
 /**
@@ -37,14 +38,15 @@ export type AskWorkspaceContainerProps = {
 export function AskWorkspaceContainer({
   accessToken,
   answerEnabled,
+  draft,
   locale,
   onAsk,
   onAuthenticatedApiError,
+  onDraftChange,
   question,
 }: AskWorkspaceContainerProps) {
   const t = useMemo(() => createTranslator(locale), [locale])
   const asked = question?.trim() ?? ''
-  const [draft, setDraft] = useState(asked)
   // A lookup still in flight when the member leaves finishes anyway; its result is not announced
   // over the screen they moved to.
   const isMountedRef = useRef(false)
@@ -92,7 +94,7 @@ export function AskWorkspaceContainer({
       onDecide={ai.decide}
       onFeedback={ai.sendFeedback}
       onQuestionChange={(next) => {
-        setDraft(next)
+        onDraftChange(next)
         if (ai.generation || ai.isGenerating) ai.reset()
       }}
       onSearch={() => {

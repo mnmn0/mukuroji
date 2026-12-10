@@ -1,5 +1,6 @@
 import { expect, test } from '@playwright/test'
 import { workspaceAskCandidatesFixture } from '../src/features/ai-assistance/workspaceAskFixtures'
+import { precedentSearchFixture } from '../src/features/precedents/precedentFixtures'
 import type { Dialog, Locator, Page } from '@playwright/test'
 import {
   COLLABORATION_CONTEXT_SCHEMA_VERSION,
@@ -5971,8 +5972,9 @@ test.describe('authenticated task page', () => {
     await expect(commandMenu.getByRole('option', { name: '「$& 予算」の現状を調べる' })).toBeVisible()
     // A question longer than the lookup accepts is explained instead of opening a screen that fails.
     await commandMenu.getByRole('combobox').fill('あ'.repeat(1_001))
-    await expect(commandMenu.getByText('質問は 1,000 文字以内にしてください（いま 1,001 文字）。短くしてから調べてください。')).toBeVisible()
+    await expect(commandMenu.getByText('質問は 1,000 文字以内にしてください（いま 1,001 文字）。短くしてから調べてください。')).toHaveCount(2)
     await expect(commandMenu.getByRole('option', { name: /の現状を調べる/ })).toBeDisabled()
+    await expect(commandMenu.getByRole('option', { name: /の前例を探す/ })).toBeDisabled()
     await commandMenu.getByRole('combobox').fill('MK-12 の進み具合')
     await commandMenu.getByRole('option', { name: '「MK-12 の進み具合」の現状を調べる' }).click()
 
@@ -6025,6 +6027,82 @@ test.describe('authenticated task page', () => {
     await page.keyboard.press('ControlOrMeta+K')
     await commandMenu.getByRole('option', { name: /^現状を調べる/ }).click()
     await expect(page.getByRole('textbox', { name: '質問' })).toHaveValue('')
+  })
+
+  test('command menuから前例を探し、似ている理由と残っている記録を見てから現状を調べるへ切り替える', async ({ page }) => {
+    const searched: string[] = []
+    let failSearches = false
+    await page.route('**/precedents/search', async (route) => {
+      if (failSearches) {
+        await route.fulfill({ status: 500, json: { message: 'unavailable' } })
+        return
+      }
+      const body: unknown = route.request().postDataJSON()
+      if (typeof body === 'object' && body !== null && 'question' in body && typeof body.question === 'string') {
+        searched.push(body.question)
+      }
+      await route.fulfill({ json: precedentSearchFixture })
+    })
+    await page.route('**/ask/candidates', (route) => route.fulfill({ json: workspaceAskCandidatesFixture }))
+    await page.goto('/home')
+
+    await expect(page.getByTestId('sidebar-search-trigger')).toBeVisible()
+    await page.keyboard.press('ControlOrMeta+K')
+    const commandMenu = page.getByRole('dialog', { name: 'Workspace command menu' })
+    await commandMenu.getByRole('combobox').fill('請求画面のデザイン移行')
+    await commandMenu.getByRole('option', { name: '「請求画面のデザイン移行」の前例を探す' }).click()
+
+    await expect(page).toHaveURL(/\/precedents\?q=/)
+    await expect(page.getByRole('link', { name: '前例を探す' })).toHaveAttribute('aria-current', 'page')
+    const precedent = page.getByTestId('precedent-billing-redesign')
+    await expect(precedent.getByRole('link', { name: '請求画面のデザイン刷新' })).toBeVisible()
+    await expect(precedent).toContainText('画面の移行より先にデザイントークンを固める')
+    await expect(precedent).toContainText('ふりかえり確認済み（教訓 4 件）')
+    await expect(page.getByTestId('precedent-admin-console')).toContainText('当時の確認なし')
+    expect([...new Set(searched)]).toEqual(['請求画面のデザイン移行'])
+
+    // Opening the same question again from the search menu drops an unsent draft and searches again.
+    const searchesBefore = searched.length
+    await page.getByRole('textbox', { name: '探したいこと' }).fill('送っていない下書き')
+    await page.keyboard.press('ControlOrMeta+K')
+    await commandMenu.getByRole('combobox').fill('請求画面のデザイン移行')
+    await commandMenu.getByRole('option', { name: '「請求画面のデザイン移行」の前例を探す' }).click()
+    await expect(page.getByRole('textbox', { name: '探したいこと' })).toHaveValue('請求画面のデザイン移行')
+    await expect.poll(() => searched.length).toBeGreaterThan(searchesBefore)
+    await expect(precedent.getByRole('link', { name: '請求画面のデザイン刷新' })).toBeVisible()
+
+    // A failed repeat search drops the earlier precedents instead of showing them beside the error.
+    failSearches = true
+    await page.getByRole('button', { name: '前例を探す', exact: true }).click()
+    await expect(page.getByText('前例を探せませんでした。時間をおいてもう一度試してください。')).toBeVisible()
+    await expect(precedent).toHaveCount(0)
+    failSearches = false
+
+    await page.getByRole('link', { name: '現状を調べる' }).click()
+    await expect(page).toHaveURL(/\/ask\?q=/)
+    await expect(page.getByRole('textbox', { name: '質問' })).toHaveValue('請求画面のデザイン移行')
+
+    // A question typed but not sent goes with the tab, in either direction.
+    await page.getByRole('textbox', { name: '質問' }).fill('決済画面の移行')
+    await page.getByRole('link', { name: '前例を探す' }).click()
+    await expect(page).toHaveURL(/\/precedents\?q=/)
+    await expect(page.getByRole('textbox', { name: '探したいこと' })).toHaveValue('決済画面の移行')
+    await page.getByRole('textbox', { name: '探したいこと' }).fill('明細画面の移行')
+    await page.getByRole('link', { name: '現状を調べる' }).click()
+    await expect(page).toHaveURL(/\/ask\?q=/)
+    await expect(page.getByRole('textbox', { name: '質問' })).toHaveValue('明細画面の移行')
+
+    // Going back through the history shows that entry's question in both the box and the tabs.
+    await page.getByRole('link', { name: '前例を探す' }).click()
+    await expect(page.getByRole('textbox', { name: '探したいこと' })).toHaveValue('明細画面の移行')
+    await page.getByRole('textbox', { name: '探したいこと' }).fill('帳票画面の移行')
+    await page.getByRole('button', { name: '前例を探す', exact: true }).click()
+    await expect(page).toHaveURL(/q=%E5%B8%B3%E7%A5%A8/)
+    await expect(precedent.getByRole('link', { name: '請求画面のデザイン刷新' })).toBeVisible()
+    await page.goBack()
+    await expect(page.getByRole('textbox', { name: '探したいこと' })).toHaveValue('明細画面の移行')
+    await page.getByRole('link', { name: '現状を調べる' }).click()
+    await expect(page.getByRole('textbox', { name: '質問' })).toHaveValue('明細画面の移行')
   })
 
   test('タスク画面で検索、ステータス絞り込み、行選択が動作する', async ({ page }) => {
