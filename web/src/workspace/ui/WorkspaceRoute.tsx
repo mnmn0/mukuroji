@@ -135,9 +135,9 @@ const teamProjectsRouteMetadata: WorkspaceRouteMetadata = {
   ...projectsRouteMetadata,
   activeTeamViewId: 'projects',
 }
-const requestRouteMetadata: WorkspaceRouteMetadata = {
+const requestFormsRouteMetadata: WorkspaceRouteMetadata = {
   customHeader: true,
-  titleKey: 'requests.title',
+  titleKey: 'requests.forms.title',
 }
 const myRequestsRouteMetadata: WorkspaceRouteMetadata = {
   titleKey: 'requests.mine.title',
@@ -713,8 +713,8 @@ function resolveWorkspaceRouteMetadata(
     return settingsRouteMetadata
   }
 
-  if (matchPath('/requests', pathname)) {
-    return requestRouteMetadata
+  if (matchPath('/request-forms', pathname)) {
+    return requestFormsRouteMetadata
   }
 
   if (matchPath('/my-requests', pathname)) {

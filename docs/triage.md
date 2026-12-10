@@ -117,8 +117,11 @@ conditional write で進め、rotation がない場合も configuration revision
 non-existence）を同じ transaction で検証する。競合時は configuration を再読し、active Project、
 owner、escalation owner を再検証して割当を再評価する。Requester Web/email reply は Request thread
 へ保存すると同時に Triage activity を進め、`snoozed` /
-`needs-information` を一度だけ `pending` へ戻す。従来の Request queue は form administration の
-互換面とし、Team の受入判断は Triage を使う。
+`needs-information` を一度だけ `pending` へ戻す。Web の Request queue 画面はなく（#867）、Team の
+受入判断は Triage で行う。Form Entry の回答全文・やりとり・添付は、Entry を `full` で読める Team の
+Triage 読み取り権限で `form-submission` route から読む（ADR 0138）。この route はフォームの振り分けルールや
+Work Item への対応づけの設定を返さず、添付の取り出し（POST）も `teams.read` で通る（取り出しは object の
+upload 完了 tag を付け直すだけで、利用者から見えるデータは変えない）。
 
 ### Chat
 
@@ -218,6 +221,8 @@ Team-scoped internal API は次を提供する。
 ```text
 GET       /api/teams/{teamId}/triage-entries
 GET       /api/teams/{teamId}/triage-entries/{entryId}
+GET       /api/teams/{teamId}/triage-entries/{entryId}/form-submission
+POST      /api/teams/{teamId}/triage-entries/{entryId}/form-submission/attachments/{attachmentId}/access
 POST      /api/teams/{teamId}/triage-entries/{entryId}/actions
 POST      /api/teams/{teamId}/triage-entries/bulk-actions
 POST      /api/teams/{teamId}/triage-entries/manual-handoffs
@@ -226,12 +231,14 @@ GET       /api/teams/{teamId}/work-items/{workItemId}/triage-sources
 ```
 
 UI は `/teams/{teamId}/triage?entryId=...` を canonical route とする。Desktop は scan 可能な
-queue と permission-aware detail pane、mobile は list/detail の drill-in を使う。Queue row は
-source、requester、received/last activity、state、owner/unowned、SLA、candidate route を表示する。
-Bulk toolbar は選択時だけ表示する。
+queue と permission-aware detail pane、mobile は list/detail の drill-in と画面下の判断ボタンを使う。
+Queue row は server の期限順（ADR 0129）のまま、期限（超過・残り時間・期日・期限なし・あとで）、
+title、source、requester、state を表示する。Detail の判断は 起票（accept create）・既存に追加
+（accept link）・追加情報を依頼・見送りの 4 つで、実行前に依頼者に出る状態を表示する。Web に一括操作は
+ない（API は残す）。
 
-Keyboard は Arrow/Home/End で row を移動し、Enter で detail を開く。Accept、Duplicate、Decline、
-More information、Snooze shortcut は確認 form を開くだけで、terminal action を直接実行しない。
+Keyboard は Arrow/Home/End で row を移動し、Enter で detail を開く。A（起票）、E（既存に追加）、
+I（追加情報を依頼）、X（見送り）の shortcut は確認 form を開くだけで、terminal action を直接実行しない。
 Input、textarea、select、contenteditable、IME composition 中は shortcut を処理しない。操作後は
 focus を queue row へ戻し、success/conflict は `aria-live` で通知する。
 

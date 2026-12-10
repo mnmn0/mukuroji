@@ -7,6 +7,7 @@ import { handler as agentAnalyticsExportHandler } from './agent-analytics-export
 import { handler as agentRunTriageHandler } from './agent-run-triage-handler'
 import { handler as analyticsScheduleHandler } from './analytics-schedule-handler'
 import { handler as automationScheduleHandler } from './automation-schedule-handler'
+import { handler as calendarTimeOffRefreshHandler } from './calendar-time-off-refresh-handler'
 import { handler as cycleScheduleHandler } from './cycle-schedule-handler'
 import { handler as emailFeedbackHandler } from './email-feedback-handler'
 import { handler as emailNotificationHandler } from './email-notifications-handler'
@@ -47,6 +48,13 @@ export const scheduledJobs: readonly ScheduledJob[] = Object.freeze([
     everyMinutes: 360,
     attempts: 2,
     run: () => japanesePublicHolidaySyncHandler(),
+  },
+  // Reads members' calendars as time off (ADR 0135); a failed read keeps the earlier events.
+  {
+    name: 'calendar-time-off-refresh',
+    everyMinutes: 180,
+    attempts: 1,
+    run: () => calendarTimeOffRefreshHandler(),
   },
   // Writes run state and Work Item values to the analytics store once a day, at UTC midnight
   // (ADR 0118). A missed day is covered by the next one, which reads the same 30 days of runs.
