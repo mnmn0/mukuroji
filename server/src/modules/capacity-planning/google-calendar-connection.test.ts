@@ -60,6 +60,16 @@ function createFixture(overrides: Partial<GoogleCalendarApi> = {}, options: { co
   return { api, calls, repository, reader, service, timeOff }
 }
 
+/**
+ * Reads the generation of the member's connected account, as a read of it would carry.
+ *
+ * @param repository - Connection store.
+ * @returns The generation, or `undefined` when nothing is connected.
+ */
+async function generationOf(repository: InMemoryGoogleCalendarCredentialRepository): Promise<number | undefined> {
+  return (await repository.get('workspace-1', 'member-1')).credential?.generation
+}
+
 /** Starts a connection and returns the state Google would send back. */
 async function begin(service: GoogleCalendarConnectionService): Promise<string> {
   const { authorizationUrl } = await service.begin('workspace-1', 'member-1')
@@ -154,6 +164,7 @@ describe('GoogleCalendarConnectionService', () => {
       status: 'connected',
       entries: [{ id: 'old', source: 'google-calendar', title: '休暇', detectedBy: 'keyword', span: { kind: 'all-day', fromDate: '2026-08-03', toDate: '2026-08-03' } }],
       startedAt: '2026-07-31T23:00:00.000Z',
+      generation: await generationOf(repository),
     })
 
     await service.complete('workspace-1', 'member-1', { state: await begin(service), code: 'code-2' }, Date.now() + 1_000)
@@ -166,13 +177,13 @@ describe('GoogleCalendarConnectionService', () => {
     const fixture = createFixture()
     const entry = (id: string) => ({ id, source: 'google-calendar' as const, title: '休暇', detectedBy: 'keyword' as const, span: { kind: 'all-day' as const, fromDate: '2026-08-04', toDate: '2026-08-04' } })
     await fixture.service.complete('workspace-1', 'member-1', { state: await begin(fixture.service), code: 'code-1' }, Date.now() + 1_000)
-    await fixture.timeOff.replaceSource('workspace-1', 'member-1', 'google-calendar', { status: 'connected', entries: [entry('old')], startedAt: '2026-07-31T23:00:00.000Z' })
+    await fixture.timeOff.replaceSource('workspace-1', 'member-1', 'google-calendar', { status: 'connected', entries: [entry('old')], startedAt: '2026-07-31T23:00:00.000Z', generation: await generationOf(fixture.repository) })
     const save = fixture.repository.save.bind(fixture.repository)
     spyOn(fixture.repository, 'save').mockImplementation(async (record, expectedRevision) => {
       await save(record, expectedRevision)
       // The replacement is saved, but its answer is slow: a scheduled read of the new account finishes.
       if (record.credential && expectedRevision > 1) {
-        await fixture.timeOff.replaceSource('workspace-1', 'member-1', 'google-calendar', { status: 'connected', entries: [entry('new')], startedAt: '2026-08-01T00:00:30.000Z' })
+        await fixture.timeOff.replaceSource('workspace-1', 'member-1', 'google-calendar', { status: 'connected', entries: [entry('new')], startedAt: '2026-08-01T00:00:30.000Z', generation: record.credential.generation })
       }
     })
 
@@ -182,7 +193,7 @@ describe('GoogleCalendarConnectionService', () => {
   })
 
   test('leaves the current account\'s events alone when a superseded replacement finishes late', async () => {
-    const holder: { service?: GoogleCalendarConnectionService, timeOff?: MemberTimeOffService } = {}
+    const holder: { service?: GoogleCalendarConnectionService, timeOff?: MemberTimeOffService, repository?: InMemoryGoogleCalendarCredentialRepository } = {}
     let exchanges = 0
     const fixture = createFixture({
       exchangeCode: async () => {
@@ -194,6 +205,7 @@ describe('GoogleCalendarConnectionService', () => {
             status: 'connected',
             entries: [{ id: 'current', source: 'google-calendar', title: '休暇', detectedBy: 'keyword', span: { kind: 'all-day', fromDate: '2026-08-04', toDate: '2026-08-04' } }],
             startedAt: new Date(Date.now() + 60_000).toISOString(),
+            generation: holder.repository ? await generationOf(holder.repository) : undefined,
           })
         }
         return { refreshToken: `refresh-${exchanges}`, accessToken: 'access' }
@@ -201,6 +213,7 @@ describe('GoogleCalendarConnectionService', () => {
     })
     holder.service = fixture.service
     holder.timeOff = fixture.timeOff
+    holder.repository = fixture.repository
     await fixture.service.complete('workspace-1', 'member-1', { state: await begin(fixture.service), code: 'code-1' }, Date.now() + 1_000)
     const earlierState = await begin(fixture.service)
 
@@ -251,9 +264,9 @@ describe('GoogleCalendarConnectionService', () => {
   test('does not revoke the removed token when the member connects again while the disconnect finishes', async () => {
     const fixture = createFixture()
     await fixture.service.complete('workspace-1', 'member-1', { state: await begin(fixture.service), code: 'code-1' }, Date.now() + 1_000)
-    const forget = fixture.timeOff.forgetSource.bind(fixture.timeOff)
+    const forget = fixture.timeOff.forgetGeneration.bind(fixture.timeOff)
     let reconnected = false
-    spyOn(fixture.timeOff, 'forgetSource').mockImplementation(async (...args) => {
+    spyOn(fixture.timeOff, 'forgetGeneration').mockImplementation(async (...args) => {
       await forget(...args)
       if (reconnected) return
       reconnected = true
@@ -271,7 +284,7 @@ describe('GoogleCalendarConnectionService', () => {
     const fixture = createFixture()
     const entry = (id: string) => ({ id, source: 'google-calendar' as const, title: '休暇', detectedBy: 'keyword' as const, span: { kind: 'all-day' as const, fromDate: '2026-08-04', toDate: '2026-08-04' } })
     await fixture.service.complete('workspace-1', 'member-1', { state: await begin(fixture.service), code: 'code-1' }, Date.now() + 1_000)
-    await fixture.timeOff.replaceSource('workspace-1', 'member-1', 'google-calendar', { status: 'connected', entries: [entry('old')], startedAt: '2026-07-31T23:00:00.000Z' })
+    await fixture.timeOff.replaceSource('workspace-1', 'member-1', 'google-calendar', { status: 'connected', entries: [entry('old')], startedAt: '2026-07-31T23:00:00.000Z', generation: await generationOf(fixture.repository) })
     const save = fixture.repository.save.bind(fixture.repository)
     let raced = false
     spyOn(fixture.repository, 'save').mockImplementation(async (record, expectedRevision) => {
@@ -280,7 +293,7 @@ describe('GoogleCalendarConnectionService', () => {
       raced = true
       // The emptied record is saved, but its answer is slow: another tab connects and reads.
       await fixture.service.complete('workspace-1', 'member-1', { state: await begin(fixture.service), code: 'code-2' }, Date.now() + 1_000)
-      await fixture.timeOff.replaceSource('workspace-1', 'member-1', 'google-calendar', { status: 'connected', entries: [entry('new')], startedAt: '2026-08-01T00:00:30.000Z' })
+      await fixture.timeOff.replaceSource('workspace-1', 'member-1', 'google-calendar', { status: 'connected', entries: [entry('new')], startedAt: '2026-08-01T00:00:30.000Z', generation: await generationOf(fixture.repository) })
     })
 
     await fixture.service.disconnect('workspace-1', 'member-1', Date.now() + 1_000)
@@ -292,6 +305,7 @@ describe('GoogleCalendarConnectionService', () => {
     const fixture = createFixture()
     const entry = { id: 'old', source: 'google-calendar' as const, title: '休暇', detectedBy: 'keyword' as const, span: { kind: 'all-day' as const, fromDate: '2026-08-04', toDate: '2026-08-04' } }
     await fixture.service.complete('workspace-1', 'member-1', { state: await begin(fixture.service), code: 'code-1' }, Date.now() + 1_000)
+    const removedGeneration = await generationOf(fixture.repository)
     const save = fixture.repository.save.bind(fixture.repository)
     let raced = false
     spyOn(fixture.repository, 'save').mockImplementation(async (record, expectedRevision) => {
@@ -304,9 +318,55 @@ describe('GoogleCalendarConnectionService', () => {
 
     await fixture.service.disconnect('workspace-1', 'member-1', Date.now() + 1_000)
     // A read with the removed token, started after the disconnect began, finishes late.
-    await fixture.timeOff.replaceSource('workspace-1', 'member-1', 'google-calendar', { status: 'connected', entries: [entry], startedAt: '2026-08-01T00:00:10.000Z' })
+    await fixture.timeOff.replaceSource('workspace-1', 'member-1', 'google-calendar', { status: 'connected', entries: [entry], startedAt: '2026-08-01T00:00:10.000Z', generation: removedGeneration })
 
     expect((await fixture.timeOff.getMine('workspace-1', 'member-1')).entries).toEqual([])
+  })
+
+  test('drops a read of the replaced account that passed its last check just before the replacement was saved', async () => {
+    const fixture = createFixture()
+    const entry = (id: string) => ({ id, source: 'google-calendar' as const, title: '休暇', detectedBy: 'keyword' as const, span: { kind: 'all-day' as const, fromDate: '2026-08-04', toDate: '2026-08-04' } })
+    await fixture.service.complete('workspace-1', 'member-1', { state: await begin(fixture.service), code: 'code-1' }, Date.now() + 1_000)
+    const oldGeneration = await generationOf(fixture.repository)
+
+    await fixture.service.complete('workspace-1', 'member-1', { state: await begin(fixture.service), code: 'code-2' }, Date.now() + 1_000)
+    // The old account's read started after the new account's connection time and is stored only now.
+    await fixture.timeOff.replaceSource('workspace-1', 'member-1', 'google-calendar', { status: 'connected', entries: [entry('old')], startedAt: '2026-08-01T00:00:30.000Z', generation: oldGeneration })
+    expect((await fixture.timeOff.getMine('workspace-1', 'member-1')).entries).toEqual([])
+
+    // A read of the new account is stored, and an old account's read after it is still dropped.
+    await fixture.timeOff.replaceSource('workspace-1', 'member-1', 'google-calendar', { status: 'connected', entries: [entry('new')], startedAt: '2026-08-01T00:00:20.000Z', generation: await generationOf(fixture.repository) })
+    await fixture.timeOff.replaceSource('workspace-1', 'member-1', 'google-calendar', { status: 'connected', entries: [entry('old')], startedAt: '2026-08-01T00:00:40.000Z', generation: oldGeneration })
+    expect((await fixture.timeOff.getMine('workspace-1', 'member-1')).entries.map((item) => item.id)).toEqual(['new'])
+  })
+
+  test('still connects when the old account\'s events cannot be dropped, and the new account\'s first read drops them', async () => {
+    const fixture = createFixture()
+    const warn = spyOn(console, 'warn').mockImplementation(() => {})
+    const entry = (id: string) => ({ id, source: 'google-calendar' as const, title: '休暇', detectedBy: 'keyword' as const, span: { kind: 'all-day' as const, fromDate: '2026-08-04', toDate: '2026-08-04' } })
+    await fixture.service.complete('workspace-1', 'member-1', { state: await begin(fixture.service), code: 'code-1' }, Date.now() + 1_000)
+    await fixture.timeOff.replaceSource('workspace-1', 'member-1', 'google-calendar', { status: 'connected', entries: [entry('old')], startedAt: '2026-07-31T23:00:00.000Z', generation: await generationOf(fixture.repository) })
+    const forget = spyOn(fixture.timeOff, 'forgetGeneration').mockRejectedValue(new Error('unavailable'))
+
+    expect(await fixture.service.complete('workspace-1', 'member-1', { state: await begin(fixture.service), code: 'code-2' }, Date.now() + 1_000)).toEqual({ connected: true })
+    forget.mockRestore()
+    warn.mockRestore()
+    // Even a failed first read of the new account does not keep the old account's events.
+    await fixture.timeOff.replaceSource('workspace-1', 'member-1', 'google-calendar', { status: 'failed', entries: [], startedAt: '2026-08-01T00:00:30.000Z', generation: await generationOf(fixture.repository) })
+
+    const mine = await fixture.timeOff.getMine('workspace-1', 'member-1')
+    expect(mine.entries).toEqual([])
+    expect(mine.connections[1]).toMatchObject({ source: 'google-calendar', status: 'failed' })
+  })
+
+  test('keeps no token of a member who lost access while Google answered', async () => {
+    const fixture = createFixture()
+
+    await expect(fixture.service.complete('workspace-1', 'member-1', { state: await begin(fixture.service), code: 'code-1' }, Date.now() + 1_000, { mayConnect: async () => false }))
+      .rejects.toMatchObject({ status: 403, code: 'GoogleCalendarConnectionForbidden' })
+
+    expect((await fixture.repository.get('workspace-1', 'member-1')).credential).toBeUndefined()
+    expect(fixture.calls).toContain('revoke:refresh-1')
   })
 })
 
@@ -325,6 +385,7 @@ describe('GoogleCalendarTimeOffReader', () => {
 
     expect(await reader.read('workspace-1', member, window)).toEqual({
       status: 'connected',
+      generation: 3,
       accountName: 'one@gmail.com',
       entries: [{
         id: calendarTimeOffEntryId('google-calendar', 'g1'), source: 'google-calendar', title: '休暇', detectedBy: 'keyword',
@@ -358,11 +419,11 @@ describe('GoogleCalendarTimeOffReader', () => {
   test('maps a revoked grant to needs-reauth and a failing page to failed', async () => {
     const revoked = createFixture({ refreshAccessToken: async () => { throw new GoogleCalendarApiError('needs-reauth', 'invalid_grant') } })
     await revoked.service.complete('workspace-1', 'member-1', { state: await begin(revoked.service), code: 'code-1' }, Date.now() + 1_000)
-    expect(await revoked.reader.read('workspace-1', member, window)).toEqual({ status: 'needs-reauth', accountName: 'one@gmail.com', entries: [] })
+    expect(await revoked.reader.read('workspace-1', member, window)).toEqual({ status: 'needs-reauth', accountName: 'one@gmail.com', entries: [], generation: 3 })
 
     const failing = createFixture({ listEvents: async () => { throw new GoogleCalendarApiError('failed', '500') } })
     await failing.service.complete('workspace-1', 'member-1', { state: await begin(failing.service), code: 'code-1' }, Date.now() + 1_000)
-    expect(await failing.reader.read('workspace-1', member, window)).toEqual({ status: 'failed', accountName: 'one@gmail.com', entries: [] })
+    expect(await failing.reader.read('workspace-1', member, window)).toEqual({ status: 'failed', accountName: 'one@gmail.com', entries: [], generation: 3 })
   })
 
   test('asks the member to reconnect when the OAuth client no longer serves the Workspace', async () => {
@@ -375,6 +436,6 @@ describe('GoogleCalendarTimeOffReader', () => {
       api: connected.api,
     })
 
-    expect(await moved.read('workspace-1', member, window)).toEqual({ status: 'needs-reauth', accountName: 'one@gmail.com', entries: [] })
+    expect(await moved.read('workspace-1', member, window)).toEqual({ status: 'needs-reauth', accountName: 'one@gmail.com', entries: [], generation: 3 })
   })
 })

@@ -14,7 +14,7 @@ function createRepository(answer: (input: Record<string, unknown>, index: number
   return { inputs, repository: new DynamoDbGoogleCalendarCredentialRepository('capacity', documentClient) }
 }
 
-const credential = { refreshToken: 'kms-v1.a.b.c.d', accountName: 'one@gmail.com', connectedAt: '2026-08-01T00:00:00.000Z' }
+const credential = { refreshToken: 'kms-v1.a.b.c.d', accountName: 'one@gmail.com', connectedAt: '2026-08-01T00:00:00.000Z', generation: 1 }
 
 describe('DynamoDbGoogleCalendarCredentialRepository', () => {
   test('keeps one item per member apart from the time-off records and fences writes by revision', async () => {
@@ -37,13 +37,17 @@ describe('DynamoDbGoogleCalendarCredentialRepository', () => {
       {},
       { Item: { workspaceId: 'workspace-1', memberId: 'member-1', credential: { ...credential, refreshToken: 1 }, revision: 2 } },
       { Item: { workspaceId: 'workspace-1', memberId: 'member-1', pending: { stateDigest: 'short', codeVerifier: 'x', expiresAt: '2026-08-01T00:00:00.000Z' }, revision: 2 } },
+      // An account cannot have been saved at a revision newer than its record.
+      { Item: { workspaceId: 'workspace-1', memberId: 'member-1', credential: { ...credential, generation: 3 }, revision: 2 } },
+      { Item: { workspaceId: 'workspace-1', memberId: 'member-1', credential: { ...credential, generation: undefined }, revision: 2 } },
     ]
     const { inputs, repository } = createRepository((_input, index) => items[index])
 
     expect(await repository.get('workspace-1', 'member-1')).toEqual({ workspaceId: 'workspace-1', memberId: 'member-1', credential, revision: 2 })
     expect(await repository.get('workspace-1', 'member-1')).toEqual({ workspaceId: 'workspace-1', memberId: 'member-1', revision: 0 })
-    await expect(repository.get('workspace-1', 'member-1')).rejects.toMatchObject({ code: 'GoogleCalendarConnectionCorrupt' })
-    await expect(repository.get('workspace-1', 'member-1')).rejects.toMatchObject({ code: 'GoogleCalendarConnectionCorrupt' })
+    for (let index = 0; index < 4; index += 1) {
+      await expect(repository.get('workspace-1', 'member-1')).rejects.toMatchObject({ code: 'GoogleCalendarConnectionCorrupt' })
+    }
     expect(inputs[0]).toMatchObject({ ConsistentRead: true })
   })
 })

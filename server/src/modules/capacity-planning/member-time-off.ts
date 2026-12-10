@@ -36,6 +36,11 @@ export type StoredCalendarConnection = {
   readStartedAt?: string
   /** Account the events were read from. */
   accountName?: string
+  /**
+   * Generation of the connection the read used, for calendars connected per member (Google
+   * Calendar); a read of an older generation cannot replace it.
+   */
+  generation?: number
 }
 
 /** An event read as time off, as stored; exclusion is kept apart so a new read keeps it. */
@@ -58,6 +63,11 @@ export type MemberTimeOffRecord = {
    * so a read in flight at a disconnect cannot store the calendar again.
    */
   forgottenAt?: Partial<Record<CalendarTimeOffSource, string>>
+  /**
+   * Highest connection generation forgotten for each calendar connected per member. A read of that
+   * generation or an older one is dropped, however its timing falls against the disconnect.
+   */
+  forgottenGeneration?: Partial<Record<CalendarTimeOffSource, number>>
   /** Optimistic concurrency revision; zero means never saved. */
   revision: number
   /** Last update timestamp. */
@@ -87,6 +97,12 @@ export type CalendarTimeOffReadResult = {
    * slow scheduled read cannot overwrite a newer on-demand read of the same calendar.
    */
   startedAt?: string
+  /**
+   * Generation of the connection the read used, for calendars connected per member (Google
+   * Calendar). A read of a forgotten generation, or of one older than the stored read's, is dropped;
+   * a read of a newer generation replaces what an older one stored even when it fails.
+   */
+  generation?: number
 }
 
 /**
@@ -188,13 +204,17 @@ export class MemberTimeOffService implements MemberTimeOffReader {
     for (let attempt = 1; ; attempt += 1) {
       const record = await this.repository.get(workspaceId, memberId)
       const timestamp = this.now().toISOString()
-      const previous = record.connections.find((connection) => connection.source === source)
+      const stored = record.connections.find((connection) => connection.source === source)
+      if (isStaleGeneration(result.generation, stored?.generation, record.forgottenGeneration?.[source])) return record
+      // A read of a newer connection does not build on what an older connection stored: it neither
+      // keeps the older account's events nor waits behind the older connection's read times.
+      const previous = result.generation !== undefined && stored?.generation !== result.generation ? undefined : stored
       if (result.startedAt && previous?.readStartedAt && previous.readStartedAt > result.startedAt) return record
       const forgottenAt = record.forgottenAt?.[source]
       if (forgottenAt && (!result.startedAt || result.startedAt < forgottenAt)) return record
-      const kept = record.entries.filter((entry) => entry.source !== source).length
+      const others = record.entries.filter((entry) => entry.source !== source)
       // A read that would not fit is refused as a failed read, so no stored absence is dropped.
-      const entries = read && kept + read.length <= MAX_ENTRIES ? read : undefined
+      const entries = read && others.length + read.length <= MAX_ENTRIES ? read : undefined
       const status = read && !entries ? 'failed' : result.status
       const connection: StoredCalendarConnection = {
         source,
@@ -202,10 +222,11 @@ export class MemberTimeOffService implements MemberTimeOffReader {
         ...(entries ? { readAt: timestamp } : previous?.readAt ? { readAt: previous.readAt } : {}),
         ...((result.accountName ?? previous?.accountName) ? { accountName: result.accountName ?? previous?.accountName } : {}),
         ...((result.startedAt ?? previous?.readStartedAt) ? { readStartedAt: result.startedAt ?? previous?.readStartedAt } : {}),
+        ...(result.generation !== undefined ? { generation: result.generation } : {}),
       }
       const nextEntries = entries
-        ? [...record.entries.filter((entry) => entry.source !== source), ...entries]
-        : record.entries
+        ? [...others, ...entries]
+        : previous === stored ? record.entries : others
       const ids = new Set(nextEntries.map((entry) => entry.id))
       const next: MemberTimeOffRecord = {
         ...record,
@@ -264,6 +285,49 @@ export class MemberTimeOffService implements MemberTimeOffReader {
         excludedIds: record.excludedIds.filter((id) => ids.has(id)),
         connections: record.connections.filter((connection) => connection.source !== source),
         forgottenAt: { ...record.forgottenAt, ...(fenced ? {} : { [source]: forgottenAt }) },
+        revision: record.revision + 1,
+        updatedAt: this.now().toISOString(),
+      }
+      try {
+        await this.repository.save(next, record.revision)
+        return
+      } catch (error) {
+        if (!(error instanceof CapacityPlanningError && error.status === 409) || attempt >= MAX_WRITE_ATTEMPTS) throw error
+      }
+    }
+  }
+
+  /**
+   * Forgets the reads of one calendar's older connections, such as after the member disconnects it
+   * or connects another account, and fences those connections so that a read of theirs still in
+   * flight is dropped whenever it finishes. A read of a newer connection is kept.
+   *
+   * @param workspaceId - Workspace identifier.
+   * @param memberId - Member whose calendar is forgotten.
+   * @param source - Calendar connected per member, such as Google Calendar.
+   * @param generationThrough - Newest connection generation to forget; every older one is forgotten too.
+   */
+  async forgetGeneration(
+    workspaceId: string,
+    memberId: string,
+    source: CalendarTimeOffSource,
+    generationThrough: number,
+  ): Promise<void> {
+    for (let attempt = 1; ; attempt += 1) {
+      const record = await this.repository.get(workspaceId, memberId)
+      const stored = record.connections.find((connection) => connection.source === source)
+      const keepStored = stored?.generation !== undefined && stored.generation > generationThrough
+      const hasStored = stored !== undefined || record.entries.some((entry) => entry.source === source)
+      const fenced = (record.forgottenGeneration?.[source] ?? -1) >= generationThrough
+      if (fenced && (keepStored || !hasStored)) return
+      const entries = keepStored ? record.entries : record.entries.filter((entry) => entry.source !== source)
+      const ids = new Set(entries.map((entry) => entry.id))
+      const next: MemberTimeOffRecord = {
+        ...record,
+        entries,
+        excludedIds: record.excludedIds.filter((id) => ids.has(id)),
+        connections: keepStored ? record.connections : record.connections.filter((connection) => connection.source !== source),
+        forgottenGeneration: { ...record.forgottenGeneration, ...(fenced ? {} : { [source]: generationThrough }) },
         revision: record.revision + 1,
         updatedAt: this.now().toISOString(),
       }
@@ -522,6 +586,20 @@ function revisionConflict(): CapacityPlanningError {
 }
 
 /**
+ * Decides whether a read belongs to a connection that was forgotten or replaced.
+ *
+ * @param generation - Generation of the connection the read used, if the calendar has generations.
+ * @param storedGeneration - Generation of the read stored now, if any.
+ * @param forgottenGeneration - Newest generation forgotten, if any.
+ * @returns Whether the read must be dropped.
+ */
+function isStaleGeneration(generation: number | undefined, storedGeneration: number | undefined, forgottenGeneration: number | undefined): boolean {
+  if (generation === undefined) return false
+  return (forgottenGeneration !== undefined && generation <= forgottenGeneration) ||
+    (storedGeneration !== undefined && generation < storedGeneration)
+}
+
+/**
  * Reads a stored item, refusing it when any part is malformed so that no absence is dropped silently.
  *
  * @param item - DynamoDB item.
@@ -531,9 +609,10 @@ function revisionConflict(): CapacityPlanningError {
  * @throws CapacityPlanningError 500 `CalendarTimeOffCorrupt` when any field is malformed.
  */
 function readRecord(item: Record<string, unknown>, workspaceId: string, memberId: string): MemberTimeOffRecord {
-  const { revision, entries, connections, excludedIds, forgottenAt, updatedAt } = item
+  const { revision, entries, connections, excludedIds, forgottenAt, forgottenGeneration, updatedAt } = item
   if (
     (forgottenAt !== undefined && !isForgottenAt(forgottenAt)) ||
+    (forgottenGeneration !== undefined && !isForgottenGeneration(forgottenGeneration)) ||
     typeof revision !== 'number' || !Number.isSafeInteger(revision) || revision < 1 ||
     !Array.isArray(entries) || !entries.every(isStoredEntry) ||
     !Array.isArray(connections) || !connections.every(isStoredConnection) ||
@@ -549,6 +628,7 @@ function readRecord(item: Record<string, unknown>, workspaceId: string, memberId
     excludedIds,
     connections,
     ...(forgottenAt === undefined ? {} : { forgottenAt }),
+    ...(forgottenGeneration === undefined ? {} : { forgottenGeneration }),
     revision,
     ...(typeof updatedAt === 'string' ? { updatedAt } : {}),
   }
@@ -570,13 +650,53 @@ function isStoredConnection(value: unknown): value is StoredCalendarConnection {
     isCalendarTimeOffSource(value.source) &&
     (value.status === 'connected' || value.status === 'needs-reauth' || value.status === 'failed') &&
     (value.readAt === undefined || typeof value.readAt === 'string') &&
-    (value.readStartedAt === undefined || typeof value.readStartedAt === 'string') &&
-    (value.accountName === undefined || typeof value.accountName === 'string')
+    (value.readStartedAt === undefined || isUtcInstant(value.readStartedAt)) &&
+    (value.accountName === undefined || typeof value.accountName === 'string') &&
+    (value.generation === undefined || isGeneration(value.generation))
 }
 
-/** Checks the stored forget times: ISO 8601 strings keyed by calendar. */
+/**
+ * Checks the stored forget times: canonical UTC instants keyed by calendar. They are compared as
+ * strings, so any other form would make every read look older and drop it silently.
+ *
+ * @param value - Stored value.
+ * @returns Whether it is valid.
+ */
 function isForgottenAt(value: unknown): value is Partial<Record<CalendarTimeOffSource, string>> {
-  return isRecord(value) && Object.entries(value).every(([source, at]) => isCalendarTimeOffSource(source) && typeof at === 'string')
+  return isRecord(value) && Object.entries(value).every(([source, at]) => isCalendarTimeOffSource(source) && isUtcInstant(at))
+}
+
+/**
+ * Checks the stored forgotten generations keyed by calendar.
+ *
+ * @param value - Stored value.
+ * @returns Whether it is valid.
+ */
+function isForgottenGeneration(value: unknown): value is Partial<Record<CalendarTimeOffSource, number>> {
+  return isRecord(value) && Object.entries(value).every(([source, generation]) => isCalendarTimeOffSource(source) && isGeneration(generation))
+}
+
+/**
+ * Checks a connection generation: a non-negative safe integer.
+ *
+ * @param value - Stored value.
+ * @returns Whether it is valid.
+ */
+function isGeneration(value: unknown): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0
+}
+
+/**
+ * Checks an instant in the form `Date.prototype.toISOString` writes, the only form whose string
+ * order is time order.
+ *
+ * @param value - Stored value.
+ * @returns Whether it is valid.
+ */
+function isUtcInstant(value: unknown): value is string {
+  if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/u.test(value)) return false
+  const time = Date.parse(value)
+  return Number.isFinite(time) && new Date(time).toISOString() === value
 }
 
 /** Checks for a plain object. */

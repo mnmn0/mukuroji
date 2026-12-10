@@ -30,8 +30,11 @@ export class DynamoDbGoogleCalendarCredentialRepository implements GoogleCalenda
   }
 
   /**
-   * Reads one member's record, or an empty record.
+   * Reads one member's record with a strongly consistent read.
    *
+   * @param workspaceId - Owning Workspace.
+   * @param memberId - Workspace member.
+   * @returns The stored record, or an empty record at revision zero when none is stored.
    * @throws CapacityPlanningError 500 when the stored item is malformed.
    */
   async get(workspaceId: string, memberId: string): Promise<GoogleCalendarCredentialRecord> {
@@ -43,7 +46,15 @@ export class DynamoDbGoogleCalendarCredentialRepository implements GoogleCalenda
     return response.Item ? readRecord(response.Item, workspaceId, memberId) : { workspaceId, memberId, revision: 0 }
   }
 
-  /** Saves a record with a revision condition. */
+  /**
+   * Saves a record when the stored one is still at `expectedRevision`.
+   *
+   * @param record - Next record; its `revision` is the revision stored with it, normally one more
+   *   than `expectedRevision`.
+   * @param expectedRevision - Revision of the stored record this write is based on; zero means no
+   *   record is stored yet.
+   * @throws CapacityPlanningError 409 when the stored revision differs.
+   */
   async save(record: GoogleCalendarCredentialRecord, expectedRevision: number): Promise<void> {
     try {
       await this.documentClient.send(new PutCommand({
@@ -78,7 +89,7 @@ function readRecord(item: Record<string, unknown>, workspaceId: string, memberId
     item.workspaceId !== workspaceId || item.memberId !== memberId ||
     typeof revision !== 'number' || !Number.isSafeInteger(revision) || revision < 1 ||
     (pending !== undefined && !isPending(pending)) ||
-    (credential !== undefined && !isCredential(credential))
+    (credential !== undefined && !isCredential(credential, revision))
   ) {
     throw new CapacityPlanningError(500, 'GoogleCalendarConnectionCorrupt', 'The stored Google Calendar connection is malformed.')
   }
@@ -91,7 +102,12 @@ function readRecord(item: Record<string, unknown>, workspaceId: string, memberId
   }
 }
 
-/** Checks a stored started connection. */
+/**
+ * Checks a stored started connection.
+ *
+ * @param value - Stored value.
+ * @returns Whether it holds a state digest, an encrypted verifier, and a valid expiry.
+ */
 function isPending(value: unknown): value is PendingGoogleCalendarConnection {
   return isRecord(value) &&
     typeof value.stateDigest === 'string' && /^[0-9a-f]{64}$/u.test(value.stateDigest) &&
@@ -99,12 +115,21 @@ function isPending(value: unknown): value is PendingGoogleCalendarConnection {
     typeof value.expiresAt === 'string' && Number.isFinite(Date.parse(value.expiresAt))
 }
 
-/** Checks a stored connected account. */
-function isCredential(value: unknown): value is GoogleCalendarCredential {
+/**
+ * Checks a stored connected account.
+ *
+ * @param value - Stored value.
+ * @param revision - Revision of the record; the account was saved at it or before.
+ * @returns Whether it holds an encrypted token, an account name, a valid connection time, and a
+ *   generation no newer than the record.
+ */
+function isCredential(value: unknown, revision: number): value is GoogleCalendarCredential {
   return isRecord(value) &&
     typeof value.refreshToken === 'string' && value.refreshToken !== '' &&
     typeof value.accountName === 'string' && value.accountName !== '' &&
-    typeof value.connectedAt === 'string' && Number.isFinite(Date.parse(value.connectedAt))
+    typeof value.connectedAt === 'string' && Number.isFinite(Date.parse(value.connectedAt)) &&
+    typeof value.generation === 'number' && Number.isSafeInteger(value.generation) &&
+    value.generation >= 1 && value.generation <= revision
 }
 
 /**

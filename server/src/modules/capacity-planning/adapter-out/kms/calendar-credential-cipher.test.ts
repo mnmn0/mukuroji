@@ -36,7 +36,9 @@ describe('calendar credential cipher', () => {
 
     expect(sealed).toStartWith('kms-v1.')
     expect(sealed).not.toContain('refresh-token')
-    expect(kms.contexts).toEqual([createCalendarCredentialEncryptionContext('workspace-1', 'member-1')])
+    // KMS logs the context in plain text, so it names the Workspace but never the member's address.
+    expect(kms.contexts).toEqual([createCalendarCredentialEncryptionContext('workspace-1')])
+    expect(JSON.stringify(kms.contexts)).not.toContain('member-1')
     expect(await cipher.decrypt(sealed, 'workspace-1', 'member-1')).toBe('refresh-token')
     await expect(cipher.decrypt(sealed, 'workspace-1', 'member-2')).rejects.toMatchObject({ code: 'CalendarCredentialUnavailable' })
     await expect(cipher.decrypt('local-v1.x', 'workspace-1', 'member-1')).rejects.toMatchObject({ code: 'CalendarCredentialUnavailable' })

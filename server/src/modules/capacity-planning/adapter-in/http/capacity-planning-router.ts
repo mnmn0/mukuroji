@@ -298,6 +298,8 @@ export function createCapacityPlanningRouter<Principal extends CapacityPlanningP
         principal.userKey,
         { state, ...(code === undefined ? {} : { code }) },
         Date.now() + GOOGLE_CONNECT_BUDGET_MS,
+        // Access can end while Google answers; the account is then not kept.
+        { mayConnect: async () => await dependencies.readMemberEmail(principal) !== undefined },
       )
       if (connected) {
         await dependencies.getCalendarTimeOffRefresher().refreshMember(

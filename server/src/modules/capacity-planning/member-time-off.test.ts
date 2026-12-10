@@ -214,4 +214,45 @@ describe('DynamoDbMemberTimeOffRepository', () => {
     await expect(new DynamoDbMemberTimeOffRepository('capacity', documentClient).get('workspace-1', 'member-1'))
       .rejects.toMatchObject({ status: 500, code: 'CalendarTimeOffCorrupt' })
   })
+
+  test('refuses stored fences that would silently drop every read', async () => {
+    const documentClient = DynamoDBDocumentClient.from(new DynamoDBClient({ region: 'ap-northeast-1' }))
+    const send = spyOn(documentClient, 'send')
+    const repository = new DynamoDbMemberTimeOffRepository('capacity', documentClient)
+    // Times are compared as strings, so only the form toISOString writes is accepted.
+    for (const fence of [
+      { forgottenAt: { 'google-calendar': 'zzz' } },
+      { forgottenAt: { 'google-calendar': '2026-08-01T00:00:00Z' } },
+      { forgottenGeneration: { 'google-calendar': -1 } },
+      { forgottenGeneration: { 'google-calendar': '3' } },
+      { connections: [{ source: 'google-calendar', status: 'connected', readStartedAt: 'later' }] },
+      { connections: [{ source: 'google-calendar', status: 'connected', generation: 1.5 }] },
+    ]) {
+      send.mockImplementation(async () => ({ Item: { revision: 1, entries: [], excludedIds: [], connections: [], ...fence } }))
+      await expect(repository.get('workspace-1', 'member-1')).rejects.toMatchObject({ status: 500, code: 'CalendarTimeOffCorrupt' })
+    }
+    send.mockImplementation(async () => ({
+      Item: { revision: 1, entries: [], excludedIds: [], connections: [], forgottenAt: { 'outlook-calendar': '2026-08-01T00:00:00.000Z' }, forgottenGeneration: { 'google-calendar': 3 } },
+    }))
+    expect(await repository.get('workspace-1', 'member-1')).toMatchObject({ forgottenAt: { 'outlook-calendar': '2026-08-01T00:00:00.000Z' }, forgottenGeneration: { 'google-calendar': 3 } })
+  })
+})
+
+describe('MemberTimeOffService.forgetGeneration', () => {
+  const entry = (id: string) => ({ id, source: 'google-calendar' as const, title: '休暇', detectedBy: 'keyword' as const, span: { kind: 'all-day' as const, fromDate: '2026-08-04', toDate: '2026-08-04' } })
+
+  test('drops the forgotten account\'s events and every later read of it, and keeps a newer account\'s', async () => {
+    const service = new MemberTimeOffService(new InMemoryMemberTimeOffRepository())
+    await service.replaceSource('workspace-1', 'member-1', 'google-calendar', { status: 'connected', entries: [entry('old')], startedAt: '2026-08-01T00:00:00.000Z', generation: 2 })
+
+    await service.forgetGeneration('workspace-1', 'member-1', 'google-calendar', 2)
+    expect((await service.getMine('workspace-1', 'member-1')).entries).toEqual([])
+    await service.replaceSource('workspace-1', 'member-1', 'google-calendar', { status: 'connected', entries: [entry('old')], startedAt: '2026-08-02T00:00:00.000Z', generation: 2 })
+    expect((await service.getMine('workspace-1', 'member-1')).entries).toEqual([])
+
+    await service.replaceSource('workspace-1', 'member-1', 'google-calendar', { status: 'connected', entries: [entry('new')], startedAt: '2026-08-01T00:00:00.000Z', generation: 4 })
+    // A fence for an older generation, arriving late, leaves the newer account alone.
+    await service.forgetGeneration('workspace-1', 'member-1', 'google-calendar', 3)
+    expect((await service.getMine('workspace-1', 'member-1')).entries.map((item) => item.id)).toEqual(['new'])
+  })
 })

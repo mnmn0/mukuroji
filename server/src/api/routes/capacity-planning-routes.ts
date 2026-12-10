@@ -39,6 +39,11 @@ const capacityPlanningDependencies = {
   get calendarTimeOffRefresher() {
     return requireAppDependencies().capacityPlanning.calendarTimeOffRefresher
   },
+  /**
+   * Gets the Google Calendar connection service of the current app dependencies.
+   *
+   * @returns The connection service.
+   */
   get googleCalendarConnection() {
     return requireAppDependencies().capacityPlanning.googleCalendarConnection
   },

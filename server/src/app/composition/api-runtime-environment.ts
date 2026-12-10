@@ -322,7 +322,7 @@ function allowsDiscreteApiRuntimeEnvironment(
  * @param value - Candidate endpoint URL.
  * @returns Whether the URL is an exact local emulator endpoint.
  */
-function isExplicitLocalHttpEndpoint(value: string | undefined): boolean {
+export function isExplicitLocalHttpEndpoint(value: string | undefined): boolean {
   if (typeof value !== 'string' || value.length === 0) return false
 
   let endpoint: URL
