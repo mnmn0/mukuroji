@@ -1,4 +1,9 @@
+import { MemoryRouter } from 'react-router'
 import type { Meta, StoryObj } from '@storybook/react-vite'
+import {
+  DEFAULT_WORK_ITEM_TYPE,
+  type WorkItemConfiguration,
+} from '@mukuroji/contracts'
 import type {
   AiAssistanceGeneration,
   CreateCustomerRequestFromTriageInput,
@@ -61,9 +66,11 @@ const meta = {
   parameters: { layout: 'fullscreen' },
   decorators: [
     (Story) => (
-      <main className="min-h-screen bg-[var(--workbench-page)]">
-        <Story />
-      </main>
+      <MemoryRouter>
+        <main className="min-h-screen bg-[var(--workbench-page)]">
+          <Story />
+        </main>
+      </MemoryRouter>
     ),
   ],
   args: {
@@ -356,4 +363,123 @@ function AiTriageWorkbenchStory(props: TriageWorkbenchProps) {
   }
 
   return <TriageWorkbench {...props} aiAssistanceController={controller} />
+}
+
+/** Team configuration with two active Work Item types, so a late routed type could swap the form. */
+const twoTypeWorkItemConfiguration = {
+  ...agentSettingsConfigurationFixture,
+  customFields: [
+    { id: 'customer-impact', name: 'Customer impact', type: 'text', sortOrder: 0, required: false },
+    {
+      id: 'release-note',
+      name: 'Release note',
+      type: 'text',
+      sortOrder: 1,
+      required: false,
+      projectIds: ['project-late'],
+    },
+  ],
+  workItemTypes: [
+    {
+      ...DEFAULT_WORK_ITEM_TYPE,
+      customFieldIds: ['customer-impact', 'release-note'],
+      defaultWorkflowId: agentSettingsConfigurationFixture.workflow.id,
+    },
+    {
+      ...DEFAULT_WORK_ITEM_TYPE,
+      customFieldIds: ['customer-impact', 'release-note'],
+      defaultWorkflowId: agentSettingsConfigurationFixture.workflow.id,
+      id: 'bug',
+      name: 'Bug',
+      sortOrder: 1,
+    },
+  ],
+} satisfies WorkItemConfiguration
+
+/**
+ * The form submission arrives after 起票 opened, and 起票 is chosen again; the type, the Project and
+ * the text the operator typed, including a Project-only field, stay put.
+ */
+export const RoutedTypeArrivesLate: Story = {
+  args: { workItemConfiguration: twoTypeWorkItemConfiguration },
+  render: (args) => <LateRoutedTypeStory {...args} />,
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement)
+    const createButton = canvas.getByRole('button', { name: /Create/ })
+    createButton.focus()
+    await userEvent.keyboard('a')
+    const typeSelect = canvas.getByRole('combobox', { name: 'Work Item Type' })
+    if (!(typeSelect instanceof HTMLSelectElement)) throw new Error('Missing type select.')
+    const openedType = typeSelect.value
+    const routedType = Array.from(typeSelect.options).find((option) => option.value !== openedType)?.value
+    if (!routedType) throw new Error('The fixture needs two Work Item types.')
+    const impact = canvas.getByRole('textbox', { name: /Customer impact/ })
+    await userEvent.type(impact, 'Typed before the form arrived')
+    await userEvent.selectOptions(canvas.getByRole('combobox', { name: 'Routed type (story control)' }), routedType)
+    await expect(typeSelect).toHaveValue(openedType)
+    await expect(canvas.getByRole('textbox', { name: /Customer impact/ })).toHaveValue('Typed before the form arrived')
+    const projectInput = canvas.getByRole('textbox', { name: 'Project ID' })
+    await userEvent.clear(projectInput)
+    await userEvent.type(projectInput, 'project-late')
+    await userEvent.type(canvas.getByRole('textbox', { name: /Release note/ }), 'Project-only note')
+    createButton.focus()
+    await userEvent.keyboard('a')
+    await expect(canvas.getByRole('combobox', { name: 'Work Item Type' })).toHaveValue(openedType)
+    await expect(canvas.getByRole('textbox', { name: 'Project ID' })).toHaveValue('project-late')
+    await expect(canvas.getByRole('textbox', { name: /Customer impact/ })).toHaveValue('Typed before the form arrived')
+    await expect(canvas.getByRole('textbox', { name: /Release note/ })).toHaveValue('Project-only note')
+  },
+}
+
+/** A field left blank stays blank when the form's mapped values arrive after 起票 opened. */
+export const LateFormValueLeftBlank: Story = {
+  args: { workItemConfiguration: twoTypeWorkItemConfiguration },
+  render: (args) => <LateRoutedTypeStory {...args} />,
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement)
+    const createButton = canvas.getByRole('button', { name: /Create/ })
+    createButton.focus()
+    await userEvent.keyboard('a')
+    await userEvent.selectOptions(canvas.getByRole('combobox', { name: 'Routed type (story control)' }), 'bug')
+    await expect(canvas.getByRole('textbox', { name: /Customer impact/ })).toHaveValue('')
+    onAction.mockClear()
+    await userEvent.click(canvas.getByRole('button', { name: 'Run' }))
+    await expect(onAction).toHaveBeenCalledWith(
+      expect.any(String),
+      expect.objectContaining({
+        customFieldValues: expect.objectContaining({ 'customer-impact': null }),
+      }),
+    )
+  },
+}
+
+/**
+ * Renders the workbench with a story control that delivers the form's routed type and mapped values late.
+ *
+ * @param props - Workbench props from the story args.
+ * @returns The workbench and the story control.
+ */
+function LateRoutedTypeStory(props: TriageWorkbenchProps) {
+  const [preferredWorkItemTypeId, setPreferredWorkItemTypeId] = useState<string>()
+  return (
+    <>
+      <label className="sr-only">
+        Routed type (story control)
+        <select
+          onChange={(event) => setPreferredWorkItemTypeId(event.target.value || undefined)}
+          value={preferredWorkItemTypeId ?? ''}
+        >
+          <option value="">none</option>
+          {twoTypeWorkItemConfiguration.workItemTypes?.map((type) => (
+            <option key={type.id} value={type.id}>{type.name}</option>
+          ))}
+        </select>
+      </label>
+      <TriageWorkbench
+        {...props}
+        initialAcceptCustomFieldValues={preferredWorkItemTypeId ? { 'customer-impact': 'From the form' } : undefined}
+        preferredWorkItemTypeId={preferredWorkItemTypeId}
+      />
+    </>
+  )
 }
