@@ -5308,13 +5308,16 @@ function toDocumentApprovalsReadError(error: unknown) {
  *
  * @param approval - Row read for the pointer, if any.
  * @param pointer - Pointer that named the row.
- * @returns Whether the row exists and approves the pointer's Document version.
+ * @returns Whether the row exists, names its Work Item, and approves the pointer's Document version.
  */
 function approvalRowMatchesPointer(
   approval: StoredApprovalItem | undefined,
   pointer: StoredDocumentApprovalIndexItem,
 ) {
   if (approval === undefined) return false
+  // A Document approval always belongs to a Work Item; without one its visibility cannot be
+  // decided, and reading it as hidden would let an older approval stand in for it.
+  if (!isNonBlankString(approval.issueId)) return false
   const subject = readDocumentApprovalSubject(approval)
   return subject?.documentId === pointer.documentId && subject.versionId === pointer.versionId
 }

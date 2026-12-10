@@ -762,6 +762,8 @@ describe('file proofing domain', () => {
       { ...approvalRow, createdAt: 'not-a-date' },
       { ...approvalRow, updatedAt: '2026-12-10' },
       { ...approvalRow, dueAt: 'tomorrow' },
+      { ...approvalRow, issueId: undefined },
+      { ...approvalRow, issueId: ' ' },
     ]) {
       documentClient.items.set(approvalKey, brokenRow)
       await expect(readNewest()).rejects.toMatchObject({ status: 503, code: 'InvalidApprovalState' })
