@@ -327,6 +327,8 @@ export class CalendarTimeOffRefresher {
    * whether the Workspace is still active, and a check that one member may still be read, made
    * before each provider read and before each store (see {@link refreshMember}).
    * @returns Summed counts of the reads, and how many members were left for a later run.
+   * @throws Error when where the run stopped among never-read members cannot be saved, after every
+   * read of the run is stored.
    */
   async refreshMembers(
     workspaceId: string,
@@ -346,7 +348,14 @@ export class CalendarTimeOffRefresher {
     // last one the previous run reached: a member who connected a calendar but whose first read was
     // never stored is reached in turn, with one write per run rather than one per member with no
     // calendar.
-    const cursor = await this.timeOff.getUnreadCursor(workspaceId)
+    let cursor: string | undefined
+    try {
+      cursor = await this.timeOff.getUnreadCursor(workspaceId)
+    } catch (error) {
+      // The run still reads every member it reaches, starting among the never-read members from
+      // the first, and saves where it stopped for the next run.
+      console.warn(JSON.stringify({ message: 'The place among never-read members could not be read.', error: describeError(error) }))
+    }
     const unread = startAfter(members.filter((member) => !readStarts.has(member.memberId)).sort(byId), cursor)
     const unreadIds = new Set(unread.map((member) => member.memberId))
     let lastUnread: string | undefined
@@ -368,14 +377,9 @@ export class CalendarTimeOffRefresher {
       total.failed += result.failed
       if (unreadIds.has(member.memberId)) lastUnread = member.memberId
     }
-    if (lastUnread !== undefined) {
-      try {
-        await this.timeOff.saveUnreadCursor(workspaceId, lastUnread)
-      } catch (error) {
-        // The next run then starts where this one did, as if it had stopped before them.
-        console.warn(JSON.stringify({ message: 'The place among never-read members could not be saved.', error: describeError(error) }))
-      }
-    }
+    // Every read of this run is stored by now. A place that cannot be saved fails the run, so a
+    // lasting failure, which would keep later never-read members waiting, is not hidden.
+    if (lastUnread !== undefined) await this.timeOff.saveUnreadCursor(workspaceId, lastUnread)
     return total
   }
 }

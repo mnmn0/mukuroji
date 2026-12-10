@@ -144,11 +144,12 @@ function readCancellationCodes(error: unknown): Array<string | undefined> {
  * @throws CapacityPlanningError 500 when a field is malformed.
  */
 function readRecord(item: Record<string, unknown>, workspaceId: string, memberId: string): GoogleCalendarCredentialRecord {
-  const { revision, pending, credential } = item
+  const { revision, pending, credential, disconnected } = item
   if (
     item.workspaceId !== workspaceId || item.memberId !== memberId ||
     typeof revision !== 'number' || !Number.isSafeInteger(revision) || revision < 1 ||
     (pending !== undefined && !isPending(pending)) ||
+    (disconnected !== undefined && disconnected !== true) ||
     (credential !== undefined && !isCredential(credential, revision))
   ) {
     throw new CapacityPlanningError(500, 'GoogleCalendarConnectionCorrupt', 'The stored Google Calendar connection is malformed.')
@@ -158,6 +159,7 @@ function readRecord(item: Record<string, unknown>, workspaceId: string, memberId
     memberId,
     ...(pending === undefined ? {} : { pending }),
     ...(credential === undefined ? {} : { credential }),
+    ...(disconnected === true ? { disconnected } : {}),
     revision,
   }
 }

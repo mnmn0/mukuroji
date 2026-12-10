@@ -1,4 +1,4 @@
-import { describe, expect, test } from 'bun:test'
+import { describe, expect, spyOn, test } from 'bun:test'
 import {
   calendarReadWindow,
   calendarTimeOffEntryId,
@@ -140,6 +140,36 @@ describe('CalendarTimeOffRefresher', () => {
     await new CalendarTimeOffRefresher([reader], service, { now }).refreshMembers('workspace-1', members, { deadline: clock + 1_500 })
 
     expect(read).toEqual(['a', 'b', 'c', 'b'])
+  })
+
+  test('reads from the first never-read member when the saved place cannot be read, and fails when it cannot be saved', async () => {
+    const repository = new InMemoryMemberTimeOffRepository()
+    const service = new MemberTimeOffService(repository)
+    const read: string[] = []
+    const reader: CalendarTimeOffSourceReader = {
+      source: 'google-calendar',
+      read: async (_workspaceId, member) => {
+        read.push(member.memberId)
+        return 'not-connected'
+      },
+    }
+    const members = [{ memberId: 'a', email: 'a@example.com' }, { memberId: 'b', email: 'b@example.com' }]
+    await repository.saveUnreadCursor('workspace-1', 'a')
+    spyOn(repository, 'getUnreadCursor').mockRejectedValue(new Error('unavailable'))
+    const warn = spyOn(console, 'warn').mockImplementation(() => undefined)
+
+    try {
+      expect(await new CalendarTimeOffRefresher([reader], service).refreshMembers('workspace-1', members)).toEqual({ read: 0, failed: 0, deferred: 0 })
+      expect(read).toEqual(['a', 'b'])
+
+      spyOn(repository, 'saveUnreadCursor').mockRejectedValue(new Error('cursor unavailable'))
+      read.length = 0
+      await expect(new CalendarTimeOffRefresher([reader], service).refreshMembers('workspace-1', members)).rejects.toThrow('cursor unavailable')
+      // Every member was still read before the run failed.
+      expect(read).toEqual(['a', 'b'])
+    } finally {
+      warn.mockRestore()
+    }
   })
 
   test('keeps reading connected members when many members have no calendar', async () => {

@@ -56,11 +56,11 @@ Team の管理者の「対応待ち」に出す。まだ一度もデプロイし
   secret が指す Workspace を読む。
 - 接続は Workspace の connector（Workspace 管理者が入れる installation）を使わず、メンバーごとの record
   `GOOGLE_CALENDAR#MEMBER#<memberId>` を capacity planning table に置く。開始した接続（state の SHA-256、暗号化した PKCE verifier、
-  10 分の期限）と、接続したアカウント（暗号化した refresh token、主カレンダーのアドレス）を持つ。state を本人の record と照合するので、
+  10 分の期限）と、接続したアカウント（暗号化した refresh token、主カレンダーの名前）を持つ。名前は events API の `summary` で、本人が変えられる題名なので、メールアドレスとは限らず、アカウントの識別には使わない。state を本人の record と照合するので、
   サインインした本人だけが 1 回だけ完了できる。Google からの戻り先は connector と同じく API の公開 callback で受け、完了はしないで
   fragment で Web に渡す（ADR 0014 と同じ理由）。
 - refresh token は Developer Platform の KMS key で envelope 暗号化し、encryption context を `capacity-planning` / `calendar-credential`
-  にして IAM で用途を分ける。scheduled-jobs Lambda には復号だけを許す。接続を外すと record を空にしてから、外した token を Google で取り消す（取り消しに失敗しても空のまま。Google の取り消しは許可全体に効くので、外したあとに別の接続が始まっていれば取り消さない）。record は消さずに revision を進めるので、
+  にして IAM で用途を分ける。scheduled-jobs Lambda には復号だけを許す。接続を外すと record を空にしてから、外した token を Google で取り消す（取り消しに失敗しても空のまま。Google の取り消しは許可全体に効くので、外したあとに別の接続が始まっていれば取り消さない。同じ Google アカウントを別のメンバーも接続していれば、その接続も切れる）。record は消さずに revision を進めるので、
   Google の応答を待っている完了は保存できず、ほかに同じ許可を使う接続がなければ受け取った token を取り消す。接続したアカウントには保存した
   revision を世代として持たせ、読み取りの結果にも使った世代を付ける。接続を外したときと別のアカウントに替えたときは、休暇の record に
   忘れた世代を残し、その世代までの読み取りの結果は、いつ終わっても捨てる（時刻で区切ると、切り替えの保存と最後の確認が前後したときに

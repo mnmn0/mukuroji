@@ -302,7 +302,7 @@ export function createCapacityPlanningRouter<Principal extends CapacityPlanningP
       }
       const code = readCallbackValue(body.code)
       const email = await requireMemberEmail(principal, dependencies)
-      const { connected, accountName } = await dependencies.getGoogleCalendarConnection().complete(
+      const { connected } = await dependencies.getGoogleCalendarConnection().complete(
         principal.directoryId,
         principal.userKey,
         { state, ...(code === undefined ? {} : { code }) },
@@ -312,9 +312,9 @@ export function createCapacityPlanningRouter<Principal extends CapacityPlanningP
         { activeMember: async () => await dependencies.readActiveMemberCondition(principal, Date.now() + ACTIVE_MEMBER_WRITE_MARGIN_MS) },
       )
       if (!connected) return context.json(await readMyCalendarTimeOff(principal, dependencies))
-      // The account is connected from here on, whether or not its first read is stored; a failed
-      // first read shows as a failed read of the connected account, which the next read retries.
-      let refreshed = true
+      // The account is connected from here on, whether or not its first read is stored; a first
+      // read that stored nothing shows as a failed read of the connected account, here and in every
+      // later read of the member's calendars, until a read is stored.
       try {
         await dependencies.getCalendarTimeOffRefresher().refreshMember(
           principal.directoryId,
@@ -327,11 +327,13 @@ export function createCapacityPlanningRouter<Principal extends CapacityPlanningP
           },
         )
       } catch (error) {
-        refreshed = false
-        console.warn(JSON.stringify({ message: 'The first read of a connected Google Calendar could not be stored.', error: error instanceof Error ? error.name : 'Unknown' }))
+        console.warn(JSON.stringify({
+          message: 'The first read of a connected Google Calendar could not be stored.',
+          ...readCorrelationId(context.req.header('X-Correlation-Id')),
+          error: error instanceof Error ? error.name : 'Unknown',
+        }))
       }
-      const mine = await readMyCalendarTimeOff(principal, dependencies)
-      return context.json(refreshed ? mine : markFirstReadFailed(mine, accountName))
+      return context.json(await readMyCalendarTimeOff(principal, dependencies))
     })
   })
 
@@ -596,29 +598,46 @@ async function readMyCalendarTimeOff<Principal extends CapacityPlanningPrincipal
   principal: Principal,
   dependencies: CapacityPlanningRouterDependencies<Principal>,
 ): Promise<MyCalendarTimeOff> {
+  const connection = dependencies.getGoogleCalendarConnection()
   const [mine, connectable] = await Promise.all([
     dependencies.getMemberTimeOff().getMine(principal.directoryId, principal.userKey),
-    dependencies.getGoogleCalendarConnection().isConnectable(principal.directoryId),
+    connection.isConnectable(principal.directoryId),
   ])
-  return markConnectable(mine, connectable)
+  // The account is read after the stored reads, so one disconnected meanwhile shows as not connected.
+  const google = mine.connections.find((entry) => entry.source === 'google-calendar')
+  const account = google?.status === 'not-connected'
+    ? await connection.readConnectedAccount(principal.directoryId, principal.userKey)
+    : undefined
+  return markConnectable(account ? markFirstReadFailed(mine, account.accountName) : mine, connectable)
 }
 
 /**
- * Shows a Google Calendar that was just connected, but whose first read could not be stored, as a
- * failed read of that account rather than as not connected.
+ * Shows a connected Google Calendar for which no read is stored, such as one whose first read
+ * failed, as a failed read of that account rather than as not connected.
  *
  * @param mine - The member's calendar time off.
- * @param accountName - Address of the account just connected.
+ * @param accountName - Calendar name of the account connected now.
  * @returns The same value with Google Calendar shown as failed when nothing was stored for it.
  */
-function markFirstReadFailed(mine: MyCalendarTimeOff, accountName: string | undefined): MyCalendarTimeOff {
+function markFirstReadFailed(mine: MyCalendarTimeOff, accountName: string): MyCalendarTimeOff {
   return {
     ...mine,
     connections: mine.connections.map((connection) =>
       connection.source === 'google-calendar' && connection.status === 'not-connected'
-        ? { ...connection, status: 'failed', ...(accountName === undefined ? {} : { accountName }) }
+        ? { ...connection, status: 'failed', accountName }
         : connection),
   }
+}
+
+/**
+ * Reads the correlation ID the common middleware put on the request, for a log line.
+ *
+ * @param header - Value of the `X-Correlation-Id` request header.
+ * @returns The correlation ID, or nothing when the header is empty.
+ */
+function readCorrelationId(header: string | undefined): { correlationId?: string } {
+  const correlationId = header?.trim()
+  return correlationId ? { correlationId } : {}
 }
 
 /**

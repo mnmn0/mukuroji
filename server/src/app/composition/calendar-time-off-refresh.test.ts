@@ -1,4 +1,4 @@
-import { describe, expect, test } from 'bun:test'
+import { describe, expect, spyOn, test } from 'bun:test'
 import { createCalendarTimeOffRefreshRun } from './calendar-time-off-refresh'
 
 const config = {
@@ -131,6 +131,35 @@ describe('createCalendarTimeOffRefreshRun', () => {
 
     const start = Date.parse('2026-08-02T00:00:00.000Z')
     expect(deadlines).toEqual([['workspace-1', start + 500], ['workspace-2', start + 1_001]])
+  })
+
+  test('reads the other Workspace when one cannot be refreshed, then fails the run', async () => {
+    const read: string[] = []
+    const google = { clientId: 'x.apps.googleusercontent.com', clientSecret: 'secret-value', redirectUri: 'https://example.com/cb', workspaceId: 'workspace-2' }
+    const warn = spyOn(console, 'warn').mockImplementation(() => undefined)
+    const run = createCalendarTimeOffRefreshRun({
+      outlookConfig: { read: async () => config },
+      googleConfig: { read: async () => google },
+      listMembers: async () => [{ memberKey: 'one', email: 'one@example.com', status: 'active' }],
+      refresher: {
+        refreshMembers: async (workspaceId) => {
+          read.push(workspaceId)
+          if (workspaceId === 'workspace-1') throw new Error('cursor unavailable')
+          return { read: 1, failed: 0, deferred: 0 }
+        },
+      },
+      isMemberActive: async () => true,
+      isWorkspaceActive: async () => true,
+      budgetMs: 1_000,
+      now: () => new Date(),
+    })
+
+    try {
+      await expect(run()).rejects.toThrow('Calendar time off of 1 Workspace(s) could not be refreshed.')
+    } finally {
+      warn.mockRestore()
+    }
+    expect(read).toEqual(['workspace-1', 'workspace-2'])
   })
 
   test('reads nothing until a calendar is registered', async () => {

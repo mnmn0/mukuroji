@@ -74,21 +74,30 @@ export function createCalendarTimeOffRefreshRun(ports: CalendarTimeOffRefreshRun
     const now = ports.now().getTime()
     const deadline = now + ports.budgetMs
     const result = { read: 0, failed: 0, deferred: 0 }
+    let failedWorkspaces = 0
     for (const [index, workspaceId] of workspaceIds.entries()) {
       if (!await ports.isWorkspaceActive(workspaceId)) continue
       const started = ports.now().getTime()
       // Whole milliseconds: the deadline becomes an AbortSignal timeout, which refuses fractions.
       const workspaceDeadline = started + Math.floor(Math.max(0, deadline - started) / (workspaceIds.length - index))
       const members = (await ports.listMembers(workspaceId)).filter((member) => isActiveAt(member, now))
-      const read = await ports.refresher.refreshMembers(
-        workspaceId,
-        members.map((member) => ({ memberId: member.memberKey, email: member.email })),
-        {
-          deadline: workspaceDeadline,
-          canContinue: async () => await ports.isWorkspaceActive(workspaceId),
-          memberMayRead: async (member) => await ports.isMemberActive(workspaceId, member.memberId),
-        },
-      )
+      let read: CalendarTimeOffRefreshResult & { deferred: number }
+      try {
+        read = await ports.refresher.refreshMembers(
+          workspaceId,
+          members.map((member) => ({ memberId: member.memberKey, email: member.email })),
+          {
+            deadline: workspaceDeadline,
+            canContinue: async () => await ports.isWorkspaceActive(workspaceId),
+            memberMayRead: async (member) => await ports.isMemberActive(workspaceId, member.memberId),
+          },
+        )
+      } catch (error) {
+        // Another Workspace's calendars are still read; the run fails after them.
+        failedWorkspaces += 1
+        console.warn(JSON.stringify({ message: 'Calendar time off of a Workspace could not be refreshed.', error: error instanceof Error ? error.name : 'Unknown' }))
+        continue
+      }
       result.read += read.read
       result.failed += read.failed
       result.deferred += read.deferred
@@ -106,6 +115,9 @@ export function createCalendarTimeOffRefreshRun(ports: CalendarTimeOffRefreshRun
     // stored, so it still reaches the DLQ alarm.
     if (unreadableConfigs > 0) {
       throw new Error(`${unreadableConfigs} calendar registration(s) could not be read.`)
+    }
+    if (failedWorkspaces > 0) {
+      throw new Error(`Calendar time off of ${failedWorkspaces} Workspace(s) could not be refreshed.`)
     }
     return { read: result.read, failed: result.failed }
   }

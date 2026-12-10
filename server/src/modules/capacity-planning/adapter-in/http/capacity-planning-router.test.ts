@@ -149,7 +149,7 @@ function createFixture(options: { allowManager?: boolean; canViewConfidential?: 
       code: error instanceof CapacityPlanningError ? error.code : 'mapped',
     }, 503),
   }
-  return { calls, repository, router: createCapacityPlanningRouter(dependencies), service, timeOff }
+  return { calls, googlePorts, repository, router: createCapacityPlanningRouter(dependencies), service, timeOff }
 }
 
 /** Creates one resource request through the service so routes can change it. */
@@ -494,16 +494,57 @@ describe('createCapacityPlanningRouter', () => {
     const headers = { Authorization: 'Bearer token' }
     const started = await router.request('/api/me/calendar-time-off/google/authorization', { method: 'POST', headers })
     const state = new URL((await started.json()).authorizationUrl).searchParams.get('state') ?? ''
-    spyOn(timeOff, 'replaceSource').mockRejectedValue(new Error('unavailable'))
+    const replace = spyOn(timeOff, 'replaceSource').mockRejectedValue(new Error('unavailable'))
+    const warn = spyOn(console, 'warn').mockImplementation(() => undefined)
 
-    const connected = await router.request('/api/me/calendar-time-off/google/connection', {
-      method: 'POST', headers, body: JSON.stringify({ state, code: 'code-1' }),
-    })
+    let connected: Response
+    try {
+      connected = await router.request('/api/me/calendar-time-off/google/connection', {
+        method: 'POST', headers: { ...headers, 'X-Correlation-Id': 'correlation-7' }, body: JSON.stringify({ state, code: 'code-1' }),
+      })
+      expect(warn.mock.calls.map((call) => String(call[0])).some((line) => line.includes('"correlationId":"correlation-7"'))).toBe(true)
+    } finally {
+      warn.mockRestore()
+    }
+    replace.mockRestore()
+    const failed = { source: 'google-calendar', mode: 'member', status: 'failed', accountName: 'member-1@gmail.com', connectable: true }
 
     expect(connected.status).toBe(200)
-    expect((await connected.json()).connections[1]).toEqual({
-      source: 'google-calendar', mode: 'member', status: 'failed', accountName: 'member-1@gmail.com', connectable: true,
+    expect((await connected.json()).connections[1]).toEqual(failed)
+    // A later read of the member's calendars still shows the connected account, until a read is stored.
+    expect((await (await router.request('/api/me/calendar-time-off', { headers })).json()).connections[1]).toEqual(failed)
+    await router.request('/api/me/calendar-time-off/google/connection', { method: 'DELETE', headers })
+    expect((await (await router.request('/api/me/calendar-time-off', { headers })).json()).connections[1]).toEqual({
+      source: 'google-calendar', mode: 'member', status: 'not-connected', connectable: true,
     })
+  })
+
+  test('answers that the Google Calendar is connected when its first read is skipped without an error', async () => {
+    const { googlePorts, router } = createFixture({ google: true })
+    const headers = { Authorization: 'Bearer token' }
+    const started = await router.request('/api/me/calendar-time-off/google/authorization', { method: 'POST', headers })
+    const state = new URL((await started.json()).authorizationUrl).searchParams.get('state') ?? ''
+    const read = googlePorts.config.read
+    let completed = false
+    // The secret can be read to complete the connection, but not for the first read after it.
+    spyOn(googlePorts.config, 'read').mockImplementation(async () => {
+      if (completed) throw new Error('secret unavailable')
+      completed = true
+      return await read()
+    })
+    const warn = spyOn(console, 'warn').mockImplementation(() => undefined)
+
+    let connected: Response
+    try {
+      connected = await router.request('/api/me/calendar-time-off/google/connection', {
+        method: 'POST', headers, body: JSON.stringify({ state, code: 'code-1' }),
+      })
+    } finally {
+      warn.mockRestore()
+    }
+
+    expect(connected.status).toBe(200)
+    expect((await connected.json()).connections[1]).toEqual({ source: 'google-calendar', mode: 'member', status: 'failed', accountName: 'member-1@gmail.com' })
   })
 
   test('connects a member\'s Google Calendar once per started connection and disconnects it', async () => {

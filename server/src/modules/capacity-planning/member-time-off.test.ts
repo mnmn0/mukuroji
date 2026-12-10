@@ -272,6 +272,20 @@ describe('MemberTimeOffService.forgetGeneration', () => {
     expect((await service.getMine('workspace-1', 'member-1')).entries.map((item) => item.id)).toEqual(['new'])
   })
 
+  test('writes nothing for a member who never connected the calendar and has nothing stored for it', async () => {
+    const repository = new InMemoryMemberTimeOffRepository()
+    const service = new MemberTimeOffService(repository)
+
+    expect(await service.planForgetGeneration('workspace-1', 'member-1', 'google-calendar', 0)).toBeUndefined()
+    await service.forgetGeneration('workspace-1', 'member-1', 'google-calendar', 0)
+    expect(await repository.list('workspace-1')).toEqual([])
+
+    // A calendar stored without a generation is still dropped.
+    await service.replaceSource('workspace-1', 'member-1', 'google-calendar', { status: 'connected', entries: [entry('stored')], startedAt: '2026-08-01T00:00:00.000Z' })
+    await service.forgetGeneration('workspace-1', 'member-1', 'google-calendar', 0)
+    expect((await service.getMine('workspace-1', 'member-1')).entries).toEqual([])
+  })
+
   test('keeps the account\'s generation and events through a failed read that knew no account', async () => {
     const service = new MemberTimeOffService(new InMemoryMemberTimeOffRepository())
     await service.replaceSource('workspace-1', 'member-1', 'google-calendar', { status: 'connected', entries: [entry('kept')], startedAt: '2026-08-01T00:00:00.000Z', generation: 3 })

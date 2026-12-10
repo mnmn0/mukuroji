@@ -364,6 +364,9 @@ export class MemberTimeOffService implements MemberTimeOffReader {
     const hasStored = stored !== undefined || record.entries.some((entry) => entry.source === source)
     const fenced = (record.forgottenGeneration?.[source] ?? -1) >= generationThrough
     if (fenced && (keepStored || !hasStored)) return undefined
+    // Generation zero is a member who never connected the calendar: no read of theirs can carry it,
+    // so with nothing stored there is nothing to forget or fence, and no record is written.
+    if (generationThrough <= 0 && !hasStored) return undefined
     const entries = keepStored ? record.entries : record.entries.filter((entry) => entry.source !== source)
     const ids = new Set(entries.map((entry) => entry.id))
     return {
@@ -566,20 +569,21 @@ export class InMemoryMemberTimeOffRepository implements MemberTimeOffRepository 
 
   /** Saves a record with a revision condition. */
   async save(record: MemberTimeOffRecord, expectedRevision: number): Promise<void> {
-    this.assertRevision(record, expectedRevision)
-    this.records.set(recordId(record.workspaceId, record.memberId), structuredClone(record))
+    this.saveNow(record, expectedRevision)
   }
 
   /**
-   * Checks that a write can be saved, without saving it, for a store that saves it together with
-   * another write.
+   * Saves a record with a revision condition without waiting, so a store that saves it together
+   * with another write can apply both with nothing in between.
    *
    * @param record - Next record.
    * @param expectedRevision - Revision the write was built from.
    * @throws CapacityPlanningError 409 `CalendarTimeOffRevisionConflict` when the stored revision differs.
    */
-  assertRevision(record: MemberTimeOffRecord, expectedRevision: number): void {
+  saveNow(record: MemberTimeOffRecord, expectedRevision: number): void {
+    const next = structuredClone(record)
     if ((this.records.get(recordId(record.workspaceId, record.memberId))?.revision ?? 0) !== expectedRevision) throw calendarTimeOffRevisionConflict()
+    this.records.set(recordId(record.workspaceId, record.memberId), next)
   }
 }
 
