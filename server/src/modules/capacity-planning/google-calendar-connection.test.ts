@@ -361,7 +361,7 @@ describe('GoogleCalendarConnectionService', () => {
     expect((await fixture.timeOff.getMine('workspace-1', 'member-1')).entries.map((item) => item.id)).toEqual(['old'])
   })
 
-  test('revokes another account\'s new token when the old account\'s events cannot be dropped', async () => {
+  test('keeps a new token while any account stays connected, since its title cannot tell accounts apart', async () => {
     const fixture = createFixture()
     await fixture.service.complete('workspace-1', 'member-1', { state: await begin(fixture.service), code: 'code-1' }, Date.now() + 1_000)
     const oldGeneration = await generationOf(fixture.repository)
@@ -372,7 +372,8 @@ describe('GoogleCalendarConnectionService', () => {
     await expect(fixture.service.complete('workspace-1', 'member-1', { state: await begin(fixture.service), code: 'code-2' }, Date.now() + 1_000)).rejects.toThrow('unavailable')
 
     expect(await generationOf(fixture.repository)).toBe(oldGeneration)
-    expect(fixture.calls.filter((call) => call.startsWith('revoke:'))).toEqual(['revoke:refresh-2'])
+    // The renamed title may still be the same Google account, whose grant the new token shares.
+    expect(fixture.calls.filter((call) => call.startsWith('revoke:'))).toEqual([])
   })
 
   test('keeps the token of a failed replacement when another attempt connected the same account meanwhile', async () => {

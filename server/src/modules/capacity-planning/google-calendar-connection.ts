@@ -357,7 +357,7 @@ export class GoogleCalendarConnectionService {
     if (options.activeMember) {
       const active = await options.activeMember()
       if (!active) {
-        await this.revokeUnsaved(workspaceId, memberId, consumedRevision, accountName, tokens.refreshToken, deadline)
+        await this.revokeUnsaved(workspaceId, memberId, consumedRevision, tokens.refreshToken, deadline)
         throw googleCalendarConnectionForbidden()
       }
       memberCondition = active.condition
@@ -372,7 +372,7 @@ export class GoogleCalendarConnectionService {
     try {
       await this.ports.timeOff.forgetGeneration(workspaceId, memberId, 'google-calendar', consumedRevision)
     } catch (error) {
-      await this.revokeUnsaved(workspaceId, memberId, consumedRevision, accountName, tokens.refreshToken, deadline)
+      await this.revokeUnsaved(workspaceId, memberId, consumedRevision, tokens.refreshToken, deadline)
       throw error
     }
     // The account is saved only over the record this attempt used up. A disconnect or a new
@@ -381,7 +381,7 @@ export class GoogleCalendarConnectionService {
       await this.ports.repository.save({ workspaceId, memberId, credential, revision: generation }, consumedRevision, memberCondition)
     } catch (error) {
       if (error instanceof CapacityPlanningError && error.status === 403) {
-        await this.revokeUnsaved(workspaceId, memberId, consumedRevision, accountName, tokens.refreshToken, deadline)
+        await this.revokeUnsaved(workspaceId, memberId, consumedRevision, tokens.refreshToken, deadline)
         throw error
       }
       if (!(error instanceof CapacityPlanningError && error.status === 409)) throw error
@@ -400,21 +400,21 @@ export class GoogleCalendarConnectionService {
 
   /**
    * Revokes the token of an attempt that saved nothing, only when no other connection may share its
-   * grant: Google revokes the whole grant, which the connected account shares when the member chose
-   * the same Google account again, and which another attempt or a connection completed since may
-   * share too. So the token is revoked only when the record is still the one this attempt left and
-   * holds no account of the same name.
+   * grant: Google revokes the whole grant, which a connected account shares when the member chose the
+   * same Google account again, and which another attempt or a connection completed since may share
+   * too. The stored address is a calendar title the member can rename, so it cannot tell accounts
+   * apart; the token is revoked only when the record is still the one this attempt left and holds
+   * no account at all.
    *
    * @param workspaceId - Workspace identifier.
    * @param memberId - Member identifier.
    * @param consumedRevision - Revision this attempt left when it used up the started connection.
-   * @param accountName - Address of the account the token belongs to.
    * @param refreshToken - Plain refresh token.
    * @param deadline - Epoch milliseconds by which Google must answer.
    */
-  private async revokeUnsaved(workspaceId: string, memberId: string, consumedRevision: number, accountName: string, refreshToken: string, deadline: number): Promise<void> {
+  private async revokeUnsaved(workspaceId: string, memberId: string, consumedRevision: number, refreshToken: string, deadline: number): Promise<void> {
     const current = await this.ports.repository.get(workspaceId, memberId)
-    if (current.revision !== consumedRevision || current.credential?.accountName === accountName) return
+    if (current.revision !== consumedRevision || current.credential) return
     await this.revokeQuietly(refreshToken, deadline)
   }
 
