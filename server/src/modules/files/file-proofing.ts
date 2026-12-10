@@ -5161,22 +5161,22 @@ const STORED_APPROVAL_REVIEWER_STATUSES = new Set<unknown>(['pending', 'approved
  * fail closed instead of skipping or crashing on a broken row.
  *
  * @param value - Row returned by DynamoDB.
- * @returns Whether the row is an approval with its keys, state, reviewers, and timestamps.
+ * @returns Whether the row is an approval with its keys, state, reviewers, and canonical timestamps.
  */
 function isCompleteStoredApprovalItem(value: unknown): value is StoredApprovalItem {
   if (!isStoredApprovalItem(value)) return false
   const row: Record<string, unknown> = { ...value }
-  return isNonEmptyString(row.scopeKey) &&
-    isNonEmptyString(row.id) &&
-    isNonEmptyString(row.teamId) &&
+  return isNonBlankString(row.scopeKey) &&
+    isNonBlankString(row.id) &&
+    isNonBlankString(row.teamId) &&
     typeof row.revision === 'number' && Number.isInteger(row.revision) &&
     STORED_APPROVAL_STATUSES.has(row.status) &&
     Array.isArray(row.reviewers) &&
     row.reviewers.every(isCompleteStoredApprovalReviewer) &&
-    isNonEmptyString(row.dueAt) &&
-    isNonEmptyString(row.requestedByMemberKey) &&
-    isNonEmptyString(row.createdAt) &&
-    isNonEmptyString(row.updatedAt)
+    isCanonicalTimestamp(row.dueAt) &&
+    isNonBlankString(row.requestedByMemberKey) &&
+    isCanonicalTimestamp(row.createdAt) &&
+    isCanonicalTimestamp(row.updatedAt)
 }
 
 /**
@@ -5187,18 +5187,18 @@ function isCompleteStoredApprovalItem(value: unknown): value is StoredApprovalIt
  */
 function isCompleteStoredApprovalReviewer(value: unknown) {
   return typeof value === 'object' && value !== null &&
-    'memberKey' in value && isNonEmptyString(value.memberKey) &&
+    'memberKey' in value && isNonBlankString(value.memberKey) &&
     'status' in value && STORED_APPROVAL_REVIEWER_STATUSES.has(value.status)
 }
 
 /**
- * Tells a non-empty string.
+ * Tells a string with a non-whitespace character, the form the approval writers store keys in.
  *
  * @param value - Value to check.
- * @returns Whether the value is a non-empty string.
+ * @returns Whether the value is a string that is not empty after trimming.
  */
-function isNonEmptyString(value: unknown): value is string {
-  return typeof value === 'string' && value.length > 0
+function isNonBlankString(value: unknown): value is string {
+  return typeof value === 'string' && value.trim().length > 0
 }
 
 /** File approval reverse projection row を判定します。 */

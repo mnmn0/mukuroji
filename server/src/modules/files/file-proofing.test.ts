@@ -749,7 +749,20 @@ describe('file proofing domain', () => {
     if (approvalKey === undefined || approvalRow === undefined) throw new Error('Approval row is missing.')
     const { entryType: _entryType, ...malformedRow } = approvalRow
     const { reviewers: _reviewers, ...rowWithoutReviewers } = approvalRow
-    for (const brokenRow of [malformedRow, rowWithoutReviewers, { ...approvalRow, status: 'archived' }]) {
+    const storedReviewers: unknown = approvalRow.reviewers
+    if (!Array.isArray(storedReviewers)) throw new Error('Approval reviewers are missing.')
+    const blankReviewers = storedReviewers.map((reviewer: unknown) =>
+      typeof reviewer === 'object' && reviewer !== null ? { ...reviewer, memberKey: '   ' } : reviewer)
+    for (const brokenRow of [
+      malformedRow,
+      rowWithoutReviewers,
+      { ...approvalRow, status: 'archived' },
+      { ...approvalRow, reviewers: blankReviewers },
+      { ...approvalRow, requestedByMemberKey: ' ' },
+      { ...approvalRow, createdAt: 'not-a-date' },
+      { ...approvalRow, updatedAt: '2026-12-10' },
+      { ...approvalRow, dueAt: 'tomorrow' },
+    ]) {
       documentClient.items.set(approvalKey, brokenRow)
       await expect(readNewest()).rejects.toMatchObject({ status: 503, code: 'InvalidApprovalState' })
     }
