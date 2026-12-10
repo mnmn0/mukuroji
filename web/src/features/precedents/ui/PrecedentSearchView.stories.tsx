@@ -4,6 +4,7 @@ import { createTranslator } from '../../../shared/i18n/i18n'
 import { precedentSearchEmptyFixture, precedentSearchFixture } from '../precedentFixtures'
 import { PrecedentSearchView } from './PrecedentSearchView'
 
+/** Storybook metadata for the precedent search results view. */
 const meta = {
   title: 'Search/PrecedentSearchView',
   component: PrecedentSearchView,
