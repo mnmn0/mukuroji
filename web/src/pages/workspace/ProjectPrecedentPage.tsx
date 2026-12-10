@@ -75,7 +75,7 @@ export function ProjectPrecedentPage() {
           locale={workspace.locale}
           state={state}
           t={t}
-          {...(read.data ? { procedure: read.data } : {})}
+          {...(read.data && error === undefined ? { procedure: read.data } : {})}
         />
       </div>
     </WorkspaceRouteContent>
