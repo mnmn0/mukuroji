@@ -3,6 +3,7 @@ import { MemoryRouter } from 'react-router'
 import { createTranslator } from '../../shared/i18n/i18n'
 import { SearchModeTabs } from './SearchModeTabs'
 
+/** Storybook metadata for the tabs that switch between the current-state and precedent searches. */
 const meta = {
   title: 'Search/SearchModeTabs',
   component: SearchModeTabs,
