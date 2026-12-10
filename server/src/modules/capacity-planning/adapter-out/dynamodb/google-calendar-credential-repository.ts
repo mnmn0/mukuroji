@@ -1,7 +1,9 @@
-import { GetCommand, PutCommand, type DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb'
+import { GetCommand, PutCommand, TransactWriteCommand, type DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb'
 import { CapacityPlanningError } from '../../capacity-planning'
 import {
+  googleCalendarConnectionForbidden,
   googleCalendarRevisionConflict,
+  type GoogleCalendarMemberCondition,
   type GoogleCalendarCredential,
   type GoogleCalendarCredentialRecord,
   type GoogleCalendarCredentialRepository,
@@ -47,31 +49,58 @@ export class DynamoDbGoogleCalendarCredentialRepository implements GoogleCalenda
   }
 
   /**
-   * Saves a record when the stored one is still at `expectedRevision`.
+   * Saves a record when the stored one is still at `expectedRevision`, and, when a member condition
+   * is given, only while it holds, in one transaction.
    *
    * @param record - Next record; its `revision` is the revision stored with it, normally one more
    *   than `expectedRevision`.
    * @param expectedRevision - Revision of the stored record this write is based on; zero means no
    *   record is stored yet.
-   * @throws CapacityPlanningError 409 when the stored revision differs.
+   * @param memberCondition - Condition that the member is still active, checked in the same write.
+   * @throws CapacityPlanningError 409 when the stored revision differs; 403 when the member
+   * condition no longer holds.
    */
-  async save(record: GoogleCalendarCredentialRecord, expectedRevision: number): Promise<void> {
+  async save(record: GoogleCalendarCredentialRecord, expectedRevision: number, memberCondition?: GoogleCalendarMemberCondition): Promise<void> {
+    const put = {
+      TableName: this.tableName,
+      Item: { ...record, recordKey: `${RECORD_PREFIX}${record.memberId}` },
+      ...(expectedRevision === 0
+        ? { ConditionExpression: 'attribute_not_exists(recordKey)' }
+        : {
+            ConditionExpression: 'revision = :expectedRevision',
+            ExpressionAttributeValues: { ':expectedRevision': expectedRevision },
+          }),
+    }
+    if (!memberCondition) {
+      try {
+        await this.documentClient.send(new PutCommand(put))
+      } catch (error) {
+        if (isRecord(error) && error.name === 'ConditionalCheckFailedException') throw googleCalendarRevisionConflict()
+        throw error
+      }
+      return
+    }
     try {
-      await this.documentClient.send(new PutCommand({
-        TableName: this.tableName,
-        Item: { ...record, recordKey: `${RECORD_PREFIX}${record.memberId}` },
-        ...(expectedRevision === 0
-          ? { ConditionExpression: 'attribute_not_exists(recordKey)' }
-          : {
-              ConditionExpression: 'revision = :expectedRevision',
-              ExpressionAttributeValues: { ':expectedRevision': expectedRevision },
-            }),
-      }))
+      await this.documentClient.send(new TransactWriteCommand({ TransactItems: [{ Put: put }, memberCondition] }))
     } catch (error) {
-      if (isRecord(error) && error.name === 'ConditionalCheckFailedException') throw googleCalendarRevisionConflict()
+      const codes = readCancellationCodes(error)
+      // A lost revision race is reported first: the member check then decides nothing.
+      if (codes[0] === 'ConditionalCheckFailed') throw googleCalendarRevisionConflict()
+      if (codes[1] === 'ConditionalCheckFailed') throw googleCalendarConnectionForbidden()
       throw error
     }
   }
+}
+
+/**
+ * Reads the reason codes of a cancelled transaction, by item.
+ *
+ * @param error - Error thrown by the transaction.
+ * @returns The code of each item, `undefined` where none is given; empty for any other error.
+ */
+function readCancellationCodes(error: unknown): Array<string | undefined> {
+  if (!isRecord(error) || error.name !== 'TransactionCanceledException' || !Array.isArray(error.CancellationReasons)) return []
+  return error.CancellationReasons.map((reason) => isRecord(reason) && typeof reason.Code === 'string' ? reason.Code : undefined)
 }
 
 /**

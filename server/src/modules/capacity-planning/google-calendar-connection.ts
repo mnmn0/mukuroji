@@ -3,6 +3,13 @@ import type { CalendarNotConnected, CalendarReadWindow, CalendarTimeOffMember, C
 import { mapGoogleCalendarEvent } from './calendar-time-off-reading'
 import { CapacityPlanningError } from './capacity-planning'
 import type { CalendarTimeOffReadResult, MemberTimeOffService, StoredCalendarTimeOffEntry } from './member-time-off'
+import type { WorkspaceAccessTransactWriteItem } from '../workspace-access'
+
+/**
+ * Transaction condition that the member is still an active Workspace member, checked in the same
+ * write as their account. Built by the HTTP composition from the Workspace member it read.
+ */
+export type GoogleCalendarMemberCondition = WorkspaceAccessTransactWriteItem
 
 /** API path Google returns to after consent; the OAuth client must register it as a redirect URI. */
 export const GOOGLE_CALENDAR_CALLBACK_PATH = '/api/public/calendar-time-off/google/callback'
@@ -114,9 +121,11 @@ export interface GoogleCalendarCredentialRepository {
    *
    * @param record - Next record; its `revision` is the one stored with it.
    * @param expectedRevision - Revision of the stored record this write is based on; zero means none.
-   * @throws CapacityPlanningError 409 when the stored revision differs.
+   * @param memberCondition - Condition that the member is still active, checked in the same write.
+   * @throws CapacityPlanningError 409 when the stored revision differs; 403
+   * `GoogleCalendarConnectionForbidden` when the member condition no longer holds.
    */
-  save(record: GoogleCalendarCredentialRecord, expectedRevision: number): Promise<void>
+  save(record: GoogleCalendarCredentialRecord, expectedRevision: number, memberCondition?: GoogleCalendarMemberCondition): Promise<void>
 }
 
 /** Tokens Google returned for an authorization code. */
@@ -294,8 +303,9 @@ export class GoogleCalendarConnectionService {
    * @param memberId - The signed-in member.
    * @param input - State and code from Google; no code when the member cancelled.
    * @param deadline - Epoch milliseconds by which Google must answer.
-   * @param options - `mayConnect` tells whether the member may still connect, checked again once the
-   *   account is saved, since access can end while Google answers.
+   * @param options - `activeMember` reads, once Google has answered, whether the member is still
+   *   active, and the condition that keeps them so until the account is written: `undefined` when
+   *   they are not, and no condition where the store cannot check one.
    * @returns Whether an account was connected.
    * @throws CapacityPlanningError 400 when the state is unknown, used, expired, or another member's;
    * 403 when the member lost access while Google answered; 502 when Google refuses the code.
@@ -305,7 +315,7 @@ export class GoogleCalendarConnectionService {
     memberId: string,
     input: { state: string, code?: string },
     deadline: number,
-    options: { mayConnect?: () => Promise<boolean> } = {},
+    options: { activeMember?: () => Promise<{ condition?: GoogleCalendarMemberCondition } | undefined> } = {},
   ): Promise<{ connected: boolean }> {
     const config = await this.requireConfig(workspaceId)
     const record = await this.ports.repository.get(workspaceId, memberId)
@@ -340,11 +350,17 @@ export class GoogleCalendarConnectionService {
       connectedAt: this.now().toISOString(),
       generation,
     }
-    // Access was checked before Google was called and is checked again before anything is written,
-    // so a member who lost it while Google answered keeps nothing.
-    if (options.mayConnect && !(await options.mayConnect())) {
-      await this.revokeUnsaved(workspaceId, memberId, consumedRevision, accountName, tokens.refreshToken, deadline)
-      throw new CapacityPlanningError(403, 'GoogleCalendarConnectionForbidden', 'You can no longer connect a calendar in this Workspace.')
+    // Access was checked before Google was called and is checked again, in the same write as the
+    // account, so a member who lost it while Google answered or while the account is written keeps
+    // nothing.
+    let memberCondition: GoogleCalendarMemberCondition | undefined
+    if (options.activeMember) {
+      const active = await options.activeMember()
+      if (!active) {
+        await this.revokeUnsaved(workspaceId, memberId, consumedRevision, accountName, tokens.refreshToken, deadline)
+        throw googleCalendarConnectionForbidden()
+      }
+      memberCondition = active.condition
     }
     // Every older account's events are dropped and its reads fenced before the new account is saved,
     // whether the old account is replaced now or was removed by a disconnect whose own fence failed,
@@ -362,8 +378,12 @@ export class GoogleCalendarConnectionService {
     // The account is saved only over the record this attempt used up. A disconnect or a new
     // attempt while Google answered changed it, and this attempt must not connect the member again.
     try {
-      await this.ports.repository.save({ workspaceId, memberId, credential, revision: generation }, consumedRevision)
+      await this.ports.repository.save({ workspaceId, memberId, credential, revision: generation }, consumedRevision, memberCondition)
     } catch (error) {
+      if (error instanceof CapacityPlanningError && error.status === 403) {
+        await this.revokeUnsaved(workspaceId, memberId, consumedRevision, accountName, tokens.refreshToken, deadline)
+        throw error
+      }
       if (!(error instanceof CapacityPlanningError && error.status === 409)) throw error
       // Google revokes the whole grant, not only this token, so the token is revoked only when
       // nothing else may hold the same grant: the one write since this attempt was a disconnect.
@@ -374,21 +394,6 @@ export class GoogleCalendarConnectionService {
         await this.revokeQuietly(tokens.refreshToken, deadline)
       }
       throw new CapacityPlanningError(409, 'GoogleCalendarConnectionSuperseded', 'The Google Calendar connection changed while it was being completed. Try again.')
-    }
-    // Access can also end while the account is saved. A failed check withdraws the account too, since
-    // the member's access is then unknown.
-    if (options.mayConnect) {
-      let allowed: boolean
-      try {
-        allowed = await options.mayConnect()
-      } catch (error) {
-        await this.withdraw(workspaceId, memberId, generation, tokens.refreshToken, deadline)
-        throw error
-      }
-      if (!allowed) {
-        await this.withdraw(workspaceId, memberId, generation, tokens.refreshToken, deadline)
-        throw new CapacityPlanningError(403, 'GoogleCalendarConnectionForbidden', 'You can no longer connect a calendar in this Workspace.')
-      }
     }
     return { connected: true }
   }
@@ -410,50 +415,6 @@ export class GoogleCalendarConnectionService {
   private async revokeUnsaved(workspaceId: string, memberId: string, consumedRevision: number, accountName: string, refreshToken: string, deadline: number): Promise<void> {
     const current = await this.ports.repository.get(workspaceId, memberId)
     if (current.revision !== consumedRevision || current.credential?.accountName === accountName) return
-    await this.revokeQuietly(refreshToken, deadline)
-  }
-
-  /**
-   * Removes an account this attempt saved and drops its events, unless a disconnect or another
-   * attempt already replaced it. A start of a new connection, which keeps the account, does not stop
-   * the removal, but its token is then not revoked, since the new connection may share its grant.
-   *
-   * @param workspaceId - Workspace identifier.
-   * @param memberId - Member identifier.
-   * @param generation - Generation the account was saved with.
-   * @param refreshToken - Plain refresh token of the account.
-   * @param deadline - Epoch milliseconds by which Google must answer.
-   */
-  private async withdraw(workspaceId: string, memberId: string, generation: number, refreshToken: string, deadline: number): Promise<void> {
-    let removedAt: number | undefined
-    for (let attempt = 1; removedAt === undefined; attempt += 1) {
-      const current = await this.ports.repository.get(workspaceId, memberId)
-      // A disconnect or a new attempt already replaced the account, and owns its token from here.
-      if (current.credential?.generation !== generation) return
-      try {
-        await this.ports.repository.save({
-          workspaceId,
-          memberId,
-          ...(current.pending ? { pending: current.pending } : {}),
-          revision: current.revision + 1,
-        }, current.revision)
-        removedAt = current.revision + 1
-      } catch (error) {
-        if (!(error instanceof CapacityPlanningError && error.status === 409) || attempt >= MAX_WRITE_ATTEMPTS) throw error
-      }
-    }
-    try {
-      await this.ports.timeOff.forgetGeneration(workspaceId, memberId, 'google-calendar', removedAt)
-    } catch (error) {
-      // The account is removed either way and the member has no access any more; the events left
-      // are dropped by the member's next disconnect or connection.
-      console.warn(JSON.stringify({ message: 'The events of the withdrawn Google account could not be dropped yet.', error: error instanceof Error ? error.name : 'Unknown' }))
-    }
-    // Google revokes the whole grant, which a connection the member started meanwhile, in another
-    // tab, may share. Any such start changes the record or was kept in it, so the token is revoked
-    // only when the record is still the one this removal left, with no connection being started.
-    const after = await this.ports.repository.get(workspaceId, memberId)
-    if (after.revision !== removedAt || after.pending) return
     await this.revokeQuietly(refreshToken, deadline)
   }
 
@@ -642,6 +603,9 @@ export class InMemoryGoogleCalendarCredentialRepository implements GoogleCalenda
   /**
    * Saves a record when the stored one is still at `expectedRevision`.
    *
+   * The member condition is not checked: this store has no member table; the service still
+   * checks that the member is active right before the write.
+   *
    * @param record - Next record; its `revision` is the one stored with it.
    * @param expectedRevision - Revision of the stored record this write is based on; zero means none.
    * @throws CapacityPlanningError 409 when the stored revision differs.
@@ -651,6 +615,15 @@ export class InMemoryGoogleCalendarCredentialRepository implements GoogleCalenda
     if ((this.records.get(key)?.revision ?? 0) !== expectedRevision) throw googleCalendarRevisionConflict()
     this.records.set(key, structuredClone(record))
   }
+}
+
+/**
+ * Returns the error of a member who can no longer connect a calendar.
+ *
+ * @returns A 403 capacity-planning error.
+ */
+export function googleCalendarConnectionForbidden(): CapacityPlanningError {
+  return new CapacityPlanningError(403, 'GoogleCalendarConnectionForbidden', 'You can no longer connect a calendar in this Workspace.')
 }
 
 /**

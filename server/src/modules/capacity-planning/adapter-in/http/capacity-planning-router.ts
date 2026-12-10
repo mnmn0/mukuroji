@@ -17,7 +17,7 @@ import {
 } from '../../capacity-planning'
 import type { MemberTimeOffService } from '../../member-time-off'
 import type { CalendarTimeOffRefresher } from '../../calendar-time-off-reading'
-import { GOOGLE_CALENDAR_CALLBACK_PATH, type GoogleCalendarConnectionService } from '../../google-calendar-connection'
+import { GOOGLE_CALENDAR_CALLBACK_PATH, type GoogleCalendarConnectionService, type GoogleCalendarMemberCondition } from '../../google-calendar-connection'
 
 /** Milliseconds after a successful read during which a member cannot read again. */
 const CALENDAR_REFRESH_INTERVAL_MS = 60_000
@@ -117,6 +117,12 @@ export type CapacityPlanningRouterDependencies<Principal extends CapacityPlannin
    * is not active now. Read again before each calendar read and before its result is stored.
    */
   readMemberEmail(principal: Principal): Promise<string | undefined>
+  /**
+   * Reads whether the principal's membership is active now, with the transaction condition that
+   * keeps it so until a write commits: `undefined` when it is not active, and no condition where
+   * the member store cannot check one.
+   */
+  readActiveMemberCondition(principal: Principal): Promise<{ condition?: GoogleCalendarMemberCondition } | undefined>
   /**
    * Reads the Workspace calendar that inheriting profiles follow; the default Workspace calendar
    * is used when omitted.
@@ -298,8 +304,8 @@ export function createCapacityPlanningRouter<Principal extends CapacityPlanningP
         principal.userKey,
         { state, ...(code === undefined ? {} : { code }) },
         Date.now() + GOOGLE_CONNECT_BUDGET_MS,
-        // Access can end while Google answers; the account is then not kept.
-        { mayConnect: async () => await dependencies.readMemberEmail(principal) !== undefined },
+        // Access can end while Google answers or while the account is written; it is then not kept.
+        { activeMember: async () => await dependencies.readActiveMemberCondition(principal) },
       )
       if (connected) {
         await dependencies.getCalendarTimeOffRefresher().refreshMember(

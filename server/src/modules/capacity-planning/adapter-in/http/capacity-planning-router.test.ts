@@ -135,6 +135,11 @@ function createFixture(options: { allowManager?: boolean; canViewConfidential?: 
       if (options.membershipReadsBeforeEnd !== undefined && membershipReads > options.membershipReadsBeforeEnd) return undefined
       return 'memberEmail' in options ? options.memberEmail : 'member-1@example.com'
     },
+    readActiveMemberCondition: async () => {
+      membershipReads += 1
+      if (options.membershipReadsBeforeEnd !== undefined && membershipReads > options.membershipReadsBeforeEnd) return undefined
+      return ('memberEmail' in options ? options.memberEmail : 'member-1@example.com') === undefined ? undefined : {}
+    },
     readWorkspaceCalendar: async () => ({ timeZone: 'Asia/Tokyo', workingWeekdays: ['monday', 'tuesday'], holidays: ['2026-08-04'] }),
     readWeekStartDay: async () => 0,
     readJson: async (request) => await request.json(),

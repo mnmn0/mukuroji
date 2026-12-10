@@ -31,6 +31,28 @@ describe('DynamoDbGoogleCalendarCredentialRepository', () => {
     expect(inputs[1]).toMatchObject({ ConditionExpression: 'revision = :expectedRevision', ExpressionAttributeValues: { ':expectedRevision': 1 } })
   })
 
+  test('writes an account together with the member condition and tells a lost race from a lost membership', async () => {
+    const cancelled = (codes: string[]) => Object.assign(new Error('cancelled'), { name: 'TransactionCanceledException', CancellationReasons: codes.map((Code) => ({ Code })) })
+    const { inputs, repository } = createRepository((_input, index) => {
+      if (index === 1) throw cancelled(['ConditionalCheckFailed', 'None'])
+      if (index === 2) throw cancelled(['None', 'ConditionalCheckFailed'])
+      return {}
+    })
+    const record = { workspaceId: 'workspace-1', memberId: 'member-1', credential, revision: 2 }
+    const condition = { ConditionCheck: { TableName: 'access', Key: { workspaceId: 'workspace-1', recordKey: 'MEMBER#member-1' }, ConditionExpression: '#status = :active' } }
+
+    await repository.save(record, 1, condition)
+    await expect(repository.save(record, 1, condition)).rejects.toMatchObject({ status: 409, code: 'GoogleCalendarConnectionConflict' })
+    await expect(repository.save(record, 1, condition)).rejects.toMatchObject({ status: 403, code: 'GoogleCalendarConnectionForbidden' })
+
+    expect(inputs[0]).toEqual({
+      TransactItems: [
+        { Put: { TableName: 'capacity', Item: { ...record, recordKey: 'GOOGLE_CALENDAR#MEMBER#member-1' }, ConditionExpression: 'revision = :expectedRevision', ExpressionAttributeValues: { ':expectedRevision': 1 } } },
+        condition,
+      ],
+    })
+  })
+
   test('reads a stored connection, an empty one, and refuses a malformed item', async () => {
     const items: unknown[] = [
       { Item: { workspaceId: 'workspace-1', memberId: 'member-1', recordKey: 'GOOGLE_CALENDAR#MEMBER#member-1', credential, revision: 2 } },
