@@ -164,7 +164,7 @@ export const InvestigateCurrentState: Story = {
 }
 
 /**
- * 質問が長すぎると「現状を調べる」を押せず、短くするよう案内する状態です。
+ * 質問が長すぎると「現状を調べる」と「前例を探す」を押せず、短くするよう案内する状態です。
  */
 export const InvestigateQuestionTooLong: Story = {
   args: { accessToken: 'storybook-command-menu-token', onNavigate: fn() },
@@ -173,8 +173,9 @@ export const InvestigateQuestionTooLong: Story = {
     const canvas = within(canvasElement.ownerDocument.body)
     await userEvent.click(canvas.getByLabelText('検索と command を開く'))
     await userEvent.paste('あ'.repeat(AI_ASK_MAX_QUESTION_LENGTH + 1))
-    await expect(await canvas.findByText(/質問は 1,000 文字以内にしてください/u)).toBeInTheDocument()
+    await expect(await canvas.findAllByText(/質問は 1,000 文字以内にしてください/u)).toHaveLength(2)
     await expect(canvas.getByRole('option', { name: /の現状を調べる/u })).toBeDisabled()
+    await expect(canvas.getByRole('option', { name: /の前例を探す/u })).toBeDisabled()
     await expect(args.onNavigate).not.toHaveBeenCalled()
   },
 }

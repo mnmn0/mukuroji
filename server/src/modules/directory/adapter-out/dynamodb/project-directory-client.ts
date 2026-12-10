@@ -1231,6 +1231,19 @@ export type ProjectDirectoryClient = {
     projectId: string,
   ): Promise<ProjectCharterState>
   /**
+   * Reads the charters and lifecycles of several Projects of one Team with one directory read.
+   *
+   * @param directoryId - Owning Workspace directory identifier.
+   * @param teamId - Team that owns the Projects.
+   * @param projectIds - Project identifiers.
+   * @returns Charter states by Project ID; a Project that is not in the Team is left out.
+   */
+  listProjectCharters(
+    directoryId: string,
+    teamId: string,
+    projectIds: readonly string[],
+  ): Promise<Map<string, ProjectCharterState>>
+  /**
    * Replaces the charter of an unarchived Project and reserves its Workspace-unique code.
    *
    * @param directoryId - Owning Workspace directory identifier.
@@ -4219,6 +4232,24 @@ export class DynamoDbProjectDirectoryClient {
   async getProjectCharter(directoryId: string, teamId: string, projectId: string) {
     try {
       return toProjectCharterState((await this.readTeamProjectItem(directoryId, teamId, projectId)).project)
+    } catch (error) {
+      if (error instanceof ProjectDataError) throw error
+      throw toProjectDataError(error)
+    }
+  }
+
+  /** Reads the charters and lifecycles of several Projects of one Team with one directory read. */
+  async listProjectCharters(directoryId: string, teamId: string, projectIds: readonly string[]) {
+    try {
+      const wanted = new Set(projectIds)
+      const states = new Map<string, ProjectCharterState>()
+      if (wanted.size === 0) return states
+      for (const item of await this.readValidDirectoryItems(directoryId, true)) {
+        if (item.entryType === 'project' && item.teamId === teamId && wanted.has(item.projectId)) {
+          states.set(item.projectId, toProjectCharterState(item))
+        }
+      }
+      return states
     } catch (error) {
       if (error instanceof ProjectDataError) throw error
       throw toProjectDataError(error)

@@ -9,8 +9,8 @@ test('preserves the complete HTTP method and canonical path inventory', () => {
     .map(({ method, path }) => `${method} ${path}`)
     .sort()
 
-  expect(inventory).toHaveLength(735)
-  expect(new Set(inventory).size).toBe(731)
+  expect(inventory).toHaveLength(736)
+  expect(new Set(inventory).size).toBe(732)
   expect(inventory).toContain('POST /api/client-errors')
   expect(inventory).toContain('GET /api/customers/project-links')
   expect(inventory).toContain('GET /api/v1/projects/:projectId/charter')
@@ -282,6 +282,8 @@ test('preserves the complete HTTP method and canonical path inventory', () => {
   // Questions (#829, ADR 0124): source candidates for the Web and for coding agents.
   expect(inventory).toContain('POST /api/ask/candidates')
   expect(inventory).toContain('POST /api/v1/ask/candidates')
+  // Precedent search (#865, ADR 0136): closed Projects close to a question.
+  expect(inventory).toContain('POST /api/precedents/search')
   // Attachment refs for coding agents (#409).
   expect(inventory).toContain('GET /api/v1/work-items/:workItemId/attachments')
   expect(inventory).toContain('GET /api/v1/work-items/:workItemId/attachments/:fileId/download')
@@ -297,6 +299,6 @@ test('preserves the complete HTTP method and canonical path inventory', () => {
     'POST /api/teams/:teamId/triage-entries/:entryId/form-submission/attachments/:attachmentId/access',
   )
   expect(createHash('sha256').update(inventory.join('\n')).digest('hex')).toBe(
-    'bf69fe47b61c7effb798b937ffefad9a9e4b5412966b96864df998ac5450cb20',
+    'c24c4d3d61322cc302fea404121fe8ae22191d9d1f9243f6e74231549e1bfed5',
   )
 })
