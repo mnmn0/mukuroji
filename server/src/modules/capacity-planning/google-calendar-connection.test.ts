@@ -340,23 +340,59 @@ describe('GoogleCalendarConnectionService', () => {
     expect((await fixture.timeOff.getMine('workspace-1', 'member-1')).entries.map((item) => item.id)).toEqual(['new'])
   })
 
-  test('still connects when the old account\'s events cannot be dropped, and the new account\'s first read drops them', async () => {
+  test('connects nothing and keeps the shared grant when the old account\'s events cannot be dropped', async () => {
     const fixture = createFixture()
-    const warn = spyOn(console, 'warn').mockImplementation(() => {})
     const entry = (id: string) => ({ id, source: 'google-calendar' as const, title: '休暇', detectedBy: 'keyword' as const, span: { kind: 'all-day' as const, fromDate: '2026-08-04', toDate: '2026-08-04' } })
     await fixture.service.complete('workspace-1', 'member-1', { state: await begin(fixture.service), code: 'code-1' }, Date.now() + 1_000)
-    await fixture.timeOff.replaceSource('workspace-1', 'member-1', 'google-calendar', { status: 'connected', entries: [entry('old')], startedAt: '2026-07-31T23:00:00.000Z', generation: await generationOf(fixture.repository) })
+    const oldGeneration = await generationOf(fixture.repository)
+    await fixture.timeOff.replaceSource('workspace-1', 'member-1', 'google-calendar', { status: 'connected', entries: [entry('old')], startedAt: '2026-07-31T23:00:00.000Z', generation: oldGeneration })
     const forget = spyOn(fixture.timeOff, 'forgetGeneration').mockRejectedValue(new Error('unavailable'))
 
-    expect(await fixture.service.complete('workspace-1', 'member-1', { state: await begin(fixture.service), code: 'code-2' }, Date.now() + 1_000)).toEqual({ connected: true })
+    await expect(fixture.service.complete('workspace-1', 'member-1', { state: await begin(fixture.service), code: 'code-2' }, Date.now() + 1_000)).rejects.toThrow('unavailable')
     forget.mockRestore()
-    warn.mockRestore()
-    // Even a failed first read of the new account does not keep the old account's events.
-    await fixture.timeOff.replaceSource('workspace-1', 'member-1', 'google-calendar', { status: 'failed', entries: [], startedAt: '2026-08-01T00:00:30.000Z', generation: await generationOf(fixture.repository) })
 
-    const mine = await fixture.timeOff.getMine('workspace-1', 'member-1')
-    expect(mine.entries).toEqual([])
-    expect(mine.connections[1]).toMatchObject({ source: 'google-calendar', status: 'failed' })
+    // The old account stays connected and keeps its events. The same Google account was chosen
+    // again, so its grant, which the connected account shares, is not revoked.
+    expect(await generationOf(fixture.repository)).toBe(oldGeneration)
+    expect(fixture.calls.filter((call) => call.startsWith('revoke:'))).toEqual([])
+    expect((await fixture.timeOff.getMine('workspace-1', 'member-1')).entries.map((item) => item.id)).toEqual(['old'])
+  })
+
+  test('revokes another account\'s new token when the old account\'s events cannot be dropped', async () => {
+    const fixture = createFixture()
+    await fixture.service.complete('workspace-1', 'member-1', { state: await begin(fixture.service), code: 'code-1' }, Date.now() + 1_000)
+    const oldGeneration = await generationOf(fixture.repository)
+    spyOn(fixture.api, 'exchangeCode').mockResolvedValue({ refreshToken: 'refresh-2', accessToken: 'access-1' })
+    spyOn(fixture.api, 'readAccountName').mockResolvedValue('two@gmail.com')
+    spyOn(fixture.timeOff, 'forgetGeneration').mockRejectedValue(new Error('unavailable'))
+
+    await expect(fixture.service.complete('workspace-1', 'member-1', { state: await begin(fixture.service), code: 'code-2' }, Date.now() + 1_000)).rejects.toThrow('unavailable')
+
+    expect(await generationOf(fixture.repository)).toBe(oldGeneration)
+    expect(fixture.calls.filter((call) => call.startsWith('revoke:'))).toEqual(['revoke:refresh-2'])
+  })
+
+  test('drops the old account\'s events before the new account is saved, even when the new account\'s first read is never stored', async () => {
+    const fixture = createFixture()
+    const entry = (id: string) => ({ id, source: 'google-calendar' as const, title: '休暇', detectedBy: 'keyword' as const, span: { kind: 'all-day' as const, fromDate: '2026-08-04', toDate: '2026-08-04' } })
+    await fixture.service.complete('workspace-1', 'member-1', { state: await begin(fixture.service), code: 'code-1' }, Date.now() + 1_000)
+    const oldGeneration = await generationOf(fixture.repository)
+    await fixture.timeOff.replaceSource('workspace-1', 'member-1', 'google-calendar', { status: 'connected', entries: [entry('old')], startedAt: '2026-07-31T23:00:00.000Z', generation: oldGeneration })
+    const save = fixture.repository.save.bind(fixture.repository)
+    let entriesWhenSaved: string[] | undefined
+    spyOn(fixture.repository, 'save').mockImplementation(async (record, expectedRevision) => {
+      if (record.credential && record.credential.generation !== oldGeneration) {
+        entriesWhenSaved = (await fixture.timeOff.getMine('workspace-1', 'member-1')).entries.map((item) => item.id)
+      }
+      await save(record, expectedRevision)
+    })
+
+    await fixture.service.complete('workspace-1', 'member-1', { state: await begin(fixture.service), code: 'code-2' }, Date.now() + 1_000)
+    // A read of the old account that passed its last check before the save is stored only now.
+    await fixture.timeOff.replaceSource('workspace-1', 'member-1', 'google-calendar', { status: 'connected', entries: [entry('old')], startedAt: '2026-08-01T00:00:30.000Z', generation: oldGeneration })
+
+    expect(entriesWhenSaved).toEqual([])
+    expect((await fixture.timeOff.getMine('workspace-1', 'member-1')).entries).toEqual([])
   })
 
   test('keeps no token of a member who lost access while Google answered', async () => {
@@ -366,6 +402,33 @@ describe('GoogleCalendarConnectionService', () => {
       .rejects.toMatchObject({ status: 403, code: 'GoogleCalendarConnectionForbidden' })
 
     expect((await fixture.repository.get('workspace-1', 'member-1')).credential).toBeUndefined()
+    expect(fixture.calls).toContain('revoke:refresh-1')
+  })
+
+  test('keeps no token when the access check fails', async () => {
+    const fixture = createFixture()
+
+    await expect(fixture.service.complete('workspace-1', 'member-1', { state: await begin(fixture.service), code: 'code-1' }, Date.now() + 1_000, { mayConnect: async () => { throw new Error('members unavailable') } }))
+      .rejects.toThrow('members unavailable')
+
+    expect((await fixture.repository.get('workspace-1', 'member-1')).credential).toBeUndefined()
+    expect(fixture.calls).toContain('revoke:refresh-1')
+  })
+
+  test('keeps no token of a member who lost access even when another tab starts connecting meanwhile', async () => {
+    const fixture = createFixture()
+
+    await expect(fixture.service.complete('workspace-1', 'member-1', { state: await begin(fixture.service), code: 'code-1' }, Date.now() + 1_000, {
+      mayConnect: async () => {
+        // Another tab starts a connection, which keeps the saved account and changes the revision.
+        await begin(fixture.service)
+        return false
+      },
+    })).rejects.toMatchObject({ status: 403, code: 'GoogleCalendarConnectionForbidden' })
+
+    const record = await fixture.repository.get('workspace-1', 'member-1')
+    expect(record.credential).toBeUndefined()
+    expect(record.pending).toBeDefined()
     expect(fixture.calls).toContain('revoke:refresh-1')
   })
 })

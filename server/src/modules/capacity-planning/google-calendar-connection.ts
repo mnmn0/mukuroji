@@ -339,6 +339,22 @@ export class GoogleCalendarConnectionService {
       connectedAt: this.now().toISOString(),
       generation,
     }
+    // Replacing an account drops the old account's events and fences its reads before the new
+    // account is saved, so no read of the old account, however late, is written once the new one is
+    // connected. Every read carries the generation of the account it used, and reads of the new
+    // account carry a newer one and are kept. When the fence cannot be written, nothing is
+    // connected and the old account stays as it was. When the save below then fails, the old
+    // account stays connected but shows as not connected until the member connects again.
+    if (record.credential) {
+      try {
+        await this.ports.timeOff.forgetGeneration(workspaceId, memberId, 'google-calendar', consumedRevision)
+      } catch (error) {
+        // Google revokes the whole grant, which the connected account shares when the member chose
+        // the same Google account again, so only another account's new token is revoked.
+        if (accountName !== record.credential.accountName) await this.revokeQuietly(tokens.refreshToken, deadline)
+        throw error
+      }
+    }
     // The account is saved only over the record this attempt used up. A disconnect or a new
     // attempt while Google answered changed it, and this attempt must not connect the member again.
     try {
@@ -356,44 +372,58 @@ export class GoogleCalendarConnectionService {
       throw new CapacityPlanningError(409, 'GoogleCalendarConnectionSuperseded', 'The Google Calendar connection changed while it was being completed. Try again.')
     }
     // Access was checked before Google was called; a member who lost it meanwhile keeps no token.
-    if (options.mayConnect && !(await options.mayConnect())) {
-      await this.withdraw(workspaceId, memberId, generation, tokens.refreshToken, deadline)
-      throw new CapacityPlanningError(403, 'GoogleCalendarConnectionForbidden', 'You can no longer connect a calendar in this Workspace.')
-    }
-    // Only an attempt that did replace the account drops the old account's events and fences its
-    // reads still in flight, so a superseded attempt never touches the current account's events.
-    // Every read carries the generation of the account it used, so the fence holds however a read
-    // of the old account is timed against this write, and reads of the new account are kept.
-    if (record.credential) {
+    // A failed check withdraws the account too, since the member's access is then unknown.
+    if (options.mayConnect) {
+      let allowed: boolean
       try {
-        await this.ports.timeOff.forgetGeneration(workspaceId, memberId, 'google-calendar', generation - 1)
+        allowed = await options.mayConnect()
       } catch (error) {
-        // The account is connected either way. The first read of the new account, which follows
-        // right away, replaces the old account's events even when it fails, and drops any read of
-        // the old account that finishes later; so this only logs instead of failing the connection.
-        console.warn(JSON.stringify({ message: 'The events of the replaced Google account could not be dropped yet.', error: error instanceof Error ? error.name : 'Unknown' }))
+        await this.withdraw(workspaceId, memberId, generation, tokens.refreshToken, deadline)
+        throw error
+      }
+      if (!allowed) {
+        await this.withdraw(workspaceId, memberId, generation, tokens.refreshToken, deadline)
+        throw new CapacityPlanningError(403, 'GoogleCalendarConnectionForbidden', 'You can no longer connect a calendar in this Workspace.')
       }
     }
     return { connected: true }
   }
 
   /**
-   * Removes an account this attempt just saved, and revokes its token, when nothing changed the
-   * record since.
+   * Removes an account this attempt saved, drops its events, and revokes its token, unless a
+   * disconnect or another attempt already replaced it. A start of a new connection, which keeps the
+   * account, does not stop the removal.
    *
    * @param workspaceId - Workspace identifier.
    * @param memberId - Member identifier.
-   * @param generation - Revision the account was saved at.
+   * @param generation - Generation the account was saved with.
    * @param refreshToken - Plain refresh token of the account.
    * @param deadline - Epoch milliseconds by which Google must answer.
    */
   private async withdraw(workspaceId: string, memberId: string, generation: number, refreshToken: string, deadline: number): Promise<void> {
-    try {
-      await this.ports.repository.save({ workspaceId, memberId, revision: generation + 1 }, generation)
-    } catch (error) {
+    let removedAt: number | undefined
+    for (let attempt = 1; removedAt === undefined; attempt += 1) {
+      const current = await this.ports.repository.get(workspaceId, memberId)
       // A disconnect or a new attempt already replaced the account, and owns its token from here.
-      if (error instanceof CapacityPlanningError && error.status === 409) return
-      throw error
+      if (current.credential?.generation !== generation) return
+      try {
+        await this.ports.repository.save({
+          workspaceId,
+          memberId,
+          ...(current.pending ? { pending: current.pending } : {}),
+          revision: current.revision + 1,
+        }, current.revision)
+        removedAt = current.revision + 1
+      } catch (error) {
+        if (!(error instanceof CapacityPlanningError && error.status === 409) || attempt >= MAX_WRITE_ATTEMPTS) throw error
+      }
+    }
+    try {
+      await this.ports.timeOff.forgetGeneration(workspaceId, memberId, 'google-calendar', removedAt)
+    } catch (error) {
+      // The account is removed either way and the member has no access any more; the events left
+      // are dropped by the member's next disconnect or connection.
+      console.warn(JSON.stringify({ message: 'The events of the withdrawn Google account could not be dropped yet.', error: error instanceof Error ? error.name : 'Unknown' }))
     }
     await this.revokeQuietly(refreshToken, deadline)
   }
