@@ -28,6 +28,8 @@ const CALENDAR_REFRESH_BUDGET_MS = 12_000
  * new calendar, so a connection stays within the API's 20-second limit.
  */
 const GOOGLE_CONNECT_BUDGET_MS = 7_000
+/** How long a member's access must last after it is checked for the account write to rely on it. */
+const ACTIVE_MEMBER_WRITE_MARGIN_MS = 60_000
 /** Milliseconds Google may take to revoke a token on disconnect. */
 const GOOGLE_REVOKE_BUDGET_MS = 3_000
 /** Longest state or code accepted from Google's callback. */
@@ -118,11 +120,12 @@ export type CapacityPlanningRouterDependencies<Principal extends CapacityPlannin
    */
   readMemberEmail(principal: Principal): Promise<string | undefined>
   /**
-   * Reads whether the principal's membership is active now, with the transaction condition that
-   * keeps it so until a write commits: `undefined` when it is not active, and no condition where
-   * the member store cannot check one.
+   * Reads whether the principal's membership is active and stays so until `until`, with the
+   * transaction condition that keeps it unchanged until a write commits: `undefined` when it is not
+   * active or its access expires by then, and no condition where the member store cannot check one.
+   * The condition pins the member's version, and with it the expiry checked here.
    */
-  readActiveMemberCondition(principal: Principal): Promise<{ condition?: GoogleCalendarMemberCondition } | undefined>
+  readActiveMemberCondition(principal: Principal, until: number): Promise<{ condition?: GoogleCalendarMemberCondition } | undefined>
   /**
    * Reads the Workspace calendar that inheriting profiles follow; the default Workspace calendar
    * is used when omitted.
@@ -305,7 +308,8 @@ export function createCapacityPlanningRouter<Principal extends CapacityPlanningP
         { state, ...(code === undefined ? {} : { code }) },
         Date.now() + GOOGLE_CONNECT_BUDGET_MS,
         // Access can end while Google answers or while the account is written; it is then not kept.
-        { activeMember: async () => await dependencies.readActiveMemberCondition(principal) },
+        // An expiry is not a write the condition sees, so access must outlast the write by a margin.
+        { activeMember: async () => await dependencies.readActiveMemberCondition(principal, Date.now() + ACTIVE_MEMBER_WRITE_MARGIN_MS) },
       )
       if (connected) {
         await dependencies.getCalendarTimeOffRefresher().refreshMember(

@@ -48,6 +48,7 @@ export {
   InMemoryGoogleCalendarCredentialRepository,
   type CalendarCredentialCipher,
   type GoogleCalendarConfigSource,
+  type GoogleCalendarMemberCondition,
 } from './google-calendar-connection'
 export { HttpGoogleCalendarApi, SecretsManagerGoogleCalendarConfigSource } from './adapter-out/google/google-calendar-api'
 export { DynamoDbGoogleCalendarCredentialRepository } from './adapter-out/dynamodb/google-calendar-credential-repository'

@@ -12,6 +12,7 @@ import { CapacityPlanningError } from '../../modules/capacity-planning'
 import { loadServerConfig } from '../../infrastructure/config/server-config'
 import { requireAppDependencies, workspaceDependencies } from '../shared/app-dependencies'
 import { toCognitoDirectoryErrorResponse } from '../shared/enterprise-access'
+import { readGoogleCalendarMemberCondition } from '../shared/google-calendar-member-condition'
 import { readBearerAccessToken, readJson } from '../shared/http'
 import { readWorkspaceCalendarSettingsOf, readWorkspaceWorkloadCalendarPolicy } from '../shared/workspace-calendar'
 import {
@@ -254,18 +255,8 @@ export function registerCapacityPlanningRoutes(routeApp: Hono): void {
         !(member.accessExpiresAt && Date.parse(member.accessExpiresAt) <= Date.now())
       return active ? member.email : undefined
     },
-    readActiveMemberCondition: async (principal) => {
-      const workspaceAccess = workspaceDependencies.workspaceAccess
-      if (!workspaceAccess.createActiveMemberConditionCheck) {
-        // A member store without transactions, such as in local runs, is checked by a read only.
-        const member = await workspaceAccess.getMember(principal.directoryId, principal.userKey)
-        const active = member?.status === 'active' &&
-          !(member.accessExpiresAt && Date.parse(member.accessExpiresAt) <= Date.now())
-        return active ? {} : undefined
-      }
-      const condition = await workspaceAccess.createActiveMemberConditionCheck.call(workspaceAccess, principal.directoryId, principal.userKey)
-      return condition ? { condition } : undefined
-    },
+    readActiveMemberCondition: async (principal, until) =>
+      await readGoogleCalendarMemberCondition(workspaceDependencies.workspaceAccess, principal.directoryId, principal.userKey, until),
     readJson,
     mapError: toCapacityPlanningErrorResponse,
   }))
