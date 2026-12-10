@@ -80,7 +80,7 @@ export type CalendarTimeOffConnection = {
   status: CalendarConnectionStatus
   /** Last successful read in ISO 8601, when any. */
   readAt?: string
-  /** Account the events are read from, such as the member's address. */
+  /** Account the events are read from, such as the member's address, or for Google Calendar the primary calendar's name, which the member can rename. */
   accountName?: string
   /**
    * True when the member can connect this calendar themselves now: a member-connected calendar

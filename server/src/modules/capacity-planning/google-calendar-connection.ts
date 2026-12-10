@@ -92,7 +92,7 @@ export type PendingGoogleCalendarConnection = {
 export type GoogleCalendarCredential = {
   /** Encrypted refresh token. */
   refreshToken: string
-  /** Address of the primary calendar, shown to the member. */
+  /** Name of the primary calendar (its title, which the member can rename), shown to the member. */
   accountName: string
   /** When the member connected, in ISO 8601. */
   connectedAt: string
@@ -185,11 +185,11 @@ export interface GoogleCalendarApi {
    */
   refreshAccessToken(config: GoogleCalendarClientConfig, refreshToken: string, deadline: number | undefined): Promise<{ accessToken: string, expiresInSeconds: number }>
   /**
-   * Reads the address of the primary calendar.
+   * Reads the name of the primary calendar.
    *
    * @param accessToken - Access token of the account.
    * @param deadline - Epoch milliseconds by which Google must answer.
-   * @returns The address.
+   * @returns The calendar's name.
    * @throws GoogleCalendarApiError when it cannot be read.
    */
   readAccountName(accessToken: string, deadline: number): Promise<string>
@@ -292,7 +292,7 @@ export class GoogleCalendarConnectionService {
    *
    * @param workspaceId - Workspace identifier.
    * @param memberId - The signed-in member.
-   * @returns The account's address, or `undefined` when none is connected.
+   * @returns The account's calendar name, or `undefined` when none is connected.
    */
   async readConnectedAccount(workspaceId: string, memberId: string): Promise<{ accountName: string } | undefined> {
     const credential = (await this.ports.repository.get(workspaceId, memberId)).credential
@@ -342,7 +342,7 @@ export class GoogleCalendarConnectionService {
    * @param options - `activeMember` reads, once Google has answered, whether the member is still
    *   active, and the condition that keeps them so until the account is written: `undefined` when
    *   they are not, and no condition where the store cannot check one.
-   * @returns Whether an account was connected, and its address when it was.
+   * @returns Whether an account was connected, and its calendar name when it was.
    * @throws CapacityPlanningError 400 when the state is unknown, used, expired, or another member's;
    * 403 when the member lost access while Google answered; 502 when Google refuses the code.
    */
@@ -432,7 +432,7 @@ export class GoogleCalendarConnectionService {
    * @param generation - Generation of the account: one more than the revision the attempt left.
    * @param deadline - Epoch milliseconds by which Google must answer.
    * @param activeMember - Reads whether the member is still active, and the condition of the write.
-   * @returns The account's address, the encrypted account, and the member condition of the write.
+   * @returns The account's calendar name, the encrypted account, and the member condition of the write.
    * @throws CapacityPlanningError 502 when Google refuses to name the account; 403 when the member
    * lost access while Google answered.
    */
@@ -484,7 +484,7 @@ export class GoogleCalendarConnectionService {
    * Revokes the token of an attempt that saved nothing, only when no other connection may share its
    * grant: Google revokes the whole grant, which a connected account shares when the member chose the
    * same Google account again, and which another attempt or a connection completed since may share
-   * too. The stored address is a calendar title the member can rename, so it cannot tell accounts
+   * too. The stored name is a calendar title the member can rename, so it cannot tell accounts
    * apart; the token is revoked only when the record is still the one this attempt left and holds
    * no account at all.
    *
