@@ -42,7 +42,7 @@ describe('creates of Document elements still running', () => {
 
   test('keep their values from the start, refuse other values, and are joined with the same values', async () => {
     const key = unlinkedKey('token', source)
-    let finish = (_workItemId: string) => {}
+    let finish: (workItemId: string) => void = () => {}
     const created = new Promise<string>((resolve) => {
       finish = resolve
     })
