@@ -753,6 +753,9 @@ describe('file proofing domain', () => {
     // A pointer whose approval row is missing fails closed too.
     documentClient.items.delete(approvalKey)
     await expect(readNewest()).rejects.toMatchObject({ status: 503, code: 'InvalidApprovalState' })
+    // A pointer whose approval row names another version of the Document fails closed too.
+    documentClient.items.set(approvalKey, { ...approvalRow, versionId: 'doc-1:2' })
+    await expect(readNewest()).rejects.toMatchObject({ status: 503, code: 'InvalidApprovalState' })
     documentClient.items.set(approvalKey, approvalRow)
     expect((await readNewest()).approvals).toEqual([expect.objectContaining({ id: approval.id })])
     expect(await client.listDocumentApprovals(
