@@ -1031,6 +1031,12 @@ const enterpriseRoutePermissionRules = [
     pathPattern: '/api/ask/candidates',
     permission: 'workspace.read',
   },
+  // Searching precedents only reads; each closed Project is checked again at its own scope (ADR 0136).
+  {
+    method: 'POST',
+    pathPattern: '/api/precedents/search',
+    permission: 'workspace.read',
+  },
   {
     method: 'GET',
     pathPattern: '/api/ai-assistance*',
@@ -1962,6 +1968,8 @@ function shouldEvaluateEnterpriseProjectScopes(
   if (/^\/api\/(?:workload|time-tracking\/my-(?:timesheet|candidates))(?:\/|$)/u.test(path)) return true
   // The review inbox lists pull requests of every Team the caller can read, Enterprise grants included.
   if (path === '/api/me/pull-requests') return true
+  // Precedent search reads the Work Items of every closed Project the caller can read (ADR 0136).
+  if (path === '/api/precedents/search') return true
   return /^\/api\/(?:analytics|approvals|bulk-operations|document-backlinks|documents|focus|notifications|planning|projects|realtime\/tickets|task-views|teams|work-item-configuration|work-items)(?:\/|$)/u
     .test(path)
 }

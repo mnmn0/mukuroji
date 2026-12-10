@@ -50,6 +50,7 @@ export function resolveSafeLoginReturnPath(value: string | null | undefined) {
         '/workload',
         '/time',
         '/ask',
+        '/precedents',
         '/request-forms',
         '/my-requests',
         '/search',
