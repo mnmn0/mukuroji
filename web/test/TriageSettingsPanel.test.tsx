@@ -1,5 +1,6 @@
 import { describe, expect, test } from 'bun:test'
 import { renderToStaticMarkup } from 'react-dom/server'
+import { MemoryRouter } from 'react-router'
 import { createTranslator } from '../src/shared/i18n/i18n'
 import { triageConfigurationFixture } from '../src/triage/fixtures'
 import { parseOwnerStrategy } from '../src/triage/model/configurationDraft'
@@ -17,17 +18,20 @@ describe('TriageSettingsPanel', () => {
 
   test('renders the configured bulk action checkboxes in a compact policy section', () => {
     const html = renderToStaticMarkup(
-      <TriageSettingsPanel
-        canManage
-        configuration={{
-          ...triageConfigurationFixture,
-          allowedBulkActions: ['assign', 'snooze'],
-        }}
-        t={createTranslator('en')}
-      />,
+      <MemoryRouter>
+        <TriageSettingsPanel
+          canManage
+          configuration={{
+            ...triageConfigurationFixture,
+            allowedBulkActions: ['assign', 'snooze'],
+          }}
+          t={createTranslator('en')}
+        />
+      </MemoryRouter>,
     )
 
     expect(html).toContain('Bulk actions')
+    expect(html).toContain('href="/request-forms"')
     expect(html).toContain('name="allowedBulkActions"')
     expect(html).toMatch(/name="allowedBulkActions" checked="" value="assign"/u)
     expect(html).toContain('value="decline"')
@@ -37,11 +41,13 @@ describe('TriageSettingsPanel', () => {
 
   test('disables bulk action checkboxes in the read-only settings projection', () => {
     const html = renderToStaticMarkup(
-      <TriageSettingsPanel
-        canManage={false}
-        configuration={triageConfigurationFixture}
-        t={createTranslator('ja')}
-      />,
+      <MemoryRouter>
+        <TriageSettingsPanel
+          canManage={false}
+          configuration={triageConfigurationFixture}
+          t={createTranslator('ja')}
+        />
+      </MemoryRouter>,
     )
 
     expect(html).toContain('一括操作')

@@ -1079,7 +1079,6 @@ export const workspaceMessages = {
   'sidebar.nav.home': 'ホーム',
   'sidebar.nav.myTasks': 'マイタスク',
   'sidebar.nav.inbox': '受信箱',
-  'sidebar.nav.requests': 'リクエスト',
   'sidebar.nav.customers': '顧客',
   'sidebar.nav.collections': 'コレクション',
   'sidebar.nav.documents': 'ドキュメント',
