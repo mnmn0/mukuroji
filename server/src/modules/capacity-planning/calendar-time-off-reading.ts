@@ -240,18 +240,21 @@ export class CalendarTimeOffRefresher {
   private readonly timeOff: MemberTimeOffService
   /** Clock. */
   private readonly now: () => Date
+  /** Random number in [0, 1), which picks where each run starts among the members never read. */
+  private readonly random: () => number
 
   /**
    * Creates the refresher.
    *
    * @param readers - Calendar readers, one per calendar.
    * @param timeOff - Store of member time off.
-   * @param options - Clock.
+   * @param options - Clock, and random numbers replaced in tests.
    */
-  constructor(readers: readonly CalendarTimeOffSourceReader[], timeOff: MemberTimeOffService, options: { now?: () => Date } = {}) {
+  constructor(readers: readonly CalendarTimeOffSourceReader[], timeOff: MemberTimeOffService, options: { now?: () => Date, random?: () => number } = {}) {
     this.readers = readers
     this.timeOff = timeOff
     this.now = options.now ?? (() => new Date())
+    this.random = options.random ?? Math.random
   }
 
   /**
@@ -342,7 +345,11 @@ export class CalendarTimeOffRefresher {
     // Members never read include those with no calendar at all, which a read leaves without a
     // record, so they would come first in every run. Taking them in turn with the stalest read
     // members keeps the read members moving through the rotation however many there are.
-    const unread = members.filter((member) => !readStarts.has(member.memberId)).sort(byId)
+    // Members never read have no read time to rotate by, so each run starts among them at a random
+    // place: a run that stops early leaves a different part of them to later runs, so a member who
+    // connected a calendar but whose first read was never stored is reached without a write per run
+    // for every member with no calendar.
+    const unread = rotate(members.filter((member) => !readStarts.has(member.memberId)).sort(byId), this.random())
     const stale = members.filter((member) => readStarts.has(member.memberId)).sort((left, right) =>
       (readStarts.get(left.memberId) ?? '').localeCompare(readStarts.get(right.memberId) ?? '') || byId(left, right))
     const ordered = interleave(unread, stale)
@@ -362,6 +369,18 @@ export class CalendarTimeOffRefresher {
     }
     return total
   }
+}
+
+/**
+ * Starts a list at a place picked by a random number, wrapping around to its beginning.
+ *
+ * @param items - List to rotate.
+ * @param random - Random number in [0, 1).
+ * @returns The rotated list.
+ */
+function rotate<T>(items: readonly T[], random: number): T[] {
+  const start = Math.min(items.length - 1, Math.max(0, Math.floor(random * items.length)))
+  return items.length === 0 ? [] : [...items.slice(start), ...items.slice(0, start)]
 }
 
 /**

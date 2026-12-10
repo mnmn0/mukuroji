@@ -1,4 +1,4 @@
-import { GetCommand, PutCommand, TransactWriteCommand, type DynamoDBDocumentClient } from '@aws-sdk/lib-dynamodb'
+import { GetCommand, PutCommand, TransactWriteCommand, type DynamoDBDocumentClient, type TransactWriteCommandInput } from '@aws-sdk/lib-dynamodb'
 import { CapacityPlanningError } from '../../capacity-planning'
 import {
   googleCalendarConnectionForbidden,
@@ -9,6 +9,12 @@ import {
   type GoogleCalendarCredentialRepository,
   type PendingGoogleCalendarConnection,
 } from '../../google-calendar-connection'
+
+/** A condition check item of a DynamoDB transaction. */
+type ConditionCheckItem = {
+  /** The check itself. */
+  ConditionCheck: NonNullable<NonNullable<TransactWriteCommandInput['TransactItems']>[number]['ConditionCheck']>
+}
 
 /** Sort key prefix of a member's Google Calendar connection in the capacity planning table. */
 const RECORD_PREFIX = 'GOOGLE_CALENDAR#MEMBER#'
@@ -56,9 +62,11 @@ export class DynamoDbGoogleCalendarCredentialRepository implements GoogleCalenda
    *   than `expectedRevision`.
    * @param expectedRevision - Revision of the stored record this write is based on; zero means no
    *   record is stored yet.
-   * @param memberCondition - Condition that the member is still active, checked in the same write.
+   * @param memberCondition - Condition that the member is still active, checked in the same write;
+   *   its check must be a DynamoDB condition check item.
    * @throws CapacityPlanningError 409 when the stored revision differs; 403 when the member
    * condition no longer holds.
+   * @throws Error when the member condition is not a DynamoDB condition check.
    */
   async save(record: GoogleCalendarCredentialRecord, expectedRevision: number, memberCondition?: GoogleCalendarMemberCondition): Promise<void> {
     const put = {
@@ -80,8 +88,10 @@ export class DynamoDbGoogleCalendarCredentialRepository implements GoogleCalenda
       }
       return
     }
+    const check = memberCondition.check
+    if (!isConditionCheckItem(check)) throw new Error('The member condition is not a DynamoDB condition check.')
     try {
-      await this.documentClient.send(new TransactWriteCommand({ TransactItems: [{ Put: put }, memberCondition] }))
+      await this.documentClient.send(new TransactWriteCommand({ TransactItems: [{ Put: put }, { ConditionCheck: check.ConditionCheck }] }))
     } catch (error) {
       const codes = readCancellationCodes(error)
       // A lost revision race is reported first: the member check then decides nothing.
@@ -90,6 +100,18 @@ export class DynamoDbGoogleCalendarCredentialRepository implements GoogleCalenda
       throw error
     }
   }
+}
+
+/**
+ * Checks that a member condition is a DynamoDB condition check item.
+ *
+ * @param value - Store-specific check of the member condition.
+ * @returns Whether it names a table, a key, and a condition expression.
+ */
+function isConditionCheckItem(value: unknown): value is ConditionCheckItem {
+  if (!isRecord(value) || !isRecord(value.ConditionCheck)) return false
+  const check = value.ConditionCheck
+  return typeof check.TableName === 'string' && isRecord(check.Key) && typeof check.ConditionExpression === 'string'
 }
 
 /**

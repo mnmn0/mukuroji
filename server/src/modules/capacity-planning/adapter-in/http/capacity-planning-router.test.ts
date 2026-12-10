@@ -1,4 +1,4 @@
-import { describe, expect, test } from 'bun:test'
+import { describe, expect, spyOn, test } from 'bun:test'
 import type { MutationAuditContext } from '../../../audit'
 import {
   CapacityPlanningError,
@@ -486,6 +486,23 @@ describe('createCapacityPlanningRouter', () => {
 
     expect(calls).toContain('exchange:code-1')
     expect(calls.some((call) => call.startsWith('refresh:'))).toBe(false)
+  })
+
+  test('answers that the Google Calendar is connected when its first read cannot be stored', async () => {
+    const { router, timeOff } = createFixture({ google: true })
+    const headers = { Authorization: 'Bearer token' }
+    const started = await router.request('/api/me/calendar-time-off/google/authorization', { method: 'POST', headers })
+    const state = new URL((await started.json()).authorizationUrl).searchParams.get('state') ?? ''
+    spyOn(timeOff, 'replaceSource').mockRejectedValue(new Error('unavailable'))
+
+    const connected = await router.request('/api/me/calendar-time-off/google/connection', {
+      method: 'POST', headers, body: JSON.stringify({ state, code: 'code-1' }),
+    })
+
+    expect(connected.status).toBe(200)
+    expect((await connected.json()).connections[1]).toEqual({
+      source: 'google-calendar', mode: 'member', status: 'failed', accountName: 'member-1@gmail.com', connectable: true,
+    })
   })
 
   test('connects a member\'s Google Calendar once per started connection and disconnects it', async () => {

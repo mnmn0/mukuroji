@@ -25,8 +25,8 @@ function store(member: Pick<WorkspaceMember, 'status' | 'accessExpiresAt'> | und
 
 describe('readGoogleCalendarMemberCondition', () => {
   test('returns the condition of an active member whose access outlasts the write', async () => {
-    expect(await readGoogleCalendarMemberCondition(store({ status: 'active' }), 'workspace-1', 'm', until)).toEqual({ condition })
-    expect(await readGoogleCalendarMemberCondition(store({ status: 'active', accessExpiresAt: '2026-08-01T00:02:00.000Z' }), 'workspace-1', 'm', until)).toEqual({ condition })
+    expect(await readGoogleCalendarMemberCondition(store({ status: 'active' }), 'workspace-1', 'm', until)).toEqual({ condition: { check: condition } })
+    expect(await readGoogleCalendarMemberCondition(store({ status: 'active', accessExpiresAt: '2026-08-01T00:02:00.000Z' }), 'workspace-1', 'm', until)).toEqual({ condition: { check: condition } })
   })
 
   test('refuses a member whose access expires before the write could commit, though the condition alone would pass', async () => {

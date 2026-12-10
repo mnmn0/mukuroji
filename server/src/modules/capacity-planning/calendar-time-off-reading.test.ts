@@ -104,7 +104,7 @@ describe('CalendarTimeOffRefresher', () => {
         return { status: 'connected', entries: [] }
       },
     }
-    const refresher = new CalendarTimeOffRefresher([reader], service, { now })
+    const refresher = new CalendarTimeOffRefresher([reader], service, { now, random: () => 0 })
     await refresher.refreshMember('workspace-1', { memberId: 'b', email: 'b@example.com' })
     read.length = 0
 
@@ -116,6 +116,30 @@ describe('CalendarTimeOffRefresher', () => {
 
     expect(read).toEqual(['a', 'b'])
     expect(result).toEqual({ read: 2, failed: 0, deferred: 1 })
+  })
+
+  test('starts each run at another place among the never-read members, so one behind them is reached', async () => {
+    let clock = Date.parse('2026-08-01T00:00:00.000Z')
+    const now = () => new Date(clock)
+    const service = new MemberTimeOffService(new InMemoryMemberTimeOffRepository(), { now })
+    const read: string[] = []
+    const reader: CalendarTimeOffSourceReader = {
+      source: 'google-calendar',
+      read: async (_workspaceId, member) => {
+        read.push(member.memberId)
+        clock += 1_000
+        // c connected, but its first read was never stored; a has no calendar.
+        return member.memberId === 'a' ? 'not-connected' : { status: 'connected', entries: [] }
+      },
+    }
+    const members = [{ memberId: 'a', email: 'a@example.com' }, { memberId: 'b', email: 'b@example.com' }, { memberId: 'c', email: 'c@example.com' }]
+    await new CalendarTimeOffRefresher([reader], service, { now }).refreshMember('workspace-1', members[1] ?? { memberId: 'b', email: 'b@example.com' })
+    read.length = 0
+
+    await new CalendarTimeOffRefresher([reader], service, { now, random: () => 0 }).refreshMembers('workspace-1', members, { deadline: clock + 1_500 })
+    await new CalendarTimeOffRefresher([reader], service, { now, random: () => 0.5 }).refreshMembers('workspace-1', members, { deadline: clock + 1_500 })
+
+    expect(read).toEqual(['a', 'b', 'c', 'b'])
   })
 
   test('keeps reading connected members when many members have no calendar', async () => {
@@ -131,7 +155,7 @@ describe('CalendarTimeOffRefresher', () => {
         return member.memberId.startsWith('connected') ? { status: 'connected', entries: [] } : 'not-connected'
       },
     }
-    const refresher = new CalendarTimeOffRefresher([reader], service, { now })
+    const refresher = new CalendarTimeOffRefresher([reader], service, { now, random: () => 0 })
     const connected = ['connected-1', 'connected-2'].map((memberId) => ({ memberId, email: `${memberId}@example.com` }))
     for (const member of connected) await refresher.refreshMember('workspace-1', member)
     const unconnected = Array.from({ length: 5 }, (_, index) => ({ memberId: `none-${index}`, email: `none-${index}@example.com` }))
@@ -157,7 +181,7 @@ describe('CalendarTimeOffRefresher', () => {
         return member.memberId.startsWith('connected') ? { status: 'connected', entries: [] } : 'not-connected'
       },
     }
-    const refresher = new CalendarTimeOffRefresher([reader], service, { now })
+    const refresher = new CalendarTimeOffRefresher([reader], service, { now, random: () => 0 })
     const members = ['gone-1', 'gone-2', 'connected-1', 'connected-2'].map((memberId) => ({ memberId, email: `${memberId}@example.com` }))
     // The disconnected members keep a record with no calendar in it.
     for (const member of members.slice(0, 2)) {
@@ -191,7 +215,7 @@ describe('CalendarTimeOffRefresher', () => {
         return { status: 'connected', entries: [] }
       },
     }
-    const refresher = new CalendarTimeOffRefresher([outlook, google], service, { now })
+    const refresher = new CalendarTimeOffRefresher([outlook, google], service, { now, random: () => 0 })
     const members = ['both-1', 'both-2', 'google-1', 'google-2'].map((memberId) => ({ memberId, email: `${memberId}@example.com` }))
     // Members who also used Outlook keep its old read time.
     for (const member of members.slice(0, 2)) {
@@ -218,7 +242,7 @@ describe('CalendarTimeOffRefresher', () => {
         return { status: 'connected', entries: [] }
       },
     })
-    const refresher = new CalendarTimeOffRefresher([reader('outlook-calendar'), reader('google-calendar')], service, { now })
+    const refresher = new CalendarTimeOffRefresher([reader('outlook-calendar'), reader('google-calendar')], service, { now, random: () => 0 })
 
     expect(await refresher.refreshMember('workspace-1', { memberId: 'm', email: 'm@example.com' }, { sources: ['google-calendar'] })).toEqual({ read: 1, failed: 0 })
     expect(read).toEqual(['google-calendar'])
@@ -232,7 +256,7 @@ describe('CalendarTimeOffRefresher', () => {
       entries: [{ id: 'g', source: 'google-calendar', title: '休暇', detectedBy: 'keyword', span: { kind: 'all-day', fromDate: '2026-08-03', toDate: '2026-08-03' } }],
     })
     const revision = (await service.getMine('workspace-1', 'm')).revision
-    const refresher = new CalendarTimeOffRefresher([{ source: 'google-calendar', read: async () => 'not-connected' }], service, { now })
+    const refresher = new CalendarTimeOffRefresher([{ source: 'google-calendar', read: async () => 'not-connected' }], service, { now, random: () => 0 })
 
     expect(await refresher.refreshMember('workspace-1', { memberId: 'm', email: 'm@example.com' })).toEqual({ read: 0, failed: 0 })
     const mine = await service.getMine('workspace-1', 'm')
@@ -247,7 +271,7 @@ describe('CalendarTimeOffRefresher', () => {
     const now = () => new Date('2026-08-01T00:00:00.000Z')
     const service = new MemberTimeOffService(new InMemoryMemberTimeOffRepository(), { now })
     const entry = (id: string) => ({ id, source: 'google-calendar' as const, title: '休暇', detectedBy: 'keyword' as const, span: { kind: 'all-day' as const, fromDate: '2026-08-03', toDate: '2026-08-03' } })
-    const refresher = new CalendarTimeOffRefresher([{ source: 'google-calendar', read: async () => ({ status: 'not-connected', generationThrough: 4 }) }], service, { now })
+    const refresher = new CalendarTimeOffRefresher([{ source: 'google-calendar', read: async () => ({ status: 'not-connected', generationThrough: 4 }) }], service, { now, random: () => 0 })
 
     // A read of the removed account is dropped.
     await service.replaceSource('workspace-1', 'm', 'google-calendar', { status: 'connected', entries: [entry('old')], startedAt: '2026-07-31T23:00:00.000Z', generation: 3 })
@@ -267,7 +291,7 @@ describe('CalendarTimeOffRefresher', () => {
       id: `e${index}`, source: 'outlook-calendar' as const, title: '休暇', detectedBy: 'keyword' as const,
       span: { kind: 'all-day' as const, fromDate: '2026-08-03', toDate: '2026-08-03' },
     }))
-    const refresher = new CalendarTimeOffRefresher([{ source: 'outlook-calendar', read: async () => ({ status: 'connected', entries }) }], service, { now })
+    const refresher = new CalendarTimeOffRefresher([{ source: 'outlook-calendar', read: async () => ({ status: 'connected', entries }) }], service, { now, random: () => 0 })
 
     expect(await refresher.refreshMember('workspace-1', { memberId: 'm', email: 'm@example.com' })).toEqual({ read: 0, failed: 1 })
   })
@@ -294,7 +318,7 @@ describe('CalendarTimeOffRefresher', () => {
         return undefined
       },
     }
-    const refresher = new CalendarTimeOffRefresher([outlook, google], service, { now })
+    const refresher = new CalendarTimeOffRefresher([outlook, google], service, { now, random: () => 0 })
 
     const result = await refresher.refreshMembers('workspace-1', [
       { memberId: 'member-1', email: 'one@example.com' },
@@ -330,7 +354,7 @@ describe('CalendarTimeOffRefresher', () => {
         }
       },
     })
-    const refresher = new CalendarTimeOffRefresher([reader('outlook-calendar'), reader('google-calendar')], service, { now })
+    const refresher = new CalendarTimeOffRefresher([reader('outlook-calendar'), reader('google-calendar')], service, { now, random: () => 0 })
 
     const result = await refresher.refreshMembers('workspace-1', [
       { memberId: 'leaving', email: 'leaving@example.com' },

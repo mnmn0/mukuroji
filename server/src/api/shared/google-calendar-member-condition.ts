@@ -31,5 +31,5 @@ export async function readGoogleCalendarMemberCondition(
   if (member?.status !== 'active') return undefined
   if (member.accessExpiresAt !== undefined && !(Date.parse(member.accessExpiresAt) > until)) return undefined
   // A member store without transactions, such as in local runs, is checked by the read only.
-  return condition ? { condition } : {}
+  return condition ? { condition: { check: condition } } : {}
 }

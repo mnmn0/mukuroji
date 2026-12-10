@@ -3,13 +3,16 @@ import type { CalendarNotConnected, CalendarReadWindow, CalendarTimeOffMember, C
 import { mapGoogleCalendarEvent } from './calendar-time-off-reading'
 import { CapacityPlanningError } from './capacity-planning'
 import type { CalendarTimeOffReadResult, MemberTimeOffService, StoredCalendarTimeOffEntry } from './member-time-off'
-import type { WorkspaceAccessTransactWriteItem } from '../workspace-access'
 
 /**
- * Transaction condition that the member is still an active Workspace member, checked in the same
- * write as their account. Built by the HTTP composition from the Workspace member it read.
+ * Condition that the member is still an active Workspace member, checked in the same write as their
+ * account. The composition builds it from the Workspace member it read; the application only hands
+ * it to the store, whose adapter knows and checks its shape.
  */
-export type GoogleCalendarMemberCondition = WorkspaceAccessTransactWriteItem
+export type GoogleCalendarMemberCondition = {
+  /** Store-specific check, opaque to the application. */
+  readonly check: unknown
+}
 
 /** API path Google returns to after consent; the OAuth client must register it as a redirect URI. */
 export const GOOGLE_CALENDAR_CALLBACK_PATH = '/api/public/calendar-time-off/google/callback'
@@ -306,7 +309,7 @@ export class GoogleCalendarConnectionService {
    * @param options - `activeMember` reads, once Google has answered, whether the member is still
    *   active, and the condition that keeps them so until the account is written: `undefined` when
    *   they are not, and no condition where the store cannot check one.
-   * @returns Whether an account was connected.
+   * @returns Whether an account was connected, and its address when it was.
    * @throws CapacityPlanningError 400 when the state is unknown, used, expired, or another member's;
    * 403 when the member lost access while Google answered; 502 when Google refuses the code.
    */
@@ -316,7 +319,7 @@ export class GoogleCalendarConnectionService {
     input: { state: string, code?: string },
     deadline: number,
     options: { activeMember?: () => Promise<{ condition?: GoogleCalendarMemberCondition } | undefined> } = {},
-  ): Promise<{ connected: boolean }> {
+  ): Promise<{ connected: boolean, accountName?: string }> {
     const config = await this.requireConfig(workspaceId)
     const record = await this.ports.repository.get(workspaceId, memberId)
     const pending = record.pending
@@ -357,34 +360,23 @@ export class GoogleCalendarConnectionService {
     if (options.activeMember) {
       const active = await options.activeMember()
       if (!active) {
-        await this.revokeUnsaved(workspaceId, memberId, consumedRevision, tokens.refreshToken, deadline)
+        await this.revokeUnsavedQuietly(workspaceId, memberId, consumedRevision, tokens.refreshToken, deadline)
         throw googleCalendarConnectionForbidden()
       }
       memberCondition = active.condition
     }
-    // Every older account's events are dropped and its reads fenced before the new account is saved,
-    // whether the old account is replaced now or was removed by a disconnect whose own fence failed,
-    // so no read of an older account, however late, is written once the new one is connected. Every
-    // read carries the generation of the account it used, and reads of the new account carry a newer
-    // one and are kept. When the fence cannot be written, nothing is connected and a connected old
-    // account stays as it was. When the save below then fails, a connected old account stays but
-    // shows as not connected until the member connects again.
-    try {
-      await this.ports.timeOff.forgetGeneration(workspaceId, memberId, 'google-calendar', consumedRevision)
-    } catch (error) {
-      await this.revokeUnsaved(workspaceId, memberId, consumedRevision, tokens.refreshToken, deadline)
-      throw error
-    }
     // The account is saved only over the record this attempt used up. A disconnect or a new
-    // attempt while Google answered changed it, and this attempt must not connect the member again.
+    // attempt while Google answered changed it, and this attempt must not connect the member again;
+    // the account connected now, and the events read from it, then stay as they are.
     try {
       await this.ports.repository.save({ workspaceId, memberId, credential, revision: generation }, consumedRevision, memberCondition)
     } catch (error) {
-      if (error instanceof CapacityPlanningError && error.status === 403) {
-        await this.revokeUnsaved(workspaceId, memberId, consumedRevision, tokens.refreshToken, deadline)
+      if (!(error instanceof CapacityPlanningError && error.status === 409)) {
+        // A refused member condition, or a write whose outcome is unknown: the token is revoked when
+        // the record shows that nothing was saved and no other account may share the grant.
+        await this.revokeUnsavedQuietly(workspaceId, memberId, consumedRevision, tokens.refreshToken, deadline)
         throw error
       }
-      if (!(error instanceof CapacityPlanningError && error.status === 409)) throw error
       // Google revokes the whole grant, not only this token, so the token is revoked only when
       // nothing else may hold the same grant: the one write since this attempt was a disconnect.
       // Another attempt shows as a second write even while it exchanges its code without a pending
@@ -395,7 +387,18 @@ export class GoogleCalendarConnectionService {
       }
       throw new CapacityPlanningError(409, 'GoogleCalendarConnectionSuperseded', 'The Google Calendar connection changed while it was being completed. Try again.')
     }
-    return { connected: true }
+    // Once the new account is saved, every older account's events are dropped and its reads fenced,
+    // whether the old account was replaced now or removed by a disconnect whose own fence failed.
+    // A read of an older account that is stored before this fence is dropped by it, and one that
+    // finishes after it is refused. Reads of the new account carry a newer generation and are kept.
+    // When the fence cannot be written, the first read of the new account still replaces whatever an
+    // older account stored, and a read of an older account cannot replace it afterwards.
+    try {
+      await this.ports.timeOff.forgetGeneration(workspaceId, memberId, 'google-calendar', consumedRevision)
+    } catch (error) {
+      console.warn(JSON.stringify({ message: 'The events of the earlier Google account could not be dropped.', error: error instanceof Error ? error.name : 'Unknown' }))
+    }
+    return { connected: true, accountName }
   }
 
   /**
@@ -412,8 +415,15 @@ export class GoogleCalendarConnectionService {
    * @param refreshToken - Plain refresh token.
    * @param deadline - Epoch milliseconds by which Google must answer.
    */
-  private async revokeUnsaved(workspaceId: string, memberId: string, consumedRevision: number, refreshToken: string, deadline: number): Promise<void> {
-    const current = await this.ports.repository.get(workspaceId, memberId)
+  private async revokeUnsavedQuietly(workspaceId: string, memberId: string, consumedRevision: number, refreshToken: string, deadline: number): Promise<void> {
+    let current: GoogleCalendarCredentialRecord
+    try {
+      current = await this.ports.repository.get(workspaceId, memberId)
+    } catch (error) {
+      // Without the record it is unknown whether the token was saved, so it is kept.
+      console.warn(JSON.stringify({ message: 'The Google Calendar connection could not be read to revoke an unsaved token.', error: error instanceof Error ? error.name : 'Unknown' }))
+      return
+    }
     if (current.revision !== consumedRevision || current.credential) return
     await this.revokeQuietly(refreshToken, deadline)
   }
@@ -438,12 +448,38 @@ export class GoogleCalendarConnectionService {
     })
     // Every account saved before this write has an older generation than its revision, and any
     // account connected since, such as while this write's answer was slow, a newer one; so the
-    // reads of the removed account are dropped and those of a newer account kept.
-    await this.ports.timeOff.forgetGeneration(workspaceId, memberId, 'google-calendar', emptied)
-    if (!removed.credential) return
+    // reads of the removed account are dropped and those of a newer account kept. The removed token
+    // is revoked even when this fails: it cannot be read again, so a retried disconnect could not.
+    let fenceError: { error: unknown } | undefined
+    try {
+      await this.ports.timeOff.forgetGeneration(workspaceId, memberId, 'google-calendar', emptied)
+    } catch (error) {
+      fenceError = { error }
+    }
+    await this.revokeRemoved(workspaceId, memberId, emptied, removed.credential, deadline)
+    if (fenceError) throw fenceError.error
+  }
+
+  /**
+   * Revokes the token a disconnect removed, unless a connection was started since.
+   *
+   * @param workspaceId - Workspace identifier.
+   * @param memberId - Member identifier.
+   * @param emptied - Revision the disconnect left.
+   * @param removedCredential - Account the disconnect removed, if any.
+   * @param deadline - Epoch milliseconds by which Google must answer.
+   */
+  private async revokeRemoved(
+    workspaceId: string,
+    memberId: string,
+    emptied: number,
+    removedCredential: GoogleCalendarCredential | undefined,
+    deadline: number,
+  ): Promise<void> {
+    if (!removedCredential) return
     let token: string | undefined
     try {
-      token = await this.ports.cipher.decrypt(removed.credential.refreshToken, workspaceId, memberId)
+      token = await this.ports.cipher.decrypt(removedCredential.refreshToken, workspaceId, memberId)
     } catch (error) {
       console.warn(JSON.stringify({ message: 'The Google Calendar token could not be decrypted to revoke it.', error: error instanceof Error ? error.name : 'Unknown' }))
     }
@@ -562,7 +598,7 @@ export class GoogleCalendarTimeOffReader implements CalendarTimeOffSourceReader 
     if (!config || config.workspaceId !== workspaceId) return { status: 'needs-reauth', accountName: credential.accountName, entries: [], generation: credential.generation }
     let result: CalendarTimeOffReadResult
     try {
-      const refreshToken = await this.cipher.decrypt(credential.refreshToken, workspaceId, member.memberId)
+      const refreshToken = await decryptRefreshToken(this.cipher, workspaceId, member.memberId, credential.refreshToken)
       const { accessToken } = await this.api.refreshAccessToken(config, refreshToken, window.deadline)
       const entries: StoredCalendarTimeOffEntry[] = []
       for (const event of await this.api.listEvents(accessToken, window)) {
@@ -580,6 +616,26 @@ export class GoogleCalendarTimeOffReader implements CalendarTimeOffSourceReader 
     // lands after this check is caught by the generation the result carries.
     if ((await this.repository.get(workspaceId, member.memberId)).credential?.generation !== credential.generation) return undefined
     return result
+  }
+}
+
+/**
+ * Decrypts a stored refresh token for a read.
+ *
+ * @param cipher - Credential cipher.
+ * @param workspaceId - Workspace of the member.
+ * @param memberId - Member whose token it is.
+ * @param ciphertext - Stored refresh token.
+ * @returns The plain refresh token.
+ * @throws GoogleCalendarApiError `failed` when it cannot be decrypted, so the read reports a failure
+ * of this account, with its generation, rather than an unknown error.
+ */
+async function decryptRefreshToken(cipher: CalendarCredentialCipher, workspaceId: string, memberId: string, ciphertext: string): Promise<string> {
+  try {
+    return await cipher.decrypt(ciphertext, workspaceId, memberId)
+  } catch (error) {
+    console.warn(JSON.stringify({ message: 'The Google Calendar token could not be decrypted to read.', error: error instanceof Error ? error.name : 'Unknown' }))
+    throw new GoogleCalendarApiError('failed', 'The Google Calendar token could not be decrypted.')
   }
 }
 

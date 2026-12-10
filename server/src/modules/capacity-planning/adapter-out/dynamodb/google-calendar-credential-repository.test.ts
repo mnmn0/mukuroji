@@ -39,18 +39,21 @@ describe('DynamoDbGoogleCalendarCredentialRepository', () => {
       return {}
     })
     const record = { workspaceId: 'workspace-1', memberId: 'member-1', credential, revision: 2 }
-    const condition = { ConditionCheck: { TableName: 'access', Key: { workspaceId: 'workspace-1', recordKey: 'MEMBER#member-1' }, ConditionExpression: '#status = :active' } }
+    const check = { ConditionCheck: { TableName: 'access', Key: { workspaceId: 'workspace-1', recordKey: 'MEMBER#member-1' }, ConditionExpression: '#status = :active' } }
+    const condition = { check }
 
     await repository.save(record, 1, condition)
     await expect(repository.save(record, 1, condition)).rejects.toMatchObject({ status: 409, code: 'GoogleCalendarConnectionConflict' })
     await expect(repository.save(record, 1, condition)).rejects.toMatchObject({ status: 403, code: 'GoogleCalendarConnectionForbidden' })
+    await expect(repository.save(record, 1, { check: { Put: {} } })).rejects.toThrow('not a DynamoDB condition check')
 
     expect(inputs[0]).toEqual({
       TransactItems: [
         { Put: { TableName: 'capacity', Item: { ...record, recordKey: 'GOOGLE_CALENDAR#MEMBER#member-1' }, ConditionExpression: 'revision = :expectedRevision', ExpressionAttributeValues: { ':expectedRevision': 1 } } },
-        condition,
+        check,
       ],
     })
+    expect(inputs).toHaveLength(3)
   })
 
   test('reads a stored connection, an empty one, and refuses a malformed item', async () => {
