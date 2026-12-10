@@ -4,6 +4,7 @@ import {
   TRIAGE_ENTRY_SCHEMA_VERSION,
   type TriageConfiguration,
   type TriageEntry,
+  type TriageFormSubmission,
 } from '@mukuroji/contracts'
 import { createAuditEventId, createRequestFingerprint } from '../../../audit'
 import { createTriageCapabilities, TriageError } from '../../domain/triage-entry'
@@ -246,6 +247,79 @@ function createDependencies(
     router: createTriageRouter(dependencies),
   }
 }
+
+describe('triage form submission routes (ADR 0138)', () => {
+  /**
+   * Builds the intake view of a form submission returned by the reader stub.
+   *
+   * @param id - Submission ID.
+   * @returns An empty but complete form submission view.
+   */
+  const submissionView = (id: string): TriageFormSubmission => ({
+    id,
+    formDefaultLocale: 'ja',
+    answers: [],
+    attachments: [],
+    messages: [],
+    customFieldValues: {},
+  })
+
+  /**
+   * Builds a form-sourced triage entry for the form submission routes.
+   *
+   * @param visibility - Source visibility granted to the caller.
+   * @returns A triage entry that points at `submission-1`.
+   */
+  const formEntry = (visibility: TriageEntry['permission']['visibility'] = 'full'): TriageEntry => ({
+    ...createEntry(visibility, 'triage_submission-1'),
+    source: { kind: 'form', sourceId: 'submission-1', formId: 'form-1', submissionId: 'submission-1' },
+  })
+
+  test('reads the submission and attachment access through Team triage read access', async () => {
+    const reads: string[] = []
+    const accesses: string[] = []
+    const { router } = createDependencies(formEntry(), undefined, undefined, {
+      readFormSubmission: async (workspaceId, submissionId) => {
+        reads.push(`${workspaceId}:${submissionId}`)
+        return submissionView(submissionId)
+      },
+      createFormAttachmentAccess: async (workspaceId, submissionId, attachmentId) => {
+        accesses.push(`${workspaceId}:${submissionId}:${attachmentId}`)
+        return { url: 'https://files.example/signed' }
+      },
+    })
+
+    const read = await router.request('/api/teams/support/triage-entries/triage_submission-1/form-submission')
+    const access = await router.request(
+      '/api/teams/support/triage-entries/triage_submission-1/form-submission/attachments/attachment-1/access',
+      { method: 'POST' },
+    )
+
+    expect(read.status).toBe(200)
+    expect(access.status).toBe(200)
+    expect(reads).toEqual(['workspace-1:submission-1'])
+    expect(accesses).toEqual(['workspace-1:submission-1:attachment-1'])
+  })
+
+  test('hides submissions for non-form, restricted, or other-Team entries', async () => {
+    /**
+     * Stub reader that would return the submission if the route allowed it.
+     *
+     * @returns A minimal submission payload.
+     */
+    const readFormSubmission = async () => submissionView('submission-1')
+    const chat = createDependencies(createEntry('full'), undefined, undefined, { readFormSubmission })
+    const restricted = createDependencies(formEntry('denied'), undefined, undefined, { readFormSubmission })
+
+    expect((await chat.router.request('/api/teams/support/triage-entries/triage-1/form-submission')).status).toBe(404)
+    expect((await restricted.router.request(
+      '/api/teams/support/triage-entries/triage_submission-1/form-submission',
+    )).status).toBe(404)
+    expect((await restricted.router.request(
+      '/api/teams/other/triage-entries/triage_submission-1/form-submission',
+    )).status).toBe(404)
+  })
+})
 
 describe('triage HTTP router', () => {
   test('passes authenticated context to atomic accept-create orchestration', async () => {

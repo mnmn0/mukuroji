@@ -23,6 +23,7 @@ import {
 } from './runtime-controls';
 import type { WorkerChannels } from './workers/channels';
 import { NODE_LAMBDA_BUNDLING } from '../config/lambda-bundling';
+import { outlookCalendarSecretArn } from './workers/calendar-time-off';
 
 /**
  * Inputs required to build the shared API Lambda runtime.
@@ -784,6 +785,11 @@ export function buildApiRuntime(
           resourceName: 'mukuroji/slack-ingest-??????',
           arnFormat: cdk.ArnFormat.COLON_RESOURCE_NAME,
         })],
+      }),
+      // The operator creates the Outlook calendar secret; without it no calendar is read (ADR 0135).
+      new iam.PolicyStatement({
+        actions: ['secretsmanager:GetSecretValue'],
+        resources: [outlookCalendarSecretArn(scope)],
       }),
     ],
   });

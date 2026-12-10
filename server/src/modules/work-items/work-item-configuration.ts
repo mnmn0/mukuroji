@@ -1669,7 +1669,9 @@ export function normalizeCustomFieldValues(
       if (definition.type === 'formula') {
         throw invalidFieldValue(`Formula field "${fieldId}" is read-only.`)
       }
-      if (candidate === null && options.mode === 'update') {
+      // null clears the field: on update it removes the stored value, and on create it keeps the
+      // field empty instead of applying its default.
+      if (candidate === null) {
         delete values[fieldId]
         continue
       }

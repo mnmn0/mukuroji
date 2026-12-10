@@ -121,6 +121,8 @@ Definition は stable `id`、表示名、`type`、`sortOrder`、`required`、任
 
 `projectIds` が無い definition は scope の全 Work Item に適用する。指定されている場合は、Work Item の `assignedProjectId` が含まれるときだけ適用する。Project assignment と custom field value を同時変更するときは、変更後 snapshot 全体へ required/default/validation を適用する。
 
+作成時は `defaultValue` を入れてから送られた値を重ねる。作成時に `null` を送った項目は既定値を入れず空欄で作る。必須項目の `null` は拒否するが、`quickCapture` で Backlog に仮保存するときは必須項目を空欄のまま作れるので、`null` も空欄として受け付ける。受付の起票で、画面で空欄にした項目を空欄のまま作るために使う。更新時の `null` は保存済みの値を消す。
+
 ### Type と保存表現
 
 | Type | Value representation | Validation |

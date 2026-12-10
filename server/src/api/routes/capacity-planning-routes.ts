@@ -35,6 +35,9 @@ const capacityPlanningDependencies = {
   get memberTimeOffService() {
     return requireAppDependencies().capacityPlanning.memberTimeOffService
   },
+  get calendarTimeOffRefresher() {
+    return requireAppDependencies().capacityPlanning.calendarTimeOffRefresher
+  },
 }
 
 const WORKLOAD_PROJECT_MEMBER_BATCH_SIZE = 20
@@ -136,6 +139,7 @@ function toCapacityPlanningErrorResponse(c: Context, error: unknown) {
     error.status === 409 ||
     error.status === 413 ||
     error.status === 422 ||
+    error.status === 429 ||
     error.status === 503
     ? error.status
     : 502
@@ -230,6 +234,14 @@ export function registerCapacityPlanningRoutes(routeApp: Hono): void {
       (await loadAuthorizedTeamIssue(principal, teamId, workItemId, minimum)).detail.issue.assignedProjectId ?? undefined,
     getCapacityPlanning: () => capacityPlanningDependencies.capacityPlanningService,
     getMemberTimeOff: () => capacityPlanningDependencies.memberTimeOffService,
+    getCalendarTimeOffRefresher: () => capacityPlanningDependencies.calendarTimeOffRefresher,
+    readMemberEmail: async (principal) => {
+      const member = await workspaceDependencies.workspaceAccess.getMember(principal.directoryId, principal.userKey)
+      // A strongly consistent read, so a deactivation or an expiry during a calendar read is seen.
+      const active = member?.status === 'active' &&
+        !(member.accessExpiresAt && Date.parse(member.accessExpiresAt) <= Date.now())
+      return active ? member.email : undefined
+    },
     readJson,
     mapError: toCapacityPlanningErrorResponse,
   }))
