@@ -454,6 +454,12 @@ const enterpriseRoutePermissionRules = [
     permission: 'requests.manage',
     alternativePermissions: ['workspace.manage'],
   },
+  // Opening a form attachment issues a download link and changes nothing (ADR 0138).
+  {
+    method: 'POST',
+    pathPattern: '/api/teams/:teamId/triage-entries/:entryId/form-submission/attachments/:attachmentId/access',
+    permission: 'teams.read',
+  },
   {
     method: 'GET',
     pathPattern: '/api/teams/:teamId/triage*',

@@ -9,8 +9,8 @@ test('preserves the complete HTTP method and canonical path inventory', () => {
     .map(({ method, path }) => `${method} ${path}`)
     .sort()
 
-  expect(inventory).toHaveLength(734)
-  expect(new Set(inventory).size).toBe(730)
+  expect(inventory).toHaveLength(737)
+  expect(new Set(inventory).size).toBe(733)
   expect(inventory).toContain('POST /api/client-errors')
   expect(inventory).toContain('GET /api/customers/project-links')
   expect(inventory).toContain('GET /api/v1/projects/:projectId/charter')
@@ -50,6 +50,7 @@ test('preserves the complete HTTP method and canonical path inventory', () => {
   expect(inventory).not.toContain('PATCH /api/teams/:teamId/workload/profiles/:memberId/time-off/:timeOffId')
   expect(inventory).toContain('GET /api/me/calendar-time-off')
   expect(inventory).toContain('PATCH /api/me/calendar-time-off/entries/:entryId')
+  expect(inventory).toContain('POST /api/me/calendar-time-off/refresh')
   expect(inventory).toContain('GET /api/me/availability-outlook')
   expect(inventory).toContain('GET /api/workspace/time-entry-categories')
   expect(inventory).toContain('GET /api/workspace/work-phases')
@@ -294,7 +295,11 @@ test('preserves the complete HTTP method and canonical path inventory', () => {
   expect(inventory).toContain('PUT /api/workspace/github/repositories/:repositoryId')
   expect(inventory).toContain('DELETE /api/workspace/github/logins/:login')
   expect(inventory).toContain('GET /api/teams/:teamId/issues/:issueId/github-activity')
+  expect(inventory).toContain('GET /api/teams/:teamId/triage-entries/:entryId/form-submission')
+  expect(inventory).toContain(
+    'POST /api/teams/:teamId/triage-entries/:entryId/form-submission/attachments/:attachmentId/access',
+  )
   expect(createHash('sha256').update(inventory.join('\n')).digest('hex')).toBe(
-    '2df38d8091a81e0a8cfae52bc8e2a2a7233f8c451439047ac24a13660e8f4f90',
+    '9d0d832e2217b9620e764684b11badd297c4450d5f0093f5296052bdc3a568e2',
   )
 })

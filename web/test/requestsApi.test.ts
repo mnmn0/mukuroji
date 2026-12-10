@@ -1,13 +1,12 @@
 import { afterEach, describe, expect, test } from 'bun:test'
 import {
-  applyRequestSubmissionAction,
-  createRequestAttachmentAccess,
+  createTriageFormAttachmentAccess,
   getPublicRequestForm,
   getRequestForm,
   getRequestFormManagementScopes,
   getRequestForms,
-  getRequestQueue,
   getRequestThread,
+  getTriageFormSubmission,
   publishRequestForm,
   replyToRequestThread,
   submitPublicRequest,
@@ -30,8 +29,6 @@ describe('request admin API', () => {
       { forms: [] },
       { id: 'form/1' },
       { id: 'form/1' },
-      { submissions: [] },
-      { id: 'submission/1', revision: 2 },
     ])
 
     await getRequestForms('access-token')
@@ -42,20 +39,11 @@ describe('request admin API', () => {
       'access-token',
       mutationContext,
     )
-    await getRequestQueue('access-token', { limit: 25, status: 'received' })
-    await applyRequestSubmissionAction(
-      'submission/1',
-      { action: 'assign', assigneeUserId: 'demo@example.com', expectedRevision: 1 },
-      'access-token',
-      mutationContext,
-    )
 
     expect(requests.map((request) => request.url)).toEqual([
       '/api/request-forms',
       '/api/request-forms/form%2F1',
       '/api/request-forms/form%2F1',
-      '/api/request-queue?limit=25&status=received',
-      '/api/request-submissions/submission%2F1/actions',
     ])
     expect(requests.every((request) =>
       new Headers(request.init.headers).get('Authorization') === 'Bearer access-token'
@@ -63,7 +51,7 @@ describe('request admin API', () => {
     expect(new Headers(requests[2]?.init.headers).get('Idempotency-Key')).toBe(
       'request-idempotency-1',
     )
-    expect(new Headers(requests[4]?.init.headers).get('X-Correlation-Id')).toBe(
+    expect(new Headers(requests[2]?.init.headers).get('X-Correlation-Id')).toBe(
       'request-correlation-1',
     )
   })
@@ -77,29 +65,89 @@ describe('request admin API', () => {
     expect(requests[0]?.init.method).toBe('POST')
     expect(JSON.parse(String(requests[0]?.init.body))).toEqual({ expectedRevision: 7 })
   })
-
-  test('follows opaque queue cursors and creates scan-gated attachment access', async () => {
+  test('creates scan-gated attachment access with stable mutation headers', async () => {
     const requests = installFetchRecorder([
-      { submissions: [] },
       { expiresAt: '2026-07-16T03:00:00.000Z', url: 'https://files.example/signed' },
     ])
 
-    await getRequestQueue('access-token', { cursor: 'opaque/cursor', limit: 50 })
-    await createRequestAttachmentAccess(
-      'submission/1',
+    await createTriageFormAttachmentAccess(
+      'team/1',
+      'triage_submission/1',
       'attachment/1',
       'access-token',
       mutationContext,
     )
 
-    expect(requests.map((request) => request.url)).toEqual([
-      '/api/request-queue?cursor=opaque%2Fcursor&limit=50',
-      '/api/request-submissions/submission%2F1/attachments/attachment%2F1/access',
-    ])
-    expect(requests[1]?.init.method).toBe('POST')
-    expect(new Headers(requests[1]?.init.headers).get('Idempotency-Key')).toBe(
+    expect(requests[0]?.url).toBe(
+      '/api/teams/team%2F1/triage-entries/triage_submission%2F1/form-submission/attachments/attachment%2F1/access',
+    )
+    expect(requests[0]?.init.method).toBe('POST')
+    expect(new Headers(requests[0]?.init.headers).get('Idempotency-Key')).toBe(
       'request-idempotency-1',
     )
+  })
+})
+
+describe('Team intake form submission API', () => {
+  const validSubmission = {
+    id: 'submission-1',
+    formDefaultLocale: 'en',
+    answers: [{
+      fieldId: 'impact',
+      label: { en: 'Impact' },
+      options: [{ id: 'blocked', label: { en: 'Blocked' } }],
+      value: 'blocked',
+    }],
+    attachments: [{
+      contentType: 'image/png',
+      fieldId: 'files',
+      fileName: 'screen.png',
+      id: 'attachment-1',
+      scanStatus: 'available',
+      sizeBytes: 10,
+    }],
+    messages: [{
+      body: 'Safari 18',
+      createdAt: '2026-08-09T02:00:00.000Z',
+      direction: 'requester',
+      id: 'message-1',
+      source: 'web',
+    }],
+    customFieldValues: { severity: 'high' },
+    workItemTypeId: 'bug',
+    routingRules: [{ projectId: 'hidden' }],
+  }
+
+  test('returns only the validated submission fields', async () => {
+    const requests = installFetchRecorder([validSubmission])
+
+    const submission = await getTriageFormSubmission('team/1', 'entry/1', 'access-token')
+
+    expect(requests[0]?.url).toBe('/api/teams/team%2F1/triage-entries/entry%2F1/form-submission')
+    expect(submission).toEqual({
+      id: 'submission-1',
+      formDefaultLocale: 'en',
+      answers: validSubmission.answers,
+      attachments: validSubmission.attachments,
+      messages: validSubmission.messages,
+      customFieldValues: { severity: 'high' },
+      workItemTypeId: 'bug',
+    })
+  })
+
+  test('rejects a response with missing answers or a malformed element', async () => {
+    installFetchRecorder([
+      { ...validSubmission, answers: undefined },
+      { ...validSubmission, attachments: [{ ...validSubmission.attachments[0], scanStatus: 'clean' }] },
+      { ...validSubmission, messages: [{ ...validSubmission.messages[0], body: 1 }] },
+    ])
+
+    for (let index = 0; index < 3; index += 1) {
+      await expect(getTriageFormSubmission('team-1', 'entry-1', 'access-token')).rejects.toMatchObject({
+        code: 'InvalidRequestIntakeResponse',
+        status: 502,
+      })
+    }
   })
 })
 
