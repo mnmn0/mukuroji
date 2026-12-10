@@ -1,5 +1,5 @@
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto'
-import type { CalendarReadWindow, CalendarTimeOffMember, CalendarTimeOffSourceReader } from './calendar-time-off-reading'
+import type { CalendarNotConnected, CalendarReadWindow, CalendarTimeOffMember, CalendarTimeOffSourceReader } from './calendar-time-off-reading'
 import { mapGoogleCalendarEvent } from './calendar-time-off-reading'
 import { CapacityPlanningError } from './capacity-planning'
 import type { CalendarTimeOffReadResult, MemberTimeOffService, StoredCalendarTimeOffEntry } from './member-time-off'
@@ -33,6 +33,7 @@ export interface GoogleCalendarConfigSource {
    * Reads the OAuth client.
    *
    * @param deadline - Epoch milliseconds by which the read must finish, if any.
+   * @returns The OAuth client, or `undefined` when none is configured, so members cannot connect.
    */
   read(deadline?: number): Promise<GoogleCalendarClientConfig | undefined>
 }
@@ -553,13 +554,14 @@ export class GoogleCalendarTimeOffReader implements CalendarTimeOffSourceReader 
    * @param workspaceId - Workspace of the member.
    * @param member - Member to read.
    * @param window - Range of instants to read.
-   * @returns The read result; `'not-connected'` when the member has not connected Google Calendar;
-   * `undefined` when the OAuth client cannot be read now, or when the member disconnected or
+   * @returns The read result; not connected, with the revision of the empty record, when the member
+   * has not connected Google Calendar; `undefined` when the OAuth client cannot be read now, or when the member disconnected or
    * connected another account during the read.
    */
-  async read(workspaceId: string, member: CalendarTimeOffMember, window: CalendarReadWindow): Promise<CalendarTimeOffReadResult | 'not-connected' | undefined> {
-    const credential = (await this.repository.get(workspaceId, member.memberId)).credential
-    if (!credential) return 'not-connected'
+  async read(workspaceId: string, member: CalendarTimeOffMember, window: CalendarReadWindow): Promise<CalendarTimeOffReadResult | CalendarNotConnected | undefined> {
+    const record = await this.repository.get(workspaceId, member.memberId)
+    const credential = record.credential
+    if (!credential) return { status: 'not-connected', generationThrough: record.revision }
     let config: GoogleCalendarClientConfig | undefined
     try {
       config = await this.config.read(window.deadline)

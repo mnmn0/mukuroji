@@ -46,9 +46,21 @@ export interface CalendarTimeOffSourceReader {
    * @param window - Range of instants to read.
    * @returns The read result; `undefined` when it is unknown whether the calendar is connected, so
    * what is stored stays; or `'not-connected'` when the member has no connection, so anything still
-   * stored for this calendar is dropped.
+   * stored for this calendar is dropped. A calendar whose connections carry generations reports it
+   * as {@link CalendarNotConnected}, so only the generations up to that point are dropped.
    */
-  read(workspaceId: string, member: CalendarTimeOffMember, window: CalendarReadWindow): Promise<CalendarTimeOffReadResult | 'not-connected' | undefined>
+  read(workspaceId: string, member: CalendarTimeOffMember, window: CalendarReadWindow): Promise<CalendarTimeOffReadResult | CalendarNotConnected | 'not-connected' | undefined>
+}
+
+/** A calendar found not connected, for a calendar whose connections carry generations. */
+export type CalendarNotConnected = {
+  /** Marks the calendar as not connected. */
+  status: 'not-connected'
+  /**
+   * Revision of the connection record that held no account. Every account connected before has this
+   * generation or an older one, and every account connected later a newer one.
+   */
+  generationThrough: number
 }
 
 /** Counts of one refresh run. */
@@ -268,7 +280,7 @@ export class CalendarTimeOffRefresher {
     for (const reader of this.readers) {
       if (options.sources && !options.sources.includes(reader.source)) continue
       if (options.mayRead && !await options.mayRead()) break
-      let read: CalendarTimeOffReadResult | 'not-connected' | undefined
+      let read: CalendarTimeOffReadResult | CalendarNotConnected | 'not-connected' | undefined
       const startedAt = this.now().toISOString()
       try {
         read = await reader.read(workspaceId, member, window)
@@ -279,6 +291,12 @@ export class CalendarTimeOffRefresher {
         read = { status: 'failed', entries: [] }
       }
       if (!read) continue
+      if (read !== 'not-connected' && read.status === 'not-connected') {
+        // Only the accounts the reader saw as gone are dropped; a read of an account connected since,
+        // even one stored before this, carries a newer generation and stays.
+        await this.timeOff.forgetGeneration(workspaceId, member.memberId, reader.source, read.generationThrough)
+        continue
+      }
       if (read === 'not-connected') {
         // A read that overlapped a disconnect may have stored the calendar again; this drops it,
         // unless a read that started after this one stored a new connection.

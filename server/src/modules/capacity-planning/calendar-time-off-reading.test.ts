@@ -243,6 +243,23 @@ describe('CalendarTimeOffRefresher', () => {
     expect((await service.getMine('workspace-1', 'm')).revision).toBe(revision + 1)
   })
 
+  test('drops only the generations a reader saw as gone, keeping an account connected since', async () => {
+    const now = () => new Date('2026-08-01T00:00:00.000Z')
+    const service = new MemberTimeOffService(new InMemoryMemberTimeOffRepository(), { now })
+    const entry = (id: string) => ({ id, source: 'google-calendar' as const, title: '休暇', detectedBy: 'keyword' as const, span: { kind: 'all-day' as const, fromDate: '2026-08-03', toDate: '2026-08-03' } })
+    const refresher = new CalendarTimeOffRefresher([{ source: 'google-calendar', read: async () => ({ status: 'not-connected', generationThrough: 4 }) }], service, { now })
+
+    // A read of the removed account is dropped.
+    await service.replaceSource('workspace-1', 'm', 'google-calendar', { status: 'connected', entries: [entry('old')], startedAt: '2026-07-31T23:00:00.000Z', generation: 3 })
+    await refresher.refreshMember('workspace-1', { memberId: 'm', email: 'm@example.com' })
+    expect((await service.getMine('workspace-1', 'm')).entries).toEqual([])
+
+    // A read of an account connected after the record was seen empty, stored first, stays.
+    await service.replaceSource('workspace-1', 'm', 'google-calendar', { status: 'connected', entries: [entry('new')], startedAt: '2026-07-31T22:00:00.000Z', generation: 5 })
+    await refresher.refreshMember('workspace-1', { memberId: 'm', email: 'm@example.com' })
+    expect((await service.getMine('workspace-1', 'm')).entries.map((item) => item.id)).toEqual(['new'])
+  })
+
   test('counts a read stored as failed because it did not fit as failed', async () => {
     const now = () => new Date('2026-08-01T00:00:00.000Z')
     const service = new MemberTimeOffService(new InMemoryMemberTimeOffRepository(), { now })

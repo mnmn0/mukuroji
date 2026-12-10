@@ -438,7 +438,7 @@ describe('GoogleCalendarTimeOffReader', () => {
 
   test('reports a member who has not connected as not connected, without calling Google', async () => {
     const { calls, reader } = createFixture()
-    expect(await reader.read('workspace-1', member, window)).toBe('not-connected')
+    expect(await reader.read('workspace-1', member, window)).toEqual({ status: 'not-connected', generationThrough: 0 })
     expect(calls).toEqual([])
   })
 
