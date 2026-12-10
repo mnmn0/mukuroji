@@ -280,8 +280,13 @@ export function installAuthSessionFetch(target: { fetch: typeof fetch } = global
       const outcome = await refreshAuthSession(session.accessToken)
       if (outcome.status === 'refreshed') session = outcome.session
       // The session ended while the request waited, such as by a sign-out, so the request is not
-      // sent with the old token; the page sees the same 401 a refused token would give.
-      if (outcome.status === 'rejected') {
+      // sent with the old token; the page sees the same 401 a refused token would give. A refresh
+      // that could not reach the server says nothing about the session, so a sign-out during it is
+      // found by the session being gone from storage.
+      if (
+        outcome.status === 'rejected' ||
+        (outcome.status === 'unavailable' && !findStoredAuthSession(session.accessToken))
+      ) {
         return new Response(JSON.stringify({
           code: 'AuthenticationSessionEnded',
           message: 'The session has ended. Sign in again.',
