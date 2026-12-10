@@ -418,6 +418,16 @@ describe('Project deliverables', () => {
     expect(emptyHtml).toContain('No deliverables match the filters.')
     expect(emptyHtml).not.toContain('Load more')
     expect(emptyHtml).not.toContain('data-testid="deliverables-approved-count"')
+
+    // A page that matched nothing does not claim there is none while later pages remain.
+    const emptyPageHtml = renderDeliverablesPanel({
+      ...projectDeliverablesControllerFixture,
+      deliverables: [],
+      hasMore: true,
+    })
+    expect(emptyPageHtml).toContain('No deliverables match the filters in what has loaded so far.')
+    expect(emptyPageHtml).not.toContain('No deliverables match the filters.')
+    expect(emptyPageHtml).toContain('Load more')
   })
 
   test('offers a retry that keeps loaded rows and asks for a Team when none is chosen', () => {

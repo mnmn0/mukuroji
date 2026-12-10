@@ -98,6 +98,7 @@ export const documentsMessages = {
   'files.deliverables.error': '成果物一覧を取得できませんでした。',
   'files.deliverables.retry': '再試行',
   'files.deliverables.empty': '条件に合う成果物はありません。',
+  'files.deliverables.emptySoFar': '読み込んだ範囲には条件に合う成果物がありません。',
   'files.deliverables.selectTeam': '対象の Team が決まると成果物一覧を表示します。Project が複数の Team にある場合は、Team を選んで開いてください。',
   'files.deliverables.loadMore': 'さらに読み込む',
   'files.deliverables.loadingMore': '読み込んでいます…',

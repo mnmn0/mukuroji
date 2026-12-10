@@ -261,7 +261,11 @@ function ProjectDeliverablesBody({
         </p>
       ) : null}
       {controller.deliverables.length === 0 ? (
-        <p className="text-sm font-medium text-[var(--workbench-muted)]">{t('files.deliverables.empty')}</p>
+        // A page can match nothing while later pages still hold matching rows (the server filters
+        // within each page), so "none" is said only once every page has been read.
+        <p className="text-sm font-medium text-[var(--workbench-muted)]" data-testid="deliverables-empty">
+          {t(controller.hasMore ? 'files.deliverables.emptySoFar' : 'files.deliverables.empty')}
+        </p>
       ) : (
         <>
           <p className="mb-3 text-sm font-semibold text-[var(--workbench-text)]" data-testid="deliverables-approved-count">

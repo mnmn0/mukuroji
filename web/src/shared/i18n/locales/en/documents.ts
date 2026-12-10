@@ -98,6 +98,7 @@ export const documentsMessages = {
   'files.deliverables.error': 'Could not load deliverables.',
   'files.deliverables.retry': 'Retry',
   'files.deliverables.empty': 'No deliverables match the filters.',
+  'files.deliverables.emptySoFar': 'No deliverables match the filters in what has loaded so far.',
   'files.deliverables.selectTeam': 'Deliverables appear once the Team is known. If the Project is in more than one Team, open it from a Team.',
   'files.deliverables.loadMore': 'Load more',
   'files.deliverables.loadingMore': 'Loading…',
