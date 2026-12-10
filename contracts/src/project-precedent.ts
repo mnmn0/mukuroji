@@ -9,6 +9,12 @@ export const PROJECT_PRECEDENT_SCHEMA_VERSION = 1
 /** Most Work Items whose links are read for one procedure, so a large Project stays one quick read. */
 export const PROJECT_PRECEDENT_MAX_LINK_READS = 200
 
+/**
+ * Most Work Items placed in one procedure, in WBS order, so the response stays well under the API
+ * response size limit for a large Project; the rest mark the procedure incomplete.
+ */
+export const PROJECT_PRECEDENT_MAX_WORK_ITEMS = 1000
+
 /** Most status updates read for one procedure, newest first. */
 export const PROJECT_PRECEDENT_MAX_UPDATES = 50
 

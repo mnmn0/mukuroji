@@ -1,6 +1,7 @@
 import {
   PROJECT_PRECEDENT_MAX_LINK_READS,
   PROJECT_PRECEDENT_MAX_UPDATES,
+  PROJECT_PRECEDENT_MAX_WORK_ITEMS,
   PROJECT_PRECEDENT_SCHEMA_VERSION,
   type ProjectPrecedentResponse,
 } from '@mukuroji/contracts'
@@ -20,7 +21,8 @@ export type ProjectPrecedentTarget = {
  *
  * The caller is authorized first; a Team the caller cannot read and a Project the caller may not
  * see fail before any record is read. The procedure is marked incomplete when the Work Items, the
- * links, or the status updates were over their read limits.
+ * links, or the status updates were over their read limits, or when the Project has more Work Items
+ * than one procedure places.
  *
  * @param reader - Reads bound to the caller and the Project.
  * @param target - Team and Project.
@@ -40,12 +42,14 @@ export async function readProjectPrecedent(
     reader.readWorkItems(),
     reader.readMembers(),
   ])
-  const linkedWorkItems = workItems.value.slice(0, PROJECT_PRECEDENT_MAX_LINK_READS)
+  // A prefix of the WBS (depth-first) order keeps every placed Work Item's parent.
+  const placedWorkItems = workItems.value.slice(0, PROJECT_PRECEDENT_MAX_WORK_ITEMS)
+  const linkedWorkItems = placedWorkItems.slice(0, PROJECT_PRECEDENT_MAX_LINK_READS)
   const links = await reader.readLinks(linkedWorkItems)
   const procedure = buildProjectProcedure({
     teamId: target.teamId,
     projectId: target.projectId,
-    workItems: workItems.value,
+    workItems: placedWorkItems,
     decisions: decisions.filter((decision) => !decision.withdrawn),
     stumbles,
     updates: updates.value,

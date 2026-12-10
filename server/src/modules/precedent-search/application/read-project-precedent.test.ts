@@ -1,4 +1,8 @@
-import { PROJECT_PRECEDENT_MAX_LINK_READS, PROJECT_PRECEDENT_MAX_UPDATES } from '@mukuroji/contracts'
+import {
+  PROJECT_PRECEDENT_MAX_LINK_READS,
+  PROJECT_PRECEDENT_MAX_UPDATES,
+  PROJECT_PRECEDENT_MAX_WORK_ITEMS,
+} from '@mukuroji/contracts'
 import { expect, test } from 'bun:test'
 import type { PrecedentProcedureWorkItem, ProjectPrecedentReader } from './ports/project-precedent-reader'
 import { readProjectPrecedent } from './read-project-precedent'
@@ -155,5 +159,15 @@ test('reads links of the first Work Items only and marks the procedure incomplet
   const { reader, calls } = createFakeReader({ workItems })
   const response = await readProjectPrecedent(reader, { teamId: 'core', projectId: 'billing' })
   expect(calls.linkReads).toHaveLength(PROJECT_PRECEDENT_MAX_LINK_READS)
+  expect(response.incomplete).toBe(true)
+})
+
+test('places only the first Work Items in WBS order and marks the procedure incomplete past the limit', async () => {
+  const workItems = Array.from({ length: PROJECT_PRECEDENT_MAX_WORK_ITEMS + 1 }, (_, index) => workItem(String(index)))
+  const { reader } = createFakeReader({ workItems })
+  const response = await readProjectPrecedent(reader, { teamId: 'core', projectId: 'billing' })
+  const placed = response.steps.flatMap((step) => step.done.map((done) => done.workItemId))
+  expect(placed).toHaveLength(PROJECT_PRECEDENT_MAX_WORK_ITEMS)
+  expect(placed).not.toContain(String(PROJECT_PRECEDENT_MAX_WORK_ITEMS))
   expect(response.incomplete).toBe(true)
 })
