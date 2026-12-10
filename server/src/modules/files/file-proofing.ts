@@ -2518,8 +2518,12 @@ export class DynamoDbFileProofingClient implements FileProofingClient {
         throw toDocumentApprovalsReadError(error)
       })
     const approvals = [...rows.values()]
-    // A pointer of this Document whose approval row names another subject is inconsistent storage.
-    if (approvals.some((approval) => readDocumentApprovalSubject(approval)?.documentId !== documentId)) {
+    // Approval rows are never deleted and are written with their pointer, so a pointer whose row is
+    // missing, or whose row names another subject, is inconsistent storage that could hide an approval.
+    if (
+      pointers.items.some((pointer) => !rows.has(`${pointer.sourceScopeKey}\0${pointer.approvalId}`)) ||
+      approvals.some((approval) => readDocumentApprovalSubject(approval)?.documentId !== documentId)
+    ) {
       throw new FileProofingError(
         503,
         'InvalidApprovalState',

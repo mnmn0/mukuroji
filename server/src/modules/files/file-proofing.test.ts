@@ -750,6 +750,9 @@ describe('file proofing domain', () => {
     const { entryType: _entryType, ...malformedRow } = approvalRow
     documentClient.items.set(approvalKey, malformedRow)
     await expect(readNewest()).rejects.toMatchObject({ status: 503, code: 'InvalidApprovalState' })
+    // A pointer whose approval row is missing fails closed too.
+    documentClient.items.delete(approvalKey)
+    await expect(readNewest()).rejects.toMatchObject({ status: 503, code: 'InvalidApprovalState' })
     documentClient.items.set(approvalKey, approvalRow)
     expect((await readNewest()).approvals).toEqual([expect.objectContaining({ id: approval.id })])
     expect(await client.listDocumentApprovals(
