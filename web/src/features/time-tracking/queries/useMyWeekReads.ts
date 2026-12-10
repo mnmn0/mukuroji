@@ -7,7 +7,7 @@ import { useMyTimeEntryCandidates } from './useMyTimeEntryCandidates'
 import { useMyTimesheet } from './useMyTimesheet'
 import { useMyWeekWorkItems } from './useMyWeekWorkItems'
 import { useRejectionReasons } from './useRejectionReasons'
-import { useMyWeeklyReports } from './useWeeklyReports'
+import { useMyWeeklyReportForms, useMyWeeklyReports } from './useWeeklyReports'
 
 /** Every Work Item the member owns or contributes to, across Teams. */
 const mineFilter = { involvement: 'mine' } as const
@@ -19,7 +19,7 @@ const workspaceScope: TaskViewScope = { kind: 'workspace' }
  * Reads everything the member's week needs: their time across Teams, the time candidates of the
  * week, their Work Items, the Work Items they may pick for time, the names of other Work Items
  * they recorded time or have candidates on, each Team's stored weekly report, where they may
- * record time, and why entries were sent back.
+ * record time, the questions their Projects ask, and why entries were sent back.
  *
  * @param accessToken - Bearer token, or undefined while signed out.
  * @param memberKey - The member's own key, or undefined while unknown.
@@ -51,6 +51,7 @@ export function useMyWeekReads(
     week.days[0] ?? '',
     enabled && timesheet.data !== undefined,
   )
+  const questions = useMyWeeklyReportForms(accessToken, recordableTeamIds, week.days[0] ?? '', enabled && timesheet.data !== undefined)
   // Rows name their Work Item; one the member does not own is read from its Team, only for Teams
   // that hold such time or candidates and only once the member's own Work Items are known.
   const otherTeamIds = useMemo(() => {
@@ -81,6 +82,7 @@ export function useMyWeekReads(
     choiceWorkItems,
     capabilities,
     reports,
+    questions,
     otherWorkItems,
     isLoadingOtherWorkItems,
     rejectionReasons,
@@ -92,6 +94,8 @@ export function useMyWeekReads(
       capabilities.error,
       reports.error,
       ...Object.values(reports.data ?? {}).flatMap((read) => read.status === 'failed' ? [read.error] : []),
+      questions.error,
+      ...Object.values(questions.data ?? {}).flatMap((read) => read.status === 'failed' ? [read.error] : []),
       otherWorkItems.error,
       rejectionReasons.error,
     ],

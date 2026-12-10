@@ -39,6 +39,8 @@ export type TeamWeeklyReportsProps = {
   onRetry: () => void
   /** Reads the selected member's report again after it failed. */
   onRetrySelectedReport: () => void
+  /** Names of the Team's Projects keyed by Project ID, to name answered Projects. */
+  projectNames?: Readonly<Record<string, string>>
 }
 
 /**
@@ -59,6 +61,7 @@ export function TeamWeeklyReports({
   onRetry,
   onRetrySelectedReport,
   onSelectMember,
+  projectNames,
   selectedMemberKey,
   selectedReport,
   t,
@@ -131,7 +134,7 @@ export function TeamWeeklyReports({
                 ) : !selectedReport ? (
                   <p className="text-sm text-[var(--workbench-muted)]" role="status">{t('timeTracking.weeklyReport.loading')}</p>
                 ) : selectedReport.submission ? (
-                  <SubmittedWeeklyReport formatters={formatters} submission={selectedReport.submission} t={t} />
+                  <SubmittedWeeklyReport formatters={formatters} {...(projectNames ? { projectNames } : {})} submission={selectedReport.submission} t={t} />
                 ) : (
                   <p className="text-sm text-[var(--workbench-muted)]">{t('timeTracking.teamWeeklyReports.notSubmitted')}</p>
                 )}
