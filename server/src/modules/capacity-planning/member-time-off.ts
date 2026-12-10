@@ -222,7 +222,9 @@ export class MemberTimeOffService implements MemberTimeOffReader {
         ...(entries ? { readAt: timestamp } : previous?.readAt ? { readAt: previous.readAt } : {}),
         ...((result.accountName ?? previous?.accountName) ? { accountName: result.accountName ?? previous?.accountName } : {}),
         ...((result.startedAt ?? previous?.readStartedAt) ? { readStartedAt: result.startedAt ?? previous?.readStartedAt } : {}),
-        ...(result.generation !== undefined ? { generation: result.generation } : {}),
+        // A result without a generation, such as a read that threw before it knew the account, keeps
+        // the stored one, so a later read of the same account still builds on the stored events.
+        ...((result.generation ?? previous?.generation) !== undefined ? { generation: result.generation ?? previous?.generation } : {}),
       }
       const nextEntries = entries
         ? [...others, ...entries]

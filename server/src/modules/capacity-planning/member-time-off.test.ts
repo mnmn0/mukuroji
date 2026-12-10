@@ -255,4 +255,14 @@ describe('MemberTimeOffService.forgetGeneration', () => {
     await service.forgetGeneration('workspace-1', 'member-1', 'google-calendar', 3)
     expect((await service.getMine('workspace-1', 'member-1')).entries.map((item) => item.id)).toEqual(['new'])
   })
+
+  test('keeps the account\'s generation and events through a failed read that knew no account', async () => {
+    const service = new MemberTimeOffService(new InMemoryMemberTimeOffRepository())
+    await service.replaceSource('workspace-1', 'member-1', 'google-calendar', { status: 'connected', entries: [entry('kept')], startedAt: '2026-08-01T00:00:00.000Z', generation: 3 })
+
+    await service.replaceSource('workspace-1', 'member-1', 'google-calendar', { status: 'failed', entries: [], startedAt: '2026-08-01T01:00:00.000Z' })
+    await service.replaceSource('workspace-1', 'member-1', 'google-calendar', { status: 'failed', entries: [], startedAt: '2026-08-01T02:00:00.000Z', generation: 3 })
+
+    expect((await service.getMine('workspace-1', 'member-1')).entries.map((item) => item.id)).toEqual(['kept'])
+  })
 })

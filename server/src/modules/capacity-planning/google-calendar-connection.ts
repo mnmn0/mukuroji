@@ -340,21 +340,26 @@ export class GoogleCalendarConnectionService {
       connectedAt: this.now().toISOString(),
       generation,
     }
-    // Replacing an account drops the old account's events and fences its reads before the new
-    // account is saved, so no read of the old account, however late, is written once the new one is
-    // connected. Every read carries the generation of the account it used, and reads of the new
-    // account carry a newer one and are kept. When the fence cannot be written, nothing is
-    // connected and the old account stays as it was. When the save below then fails, the old
-    // account stays connected but shows as not connected until the member connects again.
-    if (record.credential) {
-      try {
-        await this.ports.timeOff.forgetGeneration(workspaceId, memberId, 'google-calendar', consumedRevision)
-      } catch (error) {
-        // Google revokes the whole grant, which the connected account shares when the member chose
-        // the same Google account again, so only another account's new token is revoked.
-        if (accountName !== record.credential.accountName) await this.revokeQuietly(tokens.refreshToken, deadline)
-        throw error
-      }
+    // Access was checked before Google was called and is checked again before anything is written,
+    // so a member who lost it while Google answered keeps nothing.
+    if (options.mayConnect && !(await options.mayConnect())) {
+      if (!record.credential || accountName !== record.credential.accountName) await this.revokeQuietly(tokens.refreshToken, deadline)
+      throw new CapacityPlanningError(403, 'GoogleCalendarConnectionForbidden', 'You can no longer connect a calendar in this Workspace.')
+    }
+    // Every older account's events are dropped and its reads fenced before the new account is saved,
+    // whether the old account is replaced now or was removed by a disconnect whose own fence failed,
+    // so no read of an older account, however late, is written once the new one is connected. Every
+    // read carries the generation of the account it used, and reads of the new account carry a newer
+    // one and are kept. When the fence cannot be written, nothing is connected and a connected old
+    // account stays as it was. When the save below then fails, a connected old account stays but
+    // shows as not connected until the member connects again.
+    try {
+      await this.ports.timeOff.forgetGeneration(workspaceId, memberId, 'google-calendar', consumedRevision)
+    } catch (error) {
+      // Google revokes the whole grant, which the connected account shares when the member chose the
+      // same Google account again, so a new token is revoked only when it holds a grant of its own.
+      if (!record.credential || accountName !== record.credential.accountName) await this.revokeQuietly(tokens.refreshToken, deadline)
+      throw error
     }
     // The account is saved only over the record this attempt used up. A disconnect or a new
     // attempt while Google answered changed it, and this attempt must not connect the member again.
@@ -372,8 +377,8 @@ export class GoogleCalendarConnectionService {
       }
       throw new CapacityPlanningError(409, 'GoogleCalendarConnectionSuperseded', 'The Google Calendar connection changed while it was being completed. Try again.')
     }
-    // Access was checked before Google was called; a member who lost it meanwhile keeps no token.
-    // A failed check withdraws the account too, since the member's access is then unknown.
+    // Access can also end while the account is saved. A failed check withdraws the account too, since
+    // the member's access is then unknown.
     if (options.mayConnect) {
       let allowed: boolean
       try {
@@ -391,9 +396,9 @@ export class GoogleCalendarConnectionService {
   }
 
   /**
-   * Removes an account this attempt saved, drops its events, and revokes its token, unless a
-   * disconnect or another attempt already replaced it. A start of a new connection, which keeps the
-   * account, does not stop the removal.
+   * Removes an account this attempt saved and drops its events, unless a disconnect or another
+   * attempt already replaced it. A start of a new connection, which keeps the account, does not stop
+   * the removal, but its token is then not revoked, since the new connection may share its grant.
    *
    * @param workspaceId - Workspace identifier.
    * @param memberId - Member identifier.
@@ -426,6 +431,11 @@ export class GoogleCalendarConnectionService {
       // are dropped by the member's next disconnect or connection.
       console.warn(JSON.stringify({ message: 'The events of the withdrawn Google account could not be dropped yet.', error: error instanceof Error ? error.name : 'Unknown' }))
     }
+    // Google revokes the whole grant, which a connection the member started meanwhile, in another
+    // tab, may share. Any such start changes the record or was kept in it, so the token is revoked
+    // only when the record is still the one this removal left, with no connection being started.
+    const after = await this.ports.repository.get(workspaceId, memberId)
+    if (after.revision !== removedAt || after.pending) return
     await this.revokeQuietly(refreshToken, deadline)
   }
 
