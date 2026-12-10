@@ -404,6 +404,7 @@ export type DocumentScreenActions = {
     expectedRevision: number,
     operations: DocumentOperation[],
     onChunkSaved?: DocumentOperationChunkSavedListener,
+    shouldSend?: () => boolean,
   ) => Promise<DocumentOperationSaveResult>
   /**
    * Tree node を別 folder/scope へ移動する action です。
@@ -1166,6 +1167,7 @@ export function DocumentPage() {
     expectedRevision: number,
     operations: DocumentOperation[],
     onChunkSaved?: DocumentOperationChunkSavedListener,
+    shouldSend?: () => boolean,
   ) => {
     if (!accessToken) {
       throw new Error('Missing access token.')
@@ -1190,14 +1192,20 @@ export function DocumentPage() {
                 mutationRunner.run(
                   `document:operations:${selectedId}`,
                   JSON.stringify(candidateInput),
-                  (context) =>
-                    applyDocumentOperations(
+                  (context) => {
+                    // Asked right before each request goes out, after the
+                    // queue and the runner.
+                    if (shouldSend && !shouldSend()) {
+                      throw new Error('The save was stopped before it was sent.')
+                    }
+                    return applyDocumentOperations(
                       accessToken,
                       selectedId,
                       candidateInput,
                       context,
                       onCommitted,
-                    ),
+                    )
+                  },
                 ),
             )
           },
@@ -1663,9 +1671,9 @@ export function DocumentPage() {
               const latest = await getDocument(accessToken, readId)
               // The read may show a save whose response was lost, such as
               // a link, so the Document read takes it unless it already has
-              // a later revision, even after moving to another Document.
-              await keepLatestDocument(accessToken, latest)
-              return latest
+              // a later revision, even after moving to another Document;
+              // the caller checks whichever of the two is newer.
+              return keepLatestDocument(accessToken, latest)
             }
           : undefined,
         importMarkdown: markdownImport.importMarkdown,
@@ -2050,49 +2058,90 @@ export function DocumentScreen({
         if (!(error instanceof ActionItemWorkItemError)) throw error
         throw new Error(t(documentWorkItemFailureMessageKey(error.failure, messageKeys)))
       }))
-    // Remembered until linked, so a failed link here or on the documents tab only links it later.
-    if (sharedKey) rememberUnlinkedWorkItem(sharedKey, workItemId, session)
-    try {
-      await actions.applyOperations(
-        selectedDocument.id,
-        resolveDocumentMutationRevision(
-          selectedDocument.revision,
-          flushedRevision,
-        ),
-        [{
-          operationId: createDocumentOperationId(),
-          relation: createDocumentWorkItemRelation(
-            target,
-            workItemId,
-            new Date(),
-          ),
-          type: 'upsert-relation',
-        }],
-      )
-    } catch {
-      // The link may already be saved, by the documents tab sharing this
-      // create or by this request whose response was lost; then it is done.
-      const latest = readDocument
-        ? await readDocument(documentId).catch(() => undefined)
-        : undefined
-      if (
-        !latest ||
-        findDocumentWorkItemId(latest.relations, target) !== workItemId
-      ) {
-        // Lock the dialog to a link-only retry so changed values are never
-        // silently dropped in favor of the Work Item that already exists.
-        setUnlinkedChecklistWorkItems((current) => ({
-          ...current,
-          [key]: workItemId,
-        }))
-        // Once the element is gone a retry cannot link it, so that is said
-        // instead; the Work Item stays remembered.
-        throw new Error(t(
-          latest && !findDocumentWorkItemId(latest.relations, target) &&
-            !hasDocumentWorkItemSource(latest, target)
-            ? messageKeys.linkItemGone
-            : messageKeys.linkError,
+    const isCurrentSession = () => isCurrentChecklistWorkItemSession(session)
+    // Remembered until linked, so a failed link here or on the documents tab
+    // only links it later. A sign-out while the Work Item was created ends the
+    // attempt before its link is sent.
+    if (sharedKey && !rememberUnlinkedWorkItem(sharedKey, workItemId, session)) {
+      throw new Error(t(messageKeys.linkError))
+    }
+    /**
+     * Locks the dialog to a link-only retry, so changed values are never
+     * silently dropped in favor of the Work Item that already exists, and
+     * fails with the message for the element's state.
+     *
+     * @param latest - The Document as last read, when it could be read.
+     * @returns Never; it always throws.
+     */
+    const failLink = (latest: DocumentRecord | undefined): never => {
+      setUnlinkedChecklistWorkItems((current) => ({
+        ...current,
+        [key]: workItemId,
+      }))
+      // Once the element is gone a retry cannot link it, so that is said
+      // instead; the Work Item stays remembered.
+      throw new Error(t(
+        latest && !findDocumentWorkItemId(latest.relations, target) &&
+          !hasDocumentWorkItemSource(latest, target)
+          ? messageKeys.linkItemGone
+          : messageKeys.linkError,
+      ))
+    }
+    // The link is checked against the latest Document, also for a Work Item
+    // made earlier: a link saved meanwhile is kept, and the save names the
+    // revision the check read.
+    const beforeLink = readDocument
+      ? await readDocument(documentId).catch(() => undefined)
+      : undefined
+    if (readDocument && !beforeLink) failLink(undefined)
+    const linkedBeforeLink = beforeLink
+      ? findDocumentWorkItemId(beforeLink.relations, target)
+      : undefined
+    if (linkedBeforeLink && linkedBeforeLink !== workItemId) {
+      // Another Work Item was linked meanwhile; that link stays.
+      if (sharedKey) forgetUnlinkedWorkItem(sharedKey, session)
+      setUnlinkedChecklistWorkItems((current) =>
+        Object.fromEntries(
+          Object.entries(current).filter(([entryKey]) => entryKey !== key),
         ))
+      throw new Error(t(messageKeys.alreadyLinked))
+    }
+    if (!linkedBeforeLink) {
+      if (beforeLink && !hasDocumentWorkItemSource(beforeLink, target)) {
+        failLink(beforeLink)
+      }
+      if (!isCurrentSession()) throw new Error(t(messageKeys.linkError))
+      try {
+        await actions.applyOperations(
+          selectedDocument.id,
+          beforeLink?.revision ?? resolveDocumentMutationRevision(
+            selectedDocument.revision,
+            flushedRevision,
+          ),
+          [{
+            operationId: createDocumentOperationId(),
+            relation: createDocumentWorkItemRelation(
+              target,
+              workItemId,
+              new Date(),
+            ),
+            type: 'upsert-relation',
+          }],
+          undefined,
+          isCurrentSession,
+        )
+      } catch {
+        // The link may already be saved, by the documents tab sharing this
+        // create or by this request whose response was lost; then it is done.
+        const latest = readDocument && isCurrentSession()
+          ? await readDocument(documentId).catch(() => undefined)
+          : undefined
+        if (
+          !latest ||
+          findDocumentWorkItemId(latest.relations, target) !== workItemId
+        ) {
+          failLink(latest)
+        }
       }
     }
     if (sharedKey) forgetUnlinkedWorkItem(sharedKey, session)

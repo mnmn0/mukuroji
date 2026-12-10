@@ -166,10 +166,15 @@ export function useChecklistWorkItemCreation({
         return id
       },
     ).catch((error: unknown) => {
-      // Only a first attempt refused with a 4xx is known to have made nothing; once a create is
-      // in doubt, a later refusal does not settle it, so its request is kept.
+      // A first attempt refused with a 4xx is known to have made nothing. A retry is answered
+      // with the Work Item its first send stored before the request is checked again, so a retry
+      // refused as invalid (such as for a Work Item Type archived meanwhile) also made nothing,
+      // and its request is dropped to be built again from the current settings. Other refusals of
+      // a retry, such as an expired sign-in, do not settle it, so its request is kept.
       const refused = error instanceof TeamIssuesApiError && error.status >= 400 && error.status < 500
-      if (!retained && refused) retainedRequests?.delete(operationKey)
+      const refusedAfterReplayCheck = error instanceof TeamIssuesApiError &&
+        (error.status === 400 || error.status === 404 || error.status === 422)
+      if (retained ? refusedAfterReplayCheck : refused) retainedRequests?.delete(operationKey)
       throw error
     })
     retainedRequests?.delete(operationKey)

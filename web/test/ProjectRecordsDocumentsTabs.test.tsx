@@ -192,8 +192,8 @@ describe('documents tab', () => {
         { ...second, id: 'gone', title: 'Archived page', archivedAt: '2026-12-01T00:00:00.000Z' },
       ],
     })
-    expect(html.indexOf('New page')).toBeLessThan(html.indexOf('Old page'))
-    expect(html).not.toContain('Archived page')
+    const shown = [...html.matchAll(/(New page|Old page|Archived page)/g)].map((match) => match[1])
+    expect(shown).toEqual(['New page', 'Old page'])
   })
 
   test('does not call the Project empty while more Documents remain to read (#871)', () => {
@@ -221,9 +221,9 @@ describe('recording a decision from selected text', () => {
   })
 
   test('cuts the selection to the UTF-16 length the decision log accepts without splitting an emoji', () => {
-    const prefill = decisionPrefillFromSelection('😀'.repeat(150), '設計メモ')
-    expect(prefill.title.length).toBeLessThanOrEqual(200)
-    expect(prefill.title.endsWith('😀')).toBe(true)
+    // With the leading "a", the 200th UTF-16 unit falls in the middle of an emoji.
+    const prefill = decisionPrefillFromSelection(`a${'😀'.repeat(150)}`, '設計メモ')
+    expect(prefill.title).toBe(`a${'😀'.repeat(99)}`)
   })
 
   test('falls back to the Document title without a selection', () => {

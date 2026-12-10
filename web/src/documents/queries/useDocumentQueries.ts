@@ -72,17 +72,21 @@ function documentDetailKey(accessToken: string, documentId: string) {
  * Returns a function that puts a Document read outside {@link useDocument} into the cache of that
  * Document, unless the cache already holds a later revision. The read Document names its own
  * cache entry, so a read that returns after moving to another Document leaves that one alone.
+ * The writer resolves to the Document the cache kept, so the caller acts on the newer one.
  *
  * @returns The cache writer.
  */
 export function useLatestDocumentCacheWriter() {
   const { mutate } = useSWRConfig()
-  return (accessToken: string, latest: Awaited<ReturnType<typeof getDocument>>) => mutate(
-    documentDetailKey(accessToken, latest.id),
-    (current: Awaited<ReturnType<typeof getDocument>> | undefined) =>
-      current && current.revision > latest.revision ? current : latest,
-    { revalidate: false },
-  )
+  return async (accessToken: string, latest: Awaited<ReturnType<typeof getDocument>>) => {
+    const kept = await mutate(
+      documentDetailKey(accessToken, latest.id),
+      (current: Awaited<ReturnType<typeof getDocument>> | undefined) =>
+        current && current.revision > latest.revision ? current : latest,
+      { revalidate: false },
+    )
+    return kept ?? latest
+  }
 }
 
 /**

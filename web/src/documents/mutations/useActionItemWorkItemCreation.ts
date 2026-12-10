@@ -182,6 +182,8 @@ export function useActionItemWorkItemCreation({ accessToken, clientId }: UseActi
       // Edit access may have been taken away since the Work Item was made; it is kept for a link
       // once access is back.
       if (!existing && !latest.capabilities.canEdit) throw new ActionItemWorkItemError('read-only')
+      // A sign-out while the Document was read ends the attempt before the link is sent.
+      if (!existing && !isCurrentChecklistWorkItemSession(session)) throw new ActionItemWorkItemError('create')
       if (!existing) {
         const operations = [{
           operationId: createDocumentOperationId(),
@@ -191,12 +193,16 @@ export function useActionItemWorkItemCreation({ accessToken, clientId }: UseActi
         await mutationRunner.run(
           `action-item:link:${createDocumentWorkItemSourceKey(source)}`,
           linkedWorkItemId,
-          (context) => applyDocumentOperations(
-            accessToken,
-            source.documentId,
-            { baseRevision: latest.revision, clientId, operations },
-            context,
-          ),
+          (context) => {
+            // The runner sends on a later tick, so a sign-out after the check above still stops it.
+            if (!isCurrentChecklistWorkItemSession(session)) throw new ActionItemWorkItemError('create')
+            return applyDocumentOperations(
+              accessToken,
+              source.documentId,
+              { baseRevision: latest.revision, clientId, operations },
+              context,
+            )
+          },
         )
       }
     } catch (error) {

@@ -68,15 +68,29 @@ function createClientId() {
  * Renders a Project's documents tab: open action items and decisions from its Documents first,
  * then its Documents. Action items become Work Items in place and are linked back to the item.
  *
+ * Each Project gets its own screen, so a dialog, a page create, or its failure on one Project
+ * never shows on another opened in the same route.
+ *
  * @returns The documents tab content inside the shared Workspace shell.
  */
 export function ProjectDocumentsPage() {
-  const workspace = useWorkspaceRouteContext()
   const params = useParams()
+  const projectId = params.projectId ?? ''
+  return <ProjectDocumentsScreen key={projectId} projectId={projectId} />
+}
+
+/**
+ * Renders the documents tab of one Project.
+ *
+ * @param props - The Project shown.
+ * @param props.projectId - Project whose documents tab this is.
+ * @returns The documents tab content inside the shared Workspace shell.
+ */
+function ProjectDocumentsScreen({ projectId }: { readonly projectId: string }) {
+  const workspace = useWorkspaceRouteContext()
   const [searchParams] = useSearchParams()
   const navigate = useNavigate()
   const t = useMemo(() => createTranslator(workspace.locale), [workspace.locale])
-  const projectId = params.projectId ?? ''
   // The same Team lookup as the tab bar, so a link without `teamId` opens when one Team lists the Project.
   const target = resolveProjectTabsTarget(workspace.teams, projectId, searchParams.get('teamId') ?? undefined)
   const team = target?.team
@@ -111,21 +125,21 @@ export function ProjectDocumentsPage() {
   const [clientId] = useState(createClientId)
   const { createFromActionItem, isLinkPending, uncertainCreateInput } = useActionItemWorkItemCreation({ accessToken: workspace.accessToken, clientId })
   const [workItemTarget, setWorkItemTarget] = useState<ProjectActionItem>()
-  // A create that settles after moving to another Project's tab, or after leaving this tab,
-  // leaves the screen shown by then as it is.
-  const shownProjectIdRef = useRef<string | undefined>(projectId)
+  // A create that settles after leaving this screen, for another Project or another tab, leaves
+  // the screen shown by then as it is.
+  const isShownRef = useRef(true)
   useEffect(() => {
-    shownProjectIdRef.current = projectId
+    isShownRef.current = true
     return () => {
-      shownProjectIdRef.current = undefined
+      isShownRef.current = false
     }
-  }, [projectId])
+  }, [])
   const pageCreation = useProjectPageCreation({
     accessToken: workspace.accessToken,
     onCreated: async (document) => {
-      if (document.scope.type !== 'project' || document.scope.projectId !== shownProjectIdRef.current) return
+      if (!isShownRef.current || document.scope.type !== 'project' || document.scope.projectId !== projectId) return
       await projectDocuments.addCreated(document)
-      if (document.scope.projectId !== shownProjectIdRef.current) return
+      if (!isShownRef.current) return
       return navigate(createDocumentPath(document.id))
     },
   })

@@ -4798,6 +4798,57 @@ test.describe('authenticated task page', () => {
     await expect(rows).toHaveCount(1)
   })
 
+  test('Issue #871: 届かなかった作成の送り直しが入力の誤りで断られたら、内容を変えて作り直せる', async ({ page }) => {
+    const meetingNotes = {
+      ...documentRecordFixture,
+      id: 'refero-weekly',
+      title: 'Refero 定例',
+      scope: { type: 'project', projectId: 'refero' },
+      capabilities: editableDocumentCapabilities,
+      updatedAt: '2026-06-09T00:00:00.000Z',
+    }
+    await page.route(/.*\/api\/documents\?.*projectId=refero.*$/, async (route) => {
+      await route.fulfill({ json: { nodes: [meetingNotes] } })
+    })
+    await page.route(/.*\/api\/documents\/refero-weekly$/, async (route) => {
+      await route.fulfill({ json: { document: meetingNotes } })
+    })
+    // The first send never arrives, and its retry is refused as invalid, such as for a Work Item
+    // Type archived meanwhile; the server answers a retry only after looking for a stored create.
+    const keys: (string | null)[] = []
+    await page.route(/.*\/api\/teams\/core-team\/issues$/, async (route) => {
+      if (route.request().method() !== 'POST') {
+        await route.fallback()
+        return
+      }
+      keys.push(await route.request().headerValue('idempotency-key'))
+      if (keys.length === 1) {
+        await route.abort('connectionreset')
+        return
+      }
+      await route.fulfill({ status: 400, json: { code: 'ArchivedWorkItemType', message: 'The Work Item Type is archived.' } })
+    })
+
+    await page.goto('/projects/refero/documents?teamId=core-team')
+    const pending = page.getByTestId('project-documents-pending')
+    const dialog = page.getByRole('dialog')
+    await pending.getByTestId('project-documents-make-work-item').click()
+    await dialog.getByRole('button', { name: '作成', exact: true }).click()
+    await expect(dialog.getByRole('alert')).toBeVisible()
+    await dialog.getByRole('button', { name: 'キャンセル' }).click()
+    await pending.getByTestId('project-documents-make-work-item').click()
+    await expect(dialog.getByLabel('タイトル', { exact: true })).toBeDisabled()
+    await dialog.getByRole('button', { name: '作成', exact: true }).click()
+    await expect(dialog.getByRole('alert')).toBeVisible()
+    expect(keys).toHaveLength(2)
+    expect(keys[1]).toBe(keys[0])
+
+    // Nothing was made, so the dialog lets the details be changed again.
+    await dialog.getByRole('button', { name: 'キャンセル' }).click()
+    await pending.getByTestId('project-documents-make-work-item').click()
+    await expect(dialog.getByLabel('タイトル', { exact: true })).toBeEditable()
+  })
+
   test('Issue #871: ページを作れない閲覧者にはページ作成を出さない', async ({ page }) => {
     await page.route(
       (url) => url.pathname === '/api/documents' && url.searchParams.get('projectId') === 'refero',
@@ -5290,6 +5341,9 @@ test.describe('authenticated task page', () => {
     await expect(dialog).toContainText('項目へのリンクだけをやり直します')
     await dialog.getByRole('button', { name: 'リンクをやり直す' }).click()
     await expect.poll(() => linkedWorkItemIds).toEqual(['team/core-team/issue/web-item-1'])
+    // The retry finished: the dialog closed and the item now opens the Work Item made earlier.
+    await expect(dialog).toHaveCount(0)
+    await expect(page.getByRole('button', { name: 'Work Item を開く' })).toHaveCount(1)
     expect(keys).toHaveLength(1)
   })
 
@@ -5771,26 +5825,9 @@ test.describe('authenticated task page', () => {
     }
     let storedNotes = meetingNotes
     await routeNotesForEditor(page, () => storedNotes)
-    // The first create's response is lost; the retry is answered.
-    const keys: (string | null)[] = []
-    const bodies: (string | null)[] = []
-    await page.route(/.*\/api\/teams\/core-team\/issues$/, async (route) => {
-      if (route.request().method() !== 'POST') {
-        await route.fallback()
-        return
-      }
-      keys.push(await route.request().headerValue('idempotency-key'))
-      bodies.push(route.request().postData())
-      if (keys.length === 1) {
-        await route.fulfill({ status: 503, json: { code: 'Unavailable' } })
-        return
-      }
-      const input: { title?: string } = route.request().postDataJSON()
-      await route.fulfill({
-        status: 201,
-        json: { issue: createStoredTeamIssue({ id: 'web-item-1', title: input.title ?? '', priority: 'medium' }) },
-      })
-    })
+    // Like the server, the first create stores the Work Item and its response is lost; only a
+    // send with the same key and body gets that Work Item back.
+    const creates = await mockLostWorkItemCreate(page, 'lost')
     const linkedWorkItemIds: (string | undefined)[] = []
     await page.route(/.*\/api\/documents\/refero-weekly\/operations$/, async (route) => {
       const input: ApplyDocumentOperationsInput = route.request().postDataJSON()
@@ -5824,12 +5861,14 @@ test.describe('authenticated task page', () => {
     await expect(dialog.getByLabel('タイトル', { exact: true })).toBeDisabled()
     await dialog.getByRole('button', { name: '作成', exact: true }).click()
 
-    await expect.poll(() => linkedWorkItemIds).toEqual(['team/core-team/issue/web-item-1'])
+    // The Work Item the first send stored is the one linked.
+    await expect.poll(() => linkedWorkItemIds).toEqual(['team/core-team/issue/web-stored-item-1'])
     await expect(dialog).toHaveCount(0)
-    expect(keys).toHaveLength(2)
-    expect(keys[0]).toEqual(expect.stringMatching(/\S/))
-    expect(keys[1]).toBe(keys[0])
-    expect(new Set(bodies)).toEqual(new Set([bodies[0]]))
+    expect(creates.keys).toHaveLength(2)
+    expect(creates.keys[0]).toEqual(expect.stringMatching(/\S/))
+    expect(creates.keys[1]).toBe(creates.keys[0])
+    expect(creates.bodies[1]).toBe(creates.bodies[0])
+    expect(creates.stored).toBe(1)
   })
 
   test('Issue #871: ドキュメントタブでメンバーを読めないと知らせ、再読み込みできる', async ({ page }) => {

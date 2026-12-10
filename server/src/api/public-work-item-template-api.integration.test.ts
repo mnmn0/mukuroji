@@ -343,6 +343,7 @@ test('keeps a restored search document when the archived replay repair cannot re
   const storedRevision = archived.issue.revision + 1
   let reads = 0
   setTestAppDependencies({
+    /** A search store that keeps the newer restore's revision and refuses an older fenced delete. */
     workspaceSearch: new (class extends RecordingWorkspaceSearchClient {
       /**
        * Refuses a delete fenced below the stored revision, like the table's condition.
@@ -457,6 +458,7 @@ test('projects the relations again when one is added during the repair', async (
   const created = await createWorkItem({}, 'receipt-replay-relation-race')
   const projectedRelationIds: (string[] | undefined)[] = []
   setTestAppDependencies({
+    /** A search store that records the relations each projected document carries. */
     workspaceSearch: new (class extends RecordingWorkspaceSearchClient {
       /**
        * Records the relation IDs of each projected document.

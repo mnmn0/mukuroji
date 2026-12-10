@@ -32,8 +32,9 @@ export function useProjectDocuments(
     ([, token, currentProjectId, cursor]) =>
       getProjectDocumentsPage(token, currentProjectId, cursor || undefined),
     // Read every loaded page again on mount, so a page created or changed elsewhere (such as
-    // one made from the documents tab, whose editor is opened next) shows on coming back.
-    { revalidateFirstPage: false, revalidateOnFocus: false, revalidateOnMount: true },
+    // one made from the documents tab, whose editor is opened next) shows on coming back. No
+    // deduplication window, so coming back right after a read still reads again.
+    { dedupingInterval: 0, revalidateFirstPage: false, revalidateOnFocus: false, revalidateOnMount: true },
   )
   const pages = query.data
   const isEnabled = Boolean(accessToken && projectId)

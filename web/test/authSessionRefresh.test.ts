@@ -196,6 +196,23 @@ test('refreshes once on a 401 and retries the request with its body', async () =
   ])
 })
 
+test('does not send a request whose session ended while its token was being refreshed', async () => {
+  const session = storeSession({ expiresAt: Date.now() + 10_000 })
+  server = (request) => request.url === '/api/auth/refresh'
+    ? Response.json({ code: 'RefreshTokenRejected' }, { status: 401 })
+    : Response.json({ saved: true })
+
+  const response = await fetchTarget.fetch('/api/teams/core-team/issues', {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${session.accessToken}` },
+    body: '{"title":"draft"}',
+  })
+
+  expect(response.status).toBe(401)
+  expect(requests.map((request) => request.url)).toEqual(['/api/auth/refresh'])
+  expect(readStoredAuthSession()).toBeNull()
+})
+
 test('leaves the 401 and clears the session when the refresh token is rejected', async () => {
   const session = storeSession()
   server = (request) => request.url === '/api/auth/refresh'
