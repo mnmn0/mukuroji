@@ -343,7 +343,7 @@ export class GoogleCalendarConnectionService {
     // Access was checked before Google was called and is checked again before anything is written,
     // so a member who lost it while Google answered keeps nothing.
     if (options.mayConnect && !(await options.mayConnect())) {
-      if (!record.credential || accountName !== record.credential.accountName) await this.revokeQuietly(tokens.refreshToken, deadline)
+      await this.revokeUnsaved(workspaceId, memberId, consumedRevision, accountName, tokens.refreshToken, deadline)
       throw new CapacityPlanningError(403, 'GoogleCalendarConnectionForbidden', 'You can no longer connect a calendar in this Workspace.')
     }
     // Every older account's events are dropped and its reads fenced before the new account is saved,
@@ -356,9 +356,7 @@ export class GoogleCalendarConnectionService {
     try {
       await this.ports.timeOff.forgetGeneration(workspaceId, memberId, 'google-calendar', consumedRevision)
     } catch (error) {
-      // Google revokes the whole grant, which the connected account shares when the member chose the
-      // same Google account again, so a new token is revoked only when it holds a grant of its own.
-      if (!record.credential || accountName !== record.credential.accountName) await this.revokeQuietly(tokens.refreshToken, deadline)
+      await this.revokeUnsaved(workspaceId, memberId, consumedRevision, accountName, tokens.refreshToken, deadline)
       throw error
     }
     // The account is saved only over the record this attempt used up. A disconnect or a new
@@ -393,6 +391,26 @@ export class GoogleCalendarConnectionService {
       }
     }
     return { connected: true }
+  }
+
+  /**
+   * Revokes the token of an attempt that saved nothing, only when no other connection may share its
+   * grant: Google revokes the whole grant, which the connected account shares when the member chose
+   * the same Google account again, and which another attempt or a connection completed since may
+   * share too. So the token is revoked only when the record is still the one this attempt left and
+   * holds no account of the same name.
+   *
+   * @param workspaceId - Workspace identifier.
+   * @param memberId - Member identifier.
+   * @param consumedRevision - Revision this attempt left when it used up the started connection.
+   * @param accountName - Address of the account the token belongs to.
+   * @param refreshToken - Plain refresh token.
+   * @param deadline - Epoch milliseconds by which Google must answer.
+   */
+  private async revokeUnsaved(workspaceId: string, memberId: string, consumedRevision: number, accountName: string, refreshToken: string, deadline: number): Promise<void> {
+    const current = await this.ports.repository.get(workspaceId, memberId)
+    if (current.revision !== consumedRevision || current.credential?.accountName === accountName) return
+    await this.revokeQuietly(refreshToken, deadline)
   }
 
   /**

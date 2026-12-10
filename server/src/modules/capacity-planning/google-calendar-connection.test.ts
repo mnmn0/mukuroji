@@ -372,6 +372,23 @@ describe('GoogleCalendarConnectionService', () => {
     expect(fixture.calls.filter((call) => call.startsWith('revoke:'))).toEqual(['revoke:refresh-2'])
   })
 
+  test('keeps the token of a failed replacement when another attempt connected the same account meanwhile', async () => {
+    const fixture = createFixture()
+    await fixture.service.complete('workspace-1', 'member-1', { state: await begin(fixture.service), code: 'code-1' }, Date.now() + 1_000)
+    spyOn(fixture.api, 'exchangeCode').mockResolvedValue({ refreshToken: 'refresh-2', accessToken: 'access-1' })
+    spyOn(fixture.api, 'readAccountName').mockResolvedValue('two@gmail.com')
+    spyOn(fixture.timeOff, 'forgetGeneration').mockImplementation(async () => {
+      // Another attempt connects the same new account while this one fences, and then this fence fails.
+      const current = await fixture.repository.get('workspace-1', 'member-1')
+      await fixture.repository.save({ workspaceId: 'workspace-1', memberId: 'member-1', credential: { refreshToken: 'stored', accountName: 'two@gmail.com', connectedAt: '2026-08-01T00:00:00.000Z', generation: current.revision + 1 }, revision: current.revision + 1 }, current.revision)
+      throw new Error('unavailable')
+    })
+
+    await expect(fixture.service.complete('workspace-1', 'member-1', { state: await begin(fixture.service), code: 'code-2' }, Date.now() + 1_000)).rejects.toThrow('unavailable')
+
+    expect(fixture.calls.filter((call) => call.startsWith('revoke:'))).toEqual([])
+  })
+
   test('drops the old account\'s events before the new account is saved, even when the new account\'s first read is never stored', async () => {
     const fixture = createFixture()
     const entry = (id: string) => ({ id, source: 'google-calendar' as const, title: '休暇', detectedBy: 'keyword' as const, span: { kind: 'all-day' as const, fromDate: '2026-08-04', toDate: '2026-08-04' } })
