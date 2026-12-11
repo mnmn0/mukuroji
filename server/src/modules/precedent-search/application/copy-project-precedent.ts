@@ -216,6 +216,7 @@ export function createPrecedentCopyId(
   input: PrecedentCopyInput,
   source: PrecedentCopySource,
 ): { keyPrefix: string, copyId: string } {
+  /** Hashes a value into a short hex digest for the copy keys. */
   const digest = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex').slice(0, 16)
   const keyPrefix = `prc_${digest([input.workspaceId, input.teamId, input.projectId, input.callerKey, input.idempotencyKey])}`
   const { request } = input
