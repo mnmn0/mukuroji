@@ -5,8 +5,10 @@ import {
   type PrecedentSearchResponse,
 } from '@mukuroji/contracts'
 import { useId, type FormEvent } from 'react'
-import { Link } from 'react-router'
+import { Link, useLocation } from 'react-router'
 import type { Locale, MessageKey } from '../../../shared/i18n/i18n'
+import { formatPrecedentDate } from '../model/formatPrecedentDate'
+import { createPrecedentsBackState } from '../model/precedentsPath'
 
 /** Props of the pure precedent search screen (#865, ADR 0136). */
 export type PrecedentSearchViewProps = {
@@ -149,22 +151,6 @@ type PrecedentCardProps = {
 }
 
 /**
- * Formats an ISO date or time as a calendar date in the viewer's locale.
- *
- * @param value - `YYYY-MM-DD` or ISO 8601 time.
- * @param locale - Viewer's locale.
- * @returns The date, or the value as given when it cannot be read.
- */
-function formatDate(value: string, locale: Locale): string {
-  const date = new Date(value.length === 10 ? `${value}T00:00:00Z` : value)
-  if (Number.isNaN(date.getTime())) return value
-  return new Intl.DateTimeFormat(locale === 'ja' ? 'ja-JP' : 'en-US', {
-    dateStyle: 'medium',
-    ...(value.length === 10 ? { timeZone: 'UTC' } : {}),
-  }).format(date)
-}
-
-/**
  * Renders one precedent: what it was, why it is close, and what it kept.
  *
  * @param props - Precedent, locale, and copy.
@@ -172,9 +158,10 @@ function formatDate(value: string, locale: Locale): string {
  */
 function PrecedentCard({ locale, precedent, t }: PrecedentCardProps) {
   const titleId = useId()
+  const location = useLocation()
   const { records } = precedent
   const period = precedent.plannedStartDate && precedent.plannedEndDate
-    ? `${formatDate(precedent.plannedStartDate, locale)} – ${formatDate(precedent.plannedEndDate, locale)}`
+    ? `${formatPrecedentDate(precedent.plannedStartDate, locale)} – ${formatPrecedentDate(precedent.plannedEndDate, locale)}`
     : undefined
   return (
     <li
@@ -186,6 +173,7 @@ function PrecedentCard({ locale, precedent, t }: PrecedentCardProps) {
         <Link
           className="inline-flex min-h-[44px] items-center font-semibold text-[var(--workbench-primary-text)] underline-offset-2 hover:underline"
           id={titleId}
+          state={createPrecedentsBackState(location.pathname, location.search)}
           to={precedent.href}
         >
           <span className="min-w-0 break-words">{precedent.name}</span>

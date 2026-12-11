@@ -133,7 +133,7 @@ async function readClosedProjectWorkItems(
  * @param projectId - Project ID.
  * @returns Whether the caller may read the Project; always true without Enterprise roles.
  */
-function hasEnterpriseProjectRead(principal: WorkspacePrincipal, teamId: string, projectId: string): boolean {
+export function hasEnterpriseProjectRead(principal: WorkspacePrincipal, teamId: string, projectId: string): boolean {
   return principal.enterprisePermissions === undefined || hasEnterprisePermissionAtResource(principal, 'projects.read', {
     workspaceId: principal.directoryId,
     kind: 'project',
@@ -149,7 +149,7 @@ function hasEnterpriseProjectRead(principal: WorkspacePrincipal, teamId: string,
  * @param error - Error from an access check or read.
  * @returns Whether the target is hidden or gone.
  */
-function isHiddenOrMissing(error: unknown): boolean {
+export function isHiddenOrMissing(error: unknown): boolean {
   if (typeof error !== 'object' || error === null || !('status' in error)) return false
   return error.status === 403 || error.status === 404
 }
