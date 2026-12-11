@@ -712,7 +712,11 @@ export class GoogleCalendarTimeOffReader implements CalendarTimeOffSourceReader 
     } catch (error) {
       // Whether the member connected is unknown, so nothing is stored: a failure saved here would
       // show a disconnected member as connected until the next read.
-      console.warn(JSON.stringify({ message: 'The Google Calendar connection could not be read.', error: error instanceof Error ? error.name : 'Unknown' }))
+      console.warn(JSON.stringify({
+        message: 'The Google Calendar connection could not be read.',
+        ...(window.correlationId === undefined ? {} : { correlationId: window.correlationId }),
+        error: error instanceof Error ? error.name : 'Unknown',
+      }))
       return undefined
     }
     const credential = record.credential

@@ -812,8 +812,8 @@ describe('GoogleCalendarTimeOffReader', () => {
     const warn = spyOn(console, 'warn').mockImplementation(() => undefined)
 
     try {
-      expect(await reader.read('workspace-1', member, window)).toBeUndefined()
-      expect(warn).toHaveBeenCalledWith(JSON.stringify({ message: 'The Google Calendar connection could not be read.', error: 'Error' }))
+      expect(await reader.read('workspace-1', member, { ...window, correlationId: 'request-9' })).toBeUndefined()
+      expect(warn).toHaveBeenCalledWith(JSON.stringify({ message: 'The Google Calendar connection could not be read.', correlationId: 'request-9', error: 'Error' }))
     } finally {
       warn.mockRestore()
     }

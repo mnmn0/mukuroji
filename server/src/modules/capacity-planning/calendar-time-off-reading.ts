@@ -24,6 +24,8 @@ export type CalendarReadWindow = {
   to: Date
   /** Epoch milliseconds by which provider calls must finish; none means only per-request timeouts. */
   deadline?: number
+  /** Correlation ID of the API request the read serves, for its log lines; none for a scheduled read. */
+  correlationId?: string
 }
 
 /** Member whose calendars are read. */
@@ -265,17 +267,22 @@ export class CalendarTimeOffRefresher {
    * request, or an absolute deadline in epoch milliseconds, the calendars to read when not every
    * one, and a check that the member may still be read. The check runs before each provider read and
    * again before its result is stored, so a member who loses access during the run is neither read
-   * further nor stored.
+   * further nor stored. A correlation ID, when the read serves an API request, goes on the readers'
+   * log lines.
    * @returns Counts of the reads, from the state that was stored.
    */
   async refreshMember(
     workspaceId: string,
     member: CalendarTimeOffMember,
-    options: { budgetMs?: number, deadline?: number, sources?: readonly CalendarTimeOffSource[], mayRead?: () => Promise<boolean> } = {},
+    options: { budgetMs?: number, deadline?: number, sources?: readonly CalendarTimeOffSource[], mayRead?: () => Promise<boolean>, correlationId?: string } = {},
   ): Promise<CalendarTimeOffRefreshResult> {
     const now = this.now()
     const deadline = options.deadline ?? (options.budgetMs === undefined ? undefined : now.getTime() + options.budgetMs)
-    const window: CalendarReadWindow = { ...calendarReadWindow(now), ...(deadline === undefined ? {} : { deadline }) }
+    const window: CalendarReadWindow = {
+      ...calendarReadWindow(now),
+      ...(deadline === undefined ? {} : { deadline }),
+      ...(options.correlationId === undefined ? {} : { correlationId: options.correlationId }),
+    }
     const result: CalendarTimeOffRefreshResult = { read: 0, failed: 0 }
     for (const reader of this.readers) {
       if (options.sources && !options.sources.includes(reader.source)) continue

@@ -256,6 +256,7 @@ export function createCapacityPlanningRouter<Principal extends CapacityPlanningP
         { memberId: principal.userKey, email },
         {
           budgetMs: CALENDAR_REFRESH_BUDGET_MS,
+          ...readCorrelationId(context.req.header('X-Correlation-Id')),
           // Access can end while Microsoft answers; the read is then neither continued nor stored.
           mayRead: async () => await dependencies.readMemberEmail(principal) !== undefined,
         },
@@ -322,6 +323,7 @@ export function createCapacityPlanningRouter<Principal extends CapacityPlanningP
           {
             budgetMs: GOOGLE_CONNECT_BUDGET_MS,
             sources: ['google-calendar'],
+            ...readCorrelationId(context.req.header('X-Correlation-Id')),
             // Access can end while Google answers; the read is then neither continued nor stored.
             mayRead: async () => await dependencies.readMemberEmail(principal) !== undefined,
           },
