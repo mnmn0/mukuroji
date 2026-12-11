@@ -597,9 +597,15 @@ async function mockLostWorkItemCreate(
         priority?: TeamIssue['priority']
         assignedProjectId?: string
         schedule?: unknown
+        dueDate?: unknown
       } = route.request().postDataJSON()
-      // Like the server, a create without a complete schedule is refused before anything is
-      // stored, and the stored Work Item keeps the schedule the create sent.
+      // Like the server, a create without a complete schedule, or with a due date of its own
+      // instead of the one the schedule gives, is refused before anything is stored, and the
+      // stored Work Item keeps the schedule the create sent.
+      if ('dueDate' in input) {
+        await route.fulfill({ status: 400, json: { code: 'InvalidWorkItemSchedule', message: 'dueDate is derived from schedule.' } })
+        return
+      }
       const schedule = readCreateSchedule(input.schedule)
       if (!schedule) {
         await route.fulfill({ status: 400, json: { code: 'InvalidRequest', message: 'schedule is required.' } })
@@ -4950,18 +4956,74 @@ test.describe('authenticated task page', () => {
       await createReleased
       await route.fulfill({
         status: 201,
-        json: { document: { ...documentRecordFixture, id: 'doc-created-1', title: '無題のページ', scope: { type: 'project', projectId: 'refero' } } },
+        json: { document: { ...documentRecordFixture, id: 'doc-created-1', title: '離れた間に作ったページ', scope: { type: 'project', projectId: 'refero' } } },
       })
       answered = true
+    })
+    // Once the create has answered, the list is not read again, so the created page can only be
+    // listed from what the finished create added.
+    await page.route(/.*\/api\/documents\?.*$/, async (route) => {
+      if (!answered) {
+        await route.fallback()
+        return
+      }
+      await new Promise<void>(() => {})
     })
 
     await page.goto('/projects/refero/documents?teamId=core-team')
     await page.getByRole('button', { name: 'ページを作成' }).click()
     await page.getByTestId('project-tab-records').click()
     await expect(page).toHaveURL(/\/projects\/refero\/records/)
+    await expect(page.getByTestId('project-records')).toBeVisible()
     releaseCreate()
     await expect.poll(() => answered).toBe(true)
-    await page.waitForTimeout(300)
+
+    // The documents tab lists the page the create added, so the create has finished, and it
+    // did not open that page.
+    await page.getByTestId('project-tab-documents').click()
+    await expect(page.getByTestId('project-documents')).toContainText('離れた間に作ったページ')
+    await expect(page).toHaveURL(/\/projects\/refero\/documents/)
+  })
+
+  test('Issue #871: ページ作成の途中で選んだタブを読み込んでいる間に作成が終わっても、作ったページへ移らない', async ({ page }) => {
+    let releaseCreate = () => {}
+    const createReleased = new Promise<void>((resolve) => {
+      releaseCreate = resolve
+    })
+    await page.route(/.*\/api\/documents$/, async (route) => {
+      if (route.request().method() !== 'POST') {
+        await route.fallback()
+        return
+      }
+      await createReleased
+      await route.fulfill({
+        status: 201,
+        json: { document: { ...documentRecordFixture, id: 'doc-created-1', title: '読み込み中に作ったページ', scope: { type: 'project', projectId: 'refero' } } },
+      })
+    })
+    // The records tab's code is held, so the documents tab stays shown while the move to it is
+    // still pending.
+    let recordsCodeRequested = false
+    let releaseRecordsCode = () => {}
+    const recordsCodeReleased = new Promise<void>((resolve) => {
+      releaseRecordsCode = resolve
+    })
+    await page.route(/ProjectRecordsPage\.tsx/, async (route) => {
+      recordsCodeRequested = true
+      await recordsCodeReleased
+      await route.fallback()
+    })
+
+    await page.goto('/projects/refero/documents?teamId=core-team')
+    await page.getByRole('button', { name: 'ページを作成' }).click()
+    await page.getByTestId('project-tab-records').click()
+    await expect.poll(() => recordsCodeRequested).toBe(true)
+    releaseCreate()
+    // The finished create lists the page on the documents tab, still shown, without opening it.
+    await expect(page.getByTestId('project-documents')).toContainText('読み込み中に作ったページ')
+    await expect(page).toHaveURL(/\/projects\/refero\/documents/)
+    releaseRecordsCode()
+    await expect(page.getByTestId('project-records')).toBeVisible()
     await expect(page).toHaveURL(/\/projects\/refero\/records/)
   })
 
@@ -5744,9 +5806,13 @@ test.describe('authenticated task page', () => {
     await expect(page).toHaveURL(/\/documents\/refero-weekly/)
     await page.getByRole('button', { name: 'Work Item にする' }).nth(1).click()
     const dialog = page.getByRole('dialog')
+    // An interval read of the same notes would otherwise take the hold meant for the read before
+    // the create.
+    await stopDocumentPolling(page)
     holdNextRead = true
     await dialog.getByRole('button', { name: '作成', exact: true }).click()
     await expect.poll(() => readHeld).toBe(true)
+    expect(keys).toEqual([])
 
     // The documents tab shows the editor's create locked while that create still reads the
     // notes, and its create for the same item joins it instead of making another.
@@ -6076,6 +6142,8 @@ test.describe('authenticated task page', () => {
     expect(creates.keys[1]).toBe(creates.keys[0])
     expect(creates.bodies[1]).toBe(creates.bodies[0])
     expect(creates.stored).toBe(1)
+    // The notes belong to Refero, so the editor's create names that Project.
+    expect(creates.projectIds).toEqual(['refero'])
   })
 
   test('Issue #871: ドキュメントタブでメンバーを読めないと知らせ、再読み込みできる', async ({ page }) => {

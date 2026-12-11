@@ -6487,6 +6487,21 @@ function exceedsWebWorkItemCreateDepth(value: unknown, depth: number): boolean {
 }
 
 /**
+ * Checks whether a create body holds a number JSON cannot write back, such as `1e400`.
+ *
+ * The request digest writes such a number as `null`, so a retry that changed `null` to it
+ * would otherwise match the first send.
+ *
+ * @param value - Part of the untrusted create body, already checked for depth.
+ * @returns True when some number in it is not finite.
+ */
+function containsNonFiniteWebWorkItemCreateNumber(value: unknown): boolean {
+  if (typeof value === 'number') return !Number.isFinite(value)
+  if (typeof value !== 'object' || value === null) return false
+  return Object.values(value).some(containsNonFiniteWebWorkItemCreateNumber)
+}
+
+/**
  * Reads the Idempotency-Key of a Work Item create after checking the body the digest walks.
  *
  * @param header - Raw Idempotency-Key header.
@@ -6500,6 +6515,10 @@ function readWebWorkItemCreateIdempotencyKey(header: string | undefined, input: 
   // rejected with 400 before it can exhaust the stack.
   if (exceedsWebWorkItemCreateDepth(input, 0)) {
     throw new ProjectDataError(400, 'InvalidProjectWrite', 'Work Item body is nested too deeply.')
+  }
+  // Refused before a stored create is looked up, as a create without a key refuses it later.
+  if (containsNonFiniteWebWorkItemCreateNumber(input)) {
+    throw new ProjectDataError(400, 'InvalidProjectWrite', 'Work Item body has a number that is not finite.')
   }
   return idempotencyKey
 }

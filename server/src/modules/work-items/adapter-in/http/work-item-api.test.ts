@@ -2579,6 +2579,40 @@ test('rejects a keyed Work Item create whose other fields are nested too deeply'
   expect(calls.issueCreates).toEqual([])
 })
 
+test('rejects a keyed Work Item create with a number JSON cannot write back before replaying it', async () => {
+  const calls = configureFakeProjectClients(true)
+  let lookups = 0
+  const base = getTestAppDependencies().workItems.teamIssues
+  setTestAppDependencies({
+    teamIssues: createTeamIssuesFake({
+      ...base,
+      async findIdempotentTeamIssueCreate() {
+        lookups += 1
+        return undefined
+      },
+    }),
+  })
+
+  // The request digest would write `1e400` as `null`, so it is refused before a stored create
+  // that sent `null` could be returned.
+  const response = await app.request('/api/teams/core-team/issues', {
+    method: 'POST',
+    headers: {
+      Authorization: 'Bearer test-token',
+      'Content-Type': 'application/json',
+      'Idempotency-Key': 'non-finite-key',
+    },
+    body: '{"assigneeUserId":"sato@example.com","customFieldValues":{"points":1e400},"priority":"medium",'
+      + `"schedule":${JSON.stringify(createDefaultDueDateWorkItemSchedule('2026-06-20'))},`
+      + '"title":"Points","workflowStatusId":"todo"}',
+  })
+
+  expect(response.status).toBe(400)
+  expect(await response.json()).toEqual({ message: 'Work Item body has a number that is not finite.' })
+  expect(lookups).toBe(0)
+  expect(calls.issueCreates).toEqual([])
+})
+
 test('rejects non-object Work Item create bodies before reading schedule fields', async () => {
   const calls = configureFakeProjectClients(true)
 
