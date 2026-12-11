@@ -1,6 +1,6 @@
 import { expect, test } from '@playwright/test'
 import { workspaceAskCandidatesFixture } from '../src/features/ai-assistance/workspaceAskFixtures'
-import { precedentSearchFixture } from '../src/features/precedents/precedentFixtures'
+import { precedentSearchFixture, projectPrecedentFixture } from '../src/features/precedents/precedentFixtures'
 import type { Dialog, Locator, Page } from '@playwright/test'
 import {
   COLLABORATION_CONTEXT_SCHEMA_VERSION,
@@ -6103,6 +6103,38 @@ test.describe('authenticated task page', () => {
     await expect(page.getByRole('textbox', { name: '探したいこと' })).toHaveValue('明細画面の移行')
     await page.getByRole('link', { name: '現状を調べる' }).click()
     await expect(page.getByRole('textbox', { name: '質問' })).toHaveValue('明細画面の移行')
+  })
+
+  test('前例から過去のプロジェクトの手順を開き、スマホの幅でも手順と聞ける人を読める', async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 })
+    await page.route('**/precedents/search', (route) => route.fulfill({ json: precedentSearchFixture }))
+    const procedureRequests: string[] = []
+    await page.route('**/teams/core-team/projects/billing-redesign/precedent', async (route) => {
+      procedureRequests.push(route.request().url())
+      await route.fulfill({ json: projectPrecedentFixture })
+    })
+    await page.goto('/precedents?q=請求画面')
+
+    await page.getByTestId('precedent-billing-redesign').getByRole('link', { name: '請求画面のデザイン刷新' }).click()
+    await expect(page).toHaveURL('/projects/billing-redesign/precedent?teamId=core-team')
+    // The procedure has its own page heading and browser title, not the Project tab's.
+    await expect(page.getByRole('heading', { level: 1, name: '過去のプロジェクトの手順' })).toBeVisible()
+    await expect(page).toHaveTitle('過去のプロジェクトの手順 | mukuroji')
+    await expect(page.getByRole('heading', { level: 2, name: '請求画面のデザイン移行' })).toBeVisible()
+    const steps = page.getByRole('region', { exact: true, name: '手順' })
+    await expect(steps.getByRole('listitem').filter({ hasText: '手順 1' })).toContainText('古いブラウザは対象外にする')
+    await expect(steps).toContainText('デザイントークンの変更が続いた')
+    await expect(steps.getByRole('link', { name: 'PR #42 請求書の画面' })).toHaveAttribute('href', 'https://github.com/acme/billing/pull/42')
+    const members = page.getByRole('region', { name: '当時のメンバー' })
+    await expect(members).toContainText('佐藤')
+    await expect(members).toContainText('在籍なし')
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true)
+    expect(procedureRequests).toHaveLength(1)
+
+    // Going back keeps the question the precedent was found with.
+    await page.getByRole('link', { name: '前例を探すに戻る' }).click()
+    await expect(page).toHaveURL(/\/precedents\?q=%E8%AB%8B%E6%B1%82%E7%94%BB%E9%9D%A2$/)
+    await expect(page.getByRole('textbox', { name: '探したいこと' })).toHaveValue('請求画面')
   })
 
   test('タスク画面で検索、ステータス絞り込み、行選択が動作する', async ({ page }) => {
