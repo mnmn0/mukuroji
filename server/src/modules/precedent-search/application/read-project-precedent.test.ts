@@ -6,7 +6,7 @@ import {
 } from '@mukuroji/contracts'
 import { expect, test } from 'bun:test'
 import type { PrecedentProcedureWorkItem, ProjectPrecedentReader } from './ports/project-precedent-reader'
-import { readProjectPrecedent } from './read-project-precedent'
+import { PROCEDURE_RESPONSE_BYTE_BUDGET, readProjectPrecedent } from './read-project-precedent'
 
 /** What a fake reader returns. */
 type FakeReaderOptions = {
@@ -187,5 +187,21 @@ test('shows at most the link limit across the Project and marks the procedure in
   const response = await readProjectPrecedent(reader, { teamId: 'core', projectId: 'billing' })
   const shown = response.steps.flatMap((step) => step.deliverables).length + response.unplaced.deliverables.length
   expect(shown).toBe(PROJECT_PRECEDENT_MAX_LINKS)
+  expect(response.incomplete).toBe(true)
+})
+
+test('leaves Work Items out until the serialized procedure fits the byte budget', async () => {
+  const longTitle = '請'.repeat(2_000)
+  const workItems = Array.from({ length: PROJECT_PRECEDENT_MAX_WORK_ITEMS }, (_, index) => ({
+    ...workItem(String(index)),
+    title: longTitle,
+  }))
+  const { reader } = createFakeReader({ workItems })
+  const response = await readProjectPrecedent(reader, { teamId: 'core', projectId: 'billing' })
+  expect(new TextEncoder().encode(JSON.stringify(response)).byteLength).toBeLessThanOrEqual(PROCEDURE_RESPONSE_BYTE_BUDGET)
+  const placed = response.steps.flatMap((step) => step.done.map((done) => done.workItemId))
+  expect(placed.length).toBeGreaterThan(0)
+  expect(placed.length).toBeLessThan(PROJECT_PRECEDENT_MAX_WORK_ITEMS)
+  expect(placed[0]).toBe('0')
   expect(response.incomplete).toBe(true)
 })
