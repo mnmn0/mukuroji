@@ -659,3 +659,46 @@ test('tells a Project-scoped projects.manage grant on the agent policy that it c
     expect(await readerRead.json()).toMatchObject({ canEdit: false })
   })
 })
+
+test('offers and allows a Team Work Item configuration change only with Team teams.manage (#915)', async () => {
+  await withTestEnvironment(enterpriseEnvironment, async () => {
+    let writes = 0
+    const configurationClient = createFakeWorkItemConfigurationClient({
+      async saveTeamConfiguration(_workspaceId, _teamId, configuration, compatibilityCheck) {
+        await compatibilityCheck()
+        writes += 1
+        return { configuration: { ...configuration, revision: configuration.revision + 1 } }
+      },
+    })
+    /**
+     * Reads the Team configuration and then tries to save it unchanged.
+     *
+     * @param authorization - Bearer authorization header of the member.
+     * @returns Whether the read offered the change, and the status of the save.
+     */
+    const readAndSave = async (authorization: string) => {
+      setTestAppDependencies({ workItemConfigurations: configurationClient })
+      const read = await app.request('/api/teams/core-team/work-item-configuration', {
+        headers: { Authorization: authorization },
+      })
+      expect(read.status).toBe(200)
+      const body: unknown = await read.json()
+      if (typeof body !== 'object' || body === null || !('configuration' in body) || !('canManage' in body)) {
+        throw new Error('Unexpected Team configuration response.')
+      }
+      const save = await app.request('/api/teams/core-team/work-item-configuration', {
+        method: 'PUT',
+        headers: { Authorization: authorization, 'Content-Type': 'application/json' },
+        body: JSON.stringify(body.configuration),
+      })
+      return { canManage: body.canManage, saveStatus: save.status }
+    }
+
+    expect(await readAndSave(await configureEnterpriseTeamAccess(['work-items.read', 'work-items.write'])))
+      .toEqual({ canManage: false, saveStatus: 403 })
+    expect(writes).toBe(0)
+    expect(await readAndSave(await configureEnterpriseTeamAccess(['work-items.read', 'teams.manage'])))
+      .toEqual({ canManage: true, saveStatus: 200 })
+    expect(writes).toBe(1)
+  })
+})
