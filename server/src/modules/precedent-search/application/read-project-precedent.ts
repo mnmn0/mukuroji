@@ -10,8 +10,9 @@ import { buildProjectProcedure } from './build-project-procedure'
 import type { ProjectPrecedentReader } from './ports/project-precedent-reader'
 
 /**
- * Largest procedure body sent, in UTF-8 bytes, kept well under the 6 MB synchronous Lambda
- * response limit (ADR 0024) with room for headers and encoding.
+ * Largest procedure body sent, in UTF-8 bytes once escaped as the string the Lambda response
+ * carries it in, kept well under the 6 MB synchronous Lambda response limit (ADR 0024) with
+ * room for headers.
  */
 export const PROCEDURE_RESPONSE_BYTE_BUDGET = 4 * 1024 * 1024
 
@@ -100,7 +101,7 @@ export async function readProjectPrecedent(
   let recordLimit = Math.max(keptDecisions.length, stumbles.length, updates.value.length)
   for (;;) {
     const response = build(workItemLimit, recordLimit)
-    if (serializedBytes(response) <= PROCEDURE_RESPONSE_BYTE_BUDGET) return response
+    if (serializedProcedureBytes(response) <= PROCEDURE_RESPONSE_BYTE_BUDGET) return response
     if (workItemLimit > 0) workItemLimit = Math.floor(workItemLimit / 2)
     else if (recordLimit > 0) recordLimit = Math.floor(recordLimit / 2)
     else return response
@@ -108,13 +109,14 @@ export async function readProjectPrecedent(
 }
 
 /**
- * Measures a response as it is sent.
+ * Measures a response as the Lambda response carries it: the JSON body escaped again as a
+ * JSON string, so quotes and backslashes count twice.
  *
  * @param response - Response body.
- * @returns UTF-8 size of its JSON in bytes.
+ * @returns UTF-8 size of the escaped body in bytes.
  */
-function serializedBytes(response: ProjectPrecedentResponse): number {
-  return new TextEncoder().encode(JSON.stringify(response)).byteLength
+export function serializedProcedureBytes(response: ProjectPrecedentResponse): number {
+  return new TextEncoder().encode(JSON.stringify(JSON.stringify(response))).byteLength
 }
 
 /**
