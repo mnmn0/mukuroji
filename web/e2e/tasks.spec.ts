@@ -4124,13 +4124,6 @@ async function expectWorkspaceRouteShell(page: Page, title: string): Promise<Loc
 }
 
 /**
- * Answers the reads of the Project's meeting notes from the documents tab and from the Document
- * editor, always with the notes as they are now.
- *
- * @param page - Page under test.
- * @param notes - Returns the stored notes.
- */
-/**
  * Stops the editor's interval reads of the notes, which SWR skips while the page is hidden, so
  * each read a test answers comes from the flow under test.
  *
@@ -4142,6 +4135,13 @@ async function stopDocumentPolling(page: Page) {
   })
 }
 
+/**
+ * Answers the reads of the Project's meeting notes from the documents tab and from the Document
+ * editor, always with the notes as they are now.
+ *
+ * @param page - Page under test.
+ * @param notes - Returns the stored notes.
+ */
 async function routeNotesForEditor(page: Page, notes: () => unknown) {
   await page.route(/.*\/api\/documents\?.*projectId=refero.*$/, async (route) => {
     await route.fulfill({ json: { nodes: [notes()] } })
