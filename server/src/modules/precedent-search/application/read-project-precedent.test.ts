@@ -1,11 +1,19 @@
 import {
+  PROJECT_DECISION_LOG_MAX_ENTRIES,
+  PROJECT_DECISION_TEXT_MAX_LENGTH,
+  PROJECT_DECISION_TITLE_MAX_LENGTH,
   PROJECT_PRECEDENT_MAX_LINK_READS,
   PROJECT_PRECEDENT_MAX_LINKS,
   PROJECT_PRECEDENT_MAX_UPDATES,
   PROJECT_PRECEDENT_MAX_WORK_ITEMS,
+  PROJECT_RAID_LOG_MAX_ENTRIES,
+  PROJECT_RAID_TEXT_MAX_LENGTH,
+  PROJECT_RAID_TITLE_MAX_LENGTH,
+  WORK_ITEM_TITLE_MAX_LENGTH,
 } from '@mukuroji/contracts'
 import { expect, test } from 'bun:test'
-import type { PrecedentProcedureWorkItem, ProjectPrecedentReader } from './ports/project-precedent-reader'
+import type { ProcedureStumbleSource } from './build-project-procedure'
+import type { PrecedentDecisionEntry, PrecedentProcedureWorkItem, ProjectPrecedentReader } from './ports/project-precedent-reader'
 import { PROCEDURE_RESPONSE_BYTE_BUDGET, readProjectPrecedent, serializedProcedureBytes } from './read-project-precedent'
 
 /** What a fake reader returns. */
@@ -16,6 +24,10 @@ type FakeReaderOptions = {
   workItems?: PrecedentProcedureWorkItem[]
   /** Links each Work Item has. */
   linksPerWorkItem?: number
+  /** Decisions in place of the default kept and withdrawn pair. */
+  decisions?: PrecedentDecisionEntry[]
+  /** Log entries in place of none. */
+  stumbles?: ProcedureStumbleSource[]
 }
 
 /** Calls a fake reader received. */
@@ -87,18 +99,19 @@ function createFakeReader(options: FakeReaderOptions = {}): { reader: ProjectPre
         updatedAt: '2026-02-01T00:00:00.000Z',
       }
     },
-    /** Returns one kept and one withdrawn decision. */
+    /** Returns the configured decisions, or one kept and one withdrawn decision. */
     async listDecisions() {
       calls.reads.push('decisions')
+      if (options.decisions) return options.decisions
       return [
         { id: 'kept', title: 'Use tokens', decidedAt: '2026-01-02', relatedWorkItemIds: [], deciderKeys: [], withdrawn: false },
         { id: 'withdrawn', title: 'Skip QA', decidedAt: '2026-01-03', relatedWorkItemIds: [], deciderKeys: [], withdrawn: true },
       ]
     },
-    /** Returns no log entries. */
+    /** Returns the configured log entries, or none. */
     async listStumbles() {
       calls.reads.push('stumbles')
-      return []
+      return options.stumbles ?? []
     },
     /** Records the limit and returns no updates. */
     async readUpdates(limit) {
@@ -216,5 +229,40 @@ test('counts quotes and backslashes as the Lambda response escapes them again', 
   const escapedBody = JSON.stringify(JSON.stringify(response))
   expect(new TextEncoder().encode(escapedBody).byteLength).toBeLessThanOrEqual(PROCEDURE_RESPONSE_BYTE_BUDGET)
   expect(response.steps.flatMap((step) => step.done).length).toBeGreaterThan(0)
+  expect(response.incomplete).toBe(true)
+})
+
+test('fits titles within their limits together with long decisions and log entries', async () => {
+  const workItems = Array.from({ length: PROJECT_PRECEDENT_MAX_WORK_ITEMS }, (_, index) => ({
+    ...workItem(String(index)),
+    title: '🧾'.repeat(WORK_ITEM_TITLE_MAX_LENGTH),
+  }))
+  const decisions = Array.from({ length: PROJECT_DECISION_LOG_MAX_ENTRIES }, (_, index) => ({
+    id: `decision-${index}`,
+    title: '決'.repeat(PROJECT_DECISION_TITLE_MAX_LENGTH),
+    rationale: '理'.repeat(PROJECT_DECISION_TEXT_MAX_LENGTH),
+    decidedAt: '2026-01-02',
+    relatedWorkItemIds: [String(index)],
+    deciderKeys: [],
+    withdrawn: false,
+  }))
+  const stumbles: ProcedureStumbleSource[] = Array.from({ length: PROJECT_RAID_LOG_MAX_ENTRIES }, (_, index) => ({
+    id: `stumble-${index}`,
+    kind: 'issue',
+    title: '課'.repeat(PROJECT_RAID_TITLE_MAX_LENGTH),
+    response: '対'.repeat(PROJECT_RAID_TEXT_MAX_LENGTH),
+    createdAt: '2026-01-03T00:00:00.000Z',
+    relatedWorkItemIds: [String(index)],
+  }))
+  const { reader } = createFakeReader({ workItems, decisions, stumbles })
+  const response = await readProjectPrecedent(reader, { teamId: 'core', projectId: 'billing' })
+  const escapedBody = JSON.stringify(JSON.stringify(response))
+  expect(new TextEncoder().encode(escapedBody).byteLength).toBeLessThanOrEqual(PROCEDURE_RESPONSE_BYTE_BUDGET)
+  const shownDecisions = response.steps.flatMap((step) => step.decisions).length + response.unplaced.decisions.length
+  const shownStumbles = response.steps.flatMap((step) => step.stumbles).length + response.unplaced.stumbles.length
+  expect(shownDecisions + shownStumbles).toBeGreaterThan(0)
+  const placed = response.steps.flatMap((step) => step.done).length
+  expect(placed).toBeGreaterThan(0)
+  expect(placed).toBeLessThan(PROJECT_PRECEDENT_MAX_WORK_ITEMS)
   expect(response.incomplete).toBe(true)
 })
