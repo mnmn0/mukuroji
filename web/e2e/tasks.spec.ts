@@ -5428,19 +5428,12 @@ test.describe('authenticated task page', () => {
       if (typeof body.clientId === 'string') editorClientIds.add(body.clientId)
     })
     // Once the shared create is answered, the documents tab and the editor each read the notes
-    // before linking. The tab's link is held until both reads are answered, so the editor reads
-    // the notes before that link is saved and its own link names the older revision.
-    let countLinkReads = false
-    let linkReads = 0
-    let bothLinkReadsAnswered = () => {}
-    const linkReadsAnswered = new Promise<void>((resolve) => {
-      bothLinkReadsAnswered = resolve
-    })
-    page.on('requestfinished', (request) => {
-      if (!countLinkReads || request.method() !== 'GET') return
-      if (!new URL(request.url()).pathname.endsWith('/api/documents/refero-weekly')) return
-      linkReads += 1
-      if (linkReads >= 2) bothLinkReadsAnswered()
+    // before linking. The tab's link is held until the editor's link is sent, which it sends only
+    // after its own read, so the editor reads the notes before that link is saved and its own link
+    // names the older revision.
+    let editorLinkSent = () => {}
+    const editorLinkArrived = new Promise<void>((resolve) => {
+      editorLinkSent = resolve
     })
     // The editor's link is held until the documents tab's own link is saved, so it is refused.
     let tabLinkSaved = () => {}
@@ -5451,8 +5444,12 @@ test.describe('authenticated task page', () => {
     await page.route(/.*\/api\/documents\/refero-weekly\/operations$/, async (route) => {
       const input: ApplyDocumentOperationsInput = route.request().postDataJSON()
       const fromEditor = editorClientIds.has(input.clientId)
-      if (fromEditor) await tabLinkHeld
-      else await linkReadsAnswered
+      if (fromEditor) {
+        editorLinkSent()
+        await tabLinkHeld
+      } else {
+        await editorLinkArrived
+      }
       const operation = input.operations[0]
       if (operation?.type !== 'upsert-relation') {
         await route.fulfill({ status: 409, json: { code: 'DocumentRevisionAhead' } })
@@ -5496,14 +5493,12 @@ test.describe('authenticated task page', () => {
     await expect(dialog.getByRole('status')).toContainText('同じ内容で送ります')
     await expect(dialog.getByLabel('タイトル', { exact: true })).toBeDisabled()
     await dialog.getByRole('button', { name: '作成', exact: true }).click()
-    countLinkReads = true
     releaseRead()
 
     // The documents tab links the one Work Item; the editor's own link is refused, and it finds
     // that link saved and closes without a link error.
     await expect.poll(() => linkedWorkItemIds).toEqual(['team/core-team/issue/web-item-1'])
     await expect.poll(() => editorConflicts).toBe(1)
-    expect(linkReads).toBeGreaterThanOrEqual(2)
     await expect(dialog).toHaveCount(0)
     expect(linkedWorkItemIds).toHaveLength(1)
     expect(keys).toHaveLength(1)
