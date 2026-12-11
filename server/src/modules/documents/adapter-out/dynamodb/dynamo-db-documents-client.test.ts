@@ -1782,6 +1782,179 @@ test('pins a named version beyond retention and returns its read-only snapshot',
   })).rejects.toMatchObject({ status: 404, code: 'DocumentVersionNotFound' })
 })
 
+test('reads the pinned versions of a Document within a bounded page budget', async () => {
+  const memory = createMemoryDocumentClient()
+  let currentTime = new Date('2026-07-18T00:00:00.000Z')
+  const client = createClient(memory, () => currentTime)
+  const created = await client.create({
+    workspaceId: 'workspace-1',
+    access: ownerAccess,
+    kind: 'page',
+    scope: { type: 'workspace' },
+    title: 'Design spec',
+    blocks: [{ id: 'block-a', type: 'paragraph', text: 'v1 body' }],
+  })
+  for (let revision = 1; revision < 6; revision += 1) {
+    currentTime = new Date(`2026-07-18T0${revision}:00:00.000Z`)
+    await client.applyOperations({
+      workspaceId: 'workspace-1',
+      documentId: created.id,
+      access: ownerAccess,
+      input: {
+        baseRevision: revision,
+        clientId: 'editor-1',
+        operations: [{
+          type: 'update-block',
+          operationId: `operation-${revision}`,
+          blockId: 'block-a',
+          block: { id: 'block-a', type: 'paragraph', text: `body ${revision + 1}` },
+        }],
+      },
+    })
+  }
+  for (const revision of [2, 5]) {
+    await client.pinVersion({
+      workspaceId: 'workspace-1',
+      documentId: created.id,
+      versionId: `${created.id}:${revision}`,
+      name: `v${revision}.0`,
+      access: ownerAccess,
+    })
+  }
+
+  const pinned = await client.listPinnedVersions({
+    workspaceId: 'workspace-1',
+    documentId: created.id,
+    access: ownerAccess,
+  })
+  // Only pinned versions come back, newest first, however long the history is.
+  expect(pinned.versions.map(({ revision, name }) => ({ revision, name })))
+    .toEqual([{ revision: 5, name: 'v5.0' }, { revision: 2, name: 'v2.0' }])
+  // The whole history was read, so nothing is hidden.
+  expect(pinned.truncated).toBeUndefined()
+
+  // A limit that cuts the list short says so instead of reading as the whole history.
+  expect(await client.listPinnedVersions({
+    workspaceId: 'workspace-1',
+    documentId: created.id,
+    access: ownerAccess,
+    limit: 1,
+  })).toMatchObject({ truncated: true })
+  expect((await client.listPinnedVersions({
+    workspaceId: 'workspace-1',
+    documentId: created.id,
+    access: ownerAccess,
+    limit: 1,
+  })).versions).toHaveLength(1)
+
+  // A page that filters out every row still costs a page of the budget, so a pin older than the
+  // budget is not read. The list stays bounded, and reports that it did not reach the end.
+  memory.setQueryPageSize(1)
+  const bounded = await client.listPinnedVersions({
+    workspaceId: 'workspace-1',
+    documentId: created.id,
+    access: ownerAccess,
+  })
+  expect(bounded.versions.map(({ revision }) => revision)).toEqual([5])
+  expect(bounded.truncated).toBe(true)
+  memory.setQueryPageSize(Number.POSITIVE_INFINITY)
+
+  // A reader who cannot open the Document reads no pinned version of it.
+  await expect(client.listPinnedVersions({
+    workspaceId: 'workspace-1',
+    documentId: created.id,
+    access: { memberKey: 'outsider@example.com', workspaceRole: 'guest' },
+  })).rejects.toMatchObject({ status: 403 })
+
+  // Rows DynamoDB has not expired yet are left out by their TTL.
+  currentTime = new Date('2027-03-01T00:00:00.000Z')
+  for (const item of memory.items()) {
+    if (typeof item.recordKey === 'string' && item.recordKey.endsWith('#000000000005')) {
+      memory.put({ ...item, expiresAtEpoch: Math.floor(currentTime.getTime() / 1_000) - 1 })
+    }
+  }
+  expect((await client.listPinnedVersions({
+    workspaceId: 'workspace-1',
+    documentId: created.id,
+    access: ownerAccess,
+  })).versions.map(({ revision }) => revision)).toEqual([2])
+})
+
+test('fails closed on a broken pinned version row and classifies a failed pinned version read', async () => {
+  const memory = createMemoryDocumentClient()
+  const client = createClient(memory)
+  const created = await client.create({
+    workspaceId: 'workspace-1',
+    access: ownerAccess,
+    kind: 'page',
+    scope: { type: 'workspace' },
+    title: 'Design spec',
+    blocks: [],
+  })
+  await client.pinVersion({
+    workspaceId: 'workspace-1',
+    documentId: created.id,
+    versionId: `${created.id}:1`,
+    name: 'v1.0',
+    access: ownerAccess,
+  })
+  /** Reads the Document's pinned versions as its owner. */
+  const read = () => client.listPinnedVersions({
+    workspaceId: 'workspace-1',
+    documentId: created.id,
+    access: ownerAccess,
+  })
+  expect((await read()).versions.map(({ name }) => name)).toEqual(['v1.0'])
+
+  // A pinned version row of an unknown schema is not listed as a valid deliverable.
+  const versionRow = memory.items().find((item) =>
+    item.entryType === 'document-version' &&
+    typeof item.recordKey === 'string' &&
+    item.recordKey.startsWith(`VERSION#${created.id}#`))
+  if (versionRow === undefined || typeof versionRow.version !== 'object' || versionRow.version === null) {
+    throw new Error('Expected the stored version row.')
+  }
+  memory.put({ ...versionRow, version: { ...versionRow.version, schemaVersion: 999 } })
+  await expect(read()).rejects.toMatchObject({ status: 503, code: 'InvalidStoredDocumentData' })
+  // A version ID that names another revision would link the row to a different version.
+  memory.put({ ...versionRow, version: { ...versionRow.version, id: `${created.id}:4` } })
+  await expect(read()).rejects.toMatchObject({ status: 503, code: 'InvalidStoredDocumentData' })
+  // A pinned row lacking its name or the member who pinned it is broken, not an unnamed version.
+  memory.put({ ...versionRow, version: { ...versionRow.version, name: undefined } })
+  await expect(read()).rejects.toMatchObject({ status: 503, code: 'InvalidStoredDocumentData' })
+  memory.put({ ...versionRow, version: { ...versionRow.version, pinnedByUserId: undefined } })
+  await expect(read()).rejects.toMatchObject({ status: 503, code: 'InvalidStoredDocumentData' })
+  memory.put(versionRow)
+
+  // A failed Query is reported as a Documents store failure, not as a raw SDK error.
+  const send = memory.client.send
+  memory.client.send = async (command) => {
+    if ('FilterExpression' in command.input && command.input.FilterExpression === 'attribute_exists(#version.#pinnedAt)') {
+      throw Object.assign(new Error('Throttled'), { name: 'ProvisionedThroughputExceededException' })
+    }
+    return await send(command)
+  }
+  await expect(read()).rejects.toMatchObject({ status: 503, code: 'DocumentsStoreError' })
+
+  // The Document read that authorizes the list is classified the same way.
+  memory.client.send = async (command) => {
+    if (!('FilterExpression' in command.input) && 'Key' in command.input) {
+      throw Object.assign(new Error('Throttled'), { name: 'ProvisionedThroughputExceededException' })
+    }
+    return await send(command)
+  }
+  await expect(read()).rejects.toMatchObject({ status: 503, code: 'DocumentsStoreError' })
+  memory.client.send = send
+
+  // A caller listing one Project's deliverables reads no versions of a Document outside it.
+  expect(await client.listPinnedVersions({
+    workspaceId: 'workspace-1',
+    projectId: 'refero',
+    documentId: created.id,
+    access: ownerAccess,
+  })).toEqual({ versions: [] })
+})
+
 test('replays a retried version pin without overwriting a later rename', async () => {
   const memory = createMemoryDocumentClient()
   let currentTime = new Date('2026-07-18T00:00:00.000Z')
@@ -2551,6 +2724,27 @@ test('counts only active children visible to the current viewer in detail and tr
   expect(tree.nodes.map(({ id }) => id)).toContain(visible.id)
   expect(tree.nodes.map(({ id }) => id)).not.toContain(hidden.id)
   expect(managerDetail).toMatchObject({ id: root.id, childCount: 2 })
+
+  // A Documents-only page leaves the folder out and keeps the ACL of the Documents under it.
+  const documentsOnly = await client.list({
+    workspaceId: 'workspace-1',
+    access: viewerAccess,
+    documentsOnly: true,
+  })
+  expect(documentsOnly.nodes.map(({ id }) => id)).toEqual([visible.id])
+
+  // A throttled tree Query is a Documents store failure, not a raw SDK error.
+  const send = memory.client.send
+  memory.client.send = async (command) => {
+    if ('KeyConditionExpression' in command.input &&
+      command.input.ExpressionAttributeValues?.[':prefix'] === 'DOCUMENT#') {
+      throw Object.assign(new Error('Throttled'), { name: 'ProvisionedThroughputExceededException' })
+    }
+    return await send(command)
+  }
+  await expect(client.list({ workspaceId: 'workspace-1', access: viewerAccess }))
+    .rejects.toMatchObject({ status: 503, code: 'DocumentsStoreError' })
+  memory.client.send = send
 })
 
 test('rejects a parent update that would create a folder cycle', async () => {
@@ -9151,7 +9345,9 @@ function createMemoryDocumentClient() {
           ? page.filter((candidate) =>
               candidate.parentCommentId === values[':rootCommentId'] &&
               candidate.entryType === values[':entryType'])
-          : page
+          : input.FilterExpression === 'attribute_exists(#version.#pinnedAt)'
+            ? page.filter((candidate) => isPinnedVersionRow(candidate))
+            : page
         return {
           Items: structuredClone(items),
           ...(hasNext && page.at(-1) !== undefined
@@ -9387,6 +9583,20 @@ function matchesCondition(
 
 function memoryKey(workspaceId: unknown, recordKey: unknown): string {
   return `${String(workspaceId)}\0${String(recordKey)}`
+}
+
+/**
+ * Checks a stored row the way `attribute_exists(#version.#pinnedAt)` does.
+ *
+ * @param row - Stored row of the page read.
+ * @returns Whether the row holds a version that was pinned.
+ */
+function isPinnedVersionRow(row: Record<string, unknown>): boolean {
+  const { version } = row
+  return typeof version === 'object' &&
+    version !== null &&
+    'pinnedAt' in version &&
+    version.pinnedAt !== undefined
 }
 
 function conditionalError(): Error {
