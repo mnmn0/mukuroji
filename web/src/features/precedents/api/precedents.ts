@@ -14,6 +14,7 @@ import {
 import { resolveApiBaseUrl } from '../../../shared/api/apiBaseUrl'
 import { isRecord } from '../../../shared/api/jsonValidation'
 import { isSafeApplicationPath } from '../../../shared/routing/applicationPath'
+import { readApiErrorCode } from './readApiErrorCode'
 
 /** Base URL of the Workspace API. */
 const precedentApiBaseUrl = resolveApiBaseUrl('workspaceWithoutProjects')
@@ -41,22 +42,6 @@ export class PrecedentSearchApiError extends Error {
 }
 
 /**
- * Reads the error code of a failed response, so the session guard can tell a session-policy
- * refusal from an ordinary permission denial.
- *
- * @param response - Failed response.
- * @returns The code, when the body carries one.
- */
-async function readErrorCode(response: Response): Promise<string | undefined> {
-  try {
-    const body: unknown = await response.json()
-    return isRecord(body) && typeof body.code === 'string' ? body.code : undefined
-  } catch {
-    return undefined
-  }
-}
-
-/**
  * Finds closed Projects close to a question, among those the signed-in member can read (ADR 0136).
  *
  * @param accessToken - Access token of the member.
@@ -78,7 +63,7 @@ export async function searchPrecedents(
     throw new PrecedentSearchApiError(0, 'The precedent search request failed.')
   }
   if (!response.ok) {
-    throw new PrecedentSearchApiError(response.status, 'The precedent search request failed.', await readErrorCode(response))
+    throw new PrecedentSearchApiError(response.status, 'The precedent search request failed.', await readApiErrorCode(response))
   }
   let body: unknown
   try {

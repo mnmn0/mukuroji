@@ -1,7 +1,9 @@
-import type { EnterprisePermissionId, PrecedentSearchResponse } from '@mukuroji/contracts'
+import type { EnterprisePermissionId, PrecedentSearchResponse, ProjectPrecedentResponse } from '@mukuroji/contracts'
 import { afterEach, expect, test } from 'bun:test'
 import { CognitoServiceError } from '../modules/authentication'
 import { InMemoryEnterpriseIdentityClient } from '../modules/enterprise-identity/enterprise-identity'
+import { InMemoryPlanningClient, PlanningError } from '../modules/planning/planning'
+import { createInMemoryDeveloperPlatformAdapters } from '../modules/developer-platform/adapter-out/in-memory/developer-platform-adapters'
 import { createApiTestHarness } from './test-support/api-test-harness'
 
 const {
@@ -9,6 +11,7 @@ const {
   configureFakeAuthenticatedUser,
   configureFakeProjectClients,
   createAccessToken,
+  getTestAppDependencies,
   resetTestApp,
   setTestAppDependencies,
   withTestEnvironment,
@@ -24,13 +27,18 @@ afterEach(() => {
  * @param path - Request path.
  * @param method - HTTP method.
  * @param body - JSON body, if any.
+ * @param idempotencyKey - Idempotency key header, if any.
  * @returns The response.
  */
-function request(path: string, method: string, body: unknown) {
+function request(path: string, method: string, body?: unknown, idempotencyKey?: string) {
   return app.request(path, {
     method,
-    headers: { Authorization: 'Bearer test-token', 'Content-Type': 'application/json' },
-    body: JSON.stringify(body),
+    headers: {
+      Authorization: 'Bearer test-token',
+      ...(body === undefined ? {} : { 'Content-Type': 'application/json' }),
+      ...(idempotencyKey ? { 'Idempotency-Key': idempotencyKey } : {}),
+    },
+    ...(body === undefined ? {} : { body: JSON.stringify(body) }),
   })
 }
 
@@ -77,7 +85,7 @@ test('finds a closed Project by its lessons and name, and leaves open Projects o
     teamId: 'core-team',
     projectId: 'refero',
     name: 'Refero',
-    href: '/projects/refero/plan?teamId=core-team',
+    href: '/projects/refero/precedent?teamId=core-team',
     records: { retrospective: 'confirmed', lessonCount: 1 },
   })
   expect(byLesson.precedents[0]?.matches.map((match) => match.field)).toEqual(expect.arrayContaining(['summary', 'lesson']))
@@ -114,6 +122,97 @@ test('rejects a blank question', async () => {
   expect(response.status).toBe(400)
 })
 
+/**
+ * Finds a Project of the fake Team with its Work Items.
+ *
+ * @returns The Project ID and its Work Items.
+ */
+async function readFakeProject() {
+  const { issues } = await getTestAppDependencies().workItems.teamIssues.getTeamIssues('user#demo@example.com', 'core-team')
+  const projectId = issues.find((issue) => issue.assignedProjectId !== undefined)?.assignedProjectId
+  if (!projectId) throw new Error('The fake Team has no Project Work Item.')
+  return { projectId, workItems: issues.filter((issue) => issue.assignedProjectId === projectId) }
+}
+
+test('rebuilds a past Project procedure with its decisions, lessons, and members', async () => {
+  configureFakeProjectClients(true, { role: 'manager', workspaceRole: 'member' })
+  const { projectId, workItems } = await readFakeProject()
+  const [first] = workItems
+  if (!first) throw new Error('The fake Project has no Work Item.')
+  const decided = await request(`/api/teams/core-team/projects/${projectId}/decision-log/entries`, 'POST', {
+    entry: {
+      title: 'Ship weekly',
+      content: 'Release every Friday.',
+      rationale: 'Smaller releases are easier to roll back.',
+      decidedAt: '2026-11-27T01:00:00.000Z',
+      relatedWorkItemIds: [first.id],
+      status: 'active',
+      origin: 'project',
+    },
+  }, 'precedent-decision-1')
+  expect(decided.status).toBe(201)
+  setTestAppDependencies({ ...createInMemoryDeveloperPlatformAdapters() })
+  const linked = await request(`/api/teams/core-team/issues/${first.id}/web-links`, 'POST', {
+    url: 'https://example.com/release-notes',
+    title: 'Release notes',
+  }, 'precedent-link-1')
+  expect(linked.status).toBe(201)
+  const saved = await request(`/api/teams/core-team/projects/${projectId}/retrospective`, 'PUT', {
+    expectedRevision: 0,
+    retrospective: {
+      summary: 'Closed on time.',
+      lessons: [{ kind: 'keep', text: 'Weekly releases', evidence: [] }],
+      unfinishedWorkItems: [],
+      confirmed: true,
+    },
+  })
+  expect(saved.status).toBe(200)
+
+  const response = await request(`/api/teams/core-team/projects/${projectId}/precedent`, 'GET')
+  expect(response.status).toBe(200)
+  const procedure = await response.json() as ProjectPrecedentResponse
+  expect(procedure).toMatchObject({
+    schemaVersion: 1,
+    teamId: 'core-team',
+    projectId,
+    retrospective: 'confirmed',
+    summary: 'Closed on time.',
+    lessons: [{ kind: 'keep', text: 'Weekly releases' }],
+  })
+  const doneIds = procedure.steps.flatMap((step) => step.done.map((workItem) => workItem.workItemId))
+  expect(doneIds).toContain(first.id)
+  const decisionStep = procedure.steps.find((step) => step.decisions.some((decision) => decision.title === 'Ship weekly'))
+  expect(decisionStep?.decisions[0]).toMatchObject({ rationale: 'Smaller releases are easier to roll back.' })
+  expect(decisionStep?.done.map((workItem) => workItem.workItemId).concat(decisionStep.workItemId)).toContain(first.id)
+  expect(procedure.members.length).toBeGreaterThan(0)
+  // The Work Item is still in the Project when read again, so its link is shown.
+  const deliverables = procedure.steps.flatMap((step) => step.deliverables).concat(procedure.unplaced.deliverables)
+  expect(deliverables.map((deliverable) => deliverable.url)).toContain('https://example.com/release-notes')
+})
+
+test('leaves the status updates out and marks the procedure incomplete when the Project is too large to read them', async () => {
+  configureFakeProjectClients(true, { role: 'manager', workspaceRole: 'member' })
+  const { projectId } = await readFakeProject()
+  const planning = new InMemoryPlanningClient()
+  planning.listUpdates = async () => {
+    throw new PlanningError(413, 'PlanningWorkItemLimitExceeded', 'Too many Work Items to read.')
+  }
+  setTestAppDependencies({ planning })
+  const response = await request(`/api/teams/core-team/projects/${projectId}/precedent`, 'GET')
+  expect(response.status).toBe(200)
+  const procedure = await response.json() as ProjectPrecedentResponse
+  expect(procedure.incomplete).toBe(true)
+  expect(procedure.steps.length).toBeGreaterThan(0)
+})
+
+test('refuses a Team the caller cannot read and answers 404 for a Project outside the Team', async () => {
+  configureFakeProjectClients(false, { workspaceRole: 'member', teamProjects })
+  expect((await request('/api/teams/core-team/projects/refero/precedent', 'GET')).status).toBe(403)
+  resetTestApp()
+  configureFakeProjectClients(true, { role: 'viewer', workspaceRole: 'member', teamProjects })
+  expect((await request('/api/teams/core-team/projects/elsewhere/precedent', 'GET')).status).toBe(404)
+})
+
 test('answers 401 to an invalid or expired token', async () => {
   configureFakeProjectClients(true, { role: 'viewer', workspaceRole: 'member' })
   for (const code of ['NotAuthorizedException', 'CognitoAccessTokenInvalid']) {
@@ -121,6 +220,9 @@ test('answers 401 to an invalid or expired token', async () => {
       throw new CognitoServiceError(400, code, 'Invalid token')
     })
     expect((await request('/api/precedents/search', 'POST', { question: 'Refero' })).status).toBe(401)
+    expect((await app.request('/api/teams/core-team/projects/refero/precedent', {
+      headers: { Authorization: 'Bearer test-token' },
+    })).status).toBe(401)
   }
 })
 
@@ -218,6 +320,59 @@ test('shows an Enterprise reader only the closed Projects granted projects.read'
     expect(withWorkItems.precedents[0]?.records.workItemCount).toBeGreaterThan(0)
     grantEnterpriseRoles(['work-items.read'])
     expect((await searchAsEnterprise()).precedents).toEqual([])
+  })
+})
+
+test('opens a past Project procedure for an Enterprise reader only with projects.read at the Project', async () => {
+  await withTestEnvironment(enterpriseEnvironment, async () => {
+    configureFakeProjectClients(true, {
+      workspaceRole: 'member',
+      projectAccesses: [],
+      teamProjects,
+      projectLifecycleStates: { 'core-team/refero': 'closed' },
+    })
+    /** Opens the procedure as the Enterprise caller and returns the HTTP status. */
+    const openAsEnterprise = async () => (await app.request('/api/teams/core-team/projects/refero/precedent', {
+      headers: { Authorization: `Bearer ${createAccessToken([], { client_id: 'mukuroji-main-client', token_use: 'access' })}` },
+    })).status
+    grantEnterpriseRoles(['teams.read', 'work-items.read'])
+    expect(await openAsEnterprise()).toBe(403)
+    grantEnterpriseRoles(['projects.read'])
+    expect(await openAsEnterprise()).toBe(200)
+  })
+})
+
+test('shows a past Project status updates to an Enterprise reader only with planning.read at the Project', async () => {
+  await withTestEnvironment(enterpriseEnvironment, async () => {
+    configureFakeProjectClients(true, {
+      workspaceRole: 'member',
+      projectAccesses: [],
+      teamProjects,
+      projectLifecycleStates: { 'core-team/refero': 'closed' },
+    })
+    const planning = new InMemoryPlanningClient(() => new Date('2026-08-07T00:00:00.000Z'))
+    const target = { type: 'project' as const, teamId: 'core-team', projectId: 'refero' }
+    await planning.configureUpdateCadence('user#demo@example.com', { target, expectedRevision: 0, cadence: {
+      updateOwnerMemberKey: 'demo@example.com', cadence: { unit: 'week', count: 1 }, timeZone: 'UTC', nextDueAt: '2026-08-10T00:00:00.000Z', reminderHoursBefore: 24,
+    } }, { workItems: [] })
+    await planning.publishUpdate('user#demo@example.com', {
+      target, expectedRevision: 1, id: 'report', health: 'on-track', risk: 'none', summary: 'Weekly report',
+      riskSummary: '', decisionSummary: '', helpNeeded: '', nextAction: '', evidence: [],
+    }, 'demo@example.com', { workItems: [] })
+    /** Reads the procedure as the Enterprise caller and returns the summaries of its status updates. */
+    const readUpdates = async () => {
+      setTestAppDependencies({ planning })
+      const response = await app.request('/api/teams/core-team/projects/refero/precedent', {
+        headers: { Authorization: `Bearer ${createAccessToken([], { client_id: 'mukuroji-main-client', token_use: 'access' })}` },
+      })
+      expect(response.status).toBe(200)
+      const procedure = await response.json() as ProjectPrecedentResponse
+      return [...procedure.steps.flatMap((step) => step.updates), ...procedure.unplaced.updates].map((update) => update.summary)
+    }
+    grantEnterpriseRoles(['projects.read', 'work-items.read'])
+    expect(await readUpdates()).toEqual([])
+    grantEnterpriseRoles(['projects.read', 'work-items.read', 'planning.read'])
+    expect(await readUpdates()).toEqual(['Weekly report'])
   })
 })
 
