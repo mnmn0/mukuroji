@@ -6,7 +6,7 @@ import {
 } from '@mukuroji/contracts'
 import { expect, test } from 'bun:test'
 import type { PrecedentProcedureWorkItem, ProjectPrecedentReader } from './ports/project-precedent-reader'
-import { PROCEDURE_RESPONSE_BYTE_BUDGET, readProjectPrecedent } from './read-project-precedent'
+import { PROCEDURE_RESPONSE_BYTE_BUDGET, readProjectPrecedent, serializedProcedureBytes } from './read-project-precedent'
 
 /** What a fake reader returns. */
 type FakeReaderOptions = {
@@ -197,10 +197,24 @@ test('leaves Work Items out until the serialized procedure fits the byte budget'
   }))
   const { reader } = createFakeReader({ workItems })
   const response = await readProjectPrecedent(reader, { teamId: 'core', projectId: 'billing' })
-  expect(new TextEncoder().encode(JSON.stringify(response)).byteLength).toBeLessThanOrEqual(PROCEDURE_RESPONSE_BYTE_BUDGET)
+  expect(serializedProcedureBytes(response)).toBeLessThanOrEqual(PROCEDURE_RESPONSE_BYTE_BUDGET)
   const placed = response.steps.flatMap((step) => step.done.map((done) => done.workItemId))
   expect(placed.length).toBeGreaterThan(0)
   expect(placed.length).toBeLessThan(PROJECT_PRECEDENT_MAX_WORK_ITEMS)
   expect(placed[0]).toBe('0')
+  expect(response.incomplete).toBe(true)
+})
+
+test('counts quotes and backslashes as the Lambda response escapes them again', async () => {
+  const quotedTitle = '"\\'.repeat(1_000)
+  const workItems = Array.from({ length: PROJECT_PRECEDENT_MAX_WORK_ITEMS }, (_, index) => ({
+    ...workItem(String(index)),
+    title: quotedTitle,
+  }))
+  const { reader } = createFakeReader({ workItems })
+  const response = await readProjectPrecedent(reader, { teamId: 'core', projectId: 'billing' })
+  const escapedBody = JSON.stringify(JSON.stringify(response))
+  expect(new TextEncoder().encode(escapedBody).byteLength).toBeLessThanOrEqual(PROCEDURE_RESPONSE_BYTE_BUDGET)
+  expect(response.steps.flatMap((step) => step.done).length).toBeGreaterThan(0)
   expect(response.incomplete).toBe(true)
 })
