@@ -551,7 +551,13 @@ async function mockLostWorkItemCreate(
         description?: string
         priority?: TeamIssue['priority']
         assignedProjectId?: string
+        schedule?: unknown
       } = route.request().postDataJSON()
+      // Like the server, a create without a schedule is refused before anything is stored.
+      if (typeof input.schedule !== 'object' || input.schedule === null) {
+        await route.fulfill({ status: 400, json: { code: 'InvalidRequest', message: 'schedule is required.' } })
+        return
+      }
       // The server does not fill in a Project the request leaves out, so the stored Work Item
       // belongs only to the Project the create names.
       creates.projectIds.push(input.assignedProjectId)
@@ -4075,6 +4081,18 @@ async function expectWorkspaceRouteShell(page: Page, title: string): Promise<Loc
  * @param page - Page under test.
  * @param notes - Returns the stored notes.
  */
+/**
+ * Stops the editor's interval reads of the notes, which SWR skips while the page is hidden, so
+ * each read a test answers comes from the flow under test.
+ *
+ * @param page - Page showing the editor.
+ */
+async function stopDocumentPolling(page: Page) {
+  await page.evaluate(() => {
+    Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'hidden' })
+  })
+}
+
 async function routeNotesForEditor(page: Page, notes: () => unknown) {
   await page.route(/.*\/api\/documents\?.*projectId=refero.*$/, async (route) => {
     await route.fulfill({ json: { nodes: [notes()] } })
@@ -4864,8 +4882,8 @@ test.describe('authenticated task page', () => {
     })
     await page.goto('/projects/refero/documents?teamId=core-team')
     await listed
-    await expect(page.getByTestId('project-documents')).toBeVisible()
-    await page.waitForTimeout(300)
+    // The list is read and shown before the button's absence is checked.
+    await expect(page.getByTestId('project-documents')).toContainText('このプロジェクトのドキュメントはまだありません。')
     await expect(page.getByRole('button', { name: 'ページを作成' })).toHaveCount(0)
   })
 
@@ -4931,6 +4949,13 @@ test.describe('authenticated task page', () => {
 
   test('Issue #871: 候補を続けて見送ると、送り終わるまでどちらのボタンも押せない', async ({ page }) => {
     const releases = new Map<string, () => void>()
+    /**
+     * Builds one Slack decision candidate of the Project.
+     *
+     * @param id - Candidate ID.
+     * @param title - Candidate title, also used as its text.
+     * @returns The candidate as the API returns it.
+     */
     const candidate = (id: string, title: string) => ({
       id,
       kind: 'slack-message',
@@ -4976,6 +5001,13 @@ test.describe('authenticated task page', () => {
   })
 
   test('Issue #871: 続きを読み込んで古いページだけ増えても、読まなかったページの数を出し直す', async ({ page }) => {
+    /**
+     * Builds one Project page of the documents list.
+     *
+     * @param index - Number that names the page.
+     * @param updatedAt - Last update time; the tab reads pages newest first by it.
+     * @returns The page as the list API returns it.
+     */
     const pageNode = (index: number, updatedAt: string) => ({
       ...documentRecordFixture,
       id: `refero-page-${index}`,
@@ -5691,6 +5723,12 @@ test.describe('authenticated task page', () => {
     {
       label: '宿題が消えていた',
       message: 'この項目はドキュメントから消えていたため',
+      /**
+       * Removes every checklist item from the notes.
+       *
+       * @param notes - Notes as stored.
+       * @returns The notes with empty checklists.
+       */
       apply: (notes: typeof documentRecordFixture) => ({
         ...notes,
         blocks: notes.blocks.map((block) => block.type === 'checklist' ? { ...block, items: [] } : block),
@@ -5699,6 +5737,12 @@ test.describe('authenticated task page', () => {
     {
       label: '編集できなくなっていた',
       message: 'このドキュメントはもう編集できないため',
+      /**
+       * Takes edit access to the notes away.
+       *
+       * @param notes - Notes as stored.
+       * @returns The notes the viewer can no longer edit.
+       */
       apply: (notes: typeof documentRecordFixture) => ({
         ...notes,
         capabilities: { ...notes.capabilities, canEdit: false },
@@ -5789,14 +5833,19 @@ test.describe('authenticated task page', () => {
     }
     let storedNotes = meetingNotes
     await routeNotesForEditor(page, () => storedNotes)
-    // After the lost link response, the editor's own refresh of the notes fails once.
+    // After the lost link response, the editor's own refresh of the notes fails once; the reads
+    // after the link are recorded with whether they held it.
     let failNextReads = 0
+    let linkSent = false
+    const readsAfterLink: string[] = []
     await page.route(/.*\/api\/documents\/refero-weekly$/, async (route) => {
       if (failNextReads > 0) {
         failNextReads -= 1
+        readsAfterLink.push('failed')
         await route.fulfill({ status: 503, json: { code: 'Unavailable' } })
         return
       }
+      if (linkSent) readsAfterLink.push(storedNotes.relations.length > 0 ? 'linked' : 'unlinked')
       await route.fallback()
     })
     await page.route(/.*\/api\/teams\/core-team\/issues$/, async (route) => {
@@ -5816,6 +5865,7 @@ test.describe('authenticated task page', () => {
       // Saved, but the response is lost.
       storedNotes = { ...storedNotes, revision: storedNotes.revision + 1, relations: [...storedNotes.relations, operation.relation] }
       failNextReads = 1
+      linkSent = true
       await route.fulfill({ status: 503, json: { code: 'Unavailable' } })
     })
 
@@ -5823,11 +5873,14 @@ test.describe('authenticated task page', () => {
     const createButtons = page.getByRole('button', { name: 'Work Item にする' })
     await expect(createButtons.nth(1)).toBeVisible()
     const before = await createButtons.count()
+    await stopDocumentPolling(page)
     await createButtons.nth(1).click()
     const dialog = page.getByRole('dialog')
     await dialog.getByRole('button', { name: '作成', exact: true }).click()
     await expect(dialog).toHaveCount(0)
     await expect(createButtons).toHaveCount(before - 1, { timeout: 1000 })
+    // The refresh after the failed save is the one refused; the check after it finds the link.
+    expect(readsAfterLink.slice(0, 2)).toEqual(['failed', 'linked'])
   })
 
   test('Issue #871: エディターで作成前の確認に失敗すると、Work Item を作らずに知らせる', async ({ page }) => {
@@ -5860,6 +5913,9 @@ test.describe('authenticated task page', () => {
     })
 
     await page.goto('/documents/refero-weekly')
+    await expect(page.getByRole('button', { name: 'Work Item にする' }).nth(1)).toBeVisible()
+    // Only the check before the create can take the failing read.
+    await stopDocumentPolling(page)
     await page.getByRole('button', { name: 'Work Item にする' }).nth(1).click()
     const dialog = page.getByRole('dialog')
     failNextRead = true
@@ -5898,6 +5954,7 @@ test.describe('authenticated task page', () => {
 
     await page.getByTestId('record-decision-open').click()
     await expect(dialog.getByLabel('決定の要約')).toHaveValue('Refero 定例')
+    await expect(dialog.getByLabel('決めた内容')).toHaveValue('')
   })
 
   test('Issue #871: エディターで結果の分からない作成は、入力を固定して同じ内容で送り直す', async ({ page }) => {

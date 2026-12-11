@@ -964,7 +964,11 @@ function createTeamIssuesFake(
     getTeamIssuePage: unsupported,
     getProjectIssuePage: unsupported,
     getTeamIssueDetail: unsupported,
-    // No earlier create is stored unless a test overrides this.
+    /**
+     * Finds no earlier create, as none is stored unless a test overrides this.
+     *
+     * @returns Always `undefined`.
+     */
     findIdempotentTeamIssueCreate: async () => undefined,
     createTeamIssue: unsupported,
     updateTeamIssue: unsupported,
@@ -3473,6 +3477,15 @@ function configureFakeProjectClients(
           ],
         }
       },
+      /**
+       * Returns the create a test stored for this Work Item ID and request digest, if any.
+       *
+       * @param _directoryId - Directory ID, unused.
+       * @param _teamId - Team ID, unused.
+       * @param issueId - Work Item ID the create would use.
+       * @param requestDigest - Digest of the create request.
+       * @returns The stored create, or `undefined` when none is stored.
+       */
       async findIdempotentTeamIssueCreate(_directoryId, _teamId, issueId, requestDigest) {
         return options.idempotentCreateReplay?.({ issueId, requestDigest })
       },
