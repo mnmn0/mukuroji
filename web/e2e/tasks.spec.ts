@@ -588,6 +588,13 @@ async function mockLostWorkItemCreate(
     }
     const key = await route.request().headerValue('idempotency-key')
     const body = route.request().postData()
+    // Like the server, a due date of its own instead of the one the schedule gives is refused
+    // before a stored create is looked up or anything is stored.
+    const sent: unknown = route.request().postDataJSON()
+    if (typeof sent === 'object' && sent !== null && 'dueDate' in sent) {
+      await route.fulfill({ status: 400, json: { code: 'InvalidWorkItemSchedule', message: 'dueDate is derived from schedule.' } })
+      return
+    }
     creates.keys.push(key)
     creates.bodies.push(body)
     if (creates.keys.length === 1) {
@@ -597,15 +604,9 @@ async function mockLostWorkItemCreate(
         priority?: TeamIssue['priority']
         assignedProjectId?: string
         schedule?: unknown
-        dueDate?: unknown
       } = route.request().postDataJSON()
-      // Like the server, a create without a complete schedule, or with a due date of its own
-      // instead of the one the schedule gives, is refused before anything is stored, and the
-      // stored Work Item keeps the schedule the create sent.
-      if ('dueDate' in input) {
-        await route.fulfill({ status: 400, json: { code: 'InvalidWorkItemSchedule', message: 'dueDate is derived from schedule.' } })
-        return
-      }
+      // Like the server, a create without a complete schedule is refused before anything is
+      // stored, and the stored Work Item keeps the schedule the create sent.
       const schedule = readCreateSchedule(input.schedule)
       if (!schedule) {
         await route.fulfill({ status: 400, json: { code: 'InvalidRequest', message: 'schedule is required.' } })
