@@ -446,6 +446,7 @@ test('opens a past Project procedure for an Enterprise reader only with projects
       teamProjects,
       projectLifecycleStates: { 'core-team/refero': 'closed' },
     })
+    /** Opens the procedure as the Enterprise caller and returns the HTTP status. */
     const openAsEnterprise = async () => (await app.request('/api/teams/core-team/projects/refero/precedent', {
       headers: { Authorization: `Bearer ${createAccessToken([], { client_id: 'mukuroji-main-client', token_use: 'access' })}` },
     })).status
@@ -497,6 +498,7 @@ test('shows a past Project status updates to an Enterprise reader only with plan
       target, expectedRevision: 1, id: 'report', health: 'on-track', risk: 'none', summary: 'Weekly report',
       riskSummary: '', decisionSummary: '', helpNeeded: '', nextAction: '', evidence: [],
     }, 'demo@example.com', { workItems: [] })
+    /** Reads the procedure as the Enterprise caller and returns the summaries of its status updates. */
     const readUpdates = async () => {
       setTestAppDependencies({ planning })
       const response = await app.request('/api/teams/core-team/projects/refero/precedent', {

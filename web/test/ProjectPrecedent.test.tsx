@@ -92,6 +92,7 @@ afterEach(() => {
 
 describe('getProjectPrecedent', () => {
   test('keeps the session-policy code of a refusal for the session guard', async () => {
+    /** Answers every request with a session-policy refusal. */
     const fakeFetch: typeof fetch = async () => Response.json({ code: 'EnterpriseSessionIpDenied' }, { status: 403 })
     globalThis.fetch = fakeFetch
     const error = await getProjectPrecedent('token', 'core', 'billing').catch((caught: unknown) => caught)
