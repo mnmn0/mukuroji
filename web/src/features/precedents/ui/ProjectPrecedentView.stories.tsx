@@ -5,6 +5,7 @@ import { projectPrecedentFixture } from '../precedentFixtures'
 import { ProjectPrecedentCopyForm } from './ProjectPrecedentCopyForm'
 import { ProjectPrecedentView } from './ProjectPrecedentView'
 
+/** Storybook metadata for the past Project's procedure screen. */
 const meta = {
   title: 'Search/ProjectPrecedentView',
   component: ProjectPrecedentView,
@@ -17,6 +18,7 @@ const meta = {
 } satisfies Meta<typeof ProjectPrecedentView>
 
 export default meta
+/** Story type for the past Project's procedure screen. */
 type Story = StoryObj<typeof meta>
 
 /** Two steps with decisions, an issue, links, and members still here and gone. */

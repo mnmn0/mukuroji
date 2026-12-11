@@ -1,5 +1,6 @@
 import {
   PROJECT_PRECEDENT_MAX_LINK_READS,
+  PROJECT_PRECEDENT_MAX_LINKS,
   PROJECT_PRECEDENT_MAX_UPDATES,
   PROJECT_PRECEDENT_MAX_WORK_ITEMS,
   PROJECT_PRECEDENT_SCHEMA_VERSION,
@@ -45,7 +46,7 @@ export async function readProjectPrecedent(
   // A prefix of the WBS (depth-first) order keeps every placed Work Item's parent.
   const placedWorkItems = workItems.value.slice(0, PROJECT_PRECEDENT_MAX_WORK_ITEMS)
   const linkedWorkItems = placedWorkItems.slice(0, PROJECT_PRECEDENT_MAX_LINK_READS)
-  const links = await reader.readLinks(linkedWorkItems)
+  const { links, truncated: linksTruncated } = limitLinks(linkedWorkItems, await reader.readLinks(linkedWorkItems))
   const procedure = buildProjectProcedure({
     teamId: target.teamId,
     projectId: target.projectId,
@@ -57,7 +58,8 @@ export async function readProjectPrecedent(
     members,
   })
   const { purpose, tags } = charter.charter
-  const incomplete = workItems.incomplete || updates.incomplete || workItems.value.length > linkedWorkItems.length
+  const incomplete = workItems.incomplete || updates.incomplete || linksTruncated ||
+    workItems.value.length > linkedWorkItems.length
   return {
     schemaVersion: PROJECT_PRECEDENT_SCHEMA_VERSION,
     teamId: target.teamId,
@@ -72,4 +74,28 @@ export async function readProjectPrecedent(
     ...procedure,
     ...(incomplete ? { incomplete: true as const } : {}),
   }
+}
+
+/**
+ * Keeps at most `PROJECT_PRECEDENT_MAX_LINKS` links, taking Work Items in WBS order.
+ *
+ * @param workItems - Work Items whose links were read, in WBS order.
+ * @param links - Links by Work Item ID.
+ * @returns The kept links and whether some were left out.
+ */
+function limitLinks<Link>(
+  workItems: readonly { id: string }[],
+  links: ReadonlyMap<string, readonly Link[]>,
+): { links: ReadonlyMap<string, readonly Link[]>; truncated: boolean } {
+  const kept = new Map<string, readonly Link[]>()
+  let remaining = PROJECT_PRECEDENT_MAX_LINKS
+  let truncated = false
+  for (const { id } of workItems) {
+    const own = links.get(id)
+    if (!own) continue
+    if (own.length > remaining) truncated = true
+    kept.set(id, own.slice(0, remaining))
+    remaining = Math.max(0, remaining - own.length)
+  }
+  return { links: kept, truncated }
 }

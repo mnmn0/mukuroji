@@ -6131,8 +6131,10 @@ test.describe('authenticated task page', () => {
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true)
     expect(procedureRequests).toHaveLength(1)
 
+    // Going back keeps the question the precedent was found with.
     await page.getByRole('link', { name: '前例を探すに戻る' }).click()
-    await expect(page).toHaveURL('/precedents')
+    await expect(page).toHaveURL(/\/precedents\?q=%E8%AB%8B%E6%B1%82%E7%94%BB%E9%9D%A2$/)
+    await expect(page.getByRole('textbox', { name: '探したいこと' })).toHaveValue('請求画面')
   })
 
   test('過去のプロジェクトの手順から、選んだ手順と教訓で提案中の Project を作って開く', async ({ page }) => {

@@ -1,5 +1,6 @@
 import {
   PROJECT_PRECEDENT_MAX_LINK_READS,
+  PROJECT_PRECEDENT_MAX_LINKS,
   PROJECT_PRECEDENT_MAX_UPDATES,
   PROJECT_PRECEDENT_MAX_WORK_ITEMS,
 } from '@mukuroji/contracts'
@@ -13,6 +14,8 @@ type FakeReaderOptions = {
   denied?: Error
   /** Readable Work Items in WBS order. */
   workItems?: PrecedentProcedureWorkItem[]
+  /** Links each Work Item has. */
+  linksPerWorkItem?: number
 }
 
 /** Calls a fake reader received. */
@@ -112,7 +115,11 @@ function createFakeReader(options: FakeReaderOptions = {}): { reader: ProjectPre
     /** Records which Work Items' links were read. */
     async readLinks(workItems) {
       calls.linkReads.push(...workItems.map((item) => item.id))
-      return new Map()
+      const count = options.linksPerWorkItem ?? 0
+      return new Map(workItems.map((item) => [
+        item.id,
+        Array.from({ length: count }, (_, index) => ({ url: `https://example.com/${item.id}/${index}` })),
+      ]))
     },
     /** Returns one active member. */
     async readMembers() {
@@ -170,5 +177,15 @@ test('places only the first Work Items in WBS order and marks the procedure inco
   const placed = response.steps.flatMap((step) => step.done.map((done) => done.workItemId))
   expect(placed).toHaveLength(PROJECT_PRECEDENT_MAX_WORK_ITEMS)
   expect(placed).not.toContain(String(PROJECT_PRECEDENT_MAX_WORK_ITEMS))
+  expect(response.incomplete).toBe(true)
+})
+
+test('shows at most the link limit across the Project and marks the procedure incomplete past it', async () => {
+  const workItems = Array.from({ length: PROJECT_PRECEDENT_MAX_LINK_READS }, (_, index) => workItem(String(index)))
+  const linksPerWorkItem = Math.ceil(PROJECT_PRECEDENT_MAX_LINKS / PROJECT_PRECEDENT_MAX_LINK_READS) + 1
+  const { reader } = createFakeReader({ workItems, linksPerWorkItem })
+  const response = await readProjectPrecedent(reader, { teamId: 'core', projectId: 'billing' })
+  const shown = response.steps.flatMap((step) => step.deliverables).length + response.unplaced.deliverables.length
+  expect(shown).toBe(PROJECT_PRECEDENT_MAX_LINKS)
   expect(response.incomplete).toBe(true)
 })

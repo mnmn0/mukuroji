@@ -1,7 +1,7 @@
 import { useMemo } from 'react'
-import { useNavigate, useParams, useSearchParams } from 'react-router'
+import { useLocation, useNavigate, useParams, useSearchParams } from 'react-router'
 import { ProjectPrecedentApiError } from '../../features/precedents/api/projectPrecedent'
-import { createPrecedentsPath } from '../../features/precedents/model/precedentsPath'
+import { readPrecedentsBackHref } from '../../features/precedents/model/precedentsPath'
 import { useCopyProjectPrecedent } from '../../features/precedents/mutations/useCopyProjectPrecedent'
 import { useProjectPrecedent } from '../../features/precedents/queries/useProjectPrecedent'
 import { ProjectPrecedentCopyForm } from '../../features/precedents/ui/ProjectPrecedentCopyForm'
@@ -20,6 +20,7 @@ export function ProjectPrecedentPage() {
   const t = useMemo(() => createTranslator(workspace.locale), [workspace.locale])
   const { projectId } = useParams()
   const [searchParams] = useSearchParams()
+  const location = useLocation()
   const teamId = searchParams.get('teamId')?.trim() || undefined
   const read = useProjectPrecedent(
     workspace.canLoadWorkspaceData ? workspace.accessToken : undefined,
@@ -56,8 +57,8 @@ export function ProjectPrecedentPage() {
     <WorkspaceRouteContent>
       <div className="px-[clamp(16px,3vw,34px)] py-5">
         <ProjectPrecedentView
-          backHref={createPrecedentsPath()}
-          {...(canCopy && read.data && read.data.steps.length > 0 ? {
+          backHref={readPrecedentsBackHref(location.state)}
+          {...(canCopy && read.data && error === undefined && read.data.steps.length > 0 ? {
             copyForm: (
               <ProjectPrecedentCopyForm
                 defaultStartDate={new Date().toISOString().slice(0, 10)}

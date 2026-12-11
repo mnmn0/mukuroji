@@ -111,15 +111,20 @@ export function createProjectPrecedentReader(
     readWorkItems() {
       return readProjectWorkItems(principal, requireContext(), projectId)
     },
-    /** Reads the current links of the given Work Items. */
+    /**
+     * Reads the current links of the given Work Items.
+     *
+     * Each Work Item is read again after its links, so a Work Item moved out of the Project (or
+     * deleted, recreated, or archived) since the list was read gives no links: a link added after
+     * such a move is never shown here.
+     */
     async readLinks(workItems) {
       requireContext()
       const entries = await mapInOrderWithConcurrency(workItems, LINK_READ_CONCURRENCY, async (workItem) => {
         const state = await workItemDependencies.workItemWebLinks.get(workspaceId, teamId, workItem.id)
-        const links = currentWorkItemWebLinks(state, workItem.createdAt).links.map((link) => ({
-          url: link.url,
-          ...(link.title ? { title: link.title } : {}),
-        }))
+        const inProject = await isStillInProject(workspaceId, teamId, projectId, workItem)
+        const current = inProject ? currentWorkItemWebLinks(state, workItem.createdAt).links : []
+        const links = current.map((link) => ({ url: link.url, ...(link.title ? { title: link.title } : {}) }))
         return [workItem.id, links] as const
       })
       return new Map(entries)
@@ -129,6 +134,33 @@ export function createProjectPrecedentReader(
       requireContext()
       return readMembers(workspaceId)
     },
+  }
+}
+
+/**
+ * Tells whether a Work Item is still the same, unarchived Work Item of the Project.
+ *
+ * @param workspaceId - Workspace ID.
+ * @param teamId - Team that owns the Work Item.
+ * @param projectId - Project the procedure is for.
+ * @param workItem - Work Item as the procedure read it.
+ * @returns Whether a strongly consistent read still finds it in the Project.
+ */
+async function isStillInProject(
+  workspaceId: string,
+  teamId: string,
+  projectId: string,
+  workItem: PrecedentProcedureWorkItem,
+): Promise<boolean> {
+  try {
+    const { issue } = await workItemDependencies.teamIssues.getTeamIssueDetail(workspaceId, teamId, workItem.id, {
+      consistentIssueRead: true,
+      includeEvents: false,
+    })
+    return issue.createdAt === workItem.createdAt && issue.assignedProjectId === projectId && issue.archivedAt === undefined
+  } catch (error) {
+    if (error instanceof ProjectDataError && error.status === 404) return false
+    throw error
   }
 }
 
@@ -152,6 +184,8 @@ async function readProjectWorkItems(
   const canRead = createProjectReadCheck(principal, context)
   /** Whether a Work Item belongs to the Project and the caller may read it. */
   const isReadable = (issue: TeamIssueResponseItem) => issue.assignedProjectId === projectId && canRead(projectId)
+  // Without Work Item access to this Project, the Team's Work Items are not read at all.
+  if (!canRead(projectId)) return { value: [], incomplete: false }
   let issues: TeamIssueResponseItem[]
   try {
     issues = await readSummaryWorkItems(principal, context, (assigned) => assigned === projectId)
