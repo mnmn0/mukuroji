@@ -3,11 +3,13 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import { MemoryRouter } from 'react-router'
 import { SWRConfig, unstable_serialize } from 'swr'
 import type { ApprovalRequest, DocumentBlock, DocumentDetail, DocumentVersion } from '@mukuroji/contracts'
+import { DocumentsApiError } from '../src/documents/api/errors'
 import { documentRecordFixture, whiteboardRecordFixture } from '../src/documents/fixtures'
 import {
   listEnteredReviewerKeys,
   listReviewerCandidates,
   readEnteredReviewerKey,
+  readDocumentAccessDeniedReviewers,
 } from '../src/documents/model/versionApprovals'
 import { DocumentVersionReviewDialog, type ApprovalsReadStatus } from '../src/documents/ui/DocumentVersionReview'
 import { DocumentContextPanel } from '../src/documents/ui/DocumentContextPanel'
@@ -373,5 +375,28 @@ describe('DocumentVersionReviewDialog', () => {
     )
     expect(html).toContain('role="dialog"')
     expect(html).toContain('v0.9 draft')
+  })
+})
+
+describe('readDocumentAccessDeniedReviewers', () => {
+  test('names the reviewers refused for Document access and nothing for other errors', () => {
+    expect(readDocumentAccessDeniedReviewers(new DocumentsApiError(
+      409,
+      'Reviewers cannot read the Document.',
+      'ApprovalReviewerDocumentAccessDenied',
+      { reviewerMemberKeys: ['sato@example.com', 42, 'kim@example.com'] },
+    ))).toEqual(['sato@example.com', 'kim@example.com'])
+    expect(readDocumentAccessDeniedReviewers(new DocumentsApiError(
+      409,
+      'Reviewers cannot read the Document.',
+      'ApprovalReviewerDocumentAccessDenied',
+    ))).toBeUndefined()
+    expect(readDocumentAccessDeniedReviewers(new DocumentsApiError(
+      409,
+      'Reviewer cannot view the Work Item.',
+      'ApprovalReviewerAccessDenied',
+      { reviewerMemberKeys: ['sato@example.com'] },
+    ))).toBeUndefined()
+    expect(readDocumentAccessDeniedReviewers(new Error('Network failed.'))).toBeUndefined()
   })
 })

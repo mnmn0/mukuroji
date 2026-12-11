@@ -2,6 +2,7 @@ import { APPROVAL_MAX_REVIEWERS, type ApprovalRequest } from '@mukuroji/contract
 import type { TransactWriteCommandInput } from '@aws-sdk/lib-dynamodb'
 import type { Context } from 'hono'
 import { ProjectDataError } from '../../modules/directory'
+import { DocumentError } from '../../modules/documents'
 import type { DocumentVersionApprovalRequest } from '../../modules/documents/adapter-in/http/document-api'
 import { FileProofingError } from '../../modules/files/file-proofing'
 import { ambientAutomationActionExecutorDependencies, workItemDependencies } from './app-dependencies'
@@ -102,8 +103,8 @@ export async function createAuthorizedDocumentVersionApproval(
  * @param workspaceId - Workspace that owns the Document.
  * @param documentId - Document whose version is reviewed.
  * @param reviewers - Active reviewer memberships.
- * @throws FileProofingError `409 ApprovalReviewerDocumentAccessDenied` naming the first reviewer
- *   who cannot read the Document.
+ * @throws DocumentError `409 ApprovalReviewerDocumentAccessDenied` whose details list, under
+ *   `reviewerMemberKeys`, every reviewer who cannot read the Document.
  */
 async function requireReviewersReadDocument(
   workspaceId: string,
@@ -118,12 +119,15 @@ async function requireReviewersReadDocument(
   const readable = await Promise.all(reviewers.map((reviewer) =>
     canMemberReadDocument(reviewer, workspaceId, documentId, dependencies, reads)
   ))
-  const denied = reviewers.find((_reviewer, index) => !readable[index])
-  if (denied) {
-    throw new FileProofingError(
+  const denied = reviewers
+    .filter((_reviewer, index) => !readable[index])
+    .map((reviewer) => reviewer.memberKey)
+  if (denied.length > 0) {
+    throw new DocumentError(
       409,
       'ApprovalReviewerDocumentAccessDenied',
-      `Reviewer "${denied.memberKey}" cannot read the Document.`,
+      `Reviewers cannot read the Document: ${denied.join(', ')}.`,
+      { reviewerMemberKeys: denied },
     )
   }
 }

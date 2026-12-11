@@ -77,7 +77,7 @@ reviewer は Work Item と Document の両方を閲覧できる active member �
 返す API は足さず、`members.read` のない依頼者に member の一覧を見せることはしません。
 Document の閲覧は、その reviewer 自身が開いたときと同じ ACL・Project role・Enterprise の
 `documents.*` で評価し、読めない reviewer がいれば `409 ApprovalReviewerDocumentAccessDenied` で断ります
-（ADR 0144）。依頼後に Document の権限が外れた reviewer は版を開けませんが、判断はできます。
+（ADR 0144）。`details.reviewerMemberKeys` に読めない reviewer を全員返し、依頼画面はその人たちの名前を出します。依頼後に Document の権限が外れた reviewer は版を開けませんが、判断はできます。
 承認の保存 transaction は、依頼者の Document 編集権限の判定に使った認可 row、version が固定済み
 であること、Work Item が認可時と同じ Project に属することを condition check で再確認します。
 検証後にこれらが変わった場合は `409 ApprovalAuthorizationChanged` で、承認も通知も作りません。

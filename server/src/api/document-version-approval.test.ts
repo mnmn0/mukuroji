@@ -395,7 +395,8 @@ test('rejects a reviewer whom the Document ACL hides, unless a system administra
   expect(denied.status).toBe(409)
   expect(await denied.json()).toMatchObject({
     code: 'ApprovalReviewerDocumentAccessDenied',
-    message: 'Reviewer "sato@example.com" cannot read the Document.',
+    message: 'Reviewers cannot read the Document: sato@example.com.',
+    details: { reviewerMemberKeys: ['sato@example.com'] },
   })
   expect(created).toEqual([])
   expect(readers).toContainEqual({ memberKey: 'sato@example.com', isSystemAdmin: false })

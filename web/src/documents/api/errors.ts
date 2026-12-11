@@ -16,16 +16,23 @@ export class DocumentsApiError extends Error {
   readonly code?: string
 
   /**
+   * API が error と一緒に返した構造化 details です（未検証）。
+   */
+  readonly details?: unknown
+
+  /**
    * Documents API error を作成します。
    *
    * @param status - HTTP status code です。
    * @param message - User または log に渡す message です。
    * @param code - API が返した安定 error code です。
+   * @param details - API が返した構造化 details です。
    */
-  constructor(status: number, message: string, code?: string) {
+  constructor(status: number, message: string, code?: string, details?: unknown) {
     super(message)
     this.status = status
     this.code = code
+    this.details = details
   }
 }
 

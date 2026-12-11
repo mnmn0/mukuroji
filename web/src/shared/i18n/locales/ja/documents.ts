@@ -466,6 +466,7 @@ export const documentsMessages = {
   'documents.versionReview.request': '承認を依頼',
   'documents.versionReview.requested': '承認を依頼しました。',
   'documents.versionReview.requestError': '承認を依頼できませんでした。Work Item の編集権限とレビュアーを確認してください。',
+  'documents.versionReview.reviewerDocumentAccessDenied': '{names} はこのドキュメントを閲覧できないため、レビュアーにできません。「共有とアクセス」で閲覧権限を付けるか、別のレビュアーを選んでください。',
   'documents.versions.revision': 'Revision {revision}',
   'documents.versions.current': '現在',
   'documents.versions.restore': 'この版を復元',

@@ -21,6 +21,7 @@ ADR 0091 では、Document version の承認依頼を作るときにレビュア
 - 承認依頼の作成時（`POST /api/documents/:documentId/versions/:versionId/approvals`）に、各レビュアーの
   Documents access context を組み立て、documents module の `get` でその Document を読めるかを確かめる。
   1 人でも読めなければ `409 ApprovalReviewerDocumentAccessDenied` で断り、承認も通知も作らない。
+  読めない reviewer は `details.reviewerMemberKeys` に全員返し、依頼画面は名前で示す。
 - Access context は、その member が自分で request したときと同じ考え方で作る
   （`server/src/api/shared/member-document-access.ts`）。
   - Workspace の外部アクセス方針（SCIM の削除、guest・未検証 domain の上限）で読めない member は拒否する。

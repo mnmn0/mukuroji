@@ -507,6 +507,7 @@ function createApiErrorFromBody(status: number, value: unknown) {
       ? record.message
       : 'Unable to complete the document request.',
     typeof record.code === 'string' ? record.code : undefined,
+    record.details,
   )
 }
 

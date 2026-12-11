@@ -466,6 +466,7 @@ export const documentsMessages = {
   'documents.versionReview.request': 'Request approval',
   'documents.versionReview.requested': 'Approval requested.',
   'documents.versionReview.requestError': 'Approval could not be requested. Check your Work Item edit permission and the reviewers.',
+  'documents.versionReview.reviewerDocumentAccessDenied': '{names} cannot view this document, so they cannot be reviewers. Give them view access in Share and access, or choose other reviewers.',
   'documents.versions.revision': 'Revision {revision}',
   'documents.versions.current': 'Current',
   'documents.versions.restore': 'Restore this version',
