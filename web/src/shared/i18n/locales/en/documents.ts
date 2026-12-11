@@ -461,7 +461,7 @@ export const documentsMessages = {
   'documents.versionReview.reviewers': 'Reviewers',
   'documents.versionReview.reviewerSearch': 'Filter by name or email, or enter an email',
   'documents.versionReview.reviewerAdd': 'Add reviewer',
-  'documents.versionReview.reviewerEntryHint': "Pick a member, or enter a reviewer's member email and add it. A reviewer must be able to view the Work Item.",
+  'documents.versionReview.reviewerEntryHint': "Pick a member, or enter a reviewer's member email and add it. A reviewer must be able to view the Work Item and this document.",
   'documents.versionReview.dueDate': 'Due date',
   'documents.versionReview.request': 'Request approval',
   'documents.versionReview.requested': 'Approval requested.',

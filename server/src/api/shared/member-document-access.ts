@@ -1,0 +1,197 @@
+import { type EnterprisePermissionId } from '@mukuroji/contracts'
+import { projectRoleWeights, type ProjectDirectoryResponse } from '../../modules/directory'
+import {
+  type DocumentAccessContext,
+  DocumentError,
+  type DocumentProjectRole,
+  type DocumentTreePort,
+} from '../../modules/documents'
+import { type EnterpriseAuthorizationResource } from '../../modules/enterprise-identity'
+import { resolveNotificationRecipientBoundary } from '../../modules/notifications'
+import { type WorkspaceMember } from '../../modules/workspace-access/workspace-access'
+import { resolveEnterpriseDocumentRole } from './enterprise-access'
+import {
+  type MemberWorkItemVisibilityDependencies,
+  type MemberWorkItemVisibilityReads,
+  readMemberCognitoGroups,
+  readMemberScopeDirectory,
+  resolveMemberEnterpriseGrants,
+} from './member-work-item-visibility'
+
+/** Ports used to decide whether another Workspace member can read a Document. */
+export type MemberDocumentAccessDependencies = MemberWorkItemVisibilityDependencies & {
+  /** Reads a Document with an access context, applying its ACL and ancestors. */
+  documents: Pick<DocumentTreePort, 'get'>
+}
+
+/** Document permissions that grant a Document role, strongest first. */
+const DOCUMENT_PERMISSION_IDS = [
+  'documents.manage',
+  'documents.write',
+  'documents.read',
+] as const satisfies readonly EnterprisePermissionId[]
+
+/**
+ * Checks whether another active Workspace member can currently read a Document.
+ *
+ * The member's Documents access is built the way request-time authorization builds it for the
+ * member's own requests: Enterprise Document permissions at each scope when Enterprise decides
+ * for the member, legacy Project roles otherwise, and the external-access boundary in both cases.
+ * The Document is then read with that access, so its ACL, private mode, ancestors, and guest cap
+ * all apply. A system administrator can always read; Cognito is asked only after the other checks
+ * deny.
+ *
+ * @param member - Active Workspace member being checked.
+ * @param workspaceId - Workspace that owns the Document.
+ * @param documentId - Document to read.
+ * @param dependencies - Ports for Cognito, Enterprise Identity, the Project Directory, and Documents.
+ * @param reads - Memoized reads shared by the members of one request.
+ * @returns Whether the member can read the Document.
+ */
+export async function canMemberReadDocument(
+  member: Pick<WorkspaceMember, 'email' | 'memberKey' | 'role'>,
+  workspaceId: string,
+  documentId: string,
+  dependencies: MemberDocumentAccessDependencies,
+  reads: MemberWorkItemVisibilityReads,
+): Promise<boolean> {
+  const memberKey = member.memberKey.trim().toLowerCase()
+  const access = await resolveMemberDocumentAccess(memberKey, member, workspaceId, dependencies, reads)
+  if (access && await canReadDocumentWith(workspaceId, documentId, access, dependencies)) return true
+  if (!await dependencies.cognito.isSystemAdmin(memberKey)) return false
+  return await canReadDocumentWith(
+    workspaceId,
+    documentId,
+    { memberKey, workspaceRole: member.role, isSystemAdmin: true },
+    dependencies,
+  )
+}
+
+/**
+ * Builds another member's Documents access context without the system-administrator override.
+ *
+ * @param memberKey - Normalized member key.
+ * @param member - Active Workspace member being checked.
+ * @param workspaceId - Workspace that owns the Document.
+ * @param dependencies - Ports for Cognito, Enterprise Identity, and the Project Directory.
+ * @param reads - Memoized directory and snapshot reads.
+ * @returns The access context, or undefined when the member may read no Document.
+ */
+async function resolveMemberDocumentAccess(
+  memberKey: string,
+  member: Pick<WorkspaceMember, 'email' | 'role'>,
+  workspaceId: string,
+  dependencies: MemberWorkItemVisibilityDependencies,
+  reads: MemberWorkItemVisibilityReads,
+): Promise<DocumentAccessContext | undefined> {
+  const snapshot = await reads.snapshot()
+  if (snapshot.workspaceId !== workspaceId) return undefined
+  const boundary = resolveNotificationRecipientBoundary(snapshot, memberKey, member.email, member.role)
+  if (!boundary.allowed) return undefined
+  // A ceiling the Workspace configured binds every route, as for Work Item visibility.
+  if (
+    boundary.permissionCeiling &&
+    snapshot.policy !== undefined &&
+    !DOCUMENT_PERMISSION_IDS.some((permission) => boundary.permissionCeiling?.includes(permission))
+  ) {
+    return undefined
+  }
+
+  const activeDirectory = await reads.directory()
+  const scopeDirectory = await readMemberScopeDirectory(snapshot, activeDirectory, reads)
+  // Cognito groups only match role assignments made directly to a group, so skip the read
+  // when the snapshot has none.
+  const cognitoGroupIds = snapshot.roleAssignments.some((assignment) =>
+    assignment.principalKind === 'directory-group'
+  )
+    ? await readMemberCognitoGroups(memberKey, dependencies)
+    : []
+  const grants = resolveMemberEnterpriseGrants(
+    memberKey,
+    member.role,
+    snapshot,
+    cognitoGroupIds,
+    scopeDirectory,
+    boundary,
+  )
+  if (grants.deprovisioned) return undefined
+  const base = { memberKey, workspaceRole: member.role }
+  if (!grants.authoritative) {
+    const accesses = await dependencies.projectDirectory.getProjectAccessList(workspaceId, memberKey)
+    return {
+      ...base,
+      projectRoles: strongestRoles(accesses.flatMap(({ projectId, role }) =>
+        role === undefined ? [] : [{ projectId, role }]
+      )),
+    }
+  }
+
+  const roleAt = (resource: EnterpriseAuthorizationResource) => resolveEnterpriseDocumentRole(
+    DOCUMENT_PERMISSION_IDS.filter((permission) => grants.evaluate(permission, resource).allowed),
+  )
+  const workspaceScopeRole = roleAt({ workspaceId, kind: 'workspace' })
+  return {
+    ...base,
+    projectRoles: strongestRoles(listDirectoryProjects(activeDirectory).flatMap(({ teamId, projectId }) => {
+      const role = roleAt({ workspaceId, kind: 'project', targetId: projectId, parentTeamId: teamId })
+      return role === undefined ? [] : [{ projectId, role }]
+    })),
+    restrictToAuthorizedScopes: true,
+    ...(workspaceScopeRole === undefined ? {} : { workspaceScopeRole }),
+  }
+}
+
+/**
+ * Lists every active Project with its owner Team.
+ *
+ * @param directory - Current active Project Directory.
+ * @returns Team and Project ID pairs.
+ */
+function listDirectoryProjects(directory: ProjectDirectoryResponse) {
+  return directory.teams.flatMap((team) =>
+    team.projects.map((project) => ({ teamId: team.id, projectId: project.id }))
+  )
+}
+
+/**
+ * Keeps the strongest role of each Project, since a Project ID can repeat across entries.
+ *
+ * @param entries - Project roles, possibly several for one Project.
+ * @returns Strongest role by Project ID.
+ */
+function strongestRoles(
+  entries: ReadonlyArray<{ projectId: string; role: DocumentProjectRole }>,
+): Record<string, DocumentProjectRole> {
+  const roles: Record<string, DocumentProjectRole> = {}
+  for (const { projectId, role } of entries) {
+    const current = roles[projectId]
+    if (current === undefined || projectRoleWeights[role] > projectRoleWeights[current]) {
+      roles[projectId] = role
+    }
+  }
+  return roles
+}
+
+/**
+ * Reads the Document with an access context and reports whether it is visible.
+ *
+ * @param workspaceId - Workspace that owns the Document.
+ * @param documentId - Document to read.
+ * @param access - Access context of the member being checked.
+ * @param dependencies - Documents port.
+ * @returns Whether the Document exists and the access may view it.
+ */
+async function canReadDocumentWith(
+  workspaceId: string,
+  documentId: string,
+  access: DocumentAccessContext,
+  dependencies: Pick<MemberDocumentAccessDependencies, 'documents'>,
+): Promise<boolean> {
+  try {
+    const document = await dependencies.documents.get({ workspaceId, documentId, access })
+    return document.capabilities.canView
+  } catch (error) {
+    if (error instanceof DocumentError && (error.status === 403 || error.status === 404)) return false
+    throw error
+  }
+}

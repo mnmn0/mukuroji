@@ -12,12 +12,14 @@ import { isCognitoUserNotFoundError } from '../../modules/authentication'
 import {
   evaluateEnterpriseAccess,
   type EnterpriseAuthorizationResource,
+  type EnterpriseEffectiveAccess,
   resolveEnterpriseDirectoryPrincipal,
 } from '../../modules/enterprise-identity'
 import { resolveNotificationRecipientBoundary } from '../../modules/notifications'
-import { type WorkspaceMember } from '../../modules/workspace-access/workspace-access'
+import { type WorkspaceMember, type WorkspaceRole } from '../../modules/workspace-access/workspace-access'
 import { type AutomationActionExecutorDependencies } from './app-dependencies'
 import {
+  type EnterpriseScopeDirectory,
   hasDirectoryDependentEnterpriseScope,
   resolveEnterpriseDirectoryScopes,
 } from './enterprise-access'
@@ -163,53 +165,15 @@ async function hasWorkItemScopeAccess(
     return false
   }
 
-  const orgStructure = [...snapshot.roleAssignments, ...snapshot.groupMappings]
-    .some((entry) => entry.scope.kind === 'org-unit')
-    ? await reads.orgStructure()
-    : undefined
-  const scopeDirectory = orgStructure ? { ...activeDirectory, orgStructure } : activeDirectory
+  const scopeDirectory = await readMemberScopeDirectory(snapshot, activeDirectory, reads)
   const evaluateEnterprise = (cognitoGroupIds: readonly string[]) => {
-    const directoryPrincipal = resolveEnterpriseDirectoryPrincipal(snapshot, memberKey, cognitoGroupIds)
-    if (directoryPrincipal.deprovisioned) {
+    const grants = resolveMemberEnterpriseGrants(memberKey, member.role, snapshot, cognitoGroupIds, scopeDirectory, boundary)
+    if (grants.deprovisioned) {
       return { deprovisioned: true, authoritative: true, allowed: false }
     }
-    const needsProjectScopeQualification =
-      hasDirectoryDependentEnterpriseScope(directoryPrincipal.compatibleRoleAssignments) ||
-      hasDirectoryDependentEnterpriseScope(directoryPrincipal.compatibleGroupMappings)
-    const assignments = needsProjectScopeQualification
-      ? resolveEnterpriseDirectoryScopes(directoryPrincipal.compatibleRoleAssignments, scopeDirectory)
-      : directoryPrincipal.compatibleRoleAssignments
-    const groupMappings = needsProjectScopeQualification
-      ? resolveEnterpriseDirectoryScopes(directoryPrincipal.compatibleGroupMappings, scopeDirectory)
-      : directoryPrincipal.compatibleGroupMappings
-    const authoritative = directoryPrincipal.directoryManaged ||
-      assignments.some((assignment) =>
-        assignment.principalKind === 'member' &&
-          assignment.principalId.trim().toLowerCase() === memberKey ||
-        assignment.principalKind === 'directory-group' && (
-          assignment.source === 'directory-mapping' ||
-          directoryPrincipal.directoryGroupIds.includes(assignment.principalId)
-        )
-      ) || groupMappings.some((mapping) => mapping.enabled)
+    const { authoritative } = grants
     const allowed = authoritative && listWorkItemScopeResources(scope, team).some((resource) => {
-      const access = evaluateEnterpriseAccess({
-        permission: scope.permissions[0] ?? 'work-items.read',
-        principal: {
-          kind: 'member',
-          principalId: memberKey,
-          directoryGroupIds: directoryPrincipal.directoryGroupIds,
-          directoryGroupMemberships: directoryPrincipal.directoryGroupMemberships,
-          workspaceRole: member.role,
-          includeWorkspaceRolePermissions: false,
-          directPermissions: ['workspace.read'],
-          systemAdministrator: false,
-          ...(boundary.permissionCeiling ? { permissionCeiling: boundary.permissionCeiling } : {}),
-        },
-        assignments,
-        customRoles: snapshot.customRoles,
-        groupMappings,
-        resource,
-      })
+      const access = grants.evaluate(scope.permissions[0] ?? 'work-items.read', resource)
       return scope.permissions.every((permission) => access.permissions.includes(permission))
     })
     return { deprovisioned: false, authoritative, allowed }
@@ -249,7 +213,7 @@ async function hasWorkItemScopeAccess(
  * @param dependencies - Port for Cognito group reads.
  * @returns Current Cognito group names.
  */
-async function readMemberCognitoGroups(
+export async function readMemberCognitoGroups(
   memberKey: string,
   dependencies: Pick<MemberWorkItemVisibilityDependencies, 'cognito'>,
 ): Promise<string[]> {
@@ -283,4 +247,116 @@ function listWorkItemScopeResources(
     { workspaceId: scope.workspaceId, kind: 'team', targetId: team.id },
     ...team.projects.map((project) => projectResource(project.id)),
   ]
+}
+
+/** Enterprise grants of another member, resolved once and evaluated at any resource. */
+type MemberEnterpriseGrants =
+  | {
+    /** The directory removed the member, so nothing is granted. */
+    deprovisioned: true
+  }
+  | {
+    /** The directory still lists the member. */
+    deprovisioned: false
+    /**
+     * Whether Enterprise alone decides the member's access: directory management, a personal or
+     * directory-group role assignment, or an enabled group mapping. Otherwise legacy Project
+     * membership decides.
+     */
+    authoritative: boolean
+    /**
+     * Evaluates one permission at one resource with the member's assignments and ceiling.
+     *
+     * @param permission - Permission to check.
+     * @param resource - Workspace, Team, or Project resource.
+     * @returns The effective access at the resource.
+     */
+    evaluate: (
+      permission: EnterprisePermissionId,
+      resource: EnterpriseAuthorizationResource,
+    ) => EnterpriseEffectiveAccess
+  }
+
+/**
+ * Reads the OrgUnit structure into the active directory only when a scope needs it.
+ *
+ * @param snapshot - Current Enterprise Identity snapshot.
+ * @param activeDirectory - Current active Project Directory.
+ * @param reads - Memoized reads of the request.
+ * @returns The directory to qualify Enterprise scopes with.
+ */
+export async function readMemberScopeDirectory(
+  snapshot: EnterpriseIdentitySnapshot,
+  activeDirectory: ProjectDirectoryResponse,
+  reads: MemberWorkItemVisibilityReads,
+): Promise<EnterpriseScopeDirectory> {
+  const orgStructure = [...snapshot.roleAssignments, ...snapshot.groupMappings]
+    .some((entry) => entry.scope.kind === 'org-unit')
+    ? await reads.orgStructure()
+    : undefined
+  return orgStructure ? { ...activeDirectory, orgStructure } : activeDirectory
+}
+
+/**
+ * Resolves another member's Enterprise role assignments the way request-time authorization does:
+ * directory groups, Project scopes qualified by Team, and OrgUnit scopes expanded.
+ *
+ * @param memberKey - Normalized member key.
+ * @param workspaceRole - Member's current Workspace role.
+ * @param snapshot - Current Enterprise Identity snapshot.
+ * @param cognitoGroupIds - Member's current Cognito groups.
+ * @param scopeDirectory - Directory used to qualify Project and OrgUnit scopes.
+ * @param boundary - Recipient boundary whose permission ceiling applies to every evaluation.
+ * @returns The member's grants, or a deprovisioned marker.
+ */
+export function resolveMemberEnterpriseGrants(
+  memberKey: string,
+  workspaceRole: WorkspaceRole,
+  snapshot: EnterpriseIdentitySnapshot,
+  cognitoGroupIds: readonly string[],
+  scopeDirectory: EnterpriseScopeDirectory,
+  boundary: ReturnType<typeof resolveNotificationRecipientBoundary>,
+): MemberEnterpriseGrants {
+  const directoryPrincipal = resolveEnterpriseDirectoryPrincipal(snapshot, memberKey, cognitoGroupIds)
+  if (directoryPrincipal.deprovisioned) return { deprovisioned: true }
+  const needsProjectScopeQualification =
+    hasDirectoryDependentEnterpriseScope(directoryPrincipal.compatibleRoleAssignments) ||
+    hasDirectoryDependentEnterpriseScope(directoryPrincipal.compatibleGroupMappings)
+  const assignments = needsProjectScopeQualification
+    ? resolveEnterpriseDirectoryScopes(directoryPrincipal.compatibleRoleAssignments, scopeDirectory)
+    : directoryPrincipal.compatibleRoleAssignments
+  const groupMappings = needsProjectScopeQualification
+    ? resolveEnterpriseDirectoryScopes(directoryPrincipal.compatibleGroupMappings, scopeDirectory)
+    : directoryPrincipal.compatibleGroupMappings
+  const authoritative = directoryPrincipal.directoryManaged ||
+    assignments.some((assignment) =>
+      assignment.principalKind === 'member' &&
+        assignment.principalId.trim().toLowerCase() === memberKey ||
+      assignment.principalKind === 'directory-group' && (
+        assignment.source === 'directory-mapping' ||
+        directoryPrincipal.directoryGroupIds.includes(assignment.principalId)
+      )
+    ) || groupMappings.some((mapping) => mapping.enabled)
+  return {
+    deprovisioned: false,
+    authoritative,
+    evaluate: (permission, resource) => evaluateEnterpriseAccess({
+      permission,
+      principal: {
+        kind: 'member',
+        principalId: memberKey,
+        directoryGroupIds: directoryPrincipal.directoryGroupIds,
+        directoryGroupMemberships: directoryPrincipal.directoryGroupMemberships,
+        workspaceRole,
+        includeWorkspaceRolePermissions: false,
+        directPermissions: ['workspace.read'],
+        systemAdministrator: false,
+        ...(boundary.permissionCeiling ? { permissionCeiling: boundary.permissionCeiling } : {}),
+      },
+      assignments,
+      customRoles: snapshot.customRoles,
+      groupMappings,
+      resource,
+    }),
+  }
 }

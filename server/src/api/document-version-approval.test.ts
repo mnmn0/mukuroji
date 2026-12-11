@@ -6,6 +6,8 @@ import type {
   EnterprisePermissionId,
   EnterpriseRoleAssignment,
 } from '@mukuroji/contracts'
+import { DocumentError, type GetDocumentRequest } from '../modules/documents'
+import { resolveDocumentCapabilities } from '../modules/documents/domain/document-access'
 import { InMemoryEnterpriseIdentityClient } from '../modules/enterprise-identity/enterprise-identity'
 import { createApiTestHarness } from './test-support/api-test-harness'
 import type { CreateDocumentVersionApprovalInput, FileProofingScope } from '../modules/files/file-proofing'
@@ -232,11 +234,17 @@ test('lists Document version approvals only for Work Items the viewer can read',
 /**
  * Creates an Enterprise identity that grants the test member one custom role per Project.
  *
- * @param grants - Permissions and the Project each role is assigned at.
+ * @param grants - Permissions, the Project each role is assigned at, and the member it is assigned
+ *   to (the test member by default).
  * @returns Enterprise Identity fake with only those Project-scoped assignments.
  */
 async function createProjectRoleIdentity(
-  grants: ReadonlyArray<{ roleId: `custom:${string}`; permissions: EnterprisePermissionId[]; projectId: string }>,
+  grants: ReadonlyArray<{
+    roleId: `custom:${string}`
+    permissions: EnterprisePermissionId[]
+    projectId: string
+    memberKey?: string
+  }>,
 ) {
   const identity = new InMemoryEnterpriseIdentityClient()
   const now = '2026-11-01T00:00:00.000Z'
@@ -261,7 +269,7 @@ async function createProjectRoleIdentity(
             workspaceId,
             assignmentId: `${grant.roleId}-assignment`,
             principalKind: 'member',
-            principalId: 'demo@example.com',
+            principalId: grant.memberKey ?? 'demo@example.com',
             roleId: grant.roleId,
             scope: { workspaceId, kind: 'project', targetId: grant.projectId },
             source: 'direct',
@@ -333,4 +341,146 @@ test('authorizes the Work Item in another Project than the Document access', asy
   expect(listed.status).toBe(200)
   expect((await listed.json()).approvals.map((approval: ApprovalRequest) => approval.issueId))
     .toEqual(['onboarding-friction'])
+})
+
+/**
+ * Sends a Document version approval request for one reviewer on the given Work Item.
+ *
+ * @param issueId - Deliverable Work Item.
+ * @param reviewerMemberKey - Reviewer to name.
+ * @returns The API response.
+ */
+function requestVersionApproval(issueId: string, reviewerMemberKey: string) {
+  return app.request('/api/documents/document-1/versions/2/approvals', {
+    method: 'POST',
+    headers: { Authorization: 'Bearer test-token', 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      teamId: 'core-team',
+      issueId,
+      reviewerMemberKeys: [reviewerMemberKey],
+      dueAt: '2099-07-20T00:00:00.000Z',
+    }),
+  })
+}
+
+test('rejects a reviewer whom the Document ACL hides, unless a system administrator', async () => {
+  configureFakeProjectClients(true, { role: 'member', systemAdminMemberKeys: [] })
+  const created: string[] = []
+  const readers: Array<{ memberKey: string; isSystemAdmin: boolean }> = []
+  setTestAppDependencies({
+    documents: createDocumentFake({
+      // The Document is private to the requester, as its ACL would make it.
+      async get(request: GetDocumentRequest) {
+        readers.push({ memberKey: request.access.memberKey, isSystemAdmin: request.access.isSystemAdmin === true })
+        if (request.access.memberKey !== 'demo@example.com' && request.access.isSystemAdmin !== true) {
+          throw new DocumentError(403, 'DocumentViewDenied', 'Document access is denied.')
+        }
+        return document
+      },
+      async getVersion() {
+        return { version: pinnedVersion, document }
+      },
+    }),
+    fileProofing: createFileProofingStub({
+      async createDocumentVersionApproval(scope) {
+        created.push(scope.issueId ?? '')
+        return createDocumentApproval(scope.issueId ?? '')
+      },
+    }),
+  })
+
+  const denied = await requestVersionApproval('issue-1', 'sato@example.com')
+
+  expect(denied.status).toBe(409)
+  expect(await denied.json()).toMatchObject({
+    code: 'ApprovalReviewerDocumentAccessDenied',
+    message: 'Reviewer "sato@example.com" cannot read the Document.',
+  })
+  expect(created).toEqual([])
+  expect(readers).toContainEqual({ memberKey: 'sato@example.com', isSystemAdmin: false })
+
+  configureFakeProjectClients(true, { role: 'member', systemAdminMemberKeys: ['sato@example.com'] })
+  const allowed = await requestVersionApproval('issue-1', 'sato@example.com')
+
+  expect(allowed.status).toBe(201)
+  expect(created).toEqual(['issue-1'])
+})
+
+test('checks a reviewer\'s Enterprise Document permissions, not only Work Item access', async () => {
+  configureFakeProjectClients(false, {
+    directoryId: 'workspace-documents',
+    workspaceRole: 'admin',
+    projectAccesses: [],
+    teamProjects: [
+      { id: 'refero', name: 'Refero', tone: 'blue' },
+      { id: 'docs', name: 'Docs', tone: 'green' },
+    ],
+  })
+  const docsDocument: DocumentDetail = { ...document, scope: { type: 'project', projectId: 'docs' } }
+  const created: string[] = []
+  const workItemApprover = {
+    permissions: ['work-items.read', 'work-items.write', 'files.read', 'files.write', 'files.approve'],
+    projectId: 'refero',
+  } satisfies { permissions: EnterprisePermissionId[]; projectId: string }
+  const reviewerDocsRoleId: `custom:${string}` = 'custom:reviewer-docs'
+  const configure = async (reviewerDocumentPermissions: EnterprisePermissionId[]) => setTestAppDependencies({
+    enterpriseIdentity: await createProjectRoleIdentity([
+      { roleId: 'custom:docs-editor', permissions: ['documents.read', 'documents.write'], projectId: 'docs' },
+      { roleId: 'custom:work-item-approver', ...workItemApprover },
+      { roleId: 'custom:reviewer-approver', ...workItemApprover, memberKey: 'sato@example.com' },
+      ...reviewerDocumentPermissions.length === 0
+        ? []
+        : [{
+            roleId: reviewerDocsRoleId,
+            permissions: reviewerDocumentPermissions,
+            projectId: 'docs',
+            memberKey: 'sato@example.com',
+          }],
+    ]),
+    documents: createDocumentFake({
+      // Applies the real Document access policy to the access each caller is read with.
+      async get(request: GetDocumentRequest) {
+        const { access } = request
+        const capabilities = resolveDocumentCapabilities({
+          principal: {
+            memberKey: access.memberKey,
+            workspaceRole: access.workspaceRole,
+            isSystemAdmin: access.isSystemAdmin === true,
+          },
+          document: docsDocument,
+          ...(access.projectRoles?.docs === undefined ? {} : { projectRole: access.projectRoles.docs }),
+          ...(access.restrictToAuthorizedScopes === undefined
+            ? {}
+            : { restrictToAuthorizedScopes: access.restrictToAuthorizedScopes }),
+          ...(access.workspaceScopeRole === undefined ? {} : { workspaceScopeRole: access.workspaceScopeRole }),
+        })
+        if (!capabilities.canView) {
+          throw new DocumentError(403, 'DocumentViewDenied', 'Document access is denied.')
+        }
+        return { ...docsDocument, capabilities }
+      },
+      async getVersion() {
+        return { version: pinnedVersion, document: docsDocument }
+      },
+    }),
+    fileProofing: createFileProofingStub({
+      async createDocumentVersionApproval(scope) {
+        created.push(scope.issueId ?? '')
+        return createDocumentApproval(scope.issueId ?? '')
+      },
+    }),
+  })
+
+  await configure([])
+  const denied = await requestVersionApproval('onboarding-friction', 'sato@example.com')
+
+  expect(denied.status).toBe(409)
+  expect(await denied.json()).toMatchObject({ code: 'ApprovalReviewerDocumentAccessDenied' })
+  expect(created).toEqual([])
+
+  await configure(['documents.read'])
+  const allowed = await requestVersionApproval('onboarding-friction', 'sato@example.com')
+
+  expect(allowed.status).toBe(201)
+  expect(created).toEqual(['onboarding-friction'])
 })

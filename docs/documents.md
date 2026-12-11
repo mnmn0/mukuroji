@@ -70,13 +70,14 @@ metadata row の `expiresAtEpoch` を外し、その revision の full snapshot 
 reviewer の Inbox、判断と取消、Work Item の承認集計（完了 Gate を含む）を使います。
 依頼には Document の編集権限（固定と同じ。Enterprise role では `documents.write` 以上）、その
 version が固定済みであること、Work Item の編集権限と Enterprise role の `files.approve` が要り、
-reviewer は Work Item を閲覧できる active member に限ります（guest は reviewer にできません）。
+reviewer は Work Item と Document の両方を閲覧できる active member に限ります（guest は reviewer にできません）。
 依頼画面は Workspace のメンバー一覧から reviewer を選ばせますが、一覧の取得には `members.read` が
 要り、依頼の権限には含まれません。そのため member key（メール）を直接入力して reviewer に足せ、
-その member が active で Work Item を閲覧できるかは依頼時に server が確かめます。reviewer 候補を
+その member が active で Work Item と Document を閲覧できるかは依頼時に server が確かめます。reviewer 候補を
 返す API は足さず、`members.read` のない依頼者に member の一覧を見せることはしません。
-Reviewer が Document を閲覧できるかは確かめません（ADR 0091）。Document を読めない reviewer は
-承認カードから版を開けませんが、判断はできます。
+Document の閲覧は、その reviewer 自身が開いたときと同じ ACL・Project role・Enterprise の
+`documents.*` で評価し、読めない reviewer がいれば `409 ApprovalReviewerDocumentAccessDenied` で断ります
+（ADR 0144）。依頼後に Document の権限が外れた reviewer は版を開けませんが、判断はできます。
 承認の保存 transaction は、依頼者の Document 編集権限の判定に使った認可 row、version が固定済み
 であること、Work Item が認可時と同じ Project に属することを condition check で再確認します。
 検証後にこれらが変わった場合は `409 ApprovalAuthorizationChanged` で、承認も通知も作りません。

@@ -461,7 +461,7 @@ export const documentsMessages = {
   'documents.versionReview.reviewers': 'レビュアー',
   'documents.versionReview.reviewerSearch': '名前やメールで絞り込み、またはメールを入力',
   'documents.versionReview.reviewerAdd': 'レビュアーを追加',
-  'documents.versionReview.reviewerEntryHint': 'メンバーを選ぶか、レビュアーのメンバーのメールを入力して追加します。レビュアーは Work Item を閲覧できる必要があります。',
+  'documents.versionReview.reviewerEntryHint': 'メンバーを選ぶか、レビュアーのメンバーのメールを入力して追加します。レビュアーは Work Item とこのドキュメントを閲覧できる必要があります。',
   'documents.versionReview.dueDate': '期限',
   'documents.versionReview.request': '承認を依頼',
   'documents.versionReview.requested': '承認を依頼しました。',
