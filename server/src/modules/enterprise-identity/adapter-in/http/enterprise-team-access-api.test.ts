@@ -729,7 +729,8 @@ test('offers Agent settings changes to a Team teams.manage grant that reads thro
 
 test('offers Agent settings changes to a Project-scoped teams.manage grant, like the save (#915)', async () => {
   await withTestEnvironment(enterpriseEnvironment, async () => {
-    const manager = await configureEnterpriseTeamAccess(['projects.read'], ['work-items.read', 'teams.manage'])
+    // The Team grant alone authorizes the read, so the read request carries no write permission.
+    const manager = await configureEnterpriseTeamAccess(['work-items.read'], ['work-items.read', 'teams.manage'])
     const read = await app.request('/api/teams/core-team/agent-settings', {
       headers: { Authorization: manager },
     })

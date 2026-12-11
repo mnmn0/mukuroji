@@ -696,9 +696,10 @@ export async function canAdministerTeamConfiguration(
   principal: WorkspacePrincipal,
   teamId: string,
 ): Promise<boolean> {
-  if (!canWorkspaceBusinessWrite(principal)) return false
+  if (principal.workspaceRole === 'guest') return false
   // The read route authorized a read permission only, so the change route's `teams.manage` is
-  // evaluated at the Team itself.
+  // evaluated at the Team itself. Holding it also passes the change route's business-write check,
+  // which the read request's own permissions cannot tell.
   if (principal.enterprisePermissions !== undefined) {
     return hasEnterprisePermissionAtResource(principal, 'teams.manage', {
       workspaceId: principal.directoryId,
@@ -706,6 +707,7 @@ export async function canAdministerTeamConfiguration(
       targetId: teamId,
     })
   }
+  if (!canWorkspaceBusinessWrite(principal)) return false
   return await isAllowed(() => requireTeamConfigurationAdministration(principal, teamId))
 }
 
@@ -725,9 +727,10 @@ export async function canManageTeamAsManager(
   principal: WorkspacePrincipal,
   team: { id: string; projects: readonly { id: string }[] },
 ): Promise<boolean> {
-  if (!canWorkspaceBusinessWrite(principal)) return false
-  // The read request's own Team or Project access comes from a read permission, so the change
-  // route's `teams.manage` is evaluated independently at the Team and at each of its Projects.
+  if (principal.workspaceRole === 'guest') return false
+  // The read request's own Team or Project access and permissions come from a read permission, so
+  // the change route's `teams.manage` is evaluated independently at the Team and at each of its
+  // Projects. Holding it also passes the change route's business-write check.
   if (principal.enterprisePermissions !== undefined) {
     const workspaceId = principal.directoryId
     return hasEnterprisePermissionAtResource(principal, 'teams.manage', { workspaceId, kind: 'team', targetId: team.id }) ||
@@ -738,6 +741,7 @@ export async function canManageTeamAsManager(
         parentTeamId: team.id,
       }))
   }
+  if (!canWorkspaceBusinessWrite(principal)) return false
   return await isAllowed(() => requireTeamPermission(principal, team.id, 'manager'))
 }
 
