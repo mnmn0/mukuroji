@@ -3,13 +3,13 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import { MemoryRouter } from 'react-router'
 import { SWRConfig, unstable_serialize } from 'swr'
 import type { ApprovalRequest, DocumentBlock, DocumentDetail, DocumentVersion } from '@mukuroji/contracts'
-import { DocumentsApiError } from '../src/documents/api/errors'
+import { readDocumentAccessDeniedReviewers } from '../src/documents/api/errors'
+import { requestDocumentVersionApproval } from '../src/documents/api/versions'
 import { documentRecordFixture, whiteboardRecordFixture } from '../src/documents/fixtures'
 import {
   listEnteredReviewerKeys,
   listReviewerCandidates,
   readEnteredReviewerKey,
-  readDocumentAccessDeniedReviewers,
 } from '../src/documents/model/versionApprovals'
 import { DocumentVersionReviewDialog, type ApprovalsReadStatus } from '../src/documents/ui/DocumentVersionReview'
 import { DocumentContextPanel } from '../src/documents/ui/DocumentContextPanel'
@@ -379,24 +379,50 @@ describe('DocumentVersionReviewDialog', () => {
 })
 
 describe('readDocumentAccessDeniedReviewers', () => {
-  test('names the reviewers refused for Document access and nothing for other errors', () => {
-    expect(readDocumentAccessDeniedReviewers(new DocumentsApiError(
-      409,
-      'Reviewers cannot read the Document.',
-      'ApprovalReviewerDocumentAccessDenied',
-      { reviewerMemberKeys: ['sato@example.com', 42, 'kim@example.com'] },
-    ))).toEqual(['sato@example.com', 'kim@example.com'])
-    expect(readDocumentAccessDeniedReviewers(new DocumentsApiError(
-      409,
-      'Reviewers cannot read the Document.',
-      'ApprovalReviewerDocumentAccessDenied',
-    ))).toBeUndefined()
-    expect(readDocumentAccessDeniedReviewers(new DocumentsApiError(
-      409,
-      'Reviewer cannot view the Work Item.',
-      'ApprovalReviewerAccessDenied',
-      { reviewerMemberKeys: ['sato@example.com'] },
-    ))).toBeUndefined()
+  /**
+   * Requests an approval against a server that answers with the given error body.
+   *
+   * @param status - HTTP status the server answers with.
+   * @param body - Error body the server answers with.
+   * @returns The error the request threw.
+   */
+  async function requestRejectedApproval(status: number, body: unknown): Promise<unknown> {
+    const originalFetch = globalThis.fetch
+    globalThis.fetch = async () => new Response(JSON.stringify(body), {
+      headers: { 'Content-Type': 'application/json' },
+      status,
+    })
+    try {
+      await requestDocumentVersionApproval('token', 'doc-1', 'doc-1:12', {
+        teamId: 'core',
+        issueId: 'ENG-128',
+        reviewerMemberKeys: ['sato@example.com'],
+        dueAt: '2026-11-14T14:59:59.000Z',
+      }, { correlationId: 'correlation-1', idempotencyKey: 'idempotency-1' })
+    } catch (error) {
+      return error
+    } finally {
+      globalThis.fetch = originalFetch
+    }
+    throw new Error('Expected the approval request to fail.')
+  }
+
+  test('names the reviewers refused for Document access and nothing for other errors', async () => {
+    expect(readDocumentAccessDeniedReviewers(await requestRejectedApproval(409, {
+      code: 'ApprovalReviewerDocumentAccessDenied',
+      message: 'Reviewers cannot read the Document.',
+      details: { reviewerMemberKeys: ['sato@example.com', 42, '', 'kim@example.com'] },
+    }))).toEqual(['sato@example.com', 'kim@example.com'])
+    expect(readDocumentAccessDeniedReviewers(await requestRejectedApproval(409, {
+      code: 'ApprovalReviewerDocumentAccessDenied',
+      message: 'Reviewers cannot read the Document.',
+      details: { reviewerMemberKeys: 'sato@example.com' },
+    }))).toBeUndefined()
+    expect(readDocumentAccessDeniedReviewers(await requestRejectedApproval(409, {
+      code: 'ApprovalReviewerAccessDenied',
+      message: 'Reviewer cannot view the Work Item.',
+      details: { reviewerMemberKeys: ['sato@example.com'] },
+    }))).toBeUndefined()
     expect(readDocumentAccessDeniedReviewers(new Error('Network failed.'))).toBeUndefined()
   })
 })

@@ -1,5 +1,4 @@
 import type { ApprovalRequest } from '@mukuroji/contracts'
-import { DocumentsApiError } from '../api/errors'
 
 /**
  * Chooses the badge style of an approval status shown on Document versions.
@@ -87,22 +86,4 @@ export function listReviewerCandidates<Member extends ReviewerCandidate>(
       )
     ).slice(0, REVIEWER_CANDIDATE_LIMIT),
   ]
-}
-
-/**
- * Reads the reviewers the server refused because they cannot read the Document.
- *
- * @param error - Error thrown while requesting approval.
- * @returns The refused reviewer member keys, or undefined for any other error.
- */
-export function readDocumentAccessDeniedReviewers(error: unknown): string[] | undefined {
-  if (!(error instanceof DocumentsApiError) || error.code !== 'ApprovalReviewerDocumentAccessDenied') {
-    return undefined
-  }
-  const details: unknown = error.details
-  if (typeof details !== 'object' || details === null || !('reviewerMemberKeys' in details)) return undefined
-  const keys: unknown = details.reviewerMemberKeys
-  if (!Array.isArray(keys)) return undefined
-  const reviewerKeys = keys.filter((key): key is string => typeof key === 'string' && key.length > 0)
-  return reviewerKeys.length > 0 ? reviewerKeys : undefined
 }

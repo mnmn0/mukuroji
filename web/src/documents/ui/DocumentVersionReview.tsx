@@ -10,14 +10,13 @@ import {
 import type { Locale, MessageKey } from '../../shared/i18n/i18n'
 import type { MentionableMember } from '../../shared/lib/memberMentions'
 import { createWorkItemSearchPath } from '../../shared/routing/paths'
-import type { DocumentRecord } from '../api'
+import { readDocumentAccessDeniedReviewers, type DocumentRecord } from '../api'
 import type { ChecklistAssigneeOption } from '../model/checklistItems'
 import { createDocumentRelationTargetKey } from '../model/linkTargets'
 import { createCanonicalWorkItemId, parseCanonicalWorkItemId } from '../model/relations'
 import {
   listEnteredReviewerKeys,
   listReviewerCandidates,
-  readDocumentAccessDeniedReviewers,
   readEnteredReviewerKey,
   resolveApprovalStatusClassName,
 } from '../model/versionApprovals'
@@ -784,7 +783,7 @@ function RequestApprovalForm({
   const [dueDate, setDueDate] = useState(() => createDefaultDueDate())
   const [isSaving, setIsSaving] = useState(false)
   const [hasError, setHasError] = useState(false)
-  const [deniedReviewerKeys, setDeniedReviewerKeys] = useState<string[]>()
+  const [deniedReviewerKeys, setDeniedReviewerKeys] = useState<readonly string[]>()
   const [isDone, setIsDone] = useState(false)
   const activeMembers = (members ?? []).filter((member) => member.status === 'active')
   const enteredReviewerKeys = listEnteredReviewerKeys(

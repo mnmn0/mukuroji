@@ -4,7 +4,7 @@ import { MemoryRouter } from 'react-router'
 import { expect, userEvent, within } from 'storybook/test'
 import { SWRConfig, unstable_serialize } from 'swr'
 import type { ApprovalRequest, DocumentDetail, DocumentVersion } from '@mukuroji/contracts'
-import { DocumentsApiError } from '../api/errors'
+import { DocumentsApiError } from '../api'
 import { documentRecordFixture } from '../fixtures'
 import { createTranslator } from '../../shared/i18n/i18n'
 import { DocumentVersionReviewDialog } from './DocumentVersionReview'
@@ -161,7 +161,7 @@ export const ReviewerCannotReadDocument: Story = {
         409,
         'Reviewers cannot read the Document: suzuki@example.com.',
         'ApprovalReviewerDocumentAccessDenied',
-        { reviewerMemberKeys: ['suzuki@example.com'] },
+        ['suzuki@example.com'],
       )
     },
   },
