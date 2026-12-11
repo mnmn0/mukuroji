@@ -98,6 +98,8 @@ import {
   type WorkItemAuthorizationSnapshot,
   type WorkItemDependencyScheduleState,
   type WorkItemRelationNotificationEndpoint,
+  deriveWebWorkItemCreateIdentity,
+  replayIdempotentWorkItemCreate,
 } from '../../modules/work-items'
 import { isWorkspaceMemberRowActive, type WorkspaceMemberStatus } from '../../modules/workspace-access'
 import { WorkspaceAccessError } from '../../modules/workspace-access/workspace-access'
@@ -4932,35 +4934,32 @@ export function registerWorkItemsRoutes(routeApp: Hono): void {
       }
       // Built from public fields only; the raw body never reaches the adapter input.
       const requestBody = readPublicWorkItemCreateBody(rawRequestBody)
-      const idempotentCreate = createWebWorkItemCreateIdentity(
-        principal.directoryId,
-        principal.userKey,
-        c.req.header('Idempotency-Key')?.trim(),
+      const idempotentCreate = deriveWebWorkItemCreateIdentity({
+        workspaceId: principal.directoryId,
+        actorUserId: principal.userKey,
+        idempotencyKey: readWebWorkItemCreateIdempotencyKey(c.req.header('Idempotency-Key'), requestBody),
         teamId,
-        requestBody,
-      )
-      // A retry returns the Work Item its first send stored before the Team's current settings
-      // are checked again, because those settings (an archived type, a closed Project) may have
-      // changed since that Work Item was made.
-      const replayed = idempotentCreate
-        ? await workItemDependencies.teamIssues.findIdempotentTeamIssueCreate?.(
-            principal.directoryId,
-            teamId,
-            idempotentCreate.issueId,
-            idempotentCreate.requestDigest,
-          )
-        : undefined
-      if (replayed) {
-        await requireCreatedWorkItemReadable(principal, teamId, replayed.issue.assignedProjectId)
-        const replayedResponse = await hydrateCreateTeamIssueResponse(replayed, principal.directoryId)
-        // The retry restores a projection the first send missed from the Work Item as stored now.
-        await repairReplayedWorkItemSearchDocumentBestEffort(
+        input: requestBody,
+      })
+      const replayedResponse = await replayIdempotentWorkItemCreate(idempotentCreate, {
+        findStoredCreate: async (identity) => workItemDependencies.teamIssues.findIdempotentTeamIssueCreate?.(
           principal.directoryId,
           teamId,
-          replayedResponse.issue.id,
+          identity.issueId,
+          identity.requestDigest,
+        ),
+        requireReadable: (assignedProjectId) =>
+          requireCreatedWorkItemReadable(principal, teamId, assignedProjectId),
+        present: (stored) => hydrateCreateTeamIssueResponse(stored, principal.directoryId),
+        repairSearchProjection: (workItemId) => repairReplayedWorkItemSearchDocumentBestEffort(
+          principal.directoryId,
+          teamId,
+          workItemId,
           'Work Item creation',
           c.req.header('X-Correlation-Id'),
-        )
+        ),
+      })
+      if (replayedResponse) {
         return c.json(replayedResponse, 201)
       }
       const normalizedBody = normalizeTeamIssueInput(
@@ -6434,16 +6433,6 @@ export function registerWorkItemsRoutes(routeApp: Hono): void {
 }
 
 /**
- * Deterministic identity of a Work Item create sent from the Web app with an Idempotency-Key.
- */
-type WebWorkItemCreateIdentity = {
-  /** Work Item ID that the same key, actor and Team always create. */
-  issueId: string
-  /** Digest of the request, so a retry with another body under the same key is refused. */
-  requestDigest: string
-}
-
-/**
  * Requires that the creator may read a Work Item a retry returns, as the detail GET does.
  *
  * A create route is authorized with `work-items.write`, which under Enterprise roles can grant
@@ -6498,35 +6487,19 @@ function exceedsWebWorkItemCreateDepth(value: unknown, depth: number): boolean {
 }
 
 /**
- * Derives the Work Item ID and request digest of a create retried with the same Idempotency-Key.
+ * Reads the Idempotency-Key of a Work Item create after checking the body the digest walks.
  *
- * A retry after a lost response then finds the Work Item the first request created and
- * returns it, instead of failing on the audit event the first request already wrote.
- *
- * @param workspaceId - Workspace of the signed-in member.
- * @param actorUserId - Member who creates the Work Item.
- * @param idempotencyKey - Idempotency-Key header; without one, creates are not replayable.
- * @param teamId - Team that owns the Work Item.
+ * @param header - Raw Idempotency-Key header.
  * @param input - Public create fields as the client sent them.
- * @returns The identity, or undefined when the request has no Idempotency-Key.
+ * @returns The trimmed key, or undefined when the request has none.
  */
-function createWebWorkItemCreateIdentity(
-  workspaceId: string,
-  actorUserId: string,
-  idempotencyKey: string | undefined,
-  teamId: string,
-  input: unknown,
-): WebWorkItemCreateIdentity | undefined {
+function readWebWorkItemCreateIdempotencyKey(header: string | undefined, input: unknown): string | undefined {
+  const idempotencyKey = header?.trim()
   if (!idempotencyKey) return undefined
   // The digest walks the body recursively, so a body no valid create nests this deeply is
   // rejected with 400 before it can exhaust the stack.
   if (exceedsWebWorkItemCreateDepth(input, 0)) {
     throw new ProjectDataError(400, 'InvalidProjectWrite', 'Work Item body is nested too deeply.')
   }
-  const requestIdentity = `web-work-item-v1\n${workspaceId}\n${actorUserId}\n${idempotencyKey}\n${teamId}`
-  const identityDigest = createHash('sha256').update(requestIdentity).digest('hex')
-  const requestDigest = createHash('sha256')
-    .update(`${requestIdentity}\n${stableDigestStringify(input)}`)
-    .digest('hex')
-  return { issueId: `web-${identityDigest.slice(0, 48)}`, requestDigest }
+  return idempotencyKey
 }
