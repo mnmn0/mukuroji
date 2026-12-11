@@ -499,8 +499,7 @@ export class GoogleCalendarConnectionService {
    * @returns Whether a token those writes left behind may be revoked.
    */
   private async onlyDisconnectedSince(workspaceId: string, memberId: string): Promise<boolean> {
-    const current = await this.ports.repository.get(workspaceId, memberId)
-    return current.disconnected === true && !current.credential && !current.pending
+    return isOnlyDisconnected(await this.ports.repository.get(workspaceId, memberId))
   }
 
   /**
@@ -509,7 +508,8 @@ export class GoogleCalendarConnectionService {
    * same Google account again, and which another attempt or a connection completed since may share
    * too. The stored name is a calendar title the member can rename, so it cannot tell accounts
    * apart; the token is revoked only when the record is still the one this attempt left and holds
-   * no account at all.
+   * no account at all, or when the last write was a disconnect and nothing was started or connected
+   * since.
    *
    * @param workspaceId - Workspace identifier.
    * @param memberId - Member identifier.
@@ -527,7 +527,9 @@ export class GoogleCalendarConnectionService {
       console.warn(JSON.stringify({ message: 'The Google Calendar connection could not be read to revoke an unsaved token.', error: error instanceof Error ? error.name : 'Unknown' }))
       return
     }
-    if (current.revision !== consumedRevision || current.credential) return
+    // Also revoked when the member disconnected meanwhile and nothing was started or connected since:
+    // the disconnect could not revoke this token, which it never saw.
+    if (!isOnlyDisconnected(current) && (current.revision !== consumedRevision || current.credential)) return
     // The revocation's own time starts after the record read, so a slow read does not use it up.
     await this.revokeQuietly(refreshToken, this.revokeDeadline(deadline))
   }
@@ -657,6 +659,16 @@ export class GoogleCalendarConnectionService {
 }
 
 /**
+ * Reports whether a record was last written by a disconnect and holds nothing since.
+ *
+ * @param record - The member's stored record.
+ * @returns True when the record carries the disconnect mark and no account or started connection.
+ */
+function isOnlyDisconnected(record: GoogleCalendarCredentialRecord): boolean {
+  return record.disconnected === true && !record.credential && !record.pending
+}
+
+/**
  * Reads members' own Google Calendars with the refresh token they connected.
  */
 export class GoogleCalendarTimeOffReader implements CalendarTimeOffSourceReader {
@@ -690,11 +702,19 @@ export class GoogleCalendarTimeOffReader implements CalendarTimeOffSourceReader 
    * @param member - Member to read.
    * @param window - Range of instants to read.
    * @returns The read result; not connected, with the revision of the empty record, when the member
-   * has not connected Google Calendar; `undefined` when the OAuth client cannot be read now, or when the member disconnected or
+   * has not connected Google Calendar; `undefined` when the connection or the OAuth client cannot be read now, or when the member disconnected or
    * connected another account during the read.
    */
   async read(workspaceId: string, member: CalendarTimeOffMember, window: CalendarReadWindow): Promise<CalendarTimeOffReadResult | CalendarNotConnected | undefined> {
-    const record = await this.repository.get(workspaceId, member.memberId)
+    let record: GoogleCalendarCredentialRecord
+    try {
+      record = await this.repository.get(workspaceId, member.memberId)
+    } catch (error) {
+      // Whether the member connected is unknown, so nothing is stored: a failure saved here would
+      // show a disconnected member as connected until the next read.
+      console.warn(JSON.stringify({ message: 'The Google Calendar connection could not be read.', error: error instanceof Error ? error.name : 'Unknown' }))
+      return undefined
+    }
     const credential = record.credential
     if (!credential) return { status: 'not-connected', generationThrough: record.revision }
     let config: GoogleCalendarClientConfig | undefined

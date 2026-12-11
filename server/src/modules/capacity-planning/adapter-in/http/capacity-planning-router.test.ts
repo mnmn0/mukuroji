@@ -529,21 +529,31 @@ describe('createCapacityPlanningRouter', () => {
     const state = new URL((await started.json()).authorizationUrl).searchParams.get('state') ?? ''
     const replace = spyOn(timeOff, 'replaceSource').mockRejectedValue(new Error('unavailable'))
     const warn = spyOn(console, 'warn').mockImplementation(() => undefined)
+    // Every spy is restored even when an expectation fails, so later tests see the real console.
     try {
-      await router.request('/api/me/calendar-time-off/google/connection', { method: 'POST', headers, body: JSON.stringify({ state, code: 'code-1' }) })
-    } finally {
-      replace.mockRestore()
-    }
-    const failed = { source: 'google-calendar', mode: 'member', status: 'failed', accountName: 'member-1@gmail.com' }
+      try {
+        await router.request('/api/me/calendar-time-off/google/connection', { method: 'POST', headers, body: JSON.stringify({ state, code: 'code-1' }) })
+      } finally {
+        replace.mockRestore()
+      }
+      const failed = { source: 'google-calendar', mode: 'member', status: 'failed', accountName: 'member-1@gmail.com' }
 
-    const outlook = await (await router.request('/api/me/availability-outlook?weekStart=2026-08-03', { headers })).json()
-    expect(outlook.connections[1]).toEqual(failed)
+      const outlook = await (await router.request('/api/me/availability-outlook?weekStart=2026-08-03', { headers })).json()
+      expect(outlook.connections[1]).toEqual(failed)
 
-    // When the connection cannot be read for the answer, the stored state is answered.
-    spyOn(googlePorts.repository, 'get').mockRejectedValue(new Error('unavailable'))
-    try {
-      const mine = await (await router.request('/api/me/calendar-time-off', { headers })).json()
-      expect(mine.connections[1]).toEqual({ source: 'google-calendar', mode: 'member', status: 'not-connected', connectable: true })
+      // When the connection cannot be read for the answer, the stored state is answered.
+      const get = spyOn(googlePorts.repository, 'get').mockRejectedValue(new Error('unavailable'))
+      try {
+        const mine = await (await router.request('/api/me/calendar-time-off', { headers: { ...headers, 'X-Correlation-Id': 'request-7' } })).json()
+        expect(mine.connections[1]).toEqual({ source: 'google-calendar', mode: 'member', status: 'not-connected', connectable: true })
+      } finally {
+        get.mockRestore()
+      }
+      expect(warn).toHaveBeenCalledWith(JSON.stringify({
+        message: 'The Google Calendar connection could not be read for the answer.',
+        correlationId: 'request-7',
+        error: 'Error',
+      }))
     } finally {
       warn.mockRestore()
     }
