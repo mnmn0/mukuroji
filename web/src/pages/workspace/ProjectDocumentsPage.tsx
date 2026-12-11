@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { useNavigate, useParams, useSearchParams } from 'react-router'
+import { useLocation, useNavigate, useParams, useSearchParams } from 'react-router'
 import type { ChecklistItemSource } from '../../documents/model/checklistWorkItems'
 import type { ProjectActionItem } from '../../documents/model/projectActionItems'
 import {
@@ -90,6 +90,7 @@ function ProjectDocumentsScreen({ projectId }: { readonly projectId: string }) {
   const workspace = useWorkspaceRouteContext()
   const [searchParams] = useSearchParams()
   const navigate = useNavigate()
+  const { pathname } = useLocation()
   const t = useMemo(() => createTranslator(workspace.locale), [workspace.locale])
   // The same Team lookup as the tab bar, so a link without `teamId` opens when one Team lists the Project.
   const target = resolveProjectTabsTarget(workspace.teams, projectId, searchParams.get('teamId') ?? undefined)
@@ -127,8 +128,13 @@ function ProjectDocumentsScreen({ projectId }: { readonly projectId: string }) {
   const [workItemTarget, setWorkItemTarget] = useState<ProjectActionItem>()
   // A create that settles after leaving this screen, for another Project or another tab, still
   // lists the page in this Project's cached list, which a screen opened again shows, but does not
-  // move away from the screen shown by then.
+  // move away from the screen shown by then. The address is compared too, because a tab
+  // switch updates it while this screen can stay mounted until the next tab finishes rendering.
   const isShownRef = useRef(true)
+  const shownPathnameRef = useRef(pathname)
+  useEffect(() => {
+    shownPathnameRef.current = pathname
+  }, [pathname])
   useEffect(() => {
     isShownRef.current = true
     return () => {
@@ -140,7 +146,7 @@ function ProjectDocumentsScreen({ projectId }: { readonly projectId: string }) {
     onCreated: async (document) => {
       if (document.scope.type !== 'project' || document.scope.projectId !== projectId) return
       await projectDocuments.addCreated(document)
-      if (!isShownRef.current) return
+      if (!isShownRef.current || window.location.pathname !== shownPathnameRef.current) return
       return navigate(createDocumentPath(document.id))
     },
   })
