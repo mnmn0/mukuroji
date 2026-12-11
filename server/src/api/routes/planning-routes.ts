@@ -3747,9 +3747,14 @@ export async function listPlanningUpdatesAsPrincipal(
   input: ListPlanningUpdatesInput,
 ): Promise<{ page: PlanningUpdateHistoryPage, revision: number }> {
   const { target, limit } = input
+  // A Team or Project target reads only its own Work Items, so unrelated Teams cannot push the
+  // read past the Workspace aggregate limits.
+  const readScope = target.type === 'project'
+    ? { teamId: target.teamId, projectId: target.projectId }
+    : target.type === 'team' ? { teamId: target.teamId } : undefined
   const snapshot = await workItemDependencies.planning.get(
     principal.directoryId,
-    await readPlanningWorkItemState(principal),
+    await readPlanningWorkItemState(principal, readScope),
   )
   await requirePlanningUpdateTargetPermission(
     principal,
