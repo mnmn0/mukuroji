@@ -63,6 +63,10 @@ type FakeOptions = {
   roleAssignments?: EnterpriseRoleAssignment[]
   /** Permission ceiling of a configured external access policy; no policy without it. */
   externalPermissionCeiling?: EnterprisePermissionId[]
+  /** Whether the configured policy lets members outside the verified domains in. */
+  allowExternalCollaborators?: boolean
+  /** Whether the member is a system administrator. */
+  systemAdmin?: boolean
 }
 
 /**
@@ -75,7 +79,7 @@ function createDependencies(options: FakeOptions = {}): MemberDocumentAccessDepe
   const identity = new InMemoryEnterpriseIdentityClient()
   return {
     cognito: {
-      isSystemAdmin: async () => false,
+      isSystemAdmin: async () => options.systemAdmin ?? false,
       getUserGroups: async () => [],
     },
     enterpriseIdentity: {
@@ -100,6 +104,7 @@ function createDependencies(options: FakeOptions = {}): MemberDocumentAccessDepe
                 externalAccess: {
                   ...createDefaultEnterpriseSecurityPolicy(workspaceId).externalAccess,
                   permissionCeiling: options.externalPermissionCeiling,
+                  allowExternalCollaborators: options.allowExternalCollaborators ?? true,
                 },
               },
             }
@@ -183,4 +188,14 @@ test('uses only Enterprise Document permissions when Enterprise decides for the 
 
   expect(await check('sato@example.com', { roleAssignments: [projectRole('refero')], legacyAccesses })).toBe(false)
   expect(await check('sato@example.com', { roleAssignments: [projectRole('docs')] })).toBe(true)
+})
+
+test('lets a system administrator past the Document ACL but not past the Workspace boundary', async () => {
+  // No permission reaches the Docs Project, so only the administrator override can allow.
+  expect(await check('sato@example.com', { systemAdmin: true })).toBe(true)
+  expect(await check('partner@outside.test', {
+    systemAdmin: true,
+    externalPermissionCeiling: ['workspace.read', 'documents.read'],
+    allowExternalCollaborators: false,
+  })).toBe(false)
 })

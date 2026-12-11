@@ -24,6 +24,23 @@ export type MemberDocumentAccessDependencies = MemberWorkItemVisibilityDependenc
   documents: Pick<DocumentTreePort, 'get'>
 }
 
+/** Another member's Documents access, before the system-administrator override. */
+type MemberDocumentAccess =
+  | {
+    /** The Workspace refuses the member (deprovisioned or outside the external-access policy). */
+    kind: 'blocked'
+  }
+  | {
+    /** The member is allowed in the Workspace, but no permission reaches any Document. */
+    kind: 'none'
+  }
+  | {
+    /** The member's permissions, to read a Document with. */
+    kind: 'access'
+    /** Access context built as for the member's own requests. */
+    access: DocumentAccessContext
+  }
+
 /** Document permissions that grant a Document role, strongest first. */
 const DOCUMENT_PERMISSION_IDS = [
   'documents.manage',
@@ -57,8 +74,15 @@ export async function canMemberReadDocument(
   reads: MemberWorkItemVisibilityReads,
 ): Promise<boolean> {
   const memberKey = member.memberKey.trim().toLowerCase()
-  const access = await resolveMemberDocumentAccess(memberKey, member, workspaceId, dependencies, reads)
-  if (access && await canReadDocumentWith(workspaceId, documentId, access, dependencies)) return true
+  const resolved = await resolveMemberDocumentAccess(memberKey, member, workspaceId, dependencies, reads)
+  // The Workspace refuses this member before any permission, so no administrator override applies.
+  if (resolved.kind === 'blocked') return false
+  if (
+    resolved.kind === 'access' &&
+    await canReadDocumentWith(workspaceId, documentId, resolved.access, dependencies)
+  ) {
+    return true
+  }
   if (!await dependencies.cognito.isSystemAdmin(memberKey)) return false
   return await canReadDocumentWith(
     workspaceId,
@@ -76,7 +100,8 @@ export async function canMemberReadDocument(
  * @param workspaceId - Workspace that owns the Document.
  * @param dependencies - Ports for Cognito, Enterprise Identity, and the Project Directory.
  * @param reads - Memoized directory and snapshot reads.
- * @returns The access context, or undefined when the member may read no Document.
+ * @returns The access context; `blocked` when the Workspace refuses the member outright, as at
+ *   request time even for a system administrator; `none` when no permission lets them read.
  */
 async function resolveMemberDocumentAccess(
   memberKey: string,
@@ -84,18 +109,18 @@ async function resolveMemberDocumentAccess(
   workspaceId: string,
   dependencies: MemberWorkItemVisibilityDependencies,
   reads: MemberWorkItemVisibilityReads,
-): Promise<DocumentAccessContext | undefined> {
+): Promise<MemberDocumentAccess> {
   const snapshot = await reads.snapshot()
-  if (snapshot.workspaceId !== workspaceId) return undefined
+  if (snapshot.workspaceId !== workspaceId) return { kind: 'blocked' }
   const boundary = resolveNotificationRecipientBoundary(snapshot, memberKey, member.email, member.role)
-  if (!boundary.allowed) return undefined
+  if (!boundary.allowed) return { kind: 'blocked' }
   // A ceiling the Workspace configured binds every route, as for Work Item visibility.
   if (
     boundary.permissionCeiling &&
     snapshot.policy !== undefined &&
     !DOCUMENT_PERMISSION_IDS.some((permission) => boundary.permissionCeiling?.includes(permission))
   ) {
-    return undefined
+    return { kind: 'none' }
   }
 
   const activeDirectory = await reads.directory()
@@ -115,7 +140,7 @@ async function resolveMemberDocumentAccess(
     scopeDirectory,
     boundary,
   )
-  if (grants.deprovisioned) return undefined
+  if (grants.deprovisioned) return { kind: 'blocked' }
   const base = { memberKey, workspaceRole: member.role }
   // Request-time authorization evaluates an external member under a configured external-access
   // policy with Enterprise and the Workspace role, even without Enterprise assignments; only the
@@ -124,26 +149,28 @@ async function resolveMemberDocumentAccess(
     boundary.permissionCeiling !== undefined && snapshot.policy !== undefined
   if (!evaluatesEnterprise) {
     const accesses = await dependencies.projectDirectory.getProjectAccessList(workspaceId, memberKey)
-    return {
-      ...base,
-      projectRoles: strongestRoles(accesses.flatMap(({ projectId, role }) =>
-        role === undefined ? [] : [{ projectId, role }]
-      )),
-    }
+    const projectRoles = strongestRoles(accesses.flatMap(({ projectId, role }) =>
+      role === undefined ? [] : [{ projectId, role }]
+    ))
+    return { kind: 'access', access: { ...base, projectRoles } }
   }
 
   const roleAt = (resource: EnterpriseAuthorizationResource) => resolveEnterpriseDocumentRole(
     DOCUMENT_PERMISSION_IDS.filter((permission) => grants.evaluate(permission, resource).allowed),
   )
   const workspaceScopeRole = roleAt({ workspaceId, kind: 'workspace' })
+  const projectRoles = strongestRoles(listDirectoryProjects(activeDirectory).flatMap(({ teamId, projectId }) => {
+    const role = roleAt({ workspaceId, kind: 'project', targetId: projectId, parentTeamId: teamId })
+    return role === undefined ? [] : [{ projectId, role }]
+  }))
   return {
-    ...base,
-    projectRoles: strongestRoles(listDirectoryProjects(activeDirectory).flatMap(({ teamId, projectId }) => {
-      const role = roleAt({ workspaceId, kind: 'project', targetId: projectId, parentTeamId: teamId })
-      return role === undefined ? [] : [{ projectId, role }]
-    })),
-    restrictToAuthorizedScopes: true,
-    ...(workspaceScopeRole === undefined ? {} : { workspaceScopeRole }),
+    kind: 'access',
+    access: {
+      ...base,
+      projectRoles,
+      restrictToAuthorizedScopes: true,
+      ...(workspaceScopeRole === undefined ? {} : { workspaceScopeRole }),
+    },
   }
 }
 

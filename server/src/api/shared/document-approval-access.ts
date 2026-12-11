@@ -77,7 +77,6 @@ export async function createAuthorizedDocumentVersionApproval(
       'Guest reviewers cannot review Document versions.',
     )
   }
-  await requireReviewersReadDocument(principal.directoryId, request.documentId, reviewerMembers)
   const input = {
     documentId: request.documentId,
     versionId: request.versionId,
@@ -90,6 +89,8 @@ export async function createAuthorizedDocumentVersionApproval(
     input,
     createApiMutationContext(c, principal, { ...input, teamId: request.teamId, issueId: request.issueId }),
     subjectConditionChecks,
+    // A retry of a saved request returns it even if a reviewer has since lost Document access.
+    () => requireReviewersReadDocument(principal.directoryId, request.documentId, reviewerMembers),
   )
 }
 

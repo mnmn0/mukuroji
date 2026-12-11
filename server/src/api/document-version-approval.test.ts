@@ -382,7 +382,8 @@ test('rejects a reviewer whom the Document ACL hides, unless a system administra
       },
     }),
     fileProofing: createFileProofingStub({
-      async createDocumentVersionApproval(scope) {
+      async createDocumentVersionApproval(scope, _actor, _input, _auditContext, _checks, verifyNewRequest) {
+        await verifyNewRequest?.()
         created.push(scope.issueId ?? '')
         return createDocumentApproval(scope.issueId ?? '')
       },
@@ -464,7 +465,8 @@ test('checks a reviewer\'s Enterprise Document permissions, not only Work Item a
       },
     }),
     fileProofing: createFileProofingStub({
-      async createDocumentVersionApproval(scope) {
+      async createDocumentVersionApproval(scope, _actor, _input, _auditContext, _checks, verifyNewRequest) {
+        await verifyNewRequest?.()
         created.push(scope.issueId ?? '')
         return createDocumentApproval(scope.issueId ?? '')
       },

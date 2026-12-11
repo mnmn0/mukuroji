@@ -884,6 +884,51 @@ describe('file proofing domain', () => {
     )).rejects.toMatchObject({ status: 400 })
   })
 
+  test('checks a new Document version approval but answers a retry with the saved one', async () => {
+    const { client, documentClient } = createClient()
+    const input = {
+      documentId: 'doc-1',
+      versionId: 'doc-1:3',
+      reviewerMemberKeys: ['reviewer@example.com'],
+      dueAt: '2099-07-20T00:00:00.000Z',
+    }
+    const verified: string[] = []
+    const approval = await client.createDocumentVersionApproval(
+      scope,
+      manager,
+      input,
+      createAuditContext('document-version-approval-verify', input),
+      [],
+      async () => {
+        verified.push('first')
+      },
+    )
+    const transactions = documentClient.transactionInputs.length
+    // The reviewer lost Document access after the save, so a new request would be refused.
+    const denied = async () => {
+      throw new FileProofingError(409, 'ApprovalReviewerDocumentAccessDenied', 'Denied.')
+    }
+
+    await expect(client.createDocumentVersionApproval(
+      scope,
+      manager,
+      input,
+      createAuditContext('document-version-approval-verify', input),
+      [],
+      denied,
+    )).resolves.toMatchObject({ id: approval.id })
+    expect(verified).toEqual(['first'])
+    await expect(client.createDocumentVersionApproval(
+      scope,
+      manager,
+      input,
+      createAuditContext('document-version-approval-verify-new', input),
+      [],
+      denied,
+    )).rejects.toMatchObject({ code: 'ApprovalReviewerDocumentAccessDenied' })
+    expect(documentClient.transactionInputs).toHaveLength(transactions)
+  })
+
   test('lists more Document version approvals than one BatchGetItem request can read', async () => {
     const { client, documentClient } = createClient()
     const approval = await client.createDocumentVersionApproval(

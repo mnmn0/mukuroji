@@ -31,7 +31,11 @@ ADR 0091 では、Document version の承認依頼を作るときにレビュア
   - Enterprise の割り当てがなくても、外部アクセス方針が設定された Workspace の外部 member（guest・
     未検証 domain）は、request 時と同じく Workspace role の権限を外部上限で絞って Enterprise で評価する。
   - それ以外は旧形式の Project 権限の role を使う。
-  - 読めなかった場合だけ Cognito で system administrator かを確かめ、そうなら読めるとみなす。
+  - 読めなかった場合だけ Cognito で system administrator かを確かめ、そうなら読めるとみなす。ただし
+    SCIM で削除された member や外部アクセス方針で入れない member は、request 時と同じく
+    system administrator でも読めないとみなす。
+- 同じ `Idempotency-Key` の再送は、保存済みの承認を返したあとにだけこの確認を省く。保存後に
+  レビュアーの権限が外れても、応答を失った依頼者は保存済みの結果を受け取れる。
 - Enterprise の scope 評価は、Work Item の閲覧判定と同じ関数（`resolveMemberEnterpriseGrants`）を使う。
 
 ## 検討した選択肢
