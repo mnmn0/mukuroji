@@ -149,7 +149,7 @@ function readRecord(item: Record<string, unknown>, workspaceId: string, memberId
     item.workspaceId !== workspaceId || item.memberId !== memberId ||
     typeof revision !== 'number' || !Number.isSafeInteger(revision) || revision < 1 ||
     (pending !== undefined && !isPending(pending)) ||
-    (disconnected !== undefined && disconnected !== true) ||
+    (disconnected !== undefined && (disconnected !== true || credential !== undefined || pending !== undefined)) ||
     (credential !== undefined && !isCredential(credential, revision))
   ) {
     throw new CapacityPlanningError(500, 'GoogleCalendarConnectionCorrupt', 'The stored Google Calendar connection is malformed.')

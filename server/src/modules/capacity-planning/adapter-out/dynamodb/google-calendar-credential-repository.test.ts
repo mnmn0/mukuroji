@@ -88,6 +88,7 @@ describe('DynamoDbGoogleCalendarCredentialRepository', () => {
       { Item: { workspaceId: 'workspace-1', memberId: 'member-1', recordKey: 'GOOGLE_CALENDAR#MEMBER#member-1', disconnected: true, revision: 3 } },
       { Item: { workspaceId: 'workspace-1', memberId: 'member-1', credential: { ...credential, refreshToken: 1 }, revision: 2 } },
       { Item: { workspaceId: 'workspace-1', memberId: 'member-1', disconnected: 'yes', revision: 2 } },
+      { Item: { workspaceId: 'workspace-1', memberId: 'member-1', disconnected: true, credential, revision: 2 } },
       { Item: { workspaceId: 'workspace-1', memberId: 'member-1', pending: { stateDigest: 'short', codeVerifier: 'x', expiresAt: '2026-08-01T00:00:00.000Z' }, revision: 2 } },
       // An account cannot have been saved at a revision newer than its record.
       { Item: { workspaceId: 'workspace-1', memberId: 'member-1', credential: { ...credential, generation: 3 }, revision: 2 } },
@@ -98,7 +99,7 @@ describe('DynamoDbGoogleCalendarCredentialRepository', () => {
     expect(await repository.get('workspace-1', 'member-1')).toEqual({ workspaceId: 'workspace-1', memberId: 'member-1', credential, revision: 2 })
     expect(await repository.get('workspace-1', 'member-1')).toEqual({ workspaceId: 'workspace-1', memberId: 'member-1', revision: 0 })
     expect(await repository.get('workspace-1', 'member-1')).toEqual({ workspaceId: 'workspace-1', memberId: 'member-1', disconnected: true, revision: 3 })
-    for (let index = 0; index < 5; index += 1) {
+    for (let index = 0; index < 6; index += 1) {
       await expect(repository.get('workspace-1', 'member-1')).rejects.toMatchObject({ code: 'GoogleCalendarConnectionCorrupt' })
     }
     expect(inputs[0]).toMatchObject({ ConsistentRead: true })

@@ -476,16 +476,19 @@ describe('createCapacityPlanningRouter', () => {
 
   test('does not read or store the new Google Calendar once the membership ends during the connection', async () => {
     // The first membership read admits the request; access ends before the calendar read.
-    const { calls, router } = createFixture({ google: true, membershipReadsBeforeEnd: 2 })
+    const { calls, googlePorts, router } = createFixture({ google: true, membershipReadsBeforeEnd: 2 })
     const headers = { Authorization: 'Bearer token' }
     const started = await router.request('/api/me/calendar-time-off/google/authorization', { method: 'POST', headers })
     const state = new URL((await started.json()).authorizationUrl).searchParams.get('state') ?? ''
 
-    await router.request('/api/me/calendar-time-off/google/connection', {
+    const response = await router.request('/api/me/calendar-time-off/google/connection', {
       method: 'POST', headers, body: JSON.stringify({ state, code: 'code-1' }),
     })
 
+    expect(await response.json()).toEqual({ code: 'GoogleCalendarConnectionForbidden' })
+    expect((await googlePorts.repository.get(principal.directoryId, principal.userKey)).credential).toBeUndefined()
     expect(calls).toContain('exchange:code-1')
+    expect(calls).toContain('revoke:refresh-1')
     expect(calls.some((call) => call.startsWith('refresh:'))).toBe(false)
   })
 
@@ -517,6 +520,33 @@ describe('createCapacityPlanningRouter', () => {
     expect((await (await router.request('/api/me/calendar-time-off', { headers })).json()).connections[1]).toEqual({
       source: 'google-calendar', mode: 'member', status: 'not-connected', connectable: true,
     })
+  })
+
+  test('shows the connected account in the time-off answers that do not read the calendar', async () => {
+    const { googlePorts, router, timeOff } = createFixture({ google: true })
+    const headers = { Authorization: 'Bearer token' }
+    const started = await router.request('/api/me/calendar-time-off/google/authorization', { method: 'POST', headers })
+    const state = new URL((await started.json()).authorizationUrl).searchParams.get('state') ?? ''
+    const replace = spyOn(timeOff, 'replaceSource').mockRejectedValue(new Error('unavailable'))
+    const warn = spyOn(console, 'warn').mockImplementation(() => undefined)
+    try {
+      await router.request('/api/me/calendar-time-off/google/connection', { method: 'POST', headers, body: JSON.stringify({ state, code: 'code-1' }) })
+    } finally {
+      replace.mockRestore()
+    }
+    const failed = { source: 'google-calendar', mode: 'member', status: 'failed', accountName: 'member-1@gmail.com' }
+
+    const outlook = await (await router.request('/api/me/availability-outlook?weekStart=2026-08-03', { headers })).json()
+    expect(outlook.connections[1]).toEqual(failed)
+
+    // When the connection cannot be read for the answer, the stored state is answered.
+    spyOn(googlePorts.repository, 'get').mockRejectedValue(new Error('unavailable'))
+    try {
+      const mine = await (await router.request('/api/me/calendar-time-off', { headers })).json()
+      expect(mine.connections[1]).toEqual({ source: 'google-calendar', mode: 'member', status: 'not-connected', connectable: true })
+    } finally {
+      warn.mockRestore()
+    }
   })
 
   test('answers that the Google Calendar is connected when its first read is skipped without an error', async () => {

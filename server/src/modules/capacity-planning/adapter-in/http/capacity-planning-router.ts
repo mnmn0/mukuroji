@@ -302,7 +302,7 @@ export function createCapacityPlanningRouter<Principal extends CapacityPlanningP
       }
       const code = readCallbackValue(body.code)
       const email = await requireMemberEmail(principal, dependencies)
-      const { connected } = await dependencies.getGoogleCalendarConnection().complete(
+      const { connected, accountName } = await dependencies.getGoogleCalendarConnection().complete(
         principal.directoryId,
         principal.userKey,
         { state, ...(code === undefined ? {} : { code }) },
@@ -333,7 +333,8 @@ export function createCapacityPlanningRouter<Principal extends CapacityPlanningP
           error: error instanceof Error ? error.name : 'Unknown',
         }))
       }
-      return context.json(await readMyCalendarTimeOff(principal, dependencies))
+      // The account just connected stands in when the connection cannot be read again for the answer.
+      return context.json(await readMyCalendarTimeOff(principal, dependencies, accountName))
     })
   })
 
@@ -360,7 +361,10 @@ export function createCapacityPlanningRouter<Principal extends CapacityPlanningP
         readRequiredString(context.req.param('entryId'), 'Time-off entry ID'),
         { excluded: body.excluded, expectedRevision: readRequiredInteger(body.expectedRevision, 'Expected revision') },
       )
-      return context.json(markConnectable(result, await dependencies.getGoogleCalendarConnection().isConnectable(principal.directoryId)))
+      return context.json(markConnectable(
+        await showConnectedGoogleAccount(result, principal, dependencies),
+        await dependencies.getGoogleCalendarConnection().isConnectable(principal.directoryId),
+      ))
     })
   })
 
@@ -382,7 +386,7 @@ export function createCapacityPlanningRouter<Principal extends CapacityPlanningP
         }),
         dependencies.getMemberTimeOff().getMine(principal.directoryId, principal.userKey),
       ])
-      return context.json({ ...outlook, connections: mine.connections })
+      return context.json({ ...outlook, connections: (await showConnectedGoogleAccount(mine, principal, dependencies)).connections })
     })
   })
 
@@ -588,27 +592,56 @@ function auditOptions<Principal extends CapacityPlanningPrincipal>(
 }
 
 /**
- * Reads the principal's calendars and time off, marking the calendars they can connect.
+ * Reads the member's calendar time off as every endpoint answers it.
  *
  * @param principal - Authenticated caller.
  * @param dependencies - Router dependencies.
+ * @param connectedAccountName - Calendar name of a Google account just connected, shown when the
+ *   connection cannot be read again.
  * @returns The member's calendar time off.
  */
 async function readMyCalendarTimeOff<Principal extends CapacityPlanningPrincipal>(
   principal: Principal,
   dependencies: CapacityPlanningRouterDependencies<Principal>,
+  connectedAccountName?: string,
 ): Promise<MyCalendarTimeOff> {
-  const connection = dependencies.getGoogleCalendarConnection()
   const [mine, connectable] = await Promise.all([
     dependencies.getMemberTimeOff().getMine(principal.directoryId, principal.userKey),
-    connection.isConnectable(principal.directoryId),
+    dependencies.getGoogleCalendarConnection().isConnectable(principal.directoryId),
   ])
-  // The account is read after the stored reads, so one disconnected meanwhile shows as not connected.
+  return markConnectable(await showConnectedGoogleAccount(mine, principal, dependencies, connectedAccountName), connectable)
+}
+
+/**
+ * Shows a connected Google account for which no read is stored as a failed read of it, in every
+ * answer that carries the member's calendars. Nothing is written, so a disconnect sent meanwhile is
+ * not undone; the account is read after the stored reads, so one disconnected meanwhile shows as not
+ * connected.
+ *
+ * @param mine - The member's calendar time off as stored.
+ * @param principal - Authenticated caller.
+ * @param dependencies - Router dependencies.
+ * @param connectedAccountName - Calendar name of a Google account just connected, shown when the
+ *   connection cannot be read again.
+ * @returns The same value, with Google shown as failed when an account is connected but not read.
+ */
+async function showConnectedGoogleAccount<Principal extends CapacityPlanningPrincipal>(
+  mine: MyCalendarTimeOff,
+  principal: Principal,
+  dependencies: CapacityPlanningRouterDependencies<Principal>,
+  connectedAccountName?: string,
+): Promise<MyCalendarTimeOff> {
   const google = mine.connections.find((entry) => entry.source === 'google-calendar')
-  const account = google?.status === 'not-connected'
-    ? await connection.readConnectedAccount(principal.directoryId, principal.userKey)
-    : undefined
-  return markConnectable(account ? markFirstReadFailed(mine, account.accountName) : mine, connectable)
+  if (google?.status !== 'not-connected') return mine
+  let accountName: string | undefined
+  try {
+    accountName = (await dependencies.getGoogleCalendarConnection().readConnectedAccount(principal.directoryId, principal.userKey))?.accountName
+  } catch (error) {
+    // The stored calendars are still answered; only a connection just completed is shown from what it returned.
+    console.warn(JSON.stringify({ message: 'The Google Calendar connection could not be read for the answer.', error: error instanceof Error ? error.name : 'Unknown' }))
+    accountName = connectedAccountName
+  }
+  return accountName === undefined ? mine : markFirstReadFailed(mine, accountName)
 }
 
 /**

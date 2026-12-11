@@ -542,6 +542,56 @@ describe('GoogleCalendarConnectionService', () => {
     expect((await unchecked.repository.get('workspace-1', 'member-1')).credential).toBeUndefined()
   })
 
+  test('gives the revocation its own time when Google used up the connection\'s deadline', async () => {
+    const deadlines: number[] = []
+    const fixture = createFixture({
+      readAccountName: async () => { throw new GoogleCalendarApiError('failed', 'deadline') },
+      revoke: async (_token, deadline) => { deadlines.push(deadline) },
+    })
+    const start = Date.parse('2026-08-01T00:00:00.000Z')
+
+    await expect(fixture.service.complete('workspace-1', 'member-1', { state: await begin(fixture.service), code: 'code-1' }, start))
+      .rejects.toMatchObject({ status: 502 })
+
+    expect(deadlines).toEqual([start + 3_000])
+  })
+
+  test('answers a superseded connection as superseded even when the record cannot be read to decide the revocation', async () => {
+    const holder: { service?: GoogleCalendarConnectionService } = {}
+    const fixture = createFixture({
+      exchangeCode: async () => {
+        await holder.service?.disconnect('workspace-1', 'member-1', Date.now() + 1_000)
+        return { refreshToken: 'refresh-late', accessToken: 'access-late' }
+      },
+    })
+    holder.service = fixture.service
+    const state = await begin(fixture.service)
+    const get = fixture.repository.get.bind(fixture.repository)
+    const save = fixture.repository.save.bind(fixture.repository)
+    let superseded = false
+    spyOn(fixture.repository, 'save').mockImplementation(async (record: GoogleCalendarCredentialRecord, expectedRevision: number, options?: GoogleCalendarCredentialSaveOptions) => {
+      try {
+        await save(record, expectedRevision, options)
+      } catch (error) {
+        if (record.credential) superseded = true
+        throw error
+      }
+    })
+    spyOn(fixture.repository, 'get').mockImplementation(async (workspaceId: string, memberId: string) => {
+      if (superseded) throw new Error('unavailable')
+      return await get(workspaceId, memberId)
+    })
+    const warn = spyOn(console, 'warn').mockImplementation(() => undefined)
+
+    try {
+      await expect(fixture.service.complete('workspace-1', 'member-1', { state, code: 'code-1' }, Date.now() + 1_000))
+        .rejects.toMatchObject({ status: 409, code: 'GoogleCalendarConnectionSuperseded' })
+    } finally {
+      warn.mockRestore()
+    }
+    expect(fixture.calls).not.toContain('revoke:refresh-late')
+  })
+
   test('drops the old account\'s events once the new account is saved, even when the new account\'s first read is never stored', async () => {
     const fixture = createFixture()
     const entry = (id: string) => ({ id, source: 'google-calendar' as const, title: '休暇', detectedBy: 'keyword' as const, span: { kind: 'all-day' as const, fromDate: '2026-08-04', toDate: '2026-08-04' } })

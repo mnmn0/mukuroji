@@ -30,6 +30,11 @@ export const GOOGLE_CALENDAR_SCOPE = 'https://www.googleapis.com/auth/calendar.e
 
 /** Milliseconds a started connection stays open for its callback. */
 const PENDING_TTL_MS = 10 * 60_000
+/**
+ * Milliseconds a connection that could not be saved keeps to revoke its token, even when Google used
+ * up the connection's own deadline: the token cannot be reached again once the attempt ends.
+ */
+const UNSAVED_REVOKE_MS = 3_000
 /** Times a write retries after losing a revision race. */
 const MAX_WRITE_ATTEMPTS = 3
 
@@ -383,7 +388,7 @@ export class GoogleCalendarConnectionService {
     try {
       prepared = await this.prepareCredential(workspaceId, memberId, tokens, consumedRevision + 1, deadline, options.activeMember)
     } catch (error) {
-      await this.revokeUnsavedQuietly(workspaceId, memberId, consumedRevision, tokens.refreshToken, deadline)
+      await this.revokeUnsavedQuietly(workspaceId, memberId, consumedRevision, tokens.refreshToken, this.revokeDeadline(deadline))
       throw error
     }
     const { accountName, credential, memberCondition } = prepared
@@ -410,13 +415,20 @@ export class GoogleCalendarConnectionService {
           // A refused member condition, a time-off record that kept changing, or a write whose outcome
           // is unknown: the token is revoked when the record shows that nothing was saved and no
           // other account may share the grant.
-          await this.revokeUnsavedQuietly(workspaceId, memberId, consumedRevision, tokens.refreshToken, deadline)
+          await this.revokeUnsavedQuietly(workspaceId, memberId, consumedRevision, tokens.refreshToken, this.revokeDeadline(deadline))
           throw error
         }
         // Google revokes the whole grant, not only this token, so the token is revoked only when
         // nothing else may hold the same grant: the last write was a disconnect, which no attempt
         // started before it can save over, and nothing was connected or started since.
-        if (await this.onlyDisconnectedSince(workspaceId, memberId)) await this.revokeQuietly(tokens.refreshToken, deadline)
+        // The conflict is settled either way, so a failed check only skips the revocation.
+        let revocable = false
+        try {
+          revocable = await this.onlyDisconnectedSince(workspaceId, memberId)
+        } catch (checkError) {
+          console.warn(JSON.stringify({ message: 'The Google Calendar connection could not be read to revoke a superseded token.', error: checkError instanceof Error ? checkError.name : 'Unknown' }))
+        }
+        if (revocable) await this.revokeQuietly(tokens.refreshToken, this.revokeDeadline(deadline))
         throw new CapacityPlanningError(409, 'GoogleCalendarConnectionSuperseded', 'The Google Calendar connection changed while it was being completed. Try again.')
       }
     }
@@ -464,6 +476,17 @@ export class GoogleCalendarConnectionService {
     const active = await activeMember()
     if (!active) throw googleCalendarConnectionForbidden()
     return { accountName, credential, ...(active.condition ? { memberCondition: active.condition } : {}) }
+  }
+
+  /**
+   * Gives the revocation of a token that could not be saved its own short time, so it can still be
+   * sent when Google used up the connection's deadline.
+   *
+   * @param deadline - Deadline of the connection.
+   * @returns The later of that deadline and a short time from now.
+   */
+  private revokeDeadline(deadline: number): number {
+    return Math.max(deadline, this.now().getTime() + UNSAVED_REVOKE_MS)
   }
 
   /**

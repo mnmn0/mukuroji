@@ -76,13 +76,16 @@ export function createCalendarTimeOffRefreshRun(ports: CalendarTimeOffRefreshRun
     const result = { read: 0, failed: 0, deferred: 0 }
     let failedWorkspaces = 0
     for (const [index, workspaceId] of workspaceIds.entries()) {
-      if (!await ports.isWorkspaceActive(workspaceId)) continue
-      const started = ports.now().getTime()
-      // Whole milliseconds: the deadline becomes an AbortSignal timeout, which refuses fractions.
-      const workspaceDeadline = started + Math.floor(Math.max(0, deadline - started) / (workspaceIds.length - index))
-      const members = (await ports.listMembers(workspaceId)).filter((member) => isActiveAt(member, now))
       let read: CalendarTimeOffRefreshResult & { deferred: number }
+      // Getting a Workspace ready (whether it is active, and its members) fails it alone too, so a
+      // broken member row in one Workspace does not stop the other's reads.
       try {
+        if (!await ports.isWorkspaceActive(workspaceId)) continue
+        const started = ports.now().getTime()
+        // Whole milliseconds: the deadline becomes an AbortSignal timeout, which refuses fractions.
+        // A closed Workspace later in the list still counts here, so its share is left unused.
+        const workspaceDeadline = started + Math.floor(Math.max(0, deadline - started) / (workspaceIds.length - index))
+        const members = (await ports.listMembers(workspaceId)).filter((member) => isActiveAt(member, now))
         read = await ports.refresher.refreshMembers(
           workspaceId,
           members.map((member) => ({ memberId: member.memberKey, email: member.email })),
