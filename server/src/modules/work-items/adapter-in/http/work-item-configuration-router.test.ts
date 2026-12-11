@@ -110,6 +110,10 @@ function createDependencies(
     async requireTeamConfigurationAdministration(value, teamId) {
       calls.push({ operation: 'requireTeamConfigurationAdministration', value: { value, teamId } })
     },
+    async canAdministerTeamConfiguration(value, teamId) {
+      calls.push({ operation: 'canAdministerTeamConfiguration', value: { value, teamId } })
+      return true
+    },
     readJson: async (request) => await request.json(),
     validateConfiguration(value, expectedScope) {
       calls.push({ operation: 'validateConfiguration', value: { value, expectedScope } })
@@ -176,7 +180,9 @@ describe('work item configuration router', () => {
     })
 
     expect(readResponse.status).toBe(200)
+    expect(await readResponse.json()).toMatchObject({ canManage: true })
     expect(writeResponse.status).toBe(200)
+    expect(await writeResponse.json()).toMatchObject({ canManage: true })
     expect(calls.find(({ operation }) => operation === 'getTeamConfiguration')?.value).toEqual({
       workspaceId: 'workspace-1',
       teamId: 'team-1',
@@ -195,6 +201,7 @@ describe('work item configuration router', () => {
       'authenticate',
       'requireTeamPermission',
       'getTeamConfiguration',
+      'canAdministerTeamConfiguration',
       'authenticate',
       'requireWorkspaceBusinessWrite',
       'requireTeamConfigurationAdministration',
@@ -203,6 +210,20 @@ describe('work item configuration router', () => {
       'validateReferences',
       'validateUsage',
     ])
+  })
+
+  test('reports a Team configuration the caller cannot change as not manageable', async () => {
+    const { router } = createDependencies({
+      async canAdministerTeamConfiguration() {
+        return false
+      },
+    })
+    const response = await router.request('/api/teams/team-1/work-item-configuration', {
+      headers: { Authorization: 'Bearer workspace-token' },
+    })
+
+    expect(response.status).toBe(200)
+    expect(await response.json()).toMatchObject({ canManage: false })
   })
 
   test('normalizes the configuration scope to the request path', async () => {

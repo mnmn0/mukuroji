@@ -684,6 +684,81 @@ export async function requireTeamConfigurationAdministration(
 }
 
 /**
+ * Reports whether the principal may change the Team's configuration, without failing on a denial.
+ * It answers what a Team configuration change route would decide: Workspace business write, then
+ * `teams.manage` at the Team under Enterprise control, otherwise Team configuration administration.
+ *
+ * @param principal - Authenticated Workspace principal of a read request.
+ * @param teamId - Team that owns the configuration.
+ * @returns Whether a Team configuration change would be allowed.
+ */
+export async function canAdministerTeamConfiguration(
+  principal: WorkspacePrincipal,
+  teamId: string,
+): Promise<boolean> {
+  if (!canWorkspaceBusinessWrite(principal)) return false
+  // The read route authorized a read permission only, so the change route's `teams.manage` is
+  // evaluated at the Team itself.
+  if (principal.enterprisePermissions !== undefined) {
+    return hasEnterprisePermissionAtResource(principal, 'teams.manage', {
+      workspaceId: principal.directoryId,
+      kind: 'team',
+      targetId: teamId,
+    })
+  }
+  return await isAllowed(() => requireTeamConfigurationAdministration(principal, teamId))
+}
+
+/**
+ * Reports whether the principal holds the manager role on the Team, without failing on a denial.
+ * It answers what a change route that requires Workspace business write and `teams.manage` (or
+ * the Team manager role) would decide.
+ *
+ * @param principal - Authenticated Workspace principal of a read request.
+ * @param teamId - Team to check.
+ * @returns Whether a Team manager change would be allowed.
+ */
+export async function canManageTeamAsManager(
+  principal: WorkspacePrincipal,
+  teamId: string,
+): Promise<boolean> {
+  if (!canWorkspaceBusinessWrite(principal)) return false
+  if (
+    principal.enterprisePermissions !== undefined &&
+    !hasEnterprisePermissionAtResource(principal, 'teams.manage', {
+      workspaceId: principal.directoryId,
+      kind: 'team',
+      targetId: teamId,
+    })
+  ) {
+    return false
+  }
+  return await isAllowed(() => requireTeamPermission(principal, teamId, 'manager'))
+}
+
+/**
+ * Runs an authorization check and turns a 403 denial into `false`. Other failures, such as a
+ * missing Team or a failed directory read, are thrown.
+ *
+ * @param check - Authorization check that throws on denial.
+ * @returns Whether the check passed.
+ */
+async function isAllowed(check: () => Promise<unknown>): Promise<boolean> {
+  try {
+    await check()
+    return true
+  } catch (error) {
+    if (
+      (error instanceof ProjectDataError || error instanceof WorkspaceAccessError) &&
+      error.status === 403
+    ) {
+      return false
+    }
+    throw error
+  }
+}
+
+/**
  * Rejects removing a Workspace member who still manages Projects.
  *
  * @param directoryId - Workspace directory ID.

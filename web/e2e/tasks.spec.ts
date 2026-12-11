@@ -862,10 +862,11 @@ async function mockAuthenticatedTaskPage(
       }
       await route.fulfill({
         json: teamConfiguration
-          ? { configuration: structuredClone(teamConfiguration) }
+          ? { configuration: structuredClone(teamConfiguration), canManage: true }
           : {
               configuration: structuredClone(workspaceWorkItemConfiguration),
               inheritedFrom: 'workspace',
+              canManage: true,
             },
       })
       return
@@ -886,6 +887,7 @@ async function mockAuthenticatedTaskPage(
       await route.fulfill({
         json: {
           configuration: structuredClone(savedConfiguration),
+          canManage: true,
         },
       })
       return
@@ -8274,6 +8276,32 @@ test.describe('authenticated task page', () => {
     await panel.getByTestId('account-security-reload').click()
     await expect(panel.getByTestId('account-security-reload')).toHaveCount(0)
     await expect(mfa).toContainText('未登録')
+  })
+
+  test('Issue #915: Team の manager でない member には Team の Work Item 設定を読み取り専用で出す', async ({ page }) => {
+    await mockAuthenticatedTaskPage(page, referoTaskFixtures, undefined, {
+      workspaceWorkItemConfiguration: workspaceWorkItemConfigurationFixture,
+    })
+    await page.route(/\/api\/teams\/core-team\/work-item-configuration$/u, async (route) => {
+      if (route.request().method() !== 'GET') {
+        await route.fallback()
+        return
+      }
+      await route.fulfill({
+        json: {
+          configuration: structuredClone(workspaceWorkItemConfigurationFixture),
+          inheritedFrom: 'workspace',
+          canManage: false,
+        },
+      })
+    })
+    await page.goto('/settings')
+    const configurationPanel = page.getByTestId('work-item-configuration-panel')
+
+    await page.getByTestId('work-item-configuration-scope').selectOption('team:core-team')
+    await expect(page.getByTestId('work-item-configuration-inherited')).toBeVisible()
+    await expect(configurationPanel.getByLabel('ワークフロー名')).toBeDisabled()
+    await expect(configurationPanel.getByRole('button', { name: '設定を保存' })).toHaveCount(0)
   })
 
   test('Issue #21: 設定画面で Team scope を選び configuration override を保存できる', async ({ page }) => {

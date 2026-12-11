@@ -53,7 +53,9 @@ Project の権限はその Team の Project にだけ効きます。別の Team 
 
 **Team の管理者** は、Workspace の owner / admin、またはその Team のいずれかの Project の manager です
 （Enterprise の `teams.manage` 権限を持つ人も含みます）。Team 固有の Work Item 設定と
-エージェント設定は Team の管理者が変更します。
+エージェント設定は Team の管理者が変更します。管理者でない人には、設定画面のこの 2 つのパネルが
+Team ごとに読み取り専用で表示されます。Enterprise で Workspace の Work Item 設定を変えるには
+`workspace.manage` 権限が要ります。
 
 Enterprise の組み込みロール（Workspaceオーナー / Workspace管理者 / Workspaceメンバー / ゲスト /
 全Project閲覧 / 監査担当 / 部門管理者 / 部門閲覧者 / Team管理者 / Teamメンバー / Project管理者 / Projectメンバー /

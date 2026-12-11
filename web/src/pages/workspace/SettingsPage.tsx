@@ -207,7 +207,6 @@ export function SettingsPage() {
                 canManageWorkspaceConfiguration={
                   workspace.canManageWorkspaceConfiguration
                 }
-                canMutateTeamConfiguration={workspace.canMutateTeamConfiguration}
                 locale={workspace.locale}
                 onSaved={() => { void revalidateAutomationManagement() }}
                 teams={workspace.teams}
@@ -239,7 +238,6 @@ export function SettingsPage() {
                 <AgentSettingsPanelContainer
                   accessToken={workspace.accessToken}
                   canManageWorkspaceConfiguration={workspace.canManageWorkspaceConfiguration}
-                  canMutateTeamConfiguration={workspace.canMutateTeamConfiguration}
                   locale={workspace.locale}
                   teams={workspace.teams}
                 />

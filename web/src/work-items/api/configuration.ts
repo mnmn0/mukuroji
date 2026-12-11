@@ -1,4 +1,8 @@
-import type { ResolvedWorkItemConfiguration, WorkItemConfiguration } from '@mukuroji/contracts'
+import type {
+  ResolvedWorkItemConfiguration,
+  TeamWorkItemConfigurationResponse,
+  WorkItemConfiguration,
+} from '@mukuroji/contracts'
 import { createMutationHeaders, type MutationRequestContext } from '../../shared/api/mutationHeaders'
 import { WorkItemConfigurationApiError } from './errors'
 import { resolveApiBaseUrl } from '../../shared/api/apiBaseUrl'
@@ -24,6 +28,12 @@ export type WorkItemConfigurationScope =
       teamId: string
     }
 
+/**
+ * Resolved configuration of either scope. Only a Team scope response carries `canManage`.
+ */
+export type ScopedWorkItemConfiguration = ResolvedWorkItemConfiguration &
+  Partial<Pick<TeamWorkItemConfigurationResponse, 'canManage'>>
+
 const workItemsApiBaseUrl = resolveApiBaseUrl()
 
 const defaultApiErrorMessage = 'Unable to complete the Work Item configuration request.'
@@ -39,7 +49,7 @@ export async function getWorkItemConfiguration(
   accessToken: string,
   scope: WorkItemConfigurationScope,
 ) {
-  return requestJson<ResolvedWorkItemConfiguration>(
+  return requestJson<ScopedWorkItemConfiguration>(
     createConfigurationPath(scope),
     accessToken,
   )
@@ -60,7 +70,7 @@ export async function putWorkItemConfiguration(
   configuration: WorkItemConfiguration,
   mutationContext: MutationRequestContext,
 ) {
-  return requestJson<ResolvedWorkItemConfiguration>(
+  return requestJson<ScopedWorkItemConfiguration>(
     createConfigurationPath(scope),
     accessToken,
     {
