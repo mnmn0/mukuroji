@@ -69,14 +69,18 @@ export function WeeklyReportFieldsEditor({ disabled, draft, idPrefix, onChange, 
           const labelId = `${idPrefix}-${field.fieldId}-label`
           const kindId = `${idPrefix}-${field.fieldId}-kind`
           const optionsId = `${idPrefix}-${field.fieldId}-options`
+          const positionId = `${idPrefix}-${field.fieldId}-position`
           return (
-            <div
-              className="workbench-panel-muted grid gap-3 p-3"
+            // The row is a group named by its position, so its move, remove, and required controls
+            // can be told apart from those of the other items even while the item has no name.
+            <fieldset
+              aria-labelledby={positionId}
+              className="workbench-panel-muted grid min-w-0 gap-3 p-3"
               data-testid={testId ? `${testId}-field-${field.fieldId}` : undefined}
               key={field.fieldId}
             >
               <div className="flex min-w-0 flex-wrap items-center justify-between gap-2">
-                <p className="text-xs font-semibold text-[var(--workbench-muted)]">
+                <p className="text-xs font-semibold text-[var(--workbench-muted)]" id={positionId}>
                   {fillWeeklyReportMessage(t('weeklyReportForms.field.position'), { position: String(index + 1) })}
                 </p>
                 <div className="flex flex-wrap gap-2">
@@ -168,7 +172,7 @@ export function WeeklyReportFieldsEditor({ disabled, draft, idPrefix, onChange, 
                   </div>
                 )
                 : null}
-            </div>
+            </fieldset>
           )
         })}
         <div className="grid gap-1 sm:justify-items-start">

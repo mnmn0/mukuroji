@@ -1,4 +1,4 @@
-import type { WeeklyReportTemplate } from '@mukuroji/contracts'
+import type { WeeklyReportFormField, WeeklyReportTemplate } from '@mukuroji/contracts'
 import { afterEach, describe, expect, test } from 'bun:test'
 import { renderToStaticMarkup } from 'react-dom/server'
 import {
@@ -41,6 +41,7 @@ import {
 import { ProjectWeeklyReportPanel } from '../src/features/weekly-report-forms/ui/ProjectWeeklyReportPanel'
 import { WeeklyReportTemplatesPanel } from '../src/features/weekly-report-forms/ui/WeeklyReportTemplatesPanel'
 import { ProjectWeeklyReportFormEditor } from '../src/features/weekly-report-forms/ui/ProjectWeeklyReportFormEditor'
+import { fillWeeklyReportMessage } from '../src/features/weekly-report-forms/model/weeklyReportFormLabels'
 import { createTranslator } from '../src/shared/i18n/i18n'
 
 const originalFetch = globalThis.fetch
@@ -357,6 +358,14 @@ describe('weekly report item editor model', () => {
   })
 })
 
+describe('weekly report messages', () => {
+  test('inserts each value once and as written', () => {
+    expect(fillWeeklyReportMessage('「{name}」を v{version} で公開しました。', { name: 'Budget $& {version}', version: '4' }))
+      .toBe('「Budget $& {version}」を v4 で公開しました。')
+    expect(fillWeeklyReportMessage('{unknown} {name}', { name: 'A' })).toBe('{unknown} A')
+  })
+})
+
 describe('Project weekly report screen', () => {
   test('shows a manager this week, next week, the template notice, and the editor', () => {
     const markup = renderPanel()
@@ -388,6 +397,15 @@ describe('Project weekly report screen', () => {
       response: { ...weeklyReportFormResponseFixture, current: null, upcoming: null, canEdit: false },
     })
     expect(markup).toContain('記録から自動で入る項目だけです')
+  })
+
+  test('starts the editor from the read the draft began with, not from a later background read', () => {
+    const upcoming = weeklyReportFormResponseFixture.upcoming
+    if (!upcoming) throw new Error('The fixture has a waiting version.')
+    const baseField: WeeklyReportFormField = { fieldId: 'base', label: '下書きの元', kind: 'short-text', required: false }
+    const editorBase = { ...weeklyReportFormResponseFixture, upcoming: { ...upcoming, fields: [baseField] } }
+    const markup = renderPanel({ editorBase, editorGeneration: 1 })
+    expect(markup).toContain('value="下書きの元"')
   })
 
   test('asks for a reload after a conflict and offers one after a failed load', () => {

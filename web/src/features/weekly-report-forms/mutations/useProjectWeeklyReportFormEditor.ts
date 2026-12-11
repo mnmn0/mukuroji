@@ -17,6 +17,13 @@ import { useProjectWeeklyReportForm } from '../queries/useProjectWeeklyReportFor
 export type ProjectWeeklyReportFormEditor = {
   /** The items in force and waiting, or `undefined` while they load or after a failure. */
   response?: ProjectWeeklyReportFormResponse
+  /**
+   * The read the manager's draft started from. It moves only on the manager's own save or an
+   * explicit reload, so a background read never replaces a draft being edited.
+   */
+  editorBase?: ProjectWeeklyReportFormResponse
+  /** Changes whenever {@link editorBase} moves, so the editor starts again from it. */
+  editorGeneration: number
   /** Whether the items are loading for the first time. */
   isLoading: boolean
   /** Whether the items failed to load. */
@@ -67,6 +74,21 @@ export function useProjectWeeklyReportFormEditor(
   const { data, error, isLoading, mutate } = useProjectWeeklyReportForm(accessToken, teamId, projectId, enabled)
   const requestRunner = useMemo(() => createMutationRequestRunner(), [])
   const [saveState, setSaveState] = useState<WeeklyReportFormSaveState>({ kind: 'idle' })
+  const [editor, setEditor] = useState<{ base?: ProjectWeeklyReportFormResponse, generation: number }>({ generation: 0 })
+  // The first read becomes the draft's starting point; later background reads leave it alone.
+  if (editor.base === undefined && data !== undefined) {
+    setEditor({ base: data, generation: editor.generation + 1 })
+  }
+  const editorBase = editor.base ?? data
+
+  /**
+   * Starts the draft again from a read.
+   *
+   * @param base - Read the draft starts from.
+   */
+  function restartEditor(base: ProjectWeeklyReportFormResponse) {
+    setEditor((previous) => ({ base, generation: previous.generation + 1 }))
+  }
 
   /**
    * Reads the items again and clears the outcome of the last save.
@@ -75,9 +97,10 @@ export function useProjectWeeklyReportFormEditor(
     setSaveState({ kind: 'idle' })
     requestRunner.discardRetainedContexts()
     try {
-      await mutate()
+      const fresh = await mutate()
+      if (fresh !== undefined) restartEditor(fresh)
     } catch {
-      // The load failure is reported by the query state.
+      // The load failure is reported by the query state, and the draft is kept.
     }
   }
 
@@ -93,7 +116,7 @@ export function useProjectWeeklyReportFormEditor(
       setSaveState({ kind: 'failed' })
       return false
     }
-    const request = toSaveProjectWeeklyReportFormRequest(draft, content.value, weeklyReportFormHeadVersion(data))
+    const request = toSaveProjectWeeklyReportFormRequest(draft, content.value, weeklyReportFormHeadVersion(editorBase))
     setSaveState({ kind: 'saving' })
     try {
       const saved = await guardEnterpriseSession(requestRunner.run(
@@ -103,6 +126,7 @@ export function useProjectWeeklyReportFormEditor(
         isRetryable,
       ))
       await mutate(saved, { revalidate: false })
+      restartEditor(saved)
       setSaveState({ kind: 'saved', effectiveFromWeek: saved.upcoming?.effectiveFromWeek ?? saved.weekStart })
       return true
     } catch (failure) {
@@ -113,6 +137,8 @@ export function useProjectWeeklyReportFormEditor(
 
   return {
     ...(data === undefined ? {} : { response: data }),
+    ...(editorBase === undefined ? {} : { editorBase }),
+    editorGeneration: editor.generation,
     isLoading,
     hasLoadError: Boolean(error),
     ...(error === undefined ? {} : { loadError: error }),

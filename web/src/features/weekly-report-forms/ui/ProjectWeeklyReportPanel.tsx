@@ -3,7 +3,6 @@ import type { Locale } from '../../../shared/i18n/i18n'
 import {
   sameWeeklyReportFormItems,
   toProjectWeeklyReportFormDraft,
-  weeklyReportFormHeadVersion,
   type WeeklyReportFormDraft,
 } from '../model/weeklyReportFormDraft'
 import type { WeeklyReportFormSaveState } from '../model/weeklyReportFormSaveState'
@@ -15,6 +14,13 @@ import type { WeeklyReportFormTranslator } from './weeklyReportFormText'
 export type ProjectWeeklyReportPanelProps = {
   /** Items in force and waiting, or `undefined` while they load or after a failure. */
   response?: ProjectWeeklyReportFormResponse
+  /**
+   * The read the manager's draft starts from, which a background read does not move; the shown
+   * items are used when it is absent.
+   */
+  editorBase?: ProjectWeeklyReportFormResponse
+  /** Changes whenever the draft must start again from {@link editorBase}. */
+  editorGeneration?: number
   /** Whether the items failed to load. */
   hasLoadError: boolean
   /** Workspace templates a manager may copy, or `undefined` when they are not available. */
@@ -41,6 +47,8 @@ export type ProjectWeeklyReportPanelProps = {
  * @returns The panel.
  */
 export function ProjectWeeklyReportPanel({
+  editorBase,
+  editorGeneration = 0,
   hasLoadError,
   locale,
   onRefreshTemplates,
@@ -117,8 +125,10 @@ export function ProjectWeeklyReportPanel({
       {response.canEdit
         ? (
           <ProjectWeeklyReportFormEditor
-            initialDraft={toProjectWeeklyReportFormDraft(response)}
-            key={`v${weeklyReportFormHeadVersion(response)}`}
+            initialDraft={toProjectWeeklyReportFormDraft(editorBase ?? response)}
+            // Only the manager's own save or an explicit reload starts the draft again, so a
+            // background read, such as one after a reconnect, keeps unsaved changes.
+            key={`g${editorGeneration}`}
             locale={locale}
             onRefreshTemplates={onRefreshTemplates}
             onReload={onReload}

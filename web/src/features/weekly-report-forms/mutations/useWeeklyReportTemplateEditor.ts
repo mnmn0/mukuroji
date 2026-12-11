@@ -1,5 +1,5 @@
 import type { WeeklyReportTemplate } from '@mukuroji/contracts'
-import { useMemo, useState } from 'react'
+import { useMemo, useRef, useState } from 'react'
 import { createMutationRequestRunner } from '../../../shared/api/mutationHeaders'
 import { isWeeklyReportFormConflict, WeeklyReportFormApiError } from '../api/weeklyReportFormRequest'
 import { createWeeklyReportTemplate, publishWeeklyReportTemplate } from '../api/weeklyReportTemplates'
@@ -73,15 +73,20 @@ export function useWeeklyReportTemplateEditor(
   const { data, error, isLoading, mutate } = useWeeklyReportTemplates(accessToken, enabled)
   const requestRunner = useMemo(() => createMutationRequestRunner(), [])
   const [saveState, setSaveState] = useState<WeeklyReportTemplateSaveState>({ kind: 'idle' })
+  const publishing = useRef(false)
 
   /**
    * Reads the templates again and clears the outcome of the last publish.
    *
+   * A publish still running keeps its state, so the editor stays held until that publish ends; a
+   * second publish could otherwise start beside it. The keys kept for a publish whose outcome is
+   * unknown also stay, because a template being created takes its ID from the key and a resend of
+   * the same draft must find the template the lost request may already have stored (ADR 0131).
+   *
    * @returns The templates that came back, or `undefined` when the read failed.
    */
   async function reload(): Promise<readonly WeeklyReportTemplate[] | undefined> {
-    setSaveState({ kind: 'idle' })
-    requestRunner.discardRetainedContexts()
+    if (!publishing.current) setSaveState({ kind: 'idle' })
     try {
       return (await mutate())?.templates
     } catch {
@@ -106,6 +111,7 @@ export function useWeeklyReportTemplateEditor(
     const templateId = draft.templateId
     const items = toWeeklyReportFormContent(draft.form)
     setSaveState({ kind: 'saving' })
+    publishing.current = true
     try {
       const published = await guardEnterpriseSession(requestRunner.run(
         `publish:${templateId ?? 'new'}`,
@@ -132,6 +138,8 @@ export function useWeeklyReportTemplateEditor(
     } catch (failure) {
       setSaveState(isWeeklyReportFormConflict(failure) ? { kind: 'conflict' } : { kind: 'failed' })
       return false
+    } finally {
+      publishing.current = false
     }
   }
 

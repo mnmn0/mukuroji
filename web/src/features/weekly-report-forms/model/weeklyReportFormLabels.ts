@@ -63,13 +63,14 @@ export function formatWeeklyReportWeek(week: string, locale: Locale): string {
 /**
  * Fills the placeholders of a message with their values.
  *
+ * The message is scanned once and each value is inserted as plain text, so a value holding `$&` or
+ * another placeholder such as `{version}` is shown as written.
+ *
  * @param message - Message holding `{name}` placeholders.
  * @param values - Value of each placeholder.
- * @returns The message with every named placeholder replaced.
+ * @returns The message with every named placeholder replaced; unknown placeholders stay as they are.
  */
 export function fillWeeklyReportMessage(message: string, values: Readonly<Record<string, string>>): string {
-  return Object.entries(values).reduce(
-    (filled, [name, value]) => filled.replaceAll(`{${name}}`, value),
-    message,
-  )
+  return message.replace(/\{(\w+)\}/gu, (placeholder: string, name: string) =>
+    Object.hasOwn(values, name) ? values[name] ?? placeholder : placeholder)
 }

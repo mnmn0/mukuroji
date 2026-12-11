@@ -1,3 +1,4 @@
+import type { SaveProjectWeeklyReportFormRequest } from '@mukuroji/contracts'
 import { expect, test, type Page } from '@playwright/test'
 import type { AuthSession } from '../src/auth/session'
 import { projectAgentPolicyFixture } from '../src/features/project-agent-policy/fixtures'
@@ -83,40 +84,24 @@ test('Issue #872: the budget tab tells other viewers that only managers see it',
   await expect(page.getByTestId('project-budget-tab')).toContainText('この Project のマネージャーだけが見られます')
 })
 
-/** Body of the request that saves a Project's weekly report items. */
-type SavedWeeklyReportForm = {
-  /** Head version the client read before the change. */
-  expectedVersion: number
-  /** Written items in display order. */
-  fields: {
-    /** Item name. */
-    label: string
-    /** Input kind of the answer. */
-    kind: string
-    /** Whether the member must answer. */
-    required: boolean
-  }[]
-  /** Automatic items in display order. */
-  autoItems: string[]
-  /** Template version the items were copied from. */
-  template?: {
-    /** Template the items came from. */
-    templateId: string
-    /** Template version the items came from. */
-    templateVersion: number
-  }
-}
-
 test('Issue #872: the weekly report tab saves the items a manager adds for next week', async ({ page }) => {
   await prepareProjectTabs(page)
-  const savedBodies: SavedWeeklyReportForm[] = []
+  const savedBodies: SaveProjectWeeklyReportFormRequest[] = []
   await page.route(/.*\/api\/teams\/core-team\/projects\/refero\/weekly-report-form(?:\?.*)?$/, async (route) => {
     if (route.request().method() === 'PUT') {
-      savedBodies.push(route.request().postDataJSON())
+      const body: SaveProjectWeeklyReportFormRequest = route.request().postDataJSON()
+      savedBodies.push(body)
+      // The saved version carries what was sent, as the API stores it.
       await route.fulfill({
         json: {
           ...weeklyReportFormResponseFixture,
-          upcoming: { ...weeklyReportFormResponseFixture.upcoming, version: 5, effectiveFromWeek: '2026-12-07' },
+          upcoming: {
+            ...weeklyReportFormResponseFixture.upcoming,
+            version: 5,
+            effectiveFromWeek: '2026-12-07',
+            fields: body.fields,
+            autoItems: body.autoItems,
+          },
         },
       })
       return
@@ -151,6 +136,9 @@ test('Issue #872: the weekly report tab saves the items a manager adds for next 
   })
   expect(saved?.fields).toHaveLength(4)
   expect(saved?.fields.at(-1)).toMatchObject({ label: '来週の懸念', kind: 'short-text', required: false })
+  // The saved item stays both in the items waiting for next week and in the editor that starts again.
+  await expect(page.getByTestId('weekly-report-upcoming')).toContainText('来週の懸念')
+  await expect(labels.last()).toHaveValue('来週の懸念')
 
   // Phone width: the editor stacks and nothing overflows sideways.
   await page.setViewportSize({ width: 390, height: 844 })

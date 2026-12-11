@@ -49,6 +49,7 @@ export function WeeklyReportTemplateEditor({ draft, onCancel, onChange, onPublis
             setNameTouched(true)
             onChange({ ...draft, name: event.target.value })
           }}
+          required
           type="text"
           value={draft.name}
         />

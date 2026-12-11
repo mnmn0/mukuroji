@@ -72,6 +72,8 @@ export function ProjectWeeklyReportSection({
         saveState={form.saveState}
         t={t}
         {...(form.response === undefined ? {} : { response: form.response })}
+        {...(form.editorBase === undefined ? {} : { editorBase: form.editorBase })}
+        editorGeneration={form.editorGeneration}
         {...(templates.templates === undefined ? {} : { templates: templates.templates })}
       />
       {templates.canEdit || templates.hasLoadError
