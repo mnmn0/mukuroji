@@ -163,6 +163,49 @@ test('Issue #872: the weekly report tab gives a template administrator who may n
   await expect(page.getByTestId('weekly-report-editor')).toHaveCount(0)
 })
 
+test('Issue #872: the weekly report tab keeps the draft when a reload fails and starts again after one succeeds', async ({ page }) => {
+  await prepareProjectTabs(page)
+  const upcoming = weeklyReportFormResponseFixture.upcoming
+  if (!upcoming) throw new Error('The fixture has a waiting version.')
+  let reads = 0
+  await page.route(/.*\/api\/teams\/core-team\/projects\/refero\/weekly-report-form(?:\?.*)?$/, async (route) => {
+    if (route.request().method() === 'PUT') {
+      await route.fulfill({ status: 409, json: { code: 'WeeklyReportFormConflict', message: 'Changed.' } })
+      return
+    }
+    reads += 1
+    if (reads === 2) {
+      await route.fulfill({ status: 500, json: { code: 'InternalError', message: 'Failed.' } })
+      return
+    }
+    await route.fulfill({
+      json: reads === 1
+        ? weeklyReportFormResponseFixture
+        : { ...weeklyReportFormResponseFixture, upcoming: { ...upcoming, version: 5, fields: [{ fieldId: 'other', label: '別の人の項目', kind: 'short-text', required: false }] } },
+    })
+  })
+  await page.route(/.*\/api\/weekly-report-templates(?:\?.*)?$/, async (route) => {
+    await route.fulfill({ json: { templates: weeklyReportTemplateFixtures, canEdit: true } })
+  })
+  await page.goto('/projects/refero/weekly-report?teamId=core-team')
+
+  await page.getByTestId('weekly-report-fields-add').click()
+  const labels = page.getByTestId('weekly-report-editor').locator('input[type="text"]')
+  await labels.last().fill('来週の懸念')
+  await page.getByTestId('weekly-report-save').click()
+  await page.getByTestId('weekly-report-conflict').getByRole('button', { name: '読み込み直す' }).click()
+
+  // The reload fails: the draft stays as typed and the retry is offered.
+  const loadError = page.getByTestId('weekly-report-load-error')
+  await expect(loadError).toBeVisible()
+  await expect(labels.last()).toHaveValue('来週の懸念')
+
+  // The next reload succeeds and the draft starts again from the items another manager saved.
+  await loadError.getByRole('button', { name: '読み込み直す' }).click()
+  await expect(loadError).toHaveCount(0)
+  await expect(labels.last()).toHaveValue('別の人の項目')
+})
+
 test('Issue #872: the weekly report tab sends an idle Enterprise session to sign in', async ({ page }) => {
   await prepareProjectTabs(page)
   await page.route(/.*\/api\/teams\/core-team\/projects\/refero\/weekly-report-form(?:\?.*)?$/, async (route) => {

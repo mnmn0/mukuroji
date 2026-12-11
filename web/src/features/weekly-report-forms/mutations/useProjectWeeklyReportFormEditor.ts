@@ -1,7 +1,7 @@
 import type { ProjectWeeklyReportFormResponse } from '@mukuroji/contracts'
 import { useMemo, useRef, useState } from 'react'
 import { createMutationRequestRunner } from '../../../shared/api/mutationHeaders'
-import { saveProjectWeeklyReportForm } from '../api/projectWeeklyReportForms'
+import { readProjectWeeklyReportForm, saveProjectWeeklyReportForm } from '../api/projectWeeklyReportForms'
 import { isWeeklyReportFormConflict, WeeklyReportFormApiError } from '../api/weeklyReportFormRequest'
 import {
   toSaveProjectWeeklyReportFormRequest,
@@ -75,6 +75,9 @@ export function useProjectWeeklyReportFormEditor(
   const requestRunner = useMemo(() => createMutationRequestRunner(), [])
   const [saveState, setSaveState] = useState<WeeklyReportFormSaveState>({ kind: 'idle' })
   const saving = useRef(false)
+  // Counts reloads and saves, so only the latest one may start the draft again.
+  const restartSequence = useRef(0)
+  const [reloadFailure, setReloadFailure] = useState<{ error: unknown }>()
   const [editor, setEditor] = useState<{ base?: ProjectWeeklyReportFormResponse, generation: number }>({ generation: 0 })
   // The first read becomes the draft's starting point; later background reads leave it alone.
   if (editor.base === undefined && data !== undefined) {
@@ -93,8 +96,14 @@ export function useProjectWeeklyReportFormEditor(
 
   /**
    * Reads the items again and clears the outcome of the last save.
+   *
+   * The read is made here rather than through a revalidation, so a failure is told apart from the
+   * cached items it would otherwise return; only a read that succeeded, and is still the latest
+   * reload or save, starts the draft again.
    */
   async function reload() {
+    if (!accessToken || !teamId || !projectId || !enabled) return
+    const sequence = ++restartSequence.current
     // A save still running keeps the editor held and its draft, so a second save cannot start
     // beside it; the save restarts the editor itself once it ends.
     if (!saving.current) {
@@ -102,10 +111,14 @@ export function useProjectWeeklyReportFormEditor(
       requestRunner.discardRetainedContexts()
     }
     try {
-      const fresh = await mutate()
-      if (fresh !== undefined && !saving.current) restartEditor(fresh)
-    } catch {
-      // The load failure is reported by the query state, and the draft is kept.
+      const fresh = await readProjectWeeklyReportForm(accessToken, teamId, projectId)
+      if (sequence !== restartSequence.current) return
+      setReloadFailure(undefined)
+      await mutate(fresh, { revalidate: false })
+      if (!saving.current) restartEditor(fresh)
+    } catch (failure) {
+      // The draft is kept; the failure is shown with its retry.
+      if (sequence === restartSequence.current) setReloadFailure({ error: failure })
     }
   }
 
@@ -131,6 +144,9 @@ export function useProjectWeeklyReportFormEditor(
         (context) => saveProjectWeeklyReportForm(accessToken, teamId, projectId, request, context),
         isRetryable,
       ))
+      // A reload that started before the save must not start the draft again from older items.
+      restartSequence.current += 1
+      setReloadFailure(undefined)
       await mutate(saved, { revalidate: false })
       restartEditor(saved)
       setSaveState({ kind: 'saved', effectiveFromWeek: saved.upcoming?.effectiveFromWeek ?? saved.weekStart })
@@ -143,13 +159,14 @@ export function useProjectWeeklyReportFormEditor(
     }
   }
 
+  const loadError: unknown = reloadFailure === undefined ? error : reloadFailure.error
   return {
     ...(data === undefined ? {} : { response: data }),
     ...(editorBase === undefined ? {} : { editorBase }),
     editorGeneration: editor.generation,
     isLoading,
-    hasLoadError: Boolean(error),
-    ...(error === undefined ? {} : { loadError: error }),
+    hasLoadError: Boolean(error) || reloadFailure !== undefined,
+    ...(loadError === undefined ? {} : { loadError }),
     saveState,
     reload,
     save,
