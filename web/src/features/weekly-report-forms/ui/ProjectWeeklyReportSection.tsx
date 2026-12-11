@@ -56,11 +56,13 @@ export function ProjectWeeklyReportSection({
   const form = useProjectWeeklyReportFormEditor(accessToken, teamId, projectId, enabled, guardEnterpriseSession)
   const templates = useWeeklyReportTemplateEditor(accessToken, enabled && form.response !== undefined, guardEnterpriseSession)
   const formLoadError = form.loadError
+  const formReloadError = form.reloadError
   const templatesLoadError = templates.loadError
   useEffect(() => {
-    if (!onAuthenticatedApiErrors || (!formLoadError && !templatesLoadError)) return
-    onAuthenticatedApiErrors([formLoadError, templatesLoadError].filter(Boolean))
-  }, [formLoadError, onAuthenticatedApiErrors, templatesLoadError])
+    const errors = [formLoadError, formReloadError, templatesLoadError].filter(Boolean)
+    if (!onAuthenticatedApiErrors || errors.length === 0) return
+    onAuthenticatedApiErrors(errors)
+  }, [formLoadError, formReloadError, onAuthenticatedApiErrors, templatesLoadError])
   return (
     <>
       <ProjectWeeklyReportPanel

@@ -28,8 +28,13 @@ export type ProjectWeeklyReportFormEditor = {
   isLoading: boolean
   /** Whether the items failed to load. */
   hasLoadError: boolean
-  /** Failure of the last read, kept for the shared session handling. */
+  /** Failure of the last background read, kept for the shared session handling. */
   loadError?: unknown
+  /**
+   * Failure of the last explicit reload, reported apart from {@link loadError} so a kept reload
+   * failure never hides a later background failure, such as an expired session.
+   */
+  reloadError?: unknown
   /** Outcome of the last save. */
   saveState: WeeklyReportFormSaveState
   /** Reads the items again, which also clears a conflict. */
@@ -159,14 +164,14 @@ export function useProjectWeeklyReportFormEditor(
     }
   }
 
-  const loadError: unknown = reloadFailure === undefined ? error : reloadFailure.error
   return {
     ...(data === undefined ? {} : { response: data }),
     ...(editorBase === undefined ? {} : { editorBase }),
     editorGeneration: editor.generation,
     isLoading,
     hasLoadError: Boolean(error) || reloadFailure !== undefined,
-    ...(loadError === undefined ? {} : { loadError }),
+    ...(error === undefined ? {} : { loadError: error }),
+    ...(reloadFailure === undefined ? {} : { reloadError: reloadFailure.error }),
     saveState,
     reload,
     save,
