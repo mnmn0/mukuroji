@@ -5796,7 +5796,9 @@ function isWorkspaceMemberRowCheck(
 }
 
 /**
- * Reports whether any of the first items of a canceled transaction failed its condition.
+ * Reports whether any of the first items of a canceled transaction failed its condition, even
+ * when another item of the same transaction reported a different reason such as
+ * `TransactionConflict`.
  *
  * @param error - Error thrown by a transaction.
  * @param count - Number of leading items to look at.
@@ -5804,7 +5806,7 @@ function isWorkspaceMemberRowCheck(
  */
 function isTransactionConditionalFailureBefore(error: unknown, count: number) {
   return Array.from({ length: count }, (_, index) => index)
-    .some((index) => isTransactionConditionalFailureAt(error, index))
+    .some((index) => hasCancellationReasonAt(error, index, 'ConditionalCheckFailed'))
 }
 
 function isTransactionConditionalFailureAt(error: unknown, index: number) {
@@ -5938,11 +5940,16 @@ function createOrgStructureConflictError() {
  * sent with `remainingProjectManagerSendBudgetMs` of that time left.
  *
  * @param manager - Remaining manager found before the write.
- * @throws ProjectDataError conflict when too little time is left; the caller can retry.
+ * @throws ProjectDataError `ProjectManagerCheckExpired` when too little time is left; the
+ *   caller can retry.
  */
 function requireRemainingProjectManagerSendBudget(manager: RemainingProjectManager) {
   if (Date.now() > Date.parse(manager.activeUntil) - remainingProjectManagerSendBudgetMs) {
-    throw createProjectDataConflictError()
+    throw new ProjectDataError(
+      409,
+      'ProjectManagerCheckExpired',
+      'The check of the remaining project manager took too long. Try again.',
+    )
   }
 }
 

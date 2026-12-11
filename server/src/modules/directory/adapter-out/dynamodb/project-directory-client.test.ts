@@ -2238,6 +2238,11 @@ test('DynamoDB directory client manages project member roles', async () => {
           ConditionExpression:
             '#entryType = :memberEntryType AND #status = :active AND ' +
             '(attribute_not_exists(#accessExpiresAt) OR #accessExpiresAt > :activeUntil)',
+          ExpressionAttributeNames: {
+            '#entryType': 'entryType',
+            '#status': 'status',
+            '#accessExpiresAt': 'accessExpiresAt',
+          },
           ExpressionAttributeValues: {
             ':active': 'active',
             ':memberEntryType': 'workspace-member',
@@ -2586,7 +2591,12 @@ test('DynamoDB directory client reports the last manager when the remaining mana
       const error = new Error('Transaction was canceled.')
       error.name = 'TransactionCanceledException'
       Object.assign(error, {
-        CancellationReasons: [{ Code: 'None' }, { Code: 'ConditionalCheckFailed' }, { Code: 'None' }],
+        // Another item's conflict must not hide the failed guard of the remaining manager.
+        CancellationReasons: [
+          { Code: 'None' },
+          { Code: 'ConditionalCheckFailed' },
+          { Code: 'TransactionConflict' },
+        ],
       })
       throw error
     }
@@ -2619,13 +2629,13 @@ test('DynamoDB directory client does not send a manager guard whose check has gr
   try {
     await expect(
       client.removeProjectMember('user#demo@example.com', 'refero', 'demo@example.com'),
-    ).rejects.toMatchObject({ code: 'ConditionalCheckFailedException', status: 409 })
+    ).rejects.toMatchObject({ code: 'ProjectManagerCheckExpired', status: 409 })
     await expect(
       client.updateProjectMember('user#demo@example.com', 'refero', 'demo@example.com', {
         email: 'demo@example.com',
         role: 'member',
       }, 1),
-    ).rejects.toMatchObject({ code: 'ConditionalCheckFailedException', status: 409 })
+    ).rejects.toMatchObject({ code: 'ProjectManagerCheckExpired', status: 409 })
   } finally {
     setSystemTime()
   }
@@ -2781,6 +2791,11 @@ test('DynamoDB directory client treats manager guard transaction cancellation as
           ConditionExpression:
             '#entryType = :memberEntryType AND #status = :active AND ' +
             '(attribute_not_exists(#accessExpiresAt) OR #accessExpiresAt > :activeUntil)',
+          ExpressionAttributeNames: {
+            '#entryType': 'entryType',
+            '#status': 'status',
+            '#accessExpiresAt': 'accessExpiresAt',
+          },
           ExpressionAttributeValues: {
             ':active': 'active',
             ':memberEntryType': 'workspace-member',
@@ -2978,6 +2993,11 @@ test('DynamoDB directory client treats manager downgrade transaction cancellatio
           ConditionExpression:
             '#entryType = :memberEntryType AND #status = :active AND ' +
             '(attribute_not_exists(#accessExpiresAt) OR #accessExpiresAt > :activeUntil)',
+          ExpressionAttributeNames: {
+            '#entryType': 'entryType',
+            '#status': 'status',
+            '#accessExpiresAt': 'accessExpiresAt',
+          },
           ExpressionAttributeValues: {
             ':active': 'active',
             ':memberEntryType': 'workspace-member',

@@ -899,6 +899,10 @@ export function toProjectDataErrorResponse(c: Context, error: unknown) {
     return c.json({ message: 'At least one project manager is required.' }, 409)
   }
 
+  if (error.code === 'ProjectManagerCheckExpired') {
+    return c.json({ code: error.code, message: error.message }, 409)
+  }
+
   if (error.code === 'WorkspaceMemberInactive') {
     return c.json({ message: 'Only active Workspace members can be assigned to a project.' }, 409)
   }
