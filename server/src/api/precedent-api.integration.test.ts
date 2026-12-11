@@ -3,6 +3,7 @@ import { afterEach, expect, test } from 'bun:test'
 import { CognitoServiceError } from '../modules/authentication'
 import { InMemoryEnterpriseIdentityClient } from '../modules/enterprise-identity/enterprise-identity'
 import { InMemoryPlanningClient, PlanningError } from '../modules/planning/planning'
+import { createInMemoryDeveloperPlatformAdapters } from '../modules/developer-platform/adapter-out/in-memory/developer-platform-adapters'
 import { createApiTestHarness } from './test-support/api-test-harness'
 
 const {
@@ -150,6 +151,12 @@ test('rebuilds a past Project procedure with its decisions, lessons, and members
     },
   }, 'precedent-decision-1')
   expect(decided.status).toBe(201)
+  setTestAppDependencies({ ...createInMemoryDeveloperPlatformAdapters() })
+  const linked = await request(`/api/teams/core-team/issues/${first.id}/web-links`, 'POST', {
+    url: 'https://example.com/release-notes',
+    title: 'Release notes',
+  }, 'precedent-link-1')
+  expect(linked.status).toBe(201)
   const saved = await request(`/api/teams/core-team/projects/${projectId}/retrospective`, 'PUT', {
     expectedRevision: 0,
     retrospective: {
@@ -178,6 +185,9 @@ test('rebuilds a past Project procedure with its decisions, lessons, and members
   expect(decisionStep?.decisions[0]).toMatchObject({ rationale: 'Smaller releases are easier to roll back.' })
   expect(decisionStep?.done.map((workItem) => workItem.workItemId).concat(decisionStep.workItemId)).toContain(first.id)
   expect(procedure.members.length).toBeGreaterThan(0)
+  // The Work Item is still in the Project when read again, so its link is shown.
+  const deliverables = procedure.steps.flatMap((step) => step.deliverables).concat(procedure.unplaced.deliverables)
+  expect(deliverables.map((deliverable) => deliverable.url)).toContain('https://example.com/release-notes')
 })
 
 test('leaves the status updates out and marks the procedure incomplete when the Project is too large to read them', async () => {

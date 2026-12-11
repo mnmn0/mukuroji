@@ -19,7 +19,7 @@ export const PROJECT_PRECEDENT_MAX_WORK_ITEMS = 1000
  * Most links shown in one procedure, in WBS order of their Work Items, so the response stays well
  * under the API response size limit; the rest mark the procedure incomplete.
  */
-export const PROJECT_PRECEDENT_MAX_LINKS = 1000
+export const PROJECT_PRECEDENT_MAX_LINKS = 500
 
 /** Most status updates read for one procedure, newest first. */
 export const PROJECT_PRECEDENT_MAX_UPDATES = 50
