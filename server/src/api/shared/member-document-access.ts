@@ -155,6 +155,12 @@ async function resolveMemberDocumentAccess(
     return { kind: 'access', access: { ...base, projectRoles } }
   }
 
+  /**
+   * Resolves the Document role Enterprise grants the member at one scope.
+   *
+   * @param resource - Workspace or Project scope to evaluate.
+   * @returns The strongest Document role, or undefined when no Document permission is granted.
+   */
   const roleAt = (resource: EnterpriseAuthorizationResource) => resolveEnterpriseDocumentRole(
     DOCUMENT_PERMISSION_IDS.filter((permission) => grants.evaluate(permission, resource).allowed),
   )

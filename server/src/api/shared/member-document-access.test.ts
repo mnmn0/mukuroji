@@ -116,6 +116,13 @@ function createDependencies(options: FakeOptions = {}): MemberDocumentAccessDepe
       getProjectAccessList: async () => options.legacyAccesses ?? [],
     },
     documents: {
+      /**
+       * Reads the test Document with the real access policy applied to the given access.
+       *
+       * @param request - Read request with the access to check.
+       * @returns The Document with its capabilities.
+       * @throws DocumentError 403 when the access cannot view the Document.
+       */
       async get(request: GetDocumentRequest) {
         const { access } = request
         const capabilities = resolveDocumentCapabilities({
@@ -175,6 +182,12 @@ test('evaluates an external member under a configured policy as request time doe
 })
 
 test('uses only Enterprise Document permissions when Enterprise decides for the member', async () => {
+  /**
+   * Builds a project viewer assignment for the reviewer.
+   *
+   * @param projectId - Project the role applies to.
+   * @returns The role assignment.
+   */
   const projectRole = (projectId: string): EnterpriseRoleAssignment => ({
     workspaceId: WORKSPACE_ID,
     assignmentId: `assignment-${projectId}`,

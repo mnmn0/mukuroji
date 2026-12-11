@@ -904,7 +904,12 @@ describe('file proofing domain', () => {
       },
     )
     const transactions = documentClient.transactionInputs.length
-    // The reviewer lost Document access after the save, so a new request would be refused.
+    /**
+     * Stands in for the new-request check after the reviewer lost Document access; it always throws.
+     *
+     * @returns Never resolves.
+     * @throws FileProofingError 409 on every call.
+     */
     const denied = async () => {
       throw new FileProofingError(409, 'ApprovalReviewerDocumentAccessDenied', 'Denied.')
     }

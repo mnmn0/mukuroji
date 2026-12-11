@@ -988,13 +988,12 @@ function RequestApprovalForm({
       ) : null}
       {deniedReviewerKeys ? (
         <p className="m-0 text-xs font-semibold text-fg-red-700" role="alert">
-          {t('documents.versionReview.reviewerDocumentAccessDenied').replace(
-            '{names}',
-            new Intl.ListFormat(locale, { type: 'conjunction' }).format(deniedReviewerKeys.map((memberKey) => {
+          {fillMessagePlaceholders(t('documents.versionReview.reviewerDocumentAccessDenied'), {
+            names: new Intl.ListFormat(locale, { type: 'conjunction' }).format(deniedReviewerKeys.map((memberKey) => {
               const member = activeMembers.find((candidate) => candidate.memberKey === memberKey)
               return member?.name || member?.email || memberKey
             })),
-          )}
+          })}
         </p>
       ) : null}
       {isDone ? (

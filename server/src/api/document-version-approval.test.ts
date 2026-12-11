@@ -425,6 +425,13 @@ test('checks a reviewer\'s Enterprise Document permissions, not only Work Item a
     projectId: 'refero',
   } satisfies { permissions: EnterprisePermissionId[]; projectId: string }
   const reviewerDocsRoleId: `custom:${string}` = 'custom:reviewer-docs'
+  /**
+   * Installs the app dependencies for one case: the reviewer may approve the Work Item and gets
+   * the given Document permissions in the Docs project.
+   *
+   * @param reviewerDocumentPermissions - Document permissions granted to the reviewer; empty grants none.
+   * @returns Resolves once the dependencies are installed.
+   */
   const configure = async (reviewerDocumentPermissions: EnterprisePermissionId[]) => setTestAppDependencies({
     enterpriseIdentity: await createProjectRoleIdentity([
       { roleId: 'custom:docs-editor', permissions: ['documents.read', 'documents.write'], projectId: 'docs' },
@@ -440,7 +447,13 @@ test('checks a reviewer\'s Enterprise Document permissions, not only Work Item a
           }],
     ]),
     documents: createDocumentFake({
-      // Applies the real Document access policy to the access each caller is read with.
+      /**
+       * Reads the Docs Document with the real access policy applied to the caller's access.
+       *
+       * @param request - Read request with the access to check.
+       * @returns The Document with its capabilities.
+       * @throws DocumentError 403 when the access cannot view the Document.
+       */
       async get(request: GetDocumentRequest) {
         const { access } = request
         const capabilities = resolveDocumentCapabilities({
@@ -461,11 +474,28 @@ test('checks a reviewer\'s Enterprise Document permissions, not only Work Item a
         }
         return { ...docsDocument, capabilities }
       },
+      /**
+       * Returns the pinned version of the Docs Document.
+       *
+       * @returns The pinned version and its snapshot.
+       */
       async getVersion() {
         return { version: pinnedVersion, document: docsDocument }
       },
     }),
     fileProofing: createFileProofingStub({
+      /**
+       * Records the created request after running the new-request check, as the real store does
+       * before it writes.
+       *
+       * @param scope - Work Item the request belongs to.
+       * @param _actor - Unused requester.
+       * @param _input - Unused request body.
+       * @param _auditContext - Unused audit context.
+       * @param _checks - Unused checklist.
+       * @param verifyNewRequest - Check that must pass before the request is recorded.
+       * @returns The created approval.
+       */
       async createDocumentVersionApproval(scope, _actor, _input, _auditContext, _checks, verifyNewRequest) {
         await verifyNewRequest?.()
         created.push(scope.issueId ?? '')
