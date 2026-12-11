@@ -2236,11 +2236,11 @@ test('DynamoDB directory client manages project member roles', async () => {
           },
           ConditionExpression:
             '#entryType = :memberEntryType AND #status = :active AND ' +
-            '(attribute_not_exists(#accessExpiresAt) OR #accessExpiresAt > :checkedAt)',
+            '(attribute_not_exists(#accessExpiresAt) OR #accessExpiresAt > :activeUntil)',
           ExpressionAttributeValues: {
             ':active': 'active',
             ':memberEntryType': 'workspace-member',
-            ':checkedAt': expect.any(String),
+            ':activeUntil': expect.any(String),
           },
         },
       },
@@ -2508,23 +2508,19 @@ test('DynamoDB directory client keeps at least one project manager', async () =>
 
 test('DynamoDB directory client does not count an expired, deactivated, or missing member as the remaining manager', async () => {
   const expiredRow = { status: 'active', accessExpiresAt: '2026-01-01T00:00:00.000Z' }
-  for (const otherManagerRow of [expiredRow, { status: 'deactivated' }, undefined]) {
+  const expiringSoonRow = { status: 'active', accessExpiresAt: new Date(Date.now() + 10_000).toISOString() }
+  for (const otherManagerRow of [expiredRow, expiringSoonRow, { status: 'deactivated' }, undefined]) {
     const transactions: Array<Record<string, unknown>> = []
-    const documentClient = {
-      async send(command: { input: Record<string, unknown> }) {
-        if ('KeyConditionExpression' in command.input) {
-          return { Items: createProjectMemberFixtureItems() }
-        }
-        if ('TransactItems' in command.input) {
-          transactions.push(command.input)
-          return {}
-        }
-        return otherManagerRow === undefined
-          ? {}
-          : { Item: { ...readActiveWorkspaceMember(command.input)?.Item, ...otherManagerRow } }
-      },
-    } as unknown as DynamoDBDocumentClient
-    const client = new DynamoDbProjectDirectoryClient('DirectoryTable', documentClient)
+    const client = createInterceptedDirectoryClient((input) => {
+      if ('KeyConditionExpression' in input) return { Items: createProjectMemberFixtureItems() }
+      if ('TransactItems' in input) {
+        transactions.push(input)
+        return {}
+      }
+      return otherManagerRow === undefined
+        ? {}
+        : { Item: { ...readActiveWorkspaceMember(input)?.Item, ...otherManagerRow } }
+    })
 
     await expect(
       client.updateProjectMember('user#demo@example.com', 'refero', 'demo@example.com', {
@@ -2541,37 +2537,34 @@ test('DynamoDB directory client does not count an expired, deactivated, or missi
 
 test('DynamoDB directory client guards an active manager when another manager has expired', async () => {
   const transactions: Array<Record<string, unknown>> = []
-  const documentClient = {
-    async send(command: { input: Record<string, unknown> }) {
-      if ('KeyConditionExpression' in command.input) {
-        return {
-          Items: [
-            ...createProjectMemberFixtureItems(),
-            {
-              directoryId: 'user#demo@example.com',
-              entryKey: 'PROJECT_MEMBER#refero#amanager@example.com',
-              entryType: 'project-member',
-              projectId: 'refero',
-              memberKey: 'amanager@example.com',
-              email: 'amanager@example.com',
-              role: 'manager',
-              createdAt: '2026-06-08T00:00:00.000Z',
-              updatedAt: '2026-06-08T00:00:00.000Z',
-            },
-          ],
-        }
+  const client = createInterceptedDirectoryClient((input) => {
+    if ('KeyConditionExpression' in input) {
+      return {
+        Items: [
+          ...createProjectMemberFixtureItems(),
+          {
+            directoryId: 'user#demo@example.com',
+            entryKey: 'PROJECT_MEMBER#refero#amanager@example.com',
+            entryType: 'project-member',
+            projectId: 'refero',
+            memberKey: 'amanager@example.com',
+            email: 'amanager@example.com',
+            role: 'manager',
+            createdAt: '2026-06-08T00:00:00.000Z',
+            updatedAt: '2026-06-08T00:00:00.000Z',
+          },
+        ],
       }
-      if ('TransactItems' in command.input) {
-        transactions.push(command.input)
-        return {}
-      }
-      const row = readActiveWorkspaceMember(command.input)?.Item
-      return row?.recordKey === 'MEMBER#amanager@example.com'
-        ? { Item: { ...row, accessExpiresAt: '2026-01-01T00:00:00.000Z' } }
-        : { Item: row }
-    },
-  } as unknown as DynamoDBDocumentClient
-  const client = new DynamoDbProjectDirectoryClient('DirectoryTable', documentClient)
+    }
+    if ('TransactItems' in input) {
+      transactions.push(input)
+      return {}
+    }
+    const row = readActiveWorkspaceMember(input)?.Item
+    return row?.recordKey === 'MEMBER#amanager@example.com'
+      ? { Item: { ...row, accessExpiresAt: '2026-01-01T00:00:00.000Z' } }
+      : { Item: row }
+  })
 
   await expect(
     client.removeProjectMember('user#demo@example.com', 'refero', 'demo@example.com'),
@@ -2586,31 +2579,27 @@ test('DynamoDB directory client guards an active manager when another manager ha
 
 test('DynamoDB directory client reports the last manager when the remaining manager expires before commit', async () => {
   let workspaceReads = 0
-  const documentClient = {
-    async send(command: { input: Record<string, unknown> }) {
-      if ('KeyConditionExpression' in command.input) {
-        return { Items: createProjectMemberFixtureItems() }
-      }
-      if ('TransactItems' in command.input) {
-        const error = new Error('Transaction was canceled.')
-        error.name = 'TransactionCanceledException'
-        Object.assign(error, {
-          CancellationReasons: [{ Code: 'None' }, { Code: 'ConditionalCheckFailed' }, { Code: 'None' }],
-        })
-        throw error
-      }
-      workspaceReads += 1
-      const row = readActiveWorkspaceMember(command.input)?.Item
-      return workspaceReads === 1
-        ? { Item: row }
-        : { Item: { ...row, accessExpiresAt: '2026-01-01T00:00:00.000Z' } }
-    },
-  } as unknown as DynamoDBDocumentClient
-  const client = new DynamoDbProjectDirectoryClient('DirectoryTable', documentClient)
+  const client = createInterceptedDirectoryClient((input) => {
+    if ('KeyConditionExpression' in input) return { Items: createProjectMemberFixtureItems() }
+    if ('TransactItems' in input) {
+      const error = new Error('Transaction was canceled.')
+      error.name = 'TransactionCanceledException'
+      Object.assign(error, {
+        CancellationReasons: [{ Code: 'None' }, { Code: 'ConditionalCheckFailed' }, { Code: 'None' }],
+      })
+      throw error
+    }
+    workspaceReads += 1
+    const row = readActiveWorkspaceMember(input)?.Item
+    return workspaceReads === 1
+      ? { Item: row }
+      : { Item: { ...row, accessExpiresAt: '2026-01-01T00:00:00.000Z' } }
+  })
 
   await expect(
     client.removeProjectMember('user#demo@example.com', 'refero', 'demo@example.com'),
   ).rejects.toMatchObject({ code: 'ProjectLastManager', status: 409 })
+  expect(workspaceReads).toBe(2)
 })
 
 test('DynamoDB directory client only lowers an existing role for a demotion-only update (ADR 0095)', async () => {
@@ -2761,11 +2750,11 @@ test('DynamoDB directory client treats manager guard transaction cancellation as
           },
           ConditionExpression:
             '#entryType = :memberEntryType AND #status = :active AND ' +
-            '(attribute_not_exists(#accessExpiresAt) OR #accessExpiresAt > :checkedAt)',
+            '(attribute_not_exists(#accessExpiresAt) OR #accessExpiresAt > :activeUntil)',
           ExpressionAttributeValues: {
             ':active': 'active',
             ':memberEntryType': 'workspace-member',
-            ':checkedAt': expect.any(String),
+            ':activeUntil': expect.any(String),
           },
         },
       },
@@ -2874,6 +2863,7 @@ test('DynamoDB directory client treats deleted target member transaction cancell
         Object.assign(error, {
           CancellationReasons: [
             { Code: 'None' },
+            { Code: 'None' },
             { Code: 'ConditionalCheckFailed' },
           ],
         })
@@ -2957,11 +2947,11 @@ test('DynamoDB directory client treats manager downgrade transaction cancellatio
           },
           ConditionExpression:
             '#entryType = :memberEntryType AND #status = :active AND ' +
-            '(attribute_not_exists(#accessExpiresAt) OR #accessExpiresAt > :checkedAt)',
+            '(attribute_not_exists(#accessExpiresAt) OR #accessExpiresAt > :activeUntil)',
           ExpressionAttributeValues: {
             ':active': 'active',
             ':memberEntryType': 'workspace-member',
-            ':checkedAt': expect.any(String),
+            ':activeUntil': expect.any(String),
           },
         },
       },
@@ -3429,4 +3419,35 @@ function readActiveWorkspaceMember(input: Record<string, unknown>) {
       version: 1,
     },
   }
+}
+
+/**
+ * Creates a directory client whose DynamoDB calls are answered in memory before marshalling.
+ *
+ * @param answer - Returns the output of one call from its unmarshalled input. The first
+ *   directory Query, the Workspace member reads, and the transaction each reach it in turn, so a
+ *   stateful answer can tell the first read from the reread after a canceled transaction. A
+ *   thrown error becomes the error of the call.
+ * @returns The directory client.
+ */
+function createInterceptedDirectoryClient(
+  answer: (input: Record<string, unknown>) => Record<string, unknown>,
+): DynamoDbProjectDirectoryClient {
+  const dynamoDbClient = new DynamoDBClient({
+    region: 'us-east-1',
+    credentials: { accessKeyId: 'test', secretAccessKey: 'test' },
+  })
+  const documentClient = DynamoDBDocumentClient.from(dynamoDbClient)
+  documentClient.middlewareStack.add((_next) => async (args) => {
+    const input = isInterceptedRecord(args.input) ? args.input : {}
+    return { output: { $metadata: {}, ...answer(input) }, response: {} }
+  }, { step: 'initialize', priority: 'high', name: 'remainingManagerInterceptor' })
+  return new DynamoDbProjectDirectoryClient(
+    'DirectoryTable',
+    documentClient,
+    dynamoDbClient,
+    false,
+    undefined,
+    'WorkspaceAccessTable',
+  )
 }

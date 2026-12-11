@@ -366,6 +366,14 @@ type ProjectDirectoryProjectItem = {
 const remainingProjectManagerGuardItemCount = 2
 
 /**
+ * How long a remaining manager's Workspace access must still last to count. The commit-time
+ * guard compares the stored expiry with a fixed time because DynamoDB conditions cannot read the
+ * clock, so a manager whose access ends within this margin of the check is not counted, and the
+ * margin covers the time between the check and the commit.
+ */
+const remainingProjectManagerExpiryMarginMs = 60_000
+
+/**
  * Another manager who keeps a Project managed while the target manager is demoted or removed.
  */
 type RemainingProjectManager = {
@@ -373,8 +381,8 @@ type RemainingProjectManager = {
   entryKey: string
   /** Normalized member key of the remaining manager. */
   memberKey: string
-  /** ISO 8601 time the Workspace membership was found active and unexpired. */
-  checkedAt: string
+  /** ISO 8601 time until which the Workspace membership was found to stay active. */
+  activeUntil: string
 }
 
 /**
@@ -4941,7 +4949,7 @@ export class DynamoDbProjectDirectoryClient {
    * @param items - Directory snapshot read for the write.
    * @param projectId - Project whose manager is demoted or removed.
    * @param memberKey - Member who steps down.
-   * @returns The remaining manager and the time the Workspace membership was checked at.
+   * @returns The remaining manager and the time until which the membership stays active.
    * @throws ProjectDataError `ProjectLastManager` when no other active manager remains.
    */
   private async requireAnotherProjectManager(
@@ -4960,8 +4968,9 @@ export class DynamoDbProjectDirectoryClient {
   }
 
   /**
-   * Finds another Project manager whose Workspace membership is active and not expired.
-   * A manager row of an expired or deactivated member does not keep the Project managed.
+   * Finds another Project manager whose Workspace membership is active and does not expire
+   * within `remainingProjectManagerExpiryMarginMs`. A manager row of an expired or deactivated
+   * member does not keep the Project managed.
    *
    * @param directoryId - Workspace directory identifier.
    * @param items - Directory snapshot read for the write.
@@ -4984,7 +4993,7 @@ export class DynamoDbProjectDirectoryClient {
         isActiveDirectoryItem(item),
       )
       .sort(compareProjectMemberItems)
-    const checkedAt = new Date()
+    const activeUntil = new Date(Date.now() + remainingProjectManagerExpiryMarginMs)
 
     for (const candidate of candidates) {
       const response = await this.documentClient.send(new GetCommand({
@@ -4996,11 +5005,11 @@ export class DynamoDbProjectDirectoryClient {
         ConsistentRead: true,
       }))
       const row = response.Item
-      if (row?.entryType === 'workspace-member' && isWorkspaceMemberRowActive(row, checkedAt)) {
+      if (row?.entryType === 'workspace-member' && isWorkspaceMemberRowActive(row, activeUntil)) {
         return {
           entryKey: candidate.entryKey,
           memberKey: candidate.memberKey,
-          checkedAt: checkedAt.toISOString(),
+          activeUntil: activeUntil.toISOString(),
         }
       }
     }
@@ -5251,7 +5260,7 @@ export class DynamoDbProjectDirectoryClient {
           },
           ConditionExpression:
             '#entryType = :memberEntryType AND #status = :active AND ' +
-            '(attribute_not_exists(#accessExpiresAt) OR #accessExpiresAt > :checkedAt)',
+            '(attribute_not_exists(#accessExpiresAt) OR #accessExpiresAt > :activeUntil)',
           ExpressionAttributeNames: {
             '#entryType': 'entryType',
             '#status': 'status',
@@ -5260,7 +5269,7 @@ export class DynamoDbProjectDirectoryClient {
           ExpressionAttributeValues: {
             ':memberEntryType': 'workspace-member',
             ':active': 'active',
-            ':checkedAt': manager.checkedAt,
+            ':activeUntil': manager.activeUntil,
           },
         },
       },
