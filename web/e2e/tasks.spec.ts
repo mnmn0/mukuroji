@@ -6,6 +6,8 @@ import {
   COLLABORATION_CONTEXT_SCHEMA_VERSION,
   DEFAULT_WORK_ITEM_TYPE,
   DEFAULT_WORK_ITEM_SCHEDULE_CALENDAR_POLICY,
+  deriveWorkItemScheduleDueDate,
+  isWorkspaceCalendarWeekday,
   AUTOMATION_SCHEMA_VERSION,
   FOCUS_SCHEMA_VERSION,
   matchesScopedWorkItemScheduleFilter,
@@ -37,6 +39,7 @@ import {
   type WorkItemRelation,
   type WorkItemRelationType,
   type WorkItemSchedule,
+  type WorkItemScheduleCalendarPolicy,
   type WorkItemScheduleChangePreview,
   type WorkItemScheduleDependency,
   type WorkItemScheduleDependencyConflict,
@@ -520,6 +523,48 @@ type LostWorkItemCreates = {
 }
 
 /**
+ * Tells whether a value is a local `YYYY-MM-DD` date.
+ *
+ * @param value - Value to check.
+ * @returns Whether the value is such a date.
+ */
+function isLocalDate(value: unknown): value is string {
+  return typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/u.test(value)
+}
+
+/**
+ * Reads the schedule of a Work Item create the way the API requires it: complete, with its
+ * calendar policy and the dates its mode needs.
+ *
+ * @param value - The `schedule` field of the request.
+ * @returns The schedule, or `undefined` when it is missing or incomplete.
+ */
+function readCreateSchedule(value: unknown): WorkItemSchedule | undefined {
+  if (typeof value !== 'object' || value === null) return undefined
+  const schedule: Record<string, unknown> = { ...value }
+  const policy: unknown = schedule.calendarPolicy
+  if (typeof policy !== 'object' || policy === null) return undefined
+  const { timeZone, workingWeekdays, holidays }: Record<string, unknown> = { ...policy }
+  if (
+    typeof timeZone !== 'string' ||
+    !Array.isArray(workingWeekdays) || !workingWeekdays.every(isWorkspaceCalendarWeekday) ||
+    !Array.isArray(holidays) || !holidays.every(isLocalDate)
+  ) {
+    return undefined
+  }
+  const calendarPolicy: WorkItemScheduleCalendarPolicy = { timeZone, workingWeekdays, holidays }
+  const { mode, dueDate, startDate, endDate, durationDays } = schedule
+  if (mode === 'unscheduled') return { mode, calendarPolicy }
+  if (mode === 'due-date') return isLocalDate(dueDate) ? { mode, calendarPolicy, dueDate } : undefined
+  if (!isLocalDate(startDate) || !isLocalDate(endDate)) return undefined
+  if (mode === 'milestone') return durationDays === 0 ? { mode, calendarPolicy, startDate, endDate, durationDays } : undefined
+  if (mode === 'date-range' && typeof durationDays === 'number' && durationDays > 0) {
+    return { mode, calendarPolicy, startDate, endDate, durationDays }
+  }
+  return undefined
+}
+
+/**
  * Mocks a Work Item create whose first response is lost after the Work Item was stored, as the
  * server would: a retry with the same key and body gets the stored Work Item, and any other create
  * is refused.
@@ -553,8 +598,10 @@ async function mockLostWorkItemCreate(
         assignedProjectId?: string
         schedule?: unknown
       } = route.request().postDataJSON()
-      // Like the server, a create without a schedule is refused before anything is stored.
-      if (typeof input.schedule !== 'object' || input.schedule === null) {
+      // Like the server, a create without a complete schedule is refused before anything is
+      // stored, and the stored Work Item keeps the schedule the create sent.
+      const schedule = readCreateSchedule(input.schedule)
+      if (!schedule) {
         await route.fulfill({ status: 400, json: { code: 'InvalidRequest', message: 'schedule is required.' } })
         return
       }
@@ -567,6 +614,8 @@ async function mockLostWorkItemCreate(
         description: input.description,
         priority: input.priority ?? 'medium',
         assignedProjectId: input.assignedProjectId,
+        schedule,
+        dueDate: deriveWorkItemScheduleDueDate(schedule),
       })
       creates.stored += 1
       if (loss === 'lost') await route.abort('connectionreset')
