@@ -1,6 +1,7 @@
 import type {
   ProjectDeliverable,
   ProjectDeliverableApprovalFilter,
+  ProjectDeliverableKindFilter,
   ProjectDeliverablePage,
 } from '@mukuroji/contracts'
 import { useCallback, useState } from 'react'
@@ -15,6 +16,10 @@ export type ProjectDeliverableFilters = {
    * Approval state filter.
    */
   approval: ProjectDeliverableApprovalFilter
+  /**
+   * Deliverable kind filter.
+   */
+  kind: ProjectDeliverableKindFilter
   /**
    * Whether only files with unresolved annotations are listed.
    */
@@ -55,9 +60,28 @@ export type ProjectDeliverablesController = {
    */
   hasError: boolean
   /**
+   * Raw failure of the last read, so the shell can send an expired Enterprise session to sign-in.
+   */
+  loadError?: unknown
+  /**
    * Whether more Work Items remain to be read.
    */
   hasMore: boolean
+  /**
+   * Whether the server left pinned Document versions out of the first page because a read bound
+   * stopped it. The list shows a note instead of presenting the result as complete.
+   */
+  hasTruncatedPinnedVersions: boolean
+  /**
+   * Whether a loaded page reported a Work Item whose older run reports were left unread before
+   * the pull request limit was reached, so some of its pull requests may be missing.
+   */
+  hasTruncatedPullRequests: boolean
+  /**
+   * Whether the server could not check the approval of some pinned versions on the first page
+   * because a read bound stopped it, so their state may be wrong.
+   */
+  hasTruncatedPinnedVersionApprovals: boolean
   /**
    * Loads the next page.
    */
@@ -69,7 +93,17 @@ export type ProjectDeliverablesController = {
   /**
    * Reads every page with the current filters, for an export.
    */
-  loadAll: () => Promise<ProjectDeliverable[]>
+  loadAll: () => Promise<ProjectDeliverableExport>
+}
+
+/**
+ * Every deliverable an export read, and whether a server read bound left some out.
+ */
+export type ProjectDeliverableExport = {
+  /** Every matching deliverable, page by page. */
+  deliverables: ProjectDeliverable[]
+  /** Whether any page reported that pinned versions, their approvals, or pull requests were cut off. */
+  isIncomplete: boolean
 }
 
 /**
@@ -79,7 +113,7 @@ export type ProjectDeliverablesController = {
  * @param projectId - Project whose deliverables are listed.
  * @param accessToken - Files API access token.
  * @param filters - Filters of the list.
- * @returns Every matching deliverable, page by page.
+ * @returns Every matching deliverable, page by page, and whether a read bound cut any page short.
  * @throws Error when the server returns a cursor it already returned, which would loop forever.
  */
 export async function loadAllProjectDeliverables(
@@ -87,8 +121,9 @@ export async function loadAllProjectDeliverables(
   projectId: string,
   accessToken: string,
   filters: ProjectDeliverableFilters,
-): Promise<ProjectDeliverable[]> {
+): Promise<ProjectDeliverableExport> {
   const deliverables: ProjectDeliverable[] = []
+  let isIncomplete = false
   // A healthy continuation is read to its end however long it is; only a cursor that comes back
   // a second time is a loop, and it fails the export instead of writing a partial CSV.
   const seenCursors = new Set<string>()
@@ -99,7 +134,14 @@ export async function loadAllProjectDeliverables(
       ...(cursor ? { cursor } : {}),
     })
     deliverables.push(...result.deliverables)
-    if (!result.nextCursor) return deliverables
+    if (
+      result.pinnedVersionsTruncated === true
+      || result.pinnedVersionApprovalsTruncated === true
+      || result.pullRequestsTruncated === true
+    ) {
+      isIncomplete = true
+    }
+    if (!result.nextCursor) return { deliverables, isIncomplete }
     if (seenCursors.has(result.nextCursor)) {
       throw new Error('Project deliverables returned a repeated cursor.')
     }
@@ -121,6 +163,7 @@ export function useProjectDeliverables(
 ): ProjectDeliverablesController {
   const [filters, setFilters] = useState<ProjectDeliverableFilters>({
     approval: 'all',
+    kind: 'all',
     unresolvedOnly: false,
   })
   const query = useSWRInfinite(
@@ -133,15 +176,16 @@ export function useProjectDeliverables(
         scope.teamId,
         scope.projectId,
         filters.approval,
+        filters.kind,
         filters.unresolvedOnly,
         pageIndex === 0 ? '' : previousPage?.nextCursor ?? '',
       ] as const
     },
-    ([, token, teamId, projectId, approval, unresolvedOnly, cursor]) => getProjectDeliverables(
+    ([, token, teamId, projectId, approval, kind, unresolvedOnly, cursor]) => getProjectDeliverables(
       teamId,
       projectId,
       token,
-      { approval, unresolvedOnly, ...(cursor ? { cursor } : {}) },
+      { approval, kind, unresolvedOnly, ...(cursor ? { cursor } : {}) },
     ),
     { dedupingInterval: 5_000, revalidateFirstPage: false, shouldRetryOnError: false },
   )
@@ -155,7 +199,7 @@ export function useProjectDeliverables(
     void setSize((size) => size + 1)
   }, [setSize])
   const loadAll = useCallback(async () => {
-    if (!accessToken || !scope) return []
+    if (!accessToken || !scope) return { deliverables: [], isIncomplete: false }
     return await loadAllProjectDeliverables(scope.teamId, scope.projectId, accessToken, filters)
   }, [accessToken, filters, scope])
 
@@ -167,7 +211,12 @@ export function useProjectDeliverables(
     isLoading: Boolean(accessToken && scope) && query.isLoading,
     isLoadingMore: query.isValidating && pages !== undefined && query.size > pages.length,
     hasError: query.error !== undefined,
+    ...(query.error === undefined ? {} : { loadError: query.error }),
     hasMore: Boolean(lastPage?.nextCursor),
+    // Pinned versions are read on the first page alone, so only that page can report the bound.
+    hasTruncatedPinnedVersions: pages?.[0]?.pinnedVersionsTruncated === true,
+    hasTruncatedPinnedVersionApprovals: pages?.[0]?.pinnedVersionApprovalsTruncated === true,
+    hasTruncatedPullRequests: pages?.some((page) => page.pullRequestsTruncated === true) === true,
     loadMore,
     refresh,
     loadAll,
