@@ -41,36 +41,52 @@ function readGuideAnchors(fileName: string): Set<string> {
  * Renders the Help view to static HTML for one locale.
  *
  * @param locale - UI language to render.
+ * @param teamId - Team whose screens the Team links open.
  * @returns The rendered markup.
  */
-function renderHelp(locale: 'en' | 'ja'): string {
+function renderHelp(locale: 'en' | 'ja', teamId?: string): string {
   return renderToStaticMarkup(
     <MemoryRouter>
-      <HelpWorkspaceView t={createTranslator(locale)} webBuild={{ commitSha: undefined }} />
+      <HelpWorkspaceView t={createTranslator(locale)} teamId={teamId} webBuild={{ commitSha: undefined }} />
     </MemoryRouter>,
   )
 }
 
-describe('Help feature guides', () => {
-  test.each(['en', 'ja'] as const)('summarizes each feature with its screen in %s', (locale) => {
+describe('Help by role', () => {
+  test.each(['en', 'ja'] as const)('lists each role with its screens and a one-line summary in %s', (locale) => {
     const t = createTranslator(locale)
-    const html = renderHelp(locale)
-    expect(html).toContain('id="feature-guides"')
-    expect(html).toContain(t('workspace.help.featureGuidesTitle'))
-    for (const route of ['/projects', '/planning', '/updates', '/reports', '/home', '/settings']) {
+    const html = renderHelp(locale, 'core team')
+    for (const role of ['member', 'pm', 'admin', 'agent']) {
+      expect(html).toContain(`id="help-role-${role}"`)
+    }
+    for (const route of [
+      '/home', '/time', '/teams/core%20team/tasks', '/teams/core%20team/timesheet', '/projects',
+      '/teams/core%20team/analytics',
+      '/teams/core%20team/triage', '/settings#settings-members', '/settings/security',
+      '/teams/core%20team/factory', '/teams/core%20team/factory/history',
+    ]) {
       expect(html).toContain(`href="${route}"`)
     }
-    expect(html).toContain(t('workspace.help.featureHomeDescription'))
+    expect(html).toContain(t('workspace.help.screen.home.description'))
   })
 
-  test('links every feature to an existing heading of the user guide', () => {
+  test('leaves out Team screens when there is no Team', () => {
     const html = renderHelp('ja')
+    expect(html).not.toContain('href="/teams/')
+    expect(html).toContain('href="/home"')
+    expect(html).toContain('href="/time"')
+  })
+
+  test('links six troubleshooting topics and every role guide to existing headings', () => {
+    const html = renderHelp('ja', 'core')
     const links = [...html.matchAll(/href="https:\/\/github\.com\/mnmn0\/mukuroji\/blob\/main\/docs\/guide\/([^"#]+)#([^"]+)"/g)]
     expect(links.length).toBe(6)
     for (const [, fileName, anchor] of links) {
       if (fileName === undefined || anchor === undefined) throw new Error('Unexpected guide link shape')
       expect(readGuideAnchors(fileName)).toContain(anchor)
     }
-    expect(html).toContain(`href="${guideBaseUrl}pm.md"`)
+    for (const fileName of ['member.md', 'pm.md', 'admin.md', 'coding-agent.md']) {
+      expect(html).toContain(`href="${guideBaseUrl}${fileName}"`)
+    }
   })
 })

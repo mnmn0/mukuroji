@@ -676,3 +676,39 @@ export type ProjectDeliverablePage = {
    */
   pullRequestsTruncated?: true
 }
+
+/**
+ * How many active Workspace members are checked for one page of a Project file approval reviewer
+ * candidate list. Each member costs a membership and an access read, so one request is bounded
+ * instead of fanning out over every member of a large Workspace. A Workspace with more active
+ * members than this returns {@link ProjectFileApprovalReviewerCandidates.nextCursor} to read on.
+ */
+export const PROJECT_FILE_APPROVAL_REVIEWER_CANDIDATE_SCAN_LIMIT = 100
+
+/**
+ * One member who can be named as the reviewer of a Project file approval request: an active
+ * Workspace member who can read and approve the Project's files.
+ */
+export type ProjectFileApprovalReviewerCandidate = {
+  /** Stable member key the approval request names as a reviewer. */
+  memberKey: string
+  /** Member's email address, shown when they have no display name. */
+  email: string
+  /** Member's display name, when the membership carries one. */
+  name?: string
+}
+
+/**
+ * The reviewers a Project file approval request may name. The list holds no other Workspace
+ * member, so requesting an approval needs no Workspace member-list permission.
+ */
+export type ProjectFileApprovalReviewerCandidates = {
+  /** Members who can review the Project's files, ordered by member key. */
+  reviewers: ProjectFileApprovalReviewerCandidate[]
+  /**
+   * Cursor of the next page, present only when active members remain unchecked past
+   * {@link PROJECT_FILE_APPROVAL_REVIEWER_CANDIDATE_SCAN_LIMIT}. The request form reads every
+   * page, so a reviewer late in member-key order is still offered.
+   */
+  nextCursor?: string
+}

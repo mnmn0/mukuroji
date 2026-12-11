@@ -27,11 +27,13 @@ import { slackIngestMessages } from './slack-ingest'
 import { githubReviewsMessages } from './github-reviews'
 import { planMessages } from './plan'
 import { workspaceAskMessages } from './workspace-ask'
+import { precedentMessages } from './precedents'
 import { connectorOAuthMessages } from './connector-oauth'
 import { connectorCatalogMessages } from './connector-catalog'
 import { developerPlatformMessages } from './developer-platform'
 import { collectionsMessages } from './collections'
 import { agentSettingsMessages } from './agent-settings'
+import { projectAgentPolicyMessages } from './project-agent-policy'
 import { factoryBoardMessages } from './factory-board'
 import { timeTrackingMessages } from './time-tracking'
 import { accountSecurityMessages } from './account-security'
@@ -72,11 +74,13 @@ export const jaMessages = {
   ...githubReviewsMessages,
   ...planMessages,
   ...workspaceAskMessages,
+  ...precedentMessages,
   ...connectorOAuthMessages,
   ...connectorCatalogMessages,
   ...developerPlatformMessages,
   ...collectionsMessages,
   ...agentSettingsMessages,
+  ...projectAgentPolicyMessages,
   ...factoryBoardMessages,
   ...timeTrackingMessages,
   ...accountSecurityMessages,

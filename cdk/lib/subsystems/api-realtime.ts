@@ -22,6 +22,8 @@ import {
   type RuntimeControlResources,
 } from './runtime-controls';
 import type { WorkerChannels } from './workers/channels';
+import { NODE_LAMBDA_BUNDLING } from '../config/lambda-bundling';
+import { outlookCalendarSecretArn } from './workers/calendar-time-off';
 
 /**
  * Inputs required to build the shared API Lambda runtime.
@@ -537,12 +539,7 @@ export function buildApiRuntime(
           input.parameters.lambdaTracingMode.valueAsString,
         ]),
       },
-      bundling: {
-        bundleAwsSDK: true,
-        minify: true,
-        sourceMap: true,
-        target: 'node22',
-      },
+      bundling: NODE_LAMBDA_BUNDLING,
     },
   );
   apiFunction.addEnvironment(
@@ -788,6 +785,11 @@ export function buildApiRuntime(
           resourceName: 'mukuroji/slack-ingest-??????',
           arnFormat: cdk.ArnFormat.COLON_RESOURCE_NAME,
         })],
+      }),
+      // The operator creates the Outlook calendar secret; without it no calendar is read (ADR 0135).
+      new iam.PolicyStatement({
+        actions: ['secretsmanager:GetSecretValue'],
+        resources: [outlookCalendarSecretArn(scope)],
       }),
     ],
   });
@@ -1329,12 +1331,7 @@ export function buildApiTransportsAndRealtime(
       timeout: cdk.Duration.seconds(10),
       memorySize: 256,
       description: 'Consumes one-time tickets and handles mukuroji WebSocket presence events.',
-      bundling: {
-        bundleAwsSDK: true,
-        minify: true,
-        sourceMap: true,
-        target: 'node22',
-      },
+      bundling: NODE_LAMBDA_BUNDLING,
       environment: {
         COGNITO_ENTERPRISE_IDP_NAME: cognitoEnterpriseIdpName.valueAsString,
         COGNITO_USER_POOL_ID: cognitoUserPoolId,

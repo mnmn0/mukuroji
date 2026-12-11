@@ -20,6 +20,7 @@ import { MukurojiStack, type MukurojiStackProps } from '../lib/stacks/mukuroji-s
 import {
   API_RUNTIME_CONFIGURATION_SECRET_LOGICAL_ID,
   findApiRuntimeConfigurationSource,
+  flattenStackTemplate,
 } from './test-support';
 
 /**
@@ -27,7 +28,7 @@ import {
  *
  * @param context - Extra CDK context values.
  * @param props - Stack Props in place of the ones `bin/cdk.ts` reads from context.
- * @returns The synthesized template and the stack's error annotations.
+ * @returns The flattened deployment template and the error annotations of every stack.
  */
 function synthesizeDefaultStack(
   context: Record<string, unknown> = {},
@@ -46,7 +47,7 @@ function synthesizeDefaultStack(
   cdk.Validations.of(app).addPlugins(new AwsSolutionsChecks(app));
   const stack = new MukurojiStack(app, 'OptionalModules', props ?? readStackModuleProps(app));
   acknowledgeKnownNagFindings(stack);
-  const template = Template.fromStack(stack);
+  const template = flattenStackTemplate(stack);
   const errors = app.synth().getStackArtifact(stack.artifactId).messages
     .filter((message) => message.level === 'error')
     .map((message) => String(message.entry.data));

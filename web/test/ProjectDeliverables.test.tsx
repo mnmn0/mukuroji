@@ -3,6 +3,8 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import { MemoryRouter } from 'react-router'
 import { SWRConfig } from 'swr'
 import type { ProjectDeliverable } from '@mukuroji/contracts'
+import { getProjectFileApprovalReviewers } from '../src/files/api/approvalReviewers'
+import { loadAllProjectFileApprovalReviewers } from '../src/files/queries/useProjectFileApprovalReviewers'
 import { getProjectDeliverables } from '../src/files/api/deliverables'
 import {
   fileAnnotationFixtures,
@@ -102,6 +104,80 @@ describe('Project deliverables', () => {
     })).rejects.toMatchObject({ status: 502 })
   })
 
+  test('reads approval reviewer candidates and rejects a malformed candidate', async () => {
+    const urls: string[] = []
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      urls.push(String(input))
+      return new Response(JSON.stringify({
+        reviewers: [
+          { memberKey: 'sato@example.com', email: 'sato@example.com', name: '佐藤 花子' },
+          { memberKey: 'suzuki@example.com', email: 'suzuki@example.com' },
+        ],
+        nextCursor: '100',
+      }))
+    }) as typeof fetch
+
+    const candidates = await getProjectFileApprovalReviewers('core', 'project/1', 'token')
+
+    expect(urls).toEqual(['/api/teams/core/projects/project%2F1/approvals/reviewer-candidates'])
+    expect(candidates).toEqual({
+      reviewers: [
+        { memberKey: 'sato@example.com', email: 'sato@example.com', name: '佐藤 花子' },
+        { memberKey: 'suzuki@example.com', email: 'suzuki@example.com' },
+      ],
+      nextCursor: '100',
+    })
+
+    // Every page is read, so a reviewer late in member-key order is still offered.
+    const pageUrls: string[] = []
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      pageUrls.push(String(input))
+      const cursor = new URL(String(input), 'https://app.example.test').searchParams.get('cursor')
+      return new Response(JSON.stringify(cursor
+        ? { reviewers: [{ memberKey: 'zz-late@example.com', email: 'zz-late@example.com' }] }
+        : { reviewers: [{ memberKey: 'sato@example.com', email: 'sato@example.com' }], nextCursor: '100' }))
+    }) as typeof fetch
+    expect((await loadAllProjectFileApprovalReviewers('core', 'refero', 'token')).reviewers.map(({ memberKey }) => memberKey))
+      .toEqual(['sato@example.com', 'zz-late@example.com'])
+    expect(pageUrls).toEqual([
+      '/api/teams/core/projects/refero/approvals/reviewer-candidates',
+      '/api/teams/core/projects/refero/approvals/reviewer-candidates?cursor=100',
+    ])
+    globalThis.fetch = (async () => new Response(JSON.stringify({ reviewers: [], nextCursor: '100' }))) as typeof fetch
+    await expect(loadAllProjectFileApprovalReviewers('core', 'refero', 'token')).rejects.toThrow('repeated cursor')
+
+    // A member list that changed between pages makes the reader start over from the first page.
+    const restartUrls: string[] = []
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      restartUrls.push(String(input))
+      const cursor = new URL(String(input), 'https://app.example.test').searchParams.get('cursor')
+      if (cursor && restartUrls.length === 2) {
+        return new Response(JSON.stringify({ code: 'ReviewerCandidatesChanged', message: 'Changed.' }), { status: 409 })
+      }
+      return new Response(JSON.stringify(cursor
+        ? { reviewers: [{ memberKey: 'zz-late@example.com', email: 'zz-late@example.com' }] }
+        : { reviewers: [{ memberKey: 'sato@example.com', email: 'sato@example.com' }], nextCursor: '100.v2' }))
+    }) as typeof fetch
+    expect((await loadAllProjectFileApprovalReviewers('core', 'refero', 'token')).reviewers.map(({ memberKey }) => memberKey))
+      .toEqual(['sato@example.com', 'zz-late@example.com'])
+    expect(restartUrls).toHaveLength(4)
+
+    // A row without the member key the request would send fails the list instead of the request.
+    globalThis.fetch = (async () => new Response(JSON.stringify({
+      reviewers: [{ email: 'sato@example.com' }],
+    }))) as typeof fetch
+    await expect(getProjectFileApprovalReviewers('core', 'refero', 'token'))
+      .rejects.toMatchObject({ status: 502, code: 'InvalidApprovalReviewerCandidatesResponse' })
+
+    // A member without file write access keeps the API status, so the shell can stay on the page.
+    globalThis.fetch = (async () => new Response(
+      JSON.stringify({ code: 'FileWriteDenied', message: 'File write access is required.' }),
+      { status: 403 },
+    )) as typeof fetch
+    await expect(getProjectFileApprovalReviewers('core', 'refero', 'token'))
+      .rejects.toMatchObject({ status: 403, code: 'FileWriteDenied' })
+  })
+
   test('reads every page for the CSV export', async () => {
     const cursors: Array<string | null> = []
     globalThis.fetch = (async (input: RequestInfo | URL) => {
@@ -112,15 +188,35 @@ describe('Project deliverables', () => {
         : { deliverables: projectDeliverableFixtures.slice(0, 1), nextCursor: 'page-2' }))
     }) as typeof fetch
 
-    const deliverables = await loadAllProjectDeliverables('core', 'refero', 'token', {
+    const exported = await loadAllProjectDeliverables('core', 'refero', 'token', {
       approval: 'all',
       kind: 'all',
       unresolvedOnly: false,
     })
 
     expect(cursors).toEqual([null, 'page-2'])
-    expect(deliverables.map(createProjectDeliverableKey))
+    expect(exported.deliverables.map(createProjectDeliverableKey))
       .toEqual(projectDeliverableFixtures.map(createProjectDeliverableKey))
+    expect(exported.isIncomplete).toBe(false)
+  })
+
+  test('marks the CSV export incomplete when any page reports a read bound', async () => {
+    for (const flag of ['pinnedVersionsTruncated', 'pinnedVersionApprovalsTruncated', 'pullRequestsTruncated']) {
+      globalThis.fetch = (async (input: RequestInfo | URL) => {
+        const cursor = new URL(String(input), 'https://app.example.test').searchParams.get('cursor')
+        return new Response(JSON.stringify(cursor
+          ? { deliverables: projectDeliverableFixtures.slice(1), [flag]: true }
+          : { deliverables: projectDeliverableFixtures.slice(0, 1), nextCursor: 'page-2' }))
+      }) as typeof fetch
+
+      const exported = await loadAllProjectDeliverables('core', 'refero', 'token', {
+        approval: 'all',
+        kind: 'all',
+        unresolvedOnly: false,
+      })
+      expect(exported.deliverables).toHaveLength(projectDeliverableFixtures.length)
+      expect(exported.isIncomplete).toBe(true)
+    }
   })
 
   test('rejects a page whose row lacks a field the list or the CSV reads', async () => {
@@ -195,7 +291,7 @@ describe('Project deliverables', () => {
       unresolvedOnly: false,
     })
     expect(requests).toBe(pageCount)
-    expect(deliverables).toHaveLength(1)
+    expect(deliverables.deliverables).toHaveLength(1)
 
     requests = 0
     globalThis.fetch = (async (input: RequestInfo | URL) => {
@@ -322,6 +418,16 @@ describe('Project deliverables', () => {
     expect(emptyHtml).toContain('No deliverables match the filters.')
     expect(emptyHtml).not.toContain('Load more')
     expect(emptyHtml).not.toContain('data-testid="deliverables-approved-count"')
+
+    // A page that matched nothing does not claim there is none while later pages remain.
+    const emptyPageHtml = renderDeliverablesPanel({
+      ...projectDeliverablesControllerFixture,
+      deliverables: [],
+      hasMore: true,
+    })
+    expect(emptyPageHtml).toContain('No deliverables match the filters in what has loaded so far.')
+    expect(emptyPageHtml).not.toContain('No deliverables match the filters.')
+    expect(emptyPageHtml).toContain('Load more')
   })
 
   test('offers a retry that keeps loaded rows and asks for a Team when none is chosen', () => {

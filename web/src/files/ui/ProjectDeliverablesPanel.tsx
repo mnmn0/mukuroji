@@ -47,6 +47,11 @@ export type ProjectDeliverablesPanelProps = {
    * @param fileName - Offered file name.
    */
   onDownloadCsv: (csv: string, fileName: string) => void
+  /**
+   * Receives the error a CSV export failed with, or `undefined` when an export starts, so the
+   * page can send an expired session to sign-in.
+   */
+  onExportErrorChange?: (error: unknown) => void
 }
 
 /**
@@ -54,7 +59,7 @@ export type ProjectDeliverablesPanelProps = {
  * the pinned versions of its Documents, and the pull requests its Agent Runs reported. Receiving a
  * deliverable is the approval shown here; merging a pull request stays on the provider.
  *
- * @param props - List controller, locale, and CSV export.
+ * @param props - List controller, locale, CSV export, and export error handler.
  * @returns The deliverables section.
  */
 export function ProjectDeliverablesPanel({
@@ -62,18 +67,22 @@ export function ProjectDeliverablesPanel({
   exportFileName,
   locale,
   onDownloadCsv,
+  onExportErrorChange,
 }: ProjectDeliverablesPanelProps) {
   const t = useMemo(() => createTranslator(locale), [locale])
   const [isExporting, setIsExporting] = useState(false)
   const [exportFailed, setExportFailed] = useState(false)
+  const [exportIncomplete, setExportIncomplete] = useState(false)
   const { filters } = controller
 
   /** Reads every page with the current filters and offers them as CSV. */
   const exportCsv = async () => {
     setIsExporting(true)
     setExportFailed(false)
+    setExportIncomplete(false)
+    onExportErrorChange?.(undefined)
     try {
-      const deliverables = await controller.loadAll()
+      const { deliverables, isIncomplete } = await controller.loadAll()
       onDownloadCsv(createProjectDeliverablesCsv(deliverables, {
         headers: {
           kind: t('files.deliverables.column.kind'),
@@ -94,9 +103,11 @@ export function ProjectDeliverablesPanel({
         approval: (state) => t(`files.deliverables.approval.${state}`),
         pullRequest: (status) => t(resolvePullRequestStateKey(status)),
       }), `${exportFileName}.csv`)
+      setExportIncomplete(isIncomplete)
     } catch (error) {
       console.error('Project deliverables export failed:', error)
       setExportFailed(true)
+      onExportErrorChange?.(error)
     } finally {
       setIsExporting(false)
     }
@@ -166,6 +177,15 @@ export function ProjectDeliverablesPanel({
       {exportFailed ? (
         <p className="px-5 pt-3 text-sm font-semibold text-fg-red-700" role="alert">
           {t('files.deliverables.exportError')}
+        </p>
+      ) : null}
+      {exportIncomplete ? (
+        <p
+          className="px-5 pt-3 text-sm font-semibold text-[var(--workbench-text)]"
+          data-testid="deliverables-export-incomplete"
+          role="status"
+        >
+          {t('files.deliverables.exportIncomplete')}
         </p>
       ) : null}
       <ProjectDeliverablesBody controller={controller} locale={locale} t={t} />
@@ -241,7 +261,11 @@ function ProjectDeliverablesBody({
         </p>
       ) : null}
       {controller.deliverables.length === 0 ? (
-        <p className="text-sm font-medium text-[var(--workbench-muted)]">{t('files.deliverables.empty')}</p>
+        // A page can match nothing while later pages still hold matching rows (the server filters
+        // within each page), so "none" is said only once every page has been read.
+        <p className="text-sm font-medium text-[var(--workbench-muted)]" data-testid="deliverables-empty">
+          {t(controller.hasMore ? 'files.deliverables.emptySoFar' : 'files.deliverables.empty')}
+        </p>
       ) : (
         <>
           <p className="mb-3 text-sm font-semibold text-[var(--workbench-text)]" data-testid="deliverables-approved-count">

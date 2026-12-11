@@ -2,8 +2,11 @@ import {
   isWeeklyReportDate,
   parseTeamMonthlySummaryResponse,
   parseTeamWeeklySummaryResponse,
+  parseProjectWeeklyReportForm,
   parseWeeklyReportIndirectTime,
+  readWeeklyReportProjectAnswers,
   WEEKLY_REPORT_SECTION_NAMES,
+  type ProjectWeeklyReportForm,
   type SubmitWeeklyReportRequest,
   type TeamWeeklyReportMemberStatus,
   type TeamWeeklyReportStatusResponse,
@@ -118,8 +121,9 @@ function readSubmission(value: unknown): WeeklyReportSubmission | undefined {
   const time = readItems(value.time)
   const indirectTime = parseWeeklyReportIndirectTime(value.indirectTime ?? [])
   const notes = readNotes(value.notes)
+  const projectAnswers = readWeeklyReportProjectAnswers(value.projectAnswers)
   if (
-    !completed || !started || !overdue || !upcoming || !time || !indirectTime.ok || !notes ||
+    !completed || !started || !overdue || !upcoming || !time || !indirectTime.ok || !notes || !projectAnswers ||
     !isNonnegativeSafeInteger(value.version) ||
     typeof value.submittedAt !== 'string' ||
     typeof value.weekStart !== 'string' ||
@@ -140,6 +144,7 @@ function readSubmission(value: unknown): WeeklyReportSubmission | undefined {
     totalMinutes: value.totalMinutes,
     timeIsPartial: value.timeIsPartial,
     notes,
+    projectAnswers,
   }
 }
 
@@ -391,4 +396,32 @@ export async function getTeamMonthlySummary(
   const summary = parseTeamMonthlySummaryResponse(data)
   if (!summary) throw invalidResponse('Team monthly summary')
   return summary
+}
+
+/**
+ * Reads the forms in force for a week in each of the signed-in member's Projects of a Team, which
+ * hold the questions their weekly report asks (ADR 0131).
+ *
+ * @param accessToken - Bearer token of the signed-in member.
+ * @param teamId - Team whose Projects are read.
+ * @param weekStart - First day of the week.
+ * @returns The forms, in the Team's Project order; Projects without a form are absent.
+ */
+export async function getMyWeeklyReportForms(
+  accessToken: string,
+  teamId: string,
+  weekStart: string,
+): Promise<ProjectWeeklyReportForm[]> {
+  const data = await requestTimeTrackingJson(
+    createTeamTimeTrackingUrl(teamId, `/weekly-report-forms?week=${encodeURIComponent(weekStart)}`),
+    accessToken,
+  )
+  if (!isRecord(data) || data.teamId !== teamId || !Array.isArray(data.forms)) throw invalidResponse('Weekly report forms')
+  const forms: ProjectWeeklyReportForm[] = []
+  for (const value of data.forms) {
+    const form = parseProjectWeeklyReportForm(value)
+    if (!form || form.teamId !== teamId) throw invalidResponse('Weekly report forms')
+    forms.push(form)
+  }
+  return forms
 }

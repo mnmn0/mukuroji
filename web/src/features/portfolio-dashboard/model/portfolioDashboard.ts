@@ -173,7 +173,7 @@ export function createPortfolioDashboardModel(input: PortfolioDashboardModelInpu
         continue
       }
       const countProgress = derivePortfolioCountProgress(metrics.workItems)
-      const budgetConsumption = metrics.budget ? floorBudgetConsumption(metrics.budget) : undefined
+      const budgetConsumption = metrics.budget ? floorPortfolioBudgetConsumption(metrics.budget) : undefined
       rows.push({
         ...row,
         health,
@@ -254,6 +254,6 @@ function createDirectoryRow(
  * @param budget - Budget and cost.
  * @returns A whole percentage, or `undefined` for a zero budget.
  */
-function floorBudgetConsumption(budget: PortfolioProjectBudget): number | undefined {
+export function floorPortfolioBudgetConsumption(budget: PortfolioProjectBudget): number | undefined {
   return budget.amountMinor <= 0 ? undefined : Math.floor((budget.actualCostMinor * 100) / budget.amountMinor)
 }

@@ -17,6 +17,47 @@ const maximumApprovalReviewerCount = 20
 const maximumApprovalCommentLength = 2_000
 
 /**
+ * Approval の reviewer として選べる、または名前を表示する member です。Workspace member と
+ * reviewer candidate の両方がこの形を満たします。
+ */
+export type ApprovalMemberOption = {
+  /**
+   * Approval request が reviewer として指定する安定した member key です。
+   */
+  memberKey: string
+  /**
+   * 表示名がないときに表示するメールアドレスです。
+   */
+  email: string
+  /**
+   * Member の表示名です。
+   */
+  name?: string
+}
+
+/**
+ * Reviewer candidates read from the approval API, with their loading state, so the picker never
+ * mistakes a failed or pending read for an empty list.
+ */
+export type ApprovalReviewerCandidatesState =
+  | {
+    /** The candidates are being read. */
+    status: 'loading'
+  }
+  | {
+    /** The candidates could not be read. */
+    status: 'error'
+    /** Reads the candidates again. */
+    retry: () => void
+  }
+  | {
+    /** The candidates were read. */
+    status: 'ready'
+    /** Members who can review the Project's files. */
+    reviewers: readonly ApprovalMemberOption[]
+  }
+
+/**
  * IssueArtifactsPanel の props です。
  */
 export type IssueArtifactsPanelProps = {
@@ -28,6 +69,12 @@ export type IssueArtifactsPanelProps = {
    * reviewer/actor 表示と reviewer picker に使う Workspace member 一覧です。
    */
   members: WorkspaceMember[]
+  /**
+   * Project file の approval request で reviewer に選べる member です。Workspace の member 一覧を
+   * 読めない member でも依頼先を選べるよう、これを渡した場合は {@link members} ではなくこちらを
+   * picker に表示します。読み込み中と失敗も伝え、失敗時は picker に再読み込みを出します。
+   */
+  reviewerCandidates?: ApprovalReviewerCandidatesState
   /**
    * 現在の Workspace member key です。
    */
@@ -88,6 +135,7 @@ function IssueArtifactsPanelContent({
   expanded = false,
   locale,
   members,
+  reviewerCandidates,
 }: IssueArtifactsPanelProps) {
   const t = useMemo(() => createTranslator(locale), [locale])
   const uploadInputRef = useRef<HTMLInputElement>(null)
@@ -246,6 +294,7 @@ function IssueArtifactsPanelContent({
           members={members}
           onErrorChange={setApprovalError}
           onFormOpenChange={setIsApprovalFormOpen}
+          reviewerCandidates={reviewerCandidates}
           t={t}
         />
       ) : null}
@@ -400,6 +449,7 @@ function ApprovalSection({
   members,
   onErrorChange,
   onFormOpenChange,
+  reviewerCandidates,
   t,
 }: {
   approvals: ApprovalRequest[]
@@ -412,9 +462,22 @@ function ApprovalSection({
   members: WorkspaceMember[]
   onErrorChange: (error: boolean) => void
   onFormOpenChange: (open: boolean) => void
+  reviewerCandidates?: ApprovalReviewerCandidatesState
   t: ReturnType<typeof createTranslator>
 }) {
-  const activeMembers = members.filter((member) => member.status === 'active')
+  // Reviewer candidates come from the approval API, which needs no Workspace member-list
+  // permission, so they replace the member list in the picker and add the names it misses. A
+  // pending or failed read offers nobody rather than falling back to the unfiltered member list.
+  const candidateReviewers = reviewerCandidates?.status === 'ready' ? reviewerCandidates.reviewers : []
+  const reviewerOptions: readonly ApprovalMemberOption[] = reviewerCandidates
+    ? candidateReviewers
+    : members.filter((member) => member.status === 'active')
+  const namedMembers: readonly ApprovalMemberOption[] = [
+    ...members,
+    ...candidateReviewers.filter((candidate) =>
+      !members.some((member) => member.memberKey === candidate.memberKey)
+    ),
+  ]
 
   return (
     <div className="border-t border-[var(--workbench-border)] px-5 py-4" data-testid="approval-panel">
@@ -442,10 +505,11 @@ function ApprovalSection({
           completionTransitions={completionTransitions}
           controller={controller}
           files={files}
-          members={activeMembers}
+          members={reviewerOptions}
           onCancel={() => onFormOpenChange(false)}
           onErrorChange={onErrorChange}
           onSuccess={() => onFormOpenChange(false)}
+          reviewerCandidates={reviewerCandidates}
           t={t}
         />
       ) : null}
@@ -459,7 +523,7 @@ function ApprovalSection({
             currentMemberKey={currentMemberKey}
             file={files.find((candidate) => candidate.id === approval.fileId)}
             key={approval.id}
-            members={members}
+            members={namedMembers}
             onErrorChange={onErrorChange}
             t={t}
           />
@@ -482,18 +546,24 @@ function ApprovalRequestForm({
   onCancel,
   onErrorChange,
   onSuccess,
+  reviewerCandidates,
   t,
 }: {
   completionTransitions: readonly WorkflowStatusDefinition[]
   controller: FileArtifactsController
   files: FileAttachment[]
-  members: WorkspaceMember[]
+  members: readonly ApprovalMemberOption[]
   onCancel: () => void
   onErrorChange: (error: boolean) => void
   onSuccess: () => void
+  reviewerCandidates?: ApprovalReviewerCandidatesState
   t: ReturnType<typeof createTranslator>
 }) {
-  const [selectedMemberKeys, setSelectedMemberKeys] = useState<string[]>([])
+  const [pickedMemberKeys, setPickedMemberKeys] = useState<string[]>([])
+  // Only members still offered count as chosen: a reviewer who left the candidates after a reload
+  // has no checkbox to clear, so the selection, its limit, and the request follow the list.
+  const offeredMemberKeys = new Set(members.map((member) => member.memberKey))
+  const selectedMemberKeys = pickedMemberKeys.filter((key) => offeredMemberKeys.has(key))
 
   return (
     <form
@@ -557,7 +627,8 @@ function ApprovalRequestForm({
                   !selectedMemberKeys.includes(member.memberKey) &&
                   selectedMemberKeys.length >= maximumApprovalReviewerCount
                 }
-                onChange={(event) => setSelectedMemberKeys((current) => {
+                onChange={(event) => setPickedMemberKeys((picked) => {
+                  const current = picked.filter((key) => offeredMemberKeys.has(key))
                   if (!event.target.checked) {
                     return current.filter((key) => key !== member.memberKey)
                   }
@@ -572,6 +643,22 @@ function ApprovalRequestForm({
               {member.name ?? member.email ?? member.memberKey}
             </label>
           ))}
+          {reviewerCandidates?.status === 'loading' ? (
+            <p className="text-xs font-medium text-[var(--workbench-muted)]" data-testid="approval-reviewers-loading" role="status">
+              {t('approval.reviewers.loading')}
+            </p>
+          ) : reviewerCandidates?.status === 'error' ? (
+            <div className="grid justify-items-start gap-1.5" data-testid="approval-reviewers-error">
+              <p className="text-xs font-semibold text-fg-red-700" role="alert">{t('approval.reviewers.error')}</p>
+              <button className="workbench-button-secondary h-8 px-3 text-xs" onClick={reviewerCandidates.retry} type="button">
+                {t('approval.reviewers.retry')}
+              </button>
+            </div>
+          ) : members.length === 0 ? (
+            <p className="text-xs font-medium text-[var(--workbench-muted)]" data-testid="approval-reviewers-empty">
+              {t('approval.reviewers.empty')}
+            </p>
+          ) : null}
         </div>
       </fieldset>
       <label className="grid gap-1.5 text-xs font-semibold text-[var(--workbench-text)]">
@@ -617,7 +704,7 @@ function ApprovalCard({
   controller: FileArtifactsController
   currentMemberKey?: string
   file?: FileAttachment
-  members: WorkspaceMember[]
+  members: readonly ApprovalMemberOption[]
   onErrorChange: (error: boolean) => void
   t: ReturnType<typeof createTranslator>
 }) {
@@ -731,7 +818,14 @@ function ApprovalCard({
   )
 }
 
-function resolveMemberName(memberKey: string, members: WorkspaceMember[]) {
+/**
+ * Finds the label to show for a member in the approval panel.
+ *
+ * @param memberKey - Member to name.
+ * @param members - Members the panel knows, with their display names.
+ * @returns The member's name, then email, then the bare member key.
+ */
+function resolveMemberName(memberKey: string, members: readonly ApprovalMemberOption[]) {
   const member = members.find((candidate) => candidate.memberKey === memberKey)
 
   return member?.name ?? member?.email ?? memberKey

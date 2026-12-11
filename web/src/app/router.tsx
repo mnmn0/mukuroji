@@ -90,6 +90,10 @@ export const appRoutes: RouteObject[] = [
                     lazy: lazyPage(async () => (await import('../pages/workspace/AskPage')).AskPage),
                   },
                   {
+                    path: '/precedents',
+                    lazy: lazyPage(async () => (await import('../pages/workspace/PrecedentsPage')).PrecedentsPage),
+                  },
+                  {
                     path: '/help',
                     lazy: lazyPage(async () => (await import('../pages/workspace/HelpPage')).HelpPage),
                   },
@@ -158,8 +162,8 @@ export const appRoutes: RouteObject[] = [
                     lazy: lazyPage(async () => (await import('../pages/workspace/ProjectsPage')).ProjectsPage),
                   },
                   {
-                    path: '/requests',
-                    lazy: lazyPage(async () => (await import('../requests/RequestIntakePage')).RequestIntakePage),
+                    path: '/request-forms',
+                    lazy: lazyPage(async () => (await import('../pages/workspace/RequestFormsPage')).RequestFormsPage),
                   },
                   {
                     path: '/my-requests',
@@ -220,6 +224,10 @@ export const appRoutes: RouteObject[] = [
                   {
                     path: '/teams/:teamId/issues',
                     lazy: lazyPage(async () => (await import('../pages/workspace/TeamIssuePage')).TeamIssuePage),
+                  },
+                  {
+                    path: '/projects/:projectId/closure',
+                    lazy: lazyPage(async () => (await import('../pages/workspace/ProjectClosurePage')).ProjectClosurePage),
                   },
                   {
                     path: '/projects/:projectId',

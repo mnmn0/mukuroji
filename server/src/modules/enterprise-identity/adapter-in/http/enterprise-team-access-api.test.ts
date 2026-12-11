@@ -633,3 +633,29 @@ test('tells a Team projects.manage grant on the Project members list that it can
     expect(await writerList.json()).toMatchObject({ viewerCanManage: false })
   })
 })
+
+test('tells a Project-scoped projects.manage grant on the agent policy that it can save it (#872)', async () => {
+  await withTestEnvironment(enterpriseEnvironment, async () => {
+    const manager = await configureEnterpriseTeamAccess(['teams.read', 'projects.read'], ['projects.read', 'projects.manage'])
+    const read = await app.request('/api/teams/core-team/projects/refero/agent-policy', {
+      headers: { Authorization: manager },
+    })
+    const save = await app.request('/api/teams/core-team/projects/refero/agent-policy', {
+      method: 'PUT',
+      headers: { Authorization: manager, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ expectedRevision: 0, allowedRuntimes: ['claude-code'] }),
+    })
+
+    expect(read.status).toBe(200)
+    expect(await read.json()).toMatchObject({ canEdit: true })
+    expect(save.status).toBe(200)
+
+    const reader = await configureEnterpriseTeamAccess(['teams.read', 'projects.read'], ['projects.read'])
+    const readerRead = await app.request('/api/teams/core-team/projects/refero/agent-policy', {
+      headers: { Authorization: reader },
+    })
+
+    expect(readerRead.status).toBe(200)
+    expect(await readerRead.json()).toMatchObject({ canEdit: false })
+  })
+})

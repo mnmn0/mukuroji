@@ -64,7 +64,7 @@ import type { PlanningClient } from '../../modules/planning/planning'
 import type { CycleScheduleBaselineStore } from '../../modules/planning'
 import type { CollectionsPersistence } from '../../modules/collections'
 import type { SavedUpdateFeedsPersistence, UpdateFeedReadStatePersistence, UpdateFeedDigestPersistence } from '../../modules/update-feed'
-import type { CapacityPlanningService, MemberTimeOffService } from '../../modules/capacity-planning'
+import type { CalendarTimeOffRefresher, CapacityPlanningService, MemberTimeOffService } from '../../modules/capacity-planning'
 import type { RealtimeTicketsClient } from '../../modules/realtime/realtime-ticket'
 import type { RequestIntakeClient } from '../../modules/request-intake/request-intake'
 import type { TriageClient } from '../../modules/triage'
@@ -72,6 +72,7 @@ import type { ProjectScheduleBaselineStore, TeamIssuesClient, WorkItemWebLinkSto
 import type { TeamPortfolioSnapshotStore } from '../../modules/portfolio-dashboard'
 import type { ProjectRaidLogStore } from '../../modules/project-raid-log'
 import type { ProjectDecisionLogStore } from '../../modules/project-decision-log'
+import type { ProjectRetrospectiveStore } from '../../modules/project-retrospective'
 import type { ProjectWeeklyReportFormStore } from '../../modules/project-weekly-report-forms'
 import type { ProjectExpenseStore } from '../../modules/project-budget'
 import type { CalendarFeedStore } from '../../modules/calendar-feeds'
@@ -242,6 +243,8 @@ export interface WorkItemDependencies {
   projectRaidLogs: ProjectRaidLogStore
   /** Provides each Project's decision log (ADR 0114). */
   projectDecisionLogs: ProjectDecisionLogStore
+  /** Provides each Project's retrospective, read later as a precedent (ADR 0130). */
+  projectRetrospectives: ProjectRetrospectiveStore
   /** Provides each Project's expenses other than people's time (ADR 0104). */
   projectExpenses: ProjectExpenseStore
   /** Provides members' signed calendar feeds and their token lookup rows. */
@@ -342,6 +345,8 @@ export interface CapacityPlanningDependencies {
   capacityPlanningService: CapacityPlanningService
   /** Reads and changes the time off read from members' calendars. */
   memberTimeOffService: MemberTimeOffService
+  /** Reads members' calendars into their time off. */
+  calendarTimeOffRefresher: CalendarTimeOffRefresher
 }
 
 /** Dependencies required by permission-fenced AI assistance routes. */

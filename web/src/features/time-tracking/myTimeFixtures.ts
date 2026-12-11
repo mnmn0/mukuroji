@@ -231,6 +231,7 @@ export function createMyTimeFixtureSubmittedReads(teams: readonly MyWeekTeam[]):
       totalMinutes: facts.totalMinutes,
       timeIsPartial: false,
       notes: { issues: savedIssues, reflection: '' },
+      projectAnswers: [],
     }
     return [team.teamId, {
       status: 'loaded',

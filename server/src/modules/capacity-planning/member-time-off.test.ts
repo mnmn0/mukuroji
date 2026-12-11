@@ -106,6 +106,16 @@ describe('MemberTimeOffService', () => {
     expect(mine.connections[1]).toMatchObject({ source: 'google-calendar', status: 'failed' })
   })
 
+  test('drops a read that started before the stored one, so an overlapping older read cannot overwrite it', async () => {
+    const service = createService()
+    await service.replaceSource('workspace-1', 'member-1', 'google-calendar', { status: 'connected', entries: [allDay('new', '2026-08-04')], startedAt: '2026-08-01T00:00:10.000Z' })
+
+    await service.replaceSource('workspace-1', 'member-1', 'google-calendar', { status: 'connected', entries: [allDay('old', '2026-08-03')], startedAt: '2026-08-01T00:00:05.000Z' })
+    const mine = await service.getMine('workspace-1', 'member-1')
+
+    expect(mine.entries.map((entry) => entry.id)).toEqual(['new'])
+  })
+
   test('forgets a disconnected calendar', async () => {
     const service = createService()
     await service.replaceSource('workspace-1', 'member-1', 'google-calendar', { status: 'connected', entries: [allDay('a', '2026-08-03')] })

@@ -16,6 +16,7 @@ import {
   type RuntimeControlResources,
   type RuntimeControlScope,
 } from '../runtime-controls';
+import { NODE_LAMBDA_BUNDLING } from '../../config/lambda-bundling';
 
 /**
  * What one periodic job adds to the shared scheduled-jobs Lambda.
@@ -33,11 +34,12 @@ export type ScheduledJobGrant = Readonly<{
    */
   readonly grant: (grantee: iam.IPrincipal, role: iam.IRole) => void;
   /**
-   * Where the job's statements go: its own customer-managed policy (the default), or the shared
-   * role's inline policy for a job with one small statement, since a role holds at most ten
-   * managed policies.
+   * Where the job's statements go: its own customer-managed policy (the default), the shared
+   * role's inline policy for a job with one small statement, or the customer-managed policy of an
+   * earlier job named by its `id`, since a role holds at most ten managed policies and its inline
+   * policies share one size quota.
    */
-  readonly policy?: 'own' | 'shared-role';
+  readonly policy?: 'own' | 'shared-role' | Readonly<{ /** `id` of the earlier job whose policy is shared. */ sharedWith: string }>;
 }>;
 
 /**
@@ -107,16 +109,25 @@ function grantJobsSeparately(
   if (!role || !functionResource) {
     throw new Error('Scheduled jobs Lambda execution role was not created.');
   }
+  const policies = new Map<string, ManagedPolicyPrincipal>();
   for (const job of jobs) {
     if (job.policy === 'shared-role') {
       job.grant(role, role);
+      continue;
+    }
+    if (typeof job.policy === 'object') {
+      const shared = policies.get(job.policy.sharedWith);
+      if (!shared) throw new Error(`Scheduled job ${job.id} shares the policy of ${job.policy.sharedWith}, which comes later or has none.`);
+      job.grant(shared, role);
       continue;
     }
     const existing = new Set(scope.node.findAll());
     // Customer-managed, so the jobs' statements do not count toward the role's 10,240-character
     // inline policy quota.
     const policy = new iam.ManagedPolicy(scope, `${job.id}JobPolicy`, { roles: [role] });
-    job.grant(new ManagedPolicyPrincipal(role, policy), role);
+    const principal = new ManagedPolicyPrincipal(role, policy);
+    policies.set(job.id, principal);
+    job.grant(principal, role);
     // The first scheduled run must not start before the job's permissions exist.
     for (const construct of scope.node.findAll()) {
       const isPolicy = construct instanceof iam.Policy || construct instanceof iam.ManagedPolicy;
@@ -169,12 +180,7 @@ export function buildScheduledJobsWorker(
       'Runs the periodic Automation, Triage, Agent Run, Slack, analytics, notification, and Cycle jobs.',
     onFailure: new lambdaDestinations.SqsDestination(scheduledJobsDlq),
     retryAttempts: 0,
-    bundling: {
-      bundleAwsSDK: true,
-      minify: true,
-      sourceMap: true,
-      target: 'node22',
-    },
+    bundling: NODE_LAMBDA_BUNDLING,
     environment: {
       ...mergeJobEnvironments(scope, input.jobs),
       MUKUROJI_RUNTIME_ROLE: 'scheduled-jobs-worker',

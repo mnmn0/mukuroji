@@ -6,6 +6,7 @@ import {
   ProjectDataError,
   transitionProjectLifecycleUseCase,
   updateProjectCharterUseCase,
+  type ProjectAccessEntry,
   type ProjectCharterCallerAuthorization,
   type ProjectSearchSource,
   type ResolvedProjectCharterPerson,
@@ -158,7 +159,7 @@ function readProjectRoute(c: Context) {
  * @param teamId - Team that owns the Project.
  * @param projectId - Project whose charter is changed.
  */
-async function requireProjectCharterManagement(
+export async function requireProjectCharterManagement(
   principal: WorkspacePrincipal,
   teamId: string,
   projectId: string,
@@ -181,11 +182,14 @@ async function requireProjectCharterManagement(
  * @param principal - Authenticated Workspace principal.
  * @param teamId - Team that owns the Project.
  * @param projectId - Project whose charter is read.
+ * @param readLegacyAccesses - Returns the caller's legacy Project ACLs when a caller checking many
+ *   Projects has already read them; omitted, they are read for this check.
  */
-async function requireProjectCharterRead(
+export async function requireProjectCharterRead(
   principal: WorkspacePrincipal,
   teamId: string,
   projectId: string,
+  readLegacyAccesses?: () => Promise<ProjectAccessEntry[]>,
 ) {
   try {
     requireWorkspaceAdministration(principal)
@@ -193,7 +197,7 @@ async function requireProjectCharterRead(
   } catch (error) {
     if (!(error instanceof WorkspaceAccessError)) throw error
   }
-  await requireProjectPermission(principal, projectId, 'viewer', teamId)
+  await requireProjectPermission(principal, projectId, 'viewer', teamId, readLegacyAccesses)
 }
 
 /**
@@ -229,7 +233,7 @@ function createCharterCallerAuthorization(
  * @param projectId - Project whose charter is shown.
  * @returns The viewer's charter capabilities.
  */
-async function describeProjectCharterViewer(
+export async function describeProjectCharterViewer(
   principal: WorkspacePrincipal,
   teamId: string,
   projectId: string,

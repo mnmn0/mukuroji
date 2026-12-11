@@ -19,6 +19,7 @@ import {
   GetCommand,
   PutCommand,
   QueryCommand,
+  type QueryCommandOutput,
   TransactWriteCommand,
   type TransactWriteCommandInput,
 } from '@aws-sdk/lib-dynamodb'
@@ -30,6 +31,7 @@ import {
   type DocumentCommentAnchor,
   type DocumentCommentsResponse,
   type DocumentDetail,
+  type DocumentKind,
   type DocumentMention,
   type DocumentNode,
   type DocumentOperation,
@@ -40,6 +42,7 @@ import {
   type DocumentTreeResponse,
   type DocumentVersion,
   type DocumentVersionDetail,
+  type DocumentVersionReason,
   type DocumentVersionsResponse,
   type WhiteboardContent,
 } from '@mukuroji/contracts'
@@ -1279,7 +1282,10 @@ export class DynamoDbDocumentsClient implements DocumentApplicationClient {
         : { workspaceId: input.workspaceId, recordKey: cursor.recordKey },
       Limit: limit,
       ConsistentRead: true,
-    }))
+    })).catch((error: unknown) => {
+      // A throttled tree read is a store failure the caller can retry, not an unknown error.
+      throw normalizeDynamoError(error)
+    })
     const rows = (result.Items ?? []) as StoredDocumentItem[]
     const projectionContext: DocumentProjectionContext = {
       documentRows: new Map(
@@ -1295,6 +1301,9 @@ export class DynamoDbDocumentsClient implements DocumentApplicationClient {
       8,
       async (row): Promise<DocumentNode | undefined> => {
         const document = row.document
+        if (input.documentsOnly === true && document.kind === 'folder') {
+          return undefined
+        }
         if (
           input.scope !== undefined &&
           !scopesEqual(document.scope, input.scope)
@@ -2320,12 +2329,24 @@ export class DynamoDbDocumentsClient implements DocumentApplicationClient {
     input: ListPinnedDocumentVersionsRequest,
   ): Promise<PinnedDocumentVersionsResponse> {
     await this.ensureTable()
-    await this.get({
-      workspaceId: input.workspaceId,
-      documentId: input.documentId,
-      access: input.access,
-      includeArchived: true,
-    })
+    let document: DocumentDetail
+    try {
+      document = await this.get({
+        workspaceId: input.workspaceId,
+        documentId: input.documentId,
+        access: input.access,
+        // A caller listing one Project's deliverables reads only a live Document of that Project.
+        includeArchived: input.projectId === undefined,
+      })
+    } catch (error) {
+      throw normalizeDynamoError(error)
+    }
+    if (
+      input.projectId !== undefined &&
+      (document.scope.type !== 'project' || document.scope.projectId !== input.projectId)
+    ) {
+      return { versions: [] }
+    }
     const limit = boundedLimit(input.limit, 20, 100)
     const nowEpoch = Math.floor(this.now().getTime() / 1_000)
     const versions: DocumentVersion[] = []
@@ -2335,21 +2356,26 @@ export class DynamoDbDocumentsClient implements DocumentApplicationClient {
     // whose history holds no pinned version at all. One version past `limit` is collected to tell
     // a history that ends inside the budget from one the budget or the limit cut short.
     for (let page = 0; page < PINNED_VERSION_QUERY_MAX_PAGES; page += 1) {
-      const result = await this.client.send(new QueryCommand({
-        TableName: this.tableName,
-        KeyConditionExpression: 'workspaceId = :workspaceId AND begins_with(recordKey, :prefix)',
-        FilterExpression: 'attribute_exists(#version.#pinnedAt)',
-        ExpressionAttributeNames: { '#version': 'version', '#pinnedAt': 'pinnedAt' },
-        ExpressionAttributeValues: {
-          ':workspaceId': input.workspaceId,
-          ':prefix': `VERSION#${input.documentId}#`,
-        },
-        ExclusiveStartKey: startKey,
-        ScanIndexForward: false,
-        ConsistentRead: true,
-      }))
+      let result: QueryCommandOutput
+      try {
+        result = await this.client.send(new QueryCommand({
+          TableName: this.tableName,
+          KeyConditionExpression: 'workspaceId = :workspaceId AND begins_with(recordKey, :prefix)',
+          FilterExpression: 'attribute_exists(#version.#pinnedAt)',
+          ExpressionAttributeNames: { '#version': 'version', '#pinnedAt': 'pinnedAt' },
+          ExpressionAttributeValues: {
+            ':workspaceId': input.workspaceId,
+            ':prefix': `VERSION#${input.documentId}#`,
+          },
+          ExclusiveStartKey: startKey,
+          ScanIndexForward: false,
+          ConsistentRead: true,
+        }))
+      } catch (error) {
+        throw normalizeDynamoError(error)
+      }
       for (const item of result.Items ?? []) {
-        const stored = item as StoredDocumentVersionItem
+        const stored = readStoredPinnedDocumentVersionItem(item, input.workspaceId, input.documentId)
         if (stored.expiresAtEpoch !== undefined && stored.expiresAtEpoch <= nowEpoch) continue
         if (stored.version.pinnedAt === undefined) continue
         versions.push(stored.version)
@@ -10043,6 +10069,102 @@ function isCanonicalIsoTimestamp(
   return typeof value === 'string' &&
     Number.isFinite(Date.parse(value)) &&
     new Date(value).toISOString() === value
+}
+
+/**
+ * Validates one stored version metadata row read for the pinned-version list and rebuilds it,
+ * so a row of an unknown schema, another Document, or with a broken version fails closed instead
+ * of reaching the deliverables list.
+ *
+ * @param item - Raw DynamoDB item.
+ * @param workspaceId - Workspace the Query was scoped to.
+ * @param documentId - Document whose versions were queried.
+ * @returns The validated row.
+ * @throws DocumentError `InvalidStoredDocumentData` when the row is malformed.
+ */
+function readStoredPinnedDocumentVersionItem(
+  item: unknown,
+  workspaceId: string,
+  documentId: string,
+): StoredDocumentVersionItem {
+  if (
+    !isRecord(item) ||
+    item.entryType !== 'document-version' ||
+    item.workspaceId !== workspaceId ||
+    typeof item.recordKey !== 'string' ||
+    !item.recordKey.startsWith(`VERSION#${documentId}#`) ||
+    (item.expiresAtEpoch !== undefined &&
+      (typeof item.expiresAtEpoch !== 'number' || !Number.isFinite(item.expiresAtEpoch)))
+  ) {
+    throw invalidStoredDocumentData()
+  }
+  const version = item.version
+  if (
+    !isRecord(version) ||
+    version.schemaVersion !== DOCUMENT_SCHEMA_VERSION ||
+    typeof version.id !== 'string' || version.id.length === 0 ||
+    version.documentId !== documentId ||
+    typeof version.revision !== 'number' || !Number.isSafeInteger(version.revision) || version.revision < 1 ||
+    !isStoredDocumentKind(version.kind) ||
+    typeof version.title !== 'string' ||
+    !isStoredDocumentVersionReason(version.reason) ||
+    (version.summary !== undefined && typeof version.summary !== 'string') ||
+    typeof version.createdByUserId !== 'string' ||
+    !isCanonicalIsoTimestamp(version.createdAt) ||
+    (version.name !== undefined && typeof version.name !== 'string') ||
+    (version.pinnedAt !== undefined && !isCanonicalIsoTimestamp(version.pinnedAt)) ||
+    (version.pinnedByUserId !== undefined && typeof version.pinnedByUserId !== 'string') ||
+    // Pinning stores the name and the pinning member together, so a pinned row without them is broken.
+    (version.pinnedAt !== undefined &&
+      (typeof version.name !== 'string' || version.name.length === 0 ||
+        typeof version.pinnedByUserId !== 'string' || version.pinnedByUserId.length === 0)) ||
+    // A version ID or key that names another revision would link the row to a different version.
+    version.id !== `${documentId}:${version.revision}` ||
+    item.recordKey !== versionKey(documentId, version.revision)
+  ) {
+    throw invalidStoredDocumentData()
+  }
+  return {
+    workspaceId,
+    recordKey: item.recordKey,
+    entryType: 'document-version',
+    version: {
+      schemaVersion: DOCUMENT_SCHEMA_VERSION,
+      id: version.id,
+      documentId,
+      revision: version.revision,
+      kind: version.kind,
+      title: version.title,
+      reason: version.reason,
+      ...(version.summary === undefined ? {} : { summary: version.summary }),
+      createdByUserId: version.createdByUserId,
+      createdAt: version.createdAt,
+      ...(version.name === undefined ? {} : { name: version.name }),
+      ...(version.pinnedAt === undefined ? {} : { pinnedAt: version.pinnedAt }),
+      ...(version.pinnedByUserId === undefined ? {} : { pinnedByUserId: version.pinnedByUserId }),
+    },
+    ...(item.expiresAtEpoch === undefined ? {} : { expiresAtEpoch: item.expiresAtEpoch }),
+  }
+}
+
+/**
+ * Tells whether a stored value is a Document kind.
+ *
+ * @param value - Stored value.
+ * @returns Whether the value is a Document kind.
+ */
+function isStoredDocumentKind(value: unknown): value is DocumentKind {
+  return value === 'folder' || value === 'page' || value === 'template' || value === 'whiteboard'
+}
+
+/**
+ * Tells whether a stored value is a Document version reason.
+ *
+ * @param value - Stored value.
+ * @returns Whether the value is a version reason.
+ */
+function isStoredDocumentVersionReason(value: unknown): value is DocumentVersionReason {
+  return value === 'create' || value === 'edit' || value === 'restore' || value === 'auto-save'
 }
 
 /** Returns the stable storage-corruption error used by trusted reads. */

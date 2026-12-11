@@ -89,6 +89,11 @@ export type ListDocumentsRequest = {
   parentId?: string
   /** Archive 済み node を取得するかどうかです。 */
   archived?: boolean
+  /**
+   * Leaves folders out of the page, so their visible child counts are never computed. A folder
+   * still bounds the scope, archive, and ACL checks of the Documents under it.
+   */
+  documentsOnly?: boolean
   /** 一 page の最大 node 数です。 */
   limit?: number
   /** 前 page が返した opaque cursor です。 */
@@ -328,6 +333,12 @@ export type ListPinnedDocumentVersionsRequest = {
   access: DocumentAccessContext
   /** 返す固定 version の最大数です。 */
   limit?: number
+  /**
+   * 呼び出し元が Document を見つけた Project の ID です。指定すると、Document がいまこの Project に
+   * 属し archive されていないときだけ固定 version を返し、別の Project へ移った Document や archive
+   * 済みの Document は固定 version なしとして扱います。
+   */
+  projectId?: string
 }
 
 /**
