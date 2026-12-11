@@ -265,7 +265,9 @@ type MemberEnterpriseGrants =
      */
     authoritative: boolean
     /**
-     * Evaluates one permission at one resource with the member's assignments and ceiling.
+     * Evaluates one permission at one resource with the member's assignments and ceiling. When
+     * Enterprise does not decide for the member, the Workspace role's permissions count as well,
+     * as request-time authorization evaluates an external member under a configured policy.
      *
      * @param permission - Permission to check.
      * @param resource - Workspace, Team, or Project resource.
@@ -348,8 +350,9 @@ export function resolveMemberEnterpriseGrants(
         directoryGroupIds: directoryPrincipal.directoryGroupIds,
         directoryGroupMemberships: directoryPrincipal.directoryGroupMemberships,
         workspaceRole,
-        includeWorkspaceRolePermissions: false,
-        directPermissions: ['workspace.read'],
+        // As at request time, Enterprise roles replace the Workspace role only when they decide.
+        includeWorkspaceRolePermissions: !authoritative,
+        ...(authoritative ? { directPermissions: ['workspace.read' as const] } : {}),
         systemAdministrator: false,
         ...(boundary.permissionCeiling ? { permissionCeiling: boundary.permissionCeiling } : {}),
       },

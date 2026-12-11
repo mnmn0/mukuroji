@@ -36,7 +36,8 @@ const DOCUMENT_PERMISSION_IDS = [
  *
  * The member's Documents access is built the way request-time authorization builds it for the
  * member's own requests: Enterprise Document permissions at each scope when Enterprise decides
- * for the member, legacy Project roles otherwise, and the external-access boundary in both cases.
+ * for the member or an external-access policy applies to them, legacy Project roles otherwise,
+ * and the external-access boundary in both cases.
  * The Document is then read with that access, so its ACL, private mode, ancestors, and guest cap
  * all apply. A system administrator can always read; Cognito is asked only after the other checks
  * deny.
@@ -116,7 +117,12 @@ async function resolveMemberDocumentAccess(
   )
   if (grants.deprovisioned) return undefined
   const base = { memberKey, workspaceRole: member.role }
-  if (!grants.authoritative) {
+  // Request-time authorization evaluates an external member under a configured external-access
+  // policy with Enterprise and the Workspace role, even without Enterprise assignments; only the
+  // rest defer to legacy Project membership.
+  const evaluatesEnterprise = grants.authoritative ||
+    boundary.permissionCeiling !== undefined && snapshot.policy !== undefined
+  if (!evaluatesEnterprise) {
     const accesses = await dependencies.projectDirectory.getProjectAccessList(workspaceId, memberKey)
     return {
       ...base,

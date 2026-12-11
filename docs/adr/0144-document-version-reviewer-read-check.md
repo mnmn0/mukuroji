@@ -28,6 +28,8 @@ ADR 0091 では、Document version の承認依頼を作るときにレビュア
     有効な group mapping）は、Workspace と各 Project で `documents.manage` / `documents.write` /
     `documents.read` を評価した role を上限にする。Project scope は Team で修飾し、OrgUnit scope は
     展開する。
+  - Enterprise の割り当てがなくても、外部アクセス方針が設定された Workspace の外部 member（guest・
+    未検証 domain）は、request 時と同じく Workspace role の権限を外部上限で絞って Enterprise で評価する。
   - それ以外は旧形式の Project 権限の role を使う。
   - 読めなかった場合だけ Cognito で system administrator かを確かめ、そうなら読めるとみなす。
 - Enterprise の scope 評価は、Work Item の閲覧判定と同じ関数（`resolveMemberEnterpriseGrants`）を使う。
