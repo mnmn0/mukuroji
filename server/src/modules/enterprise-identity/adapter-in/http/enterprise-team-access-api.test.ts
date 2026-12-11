@@ -702,3 +702,27 @@ test('offers and allows a Team Work Item configuration change only with Team tea
     expect(writes).toBe(1)
   })
 })
+
+test('offers Agent settings changes to a Team teams.manage grant that reads through a Project grant (#915)', async () => {
+  await withTestEnvironment(enterpriseEnvironment, async () => {
+    const manager = await configureEnterpriseTeamAccess(['teams.manage'], ['work-items.read'])
+    const read = await app.request('/api/teams/core-team/agent-settings', {
+      headers: { Authorization: manager },
+    })
+    expect(read.status).toBe(200)
+    expect(await read.json()).toMatchObject({ teamId: 'core-team', canManage: true })
+    const save = await app.request('/api/teams/core-team/agent-settings', {
+      method: 'PUT',
+      headers: { Authorization: manager, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ expectedRevision: 0, leaseMinutes: 30, allowTakeoverAfterLeaseExpiry: false }),
+    })
+    expect(save.status).toBe(200)
+
+    const reader = await configureEnterpriseTeamAccess(['work-items.read', 'work-items.write'])
+    const readerRead = await app.request('/api/teams/core-team/agent-settings', {
+      headers: { Authorization: reader },
+    })
+    expect(readerRead.status).toBe(200)
+    expect(await readerRead.json()).toMatchObject({ canManage: false })
+  })
+})

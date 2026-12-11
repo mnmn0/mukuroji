@@ -723,15 +723,14 @@ export async function canManageTeamAsManager(
   teamId: string,
 ): Promise<boolean> {
   if (!canWorkspaceBusinessWrite(principal)) return false
-  if (
-    principal.enterprisePermissions !== undefined &&
-    !hasEnterprisePermissionAtResource(principal, 'teams.manage', {
+  // The change route authorizes `teams.manage` at the Team, which alone makes the caller a manager.
+  // The read request's own Team or Project access does not tell, so it is evaluated independently.
+  if (principal.enterprisePermissions !== undefined) {
+    return hasEnterprisePermissionAtResource(principal, 'teams.manage', {
       workspaceId: principal.directoryId,
       kind: 'team',
       targetId: teamId,
     })
-  ) {
-    return false
   }
   return await isAllowed(() => requireTeamPermission(principal, teamId, 'manager'))
 }
