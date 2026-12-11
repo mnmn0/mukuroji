@@ -29,6 +29,7 @@ import {
 import {
   afterEach,
   expect,
+  setSystemTime,
   test,
 } from 'bun:test'
 
@@ -2600,6 +2601,35 @@ test('DynamoDB directory client reports the last manager when the remaining mana
     client.removeProjectMember('user#demo@example.com', 'refero', 'demo@example.com'),
   ).rejects.toMatchObject({ code: 'ProjectLastManager', status: 409 })
   expect(workspaceReads).toBe(2)
+})
+
+test('DynamoDB directory client does not send a manager guard whose check has grown too old', async () => {
+  const transactions: Array<Record<string, unknown>> = []
+  const client = createInterceptedDirectoryClient((input) => {
+    if ('KeyConditionExpression' in input) return { Items: createProjectMemberFixtureItems() }
+    if ('TransactItems' in input) {
+      transactions.push(input)
+      return {}
+    }
+    // The remaining manager's read takes 45 seconds, past the time left to send the guard.
+    setSystemTime(new Date(Date.now() + 45_000))
+    return readActiveWorkspaceMember(input) ?? {}
+  })
+
+  try {
+    await expect(
+      client.removeProjectMember('user#demo@example.com', 'refero', 'demo@example.com'),
+    ).rejects.toMatchObject({ code: 'ConditionalCheckFailedException', status: 409 })
+    await expect(
+      client.updateProjectMember('user#demo@example.com', 'refero', 'demo@example.com', {
+        email: 'demo@example.com',
+        role: 'member',
+      }, 1),
+    ).rejects.toMatchObject({ code: 'ConditionalCheckFailedException', status: 409 })
+  } finally {
+    setSystemTime()
+  }
+  expect(transactions).toHaveLength(0)
 })
 
 test('DynamoDB directory client only lowers an existing role for a demotion-only update (ADR 0095)', async () => {

@@ -374,6 +374,13 @@ const remainingProjectManagerGuardItemCount = 2
 const remainingProjectManagerExpiryMarginMs = 60_000
 
 /**
+ * Time left before `activeUntil` that a write must still have when it sends its transaction.
+ * A write that took longer between the check and the send gives up with a conflict instead of
+ * committing a guard that may no longer cover the remaining manager.
+ */
+const remainingProjectManagerSendBudgetMs = 30_000
+
+/**
  * Another manager who keeps a Project managed while the target manager is demoted or removed.
  */
 type RemainingProjectManager = {
@@ -2377,6 +2384,7 @@ export class DynamoDbProjectDirectoryClient {
         ...(auditPut ? [auditPut] : []),
       )
       requireDynamoDbTransactionCapacity(transactItems)
+      if (guardManager) requireRemainingProjectManagerSendBudget(guardManager)
       const guardItemCount = guardManager ? remainingProjectManagerGuardItemCount : 0
       const workspaceUpdateIndex = guardItemCount + 1
 
@@ -2729,6 +2737,7 @@ export class DynamoDbProjectDirectoryClient {
         ? undefined
         : (guardManager ? remainingProjectManagerGuardItemCount : 0) + 1
       requireDynamoDbTransactionCapacity(transactItems)
+      if (guardManager) requireRemainingProjectManagerSendBudget(guardManager)
       await this.documentClient.send(
         new TransactWriteCommand({ TransactItems: transactItems }),
       )
@@ -5921,6 +5930,20 @@ function createProjectCharterRevisionConflictError() {
  */
 function createOrgStructureConflictError() {
   return new ProjectDataError(409, 'OrgStructureConflict', 'The OrgUnit structure changed. Reload and try again.')
+}
+
+/**
+ * Rejects a manager demotion or removal whose check is too old to send: the commit-time guard
+ * only proves the remaining manager stays active until `activeUntil`, so the transaction must be
+ * sent with `remainingProjectManagerSendBudgetMs` of that time left.
+ *
+ * @param manager - Remaining manager found before the write.
+ * @throws ProjectDataError conflict when too little time is left; the caller can retry.
+ */
+function requireRemainingProjectManagerSendBudget(manager: RemainingProjectManager) {
+  if (Date.now() > Date.parse(manager.activeUntil) - remainingProjectManagerSendBudgetMs) {
+    throw createProjectDataConflictError()
+  }
 }
 
 function createProjectDataConflictError() {
