@@ -1,5 +1,5 @@
 import type { ProjectWeeklyReportFormResponse } from '@mukuroji/contracts'
-import { useMemo, useState } from 'react'
+import { useMemo, useRef, useState } from 'react'
 import { createMutationRequestRunner } from '../../../shared/api/mutationHeaders'
 import { saveProjectWeeklyReportForm } from '../api/projectWeeklyReportForms'
 import { isWeeklyReportFormConflict, WeeklyReportFormApiError } from '../api/weeklyReportFormRequest'
@@ -74,6 +74,7 @@ export function useProjectWeeklyReportFormEditor(
   const { data, error, isLoading, mutate } = useProjectWeeklyReportForm(accessToken, teamId, projectId, enabled)
   const requestRunner = useMemo(() => createMutationRequestRunner(), [])
   const [saveState, setSaveState] = useState<WeeklyReportFormSaveState>({ kind: 'idle' })
+  const saving = useRef(false)
   const [editor, setEditor] = useState<{ base?: ProjectWeeklyReportFormResponse, generation: number }>({ generation: 0 })
   // The first read becomes the draft's starting point; later background reads leave it alone.
   if (editor.base === undefined && data !== undefined) {
@@ -94,11 +95,15 @@ export function useProjectWeeklyReportFormEditor(
    * Reads the items again and clears the outcome of the last save.
    */
   async function reload() {
-    setSaveState({ kind: 'idle' })
-    requestRunner.discardRetainedContexts()
+    // A save still running keeps the editor held and its draft, so a second save cannot start
+    // beside it; the save restarts the editor itself once it ends.
+    if (!saving.current) {
+      setSaveState({ kind: 'idle' })
+      requestRunner.discardRetainedContexts()
+    }
     try {
       const fresh = await mutate()
-      if (fresh !== undefined) restartEditor(fresh)
+      if (fresh !== undefined && !saving.current) restartEditor(fresh)
     } catch {
       // The load failure is reported by the query state, and the draft is kept.
     }
@@ -118,6 +123,7 @@ export function useProjectWeeklyReportFormEditor(
     }
     const request = toSaveProjectWeeklyReportFormRequest(draft, content.value, weeklyReportFormHeadVersion(editorBase))
     setSaveState({ kind: 'saving' })
+    saving.current = true
     try {
       const saved = await guardEnterpriseSession(requestRunner.run(
         `save:${teamId}/${projectId}`,
@@ -132,6 +138,8 @@ export function useProjectWeeklyReportFormEditor(
     } catch (failure) {
       setSaveState(isWeeklyReportFormConflict(failure) ? { kind: 'conflict' } : { kind: 'failed' })
       return false
+    } finally {
+      saving.current = false
     }
   }
 
