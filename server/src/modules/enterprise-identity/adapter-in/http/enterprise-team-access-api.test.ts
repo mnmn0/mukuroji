@@ -726,3 +726,20 @@ test('offers Agent settings changes to a Team teams.manage grant that reads thro
     expect(await readerRead.json()).toMatchObject({ canManage: false })
   })
 })
+
+test('offers Agent settings changes to a Project-scoped teams.manage grant, like the save (#915)', async () => {
+  await withTestEnvironment(enterpriseEnvironment, async () => {
+    const manager = await configureEnterpriseTeamAccess(['projects.read'], ['work-items.read', 'teams.manage'])
+    const read = await app.request('/api/teams/core-team/agent-settings', {
+      headers: { Authorization: manager },
+    })
+    expect(read.status).toBe(200)
+    expect(await read.json()).toMatchObject({ teamId: 'core-team', canManage: true })
+    const save = await app.request('/api/teams/core-team/agent-settings', {
+      method: 'PUT',
+      headers: { Authorization: manager, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ expectedRevision: 0, leaseMinutes: 30, allowTakeoverAfterLeaseExpiry: false }),
+    })
+    expect(save.status).toBe(200)
+  })
+})

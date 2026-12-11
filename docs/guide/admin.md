@@ -53,10 +53,14 @@ Project の権限はその Team の Project にだけ効きます。別の Team 
 
 **Team の管理者** は、Workspace の owner / admin、またはその Team のいずれかの Project の manager です
 （Enterprise の `teams.manage` 権限を持つ人も含みます）。Team 固有の Work Item 設定は Team の管理者が
-変更します。エージェント設定を変更できるのは、その Team のいずれかの Project の manager か `teams.manage`
-権限を持つ人で、Workspace の owner / admin であるだけでは変更できません。変更できない人には、
-設定画面のこの 2 つのパネルが Team ごとに読み取り専用で表示されます。Enterprise で Workspace の Work Item 設定を変えるには
-`workspace.manage` 権限が要ります。
+変更します。エージェント設定を変更できるのは、その Team のいずれかの Project の manager で、
+Workspace の owner / admin であるだけでは変更できません。変更できない人には、設定画面のこの 2 つの
+パネルが Team ごとに読み取り専用で表示されます。
+
+Enterprise では、ロールに含まれる権限で決まります。Team 固有の Work Item 設定を変えるには、その Team
+（または Workspace 全体）に `teams.manage` が要ります。エージェント設定を変えるには、その Team か Team の
+いずれかの Project に `teams.manage` が要ります。組み込みの Project管理者 ロールは `teams.manage` を含まないので、
+どちらも変更できません。Workspace の Work Item 設定を変えるには `workspace.manage` が要ります。
 
 Enterprise の組み込みロール（Workspaceオーナー / Workspace管理者 / Workspaceメンバー / ゲスト /
 全Project閲覧 / 監査担当 / 部門管理者 / 部門閲覧者 / Team管理者 / Teamメンバー / Project管理者 / Projectメンバー /
@@ -613,7 +617,7 @@ model は、運用者が設定した Amazon Bedrock の model に加えて、Cla
 ## エージェント設定（Software factory）
 
 coding agent に任せる作業の範囲を Team ごとに決めます。**設定** → **チーム** → **エージェント設定**
-（変更はその Team のいずれかの Project の manager か `teams.manage` 権限を持つ人のみ）。仕組みは [`docs/software-factory.md`](../software-factory.md)。
+（変更できる人は [権限のしくみ](#権限のしくみ) の説明を参照）。仕組みは [`docs/software-factory.md`](../software-factory.md)。
 
 この欄は Software factory を有効にして deploy した環境（CDK context `mukuroji:softwareFactory=true`）にだけ
 表示されます。既定の deploy ではエージェント画面、Work Item の「エージェントへ引き継ぐ」と Run 履歴も

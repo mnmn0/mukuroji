@@ -864,7 +864,7 @@ export async function getWebAgentSettings(principal: WorkspacePrincipal, teamId:
   const permission = await requireTeamPermission(principal, teamId, 'viewer')
   const [settings, canManage] = await Promise.all([
     workItemDependencies.agentRuns.getSettings(principal.directoryId, teamId),
-    canManageTeamAsManager(principal, teamId),
+    canManageTeamAsManager(principal, permission.team),
   ])
   return { ...withVisibleProjectBriefs(principal, permission, settings), canManage }
 }

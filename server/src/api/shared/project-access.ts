@@ -711,28 +711,34 @@ export async function canAdministerTeamConfiguration(
 
 /**
  * Reports whether the principal holds the manager role on the Team, without failing on a denial.
- * It answers what a change route that requires Workspace business write and `teams.manage` (or
- * the Team manager role) would decide.
+ * It answers what a change route that requires Workspace business write and the Team manager role
+ * would decide. Under Enterprise control that route accepts `teams.manage` granted at the Team or at
+ * one of its Projects.
  *
  * @param principal - Authenticated Workspace principal of a read request.
- * @param teamId - Team to check.
+ * @param team - Team to check, with its Projects.
+ * @param team.id - Team ID.
+ * @param team.projects - Projects of the Team.
  * @returns Whether a Team manager change would be allowed.
  */
 export async function canManageTeamAsManager(
   principal: WorkspacePrincipal,
-  teamId: string,
+  team: { id: string; projects: readonly { id: string }[] },
 ): Promise<boolean> {
   if (!canWorkspaceBusinessWrite(principal)) return false
-  // The change route authorizes `teams.manage` at the Team, which alone makes the caller a manager.
-  // The read request's own Team or Project access does not tell, so it is evaluated independently.
+  // The read request's own Team or Project access comes from a read permission, so the change
+  // route's `teams.manage` is evaluated independently at the Team and at each of its Projects.
   if (principal.enterprisePermissions !== undefined) {
-    return hasEnterprisePermissionAtResource(principal, 'teams.manage', {
-      workspaceId: principal.directoryId,
-      kind: 'team',
-      targetId: teamId,
-    })
+    const workspaceId = principal.directoryId
+    return hasEnterprisePermissionAtResource(principal, 'teams.manage', { workspaceId, kind: 'team', targetId: team.id }) ||
+      team.projects.some((project) => hasEnterprisePermissionAtResource(principal, 'teams.manage', {
+        workspaceId,
+        kind: 'project',
+        targetId: project.id,
+        parentTeamId: team.id,
+      }))
   }
-  return await isAllowed(() => requireTeamPermission(principal, teamId, 'manager'))
+  return await isAllowed(() => requireTeamPermission(principal, team.id, 'manager'))
 }
 
 /**
