@@ -9,8 +9,8 @@ test('preserves the complete HTTP method and canonical path inventory', () => {
     .map(({ method, path }) => `${method} ${path}`)
     .sort()
 
-  expect(inventory).toHaveLength(740)
-  expect(new Set(inventory).size).toBe(736)
+  expect(inventory).toHaveLength(741)
+  expect(new Set(inventory).size).toBe(737)
   expect(inventory).toContain('POST /api/client-errors')
   expect(inventory).toContain('GET /api/customers/project-links')
   expect(inventory).toContain('GET /api/v1/projects/:projectId/charter')
@@ -51,10 +51,6 @@ test('preserves the complete HTTP method and canonical path inventory', () => {
   expect(inventory).toContain('GET /api/me/calendar-time-off')
   expect(inventory).toContain('PATCH /api/me/calendar-time-off/entries/:entryId')
   expect(inventory).toContain('POST /api/me/calendar-time-off/refresh')
-  expect(inventory).toContain('POST /api/me/calendar-time-off/google/authorization')
-  expect(inventory).toContain('GET /api/public/calendar-time-off/google/callback')
-  expect(inventory).toContain('POST /api/me/calendar-time-off/google/connection')
-  expect(inventory).toContain('DELETE /api/me/calendar-time-off/google/connection')
   expect(inventory).toContain('GET /api/me/availability-outlook')
   expect(inventory).toContain('GET /api/workspace/time-entry-categories')
   expect(inventory).toContain('GET /api/workspace/work-phases')
@@ -298,11 +294,12 @@ test('preserves the complete HTTP method and canonical path inventory', () => {
   expect(inventory).toContain('PUT /api/workspace/github/repositories/:repositoryId')
   expect(inventory).toContain('DELETE /api/workspace/github/logins/:login')
   expect(inventory).toContain('GET /api/teams/:teamId/issues/:issueId/github-activity')
+  expect(inventory).toContain('GET /api/teams/:teamId/projects/:projectId/approvals/reviewer-candidates')
   expect(inventory).toContain('GET /api/teams/:teamId/triage-entries/:entryId/form-submission')
   expect(inventory).toContain(
     'POST /api/teams/:teamId/triage-entries/:entryId/form-submission/attachments/:attachmentId/access',
   )
   expect(createHash('sha256').update(inventory.join('\n')).digest('hex')).toBe(
-    '962ff60c75416cae000b180ed96b7ef7c6c94025fcf1a88210f33302e5c8ec28',
+    'b7c8b4727d9ced43d5a674c31540dad549cc5de07907bdea8a7067dce90c0538',
   )
 })

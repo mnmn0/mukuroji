@@ -1,4 +1,5 @@
 import type { Meta, StoryObj } from '@storybook/react-vite'
+import { MemoryRouter } from 'react-router'
 import { projectDeliverablesControllerFixture } from '../fixtures'
 import { ProjectDeliverablesPanel } from './ProjectDeliverablesPanel'
 
@@ -8,9 +9,11 @@ const meta = {
   parameters: { layout: 'padded' },
   decorators: [
     (Story) => (
-      <div className="workbench-shell max-w-[1080px]">
-        <Story />
-      </div>
+      <MemoryRouter>
+        <div className="workbench-shell max-w-[1080px]">
+          <Story />
+        </div>
+      </MemoryRouter>
     ),
   ],
   args: {
@@ -32,7 +35,7 @@ export default meta
 type Story = StoryObj<typeof meta>
 
 /**
- * Project と Work Item の成果物が混在する一覧です。
+ * ファイル・固定した版・プルリクエストが混在する一覧です。
  */
 export const Default: Story = {}
 
@@ -44,8 +47,23 @@ export const Unapproved: Story = {
     controller: {
       ...projectDeliverablesControllerFixture,
       deliverables: projectDeliverablesControllerFixture.deliverables
-        .filter((deliverable) => deliverable.approvalState !== 'approved'),
-      filters: { approval: 'unapproved', unresolvedOnly: false },
+        .filter((deliverable) => deliverable.kind === 'pull-request' || deliverable.approvalState !== 'approved'),
+      filters: { approval: 'unapproved', kind: 'all', unresolvedOnly: false },
+      hasMore: false,
+    },
+  },
+}
+
+/**
+ * 固定した版だけに絞り込んだ一覧です。
+ */
+export const PinnedDocumentVersions: Story = {
+  args: {
+    controller: {
+      ...projectDeliverablesControllerFixture,
+      deliverables: projectDeliverablesControllerFixture.deliverables
+        .filter((deliverable) => deliverable.kind === 'document-version'),
+      filters: { approval: 'all', kind: 'document-version', unresolvedOnly: false },
       hasMore: false,
     },
   },

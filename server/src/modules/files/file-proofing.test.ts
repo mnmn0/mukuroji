@@ -101,6 +101,10 @@ class MemoryDocumentClient {
         ? item.fileId === values[':fileId']
         : item.scopeKey === scopeKey &&
           (!prefix || String(item.recordKey).startsWith(prefix)))
+      // A newest-first Query reads the sort keys in descending order, like DynamoDB.
+      if (input.ScanIndexForward === false) {
+        matchingItems.sort((left, right) => String(right.recordKey).localeCompare(String(left.recordKey)))
+      }
       const exclusiveKey = input.ExclusiveStartKey as Record<string, unknown> | undefined
       const startIndex = exclusiveKey
         ? matchingItems.findIndex((item) => createMemoryKey(item) === createMemoryKey(exclusiveKey)) + 1
@@ -645,6 +649,140 @@ describe('file proofing domain', () => {
       expect.objectContaining({ id: approval.id, status: 'approved', subjectType: 'document-version' }),
     ])
     expect(await client.listDocumentApprovals(scope.workspaceId, 'doc-other', manager)).toEqual([])
+    // A bounded read keeps the newest approvals of the named versions and says when more remain.
+    expect(await client.listNewestDocumentApprovals(
+      scope.workspaceId,
+      'doc-1',
+      manager,
+      { versionIds: ['doc-1:3'], limit: 0 },
+    )).toEqual({ approvals: [], complete: false })
+    expect(await client.listNewestDocumentApprovals(
+      scope.workspaceId,
+      'doc-1',
+      manager,
+      { versionIds: ['doc-1:3'], limit: 20 },
+    )).toEqual({ approvals: [expect.objectContaining({ id: approval.id })], complete: true })
+    expect(await client.listNewestDocumentApprovals(
+      scope.workspaceId,
+      'doc-1',
+      manager,
+      { versionIds: ['doc-1:2'], limit: 20 },
+    )).toEqual({ approvals: [], complete: true })
+    // Newer pointers of another version's approvals fill the Query budget, so the read stops before the pinned
+    // version's approval and reports itself incomplete instead of reading the whole history.
+    for (const index of [1, 2, 3]) {
+      const filler = {
+        scopeKey: 'WORKSPACE#workspace-1#DOCUMENT#doc-1',
+        recordKey: `APPROVAL#2100-01-0${index}T00:00:00.000Z#filler-${index}`,
+        entryType: 'document-approval-index',
+        documentId: 'doc-1',
+        versionId: 'doc-1:2',
+        approvalId: `filler-${index}`,
+        sourceScopeKey: 'filler-scope',
+      }
+      documentClient.items.set(createMemoryKey(filler), filler)
+    }
+    documentClient.queryPageSize = 1
+    expect(await client.listNewestDocumentApprovals(
+      scope.workspaceId,
+      'doc-1',
+      manager,
+      { versionIds: ['doc-1:3'], limit: 20 },
+    )).toEqual({ approvals: [], complete: false })
+    documentClient.queryPageSize = undefined
+    for (const index of [1, 2, 3]) {
+      documentClient.items.delete(createMemoryKey({
+        scopeKey: 'WORKSPACE#workspace-1#DOCUMENT#doc-1',
+        recordKey: `APPROVAL#2100-01-0${index}T00:00:00.000Z#filler-${index}`,
+      }))
+    }
+    /** Reads the newest approvals of the pinned version. */
+    const readNewest = () => client.listNewestDocumentApprovals(
+      scope.workspaceId,
+      'doc-1',
+      manager,
+      { versionIds: ['doc-1:3'], limit: 20 },
+    )
+    // A throttled pointer Query is a retryable store failure with a stable code.
+    const originalSend = documentClient.send.bind(documentClient)
+    documentClient.send = async (command: unknown) => {
+      if (command instanceof QueryCommand) {
+        throw Object.assign(new Error('Throttled'), { name: 'ProvisionedThroughputExceededException' })
+      }
+      return await originalSend(command)
+    }
+    await expect(readNewest()).rejects.toMatchObject({ status: 503, code: 'DocumentApprovalsUnavailable' })
+    documentClient.send = originalSend
+    // A pointer of this Document without its version fails closed instead of reading as no approval.
+    const brokenPointer = {
+      scopeKey: 'WORKSPACE#workspace-1#DOCUMENT#doc-1',
+      recordKey: 'APPROVAL#2100-01-04T00:00:00.000Z#broken',
+      entryType: 'document-approval-index',
+      documentId: 'doc-1',
+      approvalId: 'broken',
+      sourceScopeKey: 'broken-scope',
+    }
+    documentClient.items.set(createMemoryKey(brokenPointer), brokenPointer)
+    await expect(readNewest()).rejects.toMatchObject({ status: 503, code: 'InvalidApprovalState' })
+    documentClient.items.delete(createMemoryKey(brokenPointer))
+    // A pointer without its approval row's scope, or one of another Document, fails closed too.
+    for (const malformed of [
+      { ...brokenPointer, versionId: 'doc-1:3', sourceScopeKey: undefined },
+      { ...brokenPointer, versionId: 'doc-1:3', documentId: 'doc-2' },
+    ]) {
+      documentClient.items.set(createMemoryKey(malformed), malformed)
+      await expect(readNewest()).rejects.toMatchObject({ status: 503, code: 'InvalidApprovalState' })
+      documentClient.items.delete(createMemoryKey(malformed))
+    }
+    // A throttled approval row read is a retryable store failure with the same stable code.
+    documentClient.send = async (command: unknown) => {
+      if (command instanceof BatchGetCommand) {
+        throw Object.assign(new Error('Throttled'), { name: 'ProvisionedThroughputExceededException' })
+      }
+      return await originalSend(command)
+    }
+    await expect(readNewest()).rejects.toMatchObject({ status: 503, code: 'DocumentApprovalsUnavailable' })
+    documentClient.send = originalSend
+    // An approval row read through a valid pointer but malformed fails closed instead of reading as none.
+    const [approvalKey, approvalRow] = [...documentClient.items.entries()].find(([, item]) =>
+      item.entryType === 'approval' && item.id === approval.id) ?? []
+    if (approvalKey === undefined || approvalRow === undefined) throw new Error('Approval row is missing.')
+    const { entryType: _entryType, ...malformedRow } = approvalRow
+    const { reviewers: _reviewers, ...rowWithoutReviewers } = approvalRow
+    const storedReviewers: unknown = approvalRow.reviewers
+    if (!Array.isArray(storedReviewers)) throw new Error('Approval reviewers are missing.')
+    const blankReviewers = storedReviewers.map((reviewer: unknown) =>
+      typeof reviewer === 'object' && reviewer !== null ? { ...reviewer, memberKey: '   ' } : reviewer)
+    for (const brokenRow of [
+      malformedRow,
+      rowWithoutReviewers,
+      { ...approvalRow, status: 'archived' },
+      { ...approvalRow, reviewers: blankReviewers },
+      { ...approvalRow, requestedByMemberKey: ' ' },
+      { ...approvalRow, createdAt: 'not-a-date' },
+      { ...approvalRow, updatedAt: '2026-12-10' },
+      { ...approvalRow, dueAt: 'tomorrow' },
+      { ...approvalRow, issueId: undefined },
+      { ...approvalRow, issueId: ' ' },
+      { ...approvalRow, issueId: 'another-work-item' },
+      { ...approvalRow, teamId: 'another-team' },
+      { ...approvalRow, workspaceId: 'another-workspace' },
+      { ...approvalRow, id: 'another-approval' },
+      ...(typeof approvalRow.teamId === 'string' && typeof approvalRow.issueId === 'string'
+        ? [{ ...approvalRow, teamId: ` ${approvalRow.teamId}` }, { ...approvalRow, issueId: `${approvalRow.issueId} ` }]
+        : []),
+    ]) {
+      documentClient.items.set(approvalKey, brokenRow)
+      await expect(readNewest()).rejects.toMatchObject({ status: 503, code: 'InvalidApprovalState' })
+    }
+    // A pointer whose approval row is missing fails closed too.
+    documentClient.items.delete(approvalKey)
+    await expect(readNewest()).rejects.toMatchObject({ status: 503, code: 'InvalidApprovalState' })
+    // A pointer whose approval row names another version of the Document fails closed too.
+    documentClient.items.set(approvalKey, { ...approvalRow, versionId: 'doc-1:2' })
+    await expect(readNewest()).rejects.toMatchObject({ status: 503, code: 'InvalidApprovalState' })
+    documentClient.items.set(approvalKey, approvalRow)
+    expect((await readNewest()).approvals).toEqual([expect.objectContaining({ id: approval.id })])
     expect(await client.listDocumentApprovals(
       scope.workspaceId,
       'doc-1',
