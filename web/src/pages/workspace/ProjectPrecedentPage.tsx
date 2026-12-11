@@ -1,7 +1,7 @@
 import { useMemo } from 'react'
-import { useParams, useSearchParams } from 'react-router'
+import { useLocation, useParams, useSearchParams } from 'react-router'
 import { ProjectPrecedentApiError } from '../../features/precedents/api/projectPrecedent'
-import { createPrecedentsPath } from '../../features/precedents/model/precedentsPath'
+import { readPrecedentsBackHref } from '../../features/precedents/model/precedentsPath'
 import { useProjectPrecedent } from '../../features/precedents/queries/useProjectPrecedent'
 import { ProjectPrecedentView, type ProjectPrecedentViewState } from '../../features/precedents/ui/ProjectPrecedentView'
 import { createTranslator } from '../../shared/i18n/i18n'
@@ -18,6 +18,7 @@ export function ProjectPrecedentPage() {
   const t = useMemo(() => createTranslator(workspace.locale), [workspace.locale])
   const { projectId } = useParams()
   const [searchParams] = useSearchParams()
+  const location = useLocation()
   const teamId = searchParams.get('teamId')?.trim() || undefined
   const read = useProjectPrecedent(
     workspace.canLoadWorkspaceData ? workspace.accessToken : undefined,
@@ -37,7 +38,7 @@ export function ProjectPrecedentPage() {
     <WorkspaceRouteContent>
       <div className="px-[clamp(16px,3vw,34px)] py-5">
         <ProjectPrecedentView
-          backHref={createPrecedentsPath()}
+          backHref={readPrecedentsBackHref(location.state)}
           onRetry={() => void read.mutate()}
           locale={workspace.locale}
           state={state}

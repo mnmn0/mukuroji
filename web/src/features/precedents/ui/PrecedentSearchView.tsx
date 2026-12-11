@@ -5,9 +5,10 @@ import {
   type PrecedentSearchResponse,
 } from '@mukuroji/contracts'
 import { useId, type FormEvent } from 'react'
-import { Link } from 'react-router'
+import { Link, useLocation } from 'react-router'
 import type { Locale, MessageKey } from '../../../shared/i18n/i18n'
 import { formatPrecedentDate } from '../model/formatPrecedentDate'
+import { createPrecedentsBackState } from '../model/precedentsPath'
 
 /** Props of the pure precedent search screen (#865, ADR 0136). */
 export type PrecedentSearchViewProps = {
@@ -157,6 +158,7 @@ type PrecedentCardProps = {
  */
 function PrecedentCard({ locale, precedent, t }: PrecedentCardProps) {
   const titleId = useId()
+  const location = useLocation()
   const { records } = precedent
   const period = precedent.plannedStartDate && precedent.plannedEndDate
     ? `${formatPrecedentDate(precedent.plannedStartDate, locale)} – ${formatPrecedentDate(precedent.plannedEndDate, locale)}`
@@ -171,6 +173,7 @@ function PrecedentCard({ locale, precedent, t }: PrecedentCardProps) {
         <Link
           className="inline-flex min-h-[44px] items-center font-semibold text-[var(--workbench-primary-text)] underline-offset-2 hover:underline"
           id={titleId}
+          state={createPrecedentsBackState(location.pathname, location.search)}
           to={precedent.href}
         >
           <span className="min-w-0 break-words">{precedent.name}</span>
