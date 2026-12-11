@@ -49,6 +49,7 @@ import {
   type AgentRunTriageStore,
   type AgentRunTriageTeam,
   type AgentRunTriageTeamPage,
+  type ListWorkItemReportsOptions,
 } from '../dynamodb/agent-run-store'
 
 /** In-memory state of one store. */
@@ -455,8 +456,20 @@ export class InMemoryAgentRunStore implements AgentRunStore, AgentRunTriageStore
     }
   }
 
-  /** @inheritdoc */
-  async listWorkItemReports(directoryId: string, teamId: string, workItemId: string, cursor: string | undefined, limit: number): Promise<AgentRunReportPage> {
+  /**
+   * @inheritdoc
+   *
+   * Memory holds no Query pages, so `options` changes nothing here; it is kept so callers see the
+   * same signature as the DynamoDB store.
+   */
+  async listWorkItemReports(
+    directoryId: string,
+    teamId: string,
+    workItemId: string,
+    cursor: string | undefined,
+    limit: number,
+    _options?: ListWorkItemReportsOptions,
+  ): Promise<AgentRunReportPage> {
     /**
      * Builds the creation-time sort key the DynamoDB store uses.
      *

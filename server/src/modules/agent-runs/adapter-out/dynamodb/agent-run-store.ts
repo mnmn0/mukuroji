@@ -246,6 +246,15 @@ export interface AgentRunTriageStore {
   markStallTriaged(run: StoredAgentRun, now: Date): Promise<boolean>
 }
 
+/** Read bounds of one page of a Work Item's reports. */
+export type ListWorkItemReportsOptions = {
+  /**
+   * Whether the page is read with one Query. A Query that stops at 1 MB then ends the page early,
+   * and the page still carries a cursor, so the caller can report the read as incomplete.
+   */
+  singleQuery?: boolean
+}
+
 /** Persistence port for Agent Runs, claims, and Team Agent settings. */
 export interface AgentRunStore {
   /**
@@ -525,9 +534,17 @@ export interface AgentRunStore {
    * @param workItemId - Work Item ID.
    * @param cursor - Continuation from a previous page of the same query.
    * @param limit - Page size from 1 to 100.
+   * @param options - Read bounds of the page; by default the store queries until the page is full.
    * @returns One page of reports.
    */
-  listWorkItemReports(directoryId: string, teamId: string, workItemId: string, cursor: string | undefined, limit: number): Promise<AgentRunReportPage>
+  listWorkItemReports(
+    directoryId: string,
+    teamId: string,
+    workItemId: string,
+    cursor: string | undefined,
+    limit: number,
+    options?: ListWorkItemReportsOptions,
+  ): Promise<AgentRunReportPage>
   /**
    * Reads one report of a run with a strongly consistent read. Only the reports written while the run
    * held its Work Item are searched, so the read does not depend on how many reports the Work Item has.
@@ -2181,7 +2198,14 @@ export class DynamoDbAgentRunStore implements AgentRunStore, AgentRunTriageStore
   }
 
   /** @inheritdoc */
-  async listWorkItemReports(directoryId: string, teamId: string, workItemId: string, cursor: string | undefined, limit: number): Promise<AgentRunReportPage> {
+  async listWorkItemReports(
+    directoryId: string,
+    teamId: string,
+    workItemId: string,
+    cursor: string | undefined,
+    limit: number,
+    options?: ListWorkItemReportsOptions,
+  ): Promise<AgentRunReportPage> {
     const partition = createAgentRunPartition(directoryId, teamId)
     const prefix = reportRecordKeyPrefix(workItemId)
     const start = decodeCursor(cursor, 'directoryTeamId', partition)
@@ -2206,12 +2230,14 @@ export class DynamoDbAgentRunStore implements AgentRunStore, AgentRunTriageStore
       }))
       items.push(...(response.Items ?? []))
       next = response.LastEvaluatedKey
-    } while (items.length <= pageSize && next !== undefined)
+    } while (items.length <= pageSize && next !== undefined && options?.singleQuery !== true)
     const page = items.slice(0, pageSize)
     const reports = page.map((item) => parseReport(item, { directoryId, teamId, workItemId }))
     const last = page.at(-1)
-    const nextCursor = items.length > pageSize && last !== undefined
-      ? encodeCursor({ directoryTeamId: last.directoryTeamId, recordKey: last.recordKey })
+    const lastKey = last === undefined ? undefined : { directoryTeamId: last.directoryTeamId, recordKey: last.recordKey }
+    // A single Query that stopped at 1 MB still has older reports, so its page is not the last one.
+    const nextCursor = items.length > pageSize || next !== undefined
+      ? encodeCursor(lastKey ?? next)
       : undefined
     return { reports, ...(nextCursor === undefined ? {} : { nextCursor }) }
   }
