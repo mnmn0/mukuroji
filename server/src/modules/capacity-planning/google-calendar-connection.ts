@@ -388,7 +388,7 @@ export class GoogleCalendarConnectionService {
     try {
       prepared = await this.prepareCredential(workspaceId, memberId, tokens, consumedRevision + 1, deadline, options.activeMember)
     } catch (error) {
-      await this.revokeUnsavedQuietly(workspaceId, memberId, consumedRevision, tokens.refreshToken, this.revokeDeadline(deadline))
+      await this.revokeUnsavedQuietly(workspaceId, memberId, consumedRevision, tokens.refreshToken, deadline)
       throw error
     }
     const { accountName, credential, memberCondition } = prepared
@@ -415,7 +415,7 @@ export class GoogleCalendarConnectionService {
           // A refused member condition, a time-off record that kept changing, or a write whose outcome
           // is unknown: the token is revoked when the record shows that nothing was saved and no
           // other account may share the grant.
-          await this.revokeUnsavedQuietly(workspaceId, memberId, consumedRevision, tokens.refreshToken, this.revokeDeadline(deadline))
+          await this.revokeUnsavedQuietly(workspaceId, memberId, consumedRevision, tokens.refreshToken, deadline)
           throw error
         }
         // Google revokes the whole grant, not only this token, so the token is revoked only when
@@ -515,7 +515,8 @@ export class GoogleCalendarConnectionService {
    * @param memberId - Member identifier.
    * @param consumedRevision - Revision this attempt left when it used up the started connection.
    * @param refreshToken - Plain refresh token.
-   * @param deadline - Epoch milliseconds by which Google must answer.
+   * @param deadline - Deadline of the connection; the revocation gets a short time of its own past it
+   *   (see {@link revokeDeadline}), counted from after the record read.
    */
   private async revokeUnsavedQuietly(workspaceId: string, memberId: string, consumedRevision: number, refreshToken: string, deadline: number): Promise<void> {
     let current: GoogleCalendarCredentialRecord
@@ -527,7 +528,8 @@ export class GoogleCalendarConnectionService {
       return
     }
     if (current.revision !== consumedRevision || current.credential) return
-    await this.revokeQuietly(refreshToken, deadline)
+    // The revocation's own time starts after the record read, so a slow read does not use it up.
+    await this.revokeQuietly(refreshToken, this.revokeDeadline(deadline))
   }
 
   /**

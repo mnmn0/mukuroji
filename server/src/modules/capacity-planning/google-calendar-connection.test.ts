@@ -556,6 +556,31 @@ describe('GoogleCalendarConnectionService', () => {
     expect(deadlines).toEqual([start + 3_000])
   })
 
+  test('starts the revocation\'s own time after the record read that allows it', async () => {
+    const start = Date.parse('2026-08-01T00:00:00.000Z')
+    let now = start
+    const deadlines: number[] = []
+    const fixture = createFixture({
+      readAccountName: async () => { throw new GoogleCalendarApiError('failed', 'deadline') },
+      revoke: async (_token, deadline) => { deadlines.push(deadline) },
+    }, { now: () => new Date(now) })
+    const state = await begin(fixture.service)
+    const get = fixture.repository.get.bind(fixture.repository)
+    let reads = 0
+    spyOn(fixture.repository, 'get').mockImplementation(async (workspaceId: string, memberId: string) => {
+      const record = await get(workspaceId, memberId)
+      // The read before the revocation is slow: it takes longer than the revocation's own time.
+      reads += 1
+      if (reads > 1) now += 5_000
+      return record
+    })
+
+    await expect(fixture.service.complete('workspace-1', 'member-1', { state, code: 'code-1' }, start))
+      .rejects.toMatchObject({ status: 502 })
+
+    expect(deadlines).toEqual([start + 5_000 + 3_000])
+  })
+
   test('answers a superseded connection as superseded even when the record cannot be read to decide the revocation', async () => {
     const holder: { service?: GoogleCalendarConnectionService } = {}
     const fixture = createFixture({
