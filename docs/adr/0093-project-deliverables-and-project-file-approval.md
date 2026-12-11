@@ -1,6 +1,6 @@
 # 0093. Project の成果物一覧を Work Item の閲覧判定から読み、Project file の承認を Project partition に置く
 
-- 状態: 提案
+- 状態: 一部を置き換え済み（0139）
 - 日付: 2026-11-24
 - 関連: Issue #425
 

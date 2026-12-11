@@ -9,8 +9,8 @@ test('preserves the complete HTTP method and canonical path inventory', () => {
     .map(({ method, path }) => `${method} ${path}`)
     .sort()
 
-  expect(inventory).toHaveLength(738)
-  expect(new Set(inventory).size).toBe(734)
+  expect(inventory).toHaveLength(739)
+  expect(new Set(inventory).size).toBe(735)
   expect(inventory).toContain('POST /api/client-errors')
   expect(inventory).toContain('GET /api/customers/project-links')
   expect(inventory).toContain('GET /api/v1/projects/:projectId/charter')
@@ -296,11 +296,12 @@ test('preserves the complete HTTP method and canonical path inventory', () => {
   expect(inventory).toContain('PUT /api/workspace/github/repositories/:repositoryId')
   expect(inventory).toContain('DELETE /api/workspace/github/logins/:login')
   expect(inventory).toContain('GET /api/teams/:teamId/issues/:issueId/github-activity')
+  expect(inventory).toContain('GET /api/teams/:teamId/projects/:projectId/approvals/reviewer-candidates')
   expect(inventory).toContain('GET /api/teams/:teamId/triage-entries/:entryId/form-submission')
   expect(inventory).toContain(
     'POST /api/teams/:teamId/triage-entries/:entryId/form-submission/attachments/:attachmentId/access',
   )
   expect(createHash('sha256').update(inventory.join('\n')).digest('hex')).toBe(
-    '99ee5d72914a1f531f0ae150fa716830bb156553acef5c0d5a39384186e88f8c',
+    'b9ac2ab82f0cc3658a71e1a28ad21128e08b3582c18b81d6a0925957f28c0f48',
   )
 })
