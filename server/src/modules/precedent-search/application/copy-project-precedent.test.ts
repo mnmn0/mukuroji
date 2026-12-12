@@ -336,28 +336,36 @@ describe('mergePrecedentCopyCharter', () => {
     tags: ['billing'],
   }
 
-  test('fills an untouched charter with every field of the copy', () => {
-    expect(mergePrecedentCopyCharter({ tags: [], repositoryUrls: [] }, copy)).toEqual({ ...copy, repositoryUrls: [] })
+  test('fills a charter nobody saved with every field of the copy', () => {
+    expect(mergePrecedentCopyCharter({ charter: { tags: [], repositoryUrls: [] }, revision: 0 }, copy))
+      .toEqual({ ...copy, repositoryUrls: [] })
   })
 
-  test('keeps what a member saved while the copy was unfinished', () => {
+  test('keeps a charter saved while the copy was unfinished exactly as saved', () => {
     expect(mergePrecedentCopyCharter({
-      code: 'BILL',
-      description: 'Edited by a member',
-      owner: { userId: 'sato@example.com', displayName: 'Sato' },
-      sponsor: { userId: 'kato@example.com', displayName: 'Kato' },
-      plannedStartDate: '2027-02-01',
-      tags: ['edited'],
-      repositoryUrls: ['https://github.com/example/billing'],
+      charter: {
+        code: 'BILL',
+        description: 'Edited by a member',
+        owner: { userId: 'sato@example.com', displayName: 'Sato' },
+        sponsor: { userId: 'kato@example.com', displayName: 'Kato' },
+        plannedStartDate: '2027-02-01',
+        tags: ['edited'],
+        repositoryUrls: ['https://github.com/example/billing'],
+      },
+      revision: 1,
     }, copy)).toEqual({
       code: 'BILL',
       description: 'Edited by a member',
-      purpose: 'Move billing',
       ownerUserId: 'sato@example.com',
       sponsorUserId: 'kato@example.com',
       plannedStartDate: '2027-02-01',
       tags: ['edited'],
       repositoryUrls: ['https://github.com/example/billing'],
     })
+  })
+
+  test('keeps fields a member cleared, such as every tag', () => {
+    expect(mergePrecedentCopyCharter({ charter: { tags: [], repositoryUrls: [] }, revision: 2 }, copy))
+      .toEqual({ tags: [], repositoryUrls: [] })
   })
 })

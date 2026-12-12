@@ -405,10 +405,12 @@ test('resumes a precedent copy whose own Work Items took the Team past the WBS l
   expect(resumed.status).toBe(201)
   expect((await resumed.json() as CreateProjectFromPrecedentResponse).workItemCount).toBeGreaterThan(0)
   const charter = await (await request(charterPath, 'GET')).json() as ProjectCharterState
-  expect(charter.charter).toMatchObject({
+  // The charter saved meanwhile stays as it is; only the precedent link is added.
+  expect(charter.charter).toEqual({
     precedentProjectId: projectId,
     description: 'Edited by a member',
-    plannedStartDate: '2027-01-04',
+    tags: [],
+    repositoryUrls: [],
   })
   // A new copy in a Team this large is refused before anything is written.
   const fresh = await request(path, 'POST', body, 'copy-new-in-large-team')

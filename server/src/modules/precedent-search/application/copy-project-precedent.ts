@@ -73,34 +73,31 @@ export type PrecedentCopyCharter = {
 }
 
 /**
- * Builds the charter update that finishes a copy: everything the stored charter already has
- * stays, and the copy's fields fill only what it leaves unset. A charter nobody edited is empty,
- * so it takes every field of the copy.
+ * Builds the charter update that finishes a copy. A new Project's charter stays at revision 0
+ * until the copy finishes, so a later revision means someone saved it while the copy was
+ * unfinished: that charter is kept exactly as saved, even a field they cleared, and the update
+ * only adds the precedent link. An untouched charter takes the copy's fields.
  *
- * @param stored - Charter stored now.
+ * @param stored - Charter stored now and its revision.
  * @param copy - Fields the copy sets.
  * @returns The charter of the update.
  */
 export function mergePrecedentCopyCharter(
-  stored: ProjectCharter,
+  stored: { charter: ProjectCharter, revision: number },
   copy: PrecedentCopyCharter,
 ): UpdateProjectCharterInput['charter'] {
-  const description = stored.description ?? copy.description
-  const purpose = stored.purpose ?? copy.purpose
-  // The planned dates go together, so a member's dates are kept as a pair.
-  const dates = stored.plannedStartDate !== undefined || stored.plannedEndDate !== undefined
-    ? { plannedStartDate: stored.plannedStartDate, plannedEndDate: stored.plannedEndDate }
-    : { plannedStartDate: copy.plannedStartDate, plannedEndDate: copy.plannedEndDate }
+  if (stored.revision === 0) return { ...copy, tags: [...copy.tags], repositoryUrls: [] }
+  const { charter } = stored
   return {
-    ...(stored.code === undefined ? {} : { code: stored.code }),
-    ...(description === undefined ? {} : { description }),
-    ...(purpose === undefined ? {} : { purpose }),
-    ...(stored.owner === undefined ? {} : { ownerUserId: stored.owner.userId }),
-    ...(stored.sponsor === undefined ? {} : { sponsorUserId: stored.sponsor.userId }),
-    ...(dates.plannedStartDate === undefined ? {} : { plannedStartDate: dates.plannedStartDate }),
-    ...(dates.plannedEndDate === undefined ? {} : { plannedEndDate: dates.plannedEndDate }),
-    tags: stored.tags.length > 0 ? [...stored.tags] : [...copy.tags],
-    repositoryUrls: [...stored.repositoryUrls],
+    ...(charter.code === undefined ? {} : { code: charter.code }),
+    ...(charter.description === undefined ? {} : { description: charter.description }),
+    ...(charter.purpose === undefined ? {} : { purpose: charter.purpose }),
+    ...(charter.owner === undefined ? {} : { ownerUserId: charter.owner.userId }),
+    ...(charter.sponsor === undefined ? {} : { sponsorUserId: charter.sponsor.userId }),
+    ...(charter.plannedStartDate === undefined ? {} : { plannedStartDate: charter.plannedStartDate }),
+    ...(charter.plannedEndDate === undefined ? {} : { plannedEndDate: charter.plannedEndDate }),
+    tags: [...charter.tags],
+    repositoryUrls: [...charter.repositoryUrls],
   }
 }
 
@@ -157,8 +154,8 @@ export type PrecedentCopyPorts<Planned> = {
   /** Reads the charter revision and the precedent it names, if any. */
   readCharter: (projectId: string) => Promise<{ revision: number, precedentProjectId?: string }>
   /**
-   * Saves the precedent link and the copy's charter fields into the charter, filling only what
-   * the stored charter leaves unset, so what a member saved while the copy was unfinished stays.
+   * Saves the precedent link, with the copy's charter fields when nobody saved the charter yet;
+   * a charter saved while the copy was unfinished is kept as it is.
    */
   saveCharter: (projectId: string, expectedRevision: number, charter: PrecedentCopyCharter) => Promise<void>
   /** Creates the planned Work Items, resuming the ones an earlier attempt created. */

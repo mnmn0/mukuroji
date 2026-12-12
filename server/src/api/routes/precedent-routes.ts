@@ -232,7 +232,7 @@ async function copyProjectPrecedentAsCaller(
       const stored = await workspaceDependencies.projectDirectory.getProjectCharter(workspaceId, teamId, newProjectId)
       await saveProjectCharterFromPrecedent(c, writer, teamId, newProjectId, {
         expectedRevision,
-        charter: mergePrecedentCopyCharter(stored.charter, charter),
+        charter: mergePrecedentCopyCharter(stored, charter),
       }, projectId)
     },
     // The Project ID is the copy's ID, so the Work Item IDs derive from the key and the input too.
