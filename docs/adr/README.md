@@ -164,3 +164,4 @@
 | [0140](0140-weekly-report-project-answers.md) | 週報の提出版に Project の質問への回答を持たせ、その Project のマネージャーと Team の管理者だけに見せる | 提案 |
 | [0141](0141-optional-modules-in-nested-stacks.md) | 任意 module を module ごとの NestedStack に置き、秘密値と root の参照は root に残す | 提案 |
 | [0143](0143-outlook-user-lookup-permission.md) | Outlook の休暇読み取りの app には、利用者を探すために application 権限 `User.Read.All` を求める | 提案 |
+| [0145](0145-team-configuration-manage-permissions.md) | Enterprise の Work Item 設定の保存に管理権限を求め、Team 設定の読み取りで編集できるかを返す | 提案 |
