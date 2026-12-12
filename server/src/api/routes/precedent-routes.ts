@@ -28,6 +28,7 @@ import { workspaceDependencies } from '../shared/app-dependencies'
 import { readBearerAccessToken, readJson, toAuthErrorResponse } from '../shared/http'
 import {
   createApiMutationContext,
+  createEnterpriseAuthorizationConditionChecks,
   hasEnterprisePermissionAtResource,
   requireWorkspaceAdministration,
   requireWorkspaceBusinessRead,
@@ -199,6 +200,9 @@ async function copyProjectPrecedentAsCaller(
         { name, lifecycleState: 'proposed', idempotencyResourceId: copyId },
         { userKey: principal.userKey, workspaceMemberVersion: principal.workspaceMember.version },
         createApiMutationContext(c, principal, { teamId, precedentProjectId: projectId, ...request }, copyId),
+        // An Enterprise grant revoked since the route was authorized rejects the Project itself,
+        // not only the charter and Work Items written after it.
+        principal.enterprisePermissions === undefined ? [] : createEnterpriseAuthorizationConditionChecks(principal),
       )
       writer = await readCopyWriterAfterProjectCreation(principal)
       return { id: created.id, name: created.name }

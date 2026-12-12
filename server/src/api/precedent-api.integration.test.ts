@@ -1,6 +1,7 @@
 import type {
   CreateProjectFromPrecedentResponse,
   EnterprisePermissionId,
+  EnterpriseRoleAssignment,
   PrecedentSearchResponse,
   ProjectCharterState,
   ProjectPrecedentResponse,
@@ -352,19 +353,31 @@ const enterpriseEnvironment = {
 }
 
 /**
- * Grants the demo user `workspace.read` on the Workspace and the given permissions on `refero` only.
+ * Grants the demo user `workspace.read` on the Workspace and the given permissions on `refero`,
+ * and optionally on its Team `core-team`.
  *
  * @param projectPermissions - Permissions of the role on `refero`.
+ * @param teamPermissions - Permissions of a role on `core-team`; none when left out.
  */
-function grantEnterpriseRoles(projectPermissions: EnterprisePermissionId[]) {
+function grantEnterpriseRoles(projectPermissions: EnterprisePermissionId[], teamPermissions: EnterprisePermissionId[] = []) {
   const workspaceId = 'user#demo@example.com'
   const identity = new InMemoryEnterpriseIdentityClient()
+  const teamGrant: EnterpriseRoleAssignment = {
+    workspaceId,
+    assignmentId: 'team-grant',
+    principalKind: 'member',
+    principalId: 'demo@example.com',
+    roleId: 'custom:team-writer',
+    scope: { workspaceId, kind: 'team', targetId: 'core-team' },
+    source: 'direct',
+  }
   const readSnapshot = identity.getSnapshot.bind(identity)
   identity.getSnapshot = async (currentWorkspaceId) => ({
     ...await readSnapshot(currentWorkspaceId),
     customRoles: [
       ['custom:workspace-reader', ['workspace.read']] as const,
       ['custom:refero-reader', projectPermissions] as const,
+      ['custom:team-writer', teamPermissions] as const,
     ].map(([roleId, permissions]) => ({
       workspaceId,
       roleId,
@@ -394,6 +407,7 @@ function grantEnterpriseRoles(projectPermissions: EnterprisePermissionId[]) {
         scope: { workspaceId, kind: 'project', targetId: 'refero', parentTeamId: 'core-team' },
         source: 'direct',
       },
+      ...(teamPermissions.length === 0 ? [] : [teamGrant]),
     ],
   })
   setTestAppDependencies({ enterpriseIdentity: identity })
@@ -478,6 +492,43 @@ test('refuses an Enterprise copy without projects.write at the Team the new Proj
     })
     expect(response.status).toBe(403)
     expect(await response.json()).toMatchObject({ code: 'WorkspacePermissionDenied' })
+  })
+})
+
+test('fences the new Project of an Enterprise copy with the caller\'s Enterprise authorization', async () => {
+  await withTestEnvironment({ ...enterpriseEnvironment, ENTERPRISE_IDENTITY_TABLE_NAME: 'enterprise-identity' }, async () => {
+    const projectCreateItems: unknown[][] = []
+    configureFakeProjectClients(true, {
+      workspaceRole: 'admin',
+      projectAccesses: [],
+      teamProjects,
+      projectLifecycleStates: { 'core-team/refero': 'closed' },
+      async projectCreateHook(_input, completionTransactItems) {
+        projectCreateItems.push([...completionTransactItems])
+      },
+    })
+    grantEnterpriseRoles(['projects.read', 'work-items.read'], ['projects.write'])
+    const headers = {
+      Authorization: `Bearer ${createAccessToken([], { client_id: 'mukuroji-main-client', token_use: 'access' })}`,
+      'Content-Type': 'application/json',
+    }
+    const opened = await app.request('/api/teams/core-team/projects/refero/precedent', { headers })
+    const [firstStep] = (await opened.json() as ProjectPrecedentResponse).steps
+    if (!firstStep) throw new Error('The fake Project has no step.')
+    const response = await app.request('/api/teams/core-team/projects/refero/precedent/copies', {
+      method: 'POST',
+      headers: { ...headers, 'Idempotency-Key': 'copy-enterprise-fence' },
+      body: JSON.stringify({ name: 'Again', startDate: '2027-01-04', stepWorkItemIds: [firstStep.workItemId] }),
+    })
+    expect(response.status).toBe(201)
+    // A grant revoked after the route was authorized fails the Project creation transaction itself.
+    expect(projectCreateItems).toHaveLength(1)
+    expect(projectCreateItems[0]).toContainEqual(expect.objectContaining({
+      ConditionCheck: expect.objectContaining({
+        TableName: 'enterprise-identity',
+        Key: { scopeKey: 'WORKSPACE#user#demo@example.com', recordKey: 'CONTROL' },
+      }),
+    }))
   })
 })
 

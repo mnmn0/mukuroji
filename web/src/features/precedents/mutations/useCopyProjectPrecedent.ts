@@ -52,39 +52,57 @@ export function useCopyProjectPrecedent({
   const [isInvalidRequest, setIsInvalidRequest] = useState(false)
   const [pending, setPending] = useState<{ request: string, context: MutationRequestContext }>()
   // A copy keeps running after the screen is left; it then only finishes its writes and reload.
-  const mounted = useRef(true)
+  // The route reuses this screen for another past Project, so leaving it also means the scope
+  // changed: each scope gets a new generation, and unmounting ends the current one.
+  const scopeKey = `${teamId ?? ''}/${projectId ?? ''}`
+  const generation = useRef(0)
   useEffect(() => {
-    mounted.current = true
+    generation.current += 1
     return () => {
-      mounted.current = false
+      generation.current += 1
     }
-  }, [])
+  }, [scopeKey])
+  // An unfinished submission and its result belong to the past Project they were sent for.
+  const [stateScopeKey, setStateScopeKey] = useState(scopeKey)
+  if (stateScopeKey !== scopeKey) {
+    setStateScopeKey(scopeKey)
+    setPending(undefined)
+    setIsCopying(false)
+    setHasError(false)
+    setIsInvalidRequest(false)
+  }
 
   /** Sends the request, reusing the key of an unfinished identical submission. */
   const copy = async (request: CreateProjectFromPrecedentRequest) => {
     if (!accessToken || !teamId || !projectId) return
+    const submittedGeneration = generation.current
     const key = JSON.stringify(request)
     const context = pending?.request === key ? pending.context : createMutationRequestContext()
     setPending({ request: key, context })
     setIsCopying(true)
     setHasError(false)
     setIsInvalidRequest(false)
+    /** Tells whether the member is still on this screen for the past Project the copy was sent for. */
+    const isCurrent = () => generation.current === submittedGeneration
     try {
       const created = await createProjectFromPrecedent(accessToken, teamId, projectId, request, context)
       await onProjectCreated()
-      // Only a member still on this screen is taken to the new Project.
-      if (mounted.current) await onOpen(created)
+      // Only a member still on this screen, for the same past Project, is taken to the new Project.
+      if (!isCurrent()) return
+      await onOpen(created)
       // Cleared only once the Project is open, so a retry after a failed reload replays the same copy.
       setPending(undefined)
     } catch (error) {
+      onError(error)
+      // A screen showing another past Project keeps its own state.
+      if (!isCurrent()) return
       // Only this conflict means the key can no longer finish its copy, so the next submission
       // starts a new one; any other failure keeps the key so a retry resumes the same Project.
       if (error instanceof ProjectPrecedentApiError && error.code === 'PrecedentCopyConflict') setPending(undefined)
-      onError(error)
       setHasError(true)
       setIsInvalidRequest(error instanceof ProjectPrecedentApiError && error.code === 'InvalidPrecedentCopy')
     } finally {
-      setIsCopying(false)
+      if (isCurrent()) setIsCopying(false)
     }
   }
 

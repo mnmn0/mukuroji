@@ -8223,6 +8223,43 @@ test.describe('authenticated task page', () => {
     }])
   })
 
+  test('前例からの作成中に別の過去のプロジェクトへ戻ったら、作成が終わっても移動しない', async ({ page }) => {
+    await page.route('**/teams/core-team/projects/*/precedent', (route) => route.fulfill({ json: projectPrecedentFixture }))
+    let releaseCopy: () => void = () => {}
+    const copyHeld = new Promise<void>((resolve) => {
+      releaseCopy = resolve
+    })
+    await page.route('**/teams/core-team/projects/billing-redesign/precedent/copies', async (route) => {
+      await copyHeld
+      await route.fulfill({
+        status: 201,
+        json: { teamId: 'core-team', projectId: 'refero', name: '請求画面の移行 2', href: '/projects/refero/overview?teamId=core-team', workItemCount: 4 },
+      })
+    })
+    await page.goto('/projects/refero/precedent?teamId=core-team')
+    await expect(page.getByRole('heading', { level: 2, name: '請求画面のデザイン移行' })).toBeVisible()
+    // Move inside the app, so going back keeps the same document and the same screen.
+    await page.evaluate(() => {
+      window.history.pushState(null, '', '/projects/billing-redesign/precedent?teamId=core-team')
+      window.dispatchEvent(new PopStateEvent('popstate'))
+    })
+    await expect(page).toHaveURL('/projects/billing-redesign/precedent?teamId=core-team')
+    const form = page.getByRole('region', { name: '同じ手順で新規作成' })
+    await form.getByRole('textbox', { name: '新しい Project の名前' }).fill('請求画面の移行 2')
+    await form.getByLabel('開始日').fill('2027-01-04')
+    await form.getByRole('button', { name: '提案中の Project を作る' }).click()
+
+    // The same screen now shows another past Project, so the finished copy does not open.
+    await page.goBack()
+    await expect(page).toHaveURL('/projects/refero/precedent?teamId=core-team')
+    // The directory is still read again after the copy, which is when it would have opened.
+    const directoryReloaded = page.waitForResponse((response) => new URL(response.url()).pathname.endsWith('/teams/projects'))
+    releaseCopy()
+    await directoryReloaded
+    await page.waitForTimeout(300)
+    await expect(page).toHaveURL('/projects/refero/precedent?teamId=core-team')
+  })
+
   test('前例からの作成が失敗したら同じキーで再開し、作り直しが要る衝突のあとだけ新しいキーにする', async ({ page }) => {
     await page.route('**/teams/core-team/projects/billing-redesign/precedent', (route) => route.fulfill({ json: projectPrecedentFixture }))
     const keys: string[] = []
