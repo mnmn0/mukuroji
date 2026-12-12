@@ -7290,13 +7290,13 @@ test.describe('authenticated task page', () => {
     // A three-day bar on the month scale is widened to stay visible, but its resize handle stays
     // at the real end date instead of the widened edge.
     await display.getByLabel('表示倍率').selectOption('month')
-    const barBox = await page.getByTestId('task-gantt-bar-wireframe').boundingBox()
-    const handleBox = await page.getByTestId('task-gantt-resize-wireframe').boundingBox()
-    expect(barBox).not.toBeNull()
-    expect(handleBox).not.toBeNull()
-    if (barBox && handleBox) {
-      expect(handleBox.x + handleBox.width / 2).toBeLessThan(barBox.x + barBox.width / 2)
-    }
+    // Measured until the month scale has laid out, since the bar and handle move separately.
+    await expect.poll(async () => {
+      const barBox = await page.getByTestId('task-gantt-bar-wireframe').boundingBox()
+      const handleBox = await page.getByTestId('task-gantt-resize-wireframe').boundingBox()
+      if (!barBox || !handleBox) return Number.POSITIVE_INFINITY
+      return (handleBox.x + handleBox.width / 2) - (barBox.x + barBox.width / 2)
+    }).toBeLessThan(0)
 
     await page.evaluate(() => {
       window.print = () => {
