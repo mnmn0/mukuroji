@@ -29,6 +29,9 @@ import {
   createWebhookTeamGrantEntryKey,
   createWebhookTeamGrantItem,
 } from '../../../developer-platform'
+import {
+  isWorkspaceMemberRowActive,
+} from '../../../workspace-access'
 import type {
   WorkspaceMemberStatus,
 } from '../../../workspace-access'
@@ -354,6 +357,39 @@ type ProjectDirectoryProjectItem = {
   charterRevision?: number
   /** ISO 8601 timestamp of the last charter or lifecycle change. */
   charterUpdatedAt?: string
+}
+
+/**
+ * Number of ConditionCheck items that keep a Project managed when a manager steps down:
+ * the remaining manager's Project row and their Workspace member row.
+ */
+const remainingProjectManagerGuardItemCount = 2
+
+/**
+ * How long a remaining manager's Workspace access must still last to count. The commit-time
+ * guard compares the stored expiry with a fixed time because DynamoDB conditions cannot read the
+ * clock, so a manager whose access ends within this margin of the check is not counted, and the
+ * margin covers the time between the check and the commit.
+ */
+const remainingProjectManagerExpiryMarginMs = 60_000
+
+/**
+ * Time left before `activeUntil` that a write must still have when it sends its transaction.
+ * A write that took longer between the check and the send gives up with a conflict instead of
+ * committing a guard that may no longer cover the remaining manager.
+ */
+const remainingProjectManagerSendBudgetMs = 30_000
+
+/**
+ * Another manager who keeps a Project managed while the target manager is demoted or removed.
+ */
+type RemainingProjectManager = {
+  /** Sort key of the remaining manager's Project member row. */
+  entryKey: string
+  /** Normalized member key of the remaining manager. */
+  memberKey: string
+  /** ISO 8601 time until which the Workspace membership was found to stay active. */
+  activeUntil: string
 }
 
 /**
@@ -2272,7 +2308,7 @@ export class DynamoDbProjectDirectoryClient {
         existingMember?.role === 'manager' &&
         role !== 'manager'
       )
-        ? this.requireAnotherProjectManager(items, projectId, normalizedMemberKey)
+        ? await this.requireAnotherProjectManager(directoryId, items, projectId, normalizedMemberKey)
         : undefined
       managerGuarded = guardManager !== undefined
 
@@ -2321,9 +2357,7 @@ export class DynamoDbProjectDirectoryClient {
       const transactItems: NonNullable<TransactWriteCommandInput['TransactItems']> = []
 
       if (guardManager) {
-        transactItems.push({
-          ConditionCheck: this.createProjectManagerConditionCheck(directoryId, guardManager.entryKey),
-        })
+        transactItems.push(...this.createRemainingProjectManagerConditionChecks(directoryId, guardManager))
       }
 
       transactItems.push(
@@ -2350,7 +2384,9 @@ export class DynamoDbProjectDirectoryClient {
         ...(auditPut ? [auditPut] : []),
       )
       requireDynamoDbTransactionCapacity(transactItems)
-      const workspaceUpdateIndex = guardManager ? 2 : 1
+      if (guardManager) requireRemainingProjectManagerSendBudget(guardManager)
+      const guardItemCount = guardManager ? remainingProjectManagerGuardItemCount : 0
+      const workspaceUpdateIndex = guardItemCount + 1
 
       try {
         await this.documentClient.send(
@@ -2367,10 +2403,7 @@ export class DynamoDbProjectDirectoryClient {
 
         if (
           guardManager &&
-          (
-            isTransactionConditionalFailureAt(error, 0) ||
-            isTransactionConditionalFailureAt(error, 1)
-          )
+          isTransactionConditionalFailureBefore(error, guardItemCount + 1)
         ) {
           await this.throwProjectManagerTransactionCancellationResult(
             directoryId,
@@ -2619,7 +2652,7 @@ export class DynamoDbProjectDirectoryClient {
       }
 
       const guardManager = member.role === 'manager'
-        ? this.requireAnotherProjectManager(items, projectId, normalizedMemberKey)
+        ? await this.requireAnotherProjectManager(directoryId, items, projectId, normalizedMemberKey)
         : undefined
       managerGuarded = guardManager !== undefined
       const removedAt = new Date().toISOString()
@@ -2690,12 +2723,7 @@ export class DynamoDbProjectDirectoryClient {
 
       const transactItems: NonNullable<TransactWriteCommandInput['TransactItems']> = [
         ...(guardManager
-          ? [{
-              ConditionCheck: this.createProjectManagerConditionCheck(
-                directoryId,
-                guardManager.entryKey,
-              ),
-            }]
+          ? this.createRemainingProjectManagerConditionChecks(directoryId, guardManager)
           : []),
         {
           Delete: memberDelete,
@@ -2707,10 +2735,9 @@ export class DynamoDbProjectDirectoryClient {
       ]
       workspaceAuthorizationGuardIndex = workspaceAuthorizationItem === undefined
         ? undefined
-        : guardManager
-          ? 2
-          : 1
+        : (guardManager ? remainingProjectManagerGuardItemCount : 0) + 1
       requireDynamoDbTransactionCapacity(transactItems)
+      if (guardManager) requireRemainingProjectManagerSendBudget(guardManager)
       await this.documentClient.send(
         new TransactWriteCommand({ TransactItems: transactItems }),
       )
@@ -2732,11 +2759,10 @@ export class DynamoDbProjectDirectoryClient {
         )
       }
       if (
-        (managerGuarded && (
-          isTransactionConditionalFailureAt(error, 0) ||
-          isTransactionConditionalFailureAt(error, 1)
-        )) ||
-        (!managerGuarded && isTransactionConditionalFailureAt(error, 0))
+        isTransactionConditionalFailureBefore(
+          error,
+          (managerGuarded ? remainingProjectManagerGuardItemCount : 0) + 1,
+        )
       ) {
         await this.throwProjectManagerTransactionCancellationResult(
           directoryId,
@@ -4926,14 +4952,22 @@ export class DynamoDbProjectDirectoryClient {
   }
 
   /**
-   * 対象 member 以外に残る manager item を取得します。
+   * Finds a manager who keeps the Project managed once the target member steps down.
+   *
+   * @param directoryId - Workspace directory identifier.
+   * @param items - Directory snapshot read for the write.
+   * @param projectId - Project whose manager is demoted or removed.
+   * @param memberKey - Member who steps down.
+   * @returns The remaining manager and the time until which the membership stays active.
+   * @throws ProjectDataError `ProjectLastManager` when no other active manager remains.
    */
-  private requireAnotherProjectManager(
+  private async requireAnotherProjectManager(
+    directoryId: string,
     items: ProjectDirectoryItem[],
     projectId: string,
     memberKey: string,
-  ) {
-    const manager = this.findAnotherProjectManager(items, projectId, memberKey)
+  ): Promise<RemainingProjectManager> {
+    const manager = await this.findAnotherProjectManager(directoryId, items, projectId, memberKey)
 
     if (!manager) {
       throw this.createProjectLastManagerError()
@@ -4943,20 +4977,53 @@ export class DynamoDbProjectDirectoryClient {
   }
 
   /**
-   * 対象 member 以外に残る manager item を検索します。
+   * Finds another Project manager whose Workspace membership is active and does not expire
+   * within `remainingProjectManagerExpiryMarginMs`. A manager row of an expired or deactivated
+   * member does not keep the Project managed.
+   *
+   * @param directoryId - Workspace directory identifier.
+   * @param items - Directory snapshot read for the write.
+   * @param projectId - Project whose manager is demoted or removed.
+   * @param memberKey - Member who steps down.
+   * @returns The remaining manager, or undefined when none is active.
    */
-  private findAnotherProjectManager(
+  private async findAnotherProjectManager(
+    directoryId: string,
     items: ProjectDirectoryItem[],
     projectId: string,
     memberKey: string,
-  ) {
-    return items.find((item) =>
-      item.entryType === 'project-member' &&
-      item.projectId === projectId &&
-      item.memberKey !== memberKey &&
-      item.role === 'manager' &&
-      isActiveDirectoryItem(item),
-    )
+  ): Promise<RemainingProjectManager | undefined> {
+    const candidates = items
+      .filter((item): item is ProjectMemberItem =>
+        item.entryType === 'project-member' &&
+        item.projectId === projectId &&
+        item.memberKey !== memberKey &&
+        item.role === 'manager' &&
+        isActiveDirectoryItem(item),
+      )
+      .sort(compareProjectMemberItems)
+    const activeUntil = new Date(Date.now() + remainingProjectManagerExpiryMarginMs)
+
+    for (const candidate of candidates) {
+      const response = await this.documentClient.send(new GetCommand({
+        TableName: this.workspaceAccessTableName,
+        Key: {
+          workspaceId: directoryId,
+          recordKey: `MEMBER#${normalizeProjectMemberKey(candidate.memberKey)}`,
+        },
+        ConsistentRead: true,
+      }))
+      const row = response.Item
+      if (row?.entryType === 'workspace-member' && isWorkspaceMemberRowActive(row, activeUntil)) {
+        return {
+          entryKey: candidate.entryKey,
+          memberKey: candidate.memberKey,
+          activeUntil: activeUntil.toISOString(),
+        }
+      }
+    }
+
+    return undefined
   }
 
   /**
@@ -5113,7 +5180,10 @@ export class DynamoDbProjectDirectoryClient {
       )
     }
 
-    if (member.role === 'manager' && !this.findAnotherProjectManager(items, projectId, memberKey)) {
+    if (
+      member.role === 'manager' &&
+      !await this.findAnotherProjectManager(directoryId, items, projectId, memberKey)
+    ) {
       throw this.createProjectLastManagerError()
     }
 
@@ -5162,23 +5232,57 @@ export class DynamoDbProjectDirectoryClient {
   }
 
   /**
-   * 他 manager が transaction 時点でも manager のままか検証する condition check を作ります。
+   * Builds the guards that the remaining manager still holds the manager role and an active,
+   * unexpired Workspace membership when the write commits.
+   *
+   * @param directoryId - Workspace directory identifier.
+   * @param manager - Remaining manager found before the write.
+   * @returns Exactly `remainingProjectManagerGuardItemCount` ConditionCheck items.
    */
-  private createProjectManagerConditionCheck(directoryId: string, entryKey: string) {
-    return {
-      TableName: this.tableName,
-      Key: {
-        directoryId,
-        entryKey,
+  private createRemainingProjectManagerConditionChecks(
+    directoryId: string,
+    manager: RemainingProjectManager,
+  ): NonNullable<TransactWriteCommandInput['TransactItems']> {
+    return [
+      {
+        ConditionCheck: {
+          TableName: this.tableName,
+          Key: {
+            directoryId,
+            entryKey: manager.entryKey,
+          },
+          ConditionExpression: '#role = :manager',
+          ExpressionAttributeNames: {
+            '#role': 'role',
+          },
+          ExpressionAttributeValues: {
+            ':manager': 'manager',
+          },
+        },
       },
-      ConditionExpression: '#role = :manager',
-      ExpressionAttributeNames: {
-        '#role': 'role',
+      {
+        ConditionCheck: {
+          TableName: this.workspaceAccessTableName,
+          Key: {
+            workspaceId: directoryId,
+            recordKey: `MEMBER#${normalizeProjectMemberKey(manager.memberKey)}`,
+          },
+          ConditionExpression:
+            '#entryType = :memberEntryType AND #status = :active AND ' +
+            '(attribute_not_exists(#accessExpiresAt) OR #accessExpiresAt > :activeUntil)',
+          ExpressionAttributeNames: {
+            '#entryType': 'entryType',
+            '#status': 'status',
+            '#accessExpiresAt': 'accessExpiresAt',
+          },
+          ExpressionAttributeValues: {
+            ':memberEntryType': 'workspace-member',
+            ':active': 'active',
+            ':activeUntil': manager.activeUntil,
+          },
+        },
       },
-      ExpressionAttributeValues: {
-        ':manager': 'manager',
-      },
-    }
+    ]
   }
 
   /**
@@ -5691,6 +5795,20 @@ function isWorkspaceMemberRowCheck(
     condition.Key?.recordKey === `MEMBER#${normalizeProjectMemberKey(memberKey)}`
 }
 
+/**
+ * Reports whether any of the first items of a canceled transaction failed its condition, even
+ * when another item of the same transaction reported a different reason such as
+ * `TransactionConflict`.
+ *
+ * @param error - Error thrown by a transaction.
+ * @param count - Number of leading items to look at.
+ * @returns True when one of items `0..count-1` reported `ConditionalCheckFailed`.
+ */
+function isTransactionConditionalFailureBefore(error: unknown, count: number) {
+  return Array.from({ length: count }, (_, index) => index)
+    .some((index) => hasCancellationReasonAt(error, index, 'ConditionalCheckFailed'))
+}
+
 function isTransactionConditionalFailureAt(error: unknown, index: number) {
   if (!hasTransactionConditionalFailure(error) || !isRecord(error)) {
     return false
@@ -5814,6 +5932,25 @@ function createProjectCharterRevisionConflictError() {
  */
 function createOrgStructureConflictError() {
   return new ProjectDataError(409, 'OrgStructureConflict', 'The OrgUnit structure changed. Reload and try again.')
+}
+
+/**
+ * Rejects a manager demotion or removal whose check is too old to send: the commit-time guard
+ * only proves the remaining manager stays active until `activeUntil`, so the transaction must be
+ * sent with `remainingProjectManagerSendBudgetMs` of that time left.
+ *
+ * @param manager - Remaining manager found before the write.
+ * @throws ProjectDataError `ProjectManagerCheckExpired` when too little time is left; the
+ *   caller can retry.
+ */
+function requireRemainingProjectManagerSendBudget(manager: RemainingProjectManager) {
+  if (Date.now() > Date.parse(manager.activeUntil) - remainingProjectManagerSendBudgetMs) {
+    throw new ProjectDataError(
+      409,
+      'ProjectManagerCheckExpired',
+      'The check of the remaining project manager took too long. Try again.',
+    )
+  }
 }
 
 function createProjectDataConflictError() {
