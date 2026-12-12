@@ -1400,6 +1400,11 @@ export function createWorkItemWorkspaceSearchDocument(input: {
   createdAt?: string
   /** Work Item の最終更新日時です。 */
   updatedAt?: string
+  /**
+   * Revision of the Work Item the document reflects, which fences a delayed write of an older
+   * state, including a delete after the Work Item was restored.
+   */
+  sourceRevision?: number
 }) {
   const entityId = createWorkItemSearchEntityId(input.teamId, input.issueId)
   const query = new URLSearchParams({
@@ -1427,6 +1432,7 @@ export function createWorkItemWorkspaceSearchDocument(input: {
     ...(input.dueDate ? { dueDate: input.dueDate } : {}),
     ...(input.createdAt ? { createdAt: input.createdAt } : {}),
     ...(input.updatedAt ? { updatedAt: input.updatedAt } : {}),
+    ...(input.sourceRevision === undefined ? {} : { sourceRevision: input.sourceRevision }),
   })
 }
 

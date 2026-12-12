@@ -227,7 +227,20 @@ export function createWorkItemSearchDocument(
     dueDate: issue.dueDate,
     createdAt: issue.createdAt,
     updatedAt: issue.updatedAt,
+    ...workItemSearchWriteOptions(issue),
   })
+}
+
+/**
+ * Fences a write of a Work Item's search document by the Work Item's revision, which every
+ * canonical write, archive and restore included, advances. A write of an older state then leaves a
+ * newer document in place.
+ *
+ * @param issue - Work Item as read.
+ * @returns The write options, empty for a Work Item without a revision.
+ */
+export function workItemSearchWriteOptions(issue: Pick<TeamIssueResponseItem, 'revision'>) {
+  return Number.isSafeInteger(issue.revision) && issue.revision > 0 ? { sourceRevision: issue.revision } : {}
 }
 
 /**
@@ -294,6 +307,7 @@ export function createProjectSearchDocument(
 
 /**
  * Projects a Work Item and its current relation graph into Workspace Search.
+ * An archived Work Item is skipped, since archiving removes its document.
  *
  * @param workspaceId - Owning Workspace identifier.
  * @param issue - Canonical Work Item snapshot.
@@ -311,6 +325,9 @@ export async function projectWorkItemSearchDocumentBestEffort(
     ambientAutomationActionExecutorDependencies,
 ) {
   if (!dependencies.workspaceSearchProjectionEnabled) return
+  // The search document has no archive state, so an archived Work Item would come back as active;
+  // archiving already removed its document, which stays removed.
+  if (issue.archivedAt) return
   try {
     const currentRelationIds = relationIds ?? createWorkItemRelationIds(
       (await dependencies.workItemConfigurations.listRelations(
@@ -323,6 +340,7 @@ export async function projectWorkItemSearchDocumentBestEffort(
     )
     await dependencies.workspaceSearch.upsertDocument(
       createWorkItemSearchDocument(workspaceId, issue, currentRelationIds),
+      workItemSearchWriteOptions(issue),
     )
   } catch (error) {
     console.error(`Workspace search projection failed after ${operation}.`, error)

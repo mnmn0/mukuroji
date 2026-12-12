@@ -22,10 +22,6 @@ function lazyPage(load: () => Promise<ComponentType>): LazyRouteFunction<RouteOb
   return async () => ({ Component: await loadPageWithReload(load) })
 }
 
-/** Page of a Project tab that has not been built yet. */
-const projectTabPlaceholder = lazyPage(async () =>
-  (await import('../pages/workspace/ProjectTabPlaceholderPage')).ProjectTabPlaceholderPage)
-
 /**
  * Route definitions for the complete application.
  *
@@ -241,8 +237,14 @@ export const appRoutes: RouteObject[] = [
                         path: 'plan',
                         lazy: lazyPage(async () => (await import('../pages/workspace/TaskPage')).TaskPage),
                       },
-                      { path: 'records', lazy: projectTabPlaceholder },
-                      { path: 'documents', lazy: projectTabPlaceholder },
+                      {
+                        path: 'records',
+                        lazy: lazyPage(async () => (await import('../pages/workspace/ProjectRecordsPage')).ProjectRecordsPage),
+                      },
+                      {
+                        path: 'documents',
+                        lazy: lazyPage(async () => (await import('../pages/workspace/ProjectDocumentsPage')).ProjectDocumentsPage),
+                      },
                       {
                         path: 'weekly-report',
                         lazy: lazyPage(async () => (await import('../pages/workspace/ProjectWeeklyReportPage')).ProjectWeeklyReportPage),

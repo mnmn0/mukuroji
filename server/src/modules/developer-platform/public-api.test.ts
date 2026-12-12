@@ -2211,6 +2211,7 @@ describe('public API router', () => {
     let allowReplay = false
     const authorizationChecks: string[] = []
     const operationCalls = { create: 0, update: 0, delete: 0 }
+    const createReplays: { storedBody: unknown; requestId: string | undefined }[] = []
     const requireReplayAccess = (operation: string) => {
       authorizationChecks.push(operation)
       if (!allowReplay) {
@@ -2218,8 +2219,9 @@ describe('public API router', () => {
       }
     }
     const workItems = createDefaultWorkItemService({
-      async authorizeCreate(_credential, input) {
+      async authorizeCreate(_credential, input, storedBody, requestId) {
         expect(input.teamId).toBe('team-1')
+        createReplays.push({ storedBody, requestId })
         requireReplayAccess('create')
       },
       async create() {
@@ -2325,6 +2327,12 @@ describe('public API router', () => {
     expect(updatedReplay.headers.get('Idempotency-Replayed')).toBe('true')
     expect(deletedReplay.headers.get('Idempotency-Replayed')).toBe('true')
     expect(await createdReplay.json()).toEqual(createdBody)
+    // Every create replay hands the stored response and its own request ID to the check.
+    expect(createReplays).toHaveLength(2)
+    for (const replay of createReplays) {
+      expect(replay.storedBody).toEqual(createdBody)
+      expect(replay.requestId).toEqual(expect.stringMatching(/\S/))
+    }
     expect(await updatedReplay.json()).toEqual(updatedBody)
     expect(await deletedReplay.text()).toBe('')
     expect(operationCalls).toEqual({ create: 1, update: 1, delete: 1 })

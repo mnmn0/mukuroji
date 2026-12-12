@@ -208,6 +208,8 @@ import { createCanonicalPublicAskService } from './workspace-ask-routes'
 import {
   deleteWorkspaceSearchDocumentBestEffort,
   projectWorkspaceSearchDocumentBestEffort,
+  projectCreatedWorkItemSearchDocumentBestEffort,
+  repairReplayedWorkItemSearchDocumentBestEffort,
 } from '../shared/search-access'
 import { isRecord, stableDigestStringify } from '../shared/value-guards'
 import {
@@ -997,11 +999,14 @@ async function createCanonicalPublicWorkItem(
       body: { teamId, ...input },
     }),
   )
-  await projectWorkItemSearchDocumentBestEffort(
+  // A replay is repaired from the row stored now instead of writing no relations, so it restores
+  // a projection the first send missed without erasing what changed since.
+  await projectCreatedWorkItemSearchDocumentBestEffort(
     principal.directoryId,
     response.issue,
+    response.idempotentReplay === true,
     'Public Work Item creation',
-    [],
+    context.requestId,
   )
   return response.issue
 }
@@ -1975,7 +1980,7 @@ export function createCanonicalPublicWorkItemService(): PublicWorkItemService {
       }, accessibleProjectIds)
     },
 
-    async authorizeCreate(credential, input) {
+    async authorizeCreate(credential, input, storedBody, requestId) {
       // A replay returns the stored Work Item, so it checks the request as sent: a template that was
       // disabled or changed since the first create does not change the answer.
       const { teamId, ...requestInput } = input
@@ -1998,6 +2003,17 @@ export function createCanonicalPublicWorkItemService(): PublicWorkItemService {
         readAssignedProjectId(body.assignedProjectId),
         'member',
       )
+      // A receipt replay never reaches the storage adapter, so it restores a projection the first
+      // create may have missed from the Work Item as stored now.
+      if (isRecord(storedBody) && typeof storedBody.id === 'string' && storedBody.teamId === teamId) {
+        await repairReplayedWorkItemSearchDocumentBestEffort(
+          principal.directoryId,
+          teamId,
+          storedBody.id,
+          'Public Work Item creation replay',
+          requestId,
+        )
+      }
     },
 
     async create(credential, input, context) {
