@@ -249,6 +249,9 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
+/** Line breaks an option may not contain, since each option is one line in the editor. */
+const LINE_BREAK = /[\n\r\u2028\u2029]/u
+
 /**
  * Checks whether text holds only characters that keep its JSON size close to its length.
  *
@@ -328,10 +331,12 @@ function parseFieldOptions(value: unknown, label: string): WeeklyReportParseResu
   const options: string[] = []
   for (const raw of value) {
     const option = readText(raw, WEEKLY_REPORT_FIELD_OPTION_MAX_LENGTH)
-    if (option === undefined) {
+    // An option is one line: the editor offers one option per line, so a line break inside an
+    // option could not come back from the editor unchanged.
+    if (option === undefined || LINE_BREAK.test(option)) {
       return {
         ok: false,
-        message: `Each option of question "${label}" must be 1 to ${WEEKLY_REPORT_FIELD_OPTION_MAX_LENGTH} characters without control characters.`,
+        message: `Each option of question "${label}" must be one line of 1 to ${WEEKLY_REPORT_FIELD_OPTION_MAX_LENGTH} characters without control characters.`,
       }
     }
     if (options.includes(option)) {
