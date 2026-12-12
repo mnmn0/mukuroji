@@ -1167,14 +1167,15 @@ export async function authenticateWorkspacePrincipal(
     ssoSessionAuthenticationMethods !== undefined,
   )
 
-  const snapshot = await workspaceDependencies.enterpriseIdentity.read.getSnapshot(principal.directoryId)
+  // One state read serves both values; the state holds every SCIM record of the workspace.
+  const { snapshot, breakGlassActivation } =
+    await workspaceDependencies.enterpriseIdentity.read.getSnapshotWithActiveBreakGlassActivation(
+      principal.directoryId,
+      principal.userKey,
+      authenticationSessionId,
+    )
   const recoveryAccount = snapshot.breakGlassAccounts.find((account) =>
     account.linkedMemberKey === principal.userKey && account.status === 'active'
-  )
-  const breakGlassActivation = await workspaceDependencies.enterpriseIdentity.read.getActiveBreakGlassActivation(
-    principal.directoryId,
-    principal.userKey,
-    authenticationSessionId,
   )
   const principalKind = breakGlassActivation ? 'break-glass' : 'member'
   let verifiedAuthenticationMethods: string[] | undefined
