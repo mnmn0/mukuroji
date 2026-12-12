@@ -8238,13 +8238,17 @@ test.describe('authenticated task page', () => {
         json: { teamId: 'core-team', projectId: 'refero', name: '請求画面の移行 2', href: '/projects/refero/overview?teamId=core-team', workItemCount: 4 },
       })
     })
-    await page.goto('/projects/refero/precedent?teamId=core-team')
-    await expect(page.getByRole('heading', { level: 2, name: '請求画面のデザイン移行' })).toBeVisible()
+    await page.goto('/projects/refero/overview?teamId=core-team')
+    await expect(page.getByRole('heading', { level: 1 })).toBeVisible()
     // Move inside the app, so going back keeps the same document and the same screen.
-    await page.evaluate(() => {
-      window.history.pushState(null, '', '/projects/billing-redesign/precedent?teamId=core-team')
+    /** Opens a path inside the app without loading the page again. */
+    const openInApp = (path: string) => page.evaluate((target) => {
+      window.history.pushState(null, '', target)
       window.dispatchEvent(new PopStateEvent('popstate'))
-    })
+    }, path)
+    await openInApp('/projects/refero/precedent?teamId=core-team')
+    await expect(page.getByRole('heading', { level: 2, name: '請求画面のデザイン移行' })).toBeVisible()
+    await openInApp('/projects/billing-redesign/precedent?teamId=core-team')
     await expect(page).toHaveURL('/projects/billing-redesign/precedent?teamId=core-team')
     const form = page.getByRole('region', { name: '同じ手順で新規作成' })
     await form.getByRole('textbox', { name: '新しい Project の名前' }).fill('請求画面の移行 2')
@@ -8254,11 +8258,15 @@ test.describe('authenticated task page', () => {
     // The same screen now shows another past Project, so the finished copy does not open.
     await page.goBack()
     await expect(page).toHaveURL('/projects/refero/precedent?teamId=core-team')
-    // The directory is still read again after the copy, which is when it would have opened.
+    // The directory is still read again after the copy, which is when it would have opened. The
+    // overview page was loaded first, so opening it would not wait for its code: two frames after
+    // the reload are enough for it to have happened.
     const directoryReloaded = page.waitForResponse((response) => new URL(response.url()).pathname.endsWith('/teams/projects'))
     releaseCopy()
     await directoryReloaded
-    await page.waitForTimeout(300)
+    await page.evaluate(() => new Promise<void>((resolve) => {
+      requestAnimationFrame(() => requestAnimationFrame(() => resolve()))
+    }))
     await expect(page).toHaveURL('/projects/refero/precedent?teamId=core-team')
   })
 
