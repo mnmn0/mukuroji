@@ -127,6 +127,57 @@ describe('MemberTimeOffService', () => {
       connections: [{ source: 'outlook-calendar', status: 'not-connected' }, { source: 'google-calendar', status: 'not-connected' }],
     })
   })
+
+  test('drops a read that was in flight when the calendar was disconnected, and keeps a read after a reconnect', async () => {
+    const service = createService()
+    await service.replaceSource('workspace-1', 'member-1', 'google-calendar', { status: 'connected', entries: [allDay('a', '2026-08-03')], startedAt: '2026-07-31T23:59:00.000Z' })
+
+    await service.forgetSource('workspace-1', 'member-1', 'google-calendar')
+    await service.replaceSource('workspace-1', 'member-1', 'google-calendar', { status: 'connected', entries: [allDay('stale', '2026-08-03')], startedAt: '2026-07-31T23:59:30.000Z' })
+    expect((await service.getMine('workspace-1', 'member-1')).entries).toEqual([])
+
+    await service.replaceSource('workspace-1', 'member-1', 'google-calendar', { status: 'connected', entries: [allDay('new', '2026-08-04')], startedAt: '2026-08-01T00:00:30.000Z' })
+    expect((await service.getMine('workspace-1', 'member-1')).entries.map((entry) => entry.id)).toEqual(['new'])
+  })
+
+  test('writes nothing when a read finds a never-connected calendar', async () => {
+    const service = createService()
+
+    await service.forgetSource('workspace-1', 'member-1', 'google-calendar', { notConnectedSince: '2026-08-01T00:00:10.000Z' })
+
+    expect((await service.getMine('workspace-1', 'member-1')).revision).toBe(0)
+  })
+
+  test('keeps a calendar that a read started after the disconnect was seen has stored again', async () => {
+    const service = createService()
+    await service.replaceSource('workspace-1', 'member-1', 'google-calendar', { status: 'connected', entries: [allDay('new', '2026-08-04')], startedAt: '2026-08-01T00:00:30.000Z' })
+
+    await service.forgetSource('workspace-1', 'member-1', 'google-calendar', { notConnectedSince: '2026-08-01T00:00:10.000Z' })
+
+    expect((await service.getMine('workspace-1', 'member-1')).entries.map((entry) => entry.id)).toEqual(['new'])
+  })
+
+  test('keeps the fence of a disconnect fixed when it retries after a newer read stored the calendar', async () => {
+    let clock = Date.parse('2026-08-01T00:00:00.000Z')
+    const repository = new InMemoryMemberTimeOffRepository()
+    const service = new MemberTimeOffService(repository, { now: () => new Date(clock) })
+    await service.replaceSource('workspace-1', 'member-1', 'google-calendar', { status: 'connected', entries: [allDay('old', '2026-08-03')], startedAt: '2026-07-31T23:59:00.000Z' })
+    const save = repository.save.bind(repository)
+    let raced = false
+    spyOn(repository, 'save').mockImplementation(async (record, expectedRevision) => {
+      if (!raced) {
+        raced = true
+        // A read of the new connection, started after the disconnect, lands first; the clock moves on.
+        await service.replaceSource('workspace-1', 'member-1', 'google-calendar', { status: 'connected', entries: [allDay('new', '2026-08-04')], startedAt: '2026-08-01T00:00:01.000Z' })
+        clock += 5_000
+      }
+      return save(record, expectedRevision)
+    })
+
+    await service.forgetSource('workspace-1', 'member-1', 'google-calendar')
+
+    expect((await service.getMine('workspace-1', 'member-1')).entries.map((entry) => entry.id)).toEqual(['new'])
+  })
 })
 
 describe('DynamoDbMemberTimeOffRepository', () => {
@@ -148,6 +199,22 @@ describe('DynamoDbMemberTimeOffRepository', () => {
     expect(commands[1]?.input).toMatchObject({ ConditionExpression: 'revision = :expectedRevision', ExpressionAttributeValues: { ':expectedRevision': 1 } })
   })
 
+  test('keeps the place among never-read members apart from the member records', async () => {
+    const commands: Array<{ input: unknown }> = []
+    const documentClient = DynamoDBDocumentClient.from(new DynamoDBClient({ region: 'ap-northeast-1' }))
+    spyOn(documentClient, 'send').mockImplementation(async (command: { input: unknown }) => {
+      commands.push(command)
+      return commands.length === 2 ? { Item: { workspaceId: 'workspace-1', recordKey: 'TIME_OFF#UNREAD_CURSOR', memberId: 'member-3' } } : {}
+    })
+    const repository = new DynamoDbMemberTimeOffRepository('capacity', documentClient)
+
+    await repository.saveUnreadCursor('workspace-1', 'member-3')
+
+    expect(await repository.getUnreadCursor('workspace-1')).toBe('member-3')
+    expect(commands[0]?.input).toMatchObject({ Item: { workspaceId: 'workspace-1', recordKey: 'TIME_OFF#UNREAD_CURSOR', memberId: 'member-3' } })
+    expect(commands[1]?.input).toMatchObject({ Key: { workspaceId: 'workspace-1', recordKey: 'TIME_OFF#UNREAD_CURSOR' }, ConsistentRead: true })
+  })
+
   test('refuses a stored record with a malformed event instead of dropping it', async () => {
     const documentClient = DynamoDBDocumentClient.from(new DynamoDBClient({ region: 'ap-northeast-1' }))
     const send = spyOn(documentClient, 'send')
@@ -162,5 +229,70 @@ describe('DynamoDbMemberTimeOffRepository', () => {
     }))
     await expect(new DynamoDbMemberTimeOffRepository('capacity', documentClient).get('workspace-1', 'member-1'))
       .rejects.toMatchObject({ status: 500, code: 'CalendarTimeOffCorrupt' })
+  })
+
+  test('refuses stored fences that would silently drop every read', async () => {
+    const documentClient = DynamoDBDocumentClient.from(new DynamoDBClient({ region: 'ap-northeast-1' }))
+    const send = spyOn(documentClient, 'send')
+    const repository = new DynamoDbMemberTimeOffRepository('capacity', documentClient)
+    // Times are compared as strings, so only the form toISOString writes is accepted.
+    for (const fence of [
+      { forgottenAt: { 'google-calendar': 'zzz' } },
+      { forgottenAt: { 'google-calendar': '2026-08-01T00:00:00Z' } },
+      { forgottenGeneration: { 'google-calendar': -1 } },
+      { forgottenGeneration: { 'google-calendar': '3' } },
+      { connections: [{ source: 'google-calendar', status: 'connected', readStartedAt: 'later' }] },
+      { connections: [{ source: 'google-calendar', status: 'connected', generation: 1.5 }] },
+    ]) {
+      send.mockImplementation(async () => ({ Item: { revision: 1, entries: [], excludedIds: [], connections: [], ...fence } }))
+      await expect(repository.get('workspace-1', 'member-1')).rejects.toMatchObject({ status: 500, code: 'CalendarTimeOffCorrupt' })
+    }
+    send.mockImplementation(async () => ({
+      Item: { revision: 1, entries: [], excludedIds: [], connections: [], forgottenAt: { 'outlook-calendar': '2026-08-01T00:00:00.000Z' }, forgottenGeneration: { 'google-calendar': 3 } },
+    }))
+    expect(await repository.get('workspace-1', 'member-1')).toMatchObject({ forgottenAt: { 'outlook-calendar': '2026-08-01T00:00:00.000Z' }, forgottenGeneration: { 'google-calendar': 3 } })
+  })
+})
+
+describe('MemberTimeOffService.forgetGeneration', () => {
+  const entry = (id: string) => ({ id, source: 'google-calendar' as const, title: '休暇', detectedBy: 'keyword' as const, span: { kind: 'all-day' as const, fromDate: '2026-08-04', toDate: '2026-08-04' } })
+
+  test('drops the forgotten account\'s events and every later read of it, and keeps a newer account\'s', async () => {
+    const service = new MemberTimeOffService(new InMemoryMemberTimeOffRepository())
+    await service.replaceSource('workspace-1', 'member-1', 'google-calendar', { status: 'connected', entries: [entry('old')], startedAt: '2026-08-01T00:00:00.000Z', generation: 2 })
+
+    await service.forgetGeneration('workspace-1', 'member-1', 'google-calendar', 2)
+    expect((await service.getMine('workspace-1', 'member-1')).entries).toEqual([])
+    await service.replaceSource('workspace-1', 'member-1', 'google-calendar', { status: 'connected', entries: [entry('old')], startedAt: '2026-08-02T00:00:00.000Z', generation: 2 })
+    expect((await service.getMine('workspace-1', 'member-1')).entries).toEqual([])
+
+    await service.replaceSource('workspace-1', 'member-1', 'google-calendar', { status: 'connected', entries: [entry('new')], startedAt: '2026-08-01T00:00:00.000Z', generation: 4 })
+    // A fence for an older generation, arriving late, leaves the newer account alone.
+    await service.forgetGeneration('workspace-1', 'member-1', 'google-calendar', 3)
+    expect((await service.getMine('workspace-1', 'member-1')).entries.map((item) => item.id)).toEqual(['new'])
+  })
+
+  test('writes nothing for a member who never connected the calendar and has nothing stored for it', async () => {
+    const repository = new InMemoryMemberTimeOffRepository()
+    const service = new MemberTimeOffService(repository)
+
+    expect(await service.planForgetGeneration('workspace-1', 'member-1', 'google-calendar', 0)).toBeUndefined()
+    await service.forgetGeneration('workspace-1', 'member-1', 'google-calendar', 0)
+    expect(await repository.list('workspace-1')).toEqual([])
+
+    // A calendar stored without a generation is still dropped.
+    await service.replaceSource('workspace-1', 'member-1', 'google-calendar', { status: 'connected', entries: [entry('stored')], startedAt: '2026-08-01T00:00:00.000Z' })
+    await service.forgetGeneration('workspace-1', 'member-1', 'google-calendar', 0)
+    expect((await service.getMine('workspace-1', 'member-1')).entries).toEqual([])
+  })
+
+  test('keeps the account\'s generation and events through a failed read that knew no account', async () => {
+    const service = new MemberTimeOffService(new InMemoryMemberTimeOffRepository())
+    await service.replaceSource('workspace-1', 'member-1', 'google-calendar', { status: 'connected', entries: [entry('kept')], startedAt: '2026-08-01T00:00:00.000Z', generation: 3 })
+
+    await service.replaceSource('workspace-1', 'member-1', 'google-calendar', { status: 'failed', entries: [], startedAt: '2026-08-01T01:00:00.000Z' })
+    await service.replaceSource('workspace-1', 'member-1', 'google-calendar', { status: 'failed', entries: [], startedAt: '2026-08-01T02:00:00.000Z', generation: 3 })
+
+    expect((await service.getMine('workspace-1', 'member-1')).entries.map((item) => item.id)).toEqual(['kept'])
   })
 })

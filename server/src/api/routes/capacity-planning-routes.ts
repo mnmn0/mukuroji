@@ -9,8 +9,10 @@ import {
   type CapacityPlanningTeamPermission,
 } from '../../modules/capacity-planning/adapter-in/http/capacity-planning-router'
 import { CapacityPlanningError } from '../../modules/capacity-planning'
+import { loadServerConfig } from '../../infrastructure/config/server-config'
 import { requireAppDependencies, workspaceDependencies } from '../shared/app-dependencies'
 import { toCognitoDirectoryErrorResponse } from '../shared/enterprise-access'
+import { readGoogleCalendarMemberCondition } from '../shared/google-calendar-member-condition'
 import { readBearerAccessToken, readJson } from '../shared/http'
 import { readWorkspaceCalendarSettingsOf, readWorkspaceWorkloadCalendarPolicy } from '../shared/workspace-calendar'
 import {
@@ -37,6 +39,14 @@ const capacityPlanningDependencies = {
   },
   get calendarTimeOffRefresher() {
     return requireAppDependencies().capacityPlanning.calendarTimeOffRefresher
+  },
+  /**
+   * Gets the Google Calendar connection service of the current app dependencies.
+   *
+   * @returns The connection service.
+   */
+  get googleCalendarConnection() {
+    return requireAppDependencies().capacityPlanning.googleCalendarConnection
   },
 }
 
@@ -153,6 +163,8 @@ function toCapacityPlanningErrorResponse(c: Context, error: unknown) {
  */
 export function registerCapacityPlanningRoutes(routeApp: Hono): void {
   routeApp.route('/', createCapacityPlanningRouter({
+    // The Web origin that the connector OAuth callback hands off to serves Google's callback too.
+    readGoogleCalendarCallbackWebOrigin: () => loadServerConfig().connectorOAuthWebOrigin,
     readBearerAccessToken,
     authenticate: async (accessToken, context) =>
       await authenticateWorkspacePrincipal(accessToken, undefined, context),
@@ -235,6 +247,7 @@ export function registerCapacityPlanningRoutes(routeApp: Hono): void {
     getCapacityPlanning: () => capacityPlanningDependencies.capacityPlanningService,
     getMemberTimeOff: () => capacityPlanningDependencies.memberTimeOffService,
     getCalendarTimeOffRefresher: () => capacityPlanningDependencies.calendarTimeOffRefresher,
+    getGoogleCalendarConnection: () => capacityPlanningDependencies.googleCalendarConnection,
     readMemberEmail: async (principal) => {
       const member = await workspaceDependencies.workspaceAccess.getMember(principal.directoryId, principal.userKey)
       // A strongly consistent read, so a deactivation or an expiry during a calendar read is seen.
@@ -242,6 +255,8 @@ export function registerCapacityPlanningRoutes(routeApp: Hono): void {
         !(member.accessExpiresAt && Date.parse(member.accessExpiresAt) <= Date.now())
       return active ? member.email : undefined
     },
+    readActiveMemberCondition: async (principal, until) =>
+      await readGoogleCalendarMemberCondition(workspaceDependencies.workspaceAccess, principal.directoryId, principal.userKey, until),
     readJson,
     mapError: toCapacityPlanningErrorResponse,
   }))

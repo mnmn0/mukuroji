@@ -80,8 +80,13 @@ export type CalendarTimeOffConnection = {
   status: CalendarConnectionStatus
   /** Last successful read in ISO 8601, when any. */
   readAt?: string
-  /** Account the events are read from, such as the member's address. */
+  /** Account the events are read from, such as the member's address, or for Google Calendar the primary calendar's name, which the member can rename. */
   accountName?: string
+  /**
+   * True when the member can connect this calendar themselves now: a member-connected calendar
+   * whose OAuth client the deployment has registered for the Workspace.
+   */
+  connectable?: boolean
 }
 
 /** The member's own calendar connections and the time off read from them. */
@@ -133,4 +138,24 @@ export type AvailabilityOutlook = {
   days: AvailabilityOutlookDay[]
   /** The member's calendar connections, so the outlook can say what it is based on. */
   connections: CalendarTimeOffConnection[]
+}
+
+/**
+ * Web path the Google Calendar OAuth callback hands the `state` and `code` to, in the URL fragment,
+ * so the signed-in member who started the connection completes it.
+ */
+export const GOOGLE_CALENDAR_TIME_OFF_CALLBACK_APP_PATH = '/settings/calendar-time-off/google-callback'
+
+/** Response of `POST /api/me/calendar-time-off/google/authorization`. */
+export type GoogleCalendarTimeOffAuthorization = {
+  /** Google consent page to open; it returns to the callback with a single-use state. */
+  authorizationUrl: string
+}
+
+/** Body of `POST /api/me/calendar-time-off/google/connection`, which completes a connection. */
+export type CompleteGoogleCalendarTimeOffConnectionInput = {
+  /** The state Google returned, unchanged. */
+  state: string
+  /** The authorization code; absent when the member cancelled on Google's page. */
+  code?: string
 }

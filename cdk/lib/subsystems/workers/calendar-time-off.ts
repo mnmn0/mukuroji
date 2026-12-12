@@ -21,10 +21,37 @@ export function outlookCalendarSecretArn(scope: cdk.Stack): string {
   });
 }
 
+/** Name pattern of the operator-created Google Calendar OAuth client secret. */
+export const GOOGLE_CALENDAR_SECRET_RESOURCE_NAME = 'mukuroji/google-calendar-??????';
+
 /**
- * Defines the three-hourly job that reads members' Outlook calendars as time off (ADR 0135).
+ * Returns the ARN pattern of the operator-created Google Calendar OAuth client secret (ADR 0135).
  *
- * Until an operator creates the `mukuroji/outlook-calendar` secret the job reads nothing. It
+ * @param scope - Stack whose account and region the secret is in.
+ * @returns The secret ARN pattern.
+ */
+export function googleCalendarSecretArn(scope: cdk.Stack): string {
+  return scope.formatArn({
+    service: 'secretsmanager',
+    resource: 'secret',
+    resourceName: GOOGLE_CALENDAR_SECRET_RESOURCE_NAME,
+    arnFormat: cdk.ArnFormat.COLON_RESOURCE_NAME,
+  });
+}
+
+/** KMS encryption context that members' calendar refresh tokens are bound to. */
+export const CALENDAR_CREDENTIAL_KMS_CONDITIONS = {
+  StringEquals: {
+    'kms:EncryptionContext:mukuroji:purpose': 'calendar-credential',
+    'kms:EncryptionContext:mukuroji:service': 'capacity-planning',
+  },
+};
+
+/**
+ * Defines the three-hourly job that reads members' Outlook and Google calendars as time off (ADR 0135).
+ *
+ * Until an operator creates the `mukuroji/outlook-calendar` or `mukuroji/google-calendar` secret
+ * the job reads nothing. It decrypts members' Google refresh tokens but never encrypts one. It
  * reads the tenant state to stop for a closing Workspace, lists its members for their mail addresses, writes only the member time-off rows of
  * the capacity planning table, and reaches Microsoft over the Lambda's default internet access.
  *
@@ -33,7 +60,7 @@ export function outlookCalendarSecretArn(scope: cdk.Stack): string {
  * @returns Environment and grants the job adds to the scheduled-jobs Lambda.
  */
 export function defineCalendarTimeOffRefreshJob(scope: cdk.Stack, input: ScheduleWorkerInput): ScheduledJobGrant {
-  const { capacityPlanningTable, tenantAdministrationTable, workspaceAccessTable } = input.dataStores;
+  const { capacityPlanningTable, developerPlatformKey, tenantAdministrationTable, workspaceAccessTable } = input.dataStores;
 
   return {
     id: 'CalendarTimeOffRefresh',
@@ -43,6 +70,7 @@ export function defineCalendarTimeOffRefreshJob(scope: cdk.Stack, input: Schedul
     policy: { sharedWith: 'TriageSchedule' },
     environment: {
       CAPACITY_PLANNING_TABLE_NAME: capacityPlanningTable.tableName,
+      CALENDAR_CREDENTIAL_KMS_KEY_ID: developerPlatformKey.keyArn,
       TENANT_ADMINISTRATION_TABLE_NAME: tenantAdministrationTable.tableName,
       WORKSPACE_ACCESS_TABLE_NAME: workspaceAccessTable.tableName,
     },
@@ -63,7 +91,12 @@ export function defineCalendarTimeOffRefreshJob(scope: cdk.Stack, input: Schedul
       }));
       grantee.addToPrincipalPolicy(new iam.PolicyStatement({
         actions: ['secretsmanager:GetSecretValue'],
-        resources: [outlookCalendarSecretArn(scope)],
+        resources: [outlookCalendarSecretArn(scope), googleCalendarSecretArn(scope)],
+      }));
+      grantee.addToPrincipalPolicy(new iam.PolicyStatement({
+        actions: ['kms:Decrypt'],
+        resources: [developerPlatformKey.keyArn],
+        conditions: CALENDAR_CREDENTIAL_KMS_CONDITIONS,
       }));
     },
   };
