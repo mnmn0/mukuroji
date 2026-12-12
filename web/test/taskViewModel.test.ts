@@ -58,7 +58,7 @@ import {
 
 describe('task view constants and input normalization', () => {
   test('exposes the existing tabs, priorities, due-date filters, and sort orders', () => {
-    expect(taskTabs).toEqual(['table', 'board', 'gantt', 'calendar', 'file', 'permissions'])
+    expect(taskTabs).toEqual(['table', 'board', 'gantt', 'calendar'])
     expect(taskPriorities).toEqual(['high', 'medium', 'low'])
     expect(taskDueDateFilters).toEqual([
       'all',
