@@ -104,7 +104,6 @@ function fakePorts(existingIds: string[] = [], archivedIds: string[] = []) {
       placements.push(workItems.length)
       return workItems.length
     },
-    countWorkItems: async () => placements.reduce((total, count) => total + count, 0),
     afterCopy: async () => {},
   }
   return { ports, created, charters, placements }
@@ -321,6 +320,12 @@ describe('copyProjectPrecedent', () => {
     }
     await expect(copyProjectPrecedent(holiday, input)).rejects.toMatchObject({ code: 'PrecedentCopyConflict' })
     expect(created).toEqual([])
+  })
+
+  test('ends the copy ID with the number of Work Items the copy creates', () => {
+    const template = layOutPrecedentSteps(procedure.steps, () => DEFAULT_WORK_ITEM_SCHEDULE_CALENDAR_POLICY)
+    const { copyId } = createPrecedentCopyId(input, { template, calendarPolicy: DEFAULT_WORK_ITEM_SCHEDULE_CALENDAR_POLICY, tags: [] })
+    expect(copyId.endsWith('002')).toBe(true)
   })
 
   test('derives the same ID for the same request and source', () => {

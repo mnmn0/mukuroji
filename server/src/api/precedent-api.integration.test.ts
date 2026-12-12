@@ -661,8 +661,8 @@ test('fills the charter of a copy whose lifecycle moved before it finished, and 
   const charter = await (await request(`/api/teams/core-team/projects/${copyId}/charter`, 'GET')).json() as ProjectCharterState
   // Only the lifecycle moved, so the copy's fields fill the charter nobody saved.
   expect(charter.charter).toMatchObject({ precedentProjectId: projectId, description: 'Lessons first', plannedStartDate: '2027-01-04' })
-  // The Team then grew past every WBS limit, and a member added a task to the copy and archived
-  // a copied one; the finished copy is still returned for its key, with the Work Items it created.
+  // The Team then grew past every WBS limit, and a member moved the copied Work Items out and added
+  // a task; the finished copy is still returned for its key, with the Work Items it created.
   const teamIssues = getTestAppDependencies().workItems.teamIssues
   const readProjectIssues = teamIssues.getProjectIssues.bind(teamIssues)
   setTestAppDependencies({
@@ -677,22 +677,18 @@ test('fills the charter of a copy whose lifecycle moved before it finished, and 
         throw new ProjectDataError(413, 'WorkItemListLimitExceeded', 'Too many Work Items to read.')
       },
       /**
-       * Lists the copy's Work Items, under the IDs the copy gave them, and one more that a member
-       * added after the copy finished. A member archived the last copied one, so it is listed only
-       * when archived Work Items are asked for.
+       * Lists the copy's Project as if a member moved every copied Work Item to another Project
+       * and added a task of their own after the copy finished.
        *
        * @param directoryId - The Workspace whose Project is read.
        * @param readProjectId - The Project whose Work Items are listed.
        * @param readOptions - Options passed through to the fake.
-       * @returns The copy's Work Items and the added one.
+       * @returns Only the added task.
        */
       async getProjectIssues(directoryId, readProjectId, readOptions) {
         const listed = await readProjectIssues(directoryId, readProjectId, readOptions)
         const [first] = listed.issues
-        if (!first) return listed
-        const copied = Array.from({ length: workItemCount }, (_unused, index) => ({ ...first, id: `${readProjectId}_wbs_${index}` }))
-          .slice(0, readOptions?.includeArchived ? workItemCount : workItemCount - 1)
-        return { ...listed, issues: [...copied, { ...first, id: 'added-by-member' }] }
+        return first ? { ...listed, issues: [{ ...first, id: 'added-by-member' }] } : listed
       },
     },
   })

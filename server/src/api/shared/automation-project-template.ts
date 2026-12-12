@@ -249,7 +249,7 @@ export async function createProjectTemplateWorkItems(
   const authorizationConditionChecks = await createProjectTemplateWorkItemAuthorizationConditionChecks(principal)
   const createdIds: string[] = []
   for (const workItem of workItems) {
-    const idempotencyResourceId = `${createProjectTemplateWorkItemIdPrefix(application.id)}${workItem.index}`
+    const idempotencyResourceId = `${application.id}_wbs_${workItem.index}`
     const existing = await readTemplateWorkItem(directoryId, teamId, idempotencyResourceId)
     if (existing) {
       createdIds.push(existing.id)
@@ -350,17 +350,6 @@ export async function createProjectTemplateWorkItems(
     )
   }
   return createdIds
-}
-
-/**
- * Returns the start of the IDs of the Work Items an application creates, which end with their
- * expansion index.
- *
- * @param applicationId - Template application, or precedent copy, that creates them.
- * @returns The ID prefix.
- */
-export function createProjectTemplateWorkItemIdPrefix(applicationId: string): string {
-  return `${applicationId}_wbs_`
 }
 
 /**

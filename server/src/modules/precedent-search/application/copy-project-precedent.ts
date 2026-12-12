@@ -169,11 +169,6 @@ export type PrecedentCopyPorts<Planned> = {
   saveCharter: (projectId: string, expectedRevision: number, charter: PrecedentCopyCharter) => Promise<void>
   /** Creates the planned Work Items, resuming the ones an earlier attempt created. */
   createWorkItems: (projectId: string, workItems: readonly Planned[]) => Promise<number>
-  /**
-   * Counts the Work Items the copy created in the new Project, without reading the Team's WBS;
-   * tasks members added since do not count, and ones archived since still do.
-   */
-  countWorkItems: (projectId: string) => Promise<number>
   /** Refreshes derived views of the new Project; failures do not fail the copy. */
   afterCopy: (projectId: string) => Promise<void>
 }
@@ -356,7 +351,8 @@ async function findFinishedCopy<Planned>(
   const [project] = earlier
   if (earlier.length !== 1 || !project || project.archived || !project.id.startsWith(requestPrefix)) return undefined
   if ((await ports.readCharter(project.id)).precedentProjectId !== input.projectId) return undefined
-  return { project, workItemCount: await ports.countWorkItems(project.id) }
+  const workItemCount = readPrecedentCopyWorkItemCount(project.id, requestPrefix)
+  return workItemCount === undefined ? undefined : { project, workItemCount }
 }
 
 /**
@@ -402,7 +398,28 @@ export function createPrecedentCopyId(
     source.purpose ?? null,
     source.tags,
   ])
-  return { keyPrefix, requestPrefix, copyId: `${requestPrefix}${fingerprint}` }
+  // The copy's Work Item count ends the ID, so a finished copy answers with what it created
+  // however its Work Items were moved, archived, or added to since.
+  const workItemCount = String(countTemplateWorkItems(source.template)).padStart(PRECEDENT_COPY_COUNT_DIGITS, '0')
+  return { keyPrefix, requestPrefix, copyId: `${requestPrefix}${fingerprint}${workItemCount}` }
+}
+
+/** Digits of the Work Item count at the end of a copy ID; a copy creates at most 200. */
+const PRECEDENT_COPY_COUNT_DIGITS = 3
+
+/** Hex characters of each digest in a copy ID. */
+const PRECEDENT_COPY_DIGEST_LENGTH = 16
+
+/**
+ * Reads the Work Item count a copy ID ends with.
+ *
+ * @param copyId - ID of a copy of this request.
+ * @param requestPrefix - Prefix of the copies of this request with this key.
+ * @returns How many Work Items the copy created, or undefined for an ID of another shape.
+ */
+function readPrecedentCopyWorkItemCount(copyId: string, requestPrefix: string): number | undefined {
+  const digits = copyId.slice(requestPrefix.length + PRECEDENT_COPY_DIGEST_LENGTH)
+  return /^\d{3}$/.test(digits) ? Number(digits) : undefined
 }
 
 /**
@@ -431,7 +448,7 @@ export function createPrecedentCopyKey(input: PrecedentCopyInput): { keyPrefix: 
  * @returns The first 16 hex characters of its SHA-256.
  */
 function digestPrecedentCopyValue(value: unknown): string {
-  return createHash('sha256').update(JSON.stringify(value)).digest('hex').slice(0, 16)
+  return createHash('sha256').update(JSON.stringify(value)).digest('hex').slice(0, PRECEDENT_COPY_DIGEST_LENGTH)
 }
 
 /**

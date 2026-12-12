@@ -19,7 +19,6 @@ import {
   searchPrecedents,
 } from '../../modules/precedent-search'
 import {
-  createProjectTemplateWorkItemIdPrefix,
   createProjectTemplateWorkItems,
   expandProjectTemplateWorkItems,
   findProjectTemplateProject,
@@ -29,7 +28,7 @@ import {
 import { readWorkspaceWorkItemCalendarPolicy } from '../shared/workspace-calendar'
 import { toWorkItemConfigurationErrorResponse } from '../shared/collaboration-access'
 import { mapAutomationErrorStatus } from '../shared/automation-access'
-import { workItemDependencies, workspaceDependencies } from '../shared/app-dependencies'
+import { workspaceDependencies } from '../shared/app-dependencies'
 import { readBearerAccessToken, readJson, toAuthErrorResponse } from '../shared/http'
 import {
   createApiMutationContext,
@@ -269,12 +268,6 @@ async function copyProjectPrecedentAsCaller(
         true,
       )).length
     },
-    // The new Project's own Work Items, without the Team's WBS a finished copy no longer needs.
-    // The copy's Work Item IDs carry the Project ID, so tasks added since are left out, and
-    // archived ones count, since archiving one after the copy does not change what it created.
-    countWorkItems: async (newProjectId) =>
-      (await workItemDependencies.teamIssues.getProjectIssues(workspaceId, newProjectId, { includeArchived: true })).issues
-        .filter((issue) => issue.id.startsWith(createProjectTemplateWorkItemIdPrefix(newProjectId))).length,
     afterCopy: (newProjectId) => projectProjectSearchDocumentBestEffort(workspaceId, teamId, newProjectId, 'precedent copy'),
   }, { workspaceId, teamId, projectId, callerKey: principal.userKey, idempotencyKey, request })
   return {
