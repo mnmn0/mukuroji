@@ -522,6 +522,26 @@ describe('GoogleCalendarConnectionService', () => {
     expect(fixture.calls.filter((call) => call.startsWith('revoke:'))).toEqual(['revoke:refresh-1'])
   })
 
+  test('revokes the removed token when the disconnect\'s answer was lost and another disconnect followed it', async () => {
+    const fixture = createFixture()
+    await fixture.service.complete('workspace-1', 'member-1', { state: await begin(fixture.service), code: 'code-1' }, Date.now() + 1_000)
+    const save = fixture.repository.save.bind(fixture.repository)
+    let lost = false
+    spyOn(fixture.repository, 'save').mockImplementation(async (record: GoogleCalendarCredentialRecord, expectedRevision: number, options?: GoogleCalendarCredentialSaveOptions) => {
+      await save(record, expectedRevision, options)
+      if (lost || !record.disconnected) return
+      lost = true
+      // The first disconnect is saved but its answer is lost; another tab disconnects again first.
+      await fixture.service.disconnect('workspace-1', 'member-1', Date.now() + 1_000)
+      throw new Error('timeout')
+    })
+
+    await fixture.service.disconnect('workspace-1', 'member-1', Date.now() + 1_000)
+
+    expect((await fixture.repository.get('workspace-1', 'member-1')).credential).toBeUndefined()
+    expect(fixture.calls.filter((call) => call.startsWith('revoke:'))).toEqual(['revoke:refresh-1'])
+  })
+
   test('fails a disconnect whose answer was lost when the record does not show it was saved', async () => {
     const fixture = createFixture()
     await fixture.service.complete('workspace-1', 'member-1', { state: await begin(fixture.service), code: 'code-1' }, Date.now() + 1_000)

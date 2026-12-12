@@ -560,7 +560,9 @@ export class GoogleCalendarConnectionService {
         break
       } catch (error) {
         // A write whose answer was lost may have been saved: the record then shows this disconnect,
-        // and the token it removed is still revoked, which a retried disconnect could no longer do.
+        // or a later one, and nothing connected or started since. Either way the account this write
+        // read is no longer stored, and its token is still revoked, which no retried or later
+        // disconnect could do: they read the emptied record.
         if (await this.showsDisconnect(workspaceId, memberId, revision)) {
           removedCredential = record.credential
           break
@@ -573,18 +575,19 @@ export class GoogleCalendarConnectionService {
   }
 
   /**
-   * Reports whether the member's record now shows a disconnect saved at the given revision, as after
-   * a disconnect whose answer was lost; a record that cannot be read shows none.
+   * Reports whether the member's record now shows a disconnect saved at or after the given revision,
+   * with nothing connected or started since, as after a disconnect whose answer was lost, even when
+   * another disconnect followed it; a record that cannot be read shows none.
    *
    * @param workspaceId - Workspace identifier.
    * @param memberId - Member identifier.
    * @param revision - Revision the disconnect wrote.
-   * @returns True when the record is at that revision and holds only the disconnect mark.
+   * @returns True when the record is at that revision or later and holds only the disconnect mark.
    */
   private async showsDisconnect(workspaceId: string, memberId: string, revision: number): Promise<boolean> {
     try {
       const current = await this.ports.repository.get(workspaceId, memberId)
-      return current.revision === revision && isOnlyDisconnected(current)
+      return current.revision >= revision && isOnlyDisconnected(current)
     } catch {
       return false
     }
