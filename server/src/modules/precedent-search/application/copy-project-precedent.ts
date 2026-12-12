@@ -2,8 +2,10 @@ import { createHash } from 'node:crypto'
 import type {
   AutomationProjectTemplateWorkItem,
   CreateProjectFromPrecedentRequest,
+  ProjectCharter,
   ProjectPrecedentResponse,
   ProjectPrecedentStep,
+  UpdateProjectCharterInput,
   WorkItemScheduleCalendarPolicy,
 } from '@mukuroji/contracts'
 import { calculateWorkItemScheduleDurationDays } from '../../work-items'
@@ -70,6 +72,38 @@ export type PrecedentCopyCharter = {
   tags: string[]
 }
 
+/**
+ * Builds the charter update that finishes a copy: everything the stored charter already has
+ * stays, and the copy's fields fill only what it leaves unset. A charter nobody edited is empty,
+ * so it takes every field of the copy.
+ *
+ * @param stored - Charter stored now.
+ * @param copy - Fields the copy sets.
+ * @returns The charter of the update.
+ */
+export function mergePrecedentCopyCharter(
+  stored: ProjectCharter,
+  copy: PrecedentCopyCharter,
+): UpdateProjectCharterInput['charter'] {
+  const description = stored.description ?? copy.description
+  const purpose = stored.purpose ?? copy.purpose
+  // The planned dates go together, so a member's dates are kept as a pair.
+  const dates = stored.plannedStartDate !== undefined || stored.plannedEndDate !== undefined
+    ? { plannedStartDate: stored.plannedStartDate, plannedEndDate: stored.plannedEndDate }
+    : { plannedStartDate: copy.plannedStartDate, plannedEndDate: copy.plannedEndDate }
+  return {
+    ...(stored.code === undefined ? {} : { code: stored.code }),
+    ...(description === undefined ? {} : { description }),
+    ...(purpose === undefined ? {} : { purpose }),
+    ...(stored.owner === undefined ? {} : { ownerUserId: stored.owner.userId }),
+    ...(stored.sponsor === undefined ? {} : { sponsorUserId: stored.sponsor.userId }),
+    ...(dates.plannedStartDate === undefined ? {} : { plannedStartDate: dates.plannedStartDate }),
+    ...(dates.plannedEndDate === undefined ? {} : { plannedEndDate: dates.plannedEndDate }),
+    tags: stored.tags.length > 0 ? [...stored.tags] : [...copy.tags],
+    repositoryUrls: [...stored.repositoryUrls],
+  }
+}
+
 /** Work Items laid out for the new Project, as the Work Item writer understands them. */
 export type PrecedentCopyPlan<Planned> = {
   /** Work Items in the writer's own shape. */
@@ -77,6 +111,14 @@ export type PrecedentCopyPlan<Planned> = {
   /** Last scheduled day, when any. */
   endDate?: string
 }
+
+/**
+ * How whole a read of the past Project's Work Items was.
+ *
+ * `beyondNewCopyLimit` means the Team's WBS could be read only with room for the Work Items a
+ * copy adds, which lets an unfinished copy resume but does not start a new one.
+ */
+export type PrecedentWorkItemsCompleteness = 'complete' | 'beyondNewCopyLimit' | 'incomplete'
 
 /**
  * Reads and writes the precedent copy needs. Each one runs as the caller, so the adapters keep
@@ -92,7 +134,7 @@ export type PrecedentCopyPorts<Planned> = {
    * Tells whether the past Project's Work Items and their hierarchy were read whole, so every
    * step keeps all of its children. Links and other records left out do not count.
    */
-  readWorkItemsComplete: () => Promise<boolean>
+  readWorkItemsCompleteness: () => Promise<PrecedentWorkItemsCompleteness>
   /** Reads the working calendar of the Team, which the new Project's Work Items are laid out with. */
   readCalendarPolicy: () => Promise<WorkItemScheduleCalendarPolicy>
   /**
@@ -114,7 +156,10 @@ export type PrecedentCopyPorts<Planned> = {
   createProposedProject: (projectId: string, name: string) => Promise<PrecedentCopyProject>
   /** Reads the charter revision and the precedent it names, if any. */
   readCharter: (projectId: string) => Promise<{ revision: number, precedentProjectId?: string }>
-  /** Saves the charter with the precedent link. */
+  /**
+   * Saves the precedent link and the copy's charter fields into the charter, filling only what
+   * the stored charter leaves unset, so what a member saved while the copy was unfinished stays.
+   */
   saveCharter: (projectId: string, expectedRevision: number, charter: PrecedentCopyCharter) => Promise<void>
   /** Creates the planned Work Items, resuming the ones an earlier attempt created. */
   createWorkItems: (projectId: string, workItems: readonly Planned[]) => Promise<number>
@@ -177,12 +222,13 @@ export async function copyProjectPrecedent<Planned>(
   const { request } = input
   // The procedure read authorizes the past Project, so the Work Items are checked after it.
   const procedure = await ports.readProcedure()
-  if (!(await ports.readWorkItemsComplete())) {
-    throw new PrecedentCopyError(
-      'PrecedentProcedureIncomplete',
-      'The past Project has more Work Items than a copy can read. Its steps cannot be copied.',
-    )
-  }
+  const completeness = await ports.readWorkItemsCompleteness()
+  /** Refuses a copy that cannot read the past Project's steps whole. */
+  const refuseIncomplete = () => new PrecedentCopyError(
+    'PrecedentProcedureIncomplete',
+    'The past Project has more Work Items than a copy can read. Its steps cannot be copied.',
+  )
+  if (completeness === 'incomplete') throw refuseIncomplete()
   const known = new Set(procedure.steps.map((step) => step.workItemId))
   if (request.stepWorkItemIds.some((id) => !known.has(id))) {
     throw new PrecedentCopyError('InvalidPrecedentCopy', 'Every chosen step must be a step of the past Project.')
@@ -216,7 +262,11 @@ export async function copyProjectPrecedent<Planned>(
   }
   // A copy that already created its Project resumes as it is; only a new copy checks first that
   // every Work Item can be created, so nothing is written for a plan that cannot finish.
-  if (earlier.length === 0) await ports.preflightWorkItems(plan.workItems)
+  if (earlier.length === 0) {
+    // The room past the usual WBS limit is only for the Work Items an unfinished copy added.
+    if (completeness === 'beyondNewCopyLimit') throw refuseIncomplete()
+    await ports.preflightWorkItems(plan.workItems)
+  }
   const project = await ports.createProposedProject(copyId, request.name)
   // The charter naming the precedent is written last, so it records that the copy finished: a
   // resend of a finished copy returns it without placing the Work Items again, which would undo

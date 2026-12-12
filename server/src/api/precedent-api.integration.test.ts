@@ -6,6 +6,7 @@ import type {
   ProjectCharterState,
   ProjectPrecedentResponse,
 } from '@mukuroji/contracts'
+import { WORK_ITEM_HIERARCHY_MAX_ITEMS } from '@mukuroji/contracts'
 import { afterEach, expect, test } from 'bun:test'
 import { CognitoServiceError } from '../modules/authentication'
 import { InMemoryEnterpriseIdentityClient } from '../modules/enterprise-identity/enterprise-identity'
@@ -345,6 +346,75 @@ test('refuses a precedent copy whose Work Item hierarchy cannot be read whole, b
   expect(response.status).toBe(409)
   expect(await response.json()).toMatchObject({ code: 'PrecedentProcedureIncomplete' })
   expect(createdProjects).toEqual([])
+})
+
+test('resumes a precedent copy whose own Work Items took the Team past the WBS limit, but starts no new copy there', async () => {
+  const directoryProjects: { id: string, name: string, tone: 'blue' }[] = [{ id: 'refero', name: 'Refero', tone: 'blue' }]
+  let failCreates = true
+  configureFakeProjectClients(true, {
+    role: 'manager',
+    workspaceRole: 'admin',
+    teamProjects: directoryProjects,
+    projectCreateHook: (input) => {
+      if (typeof input.idempotencyResourceId === 'string') {
+        directoryProjects.push({ id: input.idempotencyResourceId, name: String(input.name), tone: 'blue' })
+      }
+    },
+    detailReadHook: async (issueId) => {
+      if (issueId.includes('_wbs_')) throw { status: 404, code: 'TeamIssueNotFound', message: 'Issue was not found.' }
+    },
+    issueCreateHook: () => {
+      if (failCreates) throw new ProjectDataError(503, 'WorkItemWriteUnavailable', 'Work Items cannot be written now.')
+    },
+  })
+  const { projectId } = await readFakeProject()
+  const procedure = await (await request(`/api/teams/core-team/projects/${projectId}/precedent`, 'GET')).json() as ProjectPrecedentResponse
+  const body = { name: 'Billing again', startDate: '2027-01-04', stepWorkItemIds: procedure.steps.map((step) => step.workItemId) }
+  const path = `/api/teams/core-team/projects/${projectId}/precedent/copies`
+  // The first attempt creates the Project and stops before its Work Items.
+  expect((await request(path, 'POST', body, 'copy-grown')).status).toBeGreaterThanOrEqual(500)
+  expect(directoryProjects).toHaveLength(2)
+  // A member edits the unfinished copy's charter before it is sent again.
+  const charterPath = `/api/teams/core-team/projects/${directoryProjects[1]?.id ?? ''}/charter`
+  const edited = await request(charterPath, 'PUT', {
+    expectedRevision: 0,
+    charter: { description: 'Edited by a member', tags: [], repositoryUrls: [] },
+  })
+  expect(edited.status).toBe(200)
+  // The Team is now one Work Item past the usual WBS limit.
+  const teamIssues = getTestAppDependencies().workItems.teamIssues
+  const readEntries = teamIssues.getTeamHierarchyEntries?.bind(teamIssues)
+  if (!readEntries) throw new Error('The fake has no hierarchy read.')
+  setTestAppDependencies({
+    teamIssues: {
+      ...teamIssues,
+      async getTeamHierarchyEntries(directoryId, teamId, limit) {
+        const entries = await readEntries(directoryId, teamId, limit)
+        const [template] = entries
+        if (!template) return entries
+        const padding = Array.from({ length: WORK_ITEM_HIERARCHY_MAX_ITEMS + 1 - entries.length }, (_unused, index) => ({
+          issue: { ...template.issue, id: `other-${index}`, assignedProjectId: 'other' },
+          hierarchyRank: `z${String(index).padStart(5, '0')}`,
+        }))
+        return [...entries, ...padding].slice(0, limit + 1)
+      },
+    },
+  })
+  failCreates = false
+  const resumed = await request(path, 'POST', body, 'copy-grown')
+  expect(resumed.status).toBe(201)
+  expect((await resumed.json() as CreateProjectFromPrecedentResponse).workItemCount).toBeGreaterThan(0)
+  const charter = await (await request(charterPath, 'GET')).json() as ProjectCharterState
+  expect(charter.charter).toMatchObject({
+    precedentProjectId: projectId,
+    description: 'Edited by a member',
+    plannedStartDate: '2027-01-04',
+  })
+  // A new copy in a Team this large is refused before anything is written.
+  const fresh = await request(path, 'POST', body, 'copy-new-in-large-team')
+  expect(fresh.status).toBe(409)
+  expect(await fresh.json()).toMatchObject({ code: 'PrecedentProcedureIncomplete' })
+  expect(directoryProjects).toHaveLength(2)
 })
 
 test('refuses a precedent copy from a member who cannot create Projects, or with an unknown step', async () => {

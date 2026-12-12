@@ -31,6 +31,15 @@ export type PrecedentProcedureWorkItem = ProcedureWorkItemSource & {
 }
 
 /** A part of the Project's records, and whether some of it was left out. */
+/** The Project's Work Items as one read of them gave them. */
+export type PrecedentWorkItemsRead = PartialRead<readonly PrecedentProcedureWorkItem[]> & {
+  /**
+   * Whether the Team's WBS could be read only with the extra Work Items the reader was allowed
+   * past the usual hierarchy limit.
+   */
+  beyondHierarchyLimit?: boolean
+}
+
 export type PartialRead<T> = {
   /** What was read. */
   value: T
@@ -87,7 +96,7 @@ export interface ProjectPrecedentReader {
    *
    * @returns Work Items, incomplete when the WBS or the Work Items were over the read limit.
    */
-  readWorkItems(): Promise<PartialRead<readonly PrecedentProcedureWorkItem[]>>
+  readWorkItems(): Promise<PrecedentWorkItemsRead>
   /**
    * Reads the current links of the given Work Items.
    *

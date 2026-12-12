@@ -11,6 +11,8 @@ import { CognitoServiceError } from '../../modules/authentication'
 import { AutomationError } from '../../modules/automation'
 import {
   copyProjectPrecedent,
+  mergePrecedentCopyCharter,
+  PRECEDENT_COPY_MAX_WORK_ITEMS,
   PrecedentCopyError,
   readProjectPrecedent,
   searchPrecedents,
@@ -154,7 +156,11 @@ async function copyProjectPrecedentAsCaller(
   // the member is after that write.
   let writer = principal
   // The procedure and the past calendars come from one read of the past Work Items.
-  const reader = createProjectPrecedentReader(principal, teamId, projectId)
+  // A copy adds at most its own Work Items to the Team, so the past Project's WBS stays readable
+  // for a resume even when the copy took the Team past the usual hierarchy limit.
+  const reader = createProjectPrecedentReader(principal, teamId, projectId, {
+    hierarchyAllowance: PRECEDENT_COPY_MAX_WORK_ITEMS,
+  })
   let pastWorkItems: ReturnType<typeof reader.readWorkItems> | undefined
   const sharedReader: typeof reader = {
     ...reader,
@@ -163,9 +169,10 @@ async function copyProjectPrecedentAsCaller(
   const { project, workItemCount } = await copyProjectPrecedent<ExpandedProjectTemplateWorkItem>({
     // The procedure is not sent as a body, so it keeps every placed Work Item.
     readProcedure: () => readProjectPrecedent(sharedReader, { teamId, projectId }, { fitResponse: false }),
-    readWorkItemsComplete: async () => {
+    readWorkItemsCompleteness: async () => {
       const workItems = await sharedReader.readWorkItems()
-      return !workItems.incomplete && workItems.value.length <= PROJECT_PRECEDENT_MAX_WORK_ITEMS
+      if (workItems.incomplete || workItems.value.length > PROJECT_PRECEDENT_MAX_WORK_ITEMS) return 'incomplete'
+      return workItems.beyondHierarchyLimit ? 'beyondNewCopyLimit' : 'complete'
     },
     readCalendarPolicy: () => readWorkspaceWorkItemCalendarPolicy(workspaceId, { teamId }),
     readSourceCalendarPolicies: async () => {
@@ -221,9 +228,11 @@ async function copyProjectPrecedentAsCaller(
       }
     },
     saveCharter: async (newProjectId, expectedRevision, charter) => {
+      // The write is guarded by the revision the copy read, so a charter changed since fails it.
+      const stored = await workspaceDependencies.projectDirectory.getProjectCharter(workspaceId, teamId, newProjectId)
       await saveProjectCharterFromPrecedent(c, writer, teamId, newProjectId, {
         expectedRevision,
-        charter: { ...charter, repositoryUrls: [] },
+        charter: mergePrecedentCopyCharter(stored.charter, charter),
       }, projectId)
     },
     // The Project ID is the copy's ID, so the Work Item IDs derive from the key and the input too.

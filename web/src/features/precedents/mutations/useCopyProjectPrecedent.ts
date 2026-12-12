@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from 'react'
 import { createMutationRequestContext, type MutationRequestContext } from '../../../shared/api/mutationHeaders'
 import { createProjectFromPrecedent, ProjectPrecedentApiError } from '../api/projectPrecedent'
 import { readPrecedentCopyRefusal, type PrecedentCopyRefusal } from '../model/precedentCopyRefusal'
+import { runPrecedentCopy } from './runPrecedentCopy'
 
 /** Inputs of the precedent copy controller. */
 export type UseCopyProjectPrecedentOptions = {
@@ -76,26 +77,28 @@ export function useCopyProjectPrecedent({
     setRefusal(undefined)
     /** Tells whether the member is still on this screen for the past Project the copy was sent for. */
     const isCurrent = () => mounted.current
-    try {
-      const created = await createProjectFromPrecedent(accessToken, teamId, projectId, request, context)
-      await onProjectCreated()
-      // Only a member still on this screen, for the same past Project, is taken to the new Project.
-      if (!isCurrent()) return
-      await onOpen(created)
-      // Cleared only once the Project is open, so a retry after a failed reload replays the same copy.
+    const outcome = await runPrecedentCopy({
+      send: () => createProjectFromPrecedent(accessToken, teamId, projectId, request, context),
+      onProjectCreated,
+      onOpen,
+      isCurrent,
+    })
+    if (outcome.kind === 'failed') onError(outcome.error)
+    // A screen that was left keeps no state of the copy.
+    if (!isCurrent()) return
+    setIsCopying(false)
+    // Cleared only once the Project is open, so a retry after a failed reload replays the same copy.
+    if (outcome.kind === 'opened') {
       setPending(undefined)
-    } catch (error) {
-      onError(error)
-      // A screen showing another past Project keeps its own state.
-      if (!isCurrent()) return
-      // Only this conflict means the key can no longer finish its copy, so the next submission
-      // starts a new one; any other failure keeps the key so a retry resumes the same Project.
-      if (error instanceof ProjectPrecedentApiError && error.code === 'PrecedentCopyConflict') setPending(undefined)
-      setHasError(true)
-      setRefusal(error instanceof ProjectPrecedentApiError ? readPrecedentCopyRefusal(error.code) : undefined)
-    } finally {
-      if (isCurrent()) setIsCopying(false)
+      return
     }
+    if (outcome.kind !== 'failed') return
+    const { error } = outcome
+    // Only this conflict means the key can no longer finish its copy, so the next submission
+    // starts a new one; any other failure keeps the key so a retry resumes the same Project.
+    if (error instanceof ProjectPrecedentApiError && error.code === 'PrecedentCopyConflict') setPending(undefined)
+    setHasError(true)
+    setRefusal(error instanceof ProjectPrecedentApiError ? readPrecedentCopyRefusal(error.code) : undefined)
   }
 
   return { isCopying, hasError, ...(refusal ? { refusal } : {}), copy }

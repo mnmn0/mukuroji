@@ -8259,11 +8259,12 @@ test.describe('authenticated task page', () => {
     await page.goBack()
     await expect(page).toHaveURL('/projects/refero/precedent?teamId=core-team')
     // The directory is still read again after the copy, which is when it would have opened. The
-    // overview page was loaded first, so opening it would not wait for its code: two frames after
-    // the reload are enough for it to have happened.
+    // overview page was loaded first, so opening it would not wait for its code. That the copy
+    // does not open once the reload finished is checked by the runPrecedentCopy unit test; here
+    // the URL is checked after the reload's body arrived.
     const directoryReloaded = page.waitForResponse((response) => new URL(response.url()).pathname.endsWith('/teams/projects'))
     releaseCopy()
-    await directoryReloaded
+    await (await directoryReloaded).finished()
     await page.evaluate(() => new Promise<void>((resolve) => {
       requestAnimationFrame(() => requestAnimationFrame(() => resolve()))
     }))

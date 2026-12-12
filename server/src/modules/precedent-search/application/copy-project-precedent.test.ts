@@ -11,6 +11,7 @@ import {
   copyProjectPrecedent,
   createPrecedentCopyId,
   layOutPrecedentSteps,
+  mergePrecedentCopyCharter,
   PrecedentCopyError,
   type PrecedentCopyCharter,
   type PrecedentCopyInput,
@@ -81,7 +82,7 @@ function fakePorts(existingIds: string[] = [], archivedIds: string[] = []) {
   const placements: number[] = []
   const ports: PrecedentCopyPorts<AutomationProjectTemplateWorkItem> = {
     readProcedure: async () => procedure,
-    readWorkItemsComplete: async () => true,
+    readWorkItemsCompleteness: async () => 'complete',
     readCalendarPolicy: async () => DEFAULT_WORK_ITEM_SCHEDULE_CALENDAR_POLICY,
     readSourceCalendarPolicies: async () => ({ byWorkItemId: new Map(), project: DEFAULT_WORK_ITEM_SCHEDULE_CALENDAR_POLICY }),
     planWorkItems: (template) => ({ workItems: template, endDate: '2027-01-06' }),
@@ -195,9 +196,29 @@ describe('copyProjectPrecedent', () => {
     expect(result.workItemCount).toBe(1)
   })
 
+  test('resumes a copy whose own Work Items took the Team past the usual WBS limit, but starts no new one there', async () => {
+    const { ports, created, charters } = fakePorts()
+    const saveCharter = ports.saveCharter
+    ports.saveCharter = async () => {
+      throw new Error('Charter write failed.')
+    }
+    await expect(copyProjectPrecedent(ports, input)).rejects.toThrow('Charter write failed.')
+    // The copy's Work Items now make the Team larger than the usual limit.
+    ports.readWorkItemsCompleteness = async () => 'beyondNewCopyLimit'
+    ports.saveCharter = saveCharter
+    const resumed = await copyProjectPrecedent(ports, input)
+    expect(resumed.project.id).toBe(created[0] ?? '')
+    expect(charters).toHaveLength(1)
+    const fresh = fakePorts()
+    fresh.ports.readWorkItemsCompleteness = async () => 'beyondNewCopyLimit'
+    const error = await copyProjectPrecedent(fresh.ports, input).catch((caught: unknown) => caught)
+    expect(error).toMatchObject({ code: 'PrecedentProcedureIncomplete' })
+    expect(fresh.created).toEqual([])
+  })
+
   test('refuses a past Project whose Work Items or hierarchy could not be read whole', async () => {
     const { ports, created, placements } = fakePorts()
-    ports.readWorkItemsComplete = async () => false
+    ports.readWorkItemsCompleteness = async () => 'incomplete'
     const error = await copyProjectPrecedent(ports, input).catch((caught: unknown) => caught)
     expect(error).toMatchObject({ code: 'PrecedentProcedureIncomplete' })
     expect(created).toEqual([])
@@ -303,5 +324,40 @@ describe('layOutPrecedentSteps', () => {
     // Friday to Monday: four working days on a seven-day calendar, two on Monday to Friday.
     expect(layOutPrecedentSteps(steps, () => everyDay)[0]?.durationWorkingDays).toBe(4)
     expect(layOutPrecedentSteps(steps, () => DEFAULT_WORK_ITEM_SCHEDULE_CALENDAR_POLICY)[0]?.durationWorkingDays).toBe(2)
+  })
+})
+
+describe('mergePrecedentCopyCharter', () => {
+  const copy = {
+    description: 'Lessons first',
+    purpose: 'Move billing',
+    plannedStartDate: '2027-01-04',
+    plannedEndDate: '2027-01-06',
+    tags: ['billing'],
+  }
+
+  test('fills an untouched charter with every field of the copy', () => {
+    expect(mergePrecedentCopyCharter({ tags: [], repositoryUrls: [] }, copy)).toEqual({ ...copy, repositoryUrls: [] })
+  })
+
+  test('keeps what a member saved while the copy was unfinished', () => {
+    expect(mergePrecedentCopyCharter({
+      code: 'BILL',
+      description: 'Edited by a member',
+      owner: { userId: 'sato@example.com', displayName: 'Sato' },
+      sponsor: { userId: 'kato@example.com', displayName: 'Kato' },
+      plannedStartDate: '2027-02-01',
+      tags: ['edited'],
+      repositoryUrls: ['https://github.com/example/billing'],
+    }, copy)).toEqual({
+      code: 'BILL',
+      description: 'Edited by a member',
+      purpose: 'Move billing',
+      ownerUserId: 'sato@example.com',
+      sponsorUserId: 'kato@example.com',
+      plannedStartDate: '2027-02-01',
+      tags: ['edited'],
+      repositoryUrls: ['https://github.com/example/billing'],
+    })
   })
 })

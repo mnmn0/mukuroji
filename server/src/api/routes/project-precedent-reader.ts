@@ -1,6 +1,8 @@
+import { WORK_ITEM_HIERARCHY_MAX_ITEMS } from '@mukuroji/contracts'
 import type {
   PartialRead,
   PrecedentProcedureWorkItem,
+  PrecedentWorkItemsRead,
   ProcedureMemberSource,
   ProcedureUpdateSource,
   ProjectPrecedentReader,
@@ -26,6 +28,15 @@ const LINK_READ_CONCURRENCY = 8
 /** Caller's Team context at viewer level. */
 type TeamContext = Awaited<ReturnType<typeof requireTeamPermission>>
 
+/** Options of {@link createProjectPrecedentReader}. */
+export type ProjectPrecedentReaderOptions = {
+  /**
+   * Work Items the Team may have past the usual hierarchy limit and still have its WBS read; a
+   * read that needs them says so.
+   */
+  hierarchyAllowance?: number
+}
+
 /**
  * Creates the reads a past Project's procedure needs, bound to one caller and Project (#865).
  *
@@ -36,12 +47,14 @@ type TeamContext = Awaited<ReturnType<typeof requireTeamPermission>>
  * @param principal - Caller.
  * @param teamId - Team that owns the Project.
  * @param projectId - Project ID.
+ * @param options - How far past the usual hierarchy limit the WBS may still be read.
  * @returns Reads limited to what the caller may see.
  */
 export function createProjectPrecedentReader(
   principal: WorkspacePrincipal,
   teamId: string,
   projectId: string,
+  options: ProjectPrecedentReaderOptions = {},
 ): ProjectPrecedentReader {
   const workspaceId = principal.directoryId
   const scope = { workspaceId, teamId, projectId }
@@ -109,7 +122,7 @@ export function createProjectPrecedentReader(
     },
     /** Reads the Project's readable Work Items in WBS order. */
     readWorkItems() {
-      return readProjectWorkItems(principal, requireContext(), projectId)
+      return readProjectWorkItems(principal, requireContext(), projectId, options.hierarchyAllowance ?? 0)
     },
     /**
      * Reads the current links of the given Work Items.
@@ -174,13 +187,16 @@ async function isStillInProject(
  * @param principal - Caller.
  * @param context - Caller's Team context at viewer level.
  * @param projectId - Project ID.
- * @returns The Work Items as the procedure reads them, and whether some were left out.
+ * @param hierarchyAllowance - Work Items the Team may have past the usual hierarchy limit.
+ * @returns The Work Items as the procedure reads them, whether some were left out, and whether
+ *   the WBS needed the allowance.
  */
 async function readProjectWorkItems(
   principal: WorkspacePrincipal,
   context: TeamContext,
   projectId: string,
-): Promise<PartialRead<PrecedentProcedureWorkItem[]>> {
+  hierarchyAllowance: number,
+): Promise<PrecedentWorkItemsRead & { value: PrecedentProcedureWorkItem[] }> {
   const canRead = createProjectReadCheck(principal, context)
   /** Whether a Work Item belongs to the Project and the caller may read it. */
   const isReadable = (issue: TeamIssueResponseItem) => issue.assignedProjectId === projectId && canRead(projectId)
@@ -197,11 +213,22 @@ async function readProjectWorkItems(
   const byId = new Map(issues.map((issue) => [issue.id, issue]))
   let nodes: { workItemId: string, parentWorkItemId: string | null, wbsNumber: string }[]
   let incomplete = false
+  let beyondHierarchyLimit = false
+  /** Reads the Team's WBS for a Team of at most `maxItems` Work Items. */
+  const readNodes = async (maxItems: number) =>
+    (await readTeamWorkItemHierarchy(principal.directoryId, context.team.id, isReadable, maxItems)).nodes
   try {
-    nodes = (await readTeamWorkItemHierarchy(principal.directoryId, context.team.id, isReadable)).nodes
+    try {
+      nodes = await readNodes(WORK_ITEM_HIERARCHY_MAX_ITEMS)
+    } catch (error) {
+      if (!(error instanceof ProjectDataError) || error.status !== 413 || hierarchyAllowance <= 0) throw error
+      nodes = await readNodes(WORK_ITEM_HIERARCHY_MAX_ITEMS + hierarchyAllowance)
+      beyondHierarchyLimit = true
+    }
   } catch (error) {
     if (!(error instanceof ProjectDataError) || (error.status !== 413 && error.status !== 503)) throw error
     incomplete = true
+    beyondHierarchyLimit = false
     nodes = issues.map((issue) => ({ workItemId: issue.id, parentWorkItemId: null, wbsNumber: '' }))
   }
   const workItems = nodes.flatMap((node): PrecedentProcedureWorkItem[] => {
@@ -224,7 +251,7 @@ async function readProjectWorkItems(
       calendarPolicy: issue.schedule.calendarPolicy,
     }]
   })
-  return { value: workItems, incomplete }
+  return { value: workItems, incomplete, ...(beyondHierarchyLimit ? { beyondHierarchyLimit } : {}) }
 }
 
 /**
