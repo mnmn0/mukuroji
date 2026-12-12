@@ -12,6 +12,7 @@ import {
   createPrecedentCopyId,
   layOutPrecedentSteps,
   mergePrecedentCopyCharter,
+  PRECEDENT_COPY_MAX_WORK_ITEMS,
   PrecedentCopyError,
   type PrecedentCopyCharter,
   type PrecedentCopyInput,
@@ -81,6 +82,7 @@ function fakePorts(existingIds: string[] = [], archivedIds: string[] = []) {
   const charters: PrecedentCopyCharter[] = []
   const placements: number[] = []
   const ports: PrecedentCopyPorts<AutomationProjectTemplateWorkItem> = {
+    readPrecedentProject: async () => ({ closed: true }),
     readProcedure: async () => procedure,
     readWorkItemsCompleteness: async () => 'complete',
     readCalendarPolicy: async () => DEFAULT_WORK_ITEM_SCHEDULE_CALENDAR_POLICY,
@@ -243,9 +245,53 @@ describe('copyProjectPrecedent', () => {
 
   test('refuses a past Project that is not closed before writing anything', async () => {
     const { ports, created } = fakePorts()
-    ports.readProcedure = async () => ({ ...procedure, closed: false })
+    ports.readPrecedentProject = async () => ({ closed: false })
+    ports.readProcedure = async () => {
+      throw new Error('The procedure of a Project that is not closed is not read.')
+    }
     const error = await copyProjectPrecedent(ports, input).catch((caught: unknown) => caught)
-    expect(error).toMatchObject({ code: 'InvalidPrecedentCopy' })
+    expect(error).toMatchObject({ code: 'InvalidPrecedentCopy', message: 'Only a closed Project can be copied.' })
+    expect(created).toEqual([])
+  })
+
+  test('refuses a past Project reopened before its procedure was read', async () => {
+    const { ports, created } = fakePorts()
+    ports.readProcedure = async () => ({ ...procedure, closed: false })
+    await expect(copyProjectPrecedent(ports, input)).rejects.toMatchObject({ code: 'InvalidPrecedentCopy' })
+    expect(created).toEqual([])
+  })
+
+  test('returns a finished copy without reading the past procedure again', async () => {
+    const { ports, created, placements } = fakePorts()
+    const first = await copyProjectPrecedent(ports, input)
+    ports.readProcedure = async () => {
+      throw new Error('A link read failed.')
+    }
+    const again = await copyProjectPrecedent(ports, input)
+    expect(again.project.id).toBe(first.project.id)
+    expect(again.workItemCount).toBe(first.workItemCount)
+    expect(created).toEqual([first.project.id])
+    expect(placements).toEqual([1])
+    // The past Project is still authorized and has to stay closed.
+    ports.readPrecedentProject = async () => ({ closed: false })
+    await expect(copyProjectPrecedent(ports, input)).rejects.toMatchObject({ code: 'InvalidPrecedentCopy' })
+  })
+
+  test('refuses too many Work Items before laying the steps out', async () => {
+    const { ports, created } = fakePorts()
+    const steps = Array.from({ length: PRECEDENT_COPY_MAX_WORK_ITEMS + 1 }, (_, index) => step(`s${index}`, {
+      actualStartDate: '2026-01-01',
+      actualEndDate: '2026-12-31',
+    }))
+    ports.readProcedure = async () => ({ ...procedure, steps })
+    ports.planWorkItems = () => {
+      throw new RangeError('The layout ran past the date range.')
+    }
+    const many = { ...input, request: { ...input.request, stepWorkItemIds: steps.map((item) => item.workItemId) } }
+    await expect(copyProjectPrecedent(ports, many)).rejects.toMatchObject({
+      code: 'InvalidPrecedentCopy',
+      message: `A copy can create at most ${PRECEDENT_COPY_MAX_WORK_ITEMS} Work Items. Choose fewer steps.`,
+    })
     expect(created).toEqual([])
   })
 
@@ -309,7 +355,10 @@ describe('copyProjectPrecedent', () => {
   test('refuses a step the past Project does not have', async () => {
     const { ports } = fakePorts()
     const unknown = { ...input, request: { ...input.request, stepWorkItemIds: ['missing'] } }
-    await expect(copyProjectPrecedent(ports, unknown)).rejects.toMatchObject({ code: 'InvalidPrecedentCopy' })
+    await expect(copyProjectPrecedent(ports, unknown)).rejects.toMatchObject({
+      code: 'InvalidPrecedentCopy',
+      message: 'Every chosen step must be a step of the past Project.',
+    })
   })
 })
 

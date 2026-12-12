@@ -127,6 +127,11 @@ export type PrecedentWorkItemsCompleteness = 'complete' | 'beyondNewCopyLimit' |
  */
 export type PrecedentCopyPorts<Planned> = {
   /**
+   * Reads whether the past Project is closed, refusing a Project the caller may not read. It reads
+   * the Project alone, so a finished copy can be answered without reading its Work Items or links.
+   */
+  readPrecedentProject: () => Promise<{ closed: boolean }>
+  /**
    * Reads the past Project's procedure with every placed Work Item, refusing a Project the caller
    * may not read.
    */
@@ -164,7 +169,10 @@ export type PrecedentCopyPorts<Planned> = {
   saveCharter: (projectId: string, expectedRevision: number, charter: PrecedentCopyCharter) => Promise<void>
   /** Creates the planned Work Items, resuming the ones an earlier attempt created. */
   createWorkItems: (projectId: string, workItems: readonly Planned[]) => Promise<number>
-  /** Counts the Work Items a finished copy holds, without reading the Team's WBS. */
+  /**
+   * Counts the Work Items the copy created in the new Project, without reading the Team's WBS;
+   * tasks members added since do not count.
+   */
   countWorkItems: (projectId: string) => Promise<number>
   /** Refreshes derived views of the new Project; failures do not fail the copy. */
   afterCopy: (projectId: string) => Promise<void>
@@ -223,26 +231,30 @@ export async function copyProjectPrecedent<Planned>(
   input: PrecedentCopyInput,
 ): Promise<PrecedentCopyResult> {
   const { request } = input
-  // The procedure read authorizes the past Project, so the Work Items are checked after it.
-  const procedure = await ports.readProcedure()
+  // Reading the past Project authorizes it, so nothing else is read before it.
+  const precedent = await ports.readPrecedentProject()
   // Only a closed Project is a precedent (ADR 0136); reading a procedure has no such limit.
-  if (!procedure.closed) {
+  if (!precedent.closed) {
     throw new PrecedentCopyError('InvalidPrecedentCopy', 'Only a closed Project can be copied.')
   }
   const { keyPrefix, requestPrefix } = createPrecedentCopyKey(input)
+  // A copy this key and request already finished needs nothing more from the past Project, so it
+  // is answered before the procedure is read: neither a failing link read nor a Team that grew
+  // past the WBS limit since then keeps it from coming back.
+  const done = await findFinishedCopy(ports, input, keyPrefix, requestPrefix)
+  if (done) return done
+  const procedure = await ports.readProcedure()
+  // The Project may have been reopened between the two reads.
+  if (!procedure.closed) {
+    throw new PrecedentCopyError('InvalidPrecedentCopy', 'Only a closed Project can be copied.')
+  }
   const completeness = await ports.readWorkItemsCompleteness()
   /** Refuses a copy that cannot read the past Project's steps whole. */
   const refuseIncomplete = () => new PrecedentCopyError(
     'PrecedentProcedureIncomplete',
     'The past Project has more Work Items than a copy can read. Its steps cannot be copied.',
   )
-  if (completeness === 'incomplete') {
-    // A copy this key and request already finished needs nothing more from the past Project, so a
-    // Team that grew past the WBS limit since then still gets it back.
-    const finished = await findFinishedCopy(ports, input, keyPrefix, requestPrefix)
-    if (finished) return finished
-    throw refuseIncomplete()
-  }
+  if (completeness === 'incomplete') throw refuseIncomplete()
   const known = new Set(procedure.steps.map((step) => step.workItemId))
   if (request.stepWorkItemIds.some((id) => !known.has(id))) {
     throw new PrecedentCopyError('InvalidPrecedentCopy', 'Every chosen step must be a step of the past Project.')
@@ -253,13 +265,14 @@ export async function copyProjectPrecedent<Planned>(
     chosen,
     (workItemId) => sourceCalendars.byWorkItemId.get(workItemId) ?? sourceCalendars.project,
   )
-  const plan = ports.planWorkItems(template, request.startDate, calendarPolicy)
-  if (plan.workItems.length > PRECEDENT_COPY_MAX_WORK_ITEMS) {
+  // Counted before the layout, so too many steps get this answer rather than a date range error.
+  if (countTemplateWorkItems(template) > PRECEDENT_COPY_MAX_WORK_ITEMS) {
     throw new PrecedentCopyError(
       'InvalidPrecedentCopy',
       `A copy can create at most ${PRECEDENT_COPY_MAX_WORK_ITEMS} Work Items. Choose fewer steps.`,
     )
   }
+  const plan = ports.planWorkItems(template, request.startDate, calendarPolicy)
 
   const { copyId } = createPrecedentCopyId(input, {
     template,
@@ -344,6 +357,16 @@ async function findFinishedCopy<Planned>(
   if (earlier.length !== 1 || !project || project.archived || !project.id.startsWith(requestPrefix)) return undefined
   if ((await ports.readCharter(project.id)).precedentProjectId !== input.projectId) return undefined
   return { project, workItemCount: await ports.countWorkItems(project.id) }
+}
+
+/**
+ * Counts the Work Items a template creates, its children included.
+ *
+ * @param template - Template Work Items.
+ * @returns How many Work Items laying it out creates.
+ */
+function countTemplateWorkItems(template: readonly AutomationProjectTemplateWorkItem[]): number {
+  return template.reduce((count, item) => count + 1 + countTemplateWorkItems(item.children ?? []), 0)
 }
 
 /** What the copy read from the past Project and the calendar, which a retry has to read again unchanged. */

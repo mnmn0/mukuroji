@@ -3529,7 +3529,8 @@ function configureFakeProjectClients(
           issue: {
             schemaVersion: WORK_ITEM_SCHEMA_VERSION,
             revision: 1,
-            id: 'new-issue',
+            // Like the DynamoDB adapter, a create with a deterministic ID stores it under that ID.
+            id: typeof input.idempotencyResourceId === 'string' ? input.idempotencyResourceId : 'new-issue',
             teamId,
             assignedProjectId: typeof input.assignedProjectId === 'string'
               ? input.assignedProjectId

@@ -19,6 +19,7 @@ import {
   searchPrecedents,
 } from '../../modules/precedent-search'
 import {
+  createProjectTemplateWorkItemIdPrefix,
   createProjectTemplateWorkItems,
   expandProjectTemplateWorkItems,
   findProjectTemplateProject,
@@ -162,12 +163,15 @@ async function copyProjectPrecedentAsCaller(
   const reader = createProjectPrecedentReader(principal, teamId, projectId, {
     hierarchyAllowance: PRECEDENT_COPY_MAX_WORK_ITEMS,
   })
+  let pastProject: ReturnType<typeof reader.requireProject> | undefined
   let pastWorkItems: ReturnType<typeof reader.readWorkItems> | undefined
   const sharedReader: typeof reader = {
     ...reader,
+    requireProject: () => (pastProject ??= reader.requireProject()),
     readWorkItems: () => (pastWorkItems ??= reader.readWorkItems()),
   }
   const { project, workItemCount } = await copyProjectPrecedent<ExpandedProjectTemplateWorkItem>({
+    readPrecedentProject: async () => ({ closed: (await sharedReader.requireProject()).lifecycleState === 'closed' }),
     // The procedure is not sent as a body, so it keeps every placed Work Item.
     readProcedure: () => readProjectPrecedent(sharedReader, { teamId, projectId }, { fitResponse: false }),
     readWorkItemsCompleteness: async () => {
@@ -261,11 +265,16 @@ async function copyProjectPrecedentAsCaller(
         unfinished ? [unfinished] : [],
         // The copy's own Work Items may take the Team past the usual WBS limit, as on a resume.
         WORK_ITEM_HIERARCHY_MAX_ITEMS + PRECEDENT_COPY_MAX_WORK_ITEMS,
+        // A copy is recorded as finished once it returns, so it fails instead of leaving its
+        // steps unplaced; a retry with the same key places them once the WBS can be read.
+        true,
       )).length
     },
     // The new Project's own Work Items, without the Team's WBS a finished copy no longer needs.
+    // The copy's Work Item IDs carry the Project ID, so tasks added since are left out.
     countWorkItems: async (newProjectId) =>
-      (await workItemDependencies.teamIssues.getProjectIssues(workspaceId, newProjectId)).issues.length,
+      (await workItemDependencies.teamIssues.getProjectIssues(workspaceId, newProjectId)).issues
+        .filter((issue) => issue.id.startsWith(createProjectTemplateWorkItemIdPrefix(newProjectId))).length,
     afterCopy: (newProjectId) => projectProjectSearchDocumentBestEffort(workspaceId, teamId, newProjectId, 'precedent copy'),
   }, { workspaceId, teamId, projectId, callerKey: principal.userKey, idempotencyKey, request })
   return {
