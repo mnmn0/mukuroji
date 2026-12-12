@@ -211,6 +211,9 @@ const expectedDataConfiguration = {
   AUTOMATION_WEBHOOK_SECRET_PREFIX: base64(
     'mukuroji/automation-webhooks',
   ),
+  CALENDAR_CREDENTIAL_KMS_KEY_ID: base64(
+    getAtt('DeveloperPlatformKeyCFFB4400', 'Arn'),
+  ),
   COLLABORATION_TABLE_NAME: base64(
     ref('WorkItemCollaborationTableFDECF217'),
   ),

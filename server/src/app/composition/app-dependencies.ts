@@ -64,7 +64,7 @@ import type { PlanningClient } from '../../modules/planning/planning'
 import type { CycleScheduleBaselineStore } from '../../modules/planning'
 import type { CollectionsPersistence } from '../../modules/collections'
 import type { SavedUpdateFeedsPersistence, UpdateFeedReadStatePersistence, UpdateFeedDigestPersistence } from '../../modules/update-feed'
-import type { CalendarTimeOffRefresher, CapacityPlanningService, MemberTimeOffService } from '../../modules/capacity-planning'
+import type { CalendarTimeOffRefresher, CapacityPlanningService, GoogleCalendarConnectionService, MemberTimeOffService } from '../../modules/capacity-planning'
 import type { RealtimeTicketsClient } from '../../modules/realtime/realtime-ticket'
 import type { RequestIntakeClient } from '../../modules/request-intake/request-intake'
 import type { TriageClient } from '../../modules/triage'
@@ -347,6 +347,8 @@ export interface CapacityPlanningDependencies {
   memberTimeOffService: MemberTimeOffService
   /** Reads members' calendars into their time off. */
   calendarTimeOffRefresher: CalendarTimeOffRefresher
+  /** Connects and disconnects members' own Google Calendars. */
+  googleCalendarConnection: GoogleCalendarConnectionService
 }
 
 /** Dependencies required by permission-fenced AI assistance routes. */

@@ -51,7 +51,26 @@ Team の管理者の「対応待ち」に出す。まだ一度もデプロイし
 
 - Outlook は組織で 1 回接続する。Microsoft Graph の application 権限（`Calendars.ReadBasic.All` 相当、管理者の同意）と
   client credentials で token を取り、メンバーのメールアドレスで `/users/{address}/calendarView` を読む。メンバーごとの接続は要らない。
-- Google カレンダーは各自が OAuth で接続する（`calendar.events.readonly` 相当）。token は既存の connector と同じく暗号化して保存する。
+- Google カレンダーは各自が OAuth で接続する（`calendar.events.readonly`、authorization code と PKCE）。OAuth client は Outlook と同じく
+  組織で 1 つ用意し、Secrets Manager の `mukuroji/google-calendar` に Workspace ID と一緒に置く。定期の読み取りは Outlook と Google の
+  secret が指す Workspace を読む。
+- 接続は Workspace の connector（Workspace 管理者が入れる installation）を使わず、メンバーごとの record
+  `GOOGLE_CALENDAR#MEMBER#<memberId>` を capacity planning table に置く。開始した接続（state の SHA-256、暗号化した PKCE verifier、
+  10 分の期限）と、接続したアカウント（暗号化した refresh token、主カレンダーの名前）を持つ。名前は events API の `summary` で、本人が変えられる題名なので、メールアドレスとは限らず、アカウントの識別には使わない。state を本人の record と照合するので、
+  サインインした本人だけが 1 回だけ完了できる。Google からの戻り先は connector と同じく API の公開 callback で受け、完了はしないで
+  fragment で Web に渡す（ADR 0014 と同じ理由）。
+- refresh token は Developer Platform の KMS key で envelope 暗号化し、encryption context を `capacity-planning` / `calendar-credential`
+  にして IAM で用途を分ける。scheduled-jobs Lambda には復号だけを許す。接続を外すと record を空にしてから、外した token を Google で取り消す（取り消しに失敗しても空のまま。Google の取り消しは許可全体に効くので、外したあとに別の接続が始まっていれば取り消さない。同じ Google アカウントを別のメンバーも接続していれば、その接続も切れる）。record は消さずに revision を進めるので、
+  Google の応答を待っている完了は保存できず、ほかに同じ許可を使う接続がなければ受け取った token を取り消す。接続したアカウントには保存した
+  revision を世代として持たせ、読み取りの結果にも使った世代を付ける。接続を外したときと別のアカウントに替えたときは、休暇の record に
+  忘れた世代を残し、その世代までの読み取りの結果は、いつ終わっても捨てる（時刻で区切ると、切り替えの保存と最後の確認が前後したときに
+  前のアカウントの結果が残るため）。それより前の世代を忘れたことは、新しいアカウントの保存と同じ transaction で書く（休暇の record も
+  capacity planning table にある）。保存が競合して接続しなかったときは今のアカウントと予定を残す。
+  アカウントの保存は、Workspace のメンバーが有効なことを条件にした同じ transaction で行う（workspace-access の条件を使う）。
+  接続・切断は本人の設定なので監査ログには書かない。
+  record は capacity planning table の Workspace partition にあるので、Workspace の export には暗号化したままの token が入り、閉鎖時の削除で消える。
+- encryption context は CloudTrail に平文で残るので Workspace までにし、メンバー（ID はメールアドレス）とは AES-GCM の追加データで
+  結びつける。KMS の key ID がなければ、公開の固定鍵は local emulator のテーブルにだけ使い、それ以外では Google カレンダーを接続させない。
 - 休暇とみなすのは、Outlook の `showAs = oof`、Google の `eventType = outOfOffice` の予定と、件名に「休暇」「休み」「有休」を含む予定。
   読み取る期間は過去 5 週から先 17 週程度に限り、scheduled-jobs の定期 job と本人の「今すぐ読み取る」で更新する。
 - 稼働が 100% を超えた週が新しく出たときだけ、その Team の管理者に「対応待ち」の通知を出す。

@@ -24,6 +24,8 @@ export type CalendarReadWindow = {
   to: Date
   /** Epoch milliseconds by which provider calls must finish; none means only per-request timeouts. */
   deadline?: number
+  /** Correlation ID of the API request the read serves, for its log lines; none for a scheduled read. */
+  correlationId?: string
 }
 
 /** Member whose calendars are read. */
@@ -44,9 +46,23 @@ export interface CalendarTimeOffSourceReader {
    * @param workspaceId - Workspace of the member.
    * @param member - Member to read.
    * @param window - Range of instants to read.
-   * @returns The read result, or `undefined` when this calendar is not connected for the member.
+   * @returns The read result; `undefined` when it is unknown whether the calendar is connected, so
+   * what is stored stays; or `'not-connected'` when the member has no connection, so anything still
+   * stored for this calendar is dropped. A calendar whose connections carry generations reports it
+   * as {@link CalendarNotConnected}, so only the generations up to that point are dropped.
    */
-  read(workspaceId: string, member: CalendarTimeOffMember, window: CalendarReadWindow): Promise<CalendarTimeOffReadResult | undefined>
+  read(workspaceId: string, member: CalendarTimeOffMember, window: CalendarReadWindow): Promise<CalendarTimeOffReadResult | CalendarNotConnected | 'not-connected' | undefined>
+}
+
+/** A calendar found not connected, for a calendar whose connections carry generations. */
+export type CalendarNotConnected = {
+  /** Marks the calendar as not connected. */
+  status: 'not-connected'
+  /**
+   * Revision of the connection record that held no account. Every account connected before has this
+   * generation or an older one, and every account connected later a newer one.
+   */
+  generationThrough: number
 }
 
 /** Counts of one refresh run. */
@@ -248,23 +264,30 @@ export class CalendarTimeOffRefresher {
    * @param workspaceId - Workspace of the member.
    * @param member - Member to read.
    * @param options - Milliseconds all provider calls may take together, such as within an API
-   * request, or an absolute deadline in epoch milliseconds, and a check that the member may still be
-   * read. The check runs before each provider read and again before its result is stored, so a
-   * member who loses access during the run is neither read further nor stored.
+   * request, or an absolute deadline in epoch milliseconds, the calendars to read when not every
+   * one, and a check that the member may still be read. The check runs before each provider read and
+   * again before its result is stored, so a member who loses access during the run is neither read
+   * further nor stored. A correlation ID, when the read serves an API request, goes on the readers'
+   * log lines.
    * @returns Counts of the reads, from the state that was stored.
    */
   async refreshMember(
     workspaceId: string,
     member: CalendarTimeOffMember,
-    options: { budgetMs?: number, deadline?: number, mayRead?: () => Promise<boolean> } = {},
+    options: { budgetMs?: number, deadline?: number, sources?: readonly CalendarTimeOffSource[], mayRead?: () => Promise<boolean>, correlationId?: string } = {},
   ): Promise<CalendarTimeOffRefreshResult> {
     const now = this.now()
     const deadline = options.deadline ?? (options.budgetMs === undefined ? undefined : now.getTime() + options.budgetMs)
-    const window: CalendarReadWindow = { ...calendarReadWindow(now), ...(deadline === undefined ? {} : { deadline }) }
+    const window: CalendarReadWindow = {
+      ...calendarReadWindow(now),
+      ...(deadline === undefined ? {} : { deadline }),
+      ...(options.correlationId === undefined ? {} : { correlationId: options.correlationId }),
+    }
     const result: CalendarTimeOffRefreshResult = { read: 0, failed: 0 }
     for (const reader of this.readers) {
+      if (options.sources && !options.sources.includes(reader.source)) continue
       if (options.mayRead && !await options.mayRead()) break
-      let read: CalendarTimeOffReadResult | undefined
+      let read: CalendarTimeOffReadResult | CalendarNotConnected | 'not-connected' | undefined
       const startedAt = this.now().toISOString()
       try {
         read = await reader.read(workspaceId, member, window)
@@ -275,6 +298,18 @@ export class CalendarTimeOffRefresher {
         read = { status: 'failed', entries: [] }
       }
       if (!read) continue
+      if (read !== 'not-connected' && read.status === 'not-connected') {
+        // Only the accounts the reader saw as gone are dropped; a read of an account connected since,
+        // even one stored before this, carries a newer generation and stays.
+        await this.timeOff.forgetGeneration(workspaceId, member.memberId, reader.source, read.generationThrough)
+        continue
+      }
+      if (read === 'not-connected') {
+        // A read that overlapped a disconnect may have stored the calendar again; this drops it,
+        // unless a read that started after this one stored a new connection.
+        await this.timeOff.forgetSource(workspaceId, member.memberId, reader.source, { notConnectedSince: startedAt })
+        continue
+      }
       // Access may have ended while the provider answered; the private events are then dropped.
       if (options.mayRead && !await options.mayRead()) break
       // The start time fences the write: a read that started earlier and finishes later is dropped.
@@ -290,8 +325,8 @@ export class CalendarTimeOffRefresher {
   /**
    * Reads the calendars of several members one after another, stalest first, until the deadline.
    *
-   * A run that stops early leaves the rest for the next run, which starts with them because they
-   * were read longest ago.
+   * Members never read take turns with the members read longest ago. A run that stops early leaves
+   * the rest for the next run, which starts with them because they were read longest ago.
    *
    * @param workspaceId - Workspace of the members.
    * @param members - Members to read.
@@ -299,6 +334,8 @@ export class CalendarTimeOffRefresher {
    * whether the Workspace is still active, and a check that one member may still be read, made
    * before each provider read and before each store (see {@link refreshMember}).
    * @returns Summed counts of the reads, and how many members were left for a later run.
+   * @throws Error when where the previous run stopped among never-read members cannot be read, or
+   * where this run stopped cannot be saved, after every read of the run is stored.
    */
   async refreshMembers(
     workspaceId: string,
@@ -310,9 +347,30 @@ export class CalendarTimeOffRefresher {
     } = {},
   ): Promise<CalendarTimeOffRefreshResult & { /** Members not read in this run. */ deferred: number }> {
     const readStarts = await this.timeOff.listReadStarts(workspaceId)
-    const ordered = [...members].sort((left, right) =>
-      (readStarts.get(left.memberId) ?? '').localeCompare(readStarts.get(right.memberId) ?? '') ||
-      left.memberId.localeCompare(right.memberId))
+    const byId = (left: CalendarTimeOffMember, right: CalendarTimeOffMember) => left.memberId.localeCompare(right.memberId)
+    // Members never read include those with no calendar at all, which a read leaves without a
+    // record, so they would come first in every run. Taking them in turn with the stalest read
+    // members keeps the read members moving through the rotation however many there are.
+    // Members never read have no read time to rotate by, so each run starts among them after the
+    // last one the previous run reached: a member who connected a calendar but whose first read was
+    // never stored is reached in turn, with one write per run rather than one per member with no
+    // calendar.
+    let cursor: string | undefined
+    let cursorError: { error: unknown } | undefined
+    try {
+      cursor = await this.timeOff.getUnreadCursor(workspaceId)
+    } catch (error) {
+      // The run still reads every member it reaches, starting among the never-read members from
+      // the first, and saves where it stopped; it fails afterwards so the failure is not hidden.
+      cursorError = { error }
+      console.warn(JSON.stringify({ message: 'The place among never-read members could not be read.', error: describeError(error) }))
+    }
+    const unread = startAfter(members.filter((member) => !readStarts.has(member.memberId)).sort(byId), cursor)
+    const unreadIds = new Set(unread.map((member) => member.memberId))
+    let lastUnread: string | undefined
+    const stale = members.filter((member) => readStarts.has(member.memberId)).sort((left, right) =>
+      (readStarts.get(left.memberId) ?? '').localeCompare(readStarts.get(right.memberId) ?? '') || byId(left, right))
+    const ordered = interleave(unread, stale)
     const total = { read: 0, failed: 0, deferred: 0 }
     for (const [index, member] of ordered.entries()) {
       if ((options.deadline !== undefined && this.now().getTime() >= options.deadline) || (options.canContinue && !await options.canContinue())) {
@@ -326,9 +384,45 @@ export class CalendarTimeOffRefresher {
       })
       total.read += result.read
       total.failed += result.failed
+      if (unreadIds.has(member.memberId)) lastUnread = member.memberId
     }
+    // Every read of this run is stored by now. A place that cannot be saved fails the run, so a
+    // lasting failure, which would keep later never-read members waiting, is not hidden.
+    if (lastUnread !== undefined) await this.timeOff.saveUnreadCursor(workspaceId, lastUnread)
+    if (cursorError) throw cursorError.error
     return total
   }
+}
+
+/**
+ * Starts a list of members, ordered by identifier, after the given member, wrapping around.
+ *
+ * @param members - Members ordered by identifier.
+ * @param cursor - Last member reached before, if any; it need not be in the list any more.
+ * @returns The members after the cursor, then those up to and including it.
+ */
+function startAfter(members: readonly CalendarTimeOffMember[], cursor: string | undefined): CalendarTimeOffMember[] {
+  if (cursor === undefined) return [...members]
+  const start = members.findIndex((member) => member.memberId.localeCompare(cursor) > 0)
+  return start <= 0 ? [...members] : [...members.slice(start), ...members.slice(0, start)]
+}
+
+/**
+ * Takes items from two lists in turn, starting with the first, and then the rest of the longer one.
+ *
+ * @param first - List whose items come first in each pair.
+ * @param second - List whose items come second in each pair.
+ * @returns The merged list.
+ */
+function interleave<T>(first: readonly T[], second: readonly T[]): T[] {
+  const merged: T[] = []
+  for (let index = 0; index < Math.max(first.length, second.length); index += 1) {
+    const left = first[index]
+    const right = second[index]
+    if (left !== undefined) merged.push(left)
+    if (right !== undefined) merged.push(right)
+  }
+  return merged
 }
 
 /**

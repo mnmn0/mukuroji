@@ -9,8 +9,8 @@ test('preserves the complete HTTP method and canonical path inventory', () => {
     .map(({ method, path }) => `${method} ${path}`)
     .sort()
 
-  expect(inventory).toHaveLength(738)
-  expect(new Set(inventory).size).toBe(734)
+  expect(inventory).toHaveLength(742)
+  expect(new Set(inventory).size).toBe(738)
   expect(inventory).toContain('POST /api/client-errors')
   expect(inventory).toContain('GET /api/customers/project-links')
   expect(inventory).toContain('GET /api/v1/projects/:projectId/charter')
@@ -301,6 +301,6 @@ test('preserves the complete HTTP method and canonical path inventory', () => {
     'POST /api/teams/:teamId/triage-entries/:entryId/form-submission/attachments/:attachmentId/access',
   )
   expect(createHash('sha256').update(inventory.join('\n')).digest('hex')).toBe(
-    '0420aa0095d72ba55ac4d6ed9cac15a67869f945ac80321da3b6fda140e0b26e',
+    'c2917eb3c584bf1c5f8eca7d96c17959f38bd3707898ab4ef1145c5594629847',
   )
 })

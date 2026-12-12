@@ -669,7 +669,10 @@ test('limits each role to its own purposes on the shared developer platform key'
       'connector',
       'platform-state',
       'ai-assistance:provider-credential',
+      'capacity-planning:calendar-credential',
     ],
+    // The calendar time-off job reads members' Google refresh tokens (ADR 0135).
+    ScheduledJobsFunctionServiceRole: ['capacity-planning:calendar-credential'],
     ConnectorSyncFunctionServiceRole: ['connector', 'platform-state'],
     WebhookDeliveryFunctionServiceRole: ['webhook'],
   };
@@ -687,8 +690,8 @@ test('limits each role to its own purposes on the shared developer platform key'
     const service = equals?.['kms:EncryptionContext:mukuroji:service'];
     if (typeof purpose !== 'string') return undefined;
     if (service === 'developer-platform') return purpose;
-    // AI provider API keys share the key under their own service context.
-    return service === 'ai-assistance' ? `ai-assistance:${purpose}` : undefined;
+    // AI provider API keys and members' calendar tokens share the key under their own service context.
+    return service === 'ai-assistance' || service === 'capacity-planning' ? `${service}:${purpose}` : undefined;
   };
   /**
    * Reports whether a statement only allows use through Secrets Manager.

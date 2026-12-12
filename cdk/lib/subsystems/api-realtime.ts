@@ -23,7 +23,7 @@ import {
 } from './runtime-controls';
 import type { WorkerChannels } from './workers/channels';
 import { NODE_LAMBDA_BUNDLING } from '../config/lambda-bundling';
-import { outlookCalendarSecretArn } from './workers/calendar-time-off';
+import { CALENDAR_CREDENTIAL_KMS_CONDITIONS, googleCalendarSecretArn, outlookCalendarSecretArn } from './workers/calendar-time-off';
 
 /**
  * Inputs required to build the shared API Lambda runtime.
@@ -364,6 +364,8 @@ function bindApiRuntimeConfiguration(
       // Workspace AI provider API keys reuse the envelope key under their own
       // encryption context instead of one Secrets Manager secret per key.
       AI_ASSISTANCE_PROVIDER_CREDENTIAL_KMS_KEY_ID: developerPlatformKey.keyArn,
+      // Members' Google Calendar refresh tokens use the same envelope key (ADR 0135).
+      CALENDAR_CREDENTIAL_KMS_KEY_ID: developerPlatformKey.keyArn,
       DEVELOPER_PLATFORM_TABLE_NAME: developerPlatformTable.tableName,
       DEVELOPER_PLATFORM_WEBHOOK_KMS_KEY_ID: developerPlatformKey.keyArn,
       DOCUMENTS_TABLE_NAME: documentsTable.tableName,
@@ -786,10 +788,16 @@ export function buildApiRuntime(
           arnFormat: cdk.ArnFormat.COLON_RESOURCE_NAME,
         })],
       }),
-      // The operator creates the Outlook calendar secret; without it no calendar is read (ADR 0135).
+      // The operator creates the Outlook and Google calendar secrets; without them no calendar is read (ADR 0135).
       new iam.PolicyStatement({
         actions: ['secretsmanager:GetSecretValue'],
-        resources: [outlookCalendarSecretArn(scope)],
+        resources: [outlookCalendarSecretArn(scope), googleCalendarSecretArn(scope)],
+      }),
+      // Members connect their own Google Calendar; the refresh token is sealed under its own context.
+      new iam.PolicyStatement({
+        actions: ['kms:Decrypt', 'kms:GenerateDataKey'],
+        resources: [developerPlatformKey.keyArn],
+        conditions: CALENDAR_CREDENTIAL_KMS_CONDITIONS,
       }),
     ],
   });
