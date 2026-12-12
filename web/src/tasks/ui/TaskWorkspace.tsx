@@ -31,17 +31,12 @@ import type {
   BulkOperationTaskActionInterruption,
 } from '../../bulk-operations/ui/BulkOperationToolbar'
 import type { ProjectTaskDirectScheduleHandle } from '../../task-views/model/projectTaskDirectActionRequest'
-import type { FileArtifactsController } from '../../files/mutations/useFileArtifacts'
-import type { ProjectDeliverablesController } from '../../files/queries/useProjectDeliverables'
 import type {
   ProjectDirectoryTeam,
   ProjectMember,
-  ProjectUser,
-  UpdateProjectMemberInput,
 } from '../../projects/api'
 import { ChevronIcon } from '../../shared/ui/icons'
 import type { Locale, MessageKey } from '../../shared/i18n/i18n'
-import type { WorkspaceMember } from '../../workspace/api'
 import type { WorkItemDefinitionFilter } from '../../work-items/model/workItemFilters'
 import {
   createWorkItemDependencySummaries,
@@ -79,13 +74,11 @@ import {
   TaskGanttPeriodNavigation,
 } from './TaskScheduleWindowToolbar'
 import { TaskCalendarView } from './TaskCalendarView'
-import { TaskFileView } from './TaskFileView'
 import type { WorkItemBaselineLookup } from '../../work-items/model/workItemScheduleBaselines'
 import { TaskGanttView, type TaskGanttOutline } from './TaskGanttView'
 import { createTaskGanttDisplayBinding } from '../model/taskGanttDisplay'
 import type { TaskCalendarPeriods } from '../model/taskGanttTimeline'
 import { createMultiTeamWorkItemOutlineRows } from '../../work-items/model/workItemHierarchy'
-import { TaskPermissionsView } from './TaskPermissionsView'
 import { TaskTableView } from './TaskTableView'
 import type { ProjectTaskActionMenuOpenHandler } from './projectTaskActionMenu'
 import type { CancelledTeamIssueUpdate } from '../../issues/model/teamIssueUpdateOutcome'
@@ -112,10 +105,6 @@ export type TaskWorkspaceProps = {
   assigneeFilter: AssigneeFilter
   /** Active Project members available to inline assignee editors. */
   assigneeOptions: ProjectMember[]
-  /** Whether the current user may manage project members. */
-  canManageProjectMembers: boolean
-  /** Project charter section rendered above member permissions on the settings tab. */
-  projectCharterPanel?: ReactNode
   /** Checks exact Team-qualified Project write scope for one concrete Work Item. */
   canMutateTask?: (task: CanonicalWorkItem) => boolean
   /** Determines whether the current user may manage one canonical dependency endpoint. */
@@ -130,12 +119,6 @@ export type TaskWorkspaceProps = {
   definitionFilter: WorkItemDefinitionFilter
   /** Selected due-date filter. */
   dueDateFilter: DueDateFilter
-  /** Whether project members are being loaded. */
-  isProjectMembersLoading: boolean
-  /** Whether project user candidates are being loaded. */
-  isProjectUsersLoading: boolean
-  /** Whether the current user is a system administrator. */
-  isSystemAdmin: boolean
   /** Locale used by task views and custom-field controls. */
   locale: Locale
   /** Person identifiers mapped to display labels. */
@@ -150,26 +133,10 @@ export type TaskWorkspaceProps = {
   projectId: string
   /** Authoritative canonical Work Item dependency graph. */
   planningSnapshot?: PlanningSnapshot
-  /** File controller scoped to the current project and Team. */
-  projectFiles: FileArtifactsController
-  /** Deliverables of the current project and its readable Work Items. */
-  projectDeliverables?: ProjectDeliverablesController
-  /** Current project members. */
-  projectMembers: ProjectMember[]
-  /** Project member query error shown by the permissions view. */
-  projectMembersErrorMessage?: string
   /** Current project name. */
   projectName: string
   /** Team and Project directory used to label Team-qualified filter options. */
   teams: readonly ProjectDirectoryTeam[]
-  /** Search query used to find project user candidates. */
-  projectUserQuery: string
-  /** Project user candidates loaded so far. */
-  projectUsers: ProjectUser[]
-  /** Project user query error shown by the permissions view. */
-  projectUsersErrorMessage?: string
-  /** Opaque cursor for the next project user page. */
-  projectUsersNextToken?: string
   /** Composite key of the task selected for detail. */
   selectedDetailTaskKey?: string
   /** Selected task sort order. */
@@ -213,8 +180,6 @@ export type TaskWorkspaceProps = {
   onDueDateFilterChange: (dueDateFilter: DueDateFilter) => void
   /** Changes the workflow/custom-field definition filter. */
   onDefinitionFilterChange: (filter: WorkItemDefinitionFilter) => void
-  /** Loads the next project user page. */
-  onLoadMoreProjectUsers?: () => Promise<void>
   /** Opens the inline task creation panel. */
   onCreateTaskOpen?: (context?: TaskCreateContext) => void
   /** Creates a canonical Work Item schedule dependency. */
@@ -227,10 +192,6 @@ export type TaskWorkspaceProps = {
   onWorkItemTypeFilterChange: (workItemTypeFilter: string | 'all') => void
   /** Resets every task filter in one state transition. */
   onResetFilters?: () => void
-  /** Changes the project user search query. */
-  onProjectUserQueryChange?: (query: string) => void
-  /** Removes a member from the project. */
-  onRemoveProjectMember?: (projectId: string, memberKey: string) => Promise<void>
   /** Changes the task search query. */
   onSearchQueryChange: (query: string) => void
   /** Selects a task for the detail pane. */
@@ -252,12 +213,6 @@ export type TaskWorkspaceProps = {
     task: CanonicalWorkItem,
     operation: WorkItemScheduleOperation,
   ) => ProjectTaskDirectScheduleHandle
-  /** Adds or updates a project member role. */
-  onUpdateProjectMember?: (
-    projectId: string,
-    memberKey: string,
-    input: UpdateProjectMemberInput,
-  ) => Promise<void>
   /** Updates a canonical Work Item schedule dependency rule. */
   onUpdateScheduleDependency?: (
     dependency: WorkItemScheduleDependency,
@@ -292,10 +247,6 @@ export type TaskWorkspaceProps = {
   tasks: CanonicalWorkItem[]
   /** Bulk operation snapshots for currently visible tasks. */
   visibleBulkItems: BulkOperationSelection[]
-  /** Current Workspace member key used by file approvals. */
-  currentWorkspaceMemberKey?: string
-  /** Workspace members used by project files and custom fields. */
-  workspaceMembers: WorkspaceMember[]
   /** Team-scoped workflow columns shared by filters and the board. */
   statusColumns: ProjectTaskStatusColumn[]
   /** Workspace working calendar whose non-working days the Gantt chart shades. */
@@ -322,8 +273,6 @@ export function TaskWorkspace({
   bulkWorkspaceId,
   assigneeFilter,
   assigneeOptions,
-  canManageProjectMembers,
-  projectCharterPanel,
   canManageScheduleDependencyEndpoint,
   canMutateTask,
   configuration,
@@ -331,9 +280,6 @@ export function TaskWorkspace({
   configurationFailedTeamIds,
   definitionFilter,
   dueDateFilter,
-  isProjectMembersLoading,
-  isProjectUsersLoading,
-  isSystemAdmin,
   locale,
   personLabels,
   personOptions,
@@ -341,16 +287,8 @@ export function TaskWorkspace({
   workItemTypeFilter,
   projectId,
   planningSnapshot,
-  projectDeliverables,
-  projectFiles,
-  projectMembers,
-  projectMembersErrorMessage,
   projectName,
   teams,
-  projectUserQuery,
-  projectUsers,
-  projectUsersErrorMessage,
-  projectUsersNextToken,
   selectedDetailTaskKey,
   sortOrder,
   onAssigneeFilterChange,
@@ -367,15 +305,12 @@ export function TaskWorkspace({
   onBeforeBulkMutation,
   onDueDateFilterChange,
   onDefinitionFilterChange,
-  onLoadMoreProjectUsers,
   onCreateTaskOpen,
   onCreateScheduleDependency,
   onDeleteScheduleDependency,
   onPriorityFilterChange,
   onWorkItemTypeFilterChange,
   onResetFilters,
-  onProjectUserQueryChange,
-  onRemoveProjectMember,
   onSearchQueryChange,
   onSelectTask,
   onTaskActionMenuOpen,
@@ -383,7 +318,6 @@ export function TaskWorkspace({
   onStatusFilterChange,
   onTaskSelectionChange,
   onVisibleTaskSelectionChange,
-  onUpdateProjectMember,
   onUpdateScheduleDependency,
   onRequestScheduleChange,
   onUpdateTask,
@@ -400,8 +334,6 @@ export function TaskWorkspace({
   scheduleBaselineFor,
   tasks,
   visibleBulkItems,
-  currentWorkspaceMemberKey,
-  workspaceMembers,
   statusColumns,
 }: TaskWorkspaceProps) {
   const [isStatusMenuOpen, setIsStatusMenuOpen] = useState(false)
@@ -481,46 +413,6 @@ export function TaskWorkspace({
       tasks={boardTasks}
     />
   )
-
-  if (activeTab === 'permissions') {
-    return (
-      <TaskPermissionsView
-        canManageProjectMembers={canManageProjectMembers}
-        locale={locale}
-        charterPanel={projectCharterPanel}
-        isProjectMembersLoading={isProjectMembersLoading}
-        isProjectUsersLoading={isProjectUsersLoading}
-        isSystemAdmin={isSystemAdmin}
-        onLoadMoreProjectUsers={onLoadMoreProjectUsers}
-        onProjectUserQueryChange={onProjectUserQueryChange}
-        onRemoveProjectMember={onRemoveProjectMember}
-        onUpdateProjectMember={onUpdateProjectMember}
-        projectId={projectId}
-        projectMembers={projectMembers}
-        projectMembersErrorMessage={projectMembersErrorMessage}
-        projectName={projectName}
-        projectUserQuery={projectUserQuery}
-        projectUsers={projectUsers}
-        projectUsersErrorMessage={projectUsersErrorMessage}
-        projectUsersNextToken={projectUsersNextToken}
-        t={t}
-      />
-    )
-  }
-
-  if (activeTab === 'file') {
-    return (
-      <TaskFileView
-        currentWorkspaceMemberKey={currentWorkspaceMemberKey}
-        locale={locale}
-        projectDeliverables={projectDeliverables}
-        projectFiles={projectFiles}
-        projectId={projectId}
-        t={t}
-        workspaceMembers={workspaceMembers}
-      />
-    )
-  }
 
   return (
     <div className="px-[clamp(18px,2.5vw,30px)] py-4">

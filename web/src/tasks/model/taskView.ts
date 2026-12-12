@@ -47,13 +47,11 @@ import {
 } from './taskSchedule'
 
 /** Task views available within the project task workspace. */
-export const taskTabs: readonly ['table', 'board', 'gantt', 'calendar', 'file', 'permissions'] = [
+export const taskTabs: readonly ['table', 'board', 'gantt', 'calendar'] = [
   'table',
   'board',
   'gantt',
   'calendar',
-  'file',
-  'permissions',
 ]
 
 /** Priorities accepted by task create and edit forms. */

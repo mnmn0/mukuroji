@@ -131,8 +131,6 @@ export const workItemsMessages = {
   'tasks.tab.board': 'ボード',
   'tasks.tab.gantt': '期限順',
   'tasks.tab.calendar': '期限カレンダー',
-  'tasks.tab.file': 'ファイル',
-  'tasks.tab.permissions': '権限',
   'tasks.view.table': 'テーブルビュー',
   'tasks.view.board': 'ボードビュー',
   'tasks.view.gantt': '期限順リスト',

@@ -34,17 +34,10 @@ import {
   teamIssueActivityFixtures,
 } from '../../issues/fixtures'
 import { projectDirectoryFixtures } from '../../projects/fixtures'
-import type { ProjectMember, ProjectUser } from '../../projects/api'
+import type { ProjectMember } from '../../projects/api'
 import { referoTaskFixtures } from '../fixtures'
 import { fileArtifactsControllerFixture } from '../../files/fixtures'
-import type { FileArtifactsController } from '../../files/mutations/useFileArtifacts'
 import { teamWorkItemConfigurationFixture } from '../../work-items/fixtures'
-
-const projectFilesControllerFixture = {
-  ...fileArtifactsControllerFixture,
-  approvals: [],
-  scope: { kind: 'project', projectId: 'refero', teamId: 'core-team' },
-} satisfies FileArtifactsController
 
 /** Long destination labels used by the create-panel responsive story. */
 const createOpenTeams = projectDirectoryFixtures.map((team) => team.id === 'core-team'
@@ -72,27 +65,6 @@ const assigneeOptions: ProjectMember[] = [
     name: '鈴木 大輔',
     role: 'member',
     updatedAt: '2026-06-08T00:00:00.000Z',
-    workspaceStatus: 'active',
-  },
-]
-
-const projectUsers: ProjectUser[] = [
-  {
-    id: 'sato@example.com',
-    username: 'sato@example.com',
-    email: 'sato@example.com',
-    name: '佐藤 花子',
-    enabled: true,
-    status: 'CONFIRMED',
-    workspaceStatus: 'active',
-  },
-  {
-    id: 'viewer@example.com',
-    username: 'viewer@example.com',
-    email: 'viewer@example.com',
-    name: 'Viewer User',
-    enabled: true,
-    status: 'CONFIRMED',
     workspaceStatus: 'active',
   },
 ]
@@ -764,16 +736,11 @@ const meta = {
     activeProjectTeamId: 'core-team',
     locale: 'ja',
     assigneeOptions,
-    canManageProjectMembers: true,
     collaboration: issueCollaborationControllerFixture,
     artifacts: fileArtifactsControllerFixture,
     currentWorkspaceMemberKey: 'demo@example.com',
     projectId: 'refero',
-    projectFiles: projectFilesControllerFixture,
-    projectMembers: assigneeOptions,
     projectName: 'Refero',
-    projectUserQuery: '',
-    projectUsers,
     onCreateTask: async () => undefined,
     onProjectQuickAccessToggle,
     onUpdateIssue: async () => undefined,
@@ -1181,24 +1148,6 @@ export const DueDates: Story = {
 export const Calendar: Story = {
   args: {
     initialTab: 'calendar',
-  },
-}
-
-/**
- * ファイルビューを初期表示する状態です。
- */
-export const File: Story = {
-  args: {
-    initialTab: 'file',
-  },
-}
-
-/**
- * 権限管理ビューを初期表示する状態です。
- */
-export const Permissions: Story = {
-  args: {
-    initialTab: 'permissions',
   },
 }
 

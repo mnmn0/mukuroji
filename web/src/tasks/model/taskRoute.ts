@@ -3,7 +3,6 @@ import type { TeamIssue } from '../../issues/api'
 import type {
   ProjectDirectoryProject,
   ProjectDirectoryTeam,
-  ProjectUser,
 } from '../../projects/api'
 
 /** Inputs used to resolve Project, Team, and Issue context for the task route. */
@@ -66,37 +65,6 @@ export type ProjectTaskRouteContext = {
  */
 export function resolveCurrentUserProjectKey(user: CurrentUser | undefined) {
   return (user?.attributes.email ?? user?.username ?? '').trim().toLowerCase()
-}
-
-/**
- * Builds the identity for an accumulated Project-user page.
- *
- * @param projectId - The Project whose assignment candidates are being listed.
- * @param query - The current user search query.
- * @returns A stable key that separates Project and search result pages.
- */
-export function createProjectUsersPageKey(projectId: string, query: string) {
-  return `${projectId}\u0000${query.trim()}`
-}
-
-/**
- * Merges paginated Project users by their canonical identifier.
- *
- * @param currentUsers - Users retained from earlier pages.
- * @param nextUsers - Users returned by the next page.
- * @returns The deduplicated users in first-seen order.
- */
-export function mergeProjectUsers(
-  currentUsers: readonly ProjectUser[],
-  nextUsers: readonly ProjectUser[],
-) {
-  const usersById = new Map(currentUsers.map((user) => [user.id, user]))
-
-  for (const user of nextUsers) {
-    usersById.set(user.id, user)
-  }
-
-  return Array.from(usersById.values())
 }
 
 /**
