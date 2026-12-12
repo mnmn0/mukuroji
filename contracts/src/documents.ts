@@ -1090,6 +1090,11 @@ export type DocumentTreeResponse = {
    * 次 page を取得する scope-bound opaque cursor です。
    */
   nextCursor?: string
+  /**
+   * Whether the viewer may create a Document in the requested scope; present only when the list
+   * was asked for one scope.
+   */
+  canCreate?: boolean
 }
 
 /**

@@ -58,7 +58,10 @@ import {
 import { canMemberViewWorkItemScope } from '../shared/member-work-item-visibility'
 import { TRIAGE_NON_GUEST_MEMBER_CONDITION_OPTIONS } from '../shared/constants'
 import { requireTriageTeamAccess } from '../shared/customer-access'
-import { projectWorkItemSearchDocumentBestEffort } from '../shared/document-access'
+import {
+  projectCreatedWorkItemSearchDocumentBestEffort,
+  repairReplayedWorkItemSearchDocumentBestEffort,
+} from '../shared/search-access'
 import { readBearerAccessToken, readJson } from '../shared/http'
 import { resolveTrustedRequestSource } from '../../infrastructure/http/trusted-request-source'
 import { readOptionalPositiveQueryInteger } from '../shared/input-parsing'
@@ -1109,7 +1112,21 @@ async function acceptTriageEntryAsNewWorkItem(
     request.entryId,
     request.idempotency,
   )
-  if (replay) return replay
+  if (replay) {
+    // The acceptance committed with its Work Item; only a projection the first send missed is
+    // restored, without accepting again.
+    const workItem = replay.entry.canonicalWorkItem
+    if (workItem) {
+      await repairReplayedWorkItemSearchDocumentBestEffort(
+        request.workspaceId,
+        workItem.teamId,
+        workItem.workItemId,
+        'Triage acceptance replay',
+        request.auditContext.correlationId,
+      )
+    }
+    return replay
+  }
 
   const entry = await workItemDependencies.triage.getEntryForMutation(
     request.workspaceId,
@@ -1272,11 +1289,14 @@ async function acceptTriageEntryAsNewWorkItem(
       transactItems: acceptance.transactItems,
     },
   )
-  await projectWorkItemSearchDocumentBestEffort(
+  // A replay is repaired from the row stored now instead of writing no relations, so it restores
+  // a projection the first send missed without erasing what changed since.
+  await projectCreatedWorkItemSearchDocumentBestEffort(
     request.workspaceId,
     created.issue,
+    created.idempotentReplay === true,
     'Triage acceptance',
-    [],
+    request.auditContext.correlationId,
   )
   return { entry: acceptance.entry, replayed: false }
 }

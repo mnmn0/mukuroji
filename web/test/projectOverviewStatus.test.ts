@@ -72,8 +72,8 @@ describe('listProjectOverviewProblems', () => {
       ['update', 'overview'],
       ['overdue', 'plan'],
       ['blocked', 'plan'],
-      ['risk', 'plan'],
-      ['decision', 'plan'],
+      ['risk', 'records'],
+      ['decision', 'records'],
       ['agent', 'factory'],
     ])
     expect(problems.filter(isProjectOverviewThresholdProblem).map((problem) => problem.kind)).toEqual(['delay', 'budget', 'update'])
