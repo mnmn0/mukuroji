@@ -414,7 +414,7 @@ export const focusProjectLogEntriesFixture = [
     severity: 'critical',
     reason: 'review-overdue',
     reviewDueDate: '2026-08-05',
-    deepLink: '/projects/refero/plan?teamId=core-team&tab=permissions',
+    deepLink: '/projects/refero/records?teamId=core-team',
   },
   {
     id: 'project-log:core-team:untitled:issue-1',
@@ -426,7 +426,7 @@ export const focusProjectLogEntriesFixture = [
     severity: 'medium',
     reason: 'review-overdue',
     reviewDueDate: '2026-08-08',
-    deepLink: '/projects/untitled/plan?teamId=core-team&tab=permissions',
+    deepLink: '/projects/untitled/records?teamId=core-team',
   },
   {
     id: 'project-log:design-team:brand-refresh:change-1',
@@ -438,6 +438,6 @@ export const focusProjectLogEntriesFixture = [
     title: 'Move the launch by one week',
     severity: 'high',
     reason: 'decision-pending',
-    deepLink: '/projects/brand-refresh/plan?teamId=design-team&tab=permissions',
+    deepLink: '/projects/brand-refresh/records?teamId=design-team',
   },
 ] satisfies FocusProjectLogEntry[]

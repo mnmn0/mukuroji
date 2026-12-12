@@ -6,6 +6,8 @@ import {
   COLLABORATION_CONTEXT_SCHEMA_VERSION,
   DEFAULT_WORK_ITEM_TYPE,
   DEFAULT_WORK_ITEM_SCHEDULE_CALENDAR_POLICY,
+  deriveWorkItemScheduleDueDate,
+  isWorkspaceCalendarWeekday,
   AUTOMATION_SCHEMA_VERSION,
   FOCUS_SCHEMA_VERSION,
   matchesScopedWorkItemScheduleFilter,
@@ -15,6 +17,7 @@ import {
   WORK_ITEM_SCHEMA_VERSION,
   type AnalyticsExportInput,
   type AnalyticsQueryInput,
+  type ApplyDocumentOperationsInput,
   type ApprovalRequest,
   type BulkOperationAction,
   type ConfirmWorkItemScheduleChangeInput,
@@ -36,6 +39,7 @@ import {
   type WorkItemRelation,
   type WorkItemRelationType,
   type WorkItemSchedule,
+  type WorkItemScheduleCalendarPolicy,
   type WorkItemScheduleChangePreview,
   type WorkItemScheduleDependency,
   type WorkItemScheduleDependencyConflict,
@@ -50,6 +54,7 @@ import {
   analyticsReportFixtures,
   analyticsSnapshotFixture,
 } from '../src/analytics/fixtures'
+import { documentRecordFixture, editableDocumentCapabilities } from '../src/documents/fixtures'
 import { factoryBoardFixture } from '../src/features/factory-board/fixtures'
 import { focusQueueResponseFixture } from '../src/features/focus-queue/fixtures'
 import { aiAssistancePolicyFixture, aiAssistancePreferenceFixture } from '../src/features/ai-assistance/fixtures'
@@ -423,6 +428,217 @@ type MockAuthenticatedTaskPageOptions = {
  * 認証済みタスク画面を開くため、localStorage に session を注入し、
  * `/api/auth/me` と canonical Work Item API を stub します。
  */
+/** Requests a mocked Document create received, and how many pages it stored. */
+type LostDocumentCreates = {
+  /** Idempotency-Key of each create request. */
+  keys: (string | null)[]
+  /** Body of each create request. */
+  bodies: (string | null)[]
+  /** Pages stored; a same-key retry returns the stored page instead of storing another. */
+  stored: number
+}
+
+/**
+ * Mocks a Document create whose first response is lost after the page was stored, as the server
+ * would: a retry with the same key and body gets the stored page, and any other create is refused.
+ *
+ * @param page - Playwright page.
+ * @param loss - Whether the first response is cut off or arrives unreadable.
+ * @returns The requests received, filled in as they arrive.
+ */
+async function mockLostDocumentCreate(page: Page, loss: 'lost' | 'unreadable'): Promise<LostDocumentCreates> {
+  const creates: LostDocumentCreates = { keys: [], bodies: [], stored: 0 }
+  const storedPage = {
+    ...documentRecordFixture,
+    id: 'doc-created-1',
+    title: '無題のページ',
+    scope: { type: 'project', projectId: 'refero' },
+  }
+  // The editor's own reads of the stored page, so it opens as it would against the server.
+  const documentPath = '/api/documents/doc-created-1'
+  await page.route((url) => url.pathname === `${documentPath}/versions`, (route) => route.fulfill({ json: { versions: [] } }))
+  await page.route((url) => url.pathname === `${documentPath}/comments`, (route) => route.fulfill({ json: { comments: [] } }))
+  await page.route((url) => url.pathname === `${documentPath}/shares`, (route) =>
+    route.fulfill({ json: { memberShares: [], publicShares: [] } }))
+  await page.route((url) => url.pathname.startsWith(`${documentPath}/presence`), (route) =>
+    route.fulfill({ json: { presences: [] } }))
+  await page.route((url) => url.pathname === `${documentPath}/recent`, (route) => route.fulfill({ status: 204 }))
+  await page.route((url) => url.pathname === `${documentPath}/realtime/tickets`, (route) =>
+    route.fulfill({ status: 503, json: { code: 'RealtimeUnavailable', message: 'Unavailable.' } }))
+  await page.route((url) => url.pathname === '/api/documents/recent', (route) => route.fulfill({ json: { documents: [] } }))
+  await page.route(
+    (url) => url.pathname === '/api/documents' && !url.searchParams.has('projectId'),
+    async (route) => {
+      if (route.request().method() !== 'GET') {
+        await route.fallback()
+        return
+      }
+      const archived = new URL(route.request().url()).searchParams.get('archived') === 'true'
+      await route.fulfill({ json: { nodes: creates.stored > 0 && !archived ? [storedPage] : [] } })
+    },
+  )
+  await page.route(/.*\/api\/documents\/doc-created-1$/, async (route) => {
+    if (creates.stored === 0) {
+      await route.fulfill({ status: 404, json: { code: 'DocumentNotFound' } })
+      return
+    }
+    await route.fulfill({ json: { document: storedPage } })
+  })
+  await page.route(/.*\/api\/documents$/, async (route) => {
+    if (route.request().method() !== 'POST') {
+      await route.fallback()
+      return
+    }
+    const key = await route.request().headerValue('idempotency-key')
+    const body = route.request().postData()
+    creates.keys.push(key)
+    creates.bodies.push(body)
+    if (creates.keys.length === 1) {
+      creates.stored += 1
+      if (loss === 'lost') await route.abort('connectionreset')
+      else await route.fulfill({ status: 201, contentType: 'application/json', body: '{"document":' })
+      return
+    }
+    if (key !== creates.keys[0] || body !== creates.bodies[0]) {
+      await route.fulfill({ status: 409, json: { code: 'IdempotencyConflict' } })
+      return
+    }
+    await route.fulfill({ status: 201, json: { document: storedPage } })
+  })
+  return creates
+}
+
+/** Requests a mocked Work Item create received, and the Work Item it stored. */
+type LostWorkItemCreates = {
+  /** Idempotency-Key of each create request. */
+  keys: (string | null)[]
+  /** Body of each create request. */
+  bodies: (string | null)[]
+  /** Project the first create named, which the stored Work Item belongs to. */
+  projectIds: (string | undefined)[]
+  /** Work Items stored; a same-key retry returns the stored Work Item instead of storing another. */
+  stored: number
+  /** Short ID of the Work Item the first create stored. */
+  storedId: string
+}
+
+/**
+ * Tells whether a value is a local `YYYY-MM-DD` date.
+ *
+ * @param value - Value to check.
+ * @returns Whether the value is such a date.
+ */
+function isLocalDate(value: unknown): value is string {
+  return typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/u.test(value)
+}
+
+/**
+ * Reads the schedule of a Work Item create the way the API requires it: complete, with its
+ * calendar policy and the dates its mode needs.
+ *
+ * @param value - The `schedule` field of the request.
+ * @returns The schedule, or `undefined` when it is missing or incomplete.
+ */
+function readCreateSchedule(value: unknown): WorkItemSchedule | undefined {
+  if (typeof value !== 'object' || value === null) return undefined
+  const schedule: Record<string, unknown> = { ...value }
+  const policy: unknown = schedule.calendarPolicy
+  if (typeof policy !== 'object' || policy === null) return undefined
+  const { timeZone, workingWeekdays, holidays }: Record<string, unknown> = { ...policy }
+  if (
+    typeof timeZone !== 'string' ||
+    !Array.isArray(workingWeekdays) || !workingWeekdays.every(isWorkspaceCalendarWeekday) ||
+    !Array.isArray(holidays) || !holidays.every(isLocalDate)
+  ) {
+    return undefined
+  }
+  const calendarPolicy: WorkItemScheduleCalendarPolicy = { timeZone, workingWeekdays, holidays }
+  const { mode, dueDate, startDate, endDate, durationDays } = schedule
+  if (mode === 'unscheduled') return { mode, calendarPolicy }
+  if (mode === 'due-date') return isLocalDate(dueDate) ? { mode, calendarPolicy, dueDate } : undefined
+  if (!isLocalDate(startDate) || !isLocalDate(endDate)) return undefined
+  if (mode === 'milestone') return durationDays === 0 ? { mode, calendarPolicy, startDate, endDate, durationDays } : undefined
+  if (mode === 'date-range' && typeof durationDays === 'number' && durationDays > 0) {
+    return { mode, calendarPolicy, startDate, endDate, durationDays }
+  }
+  return undefined
+}
+
+/**
+ * Mocks a Work Item create whose first response is lost after the Work Item was stored, as the
+ * server would: a retry with the same key and body gets the stored Work Item, and any other create
+ * is refused.
+ *
+ * @param page - Playwright page.
+ * @param loss - Whether the first response is cut off or arrives without a readable Work Item.
+ * @param beforeReplay - Runs just before a same-key retry gets the stored Work Item back.
+ * @returns The requests received and the stored Work Item, filled in as they arrive.
+ */
+async function mockLostWorkItemCreate(
+  page: Page,
+  loss: 'lost' | 'unreadable',
+  beforeReplay: () => void = () => {},
+): Promise<LostWorkItemCreates> {
+  const creates: LostWorkItemCreates = { keys: [], bodies: [], projectIds: [], stored: 0, storedId: 'web-stored-item-1' }
+  let storedIssue: TeamIssue | undefined
+  await page.route(/.*\/api\/teams\/core-team\/issues$/, async (route) => {
+    if (route.request().method() !== 'POST') {
+      await route.fallback()
+      return
+    }
+    const key = await route.request().headerValue('idempotency-key')
+    const body = route.request().postData()
+    // Like the server, a due date of its own instead of the one the schedule gives is refused
+    // before a stored create is looked up or anything is stored.
+    const sent: unknown = route.request().postDataJSON()
+    if (typeof sent === 'object' && sent !== null && 'dueDate' in sent) {
+      await route.fulfill({ status: 400, json: { code: 'InvalidWorkItemSchedule', message: 'dueDate is derived from schedule.' } })
+      return
+    }
+    creates.keys.push(key)
+    creates.bodies.push(body)
+    if (creates.keys.length === 1) {
+      const input: {
+        title?: string
+        description?: string
+        priority?: TeamIssue['priority']
+        assignedProjectId?: string
+        schedule?: unknown
+      } = route.request().postDataJSON()
+      // Like the server, a create without a complete schedule is refused before anything is
+      // stored, and the stored Work Item keeps the schedule the create sent.
+      const schedule = readCreateSchedule(input.schedule)
+      if (!schedule) {
+        await route.fulfill({ status: 400, json: { code: 'InvalidRequest', message: 'schedule is required.' } })
+        return
+      }
+      // The server does not fill in a Project the request leaves out, so the stored Work Item
+      // belongs only to the Project the create names.
+      creates.projectIds.push(input.assignedProjectId)
+      storedIssue = createStoredTeamIssue({
+        id: creates.storedId,
+        title: input.title ?? '',
+        description: input.description,
+        priority: input.priority ?? 'medium',
+        assignedProjectId: input.assignedProjectId,
+        schedule,
+        dueDate: deriveWorkItemScheduleDueDate(schedule),
+      })
+      creates.stored += 1
+      if (loss === 'lost') await route.abort('connectionreset')
+      else await route.fulfill({ status: 201, json: {} })
+      return
+    }
+    if (key !== creates.keys[0] || body !== creates.bodies[0] || !storedIssue) {
+      await route.fulfill({ status: 409, json: { code: 'IdempotentWorkItemCreateConflict' } })
+      return
+    }
+    beforeReplay()
+    await route.fulfill({ status: 201, json: { issue: storedIssue } })
+  })
+  return creates
+}
+
 async function mockAuthenticatedTaskPage(
   page: Page,
   taskResponse = referoTaskFixtures,
@@ -744,6 +960,18 @@ async function mockAuthenticatedTaskPage(
     window.localStorage.setItem('mukuroji.auth', JSON.stringify(session))
   }, options.authSession ?? authSession)
 
+  // A Project's pages are listed empty unless a test answers them, and this viewer may create
+  // pages there, as a Project member may.
+  await page.route(
+    (url) => url.pathname === '/api/documents' && url.searchParams.get('scope') === 'project',
+    async (route) => {
+      if (route.request().method() !== 'GET') {
+        await route.fallback()
+        return
+      }
+      await route.fulfill({ json: { nodes: [], canCreate: true } })
+    },
+  )
   await page.route('**/api/auth/me', async (route) => {
     await route.fulfill({
       json: {
@@ -2313,7 +2541,7 @@ async function mockAuthenticatedTaskPage(
     })
   })
 
-  await page.route(/.*\/api\/projects\/[^/]+\/members(?:\/[^/]+)?$/, async (route) => {
+  await page.route(/.*\/api\/projects\/[^/]+\/members(?:\/[^/?]+)?(?:\?.*)?$/, async (route) => {
     expect(route.request().headers().authorization).toBe('Bearer test-access-token')
 
     const pathSegments = new URL(route.request().url()).pathname.split('/')
@@ -3902,6 +4130,56 @@ async function expectWorkspaceRouteShell(page: Page, title: string): Promise<Loc
   return sidebar
 }
 
+/**
+ * Stops the editor's interval reads of the notes, which SWR skips while the page is hidden, so
+ * each read a test answers comes from the flow under test.
+ *
+ * @param page - Page showing the editor.
+ */
+async function stopDocumentPolling(page: Page) {
+  await page.evaluate(() => {
+    Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'hidden' })
+  })
+}
+
+/**
+ * Answers the reads of the Project's meeting notes from the documents tab and from the Document
+ * editor, always with the notes as they are now.
+ *
+ * @param page - Page under test.
+ * @param notes - Returns the stored notes.
+ */
+async function routeNotesForEditor(page: Page, notes: () => unknown) {
+  await page.route(/.*\/api\/documents\?.*projectId=refero.*$/, async (route) => {
+    await route.fulfill({ json: { nodes: [notes()] } })
+  })
+  await page.route(/.*\/api\/documents\/refero-weekly$/, async (route) => {
+    await route.fulfill({ json: { document: notes() } })
+  })
+  // The editor's own reads of the notes.
+  const documentPath = '/api/documents/refero-weekly'
+  await page.route((url) => url.pathname === `${documentPath}/versions`, (route) => route.fulfill({ json: { versions: [] } }))
+  await page.route((url) => url.pathname === `${documentPath}/comments`, (route) => route.fulfill({ json: { comments: [] } }))
+  await page.route((url) => url.pathname === `${documentPath}/shares`, (route) =>
+    route.fulfill({ json: { memberShares: [], publicShares: [] } }))
+  await page.route((url) => url.pathname.startsWith(`${documentPath}/presence`), (route) =>
+    route.fulfill({ json: { presences: [] } }))
+  await page.route((url) => url.pathname === `${documentPath}/recent`, (route) => route.fulfill({ status: 204 }))
+  await page.route((url) => url.pathname === `${documentPath}/realtime/tickets`, (route) =>
+    route.fulfill({ status: 503, json: { code: 'RealtimeUnavailable', message: 'Unavailable.' } }))
+  await page.route((url) => url.pathname === '/api/documents/recent', (route) => route.fulfill({ json: { documents: [] } }))
+  await page.route(
+    (url) => url.pathname === '/api/documents' && !url.searchParams.has('projectId'),
+    async (route) => {
+      if (route.request().method() !== 'GET') {
+        await route.fallback()
+        return
+      }
+      await route.fulfill({ json: { nodes: [notes()] } })
+    },
+  )
+}
+
 test.describe('authenticated task page', () => {
   test.beforeEach(async ({ page }) => {
     await mockAuthenticatedTaskPage(page)
@@ -4084,7 +4362,7 @@ test.describe('authenticated task page', () => {
           title: 'CSV 出力を範囲に追加',
           severity: 'medium',
           reason: 'decision-pending',
-          deepLink: '/projects/refero/plan?teamId=core-team&tab=permissions',
+          deepLink: '/projects/refero/records?teamId=core-team',
         },
         {
           id: 'project-log:core-team:refero:risk-vendor',
@@ -4097,7 +4375,7 @@ test.describe('authenticated task page', () => {
           severity: 'high',
           reason: 'review-overdue',
           reviewDueDate: '2026-06-01',
-          deepLink: '/projects/refero/plan?teamId=core-team&tab=permissions',
+          deepLink: '/projects/refero/records?teamId=core-team',
         },
       ],
     }
@@ -4110,18 +4388,1782 @@ test.describe('authenticated task page', () => {
     await expect(projectLog).toContainText('見直して期限を今日以降に更新するか、クローズすると消えます')
     await projectLog.getByRole('link', { name: '主要部品のベンダー納期遅延' }).click()
     await expect(page.getByTestId('project-raid-log')).toBeVisible()
-    // The tab request is consumed once the screen switches, so the URL keeps only the Project.
-    await expect(page).toHaveURL('/projects/refero/plan?teamId=core-team')
+    await expect(page).toHaveURL('/projects/refero/records?teamId=core-team')
 
-    // A link opened before the current user loads still opens the log: the screen is keyed by the
-    // user's scope, so the request is kept until that scope is known.
+    // A link opened before the current user loads still opens the log once that user is known.
     await page.route('**/api/auth/me', async (route) => {
       await new Promise((resolve) => setTimeout(resolve, 500))
       await route.fallback()
     })
-    await page.goto('/projects/refero/plan?teamId=core-team&tab=permissions')
+    await page.goto('/projects/refero/records?teamId=core-team')
     await expect(page.getByTestId('project-raid-log')).toBeVisible()
-    await expect(page).toHaveURL('/projects/refero/plan?teamId=core-team')
+  })
+
+  test('Issue #871: スマホ幅で記録タブに決定の候補を出し、ドキュメントタブで止まっている項目を Work Item にできる', async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 })
+    await page.route(/.*\/api\/teams\/core-team\/projects\/refero\/raid-log$/, async (route) => {
+      await route.fulfill({ json: { teamId: 'core-team', projectId: 'refero', entries: [], viewer: { canEdit: true } } })
+    })
+    await page.route(/.*\/api\/teams\/core-team\/projects\/refero\/decision-log$/, async (route) => {
+      await route.fulfill({ json: { teamId: 'core-team', projectId: 'refero', entries: [], viewer: { canEdit: true } } })
+    })
+    // Like the server, a dismissal is kept under the ID in its URL, and a dismissed candidate is
+    // not read again; a dismissal of any other ID is refused.
+    const dismissedIds: string[] = []
+    await page.route(/.*\/api\/teams\/core-team\/projects\/refero\/decision-candidates(\/[^/]+\/dismiss)?$/, async (route) => {
+      if (route.request().method() === 'POST') {
+        const dismissedId = /decision-candidates\/([^/]+)\/dismiss$/u.exec(new URL(route.request().url()).pathname)?.[1]
+        if (dismissedId !== 'cand-slack-1') {
+          await route.fulfill({ status: 404, json: { code: 'DecisionCandidateNotFound' } })
+          return
+        }
+        dismissedIds.push(dismissedId)
+        await route.fulfill({ status: 204 })
+        return
+      }
+      await route.fulfill({
+        json: {
+          teamId: 'core-team',
+          projectId: 'refero',
+          canEdit: true,
+          truncated: false,
+          candidates: dismissedIds.includes('cand-slack-1') ? [] : [{
+            id: 'cand-slack-1',
+            kind: 'slack-message',
+            title: 'リリースは 7 月 1 日に決定しました',
+            text: 'リリースは 7 月 1 日に決定しました',
+            url: 'https://acme.slack.com/archives/C1/p1',
+            place: '#refero',
+            occurredAt: '2026-06-09T00:00:00.000Z',
+          }],
+        },
+      })
+    })
+
+    await page.goto('/projects/refero/records?teamId=core-team')
+    const candidates = page.getByTestId('project-decision-candidates')
+    await expect(candidates.getByTestId('project-decision-candidate')).toContainText('リリースは 7 月 1 日に決定しました')
+    await expect(page.getByTestId('project-raid-log')).toBeVisible()
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390)
+    await candidates.getByRole('button', { name: '見送る' }).click()
+    await expect.poll(() => dismissedIds).toEqual(['cand-slack-1'])
+    await expect(candidates).toHaveCount(0)
+    // Read again, the server returns no candidate and none is shown.
+    const reread = page.waitForResponse((response) =>
+      response.request().method() === 'GET' &&
+      new URL(response.url()).pathname.endsWith('/projects/refero/decision-candidates'))
+    await page.reload()
+    const rereadBody: { candidates?: unknown[] } = await (await reread).json()
+    expect(rereadBody.candidates).toEqual([])
+    await expect(page.getByTestId('project-raid-log')).toBeVisible()
+    await expect(candidates).toHaveCount(0)
+
+    const meetingNotes = {
+      ...documentRecordFixture,
+      id: 'refero-weekly',
+      title: 'Refero 定例',
+      scope: { type: 'project', projectId: 'refero' },
+      capabilities: editableDocumentCapabilities,
+      updatedAt: '2026-06-09T00:00:00.000Z',
+    }
+    // The Document as stored now; a saved link adds its relation.
+    let storedNotes = meetingNotes
+    await page.route(/.*\/api\/documents\?.*projectId=refero.*$/, async (route) => {
+      await route.fulfill({ json: { nodes: [storedNotes] } })
+    })
+    await page.route(/.*\/api\/documents\/refero-weekly$/, async (route) => {
+      await route.fulfill({ json: { document: storedNotes } })
+    })
+    await page.getByTestId('project-tab-documents').click()
+    await expect(page).toHaveURL('/projects/refero/documents?teamId=core-team')
+    const pending = page.getByTestId('project-documents-pending')
+    await expect(pending.getByTestId('project-documents-action-item')).toContainText('Confirm rollout owner')
+    await expect(page.getByTestId('project-documents-row')).toContainText('Refero 定例')
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390)
+    // Like the server, the first create commits the Work Item under its key and body, and its
+    // response is lost on the way back. A send with that key and body gets the same Work Item back;
+    // any other send would be a second Work Item, which the mock refuses. The notes change just
+    // before the retry returns, so every link must read their revision again.
+    const creates = await mockLostWorkItemCreate(page, 'lost', () => {
+      storedNotes = { ...storedNotes, revision: storedNotes.revision + 1 }
+    })
+    let linkAttempts = 0
+    const linkBaseRevisions: number[] = []
+    const linkedWorkItemIds: (string | undefined)[] = []
+    await page.route(/.*\/api\/documents\/refero-weekly\/operations$/, async (route) => {
+      linkAttempts += 1
+      const sent: ApplyDocumentOperationsInput = route.request().postDataJSON()
+      linkBaseRevisions.push(sent.baseRevision)
+      if (linkAttempts === 1) {
+        // Another editor changes the notes after the failed link, so the retry must read them again.
+        storedNotes = { ...storedNotes, revision: storedNotes.revision + 1 }
+        await route.fulfill({ status: 503, json: { code: 'Unavailable' } })
+        return
+      }
+      const input: ApplyDocumentOperationsInput = route.request().postDataJSON()
+      const operation = input.operations[0]
+      if (operation?.type !== 'upsert-relation') {
+        await route.fulfill({ status: 400, json: { code: 'InvalidDocumentOperation' } })
+        return
+      }
+      // Like the server, a link based on any other revision than the stored one is refused.
+      if (input.baseRevision !== storedNotes.revision) {
+        await route.fulfill({ status: 409, json: { code: 'DocumentRevisionAhead' } })
+        return
+      }
+      linkedWorkItemIds.push(operation.relation.target.kind === 'work-item' ? operation.relation.target.workItemId : undefined)
+      storedNotes = {
+        ...storedNotes,
+        revision: storedNotes.revision + 1,
+        relations: [...storedNotes.relations, operation.relation],
+      }
+      await route.fulfill({
+        json: {
+          documentId: storedNotes.id,
+          revision: storedNotes.revision,
+          appliedOperationIds: [operation.operationId],
+          updatedAt: '2026-06-10T00:00:00.000Z',
+        },
+      })
+    })
+    await pending.getByTestId('project-documents-make-work-item').click()
+    const dialog = page.getByRole('dialog')
+    await expect(dialog).toBeVisible()
+    await dialog.getByRole('button', { name: '作成', exact: true }).click()
+    await expect(dialog.getByRole('alert')).toContainText('Work Item を作成できませんでした')
+
+    // After leaving the tab, the next create resends the same request and idempotency key without
+    // building it again, so even an unreadable or changed Team configuration does not alter it.
+    await page.route(/.*\/api\/teams\/core-team\/work-item-configuration$/, async (route) => {
+      await route.fulfill({ status: 503, json: { code: 'Unavailable' } })
+    })
+    await dialog.getByRole('button', { name: 'キャンセル' }).click()
+    await page.getByTestId('project-tab-records').click()
+    await page.getByTestId('project-tab-documents').click()
+    await pending.getByTestId('project-documents-make-work-item').click()
+    // The first create may have gone through, so its details are locked and sent again unchanged.
+    await expect(dialog.getByRole('status')).toContainText('同じ内容で送ります')
+    await expect(dialog.getByLabel('タイトル', { exact: true })).toBeDisabled()
+    await dialog.getByRole('button', { name: '作成', exact: true }).click()
+    await expect(dialog.getByRole('alert')).toContainText('リンクに失敗しました')
+    expect(creates.keys).toHaveLength(2)
+    expect(creates.keys[0]).toEqual(expect.stringMatching(/\S/))
+    expect(creates.keys[1]).toBe(creates.keys[0])
+    expect(creates.bodies[1]).toBe(creates.bodies[0])
+    expect(creates.stored).toBe(1)
+    expect(creates.projectIds).toEqual(['refero'])
+
+    // Leaving the tab and coming back only links the Work Item made before.
+    await dialog.getByRole('button', { name: 'キャンセル' }).click()
+    await page.getByTestId('project-tab-records').click()
+    await page.getByTestId('project-tab-documents').click()
+    await pending.getByTestId('project-documents-make-work-item').click()
+    await expect(dialog).toContainText('項目へのリンクだけをやり直します')
+    await dialog.getByRole('button', { name: 'リンクをやり直す' }).click()
+    await expect.poll(() => linkAttempts).toBe(2)
+    // The failed link names the revision the notes reached after the create, and the retry the
+    // one after the other editor's change.
+    expect(linkBaseRevisions).toEqual([meetingNotes.revision + 1, meetingNotes.revision + 2])
+    expect(creates.keys).toHaveLength(2)
+    expect(creates.stored).toBe(1)
+    // The retried link names the Work Item the first create stored, and the item now opens it.
+    expect(linkedWorkItemIds).toEqual([`team/core-team/issue/${creates.storedId}`])
+    const openWorkItem = pending.getByRole('link', { name: 'Work Item を開く' })
+    await expect(openWorkItem).toBeVisible()
+    expect(await openWorkItem.getAttribute('href')).toContain(encodeURIComponent(creates.storedId))
+  })
+
+  test('Issue #871: teamId のない記録タブを開け、メンバーを読めないと知らせ、決定ログに記録した候補を消す', async ({ page }) => {
+    await page.route(/.*\/api\/teams\/core-team\/projects\/refero\/raid-log$/, async (route) => {
+      await route.fulfill({ json: { teamId: 'core-team', projectId: 'refero', entries: [], viewer: { canEdit: true } } })
+    })
+    // Like the server, a candidate drops out only once a saved decision names its URL as a source.
+    // Saves go to `/decision-log/entries` only; the log itself is read from `/decision-log`.
+    const savedSourceUrls: string[] = []
+    const savedEntries: Record<string, unknown>[] = []
+    let saves = 0
+    let candidateReads = 0
+    await page.route(/.*\/api\/teams\/core-team\/projects\/refero\/decision-log\/entries$/, async (route) => {
+      if (route.request().method() !== 'POST') {
+        await route.fulfill({ status: 405, json: { code: 'MethodNotAllowed' } })
+        return
+      }
+      const body: { entry: Record<string, unknown> & { sources?: { url: string }[] } } = route.request().postDataJSON()
+      savedSourceUrls.push(...(body.entry.sources ?? []).map((source) => source.url))
+      saves += 1
+      const entry = {
+        ...body.entry,
+        id: `decision-${saves}`,
+        recordedByMemberId: 'demo@example.com',
+        revision: 1,
+        createdAt: '2026-06-10T00:00:00.000Z',
+        updatedAt: '2026-06-10T00:00:00.000Z',
+      }
+      savedEntries.push(entry)
+      await route.fulfill({ status: 201, json: { teamId: 'core-team', projectId: 'refero', entry } })
+    })
+    await page.route(/.*\/api\/teams\/core-team\/projects\/refero\/decision-log$/, async (route) => {
+      if (route.request().method() !== 'GET') {
+        await route.fulfill({ status: 405, json: { code: 'MethodNotAllowed' } })
+        return
+      }
+      await route.fulfill({
+        json: { teamId: 'core-team', projectId: 'refero', entries: savedEntries, viewer: { canEdit: true } },
+      })
+    })
+    await page.route(/.*\/api\/teams\/core-team\/projects\/refero\/decision-candidates$/, async (route) => {
+      candidateReads += 1
+      const candidateUrl = 'https://acme.slack.com/archives/C1/p1'
+      await route.fulfill({
+        json: {
+          teamId: 'core-team',
+          projectId: 'refero',
+          canEdit: true,
+          truncated: false,
+          candidates: savedSourceUrls.some((url) => url === candidateUrl) ? [] : [{
+            id: 'cand-slack-1',
+            kind: 'slack-message',
+            title: 'リリースは 7 月 1 日に決定しました',
+            text: 'リリースは 7 月 1 日に決定しました',
+            url: 'https://acme.slack.com/archives/C1/p1',
+            place: '#refero',
+            occurredAt: '2026-06-09T00:00:00.000Z',
+          }],
+        },
+      })
+    })
+    let memberReads = 0
+    await page.route(/.*\/api\/projects\/refero\/members(?:\?.*)?$/, async (route) => {
+      memberReads += 1
+      if (memberReads === 1) {
+        await route.fulfill({ status: 500, json: { code: 'Unavailable' } })
+        return
+      }
+      await route.fallback()
+    })
+
+    await page.goto('/projects/refero/records')
+    const candidates = page.getByTestId('project-decision-candidates')
+    await expect(candidates.getByTestId('project-decision-candidate')).toHaveCount(1)
+    const membersError = page.getByTestId('project-records-members-error')
+    await expect(membersError).toBeVisible()
+    await membersError.getByRole('button', { name: '再読み込み' }).click()
+    await expect(membersError).toHaveCount(0)
+
+    const log = page.getByTestId('project-decision-log')
+    // Saved without the candidate's URL, the candidate is read again and stays.
+    await log.getByTestId('project-decision-log-add').click()
+    await log.getByLabel('決定の要約').fill('別の決定')
+    await log.getByLabel('決めた内容').fill('出典なし')
+    const readsBeforeUnrelated = candidateReads
+    await log.getByRole('button', { name: '保存', exact: true }).click()
+    await expect.poll(() => saves).toBe(1)
+    await expect.poll(() => candidateReads).toBeGreaterThan(readsBeforeUnrelated)
+    await expect(candidates.getByTestId('project-decision-candidate')).toHaveCount(1)
+    await expect(log).toContainText('別の決定')
+
+    // Recorded from the candidate, the decision carries its URL as a source, and the candidate
+    // drops out.
+    await candidates.getByRole('button', { name: '確かめて記録' }).click()
+    const recordDialog = page.getByRole('dialog')
+    await expect(recordDialog.getByLabel('URL', { exact: true })).toHaveValue('https://acme.slack.com/archives/C1/p1')
+    await expect(recordDialog.getByLabel('決定の要約')).toHaveValue('リリースは 7 月 1 日に決定しました')
+    await recordDialog.getByRole('button', { name: '保存', exact: true }).click()
+    await expect.poll(() => saves).toBe(2)
+    expect(savedSourceUrls).toEqual(['https://acme.slack.com/archives/C1/p1'])
+    await expect(candidates.getByTestId('project-decision-candidate')).toHaveCount(0)
+    await expect(log).toContainText('リリースは 7 月 1 日に決定しました')
+    // Read again, the saved decision is still in the log.
+    await page.reload()
+    await expect(page.getByTestId('project-decision-log')).toContainText('リリースは 7 月 1 日に決定しました')
+  })
+
+  test('Issue #871: ページ作成の応答が失われても、タブを離れて戻ったとき同じ key で送り直し、作られたページを開く', async ({ page }) => {
+    const creates = await mockLostDocumentCreate(page, 'lost')
+
+    await page.goto('/projects/refero/documents?teamId=core-team')
+    await page.getByRole('button', { name: 'ページを作成' }).click()
+    await expect(page.getByText('ページを作成できませんでした。')).toBeVisible()
+    await page.getByTestId('project-tab-records').click()
+    await page.getByTestId('project-tab-documents').click()
+    const opened = page.waitForResponse((response) =>
+      new URL(response.url()).pathname.endsWith('/api/documents/doc-created-1') && response.status() === 200)
+    await page.getByRole('button', { name: 'ページを作成' }).click()
+    await expect(page).toHaveURL(/\/documents\/doc-created-1/)
+    // The stored page is read and shown, not an error.
+    const openedBody: { document?: { id?: unknown } } = await (await opened).json()
+    expect(openedBody.document?.id).toBe('doc-created-1')
+    await expect(page.getByTestId('document-editor')).toBeVisible()
+    await expect(page.getByRole('heading', { name: 'ドキュメントを開けませんでした' })).toHaveCount(0)
+    expect(creates.keys).toHaveLength(2)
+    expect(creates.keys[0]).toEqual(expect.stringMatching(/\S/))
+    expect(creates.keys[1]).toBe(creates.keys[0])
+    expect(creates.bodies[1]).toBe(creates.bodies[0])
+    expect(creates.stored).toBe(1)
+  })
+
+  test('Issue #871: ページ作成が読めない 201 応答を返しても、同じ内容と key で送り直し、作られたページを開く', async ({ page }) => {
+    const creates = await mockLostDocumentCreate(page, 'unreadable')
+
+    await page.goto('/projects/refero/documents?teamId=core-team')
+    await page.getByRole('button', { name: 'ページを作成' }).click()
+    await expect(page.getByText('ページを作成できませんでした。')).toBeVisible()
+    await page.getByTestId('project-tab-records').click()
+    await page.getByTestId('project-tab-documents').click()
+    const opened = page.waitForResponse((response) =>
+      new URL(response.url()).pathname.endsWith('/api/documents/doc-created-1') && response.status() === 200)
+    await page.getByRole('button', { name: 'ページを作成' }).click()
+    await expect(page).toHaveURL(/\/documents\/doc-created-1/)
+    // The stored page is read and shown, not an error.
+    const openedBody: { document?: { id?: unknown } } = await (await opened).json()
+    expect(openedBody.document?.id).toBe('doc-created-1')
+    await expect(page.getByTestId('document-editor')).toBeVisible()
+    await expect(page.getByRole('heading', { name: 'ドキュメントを開けませんでした' })).toHaveCount(0)
+    expect(creates.keys).toHaveLength(2)
+    expect(creates.keys[0]).toEqual(expect.stringMatching(/\S/))
+    expect(creates.keys[1]).toBe(creates.keys[0])
+    expect(creates.bodies[1]).toBe(creates.bodies[0])
+    expect(creates.stored).toBe(1)
+  })
+
+  test('Issue #871: ページ作成の応答が失われたあと言語を変えたり断られたりしても、最初の内容と同じ key で送り直す', async ({ page }) => {
+    const creates: { key: string | null, title: unknown }[] = []
+    await page.route(/.*\/api\/documents$/, async (route) => {
+      if (route.request().method() !== 'POST') {
+        await route.fallback()
+        return
+      }
+      const body: unknown = route.request().postDataJSON()
+      creates.push({
+        key: await route.request().headerValue('idempotency-key'),
+        title: typeof body === 'object' && body !== null && 'title' in body ? body.title : undefined,
+      })
+      // The first response is lost; the retry is refused, which does not settle the first.
+      if (creates.length === 1) await route.abort('connectionreset')
+      else await route.fulfill({ status: 409, json: { code: 'Conflict', message: 'Conflict' } })
+    })
+
+    await page.goto('/projects/refero/documents?teamId=core-team')
+    await page.getByRole('button', { name: 'ページを作成' }).click()
+    await expect(page.getByText('ページを作成できませんでした。')).toBeVisible()
+    await page.getByRole('button', { name: '設定' }).click()
+    await page.locator('select').filter({ has: page.locator('option[value="en"]') }).first().selectOption('en')
+    await page.goBack()
+    await expect(page).toHaveURL(/\/projects\/refero\/documents/)
+    await page.getByRole('button', { name: 'Create page' }).click()
+    await expect.poll(() => creates.length).toBe(2)
+    await expect(page.getByText('The page could not be created.')).toBeVisible()
+    await page.getByRole('button', { name: 'Create page' }).click()
+    await expect.poll(() => creates.length).toBe(3)
+    expect(creates[0]?.key).toEqual(expect.stringMatching(/\S/))
+    expect(creates[1]).toEqual(creates[0])
+    expect(creates[2]).toEqual(creates[0])
+    expect(creates[0]?.title).toBe('無題のページ')
+  })
+
+  test('Issue #871: ページ作成の応答を待つ間に言語を変えて送り直しても、最初の内容と同じ key のまま', async ({ page }) => {
+    const creates: { key: string | null, title: unknown }[] = []
+    let releaseFirst: (() => void) | undefined
+    await page.route(/.*\/api\/documents$/, async (route) => {
+      if (route.request().method() !== 'POST') {
+        await route.fallback()
+        return
+      }
+      const body: unknown = route.request().postDataJSON()
+      creates.push({
+        key: await route.request().headerValue('idempotency-key'),
+        title: typeof body === 'object' && body !== null && 'title' in body ? body.title : undefined,
+      })
+      // The first response is held until the language was changed and the create started again.
+      if (creates.length === 1) await new Promise<void>((resolve) => { releaseFirst = resolve })
+      await route.fulfill({ status: 503, json: { code: 'Unavailable', message: 'Unavailable.' } })
+    })
+
+    await page.goto('/projects/refero/documents?teamId=core-team')
+    await page.getByRole('button', { name: 'ページを作成' }).click()
+    await expect.poll(() => creates.length).toBe(1)
+    await page.getByRole('button', { name: '設定' }).click()
+    await page.locator('select').filter({ has: page.locator('option[value="en"]') }).first().selectOption('en')
+    await page.goBack()
+    await expect(page).toHaveURL(/\/projects\/refero\/documents/)
+    // Pressed again while the first create is unanswered, it waits for that create instead of
+    // sending another.
+    const createPage = page.getByRole('button', { name: 'Create page' })
+    await createPage.click()
+    await expect(createPage).toBeDisabled()
+    await page.waitForTimeout(300)
+    expect(creates).toHaveLength(1)
+    releaseFirst?.()
+    await expect(page.getByText('The page could not be created.')).toBeVisible()
+    await createPage.click()
+    await expect.poll(() => creates.length).toBe(2)
+    await expect(page.getByText('The page could not be created.')).toBeVisible()
+    expect(creates).toHaveLength(2)
+    expect(creates[0]?.key).toEqual(expect.stringMatching(/\S/))
+    expect(creates[0]?.title).toBe('無題のページ')
+    expect(creates[1]).toEqual(creates[0])
+  })
+
+  test('Issue #871: ページを作ってタブに戻ると、作ったページが一覧に出る', async ({ page }) => {
+    // Like the server, each page keeps the scope its create named, and a Project's list holds only
+    // the pages of that Project.
+    const created: { id: string; title: string; scope: unknown }[] = []
+    // Once set, the Project's list is answered only after the test lets it go.
+    let listHeld: Promise<void> | undefined
+    let releaseList = () => {}
+    await page.route(/.*\/api\/documents(?:\?.*)?$/, async (route) => {
+      const request = route.request()
+      if (request.method() === 'POST') {
+        const body: { title?: unknown; scope?: unknown } = request.postDataJSON()
+        const title = typeof body.title === 'string' ? body.title : ''
+        const document = { ...documentRecordFixture, id: `doc-created-${created.length + 1}`, title, scope: body.scope }
+        created.push({ id: document.id, title: document.title, scope: body.scope })
+        await route.fulfill({ status: 201, json: { document } })
+        return
+      }
+      const projectId = new URL(request.url()).searchParams.get('projectId')
+      if (projectId) {
+        if (listHeld) await listHeld
+        await route.fulfill({
+          json: {
+            nodes: created
+              .filter(({ scope }) =>
+                typeof scope === 'object' && scope !== null &&
+                'type' in scope && scope.type === 'project' &&
+                'projectId' in scope && scope.projectId === projectId)
+              .map((node) => ({ ...documentRecordFixture, ...node })),
+            canCreate: true,
+          },
+        })
+        return
+      }
+      await route.fallback()
+    })
+    const servedDetails: string[] = []
+    await page.route(/.*\/api\/documents\/doc-created-\d+$/, async (route) => {
+      const id = new URL(route.request().url()).pathname.split('/').at(-1) ?? ''
+      const node = created.find((entry) => entry.id === id)
+      if (!node) {
+        await route.fulfill({ status: 404, json: { code: 'DocumentNotFound' } })
+        return
+      }
+      if (!servedDetails.includes(id)) servedDetails.push(id)
+      await route.fulfill({ json: { document: { ...documentRecordFixture, ...node } } })
+    })
+
+    await page.goto('/projects/refero/documents?teamId=core-team')
+    const rows = page.getByTestId('project-documents-row')
+    await expect(page.getByText('このプロジェクトのドキュメントはまだありません。')).toBeVisible()
+    await page.getByRole('button', { name: 'ページを作成' }).click()
+    await expect(page).toHaveURL(/\/documents\/doc-created-1/)
+    expect(created.map(({ scope }) => scope)).toEqual([{ type: 'project', projectId: 'refero' }])
+    // The new page itself is read; this suite does not mock the rest of the editor's requests.
+    await expect.poll(() => servedDetails).toEqual(['doc-created-1'])
+    // Going straight back shows the new page while the list is still being read again.
+    listHeld = new Promise((resolve) => {
+      releaseList = resolve
+    })
+    await page.goBack()
+    await expect(page).toHaveURL(/\/projects\/refero\/documents/)
+    await expect(rows).toHaveCount(1)
+    await expect(rows).toContainText(created[0]?.title ?? 'missing')
+    // Any list read made on the way back is still held, so the row came from the created page.
+    releaseList()
+    listHeld = undefined
+    await expect(rows).toHaveCount(1)
+  })
+
+  test('Issue #871: 届かなかった作成の送り直しが入力の誤りで断られたら、内容を変えて作り直せる', async ({ page }) => {
+    const meetingNotes = {
+      ...documentRecordFixture,
+      id: 'refero-weekly',
+      title: 'Refero 定例',
+      scope: { type: 'project', projectId: 'refero' },
+      capabilities: editableDocumentCapabilities,
+      updatedAt: '2026-06-09T00:00:00.000Z',
+    }
+    await page.route(/.*\/api\/documents\?.*projectId=refero.*$/, async (route) => {
+      await route.fulfill({ json: { nodes: [meetingNotes] } })
+    })
+    await page.route(/.*\/api\/documents\/refero-weekly$/, async (route) => {
+      await route.fulfill({ json: { document: meetingNotes } })
+    })
+    // The first send never arrives, and its retry is refused as invalid, such as for a Work Item
+    // Type archived meanwhile; the server answers a retry only after looking for a stored create.
+    const keys: (string | null)[] = []
+    await page.route(/.*\/api\/teams\/core-team\/issues$/, async (route) => {
+      if (route.request().method() !== 'POST') {
+        await route.fallback()
+        return
+      }
+      keys.push(await route.request().headerValue('idempotency-key'))
+      if (keys.length === 1) {
+        await route.abort('connectionreset')
+        return
+      }
+      await route.fulfill({ status: 400, json: { code: 'ArchivedWorkItemType', message: 'The Work Item Type is archived.' } })
+    })
+
+    await page.goto('/projects/refero/documents?teamId=core-team')
+    const pending = page.getByTestId('project-documents-pending')
+    const dialog = page.getByRole('dialog')
+    await pending.getByTestId('project-documents-make-work-item').click()
+    await dialog.getByRole('button', { name: '作成', exact: true }).click()
+    await expect(dialog.getByRole('alert')).toBeVisible()
+    await dialog.getByRole('button', { name: 'キャンセル' }).click()
+    await pending.getByTestId('project-documents-make-work-item').click()
+    await expect(dialog.getByLabel('タイトル', { exact: true })).toBeDisabled()
+    await dialog.getByRole('button', { name: '作成', exact: true }).click()
+    await expect(dialog.getByRole('alert')).toBeVisible()
+    expect(keys).toHaveLength(2)
+    expect(keys[1]).toBe(keys[0])
+
+    // Nothing was made, so the dialog lets the details be changed again.
+    await dialog.getByRole('button', { name: 'キャンセル' }).click()
+    await pending.getByTestId('project-documents-make-work-item').click()
+    await expect(dialog.getByLabel('タイトル', { exact: true })).toBeEditable()
+  })
+
+  test('Issue #871: ページを作れない閲覧者にはページ作成を出さない', async ({ page }) => {
+    await page.route(
+      (url) => url.pathname === '/api/documents' && url.searchParams.get('projectId') === 'refero',
+      async (route) => {
+        await route.fulfill({ json: { nodes: [], canCreate: false } })
+      },
+    )
+
+    const listed = page.waitForResponse((response) => {
+      const url = new URL(response.url())
+      return url.pathname === '/api/documents' && url.searchParams.get('projectId') === 'refero'
+    })
+    await page.goto('/projects/refero/documents?teamId=core-team')
+    await listed
+    // The list is read and shown before the button's absence is checked.
+    await expect(page.getByTestId('project-documents')).toContainText('このプロジェクトのドキュメントはまだありません。')
+    await expect(page.getByRole('button', { name: 'ページを作成' })).toHaveCount(0)
+  })
+
+  test('Issue #871: ページ作成の途中でタブを離れると、作成が終わっても作ったページへ移らない', async ({ page }) => {
+    let releaseCreate = () => {}
+    const createReleased = new Promise<void>((resolve) => {
+      releaseCreate = resolve
+    })
+    let answered = false
+    await page.route(/.*\/api\/documents$/, async (route) => {
+      if (route.request().method() !== 'POST') {
+        await route.fallback()
+        return
+      }
+      await createReleased
+      await route.fulfill({
+        status: 201,
+        json: { document: { ...documentRecordFixture, id: 'doc-created-1', title: '離れた間に作ったページ', scope: { type: 'project', projectId: 'refero' } } },
+      })
+      answered = true
+    })
+    // Once the create has answered, the list is not read again, so the created page can only be
+    // listed from what the finished create added.
+    await page.route(/.*\/api\/documents\?.*$/, async (route) => {
+      if (!answered) {
+        await route.fallback()
+        return
+      }
+      await new Promise<void>(() => {})
+    })
+
+    await page.goto('/projects/refero/documents?teamId=core-team')
+    await page.getByRole('button', { name: 'ページを作成' }).click()
+    await page.getByTestId('project-tab-records').click()
+    await expect(page).toHaveURL(/\/projects\/refero\/records/)
+    await expect(page.getByTestId('project-records')).toBeVisible()
+    releaseCreate()
+    await expect.poll(() => answered).toBe(true)
+
+    // The documents tab lists the page the create added, so the create has finished, and it
+    // did not open that page.
+    await page.getByTestId('project-tab-documents').click()
+    await expect(page.getByTestId('project-documents')).toContainText('離れた間に作ったページ')
+    await expect(page).toHaveURL(/\/projects\/refero\/documents/)
+  })
+
+  test('Issue #871: ページ作成の途中で選んだタブを読み込んでいる間に作成が終わっても、作ったページへ移らない', async ({ page }) => {
+    let releaseCreate = () => {}
+    const createReleased = new Promise<void>((resolve) => {
+      releaseCreate = resolve
+    })
+    await page.route(/.*\/api\/documents$/, async (route) => {
+      if (route.request().method() !== 'POST') {
+        await route.fallback()
+        return
+      }
+      await createReleased
+      await route.fulfill({
+        status: 201,
+        json: { document: { ...documentRecordFixture, id: 'doc-created-1', title: '読み込み中に作ったページ', scope: { type: 'project', projectId: 'refero' } } },
+      })
+    })
+    // The records tab's code is held, so the documents tab stays shown while the move to it is
+    // still pending.
+    let recordsCodeRequested = false
+    let releaseRecordsCode = () => {}
+    const recordsCodeReleased = new Promise<void>((resolve) => {
+      releaseRecordsCode = resolve
+    })
+    await page.route(/ProjectRecordsPage\.tsx/, async (route) => {
+      recordsCodeRequested = true
+      await recordsCodeReleased
+      await route.fallback()
+    })
+
+    await page.goto('/projects/refero/documents?teamId=core-team')
+    await page.getByRole('button', { name: 'ページを作成' }).click()
+    await page.getByTestId('project-tab-records').click()
+    await expect.poll(() => recordsCodeRequested).toBe(true)
+    releaseCreate()
+    // The finished create lists the page on the documents tab, still shown, without opening it.
+    await expect(page.getByTestId('project-documents')).toContainText('読み込み中に作ったページ')
+    await expect(page).toHaveURL(/\/projects\/refero\/documents/)
+    releaseRecordsCode()
+    await expect(page.getByTestId('project-records')).toBeVisible()
+    await expect(page).toHaveURL(/\/projects\/refero\/records/)
+  })
+
+  test('Issue #871: ページ作成の途中でタブを開き直し、一覧を読んだあとに作成が終わっても、作ったページが一覧に出る', async ({ page }) => {
+    let releaseCreate = () => {}
+    const createReleased = new Promise<void>((resolve) => {
+      releaseCreate = resolve
+    })
+    await page.route(/.*\/api\/documents$/, async (route) => {
+      if (route.request().method() !== 'POST') {
+        await route.fallback()
+        return
+      }
+      await createReleased
+      await route.fulfill({
+        status: 201,
+        json: { document: { ...documentRecordFixture, id: 'doc-created-1', title: '後から届いたページ', scope: { type: 'project', projectId: 'refero' } } },
+      })
+    })
+
+    await page.goto('/projects/refero/documents?teamId=core-team')
+    await page.getByRole('button', { name: 'ページを作成' }).click()
+    await page.getByTestId('project-tab-records').click()
+    await expect(page).toHaveURL(/\/projects\/refero\/records/)
+    // The list is read again, before the create answers, when the tab opens again.
+    const listRead = page.waitForResponse((response) =>
+      response.url().includes('/api/documents?') && response.url().includes('scope=project'))
+    await page.getByTestId('project-tab-documents').click()
+    await listRead
+    releaseCreate()
+    await expect(page.getByText('後から届いたページ')).toBeVisible()
+    await expect(page).toHaveURL(/\/projects\/refero\/documents/)
+  })
+
+  test('Issue #871: 候補を続けて見送ると、送り終わるまでどちらのボタンも押せない', async ({ page }) => {
+    const releases = new Map<string, () => void>()
+    /**
+     * Builds one Slack decision candidate of the Project.
+     *
+     * @param id - Candidate ID.
+     * @param title - Candidate title, also used as its text.
+     * @returns The candidate as the API returns it.
+     */
+    const candidate = (id: string, title: string) => ({
+      id,
+      kind: 'slack-message',
+      title,
+      text: title,
+      url: `https://acme.slack.com/archives/C1/${id}`,
+      place: '#refero',
+      occurredAt: '2026-06-09T00:00:00.000Z',
+    })
+    await page.route(/.*\/api\/teams\/core-team\/projects\/refero\/decision-candidates(\/[^/]+\/dismiss)?$/, async (route) => {
+      const dismissed = /decision-candidates\/([^/]+)\/dismiss$/u.exec(new URL(route.request().url()).pathname)?.[1]
+      if (route.request().method() === 'POST' && dismissed) {
+        await new Promise<void>((resolve) => releases.set(dismissed, resolve))
+        await route.fulfill({ status: 204 })
+        return
+      }
+      await route.fulfill({
+        json: {
+          teamId: 'core-team',
+          projectId: 'refero',
+          canEdit: true,
+          truncated: false,
+          candidates: [candidate('cand-a', '候補 A'), candidate('cand-b', '候補 B')],
+        },
+      })
+    })
+
+    await page.goto('/projects/refero/records?teamId=core-team')
+    const rows = page.getByTestId('project-decision-candidate')
+    const dismissA = rows.filter({ hasText: '候補 A' }).getByRole('button', { name: '見送る' })
+    const dismissB = rows.filter({ hasText: '候補 B' }).getByRole('button', { name: '見送る' })
+    await dismissA.click()
+    await dismissB.click()
+    await expect.poll(() => releases.size).toBe(2)
+    // While both are being sent, neither can be pressed again.
+    await expect(dismissA).toBeDisabled()
+    await expect(dismissB).toBeDisabled()
+    releases.get('cand-b')?.()
+    await expect(rows.filter({ hasText: '候補 B' })).toHaveCount(0)
+    await expect(dismissA).toBeDisabled()
+    releases.get('cand-a')?.()
+    await expect(rows).toHaveCount(0)
+  })
+
+  test('Issue #871: 続きを読み込んで古いページだけ増えても、読まなかったページの数を出し直す', async ({ page }) => {
+    /**
+     * Builds one Project page of the documents list.
+     *
+     * @param index - Number that names the page.
+     * @param updatedAt - Last update time; the tab reads pages newest first by it.
+     * @returns The page as the list API returns it.
+     */
+    const pageNode = (index: number, updatedAt: string) => ({
+      ...documentRecordFixture,
+      id: `refero-page-${index}`,
+      title: `Refero ページ ${index}`,
+      kind: 'page',
+      scope: { type: 'project', projectId: 'refero' },
+      updatedAt,
+    })
+    const recent = Array.from({ length: 21 }, (_, index) =>
+      pageNode(index, `2026-06-${String(index + 1).padStart(2, '0')}T00:00:00.000Z`))
+    const older = pageNode(99, '2026-01-01T00:00:00.000Z')
+    await page.route(/.*\/api\/documents\?.*projectId=refero.*$/, async (route) => {
+      const cursor = new URL(route.request().url()).searchParams.get('cursor')
+      // The first read ends with a cursor; loading more returns one older page.
+      if (!cursor) await route.fulfill({ json: { nodes: recent, nextCursor: 'tree-1' } })
+      else if (cursor.startsWith('tree-') && cursor !== 'tree-5') {
+        await route.fulfill({ json: { nodes: [], nextCursor: `tree-${Number(cursor.slice(5)) + 1}` } })
+      } else await route.fulfill({ json: { nodes: [older] } })
+    })
+    await page.route(/.*\/api\/documents\/refero-page-\d+$/, async (route) => {
+      const id = new URL(route.request().url()).pathname.split('/').at(-1) ?? ''
+      await route.fulfill({ json: { document: { ...documentRecordFixture, id, scope: { type: 'project', projectId: 'refero' } } } })
+    })
+
+    await page.goto('/projects/refero/documents?teamId=core-team')
+    const partial = page.getByTestId('project-documents-action-items-partial')
+    await expect(partial.locator('p')).toHaveText('読めなかった・読まなかったページが 1 件あり、その宿題は出ていません。')
+    await expect(page.getByTestId('project-documents-action-items-unscanned')).toBeVisible()
+    await page.getByRole('button', { name: 'さらに読み込む' }).click()
+    await expect(page.getByTestId('project-documents-action-items-unscanned')).toHaveCount(0)
+    await expect(partial.locator('p')).toHaveText('読めなかった・読まなかったページが 2 件あり、その宿題は出ていません。')
+  })
+
+  test('Issue #871: Work Item 作成が読めない応答を返しても、同じ内容と key で送り直す', async ({ page }) => {
+    const meetingNotes = {
+      ...documentRecordFixture,
+      id: 'refero-weekly',
+      title: 'Refero 定例',
+      scope: { type: 'project', projectId: 'refero' },
+      capabilities: editableDocumentCapabilities,
+      updatedAt: '2026-06-09T00:00:00.000Z',
+    }
+    let storedNotes = meetingNotes
+    await page.route(/.*\/api\/documents\?.*projectId=refero.*$/, async (route) => {
+      await route.fulfill({ json: { nodes: [storedNotes] } })
+    })
+    await page.route(/.*\/api\/documents\/refero-weekly$/, async (route) => {
+      await route.fulfill({ json: { document: storedNotes } })
+    })
+    // The server stored the Work Item under the first key and body, but its success body cannot be
+    // read. A send with that key and body gets the same Work Item back; any other send is refused.
+    // The notes change just before the retry returns, so the link must read their revision again.
+    const creates = await mockLostWorkItemCreate(page, 'unreadable', () => {
+      storedNotes = { ...storedNotes, revision: storedNotes.revision + 1 }
+    })
+    const linkedWorkItemIds: (string | undefined)[] = []
+    await page.route(/.*\/api\/documents\/refero-weekly\/operations$/, async (route) => {
+      const input: ApplyDocumentOperationsInput = route.request().postDataJSON()
+      const operation = input.operations[0]
+      if (operation?.type !== 'upsert-relation') {
+        await route.fulfill({ status: 400, json: { code: 'InvalidDocumentOperation' } })
+        return
+      }
+      // Like the server, a link based on any other revision than the stored one is refused.
+      if (input.baseRevision !== storedNotes.revision) {
+        await route.fulfill({ status: 409, json: { code: 'DocumentRevisionAhead' } })
+        return
+      }
+      linkedWorkItemIds.push(operation.relation.target.kind === 'work-item' ? operation.relation.target.workItemId : undefined)
+      storedNotes = {
+        ...storedNotes,
+        revision: storedNotes.revision + 1,
+        relations: [...storedNotes.relations, operation.relation],
+      }
+      await route.fulfill({
+        json: {
+          documentId: storedNotes.id,
+          revision: storedNotes.revision,
+          appliedOperationIds: [operation.operationId],
+          updatedAt: '2026-06-10T00:00:00.000Z',
+        },
+      })
+    })
+
+    await page.goto('/projects/refero/documents?teamId=core-team')
+    const pending = page.getByTestId('project-documents-pending')
+    await expect(pending.getByTestId('project-documents-make-work-item')).toBeVisible()
+    await pending.getByTestId('project-documents-make-work-item').click()
+    const dialog = page.getByRole('dialog')
+    await dialog.getByRole('button', { name: '作成', exact: true }).click()
+    await expect(dialog.getByRole('alert')).toContainText('Work Item を作成できませんでした')
+    // The Team configuration changing before the retry must not change the request either.
+    await page.route(/.*\/api\/teams\/core-team\/work-item-configuration$/, async (route) => {
+      await route.fulfill({ status: 503, json: { code: 'Unavailable' } })
+    })
+    await dialog.getByRole('button', { name: 'キャンセル' }).click()
+    await pending.getByTestId('project-documents-make-work-item').click()
+    await expect(dialog.getByRole('status')).toContainText('同じ内容で送ります')
+    await dialog.getByRole('button', { name: '作成', exact: true }).click()
+    await expect.poll(() => creates.keys.length).toBe(2)
+    await expect(dialog.getByText('Work Item を作成できませんでした')).toHaveCount(0)
+    expect(creates.keys[0]).toEqual(expect.stringMatching(/\S/))
+    expect(creates.keys[1]).toBe(creates.keys[0])
+    expect(creates.bodies[1]).toBe(creates.bodies[0])
+    expect(creates.stored).toBe(1)
+    expect(creates.projectIds).toEqual(['refero'])
+    // The item is linked to the Work Item the first create stored, and opens it.
+    await expect.poll(() => linkedWorkItemIds.length).toBe(1)
+    expect(linkedWorkItemIds).toEqual([`team/core-team/issue/${creates.storedId}`])
+    const openWorkItem = pending.getByRole('link', { name: 'Work Item を開く' })
+    await expect(openWorkItem).toBeVisible()
+    expect(await openWorkItem.getAttribute('href')).toContain(encodeURIComponent(creates.storedId))
+  })
+
+  test('Issue #871: Work Item 作成の応答を待つ間にタブを離れて戻っても、変えたタイトルのまま同じ作成を待つ', async ({ page }) => {
+    const meetingNotes = {
+      ...documentRecordFixture,
+      id: 'refero-weekly',
+      title: 'Refero 定例',
+      scope: { type: 'project', projectId: 'refero' },
+      capabilities: editableDocumentCapabilities,
+      updatedAt: '2026-06-09T00:00:00.000Z',
+    }
+    let storedNotes = meetingNotes
+    await page.route(/.*\/api\/documents\?.*projectId=refero.*$/, async (route) => {
+      await route.fulfill({ json: { nodes: [storedNotes] } })
+    })
+    await page.route(/.*\/api\/documents\/refero-weekly$/, async (route) => {
+      await route.fulfill({ json: { document: storedNotes } })
+    })
+    // The first create is held unanswered; like the server, a send with its key and body gets the
+    // Work Item it stores, and any other send would be a second Work Item.
+    const keys: (string | null)[] = []
+    const bodies: (string | null)[] = []
+    let releaseFirst = () => {}
+    const firstReleased = new Promise<void>((resolve) => {
+      releaseFirst = resolve
+    })
+    let storedIssue: TeamIssue | undefined
+    await page.route(/.*\/api\/teams\/core-team\/issues$/, async (route) => {
+      if (route.request().method() !== 'POST') {
+        await route.fallback()
+        return
+      }
+      keys.push(await route.request().headerValue('idempotency-key'))
+      bodies.push(route.request().postData())
+      if (keys.length === 1) {
+        const input: { title?: string } = route.request().postDataJSON()
+        storedIssue = createStoredTeamIssue({ id: 'web-stored-item-1', title: input.title ?? '', priority: 'medium' })
+        await firstReleased
+        await route.fulfill({ status: 201, json: { issue: storedIssue } })
+        return
+      }
+      if (keys.at(-1) !== keys[0] || bodies.at(-1) !== bodies[0] || !storedIssue) {
+        await route.fulfill({ status: 409, json: { code: 'IdempotentWorkItemCreateConflict' } })
+        return
+      }
+      await route.fulfill({ status: 201, json: { issue: storedIssue } })
+    })
+    const linkedWorkItemIds: (string | undefined)[] = []
+    await page.route(/.*\/api\/documents\/refero-weekly\/operations$/, async (route) => {
+      const input: ApplyDocumentOperationsInput = route.request().postDataJSON()
+      const operation = input.operations[0]
+      if (operation?.type !== 'upsert-relation' || input.baseRevision !== storedNotes.revision) {
+        await route.fulfill({ status: 409, json: { code: 'DocumentRevisionAhead' } })
+        return
+      }
+      linkedWorkItemIds.push(operation.relation.target.kind === 'work-item' ? operation.relation.target.workItemId : undefined)
+      storedNotes = { ...storedNotes, revision: storedNotes.revision + 1, relations: [...storedNotes.relations, operation.relation] }
+      await route.fulfill({
+        json: {
+          documentId: storedNotes.id,
+          revision: storedNotes.revision,
+          appliedOperationIds: [operation.operationId],
+          updatedAt: '2026-06-10T00:00:00.000Z',
+        },
+      })
+    })
+
+    await page.goto('/projects/refero/records?teamId=core-team')
+    await page.getByTestId('project-tab-documents').click()
+    const pending = page.getByTestId('project-documents-pending')
+    await pending.getByTestId('project-documents-make-work-item').click()
+    const dialog = page.getByRole('dialog')
+    await dialog.getByLabel('タイトル', { exact: true }).fill('ロールアウトの担当を決める')
+    await dialog.getByRole('button', { name: '作成', exact: true }).click()
+    await expect.poll(() => keys.length).toBe(1)
+    // Its own pending create is not shown as a retry.
+    await expect(dialog.getByRole('status')).toHaveCount(0)
+
+    // Going back to the records tab while the create is unanswered and returning shows the sent
+    // title locked.
+    await page.goBack()
+    await expect(page).toHaveURL('/projects/refero/records?teamId=core-team')
+    await page.goForward()
+    await pending.getByTestId('project-documents-make-work-item').click()
+    await expect(dialog.getByRole('status')).toContainText('同じ内容で送ります')
+    await expect(dialog.getByLabel('タイトル', { exact: true })).toHaveValue('ロールアウトの担当を決める')
+    await expect(dialog.getByLabel('タイトル', { exact: true })).toBeDisabled()
+    // Creating again sends the same request under the same key, so it cannot make a second one.
+    await dialog.getByRole('button', { name: '作成', exact: true }).click()
+    await expect(dialog.getByRole('button', { name: '作成中…' })).toBeDisabled()
+    releaseFirst()
+
+    await expect.poll(() => linkedWorkItemIds).toEqual(['team/core-team/issue/web-stored-item-1'])
+    await expect(pending.getByRole('link', { name: 'Work Item を開く' })).toBeVisible()
+    expect(keys[0]).toEqual(expect.stringMatching(/\S/))
+    expect(new Set(keys)).toEqual(new Set([keys[0]]))
+    expect(new Set(bodies)).toEqual(new Set([bodies[0]]))
+    expect(JSON.parse(bodies[0] ?? '{}')).toMatchObject({ title: 'ロールアウトの担当を決める' })
+  })
+
+  test('Issue #871: 作成中に開き直した宿題は、最初の作成が終わってリンクだけ失敗しても2件目を作らない', async ({ page }) => {
+    const meetingNotes = {
+      ...documentRecordFixture,
+      id: 'refero-weekly',
+      title: 'Refero 定例',
+      scope: { type: 'project', projectId: 'refero' },
+      capabilities: editableDocumentCapabilities,
+      updatedAt: '2026-06-09T00:00:00.000Z',
+    }
+    let storedNotes = meetingNotes
+    await page.route(/.*\/api\/documents\?.*projectId=refero.*$/, async (route) => {
+      await route.fulfill({ json: { nodes: [storedNotes] } })
+    })
+    // Once the create is answered, the first attempt reads the notes first, since it waited on the
+    // create first; the reopened dialog's read comes second and is answered only after the first
+    // link has failed.
+    let releaseLateRead = () => {}
+    const lateReadReleased = new Promise<void>((resolve) => {
+      releaseLateRead = resolve
+    })
+    let markLateReadHeld = () => {}
+    const lateReadArrived = new Promise<void>((resolve) => {
+      markLateReadHeld = resolve
+    })
+    let readsAfterCreate: number | undefined
+    let lateReadHeld = false
+    let lateReadHeldBeforeLink = false
+    let lateReadTimedOut = false
+    await page.route(/.*\/api\/documents\/refero-weekly$/, async (route) => {
+      if (readsAfterCreate !== undefined) {
+        readsAfterCreate += 1
+        if (readsAfterCreate === 2) {
+          lateReadHeld = true
+          markLateReadHeld()
+          lateReadTimedOut = await Promise.race([
+            lateReadReleased.then(() => false),
+            new Promise<boolean>((resolve) => setTimeout(() => resolve(true), 5000)),
+          ])
+        }
+      }
+      await route.fulfill({ json: { document: storedNotes } })
+    })
+    const keys: (string | null)[] = []
+    let releaseCreate = () => {}
+    const createReleased = new Promise<void>((resolve) => {
+      releaseCreate = resolve
+    })
+    let storedIssue: TeamIssue | undefined
+    await page.route(/.*\/api\/teams\/core-team\/issues$/, async (route) => {
+      if (route.request().method() !== 'POST') {
+        await route.fallback()
+        return
+      }
+      keys.push(await route.request().headerValue('idempotency-key'))
+      if (keys.length > 1 && keys.at(-1) !== keys[0]) {
+        await route.fulfill({ status: 201, json: { issue: createStoredTeamIssue({ id: 'web-second-item', title: 'second', priority: 'medium' }) } })
+        return
+      }
+      const input: { title?: string } = route.request().postDataJSON()
+      storedIssue ??= createStoredTeamIssue({ id: 'web-stored-item-1', title: input.title ?? '', priority: 'medium' })
+      await createReleased
+      await route.fulfill({ status: 201, json: { issue: storedIssue } })
+    })
+    let linkAttempts = 0
+    const linkedWorkItemIds: (string | undefined)[] = []
+    await page.route(/.*\/api\/documents\/refero-weekly\/operations$/, async (route) => {
+      linkAttempts += 1
+      if (linkAttempts === 1) {
+        // The reopened dialog's read must already be held when the first link fails.
+        lateReadHeldBeforeLink = await Promise.race([
+          lateReadArrived.then(() => true),
+          new Promise<boolean>((resolve) => setTimeout(() => resolve(false), 5000)),
+        ])
+        await route.fulfill({ status: 503, json: { code: 'Unavailable' } })
+        releaseLateRead()
+        return
+      }
+      const input: ApplyDocumentOperationsInput = route.request().postDataJSON()
+      const operation = input.operations[0]
+      if (operation?.type !== 'upsert-relation' || input.baseRevision !== storedNotes.revision) {
+        await route.fulfill({ status: 409, json: { code: 'DocumentRevisionAhead' } })
+        return
+      }
+      linkedWorkItemIds.push(operation.relation.target.kind === 'work-item' ? operation.relation.target.workItemId : undefined)
+      storedNotes = { ...storedNotes, revision: storedNotes.revision + 1, relations: [...storedNotes.relations, operation.relation] }
+      await route.fulfill({
+        json: {
+          documentId: storedNotes.id,
+          revision: storedNotes.revision,
+          appliedOperationIds: [operation.operationId],
+          updatedAt: '2026-06-10T00:00:00.000Z',
+        },
+      })
+    })
+
+    await page.goto('/projects/refero/records?teamId=core-team')
+    await page.getByTestId('project-tab-documents').click()
+    const pending = page.getByTestId('project-documents-pending')
+    await pending.getByTestId('project-documents-make-work-item').click()
+    const dialog = page.getByRole('dialog')
+    await dialog.getByRole('button', { name: '作成', exact: true }).click()
+    await expect.poll(() => keys.length).toBe(1)
+    await page.goBack()
+    await page.goForward()
+    await pending.getByTestId('project-documents-make-work-item').click()
+    await dialog.getByRole('button', { name: '作成', exact: true }).click()
+    // The first create finishes and its link fails while the reopened dialog's read is held.
+    readsAfterCreate = 0
+    releaseCreate()
+    await expect.poll(() => linkAttempts).toBeGreaterThanOrEqual(2)
+    await expect.poll(() => linkedWorkItemIds).toEqual(['team/core-team/issue/web-stored-item-1'])
+    expect(lateReadHeld).toBe(true)
+    expect(lateReadHeldBeforeLink).toBe(true)
+    expect(lateReadTimedOut).toBe(false)
+    expect(keys).toHaveLength(1)
+  })
+
+  test('Issue #871: ドキュメントタブで作ってリンクだけ失敗した宿題は、エディターでもリンクだけをやり直す', async ({ page }) => {
+    const meetingNotes = {
+      ...documentRecordFixture,
+      id: 'refero-weekly',
+      title: 'Refero 定例',
+      scope: { type: 'project', projectId: 'refero' },
+      capabilities: editableDocumentCapabilities,
+      updatedAt: '2026-06-09T00:00:00.000Z',
+    }
+    let storedNotes = meetingNotes
+    await routeNotesForEditor(page, () => storedNotes)
+    // Every create is answered and stored; a second one would be a second Work Item.
+    const keys: (string | null)[] = []
+    await page.route(/.*\/api\/teams\/core-team\/issues$/, async (route) => {
+      if (route.request().method() !== 'POST') {
+        await route.fallback()
+        return
+      }
+      keys.push(await route.request().headerValue('idempotency-key'))
+      const input: { title?: string } = route.request().postDataJSON()
+      await route.fulfill({
+        status: 201,
+        json: { issue: createStoredTeamIssue({ id: `web-item-${keys.length}`, title: input.title ?? '', priority: 'medium' }) },
+      })
+    })
+    let linkFails = true
+    const linkedWorkItemIds: (string | undefined)[] = []
+    await page.route(/.*\/api\/documents\/refero-weekly\/operations$/, async (route) => {
+      if (linkFails) {
+        await route.fulfill({ status: 503, json: { code: 'Unavailable' } })
+        return
+      }
+      const input: ApplyDocumentOperationsInput = route.request().postDataJSON()
+      const operation = input.operations[0]
+      if (operation?.type !== 'upsert-relation' || input.baseRevision !== storedNotes.revision) {
+        await route.fulfill({ status: 409, json: { code: 'DocumentRevisionAhead' } })
+        return
+      }
+      linkedWorkItemIds.push(operation.relation.target.kind === 'work-item' ? operation.relation.target.workItemId : undefined)
+      storedNotes = { ...storedNotes, revision: storedNotes.revision + 1, relations: [...storedNotes.relations, operation.relation] }
+      await route.fulfill({
+        json: {
+          documentId: storedNotes.id,
+          revision: storedNotes.revision,
+          appliedOperationIds: [operation.operationId],
+          updatedAt: '2026-06-10T00:00:00.000Z',
+        },
+      })
+    })
+
+    await page.goto('/projects/refero/documents?teamId=core-team')
+    const pending = page.getByTestId('project-documents-pending')
+    await pending.getByTestId('project-documents-make-work-item').click()
+    const dialog = page.getByRole('dialog')
+    await dialog.getByRole('button', { name: '作成', exact: true }).click()
+    await expect(dialog.getByRole('alert')).toContainText('リンクに失敗しました')
+    await dialog.getByRole('button', { name: 'キャンセル' }).click()
+    expect(keys).toHaveLength(1)
+
+    // The editor offers only the link for the Work Item the documents tab made.
+    linkFails = false
+    await pending.getByRole('link', { name: 'Refero 定例' }).click()
+    await expect(page).toHaveURL(/\/documents\/refero-weekly/)
+    // The second item of the checklist is the one the documents tab made the Work Item for.
+    await page.getByRole('button', { name: 'Work Item にする' }).nth(1).click()
+    await expect(dialog).toContainText('項目へのリンクだけをやり直します')
+    await dialog.getByRole('button', { name: 'リンクをやり直す' }).click()
+    await expect.poll(() => linkedWorkItemIds).toEqual(['team/core-team/issue/web-item-1'])
+    // The retry finished: the dialog closed and the item now opens the Work Item made earlier.
+    await expect(dialog).toHaveCount(0)
+    await expect(page.getByRole('button', { name: 'Work Item を開く' })).toHaveCount(1)
+    expect(keys).toHaveLength(1)
+  })
+
+  test('Issue #871: ドキュメントタブの作成中にエディターで同じ宿題を作ると、その作成に加わる', async ({ page }) => {
+    const meetingNotes = {
+      ...documentRecordFixture,
+      id: 'refero-weekly',
+      title: 'Refero 定例',
+      scope: { type: 'project', projectId: 'refero' },
+      capabilities: editableDocumentCapabilities,
+      updatedAt: '2026-06-09T00:00:00.000Z',
+    }
+    let storedNotes = meetingNotes
+    await routeNotesForEditor(page, () => storedNotes)
+    // The documents tab's create is held at its read of the Team's configuration, after it checked
+    // the notes and before it sends anything.
+    let holdNextRead = false
+    let releaseRead = () => {}
+    const readHeld = new Promise<void>((resolve) => {
+      releaseRead = resolve
+    })
+    await page.route(/.*\/api\/teams\/core-team\/work-item-configuration$/, async (route) => {
+      if (holdNextRead) {
+        holdNextRead = false
+        await readHeld
+      }
+      await route.fallback()
+    })
+    // Every create is answered and stored; a second one would be a second Work Item.
+    const keys: (string | null)[] = []
+    await page.route(/.*\/api\/teams\/core-team\/issues$/, async (route) => {
+      if (route.request().method() !== 'POST') {
+        await route.fallback()
+        return
+      }
+      keys.push(await route.request().headerValue('idempotency-key'))
+      const id = `web-item-${keys.length}`
+      const input: { title?: string } = route.request().postDataJSON()
+      await route.fulfill({
+        status: 201,
+        json: { issue: createStoredTeamIssue({ id, title: input.title ?? '', priority: 'medium' }) },
+      })
+    })
+    const linkedWorkItemIds: (string | undefined)[] = []
+    // The editor's requests carry the client ID it announces its presence with.
+    const editorClientIds = new Set<string>()
+    page.on('request', (request) => {
+      if (request.method() !== 'PUT' || !new URL(request.url()).pathname.endsWith('/api/documents/refero-weekly/presence')) return
+      const body: { clientId?: unknown } = request.postDataJSON()
+      if (typeof body.clientId === 'string') editorClientIds.add(body.clientId)
+    })
+    // Once the shared create is answered, the documents tab and the editor each read the notes
+    // before linking. The tab's link is held until the editor's link is sent, which it sends only
+    // after its own read, so the editor reads the notes before that link is saved and its own link
+    // names the older revision.
+    let editorLinkSent = () => {}
+    const editorLinkArrived = new Promise<void>((resolve) => {
+      editorLinkSent = resolve
+    })
+    // The editor's link is held until the documents tab's own link is saved, so it is refused.
+    let tabLinkSaved = () => {}
+    const tabLinkHeld = new Promise<void>((resolve) => {
+      tabLinkSaved = resolve
+    })
+    let editorConflicts = 0
+    await page.route(/.*\/api\/documents\/refero-weekly\/operations$/, async (route) => {
+      const input: ApplyDocumentOperationsInput = route.request().postDataJSON()
+      const fromEditor = editorClientIds.has(input.clientId)
+      if (fromEditor) {
+        editorLinkSent()
+        await tabLinkHeld
+      } else {
+        await editorLinkArrived
+      }
+      const operation = input.operations[0]
+      if (operation?.type !== 'upsert-relation') {
+        await route.fulfill({ status: 409, json: { code: 'DocumentRevisionAhead' } })
+        return
+      }
+      // As on the server, a link sent on a revision older than the saved one is refused.
+      if (input.baseRevision !== storedNotes.revision) {
+        if (fromEditor) editorConflicts += 1
+        await route.fulfill({ status: 409, json: { code: 'DocumentOperationConflict', message: 'Changed.' } })
+        return
+      }
+      linkedWorkItemIds.push(operation.relation.target.kind === 'work-item' ? operation.relation.target.workItemId : undefined)
+      storedNotes = { ...storedNotes, revision: storedNotes.revision + 1, relations: [...storedNotes.relations, operation.relation] }
+      if (!fromEditor) tabLinkSaved()
+      await route.fulfill({
+        json: {
+          documentId: storedNotes.id,
+          revision: storedNotes.revision,
+          appliedOperationIds: [operation.operationId],
+          updatedAt: '2026-06-10T00:00:00.000Z',
+        },
+      })
+    })
+
+    // Open the editor once so the documents tab can be left for it by going forward.
+    await page.goto('/projects/refero/documents?teamId=core-team')
+    const pending = page.getByTestId('project-documents-pending')
+    await pending.getByRole('link', { name: 'Refero 定例' }).click()
+    await expect(page).toHaveURL(/\/documents\/refero-weekly/)
+    await page.goBack()
+    await pending.getByTestId('project-documents-make-work-item').click()
+    const dialog = page.getByRole('dialog')
+    holdNextRead = true
+    await dialog.getByRole('button', { name: '作成', exact: true }).click()
+    await expect.poll(() => holdNextRead).toBe(false)
+
+    // The editor shows the running create's input locked, and its create waits for that one.
+    await page.goForward()
+    await expect(page).toHaveURL(/\/documents\/refero-weekly/)
+    await page.getByRole('button', { name: 'Work Item にする' }).nth(1).click()
+    await expect(dialog.getByRole('status')).toContainText('同じ内容で送ります')
+    await expect(dialog.getByLabel('タイトル', { exact: true })).toBeDisabled()
+    await dialog.getByRole('button', { name: '作成', exact: true }).click()
+    releaseRead()
+
+    // The documents tab links the one Work Item; the editor's own link is refused, and it finds
+    // that link saved and closes without a link error.
+    await expect.poll(() => linkedWorkItemIds).toEqual(['team/core-team/issue/web-item-1'])
+    await expect.poll(() => editorConflicts).toBe(1)
+    await expect(dialog).toHaveCount(0)
+    expect(linkedWorkItemIds).toHaveLength(1)
+    expect(keys).toHaveLength(1)
+  })
+
+  test('Issue #871: ドキュメントタブでリンクした宿題は、エディターの表示が古くても作り直さない', async ({ page }) => {
+    const meetingNotes = {
+      ...documentRecordFixture,
+      id: 'refero-weekly',
+      title: 'Refero 定例',
+      scope: { type: 'project', projectId: 'refero' },
+      capabilities: editableDocumentCapabilities,
+      updatedAt: '2026-06-09T00:00:00.000Z',
+    }
+    let storedNotes = meetingNotes
+    await routeNotesForEditor(page, () => storedNotes)
+    // The editor's first read is answered with the notes as they were before the link.
+    let staleReads = 0
+    await page.route(/.*\/api\/documents\/refero-weekly$/, async (route) => {
+      if (staleReads > 0) {
+        staleReads -= 1
+        await route.fulfill({ json: { document: meetingNotes } })
+        return
+      }
+      await route.fallback()
+    })
+    const keys: (string | null)[] = []
+    await page.route(/.*\/api\/teams\/core-team\/issues$/, async (route) => {
+      if (route.request().method() !== 'POST') {
+        await route.fallback()
+        return
+      }
+      keys.push(await route.request().headerValue('idempotency-key'))
+      const input: { title?: string } = route.request().postDataJSON()
+      await route.fulfill({
+        status: 201,
+        json: { issue: createStoredTeamIssue({ id: `web-item-${keys.length}`, title: input.title ?? '', priority: 'medium' }) },
+      })
+    })
+    await page.route(/.*\/api\/documents\/refero-weekly\/operations$/, async (route) => {
+      const input: ApplyDocumentOperationsInput = route.request().postDataJSON()
+      const operation = input.operations[0]
+      if (operation?.type !== 'upsert-relation' || input.baseRevision !== storedNotes.revision) {
+        await route.fulfill({ status: 409, json: { code: 'DocumentOperationConflict', message: 'Changed.' } })
+        return
+      }
+      storedNotes = { ...storedNotes, revision: storedNotes.revision + 1, relations: [...storedNotes.relations, operation.relation] }
+      await route.fulfill({
+        json: {
+          documentId: storedNotes.id,
+          revision: storedNotes.revision,
+          appliedOperationIds: [operation.operationId],
+          updatedAt: '2026-06-10T00:00:00.000Z',
+        },
+      })
+    })
+
+    await page.goto('/projects/refero/documents?teamId=core-team')
+    const pending = page.getByTestId('project-documents-pending')
+    await pending.getByTestId('project-documents-make-work-item').click()
+    const dialog = page.getByRole('dialog')
+    await dialog.getByRole('button', { name: '作成', exact: true }).click()
+    await expect(dialog).toHaveCount(0)
+    expect(keys).toHaveLength(1)
+
+    // The editor still shows the item unlinked; creating reads the notes again and keeps the link.
+    staleReads = 1
+    await page.goto('/documents/refero-weekly')
+    await page.getByRole('button', { name: 'Work Item にする' }).nth(1).click()
+    await dialog.getByRole('button', { name: '作成', exact: true }).click()
+    await expect(dialog.getByRole('alert')).toContainText('リンク済みです')
+    expect(keys).toHaveLength(1)
+    expect(storedNotes.relations).toHaveLength(meetingNotes.relations.length + 1)
+  })
+
+  test('Issue #871: エディターが作成前の確認で待つあいだにドキュメントタブで作っても、作成は1つにまとまる', async ({ page }) => {
+    const meetingNotes = {
+      ...documentRecordFixture,
+      id: 'refero-weekly',
+      title: 'Refero 定例',
+      scope: { type: 'project', projectId: 'refero' },
+      capabilities: editableDocumentCapabilities,
+      updatedAt: '2026-06-09T00:00:00.000Z',
+    }
+    let storedNotes = meetingNotes
+    await routeNotesForEditor(page, () => storedNotes)
+    // The editor's read before its create is held, and then answered with the notes as they were
+    // when it was sent, as a slow response would be.
+    let holdNextRead = false
+    let readHeld = false
+    let readReleasedFlag = false
+    let releaseRead = () => {}
+    const readReleased = new Promise<void>((resolve) => {
+      releaseRead = () => {
+        readReleasedFlag = true
+        resolve()
+      }
+    })
+    await page.route(/.*\/api\/documents\/refero-weekly$/, async (route) => {
+      if (!holdNextRead) {
+        await route.fallback()
+        return
+      }
+      holdNextRead = false
+      const sent = storedNotes
+      readHeld = true
+      await readReleased
+      await route.fulfill({ json: { document: sent } })
+    })
+    const keys: (string | null)[] = []
+    await page.route(/.*\/api\/teams\/core-team\/issues$/, async (route) => {
+      if (route.request().method() !== 'POST') {
+        await route.fallback()
+        return
+      }
+      keys.push(await route.request().headerValue('idempotency-key'))
+      const input: { title?: string } = route.request().postDataJSON()
+      await route.fulfill({
+        status: 201,
+        json: { issue: createStoredTeamIssue({ id: `web-item-${keys.length}`, title: input.title ?? '', priority: 'medium' }) },
+      })
+    })
+    const linkedWorkItemIds: (string | undefined)[] = []
+    // The editor always sends its link once its create settles, so its link request shows it has
+    // finished creating. Its requests carry the client ID it announces its presence with.
+    const editorClientIds = new Set<string>()
+    page.on('request', (request) => {
+      if (request.method() !== 'PUT' || !new URL(request.url()).pathname.endsWith('/api/documents/refero-weekly/presence')) return
+      const body: { clientId?: unknown } = request.postDataJSON()
+      if (typeof body.clientId === 'string') editorClientIds.add(body.clientId)
+    })
+    let editorLinkRequests = 0
+    await page.route(/.*\/api\/documents\/refero-weekly\/operations$/, async (route) => {
+      const sent: ApplyDocumentOperationsInput = route.request().postDataJSON()
+      if (readReleasedFlag && editorClientIds.has(sent.clientId)) editorLinkRequests += 1
+      const input: ApplyDocumentOperationsInput = route.request().postDataJSON()
+      const operation = input.operations[0]
+      if (operation?.type !== 'upsert-relation' || input.baseRevision !== storedNotes.revision) {
+        await route.fulfill({ status: 409, json: { code: 'DocumentOperationConflict', message: 'Changed.' } })
+        return
+      }
+      linkedWorkItemIds.push(operation.relation.target.kind === 'work-item' ? operation.relation.target.workItemId : undefined)
+      storedNotes = { ...storedNotes, revision: storedNotes.revision + 1, relations: [...storedNotes.relations, operation.relation] }
+      await route.fulfill({
+        json: {
+          documentId: storedNotes.id,
+          revision: storedNotes.revision,
+          appliedOperationIds: [operation.operationId],
+          updatedAt: '2026-06-10T00:00:00.000Z',
+        },
+      })
+    })
+
+    // The browser would otherwise hold the documents tab's read of the same notes until the
+    // editor's held read is answered.
+    const cdp = await page.context().newCDPSession(page)
+    await cdp.send('Network.enable')
+    await cdp.send('Network.setCacheDisabled', { cacheDisabled: true })
+    await page.goto('/projects/refero/documents?teamId=core-team')
+    const pending = page.getByTestId('project-documents-pending')
+    await pending.getByRole('link', { name: 'Refero 定例' }).click()
+    await expect(page).toHaveURL(/\/documents\/refero-weekly/)
+    await page.getByRole('button', { name: 'Work Item にする' }).nth(1).click()
+    const dialog = page.getByRole('dialog')
+    // An interval read of the same notes would otherwise take the hold meant for the read before
+    // the create.
+    await stopDocumentPolling(page)
+    holdNextRead = true
+    await dialog.getByRole('button', { name: '作成', exact: true }).click()
+    await expect.poll(() => readHeld).toBe(true)
+    expect(keys).toEqual([])
+
+    // The documents tab shows the editor's create locked while that create still reads the
+    // notes, and its create for the same item joins it instead of making another.
+    await page.goBack()
+    await pending.getByTestId('project-documents-make-work-item').click()
+    await expect(dialog.getByRole('status')).toContainText('同じ内容で送ります')
+    await expect(dialog.getByLabel('タイトル', { exact: true })).toBeDisabled()
+    await dialog.getByRole('button', { name: '作成', exact: true }).click()
+    // A tab create of its own would be linked meanwhile; the editor's read is answered after it,
+    // still without that link.
+    await expect.poll(() => linkedWorkItemIds.length, { timeout: 1500 }).toBe(1).catch(() => {})
+    releaseRead()
+
+    await expect.poll(() => linkedWorkItemIds).toEqual(['team/core-team/issue/web-item-1'])
+    await expect(dialog).toHaveCount(0)
+    expect(editorClientIds.size).toBeGreaterThan(0)
+    await expect.poll(() => editorLinkRequests).toBeGreaterThanOrEqual(1)
+    expect(keys).toHaveLength(1)
+    expect(linkedWorkItemIds).toHaveLength(1)
+  })
+
+  for (const change of [
+    {
+      label: '宿題が消えていた',
+      message: 'この項目はドキュメントから消えていたため',
+      /**
+       * Removes every checklist item from the notes.
+       *
+       * @param notes - Notes as stored.
+       * @returns The notes with empty checklists.
+       */
+      apply: (notes: typeof documentRecordFixture) => ({
+        ...notes,
+        blocks: notes.blocks.map((block) => block.type === 'checklist' ? { ...block, items: [] } : block),
+      }),
+    },
+    {
+      label: '編集できなくなっていた',
+      message: 'このドキュメントはもう編集できないため',
+      /**
+       * Takes edit access to the notes away.
+       *
+       * @param notes - Notes as stored.
+       * @returns The notes the viewer can no longer edit.
+       */
+      apply: (notes: typeof documentRecordFixture) => ({
+        ...notes,
+        capabilities: { ...notes.capabilities, canEdit: false },
+      }),
+    },
+  ]) {
+    test(`Issue #871: エディターで作成前に${change.label}ときは、Work Item を作らずに知らせる`, async ({ page }) => {
+      const meetingNotes = {
+        ...documentRecordFixture,
+        id: 'refero-weekly',
+        title: 'Refero 定例',
+        scope: { type: 'project', projectId: 'refero' },
+        capabilities: editableDocumentCapabilities,
+        updatedAt: '2026-06-09T00:00:00.000Z',
+      }
+      let storedNotes = meetingNotes
+      await routeNotesForEditor(page, () => storedNotes)
+      const keys: (string | null)[] = []
+      await page.route(/.*\/api\/teams\/core-team\/issues$/, async (route) => {
+        if (route.request().method() !== 'POST') {
+          await route.fallback()
+          return
+        }
+        keys.push(await route.request().headerValue('idempotency-key'))
+        await route.fulfill({ status: 201, json: { issue: createStoredTeamIssue({ id: 'web-item-1', title: 'item', priority: 'medium' }) } })
+      })
+
+      await page.goto('/documents/refero-weekly')
+      await page.getByRole('button', { name: 'Work Item にする' }).nth(1).click()
+      const dialog = page.getByRole('dialog')
+      // Changed elsewhere after the dialog opened.
+      storedNotes = change.apply(meetingNotes)
+      await dialog.getByRole('button', { name: '作成', exact: true }).click()
+      await expect(dialog.getByRole('alert')).toContainText(change.message)
+      expect(keys).toHaveLength(0)
+    })
+  }
+
+  test('Issue #871: エディターでリンクが編集権限なしで断られ、読み直しも失敗したときは、編集できなくなったと知らせる', async ({ page }) => {
+    const meetingNotes = {
+      ...documentRecordFixture,
+      id: 'refero-weekly',
+      title: 'Refero 定例',
+      scope: { type: 'project', projectId: 'refero' },
+      capabilities: editableDocumentCapabilities,
+      updatedAt: '2026-06-09T00:00:00.000Z',
+    }
+    await routeNotesForEditor(page, () => meetingNotes)
+    let linkDenied = false
+    // After the refused link the notes can no longer be read either.
+    await page.route(/.*\/api\/documents\/refero-weekly$/, async (route) => {
+      if (linkDenied) {
+        await route.fulfill({ status: 503, json: { code: 'Unavailable', message: 'Unavailable.' } })
+        return
+      }
+      await route.fallback()
+    })
+    await page.route(/.*\/api\/teams\/core-team\/issues$/, async (route) => {
+      if (route.request().method() !== 'POST') {
+        await route.fallback()
+        return
+      }
+      await route.fulfill({ status: 201, json: { issue: createStoredTeamIssue({ id: 'web-item-1', title: 'item', priority: 'medium' }) } })
+    })
+    let linkAttempts = 0
+    await page.route(/.*\/api\/documents\/refero-weekly\/operations$/, async (route) => {
+      linkAttempts += 1
+      linkDenied = true
+      await route.fulfill({ status: 403, json: { code: 'DocumentEditDenied', message: 'Denied.' } })
+    })
+
+    await page.goto('/documents/refero-weekly')
+    await page.getByRole('button', { name: 'Work Item にする' }).nth(1).click()
+    const dialog = page.getByRole('dialog')
+    await dialog.getByRole('button', { name: '作成', exact: true }).click()
+    await expect(dialog.getByRole('alert')).toContainText('ドキュメントを編集できなくなったため')
+    expect(linkAttempts).toBe(1)
+  })
+
+  test('Issue #871: エディターでリンクの応答が届かなくても、保存済みのリンクを確かめたらすぐ表示する', async ({ page }) => {
+    const meetingNotes = {
+      ...documentRecordFixture,
+      id: 'refero-weekly',
+      title: 'Refero 定例',
+      scope: { type: 'project', projectId: 'refero' },
+      capabilities: editableDocumentCapabilities,
+      updatedAt: '2026-06-09T00:00:00.000Z',
+    }
+    let storedNotes = meetingNotes
+    await routeNotesForEditor(page, () => storedNotes)
+    // After the lost link response, the editor's own refresh of the notes fails once; the reads
+    // after the link are recorded with whether they held it.
+    let failNextReads = 0
+    let linkSent = false
+    const readsAfterLink: string[] = []
+    await page.route(/.*\/api\/documents\/refero-weekly$/, async (route) => {
+      if (failNextReads > 0) {
+        failNextReads -= 1
+        readsAfterLink.push('failed')
+        await route.fulfill({ status: 503, json: { code: 'Unavailable' } })
+        return
+      }
+      if (linkSent) readsAfterLink.push(storedNotes.relations.length > 0 ? 'linked' : 'unlinked')
+      await route.fallback()
+    })
+    await page.route(/.*\/api\/teams\/core-team\/issues$/, async (route) => {
+      if (route.request().method() !== 'POST') {
+        await route.fallback()
+        return
+      }
+      await route.fulfill({ status: 201, json: { issue: createStoredTeamIssue({ id: 'web-item-1', title: 'item', priority: 'medium' }) } })
+    })
+    await page.route(/.*\/api\/documents\/refero-weekly\/operations$/, async (route) => {
+      const input: ApplyDocumentOperationsInput = route.request().postDataJSON()
+      const operation = input.operations[0]
+      if (operation?.type !== 'upsert-relation') {
+        await route.fallback()
+        return
+      }
+      // Saved, but the response is lost.
+      storedNotes = { ...storedNotes, revision: storedNotes.revision + 1, relations: [...storedNotes.relations, operation.relation] }
+      failNextReads = 1
+      linkSent = true
+      await route.fulfill({ status: 503, json: { code: 'Unavailable' } })
+    })
+
+    await page.goto('/documents/refero-weekly')
+    const createButtons = page.getByRole('button', { name: 'Work Item にする' })
+    await expect(createButtons.nth(1)).toBeVisible()
+    const before = await createButtons.count()
+    await stopDocumentPolling(page)
+    await createButtons.nth(1).click()
+    const dialog = page.getByRole('dialog')
+    await dialog.getByRole('button', { name: '作成', exact: true }).click()
+    await expect(dialog).toHaveCount(0)
+    await expect(createButtons).toHaveCount(before - 1, { timeout: 1000 })
+    // The refresh after the failed save is the one refused; the check after it finds the link.
+    expect(readsAfterLink.slice(0, 2)).toEqual(['failed', 'linked'])
+  })
+
+  test('Issue #871: エディターで作成前の確認に失敗すると、Work Item を作らずに知らせる', async ({ page }) => {
+    const meetingNotes = {
+      ...documentRecordFixture,
+      id: 'refero-weekly',
+      title: 'Refero 定例',
+      scope: { type: 'project', projectId: 'refero' },
+      capabilities: editableDocumentCapabilities,
+      updatedAt: '2026-06-09T00:00:00.000Z',
+    }
+    await routeNotesForEditor(page, () => meetingNotes)
+    let failNextRead = false
+    await page.route(/.*\/api\/documents\/refero-weekly$/, async (route) => {
+      if (!failNextRead) {
+        await route.fallback()
+        return
+      }
+      failNextRead = false
+      await route.fulfill({ status: 503, json: { code: 'Unavailable' } })
+    })
+    const keys: (string | null)[] = []
+    await page.route(/.*\/api\/teams\/core-team\/issues$/, async (route) => {
+      if (route.request().method() !== 'POST') {
+        await route.fallback()
+        return
+      }
+      keys.push(await route.request().headerValue('idempotency-key'))
+      await route.fulfill({ status: 201, json: { issue: createStoredTeamIssue({ id: 'web-item-1', title: 'item', priority: 'medium' }) } })
+    })
+
+    await page.goto('/documents/refero-weekly')
+    await expect(page.getByRole('button', { name: 'Work Item にする' }).nth(1)).toBeVisible()
+    // Only the check before the create can take the failing read.
+    await stopDocumentPolling(page)
+    await page.getByRole('button', { name: 'Work Item にする' }).nth(1).click()
+    const dialog = page.getByRole('dialog')
+    failNextRead = true
+    await dialog.getByRole('button', { name: '作成', exact: true }).click()
+    await expect(dialog.getByRole('alert')).toBeVisible()
+    expect(failNextRead).toBe(false)
+    expect(keys).toHaveLength(0)
+  })
+
+  test('Issue #871: 本文で選んだ文は一度だけ決定のフォームに入り、選び直さずに開き直すとタイトルから始まる', async ({ page }) => {
+    const meetingNotes = {
+      ...documentRecordFixture,
+      id: 'refero-weekly',
+      title: 'Refero 定例',
+      scope: { type: 'project', projectId: 'refero' },
+      capabilities: editableDocumentCapabilities,
+      updatedAt: '2026-06-09T00:00:00.000Z',
+      blocks: [
+        { id: 'paragraph-decision', type: 'paragraph' as const, text: '保存は 7 日にする\n理由は監査の求めに合わせるため' },
+        ...documentRecordFixture.blocks,
+      ],
+    }
+    await routeNotesForEditor(page, () => meetingNotes)
+
+    await page.goto('/documents/refero-weekly')
+    const field = page.getByTestId('document-editor').locator('textarea').first()
+    await expect(field).toHaveValue('保存は 7 日にする\n理由は監査の求めに合わせるため')
+    await field.selectText()
+    await page.getByTestId('record-decision-open').click()
+    const dialog = page.getByRole('dialog')
+    // The first line becomes the summary, and the whole selection becomes the content.
+    await expect(dialog.getByLabel('決定の要約')).toHaveValue('保存は 7 日にする')
+    await expect(dialog.getByLabel('決めた内容')).toHaveValue('保存は 7 日にする\n理由は監査の求めに合わせるため')
+    await dialog.getByRole('button', { name: 'キャンセル' }).click()
+    await expect(dialog).toHaveCount(0)
+
+    await page.getByTestId('record-decision-open').click()
+    await expect(dialog.getByLabel('決定の要約')).toHaveValue('Refero 定例')
+    await expect(dialog.getByLabel('決めた内容')).toHaveValue('')
+  })
+
+  test('Issue #871: エディターで結果の分からない作成は、入力を固定して同じ内容で送り直す', async ({ page }) => {
+    const meetingNotes = {
+      ...documentRecordFixture,
+      id: 'refero-weekly',
+      title: 'Refero 定例',
+      scope: { type: 'project', projectId: 'refero' },
+      capabilities: editableDocumentCapabilities,
+      updatedAt: '2026-06-09T00:00:00.000Z',
+    }
+    let storedNotes = meetingNotes
+    await routeNotesForEditor(page, () => storedNotes)
+    // Like the server, the first create stores the Work Item and its response is lost; only a
+    // send with the same key and body gets that Work Item back. Someone else saves the notes just
+    // before the resend is answered, so the link must name that newer revision.
+    const creates = await mockLostWorkItemCreate(page, 'lost', () => {
+      storedNotes = { ...storedNotes, revision: storedNotes.revision + 1 }
+    })
+    const linkRevisions: number[] = []
+    const linkedWorkItemIds: (string | undefined)[] = []
+    await page.route(/.*\/api\/documents\/refero-weekly\/operations$/, async (route) => {
+      const input: ApplyDocumentOperationsInput = route.request().postDataJSON()
+      const operation = input.operations[0]
+      if (operation?.type !== 'upsert-relation') {
+        await route.fulfill({ status: 409, json: { code: 'DocumentRevisionAhead' } })
+        return
+      }
+      linkRevisions.push(input.baseRevision)
+      // As on the server, a link sent on another revision than the saved one is refused.
+      if (input.baseRevision > storedNotes.revision) {
+        await route.fulfill({ status: 409, json: { code: 'DocumentRevisionAhead' } })
+        return
+      }
+      if (input.baseRevision < storedNotes.revision) {
+        await route.fulfill({ status: 409, json: { code: 'DocumentOperationConflict', message: 'Changed.' } })
+        return
+      }
+      linkedWorkItemIds.push(operation.relation.target.kind === 'work-item' ? operation.relation.target.workItemId : undefined)
+      storedNotes = { ...storedNotes, revision: storedNotes.revision + 1, relations: [...storedNotes.relations, operation.relation] }
+      await route.fulfill({
+        json: {
+          documentId: storedNotes.id,
+          revision: storedNotes.revision,
+          appliedOperationIds: [operation.operationId],
+          updatedAt: '2026-06-10T00:00:00.000Z',
+        },
+      })
+    })
+
+    await page.goto('/documents/refero-weekly')
+    await page.getByRole('button', { name: 'Work Item にする' }).nth(1).click()
+    const dialog = page.getByRole('dialog')
+    await dialog.getByLabel('タイトル', { exact: true }).fill('ロールアウトの担当を決める')
+    await dialog.getByRole('button', { name: '作成', exact: true }).click()
+    await expect(dialog.getByRole('alert')).toBeVisible()
+
+    // The create may have made the Work Item, so the dialog shows what was sent, locked.
+    await expect(dialog.getByRole('status')).toContainText('同じ内容で送ります')
+    await expect(dialog.getByLabel('タイトル', { exact: true })).toHaveValue('ロールアウトの担当を決める')
+    await expect(dialog.getByLabel('タイトル', { exact: true })).toBeDisabled()
+    await dialog.getByRole('button', { name: '作成', exact: true }).click()
+
+    // The Work Item the first send stored is the one linked.
+    await expect.poll(() => linkedWorkItemIds).toEqual(['team/core-team/issue/web-stored-item-1'])
+    await expect(dialog).toHaveCount(0)
+    expect(linkRevisions).toEqual([meetingNotes.revision + 1])
+    expect(creates.keys).toHaveLength(2)
+    expect(creates.keys[0]).toEqual(expect.stringMatching(/\S/))
+    expect(creates.keys[1]).toBe(creates.keys[0])
+    expect(creates.bodies[1]).toBe(creates.bodies[0])
+    expect(creates.stored).toBe(1)
+    // The notes belong to Refero, so the editor's create names that Project.
+    expect(creates.projectIds).toEqual(['refero'])
+  })
+
+  test('Issue #871: ドキュメントタブでメンバーを読めないと知らせ、再読み込みできる', async ({ page }) => {
+    let memberReads = 0
+    await page.route(/.*\/api\/projects\/refero\/members(?:\?.*)?$/, async (route) => {
+      memberReads += 1
+      if (memberReads === 1) {
+        await route.fulfill({ status: 500, json: { code: 'Unavailable' } })
+        return
+      }
+      await route.fallback()
+    })
+
+    await page.goto('/projects/refero/documents?teamId=core-team')
+    const membersError = page.getByTestId('project-documents-members-error')
+    await expect(membersError).toBeVisible()
+    await membersError.getByRole('button', { name: '再読み込み' }).click()
+    await expect(membersError).toHaveCount(0)
+    expect(memberReads).toBeGreaterThanOrEqual(2)
   })
 
   test('Issue #341: サイドバーで Project を開くと概要を既定表示し、Agent Run のレーン件数を表示する', async ({ page }) => {
@@ -4195,7 +6237,7 @@ test.describe('authenticated task page', () => {
     const problems = page.getByTestId('project-overview-problems')
     await expect(problems.getByTestId('project-overview-problem-risk')).toContainText('重大度が高以上のリスク・課題が 1 件（最も高い重大度：重大）')
     await expect(problems.getByTestId('project-overview-problem-risk'))
-      .toHaveAttribute('href', '/projects/refero/plan?teamId=core-team')
+      .toHaveAttribute('href', '/projects/refero/records?teamId=core-team')
     await expect(problems.getByTestId('project-overview-problem-decision')).toContainText('判断待ちの変更要求が 1 件')
     await expect(page.getByTestId('project-overview-draft')).toBeVisible()
 
@@ -5287,9 +7329,16 @@ test.describe('authenticated task page', () => {
     await page.getByRole('tab', { name: '期限順', exact: true }).click()
 
     const display = page.getByTestId('task-gantt-display')
+    // Each change rewrites the view from the last rendered settings, so wait for it to render
+    // before the next one; otherwise a slow render drops an earlier change.
     await display.getByLabel('表示倍率').selectOption('month')
-    await display.getByRole('button', { name: '1 行表示', exact: true }).click()
-    await display.getByRole('button', { name: '進捗線', exact: true }).click()
+    await expect(display.getByLabel('表示倍率')).toHaveValue('month')
+    const compact = display.getByRole('button', { name: '1 行表示', exact: true })
+    await compact.click()
+    await expect(compact).toHaveAttribute('aria-pressed', 'true')
+    const progressLine = display.getByRole('button', { name: '進捗線', exact: true })
+    await progressLine.click()
+    await expect(progressLine).toHaveAttribute('aria-pressed', 'true')
     await expect(page.getByTestId('task-gantt-progress-line')).toBeVisible()
 
     await page.reload()
@@ -10354,7 +12403,7 @@ test.describe('authenticated task page', () => {
     })
   }
 
-  test('Issue #344: 権限タブで担当者と関連 Work Item を付けて登録し、CSV を書き出せる', async ({ page }) => {
+  test('Issue #344: 記録タブで担当者と関連 Work Item を付けて登録し、CSV を書き出せる', async ({ page }) => {
     const created: unknown[] = []
     let entries: Record<string, unknown>[] = []
     await page.route(/.*\/api\/teams\/core-team\/projects\/refero\/raid-log(\/entries)?$/, async (route) => {
@@ -10375,8 +12424,7 @@ test.describe('authenticated task page', () => {
       await route.fulfill({ json: { teamId: 'core-team', projectId: 'refero', entries, viewer: { canEdit: true } } })
     })
 
-    await page.goto('/projects/refero/plan?teamId=core-team')
-    await page.getByRole('tab', { name: '権限' }).click()
+    await page.goto('/projects/refero/records?teamId=core-team')
     const panel = page.getByTestId('project-raid-log')
     await panel.getByTestId('project-raid-log-add').click()
     await panel.getByTestId('project-raid-log-kind').selectOption('issue')
@@ -10475,9 +12523,8 @@ test.describe('authenticated task page', () => {
       })
     })
 
-    await page.goto('/projects/refero/plan?teamId=core-team')
+    await page.goto('/projects/refero/records?teamId=core-team')
     const requestCounts = getMockRequestCounts(page)
-    await page.getByRole('tab', { name: '権限' }).click()
     const panel = page.getByTestId('project-raid-log')
     await expect(panel.getByTestId('project-raid-log-entry-schedule')).toContainText('2026-12-10 へ移動')
     await panel.getByTestId('project-raid-log-approve').click()
@@ -13642,7 +15689,7 @@ test.describe('authenticated task page', () => {
       },
     }])
 
-    // The log link hides the detail pane like the permissions tab, so an unsent comment asks first.
+    // The log link leaves the Work Item screen, so an unsent comment asks first.
     await panel.getByRole('tab', { name: /タイムライン/ }).click()
     await page.locator('textarea[name="body"]').fill('登録簿へ移る前のコメント下書き')
     await panel.getByRole('tab', { name: /判断/ }).click()
@@ -13654,7 +15701,7 @@ test.describe('authenticated task page', () => {
       })
     })
     await Promise.all([panel.getByRole('link', { name: '登録簿を開く' }).click(), declined])
-    await expect(page).not.toHaveURL(/tab=permissions/)
+    await expect(page).toHaveURL(/\/projects\/refero\/plan\?teamId=core-team&issueId=wireframe/)
     await expect(panel).toBeVisible()
     // Declining keeps the unsent comment.
     await panel.getByRole('tab', { name: /タイムライン/ }).click()
@@ -13668,15 +15715,7 @@ test.describe('authenticated task page', () => {
     })
     await Promise.all([panel.getByRole('link', { name: '登録簿を開く' }).click(), accepted])
     await expect(page.getByTestId('project-raid-log-entry')).toContainText('デザイン確認が遅れる')
-    await expect(page).not.toHaveURL(/tab=permissions/)
-
-    // After moving back to the table, the same link opens the log again.
-    await page.getByRole('tab', { name: 'テーブル' }).click()
-    await expect(page.getByTestId('project-raid-log')).toHaveCount(0)
-    await panel.getByRole('tab', { name: /判断/ }).click()
-    await panel.getByTestId('context-promote-risk').click()
-    await panel.getByRole('link', { name: '登録簿を開く' }).click()
-    await expect(page.getByTestId('project-raid-log')).toBeVisible()
+    await expect(page).toHaveURL('/projects/refero/records?teamId=core-team')
   })
 
   test('Issue #192 の共同作業タブで判断のページング、採用解決策、利用不能な情報源を操作できる', async ({ page }) => {

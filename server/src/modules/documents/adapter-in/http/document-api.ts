@@ -319,7 +319,9 @@ export function registerDocumentApiRoutes(
         ...(limit ? { limit } : {}),
         archived,
       })
-      return c.json(result)
+      // A scoped list also says whether the viewer may create a Document there, so a screen
+      // shows its create action only when the create would be allowed.
+      return c.json(scope ? { ...result, canCreate: canCreateDocumentIn(principal, scope) } : result)
     })
   })
 
@@ -2190,43 +2192,38 @@ export function requireDocumentCreateCapability(
   principal: DocumentApiPrincipal,
   scope: DocumentScope,
 ): void {
-  if (principal.isSystemAdmin) {
-    return
-  }
-  if (principal.restrictToAuthorizedScopes) {
-    const role = scope.type === 'workspace'
-      ? principal.workspaceScopeRole
-      : principal.projectRoles[scope.projectId]
-    if (
-      principal.workspaceRole !== 'guest' &&
-      (role === 'manager' || role === 'member')
-    ) {
-      return
-    }
-    throw new DocumentError(
-      403,
-      'DocumentCreateDenied',
-      'You do not have permission to create a Document in this scope.',
-    )
-  }
-  if (
-    principal.workspaceRole === 'owner' ||
-    principal.workspaceRole === 'admin'
-  ) return
-  if (
-    principal.workspaceRole !== 'guest' &&
-    (
-      scope.type === 'workspace' ||
-      principal.projectRoles[scope.projectId] === 'manager' ||
-      principal.projectRoles[scope.projectId] === 'member'
-    )
-  ) {
-    return
-  }
+  if (canCreateDocumentIn(principal, scope)) return
   throw new DocumentError(
     403,
     'DocumentCreateDenied',
     'You do not have permission to create a Document in this scope.',
+  )
+}
+
+/**
+ * Tells whether the principal may create a Document in a Workspace or Project scope, with the
+ * same rules {@link requireDocumentCreateCapability} enforces.
+ *
+ * @param principal - Authenticated Documents principal.
+ * @param scope - Workspace or Project of the new Document.
+ * @returns Whether a create there is allowed.
+ */
+function canCreateDocumentIn(
+  principal: DocumentApiPrincipal,
+  scope: DocumentScope,
+): boolean {
+  if (principal.isSystemAdmin) return true
+  if (principal.restrictToAuthorizedScopes) {
+    const role = scope.type === 'workspace'
+      ? principal.workspaceScopeRole
+      : principal.projectRoles[scope.projectId]
+    return principal.workspaceRole !== 'guest' && (role === 'manager' || role === 'member')
+  }
+  if (principal.workspaceRole === 'owner' || principal.workspaceRole === 'admin') return true
+  return principal.workspaceRole !== 'guest' && (
+    scope.type === 'workspace' ||
+    principal.projectRoles[scope.projectId] === 'manager' ||
+    principal.projectRoles[scope.projectId] === 'member'
   )
 }
 
