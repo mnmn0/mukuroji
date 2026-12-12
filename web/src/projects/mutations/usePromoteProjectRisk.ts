@@ -4,6 +4,7 @@ import {
   type CuratedContextItem,
 } from '@mukuroji/contracts'
 import { useCallback, useMemo, useRef, useState } from 'react'
+import { createProjectTabPath } from '../../shared/routing/paths'
 import { useProjectRaidLog } from '../queries/useProjectRaidLog'
 import { useSaveProjectRaidEntry } from './useSaveProjectRaidEntry'
 
@@ -142,10 +143,9 @@ export function usePromoteProjectRisk({
     void reloadLog()
   }, [reloadLog])
   if (!accessToken || !teamId || !projectId) return undefined
-  const search = new URLSearchParams({ teamId, tab: 'permissions' })
   const promotion = {
     promote,
-    logPath: `/projects/${encodeURIComponent(projectId)}/plan?${search.toString()}`,
+    logPath: createProjectTabPath(projectId, teamId, 'records'),
     promotedItemIds,
   }
   if (log.data === undefined && log.error !== undefined) return { ...promotion, capabilityError: { retry } }

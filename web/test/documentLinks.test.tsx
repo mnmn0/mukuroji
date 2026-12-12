@@ -205,12 +205,14 @@ describe('Project Documents page', () => {
       return Response.json({
         nodes: [],
         nextCursor: `cursor-${urls.length}`,
+        canCreate: urls.length === 1,
       })
     }) as typeof fetch
 
     const page = await getProjectDocumentsPage('token', 'project-1')
 
-    expect(page).toEqual({ documents: [], nextCursor: 'cursor-5' })
+    // Whether the viewer may create a page comes from the first tree page.
+    expect(page).toEqual({ canCreate: true, documents: [], nextCursor: 'cursor-5' })
     expect(urls).toHaveLength(5)
     expect(urls[0]?.searchParams.get('scope')).toBe('project')
     expect(urls[0]?.searchParams.get('projectId')).toBe('project-1')
@@ -222,6 +224,6 @@ describe('Project Documents page', () => {
     ) as typeof fetch
     await expect(
       getProjectDocumentsPage('token', 'project-1', 'cursor-5'),
-    ).resolves.toEqual({ documents: documentSummaryFixtures.slice(0, 1) })
+    ).resolves.toEqual({ canCreate: false, documents: documentSummaryFixtures.slice(0, 1) })
   })
 })
