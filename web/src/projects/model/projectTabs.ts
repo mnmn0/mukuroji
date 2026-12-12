@@ -57,3 +57,21 @@ export function resolveProjectTabsTarget(
   const project = team.projects.find((candidate) => candidate.id === projectId)
   return project ? { team, project } : undefined
 }
+
+/**
+ * Lists the readable Teams that list a Project, for choosing one when a tab cannot tell which
+ * Team's Project to show.
+ *
+ * @param teams - Readable Teams and their Projects.
+ * @param projectId - Project ID from the route.
+ * @returns Each Team and its Project of that ID, in directory order.
+ */
+export function listProjectTeams(
+  teams: readonly ProjectDirectoryTeam[],
+  projectId: string,
+): { team: ProjectDirectoryTeam; project: ProjectDirectoryProject }[] {
+  return teams.flatMap((team) => {
+    const project = team.projects.find((candidate) => candidate.id === projectId)
+    return project ? [{ team, project }] : []
+  })
+}

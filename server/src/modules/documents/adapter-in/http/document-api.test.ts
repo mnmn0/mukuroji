@@ -585,6 +585,52 @@ test('checks mutation capabilities before member or relation target reads', asyn
   expect(mutationCalls).toBe(0)
 })
 
+test('tells whether the viewer may create a Document in the listed Project', async () => {
+  /**
+   * Lists one Project's Documents as a principal with the given roles.
+   *
+   * @param principal - Workspace role, Enterprise scope restriction, and Project roles.
+   * @returns The list response body.
+   */
+  async function listAs(principal: {
+    workspaceRole: 'owner' | 'member'
+    restrictToAuthorizedScopes?: true
+    projectRoles: Record<string, 'manager' | 'member' | 'viewer'>
+  }) {
+    const app = createTestApp(
+      createDocumentClient({
+        async list() {
+          return { nodes: [] }
+        },
+      }),
+      {
+        authenticate: async () => ({
+          workspaceId: 'workspace-1',
+          memberKey: 'someone@example.com',
+          displayName: 'Someone',
+          isSystemAdmin: false,
+          ...principal,
+        }),
+      },
+    )
+    const response = await app.request('/api/documents?scope=project&projectId=project-1', {
+      headers: { Authorization: 'Bearer test-token' },
+    })
+    expect(response.status).toBe(200)
+    return await response.json()
+  }
+
+  expect(await listAs({ workspaceRole: 'member', projectRoles: { 'project-1': 'member' } }))
+    .toEqual({ nodes: [], canCreate: true })
+  expect(await listAs({ workspaceRole: 'member', projectRoles: { 'project-1': 'viewer' } }))
+    .toEqual({ nodes: [], canCreate: false })
+  expect(await listAs({ workspaceRole: 'owner', projectRoles: {} }))
+    .toEqual({ nodes: [], canCreate: true })
+  // An owner whose Enterprise role reads the Project only may not create there.
+  expect(await listAs({ workspaceRole: 'owner', restrictToAuthorizedScopes: true, projectRoles: { 'project-1': 'viewer' } }))
+    .toEqual({ nodes: [], canCreate: false })
+})
+
 test('rejects guest document creation before grant and target reads', async () => {
   let downstreamReads = 0
   let createCalls = 0

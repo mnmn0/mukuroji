@@ -163,4 +163,5 @@
 | [0139](0139-project-deliverables-three-kinds.md) | Project の成果物一覧をファイル・Document の固定した版・プルリクエストの 1 つの一覧にする | 提案 |
 | [0140](0140-weekly-report-project-answers.md) | 週報の提出版に Project の質問への回答を持たせ、その Project のマネージャーと Team の管理者だけに見せる | 提案 |
 | [0141](0141-optional-modules-in-nested-stacks.md) | 任意 module を module ごとの NestedStack に置き、秘密値と root の参照は root に残す | 提案 |
+| [0142](0142-web-work-item-create-idempotency.md) | Web の Work Item 作成を Idempotency-Key で決まる ID で冪等にし、リプレイは今の閲覧権限で返す | 提案 |
 | [0143](0143-outlook-user-lookup-permission.md) | Outlook の休暇読み取りの app には、利用者を探すために application 権限 `User.Read.All` を求める | 提案 |
