@@ -1813,7 +1813,7 @@ test('DynamoDB Work Item creation commits a deterministic Triage acceptance cont
     id: `triage-${'a'.repeat(48)}`,
     sourceTriageEntryId: entryId,
   })
-  expect(replay).toEqual(response)
+  expect(replay).toEqual({ ...response, idempotentReplay: true })
   const transaction = sentCommands.find((command) =>
     command.name === 'TransactWriteCommand'
   )
@@ -1937,7 +1937,7 @@ test('DynamoDB idempotent Work Item create replays when only assignment IDs and 
     'demo@example.com',
   )
 
-  expect(replay).toEqual(created)
+  expect(replay).toEqual({ ...created, idempotentReplay: true })
 })
 
 test('DynamoDB idempotent Work Item create conflicts when the contributor list differs', async () => {
@@ -1987,7 +1987,7 @@ test('DynamoDB idempotent Work Item create compares acceptance criteria by text 
     body([{ id: 'b'.repeat(32), text: 'Tests pass', satisfied: false }]),
     'demo@example.com',
   )
-  expect(replay).toEqual(created)
+  expect(replay).toEqual({ ...created, idempotentReplay: true })
   await expect(client.createTeamIssue(
     'workspace-1',
     'core-team',
@@ -2016,7 +2016,7 @@ test('DynamoDB idempotent Work Item create replays a shared-calendar schedule af
   // The retry resolves the shared calendar again after a day off was added to it (ADR 0058).
   const replay = await client.createTeamIssue('workspace-1', 'core-team', body(['2026-08-10']), 'demo@example.com')
 
-  expect(replay).toEqual(created)
+  expect(replay).toEqual({ ...created, idempotentReplay: true })
   await expect(client.createTeamIssue(
     'workspace-1',
     'core-team',
@@ -2056,7 +2056,7 @@ test('DynamoDB idempotent Work Item create replays a shared date range whose end
     'demo@example.com',
   )
 
-  expect(replay).toEqual(created)
+  expect(replay).toEqual({ ...created, idempotentReplay: true })
   await expect(client.createTeamIssue(
     'workspace-1',
     'core-team',
@@ -4708,6 +4708,126 @@ test('DynamoDB idempotent Work Item create retry replays without using up a key 
   expect(issueConditions).toEqual(['attribute_exists(issueId) AND attribute_not_exists(issueId)'])
 })
 
+test('DynamoDB idempotent create lookup returns the stored Work Item only for the same request', async () => {
+  const existing = {
+    ...createScheduleCascadeIssue('core-team', `web-${'e'.repeat(48)}`),
+    key: 'CT-12',
+    importRequestDigest: 'f'.repeat(64),
+  }
+  const reads: unknown[] = []
+  const documentClient = {
+    async send(command: { input: Record<string, unknown>; constructor: { name: string } }) {
+      if (command.constructor.name !== 'GetCommand') throw new Error(`Unexpected command: ${command.constructor.name}`)
+      reads.push(command.input)
+      const key: { issueId?: unknown } = Object(command.input).Key
+      return key.issueId === existing.issueId ? { Item: existing } : {}
+    },
+  } as unknown as DynamoDBDocumentClient
+  const client = new DynamoDbTeamIssuesClient(
+    'WorkItemsTable',
+    'IssueEventsTable',
+    documentClient,
+    {} as DynamoDBClient,
+    false,
+  )
+
+  const replay = await client.findIdempotentTeamIssueCreate(
+    'workspace-1',
+    'core-team',
+    existing.issueId,
+    existing.importRequestDigest,
+  )
+  expect(replay?.issue).toMatchObject({ id: existing.issueId, key: 'CT-12' })
+  expect(reads[0]).toMatchObject({
+    TableName: 'WorkItemsTable',
+    Key: { directoryTeamId: 'workspace-1#team#core-team', issueId: existing.issueId },
+    ConsistentRead: true,
+  })
+  expect(await client.findIdempotentTeamIssueCreate(
+    'workspace-1',
+    'core-team',
+    `web-${'0'.repeat(48)}`,
+    existing.importRequestDigest,
+  )).toBeUndefined()
+  await expect(client.findIdempotentTeamIssueCreate(
+    'workspace-1',
+    'core-team',
+    existing.issueId,
+    '1'.repeat(64),
+  )).rejects.toMatchObject({ status: 409, code: 'IdempotentWorkItemCreateConflict' })
+})
+
+test('DynamoDB idempotent create lookup keeps a throttling failure classifiable as a Project data error', async () => {
+  const documentClient = {
+    async send() {
+      throw Object.assign(new Error('Rate of requests exceeds the allowed throughput.'), {
+        name: 'ProvisionedThroughputExceededException',
+        $metadata: { httpStatusCode: 400 },
+      })
+    },
+  } as unknown as DynamoDBDocumentClient
+  const client = new DynamoDbTeamIssuesClient(
+    'WorkItemsTable',
+    'IssueEventsTable',
+    documentClient,
+    {} as DynamoDBClient,
+    false,
+  )
+
+  const failure = await client.findIdempotentTeamIssueCreate(
+    'workspace-1',
+    'core-team',
+    `web-${'e'.repeat(48)}`,
+    'f'.repeat(64),
+  ).catch((error: unknown) => error)
+  expect(failure).toBeInstanceOf(ProjectDataError)
+  expect(failure).toMatchObject({ status: 400, code: 'ProvisionedThroughputExceededException' })
+})
+
+test('DynamoDB Work Item creation reports a throttled transaction as throttling', async () => {
+  const documentClient = {
+    async send(command: { input: Record<string, unknown>; constructor: { name: string } }) {
+      if (command.constructor.name === 'QueryCommand') return { Items: [] }
+      if (command.constructor.name === 'TransactWriteCommand') {
+        const transactItems = command.input.TransactItems as Array<Record<string, unknown>>
+        const error = new Error('Transaction cancelled.')
+        error.name = 'TransactionCanceledException'
+        Object.assign(error, {
+          $metadata: { httpStatusCode: 400 },
+          CancellationReasons: transactItems.map((_, index) => ({ Code: index === 0 ? 'ThrottlingError' : 'None' })),
+        })
+        throw error
+      }
+      return {}
+    },
+  } as unknown as DynamoDBDocumentClient
+  const client = new DynamoDbTeamIssuesClient(
+    'WorkItemsTable',
+    'IssueEventsTable',
+    withWorkItemKeyCounter(documentClient),
+    {} as DynamoDBClient,
+    false,
+  )
+
+  const failure = await client.createTeamIssue(
+    'workspace-1',
+    'core-team',
+    {
+      title: 'Created while the table is throttled',
+      assigneeUserId: 'demo@example.com',
+      workflowSchemaVersion: 1,
+      workflowStatusId: 'todo',
+      statusCategory: 'unstarted',
+      customFieldValues: {},
+      schedule: createDueDateSchedule('2026-08-14'),
+      priority: 'high',
+    },
+    'demo@example.com',
+  ).catch((error: unknown) => error)
+  expect(failure).toBeInstanceOf(ProjectDataError)
+  expect(failure).toMatchObject({ status: 400, code: 'ThrottlingException' })
+})
+
 test('DynamoDB Work Item creation fences the assigned Project against a concurrent closure', async () => {
   const transactions: Array<Record<string, unknown>> = []
   const documentClient = {
@@ -4840,7 +4960,7 @@ test('DynamoDB Work Item creation replays a committed deterministic create after
   const created = await client.createTeamIssue('workspace-1', 'core-team', input, 'demo@example.com')
   const replay = await client.createTeamIssue('workspace-1', 'core-team', input, 'demo@example.com')
 
-  expect(replay).toEqual(created)
+  expect(replay).toEqual({ ...created, idempotentReplay: true })
 })
 
 /**

@@ -276,6 +276,8 @@ export const projectsMessages = {
   'projects.tabs.members': 'Members and access',
   'projects.tabs.aria': 'Project tabs',
   'projects.tabs.placeholder': 'This tab is not ready yet.',
+  'projects.tabs.chooseTeam': "This link does not say which Team's Project to open. Choose a Team.",
+  'projects.tabs.notFound': 'This Project was not found.',
   'projects.tabs.targetMissing': 'This link does not identify one Project: several Teams have a Project with this ID, or it is not among the Projects you can see. Open it again from the Project list.',
   'projects.tabs.openProjects': 'Open the Project list',
   'projects.overview.title': 'Project overview',

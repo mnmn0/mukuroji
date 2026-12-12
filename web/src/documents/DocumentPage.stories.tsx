@@ -125,6 +125,24 @@ export const ExportMenu: Story = {
 }
 
 /**
+ * Text selected in the body is kept while focus moves to 決定として記録, and fills the decision.
+ */
+export const RecordSelectedTextAsDecision: Story = {
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement)
+    const body = canvas.getByDisplayValue(/^Keep the product rationale/u)
+    if (!(body instanceof HTMLTextAreaElement)) throw new Error('The paragraph is not a text field.')
+    body.focus()
+    body.setSelectionRange(0, 'Keep the product rationale'.length)
+    body.dispatchEvent(new Event('select', { bubbles: true }))
+    await userEvent.click(canvas.getByRole('button', { name: '決定として記録' }))
+    const dialog = within(canvasElement.ownerDocument.body)
+    await expect(dialog.getByTestId('record-decision-form-title')).toHaveValue('Keep the product rationale')
+    await expect(dialog.getByTestId('record-decision-form-content')).toHaveValue('Keep the product rationale')
+  },
+}
+
+/**
  * Favorites、recent、templates、Project spaces をまとめた landing です。
  */
 export const LibraryHome: Story = {

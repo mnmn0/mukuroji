@@ -1,6 +1,10 @@
 import { listDelegatedManagementScopes } from '../../../../api/shared/team-delegated-management'
 import type { WorkspacePrincipal } from '../../../../api/shared/project-access'
 import {
+  createWorkspaceSearchDocument,
+  DynamoDbWorkspaceSearchClient,
+} from '../../../workspace-search/workspace-search'
+import {
   createApiTestHarness,
 } from '../../../../api/test-support/api-test-harness'
 const {
@@ -3633,9 +3637,28 @@ test('applies a Project template WBS as Work Items with parent links, resumes af
   const createdProject = teamProjects[0]
   if (!createdProject) throw new Error('The first attempt must create the Project.')
   createdProject.name = '標準プロジェクト（改名済み）'
+  // The first attempt may have stopped before projecting what it created; the retry restores it.
+  const projected: string[] = []
+  setTestAppDependencies({
+    workspaceSearch: new (class extends DynamoDbWorkspaceSearchClient {
+      /**
+       * Records the projected document instead of writing it.
+       *
+       * @param input - Document to project.
+       * @returns The document as it would be stored.
+       */
+      override async upsertDocument(input: Parameters<DynamoDbWorkspaceSearchClient['upsertDocument']>[0]) {
+        const document = createWorkspaceSearchDocument(input)
+        projected.push(document.entityId)
+        return document
+      }
+    })('recording-workspace-search', undefined, undefined, false),
+  })
 
   const response = await request()
   expect(response.status).toBe(200)
+  expect(projected).toEqual(expect.arrayContaining([0, 1, 2, 3].map((index) =>
+    `team/core-team/issue/application_project_wbs_wbs_${index}`)))
   expect(await response.json()).toMatchObject({
     status: 'succeeded',
     result: { kind: 'project', projectId: application.id, workItemCount: 4 },

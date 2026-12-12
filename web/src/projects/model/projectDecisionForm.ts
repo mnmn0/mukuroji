@@ -1,9 +1,11 @@
-import type {
-  ProjectDecisionEntry,
-  ProjectDecisionEntryInput,
-  ProjectDecisionOrigin,
-  ProjectDecisionSource,
-  ProjectDecisionStatus,
+import {
+  PROJECT_DECISION_TEXT_MAX_LENGTH,
+  PROJECT_DECISION_TITLE_MAX_LENGTH,
+  type ProjectDecisionEntry,
+  type ProjectDecisionEntryInput,
+  type ProjectDecisionOrigin,
+  type ProjectDecisionSource,
+  type ProjectDecisionStatus,
 } from '@mukuroji/contracts'
 
 /** Values of the decision form, as the inputs hold them. */
@@ -42,6 +44,10 @@ export type ProjectDecisionFormPrefill = {
   relatedWorkItemIds?: string[]
   /** Suggested source links, such as the Document being read. */
   sources?: ProjectDecisionSource[]
+  /** Suggested decision text, such as the selected Document text or a Slack message. */
+  content?: string
+  /** Suggested decision time as an ISO timestamp, such as when a Slack message was posted. */
+  decidedAt?: string
 }
 
 /**
@@ -98,11 +104,16 @@ export function toProjectDecisionFormValues(
   }
   return {
     title: prefill.title ?? '',
-    content: '',
+    content: prefill.content ?? '',
     rationale: '',
     deciderMemberIds: [],
     deciderNote: '',
-    decidedAtLocal: toDateTimeLocalValue(now),
+    decidedAtLocal: toDateTimeLocalValue(prefill.decidedAt ? new Date(prefill.decidedAt) : now),
+    // A suggested time is kept as given unless edited, since two instants can share one local
+    // value when clocks go back.
+    ...(prefill.decidedAt
+      ? { originalDecidedAt: prefill.decidedAt, originalDecidedAtLocal: toDateTimeLocalValue(new Date(prefill.decidedAt)) }
+      : {}),
     relatedWorkItemIds: prefill.relatedWorkItemIds ?? [],
     sources: prefill.sources ?? [],
     status: 'active',
@@ -156,4 +167,38 @@ export function isAdrSourceUrl(url: string) {
   } catch {
     return false
   }
+}
+
+/**
+ * Suggests a decision from text selected in a Document: its first line becomes the summary and
+ * the whole selection the decision content. Without a selection, the Document title is the summary.
+ *
+ * @param selectedText - Selected text, or undefined when nothing is selected.
+ * @param documentTitle - Title of the Document.
+ * @returns The summary and content to suggest.
+ */
+export function decisionPrefillFromSelection(
+  selectedText: string | undefined,
+  documentTitle: string,
+): Pick<ProjectDecisionFormPrefill, 'title' | 'content'> {
+  if (!selectedText) return { title: documentTitle }
+  const firstLine = selectedText.split('\n').map((line) => line.trim()).find((line) => line.length > 0) ?? documentTitle
+  return {
+    title: cutToUtf16Length(firstLine, PROJECT_DECISION_TITLE_MAX_LENGTH),
+    content: cutToUtf16Length(selectedText, PROJECT_DECISION_TEXT_MAX_LENGTH),
+  }
+}
+
+/**
+ * Cuts text to the UTF-16 length the decision contract counts, without splitting a surrogate pair.
+ *
+ * @param text - Text.
+ * @param maxLength - Most UTF-16 code units.
+ * @returns The text, cut when longer.
+ */
+function cutToUtf16Length(text: string, maxLength: number) {
+  if (text.length <= maxLength) return text
+  const last = text.charCodeAt(maxLength - 1)
+  // A high surrogate at the cut would leave half a character.
+  return text.slice(0, last >= 0xd800 && last <= 0xdbff ? maxLength - 1 : maxLength)
 }
