@@ -22,10 +22,8 @@ import { CreateTaskPanel } from '../src/tasks/ui/CreateTaskPanel'
 import { TaskBoardView } from '../src/tasks/ui/TaskBoardView'
 import { TaskCalendarView } from '../src/tasks/ui/TaskCalendarView'
 import { TaskDetailPane } from '../src/tasks/ui/TaskDetailPane'
-import { TaskFileView } from '../src/tasks/ui/TaskFileView'
 import { TaskGanttView } from '../src/tasks/ui/TaskGanttView'
 import { TaskInlineCustomFields } from '../src/tasks/ui/TaskInlineCustomFields'
-import { TaskPermissionsView } from '../src/tasks/ui/TaskPermissionsView'
 import { TaskSchedulePreviewMetadata } from '../src/tasks/ui/TaskSchedulePreviewMetadata'
 import { TaskTableView } from '../src/tasks/ui/TaskTableView'
 import { TaskStatusBadge } from '../src/tasks/ui/TaskViewPrimitives'
@@ -40,9 +38,7 @@ import { createWorkspaceTaskTestId } from '../src/work-items/ui/WorkspaceWorkIte
 import { MyTasksWorkspaceView } from '../src/workspace/ui/MyTasksWorkspaceView'
 import {
   taskViewStoryConfigurationsByTeam,
-  taskViewStoryProjectFiles,
   taskViewStoryProjectMembers,
-  taskViewStoryProjectUsers,
   taskViewStoryPlanningSnapshot,
   taskViewStorySelectedIssueDetail,
   taskViewStoryStatusColumns,
@@ -703,42 +699,6 @@ describe('independent task views', () => {
     // Without a working calendar, no date is shaded.
     expect(renderToStaticMarkup(<TaskCalendarView month="2026-06" t={t} tasks={taskViewStoryTasks} />))
       .not.toContain('data-non-working')
-  })
-
-  test('renders the project-file panel', () => {
-    const projectFilesHtml = renderToStaticMarkup(
-      <TaskFileView
-        currentWorkspaceMemberKey="demo@example.com"
-        locale="ja"
-        projectFiles={taskViewStoryProjectFiles}
-        t={t}
-        workspaceMembers={collaborationWorkspaceMemberFixtures}
-      />,
-    )
-
-    expect(projectFilesHtml).toContain('data-testid="project-files-panel"')
-  })
-
-  test('adapts the active project to the existing permissions panel', () => {
-    const html = renderToStaticMarkup(
-      <TaskPermissionsView
-        canManageProjectMembers
-        isProjectMembersLoading={false}
-        isProjectUsersLoading={false}
-        isSystemAdmin={false}
-        projectId="refero"
-        projectMembers={taskViewStoryProjectMembers}
-        projectName="Refero"
-        projectUserQuery=""
-        projectUsers={taskViewStoryProjectUsers}
-        t={t}
-        onUpdateProjectMember={async () => undefined}
-      />,
-    )
-
-    expect(html).toContain('data-testid="permissions-view"')
-    expect(html).toContain('Refero')
-    expect(html).toContain('data-testid="permission-member-row-sato-example-com"')
   })
 
   test('renders task creation as an independently testable validated form', () => {

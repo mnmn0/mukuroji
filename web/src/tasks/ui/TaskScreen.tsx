@@ -44,7 +44,6 @@ import {
 } from '../../bulk-operations/model/bulkOperationTaskAction'
 import { RelatedDocuments } from '../../documents/ui/RelatedDocuments'
 import type { FileArtifactsController } from '../../files/mutations/useFileArtifacts'
-import type { ProjectDeliverablesController } from '../../files/queries/useProjectDeliverables'
 import type { IssueCollaborationController } from '../../issues/mutations/useIssueCollaboration'
 import type { IssueCollaborationRoute } from '../../issues/model/collaborationTabs'
 import {
@@ -63,8 +62,6 @@ import { TeamIssuesApiError, type TeamIssue, type TeamIssueDetail, type UpdateTe
 import type {
   ProjectDirectoryTeam,
   ProjectMember,
-  ProjectUser,
-  UpdateProjectMemberInput,
 } from '../../projects/api'
 import {
   createTranslator,
@@ -227,7 +224,6 @@ import { listTaskGanttRowTasks } from '../model/taskGanttRows'
 import type { TaskCalendarPeriods } from '../model/taskGanttTimeline'
 
 const emptyProjectMembers: ProjectMember[] = []
-const emptyProjectUsers: ProjectUser[] = []
 const emptyTeamIssues: TeamIssue[] = []
 const emptyWorkspaceMembers: WorkspaceMember[] = []
 
@@ -439,34 +435,14 @@ export type TaskScreenProps = {
   isAssigneeOptionsLoading?: boolean
   /** Error shown when assignee candidates could not be loaded. */
   assigneeErrorMessage?: string
-  /** Project members shown by the permissions tab. */
-  projectMembers?: ProjectMember[]
-  /** Workspace users available to add to the Project. */
-  projectUsers?: ProjectUser[]
-  /** Whether Project user candidates are being loaded. */
-  isProjectUsersLoading?: boolean
-  /** Error shown when Project user candidates could not be loaded. */
-  projectUsersErrorMessage?: string
-  /** Opaque cursor for the next Project user page. */
-  projectUsersNextToken?: string
-  /** Current Project user search query. */
-  projectUserQuery?: string
-  /** Whether the current user is a system administrator. */
-  isSystemAdmin?: boolean
-  /** Whether the current user may manage Project member roles. */
-  canManageProjectMembers?: boolean
   /** Checks whether the current user may correct one Work Item's recorded actual dates. */
   canCorrectActualDates?: (task: CanonicalWorkItem) => boolean
   /** Whether the current user may add and remove external links of Work Items. */
   canManageExternalLinks?: boolean
-  /** Project charter section rendered on the permissions tab. */
-  projectCharterPanel?: ReactNode
   /** Checks exact Team-qualified Project write scope for one concrete Work Item. */
   canMutateTask?: (task: CanonicalWorkItem) => boolean
   /** Whether the current Workspace member may read Team Triage source links. */
   canAccessTriage?: boolean
-  /** Error shown when Project permissions could not be loaded or changed. */
-  projectMembersErrorMessage?: string
   /** Error shown when Project tasks could not be loaded. */
   taskErrorMessage?: string
   /** Retries the Project task list after a non-session refresh failure. */
@@ -531,10 +507,6 @@ export type TaskScreenProps = {
   collaboration?: IssueCollaborationController
   /** File controller scoped to the selected Work Item. */
   artifacts?: FileArtifactsController
-  /** File controller scoped to the current Project. */
-  projectFiles: FileArtifactsController
-  /** Deliverables of the current Project and its readable Work Items. */
-  projectDeliverables?: ProjectDeliverablesController
   /** Workspace members used by mention, actor, and person-field controls. */
   workspaceMembers?: WorkspaceMember[]
   /** Current Workspace member key used by collaboration and file approvals. */
@@ -603,18 +575,6 @@ export type TaskScreenProps = {
     scopeKey?: string,
     discardHandler?: () => void,
   ) => void
-  /** Loads the next page of Project user candidates. */
-  onLoadMoreProjectUsers?: () => Promise<void>
-  /** Changes the Project user search query. */
-  onProjectUserQueryChange?: (query: string) => void
-  /** Adds or updates a Project member role. */
-  onUpdateProjectMember?: (
-    projectId: string,
-    memberKey: string,
-    input: UpdateProjectMemberInput,
-  ) => Promise<void>
-  /** Removes a member from the Project. */
-  onRemoveProjectMember?: (projectId: string, memberKey: string) => Promise<void>
   /** Previews validation and effects for a bulk operation. */
   onBulkPreview?: (request: BulkOperationRequest) => Promise<BulkOperationPreview>
   /** Applies a previously previewed bulk operation. */
@@ -658,10 +618,8 @@ export function TaskScreen({
   assigneeErrorMessage,
   assigneeOptions = emptyProjectMembers,
   canAccessTriage = false,
-  canManageProjectMembers = false,
   canCorrectActualDates,
   canManageExternalLinks = false,
-  projectCharterPanel,
   canMutateTask,
   canManageScheduleDependencyEndpoint,
   collaboration,
@@ -678,21 +636,11 @@ export function TaskScreen({
   initialSelectedTaskId,
   initialTab = 'table',
   isAssigneeOptionsLoading = false,
-  isProjectUsersLoading = false,
   isPlanningLoading = false,
   isRelationCandidatesLoading = false,
   isSelectedIssueDetailLoading = false,
   isTaskViewLoading = false,
-  isSystemAdmin = false,
   isLoading = false,
-  projectMembers = emptyProjectMembers,
-  projectDeliverables,
-  projectFiles,
-  projectMembersErrorMessage,
-  projectUserQuery = '',
-  projectUsers = emptyProjectUsers,
-  projectUsersErrorMessage,
-  projectUsersNextToken,
   relationCandidates = emptyTeamIssues,
   relationCandidatesErrorMessage,
   resolvedConfiguration,
@@ -715,11 +663,8 @@ export function TaskScreen({
   planningSnapshot,
   workspaceCalendarErrorMessage,
   onRetryWorkspaceCalendar,
-  onLoadMoreProjectUsers,
   onAddRelation,
   onDeleteRelation,
-  onProjectUserQueryChange,
-  onRemoveProjectMember,
   onArchiveTask,
   onSelectedIssueChange,
   onProjectQuickAccessToggle,
@@ -735,7 +680,6 @@ export function TaskScreen({
   onCreateScheduleDependency,
   onDeleteScheduleDependency,
   onUpdateScheduleDependency,
-  onUpdateProjectMember,
   onBulkPreview,
   onBulkApply,
   onBulkRetry,
@@ -1165,9 +1109,7 @@ export function TaskScreen({
     }
   }, [taskActionCompletion])
 
-  const activeTab = localActiveTab === 'file' || localActiveTab === 'permissions'
-    ? localActiveTab
-    : viewState?.activeTab ?? localActiveTab
+  const activeTab = viewState?.activeTab ?? localActiveTab
   const assigneeFilter = viewState?.assigneeFilter ?? localAssigneeFilter
   const definitionFilter = viewState?.definitionFilter ?? localDefinitionFilter
   const dueDateFilter = viewState?.dueDateFilter ?? localDueDateFilter
@@ -3497,13 +3439,11 @@ export function TaskScreen({
           Boolean(pendingScheduleUpdate) ||
           Boolean(taskActionContextMenuState),
       )
-      const selectionAction = activeTab === 'file' || activeTab === 'permissions'
-        ? undefined
-        : createTaskViewSelectionKeyboardAction(
-            input,
-            taskViewSelection,
-            visibleTaskViewKeys,
-          )
+      const selectionAction = createTaskViewSelectionKeyboardAction(
+        input,
+        taskViewSelection,
+        visibleTaskViewKeys,
+      )
 
       if (selectionAction) {
         event.preventDefault()
@@ -3580,9 +3520,6 @@ export function TaskScreen({
           onProjectQuickAccessToggle={onProjectQuickAccessToggle}
           onTabChange={(nextActiveTab) => {
             if (isAiOperationPendingRef.current) return false
-            const leavesDetail = (nextActiveTab === 'file' || nextActiveTab === 'permissions') &&
-              nextActiveTab !== activeTab
-            if (leavesDetail && !confirmDetailOwnerDiscard(false, true)) return false
             commitViewState({
               ...currentViewState,
               activeTab: nextActiveTab,
@@ -3848,7 +3785,7 @@ export function TaskScreen({
             />
             <div
               aria-labelledby={createTaskTabId(activeTab)}
-              className={`grid min-h-full ${activeTab === 'permissions' || activeTab === 'file' ? 'grid-cols-1' : 'grid-cols-[minmax(0,1fr)_minmax(360px,440px)] max-[1180px]:grid-cols-1'}`}
+              className="grid min-h-full grid-cols-[minmax(0,1fr)_minmax(360px,440px)] max-[1180px]:grid-cols-1"
               id={taskTabPanelId}
               role="tabpanel"
             >
@@ -3864,19 +3801,13 @@ export function TaskScreen({
                 bulkTaskActionEpoch={bulkTaskActionEpoch}
                 bulkTaskActionRequest={bulkTaskActionRequest}
                 bulkWorkspaceId={workspaceId}
-                canManageProjectMembers={canManageProjectMembers}
-                projectCharterPanel={projectCharterPanel}
                 canManageScheduleDependencyEndpoint={canManageScheduleDependencyEndpoint}
                 canMutateTask={canMutateTask}
                 configuration={configuration}
                 configurationFailedTeamIds={configurationFailedTeamIds}
                 configurationsByTeam={resolvedConfigurationsByTeam}
-                currentWorkspaceMemberKey={currentWorkspaceMemberKey}
                 definitionFilter={effectiveDefinitionFilter}
                 dueDateFilter={dueDateFilter}
-                isProjectMembersLoading={isAssigneeOptionsLoading}
-                isProjectUsersLoading={isProjectUsersLoading}
-                isSystemAdmin={isSystemAdmin}
                 locale={locale}
                 onAssigneeFilterChange={(nextAssigneeFilter) => commitViewState({
                   ...currentViewState,
@@ -3904,7 +3835,6 @@ export function TaskScreen({
                   ...currentViewState,
                   dueDateFilter: nextDueDateFilter,
                 })}
-                onLoadMoreProjectUsers={onLoadMoreProjectUsers}
                 onPriorityFilterChange={(nextPriorityFilter) => commitViewState({
                   ...currentViewState,
                   priorityFilter: nextPriorityFilter,
@@ -3922,8 +3852,6 @@ export function TaskScreen({
                   workItemTypeFilter: 'all',
                   statusFilter: 'all',
                 })}
-                onProjectUserQueryChange={onProjectUserQueryChange}
-                onRemoveProjectMember={onRemoveProjectMember}
                 onSearchQueryChange={(nextSearchQuery) => commitViewState({
                   ...currentViewState,
                   searchQuery: nextSearchQuery,
@@ -3939,7 +3867,6 @@ export function TaskScreen({
                   statusFilter: nextStatusFilter,
                 })}
                 onTaskSelectionChange={updateTaskSelection}
-                onUpdateProjectMember={onUpdateProjectMember}
                 onUpdateScheduleDependency={onUpdateScheduleDependency}
                 onRequestScheduleChange={onPreviewScheduleChange && onConfirmScheduleChange
                   ? handleRequestTimelineScheduleChange
@@ -3950,18 +3877,10 @@ export function TaskScreen({
                 personOptions={personOptions}
                 priorityFilter={priorityFilter}
                 workItemTypeFilter={workItemTypeFilter}
-                projectDeliverables={projectDeliverables}
-                projectFiles={projectFiles}
                 projectId={projectId}
-                projectMembers={projectMembers}
-                projectMembersErrorMessage={projectMembersErrorMessage}
                 projectName={resolvedProjectName}
                 teams={teams}
                 planningSnapshot={planningSnapshot}
-                projectUserQuery={projectUserQuery}
-                projectUsers={projectUsers}
-                projectUsersErrorMessage={projectUsersErrorMessage}
-                projectUsersNextToken={projectUsersNextToken}
                 searchQuery={searchQuery}
                 selectedBulkItems={selectedBulkItems}
                 selectedDetailTaskKey={selectedDetailTaskKey}
@@ -3978,104 +3897,101 @@ export function TaskScreen({
                 scheduleBaselineFor={scheduleBaselineFor}
                 tasks={visibleTasks}
                 visibleBulkItems={visibleBulkItems}
+              />
+              <TaskDetailPane
+                accessToken={isRetainedDetail ? undefined : accessToken}
+                aiAssistanceEnabled={isRetainedDetail ? false : aiAssistanceEnabled}
+                softwareFactoryEnabled={softwareFactoryEnabled}
+                aiSummaryAssistanceEnabled={isRetainedDetail ? false : aiSummaryAssistanceEnabled}
+                assigneeOptions={assigneeOptions}
+                onAuthenticatedApiError={onAuthenticatedApiError}
+                artifacts={isRetainedDetail ? undefined : artifacts}
+                canAccessTriage={isRetainedDetail ? false : canAccessTriage}
+                canManageExternalLinks={canManageExternalLinks}
+                canCorrectActualDates={!isRetainedDetail &&
+                  renderedDetailTask !== undefined &&
+                  (canCorrectActualDates?.(renderedDetailTask) ?? false)}
+                canManageScheduleDependencyEndpoint={isRetainedDetail
+                  ? undefined
+                  : canManageScheduleDependencyEndpoint}
+                collaboration={collaboration}
+                collaborationRoute={collaborationRoute}
+                configuration={isRetainedDetail
+                  ? renderedDetailConfiguration
+                  : renderedDetailTask
+                    ? resolveProjectTaskConfiguration(
+                        renderedDetailTask,
+                        resolvedConfigurationsByTeam,
+                        configuration,
+                      )
+                    : renderedDetailConfiguration ?? configuration}
+                currentWorkspaceMemberKey={currentWorkspaceMemberKey}
+                detail={renderedDetail}
+                errorMessage={detailErrorMessage}
+                focusedCommentId={focusedCommentId}
+                focusedRootCommentId={focusedRootCommentId}
+                isLoading={isSelectedIssueDetailLoading}
+                isBulkOperationPending={Boolean(
+                  renderedDetailTask && bulkMutationPendingEntries.some((entry) =>
+                    entry.targetKeys.includes(`${renderedDetailTask.teamId}:${renderedDetailTask.id}`),
+                  ),
+                )}
+                isHistoryRestorePending={Boolean(
+                  renderedDetailTask &&
+                    restoringTaskKey === `${renderedDetailTask.teamId}:${renderedDetailTask.id}`,
+                )}
+                isRetainedDetail={isRetainedDetail}
+                isRelationCandidatesLoading={isRelationCandidatesLoading}
+                key={`${renderedDetailTask?.teamId ?? ''}:${renderedDetailTask?.id ?? ''}`}
+                locale={locale}
+                onCreateScheduleDependency={canMutateDetailTask && !isRetainedDetail
+                  ? onCreateScheduleDependency
+                  : undefined}
+                onDeleteScheduleDependency={canMutateDetailTask && !isRetainedDetail
+                  ? onDeleteScheduleDependency
+                  : undefined}
+                onScheduleNoChange={isRetainedDetail ? undefined : handleProjectScheduleNoChange}
+                onAddRelation={canMutateDetailTask && !isRetainedDetail && onAddRelation
+                  ? (issueId, input) => handleProjectTaskActionRelation(
+                      issueId,
+                      () => onAddRelation(issueId, input),
+                    )
+                  : undefined}
+                onArchiveIssue={canMutateDetailTask && !isRetainedDetail ? onArchiveTask : undefined}
+                onClose={handleCloseDetail}
+                onDuplicateIssue={canCreateTaskAction && !isRetainedDetail
+                  ? handleDuplicateTask
+                  : undefined}
+                onAiOperationPendingChange={reportAiOperationPending}
+                onCommentDraftDirtyChange={(isDirty) => {
+                  reportCommentDraftDirty(
+                    isDirty,
+                    JSON.stringify([renderedDetailTask?.teamId ?? '', renderedDetailTask?.id ?? '']),
+                  )
+                }}
+                onDeleteRelation={canMutateDetailTask && !isRetainedDetail && onDeleteRelation
+                  ? (issueId, relation) => handleProjectTaskActionRelation(
+                      issueId,
+                      () => onDeleteRelation(issueId, relation),
+                    )
+                  : undefined}
+                onUpdateIssue={!canMutateDetailTask || !renderedDetailTask ||
+                    configurationFailedTeamIds.includes(renderedDetailTask.teamId)
+                  ? undefined
+                  : handleUpdateDetailIssue}
+                onUpdateScheduleDependency={isRetainedDetail
+                  ? undefined
+                  : onUpdateScheduleDependency}
+                planningSnapshot={planningSnapshot}
+                projects={selectedDetailTeamProjects}
+                relationCandidates={relationCandidates}
+                relationCandidatesErrorMessage={relationCandidatesErrorMessage}
+                readOnlyMessage={isRetainedDetail ? t('tasks.detail.readOnly') : undefined}
+                renderAiAssistance={isRetainedDetail ? undefined : renderAiAssistance}
+                t={t}
+                task={renderedDetailTask}
                 workspaceMembers={workspaceMembers}
               />
-              {activeTab === 'permissions' || activeTab === 'file' ? null : (
-                <TaskDetailPane
-                  accessToken={isRetainedDetail ? undefined : accessToken}
-                  aiAssistanceEnabled={isRetainedDetail ? false : aiAssistanceEnabled}
-                  softwareFactoryEnabled={softwareFactoryEnabled}
-                  aiSummaryAssistanceEnabled={isRetainedDetail ? false : aiSummaryAssistanceEnabled}
-                  assigneeOptions={assigneeOptions}
-                  onAuthenticatedApiError={onAuthenticatedApiError}
-                  artifacts={isRetainedDetail ? undefined : artifacts}
-                  canAccessTriage={isRetainedDetail ? false : canAccessTriage}
-                  canManageExternalLinks={canManageExternalLinks}
-                  canCorrectActualDates={!isRetainedDetail &&
-                    renderedDetailTask !== undefined &&
-                    (canCorrectActualDates?.(renderedDetailTask) ?? false)}
-                  canManageScheduleDependencyEndpoint={isRetainedDetail
-                    ? undefined
-                    : canManageScheduleDependencyEndpoint}
-                  collaboration={collaboration}
-                  collaborationRoute={collaborationRoute}
-                  configuration={isRetainedDetail
-                    ? renderedDetailConfiguration
-                    : renderedDetailTask
-                      ? resolveProjectTaskConfiguration(
-                          renderedDetailTask,
-                          resolvedConfigurationsByTeam,
-                          configuration,
-                        )
-                      : renderedDetailConfiguration ?? configuration}
-                  currentWorkspaceMemberKey={currentWorkspaceMemberKey}
-                  detail={renderedDetail}
-                  errorMessage={detailErrorMessage}
-                  focusedCommentId={focusedCommentId}
-                  focusedRootCommentId={focusedRootCommentId}
-                  isLoading={isSelectedIssueDetailLoading}
-                  isBulkOperationPending={Boolean(
-                    renderedDetailTask && bulkMutationPendingEntries.some((entry) =>
-                      entry.targetKeys.includes(`${renderedDetailTask.teamId}:${renderedDetailTask.id}`),
-                    ),
-                  )}
-                  isHistoryRestorePending={Boolean(
-                    renderedDetailTask &&
-                      restoringTaskKey === `${renderedDetailTask.teamId}:${renderedDetailTask.id}`,
-                  )}
-                  isRetainedDetail={isRetainedDetail}
-                  isRelationCandidatesLoading={isRelationCandidatesLoading}
-                  key={`${renderedDetailTask?.teamId ?? ''}:${renderedDetailTask?.id ?? ''}`}
-                  locale={locale}
-                  onCreateScheduleDependency={canMutateDetailTask && !isRetainedDetail
-                    ? onCreateScheduleDependency
-                    : undefined}
-                  onDeleteScheduleDependency={canMutateDetailTask && !isRetainedDetail
-                    ? onDeleteScheduleDependency
-                    : undefined}
-                  onScheduleNoChange={isRetainedDetail ? undefined : handleProjectScheduleNoChange}
-                  onAddRelation={canMutateDetailTask && !isRetainedDetail && onAddRelation
-                    ? (issueId, input) => handleProjectTaskActionRelation(
-                        issueId,
-                        () => onAddRelation(issueId, input),
-                      )
-                    : undefined}
-                  onArchiveIssue={canMutateDetailTask && !isRetainedDetail ? onArchiveTask : undefined}
-                  onClose={handleCloseDetail}
-                  onDuplicateIssue={canCreateTaskAction && !isRetainedDetail
-                    ? handleDuplicateTask
-                    : undefined}
-                  onAiOperationPendingChange={reportAiOperationPending}
-                  onCommentDraftDirtyChange={(isDirty) => {
-                    reportCommentDraftDirty(
-                      isDirty,
-                      JSON.stringify([renderedDetailTask?.teamId ?? '', renderedDetailTask?.id ?? '']),
-                    )
-                  }}
-                  onDeleteRelation={canMutateDetailTask && !isRetainedDetail && onDeleteRelation
-                    ? (issueId, relation) => handleProjectTaskActionRelation(
-                        issueId,
-                        () => onDeleteRelation(issueId, relation),
-                      )
-                    : undefined}
-                  onUpdateIssue={!canMutateDetailTask || !renderedDetailTask ||
-                      configurationFailedTeamIds.includes(renderedDetailTask.teamId)
-                    ? undefined
-                    : handleUpdateDetailIssue}
-                  onUpdateScheduleDependency={isRetainedDetail
-                    ? undefined
-                    : onUpdateScheduleDependency}
-                  planningSnapshot={planningSnapshot}
-                  projects={selectedDetailTeamProjects}
-                  relationCandidates={relationCandidates}
-                  relationCandidatesErrorMessage={relationCandidatesErrorMessage}
-                  readOnlyMessage={isRetainedDetail ? t('tasks.detail.readOnly') : undefined}
-                  renderAiAssistance={isRetainedDetail ? undefined : renderAiAssistance}
-                  t={t}
-                  task={renderedDetailTask}
-                  workspaceMembers={workspaceMembers}
-                />
-              )}
             </div>
           </div>
         )}

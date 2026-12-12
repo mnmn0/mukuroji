@@ -131,8 +131,6 @@ export const workItemsMessages = {
   'tasks.tab.board': 'Board',
   'tasks.tab.gantt': 'Due dates',
   'tasks.tab.calendar': 'Due calendar',
-  'tasks.tab.file': 'File',
-  'tasks.tab.permissions': 'Permissions',
   'tasks.view.table': 'Table view',
   'tasks.view.board': 'Board view',
   'tasks.view.gantt': 'Due-date list',

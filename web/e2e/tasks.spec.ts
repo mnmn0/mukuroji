@@ -2557,6 +2557,8 @@ async function mockAuthenticatedTaskPage(
         json: {
           projectId,
           members,
+          // The signed-in demo user may manage the Project they manage, as the server reports.
+          viewerCanManage: members.some((member) => member.id === 'demo@example.com' && member.role === 'manager'),
         },
       })
       return
@@ -6467,8 +6469,6 @@ test.describe('authenticated task page', () => {
         - tab "ボード"
         - tab "期限順"
         - tab "期限カレンダー"
-        - tab "ファイル"
-        - tab "権限"
     `)
 
     const tableSnapshot = await page
@@ -11324,26 +11324,6 @@ test.describe('authenticated task page', () => {
     await expect(page.getByTestId('issue-row-seo-research')).toBeVisible()
   })
 
-  test('コメント下書き中のキーボード Files 移動は拒否時に選択とフォーカスを保持する', async ({ page }) => {
-    await page.goto('/projects/refero/plan?teamId=core-team&issueId=wireframe')
-    const body = page.locator('textarea[name="body"]')
-    await body.fill('キーボード移動を拒否して保持するコメント下書き')
-
-    const tableTab = page.getByRole('tab', { name: 'テーブル' })
-    await tableTab.focus()
-    const dialogPromise = new Promise<void>((resolve) => {
-      page.once('dialog', async (dialog) => {
-        expect(dialog.message()).toContain('コメント')
-        await dialog.dismiss()
-        resolve()
-      })
-    })
-    await Promise.all([page.keyboard.press('End'), dialogPromise])
-    await expect(tableTab).toHaveAttribute('aria-selected', 'true')
-    await expect(tableTab).toBeFocused()
-    await expect(body).toHaveValue('キーボード移動を拒否して保持するコメント下書き')
-  })
-
   test('Activityを除去する種別変更はコメント下書きを確認後まで保持する', async ({ page }) => {
     await mockAuthenticatedTaskPage(page, referoTaskFixtures, undefined, {
       teamWorkItemConfigurations: { 'core-team': activityOptionalTypeConfiguration },
@@ -11470,66 +11450,7 @@ test.describe('authenticated task page', () => {
     await expect(page).toHaveURL('/projects/brand-refresh/plan?teamId=design-team')
   })
 
-  test('Files and Permissions はコメントだけを確認し、作成下書きを保持する', async ({ page }) => {
-    await page.goto('/projects/refero/plan?teamId=core-team&issueId=wireframe')
-    const commentBody = page.locator('textarea[name="body"]')
-    await commentBody.fill('Files 遷移後も保持するコメント下書き')
-    await page.getByRole('button', { name: '新規タスク', exact: true }).click()
-    const createTitle = page.getByTestId('create-task-form').locator('input[name="title"]')
-    await createTitle.fill('Files 遷移後も保持する作成下書き')
-
-    const declinedDialog = new Promise<void>((resolve) => {
-      page.once('dialog', async (dialog) => {
-        expect(dialog.message()).toContain('コメント')
-        expect(dialog.message()).not.toContain('タスク')
-        await dialog.dismiss()
-        resolve()
-      })
-    })
-    await Promise.all([
-      page.getByRole('tab', { name: 'ファイル' }).click(),
-      declinedDialog,
-    ])
-    await expect(page.getByRole('heading', { name: 'ファイルビュー' })).toHaveCount(0)
-    await expect(commentBody).toHaveValue('Files 遷移後も保持するコメント下書き')
-    await expect(createTitle).toHaveValue('Files 遷移後も保持する作成下書き')
-
-    const acceptedDialog = new Promise<void>((resolve) => {
-      page.once('dialog', async (dialog) => {
-        expect(dialog.message()).toContain('コメント')
-        await dialog.accept()
-        resolve()
-      })
-    })
-    await Promise.all([
-      page.getByRole('tab', { name: 'ファイル' }).click(),
-      acceptedDialog,
-    ])
-    await expect(page.getByRole('heading', { name: 'ファイルビュー' })).toBeVisible()
-    await page.getByRole('tab', { name: 'テーブル' }).click()
-    await expect(createTitle).toHaveValue('Files 遷移後も保持する作成下書き')
-    await expect(page.locator('textarea[name="body"]')).toHaveValue('')
-
-    await page.locator('textarea[name="body"]').fill('権限遷移後も保持するコメント下書き')
-    const permissionsDialog = new Promise<void>((resolve) => {
-      page.once('dialog', async (dialog) => {
-        expect(dialog.message()).toContain('コメント')
-        expect(dialog.message()).not.toContain('タスク')
-        await dialog.accept()
-        resolve()
-      })
-    })
-    await Promise.all([
-      page.getByRole('tab', { name: '権限' }).click(),
-      permissionsDialog,
-    ])
-    await expect(page.getByRole('tab', { name: '権限' })).toHaveAttribute('aria-selected', 'true')
-    await page.getByRole('tab', { name: 'テーブル' }).click()
-    await expect(createTitle).toHaveValue('Files 遷移後も保持する作成下書き')
-    await expect(page.locator('textarea[name="body"]')).toHaveValue('')
-  })
-
-  test('Issue #340 #873: 権限タブで憲章を保存し、遷移後も入力を保持して、ふりかえりを確かめてからプロジェクトを終結できる', async ({ page }) => {
+  test('Issue #340 #873: 概要タブで憲章を保存し、ふりかえりを確かめてからプロジェクトを終結できる', async ({ page }) => {
     let charterState = {
       teamId: 'core-team',
       projectId: 'refero',
@@ -11563,8 +11484,7 @@ test.describe('authenticated task page', () => {
       await route.fulfill({ json: charterState })
     })
 
-    await page.goto('/projects/refero/plan?teamId=core-team')
-    await page.getByRole('tab', { name: '権限' }).click()
+    await page.goto('/projects/refero/overview?teamId=core-team')
     const panel = page.getByTestId('project-charter-panel')
     await expect(panel).toContainText('プロジェクト憲章')
 
@@ -11572,11 +11492,6 @@ test.describe('authenticated task page', () => {
     await page.getByTestId('project-charter-purpose').fill('問い合わせ対応を一元化する')
     await expect(page.getByTestId('project-charter-owner').locator('option', { hasText: '佐藤 花子' }))
       .toHaveCount(1)
-    // Leaving the tab unmounts the panel; the unsaved charter comes back with it.
-    await page.getByRole('tab', { name: 'ファイル' }).click()
-    await expect(panel).toHaveCount(0)
-    await page.getByRole('tab', { name: '権限' }).click()
-    await expect(page.getByTestId('project-charter-code')).toHaveValue('ops-1')
     await expect(page.getByTestId('project-charter-purpose')).toHaveValue('問い合わせ対応を一元化する')
     await page.getByTestId('project-lifecycle-on-hold').click()
     await expect(page.getByTestId('project-charter-lifecycle')).toHaveText('保留')
@@ -12386,14 +12301,10 @@ test.describe('authenticated task page', () => {
           window.dispatchEvent(new PopStateEvent('popstate'))
         }, { nextPath: path, entry: historyEntry })
         await expect(page).toHaveURL(path)
-        // Another Project opens on its table view, so the permissions tab is chosen again.
-        await expect(page.getByRole('tab', { name: 'テーブル' })).toHaveAttribute('aria-selected', 'true')
-        await page.getByRole('tab', { name: '権限' }).click()
         await expect(page.getByTestId('project-charter-panel')).toContainText('プロジェクト憲章')
       }
 
-      await page.goto('/projects/refero/plan?teamId=core-team')
-      await page.getByRole('tab', { name: '権限' }).click()
+      await page.goto('/projects/refero/overview?teamId=core-team')
       const purpose = page.getByTestId('project-charter-purpose')
       await purpose.fill('保存中の目的')
       const savedResponse = page.waitForResponse((response) =>
@@ -12403,20 +12314,20 @@ test.describe('authenticated task page', () => {
       if (landing === 'while-away') {
         // The edit typed during the save must outlive a save that lands while another Project is shown.
         await purpose.fill('保存中に続けた編集')
-        await showProject('/projects/shared-launch/plan?teamId=core-team')
+        await showProject('/projects/shared-launch/overview?teamId=core-team')
         await expect(purpose).toHaveValue('')
         releaseSave()
         await savedResponse
-        await showProject('/projects/refero/plan?teamId=core-team')
+        await showProject('/projects/refero/overview?teamId=core-team')
         await expect(purpose).toHaveValue('保存中に続けた編集')
         // The kept edit moved onto the revision that save committed.
         await expect(page.getByTestId('project-charter-stale-draft')).toHaveCount(0)
         return
       }
 
-      await showProject('/projects/shared-launch/plan?teamId=core-team')
+      await showProject('/projects/shared-launch/overview?teamId=core-team')
       await expect(purpose).toHaveValue('')
-      await showProject('/projects/refero/plan?teamId=core-team')
+      await showProject('/projects/refero/overview?teamId=core-team')
       await expect(purpose).toHaveValue('保存中の目的')
       await purpose.fill('戻って続けた編集')
 
@@ -12424,9 +12335,6 @@ test.describe('authenticated task page', () => {
       await savedResponse
       // The first save landed, so the newer edit is now based on an older revision.
       await expect(page.getByTestId('project-charter-stale-draft')).toBeVisible()
-      await page.getByRole('tab', { name: 'ファイル' }).click()
-      await expect(page.getByTestId('project-charter-panel')).toHaveCount(0)
-      await page.getByRole('tab', { name: '権限' }).click()
       await expect(purpose).toHaveValue('戻って続けた編集')
     })
   }
@@ -12642,11 +12550,6 @@ test.describe('authenticated task page', () => {
 
     await page.getByRole('tab', { name: '期限順' }).click()
     await expect(page.getByText('期限順リスト')).toBeVisible()
-
-    await page.getByRole('tab', { name: 'ファイル' }).click()
-    await expect(page.getByRole('heading', { name: 'ファイルビュー' })).toBeVisible()
-    await expect(page.getByRole('tabpanel').getByRole('searchbox')).toHaveCount(0)
-    await expect(page.getByTestId('task-detail-pane')).toHaveCount(0)
 
     await page.getByRole('button', { name: 'サイドバーを折りたたむ' }).click()
 
@@ -14293,7 +14196,7 @@ test.describe('authenticated task page', () => {
     await expect(page.getByText('2件を選択中')).toHaveCount(0)
   })
 
-  test('プロジェクト画面の権限タブでメンバーのロールを変更できる', async ({ page }) => {
+  test('プロジェクトのメンバーと権限タブでメンバーのロールを変更できる', async ({ page }) => {
     await page.unroute('**/api/auth/me')
     await page.route('**/api/auth/me', async (route) => {
       await route.fulfill({
@@ -14310,11 +14213,9 @@ test.describe('authenticated task page', () => {
         },
       })
     })
-    await page.goto('/projects/refero/plan?teamId=core-team')
+    await page.goto('/projects/refero/members?teamId=core-team')
     const requestCounts = getMockRequestCounts(page)
 
-    await expect(page.getByRole('button', { name: '権限管理', exact: true })).toHaveCount(0)
-    await page.getByRole('tab', { name: /権限/ }).click()
     await expect(page.getByTestId('permissions-view')).toBeVisible()
     await expect(page.getByTestId('permissions-project-select')).toHaveCount(0)
     await expect(page.getByTestId('permission-role-select-demo-example-com')).toBeDisabled()
@@ -14367,9 +14268,8 @@ test.describe('authenticated task page', () => {
     await page.getByTestId('project-list').getByRole('link', { name: '新規プロジェクト', exact: true }).click()
     // Opening a Project from outside its Work Item list starts at its overview (#341).
     await expect(page).toHaveURL('/projects/new-project/overview?teamId=core-team')
-    await page.getByTestId('project-tab-plan').click()
-    await expect(page).toHaveURL('/projects/new-project/plan?teamId=core-team')
-    await page.getByRole('tab', { name: /権限/ }).click()
+    await page.getByTestId('project-tab-members').click()
+    await expect(page).toHaveURL('/projects/new-project/members?teamId=core-team')
     await expect(page.getByTestId('permission-member-row-demo-example-com')).toBeVisible()
     await expect(page.getByTestId('permission-role-select-demo-example-com')).toHaveValue('manager')
     await expect(page.getByTestId('permission-role-select-demo-example-com')).toBeDisabled()
@@ -19166,7 +19066,7 @@ test.describe('authenticated task page', () => {
 
     await expect(assigneeSelect.locator('option[value="inactive@example.com"]')).toHaveCount(0)
 
-    await page.getByRole('tab', { name: /権限/ }).click()
+    await page.getByTestId('project-tab-members').click()
     await expect(page.getByTestId('permission-member-row-inactive-example-com')).toBeVisible()
     await page.getByTestId('permissions-user-search').fill('inactive')
     await expect(page.getByTestId('permissions-user-select').locator('option[value="inactive@example.com"]')).toHaveCount(0)

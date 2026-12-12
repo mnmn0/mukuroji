@@ -7,9 +7,7 @@ import {
   type CanonicalWorkItem,
 } from '@mukuroji/contracts'
 import type { TeamIssueDetail } from '../../issues/api'
-import type { ProjectMember, ProjectUser } from '../../projects/api'
-import type { FileArtifactsController } from '../../files/mutations/useFileArtifacts'
-import { fileArtifactsControllerFixture } from '../../files/fixtures'
+import type { ProjectMember } from '../../projects/api'
 import {
   teamWorkItemConfigurationFixture,
   workItemCustomFieldValueFixture,
@@ -237,31 +235,3 @@ export const taskViewStoryProjectMembers = [
   },
 ] satisfies ProjectMember[]
 
-/** Project user candidates shared by the permission-view story. */
-export const taskViewStoryProjectUsers = [
-  {
-    id: 'sato@example.com',
-    username: 'sato@example.com',
-    email: 'sato@example.com',
-    name: '佐藤 花子',
-    enabled: true,
-    status: 'CONFIRMED',
-    workspaceStatus: 'active',
-  },
-  {
-    id: 'viewer@example.com',
-    username: 'viewer@example.com',
-    email: 'viewer@example.com',
-    name: 'Viewer User',
-    enabled: true,
-    status: 'CONFIRMED',
-    workspaceStatus: 'active',
-  },
-] satisfies ProjectUser[]
-
-/** Project-scoped file controller shared by the file-view story. */
-export const taskViewStoryProjectFiles = {
-  ...fileArtifactsControllerFixture,
-  approvals: [],
-  scope: { kind: 'project', projectId: 'refero', teamId: 'core-team' },
-} satisfies FileArtifactsController
