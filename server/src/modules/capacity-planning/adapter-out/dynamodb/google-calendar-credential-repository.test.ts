@@ -15,6 +15,16 @@ function createRepository(answer: (input: Record<string, unknown>, index: number
   return { inputs, repository: new DynamoDbGoogleCalendarCredentialRepository('capacity', documentClient) }
 }
 
+/**
+ * Builds the error DynamoDB throws for a cancelled transaction, as the tests script it.
+ *
+ * @param codes - Cancellation reason code of each item of the transaction, in order.
+ * @returns A `TransactionCanceledException` carrying those reasons.
+ */
+function cancelled(codes: string[]): Error {
+  return Object.assign(new Error('cancelled'), { name: 'TransactionCanceledException', CancellationReasons: codes.map((Code) => ({ Code })) })
+}
+
 const credential = { refreshToken: 'kms-v1.a.b.c.d', accountName: 'one@gmail.com', connectedAt: '2026-08-01T00:00:00.000Z', generation: 1 }
 
 describe('DynamoDbGoogleCalendarCredentialRepository', () => {
@@ -33,7 +43,6 @@ describe('DynamoDbGoogleCalendarCredentialRepository', () => {
   })
 
   test('writes an account together with the member condition and tells a lost race from a lost membership', async () => {
-    const cancelled = (codes: string[]) => Object.assign(new Error('cancelled'), { name: 'TransactionCanceledException', CancellationReasons: codes.map((Code) => ({ Code })) })
     const { inputs, repository } = createRepository((_input, index) => {
       if (index === 1) throw cancelled(['ConditionalCheckFailed', 'None'])
       if (index === 2) throw cancelled(['None', 'ConditionalCheckFailed'])
@@ -58,7 +67,6 @@ describe('DynamoDbGoogleCalendarCredentialRepository', () => {
   })
 
   test('tells a transaction cancelled by another transaction apart from a lost race and an unknown failure', async () => {
-    const cancelled = (codes: string[]) => Object.assign(new Error('cancelled'), { name: 'TransactionCanceledException', CancellationReasons: codes.map((Code) => ({ Code })) })
     const { repository } = createRepository((_input, index) => {
       if (index === 0) throw cancelled(['TransactionConflict', 'None'])
       if (index === 1) throw cancelled(['None', 'TransactionConflict'])
@@ -85,7 +93,6 @@ describe('DynamoDbGoogleCalendarCredentialRepository', () => {
   })
 
   test('saves the time-off record in the same transaction and tells its lost race apart', async () => {
-    const cancelled = (codes: string[]) => Object.assign(new Error('cancelled'), { name: 'TransactionCanceledException', CancellationReasons: codes.map((Code) => ({ Code })) })
     const { inputs, repository } = createRepository((_input, index) => {
       if (index === 1) throw cancelled(['None', 'ConditionalCheckFailed', 'None'])
       if (index === 2) throw cancelled(['None', 'None', 'ConditionalCheckFailed'])
