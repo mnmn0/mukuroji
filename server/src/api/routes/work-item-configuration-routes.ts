@@ -8,6 +8,7 @@ import { validateWorkItemConfigurationUsage } from '../shared/automation-access'
 import { toWorkItemConfigurationErrorResponse } from '../shared/collaboration-access'
 import { readBearerAccessToken, readJson } from '../shared/http'
 import {
+  canAdministerTeamConfiguration,
   createWorkspaceMutationContext,
   requireTeamConfigurationAdministration,
   requireTeamPermission,
@@ -37,6 +38,7 @@ export function registerWorkItemConfigurationRoutes(routeApp: Hono): void {
       await requireTeamPermission(principal, teamId, minimum)
     },
     requireTeamConfigurationAdministration,
+    canAdministerTeamConfiguration,
     readJson,
     validateConfiguration: validateWorkItemConfiguration,
     validateReferences: validateWorkItemConfigurationReferences,

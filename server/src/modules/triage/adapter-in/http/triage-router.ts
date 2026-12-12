@@ -15,6 +15,7 @@ import {
   type TriageOwnerStrategy,
   type TriageRoutingRule,
   type TriageSlaPolicy,
+  type TriageFormSubmission,
   type TriageSourceKind,
   type UpdateTriageConfigurationInput,
 } from '@mukuroji/contracts'
@@ -201,6 +202,25 @@ export type TriageRouterDependencies = {
    * @returns Per-target success, conflict, or failure results.
    */
   applyBulkAction?(request: TriageRouterBulkActionRequest): Promise<TriageBulkActionResult>
+  /** Reads the stored Request submission behind a form-sourced entry (ADR 0138).
+   *
+   * @param workspaceId The Workspace owning the submission.
+   * @param submissionId The submission referenced by the entry source.
+   * @returns Answers, messages, and attachment metadata, without the form's routing configuration.
+   */
+  readFormSubmission?(workspaceId: string, submissionId: string): Promise<TriageFormSubmission>
+  /** Issues a short-lived download for a scan-approved form attachment (ADR 0138).
+   *
+   * @param workspaceId The Workspace owning the submission.
+   * @param submissionId The submission referenced by the entry source.
+   * @param attachmentId The attachment to open.
+   * @returns The signed, short-lived access descriptor.
+   */
+  createFormAttachmentAccess?(
+    workspaceId: string,
+    submissionId: string,
+    attachmentId: string,
+  ): Promise<unknown>
   /** Maps domain or dependency failures into the repository HTTP error envelope.
    *
    * @param context The Hono request context.
@@ -265,6 +285,61 @@ export function createTriageRouter(dependencies: TriageRouterDependencies) {
       return dependencies.mapError(context, error)
     }
   })
+
+  /**
+   * Resolves the form submission behind a Team triage entry the caller can fully read.
+   *
+   * @param context The Hono request context carrying the Team and entry route parameters.
+   * @returns The caller's Workspace and the referenced submission ID.
+   */
+  const requireReadableFormSubmission = async (context: Context) => {
+    const teamId = readIdentifier(context.req.param('teamId') ?? '', 'Team ID')
+    const principal = await dependencies.requireTeamAccess(context, teamId, 'read')
+    const entry = await dependencies.getTriage().getEntry(
+      principal.workspaceId,
+      teamId,
+      readIdentifier(context.req.param('entryId') ?? '', 'Triage entry ID'),
+    )
+    requireVisibleTriageEntry(principal, entry)
+    const submissionId = entry.source.kind === 'form' ? entry.source.submissionId : undefined
+    if (!submissionId || entry.permission.visibility !== 'full') {
+      throw new TriageError(404, 'TriageFormSubmissionNotFound', 'Form submission not found.')
+    }
+    return { submissionId, workspaceId: principal.workspaceId }
+  }
+
+  router.get('/api/teams/:teamId/triage-entries/:entryId/form-submission', async (context) => {
+    try {
+      const readFormSubmission = dependencies.readFormSubmission
+      if (!readFormSubmission) {
+        throw new TriageError(404, 'TriageFormSubmissionNotFound', 'Form submission not found.')
+      }
+      const { submissionId, workspaceId } = await requireReadableFormSubmission(context)
+      return context.json(await readFormSubmission(workspaceId, submissionId))
+    } catch (error) {
+      return dependencies.mapError(context, error)
+    }
+  })
+
+  router.post(
+    '/api/teams/:teamId/triage-entries/:entryId/form-submission/attachments/:attachmentId/access',
+    async (context) => {
+      try {
+        const createFormAttachmentAccess = dependencies.createFormAttachmentAccess
+        if (!createFormAttachmentAccess) {
+          throw new TriageError(404, 'TriageFormSubmissionNotFound', 'Form submission not found.')
+        }
+        const { submissionId, workspaceId } = await requireReadableFormSubmission(context)
+        return context.json(await createFormAttachmentAccess(
+          workspaceId,
+          submissionId,
+          readIdentifier(context.req.param('attachmentId') ?? '', 'Attachment ID'),
+        ))
+      } catch (error) {
+        return dependencies.mapError(context, error)
+      }
+    },
+  )
 
   router.post('/api/teams/:teamId/triage-entries/:entryId/actions', async (context) => {
     try {

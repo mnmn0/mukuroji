@@ -454,6 +454,12 @@ const enterpriseRoutePermissionRules = [
     permission: 'requests.manage',
     alternativePermissions: ['workspace.manage'],
   },
+  // Opening a form attachment issues a download link and changes nothing (ADR 0138).
+  {
+    method: 'POST',
+    pathPattern: '/api/teams/:teamId/triage-entries/:entryId/form-submission/attachments/:attachmentId/access',
+    permission: 'teams.read',
+  },
   {
     method: 'GET',
     pathPattern: '/api/teams/:teamId/triage*',
@@ -595,7 +601,7 @@ const enterpriseRoutePermissionRules = [
   {
     method: '*',
     pathPattern: '/api/work-item-configuration*',
-    permission: 'work-items.write',
+    permission: 'workspace.manage',
   },
   {
     method: 'GET',
@@ -615,7 +621,7 @@ const enterpriseRoutePermissionRules = [
   {
     method: '*',
     pathPattern: '/api/teams/:teamId/work-item-configuration*',
-    permission: 'work-items.write',
+    permission: 'teams.manage',
   },
   { method: 'GET', pathPattern: '/api/collections*', permission: 'work-items.read' },
   {
@@ -712,6 +718,12 @@ const enterpriseRoutePermissionRules = [
     method: '*',
     pathPattern: '/api/teams/:teamId/projects/:projectId/lifecycle',
     permission: 'projects.manage',
+  },
+  // A past Project's procedure reads its charter, logs, and updates like those routes (ADR 0136).
+  {
+    method: 'GET',
+    pathPattern: '/api/teams/:teamId/projects/:projectId/precedent',
+    permission: 'projects.read',
   },
   // The retrospective is read like the charter and saved by whoever closes the Project (ADR 0130).
   {
@@ -1023,6 +1035,12 @@ const enterpriseRoutePermissionRules = [
   {
     method: 'POST',
     pathPattern: '/api/ask/candidates',
+    permission: 'workspace.read',
+  },
+  // Searching precedents only reads; each closed Project is checked again at its own scope (ADR 0136).
+  {
+    method: 'POST',
+    pathPattern: '/api/precedents/search',
     permission: 'workspace.read',
   },
   {
@@ -1956,6 +1974,8 @@ function shouldEvaluateEnterpriseProjectScopes(
   if (/^\/api\/(?:workload|time-tracking\/my-(?:timesheet|candidates))(?:\/|$)/u.test(path)) return true
   // The review inbox lists pull requests of every Team the caller can read, Enterprise grants included.
   if (path === '/api/me/pull-requests') return true
+  // Precedent search reads the Work Items of every closed Project the caller can read (ADR 0136).
+  if (path === '/api/precedents/search') return true
   return /^\/api\/(?:analytics|approvals|bulk-operations|document-backlinks|documents|focus|notifications|planning|projects|realtime\/tickets|task-views|teams|work-item-configuration|work-items)(?:\/|$)/u
     .test(path)
 }

@@ -36,11 +36,19 @@ import {
   DEFAULT_WORK_ITEM_TYPE,
 } from '@mukuroji/contracts'
 import { InMemoryPlanningClient } from '../../../planning/planning'
+import { ProjectDataError } from '../../../directory/project-data-error'
 import { InMemoryEnterpriseIdentityClient } from '../../../enterprise-identity/enterprise-identity'
-import { createWorkItemAuthorizationChangedError } from '../../adapter-out/dynamodb/work-item-client'
+import {
+  createWorkItemAuthorizationChangedError,
+  type CreateTeamIssueRequestBody,
+} from '../../adapter-out/dynamodb/work-item-client'
 import { createInMemoryDeveloperPlatformAdapters } from '../../../developer-platform/adapter-out/in-memory/developer-platform-adapters'
 import type { AuthenticatedDeveloperCredential } from '../../../developer-platform/application/ports'
 import { InMemoryCollectionsStore } from '../../../collections'
+import {
+  createWorkspaceSearchDocument,
+  DynamoDbWorkspaceSearchClient,
+} from '../../../workspace-search/workspace-search'
 import { createAuditEvent, createMutationAuditContext } from '../../../audit/audit'
 import {
   afterEach,
@@ -1826,6 +1834,783 @@ test('applies public create fields while unknown body keys never reach the adapt
   expect(adapterInputKeys).toHaveLength(1)
   expect(adapterInputKeys[0]).toContain('title')
   expect(adapterInputKeys[0]).not.toContain('unknownAdapterInput')
+})
+
+test('gives a create with an Idempotency-Key a Work Item ID that a retry with the same key reuses', async () => {
+  const inputs: Record<string, unknown>[] = []
+  configureFakeProjectClients(true, {
+    issueCreateHook(input) {
+      inputs.push({ ...input })
+    },
+  })
+  const body = JSON.stringify({
+    assigneeUserId: 'sato@example.com',
+    priority: 'medium',
+    schedule: createDefaultDueDateWorkItemSchedule('2026-06-20'),
+    title: 'Retried create',
+    workflowStatusId: 'todo',
+  })
+  const create = (idempotencyKey?: string, requestBody = body) => app.request('/api/teams/core-team/issues', {
+    method: 'POST',
+    headers: {
+      Authorization: 'Bearer test-token',
+      'Content-Type': 'application/json',
+      ...(idempotencyKey ? { 'Idempotency-Key': idempotencyKey } : {}),
+    },
+    body: requestBody,
+  })
+
+  await create('key-1')
+  await create('key-1')
+  await create('key-1', body.replace('Retried create', 'Changed title'))
+  await create('key-2')
+  await create()
+
+  expect(inputs).toHaveLength(5)
+  const [first, retry, changed, otherKey, withoutKey] = inputs
+  expect(first?.idempotentIssueId).toMatch(/^web-[a-f0-9]{48}$/u)
+  expect(first?.idempotentRequestDigest).toMatch(/^[a-f0-9]{64}$/u)
+  expect(retry?.idempotentIssueId).toBe(first?.idempotentIssueId)
+  expect(retry?.idempotentRequestDigest).toBe(first?.idempotentRequestDigest)
+  expect(changed?.idempotentIssueId).toBe(first?.idempotentIssueId)
+  expect(changed?.idempotentRequestDigest).not.toBe(first?.idempotentRequestDigest)
+  expect(otherKey?.idempotentIssueId).not.toBe(first?.idempotentIssueId)
+  expect(withoutKey).not.toHaveProperty('idempotentIssueId')
+})
+
+test('returns the stored Work Item to a retry even after the settings it was created under changed', async () => {
+  const body = JSON.stringify({
+    assigneeUserId: 'sato@example.com',
+    priority: 'medium',
+    schedule: createDefaultDueDateWorkItemSchedule('2026-06-20'),
+    title: 'Created before the assignee left',
+    workflowStatusId: 'todo',
+  })
+  const create = () => app.request('/api/teams/core-team/issues', {
+    method: 'POST',
+    headers: {
+      Authorization: 'Bearer test-token',
+      'Content-Type': 'application/json',
+      'Idempotency-Key': 'lost-response-key',
+    },
+    body,
+  })
+  const firstSends: CreateTeamIssueRequestBody[] = []
+  configureFakeProjectClients(true, {
+    issueCreateHook(input) {
+      firstSends.push({ ...input })
+    },
+  })
+  expect((await create()).status).toBe(201)
+  const [firstSend] = firstSends
+  if (!firstSend) throw new Error('The first send did not reach the adapter.')
+  // The row the first send stored, as the adapter returns it.
+  const stored = await getTestAppDependencies().workItems.teamIssues.createTeamIssue(
+    'user#demo@example.com',
+    'core-team',
+    firstSend,
+    'demo@example.com',
+  )
+
+  // Since the first send stored the Work Item, its assignee left, so a new create would fail.
+  const withoutReplay = configureFakeProjectClients(true, { inactiveWorkspaceMemberKeys: ['sato@example.com'] })
+  expect((await create()).status).toBeGreaterThanOrEqual(400)
+  expect(withoutReplay.issueCreates).toEqual([])
+
+  const calls = configureFakeProjectClients(true, {
+    inactiveWorkspaceMemberKeys: ['sato@example.com'],
+    idempotentCreateReplay: ({ issueId, requestDigest }) =>
+      issueId === firstSend.idempotentIssueId && requestDigest === firstSend.idempotentRequestDigest
+        ? stored
+        : undefined,
+  })
+  const retry = await create()
+  expect(retry.status).toBe(201)
+  expect(await retry.json()).toMatchObject({ issue: { id: stored.issue.id, title: 'Created before the assignee left' } })
+  expect(calls.issueCreates).toEqual([])
+
+  // The Work Item Type it was created with was archived since, which a new create refuses.
+  const archivedTypeConfigurations = createFakeWorkItemConfigurationClient({
+    async getTeamConfiguration(_workspaceId, teamId) {
+      return {
+        configuration: {
+          ...createTestWorkItemConfiguration('team', teamId),
+          workItemTypes: [{ ...DEFAULT_WORK_ITEM_TYPE, status: 'archived' }],
+        },
+        inheritedFrom: 'default',
+      }
+    },
+  })
+  const archivedWithoutReplay = configureFakeProjectClients(true)
+  setTestAppDependencies({ workItemConfigurations: archivedTypeConfigurations })
+  const refused = await create()
+  expect(refused.status).toBe(400)
+  expect(await refused.json()).toMatchObject({ code: 'ArchivedWorkItemType' })
+  expect(archivedWithoutReplay.issueCreates).toEqual([])
+
+  const archivedCalls = configureFakeProjectClients(true, {
+    idempotentCreateReplay: ({ issueId, requestDigest }) =>
+      issueId === firstSend.idempotentIssueId && requestDigest === firstSend.idempotentRequestDigest
+        ? stored
+        : undefined,
+  })
+  setTestAppDependencies({ workItemConfigurations: archivedTypeConfigurations })
+  const archivedRetry = await create()
+  expect(archivedRetry.status).toBe(201)
+  expect(await archivedRetry.json()).toMatchObject({ issue: { id: stored.issue.id } })
+  expect(archivedCalls.issueCreates).toEqual([])
+})
+
+test('refuses a retry that reuses a create key with another body as an idempotency conflict', async () => {
+  const calls = configureFakeProjectClients(true, {
+    idempotentCreateReplay: () => {
+      throw new ProjectDataError(
+        409,
+        'IdempotentWorkItemCreateConflict',
+        'The deterministic Work Item ID belongs to another request.',
+      )
+    },
+  })
+
+  const response = await app.request('/api/teams/core-team/issues', {
+    method: 'POST',
+    headers: {
+      Authorization: 'Bearer test-token',
+      'Content-Type': 'application/json',
+      'Idempotency-Key': 'reused-key',
+    },
+    body: JSON.stringify({
+      assigneeUserId: 'sato@example.com',
+      priority: 'medium',
+      schedule: createDefaultDueDateWorkItemSchedule('2026-06-20'),
+      title: 'Changed title',
+      workflowStatusId: 'todo',
+    }),
+  })
+
+  expect(response.status).toBe(409)
+  expect(await response.json()).toMatchObject({ code: 'IdempotentWorkItemCreateConflict' })
+  expect(calls.issueCreates).toEqual([])
+})
+
+test('returns a replayed Work Item only to a creator whose Enterprise role can read Work Items', async () => {
+  const body = JSON.stringify({
+    assigneeUserId: 'sato@example.com',
+    priority: 'medium',
+    schedule: createDefaultDueDateWorkItemSchedule('2026-06-20'),
+    title: 'Updated since by another member',
+    workflowStatusId: 'todo',
+  })
+  const results: Array<{ path: string; permissions: string[]; status: number; creates: number }> = []
+  const scenarios = [
+    { path: 'lookup', permissions: ['work-items.write'] },
+    { path: 'lookup', permissions: ['work-items.read', 'work-items.write'] },
+    { path: 'concurrent', permissions: ['work-items.write'] },
+    { path: 'concurrent', permissions: ['work-items.read', 'work-items.write'] },
+    { path: 'new', permissions: ['work-items.write'] },
+  ] as const
+  for (const { path, permissions } of scenarios) {
+    configureFakeProjectClients(true)
+    const created = await getTestAppDependencies().workItems.teamIssues.createTeamIssue(
+      'user#demo@example.com',
+      'core-team',
+      JSON.parse(body),
+      'demo@example.com',
+    )
+    // Another member changed the stored row since it was created.
+    const stored = { issue: { ...created.issue, revision: 2 } }
+    const calls = configureFakeProjectClients(true, path === 'lookup' ? { idempotentCreateReplay: () => stored } : {})
+    if (path === 'concurrent') {
+      // The early lookup missed; the adapter's create then replays the row a concurrent send stored.
+      const base = getTestAppDependencies().workItems.teamIssues
+      // A relation added since does not change the revision, so only the replay flag tells.
+      const replayed = { issue: created.issue, idempotentReplay: true }
+      setTestAppDependencies({ teamIssues: createTeamIssuesFake({ ...base, async createTeamIssue() { return replayed } }) })
+    }
+    const identity = new InMemoryEnterpriseIdentityClient()
+    const readIdentity = identity.getSnapshot.bind(identity)
+    identity.getSnapshot = async (workspaceId) => ({
+      ...await readIdentity(workspaceId),
+      customRoles: [{
+        workspaceId,
+        roleId: 'custom:work-item-creator',
+        name: 'Work Item creator',
+        permissions: [...permissions],
+        guestAssignable: false,
+        revision: 1,
+        createdAt: '2026-06-01T00:00:00.000Z',
+        updatedAt: '2026-06-01T00:00:00.000Z',
+      }],
+      roleAssignments: [{
+        workspaceId,
+        assignmentId: 'demo-creator',
+        principalKind: 'member',
+        principalId: 'demo@example.com',
+        roleId: 'custom:work-item-creator',
+        scope: { workspaceId, kind: 'team', targetId: 'core-team' },
+        source: 'direct',
+      }],
+    })
+    setTestAppDependencies({ enterpriseIdentity: identity })
+
+    const response = await app.request('/api/teams/core-team/issues', {
+      method: 'POST',
+      headers: {
+        Authorization: 'Bearer test-token',
+        'Content-Type': 'application/json',
+        'Idempotency-Key': 'enterprise-replay-key',
+      },
+      body,
+    })
+    results.push({ path, permissions: [...permissions], status: response.status, creates: calls.issueCreates.length })
+  }
+
+  expect(results).toEqual([
+    { path: 'lookup', permissions: ['work-items.write'], status: 403, creates: 0 },
+    { path: 'lookup', permissions: ['work-items.read', 'work-items.write'], status: 201, creates: 0 },
+    { path: 'concurrent', permissions: ['work-items.write'], status: 403, creates: 0 },
+    { path: 'concurrent', permissions: ['work-items.read', 'work-items.write'], status: 201, creates: 0 },
+    // A Work Item this send created holds only what it wrote, so a write-only role gets it back.
+    { path: 'new', permissions: ['work-items.write'], status: 201, creates: 1 },
+  ])
+})
+
+test('checks a replay against the Projects the creator may read, not only those it may write', async () => {
+  const statuses: Record<string, number> = {}
+  const teamProjects = [
+    { id: 'refero', name: 'Refero', tone: 'blue' },
+    { id: 'archive', name: 'Archive', tone: 'green' },
+    { id: 'other', name: 'Other', tone: 'yellow' },
+  ] as const
+  const body = JSON.stringify({
+    assignedProjectId: 'refero',
+    assigneeUserId: 'sato@example.com',
+    priority: 'medium',
+    schedule: createDefaultDueDateWorkItemSchedule('2026-06-20'),
+    title: 'Moved since it was created',
+    workflowStatusId: 'todo',
+  })
+  for (const readProjectId of ['archive', 'other']) {
+    configureFakeProjectClients(true, { teamProjects: [...teamProjects] })
+    const created = await getTestAppDependencies().workItems.teamIssues.createTeamIssue(
+      'user#demo@example.com',
+      'core-team',
+      JSON.parse(body),
+      'demo@example.com',
+    )
+    // The Work Item was created in refero and has since moved to archive.
+    configureFakeProjectClients(true, {
+      teamProjects: [...teamProjects],
+      idempotentCreateReplay: () => ({ issue: { ...created.issue, assignedProjectId: 'archive', revision: 2 } }),
+    })
+    const identity = new InMemoryEnterpriseIdentityClient()
+    const readIdentity = identity.getSnapshot.bind(identity)
+    identity.getSnapshot = async (workspaceId) => ({
+      ...await readIdentity(workspaceId),
+      customRoles: (['write', 'read'] as const).map((kind) => ({
+        workspaceId,
+        roleId: `custom:work-item-${kind}`,
+        name: `Work Item ${kind}`,
+        permissions: [kind === 'write' ? 'work-items.write' : 'work-items.read'],
+        guestAssignable: false,
+        revision: 1,
+        createdAt: '2026-06-01T00:00:00.000Z',
+        updatedAt: '2026-06-01T00:00:00.000Z',
+      })),
+      roleAssignments: [
+        { kind: 'write', projectId: 'refero' },
+        { kind: 'read', projectId: readProjectId },
+      ].map(({ kind, projectId }) => ({
+        workspaceId,
+        assignmentId: `demo-${kind}`,
+        principalKind: 'member' as const,
+        principalId: 'demo@example.com',
+        roleId: `custom:work-item-${kind}`,
+        scope: { workspaceId, kind: 'project' as const, targetId: projectId, parentTeamId: 'core-team' },
+        source: 'direct' as const,
+      })),
+    })
+    setTestAppDependencies({ enterpriseIdentity: identity })
+
+    const response = await app.request('/api/teams/core-team/issues', {
+      method: 'POST',
+      headers: {
+        Authorization: 'Bearer test-token',
+        'Content-Type': 'application/json',
+        'Idempotency-Key': 'moved-replay-key',
+      },
+      body,
+    })
+    statuses[readProjectId] = response.status
+  }
+
+  expect(statuses).toEqual({ archive: 201, other: 403 })
+})
+
+test('requires read access to the Project a concurrent replay returns, even one the creator may write', async () => {
+  const statuses: Record<string, number> = {}
+  const teamProjects = [{ id: 'refero', name: 'Refero', tone: 'blue' }] as const
+  const body = JSON.stringify({
+    assignedProjectId: 'refero',
+    assigneeUserId: 'sato@example.com',
+    priority: 'medium',
+    schedule: createDefaultDueDateWorkItemSchedule('2026-06-20'),
+    title: 'Stored by a concurrent send',
+    workflowStatusId: 'todo',
+  })
+  for (const access of ['write-only', 'read-and-write'] as const) {
+    configureFakeProjectClients(true, { teamProjects: [...teamProjects] })
+    const created = await getTestAppDependencies().workItems.teamIssues.createTeamIssue(
+      'user#demo@example.com',
+      'core-team',
+      JSON.parse(body),
+      'demo@example.com',
+    )
+    const calls = configureFakeProjectClients(true, { teamProjects: [...teamProjects] })
+    // The early lookup misses; the adapter's create then returns the row a concurrent same-key
+    // send stored in the Project this member may write.
+    const base = getTestAppDependencies().workItems.teamIssues
+    setTestAppDependencies({
+      teamIssues: createTeamIssuesFake({
+        ...base,
+        async createTeamIssue() {
+          return { issue: created.issue, idempotentReplay: true }
+        },
+      }),
+    })
+    const identity = new InMemoryEnterpriseIdentityClient()
+    const readIdentity = identity.getSnapshot.bind(identity)
+    identity.getSnapshot = async (workspaceId) => ({
+      ...await readIdentity(workspaceId),
+      customRoles: [{
+        workspaceId,
+        roleId: 'custom:work-item-creator',
+        name: 'Work Item creator',
+        permissions: access === 'write-only' ? ['work-items.write'] : ['work-items.read', 'work-items.write'],
+        guestAssignable: false,
+        revision: 1,
+        createdAt: '2026-06-01T00:00:00.000Z',
+        updatedAt: '2026-06-01T00:00:00.000Z',
+      }],
+      roleAssignments: [{
+        workspaceId,
+        assignmentId: 'demo-creator',
+        principalKind: 'member',
+        principalId: 'demo@example.com',
+        roleId: 'custom:work-item-creator',
+        scope: { workspaceId, kind: 'project', targetId: 'refero', parentTeamId: 'core-team' },
+        source: 'direct',
+      }],
+    })
+    setTestAppDependencies({ enterpriseIdentity: identity })
+
+    const response = await app.request('/api/teams/core-team/issues', {
+      method: 'POST',
+      headers: {
+        Authorization: 'Bearer test-token',
+        'Content-Type': 'application/json',
+        'Idempotency-Key': 'concurrent-project-replay-key',
+      },
+      body,
+    })
+    statuses[access] = response.status
+    expect(calls.issueCreates).toHaveLength(0)
+  }
+
+  expect(statuses).toEqual({ 'write-only': 403, 'read-and-write': 201 })
+})
+
+test('returns a replayed Team-level Work Item in a Team without Projects', async () => {
+  const statuses: number[] = []
+  const body = JSON.stringify({
+    assigneeUserId: 'sato@example.com',
+    priority: 'medium',
+    schedule: createDefaultDueDateWorkItemSchedule('2026-06-20'),
+    title: 'Team-level work',
+    workflowStatusId: 'todo',
+  })
+  for (const permissions of [
+    ['teams.read', 'teams.write', 'work-items.read', 'work-items.write'],
+    ['teams.read', 'teams.write', 'work-items.write'],
+  ] as const) {
+    configureFakeProjectClients(true, { teamProjects: [] })
+    const created = await getTestAppDependencies().workItems.teamIssues.createTeamIssue(
+      'user#demo@example.com',
+      'core-team',
+      JSON.parse(body),
+      'demo@example.com',
+    )
+    configureFakeProjectClients(true, { teamProjects: [], idempotentCreateReplay: () => created })
+    const identity = new InMemoryEnterpriseIdentityClient()
+    const readIdentity = identity.getSnapshot.bind(identity)
+    identity.getSnapshot = async (workspaceId) => ({
+      ...await readIdentity(workspaceId),
+      customRoles: [{
+        workspaceId,
+        roleId: 'custom:team-worker',
+        name: 'Team worker',
+        permissions: [...permissions],
+        guestAssignable: false,
+        revision: 1,
+        createdAt: '2026-06-01T00:00:00.000Z',
+        updatedAt: '2026-06-01T00:00:00.000Z',
+      }],
+      roleAssignments: [{
+        workspaceId,
+        assignmentId: 'demo-team-worker',
+        principalKind: 'member',
+        principalId: 'demo@example.com',
+        roleId: 'custom:team-worker',
+        scope: { workspaceId, kind: 'team', targetId: 'core-team' },
+        source: 'direct',
+      }],
+    })
+    setTestAppDependencies({ enterpriseIdentity: identity })
+
+    const response = await app.request('/api/teams/core-team/issues', {
+      method: 'POST',
+      headers: {
+        Authorization: 'Bearer test-token',
+        'Content-Type': 'application/json',
+        'Idempotency-Key': 'team-level-replay-key',
+      },
+      body,
+    })
+    statuses.push(response.status)
+  }
+
+  // The Team grant covers the Team; reading the replayed Work Item still needs work-items.read.
+  expect(statuses).toEqual([201, 403])
+})
+
+test('reprojects a Work Item found by a same-key retry with the relations stored now', async () => {
+  configureFakeProjectClients(true)
+  const created = await getTestAppDependencies().workItems.teamIssues.createTeamIssue(
+    'user#demo@example.com',
+    'core-team',
+    {
+      assigneeUserId: 'sato@example.com',
+      priority: 'medium',
+      schedule: createDefaultDueDateWorkItemSchedule('2026-06-20'),
+      title: 'Projection lost on the first send',
+      workflowStatusId: 'todo',
+    },
+    'demo@example.com',
+  )
+  configureFakeProjectClients(true, { idempotentCreateReplay: () => created })
+  const projected: string[] = []
+  setTestAppDependencies({
+    workItemConfigurations: createFakeWorkItemConfigurationClient({
+      async listRelations(_workspaceId, _teamId, workItemId) {
+        return {
+          relations: [{ sourceWorkItemId: workItemId, targetWorkItemId: 'related-work-item', type: 'blocks' }],
+          graphRevision: 2,
+        }
+      },
+    }),
+    workspaceSearch: new RecordingWorkspaceSearchClient(projected),
+  })
+
+  const response = await app.request('/api/teams/core-team/issues', {
+    method: 'POST',
+    headers: {
+      Authorization: 'Bearer test-token',
+      'Content-Type': 'application/json',
+      'Idempotency-Key': 'lost-projection-key',
+    },
+    body: JSON.stringify({
+      assigneeUserId: 'sato@example.com',
+      priority: 'medium',
+      schedule: createDefaultDueDateWorkItemSchedule('2026-06-20'),
+      title: 'Projection lost on the first send',
+      workflowStatusId: 'todo',
+    }),
+  })
+
+  expect(response.status).toBe(201)
+  expect(projected).toEqual([`team/core-team/issue/${created.issue.id} blocks:related-work-item`])
+})
+
+test('does not bring back the search document of an archived Work Item a same-key retry finds', async () => {
+  configureFakeProjectClients(true)
+  const created = await getTestAppDependencies().workItems.teamIssues.createTeamIssue(
+    'user#demo@example.com',
+    'core-team',
+    {
+      assigneeUserId: 'sato@example.com',
+      priority: 'medium',
+      schedule: createDefaultDueDateWorkItemSchedule('2026-06-20'),
+      title: 'Archived since',
+      workflowStatusId: 'todo',
+    },
+    'demo@example.com',
+  )
+  const archived = { ...created.issue, revision: created.issue.revision + 1, archivedAt: '2026-06-02T00:00:00.000Z' }
+  configureFakeProjectClients(true, {
+    idempotentCreateReplay: () => ({ issue: archived }),
+  })
+  const base = getTestAppDependencies().workItems.teamIssues
+  const projected: string[] = []
+  setTestAppDependencies({
+    workspaceSearch: new RecordingWorkspaceSearchClient(projected),
+    // The Work Item is stored archived, as the repair reads it.
+    teamIssues: createTeamIssuesFake({
+      ...base,
+      async getTeamIssueDetail() {
+        return { issue: archived, activity: [] }
+      },
+    }),
+  })
+
+  const response = await app.request('/api/teams/core-team/issues', {
+    method: 'POST',
+    headers: {
+      Authorization: 'Bearer test-token',
+      'Content-Type': 'application/json',
+      'Idempotency-Key': 'archived-replay-key',
+    },
+    body: JSON.stringify({
+      assigneeUserId: 'sato@example.com',
+      priority: 'medium',
+      schedule: createDefaultDueDateWorkItemSchedule('2026-06-20'),
+      title: 'Archived since',
+      workflowStatusId: 'todo',
+    }),
+  })
+
+  expect(response.status).toBe(201)
+  // Nothing brings it back; its document is removed again instead.
+  expect(projected).toEqual([`deleted team/core-team/issue/${created.issue.id}`])
+})
+
+test('removes the search document again when a same-key retry races an archive', async () => {
+  configureFakeProjectClients(true)
+  const created = await getTestAppDependencies().workItems.teamIssues.createTeamIssue(
+    'user#demo@example.com',
+    'core-team',
+    {
+      assigneeUserId: 'sato@example.com',
+      priority: 'medium',
+      schedule: createDefaultDueDateWorkItemSchedule('2026-06-20'),
+      title: 'Archived meanwhile',
+      workflowStatusId: 'todo',
+    },
+    'demo@example.com',
+  )
+  configureFakeProjectClients(true, { idempotentCreateReplay: () => ({ issue: created.issue }) })
+  const base = getTestAppDependencies().workItems.teamIssues
+  const projected: string[] = []
+  let reads = 0
+  setTestAppDependencies({
+    workspaceSearch: new RecordingWorkspaceSearchClient(projected),
+    // The archive lands after the repair's first read.
+    teamIssues: createTeamIssuesFake({
+      ...base,
+      async getTeamIssueDetail() {
+        reads += 1
+        return reads === 1
+          ? { issue: created.issue, activity: [] }
+          : {
+              issue: { ...created.issue, revision: created.issue.revision + 1, archivedAt: '2026-06-02T00:00:00.000Z' },
+              activity: [],
+            }
+      },
+    }),
+  })
+
+  const response = await app.request('/api/teams/core-team/issues', {
+    method: 'POST',
+    headers: {
+      Authorization: 'Bearer test-token',
+      'Content-Type': 'application/json',
+      'Idempotency-Key': 'archive-race-key',
+    },
+    body: JSON.stringify({
+      assigneeUserId: 'sato@example.com',
+      priority: 'medium',
+      schedule: createDefaultDueDateWorkItemSchedule('2026-06-20'),
+      title: 'Archived meanwhile',
+      workflowStatusId: 'todo',
+    }),
+  })
+
+  expect(response.status).toBe(201)
+  expect(projected).toEqual([
+    `team/core-team/issue/${created.issue.id} `,
+    `deleted team/core-team/issue/${created.issue.id}`,
+  ])
+})
+
+/** Workspace Search client that records which documents a request projects. */
+class RecordingWorkspaceSearchClient extends DynamoDbWorkspaceSearchClient {
+  /** Work Item ID and relation IDs of each document projected so far. */
+  private readonly projected: string[]
+
+  /**
+   * Creates a client that never touches a table.
+   *
+   * @param projected - List that receives each projected document's Work Item and relation IDs.
+   */
+  constructor(projected: string[]) {
+    super('recording-workspace-search', undefined, undefined, false)
+    this.projected = projected
+  }
+
+  /**
+   * Records the projected document instead of writing it.
+   *
+   * @param input - Document to project.
+   * @returns The document as it would be stored.
+   */
+  override async upsertDocument(input: Parameters<DynamoDbWorkspaceSearchClient['upsertDocument']>[0]) {
+    const document = createWorkspaceSearchDocument(input)
+    this.projected.push(`${document.entityId} ${(document.relationIds ?? []).join(',')}`)
+    return document
+  }
+
+  /**
+   * Records the removed document instead of deleting it.
+   *
+   * @param _workspaceId - Workspace of the document.
+   * @param _entityType - Entity type of the document.
+   * @param entityId - Entity ID of the document.
+   * @returns Always true.
+   */
+  override async deleteDocument(
+    _workspaceId: string,
+    _entityType: Parameters<DynamoDbWorkspaceSearchClient['deleteDocument']>[1],
+    entityId: string,
+  ) {
+    this.projected.push(`deleted ${entityId}`)
+    return true
+  }
+}
+
+test('does not return a replayed Work Item that has moved to a Project the member cannot read', async () => {
+  configureFakeProjectClients(true, {
+    projectAccesses: [{ projectId: 'refero', role: 'member', teamId: 'core-team' }],
+  })
+  // The early lookup misses; the adapter's create then returns the row a concurrent same-key
+  // send stored, which another member has since moved to a Project this member cannot read.
+  const base = getTestAppDependencies().workItems.teamIssues
+  const createCalls: string[] = []
+  setTestAppDependencies({
+    teamIssues: createTeamIssuesFake({
+      ...base,
+      async createTeamIssue(directoryId, teamId, input, actorUserId) {
+        createCalls.push(teamId)
+        const stored = await base.createTeamIssue(directoryId, teamId, input, actorUserId)
+        return { issue: { ...stored.issue, assignedProjectId: 'confidential-project' }, idempotentReplay: true }
+      },
+    }),
+  })
+
+  const response = await app.request('/api/teams/core-team/issues', {
+    method: 'POST',
+    headers: {
+      Authorization: 'Bearer test-token',
+      'Content-Type': 'application/json',
+      'Idempotency-Key': 'replayed-key',
+    },
+    body: JSON.stringify({
+      assignedProjectId: 'refero',
+      assigneeUserId: 'sato@example.com',
+      priority: 'medium',
+      schedule: createDefaultDueDateWorkItemSchedule('2026-06-20'),
+      title: 'Moved since',
+      workflowStatusId: 'todo',
+    }),
+  })
+
+  expect(createCalls).toEqual(['core-team'])
+  expect(response.status).toBe(403)
+  expect(await response.json()).toEqual({ message: 'Project access is denied.' })
+})
+
+test('rejects a keyed Work Item create whose schedule is nested too deeply with 400', async () => {
+  const calls = configureFakeProjectClients(true)
+  let nested: unknown = 'leaf'
+  for (let depth = 0; depth < 5_000; depth += 1) nested = { nested }
+
+  const response = await app.request('/api/teams/core-team/issues', {
+    method: 'POST',
+    headers: {
+      Authorization: 'Bearer test-token',
+      'Content-Type': 'application/json',
+      'Idempotency-Key': 'deep-key',
+    },
+    body: JSON.stringify({
+      assigneeUserId: 'sato@example.com',
+      priority: 'medium',
+      schedule: { ...createDefaultDueDateWorkItemSchedule('2026-06-20'), extra: nested },
+      title: 'Deep schedule',
+      workflowStatusId: 'todo',
+    }),
+  })
+
+  expect(response.status).toBe(400)
+  expect(await response.json()).toEqual({ message: 'Work Item body is nested too deeply.' })
+  expect(calls.issueCreates).toEqual([])
+})
+
+test('rejects a keyed Work Item create whose other fields are nested too deeply', async () => {
+  const calls = configureFakeProjectClients(true)
+  let nested: unknown = 'leaf'
+  for (let depth = 0; depth < 5_000; depth += 1) nested = [nested]
+
+  const response = await app.request('/api/teams/core-team/issues', {
+    method: 'POST',
+    headers: {
+      Authorization: 'Bearer test-token',
+      'Content-Type': 'application/json',
+      'Idempotency-Key': 'deep-key',
+    },
+    body: JSON.stringify({
+      assigneeUserId: 'sato@example.com',
+      customFieldValues: { deep: nested },
+      priority: 'medium',
+      schedule: createDefaultDueDateWorkItemSchedule('2026-06-20'),
+      title: 'Deep labels',
+      workflowStatusId: 'todo',
+    }),
+  })
+
+  expect(response.status).toBe(400)
+  expect(calls.issueCreates).toEqual([])
+})
+
+test('rejects a keyed Work Item create with a number JSON cannot write back before replaying it', async () => {
+  const calls = configureFakeProjectClients(true)
+  let lookups = 0
+  const base = getTestAppDependencies().workItems.teamIssues
+  setTestAppDependencies({
+    teamIssues: createTeamIssuesFake({
+      ...base,
+      async findIdempotentTeamIssueCreate() {
+        lookups += 1
+        return undefined
+      },
+    }),
+  })
+
+  // The request digest would write `1e400` as `null`, so it is refused before a stored create
+  // that sent `null` could be returned.
+  const response = await app.request('/api/teams/core-team/issues', {
+    method: 'POST',
+    headers: {
+      Authorization: 'Bearer test-token',
+      'Content-Type': 'application/json',
+      'Idempotency-Key': 'non-finite-key',
+    },
+    body: '{"assigneeUserId":"sato@example.com","customFieldValues":{"points":1e400},"priority":"medium",'
+      + `"schedule":${JSON.stringify(createDefaultDueDateWorkItemSchedule('2026-06-20'))},`
+      + '"title":"Points","workflowStatusId":"todo"}',
+  })
+
+  expect(response.status).toBe(400)
+  expect(await response.json()).toEqual({ message: 'Work Item body has a number that is not finite.' })
+  expect(lookups).toBe(0)
+  expect(calls.issueCreates).toEqual([])
 })
 
 test('rejects non-object Work Item create bodies before reading schedule fields', async () => {

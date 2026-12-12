@@ -208,7 +208,8 @@ export class HttpGoogleCalendarApi implements GoogleCalendarApi {
   }
 
   /**
-   * Reads the name of the primary calendar, which Google sets to the account's address. It is read
+   * Reads the name of the primary calendar. Google names it after the account's address at first,
+   * but the member can rename it, so it does not identify the account. It is read
    * from the event list, because the granted `calendar.events.readonly` scope does not allow
    * reading the calendar itself.
    *

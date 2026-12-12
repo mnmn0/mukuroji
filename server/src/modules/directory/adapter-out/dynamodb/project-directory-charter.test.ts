@@ -117,6 +117,29 @@ describe('Project charter persistence', () => {
     })
   })
 
+  test('reads several charters of one Team with one directory query', async () => {
+    let queries = 0
+    const { documentClient } = createFakeDocumentClient([
+      teamRow(),
+      projectRow({ lifecycleState: 'closed', charter, charterRevision: 3 }),
+      projectRow({ entryKey: '000010#000020#PROJECT#next', projectId: 'next', projectSortOrder: 20, nameJa: 'Next', nameEn: 'Next' }),
+      projectRow({ entryKey: '000020#000010#PROJECT#other', teamId: 'other-team', teamSortOrder: 20, projectId: 'other' }),
+    ])
+    const send = documentClient.send.bind(documentClient)
+    documentClient.send = async (command: Parameters<typeof send>[0]) => {
+      queries += 1
+      return await send(command)
+    }
+    const client = new DynamoDbProjectDirectoryClient('DirectoryTable', documentClient)
+
+    const states = await client.listProjectCharters(workspaceId, 'core-team', ['refero', 'next', 'other', 'missing'])
+    expect([...states.keys()]).toEqual(['refero', 'next'])
+    expect(states.get('refero')).toMatchObject({ lifecycleState: 'closed', charter, revision: 3 })
+    expect(queries).toBe(1)
+    await expect(client.listProjectCharters(workspaceId, 'core-team', [])).resolves.toEqual(new Map())
+    expect(queries).toBe(1)
+  })
+
   test('lists the stored lifecycle and charter summary in the directory', async () => {
     const { documentClient } = createFakeDocumentClient([
       teamRow(),

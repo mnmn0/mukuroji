@@ -22,6 +22,7 @@ import { registerProjectCharterRoutes } from './routes/project-charter-routes'
 import { registerWorkItemWebLinkRoutes } from './routes/work-item-web-link-routes'
 import { registerProjectRaidLogRoutes } from './routes/project-raid-log-routes'
 import { registerProjectDecisionLogRoutes } from './routes/project-decision-log-routes'
+import { registerPrecedentRoutes } from './routes/precedent-routes'
 import { registerProjectRetrospectiveRoutes } from './routes/project-retrospective-routes'
 import { registerPortfolioRoutes } from './routes/portfolio-routes'
 import { registerProjectStatusReportRoutes } from './routes/project-status-report-routes'
@@ -200,6 +201,7 @@ registerProjectCharterRoutes(routeApp)
 registerProjectRaidLogRoutes(routeApp)
 registerProjectDecisionLogRoutes(routeApp)
 registerProjectRetrospectiveRoutes(routeApp)
+registerPrecedentRoutes(routeApp)
 registerPortfolioRoutes(routeApp)
 registerProjectStatusReportRoutes(routeApp)
 registerWeeklyReportRoutes(routeApp)

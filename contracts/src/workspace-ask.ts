@@ -185,19 +185,25 @@ export function findWorkspaceAskWorkItemKey(question: string): string | undefine
   return undefined
 }
 
+/** Options of {@link extractWorkspaceAskTerms}. */
+export type WorkspaceAskTermOptions = {
+  /** Keeps words shaped like Work Item keys (such as `ISO-27001`), for a search with no key lookup. */
+  keepKeyShapedWords?: boolean
+}
+
 /**
  * Takes search terms from a natural-language question without a tokenizer: words split on
  * spaces and punctuation, and Japanese split at hiragana, which mostly marks particles and
- * endings. Work Item keys are left out, since the key lookup finds them. Longer terms come
- * first, since they narrow the search most.
+ * endings. Work Item keys are left out, since the key lookup finds them, unless the caller has
+ * no key lookup and keeps them. Longer terms come first, since they narrow the search most.
  *
  * @param question - Question in the operator's words.
+ * @param options - Extraction options.
  * @returns Distinct lower-case terms, at most {@link WORKSPACE_ASK_MAX_TERMS}.
  */
-export function extractWorkspaceAskTerms(question: string): string[] {
-  const pieces = question
-    .normalize('NFKC')
-    .replace(QUESTION_KEY_PATTERN, ' ')
+export function extractWorkspaceAskTerms(question: string, options: WorkspaceAskTermOptions = {}): string[] {
+  const normalized = question.normalize('NFKC')
+  const pieces = (options.keepKeyShapedWords ? normalized : normalized.replace(QUESTION_KEY_PATTERN, ' '))
     .toLocaleLowerCase()
     .split(/[\s\p{P}\p{S}\p{Script=Hiragana}]+/u)
     .map((piece) => [...piece.trim()].slice(0, WORKSPACE_ASK_MAX_TERM_LENGTH).join(''))

@@ -34,7 +34,7 @@ mukuroji の権限は Workspace と Project の2段階です。Team には独立
 
 ### Project のロール
 
-Project の task 画面の **権限** タブ（「権限管理」）で、Project ごとに設定します。
+Project の **メンバーと権限** タブ（`/projects/:projectId/members`）で、Project ごとに設定します。
 
 | ロール | できること |
 | --- | --- |
@@ -52,8 +52,15 @@ Project の権限はその Team の Project にだけ効きます。別の Team 
 割り当てると、その Team の Project にだけ効きます。
 
 **Team の管理者** は、Workspace の owner / admin、またはその Team のいずれかの Project の manager です
-（Enterprise の `teams.manage` 権限を持つ人も含みます）。Team 固有の Work Item 設定と
-エージェント設定は Team の管理者が変更します。
+（Enterprise の `teams.manage` 権限を持つ人も含みます）。Team 固有の Work Item 設定は Team の管理者が
+変更します。エージェント設定を変更できるのは、その Team のいずれかの Project の manager で、
+Workspace の owner / admin であるだけでは変更できません。変更できない人には、設定画面のこの 2 つの
+パネルが Team ごとに読み取り専用で表示されます。
+
+Enterprise では、ロールに含まれる権限で決まります。Team 固有の Work Item 設定を変えるには、その Team
+（または Workspace 全体）に `teams.manage` が要ります。エージェント設定を変えるには、その Team か Team の
+いずれかの Project に `teams.manage` が要ります。組み込みの Project管理者 ロールは `teams.manage` を含まないので、
+どちらも変更できません。Workspace の Work Item 設定を変えるには `workspace.manage` が要ります。
 
 Enterprise の組み込みロール（Workspaceオーナー / Workspace管理者 / Workspaceメンバー / ゲスト /
 全Project閲覧 / 監査担当 / 部門管理者 / 部門閲覧者 / Team管理者 / Teamメンバー / Project管理者 / Projectメンバー /
@@ -87,7 +94,7 @@ Enterprise ロールは Directory group mapping のほか、メンバー個人�
   各行は1回だけ送ります。**まだ招待していない行だけ入力し直す** で送れなかった行（と 200 件を超えた行）を入力欄に戻し、もう一度 **内容を確認** すると、
   最新の招待一覧と照らして次にすること（直して送る、配信に失敗した招待は招待一覧の **再送** を使う、など）が出ます。
 
-招待した人を最初から Project に入れることはまだできません。受諾して Workspace の有効なメンバーになってから、Project の権限タブで追加してください。
+招待した人を最初から Project に入れることはまだできません。受諾して Workspace の有効なメンバーになってから、Project の **メンバーと権限** タブで追加してください。
 
 ### メンバーを探す・書き出す
 
@@ -398,8 +405,9 @@ Phase / Milestone を持つテンプレートを適用するときは、Phase �
 
 ## リクエスト受付
 
-`/requests`（検索から **リクエスト** を開く）の **フォームとルーティング** タブ（owner / admin のみ）で、
-社内外からの依頼を受けるフォームを作ります。詳細は [`docs/request-intake.md`](../request-intake.md)。
+**依頼フォーム**（`/request-forms`。検索から開くか、Team の **受付** の **設定** にある **依頼フォーム** から開く）で、
+社内外からの依頼を受けるフォームを作ります。開けるのは Workspace の owner・admin と、Team のフォームを管理できる
+Team の管理者です。届いた依頼の一覧と判断は各 Team の **受付** で行います。詳細は [`docs/request-intake.md`](../request-intake.md)。
 
 1. 「フォーム設定」で「管理用フォーム名」、範囲（Workspace / Team）、「Access mode」
    （Public / ログイン必須 / Internal）、「Link 有効期限」を決める。
@@ -609,7 +617,7 @@ model は、運用者が設定した Amazon Bedrock の model に加えて、Cla
 ## エージェント設定（Software factory）
 
 coding agent に任せる作業の範囲を Team ごとに決めます。**設定** → **チーム** → **エージェント設定**
-（変更は Team の管理者のみ）。仕組みは [`docs/software-factory.md`](../software-factory.md)。
+（変更できる人は [権限のしくみ](#権限のしくみ) の説明を参照）。仕組みは [`docs/software-factory.md`](../software-factory.md)。
 
 この欄は Software factory を有効にして deploy した環境（CDK context `mukuroji:softwareFactory=true`）にだけ
 表示されます。既定の deploy ではエージェント画面、Work Item の「エージェントへ引き継ぐ」と Run 履歴も
@@ -787,6 +795,20 @@ Project）・ロールを選んで **割り当てを追加** します。SCIM �
 完了・失敗の記録はあらためて書きます。開始・完了・失敗のどの記録も、書けなかったときは警告だけが出て、その記録は残りません。
 監査用の stack output が無い stack での停止は、警告を出して記録を書かずに続けます。警告が出たら変更記録に残してください。
 
+## 週報のテンプレート
+
+Project の **週報** タブ（`/projects/<Project ID>/weekly-report?teamId=<Team ID>`）の **テンプレート** で、
+Workspace 共通の週報のテンプレートを作って公開します。マネージャーはテンプレートを選んで自分の Project 用に直せます。
+
+- 作成・公開ができるのは owner / admin（Enterprise では `workspace.manage`）です。ほかのメンバーには、
+  Project の項目を決めるときに選べるテンプレートとして一覧だけが表示されます。
+- 中身は Project の項目と同じで、記録から自動で入る項目と、書いてもらう項目 5 つまで（入力の形は 7 種類）です。
+- **公開する** を押すと次の版になります。すでにその Project で使われている項目は変わりません。
+  マネージャーが **新しい版を取り込む** を押すと、編集中の項目に入ります。取り込んだだけでは保存されません。
+  続けて **来週から使う** で保存すると、その Project の項目として次の週から使われます。
+- ほかの人が先に公開していたときは保存されず、読み込み直すよう表示されます。
+- Workspace のテンプレートは 50 件までです。
+
 ## Outlook の予定から休暇を読み取る
 
 メンバーの Outlook（Microsoft 365）の予定から休暇を読み取るには、組織で 1 回だけ Microsoft Entra に app を登録します。
@@ -858,11 +880,18 @@ Google Cloud に OAuth client を作ります。接続したメンバーのカ�
    ```
 
    値を変えたときは、5 分以内に反映されます。
-5. メンバーに、**設定** → **個人** の **カレンダー連携** から Google カレンダーを接続するよう伝えます。
+5. いまはメンバーが接続する画面がまだないので、ここまでで準備は終わりです。接続の画面ができたら、メンバーに接続するよう伝えます。
+   （**設定** → **個人** の **カレンダー連携** は予定を iCalendar の URL で書き出すもので、Google カレンダーの接続ではありません。）
 
-クライアント シークレットを作り直したら secret の `clientSecret` を更新してください。OAuth client を消したり secret を消したりすると、
-接続済みのメンバーは「再接続が必要」になり、前に読み取った休暇が残ります。メンバーの refresh token は暗号化して保存し、
-メンバーが接続を外すと Google で取り消してから消します。
+クライアント シークレットを作り直したら secret の `clientSecret` を更新してください。OAuth client を消すと、
+接続済みのメンバーは次の読み取りで「再接続が必要」になり、前に読み取った休暇が残ります。secret を消したときや、secret を Workspace A から
+別の Workspace B に向けたときは、定期の読み取りが A の Google カレンダーを読まなくなります。Outlook の secret も A を指していれば A を読み、
+A のメンバーは「再接続が必要」になります。A に Outlook の secret がなければ、A のメンバー本人が今すぐ読み直すまで「接続済み」のまま
+表示され、前に読み取った休暇も残ります。メンバーの refresh token は暗号化して保存します。
+メンバーが接続を外すと、先に Mukuroji に保存した token を消し、そのあと Google に取り消しを頼みます。Google の取り消しは失敗しても
+やり直さないので、確実に止めたいときはメンバー本人が Google アカウントの「サードパーティ製のアプリとサービス」で Mukuroji の
+アクセスを削除してください。Google の取り消しは Google アカウントごとに効くので、同じ Google アカウントを複数のメンバーが接続していると、
+一人が外したときにほかのメンバーも「再接続が必要」になります。
 
 ## Team・Project の稼働カレンダー
 

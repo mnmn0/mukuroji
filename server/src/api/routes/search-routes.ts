@@ -139,6 +139,9 @@ async function resolveCurrentWorkspaceSearchScope(
       ...(detail.issue.assignedProjectId ? { projectId: detail.issue.assignedProjectId } : {}),
     }
     if (document.entityType === 'work-item') {
+      // Archived Work Items stay out of search, even when a stale document of one is still stored,
+      // such as one a replay repair wrote back while the archive removed it.
+      if (detail.issue.archivedAt) return undefined
       const relationPage = await workItemDependencies.workItemConfigurations.listRelations(
         workspaceId,
         parsed.teamId,

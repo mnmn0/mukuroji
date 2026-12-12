@@ -23,7 +23,7 @@ import { TeamIssuePage } from '../src/pages/workspace/TeamIssuePage'
 import { TeamOverviewPage } from '../src/pages/workspace/TeamOverviewPage'
 import { ProjectOverviewPage } from '../src/pages/workspace/ProjectOverviewPage'
 import { DocumentPage } from '../src/documents/DocumentPage'
-import { RequestIntakePage } from '../src/requests/RequestIntakePage'
+import { RequestFormsPage } from '../src/pages/workspace/RequestFormsPage'
 import { SearchPage } from '../src/search/SearchPage'
 import {
   createPlanningDependencyAnchorId,
@@ -36,7 +36,7 @@ import {
   createProjectIssuesPath,
   createProjectOverviewPath,
   createProjectTabPath,
-  createRequestsPath,
+  createRequestFormsPath,
   createTeamIssuesPath,
   createTeamTriagePath,
   createWorkItemSearchPath,
@@ -240,19 +240,14 @@ describe('Project directory paths', () => {
 })
 
 describe('Request intake paths', () => {
-  test('keeps queue and form selections in encoded URL state', () => {
-    expect(createRequestsPath()).toBe('/requests')
-    expect(createRequestsPath('queue', 'request/1')).toBe(
-      '/requests?submissionId=request%2F1',
-    )
-    expect(createRequestsPath('forms', 'form/1')).toBe(
-      '/requests?view=forms&formId=form%2F1',
-    )
+  test('keeps the selected form in encoded URL state', () => {
+    expect(createRequestFormsPath()).toBe('/request-forms')
+    expect(createRequestFormsPath('form/1')).toBe('/request-forms?formId=form%2F1')
     expect(createPublicRequestPath('opaque/token')).toBe('/request/opaque%2Ftoken')
   })
 
   test('registers both management and public request routes', () => {
-    expect(matchRoutes(appRoutes, '/requests')?.at(-1)?.route.path).toBe('/requests')
+    expect(matchRoutes(appRoutes, '/request-forms')?.at(-1)?.route.path).toBe('/request-forms')
     expect(matchRoutes(appRoutes, '/request/opaque-token')?.at(-1)?.route.path).toBe(
       '/request/:linkToken',
     )
@@ -291,7 +286,7 @@ describe('Workspace route pages', () => {
 
   test('maps every authenticated workspace screen through the same persistent shell', async () => {
     await expectSharedWorkspaceShell([
-      { component: RequestIntakePage, path: '/requests' },
+      { component: RequestFormsPage, path: '/request-forms' },
       { component: SearchPage, path: '/search' },
       { component: PlanningPage, path: '/planning/timeline' },
       { component: DocumentPage, path: '/documents' },

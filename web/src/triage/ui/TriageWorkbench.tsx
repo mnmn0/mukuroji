@@ -18,6 +18,7 @@ import type { TriageEntryView } from '../model/triageView'
 import { TriageEntryDetail } from './TriageEntryDetail'
 import type { WorkItemPersonOption } from '../../work-items/ui/WorkItemFieldsEditor'
 import { TriageQueue } from './TriageQueue'
+import type { TriageFormThreadState } from './TriageFormThread'
 import { TriageSettingsPanel } from './TriageSettingsPanel'
 
 /** Props accepted by the complete Team triage workbench, including queue, detail, and mutation state. */
@@ -40,6 +41,10 @@ export type TriageWorkbenchProps = {
   readonly workItemPersonOptions?: readonly WorkItemPersonOption[]
   /** Mapped custom field values loaded from a form-backed Request submission. */
   readonly initialAcceptCustomFieldValues?: Readonly<Record<string, CustomFieldValue>>
+  /** Work Item type a form-backed request was routed to, preselected when creating a Work Item. */
+  readonly preferredWorkItemTypeId?: string
+  /** Requester conversation and attachments of the selected form-backed request. */
+  readonly formThread?: TriageFormThreadState
   /** Active queue or settings surface. */
   readonly routeView: TriageRouteView
   /** Visible permission-safe queue entries. */
@@ -186,6 +191,8 @@ export function TriageWorkbench({
   workItemConfiguration,
   workItemPersonOptions,
   initialAcceptCustomFieldValues,
+  preferredWorkItemTypeId,
+  formThread,
 }: TriageWorkbenchProps) {
   const queueRegion = useRef<HTMLDivElement>(null)
   const [isAiOperationPending, setIsAiOperationPending] = useState(false)
@@ -319,6 +326,8 @@ export function TriageWorkbench({
                   workItemConfiguration={workItemConfiguration}
                   workItemPersonOptions={workItemPersonOptions}
                   initialAcceptCustomFieldValues={initialAcceptCustomFieldValues}
+                  preferredWorkItemTypeId={preferredWorkItemTypeId}
+                  formThread={formThread}
                   view={selectedEntry}
                 />
               </div>

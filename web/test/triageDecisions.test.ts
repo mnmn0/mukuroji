@@ -5,6 +5,7 @@ import {
   isTriageDecisionAvailable,
   resolveTriageDeadline,
   resolveTriageRequesterOutcome,
+  resolveTriageWorkItemType,
 } from '../src/triage/model/decisions'
 import { resolveTriageActionShortcut } from '../src/triage/model/keyboard'
 
@@ -85,5 +86,22 @@ describe('triage decisions', () => {
       snoozedUntil: '2026-08-10T00:00:00.000Z',
       state: 'snoozed',
     }, now)).toMatchObject({ tone: 'overdue' })
+  })
+})
+
+describe('resolveTriageWorkItemType', () => {
+  const types = [{ id: 'task' }, { id: 'bug' }, { id: 'story' }]
+
+  test('preselects the type the form routed the request to', () => {
+    expect(resolveTriageWorkItemType(types, undefined, 'bug')?.id).toBe('bug')
+  })
+
+  test('keeps the operator choice over the routed type', () => {
+    expect(resolveTriageWorkItemType(types, 'story', 'bug')?.id).toBe('story')
+  })
+
+  test('falls back to the first active type when the routed type is inactive', () => {
+    expect(resolveTriageWorkItemType(types, undefined, 'retired')?.id).toBe('task')
+    expect(resolveTriageWorkItemType([], undefined, 'bug')).toBeUndefined()
   })
 })

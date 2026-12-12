@@ -98,6 +98,8 @@ import {
   type WorkItemAuthorizationSnapshot,
   type WorkItemDependencyScheduleState,
   type WorkItemRelationNotificationEndpoint,
+  deriveWebWorkItemCreateIdentity,
+  replayIdempotentWorkItemCreate,
 } from '../../modules/work-items'
 import { isWorkspaceMemberRowActive, type WorkspaceMemberStatus } from '../../modules/workspace-access'
 import { WorkspaceAccessError } from '../../modules/workspace-access/workspace-access'
@@ -184,10 +186,7 @@ import {
   WORK_ITEMS_RESPONSE_LIMIT,
 } from '../shared/constants'
 import { hasCustomerManagementAccess, hasCustomerReadAccess } from '../shared/customer-access'
-import {
-  createWorkItemSearchDocument,
-  projectWorkItemSearchDocumentBestEffort,
-} from '../shared/document-access'
+import { createWorkItemSearchDocument, workItemSearchWriteOptions } from '../shared/document-access'
 import {
   type EnterpriseTeamAccess,
   toCognitoDirectoryErrorResponse,
@@ -213,6 +212,7 @@ import {
   readJson,
   toAuthErrorResponse,
 } from '../shared/http'
+import { createProjectReadCheck } from '../shared/team-project-read'
 import { readAuditEventQuery, readLocale, readRequiredRouteId } from '../shared/input-parsing'
 import {
   createPlanningCallerAuthorizationConditionChecks,
@@ -229,6 +229,7 @@ import {
   canWorkspaceBusinessWrite,
   createApiMutationContext,
   createCuratedContextActorSnapshot,
+  getEffectiveProjectScopeAccessList,
   hasEnterprisePermissionAtResource,
   type ProjectPrincipal,
   requireAssignedProjectPermission,
@@ -236,6 +237,7 @@ import {
   requireTeamPermission,
   requireWorkspaceAdministration,
   requireWorkspaceBusinessWrite,
+  selectTeamProjectScopeAccesses,
   toProjectDataErrorResponse,
   type WorkspacePrincipal,
 } from '../shared/project-access'
@@ -259,6 +261,8 @@ import {
   isWorkspaceSearchProjectionEnabled,
   projectWorkItemMutationSearchDocumentBestEffort,
   projectWorkspaceSearchDocumentBestEffort,
+  projectCreatedWorkItemSearchDocumentBestEffort,
+  repairReplayedWorkItemSearchDocumentBestEffort,
 } from '../shared/search-access'
 import { isRecord, stableDigestStringify } from '../shared/value-guards'
 import {
@@ -2615,7 +2619,7 @@ async function refreshWorkItemSearchDocumentBestEffort(
       workspaceId,
       detail.issue,
       createWorkItemRelationIds(relationPage.relations, issueId),
-    ))
+    ), workItemSearchWriteOptions(detail.issue))
   } catch (error) {
     console.error(`Workspace search projection failed after ${operation}.`, error)
   }
@@ -3941,6 +3945,15 @@ export function registerWorkItemsRoutes(routeApp: Hono): void {
       }
       const submission = await workItemDependencies.requestIntake.getSubmission(principal.directoryId, submissionId)
       if (submission.status === 'converted' && submission.workItem) {
+        // The conversion committed with its Work Item; only a projection the first send missed
+        // is restored, without converting again.
+        await repairReplayedWorkItemSearchDocumentBestEffort(
+          principal.directoryId,
+          submission.workItem.teamId,
+          submission.workItem.workItemId,
+          'Request conversion replay',
+          c.req.header('X-Correlation-Id'),
+        )
         return c.json(submission)
       }
       const triageEntry = await readRequestTriageEntry(principal.directoryId, submission)
@@ -4084,7 +4097,7 @@ export function registerWorkItemsRoutes(routeApp: Hono): void {
         now: triageOccurredAt,
         idempotency: triageIdempotency,
       })
-      const created = await hydrateCreateTeamIssueResponse(await workItemDependencies.teamIssues.createTeamIssue(
+      const stored = await workItemDependencies.teamIssues.createTeamIssue(
         principal.directoryId,
         conversion.target.teamId,
         guardedConfigured,
@@ -4116,12 +4129,16 @@ export function registerWorkItemsRoutes(routeApp: Hono): void {
           occurredAt: triageOccurredAt,
           transactItems: triageAcceptance.transactItems,
         },
-      ), principal.directoryId)
-      await projectWorkItemSearchDocumentBestEffort(
+      )
+      const created = await hydrateCreateTeamIssueResponse(stored, principal.directoryId)
+      // A replay is repaired from the row stored now instead of writing no relations, so it
+      // restores a projection the first send missed without erasing what changed since.
+      await projectCreatedWorkItemSearchDocumentBestEffort(
         principal.directoryId,
         created.issue,
+        stored.idempotentReplay === true,
         'Request conversion',
-        [],
+        c.req.header('X-Correlation-Id'),
       )
       return c.json(await workItemDependencies.requestIntake.completeConversion(
         principal.directoryId,
@@ -4917,6 +4934,34 @@ export function registerWorkItemsRoutes(routeApp: Hono): void {
       }
       // Built from public fields only; the raw body never reaches the adapter input.
       const requestBody = readPublicWorkItemCreateBody(rawRequestBody)
+      const idempotentCreate = deriveWebWorkItemCreateIdentity({
+        workspaceId: principal.directoryId,
+        actorUserId: principal.userKey,
+        idempotencyKey: readWebWorkItemCreateIdempotencyKey(c.req.header('Idempotency-Key'), requestBody),
+        teamId,
+        input: requestBody,
+      })
+      const replayedResponse = await replayIdempotentWorkItemCreate(idempotentCreate, {
+        findStoredCreate: async (identity) => workItemDependencies.teamIssues.findIdempotentTeamIssueCreate?.(
+          principal.directoryId,
+          teamId,
+          identity.issueId,
+          identity.requestDigest,
+        ),
+        requireReadable: (assignedProjectId) =>
+          requireCreatedWorkItemReadable(principal, teamId, assignedProjectId),
+        present: (stored) => hydrateCreateTeamIssueResponse(stored, principal.directoryId),
+        repairSearchProjection: (workItemId) => repairReplayedWorkItemSearchDocumentBestEffort(
+          principal.directoryId,
+          teamId,
+          workItemId,
+          'Work Item creation',
+          c.req.header('X-Correlation-Id'),
+        ),
+      })
+      if (replayedResponse) {
+        return c.json(replayedResponse, 201)
+      }
       const normalizedBody = normalizeTeamIssueInput(
         requestBody,
         context.team,
@@ -4963,26 +5008,44 @@ export function registerWorkItemsRoutes(routeApp: Hono): void {
         [],
       )
       const acceptanceCriteria = readNewWorkItemAcceptanceCriteria(configuredBody.acceptanceCriteria)
-      const response = await hydrateCreateTeamIssueResponse(
-        await workItemDependencies.teamIssues.createTeamIssue(
-          principal.directoryId,
-          teamId,
-          {
-            ...configuredBody,
-            assigneeUserId,
-            ...withContributorAssignmentChange(configuredBody, contributorChange),
-            acceptanceCriteria,
-            ...newWorkItemProjectFence,
-          },
-          principal.userKey,
-          createApiMutationContext(c, principal, { teamId, ...configuredBody }),
-        ), principal.directoryId,
+      const created = await workItemDependencies.teamIssues.createTeamIssue(
+        principal.directoryId,
+        teamId,
+        {
+          ...configuredBody,
+          assigneeUserId,
+          ...withContributorAssignmentChange(configuredBody, contributorChange),
+          acceptanceCriteria,
+          ...(idempotentCreate
+            ? {
+                idempotentIssueId: idempotentCreate.issueId,
+                idempotentRequestDigest: idempotentCreate.requestDigest,
+              }
+            : {}),
+          ...newWorkItemProjectFence,
+        },
+        principal.userKey,
+        createApiMutationContext(c, principal, { teamId, ...configuredBody }),
       )
-      await projectWorkItemSearchDocumentBestEffort(
+      // A retry with the same Idempotency-Key returns the Work Item as stored now, which may have
+      // moved to a Project the member can no longer read since it was created, or gained
+      // relations that do not change its revision. A concurrent same-key send gets that stored
+      // row back from the adapter and needs the read the detail GET requires. A new Work Item
+      // holds only what this request wrote, so a write-only Enterprise role still gets it back.
+      if (created.idempotentReplay) {
+        await requireCreatedWorkItemReadable(principal, teamId, created.issue.assignedProjectId)
+      } else {
+        requireAssignedProjectPermission(principal, context, created.issue.assignedProjectId, 'viewer')
+      }
+      const response = await hydrateCreateTeamIssueResponse(created, principal.directoryId)
+      // A replay is repaired from the row stored now instead of writing no relations, so it
+      // restores a projection the first send missed without erasing what changed since.
+      await projectCreatedWorkItemSearchDocumentBestEffort(
         principal.directoryId,
         response.issue,
+        created.idempotentReplay === true,
         'Work Item creation',
-        [],
+        c.req.header('X-Correlation-Id'),
       )
       return c.json(response, 201)
     } catch (error) {
@@ -6367,4 +6430,95 @@ export function registerWorkItemsRoutes(routeApp: Hono): void {
       return toProjectDataErrorResponse(c, error)
     }
   })
+}
+
+/**
+ * Requires that the creator may read a Work Item a retry returns, as the detail GET does.
+ *
+ * A create route is authorized with `work-items.write`, which under Enterprise roles can grant
+ * Project membership without `work-items.read`, and its Team context lists only the Projects
+ * the creator may write. A retry returns the stored row as it is now, possibly in another
+ * Project, so it is checked against a context built from the creator's read permission.
+ *
+ * @param principal - Creator, as authorized for the create route.
+ * @param teamId - Team that owns the Work Item.
+ * @param assignedProjectId - Project the Work Item is assigned to now, if any.
+ * @returns Nothing once the creator may read the Work Item.
+ * @throws ProjectDataError 403 when the creator may not read the Work Item.
+ */
+async function requireCreatedWorkItemReadable(
+  principal: WorkspacePrincipal,
+  teamId: string,
+  assignedProjectId: string | undefined,
+) {
+  // The Team itself is checked with the creator's own Team grant; only the Project list is
+  // rebuilt from `work-items.read`, which keeps a Team without Projects readable.
+  const teamContext = await requireTeamPermission(principal, teamId, 'viewer')
+  const readPrincipal = await createWorkItemScheduleScopedPrincipal(principal, 'viewer')
+  const readContext: TeamPermissionContext = principal.isSystemAdmin || teamContext.directTeamGrant
+    ? teamContext
+    : {
+        ...teamContext,
+        projectAccesses: selectTeamProjectScopeAccesses(
+          await getEffectiveProjectScopeAccessList(readPrincipal),
+          teamContext.team,
+        ),
+      }
+  requireAssignedProjectPermission(readPrincipal, readContext, assignedProjectId, 'viewer')
+  if (!createProjectReadCheck(readPrincipal, readContext)(assignedProjectId)) {
+    throw new ProjectDataError(403, 'ProjectAccessDenied', 'Work Item read access is denied.')
+  }
+}
+
+/** Deepest nesting a Work Item create body may have; real bodies stay far below it. */
+const MAX_WEB_WORK_ITEM_CREATE_DEPTH = 32
+
+/**
+ * Checks whether a create body nests deeper than the request digest walks.
+ *
+ * @param value - Part of the untrusted create body.
+ * @param depth - Nesting depth of `value`.
+ * @returns True when some array or object lies deeper than the limit.
+ */
+function exceedsWebWorkItemCreateDepth(value: unknown, depth: number): boolean {
+  if (typeof value !== 'object' || value === null) return false
+  if (depth >= MAX_WEB_WORK_ITEM_CREATE_DEPTH) return true
+  return Object.values(value).some((entry) => exceedsWebWorkItemCreateDepth(entry, depth + 1))
+}
+
+/**
+ * Checks whether a create body holds a number JSON cannot write back, such as `1e400`.
+ *
+ * The request digest writes such a number as `null`, so a retry that changed `null` to it
+ * would otherwise match the first send.
+ *
+ * @param value - Part of the untrusted create body, already checked for depth.
+ * @returns True when some number in it is not finite.
+ */
+function containsNonFiniteWebWorkItemCreateNumber(value: unknown): boolean {
+  if (typeof value === 'number') return !Number.isFinite(value)
+  if (typeof value !== 'object' || value === null) return false
+  return Object.values(value).some(containsNonFiniteWebWorkItemCreateNumber)
+}
+
+/**
+ * Reads the Idempotency-Key of a Work Item create after checking the body the digest walks.
+ *
+ * @param header - Raw Idempotency-Key header.
+ * @param input - Public create fields as the client sent them.
+ * @returns The trimmed key, or undefined when the request has none.
+ */
+function readWebWorkItemCreateIdempotencyKey(header: string | undefined, input: unknown): string | undefined {
+  const idempotencyKey = header?.trim()
+  if (!idempotencyKey) return undefined
+  // The digest walks the body recursively, so a body no valid create nests this deeply is
+  // rejected with 400 before it can exhaust the stack.
+  if (exceedsWebWorkItemCreateDepth(input, 0)) {
+    throw new ProjectDataError(400, 'InvalidProjectWrite', 'Work Item body is nested too deeply.')
+  }
+  // Refused before a stored create is looked up, as a create without a key refuses it later.
+  if (containsNonFiniteWebWorkItemCreateNumber(input)) {
+    throw new ProjectDataError(400, 'InvalidProjectWrite', 'Work Item body has a number that is not finite.')
+  }
+  return idempotencyKey
 }

@@ -24,6 +24,11 @@ export type ChecklistWorkItemDialogProps = {
   teams: ProjectDirectoryTeam[]
   /** Project selected first, such as the Project that owns the Document. */
   defaultProjectId?: string
+  /**
+   * Team that owns `defaultProjectId`. The same Project ID can exist in
+   * several Teams, so a given Team picks that Team's Project.
+   */
+  defaultTeamId?: string
   /** Normalized member key of the current user, selected first as owner. */
   currentUserKey?: string
   /**
@@ -44,6 +49,12 @@ export type ChecklistWorkItemDialogProps = {
    * retried; the creation fields are then locked.
    */
   linkOnly?: boolean
+  /**
+   * What was sent by a create whose result is unknown, such as one whose response was lost.
+   * The fields then show it locked, and submitting sends it again unchanged, so a Work Item the
+   * first create made is returned instead of another being made.
+   */
+  retryInput?: ChecklistWorkItemInput
   /**
    * Kind of Document element the Work Item is created from; defaults to a
    * checklist item.
@@ -97,10 +108,12 @@ export function ChecklistWorkItemDialog({
   defaultAssigneeKey,
   defaultDueDate,
   defaultProjectId,
+  defaultTeamId,
   itemText,
   linkOnly = false,
   onClose,
   onSubmit,
+  retryInput,
   source = 'checklist-item',
   t,
   teams,
@@ -114,19 +127,34 @@ export function ChecklistWorkItemDialog({
       teamId: team.id,
     })),
   )
+  const teamOptionIndex = projectOptions.findIndex((option) =>
+    option.projectId === defaultProjectId && option.teamId === defaultTeamId)
   const defaultOptionIndex = Math.max(
     0,
-    projectOptions.findIndex((option) => option.projectId === defaultProjectId),
+    teamOptionIndex >= 0
+      ? teamOptionIndex
+      : projectOptions.findIndex((option) => option.projectId === defaultProjectId),
   )
-  const [optionIndex, setOptionIndex] = useState(defaultOptionIndex)
-  const [title, setTitle] = useState(itemText.trim())
-  const [dueDate, setDueDate] = useState(defaultDueDate ?? '')
+  const [chosenOptionIndex, setOptionIndex] = useState(defaultOptionIndex)
+  const retryOptionIndex = retryInput
+    ? projectOptions.findIndex((option) =>
+      option.projectId === retryInput.projectId && option.teamId === retryInput.teamId)
+    : -1
+  // A retry whose Team or Project is no longer offered still goes to the saved destination, so it
+  // is shown as saved instead of falling back to another Project.
+  const retryDestinationMissing = retryInput !== undefined && retryOptionIndex < 0
+  const optionIndex = retryOptionIndex >= 0 ? retryOptionIndex : chosenOptionIndex
+  const fieldsLocked = linkOnly || retryInput !== undefined
+  const [editedTitle, setTitle] = useState(itemText.trim())
+  const [editedDueDate, setDueDate] = useState(defaultDueDate ?? '')
+  const title = retryInput?.title ?? editedTitle
+  const dueDate = retryInput ? retryInput.dueDate ?? '' : editedDueDate
   const [selectedAssignee, setSelectedAssignee] = useState<string>()
   const [errorMessage, setErrorMessage] = useState<string>()
   const [isSubmitting, setIsSubmitting] = useState(false)
   const dialogRef = useRef<HTMLElement>(null)
   const fieldId = useId()
-  const selectedOption = projectOptions[optionIndex]
+  const selectedOption = retryDestinationMissing ? undefined : projectOptions[optionIndex]
   const {
     data: memberResult,
     error: memberError,
@@ -146,12 +174,12 @@ export function ChecklistWorkItemDialog({
   // rejecting, so both shapes mean the assignee list could not be read.
   const hasMemberLoadError =
     memberError !== undefined || (memberResult?.errors.length ?? 0) > 0
-  const assigneeUserId =
+  const assigneeUserId = retryInput?.assigneeUserId ?? (
     selectedAssignee !== undefined &&
     members.some((member) => member.id === selectedAssignee)
       ? selectedAssignee
       : members.find((member) => member.id === defaultAssigneeKey)?.id ??
-        members.find((member) => member.id === currentUserKey)?.id ?? ''
+        members.find((member) => member.id === currentUserKey)?.id ?? '')
 
   useEffect(() => {
     const previousFocus = globalThis.document.activeElement
@@ -172,14 +200,14 @@ export function ChecklistWorkItemDialog({
     event.preventDefault()
     if (isSubmitting) return
     const trimmedTitle = title.trim()
-    if (!linkOnly && (!selectedOption || !trimmedTitle || !assigneeUserId)) {
+    if (!fieldsLocked && (!selectedOption || !trimmedTitle || !assigneeUserId)) {
       setErrorMessage(t('documents.checklistWorkItem.required'))
       return
     }
     setErrorMessage(undefined)
     setIsSubmitting(true)
     try {
-      await onSubmit({
+      await onSubmit(retryInput ?? {
         assigneeUserId,
         projectId: selectedOption?.projectId ?? '',
         teamId: selectedOption?.teamId ?? '',
@@ -232,8 +260,15 @@ export function ChecklistWorkItemDialog({
             >
               {t(messageKeys.linkOnly)}
             </p>
+          ) : retryInput ? (
+            <p
+              className="m-0 rounded-lg border border-[var(--workbench-border)] bg-[var(--workbench-surface-muted)] px-4 py-3 text-sm font-semibold text-[var(--workbench-text)]"
+              role="status"
+            >
+              {t('documents.checklistWorkItem.retryCreate')}
+            </p>
           ) : null}
-          <fieldset className="contents" disabled={isSubmitting || linkOnly}>
+          <fieldset className="contents" disabled={isSubmitting || fieldsLocked}>
             <label className="grid gap-1 text-xs font-semibold text-[var(--workbench-muted)]">
               {t('documents.checklistWorkItem.workItemTitle')}
               <input
@@ -252,9 +287,12 @@ export function ChecklistWorkItemDialog({
                   setSelectedAssignee(undefined)
                 }}
                 required
-                value={selectedOption ? String(optionIndex) : ''}
+                value={retryDestinationMissing ? 'retry' : selectedOption ? String(optionIndex) : ''}
               >
-                {projectOptions.length === 0 ? (
+                {retryDestinationMissing ? (
+                  <option value="retry">{`${retryInput.teamId} / ${retryInput.projectId}`}</option>
+                ) : null}
+                {projectOptions.length === 0 && !retryDestinationMissing ? (
                   <option value="">{t('documents.checklistWorkItem.noProject')}</option>
                 ) : null}
                 {projectOptions.map((option, index) => (
@@ -277,6 +315,9 @@ export function ChecklistWorkItemDialog({
                     ? t('documents.checklistWorkItem.loadingAssignees')
                     : t('documents.checklistWorkItem.chooseAssignee')}
                 </option>
+                {retryInput && !members.some((member) => member.id === retryInput.assigneeUserId) ? (
+                  <option value={retryInput.assigneeUserId}>{retryInput.assigneeUserId}</option>
+                ) : null}
                 {members.map((member) => (
                   <option key={member.id} value={member.id}>
                     {member.name ?? member.email}

@@ -24,6 +24,8 @@ export type TeamWeeklyReportsContainerProps = {
   memberNames: Readonly<Record<string, string>>
   /** Moves the week; 0 returns to the current week. */
   onMoveWeek: (weeks: number) => void
+  /** Names of the Team's Projects keyed by Project ID. */
+  projectNames: Readonly<Record<string, string>>
 }
 
 /**
@@ -37,6 +39,7 @@ export function TeamWeeklyReportsContainer({
   locale,
   memberNames,
   onMoveWeek,
+  projectNames,
   teamId,
   weekStart,
   weekStartDay,
@@ -64,6 +67,7 @@ export function TeamWeeklyReportsContainer({
       onRetry={() => { void status.mutate().catch(() => undefined) }}
       onRetrySelectedReport={() => { void selectedReport.mutate().catch(() => undefined) }}
       onSelectMember={setSelectedMemberKey}
+      projectNames={projectNames}
       selectedMemberKey={selectedMemberKey}
       selectedReport={selectedReport.data}
       t={t}

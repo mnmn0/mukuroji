@@ -26,11 +26,13 @@ import { ShieldIcon } from '../../shared/ui/icons'
 import {
   isTriageDecisionAvailable,
   resolveTriageRequesterOutcome,
+  resolveTriageWorkItemType,
   TRIAGE_DECISIONS,
   triageDecisionLabelKeys,
   triageDecisionShortcuts,
   type TriageDecision,
 } from '../model/decisions'
+import { TriageFormThread, type TriageFormThreadState } from './TriageFormThread'
 import {
   resolveTriageActionShortcut,
   type TriageActionMode,
@@ -77,6 +79,10 @@ export type TriageEntryDetailProps = {
   readonly workItemPersonOptions?: readonly WorkItemPersonOption[]
   /** Mapped custom field values loaded from a form-backed Request submission. */
   readonly initialAcceptCustomFieldValues?: Readonly<Record<string, CustomFieldValue>>
+  /** Work Item type the request was routed to, preselected for creation when it is still active. */
+  readonly preferredWorkItemTypeId?: string
+  /** Full answers, conversation, and attachments of a form-backed request, or their load state. */
+  readonly formThread?: TriageFormThreadState
   /** Selected permission-safe entry view. */
   readonly view?: TriageEntryView
   /** Work Item configuration used to label an accepted canonical Work Item. */
@@ -178,6 +184,8 @@ export function TriageEntryDetail({
   workItemConfiguration,
   workItemPersonOptions = [],
   initialAcceptCustomFieldValues,
+  preferredWorkItemTypeId,
+  formThread,
   view,
 }: TriageEntryDetailProps) {
   const hasLoadedWorkItemConfiguration = workItemConfiguration !== undefined
@@ -189,8 +197,11 @@ export function TriageEntryDetail({
   )
   const hasCreatableWorkItemType = hasLoadedWorkItemConfiguration && workItemTypes.length > 0
   const [actionMode, setActionMode] = useState<TriageActionMode>()
-  const [selectedWorkItemTypeId, setSelectedWorkItemTypeId] = useState(
-    () => workItemTypes[0]?.id ?? 'default',
+  const [selectedWorkItemTypeId, setSelectedWorkItemTypeId] = useState<string>()
+  const selectedWorkItemType = resolveTriageWorkItemType(
+    workItemTypes,
+    selectedWorkItemTypeId,
+    preferredWorkItemTypeId,
   )
   const [acceptFieldErrors, setAcceptFieldErrors] = useState<Readonly<Record<string, string | undefined>>>({})
   const [actionError, setActionError] = useState(false)
@@ -218,10 +229,8 @@ export function TriageEntryDetail({
   const actionIsPending = isPending || isActionMutationPending || isAiOperationPending
   const acceptCustomFieldDefinitions = useMemo(() => {
     if (!workItemConfiguration) return []
-    const selectedType = workItemTypes.find((type) => type.id === selectedWorkItemTypeId) ??
-      workItemTypes[0]
-    return resolveWorkItemTypeFormFields(workItemConfiguration, selectedType?.id)
-  }, [selectedWorkItemTypeId, workItemConfiguration, workItemTypes])
+    return resolveWorkItemTypeFormFields(workItemConfiguration, selectedWorkItemType?.id)
+  }, [selectedWorkItemType, workItemConfiguration])
   const acceptDefaultCustomFieldValues = useMemo(
     () => createDefaultCustomFieldValues(
       acceptCustomFieldDefinitions,
@@ -229,12 +238,21 @@ export function TriageEntryDetail({
     ),
     [acceptCustomFieldDefinitions, projectId],
   )
+  const [pinnedAcceptValues, setPinnedAcceptValues] = useState<{
+    /** Form-mapped custom field values seen when the 起票 form opened. */
+    readonly values?: Readonly<Record<string, CustomFieldValue>>
+  }>()
+  // While the 起票 form is open, keep the values it opened with so a late form-submission response
+  // does not remount the field editor and drop what the operator typed.
+  const createInitialCustomFieldValues = actionMode === 'create' && pinnedAcceptValues
+    ? pinnedAcceptValues.values
+    : initialAcceptCustomFieldValues
   const acceptCustomFieldValues = useMemo(
     () => ({
       ...acceptDefaultCustomFieldValues,
-      ...initialAcceptCustomFieldValues,
+      ...createInitialCustomFieldValues,
     }),
-    [acceptDefaultCustomFieldValues, initialAcceptCustomFieldValues],
+    [acceptDefaultCustomFieldValues, createInitialCustomFieldValues],
   )
   const hasAcceptCustomFields = acceptCustomFieldDefinitions.some((definition) =>
     isCustomFieldApplicable(definition, projectId || undefined),
@@ -262,8 +280,22 @@ export function TriageEntryDetail({
     }
   }
 
+  /**
+   * Fixes the 起票 type and the form-mapped field values to what is shown when the form opens, so
+   * a form submission that arrives later does not swap the type or reset fields the operator filled in.
+   * While the 起票 form is already open the existing pin is kept, so choosing 起票 again does not remount
+   * the field editor and discard what was typed.
+   */
+  const pinCreateForm = () => {
+    if (actionMode === 'create' && pinnedAcceptValues) return
+    if (selectedWorkItemTypeId === undefined && selectedWorkItemType) {
+      setSelectedWorkItemTypeId(selectedWorkItemType.id)
+    }
+    setPinnedAcceptValues({ values: initialAcceptCustomFieldValues })
+  }
   const closeAction = () => {
     setActionMode(undefined)
+    setPinnedAcceptValues(undefined)
     setActionError(false)
     setAcceptFieldErrors({})
     actionTrigger.current?.focus()
@@ -274,6 +306,8 @@ export function TriageEntryDetail({
   ) => {
     if (actionIsPending) return
     actionTrigger.current = trigger ?? null
+    // Choosing the action that is already open keeps its form as typed, including owner and Project.
+    if (mode === actionMode) return
     setActionError(false)
     setAcceptFieldErrors({})
     setActionAnnouncement('')
@@ -282,6 +316,8 @@ export function TriageEntryDetail({
     const cleanState = { owner: false, project: false }
     routingDirtyRef.current = cleanState
     setRoutingDirty(cleanState)
+    if (mode === 'create') pinCreateForm()
+    else setPinnedAcceptValues(undefined)
     setActionMode(mode)
   }
   const handleKeyDown = (event: KeyboardEvent<HTMLElement>) => {
@@ -338,8 +374,6 @@ export function TriageEntryDetail({
 
   const entry = view.entry
   const canCreateWorkItemFromTriage = entry.capabilities.canAcceptCreate && hasCreatableWorkItemType
-  const selectedWorkItemType = workItemTypes.find((type) => type.id === selectedWorkItemTypeId) ??
-    workItemTypes[0]
   const canonicalPath = entry.canonicalWorkItem
     ? createTeamIssuesPath(
         entry.canonicalWorkItem.teamId,
@@ -376,6 +410,7 @@ export function TriageEntryDetail({
       return
     }
     if (canCreateWorkItemFromTriage) {
+      pinCreateForm()
       setActionMode('create')
       return
     }
@@ -406,12 +441,24 @@ export function TriageEntryDetail({
         return
       }
       setAcceptFieldErrors({})
+      const submittedProjectId = readFormValue(formData, 'projectId') || undefined
       customFieldValues = createCustomFieldValuePatch(
         acceptCustomFieldDefinitions,
-        initialAcceptCustomFieldValues,
+        createInitialCustomFieldValues,
         parsedCustomFields.values,
-        readFormValue(formData, 'projectId') || undefined,
+        submittedProjectId,
       )
+      // The server fills omitted fields from the form answers, which may have arrived after the
+      // form opened and are not shown. Clearing every blank field saves exactly what is on screen.
+      for (const definition of acceptCustomFieldDefinitions) {
+        if (
+          definition.type !== 'formula'
+          && isCustomFieldApplicable(definition, submittedProjectId)
+          && !Object.hasOwn(customFieldValues, definition.id)
+        ) {
+          customFieldValues[definition.id] = null
+        }
+      }
     } else {
       setAcceptFieldErrors({})
     }
@@ -631,7 +678,7 @@ export function TriageEntryDetail({
                       disabled={actionIsPending}
                       errors={acceptFieldErrors}
                       // Keep uncontrolled shared fields mounted while scope applicability changes.
-                      key={`${entry.revision}:${JSON.stringify(initialAcceptCustomFieldValues)}`}
+                      key={`${entry.revision}:${JSON.stringify(createInitialCustomFieldValues)}`}
                       locale={locale}
                       personOptions={workItemPersonOptions}
                       projectId={projectId || undefined}
@@ -683,6 +730,9 @@ export function TriageEntryDetail({
                 </p>
               ) : null}
             </DetailSection>
+            {formThread && entry.source.kind === 'form' ? (
+              <TriageFormThread locale={locale} t={t} thread={formThread} />
+            ) : null}
             {aiAssistanceEnabled && (accessToken || aiAssistanceController) && (
               entry.capabilities.canAcceptCreate || entry.capabilities.canAssign
             ) ? (

@@ -1,4 +1,4 @@
-import type { DocumentRelation } from '@mukuroji/contracts'
+import type { DocumentDetail, DocumentRelation } from '@mukuroji/contracts'
 
 const checklistItemRelationPrefix = 'checklist-item:'
 const whiteboardNoteRelationPrefix = 'whiteboard-note:'
@@ -212,6 +212,24 @@ export function findDocumentWorkItemId(
   return source.kind === 'checklist-item'
     ? findChecklistItemWorkItemId(relations, source.blockId, source.itemId)
     : findWhiteboardNoteWorkItemId(relations, source.objectId)
+}
+
+/**
+ * Tells whether a Document still has the checklist item or Whiteboard note a Work Item would be
+ * made from.
+ *
+ * @param document - Document as read now.
+ * @param source - Checklist item or Whiteboard note.
+ * @returns Whether the element exists, as a note for a Whiteboard note.
+ */
+export function hasDocumentWorkItemSource(document: DocumentDetail, source: DocumentWorkItemSource) {
+  if (source.kind === 'whiteboard-note') {
+    return document.kind === 'whiteboard' &&
+      document.whiteboard.objects.some((object) => object.id === source.objectId && object.type === 'note')
+  }
+  return (document.kind === 'page' || document.kind === 'template') &&
+    document.blocks.some((block) =>
+      block.id === source.blockId && block.type === 'checklist' && block.items.some((item) => item.id === source.itemId))
 }
 
 /**

@@ -423,10 +423,23 @@ export interface PublicWorkItemService {
     workItemId: string,
     input: PreviewPublicWorkItemTypeChangeRequest,
   ): Promise<PublicWorkItemTypeChangePreview>
-  /** Work Item 作成 receipt の replay 前に current create RBAC を再評価します。 */
+  /**
+   * Work Item 作成 receipt の replay 前に current create RBAC を再評価します。
+   *
+   * A replay with the stored response also restores the stored Work Item's search document, which
+   * the first create may have missed, without creating anything.
+   *
+   * @param credential - Caller credential.
+   * @param input - Create request as sent.
+   * @param storedBody - Body of the stored response, on a receipt replay.
+   * @param requestId - Request ID of the replayed request, for logs.
+   * @returns Nothing once the caller may still create the Work Item.
+   */
   authorizeCreate(
     credential: AuthenticatedDeveloperCredential,
     input: CreatePublicWorkItemRequest,
+    storedBody?: unknown,
+    requestId?: string,
   ): Promise<void>
   /** Current RBAC/configuration validation を通して Work Item を作成します。 */
   create(
@@ -2285,7 +2298,8 @@ export function createPublicApiRouter(dependencies: PublicApiDependencies) {
         body: await dependencies.workItems.create(credential, body, mutationContext),
       }),
       {
-        authorizeReplay: () => dependencies.workItems.authorizeCreate(credential, body),
+        authorizeReplay: (storedBody) =>
+          dependencies.workItems.authorizeCreate(credential, body, storedBody, c.get('requestId')),
       },
     )
   })

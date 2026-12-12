@@ -1027,6 +1027,33 @@ test('search endpoint refreshes workflow, custom fields, and relations from curr
   })
 })
 
+test('search endpoint drops a stored Work Item document whose Work Item is archived', async () => {
+  configureFakeProjectClients(true, { detailArchivedIssueIds: ['work-item-1'] })
+  let resolvedScope: WorkspaceSearchResolvedScope | undefined | 'unset' = 'unset'
+  setTestAppDependencies({
+    workspaceSearch: createWorkspaceSearchFake({
+      async search(input) {
+        resolvedScope = await input.resolveCurrentScope?.(createWorkspaceSearchDocument({
+          workspaceId: input.workspaceId,
+          entityType: 'work-item',
+          entityId: 'team/core-team/issue/work-item-1',
+          title: 'Archived Work Item',
+          url: '/teams/core-team/issues?issueId=work-item-1',
+          teamId: 'core-team',
+        }))
+        return { schemaVersion: 1, results: [] }
+      },
+    }),
+  })
+
+  const response = await app.request('/api/search?q=archived', {
+    headers: { Authorization: 'Bearer test-token' },
+  })
+
+  expect(response.status).toBe(200)
+  expect(resolvedScope).toBeUndefined()
+})
+
 test('search endpoint refreshes comment content from its current source snapshot', async () => {
   configureFakeProjectClients(true)
   let resolvedScope: WorkspaceSearchResolvedScope | undefined

@@ -728,6 +728,15 @@ export type UpdateWorkspaceAgentDefaultsRequest = {
 }
 
 /**
+ * Response of the Web `GET` and `PUT /api/teams/:teamId/agent-settings`: the Team's settings and
+ * whether the caller may change them.
+ */
+export type TeamAgentSettingsResponse = AgentSettings & {
+  /** Whether the caller may save the Team's Agent settings; the panel is read-only otherwise. */
+  canManage: boolean
+}
+
+/**
  * Agent settings returned by `GET /api/v1/agent-settings`. The Public API schema is closed, so
  * fields added later are published through {@link AgentContext} instead.
  */

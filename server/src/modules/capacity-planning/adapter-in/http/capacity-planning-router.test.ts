@@ -1,4 +1,4 @@
-import { describe, expect, test } from 'bun:test'
+import { describe, expect, spyOn, test } from 'bun:test'
 import type { MutationAuditContext } from '../../../audit'
 import {
   CapacityPlanningError,
@@ -50,6 +50,7 @@ const emptyDataSource: CapacityPlanningDataSource = {
 function createFixture(options: { allowManager?: boolean; canViewConfidential?: boolean; deniedProjectIds?: string[]; memberEmail?: string; membershipReadsBeforeEnd?: number; google?: boolean; webOrigin?: string } = {}) {
   let membershipReads = 0
   const calls: string[] = []
+  const timeOffRepository = new InMemoryMemberTimeOffRepository()
   const googleConfig = {
     clientId: 'client.apps.googleusercontent.com',
     clientSecret: 'secret-value',
@@ -58,7 +59,7 @@ function createFixture(options: { allowManager?: boolean; canViewConfidential?: 
   }
   const googlePorts = {
     config: { read: async () => options.google ? googleConfig : undefined },
-    repository: new InMemoryGoogleCalendarCredentialRepository(),
+    repository: new InMemoryGoogleCalendarCredentialRepository(timeOffRepository),
     cipher: createLocalCalendarCredentialCipher(new Uint8Array(32).fill(7)),
     api: {
       authorizationUrl: (_config, input) => `https://accounts.example/auth?state=${input.state}&challenge=${input.codeChallenge}`,
@@ -78,7 +79,7 @@ function createFixture(options: { allowManager?: boolean; canViewConfidential?: 
     } satisfies GoogleCalendarApi,
   }
   const repository = new InMemoryCapacityPlanningRepository()
-  const timeOff = new MemberTimeOffService(new InMemoryMemberTimeOffRepository())
+  const timeOff = new MemberTimeOffService(timeOffRepository)
   const service = new CapacityPlanningService(
     repository,
     emptyDataSource,
@@ -135,6 +136,11 @@ function createFixture(options: { allowManager?: boolean; canViewConfidential?: 
       if (options.membershipReadsBeforeEnd !== undefined && membershipReads > options.membershipReadsBeforeEnd) return undefined
       return 'memberEmail' in options ? options.memberEmail : 'member-1@example.com'
     },
+    readActiveMemberCondition: async () => {
+      membershipReads += 1
+      if (options.membershipReadsBeforeEnd !== undefined && membershipReads > options.membershipReadsBeforeEnd) return undefined
+      return ('memberEmail' in options ? options.memberEmail : 'member-1@example.com') === undefined ? undefined : {}
+    },
     readWorkspaceCalendar: async () => ({ timeZone: 'Asia/Tokyo', workingWeekdays: ['monday', 'tuesday'], holidays: ['2026-08-04'] }),
     readWeekStartDay: async () => 0,
     readJson: async (request) => await request.json(),
@@ -143,7 +149,7 @@ function createFixture(options: { allowManager?: boolean; canViewConfidential?: 
       code: error instanceof CapacityPlanningError ? error.code : 'mapped',
     }, 503),
   }
-  return { calls, repository, router: createCapacityPlanningRouter(dependencies), service, timeOff }
+  return { calls, googlePorts, repository, router: createCapacityPlanningRouter(dependencies), service, timeOff }
 }
 
 /** Creates one resource request through the service so routes can change it. */
@@ -470,17 +476,183 @@ describe('createCapacityPlanningRouter', () => {
 
   test('does not read or store the new Google Calendar once the membership ends during the connection', async () => {
     // The first membership read admits the request; access ends before the calendar read.
-    const { calls, router } = createFixture({ google: true, membershipReadsBeforeEnd: 2 })
+    const { calls, googlePorts, router } = createFixture({ google: true, membershipReadsBeforeEnd: 2 })
     const headers = { Authorization: 'Bearer token' }
     const started = await router.request('/api/me/calendar-time-off/google/authorization', { method: 'POST', headers })
     const state = new URL((await started.json()).authorizationUrl).searchParams.get('state') ?? ''
 
-    await router.request('/api/me/calendar-time-off/google/connection', {
+    const response = await router.request('/api/me/calendar-time-off/google/connection', {
       method: 'POST', headers, body: JSON.stringify({ state, code: 'code-1' }),
     })
 
+    expect(await response.json()).toEqual({ code: 'GoogleCalendarConnectionForbidden' })
+    expect((await googlePorts.repository.get(principal.directoryId, principal.userKey)).credential).toBeUndefined()
     expect(calls).toContain('exchange:code-1')
+    expect(calls).toContain('revoke:refresh-1')
     expect(calls.some((call) => call.startsWith('refresh:'))).toBe(false)
+  })
+
+  test('answers that the Google Calendar is connected when its first read cannot be stored', async () => {
+    const { router, timeOff } = createFixture({ google: true })
+    const headers = { Authorization: 'Bearer token' }
+    const started = await router.request('/api/me/calendar-time-off/google/authorization', { method: 'POST', headers })
+    const state = new URL((await started.json()).authorizationUrl).searchParams.get('state') ?? ''
+    const replace = spyOn(timeOff, 'replaceSource').mockRejectedValue(new Error('unavailable'))
+    const warn = spyOn(console, 'warn').mockImplementation(() => undefined)
+
+    let connected: Response
+    try {
+      connected = await router.request('/api/me/calendar-time-off/google/connection', {
+        method: 'POST', headers: { ...headers, 'X-Correlation-Id': 'correlation-7' }, body: JSON.stringify({ state, code: 'code-1' }),
+      })
+      expect(warn.mock.calls.map((call) => String(call[0])).some((line) => line.includes('"correlationId":"correlation-7"'))).toBe(true)
+    } finally {
+      warn.mockRestore()
+    }
+    replace.mockRestore()
+    const failed = { source: 'google-calendar', mode: 'member', status: 'failed', accountName: 'member-1@gmail.com', connectable: true }
+
+    expect(connected.status).toBe(200)
+    expect((await connected.json()).connections[1]).toEqual(failed)
+    // A later read of the member's calendars still shows the connected account, until a read is stored.
+    expect((await (await router.request('/api/me/calendar-time-off', { headers })).json()).connections[1]).toEqual(failed)
+    await router.request('/api/me/calendar-time-off/google/connection', { method: 'DELETE', headers })
+    expect((await (await router.request('/api/me/calendar-time-off', { headers })).json()).connections[1]).toEqual({
+      source: 'google-calendar', mode: 'member', status: 'not-connected', connectable: true,
+    })
+  })
+
+  test('does not show the account just connected as failed when another tab disconnected it before the answer', async () => {
+    const { googlePorts, router, timeOff } = createFixture({ google: true })
+    const headers = { Authorization: 'Bearer token' }
+    const started = await router.request('/api/me/calendar-time-off/google/authorization', { method: 'POST', headers })
+    const state = new URL((await started.json()).authorizationUrl).searchParams.get('state') ?? ''
+    const get = googlePorts.repository.get.bind(googlePorts.repository)
+    let unreadable = false
+    const reads = spyOn(googlePorts.repository, 'get').mockImplementation(async (workspaceId: string, memberId: string) => {
+      if (unreadable) throw new Error('unavailable')
+      return await get(workspaceId, memberId)
+    })
+    // The first read is not stored; meanwhile another tab disconnects, and then the connection cannot
+    // be read again for the answer.
+    const replace = spyOn(timeOff, 'replaceSource').mockImplementation(async () => {
+      await router.request('/api/me/calendar-time-off/google/connection', { method: 'DELETE', headers })
+      unreadable = true
+      throw new Error('unavailable')
+    })
+    const warn = spyOn(console, 'warn').mockImplementation(() => undefined)
+
+    let connected: Response
+    try {
+      connected = await router.request('/api/me/calendar-time-off/google/connection', { method: 'POST', headers, body: JSON.stringify({ state, code: 'code-1' }) })
+    } finally {
+      warn.mockRestore()
+      replace.mockRestore()
+      reads.mockRestore()
+    }
+
+    expect(connected.status).toBe(200)
+    expect((await connected.json()).connections[1]).toEqual({ source: 'google-calendar', mode: 'member', status: 'not-connected', connectable: true })
+  })
+
+  test('uses the disconnect already in the time off read for the answer when the time off cannot be read again', async () => {
+    const { googlePorts, router, timeOff } = createFixture({ google: true })
+    const headers = { Authorization: 'Bearer token' }
+    const started = await router.request('/api/me/calendar-time-off/google/authorization', { method: 'POST', headers })
+    const state = new URL((await started.json()).authorizationUrl).searchParams.get('state') ?? ''
+    const get = googlePorts.repository.get.bind(googlePorts.repository)
+    let unreadable = false
+    const reads = spyOn(googlePorts.repository, 'get').mockImplementation(async (workspaceId: string, memberId: string) => {
+      if (unreadable) throw new Error('unavailable')
+      return await get(workspaceId, memberId)
+    })
+    const replace = spyOn(timeOff, 'replaceSource').mockImplementation(async () => {
+      await router.request('/api/me/calendar-time-off/google/connection', { method: 'DELETE', headers })
+      unreadable = true
+      throw new Error('unavailable')
+    })
+    // Only the time off read with the answer is readable; reading it again fails.
+    const fence = spyOn(timeOff, 'readForgottenGeneration').mockRejectedValue(new Error('unavailable'))
+    const warn = spyOn(console, 'warn').mockImplementation(() => undefined)
+
+    let connected: Response
+    try {
+      connected = await router.request('/api/me/calendar-time-off/google/connection', { method: 'POST', headers, body: JSON.stringify({ state, code: 'code-1' }) })
+    } finally {
+      warn.mockRestore()
+      fence.mockRestore()
+      replace.mockRestore()
+      reads.mockRestore()
+    }
+
+    expect(connected.status).toBe(200)
+    expect((await connected.json()).connections[1]).toEqual({ source: 'google-calendar', mode: 'member', status: 'not-connected', connectable: true })
+    expect(fence).not.toHaveBeenCalled()
+  })
+
+  test('shows the connected account in the time-off answers that do not read the calendar', async () => {
+    const { googlePorts, router, timeOff } = createFixture({ google: true })
+    const headers = { Authorization: 'Bearer token' }
+    const started = await router.request('/api/me/calendar-time-off/google/authorization', { method: 'POST', headers })
+    const state = new URL((await started.json()).authorizationUrl).searchParams.get('state') ?? ''
+    const replace = spyOn(timeOff, 'replaceSource').mockRejectedValue(new Error('unavailable'))
+    const warn = spyOn(console, 'warn').mockImplementation(() => undefined)
+    // Every spy is restored even when an expectation fails, so later tests see the real console.
+    try {
+      try {
+        await router.request('/api/me/calendar-time-off/google/connection', { method: 'POST', headers, body: JSON.stringify({ state, code: 'code-1' }) })
+      } finally {
+        replace.mockRestore()
+      }
+      const failed = { source: 'google-calendar', mode: 'member', status: 'failed', accountName: 'member-1@gmail.com' }
+
+      const outlook = await (await router.request('/api/me/availability-outlook?weekStart=2026-08-03', { headers })).json()
+      expect(outlook.connections[1]).toEqual(failed)
+
+      // When the connection cannot be read for the answer, the stored state is answered.
+      const get = spyOn(googlePorts.repository, 'get').mockRejectedValue(new Error('unavailable'))
+      try {
+        const mine = await (await router.request('/api/me/calendar-time-off', { headers: { ...headers, 'X-Correlation-Id': 'request-7' } })).json()
+        expect(mine.connections[1]).toEqual({ source: 'google-calendar', mode: 'member', status: 'not-connected', connectable: true })
+      } finally {
+        get.mockRestore()
+      }
+      expect(warn).toHaveBeenCalledWith(JSON.stringify({
+        message: 'The Google Calendar connection could not be read for the answer.',
+        correlationId: 'request-7',
+        error: 'Error',
+      }))
+    } finally {
+      warn.mockRestore()
+    }
+  })
+
+  test('answers that the Google Calendar is connected when its first read is skipped without an error', async () => {
+    const { googlePorts, router } = createFixture({ google: true })
+    const headers = { Authorization: 'Bearer token' }
+    const started = await router.request('/api/me/calendar-time-off/google/authorization', { method: 'POST', headers })
+    const state = new URL((await started.json()).authorizationUrl).searchParams.get('state') ?? ''
+    const read = googlePorts.config.read
+    let completed = false
+    // The secret can be read to complete the connection, but not for the first read after it.
+    spyOn(googlePorts.config, 'read').mockImplementation(async () => {
+      if (completed) throw new Error('secret unavailable')
+      completed = true
+      return await read()
+    })
+    const warn = spyOn(console, 'warn').mockImplementation(() => undefined)
+
+    let connected: Response
+    try {
+      connected = await router.request('/api/me/calendar-time-off/google/connection', {
+        method: 'POST', headers, body: JSON.stringify({ state, code: 'code-1' }),
+      })
+    } finally {
+      warn.mockRestore()
+    }
+
+    expect(connected.status).toBe(200)
+    expect((await connected.json()).connections[1]).toEqual({ source: 'google-calendar', mode: 'member', status: 'failed', accountName: 'member-1@gmail.com' })
   })
 
   test('connects a member\'s Google Calendar once per started connection and disconnects it', async () => {

@@ -10,6 +10,7 @@ import {
 import { workItemDependencies } from '../shared/app-dependencies'
 import { loadFileProofingRequestContext } from '../shared/collaboration-access'
 import {
+  listProjectFileApprovalReviewerCandidates,
   normalizeApprovalReviewerMemberKeys,
   readFileProofingJson,
   requireProjectFileApprovalReviewers,
@@ -291,6 +292,34 @@ export function registerFilesRoutes(routeApp: Hono): void {
         readRequiredRouteId(c.req.param('teamId'), 'Team ID'),
         readRequiredRouteId(c.req.param('projectId'), 'Project ID'),
         readProjectDeliverableQuery((name) => c.req.query(name)),
+      ))
+    } catch (error) {
+      return toFileProofingErrorResponse(c, error)
+    }
+  })
+
+  /**
+   * Project file の approval request で reviewer に選べる member 一覧 endpoint です。Workspace の
+   * member 一覧を読む権限を使わずに依頼先を選べるよう、Project の file を読んで承認できる member
+   * だけを返します。Approval request 作成と同じ `files.approve` と file write を要求します。
+   */
+  routeApp.get('/api/teams/:teamId/projects/:projectId/approvals/reviewer-candidates', async (c) => {
+    const accessToken = readBearerAccessToken(c)
+    if (!accessToken) {
+      return c.json({ message: 'Bearer token is required.' }, 401)
+    }
+
+    try {
+      const principal = await authenticateWorkspacePrincipal(accessToken, undefined, c)
+      const { scope, actor } = await loadFileProofingRequestContext(c, principal, 'project')
+      if (!actor.canWrite || actor.guest) {
+        throw new FileProofingError(403, 'FileWriteDenied', 'File write access is required.')
+      }
+      return c.json(await listProjectFileApprovalReviewerCandidates(
+        principal.directoryId,
+        scope.teamId,
+        readRequiredRouteId(c.req.param('projectId'), 'Project ID'),
+        c.req.query('cursor'),
       ))
     } catch (error) {
       return toFileProofingErrorResponse(c, error)

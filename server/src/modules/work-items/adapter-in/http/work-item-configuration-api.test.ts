@@ -231,7 +231,7 @@ test('reads and saves Team Work Item configuration for a Team manager', async ()
   })
 
   expect(readResponse.status).toBe(200)
-  expect(await readResponse.json()).toEqual({ configuration: stored })
+  expect(await readResponse.json()).toEqual({ configuration: stored, canManage: true })
   expect(writeResponse.status).toBe(200)
   expect(reads).toEqual([{ workspaceId: 'user#demo@example.com', teamId: 'core-team' }])
   expect(writes).toEqual([{
@@ -277,9 +277,15 @@ test('denies Work Item configuration writes outside the required administration 
     body: JSON.stringify(createTestWorkItemConfiguration('team', 'core-team')),
   })
 
+  const teamRead = await app.request('/api/teams/core-team/work-item-configuration', {
+    headers: { Authorization: 'Bearer test-token' },
+  })
+
   expect(workspaceResponse.status).toBe(403)
   expect(teamResponse.status).toBe(403)
   expect(writes).toBe(0)
+  expect(teamRead.status).toBe(200)
+  expect(await teamRead.json()).toMatchObject({ canManage: false })
 })
 
 test('rejects a configuration change that conflicts with an existing Work Item', async () => {

@@ -1,8 +1,11 @@
 import type {
+  AgentRunArtifactProvider,
+  AgentRunPullRequestState,
   FileScanStatus,
   ProjectDeliverable,
   ProjectDeliverableApprovalFilter,
   ProjectDeliverableApprovalState,
+  ProjectDeliverableKindFilter,
   ProjectDeliverablePage,
 } from '@mukuroji/contracts'
 import { FilesApiError } from './errors'
@@ -16,6 +19,10 @@ export type ProjectDeliverablePageQuery = {
    * Approval state filter.
    */
   approval: ProjectDeliverableApprovalFilter
+  /**
+   * Deliverable kind filter.
+   */
+  kind: ProjectDeliverableKindFilter
   /**
    * Whether only files with unresolved annotations on the current version are returned.
    */
@@ -31,8 +38,9 @@ export type ProjectDeliverablePageQuery = {
 }
 
 /**
- * Reads one page of a Project's deliverables: the Project's files and the files of the Work
- * Items the caller can read.
+ * Reads one page of a Project's deliverables: files, pinned Document versions, and the pull
+ * requests reported on the Work Items the caller can read. A page that left pinned versions out of
+ * a bounded read says so, so the list can tell the reader it is not complete.
  *
  * @param teamId - Team that owns the Project.
  * @param projectId - Project whose deliverables are listed.
@@ -49,6 +57,7 @@ export async function getProjectDeliverables(
 ): Promise<ProjectDeliverablePage> {
   const search = new URLSearchParams()
   if (query.approval !== 'all') search.set('approval', query.approval)
+  if (query.kind !== 'all') search.set('kind', query.kind)
   if (query.unresolvedOnly) search.set('unresolvedOnly', 'true')
   if (query.cursor) search.set('cursor', query.cursor)
   if (query.limit !== undefined) search.set('limit', String(query.limit))
@@ -71,6 +80,11 @@ export async function getProjectDeliverables(
   return {
     deliverables: data.deliverables,
     ...(typeof data.nextCursor === 'string' && data.nextCursor ? { nextCursor: data.nextCursor } : {}),
+    // The server sets the flag only when a read bound left pinned versions out of the page.
+    ...(data.pinnedVersionsTruncated === true ? { pinnedVersionsTruncated: true as const } : {}),
+    ...(data.pinnedVersionApprovalsTruncated === true ? { pinnedVersionApprovalsTruncated: true as const } : {}),
+    // Any page may carry it: a Work Item on that page has older run reports the bounded read skipped.
+    ...(data.pullRequestsTruncated === true ? { pullRequestsTruncated: true as const } : {}),
   }
 }
 
@@ -92,20 +106,97 @@ const deliverableScanStatuses: ReadonlySet<unknown> = new Set<FileScanStatus>([
   'failed',
 ])
 
+/** Providers a pull request row may name. */
+const artifactProviders: ReadonlySet<unknown> = new Set<AgentRunArtifactProvider>(['github', 'gitlab'])
+
+/** States a verified pull request may be in. */
+const pullRequestStates: ReadonlySet<unknown> = new Set<AgentRunPullRequestState>([
+  'open',
+  'closed',
+  'merged',
+])
+
 /**
  * Checks the fields of a deliverable row that the list and the CSV export read, so a malformed
  * row fails the page instead of breaking a render or an export later.
  *
  * @param value - Untrusted response row.
- * @returns Whether the row is a deliverable.
+ * @returns Whether the row is a deliverable of a known kind.
  */
 function isProjectDeliverable(value: unknown): value is ProjectDeliverable {
-  return isRecord(value) &&
-    isDeliverableFile(value.file) &&
-    isDeliverableOwner(value.owner) &&
-    deliverableApprovalStates.has(value.approvalState) &&
-    (value.approvalId === undefined || typeof value.approvalId === 'string') &&
-    isAnnotationCount(value.unresolvedAnnotationCount)
+  if (
+    !isRecord(value) ||
+    !isDeliverableOwner(value.owner) ||
+    !isNonEmptyString(value.updatedAt) ||
+    !(value.milestoneId === undefined || isNonEmptyString(value.milestoneId))
+  ) {
+    return false
+  }
+  switch (value.kind) {
+    case 'file':
+      return isDeliverableFile(value.file) &&
+        isDeliverableApproval(value) &&
+        isAnnotationCount(value.unresolvedAnnotationCount)
+    case 'document-version':
+      return isNonEmptyString(value.documentId) &&
+        typeof value.title === 'string' &&
+        isNonEmptyString(value.versionId) &&
+        isPositiveInteger(value.revision) &&
+        typeof value.name === 'string' &&
+        isNonEmptyString(value.pinnedAt) &&
+        isDeliverableApproval(value)
+    case 'pull-request':
+      return isArtifactStatus(value.status) &&
+        isNonEmptyString(value.reportedAt) &&
+        (value.title === undefined || typeof value.title === 'string')
+    default:
+      return false
+  }
+}
+
+/**
+ * Checks the approval state and the approval of a file or pinned version row.
+ *
+ * @param value - Untrusted response row.
+ * @returns Whether the row names an approval state the list can show.
+ */
+function isDeliverableApproval(value: Record<string, unknown>): boolean {
+  return deliverableApprovalStates.has(value.approvalState) &&
+    (value.approvalId === undefined || typeof value.approvalId === 'string')
+}
+
+/**
+ * Checks the verification of a reported pull request: its identity, provider, and read state.
+ *
+ * @param value - Untrusted `status` value.
+ * @returns Whether the status has every field the list and the CSV read.
+ */
+function isArtifactStatus(value: unknown): boolean {
+  if (
+    !isRecord(value) ||
+    !isNonEmptyString(value.url) ||
+    !artifactProviders.has(value.provider) ||
+    !isNonEmptyString(value.repository) ||
+    !isPositiveInteger(value.number) ||
+    !isNonEmptyString(value.checkedAt) ||
+    (value.verification !== 'verified' && value.verification !== 'unverified')
+  ) {
+    return false
+  }
+  if (value.pullRequest === undefined) return true
+  return isRecord(value.pullRequest) &&
+    pullRequestStates.has(value.pullRequest.state) &&
+    typeof value.pullRequest.draft === 'boolean'
+}
+
+/**
+ * Checks for a positive integer.
+ *
+ * @param value - Untrusted number.
+ * @returns Whether the value is an integer above zero.
+ */
+function isPositiveInteger(value: unknown): boolean {
+  return typeof value === 'number' && Number.isInteger(value) && value > 0
 }
 
 /**

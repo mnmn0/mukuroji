@@ -6,7 +6,7 @@ import { onSessionDraftsDiscarded } from '../../auth/sessionDrafts'
 import { createMutationRequestContext, type MutationRequestContext } from '../../shared/api/mutationHeaders'
 import { ProjectDirectoryApiError } from '../api/errors'
 import { createProjectDecision, updateProjectDecision } from '../api/decisionLog'
-import { isTeamDecisionLogKey, projectDecisionLogKey } from '../queries/useProjectDecisionLog'
+import { isTeamDecisionLogKey, projectDecisionCandidatesKey, projectDecisionLogKey } from '../queries/useProjectDecisionLog'
 
 /**
  * Request contexts of saves that got no answer, by signed-in account and input.
@@ -26,7 +26,8 @@ export type ProjectDecisionSaveScope = {
 }
 
 /**
- * Returns a function that records or changes one decision and reloads the logs showing it.
+ * Returns a function that records or changes one decision and reloads the logs showing it and
+ * the Project's decision candidates.
  *
  * A failed save keeps its request context for the page's lifetime, so saving the same input again,
  * from any screen, reuses its Idempotency-Key and the server returns the result of an attempt
@@ -73,6 +74,8 @@ export function useSaveProjectDecision({ accessToken }: ProjectDecisionSaveScope
     await Promise.all([
       mutate(key),
       mutate((cacheKey) => isTeamDecisionLogKey(cacheKey, teamId)),
+      // A recorded source drops out of the candidates, whichever form recorded it.
+      mutate(projectDecisionCandidatesKey(accessToken, teamId, projectId)),
     ])
     return stored
   }, [accessToken, mutate])

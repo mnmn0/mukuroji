@@ -19,3 +19,20 @@ test('reports a schedule baseline switched during a Work Item edit as a reloadab
     message: 'The Project schedule baseline changed during the update. Reload and try again.',
   })
 })
+
+test('reports DynamoDB throttling, which DynamoDB returns as 400, as a retryable 503', async () => {
+  const app = new Hono()
+  app.get('/', (c) => toProjectDataErrorResponse(c, new ProjectDataError(
+    400,
+    'ProvisionedThroughputExceededException',
+    'Rate of requests exceeds the allowed throughput.',
+  )))
+
+  const response = await app.request('/')
+
+  expect(response.status).toBe(503)
+  expect(await response.json()).toEqual({
+    code: 'ProjectDataThrottled',
+    message: 'Project data is temporarily busy.',
+  })
+})

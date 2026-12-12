@@ -88,6 +88,7 @@ import {
   deriveWorkItemScheduleDueDate,
   isWorkItemSchedule,
   type CreateTeamIssueRequestBody,
+  type CreateTeamIssueResponse,
   type SortedWorkItemPage,
   type SortedWorkItemPageReadOptions,
   type TeamIssueResponseItem,
@@ -104,7 +105,8 @@ import {
   normalizeWorkItemMemberIndexKey,
 } from '../../modules/work-items'
 import { workspaceDependencies as ambientWorkspaceDependencies } from '../shared/app-dependencies'
-import { type DocumentClient } from '../../modules/documents'
+import { type DocumentAccessContext, type DocumentClient } from '../../modules/documents'
+import { resolveDocumentCapabilities } from '../../modules/documents/domain/document-access'
 import { InMemoryPlanningClient } from '../../modules/planning/planning'
 import {
   InMemoryEnterpriseIdentityClient,
@@ -648,6 +650,23 @@ function createFileProofingStub(
       }
     },
     listReviewerApprovals: unsupported,
+    /**
+     * Reads the newest approvals through the stub's full list, so a test that overrides the full
+     * list also drives the bounded read.
+     *
+     * @param workspaceId - Workspace that owns the Document.
+     * @param documentId - Document whose approvals are read.
+     * @param actor - Viewer passed through to the full list.
+     * @param bounds - Versions whose approvals are kept, and how many of them.
+     * @returns At most `limit` approvals of the named versions, incomplete when more of them remain.
+     */
+    async listNewestDocumentApprovals(workspaceId, documentId, actor, bounds) {
+      const versionIds = new Set(bounds.versionIds)
+      // Like the store, the bound counts only the named versions' approvals.
+      const approvals = (await stub.listDocumentApprovals(workspaceId, documentId, actor))
+        .filter((approval) => approval.subjectType === 'document-version' && versionIds.has(approval.versionId))
+      return { approvals: approvals.slice(0, bounds.limit), complete: approvals.length <= bounds.limit }
+    },
     ...overrides,
   } as FileProofingClient
   return stub
@@ -748,6 +767,42 @@ function createWorkspaceAccessFake(
 }
 
 /**
+ * Tells whether a Document that inherits its Project's ACL is visible to the given access, with
+ * the same rule the Documents store applies, so a Documents fake can filter like the store.
+ *
+ * @param access - Documents access context a Documents read was made with.
+ * @param projectId - Project the Document is scoped to.
+ * @returns Whether the Document would be listed.
+ */
+function canViewInheritedProjectDocument(access: DocumentAccessContext, projectId: string) {
+  const projectRole = access.projectRoles?.[projectId]
+  return resolveDocumentCapabilities({
+    principal: {
+      memberKey: access.memberKey,
+      workspaceRole: access.workspaceRole,
+      isSystemAdmin: access.isSystemAdmin === true,
+    },
+    document: {
+      permission: { mode: 'inherit', memberGrants: [] },
+      scope: { type: 'project', projectId },
+    },
+    ...(projectRole === undefined ? {} : { projectRole }),
+    ...(access.restrictToAuthorizedScopes === undefined
+      ? {}
+      : { restrictToAuthorizedScopes: access.restrictToAuthorizedScopes }),
+  }).canView
+}
+
+/**
+ * Creates the in-memory Planning client a test seeds its own Planning items into.
+ *
+ * @returns An empty in-memory Planning client.
+ */
+function createPlanningClient() {
+  return new InMemoryPlanningClient()
+}
+
+/**
  * Creates a complete Documents test double whose unconfigured methods fail immediately.
  *
  * @param overrides - Methods exercised by the calling test.
@@ -773,6 +828,7 @@ function createDocumentFake(
     prepareOperations: unsupported,
     applyOperations: unsupported,
     listVersions: unsupported,
+    listPinnedVersions: unsupported,
     restoreVersion: unsupported,
     replaceContent: unsupported,
     getVersion: unsupported,
@@ -908,6 +964,12 @@ function createTeamIssuesFake(
     getTeamIssuePage: unsupported,
     getProjectIssuePage: unsupported,
     getTeamIssueDetail: unsupported,
+    /**
+     * Finds no earlier create, as none is stored unless a test overrides this.
+     *
+     * @returns Always `undefined`.
+     */
+    findIdempotentTeamIssueCreate: async () => undefined,
     createTeamIssue: unsupported,
     updateTeamIssue: unsupported,
     updateTeamIssueSchedules: unsupported,
@@ -1524,6 +1586,8 @@ function configureFakeProjectClients(
       /** Canonical owner Team when the test exercises duplicate Project IDs. */
       teamId?: string
     }>
+    /** Further active Workspace members the fake member list returns after the default ones. */
+    additionalActiveMemberKeys?: string[]
     /** Access entries returned for other members, keyed by member key, instead of {@link projectAccesses}. */
     projectAccessesByMember?: Record<string, Array<{
       /** Project identifier returned by the fake access directory. */
@@ -1608,6 +1672,13 @@ function configureFakeProjectClients(
     teamWorkItemKeyPrefixes?: Record<string, TeamWorkItemKeyPrefixState>
     /** Canonical Work Item create transaction 直前の競合を再現する hook です。 */
     issueCreateHook?: (input: CreateTeamIssueRequestBody) => Promise<void> | void
+    /** Work Item an earlier create stored under a deterministic ID, returned to a retry. */
+    idempotentCreateReplay?: (input: {
+      /** Deterministic Work Item ID derived from the Idempotency-Key. */
+      issueId: string
+      /** Digest of the retried create body. */
+      requestDigest: string
+    }) => CreateTeamIssueResponse | undefined
     /** Canonical Work Item update transaction 直前の認可競合を再現する hook です。 */
     issueUpdateHook?: (input: {
       /** Application-level authorization generations supplied to the adapter. */
@@ -1656,6 +1727,8 @@ function configureFakeProjectClients(
     teamProjects?: Array<{ id: string; name: string; tone: 'blue' | 'purple' | 'green' | 'yellow' }>
     /** Initial lifecycle states keyed by `teamId/projectId`; other Projects are `active`. */
     projectLifecycleStates?: Readonly<Record<string, ProjectLifecycleState>>
+    /** Lifecycle states, keyed by `teamId/projectId`, that only the batched charter read sees, as if changed after the directory listing. */
+    chartersReadLifecycleStates?: Readonly<Record<string, ProjectLifecycleState>>
     /** owner Team ambiguity を再現する追加 Team です。 */
     additionalTeams?: Array<{
       /** Team ID です。 */
@@ -2778,6 +2851,20 @@ function configureFakeProjectClients(
       async getProjectCharter(_directoryId, teamId, projectId) {
         return structuredClone(readProjectCharterState(teamId, projectId))
       },
+      /** Returns copies of the stored charter states of the Team's Projects that exist. */
+      async listProjectCharters(directoryId, teamId, projectIds) {
+        calls.directoryReads.push({ directoryId, locale: 'ja', consistentRead: true })
+        const projects = teamId === 'core-team'
+          ? options.teamProjects ?? [{ id: 'refero', name: 'Refero', tone: 'blue' }]
+          : (options.additionalTeams ?? []).find((team) => team.id === teamId)?.projects ?? []
+        const known = new Set(projects.map((project) => project.id))
+        return new Map(projectIds.filter((projectId) => known.has(projectId))
+          .map((projectId) => {
+            const state = structuredClone(readProjectCharterState(teamId, projectId))
+            const changed = options.chartersReadLifecycleStates?.[`${teamId}/${projectId}`]
+            return [projectId, changed ? { ...state, lifecycleState: changed } : state]
+          }))
+      },
       async getProjectSearchSource(directoryId, teamId, projectId) {
         calls.directoryReads.push({ directoryId, locale: 'ja', consistentRead: true })
         const projects = teamId === 'core-team'
@@ -2894,6 +2981,7 @@ function configureFakeProjectClients(
           createWorkspaceMember('sato@example.com'),
           createWorkspaceMember('suzuki@example.com'),
           createWorkspaceMember('viewer@example.com'),
+          ...(options.additionalActiveMemberKeys ?? []).map(createWorkspaceMember),
         ].filter((member) => member.status === 'active')
       },
       async listMembers() {
@@ -3388,6 +3476,18 @@ function configureFakeProjectClients(
             },
           ],
         }
+      },
+      /**
+       * Returns the create a test stored for this Work Item ID and request digest, if any.
+       *
+       * @param _directoryId - Directory ID, unused.
+       * @param _teamId - Team ID, unused.
+       * @param issueId - Work Item ID the create would use.
+       * @param requestDigest - Digest of the create request.
+       * @returns The stored create, or `undefined` when none is stored.
+       */
+      async findIdempotentTeamIssueCreate(_directoryId, _teamId, issueId, requestDigest) {
+        return options.idempotentCreateReplay?.({ issueId, requestDigest })
       },
       async createTeamIssue(directoryId, teamId, input, actorUserId) {
         await options.issueCreateHook?.(input)
@@ -4209,6 +4309,7 @@ export function createApiTestHarness() {
     createBulkRecoveryIssue,
     createCognitoSdkTestError,
     createCollaborationStub,
+    canViewInheritedProjectDocument,
     createCyclePlanningInput,
     createDirectoryMutationAuditContext,
     createDocumentFake,
@@ -4217,6 +4318,7 @@ export function createApiTestHarness() {
     createFakeCognitoProfile,
     createFakeRelationMutationResponse,
     createFakeWorkItemConfigurationClient,
+    createPlanningClient,
     createFileProofingStub,
     createFileUploadSessionFixture,
     createHeadlessWorkItem: (

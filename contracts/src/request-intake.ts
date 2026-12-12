@@ -514,6 +514,41 @@ export type RequestSubmissionMessage = {
   createdAt: string
 }
 
+/** One stored answer of a form request, with the field label and choices fixed at submit time. */
+export type TriageFormSubmissionAnswer = {
+  /** Answer field ID. */
+  fieldId: string
+  /** Field label from the submitted form version. */
+  label: RequestLocalizedText
+  /** Choices of the submitted form version, used to label select answers. */
+  options: RequestFormOption[]
+  /** Value the requester saved. */
+  value: RequestAnswerValue
+}
+
+/**
+ * Form request content that a Team intake reader may see on the intake detail.
+ *
+ * It holds only the answers, attachments and conversation. The form's routing rules and other
+ * private configuration of the submitted form version are left out (ADR 0138).
+ */
+export type TriageFormSubmission = {
+  /** Request submission ID. */
+  id: string
+  /** Default locale of the submitted form version, used when a label lacks the viewer's locale. */
+  formDefaultLocale: RequestLocale
+  /** Stored answers in form field order. */
+  answers: TriageFormSubmissionAnswer[]
+  /** Request attachments with their scan state. */
+  attachments: RequestAttachment[]
+  /** Conversation between the requester and the Team. */
+  messages: RequestSubmissionMessage[]
+  /** Work Item custom field values the form maps from answers, keyed by custom field ID. */
+  customFieldValues: Record<string, CustomFieldValue>
+  /** Work Item type the form routed this request to; absent means the built-in type. */
+  workItemTypeId?: string
+}
+
 /** Request submission に対する append-only activity です。 */
 export type RequestSubmissionEvent = {
   /** Event ID です。 */

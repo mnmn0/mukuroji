@@ -39,6 +39,10 @@ export type RecordDecisionButtonProps = {
    * selected.
    */
   draftKey?: string
+  /** Button text; defaults to "Record as decision". */
+  label?: string
+  /** Called after the decision is stored, such as to reload a list it came from. */
+  onRecorded?: () => void
   /** Translator. */
   t: (key: MessageKey) => string
 }
@@ -60,6 +64,8 @@ export function RecordDecisionButton({
   className = 'workbench-button-secondary h-8 px-3 text-xs',
   disabled = false,
   draftKey,
+  label,
+  onRecorded,
   t,
 }: RecordDecisionButtonProps) {
   const [prefill, setPrefill] = useState<ProjectDecisionFormPrefill>()
@@ -114,7 +120,7 @@ export function RecordDecisionButton({
           openDialog()
         }}
       >
-        {t('projects.decisionLog.record.button')}
+        {label ?? t('projects.decisionLog.record.button')}
       </button>
       {recordedProjectName !== undefined ? (
         <span className="text-xs font-semibold text-fg-505967" role="status">
@@ -145,6 +151,7 @@ export function RecordDecisionButton({
             clearUnsentDraft()
             setPrefill(undefined)
             setRecordedProjectName(project.name)
+            onRecorded?.()
           }}
         />
       ) : null}

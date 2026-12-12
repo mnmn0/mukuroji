@@ -10,7 +10,7 @@ import {
   type AgentRunActivity,
   type AgentRunUsage,
   type AgentRunView,
-  type AgentSettings,
+  type TeamAgentSettingsResponse,
   type FactoryBoardItem,
   type FactoryBoardReportSummary,
   type TeamAgentRunBoardResponse,
@@ -56,6 +56,7 @@ import {
 } from '../shared/agent-run-access'
 import { authenticationDependencies, developerPlatformDependencies, workItemDependencies } from '../shared/app-dependencies'
 import {
+  canManageTeamAsManager,
   canAccessAssignedProject,
   canWorkspaceBusinessWrite,
   requireAssignedProjectPermission,
@@ -859,9 +860,13 @@ function briefBytes(brief: string | undefined): number {
  * @param teamId - Team ID.
  * @returns Current settings or the defaults.
  */
-export async function getWebAgentSettings(principal: WorkspacePrincipal, teamId: string): Promise<AgentSettings> {
+export async function getWebAgentSettings(principal: WorkspacePrincipal, teamId: string): Promise<TeamAgentSettingsResponse> {
   const permission = await requireTeamPermission(principal, teamId, 'viewer')
-  return withVisibleProjectBriefs(principal, permission, await workItemDependencies.agentRuns.getSettings(principal.directoryId, teamId))
+  const [settings, canManage] = await Promise.all([
+    workItemDependencies.agentRuns.getSettings(principal.directoryId, teamId),
+    canManageTeamAsManager(principal, permission.team),
+  ])
+  return { ...withVisibleProjectBriefs(principal, permission, settings), canManage }
 }
 
 /**
@@ -879,7 +884,7 @@ export async function updateWebAgentSettings(
   teamId: string,
   body: unknown,
   auditContext: MutationAuditContext,
-): Promise<AgentSettings> {
+): Promise<TeamAgentSettingsResponse> {
   requireWorkspaceBusinessWrite(principal)
   const permission = await requireTeamPermission(principal, teamId, 'manager')
   const requested = readUpdateAgentSettingsRequest(body)
@@ -946,7 +951,7 @@ export async function updateWebAgentSettings(
   const saved = await store.saveSettings(principal.directoryId, teamId, update, principal.userKey, now, mutationKey, auditPut ? [auditPut] : [])
   // The response shows the Workspace brief as the editor saw it, for a Team without a brief of its own.
   const defaults = await store.getWorkspaceAgentDefaults(principal.directoryId)
-  return withVisibleProjectBriefs(principal, permission, applyWorkspaceAgentDefaults(saved, defaults))
+  return { ...withVisibleProjectBriefs(principal, permission, applyWorkspaceAgentDefaults(saved, defaults)), canManage: true }
 }
 
 /**

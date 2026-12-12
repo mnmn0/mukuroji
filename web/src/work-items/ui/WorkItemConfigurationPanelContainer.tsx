@@ -25,8 +25,6 @@ export type WorkItemConfigurationPanelContainerProps = {
   accessToken: string
   /** Whether the current user may edit the Workspace default. */
   canManageWorkspaceConfiguration: boolean
-  /** Whether Team-scoped mutations may be attempted. */
-  canMutateTeamConfiguration: boolean
   /** Locale used by the configuration editor. */
   locale: Locale
   /** Teams available in the scope selector. */
@@ -44,7 +42,6 @@ export type WorkItemConfigurationPanelContainerProps = {
 export function WorkItemConfigurationPanelContainer({
   accessToken,
   canManageWorkspaceConfiguration,
-  canMutateTeamConfiguration,
   locale,
   teams,
   onSaved,
@@ -77,9 +74,10 @@ export function WorkItemConfigurationPanelContainer({
     mutate,
   } = useScopedWorkItemConfiguration(accessToken, selectedScope)
   const { settings: workPhases, error: workPhasesError, retry: retryWorkPhases } = useWorkspaceWorkPhases(accessToken)
+  // A Team scope is editable only when the server says the caller may save it.
   const readOnly = selectedScope.kind === 'workspace'
     ? !canManageWorkspaceConfiguration
-    : !canMutateTeamConfiguration
+    : resolvedConfiguration?.canManage !== true
 
   /**
    * Persists the selected scope while preserving inherited Team semantics.
