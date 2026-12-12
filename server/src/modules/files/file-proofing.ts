@@ -935,6 +935,8 @@ export interface FileProofingClient {
    * @param auditContext - Mutation audit and idempotency context.
    * @param subjectConditionChecks - Condition checks from the Document owner that keep the
    *   requester's Document edit permission and the pinned version unchanged until the save.
+   * @param verifyNewRequest - Checks that only a new request must pass, run after a retry with the
+   *   same idempotency key has been answered with the saved approval.
    * @returns The created approval request.
    */
   createDocumentVersionApproval(
@@ -943,6 +945,7 @@ export interface FileProofingClient {
     input: CreateDocumentVersionApprovalInput,
     auditContext?: MutationAuditContext,
     subjectConditionChecks?: NonNullable<TransactWriteCommandInput['TransactItems']>,
+    verifyNewRequest?: () => Promise<void>,
   ): Promise<ApprovalRequest>
   /**
    * Lists approval requests created for versions of one Document, newest first.
@@ -2357,6 +2360,8 @@ export class DynamoDbFileProofingClient implements FileProofingClient {
    * @param auditContext - Mutation audit and idempotency context.
    * @param subjectConditionChecks - Condition checks from the Document owner that keep the
    *   requester's Document edit permission and the pinned version unchanged until the save.
+   * @param verifyNewRequest - Checks that only a new request must pass, run after a retry with the
+   *   same idempotency key has been answered with the saved approval.
    * @returns The created approval request.
    */
   async createDocumentVersionApproval(
@@ -2365,6 +2370,7 @@ export class DynamoDbFileProofingClient implements FileProofingClient {
     input: CreateDocumentVersionApprovalInput,
     auditContext?: MutationAuditContext,
     subjectConditionChecks: NonNullable<TransactWriteCommandInput['TransactItems']> = [],
+    verifyNewRequest?: () => Promise<void>,
   ): Promise<ApprovalRequest> {
     requireApprovalWrite(actor)
     requireWorkItemScope(scope)
@@ -2387,6 +2393,7 @@ export class DynamoDbFileProofingClient implements FileProofingClient {
       }
     }
     const dueAt = normalizeFutureTimestamp(input.dueAt, 'Approval due date')
+    await verifyNewRequest?.()
     const now = auditContext?.occurredAt ?? new Date().toISOString()
     const item: StoredApprovalItem = {
       scopeKey,
