@@ -151,6 +151,21 @@ export async function loadAllProjectDeliverables(
 }
 
 /**
+ * Number of deliverables lists mounted so far, used to key each visit's pages apart.
+ */
+let deliverablesVisits = 0
+
+/**
+ * Returns a key part unique to one mount of the deliverables list.
+ *
+ * @returns The visit number.
+ */
+function nextDeliverablesVisit(): number {
+  deliverablesVisits += 1
+  return deliverablesVisits
+}
+
+/**
  * Reads a Project's deliverables page by page with the filters the list shows.
  *
  * @param accessToken - Files API access token.
@@ -166,12 +181,16 @@ export function useProjectDeliverables(
     kind: 'all',
     unresolvedOnly: false,
   })
+  // revalidateFirstPage is off, so pages cached by an earlier visit would stay as they were and
+  // hide attachments and approvals changed on the plan tab. Each mount reads under its own key.
+  const [visit] = useState(nextDeliverablesVisit)
   const query = useSWRInfinite(
     (pageIndex, previousPage: ProjectDeliverablePage | null) => {
       if (!accessToken || !scope) return null
       if (pageIndex > 0 && !previousPage?.nextCursor) return null
       return [
         'project-deliverables',
+        visit,
         accessToken,
         scope.teamId,
         scope.projectId,
@@ -181,7 +200,7 @@ export function useProjectDeliverables(
         pageIndex === 0 ? '' : previousPage?.nextCursor ?? '',
       ] as const
     },
-    ([, token, teamId, projectId, approval, kind, unresolvedOnly, cursor]) => getProjectDeliverables(
+    ([, , token, teamId, projectId, approval, kind, unresolvedOnly, cursor]) => getProjectDeliverables(
       teamId,
       projectId,
       token,

@@ -28,7 +28,6 @@ import {
   type FileArtifactScope,
   useFileArtifacts,
 } from '../../files/mutations/useFileArtifacts'
-import { useProjectDeliverables } from '../../files/queries/useProjectDeliverables'
 import {
   createTranslator,
   getInitialLocale,
@@ -45,26 +44,15 @@ import { applyWorkItemArchive } from '../../bulk-operations/mutations/workItemAr
 import { ArchivedWorkItemsPanelContainer } from '../../issues/ui/ArchivedWorkItemsPanelContainer'
 import { useArchivedWorkItemsRefresh } from '../../issues/queries/useArchivedWorkItems'
 import {
-  getProjectUsers,
   isActiveProjectAssignmentCandidate,
   type ProjectMember,
   type ProjectMemberRole,
-  type ProjectUser,
-  type UpdateProjectMemberInput,
-  removeProjectMember,
-  updateProjectMember,
 } from '../../projects/api'
 import { useProjectDirectory } from '../../projects/queries/useProjectDirectory'
 import {
   usePlanningProjectRoles,
   useProjectMembers,
-  useProjectUsers,
 } from '../../projects/queries/useProjectMembers'
-import {
-  createProjectCharterDraftStore,
-  createProjectCharterPersonCandidates,
-} from '../../projects/model/projectCharterView'
-import { ProjectCharterSection } from '../../projects/ui/ProjectCharterSection'
 import {
   TeamIssuesApiError,
   type TeamIssue,
@@ -109,8 +97,6 @@ import {
 } from '../../shared/routing/paths'
 import { useReportWorkspaceSidebarRouteState } from '../../shared/ui/sidebar'
 import {
-  createProjectUsersPageKey,
-  mergeProjectUsers,
   resolveCurrentUserProjectKey,
   resolveProjectTaskRouteContext,
 } from '../../tasks/model/taskRoute'
@@ -183,7 +169,6 @@ type ProjectWorkItemConfigurationLoadResult = {
 
 const emptyProjectMembers: ProjectMember[] = []
 const emptyProjectRoles: Readonly<Record<string, ProjectMemberRole>> = {}
-const emptyProjectUsers: ProjectUser[] = []
 const emptyTeamIssues: TeamIssue[] = []
 const emptyWorkspaceMembers: WorkspaceMember[] = []
 const emptyResolvedWorkItemConfigurations: Record<string, ResolvedWorkItemConfiguration> = {}
@@ -224,19 +209,6 @@ function useWorkItemFileScope(issueId?: string, teamId?: string) {
       ? { issueId, kind: 'work-item', teamId }
       : undefined,
   [issueId, teamId])
-}
-
-/**
- * Preserves the identity of a Project file scope until its route identifiers change.
- *
- * @param projectId - Project identifier resolved from the route.
- * @param teamId - Team that owns the Project file collection.
- * @returns A stable Project file scope, or undefined when no Team is selected.
- */
-function useProjectFileScope(projectId: string, teamId?: string) {
-  return useMemo<Extract<FileArtifactScope, { kind: 'project' }> | undefined>(() =>
-    teamId ? { kind: 'project', projectId, teamId } : undefined,
-  [projectId, teamId])
 }
 
 /** Identifies the Work Item that owns a retained collaboration draft. */
@@ -307,8 +279,6 @@ export function TaskPage() {
   const focusedSourceKind: CuratedContextSourceKind | undefined =
     readIssueSourceKind(searchParams.get('sourceKind'))
   const focusedActivityEventId = searchParams.get('activityEventId')?.trim() || undefined
-  // A link can open the permissions tab directly with `tab=permissions`.
-  const requestedTaskTab = searchParams.get('tab') === 'permissions' ? 'permissions' : undefined
   const requestedCollaborationTab = searchParams.get('collaborationTab')
   const collaborationTab = resolveIssueCollaborationTab({
     requestedTab: requestedCollaborationTab,
@@ -319,12 +289,6 @@ export function TaskPage() {
   const isCreateTaskRequested = searchParams.get('create') === '1'
   const [session] = useState(() => getAuthSession())
   const [locale] = useState<Locale>(() => getInitialLocale())
-  const [projectUserQuery, setProjectUserQuery] = useState('')
-  const [projectUsersExtraPage, setProjectUsersExtraPage] = useState<{
-    key: string
-    nextToken?: string
-    users: ProjectUser[]
-  }>()
   const t = useMemo(() => createTranslator(locale), [locale])
   const accessToken = session?.accessToken
   const {
@@ -423,7 +387,6 @@ export function TaskPage() {
     data: projectMembersData,
     error: projectMembersError,
     isLoading: isProjectMembersLoading,
-    mutate: mutateProjectMembers,
     key: projectMembersKey,
   } = useProjectMembers(
     accessToken,
@@ -468,42 +431,6 @@ export function TaskPage() {
         member.id === currentUserProjectKey && member.role === 'manager',
       )
     )
-  const isWorkspaceAdministrator = workspaceAccess?.currentMember.status === 'active' && (
-    workspaceAccess.currentMember.role === 'owner' ||
-    workspaceAccess.currentMember.role === 'admin'
-  )
-  const canEditProjectCharter = canMutateContent &&
-    (canManageProjectMembers || isWorkspaceAdministrator)
-  const projectCharterCandidates = useMemo(
-    () => createProjectCharterPersonCandidates(workspaceAccess?.members ?? emptyWorkspaceMembers),
-    [workspaceAccess?.members],
-  )
-  // Unsaved charter edits survive switching away from the settings tab and back.
-  const [projectCharterDraftStore] = useState(createProjectCharterDraftStore)
-  const {
-    data: projectUsersFirstPage,
-    error: projectUsersError,
-    isLoading: isProjectUsersLoading,
-    key: projectUsersKey,
-  } = useProjectUsers(
-    accessToken,
-    projectId,
-    projectUserQuery,
-    Boolean(user && !currentUserError && canManageProjectMembers),
-  )
-  const projectUsersPageKey = createProjectUsersPageKey(projectId, projectUserQuery)
-  const activeProjectUsersExtraPage = projectUsersExtraPage?.key === projectUsersPageKey
-    ? projectUsersExtraPage
-    : undefined
-  const projectUsers = useMemo(
-    () => mergeProjectUsers(
-      projectUsersFirstPage?.users ?? emptyProjectUsers,
-      activeProjectUsersExtraPage?.users ?? emptyProjectUsers,
-    ),
-    [activeProjectUsersExtraPage?.users, projectUsersFirstPage?.users],
-  )
-  const projectUsersNextToken =
-    activeProjectUsersExtraPage ? activeProjectUsersExtraPage.nextToken : projectUsersFirstPage?.nextToken
   const projectTeamIds = useMemo(
     () => teams
       .filter((team) => team.projects.some((project) => project.id === projectId))
@@ -533,9 +460,6 @@ export function TaskPage() {
     )
     return missing.length > 0 ? [...projectListIssues, ...missing] : projectListIssues
   }, [issueLinkCandidates, projectListIssues, projectScheduleWindow])
-  const projectUsersErrorMessage = projectUsersError
-    ? t('workspace.permissions.usersError')
-    : undefined
   const suppressIssueFallback = location.state === ambiguousIssueSelectionLocationState
   const {
     activeProject,
@@ -856,35 +780,18 @@ export function TaskPage() {
     'project-relation-candidates',
   )
   const artifactIssueId = selectedIssueDetailId
-  const artifactProjectTeamId = selectedWorkItemTeamId
   const issueFileScope = useWorkItemFileScope(artifactIssueId, selectedIssueDetailTeamId)
-  const projectFileScope = useProjectFileScope(projectId, artifactProjectTeamId)
-  // The deliverables list reads one Team's Project (ADR 0093). Its Team is the selected Team or
-  // the Project's only owner Team, never the Team of whichever Work Item is listed first, so the
-  // list and the CSV stay the same for the same Project and still load with no Work Items.
-  const projectDeliverablesScope = useProjectFileScope(projectId, listConfigurationTeamId)
-  const projectDeliverables = useProjectDeliverables(accessToken, projectDeliverablesScope)
-  /** Re-reads the deliverables list in the background; its failure never affects the caller. */
-  const refreshProjectDeliverables = () => {
-    void projectDeliverables.refresh().catch(() => undefined)
-  }
-  const refreshProjectDeliverablesList = projectDeliverables.refresh
   /**
-   * Re-reads the deliverables list and the selected Work Item after a file or approval change,
-   * so the completion Gate sees the new approval counts.
+   * Re-reads the selected Work Item after a file or approval change, so the completion Gate sees
+   * the new approval counts.
    */
   const refreshAfterIssueArtifactChange = useCallback(async () => {
-    await Promise.all([refreshProjectDeliverablesList(), mutateSelectedIssueDetail()])
-  }, [mutateSelectedIssueDetail, refreshProjectDeliverablesList])
+    await mutateSelectedIssueDetail()
+  }, [mutateSelectedIssueDetail])
   const issueArtifacts = useFileArtifacts({
     accessToken,
     onRefreshed: refreshAfterIssueArtifactChange,
     scope: hasUnavailableCommentOwner ? undefined : issueFileScope,
-  })
-  const projectFiles = useFileArtifacts({
-    accessToken,
-    onRefreshed: projectDeliverables.refresh,
-    scope: projectFileScope,
   })
   const collaborationOwnerMatchesLive = !liveCommentOwner || (
     liveCommentOwnerInProjectList &&
@@ -931,9 +838,6 @@ export function TaskPage() {
       ? t('tasks.create.assigneeLoadError')
       : message
   }, [projectMembersError, t])
-  const projectPermissionsErrorMessage = projectMembersError
-    ? t('workspace.permissions.error')
-    : undefined
   const currentPath = `${location.pathname}${location.search}${location.hash}`
   const currentUserErrorAction = resolveEnterpriseSessionErrorsAction(
     currentUserError,
@@ -945,14 +849,12 @@ export function TaskPage() {
       projectDirectoryError,
       taskError,
       projectMembersError,
-      projectUsersError,
       workItemConfigurationError,
       ...workItemConfigurationLoadResult.errors,
       relationCandidatesError,
       detailError,
       issueLinkCandidatesError,
       ...(issueArtifacts.sessionErrors ?? []),
-      ...(projectFiles.sessionErrors ?? []),
       ...(collaboration.sessionErrors ?? []),
       ...(projectCustomerImpactError ? [projectCustomerImpactError] : []),
       projectHierarchiesError,
@@ -1111,18 +1013,6 @@ export function TaskPage() {
     setSearchParams(nextSearchParams, { replace: true })
   }, [isCreateTaskRequested, searchParams, setSearchParams])
 
-  // A requested tab is consumed once the screen has switched to it, so a later link asking for
-  // the same tab switches again after the user has moved to another tab. It waits for the current
-  // user: the screen is keyed by the user's scope, and a screen mounted again after the user loads
-  // must still receive the requested tab.
-  const isTaskScopeSettled = user !== undefined || currentUserError !== undefined
-  useEffect(() => {
-    if (requestedTaskTab === undefined || !isTaskScopeSettled) return
-    const nextSearchParams = new URLSearchParams(searchParams)
-    nextSearchParams.delete('tab')
-    setSearchParams(nextSearchParams, { replace: true })
-  }, [isTaskScopeSettled, requestedTaskTab, searchParams, setSearchParams])
-
   useEffect(() => {
     if (!hasAmbiguousIssueSelection) {
       return
@@ -1206,15 +1096,10 @@ export function TaskPage() {
     const shouldBlockCreate = createTaskDirtyRef.current &&
       createTaskDirtyScopeRef.current === taskScopeKey && changesCreateScope
     const retainedCommentOwner = commentDraftOwnerRef.current
-    // A link that opens the permissions tab with `tab=permissions`
-    // hides the detail pane like selecting that tab does, so it needs the same confirmation.
-    const opensPermissionsTab = nextSearchParams.get('tab') === 'permissions' &&
-      new URLSearchParams(currentLocation.search).get('tab') !== 'permissions'
     const shouldBlockComment = commentDraftDirtyRef.current &&
       retainedCommentOwner?.taskScopeKey === taskScopeKey &&
       (
         pathChanged ||
-        opensPermissionsTab ||
         JSON.stringify([retainedCommentOwner.teamId, retainedCommentOwner.issueId]) !== nextOwnerKey
       )
     blockedDirtyOwnersRef.current = {
@@ -1503,58 +1388,6 @@ export function TaskPage() {
     return { navigationPath, task: issue }
   }
 
-  const handleUpdateProjectMember = async (
-    currentProjectId: string,
-    memberKey: string,
-    input: UpdateProjectMemberInput,
-  ) => {
-    if (!accessToken) {
-      return
-    }
-
-    await guardEnterpriseSession(mutationRequestRunner.run(
-      `member:update:${currentProjectId}:${memberKey}`,
-      JSON.stringify(input),
-      (context) => updateProjectMember(accessToken, currentProjectId, memberKey, input, context),
-    ))
-    await mutateProjectMembers()
-  }
-
-  const handleRemoveProjectMember = async (currentProjectId: string, memberKey: string) => {
-    if (!accessToken) {
-      return
-    }
-
-    await guardEnterpriseSession(mutationRequestRunner.run(
-      `member:remove:${currentProjectId}:${memberKey}`,
-      memberKey,
-      (context) => removeProjectMember(accessToken, currentProjectId, memberKey, context),
-    ))
-    await mutateProjectMembers()
-  }
-
-  const handleLoadMoreProjectUsers = async () => {
-    if (!accessToken || !projectUsersNextToken || !canManageProjectMembers) {
-      return
-    }
-
-    const currentPageKey = createProjectUsersPageKey(projectId, projectUserQuery)
-    const currentExtraUsers = projectUsersExtraPage?.key === currentPageKey
-      ? projectUsersExtraPage.users
-      : emptyProjectUsers
-    const response = await guardEnterpriseSession(getProjectUsers(accessToken, projectId, {
-      limit: 20,
-      nextToken: projectUsersNextToken,
-      query: projectUserQuery,
-    }))
-
-    setProjectUsersExtraPage({
-      key: currentPageKey,
-      nextToken: response.nextToken,
-      users: mergeProjectUsers(currentExtraUsers, response.users),
-    })
-  }
-
   const handleSelectedIssueChange = (task: CanonicalWorkItem) => {
     const nextTeamId = task.teamId ?? activeTeam?.id
 
@@ -1687,10 +1520,6 @@ export function TaskPage() {
       )
       // Revalidate after the optimistic replacement so a Project reassignment
       // removes the item from this Project's list instead of leaving stale data.
-      if (input.assignedProjectId !== undefined) {
-        // The moved Work Item's attachments leave or join this Project's deliverables.
-        refreshProjectDeliverables()
-      }
       await mutateProjectTasks()
       await mutateSelectedIssueDetail()
       return updatedTask
@@ -1753,9 +1582,6 @@ export function TaskPage() {
   }
 
   const revalidateAfterBulkOperation = async () => {
-    // A bulk move, archive, or restore changes which Work Items' attachments the deliverables
-    // list shows. It reloads in the background so its failure delays or fails nothing here.
-    refreshProjectDeliverables()
     await Promise.all([
       mutateProjectTasks(),
       mutateSelectedIssueDetail(),
@@ -2148,7 +1974,6 @@ export function TaskPage() {
       aiSummaryAssistanceEnabled={aiSummaryAssistanceEnabled}
       renderAiAssistance={taskDetailAiAssistanceRenderer}
       workspaceId={workspaceId}
-      initialTab={requestedTaskTab}
       configurationErrorMessage={configurationErrorMessage}
       accessToken={accessToken}
       workspaceCalendarPolicy={workspaceCalendarPolicy}
@@ -2196,30 +2021,6 @@ export function TaskPage() {
       assigneeErrorMessage={projectMembersErrorMessage}
       assigneeOptions={activeProjectMembers}
       canAccessTriage={canAccessTriage}
-      canManageProjectMembers={canManageProjectMembers}
-      projectCharterPanel={(
-        <>
-          <ProjectCharterSection
-            accessToken={accessToken}
-            canDecideProposal={canMutateContent && isWorkspaceAdministrator}
-            canEdit={canEditProjectCharter}
-            canMutate={canMutateContent}
-            draftStore={projectCharterDraftStore}
-            enabled={Boolean(user && !currentUserError)}
-            members={projectCharterCandidates}
-            projectId={projectId}
-            t={t}
-            teamId={interactionTeamId}
-            onSessionError={(error, requestAccessToken) => {
-              // A late failure of a request sent with a token that was replaced since, such as one
-              // from before signing in again, must not clear the current session.
-              if (isSameAuthSessionToken(getAuthSession()?.accessToken, requestAccessToken)) {
-                redirectEnterpriseSessionError(error)
-              }
-            }}
-          />
-        </>
-      )}
       canManageScheduleDependencyEndpoint={canManageScheduleDependencyEndpoint}
       collaboration={collaboration}
       collaborationRoute={
@@ -2244,13 +2045,8 @@ export function TaskPage() {
       initialSelectedTaskId={resolvedSelectedIssue?.id}
       selectedIssueId={selectedIssueId}
       isAssigneeOptionsLoading={Boolean(projectMembersKey && isProjectMembersLoading)}
-      isProjectUsersLoading={Boolean(projectUsersKey && isProjectUsersLoading)}
       isSelectedIssueDetailLoading={Boolean(issueDetailKey && isSelectedIssueDetailLoading)}
-      isSystemAdmin={user?.isSystemAdmin}
-      onLoadMoreProjectUsers={canManageProjectMembers ? handleLoadMoreProjectUsers : undefined}
-      onProjectUserQueryChange={canManageProjectMembers ? setProjectUserQuery : undefined}
       onProjectQuickAccessToggle={handleProjectQuickAccessToggle}
-      onRemoveProjectMember={canManageProjectMembers ? handleRemoveProjectMember : undefined}
       onDeleteRelation={canMutateProjectTasks ? handleDeleteRelation : undefined}
       onSelectedIssueChange={handleSelectedIssueChange}
       onUpdateIssue={canMutateProjectTasks ? handleUpdateIssue : undefined}
@@ -2282,22 +2078,13 @@ export function TaskPage() {
         : undefined}
       planningErrorMessage={planningErrorMessage}
       planningSnapshot={planningSnapshot}
-      onUpdateProjectMember={canManageProjectMembers ? handleUpdateProjectMember : undefined}
       onArchiveTask={canMutateProjectTasks && workspaceId ? handleArchiveTask : undefined}
       onBulkApply={canMutateProjectTasks && workspaceId ? handleBulkApply : undefined}
       onBulkPreview={canMutateProjectTasks && workspaceId ? handleBulkPreview : undefined}
       onBulkRetry={canMutateProjectTasks && workspaceId ? handleBulkRetry : undefined}
       onBulkUndo={canMutateProjectTasks && workspaceId ? handleBulkUndo : undefined}
       projectId={projectId}
-      projectDeliverables={projectDeliverables}
-      projectFiles={projectFiles}
-      projectMembers={projectMembers}
-      projectMembersErrorMessage={projectPermissionsErrorMessage}
       projectName={projectName}
-      projectUserQuery={projectUserQuery}
-      projectUsers={projectUsers}
-      projectUsersErrorMessage={projectUsersErrorMessage}
-      projectUsersNextToken={projectUsersNextToken}
       relationCandidates={relationCandidates}
       relationCandidatesErrorMessage={relationCandidatesErrorMessage}
       selectedIssueDetail={selectedIssueDetail}
