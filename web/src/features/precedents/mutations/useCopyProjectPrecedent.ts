@@ -35,7 +35,9 @@ export type CopyProjectPrecedentController = {
 /**
  * Creates a Project with the same steps as a past one, reloads the Project directory, and opens
  * the new Project. One submission keeps its idempotency key across retries, so a retry after a
- * lost response finishes the same Project instead of creating a second one.
+ * lost response finishes the same Project instead of creating a second one. Mount it once per
+ * past Project, for example in a screen keyed by Team and Project: a copy whose screen unmounted
+ * finishes without opening the new Project or showing its result.
  *
  * @param options - Session, scope, and callbacks.
  * @returns The controller.
@@ -53,30 +55,19 @@ export function useCopyProjectPrecedent({
   const [refusal, setRefusal] = useState<PrecedentCopyRefusal>()
   const [pending, setPending] = useState<{ request: string, context: MutationRequestContext }>()
   // A copy keeps running after the screen is left; it then only finishes its writes and reload.
-  // The route reuses this screen for another past Project, so leaving it also means the scope
-  // changed: each scope gets a new generation, and unmounting ends the current one.
-  const scopeKey = `${teamId ?? ''}/${projectId ?? ''}`
-  const generation = useRef(0)
+  // The page gives each past Project its own screen, so leaving this one also covers moving to
+  // another past Project.
+  const mounted = useRef(false)
   useEffect(() => {
-    generation.current += 1
+    mounted.current = true
     return () => {
-      generation.current += 1
+      mounted.current = false
     }
-  }, [scopeKey])
-  // An unfinished submission and its result belong to the past Project they were sent for.
-  const [stateScopeKey, setStateScopeKey] = useState(scopeKey)
-  if (stateScopeKey !== scopeKey) {
-    setStateScopeKey(scopeKey)
-    setPending(undefined)
-    setIsCopying(false)
-    setHasError(false)
-    setRefusal(undefined)
-  }
+  }, [])
 
   /** Sends the request, reusing the key of an unfinished identical submission. */
   const copy = async (request: CreateProjectFromPrecedentRequest) => {
     if (!accessToken || !teamId || !projectId) return
-    const submittedGeneration = generation.current
     const key = JSON.stringify(request)
     const context = pending?.request === key ? pending.context : createMutationRequestContext()
     setPending({ request: key, context })
@@ -84,7 +75,7 @@ export function useCopyProjectPrecedent({
     setHasError(false)
     setRefusal(undefined)
     /** Tells whether the member is still on this screen for the past Project the copy was sent for. */
-    const isCurrent = () => generation.current === submittedGeneration
+    const isCurrent = () => mounted.current
     try {
       const created = await createProjectFromPrecedent(accessToken, teamId, projectId, request, context)
       await onProjectCreated()

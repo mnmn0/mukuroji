@@ -17,12 +17,38 @@ import { useWorkspaceRouteContext } from '../../workspace/ui/WorkspaceRouteProvi
  * @returns The procedure screen inside the shared Workspace shell.
  */
 export function ProjectPrecedentPage() {
-  const workspace = useWorkspaceRouteContext()
-  const t = useMemo(() => createTranslator(workspace.locale), [workspace.locale])
   const { projectId } = useParams()
   const [searchParams] = useSearchParams()
-  const location = useLocation()
   const teamId = searchParams.get('teamId')?.trim() || undefined
+  // The route reuses this page for another past Project; a new screen per Project leaves a copy
+  // sent from the previous one without a screen to open it from or to show its result on.
+  return (
+    <ProjectPrecedentScreen
+      key={`${teamId ?? ''}/${projectId ?? ''}`}
+      {...(teamId ? { teamId } : {})}
+      {...(projectId ? { projectId } : {})}
+    />
+  )
+}
+
+/** Props of {@link ProjectPrecedentScreen}. */
+type ProjectPrecedentScreenProps = {
+  /** Team that owns the past Project, from the query string. */
+  teamId?: string
+  /** The past Project, from the path. */
+  projectId?: string
+}
+
+/**
+ * Renders the procedure and the copy form of one past Project.
+ *
+ * @param props - The past Project.
+ * @returns The procedure screen inside the shared Workspace shell.
+ */
+function ProjectPrecedentScreen({ projectId, teamId }: ProjectPrecedentScreenProps) {
+  const workspace = useWorkspaceRouteContext()
+  const t = useMemo(() => createTranslator(workspace.locale), [workspace.locale])
+  const location = useLocation()
   const read = useProjectPrecedent(
     workspace.canLoadWorkspaceData ? workspace.accessToken : undefined,
     teamId,
