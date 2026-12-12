@@ -7292,13 +7292,13 @@ test.describe('authenticated task page', () => {
     // A three-day bar on the month scale is widened to stay visible, but its resize handle stays
     // at the real end date instead of the widened edge.
     await display.getByLabel('表示倍率').selectOption('month')
-    const barBox = await page.getByTestId('task-gantt-bar-wireframe').boundingBox()
-    const handleBox = await page.getByTestId('task-gantt-resize-wireframe').boundingBox()
-    expect(barBox).not.toBeNull()
-    expect(handleBox).not.toBeNull()
-    if (barBox && handleBox) {
-      expect(handleBox.x + handleBox.width / 2).toBeLessThan(barBox.x + barBox.width / 2)
-    }
+    // Measured until the month scale has laid out, since the bar and handle move separately.
+    await expect.poll(async () => {
+      const barBox = await page.getByTestId('task-gantt-bar-wireframe').boundingBox()
+      const handleBox = await page.getByTestId('task-gantt-resize-wireframe').boundingBox()
+      if (!barBox || !handleBox) return Number.POSITIVE_INFINITY
+      return (handleBox.x + handleBox.width / 2) - (barBox.x + barBox.width / 2)
+    }).toBeLessThan(0)
 
     await page.evaluate(() => {
       window.print = () => {
@@ -8186,6 +8186,115 @@ test.describe('authenticated task page', () => {
     await page.getByRole('link', { name: '前例を探すに戻る' }).click()
     await expect(page).toHaveURL(/\/precedents\?q=%E8%AB%8B%E6%B1%82%E7%94%BB%E9%9D%A2$/)
     await expect(page.getByRole('textbox', { name: '探したいこと' })).toHaveValue('請求画面')
+  })
+
+  test('過去のプロジェクトの手順から、選んだ手順と教訓で提案中の Project を作って開く', async ({ page }) => {
+    await page.route('**/teams/core-team/projects/billing-redesign/precedent', (route) => route.fulfill({ json: projectPrecedentFixture }))
+    const copies: unknown[] = []
+    await page.route('**/teams/core-team/projects/billing-redesign/precedent/copies', async (route) => {
+      copies.push(route.request().postDataJSON())
+      expect(route.request().headers()['idempotency-key']).toBeTruthy()
+      await route.fulfill({
+        status: 201,
+        json: { teamId: 'core-team', projectId: 'refero', name: '請求画面の移行 2', href: '/projects/refero/overview?teamId=core-team', workItemCount: 4 },
+      })
+    })
+    await page.goto('/projects/billing-redesign/precedent?teamId=core-team')
+    // The Project directory is read again after the copy, so the new Project opens right away.
+    const requests: string[] = []
+    page.on('request', (request) => {
+      const { pathname } = new URL(request.url())
+      if (pathname.endsWith('/precedent/copies')) requests.push('copy')
+      else if (pathname.endsWith('/teams/projects')) requests.push('directory')
+    })
+
+    const form = page.getByRole('region', { name: '同じ手順で新規作成' })
+    await expect(form.getByRole('textbox', { name: /説明/ })).toHaveValue(/前例「請求画面のデザイン移行」の教訓\n- 変える: 画面を移す前にデザイントークンを固める/)
+    await form.getByRole('checkbox', { name: /画面の棚卸し/ }).uncheck()
+    await form.getByRole('textbox', { name: '新しい Project の名前' }).fill('請求画面の移行 2')
+    await form.getByLabel('開始日').fill('2027-01-04')
+    await form.getByRole('button', { name: '提案中の Project を作る' }).click()
+
+    await expect(page).toHaveURL('/projects/refero/overview?teamId=core-team')
+    expect(requests.slice(requests.indexOf('copy'))).toContain('directory')
+    expect(copies).toEqual([{
+      name: '請求画面の移行 2',
+      startDate: '2027-01-04',
+      stepWorkItemIds: ['wi-200'],
+      description: '前例「請求画面のデザイン移行」の教訓\n- 変える: 画面を移す前にデザイントークンを固める\n- 続ける: 毎週金曜に小さく出す',
+    }])
+  })
+
+  test('前例からの作成中に別の過去のプロジェクトへ戻ったら、作成が終わっても移動しない', async ({ page }) => {
+    await page.route('**/teams/core-team/projects/*/precedent', (route) => route.fulfill({ json: projectPrecedentFixture }))
+    let releaseCopy: () => void = () => {}
+    const copyHeld = new Promise<void>((resolve) => {
+      releaseCopy = resolve
+    })
+    await page.route('**/teams/core-team/projects/billing-redesign/precedent/copies', async (route) => {
+      await copyHeld
+      await route.fulfill({
+        status: 201,
+        json: { teamId: 'core-team', projectId: 'refero', name: '請求画面の移行 2', href: '/projects/refero/overview?teamId=core-team', workItemCount: 4 },
+      })
+    })
+    await page.goto('/projects/refero/overview?teamId=core-team')
+    await expect(page.getByRole('heading', { level: 1 })).toBeVisible()
+    // Move inside the app, so going back keeps the same document and the same screen.
+    /** Opens a path inside the app without loading the page again. */
+    const openInApp = (path: string) => page.evaluate((target) => {
+      window.history.pushState(null, '', target)
+      window.dispatchEvent(new PopStateEvent('popstate'))
+    }, path)
+    await openInApp('/projects/refero/precedent?teamId=core-team')
+    await expect(page.getByRole('heading', { level: 2, name: '請求画面のデザイン移行' })).toBeVisible()
+    await openInApp('/projects/billing-redesign/precedent?teamId=core-team')
+    await expect(page).toHaveURL('/projects/billing-redesign/precedent?teamId=core-team')
+    const form = page.getByRole('region', { name: '同じ手順で新規作成' })
+    await form.getByRole('textbox', { name: '新しい Project の名前' }).fill('請求画面の移行 2')
+    await form.getByLabel('開始日').fill('2027-01-04')
+    await form.getByRole('button', { name: '提案中の Project を作る' }).click()
+
+    // The same screen now shows another past Project, so the finished copy does not open.
+    await page.goBack()
+    await expect(page).toHaveURL('/projects/refero/precedent?teamId=core-team')
+    // The directory is still read again after the copy, which is when it would have opened. The
+    // overview page was loaded first, so opening it would not wait for its code: two frames after
+    // the reload are enough for it to have happened.
+    const directoryReloaded = page.waitForResponse((response) => new URL(response.url()).pathname.endsWith('/teams/projects'))
+    releaseCopy()
+    await directoryReloaded
+    await page.evaluate(() => new Promise<void>((resolve) => {
+      requestAnimationFrame(() => requestAnimationFrame(() => resolve()))
+    }))
+    await expect(page).toHaveURL('/projects/refero/precedent?teamId=core-team')
+  })
+
+  test('前例からの作成が失敗したら同じキーで再開し、作り直しが要る衝突のあとだけ新しいキーにする', async ({ page }) => {
+    await page.route('**/teams/core-team/projects/billing-redesign/precedent', (route) => route.fulfill({ json: projectPrecedentFixture }))
+    const keys: string[] = []
+    const failures = ['ProjectCharterRevisionConflict', 'PrecedentCopyConflict']
+    await page.route('**/teams/core-team/projects/billing-redesign/precedent/copies', async (route) => {
+      keys.push(route.request().headers()['idempotency-key'] ?? '')
+      const code = failures.shift()
+      await route.fulfill(code
+        ? { status: 409, json: { code, message: 'Conflict.' } }
+        : { status: 201, json: { teamId: 'core-team', projectId: 'refero', name: '請求画面の移行 2', href: '/projects/refero/overview?teamId=core-team', workItemCount: 4 } })
+    })
+    await page.goto('/projects/billing-redesign/precedent?teamId=core-team')
+    const form = page.getByRole('region', { name: '同じ手順で新規作成' })
+    await form.getByRole('textbox', { name: '新しい Project の名前' }).fill('請求画面の移行 2')
+    await form.getByLabel('開始日').fill('2027-01-04')
+    const submit = form.getByRole('button', { name: '提案中の Project を作る' })
+    for (const sent of [1, 2]) {
+      await submit.click()
+      await expect.poll(() => keys.length).toBe(sent)
+      await expect(submit).toBeEnabled()
+    }
+    await submit.click()
+    await expect(page).toHaveURL('/projects/refero/overview?teamId=core-team')
+    expect(keys[1]).toBe(keys[0])
+    expect(keys[2]).not.toBe(keys[1])
   })
 
   test('タスク画面で検索、ステータス絞り込み、行選択が動作する', async ({ page }) => {

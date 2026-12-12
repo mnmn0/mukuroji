@@ -24,6 +24,12 @@ export type ProjectPrecedentTarget = {
   projectId: string
 }
 
+/** How a procedure is read. */
+export type ReadProjectPrecedentOptions = {
+  /** Whether Work Items and records are trimmed to fit the API response; true when left out. */
+  fitResponse?: boolean
+}
+
 /**
  * Rebuilds a past Project's procedure from the records the caller can see (#865, ADR 0136).
  *
@@ -35,11 +41,14 @@ export type ProjectPrecedentTarget = {
  *
  * @param reader - Reads bound to the caller and the Project.
  * @param target - Team and Project.
+ * @param options - `fitResponse: false` keeps every placed Work Item and record instead of
+ *   trimming them to the response size, for a caller that does not send the procedure as a body.
  * @returns The procedure.
  */
 export async function readProjectPrecedent(
   reader: ProjectPrecedentReader,
   target: ProjectPrecedentTarget,
+  options: ReadProjectPrecedentOptions = {},
 ): Promise<ProjectPrecedentResponse> {
   const project = await reader.requireProject()
   const [charter, retrospective, decisions, stumbles, updates, workItems, members] = await Promise.all([
@@ -99,6 +108,7 @@ export async function readProjectPrecedent(
   // first, then the other records, until the procedure fits.
   let workItemLimit = readableWorkItems.length
   let recordLimit = Math.max(keptDecisions.length, stumbles.length, updates.value.length)
+  if (options.fitResponse === false) return build(workItemLimit, recordLimit)
   for (;;) {
     const response = build(workItemLimit, recordLimit)
     if (serializedProcedureBytes(response) <= PROCEDURE_RESPONSE_BYTE_BUDGET) return response

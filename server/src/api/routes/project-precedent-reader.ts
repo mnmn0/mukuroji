@@ -220,6 +220,8 @@ async function readProjectWorkItems(
       ...(issue.assigneeName ? { assigneeName: issue.assigneeName } : {}),
       contributorKeys: (issue.contributorAssignments ?? []).flatMap((assignment) =>
         assignment.memberUserId ? [assignment.memberUserId] : []),
+      hasAcceptanceCriteria: (issue.acceptanceCriteria?.length ?? 0) > 0,
+      calendarPolicy: issue.schedule.calendarPolicy,
     }]
   })
   return { value: workItems, incomplete }

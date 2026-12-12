@@ -216,15 +216,18 @@ export async function preflightProjectTemplateWorkItems(
  * @param teamId - Team that owns the Project.
  * @param projectId - Project created by the application.
  * @param workItems - Expanded template Work Items in parent-before-child order.
+ * @param placementConditionChecks - Further checks every parent link and rank commits with, so a
+ *   caller can stop placements once its own record says the work already finished.
  * @returns IDs of the created Work Items in expansion order.
  */
 export async function createProjectTemplateWorkItems(
   c: Context,
   principal: WorkspacePrincipal,
-  application: AutomationTemplateApplication,
+  application: Pick<AutomationTemplateApplication, 'id'>,
   teamId: string,
   projectId: string,
   workItems: readonly ExpandedProjectTemplateWorkItem[],
+  placementConditionChecks: NonNullable<CreateTeamIssueRequestBody['authorizationConditionChecks']> = [],
 ): Promise<string[]> {
   const directoryId = principal.directoryId
   const team = await readTemplateTargetTeam(directoryId, teamId)
@@ -232,6 +235,9 @@ export async function createProjectTemplateWorkItems(
     directoryId,
     teamId,
   )
+  // Every write carries the applier's authorization as it is now, so suspending them or revoking
+  // a grant midway stops the remaining Work Items and placements.
+  const authorizationConditionChecks = await createProjectTemplateWorkItemAuthorizationConditionChecks(principal)
   const createdIds: string[] = []
   for (const workItem of workItems) {
     const idempotencyResourceId = `${application.id}_wbs_${workItem.index}`
@@ -270,7 +276,14 @@ export async function createProjectTemplateWorkItems(
     const response = await workItemDependencies.teamIssues.createTeamIssue(
       directoryId,
       teamId,
-      { ...configuredBody, ...projectFence },
+      {
+        ...configuredBody,
+        ...projectFence,
+        authorizationConditionChecks: [
+          ...(configuredBody.authorizationConditionChecks ?? []),
+          ...authorizationConditionChecks,
+        ],
+      },
       principal.userKey,
       createApiMutationContext(
         c,
@@ -317,6 +330,7 @@ export async function createProjectTemplateWorkItems(
       hierarchyRank,
       graphRevision,
       configuration,
+      [...authorizationConditionChecks, ...placementConditionChecks],
     )
   }
   return createdIds
@@ -411,18 +425,20 @@ async function createTemplateWorkItemRanks(
  * @param hierarchyRank - Sibling rank to store, or undefined to keep creation order.
  * @param graphRevision - Team relation graph revision observed by this application.
  * @param configuration - Team configuration that the child type is checked against.
+ * @param authorizationConditionChecks - Applier's authorization, checked again in the transaction.
  * @returns The graph revision after the change.
  */
 async function placeTemplateWorkItem(
   c: Context,
   principal: WorkspacePrincipal,
-  application: AutomationTemplateApplication,
+  application: Pick<AutomationTemplateApplication, 'id'>,
   teamId: string,
   childId: string,
   parentId: string | undefined,
   hierarchyRank: string | undefined,
   graphRevision: number,
   configuration: Awaited<ReturnType<typeof workItemDependencies.workItemConfigurations.getTeamConfiguration>>,
+  authorizationConditionChecks: NonNullable<CreateTeamIssueRequestBody['authorizationConditionChecks']>,
 ): Promise<number> {
   const directoryId = principal.directoryId
   const [child, parent] = await Promise.all([
@@ -474,6 +490,7 @@ async function placeTemplateWorkItem(
         `${childId}_place_${graphRevision}_${child.revision}`),
         actorMemberKey: principal.userKey,
       },
+      authorizationConditionChecks,
     )
     return response.graphRevision
   } catch (error) {
@@ -935,15 +952,53 @@ export async function createProjectTemplatePlanningEntities(
  *
  * @param principal - Workspace administrator applying the template.
  * @returns Workspace member and Enterprise control checks for each write.
- * @throws PlanningError `PlanningAuthorizationChanged` when the applier's role changed since the
- *   request was authorized; a retry authorizes it again.
+ * @throws PlanningError `PlanningAuthorizationChanged` when the applier's role changed or they
+ *   were suspended since the request was authorized; a retry authorizes it again.
  */
 async function createProjectTemplateAuthorizationConditionChecks(principal: WorkspacePrincipal) {
-  const currentMember = await requirePlanningActiveOwner(principal, principal.userKey)
+  const currentMember = await readProjectTemplateActiveApplier(principal)
   if (currentMember.role !== principal.workspaceMember.role) {
     throw new PlanningError(409, 'PlanningAuthorizationChanged', 'Planning authorization changed. Reload and try again.')
   }
   return createPlanningCallerAuthorizationConditionChecks(principal, [currentMember], false)
+}
+
+/**
+ * Reads the template applier as an active Workspace member.
+ *
+ * An applier suspended after the request was authorized is an authorization change, not a
+ * permanent failure: the application stays resumable, and a retry is authorized again.
+ *
+ * @param principal - Workspace member applying the template or copying a precedent.
+ * @returns The applier's current active membership.
+ * @throws PlanningError `PlanningAuthorizationChanged` when the applier is no longer active.
+ */
+async function readProjectTemplateActiveApplier(principal: WorkspacePrincipal) {
+  try {
+    return await requirePlanningActiveOwner(principal, principal.userKey)
+  } catch (error) {
+    if (error instanceof PlanningError && error.code === 'PlanningOwnerInactive') {
+      throw new PlanningError(409, 'PlanningAuthorizationChanged', 'Planning authorization changed. Reload and try again.')
+    }
+    throw error
+  }
+}
+
+/**
+ * Builds the checks that guard a template's Work Item writes with the applier's authorization as
+ * it is now.
+ *
+ * @param principal - Workspace member applying the template or copying a precedent.
+ * @returns Workspace member and Enterprise control checks for each write.
+ * @throws AutomationError `AutomationTemplatePlanningConflict` when the applier's role changed
+ *   since the request was authorized, so a retry authorizes it again.
+ */
+async function createProjectTemplateWorkItemAuthorizationConditionChecks(principal: WorkspacePrincipal) {
+  try {
+    return await createProjectTemplateAuthorizationConditionChecks(principal)
+  } catch (error) {
+    throw toProjectTemplatePlanningError(error)
+  }
 }
 
 /**

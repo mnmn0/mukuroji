@@ -1,4 +1,4 @@
-import type { ProjectCharterState, ProjectRetrospective } from '@mukuroji/contracts'
+import type { ProjectCharterState, ProjectRetrospective, WorkItemScheduleCalendarPolicy } from '@mukuroji/contracts'
 import type {
   ProcedureDecisionSource,
   ProcedureLinkSource,
@@ -26,6 +26,8 @@ export type PrecedentDecisionEntry = ProcedureDecisionSource & {
 export type PrecedentProcedureWorkItem = ProcedureWorkItemSource & {
   /** When the Work Item was created, as an ISO timestamp. */
   createdAt: string
+  /** Calendar the Work Item's schedule counted working days with. */
+  calendarPolicy?: WorkItemScheduleCalendarPolicy
 }
 
 /** A part of the Project's records, and whether some of it was left out. */

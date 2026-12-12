@@ -240,7 +240,7 @@ function isProjectCharter(value: unknown): value is ProjectCharter {
     const field: unknown = Reflect.get(value, key)
     return Array.isArray(field) && field.every((item) => typeof item === 'string')
   }
-  return ['code', 'description', 'purpose', 'plannedStartDate', 'plannedEndDate'].every(isOptionalText) &&
+  return ['code', 'description', 'purpose', 'plannedStartDate', 'plannedEndDate', 'precedentProjectId'].every(isOptionalText) &&
     isOptionalPerson('owner') &&
     isOptionalPerson('sponsor') &&
     isTextList('tags') &&

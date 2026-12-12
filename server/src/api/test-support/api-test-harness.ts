@@ -2716,7 +2716,12 @@ function configureFakeProjectClients(
             nameJa: 'コアチーム',
             nameEn: 'Core Team',
             projects: [
-              { id: 'refero', nameJa: 'Refero', nameEn: 'Refero', tone: 'blue' },
+              ...(options.teamProjects ?? [{ id: 'refero', name: 'Refero', tone: 'blue' }]).map((project) => ({
+                id: project.id,
+                nameJa: project.name,
+                nameEn: project.name,
+                tone: project.tone,
+              })),
               {
                 id: 'old-project',
                 nameJa: '旧プロジェクト',
@@ -3231,6 +3236,16 @@ function configureFakeProjectClients(
       },
     },
     teamIssues: {
+      /**
+       * Reads a fake Team's Work Items for its hierarchy, in creation order.
+       *
+       * @param _directoryId - Workspace ID.
+       * @param teamId - Team whose Work Items are read.
+       * @returns Every fake Work Item of the Team, ranked in creation order.
+       */
+      async getTeamHierarchyEntries(_directoryId, teamId) {
+        return createFakeTeamIssues(teamId).map((issue, index) => ({ issue, hierarchyRank: `m${String(index).padStart(4, '0')}` }))
+      },
       /**
        * Derives member index references from every fake Team partition, like the stored index.
        *
