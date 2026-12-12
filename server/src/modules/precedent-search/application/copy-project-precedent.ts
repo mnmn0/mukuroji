@@ -15,7 +15,10 @@ export const PRECEDENT_COPY_MAX_WORK_ITEMS = 200
 
 /** Why a precedent copy was refused. */
 export type PrecedentCopyErrorCode =
-  /** The request names steps the past Project does not have, or too many Work Items. */
+  /**
+   * The request names steps the past Project does not have, or too many Work Items, or the past
+   * Project is not closed.
+   */
   | 'InvalidPrecedentCopy'
   /**
    * The Idempotency-Key was already used for a copy with other input, or the past Project or its
@@ -73,20 +76,21 @@ export type PrecedentCopyCharter = {
 }
 
 /**
- * Builds the charter update that finishes a copy. A new Project's charter stays at revision 0
- * until the copy finishes, so a later revision means someone saved it while the copy was
- * unfinished: that charter is kept exactly as saved, even a field they cleared, and the update
- * only adds the precedent link. An untouched charter takes the copy's fields.
+ * Builds the charter update that finishes a copy. A new Project has no saved charter until the
+ * copy finishes, so a saved one means someone saved it while the copy was unfinished: that
+ * charter is kept exactly as saved, even a field they cleared, and the update only adds the
+ * precedent link. A charter nobody saved takes the copy's fields, even when the Project's
+ * lifecycle moved meanwhile, since that shares the revision but saves no charter.
  *
- * @param stored - Charter stored now and its revision.
+ * @param stored - Charter stored now, and whether anyone saved it.
  * @param copy - Fields the copy sets.
  * @returns The charter of the update.
  */
 export function mergePrecedentCopyCharter(
-  stored: { charter: ProjectCharter, revision: number },
+  stored: { charter: ProjectCharter, saved: boolean },
   copy: PrecedentCopyCharter,
 ): UpdateProjectCharterInput['charter'] {
-  if (stored.revision === 0) return { ...copy, tags: [...copy.tags], repositoryUrls: [] }
+  if (!stored.saved) return { ...copy, tags: [...copy.tags], repositoryUrls: [] }
   const { charter } = stored
   return {
     ...(charter.code === undefined ? {} : { code: charter.code }),
@@ -160,6 +164,8 @@ export type PrecedentCopyPorts<Planned> = {
   saveCharter: (projectId: string, expectedRevision: number, charter: PrecedentCopyCharter) => Promise<void>
   /** Creates the planned Work Items, resuming the ones an earlier attempt created. */
   createWorkItems: (projectId: string, workItems: readonly Planned[]) => Promise<number>
+  /** Counts the Work Items a finished copy holds, without reading the Team's WBS. */
+  countWorkItems: (projectId: string) => Promise<number>
   /** Refreshes derived views of the new Project; failures do not fail the copy. */
   afterCopy: (projectId: string) => Promise<void>
 }
@@ -219,13 +225,24 @@ export async function copyProjectPrecedent<Planned>(
   const { request } = input
   // The procedure read authorizes the past Project, so the Work Items are checked after it.
   const procedure = await ports.readProcedure()
+  // Only a closed Project is a precedent (ADR 0136); reading a procedure has no such limit.
+  if (!procedure.closed) {
+    throw new PrecedentCopyError('InvalidPrecedentCopy', 'Only a closed Project can be copied.')
+  }
+  const { keyPrefix, requestPrefix } = createPrecedentCopyKey(input)
   const completeness = await ports.readWorkItemsCompleteness()
   /** Refuses a copy that cannot read the past Project's steps whole. */
   const refuseIncomplete = () => new PrecedentCopyError(
     'PrecedentProcedureIncomplete',
     'The past Project has more Work Items than a copy can read. Its steps cannot be copied.',
   )
-  if (completeness === 'incomplete') throw refuseIncomplete()
+  if (completeness === 'incomplete') {
+    // A copy this key and request already finished needs nothing more from the past Project, so a
+    // Team that grew past the WBS limit since then still gets it back.
+    const finished = await findFinishedCopy(ports, input, keyPrefix, requestPrefix)
+    if (finished) return finished
+    throw refuseIncomplete()
+  }
   const known = new Set(procedure.steps.map((step) => step.workItemId))
   if (request.stepWorkItemIds.some((id) => !known.has(id))) {
     throw new PrecedentCopyError('InvalidPrecedentCopy', 'Every chosen step must be a step of the past Project.')
@@ -244,7 +261,7 @@ export async function copyProjectPrecedent<Planned>(
     )
   }
 
-  const { keyPrefix, copyId } = createPrecedentCopyId(input, {
+  const { copyId } = createPrecedentCopyId(input, {
     template,
     calendarPolicy,
     ...(procedure.purpose ? { purpose: procedure.purpose } : {}),
@@ -304,6 +321,31 @@ export async function copyProjectPrecedent<Planned>(
   return { project, workItemCount }
 }
 
+/**
+ * Finds the copy this key and request already finished, without reading the past Project's WBS.
+ *
+ * Only a lone, unarchived copy whose ID carries this request and whose charter names the
+ * precedent counts; any other copy with the key leaves the request to the usual checks.
+ *
+ * @param ports - Reads as the caller.
+ * @param input - Scope, caller, key, and request.
+ * @param keyPrefix - Prefix every copy with this key shares.
+ * @param requestPrefix - Prefix of the copies of this request with this key.
+ * @returns The finished copy, or nothing.
+ */
+async function findFinishedCopy<Planned>(
+  ports: PrecedentCopyPorts<Planned>,
+  input: PrecedentCopyInput,
+  keyPrefix: string,
+  requestPrefix: string,
+): Promise<PrecedentCopyResult | undefined> {
+  const earlier = await ports.listProjectsWithIdPrefix(keyPrefix)
+  const [project] = earlier
+  if (earlier.length !== 1 || !project || project.archived || !project.id.startsWith(requestPrefix)) return undefined
+  if ((await ports.readCharter(project.id)).precedentProjectId !== input.projectId) return undefined
+  return { project, workItemCount: await ports.countWorkItems(project.id) }
+}
+
 /** What the copy read from the past Project and the calendar, which a retry has to read again unchanged. */
 export type PrecedentCopySource = {
   /** Steps laid out as a template. */
@@ -328,23 +370,45 @@ export type PrecedentCopySource = {
 export function createPrecedentCopyId(
   input: PrecedentCopyInput,
   source: PrecedentCopySource,
-): { keyPrefix: string, copyId: string } {
-  /** Hashes a value into a short hex digest for the copy keys. */
-  const digest = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex').slice(0, 16)
-  const keyPrefix = `prc_${digest([input.workspaceId, input.teamId, input.projectId, input.callerKey, input.idempotencyKey])}`
-  const { request } = input
+): { keyPrefix: string, requestPrefix: string, copyId: string } {
   const { calendarPolicy } = source
-  const fingerprint = digest([
-    request.name,
-    request.startDate,
-    request.stepWorkItemIds,
-    request.description ?? null,
+  const { keyPrefix, requestPrefix } = createPrecedentCopyKey(input)
+  const fingerprint = digestPrecedentCopyValue([
     source.template,
     [calendarPolicy.timeZone, [...calendarPolicy.workingWeekdays].sort(), [...calendarPolicy.holidays].sort()],
     source.purpose ?? null,
     source.tags,
   ])
-  return { keyPrefix, copyId: `${keyPrefix}${fingerprint}` }
+  return { keyPrefix, requestPrefix, copyId: `${requestPrefix}${fingerprint}` }
+}
+
+/**
+ * Derives the prefixes of the copy IDs from the key's scope and from the request alone, so a
+ * copy of this request can be found without reading the past Project.
+ *
+ * @param input - Scope, caller, key, and request.
+ * @returns The prefix every copy with this key shares, and the prefix of this request's copies.
+ */
+export function createPrecedentCopyKey(input: PrecedentCopyInput): { keyPrefix: string, requestPrefix: string } {
+  const keyPrefix = `prc_${digestPrecedentCopyValue([input.workspaceId, input.teamId, input.projectId, input.callerKey, input.idempotencyKey])}`
+  const { request } = input
+  const requestDigest = digestPrecedentCopyValue([
+    request.name,
+    request.startDate,
+    request.stepWorkItemIds,
+    request.description ?? null,
+  ])
+  return { keyPrefix, requestPrefix: `${keyPrefix}${requestDigest}` }
+}
+
+/**
+ * Hashes a value into a short hex digest for the copy keys.
+ *
+ * @param value - JSON-serializable value.
+ * @returns The first 16 hex characters of its SHA-256.
+ */
+function digestPrecedentCopyValue(value: unknown): string {
+  return createHash('sha256').update(JSON.stringify(value)).digest('hex').slice(0, 16)
 }
 
 /**

@@ -218,6 +218,8 @@ export async function preflightProjectTemplateWorkItems(
  * @param workItems - Expanded template Work Items in parent-before-child order.
  * @param placementConditionChecks - Further checks every parent link and rank commits with, so a
  *   caller can stop placements once its own record says the work already finished.
+ * @param hierarchyReadLimit - Most Work Items the Team's WBS is read with for the ranks; a caller
+ *   that may have taken the Team past the usual limit with these Work Items allows for them.
  * @returns IDs of the created Work Items in expansion order.
  */
 export async function createProjectTemplateWorkItems(
@@ -228,6 +230,7 @@ export async function createProjectTemplateWorkItems(
   projectId: string,
   workItems: readonly ExpandedProjectTemplateWorkItem[],
   placementConditionChecks: NonNullable<CreateTeamIssueRequestBody['authorizationConditionChecks']> = [],
+  hierarchyReadLimit = WORK_ITEM_HIERARCHY_MAX_ITEMS,
 ): Promise<string[]> {
   const directoryId = principal.directoryId
   const team = await readTemplateTargetTeam(directoryId, teamId)
@@ -304,7 +307,7 @@ export async function createProjectTemplateWorkItems(
     )
   }
 
-  const ranks = await createTemplateWorkItemRanks(directoryId, teamId, workItems, createdIds)
+  const ranks = await createTemplateWorkItemRanks(directoryId, teamId, workItems, createdIds, hierarchyReadLimit)
   const graph = await workItemDependencies.workItemConfigurations.listRelationGraph(directoryId, teamId)
   const storedParentIds = new Map(graph.relations
     .filter((relation) => relation.type === 'parent')
@@ -369,6 +372,7 @@ async function readTemplateWorkItem(directoryId: string, teamId: string, workIte
  * @param teamId - Team that owns the Work Items.
  * @param workItems - Expanded template Work Items.
  * @param createdIds - Work Item IDs in expansion order.
+ * @param hierarchyReadLimit - Most Work Items the Team's WBS is read with.
  * @returns Rank per expansion index; top-level ranks are undefined when their current ranks cannot
  *   all be read, for example in a Team larger than the hierarchy read limit.
  */
@@ -377,6 +381,7 @@ async function createTemplateWorkItemRanks(
   teamId: string,
   workItems: readonly ExpandedProjectTemplateWorkItem[],
   createdIds: readonly string[],
+  hierarchyReadLimit: number,
 ): Promise<Array<string | undefined>> {
   const readHierarchyEntries = workItemDependencies.teamIssues.getTeamHierarchyEntries
   const entries = readHierarchyEntries
@@ -384,7 +389,7 @@ async function createTemplateWorkItemRanks(
         workItemDependencies.teamIssues,
         directoryId,
         teamId,
-        WORK_ITEM_HIERARCHY_MAX_ITEMS,
+        hierarchyReadLimit,
       )
     : []
   const currentRanks = new Map(entries.map((entry) => [entry.issue.id, entry.hierarchyRank]))

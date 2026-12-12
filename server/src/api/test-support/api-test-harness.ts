@@ -2856,6 +2856,10 @@ function configureFakeProjectClients(
       async getProjectCharter(_directoryId, teamId, projectId) {
         return structuredClone(readProjectCharterState(teamId, projectId))
       },
+      /** Tells whether a charter update was saved for the Project. */
+      async isProjectCharterSaved(_directoryId, teamId, projectId) {
+        return projectCharterUpdates.some((update) => update.teamId === teamId && update.projectId === projectId)
+      },
       /** Returns copies of the stored charter states of the Team's Projects that exist. */
       async listProjectCharters(directoryId, teamId, projectIds) {
         calls.directoryReads.push({ directoryId, locale: 'ja', consistentRead: true })

@@ -117,6 +117,26 @@ describe('Project charter persistence', () => {
     })
   })
 
+  test('tells a saved charter from one only a lifecycle change moved', async () => {
+    const { documentClient } = createFakeDocumentClient([
+      teamRow(),
+      projectRow({ lifecycleState: 'on-hold', charterRevision: 1 }),
+      projectRow({
+        entryKey: '000010#000020#PROJECT#billing',
+        projectId: 'billing',
+        projectSortOrder: 20,
+        nameJa: 'Billing',
+        nameEn: 'Billing',
+        charterRevision: 1,
+        charter: { tags: [], repositoryUrls: [] },
+      }),
+    ])
+    const client = new DynamoDbProjectDirectoryClient('DirectoryTable', documentClient)
+
+    await expect(client.isProjectCharterSaved(workspaceId, 'core-team', 'refero')).resolves.toBe(false)
+    await expect(client.isProjectCharterSaved(workspaceId, 'core-team', 'billing')).resolves.toBe(true)
+  })
+
   test('reads several charters of one Team with one directory query', async () => {
     let queries = 0
     const { documentClient } = createFakeDocumentClient([

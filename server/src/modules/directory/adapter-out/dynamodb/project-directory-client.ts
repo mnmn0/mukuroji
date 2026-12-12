@@ -1280,6 +1280,21 @@ export type ProjectDirectoryClient = {
     projectId: string,
   ): Promise<ProjectCharterState>
   /**
+   * Tells whether anyone saved the charter of one Team-owned Project. A lifecycle change shares
+   * the charter revision, so only this tells an untouched charter from one saved with its fields
+   * cleared.
+   *
+   * @param directoryId - Owning Workspace directory identifier.
+   * @param teamId - Team that owns the Project.
+   * @param projectId - Project identifier.
+   * @returns Whether a charter was ever saved.
+   */
+  isProjectCharterSaved?(
+    directoryId: string,
+    teamId: string,
+    projectId: string,
+  ): Promise<boolean>
+  /**
    * Reads the charters and lifecycles of several Projects of one Team with one directory read.
    *
    * @param directoryId - Owning Workspace directory identifier.
@@ -4312,6 +4327,23 @@ export class DynamoDbProjectDirectoryClient {
   async getProjectCharter(directoryId: string, teamId: string, projectId: string) {
     try {
       return toProjectCharterState((await this.readTeamProjectItem(directoryId, teamId, projectId)).project)
+    } catch (error) {
+      if (error instanceof ProjectDataError) throw error
+      throw toProjectDataError(error)
+    }
+  }
+
+  /**
+   * Tells whether anyone saved the charter of one Team-owned Project.
+   *
+   * @param directoryId - Owning Workspace directory identifier.
+   * @param teamId - Team that owns the Project.
+   * @param projectId - Project identifier.
+   * @returns Whether the Project row holds a saved charter.
+   */
+  async isProjectCharterSaved(directoryId: string, teamId: string, projectId: string) {
+    try {
+      return (await this.readTeamProjectItem(directoryId, teamId, projectId)).project.charter !== undefined
     } catch (error) {
       if (error instanceof ProjectDataError) throw error
       throw toProjectDataError(error)

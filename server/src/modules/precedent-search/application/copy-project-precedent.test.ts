@@ -102,6 +102,7 @@ function fakePorts(existingIds: string[] = [], archivedIds: string[] = []) {
       placements.push(workItems.length)
       return workItems.length
     },
+    countWorkItems: async () => placements.reduce((total, count) => total + count, 0),
     afterCopy: async () => {},
   }
   return { ports, created, charters, placements }
@@ -225,6 +226,29 @@ describe('copyProjectPrecedent', () => {
     expect(placements).toEqual([])
   })
 
+  test('returns a finished copy for its key and request even when the past Project can no longer be read whole', async () => {
+    const { ports, created, placements } = fakePorts()
+    const first = await copyProjectPrecedent(ports, input)
+    ports.readWorkItemsCompleteness = async () => 'incomplete'
+    const again = await copyProjectPrecedent(ports, input)
+    expect(again.project.id).toBe(first.project.id)
+    expect(again.workItemCount).toBe(first.workItemCount)
+    expect(created).toEqual([first.project.id])
+    expect(placements).toEqual([1])
+    // Other input with the key is not that copy, so the incomplete read refuses it.
+    const other = await copyProjectPrecedent(ports, { ...input, request: { ...input.request, name: 'Other' } })
+      .catch((caught: unknown) => caught)
+    expect(other).toMatchObject({ code: 'PrecedentProcedureIncomplete' })
+  })
+
+  test('refuses a past Project that is not closed before writing anything', async () => {
+    const { ports, created } = fakePorts()
+    ports.readProcedure = async () => ({ ...procedure, closed: false })
+    const error = await copyProjectPrecedent(ports, input).catch((caught: unknown) => caught)
+    expect(error).toMatchObject({ code: 'InvalidPrecedentCopy' })
+    expect(created).toEqual([])
+  })
+
   test('refuses the same key with other input before writing anything', async () => {
     const { ports: first, created: earlier } = fakePorts()
     await copyProjectPrecedent(first, input)
@@ -337,7 +361,7 @@ describe('mergePrecedentCopyCharter', () => {
   }
 
   test('fills a charter nobody saved with every field of the copy', () => {
-    expect(mergePrecedentCopyCharter({ charter: { tags: [], repositoryUrls: [] }, revision: 0 }, copy))
+    expect(mergePrecedentCopyCharter({ charter: { tags: [], repositoryUrls: [] }, saved: false }, copy))
       .toEqual({ ...copy, repositoryUrls: [] })
   })
 
@@ -352,7 +376,7 @@ describe('mergePrecedentCopyCharter', () => {
         tags: ['edited'],
         repositoryUrls: ['https://github.com/example/billing'],
       },
-      revision: 1,
+      saved: true,
     }, copy)).toEqual({
       code: 'BILL',
       description: 'Edited by a member',
@@ -365,7 +389,7 @@ describe('mergePrecedentCopyCharter', () => {
   })
 
   test('keeps fields a member cleared, such as every tag', () => {
-    expect(mergePrecedentCopyCharter({ charter: { tags: [], repositoryUrls: [] }, revision: 2 }, copy))
+    expect(mergePrecedentCopyCharter({ charter: { tags: [], repositoryUrls: [] }, saved: true }, copy))
       .toEqual({ tags: [], repositoryUrls: [] })
   })
 })

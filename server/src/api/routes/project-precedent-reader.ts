@@ -177,6 +177,31 @@ async function isStillInProject(
   }
 }
 
+/** Reads of the Project's Work Item list and WBS tried until both name the same Work Items. */
+const PROJECT_WORK_ITEM_READ_ATTEMPTS = 2
+
+/** One Work Item's place in the Team's WBS, as the procedure orders Work Items by. */
+type WorkItemOrderNode = {
+  /** The Work Item. */
+  workItemId: string
+  /** Its parent in the WBS, or `null` for a root. */
+  parentWorkItemId: string | null
+  /** Its WBS number; empty when the WBS could not be read. */
+  wbsNumber: string
+}
+
+/**
+ * Tells whether the Project's Work Item list and its WBS name the same Work Items.
+ *
+ * @param byId - Readable Work Items of the Project from the list, by ID.
+ * @param nodes - Readable Work Items of the Project from the WBS.
+ * @returns Whether every Work Item is in both reads.
+ */
+function namesSameWorkItems(byId: ReadonlyMap<string, TeamIssueResponseItem>, nodes: readonly WorkItemOrderNode[]) {
+  const inWbs = new Set(nodes.map((node) => node.workItemId))
+  return inWbs.size === byId.size && [...byId.keys()].every((id) => inWbs.has(id))
+}
+
 /**
  * Reads the Project's Work Items in WBS order.
  *
@@ -202,34 +227,44 @@ async function readProjectWorkItems(
   const isReadable = (issue: TeamIssueResponseItem) => issue.assignedProjectId === projectId && canRead(projectId)
   // Without Work Item access to this Project, the Team's Work Items are not read at all.
   if (!canRead(projectId)) return { value: [], incomplete: false }
-  let issues: TeamIssueResponseItem[]
-  try {
-    issues = await readSummaryWorkItems(principal, context, (assigned) => assigned === projectId)
-  } catch (error) {
-    if (error instanceof ProjectDataError && error.status === 413) return { value: [], incomplete: true }
-    throw error
-  }
-  issues = issues.filter(isReadable)
-  const byId = new Map(issues.map((issue) => [issue.id, issue]))
-  let nodes: { workItemId: string, parentWorkItemId: string | null, wbsNumber: string }[]
-  let incomplete = false
-  let beyondHierarchyLimit = false
   /** Reads the Team's WBS for a Team of at most `maxItems` Work Items. */
   const readNodes = async (maxItems: number) =>
     (await readTeamWorkItemHierarchy(principal.directoryId, context.team.id, isReadable, maxItems)).nodes
-  try {
+  let byId = new Map<string, TeamIssueResponseItem>()
+  let nodes: WorkItemOrderNode[] = []
+  let incomplete = false
+  let beyondHierarchyLimit = false
+  // The list and the WBS are separate reads, so a Work Item moved between them can be in one only.
+  // The procedure is complete only when both name the same Work Items; one retry covers a move
+  // that landed between the reads, and a lasting difference marks the procedure incomplete.
+  for (let attempt = 1; attempt <= PROJECT_WORK_ITEM_READ_ATTEMPTS; attempt += 1) {
+    let issues: TeamIssueResponseItem[]
     try {
-      nodes = await readNodes(WORK_ITEM_HIERARCHY_MAX_ITEMS)
+      issues = await readSummaryWorkItems(principal, context, (assigned) => assigned === projectId)
     } catch (error) {
-      if (!(error instanceof ProjectDataError) || error.status !== 413 || hierarchyAllowance <= 0) throw error
-      nodes = await readNodes(WORK_ITEM_HIERARCHY_MAX_ITEMS + hierarchyAllowance)
-      beyondHierarchyLimit = true
+      if (error instanceof ProjectDataError && error.status === 413) return { value: [], incomplete: true }
+      throw error
     }
-  } catch (error) {
-    if (!(error instanceof ProjectDataError) || (error.status !== 413 && error.status !== 503)) throw error
-    incomplete = true
+    byId = new Map(issues.filter(isReadable).map((issue) => [issue.id, issue]))
+    incomplete = false
     beyondHierarchyLimit = false
-    nodes = issues.map((issue) => ({ workItemId: issue.id, parentWorkItemId: null, wbsNumber: '' }))
+    try {
+      try {
+        nodes = await readNodes(WORK_ITEM_HIERARCHY_MAX_ITEMS)
+      } catch (error) {
+        if (!(error instanceof ProjectDataError) || error.status !== 413 || hierarchyAllowance <= 0) throw error
+        nodes = await readNodes(WORK_ITEM_HIERARCHY_MAX_ITEMS + hierarchyAllowance)
+        beyondHierarchyLimit = true
+      }
+    } catch (error) {
+      if (!(error instanceof ProjectDataError) || (error.status !== 413 && error.status !== 503)) throw error
+      incomplete = true
+      nodes = [...byId.values()].map((issue) => ({ workItemId: issue.id, parentWorkItemId: null, wbsNumber: '' }))
+      break
+    }
+    if (namesSameWorkItems(byId, nodes)) break
+    incomplete = attempt === PROJECT_WORK_ITEM_READ_ATTEMPTS
+    if (incomplete) beyondHierarchyLimit = false
   }
   const workItems = nodes.flatMap((node): PrecedentProcedureWorkItem[] => {
     const issue = byId.get(node.workItemId)
