@@ -67,6 +67,8 @@ type FakeOptions = {
   allowExternalCollaborators?: boolean
   /** Whether the member is a system administrator. */
   systemAdmin?: boolean
+  /** Project that owns the Document; defaults to the Docs Project. */
+  documentProjectId?: string
 }
 
 /**
@@ -125,21 +127,24 @@ function createDependencies(options: FakeOptions = {}): MemberDocumentAccessDepe
        */
       async get(request: GetDocumentRequest) {
         const { access } = request
+        const projectId = options.documentProjectId ?? 'docs'
+        const document: DocumentDetail = { ...DOCUMENT, scope: { type: 'project', projectId } }
+        const projectRole = access.projectRoles?.[projectId]
         const capabilities = resolveDocumentCapabilities({
           principal: {
             memberKey: access.memberKey,
             workspaceRole: access.workspaceRole,
             isSystemAdmin: access.isSystemAdmin === true,
           },
-          document: DOCUMENT,
-          ...(access.projectRoles?.docs === undefined ? {} : { projectRole: access.projectRoles.docs }),
+          document,
+          ...(projectRole === undefined ? {} : { projectRole }),
           ...(access.restrictToAuthorizedScopes === undefined
             ? {}
             : { restrictToAuthorizedScopes: access.restrictToAuthorizedScopes }),
           ...(access.workspaceScopeRole === undefined ? {} : { workspaceScopeRole: access.workspaceScopeRole }),
         })
         if (!capabilities.canView) throw new DocumentError(403, 'DocumentViewDenied', 'Denied.')
-        return { ...DOCUMENT, capabilities }
+        return { ...document, capabilities }
       },
     },
   }
@@ -167,6 +172,13 @@ test('uses legacy Project membership for an internal member without Enterprise r
   expect(await check('sato@example.com')).toBe(false)
   expect(await check('sato@example.com', {
     legacyAccesses: [{ projectId: 'docs', teamId: 'core-team', role: 'viewer' }],
+  })).toBe(true)
+})
+
+test('reads a Project role whose ID matches an Object prototype property', async () => {
+  expect(await check('sato@example.com', {
+    documentProjectId: 'constructor',
+    legacyAccesses: [{ projectId: 'constructor', teamId: 'core-team', role: 'viewer' }],
   })).toBe(true)
 })
 

@@ -193,22 +193,23 @@ function listDirectoryProjects(directory: ProjectDirectoryResponse) {
 }
 
 /**
- * Keeps the strongest role of each Project, since a Project ID can repeat across entries.
+ * Keeps the strongest role of each Project, since a Project ID can repeat across entries. Roles
+ * are collected in a Map so a Project ID such as `constructor` never reads an inherited property.
  *
  * @param entries - Project roles, possibly several for one Project.
- * @returns Strongest role by Project ID.
+ * @returns Strongest role by Project ID, as own properties only.
  */
 function strongestRoles(
   entries: ReadonlyArray<{ projectId: string; role: DocumentProjectRole }>,
 ): Record<string, DocumentProjectRole> {
-  const roles: Record<string, DocumentProjectRole> = {}
+  const roles = new Map<string, DocumentProjectRole>()
   for (const { projectId, role } of entries) {
-    const current = roles[projectId]
+    const current = roles.get(projectId)
     if (current === undefined || projectRoleWeights[role] > projectRoleWeights[current]) {
-      roles[projectId] = role
+      roles.set(projectId, role)
     }
   }
-  return roles
+  return Object.fromEntries(roles)
 }
 
 /**
