@@ -659,3 +659,88 @@ test('tells a Project-scoped projects.manage grant on the agent policy that it c
     expect(await readerRead.json()).toMatchObject({ canEdit: false })
   })
 })
+
+test('offers and allows a Team Work Item configuration change only with Team teams.manage (#915)', async () => {
+  await withTestEnvironment(enterpriseEnvironment, async () => {
+    let writes = 0
+    const configurationClient = createFakeWorkItemConfigurationClient({
+      async saveTeamConfiguration(_workspaceId, _teamId, configuration, compatibilityCheck) {
+        await compatibilityCheck()
+        writes += 1
+        return { configuration: { ...configuration, revision: configuration.revision + 1 } }
+      },
+    })
+    /**
+     * Reads the Team configuration and then tries to save it unchanged.
+     *
+     * @param authorization - Bearer authorization header of the member.
+     * @returns Whether the read offered the change, and the status of the save.
+     */
+    const readAndSave = async (authorization: string) => {
+      setTestAppDependencies({ workItemConfigurations: configurationClient })
+      const read = await app.request('/api/teams/core-team/work-item-configuration', {
+        headers: { Authorization: authorization },
+      })
+      expect(read.status).toBe(200)
+      const body: unknown = await read.json()
+      if (typeof body !== 'object' || body === null || !('configuration' in body) || !('canManage' in body)) {
+        throw new Error('Unexpected Team configuration response.')
+      }
+      const save = await app.request('/api/teams/core-team/work-item-configuration', {
+        method: 'PUT',
+        headers: { Authorization: authorization, 'Content-Type': 'application/json' },
+        body: JSON.stringify(body.configuration),
+      })
+      return { canManage: body.canManage, saveStatus: save.status }
+    }
+
+    expect(await readAndSave(await configureEnterpriseTeamAccess(['work-items.read', 'work-items.write'])))
+      .toEqual({ canManage: false, saveStatus: 403 })
+    expect(writes).toBe(0)
+    expect(await readAndSave(await configureEnterpriseTeamAccess(['work-items.read', 'teams.manage'])))
+      .toEqual({ canManage: true, saveStatus: 200 })
+    expect(writes).toBe(1)
+  })
+})
+
+test('offers Agent settings changes to a Team teams.manage grant that reads through a Project grant (#915)', async () => {
+  await withTestEnvironment(enterpriseEnvironment, async () => {
+    const manager = await configureEnterpriseTeamAccess(['teams.manage'], ['work-items.read'])
+    const read = await app.request('/api/teams/core-team/agent-settings', {
+      headers: { Authorization: manager },
+    })
+    expect(read.status).toBe(200)
+    expect(await read.json()).toMatchObject({ teamId: 'core-team', canManage: true })
+    const save = await app.request('/api/teams/core-team/agent-settings', {
+      method: 'PUT',
+      headers: { Authorization: manager, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ expectedRevision: 0, leaseMinutes: 30, allowTakeoverAfterLeaseExpiry: false }),
+    })
+    expect(save.status).toBe(200)
+
+    const reader = await configureEnterpriseTeamAccess(['work-items.read', 'work-items.write'])
+    const readerRead = await app.request('/api/teams/core-team/agent-settings', {
+      headers: { Authorization: reader },
+    })
+    expect(readerRead.status).toBe(200)
+    expect(await readerRead.json()).toMatchObject({ canManage: false })
+  })
+})
+
+test('offers Agent settings changes to a Project-scoped teams.manage grant, like the save (#915)', async () => {
+  await withTestEnvironment(enterpriseEnvironment, async () => {
+    // The Team grant alone authorizes the read, so the read request carries no write permission.
+    const manager = await configureEnterpriseTeamAccess(['work-items.read'], ['work-items.read', 'teams.manage'])
+    const read = await app.request('/api/teams/core-team/agent-settings', {
+      headers: { Authorization: manager },
+    })
+    expect(read.status).toBe(200)
+    expect(await read.json()).toMatchObject({ teamId: 'core-team', canManage: true })
+    const save = await app.request('/api/teams/core-team/agent-settings', {
+      method: 'PUT',
+      headers: { Authorization: manager, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ expectedRevision: 0, leaseMinutes: 30, allowTakeoverAfterLeaseExpiry: false }),
+    })
+    expect(save.status).toBe(200)
+  })
+})
