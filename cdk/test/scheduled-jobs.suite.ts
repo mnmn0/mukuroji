@@ -142,7 +142,7 @@ test('lets the national holiday sync write only its shared tenant administration
   });
 });
 
-test('lets the calendar time-off job list, read, and write the capacity planning rows it orders by', () => {
+test('lets the calendar time-off job list, read, and write its capacity planning rows and decrypt Google tokens', () => {
   const template = synthesizedTemplate;
 
   template.hasResourceProperties('AWS::IAM::ManagedPolicy', {
@@ -150,6 +150,21 @@ test('lets the calendar time-off job list, read, and write the capacity planning
       Statement: Match.arrayWith([Match.objectLike({
         Action: ['dynamodb:GetItem', 'dynamodb:PutItem', 'dynamodb:Query'],
         Resource: { 'Fn::GetAtt': [Match.stringLikeRegexp('^CapacityPlanningTable'), 'Arn'] },
+      })]),
+    },
+  });
+  // The job decrypts members' Google refresh tokens under their own context and never seals one.
+  template.hasResourceProperties('AWS::IAM::ManagedPolicy', {
+    PolicyDocument: {
+      Statement: Match.arrayWith([Match.objectLike({
+        Action: 'kms:Decrypt',
+        Condition: {
+          StringEquals: {
+            'kms:EncryptionContext:mukuroji:purpose': 'calendar-credential',
+            'kms:EncryptionContext:mukuroji:service': 'capacity-planning',
+          },
+        },
+        Resource: { 'Fn::GetAtt': [Match.stringLikeRegexp('^DeveloperPlatformKey'), 'Arn'] },
       })]),
     },
   });
