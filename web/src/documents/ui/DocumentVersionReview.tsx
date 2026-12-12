@@ -10,7 +10,7 @@ import {
 import type { Locale, MessageKey } from '../../shared/i18n/i18n'
 import type { MentionableMember } from '../../shared/lib/memberMentions'
 import { createWorkItemSearchPath } from '../../shared/routing/paths'
-import type { DocumentRecord } from '../api'
+import { readDocumentAccessDeniedReviewers, type DocumentRecord } from '../api'
 import type { ChecklistAssigneeOption } from '../model/checklistItems'
 import { createDocumentRelationTargetKey } from '../model/linkTargets'
 import { createCanonicalWorkItemId, parseCanonicalWorkItemId } from '../model/relations'
@@ -783,6 +783,7 @@ function RequestApprovalForm({
   const [dueDate, setDueDate] = useState(() => createDefaultDueDate())
   const [isSaving, setIsSaving] = useState(false)
   const [hasError, setHasError] = useState(false)
+  const [deniedReviewerKeys, setDeniedReviewerKeys] = useState<readonly string[]>()
   const [isDone, setIsDone] = useState(false)
   const activeMembers = (members ?? []).filter((member) => member.status === 'active')
   const enteredReviewerKeys = listEnteredReviewerKeys(
@@ -842,6 +843,7 @@ function RequestApprovalForm({
     if (!canSubmit || workItem === undefined) return
     setIsSaving(true)
     setHasError(false)
+    setDeniedReviewerKeys(undefined)
     setIsDone(false)
     try {
       await onRequestApproval({
@@ -852,8 +854,13 @@ function RequestApprovalForm({
       })
       setReviewerKeys([])
       setIsDone(true)
-    } catch {
-      setHasError(true)
+    } catch (error) {
+      const denied = readDocumentAccessDeniedReviewers(error)
+      if (denied) {
+        setDeniedReviewerKeys(denied)
+      } else {
+        setHasError(true)
+      }
     } finally {
       setIsSaving(false)
     }
@@ -977,6 +984,16 @@ function RequestApprovalForm({
       </label>
       {hasError ? (
         <p className="m-0 text-xs font-semibold text-fg-red-700" role="alert">{t('documents.versionReview.requestError')}</p>
+      ) : null}
+      {deniedReviewerKeys ? (
+        <p className="m-0 text-xs font-semibold text-fg-red-700" role="alert">
+          {fillMessagePlaceholders(t('documents.versionReview.reviewerDocumentAccessDenied'), {
+            names: new Intl.ListFormat(locale, { type: 'conjunction' }).format(deniedReviewerKeys.map((memberKey) => {
+              const member = activeMembers.find((candidate) => candidate.memberKey === memberKey)
+              return member?.name || member?.email || memberKey
+            })),
+          })}
+        </p>
       ) : null}
       {isDone ? (
         <p className="m-0 text-xs font-semibold text-fg-emerald-700" role="status">{t('documents.versionReview.requested')}</p>

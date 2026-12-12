@@ -1,8 +1,10 @@
 import type { Meta, StoryObj } from '@storybook/react-vite'
 import type { ReactNode } from 'react'
 import { MemoryRouter } from 'react-router'
+import { expect, userEvent, within } from 'storybook/test'
 import { SWRConfig, unstable_serialize } from 'swr'
 import type { ApprovalRequest, DocumentDetail, DocumentVersion } from '@mukuroji/contracts'
+import { DocumentsApiError } from '../api'
 import { documentRecordFixture } from '../fixtures'
 import { createTranslator } from '../../shared/i18n/i18n'
 import { DocumentVersionReviewDialog } from './DocumentVersionReview'
@@ -137,3 +139,36 @@ export const Compare: Story = { args: { initialTab: 'compare' } }
 
 /** Pinned version with its approval result and the request form. */
 export const Approval: Story = { args: { initialTab: 'approval' } }
+
+/** Approval request rejected because one chosen reviewer cannot read the Document. */
+export const ReviewerCannotReadDocument: Story = {
+  args: {
+    initialTab: 'approval',
+    document: {
+      ...documentRecordFixture,
+      relations: [
+        {
+          id: 'relation-approval-work-item',
+          source: { kind: 'document' },
+          target: { kind: 'work-item', workItemId: 'team/core/issue/ENG-128' },
+          createdAt: '2026-11-10T09:00:00.000Z',
+          createdByUserId: 'sato@example.com',
+        },
+      ],
+    },
+    onRequestApproval: async () => {
+      throw new DocumentsApiError(
+        409,
+        'Reviewers cannot read the Document: suzuki@example.com.',
+        'ApprovalReviewerDocumentAccessDenied',
+        ['suzuki@example.com'],
+      )
+    },
+  },
+  play: async ({ canvasElement }) => {
+    const canvas = within(canvasElement.ownerDocument.body)
+    await userEvent.click(await canvas.findByRole('checkbox', { name: '鈴木 次郎' }))
+    await userEvent.click(canvas.getByRole('button', { name: t('documents.versionReview.request') }))
+    await expect(await canvas.findByText(/鈴木 次郎 はこのドキュメントを閲覧できない/)).toBeInTheDocument()
+  },
+}
